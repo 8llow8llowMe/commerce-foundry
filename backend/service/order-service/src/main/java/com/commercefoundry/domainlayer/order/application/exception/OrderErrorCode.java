@@ -162,6 +162,8 @@ public enum OrderErrorCode {
      * 고객에게는 상태 "거절"만 보이고 거절 사유는 보이지 않는다.
      */
     CANCELLATION_ALREADY_REJECTED("ORDER_055", "취소 요청이 거절된 주문은 다시 취소할 수 없습니다. 고객센터에 문의해 주세요.", HttpStatus.CONFLICT),
+    /** 결제 반영 재고 복원 현황 관측(#808, operations internal)의 DB 조회 · 트랜잭션 실패 — 관측 불가이지 0 건이 아니다(056 은 #684 예약). */
+    PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE("ORDER_057", "재고 복원 현황을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
