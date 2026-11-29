@@ -848,7 +848,7 @@ order-service 가 낸 주문 만료 · 결제 전 취소를 product-service 컨�
 |------|----|
 | 토픽 | `<ns>.order.order-expired` · `<ns>.order.order-canceled` (+ `.dlt`, `docker/kafka/topics.txt`) — 파티션 키는 주문 아이디 문자열 |
 | 봉투 | `eventType` = `order-expired` / `order-canceled`, `aggregateType` = `order`, `aggregateId` = 주문 아이디, `schemaVersion` = 1, `producer` = `order`. 발생 시각은 봉투 `occurredAt` |
-| 컨슈머 그룹 | `<ns>.product.order-stock-release` (두 토픽을 한 그룹이 받는다) |
+| 컨슈머 그룹 | `<ns>.product.order-stock-release` (두 토픽을 한 그룹이 받는다). `order-expired` 는 payment 도 별도 그룹 `<ns>.payment.order-expiry` 로 받아 결제키 없는 결제 대기를 버린다(#892, `payment-guide.md` §5-1 — 게이트 기본 OFF) |
 | 해제 사유 | `order-expired` → `ORDER_EXPIRED`, `order-canceled` → `ORDER_CANCELED` |
 | `reason` 코드 | `order-expired` → `PAYMENT_TIMEOUT`, `order-canceled` → 고객 취소 사유 `CHANGE_OF_MIND` · `ORDER_MISTAKE` · `PAYMENT_ISSUE` · `OTHER` (`OrderCancelReason`, 더하기만 한다) |
 
