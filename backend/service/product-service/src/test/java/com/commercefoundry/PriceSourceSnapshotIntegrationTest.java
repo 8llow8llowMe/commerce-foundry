@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductSk
 import com.commercefoundry.domainlayer.product.adapter.in.web.presenter.ProductWebPresenter;
 import com.commercefoundry.domainlayer.product.adapter.out.observation.PriceSourceMetricsAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.PriceSourceSnapshotRepositoryAdapter;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductContentBlockRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductCustomOrderFieldRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductImageRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductOptionRepositoryAdapter;
@@ -92,7 +93,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     // 고객 상품 상세 Facade 를 실제 트랜잭션 프록시로 부르는 데 필요한 빈 — 이 클래스 전용 컨텍스트(AFTER_CLASS)라 다른 시험과 공유하지 않는다
     ProductWebFacade.class, CategoryProcessor.class, ProductListProcessor.class, ProductDetailProcessor.class, ProductWebPresenter.class,
     ProductRepositoryAdapter.class, ProductOptionRepositoryAdapter.class, SkuRepositoryAdapter.class, StockRepositoryAdapter.class,
-    ProductImageRepositoryAdapter.class, ProductCustomOrderFieldRepositoryAdapter.class, CategoryRepositoryAdapter.class,
+    ProductImageRepositoryAdapter.class, ProductCustomOrderFieldRepositoryAdapter.class, ProductContentBlockRepositoryAdapter.class, CategoryRepositoryAdapter.class,
     ProductOptionMapperImpl.class, StockMapperImpl.class, ProductImageMapperImpl.class, ProductCustomOrderFieldMapperImpl.class, CategoryMapperImpl.class,
     SnowflakePropertiesConfig.class, SnowflakeConfigurer.class,
     // 서비스 간 SKU 조회 Facade(#20 B4b)와 지표 어댑터. 슬라이스에는 Micrometer 자동 구성이 없어 이 컨텍스트 전용 레지스트리를 둔다(기본 생성자)
