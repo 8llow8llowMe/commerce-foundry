@@ -1494,7 +1494,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   주문 상태 · 같은 주문의 다른 취소 · 이력 · 결제 기록이 맞지 않으면 실행 때 409 `ORDER_041` 이다. 결과 미확인(`REFUND_UNCONFIRMED`)은 돈이 나갔을 수 있어 후보가 아니다.
   재시도 스케줄러 게이트(`ORDER_040`)는 걸지 않는다(이어지는 자동 단계가 없다). 같은 화면으로 다시 보내면 409 `ORDER_037`, 거절된 접수는 다시 시도 `ORDER_038` · 확정 · 거절
   `ORDER_041` 이다. 사유는 클레임 결정 칸(`recovery.lastDecision`)과 주문 이력(`ADMIN`)에 남고, 고객 화면에는 상태 "거절"만 보인다(사유 · 알림 없음).
-  감사 `CLAIM_CANCELLATION_REJECT`(성공 · 실패). 거절된 주문의 고객 재취소는 409 `ORDER_055` 다(§2-17). 고객 `cancelable` 반영은 #17 PR-3 다.
+  감사 `CLAIM_CANCELLATION_REJECT`(성공 · 실패). 거절된 주문의 고객 재취소는 409 `ORDER_055` 이고 고객 상세 · 내역의 `cancelable` 은 false 다(§2-17, #17 PR-3).
   가상계좌 · USD · 결제키 없는 결제는 결제사 대조 대상이 아니라 늘 `ORDER_053` 이다 — 출구는 수동 환불 확정이고, 대표의 수동 "환불 없음" 확정 경로는 후속이다.
 - **반품 승인 · 거절 (#17 B2c-2)** — 권한 `ORDER_MANAGE`. 승인 본문의 `fault` 가 없으면 상세의 `defaultFault` 다. `expectedRefundAmount` 는 화면에서 본
   "고른 귀책의 `refundByFault` 금액 − 차감액"이다 — 서버가 주문을 잠그고 미리보기와 **같은 판정 · 산식**으로 다시 계산해 금액 · 통화가 다르면 409 `ORDER_046`(차감액 통화가
@@ -1600,12 +1600,14 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   다시 부르지 않는다. 부분 취소 · 응답의 환불액 블록은 PR-2b(#684)다. 반품 승인 · 환불은 운영자가 어드민 클레임 절(§2-16, #17 B2c)로 한다. 고객 부분 반품 접수는 아래 계약으로 제공한다. 구매 확정은 배송 완료 주문에서 가능하다.
 - **거절된 취소 (#17 A4)** — 결제사가 환불을 거절한 결제 후 취소를 대표가 무환불 확인 뒤 거절하면 주문은 취소 요청 전 상태(결제 완료 · 제작 중 · 상품 준비중)로
   돌아가고 클레임 목록(`GET .../claims`)의 그 취소는 `status` "거절"(`REJECTED`)이다 — 거절 사유는 내지 않고 알림도 없다. 같은 주문을 다시 취소하면 409 `ORDER_055` 다
-  (주문 상태 판정 뒤, 결제 후 취소 게이트 503 `ORDER_035` 보다 먼저). 이 PR 까지는 그 주문의 `cancelable` 이 여전히 true 일 수 있다 — false 로 바꾸는 것은 #17 PR-3 이다.
+  (주문 상태 판정 뒤, 결제 후 취소 게이트 503 `ORDER_035` 보다 먼저). 그 주문의 상세 · 내역 `cancelable` 은 false 다(#17 PR-3) — 취소 버튼을 숨기고, 낡은 화면에서
+  055 를 받으면 고객센터 안내를 보여 준다.
 - **확정 환불 미기록(#17 A2a)** — `ORDER_036` 503은 취소 접수 롤백이나 환불 실패가 아니다. FE는 실패로 단정하거나 새 취소를 만들지 말고 현재 주문 상태를 확인한다.
   같은 요청 재전송은 원 claim의 현재 상세를 조회하며 환불을 재실행하지 않는다. 실제 환불 동기화 완료를 보장하는 응답은 아니다.
   기존 `ORDER_035` 게이트 기본값과 그 밖의 Runtime 처리 계약은 유지한다. 어드민 다시 시도 API(A2b)는 위 "어드민 클레임" 절이며 오류 계약 변경 리뷰어는 `seonghoho`다.
 - **`cancelable`** — 지금 취소 버튼을 보여 줄지다. 결제 대기면 true. 결제 완료 · 상품 준비중은 결제 후 취소가 열려 있을 때(`order.cancellation.retry.enabled=true`)만 true,
-  제작 중은 거기에 `order.cancellation.allow-while-making`(기본 false)까지 켜져야 true 다. 취소 요청 · 취소 완료 · 배송 중 이후 · 만료는 false. 판정의 정본은
+  제작 중은 거기에 `order.cancellation.allow-while-making`(기본 false)까지 켜져야 true 다. 취소 요청 · 취소 완료 · 배송 중 이후 · 만료는 false. 운영자가 거절한
+  결제 후 취소가 있는 주문도 false 다(#17 A4 PR-3 — 재취소 409 `ORDER_055` 와 같은 판정, 상세 · 내역 모두). 상태 판정의 정본은
   `OrderStatus#isCancelableByCustomer(allowWhileMaking, paidCancellationOpen)` 이고 결제 후 취소 접수(503 `ORDER_035`)와 같은 게이트를 쓴다. 결제 뒤 true 는 #16 PR-2 에서
   넓어진 뜻이다(FE 확인 필요 — `CANCEL_REQUESTED` 를 "취소 처리 중"으로 보여 준다).
 - **사유** — `CHANGE_OF_MIND`(단순 변심) · `ORDER_MISTAKE`(주문 내용 잘못 선택) · `PAYMENT_ISSUE`(결제 문제) · `OTHER`(기타). 자유 입력은 받지 않는다 —

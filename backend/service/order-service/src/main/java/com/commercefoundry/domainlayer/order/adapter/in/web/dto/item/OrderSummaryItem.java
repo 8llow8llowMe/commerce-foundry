@@ -25,7 +25,8 @@ public record OrderSummaryItem(
     @Schema(description = "결제 금액 (주문 통화)")
     MoneyItem totalAmount,
 
-    @Schema(description = "지금 취소를 요청할 수 있는가 — 결제 대기면 true, 결제 완료 · 상품 준비중(제작 중은 운영 설정)은 결제 후 취소가 열려 있을 때 true", example = "true")
+    @Schema(description = "지금 취소를 요청할 수 있는가 — 결제 대기면 true, 결제 완료 · 상품 준비중(제작 중은 운영 설정)은 결제 후 취소가 열려 있을 때 true. "
+        + "운영자가 거절한 결제 후 취소가 있는 주문은 false(재취소는 409 ORDER_055)", example = "true")
     boolean cancelable,
 
     @Schema(description = "결제 기한 (UTC, ISO-8601)", example = "2026-10-18T09:30:00Z")

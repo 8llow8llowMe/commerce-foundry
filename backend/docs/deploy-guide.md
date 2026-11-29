@@ -557,7 +557,7 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
   환불 완료로 확정), 봉인 뒤 기록 실패 WARN `cancellation no refund sealed in payment but rejection not recorded`(→ 상세를 다시 읽어 다시 거절, 환불 완료로 바뀌었으면 결제 관리 화면과 대조 #693), 거절된 취소에 환불 성공이 오면
   ERROR `CANCELLATION_REFUND_AFTER_REJECTION`(오면 안 되는 결과 — 결제 관리 화면과 대조).
 - **FE 계약** — 새 경로 1개(`api-design-guide.md` 클레임 어드민 표), 상세 `recovery.cancellationRejectable`, 새 오류 코드 `ORDER_052` · `053`(409) · `054`(503),
-  고객 취소 409 `ORDER_055`(§2-17). 고객 `cancelable` 은 PR-3 이 바꾼다.
+  고객 취소 409 `ORDER_055`(§2-17). 거절된 주문의 고객 상세 · 내역 `cancelable` 은 false 다(PR-3, FE #817).
 
 ### 상담원 이관 상태 머신 (#471 A1)
 

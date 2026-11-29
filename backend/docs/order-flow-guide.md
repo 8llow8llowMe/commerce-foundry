@@ -56,7 +56,9 @@ RETURN_REQUESTED ──▶ DELIVERED (반품 정리 — 열린 반품 없이 일
   **결제 후 취소는 재시도 스케줄러가 켜져 있을 때만 받는다**(`order.cancellation.retry.enabled`, 기본 false) — 꺼진 채 받으면 미확정 환불 · 복원이 영영 따라오지 않아
   "돈은 나갔는데 주문 · 재고가 남는" 상태가 된다. 닫혀 있으면 결제 후 상태의 취소는 접수 전에 503 `ORDER_035` 이고, 결제 전 취소와 이미 접수된 취소의 재요청(현재 상세 200)은 그대로다.
   고객 응답의 `cancelable`(주문 내역 · 상세)은 같은 판정 `OrderStatus#isCancelableByCustomer(allowWhileMaking, paidCancellationOpen)` 이다 — 결제 대기는 늘,
-  결제 완료 · 상품 준비중은 게이트가 열렸을 때, 제작 중은 게이트 + 설정.
+  결제 완료 · 상품 준비중은 게이트가 열렸을 때, 제작 중은 게이트 + 설정. 여기에 **거절된 결제 후 취소가 있으면 false** 다(#17 A4 PR-3) — 재취소 409 `ORDER_055` 와 같은
+  판정 `Claim#blocksCustomerCancellation`(결정적 전체 취소 키의 거절된 취소)을 `OrderHistoryProcessor` 가 쓴다. 상태 판정이 false 거나 결제 대기면 클레임을 읽지 않고,
+  상세는 주문 하나로, 내역은 상태 판정이 true 인 결제 후 주문만 모아 같은 한 질의(`ClaimRepositoryPort#findOrderIdsBlockingCustomerCancellation`)로 묻는다.
 - **결제 후 취소** (#16 PR-2, 같은 `POST .../cancellation`): 어드민 승인 단계 없이 자동이다. 접수(tx1: 주문 행 잠금 · 클레임 목록 · 결제 완료 기록 대조 · 클레임 REQUESTED ·
   `CANCEL_REQUESTED` · `CUSTOMER` 이력) → 트랜잭션 밖 환불 → 환불이 확정되면 주문을 잠그고 취소 정리(`CANCELED` + `SERVICE` 이력 `CANCELLATION_REFUNDED`) → 재고 복원
   순서다(§5). 전체 취소는 **남은 수량 전부를 취소하는 클레임**이다(#684 PR-2, §1-4) — 선행 부분 취소가 없으면 전 항목 · 전 수량 · 결제 총액으로 전과 같다.
@@ -1399,7 +1401,7 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
 결제사가 환불을 종결 거절해 멈춘 결제 후 취소(`REFUND_FAILED`)를 대표가 끝내고, 주문을 취소 요청 전 상태로 되돌려 다시 출고하게 한다. 설계 정본은 #17 댓글
 "A4 결제 후 취소 거절 — 설계 확정 · 결정 (2026-11-28)" 이다. PR-1 은 도메인 전이(`Claim#rejectCancellation` · `Order#rejectCancellation`) · 자격 정책
 (`ClaimAdminRecoveryPolicy`) · payment 무환불 판정 포트(`PaymentCancelPort#confirmNoRefund`), PR-2 는 어드민 API · 오류 코드 · 고객 재취소 차단, PR-3 은 고객
-`cancelable` 반영이다. DDL 은 없다 — 취소 + `REJECTED` + 결정의 직전 실패 코드는 기존 check 제약(`ck_claim_admin_decision` 등)이 이미 받는다.
+`cancelable` 반영(거절된 주문은 false)이다. DDL 은 없다 — 취소 + `REJECTED` + 결정의 직전 실패 코드는 기존 check 제약(`ck_claim_admin_decision` 등)이 이미 받는다.
 
 `POST /api/v1/admin/claims/{claimId}/cancellation-rejection` `{expectedVersion, reason}` — 권한 `SETTLEMENT_MANAGE`(대표만, `security-guide.md` §3-1), 감사
 `CLAIM_CANCELLATION_REJECT`, 응답은 다시 읽은 상세 200 이다(`api-design-guide.md` §2-16). 반품 거절(`return-rejection`, `ORDER_MANAGE`)과 권한이 달라 경로를 나눈다.
@@ -1451,8 +1453,15 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
 | 본문 검증 | 400 `ORDER_169` · `170` · `148` · `151`, claimId `ORDER_166` | 그대로 |
 
 **고객 재취소 차단 (055)** — `OrderCancellationProcessor#request` 는 주문 잠금 · 상태 판정 뒤, 게이트(503 `ORDER_035`) · 결제 대조 앞에서 이 주문의 취소 클레임
-(결정적 전체 취소 키)이 거절된 취소(`Claim#isRejectedCancellation`)면 409 `ORDER_055` 를 낸다. 전에는 같은 결정적 키의 INSERT 가 충돌해 409 `ORDER_025`(동시 변경)가
-영구히 나왔다. 고객에게는 클레임 상태 "거절"만 보이고 사유는 보이지 않으며 알림은 없다. 고객 `cancelable` 은 PR-3 에서 false 로 바꾼다(그 전까지 true 일 수 있다).
+(결정적 전체 취소 키)이 거절된 취소(`Claim#blocksCustomerCancellation`)면 409 `ORDER_055` 를 낸다. 전에는 같은 결정적 키의 INSERT 가 충돌해 409 `ORDER_025`(동시 변경)가
+영구히 나왔다. 고객에게는 클레임 상태 "거절"만 보이고 사유는 보이지 않으며 알림은 없다.
+
+**고객 `cancelable` (PR-3)** — 같은 판정 `Claim#blocksCustomerCancellation` 으로 고객 주문 상세 · 내역의 `cancelable` 이 false 다(§1-1). 그래서 취소 버튼이 나오지 않고,
+버튼을 누를 수 있는 낡은 화면에서만 055 를 만난다. 상태 판정이 true 인 결제 후 주문만 묻는다 — 상세는 그 주문 하나, 내역은 그런 주문 아이디를 모아
+`findOrderIdsBlockingCustomerCancellation` 한 질의로 묻는다(상세 · 내역이 같은 질의라 값이 갈리지 않는다, 항목은 읽지 않는다) —
+`order_id in (…) and request_key in (주문별 결정적 키) and type = CANCELLATION and status = REJECTED` 로
+`uk_claim_order_id_request_key`(order_id, request_key) 두 열을 Index Cond 로 타고(PostgreSQL 17 배열 SAOP 기준), 주문 아이디 × 키 교차로 걸린 남의 키는 어댑터가 같은 도메인 판정으로 거른다(결정적 키는 MD5 이름 기반 UUID 라
+질의로 옮기지 않는다). 고객 멱등 키로 접수한 부분 취소의 거절은 055 · `cancelable` 어느 쪽도 막지 않는다.
 
 **늦은 환불 성공** — 거절된 취소에 환불 성공이 도착하면(봉인 뒤라 오면 안 된다 — 거절 전에 이미 나가 있던 결제 취소 응답 등) 확정 환불 기록 경로
 (`OrderCancellationProcessor#applyRefunded`)가 고정 코드 `CANCELLATION_REFUND_AFTER_REJECTION` 으로 error 로그(클레임 · 주문 · 결제 아이디)를 남기고 기록하지 않는다
@@ -1466,7 +1475,9 @@ order 는 환불 완료가 된다(수동 확정은 payment 에 알리지 않는 
 포트 미주입), `ClaimCancellationVoidProcessorTest`(outcome 네 가지 · 포트 예외 매핑, `NEVER`), `OrderServiceArchitectureTest`(무환불 판정 유일 호출), `ClaimAdminFacadeTest`(자격 실패면 void 무호출, 확정이 아니면
 tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `ClaimAdminControllerTest`(ADMIN · OWNER 200, MANAGER · STAFF · 고객 403, 무토큰 401, 본문 400),
 `OrderAdminAuthorizationMappingTest`, `ClaimAdminDecisionWebIntegrationTest`(PAID · PREPARING · MAKING 복귀 · ADMIN 이력, void 052 · 053 · 054 불변, 결과 미확인 041 + void 무호출,
-주문 저장 낙관락 → 클레임 롤백, 재전송 037, 거절 뒤 038 · 041, MANAGER 403), `OrderCancellationWebIntegrationTest`(어드민 거절 뒤 고객 재취소 055 · 사유 비노출),
+주문 저장 낙관락 → 클레임 롤백, 재전송 037, 거절 뒤 038 · 041, MANAGER 403), `OrderCancellationWebIntegrationTest`(어드민 거절 뒤 고객 재취소 055 · 사유 비노출 · 상세 · 내역 `cancelable=false`),
+`OrderHistoryProcessorTest`(PR-3: 상태 false · 결제 대기면 클레임 무조회, 거절이면 false, 내역은 후보만 한 번 묻기), `ClaimTest`(`blocksCustomerCancellation`),
+`ClaimCancellationPersistenceContract`(H2 · PostgreSQL: 거절된 전체 취소만 잡히고 고객 키 부분 취소 거절 · 열린 취소 · 반품 거절 · 남의 키는 빠짐),
 `OrderCancellationProcessorTest`(055 가 게이트 앞 · 상태 판정 뒤, 늦은 환불 성공 미기록), `ClaimCancellationRejectionContract`(H2 · PostgreSQL: 거절 행 check 제약 통과 ·
 취소 수량 제외 · 재전송 037 · 재거절 041 · 고객 재취소 055), `ClaimCancellationRejectionPostgresTest`(주문 잠금 경합 → 2초 안에 037 → 풀린 뒤 성공).
 

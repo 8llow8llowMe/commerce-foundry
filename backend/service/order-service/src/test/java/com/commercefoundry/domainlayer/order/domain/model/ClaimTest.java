@@ -466,6 +466,28 @@ class ClaimTest {
     }
 
     @Test
+    @DisplayName("고객 전체 취소를 막는 클레임은 결정적 전체 취소 키의 거절된 취소뿐이다 — 고객 키 부분 취소 거절 · 반품 거절 · 열린 취소 · 남의 키는 아니다 (#17 A4 PR-3)")
+    void blocksCustomerCancellationOnlyForRejectedFullCancellation() {
+        UUID own = Claim.cancellationRequestKey(1);
+        List<ClaimItem> items = List.of(new ClaimItem(3, 11, 1, ClaimItem.Reason.OTHER));
+        Claim rejectedFull = new Claim(2, 1, own, Claim.Type.CANCELLATION, Claim.Status.REJECTED, krw(1_000), 77L, 0, null, null, items, NOW, 0L);
+        Claim rejectedPartial = new Claim(2, 1, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.REJECTED, krw(1_000), 77L, 0, null, null, items, NOW, 0L);
+        Claim rejectedOtherKey = new Claim(2, 1, Claim.cancellationRequestKey(2), Claim.Type.CANCELLATION, Claim.Status.REJECTED, krw(1_000), 77L, 0, null, null,
+            items, NOW, 0L);
+        Claim openFull = new Claim(2, 1, own, Claim.Type.CANCELLATION, Claim.Status.REQUESTED, krw(1_000), 77L, 0, NOW, null, items, NOW, 0L);
+        Claim rejectedReturn = new Claim(600, 1, own, Claim.Type.RETURN, Claim.Status.REJECTED, null,
+            List.of(new ClaimItem(601, 11, 1, ClaimItem.Reason.DEFECTIVE)), NOW, 0L);
+
+        assertThat(rejectedFull.blocksCustomerCancellation()).isTrue();
+        assertThat(rejectedPartial.blocksCustomerCancellation()).isFalse();
+        assertThat(rejectedOtherKey.blocksCustomerCancellation()).isFalse();
+        assertThat(openFull.blocksCustomerCancellation()).isFalse();
+        assertThat(rejectedReturn.blocksCustomerCancellation()).isFalse();
+        assertThat(Claim.blocksCustomerCancellation(1, own, Claim.Type.CANCELLATION, Claim.Status.REJECTED)).as("칸 단위 판정도 같다").isTrue();
+        assertThat(Claim.blocksCustomerCancellation(2, own, Claim.Type.CANCELLATION, Claim.Status.REJECTED)).as("다른 주문의 결정적 키").isFalse();
+    }
+
+    @Test
     @DisplayName("취소 거절로 닫힌 클레임은 영속 어댑터의 취소 수량 합산 상태 집합 밖이다 — 열린 취소 수량으로 세지 않는다(고객 재취소 허용 여부는 PR-2 의 ORDER_055) (#17 A4)")
     void rejectedCancellationLeavesQuantitySum() {
         Claim rejected = requested().failRefund("PAYMENT_019").rejectCancellation(new Claim.Decision("무환불 확인", 9, NOW, "PAYMENT_019"));

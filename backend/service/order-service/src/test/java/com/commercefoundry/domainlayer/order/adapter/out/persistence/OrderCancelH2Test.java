@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.order.adapter.out.event.OrderEventAdapter;
+import com.commercefoundry.domainlayer.order.application.mapper.ClaimMapper;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderMapperImpl;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderHistoryProcessor;
 import com.commercefoundry.domainlayer.order.support.OrderCancelPersistenceContract;
@@ -38,6 +39,8 @@ import org.springframework.transaction.annotation.Transactional;
     OrderServiceFeaturesConfig.class,
     OrderRepositoryAdapter.class,
     OrderMapperImpl.class,
+    ClaimRepositoryAdapter.class,
+    ClaimMapper.class,
     OrderHistoryProcessor.class,
     OrderEventAdapter.class,
     JpaOutboxStore.class,

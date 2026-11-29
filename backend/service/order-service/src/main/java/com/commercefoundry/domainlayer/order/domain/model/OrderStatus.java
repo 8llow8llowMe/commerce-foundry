@@ -55,7 +55,8 @@ public enum OrderStatus implements CodeNameDescribable {
     }
 
     /**
-     * 고객이 지금 취소를 요청할 수 있는가 (#16) — 고객 취소 판정의 정본이다(주문 내역 · 상세의 {@code cancelable}, 결제 후 취소 접수).
+     * 고객이 지금 취소를 요청할 수 있는가 (#16) — 고객 취소의 상태 · 게이트 판정 정본이다(주문 내역 · 상세의 {@code cancelable}, 결제 후 취소 접수).
+     * 고객 응답 {@code cancelable} 은 여기에 거절된 결제 후 취소({@code Claim#blocksCustomerCancellation}, #17 A4)를 더한다 — 이 메서드만으로 다시 계산하지 않는다.
      * 결제 대기는 늘 된다(결제 전 취소). 결제 완료 · 상품 준비중 · 제작 중(설정)은 결제 후 취소가 열려 있을 때만이다.
      *
      * @param allowWhileMaking {@code order.cancellation.allow-while-making} — 제작에 들어간 맞춤 상품의 취소를 고객에게 열지
