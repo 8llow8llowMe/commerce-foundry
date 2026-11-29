@@ -57,9 +57,9 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
 
 | 키 | 앱 | 빌드 | 런타임(compose) | 비고 |
 |----|----|:---:|:---:|------|
-| `NEXT_PUBLIC_SITE_URL` | storefront | **필수** | - | 번들에 박힌다. 비면 canonical · hreflang 이 localhost 가 되므로 storefront 배포 빌드는 없으면 멈춘다 |
+| `NEXT_PUBLIC_SITE_URL` | storefront | **필수** | - | 번들에 박힌다. 비면 canonical · hreflang 이 localhost 가 되므로 storefront 배포 빌드는 없으면 멈춘다. 이 호스트는 Server Action 허용 호스트로도 빌드에 박힌다(§8, #834) |
 | `NEXT_PUBLIC_TOSS_CLIENT_KEY` | storefront | O | - | 결제위젯 클라이언트 키(`test_gck_` · `live_gck_`, 공개 키). 번들에 박힌다. 비면 결제 화면이 결제 불가 안내만 보인다 — 운영 결제 게이트(BE `payment.enabled`)가 닫혀 있는 동안은 필수 빌드 키(`buildRequiredKeys`)로 두지 않는다. dev 이미지는 `test_`, prod 이미지는 `live_` 키 |
-| `LOCALE_HOSTS` | storefront | O | `:-` | proxy 가 읽는다. 빌드 · 실행에 같은 값 |
+| `LOCALE_HOSTS` | storefront | O | `:-` | proxy 가 읽는다. 빌드 · 실행에 같은 값. 호스트는 Server Action 허용 호스트로도 빌드에 박힌다(§8, #834) — 바꾸면 재시작이 아니라 다시 빌드한다 |
 | `ADMIN_ORIGIN` | storefront | O | `:-` | 메인 전시 미리보기(#71)를 iframe 으로 여는 어드민 origin. proxy · 미리보기 화면이 읽어 빌드 · 실행에 같은 값. 비면 운영에서는 미리보기를 닫는다(`frame-ancestors 'none'`) |
 | `STOREFRONT_ORIGIN` | admin | - | `:-` | 미리보기가 여는 스토어프론트 origin(요청 시점에 읽어 빌드에는 쓰지 않는다). 비면 운영에서는 미리보기 버튼이 없다 |
 | `VISIT_ANALYTICS_ENABLED` | storefront | - | `:-false` | 방문 분석 수집(#227) — 동의 배너 · 푸터 "방문 분석 설정" · 상품 조회 전송 · BFF 수집 경로. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐). 서버가 요청 시점에 쓰는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. BE `visit-analytics.enabled` 와 짝이며, 켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다(`architecture.md` §12) |
@@ -215,6 +215,16 @@ develop 에 Rebase and merge
 | 앞단 없이 BFF 가 직접 받는다 | `none` | 쓰지 않는다 — §3 바인드 규칙 위반이다 |
 
 - 어느 구성이든 **BFF 포트는 앞단에서만 닿게 둔다**(§3 바인드). 앞단을 우회해 BFF 에 닿으면 누구나 그 헤더를 정해 버킷을 고른다.
+
+**원래 호스트 (`Host` · `X-Forwarded-Host`)** — 앞단은 브라우저가 보낸 호스트를 넘긴다(Nginx `proxy_set_header Host $host;`
+또는 `proxy_set_header X-Forwarded-Host $host;`). 넘기지 않으면 앱은 업스트림 주소(`127.0.0.1:<포트>`)를 호스트로 본다.
+
+- 스토어프론트 `LOCALE_HOSTS`(언어 전용 호스트)는 이 호스트로 언어를 고른다 — 넘기지 않으면 언어 전용 호스트가 동작하지 않는다.
+- Server Action(메인 전시 미리보기 `/preview/main`, #71)은 Next 의 CSRF 검사가 `Origin` 호스트와 이 호스트를 비교한다. 어긋나면 500 이다(#834).
+  스토어프론트는 빌드 env 의 자기 호스트(`NEXT_PUBLIC_SITE_URL` · `LOCALE_HOSTS`)를 `serverActions.allowedOrigins` 로 허용해 앞단 설정과 무관하게 받는다
+  (`next.config.ts`). 그래서 앞단이 Host 를 넘기지 않는 구성에서는 이 두 값이 브라우저 주소창의 호스트와 같아야 한다 — 다르면 미리보기가 500 이다.
+- 기본 포트가 아닌 주소로 열면 Nginx `$host` 는 포트를 빼므로 `$http_host` 를 넘긴다.
+- BFF 의 CSRF 검사(`Sec-Fetch-Site` 가 없는 구형 브라우저에서 요청 URL origin 과 비교)도 같은 원인으로 403 이 날 수 있다 — 근본 해결은 앞단의 Host 전달이다.
 
 **BFF 송신 주소 → `GATEWAY_TRUSTED_PROXIES`** — BFF 와 게이트웨이는 같은 docker 네트워크라 NAT 없이 붙는다. 게이트웨이가 보는 원격 주소는
 **BFF 컨테이너의 그 네트워크 IP** 다. 컨테이너를 다시 만들 때마다 바뀔 수 있으므로 값은 **그 환경 `COMMERCE_DOCKER_NETWORK` 의 서브넷(CIDR)** 이다.
