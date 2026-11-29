@@ -99,7 +99,8 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   404 `PAYMENT_001`, 409 `PAYMENT_019` · `017` · `012`, 400 `PAYMENT_101` · `102` · `110` · `111` · `115` · `123` · `198`.
   계약 · 판정 표는 `payment-guide.md` §8-1.
 - 외부 확인 환불 기록(단건 명령): payment-service `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/external-refund` (#693 PR B). 허용 호출자는 order-service —
-  어드민이 환불 실패 클레임을 수동 환불 확정하기 전에 부른다(호출 구현은 order 2단계). 본문 `{orderId, amount, currency, channel(PG | OFF_PG)}` —
+  어드민이 환불 실패 클레임을 수동 환불 확정하기 전에 부른다(order `ClaimRefundConfirmationPaymentProcessor` 가 자격 확인 tx1 뒤 동작 1회당 1회, #693 PR-2 —
+  §2-16 "어드민 클레임"의 수동 환불 확정). 본문 `{orderId, amount, currency, channel(PG | OFF_PG)}` —
   운영자 · 사유 · 시각 · 거래키는 받지 않는다. 멱등 키 헤더 없음(경로 claimId 가 키, 기록된 claimId 는 PG 재조회 없이 같은 답).
   판정은 200 데이터 `{paymentId, claimId, outcome, reason, channel | null, paymentStatus(metadata), refundedAmount(§2-3), retainedAmount(§2-3)}` 이고
   `outcome` 은 `RECORDED` · `ALREADY_REFUNDED` · `UNCONFIRMED` 다. 응답 `channel` 이 원장 정본이다 — 이미 기록된 claimId 면 요청과 다를 수 있어
@@ -1702,7 +1703,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 | `GET /api/v1/admin/claims?orderId=&type=&status=&page=0&size=20` | 200 `PageResponse<{claimId,orderId,type,status,expectedRefund,requestedAt}>` | page 0 이상 `ORDER_144`, size 1~100 `ORDER_145`, orderId 양수 `ORDER_141`, page×size가 JPA offset 한도 초과 `ORDER_167`, 타입·범위 오류 `ORDER_198` (400) |
 | `GET /api/v1/admin/claims/{claimId}` | 200 `{claimId,orderId,type,status,expectedRefund,requestedAt,items:[{orderItemId,quantity,reason}],recovery:{situation,nextAutomaticAttemptAt,retryable,refundConfirmable,completable,cancellationRejectable,lastDecision:{reason,decidedAt}\|null,version},returnApproval:{fault,restock,deduction,approvedAt}\|null,returnDecision:{approvable,rejectable,reason\|null,defaultFault,refundByFault:[{fault,amount}]}\|null}` | claimId 양수 `ORDER_166` (400), 없음 `ORDER_032` (404), 타입·범위 오류 `ORDER_198` (400) |
 | `POST /api/v1/admin/claims/{claimId}/retries` `{expectedVersion}` (#17 A2b) | 200 다시 읽은 상세(위와 같은 모양) | expectedVersion 없음 · 음수 `ORDER_169` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경 `ORDER_037` · 다시 시도할 수 없음(처리 완료 · 승인 전 · 거절된 반품 · 주문 상태 이상) `ORDER_038` · 자동 처리 중(lease 안) `ORDER_039` (409), 결제 취소 결과 미반영 `ORDER_036` · 재시도 스케줄러 꺼짐 `ORDER_040` (503) |
-| `POST /api/v1/admin/claims/{claimId}/refund-confirmation` `{expectedVersion,reason}` (#17 A3) | 200 다시 읽은 상세(위와 같은 모양) | expectedVersion 없음 · 음수 `ORDER_169` · 사유 없음 · 공백 `ORDER_170` · 200자 초과 `ORDER_148` · 제어 문자 `ORDER_151` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 환불 실패가 아님 · 결과 미확인 · 반품 막힘인데 다시 시도 기한 안 · 주문이 취소 요청 · 취소 완료(반품은 반품 요청)가 아님 · 취소 · 반품 정리 판정 불가 `ORDER_041` (409), 재시도 스케줄러 꺼짐 `ORDER_040` (503) |
+| `POST /api/v1/admin/claims/{claimId}/refund-confirmation` `{expectedVersion,reason,channel}` (#17 A3 · #693) | 200 다시 읽은 상세(위와 같은 모양) + `refundConfirmation:{outcome,channel\|null}`(이 응답에만, 상세 조회 · 다른 동작은 null) | expectedVersion 없음 · 음수 `ORDER_169` · 사유 없음 · 공백 `ORDER_170` · 200자 초과 `ORDER_148` · 제어 문자 `ORDER_151` · channel 없음 · `PG`/`OFF_PG` 정확 일치가 아님 `ORDER_175` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 환불 실패가 아님 · 결과 미확인 · 막힘인데 다시 시도 기한 안 · 주문이 취소 요청 · 취소 완료(반품은 반품 요청)가 아님 · 취소 · 반품 정리 판정 불가 `ORDER_041` · 결제 기록에서 환불을 확인하지 못함(메시지가 묶음별 할 일을 안내, 가상계좌 · USD · 결제키 없는 결제 포함) `ORDER_062` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 기록 확인 불가(결제 쪽에는 기록됐을 수 있음 — 같은 동작을 다시) `ORDER_063` (503) |
 | `POST /api/v1/admin/claims/{claimId}/completion` `{expectedVersion,reason}` (#17 A3) | 200 다시 읽은 상세(위와 같은 모양) | 본문 검증은 위와 같다(`ORDER_169` · `170` · `148` · `151`, 400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경 `ORDER_037` · 종결 후보가 아님(복원 결과 미확인 · 주문 상태 이상 · 다른 상태) · 주문 전 수량 취소인데 주문이 취소 완료가 아님 `ORDER_041` (409) |
 | `POST /api/v1/admin/claims/{claimId}/return-approval` `{expectedVersion,fault?,restock,deductionAmount:{amount,currency},expectedRefundAmount:{amount,currency}}` (#17 B2c-2) | 200 다시 읽은 상세(위와 같은 모양 — 같은 요청에서 환불 · 복원을 이어 `status` 가 `COMPLETED` 등으로 나아가 있을 수 있다) | expectedVersion `ORDER_169` · restock 없음 `ORDER_171` · deductionAmount 없음 · 음수 · 통화 없음 `ORDER_172` · expectedRefundAmount 없음 · 0 이하 · 통화 없음 `ORDER_173` · 모르는 귀책 · 통화 `ORDER_100` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 결정할 수 없는 반품 `ORDER_042` · 다른 반품 환불 진행 중 `ORDER_043` · 환불액 0 이하 `ORDER_044` · 환불액 계산 불가 `ORDER_045` · 환불액 · 통화가 화면과 다름 `ORDER_046` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 취소 결과 미반영 `ORDER_036` (503) |
 | `POST /api/v1/admin/claims/{claimId}/return-rejection` `{expectedVersion,reason}` (#17 B2c-2) | 200 다시 읽은 상세(위와 같은 모양) | 본문 검증은 확정 · 종결과 같다(`ORDER_169` · `170` · `148` · `151`, 400), claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 결정할 수 없는 반품 `ORDER_042` (409) |
@@ -1717,7 +1718,9 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   재시도 스케줄러 게이트(`ORDER_040`)는 걸지 않는다(이어지는 자동 단계가 없다). 같은 화면으로 다시 보내면 409 `ORDER_037`, 거절된 접수는 다시 시도 `ORDER_038` · 확정 · 거절
   `ORDER_041` 이다. 사유는 클레임 결정 칸(`recovery.lastDecision`)과 주문 이력(`ADMIN`)에 남고, 고객 화면에는 상태 "거절"만 보인다(사유 · 알림 없음).
   감사 `CLAIM_CANCELLATION_REJECT`(성공 · 실패). 거절된 주문의 고객 재취소는 409 `ORDER_055` 이고 고객 상세 · 내역의 `cancelable` 은 false 다(§2-17, #17 PR-3).
-  가상계좌 · USD · 결제키 없는 결제는 결제사 대조 대상이 아니라 늘 `ORDER_053` 이다 — 출구는 수동 환불 확정이고, 대표의 수동 "환불 없음" 확정 경로는 후속이다.
+  가상계좌 · USD · 결제키 없는 결제는 결제사 대조 대상이 아니라 늘 `ORDER_053` 이다 — **수동 환불 확정도 같은 이유로 409 `ORDER_062`(대조 불가)로 막힌다**(#693,
+  payment 가 `PG_CHECK_UNSUPPORTED` 로 기록하지 않는다). 이 결제들의 운영자 출구(대표의 수동 "환불 없음" · "환불함" 확정)는 후속 #879 이고, 그 전에는 운영 개방 게이트에서
+  막는다(`deploy-guide.md` 게이트 ⑧).
 - **반품 승인 · 거절 (#17 B2c-2)** — 권한 `ORDER_MANAGE`. 승인 본문의 `fault` 가 없으면 상세의 `defaultFault` 다. `expectedRefundAmount` 는 화면에서 본
   "고른 귀책의 `refundByFault` 금액 − 차감액"이다 — 서버가 주문을 잠그고 미리보기와 **같은 판정 · 산식**으로 다시 계산해 금액 · 통화가 다르면 409 `ORDER_046`(차감액 통화가
   주문 통화와 다를 때도), 0 이하면 `ORDER_044` 다. 판정 409 는 미리보기 `reason` 과 짝이다 — `NOT_DECIDABLE` `ORDER_042` · `RETURN_IN_FLIGHT` `ORDER_043` ·
@@ -1760,9 +1763,19 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   한계: 확정 환불 미기록 503 `ORDER_036` 은 선점이 커밋됐어도 감사에 `success=false` 로 남는다. `recovery.version` 은 저장 횟수라 자동 시도 횟수를 간접적으로 드러낸다.
   원격 단계가 반영 없이 끊기면 미확정 한 번으로 세고 그 시점 상세 200 을 낸다(클레임은 lease 로 남아 스케줄러가 잇는다). 409 `ORDER_037` 이면 상세를 다시 조회한 뒤 판단한다.
   헤더 멱등 키는 쓰지 않는다 — 화면 버전 대조와 `@Version` 저장이 한 번만 선점되게 한다. 주문 상태가 맞지 않아 닫힌 접수(`ORDER_STATUS_MISMATCH`)는 다시 시도하지 않는다(재고가 늘 수 있다).
-- **수동 환불 확정 (#17 A3, `refund-confirmation`)** — 대표가 결제사 · 결제 관리 화면에서 **실제 환불을 확인한 뒤에만** 누른다. 결제사를 다시 부르지 않고
-  환불 실패(상태 `REFUND_FAILED`)를 환불 완료로 기록한 뒤, 주문이 취소 요청이면 같은 커밋에서 취소를 정리하고(모든 수량이 환불됐으면 취소 완료, 일부 수량
-  취소(#684)면 결제 완료로 복귀) 주문 이력에 `ADMIN` · 사유를 남긴다(이미 취소 완료면 클레임만). 정리 판정이 불가능하면 409 `ORDER_041` 이다.
+- **수동 환불 확정 (#17 A3, `refund-confirmation`)** — 대표가 결제사 관리자 화면 · 계좌 송금 등으로 **실제로 환불한 뒤에만** 누른다. 결제사에 환불을 다시 요청하지 않는다.
+  **payment 기록이 먼저다 (#693)** — 서버는 자격(아래 "대상" · 주문 상태 · 정리 판정)을 잠금 없이 먼저 확인하고, 통과하면 본문 `channel`(`PG` 결제사 관리자 화면 ·
+  `OFF_PG` 계좌 송금 등)로 payment 에 외부 확인 환불을 한 번 기록한다(결제사 잔액으로 확인, `payment-guide.md` §8 "외부 확인 환불 기록 명령"). payment 가 기록했거나
+  (`RECORDED`) 결제사 환불이 이미 있었다고(`ALREADY_REFUNDED`) 답할 때만 order 를 확정한다 — 아니면 클레임 · 주문은 그대로이고 409 `ORDER_062`(메시지가 대기 중 · 다른 환불
+  진행 중 · 환불 방법 불일치 · '환불 없음'으로 봉인 · 결제 기록 이상 · 대조 불가 중 할 일을 안내 — 기술 코드는 내지 않는다) 또는 503 `ORDER_063`(결제 기록 확인 불가 —
+  시간 초과는 결제 쪽에는 기록됐을 수 있으니 같은 동작을 다시 하면 payment 가 같은 기록으로 답해 끝난다)다. 대기 중은 확정 버튼이 열린 직후(다시 시도 기한 기준 + 14일 − lease)
+  에도 나온다 — payment 는 이 클레임의 결제 취소가 처음 만들어진 때(재시도 백오프로 접수보다 늦을 수 있다) + 14일 + 여유 뒤에야 기록하므로 남은 대기 시간은 건마다 다르고,
+  안내 문구도 시간을 적지 않고 "대기 기간이 끝난 뒤 다시"라고만 한다. 응답 `refundConfirmation`(이 POST 응답에만 — 저장하지 않아 상세 조회는
+  null)의 `channel` 이 결제 기록의 정본이라 이미 기록된 클레임이면 요청과 다를 수 있고, `ALREADY_REFUNDED` 는 `channel` null 로 확정한다 — 두 경우 모두 같은 환불이
+  두 번 나갔을 수 있어(결제사 환불이 이미 있었는데 콘솔 · 송금으로 또 돌려줬거나, 앞서 다른 방법으로 기록된 환불을 이번에 또 했다) 서버가 이중 환불 의심 로그를 남기고 대표가
+  결제사 관리자 화면 · 송금 내역으로 확인한다. 확정은 그다음 환불 실패(상태 `REFUND_FAILED`)를 환불 완료로 기록한 뒤, 주문이 취소 요청이면 같은 커밋에서 취소를 정리하고(모든 수량이 환불됐으면
+  취소 완료, 일부 수량 취소(#684)면 결제 완료로 복귀) 주문 이력에 `ADMIN` · 사유를 남긴다(이미 취소 완료면 클레임만). 정리 판정이 불가능하면 409 `ORDER_041` 이다.
+  payment 기록 뒤 확정이 잠금 · 버전에서 지면(동시 두 요청 중 진 쪽 포함) 409 `ORDER_037` 이고, 상세를 다시 읽어 같은 동작을 다시 하면 payment 가 같은 기록으로 답해 끝난다.
   그 뒤 트랜잭션 밖에서 다시 시도와 같은 재고 복원을 잇는다 — 응답 `status` 는 `COMPLETED`(복원 끝) ·
   `RESTORATION_FAILED`(복원 거절 → 아래 종결 또는 다시 시도) · `REFUNDED`(복원 미확인, 자동 처리 중) 중 하나다. 확정이 커밋되면 복원 결과와 무관하게 200 이다.
   재고 복원을 따라갈 스케줄러가 꺼져 있으면 503 `ORDER_040` 이다.
@@ -1785,8 +1798,12 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 - **확정 · 종결의 멱등 · 경합 (#17 A3)** — 헤더 멱등 키는 쓰지 않는다. 같은 화면 버전으로 두 번 보내면(더블클릭 · 재전송) 첫 요청이 버전을 올리므로 두 번째는 409 `ORDER_037` 이다 —
   FE 는 상세를 다시 읽어 `status` · `lastDecision` 으로 이미 처리됐는지 본다. 스케줄러 · 늦은 환불 결과 · 다른 운영자와 겹치면 `@Version` 저장에서 이긴 한쪽만 커밋하고 진 쪽은 409
   `ORDER_037` 이다. 종결 실패 상태에는 자동 처리 lease 가 없어(다음 시각 없음) 다시 시도의 `ORDER_039` 검사는 하지 않는다.
-- **한계 (#17 A3)** — 수동 확정은 **payment-service 에 알리지 않는다.** 결제 쪽 취소 원장(`payment_cancel`)은 거절(`REJECTED`) · 미확인(`PENDING`), 결제는 `DONE` 그대로 남아
-  order 의 `REFUNDED` 와 갈라진다 — 결제 어드민의 환불 실패 목록에 계속 보인다(`payment-guide.md` 어드민 조회 절). 결제 쪽 장부 정합은 #693 이다.
+  수동 확정의 두 번째 요청은 잠금 없는 자격 확인에서 409 `ORDER_037` 이라 payment 를 부르지 않는다. 동시에 온 두 요청이 모두 자격 확인을 지나면 payment 는 둘 다 같은
+  기록(`RECORDED`, 기록 1건)으로 답하고 확정의 주문 잠금 · 버전에서 한쪽만 이긴다(진 쪽 `ORDER_037`, #693).
+- **한계 (#17 A3 · #693)** — 수동 확정은 payment 원장에 외부 확인 환불(`EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED`)을 먼저 남긴 뒤 order 를 커밋한다 — 둘 사이에서 order 확정이
+  지면 payment 에는 기록, order 는 `REFUND_FAILED` 로 남는다(같은 동작을 다시 하면 맞춰진다). 그 사이 다른 대표가 같은 취소를 거절했으면 다시 해도 맞춰지지 않아 결제 관리 화면과
+  대조한다(`payment-guide.md` §8 "외부 확인 환불 기록 명령"의 대사). 503 `ORDER_063` 뒤 운영자가 다시 누르지 않아 남는 갈라짐은 지금 수동 대사로만 찾는다 — 주기 대사는
+  후속 #910 이다. 감사 `CLAIM_REFUND_CONFIRM` 은 대상 `claim:{id}` 그대로이고 신고 · 원장 경로는 order 로그에만 남는다.
   같은 claimId 로 늦게 온 환불 성공은 이미 환불 이후 단계라 반영하지 않는다(복원 재진입 없음).
   감사(`CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE`)에는 사유 원문을 넣지 않는다. 사유는 클레임 결정 칸(마지막 결정만)과, 확정이 주문을 취소 완료로 바꾼 경우의 주문 이력에만 남는다.
   사유는 클레임 상세를 볼 수 있는 `ORDER_READ`(STAFF 포함)에게 보이므로 고객 개인정보 · 계좌번호를 적지 않는다.
