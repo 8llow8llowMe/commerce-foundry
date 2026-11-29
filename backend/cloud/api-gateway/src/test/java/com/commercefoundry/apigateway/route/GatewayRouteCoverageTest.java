@@ -91,6 +91,7 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/claims", "order-service"),
         new Sample("/api/v1/payments/webhooks/toss", "payment-service"),
         new Sample("/api/v1/admin/payments/1", "payment-service"),
+        new Sample("/api/v1/admin/settlements/mismatches", "payment-service"),
         new Sample("/api/v1/deliveries/1", "delivery-service"),
         new Sample("/api/v1/shipping-fees", "delivery-service"),
         new Sample("/api/v1/admin/deliveries/1", "delivery-service"),

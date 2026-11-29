@@ -32,9 +32,14 @@ class PaymentAdminAuthorizationMappingTest {
 
     private static final String ADMIN_PREFIX = "/api/v1/admin";
 
-    /** 결제 목록은 금액 · 결제 수단 · PG 회신을 보는 정산 업무라 SETTLEMENT_READ — MANAGER · STAFF 는 403. */
+    /**
+     * 결제 목록은 금액 · 결제 수단 · PG 회신을 보는 정산 업무라 SETTLEMENT_READ — MANAGER · STAFF 는 403.
+     * 정산 매출일 요약 · 불일치 목록(#219 PR3a)도 PG 금액 · 수수료를 보는 같은 정산 업무다.
+     */
     private static final Map<String, String> EXPECTED = Map.ofEntries(
-        Map.entry("GET /api/v1/admin/payments", AdminAuthority.SETTLEMENT_READ)
+        Map.entry("GET /api/v1/admin/payments", AdminAuthority.SETTLEMENT_READ),
+        Map.entry("GET /api/v1/admin/settlements", AdminAuthority.SETTLEMENT_READ),
+        Map.entry("GET /api/v1/admin/settlements/mismatches", AdminAuthority.SETTLEMENT_READ)
     );
 
     @Autowired

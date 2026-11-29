@@ -13,6 +13,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
@@ -31,6 +32,8 @@ import lombok.NoArgsConstructor;
     name = "settlement_mismatch",
     comment = "정산 대사 불일치 (결제키 · 종류마다 한 행)",
     uniqueConstraints = @UniqueConstraint(name = "uk_settlement_mismatch_payment_key_type", columnNames = {"payment_key", "type"}),
+    // 어드민 불일치 목록(#219 PR3a)의 처리 상태 필터 + 최신 발견순 정렬. 종류 · 매출일 필터는 상태로 좁힌 뒤 거른다 — 불일치는 운영자가 닫아 가는 소수 행이다.
+    indexes = @Index(name = "idx_settlement_mismatch_status_detected_at", columnList = "status, detected_at"),
     check = {
         @CheckConstraint(name = "ck_settlement_mismatch_resolution_status",
             constraint = "(status = 'OPEN' and resolution is null and resolved_at is null)"

@@ -6,9 +6,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.PgSettlementItemEntity;
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.SettlementMismatchEntity;
+import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.repository.custom.SettlementMismatchCustomRepositoryImpl;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementErrorCode;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementException;
+import com.commercefoundry.domainlayer.settlement.application.model.SettlementMismatchSearchCriteria;
+import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementAdminQueryPort;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementDayRepositoryPort;
+import com.commercefoundry.domainlayer.settlement.application.port.out.query.SettlementDayAdminQueryResult;
+import com.commercefoundry.domainlayer.settlement.application.port.out.query.SettlementMismatchAdminQueryResult;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementItemRepositoryPort;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementMismatchRepositoryPort;
 import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
@@ -17,6 +22,7 @@ import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDay;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDayStatus;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDetection;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatch;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchResolution;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchStatus;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchType;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementPaymentMethod;
@@ -39,6 +45,7 @@ import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.Page;
 import org.springframework.test.context.TestPropertySource;
 
 /**
@@ -47,7 +54,8 @@ import org.springframework.test.context.TestPropertySource;
  */
 @DataJpaTest
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, SettlementItemRepositoryAdapter.class, SettlementDayRepositoryAdapter.class,
-    SettlementMismatchRepositoryAdapter.class, SettlementPersistenceContract.Ids.class})
+    SettlementMismatchRepositoryAdapter.class, SettlementAdminQueryAdapter.class, SettlementMismatchCustomRepositoryImpl.class,
+    SettlementPersistenceContract.Ids.class})
 @TestPropertySource(properties = {"spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
 abstract class SettlementPersistenceContract {
 
@@ -60,6 +68,7 @@ abstract class SettlementPersistenceContract {
     @Autowired SettlementItemRepositoryPort itemPort;
     @Autowired SettlementDayRepositoryPort dayPort;
     @Autowired SettlementMismatchRepositoryPort mismatchPort;
+    @Autowired SettlementAdminQueryPort adminQueryPort;
     @Autowired DataSource dataSource;
 
     @Test
@@ -210,6 +219,135 @@ abstract class SettlementPersistenceContract {
         assertThat(mismatchPort.findByPaymentKeys(beyondChunk("tgen_contract_0003", "tgen_contract_0001"))).extracting(SettlementMismatch::id)
             .containsExactly(32L, 33L, 31L);
         assertThat(mismatchPort.findByPaymentKeys(List.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("어드민 요약 — 매출일 범위(양 끝 포함) · 통화로 거르고 매출일 내림차순이다. 행이 없는 날짜는 비운다")
+    void adminDaysFilterByRangeAndCurrencyAndSortDescending() {
+        dayPort.save(SettlementDay.claimed(201L, SOLD_DATE.minusDays(2), CurrencyCode.KRW, RUN, NOW));
+        SettlementDay second = dayPort.save(SettlementDay.claimed(202L, SOLD_DATE.minusDays(1), CurrencyCode.KRW, RUN, NOW));
+        dayPort.save(second.collected(RUN, summary(2, 100_000), NOW.plusSeconds(5)));
+        SettlementDay third = dayPort.save(SettlementDay.claimed(203L, SOLD_DATE, CurrencyCode.KRW, RUN, NOW));
+        SettlementDay thirdCollected = dayPort.save(third.collected(RUN, new SettlementCollectionSummary(4, -9_000, 300, -9_300, CurrencyCode.KRW),
+            NOW.plusSeconds(5)));
+        dayPort.save(thirdCollected.reconcile(RUN, 3, NOW.plusSeconds(6)));
+        dayPort.save(SettlementDay.claimed(204L, SOLD_DATE, CurrencyCode.USD, OTHER_RUN, NOW));
+        dayPort.save(SettlementDay.claimed(205L, SOLD_DATE.plusDays(10), CurrencyCode.KRW, RUN, NOW));
+        em.flush();
+        em.clear();
+
+        List<SettlementDayAdminQueryResult> days = adminQueryPort.findDays(SOLD_DATE.minusDays(2), SOLD_DATE, CurrencyCode.KRW);
+
+        assertThat(days).extracting(SettlementDayAdminQueryResult::soldDate).containsExactly(SOLD_DATE, SOLD_DATE.minusDays(1), SOLD_DATE.minusDays(2));
+        SettlementDayAdminQueryResult reconciled = days.getFirst();
+        assertThat(reconciled.status()).isEqualTo(SettlementDayStatus.RECONCILED);
+        assertThat(reconciled.itemCount()).isEqualTo(4);
+        assertThat(reconciled.pgAmountTotal()).isEqualTo(-9_000);
+        assertThat(reconciled.feeTotal()).isEqualTo(300);
+        assertThat(reconciled.payOutTotal()).isEqualTo(-9_300);
+        assertThat(reconciled.mismatchCount()).isEqualTo(3);
+        assertThat(reconciled.collectedAt()).isEqualTo(NOW.plusSeconds(5));
+        assertThat(reconciled.reconciledAt()).isEqualTo(NOW.plusSeconds(6));
+        assertThat(days.getLast().status()).as("수집 전 행은 시각이 비어 있다").isEqualTo(SettlementDayStatus.COLLECTING);
+        assertThat(days.getLast().collectedAt()).isNull();
+        assertThat(adminQueryPort.findDays(SOLD_DATE.minusDays(1), SOLD_DATE.minusDays(1), CurrencyCode.KRW)).hasSize(1);
+        assertThat(adminQueryPort.findDays(SOLD_DATE.plusDays(1), SOLD_DATE.plusDays(9), CurrencyCode.KRW)).isEmpty();
+        assertThat(adminQueryPort.findDays(SOLD_DATE, SOLD_DATE, CurrencyCode.USD)).singleElement()
+            .satisfies(usd -> assertThat(usd.currency()).isEqualTo(CurrencyCode.USD));
+    }
+
+    @Test
+    @DisplayName("어드민 불일치 목록 — 상태 · 종류 · 매출일 범위 필터는 AND 이고, 발견 시각 내림차순에 같으면 아이디 내림차순이며 전체 건수는 같은 조건이다")
+    void adminMismatchFiltersSortingAndPaging() {
+        seedMismatches();
+
+        assertThat(ids(search(null, null, null, null, 0, 20))).containsExactly(104L, 103L, 102L, 101L);
+        assertThat(ids(search(SettlementMismatchStatus.OPEN, null, null, null, 0, 20))).containsExactly(104L, 103L, 102L);
+        assertThat(ids(search(SettlementMismatchStatus.RESOLVED, null, null, null, 0, 20))).containsExactly(101L);
+        assertThat(ids(search(null, SettlementMismatchType.AMOUNT, null, null, 0, 20))).containsExactly(103L, 101L);
+        assertThat(ids(search(SettlementMismatchStatus.OPEN, SettlementMismatchType.AMOUNT, null, null, 0, 20))).containsExactly(103L);
+        assertThat(ids(search(null, null, SOLD_DATE.minusDays(1), SOLD_DATE, 0, 20))).containsExactly(104L, 103L, 102L);
+        assertThat(ids(search(null, null, SOLD_DATE, SOLD_DATE, 0, 20))).containsExactly(104L, 103L);
+        assertThat(ids(search(SettlementMismatchStatus.OPEN, SettlementMismatchType.AMOUNT, SOLD_DATE.minusDays(2), SOLD_DATE.minusDays(2), 0, 20))).isEmpty();
+        assertThat(search(null, null, SOLD_DATE.plusDays(1), SOLD_DATE.plusDays(5), 0, 20).getTotalElements()).isZero();
+    }
+
+    @Test
+    @DisplayName("어드민 불일치 목록 — 페이지는 같은 정렬을 이어 가고 뒤쪽 빈 페이지도 필터 전체 건수를 돌려준다")
+    void adminMismatchPagingKeepsOrderAndTotal() {
+        seedMismatches();
+
+        Page<SettlementMismatchAdminQueryResult> first = search(null, null, null, null, 0, 2);
+        Page<SettlementMismatchAdminQueryResult> second = search(null, null, null, null, 1, 2);
+        Page<SettlementMismatchAdminQueryResult> beyond = search(null, null, null, null, 5, 2);
+        Page<SettlementMismatchAdminQueryResult> openSecond = search(SettlementMismatchStatus.OPEN, null, null, null, 1, 2);
+
+        assertThat(ids(first)).containsExactly(104L, 103L);
+        assertThat(ids(second)).containsExactly(102L, 101L);
+        assertThat(first.getTotalElements()).isEqualTo(4);
+        assertThat(first.getTotalPages()).isEqualTo(2);
+        assertThat(beyond.getContent()).isEmpty();
+        assertThat(beyond.getTotalElements()).as("뒤쪽 빈 페이지도 전체 건수").isEqualTo(4);
+        assertThat(ids(openSecond)).containsExactly(102L);
+        assertThat(openSecond.getTotalElements()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("어드민 불일치 목록 — 필요한 칸만 읽는다: 결제 기록 누락은 결제 아이디가 null 이고 해결 행은 해결 방법 · 시각이 있다")
+    void adminMismatchRowsCarryOnlyNeededColumns() {
+        seedMismatches();
+
+        List<SettlementMismatchAdminQueryResult> rows = search(null, null, null, null, 0, 20).getContent();
+
+        SettlementMismatchAdminQueryResult ledgerMissing = rows.getFirst();
+        assertThat(ledgerMissing.id()).isEqualTo(104L);
+        assertThat(ledgerMissing.paymentKey()).isEqualTo("tgen_contract_0004");
+        assertThat(ledgerMissing.paymentId()).isNull();
+        assertThat(ledgerMissing.type()).isEqualTo(SettlementMismatchType.MISSING_IN_LEDGER);
+        assertThat(ledgerMissing.status()).isEqualTo(SettlementMismatchStatus.OPEN);
+        assertThat(ledgerMissing.resolution()).isNull();
+        assertThat(ledgerMissing.resolvedAt()).isNull();
+        assertThat(ledgerMissing.actualAmount()).isEqualTo(-5_000);
+        SettlementMismatchAdminQueryResult cleared = rows.getLast();
+        assertThat(cleared.id()).isEqualTo(101L);
+        assertThat(cleared.paymentId()).isEqualTo(9_000_000_001L);
+        assertThat(cleared.expectedAmount()).isEqualTo(129_000);
+        assertThat(cleared.actualAmount()).isEqualTo(100_000);
+        assertThat(cleared.currency()).isEqualTo(CurrencyCode.KRW);
+        assertThat(cleared.resolution()).isEqualTo(SettlementMismatchResolution.AUTO_CLEARED);
+        assertThat(cleared.detectedAt()).isEqualTo(NOW);
+        assertThat(cleared.resolvedAt()).isEqualTo(NOW.plusSeconds(60));
+    }
+
+    /**
+     * 101 AMOUNT 11-18 NOW (해결) · 102 STATUS 11-19 NOW+10s · 103 AMOUNT 11-20 NOW+10s(102 와 같은 시각) · 104 MISSING_IN_LEDGER 11-20 NOW+20s.
+     * 발견 시각 내림차순에 같은 시각은 아이디 내림차순이라 목록 순서는 104 · 103 · 102 · 101 이다.
+     */
+    private void seedMismatches() {
+        SettlementMismatch cleared = SettlementMismatch.open(101L, SOLD_DATE.minusDays(2),
+            new SettlementDetection("tgen_contract_0001", 9_000_000_001L, SettlementMismatchType.AMOUNT, 129_000, 100_000), CurrencyCode.KRW, NOW);
+        SettlementMismatch statusOnly = SettlementMismatch.open(102L, SOLD_DATE.minusDays(1),
+            new SettlementDetection("tgen_contract_0002", 9_000_000_002L, SettlementMismatchType.STATUS, 0, 129_000), CurrencyCode.KRW, NOW.plusSeconds(10));
+        SettlementMismatch amount = SettlementMismatch.open(103L, SOLD_DATE,
+            new SettlementDetection("tgen_contract_0003", 9_000_000_003L, SettlementMismatchType.AMOUNT, 129_000, 100_000), CurrencyCode.KRW, NOW.plusSeconds(10));
+        SettlementMismatch orphan = SettlementMismatch.open(104L, SOLD_DATE,
+            new SettlementDetection("tgen_contract_0004", null, SettlementMismatchType.MISSING_IN_LEDGER, 0, -5_000), CurrencyCode.KRW, NOW.plusSeconds(20));
+        mismatchPort.saveAll(List.of(cleared, statusOnly, amount, orphan));
+        em.flush();
+        em.clear();
+        SettlementMismatch loaded = mismatchPort.findByPaymentKeys(List.of("tgen_contract_0001")).getFirst();
+        mismatchPort.saveAll(List.of(loaded.autoClear(NOW.plusSeconds(60))));
+        em.flush();
+        em.clear();
+    }
+
+    private Page<SettlementMismatchAdminQueryResult> search(SettlementMismatchStatus status, SettlementMismatchType type, LocalDate from, LocalDate to, int page,
+        int size) {
+        return adminQueryPort.searchMismatches(new SettlementMismatchSearchCriteria(status, type, from, to, page, size));
+    }
+
+    private static List<Long> ids(Page<SettlementMismatchAdminQueryResult> page) {
+        return page.getContent().stream().map(SettlementMismatchAdminQueryResult::id).toList();
     }
 
     static PgSettlementItem item(String transactionKey, String paymentKey, LocalDate soldDate, long amount) {

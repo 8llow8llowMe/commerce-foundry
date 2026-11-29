@@ -26,7 +26,7 @@ public enum ServiceRoute {
         "/api/v1/admin/orders/**", "/api/v1/admin/claims/**"),
     PAYMENT("payment-service",
         "/api/v1/payments/**",
-        "/api/v1/admin/payments/**"),
+        "/api/v1/admin/payments/**", "/api/v1/admin/settlements/**"),
     DELIVERY("delivery-service",
         "/api/v1/deliveries/**", "/api/v1/shipping-fees/**",
         "/api/v1/admin/deliveries/**", "/api/v1/admin/shipping-policies/**"),

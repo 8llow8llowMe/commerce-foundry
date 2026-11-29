@@ -5,6 +5,16 @@ public final class SettlementValidationMessage {
 
     public static final String SOLD_DATE_REQUIRED = "SETTLEMENT_101:매출일은 필수입니다.";
 
+    // 어드민 정산 조회 (GET /api/v1/admin/settlements · /mismatches, #219 PR3a) — 102 는 SettlementErrorCode 가 쓴다. 필수 · 형식 오류는 핸들러가 이 코드로 답한다
+    public static final String QUERY_FROM_REQUIRED = "SETTLEMENT_103:조회 시작일은 필수입니다.";
+    public static final String QUERY_FROM_FORMAT = "SETTLEMENT_104:조회 시작일 형식이 올바르지 않습니다. 2026-11-20 처럼 입력해 주세요.";
+    public static final String QUERY_TO_REQUIRED = "SETTLEMENT_105:조회 종료일은 필수입니다.";
+    public static final String QUERY_TO_FORMAT = "SETTLEMENT_106:조회 종료일 형식이 올바르지 않습니다. 2026-11-20 처럼 입력해 주세요.";
+    public static final String PAGE_MIN = "SETTLEMENT_107:페이지는 0 이상이어야 합니다.";
+    public static final String SIZE_RANGE = "SETTLEMENT_108:페이지 크기는 1~100이어야 합니다.";
+    public static final String MISMATCH_STATUS_INVALID = "SETTLEMENT_109:처리 상태 값이 올바르지 않습니다.";
+    public static final String MISMATCH_TYPE_INVALID = "SETTLEMENT_110:불일치 종류 값이 올바르지 않습니다.";
+
     private SettlementValidationMessage() {
     }
 }
