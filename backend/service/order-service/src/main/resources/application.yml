@@ -243,6 +243,9 @@ order:
   # max-backoff × max-attempts 가 14일(payment 취소 키 유효 기간)을 넘으면 기동하지 않는다. 스케줄러는 #16 PR-2a-2 에서 붙는다
   cancellation:
     allow-while-making: false
+    # 결제 후 고객 부분 취소(#684). 기본 OFF — 켜는 순서는 deploy-guide "결제 후 부분 취소 켜기"(payment DDL · 배포 → order 배포 → 재시도 스케줄러 → 이 값).
+    # 재시도 스케줄러(retry.enabled)가 꺼져 있으면 이 값과 무관하게 받지 않는다(503 ORDER_035)
+    partial-enabled: false
     retry:
       enabled: false
       interval: 1m

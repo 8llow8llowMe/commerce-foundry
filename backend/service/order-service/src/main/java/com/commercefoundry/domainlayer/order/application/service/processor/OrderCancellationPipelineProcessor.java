@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.order.application.exception.StockReservat
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.model.CancellationStepOutcome;
+import com.commercefoundry.domainlayer.order.application.port.out.CancellationMetricsPort;
 import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
 import com.commercefoundry.domainlayer.order.application.port.out.StockRestorationPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
@@ -48,6 +49,7 @@ public class OrderCancellationPipelineProcessor {
     private final OrderCancellationProcessor orderCancellationProcessor;
     private final PaymentCancelPort paymentCancelPort;
     private final StockRestorationPort stockRestorationPort;
+    private final CancellationMetricsPort cancellationMetricsPort;
 
     /**
      * 클레임 상태에 맞는 남은 단계를 실행한다. 실패 · 복원 결과의 낙관적 충돌은 멈추지만, 확정 환불은 동일 요청 검증 후 두 번의 CAS와 짧은 행 잠금 경계를 쓴다.
@@ -67,6 +69,7 @@ public class OrderCancellationPipelineProcessor {
                     return current;
                 }
                 current = recorded.get();
+                alertIfUnsettled(current);
             }
             if (current.status() == Claim.Status.REFUNDED) {
                 Order order = orderCancellationProcessor.getOrder(current.orderId());
@@ -121,6 +124,22 @@ public class OrderCancellationPipelineProcessor {
         } catch (RuntimeException failure) {
             throw new OrderException(OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE, failure);
         }
+    }
+
+    /**
+     * 데이터 이상 경보 (#684 PR-4 머지 조건 ②) — 이번 실행의 환불 확정 반영(tx2)이 취소 클레임을 {@code RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)} 로 닫았으면
+     * (환불은 나갔는데 주문을 정리하지 못했다 — 주문은 취소 요청에 갇혀 출고가 보류된다) 고정 표지 ERROR 로그(아이디만)와 지표를 남긴다. 커밋된 결과만 본다 —
+     * 저장에서 진 반영은 여기 오지 않는다. 수습 절차는 #695 다. 반품의 같은 실패는 주문이 반품 요청에 머물러 출고와 무관해 세지 않는다.
+     */
+    private void alertIfUnsettled(Claim recorded) {
+        if (recorded.type() != Claim.Type.CANCELLATION || recorded.status() != Claim.Status.RESTORATION_FAILED
+            || !OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED.equals(recorded.failureCode())) {
+            return;
+        }
+        boolean partial = !Claim.isReservedCancellationKey(recorded.orderId(), recorded.requestKey());
+        log.error("CANCELLATION_UNSETTLED refunded cancellation could not settle its order, shipment on hold, operator recovery required (#695). claimId={}, "
+            + "orderId={}, paymentId={}, partial={}", recorded.id(), recorded.orderId(), recorded.paymentId(), partial);
+        cancellationMetricsPort.recordUnsettledCancellation(partial);
     }
 
     /**

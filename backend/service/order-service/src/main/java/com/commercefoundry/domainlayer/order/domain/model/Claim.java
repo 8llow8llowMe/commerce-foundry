@@ -62,8 +62,8 @@ public record Claim(
     public static final String RESTORATION_UNCONFIRMED = "RESTORATION_UNCONFIRMED";
 
     /**
-     * 결제 취소 불가 · 겹침(payment {@code PAYMENT_016}) — 반품에서는 같은 결제의 다른 환불에 막힌 것일 수 있어 거절이 아니라 막힘으로 본다
-     * ({@link #isRefundWaiting}, #17 B2b). 원격 코드 그대로 실패 코드에 저장된다.
+     * 결제 취소 불가 · 겹침(payment {@code PAYMENT_016}) — 같은 결제의 다른 환불에 막힌 것일 수 있어 거절이 아니라 막힘으로 본다
+     * ({@link #isRefundWaiting}, 반품 #17 B2b · 취소 #684 PR-4). 원격 코드 그대로 실패 코드에 저장된다.
      */
     public static final String REFUND_BLOCKED_CODE = "PAYMENT_016";
 
@@ -252,6 +252,33 @@ public record Claim(
         }
         return new Claim(id, order.id(), requestKey, Type.CANCELLATION, Status.REQUESTED, refund, paymentId, 0,
             nextAttemptAt.truncatedTo(ChronoUnit.MICROS), null, items, null, null);
+    }
+
+    /**
+     * 결제 후 고객 부분 취소 클레임 (#684 PR-4) — 환불액을 받지 않고 이 안에서 {@link CancellationRefundPolicy#breakdown} 으로 계산한다(수량과 환불액이 갈라진
+     * 클레임을 만들 수 없게). 누적 수량(이미 취소에 잡힌 수량 + 이번 수량 ≤ 주문 수량) · 0 이하 환불 · 결정적 전체 취소 키도 여기서 거부한다.
+     * 고객 응답의 오류 코드(ORDER_047~051)는 부르는 쪽이 같은 주문 잠금 안에서 먼저 판정한다 — 여기 거부는 그 판정이 빠졌을 때의 불변식이다.
+     * 주문 상태 판정(결제 완료만)은 {@link Order#requestPartialCancellation()} 이 한다.
+     *
+     * @param requestKey 고객 멱등 키 — 결정적 전체 취소 키({@link #isReservedCancellationKey})면 거부한다(같은 행을 전체 취소 재생이 읽는다)
+     * @param alreadyCanceled 이미 취소에 잡힌 항목별 수량(거절 밖 취소 클레임의 항목 합, 0 이상). 없으면 빈 맵
+     * @param toCancel 이번에 취소할 항목별 수량(1 이상)
+     * @throws IllegalArgumentException 결정적 키 · 주문에 없는 항목 · 0 이하 수량 · 주문 수량을 넘는 누적 취소 · 0 이하 환불액 · 그 밖의 수량 맵 팩토리 거부
+     */
+    public static Claim requestPartialCancellation(
+        long id, Order order, UUID requestKey, Map<Long, Integer> alreadyCanceled, Map<Long, Integer> toCancel, long paymentId, OrderCancelReason reason,
+        LongSupplier itemIdGenerator, Instant now, Duration lease
+    ) {
+        Objects.requireNonNull(order, "order");
+        Objects.requireNonNull(requestKey, "requestKey");
+        if (isReservedCancellationKey(order.id(), requestKey)) {
+            throw new IllegalArgumentException("결정적 전체 취소 키로는 부분 취소를 만들지 않습니다: orderId=" + order.id());
+        }
+        CancellationRefundPolicy.RefundBreakdown breakdown = CancellationRefundPolicy.breakdown(order, alreadyCanceled, toCancel);
+        if (!breakdown.isPayable()) {
+            throw new IllegalArgumentException("환불액이 0 이하인 부분 취소는 만들지 않습니다: orderId=" + order.id());
+        }
+        return requestCancellation(id, order, requestKey, toCancel, paymentId, breakdown.toRefund().toMoney(), reason, itemIdGenerator, now, lease);
     }
 
     /**
@@ -540,7 +567,7 @@ public record Claim(
     }
 
     /**
-     * 운영자 재시도로 종결 실패를 그 단계의 대기 상태로 다시 연다 (#17 A2b, 반품 B2b) — REFUND_FAILED({@link #REFUND_UNCONFIRMED} · 반품의 {@link #REFUND_BLOCKED_CODE})
+     * 운영자 재시도로 종결 실패를 그 단계의 대기 상태로 다시 연다 (#17 A2b, 반품 B2b) — REFUND_FAILED({@link #REFUND_UNCONFIRMED} · 막힘 {@link #REFUND_BLOCKED_CODE})
      * → 유형별 환불 대기(취소 REQUESTED · 반품 APPROVED), RESTORATION_FAILED → REFUNDED.
      * 실패 코드는 지우고 다음 시각을 {@code until}(선점 lease)로 둔다. 같은 클레임 아이디 · 저장된 결제 · 금액으로 다시 보내므로 원격은 멱등이다.
      *
@@ -564,25 +591,24 @@ public record Claim(
     }
 
     /**
-     * 결제사의 종결 거절로 닫힌 환불 실패인가 — 결과 미확인({@link #REFUND_UNCONFIRMED})과 달리 다시 보내도 같은 거절이다 (#17). 반품도 같지만(#17 B2a)
-     * 반품의 {@link #REFUND_BLOCKED_CODE} 는 거절이 아니라 {@linkplain #isRefundWaiting 막힘}이다(#17 B2b).
+     * 결제사의 종결 거절로 닫힌 환불 실패인가 — 결과 미확인({@link #REFUND_UNCONFIRMED})과 달리 다시 보내도 같은 거절이다 (#17). 반품도 같다(#17 B2a).
+     * {@link #REFUND_BLOCKED_CODE} 는 두 유형 모두 거절이 아니라 {@linkplain #isRefundWaiting 막힘}이다(반품 #17 B2b · 취소 #684 PR-4).
      */
     public boolean isRefundRejected() {
         return status == Status.REFUND_FAILED && !REFUND_UNCONFIRMED.equals(failureCode) && !isRefundWaiting();
     }
 
     /**
-     * 반품 환불이 같은 결제의 다른 환불에 막혀 나가지 않았을 수 있는가 (#17 B2b) — 반품은 한 결제에 클레임이 여럿이라, 다른 claimId 의 결제 취소가 아직
-     * 처리 중(payment 원장 PENDING)이면 payment 는 이 클레임의 행을 만들지 않고 {@code PAYMENT_016} 을 준다(일시적 겹침). order 는 payment 원장을 읽지 못해
-     * 겹침과 이 클레임 자체의 거절을 가르지 못하므로, 돈이 나가지 않았다고 보고 <b>다시 시도</b>(같은 claimId — 겹침이 풀리면 환불, 진짜 거절이면 다시 016 이라 무해)를
-     * 정본 경로로 둔다. 수동 환불 확정은 결제 취소 키 기한이 닫힌 뒤에만 받는다(결과 미확인과 같다).
+     * 환불이 같은 결제의 다른 환불에 막혀 나가지 않았을 수 있는가 (반품 #17 B2b · 취소 #684 PR-4) — 한 결제에 클레임이 여럿이라(반품 · 부분 취소), 다른 claimId 의
+     * 결제 취소가 아직 처리 중(payment 원장 PENDING)이면 payment 는 이 클레임의 행을 만들지 않고 {@code PAYMENT_016} 을 준다(일시적 겹침). order 는 payment 원장을
+     * 읽지 못해 겹침과 이 클레임 자체의 거절을 가르지 못하므로, 돈이 나가지 않았다고 보고 <b>다시 시도</b>(같은 claimId — 겹침이 풀리면 환불, 진짜 거절이면 다시
+     * 016 이라 무해)를 정본 경로로 둔다. 수동 환불 확정은 결제 취소 키 기한이 닫힌 뒤에만 받고(결과 미확인과 같다), 취소 거절(#17 A4) 후보가 아니다.
      *
-     * <p>취소 클레임의 016 은 지금 그대로 거절로 분류한다. 전에는 "결제 후 취소는 주문당 하나라 겹침이 없다"가 근거였지만 부분 취소(#684)부터는 한 주문 · 한 결제에
-     * 취소 클레임이 여럿이라 이 전제가 맞지 않는다 — 앞 부분 취소의 payment 원장이 PENDING 으로 남으면(수동 확정 등) 다음 취소의 016 도 겹침일 수 있다.
-     * 취소의 016 을 막힘으로 볼지는 고객 부분 취소 API(#684 PR-4)의 머지 조건이다({@code order-flow-guide.md} §1-4 "알려진 한계"). 동작은 아직 바꾸지 않았다.
+     * <p>취소도 같다(#684 PR-4 머지 조건, 결정 2026-11-29) — 앞 부분 취소가 수동 확정으로 payment 원장 PENDING 인 채 다음 취소가 016 을 받으면, 이것을 거절로
+     * 분류하는 순간 기한 안에 수동 확정만 열려 <b>환불 없이 취소 완료</b>가 될 수 있다. 전에는 "결제 후 취소는 주문당 하나라 겹침이 없다"가 거절 분류의 근거였다.
      */
     public boolean isRefundWaiting() {
-        return type == Type.RETURN && status == Status.REFUND_FAILED && REFUND_BLOCKED_CODE.equals(failureCode);
+        return status == Status.REFUND_FAILED && REFUND_BLOCKED_CODE.equals(failureCode);
     }
 
     /**

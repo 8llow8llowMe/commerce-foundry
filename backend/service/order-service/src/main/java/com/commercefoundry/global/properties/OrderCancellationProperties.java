@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.Objects;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.NestedConfigurationProperty;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
@@ -11,14 +12,24 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param allowWhileMaking 제작 중(MAKING) 주문도 고객이 취소할 수 있는가. 기본 false — 맞춤 제작이 들어간 뒤의 취소는 운영자가 본다
  * @param retry 환불 · 재고 복원 재시도 스케줄러
+ * @param partialEnabled 결제 후 고객 부분 취소를 받는가 (#684, {@code order.cancellation.partial-enabled}). 기본 false — 켜는 순서는 {@code deploy-guide.md}
+ *     "결제 후 부분 취소 켜기"다. 켜도 재시도 스케줄러가 꺼져 있으면 받지 않는다({@link #partialCancellationOpen()})
  */
 @ConfigurationProperties("order.cancellation")
 public record OrderCancellationProperties(
     @DefaultValue("false") boolean allowWhileMaking,
-    @DefaultValue @NestedConfigurationProperty Retry retry
+    @DefaultValue @NestedConfigurationProperty Retry retry,
+    @DefaultValue("false") boolean partialEnabled
 ) {
+    /** 바인딩은 이 생성자로만 한다 — 아래 호환 생성자(부분 취소 꺼짐)는 시험 · 직접 생성용이다. */
+    @ConstructorBinding
     public OrderCancellationProperties {
         Objects.requireNonNull(retry, "retry");
+    }
+
+    /** 부분 취소 플래그 전의 생성자 호환 — 부분 취소는 꺼져 있다. */
+    public OrderCancellationProperties(boolean allowWhileMaking, Retry retry) {
+        this(allowWhileMaking, retry, false);
     }
 
     /**
@@ -27,6 +38,14 @@ public record OrderCancellationProperties(
      */
     public boolean paidCancellationOpen() {
         return retry.enabled();
+    }
+
+    /**
+     * 결제 후 고객 부분 취소를 받는가 (#684) — 부분 취소 플래그와 결제 후 취소 게이트({@link #paidCancellationOpen()})가 둘 다 열려 있을 때만이다.
+     * 닫혀 있으면 부분 취소 접수는 503 {@code ORDER_035} 다(이미 받은 같은 키의 재생은 된다).
+     */
+    public boolean partialCancellationOpen() {
+        return partialEnabled && paidCancellationOpen();
     }
 
     /**

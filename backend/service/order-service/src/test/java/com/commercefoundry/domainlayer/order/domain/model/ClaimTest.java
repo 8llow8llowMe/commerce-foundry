@@ -386,7 +386,7 @@ class ClaimTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"PAYMENT_016", "PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
+    @ValueSource(strings = {"PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
     @DisplayName("취소 거절 — 결제사가 거절한 저장된 REFUND_FAILED 취소만 REJECTED(다음 시각 · 실패 코드 없음)로 가고, 결제 · 환불액 · 횟수는 두며 결정에 직전 실패 코드를 남긴다 (#17 A4)")
     void rejectCancellation(String code) {
         Claim failed = requested().retryLater(NOW, MINUTE, HOUR).failRefund(code);
@@ -425,19 +425,24 @@ class ClaimTest {
                 .isInstanceOf(IllegalStateException.class);
         }
 
-        Claim failed = requested().failRefund("PAYMENT_016");
+        Claim failed = requested().failRefund("PAYMENT_017");
         assertThatThrownBy(() -> failed.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_019")))
             .as("화면이 본 실패와 지금 실패가 다르다").isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> failed.rejectCancellation(new Claim.Decision("확인", 9, NOW, null)))
             .as("직전 실패 코드 없는 결정").isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> failed.rejectCancellation(null)).isInstanceOf(NullPointerException.class);
-        Claim rejected = failed.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_016"));
-        assertThatThrownBy(() -> rejected.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_016"))).as("이미 거절")
+        Claim rejected = failed.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_017"));
+        assertThatThrownBy(() -> rejected.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_017"))).as("이미 거절")
+            .isInstanceOf(IllegalStateException.class);
+
+        // #684 PR-4 — 취소의 막힘(016)은 결제사 거절이 아니다 — 무환불을 확인해도 거절하지 않고 다시 시도로 간다
+        Claim blocked = requested().failRefund(Claim.REFUND_BLOCKED_CODE);
+        assertThatThrownBy(() -> blocked.rejectCancellation(new Claim.Decision("확인", 9, NOW, Claim.REFUND_BLOCKED_CODE))).as("취소 막힘")
             .isInstanceOf(IllegalStateException.class);
 
         Claim unsaved = new Claim(failed.id(), failed.orderId(), failed.requestKey(), failed.type(), failed.status(), failed.expectedRefund(), failed.paymentId(),
-            0, null, "PAYMENT_016", failed.items(), null, null);
-        assertThatThrownBy(() -> unsaved.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_016"))).isInstanceOf(IllegalStateException.class);
+            0, null, "PAYMENT_017", failed.items(), null, null);
+        assertThatThrownBy(() -> unsaved.rejectCancellation(new Claim.Decision("확인", 9, NOW, "PAYMENT_017"))).isInstanceOf(IllegalStateException.class);
 
         Claim.ReturnApproval approval = new Claim.ReturnApproval(CUSTOMER, true, krw(0), 9, NOW);
         for (String code : List.of("PAYMENT_017", Claim.REFUND_BLOCKED_CODE)) {

@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.order.application.exception.StockReservat
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.model.CancellationStepOutcome;
+import com.commercefoundry.domainlayer.order.application.port.out.CancellationMetricsPort;
 import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
 import com.commercefoundry.domainlayer.order.application.port.out.StockRestorationPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
@@ -53,7 +54,8 @@ class OrderCancellationPipelineProcessorTest {
     private final OrderCancellationProcessor processor = mock(OrderCancellationProcessor.class);
     private final PaymentCancelPort paymentCancelPort = mock(PaymentCancelPort.class);
     private final StockRestorationPort stockRestorationPort = mock(StockRestorationPort.class);
-    private final OrderCancellationPipelineProcessor pipeline = new OrderCancellationPipelineProcessor(processor, paymentCancelPort, stockRestorationPort);
+    private final CancellationMetricsPort metrics = mock(CancellationMetricsPort.class);
+    private final OrderCancellationPipelineProcessor pipeline = new OrderCancellationPipelineProcessor(processor, paymentCancelPort, stockRestorationPort, metrics);
 
     private static Order order() {
         long[] next = {100};
@@ -111,6 +113,39 @@ class OrderCancellationPipelineProcessorTest {
             verifyNoInteractions(stockRestorationPort);
             verify(processor, never()).recordRestoration(any(), any());
         }
+    }
+
+    @Test
+    @DisplayName("#684 머지 조건 ② — 환불 반영이 취소를 RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)로 닫으면 지표를 남기고 복원하지 않는다. 범위는 키로 가른다")
+    void unsettledCancellationIsAlerted() {
+        Claim full = requested();
+        Claim partial = new Claim(401L, full.orderId(), java.util.UUID.randomUUID(), full.type(), full.status(), full.expectedRefund(), full.paymentId(),
+            0, full.nextAttemptAt(), null, full.items(), NOW, 0L);
+        when(paymentCancelPort.cancel(anyLong(), anyLong(), any())).thenReturn(PaymentCancelQueryResult.succeeded());
+        for (Claim claim : java.util.List.of(partial, full)) {
+            when(processor.recordRefund(claim, CancellationStepOutcome.done()))
+                .thenReturn(stored(claim.markRefunded(NOW).failRestoration(OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED), 1L));
+            assertThat(pipeline.progress(claim).failureCode()).isEqualTo(OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED);
+        }
+
+        verify(metrics).recordUnsettledCancellation(true);
+        verify(metrics).recordUnsettledCancellation(false);
+        verifyNoInteractions(stockRestorationPort);
+        verify(processor, never()).recordRestoration(any(), any());
+    }
+
+    @Test
+    @DisplayName("#684 머지 조건 ② — 다른 실패(복원 거절 등) · 정상 환불 완료는 정리 불가 경보가 아니다")
+    void otherOutcomesAreNotAlerted() {
+        Claim claim = requested();
+        when(paymentCancelPort.cancel(anyLong(), anyLong(), any())).thenReturn(PaymentCancelQueryResult.succeeded());
+        when(processor.recordRefund(claim, CancellationStepOutcome.done())).thenReturn(stored(claim.markRefunded(NOW), 1L));
+        when(processor.getOrder(claim.orderId())).thenReturn(order());
+        when(processor.recordRestoration(any(), any())).thenAnswer(invocation -> stored(((Claim) invocation.getArgument(0)).failRestoration("PRODUCT_028"), 2L));
+
+        pipeline.progress(claim);
+
+        verifyNoInteractions(metrics);
     }
 
     @Test

@@ -35,8 +35,8 @@ public final class ClaimAdminRecoveryPolicy {
 
     /**
      * 주문을 보지 않고 클레임만으로 본 수동 환불 확정 후보 (#17 A3, 반품 B2b) — 저장된 클레임의 {@code REFUND_FAILED} 중 결제사가 거절한 환불은 늘 후보다.
-     * 결과 미확인({@link Claim#REFUND_UNCONFIRMED})과 반품의 막힘({@link Claim#isRefundWaiting} — 돈이 나가지 않았을 수 있다)은 다시 시도가 결제 취소 키
-     * 기한으로 닫혔을 때만 후보다 — 기한 안이면 다시 시도가 정본 경로다.
+     * 결과 미확인({@link Claim#REFUND_UNCONFIRMED})과 막힘({@link Claim#isRefundWaiting} — 취소 · 반품의 {@code PAYMENT_016}, 돈이 나가지 않았을 수 있다)은
+     * 다시 시도가 결제 취소 키 기한으로 닫혔을 때만 후보다 — 기한 안이면 다시 시도가 정본 경로다(#684 PR-4 — 막힘을 거절로 보면 환불 없이 취소 완료가 열린다).
      *
      * @param refundRetryClosed 이 클레임의 환불 다시 시도가 결제 취소 키 기한으로 닫혔는가 — 부르는 쪽이 다시 시도 판정과 같은 기준으로 계산한다
      */

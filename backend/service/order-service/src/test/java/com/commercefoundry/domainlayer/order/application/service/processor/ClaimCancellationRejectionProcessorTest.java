@@ -378,8 +378,10 @@ class ClaimCancellationRejectionProcessorTest {
     @Test
     @DisplayName("상세 표시 — 클레임만 본 후보(R1 · R2)다. 주문 · 결제 기록을 읽지 않는다")
     void rejectableIsClaimOnlyCandidate() {
-        assertThat(processor.isRejectable(rejectedRefund("PAYMENT_016"))).isTrue();
+        assertThat(processor.isRejectable(rejectedRefund("PAYMENT_017"))).isTrue();
         assertThat(processor.isRejectable(rejectedRefund(Claim.REFUND_UNCONFIRMED))).isFalse();
+        // #684 PR-4 — 취소의 막힘(016)은 결제사 거절이 아니다(다시 시도가 정본 경로) — 거절 후보에서 빠진다
+        assertThat(processor.isRejectable(rejectedRefund(Claim.REFUND_BLOCKED_CODE))).isFalse();
         assertThat(processor.isRejectable(cancellation(CLAIM_ID, Claim.Status.REQUESTED, null))).isFalse();
 
         verifyNoInteractions(orders, payments, claims);

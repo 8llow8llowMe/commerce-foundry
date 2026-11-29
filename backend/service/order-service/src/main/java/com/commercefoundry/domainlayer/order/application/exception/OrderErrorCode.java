@@ -145,8 +145,28 @@ public enum OrderErrorCode {
     RETURN_REFUND_NOT_CALCULABLE("ORDER_045", "주문 · 결제 기록이 맞지 않아 환불액을 계산할 수 없습니다. 시스템 관리자에게 확인을 요청해 주세요.", HttpStatus.CONFLICT),
     /** 서버가 다시 계산한 환불액 · 통화가 운영자가 화면에서 본 값과 다르다 — 그 사이 다른 반품이 정산됐거나 통화가 다르다(#17 B2c-2). */
     RETURN_REFUND_CHANGED("ORDER_046", "환불액이 화면에서 본 금액과 다릅니다. 새로고침해 환불액을 다시 확인한 뒤 승인해 주세요.", HttpStatus.CONFLICT),
-    // 047~051 은 결제 후 부분 취소(#684 PR-4) 몫으로 비워 둔다 — 056 부터도 #684 다(#17 2026-11-28 결정)
     /**
+     * 결제 후 부분 취소 (#684) — 취소할 항목이 없거나, 주문에 없는 항목 · 0 이하 수량 · 같은 항목이 두 번 있다. 요청 본문을 고쳐 다시 보낸다.
+     * 판정은 주문 잠금 안에서 한다({@code order-flow-guide.md} §1-4 "접수").
+     */
+    PARTIAL_CANCELLATION_ITEM_INVALID("ORDER_047", "취소할 상품이 주문에 없거나 수량이 올바르지 않습니다. 취소할 상품과 수량을 다시 확인해 주세요.", HttpStatus.BAD_REQUEST),
+    /** 결제 후 부분 취소 (#684) — 이미 취소했거나 취소 중인 수량(거절 밖 전부)에 이번 수량을 더하면 주문 수량을 넘는다. 주문 상세를 다시 읽어 남은 수량을 확인한다. */
+    PARTIAL_CANCELLATION_QUANTITY_EXCEEDED("ORDER_048", "이미 취소한 수량을 포함하면 주문 수량을 넘습니다. 남은 수량을 확인해 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 결제 후 부분 취소 (#684) — 같은 {@code Idempotency-Key} 로 이미 다른 내용(항목 · 수량 · 사유 · 예상 환불액)의 요청을 받았다. 이 주문의 전체 취소에 쓰는
+     * 예약 키(결정적 키)도 이 코드다. 새 키로 다시 보낸다.
+     */
+    PARTIAL_CANCELLATION_KEY_REUSED("ORDER_049", "같은 Idempotency-Key 로 다른 취소를 요청할 수 없습니다.", HttpStatus.CONFLICT),
+    /**
+     * 결제 후 부분 취소 (#684) — 돌려받을 금액이 0 원 이하다. 무료배송 기준 아래로 내려가 다시 받는 배송비가 취소 금액 이상인 경우다(사용자 결정 Q2 —
+     * 0 으로 깎거나 추가 결제를 받지 않는다). 전체 취소는 된다.
+     */
+    PARTIAL_CANCELLATION_REFUND_NOT_PAYABLE("ORDER_050", "이 상품만 취소하면 다시 부과되는 배송비 때문에 돌려받을 금액이 없습니다. 함께 취소할 상품을 고르거나 전체 취소해 주세요.",
+        HttpStatus.CONFLICT),
+    /** 결제 후 부분 취소 (#684) — 요청의 {@code expectedRefundAmount} 가 서버가 다시 계산한 환불액과 다르다 — 그 사이 다른 취소가 정산됐다. 미리보기를 다시 받는다. */
+    PARTIAL_CANCELLATION_REFUND_CHANGED("ORDER_051", "환불 예정 금액이 바뀌었습니다. 환불 금액을 다시 확인한 뒤 취소해 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 결제 후 취소 거절 (#17 A4) — payment 무환불 판정이 "이 클레임으로 환불이 확정됐다(REFUNDED)"고 답했다. order 는 환불 실패인데 결제는 환불된, 이미 갈라진 상태라
      * 결제 후 취소 거절 (#17 A4) — payment 무환불 판정이 "이 클레임으로 환불이 확정됐다(REFUNDED)"고 답했다. order 는 환불 실패인데 결제는 환불된, 이미 갈라진 상태라
      * 거절하면 돈이 나간 주문이 다시 출고된다. 대표는 결제 관리 화면에서 환불을 확인하고 환불 완료로 확정한다(warn 로그).
      */
@@ -162,7 +182,12 @@ public enum OrderErrorCode {
      * 고객에게는 상태 "거절"만 보이고 거절 사유는 보이지 않는다.
      */
     CANCELLATION_ALREADY_REJECTED("ORDER_055", "취소 요청이 거절된 주문은 다시 취소할 수 없습니다. 고객센터에 문의해 주세요.", HttpStatus.CONFLICT),
-    /** 결제 반영 재고 복원 현황 관측(#808, operations internal)의 DB 조회 · 트랜잭션 실패 — 관측 불가이지 0 건이 아니다(056 은 #684 예약). */
+    /**
+     * 결제 후 부분 취소 (#684, 결정 2026-11-28) — 결제사가 이 결제수단의 부분 취소를 받지 않거나(토스 {@code isPartialCancelable=false}) 값을 알 수 없다(null —
+     * fail-closed), 또는 결제가 승인 · 부분 취소 상태가 아니다. 접수하면 환불이 거절돼 주문 전체가 취소 요청에 멈추므로 접수 전에 거절한다. 전체 취소는 된다.
+     */
+    PARTIAL_CANCELLATION_NOT_SUPPORTED("ORDER_056", "이 결제수단은 일부 취소가 안 됩니다. 전체 취소하거나 고객센터에 문의해 주세요.", HttpStatus.CONFLICT),
+    /** 결제 반영 재고 복원 현황 관측(#808, operations internal)의 DB 조회 · 트랜잭션 실패 — 관측 불가이지 0 건이 아니다(056 은 #684 부분 취소). */
     PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE("ORDER_057", "재고 복원 현황을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     /** 리포트용 주문 매출 집계(#220, operations internal)의 기간 위반 — 시작이 종료보다 앞서지 않거나 31일을 넘는다(정확히 31일은 허용). */
     SALES_SUMMARY_PERIOD_INVALID("ORDER_058", "집계 기간이 올바르지 않습니다. 시작은 종료보다 앞서야 하고 기간은 31일 이하여야 합니다.", HttpStatus.BAD_REQUEST),
