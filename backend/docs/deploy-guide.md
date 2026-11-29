@@ -683,8 +683,18 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 2. 설정은 `order.claim-refund-recording-alert.threshold`(기본 3, 2~100) 하나다. 새 Vault 비밀 · 환경 변수 · compose 변경은 없고 기능 플래그도 없다 — 재시도 스케줄러
    (`order.cancellation.retry.enabled`)가 켜진 환경에서만 기록이 쌓인다.
 3. 확인: 연속 실패가 기준에 닿으면 order ERROR `claim refund recording keeps failing, operator check needed` 가 한 번 남는다. 대응은 `order-flow-guide.md` §5
-   "환불 기록 연속 실패 경보" — payment 성공 원장과 주문 상태를 대조한다. operations 관측 API(`api-design-guide.md` §1-5b)를 읽는 알림은 #727 PR-B 에서 켠다.
+   "환불 기록 연속 실패 경보" — payment 성공 원장과 주문 상태를 대조한다. operations 관측 API(`api-design-guide.md` §1-5b)를 읽는 알림은 아래 "환불 기록 연속 실패 이상 알림 활성화"로 켠다.
 4. 롤백: 이전 order 로 되돌려도 테이블은 남겨 둔다(읽지 않을 뿐이다).
+
+### 환불 기록 연속 실패 이상 알림 활성화 (#727 PR-B)
+
+1. 위 PR-A 의 order 관측 API(`GET /internal/v1/claim-refund-recordings/observation`)가 배포돼 있고 operations 서비스 토큰으로 200 인지 확인한다.
+2. operations 운영 DDL — `operations.outbox_alert_state` 의 원천 CHECK `ck_outbox_alert_state_source` 를 `PAYMENT` · `RESTORE_AGING` · `RESTORE_HELD` ·
+   `REFUND_RECORDING` 허용으로 교체한다(문장은 #727 PR-B 본문 "운영 DDL", `ddl-auto=none` 은 바꾸지 않는다). 기존 행은 그대로 통과한다. DDL 을 먼저 적용한 뒤
+   새 operations 를 배포한다. 거꾸로 하면 첫 관측의 INSERT 가 CHECK 위반으로 실패하고(상태 보존 · WARN) 알림이 나가지 않는다.
+3. 실제 operations 배포 프로세스에 `REFUND_RECORDING_ALERT_ENABLED=true` 를 주입한다. 새 Vault 비밀 · compose 변경은 없다. messaging · 다른 이상 알림과 독립이다.
+4. 저장된 알림 목록과 WARN(`Refund recording observation ...`)을 확인한다. 끌 때는 플래그만 끈다 — 상태 행은 남겨 둔다.
+   기본값(억제 1시간 · 신선도 30초 · 락 2분)과 판정 의미는 [anomaly-notifications.md](anomaly-notifications.md) "환불 기록 연속 실패 이상 알림".
 
 ### 마케팅 발송 예약 활성화 (#230 PR-C1)
 

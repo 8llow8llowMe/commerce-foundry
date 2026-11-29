@@ -204,7 +204,7 @@ DB·트랜잭션 실패는 503 `ORDER_057`이며 0건·해소로 바꾸지 않�
 관측시각은 Clock을 한 번 읽고 마이크로초 미만을 버린 조회 기준이며, 단일 집계로 `orders.claim_refund_recording_failure` 중 연속 횟수가 `threshold`
 (`order.claim-refund-recording-alert.threshold`, 기본 3) 이상이고 `first_failed_at <= observedAt` 이며 클레임이 아직 재시도 중(`claim.next_attempt_at` 이 있음)인
 행만 센다. 수가 0이면 시각은 null이다. 클레임 · 주문 · 결제 아이디는 내리지 않는다. DB·트랜잭션 실패는 503 `ORDER_061`이며 0건·해소로 바꾸지 않는다.
-의미는 `order-flow-guide.md` §5 "환불 기록 연속 실패 경보". operations 수집기·알림은 후속(#727 PR-B)이다.
+의미는 `order-flow-guide.md` §5 "환불 기록 연속 실패 경보". operations 수집기·알림은 `anomaly-notifications.md` "환불 기록 연속 실패 이상 알림"(#727 PR-B)이다.
 
 `GET /internal/v1/payment-observations/anomalies`는 operations 전용 결제 이상 후보 원천이다(`@Hidden`, 공통 봉투 200, no-store).
 `observedAt`과 고정 일곱 `{count, oldestAt}` 버킷을 반환한다(7번째 `autoCancelManualReview`는 자동 취소 게이트 OFF면 버킷 자체가 null).
