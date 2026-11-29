@@ -1,7 +1,9 @@
 package com.commercefoundry.domainlayer.member.adapter.in.web.presenter;
 
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MarketingConsentResponse;
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MemberProfileResponse;
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.SignUpResponse;
+import com.commercefoundry.domainlayer.member.application.info.MarketingConsentInfo;
 import com.commercefoundry.domainlayer.member.application.info.MemberProfileInfo;
 import com.commercefoundry.domainlayer.member.application.info.MemberSignUpInfo;
 import org.springframework.stereotype.Component;
@@ -16,6 +18,10 @@ public class MemberWebPresenter {
         return SignUpResponse.builder()
             .memberId(String.valueOf(info.memberId()))
             .build();
+    }
+
+    public MarketingConsentResponse toMarketingConsentResponse(MarketingConsentInfo info) {
+        return new MarketingConsentResponse(info.marketingAgreed(), info.nightAgreed(), info.changed(), info.processedAt());
     }
 
     public MemberProfileResponse toProfileResponse(MemberProfileInfo info) {

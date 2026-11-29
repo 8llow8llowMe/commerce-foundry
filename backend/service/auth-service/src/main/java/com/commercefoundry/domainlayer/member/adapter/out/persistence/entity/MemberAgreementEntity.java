@@ -50,7 +50,7 @@ public class MemberAgreementEntity implements Persistable<Long> {
     private Long memberId;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "agreement_type", nullable = false, length = 30, comment = "동의 유형 (TERMS_OF_SERVICE / PRIVACY_POLICY / MARKETING)")
+    @Column(name = "agreement_type", nullable = false, length = 30, comment = "동의 유형 (TERMS_OF_SERVICE / PRIVACY_POLICY / MARKETING / MARKETING_NIGHT)")
     private AgreementType agreementType;
 
     @Column(name = "agreed", nullable = false, comment = "동의 여부 — false 는 거절 · 철회")

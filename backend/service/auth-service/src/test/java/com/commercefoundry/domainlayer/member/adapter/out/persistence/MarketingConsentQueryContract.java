@@ -119,6 +119,64 @@ abstract class MarketingConsentQueryContract {
         assertThat(statistics().getPrepareStatementCount()).isZero();
     }
 
+    @Test
+    void nightConsentIsReadInTheSameStatementAndNeedsMarketingConsent() {
+        member(1, MemberRole.CUSTOMER, null);
+        agreement(100, 1, true, NOW, AgreementType.MARKETING);
+        agreement(101, 1, true, NOW, AgreementType.MARKETING_NIGHT);
+        member(2, MemberRole.CUSTOMER, null);
+        agreement(200, 2, true, NOW, AgreementType.MARKETING);
+        agreement(201, 2, true, NOW, AgreementType.MARKETING_NIGHT);
+        agreement(202, 2, false, NOW.plusSeconds(1), AgreementType.MARKETING_NIGHT);
+        member(3, MemberRole.CUSTOMER, null);
+        agreement(300, 3, true, NOW, AgreementType.MARKETING_NIGHT);
+        agreement(301, 3, false, NOW, AgreementType.MARKETING);
+        entityManager.flush();
+        entityManager.clear();
+        statistics().clear();
+
+        var response = useCase.query(List.of(1L, 2L, 3L));
+
+        assertThat(statistics().getPrepareStatementCount()).isEqualTo(1);
+        assertThat(response.members()).extracting(item -> item.marketingAgreed()).containsExactly(true, true, false);
+        // 야간은 최신 이력 기준이고, 마케팅 동의 없이 남은 야간 동의는 동의가 아니다
+        assertThat(response.members()).extracting(item -> item.nightAgreed()).containsExactly(true, false, false);
+    }
+
+    @Test
+    void reconfirmTargetsAreOldLatestMarketingConsentsOfActiveCustomersByIdCursorWithoutContactDetails() {
+        Instant old = Instant.parse("2020-01-01T00:00:00Z");
+        member(1, MemberRole.CUSTOMER, null);
+        agreement(100, 1, true, old, AgreementType.MARKETING);
+        member(2, MemberRole.CUSTOMER, null);
+        agreement(200, 2, true, old, AgreementType.MARKETING);
+        agreement(201, 2, true, NOW, AgreementType.MARKETING);
+        member(3, MemberRole.CUSTOMER, null);
+        agreement(300, 3, true, old, AgreementType.MARKETING);
+        agreement(301, 3, false, NOW, AgreementType.MARKETING);
+        member(4, MemberRole.ADMIN, null);
+        agreement(400, 4, true, old, AgreementType.MARKETING);
+        member(5, MemberRole.CUSTOMER, NOW);
+        agreement(500, 5, true, old, AgreementType.MARKETING);
+        member(6, MemberRole.CUSTOMER, null);
+        agreement(600, 6, true, old, AgreementType.MARKETING);
+        member(7, MemberRole.CUSTOMER, null);
+        agreement(700, 7, true, old, AgreementType.MARKETING);
+        entityManager.flush();
+        entityManager.clear();
+
+        var first = useCase.reconfirmTargets(0L, 2);
+        assertThat(first.members()).extracting(target -> target.memberId()).containsExactly("1", "6");
+        assertThat(first.members()).extracting(target -> target.agreedAt()).containsOnly(old);
+        assertThat(first.nextAfterMemberId()).isEqualTo("6");
+
+        var last = useCase.reconfirmTargets(6L, 2);
+        assertThat(last.members()).extracting(target -> target.memberId()).containsExactly("7");
+        assertThat(last.nextAfterMemberId()).isNull();
+        assertThat(java.util.Arrays.stream(first.members().getFirst().getClass().getRecordComponents()).map(java.lang.reflect.RecordComponent::getName))
+            .containsExactly("memberId", "agreedAt");
+    }
+
     private MarketingConsentInternalResponse query(Long... ids) {
         entityManager.flush();
         entityManager.clear();

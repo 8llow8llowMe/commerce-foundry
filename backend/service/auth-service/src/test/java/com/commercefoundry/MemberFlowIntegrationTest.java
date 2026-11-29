@@ -120,6 +120,46 @@ class MemberFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("동의 화면(#230 C2) — 마케팅 · 야간 동의 저장은 바뀐 것만 이력을 남기고 처리 시각을 돌려준다. 같은 값은 changed=false, 마케팅 없는 야간은 400, "
+        + "내 정보에서 마케팅을 철회하면 야간도 철회된다")
+    void marketingConsentScreen() throws Exception {
+        MvcTestResult signUp = signUp(uniqueEmail(), null, false);
+        long memberId = Long.parseLong(JsonPath.read(signUp.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.dataBody.memberId"));
+        String token = bearer(memberId);
+
+        MvcTestResult agree = putConsent(token, "{\"marketing\":true,\"night\":true}");
+        assertThat(agree).hasStatusOk();
+        assertThat(agree).bodyJson().extractingPath("$.dataBody.marketingAgreed").asBoolean().isTrue();
+        assertThat(agree).bodyJson().extractingPath("$.dataBody.nightAgreed").asBoolean().isTrue();
+        assertThat(agree).bodyJson().extractingPath("$.dataBody.changed").asBoolean().isTrue();
+        assertThat(agree).bodyJson().extractingPath("$.dataBody.processedAt").isNotNull();
+        assertThat(agreements(memberId)).filteredOn(agreement -> agreement.getAgreementType() == AgreementType.MARKETING_NIGHT)
+            .extracting(MemberAgreementEntity::isAgreed, MemberAgreementEntity::getTermsVersion).containsExactly(tuple(true, "2026-10-01"));
+
+        MvcTestResult same = putConsent(token, "{\"marketing\":true,\"night\":true}");
+        assertThat(same).bodyJson().extractingPath("$.dataBody.changed").asBoolean().isFalse();
+        assertThat(same).bodyJson().extractingPath("$.dataBody.processedAt").isNull();
+        assertThat(agreements(memberId)).hasSize(5);
+
+        MvcTestResult nightOnly = putConsent(token, "{\"marketing\":false,\"night\":true}");
+        assertThat(nightOnly).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(nightOnly).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("AUTH_163");
+        assertThat(putConsent(token, "{\"marketing\":true}")).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("AUTH_162");
+
+        MvcTestResult withdraw = mvc.patch().uri("/api/v1/members/me").header(HttpHeaders.AUTHORIZATION, token)
+            .contentType(MediaType.APPLICATION_JSON).content("{\"marketingAgreed\":false}").exchange();
+        assertThat(withdraw).hasStatusOk();
+        assertThat(withdraw).bodyJson().extractingPath("$.dataBody.marketingAgreed").asBoolean().isFalse();
+        assertThat(agreements(memberId)).filteredOn(agreement -> agreement.getAgreementType() == AgreementType.MARKETING_NIGHT)
+            .extracting(MemberAgreementEntity::isAgreed).containsExactlyInAnyOrder(true, false);
+    }
+
+    private MvcTestResult putConsent(String token, String body) {
+        return mvc.put().uri("/api/v1/members/me/marketing-consent").header(HttpHeaders.AUTHORIZATION, token)
+            .contentType(MediaType.APPLICATION_JSON).content(body).exchange();
+    }
+
+    @Test
     @DisplayName("대소문자만 다른 이메일로 다시 가입하면 409 · AUTH_002 다")
     void duplicateSignUp() {
         String email = uniqueEmail();

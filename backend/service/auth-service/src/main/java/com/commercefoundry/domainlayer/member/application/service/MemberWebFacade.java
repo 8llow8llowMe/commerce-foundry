@@ -22,6 +22,7 @@ public class MemberWebFacade implements MemberWebUseCase {
     private final MemberSignUpProcessor memberSignUpProcessor;
     private final MemberProfileProcessor memberProfileProcessor;
     private final MemberWebPresenter memberWebPresenter;
+    private final com.commercefoundry.domainlayer.member.application.service.processor.MarketingConsentProcessor marketingConsentProcessor;
 
     /**
      * 트랜잭션을 여기에 걸지 않고 {@link MemberSignUpProcessor#register} 로 좁힌다 — 시도 계수(Redis)는 외부 I/O 이고 비밀번호 해시(BCrypt)는 의도적으로 느린 작업이라
@@ -50,5 +51,12 @@ public class MemberWebFacade implements MemberWebUseCase {
     @Transactional
     public MemberProfileResponse updateMyProfile(long memberId, MemberProfileUpdateCommand command) {
         return memberWebPresenter.toProfileResponse(memberProfileProcessor.updateProfile(memberId, command));
+    }
+
+    @Override
+    @Transactional
+    public com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MarketingConsentResponse updateMyMarketingConsent(long memberId,
+        com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand command) {
+        return memberWebPresenter.toMarketingConsentResponse(marketingConsentProcessor.update(memberId, command));
     }
 }

@@ -33,6 +33,7 @@ import org.springframework.context.annotation.Import;
     AgreementProperties.class,
     AuthLoginGuardProperties.class,
     AuthTokenProperties.class,
+    com.commercefoundry.global.properties.MarketingConsentProperties.class,
     OperatorRoleProperties.class,
     com.commercefoundry.global.properties.SocialLoginProperties.class,
     ShippingAddressProperties.class

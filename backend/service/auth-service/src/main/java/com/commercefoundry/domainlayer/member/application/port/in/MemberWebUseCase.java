@@ -18,4 +18,11 @@ public interface MemberWebUseCase {
 
     /** 내 정보 부분 수정. 수정 충돌은 {@code AUTH_004}(409) 다. */
     MemberProfileResponse updateMyProfile(long memberId, MemberProfileUpdateCommand command);
+
+    /**
+     * 광고성 정보 수신 동의 저장 (#230 C2). 바뀐 유형만 이력을 남기고, 같은 값이면 남기지 않는다(멱등). 회원이 없으면 {@code AUTH_003}(404),
+     * 동시 저장 충돌은 {@code AUTH_004}(409) 다.
+     */
+    com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MarketingConsentResponse updateMyMarketingConsent(long memberId,
+        com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand command);
 }

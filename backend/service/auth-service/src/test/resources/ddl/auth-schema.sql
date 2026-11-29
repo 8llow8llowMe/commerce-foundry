@@ -156,7 +156,7 @@
     create table auth.member_agreement (
         id bigint not null,
         agreed boolean not null,
-        agreement_type varchar(30) not null check ((agreement_type in ('TERMS_OF_SERVICE','PRIVACY_POLICY','MARKETING'))),
+        agreement_type varchar(30) not null check ((agreement_type in ('TERMS_OF_SERVICE','PRIVACY_POLICY','MARKETING','MARKETING_NIGHT'))),
         created_at timestamp(6) with time zone not null,
         member_id bigint not null,
         terms_version varchar(20) not null,
@@ -173,7 +173,7 @@
         '동의 여부 — false 는 거절 · 철회';
 
     comment on column auth.member_agreement.agreement_type is
-        '동의 유형 (TERMS_OF_SERVICE / PRIVACY_POLICY / MARKETING)';
+        '동의 유형 (TERMS_OF_SERVICE / PRIVACY_POLICY / MARKETING / MARKETING_NIGHT)';
 
     comment on column auth.member_agreement.created_at is
         '동의 · 철회 시각';

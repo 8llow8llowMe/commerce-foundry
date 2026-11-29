@@ -1,0 +1,83 @@
+package com.commercefoundry.domainlayer.member.application.service.processor;
+
+import com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand;
+import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
+import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.MarketingConsentInfo;
+import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
+import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsent;
+import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
+import com.commercefoundry.global.properties.AgreementProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+/**
+ * 광고성 정보 수신 동의 · 철회 (#230 C2). 동의 화면({@code PUT /members/me/marketing-consent})과 내 정보 수정의 {@code marketingAgreed} 가 같은 규칙을 쓴다 —
+ * 바뀐 유형만 이력에 한 줄씩 남기고(같은 값이면 남기지 않는다), 마케팅을 철회하면 야간도 철회 행을 남긴다. 약관 버전은 서버 값이다(야간은 마케팅 약관 버전).
+ *
+ * <p>이력 행이 동의 · 철회 처리 결과의 기록이다(유형 · 동의 여부 · 약관 버전 · 시각). 고객에게 보내는 법정 통지는 C3 채널이 이 이력으로 한다.
+ */
+@Component
+@RequiredArgsConstructor
+public class MarketingConsentProcessor {
+
+    private final MemberRepositoryPort memberRepositoryPort;
+    private final MemberAgreementRepositoryPort memberAgreementRepositoryPort;
+    private final SnowflakeIdGenerator snowflakeIdGenerator;
+    private final AgreementProperties agreementProperties;
+    private final Clock clock;
+
+    /** 이력이 없으면(관리자 계정 등) 동의하지 않은 것이다. */
+    public MarketingConsent current(long memberId) {
+        return MarketingConsent.of(latest(memberId, AgreementType.MARKETING), latest(memberId, AgreementType.MARKETING_NIGHT));
+    }
+
+    /** {@code before} → {@code after} 로 바뀐 유형의 이력 행 — 마케팅 먼저, 야간 다음. 바뀐 것이 없으면 빈 목록이다(저장하지 않는다). */
+    public List<MemberAgreement> historyOf(long memberId, MarketingConsent before, MarketingConsent after) {
+        List<MemberAgreement> rows = new ArrayList<>(2);
+        if (before.marketing() != after.marketing()) {
+            rows.add(row(memberId, AgreementType.MARKETING, after.marketing()));
+        }
+        if (before.night() != after.night()) {
+            rows.add(row(memberId, AgreementType.MARKETING_NIGHT, after.night()));
+        }
+        return List.copyOf(rows);
+    }
+
+    public void append(List<MemberAgreement> rows) {
+        memberAgreementRepositoryPort.appendAll(rows);
+    }
+
+    /**
+     * 동의 화면의 저장. 바뀐 것이 있으면 읽은 회원 버전으로 버전을 올려 같은 화면의 동시 저장이 이력을 둘 다 남기지 않게 한다(진 쪽 {@code AUTH_004}, 이력도 롤백).
+     *
+     * @throws MemberException {@link MemberErrorCode#NOT_FOUND_MEMBER}, {@link MemberErrorCode#MEMBER_UPDATE_CONFLICT}
+     */
+    public MarketingConsentInfo update(long memberId, MarketingConsentUpdateCommand command) {
+        Member member = memberRepositoryPort.findById(memberId).orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
+        MarketingConsent before = current(memberId);
+        MarketingConsent after = before.change(command.marketing(), command.night());
+        List<MemberAgreement> rows = historyOf(memberId, before, after);
+        if (rows.isEmpty()) {
+            return new MarketingConsentInfo(after.marketing(), after.night(), false, null);
+        }
+        memberRepositoryPort.incrementVersion(member);
+        append(rows);
+        return new MarketingConsentInfo(after.marketing(), after.night(), true, clock.instant());
+    }
+
+    private boolean latest(long memberId, AgreementType type) {
+        return memberAgreementRepositoryPort.findLatest(memberId, type).map(MemberAgreement::agreed).orElse(false);
+    }
+
+    private MemberAgreement row(long memberId, AgreementType type, boolean agreed) {
+        return new MemberAgreement(snowflakeIdGenerator.generateId(), memberId, type, agreed, agreementProperties.versions().marketing());
+    }
+}
