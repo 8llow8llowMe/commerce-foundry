@@ -679,7 +679,7 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
   | 대역 | 용도 |
   |------|------|
   | `001~004` | 없는 리소스(404) |
-  | `010~019` | 어드민 상품 쓰기 — 삭제 동시 변경 `010`, E1 `012~014` · `016`, F2 이미지 구성 `018` · 필드 검증 `019`, 맞춤 제작 설정 `011`(#9 PR-B), 후속 `015` · `017` |
+  | `010~019` | 어드민 상품 쓰기 — 삭제 동시 변경 `010`, E1 `012~014` · `016`, F2 이미지 구성 `018` · 필드 검증 `019`, 맞춤 제작 설정 `011`(#9 PR-B), AI 초안 적용(#359 C2) 초안 이미지 변경 `015` · 본문 검증 `017` |
   | `020~031` | 재고(조정 · 선점 · 복원) |
   | `032~036` | 상품 이미지 업로드 · 스토리지(#9 F) |
   | `037` · `038` | 어드민 상품 등록 필드 검증(금액 상한 · 지난 발송 예정일) |
@@ -1246,6 +1246,7 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
 | `POST /api/v1/admin/product-drafts/{draftId}/generate` | `CATALOG_MANAGE` | 200 초안 — 생성 시작 · 같은 회차 등록 재시도. 이미 생성 중이면 그대로 200 | 400 `PRODUCT_DRAFT_037` · `050` · `127` · 404 `001` · 409 `022` · `025` · `051` · `052` · `053` · 502 `504` · 503 `502` |
 | `POST /api/v1/admin/product-drafts/{draftId}/refresh` | `CATALOG_MANAGE` | 200 초안 — 작업 결과를 현재 회차에 반영 | 400 `PRODUCT_DRAFT_050` · `127` · 404 `001` · 409 `022` · `025` · 502 `504` · 503 `502` |
 | `POST /api/v1/admin/product-drafts/{draftId}/regenerate` | `CATALOG_MANAGE` | 200 초안 — 본문 `{generationNo}`(화면의 지금 회차). 다음 회차 시작. 이미 다음 회차를 시작했으면 그대로 200 | 400 `PRODUCT_DRAFT_037` · `050` · `127~129` · 404 `001` · 409 `022` · `025` · `051` · `052` · `053` · `054` · `055` · 502 `504` · 503 `502` |
+| `POST /api/v1/admin/product-drafts/{draftId}/apply` | `CATALOG_MANAGE` | 200 상품 등록 응답 `{product, descriptionHtmlSanitized}` — 검토 값으로 새 상품. 같은 본문 재시도는 같은 상품 | 400 `PRODUCT_DRAFT_050` · `062` · `063` · `PRODUCT_017` · 상품 등록 검증 오류 · 404 `PRODUCT_DRAFT_001` · 409 `PRODUCT_DRAFT_022` · `025` · `060` · `061` · `PRODUCT_015` · `045` · 503 `PRODUCT_035` · `036` |
 
 - **본문(생성)**: `{nameHint?, categoryId?, materials?[], careNotes?[], measurementsNote?, origin?, certifications?[], tone?, mustInclude?[], mustAvoid?[], images?[{url, imageType, width?, height?}]}`.
   모든 칸이 선택이다. 문구는 앞뒤 공백을 빼고 빈 문구는 null 이다. 한 줄 문구는 제어 문자를, 치수 메모는 개행 · 탭 외 제어 문자를 받지 않는다(입력은 AI 프롬프트의 데이터 칸으로만 쓰인다).
@@ -1305,6 +1306,23 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
 자리를 놓은 "시작함 · 작업 없음" 초안을 `/generate` 로 다시 등록하면 그 순간 진행 중 생성이 3건을 넘을 수 있다(알려진 한계, 실제 AI 호출은 operations 동시 1 로 막힌다). 저장 뒤 자동 시작이 `053` 이어도 저장은 201
   `REQUESTED` 이고 `/generate` 로 다시 시도한다. 게이트 행이 없으면(아래 운영 DDL 의 insert 누락) 503 `502` 다.
 - **사이즈표** — 상품 초안은 사이즈표를 만들거나 적용하지 않는다. 사이즈표는 #217 사이즈표 AI 초안의 기존 적용 경로를 따로 쓴다.
+- **상품 적용 (C2)** — `POST /{draftId}/apply` 본문은 `{product: <상품 등록 본문 — images 없이>, imageAltTexts[], confirmedFacts[]}` 이다. 운영자가 검토한 최종 값만 상품이 된다 —
+  AI 제안을 서버가 상품에 넣지 않는다. 응답은 상품 등록과 같은 모양(200)이고 초안 응답에는 `appliedProductId` 가 생긴다.
+  - **컨텍스트** — 상품을 만드는 쓰기라 product 컨텍스트(`ProductDraftApplyAdminController` · `ProductAdminFacade#applyDraft`)가 받는다. 경로만 초안 자원 아래다.
+    의존은 product → productdraft 한 방향이고, product Facade 가 초안의 `ProductDraftApplyProcessor` 를 부르며 초안은 domain model 로만 받는다(`architecture-guide.md` §3).
+  - **검증** — 상품 등록(#9 E1 · F2)과 같은 판정 · 정제 · 가격행(#20) · 카테고리 잠금 · 이미지 복사 · 보상을 그대로 거친다(`ProductWriteProcessor` · `ProductRegistrationProcessor`).
+    `product.images` 는 보내지 않는다(400 `PRODUCT_017`) — 초안 이미지를 그 순서 · 유형으로 서버가 붙이고(D15, C1 의 고정 원본 복사), `imageAltTexts` 는 초안 이미지마다
+    하나(없으면 null)다. 수가 다르면 400 `PRODUCT_DRAFT_063`. 제안의 확인이 필요한 속성(`result.unconfirmedFacts`)은 모두 `confirmedFacts` 에 있어야 한다(400 `062`) —
+    미확인 사실을 운영자 확인 없이 확정하지 않는다. 경고는 표시만 하고 막지 않는다. 생성 플래그가 닫혀 있으면 400 `050` 이다.
+  - **전이 · 멱등** — 검토 대기(`READY`)만 적용된다(그 밖 409 `060`, 만료 `022`). 상품 등록 트랜잭션의 첫 쓰기가 초안 `READY` → `APPLIED` 와 적용 기록
+    (만든 상품 · 적용한 어드민 · 시각 · 요청 hash)이라 상품 INSERT 와 함께 커밋 · 롤백된다. 요청 hash 는 검토 값(만든 어드민 제외) · 대체 텍스트 · 정렬한 확인 속성의
+    정규 JSON SHA-256 이다. 적용한 초안에 같은 hash 가 오면 만든 상품을 그대로 돌려주고(상품을 다시 만들지 않는다 — 보관 기간이 지나도 된다), 다른 hash 는 409 `061` 이다.
+    동시 적용은 초안 행 `@Version` 으로 하나만 커밋되고, 진 쪽은 롤백(복사한 이미지 보상) 뒤 다시 읽어 같은 규칙으로 답한다. 어떤 회차 · 작업의 제안이었는지는
+    초안의 생성 회차 · 작업 아이디로 남는다(모델 · 프롬프트 버전은 operations 작업이 갖는다).
+  - **이미지 변경** — 초안 이미지가 고정 뒤 없어졌거나 바뀌었으면 첨부가 `PRODUCT_032` 로 거절하고, 적용은 이를 운영자 문구 409 `PRODUCT_015`("새 초안을 만들어 주세요")로
+    바꾼다. 업로드 키로 붙이는 상품 등록 · 이미지 편집의 `032`("업로드한 이미지를 찾을 수 없음") 의미는 그대로다 — `015` 는 적용에서만 나온다.
+  - **감사** — `PRODUCT_DRAFT_APPLY`(대상 `product-draft:<id>`, 같은 값 재생도 `SUCCESS`). 상품 등록 감사 `PRODUCT_CREATE` 는 따로 남기지 않는다.
+  - 기존 상품에 적용하는 일은 #797 이다.
 - **문구 검증(프롬프트 안전)**: 한 줄 칸은 유니코드 제어 문자(C0 · DEL · C1 — U+0085 포함) · 짝 없는 서로게이트 · 줄/문단 구분자(U+2028 · U+2029) ·
   방향 제어 문자(U+200E · U+200F · U+202A~202E · U+2066~2069) · 태그 문자(U+E0000~E007F)를 받지 않는다. 치수 메모는 여기에 `\n` · `\r` · 탭만 더 받는다.
   보이지 않는 지시 · 줄 나눔으로 프롬프트 데이터 칸 경계를 흉내 내지 못하게 하고, 검토 화면에 보이는 값과 저장 값이 같게 한다. 이모지용 ZWJ · 변형 선택자는 받는다.
@@ -1321,12 +1339,12 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
   만든 어드민 · 카테고리 아이디는 싣지 않는다. 바이트는 고정한 ETag 조건 · 5MiB 상한으로 읽고 magic bytes 를 다시 판별해 크기 · 형식이 고정 값과 다르면 `044` 다.
 - **단계** — 초안 저장 · 조회 · 거절, 생성 입력 internal, operations 작업과 등록 API, product 등록 연결(B1), 결과 반영(B2 — 상품명 · 설명 · 검색 태그 · SEO ·
   대체 텍스트 · 확인이 필요한 속성), 재생성 · 매장 전체 동시 3건 게이트(B3), 이미지 첨부 준비(C1 — 상품 등록이 초안에 고정한 관리 원본을 ETag 조건으로 복사한다,
-  §2-6 "고정한 상품 미디어 원본")까지 있다. 후속: 적용(`POST /{draftId}/apply` — 상품 등록 #9 PR-E1 의 검증을 그대로 거치고, 같은 초안의 재시도는 상품을 하나만 만든다).
-  기존 상품 적용은 #797 이다.
+  §2-6 "고정한 상품 미디어 원본"), 상품 적용(C2 — 위 "상품 적용")까지 있다. 기존 상품 적용은 #797 이다.
 - 오류 코드: 업무 `PRODUCT_DRAFT_001`(없음 404) · `020`(적용한 초안 거절 409) · `022`(만료 409) · `025`(동시 변경 409) · `030`(이미지 주소 400) · `032`(저장소 미설정 503) ·
   `034`(대표 두 장 400) · `035`(같은 이미지 400) · `031`(업로드 확정 미디어 키 아님 400) · `033`(저장소에 없음 400) · `036`(크기 · 형식 400) · `037`(이미지 합계 초과 400) · `501`(이미지 저장소 장애 503).
   생성 연결 `050`(기능 닫힘 400) · `051`(시작 불가 상태 409) · `052`(원본 미고정 409) · `053`(매장 동시 생성 3건 409) · `054`(재생성 횟수 소진 409) ·
   `055`(새 초안 필요 — 재생성 불가 실패 409) · `502`(등록 불가 · 게이트 행 없음 503) · `504`(등록 응답 계약 위반 502).
+  상품 적용 `060`(검토 대기 아님 409) · `061`(다른 값으로 이미 적용 409) · `062`(확인 안 한 속성 400) · `063`(대체 텍스트 수 400) — 적용의 상품 쪽 코드는 `PRODUCT_015` · `017`.
   internal 전용 `040`(생성 기능 닫힘 400) · `041`(거절 409) · `042`(생성할 수 없는 상태 409) · `043`(원본 미고정 409) · `044`(이미지 바뀜 410) · `045`(이미지 순번 없음 404).
   필드 검증 `PRODUCT_DRAFT_101~126`, 경로 draftId 양수 `127`, 재생성 본문 `generationNo` 필수 `128` · 1~3 `129`(`ProductDraftValidationMessage`).
   `PRODUCT_1xx` 검증 대역이 차서 컨텍스트 접두어 `PRODUCT_DRAFT_` 를 새로 열었다(§2-11 · §2-12 와 같다). 깨진 JSON · 타입 불일치(`imageType` 오타 포함)는 서비스 공용 `PRODUCT_100` · `198` 이다.
@@ -1380,6 +1398,31 @@ comment on column product.product_draft.job_id is '현재 회차 생성 작업 �
 comment on column product.product_draft.result_json is 'AI 생성 결과 JSON — 32768자 이하, 결과 반영 전에는 null';
 comment on table product.product_draft_generation_gate is 'AI 상품 초안 매장 전체 생성 게이트';
 comment on column product.product_draft_generation_gate.id is '단일 게이트 행 (항상 1)';
+
+commit;
+```
+
+#### #359 C2 운영 DDL
+
+`product_draft` 에 적용 기록 칸 넷과 CHECK 를 더한다(추가만 한다). 적용 API 가 없던 동안 `APPLIED` 행은 생길 수 없으므로 CHECK 는 기존 행을 깨지 않는다 —
+적용 전에 `select count(*) from product.product_draft where status = 'APPLIED'` 가 0 인지 확인한다. DDL 을 먼저 적용하고 product 를 배포한다.
+
+```sql
+set client_encoding = 'UTF8';
+begin;
+set local lock_timeout = '5s';
+
+alter table product.product_draft
+    add column applied_at timestamp(6) with time zone,
+    add column applied_by_member_id bigint,
+    add column applied_product_id bigint,
+    add column apply_request_hash varchar(64),
+    add constraint ck_product_draft_applied check ((status = 'APPLIED') = (applied_product_id is not null and applied_by_member_id is not null and applied_at is not null and apply_request_hash is not null));
+
+comment on column product.product_draft.applied_at is '적용 시각. 적용 전에는 null';
+comment on column product.product_draft.applied_by_member_id is '적용한 어드민 회원 아이디 (외부 FK: auth-service member.id). 적용 전에는 null';
+comment on column product.product_draft.applied_product_id is '적용으로 만든 상품 아이디 (#359 C2). 적용 전에는 null';
+comment on column product.product_draft.apply_request_hash is '적용 요청(검토 값) 정규 JSON 의 SHA-256 (소문자 hex 64자) — 같은 값의 재시도는 같은 상품을 돌려준다';
 
 commit;
 ```
