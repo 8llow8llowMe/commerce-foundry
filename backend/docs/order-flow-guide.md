@@ -143,17 +143,19 @@ RETURN_REQUESTED ──▶ DELIVERED (반품 정리 — 열린 반품 없이 일
 
 ### 1-4. 결제 후 부분 취소 (#684)
 
-결제 완료 · 출고 전 주문에서 고객이 일부 항목 · 수량만 취소한다. 설계 정본은 #684 댓글 "설계 확정 (2026-11-27)" 이다. payment-service · product-service 는 바꾸지 않는다 —
-부분 취소 한도(`PAYMENT_017`) · 겹침(`PAYMENT_016`) · 클레임 아이디 멱등 복원이 이미 있다. DDL 은 없다.
+결제 완료 · 출고 전 주문에서 고객이 일부 항목 · 수량만 취소한다. 설계 정본은 #684 댓글 "설계 확정 (2026-11-27)" 이다. product-service 는 바꾸지 않는다 —
+부분 취소 한도(`PAYMENT_017`) · 겹침(`PAYMENT_016`) · 클레임 아이디 멱등 복원이 이미 있다. payment-service 는 결제수단의 부분 취소 가능 여부를 저장 · 조회로 내보내는 것만
+더한다(PR-3b, 결정 2026-11-28 — 불가 수단은 접수 때 거절). DDL 은 그 칸 하나(`payment.payment.partial_cancelable`, nullable)뿐이고 order DDL 은 없다.
 
 PR 분할과 이 절의 범위:
 
 | PR | 범위 | 상태 |
 |----|------|------|
 | PR-1 | 도메인 · 저장 기반 — 아래 상태 모델 · 산식 · 정리 판정 · 취소 수량 합 질의 | 완료 |
-| PR-2 | 취소 엔진 일반화 — 부분 취소 뒤 전체 취소는 남은 금액만 환불, 클레임 아이디 재조회, tx2 가 `completeCancellation` 대신 정리 판정 → `settleCancellation`, 어드민 수동 확정 · 복원 생략 종결의 `PAID` 복귀(아래 "취소 엔진") | 이 PR |
+| PR-2 | 취소 엔진 일반화 — 부분 취소 뒤 전체 취소는 남은 금액만 환불, 클레임 아이디 재조회, tx2 가 `completeCancellation` 대신 정리 판정 → `settleCancellation`, 어드민 수동 확정 · 복원 생략 종결의 `PAID` 복귀(아래 "취소 엔진") | 완료 |
 | PR-3 | 하류 수량 보정 — 반품 산식 · 반품 가능 수량(주문 − 취소 − 반품) · 피킹 스냅숏 잔여 수량 · 어드민 상세 `canceledQuantity`. **PR-4 보다 먼저 머지한다**(뒤집히면 초과 출고) | 남음 |
-| PR-4 | 고객 API `POST /api/v1/orders/{orderId}/partial-cancellations` · `.../quotes`, 플래그 `order.cancellation.partial-enabled`(기본 false), 오류 `ORDER_047`~`051`, 주문 상세 칸. **PR-2 · PR-3 뒤에 머지한다** — PR-2 전의 전체 취소 엔진은 총액 환불 · 결정적 키 재조회 · 무판정 취소 완료라 그 위에 부분 취소가 들어오면 돈 · 주문 · 재고가 갈라진다. 플래그 기본값만으로 막지 않는다 | 남음 |
+| PR-3b | 부분 취소 가능 여부 — payment 가 승인 응답의 토스 `isPartialCancelable` 을 `payment.partial_cancelable`(nullable, 운영 DDL 칸 추가 1건 · 백필 없음)에 저장하고 기존 internal 결제 조회 `GET /internal/v1/payments/{paymentId}` 의 `partialCancelable` 로 낸다. order 는 `PaymentQueryResult#partialCancelable` · `allowsPartialCancellation()`(null = 불가, fail-closed)까지만 — 호출부 · 접수 거절 · 오류 코드는 PR-4. 이벤트 · `order_payment` 에 싣지 않는다(order DDL 을 만들지 않으려고). 계약은 `payment-guide.md` §8 "부분 취소 가능 여부". **PR-4 보다 먼저 머지 · 배포한다** | 이 PR |
+| PR-4 | 고객 API `POST /api/v1/orders/{orderId}/partial-cancellations` · `.../quotes`, 플래그 `order.cancellation.partial-enabled`(기본 false), 오류 `ORDER_047`~`051`, 주문 상세 칸, 부분 취소 불가 결제수단 접수 거절(PR-3b 값 · null 도 거절). **PR-2 · PR-3 · PR-3b 뒤에 머지한다** — PR-2 전의 전체 취소 엔진은 총액 환불 · 결정적 키 재조회 · 무판정 취소 완료라 그 위에 부분 취소가 들어오면 돈 · 주문 · 재고가 갈라진다. 플래그 기본값만으로 막지 않는다 | 남음 |
 
 **상태 모델**
 

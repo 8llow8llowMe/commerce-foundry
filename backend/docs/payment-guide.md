@@ -283,6 +283,8 @@ PG 호출이 **타임아웃·5xx·서킷 오픈**으로 끝나면 승인 여부�
 - 조회(`GET /v1/payments/{paymentKey}` · `/v1/payments/orders/{orderId}`)는 `ABORTED` · `EXPIRED` 만 `Failed`, `READY` · `IN_PROGRESS` 는 `Pending`,
   404 `NOT_FOUND_PAYMENT` 는 `NotFound`, 취소 · 입금 대기 계열은 `Unknown(MANUAL_REVIEW)` 다. 403 `FORBIDDEN_CONSECUTIVE_REQUEST` · 429 · 5xx 는 `Unknown(SERVER_ERROR)`,
   응답의 결제키 · 주문번호가 요청과 다르면 `Unknown(CONTRACT)` 다.
+- 승인 · 조회의 `Approved` 는 토스 `isPartialCancelable` 을 `PaymentApproval.partialCancelable` 로 옮긴다(#684, §8 "부분 취소 가능 여부"). 승인 판정에 쓰지 않는 칸이라
+  DTO 는 타입을 고정하지 않고(`Object`), boolean 이 아니거나 칸이 없으면 null(모름) · WARN(타입만)이다 — 이 칸 때문에 승인이 `Unknown(CONTRACT)` 로 가지 않는다.
 
 - Feign 재시도는 끈다(`Retryer.NEVER_RETRY`). 같은 결제 시도는 언제나 같은 `Idempotency-Key`(결제 시도 id)로 보내므로,
   토스는 15일 동안 첫 응답을 그대로 돌려준다 — 재승인에 `Approved` 가 다시 와도 오류가 아니라 멱등 성공이다.
@@ -393,6 +395,8 @@ READY ──▶ IN_PROGRESS ──▶ DONE ──▶ PARTIAL_CANCELED ──▶ 
   IN_PROGRESS 로 오래 남은 행(승인 뒤 기록 실패 · 프로세스 종료)은 복구 스케줄러가 `markUnknown(STALE_IN_PROGRESS)` 로 재조회 대상에 넣는다.
 - PARTIAL_CANCELED · CANCELED · WAITING_FOR_DEPOSIT(가상계좌, §7)는 enum · check 제약에 미리 둔다(status check 를 나중에 drop/add 하지 않게). 지금은 들어오는 전이가 없다.
 - 금액 컬럼은 `total_amount` + `total_currency` 짝이다(`coding-conventions.md` §9-3).
+- `partial_cancelable`(nullable boolean, #684)은 승인 칸이다 — `approve` · `resolve` · `recordLateApproval` 이 PG 값을 남기고, 취소 · 주문 반영 기록 전이는 그대로 옮긴다.
+  "승인된 결제에만" 불변식은 도메인 생성자만 보고 DB check 에는 넣지 않았다(운영 DDL 을 칸 추가 1건으로 묶은 결정, §8 "부분 취소 가능 여부").
 - 취소는 `payment_cancel` 행으로 누적한다. **남은 취소 가능 금액 = 승인 금액 − 환불 합계(`refundedTotal`)**이며 이를 넘는 취소를 거절한다(§8 "취소 원장 상태와 두 합계").
 - **`payment.status` 는 PG 상태의 거울이다** — 취소 전이(`recordCancellation`)는 PG 에서 실제로 취소된 누계(`pgCanceled`)로만 하고,
   PG 밖 환불(`OFF_PG_REFUNDED`, #693)은 넣지 않는다. 그래서 OFF_PG 로 전액을 돌려줘도 결제는 `DONE` · `PARTIAL_CANCELED` 로 남는다 — 환불 사실은 원장에 있다.
@@ -437,8 +441,10 @@ C3b의 `OrderPaymentReplyEventUseCase`가 원천과 로컬 결제의 승인 시�
   재조회 404 는 DLT 로 보내고 주문을 바꾸지 않는다. **재조회 ↔ 주문** 불일치(payment 원본의 금액 · 통화 · 회원이 주문과 다름)는 `PAYMENT_MISMATCH` 거절 회신이다.
   재조회가 DONE 이 아니면(이미 취소 · 부분 취소 등) WARN 과 `order_payment` 기록(`REJECTED_PAYMENT_NOT_DONE`)을 남긴다(판정은 PR-B2).
   - **조회 계약(payment, 구현)** — `PaymentInternalController`, 허용 호출자 `SERVICE_order-service` 하나(`security-guide.md` §9-4). 회원을 거르지 않는다(서비스 간 조회).
-    응답 `{paymentId, orderId, memberId, status{code, name, description}, amount{amount, currency}, method{code, name, description} | null, approvedAt | null}` —
-    아이디는 문자열, `status.code` 가 `PaymentStatus` 제어 코드다. 결제키 · 고객 멱등 키 · 주문명 · PG 원문 상태 · 간편결제 제공자 · 실패 사유 · 미확정 이유 · 주문 반영 기록은 내리지 않는다.
+    응답 `{paymentId, orderId, memberId, status{code, name, description}, amount{amount, currency}, method{code, name, description} | null, approvedAt | null,
+    partialCancelable | null}` — 아이디는 문자열, `status.code` 가 `PaymentStatus` 제어 코드다. `partialCancelable`(#684)은 저장값 그대로이고 모르면 키를 빼지 않고 null 이다
+    (불가 판정은 order `PaymentQueryResult#allowsPartialCancellation`). 결제키 · 고객 멱등 키 · 주문명 · PG 원문 상태 · 간편결제 제공자 · 실패 사유 · 미확정 이유 ·
+    주문 반영 기록은 내리지 않는다.
     없으면 404 `PAYMENT_001`, `paymentId` 가 양수가 아니면 400 `PAYMENT_115`, 숫자 · long 범위가 아니면 400 `PAYMENT_198`. 결제 게이트(`payment.enabled`)를 보지 않는다.
   - **호출(order, PR-B1 구현)** — `PaymentClient`(서비스 토큰, `contextId=paymentClient`) · `PaymentInternalResponseSupport`(서킷 `payment-service`, 4xx 는 세지 않음,
     timeout 은 Feign 기본 connect 2s · read 3s) · `PaymentQueryPort#findPayment`. 404 `PAYMENT_001` 은 빈 결과, 타임아웃 · 5xx · 서킷 오픈은 `UNAVAILABLE`(재시도),
@@ -639,6 +645,31 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   - 결제 쪽 장부를 order 의 확정에 맞추는 정합(취소 원장 · 결제 상태 반영)은 #693 이다. PR A 는 원장 상태 · 두 합계 · 이중 환불 차단을 준비했고(아래
     "취소 원장 상태와 두 합계"), PR B 는 받는 쪽 기록 명령(아래 "외부 확인 환불 기록 명령")을 더했다. **order 의 호출은 아직 없다**(#693 order 2단계 —
     payment 를 먼저 부르고 order 를 나중에 커밋한다). 그 전까지 결제 어드민의 환불 실패 표시는 "order 수동 확정 여부"를 모른다.
+
+### 부분 취소 가능 여부 (#684 PR-3b)
+
+결제사가 부분 취소를 받지 않는 결제수단(토스 `isPartialCancelable=false`)에 부분 취소를 보내면 `NOT_PARTIAL_CANCELABLE_PAYMENT` 로 종결 거절되고, 주문 전체가 취소 요청
+(환불 실패)에 멈춘다. 그래서 order 가 부분 취소를 **접수할 때** 거절한다(결정 2026-11-28, #684). payment 는 판정에 쓸 값을 저장하고 내보내기만 한다.
+
+- **저장** — 승인 응답(조회 응답 포함)의 `isPartialCancelable` 을 `payment.partial_cancelable`(nullable boolean)에 남긴다(§4-1 · §5). 값은 PG 가 준 그대로다 —
+  칸이 없거나 boolean 이 아니면 null 이다. 이 칸을 더하기 전에 승인된 결제도 null 이고 **백필하지 않는다.**
+- **전달** — 기존 internal 결제 조회 `GET /internal/v1/payments/{paymentId}`(§6) 응답의 `partialCancelable` 이다. 새 경로 · 이벤트 칸을 만들지 않았다 —
+  `payment-approved` 에 실어 `order_payment` 에 복사하면 order DDL 이 하나 더 생긴다. order 는 부분 취소 접수(PR-4) 때 이 조회로 읽는다.
+- **해석은 order 한 곳** — `PaymentQueryResult#allowsPartialCancellation()` 은 `true` 만 허용이고 null(모름)은 **불가**다(fail-closed). payment 는 null 을 다른 값으로 바꾸지 않는다.
+- **PG** — 결제 게이트는 토스 하나다(PayPal 도 토스 결제수단). 해외 간편결제 · 가상계좌 등에서 토스가 이 칸을 주는지는 저장소에 근거가 없다(미확인) — 주지 않으면 null 이라 불가다.
+- **운영 DDL** — 칸 추가 1건이다. **앱 배포 전에** 적용한다(`ddl-auto=none`, `coding-conventions.md` §9-8) — 엔티티가 이 칸을 읽으므로 칸 없이 배포하면 결제 행 조회가
+  전부 실패한다. 기존 행은 null 로 남는다. 정본 스크립트는 `payment-service/src/test/resources/ddl/payment-partial-cancelable.sql` 이고
+  `PaymentSchemaSnapshotTest` 가 Hibernate 출력(칸 타입 · 코멘트)과 대조한다. 구 스키마 업그레이드 시험 셋은 이 스크립트를 먼저 적용한 뒤 각자의 스크립트를 검증한다.
+
+  ```sql
+  set client_encoding = 'UTF8';
+  begin;
+  set local lock_timeout = '2s';
+  alter table payment.payment add column partial_cancelable boolean;
+  comment on column payment.payment.partial_cancelable is
+      '승인 때 PG 가 알려 준 부분 취소 가능 여부 (토스 isPartialCancelable). 승인 전 · PG 가 주지 않음 · 이 칸 추가 전 승인이면 null — order 는 null 을 불가로 본다';
+  commit;
+  ```
 
 ### 취소 원장 상태와 두 합계 (#691 · #693)
 

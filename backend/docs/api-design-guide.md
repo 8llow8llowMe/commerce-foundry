@@ -86,9 +86,11 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   운영자 한 명의 사실이라 `ids` 벌크가 아니다. `memberId` 는 양수(`PRODUCT_039`), 숫자가 아니면 `PRODUCT_198`, 없으면 `PRODUCT_199` 다. 계약은 아래 "운영자 온보딩 계약 (#357)".
 - 결제용 주문 요약(단건): order-service `GET /internal/v1/orders/{orderId}/payment-summary?memberId=` (#14). 허용 호출자는 payment-service.
   `orderId` · `memberId` 는 양수(`ORDER_141` · `ORDER_142`), 숫자가 아니면 `ORDER_198`, `memberId` 가 없으면 `ORDER_199` 다. 계약은 `order-flow-guide.md` §2-5.
-- 결제 조회(단건): payment-service `GET /internal/v1/payments/{paymentId}` (#308 PR-A2). 허용 호출자는 order-service — `payment-approved` 이벤트의 진위 재조회다.
-  회원을 거르지 않는다. 응답은 `{paymentId, orderId, memberId, status(metadata), amount(§2-3), method(metadata) | null, approvedAt | null}` 이고
-  결제키 · 멱등 키 · 주문명 · PG 원문은 없다. 없으면 404 `PAYMENT_001`, `paymentId` 가 양수가 아니면 `PAYMENT_115`, 숫자가 아니면 `PAYMENT_198`. 계약은 `payment-guide.md` §6.
+- 결제 조회(단건): payment-service `GET /internal/v1/payments/{paymentId}` (#308 PR-A2). 허용 호출자는 order-service — `payment-approved` 이벤트의 진위 재조회이고,
+  부분 취소 접수(#684 PR-4)가 결제수단의 부분 취소 가능 여부를 읽는 곳이다. 회원을 거르지 않는다.
+  응답은 `{paymentId, orderId, memberId, status(metadata), amount(§2-3), method(metadata) | null, approvedAt | null, partialCancelable(boolean) | null}` 이고
+  (`partialCancelable` 은 #684 PR-3b — 모르면 키를 빼지 않고 null, 받는 쪽은 null 을 불가로 본다) 결제키 · 멱등 키 · 주문명 · PG 원문은 없다.
+  없으면 404 `PAYMENT_001`, `paymentId` 가 양수가 아니면 `PAYMENT_115`, 숫자가 아니면 `PAYMENT_198`. 계약은 `payment-guide.md` §6.
 - 결제 후 취소 무환불 판정(단건 명령): payment-service `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/void` (#691 PR 1b). 허용 호출자는 order-service —
   어드민이 환불 실패 클레임을 거절하기 전에 부른다. 본문 `{orderId, amount, currency}`(접수 때 저장한 주문 · 환불액, `orderId` 는 결제의 주문과 대조),
   멱등 키 헤더 없음(경로 claimId 가 키). 판정은 200 데이터 `{paymentId, claimId, outcome, reason, paymentStatus(metadata), retainedAmount(§2-3), sealed}` 이고
