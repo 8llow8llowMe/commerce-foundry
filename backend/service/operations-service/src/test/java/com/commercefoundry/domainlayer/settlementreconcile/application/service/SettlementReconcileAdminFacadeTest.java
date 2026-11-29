@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -177,14 +178,15 @@ class SettlementReconcileAdminFacadeTest {
     @DisplayName("등록 도중 작업 엔진 예외는 그대로 올라간다 — Facade 트랜잭션이 앞서 등록한 작업도 함께 롤백하고, 성공으로 감사하지 않는다")
     void engineFailurePropagatesAndAuditsFailure() {
         var failure = new JobException(JobErrorCode.JOB_DEDUP_CONFLICT);
-        when(jobRegistration.register(any())).thenAnswer(invocation -> {
+        // setUp 의 스텁을 덮는다 — when(...) 으로 다시 스텁하면 기존 answer 가 null 인자로 실행돼 NPE 가 나므로 doAnswer 를 쓴다
+        doAnswer(invocation -> {
             JobRequest request = invocation.getArgument(0);
             if (request.payloadJson().contains("2026-11-16")) {
                 throw failure;
             }
             return new JobRegistration(
                 Job.register(1L, request.type(), request.payloadJson(), request.dedupKey(), MEMBER_ID, 0, CLOCK.instant(), 3), true);
-        });
+        }).when(jobRegistration).register(any());
 
         assertThatThrownBy(() -> facade(true).register(command(YESTERDAY.minusDays(13), YESTERDAY))).isSameAs(failure);
 

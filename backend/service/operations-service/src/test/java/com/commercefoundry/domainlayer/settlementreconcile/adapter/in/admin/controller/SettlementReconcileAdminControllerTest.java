@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.settlementreconcile.adapter.in.admin.con
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -170,7 +171,8 @@ class SettlementReconcileAdminControllerTest {
         assertThat(conflict).hasStatus(409);
         assertThat(conflict).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("SETTLEMENT_RECONCILE_002");
 
-        when(useCase.register(any())).thenThrow(new JobException(JobErrorCode.JOB_PAYLOAD_TOO_LARGE));
+        // 같은 목을 다시 스텁한다 — when(...) 은 앞 스텁의 예외를 실제로 던지므로 doThrow 를 쓴다
+        doThrow(new JobException(JobErrorCode.JOB_PAYLOAD_TOO_LARGE)).when(useCase).register(any());
         MvcTestResult unavailable = post(BODY, MemberRole.ADMIN);
         assertThat(unavailable).hasStatus(503);
         assertThat(unavailable).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("SETTLEMENT_RECONCILE_501");
