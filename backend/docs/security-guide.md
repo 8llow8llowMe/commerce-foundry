@@ -193,10 +193,12 @@ PR-A는 권한 이름과 역할표를 도입하고 `auth.member.role`의 check �
 **auth-service 계정 경로 (#236 PR-A2).** 관리자 로그인(`MemberLoginProcessor#authenticateAdmin`)과 관리자 access 발급(`AuthTokenProcessor#issueAdminAccessToken`)은
 운영자 역할 전체(`Member#isActiveOperator`)를 받는다. 비밀번호 변경·비활성화·OTP 대상 판정도 운영자 전체다. 고객 로그인 발급(`issueForLogin`)은 고객만 받는다 —
 운영자 계정에 refresh family 를 붙이지 않는 규칙을 호출 실수로도 깨지 않게 `IllegalArgumentException` 으로 막는다(§11-1).
-**새 역할 발급은 플래그 뒤에 있다 (PR-B1).** 역할 없는 운영자 추가(`Member.admin()`)·초기 시드는 계속 `ADMIN` 행을 만든다. 역할을 지정한 추가
-(`Member.operator()`, `role` = `OWNER`·`MANAGER`·`STAFF`)와 역할 변경(`PATCH /admins/{memberId}/role`)은 `auth.operator-roles.issuance-enabled`
-(`OperatorRoleProperties`, 기본 `false`, 환경변수 `AUTH_OPERATOR_ROLES_ISSUANCE_ENABLED`)가 켜져야 받고, 꺼져 있으면 409 `AUTH_049` 다 —
-어드민 화면이 `'ADMIN'` 리터럴로 세션을 판정하므로 화면 전환(#237) 뒤에 켠다. 목록 · 상태 변경은 플래그와 무관하다. 시드의 "이미 있는 관리자" 판정은 운영자 전체(`isOperator`)다.
+**새 역할 발급 플래그 (PR-B1 · PR-2).** `auth.operator-roles.issuance-enabled`(`OperatorRoleProperties`, 기본 `true` — 어드민 화면 전환 #237 완료,
+환경변수 `AUTH_OPERATOR_ROLES_ISSUANCE_ENABLED`)가 켜져 있으면 역할을 지정한 추가(`Member.operator()`, `role` = `OWNER`·`MANAGER`·`STAFF`)와
+역할 변경(`PATCH /admins/{memberId}/role`)을 받고, **초기 시드 · 역할 없는 운영자 추가도 대표(`OWNER`)로 만든다.** 끄면(되돌리기) 역할 지정 · 변경은 409 `AUTH_049`,
+시드 · 역할 없는 추가는 이행 전과 같은 `ADMIN`(`Member.admin()`)이다. 목록 · 상태 변경은 플래그와 무관하다. 시드의 "이미 있는 관리자" 판정은 운영자 전체(`isOperator`)다.
+**기존 `ADMIN` 계정은 `OWNER` 와 같은 권한으로 계속 인정한다**(`MemberRole.OWNER_ROLES`) — 기존 행의 `OWNER` 이행은 운영 데이터 작업이라 사용자 승인 뒤 적용하고
+(문장은 #236 PR-2 본문), 이행 뒤에도 기존 access 토큰은 만료(최대 1시간)까지 `role=ADMIN` 으로 통과한다. `ADMIN` 삭제 · 플래그 제거는 이행 확인 뒤 별도 이슈다.
 
 **운영자 계정 관리 규칙 (PR-B1).** 줄 수 있는 역할은 `OWNER`·`MANAGER`·`STAFF` 이고(`ADMIN` 은 이행용이라 새로 주지 않는다, 400 `AUTH_159`),
 대표 관리자 역할은 활성 대표 관리자만 주며 대표 관리자가 아닌 행위자는 자기보다 높은 역할을 주지 못한다(스태프 < 매니저 < 대표 관리자, 403 `AUTH_046`).
@@ -211,9 +213,9 @@ OTP 를 잃었으면 동료 OTP 복구 #238 PR-C 를 쓴다).
 관리 권한(403)을 마지막 대표 관리자 판정(409)보다 먼저 본다 — 대표 관리자가 아닌 행위자에게 대상이 "마지막 대표 관리자"인지 새지 않게. 그 결과 지금 규칙에서
 048 · 031 은 정상 경로로 닿지 않는 방어다(대표 관리자 대상은 다른 활성 대표 관리자만 바꾸므로 대표 관리자가 둘 이상이다). 본문 없는 이전 PATCH 는 #193 순서
 (046 → 031, 본인 허용) 그대로다. 대표 두 명이 서로를 동시에 강등 · 정지해도 활성 운영자 전체 잠금이 줄을 세워 뒤 요청은 403 이다(`AdminAccountConcurrencyTest`, PostgreSQL).
-**운영자 추가도 행위자를 DB 로 다시 판정한다** — 행위자 행을 잠가 읽고, 역할 없는 추가(ADMIN)는 활성 대표 관리자만, 역할을 준 추가는 그 역할을 줄 수 있는
+**운영자 추가도 행위자를 DB 로 다시 판정한다** — 행위자 행을 잠가 읽고, 역할 없는 추가(플래그에 따라 OWNER 또는 ADMIN)는 활성 대표 관리자만, 역할을 준 추가는 그 역할을 줄 수 있는
 행위자만 받는다(403 `AUTH_046`). 강등 · 정지 뒤 컷오프가 실패해 옛 대표 관리자 토큰이 살아 있어도 운영자를 만들지 못한다. 도메인도 `Member.operator()` ·
-`changeRole` 에 `ADMIN` · `CUSTOMER` 를 받지 않는다(`Member.ASSIGNABLE_ROLES`) — `ADMIN` 은 `Member.admin()`(시드 · 역할 없는 추가)으로만 만든다.
+`changeRole` 에 `ADMIN` · `CUSTOMER` 를 받지 않는다(`Member.ASSIGNABLE_ROLES`) — `ADMIN` 은 `Member.admin()`(플래그를 끈 상태의 시드 · 역할 없는 추가)으로만 만든다.
 
 **ADMIN → OWNER 이행 경로.** 본인 역할은 바꿀 수 없으므로(`AUTH_047`) 대표 관리자가 기존 `ADMIN` 한 명뿐인 가게는, 플래그를 켠 뒤 그 `ADMIN` 이 먼저
 `OWNER` 계정을 하나 만들고(`POST /admins {role: OWNER}`), 그 `OWNER` 가 기존 `ADMIN` 을 `OWNER` 로 바꾼다. 일괄 이행 · 플래그 제거는 #237 뒤 후속이다.
