@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.productdraft.application.service.processo
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraft;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftFacts;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus;
+import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.global.properties.ProductDraftProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import java.time.Clock;
@@ -50,8 +51,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "product-draft.generation-enabled=true"
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({QuerydslConfigurer.class, ProductDraftRepositoryAdapter.class, ProductDraftGenerationProcessor.class,
-    ProductDraftGenerationGatePersistenceTestSupport.Properties.class})
+@Import({ProductServiceFeaturesConfig.class, QuerydslConfigurer.class, ProductDraftRepositoryAdapter.class,
+    ProductDraftGenerationProcessor.class, ProductDraftGenerationGatePersistenceTestSupport.Properties.class})
 abstract class ProductDraftGenerationGatePersistenceTestSupport {
 
     private static final Instant NOW = Instant.parse("2026-11-01T03:00:00Z");
