@@ -247,6 +247,11 @@ public final class ProductValidationMessage {
   검증 `114`(불일치 아이디 양수 아님) · `115`(해소 사유 없음 · 공백만) · `116`(사유 500자 초과) · `117`(사유의 제어 · 서식 문자) 400 을 더한다. 업무 오류는 `0xx` 대역의 다음 번호를 쓰고(`004` 까지 사용 중이었다),
   `002`(대사끼리의 충돌)와 뜻이 달라 재사용하지 않는다.
   폴백은 서비스 공용 `PAYMENT_100` · `PAYMENT_198` · `PAYMENT_199` 다. 정산 핸들러는 `adapter/in/internal/exception` 에 두고 범위는 settlement 패키지 전체라 어드민 진입도 덮는다.
+  operations-service 어드민 정산 재대사 등록(#219 PR3c)은 payment 의 `SETTLEMENT_` 와 겹치지 않게 접두어 `SETTLEMENT_RECONCILE_` 를 연다 — 업무 오류 `001`(기능 꺼짐, 409) ·
+  `002`(같은 묶음 동시 등록, 409), 검증 `100`(폴백 — 깨진 JSON · 날짜 형식) · `101`(시작일 필수) · `102`(종료일 필수)(둘은 `SettlementReconcileValidationMessage` 상수) ·
+  `103`(순서) · `104`(종료일은 어제까지) · `105`(시작일은 90일 전까지)(셋은 오늘을 알아야 해서 `SettlementReconcileErrorCode`) — 모두 400, 일시 장애 `501`(503).
+  작업 핸들러의 실패 코드 문자열(`SETTLEMENT_RECONCILE_DISABLED` 등)은 작업 엔진의 `errorCode` 이지 HTTP 오류 코드가 아니다. 작업 엔진 예외(`JobException`)는 이 컨텍스트의
+  `SettlementReconcileExceptionHandler` 만 번역한다(H8).
 
 ### 8-3. 하드코딩된 문자열 금지
 

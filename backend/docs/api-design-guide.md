@@ -34,7 +34,7 @@
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
-| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**` |
+| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**` |
 | support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
 
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).
@@ -1602,6 +1602,45 @@ payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`
 - **재대사와의 관계** — 직접 닫은 불일치는 다음 대사가 같은 기대 · 실제 금액을 다시 찾아도 다시 열지 않는다(금액이 바뀌면 다시 연다). 닫을 때마다 해소 이력(누가 · 언제 · 어떤 금액을 보고 · 어떤 사유로)이
   `payment.settlement_mismatch_resolution` 에 쌓이고 다시 열어도 지우지 않는다. **이력 조회 API 는 후속이다** — 이번 범위가 아니다(`payment-guide.md` §10).
 - 새 FE 계약: 항목에 `resolutionNote` 가 더해졌고(기존 필드 변경 없음), 해소 API 를 호출한다. 응답 안의 `resolution.name` 은 "직접 확인 후 해소"다. FE 계약 리뷰어는 `seonghoho` 다.
+
+#### 어드민 정산 재대사 등록 (#219 PR3c, operations-service)
+
+`POST /api/v1/admin/settlement-reconcile-jobs` `{from, to}` — 지난 기간의 PG 정산 대사를 다시 돌리는 **작업을 등록**한다. 처음 켠 직후의 90일 백필과 어긋난 날의 재대사에 쓴다.
+권한 `AdminAuthority.SETTLEMENT_MANAGE`(ADMIN · OWNER — MANAGER · STAFF · 고객은 403 `SECURITY_005`, 무토큰 401), 감사 `SETTLEMENT_RECONCILE_REQUEST`(`security-guide.md` §11-4).
+소유는 operations-service 의 `settlementreconcile` 컨텍스트이고 게이트웨이는 `/api/v1/admin/settlement-reconcile-jobs/**` 를 operations 로 보낸다(§1-2).
+
+- **요청** — `from` · `to` 는 `yyyy-MM-dd`(PG 매출일, KST, 둘 다 포함)이다.
+- **응답 202** `Response<SettlementReconcileJobsResponse>`(no-store) — `jobs: [{ jobId(String), from, to }]`(**최신 묶음이 먼저**) · `dayCount`(요청 기간 전체 일수).
+  진행 · 결과는 FE 가 각 `jobId` 로 기존 `GET /api/v1/admin/jobs/{jobId}` 를 읽어 본다 — 작업 이름 "정산 대사", 작업 종류 조회 권한 `SETTLEMENT_READ`. 결과 요약 문구는
+  "n일 중 m일 확인, 새로 맞지 않는 거래 k건"(건너뛴 날이 있으면 ", 기간이 지나 건너뜀 s일")이고 결과 JSON 에는 `totalDays` · `confirmedDays` · `skippedDays` · `newMismatchCount` · `summary` 가 있다.
+- **7일 묶음** — 기간을 종료일부터 과거로 **7일씩 끊어 묶음 하나가 작업 하나**가 된다(90일이면 13개 — 7일 12개 + 6일 1개). 한 작업의 실행 시간 상한(2시간)이 날짜당 최악 약 15분 × 7일 기준이고,
+  실패 · 재시도 범위를 작게 하려는 것이다. 요청 하나는 한 트랜잭션이라 중간에 실패하면 앞서 등록한 작업도 함께 취소된다.
+- **더블 클릭 · 재요청 안전** — 같은 묶음(`settlement-reconcile:<from>:<to>`)의 진행 중 작업이 있으면 새로 만들지 않고 그 작업을 돌려준다(같은 요청을 두 번 보내면 같은 `jobId`).
+  끝난 작업의 키는 다시 쓸 수 있어 재대사를 다시 요청할 수 있다. 날짜별 대사는 멱등이라 겹쳐 돌려도 안전하다.
+- **일부 묶음만 실패했을 때** — 묶음(작업)은 서로 독립이라 하나가 실패해도 다른 묶음은 계속 돈다. FE 는 `jobs[]` 마다 작업 상태를 따로 보여 준다
+  (예: 13개 중 12개 `SUCCEEDED`, 1개 `FAILED`).
+  - 한 묶음 안에서 일부 날짜만 payment 가 바쁘거나(409 `SETTLEMENT_002`) 잠시 실패(503 · 연결 오류)하면, 그 날짜만 미완료로 두고 나머지 날짜는 끝까지 확인한다.
+    작업은 재시도(최대 3회)하고, 소진되면 `FAILED` 다. 결과 요약은 "7일 중 5일 확인, …" 처럼 확인한 날 수를 남긴다.
+  - 정산 대사가 꺼졌거나(payment 409 `SETTLEMENT_001`) 요청 계약이 어긋나면 재시도 없이 바로 `FAILED` 다. 실패 안내는 작업 상세의 운영자 문구로 본다.
+  - 새 불일치 알림은 실패한 묶음이라도 이미 확인한 날짜의 건수로 나간다.
+  - 복구: 실패한 묶음의 `from` · `to` 로 이 API 를 다시 부르면 그 묶음만 새 작업으로 등록된다. 같은 전체 기간을 다시 보내도 된다 — 아직 도는 묶음은 같은 작업을 돌려받고,
+    끝난 묶음은 다시 돌지만 멱등이라 안전하다(시간만 든다).
+
+| 입력 · 상태 | 규칙 | 오류 |
+|---|---|---|
+| `from` · `to` | 둘 다 필수 | 시작일 없음 400 `SETTLEMENT_RECONCILE_101`, 종료일 없음 400 `SETTLEMENT_RECONCILE_102` |
+| 형식 | `yyyy-MM-dd` 가 아니거나 없는 날짜(2026-02-30) · 깨진 JSON | 400 `SETTLEMENT_RECONCILE_100` (필드 이름은 `fieldErrors`) |
+| 순서 | `from` ≤ `to` | 400 `SETTLEMENT_RECONCILE_103` |
+| 종료일 | 어제(KST) 이전 — 오늘 · 미래는 PG 정산 자료가 일부라 오탐을 만든다 | 400 `SETTLEMENT_RECONCILE_104` |
+| 시작일 | 오늘(KST) − 90일 이후 — payment 대사 허용 범위(`SettlementCalendar#reconcilable`)와 같은 경계 | 400 `SETTLEMENT_RECONCILE_105` |
+| 기능 플래그 | `operations.settlement-reconcile.enabled`(env `SETTLEMENT_RECONCILE_ENABLED`) 꺼짐 — 등록하지 않는다. 문구 "정산 대사가 꺼져 있습니다." | 409 `SETTLEMENT_RECONCILE_001` |
+| 동시 등록 | 같은 묶음이 동시에 등록돼 겹쳤다(다시 누르면 먼저 만든 작업을 받는다) | 409 `SETTLEMENT_RECONCILE_002` |
+| 등록 실패 | 작업 엔진 일시 오류 | 503 `SETTLEMENT_RECONCILE_501` |
+
+- 검증 순서는 본문 필수 · 형식 → 기간 규칙(순서 → 종료일 → 시작일) → 기능 플래그다. 400 은 등록하지 않는다. 문구는 운영자가 읽는 말이다.
+- **작업 쪽 방어** — 작업 핸들러가 실행 시점에 같은 규칙을 다시 본다. 형식 오류 · 7일 초과 · 종료일이 오늘 이후면 재시도 없는 실패다. 등록 뒤 날이 바뀌어 **오늘 − 90일보다 앞선 날짜는 실패시키지 않고
+  건너뛰며** 요약에 일수를 남긴다. payload 가 `{}` 인 정기 실행(플래너)은 그대로 어제부터 7일 전이다.
+- 새 FE 계약: 정산 화면에서 기간을 골라 이 API 를 호출하고, 응답의 `jobs[].jobId` 로 작업 상세(`/admin/jobs/{id}`)를 보여 준다. FE 계약 리뷰어는 `seonghoho` 다.
 
 ### 2-16. 어드민 주문 관리 (order-service, #17 PR-1)
 
