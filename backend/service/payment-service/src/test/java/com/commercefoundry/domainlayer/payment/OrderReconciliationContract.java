@@ -244,7 +244,7 @@ abstract class OrderReconciliationContract extends OrderPaymentReplyContract {
     void add(long id, Instant at, boolean rejected) {
         var value = ready(id, ORDER_ID + id).startApproval("synthetic-key-" + id, java.util.UUID.randomUUID().toString(), at.minusSeconds(1))
             .approve(new PaymentApproval("synthetic-key-" + id, com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod.CARD,
-                null, at, "DONE", krw(129000)));
+                null, at, "DONE", krw(129000), null));
         var payment = rejected ? value.markOrderSyncFailed("ORDER_CANCELED") : value;
         tx().executeWithoutResult(s -> payments.save(payment));
     }

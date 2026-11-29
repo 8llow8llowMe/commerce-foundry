@@ -67,7 +67,7 @@ class PaymentTest {
         }
         Payment ready = PaymentFixtures.ready();
         Payment waiting = new Payment(ready.id(), ready.orderId(), ready.memberId(), ready.pgOrderId(), ready.gateway(), ready.amount(), ready.orderName(),
-            PaymentStatus.WAITING_FOR_DEPOSIT, null, null, null, null, null, null, null, null, null, false, null, null, null, ready.version());
+            PaymentStatus.WAITING_FOR_DEPOSIT, null, null, null, null, null, null, null, null, null, false, null, null, null, null, ready.version());
         assertThatThrownBy(waiting::markOrderSynced).isInstanceOf(PaymentTransitionException.class);
         assertThatThrownBy(() -> waiting.markOrderSyncFailed("ORDER_CANCELED")).isInstanceOf(PaymentTransitionException.class);
     }
@@ -97,7 +97,7 @@ class PaymentTest {
         }
         Payment legacy = new Payment(returned.id(), returned.orderId(), returned.memberId(), returned.pgOrderId(), returned.gateway(), returned.amount(),
             returned.orderName(), returned.status(), returned.paymentKey(), null, null, null, null, null,
-            null, null, null, false, null, null, null, returned.version());
+            null, null, null, false, null, null, null, null, returned.version());
         assertThatThrownBy(() -> legacy.recoverReturnedReady(PaymentUnknownReason.MANUAL_REVIEW)).isInstanceOf(PaymentTransitionException.class);
     }
 
@@ -264,7 +264,7 @@ class PaymentTest {
         private Payment readyWith(String pgOrderId) {
             return new Payment(
                 PAYMENT_ID, ORDER_ID, MEMBER_ID, pgOrderId, PaymentGateway.TOSS, krw(1_000), ORDER_NAME, PaymentStatus.READY,
-                null, null, null, null, null, null, null, null, null, false, null, null, null, null
+                null, null, null, null, null, null, null, null, null, false, null, null, null, null, null
             );
         }
 
@@ -395,7 +395,7 @@ class PaymentTest {
         void approvalIdempotencyKeyRequiresPaymentKey() {
             assertThatThrownBy(() -> new Payment(
                 PAYMENT_ID, ORDER_ID, MEMBER_ID, Long.toString(PAYMENT_ID), PaymentGateway.TOSS, krw(1_000), ORDER_NAME, PaymentStatus.READY,
-                null, null, null, null, null, null, null, null, null, false, null, null, APPROVAL_KEY, null
+                null, null, null, null, null, null, null, null, null, false, null, null, APPROVAL_KEY, null, null
             )).isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -717,8 +717,23 @@ class PaymentTest {
         void orderSyncedRequiresReportingStatus() {
             assertThatThrownBy(() -> new Payment(
                 PAYMENT_ID, ORDER_ID, MEMBER_ID, Long.toString(PAYMENT_ID), PaymentGateway.TOSS, krw(1_000), ORDER_NAME, PaymentStatus.LATE_APPROVED,
-                PAYMENT_KEY, PaymentMethod.CARD, null, null, STARTED_AT, APPROVED_AT, "REJECT_CARD_COMPANY", null, null, true, null, null, null, 0L
+                PAYMENT_KEY, PaymentMethod.CARD, null, null, STARTED_AT, APPROVED_AT, "REJECT_CARD_COMPANY", null, null, true, null, null, null, null, 0L
             )).isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("부분 취소 가능 여부는 승인 칸이다 — 승인 전 · 거절 · 미확정 상태에는 둘 수 없고, 승인된 결제에는 true · false · null 모두 둘 수 있다 (#684)")
+        void partialCancelableOnlyOnApproval() {
+            for (Boolean flag : new Boolean[] {Boolean.TRUE, Boolean.FALSE}) {
+                assertThatThrownBy(() -> withPartialCancelable(PaymentFixtures.ready(), flag)).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> withPartialCancelable(PaymentFixtures.inProgress(), flag)).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> withPartialCancelable(PaymentFixtures.unknown(), flag)).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> withPartialCancelable(PaymentFixtures.failed(), flag)).isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> withPartialCancelable(PaymentFixtures.aborted(), flag)).isInstanceOf(IllegalArgumentException.class);
+                assertThat(withPartialCancelable(PaymentFixtures.done(), flag).partialCancelable()).isEqualTo(flag);
+                assertThat(withPartialCancelable(PaymentFixtures.lateApproved(), flag).partialCancelable()).isEqualTo(flag);
+            }
+            assertThat(withPartialCancelable(PaymentFixtures.done(), null).partialCancelable()).isNull();
         }
 
         private void assertInvalid(
@@ -727,8 +742,56 @@ class PaymentTest {
         ) {
             assertThatThrownBy(() -> new Payment(
                 PAYMENT_ID, ORDER_ID, MEMBER_ID, Long.toString(PAYMENT_ID), PaymentGateway.TOSS, krw(1_000), ORDER_NAME, status,
-                paymentKey, method, null, null, startedAt, approvedAt, failureCode, null, unknownReason, false, null, abortReason, null, 0L
+                paymentKey, method, null, null, startedAt, approvedAt, failureCode, null, unknownReason, false, null, abortReason, null, null, 0L
             )).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Nested
+    @DisplayName("부분 취소 가능 여부 (#684) — 승인 때 PG 값을 남기고 뒤따르는 전이가 그대로 옮긴다")
+    class PartialCancelable {
+
+        @Test
+        @DisplayName("승인 — PG 값 true · false · null(모름)을 그대로 남긴다. 다른 값으로 채우지 않는다")
+        void approveRecordsPgValue() {
+            assertThat(PaymentFixtures.done(Boolean.TRUE).partialCancelable()).isTrue();
+            assertThat(PaymentFixtures.done(Boolean.FALSE).partialCancelable()).isFalse();
+            assertThat(PaymentFixtures.done(null).partialCancelable()).isNull();
+        }
+
+        @Test
+        @DisplayName("재조회 확정(UNKNOWN → DONE) · 늦은 승인(FAILED → LATE_APPROVED)도 조회 결과의 값을 남긴다")
+        void resolveAndLateApprovalRecordPgValue() {
+            Payment resolved = PaymentFixtures.unknown().resolve(new PaymentInquiry.Approved(approval(PAYMENT_KEY, krw(129_000), Boolean.FALSE)));
+            Payment late = PaymentFixtures.failed().recordLateApproval(approval(PAYMENT_KEY, krw(129_000), Boolean.TRUE));
+
+            assertThat(resolved.status()).isEqualTo(PaymentStatus.DONE);
+            assertThat(resolved.partialCancelable()).isFalse();
+            assertThat(late.status()).isEqualTo(PaymentStatus.LATE_APPROVED);
+            assertThat(late.partialCancelable()).isTrue();
+        }
+
+        @Test
+        @DisplayName("주문 반영 기록 · 부분 · 전액 취소 전이는 값을 바꾸지 않는다")
+        void laterTransitionsKeepValue() {
+            Payment done = PaymentFixtures.done(Boolean.TRUE);
+
+            assertThat(done.markOrderSynced().partialCancelable()).isTrue();
+            assertThat(done.markOrderSyncFailed("ORDER_CANCELED").partialCancelable()).isTrue();
+            Payment partiallyCanceled = done.recordCancellation(krw(10_000));
+            assertThat(partiallyCanceled.status()).isEqualTo(PaymentStatus.PARTIAL_CANCELED);
+            assertThat(partiallyCanceled.partialCancelable()).isTrue();
+            assertThat(partiallyCanceled.recordCancellation(krw(129_000)).partialCancelable()).isTrue();
+            assertThat(PaymentFixtures.done(Boolean.FALSE).recordCancellation(krw(129_000)).partialCancelable()).isFalse();
+        }
+
+        @Test
+        @DisplayName("승인되지 않은 전이(거절 · 미확정 · 되돌림 · 중단)는 null 이다")
+        void notApprovedHasNoValue() {
+            assertThat(PaymentFixtures.failed().partialCancelable()).isNull();
+            assertThat(PaymentFixtures.unknown().partialCancelable()).isNull();
+            assertThat(PaymentFixtures.reverted().partialCancelable()).isNull();
+            assertThat(PaymentFixtures.aborted().partialCancelable()).isNull();
         }
     }
 
@@ -774,7 +837,16 @@ class PaymentTest {
             payment.id(), payment.orderId(), payment.memberId(), payment.pgOrderId(), payment.gateway(), payment.amount(), payment.orderName(), payment.status(),
             payment.paymentKey(), payment.method(), payment.easyPayProvider(), payment.pgStatus(), payment.approvalStartedAt(), payment.approvedAt(),
             payment.failureCode(), payment.failureMessage(), payment.unknownReason(), payment.orderSynced(), payment.orderSyncFailureCode(),
-            payment.abortReason(), payment.approvalIdempotencyKey(), version
+            payment.abortReason(), payment.approvalIdempotencyKey(), payment.partialCancelable(), version
+        );
+    }
+
+    private static Payment withPartialCancelable(Payment payment, Boolean partialCancelable) {
+        return new Payment(
+            payment.id(), payment.orderId(), payment.memberId(), payment.pgOrderId(), payment.gateway(), payment.amount(), payment.orderName(), payment.status(),
+            payment.paymentKey(), payment.method(), payment.easyPayProvider(), payment.pgStatus(), payment.approvalStartedAt(), payment.approvedAt(),
+            payment.failureCode(), payment.failureMessage(), payment.unknownReason(), payment.orderSynced(), payment.orderSyncFailureCode(),
+            payment.abortReason(), payment.approvalIdempotencyKey(), partialCancelable, payment.version()
         );
     }
 }

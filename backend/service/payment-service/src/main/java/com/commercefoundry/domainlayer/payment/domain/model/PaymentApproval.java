@@ -14,8 +14,12 @@ import java.util.Objects;
  * @param approvedAt PG 가 알려 준 승인 시각
  * @param pgStatus PG 원본 상태 문자열 (예: {@code DONE}) — 대사 · 장애 분석용
  * @param amount PG 가 승인한 금액 (최소 화폐 단위)
+ * @param partialCancelable PG 가 알려 준 부분 취소 가능 여부 (토스 {@code isPartialCancelable}, #684). PG 가 주지 않았거나 해석할 수 없으면 null(모름) —
+ *     읽는 쪽(order 부분 취소 접수)은 null 을 불가로 본다
  */
-public record PaymentApproval(String paymentKey, PaymentMethod method, String easyPayProvider, Instant approvedAt, String pgStatus, Money amount) {
+public record PaymentApproval(
+    String paymentKey, PaymentMethod method, String easyPayProvider, Instant approvedAt, String pgStatus, Money amount, Boolean partialCancelable
+) {
 
     public PaymentApproval {
         Objects.requireNonNull(paymentKey, "paymentKey");
@@ -27,7 +31,7 @@ public record PaymentApproval(String paymentKey, PaymentMethod method, String ea
     /** 결제키 전체를 로그에 남기지 않는다 ({@code coding-conventions.md} §8). */
     @Override
     public String toString() {
-        return "PaymentApproval[paymentKey=%s, method=%s, easyPayProvider=%s, approvedAt=%s, pgStatus=%s, amount=%s]"
-            .formatted(Payment.maskPaymentKey(paymentKey), method, easyPayProvider, approvedAt, pgStatus, amount);
+        return "PaymentApproval[paymentKey=%s, method=%s, easyPayProvider=%s, approvedAt=%s, pgStatus=%s, amount=%s, partialCancelable=%s]"
+            .formatted(Payment.maskPaymentKey(paymentKey), method, easyPayProvider, approvedAt, pgStatus, amount, partialCancelable);
     }
 }

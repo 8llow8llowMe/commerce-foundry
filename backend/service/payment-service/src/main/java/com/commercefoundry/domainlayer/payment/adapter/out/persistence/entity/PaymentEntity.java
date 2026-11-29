@@ -42,6 +42,8 @@ import lombok.NoArgsConstructor;
  * 행을 남기지 않게. 3값 논리에서 {@code null = x} 는 거짓이 아니라 unknown 이라 check 를 통과하므로, 값을 비교하는 항에는 {@code is not null} 을 함께 건다.
  * 취소 상태(PARTIAL_CANCELED · CANCELED)는 아직 닿지 않지만 승인된 결제(DONE)와 같은 칸을 요구하게 미리 넣었다 — 취소 이슈가 DONE 행을 그대로 전이시키면 통과한다.
  * LATE_APPROVED 를 취소할 때는 활성 슬롯 항({@code ck_payment_active_order_id_status})을 취소 이슈에서 다시 본다 — 지금 CANCELED 는 슬롯을 잡는 상태다.
+ * 예외 하나 — {@code partial_cancelable} 의 "승인된 결제에만" 불변식은 도메인만 본다. #684 결정이 운영 DDL 을 nullable 칸 추가 1건으로 묶어
+ * {@code ck_payment_approved_fields} 를 바꾸지 않았다. 손으로 승인 전 행에 값을 넣으면 매퍼가 그 행을 읽지 못한다.
  */
 @Entity
 @Table(
@@ -168,6 +170,10 @@ public class PaymentEntity extends BaseEntity {
 
     @Column(name = "pg_status", length = Payment.PG_STATUS_MAX_LENGTH, comment = "승인 때 PG 가 준 원본 상태 문자열 (대사 · 장애 분석용)")
     private String pgStatus;
+
+    @Column(name = "partial_cancelable",
+        comment = "승인 때 PG 가 알려 준 부분 취소 가능 여부 (토스 isPartialCancelable). 승인 전 · PG 가 주지 않음 · 이 칸 추가 전 승인이면 null — order 는 null 을 불가로 본다")
+    private Boolean partialCancelable;
 
     @Column(name = "approval_started_at", comment = "마지막 승인 요청 시작 시각 — IN_PROGRESS 로 남은 행을 복구하는 단서. 되돌린 READY 에도 흔적으로 남는다")
     private Instant approvalStartedAt;

@@ -360,7 +360,8 @@ public class TossPaymentsResponseSupport {
             throw new IllegalArgumentException("Cancellation history does not match balance");
         }
         return new TossPaymentResponse(response.paymentKey(), response.orderId(), response.currency(), response.method(), response.status(), response.approvedAt(),
-            response.totalAmount(), response.balanceAmount(), response.easyPay(), response.failure(), history, response.lastTransactionKey());
+            response.totalAmount(), response.balanceAmount(), response.easyPay(), response.failure(), history, response.lastTransactionKey(),
+            response.partialCancelable());
     }
 
     private static boolean matchesAutomatic(TossPaymentResponse.Cancellation cancel, Money amount, String pgKey) {
@@ -564,7 +565,19 @@ public class TossPaymentsResponseSupport {
         Instant approvedAt = OffsetDateTime.parse(Objects.requireNonNull(response.approvedAt(), "approvedAt")).toInstant();
         String easyPayProvider = response.easyPay() == null ? null : normalize(response.easyPay().provider(), Payment.EASY_PAY_PROVIDER_MAX_LENGTH);
         return new PaymentApproval(paymentKey, toPaymentMethod(response.method()), easyPayProvider, approvedAt,
-            normalize(response.status(), Payment.PG_STATUS_MAX_LENGTH), amount);
+            normalize(response.status(), Payment.PG_STATUS_MAX_LENGTH), amount, partialCancelableOf(pgOrderId, response.partialCancelable()));
+    }
+
+    /**
+     * 부분 취소 가능 여부 (토스 {@code isPartialCancelable}, #684). 승인 판정에 쓰지 않는 칸이라 모양이 틀려도 승인을 UNKNOWN 으로 돌리지 않는다 —
+     * 칸이 없거나 boolean 이 아니면 null(모름)이고, 읽는 쪽(order 부분 취소 접수)은 null 을 불가로 본다. 값은 로그에 싣지 않고 타입만 남긴다.
+     */
+    static Boolean partialCancelableOf(String pgOrderId, Object value) {
+        if (value == null || value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        log.warn("toss isPartialCancelable is not boolean. pgOrderId={}, type={}", pgOrderId, value.getClass().getSimpleName());
+        return null;
     }
 
     /** 오류 본문의 {@code {code, message}}. 본문이 없거나 JSON 이 아니면 null 이다. 토스 응답은 UTF-8 JSON 이다. */

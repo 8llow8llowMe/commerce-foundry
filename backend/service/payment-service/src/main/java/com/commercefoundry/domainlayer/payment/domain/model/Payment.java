@@ -57,13 +57,16 @@ import java.util.Objects;
  * @param abortReason 중단 사유 (ABORTED, 그리고 ABORTED 에서 온 LATE_APPROVED)
  * @param approvalIdempotencyKey 마지막으로 승인을 시작한 고객 요청의 {@code Idempotency-Key}(UUID 소문자 36자) — 같은 키의 재요청에 처음 결과를 그대로 돌려주는 근거다
  *     ({@code api-design-guide.md} §6). 승인 시작 전이면 null. 되돌린 READY 를 새 키로 다시 시작하면 바뀐다. PG 멱등 키(결제 시도 아이디)와 다르다
+ * @param partialCancelable 승인 때 PG 가 알려 준 부분 취소 가능 여부 (토스 {@code isPartialCancelable}, #684). 승인 칸이라 승인된 결제(DONE 계열 · LATE_APPROVED)에만 있다.
+ *     승인 전 · PG 가 주지 않음 · 이 칸을 저장하기 전에 승인된 결제면 null(모름)이다 — 읽는 쪽(order 부분 취소 접수)은 null 을 불가로 본다(fail-closed).
+ *     취소 · 주문 반영 기록 전이는 그대로 옮긴다
  * @param version 낙관적 락 버전. 아직 저장하지 않은 결제는 null 이다
  */
 public record Payment(
     long id, long orderId, long memberId, String pgOrderId, PaymentGateway gateway, Money amount, String orderName, PaymentStatus status,
     String paymentKey, PaymentMethod method, String easyPayProvider, String pgStatus, Instant approvalStartedAt, Instant approvedAt,
     String failureCode, String failureMessage, PaymentUnknownReason unknownReason, boolean orderSynced, String orderSyncFailureCode,
-    PaymentAbortReason abortReason, String approvalIdempotencyKey, Long version
+    PaymentAbortReason abortReason, String approvalIdempotencyKey, Boolean partialCancelable, Long version
 ) {
 
     /** 토스 orderId 규칙 — 6~64자, 영문 대소문자 · 숫자 · {@code -} · {@code _}. */
@@ -114,6 +117,10 @@ public record Payment(
         }
         requireStatusFields(status, paymentKey, method, easyPayProvider, pgStatus, approvalStartedAt, approvedAt,
             failureCode, failureMessage, unknownReason, orderSynced, orderSyncFailureCode, abortReason);
+        // 승인 칸이다. DB check(ck_payment_approved_fields)에는 넣지 않았다 — #684 결정이 운영 DDL 을 nullable 칸 1개로 묶었다(payment-guide.md §8)
+        if (!status.hasApproval() && partialCancelable != null) {
+            throw new IllegalArgumentException("부분 취소 가능 여부는 승인된 결제에만 있어야 합니다: " + status);
+        }
     }
 
     /**
@@ -129,7 +136,7 @@ public record Payment(
         }
         return new Payment(
             id, orderId, memberId, Long.toString(id), PaymentGateway.TOSS, amount, orderName, PaymentStatus.READY,
-            null, null, null, null, null, null, null, null, null, false, null, null, null, null
+            null, null, null, null, null, null, null, null, null, false, null, null, null, null, null
         );
     }
 
@@ -166,7 +173,7 @@ public record Payment(
         }
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.IN_PROGRESS,
-            paymentKey, null, null, null, now, null, null, null, null, false, null, null, idempotencyKey, version
+            paymentKey, null, null, null, now, null, null, null, null, false, null, null, idempotencyKey, null, version
         );
     }
 
@@ -231,7 +238,7 @@ public record Payment(
         requireStatus(PaymentStatus.IN_PROGRESS, PaymentTransitionException.Action.MARK_UNKNOWN);
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.UNKNOWN,
-            paymentKey, null, null, null, approvalStartedAt, null, null, null, reason, false, null, null, approvalIdempotencyKey, version
+            paymentKey, null, null, null, approvalStartedAt, null, null, null, reason, false, null, null, approvalIdempotencyKey, null, version
         );
     }
 
@@ -244,7 +251,7 @@ public record Payment(
         }
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.UNKNOWN,
-            paymentKey, null, null, null, approvalStartedAt, null, null, null, reason, false, null, null, approvalIdempotencyKey, version
+            paymentKey, null, null, null, approvalStartedAt, null, null, null, reason, false, null, null, approvalIdempotencyKey, null, version
         );
     }
 
@@ -257,7 +264,7 @@ public record Payment(
         requireStatus(PaymentStatus.IN_PROGRESS, PaymentTransitionException.Action.REVERT_TO_READY);
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.READY,
-            paymentKey, null, null, null, approvalStartedAt, null, null, null, null, false, null, null, approvalIdempotencyKey, version
+            paymentKey, null, null, null, approvalStartedAt, null, null, null, null, false, null, null, approvalIdempotencyKey, null, version
         );
     }
 
@@ -296,7 +303,7 @@ public record Payment(
         }
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, status,
-            paymentKey, null, null, null, approvalStartedAt, null, null, null, reason, false, null, null, approvalIdempotencyKey, version
+            paymentKey, null, null, null, approvalStartedAt, null, null, null, reason, false, null, null, approvalIdempotencyKey, null, version
         );
     }
 
@@ -350,7 +357,7 @@ public record Payment(
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.LATE_APPROVED,
             approval.paymentKey(), approval.method(), approval.easyPayProvider(), approval.pgStatus(), approvalStartedAt, approval.approvedAt(),
-            failureCode, failureMessage, unknownReason, false, null, abortReason, approvalIdempotencyKey, version
+            failureCode, failureMessage, unknownReason, false, null, abortReason, approvalIdempotencyKey, approval.partialCancelable(), version
         );
     }
 
@@ -371,7 +378,7 @@ public record Payment(
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, nextStatus,
             paymentKey, method, easyPayProvider, pgStatus, approvalStartedAt, approvedAt,
-            failureCode, failureMessage, unknownReason, orderSynced, orderSyncFailureCode, abortReason, approvalIdempotencyKey, version
+            failureCode, failureMessage, unknownReason, orderSynced, orderSyncFailureCode, abortReason, approvalIdempotencyKey, partialCancelable, version
         );
     }
 
@@ -402,21 +409,22 @@ public record Payment(
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.DONE,
             paymentKey, approval.method(), approval.easyPayProvider(), approval.pgStatus(), approvalStartedAt, approval.approvedAt(),
-            null, null, unknownReason, false, null, null, approvalIdempotencyKey, version
+            null, null, unknownReason, false, null, null, approvalIdempotencyKey, approval.partialCancelable(), version
         );
     }
 
     private Payment failed(String code, String message) {
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.FAILED,
-            paymentKey, null, null, null, approvalStartedAt, null, code, truncate(message, FAILURE_MESSAGE_MAX_LENGTH), unknownReason, false, null, null, approvalIdempotencyKey, version
+            paymentKey, null, null, null, approvalStartedAt, null, code, truncate(message, FAILURE_MESSAGE_MAX_LENGTH), unknownReason, false, null, null,
+            approvalIdempotencyKey, null, version
         );
     }
 
     private Payment aborted(PaymentAbortReason reason) {
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, PaymentStatus.ABORTED,
-            paymentKey, null, null, null, approvalStartedAt, null, null, null, null, false, null, reason, approvalIdempotencyKey, version
+            paymentKey, null, null, null, approvalStartedAt, null, null, null, null, false, null, reason, approvalIdempotencyKey, null, version
         );
     }
 
@@ -424,7 +432,7 @@ public record Payment(
         return new Payment(
             id, orderId, memberId, pgOrderId, gateway, amount, orderName, status,
             paymentKey, method, easyPayProvider, pgStatus, approvalStartedAt, approvedAt,
-            failureCode, failureMessage, unknownReason, synced, syncFailureCode, abortReason, approvalIdempotencyKey, version
+            failureCode, failureMessage, unknownReason, synced, syncFailureCode, abortReason, approvalIdempotencyKey, partialCancelable, version
         );
     }
 

@@ -50,6 +50,8 @@ class PaymentProcessedEventUpgradePostgresTest {
         jdbc = new JdbcTemplate(source);
         jdbc.execute("drop schema payment cascade");
         jdbc.execute(new String(bytes, StandardCharsets.UTF_8));
+        // 이 시험과 무관한 뒤 PR 의 칸 추가(#684)는 먼저 적용한다 — 현재 매핑 validate 가 그 칸 없음으로 먼저 실패하지 않게
+        jdbc.execute(new String(resource("payment-partial-cancelable.sql"), StandardCharsets.UTF_8));
         int id = 100;
         for (String state : List.of("READY", "IN_PROGRESS", "UNKNOWN", "DONE", "PARTIAL_CANCELED", "CANCELED", "FAILED", "ABORTED",
             "LATE_APPROVED", "LATE_APPROVED_ABORTED", "CANCELED_FAILED", "CANCELED_ABORTED", "WAITING_FOR_DEPOSIT")) {

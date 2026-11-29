@@ -93,8 +93,9 @@ public class PaymentInternalResponseSupport {
                 throw new IllegalArgumentException("status and positive amount required");
             }
             Money amount = Money.of(body.amount().amount(), CurrencyCode.valueOf(body.amount().currency()));
+            // 부분 취소 가능 여부(#684)는 값 그대로 옮긴다 — null 은 모름이고, 불가 판정은 PaymentQueryResult#allowsPartialCancellation 한 곳이다
             return new PaymentQueryResult(paymentId, positiveId(body.orderId()), positiveId(body.memberId()), body.status().code(), amount,
-                body.approvedAt(), body.method() == null ? null : body.method().code());
+                body.approvedAt(), body.method() == null ? null : body.method().code(), body.partialCancelable());
         } catch (RuntimeException exception) {
             log.error("payment-service payment response violates contract. paymentId={}, type={}", paymentId, exception.getClass().getSimpleName());
             throw new PaymentQueryException(Failure.CONTRACT_VIOLATION, exception);

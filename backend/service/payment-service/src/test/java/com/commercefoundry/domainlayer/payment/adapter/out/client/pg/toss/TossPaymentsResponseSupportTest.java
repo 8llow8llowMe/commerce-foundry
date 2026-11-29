@@ -126,6 +126,50 @@ class TossPaymentsResponseSupportTest {
         assertThat(TossPaymentsResponseSupport.loggableCode(null)).isNull();
     }
 
+    @Nested
+    @DisplayName("부분 취소 가능 여부 (#684) — 승인 판정에 쓰지 않는 칸이라 모양이 틀려도 승인을 흔들지 않는다")
+    class PartialCancelable {
+
+        @ParameterizedTest(name = "isPartialCancelable={0} → {1}")
+        @CsvSource(nullValues = "NULL", delimiter = '|', value = {
+            "true | true", "false | false", "ABSENT | NULL", "null | NULL", "\"true\" | NULL", "1 | NULL", "{\"v\":true} | NULL"
+        })
+        @DisplayName("승인 응답 — boolean 은 그대로, 칸이 없거나 null · boolean 이 아니면 null(모름)이고 결과는 그대로 Approved 다")
+        void approvalCarriesFlag(String raw, Boolean expected) {
+            assertThat(support.approve(PG_ORDER_ID, doneBody(raw)))
+                .isInstanceOfSatisfying(PgApprovalQueryResult.Approved.class,
+                    approved -> assertThat(approved.approval().partialCancelable()).isEqualTo(expected));
+        }
+
+        @Test
+        @DisplayName("조회 응답(DONE)도 같은 칸을 옮긴다 — 미확정을 재조회로 확정한 결제도 값을 남긴다")
+        void inquiryCarriesFlag() {
+            assertThat(support.inquire(PG_ORDER_ID, null, doneBody("false")))
+                .isInstanceOfSatisfying(PgInquiryQueryResult.Approved.class,
+                    approved -> assertThat(approved.approval().partialCancelable()).isFalse());
+        }
+
+        @Test
+        @DisplayName("해석 규칙 — Boolean 만 값으로 본다")
+        void interpretsOnlyBoolean() {
+            assertThat(TossPaymentsResponseSupport.partialCancelableOf(PG_ORDER_ID, Boolean.TRUE)).isTrue();
+            assertThat(TossPaymentsResponseSupport.partialCancelableOf(PG_ORDER_ID, Boolean.FALSE)).isFalse();
+            assertThat(TossPaymentsResponseSupport.partialCancelableOf(PG_ORDER_ID, null)).isNull();
+            assertThat(TossPaymentsResponseSupport.partialCancelableOf(PG_ORDER_ID, "true")).isNull();
+            assertThat(TossPaymentsResponseSupport.partialCancelableOf(PG_ORDER_ID, 1)).isNull();
+        }
+
+        /** 승인된 토스 Payment 객체. {@code raw} 가 {@code ABSENT} 면 isPartialCancelable 칸을 빼고, 그 밖은 JSON 값으로 그대로 넣는다. */
+        private Supplier<byte[]> doneBody(String raw) {
+            String field = "ABSENT".equals(raw) ? "" : ",\"isPartialCancelable\":" + raw;
+            String json = """
+                {"paymentKey":"tgen_test_key_0001","orderId":"%s","currency":"KRW","method":"카드","status":"DONE",
+                 "approvedAt":"2026-10-21T10:00:03+09:00","totalAmount":129000,"balanceAmount":129000%s}
+                """.formatted(PG_ORDER_ID, field);
+            return () -> json.getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
     /** Feign 이 I/O 오류를 감싸는 모양 — status -1 · 원인 예외. */
     private static RetryableException ioFailure(Throwable cause) {
         return new RetryableException(-1, cause.getClass().getSimpleName() + " executing POST", Request.HttpMethod.POST, cause, (Long) null, request());

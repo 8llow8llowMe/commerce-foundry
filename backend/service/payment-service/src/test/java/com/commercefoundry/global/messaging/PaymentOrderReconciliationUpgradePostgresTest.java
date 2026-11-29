@@ -38,6 +38,8 @@ class PaymentOrderReconciliationUpgradePostgresTest {
         jdbc = new JdbcTemplate(source);
         jdbc.execute("drop schema if exists payment cascade");
         jdbc.execute(resource("payment-schema-pre-591.sql"));
+        // 이 시험과 무관한 뒤 PR 의 칸 추가(#684)는 먼저 적용한다 — 현재 매핑 validate 가 그 칸 없음으로 먼저 실패하지 않게
+        migrate(resource("payment-partial-cancelable.sql"));
         jdbc.update("insert into payment.payment(id,created_at,updated_at,version,order_id,active_order_id,member_id,pg_order_id,gateway,"
             + "total_amount,total_currency,order_name,status,payment_key,approval_started_at,approved_at,method,order_synced)"
             + " values(9000000001,now(),now(),7,8000000001,8000000001,7000000001,'synthetic-591','TOSS',129000,'KRW','synthetic',"

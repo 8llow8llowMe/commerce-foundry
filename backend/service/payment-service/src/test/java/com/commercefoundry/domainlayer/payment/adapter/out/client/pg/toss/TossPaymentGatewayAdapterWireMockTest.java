@@ -148,6 +148,22 @@ class TossPaymentGatewayAdapterWireMockTest {
                 .withRequestBody(equalToJson("{\"paymentKey\":\"%s\",\"orderId\":\"%s\",\"amount\":129000}".formatted(PAYMENT_KEY, PG_ORDER_ID))));
         }
 
+        @ParameterizedTest(name = "isPartialCancelable={0} → {1}")
+        @CsvSource(value = {"true, true", "false, false", "\"Y\", null", "ABSENT, null"}, nullValues = "null")
+        @DisplayName("부분 취소 가능 여부(#684) — 실제 Feign · Jackson 파이프라인에서 boolean 은 그대로, 없거나 boolean 이 아니면 null 이고 승인은 그대로 Approved 다")
+        void carriesPartialCancelable(String raw, Boolean expected) {
+            String body = paymentJson("DONE", PG_ORDER_ID, "129000", "카드", null);
+            stubConfirm(200, "ABSENT".equals(raw) ? body : body.replace("\"card\":null}", "\"card\":null,\"isPartialCancelable\":" + raw + "}"));
+            Payment inProgress = PaymentFixtures.inProgress();
+
+            PgApprovalQueryResult result = paymentGatewayPort.approve(PgApprovalRequest.of(inProgress));
+
+            assertThat(result).isInstanceOf(PgApprovalQueryResult.Approved.class);
+            PaymentApproval approval = ((PgApprovalQueryResult.Approved) result).approval();
+            assertThat(approval.partialCancelable()).isEqualTo(expected);
+            assertThat(inProgress.approve(approval).partialCancelable()).isEqualTo(expected);
+        }
+
         @ParameterizedTest
         @CsvSource({
             "403, REJECT_CARD_PAYMENT", "403, REJECT_CARD_COMPANY", "403, FDS_ERROR", "403, FORBIDDEN_REQUEST", "403, EXCEED_MAX_AUTH_COUNT",
@@ -810,7 +826,7 @@ class TossPaymentGatewayAdapterWireMockTest {
             assertThat(paymentGatewayPort.inquireRetention(PaymentFixtures.ready(), krw(129000)).state())
                 .isEqualTo(PgRetentionQueryResult.State.UNSUPPORTED);
             Payment virtualAccount = PaymentFixtures.inProgress()
-                .approve(new PaymentApproval(PAYMENT_KEY, PaymentMethod.VIRTUAL_ACCOUNT, null, APPROVED_AT, "DONE", krw(129000)));
+                .approve(new PaymentApproval(PAYMENT_KEY, PaymentMethod.VIRTUAL_ACCOUNT, null, APPROVED_AT, "DONE", krw(129000), null));
             assertThat(paymentGatewayPort.inquireRetention(virtualAccount, krw(129000)).state()).isEqualTo(PgRetentionQueryResult.State.UNSUPPORTED);
             TOSS.verify(0, getRequestedFor(urlEqualTo(PAYMENT_KEY_INQUIRY_PATH)));
         }
