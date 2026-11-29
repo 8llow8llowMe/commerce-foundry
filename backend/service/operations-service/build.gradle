@@ -91,6 +91,9 @@ tasks.named('test') {
                 logger.lifecycle("CONTEXT_CACHE ${descriptor.className}: ${stats}")
             }
         }
+        if (event.message.startsWith('SIZE_CHART_RACE ')) {
+            logger.lifecycle("${descriptor.name}: ${event.message.stripTrailing()}")
+        }
         if (descriptor.className == 'com.commercefoundry.global.messaging.OutboxIndexExplainTest' && event.message.startsWith('OUTBOX_INDEX_')) {
             logger.lifecycle(event.message.stripTrailing())
         }
