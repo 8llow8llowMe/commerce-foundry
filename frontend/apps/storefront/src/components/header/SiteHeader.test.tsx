@@ -35,13 +35,16 @@ const navBlock = (html: string, label: string) =>
   html.match(new RegExp(`<nav aria-label="${label}"[\\s\\S]*?</nav>`))?.[0] ?? '';
 
 describe('SiteHeader', () => {
-  it('가운데 워드마크는 홈 링크이고, 검색 · 장바구니 링크에 라벨이 있다', () => {
+  it('가운데 워드마크는 홈 링크이고, 장바구니 링크에 라벨이 있다', () => {
     const html = render();
     expect(html).toMatch(/<a [^>]*href="\/"[^>]*>ACME<\/a>/);
-    expect(html).toMatch(
-      /<a [^>]*href="\/search"[^>]*aria-label="검색"|aria-label="검색"[^>]*href="\/search"/,
-    );
     expect(html).toMatch(/aria-label="장바구니"/);
+  });
+
+  it('검색 화면이 없는 동안 검색 링크를 그리지 않는다 (#836)', () => {
+    const html = render();
+    expect(html).not.toContain('/search');
+    expect(html).not.toMatch(/aria-label="검색"/);
   });
 
   it('로그아웃 상태면 계정 아이콘은 로그인으로, 메뉴 계정 줄은 로그인 · 회원가입이다', () => {
@@ -222,7 +225,6 @@ describe('SiteHeader', () => {
     );
     expect(html).toMatch(/<a [^>]*href="\/en"[^>]*>ACME<\/a>/);
     expect(navBlock(html, '주 메뉴')).toContain('href="/en/alpha"');
-    expect(html).toContain('href="/en/search"');
     expect(html).toContain('href="/en/login"');
   });
 });

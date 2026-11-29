@@ -11,7 +11,8 @@ export const home: HomeSection[] = [
     title: ['The Poetry of', 'Everyday Romance'],
     subtitle: '전통의 고운 선, 오늘의 로맨스.',
     // 시안의 'MOKOYURI 2026 COLLECTION' 라벨은 버튼 문구로 옮겼다(#59)
-    cta: { label: '2026 컬렉션 보기', href: '/collection' },
+    // 컬렉션 화면이 아직 없어 상품 목록으로 보낸다(#836). 기본 링크는 실제 라우트만 가리킨다(default-links.test.ts)
+    cta: { label: '2026 컬렉션 보기', href: '/shop' },
     secondaryCta: { label: 'SHOP', href: '/shop' },
     desktop: {
       image: null,
@@ -33,7 +34,7 @@ export const home: HomeSection[] = [
     id: 'collection-story',
     title: 'Pink Forest',
     body: '숲의 빛을 닮은 분홍과 한복의 고운 선이 만나는 컬렉션. 한 벌의 옷이 한 장의 화보가 되는 순간을 담았습니다.',
-    links: [{ label: 'SEE THE COLLECTION', href: '/collection' }],
+    links: [{ label: 'SEE THE COLLECTION', href: '/shop' }],
     // 캡션은 시안 문구 — 고객사 확인 대상. 사진 3장은 같은 빛 · 같은 톤으로 촬영 요청
     media: [
       {
@@ -100,7 +101,8 @@ export const home: HomeSection[] = [
     // 문구는 시안 초안 — 고객사 확인 대상. 단락은 빈 줄로 나눈다(브랜드 철학 / 디자이너 이야기)
     title: '한복에서 시작한 로맨스',
     body: '한복의 여밈과 치마의 실루엣, 전통 문양에서 출발해 오늘 입는 옷을 만듭니다. 특별한 날의 옷이 아니라 매일 꺼내 입고 싶은 한 벌을 생각합니다.\n\n디자이너는 어린 시절 할머니의 저고리에서 처음 선의 아름다움을 배웠습니다. 그 곡선을 지금의 몸과 생활에 맞게 다시 그립니다.',
-    links: [{ label: '브랜드 이야기', href: '/our-story' }],
+    // 브랜드 이야기 화면이 아직 없어 버튼을 두지 않는다(#836). 화면이 생기면 운영자가 메인 전시(#63)로 링크를 단다
+    links: [],
     media: [
       { image: null, placeholder: '디자이너 · 작업실 인물 컷 · 세로 3:4 · 배래 곡선으로 자름' },
     ],

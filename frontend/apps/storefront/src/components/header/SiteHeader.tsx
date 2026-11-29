@@ -2,7 +2,7 @@ import type { NavItem } from '@cf/ui';
 import type { LanguageLink } from '@/components/i18n/LanguageLinks';
 import { Link } from '@/components/i18n/Link';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
-import { AccountIcon, BagIcon, SearchIcon } from './HeaderIcons';
+import { AccountIcon, BagIcon } from './HeaderIcons';
 import { MenuPanel } from './MenuPanel';
 import { NavAnchor } from './NavAnchor';
 
@@ -58,13 +58,7 @@ export function SiteHeader({
           </Link>
 
           <div className="-mr-2 flex items-center justify-end">
-            <Link
-              href="/search"
-              aria-label={labels.search}
-              className="inline-flex size-10 items-center justify-center"
-            >
-              <SearchIcon />
-            </Link>
+            {/* 검색 화면이 생기기 전까지 검색 아이콘을 두지 않는다 — 없는 화면(404)으로 보내지 않는다(#836) */}
             <Link
               href={signedIn ? '/mypage' : '/login'}
               aria-label={signedIn ? labels.account : labels.login}
