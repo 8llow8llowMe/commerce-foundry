@@ -547,6 +547,8 @@ available (판매 가능) ──선점──▶ reserved (결제 대기) ──�
 
 - 어드민 재고 조정(`PATCH /api/v1/admin/stocks/{skuId}`)은 수량 **절대값 + 기대 수량 CAS**(`expectedQuantity`) 다 — 그 사이 주문이 차감했으면 409 `PRODUCT_020`.
   재고 행이 없는 SKU 의 첫 등록은 INSERT 이고, 동시 첫 등록은 PK 충돌로 409 다.
+  조정이 품절 → 판매 가능 전이면 같은 트랜잭션에서 재입고 알림 신청자에게 마케팅 트리거를 outbox 로 쓰고 신청을 지운다(#229 ③-2b,
+  [stock-alert-guide.md](stock-alert-guide.md) 재입고 알림 트리거 절). 재고 수량 · CAS 판정은 바뀌지 않는다. 결제 후 복원 경로는 트리거하지 않는다(#856).
 
 #### 어드민 재고 조회 · 조정 이력 (#86)
 
