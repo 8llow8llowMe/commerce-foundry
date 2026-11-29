@@ -183,6 +183,18 @@ export const en: Dictionary = {
       'Company information is temporarily unavailable. Please check back shortly.',
     channels: 'Channels',
     newWindow: 'opens in a new window',
+    analyticsSettings: 'Analytics settings',
+  },
+  analytics: {
+    region: 'Analytics settings',
+    description:
+      'If you allow it, we record only the product you viewed to count which products are popular, and we do not store information that can identify you.',
+    privacy: 'Privacy Policy',
+    allow: 'Allow',
+    deny: "Don't allow",
+    current: 'Current setting: {choice}',
+    saveFailed:
+      "We couldn't save your choice because of your browser settings, so analytics stays off. Allow cookies and choose again.",
   },
   shop: {
     categories: 'Categories',
