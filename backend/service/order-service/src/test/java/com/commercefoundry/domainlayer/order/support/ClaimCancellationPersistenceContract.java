@@ -123,14 +123,23 @@ public abstract class ClaimCancellationPersistenceContract {
         Order full = paidOrder();
         insert(newCancellation(full, NOW));
         Order untouched = paidOrder();
+        // 환불 실패(REFUND_FAILED)도 열린 취소다 — 수동 확정으로 환불될 수 있어 수량을 잡는다 (#684 PR-3, db L3)
+        Order failed = paidOrder();
+        long failedItem = failed.itemIds().get(0);
+        Claim failing = insert(newPartialCancellation(failed, Map.of(), Map.of(failedItem, 2)));
+        Claim refundFailed = update(failing.failRefund("PAYMENT_019"));
 
+        assertThat(refundFailed.status()).isEqualTo(Claim.Status.REFUND_FAILED);
+        assertThat(refundFailed.isOpenCancellation()).isTrue();
         assertThat(claims.sumCanceledQuantities(partial.id())).as("거절 · 반품 제외, 환불 기록 + 열린 취소").isEqualTo(Map.of(a, 1L, b, 1L));
         assertThat(claims.sumCanceledQuantities(full.id())).isEqualTo(Map.of(full.itemIds().get(0), 2L, full.itemIds().get(1), 1L));
         assertThat(claims.sumCanceledQuantities(untouched.id())).isEmpty();
+        assertThat(claims.sumCanceledQuantities(failed.id())).as("열린 실패 취소").isEqualTo(Map.of(failedItem, 2L));
         assertThat(claims.sumRequestedReturnQuantities(partial.id())).as("반품 합은 그대로").isEqualTo(Map.of(a, 2L));
-        assertThat(claims.sumCanceledQuantitiesByOrderIds(List.of(partial.id(), full.id(), untouched.id(), partial.id()))).isEqualTo(Map.of(
+        assertThat(claims.sumCanceledQuantitiesByOrderIds(List.of(partial.id(), full.id(), untouched.id(), failed.id(), partial.id()))).isEqualTo(Map.of(
             partial.id(), Map.of(a, 1L, b, 1L),
-            full.id(), Map.of(full.itemIds().get(0), 2L, full.itemIds().get(1), 1L)));
+            full.id(), Map.of(full.itemIds().get(0), 2L, full.itemIds().get(1), 1L),
+            failed.id(), Map.of(failedItem, 2L)));
         assertThat(claims.sumCanceledQuantitiesByOrderIds(List.of())).isEmpty();
         assertThat(CancellationRefundPolicy.outcome(partial, claims.findAllByOrderId(partial.id()))).as("열린 부분 취소가 남아 취소 요청 유지")
             .isEqualTo(CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED);

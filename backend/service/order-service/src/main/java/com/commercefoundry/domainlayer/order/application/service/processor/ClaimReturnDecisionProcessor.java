@@ -146,8 +146,8 @@ public class ClaimReturnDecisionProcessor {
                 properties.retry().lease());
         } catch (IllegalArgumentException | IllegalStateException invalid) {
             // 방어선 — 지금은 도달하지 않는다. 반품 · REQUESTED 는 loadAwaitingDecision, 같은 주문 · 저장된 주문은 claim.orderId() 로 잠근 주문, 주문에 없는 항목은
-            // ReturnRefundPolicy#refund(→ 045), 0 이하는 isPayable(→ 044), 통화는 주문 통화로 계산, 정책 금액 ≤ 결제 총액은 산식(상품 합계 + 배송비 = 총액, 할인 없음),
-            // lease 는 설정 검증(30초~1시간)이 이미 막는다. 할인 · 부분 취소(#684)가 산식에 들어오면 다시 본다
+            // ReturnRefundPolicy#refund(→ 045), 0 이하는 isPayable(→ 044), 통화는 주문 통화로 계산, 정책 금액 ≤ 결제 총액은 산식(상품 합계 + 배송비 = 총액, 할인 없음 —
+            // 정산된 부분 취소 #684 는 남은 결제액에서 빼 정책 금액 ≤ 남은 결제액이다), lease 는 설정 검증(30초~1시간)이 이미 막는다. 할인이 산식에 들어오면 다시 본다
 
             log.error("return approval refused, claim does not match order. claimId={}, orderId={}, reason={}", claim.id(), order.id(),
                 invalid.getClass().getSimpleName());
@@ -179,10 +179,10 @@ public class ClaimReturnDecisionProcessor {
         Decidable decidable = requireDecidable(claim, lockOrder(claim));
         Order order = decidable.order();
         Claim rejected = claim.rejectReturn(new Claim.Decision(reason, adminId, clock.instant(), null));
-        List<Claim> claims = decidable.claims().stream().map(stored -> stored.id() == rejected.id() ? rejected : stored).toList();
         ReturnRefundPolicy.ReturnOutcome outcome;
         try {
-            outcome = ReturnRefundPolicy.outcome(order, claims);
+            // 판정 입력 = 잠금 뒤 읽은 목록 + 이번 거절 결과 — 바꿔 넣기는 정책 오버로드가 한다(#684 PR-3)
+            outcome = ReturnRefundPolicy.outcome(order, decidable.claims(), rejected);
         } catch (IllegalStateException | IllegalArgumentException invalid) {
             log.error("return rejection refused, order claims cannot be settled. claimId={}, orderId={}, reason={}", claim.id(), order.id(),
                 invalid.getClass().getSimpleName());
@@ -306,7 +306,7 @@ public class ClaimReturnDecisionProcessor {
         }
     }
 
-    /** 지금 전이표로는 도달하지 않는 데이터 이상(거절이 아닌 취소 클레임 · 누적 수량 초과 · 통화 불일치 등) — 메시지에 금액이 있을 수 있어 예외 이름만 남긴다. */
+    /** 지금 전이표로는 도달하지 않는 데이터 이상(열린 취소 클레임 · 누적 수량 초과 · 통화 불일치 등) — 메시지에 금액이 있을 수 있어 예외 이름만 남긴다. */
     private static void logCalculationFailure(Claim claim, Order order, RuntimeException failure) {
         log.error("return refund calculation failed. claimId={}, orderId={}, reason={}", claim.id(), order.id(), failure.getClass().getSimpleName());
     }

@@ -22,6 +22,7 @@ import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 
@@ -45,7 +46,8 @@ public class OrderAdminPresenter {
             .status(order.status().toMetadata())
             .nextStatuses(detail.nextStatuses().stream().sorted(Comparator.comparing(OrderStatus::ordinal)).map(OrderStatus::toMetadata).toList())
             .currency(quote.currency().name())
-            .items(quote.lines().stream().map(OrderAdminPresenter::toLineItem).toList())
+            .items(IntStream.range(0, quote.lines().size())
+                .mapToObj(index -> toLineItem(quote.lines().get(index), detail.canceledQuantities().getOrDefault(order.itemIds().get(index), 0))).toList())
             .amounts(new OrderAdminAmountsItem(money(quote.itemsAmount()), money(quote.shippingFeeQuote().shippingFee()), money(quote.totalAmount())))
             .shippingAddress(toMaskedAddress(order.shippingAddress()))
             .histories(detail.histories().stream().map(OrderAdminPresenter::toHistoryItem).toList())
@@ -82,7 +84,8 @@ public class OrderAdminPresenter {
         return itemCount > 1 ? firstProductName + " 외 " + (itemCount - 1) + "건" : firstProductName;
     }
 
-    private static OrderAdminLineItem toLineItem(OrderQuoteLine line) {
+    /** 항목 줄과 그 줄의 취소 수량(#684 PR-3) — 줄 순서는 주문 항목 아이디({@link Order#itemIds()}) 순서와 같다. */
+    private static OrderAdminLineItem toLineItem(OrderQuoteLine line, int canceledQuantity) {
         return OrderAdminLineItem.builder()
             .skuId(String.valueOf(line.skuId()))
             .productId(String.valueOf(line.productId()))
@@ -90,6 +93,7 @@ public class OrderAdminPresenter {
             .optionName(line.optionName())
             .unitPrice(money(line.unitPrice()))
             .quantity(line.quantity())
+            .canceledQuantity(canceledQuantity)
             .lineAmount(money(line.lineAmount()))
             .customOrder(line.customOrder())
             .customOptions(line.customOptions().values().stream().map(option -> new OrderAdminCustomOptionItem(option.fieldKey(), option.value())).toList())

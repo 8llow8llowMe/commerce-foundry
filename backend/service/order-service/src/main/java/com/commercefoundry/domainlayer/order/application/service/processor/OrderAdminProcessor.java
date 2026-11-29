@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.order.application.command.OrderStatusChan
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.model.OrderAdminDetail;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.info.OrderAdminSummaryInfo;
 import com.commercefoundry.domainlayer.order.application.info.OrderStatusHistoryInfo;
@@ -14,6 +15,8 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
+import java.util.HashMap;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
@@ -31,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class OrderAdminProcessor {
 
     private final OrderRepositoryPort orderRepositoryPort;
+    private final ClaimRepositoryPort claimRepositoryPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final Clock clock;
 
@@ -40,12 +44,17 @@ public class OrderAdminProcessor {
             command.page(), command.size()).map(OrderAdminSummaryInfo::from);
     }
 
-    /** 없는 주문이면 {@code NOT_FOUND_ORDER}(404). */
+    /**
+     * 없는 주문이면 {@code NOT_FOUND_ORDER}(404). 항목별 취소 수량(#684 PR-3)은 주문 하나의 수량 합 질의 한 번이다 — 처리 중 · 환불 실패 취소도 넣는다
+     * ({@link ClaimRepositoryPort#sumCanceledQuantities}, 부분 취소 접수와 같은 규칙). 포트의 {@code long} 수량은 주문 수량({@code int}) 이하라 여기서 한 번 바꾼다.
+     */
     @Transactional(readOnly = true, timeout = 5)
     public OrderAdminDetail getDetail(long orderId) {
         Order order = orderRepositoryPort.findById(orderId).orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_ORDER));
+        Map<Long, Integer> canceled = new HashMap<>();
+        claimRepositoryPort.sumCanceledQuantities(orderId).forEach((orderItemId, quantity) -> canceled.put(orderItemId, Math.toIntExact(quantity)));
         return new OrderAdminDetail(order, orderRepositoryPort.findHistories(orderId).stream().map(OrderStatusHistoryInfo::from).toList(),
-            AdminStatusChangePolicy.manualTargets(order));
+            AdminStatusChangePolicy.manualTargets(order), canceled);
     }
 
     /**

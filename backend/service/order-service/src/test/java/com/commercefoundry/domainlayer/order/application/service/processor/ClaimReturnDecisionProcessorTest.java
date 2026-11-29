@@ -114,9 +114,16 @@ class ClaimReturnDecisionProcessorTest {
             List.of(new ClaimItem(301, order.itemIds().getLast(), 1, ClaimItem.Reason.CHANGE_OF_MIND)), NOW, 1L);
     }
 
-    private static Claim liveCancellation(Order order) {
-        return new Claim(300, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.COMPLETED, krw(55_000), PAYMENT_ID, 0, null, null,
+    /** 열린 취소(환불 대기) — 반품 산식 · 정리 판정이 fail-closed 로 거부한다(#684 PR-3). 정산된 취소는 합산되므로 거부 픽스처가 아니다. */
+    private static Claim openCancellation(Order order) {
+        return new Claim(300, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.REQUESTED, krw(55_000), PAYMENT_ID, 0, NOW, null,
             List.of(new ClaimItem(301, order.itemIds().getFirst(), 1, ClaimItem.Reason.ORDER_MISTAKE)), NOW, 1L);
+    }
+
+    /** 정산된 부분 취소 — 25,000 항목(마지막 줄)을 취소해 22,000 을 돌려줬다(55,000 − due(30,000 + 재부과 3,000)). */
+    private static Claim settledPartialCancellation(Order order) {
+        return new Claim(310, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.COMPLETED, krw(22_000), PAYMENT_ID, 0, null, null,
+            List.of(new ClaimItem(311, order.itemIds().getLast(), 1, ClaimItem.Reason.ORDER_MISTAKE)), NOW, 2L);
     }
 
     private void stored(Order order, List<Claim> orderClaims, OrderPayment payment) {
@@ -152,6 +159,27 @@ class ClaimReturnDecisionProcessorTest {
         assertThat(preview.defaultFault()).isEqualTo(Fault.CUSTOMER);
         assertThat(preview.refundByFault()).containsExactly(new FaultRefund(Fault.CUSTOMER, 27_000, CurrencyCode.KRW),
             new FaultRefund(Fault.SELLER, 30_000, CurrencyCode.KRW));
+    }
+
+    @Test
+    @DisplayName("정산된 부분 취소 뒤 반품 (#684 PR-3) — 남은 결제액 33,000 기준으로 미리보기 · 승인하고, 취소 22,000 + 반품 33,000 은 결제 총액 55,000 이다")
+    void settledPartialCancellationIsSubtractedBeforeReturn() {
+        Order order = order(OrderStatus.RETURN_REQUESTED);
+        Claim target = returnClaim(200, order, ClaimItem.Reason.CHANGE_OF_MIND);
+        Claim canceled = settledPartialCancellation(order);
+        stored(order, List.of(canceled, target), payment(order.quote().totalAmount()));
+
+        ReturnDecision preview = processor.preview(target);
+
+        assertThat(preview.approvable()).isTrue();
+        assertThat(preview.refundByFault()).as("취소 뒤 남은 30,000 전량 반품 — 재부과 3,000 까지 남은 결제액 전부")
+            .containsExactly(new FaultRefund(Fault.CUSTOMER, 33_000, CurrencyCode.KRW), new FaultRefund(Fault.SELLER, 33_000, CurrencyCode.KRW));
+
+        Claim approved = processor.approve(approval(target, null, 0, 33_000), ADMIN);
+
+        assertThat(approved.status()).isEqualTo(Claim.Status.APPROVED);
+        assertThat(approved.expectedRefund()).isEqualTo(krw(33_000));
+        assertThat(canceled.expectedRefund().amount() + approved.expectedRefund().amount()).isEqualTo(order.quote().totalAmount().amount());
     }
 
     @Test
@@ -268,13 +296,18 @@ class ClaimReturnDecisionProcessorTest {
     }
 
     @Test
-    @DisplayName("산식이 거부하는 데이터 이상(거절이 아닌 취소 클레임이 같은 주문에 있음)은 NOT_CALCULABLE — 예외로 상세를 깨지 않는다")
+    @DisplayName("산식이 거부하는 데이터 이상(열린 취소 클레임이 같은 주문에 있음 · 취소된 수량까지 반품)은 NOT_CALCULABLE — 예외로 상세를 깨지 않는다")
     void policyFailureIsNotCalculable() {
         Order order = order(OrderStatus.RETURN_REQUESTED);
         Claim target = returnClaim(200, order, ClaimItem.Reason.CHANGE_OF_MIND);
-        stored(order, List.of(liveCancellation(order), target), payment(order.quote().totalAmount()));
+        stored(order, List.of(openCancellation(order), target), payment(order.quote().totalAmount()));
 
         assertThat(processor.preview(target).blocker()).isEqualTo(Blocker.NOT_CALCULABLE);
+
+        Claim canceledFirst = new Claim(320, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.COMPLETED, krw(30_000), PAYMENT_ID, 0, null,
+            null, List.of(new ClaimItem(321, order.itemIds().getFirst(), 1, ClaimItem.Reason.ORDER_MISTAKE)), NOW, 2L);
+        stored(order, List.of(canceledFirst, target), payment(order.quote().totalAmount()));
+        assertThat(processor.preview(target).blocker()).as("정산된 취소로 빠진 항목을 반품").isEqualTo(Blocker.NOT_CALCULABLE);
     }
 
     @Test
@@ -303,7 +336,7 @@ class ClaimReturnDecisionProcessorTest {
         Claim rejected = returnClaim(200, order, ClaimItem.Reason.DEFECTIVE).rejectReturn(new Claim.Decision("검수 불합격", 9, NOW, null));
 
         ReturnDecision rejectedPreview = processor.preview(rejected);
-        ReturnDecision cancellationPreview = processor.preview(liveCancellation(order));
+        ReturnDecision cancellationPreview = processor.preview(openCancellation(order));
 
         assertThat(rejectedPreview.blocker()).isEqualTo(Blocker.NOT_DECIDABLE);
         assertThat(rejectedPreview.defaultFault()).isEqualTo(Fault.SELLER);
@@ -432,7 +465,7 @@ class ClaimReturnDecisionProcessorTest {
         when(payments.findPaidByOrderId(ORDER_ID)).thenReturn(Optional.of(payment(krw(54_999))));
         assertCode(() -> processor.approve(approval(target, null, 0, 27_000), ADMIN), OrderErrorCode.RETURN_REFUND_NOT_CALCULABLE);
 
-        stored(order, List.of(liveCancellation(order), target), payment(order.quote().totalAmount()));
+        stored(order, List.of(openCancellation(order), target), payment(order.quote().totalAmount()));
         assertCode(() -> processor.approve(approval(target, null, 0, 27_000), ADMIN), OrderErrorCode.RETURN_REFUND_NOT_CALCULABLE);
         verify(claims, never()).update(any());
     }
@@ -520,11 +553,25 @@ class ClaimReturnDecisionProcessorTest {
     }
 
     @Test
-    @DisplayName("거절 — 정리 판정이 불가능하면(거절이 아닌 취소 클레임) 저장하지 않고 409 ORDER_042, 저장 경합은 409 ORDER_037")
+    @DisplayName("거절 — 정산된 부분 취소가 있어도 정리 판정을 한다(#684 PR-3) — 남은 반품이 없으면 배송 완료로 돌아간다")
+    void rejectionWithSettledPartialCancellationReturnsToDelivered() {
+        Order order = order(OrderStatus.RETURN_REQUESTED);
+        Claim target = returnClaim(200, order, ClaimItem.Reason.CHANGE_OF_MIND);
+        stored(order, List.of(settledPartialCancellation(order), target), null);
+
+        assertThat(processor.reject(200, 0, REASON, ADMIN).status()).isEqualTo(Claim.Status.REJECTED);
+
+        ArgumentCaptor<Order> settled = ArgumentCaptor.forClass(Order.class);
+        verify(orders).saveStatusChange(settled.capture(), any());
+        assertThat(settled.getValue().status()).isEqualTo(OrderStatus.DELIVERED);
+    }
+
+    @Test
+    @DisplayName("거절 — 정리 판정이 불가능하면(열린 취소 클레임) 저장하지 않고 409 ORDER_042, 저장 경합은 409 ORDER_037")
     void rejectionRefusals() {
         Order order = order(OrderStatus.RETURN_REQUESTED);
         Claim target = returnClaim(200, order, ClaimItem.Reason.CHANGE_OF_MIND);
-        stored(order, List.of(liveCancellation(order), target), null);
+        stored(order, List.of(openCancellation(order), target), null);
         assertCode(() -> processor.reject(200, 0, REASON, ADMIN), OrderErrorCode.RETURN_NOT_DECIDABLE);
         verify(claims, never()).update(any());
 

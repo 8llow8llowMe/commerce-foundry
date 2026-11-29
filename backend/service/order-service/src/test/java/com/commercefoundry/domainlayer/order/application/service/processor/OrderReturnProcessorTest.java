@@ -17,8 +17,10 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /** 소유·멱등 재생이 상태·수량 검사보다 앞선다는 업무 순서를 검증한다. */
@@ -55,6 +57,44 @@ class OrderReturnProcessorTest {
         assertThat(result.created()).isFalse();
         assertThat(result.claim()).isEqualTo(saved);
         verify(claims, never()).sumRequestedReturnQuantities(anyLong());
+        verify(claims, never()).sumCanceledQuantities(anyLong());
+        verify(claims, never()).insert(any());
+        verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    /** 수량 2 짜리 항목(11)과 1 짜리 항목(12)의 배송 완료 주문. */
+    private Order twoLineDelivered() {
+        return new Order(1, 7, OrderStatus.DELIVERED, domesticQuote(quoteLine(101, 1000, 2), quoteLine(102, 500, 1)), List.of(11L, 12L), address("KR"), 99,
+            Instant.parse("2026-11-03T00:00:00Z"), null, null, Instant.parse("2026-11-03T00:00:00Z"), 1L);
+    }
+
+    @Test
+    @DisplayName("반품 접수 가능 수량 = 주문 − 취소 − 반품 (#684 PR-3) — 부분 취소 1 · 반품 0 인 수량 2 항목은 2 개 반품을 거절하고 1 개는 받는다")
+    void returnableQuantityExcludesCanceledQuantity() {
+        when(orders.findByIdAndMemberIdForUpdate(1, 7)).thenReturn(Optional.of(twoLineDelivered()));
+        when(claims.sumCanceledQuantities(1)).thenReturn(Map.of(11L, 1L));
+        when(claims.insert(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertThatThrownBy(() -> processor.request(7, 1, UUID.randomUUID(), new OrderReturnCommand(List.of(
+            new OrderReturnCommand.Item(11, 2, ClaimItem.Reason.CHANGE_OF_MIND)))))
+            .isInstanceOfSatisfying(OrderException.class, e -> assertThat(e.getErrorCode()).isEqualTo(OrderErrorCode.RETURN_QUANTITY_EXCEEDED));
+        verify(claims, never()).insert(any());
+
+        var accepted = processor.request(7, 1, UUID.randomUUID(), new OrderReturnCommand(List.of(
+            new OrderReturnCommand.Item(11, 1, ClaimItem.Reason.CHANGE_OF_MIND), new OrderReturnCommand.Item(12, 1, ClaimItem.Reason.DEFECTIVE))));
+        assertThat(accepted.created()).isTrue();
+        assertThat(accepted.claim().items()).extracting(ClaimItem::quantity).containsExactly(1, 1);
+    }
+
+    @Test
+    @DisplayName("취소 · 반품 수량을 함께 센다 — 취소 1 + 반품 1 로 이미 다 잡힌 항목은 1 개도 더 받지 않는다")
+    void canceledAndReturnedTogetherExhaustItem() {
+        when(orders.findByIdAndMemberIdForUpdate(1, 7)).thenReturn(Optional.of(twoLineDelivered()));
+        when(claims.sumCanceledQuantities(1)).thenReturn(Map.of(11L, 1L));
+        when(claims.sumRequestedReturnQuantities(1)).thenReturn(Map.of(11L, 1L));
+
+        assertThatThrownBy(() -> processor.request(7, 1, UUID.randomUUID(), command(ClaimItem.Reason.DEFECTIVE)))
+            .isInstanceOfSatisfying(OrderException.class, e -> assertThat(e.getErrorCode()).isEqualTo(OrderErrorCode.RETURN_QUANTITY_EXCEEDED));
         verify(claims, never()).insert(any());
         verify(orders, never()).saveStatusChange(any(), any());
     }

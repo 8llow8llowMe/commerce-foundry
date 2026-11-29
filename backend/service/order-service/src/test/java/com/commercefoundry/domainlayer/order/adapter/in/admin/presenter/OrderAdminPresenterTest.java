@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.order.domain.model.ShippingAddress;
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,7 @@ class OrderAdminPresenterTest {
         OrderAdminDetail detail = new OrderAdminDetail(order, List.of(
             new OrderStatusHistoryInfo(null, OrderStatus.PENDING_PAYMENT, StatusChangedBy.CUSTOMER, 2L, null, Instant.parse("2026-10-18T09:00:00Z")),
             new OrderStatusHistoryInfo(OrderStatus.PENDING_PAYMENT, OrderStatus.PAID, StatusChangedBy.SERVICE, null, null, Instant.parse("2026-10-18T09:05:00Z"))
-        ), Set.of(OrderStatus.PREPARING));
+        ), Set.of(OrderStatus.PREPARING), Map.of());
 
         OrderAdminResponse response = presenter.toResponse(detail);
 
@@ -44,6 +45,21 @@ class OrderAdminPresenterTest {
         assertThat(response.histories()).extracting(item -> item.changedBy().name()).containsExactly("고객", "연동 처리");
         assertThat(response.histories().getFirst().fromStatus()).isNull();
         assertThat(response.histories().getLast().changedById()).isNull();
+        assertThat(response.items()).extracting(item -> item.canceledQuantity()).as("취소 없음은 0").containsExactly(0);
+    }
+
+    @Test
+    @DisplayName("상세 항목의 취소된 수량 (#684 PR-3) — 줄마다 그 주문 항목의 취소 수량을 싣고, 취소가 없는 줄은 0 이다. 주문 수량은 그대로다")
+    void detailCarriesCanceledQuantityPerLine() {
+        Order order = new Order(1, 2, OrderStatus.PAID, domesticQuote(quoteLine(101, 1000, 3), quoteLine(102, 2000, 1), quoteLine(103, 500, 2)),
+            List.of(31L, 32L, 33L), address("KR"), 4, Instant.parse("2026-10-18T09:30:00Z"), null, null, Instant.parse("2026-10-18T09:00:00Z"), 1L);
+        OrderAdminDetail detail = new OrderAdminDetail(order, List.of(), Set.of(), Map.of(31L, 2, 33L, 2));
+
+        OrderAdminResponse response = presenter.toResponse(detail);
+
+        assertThat(response.items()).extracting(item -> item.skuId()).containsExactly("101", "102", "103");
+        assertThat(response.items()).extracting(item -> item.quantity()).containsExactly(3, 1, 2);
+        assertThat(response.items()).extracting(item -> item.canceledQuantity()).containsExactly(2, 0, 2);
     }
 
     @Test

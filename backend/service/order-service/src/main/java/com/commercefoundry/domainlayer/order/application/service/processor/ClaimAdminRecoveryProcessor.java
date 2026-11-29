@@ -122,14 +122,14 @@ public class ClaimAdminRecoveryProcessor {
     }
 
     /**
-     * 확정과 함께 할 주문 정리 — 판정 입력은 잠금 뒤 읽은 목록({@code stored})에 이번 클레임의 확정 결과({@code recorded})를 바꿔 넣은 것이다.
+     * 확정과 함께 할 주문 정리 — 판정 입력은 잠금 뒤 읽은 목록({@code stored})에 이번 클레임의 확정 결과({@code recorded})를 바꿔 넣은 것이고, 바꿔 넣기는
+     * 두 유형 모두 정책 오버로드가 한다(#684 PR-3, hex M2). 409 로 바꾸는 판단은 부르는 쪽({@link #confirmRefund})에 남긴다.
      *
      * @throws IllegalStateException · IllegalArgumentException 정책의 데이터 이상 · {@link OrderStatusTransitionException} 정리 전이 불가
      */
     private static Order settle(Order order, List<Claim> stored, Claim recorded) {
         if (recorded.type() == Claim.Type.RETURN) {
-            List<Claim> claims = stored.stream().map(claim -> claim.id() == recorded.id() ? recorded : claim).toList();
-            return order.settleReturn(ReturnRefundPolicy.outcome(order, claims));
+            return order.settleReturn(ReturnRefundPolicy.outcome(order, stored, recorded));
         }
         return order.settleCancellation(CancellationRefundPolicy.outcome(order, stored, recorded));
     }

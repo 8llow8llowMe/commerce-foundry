@@ -10,6 +10,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.OrderAdminPresenter;
 import com.commercefoundry.domainlayer.order.application.command.OrderStatusChangeCommand;
+import com.commercefoundry.domainlayer.order.application.mapper.ClaimMapper;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderMapperImpl;
 import com.commercefoundry.domainlayer.order.application.service.OrderAdminFacade;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderAdminAuditProcessor;
@@ -50,6 +51,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
     OrderServiceFeaturesConfig.class,
     OrderRepositoryAdapter.class,
     OrderMapperImpl.class,
+    ClaimRepositoryAdapter.class,
+    ClaimMapper.class,
     OrderAdminProcessor.class,
     OrderAdminFacade.class,
     OrderAdminAuditProcessor.class,

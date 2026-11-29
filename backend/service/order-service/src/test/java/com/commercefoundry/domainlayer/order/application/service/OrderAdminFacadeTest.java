@@ -18,6 +18,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Order
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -40,7 +41,7 @@ class OrderAdminFacadeTest {
     private OrderAdminDetail nowIn(long orderId, OrderStatus status) {
         Order order = mock(Order.class);
         when(order.status()).thenReturn(status);
-        OrderAdminDetail detail = new OrderAdminDetail(order, List.of(), Set.of());
+        OrderAdminDetail detail = new OrderAdminDetail(order, List.of(), Set.of(), Map.of());
         when(processor.getDetail(orderId)).thenReturn(detail);
         return detail;
     }

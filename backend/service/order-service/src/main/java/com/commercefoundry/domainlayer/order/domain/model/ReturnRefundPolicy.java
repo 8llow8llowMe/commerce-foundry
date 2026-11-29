@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.order.domain.model;
 import com.commercefoundry.common.dto.metadata.CodeNameDescribable;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -16,8 +17,8 @@ import lombok.RequiredArgsConstructor;
  * 반품 환불액 산식과 반품 정리 판정 (#17 B1, {@code order-flow-guide.md} §5) — {@link CancellationRefundPolicy} 와 같이 주문 시점 스냅숏({@link OrderQuote} ·
  * {@link ShippingFeeQuote})만 쓰고, 현재 배송비 정책을 읽지 않는다. 순수 계산이며 승인 여부(0 이하 거부 등)는 부르는 쪽(B2)이 정한다.
  *
- * <p>{@code R = 남은 결제액 = 결제 총액 − 이미 정산한 반품의 정책 금액 합}({@link Settled#amount()}). 이번 반품 전 · 뒤에 남는 수량을 {@code before} ·
- * {@code after} 라 하면
+ * <p>{@code R = 남은 결제액 = 결제 총액 − 이미 정산한 반품의 정책 금액 합 − 정산된 취소의 환불액 합}({@link Settled#amount()}). 이번 반품 전 · 뒤에 남는
+ * 수량을 {@code before} · {@code after} 라 하면(정산된 취소 · 반품 수량을 뺀 수량 — 부분 취소 #684 PR-3)
  * <ul>
  *   <li><b>고객 귀책</b>(단순 변심) — {@code min(R, max(R − due(after), due(before) − due(after)))}. {@code due} 는 취소 산식과 같다 — 원주문 그대로면 결제
  *       총액, 전부 반품이면 0, 그 밖은 상품 금액 + 스냅숏 배송비(무료배송이었고 남은 상품이 기준 미만이면 기본 배송비 · 해외 무게 요금 재부과). 앞선 반품이
@@ -31,6 +32,10 @@ import lombok.RequiredArgsConstructor;
  * 차이({@code due(before) − due(after)})를 돌려주고, {@code min(R, …)} 으로 남은 결제액을 넘지 않는다. 그래서 귀책이 섞인 순차 반품도 환불 합이 결제 총액을
  * 넘지 않고, 같은 귀책을 순서대로 다 하면 환불 합은 결제 총액이다. 환불액은 {@code 정책 금액 − 차감액} 이고 0 이하일 수 있다({@link Refund#isPayable()}) —
  * 소액 변심 반품의 재부과액이 상품 금액보다 크거나 차감액이 정책 금액 이상인 경우다.
+ *
+ * <p><b>정산된 취소는 "이미 빠진 수량 · 금액"이다</b>(#684 PR-3) — 출고 전 부분 취소({@link Claim#isSettledCancellation()})의 수량과 환불액을 정산에 더한다.
+ * 취소 환불은 {@code due} 산식을 따르므로 취소만 앞섰으면 {@code R = due(취소 뒤 남은 수량)} 이고, 그 뒤 반품까지 다 하면 취소 + 반품 환불 합은 결제 총액이다(망원 합).
+ * 열린 취소({@link Claim#isOpenCancellation()})가 있으면 계산 · 판정하지 않는다(fail-closed) — 그 주문은 취소 요청이라 반품 경로에 오지 않는다.
  */
 public final class ReturnRefundPolicy {
 
@@ -63,7 +68,7 @@ public final class ReturnRefundPolicy {
      * 반품 환불액 (차감액 0).
      *
      * @param toReturn 이번에 반품할 주문 항목별 수량 (1 이상)
-     * @throws IllegalArgumentException 주문에 없는 항목 · 0 이하 수량 · 주문 수량을 넘는 누적 반품 · 결제 총액을 넘는 정산액 · 다른 통화
+     * @throws IllegalArgumentException 주문에 없는 항목 · 0 이하 수량 · 주문 수량을 넘는 누적 반품(정산된 취소 수량 포함) · 결제 총액을 넘는 정산액 · 다른 통화
      */
     public static Refund refund(Order order, Settled settled, Map<Long, Integer> toReturn, Fault fault) {
         Objects.requireNonNull(order, "order");
@@ -114,34 +119,62 @@ public final class ReturnRefundPolicy {
     }
 
     /**
-     * 반품 클레임으로 본 주문의 다음 상태 (순수 판정) — 정산된 반품({@link Claim#isSettledReturn()})의 항목 수량이 모든 주문 항목의 수량과 같으면 반품 완료,
-     * 아니고 열린 반품({@link Claim#isOpenReturn()})이 하나라도 있으면 반품 요청 유지, 그 밖(일부만 환불 · 전부 거절)이면 배송 완료다.
-     * {@link Order#settleReturn} 은 이 결과만 받는다.
+     * 환불이 기록되는 전이의 반품 정리 판정 (#684 PR-3, hex M2) — 판정 입력은 주문 잠금 뒤 읽은 클레임 목록({@code stored})에서 이번 클레임을 빼고 그 갱신 결과
+     * ({@code recorded} — 환불 완료 · 완료 · 거절)를 넣은 것이다. 갱신 전 목록으로 판정하면 이번 클레임이 열린 반품으로 보여 {@link ReturnOutcome#STILL_REQUESTED}
+     * 가 나오고, 열린 반품 없이 반품 요청에 멈춘 주문이 생긴다. 취소의 {@link CancellationRefundPolicy#outcome(Order, List, Claim)} 와 대칭이고 예외는
+     * {@link #outcome(Order, List)} 와 같다.
+     *
+     * @param stored 이 주문의 클레임 전부 — 주문 잠금 뒤 읽은 것(이번 클레임은 갱신 전 값이어도 된다)
+     * @param recorded 이번 클레임의 갱신 결과
+     */
+    public static ReturnOutcome outcome(Order order, List<Claim> stored, Claim recorded) {
+        Objects.requireNonNull(stored, "stored");
+        Objects.requireNonNull(recorded, "recorded");
+        List<Claim> claims = new ArrayList<>(stored.size() + 1);
+        stored.stream().filter(claim -> claim.id() != recorded.id()).forEach(claims::add);
+        claims.add(recorded);
+        return outcome(order, claims);
+    }
+
+    /**
+     * 반품 클레임으로 본 주문의 다음 상태 (순수 판정) — 정산된 반품({@link Claim#isSettledReturn()})의 항목 수량이 모든 주문 항목에서 정산된 취소
+     * ({@link Claim#isSettledCancellation()}, #684 PR-3) 뒤 남은 수량과 같으면 반품 완료, 아니고 열린 반품({@link Claim#isOpenReturn()})이 하나라도 있으면
+     * 반품 요청 유지, 그 밖(일부만 환불 · 전부 거절)이면 배송 완료다. 거절된 취소는 보지 않는다. {@link Order#settleReturn} 은 이 결과만 받는다.
      *
      * @param claims 이 주문의 클레임 전부
      * @throws IllegalArgumentException 다른 주문의 클레임
-     * @throws IllegalStateException 거절이 아닌 취소 클레임(부분 취소 #684 전까지 fail-closed) · 정산된 반품 수량이 주문 수량을 넘는다(데이터 이상)
+     * @throws IllegalStateException 열린 취소 클레임(fail-closed) · 정산된 취소 + 반품 수량이 주문 수량을 넘음 · 취소 뒤 남은 수량이 없음(데이터 이상)
      */
     public static ReturnOutcome outcome(Order order, List<Claim> claims) {
         Objects.requireNonNull(order, "order");
         Objects.requireNonNull(claims, "claims");
-        Map<Long, Integer> settled = new HashMap<>();
+        Map<Long, Integer> returned = new HashMap<>();
+        Map<Long, Integer> canceled = new HashMap<>();
         boolean open = false;
         for (Claim claim : claims) {
-            requireSameOrderWithoutLiveCancellation(order, claim);
+            requireSameOrderWithoutOpenCancellation(order, claim);
             if (claim.isSettledReturn()) {
-                claim.items().forEach(item -> settled.merge(item.orderItemId(), item.quantity(), Integer::sum));
+                claim.items().forEach(item -> returned.merge(item.orderItemId(), item.quantity(), Integer::sum));
+            }
+            if (claim.isSettledCancellation()) {
+                claim.items().forEach(item -> canceled.merge(item.orderItemId(), item.quantity(), Integer::sum));
             }
             open |= claim.isOpenReturn();
         }
         boolean all = true;
+        boolean remains = false;
         for (int index = 0; index < order.itemIds().size(); index++) {
-            int ordered = order.quote().lines().get(index).quantity();
-            int returned = settled.getOrDefault(order.itemIds().get(index), 0);
-            if (returned > ordered) {
-                throw new IllegalStateException("환불된 반품 수량이 주문 수량을 넘습니다: orderItemId=" + order.itemIds().get(index));
+            long itemId = order.itemIds().get(index);
+            int afterCancellation = order.quote().lines().get(index).quantity() - canceled.getOrDefault(itemId, 0);
+            int settledReturn = returned.getOrDefault(itemId, 0);
+            if (afterCancellation < 0 || settledReturn > afterCancellation) {
+                throw new IllegalStateException("정산된 취소 · 반품 수량이 주문 수량을 넘습니다: orderItemId=" + itemId);
             }
-            all &= returned == ordered;
+            all &= settledReturn == afterCancellation;
+            remains |= afterCancellation > 0;
+        }
+        if (!remains) {
+            throw new IllegalStateException("취소 뒤 남은 수량이 없는 주문은 반품 정리를 판정하지 않습니다: orderId=" + order.id());
         }
         if (all) {
             return ReturnOutcome.RETURNED;
@@ -150,15 +183,15 @@ public final class ReturnRefundPolicy {
     }
 
     /**
-     * 다른 주문의 클레임은 인자 오류, 거절이 아닌 취소 클레임은 상태 오류다 — 반품 기준액 · 반품 완료 판정은 취소 환불 · 수량을 아직 합산하지 않는다.
-     * 지금 전이표에서는 도달할 수 없다(취소는 출고 전, 반품은 배송 완료 뒤). 부분 취소(#684)가 들어오면 합산하도록 바꾼다.
+     * 다른 주문의 클레임은 인자 오류, 열린 취소 클레임(환불 대기 · 환불 실패)은 상태 오류다(#684 PR-3 — fail-closed). 열린 취소가 있는 주문은 취소 요청이라
+     * 반품 경로에 오지 않는다. 그 환불이 나갈지 모르는 채로 반품 기준액 · 반품 완료를 판정하지 않는다. 정산된 취소는 부르는 쪽이 합산하고, 거절된 취소는 보지 않는다.
      */
-    private static void requireSameOrderWithoutLiveCancellation(Order order, Claim claim) {
+    private static void requireSameOrderWithoutOpenCancellation(Order order, Claim claim) {
         if (claim.orderId() != order.id()) {
             throw new IllegalArgumentException("다른 주문의 클레임입니다: claimId=" + claim.id());
         }
-        if (claim.type() == Claim.Type.CANCELLATION && claim.status() != Claim.Status.REJECTED) {
-            throw new IllegalStateException("거절이 아닌 취소 클레임이 있는 주문의 반품은 아직 계산하지 않습니다: claimId=" + claim.id());
+        if (claim.isOpenCancellation()) {
+            throw new IllegalStateException("열린 취소 클레임이 있는 주문의 반품은 계산 · 판정하지 않습니다: claimId=" + claim.id());
         }
     }
 
@@ -201,11 +234,12 @@ public final class ReturnRefundPolicy {
     }
 
     /**
-     * 이미 정산한 반품 — 정산된({@link Claim#isSettledReturn()}) 반품 클레임의 항목별 수량 합과 정책 금액 합(환불액 + 차감액)이다.
+     * 이미 정산한 클레임 — 정산된 반품({@link Claim#isSettledReturn()})과 정산된 취소({@link Claim#isSettledCancellation()}, #684 PR-3)의 항목별 수량 합과
+     * 금액 합(반품은 정책 금액 = 환불액 + 차감액, 취소는 환불액)이다. 둘 다 이번 반품 앞에서 이미 빠진 수량 · 금액이다.
      *
-     * @param quantities 주문 항목 아이디 → 반품 수량 (0 이상)
-     * @param amount 정책 금액 합(최소 단위, 0 이상) — 차감액도 판매자가 가져간 정산분이라 더한다
-     * @param claimIds 정산에 넣은 반품 클레임 아이디 — 같은 클레임을 다시 계산하지 않게 한다
+     * @param quantities 주문 항목 아이디 → 이미 빠진 수량 (0 이상, 반품 + 취소)
+     * @param amount 정산 금액 합(최소 단위, 0 이상) — 반품 차감액도 판매자가 가져간 정산분이라 더한다
+     * @param claimIds 정산에 넣은 클레임 아이디(반품 · 취소) — 같은 클레임을 다시 계산하지 않게 한다
      */
     public record Settled(Map<Long, Integer> quantities, long amount, CurrencyCode currency, Set<Long> claimIds) {
 
@@ -229,16 +263,16 @@ public final class ReturnRefundPolicy {
         }
 
         /**
-         * 이 주문의 클레임에서 {@code target} 반품을 승인하기 위한 정산을 모은다 — 정산된 반품({@link Claim#isSettledReturn()})만 더하고, 다른 접수 반품 ·
-         * 거절 반품은 금액에 영향이 없어 건너뛴다.
+         * 이 주문의 클레임에서 {@code target} 반품을 승인하기 위한 정산을 모은다 — 정산된 반품({@link Claim#isSettledReturn()})과 정산된 취소
+         * ({@link Claim#isSettledCancellation()}, #684 PR-3 — 수량 · 환불액)만 더하고, 다른 접수 반품 · 거절 반품 · 거절된 취소는 금액에 영향이 없어 건너뛴다.
          *
          * <p>fail-closed: 승인 뒤 환불이 끝나지 않은 다른 반품({@link Claim#isReturnRefundInFlight()} — APPROVED · REFUND_FAILED)이 있으면 계산하지 않는다.
          * 그 반품의 정책 금액이 남은 결제액에서 아직 빠지지 않아, 겹쳐 승인하면 상점 손실(재부과 누락)이나 고객 과소 환불(전량인데 처음 배송비 누락)이 난다.
-         * 부르는 쪽(B2)은 이 예외를 409 로 바꾸고, 주문을 FOR UPDATE 로 잠근 뒤 클레임 목록을 읽는다. 거절이 아닌 취소 클레임도 거부한다.
+         * 부르는 쪽(B2)은 이 예외를 409 로 바꾸고, 주문을 FOR UPDATE 로 잠근 뒤 클레임 목록을 읽는다. 열린 취소 클레임(환불 대기 · 환불 실패)도 같은 이유로 거부한다.
          *
          * @param target 이번에 승인할 반품 접수(REQUESTED). 목록에 같은 아이디가 있으면 그 행도 REQUESTED 여야 한다(진행 · 정산한 반품 재계산 거부)
          * @throws IllegalArgumentException 다른 주문의 클레임 · 반품이 아닌 대상 · 다른 통화
-         * @throws IllegalStateException 대상이 접수 상태가 아님 · 진행 중인 다른 반품 · 거절이 아닌 취소 클레임
+         * @throws IllegalStateException 대상이 접수 상태가 아님 · 진행 중인 다른 반품 · 열린 취소 클레임
          */
         public static Settled of(Order order, List<Claim> claims, Claim target) {
             Objects.requireNonNull(order, "order");
@@ -253,7 +287,7 @@ public final class ReturnRefundPolicy {
             Set<Long> claimIds = new HashSet<>();
             long amount = 0;
             for (Claim claim : claims) {
-                requireSameOrderWithoutLiveCancellation(order, claim);
+                requireSameOrderWithoutOpenCancellation(order, claim);
                 if (claim.id() == target.id()) {
                     requireRequested(claim);
                     continue;
@@ -262,12 +296,13 @@ public final class ReturnRefundPolicy {
                     throw new IllegalStateException("환불이 끝나지 않은 다른 반품이 있어 환불액을 계산하지 않습니다: claimId=%d, status=%s"
                         .formatted(claim.id(), claim.status()));
                 }
-                if (!claim.isSettledReturn()) {
+                if (!claim.isSettledReturn() && !claim.isSettledCancellation()) {
                     continue;
                 }
-                Money gross = claim.expectedRefund().plus(claim.approval().deduction());
+                // 취소는 차감액이 없다 — 환불액이 곧 정산액이다(취소 클레임은 승인 기록을 두지 않는다)
+                Money gross = claim.isSettledCancellation() ? claim.expectedRefund() : claim.expectedRefund().plus(claim.approval().deduction());
                 if (gross.currency() != currency) {
-                    throw new IllegalArgumentException("주문 통화와 다른 반품 환불입니다: claimId=" + claim.id());
+                    throw new IllegalArgumentException("주문 통화와 다른 정산 환불입니다: claimId=" + claim.id());
                 }
                 amount = Math.addExact(amount, gross.amount());
                 claimIds.add(claim.id());

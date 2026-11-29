@@ -63,8 +63,11 @@ public class OrderReturnProcessor {
             || command.items().stream().anyMatch(item -> !ordered.containsKey(item.orderItemId()))) {
             throw new OrderException(OrderErrorCode.RETURN_ITEM_INVALID);
         }
-        Map<Long, Long> reserved = claimRepositoryPort.sumRequestedReturnQuantities(order.id());
-        if (command.items().stream().anyMatch(item -> reserved.getOrDefault(item.orderItemId(), 0L) + item.quantity() > ordered.get(item.orderItemId()))) {
+        // 반품 접수 가능 수량 = 주문 수량 − 취소에 잡힌 수량(#684 PR-3, 거절 밖 취소) − 반품에 잡힌 수량. 둘 다 주문 잠금 안에서 읽는다
+        Map<Long, Long> returned = claimRepositoryPort.sumRequestedReturnQuantities(order.id());
+        Map<Long, Long> canceled = claimRepositoryPort.sumCanceledQuantities(order.id());
+        if (command.items().stream().anyMatch(item -> returned.getOrDefault(item.orderItemId(), 0L) + canceled.getOrDefault(item.orderItemId(), 0L) + item.quantity()
+            > ordered.get(item.orderItemId()))) {
             throw new OrderException(OrderErrorCode.RETURN_QUANTITY_EXCEEDED);
         }
     }
