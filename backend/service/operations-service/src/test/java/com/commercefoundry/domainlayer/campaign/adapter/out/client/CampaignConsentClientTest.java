@@ -117,6 +117,14 @@ class CampaignConsentClientTest {
     }
 
     @Test
+    @org.junit.jupiter.api.DisplayName("auth 가 항목에 새 칸(nightAgreed, #230 C2)을 더해도 지금 클라이언트는 무시하고 그대로 읽는다 — 하위 호환")
+    void unknownAdditiveFieldIsIgnored() {
+        BODY.set(success("[{\"memberId\":\"1\",\"marketingAgreed\":false,\"nightAgreed\":false},"
+            + "{\"memberId\":\"2\",\"marketingAgreed\":true,\"nightAgreed\":true}]"));
+        assertThat(port.findConsents(List.of(2L, 1L)).agreedMemberIds()).containsExactly(2L);
+    }
+
+    @Test
     void actualFeignBodyAndServiceTokenAndUnorderedResult() {
         assertThat(port.findConsents(List.of(2L, 1L)).agreedMemberIds()).containsExactly(2L);
         assertThat(REQUESTS).containsExactly("POST /internal/v1/marketing-consents/query {\"memberIds\":[2,1]}");

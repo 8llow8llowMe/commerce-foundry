@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.member.adapter.in.web.controller;
 
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.request.MarketingConsentUpdateRequest;
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.request.MemberProfileUpdateRequest;
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MarketingConsentResponse;
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MemberProfileResponse;
 import com.commercefoundry.domainlayer.member.application.port.in.MemberWebUseCase;
 import com.commercefoundry.security.principal.MemberPrincipal;
@@ -17,6 +19,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -51,5 +54,20 @@ public class MemberWebController {
         @Parameter(hidden = true) @AuthenticationPrincipal MemberPrincipal member, @Valid @RequestBody MemberProfileUpdateRequest request
     ) {
         return ResponseEntity.ok().body(Response.success(memberWebUseCase.updateMyProfile(member.memberId(), request.toCommand())));
+    }
+
+    @Operation(
+        summary = "광고성 정보 수신 동의 저장",
+        description = "화면의 두 체크 값(마케팅 수신 · 야간 수신)을 그대로 보낸다. 바뀐 항목만 동의 이력을 남기고 처리 결과(처리 시각)를 돌려준다 — 같은 값을 다시 보내면 "
+            + "이력을 남기지 않고 changed=false 다. 야간(21:00~08:00) 수신은 마케팅 수신에 동의해야 선택할 수 있다(아니면 400 AUTH_163). "
+            + "마케팅을 철회하면 야간 수신도 함께 철회된다. 값이 빠지면 400(AUTH_113 · AUTH_162), 회원이 없으면 404(AUTH_003), "
+            + "다른 요청이 먼저 고쳤으면 409(AUTH_004)다."
+    )
+    @PreAuthorize("isAuthenticated()")
+    @PutMapping("/marketing-consent")
+    public ResponseEntity<Response<MarketingConsentResponse>> updateMyMarketingConsent(
+        @Parameter(hidden = true) @AuthenticationPrincipal MemberPrincipal member, @Valid @RequestBody MarketingConsentUpdateRequest request
+    ) {
+        return ResponseEntity.ok().body(Response.success(memberWebUseCase.updateMyMarketingConsent(member.memberId(), request.toCommand())));
     }
 }

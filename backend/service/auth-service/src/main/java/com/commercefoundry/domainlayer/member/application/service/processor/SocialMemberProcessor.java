@@ -73,7 +73,7 @@ public class SocialMemberProcessor {
         agreementsRepository.appendAll(agreements.toHistory(member.id(), ids::generateId, type -> switch (type) {
             case TERMS_OF_SERVICE -> versions.termsOfService();
             case PRIVACY_POLICY -> versions.privacyPolicy();
-            case MARKETING -> versions.marketing();
+            case MARKETING, MARKETING_NIGHT -> versions.marketing();
         }));
         return member;
     }

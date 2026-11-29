@@ -60,7 +60,7 @@ public class MemberSignUpProcessor {
         return switch (type) {
             case TERMS_OF_SERVICE -> versions.termsOfService();
             case PRIVACY_POLICY -> versions.privacyPolicy();
-            case MARKETING -> versions.marketing();
+            case MARKETING, MARKETING_NIGHT -> versions.marketing();
         };
     }
 }

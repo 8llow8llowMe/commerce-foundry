@@ -71,6 +71,24 @@ class AuthServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(JsonPath.<String>read(response.getContentAsString(), "$.dataBody.members[0].memberId")).isEqualTo(String.valueOf(Long.MAX_VALUE));
         assertThat(JsonPath.<Boolean>read(response.getContentAsString(), "$.dataBody.members[0].marketingAgreed")).isFalse();
+        assertThat(JsonPath.<Boolean>read(response.getContentAsString(), "$.dataBody.members[0].nightAgreed")).isFalse();
+    }
+
+    @Test
+    @DisplayName("수신 동의 재확인 대상 조회(#230 C2)도 operations 토큰만 허용한다")
+    void reconfirmTargetsRequireOperationsToken() throws Exception {
+        String path = "/internal/v1/marketing-consents/reconfirm-targets";
+        String body = "{\"size\":1}";
+        assertEnvelope(perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body)), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+        for (MemberRole role : MemberRole.values()) {
+            assertEnvelope(perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body)
+                .header(HttpHeaders.AUTHORIZATION, bearer(role))), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+        }
+        assertEnvelope(perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body)
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("order-service", serviceId()))), SecurityErrorCode.FORBIDDEN);
+        MockHttpServletResponse response = perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body)
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("operations-service", serviceId())));
+        assertThat(response.getStatus()).isEqualTo(200);
     }
 
     @Override

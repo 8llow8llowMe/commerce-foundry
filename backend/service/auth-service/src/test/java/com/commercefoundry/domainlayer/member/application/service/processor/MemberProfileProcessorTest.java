@@ -52,7 +52,9 @@ class MemberProfileProcessorTest {
 
     @BeforeEach
     void setUp() {
-        processor = new MemberProfileProcessor(memberRepositoryPort, memberAgreementRepositoryPort, snowflakeIdGenerator, AGREEMENT_PROPERTIES);
+        // #230 C2: 마케팅 동의 규칙을 동의 화면과 같은 Processor 로 돌린다 — 아래 기존 단언은 그대로다(회귀 없음)
+        processor = new MemberProfileProcessor(memberRepositoryPort,
+            new MarketingConsentProcessor(memberRepositoryPort, memberAgreementRepositoryPort, snowflakeIdGenerator, AGREEMENT_PROPERTIES, java.time.Clock.systemUTC()));
     }
 
     @Nested
@@ -139,6 +141,23 @@ class MemberProfileProcessorTest {
             verify(memberAgreementRepositoryPort).appendAll(List.of(new MemberAgreement(9001L, MEMBER_ID, AgreementType.MARKETING, false, "marketing-2026-10")));
             verify(memberRepositoryPort).incrementVersion(MEMBER);
             verify(memberRepositoryPort, never()).save(any());
+            assertThat(info.marketingAgreed()).isFalse();
+        }
+
+        @Test
+        @DisplayName("야간 수신에 동의한 회원이 내 정보에서 마케팅을 철회하면 마케팅 · 야간 철회 행을 함께 남긴다(#230 C2)")
+        void marketingWithdrawalAlsoWithdrawsNight() {
+            given(memberAgreementRepositoryPort.findLatest(MEMBER_ID, AgreementType.MARKETING)).willReturn(Optional.of(marketing(true)));
+            given(memberAgreementRepositoryPort.findLatest(MEMBER_ID, AgreementType.MARKETING_NIGHT))
+                .willReturn(Optional.of(new MemberAgreement(2L, MEMBER_ID, AgreementType.MARKETING_NIGHT, true, "marketing-2026-01")));
+            given(snowflakeIdGenerator.generateId()).willReturn(9101L, 9102L);
+
+            MemberProfileInfo info = processor.updateProfile(MEMBER_ID, new MemberProfileUpdateCommand(null, null, false));
+
+            verify(memberAgreementRepositoryPort).appendAll(List.of(
+                new MemberAgreement(9101L, MEMBER_ID, AgreementType.MARKETING, false, "marketing-2026-10"),
+                new MemberAgreement(9102L, MEMBER_ID, AgreementType.MARKETING_NIGHT, false, "marketing-2026-10")));
+            verify(memberRepositoryPort).incrementVersion(MEMBER);
             assertThat(info.marketingAgreed()).isFalse();
         }
 

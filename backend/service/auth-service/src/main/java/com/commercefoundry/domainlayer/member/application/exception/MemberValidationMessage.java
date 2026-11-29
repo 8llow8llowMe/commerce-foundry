@@ -75,6 +75,14 @@ public final class MemberValidationMessage {
 
     public static final String ADMIN_PASSWORD_RESET_TOKEN_REQUIRED = "AUTH_161:재설정 링크를 입력해 주세요.";
 
+    /** 광고성 정보 수신 동의 화면 (#230 C2). 마케팅 동의 필수는 AUTH_113 을 다시 쓴다. */
+    public static final String MARKETING_NIGHT_REQUIRED = "AUTH_162:야간 광고성 정보 수신 동의 여부는 필수입니다.";
+    public static final String MARKETING_NIGHT_WITHOUT_MARKETING = "AUTH_163:야간 광고성 정보 수신은 마케팅 정보 수신에 동의해야 선택할 수 있습니다.";
+
+    /** operations 전용 수신 동의 재확인 대상 조회 (#230 C2). */
+    public static final String MARKETING_RECONFIRM_AFTER_ID_MIN = "AUTH_164:afterMemberId 는 0 이상이어야 합니다.";
+    public static final String MARKETING_RECONFIRM_SIZE_RANGE = "AUTH_165:size 는 1 이상 100 이하여야 합니다.";
+
     private MemberValidationMessage() {
     }
 }

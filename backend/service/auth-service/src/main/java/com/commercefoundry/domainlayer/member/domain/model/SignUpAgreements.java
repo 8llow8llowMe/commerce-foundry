@@ -22,6 +22,7 @@ public record SignUpAgreements(boolean termsOfService, boolean privacyPolicy, bo
             case TERMS_OF_SERVICE -> termsOfService;
             case PRIVACY_POLICY -> privacyPolicy;
             case MARKETING -> marketing;
+            case MARKETING_NIGHT -> false;
         };
     }
 
@@ -33,6 +34,7 @@ public record SignUpAgreements(boolean termsOfService, boolean privacyPolicy, bo
      */
     public List<MemberAgreement> toHistory(long memberId, LongSupplier idSupplier, Function<AgreementType, String> termsVersionOf) {
         return Arrays.stream(AgreementType.values())
+            .filter(AgreementType::atSignUp)
             .map(type -> new MemberAgreement(idSupplier.getAsLong(), memberId, type, agreed(type), termsVersionOf.apply(type)))
             .toList();
     }
