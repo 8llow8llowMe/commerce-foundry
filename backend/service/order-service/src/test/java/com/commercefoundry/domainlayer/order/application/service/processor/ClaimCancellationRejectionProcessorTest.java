@@ -159,6 +159,18 @@ class ClaimCancellationRejectionProcessorTest {
     }
 
     @Test
+    @DisplayName("#684 PR-4a — 취소의 막힘(016)도 자격을 통과한다: 겹침과 결제사 진짜 거절을 가르지 못해 거절은 payment 무환불 판정에 맡긴다")
+    void blockedCancellationRefundIsEligible() {
+        eligible(OrderStatus.PAID);
+        Claim blocked = rejectedRefund(Claim.REFUND_BLOCKED_CODE);
+        when(claims.findById(CLAIM_ID)).thenReturn(Optional.of(blocked));
+        when(claims.findAllByOrderId(ORDER_ID)).thenReturn(List.of(blocked));
+
+        assertThat(processor.prepare(CLAIM_ID, VERSION)).isEqualTo(blocked);
+        assertNothingWritten();
+    }
+
+    @Test
     @DisplayName("판정 순서 — 없는 클레임은 404 ORDER_032 이고 아무것도 더 읽지 않는다")
     void missingClaimIsNotFound() {
         when(claims.findById(CLAIM_ID)).thenReturn(Optional.empty());
@@ -380,8 +392,8 @@ class ClaimCancellationRejectionProcessorTest {
     void rejectableIsClaimOnlyCandidate() {
         assertThat(processor.isRejectable(rejectedRefund("PAYMENT_017"))).isTrue();
         assertThat(processor.isRejectable(rejectedRefund(Claim.REFUND_UNCONFIRMED))).isFalse();
-        // #684 PR-4 — 취소의 막힘(016)은 결제사 거절이 아니다(다시 시도가 정본 경로) — 거절 후보에서 빠진다
-        assertThat(processor.isRejectable(rejectedRefund(Claim.REFUND_BLOCKED_CODE))).isFalse();
+        // #684 PR-4a — 취소의 막힘(016)은 다시 시도가 정본 경로지만, 진짜 거절과 가르지 못해 거절 후보로 남는다(무환불 판정이 실행 조건)
+        assertThat(processor.isRejectable(rejectedRefund(Claim.REFUND_BLOCKED_CODE))).isTrue();
         assertThat(processor.isRejectable(cancellation(CLAIM_ID, Claim.Status.REQUESTED, null))).isFalse();
 
         verifyNoInteractions(orders, payments, claims);
