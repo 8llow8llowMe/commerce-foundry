@@ -34,7 +34,7 @@ spring:
       auto-create: false
   data:
     redis:
-      # WebSocket 1회용 티켓(GETDEL) · 인스턴스 간 대화 이벤트 전달(pub/sub, support:events:*)을 다음 PR(#470-C)이 쓴다. 지금은 연결 설정 · 기동 가드뿐이다.
+      # WebSocket 1회용 티켓(GETDEL, support:ws-ticket:*) · 인스턴스 간 대화 이벤트 전달(pub/sub, support:events:conversation — 켰을 때만)에 쓴다 (#470)
       # 규칙 · 기동 가드는 coding-conventions.md §9-7
       host: ${REDIS_HOST}
       port: ${REDIS_PORT}
@@ -100,6 +100,10 @@ store:
 support:
   stream:
     allowed-origins: ${SUPPORT_STREAM_ALLOWED_ORIGINS:}
+    # 인스턴스 간 대화 이벤트 전달(Redis pub/sub 채널 support:events:conversation, #470 PR-1b). 끄면 같은 인스턴스 연결에만 전달한다.
+    # support 를 두 대 이상 띄우기 전에 켠다 — 놓친 이벤트는 연결의 순번 빈틈 복구가 DB 에서 메운다
+    relay:
+      enabled: ${SUPPORT_STREAM_RELAY_ENABLED:false}
 
 # Kafka 메시징 (core/messaging-core/README.md, #471-B). 상담원 이관 전이와 같은 트랜잭션에서 conversation-handoff-requested 를 outbox(support.outbox)에 넣는다.
 # 꺼져 있어도 outbox 에는 쌓인다 — 릴레이만 멈추고, 켜면 쌓인 것부터 나간다. 받는 쪽(operations 알림)은 #471-B2 다

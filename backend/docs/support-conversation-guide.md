@@ -178,7 +178,7 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
 서비스에 닿지 않은 401·429·503에도 같은 계약을 적용하며 다른 서비스 경로의 캐시 정책은 바꾸지 않는다.
 
-## 실시간 연결 (#470 PR-1a)
+## 실시간 연결 (#470 PR-1a · PR-1b)
 
 DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤트를 놓쳐도 클라이언트는 마지막으로 받은 순번으로 다시 구독해 메운다.
 
@@ -191,14 +191,24 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
    게이트웨이는 `/ws/v1/support/**` 만 support 로 넘기고 토큰 인증을 걸지 않는다 — 티켓 검증은 support 가 한다(`GatewayRouteCoverageTest` 가 범위를 고정).
 3. **받는 프레임** — `{"type":"subscribe","afterSeq":n}` · `{"type":"ping"}` 뿐이다. 그 밖의 형식은 1003 으로 닫고, `max-frame-bytes`(기본 4KB)를 넘는 프레임은
    컨테이너가 1009 로 닫는다. 메시지 쓰기는 REST(멱등 키)로만 한다.
-4. **보내는 프레임** — `snapshot{conversation, messages, truncated}`(afterSeq 다음 메시지, 최대 `snapshot-max-messages` 기본 500건. 넘으면 truncated=true 이고
+4. **보내는 프레임** — `snapshot{afterSeq, conversation, messages, truncated}`(afterSeq 다음 메시지, 최대 `snapshot-max-messages` 기본 500건. 넘으면 truncated=true 이고
    나머지는 커서 조회로 받는다) · `message.created{message}` · `conversation.status.changed{conversationId,status,lastSeq}` · `pong`.
    구독(snapshot) 전에 온 이벤트는 쌓아 두었다가 snapshot 뒤에 보내고, 이미 보낸 순번 이하는 버린다. 재구독마다 소유를 다시 확인한다(잃었으면 1008).
 5. **전달 시점** — 고객 메시지 저장 · 이관 요청 · 취소 · 상담원 수락 · 상태 변경 · 상담원 메시지는 **커밋 뒤** 이벤트를 낸다. 롤백되면 나가지 않는다.
    본문은 저장된(마스킹된) 값만 싣고, 로그에 본문 · 토큰 · 티켓을 남기지 않는다.
 6. **수명** — `max-connection-duration`(기본 30분, 비회원은 자격 만료가 더 이르면 그때)이 지나면 서버가 1001 로 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.
 
-이번 범위는 **같은 인스턴스의 연결에만** 전달한다. 다중 인스턴스 전달(Redis pub/sub)은 PR-1b, 대화 생성 API · 동시 열린 대화 상한 · 보존 정리는 PR-2 다.
+7. **인스턴스 간 전달 (#470 PR-1b)** — `SUPPORT_STREAM_RELAY_ENABLED=true`(기본 false)면 커밋 뒤 이벤트를 이 인스턴스 연결에 바로 넘기고
+   Redis 채널 `support:events:conversation` 에도 낸다. 다른 인스턴스는 받아서 자기 연결에 넘기고, 자기가 낸 것은 출처 아이디로 걸러 두 번 보내지 않는다.
+   채널에는 이벤트(마스킹 본문 포함)만 싣고 티켓 · 토큰은 싣지 않는다. Redis 가 죽으면 같은 인스턴스 전달만 하고, 내보내기 실패는 요청을 실패시키지 않는다
+   (`SUPPORT_STREAM_RELAY_PUBLISH_FAILED` 경고 로그, 본문 없음). **support 를 두 대 이상 띄우기 전에 켠다** — 끈 채로 늘리면 다른 인스턴스에 붙은 고객은
+   새 메시지를 다음 재구독까지 받지 못한다.
+8. **순번 빈틈 복구** — pub/sub 은 최대 한 번 전달이고 인스턴스마다 도착 순서가 다를 수 있다. 연결은 보낸 순번보다 2 이상 앞선 메시지, 또는 보낸 순번보다
+   앞선 `lastSeq` 의 상태 이벤트를 받으면 보낸 순번 다음부터 DB 에서 다시 읽어 `snapshot`(그 `afterSeq` 포함)을 먼저 보낸다. 늦게 온 같은 순번은 버린다.
+   빈틈이 `snapshot-max-messages` 를 넘으면 truncated=true snapshot 만 보내고 그 이벤트는 보내지 않는다 — 나머지는 클라이언트가 커서 조회로 받는다.
+   FE 는 `snapshot` 을 구독 응답뿐 아니라 연결 중 언제든 받을 수 있고, `afterSeq` 다음 메시지를 순번으로 합친다.
+
+대화 생성 API · 동시 열린 대화 상한 · 보존 정리는 PR-2 다. 지금은 support 가 auth · 게이트웨이와 같은 Redis 계정을 쓴다 — 서비스별 ACL(`~support:*` · `&support:events:*`)은 #470-C 다.
 
 ## 상담원 이관 상태 머신 (#471)
 

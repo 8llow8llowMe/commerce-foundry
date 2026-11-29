@@ -1,0 +1,110 @@
+package com.commercefoundry.domainlayer.conversation.adapter.out.redis;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.global.config.SupportStreamRelayConfig;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.connection.Message;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import tools.jackson.databind.json.JsonMapper;
+
+class ConversationEventRedisRelayAdapterTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final ConversationStreamEvent CREATED = ConversationStreamEvent.messageCreated(11L, 500L, 4, MessageAuthorType.AGENT,
+        MessageStatus.COMPLETED, "전화 010-****-****");
+    private static final ConversationStreamEvent STATUS = ConversationStreamEvent.statusChanged(11L, ConversationStatus.RESOLVED, 4);
+
+    private final ApplicationEventPublisher local = mock(ApplicationEventPublisher.class);
+    private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
+    private final ConversationEventRedisRelayAdapter relay = new ConversationEventRedisRelayAdapter(local, redis, JSON);
+
+    @Test
+    void publishDeliversLocallyAndSendsFrameWithOriginToChannel() {
+        relay.publish(CREATED);
+
+        verify(local).publishEvent(CREATED);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(redis).convertAndSend(eq("support:events:conversation"), payload.capture());
+        var frame = JSON.readTree(payload.getValue());
+        assertThat(frame.path("origin").asString()).isEqualTo(relay.origin());
+        assertThat(frame.path("event").path("content").asString()).as("저장된 마스킹 본문만").isEqualTo("전화 010-****-****");
+    }
+
+    @Test
+    void redisFailureKeepsLocalDeliveryAndDoesNotFailTheCommittedRequest() {
+        doThrow(new RedisConnectionFailureException("down")).when(redis).convertAndSend(anyString(), anyString());
+
+        assertThatCode(() -> relay.publish(STATUS)).doesNotThrowAnyException();
+        verify(local).publishEvent(STATUS);
+    }
+
+    @Test
+    void framesFromOtherInstancesAreDeliveredLocallyRoundTripping() {
+        ConversationEventRedisRelayAdapter other = new ConversationEventRedisRelayAdapter(mock(ApplicationEventPublisher.class), redis, JSON);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        other.publish(CREATED);
+        other.publish(STATUS);
+        verify(redis, org.mockito.Mockito.times(2)).convertAndSend(eq(ConversationEventRedisRelayAdapter.CHANNEL), payload.capture());
+
+        payload.getAllValues().forEach(value -> relay.onMessage(message(value), null));
+
+        verify(local).publishEvent(CREATED);
+        verify(local).publishEvent(STATUS);
+    }
+
+    @Test
+    void ownFramesAndUndecodableFramesAreIgnored() {
+        relay.publish(CREATED);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(redis).convertAndSend(anyString(), payload.capture());
+        org.mockito.Mockito.clearInvocations(local);
+
+        relay.onMessage(message(payload.getValue()), null);
+        relay.onMessage(message("not json"), null);
+        relay.onMessage(message("{\"origin\":\"x\"}"), null);
+
+        verify(local, never()).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void exactlyOnePublisherIsActiveForTheRelaySwitchAndLocalIsTheDefault() {
+        ConditionalOnProperty relayGate = ConversationEventRedisRelayAdapter.class.getAnnotation(ConditionalOnProperty.class);
+        ConditionalOnProperty containerGate = SupportStreamRelayConfig.class.getAnnotation(ConditionalOnProperty.class);
+        ConditionalOnProperty localGate = ConversationEventLocalPublishAdapter.class.getAnnotation(ConditionalOnProperty.class);
+
+        assertThat(relayGate.name()).containsExactly("support.stream.relay.enabled");
+        assertThat(containerGate.name()).containsExactly("support.stream.relay.enabled");
+        assertThat(localGate.name()).containsExactly("support.stream.relay.enabled");
+        assertThat(relayGate.havingValue()).isEqualTo("true");
+        assertThat(relayGate.matchIfMissing()).isFalse();
+        assertThat(containerGate.havingValue()).isEqualTo("true");
+        assertThat(localGate.havingValue()).isEqualTo("false");
+        assertThat(localGate.matchIfMissing()).isTrue();
+    }
+
+    private static Message message(String body) {
+        Message message = mock(Message.class);
+        when(message.getBody()).thenReturn(body.getBytes(StandardCharsets.UTF_8));
+        return message;
+    }
+}
