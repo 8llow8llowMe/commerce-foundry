@@ -13,6 +13,9 @@ import org.springframework.http.HttpStatus;
 @RequiredArgsConstructor
 public enum NotificationErrorCode {
 
+    /** 결제 반영 재고 복원 작업 관측(#808, order internal) 실패 — 관측 불가이지 정상 · 해소가 아니다. */
+    PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE("NOTIFICATION_054", "환불 대기 결제의 재고 정리 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
+
     LOW_STOCK_OBSERVATION_UNAVAILABLE("NOTIFICATION_053", "품절 임박 재고 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
 
     PAYMENT_ANOMALY_OBSERVATION_UNAVAILABLE("NOTIFICATION_052", "결제 이상 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),

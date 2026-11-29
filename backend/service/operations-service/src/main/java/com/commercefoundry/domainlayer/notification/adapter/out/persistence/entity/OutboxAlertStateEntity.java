@@ -17,7 +17,7 @@ import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "outbox_alert_state", comment = "Payment outbox observation incident watermarks", check = {
-    @CheckConstraint(name = "ck_outbox_alert_state_source", constraint = "source = 'PAYMENT'"),
+    @CheckConstraint(name = "ck_outbox_alert_state_source", constraint = "source in ('PAYMENT','RESTORE_AGING','RESTORE_HELD')"),
     @CheckConstraint(name = "ck_outbox_alert_state_incident", constraint =
         "(status = 'NORMAL' and first_detected_at is null and last_alert_at is null) or (status = 'ACTIVE' and first_detected_at is not null and last_alert_at is not null)")
 })
@@ -43,7 +43,12 @@ public class OutboxAlertStateEntity extends BaseEntity {
     private Long version;
 
     public OutboxAlertStateEntity(OutboxAlertState state) {
-        source = "PAYMENT";
+        this("PAYMENT", state);
+    }
+
+    /** @param source 허용 목록의 관측 원천 — CHECK {@code ck_outbox_alert_state_source} 와 같다 */
+    public OutboxAlertStateEntity(String source, OutboxAlertState state) {
+        this.source = source;
         accept(state);
     }
     public void accept(OutboxAlertState state) {

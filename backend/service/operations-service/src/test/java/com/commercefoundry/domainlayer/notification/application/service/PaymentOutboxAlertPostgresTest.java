@@ -147,6 +147,57 @@ class PaymentOutboxAlertPostgresTest {
             first.unlock();
         }
     }
+    @Autowired com.commercefoundry.domainlayer.notification.application.service.processor.PaymentRestorationAlertStateProcessor restorationProcessor;
+
+    void recordRestoration(long pending, long held) {
+        restorationProcessor.accept(new com.commercefoundry.domainlayer.notification.application.info.PaymentRestorationObservationInfo(start,
+            pending, pending == 0 ? null : start.minus(Duration.ofHours(1)), held, held == 0 ? null : start.minusSeconds(60)),
+            List.of(7L), start, start, System.nanoTime());
+    }
+
+    @Test
+    void restorationSourcesShareTheTableWithPaymentUnderTheWidenedCheck() {
+        record(start);
+        recordRestoration(2, 1);
+        assertThat(states.findById("RESTORE_AGING").orElseThrow().getStatus()).isEqualTo(OutboxAlertState.Status.ACTIVE);
+        assertThat(states.findById("RESTORE_HELD").orElseThrow().getStatus()).isEqualTo(OutboxAlertState.Status.ACTIVE);
+        assertThat(states.findById("PAYMENT").orElseThrow().getLastObservedAt()).isEqualTo(start);
+        assertThat(notifications.count()).isEqualTo(4); // 결제 outbox 2명 + 복원 두 사고 × 1명
+        assertThatThrownBy(() -> jdbc.update("insert into operations.outbox_alert_state (source, status, last_observed_at, last_accepted_local_at,"
+            + " created_at, updated_at, version) values ('OTHER', 'NORMAL', now(), now(), now(), now(), 0)"))
+            .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void heldRowLockedByAnotherTransactionRejectsRestorationButNotPayment() throws Exception {
+        recordRestoration(0, 0);
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var held = executor.submit(() -> new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                port.findLocked(OutboxAlertStatePort.RESTORE_HELD).orElseThrow();
+                locked.countDown();
+                await(release);
+            }));
+            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+            try {
+                Assertions.assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+                    when(clock.instant()).thenReturn(start.plusSeconds(1));
+                    assertThatThrownBy(() -> restorationProcessor.accept(
+                        new com.commercefoundry.domainlayer.notification.application.info.PaymentRestorationObservationInfo(start.plusSeconds(1),
+                            0, null, 1, start), List.of(7L), start.plusSeconds(1), start.plusSeconds(1), System.nanoTime()))
+                        .isInstanceOf(org.springframework.dao.DataAccessException.class);
+                    record(start.plusSeconds(1)); // 다른 원천 행은 막히지 않는다
+                });
+            } finally { release.countDown(); }
+            held.get(10, TimeUnit.SECONDS);
+        }
+        // 실패한 복원 관측은 AGING 워터마크도 되돌린다(한 트랜잭션)
+        assertThat(states.findById("RESTORE_AGING").orElseThrow().getLastObservedAt()).isEqualTo(start);
+        assertThat(states.findById("RESTORE_HELD").orElseThrow().getStatus()).isEqualTo(OutboxAlertState.Status.NORMAL);
+        assertThat(states.findById("PAYMENT")).isPresent();
+    }
+
     static void await(CountDownLatch latch) {
         try { if (!latch.await(10, TimeUnit.SECONDS)) throw new AssertionError("Barrier timeout"); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
