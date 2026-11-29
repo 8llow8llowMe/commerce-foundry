@@ -70,6 +70,21 @@ class CategoryRepositoryAdapterTest {
     }
 
     @Test
+    @DisplayName("findAllByIds 는 숨김을 포함해 받은 아이디만 in 절로 읽고, 없는 아이디는 빠지며, 빈 목록이면 빈 결과다")
+    void findAllByIds() {
+        entityManager.persist(category(1L, null, "상의", 0, true));
+        entityManager.persist(category(11L, 1L, "셔츠", 1, false));
+        entityManager.persist(category(2L, null, "하의", 1, true));
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(categoryRepositoryPort.findAllByIds(List.of(11L, 1L, 999L)))
+            .extracting(Category::id, Category::parentId, Category::name, Category::visible)
+            .containsExactlyInAnyOrder(tuple(11L, 1L, "셔츠", false), tuple(1L, null, "상의", true));
+        assertThat(categoryRepositoryPort.findAllByIds(List.of())).isEmpty();
+    }
+
+    @Test
     @DisplayName("감사 시각(created_at · updated_at)이 채워진다 — JPA Auditing 이 켜져 있다")
     void auditing() {
         entityManager.persistAndFlush(category(1L, null, "상의", 0, true));

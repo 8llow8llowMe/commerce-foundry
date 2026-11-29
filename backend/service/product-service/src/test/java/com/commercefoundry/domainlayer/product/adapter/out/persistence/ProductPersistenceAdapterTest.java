@@ -32,6 +32,7 @@ import com.commercefoundry.domainlayer.product.application.port.out.ProductRepos
 import com.commercefoundry.domainlayer.product.application.port.out.SkuRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.StockRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
+import com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.SkuAggregateQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.CustomOrderField;
@@ -441,6 +442,20 @@ class ProductPersistenceAdapterTest {
         assertThat(productRepositoryPort.findAllByIdsIncludingHidden(List.of(101L, 104L, 108L, 999L)))
             .extracting(Product::id)
             .containsExactlyInAnyOrder(101L, 104L, 108L);
+    }
+
+    @Test
+    @DisplayName("internal 리포트(#220 PR2): 대표 카테고리 쌍은 숨김(104) · 삭제(108 · 120) 상품까지 in 절 한 번에 읽고, 없는 아이디는 빠지며, 빈 목록이면 빈 결과다")
+    void findCategoryIdsByIds() {
+        persistAll(deletedProduct(120L).categoryId(30L).build());
+
+        assertThat(productRepositoryPort.findCategoryIdsByIds(List.of(101L, 104L, 108L, 120L, 999L))).containsExactlyInAnyOrder(
+            new ProductCategoryIdQueryResult(101L, 10L),
+            new ProductCategoryIdQueryResult(104L, 10L),
+            new ProductCategoryIdQueryResult(108L, 10L),
+            new ProductCategoryIdQueryResult(120L, 30L)
+        );
+        assertThat(productRepositoryPort.findCategoryIdsByIds(List.of())).isEmpty();
     }
 
     @Test

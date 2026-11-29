@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.category.adapter.out.persistence.reposito
 import com.commercefoundry.domainlayer.category.application.mapper.CategoryMapper;
 import com.commercefoundry.domainlayer.category.application.port.out.CategoryRepositoryPort;
 import com.commercefoundry.domainlayer.category.domain.model.Category;
+import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -19,6 +20,15 @@ public class CategoryRepositoryAdapter implements CategoryRepositoryPort {
     @Override
     public List<Category> findAll() {
         return categoryMapper.toDomains(categoryRepository.findAll());
+    }
+
+    /** {@code findAllById} 는 {@code where id in (...)} 한 문장이다. */
+    @Override
+    public List<Category> findAllByIds(Collection<Long> categoryIds) {
+        if (categoryIds.isEmpty()) {
+            return List.of();
+        }
+        return categoryMapper.toDomains(categoryRepository.findAllById(categoryIds));
     }
 
     /**

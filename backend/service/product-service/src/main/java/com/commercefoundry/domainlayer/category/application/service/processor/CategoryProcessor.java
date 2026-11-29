@@ -7,7 +7,13 @@ import com.commercefoundry.domainlayer.category.domain.model.Category;
 import com.commercefoundry.domainlayer.category.domain.model.CategoryNode;
 import com.commercefoundry.domainlayer.category.domain.model.CategoryTree;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -51,6 +57,48 @@ public class CategoryProcessor {
      */
     public List<Category> visiblePathOf(long categoryId) {
         return loadTree().visiblePathTo(categoryId);
+    }
+
+    /**
+     * 리포트용 대표 카테고리 묶음(#220 PR2) — 카테고리마다 최상위부터 자기까지의 경로. <b>숨김 여부와 무관하다</b>: 리포트는 숨긴 카테고리의 판매도 묶는다.
+     *
+     * <p>전체를 읽지 않고 받은 아이디부터 상위 아이디를 in 절로 한 층씩 읽는다. 이미 읽은 카테고리는 다시 읽지 않고, 한 층이 0건이면 멈춘다 —
+     * 쿼리는 최대 {@link CategoryTree#MAX_DEPTH}번이고 카테고리 · 상품 수에 비례하지 않는다(N+1 없음).
+     *
+     * <p>경로가 {@link CategoryTree#MAX_DEPTH} 층 안에서 최상위에 닿지 않으면 그 카테고리는 결과에서 뺀다 — 행 없음 · 상위 행 없음 · 순환 · 깊이 초과다.
+     * 쓰기 쪽(어드민 카테고리 관리)이 모두 저장 전에 막는 데이터 이상이라, 반쯤 맞는 경로(닿은 맨 위를 최상위로 착각)를 내는 대신 빼고 호출한 쪽이 판단한다.
+     *
+     * @param categoryIds 중복은 한 번만 읽는다. 비어 있으면 쿼리 없이 빈 맵이다
+     * @return 카테고리 아이디 → 최상위부터 자기까지 경로(첫 원소가 최상위, 마지막이 자기 — 최상위 카테고리면 원소 하나). 뺀 아이디는 키가 없다
+     */
+    public Map<Long, List<Category>> rootPathsOf(Collection<Long> categoryIds) {
+        Map<Long, Category> loaded = new HashMap<>();
+        Set<Long> requested = new HashSet<>();
+        Set<Long> pending = new LinkedHashSet<>(categoryIds);
+        for (int level = 0; level < CategoryTree.MAX_DEPTH && !pending.isEmpty(); level++) {
+            requested.addAll(pending);
+            Set<Long> parentIds = new LinkedHashSet<>();
+            for (Category fetched : categoryRepositoryPort.findAllByIds(pending)) {
+                loaded.put(fetched.id(), fetched);
+                if (!fetched.isRoot()) {
+                    parentIds.add(fetched.parentId());
+                }
+            }
+            // 이미 물어본 아이디(읽었거나 행이 없던 것)는 다시 묻지 않는다 — 순환도 여기서 끊긴다
+            parentIds.removeAll(requested);
+            pending = parentIds;
+        }
+
+        CategoryTree tree = CategoryTree.of(loaded.values());
+        Map<Long, List<Category>> paths = new LinkedHashMap<>();
+        for (Long categoryId : new LinkedHashSet<>(categoryIds)) {
+            List<Category> path = tree.pathTo(categoryId);
+            // pathTo 는 상위가 없거나 순환이면 닿은 맨 위에서 멈춘다 — 첫 원소가 진짜 최상위이고 깊이 상한 안일 때만 낸다
+            if (!path.isEmpty() && path.getFirst().isRoot() && path.size() <= CategoryTree.MAX_DEPTH) {
+                paths.put(categoryId, path);
+            }
+        }
+        return paths;
     }
 
     /** 어드민 트리 — 숨긴 카테고리와 그 하위도 담는다 ({@link CategoryTree#allRoots()}). */
