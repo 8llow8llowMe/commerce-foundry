@@ -96,6 +96,9 @@ resilience4j:
         base-config: default
       payment-service:
         base-config: default
+      # 결제 반영 재고 복원 작업 관측 (GET /internal/v1/payment-restorations/observation, #808)
+      order-service:
+        base-config: default
 
 eureka:
   client:
@@ -208,6 +211,16 @@ operations:
     payment-outbox-alert:
       enabled: ${PAYMENT_OUTBOX_ALERT_ENABLED:false}
       threshold: 5m
+      suppression: 1h
+      initial-delay: 1m
+      fixed-delay: 1m
+      max-observation-age: 30s
+      lock-at-most: 2m
+    # 결제 반영 재고 복원 이상 알림(#808) — 복원 장기 대기(aging-threshold) · 사람 확인(HELD 1건 이상) 두 사고, 둘 다 CRITICAL.
+    # order 관측 API 가 배포된 뒤 켠다(deploy-guide.md). 기간은 PaymentRestorationAlertProperties 범위 검증을 받는다
+    payment-restoration-alert:
+      enabled: ${ORDER_RESTORATION_ALERT_ENABLED:false}
+      aging-threshold: 30m
       suppression: 1h
       initial-delay: 1m
       fixed-delay: 1m

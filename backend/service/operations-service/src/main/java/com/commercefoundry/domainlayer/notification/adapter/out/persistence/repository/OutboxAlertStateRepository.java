@@ -12,6 +12,6 @@ import org.springframework.data.jpa.repository.QueryHints;
 public interface OutboxAlertStateRepository extends JpaRepository<OutboxAlertStateEntity, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "0"))
-    @Query("select s from OutboxAlertStateEntity s where s.source = 'PAYMENT'")
-    Optional<OutboxAlertStateEntity> findLocked();
+    @Query("select s from OutboxAlertStateEntity s where s.source = :source")
+    Optional<OutboxAlertStateEntity> findLocked(String source);
 }
