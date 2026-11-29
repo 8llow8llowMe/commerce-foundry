@@ -149,7 +149,7 @@ class AdminStaffAccountFlowIntegrationTest {
         assertCode(patch(ADMINS + "/" + owner.id() + "/role", "{\"role\":\"STAFF\"}", ownerJwt), HttpStatus.BAD_REQUEST, "AUTH_047");
         assertCode(patch(ADMINS + "/" + owner.id() + "/status", "{\"active\":false}", ownerJwt), HttpStatus.BAD_REQUEST, "AUTH_047");
         assertThat(members.findById(owner.id()).orElseThrow()).satisfies(member -> {
-            assertThat(member.role()).isEqualTo(MemberRole.ADMIN);
+            assertThat(member.role()).isEqualTo(MemberRole.OWNER);
             assertThat(member.isActiveOperator()).isTrue();
         });
         assertAudit("ADMIN_ROLE_CHANGE", owner.id(), "member:" + owner.id(), "FAILURE");

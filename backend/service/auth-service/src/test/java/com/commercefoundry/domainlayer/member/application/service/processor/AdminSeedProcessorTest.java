@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.member.application.command.AdminSeedComma
 import com.commercefoundry.domainlayer.member.application.info.AdminSeedOutcome;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.global.properties.OperatorRoleProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import java.util.Optional;
@@ -31,7 +32,8 @@ class AdminSeedProcessorTest {
     private final MemberRepositoryPort memberRepositoryPort = mock(MemberRepositoryPort.class);
     private final PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
     private final SnowflakeIdGenerator snowflakeIdGenerator = mock(SnowflakeIdGenerator.class);
-    private final AdminSeedProcessor processor = new AdminSeedProcessor(memberRepositoryPort, passwordEncoder, snowflakeIdGenerator);
+    private final AdminSeedProcessor processor = new AdminSeedProcessor(memberRepositoryPort, passwordEncoder, snowflakeIdGenerator,
+        new OperatorRoleProperties(true));
 
     private static final String PASSWORD = "admin-password-1";
 
@@ -99,9 +101,11 @@ class AdminSeedProcessorTest {
             .hasValueSatisfying(seed -> assertThat(seed.name()).isEqualTo(AdminSeedProcessor.DEFAULT_NAME));
     }
 
-    @Test
-    @DisplayName("같은 이메일이 없으면 Snowflake 아이디 · ADMIN · 전화 없음으로 만든다")
-    void created() {
+    @ParameterizedTest
+    @CsvSource({"true, OWNER", "false, ADMIN"})
+    @DisplayName("같은 이메일이 없으면 Snowflake 아이디 · 전화 없음으로 만든다 — 발급 플래그가 켜져 있으면 OWNER, 끄면(되돌리기) 이행 전 ADMIN (#236)")
+    void created(boolean issuanceEnabled, MemberRole expectedRole) {
+        var processor = new AdminSeedProcessor(memberRepositoryPort, passwordEncoder, snowflakeIdGenerator, new OperatorRoleProperties(issuanceEnabled));
         given(memberRepositoryPort.findByEmail(EMAIL)).willReturn(Optional.empty());
         given(snowflakeIdGenerator.generateId()).willReturn(42L);
         given(memberRepositoryPort.save(any())).willAnswer(invocation -> invocation.getArgument(0));
@@ -111,7 +115,7 @@ class AdminSeedProcessorTest {
         ArgumentCaptor<Member> saved = ArgumentCaptor.forClass(Member.class);
         verify(memberRepositoryPort).save(saved.capture());
         assertThat(saved.getValue()).extracting(Member::id, Member::email, Member::passwordHash, Member::name, Member::phone, Member::role)
-            .containsExactly(42L, EMAIL, "$2a$10$hash", "관리자", null, MemberRole.ADMIN);
+            .containsExactly(42L, EMAIL, "$2a$10$hash", "관리자", null, expectedRole);
     }
 
     @ParameterizedTest

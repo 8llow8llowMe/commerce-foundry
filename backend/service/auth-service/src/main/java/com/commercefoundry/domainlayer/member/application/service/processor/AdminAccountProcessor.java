@@ -52,13 +52,14 @@ public class AdminAccountProcessor {
     }
 
     /**
-     * 운영자 계정을 만든다. 역할이 없으면 기존 ADMIN 이다. 역할을 주면 발급 플래그가 켜져 있어야 한다(아니면 409 {@code AUTH_049}).
+     * 운영자 계정을 만든다. 역할이 없으면 발급 플래그가 켜져 있을 때 대표(OWNER), 꺼져 있을 때 이행 전과 같은 ADMIN 이다 (#236).
+     * 역할을 주면 발급 플래그가 켜져 있어야 한다(아니면 409 {@code AUTH_049}).
      *
      * <p>행위자는 토큰이 아니라 DB 로 다시 판정한다 — 행위자 행을 잠가 읽고, 역할이 없으면(ADMIN 은 대표 관리자 급) 활성 대표 관리자여야 하며
      * 역할이 있으면 그 역할을 줄 수 있어야 한다({@link Member#canAssignRole}). 아니면 403 {@code AUTH_046}. 강등 · 정지된 옛 대표 관리자의 토큰이
      * 컷오프 실패 등으로 아직 살아 있어도 운영자를 만들지 못한다. 잠금은 강등 · 정지 트랜잭션(활성 운영자 전체 잠금)과 줄을 서 커밋된 역할을 본다.
      *
-     * @param role OWNER · MANAGER · STAFF 중 하나. null 이면 ADMIN
+     * @param role OWNER · MANAGER · STAFF 중 하나. null 이면 발급 플래그에 따라 OWNER 또는 ADMIN
      */
     @Transactional
     public Member create(long actorMemberId, String email, String passwordHash, String name, MemberRole role) {
@@ -73,7 +74,14 @@ public class AdminAccountProcessor {
             throw new MemberException(MemberErrorCode.DUPLICATE_EMAIL);
         }
         long id = snowflakeIdGenerator.generateId();
-        Member created = role == null ? Member.admin(id, email, passwordHash, name) : Member.operator(id, email, passwordHash, name, role);
+        Member created;
+        if (role != null) {
+            created = Member.operator(id, email, passwordHash, name, role);
+        } else if (operatorRoleProperties.issuanceEnabled()) {
+            created = Member.operator(id, email, passwordHash, name, MemberRole.OWNER);
+        } else {
+            created = Member.admin(id, email, passwordHash, name);
+        }
         return memberRepositoryPort.save(created);
     }
 

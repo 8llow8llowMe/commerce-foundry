@@ -53,8 +53,8 @@ public record Member(long id, String email, String passwordHash, String name, St
     }
 
     /**
-     * 관리자 계정 — 초기 시드(#6)와 역할 없이 부른 가게 운영자 추가(#193)가 쓴다. 기존 {@link MemberRole#ADMIN} 은 이행용 역할이라 이 경로로만 만든다.
-     * 어드민 화면이 아직 ADMIN 으로 세션을 판정해 OWNER · MANAGER · STAFF 발급은 발급 플래그({@code auth.operator-roles.issuance-enabled}) 뒤에 있다 (#236).
+     * 이행 전 관리자 계정({@link MemberRole#ADMIN}) — 발급 플래그({@code auth.operator-roles.issuance-enabled})를 끈 되돌리기 상태에서만
+     * 초기 시드(#6) · 역할 없는 운영자 추가(#193)가 쓴다. 켜져 있으면(기본) 두 경로 모두 {@link #operator}(OWNER)다 (#236). ADMIN 은 OWNER 와 같은 권한으로 인정한다.
      */
     public static Member admin(long id, String email, String passwordHash, String name) {
         return newOperator(id, email, passwordHash, name, MemberRole.ADMIN);

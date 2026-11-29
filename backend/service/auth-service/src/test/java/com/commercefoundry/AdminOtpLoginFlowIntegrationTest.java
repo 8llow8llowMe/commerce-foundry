@@ -121,7 +121,7 @@ class AdminOtpLoginFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("OTP 등록 관리자는 비밀번호만으로 토큰을 받지 못한다 — 1단계는 챌린지만(no-store), 2단계 TOTP 로 role=ADMIN access 를 받고 성공 감사는 2단계에서 한 번 남는다")
+    @DisplayName("OTP 등록 관리자는 비밀번호만으로 토큰을 받지 못한다 — 1단계는 챌린지만(no-store), 2단계 TOTP 로 role=OWNER(시드) access 를 받고 성공 감사는 2단계에서 한 번 남는다")
     void passwordAloneIsNotEnough(CapturedOutput output) throws Exception {
         EnrolledAdmin admin = enrolledAdmin();
         Instant loginStartedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
@@ -150,7 +150,7 @@ class AdminOtpLoginFlowIntegrationTest {
         assertThat(second).bodyJson().extractingPath("$.dataBody.challengeToken").isNull();
         SignedJWT token = SignedJWT.parse(JsonPath.read(content(second), "$.dataBody.accessToken"));
         assertThat(token.getJWTClaimsSet().getSubject()).isEqualTo(String.valueOf(admin.id()));
-        assertThat(token.getJWTClaimsSet().getStringClaim(MemberRole.CLAIM_NAME)).isEqualTo("ADMIN");
+        assertThat(token.getJWTClaimsSet().getStringClaim(MemberRole.CLAIM_NAME)).isEqualTo("OWNER");
         assertThat(token.getJWTClaimsSet().getIssueTime().toInstant()).isEqualTo(loginStartedAt);
 
         String successLine = "action=ADMIN_LOGIN actorMemberId=" + admin.id() + " target=member:" + admin.id() + " result=SUCCESS";
