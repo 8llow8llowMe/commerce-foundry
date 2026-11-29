@@ -1137,12 +1137,18 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
 - **인덱스** — 원장 쪽 승인 기간 조회는 `payment.approved_at` 인덱스가 없어 표를 훑는다(쿼리 타임아웃 5초). 하루 범위를 하루 몇 번 읽는 배치라 받아들이고 운영 실행계획을 본 뒤 검토한다.
   나중에 만들 때는 `create index concurrently` 를 **`begin`/`commit` 밖에서** 실행한다(트랜잭션 안에서는 concurrently 를 쓸 수 없다).
 - **운영 DDL** — 새 표 `payment.pg_settlement_item` · `payment.settlement_day` · `payment.settlement_mismatch`(기존 표 변경 없음). 스냅숏 `ddl/payment-schema.sql` 에서 옮겨
-  플래그를 켜기 전에 적용한다. 수동 점검(어드민 결제 목록 + 토스 상점관리자)은 PR3 의 불일치 목록이 생기기 전까지 그대로다.
+  플래그를 켜기 전에 적용한다. 수동 점검은 어드민 정산 조회(`GET /api/v1/admin/settlements` · `/mismatches`, #219 PR3a — 아래 "어드민 정산 조회")로 불일치 목록을 보고
+  어드민 결제 목록 + 토스 상점관리자로 확인한다. 불일치를 사람이 닫는 수동 해소는 PR3b 가 더하기 전까지 없다. 어드민 조회용 인덱스 `idx_settlement_mismatch_status_detected_at` 는
+  PR3a 운영 DDL(`create index concurrently`, `begin`/`commit` 밖)이며 조회가 이 인덱스 없이도 동작하므로 플래그 ON 과 순서 의존은 없다.
 - **플래그를 켤 때 90일 백필 절차** — 대사는 정기 실행이 보는 최근 7일만 자동으로 채운다. 켠 직후 과거 승인 · 취소는 수집된 PG 거래가 없어 한쪽만 보이므로 아래 순서로 한다.
   ① 운영 DDL 적용 · 미확인 가정 확인 → ② 플래그 ON → ③ **오늘 − 90일부터 어제까지 과거 날짜를 한 번에 하나씩 차례로 호출**(최신부터 · 409 · 503 은 기다렸다 같은 날짜 재호출) →
-  ④ `approvalUncollectedCount` · 불일치 목록(PR3 이전에는 DB 직접 조회)을 확인. 일부 날짜만 채우면 취소만 수집된 결제가 `approvalUncollectedCount` 로 남는다 — 90일 전체를 채워야 줄어든다.
+  ④ `approvalUncollectedCount` · 불일치 목록(어드민 정산 조회 `GET /api/v1/admin/settlements/mismatches`, #219 PR3a)을 확인. 일부 날짜만 채우면 취소만 수집된 결제가 `approvalUncollectedCount` 로 남는다 — 90일 전체를 채워야 줄어든다.
 - **PG 가 정산 내역에서 뺀 거래** — 재수집 응답에 없는 같은 매출일의 기존 거래는 같은 트랜잭션에서 삭제한다(다음 대사에 남지 않게). 응답이 비면 그 매출일 거래를 모두 지운다 —
   빈 응답을 믿을지는 호출자(PR2 플래너)가 정하며, `staleDeletedCount` 가 갑자기 크면 PG 응답 이상을 의심한다.
+- **어드민 정산 조회 (#219 PR3a)** — `GET /api/v1/admin/settlements`(매출일 요약, KRW) · `GET /api/v1/admin/settlements/mismatches`(불일치 목록). 계약은 `api-design-guide.md` §2-15 이고
+  권한은 `SETTLEMENT_READ`(ADMIN · OWNER)다. 읽기만 하며 PG · 다른 서비스를 부르지 않고 쓰기 어댑터(`Settlement*RepositoryAdapter`)와 분리된 `SettlementAdminQueryPort` 로 읽는다.
+  요약은 행이 있는 날짜만 내리고(기간 92일 이하 · 어제까지) 빈 날짜는 FE 가 "아직 수집하지 않음"으로 표시한다. 불일치 응답에는 주문번호 · 고객 정보가 없고 결제키는 앞 8자만 남긴다
+  (`PgSettlementItem.maskPaymentKey` 재사용, Processor 가 가려 Info 로 넘긴다). 실행 아이디 같은 내부 실행 정보는 내리지 않는다. 수동 해소(`MANUAL`)와 재대사 진입은 PR3b · PR3c 다.
 
 ## 11. 테스트
 

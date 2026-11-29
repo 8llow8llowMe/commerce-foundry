@@ -32,7 +32,7 @@
 | auth-service | `/api/v1/auth/**`, `/api/v1/members/**` | `/api/v1/admin/members/**`, `/api/v1/admin/audit-logs/**`, `/api/v1/admin/admins/**`, `/api/v1/admin/me/**` |
 | product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**` |
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
-| payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**` |
+| payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
 | operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**` |
 | support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
@@ -1539,6 +1539,42 @@ commit;
   `pgAmount` 는 `EXTERNAL_PG_REFUNDED` 합(PG 상점관리자 등 — PG 잔액이 줄었다), `offPgAmount` 는 `OFF_PG_REFUNDED` 합(계좌 송금 등 — PG 잔액 · 결제 상태 무관)이며
   둘 다 결제 통화, 없는 채널은 `amount: 0` 이다. 우리 PG 취소 성공(`SUCCEEDED`)은 넣지 않으며 `amount`(결제 시도 원금)에서 빼지 않는다.
   집계는 페이지의 결제 아이디로 `payment_id IN (...)` + 상태 · 통화별 GROUP BY 한 문장이다(`idx_payment_cancel_payment_id`, `payment-guide.md` "어드민 결제 목록").
+
+#### 어드민 정산 요약 · 불일치 목록 (#219 PR3a, 읽기 범위)
+
+payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`)이다. 두 경로 모두 `AdminAuthority.SETTLEMENT_READ`(ADMIN · OWNER — MANAGER · STAFF 는 403 `SECURITY_005`,
+`security-guide.md` §3-1)이고 응답은 `Cache-Control: no-store` 다. 쓰기(수동 해소)는 PR3b, 재대사 진입은 PR3c 이며 이번 범위가 아니다.
+
+`GET /api/v1/admin/settlements?from=yyyy-MM-dd&to=yyyy-MM-dd` — PG 매출일별 원화(KRW) 정산 요약. `Response<List<SettlementDayAdminItem>>`, 페이지 없음(최대 92행).
+
+| 파라미터 | 규칙 | 오류 |
+|---|---|---|
+| `from` · `to` | 필수. 매출일(한국 시간) `yyyy-MM-dd`, 양 끝 포함 | 누락 400 `SETTLEMENT_103` · `105`, 형식 오류(없는 날짜 포함) 400 `104` · `106` |
+| 기간 | 시작 ≤ 끝, 시작 · 끝 포함 **92일 이하**(대사 허용 90일 + 여유 2일), 끝은 **어제(KST)까지**(오늘 이후는 거절 — 오늘은 PG 자료가 일부라 수집하지 않는다) | 400 `SETTLEMENT_111`(순서 · 길이), `112`(오늘 이후) |
+
+- 정렬은 매출일 내림차순이다. **기간 안에 행이 없는 날짜는 채우지 않는다** — FE 가 빈 날을 "아직 수집하지 않음"으로 표시한다(수집 실패는 `FAILED` 행이 따로 있다).
+- 항목: `soldDate`(`yyyy-MM-dd`), `status`(metadata — `COLLECTING` 수집 중 · `COLLECTED` 수집 완료 · `RECONCILED` 대사 완료 · `FAILED` 실행 실패), `itemCount`,
+  `pgAmountTotal` · `feeTotal` · `payOutTotal`(금액 `{amount, currency}`, 마지막 수집의 값 — 승인 +, 취소 − 라 **음수일 수 있다**), `mismatchCount`(마지막 대사가 본 결제들의 미해결 수),
+  `collectedAt` · `reconciledAt`(UTC ISO, 한 번도 수집 · 대사하지 않았으면 null). 실행 아이디 · 실행 시작 시각 · 내부 아이디는 내리지 않는다.
+- `settlement_day` 의 `uk_settlement_day_sold_date_currency`(앞 칸 `sold_date`)가 범위 조회를 덮으므로 인덱스를 더하지 않는다. 질의 한 번(`Facade` 읽기 전용 트랜잭션)이다.
+
+`GET /api/v1/admin/settlements/mismatches?status=&type=&from=&to=&page=&size=` — 결제 기록과 PG 정산 내역이 어긋난 건. `Response<PageResponse<SettlementMismatchAdminItem>>`.
+
+| 파라미터 | 규칙 | 오류 |
+|---|---|---|
+| `status` | 선택. `OPEN`(미해결) · `RESOLVED`(해결). 미지정이면 전체 | 값 오류 400 `SETTLEMENT_109` |
+| `type` | 선택. `AMOUNT` · `STATUS` · `MISSING_IN_PG` · `MISSING_IN_LEDGER` · `CANCEL_TOTAL`. 미지정이면 전체 | 값 오류 400 `SETTLEMENT_110` |
+| `from` · `to` | 선택이지만 **둘 다 있거나 둘 다 없어야** 한다. **처음 발견한 매출일**(`sold_date`) 기준이며 기간 규칙은 요약과 같다(92일 · 어제까지) | 하나만 400 `SETTLEMENT_113`, 형식 `104` · `106`, 기간 `111` · `112` |
+| `page` · `size` | 0부터 · 기본 20, size 1~100 | 400 `SETTLEMENT_107` · `108` |
+
+- 필터는 AND 이다. 정렬은 발견 시각(`detectedAt`) 내림차순, 같으면 불일치 아이디 내림차순이다. 조건에 맞는 건이 없으면 200 빈 `contents` 이고 뒤쪽 빈 페이지도 전체 `totalElements` 를 보존한다.
+- 항목: `mismatchId`(문자열), `soldDate`(처음 발견한 대사의 매출일 — 다시 발견해도 바뀌지 않는다), `paymentKey`(**앞 8자 + `***` 로 가림** — 원문은 응답에 없다), `paymentId`(문자열, 결제 기록 누락이면 null —
+  어드민 결제 목록의 `paymentId` 와 맞춰 보는 용도), `type` · `status` · `resolution`(metadata, `resolution` 은 미해결이면 null), `expected`(우리 결제 기록 쪽) · `actual`(PG 쪽)(금액 `{amount, currency}`,
+  `actual` 은 취소분이 섞이면 음수일 수 있다 — 종류마다 비교 대상이 다르다), `detectedAt`(마지막으로 발견한 시각) · `resolvedAt`(UTC ISO, 미해결이면 null).
+- **주문번호(PG 주문 번호) · 고객 정보는 응답에 없다.** 결제키 원문은 DB 에만 있고 projection 에서 Processor 가 가려 Info 로 넘긴다.
+- 쿼리는 QueryDSL 한 건 + count 한 건(같은 `REPEATABLE_READ` 읽기 스냅숏)이다. 인덱스는 `idx_settlement_mismatch_status_detected_at`(`status`, `detected_at`) 하나를 더했다 —
+  종류 · 매출일 필터는 상태로 좁힌 뒤 거른다(불일치는 운영자가 닫아 가는 소수 행이다). 운영 DDL 은 PR 본문에만 적는다(`create index concurrently`, `begin`/`commit` 밖).
+- 예외 처리는 settlement 패키지 핸들러(`SettlementExceptionHandler`, 범위 `domainlayer.settlement`)가 어드민 진입까지 덮는다. 폴백은 서비스 공용 `PAYMENT_198`(형식) · `PAYMENT_199`(필수)다.
 
 ### 2-16. 어드민 주문 관리 (order-service, #17 PR-1)
 

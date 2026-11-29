@@ -273,8 +273,11 @@ order-service · payment-service 어드민 엔드포인트 → 권한 (#587):
 | `POST /api/v1/admin/claims/{claimId}/refund-confirmation` · `POST /api/v1/admin/claims/{claimId}/completion` (#17 A3) | `SETTLEMENT_MANAGE` | 200 | 403 | 403 |
 | `POST /api/v1/admin/claims/{claimId}/cancellation-rejection` (#17 A4) | `SETTLEMENT_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/payments` | `SETTLEMENT_READ` | 200 | 403 | 403 |
+| `GET /api/v1/admin/settlements` (#219 PR3a) | `SETTLEMENT_READ` | 200 | 403 | 403 |
+| `GET /api/v1/admin/settlements/mismatches` (#219 PR3a) | `SETTLEMENT_READ` | 200 | 403 | 403 |
 
 - 클레임(반품 접수) 조회는 주문 업무라 `ORDER_READ` 다. 결제 목록은 금액 · 결제 수단 · PG 회신을 보는 정산 업무라 `SETTLEMENT_READ` 다.
+  정산 매출일 요약 · 불일치 목록(#219 PR3a)도 PG 거래 금액 · 수수료 · 어긋난 결제를 보는 같은 정산 업무라 `SETTLEMENT_READ` 이고, 응답에 주문번호 · 고객 정보가 없고 결제키는 앞 8자만 보인다.
 - `ORDER_MANAGE` 의 수동 상태 변경은 `AdminStatusChangePolicy` 의 세 전이(결제 완료 → 제작 중 · 상품 준비중, 제작 중 → 상품 준비중, 배송 중 → 배송 완료)뿐이다.
   취소 · 환불 · 반품 전이는 들어 있지 않다. MANAGER 의 배송 완료 확정은 구매 확정 대기 시작을 앞당긴다 — 감사 기록(`@AdminAudited`)으로 남는다.
   클레임 조회와 처리 권한은 갈라진다. **결제 후 취소 다시 시도(#17 A2b)는 `ORDER_MANAGE`** 다(사용자 결정 2026-11-06) — 새 금액 · 새 결정을 만들지 않고
