@@ -1291,6 +1291,14 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
     현재 역할(운영자 목록)로만 알 수 있다. **알려진 한계: 새 역할이 남지 않아 대표 관리자(OWNER) 부여를 감사만으로 추적할 수 없다** — 운영자 추가(`ADMIN_CREATE`)도
     역할을 싣지 않는다. 역할 이력 표 또는 target 확장(예: `member:<id>#role=OWNER`)은 후속에서 정한다.
   - `result` — `SUCCESS` · `FAILURE`. 실패 이유(회원 없음 · 비밀번호 틀림 · 고객 계정)는 나누지 않는다.
+- **운영자 권한 거부 (#236)** — 운영자 역할 토큰(`ADMIN`·`OWNER`·`MANAGER`·`STAFF`)의 403(URL 층 · `@PreAuthorize` 둘 다)은 security-core 가
+  `action=ADMIN_ACCESS_DENIED actorMemberId=<sub> target=admin-api?method=<METHOD>&resource=<자원> result=FAILURE` 한 줄로 남긴다(`AdminAccessDeniedAudit`).
+  자원은 `/api/v1/admin/` 바로 아래 한 구간(`[a-z0-9-]` 가 아니면 `unknown`, 어드민 경로가 아니면 `non-admin`)뿐이고 식별자 · 쿼리 · 본문 · 토큰 · jti 는 싣지 않는다.
+  고객 · 서비스 토큰의 거부와 익명 401 은 감사하지 않는다(기존 로그만). DB 영속화는 없다 — 로그 줄이 정본이다.
+  폭주 억제: 같은 (행위자, 메서드, 자원)은 `security.admin-audit.access-denied.window`(기본 1분, 1초~1시간)에 한 줄, 기억하는 키는
+  `security.admin-audit.access-denied.max-keys`(기본 1,000, 1~100,000)까지다. 차면 만료 키를 비우고, 그래도 차 있으면 새 키는 남기지 않고
+  창마다 WARN `admin access denied audit suppressed` 로 억제 누계만 남긴다. **억제 상태는 인스턴스 메모리라 재시작 · 다중 인스턴스에서는 줄 수가 그만큼 늘 수 있다.**
+  고객 토큰의 어드민 경로 탐색 탐지는 별도 이슈 후보다.
 - **개인정보 · 비밀을 싣지 않는다** — 이메일 · 이름 · 전화 원문, 비밀번호 · 토큰, 검색어 원문. 관리자 로그인 실패는 이메일 원문 대신 그 이메일이 관리자 계정일 때만
   `target=member:<id>` 를 남긴다(고객 memberId 는 남기지 않는다) — 한 관리자 계정에 몰리는 대입을 찾을 수 있게.
 - 쓰는 방식 — 아래 "어드민 쓰기 감사 공통 장치 (#163)" 를 따른다. 기본은 서비스의 `domainlayer/adminaudit` Processor 가 security-core 의 `AdminAuditLog` 를 부르는 것이고,
