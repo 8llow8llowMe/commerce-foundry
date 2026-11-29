@@ -1,12 +1,12 @@
 'use client';
 
-import { apiFetch, ApiError } from '@cf/api-client';
+import { apiFetch } from '@cf/api-client';
 import { useRouter } from 'next/navigation';
 import { useId, useRef, useState } from 'react';
-import { accessDeniedOf, LOAD_FAILED, type FormErrors } from '@/lib/api-errors';
+import { LOAD_FAILED, type FormErrors } from '@/lib/api-errors';
 import { productDeletedHref } from './delete';
 import { adminProductPath, type AdminProductDetail } from './detail';
-import { sectionFailure, type SectionFailureOptions } from './section';
+import { reloadFailure, sectionFailure, type SectionFailureOptions } from './section';
 import { VERSION_MISSING } from './update';
 
 export type SectionBusy = 'saving' | 'reloading' | null;
@@ -116,11 +116,10 @@ export function useSectionSave<Saved = AdminProductDetail>({
       clearErrors();
       onReloaded(latest);
     } catch (cause) {
-      const denied = accessDeniedOf(cause);
-      if (denied === 'forbidden') setForbidden(true);
-      else if (cause instanceof ApiError && cause.kind === 'notFound') {
-        router.replace(productDeletedHref('gone'));
-      } else showErrors({ form: [LOAD_FAILED] }, true);
+      const failure = reloadFailure(cause);
+      if (failure === 'forbidden') setForbidden(true);
+      else if (failure === 'gone') router.replace(productDeletedHref('gone'));
+      else showErrors({ form: [LOAD_FAILED] }, true);
     } finally {
       setBusy(null);
     }
