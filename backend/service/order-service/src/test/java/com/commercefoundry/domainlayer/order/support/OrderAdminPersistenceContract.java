@@ -318,6 +318,44 @@ public abstract class OrderAdminPersistenceContract {
     }
 
     @Test
+    @DisplayName("정리 불가 취소가 있는 주문 (#695 PR-1) — 상품 준비중이어도 출고 반영 · 결제 완료의 상품 준비중 전환이 409 ORDER_020(환불 확인 필요)이고 쓰지 않는다. 배송 완료는 막지 않는다")
+    void unsettledCancellationHoldsShipmentAndAdminProgress() {
+        long preparing = create(OrderStatus.PREPARING, false);
+        holdWithUnsettledCancellation(preparing);
+        assertThatThrownBy(() -> fulfillmentProcessor.ship(preparing, Instant.now()))
+            .isInstanceOfSatisfying(OrderException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID);
+                assertThat(exception.getMessage()).contains(OrderFulfillmentProcessor.FULFILLMENT_HOLD_STATUS_NAME);
+            });
+        assertThat(read(preparing).status()).isEqualTo(OrderStatus.PREPARING);
+        assertThat(read(preparing).shippedAt()).isNull();
+        assertThat(historyCount(preparing)).isEqualTo(1);
+
+        long paid = create(OrderStatus.PAID, false);
+        holdWithUnsettledCancellation(paid);
+        assertRejected(paid, OrderStatus.PREPARING, OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID);
+        assertThat(read(paid).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(historyCount(paid)).isEqualTo(1);
+
+        long shipping = create(OrderStatus.PREPARING, false);
+        fulfillmentProcessor.ship(shipping, Instant.now().minus(1, ChronoUnit.DAYS));
+        holdWithUnsettledCancellation(shipping);
+        assertThat(fulfillmentProcessor.ship(shipping, Instant.now()).changed()).as("이미 출고된 주문의 재요청은 200").isFalse();
+        assertThat(processor.changeStatus(shipping, new OrderStatusChangeCommand(OrderStatus.DELIVERED, "택배사 조회로 수령 확인"), ADMIN_ID)).isTrue();
+        assertThat(read(shipping).status()).isEqualTo(OrderStatus.DELIVERED);
+    }
+
+    /** 환불은 확정됐는데 주문을 정리하지 못해 RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)로 닫힌 취소를 붙인다 — 주문 상태는 그대로다(엔진 밖 변경을 흉내 낸다). */
+    private void holdWithUnsettledCancellation(long orderId) {
+        Order order = read(orderId);
+        Claim requested = tx().execute(s -> claims.insert(Claim.requestCancellation(IDS.incrementAndGet(), order, UUID.randomUUID(),
+            Map.of(order.itemIds().getFirst(), 1), 77L, krw(1_000), OrderCancelReason.ORDER_MISTAKE, IDS::incrementAndGet, Instant.now(), Duration.ofMinutes(2))));
+        Claim refunded = tx().execute(s -> claims.update(requested.markRefunded(Instant.now())));
+        tx().executeWithoutResult(s -> claims.update(refunded.failRestoration(Claim.ORDER_STATUS_UNEXPECTED)));
+        assertThat(claims.existsFulfillmentHoldingCancellation(orderId)).isTrue();
+    }
+
+    @Test
     @DisplayName("고객 취소가 어드민 처리의 읽기와 쓰기 사이에 먼저 커밋하면 어드민 쪽이 버전 충돌로 실패한다 — 하나만 성공하고 이력도 하나만 남는다")
     void concurrentCustomerCancelWinsOverAdminAfterItsRead() throws Exception {
         long id = create(OrderStatus.PAID, false);

@@ -183,6 +183,44 @@ public abstract class ClaimCancellationPersistenceContract {
         assertThat(claims.findOrderIdsBlockingCustomerCancellation(List.of())).isEmpty();
     }
 
+    /**
+     * 출고 보류 질의 (#695 PR-1) — 주문마다 질의 결과가 도메인 판정({@link Claim#holdsFulfillment()})을 그 주문의 클레임 전부에 돌린 결과와 같은지 본다.
+     * 열린 취소(환불 대기 · 환불 실패) · 정리 불가 복원 실패는 막고, 다른 복원 실패 코드 · 복원 대기 · 완료 · 거절 · 반품 · 클레임 없음은 막지 않는다. 다른 주문의 클레임은 섞이지 않는다.
+     */
+    @Test
+    void fulfillmentHoldingQueryMatchesDomainPredicatePerOrder() {
+        Order requested = paidOrder();
+        insert(newCancellation(requested, NOW));
+        Order refundFailed = paidOrder();
+        update(insert(newCancellation(refundFailed, NOW)).failRefund("PAYMENT_019"));
+        Order unsettled = paidOrder();
+        update(update(insert(newCancellation(unsettled, NOW)).markRefunded(NOW)).failRestoration(Claim.ORDER_STATUS_UNEXPECTED));
+        Order restorationFailed = paidOrder();
+        update(update(insert(newCancellation(restorationFailed, NOW)).markRefunded(NOW)).failRestoration("PRODUCT_028"));
+        Order refunded = paidOrder();
+        update(insert(newCancellation(refunded, NOW)).markRefunded(NOW));
+        Order completed = paidOrder();
+        update(update(insert(newCancellation(completed, NOW)).markRefunded(NOW)).complete());
+        Order rejected = paidOrder();
+        insert(rejectedCancellation(rejected, Claim.cancellationRequestKey(rejected.id())));
+        Order returnOnly = paidOrder();
+        insert(new Claim(IDS.incrementAndGet(), returnOnly.id(), UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null,
+            List.of(new ClaimItem(IDS.incrementAndGet(), returnOnly.itemIds().get(0), 1, ClaimItem.Reason.CHANGE_OF_MIND)), null, null));
+        Order untouched = paidOrder();
+        // 정산된 부분 취소 뒤 열린 부분 취소 — 한 주문에 여럿이어도 하나라도 막으면 막는다
+        Order mixed = paidOrder();
+        long a = mixed.itemIds().get(0);
+        update(insert(newPartialCancellation(mixed, Map.of(), Map.of(a, 1))).markRefunded(NOW));
+        insert(newPartialCancellation(mixed, Map.of(a, 1), Map.of(mixed.itemIds().get(1), 1)));
+
+        Map<Order, Boolean> expected = Map.of(requested, true, refundFailed, true, unsettled, true, mixed, true, restorationFailed, false, refunded, false,
+            completed, false, rejected, false, returnOnly, false, untouched, false);
+        expected.forEach((order, holds) -> {
+            boolean domain = claims.findAllByOrderId(order.id()).stream().anyMatch(Claim::holdsFulfillment);
+            assertThat(claims.existsFulfillmentHoldingCancellation(order.id())).as("orderId=%d", order.id()).isEqualTo(holds).isEqualTo(domain);
+        });
+    }
+
     @Test
     void staleAttemptFailureCannotRewritePersistedNewLeaseOrRefundPhase() {
         Claim source = insert(newCancellation(paidOrder(), NOW));

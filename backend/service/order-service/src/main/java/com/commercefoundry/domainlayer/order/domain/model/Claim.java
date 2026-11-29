@@ -67,6 +67,16 @@ public record Claim(
      */
     public static final String REFUND_BLOCKED_CODE = "PAYMENT_016";
 
+    /**
+     * 정리 불가 — 환불은 확정됐는데 주문을 정리하지 못해(데이터 이상) RESTORATION_FAILED 로 닫은 실패 코드 (#684 PR-4 · #695). 값은
+     * {@code OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED} 와 같다 — 도메인은 application 상수를 참조하지 않으므로 같은 값을 여기 두고 시험이 둘을 대조한다.
+     * 이 코드의 취소는 출고를 보류한다({@link #holdsFulfillment()}).
+     */
+    public static final String ORDER_STATUS_UNEXPECTED = "ORDER_STATUS_UNEXPECTED";
+
+    /** 열린 취소의 상태 — 환불 대기(REQUESTED) · 환불 실패(REFUND_FAILED). {@link #isOpenCancellation()} 과 같은 집합이고, 출고 보류 질의가 이 집합을 그대로 쓴다 (#695). */
+    private static final Set<Status> OPEN_CANCELLATION_STATUSES = Collections.unmodifiableSet(EnumSet.of(Status.REQUESTED, Status.REFUND_FAILED));
+
     /** 수량을 잡아 두는 상태 — 거절(REJECTED)만 뺀 전부다. 반품 · 취소가 같은 집합을 쓴다. */
     private static final Set<Status> QUANTITY_RESERVING_STATUSES = Collections.unmodifiableSet(EnumSet.complementOf(EnumSet.of(Status.REJECTED)));
 
@@ -350,6 +360,29 @@ public record Claim(
      */
     public boolean isOpenCancellation() {
         return type == Type.CANCELLATION && (status == Status.REQUESTED || status == Status.REFUND_FAILED);
+    }
+
+    /** 열린 취소의 상태 집합 — {@link #isOpenCancellation()} 과 같다. 출고 보류 질의({@code ClaimRepositoryPort#existsFulfillmentHoldingCancellation})가 쓴다 (#695). */
+    public static Set<Status> openCancellationStatuses() {
+        return OPEN_CANCELLATION_STATUSES;
+    }
+
+    /**
+     * 정리 불가로 닫힌 취소인가 (#695) — 환불은 나갔는데 주문을 정리하지 못해 {@code RESTORATION_FAILED}({@link #ORDER_STATUS_UNEXPECTED})로 닫혔다.
+     * 주문이 어느 상태든 돈 · 주문 · 재고가 갈라져 있으니 수습 전까지 출고하지 않는다. 반품 클레임은 아니다(반품의 같은 실패는 별도 이슈).
+     */
+    public boolean isUnsettledCancellation() {
+        return type == Type.CANCELLATION && status == Status.RESTORATION_FAILED && ORDER_STATUS_UNEXPECTED.equals(failureCode);
+    }
+
+    /**
+     * 이 클레임이 주문의 출고 · 진행을 막는가 (#695 PR-1) — 열린 취소({@link #isOpenCancellation()})이거나 정리 불가로 닫힌 취소({@link #isUnsettledCancellation()})다.
+     * 주문 상태와 무관하게 본다 — 정상 흐름에서는 이런 클레임의 주문이 취소 요청에 머물지만, 엔진 밖 변경(운영 SQL)이나 회귀로 주문이 결제 완료 · 제작 중 ·
+     * 상품 준비중에 있으면 환불된 수량을 출고할 수 있다. 출고 반영(상품 준비중 → 배송 중)과 어드민의 제작 중 · 상품 준비중 전환이 이 판정으로 거부한다.
+     * 영속 질의 {@code ClaimRepositoryPort#existsFulfillmentHoldingCancellation} 이 같은 규칙이다({@link #openCancellationStatuses()} · {@link #ORDER_STATUS_UNEXPECTED}).
+     */
+    public boolean holdsFulfillment() {
+        return isOpenCancellation() || isUnsettledCancellation();
     }
 
     /**

@@ -99,6 +99,13 @@ public class ClaimRepositoryAdapter implements ClaimRepositoryPort {
     }
 
     @Override
+    public boolean existsFulfillmentHoldingCancellation(long orderId) {
+        // 질의 조건은 도메인 판정(Claim#holdsFulfillment)과 같아야 한다 — 판정을 바꾸면 이 인자도 함께 바꾼다(영속 계약 시험이 둘을 대조한다)
+        return claimRepository.existsHolding(orderId, Claim.Type.CANCELLATION, Claim.openCancellationStatuses(), Claim.Status.RESTORATION_FAILED,
+            Claim.ORDER_STATUS_UNEXPECTED);
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public Claim insert(Claim claim) {
         if (claim.version() != null || claim.requestedAt() != null) {
