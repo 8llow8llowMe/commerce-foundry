@@ -37,8 +37,9 @@ spring:
     admin:
       auto-create: false
 
-# Kafka 메시징 (core/messaging-core/README.md). product-service 는 받기만 한다(outbox 없음).
-# 꺼져 있으면 주문 만료 · 취소 이벤트 컨슈머가 뜨지 않고, 선점은 지금처럼 만료 스윕 · internal 해제가 푼다 (order-flow-guide.md §3-5)
+# Kafka 메시징 (core/messaging-core/README.md). product-service 는 주문 만료 · 취소를 받고, 이벤트는 outbox(product.outbox, #229 ③-2a)로 낸다.
+# 꺼져 있으면 주문 만료 · 취소 이벤트 컨슈머와 outbox 릴레이가 뜨지 않는다 — 선점은 지금처럼 만료 스윕 · internal 해제가 풀고, outbox 행은 쌓였다가 켜면 나간다
+# (order-flow-guide.md §3-5). 발행 토픽(product.marketing-trigger)은 첫 발행 PR(③-2b)이 required-topics 에 더한다
 commerce:
   messaging:
     enabled: ${MESSAGING_ENABLED:false}
@@ -50,7 +51,7 @@ commerce:
       - order.order-expired.dlt
       - order.order-canceled
       - order.order-canceled.dlt
-    # 처리 기록(processed_event) 정리의 단일 실행 락 테이블 — outbox 는 없지만 정리가 이 락 아래에서 한 인스턴스만 돈다(#378).
+    # outbox 릴레이와 기록 정리(outbox · processed_event)의 단일 실행 락 테이블 — 이 락 아래에서 한 인스턴스만 돈다(#378).
     # 키 이름은 하위 호환으로 outbox.relay 아래에 있다. operations-service 처럼 서비스 스키마를 붙인다
     outbox:
       relay:

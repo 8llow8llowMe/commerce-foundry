@@ -689,6 +689,13 @@ product 스키마 스냅숏에서 신규 `product.restock_alert_subscription`(PK
 `idx_restock_alert_subscription_sku_id`)의 `create table` · 제약 · 인덱스 · 주석만 사람이 먼저 적용한 뒤 product 를 배포한다(`ddl-auto=none`).
 기능 플래그는 없다 — 배포하면 고객 신청 API 가 열린다(발송은 ③-2 · #230 이 붙을 때까지 없다). 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
 
+### product outbox 테이블 (#229 ③-2a)
+
+product 스키마 스냅숏에서 신규 `product.outbox`(PK `id`, 인덱스 `idx_outbox_published_at_available_at`)의 `create table` · 인덱스 · 주석만 사람이 먼저 적용한 뒤
+product 를 배포한다(`ddl-auto=none`). order · operations · payment 의 outbox 와 같은 모양이며 릴레이 · 정리 락은 기존 `product.shedlock` 을 쓴다.
+이 PR 에는 발행하는 업무 이벤트가 없어 행이 생기지 않는다 — 첫 발행(재입고 트리거)은 ③-2b 다. `MESSAGING_ENABLED=false` 면 릴레이가 돌지 않고 행은 쌓였다가 켜면 나간다.
+**테이블 없이 이 PR 을 배포하면 메시징이 켜진 환경에서 릴레이 조회가 실패한다** — DDL 을 먼저 적용한다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
+
 ### DLT 알림 활성화 (#477 A2)
 
 operations 스키마 스냅숏에서 신규 `operations.dlt_alert_state`·`operations.dlt_partition_checkpoint` DDL만 추출해 `DLT_ALERT_ENABLED=true` 활성화 전에 적용한다. `ddl-auto=none`은 테이블을 만들지 않는다. 실제 프로세스에 `MESSAGING_ENABLED=true`·올바른 `KAFKA_NAMESPACE`도 주입한다. 기존 네 DLT와 주문 결제 회신 DLT 두 토픽의 READ/DESCRIBE, namespace가 붙은 `operations.dlt-alerts` 그룹 READ ACL, auth A1 활성 관리자 API·operations internal 서비스 토큰 허용을 확인한다. 두 회신 DLT 토픽은 #308 C3c 배포 시 생성돼야 하며, 없으면 DLT 알림 활성 상태의 operations 기동이 실패한다. 새 비밀 키는 없다. 허용 목록·재시도·롤백·상한·토픽 재생성 대응은 [anomaly-notifications.md](anomaly-notifications.md)를 따른다.

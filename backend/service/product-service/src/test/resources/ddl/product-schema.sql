@@ -258,6 +258,65 @@
     comment on column product.look_item.product_id is
         '상품 아이디 (FK: product.id)';
 
+    create table product.outbox (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        aggregate_id varchar(100) not null,
+        aggregate_type varchar(50) not null,
+        available_at timestamp(6) with time zone not null,
+        event_type varchar(100) not null,
+        last_error_code varchar(100),
+        payload text not null,
+        publish_attempts integer not null,
+        published_at timestamp(6) with time zone,
+        schema_version integer not null,
+        version bigint not null,
+        primary key (id)
+    );
+
+    comment on table product.outbox is
+        '이벤트 발행 대기열 (transactional outbox)';
+
+    comment on column product.outbox.id is
+        'outbox 행 아이디 (Snowflake — 시간순, 같은 키의 발행 순서)';
+
+    comment on column product.outbox.created_at is
+        '생성 시각';
+
+    comment on column product.outbox.updated_at is
+        '수정 시각';
+
+    comment on column product.outbox.aggregate_id is
+        '집합 아이디 — Kafka 키(같은 키는 같은 파티션 · 순서)';
+
+    comment on column product.outbox.aggregate_type is
+        '집합 종류 (예: restock-alert)';
+
+    comment on column product.outbox.available_at is
+        '이 시각부터 보낸다 — 예약 · 재시도 백오프 같은 지연 발행';
+
+    comment on column product.outbox.event_type is
+        '이벤트 종류 — 토픽 끝 토막 (예: marketing-trigger)';
+
+    comment on column product.outbox.last_error_code is
+        '마지막 발행 실패 코드 (예외 타입 · Kafka 오류 코드만, 메시지 원문 없음)';
+
+    comment on column product.outbox.payload is
+        '이벤트 봉투 JSON (개인정보 원문 없음)';
+
+    comment on column product.outbox.publish_attempts is
+        '실패한 발행 시도 수';
+
+    comment on column product.outbox.published_at is
+        'Kafka 에 보낸 시각. 아직이면 null';
+
+    comment on column product.outbox.schema_version is
+        '페이로드 계약 버전 (1부터)';
+
+    comment on column product.outbox.version is
+        '낙관적 락 버전 — 발행 표시 · 실패 기록이 올린다';
+
     create table product.processed_event (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
@@ -1808,6 +1867,9 @@
 
     create index idx_look_item_product_id_look_id
        on product.look_item (product_id, look_id);
+
+    create index idx_outbox_published_at_available_at
+       on product.outbox (published_at, available_at);
 
     create index idx_processed_event_processed_at
        on product.processed_event (processed_at);

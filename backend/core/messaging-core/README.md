@@ -60,7 +60,7 @@ shedlock          name(PK) · lock_until · locked_at · locked_by   (ShedLock J
 - `append` · `ProcessedEventStore.exists` · `record` 는 호출자 트랜잭션에 합류한다.
 - inbox 첫 구현은 product-service `JpaProcessedEventStore`(#309)다. order-service 도 같은 모양으로 둔다(#308, `orders.processed_event`).
 - **기록 정리(`MessagingCleanup`)는 릴레이와 따로 돈다**(#378) — 서비스가 둔 저장소만 정리한다. outbox 가 있으면 발행 완료 행(`deletePublishedBefore`),
-  inbox 가 있으면 처리 기록(`deleteProcessedBefore`)을 `batch-size` 씩 지운다(한 주기 최대 100 배치). 받기만 하는 서비스(지금 product)도 정리가 돈다.
+  inbox 가 있으면 처리 기록(`deleteProcessedBefore`)을 `batch-size` 씩 지운다(한 주기 최대 100 배치). 받기만 하는 서비스도 정리가 돈다. product 는 처음엔 받기만 했고 #229 ③-2a 부터 outbox(`product.outbox`)도 둔다.
   락 이름은 `commerce-messaging-outbox-cleanup` 이다(릴레이에 있던 때와 같다 — 롤링 배포 중 구 · 신 인스턴스가 같은 락을 쓴다).
 - 릴레이 · 정리는 전용 스레드 하나(`messaging-background`, `MessagingBackgroundLifecycle`)에서 돈다. 메시징(`enabled`) · 인스턴스 스위치(`outbox.relay.enabled`) 중
   하나라도 꺼져 있으면 둘 다 돌지 않는다.
