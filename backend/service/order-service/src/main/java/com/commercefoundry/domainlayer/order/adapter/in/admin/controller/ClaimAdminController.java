@@ -4,6 +4,7 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimDecisionRequest;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRefundConfirmationRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRetryRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimReturnApprovalRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
@@ -89,13 +90,19 @@ public class ClaimAdminController {
         return ResponseEntity.ok(Response.success(useCase.retry(claimId, request.expectedVersion(), admin.memberId())));
     }
 
-    @Operation(summary = "결제 후 취소 · 반품 환불 완료로 확정", description = "결제사 · 결제 관리 화면에서 환불을 확인한 '환불 실패' 접수를 환불 완료로 기록하고 재고 복원을 잇는다. "
-        + "결제사에 다시 요청하지 않는다 — 실제 환불을 확인한 뒤에만 누른다. 대표 관리자만(SETTLEMENT_MANAGE). 본문 {expectedVersion, reason}. "
-        + "결제사 거절은 늘, 결과 미확인과 반품의 '다른 환불 처리 대기'는 다시 시도 기한(취소는 접수, 반품은 승인 + 14일)이 지나 다시 시도가 닫힌 뒤에만 확정한다. "
+    @Operation(summary = "결제 후 취소 · 반품 환불 완료로 확정", description = "결제사 관리자 화면 · 계좌 송금 등으로 실제 환불한 '환불 실패' 접수를 환불 완료로 기록하고 "
+        + "재고 복원을 잇는다. 결제사에 환불을 다시 요청하지 않는다 — 실제로 환불한 뒤에만 누른다. 대표 관리자만(SETTLEMENT_MANAGE). "
+        + "본문 {expectedVersion, reason, channel} — channel 은 실제로 환불한 방법 PG(결제사 관리자 화면) · OFF_PG(계좌 송금 등 결제사 밖)다. "
+        + "확정 전에 결제 기록에 이 환불을 먼저 남기고(결제사 잔액으로 확인), 남겼거나 결제사 환불이 이미 있었을 때만 확정한다. "
+        + "응답 refundConfirmation{outcome, channel}(이 응답에만 있고 상세 조회는 null)의 channel 이 결제 기록의 정본이라 요청과 다를 수 있고, "
+        + "outcome ALREADY_REFUNDED 는 결제사 환불이 이미 처리돼 있었다는 뜻이다(따로 송금했다면 이중 환불 확인). "
+        + "결제사 거절은 늘, 결과 미확인과 '다른 환불 처리 대기'는 다시 시도 기한(취소는 접수, 반품은 승인 + 14일)이 지나 다시 시도가 닫힌 뒤에만 확정한다. "
         + "취소는 주문이 취소 요청일 때 같은 처리에서 주문을 정리한다(모든 수량이 취소되면 취소 완료, 일부만이면 결제 완료로 돌아간다). "
         + "반품은 주문이 반품 요청일 때만 받고 같은 처리에서 주문을 정리한다. "
         + "버전 불일치 · 동시 변경 409(ORDER_037), 환불 실패가 아님 · 기한 안의 결과 미확인 · 대기(다시 시도) · 주문 상태가 맞지 않음 409(ORDER_041), "
-        + "자동 처리 꺼짐 503(ORDER_040), 없는 접수 404(ORDER_032), 사유 없음 · 공백만 400(ORDER_170) · 200자 초과(ORDER_148) · 제어 · 서식 문자(ORDER_151), "
+        + "결제 기록에서 환불을 확인하지 못함 409(ORDER_062 — 메시지가 할 일을 안내한다. 가상계좌 · 해외 통화 결제도 지금은 여기서 막힌다), "
+        + "결제 기록 확인 불가 503(ORDER_063 — 결제 쪽에는 기록됐을 수 있어 같은 동작을 다시 한다), 자동 처리 꺼짐 503(ORDER_040), 없는 접수 404(ORDER_032), "
+        + "사유 없음 · 공백만 400(ORDER_170) · 200자 초과(ORDER_148) · 제어 · 서식 문자(ORDER_151), channel 없음 · PG/OFF_PG 밖 400(ORDER_175), "
         + "expectedVersion 400(ORDER_169), 양수가 아닌 아이디 400(ORDER_166).")
     @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
     @AdminAudited(action = "CLAIM_REFUND_CONFIRM")
@@ -103,9 +110,9 @@ public class ClaimAdminController {
     public ResponseEntity<Response<ClaimAdminResponse>> confirmRefund(
         @AuthenticationPrincipal MemberPrincipal admin,
         @Parameter(description = "클레임 아이디") @PathVariable @Positive(message = OrderValidationMessage.CLAIM_ID_POSITIVE) long claimId,
-        @RequestBody @Valid ClaimDecisionRequest request
+        @RequestBody @Valid ClaimRefundConfirmationRequest request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.confirmRefund(claimId, request.expectedVersion(), request.reason(), admin.memberId())));
+        return ResponseEntity.ok(Response.success(useCase.confirmRefund(request.toCommand(claimId), admin.memberId())));
     }
 
     @Operation(summary = "결제 후 취소 · 반품 재고 복원 없이 종결", description = "재고 복원이 거절된 취소 · 반품 접수를 복원 없이 완료로 닫는다. 재고는 재고 조정 화면에서 먼저 맞춘다. "

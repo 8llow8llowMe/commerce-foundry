@@ -4,6 +4,7 @@ import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminLineItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminRecoveryItem;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminRefundConfirmationItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminReturnApprovalItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminReturnDecisionItem;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -40,6 +41,10 @@ public record ClaimAdminResponse(
     ClaimAdminReturnApprovalItem returnApproval,
 
     @Schema(description = "반품 결정 미리보기 — 접수(REQUESTED) 반품에만 있다(그 밖은 null)", nullable = true)
-    ClaimAdminReturnDecisionItem returnDecision
+    ClaimAdminReturnDecisionItem returnDecision,
+
+    @Schema(description = "이번 수동 환불 확정의 결제 기록 결과 — 환불 완료로 확정(POST .../refund-confirmation) 응답에만 있고 상세 조회 · 다른 동작은 null (#693)",
+        nullable = true)
+    ClaimAdminRefundConfirmationItem refundConfirmation
 ) {
 }

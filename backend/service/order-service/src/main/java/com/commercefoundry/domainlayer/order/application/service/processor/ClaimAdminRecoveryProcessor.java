@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -53,7 +54,8 @@ public class ClaimAdminRecoveryProcessor {
      * 같은 커밋에서 주문을 정리한다 — 취소는 취소 정리({@link CancellationRefundPolicy#outcome(Order, List, Claim)} → {@link Order#settleCancellation} — 전량이면
      * 취소 완료, 일부면 결제 완료로 복귀), 반품은 반품 정리({@link ReturnRefundPolicy#outcome} → {@link Order#settleReturn}). 바뀌었으면 {@code ADMIN} 이력(사유)이다.
      * 자동 반영({@code OrderCancellationProcessor#applyCancellationRefunded} · {@code #applyReturnRefunded})과 같은 정리이고 이력만 SERVICE 대신 ADMIN 이다.
-     * PG 를 부르지 않는다 — 이어지는 재고 복원은 부르는 쪽이 트랜잭션 밖에서 잇는다.
+     * 원격을 부르지 않는다 — payment 외부 확인 환불 기록은 부르는 쪽이 {@link #prepareRefundConfirmation}(tx1) 뒤 이 트랜잭션 전에 밖에서 먼저 하고(#693, 기록 또는 이미
+     * 환불일 때만 이 메서드를 부른다), 이어지는 재고 복원도 부르는 쪽이 트랜잭션 밖에서 잇는다.
      *
      * <p>열림 → 정산 전이라 <b>주문을 먼저 NOWAIT 으로 잠근다</b>({@code order-flow-guide.md} §1-2) — 클레임만으로 후보가 아니면 잠그지 않고 거절한다.
      * 이어서 클레임을 NOWAIT 으로 잠가 다시 읽고 화면 버전을 다시 대조한다(주문 → 클레임 순서, 다르면 409). 판정 입력은 잠금 뒤 읽은 클레임 목록에 이번 클레임의 확정 결과를 바꿔 넣은 것이다. 정리 판정이 불가능하면(데이터 이상) 저장하지 않고 409 다 — 자동 반영과 달리
@@ -95,16 +97,8 @@ public class ClaimAdminRecoveryProcessor {
         }
         Instant now = clock.instant();
         requireRefundConfirmation(claim, order, now);
-        Claim refunded = claim.confirmRefundByAdmin(decision(claim, reason, adminId, now), now.plus(properties.retry().lease()));
-        Claim recorded = refunded.requiresRestoration() ? refunded : refunded.complete();
-        Order settled;
-        try {
-            settled = settle(order, claimRepositoryPort.findAllByOrderId(order.id()), recorded);
-        } catch (IllegalStateException | IllegalArgumentException | OrderStatusTransitionException invalid) {
-            log.warn("refund confirmation refused, order claims cannot be settled. claimId={}, orderId={}, type={}, error={}", claim.id(), order.id(),
-                claim.type(), invalid.getClass().getSimpleName());
-            throw new OrderException(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
-        }
+        Claim recorded = confirmation(claim, reason, adminId, now);
+        Order settled = settleOrRefuse(claim, order, recorded);
         Claim saved;
         try {
             saved = claimRepositoryPort.update(recorded);
@@ -122,8 +116,63 @@ public class ClaimAdminRecoveryProcessor {
     }
 
     /**
+     * 수동 환불 확정의 자격 확인 (tx1, #693) — 아무것도 쓰지 않고 잠그지 않는다. 이 단계를 통과한 클레임에만 payment 외부 확인 환불 기록을 부른다
+     * ({@link ClaimRefundConfirmationPaymentProcessor}) — payment 는 원장에 행이 없는 claimId 도 PG 검증 뒤 기록하므로, 후보가 아닌 클레임(진행 중 · 기한 안의 결과
+     * 미확인 · 주문을 정리할 수 없는 클레임)으로 부르면 order 가 확정하지 못할 외부 환불이 payment 원장에만 남는다. 이 판정은 안전장치이고 정본은 잠금 뒤 다시 보는
+     * tx2 {@link #confirmRefund} 다.
+     *
+     * <p>순서 — 게이트(503 {@code ORDER_040}) → 없음(404 {@code ORDER_032}) · 화면 버전(409 {@code ORDER_037}) → 클레임만 본 후보 → 주문 상태 → 결제 아이디 · 환불액 →
+     * 주문 정리 드라이런(tx2 와 같은 판정을 저장 없이). 자격 미달은 모두 409 {@code ORDER_041} 이다. 주문 정리 드라이런의 사유 · 관리자는 tx2 와 같은 값이다.
+     *
+     * @param expectedVersion 운영자가 상세 화면에서 본 클레임 버전
+     * @return 지금 저장된 클레임 — 이 값의 결제 아이디 · 주문 아이디 · 클레임 아이디 · 환불액으로 payment 를 부른다(다시 계산하지 않는다)
+     * @throws OrderException 재시도 스케줄러 꺼짐 {@code CLAIM_RETRY_UNAVAILABLE} · 없음 {@code NOT_FOUND_CLAIM} · 버전 불일치 {@code CLAIM_CONCURRENTLY_CHANGED} ·
+     *     자격 없음 {@code CLAIM_DECISION_NOT_ALLOWED}
+     */
+    @Transactional(readOnly = true, timeout = 5)
+    public Claim prepareRefundConfirmation(long claimId, long expectedVersion, String reason, long adminId) {
+        if (!properties.paidCancellationOpen()) {
+            throw new OrderException(OrderErrorCode.CLAIM_RETRY_UNAVAILABLE);
+        }
+        Claim claim = loadExpected(claimId, expectedVersion);
+        Instant now = clock.instant();
+        // 클레임만으로 후보가 아니면 주문을 읽지 않고 거절한다 — tx2 와 같은 순서다
+        if (!ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(claim, isRefundRetryClosed(claim, now))) {
+            log.warn("refund confirmation refused before payment record. claimId={}, claimStatus={}, failureCode={}", claim.id(), claim.status(),
+                claim.failureCode());
+            throw new OrderException(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        }
+        Order order = orderRepositoryPort.findById(claim.orderId()).orElseThrow(() -> new IllegalStateException("claim order not found"));
+        requireRefundConfirmation(claim, order, now);
+        // 환불 실패 클레임은 도메인 불변식상 늘 둘 다 있다 — payment 본문을 비우거나 다시 계산하지 않도록 한 번 더 막는다
+        if (claim.paymentId() == null || claim.expectedRefund() == null || claim.expectedRefund().isZero()) {
+            log.warn("refund confirmation refused, claim has no payment or refund amount. claimId={}", claim.id());
+            throw new OrderException(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        }
+        settleOrRefuse(claim, order, confirmation(claim, reason, adminId, now));
+        return claim;
+    }
+
+    /** 확정 결과(저장 전) — REFUNDED(lease), 재고로 되돌리지 않는 반품은 같은 커밋에서 COMPLETED 다. tx1 드라이런과 tx2 가 같은 값을 만든다. */
+    private Claim confirmation(Claim claim, String reason, long adminId, Instant now) {
+        Claim refunded = claim.confirmRefundByAdmin(decision(claim, reason, adminId, now), now.plus(properties.retry().lease()));
+        return refunded.requiresRestoration() ? refunded : refunded.complete();
+    }
+
+    /** 같은 주문의 클레임을 읽어 확정과 함께 할 주문 정리를 판정한다. 판정이 불가능하면(데이터 이상) 저장하지 않고 409 다 — tx1 드라이런과 tx2 가 같은 판정을 쓴다. */
+    private Order settleOrRefuse(Claim claim, Order order, Claim recorded) {
+        try {
+            return settle(order, claimRepositoryPort.findAllByOrderId(order.id()), recorded);
+        } catch (IllegalStateException | IllegalArgumentException | OrderStatusTransitionException invalid) {
+            log.warn("refund confirmation refused, order claims cannot be settled. claimId={}, orderId={}, type={}, error={}", claim.id(), order.id(),
+                claim.type(), invalid.getClass().getSimpleName());
+            throw new OrderException(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        }
+    }
+
+    /**
      * 확정과 함께 할 주문 정리 — 판정 입력은 잠금 뒤 읽은 목록({@code stored})에 이번 클레임의 확정 결과({@code recorded})를 바꿔 넣은 것이고, 바꿔 넣기는
-     * 두 유형 모두 정책 오버로드가 한다(#684 PR-3, hex M2). 409 로 바꾸는 판단은 부르는 쪽({@link #confirmRefund})에 남긴다.
+     * 두 유형 모두 정책 오버로드가 한다(#684 PR-3, hex M2). 409 로 바꾸는 판단은 부르는 쪽({@link #settleOrRefuse})에 남긴다.
      *
      * @throws IllegalStateException · IllegalArgumentException 정책의 데이터 이상 · {@link OrderStatusTransitionException} 정리 전이 불가
      */
@@ -171,6 +220,15 @@ public class ClaimAdminRecoveryProcessor {
         log.warn("cancellation claim completed by admin without restoration. claimId={}, orderId={}, previousFailureCode={}, adminId={}", claim.id(),
             claim.orderId(), claim.failureCode(), adminId);
         return saved;
+    }
+
+    /**
+     * 지금 저장된 클레임 (#693) — payment 기록 뒤 확정(tx2)이 진 이유를 Facade 가 로그로 가르려고 다시 읽는다(다른 요청이 이미 확정 · 같은 동작으로 수렴 · 갈라짐).
+     * 읽기만 하고 잠그지 않는다. 판정 · 쓰기에는 쓰지 않는다.
+     */
+    @Transactional(readOnly = true, timeout = 5)
+    public Optional<Claim> findCurrent(long claimId) {
+        return claimRepositoryPort.findById(claimId);
     }
 
     /** 어드민 상세의 "환불 완료로 확정" 표시 — {@link #confirmRefund} 의 게이트 · 클레임 조건과 같다. 주문 상태는 실행 때 본다. */

@@ -4,9 +4,11 @@ import com.commercefoundry.common.exception.RedactedThrowable;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ClaimAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
 import com.commercefoundry.domainlayer.order.application.port.in.ClaimAdminUseCase;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminAuditProcessor;
@@ -14,11 +16,13 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Claim
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationRejectionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimReturnDecisionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.persistence.dto.PageResponse;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -27,9 +31,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 어드민 클레임 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 (#17). 다시 시도 · 수동 확정 · 반품 승인은
- * PG 환불 · 재고 복원(원격 호출)이, 취소 거절은 payment 무환불 판정(원격 호출)이 이어져 <b>트랜잭션을 걸지 않는다</b> — 선점 · 확정 · 승인 · 거절은
+ * PG 환불 · 재고 복원(원격 호출)이, 수동 확정은 그 앞에 payment 외부 확인 환불 기록(원격 호출, #693)이, 취소 거절은 payment 무환불 판정(원격 호출)이 이어져
+ * <b>트랜잭션을 걸지 않는다</b> — 선점 · 확정 · 승인 · 거절은
  * {@link ClaimAdminRecoveryProcessor} · {@link ClaimReturnDecisionProcessor} · {@link ClaimCancellationRejectionProcessor} 의 짧은 트랜잭션, 원격 구간은 고객 취소 ·
- * 재시도 스케줄러와 같은 {@link OrderCancellationPipelineProcessor} 와 무환불 판정 {@link ClaimCancellationVoidProcessor} 다.
+ * 재시도 스케줄러와 같은 {@link OrderCancellationPipelineProcessor} 와 무환불 판정 {@link ClaimCancellationVoidProcessor} · 외부 확인 환불 기록
+ * {@link ClaimRefundConfirmationPaymentProcessor} 다.
  * 원격이 성공한 뒤의 롤백으로 "PG 는 취소했는데 DB 는 모르는" 창을 만들지 않으려고 둘을 나눈다.
  */
 @Slf4j
@@ -46,6 +52,7 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
     private final ClaimReturnDecisionProcessor returnDecisionProcessor;
     private final ClaimCancellationRejectionProcessor cancellationRejectionProcessor;
     private final ClaimCancellationVoidProcessor cancellationVoidProcessor;
+    private final ClaimRefundConfirmationPaymentProcessor refundConfirmationPaymentProcessor;
 
     @Override
     public PageResponse<ClaimAdminItem> getClaims(ClaimAdminFilter filter, long adminId) {
@@ -79,21 +86,72 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
     }
 
     /**
-     * 수동 환불 확정(tx: 클레임 REFUNDED + 주문 정리 + ADMIN 이력) → 재고 복원(원격) → 결과 반영(tx) (#17 A3). PG 는 부르지 않는다.
+     * 수동 환불 확정 (#17 A3 · #693) — 자격 확인(tx1, 읽기 전용) → payment 외부 확인 환불 기록 1회(트랜잭션 밖) → 확정(tx2: 클레임 REFUNDED + 주문 정리 + ADMIN 이력) →
+     * 재고 복원(원격) → 결과 반영(tx) → 현재 상세 + 이번 결제 기록 결과. <b>payment 에 먼저 기록하고 order 는 그 뒤에 커밋한다</b>(outbox 없음) — payment 가 확정을 허락한
+     * {@code RECORDED} · {@code ALREADY_REFUNDED} 일 때만 tx2 를 부른다(아니면 409 {@code ORDER_062} · 503 {@code ORDER_063}). 자격을 통과한 뒤에만 payment 를 부른다 —
+     * payment 는 원장에 행이 없는 클레임도 PG 검증 뒤 기록하므로 후보가 아닌 클레임으로 부르면 안 된다. PG 잔액 조회를 기다리는 원격이라 트랜잭션을 단계별 Processor 로 나눈다.
      * 확정이 커밋되면 성공이다 — 복원이 끊기면 다시 시도와 같이 미확정 한 번으로 세고(클레임은 REFUNDED + lease) 스케줄러가 잇는다.
-     * 버전 대조 · 저장 경합은 {@link ClaimAdminRecoveryProcessor} 가 409 로 바꾼다(저장은 flush 까지 하므로 커밋 때 새 충돌은 없다).
+     * 버전 대조 · 잠금 · 저장 경합은 {@link ClaimAdminRecoveryProcessor} 가 409 로 바꾼다 — 동시에 두 요청이 오면 payment 는 둘 다 같은 기록으로 답하고 tx2 에서 한쪽만 이긴다.
      */
     @Override
-    public ClaimAdminResponse confirmRefund(long claimId, long expectedVersion, String reason, long adminId) {
+    public ClaimAdminResponse confirmRefund(ClaimRefundConfirmationCommand command, long adminId) {
+        long claimId = command.claimId();
+        ClaimRefundConfirmationInfo recorded;
         try {
-            Claim refunded = recoveryProcessor.confirmRefund(claimId, expectedVersion, reason, adminId);
+            Claim eligible = recoveryProcessor.prepareRefundConfirmation(claimId, command.expectedVersion(), command.reason(), adminId);
+            recorded = refundConfirmationPaymentProcessor.recordExternalRefund(eligible, command.channel());
+            Claim refunded = confirmAfterPaymentRecord(eligible, command, adminId);
             progress(refunded);
         } catch (RuntimeException exception) {
             audit.refundConfirmed(adminId, claimId, false);
             throw exception;
         }
         audit.refundConfirmed(adminId, claimId, true);
-        return presenter.toResponse(processor.getDetail(claimId));
+        return presenter.toResponse(processor.getDetail(claimId), recorded);
+    }
+
+    /**
+     * payment 가 기록(또는 이미 환불)을 확인한 뒤의 확정(tx2). 여기서 지면 payment 원장에는 외부 확인 환불이 있다 — 예외는 바꾸지 않고 그대로 내고,
+     * 클레임을 다시 읽어 지금 상태로 로그만 가른다({@link #logUnconfirmedAfterPaymentRecord}).
+     */
+    private Claim confirmAfterPaymentRecord(Claim eligible, ClaimRefundConfirmationCommand command, long adminId) {
+        try {
+            return recoveryProcessor.confirmRefund(command.claimId(), command.expectedVersion(), command.reason(), adminId);
+        } catch (RuntimeException exception) {
+            logUnconfirmedAfterPaymentRecord(eligible, exception);
+            throw exception;
+        }
+    }
+
+    /**
+     * payment 기록 뒤 확정(tx2)이 진 이유를 지금 저장된 클레임으로 가른다 — 로그에는 결제 · 클레임 아이디만 남긴다.
+     * <ul>
+     *   <li>환불이 기록된 상태(REFUNDED · RESTORATION_FAILED · COMPLETED) — 다른 요청이 먼저 확정했다(동시 요청의 진 쪽). 갈라짐이 아니라 info 다</li>
+     *   <li>REFUND_FAILED — order 만 확정하지 못했다. 같은 동작을 다시 하면 payment 가 같은 기록({@code CLAIM_ALREADY_RECORDED})으로 답해 수렴한다(warn)</li>
+     *   <li>그 밖(예: 그 사이 다른 대표의 취소 거절이 커밋된 REJECTED) · 클레임 없음 — payment 에는 외부 확인 환불이 있는데 order 는 다른 결론으로 닫혀 다시 해도
+     *       맞춰지지 않는 갈라짐이다(error, 결제 관리 화면 · PG 거래와 대조 — {@code payment-guide.md} §8)</li>
+     * </ul>
+     * 다시 읽기가 실패해도 부르는 쪽은 원래 예외를 그대로 던진다 — 여기서는 상태를 모른다는 warn 만 남긴다.
+     */
+    private void logUnconfirmedAfterPaymentRecord(Claim eligible, RuntimeException failure) {
+        Optional<Claim> current;
+        try {
+            current = recoveryProcessor.findCurrent(eligible.id());
+        } catch (RuntimeException reloadFailure) {
+            log.warn("refund confirmation recorded in payment but order not confirmed, claim state unknown. claimId={}, paymentId={}, error={}, reloadError={}",
+                eligible.id(), eligible.paymentId(), failure.getClass().getSimpleName(), reloadFailure.getClass().getSimpleName());
+            return;
+        }
+        if (current.isPresent() && current.get().hasRecordedRefund()) {
+            log.info("refund confirmation recorded in payment, order already confirmed by another request. claimId={}, paymentId={}, status={}, error={}",
+                eligible.id(), eligible.paymentId(), current.get().status(), failure.getClass().getSimpleName());
+        } else if (current.isPresent() && current.get().status() == Claim.Status.REFUND_FAILED) {
+            log.warn("refund confirmation recorded in payment but order not confirmed, retry the same action to converge. claimId={}, paymentId={}, error={}",
+                eligible.id(), eligible.paymentId(), failure.getClass().getSimpleName());
+        } else {
+            log.error("refund confirmation recorded in payment but order closed otherwise, records diverged permanently. claimId={}, paymentId={}, status={}, "
+                + "error={}", eligible.id(), eligible.paymentId(), current.map(Claim::status).orElse(null), failure.getClass().getSimpleName());
+        }
     }
 
     /** 복원 생략 종결(tx) — 원격 호출 없음 (#17 A3). */

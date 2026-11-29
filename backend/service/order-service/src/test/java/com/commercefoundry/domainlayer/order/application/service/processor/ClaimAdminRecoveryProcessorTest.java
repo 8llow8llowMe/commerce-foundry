@@ -411,6 +411,109 @@ class ClaimAdminRecoveryProcessorTest {
         assertCode(() -> processor(true).confirmRefund(2, 4, REASON, 9), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
     }
 
+    // ---- 수동 환불 확정의 자격 확인(tx1) — payment 외부 확인 환불 기록 전 (#693) ----
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 후보이고 주문이 취소 요청이면 지금 저장된 클레임을 그대로 돌려준다. 주문은 잠그지 않고 읽기만 하며 아무것도 쓰지 않는다 (#693)")
+    void prepareRefundConfirmationReturnsStoredClaimWithoutWriting() {
+        Claim failed = stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
+        storedOrder(OrderStatus.CANCEL_REQUESTED);
+
+        assertThat(processor(true).prepareRefundConfirmation(2, 4, REASON, 9)).isSameAs(failed);
+
+        verify(orders).findById(1L);
+        verify(orders, never()).findByIdForUpdate(1L);
+        verify(claims, never()).update(any());
+        verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 결과 미확인은 다시 시도 기한이 lease 안에 끝난 뒤에만 통과한다(tx2 와 같은 기준) (#693)")
+    void prepareRefundConfirmationFollowsRetryDeadline() {
+        storedOrder(OrderStatus.CANCEL_REQUESTED);
+        Duration closes = Duration.ofDays(14).minus(LEASE);
+        stored(requestedLongAgo(Claim.Status.REFUND_FAILED, null, Claim.REFUND_UNCONFIRMED, closes.minusNanos(1_000)));
+        assertCode(() -> processor(true).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+
+        Claim closed = stored(requestedLongAgo(Claim.Status.REFUND_FAILED, null, Claim.REFUND_UNCONFIRMED, closes));
+        assertThat(processor(true).prepareRefundConfirmation(2, 4, REASON, 9)).isSameAs(closed);
+    }
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 재시도 스케줄러가 꺼져 있으면 읽기 전에 503 ORDER_040 이다 (#693)")
+    void prepareRefundConfirmationClosedWhenSchedulerDisabled() {
+        assertCode(() -> processor(false).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.CLAIM_RETRY_UNAVAILABLE);
+        verify(claims, never()).findById(2L);
+    }
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 없는 클레임 404 ORDER_032, 화면 버전이 다르면 409 ORDER_037 이고 주문을 읽지 않는다 (#693)")
+    void prepareRefundConfirmationRejectsMissingOrStale() {
+        when(claims.findById(2L)).thenReturn(Optional.empty());
+        assertCode(() -> processor(true).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.NOT_FOUND_CLAIM);
+
+        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
+        assertCode(() -> processor(true).prepareRefundConfirmation(2, 3, REASON, 9), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+        verify(orders, never()).findById(org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 후보가 아니면(환불 실패 아님 · 기한 안의 결과 미확인 · 기한 안의 막힘 · 반품 접수) 주문을 읽지 않고 409 ORDER_041 이다 (#693)")
+    void prepareRefundConfirmationRejectsNonCandidateBeforeReadingOrder() {
+        for (Claim claim : List.of(cancellation(Claim.Status.REQUESTED, NOW, null), cancellation(Claim.Status.REFUNDED, NOW, null),
+            cancellation(Claim.Status.RESTORATION_FAILED, null, "PRODUCT_028"), cancellation(Claim.Status.REFUND_FAILED, null, Claim.REFUND_UNCONFIRMED),
+            cancellation(Claim.Status.REFUND_FAILED, null, Claim.REFUND_BLOCKED_CODE),
+            new Claim(2, 1, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null, List.of(new ClaimItem(3, 11, 1, ClaimItem.Reason.DEFECTIVE)),
+                NOW, 4L))) {
+            when(claims.findById(2L)).thenReturn(Optional.of(claim));
+            assertCode(() -> processor(true).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        }
+        verify(orders, never()).findById(org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"CANCEL_REQUESTED", "CANCELED"}, mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("확정 자격 확인(tx1) — 주문이 취소 요청 · 취소 완료가 아니면 409 ORDER_041 이다 (#693)")
+    void prepareRefundConfirmationRejectsUnexpectedOrderStatus(OrderStatus status) {
+        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
+        storedOrder(status);
+
+        assertCode(() -> processor(true).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+    }
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 주문 정리 드라이런이 불가능하면(주문에 없는 항목의 취소 — 데이터 이상) 409 ORDER_041 이고 아무것도 쓰지 않는다 (#693)")
+    void prepareRefundConfirmationRejectsUnsettleableOrder() {
+        stored(new Claim(2, 1, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.REFUND_FAILED, krw(1_000), 77L, 0, null, "PAYMENT_017",
+            List.of(new ClaimItem(3, 999, 1, ClaimItem.Reason.OTHER)), NOW, 4L));
+        storedOrder(OrderStatus.CANCEL_REQUESTED);
+
+        assertCode(() -> processor(true).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        verify(claims, never()).update(any());
+        verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    @Test
+    @DisplayName("확정 자격 확인(tx1) — 결제 아이디가 없거나 환불액이 0 인 클레임(도메인 불변식상 없어야 할 데이터 이상)은 payment 본문을 비우지 않도록 409 ORDER_041 이다. "
+        + "주문 상태까지 본 뒤이고 정리 드라이런 · 쓰기 전이다 (#693)")
+    void prepareRefundConfirmationRejectsMissingPaymentOrZeroRefund() {
+        storedOrder(OrderStatus.CANCEL_REQUESTED);
+        // 생성자가 이런 환불 실패 클레임을 막으므로 저장된 값을 읽은 뒤 어긋난 경우를 spy 로 흉내 낸다
+        Claim noPayment = org.mockito.Mockito.spy(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
+        org.mockito.Mockito.doReturn(null).when(noPayment).paymentId();
+        Claim zeroRefund = org.mockito.Mockito.spy(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
+        org.mockito.Mockito.doReturn(krw(0)).when(zeroRefund).expectedRefund();
+
+        for (Claim claim : List.of(noPayment, zeroRefund)) {
+            when(claims.findById(2L)).thenReturn(Optional.of(claim));
+            assertCode(() -> processor(true).prepareRefundConfirmation(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        }
+
+        verify(orders, org.mockito.Mockito.times(2)).findById(1L);
+        verify(claims, never()).findAllByOrderId(org.mockito.ArgumentMatchers.anyLong());
+        verify(claims, never()).update(any());
+    }
+
     @Test
     @DisplayName("없는 클레임의 확정 · 종결은 404 ORDER_032 다")
     void decisionsNotFound() {

@@ -15,9 +15,11 @@ import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentE
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.StockReservationInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
 import com.commercefoundry.domainlayer.order.application.model.CancellationStepOutcome;
 import com.commercefoundry.domainlayer.order.application.port.out.*;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.*;
@@ -77,6 +79,8 @@ class CancellationRefundRecoveryPostgresTest {
     private static final ExecutorService THREADS = Executors.newVirtualThreadPerTaskExecutor();
     private static final List<String> REQUESTS = new CopyOnWriteArrayList<>();
     private static final Map<String, String> SUCCEEDED = new ConcurrentHashMap<>();
+    /** fake payment 의 외부 확인 환불 원장 — claimId → 첫 요청 지문 (#693). */
+    private static final Map<String, String> EXTERNAL_RECORDED = new ConcurrentHashMap<>();
     private static final AtomicInteger RESTORES = new AtomicInteger();
     private static final AtomicBoolean DROP = new AtomicBoolean();
     private static volatile CountDownLatch entered = new CountDownLatch(0), release = new CountDownLatch(0);
@@ -89,6 +93,8 @@ class CancellationRefundRecoveryPostgresTest {
     @Autowired EntityManager entityManager;
     @Autowired OrderPaymentRepositoryPort payments;
     @Autowired ClaimAdminRecoveryProcessor recovery;
+    /** @Primary 루프백 HTTP 어댑터(HttpClients#httpPayment) — 설정의 목이 아니다. */
+    @Autowired PaymentCancelPort paymentCancelPort;
     @MockitoSpyBean ClaimRepositoryAdapter adapter;
     @MockitoSpyBean OrderCancellationProcessor processor;
     private final AtomicInteger conflicts = new AtomicInteger();
@@ -101,7 +107,7 @@ class CancellationRefundRecoveryPostgresTest {
     void resetFaults() {
         ClaimRepositoryAdapter adapterSpy = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(adapter);
         OrderCancellationProcessor processorSpy = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(processor);
-        REQUESTS.clear(); SUCCEEDED.clear(); RESTORES.set(0); DROP.set(false);
+        REQUESTS.clear(); SUCCEEDED.clear(); EXTERNAL_RECORDED.clear(); RESTORES.set(0); DROP.set(false);
         entered = new CountDownLatch(0); release = new CountDownLatch(0);
         doAnswer(call -> {
             Claim candidate = call.getArgument(0);
@@ -385,10 +391,18 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(items.get(0).path("quantity").asInt()).isEqualTo(2);
     }
 
+    /**
+     * #693 — 수동 환불 확정은 tx1(자격) → payment 외부 확인 환불 기록(루프백 HTTP, 트랜잭션 밖) → tx2(주문 NOWAIT 잠금 · 확정) 순이다. payment 에 기록된 뒤 tx2 가 주문 잠금에서
+     * 지면 409 037 이고 order 는 그대로다. 같은 화면 버전으로 다시 하면 payment 는 PG 재조회 없이 같은 기록(CLAIM_ALREADY_RECORDED)으로 답하고(호출 2회 · 기록 1건) 확정이 끝난다.
+     * 순서는 Facade(Propagation.NEVER)와 같게 이 시험이 직접 잇는다 — 이 컨텍스트에는 어드민 Facade · Presenter 빈이 없다.
+     */
     @Test
-    void adminRefundConfirmationThatLosesOrderLockIs409AndSucceedsAfterUnlock() throws Exception {
+    void adminRefundConfirmationRecordedInPaymentThenLosesOrderLockIs409AndSameVersionRetryConverges() throws Exception {
         Claim source = seed();
         Claim failed = tx().execute(status -> claims.update(source.failRefund("PAYMENT_019")));
+        ClaimRefundConfirmationPaymentProcessor paymentRecord = new ClaimRefundConfirmationPaymentProcessor(paymentCancelPort);
+        String reason = "결제 관리 화면에서 취소 완료 확인";
+        ClaimRefundConfirmationInfo recordedPg = ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.PG);
         CountDownLatch locked = new CountDownLatch(1), unlock = new CountDownLatch(1);
         Future<?> locker = THREADS.submit(() -> tx().executeWithoutResult(status -> {
             orders.findByIdAndMemberIdForUpdate(source.orderId(), 7).orElseThrow();
@@ -396,7 +410,10 @@ class CancellationRefundRecoveryPostgresTest {
         }));
         try {
             await(locked);
-            assertThatThrownBy(() -> recovery.confirmRefund(failed.id(), failed.version(), "결제 관리 화면에서 취소 완료 확인", 9))
+            // tx1 은 잠그지 않고 읽기만 해 다른 TX 의 주문 잠금과 겹쳐도 지나간다
+            Claim eligible = recovery.prepareRefundConfirmation(failed.id(), failed.version(), reason, 9);
+            assertThat(paymentRecord.recordExternalRefund(eligible, ManualRefundChannel.PG)).isEqualTo(recordedPg);
+            assertThatThrownBy(() -> recovery.confirmRefund(failed.id(), failed.version(), reason, 9))
                 .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED));
         } finally { unlock.countDown(); locker.get(10, TimeUnit.SECONDS); }
         Claim unchanged = read(source);
@@ -404,9 +421,22 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(unchanged.version()).isEqualTo(failed.version());
         assertThat(unchanged.decision()).isNull();
         assertThat(orders.findById(source.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCEL_REQUESTED);
-        // 잠금이 풀린 뒤 같은 화면 버전으로 다시 확정하면 취소 완료다
-        assertThat(recovery.confirmRefund(failed.id(), failed.version(), "결제 관리 화면에서 취소 완료 확인", 9).status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(EXTERNAL_RECORDED).hasSize(1);
+        // 잠금이 풀린 뒤 같은 화면 버전으로 다시 확정한다 — payment 는 같은 기록으로 답하고 order 는 취소 완료다
+        Claim again = recovery.prepareRefundConfirmation(failed.id(), failed.version(), reason, 9);
+        assertThat(paymentRecord.recordExternalRefund(again, ManualRefundChannel.PG)).isEqualTo(recordedPg);
+        assertThat(recovery.confirmRefund(failed.id(), failed.version(), reason, 9).status()).isEqualTo(Claim.Status.REFUNDED);
         assertThat(orders.findById(source.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCELED);
+        List<String> externalCalls = REQUESTS.stream().filter(request -> request.startsWith("external|")).toList();
+        assertThat(externalCalls).hasSize(2).containsOnly(externalCalls.getFirst());
+        assertThat(EXTERNAL_RECORDED).hasSize(1);
+        // 본문은 클레임에 저장된 주문 · 환불액 · 통화와 신고 경로다(다시 계산하지 않는다). 결제사 취소(cancellations 본 경로)는 부르지 않는다
+        var body = JSON.readTree(externalCalls.getFirst().substring(externalCalls.getFirst().lastIndexOf('|') + 1));
+        assertThat(body.path("orderId").asLong()).isEqualTo(source.orderId());
+        assertThat(body.path("amount").asLong()).isEqualTo(source.expectedRefund().amount());
+        assertThat(body.path("currency").asText()).isEqualTo("KRW");
+        assertThat(body.path("channel").asText()).isEqualTo("PG");
+        assertThat(REQUESTS).allSatisfy(request -> assertThat(request).startsWith("external|"));
     }
 
     private static OrderException assertUnavailable(org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {
@@ -429,7 +459,18 @@ class CancellationRefundRecoveryPostgresTest {
             server.createContext("/internal/v1/", exchange -> {
                 var body = JSON.readTree(exchange.getRequestBody());
                 String response;
-                if (exchange.getRequestURI().getPath().contains("payments")) {
+                String path = exchange.getRequestURI().getPath();
+                if (path.endsWith("/external-refund")) {
+                    // #693 fake payment 원장 — 같은 claimId 의 첫 기록만 남기고(PG_VERIFIED), 다시 오면 같은 본문인지 보고 기록된 경로로 답한다(CLAIM_ALREADY_RECORDED)
+                    String[] segments = path.split("/");
+                    String paymentId = segments[4], claimId = segments[6];
+                    String fingerprint = path + "|" + body;
+                    REQUESTS.add("external|" + fingerprint);
+                    String first = EXTERNAL_RECORDED.putIfAbsent(claimId, fingerprint);
+                    assertThat(first == null ? fingerprint : first).isEqualTo(fingerprint);
+                    response = "{\"paymentId\":\"" + paymentId + "\",\"claimId\":\"" + claimId + "\",\"outcome\":\"RECORDED\",\"reason\":\""
+                        + (first == null ? "PG_VERIFIED" : "CLAIM_ALREADY_RECORDED") + "\",\"channel\":\"" + body.path("channel").asText() + "\"}";
+                } else if (path.contains("payments")) {
                     String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
                     String fingerprint = exchange.getRequestURI() + "|" + key + "|" + body;
                     REQUESTS.add(fingerprint);

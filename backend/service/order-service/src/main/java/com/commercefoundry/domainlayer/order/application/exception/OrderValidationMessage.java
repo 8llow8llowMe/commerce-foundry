@@ -103,5 +103,9 @@ public final class OrderValidationMessage {
      * 항목 칸은 반품 접수와 같은 코드를 쓴다 — items 101~103, orderItemId 163 · 164, quantity 106 · 107, 사유 154(전체 취소와 같다).
      */
     public static final String PARTIAL_CANCEL_EXPECTED_REFUND_AMOUNT = "ORDER_174:expectedRefundAmount 를 보낸다면 amount 는 1 이상, currency 가 있어야 합니다.";
+    /**
+     * 수동 환불 확정의 실제 환불 경로 (#693) — 문자열로 받아 검증한다(없음 · 형식 오류 모두 이 코드, enum 역직렬화 폴백 {@code ORDER_100} 으로 새지 않게).
+     */
+    public static final String CLAIM_REFUND_CHANNEL = "ORDER_175:환불 방법(channel)은 PG 또는 OFF_PG 중 하나를 골라 주세요.";
     public static final String IDEMPOTENCY_KEY_FORMAT ="ORDER_198:Idempotency-Key 는 완전한 UUID 형식이어야 합니다.";
 }

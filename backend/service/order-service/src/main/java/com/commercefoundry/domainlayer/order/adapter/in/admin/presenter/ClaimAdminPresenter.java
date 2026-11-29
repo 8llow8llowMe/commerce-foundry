@@ -5,11 +5,13 @@ import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminLineItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminRecoveryItem;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminRefundConfirmationItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminReturnApprovalItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminReturnDecisionItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminSummaryInfo;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo;
+import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
 import com.commercefoundry.persistence.dto.PageResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
@@ -21,7 +23,13 @@ public class ClaimAdminPresenter {
             row.type().toMetadata(), row.status().toMetadata(), MoneyItems.of(row.expectedRefund()), row.requestedAt())));
     }
 
+    /** 상세 조회 · 수동 환불 확정 밖의 동작 응답 — {@code refundConfirmation} 은 null 이다. */
     public ClaimAdminResponse toResponse(ClaimAdminDetailInfo claim) {
+        return toResponse(claim, null);
+    }
+
+    /** 수동 환불 확정 응답 (#693) — 다시 읽은 상세에 이번 동작의 결제 기록 결과를 싣는다. {@code refundConfirmation} 이 null 이면 상세 조회와 같다. */
+    public ClaimAdminResponse toResponse(ClaimAdminDetailInfo claim, ClaimRefundConfirmationInfo refundConfirmation) {
         ClaimAdminDetailInfo.Recovery recovery = claim.recovery();
         ClaimAdminDetailInfo.LastDecision decision = recovery.lastDecision();
         return new ClaimAdminResponse(String.valueOf(claim.claimId()), String.valueOf(claim.orderId()), claim.type().toMetadata(), claim.status().toMetadata(),
@@ -30,7 +38,15 @@ public class ClaimAdminPresenter {
             new ClaimAdminRecoveryItem(recovery.situation().toMetadata(), recovery.nextAutomaticAttemptAt(), recovery.retryable(), recovery.refundConfirmable(),
                 recovery.completable(), recovery.cancellationRejectable(),
                 decision == null ? null : new ClaimAdminRecoveryItem.DecisionItem(decision.reason(), decision.decidedAt()), recovery.version()),
-            toApprovalItem(claim.returnApproval()), toDecisionItem(claim.returnDecision()));
+            toApprovalItem(claim.returnApproval()), toDecisionItem(claim.returnDecision()), toRefundConfirmationItem(refundConfirmation));
+    }
+
+    private static ClaimAdminRefundConfirmationItem toRefundConfirmationItem(ClaimRefundConfirmationInfo confirmation) {
+        if (confirmation == null) {
+            return null;
+        }
+        return new ClaimAdminRefundConfirmationItem(confirmation.outcome().toMetadata(),
+            confirmation.channel() == null ? null : confirmation.channel().toMetadata());
     }
 
     private static ClaimAdminReturnApprovalItem toApprovalItem(ClaimAdminDetailInfo.ReturnApproval approval) {

@@ -8,9 +8,11 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
 import com.commercefoundry.domainlayer.order.application.port.in.ClaimAdminUseCase;
+import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -143,20 +145,28 @@ class ClaimAdminControllerTest {
     // ---- 수동 환불 확정 · 복원 생략 종결 (#17 A3) ----
 
     private static final String DECISION_BODY = "{\"expectedVersion\":3,\"reason\":\"결제 관리 화면에서 취소 완료 확인\"}";
+    /** 수동 환불 확정만 실제로 환불한 경로(channel)를 받는다 (#693). */
+    private static final String CONFIRMATION_BODY = "{\"expectedVersion\":3,\"reason\":\"결제 관리 화면에서 취소 완료 확인\",\"channel\":\"PG\"}";
 
     private MvcTestResult decide(String action, MemberRole role, String body) {
         return mvc.post().uri(PATH + "/1/" + action).header(HttpHeaders.AUTHORIZATION, bearer(role)).contentType(MediaType.APPLICATION_JSON).content(body)
             .exchange();
     }
 
+    /** 확정 · 종결 본문 검증을 함께 보는 시험용 — 수동 환불 확정에는 올바른 channel 을 붙여 버전 · 사유 검증만 보이게 한다. */
+    private static String bodyFor(String action, String body) {
+        return action.equals("refund-confirmation") ? body.substring(0, body.length() - 1) + ",\"channel\":\"PG\"}" : body;
+    }
+
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
-    @DisplayName("수동 환불 확정 · 복원 생략 종결은 SETTLEMENT_MANAGE 라 ADMIN · OWNER 만 유스케이스에 닿고 버전 · 사유는 본문, 관리자 아이디는 토큰에서 온다 (#17 A3)")
+    @DisplayName("수동 환불 확정 · 복원 생략 종결은 SETTLEMENT_MANAGE 라 ADMIN · OWNER 만 유스케이스에 닿고 버전 · 사유 · 경로는 본문, 관리자 아이디는 토큰에서 온다 (#17 A3)")
     void settlementManagersMayDecide(MemberRole role) {
-        assertThat(decide("refund-confirmation", role, DECISION_BODY)).hasStatusOk();
+        assertThat(decide("refund-confirmation", role, CONFIRMATION_BODY)).hasStatusOk();
         assertThat(decide("completion", role, DECISION_BODY)).hasStatusOk();
 
-        verify(claimAdminUseCase).confirmRefund(1L, 3L, "결제 관리 화면에서 취소 완료 확인", TestTokens.MEMBER_ID);
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "결제 관리 화면에서 취소 완료 확인", ManualRefundChannel.PG),
+            TestTokens.MEMBER_ID);
         verify(claimAdminUseCase).complete(1L, 3L, "결제 관리 화면에서 취소 완료 확인", TestTokens.MEMBER_ID);
     }
 
@@ -164,12 +174,36 @@ class ClaimAdminControllerTest {
     @DisplayName("MANAGER(다시 시도는 가능) · STAFF · 고객은 확정 · 종결 403 · SECURITY_005, 토큰 없으면 401 이고 유스케이스를 부르지 않는다 (#17 A3)")
     void othersMayNotDecide() {
         for (String action : List.of("refund-confirmation", "completion")) {
+            String body = bodyFor(action, DECISION_BODY);
             for (MemberRole role : List.of(MemberRole.MANAGER, MemberRole.STAFF, MemberRole.CUSTOMER)) {
-                SecurityEnvelopeAssertions.assertEnvelope(decide(action, role, DECISION_BODY).getResponse(), SecurityErrorCode.FORBIDDEN);
+                SecurityEnvelopeAssertions.assertEnvelope(decide(action, role, body).getResponse(), SecurityErrorCode.FORBIDDEN);
             }
-            SecurityEnvelopeAssertions.assertEnvelope(mvc.post().uri(PATH + "/1/" + action).contentType(MediaType.APPLICATION_JSON).content(DECISION_BODY)
+            SecurityEnvelopeAssertions.assertEnvelope(mvc.post().uri(PATH + "/1/" + action).contentType(MediaType.APPLICATION_JSON).content(body)
                 .exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
         }
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(ManualRefundChannel.class)
+    @DisplayName("수동 환불 확정의 channel 은 PG · OFF_PG 를 그대로 명령의 경로로 넘긴다 (#693)")
+    void refundConfirmationChannelReachesCommand(ManualRefundChannel channel) {
+        String body = "{\"expectedVersion\":3,\"reason\":\"계좌 송금 확인\",\"channel\":\"" + channel.name() + "\"}";
+
+        assertThat(decide("refund-confirmation", MemberRole.OWNER, body)).hasStatusOk();
+
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "계좌 송금 확인", channel), TestTokens.MEMBER_ID);
+    }
+
+    @ParameterizedTest(name = "[{0}]")
+    @ValueSource(strings = {"", ",\"channel\":null", ",\"channel\":\"\"", ",\"channel\":\"pg\"", ",\"channel\":\"off_pg\"", ",\"channel\":\"BANK\"",
+        ",\"channel\":\"PG \"", ",\"channel\":\"OFF-PG\""})
+    @DisplayName("수동 환불 확정의 channel 이 없거나 PG · OFF_PG 정확 일치가 아니면 400 · ORDER_175 이고(역직렬화 폴백 ORDER_100 이 아니다) 유스케이스를 부르지 않는다 (#693)")
+    void refundConfirmationRequiresChannel(String channel) {
+        MvcTestResult result = decide("refund-confirmation", MemberRole.OWNER, "{\"expectedVersion\":3,\"reason\":\"확인\"" + channel + "}");
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_175");
         verifyNoInteractions(claimAdminUseCase);
     }
 
@@ -193,7 +227,7 @@ class ClaimAdminControllerTest {
     @DisplayName("확정 · 종결 본문 — expectedVersion 누락 · 음수 ORDER_169, 사유 없음 · 공백 ORDER_170, 제어 문자 ORDER_151 이고 유스케이스를 부르지 않는다 (#17 A3)")
     void decisionBodyValidation(String body, String code) {
         for (String action : List.of("refund-confirmation", "completion")) {
-            MvcTestResult result = decide(action, MemberRole.OWNER, body);
+            MvcTestResult result = decide(action, MemberRole.OWNER, bodyFor(action, body));
 
             assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
             assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
@@ -204,7 +238,7 @@ class ClaimAdminControllerTest {
     @Test
     @DisplayName("확정 · 종결 사유는 200자까지 받고 201자는 400 · ORDER_148 이다 (#17 A3)")
     void decisionReasonLength() {
-        String max = "{\"expectedVersion\":3,\"reason\":\"" + "가".repeat(200) + "\"}";
+        String max = "{\"expectedVersion\":3,\"reason\":\"" + "가".repeat(200) + "\",\"channel\":\"OFF_PG\"}";
         String over = "{\"expectedVersion\":3,\"reason\":\"" + "가".repeat(201) + "\"}";
 
         assertThat(decide("refund-confirmation", MemberRole.OWNER, max)).hasStatusOk();
@@ -212,7 +246,7 @@ class ClaimAdminControllerTest {
 
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_148");
-        verify(claimAdminUseCase).confirmRefund(1L, 3L, "가".repeat(200), TestTokens.MEMBER_ID);
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "가".repeat(200), ManualRefundChannel.OFF_PG), TestTokens.MEMBER_ID);
     }
 
     // ---- 반품 승인 · 거절 (#17 B2c-2) ----
