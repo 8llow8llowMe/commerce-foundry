@@ -628,6 +628,15 @@ compose는 기본 false를 유지한다. 끄면 기존 로그인은 유지되지
 
 auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포하고 기존 internal 서비스 토큰으로 operations의 호출 권한을 확인한다. Hibernate 생성 operations DDL 스냅숏의 `operations.outbox_alert_state` 신규 테이블과 제약을 사람이 먼저 적용한다(`ddl-auto=none`). 실제 operations 배포 프로세스에 `PAYMENT_OUTBOX_ALERT_ENABLED=true`를 주입한다. 저장소에 operations compose 서비스 정의는 없으며 새 Vault 비밀도 없다. messaging 플래그와 독립적으로 켤 수 있다. 초기 1분/간격 1분·임계 5분·반복 억제 1시간·신선도 30초·락 2분과 실패/해소 의미는 [anomaly-notifications.md](anomaly-notifications.md)를 따른다.
 
+### 결제 반영 재고 복원 이상 알림 활성화 (#808)
+
+1. order 관측 API(`GET /internal/v1/payment-restorations/observation`, PR #814)가 배포돼 있고 operations 서비스 토큰으로 200 인지 확인한다.
+2. operations 운영 DDL — `operations.outbox_alert_state` 의 원천 CHECK `ck_outbox_alert_state_source` 를 `PAYMENT` · `RESTORE_AGING` · `RESTORE_HELD`
+   허용으로 교체한다(문장은 #808 ② PR 본문 "운영 DDL", `ddl-auto=none` 은 바꾸지 않는다). 기존 PAYMENT 행은 그대로 통과한다. DDL 을 먼저 적용한 뒤 새 operations 를 배포한다. 거꾸로 하면 첫 관측의 INSERT 가 CHECK 위반으로 실패하고(상태 보존 · WARN) 알림이 나가지 않는다.
+3. 실제 operations 배포 프로세스에 `ORDER_RESTORATION_ALERT_ENABLED=true` 를 주입한다. 새 Vault 비밀 · compose 변경은 없다. messaging · 결제 outbox 알림과 독립이다.
+4. 저장된 알림 목록과 WARN(`Payment restoration observation ...`)을 확인한다. 끌 때는 플래그만 끈다 — 상태 행은 남겨 둔다(다시 켜면 첫 관측부터 워터마크를 이어 간다).
+   기본값(임계 30분 · 억제 1시간 · 신선도 30초 · 락 2분)과 판정 의미는 [anomaly-notifications.md](anomaly-notifications.md) "결제 반영 재고 복원 이상 알림".
+
 ### 품절 임박 정기 점검 활성화 (#229 PR-3a · PR-3b)
 
 operations 스키마 스냅숏(`ddl/operations-schema.sql`)에서 신규 `operations.low_stock_alert_state`(점검 워터마크 단일 행, `source='PRODUCT'`)와

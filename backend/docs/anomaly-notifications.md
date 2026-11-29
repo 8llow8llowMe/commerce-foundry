@@ -197,3 +197,27 @@ NORMAL의 첫 정상 관측도 워터마크를 저장한다. 양수이고 `obser
 배포 전 auth A1 API와 payment A3a(PR #548), 기존 internal 토큰 배포를 확인하고 Hibernate 생성 operations DDL 스냅숏의 outbox_alert_state 신규 테이블을 적용한다. 새 Vault 비밀은 없다. 현재 operations compose 서비스 정의가 없으므로 실제 배포 프로세스 환경에 플래그를 주입한다. FE 응답 스키마 변경은 없으며 기존 ANOMALY/CRITICAL·INFO 및 목록을 사용한다.
 
 로컬 테스트는 정확한 억제 경계, 중복·억제 워터마크, 0명, 비정상·다중 페이지·상한 수신자, 메타데이터 전용 리스너, ACK/NACK, EmbeddedKafka → H2 → 실제 알림 스트림, 실패 재전달과 sentinel 원문 로그 미노출을 확인한다. PostgreSQL 17 테스트는 실제 JPQL NOWAIT, 동시 첫 INSERT·여러 파티션, 수신자 중간 실패 롤백·재시도를 확인한다. Testcontainers Kafka+PostgreSQL은 커밋 후 SSE 스트림 전달을 확인한다. Docker 테스트는 EnabledWithDockerOrOnCi로 로컬 Docker 부재 시 건너뛰고 CI는 Docker를 요구한다. DDL은 OperationsSchemaSnapshotTest로 대조하며 마지막에 operations cleanTest/check를 실행한다.
+
+## 결제 반영 재고 복원 이상 알림 (#808)
+
+order 의 결제 반영 재고 복원 작업(#582, `order-flow-guide.md` §3-6)이 밀리거나 사람 확인(HELD)으로 멈추면 활성 관리자에게 `ANOMALY` 알림을 저장한다.
+결제 기록 출처 작업은 복원이 끝나야 거절 회신 · 환불이 나가므로 두 사고 모두 환불 지연을 뜻해 CRITICAL 이다. 구조는 위 A3b 와 같다.
+
+- 게이트: `operations.notifications.payment-restoration-alert.enabled`(`ORDER_RESTORATION_ALERT_ENABLED`, 기본 false). messaging · A3b 와 독립이다.
+  설정은 `aging-threshold=30m`(1초~1일) · `suppression=1h`(~7일) · `initial-delay=1m` · `fixed-delay=1m`(~1시간) · `max-observation-age=30s`(~5분) · `lock-at-most=2m`(~10분).
+- 수집: 전용 단일 스레드 스케줄러 · 락 `operations-payment-restoration-alert` 안에서 활성 관리자 전체를 먼저 읽고, 성공한 경우에만 order 관측
+  (`GET /internal/v1/payment-restorations/observation`, `api-design-guide.md` §1-5a)을 읽는다. 두 HTTP 는 DB 트랜잭션 밖이고 order-service 서킷을 쓰며 재시도하지 않는다.
+  응답은 성공 봉투 · 정수 long 건수 · 마이크로초 이하 ISO Instant · 0 건이면 null · 양수면 관측 시각 이하만 받는다. 그 밖은 `NOTIFICATION_054` 로 관측 불가다.
+- 판정: 한 관측으로 `outbox_alert_state` 의 두 행을 **언제나 `RESTORE_AGING` → `RESTORE_HELD` 순서로** NOWAIT 잠그고 A3b 와 같은 `OutboxAlertState.accept` 로 판정한다.
+  - `RESTORE_AGING` — 대기 수 > 0 이고 `관측 시각 − 가장 오래된 대기 등록 시각 ≥ aging-threshold` 면 사고.
+  - `RESTORE_HELD` — HELD 수 > 0 이면 즉시 사고(임계 0).
+  - 둘 중 하나라도 신선도 · 워터마크 · 시계 검증을 통과하지 못하면 둘 다 저장하지 않는다(두 행의 워터마크가 함께 움직인다).
+  - 사고가 이어지면 마지막 알림부터 1시간 경계에서만 반복하고, 사고 중 신선한 0 관측에서 해소 INFO 를 한 번 저장한다. 사고 전의 0 은 알림이 없다.
+- 저장 · 전달: 상태와 모든 수신자 알림은 15초 상한 트랜잭션 하나다. `sourceType=PAYMENT_RESTORATION_ALERT`, 링크 `/admin/payments`.
+  커밋 뒤 전용 단일 푸시 스레드(최대 16 배치 큐)로 SSE 에 최선 전달하고, 실패하면 저장된 목록으로 복원한다.
+- 문구(고정, 업무 언어): 장기 대기 "환불 대기 결제의 재고 정리가 N분 넘게 끝나지 않았습니다. 결제 화면에서 환불 대기 건을 확인해 주세요."(N 은 임계),
+  사람 확인 "사람 확인이 필요한 환불 대기 결제가 있습니다. 결제 화면에서 해당 건을 확인하거나 개발 담당자에게 알려 주세요.",
+  해소 "환불 대기 결제의 재고 정리가 정상으로 돌아왔습니다." · "사람 확인이 필요하던 환불 대기 결제가 모두 정리되었습니다."
+- 실패: 수집 실패 · 비정상/오래된/같거나 이전/미래 관측 · 시계 역행은 상태를 보존하고 WARN(`Payment restoration observation ...`)만 남긴다. 정상 · 해소로 추정하지 않는다.
+  해소는 대기 · HELD 행이 없다는 뜻뿐이며 환불 완료를 증명하지 않는다. 주문 · 결제 아이디 · 원문 응답 · 예외는 알림 · 로그에 싣지 않는다.
+- 배포: `deploy-guide.md` "결제 반영 재고 복원 이상 알림 활성화 (#808)". 원천 CHECK 확장 운영 DDL 이 필요하다. FE 응답 스키마 변경은 없다.
