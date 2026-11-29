@@ -1,6 +1,7 @@
 import { brand } from '@cf/brand';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { AnalyticsConsent } from '@/components/analytics/AnalyticsConsent';
 import { SiteFooter } from '@/components/footer/SiteFooter';
 import { SessionProvider } from '@/components/auth/SessionProvider';
 import { CartMerge } from '@/components/cart/CartMerge';
@@ -74,6 +75,8 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
             />
             <CartMerge />
             <div className="flex-1">{children}</div>
+            {/* 방문 분석 동의(#227) — 고르기 전 · 다시 열었을 때만 보인다. 모바일은 푸터 바로 위, PC 는 왼쪽 아래에 떠 있다 */}
+            <AnalyticsConsent />
             <SiteFooter
               brandName={brand.name}
               links={content.footerLinks}

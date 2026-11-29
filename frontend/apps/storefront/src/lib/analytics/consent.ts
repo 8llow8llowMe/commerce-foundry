@@ -1,0 +1,173 @@
+/**
+ * 방문 분석 동의(#227). 방문자가 고른 값(`granted` · `denied`) 하나만 1st-party 쿠키에 둔다 — 방문자 식별자 · 시각 · 회원 정보는 두지 않는다.
+ * 고르지 않았으면 쿠키가 없고, 그동안은 아무것도 보내지 않는다(명시적 동의 뒤에만 수집, `backend/docs/visit-analytics.md`).
+ *
+ * 쿠키를 고른 이유: 보관 기간을 브라우저가 Max-Age 로 지켜 주고(만료 시각을 따로 적지 않아도 된다), 서버로 가도 BFF 가 게이트웨이에 Cookie 를 넘기지 않는다.
+ * httpOnly 가 아니다 — 토큰이 아니라 화면이 읽고 쓰는 선택 값이다. 쿠키 접근이 막힌 환경(설정 · 샌드박스)에서는 읽기 · 쓰기가 실패할 수 있어
+ * 모두 try/catch 로 감싸고, 읽지 못하면 "고르지 않음"으로 본다(보내지 않는 쪽). 그런 환경에서 "허용" 을 골라도 저장되지 않아 보내지 않으며,
+ * 화면도 허용된 것처럼 보이지 않게 배너에 안내를 남긴다(`chooseConsent`).
+ */
+export type AnalyticsConsent = 'granted' | 'denied';
+
+export const CONSENT_COOKIE = 'cf_analytics_consent';
+/**
+ * 보관 기간 1년. 한 번 고른 값을 매번 묻지 않되, 오래된 선택을 무기한 붙들지 않도록 해마다 다시 묻는다.
+ * 법령이 정한 기한이 아니라 운영 기본값이다 — 개인정보처리방침의 방문 분석 항목과 함께 사업자가 정하면 바꾼다.
+ */
+export const CONSENT_MAX_AGE_SEC = 60 * 60 * 24 * 365;
+
+type CookieJar = { cookie: string };
+
+export function parseConsent(cookieHeader: string | null | undefined): AnalyticsConsent | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0 || part.slice(0, index).trim() !== CONSENT_COOKIE) continue;
+    const value = part.slice(index + 1).trim();
+    return value === 'granted' || value === 'denied' ? value : null;
+  }
+  return null;
+}
+
+/** `document.cookie` 에 쓸 문자열. https 에서는 Secure 를 붙인다(http 개발 서버에서는 Secure 쿠키를 쓸 수 없다) */
+export function consentCookie(choice: AnalyticsConsent, secure: boolean): string {
+  const parts = [
+    `${CONSENT_COOKIE}=${choice}`,
+    `Max-Age=${CONSENT_MAX_AGE_SEC}`,
+    'Path=/',
+    'SameSite=Lax',
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+const browserJar = (): CookieJar | undefined =>
+  typeof document === 'undefined' ? undefined : document;
+const isHttps = () => typeof location !== 'undefined' && location.protocol === 'https:';
+
+export function readConsent(jar: CookieJar | undefined = browserJar()): AnalyticsConsent | null {
+  try {
+    return parseConsent(jar?.cookie);
+  } catch {
+    return null;
+  }
+}
+
+/** 써서 다시 읽혔으면 true. 쿠키가 막혀 못 썼을 때의 화면 처리는 `chooseConsent` 가 정한다 */
+export function writeConsent(
+  choice: AnalyticsConsent,
+  jar: CookieJar | undefined = browserJar(),
+  secure: boolean = isHttps(),
+): boolean {
+  if (!jar) return false;
+  try {
+    jar.cookie = consentCookie(choice, secure);
+    return readConsent(jar) === choice;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 화면이 구독하는 동의 상태. `consent` 는 고른 값(없으면 null), `open` 은 푸터 "방문 분석 설정" 으로 배너를 다시 연 상태,
+ * `saveFailed` 는 "허용" 을 쿠키에 쓰지 못한 상태다(배너를 닫지 않고 안내한다 — 저장되지 않은 허용으로는 보내지 않으므로).
+ * 서버 렌더에는 쿠키를 읽지 않으므로 상태가 없다(null) — 배너는 hydration 뒤에 나타난다.
+ */
+export type ConsentState = {
+  consent: AnalyticsConsent | null;
+  open: boolean;
+  saveFailed: boolean;
+};
+
+let state: ConsentState | null = null;
+const listeners = new Set<() => void>();
+
+/**
+ * 구독. 첫 구독자가 생기면 탭이 다시 보이거나(focus · visibilitychange) 할 때 쿠키를 다시 읽어 다른 탭에서 바꾼 값을 표시에 반영한다.
+ * 쿠키를 읽지 못하거나 비어 있으면 지금 상태를 둔다(이 화면에서만 따르는 철회를 되돌리지 않는다).
+ */
+export function subscribeConsent(listener: () => void): () => void {
+  if (listeners.size === 0) watchOtherTabs(true);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) watchOtherTabs(false);
+  };
+}
+
+// 이벤트 객체를 jar 로 넘기지 않도록 감싼다
+const onReturn = () => refreshConsent();
+
+function watchOtherTabs(on: boolean) {
+  if (typeof window === 'undefined') return;
+  const method = on ? 'addEventListener' : 'removeEventListener';
+  window[method]('focus', onReturn);
+  document[method]('visibilitychange', onReturn);
+}
+
+/** 쿠키 값이 지금 상태와 다르면 맞춘다(다른 탭에서 바꿨을 때) */
+export function refreshConsent(jar: CookieJar | undefined = browserJar()): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const stored = readConsent(jar);
+  const current = consentSnapshot();
+  if (stored === null || stored === current.consent) return;
+  update({ consent: stored, open: current.open, saveFailed: false });
+}
+
+/** `useSyncExternalStore` 의 getSnapshot — 바뀌기 전까지 같은 객체를 돌려준다 */
+export function consentSnapshot(): ConsentState {
+  state ??= { consent: readConsent(), open: false, saveFailed: false };
+  return state;
+}
+
+export function serverConsentSnapshot(): ConsentState | null {
+  return null;
+}
+
+function update(next: ConsentState) {
+  state = next;
+  for (const listener of listeners) listener();
+}
+
+/**
+ * 고르면 쿠키에 쓰고 배너를 닫는다. 철회(`denied`)는 다음 전송부터 바로 막는다(`isConsentGranted` 가 매번 다시 읽는다).
+ * 쓰지 못했을 때(쿠키가 막힌 환경):
+ * - `granted` — 전송은 쿠키를 기준으로 하므로 실제로는 보내지 않는다. 화면이 "허용됨" 으로 보이지 않게 배너를 열어 둔 채 안내한다(`saveFailed`).
+ * - `denied` — 보내지 않는 쪽이라 실제 동작과 같다. 이 화면 안에서는 철회를 따르고 닫는다(다음 화면에서 다시 묻는다).
+ * 저장됐으면 true.
+ */
+export function chooseConsent(choice: AnalyticsConsent, jar?: CookieJar): boolean {
+  const saved = writeConsent(choice, jar ?? browserJar());
+  if (!saved && choice === 'granted') {
+    // 배너는 이미 보이는 중이다(고르기 전이거나 다시 연 상태) — open 을 바꾸지 않아 포커스를 옮기지 않는다
+    update({ ...consentSnapshot(), saveFailed: true });
+  } else {
+    update({ consent: choice, open: false, saveFailed: false });
+  }
+  return saved;
+}
+
+/** 푸터 "방문 분석 설정" — 고른 뒤에도 언제든 다시 고를 수 있게 배너를 연다 */
+export function openConsentSettings(): void {
+  update({ ...consentSnapshot(), open: true });
+}
+
+/** 배너가 보이는가 — 고르기 전이거나, 다시 열었거나 */
+export function isBannerVisible(current: ConsentState | null): boolean {
+  return current !== null && (current.consent === null || current.open);
+}
+
+/**
+ * 지금 보내도 되는가. 보내기 직전에 쿠키를 다시 읽는다 — 다른 탭에서 철회해도 다음 전송부터 멈춘다.
+ * 쿠키가 `granted` 이고 이 화면에서 철회하지 않았을 때만 참이다. 쿠키를 쓸 수 없는 환경은 보내지 않는다(닫힌 쪽).
+ */
+export function isConsentGranted(jar: CookieJar | undefined = browserJar()): boolean {
+  return readConsent(jar) === 'granted' && state?.consent !== 'denied';
+}
+
+/** 시험 전용 — 모듈 상태를 비운다 */
+export function resetConsentStateForTest(): void {
+  state = null;
+  listeners.clear();
+  watchOtherTabs(false);
+}

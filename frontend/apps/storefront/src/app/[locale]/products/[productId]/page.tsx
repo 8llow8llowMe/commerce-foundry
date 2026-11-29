@@ -1,6 +1,7 @@
 import { ApiError } from '@cf/api-client';
 import { sanitizeProductHtml } from '@cf/sanitize';
 import type { Metadata } from 'next';
+import { ProductViewTracker } from '@/components/analytics/ProductViewTracker';
 import { Link } from '@/components/i18n/Link';
 import { notFound } from 'next/navigation';
 import { cache, Suspense } from 'react';
@@ -161,6 +162,9 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
           />
         </section>
       )}
+
+      {/* 방문 분석 — 동의했을 때만 이 조회를 한 번 보낸다(#227) */}
+      <ProductViewTracker productId={product.productId} />
 
       <script
         type="application/ld+json"

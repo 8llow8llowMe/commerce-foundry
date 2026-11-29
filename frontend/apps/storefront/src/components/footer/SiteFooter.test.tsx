@@ -108,7 +108,10 @@ describe('SiteFooter', () => {
     const html = render();
     expect(html).toMatch(/<a class="hover:underline text-muted-fg [^"]*" href="\/terms">약관<\/a>/);
     expect(html).toMatch(/<a class="hover:underline font-semibold" href="\/privacy">방침<\/a>/);
-    expect(render(FULL, [])).not.toContain('aria-label="고객 안내"');
+    // 링크가 없어도 방문 분석 설정(#227)은 고객 안내 묶음에 남는다
+    expect(render(FULL, [])).toMatch(
+      /aria-label="고객 안내"><ul[^>]*><li><button id="analytics-settings"[^>]*>방문 분석 설정<\/button><\/li><\/ul>/,
+    );
     expect(render({ kind: 'unregistered' }, [])).not.toContain('aria-label="고객센터"');
   });
 
