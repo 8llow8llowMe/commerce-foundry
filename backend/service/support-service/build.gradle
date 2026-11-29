@@ -1,6 +1,11 @@
 dependencies {
     implementation project(':core:ai-core')
     implementation project(':core:common-core')
+    // 상담원 이관 알림 outbox · 릴레이 (#471-B, core/messaging-core/README.md)
+    implementation project(':core:messaging-core')
+    // outbox 릴레이 · 정리의 단일 실행 락(support.shedlock). messaging-core 의 의존은 전이되지 않아 여기서 선언한다
+    implementation "net.javacrumbs.shedlock:shedlock-core:${rootProject.ext.shedlockVersion}"
+    implementation "net.javacrumbs.shedlock:shedlock-provider-jdbc:${rootProject.ext.shedlockVersion}"
     implementation project(':core:persistence-core')
     // 다음 PR 의 WebSocket 1회용 티켓(GETDEL) · 다중 인스턴스 전달(pub/sub) 용 — 지금은 연결 설정 · 기동 가드만 건다 (#470)
     implementation project(':core:redis-core')
@@ -33,6 +38,8 @@ dependencies {
     testImplementation testFixtures(project(':core:security-core'))
     // 폴백 오류 봉투 스모크(FallbackErrorSmokeTestSupport). 테스트 클래스패스에만 들어간다
     testImplementation testFixtures(project(':core:common-core'))
+    // outbox SPI 계약(OutboxStoreContract) — 테스트 클래스패스에만 들어간다
+    testImplementation testFixtures(project(':core:messaging-core'))
     // 컨텍스트 로딩 테스트용 (application-test.yml). Docker 없이 로컬·CI 가 같은 결과를 낸다
     testRuntimeOnly 'com.h2database:h2'
 }

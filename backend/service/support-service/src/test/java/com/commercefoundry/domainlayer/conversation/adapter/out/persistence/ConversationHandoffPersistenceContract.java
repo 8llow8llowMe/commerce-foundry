@@ -37,6 +37,12 @@ import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSess
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import com.commercefoundry.global.properties.SupportStoreProperties;
+import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationHandoffEventAdapter;
+import com.commercefoundry.global.messaging.JpaOutboxStore;
+import com.commercefoundry.global.messaging.OutboxRepository;
+import com.commercefoundry.messaging.event.EventEnvelopeCodec;
+import com.commercefoundry.messaging.outbox.OutboxStore;
+import com.commercefoundry.messaging.publish.EventPublisher;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
@@ -61,7 +67,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationWebFacade.class, ConversationWebPresenter.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class,
     GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
     MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
-    ConversationHandoffPersistenceContract.Config.class})
+    JpaOutboxStore.class, ConversationHandoffEventAdapter.class, ConversationHandoffPersistenceContract.Config.class})
 abstract class ConversationHandoffPersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
@@ -72,6 +78,7 @@ abstract class ConversationHandoffPersistenceContract {
     @Autowired ConversationRepository repository;
     @Autowired ConversationEventRepository eventRepository;
     @Autowired MessageRepository messageRepository;
+    @Autowired OutboxRepository outboxRepository;
     @Autowired GuestSessionRepository guestRepository;
     @Autowired GuestSessionProcessor guests;
     @Autowired SupportStoreProperties store;
@@ -84,12 +91,17 @@ abstract class ConversationHandoffPersistenceContract {
         @Bean SnowflakeIdGenerator handoffIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock handoffClock() { return mock(Clock.class); }
         @Bean SupportStoreProperties handoffStore() { return mock(SupportStoreProperties.class); }
+        // 실제 outbox(JPA) 저장소로 발행해 이관 전이와 같은 트랜잭션인지 본다(#471-B)
+        @Bean EventPublisher handoffEventPublisher(OutboxStore outboxStore, Clock handoffClock) {
+            return new EventPublisher(() -> outboxStore, new EventEnvelopeCodec(65_536), "support", handoffClock);
+        }
     }
 
     @BeforeEach
     void clean() {
         tx = new TransactionTemplate(manager);
         tx.executeWithoutResult(status -> {
+            outboxRepository.deleteAllInBatch();
             eventRepository.deleteAllInBatch();
             messageRepository.deleteAllInBatch();
             repository.deleteAllInBatch();
@@ -119,9 +131,23 @@ abstract class ConversationHandoffPersistenceContract {
             assertThat(event.getOccurredAt()).isEqualTo(NOW);
         });
 
-        // 응답 유실 뒤 재요청: 200 무변경, 기록 · 버전이 늘지 않는다
+        // 이관 알림 outbox 한 행 — 대화 아이디 키, 멱등 키(이관 기록 아이디), 고객 정보 없음 (#471-B)
+        long handoffId = requested.getFirst().getId();
+        assertThat(outboxRepository.findAll()).singleElement().satisfies(row -> {
+            assertThat(row.getAggregateType()).isEqualTo("conversation");
+            assertThat(row.getAggregateId()).isEqualTo(Long.toString(conversation.id()));
+            assertThat(row.getEventType()).isEqualTo("conversation-handoff-requested");
+            assertThat(row.getSchemaVersion()).isEqualTo(1);
+            assertThat(row.getPublishedAt()).isNull();
+            assertThat(row.getPayload()).contains("\"conversationId\":\"" + conversation.id() + "\"", "\"handoffId\":\"" + handoffId + "\"",
+                    "\"reason\":\"CUSTOMER_REQUEST\"", "\"requestedBy\":\"CUSTOMER\"")
+                .doesNotContain("memberId", "guestSession", "content", "token");
+        });
+
+        // 응답 유실 뒤 재요청: 200 무변경, 기록 · 버전 · 알림이 늘지 않는다
         assertThat(web.requestHandoff(conversation.id(), MEMBER, null).status()).isEqualTo("WAITING_AGENT");
         assertThat(eventRepository.count()).isEqualTo(1);
+        assertThat(outboxRepository.count()).isEqualTo(1);
         assertThat(repository.findById(conversation.id()).orElseThrow().getVersion()).isEqualTo(waiting.getVersion());
 
         when(clock.instant()).thenReturn(NOW.plusSeconds(30));
@@ -137,6 +163,11 @@ abstract class ConversationHandoffPersistenceContract {
 
         assertThat(web.cancelHandoff(conversation.id(), MEMBER, null).status()).isEqualTo("AI_ACTIVE");
         assertThat(eventRepository.count()).isEqualTo(2);
+        // 취소는 알리지 않는다. 다시 이관하면 새 회차(다른 handoffId)로 한 행 더
+        assertThat(outboxRepository.count()).isEqualTo(1);
+        web.requestHandoff(conversation.id(), MEMBER, null);
+        assertThat(outboxRepository.findAll()).hasSize(2).extracting(row -> row.getPayload().contains("\"handoffId\":\"" + handoffId + "\""))
+            .containsExactlyInAnyOrder(true, false);
     }
 
     @Test
@@ -163,6 +194,7 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(web.requestHandoff(member.id(), MEMBER, null).status()).isEqualTo("HUMAN_ACTIVE");
         failure(() -> web.cancelHandoff(member.id(), MEMBER, null), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
         assertThat(eventRepository.count()).isZero();
+        assertThat(outboxRepository.count()).isZero();
     }
 
     @Test
@@ -180,6 +212,8 @@ abstract class ConversationHandoffPersistenceContract {
             assertThat(event.getActorType()).isEqualTo(ConversationActorType.GUEST);
             assertThat(event.getActorMemberId()).isNull();
         });
+        assertThat(outboxRepository.findAll()).singleElement()
+            .satisfies(row -> assertThat(row.getPayload()).contains("\"requestedBy\":\"GUEST\"").doesNotContain(credential.token()));
 
         // 플래그가 꺼져도 이미 이관된 대화는 소유자가 계속 쓰고, 취소할 수 있다
         when(store.guestHandoff()).thenReturn(false);
@@ -202,6 +236,21 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(after.getHandoffReason()).isNull();
         assertThat(after.getVersion()).isEqualTo(before.getVersion());
         assertThat(eventRepository.count()).isZero();
+        // 이관 전이와 outbox 쓰기는 같은 트랜잭션이다 — 롤백되면 알림 행도 없다 (#471-B)
+        assertThat(outboxRepository.count()).isZero();
+    }
+
+    @Test
+    void outboxFailureRollsBackTheTransitionAndEvent() {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        // outbox 발행이 실패하면(여기서는 읽기 전용 트랜잭션이라 EventPublisher 가 거절) 같은 트랜잭션의 전이 · 기록도 남지 않는다
+        var readOnly = new TransactionTemplate(manager);
+        readOnly.setReadOnly(true);
+        assertThatThrownBy(() -> readOnly.executeWithoutResult(status -> web.requestHandoff(conversation.id(), MEMBER, null)))
+            .isInstanceOf(RuntimeException.class);
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        assertThat(outboxRepository.count()).isZero();
     }
 
     @Test

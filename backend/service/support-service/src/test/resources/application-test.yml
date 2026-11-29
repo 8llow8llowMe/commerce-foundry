@@ -32,3 +32,9 @@ eureka:
 snowflake:
   datacenter-id: 1
   worker-id: 1
+
+# 메시징은 끈다 — outbox 행은 저장되고 릴레이 · Kafka 접속은 하지 않는다 (#471-B)
+commerce:
+  messaging:
+    enabled: false
+    namespace: commerce-foundry.test

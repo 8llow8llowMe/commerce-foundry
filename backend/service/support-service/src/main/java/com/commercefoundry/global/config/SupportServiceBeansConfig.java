@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
+import com.commercefoundry.messaging.config.MessagingConfigurer;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.config.SnowflakeConfigurer;
 import com.commercefoundry.redis.config.RedisConfigurer;
@@ -11,9 +12,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
+/** {@link MessagingConfigurer} — 상담원 이관 알림 이벤트 발행기 · outbox 릴레이다 (#471-B, core/messaging-core/README.md). */
 @Configuration
 @Import({
     InternalResourceServerConfigurer.class,
+    MessagingConfigurer.class,
     QuerydslConfigurer.class,
     RedisConfigurer.class,
     ResourceServerSecurityConfigurer.class,
