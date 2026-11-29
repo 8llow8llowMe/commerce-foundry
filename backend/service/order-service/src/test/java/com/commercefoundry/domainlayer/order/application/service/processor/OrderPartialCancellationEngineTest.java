@@ -52,6 +52,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatusTransitionE
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -347,6 +348,24 @@ class OrderPartialCancellationEngineTest {
     void expectedRefundMismatchIs051() {
         assertCode(() -> cancel(UUID.randomUUID(), 40_000L, item(ITEM_A, 1)), OrderErrorCode.PARTIAL_CANCELLATION_REFUND_CHANGED);
         assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("예상 환불액의 금액은 같고 통화만 주문 통화와 다르면 409 ORDER_051 이다")
+    void expectedRefundCurrencyMismatchIs051() {
+        assertCode(() -> facade().requestPartialCancellation(new OrderPartialCancellationCommand(MEMBER, ORDER, UUID.randomUUID(), OrderCancelReason.OTHER,
+            List.of(item(ITEM_A, 1)), Money.of(37_000, CurrencyCode.USD))), OrderErrorCode.PARTIAL_CANCELLATION_REFUND_CHANGED);
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("같은 키 · 같은 항목에 예상 환불액의 통화만 다르면 재생이 아니라 409 ORDER_049 다")
+    void sameKeyWithOtherCurrencyIs049() {
+        UUID key = UUID.randomUUID();
+        cancel(key, 37_000L, item(ITEM_A, 1));
+
+        assertCode(() -> facade().requestPartialCancellation(new OrderPartialCancellationCommand(MEMBER, ORDER, key, OrderCancelReason.OTHER,
+            List.of(item(ITEM_A, 1)), Money.of(37_000, CurrencyCode.USD))), OrderErrorCode.PARTIAL_CANCELLATION_KEY_REUSED);
     }
 
     @Test
