@@ -97,17 +97,13 @@ export function ProductDetailView({
             data-tour="product-related"
             className="flex flex-wrap gap-2"
           >
-            {/* 재고 · 원가 화면은 아직 고객 상세에서 SKU 를 읽어 노출 상품만 열린다(목록과 같은 규칙) */}
-            {product.visible && (
-              <Link href={`/stocks/${product.productId}`} className={RELATED_LINK}>
-                재고 →
-              </Link>
-            )}
-            {product.visible && (
-              <Link href={`/sku-costs/${product.productId}`} className={RELATED_LINK}>
-                원가 →
-              </Link>
-            )}
+            {/* 재고 · 원가 화면은 SKU 를 어드민 상세에서 읽어 숨긴 상품도 열린다(#837, 목록과 같은 규칙) */}
+            <Link href={`/stocks/${product.productId}`} className={RELATED_LINK}>
+              재고 →
+            </Link>
+            <Link href={`/sku-costs/${product.productId}`} className={RELATED_LINK}>
+              원가 →
+            </Link>
             <Link href={`/size-charts/${product.productId}`} className={RELATED_LINK}>
               사이즈표 →
             </Link>

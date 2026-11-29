@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
+import { adminProductPath } from '@/lib/product/detail';
 import {
   applyDraftPath,
   draftApplyFailure,
@@ -145,9 +146,9 @@ export function SizeChartEditor({ productId }: { productId: string }) {
   useEffect(() => {
     void load();
     void loadTemplates();
-    // 상품 이름은 제목에만 쓴다 — 고객 상세라 숨긴 상품은 404 이고, 그때는 이름 없이 둔다
+    // 상품 이름은 제목에만 쓴다 — 어드민 상세라 숨긴 상품도 읽는다(#837). 실패하면 이름 없이 둔다
     let alive = true;
-    apiFetch<{ name: string }>(`/api/v1/products/${encodeURIComponent(productId)}`).then(
+    apiFetch<{ name: string }>(adminProductPath(encodeURIComponent(productId))).then(
       (product) => alive && setProductName(product.name),
       () => undefined,
     );

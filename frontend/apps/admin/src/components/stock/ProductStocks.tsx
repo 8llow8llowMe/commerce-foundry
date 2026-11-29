@@ -1,11 +1,12 @@
 'use client';
 
-import { ApiError, apiFetch, formatMoney } from '@cf/api-client';
+import { apiFetch, formatMoney } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { loadProductDetail } from '@/lib/product/detail';
 import { skuLabel } from '@/lib/stock/adjustment';
 import { fetchStocks } from '@/lib/stock/api';
 import type { ProductForStock, StockAdmin } from '@/lib/stock/types';
@@ -28,7 +29,7 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 });
 
 /**
- * 상품 하나의 SKU 별 재고(#188). 상품 · 옵션은 고객 상품 상세에서, 재고는 어드민 재고 API 에서 읽는다.
+ * 상품 하나의 SKU 별 재고(#188). 상품 · 옵션은 어드민 상품 상세에서(숨긴 상품 · 판매 종료 SKU 포함, #837), 재고는 어드민 재고 API 에서 읽는다.
  * 재고 행이 없는 SKU 는 서버가 품절(관리 · 0)로 돌려준다. 조정 · 이력은 표 아래 패널에서 한 SKU 씩 연다.
  */
 export function ProductStocks({ productId }: { productId: string }) {
@@ -45,18 +46,19 @@ export function ProductStocks({ productId }: { productId: string }) {
   // 상태는 응답 콜백에서만 바꾼다 — 마운트 effect 가 부른다
   const load = useCallback(
     () =>
-      apiFetch<ProductForStock>(`/api/v1/products/${encodeURIComponent(productId)}`)
-        .then(async (product) => {
+      loadProductDetail(productId, apiFetch).then(async (loaded) => {
+        if (loaded.kind === 'denied') return setStatus({ kind: 'denied', denied: loaded.denied });
+        if (loaded.kind === 'notFound') return setStatus({ kind: 'notFound' });
+        if (loaded.kind === 'failed') return setStatus({ kind: 'loadFailed' });
+        const product: ProductForStock = loaded.product;
+        try {
           const stocks = await fetchStocks(product.skus.map((sku) => sku.skuId));
           setStatus({ kind: 'ready', product, stocks });
-        })
-        .catch((cause: unknown) => {
+        } catch (cause: unknown) {
           const kind = accessDeniedOf(cause);
-          if (kind) setStatus({ kind: 'denied', denied: kind });
-          else if (cause instanceof ApiError && cause.kind === 'notFound')
-            setStatus({ kind: 'notFound' });
-          else setStatus({ kind: 'loadFailed' });
-        }),
+          setStatus(kind ? { kind: 'denied', denied: kind } : { kind: 'loadFailed' });
+        }
+      }),
     [productId],
   );
 
@@ -101,8 +103,8 @@ export function ProductStocks({ productId }: { productId: string }) {
       {status.kind === 'denied' && <AccessNotice denied={status.denied} />}
       {status.kind === 'notFound' && (
         <p className="text-sm text-muted-fg">
-          상품을 찾을 수 없습니다. 숨긴 상품은 어드민 상품 관리가 생기기 전까지 여기서 볼 수
-          없습니다.
+          상품을 찾을 수 없습니다. 삭제된 상품이거나 주소가 바뀌었을 수 있습니다. 상품 목록에서 다시
+          골라 주세요.
         </p>
       )}
       {status.kind === 'loadFailed' && (
@@ -124,11 +126,12 @@ export function ProductStocks({ productId }: { productId: string }) {
         <>
           {/* relative — 표 머리의 sr-only(absolute)가 스크롤 상자 밖으로 나가 화면을 가로로 넓히지 않게 */}
           <div data-tour="stock-table" className="relative overflow-x-auto">
-            <table className="w-full min-w-[44rem] text-left text-sm">
+            <table className="w-full min-w-[50rem] text-left text-sm">
               <thead className="text-muted-fg">
                 <tr>
                   <th className="py-2 pr-4 font-medium">옵션</th>
-                  <th className="py-2 pr-4 font-medium">판매가</th>
+                  <th className="py-2 pr-4 font-medium">판매 상태</th>
+                  <th className="py-2 pr-4 font-medium">옵션 추가금</th>
                   <th className="py-2 pr-4 font-medium">재고 관리</th>
                   <th className="py-2 pr-4 text-right font-medium">판매 가능</th>
                   <th className="py-2 pr-4 text-right font-medium">결제 대기 선점</th>
@@ -146,7 +149,10 @@ export function ProductStocks({ productId }: { productId: string }) {
                   return (
                     <tr key={sku.skuId} className={cx('odd:bg-muted/50', selected && 'bg-muted')}>
                       <td className="py-2 pr-4">{label}</td>
-                      <td className="py-2 pr-4 whitespace-nowrap">{formatMoney(sku.salePrice)}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">{sku.saleStatus.name}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">
+                        {formatMoney(sku.additionalPrice)}
+                      </td>
                       {stock ? (
                         <>
                           <td className="py-2 pr-4">{stock.stockManaged ? '관리' : '무제한'}</td>
