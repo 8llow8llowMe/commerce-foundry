@@ -1,0 +1,147 @@
+package com.commercefoundry.domainlayer.conversation.application.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.commercefoundry.domainlayer.adminaudit.application.model.SupportAdminAuditAction;
+import com.commercefoundry.domainlayer.adminaudit.application.service.processor.SupportAdminAuditProcessor;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller.ConversationAdminController;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationAdminPresenter;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminDetailInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.security.audit.AdminAuditLog;
+import com.commercefoundry.security.audit.AdminAudited;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+
+class ConversationAdminFacadeTest {
+
+    private static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
+    private static final long ID = 101L;
+    private static final long ACTOR = 99L;
+    private static final ConversationAdminSummaryInfo WAITING = new ConversationAdminSummaryInfo(ID, ConversationStatus.WAITING_AGENT,
+        ConversationLocale.KO, 7L, false, null, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
+    private static final ConversationAdminSummaryInfo TAKEN = new ConversationAdminSummaryInfo(ID, ConversationStatus.HUMAN_ACTIVE,
+        ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
+
+    private final ConversationAdminProcessor processor = mock(ConversationAdminProcessor.class);
+    private final ConversationAdminFacade facade = new ConversationAdminFacade(processor, new ConversationAdminPresenter(),
+        new SupportAdminAuditProcessor(), Clock.fixed(NOW, ZoneOffset.UTC));
+    private final Logger logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+    private ListAppender<ILoggingEvent> audit;
+
+    @BeforeEach
+    void attach() {
+        audit = new ListAppender<>();
+        audit.start();
+        logger.addAppender(audit);
+        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(TAKEN, List.of()));
+    }
+
+    @AfterEach
+    void detach() {
+        logger.detachAppender(audit);
+    }
+
+    @Test
+    void listDefaultsToWaitingQueueAndMineFiltersByActor() {
+        when(processor.list(any(), any(), eq(0), eq(20))).thenReturn(new PageImpl<>(List.of(WAITING), PageRequest.of(0, 20), 1));
+        var page = facade.list(null, false, ACTOR, 0, 20);
+        assertThat(page.contents()).singleElement().satisfies(summary -> {
+            assertThat(summary.id()).isEqualTo("101");
+            assertThat(summary.status().code()).isEqualTo("WAITING_AGENT");
+            assertThat(summary.status().name()).isEqualTo("상담원 대기");
+            assertThat(summary.customerType().code()).isEqualTo("CUSTOMER");
+            assertThat(summary.memberId()).isEqualTo("7");
+            assertThat(summary.assigneeMemberId()).isNull();
+            assertThat(summary.handoffReason().code()).isEqualTo("CUSTOMER_REQUEST");
+            assertThat(summary.messageCount()).isEqualTo(2);
+        });
+        verify(processor).list(ConversationStatus.WAITING_AGENT, null, 0, 20);
+        facade.list(ConversationStatus.HUMAN_ACTIVE, true, ACTOR, 0, 20);
+        verify(processor).list(ConversationStatus.HUMAN_ACTIVE, ACTOR, 0, 20);
+    }
+
+    @Test
+    void assignRetriesOptimisticConflictsInFreshAttemptsAndAuditsOnce() {
+        when(processor.assign(ID, ACTOR, NOW)).thenThrow(conflict()).thenThrow(conflict()).thenReturn(TAKEN);
+        var detail = facade.assign(ID, ACTOR);
+        assertThat(detail.conversation().assigneeMemberId()).isEqualTo("99");
+        verify(processor, times(3)).assign(ID, ACTOR, NOW);
+        assertAudit(SupportAdminAuditAction.CONVERSATION_ASSIGN, "SUCCESS");
+    }
+
+    @Test
+    void assignGivesUpAfterThreeConflictsAndLosersAreNotRetried() {
+        when(processor.assign(ID, ACTOR, NOW)).thenThrow(conflict());
+        assertThatThrownBy(() -> facade.assign(ID, ACTOR)).isInstanceOfSatisfying(ConversationException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ConversationErrorCode.CONCURRENTLY_CHANGED));
+        verify(processor, times(ConversationAdminFacade.MAX_ATTEMPTS)).assign(ID, ACTOR, NOW);
+        assertAudit(SupportAdminAuditAction.CONVERSATION_ASSIGN, "FAILURE");
+
+        audit.list.clear();
+        ConversationException taken = new ConversationException(ConversationErrorCode.ALREADY_TAKEN);
+        when(processor.assign(ID + 1, ACTOR, NOW)).thenThrow(taken);
+        assertThatThrownBy(() -> facade.assign(ID + 1, ACTOR)).isSameAs(taken);
+        verify(processor, times(1)).assign(ID + 1, ACTOR, NOW);
+        verify(processor, never()).get(ID + 1);
+        assertThat(audit.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage()).isEqualTo(
+            "action=CONVERSATION_ASSIGN actorMemberId=99 target=conversation:102 result=FAILURE"));
+    }
+
+    @Test
+    void statusChangeUsesServerClockAndAuthenticatedActor() {
+        when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenReturn(TAKEN);
+        facade.changeStatus(ID, ConversationStatus.RESOLVED, ACTOR);
+        verify(processor).changeStatus(ID, ConversationStatus.RESOLVED, ACTOR, NOW);
+        assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "SUCCESS");
+
+        audit.list.clear();
+        when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenThrow(new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED));
+        assertThatThrownBy(() -> facade.changeStatus(ID, ConversationStatus.CLOSED, ACTOR)).isInstanceOf(ConversationException.class);
+        assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "FAILURE");
+    }
+
+    @Test
+    void controllerDeclarationsMatchConversationAuditActions() {
+        var declarations = Arrays.stream(ConversationAdminController.class.getDeclaredMethods())
+            .map(method -> method.getAnnotation(AdminAudited.class)).filter(annotation -> annotation != null).map(AdminAudited::action).toList();
+        assertThat(declarations).containsExactlyInAnyOrderElementsOf(Arrays.stream(SupportAdminAuditAction.values())
+            .filter(action -> action.name().startsWith("CONVERSATION_")).map(Enum::name).toList());
+    }
+
+    private void assertAudit(SupportAdminAuditAction action, String result) {
+        assertThat(audit.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage()).isEqualTo(
+            "action=" + action + " actorMemberId=99 target=conversation:101 result=" + result));
+    }
+
+    private static ConversationException conflict() {
+        return new ConversationException(ConversationErrorCode.CONCURRENTLY_CHANGED);
+    }
+}

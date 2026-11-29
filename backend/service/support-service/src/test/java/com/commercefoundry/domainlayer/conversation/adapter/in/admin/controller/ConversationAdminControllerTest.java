@@ -1,0 +1,112 @@
+package com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.security.error.SecurityErrorCode;
+import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
+import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
+import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
+import java.time.Instant;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.test.web.servlet.assertj.MvcTestResult;
+
+@WebMvcTest(ConversationAdminController.class)
+@Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class})
+class ConversationAdminControllerTest {
+
+    private static final String PATH = "/api/v1/admin/support/conversations";
+    private static final String RESOLVE = "{\"status\":\"RESOLVED\"}";
+
+    @Autowired MockMvcTester mvc;
+    @MockitoBean ConversationAdminUseCase useCase;
+
+    @ParameterizedTest
+    @CsvSource({"GET, ''", "GET, /101", "POST, /101/assign", "PATCH, /101/status"})
+    void everyHandlerRejectsAnonymousAndCustomer(String method, String suffix) {
+        assertThat(exchange(HttpMethod.valueOf(method), suffix, RESOLVE, null)).hasStatus(401);
+        assertThat(exchange(HttpMethod.valueOf(method), suffix, RESOLVE, MemberRole.CUSTOMER)).hasStatus(403);
+        verifyNoInteractions(useCase);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    @DisplayName("큐 · 상세는 CS_READ 라 MANAGER · STAFF 모두 볼 수 있다")
+    void csReadersMayReadTheQueue(MemberRole role) {
+        assertThat(exchange(HttpMethod.GET, "", null, role)).hasStatusOk();
+        assertThat(exchange(HttpMethod.GET, "/101", null, role)).hasStatusOk();
+        verify(useCase).list(null, false, TestTokens.MEMBER_ID, 0, 20);
+        verify(useCase).get(101);
+    }
+
+    @Test
+    @DisplayName("수락 · 해결 · 종료는 CS_MANAGE 라 STAFF 는 403 이다 (사용자 결정 4)")
+    void staffCannotAcceptOrClose() {
+        SecurityEnvelopeAssertions.assertEnvelope(exchange(HttpMethod.POST, "/101/assign", null, MemberRole.STAFF).getResponse(),
+            SecurityErrorCode.FORBIDDEN);
+        SecurityEnvelopeAssertions.assertEnvelope(exchange(HttpMethod.PATCH, "/101/status", RESOLVE, MemberRole.STAFF).getResponse(),
+            SecurityErrorCode.FORBIDDEN);
+        verifyNoInteractions(useCase);
+    }
+
+    @Test
+    @DisplayName("매니저의 수락 · 상태 변경은 토큰의 memberId 로 유스케이스에 닿는다 — 본문으로 다른 운영자를 지정할 수 없다")
+    void managerActsAsThemselves() {
+        assertThat(exchange(HttpMethod.POST, "/101/assign", "{\"assigneeMemberId\":\"5\"}", MemberRole.MANAGER)).hasStatusOk();
+        assertThat(exchange(HttpMethod.PATCH, "/101/status", RESOLVE, MemberRole.MANAGER)).hasStatusOk();
+        assertThat(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"CLOSED\"}", MemberRole.MANAGER)).hasStatusOk();
+        assertThat(exchange(HttpMethod.GET, "?status=HUMAN_ACTIVE&assignee=ME&page=2&size=50", null, MemberRole.MANAGER)).hasStatusOk();
+        verify(useCase).assign(101, TestTokens.MEMBER_ID);
+        verify(useCase).changeStatus(101, ConversationStatus.RESOLVED, TestTokens.MEMBER_ID);
+        verify(useCase).changeStatus(101, ConversationStatus.CLOSED, TestTokens.MEMBER_ID);
+        verify(useCase).list(ConversationStatus.HUMAN_ACTIVE, true, TestTokens.MEMBER_ID, 2, 50);
+    }
+
+    @Test
+    void invalidRequestsUseConversationValidationCodes() {
+        assertCode(exchange(HttpMethod.GET, "?assignee=OTHER", null, MemberRole.MANAGER), "SUPPORT_120");
+        assertCode(exchange(HttpMethod.GET, "?page=-1", null, MemberRole.MANAGER), "SUPPORT_117");
+        assertCode(exchange(HttpMethod.GET, "?size=101", null, MemberRole.MANAGER), "SUPPORT_118");
+        assertCode(exchange(HttpMethod.GET, "?status=UNKNOWN", null, MemberRole.MANAGER), "SUPPORT_100");
+        assertCode(exchange(HttpMethod.GET, "/0", null, MemberRole.MANAGER), "SUPPORT_116");
+        assertCode(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"AI_ACTIVE\"}", MemberRole.MANAGER), "SUPPORT_119");
+        assertCode(exchange(HttpMethod.PATCH, "/101/status", "{}", MemberRole.MANAGER), "SUPPORT_119");
+        assertCode(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"UNKNOWN\"}", MemberRole.MANAGER), "SUPPORT_100");
+        verifyNoInteractions(useCase);
+    }
+
+    private MvcTestResult exchange(HttpMethod method, String suffix, String body, MemberRole role) {
+        var request = mvc.method(method).uri(PATH + suffix);
+        if (role != null) {
+            request = request.header(HttpHeaders.AUTHORIZATION,
+                "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue());
+        }
+        if (body != null && (method == HttpMethod.POST || method == HttpMethod.PATCH)) {
+            request = request.contentType(MediaType.APPLICATION_JSON).content(body);
+        }
+        return request.exchange();
+    }
+
+    private static void assertCode(MvcTestResult result, String code) {
+        assertThat(result).hasStatus(400);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+    }
+}
