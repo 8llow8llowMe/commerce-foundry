@@ -565,6 +565,8 @@ export const en: Dictionary = {
       ORDER_034:
         'We couldn’t verify the payment amount, so we couldn’t take the cancellation. Please contact customer service.',
       ORDER_035: 'Paid orders can’t be canceled online right now. Please contact customer service.',
+      ORDER_055:
+        'This order’s cancellation wasn’t processed. Please contact customer service for details.',
       ORDER_100: 'Please choose a reason again.',
       ORDER_154: 'Please choose a reason.',
       GATEWAY_006: 'Too many requests. Please try again in a moment.',
@@ -665,6 +667,7 @@ export const en: Dictionary = {
       requested: 'Requested',
       refunded: 'Refunded',
       completed: 'Completed',
+      rejected: 'Declined',
       processing: 'In progress',
     },
     claimTypes: {

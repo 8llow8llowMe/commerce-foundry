@@ -118,6 +118,12 @@ describe('claimStatusLabel', () => {
     expect(claimStatusGroup(meta('SOMETHING_NEW'))).toBe('processing');
   });
 
+  it('쇼핑몰이 거절한 반품 · 결제 후 취소(REJECTED)는 처리 중이 아니라 거절이다', () => {
+    expect(claimStatusGroup(meta('REJECTED'))).toBe('rejected');
+    expect(claimStatusLabel(meta('REJECTED', '거절'), ko.orders)).toBe('거절');
+    expect(claimStatusLabel(meta('REJECTED', '거절'), en.orders)).toBe('Declined');
+  });
+
   it('두 언어 모두 사전 문구다(서버의 운영자용 이름을 보이지 않는다)', () => {
     expect(claimStatusLabel(meta('REFUND_FAILED', '환불 실패'), ko.orders)).toBe('처리 중');
     expect(claimStatusLabel(meta('COMPLETED', '완료'), ko.orders)).toBe('처리 완료');

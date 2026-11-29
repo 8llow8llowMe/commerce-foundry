@@ -180,7 +180,8 @@ export function readOrderPathId(value: string): string | null {
  * - reload: 상세를 다시 읽는다 — 409 `ORDER_020`(결제 완료 · 만료 · 출고가 먼저 커밋 — `@Version` 경합에서 진 경우 포함) · `ORDER_025` ·
  *   404 `ORDER_001` · 결과를 모르는 실패(502/504 · 5xx · 연결 실패 · 봉투 아님)
  * - support: 접수되지 않았고 다시 눌러도 같다 — 고객센터 안내 후 상세를 다시 읽는다. 503 `ORDER_035`(결제 후 취소 미개방) ·
- *   500 `ORDER_033`(결제 기록 없음) · `ORDER_034`(환불액 불일치). 500 이지만 서버가 접수 전에 거절한 코드라 결과 모름이 아니다
+ *   500 `ORDER_033`(결제 기록 없음) · `ORDER_034`(환불액 불일치). 500 이지만 서버가 접수 전에 거절한 코드라 결과 모름이 아니다.
+ *   409 `ORDER_055`(이 주문의 결제 후 취소를 쇼핑몰이 거절했다, #17 A4) — 다시 취소할 수 없다. 거절 사유는 서버가 내지 않는다
  * - retry: 반영되지 않았다 — 429(쿨다운) · 그 밖의 503 · 그 밖의 4xx
  */
 export type OrderActionFailure =
@@ -191,7 +192,7 @@ export type CancelFailure = OrderActionFailure | { kind: 'support'; message: str
 const UNKNOWN_KINDS = new Set<ApiError['kind']>(['network', 'invalidResponse', 'unknownOutcome']);
 
 /** 결제 후 취소를 접수하지 않은 코드 — 고객이 다시 눌러도 바뀌지 않아 고객센터로 안내한다 */
-const CANCEL_SUPPORT_CODES = new Set(['ORDER_033', 'ORDER_034', 'ORDER_035']);
+const CANCEL_SUPPORT_CODES = new Set(['ORDER_033', 'ORDER_034', 'ORDER_035', 'ORDER_055']);
 
 export function cancelFailure(cause: unknown, t: Dictionary['orders']): CancelFailure {
   if (cause instanceof ApiError && cause.code && CANCEL_SUPPORT_CODES.has(cause.code)) {

@@ -108,11 +108,12 @@ export function readOrderClaims(orderId: string, fetchImpl?: typeof fetch): Prom
 }
 
 /** 고객에게 보이는 클레임 상태 묶음 */
-export type ClaimStatusGroup = 'requested' | 'refunded' | 'completed' | 'processing';
+export type ClaimStatusGroup = 'requested' | 'refunded' | 'completed' | 'rejected' | 'processing';
 
 /**
  * 클레임 상태 → 고객용 묶음. 서버 이름(환불 실패 · 재고 복원 실패 등)은 운영자 말이라 두 언어 모두 사전 문구를 쓴다.
  * `REFUND_FAILED` · `RESTORATION_FAILED` 는 운영자 처리 대기라 "처리 중"이다(원인 문구는 어드민 몫, BE #609).
+ * `REJECTED` 는 쇼핑몰이 거절한 반품 · 결제 후 취소(#17 B2c · A4)다 — "거절"만 보이고 사유는 서버가 내지 않는다.
  * 모르는 상태도 "처리 중" — 끝났다고 잘못 알리지 않는다.
  */
 export function claimStatusGroup(status: Pick<OrderStatus, 'code'>): ClaimStatusGroup {
@@ -123,6 +124,8 @@ export function claimStatusGroup(status: Pick<OrderStatus, 'code'>): ClaimStatus
       return 'refunded';
     case 'COMPLETED':
       return 'completed';
+    case 'REJECTED':
+      return 'rejected';
     default:
       return 'processing';
   }

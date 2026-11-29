@@ -178,6 +178,15 @@ describe('cancelFailure', () => {
     });
   });
 
+  it('쇼핑몰이 거절한 결제 후 취소의 재취소(409 ORDER_055)는 다시 누르게 하지 않고 고객센터로 안내한다(#17 A4)', () => {
+    for (const dictionary of [t, en.orders]) {
+      const failure = cancelFailure(apiError('conflict', 409, 'ORDER_055'), dictionary);
+      expect(failure).toEqual({ kind: 'support', message: dictionary.cancelErrors.ORDER_055 });
+      // 거절 사유 · 운영자 정보는 서버가 내지 않고 화면도 원시 코드를 보이지 않는다
+      expect(failure.kind === 'support' && failure.message).not.toMatch(/ORDER_\d+/);
+    }
+  });
+
   it('동시 변경(409 ORDER_025)은 상세를 다시 읽는다', () => {
     expect(cancelFailure(apiError('conflict', 409, 'ORDER_025'), t)).toEqual({
       kind: 'reload',
