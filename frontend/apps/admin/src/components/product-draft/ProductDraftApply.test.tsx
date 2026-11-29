@@ -383,7 +383,7 @@ describe('③ 확인', () => {
 
 describe('READY 가 아닌 초안', () => {
   it.each([
-    ['APPLIED', '적용 완료', '이미 상품으로 등록한 초안'],
+    ['APPLIED', '적용 완료', '이미 상품에 적용한 초안'],
     ['EXPIRED', '기간 만료', '보관 기간이 지난 초안'],
     ['REJECTED', '거절', '거절한 초안은 상품으로 등록할 수 없습니다'],
     ['GENERATING', '생성 중', '검토 대기 상태가 되면'],
@@ -395,7 +395,7 @@ describe('READY 가 아닌 초안', () => {
         appliedProductId={null}
       />,
     );
-    expect(html).not.toContain('만든 상품 보기');
+    expect(html).not.toContain('적용한 상품 보기');
     expect(html).toContain('지금은 상품으로 등록할 수 없는 초안입니다');
     expect(html).toContain(name);
     expect(html).toContain(text);
@@ -407,12 +407,13 @@ describe('READY 가 아닌 초안', () => {
     expect(unavailableNote({ code, name, description: '' })).toContain(text);
   });
 
-  it('적용됨이고 만든 상품 아이디가 있으면 그 상품 링크를 바로 보인다(아이디는 주소에만)', () => {
+  it('적용됨이고 적용한 상품 아이디가 있으면 그 상품 링크를 바로 보인다(아이디는 주소에만)', () => {
     const status = { code: 'APPLIED', name: '적용 완료', description: '' };
     const html = renderToStaticMarkup(
       <ApplyUnavailable draftId="4611686018427387904" status={status} appliedProductId="555777" />,
     );
-    expect(html).toMatch(/<a[^>]*href="\/products\/555777"[^>]*>만든 상품 보기<\/a>/);
+    // 새 상품 · 기존 상품 적용 어느 쪽이든 맞는 문구다(#360 PR2)
+    expect(html).toMatch(/<a[^>]*href="\/products\/555777"[^>]*>적용한 상품 보기<\/a>/);
     expect(html.replace(/href="[^"]*"/g, '')).not.toContain('555777');
     // 적용됨이 아니면 아이디가 와도 상품 링크를 두지 않는다
     const expired = renderToStaticMarkup(
@@ -422,7 +423,7 @@ describe('READY 가 아닌 초안', () => {
         appliedProductId="555777"
       />,
     );
-    expect(expired).not.toContain('만든 상품 보기');
+    expect(expired).not.toContain('적용한 상품 보기');
   });
 });
 
