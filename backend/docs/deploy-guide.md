@@ -798,6 +798,6 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
    Spring 완화 바인딩 이름 `ORDER_CANCELLATION_PARTIALENABLED` 를 compose `environment` 와 `.env.example` 에 같은 PR 에서 더한다.
 6. **켠 뒤 확인** — 지표 `commerce.order.cancellation.unsettled.total`(scope `partial` · `full`)이 0 이 아니거나 ERROR 로그 `CANCELLATION_UNSETTLED` 가 나오면 환불은
    나갔는데 주문이 취소 요청에 갇힌 것이다 — 출고가 보류되니 #695 수습 절차로 넘긴다. 어드민 클레임의 `REFUND_WAITING`(실패 코드 `PAYMENT_016`)은 다른 환불이 끝난 뒤
-   다시 시도한다.
+   다시 시도한다. 다시 시도해도 같으면 결제 관리 화면을 확인한 뒤 대표가 취소 거절(무환불 판정)하거나 기한 뒤 수동 확정한다.
 
 끄기는 플래그만 false 로 돌린다 — 이미 접수된 부분 취소는 재시도 스케줄러가 끝까지 처리하고 같은 키의 재요청(재생)은 그대로 된다. 재시도 스케줄러는 끄지 않는다.

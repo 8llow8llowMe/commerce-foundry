@@ -626,7 +626,8 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   끝나도록 `max-backoff × max-attempts ≤ 14d` 를 기동 때 검사한다.
   - **`PAYMENT_016` 은 order 가 막힘으로 본다** — 클레임은 `REFUND_FAILED(PAYMENT_016)` 로 닫히지만 반품(#17 B2b)과 결제 후 취소(#684 PR-4a — 부분 취소로 한 결제에 취소가
     여럿)는 "같은 결제의 다른 claimId 가 `PENDING`"인 겹침일 수 있어 결제사 거절로 다루지 않는다(`Claim#isRefundWaiting`). 운영자 다시 시도(같은 claimId · 같은 본문 —
-    겹침이 풀렸으면 환불, 진짜 거절이면 다시 016)가 정본 경로이고, 수동 환불 확정은 키 기한이 닫힌 뒤에만, 취소 거절(§8-1 무환불 판정)은 대상이 아니다.
+    겹침이 풀렸으면 환불, 진짜 거절이면 다시 016)가 정본 경로이고, 수동 환불 확정은 키 기한이 닫힌 뒤에만 받는다. 결제 후 취소는 취소 거절(§8-1 무환불 판정)
+    대상으로 남는다 — 결제사 진짜 거절도 016 이라 order 가 가르지 못하고, 겹침(원장 `PENDING`)이면 무환불 판정이 거절을 막는다.
 - **반품 환불도 같은 호출이다 (#17 B2a)** — 승인된 반품(`APPROVED`)은 같은 `POST /internal/v1/payments/{paymentId}/cancellations` 를 같은 본문 · 키(`Idempotency-Key`
   = 반품 클레임 아이디, `{claimId, amount, currency}`)로 부른다 — 금액은 승인 때 저장한 환불액(정책 금액 − 차감액)이고 결제의 부분 취소다. 분류 · 재시도 · 상한 ·
   14일 기한(반품은 **승인 시각** 기준, `Claim#refundDeadlineBase`)도 취소와 같다. payment 쪽 변경은 없다. 흐름은 `order-flow-guide.md` §5 "반품 환불 · 복원 엔진".
