@@ -35,7 +35,7 @@
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
 | operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**` |
-| support-service | `/api/v1/support/**` | `/api/v1/admin/support/**` |
+| support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
 
 상품 방문 수집과 어드민 집계 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).
 
@@ -2587,6 +2587,9 @@ POST .../{id}/messages만 공개한다. 기존 CUSTOMER JWT 또는 기존 X-Supp
 POST는 소문자 canonical UUID Idempotency-Key와 {content}를 받고 신규·재생 모두 200이다.
 Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/hasNext/nextCursor/lastSeq이며 다음 입력은 nextCursor다.
 기존 메시지/커서 정책과 오류는 support-conversation-guide.md를 따른다.
+실시간 연결(#470 PR-1a)은 `POST .../{id}/stream-tickets`(본문 없음, 게이트웨이 support-write 요청 제한)로 1회용 티켓
+`{ticket, path:"/ws/v1/support", expiresInSeconds:60}` 을 받아 `wss://<게이트웨이>/ws/v1/support?ticket=<티켓>` 으로 연다(원시 WebSocket, BFF 우회).
+프레임 · 재연결 복원 · 상한은 support-conversation-guide.md "실시간 연결"을 따른다.
 상담원 연결 요청 `POST .../{id}/handoff` 와 취소 `POST .../{id}/handoff/cancel`(#471)은 본문 · 멱등 키 없이 200 + 대화 Detail 을 돌려준다.
 이미 목표 쪽 상태면 무변경 200, 종료 · 수락된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다. 판정 순서는 support-conversation-guide.md "상담원 이관 상태 머신".
 어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순) ·

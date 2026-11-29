@@ -105,6 +105,8 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/onboarding/me/tours/console", "operations-service"),
         new Sample("/api/v1/support/conversations", "support-service"),
         new Sample("/api/v1/support/guest-sessions", "support-service"),
+        // 고객 상담 실시간 연결 — 원시 WebSocket, 티켓 인증 (#470 PR-1a). /ws/v1/support 아래만 연다
+        new Sample("/ws/v1/support", "support-service"),
         new Sample("/api/v1/admin/support/conversations/1", "support-service")
     );
 
@@ -175,7 +177,9 @@ class GatewayRouteCoverageTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "/internal/v1/orders/1", "/auth-service/internal/v1/x", "/api/v2/products",
-        "/health/product-service", "/docs/product-service/v3/api-docs/customer"
+        "/health/product-service", "/docs/product-service/v3/api-docs/customer",
+        // WebSocket 은 상담 경로만 연다 — 다른 ws 경로 · 다른 버전 · 접두어만 같은 경로는 라우트가 없다 (#470 PR-1a)
+        "/ws", "/ws/v1", "/ws/v1/orders", "/ws/v2/support", "/ws/v1/supportx"
     })
     @DisplayName("서비스 간 API · discovery locator 꼴 경로 · 다른 버전 경로 · 꺼진 dev 라우트 경로는 어떤 라우트에도 걸리지 않는다")
     void unownedPathMatchesNoRoute(String path) {

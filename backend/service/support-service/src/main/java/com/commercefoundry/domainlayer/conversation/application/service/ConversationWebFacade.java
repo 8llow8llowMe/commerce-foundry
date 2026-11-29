@@ -2,7 +2,10 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
@@ -20,6 +23,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     private final ConversationHandoffProcessor handoffs;
     private final GuestSessionProcessor guests;
     private final ConversationWebPresenter presenter;
+    private final ConversationStreamProcessor streams;
 
     // Guest reads require a write transaction: credential locks survive through ownership and message reads.
     @Override
@@ -34,22 +38,30 @@ public class ConversationWebFacade implements ConversationWebUseCase {
             : messages.getForGuest(conversationId, guests.resolveForUpdate(guestToken), cursor, size));
     }
 
+    // 실시간 연결(#470 PR-1a)에는 커밋 뒤에만 나간다 — 롤백되면 나가지 않는다. 같은 키 재생도 같은 순번이라 받는 쪽이 거른다
     @Override
     public ConversationWebResponses.Message append(long conversationId, Long memberId, String guestToken, String key, String content) {
-        return presenter.message(memberId != null ? messages.appendForMember(conversationId, memberId, key, content)
-            : messages.appendForGuest(conversationId, guests.resolveForUpdate(guestToken), key, content));
+        MessageInfo message = memberId != null ? messages.appendForMember(conversationId, memberId, key, content)
+            : messages.appendForGuest(conversationId, guests.resolveForUpdate(guestToken), key, content);
+        streams.publishAfterCommit(ConversationStreamProcessor.messageCreated(message));
+        return presenter.message(message);
     }
 
     // 잠금 순서는 메시지 쓰기와 같다: 비회원 자격 → 대화 행. 전이 저장과 전이 기록은 이 트랜잭션 하나로 함께 커밋 · 롤백된다.
+    // 상태 이벤트는 이관 outbox 와 같은 트랜잭션 경계 — 커밋 뒤에만 나간다
     @Override
     public ConversationWebResponses.Detail requestHandoff(long conversationId, Long memberId, String guestToken) {
-        return presenter.detail(memberId != null ? handoffs.requestForMember(conversationId, memberId)
-            : handoffs.requestForGuest(conversationId, guests.resolveForUpdate(guestToken)));
+        ConversationInfo conversation = memberId != null ? handoffs.requestForMember(conversationId, memberId)
+            : handoffs.requestForGuest(conversationId, guests.resolveForUpdate(guestToken));
+        streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(conversation));
+        return presenter.detail(conversation);
     }
 
     @Override
     public ConversationWebResponses.Detail cancelHandoff(long conversationId, Long memberId, String guestToken) {
-        return presenter.detail(memberId != null ? handoffs.cancelForMember(conversationId, memberId)
-            : handoffs.cancelForGuest(conversationId, guests.resolveForUpdate(guestToken)));
+        ConversationInfo conversation = memberId != null ? handoffs.cancelForMember(conversationId, memberId)
+            : handoffs.cancelForGuest(conversationId, guests.resolveForUpdate(guestToken));
+        streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(conversation));
+        return presenter.detail(conversation);
     }
 }

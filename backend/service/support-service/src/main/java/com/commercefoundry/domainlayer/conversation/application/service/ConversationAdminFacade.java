@@ -32,6 +32,7 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     private final ConversationAdminPresenter presenter;
     private final SupportAdminAuditProcessor audit;
     private final Clock clock;
+    private final com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor streams;
 
     @Override
     public PageResponse<ConversationAdminResponses.Summary> list(ConversationAdminQuery query, long actor) {
@@ -46,15 +47,21 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
 
     @Override
     public ConversationAdminResponses.Detail assign(long conversationId, long actor) {
-        audited(() -> retrying(() -> processor.assign(conversationId, actor, clock.instant())), ok -> audit.assigned(actor, conversationId, ok));
+        statusChanged(audited(() -> retrying(() -> processor.assign(conversationId, actor, clock.instant())), ok -> audit.assigned(actor, conversationId, ok)));
         return get(conversationId);
     }
 
     @Override
     public ConversationAdminResponses.Detail changeStatus(long conversationId, ConversationStatusChangeCommand command, long actor) {
-        audited(() -> retrying(() -> processor.changeStatus(conversationId, command.target(), actor, clock.instant())),
-            ok -> audit.statusChanged(actor, conversationId, ok));
+        statusChanged(audited(() -> retrying(() -> processor.changeStatus(conversationId, command.target(), actor, clock.instant())),
+            ok -> audit.statusChanged(actor, conversationId, ok)));
         return get(conversationId);
+    }
+
+    /** 고객 실시간 연결(#470 PR-1a) — Processor 트랜잭션이 커밋된 뒤라 바로 전달된다. */
+    private void statusChanged(com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo summary) {
+        streams.publishAfterCommit(com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent.statusChanged(
+            summary.id(), summary.status(), summary.lastSeq()));
     }
 
     @Override
@@ -65,8 +72,9 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     // 낙관 재시도를 하지 않는다 — 잠금 경합(SUPPORT_012)은 같은 멱등 키로 다시 보내면 된다
     @Override
     public ConversationAdminResponses.Message sendMessage(long conversationId, String key, String content, long actor) {
-        return presenter.toMessage(audited(() -> processor.sendMessage(conversationId, actor, key, content),
-            ok -> audit.messageSent(actor, conversationId, ok)));
+        var message = audited(() -> processor.sendMessage(conversationId, actor, key, content), ok -> audit.messageSent(actor, conversationId, ok));
+        streams.publishAfterCommit(com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor.messageCreated(message));
+        return presenter.toMessage(message);
     }
 
     private static <T> T retrying(Supplier<T> attempt) {

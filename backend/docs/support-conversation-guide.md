@@ -178,6 +178,28 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
 서비스에 닿지 않은 401·429·503에도 같은 계약을 적용하며 다른 서비스 경로의 캐시 정책은 바꾸지 않는다.
 
+## 실시간 연결 (#470 PR-1a)
+
+DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤트를 놓쳐도 클라이언트는 마지막으로 받은 순번으로 다시 구독해 메운다.
+
+1. **티켓 발급** — `POST /api/v1/support/conversations/{conversationId}/stream-tickets`. 메시지 조회와 같은 인증 우선순위(회원 토큰 → 비회원 자격)와
+   소유 확인을 거친다. 남의 대화 · 없는 대화는 404 다. 응답은 `{ticket, path:"/ws/v1/support", expiresInSeconds}`, 티켓은 32바이트 난수(base64url 43자)이고
+   Redis `support:ws-ticket:{ticket}` 에 `support.stream.ticket-ttl`(기본 60초) 동안 둔다. 게이트웨이 `support-write` 한도(필수 보호)로 센다.
+2. **연결** — `GET /ws/v1/support?ticket=...` (원시 WebSocket, STOMP 아님). 티켓은 `GETDEL` 로 한 번만 쓴다. 없음 · 만료 · 재사용 · 형식 오류면
+   1008(정책 위반)로 닫는다. 인스턴스 연결 상한(`max-connections-per-instance`, 기본 500) · 대화별 상한(`max-connections-per-conversation`, 기본 3)을 넘으면
+   1013 으로 닫는다. 허용 Origin 은 `SUPPORT_STREAM_ALLOWED_ORIGINS` 다(비어 있으면 브라우저 연결을 받지 않는다).
+   게이트웨이는 `/ws/v1/support/**` 만 support 로 넘기고 토큰 인증을 걸지 않는다 — 티켓 검증은 support 가 한다(`GatewayRouteCoverageTest` 가 범위를 고정).
+3. **받는 프레임** — `{"type":"subscribe","afterSeq":n}` · `{"type":"ping"}` 뿐이다. 그 밖의 형식은 1003 으로 닫고, `max-frame-bytes`(기본 4KB)를 넘는 프레임은
+   컨테이너가 1009 로 닫는다. 메시지 쓰기는 REST(멱등 키)로만 한다.
+4. **보내는 프레임** — `snapshot{conversation, messages, truncated}`(afterSeq 다음 메시지, 최대 `snapshot-max-messages` 기본 500건. 넘으면 truncated=true 이고
+   나머지는 커서 조회로 받는다) · `message.created{message}` · `conversation.status.changed{conversationId,status,lastSeq}` · `pong`.
+   구독(snapshot) 전에 온 이벤트는 쌓아 두었다가 snapshot 뒤에 보내고, 이미 보낸 순번 이하는 버린다. 재구독마다 소유를 다시 확인한다(잃었으면 1008).
+5. **전달 시점** — 고객 메시지 저장 · 이관 요청 · 취소 · 상담원 수락 · 상태 변경 · 상담원 메시지는 **커밋 뒤** 이벤트를 낸다. 롤백되면 나가지 않는다.
+   본문은 저장된(마스킹된) 값만 싣고, 로그에 본문 · 토큰 · 티켓을 남기지 않는다.
+6. **수명** — `max-connection-duration`(기본 30분, 비회원은 자격 만료가 더 이르면 그때)이 지나면 서버가 1001 로 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.
+
+이번 범위는 **같은 인스턴스의 연결에만** 전달한다. 다중 인스턴스 전달(Redis pub/sub)은 PR-1b, 대화 생성 API · 동시 열린 대화 상한 · 보존 정리는 PR-2 다.
+
 ## 상담원 이관 상태 머신 (#471)
 
 ### 허용 전이 표

@@ -1,0 +1,253 @@
+package com.commercefoundry.domainlayer.conversation.adapter.in.ws;
+
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
+import com.commercefoundry.global.properties.SupportStreamProperties;
+import java.io.IOException;
+import java.net.URI;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+import org.springframework.web.util.UriComponentsBuilder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 고객 상담 실시간 연결 {@code /ws/v1/support?ticket=} (#470 PR-1a, 설계 3~5) — 원시 WebSocket + JSON 봉투(STOMP 아님).
+ *
+ * <ul>
+ *   <li>연결 — 1회용 티켓을 한 번만 소비한다. 없음 · 만료 · 재사용 · 상한 초과면 받자마자 닫는다(정책 위반 1008 · 과부하 1013).</li>
+ *   <li>받는 프레임 — {@code {"type":"subscribe","afterSeq":n}} · {@code {"type":"ping"}} 뿐이다(크기 상한 {@code support.stream.max-frame-bytes}).
+ *       메시지 쓰기는 REST(멱등 키)다.</li>
+ *   <li>보내는 프레임 — {@code snapshot}(지금 상태 + afterSeq 다음 메시지) · {@code message.created} · {@code conversation.status.changed} · {@code pong}.
+ *       본문은 저장된 마스킹 본문이다. 구독 전에 온 이벤트는 snapshot 뒤에 순번으로 걸러 보낸다 — 같은 순번은 두 번 나가지 않는다.</li>
+ *   <li>수명 — {@code support.stream.max-connection-duration}(비회원은 세션 만료까지 중 이른 쪽)이 지나면 서버가 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.</li>
+ * </ul>
+ * 같은 인스턴스의 연결에만 직접 전달한다 — 다중 인스턴스 전달은 PR-1b(Redis pub/sub). 프레임 · 로그에 본문 원문 · 토큰을 싣지 않는다.
+ */
+@Component
+public class ConversationStreamWebSocketHandler extends TextWebSocketHandler implements DisposableBean {
+
+    static final CloseStatus OVERLOADED = new CloseStatus(1013, "busy");
+    private static final int SEND_TIME_LIMIT_MILLIS = 5_000;
+    private static final int SEND_BUFFER_BYTES = 512 * 1024;
+    private static final int MAX_PENDING_EVENTS = 1_000;
+
+    private final ConversationStreamUseCase useCase;
+    private final JsonMapper jsonMapper;
+    private final SupportStreamProperties properties;
+    private final Clock clock;
+    private final Map<String, Connection> connections = new ConcurrentHashMap<>();
+    /** 연결 수명 만료 닫기 전용 — 스프링 TaskScheduler 빈으로 내보내지 않는다(내보내면 Boot 기본 스케줄러가 물러나 정기 작업이 이 스레드를 쓴다). */
+    private final ScheduledExecutorService closer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "support-stream-closer");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    public ConversationStreamWebSocketHandler(ConversationStreamUseCase useCase, JsonMapper jsonMapper, SupportStreamProperties properties, Clock clock) {
+        this.useCase = useCase;
+        this.jsonMapper = jsonMapper;
+        this.properties = properties;
+        this.clock = clock;
+    }
+
+    @Override
+    public void destroy() {
+        closer.shutdownNow();
+    }
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) throws IOException {
+        session.setTextMessageSizeLimit(properties.maxFrameBytes());
+        Optional<ConversationStreamGrant> grant = useCase.open(ticketOf(session.getUri()));
+        if (grant.isEmpty()) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        long conversationId = grant.get().conversationId();
+        if (connections.size() >= properties.maxConnectionsPerInstance()
+            || connections.values().stream().filter(connection -> connection.grant.conversationId() == conversationId).count()
+            >= properties.maxConnectionsPerConversation()) {
+            session.close(OVERLOADED);
+            return;
+        }
+        Connection connection = new Connection(grant.get(), new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MILLIS, SEND_BUFFER_BYTES));
+        connections.put(session.getId(), connection);
+        Instant closeAt = clock.instant().plus(properties.maxConnectionDuration());
+        if (grant.get().guest() && grant.get().guestExpiresAt().isBefore(closeAt)) {
+            closeAt = grant.get().guestExpiresAt();
+        }
+        long delayMillis = Math.max(0, closeAt.toEpochMilli() - clock.millis());
+        closer.schedule(() -> close(session.getId(), CloseStatus.GOING_AWAY), delayMillis, TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    protected void handleTextMessage(WebSocketSession session, TextMessage message) throws IOException {
+        Connection connection = connections.get(session.getId());
+        if (connection == null) {
+            return;
+        }
+        JsonNode frame;
+        try {
+            frame = jsonMapper.readTree(message.getPayload());
+        } catch (RuntimeException exception) {
+            close(session.getId(), CloseStatus.BAD_DATA);
+            return;
+        }
+        String type = frame.path("type").asString("");
+        switch (type) {
+            case "ping" -> connection.send(json(Map.of("type", "pong")));
+            case "subscribe" -> subscribe(session.getId(), connection, frame.path("afterSeq"));
+            default -> close(session.getId(), CloseStatus.BAD_DATA);
+        }
+    }
+
+    private void subscribe(String sessionId, Connection connection, JsonNode afterSeqNode) throws IOException {
+        if (!afterSeqNode.isIntegralNumber() || afterSeqNode.asLong() < 0) {
+            close(sessionId, CloseStatus.BAD_DATA);
+            return;
+        }
+        long afterSeq = afterSeqNode.asLong();
+        synchronized (connection) {
+            connection.subscribed = false;
+            connection.pending.clear();
+        }
+        ConversationWebResponses.StreamSnapshot snapshot;
+        try {
+            snapshot = useCase.snapshot(connection.grant, afterSeq);
+        } catch (ConversationException exception) {
+            close(sessionId, CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        synchronized (connection) {
+            Map<String, Object> frame = new LinkedHashMap<>();
+            frame.put("type", "snapshot");
+            frame.put("conversation", snapshot.conversation());
+            frame.put("messages", snapshot.messages());
+            frame.put("truncated", snapshot.truncated());
+            connection.send(json(frame));
+            connection.lastSentSeq = snapshot.messages().isEmpty() ? afterSeq : snapshot.messages().getLast().seq();
+            connection.subscribed = true;
+            List<ConversationStreamEvent> pending = new ArrayList<>(connection.pending);
+            connection.pending.clear();
+            for (ConversationStreamEvent event : pending) {
+                deliver(connection, event);
+            }
+        }
+    }
+
+    /** 커밋된 이벤트 — 그 대화를 구독한 연결에만 보낸다. 구독(snapshot) 전이면 쌓아 뒀다가 snapshot 뒤에 순번으로 걸러 보낸다. */
+    @EventListener
+    public void onEvent(ConversationStreamEvent event) {
+        for (Map.Entry<String, Connection> entry : connections.entrySet()) {
+            Connection connection = entry.getValue();
+            if (connection.grant.conversationId() != event.conversationId()) {
+                continue;
+            }
+            try {
+                synchronized (connection) {
+                    if (!connection.subscribed) {
+                        if (connection.pending.size() < MAX_PENDING_EVENTS) {
+                            connection.pending.add(event);
+                        }
+                        continue;
+                    }
+                    deliver(connection, event);
+                }
+            } catch (IOException | RuntimeException exception) {
+                close(entry.getKey(), CloseStatus.SESSION_NOT_RELIABLE);
+            }
+        }
+    }
+
+    private void deliver(Connection connection, ConversationStreamEvent event) throws IOException {
+        if (event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED) {
+            if (event.seq() <= connection.lastSentSeq) {
+                return;
+            }
+            Map<String, Object> message = new LinkedHashMap<>();
+            message.put("id", String.valueOf(event.messageId()));
+            message.put("conversationId", String.valueOf(event.conversationId()));
+            message.put("seq", event.seq());
+            message.put("authorType", event.authorType().name());
+            message.put("status", event.messageStatus().name());
+            message.put("content", event.content());
+            connection.send(json(Map.of("type", "message.created", "message", message)));
+            connection.lastSentSeq = event.seq();
+            return;
+        }
+        connection.send(json(Map.of("type", "conversation.status.changed", "conversationId", String.valueOf(event.conversationId()),
+            "status", event.conversationStatus().name(), "lastSeq", event.seq())));
+    }
+
+    @Override
+    public void handleTransportError(WebSocketSession session, Throwable exception) {
+        close(session.getId(), CloseStatus.SERVER_ERROR);
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        connections.remove(session.getId());
+    }
+
+    int connectionCount() {
+        return connections.size();
+    }
+
+    private void close(String sessionId, CloseStatus status) {
+        Connection connection = connections.remove(sessionId);
+        if (connection == null) {
+            return;
+        }
+        try {
+            connection.session.close(status);
+        } catch (IOException | RuntimeException ignored) {
+            // 이미 닫힌 연결이다
+        }
+    }
+
+    private String json(Object frame) {
+        return jsonMapper.writeValueAsString(frame);
+    }
+
+    private static String ticketOf(URI uri) {
+        return uri == null ? null : UriComponentsBuilder.fromUri(uri).build().getQueryParams().getFirst("ticket");
+    }
+
+    private static final class Connection {
+        private final ConversationStreamGrant grant;
+        private final WebSocketSession session;
+        private final List<ConversationStreamEvent> pending = new ArrayList<>();
+        private boolean subscribed;
+        private long lastSentSeq;
+
+        private Connection(ConversationStreamGrant grant, WebSocketSession session) {
+            this.grant = grant;
+            this.session = session;
+        }
+
+        private void send(String payload) throws IOException {
+            session.sendMessage(new TextMessage(payload));
+        }
+    }
+}
