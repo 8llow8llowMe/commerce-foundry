@@ -494,6 +494,12 @@ store:
   `SIZE_CHART_GENERATION` 핸들러·확정 결과를 소유한다. 범용 등록 API는 만들지 않는다. 두 서비스 호출은 Facade의 DB 트랜잭션 밖에서 하고,
   operations의 job·dispatch·영수증은 한 트랜잭션으로 저장한다. 완료 알림은 기존 `JobFinishedEvent`이며 초안 적용을 뜻하지 않는다.
   JSON 성공 확정은 워커·시도와 만료 전 lease를 함께 검사한다. 상세 실패·복구·보관 경계는 [ai-size-chart-guide.md](ai-size-chart-guide.md)다.
+- **정산 대사 작업 (#219 PR2)** — `settlementreconcile` 컨텍스트의 `SETTLEMENT_RECONCILE`(조회 권한 `SETTLEMENT_READ`)이 payment 의 정산 수집 · 대사 internal 을
+  어제부터 7일 전까지 최신부터 한 날짜씩 부른다. 호출 한 번이 최악 약 13분이라 Feign read timeout 15분 · 전용 서킷 `payment-settlement` 이고, 핸들러 옵션은 리스 기본(5분)·`maxRunDuration` 2시간·동시 1건이다.
+  **긴 원격 호출이 리스를 끊지 않는 이유** — 핸들러는 실행 스레드에서 블로킹되지만 heartbeat 는 별도 `jobLeaseTaskScheduler` 스레드가 주기마다 `lease_expires_at` 을 연장한다(`JobWorkerFacade#heartbeat`).
+  워커가 죽으면 heartbeat 도 멈춰 리스 만료 판정이 회수한다. 정기 실행은 플래너 `schedules` 에 기본 등록하지 않는다(플래그 `SETTLEMENT_RECONCILE_ENABLED` 기본 OFF, 켜는 순서는 `payment-guide.md` §10).
+  불일치 알림은 핸들러가 `SettlementMismatchFoundEvent`(settlementreconcile domain)를 내면 `notification` 의 `adapter/in/event` 가 받아 자기 UseCase 로 남긴다 — 핸들러는 트랜잭션 밖이라
+  이벤트가 호출 스레드에서 바로 처리되고, 알림 실패는 작업 결과에 영향을 주지 않는다.
 - **실행 스레드** — 전용 `jobWorkerTaskExecutor`(core = max = `worker.concurrency`, 큐 0)와 heartbeat 전용 `jobLeaseTaskScheduler` 를 둔다. `@Async` 는 쓰지 않는다.
   두 빈은 `@Bean(defaultCandidate = false)` 다 — 일반 빈으로 두면 Boot 가 `applicationTaskExecutor` · `taskScheduler` 를 만들지 않는다.
   워커 아이디(`{앱}:{호스트}:{pid}:{난수}`)는 `JobWorkerIdentity` 빈 하나로 만든다.

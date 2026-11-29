@@ -725,6 +725,23 @@ operations 의 결제 이상 알림이 payment 관측의 7번째 버킷 `autoCan
 - 롤백(구 operations): 게이트를 끄고 `DELETE FROM operations.payment_anomaly_alert_state WHERE family = 'AUTO_CANCEL_MANUAL_REVIEW';` 한 문장으로
   여섯 행을 다섯 행으로 되돌린 뒤 구버전을 배포한다. 넓어진 CHECK 는 구버전에 무해하므로 그대로 둔다. 별도 다운 스크립트 파일은 두지 않는다. 새 Vault 키 · FE 계약 변경은 없다. 정책은 [anomaly-notifications.md](anomaly-notifications.md) A4b-1 · A4b-2.
 
+### 정산 대사 정기 작업 활성화 (#219 PR2)
+
+operations 의 `SETTLEMENT_RECONCILE` 작업(어제부터 7일 전까지 PG 매출일을 payment 에 하나씩 요청)은 **세 곳이 모두 켜져야** 돈다. 기본은 전부 꺼짐이다.
+
+| 설정 | 위치 | 기본 | 비고 |
+|------|------|------|------|
+| `PAYMENT_SETTLEMENT_ENABLED` | payment-service (`docker-compose-payment-service.yml`) | `false` | 운영 DDL(새 표 셋) 적용 · 토스 정산 응답 계약 확인 뒤 |
+| `SETTLEMENT_RECONCILE_ENABLED` | operations-service (`operations.settlement-reconcile.enabled`) | `false` | **새 env** — 비밀 아님, Vault 등록 불필요. 저장소에 operations compose 가 없어 실제 배포 프로세스에 주입한다 |
+| `operations.jobs.planner.schedules` 항목 | operations-service `application.yml` | 없음(주석 예시만) | `SETTLEMENT_RECONCILE` · `DAILY` · `"07:00"` · `Asia/Seoul` · `payload-json: "{}"` — 플래너가 매일 한 번 작업을 등록한다 |
+
+- **순서** ① payment 운영 DDL → ② payment 플래그 ON → ③ operations 플래그 ON → ④ 플래너 항목 추가 후 재배포 → ⑤ 90일 백필(후속, `payment-guide.md` §10). 거꾸로 켜면 첫 호출이 409 `SETTLEMENT_001` 로 즉시 실패한다(재시도 없음 · 어드민 작업 목록에 "정산 대사가 꺼져 있습니다").
+- **Feign 타임아웃** — `spring.cloud.openfeign.client.config.settlementReconcileClient`: connect 2000 · read **900000**(15분). payment 서버 최악 처리 시간이 약 13분이고 매출일 리스가 15분이라 13분 이상 · 15분 이하여야 한다. 기본 3초로 두면 첫 호출부터 읽기 타임아웃이다.
+- **서킷** — `resilience4j.circuitbreaker.instances.payment-settlement`(`base-config: default` — 20회 창 · 최소 10회 · 실패율 50% · 열림 10초, 4xx 는 `ignore-exceptions`). 결제 관측 조회의 `payment-service` 인스턴스와 분리했다.
+- **작업 엔진 한도** — 핸들러 옵션: 리스는 엔진 기본(`default-lease` 5m, heartbeat 1m 이 연장), `maxRunDuration` 2시간, 시도 3회, 인스턴스당 동시 1건. `operations.jobs.worker.*` 를 바꾸면 이 옵션이 기동 검증(리스 ≥ heartbeat × 3 · 동시 상한 ≤ `worker.concurrency`)을 여전히 통과하는지 본다.
+- **알림** — 새 불일치가 있으면 활성 대표 관리자(ADMIN · OWNER)마다 어드민 알림 1건(`SETTLEMENT_MISMATCH`)을 남긴다. auth 활성 관리자 목록 API 와 operations internal 서비스 토큰 허용이 이미 켜져 있어야 한다(결제 이상 알림과 같다). 새 Vault 키 · DDL · FE 계약 변경은 없다.
+- **롤백** — operations 플래그를 끄거나 플래너 항목을 지운다(진행 중 시도는 끝까지 간다). 이미 payment 에 기록된 불일치 · 거래는 그대로 둔다.
+
 ### #579 자동 취소 배포·롤백
 
 자동 취소는 `payment.auto-cancel.enabled` 단일 게이트이며 기본 OFF다. 별도 scheduler.enabled는 사용하지 않는다.
