@@ -24,7 +24,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.jpa.properties.hibernate.generate_statistics=true", "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"
 })
 @Import({AuthServiceFeaturesConfig.class, QuerydslConfigurer.class, MarketingConsentQueryAdapter.class,
-    MarketingConsentQueryProcessor.class, MarketingConsentInternalPresenter.class, MarketingConsentInternalFacade.class})
+    MarketingConsentQueryProcessor.class, MarketingConsentInternalPresenter.class, MarketingConsentInternalFacade.class,
+    MarketingConsentQueryContract.ConsentQueryBeans.class})
 class MarketingConsentQueryPostgresTest extends MarketingConsentQueryContract {
 
     @Container
