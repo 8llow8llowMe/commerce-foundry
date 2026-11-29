@@ -96,6 +96,18 @@ describe('canAccessPath', () => {
   it('권한을 모르면 막지 않는다', () => {
     expect(canAccessPath(null, '/admins')).toBe(true);
   });
+
+  it('방문 분석은 REPORT_READ 에 더해 ADMIN · OWNER 만이다 — MANAGER 는 권한이 있어도 역할로 막는다', () => {
+    expect(requiredPermissionOf('/analytics')).toBe('REPORT_READ');
+    expect(canAccessPath(permissionsOf('OWNER'), '/analytics', 'OWNER')).toBe(true);
+    expect(canAccessPath(permissionsOf('ADMIN'), '/analytics', 'ADMIN')).toBe(true);
+    expect(canAccessPath(permissionsOf('MANAGER'), '/analytics', 'MANAGER')).toBe(false);
+    expect(canAccessPath(permissionsOf('STAFF'), '/analytics', 'STAFF')).toBe(false);
+    // 역할을 주지 않으면 역할 조건은 보지 않는다(서버 403 안내에 맡긴다)
+    expect(canAccessPath(permissionsOf('MANAGER'), '/analytics')).toBe(true);
+    // 역할이 묶이지 않은 화면은 역할을 줘도 권한만 본다
+    expect(canAccessPath(permissionsOf('MANAGER'), '/jobs', 'MANAGER')).toBe(true);
+  });
 });
 
 describe('visibleNav', () => {
@@ -104,6 +116,22 @@ describe('visibleNav', () => {
       { title: '주문', items: [{ label: '주문 목록', href: '/orders' }] },
       { title: '준비', items: [{ label: '대시보드' }] },
     ]);
+  });
+
+  it('역할을 주면 역할이 묶인 메뉴(방문 분석)도 빠진다', () => {
+    const groups: Group[] = [
+      {
+        title: '분석',
+        items: [
+          { label: '방문 분석', href: '/analytics' },
+          { label: '백그라운드 작업', href: '/jobs' },
+        ],
+      },
+    ];
+    expect(visibleNav(groups, permissionsOf('MANAGER'), 'MANAGER')).toEqual([
+      { title: '분석', items: [{ label: '백그라운드 작업', href: '/jobs' }] },
+    ]);
+    expect(visibleNav(groups, permissionsOf('OWNER'), 'OWNER')).toEqual(groups);
   });
 
   it('OWNER · 역할 모름은 그대로다', () => {
