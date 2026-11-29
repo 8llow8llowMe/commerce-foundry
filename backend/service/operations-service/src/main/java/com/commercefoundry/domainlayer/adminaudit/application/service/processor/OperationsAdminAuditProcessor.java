@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.adminaudit.application.service.processor
 
 import com.commercefoundry.domainlayer.adminaudit.application.model.OperationsAdminAuditAction;
 import com.commercefoundry.security.audit.AdminAuditLog;
+import java.time.LocalDate;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +72,15 @@ public class OperationsAdminAuditProcessor {
 
     public void legalDraftGenerationCancelled(long actorMemberId, long jobId, boolean succeeded) {
         write(OperationsAdminAuditAction.LEGAL_DRAFT_GENERATION_CANCEL, actorMemberId, legalDraftGenerationTarget(jobId), succeeded);
+    }
+
+    /**
+     * 정산 재대사 등록(#219 PR3c). 행위 · 행위자 · 요청 기간 · 성공 여부만 남긴다 — 기간은 ISO 날짜라 {@code settlement-reconcile?from=&to=} 형식에 맞고
+     * 금액 · 결제키 · 주문번호는 애초에 없다. 날짜를 모르면 대상은 비운다.
+     */
+    public void settlementReconcileRequested(long actorMemberId, LocalDate from, LocalDate to, boolean succeeded) {
+        String target = from == null || to == null ? null : "settlement-reconcile?from=" + from + "&to=" + to;
+        write(OperationsAdminAuditAction.SETTLEMENT_RECONCILE_REQUEST, actorMemberId, target, succeeded);
     }
 
     private static String legalDraftGenerationTarget(Long jobId) {

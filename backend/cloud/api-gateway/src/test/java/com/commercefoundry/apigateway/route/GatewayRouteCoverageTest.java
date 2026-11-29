@@ -102,6 +102,8 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/analytics/products/top", "operations-service"),
         new Sample("/api/v1/admin/jobs/1", "operations-service"),
         new Sample("/api/v1/admin/campaigns/recipient-previews", "operations-service"),
+        // 정산 재대사 등록(#219 PR3c) — payment 의 /api/v1/admin/settlements/** 와 다른 접두어라 operations 에만 걸린다. 정확 경로도 /** 가 덮는다
+        new Sample("/api/v1/admin/settlement-reconcile-jobs", "operations-service"),
         new Sample("/api/v1/admin/notifications/1", "operations-service"),
         new Sample("/api/v1/admin/onboarding/me/tours/console", "operations-service"),
         new Sample("/api/v1/support/conversations", "support-service"),
