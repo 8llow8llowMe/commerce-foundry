@@ -13,10 +13,12 @@ import com.commercefoundry.domainlayer.member.application.command.MarketingConse
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.info.MarketingConsentInfo;
+import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
 import com.commercefoundry.domainlayer.member.domain.model.MarketingConsent;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSource;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.properties.AgreementProperties;
@@ -40,8 +42,9 @@ class MarketingConsentProcessorTest {
     private final MemberRepositoryPort members = mock(MemberRepositoryPort.class);
     private final MemberAgreementRepositoryPort agreements = mock(MemberAgreementRepositoryPort.class);
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
+    private final MarketingConsentEventPort events = mock(MarketingConsentEventPort.class);
     private final MarketingConsentProcessor processor = new MarketingConsentProcessor(members, agreements, ids,
-        new AgreementProperties(new AgreementProperties.Versions("tos", "privacy", "marketing-v2")), Clock.fixed(NOW, ZoneOffset.UTC));
+        new AgreementProperties(new AgreementProperties.Versions("tos", "privacy", "marketing-v2")), Clock.fixed(NOW, ZoneOffset.UTC), events);
 
     private void stored(boolean marketing, boolean night) {
         given(members.findById(MEMBER_ID)).willReturn(Optional.of(MEMBER));
@@ -69,11 +72,14 @@ class MarketingConsentProcessorTest {
 
         MarketingConsentInfo info = processor.update(MEMBER_ID, new MarketingConsentUpdateCommand(true, true));
 
-        var order = inOrder(members, agreements);
-        order.verify(members).incrementVersion(MEMBER);
-        order.verify(agreements).appendAll(List.of(
+        List<MemberAgreement> rows = List.of(
             new MemberAgreement(11L, MEMBER_ID, AgreementType.MARKETING, true, "marketing-v2"),
-            new MemberAgreement(12L, MEMBER_ID, AgreementType.MARKETING_NIGHT, true, "marketing-v2")));
+            new MemberAgreement(12L, MEMBER_ID, AgreementType.MARKETING_NIGHT, true, "marketing-v2"));
+        var order = inOrder(members, agreements, events);
+        order.verify(members).incrementVersion(MEMBER);
+        order.verify(agreements).appendAll(rows);
+        // 처리 이벤트는 이력과 같은 행 · 같은 트랜잭션으로 남긴다 (#230 C3a)
+        order.verify(events).changed(rows, MarketingConsentSource.CONSENT_SETTINGS);
         assertThat(info).isEqualTo(new MarketingConsentInfo(true, true, true, NOW));
     }
 
@@ -85,6 +91,7 @@ class MarketingConsentProcessorTest {
         assertThat(processor.update(MEMBER_ID, new MarketingConsentUpdateCommand(true, false))).isEqualTo(new MarketingConsentInfo(true, false, false, null));
         verify(members, never()).incrementVersion(any());
         verify(agreements, never()).appendAll(any());
+        verify(events, never()).changed(any(), any());
     }
 
     @Test
@@ -98,5 +105,6 @@ class MarketingConsentProcessorTest {
         org.mockito.BDDMockito.willThrow(new MemberException(MemberErrorCode.MEMBER_UPDATE_CONFLICT)).given(members).incrementVersion(MEMBER);
         assertThatThrownBy(() -> processor.update(MEMBER_ID, new MarketingConsentUpdateCommand(true, false))).isInstanceOf(MemberException.class);
         verify(agreements, never()).appendAll(any());
+        verify(events, never()).changed(any(), any());
     }
 }

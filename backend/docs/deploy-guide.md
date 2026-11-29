@@ -141,7 +141,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
 - `STORE_FEATURES_*` 는 dev 프로파일 yml 이 `true` 로 덮어 dev 에서는 env 를 읽지 않는다.
 - 아직 어느 모듈의 yml 도 읽지 않는 `.env.example` 키(`TOSS_SECRET_KEY` 밖의 `TOSS_*` · `STORAGE_PUBLIC_BASE_URL` 밖의 `STORAGE_*` · `STORE_BUSINESS_*` · `KAFKA_SASL_*`(§4-4))는 compose 에 넘기지 않는다.
   `STORAGE_PUBLIC_BASE_URL` 은 product-service 가 메인 전시 미디어 주소 판정에 읽는다(#63, `:-` 빈 값 — 비면 미디어 쓰기만 503).
-  `MESSAGING_ENABLED` · `KAFKA_NAMESPACE` · `KAFKA_BOOTSTRAP_SERVERS` · `KAFKA_SECURITY_PROTOCOL` 은 product-service · order-service · payment-service compose 가 넘긴다
+  `MESSAGING_ENABLED` · `KAFKA_NAMESPACE` · `KAFKA_BOOTSTRAP_SERVERS` · `KAFKA_SECURITY_PROTOCOL` 은 product-service · order-service · payment-service · support-service · auth-service compose 가 넘긴다
   (#309 주문 만료 · 취소 컨슈머 · #96 `order-expired` outbox 릴레이 · #308 `payment-approved` outbox 릴레이, `:-` 기본 꺼짐).
   order-service · payment-service 는 꺼져 있어도 `orders.outbox` · `payment.outbox` 에 쌓기만 하고 릴레이가 멈춘다 — 켜면 쌓인 것부터 나간다.
   꺼진 동안 미결제 만료 · 결제 승인마다 행이 계속 쌓여 `commerce.messaging.outbox.unpublished.count` · `…unpublished.oldest.age` 가 오른다 —
@@ -153,6 +153,9 @@ compose 가 env 파일과 무관하게 고정하는 값:
   결제 게이트(`payment.enabled`)를 켠 인스턴스는 두 테이블이 없으면 기동하지 않는다(`PaymentOutboxSchemaGuard`, `payment-guide.md` §6). 게이트가 닫혀 있으면 WARN 만 남긴다.
   support 는 `<ns>.support.conversation-handoff-requested` · `.dlt` 다(#471-B). support 의 운영 DDL(`support.outbox` · `support.shedlock`)도 **이 버전 배포 전**에 적용한다 —
   꺼져 있어도 고객 상담원 연결 요청이 outbox 에 쓴다(없으면 연결 요청이 500). support 컨테이너에는 `KAFKA_BOOTSTRAP_SERVERS`(Vault) · `KAFKA_NAMESPACE` · `MESSAGING_ENABLED` 를 넘긴다.
+  auth 는 `<ns>.auth.marketing-consent-changed` · `.dlt` 다(#230 C3a). auth 의 운영 DDL(`auth.outbox` · `auth.shedlock`, PR 본문)도 **이 버전 배포 전**에 적용한다 —
+  꺼져 있어도 회원가입 · 소셜 가입 · 수신 동의 저장 · 내 정보의 마케팅 변경이 같은 트랜잭션에서 outbox 에 쓴다(**없으면 회원가입이 500**).
+  auth 컨테이너에도 같은 네 키를 넘긴다(기본 꺼짐). 받는 쪽(operations 처리 결과 통지)은 #230 C3b 이고, 그 전까지는 켜지 않아도 된다 — 쌓인 행은 켜는 순간 한꺼번에 나간다.
   **상담원 이관 알림 켜는 순서 (#471-B)** — ① support 운영 DDL(`support-messaging.sql`) · support 배포 ② 토픽 `support.conversation-handoff-requested`(+ `.dlt`)를 Infra 에 반영 —
   operations 의 `DLT_ALERT_ENABLED=true` 환경은 이 DLT 가 없으면 이 operations 버전이 뜨지 않으므로 operations 배포보다 먼저다 ③ operations 운영 DDL(`operations-cs-handoff-alert.sql`,
   dev 는 `ddl-auto=update` 가 만든다) · operations 배포 ④ support `MESSAGING_ENABLED=true`(쌓인 outbox 부터 나간다) ⑤ operations `MESSAGING_ENABLED=true` 와

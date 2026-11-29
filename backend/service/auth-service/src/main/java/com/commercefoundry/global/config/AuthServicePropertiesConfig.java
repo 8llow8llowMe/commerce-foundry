@@ -9,6 +9,7 @@ import com.commercefoundry.global.properties.AuthLoginGuardProperties;
 import com.commercefoundry.global.properties.AuthTokenProperties;
 import com.commercefoundry.global.properties.OperatorRoleProperties;
 import com.commercefoundry.global.properties.ShippingAddressProperties;
+import com.commercefoundry.messaging.config.MessagingPropertiesConfig;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
 import com.commercefoundry.security.internal.InternalTokenPropertiesConfig;
 import com.commercefoundry.security.issuer.JwtIssuerPropertiesConfig;
@@ -22,6 +23,7 @@ import org.springframework.context.annotation.Import;
     InternalTokenPropertiesConfig.class,
     JwtIssuerPropertiesConfig.class,
     JwtVerificationPropertiesConfig.class,
+    MessagingPropertiesConfig.class,
     SnowflakePropertiesConfig.class,
     SwaggerPropertiesConfig.class
 })

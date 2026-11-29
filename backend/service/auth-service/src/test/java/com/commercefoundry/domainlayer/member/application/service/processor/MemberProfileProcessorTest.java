@@ -13,9 +13,11 @@ import com.commercefoundry.domainlayer.member.application.command.MemberProfileU
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.info.MemberProfileInfo;
+import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSource;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.properties.AgreementProperties;
@@ -48,13 +50,17 @@ class MemberProfileProcessorTest {
     @Mock
     private SnowflakeIdGenerator snowflakeIdGenerator;
 
+    @Mock
+    private MarketingConsentEventPort marketingConsentEventPort;
+
     private MemberProfileProcessor processor;
 
     @BeforeEach
     void setUp() {
         // #230 C2: 마케팅 동의 규칙을 동의 화면과 같은 Processor 로 돌린다 — 아래 기존 단언은 그대로다(회귀 없음)
         processor = new MemberProfileProcessor(memberRepositoryPort,
-            new MarketingConsentProcessor(memberRepositoryPort, memberAgreementRepositoryPort, snowflakeIdGenerator, AGREEMENT_PROPERTIES, java.time.Clock.systemUTC()));
+            new MarketingConsentProcessor(memberRepositoryPort, memberAgreementRepositoryPort, snowflakeIdGenerator, AGREEMENT_PROPERTIES, java.time.Clock.systemUTC(),
+                marketingConsentEventPort));
     }
 
     @Nested
@@ -139,6 +145,9 @@ class MemberProfileProcessorTest {
             MemberProfileInfo info = processor.updateProfile(MEMBER_ID, new MemberProfileUpdateCommand(null, null, false));
 
             verify(memberAgreementRepositoryPort).appendAll(List.of(new MemberAgreement(9001L, MEMBER_ID, AgreementType.MARKETING, false, "marketing-2026-10")));
+            // 내 정보 수정의 철회도 처리 결과 통지 이벤트를 남긴다 (#230 C3a)
+            verify(marketingConsentEventPort).changed(List.of(new MemberAgreement(9001L, MEMBER_ID, AgreementType.MARKETING, false, "marketing-2026-10")),
+                MarketingConsentSource.PROFILE);
             verify(memberRepositoryPort).incrementVersion(MEMBER);
             verify(memberRepositoryPort, never()).save(any());
             assertThat(info.marketingAgreed()).isFalse();

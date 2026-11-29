@@ -2,14 +2,18 @@ package com.commercefoundry.domainlayer.member.application.service.processor;
 
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
+import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.SocialIdentityRepositoryPort;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSource;
+import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProfile;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.SignUpAgreements;
 import com.commercefoundry.global.properties.AgreementProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -25,6 +29,7 @@ public class SocialMemberProcessor {
     private final AgreementProperties agreementProperties;
     private final SnowflakeIdGenerator ids;
     private final PasswordEncoder passwordEncoder;
+    private final MarketingConsentEventPort marketingConsentEvents;
 
     @Transactional(readOnly = true)
     public Optional<Member> find(SocialProfile profile) {
@@ -70,11 +75,14 @@ public class SocialMemberProcessor {
         Member member = memberRepository.save(Member.signUp(ids.generateId(), email, passwordHash, name, null));
         identityRepository.append(ids.generateId(), member.id(), profile.provider(), profile.subject());
         AgreementProperties.Versions versions = agreementProperties.versions();
-        agreementsRepository.appendAll(agreements.toHistory(member.id(), ids::generateId, type -> switch (type) {
+        List<MemberAgreement> history = agreements.toHistory(member.id(), ids::generateId, type -> switch (type) {
             case TERMS_OF_SERVICE -> versions.termsOfService();
             case PRIVACY_POLICY -> versions.privacyPolicy();
             case MARKETING, MARKETING_NIGHT -> versions.marketing();
-        }));
+        });
+        agreementsRepository.appendAll(history);
+        // 가입 때의 광고성 정보 동의 · 거부도 처리 결과 통지 대상이다(#230 C3a) — 같은 트랜잭션의 outbox 에 남긴다
+        marketingConsentEvents.changed(history, MarketingConsentSource.SOCIAL_SIGN_UP);
         return member;
     }
 }

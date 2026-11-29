@@ -50,3 +50,9 @@ auth:
     retention:
       # 보관 정리가 컨텍스트를 공유하는 다른 테스트의 행을 지우지 않게 첫 실행을 미룬다 — 빈 · 스케줄 등록은 그대로 검증된다
       initial-delay: 24h
+
+# 메시징은 끈다 — outbox 행은 저장되고 릴레이 · Kafka 접속은 하지 않는다 (#230 C3a)
+commerce:
+  messaging:
+    enabled: false
+    namespace: commerce-foundry.test

@@ -1,5 +1,10 @@
 dependencies {
     implementation project(':core:common-core')
+    // 광고성 정보 수신 동의 · 철회 이벤트 outbox · 릴레이 (#230 C3a, core/messaging-core/README.md)
+    implementation project(':core:messaging-core')
+    // outbox 릴레이 · 정리의 단일 실행 락(auth.shedlock). messaging-core 의 의존은 전이되지 않아 여기서 선언한다
+    implementation "net.javacrumbs.shedlock:shedlock-core:${rootProject.ext.shedlockVersion}"
+    implementation "net.javacrumbs.shedlock:shedlock-provider-jdbc:${rootProject.ext.shedlockVersion}"
     implementation project(':core:persistence-core')
     // refresh 토큰 저장 · 회전과 로그아웃 차단 목록 쓰기 (StringRedisTemplate · 기동 가드)
     implementation project(':core:redis-core')
@@ -42,6 +47,8 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-testcontainers'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
     testImplementation 'org.testcontainers:testcontainers-postgresql'
+    // outbox SPI 계약(OutboxStoreContract) — 테스트 클래스패스에만 들어간다 (#230 C3a)
+    testImplementation testFixtures(project(':core:messaging-core'))
 }
 
 tasks.named('test') {
