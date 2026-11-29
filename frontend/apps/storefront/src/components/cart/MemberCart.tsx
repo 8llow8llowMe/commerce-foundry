@@ -3,11 +3,12 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDictionary, useFormatMoney } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { cartErrorText } from '@/lib/cart/cart-errors';
 import { memberLineView } from '@/lib/cart/line-view';
+import { afterCartMerge } from '@/lib/cart/merge-signal';
 import { CART_PATH, type CartResponse } from '@/lib/cart/types';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { CartLineItem } from './CartLineItem';
@@ -15,7 +16,7 @@ import { CartLineItem } from './CartLineItem';
 /**
  * 회원 장바구니(`/api/v1/carts/me`). 가격 · 상태 · 합계는 조회 시점의 서버 값이고, 수량 변경 · 삭제는 갱신된 장바구니 전체를 돌려받아 바꿔 끼운다.
  * 401(세션 끝남)이면 화면을 다시 그려 비회원 장바구니로 내려간다. 429 는 Retry-After 동안 줄 버튼을 막는다.
- * `refreshKey` 가 바뀌면 다시 읽는다 — 로그인 직후 병합이 끝났을 때.
+ * `refreshKey` 가 바뀌면 다시 읽는다 — 로그인 직후 병합이 끝났을 때. 진행 중인 병합이 있으면 끝난 뒤 읽는다(#876).
  */
 export function MemberCart({
   refreshKey,
@@ -48,16 +49,26 @@ export function MemberCart({
     [router, cooldown, t],
   );
 
-  const fetchCart = useCallback(
-    () =>
-      apiFetch<CartResponse>(CART_PATH).then(setCart, (cause: unknown) => {
+  // 마지막 요청만 반영한다 — 병합 전에 나간 읽기 응답이 늦게 와 병합 뒤 상태를 덮지 않게(#876)
+  const requestSeq = useRef(0);
+
+  const fetchCart = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return afterCartMerge(() => apiFetch<CartResponse>(CART_PATH)).then(
+      (next) => {
+        if (seq !== requestSeq.current) return;
+        setLoadFailed(false);
+        setCart(next);
+      },
+      (cause: unknown) => {
+        if (seq !== requestSeq.current) return;
         if (cause instanceof ApiError && cause.kind === 'unauthorized') {
           setSignedOut(true);
           router.refresh();
         } else setLoadFailed(true);
-      }),
-    [router],
-  );
+      },
+    );
+  }, [router]);
 
   useEffect(() => {
     void fetchCart();
@@ -73,7 +84,10 @@ export function MemberCart({
     setBusy(true);
     setError(null);
     try {
-      setCart(await apiFetch<CartResponse>(`${CART_PATH}${path}`, init));
+      const next = await apiFetch<CartResponse>(`${CART_PATH}${path}`, init);
+      // 바뀐 장바구니 전체가 가장 새 값이다 — 앞서 나간 읽기 응답이 덮지 않게 한다
+      requestSeq.current += 1;
+      setCart(next);
     } catch (cause) {
       handleError(cause);
     } finally {

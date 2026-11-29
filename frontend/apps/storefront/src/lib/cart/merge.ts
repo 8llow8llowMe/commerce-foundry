@@ -2,9 +2,6 @@ import { ApiError } from '@cf/api-client';
 import { normalizeOptions, type LocalCartLine } from './local-cart';
 import { CART_MAX_LINES, type CartItemRequest, type CartMergeResponse } from './types';
 
-/** 병합이 끝나 회원 장바구니가 바뀌었음을 알리는 창 이벤트 — 장바구니 화면이 다시 읽는다 */
-export const CART_MERGED_EVENT = 'cf:cart-merged';
-
 /** 병합으로 보낼 줄 — 오래 담은 것부터 50줄(BE 상한). 나머지는 다음 병합에 간다 */
 export function mergeBatch(lines: LocalCartLine[]): LocalCartLine[] {
   return [...lines].sort((a, b) => a.addedAt - b.addedAt).slice(0, CART_MAX_LINES);
