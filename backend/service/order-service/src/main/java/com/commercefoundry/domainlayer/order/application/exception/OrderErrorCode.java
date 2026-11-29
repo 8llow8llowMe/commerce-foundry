@@ -164,6 +164,15 @@ public enum OrderErrorCode {
     CANCELLATION_ALREADY_REJECTED("ORDER_055", "취소 요청이 거절된 주문은 다시 취소할 수 없습니다. 고객센터에 문의해 주세요.", HttpStatus.CONFLICT),
     /** 결제 반영 재고 복원 현황 관측(#808, operations internal)의 DB 조회 · 트랜잭션 실패 — 관측 불가이지 0 건이 아니다(056 은 #684 예약). */
     PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE("ORDER_057", "재고 복원 현황을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** 리포트용 주문 매출 집계(#220, operations internal)의 기간 위반 — 시작이 종료보다 앞서지 않거나 31일을 넘는다(정확히 31일은 허용). */
+    SALES_SUMMARY_PERIOD_INVALID("ORDER_058", "집계 기간이 올바르지 않습니다. 시작은 종료보다 앞서야 하고 기간은 31일 이하여야 합니다.", HttpStatus.BAD_REQUEST),
+    /** 리포트용 주문 매출 집계(#220)의 DB 조회 · 트랜잭션 실패 — 집계 불가이지 0 원이 아니다. */
+    SALES_SUMMARY_UNAVAILABLE("ORDER_059", "주문 매출 집계를 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /**
+     * 리포트용 주문 매출 집계(#220)가 합칠 수 없는 기록을 만났다 — 합계가 long 범위를 넘거나, 환불 통화가 주문 통화와 다르거나, 그룹 환불액이 그룹 결제 총액을
+     * 넘거나, 결제 그룹 없는 클레임 묶음이 나오거나, 방금 센 상품의 이름을 같은 스냅숏에서 못 읽었다. 부분 그룹을 내지 않고 요청 전체가 실패한다.
+     */
+    SALES_SUMMARY_INCONSISTENT("ORDER_060", "주문 매출을 집계할 수 없는 기록이 있습니다. 시스템 관리자에게 확인을 요청해 주세요.", HttpStatus.INTERNAL_SERVER_ERROR),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
