@@ -333,6 +333,79 @@
     comment on column payment.payment_webhook_inbox.payment_id is
         '로컬 결제 아이디 (FK: payment.id)';
 
+    create table payment.pg_settlement_item (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        amount bigint not null,
+        approved_at timestamp(6) with time zone,
+        canceled boolean not null,
+        collected_at timestamp(6) with time zone not null,
+        currency varchar(3) not null check ((currency in ('KRW','USD'))),
+        fee_amount bigint not null,
+        method varchar(30) check ((method in ('CARD','EASY_PAY','TRANSFER','VIRTUAL_ACCOUNT','MOBILE_PHONE','GIFT_CERTIFICATE','OTHER'))),
+        paid_out_date date,
+        pay_out_amount bigint not null,
+        payment_key varchar(200) not null,
+        pg_order_id varchar(64),
+        sold_date date not null,
+        transaction_key varchar(64) not null,
+        primary key (id),
+        constraint uk_pg_settlement_item_transaction_key unique (transaction_key),
+        constraint ck_pg_settlement_item_amount_sign check ((canceled = true and amount <= 0) or (canceled = false and amount >= 0))
+    );
+
+    comment on table payment.pg_settlement_item is
+        'PG 정산 거래 (거래 1건 = 1행, 같은 거래키 재수집은 갱신)';
+
+    comment on column payment.pg_settlement_item.id is
+        '정산 거래 아이디 (Snowflake)';
+
+    comment on column payment.pg_settlement_item.created_at is
+        '생성 시각';
+
+    comment on column payment.pg_settlement_item.updated_at is
+        '수정 시각';
+
+    comment on column payment.pg_settlement_item.amount is
+        '거래 금액 (최소 화폐 단위) — 승인 양수, 취소 음수로 정규화';
+
+    comment on column payment.pg_settlement_item.approved_at is
+        'PG 승인 시각. 없으면 null';
+
+    comment on column payment.pg_settlement_item.canceled is
+        '취소 거래인가';
+
+    comment on column payment.pg_settlement_item.collected_at is
+        '처음 수집했거나 내용이 마지막으로 바뀐 수집 시각 (같은 내용 재수집은 바꾸지 않는다)';
+
+    comment on column payment.pg_settlement_item.currency is
+        '거래 · 수수료 · 지급 금액 통화';
+
+    comment on column payment.pg_settlement_item.fee_amount is
+        '수수료 합계 (fees 공급가 합, 최소 화폐 단위). 저장 · 합계만 한다';
+
+    comment on column payment.pg_settlement_item.method is
+        '결제수단. 모르는 값은 OTHER, 없으면 null';
+
+    comment on column payment.pg_settlement_item.paid_out_date is
+        '지급 예정일. 없으면 null';
+
+    comment on column payment.pg_settlement_item.pay_out_amount is
+        '지급 금액 (최소 화폐 단위). 저장 · 합계만 한다';
+
+    comment on column payment.pg_settlement_item.payment_key is
+        'PG 결제키 (결제 기록 payment.payment_key 와 맞춘다 — FK 아님)';
+
+    comment on column payment.pg_settlement_item.pg_order_id is
+        'PG 주문번호 (결제 시도 아이디 문자열). 없으면 null';
+
+    comment on column payment.pg_settlement_item.sold_date is
+        'PG 매출일 (KST 날짜)';
+
+    comment on column payment.pg_settlement_item.transaction_key is
+        'PG 거래키';
+
     create table payment.processed_event (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
@@ -368,6 +441,151 @@
 
     comment on column payment.processed_event.processed_at is
         '처리 시각 — 보존 기간 정리 기준';
+
+    create table payment.settlement_day (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        collected_at timestamp(6) with time zone,
+        currency varchar(3) not null check ((currency in ('KRW','USD'))),
+        fee_total bigint not null,
+        item_count integer not null,
+        mismatch_count integer not null,
+        pay_out_total bigint not null,
+        pg_amount_total bigint not null,
+        reconciled_at timestamp(6) with time zone,
+        run_id bigint,
+        run_started_at timestamp(6) with time zone,
+        sold_date date not null,
+        status varchar(20) not null check ((status in ('COLLECTING','COLLECTED','RECONCILED','FAILED'))),
+        version bigint not null,
+        primary key (id),
+        constraint uk_settlement_day_sold_date_currency unique (sold_date, currency),
+        constraint ck_settlement_day_counts_non_negative check (item_count >= 0 and mismatch_count >= 0),
+        constraint ck_settlement_day_run_pair check ((run_id is null and run_started_at is null) or (run_id is not null and run_started_at is not null)),
+        constraint ck_settlement_day_status_times check ((status <> 'COLLECTING' or run_id is not null) and (status <> 'COLLECTED' or collected_at is not null) and (status <> 'RECONCILED' or (collected_at is not null and reconciled_at is not null)))
+    );
+
+    comment on table payment.settlement_day is
+        'PG 매출일 하루 · 통화별 정산 요약 (수집 · 대사 상태)';
+
+    comment on column payment.settlement_day.id is
+        '매출일 요약 아이디 (Snowflake)';
+
+    comment on column payment.settlement_day.created_at is
+        '생성 시각';
+
+    comment on column payment.settlement_day.updated_at is
+        '수정 시각';
+
+    comment on column payment.settlement_day.collected_at is
+        '마지막 수집 성공 시각. 한 번도 수집하지 못했으면 null';
+
+    comment on column payment.settlement_day.currency is
+        '요약 통화 (지금은 KRW 만)';
+
+    comment on column payment.settlement_day.fee_total is
+        '마지막 수집의 수수료 합 (최소 화폐 단위)';
+
+    comment on column payment.settlement_day.item_count is
+        '마지막 수집의 거래 수 (요약 통화 거래만)';
+
+    comment on column payment.settlement_day.mismatch_count is
+        '마지막 대사가 본 결제들의 미해결(OPEN) 불일치 수';
+
+    comment on column payment.settlement_day.pay_out_total is
+        '마지막 수집의 지급 금액 합 (최소 화폐 단위)';
+
+    comment on column payment.settlement_day.pg_amount_total is
+        '마지막 수집의 거래 금액 합 (최소 화폐 단위, 승인 + 취소 -)';
+
+    comment on column payment.settlement_day.reconciled_at is
+        '마지막 대사 시각. 한 번도 대사하지 않았으면 null';
+
+    comment on column payment.settlement_day.run_id is
+        '이 행을 마지막으로 잡은 실행 아이디 (Snowflake). COLLECTING 이면 필수';
+
+    comment on column payment.settlement_day.run_started_at is
+        '그 실행이 잡은 시각 (리스 기준). run_id 와 함께 있거나 함께 없다';
+
+    comment on column payment.settlement_day.sold_date is
+        'PG 매출일 (KST 날짜)';
+
+    comment on column payment.settlement_day.status is
+        '정산 상태 (COLLECTING / COLLECTED / RECONCILED / FAILED)';
+
+    comment on column payment.settlement_day.version is
+        '낙관적 락 버전';
+
+    create table payment.settlement_mismatch (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        actual_amount bigint not null,
+        currency varchar(3) not null check ((currency in ('KRW','USD'))),
+        detected_at timestamp(6) with time zone not null,
+        expected_amount bigint not null,
+        type varchar(30) not null check ((type in ('AMOUNT','STATUS','MISSING_IN_PG','MISSING_IN_LEDGER','CANCEL_TOTAL'))),
+        payment_id bigint,
+        payment_key varchar(200) not null,
+        resolution varchar(30) check ((resolution in ('AUTO_CLEARED'))),
+        resolved_at timestamp(6) with time zone,
+        sold_date date not null,
+        status varchar(20) not null check ((status in ('OPEN','RESOLVED'))),
+        version bigint not null,
+        primary key (id),
+        constraint uk_settlement_mismatch_payment_key_type unique (payment_key, type),
+        constraint ck_settlement_mismatch_resolution_status check ((status = 'OPEN' and resolution is null and resolved_at is null) or (status = 'RESOLVED' and resolution is not null and resolved_at is not null)),
+        constraint ck_settlement_mismatch_payment_id_type check ((type = 'MISSING_IN_LEDGER' and payment_id is null) or (type <> 'MISSING_IN_LEDGER' and payment_id is not null))
+    );
+
+    comment on table payment.settlement_mismatch is
+        '정산 대사 불일치 (결제키 · 종류마다 한 행)';
+
+    comment on column payment.settlement_mismatch.id is
+        '불일치 아이디 (Snowflake)';
+
+    comment on column payment.settlement_mismatch.created_at is
+        '생성 시각';
+
+    comment on column payment.settlement_mismatch.updated_at is
+        '수정 시각';
+
+    comment on column payment.settlement_mismatch.actual_amount is
+        'PG 쪽 금액 (최소 화폐 단위, 음수일 수 있다)';
+
+    comment on column payment.settlement_mismatch.currency is
+        '금액 통화';
+
+    comment on column payment.settlement_mismatch.detected_at is
+        '마지막으로 발견한 시각';
+
+    comment on column payment.settlement_mismatch.expected_amount is
+        '우리 기록 쪽 금액 (최소 화폐 단위)';
+
+    comment on column payment.settlement_mismatch.type is
+        '불일치 종류 (AMOUNT / STATUS / MISSING_IN_PG / MISSING_IN_LEDGER / CANCEL_TOTAL)';
+
+    comment on column payment.settlement_mismatch.payment_id is
+        '결제 시도 아이디 (FK: payment.id). 결제 기록 누락(MISSING_IN_LEDGER)이면 null';
+
+    comment on column payment.settlement_mismatch.payment_key is
+        'PG 결제키';
+
+    comment on column payment.settlement_mismatch.resolution is
+        '닫은 방법 (AUTO_CLEARED). OPEN 이면 null';
+
+    comment on column payment.settlement_mismatch.resolved_at is
+        '닫은 시각. OPEN 이면 null';
+
+    comment on column payment.settlement_mismatch.sold_date is
+        '처음 발견한 대사의 PG 매출일 (KST 날짜)';
+
+    comment on column payment.settlement_mismatch.status is
+        '처리 상태 (OPEN / RESOLVED)';
+
+    comment on column payment.settlement_mismatch.version is
+        '낙관적 락 버전';
 
     create table payment.shedlock (
         name varchar(64) not null,
@@ -424,6 +642,12 @@
 
     create index idx_payment_webhook_inbox_state_available_at_id
        on payment.payment_webhook_inbox (state, available_at, id);
+
+    create index idx_pg_settlement_item_payment_key
+       on payment.pg_settlement_item (payment_key);
+
+    create index idx_pg_settlement_item_sold_date
+       on payment.pg_settlement_item (sold_date);
 
     create index idx_processed_event_processed_at
        on payment.processed_event (processed_at);

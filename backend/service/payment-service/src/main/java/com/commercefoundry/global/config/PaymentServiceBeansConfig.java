@@ -3,6 +3,7 @@ package com.commercefoundry.global.config;
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.global.properties.PaymentGateProperties;
 import com.commercefoundry.global.properties.PaymentRecoveryProperties;
+import com.commercefoundry.global.properties.PaymentSettlementProperties;
 import com.commercefoundry.messaging.config.MessagingConfigurer;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.config.SnowflakeConfigurer;
@@ -47,6 +48,12 @@ public class PaymentServiceBeansConfig {
         DataSource dataSource, PaymentGateProperties paymentGateProperties, PaymentRecoveryProperties recovery
     ) {
         return new PaymentOutboxSchemaGuard(dataSource, paymentGateProperties, recovery.enabled());
+    }
+
+    /** 정산 대사를 켰으면 정산 테이블 · 칼럼이 있어야 기동한다 (#219, {@code payment-guide.md} §10). 꺼져 있으면 DB 를 보지 않는다. */
+    @Bean
+    public PaymentSettlementSchemaGuard paymentSettlementSchemaGuard(DataSource dataSource, PaymentSettlementProperties paymentSettlementProperties) {
+        return new PaymentSettlementSchemaGuard(dataSource, paymentSettlementProperties);
     }
 
     /** 결제 기한 판정 · 승인 시작 시각의 기준 시계 (UTC). */

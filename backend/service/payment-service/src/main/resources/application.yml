@@ -125,6 +125,10 @@ payment:
   enabled: false
   prepare:
     min-remaining: 10m
+  # PG 정산 수집 · 대사(#219, payment-guide.md §10) — 기본 꺼짐. 켜면 기동 때 정산 테이블 · 칼럼을 확인한다(PaymentSettlementSchemaGuard).
+  # 정산 조회 응답 계약(미확인 가정)을 고객사 · 토스와 확인하고 운영 DDL 을 적용한 뒤에만 켠다. 대사 실행 진입(#219 후속)도 꺼져 있으면 DB · PG 전에 거절한다
+  settlement:
+    enabled: ${PAYMENT_SETTLEMENT_ENABLED:false}
 
 # 토스페이먼츠 (payment-guide.md §2). 키 형식 · 프로파일 조건은 TossPaymentsStartupGuard 가 기동 때 본다
 toss:
