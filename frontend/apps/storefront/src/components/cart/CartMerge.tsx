@@ -7,7 +7,8 @@ import { useSignedIn } from '@/components/auth/SessionProvider';
 import { useDictionary } from '@/components/i18n/LocaleProvider';
 import { fill } from '@/lib/i18n/format';
 import { readLocalCart, removeMergedLines } from '@/lib/cart/local-cart';
-import { CART_MERGED_EVENT, mergeLocalCart, type MergeResult } from '@/lib/cart/merge';
+import { mergeLocalCart, type MergeResult } from '@/lib/cart/merge';
+import { markCartMerged, trackCartMerge } from '@/lib/cart/merge-signal';
 import type { CartMergeResponse } from '@/lib/cart/types';
 
 const MERGE_LOCK = 'cf-cart-merge';
@@ -45,16 +46,20 @@ export function CartMerge() {
 
   useEffect(() => {
     if (!signedIn || readLocalCart().length === 0) return;
+    // 실제로 도는 병합만 진행 중으로 등록해 장바구니 화면이 병합이 끝난 뒤 읽게 한다(#876) — 이 화면에서 시작해
+    // /cart 로 옮겨 가도 같다. 잠금을 못 잡아 건너뛴 실행(null)은 등록하지 않는다 — 진행 중인 병합을 가리지 않게
     void runMergeOnce(() =>
-      mergeLocalCart({
-        read: readLocalCart,
-        remove: removeMergedLines,
-        post: (items) =>
-          apiFetch<CartMergeResponse>('/api/v1/carts/me/merge', {
-            method: 'POST',
-            json: { items },
-          }),
-      }),
+      trackCartMerge(
+        mergeLocalCart({
+          read: readLocalCart,
+          remove: removeMergedLines,
+          post: (items) =>
+            apiFetch<CartMergeResponse>('/api/v1/carts/me/merge', {
+              method: 'POST',
+              json: { items },
+            }),
+        }),
+      ),
     ).then((result) => {
       if (!result) return;
       if (result.kind === 'signedOut') {
@@ -62,7 +67,7 @@ export function CartMerge() {
         return;
       }
       if (result.kind === 'merged' || result.kind === 'invalid' || result.kind === 'unknown') {
-        window.dispatchEvent(new Event(CART_MERGED_EVENT));
+        markCartMerged();
       }
       if (result.kind === 'merged' && result.skipped > 0) {
         setNotice(fill(t.mergeSkipped, { count: result.skipped }));
