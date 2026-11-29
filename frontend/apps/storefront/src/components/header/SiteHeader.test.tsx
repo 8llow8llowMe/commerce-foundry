@@ -41,6 +41,39 @@ describe('SiteHeader', () => {
     expect(html).toMatch(/aria-label="장바구니"/);
   });
 
+  it('게시한 로고가 있으면 홈 링크 안에 이미지로, 대체 텍스트를 붙인다. 패널 제목은 텍스트 그대로다 (#601)', () => {
+    const url = '/api/v1/store/brand-assets/images/3/LOGO/a1b2c3d4-0000-4000-8000-000000000001';
+    const html = renderToStaticMarkup(
+      <SiteHeader
+        brandName="ACME"
+        logo={{ url, altText: '에이씨엠이 로고' }}
+        navigation={NAV}
+        labels={ko.header}
+        languages={[]}
+        signedIn={false}
+      />,
+    );
+    expect(html).toMatch(
+      new RegExp(`<a [^>]*href="/"[^>]*><img src="${url}" alt="에이씨엠이 로고"[^>]*/></a>`),
+    );
+    expect(html).not.toMatch(/<a [^>]*href="\/"[^>]*>ACME<\/a>/);
+    expect(html).toMatch(/<dialog[\s\S]*>ACME</);
+  });
+
+  it('로고 대체 텍스트가 비었으면 쇼핑몰 이름을 대체 텍스트로 쓴다', () => {
+    const html = renderToStaticMarkup(
+      <SiteHeader
+        brandName="ACME"
+        logo={{ url: '/api/v1/store/brand-assets/images/3/LOGO/x', altText: '' }}
+        navigation={NAV}
+        labels={ko.header}
+        languages={[]}
+        signedIn={false}
+      />,
+    );
+    expect(html).toContain('alt="ACME"');
+  });
+
   it('검색 화면이 없는 동안 검색 링크를 그리지 않는다 (#836)', () => {
     const html = render();
     expect(html).not.toContain('/search');

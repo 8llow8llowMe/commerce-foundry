@@ -162,12 +162,17 @@ export function forwardHeaders(source: Headers, accessToken: string | null): Hea
   return headers;
 }
 
+/**
+ * 게이트웨이 응답을 브라우저로. BFF 가 쿠키(재발급 토큰 · 지우기)를 심는 응답은 서비스가 public 캐시를 허락했어도
+ * `private, no-store` 로 덮는다 — 공개 이미지(`max-age=300, public`, #601) 같은 응답이 토큰 Set-Cookie 와 함께 공유 캐시에 저장되지 않게.
+ */
 export function relay(upstream: Response, setCookies: string[]): Response {
   const headers = new Headers();
   upstream.headers.forEach((value, name) => {
     if (!DROP_RESPONSE_HEADERS.has(name)) headers.set(name, value);
   });
   for (const cookie of setCookies) headers.append('set-cookie', cookie);
+  if (setCookies.length > 0) headers.set('cache-control', 'private, no-store');
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
