@@ -335,12 +335,21 @@ class SizeChartGenerationRegistrationH2Test {
             return result;
         }).when(receipts).findByDraftId(anyLong());
         try (var executor = Executors.newFixedThreadPool(2)) {
-            List<Callable<Object>> calls = List.of(() -> attempt(original), () -> attempt(reloaded));
+            long started = System.nanoTime();
+            List<Callable<Object>> calls = List.of(() -> timed(original, started), () -> timed(reloaded, started));
             var tasks = calls.stream().map(executor::submit).toList();
-            Object first = tasks.get(0).get(20, TimeUnit.SECONDS);
-            Object second = tasks.get(1).get(20, TimeUnit.SECONDS);
+            Object[] firstTimed = (Object[]) tasks.get(0).get(20, TimeUnit.SECONDS);
+            Object[] secondTimed = (Object[]) tasks.get(1).get(20, TimeUnit.SECONDS);
+            Object first = firstTimed[0];
+            Object second = secondTimed[0];
+            // #870 · #857: 경합 결과가 어긋나면 어느 경로였는지(둘 다 성공 · 둘 다 409 · 한쪽 503)와 각 호출의 끝난 시각을 실패 메시지에 남긴다.
+            String outcome = "first=%s@%dms second=%s@%dms reads=%d jobs=%d outbox=%d".formatted(
+                describe(first), (long) firstTimed[1], describe(second), (long) secondTimed[1], reads.get(), jobs.count(), outbox.count());
+            // CI 는 단언 메시지를 로그에 싣지 않는다 — build.gradle onOutput 이 이 줄을 올린다(ID · 개인정보 없음).
+            System.out.println("SIZE_CHART_RACE conflict=" + conflict + " " + outcome);
             if (conflict) {
-                assertThat(List.of(first, second)).filteredOn(value -> value == SizeChartGenerationErrorCode.INPUT_CONFLICT).hasSize(1);
+                assertThat(List.of(first, second)).as(outcome)
+                    .filteredOn(value -> value == SizeChartGenerationErrorCode.INPUT_CONFLICT).hasSize(1);
             } else {
                 assertThat(first).isInstanceOf(
                     SizeChartGenerationRegistrationResponse.class);
@@ -350,6 +359,15 @@ class SizeChartGenerationRegistrationH2Test {
         assertThat(jobs.count()).isEqualTo(1);
         assertThat(outbox.count()).isEqualTo(1);
         assertThat(reads.get()).isGreaterThanOrEqualTo(3);
+    }
+
+    private Object[] timed(SizeChartGenerationRegisterCommand command, long started) {
+        Object result = attempt(command);
+        return new Object[] {result, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)};
+    }
+
+    private static String describe(Object result) {
+        return result instanceof SizeChartGenerationRegistrationResponse response ? "registered(" + response.jobId() + ")" : String.valueOf(result);
     }
 
     private Object attempt(SizeChartGenerationRegisterCommand command) {
