@@ -470,6 +470,44 @@ OrderPaymentSummaryProcessor` 다.
   - 상한 100자는 **코드포인트**로 센다(토스페이먼츠 `orderName` 상한). 넘으면 **첫 줄 상품명을 먼저 잘라** 접미사 `" 외 N건"` 을 지키고, 자른 끝 공백은 지운다.
     서로게이트 쌍(이모지) 가운데서 자르지 않는다. 결합 문자 · ZWJ 이모지 같은 자소 묶음은 코드포인트 경계에서 갈릴 수 있다.
 
+### 2-6. 리포트용 주문 매출 집계 internal (#220)
+
+operations-service 가 하루 단위로 불러 일별 매출 요약에 쌓는 읽기 전용 집계다. 진입은 `OrderSalesSummaryInternalController → OrderSalesSummaryInternalUseCase →
+OrderSalesSummaryInternalFacade → OrderSalesSummaryProcessor → OrderSalesSummaryQueryPort(OrderSalesSummaryQueryAdapter · QueryDSL)` 다.
+계약 · 오류 코드는 `api-design-guide.md` §1-3 "주문 매출 집계", 허용 호출자는 `security-guide.md` §9 다.
+
+정의 v1 (`definitionVersion = "v1"` — 아래 정의가 바뀌면 올린다):
+
+- **대상 주문(코호트)은 결제 승인 시각으로 정한다.** `order_payment.result = PAID` 이고 `approved_at ∈ [from, to)`(UTC) 인 결제 반영 기록의 주문이다.
+  `paid_order_id` 유니크라 주문당 한 행이다. 거절 기록(`REJECTED_*`)은 승인 시각이 구간 안이어도 대상이 아니다.
+- **현재 주문 상태로 판정하지 않는다.** `orders.status = PAID` 로 거르면 결제 뒤 상품 준비 · 배송 · 구매 확정 · 취소 · 반품으로 넘어간 주문이 그날 매출에서 빠진다.
+  결제가 승인된 날의 매출로 세고, 돌려준 돈은 환불액으로 따로 뺀다.
+- **금액은 주문 스냅숏이다.** `items_amount` · `shipping_fee_amount` · `total_amount`(= gross) 를 (통화, 배송 범위)별로 DB 에서 decimal 로 합산하고
+  long 으로 정확히 바꾼다. 통화는 환산하지 않고 섞지 않는다 — KRW · USD 는 다른 그룹이다.
+- **환불액(`refundedAmount`)** 은 코호트 주문의 클레임 중 환불이 기록된 상태(`REFUNDED` · `RESTORATION_FAILED` · `COMPLETED`, `Claim#refundRecordedStatuses`)의
+  `expected_refund_amount` 합이다. 접수 · 승인(환불 대기) · 환불 실패 · 거절은 0 이다. `netAmount = grossAmount − refundedAmount`.
+  환불 통화가 주문 통화와 다르면(도메인상 불가능한 기록) 빼거나 섞지 않고 요청 전체를 500 `ORDER_060` 으로 실패시킨다. 그룹의 환불액 합이 그룹 gross 를 넘을 때도 같다
+  — 그룹 단위 검사라 한 주문의 과다 환불을 다른 주문 매출이 가릴 수 있다. 주문당 환불 상한은 클레임 쓰기 경로(환불 산식)가 지킨다.
+  환불액은 예상 환불액(`expected_refund_amount`) 기준이다 — PG 실제 취소액과의 대사는 정산(#219) 몫이다.
+- **취소 · 반품 주문 수**는 코호트 주문 중 거절(`REJECTED`)이 아닌 그 유형의 클레임이 하나라도 있는 주문 수다(주문 기준 distinct — 한 주문의 클레임 둘은 하나).
+- **코호트 지표라 과거 수치가 바뀔 수 있다.** 환불 · 취소 · 반품은 "그 날 결제된 주문에 지금까지 쌓인 클레임"이다. 나중에 클레임이 생기거나 환불이 확정되면
+  같은 과거 구간을 다시 읽은 값이 달라진다. 소비자는 다시 읽어 덮어쓰거나 버전과 함께 저장한다.
+- **상품 행**은 코호트 주문 항목의 (상품, 줄 통화)별 수량 합 · 줄 금액 합 · 주문 수(distinct)이고, 상품명은 그 묶음에서 가장 최근(아이디가 가장 큰) 주문 항목의
+  주문 시점 이름이다. **통화마다 따로** 줄 금액 합 내림차순 · 상품 아이디 오름차순으로 **최대 1000행**을 읽고 통화 코드순으로 잇는다 — 원 · 센트 금액을 한 정렬에
+  섞으면 상한에서 USD 행이 체계적으로 먼저 빠지기 때문이다. 카테고리 합산에 전 상품이 필요해 상위 N 이 아니라 안전 상한이고, 어느 통화든 넘으면
+  그 통화는 1000행만 싣고 `productsTruncated = true` 다(한 행 더 읽어 판정). 주문 식별자는 싣지 않는다.
+
+질의는 그룹 · 환불 합계 · 유형별 클레임 주문 수 · 통화별 상품(+ 상품명 벌크 1회) 문장이고, 모두 `Processor` 의 읽기 전용
+`REPEATABLE_READ` 트랜잭션(timeout 5초)에서 같은 스냅숏으로 읽는다. 행마다 읽는 질의는 없다. DB · 트랜잭션 실패는 503 `ORDER_059` 이고 0 원으로 바꾸지 않는다.
+
+**스캔 주의** — `order_payment.approved_at` 에는 인덱스가 없어 결제 반영 기록을 훑는다. 31일 상한은 스캔 행 수를 줄이지 못한다. 이 PR 은 스키마를 바꾸지 않는다 —
+운영 데이터로 실행계획 · 지연 · timeout 빈도를 본 뒤 `(result, approved_at)` 인덱스를 검토한다.
+
+시험 — `OrderSalesSummaryInternalControllerTest`(operations 만 200 · no-store · 응답 모양, 31일 허용, 같은 시각 · 역순 · 31일 초과 058, 누락 199 · 형식 198, 060 봉투,
+다른 서비스 403 · 무토큰 · 사용자 토큰 401), `OrderSalesSummaryInternalFacadeTest`(그룹 · 환불 · 클레임 수 조합, 통화별 1000행 상한 · 잘림 표시, 환불 통화 불일치 · 환불 초과 · 그룹 없는 클레임 060,
+DB · 트랜잭션 실패 059), `OrderSalesSummaryQueryContract`(H2 · PostgreSQL: 승인 구간 경계 · 현재 상태 무관 · 거절 기록 제외, KRW · USD · 국내 · 해외 분리,
+상태별 환불 포함 여부 · 클레임 주문 distinct, 환불 통화 불일치 060, 상품 합산 · 정렬 · 최근 이름 · limit).
+
 ## 3. 재고
 
 재고는 product-service 의 SKU(상품 × 옵션 조합) 단위로 관리한다.

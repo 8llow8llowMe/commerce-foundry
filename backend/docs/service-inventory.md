@@ -135,6 +135,11 @@ operations-service의 PG 정산 대사 실행 권한(#219): payment-service가 `
 payment `settlement` 컨텍스트가 토스 정산 조회(별도 Feign `toss-settlements`, read 60초) · 거래 저장 · 결제 원장 대사 · 불일치 기록을 소유하고, operations 는 정기 작업으로
 매일 최근 7일을 날짜별로 차례로 부른다(PR2 — 호출 Feign · read timeout · 재시도는 그쪽). 기능 플래그 기본 OFF다. 규칙은 `payment-guide.md` §10.
 
+operations-service의 주문 매출 집계 읽기 권한(#220 PR1): order-service가
+`GET /internal/v1/orders/sales-summary?from=&to=`를 operations 전용으로 제공한다. 결제 승인 시각 기준 최대 31일 코호트의 통화 · 배송 범위별
+주문 수 · 스냅숏 금액 · 환불액 · 순매출 · 취소/반품 주문 수와 상품별 항목 합(최대 1000행)을 한 읽기 스냅숏으로 반환하며 주문 · 회원 식별자는 없다.
+정의는 `order-flow-guide.md` §2-6이다. operations 호출 구현 · 일별 요약 저장은 #220 후속 PR이다.
+
 operations-service의 payment outbox 원천 관측 권한(#477 A3a): payment-service의
 `GET /internal/v1/outbox-observations/ready`는 `SERVICE_operations-service`만 허용한다. 미래 예약을 제외한 발행 가능 미발행 건수·최소시각을
 단일 집계로 제공하며, operations 호출자·주기 수집·알림·해소 연결은 후속이다. [관측 계약](outbox-observation-guide.md)을 따른다.
