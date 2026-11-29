@@ -137,7 +137,7 @@ operations-service의 정상 승인 집계 읽기 권한(#550): payment-service�
 
 operations-service의 PG 정산 대사 실행 권한(#219): payment-service가 `POST /internal/v1/settlements/reconcile`(본문 매출일)을 operations 전용으로 제공한다.
 payment `settlement` 컨텍스트가 토스 정산 조회(별도 Feign `toss-settlements`, read 60초) · 거래 저장 · 결제 원장 대사 · 불일치 기록을 소유하고, operations 는 정기 작업으로
-매일 최근 7일을 날짜별로 차례로 부른다(PR2 — operations `settlementreconcile` 의 `SETTLEMENT_RECONCILE` 작업 · `SettlementReconcileClient` · 서킷 `payment-settlement`, 정기 실행은 플래너 기본 미등록). 기능 플래그는 payment · operations 모두 기본 OFF다. 규칙은 `payment-guide.md` §10.
+매일 최근 7일을 날짜별로 차례로 부른다(PR2 — operations `settlementreconcile` 의 `SETTLEMENT_RECONCILE` 작업 · `SettlementReconcileClient` · 서킷 `payment-settlement`, 정기 실행은 플래너 기본 미등록). 기능 플래그는 payment · operations 모두 기본 OFF다. 어드민이 기간을 등록하면(`POST /api/v1/admin/settlement-reconcile-jobs`, PR3c) 7일 이하 묶음마다 같은 작업을 payload 범위로 등록해 같은 방식으로 부른다. 규칙은 `payment-guide.md` §10.
 
 operations-service의 주문 매출 집계 읽기 권한(#220 PR1): order-service가
 `GET /internal/v1/orders/sales-summary?from=&to=`를 operations 전용으로 제공한다. 결제 승인 시각 기준 최대 31일 코호트의 통화 · 배송 범위별

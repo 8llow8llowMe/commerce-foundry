@@ -494,8 +494,10 @@ store:
   `SIZE_CHART_GENERATION` 핸들러·확정 결과를 소유한다. 범용 등록 API는 만들지 않는다. 두 서비스 호출은 Facade의 DB 트랜잭션 밖에서 하고,
   operations의 job·dispatch·영수증은 한 트랜잭션으로 저장한다. 완료 알림은 기존 `JobFinishedEvent`이며 초안 적용을 뜻하지 않는다.
   JSON 성공 확정은 워커·시도와 만료 전 lease를 함께 검사한다. 상세 실패·복구·보관 경계는 [ai-size-chart-guide.md](ai-size-chart-guide.md)다.
-- **정산 대사 작업 (#219 PR2)** — `settlementreconcile` 컨텍스트의 `SETTLEMENT_RECONCILE`(조회 권한 `SETTLEMENT_READ`)이 payment 의 정산 수집 · 대사 internal 을
-  어제부터 7일 전까지 최신부터 한 날짜씩 부른다. 호출 한 번이 최악 약 13분이라 Feign read timeout 15분 · 전용 서킷 `payment-settlement` 이고, 핸들러 옵션은 리스 기본(5분)·`maxRunDuration` 2시간·동시 1건이다.
+- **정산 대사 작업 (#219 PR2 · PR3c)** — `settlementreconcile` 컨텍스트의 `SETTLEMENT_RECONCILE`(조회 권한 `SETTLEMENT_READ`)이 payment 의 정산 수집 · 대사 internal 을
+  최신부터 한 날짜씩 부른다. 대사할 날짜는 payload 가 정한다 — `{}`(정기 플래너)면 어제부터 7일 전, `{"from":"yyyy-MM-dd","to":"yyyy-MM-dd"}`(어드민 재대사 등록, PR3c)면 그 범위를 종료일부터 본다.
+  **한 작업은 7일 이하**라 어드민 등록(`POST /api/v1/admin/settlement-reconcile-jobs`, `SETTLEMENT_MANAGE`)이 긴 기간(최대 90일)을 7일씩 끊어 작업 여러 개로 등록한다 — Facade 가 한 트랜잭션에서
+  `JobRegistrationProcessor` 를 묶음 수만큼 부르고, 같은 묶음의 활성 작업은 멱등 키 `settlement-reconcile:<from>:<to>` 로 엔진이 돌려준다. 실행 시점에 오늘 − 90일보다 앞선 날짜는 건너뛰고 요약에 남긴다. 호출 한 번이 최악 약 13분이라 Feign read timeout 15분 · 전용 서킷 `payment-settlement` 이고, 핸들러 옵션은 리스 기본(5분)·`maxRunDuration` 2시간·동시 1건이다.
   **긴 원격 호출이 리스를 끊지 않는 이유** — 핸들러는 실행 스레드에서 블로킹되지만 heartbeat 는 별도 `jobLeaseTaskScheduler` 스레드가 주기마다 `lease_expires_at` 을 연장한다(`JobWorkerFacade#heartbeat`).
   워커가 죽으면 heartbeat 도 멈춰 리스 만료 판정이 회수한다. 정기 실행은 플래너 `schedules` 에 기본 등록하지 않는다(플래그 `SETTLEMENT_RECONCILE_ENABLED` 기본 OFF, 켜는 순서는 `payment-guide.md` §10).
   불일치 알림은 핸들러가 `SettlementMismatchFoundEvent`(settlementreconcile domain)를 내면 `notification` 의 `adapter/in/event` 가 받아 자기 UseCase 로 남긴다 — 핸들러는 트랜잭션 밖이라

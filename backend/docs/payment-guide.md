@@ -1129,8 +1129,10 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
     알림 실패는 작업을 실패시키지 않는다. 시도마다 알려도 같은 건이 두 번 가지 않는다 — `newMismatchCount` 는 새로 열리거나 다시 열린 불일치만 세므로 이미 열린 건은 다음 시도에서 0 이다.
   - **켜는 순서** — ① payment 운영 DDL(새 표 셋) 적용 · 미확인 가정 확인 → ② payment `PAYMENT_SETTLEMENT_ENABLED=true` → ③ operations `SETTLEMENT_RECONCILE_ENABLED=true` →
     ④ 플래너 `schedules` 에 위 항목을 더해 재배포 → ⑤ (처음 한 번) 90일 백필. 거꾸로 켜면 첫 호출이 409 `001` 로 즉시 실패한다.
-  - **90일 백필(후속)** — 이 작업은 최근 7일로 고정이다(payload 로 날짜 범위를 받지 않는다). 위 "플래그를 켤 때 90일 백필 절차"를 operations 에서 어떻게 돌릴지(날짜 범위 payload 의
-    수동 작업 등록 등)는 #219 후속에서 정한다 — 그 전까지는 최근 7일만 자동으로 채워지고, 더 오래된 승인 · 취소는 `approvalUncollectedCount` 로 남을 수 있다.
+  - **날짜 범위 payload · 90일 백필(#219 PR3c)** — payload 가 `{}` 면(플래너) 위처럼 어제부터 7일 전이고, `{"from":"yyyy-MM-dd","to":"yyyy-MM-dd"}` 면 그 범위(포함)를 종료일부터 최신순으로 대사한다.
+    **한 작업은 7일 이하**다 — 실행 시간 상한 2시간이 날짜당 최악 약 15분 × 7일 기준이라서다. 어드민이 `POST /api/v1/admin/settlement-reconcile-jobs`(`api-design-guide.md` §2-15, 권한 `SETTLEMENT_MANAGE`)로 기간을 등록하면
+    종료일부터 7일씩 끊은 묶음마다 작업이 하나 생긴다(90일 = 13개). 작업은 인스턴스당 동시 1건이라 묶음이 차례로 돈다. 형식 오류 · 7일 초과 · 종료일이 오늘 이후인 payload 는 재시도 없는 실패이고,
+    **등록 뒤 날이 바뀌어 오늘 − 90일보다 앞선 날짜는 건너뛰며**(payment 가 어차피 거절할 날짜) 요약에 "기간이 지나 건너뜀 n일" 로 남는다. 요약의 분모는 그 작업이 실제로 대사하는 일수다.
 - **동시 실행** — 같은 매출일은 claim 의 잠금(NOWAIT) · 리스로 둘째가 PG 호출 전에 409 `SETTLEMENT_002` 다. 첫 실행 경합은 매출일 유니크 키(매출일, 통화), 다른 날짜 대사의
   같은 결제 경합은 불일치 (결제키, 종류) 유니크 키 · `@Version` · 교착 감지가 409 로 막는다. 불일치는 (결제키, 종류) 순서로 읽고 저장해 잠금 순서를 맞춘다.
 - **대상** — (a) 그 매출일에 수집된 KRW 거래의 결제키 전부 ∪ (b) 승인 시각이 매출일 KST 하루 `[00:00, 다음 날 00:00)` 안인 KRW 결제 전부. 결제키마다 판정한다.
@@ -1180,8 +1182,10 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
   새 `ck_settlement_mismatch_manual_fields`), 새 표 `payment.settlement_mismatch_resolution` · 인덱스 `idx_settlement_mismatch_resolution_mismatch_id` 다. **플래그가 켜져 있으면 이 DDL 을
   앱 배포보다 먼저 적용한다** — `PaymentSettlementSchemaGuard` 가 새 칼럼 · 표가 없으면 기동을 멈춘다(엔티티가 새 칼럼을 읽으므로 대사도 멈춘다).
 - **플래그를 켤 때 90일 백필 절차** — 대사는 정기 실행이 보는 최근 7일만 자동으로 채운다. 켠 직후 과거 승인 · 취소는 수집된 PG 거래가 없어 한쪽만 보이므로 아래 순서로 한다.
-  ① 운영 DDL 적용 · 미확인 가정 확인 → ② 플래그 ON → ③ **오늘 − 90일부터 어제까지 과거 날짜를 한 번에 하나씩 차례로 호출**(최신부터 · 409 · 503 은 기다렸다 같은 날짜 재호출) →
-  ④ `approvalUncollectedCount` · 불일치 목록(어드민 정산 조회 `GET /api/v1/admin/settlements/mismatches`, #219 PR3a)을 확인. 일부 날짜만 채우면 취소만 수집된 결제가 `approvalUncollectedCount` 로 남는다 — 90일 전체를 채워야 줄어든다.
+  ① 운영 DDL 적용 · 미확인 가정 확인 → ② 플래그 ON(payment · operations) → ③ **어드민에서 기간을 등록한다 — 시작일 = 오늘 − 90일, 종료일 = 어제**
+  (`POST /api/v1/admin/settlement-reconcile-jobs`, #219 PR3c. 7일 묶음 작업 13개가 만들어져 최신부터 하루에 하나씩 차례로 대사한다. 409 · 503 이 난 날짜가 있으면 그 작업이 재시도 가능한 실패로 끝나고 자동으로 다시 돈다 —
+  같은 기간을 다시 등록해도 안전하다) → ④ 작업 목록 · 상세(`/admin/jobs/{id}`)로 진행을 보고, `approvalUncollectedCount` · 불일치 목록(어드민 정산 조회 `GET /api/v1/admin/settlements/mismatches`, #219 PR3a)을 확인.
+  일부 날짜만 채우면 취소만 수집된 결제가 `approvalUncollectedCount` 로 남는다 — 90일 전체를 채워야 줄어든다.
 - **PG 가 정산 내역에서 뺀 거래** — 재수집 응답에 없는 같은 매출일의 기존 거래는 같은 트랜잭션에서 삭제한다(다음 대사에 남지 않게). 응답이 비면 그 매출일 거래를 모두 지운다 —
   빈 응답을 믿을지는 호출자(PR2 플래너)가 정하며, `staleDeletedCount` 가 갑자기 크면 PG 응답 이상을 의심한다.
 - **어드민 정산 조회 (#219 PR3a)** — `GET /api/v1/admin/settlements`(매출일 요약, KRW) · `GET /api/v1/admin/settlements/mismatches`(불일치 목록). 계약은 `api-design-guide.md` §2-15 이고

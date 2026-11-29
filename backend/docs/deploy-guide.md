@@ -758,7 +758,7 @@ operations 의 `SETTLEMENT_RECONCILE` 작업(어제부터 7일 전까지 PG 매�
 | `SETTLEMENT_RECONCILE_ENABLED` | operations-service (`operations.settlement-reconcile.enabled`) | `false` | **새 env** — 비밀 아님, Vault 등록 불필요. 저장소에 operations compose 가 없어 실제 배포 프로세스에 주입한다 |
 | `operations.jobs.planner.schedules` 항목 | operations-service `application.yml` | 없음(주석 예시만) | `SETTLEMENT_RECONCILE` · `DAILY` · `"07:00"` · `Asia/Seoul` · `payload-json: "{}"` — 플래너가 매일 한 번 작업을 등록한다 |
 
-- **순서** ① payment 운영 DDL → ② payment 플래그 ON → ③ operations 플래그 ON → ④ 플래너 항목 추가 후 재배포 → ⑤ 90일 백필(후속, `payment-guide.md` §10). 거꾸로 켜면 첫 호출이 409 `SETTLEMENT_001` 로 즉시 실패한다(재시도 없음 · 어드민 작업 목록에 "정산 대사가 꺼져 있습니다").
+- **순서** ① payment 운영 DDL → ② payment 플래그 ON → ③ operations 플래그 ON → ④ 플래너 항목 추가 후 재배포 → ⑤ 90일 백필(어드민에서 기간 등록 — 시작일 오늘 − 90일 · 종료일 어제 → 7일 묶음 작업 13개, #219 PR3c, `payment-guide.md` §10). 어드민 등록 API 도 operations 플래그가 꺼져 있으면 409 로 등록하지 않는다. 거꾸로 켜면 첫 호출이 409 `SETTLEMENT_001` 로 즉시 실패한다(재시도 없음 · 어드민 작업 목록에 "정산 대사가 꺼져 있습니다").
 - **Feign 타임아웃** — `spring.cloud.openfeign.client.config.settlementReconcileClient`: connect 2000 · read **900000**(15분). payment 서버 최악 처리 시간이 약 13분이고 매출일 리스가 15분이라 13분 이상 · 15분 이하여야 한다. 기본 3초로 두면 첫 호출부터 읽기 타임아웃이다.
 - **서킷** — `resilience4j.circuitbreaker.instances.payment-settlement`(`base-config: default` — 20회 창 · 최소 10회 · 실패율 50% · 열림 10초, 4xx 는 `ignore-exceptions`). 결제 관측 조회의 `payment-service` 인스턴스와 분리했다.
 - **작업 엔진 한도** — 핸들러 옵션: 리스는 엔진 기본(`default-lease` 5m, heartbeat 1m 이 연장), `maxRunDuration` 2시간, 시도 3회, 인스턴스당 동시 1건. `operations.jobs.worker.*` 를 바꾸면 이 옵션이 기동 검증(리스 ≥ heartbeat × 3 · 동시 상한 ≤ `worker.concurrency`)을 여전히 통과하는지 본다.
