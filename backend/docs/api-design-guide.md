@@ -343,7 +343,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `POST /api/v1/auth/admin/login` (#6 · #238) | `permitAll()` | 200 `{accessToken, accessTokenExpiresIn, otpRequired, challengeToken, challengeExpiresIn}` · `Cache-Control: no-store` — 본문 `{email, password}`. OTP 미등록 관리자는 토큰 두 칸 + `otpRequired=false`(챌린지 두 칸 null), **OTP 등록 관리자는 토큰 없이 `otpRequired=true` + 챌린지 두 칸**(토큰 두 칸 null, 아래 "관리자 로그인 2단계"). refresh 없음. 비활성 관리자도 `AUTH_030` | 400 `AUTH_030` · `AUTH_130` · `AUTH_131` · `AUTH_132` · 429 `AUTH_040` + `Retry-After` · 503 `AUTH_013` |
 | `POST /api/v1/auth/admin/login/otp` (#238 PR-B) | `permitAll()` | 200 1단계와 같은 모양(토큰 두 칸 + `otpRequired=false`) · `no-store` — 본문 `{challengeToken, code}`(code 는 6자리 또는 복구 코드) | 400 `AUTH_034` · `AUTH_035` · `AUTH_147` · `AUTH_149` · `AUTH_153` · 409 `AUTH_044` · 429 `AUTH_043` + `Retry-After` · 503 `AUTH_013` · `AUTH_039` |
 | `GET /api/v1/admin/admins` (#236 PR-B1) | `AdminAuthority.STAFF_READ` | 200 `PageResponse<{memberId, email, name, role, active, deactivatedAt, otpEnrolled, createdAt}>` — 운영자 역할 전체(ADMIN · OWNER · MANAGER · STAFF), 최신순(아이디 내림차순), 이메일 · 이름은 마스킹(아래). `?active=&page=0&size=20` — `active` 없으면 전체. 조회는 감사(`ADMIN_SEARCH`) | 400 `AUTH_133` · `AUTH_134` · `AUTH_198` · 401 `SECURITY_001` · 403 `SECURITY_005` |
-| `POST /api/v1/admin/admins` (#193 · #236) | `AdminAuthority.STAFF_MANAGE` | 201 `{memberId}` — 본문 `{email, password, name, role?}`. `role` 은 `OWNER` · `MANAGER` · `STAFF` 중 하나이고 없으면 `ADMIN`. 행위자는 DB 로 다시 판정한다 — 역할이 없으면 활성 대표 관리자만, 역할이 있으면 그 역할을 줄 수 있는 행위자만(403 `AUTH_046`). 비밀번호는 응답에 없다. 고객 이메일은 승격하지 않는다 | 400 `AUTH_130` · `AUTH_131` · `AUTH_132` · `AUTH_140`~`144` · `AUTH_159` · 403 `AUTH_046` · 409 `AUTH_002` · `AUTH_049` · 401 `SECURITY_001` · 403 `SECURITY_005` |
+| `POST /api/v1/admin/admins` (#193 · #236) | `AdminAuthority.STAFF_MANAGE` | 201 `{memberId}` — 본문 `{email, password, name, role?}`. `role` 은 `OWNER` · `MANAGER` · `STAFF` 중 하나이고 없으면 `OWNER`(발급 플래그를 끈 되돌리기 상태에서는 이행 전과 같은 `ADMIN`, #236 PR-2). 행위자는 DB 로 다시 판정한다 — 역할이 없으면 활성 대표 관리자만, 역할이 있으면 그 역할을 줄 수 있는 행위자만(403 `AUTH_046`). 비밀번호는 응답에 없다. 고객 이메일은 승격하지 않는다 | 400 `AUTH_130` · `AUTH_131` · `AUTH_132` · `AUTH_140`~`144` · `AUTH_159` · 403 `AUTH_046` · 409 `AUTH_002` · `AUTH_049` · 401 `SECURITY_001` · 403 `SECURITY_005` |
 | `PATCH /api/v1/admin/admins/{memberId}/role` (#236 PR-B1) | `AdminAuthority.STAFF_MANAGE` | 200 `dataBody: null` — 본문 `{role}`(`OWNER` · `MANAGER` · `STAFF`). 활성 운영자만. 같은 역할이어도 200 이고 컷오프를 다시 쓴다(대상 재로그인 필요). 옛 access 토큰은 게이트웨이 컷오프 — 다시 로그인하면 새 역할 | 400 `AUTH_047` · `AUTH_146` · `AUTH_159` · 403 `AUTH_046` · `SECURITY_005` · 404 `AUTH_033` · 409 `AUTH_048` · `AUTH_049` · 503 `AUTH_013` |
 | `PATCH /api/v1/admin/admins/{memberId}/status` (#236 PR-B1) | `AdminAuthority.STAFF_MANAGE` | 200 `dataBody: null` — 본문 `{active}`. `false` 면 끄고(옛 access 토큰 컷오프), `true` 면 다시 켠다(컷오프 없음, 끄기 전 비밀번호 · OTP 그대로). 같은 상태여도 200 | 400 `AUTH_047` · `AUTH_146` · `AUTH_160` · 403 `AUTH_046` · `SECURITY_005` · 404 `AUTH_033` · 409 `AUTH_031` · 503 `AUTH_013` |
 | `PATCH /api/v1/admin/admins/{memberId}` (#193, **deprecated** — `/status` 로 옮긴다, #237 뒤 제거) | `AdminAuthority.STAFF_MANAGE` | 200 `dataBody: null` — 본문 없음. 활성 운영자 계정(ADMIN · OWNER · MANAGER · STAFF)을 끈다. 본인도 끈다(그때는 지금 토큰도 막는다). 대표 관리자(ADMIN · OWNER) 중 마지막 한 명은 거절. 대표 관리자 계정은 대표 관리자만 끈다. 옛 access 토큰은 게이트웨이 컷오프 | 404 `AUTH_033` · 409 `AUTH_031` · 403 `AUTH_046` · `SECURITY_005` · 400 `AUTH_146` · 503 `AUTH_013` |
@@ -396,7 +396,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_046` | 403 | 운영자 계정 관리 권한 밖 (#236) — 대표 관리자(ADMIN · OWNER) 계정의 역할 · 상태를 대표 관리자가 아닌 행위자가 바꾸려 했거나, 줄 수 없는 역할(대표 관리자가 아닌 행위자의 OWNER 부여 · 자기보다 높은 역할)이다. 문구 "이 계정을 관리할 권한이 없습니다."(PR-B1 에서 "…비활성화할 권한이…" 에서 넓혔다) |
 | `AUTH_047` | 400 | 역할 · 상태 변경의 대상이 본인이다 (#236 PR-B1). 문구 "본인 계정의 역할·상태는 다른 대표 관리자에게 요청해 주세요." |
 | `AUTH_048` | 409 | 마지막 활성 대표 관리자(ADMIN · OWNER)를 매니저 · 스태프로 내리려 했다 (#236 PR-B1). 비활성화의 `AUTH_031` 과 같은 가드다 |
-| `AUTH_049` | 409 | 역할 나누기(새 역할 발급 · 역할 변경)가 꺼져 있다 — `auth.operator-roles.issuance-enabled=false`(기본). 어드민 화면 전환(#237) 뒤 켠다 (#236 PR-B1). 문구 "역할 나누기는 아직 준비 중입니다." |
+| `AUTH_049` | 409 | 역할 나누기(새 역할 발급 · 역할 변경)가 꺼져 있다 — `auth.operator-roles.issuance-enabled=false`(되돌리기 상태 — 기본은 `true`, #236 PR-2). 문구 "역할 나누기는 아직 준비 중입니다." |
 | `AUTH_100` | 400 | 깨진 JSON · 본문 없음 · 타입 불일치 (필드는 `fieldErrors` 로 밝힌다) |
 | `AUTH_101~115` | 400 | 필드별 검증 — 이메일 101~103 · 비밀번호 104~106 · 이름 107 · 108 · 114 · 전화 109 · 동의 110~113 · 수정 칸 없음 115. 로그인은 같은 뜻의 101 · 102 · 104 만 본다(비밀번호 형식은 보지 않는다 — 틀리면 `AUTH_001`) |
 | `AUTH_116~119` | — | 예약 없음 (비워 둔다) |
@@ -429,7 +429,7 @@ return ResponseEntity.ok().body(Response.success(response));
   세 칸 모두 동의 이력(`member_agreement`, 추가만 한다)에 한 줄씩 남고 약관 버전은 서버 설정 `auth.agreement.versions.*` 다 — 클라이언트가 보내지 않는다.
   마케팅 현재 상태는 그 회원의 가장 최근 마케팅 행이고, 내 정보 수정에서 값이 바뀔 때만 한 줄 더한다.
 - 역할은 요청으로 받지 않는다. 가입은 언제나 `CUSTOMER` 다. 관리자 계정은 같은 `member` 테이블에 `role=ADMIN` 으로 따로 만든다(#6).
-  관리자 로그인은 운영자 역할 전체(`ADMIN` · `OWNER` · `MANAGER` · `STAFF`)를 받지만, 운영자 추가 · 시드는 어드민 화면 전환(#237) 전까지 계속 `ADMIN` 으로 만든다(#236).
+  관리자 로그인은 운영자 역할 전체(`ADMIN` · `OWNER` · `MANAGER` · `STAFF`)를 받지만, 역할 없는 운영자 추가 · 시드는 대표(`OWNER`)로 만든다 — 발급 플래그를 끄면 이행 전과 같은 `ADMIN` 이다(#236 PR-2). 기존 `ADMIN` 은 `OWNER` 와 같은 권한이다.
 
 관리자 본인 OTP (#238 PR-A2) — `/api/v1/admin/me/otp/**`
 
