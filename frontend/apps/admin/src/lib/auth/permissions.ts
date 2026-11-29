@@ -9,7 +9,7 @@
 export const OPERATOR_ROLES = ['ADMIN', 'OWNER', 'MANAGER', 'STAFF'] as const;
 export type OperatorRole = (typeof OPERATOR_ROLES)[number];
 
-/** 화면 진입을 가르는 조회 권한만 둔다(BE `AdminPermission` 의 `*_READ`). 버튼 단위(`*_MANAGE`)는 아래 `canManageSettlement` · `canManageOrders` 뿐이다 */
+/** 화면 진입을 가르는 조회 권한만 둔다(BE `AdminPermission` 의 `*_READ`). 버튼 단위(`*_MANAGE`)는 아래 `canManageSettlement` · `canManageOrders` · `canManageInventory` 뿐이다 */
 export type AdminReadPermission =
   | 'CATALOG_READ'
   | 'INVENTORY_READ'
@@ -76,6 +76,15 @@ export function canManageSettlement(role: OperatorRole | null): boolean | null {
 export function canManageOrders(role: OperatorRole | null): boolean | null {
   if (role === null) return null;
   return role !== 'STAFF';
+}
+
+/**
+ * 재고 쓰기(`INVENTORY_MANAGE`) — 재주문 설정 저장 · 삭제(#841) 버튼을 거른다. BE `grantedTo` 에서 대표(ADMIN · OWNER)만 갖고
+ * MANAGER 는 조회(`INVENTORY_READ`)만 한다. 역할을 모르면(null) null — 버튼을 숨기지 않고 서버 403 안내에 맡긴다.
+ */
+export function canManageInventory(role: OperatorRole | null): boolean | null {
+  if (role === null) return null;
+  return role === 'ADMIN' || role === 'OWNER';
 }
 
 /**

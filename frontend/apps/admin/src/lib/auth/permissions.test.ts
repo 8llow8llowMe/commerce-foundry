@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canAccessPath,
+  canManageInventory,
   canManageOrders,
   permissionsOf,
   requiredPermissionOf,
@@ -147,5 +148,21 @@ describe('canManageOrders', () => {
     expect(canManageOrders('MANAGER')).toBe(true);
     expect(canManageOrders('STAFF')).toBe(false);
     expect(canManageOrders(null)).toBeNull();
+  });
+});
+
+describe('canManageInventory', () => {
+  it('INVENTORY_MANAGE 는 ADMIN · OWNER 만 갖는다(MANAGER 는 조회만). 역할을 모르면 null', () => {
+    expect(canManageInventory('ADMIN')).toBe(true);
+    expect(canManageInventory('OWNER')).toBe(true);
+    expect(canManageInventory('MANAGER')).toBe(false);
+    expect(canManageInventory('STAFF')).toBe(false);
+    expect(canManageInventory(null)).toBeNull();
+  });
+
+  it('재주문 추천 화면은 재고 화면과 같은 INVENTORY_READ 라 스태프에게 열리지 않는다', () => {
+    expect(requiredPermissionOf('/stocks/reorder-suggestions')).toBe('INVENTORY_READ');
+    expect(canAccessPath(permissionsOf('STAFF'), '/stocks/reorder-suggestions')).toBe(false);
+    expect(canAccessPath(permissionsOf('MANAGER'), '/stocks/reorder-suggestions')).toBe(true);
   });
 });

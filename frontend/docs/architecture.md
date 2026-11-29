@@ -978,6 +978,21 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 - **이력** — `GET /api/v1/admin/stocks/{skuId}/adjustments` 최신순 페이지(20개). 사유는 서버가 준 이름(`reason.name`)을 그대로 쓴다. 조정하면 첫 페이지부터 다시 읽는다.
 - 표 머리의 `sr-only` 처럼 absolute 요소가 가로 스크롤 상자(`overflow-x-auto`) 안에 있으면 상자에 `relative` 를 준다 — 없으면 스크롤 상자 밖으로 나가 화면이 가로로 넓어진다.
 
+### 재주문 추천 (`/stocks/reorder-suggestions`, #841)
+
+메뉴 `상품 > 재주문 추천`(`INVENTORY_READ` — 스태프는 메뉴에서 빠진다). 계약 정본은 `backend/docs/api-design-guide.md` · `stock-alert-guide.md` 재주문 절(BE #229 ②).
+백엔드가 1시간마다 계산해 둔 결과를 읽기만 하고 자동으로 주문하지 않는다. 금액 · 원가 · 공급처는 화면에 두지 않는다.
+
+- **목록** — `GET /api/v1/admin/stocks/reorder-suggestions?status=&page=&size=20`. 조건(상태 · 페이지)은 주소가 정본이다(`parseReorderQuery`, 허용 값만).
+  위쪽에 계산 상태를 가른다 — 계산 전(`calculatedAt: null`, 빈 상태) · 오래됨(`stale`) · 최신. 계산 기준(판매 기간 · 안전 일수 · 보충 주기 · 기본 납기, 없으면 "없음")을 함께 보인다.
+- **표** — 서버 순서(상태 → 버틸 일수)를 그대로 그리고, 상태 · 납기 출처 · 확인할 점은 서버 `name`(설명은 title)이다. 영문 코드는 보이지 않는다.
+  추천 수량이 이 화면의 답이라 가장 굵게 둔다. 추천 수량이 null(납기 없음)이면 "납기를 입력하면 계산됩니다" 버튼으로 재주문 설정을 연다.
+- **옵션 이름** — 응답의 `optionValueKey` 는 옵션 값 아이디 조합이라 보이지 않는다. 그 페이지 상품의 어드민 상세(`CATALOG_READ`)를 읽어 `skuOptionLabels` 로 이름을 만든다.
+- **재주문 설정** — 행에서 표 위 패널로 연다. `GET/PUT/DELETE .../{skuId}/reorder-setting`. 둘 다 비우고 저장하면 DELETE(PUT 은 400 `STOCK_REORDER_003`), DELETE 는 본문이 없어 미설정 모양으로 바꿔 그린다.
+  저장 · 삭제는 대표 관리자만(`canManageInventory`) — 매니저는 읽기 전용이다. 409 `002` 는 최신 설정을 다시 읽고, 서버 검증 문구(`102` · `103`, 칸 이름 그대로)는 운영자 문구로 바꾼다.
+  저장 뒤 목록을 다시 읽지 않고 "다음 정기 계산(최대 1시간) 뒤 반영" 을 안내한다.
+- 메뉴는 겹치는 주소 중 가장 긴 것 하나만 켠다(`activeNavHref`) — 이 화면에서 '재고' 가 함께 켜지지 않게. 도움말은 있고 투어는 없다(투어 키는 BE 허용 목록이 필요하다).
+
 ### 원가 (`/sku-costs` · `/sku-costs/[productId]`, #395)
 
 메뉴 `상품 > 원가`, 상품 목록 줄의 `원가` 링크(숨긴 상품 포함). 계약 정본은 `backend/docs/api-design-guide.md` §2-12(BE #361) — 모두 ADMIN 이다.
