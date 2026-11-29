@@ -170,11 +170,12 @@ describe('다시 만들기 · 상품으로 등록하기(#360 PR1)', () => {
       }),
     );
     expect(html).not.toContain('상품으로 등록하기');
+    expect(html).not.toContain('기존 상품에 적용하기');
     expect(html).not.toMatch(/<button[^>]*>다시 만들기<\/button>/);
     expect(html).not.toContain('회 만들었습니다');
   });
 
-  it('적용한 초안은 만든 상품으로 가는 링크만 보인다', () => {
+  it('적용한 초안은 적용한 상품으로 가는 링크만 보인다(새 상품 · 기존 상품 어느 쪽이든)', () => {
     const html = render(
       draftFixture({
         status: { code: 'APPLIED', name: '적용 완료', description: '' },
@@ -182,8 +183,37 @@ describe('다시 만들기 · 상품으로 등록하기(#360 PR1)', () => {
         appliedProductId: '4611686018427387906',
       }),
     );
-    expect(html).toMatch(/<a[^>]*href="\/products\/4611686018427387906"[^>]*>만든 상품 보기<\/a>/);
+    expect(html).toMatch(
+      /<a[^>]*href="\/products\/4611686018427387906"[^>]*>적용한 상품 보기<\/a>/,
+    );
+    expect(html).not.toContain('만든 상품 보기');
     expect(html).not.toContain('상품으로 등록하기');
+    expect(html).not.toContain('기존 상품에 적용하기');
     expect(html).not.toMatch(/<button[^>]*>다시 만들기<\/button>/);
+  });
+});
+
+describe('기존 상품에 적용하기(#360 PR2)', () => {
+  const linkTo = (draftId: string) =>
+    new RegExp(
+      `<a[^>]*href="/products/drafts/${draftId}/apply-to-product"[^>]*>기존 상품에 적용하기</a>`,
+    );
+
+  it('검토 대기면 "상품으로 등록하기" 옆에 "기존 상품에 적용하기" 링크가 있다', () => {
+    const html = render(readyDraftFixture());
+    expect(html).toMatch(linkTo('4611686018427387904'));
+    expect(html.indexOf('>상품으로 등록하기<')).toBeLessThan(
+      html.indexOf('>기존 상품에 적용하기<'),
+    );
+  });
+
+  it('실패 초안에는 기존 상품 적용 링크가 없다(적용됨 · 생성 전은 위에서 본다)', () => {
+    const failed = render(
+      draftFixture({
+        status: { code: 'FAILED', name: '생성 실패', description: '' },
+        generationNo: 1,
+      }),
+    );
+    expect(failed).not.toMatch(linkTo('4611686018427387904'));
   });
 });

@@ -42,7 +42,8 @@ describe('상태 판정', () => {
     expect(statusNote(status('GENERATING'))).toContain('"결과 확인"');
     expect(statusNote(status('READY'))).toContain('"상품으로 등록하기"');
     expect(statusNote(status('FAILED'))).toContain('"다시 만들기"');
-    expect(statusNote(status('APPLIED'))).toContain('상품을 만들었습니다');
+    expect(statusNote(status('READY'))).toContain('"기존 상품에 적용하기"');
+    expect(statusNote(status('APPLIED'))).toContain('상품에 적용했습니다');
     expect(statusNote(status('REJECTED'))).toBeNull();
   });
 });

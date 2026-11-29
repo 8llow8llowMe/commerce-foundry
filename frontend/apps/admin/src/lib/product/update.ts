@@ -137,6 +137,9 @@ const VALIDATION: Record<string, string> = {
   PRODUCT_083: VISIBLE_REQUIRED,
 };
 const FIELDS = new Set(['name', 'summary', 'descriptionHtml', 'saleStatus', 'visible']);
+/** 이 코드가 기본 정보 칸 검증 코드인가 — 같은 칸 규칙을 쓰는 다른 흐름(AI 초안 기존 상품 적용)이 모르는 코드를 가를 때 쓴다 */
+export const isHeaderValidationCode = (code: string | null): boolean =>
+  code !== null && Object.hasOwn(VALIDATION, code);
 
 export type UpdateFailure =
   /** 403 — 화면 대신 `AccessNotice` */

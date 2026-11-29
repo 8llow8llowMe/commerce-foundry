@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { RefreshButton } from '@/components/product/RefreshButton';
 import { applyHref } from '@/lib/product-draft/apply';
+import { applyToProductHref } from '@/lib/product-draft/apply-to-product';
 import {
   appliedProductHref,
   canApply,
@@ -25,6 +26,9 @@ import { ProductDraftRejectAction } from './ProductDraftRejectAction';
 /** 링크를 버튼처럼 보이는 모양(`@cf/ui` Button 과 같은 클래스) */
 const linkButtonClass =
   'inline-flex h-10 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-fg hover:opacity-90';
+/** 보조 링크 버튼(`@cf/ui` Button `secondary` 와 같은 색) */
+const secondaryLinkButtonClass =
+  'inline-flex h-10 items-center justify-center rounded-md bg-accent px-4 text-sm font-medium text-accent-fg hover:opacity-90';
 
 /**
  * AI 상품 초안 상세(#360) — 상태 · 요청/만료 시각 · 입력한 사실 · 사진 · 부족한 입력과 새로고침 · 거절.
@@ -88,13 +92,19 @@ export function ProductDraftDetailView({
         {generation && <p className="text-sm text-muted-fg">{generation}</p>}
         <div className="flex flex-wrap items-start gap-3">
           {canApply(status) && (
-            <Link href={applyHref(draft.draftId)} className={linkButtonClass}>
-              상품으로 등록하기
-            </Link>
+            <>
+              <Link href={applyHref(draft.draftId)} className={linkButtonClass}>
+                상품으로 등록하기
+              </Link>
+              <Link href={applyToProductHref(draft.draftId)} className={secondaryLinkButtonClass}>
+                기존 상품에 적용하기
+              </Link>
+            </>
           )}
+          {/* 적용한 상품 — 새로 만든 상품이거나 문구를 덮어쓴 기존 상품이다(`appliedProductId`) */}
           {productHref && (
             <Link href={productHref} className={linkButtonClass}>
-              만든 상품 보기
+              적용한 상품 보기
             </Link>
           )}
           {canGenerate(status) && (

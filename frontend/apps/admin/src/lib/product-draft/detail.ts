@@ -68,7 +68,10 @@ export type ProductDraft = {
   generationNo: number;
   /** 지금 "다시 만들기" 를 할 수 있는가(검토 대기 · 다시 만들 수 있는 실패이고 남은 회차가 있고 보관 기간 안) */
   regenerationAvailable: boolean;
-  /** 적용으로 만든 상품 아이디 — `APPLIED` 일 때만 있다(BE #359 C2, 응답 계약 `appliedProductId`) */
+  /**
+   * 적용한 상품 아이디 — `APPLIED` 일 때만 있다(BE #359 C2 · #797, 응답 계약 `appliedProductId`).
+   * 새로 만든 상품이거나 덮어쓴 기존 상품이다 — 응답만으로 어느 쪽인지 모른다.
+   */
   appliedProductId: string | null;
 };
 
@@ -104,7 +107,7 @@ export function generationLine(
 export const regenerateConfirmText = (generationNo: number) =>
   `같은 입력으로 AI 가 다시 만듭니다. 지금 제안은 사라지고 ${generationNo + 1} / ${GENERATION_MAX}회차가 됩니다. 상품에는 영향이 없습니다.`;
 
-/** 적용으로 만든 상품 상세 주소. 아직 적용하지 않았으면 null */
+/** 적용한 상품(새로 만든 상품 또는 덮어쓴 기존 상품) 상세 주소. 아직 적용하지 않았으면 null */
 export const appliedProductHref = (draft: Pick<ProductDraft, 'appliedProductId'>) =>
   draft.appliedProductId === null
     ? null
@@ -118,11 +121,12 @@ export function statusNote(status: CodeNameDescription): string | null {
     case 'GENERATING':
       return 'AI 가 초안을 만들고 있습니다. 다른 화면에 다녀와도 됩니다. "결과 확인" 을 누르면 끝난 결과를 가져옵니다.';
     case 'READY':
-      return '아래 제안을 검토한 뒤 "상품으로 등록하기" 로 상품을 만듭니다. 등록하기 전에는 상품이 생기지 않습니다. 확인이 필요한 사실은 직접 확인한 값만 쓰세요.';
+      return '아래 제안을 검토한 뒤 "상품으로 등록하기" 로 새 상품을 만들거나 "기존 상품에 적용하기" 로 이미 있는 상품의 국문 문구를 바꿉니다. 적용하기 전에는 상품이 생기거나 바뀌지 않습니다. 확인이 필요한 사실은 직접 확인한 값만 쓰세요.';
     case 'FAILED':
       return '"다시 만들기" 가 보이면 같은 입력으로 다시 만들 수 있습니다. 보이지 않으면 새 초안을 요청하거나 상품을 직접 등록해 주세요.';
     case 'APPLIED':
-      return '이 초안으로 상품을 만들었습니다.';
+      // 새 상품을 만들었거나 기존 상품 문구를 덮어썼다 — 응답만으로는 어느 쪽인지 모른다
+      return '이 초안을 상품에 적용했습니다.';
     default:
       return null;
   }

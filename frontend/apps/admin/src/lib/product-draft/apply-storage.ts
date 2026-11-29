@@ -6,6 +6,12 @@ import {
   type ApplyDraft,
   type ApplyState,
 } from './apply';
+import {
+  APPLY_TEXT_FIELDS,
+  type ApplyTextField,
+  type ApplyTextForm,
+  type ApplyToProductSaved,
+} from './apply-to-product';
 
 // AI 상품 초안 적용 입력의 새로고침 · 다시 열기 보존(#360).
 // 이 탭의 sessionStorage 에 초안마다 한 키로 둔다(일괄 사이즈표 키 장부와 같은 선례 — `docs/architecture.md`). 탭을 닫으면 사라진다.
@@ -49,12 +55,16 @@ export function saveApplyState(storage: ApplyStorage, draft: ApplyDraft, state: 
   }
 }
 
-export function clearApplyState(storage: Pick<ApplyStorage, 'removeItem'>, draftId: string): void {
+function removeKey(storage: Pick<ApplyStorage, 'removeItem'>, key: string): void {
   try {
-    storage.removeItem(applyStorageKey(draftId));
+    storage.removeItem(key);
   } catch {
     // 지우지 못해도 다음 적용 성공 · 탭 종료로 사라진다
   }
+}
+
+export function clearApplyState(storage: Pick<ApplyStorage, 'removeItem'>, draftId: string): void {
+  removeKey(storage, applyStorageKey(draftId));
 }
 
 /** 운영자가 이 화면에서 바꾼 상태와 그 상태를 만든 회차 */
@@ -143,6 +153,83 @@ function readStored(storage: Pick<ApplyStorage, 'getItem'>, draft: ApplyDraft): 
         gallery: base.gallery,
       },
       altTexts,
+      confirmed: confirmed.filter((code) => known.has(code)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ---------- 기존 상품에 적용(#360 PR2) ----------
+// 새 상품 적용과 키를 나눈다 — 두 화면을 오가도 서로의 입력을 덮지 않는다.
+// 담는 값은 고른 상품 아이디 · 단계 · **운영자가 바꾼 칸과 그 값**(`edited`) · 확인한 사실 코드뿐이다.
+// 손대지 않은 칸의 값 · 상품 버전 · 기준값(`baseline`) 같은 상품 값은 담지 않는다 — 다시 열면 손대지 않은 칸은 서버에서 새로 읽은 상품 값을 따른다.
+// 그래서 손대지 않은 칸의 옛 값으로 그사이 다른 곳에서 고친 상품 값을 되돌리지 않는다.
+
+/** 저장 모양의 버전 — `ApplyToProductSaved` 모양을 바꾸면 올린다(2: 세 칸 전부 `form` → 바꾼 칸만 `edited`) */
+export const APPLY_TO_PRODUCT_STORAGE_VERSION = 2;
+export const applyToProductStorageKey = (draftId: string) =>
+  `cf.productdraft.applyToProduct.${draftId}`;
+
+export function saveApplyToProductState(
+  storage: ApplyStorage,
+  draft: Pick<ApplyDraft, 'draftId' | 'generationNo'>,
+  productId: string,
+  state: ApplyToProductSaved,
+): void {
+  try {
+    storage.setItem(
+      applyToProductStorageKey(draft.draftId),
+      JSON.stringify({
+        v: APPLY_TO_PRODUCT_STORAGE_VERSION,
+        generationNo: draft.generationNo,
+        productId,
+        step: state.step,
+        edited: state.edited,
+        confirmed: state.confirmed,
+      }),
+    );
+  } catch {
+    // 저장소를 못 쓰면 메모리 상태로만 동작한다
+  }
+}
+
+export function clearApplyToProductState(
+  storage: Pick<ApplyStorage, 'removeItem'>,
+  draftId: string,
+): void {
+  removeKey(storage, applyToProductStorageKey(draftId));
+}
+
+/**
+ * 저장한 입력을 읽는다. 없거나 · 읽을 수 없거나 · 버전 · 회차 · **고른 상품**이 다르면 null(지금 상품 값으로 시작).
+ * 보존한 값은 운영자 입력이라 AI 제안으로 덮지 않는다. 확인한 사실은 지금 초안에 있는 코드만 남긴다.
+ * `edited` 에 모르는 칸 · 글자가 아닌 값이 있으면 깨진 값으로 보고 null 이다.
+ */
+export function loadApplyToProductState(
+  storage: Pick<ApplyStorage, 'getItem'>,
+  draft: ApplyDraft,
+  productId: string,
+): ApplyToProductSaved | null {
+  try {
+    const raw = storage.getItem(applyToProductStorageKey(draft.draftId));
+    if (raw === null) return null;
+    const stored: unknown = JSON.parse(raw);
+    if (!isObject(stored) || stored.v !== APPLY_TO_PRODUCT_STORAGE_VERSION) return null;
+    if (stored.generationNo !== draft.generationNo || stored.productId !== productId) return null;
+    const { step, edited, confirmed } = stored;
+    if (step !== 'review' && step !== 'confirm') return null;
+    if (!isStrings(confirmed) || !isObject(edited)) return null;
+    const fields: readonly string[] = APPLY_TEXT_FIELDS;
+    const restored: Partial<ApplyTextForm> = {};
+    for (const [key, value] of Object.entries(edited)) {
+      if (!fields.includes(key) || typeof value !== 'string') return null;
+      restored[key as ApplyTextField] = value;
+    }
+    const known = new Set(unconfirmedFactsOf(draft).map((fact) => fact.code));
+    return {
+      step,
+      edited: restored,
       confirmed: confirmed.filter((code) => known.has(code)),
     };
   } catch {

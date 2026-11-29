@@ -31,7 +31,7 @@ const TONES = {
   check: 'border border-danger',
 } as const;
 
-function Block({
+export function Block({
   tone,
   title,
   badge,
@@ -52,6 +52,136 @@ function Block({
       </div>
       {children}
     </section>
+  );
+}
+
+// ---------- 검토 묶음(새 상품 · 기존 상품 적용 공용) ----------
+
+/** 운영자가 초안에 입력한 사실 */
+export function OperatorFactsBlock({
+  draft,
+  categoryName,
+}: {
+  draft: ApplyDraft;
+  categoryName: string | null;
+}) {
+  const operator = filledFacts(draft.facts, categoryName);
+  return (
+    <Block tone="operator" title="내가 입력한 사실" badge="운영자 입력">
+      {operator.length === 0 ? (
+        <p className="text-sm text-muted-fg">입력한 사실이 없습니다.</p>
+      ) : (
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
+          {operator.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-muted-fg">{label}</dt>
+              <dd className="whitespace-pre-line break-all">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <p className="text-xs text-muted-fg">
+        소재 · 치수 · 원산지 · 인증은 여기에 적은 값만 사실입니다. AI 는 사진으로 정하지 않습니다.
+      </p>
+    </Block>
+  );
+}
+
+/** AI 제안(읽기 전용) · 경고. `note` 는 제안이 어디서 어떻게 들어가는지 화면별 안내다 */
+export function AiSuggestionBlock({ draft, note }: { draft: ApplyDraft; note: ReactNode }) {
+  const { facts, result } = draft;
+  const suggestion = result?.suggestion;
+  const aiRows: [label: string, value: string | null, reference?: boolean][] = suggestion
+    ? [
+        ['상품명', suggestion.name],
+        ['상품 설명', suggestion.description],
+        [
+          '검색 태그',
+          suggestion.searchTags.length > 0 ? suggestion.searchTags.join(', ') : null,
+          true,
+        ],
+        ['검색 노출 제목', suggestion.seoTitle, true],
+        ['검색 노출 설명', suggestion.seoDescription, true],
+      ]
+    : [];
+  const aiFilled = aiRows.filter(([, value]) => value !== null && value !== '');
+  return (
+    <Block tone="ai" title="AI 제안" badge="검토 전 · 상품에 아직 없음">
+      {result && result.warnings.length > 0 && (
+        // 화면을 열 때부터 있는 정보라 알림(role="alert")이 아니라 제목을 붙인 목록이다
+        <div className="flex flex-col gap-2 rounded-md border border-danger bg-bg px-4 py-3 text-sm">
+          <h4 className="font-semibold">AI 제안 경고 {result.warnings.length}건</h4>
+          <ul className="flex flex-col gap-1">
+            {result.warnings.map((warning) => {
+              const phrase = warningPhrase(warning, facts);
+              return (
+                <li key={`${warning.code}-${warning.index}`}>
+                  <span className="font-medium">{warning.name}</span>
+                  {phrase ? ` "${phrase}"` : ''} — {warning.description}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {aiFilled.length === 0 ? (
+        <p className="text-sm text-muted-fg">제안된 문구가 없습니다.</p>
+      ) : (
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
+          {aiFilled.map(([label, value, reference]) => (
+            <div key={label} className="contents">
+              <dt className="text-muted-fg">{label}</dt>
+              <dd className="whitespace-pre-line break-words">
+                {value}
+                {reference && <span className="block text-xs text-muted-fg">{REFERENCE_ONLY}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <p className="text-xs text-muted-fg">{note}</p>
+    </Block>
+  );
+}
+
+/** 직접 확인해야 할 사실 — 모두 확인해야 다음 단계로 간다 */
+export function ConfirmFactsBlock({
+  draft,
+  confirmed,
+  errors,
+  onConfirmedChange,
+}: {
+  draft: ApplyDraft;
+  confirmed: readonly string[];
+  errors: FormErrors;
+  onConfirmedChange: (code: string, checked: boolean) => void;
+}) {
+  const unconfirmed = unconfirmedFactsOf(draft);
+  const errorTarget = confirmErrorTarget(unconfirmed, confirmed);
+  return (
+    <Block tone="check" title="직접 확인해야 할 사실" badge="모두 확인해야 다음 단계로">
+      {unconfirmed.length === 0 ? (
+        <p className="text-sm text-muted-fg">확인이 필요한 사실이 없습니다.</p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {unconfirmed.map((fact) => (
+            <Checkbox
+              key={fact.code}
+              checked={confirmed.includes(fact.code)}
+              onChange={(event) => onConfirmedChange(fact.code, event.currentTarget.checked)}
+              // 오류는 아직 확인하지 않은 첫 체크박스에 한 번 붙여 그 칸과 연결한다(aria-describedby)
+              errors={fact.code === errorTarget ? (errors.confirmed ?? []) : []}
+              label={
+                <>
+                  <span className="font-medium">{fact.name}</span> — {fact.description}{' '}
+                  <span className="text-muted-fg">직접 확인했습니다.</span>
+                </>
+              }
+            />
+          ))}
+        </div>
+      )}
+    </Block>
   );
 }
 
@@ -76,112 +206,29 @@ export function ReviewStep({
   onConfirmedChange: (code: string, checked: boolean) => void;
   onNext: () => void;
 }) {
-  const { facts, result } = draft;
-  const operator = filledFacts(facts, categoryName);
-  const unconfirmed = unconfirmedFactsOf(draft);
-  const suggestion = result?.suggestion;
-  const aiRows: [label: string, value: string | null, reference?: boolean][] = suggestion
-    ? [
-        ['상품명', suggestion.name],
-        ['상품 설명', suggestion.description],
-        [
-          '검색 태그',
-          suggestion.searchTags.length > 0 ? suggestion.searchTags.join(', ') : null,
-          true,
-        ],
-        ['검색 노출 제목', suggestion.seoTitle, true],
-        ['검색 노출 설명', suggestion.seoDescription, true],
-      ]
-    : [];
-  const aiFilled = aiRows.filter(([, value]) => value !== null && value !== '');
   const ready = allConfirmed(draft, confirmed);
-  const errorTarget = confirmErrorTarget(unconfirmed, confirmed);
 
   return (
     <div className="flex flex-col gap-6">
-      <Block tone="operator" title="내가 입력한 사실" badge="운영자 입력">
-        {operator.length === 0 ? (
-          <p className="text-sm text-muted-fg">입력한 사실이 없습니다.</p>
-        ) : (
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
-            {operator.map(([label, value]) => (
-              <div key={label} className="contents">
-                <dt className="text-muted-fg">{label}</dt>
-                <dd className="whitespace-pre-line break-all">{value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        <p className="text-xs text-muted-fg">
-          소재 · 치수 · 원산지 · 인증은 여기에 적은 값만 사실입니다. AI 는 사진으로 정하지 않습니다.
-        </p>
-      </Block>
+      <OperatorFactsBlock draft={draft} categoryName={categoryName} />
 
-      <Block tone="ai" title="AI 제안" badge="검토 전 · 상품에 아직 없음">
-        {result && result.warnings.length > 0 && (
-          // 화면을 열 때부터 있는 정보라 알림(role="alert")이 아니라 제목을 붙인 목록이다
-          <div className="flex flex-col gap-2 rounded-md border border-danger bg-bg px-4 py-3 text-sm">
-            <h4 className="font-semibold">AI 제안 경고 {result.warnings.length}건</h4>
-            <ul className="flex flex-col gap-1">
-              {result.warnings.map((warning) => {
-                const phrase = warningPhrase(warning, facts);
-                return (
-                  <li key={`${warning.code}-${warning.index}`}>
-                    <span className="font-medium">{warning.name}</span>
-                    {phrase ? ` "${phrase}"` : ''} — {warning.description}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-        {aiFilled.length === 0 ? (
-          <p className="text-sm text-muted-fg">제안된 문구가 없습니다.</p>
-        ) : (
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
-            {aiFilled.map(([label, value, reference]) => (
-              <div key={label} className="contents">
-                <dt className="text-muted-fg">{label}</dt>
-                <dd className="whitespace-pre-line break-words">
-                  {value}
-                  {reference && (
-                    <span className="block text-xs text-muted-fg">{REFERENCE_ONLY}</span>
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        <p className="text-xs text-muted-fg">
-          상품명 · 상세 설명은 다음 단계에서 &quot;제안 쓰기&quot; 를 눌러야 들어갑니다. 사진 대체
-          텍스트는 아래에서 씁니다. 검색 태그 · 검색 노출 제목 · 설명은 상품에 저장되지 않아
-          참고용입니다.
-        </p>
-      </Block>
+      <AiSuggestionBlock
+        draft={draft}
+        note={
+          <>
+            상품명 · 상세 설명은 다음 단계에서 &quot;제안 쓰기&quot; 를 눌러야 들어갑니다. 사진 대체
+            텍스트는 아래에서 씁니다. 검색 태그 · 검색 노출 제목 · 검색 노출 설명은 상품에 저장되지
+            않아 참고용입니다.
+          </>
+        }
+      />
 
-      <Block tone="check" title="직접 확인해야 할 사실" badge="모두 확인해야 다음 단계로">
-        {unconfirmed.length === 0 ? (
-          <p className="text-sm text-muted-fg">확인이 필요한 사실이 없습니다.</p>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {unconfirmed.map((fact) => (
-              <Checkbox
-                key={fact.code}
-                checked={confirmed.includes(fact.code)}
-                onChange={(event) => onConfirmedChange(fact.code, event.currentTarget.checked)}
-                // 오류는 아직 확인하지 않은 첫 체크박스에 한 번 붙여 그 칸과 연결한다(aria-describedby)
-                errors={fact.code === errorTarget ? (errors.confirmed ?? []) : []}
-                label={
-                  <>
-                    <span className="font-medium">{fact.name}</span> — {fact.description}{' '}
-                    <span className="text-muted-fg">직접 확인했습니다.</span>
-                  </>
-                }
-              />
-            ))}
-          </div>
-        )}
-      </Block>
+      <ConfirmFactsBlock
+        draft={draft}
+        confirmed={confirmed}
+        errors={errors}
+        onConfirmedChange={onConfirmedChange}
+      />
 
       <Block
         tone="operator"
