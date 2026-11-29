@@ -56,8 +56,9 @@ while read -r topic retention_ms extra; do
         echo "topics.txt 줄 형식이 틀렸습니다 — <생산서비스>.<aggregate>-<event> <보존 ms>: $topic" >&2
         exit 1
     fi
-    if ! printf '%s' "$topic" | grep -Eq '^(auth|product|order|payment|delivery|operations)\.[a-z0-9]+(-[a-z0-9]+)+$'; then
-        echo "토픽 이름은 <생산 서비스>.<aggregate>-<event> 입니다(소문자 · 숫자 · '-', 서비스는 auth · product · order · payment · delivery · operations): $topic" >&2
+    # 생산 서비스는 메시징을 붙인 백엔드 서비스 목록이다(support 는 #471-B 상담원 이관 알림부터). 새 서비스가 이벤트를 내면 여기와 deploy-guide 를 같이 고친다
+    if ! printf '%s' "$topic" | grep -Eq '^(auth|product|order|payment|delivery|operations|support)\.[a-z0-9]+(-[a-z0-9]+)+$'; then
+        echo "토픽 이름은 <생산 서비스>.<aggregate>-<event> 입니다(소문자 · 숫자 · '-', 서비스는 auth · product · order · payment · delivery · operations · support): $topic" >&2
         exit 1
     fi
     if ! printf '%s' "$retention_ms" | grep -Eq '^[1-9][0-9]*$'; then
