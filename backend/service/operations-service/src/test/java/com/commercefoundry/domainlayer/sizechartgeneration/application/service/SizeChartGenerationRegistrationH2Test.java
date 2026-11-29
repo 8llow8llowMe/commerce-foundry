@@ -49,6 +49,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -297,6 +298,42 @@ class SizeChartGenerationRegistrationH2Test {
     @Test
     void simultaneousDifferentHashesLeaveOneJobAndOne409() throws Exception {
         race(command(10, HASH), command(10, "b".repeat(64)), true);
+    }
+
+    /**
+     * #857 CI failure path (run 46255819485: {@code first=INVALID_RESULT reads=2}): the winner commits job + receipt after the loser's empty
+     * receipt read but before the loser's dedup lookup. The loser gets the winner's active job back ({@code created=false}) without any
+     * unique violation, so it must re-read the receipt — 409 for a different input, the winner's registration for the same input.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void winnerCommittedBetweenLoserReceiptReadAndJobLookup(boolean differentInput) throws Exception {
+        var winnerCommand = command(10, HASH);
+        var loserCommand = command(10, differentInput ? "b".repeat(64) : HASH);
+        AtomicBoolean interleaved = new AtomicBoolean();
+        AtomicReference<SizeChartGenerationRegistrationResponse> winner = new AtomicReference<>();
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            doAnswer(invocation -> {
+                Object result = invocation.callRealMethod();
+                if (interleaved.compareAndSet(false, true)) {
+                    // The loser's write transaction has only read so far (no locks held), so the winner commits in its own thread.
+                    winner.set(executor.submit(() -> facade.register(winnerCommand)).get(20, TimeUnit.SECONDS));
+                }
+                return result;
+            }).when(receipts).findByDraftId(anyLong());
+            Object loser = attempt(loserCommand);
+            if (differentInput) {
+                assertThat(loser).isEqualTo(SizeChartGenerationErrorCode.INPUT_CONFLICT);
+            } else {
+                assertThat(loser).isEqualTo(winner.get());
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(winner.get()).isNotNull();
+        assertThat(jobs.count()).isEqualTo(1);
+        assertThat(outbox.count()).isEqualTo(1);
     }
 
     /**
