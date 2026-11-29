@@ -602,7 +602,8 @@ public record Claim(
      * 환불이 같은 결제의 다른 환불에 막혀 나가지 않았을 수 있는가 (반품 #17 B2b · 취소 #684 PR-4) — 한 결제에 클레임이 여럿이라(반품 · 부분 취소), 다른 claimId 의
      * 결제 취소가 아직 처리 중(payment 원장 PENDING)이면 payment 는 이 클레임의 행을 만들지 않고 {@code PAYMENT_016} 을 준다(일시적 겹침). order 는 payment 원장을
      * 읽지 못해 겹침과 이 클레임 자체의 거절을 가르지 못하므로, 돈이 나가지 않았다고 보고 <b>다시 시도</b>(같은 claimId — 겹침이 풀리면 환불, 진짜 거절이면 다시
-     * 016 이라 무해)를 정본 경로로 둔다. 수동 환불 확정은 결제 취소 키 기한이 닫힌 뒤에만 받고(결과 미확인과 같다), 취소 거절(#17 A4) 후보가 아니다.
+     * 016 이라 무해)를 정본 경로로 둔다. 수동 환불 확정은 결제 취소 키 기한이 닫힌 뒤에만 받는다(결과 미확인과 같다). 취소의 016 은 취소 거절(#17 A4) 후보로 남는다 —
+     * 거절은 payment 무환불 판정을 요구한다({@link ClaimAdminRecoveryPolicy#isCancellationRejectionCandidate}).
      *
      * <p>취소도 같다(#684 PR-4 머지 조건, 결정 2026-11-29) — 앞 부분 취소가 수동 확정으로 payment 원장 PENDING 인 채 다음 취소가 016 을 받으면, 이것을 거절로
      * 분류하는 순간 기한 안에 수동 확정만 열려 <b>환불 없이 취소 완료</b>가 될 수 있다. 전에는 "결제 후 취소는 주문당 하나라 겹침이 없다"가 거절 분류의 근거였다.
@@ -641,11 +642,13 @@ public record Claim(
      * {@code payment-guide.md} §8-1), 주문 · 같은 주문의 클레임 · 상태 이력 · 결제 기록 자격은 {@link ClaimAdminRecoveryPolicy#requireCancellationRejection} 이 먼저 본다.
      * 주문 복귀({@link Order#rejectCancellation})는 부르는 쪽이 같은 트랜잭션에서 한다.
      *
-     * @throws IllegalStateException 취소가 아님 · 저장 전 · 결제사가 거절한 환불 실패가 아님 · 결정의 직전 실패 코드가 지금 실패 코드와 다름
+     * 결제 후 취소의 막힘({@link #isRefundWaiting} — {@code PAYMENT_016})도 받는다 — 겹침과 결제사 진짜 거절을 order 가 가르지 못해서다(#684 PR-4a).
+     *
+     * @throws IllegalStateException 취소가 아님 · 저장 전 · 결제사가 거절했거나 막힌 환불 실패가 아님 · 결정의 직전 실패 코드가 지금 실패 코드와 다름
      */
     public Claim rejectCancellation(Decision decision) {
         Objects.requireNonNull(decision, "decision");
-        if (type != Type.CANCELLATION || !isRefundRejected()) {
+        if (type != Type.CANCELLATION || !(isRefundRejected() || isRefundWaiting())) {
             throw new IllegalStateException("결제사가 거절한 취소 환불 실패만 취소 거절합니다: type=%s, status=%s".formatted(type, status));
         }
         requireDecisionOn(Status.REFUND_FAILED, decision);

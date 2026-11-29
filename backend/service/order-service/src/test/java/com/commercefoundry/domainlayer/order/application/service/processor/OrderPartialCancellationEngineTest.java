@@ -422,7 +422,7 @@ class OrderPartialCancellationEngineTest {
     // ---- PR-4 머지 조건 ① · ② ----
 
     @Test
-    @DisplayName("머지 조건 ① — 부분 취소 환불이 016(겹침)이면 막힘이다: 주문은 취소 요청, 처리 상황은 다른 환불 대기, 기한 안 수동 확정 · 취소 거절 후보가 아니다")
+    @DisplayName("머지 조건 ① — 부분 취소 환불이 016(겹침)이면 막힘이다: 주문은 취소 요청, 처리 상황은 다른 환불 대기, 기한 안 수동 확정 후보가 아니고 취소 거절(A4) 후보다")
     void blockedRefundIsWaitingNotRejected() {
         paymentAnswers.add(PaymentCancelQueryResult.rejected(Claim.REFUND_BLOCKED_CODE));
 
@@ -434,7 +434,7 @@ class OrderPartialCancellationEngineTest {
         assertThat(info.claim().isRefundRejected()).isFalse();
         assertThat(ClaimRecoverySituation.of(info.claim())).isEqualTo(ClaimRecoverySituation.REFUND_WAITING);
         assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(info.claim(), false)).isFalse();
-        assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(info.claim())).isFalse();
+        assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(info.claim())).isTrue();
         assertThat(restorations).isEmpty();
     }
 

@@ -111,13 +111,18 @@ public final class ClaimAdminRecoveryPolicy {
      * {@link #requireCancellationRejection} 이다. 두 조건을 공유한다.
      *
      * <ul>
-     *   <li>R1 — 저장된 취소 클레임이고 결제사가 종결 거절한 환불 실패다({@link Claim#isRefundRejected()}: REFUND_FAILED 이고 {@link Claim#REFUND_UNCONFIRMED} 아님)</li>
+     *   <li>R1 — 저장된 취소 클레임이고 결제사가 종결 거절했거나({@link Claim#isRefundRejected()}) 막힘({@link Claim#isRefundWaiting()} —
+     *       {@code PAYMENT_016})인 환불 실패다. 결과 미확인({@link Claim#REFUND_UNCONFIRMED})은 아니다</li>
      *   <li>R2 — 다음 시도 시각이 없다(선점 · 대기 중인 클레임이 아니다)</li>
      * </ul>
+     *
+     * <p>취소의 016 은 겹침과 결제사 진짜 거절을 order 가 가르지 못한다(#684 PR-4a). 진짜 거절이면 다시 시도해도 016 이라, 거절(A4)이 없으면 기한 뒤 수동 확정만 남아
+     * 환불 없이 정리될 수 있다. 거절은 payment 무환불 판정({@code NO_REFUND_CONFIRMED})을 실행 조건으로 요구하므로 016 에서도 돈과 기록이 갈라지지 않는다.
      */
     public static boolean isCancellationRejectionCandidate(Claim claim) {
         Objects.requireNonNull(claim, "claim");
-        return !claim.isNew() && claim.type() == Claim.Type.CANCELLATION && claim.isRefundRejected() && claim.nextAttemptAt() == null;
+        return !claim.isNew() && claim.type() == Claim.Type.CANCELLATION && (claim.isRefundRejected() || claim.isRefundWaiting())
+            && claim.nextAttemptAt() == null;
     }
 
     /**

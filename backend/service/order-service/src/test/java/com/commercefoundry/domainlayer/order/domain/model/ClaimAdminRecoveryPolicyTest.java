@@ -259,7 +259,8 @@ class ClaimAdminRecoveryPolicyTest {
         assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(blockedCancellation, true)).isTrue();
         assertThatThrownBy(() -> ClaimAdminRecoveryPolicy.requireRefundConfirmation(blockedCancellation, order(1, OrderStatus.CANCEL_REQUESTED, 0L), false))
             .isInstanceOf(IllegalStateException.class);
-        assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(blockedCancellation)).as("취소 거절(A4) 후보도 아니다").isFalse();
+        // 진짜 거절도 016 이라 겹침과 가르지 못한다 — 취소 거절(A4)은 payment 무환불 판정을 요구하므로 016 에서도 후보로 남는다
+        assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(blockedCancellation)).as("취소 거절(A4) 후보다").isTrue();
     }
 
     @Test
@@ -289,7 +290,7 @@ class ClaimAdminRecoveryPolicyTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
+    @ValueSource(strings = {"PAYMENT_016", "PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
     void cancellationRejectionCandidateIsProviderRejectedRefundFailure(String failure) {
         assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(claim(Claim.Status.REFUND_FAILED, failure))).isTrue();
     }
