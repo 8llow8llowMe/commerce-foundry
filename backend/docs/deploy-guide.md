@@ -663,6 +663,16 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 4. 저장된 알림 목록과 WARN(`Payment restoration observation ...`)을 확인한다. 끌 때는 플래그만 끈다 — 상태 행은 남겨 둔다(다시 켜면 첫 관측부터 워터마크를 이어 간다).
    기본값(임계 30분 · 억제 1시간 · 신선도 30초 · 락 2분)과 판정 의미는 [anomaly-notifications.md](anomaly-notifications.md) "결제 반영 재고 복원 이상 알림".
 
+### 환불 기록 연속 실패 관측 배포 (#727 PR-A)
+
+1. order 운영 DDL — 새 테이블 `orders.claim_refund_recording_failure`(클레임당 1행, CHECK `ck_claim_refund_recording_failure_count_positive`)를 **새 order 배포 전에**
+   만든다(문장은 #727 PR-A 본문 "운영 DDL", 스냅숏 `order-schema.sql` 과 같다. `ddl-auto=validate` 라 테이블이 없으면 기동하지 않는다).
+2. 설정은 `order.claim-refund-recording-alert.threshold`(기본 3, 2~100) 하나다. 새 Vault 비밀 · 환경 변수 · compose 변경은 없고 기능 플래그도 없다 — 재시도 스케줄러
+   (`order.cancellation.retry.enabled`)가 켜진 환경에서만 기록이 쌓인다.
+3. 확인: 연속 실패가 기준에 닿으면 order ERROR `claim refund recording keeps failing, operator check needed` 가 한 번 남는다. 대응은 `order-flow-guide.md` §5
+   "환불 기록 연속 실패 경보" — payment 성공 원장과 주문 상태를 대조한다. operations 관측 API(`api-design-guide.md` §1-5b)를 읽는 알림은 #727 PR-B 에서 켠다.
+4. 롤백: 이전 order 로 되돌려도 테이블은 남겨 둔다(읽지 않을 뿐이다).
+
 ### 마케팅 발송 예약 활성화 (#230 PR-C1)
 
 기본 OFF(`MARKETING_DELIVERY_ENABLED=false`) — 트리거 컨슈머를 만들지 않고, 예약된 실행 작업도 보내지 않고 실패로 끝낸다. **발송 채널 연동(C3) 전에는 켜지 않는다** —
