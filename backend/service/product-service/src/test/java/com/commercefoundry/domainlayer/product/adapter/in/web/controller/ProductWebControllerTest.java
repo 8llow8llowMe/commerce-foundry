@@ -111,7 +111,8 @@ class ProductWebControllerTest {
         given(stocks.findAllBySkuIds(anyCollection())).willReturn(List.of(new Stock(10, true, 5), new Stock(11, true, 0), new Stock(12, true, 5)));
         var facade = new ProductWebFacade(mock(CategoryProcessor.class), new ProductListProcessor(products, skus, images, store),
             new ProductDetailProcessor(products, options, skus, stocks, images, fields, store,
-                mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null)), new ProductWebPresenter());
+                mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null),
+                mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)), new ProductWebPresenter());
         // Reuse this MVC slice: only the mocked entry port delegates; the entire customer read/formatting path is real.
         given(productWebUseCase.searchProducts(null, ProductSortType.NEWEST, 0, 20))
             .willAnswer(invocation -> facade.searchProducts(null, ProductSortType.NEWEST, 0, 20));
@@ -135,6 +136,8 @@ class ProductWebControllerTest {
             assertThat(detail).bodyJson().extractingPath("$.dataBody.optionGroups[1].name").isEqualTo("fallback-group");
             assertThat(detail).bodyJson().extractingPath("$.dataBody.optionGroups[1].values[0].name").isEqualTo(english ? "Other" : "other-ko");
             assertThat(detail.getResponse().getContentAsString()).doesNotContain("nameEn");
+            // 콘텐츠 블록(#810)이 없는 상품은 필드가 빠지지 않고 빈 배열이다 — 화면은 지금 구성 그대로다
+            assertThat(detail).bodyJson().extractingPath("$.dataBody.contentBlocks").isEqualTo(List.of());
             assertThat(list.getResponse().getHeader("Vary")).contains("Accept-Language");
             assertThat(detail.getResponse().getHeader("Vary")).contains("Accept-Language");
             assertThat(list).bodyJson().extractingPath("$.dataBody.contents[0].name").isEqualTo(english ? "Jacket" : "저고리");

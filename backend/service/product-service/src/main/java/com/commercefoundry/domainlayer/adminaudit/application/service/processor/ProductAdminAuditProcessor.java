@@ -42,6 +42,10 @@ public class ProductAdminAuditProcessor {
         write(ProductAdminAuditAction.PRODUCT_CUSTOM_ORDER_REPLACE, actorMemberId, AdminAuditLog.target(PRODUCT, productId), succeeded);
     }
 
+    public void productContentBlocksReplaced(long actorMemberId, long productId, boolean succeeded) {
+        write(ProductAdminAuditAction.PRODUCT_CONTENT_BLOCKS_REPLACE, actorMemberId, AdminAuditLog.target(PRODUCT, productId), succeeded);
+    }
+
     public void productOptionsReplaced(long actorMemberId, long productId, boolean succeeded) {
         write(ProductAdminAuditAction.PRODUCT_OPTIONS_REPLACE, actorMemberId, AdminAuditLog.target(PRODUCT, productId), succeeded);
     }

@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.product.adapter.in.web.dto.response;
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CategoryPathItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductContentBlockItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.PreorderItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductImageItem;
@@ -68,6 +69,9 @@ public record ProductDetailResponse(
     CustomOrderItem customOrder,
 
     @Schema(description = "프리오더(예약 판매) 안내. 스토어 프리오더 기능이 꺼져 있거나 프리오더 상품이 아니면 null", nullable = true)
-    PreorderItem preorder
+    PreorderItem preorder,
+
+    @Schema(description = "상세 콘텐츠 블록(제작 공정 · 소재 · 착용 정보) — 노출 순서대로. 블록이 없는 상품은 빈 배열이고 화면은 지금 구성 그대로다")
+    List<ProductContentBlockItem> contentBlocks
 ) {
 }

@@ -22,6 +22,17 @@ public final class ProductEditValidationMessage {
     public static final String OPTION_GROUP_NAME_EN_INVALID = "PRODUCT_EDIT_113:옵션 그룹 영문명은 30자 이하이며 제어 · 서식 문자를 쓸 수 없습니다.";
     public static final String OPTION_VALUE_NAME_EN_INVALID = "PRODUCT_EDIT_114:옵션 값 영문명은 50자 이하이며 제어 · 서식 문자를 쓸 수 없습니다.";
 
+    // 상세 콘텐츠 블록 전체 교체 (PUT /content-blocks, #810). 칸 사이 관계(FIT 과 fit)는 PRODUCT_005, 이미지 소속은 PRODUCT_006 이다
+    public static final String CONTENT_BLOCKS_SIZE = "PRODUCT_EDIT_115:콘텐츠 블록(blocks)은 0~10개여야 하고 원소는 비어 있을 수 없습니다.";
+    public static final String CONTENT_BLOCK_TYPE_REQUIRED = "PRODUCT_EDIT_116:블록 유형(type)은 필수입니다.";
+    public static final String CONTENT_BLOCK_TITLE_INVALID = "PRODUCT_EDIT_117:블록 제목은 1~60자이며 제어 · 서식 문자를 쓸 수 없습니다.";
+    public static final String CONTENT_BLOCK_TITLE_EN_INVALID = "PRODUCT_EDIT_118:블록 영문 제목은 60자 이하이며 제어 · 서식 문자를 쓸 수 없습니다.";
+    public static final String CONTENT_BLOCK_BODY_HTML_SIZE_MAX = "PRODUCT_EDIT_119:블록 본문(bodyHtml · bodyHtmlEn)은 5000자 이하여야 합니다.";
+    public static final String CONTENT_BLOCK_IMAGE_IDS_INVALID = "PRODUCT_EDIT_120:블록 이미지(imageIds)는 0~4개이며 원소는 양수 아이디여야 합니다.";
+    public static final String CONTENT_BLOCK_FIT_MODEL_HEIGHT_RANGE = "PRODUCT_EDIT_121:모델 키(modelHeightCm)는 100~250 사이 정수여야 합니다.";
+    public static final String CONTENT_BLOCK_FIT_WORN_SIZE_INVALID = "PRODUCT_EDIT_122:착용 사이즈(wornSize)는 1~20자이며 제어 · 서식 문자를 쓸 수 없습니다.";
+    public static final String CONTENT_BLOCK_FIT_NOTE_INVALID = "PRODUCT_EDIT_123:착용 메모(note · noteEn)는 200자 이하이며 제어 · 서식 문자를 쓸 수 없습니다.";
+
     private ProductEditValidationMessage() {
     }
 }

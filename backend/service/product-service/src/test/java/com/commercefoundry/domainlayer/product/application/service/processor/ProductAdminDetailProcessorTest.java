@@ -34,6 +34,7 @@ class ProductAdminDetailProcessorTest {
     @Mock private SkuRepositoryPort skus;
     @Mock private ProductImageRepositoryPort images;
     @Mock private ProductCustomOrderFieldRepositoryPort fields;
+    @Mock private ProductContentBlockRepositoryPort contentBlocks;
     @InjectMocks private ProductAdminDetailProcessor processor;
 
     @ParameterizedTest
@@ -42,7 +43,43 @@ class ProductAdminDetailProcessorTest {
         given(products.findAllByIdsIncludingHidden(List.of(ID))).willReturn(deleted ? List.of(product(RETIRED)) : List.of());
         assertThatThrownBy(() -> processor.getProduct(ID)).isInstanceOf(ProductException.class)
             .hasMessageContaining("상품");
-        verifyNoInteractions(categories, options, skus, images, fields);
+        verifyNoInteractions(categories, options, skus, images, fields, contentBlocks);
+    }
+
+    @Test
+    void contentBlocksKeepBothLanguagesAndResolveImagesFromTheSingleMediaRead() {
+        given(products.findAllByIdsIncludingHidden(List.of(ID))).willReturn(List.of(product(null)));
+        given(images.findAllByProductId(ID)).willReturn(List.of(
+            new ProductImage(ID + 20, ID, ImageType.GALLERY, "https://cdn.example.com/a.jpg", 800, 1000, "앞", 1, null),
+            new ProductImage(ID + 21, ID, ImageType.THUMBNAIL, "https://cdn.example.com/t.jpg", null, null, null, 0, null),
+            new ProductImage(ID + 22, ID, ImageType.GALLERY, "https://cdn.example.com/b.jpg", null, null, null, 2, null)));
+        given(contentBlocks.findAllByProductId(ID)).willReturn(List.of(
+            new ProductContentBlock(ID + 30, ID, ProductContentBlockType.CRAFT, 1, "공정", "Craft", "<p>손바느질</p>", null, null,
+                List.of(ID + 22, ID + 21, ID + 99, ID + 20)),
+            new ProductContentBlock(ID + 31, ID, ProductContentBlockType.FIT, 2, "착용", null, null, null,
+                new ProductContentBlockFit(165, "M", "넉넉함", "Relaxed"), List.of())));
+
+        var response = new ProductAdminPresenter().toDetailResponse(processor.getProduct(ID));
+
+        assertThat(response.contentBlocks()).hasSize(2);
+        var craft = response.contentBlocks().getFirst();
+        assertThat(craft.blockId()).isEqualTo(String.valueOf(ID + 30));
+        assertThat(craft.type().code()).isEqualTo("CRAFT");
+        assertThat(craft.type().name()).isEqualTo("제작 공정");
+        assertThat(craft.displayOrder()).isEqualTo(1);
+        assertThat(craft.title()).isEqualTo("공정");
+        assertThat(craft.titleEn()).isEqualTo("Craft");
+        assertThat(craft.bodyHtmlEn()).isNull();
+        // 고른 순서대로, 대표 이미지 · 없는 아이디는 빠진다
+        assertThat(craft.images()).extracting(image -> image.imageId()).containsExactly(String.valueOf(ID + 22), String.valueOf(ID + 20));
+        assertThat(craft.fit()).isNull();
+        var fit = response.contentBlocks().get(1).fit();
+        assertThat(fit.modelHeightCm()).isEqualTo(165);
+        assertThat(fit.wornSize()).isEqualTo("M");
+        assertThat(fit.note()).isEqualTo("넉넉함");
+        assertThat(fit.noteEn()).isEqualTo("Relaxed");
+        verify(images).findAllByProductId(ID);
+        verify(contentBlocks).findAllByProductId(ID);
     }
 
     @Test
@@ -118,6 +155,7 @@ class ProductAdminDetailProcessorTest {
         assertThat(response.skus()).isEmpty();
         assertThat(response.images()).isEmpty();
         assertThat(response.customOrderFields()).isEmpty();
+        assertThat(response.contentBlocks()).isEmpty();
     }
 
     private static Product product(Instant deletedAt) {

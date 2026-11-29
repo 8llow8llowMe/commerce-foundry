@@ -2,6 +2,9 @@ package com.commercefoundry.domainlayer.product.adapter.in.web.presenter;
 
 import com.commercefoundry.commerce.support.web.MoneyItems;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CategoryPathItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductContentBlockFitItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductContentBlockItem;
+import com.commercefoundry.domainlayer.product.application.info.ProductContentBlockInfo;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderFieldItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.PreorderItem;
@@ -66,6 +69,23 @@ public class ProductWebPresenter {
             .skus(info.skus().stream().map(sku -> toSkuItem(sku, locale)).toList())
             .customOrder(toCustomOrderItem(info.customOrder()))
             .preorder(toPreorderItem(info.preorder()))
+            .contentBlocks(info.contentBlocks().stream().map(block -> toContentBlockItem(block, locale)).toList())
+            .build();
+    }
+
+    /** 문구는 Processor 가 언어를 이미 골랐다. 유형 metadata 만 여기서 표시 언어로 바꾼다. 블록 이미지는 갤러리 이미지라 mediaType 이 IMAGE 다. */
+    private ProductContentBlockItem toContentBlockItem(ProductContentBlockInfo block, Locale locale) {
+        ProductContentBlockInfo.Fit fit = block.fit();
+        return ProductContentBlockItem.builder()
+            .type(block.type().toMetadata(locale))
+            .title(block.title())
+            .bodyHtml(block.bodyHtml())
+            .images(block.images().stream().map(this::toImageItem).toList())
+            .fit(fit == null ? null : ProductContentBlockFitItem.builder()
+                .modelHeightCm(fit.modelHeightCm())
+                .wornSize(fit.wornSize())
+                .note(fit.note())
+                .build())
             .build();
     }
 

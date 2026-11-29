@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.category.adapter.out.persistence.entity.C
 import com.commercefoundry.domainlayer.product.application.command.*;
 import com.commercefoundry.domainlayer.product.application.exception.*;
 import com.commercefoundry.domainlayer.product.application.port.in.ProductAdminUseCase;
+import com.commercefoundry.domainlayer.product.application.port.in.ProductContentBlockAdminUseCase;
 import com.commercefoundry.domainlayer.product.application.port.out.*;
 import com.commercefoundry.domainlayer.product.domain.model.*;
 import com.commercefoundry.shared.commerce.Money;
@@ -36,6 +37,7 @@ class ProductImagesUpdateIntegrationTest {
     static final long ID = 830001L, THUMB = 830011L, FIRST = 830012L, SECOND = 830013L, VIDEO = 830014L, FOREIGN = 830015L;
     @Autowired EntityManager em;
     @Autowired ProductAdminUseCase products;
+    @Autowired ProductContentBlockAdminUseCase contentBlocks;
     @Autowired PlatformTransactionManager transactions;
     @MockitoBean ProductImageStoragePort storage;
     @MockitoSpyBean ProductRepositoryPort repository;
@@ -61,6 +63,9 @@ class ProductImagesUpdateIntegrationTest {
     void cleanup() {
         reset(images, repository);
         tx.executeWithoutResult(s -> {
+            em.createQuery("delete from ProductContentBlockImageEntity i where i.blockId in (select b.id from ProductContentBlockEntity b where b.productId in :ids)")
+                .setParameter("ids", List.of(ID, ID + 1)).executeUpdate();
+            em.createQuery("delete from ProductContentBlockEntity where productId in :ids").setParameter("ids", List.of(ID, ID + 1)).executeUpdate();
             em.createQuery("delete from ProductImageEntity where productId in :ids").setParameter("ids", List.of(ID, ID + 1)).executeUpdate();
             em.createQuery("delete from ProductCategoryEntity where productId = :id").setParameter("id", ID).executeUpdate();
             em.createQuery("delete from ProductEntity where id in :ids").setParameter("ids", List.of(ID, ID + 1)).executeUpdate();
@@ -137,6 +142,54 @@ class ProductImagesUpdateIntegrationTest {
         products.updateImages(command(2));
         assertThat(currentVersion()).isEqualTo(3);
         verifyNoInteractions(storage);
+    }
+
+    /** 콘텐츠 블록(#810) — 갤러리에서 빠진 이미지(삭제 · 대표로 전환)를 가리키던 블록 이미지 참조만 같은 트랜잭션에서 지워지고, 블록은 남는다. */
+    @Test
+    void imagesLeavingTheGalleryDropOnlyTheirContentBlockReferencesAndKeepTheBlocks() {
+        var replaced = contentBlocks.replaceContentBlocks(new ProductContentBlocksUpdateCommand(ID, 0, 99, List.of(
+            new ProductContentBlocksUpdateCommand.Block(ProductContentBlockType.CRAFT, "공정", null, "<p>손바느질</p>", null, List.of(FIRST, SECOND), null),
+            new ProductContentBlocksUpdateCommand.Block(ProductContentBlockType.FIT, "착용", null, null, null, List.of(SECOND),
+                new ProductContentBlocksUpdateCommand.Fit(165, "M", null, null)))));
+        assertThat(replaced.version()).isEqualTo(1);
+        assertThat(replaced.contentBlocks()).hasSize(2);
+        assertThat(blockImageIds()).containsExactly(List.of(String.valueOf(FIRST), String.valueOf(SECOND)), List.of(String.valueOf(SECOND)));
+        assertThat(referencedImageIds()).containsExactlyInAnyOrder(FIRST, SECOND, SECOND);
+
+        // SECOND 를 지운다 — 응답에서 가려지는 데 그치지 않고 두 블록의 SECOND 참조 행이 실제로 지워진다
+        products.updateImages(command(1, existing(THUMB, ImageType.THUMBNAIL), existing(FIRST, ImageType.GALLERY)));
+        assertThat(referencedImageIds()).containsExactly(FIRST);
+        assertThat(blockImageIds()).containsExactly(List.of(String.valueOf(FIRST)), List.of());
+        assertThat(products.getProduct(ID).version()).isEqualTo(2);
+
+        // FIRST 를 대표로 바꾸면 갤러리에서 빠진 것이라 참조가 지워진다 (THUMB 이 갤러리로 오지만 블록이 가리킨 적은 없다)
+        products.updateImages(command(2, existing(FIRST, ImageType.THUMBNAIL), existing(THUMB, ImageType.GALLERY)));
+        assertThat(referencedImageIds()).isEmpty();
+        assertThat(blockImageIds()).containsExactly(List.of(), List.of());
+        assertThat(products.getProduct(ID).contentBlocks()).extracting(block -> block.type().code()).containsExactly("CRAFT", "FIT");
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void contentBlocksRejectNonGalleryImagesAndStaleVersionsAndLeaveThePreviousBlocksUntouched() {
+        contentBlocks.replaceContentBlocks(new ProductContentBlocksUpdateCommand(ID, 0, 99, List.of(
+            new ProductContentBlocksUpdateCommand.Block(ProductContentBlockType.MATERIAL, "소재", null, null, null, List.of(FIRST), null))));
+        // 대표 · 영상 · 다른 상품 이미지는 400, 낡은 버전은 409 — 어느 쪽도 저장된 블록을 건드리지 않는다
+        for (long notGallery : List.of(THUMB, VIDEO, FOREIGN, FIRST + 999)) {
+            error(() -> contentBlocks.replaceContentBlocks(new ProductContentBlocksUpdateCommand(ID, 1, 99, List.of(
+                new ProductContentBlocksUpdateCommand.Block(ProductContentBlockType.CRAFT, "공정", null, null, null, List.of(notGallery), null)))),
+                ProductErrorCode.PRODUCT_CONTENT_BLOCK_IMAGE_INVALID);
+        }
+        error(() -> contentBlocks.replaceContentBlocks(new ProductContentBlocksUpdateCommand(ID, 0, 99, List.of())),
+            ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT);
+        assertThat(currentVersion()).isEqualTo(1);
+        assertThat(referencedImageIds()).containsExactly(FIRST);
+        assertThat(blockImageIds()).containsExactly(List.of(String.valueOf(FIRST)));
+
+        // 빈 배열은 블록을 모두 지우고 버전은 오른다
+        assertThat(contentBlocks.replaceContentBlocks(new ProductContentBlocksUpdateCommand(ID, 1, 99, List.of())).contentBlocks()).isEmpty();
+        assertThat(products.getProduct(ID).contentBlocks()).isEmpty();
+        assertThat(currentVersion()).isEqualTo(2);
     }
 
     @Test
@@ -228,6 +281,16 @@ class ProductImagesUpdateIntegrationTest {
     }
     private List<ProductImageEntity> snapshot() {
         return tx.execute(s -> em.createQuery("from ProductImageEntity where productId = :id order by id", ProductImageEntity.class).setParameter("id", ID).getResultList());
+    }
+    /** 저장된 블록 이미지 참조 행의 갤러리 이미지 아이디 — 응답에서 가려진 이미지가 아니라 실제 행이다. */
+    private List<Long> referencedImageIds() {
+        return tx.execute(s -> em.createQuery("select i.imageId from ProductContentBlockImageEntity i where i.blockId in "
+            + "(select b.id from ProductContentBlockEntity b where b.productId = :id) order by i.blockId, i.displayOrder", Long.class)
+            .setParameter("id", ID).getResultList());
+    }
+    /** 어드민 상세의 블록별 이미지 아이디. */
+    private List<List<String>> blockImageIds() {
+        return products.getProduct(ID).contentBlocks().stream().map(block -> block.images().stream().map(image -> image.imageId()).toList()).toList();
     }
     private long currentVersion() { return tx.execute(s -> em.find(ProductEntity.class, ID).getVersion()); }
     private ProductImageEntity image(long id, long product, ImageType type, int order) {
