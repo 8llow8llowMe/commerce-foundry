@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.member.application.exception.MemberExcept
 import com.commercefoundry.domainlayer.member.application.info.MemberProfileInfo;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.MarketingConsent;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSource;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import java.util.List;
@@ -55,7 +56,7 @@ public class MemberProfileProcessor {
         }
 
         if (marketingChanged) {
-            marketingConsentProcessor.append(history);
+            marketingConsentProcessor.append(history, MarketingConsentSource.PROFILE);
         }
         return toInfo(changed, after.marketing());
     }

@@ -13,9 +13,11 @@ import com.commercefoundry.domainlayer.member.application.command.SignUpCommand;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.info.MemberSignUpInfo;
+import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSource;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.domainlayer.member.domain.model.SignUpAgreements;
@@ -52,6 +54,9 @@ class MemberSignUpProcessorTest {
     @Mock
     private SnowflakeIdGenerator snowflakeIdGenerator;
 
+    @Mock
+    private MarketingConsentEventPort marketingConsentEventPort;
+
     @Captor
     private ArgumentCaptor<Member> memberCaptor;
 
@@ -62,7 +67,8 @@ class MemberSignUpProcessorTest {
 
     @BeforeEach
     void setUp() {
-        processor = new MemberSignUpProcessor(memberRepositoryPort, memberAgreementRepositoryPort, passwordEncoder, snowflakeIdGenerator, AGREEMENT_PROPERTIES);
+        processor = new MemberSignUpProcessor(memberRepositoryPort, memberAgreementRepositoryPort, passwordEncoder, snowflakeIdGenerator, AGREEMENT_PROPERTIES,
+            marketingConsentEventPort);
     }
 
     @Test
@@ -109,6 +115,8 @@ class MemberSignUpProcessorTest {
         verify(memberAgreementRepositoryPort).appendAll(agreementsCaptor.capture());
         assertThat(agreementsCaptor.getValue()).filteredOn(agreement -> agreement.agreementType() == AgreementType.MARKETING)
             .singleElement().extracting(MemberAgreement::agreed).isEqualTo(false);
+        // 가입 때의 거부도 처리 이벤트로 넘긴다 — 같은 이력 행 그대로, 통지 대상 판정은 받는 쪽 몫이다 (#230 C3a)
+        verify(marketingConsentEventPort).changed(agreementsCaptor.getValue(), MarketingConsentSource.SIGN_UP);
     }
 
     @Test

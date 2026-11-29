@@ -31,3 +31,7 @@ order.order-payment-rejected 604800000
 
 # 상담원 이관 요청 → 운영자 알림(CS_HANDOFF) (#471-B) — 컨슈머 그룹 <ns>.operations.conversation-handoff(#471-B2). 발행은 support-service(이관 전이와 같은 트랜잭션), 키는 대화 아이디
 support.conversation-handoff-requested 604800000
+
+# 광고성 정보 수신 동의 · 거부 · 철회 → 처리 결과 통지 (#230 C3a) — 컨슈머 그룹 <ns>.operations.marketing-consent-notice(#230 C3b).
+# 발행은 auth-service(동의 이력과 같은 트랜잭션), 키는 회원 아이디. 페이로드에 연락처 없음
+auth.marketing-consent-changed 604800000

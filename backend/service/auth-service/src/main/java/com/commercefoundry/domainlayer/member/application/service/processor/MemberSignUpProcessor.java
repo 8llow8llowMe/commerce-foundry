@@ -4,12 +4,16 @@ import com.commercefoundry.domainlayer.member.application.command.SignUpCommand;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.info.MemberSignUpInfo;
+import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
+import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSource;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.properties.AgreementProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
@@ -27,6 +31,7 @@ public class MemberSignUpProcessor {
     private final PasswordEncoder passwordEncoder;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final AgreementProperties agreementProperties;
+    private final MarketingConsentEventPort marketingConsentEventPort;
 
     /** BCrypt 해시. 원문과 해시를 로그에 남기지 않는다. */
     public String hashPassword(String rawPassword) {
@@ -51,7 +56,10 @@ public class MemberSignUpProcessor {
         }
 
         Member member = memberRepositoryPort.save(Member.signUp(snowflakeIdGenerator.generateId(), email, passwordHash, command.name(), command.phone()));
-        memberAgreementRepositoryPort.appendAll(command.agreements().toHistory(member.id(), snowflakeIdGenerator::generateId, this::termsVersionOf));
+        List<MemberAgreement> history = command.agreements().toHistory(member.id(), snowflakeIdGenerator::generateId, this::termsVersionOf);
+        memberAgreementRepositoryPort.appendAll(history);
+        // 가입 때의 광고성 정보 동의 · 거부도 처리 결과 통지 대상이다(#230 C3a) — 같은 트랜잭션의 outbox 에 남긴다
+        marketingConsentEventPort.changed(history, MarketingConsentSource.SIGN_UP);
         return new MemberSignUpInfo(member.id());
     }
 

@@ -67,6 +67,9 @@ class MemberFlowIntegrationTest {
     @Autowired
     private MemberRepositoryPort memberRepositoryPort;
 
+    @Autowired
+    private com.commercefoundry.global.messaging.OutboxRepository outboxRepository;
+
     @Test
     @DisplayName("가입하면 BCrypt 해시 · 정규화한 값 · CUSTOMER(본문의 role 무시)로 저장되고 동의 3줄이 서버 약관 버전으로 남는다 → 내 정보 → 수정 → 다시 조회")
     void signUpThenProfile() throws Exception {
@@ -152,6 +155,16 @@ class MemberFlowIntegrationTest {
         assertThat(withdraw).bodyJson().extractingPath("$.dataBody.marketingAgreed").asBoolean().isFalse();
         assertThat(agreements(memberId)).filteredOn(agreement -> agreement.getAgreementType() == AgreementType.MARKETING_NIGHT)
             .extracting(MemberAgreementEntity::isAgreed).containsExactlyInAnyOrder(true, false);
+
+        // 처리 결과 통지 이벤트(#230 C3a) — 마케팅 · 야간 이력 행마다 같은 트랜잭션의 outbox 한 줄이다. 가입 거부 1 + 동의 2 + 철회 2, 같은 값 · 거절된 요청은 0
+        assertThat(outboxRepository.findAll(org.springframework.data.domain.Sort.by("id"))).filteredOn(row -> row.getAggregateId().equals(Long.toString(memberId)))
+            .hasSize(5).allSatisfy(row -> {
+                assertThat(row.getEventType()).isEqualTo("marketing-consent-changed");
+                assertThat(row.getPublishedAt()).as("메시징이 꺼져 있으면 쌓이기만 한다").isNull();
+                assertThat(row.getPayload()).doesNotContain("@");
+            })
+            .extracting(row -> JsonPath.<String>read(row.getPayload(), "$.payload.source"))
+            .containsExactly("SIGN_UP", "CONSENT_SETTINGS", "CONSENT_SETTINGS", "PROFILE", "PROFILE");
     }
 
     private MvcTestResult putConsent(String token, String body) {

@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
+import com.commercefoundry.messaging.config.MessagingConfigurer;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.config.SnowflakeConfigurer;
 import com.commercefoundry.redis.config.RedisConfigurer;
@@ -14,10 +15,12 @@ import org.springframework.context.annotation.Import;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+/** {@link MessagingConfigurer} — 광고성 정보 수신 동의 · 철회 이벤트 발행기 · outbox 릴레이다 (#230 C3a, core/messaging-core/README.md). */
 @Configuration
 @Import({
     InternalResourceServerConfigurer.class,
     JwtIssuerConfigurer.class,
+    MessagingConfigurer.class,
     QuerydslConfigurer.class,
     RedisConfigurer.class,
     ResourceServerSecurityConfigurer.class,
