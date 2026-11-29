@@ -34,6 +34,10 @@ describe('skuLabel', () => {
     expect(skuLabel(product, ['v1', 'v2'])).toBe('아이보리 / M');
     expect(skuLabel(product, [])).toBe('기본');
   });
+
+  it('목록에 없는 값은 아이디 원문 대신 알 수 없는 옵션으로 보인다', () => {
+    expect(skuLabel(product, ['v1', 'gone'])).toBe('아이보리 / 알 수 없는 옵션');
+  });
 });
 
 describe('adjustmentRequest', () => {

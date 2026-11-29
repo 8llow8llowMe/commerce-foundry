@@ -105,9 +105,10 @@ describe('ProductDetailView', () => {
     expect(html).not.toContain('chest_raw_key');
   });
 
-  it('재고 · 원가 링크는 노출 상품만, 사이즈표는 늘 있다', () => {
+  it('재고 · 원가 · 사이즈표 링크는 숨긴 상품에도 있다(#837)', () => {
     const hidden = render();
-    expect(hidden).not.toContain('href="/stocks/');
+    expect(hidden).toContain('href="/stocks/4611686018427387904"');
+    expect(hidden).toContain('href="/sku-costs/4611686018427387904"');
     expect(hidden).toContain('href="/size-charts/4611686018427387904"');
     const shown = render(adminProduct({ visible: true }));
     expect(shown).toContain('href="/stocks/4611686018427387904"');

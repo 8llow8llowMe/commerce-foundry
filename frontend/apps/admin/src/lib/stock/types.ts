@@ -4,8 +4,8 @@ import type { Money } from '@cf/api-client';
  * 어드민 재고 화면이 쓰는 API 계약.
  * - 재고: product-service `StockAdminController`(#10 · #86) — `/api/v1/admin/stocks`
  * - 상품 고르기: 어드민 상품 목록 `GET /api/v1/admin/products`(#9, 검색어 · 숨김 포함)
- * - 옵션 · SKU: 고객 상품 상세 `GET /api/v1/products/{id}`. 어드민 상품 상세 API 가 아직 없어서다
- *   — 고객 상세는 숨긴 상품에 404 라 숨긴 상품의 SKU 재고는 아직 볼 수 없다(어드민 상세가 생기면 바꾼다).
+ * - 옵션 · SKU: 어드민 상품 상세 `GET /api/v1/admin/products/{id}`(BE #394, `CATALOG_READ`) — 숨긴 상품 · 판매 종료 SKU 도 읽는다(#837).
+ *   예전에는 고객 상세를 읽어 숨긴 상품이 404 였다.
  */
 
 export const STOCKS_PATH = '/api/v1/admin/stocks';
@@ -72,15 +72,17 @@ export type StockAdjustmentHistoryItem = {
 export type ProductSummary = {
   productId: string;
   name: string;
-  /** 스토어프론트 노출 여부 — false 면 고객 상세가 404 다 */
+  /** 스토어프론트 노출 여부 */
   visible: boolean;
   /** 재고를 반영한 판매 가능 상태(판매중 · 품절 · 판매 종료) */
   availability: { code: string; name: string };
   skuCount: number;
 };
 
-// 고객 상품 상세 중 이 화면이 쓰는 칸만
-
+/**
+ * 어드민 상품 상세(`AdminProductDetail`) 중 재고 · 원가 화면이 쓰는 칸만. SKU 는 판매 종료까지 모두 온다.
+ * SKU 의 판매가는 서버가 내려주지 않는다(기본 판매가 + 추가금 계산은 화면에서 하지 않는다) — 추가금 그대로 보인다.
+ */
 export type ProductForStock = {
   productId: string;
   name: string;
@@ -89,5 +91,10 @@ export type ProductForStock = {
     name: string;
     values: { optionValueId: string; name: string }[];
   }[];
-  skus: { skuId: string; optionValueIds: string[]; salePrice: Money }[];
+  skus: {
+    skuId: string;
+    optionValueIds: string[];
+    additionalPrice: Money;
+    saleStatus: { code: string; name: string };
+  }[];
 };

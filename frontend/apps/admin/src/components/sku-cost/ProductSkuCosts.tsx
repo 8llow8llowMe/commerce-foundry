@@ -1,11 +1,12 @@
 'use client';
 
-import { ApiError, apiFetch, formatMoney } from '@cf/api-client';
+import { apiFetch, formatMoney } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { loadProductDetail } from '@/lib/product/detail';
 import { skuLabel } from '@/lib/stock/adjustment';
 import type { ProductForStock } from '@/lib/stock/types';
 import { SkuCostPanel } from './SkuCostPanel';
@@ -18,7 +19,7 @@ type Status =
   | { kind: 'ready'; product: ProductForStock };
 
 /**
- * 상품 하나의 SKU 원가(#395). 옵션 · SKU 는 재고(#188)와 같이 고객 상품 상세에서 읽는다(어드민 상품 상세 API 가 아직 없다).
+ * 상품 하나의 SKU 원가(#395). 옵션 · SKU 는 재고(#188)와 같이 어드민 상품 상세에서 읽는다(숨긴 상품 · 판매 종료 SKU 포함, #837).
  * 원가는 SKU 하나씩 패널에서 연다 — 현재 원가 API 가 SKU 단건이라 표에 다 펼치면 SKU 수만큼 부른다.
  */
 export function ProductSkuCosts({ productId }: { productId: string }) {
@@ -33,16 +34,15 @@ export function ProductSkuCosts({ productId }: { productId: string }) {
   // 상태는 응답 콜백에서만 바꾼다 — 마운트 effect 가 부른다
   const load = useCallback(
     () =>
-      apiFetch<ProductForStock>(`/api/v1/products/${encodeURIComponent(productId)}`).then(
-        (product) => setStatus({ kind: 'ready', product }),
-        (cause: unknown) => {
-          const kind = accessDeniedOf(cause);
-          if (kind) setStatus({ kind: 'denied', denied: kind });
-          else if (cause instanceof ApiError && cause.kind === 'notFound')
-            setStatus({ kind: 'notFound' });
-          else setStatus({ kind: 'loadFailed' });
-        },
-      ),
+      loadProductDetail(productId, apiFetch).then((loaded) => {
+        if (loaded.kind === 'denied') setStatus({ kind: 'denied', denied: loaded.denied });
+        else if (loaded.kind === 'notFound') setStatus({ kind: 'notFound' });
+        else if (loaded.kind === 'failed') setStatus({ kind: 'loadFailed' });
+        else {
+          const product: ProductForStock = loaded.product;
+          setStatus({ kind: 'ready', product });
+        }
+      }),
     [productId],
   );
 
@@ -65,8 +65,8 @@ export function ProductSkuCosts({ productId }: { productId: string }) {
       {status.kind === 'denied' && <AccessNotice denied={status.denied} />}
       {status.kind === 'notFound' && (
         <p className="text-sm text-muted-fg">
-          상품을 찾을 수 없습니다. 숨긴 상품은 어드민 상품 관리가 생기기 전까지 여기서 볼 수
-          없습니다.
+          상품을 찾을 수 없습니다. 삭제된 상품이거나 주소가 바뀌었을 수 있습니다. 상품 목록에서 다시
+          골라 주세요.
         </p>
       )}
       {status.kind === 'loadFailed' && (
@@ -87,11 +87,12 @@ export function ProductSkuCosts({ productId }: { productId: string }) {
       {status.kind === 'ready' && (
         <>
           <div className="relative overflow-x-auto">
-            <table className="w-full min-w-[28rem] text-left text-sm">
+            <table className="w-full min-w-[34rem] text-left text-sm">
               <thead className="text-muted-fg">
                 <tr>
                   <th className="py-2 pr-4 pl-3 font-medium">옵션</th>
-                  <th className="py-2 pr-4 font-medium">판매가</th>
+                  <th className="py-2 pr-4 font-medium">판매 상태</th>
+                  <th className="py-2 pr-4 font-medium">옵션 추가금</th>
                   <th className="py-2 pr-3 text-right font-medium">
                     <span className="sr-only">동작</span>
                   </th>
@@ -110,7 +111,10 @@ export function ProductSkuCosts({ productId }: { productId: string }) {
                       )}
                     >
                       <td className="py-2 pr-4 pl-3 font-medium">{label}</td>
-                      <td className="py-2 pr-4 whitespace-nowrap">{formatMoney(sku.salePrice)}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">{sku.saleStatus.name}</td>
+                      <td className="py-2 pr-4 whitespace-nowrap">
+                        {formatMoney(sku.additionalPrice)}
+                      </td>
                       <td className="py-2 pr-3 text-right whitespace-nowrap">
                         <Button
                           variant={selected === sku.skuId ? 'primary' : 'secondary'}

@@ -6,6 +6,7 @@ import {
   type AccessDenied,
   type FormErrors,
 } from '@/lib/api-errors';
+import { DEFAULT_SKU_LABEL, UNKNOWN_OPTION_LABEL } from '@/lib/product/detail';
 import type {
   AdjustmentReason,
   ProductForStock,
@@ -13,15 +14,18 @@ import type {
   StockAdmin,
 } from './types';
 
-/** SKU 의 옵션 조합 이름 — 옵션 그룹 순서대로 값 이름을 잇는다. 옵션 없는 상품은 '기본' */
+/**
+ * SKU 의 옵션 조합 이름 — 옵션 그룹 순서대로 값 이름을 잇는다. 옵션 없는 상품은 '기본'.
+ * 목록에 없는 값은 아이디 원문 대신 '알 수 없는 옵션' 으로 둔다(#305).
+ */
 export function skuLabel(product: ProductForStock, optionValueIds: string[]): string {
-  if (optionValueIds.length === 0) return '기본';
+  if (optionValueIds.length === 0) return DEFAULT_SKU_LABEL;
   const names = new Map(
     product.optionGroups.flatMap((group) =>
       group.values.map((value) => [value.optionValueId, value.name] as const),
     ),
   );
-  return optionValueIds.map((id) => names.get(id) ?? id).join(' / ');
+  return optionValueIds.map((id) => names.get(id) ?? UNKNOWN_OPTION_LABEL).join(' / ');
 }
 
 /** 조정 폼 — 수량은 절대값(바꿀 결과 수량) 글자로 든다 */

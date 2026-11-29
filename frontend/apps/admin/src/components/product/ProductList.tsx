@@ -75,8 +75,8 @@ export function ProductList({ query }: { query: ProductQuery }) {
         <div>
           <h1 className="text-xl font-semibold">상품</h1>
           <p className="mt-1 text-sm text-muted-fg">
-            숨긴 상품 · 판매 종료 상품까지 모두 보입니다. 상품명을 누르면 상세를 봅니다. 상품 수정은
-            준비 중입니다.
+            숨긴 상품 · 판매 종료 상품까지 모두 보입니다. 상품명을 누르면 상세에서 기본 정보 · 가격
+            · 카테고리 · 이미지 · 옵션을 구역별로 수정합니다.
           </p>
         </div>
         <Link
@@ -197,26 +197,21 @@ export function ProductList({ query }: { query: ProductQuery }) {
                     </td>
                     <td className="py-3 whitespace-nowrap">
                       <div className="flex gap-3">
-                        {/* 숨긴 상품은 옵션 · SKU 를 읽을 어드민 상세 API 가 없어 재고 화면을 열 수 없다(§9 재고) */}
-                        {product.visible && (
-                          <Link
-                            href={`/stocks/${product.productId}`}
-                            className="underline-offset-4 hover:underline"
-                            aria-label={`${product.name} 재고`}
-                          >
-                            재고
-                          </Link>
-                        )}
-                        {/* 원가(#395)도 SKU 를 고객 상세에서 읽어 재고와 같은 이유로 노출 상품만이다 */}
-                        {product.visible && (
-                          <Link
-                            href={`/sku-costs/${product.productId}`}
-                            className="underline-offset-4 hover:underline"
-                            aria-label={`${product.name} 원가`}
-                          >
-                            원가
-                          </Link>
-                        )}
+                        {/* 재고 · 원가는 SKU 를 어드민 상세에서 읽어 숨긴 상품도 열린다(#837, §9 재고) */}
+                        <Link
+                          href={`/stocks/${product.productId}`}
+                          className="underline-offset-4 hover:underline"
+                          aria-label={`${product.name} 재고`}
+                        >
+                          재고
+                        </Link>
+                        <Link
+                          href={`/sku-costs/${product.productId}`}
+                          className="underline-offset-4 hover:underline"
+                          aria-label={`${product.name} 원가`}
+                        >
+                          원가
+                        </Link>
                         <Link
                           href={`/size-charts/${product.productId}`}
                           className="underline-offset-4 hover:underline"
