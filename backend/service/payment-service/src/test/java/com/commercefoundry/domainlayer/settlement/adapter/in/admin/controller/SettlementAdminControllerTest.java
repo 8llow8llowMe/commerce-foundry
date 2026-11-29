@@ -251,7 +251,7 @@ class SettlementAdminControllerTest {
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
     @DisplayName("직접 해소는 SETTLEMENT_MANAGE 라 ADMIN · OWNER 가 200 이고, 닫힌 한 건을 no-store 로 돌려준다 — 사유는 있고 해소한 관리자 · 주문번호 · 결제키 원문은 없다")
-    void settlementManagersResolve(MemberRole role) {
+    void settlementManagersResolve(MemberRole role) throws Exception {
         given(mismatchUseCase.resolve(any())).willReturn(manualItem());
 
         MvcTestResult result = resolve(RESOLVE_PATH, role, reasonBody(REASON));
@@ -332,7 +332,7 @@ class SettlementAdminControllerTest {
     @ParameterizedTest(name = "{0}")
     @CsvSource({"MISMATCH_NOT_FOUND,404,SETTLEMENT_005", "MISMATCH_ALREADY_RESOLVED,409,SETTLEMENT_006", "MISMATCH_RESOLVE_CONFLICT,409,SETTLEMENT_007"})
     @DisplayName("직접 해소의 업무 오류는 없음 404 SETTLEMENT_005 · 이미 해결 409 SETTLEMENT_006 · 동시 수정 409 SETTLEMENT_007 봉투로 나가고 사유를 되돌려 싣지 않는다")
-    void resolveBusinessErrorsAreEnvelopes(SettlementErrorCode errorCode, int status, String code) {
+    void resolveBusinessErrorsAreEnvelopes(SettlementErrorCode errorCode, int status, String code) throws Exception {
         given(mismatchUseCase.resolve(any())).willThrow(new SettlementException(errorCode));
 
         MvcTestResult result = resolve(RESOLVE_PATH, MemberRole.ADMIN, reasonBody(REASON));
