@@ -1563,8 +1563,11 @@ commit;
   넣고(거절된 취소는 뺀다) 없으면 0 이다. `quantity` 는 주문 수량 그대로이고 남은 수량은 `quantity − canceledQuantity` 다. 줄 금액 · `amounts` 는 주문 시점 값 그대로다.
   목록(`GET /api/v1/admin/orders`)에는 싣지 않는다. 지금 값이 있는 것은 결제 후 전체 취소 주문(처리 중부터 전 수량)뿐이고, 고객 부분 취소(#684 PR-4)가 열리면
   일부 수량이 잡힌다. FE 계약 리뷰어는 `seonghoho` 다.
-- **이력** — 바꾼 관리자는 access 토큰의 memberId 로만 남긴다(본문으로 받지 않는다). `histories[]` 는 `{fromStatus, toStatus, changedBy{code, name, description}, changedById, reason, changedAt}`
+- **이력** — 바꾼 관리자는 access 토큰의 memberId 로만 남긴다(본문으로 받지 않는다). `histories[]` 는 `{fromStatus, toStatus, changedBy{code, name, description}, changedById, reason, reasonCode, changedAt}`
   이고 `changedBy` 는 고객 · 관리자 · 자동 처리 · 연동 처리다(§2-8 업무 언어). 주문 접수 줄은 `fromStatus` 가 null 이다.
+  `reason` 은 화면에 그대로 그리는 문구다 — 운영자가 적은 사유(`changedBy=ADMIN`)는 그대로, 자동 · 연동 · 고객 동작이 남긴 사유 코드(`PAYMENT_TIMEOUT` 등,
+  `OrderStatusHistoryReason` · 고객 취소 사유 `OrderCancelReason`)는 업무 문구로 바꿔 싣고 `reasonCode{code, name, description}` 을 함께 싣는다(#883).
+  저장 값은 코드 그대로다. 운영자 사유 · 사유 없음 · 모르는 코드면 `reasonCode` 는 null 이고 `reason` 은 저장된 문자열이다.
 - **개인정보** — 목록의 받는 분과 상세 배송지의 받는 분 · 연락처는 가리고(홍*동 · 010****5678), 상세 주소 · 배송 요청 사항은 있으면 `****` 다. 기본 주소 · 도시 · 주 · 우편번호는
   지역 정보라 그대로 둔다. 맞춤 제작 입력값(치수 등)도 제작에 필요해 그대로 보인다. 원문은 송장 출력(#18)처럼 꼭 필요한 경로가 감사와 함께 다룬다. 사유 · 배송지는 로그에 남기지 않는다.
 - **감사** — 목록 · 상세 열람과 상태 변경(성공 · 실패, 일괄은 주문마다)을 `admin.audit` 한 줄로 남긴다(`security-guide.md` §11-4 — `ORDER_SEARCH` · `ORDER_VIEW` · `ORDER_STATUS_CHANGE`).

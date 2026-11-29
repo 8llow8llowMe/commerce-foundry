@@ -23,8 +23,13 @@ public record OrderStatusHistoryAdminItem(
     @Schema(description = "바꾼 회원 · 관리자 아이디 — 자동 · 연동 처리면 null", nullable = true)
     String changedById,
 
-    @Schema(description = "사유 — 없으면 null", nullable = true, example = "포장 시작")
+    @Schema(description = "사유 — 화면에 그대로 보여 줄 문구. 운영자가 적은 사유는 그대로, 자동 · 연동 · 고객 동작의 사유는 업무 문구(reasonCode.name)다. 없으면 null",
+        nullable = true, example = "결제 기한 지남")
     String reason,
+
+    @Schema(description = "자동 · 연동 · 고객 동작이 남긴 사유의 코드 · 이름 · 설명 (#883) — 운영자가 적은 사유 · 사유 없음이면 null", nullable = true,
+        example = "{\"code\":\"PAYMENT_TIMEOUT\",\"name\":\"결제 기한 지남\",\"description\":\"결제 기한 안에 결제하지 않아 주문이 자동으로 만료됐습니다.\"}")
+    CodeNameDescriptionMetadata reasonCode,
 
     @Schema(description = "바뀐 시각 (UTC, ISO-8601)", example = "2026-10-18T10:00:00Z")
     Instant changedAt

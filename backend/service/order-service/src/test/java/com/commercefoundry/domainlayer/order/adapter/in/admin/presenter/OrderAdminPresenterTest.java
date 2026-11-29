@@ -63,6 +63,30 @@ class OrderAdminPresenterTest {
     }
 
     @Test
+    @DisplayName("이력 사유 (#883) — 시스템 · 연동 · 고객 사유 코드는 업무 문구와 reasonCode 로, 운영자가 적은 사유는 그대로 싣는다")
+    void historyReasonIsBusinessWording() {
+        Order order = new Order(1, 2, OrderStatus.EXPIRED, domesticQuote(quoteLine(101, 1000, 1)), List.of(3L), address("KR"), 4,
+            Instant.parse("2026-10-18T09:30:00Z"), null, null, Instant.parse("2026-10-18T09:00:00Z"), 1L);
+        Instant at = Instant.parse("2026-10-18T09:31:00Z");
+        OrderAdminDetail detail = new OrderAdminDetail(order, List.of(
+            new OrderStatusHistoryInfo(OrderStatus.PENDING_PAYMENT, OrderStatus.EXPIRED, StatusChangedBy.SYSTEM, null, "PAYMENT_TIMEOUT", at),
+            new OrderStatusHistoryInfo(OrderStatus.PENDING_PAYMENT, OrderStatus.PAID, StatusChangedBy.SERVICE, null, "PAYMENT_APPROVED", at),
+            new OrderStatusHistoryInfo(OrderStatus.PAID, OrderStatus.CANCEL_REQUESTED, StatusChangedBy.CUSTOMER, 2L, "CHANGE_OF_MIND", at),
+            new OrderStatusHistoryInfo(OrderStatus.PAID, OrderStatus.PREPARING, StatusChangedBy.ADMIN, 9L, "PAYMENT_TIMEOUT", at),
+            new OrderStatusHistoryInfo(OrderStatus.PAID, OrderStatus.PREPARING, StatusChangedBy.ADMIN, 9L, "포장 시작", at),
+            new OrderStatusHistoryInfo(null, OrderStatus.PENDING_PAYMENT, StatusChangedBy.CUSTOMER, 2L, null, at)
+        ), Set.of(), Map.of());
+
+        OrderAdminResponse response = presenter.toResponse(detail);
+
+        assertThat(response.histories()).extracting(item -> item.reason())
+            .containsExactly("결제 기한 지남", "결제 완료 확인", "단순 변심", "PAYMENT_TIMEOUT", "포장 시작", null);
+        assertThat(response.histories()).extracting(item -> item.reasonCode() == null ? null : item.reasonCode().code())
+            .containsExactly("PAYMENT_TIMEOUT", "PAYMENT_APPROVED", "CHANGE_OF_MIND", null, null, null);
+        assertThat(response.histories().getFirst().reasonCode().description()).isEqualTo("결제 기한 안에 결제하지 않아 주문이 자동으로 만료됐습니다.");
+    }
+
+    @Test
     @DisplayName("마스킹 · 주문 이름 규칙")
     void rules() {
         assertThat(OrderAdminMasking.maskName("홍")).isEqualTo("*");
