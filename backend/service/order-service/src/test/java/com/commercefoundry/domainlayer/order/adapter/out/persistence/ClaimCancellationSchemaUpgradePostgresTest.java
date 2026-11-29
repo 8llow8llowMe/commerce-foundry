@@ -82,6 +82,8 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             jdbc.update("insert into orders.claim (id, order_id, request_key, type, status, attempt_count, version, created_at, updated_at) "
                 + "values (19, 106, ?, 'RETURN', 'REQUESTED', 0, 0, now(), now())", UUID.randomUUID());
             jdbc.update("update orders.claim set version = version + 1 where id = ?", LEGACY_CLAIM_ID);
+            // #727 — 새 관측 테이블뿐이라 기존 클레임 행은 그대로다
+            run(source, "ddl/claim-refund-recording-failure.sql");
             jdbc.execute("create database fresh");
             run(new DriverManagerDataSource(database.getJdbcUrl().replace("/" + database.getDatabaseName(), "/fresh"), database.getUsername(),
                 database.getPassword()), "ddl/order-schema.sql");

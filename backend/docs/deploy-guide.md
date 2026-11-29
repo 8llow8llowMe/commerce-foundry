@@ -666,7 +666,8 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 ### 환불 기록 연속 실패 관측 배포 (#727 PR-A)
 
 1. order 운영 DDL — 새 테이블 `orders.claim_refund_recording_failure`(클레임당 1행, CHECK `ck_claim_refund_recording_failure_count_positive`)를 **새 order 배포 전에**
-   만든다(문장은 #727 PR-A 본문 "운영 DDL", 스냅숏 `order-schema.sql` 과 같다. `ddl-auto=validate` 라 테이블이 없으면 기동하지 않는다).
+   만든다(`service/order-service/src/test/resources/ddl/claim-refund-recording-failure.sql` 을 `psql -v ON_ERROR_STOP=1 -f` 로 1회, #727 PR-A 본문 "운영 DDL" 과 같다.
+   업그레이드 시험이 #17 B2c 뒤에 이 파일을 적용해 엔티티 검증을 통과하는지 본다. `ddl-auto=validate` 라 테이블이 없으면 기동하지 않는다).
 2. 설정은 `order.claim-refund-recording-alert.threshold`(기본 3, 2~100) 하나다. 새 Vault 비밀 · 환경 변수 · compose 변경은 없고 기능 플래그도 없다 — 재시도 스케줄러
    (`order.cancellation.retry.enabled`)가 켜진 환경에서만 기록이 쌓인다.
 3. 확인: 연속 실패가 기준에 닿으면 order ERROR `claim refund recording keeps failing, operator check needed` 가 한 번 남는다. 대응은 `order-flow-guide.md` §5
