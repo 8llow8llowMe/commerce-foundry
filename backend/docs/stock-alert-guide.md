@@ -136,6 +136,27 @@ Facade는 JWT 운영자와 SKU ID로 `STOCK_ALERT_POLICY_SET`·`STOCK_ALERT_POLI
 운영에는 신규 테이블 DDL을 먼저 적용한 뒤 앱을 배포한다. DDL의 정본은 Hibernate PostgreSQL 17 스냅숏이며 PR 본문에 적용문을 포함한다.
 기존 재고 데이터의 변환·복사는 필요하지 않다. 최초 배포 시 정책은 없으며 운영자가 기준을 설정한 SKU만 목록에 나타난다.
 
+## 재주문 설정 (② R1)
+
+재주문 추천(#229 ②)은 판매 속도 · 납기 · 현재고 · 입고 예정 수량으로 추천 수량을 계산하며 자동 발주하지 않는다(설계 결정은 #229 2026-11-29 댓글).
+R1 은 그 입력 중 저장소에 담을 곳이 없던 **SKU별 납기와 입고 예정 수량**만 다룬다. 추천 계산 · 스냅숏 · 목록 API 는 R2 · R3 이다.
+
+| API | 내용 |
+|-----|------|
+| `GET /api/v1/admin/stocks/{skuId}/reorder-setting` | `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,updatedAt}`. 미설정은 `configured:false` |
+| `PUT /api/v1/admin/stocks/{skuId}/reorder-setting` | 본문 `{leadTimeDays, incomingQuantity}` 로 전체 교체. 둘 중 하나 이상 필수(둘 다 null 이면 400 `STOCK_REORDER_003`) |
+| `DELETE /api/v1/admin/stocks/{skuId}/reorder-setting` | 설정 삭제, 200 `dataBody:null`. 미설정이어도 성공 |
+
+- 납기 `leadTimeDays`: 주문부터 입고까지 1~365일. null 이면 추천 계산이 배포 기본 납기를 쓴다(기본값 설정은 R2 · R3).
+- 입고 예정 수량 `incomingQuantity`: 이미 주문해 입고를 기다리는 수량(0 이상). null 은 "모름"이다. 입고 처리(재고 PATCH)와 자동 연동하지 않으므로
+  운영자가 입고 뒤 직접 지우거나 고친다. `incomingUpdatedAt` 은 수량이 바뀐 시각이고, 같은 수량을 다시 보내면 보존된다(입력 뒤 입고 조정이 있었는지 판정 기준).
+- 공급처 · 발주서 · 입고 예정일 · 부분 입고는 두지 않는다. 필요해지면 #229 10-27 댓글의 단계별 이슈로 분리한다.
+- 저장은 품절 임박 기준과 같다: SKU 행 잠금 → 부모 상품 삭제 확인 → 설정만 저장(재고 행은 잠그거나 바꾸지 않음), 트랜잭션 상한 5초, 잠금 경합 409 `STOCK_REORDER_002`,
+  없는 SKU · 삭제 상품 404 `STOCK_REORDER_001`, 검증 `STOCK_REORDER_101~103`. 테이블 `product.sku_reorder_setting`(PK `sku_id`) CHECK 가 범위 ·
+  "수량과 변경 시각은 함께" · "빈 행 금지"를 한 번 더 막는다.
+- 감사는 `STOCK_REORDER_SETTING_SET` · `STOCK_REORDER_SETTING_CLEAR`(`StockReorderAuditProcessor`, 운영자 · SKU ID · 성공 여부만). 설정 값 · 수량은 로그에 넣지 않는다.
+- 운영 DDL 은 `sku_reorder_setting` 신규 테이블 하나이며 앱 배포 전에 적용한다(`deploy-guide.md`).
+
 ## 검증 범위
 
 H2 웹 흐름은 실제 저장·교체·해제, 정책 변경 전후 재고 수량 보존, ADMIN 인가 및 검증 오류 봉투를 확인한다.
