@@ -56,7 +56,7 @@ public class ProductContentBlockProcessor {
             throw new ProductException(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT);
         }
         List<ProductImage> images = productImageRepositoryPort.findAllByProductId(productId);
-        validateImages(command.blocks(), images);
+        validateImages(productId, command.blocks(), images);
 
         boolean sanitized = false;
         List<ProductContentBlock> next = new ArrayList<>(command.blocks().size());
@@ -88,8 +88,12 @@ public class ProductContentBlockProcessor {
     }
 
     /** 이 상품의 갤러리 이미지만, 한 블록에 한 번씩. 받아들이지 않은 아이디를 모두 모아 한 번에 알린다. */
-    private static void validateImages(List<ProductContentBlocksUpdateCommand.Block> blocks, List<ProductImage> images) {
-        Set<Long> galleryIds = images.stream().filter(image -> image.imageType() == ImageType.GALLERY).map(ProductImage::id).collect(Collectors.toSet());
+    private static void validateImages(long productId, List<ProductContentBlocksUpdateCommand.Block> blocks, List<ProductImage> images) {
+        // 저장소가 이 상품 미디어만 돌려주지만, 읽기(ProductContentBlock.imagesFrom)와 같은 판정으로 소속까지 한 번 더 본다
+        Set<Long> galleryIds = images.stream()
+            .filter(image -> image.imageType() == ImageType.GALLERY && image.productId() == productId)
+            .map(ProductImage::id)
+            .collect(Collectors.toSet());
         Set<Long> rejected = new LinkedHashSet<>();
         for (var block : blocks) {
             Set<Long> seen = new HashSet<>();
