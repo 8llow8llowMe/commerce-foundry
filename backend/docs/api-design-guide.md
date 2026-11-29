@@ -782,6 +782,13 @@ GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,update
 검증 코드 `STOCK_REORDER_104~105`. 항목의 상태 · 납기 출처 · 확인할 점은 `{code,name,description}` 이고 금액 · 원가 · 공급처는 없다. 자동 발주는 하지 않는다.
 필드 · 정렬 · 산식은 [품절 임박 기준 가이드](stock-alert-guide.md) 재주문 추천 절을 따른다.
 
+#### 고객 재입고 알림 신청 (#229 ③-1)
+
+`PUT · DELETE /api/v1/products/{productId}/restock-alerts/{skuId}` 와 `GET /api/v1/products/{productId}/restock-alerts` 는 `hasRole('CUSTOMER')` 다(비로그인 401, 운영자 토큰 403).
+신청은 본문 없이 경로로 받는 멱등 PUT 이며 같은 옵션 재신청은 처음 신청 `{productId, skuId, subscribedAt}` 을 그대로 돌려준다. 취소는 신청이 없어도 200 이다.
+품절 옵션만 신청할 수 있고 오류는 `RESTOCK_ALERT_001`(상품 없음 · 숨김) · `002`(이 상품에 없는 옵션) · `003`(판매 종료) · `004`(품절 아님) · `005`(회원당 100개 초과),
+검증 `101~102` 다. 발송 · 수신 동의는 이 API 의 기능이 아니다([품절 임박 기준 가이드](stock-alert-guide.md) 고객 재입고 알림 절).
+
 ### 2-7. 고객 상품의 프리오더 · 영상 필드 (product-service, #61)
 
 고객 상품 목록과 상세의 상품명·요약·상세 HTML은 `Accept-Language`가 `en` 계열일 때 영문 저장 값을 우선한다(#20).
