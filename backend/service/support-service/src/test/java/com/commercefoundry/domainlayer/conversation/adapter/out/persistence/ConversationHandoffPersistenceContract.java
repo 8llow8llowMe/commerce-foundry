@@ -24,6 +24,10 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
+import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
+import com.commercefoundry.global.properties.SupportStreamProperties;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
@@ -67,7 +71,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationWebFacade.class, ConversationWebPresenter.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class,
     GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
     MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
-    JpaOutboxStore.class, ConversationHandoffEventAdapter.class, ConversationHandoffPersistenceContract.Config.class})
+    JpaOutboxStore.class, ConversationHandoffEventAdapter.class,
+    ConversationStreamProcessor.class, ConversationEventLocalPublishAdapter.class, ConversationHandoffPersistenceContract.Config.class})
 abstract class ConversationHandoffPersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
@@ -91,6 +96,9 @@ abstract class ConversationHandoffPersistenceContract {
         @Bean SnowflakeIdGenerator handoffIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock handoffClock() { return mock(Clock.class); }
         @Bean SupportStoreProperties handoffStore() { return mock(SupportStoreProperties.class); }
+        // 실시간 전달(#470 PR-1a) — 커밋 뒤 로컬 이벤트는 실제로 내고, 티켓 저장소(Redis)만 대신한다
+        @Bean ConversationStreamTicketPort handoffStreamTickets() { return mock(ConversationStreamTicketPort.class); }
+        @Bean SupportStreamProperties handoffStream() { return new SupportStreamProperties(null, null, null, null, null, null, null); }
         // 실제 outbox(JPA) 저장소로 발행해 이관 전이와 같은 트랜잭션인지 본다(#471-B)
         @Bean EventPublisher handoffEventPublisher(OutboxStore outboxStore, Clock handoffClock) {
             return new EventPublisher(() -> outboxStore, new EventEnvelopeCodec(65_536), "support", handoffClock);
