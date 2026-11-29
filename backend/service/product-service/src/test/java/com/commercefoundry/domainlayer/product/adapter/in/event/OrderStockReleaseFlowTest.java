@@ -113,10 +113,10 @@ class OrderStockReleaseFlowTest {
     private MessagingBackgroundLifecycle messagingBackgroundLifecycle;
 
     @Test
-    @DisplayName("받기만 하는 서비스라 릴레이는 없고 처리 기록 정리만 걸린다(#378)")
-    void runsInboxCleanupOnly() {
+    @DisplayName("outbox 를 두므로(#229 ③-2a) 릴레이와 기록 정리(outbox · 처리 기록)가 함께 걸린다(#378)")
+    void runsRelayAndCleanup() {
         assertThat(messagingBackgroundLifecycle.runsCleanup()).isTrue();
-        assertThat(messagingBackgroundLifecycle.runsRelay()).isFalse();
+        assertThat(messagingBackgroundLifecycle.runsRelay()).isTrue();
         assertThat(messagingBackgroundLifecycle.isRunning()).isTrue();
     }
 

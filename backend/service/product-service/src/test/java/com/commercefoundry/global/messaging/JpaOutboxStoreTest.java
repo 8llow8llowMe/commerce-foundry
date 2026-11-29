@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.messaging.support.OutboxStoreContract;
+import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Clock;
@@ -43,7 +44,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false",
     "eureka.client.enabled=false"
 })
-@Import({ProductServiceFeaturesConfig.class, JpaOutboxStore.class, JpaOutboxStoreTest.OutboxStoreTestConfig.class})
+@Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, JpaOutboxStore.class, JpaOutboxStoreTest.OutboxStoreTestConfig.class})
 class JpaOutboxStoreTest extends OutboxStoreContract {
 
     @Container
