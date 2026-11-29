@@ -292,6 +292,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
         TransactionTemplate read = new TransactionTemplate(transactionManager);
         read.setReadOnly(true);
         read.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        read.setTimeout(LOCKING_TIMEOUT_SECONDS);
         var info = read.execute(status -> productAdminDetailProcessor.getProduct(applied.application().productId()));
         return productAdminPresenter.toCreateResponse(info, productDescriptionSanitizer.sanitize(reviewed.descriptionHtml()).changed());
     }
