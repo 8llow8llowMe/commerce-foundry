@@ -132,7 +132,7 @@ abstract class MessagePersistenceContract {
     }
 
     @Test
-    void stateAppliesOnlyToNewKeysAndGuestsRemainAiOnly() {
+    void stateAppliesOnlyToNewKeysAndGuestsFollowMemberStateRules() {
         for (ConversationStatus state : ConversationStatus.values()) {
             var member = conversations.createForMember(11, ConversationLocale.KO);
             var original = messages.appendForMember(member.id(), 11, KEY, "hello");
@@ -148,8 +148,11 @@ abstract class MessagePersistenceContract {
             messages.appendForGuest(guest.id(), credential.token(), KEY, "hello");
             setState(guest.id(), state, 1);
             assertThat(messages.appendForGuest(guest.id(), credential.token(), KEY, "hello").seq()).isEqualTo(1);
-            if (state != ConversationStatus.AI_ACTIVE) {
+            // 비회원 이관 플래그는 진입만 막는다 — 이미 이관된 비회원 대화도 회원과 같은 상태 규칙으로 쓴다 (#471)
+            if (state == ConversationStatus.CLOSED || state == ConversationStatus.RESOLVED) {
                 failure(() -> messages.appendForGuest(guest.id(), credential.token(), NEXT_KEY, "next"), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+            } else {
+                assertThat(messages.appendForGuest(guest.id(), credential.token(), NEXT_KEY, "next").seq()).isEqualTo(2);
             }
         }
     }

@@ -84,9 +84,9 @@ public class ConversationMessageProcessor {
             }
             return MessageInfo.from(existing.get());
         }
-        boolean allowed = conversation.status() == ConversationStatus.AI_ACTIVE
-            || conversation.memberId() != null && (conversation.status() == ConversationStatus.WAITING_AGENT
-                || conversation.status() == ConversationStatus.HUMAN_ACTIVE);
+        // 비회원 이관 플래그는 진입(이관 요청)만 막는다. 이미 이관된 대화는 회원 · 비회원 소유자 모두 계속 쓴다(#471)
+        boolean allowed = conversation.status() == ConversationStatus.AI_ACTIVE || conversation.status() == ConversationStatus.WAITING_AGENT
+            || conversation.status() == ConversationStatus.HUMAN_ACTIVE;
         if (!allowed) {
             throw new ConversationException(ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
         }

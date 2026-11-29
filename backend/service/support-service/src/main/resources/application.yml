@@ -82,6 +82,12 @@ security:
     # 키 교체 중에만 이전 비밀을 넣는다 (security-guide.md §9 교체 런북)
     previous-secret: ${INTERNAL_JWT_SECRET_PREVIOUS:}
 
+store:
+  support:
+    # 비회원 상담원 연결 요청 허용 여부(#471). 쇼핑몰마다 다르다 — 켜려면 STORE_SUPPORT_GUEST_HANDOFF=true.
+    # 진입만 막는다: 끈 뒤에도 이미 상담원 대기 · 상담 중인 비회원 대화는 소유자가 계속 쓰고 취소할 수 있다
+    guest-handoff: ${STORE_SUPPORT_GUEST_HANDOFF:false}
+
 swagger:
   # 상대 경로라 문서를 불러온 origin(게이트웨이 또는 서비스 직접)으로 "Try it out" 요청이 간다
   server-url: /

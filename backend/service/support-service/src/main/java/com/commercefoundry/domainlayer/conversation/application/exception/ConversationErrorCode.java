@@ -13,6 +13,10 @@ public enum ConversationErrorCode {
     CONCURRENTLY_CHANGED("SUPPORT_013", "Conversation was concurrently changed.", HttpStatus.CONFLICT),
     MESSAGE_CONFLICT("SUPPORT_014", "Message request conflicts with an existing message.", HttpStatus.CONFLICT),
     SEQUENCE_EXHAUSTED("SUPPORT_015", "Conversation sequence is exhausted.", HttpStatus.CONFLICT),
+    // 016 은 #470 B2b-2(소유자당 열린 대화 1개) 예약이다
+    TRANSITION_NOT_ALLOWED("SUPPORT_020", "Conversation cannot change to the requested state.", HttpStatus.CONFLICT),
+    // 021 은 #471 A2(어드민 수락 경합) 예약이다
+    GUEST_HANDOFF_DISABLED("SUPPORT_022", "Agent handoff is unavailable for guest conversations.", HttpStatus.CONFLICT),
     INVALID_REQUEST("SUPPORT_100", "Invalid request.", HttpStatus.BAD_REQUEST),
     INVALID_OWNER("SUPPORT_110", "Conversation owner must be a positive identifier.", HttpStatus.BAD_REQUEST),
     INVALID_LOCALE("SUPPORT_111", "Conversation locale is required.", HttpStatus.BAD_REQUEST),

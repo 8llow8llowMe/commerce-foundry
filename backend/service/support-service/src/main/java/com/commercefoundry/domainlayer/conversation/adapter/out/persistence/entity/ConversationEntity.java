@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence.ent
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
 import com.commercefoundry.persistence.entity.BaseEntity;
 import jakarta.persistence.CheckConstraint;
 import jakarta.persistence.Column;
@@ -10,8 +11,10 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
+import java.time.Instant;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -20,9 +23,16 @@ import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "support_conversation", comment = "고객 상담 대화",
-    check = @CheckConstraint(name = "ck_support_conversation_state", constraint = "id > 0 and last_seq >= 0 and "
-        + "((member_id is not null and member_id > 0 and guest_session_id is null) or "
-        + "(member_id is null and guest_session_id is not null and guest_session_id > 0))"))
+    // 상담원 대기 큐(#471 A2): 상태별 이관 요청 오래된 순
+    indexes = @Index(name = "idx_support_conversation_status_handoff_requested_at_id", columnList = "status, handoff_requested_at, id"),
+    check = {
+        @CheckConstraint(name = "ck_support_conversation_state", constraint = "id > 0 and last_seq >= 0 and "
+            + "((member_id is not null and member_id > 0 and guest_session_id is null) or "
+            + "(member_id is null and guest_session_id is not null and guest_session_id > 0))"),
+        // 이관 칸은 state check 와 따로 둔다 — #470 B2b-2 가 state check 를 바꿔도 부딪히지 않게
+        @CheckConstraint(name = "ck_support_conversation_handoff", constraint = "(assignee_member_id is null or assignee_member_id > 0) and "
+            + "((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null))")
+    })
 @Getter
 @Builder
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -52,6 +62,16 @@ public class ConversationEntity extends BaseEntity {
 
     @Column(nullable = false, comment = "마지막 메시지 순번, 신규 대화는 0")
     private long lastSeq;
+
+    @Column(comment = "담당 상담원 아이디 (외부 FK: auth-service member.id), 수락 전 null")
+    private Long assigneeMemberId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20, comment = "상담원 이관 진입 경로, 이관 전 · 취소 후 null")
+    private HandoffReason handoffReason;
+
+    @Column(comment = "상담원 이관 요청 시각 (UTC), 이관 사유와 함께 채운다")
+    private Instant handoffRequestedAt;
 
     @Version
     @Column(nullable = false, comment = "낙관적 락 버전")

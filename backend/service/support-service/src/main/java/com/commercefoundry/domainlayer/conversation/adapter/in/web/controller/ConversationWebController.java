@@ -67,4 +67,28 @@ public class ConversationWebController {
     ) {
         return ResponseEntity.ok(Response.success(useCase.append(conversationId, member == null ? null : member.memberId(), guestToken, key, request.content())));
     }
+
+    @Operation(summary = "상담원 연결 요청", description = "AI 상담을 상담원 대기로 넘긴다. 본문 · 멱등 키가 없고, 이미 대기 · 상담 중이면 바꾸지 않고 200이다. "
+        + "종료된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다.")
+    @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
+    @PostMapping("/{conversationId}/handoff")
+    public ResponseEntity<Response<ConversationWebResponses.Detail>> requestHandoff(
+        @Parameter(description = "대화 아이디") @PathVariable long conversationId,
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.requestHandoff(conversationId, member == null ? null : member.memberId(), guestToken)));
+    }
+
+    @Operation(summary = "상담원 연결 요청 취소", description = "상담원 대기 중인 대화를 AI 상담으로 되돌린다. 이미 AI 상담이면 바꾸지 않고 200이다. "
+        + "상담원이 수락했거나 종료된 대화는 409 SUPPORT_020이다.")
+    @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
+    @PostMapping("/{conversationId}/handoff/cancel")
+    public ResponseEntity<Response<ConversationWebResponses.Detail>> cancelHandoff(
+        @Parameter(description = "대화 아이디") @PathVariable long conversationId,
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.cancelHandoff(conversationId, member == null ? null : member.memberId(), guestToken)));
+    }
 }
