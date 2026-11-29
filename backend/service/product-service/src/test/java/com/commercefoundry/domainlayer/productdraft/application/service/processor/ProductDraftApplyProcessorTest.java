@@ -26,6 +26,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -137,7 +138,8 @@ class ProductDraftApplyProcessorTest {
         stored(new ProductDraft(5L, ProductDraftStatus.REJECTED, 100L, FACTS, List.of(IMAGE), 300L, NOW, NOW.plusSeconds(60), NOW.minusSeconds(600)));
         assertCode(() -> processor(true).markApplied(5L, 77L, 300L, HASH), ProductDraftErrorCode.APPLY_NOT_READY);
 
-        stored(draft(ProductDraftStatus.READY, NOW, List.of(), null));
+        // 적용 기록은 마이크로초로 자른 시각으로 판정한다 — 그 시각에 끝나는 초안은 이미 만료다.
+        stored(draft(ProductDraftStatus.READY, NOW.truncatedTo(ChronoUnit.MICROS), List.of(), null));
         assertCode(() -> processor(true).markApplied(5L, 77L, 300L, HASH), ProductDraftErrorCode.DRAFT_EXPIRED);
         verify(port, never()).updateApplication(any());
 
