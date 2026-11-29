@@ -905,6 +905,129 @@
     comment on column product.product_size_row.size_label is
         '사이즈 이름';
 
+    create table product.reorder_snapshot_state (
+        name varchar(20) not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        calculated_at timestamp(6) with time zone not null,
+        cover_days integer not null,
+        default_lead_time_days integer,
+        safety_days integer not null,
+        sales_window_days integer not null,
+        sku_count integer not null,
+        primary key (name),
+        constraint ck_reorder_snapshot_state_name check (name = 'DEFAULT'),
+        constraint ck_reorder_snapshot_state_settings check (sales_window_days >= 14 and sales_window_days <= 365 and safety_days >= 0 and cover_days >= 1 and sku_count >= 0 and (default_lead_time_days is null or (default_lead_time_days >= 1 and default_lead_time_days <= 365)))
+    );
+
+    comment on table product.reorder_snapshot_state is
+        '재주문 추천 스냅숏 상태 (단일 행)';
+
+    comment on column product.reorder_snapshot_state.name is
+        '상태 행 이름 (DEFAULT 하나)';
+
+    comment on column product.reorder_snapshot_state.created_at is
+        '생성 시각';
+
+    comment on column product.reorder_snapshot_state.updated_at is
+        '수정 시각';
+
+    comment on column product.reorder_snapshot_state.calculated_at is
+        '스냅숏 계산 기준 시각 (엄격 증가)';
+
+    comment on column product.reorder_snapshot_state.cover_days is
+        '계산에 쓴 보충 주기(일)';
+
+    comment on column product.reorder_snapshot_state.default_lead_time_days is
+        '계산에 쓴 기본 납기(일). 없으면 null';
+
+    comment on column product.reorder_snapshot_state.safety_days is
+        '계산에 쓴 안전 일수';
+
+    comment on column product.reorder_snapshot_state.sales_window_days is
+        '계산에 쓴 판매 기간(일)';
+
+    comment on column product.reorder_snapshot_state.sku_count is
+        '스냅숏 행 수';
+
+    create table product.reorder_suggestion (
+        sku_id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        available_quantity bigint not null,
+        days_of_cover bigint,
+        effective_days integer not null,
+        incoming_quantity bigint,
+        lead_time_days integer,
+        lead_time_source varchar(20) not null check ((lead_time_source in ('SKU','DEFAULT','NONE'))),
+        net_sold_quantity bigint not null,
+        previous_sold_quantity bigint not null,
+        recent_sold_quantity bigint not null,
+        recommended_quantity bigint,
+        reorder_point_quantity bigint,
+        status varchar(30) not null check ((status in ('REORDER_NOW','LEAD_TIME_MISSING','SUFFICIENT','NO_RECENT_SALES'))),
+        status_rank integer not null,
+        uncertainties varchar(200) not null,
+        primary key (sku_id),
+        constraint ck_reorder_suggestion_quantities_non_negative check (available_quantity >= 0 and net_sold_quantity >= 0 and recent_sold_quantity >= 0 and previous_sold_quantity >= 0),
+        constraint ck_reorder_suggestion_effective_days_range check (effective_days >= 1 and effective_days <= 365),
+        constraint ck_reorder_suggestion_lead_time check ((lead_time_source = 'NONE' and lead_time_days is null and recommended_quantity is null and reorder_point_quantity is null) or (lead_time_source <> 'NONE' and lead_time_days is not null and recommended_quantity >= 0 and reorder_point_quantity >= 0))
+    );
+
+    comment on table product.reorder_suggestion is
+        '재주문 추천 스냅숏 (SKU별, 재계산마다 전체 교체)';
+
+    comment on column product.reorder_suggestion.sku_id is
+        'SKU 아이디 (PK · FK: sku.id)';
+
+    comment on column product.reorder_suggestion.created_at is
+        '생성 시각';
+
+    comment on column product.reorder_suggestion.updated_at is
+        '수정 시각';
+
+    comment on column product.reorder_suggestion.available_quantity is
+        '계산 시점 판매 가능 수량 (재고 행 없으면 0)';
+
+    comment on column product.reorder_suggestion.days_of_cover is
+        '지금 재고로 버틸 일수. 판매가 없으면 null';
+
+    comment on column product.reorder_suggestion.effective_days is
+        '속도 계산 일수 = min(판매 기간, SKU 생성 후 일수), 최소 1';
+
+    comment on column product.reorder_suggestion.incoming_quantity is
+        '계산 시점 입고 예정 수량. 모르면 null';
+
+    comment on column product.reorder_suggestion.lead_time_days is
+        '계산에 쓴 납기(일). 납기가 없으면 null';
+
+    comment on column product.reorder_suggestion.lead_time_source is
+        '납기 출처 (SKU / DEFAULT / NONE)';
+
+    comment on column product.reorder_suggestion.net_sold_quantity is
+        '판매 기간 안 결제 확정 수량 − 그 선점의 결제 후 복원 수량';
+
+    comment on column product.reorder_suggestion.previous_sold_quantity is
+        '직전 7일(8~14일 전) 순판매 수량 (추세 비교용)';
+
+    comment on column product.reorder_suggestion.recent_sold_quantity is
+        '최근 7일 순판매 수량 (추세 비교용)';
+
+    comment on column product.reorder_suggestion.recommended_quantity is
+        '추천 주문 수량 (0 이상). 납기가 없으면 null';
+
+    comment on column product.reorder_suggestion.reorder_point_quantity is
+        '재주문 시점 수량. 납기가 없으면 null';
+
+    comment on column product.reorder_suggestion.status is
+        '추천 상태 (REORDER_NOW / LEAD_TIME_MISSING / SUFFICIENT / NO_RECENT_SALES)';
+
+    comment on column product.reorder_suggestion.status_rank is
+        '목록 정렬 순위 (상태 선언 순서, 0 이 가장 급함)';
+
+    comment on column product.reorder_suggestion.uncertainties is
+        '불확실성 코드 쉼표 목록 (선언 순서, 없으면 빈 문자열)';
+
     create table product.shedlock (
         name varchar(64) not null,
         lock_until timestamp(6) with time zone not null,
