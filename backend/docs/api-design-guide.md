@@ -1869,6 +1869,40 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 - 상품 서비스 장애나 잘못된 내부 응답은 503 `DELIVERY_039`를 반환하며 검수 이력을 저장하지 않는다. 스캔 없는 요청은 상품 서비스를 호출하지 않는다.
 - 출고 작업대 #364와 어드민 상품 편집의 계약 리뷰어는 `seonghoho`다. 스캐너는 키보드 입력으로 취급한다.
 
+### 2-21. 상품 상세 콘텐츠 블록 (product-service, #810)
+
+상품 상세에 **제작 공정 · 소재 · 체형별 착용 정보**를 블록 단위로 둔다. 상세 구성은 가격으로 나누지 않고 상품에 어떤 블록이 있는지로 달라진다(#60).
+착용 영상은 갤러리 미디어(§2-7), 스타일링 조합은 룩(§2-11), 사이즈는 사이즈표(§2-10)가 맡는다. 이 절은 그 밖의 블록만 다룬다.
+
+| 엔드포인트 | 권한 | 성공 | 실패 |
+|------------|------|------|------|
+| `GET /api/v1/products/{productId}` 응답의 `contentBlocks` | 공개 | 200 상세(§2-7)에 필드 추가 | 상세와 같음 |
+| `GET /api/v1/admin/products/{productId}` 응답의 `contentBlocks` | `CATALOG_READ` | 200 어드민 상세에 필드 추가 | 상세와 같음 |
+| `PUT /api/v1/admin/products/{productId}/content-blocks` `{version, blocks[]}` | `CATALOG_MANAGE`, 감사 `PRODUCT_CONTENT_BLOCKS_REPLACE` | 200 `{productId, version, contentBlocks}`(어드민 모양) | 본문 검증 400 `PRODUCT_EDIT_101` · `PRODUCT_EDIT_115~123` · 유형과 `fit` 의 관계 400 `PRODUCT_015` · 없는 상품 404 `PRODUCT_001` · 버전 불일치 409 `PRODUCT_010` · 이 상품의 갤러리 이미지가 아닌 `imageIds` 400 `PRODUCT_017` |
+
+- **전체 교체(§6-1)** — `blocks` 는 0~10개이고 배열 위치가 노출 순서다(1부터). 빈 배열은 블록을 모두 지운다. 블록 아이디는 교체마다 다시 발급한다.
+  `version` 은 어드민 상세의 상품 `version` 이고, 성공하면 상품 `version` 이 1 오른다(옵션 · 이미지 · 맞춤 제작 교체와 같은 직렬화).
+- **블록 항목 (요청)**
+  - `type`: `CRAFT`(제작 공정) · `MATERIAL`(소재) · `FIT`(체형별 착용 정보). 같은 유형을 여러 번 둘 수 있다.
+  - `title`(1~60자) · `titleEn`(0~60자, 비우면 null): 블록 제목.
+  - `bodyHtml`(0~5,000자) · `bodyHtmlEn`(0~5,000자): 본문. 상품 설명과 같은 허용 목록으로 **정제한 뒤 저장**한다(막지 않음, 정제 전 길이로 검사).
+  - `imageIds`(0~4개, 문자열 아이디): 이 상품의 **갤러리 이미지**(`imageType=GALLERY`)만 고를 수 있다. 대표 이미지 · 영상 · 다른 상품 이미지 · 없는 아이디는 400 `PRODUCT_017` 이고, 한 블록에 같은 이미지를 두 번 넣어도 같다(다른 블록이 같은 이미지를 고르는 것은 된다).
+    받아들이지 않은 아이디는 모아서 메시지에 싣는다. 블록은 새로 업로드하지 않고 이미 올린 상품 미디어를 가리킨다(관리 키 `products/{productId}/{imageId}.{ext}` 규칙을 그대로 쓴다).
+  - `fit`(`FIT` 블록에서만 받는다. FIT 에 없거나 다른 유형에 보내면 400 `PRODUCT_015` 이고 메시지에 몇 번째 블록인지 싣는다): `{modelHeightCm(100~250 정수), wornSize(1~20자), note(0~200자), noteEn(0~200자)}`.
+    `wornSize` 는 옵션 은퇴와 무관하게 남도록 옵션 아이디가 아니라 표시 문자열로 저장한다. 운영자가 공개할 목적으로 입력하는 모델 정보다.
+- **본문 검증 코드** — 편집 검증 접두어 `PRODUCT_EDIT_` 를 쓴다(진입 DTO, 서비스에 닿기 전 400).
+  `101` version 필수 · 0 이상 / `115` `blocks` 필수 · 0~10개 · 빈 원소 없음 / `116` `type` 필수 / `117` `title` 1~60자 · 제어 · 서식 문자 불가 / `118` `titleEn` 60자 이하 · 제어 · 서식 문자 불가 /
+  `119` `bodyHtml` · `bodyHtmlEn` 5,000자 이하 / `120` `imageIds` 0~4개 · 양수 아이디 / `121` `fit.modelHeightCm` 필수 · 100~250 / `122` `fit.wornSize` 필수 · 1~20자 · 제어 · 서식 문자 불가 /
+  `123` `fit.note` · `fit.noteEn` 200자 이하 · 제어 · 서식 문자 불가. `PRODUCT_015` · `PRODUCT_017` 은 칸 사이의 관계라 서비스가 낸다(둘 다 400).
+- **이미지 삭제와의 관계** — `PUT /images` 로 갤러리 이미지를 지우거나 대표 이미지로 바꾸면(갤러리에서 빠지면) 그 이미지를 가리키던 블록 이미지 참조도 같은 트랜잭션에서 지워진다(블록은 남는다).
+  테이블 FK 가 없는 스키마라 DB cascade 가 아니라 이미지 교체가 참조 행을 지운다. 상품 `version` 직렬화는 이미지 교체가 이미 한다. 읽을 때도 지금 이 상품의 갤러리 이미지로만 풀어 낸다.
+- **어드민 응답 `contentBlocks[]`** — `{blockId, type(metadata), displayOrder, title, titleEn, bodyHtml, bodyHtmlEn, images[ProductImageAdminItem], fit}`. 두 언어를 모두 낸다(§2-8).
+  `PUT` 응답의 `sanitized`(boolean)는 저장 전 정제로 본문이 바뀐 블록이 하나라도 있으면 true 다(등록 · 헤더 수정의 정제 플래그와 같은 뜻).
+- **고객 응답 `contentBlocks[]`** — 노출 순서대로 `{type(metadata), title, bodyHtml, images[ProductImageItem], fit}`. 블록이 없으면 **빈 배열**이다.
+  `Accept-Language` 가 `en` 계열이면 영문 칸을, 영문이 비면 한국어를 칸마다 고른다(상품명 · 설명과 같은 규칙, §2-7). `fit` 은 `{modelHeightCm, wornSize, note}` 로 고른 언어의 메모 하나만 낸다.
+  기능 플래그를 두지 않는다 — 블록이 없는 상품은 지금 화면 그대로다.
+- **FE** — 스토어프론트는 `contentBlocks` 유무로 상세 구성을 바꾼다(#60). 어드민 블록 편집 화면은 별도 [FE] 이슈다. 계약 리뷰어는 `seonghoho`다.
+
 ## 3. 계층 흐름
 
 ```text
