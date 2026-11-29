@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class DltAlertEventFacade implements DltAlertEventUseCase {
     public static final List<String> TOPICS = List.of("operations.job-run.dlt", "order.order-expired.dlt", "order.order-canceled.dlt",
-        "payment.payment-approved.dlt", "order.order-paid.dlt", "order.order-payment-rejected.dlt");
+        "payment.payment-approved.dlt", "order.order-paid.dlt", "order.order-payment-rejected.dlt", "support.conversation-handoff-requested.dlt");
     private final DltAlertProcessor processor;
     private final TopicNames topicNames;
 

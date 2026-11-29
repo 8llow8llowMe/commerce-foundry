@@ -53,7 +53,9 @@ public class DltAlertProcessor {
                 saved.add(notifications.insert(Notification.create(id, new NotificationRequest(NotificationKind.ANOMALY, severity,
                     severity == NotificationSeverity.CRITICAL ? "결제 처리에 확인이 필요합니다. 담당자는 즉시 점검해 주세요." : "자동 처리에 확인이 필요합니다. 담당자는 점검해 주세요.",
                     severity == NotificationSeverity.CRITICAL ? "/admin/payments"
-                        : command.topic().endsWith(".operations.job-run.dlt") ? "/admin/jobs" : null, recipient, "DLT_ALERT", id))));
+                        : command.topic().endsWith(".operations.job-run.dlt") ? "/admin/jobs"
+                        : command.topic().endsWith(".support.conversation-handoff-requested.dlt") ? "/admin/support/conversations" : null,
+                    recipient, "DLT_ALERT", id))));
             }
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
