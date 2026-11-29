@@ -8,6 +8,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
+import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundRecordingFailureProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
@@ -49,7 +52,9 @@ class ClaimCancellationRetrySchedulerFacadeTest {
     };
     private final OrderCancellationProperties properties = new OrderCancellationProperties(false, new OrderCancellationProperties.Retry(true,
         Duration.ofMinutes(1), 50, 48, Duration.ofMinutes(1), Duration.ofHours(1), Duration.ofMinutes(2)));
-    private final ClaimCancellationRetrySchedulerFacade facade = new ClaimCancellationRetrySchedulerFacade(processor, pipeline, properties, clock);
+    private final ClaimRefundRecordingFailureProcessor recording = mock(ClaimRefundRecordingFailureProcessor.class);
+    private final ClaimCancellationRetrySchedulerFacade facade = new ClaimCancellationRetrySchedulerFacade(processor, pipeline, properties, clock,
+        recording);
 
     private static Claim claim(long orderId) {
         Claim claim = mock(Claim.class);
@@ -131,6 +136,53 @@ class ClaimCancellationRetrySchedulerFacadeTest {
             com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE));
         facade.retryDueCancellations();
         verify(processor, never()).recordAttemptFailure(any());
+    }
+
+    @Test
+    @DisplayName("환불 기록 연속 실패 관측 (#727) — ORDER_036 이면 연속을 올리고, 성공 · 다른 실패면 끊는다. 미확정 횟수 규칙은 그대로다")
+    void observesRefundRecordingOutcome() {
+        Claim unavailable = claim(1);
+        Claim failing = claim(2);
+        Claim ok = claim(3);
+        Claim heldUnavailable = claim(1);
+        Claim heldFailing = claim(2);
+        Claim heldOk = claim(3);
+        when(heldFailing.id()).thenReturn(20L);
+        when(heldOk.id()).thenReturn(30L);
+        when(processor.findRetryTargets()).thenReturn(List.of(unavailable, failing, ok));
+        when(processor.hold(unavailable)).thenReturn(heldUnavailable);
+        when(processor.hold(failing)).thenReturn(heldFailing);
+        when(processor.hold(ok)).thenReturn(heldOk);
+        when(pipeline.progress(heldUnavailable)).thenThrow(new OrderException(OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE));
+        when(pipeline.progress(heldFailing)).thenThrow(new IllegalStateException("boom"));
+
+        facade.retryDueCancellations();
+
+        verify(recording).recordUnavailable(heldUnavailable);
+        verify(recording).clear(20L);
+        verify(recording).clear(30L);
+        verify(recording, never()).recordUnavailable(heldFailing);
+        verify(processor, never()).recordAttemptFailure(heldUnavailable);
+        verify(processor).recordAttemptFailure(heldFailing);
+    }
+
+    @Test
+    @DisplayName("관측 기록이 실패해도 삼키고 미확정 횟수 · 다음 행 처리는 그대로 잇는다 (#727)")
+    void observationFailureDoesNotBreakRetry() {
+        Claim first = claim(1);
+        Claim second = claim(2);
+        Claim heldFirst = claim(1);
+        Claim heldSecond = claim(2);
+        when(processor.findRetryTargets()).thenReturn(List.of(first, second));
+        when(processor.hold(first)).thenReturn(heldFirst);
+        when(processor.hold(second)).thenReturn(heldSecond);
+        when(pipeline.progress(heldFirst)).thenThrow(new IllegalStateException("boom"));
+        doThrow(new CannotCreateTransactionException("db")).when(recording).clear(anyLong());
+
+        facade.retryDueCancellations();
+
+        verify(processor).recordAttemptFailure(heldFirst);
+        verify(pipeline).progress(heldSecond);
     }
 
     @Test
