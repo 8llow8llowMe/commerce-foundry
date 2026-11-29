@@ -1247,6 +1247,7 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
 | `POST /api/v1/admin/product-drafts/{draftId}/refresh` | `CATALOG_MANAGE` | 200 초안 — 작업 결과를 현재 회차에 반영 | 400 `PRODUCT_DRAFT_050` · `127` · 404 `001` · 409 `022` · `025` · 502 `504` · 503 `502` |
 | `POST /api/v1/admin/product-drafts/{draftId}/regenerate` | `CATALOG_MANAGE` | 200 초안 — 본문 `{generationNo}`(화면의 지금 회차). 다음 회차 시작. 이미 다음 회차를 시작했으면 그대로 200 | 400 `PRODUCT_DRAFT_037` · `050` · `127~129` · 404 `001` · 409 `022` · `025` · `051` · `052` · `053` · `054` · `055` · 502 `504` · 503 `502` |
 | `POST /api/v1/admin/product-drafts/{draftId}/apply` | `CATALOG_MANAGE` | 200 상품 등록 응답 `{product, descriptionHtmlSanitized}` — 검토 값으로 새 상품. 같은 본문 재시도는 같은 상품 | 400 `PRODUCT_DRAFT_050` · `062` · `063` · `PRODUCT_017` · 상품 등록 검증 오류 · 404 `PRODUCT_DRAFT_001` · 409 `PRODUCT_DRAFT_022` · `025` · `060` · `061` · `PRODUCT_015` · `045` · 503 `PRODUCT_035` · `036` |
+| `POST /api/v1/admin/product-drafts/{draftId}/apply-to-product` | `CATALOG_MANAGE` | 200 상품 기본 정보 수정 응답 `{product, descriptionHtmlSanitized}` — 검토한 국문 상품명 · 요약 · 상세설명만 기존 상품에. 같은 본문 재시도는 상품을 다시 바꾸지 않는다 | 400 `PRODUCT_DRAFT_050` · `062` · `PRODUCT_017` · 상품 문구 검증 오류 · 404 `PRODUCT_DRAFT_001` · `PRODUCT_001` · 409 `PRODUCT_DRAFT_022` · `025` · `060` · `061` · `PRODUCT_010` |
 
 - **본문(생성)**: `{nameHint?, categoryId?, materials?[], careNotes?[], measurementsNote?, origin?, certifications?[], tone?, mustInclude?[], mustAvoid?[], images?[{url, imageType, width?, height?}]}`.
   모든 칸이 선택이다. 문구는 앞뒤 공백을 빼고 빈 문구는 null 이다. 한 줄 문구는 제어 문자를, 치수 메모는 개행 · 탭 외 제어 문자를 받지 않는다(입력은 AI 프롬프트의 데이터 칸으로만 쓰인다).
@@ -1322,7 +1323,23 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
   - **이미지 변경** — 초안 이미지가 고정 뒤 없어졌거나 바뀌었으면 첨부가 `PRODUCT_032` 로 거절하고, 적용은 이를 운영자 문구 409 `PRODUCT_015`("새 초안을 만들어 주세요")로
     바꾼다. 업로드 키로 붙이는 상품 등록 · 이미지 편집의 `032`("업로드한 이미지를 찾을 수 없음") 의미는 그대로다 — `015` 는 적용에서만 나온다.
   - **감사** — `PRODUCT_DRAFT_APPLY`(대상 `product-draft:<id>`, 같은 값 재생도 `SUCCESS`). 상품 등록 감사 `PRODUCT_CREATE` 는 따로 남기지 않는다.
-  - 기존 상품에 적용하는 일은 #797 이다.
+- **기존 상품 적용 (#797)** — `POST /{draftId}/apply-to-product` 본문은 `{productId, version, name, summary?, descriptionHtml?, confirmedFacts[]}` 이다.
+  운영자가 검토한 **국문 상품명 · 요약 · 상세설명만** 이미 등록된 상품에 덮어쓴다. 응답은 상품 기본 정보 수정(`PUT /products/{productId}/header`)과 같은 모양
+  `{product, descriptionHtmlSanitized}`(200)이다.
+  - **바꾸지 않는 것** — 판매 상태 · 공개 여부 · 영문 문구 · 가격(가격행 #20 경로) · 재고 수량 · 옵션 · SKU · 카테고리 · 맞춤 제작 · 예약 설정 · 이미지 · 대체 텍스트.
+    판매 상태 · 공개 여부 · 영문 칸은 같은 트랜잭션에서 읽은 상품 값을 그대로 실어 저장한다. 읽은 뒤 다른 수정이 끼어들면 저장의 `@Version` 조건이 막아 409 `PRODUCT_010` 이다.
+    이미지 대체 텍스트 제안은 초안 이미지 순서에 묶여 기존 상품 이미지와 짝이 맞는다는 보장이 없어 옮기지 않는다 — 기존 이미지 수정 화면에서 고친다.
+  - **검증** — 문구 검증 · 상세설명 정제는 상품 기본 정보 수정과 같다(`ProductHeaderUpdateProcessor#replaceText`). `version` 은 운영자가 보고 있던 상품 상세의 버전이고
+    다르면 409 `PRODUCT_010`, 상품이 없거나 삭제됐으면 404 `PRODUCT_001` 이다. 확인이 필요한 속성 · 생성 플래그 판정은 새 상품 적용과 같다(400 `062` · `050`).
+    이미지를 옮기지 않으므로 대체 텍스트 수(`063`) · 이미지 고정(`052`)은 보지 않는다.
+  - **전이 · 멱등** — 새 상품 적용(C2)의 `READY` → `APPLIED` 전이와 적용 기록 칸을 그대로 쓴다 — `applied_product_id` 는 덮어쓴 대상 상품이다(DDL 없음).
+    한 트랜잭션(5초)의 첫 쓰기가 초안 전이이고 그다음 버전 검사 · 상품 수정이라, 버전 충돌이면 초안도 검토 대기로 남는다. 잠금 순서는 초안 행 → 상품 행이다.
+    요청 hash 는 `["product-draft-apply-to-product/v1", 대상 상품, 버전, 상품명, 요약, 상세설명, 정렬한 확인 속성]` 의 정규 JSON SHA-256 이다 —
+    같은 hash 면 상품을 다시 바꾸지 않고 지금 상품을 돌려주고, 다른 상품 · 다른 값 · 이미 새 상품으로 적용한 초안은 409 `061` 이다.
+    동시 적용은 초안 행 `@Version` 으로 하나만 커밋되고, 진 쪽은 롤백 뒤 다시 읽어 같은 규칙으로 답한다.
+  - **감사** — `PRODUCT_DRAFT_APPLY_TO_PRODUCT`(대상 `product-draft:<id>`, 같은 값 재생도 `SUCCESS`). 상품 수정 감사 `PRODUCT_UPDATE` 는 따로 남기지 않는다.
+    대상 상품 · 검토 값 · 상세설명 원문은 감사 · 로그에 싣지 않는다(정본은 초안의 적용 기록). 어떤 회차 · 작업의 제안이었는지는 초안 행에 남는다.
+  - **후속 후보** — 기존 이미지마다 대체 텍스트를 지정해 같이 적용하는 일(이미지 교체 경로의 같은 버전 재사용)은 범위 밖이다.
 - **문구 검증(프롬프트 안전)**: 한 줄 칸은 유니코드 제어 문자(C0 · DEL · C1 — U+0085 포함) · 짝 없는 서로게이트 · 줄/문단 구분자(U+2028 · U+2029) ·
   방향 제어 문자(U+200E · U+200F · U+202A~202E · U+2066~2069) · 태그 문자(U+E0000~E007F)를 받지 않는다. 치수 메모는 여기에 `\n` · `\r` · 탭만 더 받는다.
   보이지 않는 지시 · 줄 나눔으로 프롬프트 데이터 칸 경계를 흉내 내지 못하게 하고, 검토 화면에 보이는 값과 저장 값이 같게 한다. 이모지용 ZWJ · 변형 선택자는 받는다.
