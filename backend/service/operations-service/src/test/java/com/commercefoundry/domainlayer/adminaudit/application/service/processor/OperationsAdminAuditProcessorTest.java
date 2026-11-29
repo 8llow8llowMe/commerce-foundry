@@ -22,6 +22,7 @@ import com.commercefoundry.domainlayer.legaldocument.application.command.LegalDo
 import com.commercefoundry.domainlayer.legaldocument.application.service.LegalDocumentAdminFacade;
 import com.commercefoundry.domainlayer.legaldocument.application.service.processor.LegalDocumentProcessor;
 import com.commercefoundry.domainlayer.legaldocument.application.service.processor.LegalDocumentTemplateProcessor;
+import com.commercefoundry.domainlayer.settlementreconcile.adapter.in.admin.controller.SettlementReconcileAdminController;
 import com.commercefoundry.domainlayer.storebrand.adapter.in.admin.controller.BrandAssetAdminController;
 import com.commercefoundry.domainlayer.storeprofile.adapter.in.admin.controller.StoreProfileAdminController;
 import com.commercefoundry.domainlayer.storeprofile.adapter.in.admin.presenter.StoreProfileAdminPresenter;
@@ -40,6 +41,7 @@ import com.commercefoundry.domainlayer.storenavigation.application.service.Store
 import com.commercefoundry.domainlayer.storenavigation.application.service.processor.StoreNavigationProcessor;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.audit.AdminAudited;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -57,12 +59,37 @@ class OperationsAdminAuditProcessorTest {
     @Test
     void enumMatchesOnlyMigratedControllersNotAllOperationsActions() {
         var declared = Stream.of(StoreProfileAdminController.class, LegalDocumentAdminController.class, StoreFooterAdminController.class,
-                StoreNavigationAdminController.class, BrandAssetAdminController.class, LegalDraftGenerationAdminController.class)
+                StoreNavigationAdminController.class, BrandAssetAdminController.class, LegalDraftGenerationAdminController.class,
+                SettlementReconcileAdminController.class)
             .flatMap(type -> Arrays.stream(type.getDeclaredMethods()))
             .filter(method -> method.isAnnotationPresent(AdminAudited.class))
             .map(method -> method.getAnnotation(AdminAudited.class).action()).toList();
         assertThat(declared).containsExactlyInAnyOrderElementsOf(Arrays.stream(OperationsAdminAuditAction.values()).map(Enum::name).toList());
-        assertThat(declared).hasSize(13).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
+        assertThat(declared).hasSize(14).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void settlementReconcileRequestWritesPeriodTargetOnly(boolean succeeded) {
+        try (var writer = mockStatic(AdminAuditLog.class)) {
+            audit.settlementReconcileRequested(7L, LocalDate.of(2026, 9, 1), LocalDate.of(2026, 11, 29), succeeded);
+
+            String target = "settlement-reconcile?from=2026-09-01&to=2026-11-29";
+            // AdminAuditLog 가 받는 대상 모양(<type>?<조건>) 과 같아야 '-' 로 지워지지 않는다 — security-core 의 TARGET_REGEX 와 같은 식
+            assertThat(target).matches("^[a-z0-9-]+(?::[a-z0-9-]+|\\?[A-Za-z0-9=&_:.-]*)?$");
+            writer.verify(() -> AdminAuditLog.write("SETTLEMENT_RECONCILE_REQUEST", 7L, target, succeeded), times(1));
+            writer.verifyNoMoreInteractions();
+        }
+    }
+
+    @Test
+    void settlementReconcileRequestWithoutDatesLeavesTargetEmpty() {
+        try (var writer = mockStatic(AdminAuditLog.class)) {
+            audit.settlementReconcileRequested(7L, null, null, false);
+
+            writer.verify(() -> AdminAuditLog.write("SETTLEMENT_RECONCILE_REQUEST", 7L, null, false), times(1));
+            writer.verifyNoMoreInteractions();
+        }
     }
 
     @ParameterizedTest

@@ -20,6 +20,7 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 정산 대사 핸들러가 작업 엔진의 기동 검증({@code JobHandlerProcessor} — 종류 형식 · READ 권한 · lease 는 heartbeat 의 3배 이상 · 종류별 동시 상한)을 통과하고,
@@ -29,8 +30,8 @@ class SettlementReconcileJobRegistrationTest {
 
     private static final Duration FEIGN_READ_TIMEOUT = Duration.ofMinutes(15);
 
-    private final SettlementReconcileJobProcessor settlementHandler =
-        new SettlementReconcileJobProcessor(mock(SettlementReconcileGatewayPort.class), mock(ApplicationEventPublisher.class), Clock.systemUTC(), true);
+    private final SettlementReconcileJobProcessor settlementHandler = new SettlementReconcileJobProcessor(
+        mock(SettlementReconcileGatewayPort.class), mock(ApplicationEventPublisher.class), Clock.systemUTC(), JsonMapper.builder().build(), true);
 
     @Test
     @DisplayName("기동 검증을 통과하고, 비운 칸은 엔진 기본값(리스 5분)으로 채워진다 — 실행 상한 2시간 · 시도 3회 · 인스턴스당 동시 1건")

@@ -36,11 +36,15 @@ class OperationsAdminAuthorizationMappingTest {
      *   <li>백그라운드 작업 = REPORT. 지금 등록되는 작업 종류는 리포트 · 집계다. 정산 · 원가 · 개인정보를 담는 작업 종류가 생기면 종류별로 따로 정한다.</li>
      *   <li>법적 문서 · 상점 프로필 · 푸터 · 상단 메뉴 = SETTINGS — 공개 설정 변경은 대표만(SETTINGS_MANAGE).</li>
      *   <li>알림 · 온보딩 = OPERATOR — 본인 수신함 · 본인 진행만 다룬다(유스케이스가 토큰의 memberId 로 거른다).</li>
+     *   <li>정산 재대사 등록 = SETTLEMENT_MANAGE — payment 의 정산 어드민(불일치 해소 등)과 같은 기능 권한이다. 진행 · 결과는 작업 API 가 작업 종류의
+     *       조회 권한(SETTLEMENT_READ)으로 거른다.</li>
      * </ul>
      */
     private static final Map<String, String> EXPECTED = Map.ofEntries(
         // 캠페인
         Map.entry("POST /api/v1/admin/campaigns/recipient-previews", AdminAuthority.CS_READ),
+        // 정산 재대사 등록
+        Map.entry("POST /api/v1/admin/settlement-reconcile-jobs", AdminAuthority.SETTLEMENT_MANAGE),
         // 방문 분석 — ADMIN과 OWNER 전용
         Map.entry("GET /api/v1/admin/analytics/products/top", AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')"),
         Map.entry("GET /api/v1/admin/analytics/products/{productId}/daily", AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')"),

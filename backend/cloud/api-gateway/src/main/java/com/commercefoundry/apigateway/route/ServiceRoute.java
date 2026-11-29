@@ -32,7 +32,8 @@ public enum ServiceRoute {
         "/api/v1/admin/deliveries/**", "/api/v1/admin/shipping-policies/**"),
     OPERATIONS("operations-service",
         "/api/v1/store/**", "/api/v1/analytics/events", "/api/v1/admin/store/**", "/api/v1/admin/analytics/**",
-        "/api/v1/admin/jobs/**", "/api/v1/admin/notifications/**", "/api/v1/admin/onboarding/**", "/api/v1/admin/campaigns/**"),
+        "/api/v1/admin/jobs/**", "/api/v1/admin/notifications/**", "/api/v1/admin/onboarding/**", "/api/v1/admin/campaigns/**",
+        "/api/v1/admin/settlement-reconcile-jobs/**"),
     // /ws/v1/support/** — 고객 상담 실시간 연결(원시 WebSocket, 1회용 티켓 인증 #470 PR-1a). SCG 가 Upgrade 요청을 ws 로 프록시한다.
     // 게이트웨이 보안 체인은 어드민 경로만 토큰을 요구하므로 이 경로는 그대로 지나가고, 티켓 검증은 support 가 한다
     SUPPORT("support-service",
