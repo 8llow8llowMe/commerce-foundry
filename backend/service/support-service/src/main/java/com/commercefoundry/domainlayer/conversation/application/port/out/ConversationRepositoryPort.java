@@ -17,6 +17,9 @@ public interface ConversationRepositoryPort {
     /** 어드민 전용 — 소유자 제한 없이 아이디로 읽는다. 잠그지 않는다(전이는 @Version 저장으로 경합을 가른다). */
     Optional<Conversation> findById(long id);
 
+    /** 어드민 상담원 메시지 쓰기 전용 — 소유자 제한 없이 대화 행을 PESSIMISTIC_WRITE NOWAIT 로 잠근다(고객 메시지 쓰기와 같은 잠금). */
+    Optional<Conversation> findByIdForUpdate(long id);
+
     /** 어드민 상담 큐 — 상태별, 이관 요청 오래된 순 · 아이디 순. assigneeMemberId 가 null 이면 담당자로 거르지 않는다. */
     Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size);
 }

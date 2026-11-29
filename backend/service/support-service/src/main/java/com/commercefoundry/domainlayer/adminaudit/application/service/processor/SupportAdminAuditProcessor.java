@@ -43,4 +43,9 @@ public class SupportAdminAuditProcessor {
     public void statusChanged(long actor, long conversationId, boolean succeeded) {
         write(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, actor, conversationId, succeeded);
     }
+
+    /** 본문은 남기지 않는다. 같은 키 재생도 한 줄이다. */
+    public void messageSent(long actor, long conversationId, boolean succeeded) {
+        write(SupportAdminAuditAction.CONVERSATION_MESSAGE_SEND, actor, conversationId, succeeded);
+    }
 }

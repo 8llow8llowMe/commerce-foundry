@@ -18,6 +18,8 @@ public enum ConversationErrorCode {
     // 어드민 수락 전용 — 운영자 화면에 그대로 보일 수 있어 업무 언어로 쓴다
     ALREADY_TAKEN("SUPPORT_021", "다른 상담원이 이미 맡았거나 상담원 대기 중인 대화가 아닙니다.", HttpStatus.CONFLICT),
     GUEST_HANDOFF_DISABLED("SUPPORT_022", "Agent handoff is unavailable for guest conversations.", HttpStatus.CONFLICT),
+    // 어드민 상담원 메시지 전용 — 업무 언어
+    NOT_ASSIGNEE("SUPPORT_023", "내가 맡아 상담 중인 대화에만 답할 수 있습니다.", HttpStatus.CONFLICT),
     INVALID_REQUEST("SUPPORT_100", "Invalid request.", HttpStatus.BAD_REQUEST),
     INVALID_OWNER("SUPPORT_110", "Conversation owner must be a positive identifier.", HttpStatus.BAD_REQUEST),
     INVALID_LOCALE("SUPPORT_111", "Conversation locale is required.", HttpStatus.BAD_REQUEST),

@@ -4,6 +4,8 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminDetailInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
@@ -30,6 +32,7 @@ public class ConversationAdminProcessor {
     private final ConversationRepositoryPort conversations;
     private final ConversationEventRepositoryPort events;
     private final SnowflakeIdGenerator ids;
+    private final ConversationMessageProcessor messages;
 
     @Transactional(readOnly = true)
     public Page<ConversationAdminSummaryInfo> list(ConversationStatus status, Long assigneeMemberId, int page, int size) {
@@ -45,6 +48,17 @@ public class ConversationAdminProcessor {
         Conversation conversation = find(id);
         return new ConversationAdminDetailInfo(ConversationAdminSummaryInfo.from(conversation),
             events.findByConversationId(id).stream().map(ConversationAdminDetailInfo.Event::from).toList());
+    }
+
+    /** 상담 메시지 읽기(#471 A3) — 고객 쪽과 같은 커서 규칙, 본문은 저장 때 이미 마스킹돼 있다. */
+    @Transactional(readOnly = true)
+    public MessagePageInfo messages(long id, long afterSeq, int size) {
+        return messages.getForAdmin(id, afterSeq, size);
+    }
+
+    /** 담당 상담원 메시지 저장 또는 재생(#471 A3). 트랜잭션은 이 메서드가 연다. */
+    public MessageInfo sendMessage(long id, long agentMemberId, String key, String content) {
+        return messages.appendForAgent(id, agentMemberId, key, content);
     }
 
     /** 대기 중 대화를 본인이 맡는다. 이미 본인이 맡은 대화는 무변경, 그 밖의 대기 아닌 대화는 409 SUPPORT_021. */

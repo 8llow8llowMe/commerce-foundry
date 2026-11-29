@@ -11,6 +11,9 @@ public record Message(long id, long conversationId, long seq, MessageAuthorType 
         }
         Objects.requireNonNull(authorType);
         Objects.requireNonNull(status);
+        if (authorType == MessageAuthorType.AGENT && authorMemberId == null) {
+            throw new IllegalArgumentException("Agent message requires the agent member id");
+        }
         if (clientMessageId == null || !clientMessageId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
             || content == null || content.isBlank() || content.length() > 2000) {
             throw new IllegalArgumentException("Invalid message content or key");

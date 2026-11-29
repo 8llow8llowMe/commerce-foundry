@@ -23,6 +23,16 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
+import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
+import org.springframework.dao.DataIntegrityViolationException;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
@@ -55,16 +65,22 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
     ConversationMapperImpl.class, ConversationProcessor.class, ConversationInternalFacade.class, ConversationAdminProcessor.class,
     ConversationAdminFacade.class, ConversationAdminPresenter.class, SupportAdminAuditProcessor.class, GuestSessionStoreAdapter.class,
-    GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, ConversationAdminPersistenceContract.Config.class})
+    GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
+    MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
+    ConversationAdminPersistenceContract.Config.class})
 abstract class ConversationAdminPersistenceContract {
     protected static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
     protected static final long ADMIN = 77L;
     protected static final long OTHER_ADMIN = 78L;
+    protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
+    protected static final String NEXT_KEY = "12345678-1234-1234-1234-123456789abd";
     @Autowired ConversationInternalUseCase conversations;
     @Autowired ConversationAdminUseCase admin;
     @Autowired ConversationRepository repository;
     @Autowired ConversationEventRepository eventRepository;
     @Autowired GuestSessionRepository guestRepository;
+    @Autowired MessageRepository messageRepository;
+    @Autowired ConversationMessageInternalUseCase customerMessages;
     @Autowired GuestSessionProcessor guests;
     @Autowired PlatformTransactionManager manager;
     @Autowired Clock clock;
@@ -81,6 +97,7 @@ abstract class ConversationAdminPersistenceContract {
         tx = new TransactionTemplate(manager);
         tx.executeWithoutResult(status -> {
             eventRepository.deleteAllInBatch();
+            messageRepository.deleteAllInBatch();
             repository.deleteAllInBatch();
             guestRepository.deleteAllInBatch();
         });
@@ -187,6 +204,65 @@ abstract class ConversationAdminPersistenceContract {
             assertThat(event.actorType().name()).isEqualTo("회원 고객");
             assertThat(event.reason().code()).isEqualTo("CUSTOMER_REQUEST");
         });
+    }
+
+    @Test
+    void onlyTheAssignedAgentWritesWhileHumanActiveAndReplaysSurviveClosing() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        failure(() -> admin.sendMessage(id, KEY, "안녕하세요", ADMIN), ConversationErrorCode.NOT_ASSIGNEE);
+        admin.assign(id, ADMIN);
+        failure(() -> admin.sendMessage(id, KEY, "안녕하세요", OTHER_ADMIN), ConversationErrorCode.NOT_ASSIGNEE);
+
+        var sent = admin.sendMessage(id, KEY, "연락처 010-1234-5678 로 안내드릴게요", ADMIN);
+        assertThat(sent.seq()).isEqualTo(1);
+        assertThat(sent.authorType().code()).isEqualTo("AGENT");
+        assertThat(sent.content()).isEqualTo("연락처 [PHONE] 로 안내드릴게요");
+        var stored = messageRepository.findByConversationIdAndClientMessageId(id, KEY).orElseThrow();
+        assertThat(stored.getAuthorType()).isEqualTo(MessageAuthorType.AGENT);
+        assertThat(stored.getAuthorMemberId()).isEqualTo(ADMIN);
+        assertThat(stored.getAuthorGuestSessionId()).isNull();
+
+        // 같은 키 재생은 종료 뒤에도 같은 메시지, 다른 본문은 충돌, 새 키는 거절
+        changeStatus(id, ConversationStatus.RESOLVED, ADMIN);
+        assertThat(admin.sendMessage(id, KEY, "연락처 010-9999-8888 로 안내드릴게요", ADMIN)).isEqualTo(sent);
+        failure(() -> admin.sendMessage(id, KEY, "다른 본문", ADMIN), ConversationErrorCode.MESSAGE_CONFLICT);
+        failure(() -> admin.sendMessage(id, NEXT_KEY, "추가 안내", ADMIN), ConversationErrorCode.NOT_ASSIGNEE);
+        failure(() -> admin.sendMessage(9_999L, NEXT_KEY, "추가 안내", ADMIN), ConversationErrorCode.NOT_FOUND);
+        failure(() -> admin.sendMessage(id, "not-a-uuid", "추가 안내", ADMIN), ConversationErrorCode.INVALID_MESSAGE_KEY);
+        assertThat(messageRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void customerAndAgentShareOneSequenceAndKeysDoNotCrossAuthors() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        admin.assign(id, ADMIN);
+        customerMessages.appendForMember(id, 11, KEY, "문의드려요");
+        failure(() -> admin.sendMessage(id, KEY, "문의드려요", ADMIN), ConversationErrorCode.MESSAGE_CONFLICT);
+        admin.sendMessage(id, NEXT_KEY, "확인해 드릴게요", ADMIN);
+        failure(() -> customerMessages.appendForMember(id, 11, NEXT_KEY, "확인해 드릴게요"), ConversationErrorCode.MESSAGE_CONFLICT);
+
+        var page = admin.messages(id, 0, 20);
+        assertThat(page.messages()).extracting(message -> message.authorType().code()).containsExactly("CUSTOMER", "AGENT");
+        assertThat(page.messages()).extracting(ConversationAdminResponses.Message::seq).containsExactly(1L, 2L);
+        assertThat(page.lastSeq()).isEqualTo(2);
+        assertThat(page.hasNext()).isFalse();
+        assertThat(admin.messages(id, 0, 1).nextCursor()).isEqualTo(1);
+        assertThat(customerMessages.getForMember(id, 11, 0, 20).messages()).extracting(message -> message.authorType())
+            .containsExactly(MessageAuthorType.CUSTOMER, MessageAuthorType.AGENT);
+        failure(() -> admin.messages(id, 3, 20), ConversationErrorCode.INVALID_MESSAGE_CURSOR);
+        failure(() -> admin.messages(id, 0, 101), ConversationErrorCode.INVALID_MESSAGE_PAGE_SIZE);
+        failure(() -> admin.messages(9_999L, 0, 20), ConversationErrorCode.NOT_FOUND);
+    }
+
+    @Test
+    void databaseRejectsAgentMessageWithoutAgentMember() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> messageRepository.saveAndFlush(MessageEntity.builder().id(500L).conversationId(id)
+            .seq(1).authorType(MessageAuthorType.AGENT).authorGuestSessionId(6L).status(MessageStatus.COMPLETED).clientMessageId(KEY).content("x").build())))
+            .isInstanceOf(DataIntegrityViolationException.class);
+        tx.executeWithoutResult(status -> messageRepository.saveAndFlush(MessageEntity.builder().id(501L).conversationId(id).seq(1)
+            .authorType(MessageAuthorType.AGENT).authorMemberId(ADMIN).status(MessageStatus.COMPLETED).clientMessageId(KEY).content("x").build()));
+        assertThat(messageRepository.count()).isEqualTo(1);
     }
 
     private PageResponse<ConversationAdminResponses.Summary> list(ConversationStatus status, boolean mine, long actor, int page, int size) {

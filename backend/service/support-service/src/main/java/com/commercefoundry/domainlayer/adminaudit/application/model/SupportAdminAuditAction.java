@@ -14,7 +14,8 @@ public enum SupportAdminAuditAction {
     KNOWLEDGE_PUBLISH("knowledge"),
     KNOWLEDGE_ARCHIVE("knowledge"),
     CONVERSATION_ASSIGN("conversation"),
-    CONVERSATION_STATUS_CHANGE("conversation");
+    CONVERSATION_STATUS_CHANGE("conversation"),
+    CONVERSATION_MESSAGE_SEND("conversation");
 
     private final String targetType;
 }
