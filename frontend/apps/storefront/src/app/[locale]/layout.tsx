@@ -13,6 +13,7 @@ import { hasLocale, localeRouting } from '@/lib/i18n/config';
 import { getDictionary } from '@/lib/i18n/dictionaries';
 import { localePrefix, localeTarget, localeUrl } from '@/lib/i18n/routing';
 import { getI18n, localeHomeHref } from '@/lib/i18n/server';
+import { headerLogoOf, iconsOf, loadStoreBrandAssets } from '@/lib/store-brand-assets';
 import { loadStoreFooter } from '@/lib/store-footer';
 import { loadStoreNavigation, navigationFor } from '@/lib/store-navigation';
 import { loadStoreProfile } from '@/lib/store-profile';
@@ -25,17 +26,21 @@ export function generateStaticParams() {
 
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, content } = await getI18n();
-  // 표시 이름은 어드민이 저장한 쇼핑몰 이름(#568). 미등록 · 장애면 브랜드 패키지 이름과 문구
-  const store = await loadStoreProfile();
+  // 표시 이름은 어드민이 저장한 쇼핑몰 이름(#568). 미등록 · 장애면 브랜드 패키지 이름과 문구.
+  // 사이트 아이콘은 어드민이 게시한 아이콘(#601). 없거나 읽지 못하면 지정하지 않는다(기존 동작)
+  const [store, brandAssets] = await Promise.all([loadStoreProfile(), loadStoreBrandAssets()]);
   const title =
     store.kind === 'registered'
       ? { default: store.profile.storeName, template: `%s | ${store.profile.storeName}` }
       : { default: brand.name, template: content.seo.titleTemplate };
+  const icons = iconsOf(brandAssets);
   return {
     // 상대 경로 메타(canonical · OG 이미지)를 이 언어의 정식 주소로 푼다
     metadataBase: new URL(localeUrl(localeRouting, locale, '/', siteUrl)),
     title,
     description: content.seo.description,
+    // 아이콘 주소는 metadataBase 와 합치지 않고 그대로 나간다(`/api/v1/...` — 언어 접두어가 붙지 않는다)
+    ...(icons && { icons }),
   };
 }
 
@@ -46,12 +51,13 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
   const content = brand.content[locale];
   // 스토어프론트 화면은 이미 요청마다 렌더링된다(언어 판별) — 쿠키를 읽어도 정적 생성을 잃지 않는다
   const signedIn = await hasSession();
-  // 사업자 정보(#566) · 게시 푸터(#600) · 게시 메뉴(#602)는 따로 실패한다 — 한쪽 장애가 다른 쪽을 숨기지 않게 나란히 부른다.
-  // 메뉴는 게시본이 없거나(404) 읽지 못하면 브랜드 설정 메뉴로 그린다
-  const [store, channels, menu] = await Promise.all([
+  // 사업자 정보(#566) · 게시 푸터(#600) · 게시 메뉴(#602) · 브랜드 이미지(#601)는 따로 실패한다 — 한쪽 장애가 다른 쪽을 숨기지 않게 나란히 부른다.
+  // 메뉴는 게시본이 없거나(404) 읽지 못하면 브랜드 설정 메뉴로, 로고는 없거나 읽지 못하면 텍스트 워드마크로 그린다
+  const [store, channels, menu, brandAssets] = await Promise.all([
     loadStoreProfile(),
     loadStoreFooter(locale),
     loadStoreNavigation(locale),
+    loadStoreBrandAssets(),
   ]);
   const languages = brand.locales.map((code) => ({
     locale: code,
@@ -68,6 +74,7 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
           <SessionProvider signedIn={signedIn}>
             <SiteHeader
               brandName={brand.name}
+              logo={headerLogoOf(brandAssets)}
               navigation={navigationFor(menu, content.navigation)}
               labels={dict.header}
               languages={languages}

@@ -2,12 +2,16 @@ import type { NavItem } from '@cf/ui';
 import type { LanguageLink } from '@/components/i18n/LanguageLinks';
 import { Link } from '@/components/i18n/Link';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
+import type { BrandImage } from '@/lib/store-brand-assets';
+import { BrandWordmark } from './BrandWordmark';
 import { AccountIcon, BagIcon } from './HeaderIcons';
 import { MenuPanel } from './MenuPanel';
 import { NavAnchor } from './NavAnchor';
 
 export type SiteHeaderProps = {
   brandName: string;
+  /** 어드민이 게시한 헤더 로고(#601). 없으면(미게시 · 장애 · 비움) 텍스트 워드마크 `brandName` */
+  logo?: BrandImage | null;
   navigation: NavItem[];
   labels: Dictionary['header'];
   /** 언어 전환 링크. 하나뿐이면 보이지 않는다 */
@@ -19,13 +23,15 @@ export type SiteHeaderProps = {
 const NAV_LINK = 'text-xs tracking-[0.2em] uppercase hover:text-primary';
 
 /**
- * 스토어프론트 공통 헤더. 좌: 전체 메뉴 / 가운데: 워드마크 / 우: 검색 · 계정 · 장바구니.
+ * 스토어프론트 공통 헤더. 좌: 전체 메뉴 / 가운데: 워드마크(게시한 로고, 없으면 텍스트 — #601) / 우: 검색 · 계정 · 장바구니.
+ * 전체 메뉴 패널 제목은 로고가 있어도 텍스트 `brandName` 이다(대화 상자 이름 — 이미지 로드와 무관하게 읽혀야 한다).
  * 계정 아이콘은 로그아웃 상태면 로그인, 로그인 상태면 마이페이지로 간다. 로그아웃 · 회원가입은 전체 메뉴에 있다.
  * 아래 줄은 PC 에서 1차 메뉴(primary), 모바일에서 바로가기(shortcut)다. 메뉴는 어드민이 게시한 메뉴(#602), 없으면 브랜드 설정(@cf/brand)이다.
  * 링크 없는 묶음 제목(href null)은 아래 줄에 두지 않는다 — 눌러도 갈 곳이 없다. 아래 줄은 넘치면 가로로 스크롤한다(높이를 바꾸지 않는다).
  */
 export function SiteHeader({
   brandName,
+  logo = null,
   navigation,
   labels,
   languages,
@@ -54,7 +60,7 @@ export function SiteHeader({
             href="/"
             className="justify-self-center font-display text-xl tracking-[0.25em] whitespace-nowrap uppercase sm:text-2xl lg:text-3xl"
           >
-            {brandName}
+            <BrandWordmark brandName={brandName} logo={logo} />
           </Link>
 
           <div className="-mr-2 flex items-center justify-end">

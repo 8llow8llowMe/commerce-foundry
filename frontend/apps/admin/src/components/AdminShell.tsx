@@ -62,6 +62,7 @@ const NAV: NavGroup[] = [
       { label: '약관 · 개인정보처리방침', href: '/store/legal-documents' },
       { label: '푸터', href: '/store/footer' },
       { label: '메뉴', href: '/store/navigation' },
+      { label: '브랜드 이미지', href: '/store/brand-assets' },
     ],
   },
   {
