@@ -12,12 +12,26 @@ import type { OperatorRole } from '@/lib/auth/permissions';
 export const ASSIGNABLE_ROLES = ['OWNER', 'MANAGER', 'STAFF'] as const;
 export type AssignableRole = (typeof ASSIGNABLE_ROLES)[number];
 
+/**
+ * 역할 이름. 이행용 `ADMIN` 은 권한이 `OWNER` 와 같아(BE `MemberRole.OWNER_ROLES`, `backend/docs/security-guide.md`) 운영자에게는
+ * 같은 "대표 관리자" 로 보인다(#894) — "(기존)" 같은 이행 용어를 보이지 않는다(#305).
+ * `ADMIN` → `OWNER` 행 이행은 운영 데이터 작업(사용자 승인 뒤)이라 화면에서 운영자에게 역할을 바꾸라고 하지 않는다.
+ */
 export const ROLE_LABEL: Record<OperatorRole, string> = {
-  ADMIN: '관리자(기존)',
+  ADMIN: '대표 관리자',
   OWNER: '대표 관리자',
   MANAGER: '매니저',
   STAFF: '스태프',
 };
+
+/**
+ * 409 `AUTH_049` — 서버의 역할 나누기가 꺼져 있다. 서버 문구("아직 준비 중")는 운영자가 할 일을 말하지 않아 화면 문구로 바꾼다(#894).
+ * 꺼져 있으면 역할 없이 추가한 계정이 모든 권한(대표 관리자)이다.
+ */
+export const ROLE_SPLIT_OFF_CHANGE =
+  '지금은 역할을 바꿀 수 없습니다. 모든 관리자 계정이 대표 관리자 권한으로 쓰입니다.';
+export const ROLE_SPLIT_OFF_CREATE =
+  '지금은 역할을 골라 추가할 수 없습니다. 역할을 "고르지 않음"으로 두면 대표 관리자 권한으로 추가됩니다.';
 
 /** 역할 고르기에 붙이는 한 줄 설명 — 권한 표의 정본은 BE `AdminPermission.grantedTo` 다 */
 export const ROLE_HINT: Record<AssignableRole, string> = {
@@ -59,7 +73,7 @@ export type ChangeFailure =
 export function changeFailure(cause: unknown): ChangeFailure {
   if (cause instanceof ApiError) {
     if (cause.code === 'AUTH_049') {
-      return { kind: 'row', message: cause.message, reload: false, roleSplitOff: true };
+      return { kind: 'row', message: ROLE_SPLIT_OFF_CHANGE, reload: false, roleSplitOff: true };
     }
     if (cause.code && ROW_CODES.has(cause.code)) {
       return { kind: 'row', message: cause.message, reload: false };

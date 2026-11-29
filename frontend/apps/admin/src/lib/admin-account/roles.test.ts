@@ -7,6 +7,8 @@ import {
   CHANGED_SESSION_LIVE,
   changeFailure,
   isAssignableRole,
+  ROLE_LABEL,
+  ROLE_SPLIT_OFF_CHANGE,
 } from './roles';
 
 const apiError = (
@@ -25,11 +27,18 @@ describe('isAssignableRole', () => {
   });
 });
 
+describe('ROLE_LABEL', () => {
+  it('이행용 ADMIN 은 권한이 같은 대표 관리자로 보이고, 이행 용어(기존)를 쓰지 않는다(#894)', () => {
+    expect(ROLE_LABEL.ADMIN).toBe(ROLE_LABEL.OWNER);
+    expect(Object.values(ROLE_LABEL).join(' ')).not.toMatch(/기존|ADMIN|OWNER|MANAGER|STAFF/);
+  });
+});
+
 describe('changeFailure', () => {
-  it('역할 나누기 꺼짐(AUTH_049)은 서버 문구와 함께 역할 고르기를 거두게 한다', () => {
+  it('역할 나누기 꺼짐(AUTH_049)은 서버 문구 대신 화면 안내와 함께 역할 고르기를 거두게 한다', () => {
     expect(changeFailure(apiError('conflict', 409, 'AUTH_049', '준비 중'))).toEqual({
       kind: 'row',
-      message: '준비 중',
+      message: ROLE_SPLIT_OFF_CHANGE,
       reload: false,
       roleSplitOff: true,
     });
