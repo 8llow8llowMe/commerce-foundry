@@ -166,6 +166,7 @@ operations:
     quiet-end: ${MARKETING_DELIVERY_QUIET_END:08:00}
   # 일별 매출 요약 집계 작업 SALES_DAILY_AGGREGATE (#220, sales-report.md). 기본 OFF — 운영 DDL(sales_daily_* 세 테이블) 적용 · 배포 뒤 켠다.
   # 핸들러는 늘 등록된다(꺼져 있으면 실행돼도 SALES_REPORT_DISABLED 로 끝난다). 값이 범위를 벗어나면 기동하지 않는다 (SalesReportProperties)
+  # 매출 리포트 작업 SALES_REPORT · 어드민 리포트 요청 API(#220 PR3b)도 이 플래그를 따른다 — 꺼져 있으면 요청은 503, 작업은 재시도 없는 실패다. 운영 DDL(sales_report)도 먼저 적용한다
   sales-report:
     enabled: ${SALES_REPORT_ENABLED:false}
     # 하루 경계를 정하는 매장 시간대
@@ -238,6 +239,25 @@ operations:
       #   time: "06:00"
       #   zone: Asia/Seoul
       #   payload-json: "{}"
+      # 매출 리포트(#220 PR3b) — 일별 요약 집계(06:00) 뒤에 어제 · 지난주 · 지난달 리포트를 만들고 대표 관리자에게 알린다. 같은 종류라도 주기 · 시각이 다르면 다른 슬롯이다
+      # (같은 종류 · 주기 · 시각 · 요일 · 일자에 payload 만 다른 두 항목은 기동 실패). operations.sales-report.enabled 를 켠 뒤 넣는다
+      # - type: SALES_REPORT
+      #   cadence: DAILY
+      #   time: "07:00"
+      #   zone: Asia/Seoul
+      #   payload-json: '{"period":"DAILY"}'
+      # - type: SALES_REPORT
+      #   cadence: WEEKLY
+      #   day-of-week: MONDAY
+      #   time: "07:30"
+      #   zone: Asia/Seoul
+      #   payload-json: '{"period":"WEEKLY"}'
+      # - type: SALES_REPORT
+      #   cadence: MONTHLY
+      #   day-of-month: 1
+      #   time: "08:00"
+      #   zone: Asia/Seoul
+      #   payload-json: '{"period":"MONTHLY"}'
       schedules: []
   # 어드민 알림 센터 (#213). 값이 빠지거나 0 · 음수면 기동하지 않는다 (NotificationProperties)
   notifications:

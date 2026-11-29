@@ -718,7 +718,7 @@
         id bigint not null,
         created_at timestamp(6) with time zone not null,
         updated_at timestamp(6) with time zone not null,
-        kind varchar(32) not null check ((kind in ('JOB_SUCCEEDED','JOB_FAILED','JOB_CANCELLED','ANOMALY','LOW_STOCK','CS_HANDOFF'))),
+        kind varchar(32) not null check ((kind in ('JOB_SUCCEEDED','JOB_FAILED','JOB_CANCELLED','ANOMALY','LOW_STOCK','CS_HANDOFF','REPORT_READY'))),
         link_path varchar(200),
         read_at timestamp(6) with time zone,
         recipient_member_id bigint not null,
@@ -1178,6 +1178,50 @@
 
     comment on column operations.sales_daily_summary.shipping_scope is
         '배송 범위 코드 (DOMESTIC / INTERNATIONAL)';
+
+    create table operations.sales_report (
+        id bigint not null,
+        definition_version varchar(20) not null,
+        end_date date not null,
+        generated_at timestamp(6) with time zone not null,
+        generation_source varchar(20) not null check ((generation_source in ('SCHEDULED','REQUESTED'))),
+        job_id bigint,
+        period_type varchar(20) not null check ((period_type in ('DAILY','WEEKLY','MONTHLY'))),
+        result_json varchar(262144) not null,
+        start_date date not null,
+        primary key (id),
+        constraint ck_sales_report_period_range check (start_date <= end_date and (job_id is null or job_id > 0))
+    );
+
+    comment on table operations.sales_report is
+        '매출 리포트 — 일별 매출 요약을 기간(일 · 주 · 월)으로 합산한 결과 (같은 기간도 새 행으로 쌓는 이력)';
+
+    comment on column operations.sales_report.id is
+        '매출 리포트 아이디 (Snowflake)';
+
+    comment on column operations.sales_report.definition_version is
+        '리포트 정의 버전 — 결과 칸 · 계산 규칙이 바뀌면 올린다';
+
+    comment on column operations.sales_report.end_date is
+        '기간 종료일 (포함, 매장 시간대 operations.sales-report.zone)';
+
+    comment on column operations.sales_report.generated_at is
+        '리포트를 만든 시각';
+
+    comment on column operations.sales_report.generation_source is
+        '생성 방식 (SCHEDULED 정기 / REQUESTED 운영자 요청)';
+
+    comment on column operations.sales_report.job_id is
+        '리포트를 만든 작업 (FK: operations.job.id). 작업 없이 만들었으면 null';
+
+    comment on column operations.sales_report.period_type is
+        '기간 단위 (DAILY / WEEKLY / MONTHLY)';
+
+    comment on column operations.sales_report.result_json is
+        '리포트 내용 JSON (256KiB 이하) — 통화별 합계 · 상위 상품 · 카테고리 · 결제수단 합만 있고 주문번호 · 고객 정보는 없다';
+
+    comment on column operations.sales_report.start_date is
+        '기간 시작일 (포함, 매장 시간대 operations.sales-report.zone)';
 
     create table operations.shedlock (
         name varchar(64) not null,
@@ -1722,6 +1766,9 @@
 
     create index idx_outbox_published_at_available_at
        on operations.outbox (published_at, available_at);
+
+    create index idx_sales_report_period_type_id
+       on operations.sales_report (period_type, id);
 
     create index idx_store_navigation_item_revision_id
        on operations.store_navigation_item (revision_id);

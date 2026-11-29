@@ -15,4 +15,7 @@ public interface SalesDailySummaryRepository extends JpaRepository<SalesDailySum
     int deleteAllOfDate(LocalDate salesDate);
 
     List<SalesDailySummaryEntity> findAllBySalesDate(LocalDate salesDate);
+
+    /** 리포트 읽기 (#220 PR3b) — [from, to] 의 요약 행. 하루 최대 (통화 x 배송 범위) 몇 행이라 그대로 읽는다. */
+    List<SalesDailySummaryEntity> findAllBySalesDateBetween(LocalDate from, LocalDate to);
 }
