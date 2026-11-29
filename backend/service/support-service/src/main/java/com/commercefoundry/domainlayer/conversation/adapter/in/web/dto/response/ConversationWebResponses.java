@@ -34,7 +34,7 @@ public final class ConversationWebResponses {
         @Schema(description = "메시지 순번")
         long seq,
 
-        @Schema(description = "고객 메시지 배치 제어 코드; 표시 문구 아님", allowableValues = {"CUSTOMER"})
+        @Schema(description = "말풍선 배치 제어 코드(CUSTOMER 고객 · AGENT 상담원, #471); 표시 문구 아님", allowableValues = {"CUSTOMER", "AGENT"})
         String authorType,
 
         @Schema(description = "메시지 완료 렌더링 제어 코드; 표시 문구 아님", allowableValues = {"COMPLETED"})

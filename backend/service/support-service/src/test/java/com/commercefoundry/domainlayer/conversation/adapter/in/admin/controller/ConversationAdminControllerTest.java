@@ -41,7 +41,7 @@ class ConversationAdminControllerTest {
     @MockitoBean ConversationAdminUseCase useCase;
 
     @ParameterizedTest
-    @CsvSource({"GET, ''", "GET, /101", "POST, /101/assign", "PATCH, /101/status"})
+    @CsvSource({"GET, ''", "GET, /101", "POST, /101/assign", "PATCH, /101/status", "GET, /101/messages", "POST, /101/messages"})
     void everyHandlerRejectsAnonymousAndCustomer(String method, String suffix) {
         assertThat(exchange(HttpMethod.valueOf(method), suffix, RESOLVE, null)).hasStatus(401);
         assertThat(exchange(HttpMethod.valueOf(method), suffix, RESOLVE, MemberRole.CUSTOMER)).hasStatus(403);
@@ -56,6 +56,26 @@ class ConversationAdminControllerTest {
         assertThat(exchange(HttpMethod.GET, "/101", null, role)).hasStatusOk();
         verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20), TestTokens.MEMBER_ID);
         verify(useCase).get(101);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    @DisplayName("메시지 읽기는 CS_READ 라 STAFF 도 볼 수 있다 (#471 A3 결정 3)")
+    void csReadersMayReadMessages(MemberRole role) {
+        assertThat(exchange(HttpMethod.GET, "/101/messages?cursor=2&size=10", null, role)).hasStatusOk();
+        verify(useCase).messages(101, 2, 10);
+    }
+
+    @Test
+    @DisplayName("상담원 답장은 CS_MANAGE · 토큰의 memberId 로 유스케이스에 닿고, STAFF 는 403 이다")
+    void agentReplyUsesTokenMemberAndStaffIsForbidden() {
+        String key = "12345678-1234-1234-1234-123456789abc";
+        assertThat(mvc.post().uri(PATH + "/101/messages").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.MANAGER)).header("Idempotency-Key", key)
+            .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"확인해 드릴게요\"}").exchange()).hasStatusOk();
+        verify(useCase).sendMessage(101, key, "확인해 드릴게요", TestTokens.MEMBER_ID);
+        SecurityEnvelopeAssertions.assertEnvelope(exchange(HttpMethod.POST, "/101/messages", "{\"content\":\"x\"}", MemberRole.STAFF).getResponse(),
+            SecurityErrorCode.FORBIDDEN);
+        assertCode(exchange(HttpMethod.POST, "/101/messages", "{\"content\":", MemberRole.MANAGER), "SUPPORT_100");
     }
 
     @Test
@@ -104,6 +124,10 @@ class ConversationAdminControllerTest {
             request = request.contentType(MediaType.APPLICATION_JSON).content(body);
         }
         return request.exchange();
+    }
+
+    private static String bearer(MemberRole role) {
+        return "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
     }
 
     private static void assertCode(MvcTestResult result, String code) {

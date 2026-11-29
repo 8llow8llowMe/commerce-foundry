@@ -24,6 +24,9 @@ import com.commercefoundry.domainlayer.conversation.application.model.Conversati
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminDetailInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
@@ -128,6 +131,24 @@ class ConversationAdminFacadeTest {
         when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenThrow(new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED));
         assertThatThrownBy(() -> facade.changeStatus(ID, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), ACTOR)).isInstanceOf(ConversationException.class);
         assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "FAILURE");
+    }
+
+    @Test
+    void agentMessageAuditsEachSendWithoutBodyAndIsNotRetried() {
+        String key = "12345678-1234-1234-1234-123456789abc";
+        when(processor.sendMessage(ID, ACTOR, key, "Private body")).thenReturn(new MessageInfo(500L, ID, 3, MessageAuthorType.AGENT,
+            MessageStatus.COMPLETED, "Private body"));
+        var sent = facade.sendMessage(ID, key, "Private body", ACTOR);
+        assertThat(sent.authorType().code()).isEqualTo("AGENT");
+        assertThat(sent.toString()).doesNotContain("Private body");
+        assertAudit(SupportAdminAuditAction.CONVERSATION_MESSAGE_SEND, "SUCCESS");
+        assertThat(audit.list.getFirst().getFormattedMessage()).doesNotContain("Private");
+
+        audit.list.clear();
+        when(processor.sendMessage(ID, ACTOR, key, "again")).thenThrow(conflict());
+        assertThatThrownBy(() -> facade.sendMessage(ID, key, "again", ACTOR)).isInstanceOf(ConversationException.class);
+        verify(processor, times(1)).sendMessage(ID, ACTOR, key, "again");
+        assertAudit(SupportAdminAuditAction.CONVERSATION_MESSAGE_SEND, "FAILURE");
     }
 
     @Test

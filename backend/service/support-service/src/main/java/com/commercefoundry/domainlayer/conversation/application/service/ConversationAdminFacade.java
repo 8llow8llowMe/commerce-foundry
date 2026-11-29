@@ -57,6 +57,18 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
         return get(conversationId);
     }
 
+    @Override
+    public ConversationAdminResponses.MessagePage messages(long conversationId, long cursor, int size) {
+        return presenter.toMessagePage(processor.messages(conversationId, cursor, size));
+    }
+
+    // 낙관 재시도를 하지 않는다 — 잠금 경합(SUPPORT_012)은 같은 멱등 키로 다시 보내면 된다
+    @Override
+    public ConversationAdminResponses.Message sendMessage(long conversationId, String key, String content, long actor) {
+        return presenter.toMessage(audited(() -> processor.sendMessage(conversationId, actor, key, content),
+            ok -> audit.messageSent(actor, conversationId, ok)));
+    }
+
     private static <T> T retrying(Supplier<T> attempt) {
         for (int tries = 1; ; tries++) {
             try {

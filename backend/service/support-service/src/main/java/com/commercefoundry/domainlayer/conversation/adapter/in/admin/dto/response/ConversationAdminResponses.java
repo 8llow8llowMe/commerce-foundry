@@ -78,4 +78,40 @@ public final class ConversationAdminResponses {
         Instant occurredAt
     ) {
     }
+
+    @Schema(description = "상담 메시지 한 건 — 개인정보는 저장 때 이미 가려져 있다")
+    public record Message(
+        @Schema(description = "메시지 아이디", example = "1234567890123456789")
+        String id,
+
+        @Schema(description = "대화 안 순번 (1부터)", example = "3")
+        long seq,
+
+        @Schema(description = "작성자 (고객 · 상담원)", example = "{\"code\":\"AGENT\",\"name\":\"상담원\",\"description\":\"상담원\"}")
+        CodeNameDescriptionMetadata authorType,
+
+        @Schema(description = "본문")
+        String content
+    ) {
+        @Override
+        public String toString() {
+            return "Message[id=" + id + ", seq=" + seq + "]";
+        }
+    }
+
+    @Schema(description = "상담 메시지 목록 — 다음 조회에는 nextCursor 를 cursor 로 보낸다")
+    public record MessagePage(
+        @Schema(description = "메시지 (순번 오름차순)")
+        List<Message> messages,
+
+        @Schema(description = "더 읽을 메시지가 있는지")
+        boolean hasNext,
+
+        @Schema(description = "다음 조회 커서", example = "20")
+        long nextCursor,
+
+        @Schema(description = "조회 시점의 마지막 순번", example = "42")
+        long lastSeq
+    ) {
+    }
 }

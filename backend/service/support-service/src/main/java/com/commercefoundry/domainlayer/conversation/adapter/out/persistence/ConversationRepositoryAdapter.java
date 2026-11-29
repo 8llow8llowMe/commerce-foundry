@@ -83,16 +83,32 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
         return locked(id, guestSessionId, false);
     }
 
+    @Override
+    public Optional<Conversation> findByIdForUpdate(long id) {
+        return locking(() -> repository.existsById(id) ? Optional.of(mapper.toDomain(lock(id))) : Optional.empty());
+    }
+
     private Optional<Conversation> locked(long id, long owner, boolean member) {
-        try {
+        return locking(() -> {
             Optional<Long> found = member ? repository.findIdByIdAndMemberId(id, owner) : repository.findIdByIdAndGuestSessionId(id, owner);
             return found.flatMap(key -> {
-                // ID projection avoids comparing a stale managed version before refresh acquires the lock.
-                ConversationEntity entity = entityManager.getReference(ConversationEntity.class, key);
-                entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE, Map.of("jakarta.persistence.lock.timeout", 0));
+                ConversationEntity entity = lock(key);
                 Long actual = member ? entity.getMemberId() : entity.getGuestSessionId();
                 return Objects.equals(actual, owner) ? Optional.of(mapper.toDomain(entity)) : Optional.empty();
             });
+        });
+    }
+
+    // ID projection avoids comparing a stale managed version before refresh acquires the lock.
+    private ConversationEntity lock(long key) {
+        ConversationEntity entity = entityManager.getReference(ConversationEntity.class, key);
+        entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE, Map.of("jakarta.persistence.lock.timeout", 0));
+        return entity;
+    }
+
+    private Optional<Conversation> locking(java.util.function.Supplier<Optional<Conversation>> work) {
+        try {
+            return work.get();
         } catch (EntityNotFoundException exception) {
             return Optional.empty();
         } catch (org.springframework.dao.PessimisticLockingFailureException | LockTimeoutException | PessimisticLockException

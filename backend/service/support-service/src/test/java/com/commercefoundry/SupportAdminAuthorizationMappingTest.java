@@ -46,7 +46,9 @@ class SupportAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/support/conversations", AdminAuthority.CS_READ),
         Map.entry("GET /api/v1/admin/support/conversations/{conversationId}", AdminAuthority.CS_READ),
         Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/assign", AdminAuthority.CS_MANAGE),
-        Map.entry("PATCH /api/v1/admin/support/conversations/{conversationId}/status", AdminAuthority.CS_MANAGE)
+        Map.entry("PATCH /api/v1/admin/support/conversations/{conversationId}/status", AdminAuthority.CS_MANAGE),
+        Map.entry("GET /api/v1/admin/support/conversations/{conversationId}/messages", AdminAuthority.CS_READ),
+        Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/messages", AdminAuthority.CS_MANAGE)
     );
 
     @Autowired

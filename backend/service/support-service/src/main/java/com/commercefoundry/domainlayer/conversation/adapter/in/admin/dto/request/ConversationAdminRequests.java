@@ -62,4 +62,15 @@ public final class ConversationAdminRequests {
             return new ConversationStatusChangeCommand(status);
         }
     }
+
+    /** 상담원 답장. 길이 · 공백 검증은 고객 메시지와 같은 정책(SUPPORT_113)이 맡는다. 로그에 본문을 남기지 않는다. */
+    public record Message(
+        @Schema(description = "본문 (1~2000자, 개인정보는 저장 때 가려진다)")
+        String content
+    ) {
+        @Override
+        public String toString() {
+            return "Message[content=***]";
+        }
+    }
 }

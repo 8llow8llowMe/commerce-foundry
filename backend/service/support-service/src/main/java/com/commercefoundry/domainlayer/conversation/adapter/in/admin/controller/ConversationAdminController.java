@@ -28,7 +28,9 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "[어드민] 상담 대화 관리", description = "상담원 대기 큐 · 상담 수락 · 해결 · 종료")
@@ -83,5 +85,30 @@ public class ConversationAdminController {
         @RequestBody @Valid ConversationAdminRequests.StatusChange request
     ) {
         return ResponseEntity.ok(Response.success(useCase.changeStatus(conversationId, request.toCommand(), admin.memberId())));
+    }
+
+    @Operation(summary = "상담 메시지 목록", description = "cursor 다음 순번부터 오름차순으로 보여준다. 다음 조회에는 nextCursor 를 보낸다. 개인정보는 저장 때 가려져 있다.")
+    @PreAuthorize(AdminAuthority.CS_READ)
+    @GetMapping("/{conversationId}/messages")
+    public ResponseEntity<Response<ConversationAdminResponses.MessagePage>> messages(
+        @Parameter(description = "대화 아이디") @PathVariable @Positive(message = CONVERSATION_ID) long conversationId,
+        @Parameter(description = "메시지 커서, 기본 0") @RequestParam(defaultValue = "0") long cursor,
+        @Parameter(description = "크기 1~100, 기본 20") @RequestParam(defaultValue = "20") int size
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.messages(conversationId, cursor, size)));
+    }
+
+    @Operation(summary = "상담원 답장 보내기", description = "내가 맡아 상담 중인 대화에만 보낼 수 있다(그 밖 409 SUPPORT_023). 소문자 canonical UUID 멱등 키를 쓰며, "
+        + "같은 키로 다시 보내면 처음 보낸 메시지를 그대로 돌려준다. 고객 메시지와 같은 규칙으로 개인정보를 가린다.")
+    @PreAuthorize(AdminAuthority.CS_MANAGE)
+    @AdminAudited(action = "CONVERSATION_MESSAGE_SEND")
+    @PostMapping("/{conversationId}/messages")
+    public ResponseEntity<Response<ConversationAdminResponses.Message>> sendMessage(
+        @AuthenticationPrincipal MemberPrincipal admin,
+        @Parameter(description = "대화 아이디") @PathVariable @Positive(message = CONVERSATION_ID) long conversationId,
+        @Parameter(description = "소문자 canonical UUID 멱등 키") @RequestHeader(value = "Idempotency-Key", required = false) String key,
+        @RequestBody ConversationAdminRequests.Message request
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.sendMessage(conversationId, key, request.content(), admin.memberId())));
     }
 }
