@@ -415,6 +415,26 @@ class OrderCancellationEngineTest {
     }
 
     @Test
+    @DisplayName("tx2 의 주문 잠금이 잠깐 잡혀 있다 풀리면 짧게 기다려 다시 잡아 503 없이 반영한다 — 환불은 한 번, 시도 횟수는 늘지 않는다 (#788)")
+    void briefOrderLockIsRetriedWithout503() {
+        givenOrder(OrderStatus.CANCEL_REQUESTED);
+        Claim partial = seedPartial(500L, Map.of(ITEM_A, 1), 37_000);
+        int[] locked = {OrderCancellationPipelineProcessor.ORDER_LOCK_RETRY_DELAYS_MILLIS.length};
+        onOrderLock = () -> {
+            if (locked[0]-- > 0) {
+                throw new jakarta.persistence.PessimisticLockException("order row is locked");
+            }
+        };
+
+        Claim result = pipeline.progress(partial);
+
+        assertThat(result.status()).isEqualTo(Claim.Status.COMPLETED);
+        assertThat(result.attemptCount()).isEqualTo(partial.attemptCount());
+        assertThat(orderRows.get(ORDER).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(paymentCalls).hasSize(1).containsOnly(PAYMENT + ":500:37000 KRW");
+    }
+
+    @Test
     @DisplayName("반영하지 못한 시도의 실패 횟수도 클레임 아이디로 다시 읽은 그 클레임에 센다")
     void attemptFailureCountsOnClaimById() {
         givenOrder(OrderStatus.CANCEL_REQUESTED);

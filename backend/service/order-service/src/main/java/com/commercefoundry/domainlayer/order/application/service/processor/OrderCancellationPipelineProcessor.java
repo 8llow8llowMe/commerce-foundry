@@ -90,13 +90,15 @@ public class OrderCancellationPipelineProcessor {
         }
         try {
             Claim current = source;
-            for (int attempt = 0; attempt < 2; attempt++) {
+            int lockRetries = 0;
+            for (int attempt = 0; attempt < 2; ) {
                 try {
                     return Optional.of(orderCancellationProcessor.recordRefund(current, outcome));
                 } catch (OptimisticLockingFailureException conflict) {
                     if (attempt == 1) {
                         break;
                     }
+                    attempt++;
                     current = reload(source).orElseThrow(() -> new IllegalStateException("claim not found"));
                     if (!source.hasSameRefundRequest(current)) {
                         throw new IllegalStateException("refund request changed");
@@ -108,7 +110,11 @@ public class OrderCancellationPipelineProcessor {
                     if (recordedElsewhere(source)) {
                         return Optional.empty();
                     }
-                    throw locked;
+                    // 주문을 쥔 쪽은 짧은 트랜잭션이다(같은 주문의 접수 · 재생 판정 · 반품 결정) — 잠깐 기다려 다시 잡고, 소진하면 503 그대로(#788)
+                    if (lockRetries >= ORDER_LOCK_RETRY_DELAYS_MILLIS.length) {
+                        throw locked;
+                    }
+                    pauseBeforeOrderLockRetry(ORDER_LOCK_RETRY_DELAYS_MILLIS[lockRetries++], locked);
                 }
             }
             return orderCancellationProcessor.recordConfirmedRefundWithLock(source);
@@ -123,6 +129,22 @@ public class OrderCancellationPipelineProcessor {
      */
     private Optional<Claim> reload(Claim source) {
         return orderCancellationProcessor.findClaimById(source.id());
+    }
+
+    /**
+     * 확정 환불 기록(tx2)이 주문 NOWAIT 잠금에서 진 뒤 다시 잡기 전 대기 (#788) — 합 350ms 로 트랜잭션 상한(5초)보다 훨씬 짧다. 트랜잭션 밖(이 클래스는
+     * {@code NEVER})에서 기다려 커넥션을 쥐지 않는다. 소진하면 기존대로 503 {@code ORDER_036} 이고 환불 시도 횟수로 세지 않는다.
+     */
+    static final long[] ORDER_LOCK_RETRY_DELAYS_MILLIS = {50, 100, 200};
+
+    /** 다음 잠금 시도 전 잠깐 쉰다. 인터럽트되면 인터럽트 상태를 되살리고 원래 잠금 실패를 그대로 던진다(503). */
+    private static void pauseBeforeOrderLockRetry(long millis, RuntimeException locked) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw locked;
+        }
     }
 
     /** 주문 잠금에서 진 뒤 — 같은 환불 요청이 이미 기록됐는가(다른 쪽이 반영). 요청이 바뀌었으면 데이터 이상이라 예외다(503). */
