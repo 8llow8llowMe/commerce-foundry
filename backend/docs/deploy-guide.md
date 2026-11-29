@@ -810,7 +810,7 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 부분 취소가 409 `ORDER_056` 이거나, 미확정 환불을 따라갈 스케줄러 없이 주문이 취소 요청에 멈춘다.
 
 플래그가 꺼져 있는 동안(PR-4b 배포 뒤 기본 상태) 고객 API 는 열려 있지만 닫힌 것처럼 동작한다 — 미리보기 · 접수 503 `ORDER_035`, 주문 상세 `partialCancelable=false`
-(화면에 일부 취소 버튼이 없다). 주문 상세의 `items[].canceledQuantity` 는 플래그와 무관하게 채워진다(전체 취소 주문은 전 수량).
+(화면에 일부 취소 버튼이 없다). 주문 상세의 `items[].canceledQuantity` 는 플래그와 무관하게 채워진다(결제 후 전체 취소 주문은 전 수량, 결제 전 취소는 0).
 
 1. **payment DDL** — 위 "결제수단 부분 취소 가능 여부 배포"의 `payment.payment.partial_cancelable` 칸을 앱보다 먼저 적용한다.
 2. **payment 배포** — 승인 · 조회 응답의 `isPartialCancelable` 을 저장하고 internal 결제 조회로 내는 버전(PR-3b)으로 모든 인스턴스를 바꾼다. 그 전 승인 건은 null 이라 부분 취소를

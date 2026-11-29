@@ -1823,15 +1823,18 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 - **열린 결정 (사용자 대기 — 지금 설계 유지)** — ① 거절된 전체 취소가 있는 주문의 일부 취소 409 `ORDER_055` ② payment 결제 조회 실패를 일부 취소 닫힘과 같은 503 `ORDER_035` 로
   답함 ③ 결제 없음 · 다른 주문 · 회원의 결제 500 `ORDER_033`. 바꿀 때 고칠 곳: 판정 `OrderPartialCancellationProcessor#requireAcceptable`(①) ·
   `#requirePartiallyCancelablePayment`(② · ③), 같은 키 재확인 대상 `OrderPartialCancellationWebFacade` 의 `REPLAY_ON_REJECTION`(①), 컨트롤러 Swagger 설명, 이 표,
-  `order-flow-guide.md` §1-4 "접수".
+  `order-flow-guide.md` §1-4 "접수". ④(결제 검토 LOW) 운영자가 거절한 **부분** 취소는 다음 부분 취소를 막지 않는다 — 고객이 다시 접수하면 출고 보류 → 거절이
+  되풀이될 수 있다(돈 · 기록은 맞다). 막으려면 같은 `#requireAcceptable` 과 상세 `partialCancelable` 판정에 "거절된 부분 취소 있음"을 더한다.
 - **주문 상세 칸** — `partialCancelable` 은 일부 취소 버튼을 보여 줄지다: 일부 취소 열림(플래그 + 게이트) AND 결제 완료 AND 거절된 결제 후 취소 없음(`cancelable` 의 055 판정과 같다).
   **결제수단 · 결제 상태는 보지 않는다** — 상세(취소 · 구매 확정 응답 포함)마다 payment 를 부르지 않으려고다(원격 비용 · payment 장애가 상세로 번지지 않게,
   `OrderHistoryProcessor#detail`). 그래서 true 여도 미리보기가 409 `ORDER_056` 일 수 있다 — 화면은 미리보기를 먼저 부르고 056 이면 안내와 전체 취소를 보여 준다. 목록
   (`GET /api/v1/orders`)에는 없다. `items[].canceledQuantity` 는 결제 뒤 취소한 수량(처리 중 · 환불 실패 취소 포함, 거절 제외, 없으면 0)이고 주문 상세 · 취소 · 구매 확정 응답만
-  채운다 — 주문 생성 · 주문서 미리보기 응답의 같은 칸은 null 이다. 남은 수량은 `quantity − canceledQuantity` 다.
+  채운다 — 주문 생성 · 주문서 미리보기 응답의 같은 칸은 null 이다. 남은 수량은 `quantity − canceledQuantity` 다. 결제 전 취소(`CANCELED`, 클레임 없음)는 0 이라
+  FE 는 주문 상태로 먼저 가른다.
 - **금액 칸은 원주문 기준** — `items[].quantity` · `lineAmount` · `amounts` 는 주문 시점 값 그대로다. **FE 는 이 값으로 남은 금액 · 환불액을 계산하지 않는다**(배송비 재부과 ·
   환불이 있어 단가 × 남은 수량과 다르다). 환불액은 미리보기 · 접수 응답의 `refund` 와 클레임 목록의 `expectedRefund` 다. 어드민 상세도 같다(§2-16 "취소된 수량").
-- **화면 흐름(권장)** — 상세 `partialCancelable` → 항목 · 수량 고르기(상한 `quantity − canceledQuantity`) → "환불 금액 확인"에서 미리보기 → 확인 → 새 UUID 키로 접수
+- **화면 흐름(권장)** — 상세 `partialCancelable` → 항목 · 수량 고르기(상한 `quantity − canceledQuantity`) → "환불 금액 확인"에서 미리보기 → 확인 → 접수. 키(UUID)는 확인 단계에 들어갈 때 한 번 만들고 더블클릭 · 타임아웃 · 재전송에는
+  같은 키를 쓴다 — 클릭마다 새로 만들면 앞 요청이 이미 정산된 뒤 같은 금액의 두 번째 접수가 통과해 의도보다 많이 취소될 수 있다. `expectedRefundAmount` 는 늘 보낸다
   (+ `expectedRefundAmount`) → 201/200 뒤 상세 · 클레임 목록을 다시 읽는다. 미리보기도 쓰기 메서드라 게이트웨이 `ORDER_WRITE` 버킷(`/api/v1/orders/**` 쓰기, 분당 12)을 쓴다 —
   수량을 바꿀 때마다 부르지 말고 확인 단계에서 한 번 부른다(주문서 미리보기의 `ORDER_QUOTE` 버킷과 다르다).
 - **처리 중 갇힘** — 환불은 나갔는데 주문을 정리할 수 없는 데이터 이상(클레임 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)이면 주문이 `CANCEL_REQUESTED` 에 남아 출고가
