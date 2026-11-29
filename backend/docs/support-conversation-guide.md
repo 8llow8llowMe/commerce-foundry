@@ -189,9 +189,9 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 |------|--------|------|
 | AI_ACTIVE → WAITING_AGENT | 고객(회원) · 비회원(플래그 on) · 시스템 | 고객 `POST .../handoff`, 시스템은 #222-D 가 부른다 |
 | WAITING_AGENT → AI_ACTIVE | 고객(회원) · 비회원 | 고객 `POST .../handoff/cancel` — 대기 중일 때만 |
-| WAITING_AGENT → HUMAN_ACTIVE | 어드민(CS_MANAGE), 담당 = 수락자 본인 | #471 A2 |
-| WAITING_AGENT → CLOSED | 어드민(스팸 · 중복) | #471 A2 |
-| HUMAN_ACTIVE → RESOLVED · CLOSED | 어드민 | #471 A2 |
+| WAITING_AGENT → HUMAN_ACTIVE | 어드민(CS_MANAGE), 담당 = 수락자 본인 | 어드민 `POST .../assign` |
+| WAITING_AGENT → CLOSED | 어드민(스팸 · 중복) | 어드민 `PATCH .../status {CLOSED}` |
+| HUMAN_ACTIVE → RESOLVED · CLOSED | 어드민 | 어드민 `PATCH .../status {RESOLVED\|CLOSED}` |
 | RESOLVED → CLOSED | 시스템 | 표에만 둔다 |
 | RESOLVED · CLOSED → 그 밖 | 없음 | 재문의는 새 대화 |
 
@@ -224,14 +224,34 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 트랜잭션은 Facade 하나다: 비회원 자격 잠금(`resolveForUpdate`) → 대화 행 `PESSIMISTIC_WRITE NOWAIT` → 도메인 전이 → `saveAndFlush`(@Version) → 기록 INSERT.
 잠금 순서가 메시지 쓰기와 같아 교착이 없고, 진행 중인 메시지 쓰기와 겹치면 409 SUPPORT_012 로 빨리 실패한다. bulk UPDATE 는 쓰지 않는다.
 
+### 어드민 상담 큐 · 수락 · 상태 변경 API (#471 A2)
+
+경로는 `/api/v1/admin/support/conversations`, 진입은 `adapter/in/admin` → `ConversationAdminUseCase` → `ConversationAdminFacade` → `ConversationAdminProcessor` 다.
+
+| API | 권한 | 동작 |
+|-----|------|------|
+| `GET ?status=&assignee=ME&page=&size=` | CS_READ | `PageResponse`. 기본 상태 WAITING_AGENT, 이관 요청 오래된 순 · 아이디 순(인덱스 `(status, handoff_requested_at, id)`). `assignee=ME` 면 내가 맡은 대화만 |
+| `GET /{id}` | CS_READ | 요약 + 처리 이력(전이 기록, 오래된 순). 메시지 본문 · 비회원 세션 아이디는 내리지 않는다 |
+| `POST /{id}/assign` | CS_MANAGE · 감사 `CONVERSATION_ASSIGN` | 본문 없음, 본인 수락만(#790 전까지). 이미 본인 담당이면 200 무변경, 그 밖의 대기 아닌 대화는 409 SUPPORT_021 |
+| `PATCH /{id}/status {status}` | CS_MANAGE · 감사 `CONVERSATION_STATUS_CHANGE` | RESOLVED · CLOSED 만(그 밖은 400 SUPPORT_119). 같은 상태면 200 무변경, 표 밖은 409 SUPPORT_020 |
+
+STAFF 는 CS_READ 만 있어 큐는 보지만 수락 · 종료는 못 한다(사용자 결정 4). 응답의 상태 · 사유 · 처리 종류 · 주체는 `{code, name, description}` 이고 이름은 업무 언어다.
+쓰기 응답은 처리 뒤 다시 읽은 상세다.
+
+동시성: 어드민은 대화 행을 잠그지 않는다. Processor 가 시도마다 자기 트랜잭션에서 조회 → 도메인 전이 → `saveAndFlush`(@Version) → 기록 INSERT 를 하고,
+낙관 충돌(SUPPORT_013)이면 Facade 가 새 트랜잭션으로 최대 3번 다시 시도한다. 다시 읽은 대화를 다른 상담원이 맡았으면 SUPPORT_021 로 끝난다(동시 수락 1승 1패).
+고객 글이 쓰일 때마다 version 이 오르므로 어드민이 기대 버전을 보내는 방식은 쓰지 않는다 — 재시도가 그 경합을 흡수한다. 고객 쪽 NOWAIT 잠금과 겹치면 어드민 UPDATE 가 잠깐 기다린다.
+
+감사는 Facade 가 최종 결과(성공 · 실패) 한 줄을 남긴다. 대상은 `conversation:<id>` 다.
+
 ### 오류 코드
 
-`SUPPORT_016` 은 #470 B2b-2(열린 대화 1개), `SUPPORT_021` 은 #471 A2(어드민 수락 경합) 예약이다.
-`SUPPORT_020` 표 밖 전이 · `SUPPORT_022` 비회원 연결 꺼짐(둘 다 409).
+`SUPPORT_016` 은 #470 B2b-2(열린 대화 1개) 예약이다.
+`SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐(모두 409).
+어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
 
 ### 범위 밖 · 후속
 
-- 어드민 큐 · 상세 · 수락 · 상태 변경 · 감사: #471 A2. 동시 수락은 @Version + Facade 재시도(새 트랜잭션, 최대 3회), 패자 409 SUPPORT_021.
 - 어드민 메시지 읽기 · 쓰기(AGENT 작성자): #471 A3.
 - 다른 운영자 지정 배정 · 재배정: #790. v1 은 본인 수락만이다.
 - 이관 알림(outbox → operations): #471-B. AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.

@@ -322,6 +322,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/support/knowledge` · `GET .../{documentId}` | `CS_READ` | 200 | 200 | 200 |
 | `POST /api/v1/admin/support/knowledge` · `PUT .../{documentId}` · `POST .../{documentId}/revisions` | `CS_MANAGE` | 200 | 200 | 403 |
 | `POST .../{documentId}/approve` · `POST .../{documentId}/publish` · `DELETE .../{documentId}`(보관) | `SETTINGS_MANAGE` | 200 | 403 | 403 |
+| `GET /api/v1/admin/support/conversations` · `GET .../{conversationId}` (상담 큐 · 상세, #471) | `CS_READ` | 200 | 200 | 200 |
+| `POST .../{conversationId}/assign` · `PATCH .../{conversationId}/status` (본인 수락 · 해결 · 종료) | `CS_MANAGE` | 200 | 200 | 403 |
 
 - **배송비 정책 교체는 대표만(`SETTINGS_MANAGE`)** 이다 — 배송비는 고객 결제 금액을 바꾸는 상점 설정이다. 조회는 출고 업무에 필요해 `FULFILLMENT_READ` 로 연다.
 - **지식 승인 · 게시 · 보관은 대표만(`SETTINGS_MANAGE`)** 이다 — 게시본이 고객 AI 응답에 그대로 나간다. 매니저가 초안을 쓰고(`CS_MANAGE`) 대표가 승인 · 게시한다.
@@ -1278,6 +1280,8 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
     대상 관리자를 안 뒤의 2단계 실패(코드 틀림 · 재사용 · 그 사이 비활성화 · 잠금 대기)가 `ADMIN_LOGIN` 실패(`actorMemberId=- target=member:<id>`)다. 챌린지가 무효라 대상을 모르는 실패 ·
     2단계 시도 제한 429 · 계수기 장애 503 은 남기지 않는다. TOTP 였는지 복구 코드였는지는 싣지 않는다 — 감사 조회 결과로 어떤 코드를 썼는지 드러나지 않게.
     동료 OTP 복구는 `ADMIN_OTP_PEER_RECOVERY` 로 행위자 memberId · 대상 `member:<id>` · 결과만 남긴다. 비밀번호·TOTP·복구 코드·비밀은 남기지 않는다. Redis 컷오프 실패 전에 DB 교체가 끝났으면 보안 상태 변경 자체는 성공으로 감사하고 503과 운영 경보를 별도로 남긴다.
+    support-service 는 `SupportAdminAuditAction` 이 정본이다. 상담 지식은 `KNOWLEDGE_*`(대상 `knowledge:<문서 id>`), 상담 대화(#471)는 `CONVERSATION_ASSIGN`(본인 수락) ·
+    `CONVERSATION_STATUS_CHANGE`(해결 · 종료)이고 대상은 `conversation:<대화 id>` 다. 낙관 충돌 재시도를 거친 최종 결과 한 줄만 남기며, 고객 메시지 · 고객 정보는 싣지 않는다.
   - `actorMemberId` — 행위한 관리자의 `member.id`(access 토큰의 `sub`). 요청 본문 값을 쓰지 않는다.
   - `target` — 대상 리소스 · 조건(`member:<id>` · `members?role=..&page=..&size=..` · `admins?active=ALL|true|false&page=..&size=..`).
     운영자 계정 관리(#236 PR-B1)는 `ADMIN_SEARCH`(목록) · `ADMIN_ROLE_CHANGE` · `ADMIN_REACTIVATE` 이고 정지는 기존 `ADMIN_DEACTIVATE` 다. 대상은 `member:<id>` 다.
