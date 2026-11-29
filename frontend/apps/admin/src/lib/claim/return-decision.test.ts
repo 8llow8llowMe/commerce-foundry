@@ -61,6 +61,7 @@ const claim = (overrides: Partial<ClaimDetail> = {}): ClaimDetail => ({
     retryable: false,
     refundConfirmable: false,
     completable: false,
+    cancellationRejectable: false,
     lastDecision: null,
     version: 5,
   },

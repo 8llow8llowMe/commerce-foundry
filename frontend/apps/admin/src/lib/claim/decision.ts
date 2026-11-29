@@ -1,19 +1,21 @@
 import { ApiError } from '@cf/api-client';
 import { accessDeniedOf } from '@/lib/api-errors';
 import {
+  adminClaimCancellationRejectionPath,
   adminClaimCompletionPath,
   adminClaimRefundConfirmationPath,
   type ClaimDetail,
 } from './types';
 
 /**
- * 결제 후 취소 · 승인된 반품의 운영자 결정(#30 · BE #17 A3 · B2b · PR #696) — 수동 환불 확정 · 재고 복원 없이 종결.
- * 둘 다 **결제사(PG)는 부르지 않는다.** 확정은 같은 커밋에서 주문을 정리(취소 → 취소 완료, 반품 → 반품 완료 · 배송 완료)하고 커밋 뒤 재고 복원(원격)으로 이어지며,
+ * 결제 후 취소 · 승인된 반품의 운영자 결정(#30 · BE #17 A3 · A4 · B2b · PR #696) — 수동 환불 확정 · 재고 복원 없이 종결 · 결제 후 취소 거절(#816).
+ * 확정 · 종결은 **결제사(PG)는 부르지 않는다.** 취소 거절은 서버가 결제사에 이 취소의 환불이 없었는지 한 번 확인한 뒤에만 반영하고
+ * 환불 · 재고 복원은 하지 않는다(주문은 취소 요청 전 상태로 돌아간다). 확정은 같은 커밋에서 주문을 정리(취소 → 취소 완료, 반품 → 반품 완료 · 배송 완료)하고 커밋 뒤 재고 복원(원격)으로 이어지며,
  * 종결만 원격 호출이 없다. 본문은 `{expectedVersion, reason}` 이고
  * 멱등 키는 계약에 없다 — 같은 화면 버전으로 두 번 보내면 두 번째는 409 `ORDER_037` 이라 겹쳐도 한 번만 반영된다.
- * 할 수 있는지의 정본은 서버 플래그(`refundConfirmable` · `completable`)와 권한(`SETTLEMENT_MANAGE`, 대표만)이다.
+ * 할 수 있는지의 정본은 서버 플래그(`refundConfirmable` · `completable` · `cancellationRejectable`)와 권한(`SETTLEMENT_MANAGE`, 대표만)이다.
  */
-export type DecisionKind = 'refundConfirmation' | 'completion';
+export type DecisionKind = 'refundConfirmation' | 'completion' | 'cancellationRejection';
 
 /** 서버 `ClaimDecisionRequest.reason` `@Size(max = 200)` — Java `String#length` 와 같은 UTF-16 길이다 */
 export const DECISION_REASON_MAX = 200;
@@ -21,12 +23,16 @@ export const DECISION_REASON_MAX = 200;
 export const DECISION_LABEL: Record<DecisionKind, string> = {
   refundConfirmation: '환불 완료로 확정',
   completion: '재고 복원 없이 종결',
+  cancellationRejection: '취소 거절',
 };
 
-export const decisionPath = (kind: DecisionKind, claimId: string) =>
-  kind === 'refundConfirmation'
-    ? adminClaimRefundConfirmationPath(claimId)
-    : adminClaimCompletionPath(claimId);
+const DECISION_PATH: Record<DecisionKind, (claimId: string) => string> = {
+  refundConfirmation: adminClaimRefundConfirmationPath,
+  completion: adminClaimCompletionPath,
+  cancellationRejection: adminClaimCancellationRejectionPath,
+};
+
+export const decisionPath = (kind: DecisionKind, claimId: string) => DECISION_PATH[kind](claimId);
 
 /**
  * 지금 보일 결정 버튼. 유형은 보지 않고 서버 플래그가 true 일 때만이다 — 서버는 승인 전 · 거절된 반품, 반품의 `ORDER_STATUS_MISMATCH` 에 플래그를 주지 않는다.
@@ -36,20 +42,36 @@ export function decisionActions(claim: ClaimDetail, canSettle: boolean | null): 
   if (canSettle === false) return [];
   const actions: DecisionKind[] = [];
   if (claim.recovery.refundConfirmable) actions.push('refundConfirmation');
+  if (claim.recovery.cancellationRejectable) actions.push('cancellationRejection');
   if (claim.recovery.completable) actions.push('completion');
   return actions;
 }
+
+/**
+ * 결제사가 거절한 환불 실패에서는 확정과 취소 거절이 함께 열린다 — 어느 쪽인지는 서버가 정하지 않고 운영자가 결제 확인 화면을 보고 고른다.
+ * 두 버튼이 같이 보일 때만 이 안내를 둔다.
+ */
+export const DECISION_CHOICE_HINT =
+  '결제 확인 화면에서 이 건이 실제로 환불됐는지 확인한 뒤 고르세요. 환불됐다면 "환불 완료로 확정", 환불되지 않았다면 "취소 거절" 입니다.';
+
+export const showsDecisionChoiceHint = (actions: DecisionKind[]) =>
+  actions.includes('refundConfirmation') && actions.includes('cancellationRejection');
 
 /**
  * 서버는 할 수 있다고 보지만 이 운영자에게는 권한이 없는가 — 버튼 대신 "대표 관리자만" 안내를 둔다.
  * 역할을 모르면(null) 버튼을 그대로 보이므로 false 다.
  */
 export function decisionNeedsOwner(claim: ClaimDetail, canSettle: boolean | null): boolean {
-  return canSettle === false && (claim.recovery.refundConfirmable || claim.recovery.completable);
+  return (
+    canSettle === false &&
+    (claim.recovery.refundConfirmable ||
+      claim.recovery.completable ||
+      claim.recovery.cancellationRejectable)
+  );
 }
 
 export const DECISION_OWNER_ONLY =
-  '환불 완료 확정 · 재고 복원 없이 종결은 대표 관리자만 할 수 있습니다. 필요하면 대표 관리자에게 요청해 주세요.';
+  '환불 완료 확정 · 재고 복원 없이 종결 · 취소 거절은 대표 관리자만 할 수 있습니다. 필요하면 대표 관리자에게 요청해 주세요.';
 
 /** 400 `ORDER_170` 과 같은 뜻 — 브라우저 검사는 미리 알려 줄 뿐이고 정본은 서버다 */
 export const REASON_REQUIRED = '처리 사유를 적어 주세요.';
@@ -79,6 +101,8 @@ export const DECISION_DONE: Record<DecisionKind, string> = {
   refundConfirmation:
     '환불 완료로 기록했습니다. 재고 복원이 필요하면 이어서 진행되니 아래 상태 · 처리 상황을 확인해 주세요.',
   completion: '재고 복원 없이 완료로 닫았습니다.',
+  cancellationRejection:
+    '취소를 거절했습니다. 주문은 취소 요청 전 상태로 돌아갔고 환불 · 재고 복원은 하지 않았습니다.',
 };
 export const DECISION_FAILED = '처리하지 못했습니다. 처리 상황을 다시 불러왔습니다.';
 export const DECISION_UNKNOWN = '처리 결과를 확인하지 못했습니다. 처리 상황을 다시 불러왔습니다.';
@@ -113,6 +137,23 @@ const RELOAD_CODES = new Set([
   'ORDER_040',
 ]);
 
+/**
+ * 취소 거절이 결제사 확인에서 막힌 경우(409 `ORDER_052` · `ORDER_053` · 503 `ORDER_054`) — 세 경우 모두 클레임 · 주문은 그대로라 다시 읽지 않는다.
+ * 서버 문구 대신 이 화면의 말을 쓴다(결제사 콘솔은 "PG 상점관리자", 우리 어드민은 "결제 확인 화면"). 원시 코드는 보이지 않는다.
+ */
+export const CANCELLATION_REJECT_ALREADY_REFUNDED =
+  '결제사에서 이미 환불된 건이라 취소를 거절할 수 없습니다. 결제 확인 화면에서 환불을 확인한 뒤 "환불 완료로 확정"을 눌러 주세요.';
+export const CANCELLATION_REJECT_NOT_VERIFIED =
+  '결제사에서 환불이 없었음을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요. 계속 같으면 결제 확인 화면에서 환불 여부를 확인해 주세요.';
+export const CANCELLATION_REJECT_UNAVAILABLE =
+  '지금 결제사에 확인할 수 없어 취소를 거절하지 못했습니다. 잠시 뒤 다시 눌러 주세요.';
+
+const PAYMENT_CHECK_MESSAGES: Record<string, string> = {
+  ORDER_052: CANCELLATION_REJECT_ALREADY_REFUNDED,
+  ORDER_053: CANCELLATION_REJECT_NOT_VERIFIED,
+  ORDER_054: CANCELLATION_REJECT_UNAVAILABLE,
+};
+
 export type DecisionFailure =
   /** 403 — 공통 403 안내(`AccessNotice`). 확인 단계는 닫는다 */
   | { kind: 'access'; denied: 'forbidden' }
@@ -133,6 +174,8 @@ export function decisionFailure(cause: unknown): DecisionFailure {
   // 연결 끊김도 서버가 처리했는지 모른다 — 결과 모름과 같이 다시 읽어 보인다
   if (cause.kind === 'unknownOutcome' || cause.kind === 'network')
     return { kind: 'inline', message: DECISION_UNKNOWN, reload: true };
+  const paymentCheck = cause.code ? PAYMENT_CHECK_MESSAGES[cause.code] : undefined;
+  if (paymentCheck) return { kind: 'inline', message: paymentCheck, reload: false };
   if (cause.code && REASON_CODES.has(cause.code)) return { kind: 'reason', message: cause.message };
   if (cause.code && RELOAD_CODES.has(cause.code))
     return { kind: 'inline', message: cause.message, reload: true };

@@ -19,8 +19,8 @@ type Notice = { tone: 'info' | 'error'; message: string };
  */
 export function showsRecovery(claim: ClaimDetail): boolean {
   if (claim.type.code === 'CANCELLATION' || claim.returnApproval) return true;
-  const { retryable, refundConfirmable, completable } = claim.recovery;
-  return retryable || refundConfirmable || completable;
+  const { retryable, refundConfirmable, completable, cancellationRejectable } = claim.recovery;
+  return retryable || refundConfirmable || completable || cancellationRejectable;
 }
 
 /**

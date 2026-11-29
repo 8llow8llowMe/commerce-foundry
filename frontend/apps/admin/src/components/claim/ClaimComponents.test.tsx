@@ -39,6 +39,7 @@ const detail = (overrides: Partial<ClaimDetail> = {}): ClaimDetail => ({
     retryable: false,
     refundConfirmable: false,
     completable: false,
+    cancellationRejectable: false,
     lastDecision: null,
     version: 0,
   },
@@ -164,6 +165,7 @@ describe('ClaimRecovery', () => {
         retryable: true,
         refundConfirmable: false,
         completable: false,
+        cancellationRejectable: false,
         lastDecision: null,
         version: 3,
         ...recovery,
@@ -232,6 +234,7 @@ describe('ClaimDecisions · 마지막 운영자 결정', () => {
         retryable: false,
         refundConfirmable: false,
         completable: false,
+        cancellationRejectable: false,
         lastDecision: null,
         version: 4,
         ...recovery,
@@ -274,6 +277,76 @@ describe('ClaimDecisions · 마지막 운영자 결정', () => {
     expect(decisions(cancellation({ refundConfirmable: true }), null)).toContain(
       '>환불 완료로 확정</button>',
     );
+  });
+
+  it('취소 거절(#816) — 대표에게 버튼이 보이고, 매니저에게는 버튼 없이 대표 전용 안내가 보인다', () => {
+    const rejectable = cancellation({ cancellationRejectable: true });
+    const owner = decisions(rejectable, true);
+    expect(owner).toContain('>취소 거절</button>');
+    expect(owner).not.toContain('환불 완료로 확정');
+    // 한쪽만 열리면 고르라는 안내는 없다
+    expect(owner).not.toContain('결제 확인 화면에서 이 건이 실제로 환불됐는지');
+
+    const manager = decisions(rejectable, false);
+    expect(manager).not.toContain('</button>');
+    expect(manager).toContain('취소 거절');
+    expect(manager).toContain('대표 관리자만 할 수 있습니다');
+
+    // 역할을 모르면 숨기지 않는다
+    expect(decisions(rejectable, null)).toContain('>취소 거절</button>');
+  });
+
+  it('결제사 거절 환불 실패에서는 확정과 취소 거절이 함께 보이고 어느 쪽인지 고르는 안내가 한 줄 붙는다', () => {
+    const html = decisions(
+      cancellation({ refundConfirmable: true, cancellationRejectable: true }),
+      true,
+    );
+    expect(html).toContain('>환불 완료로 확정</button>');
+    expect(html).toContain('>취소 거절</button>');
+    expect(html).toContain('결제 확인 화면에서 이 건이 실제로 환불됐는지 확인한 뒤 고르세요');
+    // 대표가 아니면 안내 문구 대신 대표 전용 안내만 있다
+    const manager = decisions(
+      cancellation({ refundConfirmable: true, cancellationRejectable: true }),
+      false,
+    );
+    expect(manager).not.toContain('고르세요');
+  });
+
+  it('취소 거절 플래그만 true 여도 반품이 아닌 취소의 처리 상황 칸이 결정 칸을 그린다', () => {
+    const html = renderToStaticMarkup(
+      <ClaimRecovery
+        claim={cancellation({ cancellationRejectable: true })}
+        canSettle
+        onUpdated={vi.fn()}
+        onReload={vi.fn()}
+      />,
+    );
+    expect(html).toContain('data-tour="claim-decisions"');
+    expect(html).toContain('>취소 거절</button>');
+  });
+
+  it('취소 거절이 반영된 상세 — 처리할 일 없음, 버튼 없음, 마지막 결정에 사유 · 시각이 보인다', () => {
+    const rejected = detail({
+      type: { code: 'CANCELLATION', name: '결제 후 취소', description: '' },
+      status: { code: 'REJECTED', name: '거절', description: '' },
+      recovery: {
+        ...detail().recovery,
+        situation: { code: 'NO_ACTION', name: '처리할 일 없음', description: '' },
+        lastDecision: {
+          reason: '결제 확인 화면에서 환불 없음 확인',
+          decidedAt: '2026-11-12T03:00:00Z',
+        },
+        version: 9,
+      },
+    });
+    const html = renderToStaticMarkup(
+      <ClaimRecovery claim={rejected} canSettle onUpdated={vi.fn()} onReload={vi.fn()} />,
+    );
+    expect(html).toContain('처리할 일 없음');
+    expect(html).toContain('마지막 운영자 결정');
+    expect(html).toContain('결제 확인 화면에서 환불 없음 확인');
+    expect(html).not.toContain('>취소 거절</button>');
+    expect(decisions(rejected, true)).toBe('');
   });
 
   it('유형을 보지 않고 서버 플래그를 따른다 — 플래그가 없는 반품은 그리지 않고, 플래그가 오면 반품도 보인다', () => {
@@ -473,6 +546,7 @@ describe('ClaimReturnDecision', () => {
           retryable: false,
           refundConfirmable: true,
           completable: false,
+          cancellationRejectable: false,
           lastDecision: null,
           version: 6,
         },
@@ -505,6 +579,7 @@ describe('ClaimReturnDecision', () => {
           retryable: false,
           refundConfirmable: false,
           completable: false,
+          cancellationRejectable: false,
           lastDecision: { reason: '착용 흔적', decidedAt: '2026-11-03T01:00:00Z' },
           version: 7,
         },
@@ -526,6 +601,7 @@ describe('ClaimRecovery · 승인된 반품(#17 B2b)', () => {
         retryable: false,
         refundConfirmable: false,
         completable: false,
+        cancellationRejectable: false,
         lastDecision: null,
         version: 8,
         ...recovery,
@@ -598,6 +674,7 @@ describe('ClaimRecovery · 다시 시도 권한', () => {
       retryable: true,
       refundConfirmable: false,
       completable: false,
+      cancellationRejectable: false,
       lastDecision: null,
       version: 2,
     },
