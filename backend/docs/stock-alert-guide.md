@@ -157,6 +157,48 @@ R1 은 그 입력 중 저장소에 담을 곳이 없던 **SKU별 납기와 입�
 - 감사는 `STOCK_REORDER_SETTING_SET` · `STOCK_REORDER_SETTING_CLEAR`(`StockReorderAuditProcessor`, 운영자 · SKU ID · 성공 여부만). 설정 값 · 수량은 로그에 넣지 않는다.
 - 운영 DDL 은 `sku_reorder_setting` 신규 테이블 하나이며 앱 배포 전에 적용한다(`deploy-guide.md`).
 
+## 재주문 추천 산식 · 판매 집계 · 스냅숏 (② R2)
+
+R2 는 계산과 저장까지다. 주기 실행(스케줄러 · 기능 플래그 · 설정 키)과 목록 API 는 R3 이며, R2 만으로는 아무것도 자동 실행되지 않는다.
+
+**판매 수량(원천은 product 스키마 하나, 다른 서비스 호출 없음)**
+
+- 순판매 = 결제 확정 시각(`stock_reservation.confirmed_at`)이 판매 기간 `[now − W, now)` 인 선점 항목 수량 − **그 선점들**에서 결제 후 취소 · 반품으로
+  복원된 수량(`stock_restoration` → `reservation_id`, 코호트). 늦게 들어온 옛 주문 반품이 이번 기간 속도를 깎지 않는다.
+- 결제 전 해제 · 만료(RELEASED)는 확정 시각이 없어 빠진다. 복원하지 않은 반품(파손 등)은 재고가 돌아오지 않았으므로 판매로 남는다.
+- 최근 7일 `[now − 7일, now)` · 직전 7일 `[now − 14일, now − 7일)` 합계를 추세 칸으로 함께 남긴다(후속 AI 설명 #815 의 입력, 수량 계산에는 쓰지 않음).
+- 대상 SKU = 삭제 안 된 상품의 재고 관리 SKU(재고 행이 없으면 수량 0 으로 대상) 중 기간 순판매 > 0 이거나 재주문 설정이 있는 것. 무제한 SKU 는 제외한다.
+- 조회는 판매 합계 · 복원 합계 · 설정 · 입고 조정 · 대상 SKU(1,000개씩) 를 각각 한 번씩 읽고 SKU별 단건 조회를 하지 않는다. `confirmed_at` 전용 인덱스는 없다
+  (데이터가 늘면 인덱스 추가를 검토 — 위험 항목).
+
+**산식** — `StockReorderPolicy`(순수 도메인, long 정수, 금액 없음)
+
+```text
+D = min(W, SKU 생성 후 일수), 최소 1        L = SKU 납기 ?? 기본 납기 ?? 없음
+reorderPoint = ceil(sold × (L + S) / D)     target = ceil(sold × (L + S + C) / D)
+position = 가용 재고 + (입고 예정 ?? 0)      recommended = L 없음 → null, 아니면 max(0, target − position)
+daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
+```
+
+| 상태(정렬 순위) | 조건 |
+|-----------------|------|
+| `REORDER_NOW`(0) | 납기 있음 · 판매 있음 · position ≤ reorderPoint |
+| `LEAD_TIME_MISSING`(1) | 판매 있음 · 납기 없음 — 수량을 내지 않는다 |
+| `SUFFICIENT`(2) | 납기 있음 · 판매 있음 · position > reorderPoint |
+| `NO_RECENT_SALES`(3) | 기간 순판매 0 |
+
+불확실성(복수): `LEAD_TIME_DEFAULTED`(기본 납기 사용) · `INCOMING_UNKNOWN` · `INCOMING_POSSIBLY_STALE`(입고 예정 입력 뒤 "입고" 조정 있음) ·
+`SHORT_HISTORY`(D < W) · `LOW_SAMPLE`(0 < sold < 표본 기준) · `STOCKOUT_NOW`(가용 0 — 품절 기간만큼 속도가 낮게 나올 수 있음).
+설정 값(W · 기본 납기 · S · C · 표본 기준)은 `StockReorderPolicy.Settings` 로 받으며 범위는 W 14~365, 기본 납기 null 또는 1~365, S 0~365, C 1~365 다.
+
+**스냅숏 저장**
+
+- `product.reorder_suggestion`(SKU별 계산 결과, `status_rank` · 불확실성 쉼표 목록) + `product.reorder_snapshot_state`(단일 행 `name='DEFAULT'`, 계산 시각 · 사용한 설정 · 행 수).
+- 재계산 = 기준 시각을 한 번 정함 → 읽기 트랜잭션(READ ONLY · REPEATABLE_READ, 60초)에서 집계 · 산식 → 쓰기 트랜잭션(30초)에서 상태 행 `NOWAIT` 잠금,
+  계산 시각이 마지막 값보다 클 때만 스냅숏 전체 삭제 · 삽입과 상태 갱신. 다른 인스턴스가 잠갔거나 첫 실행 상태 행 PK 가 겹치면 `BUSY`,
+  더 새 스냅숏이 있으면 `STALE` 로 아무것도 쓰지 않고 다음 주기에 다시 계산한다. 재고 · 선점 · 주문 상태는 바꾸지 않는다.
+- 운영 DDL 은 두 신규 테이블이며 앱 배포 전에 적용한다(`deploy-guide.md`).
+
 ## 검증 범위
 
 H2 웹 흐름은 실제 저장·교체·해제, 정책 변경 전후 재고 수량 보존, ADMIN 인가 및 검증 오류 봉투를 확인한다.
