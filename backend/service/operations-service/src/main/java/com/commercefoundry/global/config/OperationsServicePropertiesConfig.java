@@ -6,6 +6,7 @@ import com.commercefoundry.global.properties.AiUsageProperties;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.NotificationProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
+import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.messaging.config.MessagingPropertiesConfig;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
 import com.commercefoundry.security.internal.InternalTokenPropertiesConfig;
@@ -23,7 +24,9 @@ import org.springframework.context.annotation.Import;
     SnowflakePropertiesConfig.class,
     SwaggerPropertiesConfig.class
 })
-@EnableConfigurationProperties({AiUsageProperties.class, JobProperties.class, NotificationProperties.class, OnboardingProperties.class})
+@EnableConfigurationProperties({
+    AiUsageProperties.class, JobProperties.class, NotificationProperties.class, OnboardingProperties.class, SalesReportProperties.class
+})
 public class OperationsServicePropertiesConfig {
 
 }

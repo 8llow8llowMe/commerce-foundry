@@ -1008,6 +1008,177 @@
     comment on column operations.product_draft_generation_receipt.requested_by_member_id is
         '요청자 식별자 (외부 FK: auth-service member.id)';
 
+    create table operations.sales_daily_payment_method (
+        id bigint not null,
+        aggregated_at timestamp(6) with time zone not null,
+        approval_count bigint not null,
+        currency varchar(3) not null,
+        gross_approved_amount bigint not null,
+        method varchar(30) not null,
+        sales_date date not null,
+        primary key (id),
+        constraint uk_sales_daily_payment_method_sales_date_currency_method unique (sales_date, currency, method),
+        constraint ck_sales_daily_payment_method_non_negative check (approval_count >= 0 and gross_approved_amount >= 0)
+    );
+
+    comment on table operations.sales_daily_payment_method is
+        '일별 결제수단별 정상 승인 — 매장 시간대 날짜 · 통화 · 결제수단별 최초 승인 원금 (순매출 아님)';
+
+    comment on column operations.sales_daily_payment_method.id is
+        '일별 결제수단 승인 아이디 (Snowflake)';
+
+    comment on column operations.sales_daily_payment_method.aggregated_at is
+        '집계 시각 — 날짜 단위 교체 때 다시 쓴다';
+
+    comment on column operations.sales_daily_payment_method.approval_count is
+        '정상 승인된 결제 시도 건수';
+
+    comment on column operations.sales_daily_payment_method.currency is
+        '금액 칸의 통화 (ISO 4217) — 환산하지 않는다';
+
+    comment on column operations.sales_daily_payment_method.gross_approved_amount is
+        '최초 승인 원금 합 — 취소 뒤에도 줄지 않는다 (최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_payment_method.method is
+        '결제수단 코드 (payment-service PaymentMethod, 예: CARD)';
+
+    comment on column operations.sales_daily_payment_method.sales_date is
+        '매장 시간대(operations.sales-report.zone) 기준 PG 승인일';
+
+    create table operations.sales_daily_product (
+        id bigint not null,
+        aggregated_at timestamp(6) with time zone not null,
+        category_id bigint,
+        category_name varchar(100),
+        currency varchar(3) not null,
+        definition_version varchar(20) not null,
+        line_amount bigint not null,
+        order_count bigint not null,
+        product_id bigint not null,
+        product_name varchar(200) not null,
+        products_truncated boolean not null,
+        quantity bigint not null,
+        root_category_id bigint,
+        root_category_name varchar(100),
+        sales_date date not null,
+        primary key (id),
+        constraint uk_sales_daily_product_sales_date_product_id_currency unique (sales_date, product_id, currency),
+        constraint ck_sales_daily_product_non_negative check (product_id > 0 and quantity >= 0 and line_amount >= 0 and order_count >= 0)
+    );
+
+    comment on table operations.sales_daily_product is
+        '일별 상품 매출 — 매장 시간대 날짜 · 상품 · 통화별 주문 항목 합';
+
+    comment on column operations.sales_daily_product.id is
+        '일별 상품 매출 아이디 (Snowflake)';
+
+    comment on column operations.sales_daily_product.aggregated_at is
+        '집계 시각 — 날짜 단위 교체 때 다시 쓴다';
+
+    comment on column operations.sales_daily_product.category_id is
+        '집계 시점의 대표 카테고리 (외부 FK: product-service category.id). null 이면 미분류';
+
+    comment on column operations.sales_daily_product.category_name is
+        '집계 시점의 대표 카테고리명. null 이면 미분류';
+
+    comment on column operations.sales_daily_product.currency is
+        '금액 칸의 통화 (ISO 4217) — 환산하지 않는다';
+
+    comment on column operations.sales_daily_product.definition_version is
+        '원천 주문 집계 정의 버전 (order-service sales-summary definitionVersion)';
+
+    comment on column operations.sales_daily_product.line_amount is
+        '줄 금액(판매가 x 수량) 합 (최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_product.order_count is
+        '이 상품이 담긴 주문 수';
+
+    comment on column operations.sales_daily_product.product_id is
+        '상품 (외부 FK: product-service product.id)';
+
+    comment on column operations.sales_daily_product.product_name is
+        '집계 당시 가장 최근 주문 항목의 주문 시점 상품명 (스냅숏)';
+
+    comment on column operations.sales_daily_product.products_truncated is
+        '원천이 그날 상품 행을 통화별 1000행 상한에서 잘랐는가 — 날짜 단위 값을 행마다 싣는다';
+
+    comment on column operations.sales_daily_product.quantity is
+        '주문 수량 합';
+
+    comment on column operations.sales_daily_product.root_category_id is
+        '집계 시점의 최상위 카테고리 (외부 FK: product-service category.id). null 이면 미분류';
+
+    comment on column operations.sales_daily_product.root_category_name is
+        '집계 시점의 최상위 카테고리명. null 이면 미분류';
+
+    comment on column operations.sales_daily_product.sales_date is
+        '매장 시간대(operations.sales-report.zone) 기준 결제 승인일';
+
+    create table operations.sales_daily_summary (
+        id bigint not null,
+        aggregated_at timestamp(6) with time zone not null,
+        cancellation_order_count bigint not null,
+        currency varchar(3) not null,
+        definition_version varchar(20) not null,
+        gross_amount bigint not null,
+        items_amount bigint not null,
+        net_amount bigint not null,
+        paid_order_count bigint not null,
+        refunded_amount bigint not null,
+        return_order_count bigint not null,
+        sales_date date not null,
+        shipping_fee_amount bigint not null,
+        shipping_scope varchar(20) not null,
+        primary key (id),
+        constraint uk_sales_daily_summary_sales_date_currency_shipping_scope unique (sales_date, currency, shipping_scope),
+        constraint ck_sales_daily_summary_non_negative check (paid_order_count >= 0 and items_amount >= 0 and shipping_fee_amount >= 0 and gross_amount >= 0 and refunded_amount >= 0 and net_amount >= 0 and cancellation_order_count >= 0 and return_order_count >= 0)
+    );
+
+    comment on table operations.sales_daily_summary is
+        '일별 매출 요약 — 매장 시간대 날짜 · 통화 · 배송 범위별 결제 승인 코호트';
+
+    comment on column operations.sales_daily_summary.id is
+        '일별 매출 요약 아이디 (Snowflake)';
+
+    comment on column operations.sales_daily_summary.aggregated_at is
+        '집계 시각 — 날짜 단위 교체 때 다시 쓴다';
+
+    comment on column operations.sales_daily_summary.cancellation_order_count is
+        '거절되지 않은 취소 클레임이 있는 주문 수';
+
+    comment on column operations.sales_daily_summary.currency is
+        '금액 칸의 통화 (ISO 4217) — 환산하지 않는다';
+
+    comment on column operations.sales_daily_summary.definition_version is
+        '원천 주문 집계 정의 버전 (order-service sales-summary definitionVersion)';
+
+    comment on column operations.sales_daily_summary.gross_amount is
+        '결제 금액 합 = 상품 합계 + 배송비 (최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_summary.items_amount is
+        '상품 합계의 합 (주문 시점 스냅숏, 최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_summary.net_amount is
+        '순매출 = 결제 금액 합 - 환불액 합 (최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_summary.paid_order_count is
+        '결제 승인된 주문 수';
+
+    comment on column operations.sales_daily_summary.refunded_amount is
+        '이 주문들의 환불 기록 클레임 환불액 합 (최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_summary.return_order_count is
+        '거절되지 않은 반품 클레임이 있는 주문 수';
+
+    comment on column operations.sales_daily_summary.sales_date is
+        '매장 시간대(operations.sales-report.zone) 기준 결제 승인일';
+
+    comment on column operations.sales_daily_summary.shipping_fee_amount is
+        '받은 배송비의 합 (주문 시점 스냅숏, 최소 화폐 단위, currency)';
+
+    comment on column operations.sales_daily_summary.shipping_scope is
+        '배송 범위 코드 (DOMESTIC / INTERNATIONAL)';
+
     create table operations.shedlock (
         name varchar(64) not null,
         lock_until timestamp(6) with time zone not null,
