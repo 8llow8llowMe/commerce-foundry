@@ -6,11 +6,22 @@ import static com.commercefoundry.domainlayer.order.application.port.out.query.P
 import static com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult.Outcome.UNCONFIRMED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.order.adapter.out.client.feign.PaymentCancelClient;
+import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelInternalResponseSupport;
+import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelVoidInternalResponseSupport;
+import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentExternalRefundInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult.Outcome;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult.UnconfirmedReason;
+import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -74,6 +85,7 @@ class PaymentCancelClientAdapterTest {
     private static final Money AMOUNT = Money.of(28_000, CurrencyCode.KRW);
     private static final String CIRCUIT = "payment-cancellation";
     private static final String VOID_CIRCUIT = "payment-cancellation-void";
+    private static final String EXTERNAL_REFUND_CIRCUIT = "payment-cancellation-external-refund";
 
     @Autowired
     private PaymentCancelPort paymentCancelPort;
@@ -134,6 +146,7 @@ class PaymentCancelClientAdapterTest {
         DELAY_MS.set(0);
         circuitBreakerRegistry.circuitBreaker(CIRCUIT).reset();
         circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).reset();
+        circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).reset();
         circuitBreakerRegistry.circuitBreaker("payment-service").reset();
     }
 
@@ -538,6 +551,338 @@ class PaymentCancelClientAdapterTest {
         assertThatThrownBy(() -> paymentCancelPort.confirmNoRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, Money.zero(CurrencyCode.KRW)))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> paymentCancelPort.confirmNoRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, null)).isInstanceOf(NullPointerException.class);
+        assertThat(REQUESTS).isEmpty();
+    }
+
+    // ---- 외부 확인 환불 기록(external-refund, #693 · payment-guide.md §8) ----
+
+    /** {@code reason} · {@code channel} 이 null 이면 JSON {@code null} 로 싣는다. */
+    private static String externalRefundBody(String outcome, String reason, String channel) {
+        return """
+            {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null,"fieldErrors":null},
+             "dataBody":{"paymentId":"4611686018427387906","claimId":"4611686018427387999","outcome":"%s","reason":%s,"channel":%s,
+             "paymentStatus":{"code":"PARTIAL_CANCELED","name":"부분 취소","description":"승인 금액 중 일부가 취소되었습니다."},
+             "refundedAmount":{"amount":28000,"currency":"KRW"},"retainedAmount":{"amount":72000,"currency":"KRW"},"futureField":1}}
+            """.formatted(outcome, jsonStringOrNull(reason), jsonStringOrNull(channel));
+    }
+
+    private static String jsonStringOrNull(String value) {
+        return value == null ? "null" : "\"" + value + "\"";
+    }
+
+    private PaymentExternalRefundQueryResult recordExternalRefund(ManualRefundChannel channel) {
+        return paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, channel);
+    }
+
+    private PaymentExternalRefundQueryResult recordExternalRefund() {
+        return recordExternalRefund(ManualRefundChannel.PG);
+    }
+
+    @ParameterizedTest(name = "{0} → channel \"{1}\"")
+    @CsvSource({"PG, PG", "OFF_PG, OFF_PG"})
+    @DisplayName("external-refund — POST .../cancellations/{claimId}/external-refund 에 서비스 토큰 · {orderId, amount, currency, channel} 을 싣고 멱등 키 헤더는 싣지 않는다")
+    void externalRefundRequestContract(ManualRefundChannel channel, String wireChannel) {
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", "PG_VERIFIED", wireChannel));
+
+        assertThat(recordExternalRefund(channel)).isEqualTo(PaymentExternalRefundQueryResult.recorded(channel, "PG_VERIFIED"));
+
+        assertThat(REQUESTS).containsExactly("POST /internal/v1/payments/" + PAYMENT_ID + "/cancellations/" + CLAIM_ID + "/external-refund");
+        assertThat(KEYS).as("멱등 키 헤더가 없다 — 경로의 claimId 가 키다").containsExactly(List.of());
+        JsonNode body = JsonMapper.builder().build().readTree(BODIES.getFirst());
+        assertThat(body.path("orderId").asLong()).isEqualTo(ORDER_ID);
+        assertThat(body.path("amount").asLong()).isEqualTo(28_000);
+        assertThat(body.path("currency").asString()).isEqualTo("KRW");
+        assertThat(body.path("channel").asString()).isEqualTo(wireChannel);
+        assertThat(body.has("claimId")).as("claimId 는 경로에만 싣는다").isFalse();
+        assertThat(body.has("paymentId")).as("paymentId 는 경로에만 싣는다").isFalse();
+        assertThat(AUTHORIZATIONS).singleElement().satisfies(values -> {
+            Jwt token = InternalTokenDecoderFactory.create(TestServiceTokens.properties("payment-service"), Clock.systemUTC())
+                .decode(values.getFirst().substring("Bearer ".length()));
+            assertThat(token.getAudience()).containsExactly("payment-service");
+        });
+    }
+
+    @ParameterizedTest(name = "{0} · {1} · channel={2} → {3} {4} {5} ({6})")
+    @CsvSource({
+        "RECORDED, PG_VERIFIED, PG, RECORDED, PG, , PG_VERIFIED",
+        "RECORDED, PG_VERIFIED, OFF_PG, RECORDED, OFF_PG, , PG_VERIFIED",
+        "RECORDED, CLAIM_ALREADY_RECORDED, OFF_PG, RECORDED, OFF_PG, , CLAIM_ALREADY_RECORDED",
+        "ALREADY_REFUNDED, CLAIM_REFUND_SUCCEEDED, , ALREADY_REFUNDED, , , CLAIM_REFUND_SUCCEEDED",
+        "UNCONFIRMED, CLAIM_REFUND_PENDING, , UNCONFIRMED, , WAITING, CLAIM_REFUND_PENDING",
+        "UNCONFIRMED, REJECTION_SETTLING, , UNCONFIRMED, , WAITING, REJECTION_SETTLING",
+        "UNCONFIRMED, OTHER_CANCEL_PENDING, , UNCONFIRMED, , OTHER_REFUND_IN_PROGRESS, OTHER_CANCEL_PENDING",
+        "UNCONFIRMED, LEDGER_CHANGED, , UNCONFIRMED, , OTHER_REFUND_IN_PROGRESS, LEDGER_CHANGED",
+        "UNCONFIRMED, PG_LEDGER_MISMATCH, , UNCONFIRMED, , CHANNEL_MISMATCH, PG_LEDGER_MISMATCH",
+        "UNCONFIRMED, PG_LEDGER_MISMATCH, OFF_PG, UNCONFIRMED, , CHANNEL_MISMATCH, PG_LEDGER_MISMATCH",
+        "UNCONFIRMED, CLAIM_VOIDED, , UNCONFIRMED, , SEALED, CLAIM_VOIDED",
+        "UNCONFIRMED, PAYMENT_STATE_UNSUPPORTED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, PAYMENT_STATE_UNSUPPORTED",
+        "UNCONFIRMED, CLAIM_STATE_UNSUPPORTED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, CLAIM_STATE_UNSUPPORTED",
+        "UNCONFIRMED, RETAINED_SHORT, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, RETAINED_SHORT",
+        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, , UNCONFIRMED, , UNVERIFIABLE, PG_CHECK_UNSUPPORTED",
+        "UNCONFIRMED, PG_UNAVAILABLE, , UNAVAILABLE, , , PG_UNAVAILABLE",
+        "UNCONFIRMED, PG_VERIFIED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, PG_VERIFIED",
+        "UNCONFIRMED, CLAIM_ALREADY_RECORDED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, CLAIM_ALREADY_RECORDED",
+        "UNCONFIRMED, CLAIM_REFUND_SUCCEEDED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, CLAIM_REFUND_SUCCEEDED",
+        "UNCONFIRMED, FUTURE_REASON, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, FUTURE_REASON",
+        "UNCONFIRMED, , , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, UNSPECIFIED"
+    })
+    @DisplayName("external-refund 판정은 outcome 그대로 옮기고 미확정 이유는 안내 묶음으로 묶는다 — PG_UNAVAILABLE 만 UNAVAILABLE, 모르는 · 없는 이유는 결제 기록 이상이다. 한 번만 보낸다")
+    void externalRefundOutcomes(
+        String outcome, String reason, String channel,
+        PaymentExternalRefundQueryResult.Outcome expected, ManualRefundChannel expectedChannel, UnconfirmedReason expectedGroup, String expectedReason
+    ) {
+        RESPONSE_BODY.set(externalRefundBody(outcome, reason, channel));
+
+        PaymentExternalRefundQueryResult result = recordExternalRefund();
+
+        assertThat(result).isEqualTo(new PaymentExternalRefundQueryResult(expected, expectedChannel, expectedGroup, expectedReason));
+        assertThat(result.isRefundConfirmed())
+            .isEqualTo(expected == PaymentExternalRefundQueryResult.Outcome.RECORDED || expected == PaymentExternalRefundQueryResult.Outcome.ALREADY_REFUNDED);
+        assertThat(REQUESTS).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("external-refund 의 RECORDED 경로는 원장의 정본이다 — 신고한 경로(PG)와 달라도 기록된 경로(OFF_PG)를 그대로 싣는다")
+    void externalRefundRecordedChannelIsLedgerChannel() {
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", "CLAIM_ALREADY_RECORDED", "OFF_PG"));
+
+        assertThat(recordExternalRefund(ManualRefundChannel.PG))
+            .isEqualTo(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, "CLAIM_ALREADY_RECORDED"));
+    }
+
+    @ParameterizedTest(name = "{0} {1} → UNCONFIRMED · {2}")
+    @CsvSource({
+        "404, PAYMENT_001, PAYMENT_RECORD_ANOMALY",
+        "409, PAYMENT_019, PAYMENT_RECORD_ANOMALY",
+        "409, PAYMENT_017, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_101, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_124, PAYMENT_RECORD_ANOMALY",
+        "409, PAYMENT_012, OTHER_REFUND_IN_PROGRESS"
+    })
+    @DisplayName("external-refund 의 PAYMENT_* 4xx 는 UNCONFIRMED 이고 사유는 그 코드다 — 요청 겹침 012 만 다른 환불 진행 중, 나머지는 결제 기록 이상. 서킷 실패로 세지 않는다")
+    void externalRefundPaymentClientErrorsAreUnconfirmed(int status, String code, UnconfirmedReason expectedGroup) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(failure(code));
+
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unconfirmed(expectedGroup, code));
+        assertThat(REQUESTS).hasSize(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isZero();
+    }
+
+    @ParameterizedTest(name = "{0} {1} → {2}")
+    @CsvSource({"404, PAYMENT_001, ERROR", "409, PAYMENT_017, ERROR", "409, PAYMENT_019, ERROR", "400, PAYMENT_101, ERROR", "409, PAYMENT_012, WARN"})
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("external-refund 의 PAYMENT_001 · 017 · 019 · 1xx 는 error, 요청 겹침 PAYMENT_012 는 warn 로그다")
+    void externalRefundPaymentClientErrorLogLevel(int status, String code, String level, CapturedOutput output) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(failure(code));
+
+        recordExternalRefund();
+
+        List<String> lines = output.getAll().lines().filter(line -> line.contains("rejected external refund") && line.contains("resultCode=" + code)).toList();
+        String otherLevel = "ERROR".equals(level) ? "WARN" : "ERROR";
+        assertThat(lines).singleElement().asString().contains(level).doesNotContain(otherLevel, "RAW_REMOTE_MESSAGE");
+    }
+
+    @ParameterizedTest(name = "{0} {1} → UNAVAILABLE")
+    @MethodSource("voidUnclassifiedClientErrors")
+    @DisplayName("external-refund 의 PAYMENT_ 코드 없는 4xx(401 · 403 · 봉투 없는 404 · 다른 도메인 코드 · 408 · 429)는 판정을 받지 못한 UNAVAILABLE 이다 — void 와 같은 표")
+    void externalRefundUnclassifiedClientErrorsAreUnavailable(int status, String body) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(body);
+
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unavailable("CLIENT_ERROR"));
+        assertThat(REQUESTS).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0} {1} → UNAVAILABLE")
+    @CsvSource({"500, X", "502, X", "503, PAYMENT_018"})
+    @DisplayName("external-refund 의 5xx 는 UNAVAILABLE 이고 external-refund 서킷 실패로 센다 — 환불 실행 · void 서킷과 나뉜다")
+    void externalRefundServerErrorsAreUnavailable(int status, String code) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(failure(code));
+
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unavailable("SERVER_ERROR"));
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(CIRCUIT).getMetrics().getNumberOfFailedCalls()).as("환불 실행 서킷과 나뉜다").isZero();
+        assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).as("void 서킷과 나뉜다").isZero();
+    }
+
+    @Test
+    @DisplayName("external-refund 의 read timeout 은 UNAVAILABLE 이다 — 같은 클라이언트(paymentCancelClient) 타임아웃을 쓴다")
+    void externalRefundTimeoutIsUnavailable() {
+        DELAY_MS.set(1_200);
+
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unavailable("TRANSPORT_FAILURE"));
+        assertThat(REQUESTS).hasSize(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isZero();
+    }
+
+    @Test
+    @DisplayName("external-refund 서킷이 열려 있으면 부르지 않고 UNAVAILABLE 이다 — void 서킷이 열려 있어도 external-refund 는 부른다")
+    void externalRefundCircuitOpenSkipsTransport() {
+        circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).transitionToOpenState();
+
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unavailable("CIRCUIT_OPEN"));
+        assertThat(REQUESTS).isEmpty();
+
+        circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).reset();
+        circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).transitionToOpenState();
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", "PG_VERIFIED", "PG"));
+        assertThat(recordExternalRefund().isRefundConfirmed()).isTrue();
+        assertThat(REQUESTS).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("external-refund 서킷은 연속 3회 실패에 60초 열리고(반열림 시험 1회) 4xx 는 세지 않는다 — yml 바인딩 결과를 본다")
+    void externalRefundCircuitOpensAfterThreeConsecutiveFailures() {
+        CircuitBreakerConfig config = circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getCircuitBreakerConfig();
+        assertThat(environment.getProperty("resilience4j.circuitbreaker.instances." + EXTERNAL_REFUND_CIRCUIT + ".base-config")).isEqualTo("default");
+        assertThat(config.getSlidingWindowSize()).isEqualTo(3);
+        assertThat(config.getMinimumNumberOfCalls()).isEqualTo(3);
+        assertThat(config.getFailureRateThreshold()).isEqualTo(100f);
+        assertThat(config.getPermittedNumberOfCallsInHalfOpenState()).isEqualTo(1);
+        assertThat(config.getWaitIntervalFunctionInOpenState().apply(1)).isEqualTo(Duration.ofSeconds(60).toMillis());
+
+        RESPONSE_STATUS.set(409);
+        RESPONSE_BODY.set(failure("PAYMENT_019"));
+        for (int call = 0; call < 3; call++) {
+            recordExternalRefund();
+        }
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getState()).as("4xx 는 세지 않는다").isEqualTo(CircuitBreaker.State.CLOSED);
+
+        RESPONSE_STATUS.set(503);
+        RESPONSE_BODY.set(failure("X"));
+        recordExternalRefund();
+        recordExternalRefund();
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getState()).as("2회로는 열리지 않는다").isEqualTo(CircuitBreaker.State.CLOSED);
+        recordExternalRefund();
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getState()).isEqualTo(CircuitBreaker.State.OPEN);
+        int sent = REQUESTS.size();
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unavailable("CIRCUIT_OPEN"));
+        assertThat(REQUESTS).hasSize(sent);
+        assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getState()).as("void 서킷은 그대로").isEqualTo(CircuitBreaker.State.CLOSED);
+        assertThat(circuitBreakerRegistry.circuitBreaker(CIRCUIT).getState()).as("환불 실행 서킷은 그대로").isEqualTo(CircuitBreaker.State.CLOSED);
+    }
+
+    @ParameterizedTest
+    @MethodSource("externalRefundContractViolations")
+    @DisplayName("external-refund 200 인데 계약과 다르면(다른 결제 · 다른 클레임 · 모르는 outcome · payment Info 팩터리에 없는 이유 · 경로 조합 · 실패 봉투 · 본문 없음) 확정하지 않고 UNAVAILABLE 이다")
+    void externalRefundContractViolationIsUnavailable(String body) {
+        RESPONSE_BODY.set(body);
+
+        PaymentExternalRefundQueryResult result = recordExternalRefund();
+
+        assertThat(result).isEqualTo(PaymentExternalRefundQueryResult.unavailable("CONTRACT_VIOLATION"));
+        assertThat(result.isRefundConfirmed()).isFalse();
+    }
+
+    static Stream<String> externalRefundContractViolations() {
+        String recorded = externalRefundBody("RECORDED", "PG_VERIFIED", "PG");
+        String alreadyRefunded = externalRefundBody("ALREADY_REFUNDED", "CLAIM_REFUND_SUCCEEDED", null);
+        String unconfirmed = externalRefundBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", null);
+        return Stream.of(
+            recorded.replace("\"paymentId\":\"4611686018427387906\"", "\"paymentId\":\"4611686018427387907\""),
+            recorded.replace("\"claimId\":\"4611686018427387999\"", "\"claimId\":\"4611686018427387998\""),
+            recorded.replace("\"claimId\":\"4611686018427387999\",", ""),
+            alreadyRefunded.replace("\"claimId\":\"4611686018427387999\"", "\"claimId\":\"4611686018427387998\""),
+            alreadyRefunded.replace("\"paymentId\":\"4611686018427387906\"", "\"paymentId\":\"4611686018427387907\""),
+            unconfirmed.replace("\"paymentId\":\"4611686018427387906\"", "\"paymentId\":\"4611686018427387907\""),
+            recorded.replace("\"outcome\":\"RECORDED\"", "\"outcome\":\"recorded\""),
+            recorded.replace("\"outcome\":\"RECORDED\"", "\"outcome\":\"RECORDED \""),
+            recorded.replace("\"outcome\":\"RECORDED\"", "\"outcome\":\"EXTERNAL_PG_REFUNDED\""),
+            recorded.replace("\"outcome\":\"RECORDED\",", ""),
+            recorded.replace("\"channel\":\"PG\"", "\"channel\":null"),
+            recorded.replace("\"channel\":\"PG\",", ""),
+            recorded.replace("\"channel\":\"PG\"", "\"channel\":\"pg\""),
+            recorded.replace("\"channel\":\"PG\"", "\"channel\":\"EXTERNAL_PG_REFUNDED\""),
+            // RECORDED 의 이유는 PG_VERIFIED · CLAIM_ALREADY_RECORDED 뿐이다(payment PaymentCancelExternalRefundInfo.recorded)
+            externalRefundBody("RECORDED", "attacker\\r\\nFORGED_LINE", "PG"),
+            externalRefundBody("RECORDED", null, "PG"),
+            externalRefundBody("RECORDED", "", "PG"),
+            externalRefundBody("RECORDED", "CLAIM_REFUND_SUCCEEDED", "PG"),
+            externalRefundBody("RECORDED", "OTHER_CANCEL_PENDING", "OFF_PG"),
+            externalRefundBody("RECORDED", "pg_verified", "PG"),
+            // ALREADY_REFUNDED 는 이유 CLAIM_REFUND_SUCCEEDED · 경로 null 뿐이다(payment PaymentCancelExternalRefundInfo.alreadyRefunded)
+            externalRefundBody("ALREADY_REFUNDED", "CLAIM_REFUND_SUCCEEDED", "PG"),
+            externalRefundBody("ALREADY_REFUNDED", "CLAIM_REFUND_SUCCEEDED", "OFF_PG"),
+            externalRefundBody("ALREADY_REFUNDED", "PG_VERIFIED", null),
+            externalRefundBody("ALREADY_REFUNDED", null, null),
+            alreadyRefunded.replace("\"reason\":\"CLAIM_REFUND_SUCCEEDED\",", ""),
+            recorded.replace("\"success\":true", "\"success\":false"),
+            "{\"dataHeader\":{\"success\":true},\"dataBody\":null}",
+            "null");
+    }
+
+    @Test
+    @DisplayName("external-refund 200 의 본문이 JSON 이 아니면 확정하지 않는다(UNAVAILABLE · CONTRACT_VIOLATION)")
+    void externalRefundUndecodableBodyIsUnavailable() {
+        RESPONSE_BODY.set("not-json");
+
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unavailable("CONTRACT_VIOLATION"));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("external-refund 의 분류 표에 없는 미확정 이유는 결제 기록 이상이고 error 로그다 — 표에 있는 이유는 warn 이다")
+    void externalRefundUnclassifiedReasonLogsError(CapturedOutput output) {
+        RESPONSE_BODY.set(externalRefundBody("UNCONFIRMED", "FUTURE_REASON", null));
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "FUTURE_REASON"));
+
+        RESPONSE_BODY.set(externalRefundBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", null));
+        assertThat(recordExternalRefund())
+            .isEqualTo(PaymentExternalRefundQueryResult.unconfirmed(UnconfirmedReason.OTHER_REFUND_IN_PROGRESS, "OTHER_CANCEL_PENDING"));
+
+        List<String> unclassified = output.getAll().lines().filter(line -> line.contains("unclassified unconfirmed reason")).toList();
+        assertThat(unclassified).singleElement().asString().contains("ERROR", "reason=FUTURE_REASON").doesNotContain("WARN");
+        List<String> classified = output.getAll().lines().filter(line -> line.contains("did not record external refund")).toList();
+        assertThat(classified).singleElement().asString().contains("WARN", "group=OTHER_REFUND_IN_PROGRESS", "reason=OTHER_CANCEL_PENDING").doesNotContain("ERROR");
+    }
+
+    @Test
+    @DisplayName("external-refund 원격 호출이 Feign 이 아닌 RuntimeException(서비스 토큰 발급 실패 등)을 던지면 분류하지 않고 그대로 던진다 — 호출자는 확정하지 않는다")
+    void externalRefundNonFeignExceptionPropagates() {
+        PaymentCancelClient client = mock(PaymentCancelClient.class);
+        IllegalStateException tokenFailure = new IllegalStateException("service token issue failed");
+        when(client.recordExternalRefund(anyLong(), anyLong(), any())).thenThrow(tokenFailure);
+        JsonMapper json = JsonMapper.builder().build();
+        PaymentCancelPort adapter = new PaymentCancelClientAdapter(client,
+            new PaymentCancelInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json),
+            new PaymentCancelVoidInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json),
+            new PaymentExternalRefundInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json));
+
+        assertThatThrownBy(() -> adapter.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.PG)).isSameAs(tokenFailure);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("external-refund 판정 이유는 코드 모양일 때만 싣고 로그에 남긴다 — 위조 줄바꿈 · 원격 메시지 · 주문 아이디는 남지 않고, 빈 이유는 UNSPECIFIED 다")
+    void externalRefundReasonIsSanitized(CapturedOutput output) {
+        RESPONSE_BODY.set(externalRefundBody("UNCONFIRMED", "attacker\\r\\nFORGED_LINE", null));
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "UNRECOGNIZED"));
+
+        RESPONSE_BODY.set(externalRefundBody("UNCONFIRMED", "", null));
+        assertThat(recordExternalRefund()).isEqualTo(PaymentExternalRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "UNSPECIFIED"));
+
+        RESPONSE_STATUS.set(409);
+        RESPONSE_BODY.set(failure("PAYMENT_019"));
+        recordExternalRefund();
+        assertThat(output.getAll()).contains("reason=UNRECOGNIZED", "resultCode=PAYMENT_019")
+            .doesNotContain("FORGED_LINE", "RAW_REMOTE_MESSAGE", Long.toString(ORDER_ID));
+    }
+
+    @Test
+    @DisplayName("external-refund 는 양수가 아닌 결제 · 주문 · 클레임 아이디 · 0원 · 경로 없음이면 부르지 않는다")
+    void externalRefundRejectsInvalidArguments() {
+        ManualRefundChannel pg = ManualRefundChannel.PG;
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(0, ORDER_ID, CLAIM_ID, AMOUNT, pg)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, 0, CLAIM_ID, AMOUNT, pg)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, 0, AMOUNT, pg)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, Money.zero(CurrencyCode.KRW), pg))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, null, pg)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, null)).isInstanceOf(NullPointerException.class);
         assertThat(REQUESTS).isEmpty();
     }
 }
