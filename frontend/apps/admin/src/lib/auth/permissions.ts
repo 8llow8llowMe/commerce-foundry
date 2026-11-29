@@ -99,41 +99,60 @@ const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: AdminRe
   ['/support', 'CS_READ'],
   ['/store', 'SETTINGS_READ'],
   ['/jobs', 'REPORT_READ'],
+  ['/analytics', 'REPORT_READ'],
   ['/admins', 'STAFF_READ'],
   ['/audit-logs', 'SECURITY_READ'],
 ];
 
+/**
+ * 조회 권한에 더해 역할까지 묶인 화면. BE 가 `<권한> and hasAnyRole(...)` 으로 막는 API 를 처음 부르는 화면이다
+ * (`security-guide.md` 권한표의 "`REPORT_READ` + ADMIN·OWNER"). 방문 분석(#227)은 MANAGER 도 `REPORT_READ` 가 있지만 서버가 403 이다.
+ */
+const ROUTE_ROLES: readonly (readonly [prefix: string, roles: readonly OperatorRole[]])[] = [
+  ['/analytics', ['ADMIN', 'OWNER']],
+];
+
+const underPrefix = (pathname: string, prefix: string) =>
+  pathname === prefix || pathname.startsWith(`${prefix}/`);
+
 /** 경로에 필요한 조회 권한. 경로가 같거나 그 아래면 맞는다(`/products/new` → `/products`). 없으면 null */
 export function requiredPermissionOf(pathname: string): AdminReadPermission | null {
-  const match = ROUTE_PERMISSIONS.find(
-    ([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
+  const match = ROUTE_PERMISSIONS.find(([prefix]) => underPrefix(pathname, prefix));
   return match ? match[1] : null;
 }
 
-/** 이 권한 목록으로 경로에 들어갈 수 있는가. 권한을 모르면(null) 막지 않는다 */
+/**
+ * 이 권한 목록(과 역할)으로 경로에 들어갈 수 있는가. 권한을 모르면(null) 막지 않는다.
+ * 역할을 주면 역할이 묶인 화면(`ROUTE_ROLES`)도 가른다 — 역할을 모르면(null) 그 조건은 보지 않는다.
+ */
 export function canAccessPath(
   permissions: readonly AdminReadPermission[] | null,
   pathname: string,
+  role: OperatorRole | null = null,
 ): boolean {
   if (permissions === null) return true;
   const required = requiredPermissionOf(pathname);
-  return required === null || permissions.includes(required);
+  if (required !== null && !permissions.includes(required)) return false;
+  const roles = ROUTE_ROLES.find(([prefix]) => underPrefix(pathname, prefix))?.[1];
+  return role === null || roles === undefined || roles.includes(role);
 }
 
 /**
  * 메뉴에서 권한 없는 화면을 뺀다. 항목이 모두 빠진 묶음은 제목째 뺀다. 준비 중(href 없음) 항목은 그대로 둔다.
- * 권한을 모르면(null) 그대로 돌려준다.
+ * 권한을 모르면(null) 그대로 돌려준다. 역할을 주면 역할이 묶인 화면도 뺀다(`canAccessPath`).
  */
 export function visibleNav<G extends { items: readonly { href?: string }[] }>(
   groups: readonly G[],
   permissions: readonly AdminReadPermission[] | null,
+  role: OperatorRole | null = null,
 ): G[] {
   if (permissions === null) return [...groups];
   return groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !item.href || canAccessPath(permissions, item.href)),
+      items: group.items.filter(
+        (item) => !item.href || canAccessPath(permissions, item.href, role),
+      ),
     }))
     .filter((group) => group.items.length > 0);
 }
