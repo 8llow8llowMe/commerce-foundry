@@ -135,6 +135,13 @@ operations:
   product-draft-generation:
     # 신규 등록만 제어한다. 기존 영수증 재생과 결과 조회는 유지한다.
     enabled: ${PRODUCT_DRAFT_GENERATION_ENABLED:false}
+  marketing-delivery:
+    # 마케팅 발송 예약 (#230 PR-C1). 기본 OFF — 트리거 컨슈머 · 실행 모두 멈춘다. 채널 연동(C3) 전에는 켜도 스텁만 받는다(deploy-guide.md)
+    enabled: ${MARKETING_DELIVERY_ENABLED:false}
+    # 야간 발송 제한 창(시작 포함 · 끝 제외)과 그 시간대 — 매장 시간대(설정값)
+    zone: ${MARKETING_DELIVERY_ZONE:Asia/Seoul}
+    quiet-start: ${MARKETING_DELIVERY_QUIET_START:21:00}
+    quiet-end: ${MARKETING_DELIVERY_QUIET_END:08:00}
   jobs:
     result-file:
       cleanup-initial-delay: ${OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY:1m}
