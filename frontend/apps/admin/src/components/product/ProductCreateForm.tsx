@@ -25,6 +25,7 @@ import {
   SUMMARY_MAX,
   type OptionGroupForm,
   type ProductCreateForm as Form,
+  type ProductCreateRequest,
   type ProductCreateResponse,
   type SaleStatusCode,
 } from '@/lib/product/create';
@@ -52,12 +53,49 @@ type Categories =
  * 앵커는 카테고리를 불러온 뒤에 단다 — 불러오는 중에 투어가 뜨면 그 뒤 403 으로 폼이 권한 안내로 바뀌어도 투어가 사라진 요소를 가리킨 채 남는다.
  * **멱등 키가 없다** — 같은 본문을 두 번 보내면 상품이 둘 생긴다. 그래서 제출은 ref 로 한 번만 받고, 성공하면 곧바로 상세로 옮긴다(replace).
  * 결과를 모르는 실패는 다시 보내지 않고 목록에서 확인하게 한다. 저장 401 은 폼을 지킨다(§9 공통 규칙).
+ *
+ * AI 초안 적용(#360 `ProductDraftApplyFlow`)이 "상품 정보" 단계로 재사용한다 — 모두 선택 props 라 안 주면 위 동작 그대로다.
+ * 값은 이 폼이 들고 있되 `onFormChange` 로 바깥에 알려 단계를 오가도 지킨다. 이미지 칸은 `imagesSection` 으로 갈아 끼우고(초안 사진이 붙는다),
+ * `onValid` 가 있으면 검증을 통과한 본문을 API 로 보내지 않고 넘긴다(등록은 확인 단계가 한다).
  */
-export function ProductCreateForm() {
+export type ProductCreateFormProps = {
+  initialForm?: Form;
+  /** 서버가 돌려준 칸 오류를 처음부터 보인다(다른 단계에서 난 등록 오류) */
+  initialErrors?: FormErrors;
+  onFormChange?: (form: Form) => void;
+  /** 있으면 이 폼 대신 이 본문 검증 통과 본문을 넘기고 API 를 부르지 않는다 */
+  onValid?: (request: ProductCreateRequest) => void;
+  /** 머리(제목 · 안내)를 바꾼다 */
+  header?: ReactNode;
+  /** 이미지 섹션을 바꾼다 */
+  imagesSection?: ReactNode;
+  /** 상품명 · 상세 설명 칸 아래에 덧붙인다(현재 값과 쓰기 함수를 받는다) */
+  fieldExtras?: {
+    afterName?: (field: FieldApi) => ReactNode;
+    afterDescription?: (field: FieldApi) => ReactNode;
+  };
+  submitLabel?: string;
+  /** 제출 버튼 옆 취소 링크 자리를 바꾼다 */
+  cancel?: ReactNode;
+};
+
+export type FieldApi = { value: string; write: (value: string) => void };
+
+export function ProductCreateForm({
+  initialForm,
+  initialErrors,
+  onFormChange,
+  onValid,
+  header,
+  imagesSection,
+  fieldExtras,
+  submitLabel,
+  cancel,
+}: ProductCreateFormProps = {}) {
   const id = useId();
   const router = useRouter();
-  const [form, setForm] = useState<Form>(emptyProductForm);
-  const [errors, setErrors] = useState<FormErrors>({});
+  const [form, setForm] = useState<Form>(() => initialForm ?? emptyProductForm());
+  const [errors, setErrors] = useState<FormErrors>(initialErrors ?? {});
   const [uncertain, setUncertain] = useState(false);
   const [saving, setSaving] = useState(false);
   const [denied, setDenied] = useState<AccessDenied | null>(null);
@@ -69,6 +107,10 @@ export function ProductCreateForm() {
 
   const errorsOf = useCallback((key: string) => errors[key] ?? [], [errors]);
   const set = (patch: Partial<Form>) => setForm((value) => ({ ...value, ...patch }));
+
+  useEffect(() => {
+    onFormChange?.(form);
+  }, [form, onFormChange]);
 
   // 카테고리 트리(숨김 포함). 다시 읽으면 트리에 없는 고른 값을 뺀다(PRODUCT_012 뒤)
   useEffect(() => {
@@ -131,6 +173,10 @@ export function ProductCreateForm() {
       showErrors(built.errors);
       return;
     }
+    if (handOffValid(built.request, onValid)) {
+      setErrors({});
+      return;
+    }
     submitting.current = true;
     setSaving(true);
     setErrors({});
@@ -183,27 +229,32 @@ export function ProductCreateForm() {
         }
       }}
       className="flex max-w-5xl flex-col gap-8"
-      aria-labelledby={`${id}-title`}
+      aria-labelledby={header ? undefined : `${id}-title`}
+      aria-label={header ? '상품 정보' : undefined}
     >
-      <div className="flex flex-col gap-2">
-        <Link
-          href="/products"
-          className="w-fit text-sm text-muted-fg underline-offset-4 hover:underline"
-        >
-          ← 상품 목록
-        </Link>
-        <h1 id={`${id}-title`} className="text-xl font-semibold">
-          상품 등록
-        </h1>
-        <p className="text-sm text-muted-fg">같은 내용으로 두 번 등록하면 상품이 두 개 생깁니다.</p>
-        <p className="text-sm text-muted-fg">
-          사진과 아는 사실로 상품 문구 초안부터 받아 보려면{' '}
-          <Link href="/products/drafts/new" className="text-fg underline underline-offset-4">
-            AI 초안으로 시작
+      {header ?? (
+        <div className="flex flex-col gap-2">
+          <Link
+            href="/products"
+            className="w-fit text-sm text-muted-fg underline-offset-4 hover:underline"
+          >
+            ← 상품 목록
           </Link>
-          하세요. 초안은 상품을 만들거나 공개하지 않습니다.
-        </p>
-      </div>
+          <h1 id={`${id}-title`} className="text-xl font-semibold">
+            상품 등록
+          </h1>
+          <p className="text-sm text-muted-fg">
+            같은 내용으로 두 번 등록하면 상품이 두 개 생깁니다.
+          </p>
+          <p className="text-sm text-muted-fg">
+            사진과 아는 사실로 상품 문구 초안부터 받아 보려면{' '}
+            <Link href="/products/drafts/new" className="text-fg underline underline-offset-4">
+              AI 초안으로 시작
+            </Link>
+            하세요. 초안은 상품을 만들거나 공개하지 않습니다.
+          </p>
+        </div>
+      )}
 
       <div ref={summaryRef} tabIndex={-1} className="outline-none">
         {summary.length > 0 && (
@@ -247,6 +298,10 @@ export function ProductCreateForm() {
             errors={errorsOf('name')}
             required
           />
+          {fieldExtras?.afterName?.({
+            value: form.name,
+            write: (name) => set({ name }),
+          })}
           <TextField
             label={`요약 (선택, ${SUMMARY_MAX}자 이하)`}
             value={form.summary}
@@ -258,18 +313,24 @@ export function ProductCreateForm() {
             onChange={(descriptionHtml) => set({ descriptionHtml })}
             errors={errorsOf('descriptionHtml')}
           />
+          {fieldExtras?.afterDescription?.({
+            value: form.descriptionHtml,
+            write: (descriptionHtml) => set({ descriptionHtml }),
+          })}
         </Section>
 
-        <Section title="이미지" tour={tourAnchor('product-images')}>
-          <ProductImagesField
-            value={form}
-            onChange={({ thumbnail, gallery }) => set({ thumbnail, gallery })}
-            errorsOf={errorsOf}
-            disabled={saving}
-            onUploadingChange={changeUploading}
-            onAccessDenied={setDenied}
-          />
-        </Section>
+        {imagesSection ?? (
+          <Section title="이미지" tour={tourAnchor('product-images')}>
+            <ProductImagesField
+              value={form}
+              onChange={({ thumbnail, gallery }) => set({ thumbnail, gallery })}
+              errorsOf={errorsOf}
+              disabled={saving}
+              onUploadingChange={changeUploading}
+              onAccessDenied={setDenied}
+            />
+          </Section>
+        )}
 
         <Section title="카테고리">
           {categories.kind === 'loading' && (
@@ -457,14 +518,36 @@ export function ProductCreateForm() {
           type="submit"
           disabled={saving || uncertain || uploading.size > 0 || categories.kind !== 'ok'}
         >
-          {saving ? '등록 중…' : uploading.size > 0 ? '이미지 올리는 중…' : '상품 등록'}
+          {saving
+            ? '등록 중…'
+            : uploading.size > 0
+              ? '이미지 올리는 중…'
+              : (submitLabel ?? '상품 등록')}
         </Button>
-        <Link href="/products" className="text-sm text-muted-fg underline-offset-4 hover:underline">
-          취소
-        </Link>
+        {cancel ?? (
+          <Link
+            href="/products"
+            className="text-sm text-muted-fg underline-offset-4 hover:underline"
+          >
+            취소
+          </Link>
+        )}
       </div>
     </form>
   );
+}
+
+/**
+ * 검증을 통과한 본문을 넘길지 — `onValid` 가 있으면 그 함수에 넘기고 true(**등록 API 를 부르지 않는다** — AI 초안 적용은 확인 단계가 등록한다),
+ * 없으면 false 라 이 폼이 등록 API 를 부른다.
+ */
+export function handOffValid(
+  request: ProductCreateRequest,
+  onValid: ((request: ProductCreateRequest) => void) | undefined,
+): boolean {
+  if (!onValid) return false;
+  onValid(request);
+  return true;
 }
 
 /**

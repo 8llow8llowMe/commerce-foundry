@@ -1,6 +1,7 @@
 import { ApiError } from '@cf/api-client';
 import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
-import type { CategoryRow } from '@/lib/category/tree';
+import { flattenTree, type CategoryRow } from '@/lib/category/tree';
+import { CATEGORIES_PATH, type CategoryTree } from '@/lib/category/types';
 import { isLongId } from '@/lib/product/query';
 import { productDraftPath, type DraftImageType } from './form';
 
@@ -63,7 +64,16 @@ export type ProductDraft = {
   result: ProductDraftResult | null;
   /** `FAILED` 일 때만 있는 운영자 안내 */
   failureNotice: string | null;
+  /** 지금 AI 생성 회차(0 = 시작 전, 첫 생성 포함 최대 3) — 다시 만들 때 본문 `generationNo` 로 보낸다(BE #359 B3) */
+  generationNo: number;
+  /** 지금 "다시 만들기" 를 할 수 있는가(검토 대기 · 다시 만들 수 있는 실패이고 남은 회차가 있고 보관 기간 안) */
+  regenerationAvailable: boolean;
+  /** 적용으로 만든 상품 아이디 — `APPLIED` 일 때만 있다(BE #359 C2, 응답 계약 `appliedProductId`) */
+  appliedProductId: string | null;
 };
+
+/** 첫 생성을 포함한 회차 상한(BE 재생성 문단 — 3회차까지) */
+export const GENERATION_MAX = 3;
 
 /** 끝난 상태 — 거절할 수 없다(BE `ProductDraftStatus.isOpen` 의 반대) */
 const CLOSED: ReadonlySet<string> = new Set(['APPLIED', 'REJECTED', 'EXPIRED']);
@@ -74,10 +84,33 @@ export const canGenerate = (status: CodeNameDescription) => status.code === 'REQ
 /** 생성 작업 결과를 가져와 반영할 수 있다 — 서버는 기한이 남은 `GENERATING` 만 반영한다 */
 export const canRefreshResult = (status: CodeNameDescription) => status.code === 'GENERATING';
 
-/**
- * 상태별 화면 덧붙임. 상품 적용 · 다시 생성 API 는 아직 없다(#359 후속) — 서버 설명이 말하는 "적용" · "다시 생성" 을
- * 이 화면에서 할 수 없음을 정직하게 알린다.
- */
+/** 검토 대기만 상품으로 적용된다(BE C2 — 그 밖은 409 `060`) */
+export const canApply = (status: CodeNameDescription) => status.code === 'READY';
+/** 다시 만들기 — 검토 대기 · 실패이고 서버가 지금 가능하다고 알린 때만 */
+export const canRegenerate = (draft: Pick<ProductDraft, 'status' | 'regenerationAvailable'>) =>
+  (draft.status.code === 'READY' || draft.status.code === 'FAILED') && draft.regenerationAvailable;
+
+/** 검토 대기 · 실패 초안의 회차 안내. 아직 만들지 않았으면 null */
+export function generationLine(
+  draft: Pick<ProductDraft, 'status' | 'generationNo' | 'regenerationAvailable'>,
+): string | null {
+  if (draft.status.code !== 'READY' && draft.status.code !== 'FAILED') return null;
+  if (draft.generationNo < 1) return null;
+  const count = `${draft.generationNo} / ${GENERATION_MAX}회 만들었습니다.`;
+  return draft.regenerationAvailable ? count : `${count} 지금은 다시 만들 수 없습니다.`;
+}
+
+/** 다시 만들기 확인 문구 — 화면의 지금 회차 다음(n+1)이 몇 회차가 되는지 알린다 */
+export const regenerateConfirmText = (generationNo: number) =>
+  `같은 입력으로 AI 가 다시 만듭니다. 지금 제안은 사라지고 ${generationNo + 1} / ${GENERATION_MAX}회차가 됩니다. 상품에는 영향이 없습니다.`;
+
+/** 적용으로 만든 상품 상세 주소. 아직 적용하지 않았으면 null */
+export const appliedProductHref = (draft: Pick<ProductDraft, 'appliedProductId'>) =>
+  draft.appliedProductId === null
+    ? null
+    : `/products/${encodeURIComponent(draft.appliedProductId)}`;
+
+/** 상태별 화면 덧붙임 */
 export function statusNote(status: CodeNameDescription): string | null {
   switch (status.code) {
     case 'REQUESTED':
@@ -85,9 +118,11 @@ export function statusNote(status: CodeNameDescription): string | null {
     case 'GENERATING':
       return 'AI 가 초안을 만들고 있습니다. 다른 화면에 다녀와도 됩니다. "결과 확인" 을 누르면 끝난 결과를 가져옵니다.';
     case 'READY':
-      return '초안을 상품에 바로 적용하는 기능은 준비 중입니다. 아래 제안을 검토한 뒤 상품 등록 화면에 옮겨 적어 주세요. 확인이 필요한 사실은 직접 확인한 값만 쓰세요.';
+      return '아래 제안을 검토한 뒤 "상품으로 등록하기" 로 상품을 만듭니다. 등록하기 전에는 상품이 생기지 않습니다. 확인이 필요한 사실은 직접 확인한 값만 쓰세요.';
     case 'FAILED':
-      return '다시 생성하는 기능은 준비 중입니다. 새 초안을 요청하거나 상품을 직접 등록해 주세요.';
+      return '"다시 만들기" 가 보이면 같은 입력으로 다시 만들 수 있습니다. 보이지 않으면 새 초안을 요청하거나 상품을 직접 등록해 주세요.';
+    case 'APPLIED':
+      return '이 초안으로 상품을 만들었습니다.';
     default:
       return null;
   }
@@ -171,3 +206,41 @@ export function categoryLabel(
   const row = rows.find((item) => item.node.categoryId === categoryId);
   return row ? row.path.join(' > ') : CATEGORY_MISSING;
 }
+
+/** 카테고리 이름 — 트리를 못 읽어도 화면은 보인다(곁가지). 카테고리를 고르지 않았으면 null */
+export async function loadDraftCategoryName(
+  facts: Pick<ProductDraftFacts, 'categoryId'>,
+  load: <T>(path: string) => Promise<T>,
+): Promise<string | null> {
+  if (facts.categoryId === null) return null;
+  const rows = await load<CategoryTree>(CATEGORIES_PATH).then(
+    (tree) => flattenTree(tree.categories),
+    () => null,
+  );
+  return categoryLabel(facts.categoryId, rows);
+}
+
+/** 운영자가 입력한 사실 — 입력한 칸만 `[칸 이름, 평문 값]` 으로(상세 · 적용 검토 화면 공용) */
+export function filledFacts(
+  facts: ProductDraftFacts,
+  categoryName: string | null,
+): [label: string, value: string][] {
+  const text = (value: string | null) => (value === null || value === '' ? null : value);
+  const list = (items: string[]) => (items.length === 0 ? null : items.join(', '));
+  const rows: [string, string | null][] = [
+    [FACT_LABELS.nameHint, text(facts.nameHint)],
+    [FACT_LABELS.categoryId, categoryName],
+    [FACT_LABELS.materials, list(facts.materials)],
+    [FACT_LABELS.careNotes, list(facts.careNotes)],
+    [FACT_LABELS.measurementsNote, text(facts.measurementsNote)],
+    [FACT_LABELS.origin, text(facts.origin)],
+    [FACT_LABELS.certifications, list(facts.certifications)],
+    [FACT_LABELS.tone, text(facts.tone)],
+    [FACT_LABELS.mustInclude, list(facts.mustInclude)],
+    [FACT_LABELS.mustAvoid, list(facts.mustAvoid)],
+  ];
+  return rows.flatMap(([label, value]) => (value === null ? [] : [[label, value]]));
+}
+
+/** 검색 태그 · 검색 노출 제목 · 설명 옆에 붙이는 문구 — 상품 등록 본문에 이 칸들이 없어 저장되지 않는다 */
+export const REFERENCE_ONLY = '상품에 저장되지 않는 참고 정보입니다';

@@ -1,19 +1,30 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { RefreshButton } from '@/components/product/RefreshButton';
+import { applyHref } from '@/lib/product-draft/apply';
 import {
+  appliedProductHref,
+  canApply,
   canGenerate,
   canRefreshResult,
+  canRegenerate,
   canReject,
-  FACT_LABELS,
+  filledFacts,
   formatDraftTime,
+  generationLine,
+  REFERENCE_ONLY,
   statusNote,
   warningPhrase,
   type ProductDraft,
   type ProductDraftResult,
 } from '@/lib/product-draft/detail';
 import { ProductDraftGenerationAction } from './ProductDraftGenerationAction';
+import { ProductDraftRegenerateAction } from './ProductDraftRegenerateAction';
 import { ProductDraftRejectAction } from './ProductDraftRejectAction';
+
+/** 링크를 버튼처럼 보이는 모양(`@cf/ui` Button 과 같은 클래스) */
+const linkButtonClass =
+  'inline-flex h-10 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-fg hover:opacity-90';
 
 /**
  * AI 상품 초안 상세(#360) — 상태 · 요청/만료 시각 · 입력한 사실 · 사진 · 부족한 입력과 새로고침 · 거절.
@@ -29,21 +40,9 @@ export function ProductDraftDetailView({
 }) {
   const { facts, status } = draft;
   const note = statusNote(status);
-  const text = (value: string | null) => (value === null || value === '' ? null : value);
-  const list = (items: string[]) => (items.length === 0 ? null : items.join(', '));
-  const factRows: [label: string, value: string | null][] = [
-    [FACT_LABELS.nameHint, text(facts.nameHint)],
-    [FACT_LABELS.categoryId, categoryName],
-    [FACT_LABELS.materials, list(facts.materials)],
-    [FACT_LABELS.careNotes, list(facts.careNotes)],
-    [FACT_LABELS.measurementsNote, text(facts.measurementsNote)],
-    [FACT_LABELS.origin, text(facts.origin)],
-    [FACT_LABELS.certifications, list(facts.certifications)],
-    [FACT_LABELS.tone, text(facts.tone)],
-    [FACT_LABELS.mustInclude, list(facts.mustInclude)],
-    [FACT_LABELS.mustAvoid, list(facts.mustAvoid)],
-  ];
-  const filled = factRows.filter(([, value]) => value !== null);
+  const filled = filledFacts(facts, categoryName);
+  const generation = generationLine(draft);
+  const productHref = appliedProductHref(draft);
 
   return (
     <div className="flex max-w-3xl flex-col gap-8">
@@ -86,12 +85,29 @@ export function ProductDraftDetailView({
             {draft.failureNotice}
           </p>
         )}
+        {generation && <p className="text-sm text-muted-fg">{generation}</p>}
         <div className="flex flex-wrap items-start gap-3">
+          {canApply(status) && (
+            <Link href={applyHref(draft.draftId)} className={linkButtonClass}>
+              상품으로 등록하기
+            </Link>
+          )}
+          {productHref && (
+            <Link href={productHref} className={linkButtonClass}>
+              만든 상품 보기
+            </Link>
+          )}
           {canGenerate(status) && (
             <ProductDraftGenerationAction draftId={draft.draftId} action="generate" />
           )}
           {canRefreshResult(status) && (
             <ProductDraftGenerationAction draftId={draft.draftId} action="refresh" />
+          )}
+          {canRegenerate(draft) && (
+            <ProductDraftRegenerateAction
+              draftId={draft.draftId}
+              generationNo={draft.generationNo}
+            />
           )}
           <RefreshButton>새로고침</RefreshButton>
           {canReject(status) && <ProductDraftRejectAction draftId={draft.draftId} />}
@@ -158,17 +174,18 @@ export function ProductDraftDetailView({
 }
 
 /**
- * AI 제안 · 확인이 필요한 사실 · 경고. 제안은 아직 상품에 들어가지 않았다 — 운영자가 검토해 옮겨 적는다(적용 API 는 #359 후속).
+ * AI 제안 · 확인이 필요한 사실 · 경고. 제안은 아직 상품에 들어가지 않았다 — "상품으로 등록하기" 에서 운영자가 검토해 쓴 값만 상품이 된다.
+ * 검색 태그 · 검색 노출 제목 · 설명은 상품 등록 본문에 칸이 없어 저장되지 않는다 — 참고 정보라고 칸마다 적는다.
  * 경고는 운영자가 넣은 "꼭 넣을 · 쓰지 않을 표현" 중 어느 것인지 함께 보인다.
  */
 function ResultSection({ draft, result }: { draft: ProductDraft; result: ProductDraftResult }) {
   const { suggestion } = result;
-  const rows: [label: string, value: string | null][] = [
+  const rows: [label: string, value: string | null, reference?: boolean][] = [
     ['상품명', suggestion.name],
     ['상품 설명', suggestion.description],
-    ['검색 태그', suggestion.searchTags.length > 0 ? suggestion.searchTags.join(', ') : null],
-    ['검색 노출 제목', suggestion.seoTitle],
-    ['검색 노출 설명', suggestion.seoDescription],
+    ['검색 태그', suggestion.searchTags.length > 0 ? suggestion.searchTags.join(', ') : null, true],
+    ['검색 노출 제목', suggestion.seoTitle, true],
+    ['검색 노출 설명', suggestion.seoDescription, true],
   ];
   const filled = rows.filter(([, value]) => value !== null && value !== '');
   const imageLabel = (index: number) =>
@@ -199,10 +216,13 @@ function ResultSection({ draft, result }: { draft: ProductDraft; result: Product
         <p className="text-sm text-muted-fg">제안된 문구가 없습니다.</p>
       ) : (
         <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
-          {filled.map(([label, value]) => (
+          {filled.map(([label, value, reference]) => (
             <div key={label} className="contents">
               <dt className="text-muted-fg">{label}</dt>
-              <dd className="whitespace-pre-line break-words">{value}</dd>
+              <dd className="whitespace-pre-line break-words">
+                {value}
+                {reference && <span className="block text-xs text-muted-fg">{REFERENCE_ONLY}</span>}
+              </dd>
             </div>
           ))}
         </dl>

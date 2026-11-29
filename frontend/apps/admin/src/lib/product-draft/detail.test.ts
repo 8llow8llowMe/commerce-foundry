@@ -3,14 +3,21 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CategoryRow } from '@/lib/category/tree';
 import { draftFixture } from './test-fixtures';
 import {
+  appliedProductHref,
+  canApply,
   canGenerate,
   canRefreshResult,
+  canRegenerate,
   canReject,
   CATEGORY_MISSING,
   CATEGORY_UNKNOWN,
   categoryLabel,
+  filledFacts,
   formatDraftTime,
+  generationLine,
+  loadDraftCategoryName,
   loadProductDraft,
+  REFERENCE_ONLY,
   statusNote,
   warningPhrase,
 } from './detail';
@@ -33,8 +40,77 @@ describe('상태 판정', () => {
   it('생성 대기 · 생성 중은 결과가 아직 없다고 정직하게 안내한다', () => {
     expect(statusNote(status('REQUESTED'))).toContain('"생성 시작"');
     expect(statusNote(status('GENERATING'))).toContain('"결과 확인"');
-    expect(statusNote(status('READY'))).toContain('적용하는 기능은 준비 중');
+    expect(statusNote(status('READY'))).toContain('"상품으로 등록하기"');
+    expect(statusNote(status('FAILED'))).toContain('"다시 만들기"');
+    expect(statusNote(status('APPLIED'))).toContain('상품을 만들었습니다');
     expect(statusNote(status('REJECTED'))).toBeNull();
+  });
+});
+
+describe('다시 만들기 · 적용 판정(#360 PR1)', () => {
+  it.each([
+    ['READY', true, true],
+    ['FAILED', true, true],
+    ['READY', false, false],
+    ['FAILED', false, false],
+    ['GENERATING', true, false],
+    ['REQUESTED', true, false],
+    ['APPLIED', true, false],
+    ['REJECTED', true, false],
+    ['EXPIRED', true, false],
+  ])('%s · regenerationAvailable=%s → 다시 만들기 %s', (code, available, expected) => {
+    expect(canRegenerate({ status: status(code), regenerationAvailable: available })).toBe(
+      expected,
+    );
+  });
+
+  it('상품으로 적용은 검토 대기만', () => {
+    expect(canApply(status('READY'))).toBe(true);
+    for (const code of ['REQUESTED', 'GENERATING', 'FAILED', 'APPLIED', 'REJECTED', 'EXPIRED']) {
+      expect(canApply(status(code))).toBe(false);
+    }
+  });
+
+  it('회차 안내는 검토 대기 · 실패에서 만든 적이 있을 때만, 못 만들면 그 사실을 더한다', () => {
+    const line = (code: string, generationNo: number, regenerationAvailable: boolean) =>
+      generationLine({ status: status(code), generationNo, regenerationAvailable });
+    expect(line('READY', 1, true)).toBe('1 / 3회 만들었습니다.');
+    expect(line('FAILED', 3, false)).toBe('3 / 3회 만들었습니다. 지금은 다시 만들 수 없습니다.');
+    expect(line('READY', 0, false)).toBeNull();
+    expect(line('GENERATING', 1, false)).toBeNull();
+    expect(line('APPLIED', 2, false)).toBeNull();
+  });
+
+  it('만든 상품 링크는 적용 뒤 appliedProductId 가 있을 때만', () => {
+    expect(appliedProductHref({ appliedProductId: null })).toBeNull();
+    expect(appliedProductHref({ appliedProductId: '4611686018427387906' })).toBe(
+      '/products/4611686018427387906',
+    );
+  });
+});
+
+describe('운영자 사실 · 카테고리 이름', () => {
+  it('입력한 칸만 [이름, 값] 으로 돌려준다', () => {
+    const rows = filledFacts(draftFixture().facts, '상의 > 저고리');
+    expect(rows).toEqual([
+      ['상품명 후보', '린넨 저고리'],
+      ['카테고리', '상의 > 저고리'],
+      ['소재', '린넨 100%'],
+      ['치수 메모', '총장 62cm\n가슴 54cm'],
+      ['쓰지 않을 표현', '최고'],
+    ]);
+  });
+
+  it('카테고리를 고르지 않았으면 부르지 않고, 트리를 못 읽어도 이름 없음 문구다', async () => {
+    const load = vi.fn();
+    expect(await loadDraftCategoryName({ categoryId: null }, load)).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+    const failing = vi.fn().mockRejectedValue(new ApiError('server', 500, null, null));
+    expect(await loadDraftCategoryName({ categoryId: '12' }, failing)).toBe(CATEGORY_UNKNOWN);
+  });
+
+  it('참고 문구는 저장되지 않는다는 것을 말한다', () => {
+    expect(REFERENCE_ONLY).toContain('저장되지 않는');
   });
 });
 

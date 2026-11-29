@@ -8,7 +8,9 @@ import {
   type AccessDenied,
   type FormErrors,
 } from '@/lib/api-errors';
+import { createFailure } from '@/lib/product/create-errors';
 import { addError } from '@/lib/product/form-text';
+import { isReviewErrorKey, type ApplyStep } from './apply';
 import {
   IMAGE_DUPLICATED,
   IMAGES_TOO_MANY,
@@ -251,4 +253,187 @@ export function generationFailure(
     if (cause.kind === 'rateLimited') return { message: cause.message, refresh: false };
   }
   return { message: GENERATION_UNKNOWN, refresh: false };
+}
+
+// ---------- 다시 만들기 ----------
+
+export const REGENERATE_EXHAUSTED =
+  '다시 만들 수 있는 횟수(첫 생성 포함 3회)를 모두 썼습니다. 새 초안을 요청해 주세요.';
+export const REGENERATE_NEW_DRAFT =
+  '같은 입력으로 다시 만들어도 결과가 같아 다시 만들 수 없습니다. 새 초안을 요청해 주세요.';
+export const REGENERATE_BUSY =
+  '지금 만들고 있는 초안이 많습니다(매장 전체 동시에 3건까지). 잠시 뒤 다시 눌러 주세요.';
+export const REGENERATE_STATE =
+  '지금 상태에서는 다시 만들 수 없습니다. 화면을 다시 불러와 상태를 확인해 주세요.';
+/** 본문 검증(400 `128` 회차 없음 · `129` 회차 범위) — 서버가 받지 않았으므로 결과 모름이 아니라 확정 실패다 */
+export const REGENERATE_INVALID =
+  '다시 만들기를 시작하지 않았습니다. 화면을 다시 불러와 지금 회차를 확인한 뒤 다시 눌러 주세요.';
+
+const REGENERATE_BODY_CODES = new Set(['PRODUCT_DRAFT_128', 'PRODUCT_DRAFT_129']);
+
+/** `POST .../{draftId}/regenerate` 본문 — 화면에 보이는 지금 회차. 서버가 같은 회차면 다음 회차를, 이미 올랐으면 같은 요청의 재시도로 보고 그대로 200 이다 */
+export const regenerateBody = (generationNo: number) => ({ generationNo });
+
+/**
+ * 다시 만들기 실패 → 안내 문구와 화면을 다시 읽을지. 결과를 모르는 실패(502 · 504 · 연결 끊김)는 같은 회차로 다시 눌러도
+ * 서버가 그대로 200 이라 두 번 만들어지지 않는다. 본문 검증(400 `128` · `129`)은 서버가 받지 않은 확정 실패라 화면을 다시 읽게 한다.
+ * 그 밖(022 · 025 · 037 · 050 · 502 · 504)은 생성 시작과 같은 처리다.
+ */
+export function regenerateFailure(cause: unknown): { message: string; refresh: boolean } {
+  if (cause instanceof ApiError) {
+    if (
+      (cause.code !== null && REGENERATE_BODY_CODES.has(cause.code)) ||
+      cause.fieldErrors.some((item) => REGENERATE_BODY_CODES.has(item.code))
+    ) {
+      return { message: REGENERATE_INVALID, refresh: true };
+    }
+    switch (cause.code) {
+      case 'PRODUCT_DRAFT_054':
+        return { message: REGENERATE_EXHAUSTED, refresh: true };
+      case 'PRODUCT_DRAFT_055':
+        return { message: REGENERATE_NEW_DRAFT, refresh: true };
+      case 'PRODUCT_DRAFT_053':
+        return { message: REGENERATE_BUSY, refresh: false };
+      case 'PRODUCT_DRAFT_051':
+        return { message: REGENERATE_STATE, refresh: true };
+      default:
+        break;
+    }
+  }
+  return generationFailure(cause, 'generate');
+}
+
+// ---------- 상품으로 적용 ----------
+
+export const APPLY_NOT_READY =
+  '검토 대기 상태가 아니라 등록할 수 없습니다. 초안 화면에서 지금 상태를 확인해 주세요.';
+export const APPLY_ALREADY_APPLIED =
+  '이 초안은 이미 다른 값으로 상품이 만들어졌습니다. 초안 화면에서 만들어진 상품을 확인해 주세요.';
+export const APPLY_EXPIRED = '보관 기간이 지난 초안입니다. 새 초안을 요청해 주세요.';
+export const APPLY_IMAGES_CHANGED =
+  '초안에 넣은 사진이 바뀌었거나 없어졌습니다. 새 초안을 만들어 주세요.';
+export const APPLY_BUSY =
+  '다른 변경과 겹쳤습니다. 화면을 다시 불러온 뒤 내용을 확인하고 다시 등록해 주세요.';
+export const APPLY_FACTS_UNCONFIRMED =
+  '확인하지 않은 사실이 있습니다. 검토 단계에서 확인이 필요한 사실을 모두 확인해 주세요.';
+export const APPLY_ALTS_MISMATCH =
+  '사진과 대체 텍스트의 수가 맞지 않습니다. 화면을 다시 불러와 주세요.';
+export const APPLY_NOT_FOUND = '초안을 찾지 못했습니다. 초안 화면의 주소를 확인해 주세요.';
+export const APPLY_FEATURE_OFF = '지금은 AI 초안으로 상품을 등록할 수 없습니다.';
+export const APPLY_IMAGE_STORAGE =
+  '사진 저장소에 문제가 있어 등록하지 못했습니다. 잠시 뒤 다시 등록해 주세요. 상품은 만들어지지 않았습니다.';
+/** 같은 본문의 재시도는 서버가 같은 상품으로 돌려준다(요청 hash) — 그래서 결과를 몰라도 다시 등록하게 안내한다 */
+export const APPLY_UNKNOWN =
+  '등록 결과를 확인하지 못했습니다. 같은 내용으로 다시 등록하면 이미 만들어졌을 때도 같은 상품이 돌아와 상품이 두 개 생기지 않습니다. 내용을 바꾸지 말고 다시 등록해 주세요.';
+
+export type ApplyFailure =
+  | { kind: 'access'; denied: AccessDenied }
+  | {
+      kind: 'errors';
+      /** 칸 키 — 검토 `confirmed` · `altTexts.{n}`, 상품 정보 폼 칸(`createFieldKey`), 그 밖은 `form` */
+      errors: FormErrors;
+      /** 오류를 보여 줄 단계 */
+      step: ApplyStep;
+      /** 등록됐는지 모른다 — 같은 본문으로 다시 등록한다 */
+      uncertain: boolean;
+      /** 상태가 바뀌었을 수 있다 — 화면을 다시 읽는다 */
+      refresh: boolean;
+      /** 이 초안으로는 더 등록할 수 없다 — 초안 화면으로 돌아가게 한다 */
+      gone: boolean;
+    };
+
+const failed = (
+  message: string,
+  patch: { step?: ApplyStep; refresh?: boolean; gone?: boolean } = {},
+  errors: FormErrors = { form: [message] },
+): Extract<ApplyFailure, { kind: 'errors' }> => ({
+  kind: 'errors',
+  errors,
+  step: patch.step ?? 'confirm',
+  uncertain: false,
+  refresh: patch.refresh ?? false,
+  gone: patch.gone ?? false,
+});
+
+/** 확인하지 않은 사실(062 · `confirmedFacts` 검증) — 검토 단계의 확인 칸에 붙이고 화면을 다시 읽는다 */
+const unconfirmedFailure = () =>
+  failed(
+    APPLY_FACTS_UNCONFIRMED,
+    { step: 'review', refresh: true },
+    { confirmed: [APPLY_FACTS_UNCONFIRMED] },
+  );
+
+/**
+ * 서버 칸 경로 → 상품 등록 폼 기준. 적용 본문은 상품 등록 본문을 `product` 안에 품어 서버 경로가 `product.name` 처럼 접두어를 갖는다
+ * (Spring 중첩 `@Valid` 의 경로 — BE `ValidationErrorSupport` 가 `FieldError.getField()` 를 그대로 싣는다). 접두어를 벗겨 폼 칸에 붙이고,
+ * 대체 텍스트 `imageAltTexts[1]` 는 상품 이미지 칸 규칙(`images.1.altText`)으로 옮긴다.
+ */
+export const applyFieldPath = (path: string) =>
+  path.replace(/^product\./, '').replace(/^imageAltTexts\[(\d+)\].*$/, 'images[$1].altText');
+
+/** 오류 키에서 단계를 고른다 — 검토 칸 → 상품 정보 칸 → 그 밖(확인 단계). 칸은 단계별로 나눠 붙인다(`applyOutcome`) */
+function stepOf(errors: FormErrors): ApplyStep {
+  const keys = Object.keys(errors).filter((key) => key !== 'form');
+  if (keys.some(isReviewErrorKey)) return 'review';
+  return keys.length > 0 ? 'product' : 'confirm';
+}
+
+/** 서버 문구가 운영자 문구인 코드는 그 문구(없으면 대체 문구) */
+const serverText = (cause: ApiError, fallback: string) =>
+  cause.message && cause.message.trim() !== '' ? cause.message : fallback;
+
+/**
+ * 적용 실패를 화면 처리로 가른다. 입력은 언제나 지킨다.
+ * 결과를 모르는 실패(연결 끊김 · 502 · 504 · 503 · 5xx)는 `uncertain` — 같은 본문 재시도가 안전하다.
+ * 사진 저장소 503(`PRODUCT_035` · `036`)은 저장 전에 나므로 결과 모름이 아니다.
+ */
+export function applyFailure(cause: unknown): ApplyFailure {
+  const denied = accessDeniedOf(cause);
+  if (denied === 'unauthorized') return failed(SESSION_EXPIRED_ON_SAVE);
+  if (denied) return { kind: 'access', denied };
+
+  if (cause instanceof ApiError) {
+    switch (cause.code) {
+      case 'PRODUCT_DRAFT_060':
+        return failed(APPLY_NOT_READY, { gone: true, refresh: true });
+      case 'PRODUCT_DRAFT_061':
+        return failed(APPLY_ALREADY_APPLIED, { gone: true, refresh: true });
+      case 'PRODUCT_DRAFT_022':
+        return failed(APPLY_EXPIRED, { gone: true, refresh: true });
+      case 'PRODUCT_015':
+        return failed(APPLY_IMAGES_CHANGED, { gone: true });
+      case 'PRODUCT_DRAFT_001':
+      case 'PRODUCT_DRAFT_127':
+        return failed(APPLY_NOT_FOUND, { gone: true });
+      case 'PRODUCT_DRAFT_025':
+        return failed(APPLY_BUSY, { refresh: true });
+      case 'PRODUCT_DRAFT_050':
+        return failed(serverText(cause, APPLY_FEATURE_OFF));
+      case 'PRODUCT_DRAFT_062':
+        return unconfirmedFailure();
+      case 'PRODUCT_DRAFT_063':
+        return failed(APPLY_ALTS_MISMATCH, { refresh: true });
+      case 'PRODUCT_035':
+      case 'PRODUCT_036':
+        return failed(APPLY_IMAGE_STORAGE);
+      default:
+        break;
+    }
+    if (cause.fieldErrors.some((item) => item.field.startsWith('confirmedFacts'))) {
+      return unconfirmedFailure();
+    }
+  }
+  if (!(cause instanceof ApiError) || isUncertain(cause)) {
+    return { ...failed(APPLY_UNKNOWN), uncertain: true };
+  }
+
+  const base = createFailure(cause, applyFieldPath);
+  if (base.kind === 'access') return base;
+  // 이미지 칸 오류(첨부 업무 오류 018 · 032~034, 이미지 경로 검증)는 이 화면에 이미지 칸이 없다 — 초안 사진 문제라 `PRODUCT_015` 와 같다
+  if (base.errors.images) return failed(APPLY_IMAGES_CHANGED, { gone: true });
+  const errors: FormErrors = {};
+  for (const [key, messages] of Object.entries(base.errors)) {
+    errors[key.replace(/^images\.(\d+)\.altText$/, 'altTexts.$1')] = messages;
+  }
+  return failed('', { step: stepOf(errors) }, errors);
 }
