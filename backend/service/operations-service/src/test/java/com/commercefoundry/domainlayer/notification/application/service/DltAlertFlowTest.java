@@ -16,8 +16,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
+import org.springframework.kafka.test.utils.ContainerTestUtils;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -55,6 +57,19 @@ class DltAlertFlowTest {
     DltPartitionCheckpointRepository checkpoints;
     @Autowired
     PlatformTransactionManager transactions;
+    @Autowired
+    KafkaListenerEndpointRegistry listeners;
+
+    /**
+     * DLT 컨슈머가 토픽 파티션을 배정받을 때까지 기다린다 — 브로커 · 그룹 합류 시간을 각 시험의 poll 15초와 분리한다(#717). 배정 전에 보낸 레코드도
+     * earliest 라 결국 읽히지만, 메모리가 빠듯한 PC 에서는 합류만으로 poll 시간을 다 쓸 수 있다. 준비 실패 자체는 시험을 실패시킨다.
+     */
+    @BeforeEach
+    void awaitDltConsumerAssignment() {
+        assertThat(listeners.getListenerContainers()).filteredOn(container -> String.valueOf(container.getGroupId()).endsWith(".dlt-alerts"))
+            .singleElement()
+            .satisfies(container -> ContainerTestUtils.waitForAssignment(container, DltAlertEventFacade.TOPICS.size()));
+    }
 
     @BeforeEach
     void resetData() {
