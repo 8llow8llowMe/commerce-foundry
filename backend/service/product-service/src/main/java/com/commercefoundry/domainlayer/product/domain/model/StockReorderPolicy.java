@@ -1,10 +1,13 @@
 package com.commercefoundry.domainlayer.product.domain.model;
 
+import com.commercefoundry.common.dto.metadata.CodeNameDescribable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 
 /**
  * 재주문 추천 수량의 결정적 산식(#229 ②). 금액을 다루지 않고 자동 발주하지 않는다. AI 설명(#815)은 이 결과를 바꾸지 않는다.
@@ -59,27 +62,42 @@ public final class StockReorderPolicy {
         }
     }
 
-    /** 목록 정렬 순위가 선언 순서다: 지금 주문 → 납기 미입력 → 충분 → 최근 판매 없음. */
-    public enum Status {
-        REORDER_NOW,
-        LEAD_TIME_MISSING,
-        SUFFICIENT,
-        NO_RECENT_SALES
+    /** 목록 정렬 순위가 선언 순서다: 지금 주문 → 납기 미입력 → 충분 → 최근 판매 없음. 어드민 문구는 운영자 업무 언어다. */
+    @Getter
+    @RequiredArgsConstructor
+    public enum Status implements CodeNameDescribable {
+        REORDER_NOW("지금 주문 필요", "입고까지 버틸 재고가 부족합니다. 추천 수량만큼 주문을 검토해 주세요."),
+        LEAD_TIME_MISSING("납기 입력 필요", "최근 판매가 있지만 납기를 몰라 수량을 계산하지 못했습니다. 납기를 입력해 주세요."),
+        SUFFICIENT("재고 충분", "지금 재고와 입고 예정 수량으로 다음 주문 시점까지 버틸 수 있습니다."),
+        NO_RECENT_SALES("최근 판매 없음", "판매 기간 동안 판매가 없어 주문을 권하지 않습니다.");
+
+        private final String displayName;
+        private final String description;
     }
 
-    public enum LeadTimeSource {
-        SKU,
-        DEFAULT,
-        NONE
+    @Getter
+    @RequiredArgsConstructor
+    public enum LeadTimeSource implements CodeNameDescribable {
+        SKU("상품별 납기", "이 상품 옵션에 입력한 납기를 썼습니다."),
+        DEFAULT("기본 납기", "상품별 납기가 없어 기본 납기를 썼습니다."),
+        NONE("납기 없음", "납기를 몰라 추천 수량을 계산하지 않았습니다.");
+
+        private final String displayName;
+        private final String description;
     }
 
-    public enum Uncertainty {
-        LEAD_TIME_DEFAULTED,
-        INCOMING_UNKNOWN,
-        INCOMING_POSSIBLY_STALE,
-        SHORT_HISTORY,
-        LOW_SAMPLE,
-        STOCKOUT_NOW
+    @Getter
+    @RequiredArgsConstructor
+    public enum Uncertainty implements CodeNameDescribable {
+        LEAD_TIME_DEFAULTED("기본 납기 사용", "상품별 납기 대신 기본 납기로 계산했습니다. 실제 납기를 입력하면 더 정확해집니다."),
+        INCOMING_UNKNOWN("입고 예정 모름", "이미 주문해 기다리는 수량을 모르는 상태로 계산했습니다. 추천 수량이 많게 나올 수 있습니다."),
+        INCOMING_POSSIBLY_STALE("입고 예정 확인 필요", "입고 예정 수량을 입력한 뒤 입고 처리가 있었습니다. 남은 입고 예정 수량을 고쳐 주세요."),
+        SHORT_HISTORY("판매 기간 짧음", "등록된 지 오래되지 않아 짧은 기간의 판매로 계산했습니다."),
+        LOW_SAMPLE("판매 적음", "판매 수가 적어 계산이 흔들릴 수 있습니다."),
+        STOCKOUT_NOW("지금 품절", "품절 기간에는 판매가 잡히지 않아 실제보다 적게 계산됐을 수 있습니다.");
+
+        private final String displayName;
+        private final String description;
     }
 
     public record Suggestion(

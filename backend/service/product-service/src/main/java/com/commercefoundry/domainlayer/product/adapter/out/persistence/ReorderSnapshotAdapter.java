@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.Re
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSnapshotStateRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSuggestionRepository;
 import com.commercefoundry.domainlayer.product.application.port.out.ReorderSnapshotPort;
+import com.commercefoundry.domainlayer.product.application.port.out.query.StockReorderQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import java.time.Clock;
 import java.time.Instant;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +32,17 @@ public class ReorderSnapshotAdapter implements ReorderSnapshotPort {
     @Override
     public Optional<Instant> lockLastCalculatedAt() {
         return stateRepository.findByNameForUpdate(ReorderSnapshotStateEntity.DEFAULT_NAME).map(ReorderSnapshotStateEntity::getCalculatedAt);
+    }
+
+    @Override
+    public Optional<StockReorderQueryResult.SnapshotState> findState() {
+        return stateRepository.findById(ReorderSnapshotStateEntity.DEFAULT_NAME).map(state -> new StockReorderQueryResult.SnapshotState(
+            state.getCalculatedAt(), state.getSalesWindowDays(), state.getDefaultLeadTimeDays(), state.getSafetyDays(), state.getCoverDays()));
+    }
+
+    @Override
+    public Page<StockReorderQueryResult.SuggestionRow> findSuggestions(StockReorderPolicy.Status status, int page, int size) {
+        return suggestionRepository.findSuggestions(status, PageRequest.of(page, size));
     }
 
     @Override

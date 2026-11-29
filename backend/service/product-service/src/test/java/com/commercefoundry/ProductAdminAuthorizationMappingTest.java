@@ -110,6 +110,7 @@ class ProductAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/stocks/{skuId}/reorder-setting", AdminAuthority.INVENTORY_READ),
         Map.entry("PUT /api/v1/admin/stocks/{skuId}/reorder-setting", AdminAuthority.INVENTORY_MANAGE),
         Map.entry("DELETE /api/v1/admin/stocks/{skuId}/reorder-setting", AdminAuthority.INVENTORY_MANAGE),
+        Map.entry("GET /api/v1/admin/stocks/reorder-suggestions", AdminAuthority.INVENTORY_READ),
         // 원가
         Map.entry("GET /api/v1/admin/skus/{skuId}/costs", AdminAuthority.COST_READ),
         Map.entry("GET /api/v1/admin/skus/{skuId}/costs/histories", AdminAuthority.COST_READ),

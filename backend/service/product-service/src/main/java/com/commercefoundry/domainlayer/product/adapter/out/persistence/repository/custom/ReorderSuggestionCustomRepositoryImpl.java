@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.custom;
 
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QProductEntity.productEntity;
+import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QReorderSuggestionEntity.reorderSuggestionEntity;
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuEntity.skuEntity;
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuReorderSettingEntity.skuReorderSettingEntity;
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QStockAdjustmentHistoryEntity.stockAdjustmentHistoryEntity;
@@ -12,7 +13,10 @@ import static com.commercefoundry.domainlayer.product.adapter.out.persistence.en
 
 import com.commercefoundry.domainlayer.product.application.port.out.query.StockReorderQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.StockAdjustmentReason;
+import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.querydsl.core.Tuple;
+import com.querydsl.core.types.Projections;
+import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.core.types.dsl.CaseBuilder;
 import com.querydsl.core.types.dsl.DateTimePath;
 import com.querydsl.core.types.dsl.NumberExpression;
@@ -22,11 +26,42 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 
 @RequiredArgsConstructor
 public class ReorderSuggestionCustomRepositoryImpl implements ReorderSuggestionCustomRepository {
 
     private final JPAQueryFactory queryFactory;
+
+    @Override
+    public Page<StockReorderQueryResult.SuggestionRow> findSuggestions(StockReorderPolicy.Status status, Pageable pageable) {
+        BooleanExpression filter = productEntity.deletedAt.isNull();
+        if (status != null) {
+            filter = filter.and(reorderSuggestionEntity.status.eq(status));
+        }
+        List<StockReorderQueryResult.SuggestionRow> rows = queryFactory.select(Projections.constructor(StockReorderQueryResult.SuggestionRow.class,
+                reorderSuggestionEntity.skuId, productEntity.id, productEntity.name, skuEntity.optionValueKey, reorderSuggestionEntity.availableQuantity,
+                reorderSuggestionEntity.netSoldQuantity, reorderSuggestionEntity.effectiveDays, reorderSuggestionEntity.daysOfCover,
+                reorderSuggestionEntity.leadTimeDays, reorderSuggestionEntity.leadTimeSource, reorderSuggestionEntity.incomingQuantity,
+                reorderSuggestionEntity.reorderPointQuantity, reorderSuggestionEntity.recommendedQuantity, reorderSuggestionEntity.recentSoldQuantity,
+                reorderSuggestionEntity.previousSoldQuantity, reorderSuggestionEntity.status, reorderSuggestionEntity.uncertainties))
+            .from(reorderSuggestionEntity)
+            .join(skuEntity).on(skuEntity.id.eq(reorderSuggestionEntity.skuId))
+            .join(productEntity).on(productEntity.id.eq(skuEntity.productId))
+            .where(filter)
+            .orderBy(reorderSuggestionEntity.statusRank.asc(), reorderSuggestionEntity.daysOfCover.asc().nullsLast(), reorderSuggestionEntity.skuId.asc())
+            .offset(pageable.getOffset()).limit(pageable.getPageSize())
+            .fetch();
+        Long total = queryFactory.select(reorderSuggestionEntity.skuId.count())
+            .from(reorderSuggestionEntity)
+            .join(skuEntity).on(skuEntity.id.eq(reorderSuggestionEntity.skuId))
+            .join(productEntity).on(productEntity.id.eq(skuEntity.productId))
+            .where(filter)
+            .fetchOne();
+        return new PageImpl<>(rows, pageable, total == null ? 0 : total);
+    }
 
     @Override
     public List<StockReorderQueryResult.Sales> sumConfirmedSales(Instant from, Instant recentFrom, Instant previousFrom, Instant until) {
