@@ -102,8 +102,9 @@ abstract class MessagePersistenceContract {
         assertThat(after.getLastSeq()).isEqualTo(1);
         failure(() -> messages.appendForMember(parent.id(), 11, KEY, "changed"), ConversationErrorCode.MESSAGE_CONFLICT);
         assertThat(messages.appendForMember(parent.id(), 11, NEXT_KEY, "next").seq()).isEqualTo(2);
-        var other = conversations.createForMember(11, ConversationLocale.KO);
-        assertThat(messages.appendForMember(other.id(), 11, KEY, "different conversation").seq()).isEqualTo(1);
+        // 같은 회원의 열린 대화는 하나라(#470 B2b-2) 다른 대화는 다른 회원 것으로 본다 — 키는 대화마다 따로다
+        var other = conversations.createForMember(12, ConversationLocale.KO);
+        assertThat(messages.appendForMember(other.id(), 12, KEY, "different conversation").seq()).isEqualTo(1);
         var stored = messageRepository.findByConversationIdAndClientMessageId(parent.id(), KEY).orElseThrow();
         assertThat(stored.getAuthorMemberId()).isEqualTo(11);
         assertThat(stored.getAuthorGuestSessionId()).isNull();
@@ -134,14 +135,16 @@ abstract class MessagePersistenceContract {
     @Test
     void stateAppliesOnlyToNewKeysAndGuestsFollowMemberStateRules() {
         for (ConversationStatus state : ConversationStatus.values()) {
-            var member = conversations.createForMember(11, ConversationLocale.KO);
-            var original = messages.appendForMember(member.id(), 11, KEY, "hello");
+            // 상태마다 다른 회원 — 열린 대화는 회원당 하나다(#470 B2b-2)
+            long owner = 100 + state.ordinal();
+            var member = conversations.createForMember(owner, ConversationLocale.KO);
+            var original = messages.appendForMember(member.id(), owner, KEY, "hello");
             setState(member.id(), state, 1);
-            assertThat(messages.appendForMember(member.id(), 11, KEY, "hello")).isEqualTo(original);
+            assertThat(messages.appendForMember(member.id(), owner, KEY, "hello")).isEqualTo(original);
             if (state == ConversationStatus.CLOSED || state == ConversationStatus.RESOLVED) {
-                failure(() -> messages.appendForMember(member.id(), 11, NEXT_KEY, "next"), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+                failure(() -> messages.appendForMember(member.id(), owner, NEXT_KEY, "next"), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
             } else {
-                assertThat(messages.appendForMember(member.id(), 11, NEXT_KEY, "next").seq()).isEqualTo(2);
+                assertThat(messages.appendForMember(member.id(), owner, NEXT_KEY, "next").seq()).isEqualTo(2);
             }
             var credential = guests.issue();
             var guest = conversations.createForGuest(credential.token(), ConversationLocale.KO);

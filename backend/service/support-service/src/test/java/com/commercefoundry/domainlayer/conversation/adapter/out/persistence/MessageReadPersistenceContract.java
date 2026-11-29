@@ -168,10 +168,12 @@ abstract class MessageReadPersistenceContract {
     @Test
     void readingAllStatesPreservesStoredBodyAndDoesNotExposeCredentials() {
         for (ConversationStatus state : ConversationStatus.values()) {
-            var parent = conversations.createForMember(11, ConversationLocale.KO);
-            messages.appendForMember(parent.id(), 11, KEY, "Remaining private name [PHONE]");
+            // 상태마다 다른 회원 — 열린 대화는 회원당 하나다(#470 B2b-2)
+            long owner = 100 + state.ordinal();
+            var parent = conversations.createForMember(owner, ConversationLocale.KO);
+            messages.appendForMember(parent.id(), owner, KEY, "Remaining private name [PHONE]");
             setState(parent.id(), state, 1);
-            var page = messages.getForMember(parent.id(), 11, 0, 100);
+            var page = messages.getForMember(parent.id(), owner, 0, 100);
             assertThat(page.messages().getFirst().content()).isEqualTo("Remaining private name [PHONE]");
             assertThat(page.toString()).doesNotContain("Remaining", "[PHONE]", KEY);
             assertThatThrownBy(() -> page.messages().clear()).isInstanceOf(UnsupportedOperationException.class);

@@ -1,8 +1,11 @@
 package com.commercefoundry.domainlayer.conversation.application.port.in;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationOpenCommand;
 
 public interface ConversationWebUseCase {
+    /** 열린 대화 가져오기 또는 만들기 (#470 B2b-2) — 소유자당 열린 대화는 하나다. */
+    ConversationWebResponses.Detail open(Long memberId, String guestToken, ConversationOpenCommand command);
     ConversationWebResponses.Detail get(long conversationId, Long memberId, String guestToken);
     ConversationWebResponses.MessagePage messages(long conversationId, Long memberId, String guestToken, long cursor, int size);
     ConversationWebResponses.Message append(long conversationId, Long memberId, String guestToken, String key, String content);

@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
@@ -14,6 +17,7 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +33,49 @@ class ConversationWebTest {
     @Autowired MockMvc mvc;
     @Autowired ConversationInternalUseCase conversations;
     @Autowired GuestSessionInternalUseCase guests;
+    @Autowired MessageRepository messageRepository;
+    @Autowired ConversationEventRepository eventRepository;
+    @Autowired ConversationRepository conversationRepository;
+
+    /** 회원당 열린 대화는 하나라(#470 B2b-2) 시험마다 같은 회원으로 새로 시작한다 — 컨텍스트 DB 를 다른 시험 클래스와 같이 쓴다. */
+    @BeforeEach
+    void clean() {
+        messageRepository.deleteAllInBatch();
+        eventRepository.deleteAllInBatch();
+        conversationRepository.deleteAllInBatch();
+    }
+
+    @Test
+    void openReturnsTheSameOpenConversationForMemberAndGuestAndRequiresLocale() throws Exception {
+        String auth = bearer(TestTokens.MEMBER_ID, MemberRole.CUSTOMER);
+        String first = mvc.perform(post(OPEN).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"KO\"}"))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.dataBody.status").value("AI_ACTIVE")).andExpect(jsonPath("$.dataBody.locale").value("KO"))
+            .andReturn().getResponse().getContentAsString();
+        String id = com.jayway.jsonpath.JsonPath.read(first, "$.dataBody.id");
+        mvc.perform(post(OPEN).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"EN\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.id").value(id)).andExpect(jsonPath("$.dataBody.locale").value("KO"));
+
+        var guest = guests.issue();
+        String guestId = com.jayway.jsonpath.JsonPath.read(mvc.perform(post(OPEN).header("X-Support-Guest-Token", guest.token())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"EN\"}")).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(), "$.dataBody.id");
+        assertThat(guestId).isNotEqualTo(id);
+        mvc.perform(post(OPEN).header("X-Support-Guest-Token", guest.token()).contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"KO\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.id").value(guestId));
+        assertThat(conversationRepository.count()).isEqualTo(2);
+
+        mvc.perform(post(OPEN).header("Authorization", bearer(TestTokens.MEMBER_ID + 1, MemberRole.CUSTOMER))
+                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_111"));
+        mvc.perform(post(OPEN).contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"KO\"}"))
+            .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.dataHeader.resultCode").value("GUEST_SESSION_001"));
+        for (MemberRole role : MemberRole.OPERATOR_ROLES) {
+            mvc.perform(post(OPEN).header("Authorization", bearer(TestTokens.MEMBER_ID, role)).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"locale\":\"KO\"}")).andExpect(status().isForbidden());
+        }
+        assertThat(conversationRepository.count()).isEqualTo(2);
+    }
 
     @Test
     void customerBearerWinsAndInvalidBearerNeverFallsBack() throws Exception {
@@ -172,6 +219,8 @@ class ConversationWebTest {
         mvc.perform(post(path(guestConversation) + "/handoff/cancel").header("X-Support-Guest-Token", guest.token()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value("AI_ACTIVE"));
     }
+
+    private static final String OPEN = "/api/v1/support/conversations";
 
     private static String path(long id) { return "/api/v1/support/conversations/" + id; }
     private static String bearer(long id, MemberRole role) {

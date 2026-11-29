@@ -208,11 +208,16 @@
         last_seq bigint not null,
         locale varchar(2) not null check ((locale in ('KO','EN'))),
         member_id bigint,
+        open_guest_session_id bigint,
+        open_member_id bigint,
         status varchar(20) not null check ((status in ('AI_ACTIVE','WAITING_AGENT','HUMAN_ACTIVE','RESOLVED','CLOSED'))),
         version bigint not null,
         primary key (id),
+        constraint uk_support_conversation_open_member_id unique (open_member_id),
+        constraint uk_support_conversation_open_guest_session_id unique (open_guest_session_id),
         constraint ck_support_conversation_state check (id > 0 and last_seq >= 0 and ((member_id is not null and member_id > 0 and guest_session_id is null) or (member_id is null and guest_session_id is not null and guest_session_id > 0))),
-        constraint ck_support_conversation_handoff check ((assignee_member_id is null or assignee_member_id > 0) and ((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null)))
+        constraint ck_support_conversation_handoff check ((assignee_member_id is null or assignee_member_id > 0) and ((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null))),
+        constraint ck_support_conversation_open check ((status in ('RESOLVED','CLOSED') and open_member_id is null and open_guest_session_id is null) or (status not in ('RESOLVED','CLOSED') and ((member_id is not null and open_member_id = member_id and open_guest_session_id is null) or (guest_session_id is not null and open_guest_session_id = guest_session_id and open_member_id is null))))
     );
 
     comment on table support.support_conversation is
@@ -250,6 +255,12 @@
 
     comment on column support.support_conversation.member_id is
         '회원 아이디 (외부 FK: auth-service member.id)';
+
+    comment on column support.support_conversation.open_guest_session_id is
+        '열린 대화의 비회원 세션 아이디 — 해결 · 종료면 null (세션당 열린 대화 1개 유니크)';
+
+    comment on column support.support_conversation.open_member_id is
+        '열린 대화의 회원 아이디 — 해결 · 종료면 null (회원당 열린 대화 1개 유니크)';
 
     comment on column support.support_conversation.status is
         '상담 상태';

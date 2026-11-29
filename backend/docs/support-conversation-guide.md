@@ -144,6 +144,7 @@ GuestSessionProcessor.resolveForUpdate → Conversation/MessageProcessor 순서�
 
 | 메서드·경로 | 입력 | 성공 dataBody |
 |---|---|---|
+| POST /api/v1/support/conversations (#470 B2b-2) | 인증 헤더, {locale: KO\|EN} | id(String), locale, channel, status, lastSeq |
 | GET /api/v1/support/conversations/{id} | 인증 헤더 | id(String), locale, channel, status, lastSeq |
 | GET /api/v1/support/conversations/{id}/messages | cursor=0, size=20 기본 | messages, hasNext, nextCursor, lastSeq |
 | POST /api/v1/support/conversations/{id}/messages | Idempotency-Key, {content} | id(String), conversationId(String), seq, authorType, status, content |
@@ -152,6 +153,15 @@ GuestSessionProcessor.resolveForUpdate → Conversation/MessageProcessor 순서�
 저장된 마스킹 본문만 반환한다. 소문자 canonical UUID, 본문 2000 UTF-16 상한·NUL 거절·소유 우선 검증은
 기존 Processor가 담당한다. 형식이 유효한 다른 소유자·없는 대화는 같은 404 SUPPORT_010이다.
 잘못된 JSON·숫자 바인딩은 400 SUPPORT_100이며 본문 값과 자격 증명을 오류에 싣지 않는다.
+
+**상담 열기(#470 B2b-2)** — `POST /api/v1/support/conversations` 는 "열린 대화 가져오기 또는 만들기"다. 소유자(회원 · 비회원 세션)마다
+열린(해결 · 종료 전) 대화는 하나뿐이고, 있으면 그 대화를(요청 locale 이 달라도 기존 언어 그대로), 없으면 AI_ACTIVE 새 대화를 둘 다 200 으로 준다.
+멱등 키가 없다 — 응답 유실 · 새로고침 · 탭 중복이 모두 같은 대화를 받는다. 해결 · 종료 뒤 다시 열면 새 대화다(지난 대화는 아이디로 계속 읽힌다).
+불변식은 DB 가 강제한다: `open_member_id` · `open_guest_session_id`(열린 대화면 소유자 칸 그대로, 해결 · 종료면 null — 엔티티 저장 직전에 맞춘다)에
+각각 유니크 `uk_support_conversation_open_*`, check `ck_support_conversation_open`. 비회원은 자격 행 잠금으로 같은 세션 요청이 줄을 서고,
+회원은 잠글 행이 없어 동시에 만든 두 요청 중 패자가 유니크에 걸려 **409 SUPPORT_016** 이다(다시 보내면 승자의 대화). locale 이 없으면 400 SUPPORT_111.
+내부 `createForMember` · `createForGuest` 도 같은 유니크를 따라 이미 열린 대화가 있으면 SUPPORT_016 이다. 게이트웨이는 `support-write` 한도로 센다.
+FE 는 위젯을 열 때 한 번 부르고 conversationId 를 보관한다(메시지 쓰기와 한도를 같이 쓴다).
 
 유효한 CUSTOMER bearer는 JWT memberId만 사용하고 비회원 헤더를 무시한다. 잘못되거나 만료된 bearer는
 공개 경로에서도 security-core가 먼저 401로 거절하며 비회원으로 대체하지 않는다. 운영자는 403이다.
@@ -294,7 +304,7 @@ STAFF 는 CS_READ 만 있어 큐는 보지만 수락 · 종료는 못 한다(사
 
 ### 오류 코드
 
-`SUPPORT_016` 은 #470 B2b-2(열린 대화 1개) 예약이다.
+`SUPPORT_016` 같은 소유자의 열린 대화를 동시에 만든 요청의 패자(409, #470 B2b-2 — 다시 보내면 열린 대화를 받는다).
 `SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님(모두 409).
 어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
 

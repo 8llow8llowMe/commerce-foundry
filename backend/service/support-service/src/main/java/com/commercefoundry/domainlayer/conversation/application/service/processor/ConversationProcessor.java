@@ -29,6 +29,28 @@ public class ConversationProcessor {
         return create(null, guest.id(), locale);
     }
 
+    /**
+     * 열린 대화 가져오기 또는 만들기 (#470 B2b-2) — 해결 · 종료 전 대화가 있으면 그것(요청 언어와 달라도 기존 언어 그대로), 없으면 새로 만든다.
+     * 동시에 만든 두 요청 중 패자는 유니크에 걸려 SUPPORT_016 이고, 다시 요청하면 승자의 대화를 받는다.
+     */
+    public ConversationInfo openForMember(long memberId, ConversationLocale locale) {
+        validateMember(memberId);
+        requireLocale(locale);
+        return repository.findOpenByMemberId(memberId).map(ConversationInfo::from).orElseGet(() -> create(memberId, null, locale));
+    }
+
+    /** 비회원판 — 호출한 쪽이 비회원 세션 행을 잠그고(resolveForUpdate) 부르므로 같은 세션의 생성은 줄을 선다. 유니크는 마지막 방어선이다. */
+    public ConversationInfo openForGuest(GuestSessionIdentity guest, ConversationLocale locale) {
+        requireLocale(locale);
+        return repository.findOpenByGuestSessionId(guest.id()).map(ConversationInfo::from).orElseGet(() -> create(null, guest.id(), locale));
+    }
+
+    private static void requireLocale(ConversationLocale locale) {
+        if (locale == null) {
+            throw new ConversationException(ConversationErrorCode.INVALID_LOCALE);
+        }
+    }
+
     private ConversationInfo create(Long memberId, Long guestSessionId, ConversationLocale locale) {
         if (locale == null) {
             throw new ConversationException(ConversationErrorCode.INVALID_LOCALE);

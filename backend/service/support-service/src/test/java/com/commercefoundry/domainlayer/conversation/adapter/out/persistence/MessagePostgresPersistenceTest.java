@@ -47,7 +47,7 @@ class MessagePostgresPersistenceTest extends MessagePersistenceContract {
     @Test
     void sameParentNowaitAndRetryProducesOneReplayOrNextSequenceWhileOtherParentsProceed() throws Exception {
         var parent = conversations.createForMember(11, ConversationLocale.KO);
-        var other = conversations.createForMember(11, ConversationLocale.KO);
+        var other = conversations.createForMember(12, ConversationLocale.KO); // 회원당 열린 대화 1개(#470 B2b-2)
         var locked = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -62,7 +62,7 @@ class MessagePostgresPersistenceTest extends MessagePersistenceContract {
                 var contender = executor.submit(() -> {
                     failure(() -> messages.appendForMember(parent.id(), 11, KEY, "hello"), ConversationErrorCode.LOCK_UNAVAILABLE);
                     failure(() -> messages.appendForMember(parent.id(), 11, NEXT_KEY, "next"), ConversationErrorCode.LOCK_UNAVAILABLE);
-                    assertThat(messages.appendForMember(other.id(), 11, KEY, "independent").seq()).isEqualTo(1);
+                    assertThat(messages.appendForMember(other.id(), 12, KEY, "independent").seq()).isEqualTo(1);
                 });
                 contender.get(5, TimeUnit.SECONDS);
             } finally {

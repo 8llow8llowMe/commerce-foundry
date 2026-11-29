@@ -16,4 +16,9 @@ public enum ConversationStatus implements CodeNameDescribable {
 
     private final String displayName;
     private final String description;
+
+    /** 해결 · 종료 전의 열린 대화인지 — 소유자(회원 · 비회원 세션)당 열린 대화는 하나다 (#470 B2b-2). */
+    public boolean isOpen() {
+        return this != RESOLVED && this != CLOSED;
+    }
 }
