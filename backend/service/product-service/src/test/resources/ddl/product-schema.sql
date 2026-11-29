@@ -1233,6 +1233,41 @@
     comment on column product.sku_price.sku_id is
         'SKU 아이디 (FK: sku.id)';
 
+    create table product.sku_reorder_setting (
+        sku_id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        incoming_quantity bigint,
+        incoming_updated_at timestamp(6) with time zone,
+        lead_time_days integer,
+        primary key (sku_id),
+        constraint ck_sku_reorder_setting_lead_time_days_range check (lead_time_days is null or (lead_time_days >= 1 and lead_time_days <= 365)),
+        constraint ck_sku_reorder_setting_incoming_quantity_non_negative check (incoming_quantity is null or incoming_quantity >= 0),
+        constraint ck_sku_reorder_setting_incoming_updated_at check ((incoming_quantity is null and incoming_updated_at is null) or (incoming_quantity is not null and incoming_updated_at is not null)),
+        constraint ck_sku_reorder_setting_not_empty check (lead_time_days is not null or incoming_quantity is not null)
+    );
+
+    comment on table product.sku_reorder_setting is
+        'SKU별 재주문 추천 입력(납기 · 입고 예정 수량). 행이 없으면 기본 납기 · 입고 예정 모름';
+
+    comment on column product.sku_reorder_setting.sku_id is
+        'SKU 아이디 (PK · FK: sku.id)';
+
+    comment on column product.sku_reorder_setting.created_at is
+        '생성 시각';
+
+    comment on column product.sku_reorder_setting.updated_at is
+        '수정 시각';
+
+    comment on column product.sku_reorder_setting.incoming_quantity is
+        '이미 주문해 입고를 기다리는 수량 (0 이상). null이면 모름';
+
+    comment on column product.sku_reorder_setting.incoming_updated_at is
+        '입고 예정 수량을 마지막으로 바꾼 시각. 수량이 없으면 null';
+
+    comment on column product.sku_reorder_setting.lead_time_days is
+        '주문부터 입고까지 걸리는 일수 (1~365). null이면 배포 기본 납기';
+
     create table product.stock (
         sku_id bigint not null,
         created_at timestamp(6) with time zone not null,
