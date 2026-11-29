@@ -31,7 +31,7 @@ public class VisitReferrerDailyEntity {
     private LocalDate visitDay;
 
     @Id
-    @Column(name = "referrer_host", nullable = false, length = 253, comment = "외부 출처 호스트 이름(소문자), 직접 유입은 빈 문자열")
+    @Column(name = "referrer_host", nullable = false, length = 253, comment = "외부 출처 호스트 이름(소문자), 직접 유입은 빈 문자열, 하루 상한을 넘은 출처는 *")
     private String referrerHost;
 
     @Column(name = "landing_count", nullable = false, comment = "탭 세션의 첫 페이지 조회 수(유입 수)")
