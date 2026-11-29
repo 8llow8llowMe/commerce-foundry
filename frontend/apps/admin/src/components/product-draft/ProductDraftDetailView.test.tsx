@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { draftFixture } from '@/lib/product-draft/test-fixtures';
+import { REFERENCE_ONLY } from '@/lib/product-draft/detail';
+import { draftFixture, readyDraftFixture } from '@/lib/product-draft/test-fixtures';
 import { ProductDraftDetailView } from './ProductDraftDetailView';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -110,5 +111,79 @@ describe('ProductDraftDetailView', () => {
     expect(html).toContain('직접 확인해야 할 사실');
     expect(html).toContain('제외 표현 사용</span> &quot;최고&quot;');
     expect(html).not.toMatch(/<button[^>]*>(결과 확인|생성 시작)<\/button>/);
+  });
+
+  it('검색 태그 · 검색 노출 제목 · 설명 칸에는 "상품에 저장되지 않는 참고 정보" 를 적고 상품명 · 설명 칸에는 적지 않는다', () => {
+    const html = render(readyDraftFixture());
+    expect(html.match(new RegExp(REFERENCE_ONLY, 'g'))).toHaveLength(3);
+    for (const label of ['상품명', '상품 설명']) {
+      const row = html.match(new RegExp(`<dt[^>]*>${label}</dt><dd[^>]*>.*?</dd>`))?.[0] ?? '';
+      expect(row).not.toContain(REFERENCE_ONLY);
+    }
+  });
+});
+
+describe('다시 만들기 · 상품으로 등록하기(#360 PR1)', () => {
+  const linkTo = (draftId: string) =>
+    new RegExp(`<a[^>]*href="/products/drafts/${draftId}/apply"[^>]*>상품으로 등록하기</a>`);
+
+  it('검토 대기면 "상품으로 등록하기" 링크와 "n / 3회 만들었습니다" · 다시 만들기 버튼이 보인다', () => {
+    const html = render(readyDraftFixture({ generationNo: 2 }));
+    expect(html).toMatch(linkTo('4611686018427387904'));
+    expect(html).toContain('2 / 3회 만들었습니다.');
+    expect(html).toMatch(/<button[^>]*>다시 만들기<\/button>/);
+    // 화면 글자에는 초안 아이디가 보이지 않는다 — 주소(href)에만 있다
+    expect(html.replace(/href="[^"]*"/g, '')).not.toContain('4611686018427387904');
+  });
+
+  it('더 만들 수 없으면(회차 소진) 다시 만들기 버튼 없이 그 사실을 안내하고 등록 링크는 남는다', () => {
+    const html = render(readyDraftFixture({ generationNo: 3, regenerationAvailable: false }));
+    expect(html).toContain('3 / 3회 만들었습니다. 지금은 다시 만들 수 없습니다.');
+    expect(html).not.toMatch(/<button[^>]*>다시 만들기<\/button>/);
+    expect(html).toMatch(linkTo('4611686018427387904'));
+  });
+
+  it('실패면 다시 만들 수 있을 때만 버튼이 보이고 등록 링크는 없다', () => {
+    const failed = {
+      status: { code: 'FAILED', name: '생성 실패', description: '실패했습니다.' },
+      generationNo: 1,
+    };
+    const available = render(draftFixture({ ...failed, regenerationAvailable: true }));
+    expect(available).toMatch(/<button[^>]*>다시 만들기<\/button>/);
+    expect(available).toContain('1 / 3회 만들었습니다.');
+    expect(available).not.toContain('상품으로 등록하기');
+    const unavailable = render(draftFixture({ ...failed, regenerationAvailable: false }));
+    expect(unavailable).not.toMatch(/<button[^>]*>다시 만들기<\/button>/);
+  });
+
+  it.each([
+    ['REQUESTED', '생성 대기'],
+    ['GENERATING', '생성 중'],
+    ['REJECTED', '거절'],
+    ['EXPIRED', '기간 만료'],
+  ])('%s 초안에는 등록 링크 · 다시 만들기 · 회차 안내가 없다', (code, name) => {
+    const html = render(
+      draftFixture({
+        status: { code, name, description: '' },
+        generationNo: 1,
+        regenerationAvailable: true,
+      }),
+    );
+    expect(html).not.toContain('상품으로 등록하기');
+    expect(html).not.toMatch(/<button[^>]*>다시 만들기<\/button>/);
+    expect(html).not.toContain('회 만들었습니다');
+  });
+
+  it('적용한 초안은 만든 상품으로 가는 링크만 보인다', () => {
+    const html = render(
+      draftFixture({
+        status: { code: 'APPLIED', name: '적용 완료', description: '' },
+        generationNo: 1,
+        appliedProductId: '4611686018427387906',
+      }),
+    );
+    expect(html).toMatch(/<a[^>]*href="\/products\/4611686018427387906"[^>]*>만든 상품 보기<\/a>/);
+    expect(html).not.toContain('상품으로 등록하기');
+    expect(html).not.toMatch(/<button[^>]*>다시 만들기<\/button>/);
   });
 });

@@ -4,9 +4,7 @@ import { AccessNotice } from '@/components/AccessNotice';
 import { RefreshButton } from '@/components/product/RefreshButton';
 import { ProductDraftDetailView } from '@/components/product-draft/ProductDraftDetailView';
 import { LOAD_FAILED } from '@/lib/api-errors';
-import { flattenTree } from '@/lib/category/tree';
-import { CATEGORIES_PATH, type CategoryTree } from '@/lib/category/types';
-import { categoryLabel, loadProductDraft } from '@/lib/product-draft/detail';
+import { loadDraftCategoryName, loadProductDraft } from '@/lib/product-draft/detail';
 import { serverFetch } from '@/lib/server-api';
 
 export const metadata: Metadata = { title: 'AI 상품 초안' };
@@ -32,17 +30,6 @@ export default async function ProductDraftDetailPage({
     );
   }
   const { draft } = loaded;
-  const rows =
-    draft.facts.categoryId === null
-      ? null
-      : await serverFetch<CategoryTree>(CATEGORIES_PATH).then(
-          (tree) => flattenTree(tree.categories),
-          () => null,
-        );
-  return (
-    <ProductDraftDetailView
-      draft={draft}
-      categoryName={categoryLabel(draft.facts.categoryId, rows)}
-    />
-  );
+  const categoryName = await loadDraftCategoryName(draft.facts, serverFetch);
+  return <ProductDraftDetailView draft={draft} categoryName={categoryName} />;
 }

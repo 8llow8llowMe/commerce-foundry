@@ -212,8 +212,12 @@ const serverMessage = (cause: ApiError, fallback: string) =>
  * - 401 은 폼을 지키고 다시 로그인을 안내한다(`SESSION_EXPIRED_ON_SAVE`), 403 은 접근 상태다.
  * - 결과를 모르는 실패는 `uncertain` — 멱등 키가 없는 쓰기라 다시 보내면 상품이 둘이 된다.
  * - 429 · 그 밖의 4xx 는 처리되지 않은 요청이다.
+ * `fieldPath` 는 서버 칸 경로를 이 폼 기준으로 바꾼다 — 본문 안에 상품 등록 본문을 품은 요청(AI 초안 적용 `product.name`)이 접두어를 벗긴다.
  */
-export function createFailure(cause: unknown): CreateFailure {
+export function createFailure(
+  cause: unknown,
+  fieldPath: (path: string) => string = (path) => path,
+): CreateFailure {
   const denied = accessDeniedOf(cause);
   if (denied === 'unauthorized') return errorsOnly({ form: [SESSION_EXPIRED_ON_SAVE] });
   if (denied) return { kind: 'access', denied };
@@ -232,7 +236,7 @@ export function createFailure(cause: unknown): CreateFailure {
   if (cause.fieldErrors.length > 0) {
     const errors: FormErrors = {};
     for (const item of cause.fieldErrors) {
-      const key = createFieldKey(item.field);
+      const key = createFieldKey(fieldPath(item.field));
       const message = key.endsWith('.altText')
         ? ALT_TEXT_INVALID
         : (VALIDATION[item.code] ?? CHECK_FIELDS);

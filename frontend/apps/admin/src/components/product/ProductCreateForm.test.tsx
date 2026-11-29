@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { emptyProductForm } from '@/lib/product/create';
 import { PRODUCT_NEW_TOUR } from '@/lib/tour/tours';
-import { afterProductCreated, ProductCreateForm } from './ProductCreateForm';
+import { afterProductCreated, handOffValid, ProductCreateForm } from './ProductCreateForm';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 
@@ -76,5 +77,70 @@ describe('ProductCreateForm', () => {
       tasks,
     );
     expect(order).toEqual(['invalidate', '/products/42']);
+  });
+
+  describe('검증 통과 본문의 갈림(handOffValid)', () => {
+    const request = { name: '린넨 저고리' } as Parameters<typeof handOffValid>[0];
+
+    it('onValid 가 있으면 본문을 넘기고 true — 폼은 등록 API 를 부르지 않는다', () => {
+      const onValid = vi.fn();
+      expect(handOffValid(request, onValid)).toBe(true);
+      expect(onValid).toHaveBeenCalledTimes(1);
+      expect(onValid).toHaveBeenCalledWith(request);
+    });
+
+    it('onValid 가 없으면 false — 기존 등록 화면처럼 이 폼이 등록 API 를 부른다', () => {
+      expect(handOffValid(request, undefined)).toBe(false);
+    });
+  });
+
+  describe('선택 props(AI 초안 적용 #360 이 재사용) — 안 주면 기존 등록 화면 그대로', () => {
+    const renderWith = (props: Parameters<typeof ProductCreateForm>[0]) => {
+      categoriesLoaded.value = true;
+      return renderToStaticMarkup(<ProductCreateForm {...props} />);
+    };
+
+    it('props 없이는 기본 머리 · 이미지 칸 · 등록 버튼 · 취소 링크가 그대로다', () => {
+      const html = render(true);
+      expect(html).toContain('같은 내용으로 두 번 등록하면 상품이 두 개 생깁니다.');
+      expect(html).toContain('type="file"');
+      expect(html).toMatch(/<button[^>]*type="submit"[^>]*>상품 등록<\/button>/);
+      expect(html).toMatch(/<a[^>]*href="\/products"[^>]*>취소<\/a>/);
+      expect(html).toContain('aria-labelledby=');
+      expect(html).not.toContain('aria-label="상품 정보"');
+    });
+
+    it('initialForm 으로 처음 값을 정하고 initialErrors 를 처음부터 보인다', () => {
+      const html = renderWith({
+        initialForm: { ...emptyProductForm(), name: '초안 상품명' },
+        initialErrors: { name: ['상품명 오류'] },
+      });
+      expect(html).toMatch(/<input[^>]*value="초안 상품명"/);
+      expect(html).toContain('상품명 오류');
+    });
+
+    it('header · imagesSection · submitLabel · cancel · fieldExtras 로 해당 자리만 바꾼다', () => {
+      const html = renderWith({
+        header: <p>바꾼 머리</p>,
+        imagesSection: <section>바꾼 이미지 칸</section>,
+        submitLabel: '다음',
+        cancel: <span>바꾼 취소</span>,
+        fieldExtras: {
+          afterName: (field) => <i>이름 아래 {field.value || '(빈 칸)'}</i>,
+          afterDescription: () => <i>설명 아래</i>,
+        },
+      });
+      expect(html).toContain('바꾼 머리');
+      expect(html).not.toContain('같은 내용으로 두 번 등록하면');
+      expect(html).toContain('바꾼 이미지 칸');
+      expect(html).not.toContain('type="file"');
+      expect(html).toMatch(/<button[^>]*type="submit"[^>]*>다음<\/button>/);
+      expect(html).toContain('바꾼 취소');
+      expect(html).not.toMatch(/<a[^>]*href="\/products"[^>]*>취소<\/a>/);
+      expect(html).toContain('이름 아래 (빈 칸)');
+      expect(html).toContain('설명 아래');
+      expect(html).toContain('aria-label="상품 정보"');
+      expect(html).not.toContain('aria-labelledby=');
+    });
   });
 });
