@@ -767,6 +767,14 @@ GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,update
 없는 SKU·삭제 상품은 404 `STOCK_REORDER_001`, 잠금 경합은 409 `STOCK_REORDER_002`, 검증 코드는 `STOCK_REORDER_101~103` 이다.
 재고 수량·선점·복원은 변경하지 않고 입고 처리와 연동하지 않는다. 추천 목록 계산과 공급처 · 발주서는 이 API의 기능이 아니다([품절 임박 기준 가이드](stock-alert-guide.md) 재주문 설정 절).
 
+#### 재주문 추천 목록 (#229 ② R3)
+
+`GET /api/v1/admin/stocks/reorder-suggestions?status=&page=0&size=20` 은 `INVENTORY_READ` 다(`STAFF` 403). 정기 계산해 둔 스냅숏을 읽고 조회 때 다시 계산하지 않는다.
+본문은 `PageResponse` 를 감싼 `{calculatedAt, stale, salesWindowDays, defaultLeadTimeDays, safetyDays, coverDays, suggestions}` 이며 계산 전이면 `calculatedAt` · 계산 기준 null,
+`stale:true`, 빈 목록이다. `status` 는 `REORDER_NOW` / `LEAD_TIME_MISSING` / `SUFFICIENT` / `NO_RECENT_SALES`(없는 값은 공용 파라미터 형식 오류 400), size 1~100,
+검증 코드 `STOCK_REORDER_104~105`. 항목의 상태 · 납기 출처 · 확인할 점은 `{code,name,description}` 이고 금액 · 원가 · 공급처는 없다. 자동 발주는 하지 않는다.
+필드 · 정렬 · 산식은 [품절 임박 기준 가이드](stock-alert-guide.md) 재주문 추천 절을 따른다.
+
 ### 2-7. 고객 상품의 프리오더 · 영상 필드 (product-service, #61)
 
 고객 상품 목록과 상세의 상품명·요약·상세 HTML은 `Accept-Language`가 `en` 계열일 때 영문 저장 값을 우선한다(#20).
