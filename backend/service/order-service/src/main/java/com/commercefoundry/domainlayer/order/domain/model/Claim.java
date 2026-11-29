@@ -70,6 +70,10 @@ public record Claim(
     /** 수량을 잡아 두는 상태 — 거절(REJECTED)만 뺀 전부다. 반품 · 취소가 같은 집합을 쓴다. */
     private static final Set<Status> QUANTITY_RESERVING_STATUSES = Collections.unmodifiableSet(EnumSet.complementOf(EnumSet.of(Status.REJECTED)));
 
+    /** 환불이 기록된 상태 — REFUNDED · RESTORATION_FAILED · COMPLETED. {@link #hasRecordedRefund()} 와 리포트 집계(#220)가 같은 집합을 쓴다. */
+    private static final Set<Status> REFUND_RECORDED_STATUSES =
+        Collections.unmodifiableSet(EnumSet.of(Status.REFUNDED, Status.RESTORATION_FAILED, Status.COMPLETED));
+
     public Claim {
         if (id <= 0 || orderId <= 0 || (version != null && version < 0) || (paymentId != null && paymentId <= 0) || attemptCount < 0) {
             throw new IllegalArgumentException("Invalid claim identifiers");
@@ -282,7 +286,12 @@ public record Claim(
     }
 
     public boolean hasRecordedRefund() {
-        return status == Status.REFUNDED || status == Status.RESTORATION_FAILED || status == Status.COMPLETED;
+        return REFUND_RECORDED_STATUSES.contains(status);
+    }
+
+    /** 환불이 기록된 상태 집합 — 리포트용 주문 매출 집계(#220)의 환불액 합산이 이 집합을 그대로 쓴다. 유형(취소 · 반품)과 무관하다. */
+    public static Set<Status> refundRecordedStatuses() {
+        return REFUND_RECORDED_STATUSES;
     }
 
     /** 반품 수량을 잡아 두는 상태 — 거절(REJECTED)만 뺀 전부다. 영속 어댑터의 수량 합산이 이 집합을 그대로 쓴다 (#17 B1). */
