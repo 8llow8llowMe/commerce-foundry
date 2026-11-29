@@ -6,14 +6,17 @@ import org.springframework.http.HttpStatus;
 
 /**
  * 정산 수집 · 대사 오류 코드 (#219). payment-service 의 {@code PAYMENT_1xx} 와 섞지 않으려고 컨텍스트 접두어를 따로 연다 ({@code coding-conventions.md} §8-2).
- * 폴백(깨진 JSON · 형식 오류)은 서비스 공용 {@code PAYMENT_100} 이다. 번호는 #219 설계에서 정해 두었다 — {@code SETTLEMENT_001}(기능 꺼짐) ·
- * {@code SETTLEMENT_003}(PG 수집 실패) · {@code SETTLEMENT_1xx}(요청 검증)는 그 코드를 쓰는 진입 · PG 연동이 들어올 때 더한다.
+ * 폴백(깨진 JSON · 형식 오류)은 서비스 공용 {@code PAYMENT_100} 이다. 요청 DTO 검증 코드({@code SETTLEMENT_101})는 {@link SettlementValidationMessage} 에 있다.
  */
 @Getter
 @RequiredArgsConstructor
 public enum SettlementErrorCode {
 
-    RECONCILE_CONFLICT("SETTLEMENT_002", "같은 매출일의 정산 수집 · 대사가 겹쳤습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.CONFLICT);
+    SETTLEMENT_DISABLED("SETTLEMENT_001", "정산 수집 · 대사 기능이 꺼져 있습니다.", HttpStatus.CONFLICT),
+    RECONCILE_CONFLICT("SETTLEMENT_002", "같은 매출일의 정산 수집 · 대사가 겹쳤습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.CONFLICT),
+    PG_COLLECTION_FAILED("SETTLEMENT_003", "PG 정산 내역을 가져오지 못했습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    RECONCILE_TIMEOUT("SETTLEMENT_004", "정산 저장 · 대사가 제한 시간 안에 끝나지 않았습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    SOLD_DATE_OUT_OF_RANGE("SETTLEMENT_102", "대사할 수 있는 매출일은 어제부터 90일 전까지입니다.", HttpStatus.BAD_REQUEST);
 
     private final String code;
     private final String message;
