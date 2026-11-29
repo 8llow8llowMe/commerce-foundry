@@ -4,6 +4,8 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationHandoffEventPort;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
@@ -31,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ConversationHandoffProcessor {
     private final ConversationRepositoryPort conversations;
     private final ConversationEventRepositoryPort events;
+    private final ConversationHandoffEventPort handoffEvents;
     private final SupportStoreProperties store;
     private final SnowflakeIdGenerator ids;
     private final Clock clock;
@@ -84,7 +87,12 @@ public class ConversationHandoffProcessor {
             throw new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED);
         }
         Conversation saved = conversations.saveAndFlush(result.conversation());
-        events.append(ids.generateId(), result.event());
+        long eventId = ids.generateId();
+        events.append(eventId, result.event());
+        if (result.event().kind() == ConversationEventKind.HANDOFF_REQUESTED) {
+            // 같은 트랜잭션의 outbox 행 — 전이 · 기록 · 알림이 함께 커밋 · 롤백된다(#471-B)
+            handoffEvents.handoffRequested(eventId, result.event());
+        }
         return ConversationInfo.from(saved);
     }
 

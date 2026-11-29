@@ -28,3 +28,6 @@ payment.payment-approved 604800000
 # order 컨슈머 게이트(ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED)를 켜면 order 가 기동 때 이 두 토픽도 확인한다 — 없으면 뜨지 않는다
 order.order-paid 604800000
 order.order-payment-rejected 604800000
+
+# 상담원 이관 요청 → 운영자 알림(CS_HANDOFF) (#471-B) — 컨슈머 그룹 <ns>.operations.conversation-handoff(#471-B2). 발행은 support-service(이관 전이와 같은 트랜잭션), 키는 대화 아이디
+support.conversation-handoff-requested 604800000
