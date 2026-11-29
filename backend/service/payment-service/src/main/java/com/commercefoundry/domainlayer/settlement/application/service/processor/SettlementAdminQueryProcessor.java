@@ -54,7 +54,8 @@ public class SettlementAdminQueryProcessor {
             command.from(), command.to(), command.page(), command.size());
         return queryPort.searchMismatches(criteria)
             .map(row -> new SettlementMismatchAdminInfo(row.id(), row.soldDate(), PgSettlementItem.maskPaymentKey(row.paymentKey()), row.paymentId(), row.type(),
-                row.status(), row.resolution(), row.expectedAmount(), row.actualAmount(), row.currency(), row.detectedAt(), row.resolvedAt()));
+                row.status(), row.resolution(), row.expectedAmount(), row.actualAmount(), row.currency(), row.detectedAt(), row.resolvedAt(),
+                row.resolutionNote()));
     }
 
     private void requireQueryPeriod(LocalDate from, LocalDate to) {

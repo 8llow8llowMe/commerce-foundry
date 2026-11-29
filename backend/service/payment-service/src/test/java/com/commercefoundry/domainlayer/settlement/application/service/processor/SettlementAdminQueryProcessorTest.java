@@ -121,12 +121,13 @@ class SettlementAdminQueryProcessorTest {
     }
 
     @Test
-    @DisplayName("불일치 목록은 필터를 domain 값으로 옮겨 조회하고, 결제키는 앞 8자만 남기고 가려서 Info 로 넘긴다")
+    @DisplayName("불일치 목록은 필터를 domain 값으로 옮겨 조회하고, 결제키는 앞 8자만 남기고 가려서 Info 로 넘긴다 — 직접 해소 사유는 그대로 옮긴다")
     void mismatchesAreFilteredAndPaymentKeyIsMasked() {
         SettlementMismatchAdminQueryResult row = new SettlementMismatchAdminQueryResult(11L, YESTERDAY, "tgen_abcdefghijklmnop", 9_001L,
-            SettlementMismatchType.AMOUNT, SettlementMismatchStatus.RESOLVED, SettlementMismatchResolution.AUTO_CLEARED, 129_000, 100_000, CurrencyCode.KRW, AT, AT);
+            SettlementMismatchType.AMOUNT, SettlementMismatchStatus.RESOLVED, SettlementMismatchResolution.MANUAL, 129_000, 100_000, CurrencyCode.KRW, AT, AT,
+            "PG 정산서 확인");
         SettlementMismatchAdminQueryResult ledgerMissing = new SettlementMismatchAdminQueryResult(12L, YESTERDAY, "tgen_short", null,
-            SettlementMismatchType.MISSING_IN_LEDGER, SettlementMismatchStatus.OPEN, null, 0, 5_000, CurrencyCode.KRW, AT, null);
+            SettlementMismatchType.MISSING_IN_LEDGER, SettlementMismatchStatus.OPEN, null, 0, 5_000, CurrencyCode.KRW, AT, null, null);
         PageRequest pageable = PageRequest.of(1, 2);
         when(port.searchMismatches(any())).thenReturn(new PageImpl<>(List.of(row, ledgerMissing), pageable, 5));
 
@@ -138,9 +139,9 @@ class SettlementAdminQueryProcessorTest {
         assertThat(page.getTotalElements()).isEqualTo(5);
         assertThat(page.getContent()).containsExactly(
             new SettlementMismatchAdminInfo(11L, YESTERDAY, "tgen_abc***", 9_001L, SettlementMismatchType.AMOUNT, SettlementMismatchStatus.RESOLVED,
-                SettlementMismatchResolution.AUTO_CLEARED, 129_000, 100_000, CurrencyCode.KRW, AT, AT),
+                SettlementMismatchResolution.MANUAL, 129_000, 100_000, CurrencyCode.KRW, AT, AT, "PG 정산서 확인"),
             new SettlementMismatchAdminInfo(12L, YESTERDAY, "tgen_sho***", null, SettlementMismatchType.MISSING_IN_LEDGER, SettlementMismatchStatus.OPEN, null,
-                0, 5_000, CurrencyCode.KRW, AT, null));
+                0, 5_000, CurrencyCode.KRW, AT, null, null));
         assertThat(page.getContent()).extracting(SettlementMismatchAdminInfo::maskedPaymentKey).doesNotContain("tgen_abcdefghijklmnop", "tgen_short");
     }
 

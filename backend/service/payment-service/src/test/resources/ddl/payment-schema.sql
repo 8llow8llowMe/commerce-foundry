@@ -532,15 +532,18 @@
         type varchar(30) not null check ((type in ('AMOUNT','STATUS','MISSING_IN_PG','MISSING_IN_LEDGER','CANCEL_TOTAL'))),
         payment_id bigint,
         payment_key varchar(200) not null,
-        resolution varchar(30) check ((resolution in ('AUTO_CLEARED'))),
+        resolution varchar(30) check ((resolution in ('AUTO_CLEARED','MANUAL'))),
+        resolution_note varchar(500),
         resolved_at timestamp(6) with time zone,
+        resolved_by bigint,
         sold_date date not null,
         status varchar(20) not null check ((status in ('OPEN','RESOLVED'))),
         version bigint not null,
         primary key (id),
         constraint uk_settlement_mismatch_payment_key_type unique (payment_key, type),
         constraint ck_settlement_mismatch_resolution_status check ((status = 'OPEN' and resolution is null and resolved_at is null) or (status = 'RESOLVED' and resolution is not null and resolved_at is not null)),
-        constraint ck_settlement_mismatch_payment_id_type check ((type = 'MISSING_IN_LEDGER' and payment_id is null) or (type <> 'MISSING_IN_LEDGER' and payment_id is not null))
+        constraint ck_settlement_mismatch_payment_id_type check ((type = 'MISSING_IN_LEDGER' and payment_id is null) or (type <> 'MISSING_IN_LEDGER' and payment_id is not null)),
+        constraint ck_settlement_mismatch_manual_fields check ((resolution = 'MANUAL' and resolved_by is not null and resolution_note is not null) or ((resolution is null or resolution <> 'MANUAL') and resolved_by is null and resolution_note is null))
     );
 
     comment on table payment.settlement_mismatch is
@@ -577,10 +580,16 @@
         'PG 결제키';
 
     comment on column payment.settlement_mismatch.resolution is
-        '닫은 방법 (AUTO_CLEARED). OPEN 이면 null';
+        '닫은 방법 (AUTO_CLEARED / MANUAL). OPEN 이면 null';
+
+    comment on column payment.settlement_mismatch.resolution_note is
+        '직접 닫은(MANUAL) 운영자의 해소 사유 (자유 입력 — 로그 출력 금지). 그 밖에는 null';
 
     comment on column payment.settlement_mismatch.resolved_at is
         '닫은 시각. OPEN 이면 null';
+
+    comment on column payment.settlement_mismatch.resolved_by is
+        '직접 닫은(MANUAL) 관리자 회원 아이디 (FK: member.id). 그 밖에는 null';
 
     comment on column payment.settlement_mismatch.sold_date is
         '처음 발견한 대사의 PG 매출일 (KST 날짜)';
@@ -590,6 +599,53 @@
 
     comment on column payment.settlement_mismatch.version is
         '낙관적 락 버전';
+
+    create table payment.settlement_mismatch_resolution (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        actual_amount bigint not null,
+        currency varchar(3) not null check ((currency in ('KRW','USD'))),
+        expected_amount bigint not null,
+        mismatch_id bigint not null,
+        note varchar(500) not null,
+        resolved_at timestamp(6) with time zone not null,
+        resolved_by bigint not null,
+        primary key (id)
+    );
+
+    comment on table payment.settlement_mismatch_resolution is
+        '정산 불일치 수동 해소 이력 (해소할 때마다 한 행, 수정 · 삭제하지 않는다)';
+
+    comment on column payment.settlement_mismatch_resolution.id is
+        '해소 이력 아이디 (Snowflake)';
+
+    comment on column payment.settlement_mismatch_resolution.created_at is
+        '생성 시각';
+
+    comment on column payment.settlement_mismatch_resolution.updated_at is
+        '수정 시각';
+
+    comment on column payment.settlement_mismatch_resolution.actual_amount is
+        '해소할 때 운영자가 본 PG 쪽 금액 (최소 화폐 단위, 음수일 수 있다)';
+
+    comment on column payment.settlement_mismatch_resolution.currency is
+        '금액 통화';
+
+    comment on column payment.settlement_mismatch_resolution.expected_amount is
+        '해소할 때 운영자가 본 우리 기록 쪽 금액 (최소 화폐 단위)';
+
+    comment on column payment.settlement_mismatch_resolution.mismatch_id is
+        '해소한 불일치 아이디 (FK: settlement_mismatch.id)';
+
+    comment on column payment.settlement_mismatch_resolution.note is
+        '운영자가 적은 해소 사유 (자유 입력 — 로그 출력 금지)';
+
+    comment on column payment.settlement_mismatch_resolution.resolved_at is
+        '해소한 시각';
+
+    comment on column payment.settlement_mismatch_resolution.resolved_by is
+        '해소한 관리자 회원 아이디 (FK: member.id)';
 
     create table payment.shedlock (
         name varchar(64) not null,
@@ -658,3 +714,6 @@
 
     create index idx_settlement_mismatch_status_detected_at
        on payment.settlement_mismatch (status, detected_at);
+
+    create index idx_settlement_mismatch_resolution_mismatch_id
+       on payment.settlement_mismatch_resolution (mismatch_id);

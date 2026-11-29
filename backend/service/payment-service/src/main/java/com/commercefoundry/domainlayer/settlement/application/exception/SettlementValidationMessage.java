@@ -15,6 +15,12 @@ public final class SettlementValidationMessage {
     public static final String MISMATCH_STATUS_INVALID = "SETTLEMENT_109:처리 상태 값이 올바르지 않습니다.";
     public static final String MISMATCH_TYPE_INVALID = "SETTLEMENT_110:불일치 종류 값이 올바르지 않습니다.";
 
+    // 어드민 불일치 직접 해소 (POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve, #219 PR3b) — 111~113 은 SettlementErrorCode 가 쓴다
+    public static final String RESOLVE_MISMATCH_ID_POSITIVE = "SETTLEMENT_114:불일치 아이디가 올바르지 않습니다.";
+    public static final String RESOLVE_REASON_REQUIRED = "SETTLEMENT_115:해소 사유를 적어 주세요.";
+    public static final String RESOLVE_REASON_LENGTH_MAX = "SETTLEMENT_116:해소 사유는 500자 이하로 적어 주세요.";
+    public static final String RESOLVE_REASON_INVALID_CHARACTER = "SETTLEMENT_117:해소 사유에는 줄바꿈 · 탭 같은 제어 문자나 깨진 문자를 쓸 수 없습니다.";
+
     private SettlementValidationMessage() {
     }
 }

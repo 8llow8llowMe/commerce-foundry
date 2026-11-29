@@ -44,6 +44,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>대상은 (a) 매출일에 수집된 KRW 거래의 결제키 전부 ∪ (b) 승인 시각이 매출일(KST) 안인 KRW 결제 전부다. 결제키마다 판정은 {@link SettlementReconciliation} 한 곳이다.
  * 같은 매출일을 몇 번 돌려도 결과가 같다 — 불일치는 (결제키, 종류)마다 한 행이고, 다시 찾으면 금액 · 발견 시각만 바꾸며, 더는 어긋나지 않으면 자동으로 닫는다.
+ * 운영자가 직접 닫은(MANUAL) 불일치는 다시 찾은 금액이 해소 때와 같으면 그대로 두고(저장 · 알림 없음), 금액이 바뀌면 다시 연다(#219 PR3b).
  */
 @Slf4j
 @Component
@@ -109,6 +110,7 @@ public class SettlementReconcileProcessor {
 
         List<SettlementMismatch> changed = new ArrayList<>();
         int opened = 0;
+        int manualKept = 0;
         int cleared = 0;
         int graceDeferred = 0;
         int approvalUncollected = 0;
@@ -128,6 +130,11 @@ public class SettlementReconcileProcessor {
             for (SettlementDetection detection : judgement.detections()) {
                 MismatchKey key = new MismatchKey(paymentKey, detection.type());
                 SettlementMismatch current = mismatches.get(key);
+                if (current != null && current.keepsManualResolution(detection)) {
+                    // 운영자가 이 금액을 보고 직접 닫았다 — 바꾸는 것이 없어 저장 · 새 불일치 알림 대상이 아니다. 금액이 바뀌면 아래에서 다시 열고 opened 로 센다
+                    manualKept++;
+                    continue;
+                }
                 if (current == null || !current.isOpen()) {
                     opened++;
                 }
@@ -161,8 +168,8 @@ public class SettlementReconcileProcessor {
         if (!excluded.isEmpty()) {
             log.warn("settlement reconcile skipped non-KRW payments. soldDate={}, count={}", soldDate, excluded.size());
         }
-        log.info("settlement reconciled. soldDate={}, payments={}, open={}, opened={}, autoCleared={}, graceDeferred={}, approvalUncollected={}, netZeroSkipped={}",
-            soldDate, paymentKeys.size(), open, opened, cleared, graceDeferred, approvalUncollected, netZeroSkipped);
+        log.info("settlement reconciled. soldDate={}, payments={}, open={}, opened={}, manualKept={}, autoCleared={}, graceDeferred={}, approvalUncollected={}, "
+            + "netZeroSkipped={}", soldDate, paymentKeys.size(), open, opened, manualKept, cleared, graceDeferred, approvalUncollected, netZeroSkipped);
         return new SettlementReconcileInfo(soldDate, reconciled.itemCount(), reconciled.pgAmountTotal(), reconciled.currency(), open, opened, cleared,
             graceDeferred, approvalUncollected, netZeroSkipped, 0, reconciled.status());
     }

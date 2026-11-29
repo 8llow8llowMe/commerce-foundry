@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.PgSettlementItemEntity;
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.SettlementMismatchEntity;
+import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.SettlementMismatchResolutionEntity;
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.repository.custom.SettlementMismatchCustomRepositoryImpl;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementErrorCode;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementException;
@@ -16,6 +17,7 @@ import com.commercefoundry.domainlayer.settlement.application.port.out.query.Set
 import com.commercefoundry.domainlayer.settlement.application.port.out.query.SettlementMismatchAdminQueryResult;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementItemRepositoryPort;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementMismatchRepositoryPort;
+import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementMismatchResolutionRepositoryPort;
 import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementCollectionSummary;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDay;
@@ -23,6 +25,7 @@ import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDayStat
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDetection;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatch;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchResolution;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchResolutionRecord;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchStatus;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchType;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementPaymentMethod;
@@ -54,8 +57,8 @@ import org.springframework.test.context.TestPropertySource;
  */
 @DataJpaTest
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, SettlementItemRepositoryAdapter.class, SettlementDayRepositoryAdapter.class,
-    SettlementMismatchRepositoryAdapter.class, SettlementAdminQueryAdapter.class, SettlementMismatchCustomRepositoryImpl.class,
-    SettlementPersistenceContract.Ids.class})
+    SettlementMismatchRepositoryAdapter.class, SettlementMismatchResolutionRepositoryAdapter.class, SettlementAdminQueryAdapter.class,
+    SettlementMismatchCustomRepositoryImpl.class, SettlementPersistenceContract.Ids.class})
 @TestPropertySource(properties = {"spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
 abstract class SettlementPersistenceContract {
 
@@ -68,6 +71,7 @@ abstract class SettlementPersistenceContract {
     @Autowired SettlementItemRepositoryPort itemPort;
     @Autowired SettlementDayRepositoryPort dayPort;
     @Autowired SettlementMismatchRepositoryPort mismatchPort;
+    @Autowired SettlementMismatchResolutionRepositoryPort resolutionPort;
     @Autowired SettlementAdminQueryPort adminQueryPort;
     @Autowired DataSource dataSource;
 
@@ -319,6 +323,113 @@ abstract class SettlementPersistenceContract {
         assertThat(cleared.resolvedAt()).isEqualTo(NOW.plusSeconds(60));
     }
 
+    @Test
+    @DisplayName("불일치 직접 해소 — 새 칼럼(해소한 관리자 · 사유)이 왕복하고 버전이 오르며 해소 이력 한 행이 더해진다. 어드민 목록은 사유를 읽는다")
+    void manualResolutionRoundTripsColumnsAndAppendsHistory() {
+        mismatchPort.saveAll(List.of(openAmount(301L, "tgen_contract_0301", 129_000, 100_000)));
+        em.flush();
+        em.clear();
+
+        SettlementMismatch resolved = resolutionPort.findMismatchById(301L).orElseThrow().resolveManually(9_001L, "PG 정산서 확인", NOW.plusSeconds(60));
+        SettlementMismatch saved = resolutionPort.saveManualResolution(resolved, SettlementMismatchResolutionRecord.of(9_301L, resolved));
+        em.flush();
+        em.clear();
+
+        assertThat(saved.version()).isEqualTo(1L);
+        SettlementMismatch back = resolutionPort.findMismatchById(301L).orElseThrow();
+        assertThat(back.status()).isEqualTo(SettlementMismatchStatus.RESOLVED);
+        assertThat(back.resolution()).isEqualTo(SettlementMismatchResolution.MANUAL);
+        assertThat(back.resolvedBy()).isEqualTo(9_001L);
+        assertThat(back.resolutionNote()).isEqualTo("PG 정산서 확인");
+        assertThat(back.resolvedAt()).isEqualTo(NOW.plusSeconds(60));
+        assertThat(back.detectedAt()).isEqualTo(NOW);
+        assertThat(back.expectedAmount()).isEqualTo(129_000);
+        assertThat(back.actualAmount()).isEqualTo(100_000);
+        assertThat(back.version()).isEqualTo(1L);
+        SettlementMismatchResolutionEntity history = em.find(SettlementMismatchResolutionEntity.class, 9_301L);
+        assertThat(history.getMismatchId()).isEqualTo(301L);
+        assertThat(history.getResolvedBy()).isEqualTo(9_001L);
+        assertThat(history.getNote()).isEqualTo("PG 정산서 확인");
+        assertThat(history.getExpectedAmount()).isEqualTo(129_000);
+        assertThat(history.getActualAmount()).isEqualTo(100_000);
+        assertThat(history.getCurrency()).isEqualTo(CurrencyCode.KRW);
+        assertThat(history.getResolvedAt()).isEqualTo(NOW.plusSeconds(60));
+        assertThat(history.getCreatedAt()).isNotNull();
+        SettlementMismatchAdminQueryResult listed = search(SettlementMismatchStatus.RESOLVED, null, null, null, 0, 20).getContent().getFirst();
+        assertThat(listed.id()).isEqualTo(301L);
+        assertThat(listed.resolution()).isEqualTo(SettlementMismatchResolution.MANUAL);
+        assertThat(listed.resolutionNote()).isEqualTo("PG 정산서 확인");
+        assertThat(resolutionPort.findMismatchById(999L)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("다시 열어도 해소 이력은 남는다 — 같은 금액이면 유지, 금액이 바뀌면 행의 관리자 · 사유만 비우고, 다시 닫으면 이력이 한 행 더 쌓인다")
+    void reopeningKeepsManualResolutionHistory() {
+        mismatchPort.saveAll(List.of(openAmount(311L, "tgen_contract_0311", 129_000, 100_000)));
+        em.flush();
+        em.clear();
+        SettlementMismatch first = resolutionPort.findMismatchById(311L).orElseThrow().resolveManually(9_001L, "1차 확인", NOW.plusSeconds(60));
+        resolutionPort.saveManualResolution(first, SettlementMismatchResolutionRecord.of(9_311L, first));
+        em.flush();
+        em.clear();
+
+        SettlementMismatch current = mismatchPort.findByPaymentKeys(List.of("tgen_contract_0311")).getFirst();
+        SettlementDetection same = new SettlementDetection("tgen_contract_0311", 9_000_000_311L, SettlementMismatchType.AMOUNT, 129_000, 100_000);
+        SettlementDetection changed = new SettlementDetection("tgen_contract_0311", 9_000_000_311L, SettlementMismatchType.AMOUNT, 129_000, 90_000);
+        assertThat(current.redetect(same, NOW.plusSeconds(3_000))).as("같은 금액 — 저장할 것이 없다").isSameAs(current);
+        mismatchPort.saveAll(List.of(current.redetect(changed, NOW.plusSeconds(3_600))));
+        em.flush();
+        em.clear();
+
+        SettlementMismatchEntity reopened = em.find(SettlementMismatchEntity.class, 311L);
+        assertThat(reopened.getStatus()).isEqualTo(SettlementMismatchStatus.OPEN);
+        assertThat(reopened.getResolution()).isNull();
+        assertThat(reopened.getResolvedBy()).isNull();
+        assertThat(reopened.getResolutionNote()).isNull();
+        assertThat(reopened.getResolvedAt()).isNull();
+        assertThat(reopened.getActualAmount()).isEqualTo(90_000);
+        assertThat(reopened.getVersion()).isEqualTo(2L);
+        assertThat(histories()).singleElement().satisfies(row -> {
+            assertThat(row.getNote()).isEqualTo("1차 확인");
+            assertThat(row.getResolvedBy()).isEqualTo(9_001L);
+            assertThat(row.getActualAmount()).as("그때 운영자가 본 금액").isEqualTo(100_000);
+        });
+
+        SettlementMismatch second = resolutionPort.findMismatchById(311L).orElseThrow().resolveManually(9_002L, "2차 확인", NOW.plusSeconds(7_200));
+        resolutionPort.saveManualResolution(second, SettlementMismatchResolutionRecord.of(9_312L, second));
+        em.flush();
+        em.clear();
+
+        assertThat(histories()).extracting(SettlementMismatchResolutionEntity::getNote).containsExactly("1차 확인", "2차 확인");
+        assertThat(histories()).extracting(SettlementMismatchResolutionEntity::getResolvedBy).containsExactly(9_001L, 9_002L);
+        assertThat(histories()).extracting(SettlementMismatchResolutionEntity::getActualAmount).containsExactly(100_000L, 90_000L);
+    }
+
+    @Test
+    @DisplayName("읽은 뒤 재대사가 같은 행을 먼저 바꿨으면(낙관적 락) 직접 해소는 409 SETTLEMENT_007 이고 해소 이력을 남기지 않는다")
+    void staleManualResolutionIsConflictAndLeavesNoHistory() {
+        mismatchPort.saveAll(List.of(openAmount(321L, "tgen_contract_0321", 129_000, 100_000)));
+        em.flush();
+        em.clear();
+        SettlementMismatch stale = resolutionPort.findMismatchById(321L).orElseThrow();
+        em.clear();
+        SettlementMismatch fresh = mismatchPort.findByPaymentKeys(List.of("tgen_contract_0321")).getFirst();
+        mismatchPort.saveAll(List.of(fresh.redetect(
+            new SettlementDetection("tgen_contract_0321", 9_000_000_321L, SettlementMismatchType.AMOUNT, 129_000, 90_000), NOW.plusSeconds(60))));
+        em.flush();
+        em.clear();
+        SettlementMismatch staleResolved = stale.resolveManually(9_001L, "확인함", NOW.plusSeconds(120));
+
+        assertThatThrownBy(() -> resolutionPort.saveManualResolution(staleResolved, SettlementMismatchResolutionRecord.of(9_321L, staleResolved)))
+            .isInstanceOfSatisfying(SettlementException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(SettlementErrorCode.MISMATCH_RESOLVE_CONFLICT));
+
+        assertThat(histories()).isEmpty();
+        em.clear();
+        SettlementMismatch stored = mismatchPort.findByPaymentKeys(List.of("tgen_contract_0321")).getFirst();
+        assertThat(stored.status()).isEqualTo(SettlementMismatchStatus.OPEN);
+        assertThat(stored.actualAmount()).as("재대사의 변경이 그대로 남는다").isEqualTo(90_000);
+    }
+
     /**
      * 101 AMOUNT 11-18 NOW (해결) · 102 STATUS 11-19 NOW+10s · 103 AMOUNT 11-20 NOW+10s(102 와 같은 시각) · 104 MISSING_IN_LEDGER 11-20 NOW+20s.
      * 발견 시각 내림차순에 같은 시각은 아이디 내림차순이라 목록 순서는 104 · 103 · 102 · 101 이다.
@@ -339,6 +450,16 @@ abstract class SettlementPersistenceContract {
         mismatchPort.saveAll(List.of(loaded.autoClear(NOW.plusSeconds(60))));
         em.flush();
         em.clear();
+    }
+
+    private static SettlementMismatch openAmount(long id, String paymentKey, long expected, long actual) {
+        return SettlementMismatch.open(id, SOLD_DATE, new SettlementDetection(paymentKey, 9_000_000_000L + id, SettlementMismatchType.AMOUNT, expected, actual),
+            CurrencyCode.KRW, NOW);
+    }
+
+    private List<SettlementMismatchResolutionEntity> histories() {
+        return em.getEntityManager().createQuery("select h from SettlementMismatchResolutionEntity h order by h.resolvedAt, h.id",
+            SettlementMismatchResolutionEntity.class).getResultList();
     }
 
     private Page<SettlementMismatchAdminQueryResult> search(SettlementMismatchStatus status, SettlementMismatchType type, LocalDate from, LocalDate to, int page,

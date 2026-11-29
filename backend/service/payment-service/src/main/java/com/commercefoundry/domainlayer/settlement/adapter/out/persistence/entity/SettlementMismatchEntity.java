@@ -39,7 +39,11 @@ import lombok.NoArgsConstructor;
             constraint = "(status = 'OPEN' and resolution is null and resolved_at is null)"
                 + " or (status = 'RESOLVED' and resolution is not null and resolved_at is not null)"),
         @CheckConstraint(name = "ck_settlement_mismatch_payment_id_type",
-            constraint = "(type = 'MISSING_IN_LEDGER' and payment_id is null) or (type <> 'MISSING_IN_LEDGER' and payment_id is not null)")
+            constraint = "(type = 'MISSING_IN_LEDGER' and payment_id is null) or (type <> 'MISSING_IN_LEDGER' and payment_id is not null)"),
+        // 직접 해소(MANUAL)일 때만 해소한 관리자 · 사유가 있다(#219 PR3b). resolution 값 check(enum, 이름 없음)와 따로 둔다 — 값이 늘 때 이 제약은 건드리지 않는다
+        @CheckConstraint(name = "ck_settlement_mismatch_manual_fields",
+            constraint = "(resolution = 'MANUAL' and resolved_by is not null and resolution_note is not null)"
+                + " or ((resolution is null or resolution <> 'MANUAL') and resolved_by is null and resolution_note is null)")
     }
 )
 @Getter
@@ -69,8 +73,15 @@ public class SettlementMismatchEntity extends BaseEntity {
     private SettlementMismatchStatus status;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "resolution", length = 30, comment = "닫은 방법 (AUTO_CLEARED). OPEN 이면 null")
+    @Column(name = "resolution", length = 30, comment = "닫은 방법 (AUTO_CLEARED / MANUAL). OPEN 이면 null")
     private SettlementMismatchResolution resolution;
+
+    @Column(name = "resolved_by", comment = "직접 닫은(MANUAL) 관리자 회원 아이디 (FK: member.id). 그 밖에는 null")
+    private Long resolvedBy;
+
+    @Column(name = "resolution_note", length = SettlementMismatch.RESOLUTION_NOTE_MAX_LENGTH,
+        comment = "직접 닫은(MANUAL) 운영자의 해소 사유 (자유 입력 — 로그 출력 금지). 그 밖에는 null")
+    private String resolutionNote;
 
     @Column(name = "expected_amount", nullable = false, comment = "우리 기록 쪽 금액 (최소 화폐 단위)")
     private long expectedAmount;
@@ -106,12 +117,14 @@ public class SettlementMismatchEntity extends BaseEntity {
         entity.currency = mismatch.currency();
         entity.detectedAt = mismatch.detectedAt();
         entity.resolvedAt = mismatch.resolvedAt();
+        entity.resolvedBy = mismatch.resolvedBy();
+        entity.resolutionNote = mismatch.resolutionNote();
         entity.version = mismatch.version();
         return entity;
     }
 
     public SettlementMismatch toDomain() {
         return new SettlementMismatch(id, soldDate, paymentKey, paymentId, mismatchType, status, resolution, expectedAmount, actualAmount, currency,
-            detectedAt, resolvedAt, version);
+            detectedAt, resolvedAt, resolvedBy, resolutionNote, version);
     }
 }

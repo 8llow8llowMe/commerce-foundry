@@ -39,6 +39,9 @@ public record SettlementMismatchAdminItem(
     Instant detectedAt,
 
     @Schema(description = "닫은 시각(UTC). 미해결이면 null", nullable = true)
-    Instant resolvedAt
+    Instant resolvedAt,
+
+    @Schema(description = "직접 해소(MANUAL)한 운영자가 적은 사유. 그 밖에는 null. 해소한 관리자는 내려주지 않는다(감사 로그로 추적한다)", nullable = true)
+    String resolutionNote
 ) {
 }

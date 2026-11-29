@@ -35,11 +35,13 @@ class PaymentAdminAuthorizationMappingTest {
     /**
      * 결제 목록은 금액 · 결제 수단 · PG 회신을 보는 정산 업무라 SETTLEMENT_READ — MANAGER · STAFF 는 403.
      * 정산 매출일 요약 · 불일치 목록(#219 PR3a)도 PG 금액 · 수수료를 보는 같은 정산 업무다.
+     * 불일치 직접 해소(#219 PR3b)는 운영자 판단으로 정산 기록을 닫는 변경이라 SETTLEMENT_MANAGE(ADMIN · OWNER 만) — READ 가 MANAGE 를 포함하지 않는다.
      */
     private static final Map<String, String> EXPECTED = Map.ofEntries(
         Map.entry("GET /api/v1/admin/payments", AdminAuthority.SETTLEMENT_READ),
         Map.entry("GET /api/v1/admin/settlements", AdminAuthority.SETTLEMENT_READ),
-        Map.entry("GET /api/v1/admin/settlements/mismatches", AdminAuthority.SETTLEMENT_READ)
+        Map.entry("GET /api/v1/admin/settlements/mismatches", AdminAuthority.SETTLEMENT_READ),
+        Map.entry("POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve", AdminAuthority.SETTLEMENT_MANAGE)
     );
 
     @Autowired

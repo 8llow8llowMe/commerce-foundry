@@ -37,7 +37,7 @@ public class SettlementMismatchCustomRepositoryImpl implements SettlementMismatc
                 settlementMismatchEntity.id, settlementMismatchEntity.soldDate, settlementMismatchEntity.paymentKey, settlementMismatchEntity.paymentId,
                 settlementMismatchEntity.mismatchType, settlementMismatchEntity.status, settlementMismatchEntity.resolution,
                 settlementMismatchEntity.expectedAmount, settlementMismatchEntity.actualAmount, settlementMismatchEntity.currency,
-                settlementMismatchEntity.detectedAt, settlementMismatchEntity.resolvedAt))
+                settlementMismatchEntity.detectedAt, settlementMismatchEntity.resolvedAt, settlementMismatchEntity.resolutionNote))
             .from(settlementMismatchEntity).where(predicates)
             .orderBy(settlementMismatchEntity.detectedAt.desc(), settlementMismatchEntity.id.desc())
             .offset(page.getOffset()).limit(page.getPageSize()).fetch();

@@ -4,7 +4,9 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.settlement.adapter.in.admin.dto.item.SettlementDayAdminItem;
 import com.commercefoundry.domainlayer.settlement.adapter.in.admin.dto.item.SettlementMismatchAdminItem;
+import com.commercefoundry.domainlayer.settlement.adapter.in.admin.dto.request.SettlementMismatchResolveRequest;
 import com.commercefoundry.domainlayer.settlement.application.command.SettlementDaySearchCommand;
+import com.commercefoundry.domainlayer.settlement.application.command.SettlementMismatchResolveCommand;
 import com.commercefoundry.domainlayer.settlement.application.command.SettlementMismatchSearchCommand;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementValidationMessage;
 import com.commercefoundry.domainlayer.settlement.application.model.SettlementMismatchStatusFilter;
@@ -12,13 +14,17 @@ import com.commercefoundry.domainlayer.settlement.application.model.SettlementMi
 import com.commercefoundry.domainlayer.settlement.application.port.in.SettlementDayAdminUseCase;
 import com.commercefoundry.domainlayer.settlement.application.port.in.SettlementMismatchAdminUseCase;
 import com.commercefoundry.persistence.dto.PageResponse;
+import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.security.principal.AdminAuthority;
+import com.commercefoundry.security.principal.MemberPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.time.LocalDate;
 import java.util.List;
@@ -27,12 +33,16 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 정산 관리", description = "결제대행사(PG) 정산 요약 · 결제 기록과 어긋난 건을 보는 읽기 전용 조회")
+@Tag(name = "[어드민] 정산 관리", description = "결제대행사(PG) 정산 요약 · 결제 기록과 어긋난 건 조회, 어긋난 건을 직접 확인하고 닫기")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -72,5 +82,23 @@ public class SettlementAdminController {
     ) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .body(Response.success(mismatchUseCase.search(new SettlementMismatchSearchCommand(status, type, from, to, page, size))));
+    }
+
+    @Operation(summary = "정산 불일치 직접 해소", description = "운영자가 PG 정산서 등으로 직접 확인한 불일치를 \"직접 확인 후 해소\"로 닫는다. 사유(reason)는 필수이고 앞뒤 공백을 뺀 뒤 1~500자다. "
+        + "닫은 관리자 · 시각 · 사유와 그때 본 금액이 해소 이력으로 남고, 같은 금액이 다음 대사에서 다시 나와도 다시 열지 않는다(금액이 달라지면 다시 열린다). "
+        + "닫힌 뒤의 불일치 한 건을 돌려준다. 대표 관리자만(SETTLEMENT_MANAGE). "
+        + "없는 불일치 404(SETTLEMENT_005), 이미 해결됨 409(SETTLEMENT_006), 읽은 뒤 대사 · 다른 운영자가 먼저 바꿈 409(SETTLEMENT_007), "
+        + "사유 없음 · 공백만 400(SETTLEMENT_115) · 500자 초과 400(SETTLEMENT_116) · 제어 문자 400(SETTLEMENT_117), 양수가 아닌 아이디 400(SETTLEMENT_114).")
+    @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
+    @AdminAudited(action = "SETTLEMENT_MISMATCH_RESOLVE")
+    @PostMapping("/mismatches/{mismatchId}/resolve")
+    public ResponseEntity<Response<SettlementMismatchAdminItem>> resolveMismatch(
+        @AuthenticationPrincipal MemberPrincipal admin,
+        @Parameter(description = "불일치 아이디", example = "4611686018427387904")
+        @PathVariable @Positive(message = SettlementValidationMessage.RESOLVE_MISMATCH_ID_POSITIVE) long mismatchId,
+        @RequestBody @Valid SettlementMismatchResolveRequest request
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(Response.success(mismatchUseCase.resolve(new SettlementMismatchResolveCommand(mismatchId, admin.memberId(), request.reason()))));
     }
 }
