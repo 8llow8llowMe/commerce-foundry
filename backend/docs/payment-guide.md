@@ -648,7 +648,7 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
     `cancellation refund confirmed by admin without PG call. claimId=…, orderId=…, paymentId=…, previousFailureCode=…, adminId=…` 와
     감사 행위 `CLAIM_REFUND_CONFIRM` 이 수동 확정 목록의 근거다. PG 거래 내역에서 그 결제의 취소가 실제로 있는지 대조한다(§10).
   - 결제 쪽 장부를 order 의 확정에 맞추는 정합(취소 원장 · 결제 상태 반영)은 #693 이다. PR A 는 원장 상태 · 두 합계 · 이중 환불 차단을 준비했고(아래
-    "취소 원장 상태와 두 합계"), PR B 는 받는 쪽 기록 명령(아래 "외부 확인 환불 기록 명령")을 더했다. **order 의 호출은 아직 없다**(#693 order 2단계 —
+    "취소 원장 상태와 두 합계"), PR B 는 받는 쪽 기록 명령(아래 "외부 확인 환불 기록 명령")을 더했다. **order 의 호출 계층은 있으나(#693 PR-1) 흐름 연결은 #693 PR-2 다**(order 2단계 —
     payment 를 먼저 부르고 order 를 나중에 커밋한다). 그 전까지 결제 어드민의 환불 실패 표시는 "order 수동 확정 여부"를 모른다.
 
 ### 부분 취소 가능 여부 (#684 PR-3b)
@@ -726,7 +726,7 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
 #### 외부 확인 환불 기록 명령 (#693 PR B)
 
 `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/external-refund` — `SERVICE_order-service` 만(`@Hidden`). order 어드민이 환불 실패 클레임을
-수동 환불 확정하기 **전에** 부른다(order 2단계 — payment 먼저, order 커밋 나중, outbox 없음. 호출 구현은 아직 없다).
+수동 환불 확정하기 **전에** 부른다(order 2단계 — payment 먼저, order 커밋 나중, outbox 없음. order 호출 계층은 #693 PR-1, 흐름 연결은 PR-2).
 
 - **본문** `{orderId, amount, currency, channel}` — 주문 · 금액 · 통화는 접수 때 클레임에 저장한 값이다(`orderId` 는 문자열로 보내도 된다).
   `channel` 은 운영자가 신고한 경로 `PG`(상점관리자 콘솔 환불) | `OFF_PG`(계좌 송금 등)이고, 없거나 그 밖의 값(소문자 포함)이면 400 `PAYMENT_124` 다.
