@@ -43,6 +43,9 @@
 | `server` | 그 밖 | `message` 표시 |
 
 - `message` 는 서버 `resultMessage` 가 있으면 그것, 없으면 kind 별 기본 문구다.
+  단 서버 문구가 기술 용어인 공통 코드(`TECHNICAL_MESSAGE_CODES` — 경로 없음 `COMMON_001` · `GATEWAY_001` · `BFF_001`,
+  `COMMON_002` 메서드 · `COMMON_003` 본문 형식)는 kind 기본 문구로 바꾼다(#902). `code` 는 그대로라 코드 판정은 영향이 없다.
+  화면이 `message` 를 그대로 보여도 고객 · 운영자에게 "경로" 같은 기술 문구가 나가지 않는다.
 - 요청을 취소하면(`signal` abort) `ApiError` 가 아니라 취소 reason(기본 `AbortError`)이 그대로 던져진다.
   응답 본문을 읽는 중에 취소돼도 같다. 오류 안내를 띄우지 않는다.
 - `retryAfterSec` 은 429 의 `Retry-After`(초)다. 헤더가 없거나 읽을 수 없으면 `null`, 429 가 아니면 항상 `null` 이다.

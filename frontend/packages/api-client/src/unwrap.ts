@@ -1,4 +1,4 @@
-import { ApiError, classifyFailure } from './api-error';
+import { ApiError, classifyFailure, TECHNICAL_MESSAGE_CODES } from './api-error';
 import { isApiEnvelope } from './envelope';
 import { parseRetryAfter } from './retry-after';
 
@@ -20,11 +20,13 @@ export async function unwrap<T>(response: Response): Promise<T> {
   if (dataHeader.success && response.ok) return dataBody as T;
 
   const kind = classifyFailure(response.status, dataHeader);
+  const technical =
+    dataHeader.resultCode !== null && TECHNICAL_MESSAGE_CODES.has(dataHeader.resultCode);
   throw new ApiError(
     kind,
     response.status,
     dataHeader.resultCode,
-    dataHeader.resultMessage,
+    technical ? null : dataHeader.resultMessage,
     dataHeader.fieldErrors ?? [],
     kind === 'rateLimited' ? parseRetryAfter(response.headers.get('retry-after')) : null,
   );
