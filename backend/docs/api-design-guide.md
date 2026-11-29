@@ -2438,6 +2438,8 @@ POST .../{id}/messages만 공개한다. 기존 CUSTOMER JWT 또는 기존 X-Supp
 POST는 소문자 canonical UUID Idempotency-Key와 {content}를 받고 신규·재생 모두 200이다.
 Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/hasNext/nextCursor/lastSeq이며 다음 입력은 nextCursor다.
 기존 메시지/커서 정책과 오류는 support-conversation-guide.md를 따른다.
+상담원 연결 요청 `POST .../{id}/handoff` 와 취소 `POST .../{id}/handoff/cancel`(#471)은 본문 · 멱등 키 없이 200 + 대화 Detail 을 돌려준다.
+이미 목표 쪽 상태면 무변경 200, 종료 · 수락된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다. 판정 순서는 support-conversation-guide.md "상담원 이관 상태 머신".
 필수 support-write 제한의 보호 설정 부재/Redis 장애는 503, 실제 초과만 429 + Retry-After다.
 게스트 발급은 아래 B2b-1 절, 대화 생성(B2b-2)·WebSocket(C)은 후속이다. FE #223 계약 검토자는 seonghoho다.
 
