@@ -91,7 +91,7 @@ class ProductAdminFacadeTest {
             attachments(), new TestTransactionManager(null), categoryProcessor, productAdminQueryProcessor, new ProductAdminPresenter(), productAdminDetailProcessor,
             productWriteProcessor, new ProductDescriptionSanitizer(), org.mockito.Mockito.mock(
             com.commercefoundry.domainlayer.product.application.service.processor.ProductImageUploadProcessor.class),
-            productDeleteProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductHeaderUpdateProcessor.class),
+            productDeleteProcessor, headerUpdate,
             productCategoryUpdateProcessor,
             productAdminAuditProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductPricingUpdateProcessor.class),
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductImagesPrepareProcessor.class),
@@ -99,6 +99,80 @@ class ProductAdminFacadeTest {
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductOptionsUpdateProcessor.class),
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor.class),
             new com.commercefoundry.domainlayer.product.application.service.processor.ProductFromDraftProcessor(), draftApply);
+    }
+
+    @Mock
+    private com.commercefoundry.domainlayer.product.application.service.processor.ProductHeaderUpdateProcessor headerUpdate;
+
+    private static com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand toProductCommand(long productId, long version) {
+        return new com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand(5L, 100L, productId, version, "새 저고리", null,
+            "<p>본문</p><script>alert(1)</script>", java.util.Set.of());
+    }
+
+    @Test
+    @DisplayName("기존 상품 적용(#797) — 판정 → 한 트랜잭션에서 초안 적용 기록을 먼저 쓰고 정제한 문구로 상품을 바꾼다. 응답은 상품 수정 모양이고 성공을 감사로 남긴다")
+    void applyDraftToProductMarksDraftFirst() {
+        given(draftApply.prepareForProduct(5L, java.util.Set.of())).willReturn(draft(
+            com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null));
+        given(headerUpdate.replaceText(7L, 3L, "새 저고리", null, "<p>본문</p>")).willReturn(detailInfo(7L));
+
+        var response = facade.applyDraftToProduct(toProductCommand(7L, 3L));
+
+        assertThat(response.product().productId()).isEqualTo("7");
+        assertThat(response.descriptionHtmlSanitized()).isTrue();
+        InOrder order = inOrder(draftApply, headerUpdate);
+        order.verify(draftApply).prepareForProduct(5L, java.util.Set.of());
+        order.verify(draftApply).markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(100L),
+            org.mockito.ArgumentMatchers.matches("[0-9a-f]{64}"));
+        order.verify(headerUpdate).replaceText(7L, 3L, "새 저고리", null, "<p>본문</p>");
+        verify(productAdminAuditProcessor).productDraftAppliedToProduct(100L, 5L, true);
+        verify(productAdminAuditProcessor, never()).productUpdated(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    @DisplayName("기존 상품 적용 재시도 — 이미 적용한 초안이면 같은 요청인지 확인하고 지금 상품을 돌려준다. 상품을 다시 바꾸지 않는다")
+    void applyDraftToProductReplays() {
+        var applied = draft(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.APPLIED,
+            new com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftApplication(7L, 100L, java.time.Instant.parse("2026-11-02T00:00:00Z"),
+                "b".repeat(64)));
+        given(draftApply.prepareForProduct(5L, java.util.Set.of())).willReturn(applied);
+        given(productAdminDetailProcessor.getProduct(7L)).willReturn(detailInfo(7L));
+
+        assertThat(facade.applyDraftToProduct(toProductCommand(7L, 3L)).product().productId()).isEqualTo("7");
+        verify(draftApply).requireSameRequest(org.mockito.ArgumentMatchers.eq(applied), org.mockito.ArgumentMatchers.matches("[0-9a-f]{64}"));
+        verify(draftApply, never()).markApplied(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyLong(), any());
+        verifyNoInteractions(headerUpdate);
+    }
+
+    @Test
+    @DisplayName("기존 상품 적용 — 버전이 다르면 PRODUCT_010(409) 그대로이고, 다시 읽어도 초안이 적용되지 않았으면(같이 롤백) 실패 감사를 남긴다")
+    void applyDraftToProductVersionConflict() {
+        var ready = draft(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null);
+        given(draftApply.prepareForProduct(5L, java.util.Set.of())).willReturn(ready);
+        given(headerUpdate.replaceText(7L, 2L, "새 저고리", null, "<p>본문</p>"))
+            .willThrow(new ProductException(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT));
+        given(draftApply.current(5L)).willReturn(ready);
+
+        assertThatThrownBy(() -> facade.applyDraftToProduct(toProductCommand(7L, 2L))).isInstanceOfSatisfying(ProductException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT));
+        verify(draftApply, never()).requireSameRequest(any(), any());
+        verify(productAdminAuditProcessor).productDraftAppliedToProduct(100L, 5L, false);
+    }
+
+    @Test
+    @DisplayName("기존 상품 적용 hash — 대상 상품 · 버전 · 문구 · 확인 속성이 다르면 다른 요청이고, 새 상품 적용 hash 와도 다르다. 명령 문자열에 상세설명을 싣지 않는다")
+    void applyToProductHashSeparatesTargets() {
+        var hashes = new com.commercefoundry.domainlayer.product.application.service.processor.ProductFromDraftProcessor();
+        String base = hashes.requestHash(toProductCommand(7L, 3L));
+        assertThat(base).matches("[0-9a-f]{64}").isEqualTo(hashes.requestHash(toProductCommand(7L, 3L)));
+        assertThat(hashes.requestHash(toProductCommand(8L, 3L))).isNotEqualTo(base);
+        assertThat(hashes.requestHash(toProductCommand(7L, 4L))).isNotEqualTo(base);
+        assertThat(hashes.requestHash(new com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand(5L, 100L, 7L, 3L,
+            "새 저고리", null, "<p>본문</p><script>alert(1)</script>", java.util.Set.of("MATERIALS")))).isNotEqualTo(base);
+        assertThat(hashes.requestHash(createCommand("<p>본문</p><script>alert(1)</script>"), List.of(), java.util.Set.of())).isNotEqualTo(base);
+        assertThat(toProductCommand(7L, 3L).toString()).doesNotContain("본문").doesNotContain("script");
     }
 
     private com.commercefoundry.persistence.util.SnowflakeIdGenerator idGenerator() {

@@ -196,6 +196,8 @@ class ProductAdminAuditProcessorTest {
         processor.productDraftRegenerated(ACTOR, 41, false);
         processor.productDraftApplied(ACTOR, 41, true);
         processor.productDraftApplied(ACTOR, 41, false);
+        processor.productDraftAppliedToProduct(ACTOR, 41, true);
+        processor.productDraftAppliedToProduct(ACTOR, 41, false);
 
         assertThat(lines()).containsExactly(
             "action=STOCK_ADJUST actorMemberId=" + ACTOR + " target=sku:31 result=SUCCESS",
@@ -211,7 +213,9 @@ class ProductAdminAuditProcessorTest {
             "action=PRODUCT_DRAFT_REGENERATE actorMemberId=" + ACTOR + " target=product-draft:41 result=SUCCESS",
             "action=PRODUCT_DRAFT_REGENERATE actorMemberId=" + ACTOR + " target=product-draft:41 result=FAILURE",
             "action=PRODUCT_DRAFT_APPLY actorMemberId=" + ACTOR + " target=product-draft:41 result=SUCCESS",
-            "action=PRODUCT_DRAFT_APPLY actorMemberId=" + ACTOR + " target=product-draft:41 result=FAILURE"
+            "action=PRODUCT_DRAFT_APPLY actorMemberId=" + ACTOR + " target=product-draft:41 result=FAILURE",
+            "action=PRODUCT_DRAFT_APPLY_TO_PRODUCT actorMemberId=" + ACTOR + " target=product-draft:41 result=SUCCESS",
+            "action=PRODUCT_DRAFT_APPLY_TO_PRODUCT actorMemberId=" + ACTOR + " target=product-draft:41 result=FAILURE"
         );
     }
 }

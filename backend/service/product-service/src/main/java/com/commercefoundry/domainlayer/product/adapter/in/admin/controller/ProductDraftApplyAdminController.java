@@ -3,7 +3,9 @@ package com.commercefoundry.domainlayer.product.adapter.in.admin.controller;
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.request.ProductDraftApplyRequest;
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.request.ProductDraftApplyToProductRequest;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductCreateAdminResponse;
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse;
 import com.commercefoundry.domainlayer.product.application.exception.ProductValidationMessage;
 import com.commercefoundry.domainlayer.product.application.port.in.ProductAdminUseCase;
 import com.commercefoundry.security.audit.AdminAudited;
@@ -56,5 +58,25 @@ public class ProductDraftApplyAdminController {
         @RequestBody @Valid ProductDraftApplyRequest request
     ) {
         return ResponseEntity.ok(Response.success(productAdminUseCase.applyDraft(request.toCommand(draftId, member.memberId()))));
+    }
+
+    @Operation(
+        summary = "초안을 기존 상품에 적용",
+        description = "검토 대기(READY) 초안을 운영자가 검토한 국문 상품명 · 요약 · 상세설명으로 이미 등록된 상품에 덮어쓴다(200, 응답은 상품 기본 정보 수정과 같은 모양). "
+            + "판매 상태 · 공개 여부 · 영문 문구 · 가격 · 재고 · 옵션 · 카테고리 · 이미지는 바꾸지 않는다. version 은 운영자가 보고 있던 상품 버전이고, 그 사이 상품이 바뀌었으면 "
+            + "409(PRODUCT_010)이며 초안도 검토 대기로 남는다. result.unconfirmedFacts 의 속성은 모두 confirmedFacts 로 확인해야 한다(아니면 400 PRODUCT_DRAFT_062). "
+            + "같은 본문을 다시 보내면 상품을 다시 바꾸지 않고 지금 상품을 돌려주며, 다른 상품 · 다른 본문이거나 이미 새 상품으로 적용한 초안이면 409(PRODUCT_DRAFT_061)다. "
+            + "검토 대기가 아니면 409(PRODUCT_DRAFT_060), 보관 기간이 지났으면 409(PRODUCT_DRAFT_022), 다른 변경과 겹치면 409(PRODUCT_DRAFT_025), "
+            + "상품이 없으면 404(PRODUCT_001), AI 기능이 꺼져 있으면 400(PRODUCT_DRAFT_050)이다."
+    )
+    @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
+    @AdminAudited(action = "PRODUCT_DRAFT_APPLY_TO_PRODUCT")
+    @PostMapping("/{draftId}/apply-to-product")
+    public ResponseEntity<Response<ProductHeaderUpdateAdminResponse>> applyToProduct(
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "초안 아이디") @PathVariable @Positive(message = ProductValidationMessage.DRAFT_APPLY_INVALID) long draftId,
+        @RequestBody @Valid ProductDraftApplyToProductRequest request
+    ) {
+        return ResponseEntity.ok(Response.success(productAdminUseCase.applyDraftToProduct(request.toCommand(draftId, member.memberId()))));
     }
 }

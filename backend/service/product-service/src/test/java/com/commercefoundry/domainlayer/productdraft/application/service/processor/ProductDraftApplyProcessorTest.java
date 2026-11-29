@@ -118,6 +118,30 @@ class ProductDraftApplyProcessorTest {
     }
 
     @Test
+    @DisplayName("기존 상품 적용 판정(#797) — 문구만 옮기므로 이미지 고정 · 대체 텍스트 수는 보지 않고, 미확인 속성 · 만료 · 기능 닫힘 · 적용됨 재생은 같다")
+    void prepareForProduct() {
+        var candidate = new ProductDraftCandidate(new ProductDraftCandidate.Suggestion("저고리", "설명", List.of(), "제목", "소개", List.of()),
+            List.of(ProductDraftCandidate.UnconfirmedFact.MATERIALS), List.of());
+        ProductDraftImage unpinned = new ProductDraftImage("https://cdn.example.com/media/a.png", ProductDraftImageType.THUMBNAIL, null, null, null);
+        ProductDraft unpinnedReady = new ProductDraft(5L, ProductDraftStatus.READY, 100L, FACTS, List.of(unpinned), null, null, NOW.plusSeconds(60),
+            NOW.minusSeconds(600), new ProductDraftGeneration(1, 100L, NOW.minusSeconds(300), HASH, 9L), candidate, null, null);
+        stored(unpinnedReady);
+        assertThat(processor(true).prepareForProduct(5L, Set.of("MATERIALS"))).isEqualTo(unpinnedReady);
+        assertCode(() -> processor(true).prepare(5L, Set.of("MATERIALS"), 1), ProductDraftErrorCode.GENERATION_SOURCE_MISSING);
+
+        assertCode(() -> processor(true).prepareForProduct(5L, Set.of()), ProductDraftErrorCode.APPLY_FACTS_UNCONFIRMED);
+        assertCode(() -> processor(false).prepareForProduct(5L, Set.of("MATERIALS")), ProductDraftErrorCode.GENERATION_START_DISABLED);
+
+        stored(draft(ProductDraftStatus.READY, NOW, List.of(), null));
+        assertCode(() -> processor(true).prepareForProduct(5L, Set.of()), ProductDraftErrorCode.DRAFT_EXPIRED);
+
+        ProductDraft applied = draft(ProductDraftStatus.APPLIED, NOW.minusSeconds(1), List.of(ProductDraftCandidate.UnconfirmedFact.MATERIALS),
+            new ProductDraftApplication(77L, 300L, NOW.minusSeconds(100), "b".repeat(64)));
+        stored(applied);
+        assertThat(processor(true).prepareForProduct(5L, Set.of())).isEqualTo(applied);
+    }
+
+    @Test
     @DisplayName("적용 기록 — DB 에서 다시 읽어 검토 대기 → 적용으로 저장한다(마이크로초 시각)")
     void marksApplied() {
         stored(ready());
