@@ -230,6 +230,25 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
 **켜는 순서**: ① R1 · R2 운영 DDL 적용 → ② product 배포(게이트 OFF) → ③ 업무 결정 값 확인 후 `REORDER_SUGGESTION_ENABLED=true` 로 재기동 →
 ④ 첫 계산은 5분 뒤, 목록의 `calculatedAt` 확인. 롤백은 게이트 OFF(마지막 스냅숏은 남아 `stale=true` 로 보인다).
 
+## 고객 재입고 알림 신청 (③-1)
+
+로그인 고객이 품절 옵션(SKU)에 재입고 알림을 신청 · 취소한다. product 는 **신청만 저장**한다 — 발송 · 마케팅 수신 동의 판정 · 야간 제한은 operations(#230) 몫이고,
+입고 때 신청자에게 트리거 이벤트를 내는 것은 ③-2(#230 C1 트리거 계약 머지 뒤)다.
+
+| API (`hasRole('CUSTOMER')`) | 내용 |
+|-----------------------------|------|
+| `PUT /api/v1/products/{productId}/restock-alerts/{skuId}` | 신청. 이미 신청했으면 처음 신청을 그대로 돌려준다(멱등, 재고가 바뀌었어도) |
+| `DELETE /api/v1/products/{productId}/restock-alerts/{skuId}` | 내 신청 취소. 없어도 200 |
+| `GET /api/v1/products/{productId}/restock-alerts` | 이 상품에서 내가 신청한 옵션 목록(SKU 아이디 순, 상품 상세 버튼 상태) |
+
+- 응답 `{productId, skuId, subscribedAt}`(목록은 `{subscriptions:[…]}`), 아이디는 문자열. 회원 아이디는 토큰에서만 받고 응답 · 로그에 싣지 않는다.
+- 새 신청 조건: 노출 상품(숨김 · 삭제 404 `RESTOCK_ALERT_001`) · 그 상품의 옵션(404 `002`) · 상품과 옵션 모두 판매 중(판매 종료 409 `003`) ·
+  재고 관리 옵션이고 판매 가능 0(재고 행이 없으면 품절, 무제한 · 재고 있음 409 `004`) · 회원당 신청 100개 미만(409 `005`). 검증 `RESTOCK_ALERT_101~102`.
+- 저장: `product.restock_alert_subscription`(아이디 Snowflake, 회원 · SKU, 유니크 `(member_id, sku_id)`, 인덱스 `sku_id`). 같은 회원 × 옵션 동시 신청은 유니크 키로
+  한 행만 남고, 진 쪽은 새 읽기 트랜잭션으로 이긴 신청을 돌려준다. 재고는 읽기만 하고 잠그거나 바꾸지 않는다. 이름 · 연락처 · 이메일은 저장하지 않는다.
+- ③-2 예정: 재고 조정으로 판매 가능 0 → 양수가 되면 그 SKU 신청자마다 `<ns>.product.marketing-trigger` 에 시나리오 `RESTOCK` 을 outbox 로 내고,
+  같은 트랜잭션에서 신청 행을 지운다. 대상 키는 `sku:<skuId>:s:<신청 아이디>` 라 다시 품절 → 재신청하면 새 알림이 된다(operations 유니크 키에 막히지 않음).
+
 ## 검증 범위
 
 H2 웹 흐름은 실제 저장·교체·해제, 정책 변경 전후 재고 수량 보존, ADMIN 인가 및 검증 오류 봉투를 확인한다.
