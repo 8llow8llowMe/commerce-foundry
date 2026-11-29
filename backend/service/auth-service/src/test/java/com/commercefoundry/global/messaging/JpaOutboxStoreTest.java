@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.commercefoundry.global.config.AuthServiceFeaturesConfig;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.messaging.support.OutboxStoreContract;
+import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Clock;
@@ -42,7 +43,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false",
     "eureka.client.enabled=false"
 })
-@Import({AuthServiceFeaturesConfig.class, JpaOutboxStore.class, JpaOutboxStoreTest.OutboxStoreTestConfig.class})
+// auth 리포지토리 일부가 Querydsl(JPAQueryFactory)을 쓴다 — 슬라이스가 모든 리포지토리를 만들므로 다른 auth 슬라이스 시험처럼 함께 넣는다
+@Import({AuthServiceFeaturesConfig.class, QuerydslConfigurer.class, JpaOutboxStore.class, JpaOutboxStoreTest.OutboxStoreTestConfig.class})
 class JpaOutboxStoreTest extends OutboxStoreContract {
 
     @Container
