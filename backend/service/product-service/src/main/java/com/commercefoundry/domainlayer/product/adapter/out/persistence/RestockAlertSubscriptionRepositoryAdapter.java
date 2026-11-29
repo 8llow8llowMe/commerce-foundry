@@ -1,9 +1,11 @@
 package com.commercefoundry.domainlayer.product.adapter.out.persistence;
 
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.RestockAlertSubscriptionEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.RestockAlertSubscriptionRepository;
 import com.commercefoundry.domainlayer.product.application.mapper.RestockAlertSubscriptionMapper;
 import com.commercefoundry.domainlayer.product.application.port.out.RestockAlertSubscriptionRepositoryPort;
 import com.commercefoundry.domainlayer.product.domain.model.RestockAlertSubscription;
+import jakarta.persistence.EntityManager;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +17,7 @@ public class RestockAlertSubscriptionRepositoryAdapter implements RestockAlertSu
 
     private final RestockAlertSubscriptionRepository repository;
     private final RestockAlertSubscriptionMapper mapper;
+    private final EntityManager entityManager;
 
     @Override
     public Optional<RestockAlertSubscription> findByMemberAndSku(long memberId, long skuId) {
@@ -31,9 +34,15 @@ public class RestockAlertSubscriptionRepositoryAdapter implements RestockAlertSu
         return repository.findAllByMemberIdAndProductId(memberId, productId).stream().map(mapper::toDomain).toList();
     }
 
+    /**
+     * 저장 직후 DB 에서 다시 읽는다. 감사 리스너가 채운 생성 시각은 메모리에서 나노초까지 있지만 칸은 마이크로초라,
+     * 그대로 돌려주면 첫 응답과 재신청(DB 값) 응답의 신청 시각이 달라진다.
+     */
     @Override
     public RestockAlertSubscription insert(RestockAlertSubscription subscription) {
-        return mapper.toDomain(repository.saveAndFlush(mapper.toEntity(subscription)));
+        RestockAlertSubscriptionEntity saved = repository.saveAndFlush(mapper.toEntity(subscription));
+        entityManager.refresh(saved);
+        return mapper.toDomain(saved);
     }
 
     @Override
