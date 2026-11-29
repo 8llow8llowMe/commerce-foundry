@@ -645,6 +645,12 @@ product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_
 사람이 먼저 적용한 뒤 product 를 배포한다(`ddl-auto=none`, dev 는 `update` 가 만든다). 기능 플래그 · 새 Vault 비밀 · 기존 데이터 변환은 없다.
 테이블이 없으면 재주문 설정 API 만 실패하고 다른 재고 경로는 영향이 없다. 롤백은 이전 이미지 재배포이며 테이블은 남겨도 무해하다.
 
+### 재주문 추천 스냅숏 테이블 (#229 ② R2)
+
+product 스키마 스냅숏에서 신규 `product.reorder_suggestion`(PK `sku_id`, CHECK 3개 + enum CHECK 2개)과 `product.reorder_snapshot_state`
+(PK `name`, 단일 행 `DEFAULT`, CHECK 2개)의 `create table` · 제약 · 주석만 사람이 먼저 적용한 뒤 product 를 배포한다(`ddl-auto=none`).
+R2 에는 재계산을 부르는 실행 경로가 없어 배포만으로 테이블을 쓰지 않는다. 주기 실행 · 기능 플래그는 R3 에서 켠다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
+
 ### DLT 알림 활성화 (#477 A2)
 
 operations 스키마 스냅숏에서 신규 `operations.dlt_alert_state`·`operations.dlt_partition_checkpoint` DDL만 추출해 `DLT_ALERT_ENABLED=true` 활성화 전에 적용한다. `ddl-auto=none`은 테이블을 만들지 않는다. 실제 프로세스에 `MESSAGING_ENABLED=true`·올바른 `KAFKA_NAMESPACE`도 주입한다. 기존 네 DLT와 주문 결제 회신 DLT 두 토픽의 READ/DESCRIBE, namespace가 붙은 `operations.dlt-alerts` 그룹 READ ACL, auth A1 활성 관리자 API·operations internal 서비스 토큰 허용을 확인한다. 두 회신 DLT 토픽은 #308 C3c 배포 시 생성돼야 하며, 없으면 DLT 알림 활성 상태의 operations 기동이 실패한다. 새 비밀 키는 없다. 허용 목록·재시도·롤백·상한·토픽 재생성 대응은 [anomaly-notifications.md](anomaly-notifications.md)를 따른다.
