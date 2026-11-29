@@ -102,7 +102,8 @@ public enum OrderErrorCode {
     /** 결제 반영 기록이 없다. 현재 주문의 존재 · 상태와는 별개다 (#308 C1a). */
     ORDER_PAYMENT_RESULT_NOT_FOUND("ORDER_028", "저장된 결제 반영 결과가 없습니다.", HttpStatus.NOT_FOUND),
     RETURN_ITEM_INVALID("ORDER_029", "반품 항목이 주문에 없거나 중복되었습니다.", HttpStatus.BAD_REQUEST),
-    RETURN_QUANTITY_EXCEEDED("ORDER_030", "이미 접수한 반품을 포함하면 주문 수량을 넘습니다.", HttpStatus.CONFLICT),
+    /** 반품 가능 수량(주문 − 거절 밖 취소 − 거절 밖 반품, #684 PR-3)을 넘는다 — 결제 뒤 일부 취소한 수량도 빠지므로 문구에 취소를 함께 적는다(#684 PR-4b). */
+    RETURN_QUANTITY_EXCEEDED("ORDER_030", "이미 취소했거나 반품을 접수한 수량을 포함하면 주문 수량을 넘습니다. 남은 수량을 확인해 주세요.", HttpStatus.CONFLICT),
     RETURN_KEY_REUSED("ORDER_031", "같은 Idempotency-Key 로 다른 반품을 요청할 수 없습니다.", HttpStatus.CONFLICT),
     NOT_FOUND_CLAIM("ORDER_032", "존재하지 않는 클레임입니다.", HttpStatus.NOT_FOUND),
     /** 결제 완료 계열 주문인데 결제 반영 기록(order_payment PAID)이 없다 — 데이터 이상이라 취소를 접수하지 않는다 (#16 PR-2). */
@@ -166,7 +167,6 @@ public enum OrderErrorCode {
     /** 결제 후 부분 취소 (#684) — 요청의 {@code expectedRefundAmount} 가 서버가 다시 계산한 환불액과 다르다 — 그 사이 다른 취소가 정산됐다. 미리보기를 다시 받는다. */
     PARTIAL_CANCELLATION_REFUND_CHANGED("ORDER_051", "환불 예정 금액이 바뀌었습니다. 환불 금액을 다시 확인한 뒤 취소해 주세요.", HttpStatus.CONFLICT),
     /**
-     * 결제 후 취소 거절 (#17 A4) — payment 무환불 판정이 "이 클레임으로 환불이 확정됐다(REFUNDED)"고 답했다. order 는 환불 실패인데 결제는 환불된, 이미 갈라진 상태라
      * 결제 후 취소 거절 (#17 A4) — payment 무환불 판정이 "이 클레임으로 환불이 확정됐다(REFUNDED)"고 답했다. order 는 환불 실패인데 결제는 환불된, 이미 갈라진 상태라
      * 거절하면 돈이 나간 주문이 다시 출고된다. 대표는 결제 관리 화면에서 환불을 확인하고 환불 완료로 확정한다(warn 로그).
      */
