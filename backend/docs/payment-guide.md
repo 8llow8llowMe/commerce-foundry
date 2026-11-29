@@ -624,7 +624,8 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   - **한계 — 같은 결제에 다른 claimId 의 `PENDING` 이 있으면 409 `PAYMENT_016`** (아래 판정 순서) — 앞선 반품의 결과 미확인이 남은 결제의 다음 반품은 결제사 종결
     거절처럼 `REFUND_FAILED`(`PAYMENT_016`)로 닫힌다. order 는 같은 주문에 `APPROVED` · `REFUND_FAILED` 반품이 있으면 승인을 받지 않아(B2c-2, 409 `ORDER_043`) 정상 흐름에서는
     겹치지 않지만, 반품 수동 확정 뒤 payment 원장이 `PENDING` 으로 남는 경우(#693 PR B + order 호출 전)는 연쇄될 수 있다.
-  - 이미 환불된 claimId 의 재요청은 PG 없이 200 이다 — 반품 환불 기록이 주문 잠금에서 져 503 `ORDER_036` 으로 끝난 뒤 스케줄러가 같은 클레임을 다시 보낼 때의 수습 경로다.
+  - 이미 환불된 claimId 의 재요청은 PG 없이 200 이다 — 취소 · 반품 환불 기록이 주문 잠금에서 짧은 재시도(50 · 100 · 200ms, #788)까지 져 503 `ORDER_036` 으로 끝난 뒤
+    스케줄러가 같은 클레임을 다시 보낼 때의 수습 경로다. 잠금 경합은 환불 시도 횟수로 세지 않는다.
   - `LATE_APPROVED` 결제는 대상이 아니다 — 반품의 결제 아이디는 order 의 결제 완료 기록(`order_payment` `PAID`)에서 오고, `LATE_APPROVED` 는 주문에 반영하지 않는다(§6).
     order 가 사전 차단할 필요가 없다.
 - **타임아웃 · 서킷** — `paymentCancelClient`(contextId) read timeout **10초**(PG 취소 대기, 조회 3초와 따로), 서킷 `payment-cancellation` 은 조회 서킷

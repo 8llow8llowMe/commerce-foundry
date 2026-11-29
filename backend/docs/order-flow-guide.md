@@ -209,7 +209,7 @@ PR 분할과 이 절의 범위:
   결제 대조(`ORDER_034`)는 `정산된 취소 환불 합 + 이번 환불 = 승인 금액`이다(망원 합). 결제 완료 주문에 열린 취소가 있거나 수량 초과 · 남은 수량 없음이면
   데이터 이상으로 `ORDER_034` 다. 예: A 40,000 · B 10,000 × 2(무료배송, 결제 60,000)에서 A 부분 취소 37,000(B 20,000 이 기준 아래라 배송비 3,000 재부과) 뒤
   전체 취소는 B × 2 · 23,000 이고, 재고는 그 클레임 항목(B × 2)만 복원한다(claimId 멱등).
-- **환불 확정 반영(tx2)** — 주문 NOWAIT 잠금 → `markConfirmedRefund` → 판정 입력(위) → `outcome` → `settleCancellation` → 바뀌었으면 `SERVICE` 이력
+- **환불 확정 반영(tx2)** — 주문 NOWAIT 잠금(지면 짧은 재시도 3번 뒤 503 `ORDER_036`, #788 — §5) → `markConfirmedRefund` → 판정 입력(위) → `outcome` → `settleCancellation` → 바뀌었으면 `SERVICE` 이력
   (`OrderStatusHistory#cancellationSettled` — 전량 `CANCELLATION_REFUNDED`, 일부 `PARTIAL_CANCELLATION_REFUNDED`). 주문이 취소 요청 · 취소 완료가 아니거나 정리가 불가능하면
   fail-closed(위). 운영자 로그는 클레임 저장이 이긴 뒤에만 남긴다 — 낡은 클레임으로 온 늦은 반영은 버전 대조에서 지고 로그 없이 재조회로 멈춘다.
   무판정 취소 완료 전이(`Order#completeCancellation`)와 그 이력(`cancellationRefunded`)은 없앴다 — 결제 후 취소의 취소 완료 · 결제 완료 복귀는 `settleCancellation` 만 한다.
@@ -1256,7 +1256,9 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
 
   - **트랜잭션 경계** — 접수(tx1) · 환불 결과 반영(tx2) · 복원 결과 반영(tx3)은 각각 짧은 트랜잭션이고 환불 · 복원 호출은 그 사이 트랜잭션 밖이다
     (`OrderCancellationProcessor` · `OrderCancellationPipelineProcessor`). 각 반영은 클레임 · 주문 `@Version` 으로 진 쪽을 가려 조용히 멈춘다(다른 워커가 처리).
-    tx2 의 환불 확정은 주문을 먼저 NOWAIT 으로 잠근다(#684 PR-2, §1-2) — 잠금에서 지면 503 `ORDER_036` 이고 같은 클레임으로 다시 보낸다. tx3 은 주문을 보지 않는다.
+    tx2 의 환불 확정은 주문을 먼저 NOWAIT 으로 잠근다(#684 PR-2, §1-2) — 잠금에서 지면 클레임을 다시 읽어 다른 쪽이 이미 기록했으면 재생으로 끝내고, 아니면
+    트랜잭션 밖에서 50 · 100 · 200ms 를 쉬며 최대 3번 다시 잡는다(#788 — 주문을 쥔 쪽은 같은 주문의 접수 · 재생 판정 · 반품 결정 같은 짧은 트랜잭션이다).
+    소진하면 503 `ORDER_036` 이고 같은 클레임으로 다시 보낸다. 잠금 경합은 환불 시도 횟수로 세지 않는다. tx3 은 주문을 보지 않는다.
     tx1 뒤 끊기면 클레임이 남아 재시도가 잇고, 원격 200 뒤 반영이 실패해도 같은 클레임으로 다시 부르면 payment · product 가 멱등 200 을 준다.
   - **재시도 · lease** — `attempt_count`(단계별, 환불 확정 때 0 으로) · `next_attempt_at`(대기 상태에만) · `failure_code`(종결 실패에만). 접수 · 환불 확정은
     `next_attempt_at = now + lease`(`order.cancellation.retry.lease`, 기본 2분)로 두어 요청이 직접 잇는 동안 스케줄러가 겹쳐 집지 않는다. 미확정이면
