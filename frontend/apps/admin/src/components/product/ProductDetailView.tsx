@@ -13,6 +13,7 @@ import {
   VIDEO_MEDIA,
   type AdminProductDetail,
 } from '@/lib/product/detail';
+import { contentBlockSummary } from '@/lib/product/content-blocks';
 import { productSectionHref, type ProductSection } from '@/lib/product/section';
 import { productEditHref } from '@/lib/product/update';
 import { ProductDeleteAction } from './ProductDeleteAction';
@@ -31,6 +32,7 @@ const SECTION_LINKS: [ProductSection, string][] = [
   ['images', '이미지 수정'],
   ['options', '옵션 · SKU 수정'],
   ['custom-order', '맞춤 제작 수정'],
+  ['content-blocks', '상세 콘텐츠 수정'],
 ];
 
 /**
@@ -364,6 +366,19 @@ export function ProductDetailView({
               </tbody>
             </table>
           </div>
+        )}
+      </Section>
+
+      <Section title="상세 콘텐츠">
+        {/* #810 배포 전 응답에는 칸이 없다 — 없으면 빈 목록으로 본다 */}
+        {(product.contentBlocks ?? []).length === 0 ? (
+          <Empty>등록된 상세 콘텐츠가 없습니다.</Empty>
+        ) : (
+          <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
+            {(product.contentBlocks ?? []).map((block) => (
+              <li key={block.blockId}>{contentBlockSummary(block)}</li>
+            ))}
+          </ol>
         )}
       </Section>
 

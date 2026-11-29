@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { comboKey, emptyProductForm, emptySku, skuRows } from '@/lib/product/create';
 import { OptionEditor } from './OptionEditor';
-import { SanitizedNotice, SANITIZED_MESSAGE } from './SanitizedNotice';
+import { SanitizedNotice, SANITIZED_BLOCKS_MESSAGE, SANITIZED_MESSAGE } from './SanitizedNotice';
 import { SkuTable } from './SkuTable';
 
 const groups = [{ id: 'a', name: '사이즈', values: ['S', 'M'] }];
@@ -82,5 +82,11 @@ describe('OptionEditor', () => {
 describe('SanitizedNotice', () => {
   it('정제 안내를 보인다', () => {
     expect(renderToStaticMarkup(<SanitizedNotice />)).toContain(SANITIZED_MESSAGE);
+  });
+
+  it('상세 콘텐츠를 정제했으면 그 안내를 보인다(#826)', () => {
+    const html = renderToStaticMarkup(<SanitizedNotice kind="blocks" />);
+    expect(html).toContain(SANITIZED_BLOCKS_MESSAGE);
+    expect(html).not.toContain(SANITIZED_MESSAGE);
   });
 });

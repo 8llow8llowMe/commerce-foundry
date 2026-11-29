@@ -4,7 +4,7 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { useId, type ReactNode } from 'react';
 import { errorSummary } from '@/lib/product/create-errors';
-import type { SectionSave } from '@/lib/product/use-section-save';
+import type { SectionState } from '@/lib/product/use-section-save';
 
 /** 상품 섹션 수정 화면의 머리(← 상품 상세 · 제목 · 설명) */
 export function SectionEditHeader({
@@ -38,7 +38,7 @@ export function SectionEditHeader({
 }
 
 /** 저장 실패 요약. 충돌 · 결과 모름이면 "최신 내용 불러오기" 를 함께 낸다 */
-export function SectionErrors({ section }: { section: SectionSave }) {
+export function SectionErrors({ section }: { section: SectionState }) {
   const summary = errorSummary(section.errors);
   return (
     <div id={section.summaryId} tabIndex={-1} className="outline-none">
@@ -81,7 +81,7 @@ export function SectionForm({
   onSave,
   children,
 }: {
-  section: SectionSave;
+  section: SectionState;
   onSave: () => void;
   /** 폼 제목(옵션 · SKU 화면처럼 한 화면에 폼이 여럿일 때) */
   title?: string;
@@ -142,7 +142,7 @@ function SectionSaveRow({
   label,
   cancelHref,
 }: {
-  section: SectionSave;
+  section: SectionState;
   unchanged: boolean;
   blocked: boolean;
   label: string;

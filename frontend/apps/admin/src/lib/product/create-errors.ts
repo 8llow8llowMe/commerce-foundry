@@ -322,6 +322,7 @@ const FIELD_LABELS: Record<string, string> = {
   optionGroups: '옵션',
   skus: 'SKU',
   customOrder: '맞춤 제작',
+  blocks: '상세 콘텐츠',
 };
 
 /**
