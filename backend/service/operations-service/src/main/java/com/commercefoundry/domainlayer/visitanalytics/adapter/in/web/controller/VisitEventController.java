@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.visitanalytics.adapter.in.web.controller;
 
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitAnalyticsHttpErrors;
+import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitEventFields;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitAnalyticsUseCase;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
@@ -11,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,7 +31,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
-@Tag(name = "방문 분석", description = "동의한 상품 상세 조회 수집")
+@Tag(name = "방문 분석", description = "동의한 상품 상세 조회 · 페이지 조회 · 체류 시간 수집")
 @RestController
 public class VisitEventController {
 
@@ -38,6 +41,10 @@ public class VisitEventController {
     private static final Pattern EVENT_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
     private static final Pattern PRODUCT_ID = Pattern.compile("[1-9][0-9]{0,18}");
     private static final Pattern BOT = Pattern.compile("bot|crawl|spider|slurp|headless|preview", Pattern.CASE_INSENSITIVE);
+    private static final Set<String> PAGE_VIEW_REQUIRED = Set.of("type", "eventId", "page", "landing", "consent");
+    private static final Set<String> PAGE_VIEW_ALLOWED =
+        Set.of("type", "eventId", "page", "landing", "consent", "referrerHost", "utmSource", "utmMedium", "utmCampaign");
+    private static final Set<String> DWELL_FIELDS = Set.of("type", "eventId", "page", "seconds", "consent");
     private final VisitAnalyticsUseCase useCase;
     private final ObjectReader reader;
     private final boolean enabled;
@@ -49,8 +56,10 @@ public class VisitEventController {
         this.enabled = enabled;
     }
 
-    @Operation(summary = "동의한 상품 상세 조회 수집",
-        description = "익명·회원 공통. UUID v4 eventId, 문자열 productId, PRODUCT_VIEW type, boolean consent를 받습니다. 본문은 최대 1KiB입니다.")
+    @Operation(summary = "동의한 방문 이벤트 수집",
+        description = "익명·회원 공통. type 은 PRODUCT_VIEW(eventId · productId · consent), PAGE_VIEW(eventId · page · landing · consent, "
+            + "선택 referrerHost · utmSource · utmMedium · utmCampaign), DWELL(eventId · page · seconds · consent)입니다. "
+            + "eventId 는 UUID v4, page 는 고정 페이지 종류입니다. 본문은 최대 1KiB입니다.")
     @PreAuthorize("permitAll()")
     @PostMapping("/api/v1/analytics/events")
     public ResponseEntity<Void> collect(HttpServletRequest request, @AuthenticationPrincipal MemberPrincipal member) throws IOException {
@@ -64,13 +73,27 @@ public class VisitEventController {
         }
 
         JsonNode event = readEvent(request);
-        JsonNode consent = event.path("consent");
-        if (!event.isObject() || event.size() != 4 || !consent.isBoolean() || !"PRODUCT_VIEW".equals(text(event, "type"))) {
+        if (!event.isObject()) {
             throw VisitAnalyticsHttpErrors.invalidEvent();
         }
-        String eventId = text(event, "eventId");
+        // 형식을 모두 검증한 뒤에 동의 · 제외 여부를 본다 — 미동의 · 봇 · 운영자도 형식이 틀리면 400 이다
+        switch (text(event, "type")) {
+            case "PRODUCT_VIEW" -> collectProductView(event, request, member);
+            case "PAGE_VIEW" -> collectPageView(event, request, member);
+            case "DWELL" -> collectDwell(event, request, member);
+            default -> throw VisitAnalyticsHttpErrors.invalidEvent();
+        }
+        return noContent();
+    }
+
+    private void collectProductView(JsonNode event, HttpServletRequest request, MemberPrincipal member) {
+        JsonNode consent = event.path("consent");
+        if (event.size() != 4 || !consent.isBoolean()) {
+            throw VisitAnalyticsHttpErrors.invalidEvent();
+        }
+        UUID eventId = eventId(event);
         String productId = text(event, "productId");
-        if (!EVENT_ID.matcher(eventId).matches() || !PRODUCT_ID.matcher(productId).matches()) {
+        if (!PRODUCT_ID.matcher(productId).matches()) {
             throw VisitAnalyticsHttpErrors.invalidEvent();
         }
         long id;
@@ -80,9 +103,41 @@ public class VisitEventController {
             throw VisitAnalyticsHttpErrors.invalidEvent();
         }
         if (consent.booleanValue() && !isExcluded(request, member)) {
-            useCase.recordProductView(UUID.fromString(eventId), id);
+            useCase.recordProductView(eventId, id);
         }
-        return noContent();
+    }
+
+    private void collectPageView(JsonNode event, HttpServletRequest request, MemberPrincipal member) {
+        VisitEventFields.requireFields(event, PAGE_VIEW_REQUIRED, PAGE_VIEW_ALLOWED);
+        UUID eventId = eventId(event);
+        VisitPage page = VisitEventFields.page(event);
+        boolean landing = VisitEventFields.bool(event, "landing");
+        boolean consent = VisitEventFields.bool(event, "consent");
+        String referrerHost = VisitEventFields.referrerHost(event);
+        String utmSource = VisitEventFields.utm(event, "utmSource");
+        String utmMedium = VisitEventFields.utm(event, "utmMedium");
+        String utmCampaign = VisitEventFields.utm(event, "utmCampaign");
+        if (consent && !isExcluded(request, member)) {
+            useCase.recordPageView(eventId, page, landing, referrerHost, utmSource, utmMedium, utmCampaign);
+        }
+    }
+
+    private void collectDwell(JsonNode event, HttpServletRequest request, MemberPrincipal member) {
+        VisitEventFields.requireFields(event, DWELL_FIELDS, DWELL_FIELDS);
+        UUID eventId = eventId(event);
+        VisitPage page = VisitEventFields.page(event);
+        long seconds = VisitEventFields.seconds(event);
+        if (VisitEventFields.bool(event, "consent") && !isExcluded(request, member)) {
+            useCase.recordDwell(eventId, page, seconds);
+        }
+    }
+
+    private static UUID eventId(JsonNode event) {
+        String eventId = text(event, "eventId");
+        if (!EVENT_ID.matcher(eventId).matches()) {
+            throw VisitAnalyticsHttpErrors.invalidEvent();
+        }
+        return UUID.fromString(eventId);
     }
 
     private JsonNode readEvent(HttpServletRequest request) throws IOException {

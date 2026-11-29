@@ -2,8 +2,14 @@ package com.commercefoundry.domainlayer.visitanalytics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.DailyViews;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.PageDwell;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.PageViews;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.ReferrerVisits;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.Utm;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.UtmVisits;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.LocalDate;
 import java.util.List;
@@ -57,6 +63,57 @@ class VisitAnalyticsPostgresTest {
         }
 
         assertThat(adapter.dailyProduct(42L, day, day)).containsExactly(new DailyViews(day, 3L));
-        assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt", Long.class)).isEqualTo(3L);
+        assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt where visit_day = ?", Long.class, day)).isEqualTo(3L);
+    }
+
+    @Test
+    void concurrentDuplicatePageViewsAndDwellCountOnceAndDirectTrafficReadsBackAsNull() throws Exception {
+        var day = LocalDate.of(2026, 11, 20);
+        UUID duplicate = UUID.randomUUID();
+        UUID dwell = UUID.randomUUID();
+        var start = new CountDownLatch(1);
+        var utm = new Utm("newsletter", null, "winter-sale");
+
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var tasks = List.of(
+                pool.submit(() -> {
+                    await(start);
+                    adapter.recordPageView(duplicate, day, VisitPage.PRODUCT_LIST, true, "search.example", utm);
+                    return null;
+                }),
+                pool.submit(() -> {
+                    await(start);
+                    adapter.recordPageView(duplicate, day, VisitPage.PRODUCT_LIST, true, "search.example", utm);
+                    return null;
+                }),
+                pool.submit(() -> {
+                    await(start);
+                    adapter.recordDwell(dwell, day, VisitPage.PRODUCT_LIST, 30);
+                    return null;
+                }),
+                pool.submit(() -> {
+                    await(start);
+                    adapter.recordDwell(dwell, day, VisitPage.PRODUCT_LIST, 30);
+                    return null;
+                }));
+            start.countDown();
+            for (var task : tasks) {
+                task.get(15, TimeUnit.SECONDS);
+            }
+        }
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null);
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, false, null, null);
+
+        assertThat(adapter.pageViews(day, day)).containsExactlyInAnyOrder(
+            new PageViews(VisitPage.PRODUCT_LIST, 1L, 1L), new PageViews(VisitPage.HOME, 2L, 1L));
+        assertThat(adapter.pageDwell(day, day)).containsExactly(new PageDwell(VisitPage.PRODUCT_LIST, 30L, 1L));
+        assertThat(adapter.topReferrers(day, day)).containsExactly(new ReferrerVisits(null, 1L), new ReferrerVisits("search.example", 1L));
+        assertThat(adapter.topUtm(day, day)).containsExactly(new UtmVisits("newsletter", null, "winter-sale", 1L));
+    }
+
+    private static void await(CountDownLatch start) throws InterruptedException {
+        if (!start.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("동시 수집 시작 신호를 받지 못했습니다.");
+        }
     }
 }

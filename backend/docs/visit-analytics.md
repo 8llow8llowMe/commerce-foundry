@@ -1,6 +1,7 @@
-# 방문 분석 상품 조회 집계 (#226)
+# 방문 분석 수집 · 집계 (#226)
 
 operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계를 소유한다. product-service의 상품 등록·공개 상태와 분리한다. 카운트는 클라이언트가 보고한 조회이며 구매나 고유 방문자 수를 뜻하지 않는다.
+상품 조회 순위, 페이지 조회 · 체류 시간 · 유입 경로(referrer · UTM)를 다룬다. 국가(GeoIP)와 실시간 카운터는 아직 없다(아래 "집계와 운영").
 
 ## #227 소비 계약
 
@@ -10,9 +11,33 @@ operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계�
 - 어드민의 `GET /api/v1/admin/analytics/products/top?from=2026-11-01&to=2026-11-27`은 응답 봉투의 `dataBody`에 `[{ "productId":"42", "views":123 }]` 형태로 최대 20개를 담는다. 조회수 내림차순과 상품 ID 오름차순으로 정렬한다. 월 순위는 이달 첫날부터 오늘까지를 조회한다.
 - `GET /api/v1/admin/analytics/products/{productId}/daily?from=...&to=...`는 `dataBody`에 `[{ "day":"2026-11-27", "views":4 }]`를 날짜 오름차순으로 담는다. 조회수가 0인 날짜는 생략한다. 두 API는 한국 시간 기준 양 끝 날짜 포함, 최대 31일이며 유효한 기간이 아니면 400 `VISIT_ANALYTICS_101`이다. 상품 식별자가 유효하지 않으면 400 `VISIT_ANALYTICS_102`다. ADMIN과 OWNER만 호출할 수 있다. FE 계약 검토자는 `seonghoho`다.
 
+### 페이지 조회 · 체류 · 유입 경로 (#226 후속, #227 소비)
+
+같은 `POST /api/v1/analytics/events` 에 `type` 두 가지를 더한다. 기존 `PRODUCT_VIEW` 형식과 응답 규칙(204 · 400 `VISIT_ANALYTICS_100` · 413 · 415 · 429 · 503, 1KiB, UUID v4 재시도 재사용)은 그대로이고, 모르는 필드 · 빠진 필수 필드 · 형식 위반은 400 `VISIT_ANALYTICS_100` 이다.
+
+- `PAGE_VIEW` — `{"type":"PAGE_VIEW","eventId":"<UUID v4>","page":"PRODUCT_LIST","landing":true,"referrerHost":"search.example","utmSource":"newsletter","utmMedium":"email","utmCampaign":"winter-sale","consent":true}`
+  - `page` 는 페이지 **종류**이고 URL 경로 · 쿼리 원문은 받지 않는다(주문 번호 · 검색어 같은 개인정보가 섞인다). 값: `HOME` · `CATEGORY` · `PRODUCT_LIST` · `PRODUCT_DETAIL` · `SEARCH` · `CART` · `CHECKOUT` · `ORDER` · `MYPAGE` · `CONTENT` · `OTHER`. 목록 밖 값은 `OTHER` 로 바꾸지 않고 400 으로 거절한다 — FE 가 새 화면을 목록에 없는 값으로 보내면 바로 드러나게 한다(목록에 없는 화면은 `OTHER` 를 보낸다).
+  - `landing` 은 브라우저 탭 세션의 첫 페이지 조회면 true 다. FE 는 `sessionStorage` 플래그만 쓰고 방문자 식별 쿠키 · ID 를 만들지 않는다. **방문(유입) 수는 landing 페이지 조회 수**이며 고유 방문자 수가 아니다.
+  - `referrerHost` · `utm*` 는 선택이고 `landing=true` 일 때만 센다(아니면 무시). `referrerHost` 는 외부 출처의 호스트 이름만 보낸다 — 자기 쇼핑몰 도메인은 보내지 않는다(빠지면 "직접 유입"). 서버는 소문자 호스트 이름(최대 253자, 라벨 규칙)만 받는다. `utmSource` · `utmMedium` · `utmCampaign` 은 소문자로 바꿔 `[a-z0-9._-]` 1~50자만 받고, 그 밖은 400 이다. 개인정보가 실려 오는 것을 막기 위해 `referrerHost` · `utm*` 에 `@` 가 있거나(이메일 형태), `-` · `.` · `_` 를 뺀 뒤 숫자가 9자리 이상 이어지면(전화번호 형태) 400 으로 거절한다.
+- `DWELL` — `{"type":"DWELL","eventId":"<UUID v4>","page":"PRODUCT_DETAIL","seconds":42,"consent":true}`. 페이지를 떠날 때(`visibilitychange` · `pagehide`) beacon 으로 한 번 보낸다. `seconds` 는 정수이고 0 이하는 400, 1800 초과는 1800 으로 잘라 센다. 페이지 종류별 합계와 건수만 남긴다.
+
+- `eventId` 는 type 과 무관하게 이벤트 한 건마다 새로 만든다 — 같은 화면의 `PRODUCT_VIEW` · `PAGE_VIEW` · `DWELL` 도 서로 다른 UUID 를 쓰고, 같은 UUID 는 재전송에만 다시 쓴다(영수증 하나로 중복을 거르므로 겹치면 뒤 이벤트가 204 로 버려진다).
+- FE 는 `URL.hostname`(포트 없음)만 보내고, 값이 없거나 형식에 맞지 않는 칸은 빈 문자열 대신 생략한다 — 한 칸이라도 틀리면 그 이벤트 전체가 400 이다. 마지막 라벨이 숫자뿐인 호스트(IP 표기)도 400 이다.
+- 출처 호스트는 하루 2,000개, UTM 조합은 하루 1,000개까지 따로 세고 넘친 값은 `*`("기타") 한 줄로 모은다. 어드민 화면은 호스트 · UTM 을 링크로 만들지 않고 일반 텍스트로만 보이며 `*` 는 "기타"로 표기한다. 운영 규칙: UTM 에 수신자별 ID 같은 개인 식별 값을 넣지 않는다.
+- `seconds` 가 64비트 정수 범위를 넘으면 400 이다. 평균 체류는 초 단위 반올림이다. `referrers` · `utm` 은 유입 내림차순, 같으면 호스트 · source · medium · campaign 오름차순이고 빈 값(직접 유입 · 빠진 UTM)이 동률 안에서 앞에 온다.
+- `VisitPage` 에 값을 더하면 `visit_page_daily` · `visit_dwell_daily` 의 `page` check 제약을 고치는 운영 DDL(drop constraint · add constraint)이 함께 필요하다.
+- 상품 상세 한 화면에서 이벤트가 1건에서 3건(PRODUCT_VIEW · PAGE_VIEW · DWELL)으로 늘어난다 — 수집을 켜기 전에 게이트웨이 수집 한도(IP 당 분당 60 · 순간 10)를 다시 본다.
+
+어드민 조회(ADMIN · OWNER, 한국 시간 양 끝 포함 최대 31일, 기간이 유효하지 않으면 400 `VISIT_ANALYTICS_101`):
+
+- `GET /api/v1/admin/analytics/summary?from=&to=` — `dataBody` 에 `{"pageViews":1200,"visits":340,"averageDwellSeconds":37,"pages":[{"page":{code,name,description},"views":500,"visits":200,"averageDwellSeconds":41}]}`. 체류 표본이 없으면 평균은 `null` 이다. `pages` 는 조회수 내림차순 · 코드 오름차순이고 조회가 없는 종류는 생략한다.
+- `GET /api/v1/admin/analytics/referrers?from=&to=` — `dataBody` 에 `[{"host":"search.example","visits":120}]` 최대 20개, 방문 내림차순 · 호스트 오름차순. 직접 유입은 `host:null` 한 줄이다.
+- `GET /api/v1/admin/analytics/utm?from=&to=` — `dataBody` 에 `[{"source":"newsletter","medium":"email","campaign":"winter-sale","visits":30}]` 최대 20개. 빠진 값은 `null` 이고, 세 값이 모두 없는 방문은 포함하지 않는다.
+
 ## 집계와 운영
 
 - 게이트웨이가 외부의 `X-Client-Subject`를 지우고 #135의 HMAC으로 덮어쓴다. `X-Client-Subject` 형식만으로 송신자를 식별할 수 없다. 수집을 켜기 전에 네트워크 정책에서 게이트웨이만 operations-service의 공개 수집 API에 도달할 수 있는지 확인한다. 하류는 전달 IP 헤더나 소켓 주소를 데이터로 읽지 않는다. 인증된 운영자 계정과 알려진 크롤러 User-Agent 패턴을 걸러낸다. 이 필터는 위조된 브라우저 헤더까지 완벽히 식별할 수 없다.
 - `visit-analytics.enabled`(`VISIT_ANALYTICS_ENABLED`) 기본값은 false다. #135의 신뢰 프록시와 Vault 설정, #227의 동의 UI·BFF, 운영 동의·보존 정책을 확인한 뒤 수집을 켠다. 운영 DDL은 배포 전에 적용한다. 이벤트의 `consent` 값은 호출자가 전달하는 동의 신호다. 방문자 식별용 쿠키나 회원 ID를 이 기능에서 생성·저장하지 않는다.
 - 손실 없이 중복을 제거하도록 이벤트 영수증과 상품별 일간 카운트를 한 트랜잭션에서 갱신한다. 도착 시각을 한국 날짜로 변환하며 원문 이벤트, 회원 식별자, IP, HMAC, User-Agent를 DB에 적지 않는다. 최신 7일의 UUID 영수증과 최신 400일의 상품별 카운트를 보유하고, 기존 ShedLock으로 한 인스턴스가 일별 삭제를 실행한다. 초기 운영 규모의 단일 정리 트랜잭션이며, 장기간 정리 중단 뒤 쌓인 행은 운영 점검 후 분할 삭제한다. 상품 조회 영수증의 유일성 판정과 카운트 증분을 같은 트랜잭션에 두기 위해 영속 어댑터에서 PostgreSQL 충돌 무시 쓰기를 사용한다.
-- 국가·페이지 조회·체류·referrer·UTM 및 실시간 카운터는 후속 범위다. 국가 수집을 위해서는 #135 신뢰 경계 안에서 조회할 GeoIP 데이터 공급·갱신 방식이 필요하다. 기존 HMAC으로 IP나 국가를 역산할 수 없다. #212 작업 엔진은 향후 별도 배치가 필요한 집계의 선택지이며, 이 상품 카운트는 이벤트가 저장될 때 바로 갱신된다.
+- 페이지 조회 · 체류 · referrer · UTM 은 페이지 종류별 · 호스트별 · UTM 조합별 일간 카운트 4개 테이블(`visit_page_daily` · `visit_dwell_daily` · `visit_referrer_daily` · `visit_utm_daily`)에 상품 조회와 같은 방식(영수증 + 같은 트랜잭션 증분)으로 쌓고 400일 보존한다. 어드민 화면은 방문 수를 "고유 방문자"가 아니라 "유입 수"로 표기한다.
+- 국가 및 실시간 카운터는 후속 범위다. 실시간 카운터(Redis)는 일별 집계로 어드민 요구가 충족되고 수집이 기본 비활성이라 도입 근거가 생길 때 별도 이슈로 다룬다. 국가 수집을 위해서는 #135 신뢰 경계 안에서 조회할 GeoIP 데이터 공급·갱신 방식이 필요하다. 기존 HMAC으로 IP나 국가를 역산할 수 없다. #212 작업 엔진은 향후 별도 배치가 필요한 집계의 선택지이며, 이 상품 카운트는 이벤트가 저장될 때 바로 갱신된다.

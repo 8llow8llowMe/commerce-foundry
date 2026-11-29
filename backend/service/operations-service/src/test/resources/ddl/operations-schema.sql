@@ -1332,6 +1332,30 @@
     comment on column operations.store_profile.version is
         '낙관적 편집 버전';
 
+    create table operations.visit_dwell_daily (
+        page varchar(20) not null check ((page in ('HOME','CATEGORY','PRODUCT_LIST','PRODUCT_DETAIL','SEARCH','CART','CHECKOUT','ORDER','MYPAGE','CONTENT','OTHER'))),
+        visit_day date not null,
+        dwell_seconds bigint not null,
+        sample_count bigint not null,
+        primary key (page, visit_day),
+        constraint ck_visit_dwell_daily_counts check (dwell_seconds >= 0 and sample_count >= 0)
+    );
+
+    comment on table operations.visit_dwell_daily is
+        '페이지 종류별 일간 체류 시간 합계 · 건수';
+
+    comment on column operations.visit_dwell_daily.page is
+        '페이지 종류 (VisitPage)';
+
+    comment on column operations.visit_dwell_daily.visit_day is
+        '한국 시간 기준 수집일';
+
+    comment on column operations.visit_dwell_daily.dwell_seconds is
+        '체류 시간 합계(초, 건당 최대 1800초로 자름)';
+
+    comment on column operations.visit_dwell_daily.sample_count is
+        '체류 시간 보고 건수';
+
     create table operations.visit_event_receipt (
         event_id uuid not null,
         visit_day date not null,
@@ -1346,6 +1370,30 @@
 
     comment on column operations.visit_event_receipt.visit_day is
         '한국 시간 기준 수집일';
+
+    create table operations.visit_page_daily (
+        page varchar(20) not null check ((page in ('HOME','CATEGORY','PRODUCT_LIST','PRODUCT_DETAIL','SEARCH','CART','CHECKOUT','ORDER','MYPAGE','CONTENT','OTHER'))),
+        visit_day date not null,
+        landing_count bigint not null,
+        view_count bigint not null,
+        primary key (page, visit_day),
+        constraint ck_visit_page_daily_counts check (view_count >= 0 and landing_count >= 0)
+    );
+
+    comment on table operations.visit_page_daily is
+        '페이지 종류별 일간 조회 · 유입 수';
+
+    comment on column operations.visit_page_daily.page is
+        '페이지 종류 (VisitPage)';
+
+    comment on column operations.visit_page_daily.visit_day is
+        '한국 시간 기준 수집일';
+
+    comment on column operations.visit_page_daily.landing_count is
+        '탭 세션의 첫 페이지 조회 수(유입 수, 고유 방문자 아님)';
+
+    comment on column operations.visit_page_daily.view_count is
+        '동의 후 집계한 페이지 조회 수';
 
     create table operations.visit_product_daily (
         product_id bigint not null,
@@ -1366,6 +1414,54 @@
 
     comment on column operations.visit_product_daily.view_count is
         '동의 후 집계한 조회수';
+
+    create table operations.visit_referrer_daily (
+        referrer_host varchar(253) not null,
+        visit_day date not null,
+        landing_count bigint not null,
+        primary key (referrer_host, visit_day),
+        constraint ck_visit_referrer_daily_counts check (landing_count >= 0)
+    );
+
+    comment on table operations.visit_referrer_daily is
+        '유입 출처 호스트별 일간 유입 수';
+
+    comment on column operations.visit_referrer_daily.referrer_host is
+        '외부 출처 호스트 이름(소문자), 직접 유입은 빈 문자열, 하루 상한을 넘은 출처는 *';
+
+    comment on column operations.visit_referrer_daily.visit_day is
+        '한국 시간 기준 수집일';
+
+    comment on column operations.visit_referrer_daily.landing_count is
+        '탭 세션의 첫 페이지 조회 수(유입 수)';
+
+    create table operations.visit_utm_daily (
+        utm_campaign varchar(50) not null,
+        utm_medium varchar(50) not null,
+        utm_source varchar(50) not null,
+        visit_day date not null,
+        landing_count bigint not null,
+        primary key (utm_campaign, utm_medium, utm_source, visit_day),
+        constraint ck_visit_utm_daily_counts check (landing_count >= 0)
+    );
+
+    comment on table operations.visit_utm_daily is
+        'UTM 조합별 일간 유입 수';
+
+    comment on column operations.visit_utm_daily.utm_campaign is
+        'utm_campaign(소문자), 없으면 빈 문자열, 하루 상한을 넘은 조합은 *';
+
+    comment on column operations.visit_utm_daily.utm_medium is
+        'utm_medium(소문자), 없으면 빈 문자열, 하루 상한을 넘은 조합은 *';
+
+    comment on column operations.visit_utm_daily.utm_source is
+        'utm_source(소문자), 없으면 빈 문자열, 하루 상한을 넘은 조합은 *';
+
+    comment on column operations.visit_utm_daily.visit_day is
+        '한국 시간 기준 수집일';
+
+    comment on column operations.visit_utm_daily.landing_count is
+        '탭 세션의 첫 페이지 조회 수(유입 수)';
 
     create index idx_ai_usage_call_called_at_id
        on operations.ai_usage_call (called_at, id);
@@ -1403,8 +1499,20 @@
     create index idx_store_navigation_item_revision_id
        on operations.store_navigation_item (revision_id);
 
+    create index idx_visit_dwell_daily_visit_day
+       on operations.visit_dwell_daily (visit_day);
+
     create index idx_visit_event_receipt_visit_day
        on operations.visit_event_receipt (visit_day);
 
+    create index idx_visit_page_daily_visit_day
+       on operations.visit_page_daily (visit_day);
+
     create index idx_visit_product_daily_visit_day
        on operations.visit_product_daily (visit_day);
+
+    create index idx_visit_referrer_daily_visit_day
+       on operations.visit_referrer_daily (visit_day);
+
+    create index idx_visit_utm_daily_visit_day
+       on operations.visit_utm_daily (visit_day);
