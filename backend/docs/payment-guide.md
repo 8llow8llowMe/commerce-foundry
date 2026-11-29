@@ -624,6 +624,9 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   (클레임 `REFUND_FAILED` + 그 코드, 운영자 확인). 그 밖(503 `PAYMENT_018` · `PAYMENT_012` · 타임아웃 · 5xx · 모르는 4xx · 401/403 · 서킷 오픈 · 계약 위반 ·
   Feign 밖 예외) → 미확정 — 같은 클레임 · 같은 본문으로 백오프 재시도, `max-attempts` 를 넘으면 `REFUND_FAILED`(`REFUND_UNCONFIRMED`). 키 유효 기간(14일) 안에서
   끝나도록 `max-backoff × max-attempts ≤ 14d` 를 기동 때 검사한다.
+  - **`PAYMENT_016` 은 order 가 막힘으로 본다** — 클레임은 `REFUND_FAILED(PAYMENT_016)` 로 닫히지만 반품(#17 B2b)과 결제 후 취소(#684 PR-4a — 부분 취소로 한 결제에 취소가
+    여럿)는 "같은 결제의 다른 claimId 가 `PENDING`"인 겹침일 수 있어 결제사 거절로 다루지 않는다(`Claim#isRefundWaiting`). 운영자 다시 시도(같은 claimId · 같은 본문 —
+    겹침이 풀렸으면 환불, 진짜 거절이면 다시 016)가 정본 경로이고, 수동 환불 확정은 키 기한이 닫힌 뒤에만, 취소 거절(§8-1 무환불 판정)은 대상이 아니다.
 - **반품 환불도 같은 호출이다 (#17 B2a)** — 승인된 반품(`APPROVED`)은 같은 `POST /internal/v1/payments/{paymentId}/cancellations` 를 같은 본문 · 키(`Idempotency-Key`
   = 반품 클레임 아이디, `{claimId, amount, currency}`)로 부른다 — 금액은 승인 때 저장한 환불액(정책 금액 − 차감액)이고 결제의 부분 취소다. 분류 · 재시도 · 상한 ·
   14일 기한(반품은 **승인 시각** 기준, `Claim#refundDeadlineBase`)도 취소와 같다. payment 쪽 변경은 없다. 흐름은 `order-flow-guide.md` §5 "반품 환불 · 복원 엔진".
@@ -655,8 +658,13 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
 - **저장** — 승인 응답(조회 응답 포함)의 `isPartialCancelable` 을 `payment.partial_cancelable`(nullable boolean)에 남긴다(§4-1 · §5). 값은 PG 가 준 그대로다 —
   칸이 없거나 boolean 이 아니면 null 이다. 이 칸을 더하기 전에 승인된 결제도 null 이고 **백필하지 않는다.**
 - **전달** — 기존 internal 결제 조회 `GET /internal/v1/payments/{paymentId}`(§6) 응답의 `partialCancelable` 이다. 새 경로 · 이벤트 칸을 만들지 않았다 —
-  `payment-approved` 에 실어 `order_payment` 에 복사하면 order DDL 이 하나 더 생긴다. order 는 부분 취소 접수(PR-4) 때 이 조회로 읽는다.
+  `payment-approved` 에 실어 `order_payment` 에 복사하면 order DDL 이 하나 더 생긴다. order 는 부분 취소 접수(#684 PR-4a) 때 이 조회로 읽는다.
 - **해석은 order 한 곳** — `PaymentQueryResult#allowsPartialCancellation()` 은 `true` 만 허용이고 null(모름)은 **불가**다(fail-closed). payment 는 null 을 다른 값으로 바꾸지 않는다.
+- **접수 판정 (#684 PR-4a, `OrderPartialCancellationProcessor`)** — order 는 주문 잠금 **전**, 트랜잭션 밖에서 주문의 결제 완료 기록(`order_payment` `PAID`)의 결제 아이디로
+  이 조회를 부른다. `allowsPartialCancellation()` 이 참이고 결제 상태가 `DONE` · `PARTIAL_CANCELED` 일 때만 접수하고, 아니면 409 `ORDER_056`("이 결제수단은 일부 취소가 안
+  됩니다. 전체 취소하거나 고객센터에 문의해 주세요.")이다. 조회 실패(타임아웃 · 5xx · 서킷 · 401/403 · 계약 위반 — `PaymentQueryException`)는 503 `ORDER_035`(다시 시도),
+  결제가 없거나(404) 다른 주문 · 회원의 결제면 데이터 이상이라 500 `ORDER_033` 이다. 전체 취소는 이 조회를 부르지 않는다(결제수단과 무관하게 받는다). 접수 뒤 환불은 위
+  "order → payment 결제 후 취소 호출" 그대로다 — 금액은 order 가 정책(`CancellationRefundPolicy#breakdown`)으로 계산해 클레임에 저장한 값이다.
 - **PG** — 결제 게이트는 토스 하나다(PayPal 도 토스 결제수단). 해외 간편결제 · 가상계좌 등에서 토스가 이 칸을 주는지는 저장소에 근거가 없다(미확인) — 주지 않으면 null 이라 불가다.
 - **운영 DDL** — 칸 추가 1건이다. **앱 배포 전에** 적용한다(`ddl-auto=none`, `coding-conventions.md` §9-8) — 엔티티가 이 칸을 읽으므로 칸 없이 배포하면 결제 행 조회가
   전부 실패한다. 기존 행은 null 로 남는다. 정본 스크립트는 `payment-service/src/test/resources/ddl/payment-partial-cancelable.sql` 이고

@@ -1618,8 +1618,10 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   결정 대기 반품 상세는 미리보기를 위해 주문(주문이 반품 요청이면 같은 주문 클레임 목록 · 결제 기록까지)을 더 읽는다 — 항목 수와 무관한 고정 횟수다.
 - **처리 상황 `recovery` (#17 A2b)** — 운영자는 비개발자라 원시 오류 코드(`PAYMENT_*` · `PRODUCT_*`) · 시도 횟수 · 결제 아이디를 내지 않는다.
   `situation` 은 `{code,name,description}` metadata 이고 `NO_ACTION`(처리 끝 · 승인 전 · 거절된 반품 · 거절된 취소) · `AUTO_PROCESSING`(환불 대기 · 복원 대기) · `REFUND_UNCONFIRMED` ·
-  `REFUND_WAITING`(반품 — 같은 결제의 다른 환불에 막힘, #17 B2b) · `REFUND_REJECTED` · `RESTORATION_UNCONFIRMED` · `RESTORATION_REJECTED` · `ORDER_STATUS_MISMATCH` 다
-  (도메인 `ClaimRecoverySituation`). 화면은 name · description 을 그대로 보인다. 승인된 반품(#17 B2b)도 취소와 같은 처리 상황 · 버튼 플래그 · 수습 API 를 쓴다.
+  `REFUND_WAITING`(취소 · 반품 — 같은 결제의 다른 환불에 막힘, #17 B2b · 취소는 #684 PR-4a) · `REFUND_REJECTED` · `RESTORATION_UNCONFIRMED` · `RESTORATION_REJECTED` ·
+  `ORDER_STATUS_MISMATCH` 다(도메인 `ClaimRecoverySituation`). 화면은 name · description 을 그대로 보인다. 승인된 반품(#17 B2b)도 취소와 같은 처리 상황 · 버튼 플래그 · 수습 API 를 쓴다.
+  **#684 PR-4a 부터 결제 후 취소의 실패 코드 `PAYMENT_016` 도 `REFUND_REJECTED` 가 아니라 `REFUND_WAITING`** 이다 — 아래 반품 막힘과 같게 `retryable=true`, 수동 환불 확정
+  (`refundConfirmable`)은 다시 시도 기한(접수 + 14일)이 닫힌 뒤에만, 취소 거절(`cancellationRejectable`)은 false 다(부분 취소로 한 결제에 취소가 여럿이 됐다 — `order-flow-guide.md` §1-4).
 - **반품 수습 (#17 B2b)** — 다시 시도는 반품 환불 실패를 `APPROVED`(환불 대기)로, 복원 실패를 `REFUNDED` 로 다시 연다. 결제 취소 키 기한 기준은 **승인 시각** + 14일이다.
   **반품의 `REFUND_WAITING`(실패 코드 `PAYMENT_016`)은 결제사 거절이 아니다** — 같은 결제의 다른 반품 환불이 아직 처리 중이면 payment 가 이 반품의 결제 취소를 만들지 않고
   016 을 준다. **돈이 나가지 않았을 수 있으므로** 다시 시도가 열려 있고(`retryable=true`), 수동 환불 확정은 결과 미확인과 같이 다시 시도 기한이 닫힌 뒤에만 열린다.
