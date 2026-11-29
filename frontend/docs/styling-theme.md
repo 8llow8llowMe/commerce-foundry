@@ -56,6 +56,9 @@
 | `shortcut: true` | 모바일 헤더의 바로가기 줄 — 첫 화면에서 핵심 목록으로 가는 길 |
 
 - 순서는 배열 순서다. 메뉴를 바꿀 때 `apps/storefront/src/components/header/*` 를 고치지 않는다.
+- **브랜드 기본값의 링크(메뉴 · 푸터 · 메인 버튼)는 실제 화면만 가리킨다(#836).** 아직 없는 화면(컬렉션 · 브랜드 이야기 · 저널 · 입점처 · 고객센터 · 검색)은
+  기본값에 두지 않는다 — 게시 전이나 메뉴 API 장애 때 고객이 '준비 중'(404)으로 가지 않게 한다. 화면이 생기면 운영자가 메뉴 게시(#602)로 넣는다.
+  `apps/storefront/src/lib/default-links.test.ts` 가 기본 링크의 첫 경로 조각이 `app/[locale]` 라우트인지 확인한다. 헤더 검색 아이콘도 검색 화면이 생길 때까지 두지 않는다.
 - **게시 메뉴가 정본이다(#602).** 어드민 **쇼핑몰 설정 > 메뉴**가 게시한 메뉴(BE #599 `GET /api/v1/store/navigation?locale=`)를 `[locale]` 레이아웃이 푸터처럼 요청마다
   `loadStoreNavigation`(`src/lib/store-navigation.ts`, no-store · 3초)으로 읽는다. 게시본이 없거나(404) 읽지 못하면(장애 · 시간 초과 · 모양 불일치) 위 브랜드 설정 메뉴로 그린다(`navigationFor`). 빈 게시본은 빈 메뉴다.
   - 최상위 = `NavItem`(설명이 없으면 빈 값), 하위 = `children`(`NavLink`, 3단계는 그 `children`, 전체 메뉴 패널에서 대제목 · 설명 아래 링크 · 들여쓴 목록). 하위 설명은 헤더가 쓰지 않는다.
@@ -132,7 +135,7 @@
 - 워드마크 · 로고 · 폰트 · 색은 쇼핑몰 정보가 아니라 브랜드 패키지다.
 - 푸터 구성(#59): 위 줄 링크 · 연락처 → 화면 폭 가득 워드마크(`Wordmark`, 브랜드 이름을 SVG `textLength` 로 자간만 벌려 양 끝을 맞춘다) → 법정 정보. 모바일은 링크 1열부터 같은 순서다.
 - 메인에서만 브랜드 설정 `brand.content[locale].footerBackdrop` 화보를 밝기 0.62 로 깔고 글을 Porcelain(`text-bg`)으로 바꾼다. 화보가 null 이면 같은 어두운 단색 면이다. 메인 판별은 `useSelectedLayoutSegment() === null`(`FooterSurface`) — proxy rewrite 뒤 `usePathname` 은 주소와 다를 수 있다. 그라데이션 금지라 스크림을 두지 않으니 화보는 아래쪽이 어두운 컷으로 고른다.
-- 푸터 고객 안내 링크(약관 · 개인정보처리방침 · 고객센터)는 브랜드 설정 `brand.content[locale].footerLinks` 다. 개인정보처리방침은 `emphasis: true` 로 굵게 둔다.
+- 푸터 고객 안내 링크(약관 · 개인정보처리방침, 화면이 생기면 고객센터 · 배송 · 교환 안내)는 브랜드 설정 `brand.content[locale].footerLinks` 다. 개인정보처리방침은 `emphasis: true` 로 굵게 둔다.
 - 브랜드 인스타그램은 브랜드 설정 `brand.content[locale].instagram`(계정 주소 · 계정 이름 · 사진 4장, 없으면 null)이다. 메인 06 Our Story 아래 줄로만 쓴다(`docs/architecture.md` §10). 계정 주소는 공개 정보라 저장소에 둔다.
 - 테스트 · 예시에는 실정보가 아닌 자리 값(`000-00-00000`, `홍길동`)만 쓴다.
 

@@ -9,7 +9,7 @@ export const homeEn: HomeSection[] = [
     id: 'main-visual',
     title: ['The Poetry of', 'Everyday Romance'],
     subtitle: 'Graceful lines of tradition, romance for today.',
-    cta: { label: '2026 Collection', href: '/collection' },
+    cta: { label: '2026 Collection', href: '/shop' },
     secondaryCta: { label: 'SHOP', href: '/shop' },
     desktop: {
       image: null,
@@ -31,7 +31,7 @@ export const homeEn: HomeSection[] = [
     id: 'collection-story',
     title: 'Pink Forest',
     body: 'A collection where forest-light pink meets the graceful lines of hanbok — each piece a picture of its own.',
-    links: [{ label: 'SEE THE COLLECTION', href: '/collection' }],
+    links: [{ label: 'SEE THE COLLECTION', href: '/shop' }],
     media: [
       {
         image: null,
@@ -95,7 +95,7 @@ export const homeEn: HomeSection[] = [
     id: 'our-story',
     title: 'Romance, Begun in Hanbok',
     body: "From the wrap of hanbok, the silhouette of its skirt and traditional motifs, we make clothes to wear today — not for special days, but pieces you reach for every day.\n\nOur designer first learned the beauty of a line from her grandmother's jeogori, and redraws those curves for today's bodies and lives.",
-    links: [{ label: 'Our story', href: '/our-story' }],
+    links: [],
     media: [
       { image: null, placeholder: '디자이너 · 작업실 인물 컷 · 세로 3:4 · 배래 곡선으로 자름' },
     ],
