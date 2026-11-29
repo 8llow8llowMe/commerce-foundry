@@ -124,6 +124,13 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   누락 `ORDER_199` · 형식 `ORDER_198` · 기간 `ORDER_058`은 400, 합칠 수 없는 기록(합계 overflow · 환불 통화 불일치 · 그룹 환불액 > gross · 결제 그룹 없는 클레임 묶음 ·
   상품명 조회 누락)은 500 `ORDER_060`, DB · 트랜잭션 실패는 503 `ORDER_059`다.
   정의는 `order-flow-guide.md` §2-6 "리포트용 주문 매출 집계 internal"을 따른다. FE 직접 영향은 없다.
+- 상품 대표 카테고리(벌크): product-service `GET /internal/v1/products/categories?ids=` (#220 PR2). 허용 호출자는 operations-service다(리포트의 카테고리 묶음).
+  위 표 규칙 그대로이고 `Cache-Control: no-store`, 검증 코드는 SKU 벌크와 같은 `PRODUCT_103` · `104` · `105` · `198` · `199`다.
+  항목은 `{productId, categoryId, categoryName, rootCategoryId, rootCategoryName}`(아이디는 문자열)이고 대표 카테고리는 `product.category_id`다(진열 카테고리 아님).
+  최상위는 `parent_id`를 따라 올라간 맨 위이고 대표가 최상위면 자기 자신이다. **숨김 · 삭제 상품과 숨긴 카테고리도 돌려준다** — 리포트는 지난 판매 상품도 묶는다.
+  쿼리는 상품 in 절 1번 + 카테고리 in 절 층마다 1번(깊이 상한 `CategoryTree.MAX_DEPTH`=3, 이미 물은 조상은 다시 묻지 않는다)이고 상품이 0건이면 카테고리를 묻지 않는다.
+  카테고리 행 없음 · 상위 행 없음 · 순환 · 깊이 초과(쓰기 쪽이 막는 데이터 이상)인 상품은 500 대신 **응답에서 빼고** 경고 로그를 남긴다 —
+  상품 하나로 리포트 전체를 멈추지 않고, 틀린 최상위를 조용히 집계하지도 않는다. 호출하는 쪽은 응답에 없는 상품을 "미분류"로 묶는다. FE 직접 영향은 없다.
 - 시점 원가(벌크): product-service `POST /internal/v1/sku-costs/query` (#361 PR-B). 허용 호출자는 operations-service(공헌이익 집계 #362).
   조회 키가 `ids` 가 아니라 (SKU, 시각) 쌍 목록이라 본문으로 받는 **읽기 전용 POST** 다 — 위 표의 상한(원문 100개) · 중복(첫 등장 순서로 합침) · 없는 아이디(뺌) ·
   순서(요청 순서) · in 절 벌크 규칙은 그대로 따른다. 계약은 §2-12 "서비스 간 시점 원가 조회".

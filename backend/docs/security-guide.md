@@ -980,6 +980,14 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   결제 단건 정보는 order-service만, 비식별 승인 집계는 operations-service만 읽는다. 각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`).
   정산 대사(#219)는 operations-service 정기 작업만 부르고, 그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다 — 컨트롤러 슬라이스 테스트와 `PaymentServiceSecuritySmokeTest` 가 같이 고정한다.
 
+  product-service 의 리포트용 허용 호출자 목록 (#220):
+
+  | 엔드포인트 | 허용 호출자 | 비고 |
+  |------------|-------------|------|
+  | `GET /internal/v1/products/categories?ids=` | `SERVICE_operations-service` | 읽기, 상품별 대표 · 최상위 카테고리 아이디 · 이름만(숨김 · 삭제 상품 포함). 가격 · 재고 · 회원 정보 없음, `no-store` (#220 PR2) |
+
+  그 밖의 서비스 토큰 · 회원 권한은 403, 토큰 없음은 401 이다(`ProductCategoryInternalControllerTest`).
+
   AI 사이즈표 초안(#217)은 기능 전용 internal 계약만 추가한다([ai-size-chart-guide.md](ai-size-chart-guide.md)).
 
   | 엔드포인트 | 허용 호출자 | 비고 |
