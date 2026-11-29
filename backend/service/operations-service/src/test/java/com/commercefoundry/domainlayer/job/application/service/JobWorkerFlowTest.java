@@ -264,11 +264,15 @@ class JobWorkerFlowTest {
         long first = jobRegisterUseCase.register(JobRegisterCommand.now(FlowHandlers.SERIAL, "{}", null)).jobId();
         long second = jobRegisterUseCase.register(JobRegisterCommand.now(FlowHandlers.SERIAL, "{}", null)).jobId();
 
-        awaitJob(first, finished -> finished.status() == JobStatus.SUCCEEDED);
-        awaitJob(second, finished -> finished.status() == JobStatus.SUCCEEDED);
-        assertThat(executions.maxConcurrent(FlowHandlers.SERIAL)).as(executions.describe(FlowHandlers.SERIAL)).isEqualTo(1);
-        assertThat(executions.count(first)).isEqualTo(1);
-        assertThat(executions.count(second)).isEqualTo(1);
+        Job firstJob = awaitJob(first, finished -> finished.status() == JobStatus.SUCCEEDED);
+        Job secondJob = awaitJob(second, finished -> finished.status() == JobStatus.SUCCEEDED);
+        String runs = executions.describe(FlowHandlers.SERIAL);
+        assertThat(executions.maxConcurrent(FlowHandlers.SERIAL)).as(runs).isEqualTo(1);
+        // 미룬 신호는 같은 시도 번호로 다시 나간다 — 시도가 늘었다면 lease 만료 회수가 끼어든 것이다(SERIAL_LEASE 참고)
+        assertThat(firstJob.attempt()).as(runs).isEqualTo(1);
+        assertThat(secondJob.attempt()).as(runs).isEqualTo(1);
+        assertThat(executions.count(first)).as(runs).isEqualTo(1);
+        assertThat(executions.count(second)).as(runs).isEqualTo(1);
     }
 
     @Test
@@ -345,6 +349,14 @@ class JobWorkerFlowTest {
         static final String COUNTED = "FLOW_COUNTED";
         static final String SERIAL = "FLOW_SERIAL";
 
+        /**
+         * 직렬 실행 시험의 lease. test 프로파일 기본 lease(2초)면 GC · 메모리 부족으로 heartbeat 가 2초 가까이 멈출 때 만료 판정이 첫 작업을
+         * 회수해 시도 2 로 다시 실행한다 — 엔진의 at-least-once 계약대로이고 {@code reclaimsExpiredLease} 가 따로 본다. 이 시험은 종류별 칸이
+         * 실행을 줄 세우는지만 보므로 lease 를 시험 시간 상한(20초)보다 길게 줘 회수가 끼어들지 못하게 한다(#717 — 11-13 실패는
+         * {@code count(first)} 가 2 였다). 종료 기록이 실패해 RUNNING 으로 남으면 회수 대신 시간 초과로 드러난다.
+         */
+        static final Duration SERIAL_LEASE = Duration.ofSeconds(30);
+
         @Bean
         Executions executions() {
             return new Executions();
@@ -416,7 +428,7 @@ class JobWorkerFlowTest {
 
                 @Override
                 public JobHandlerOptions options() {
-                    return new JobHandlerOptions(null, null, null, 1);
+                    return new JobHandlerOptions(SERIAL_LEASE, null, null, 1);
                 }
 
                 @Override
