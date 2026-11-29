@@ -790,11 +790,12 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 - **정제 안내** — 응답 `descriptionHtmlSanitized: true` 면 상세 주소에 `?sanitized=1` 을 붙여 옮기고, 상세가 안내를 한 번 보인 뒤 주소에서 지운다(`SanitizedNotice`, `history.replaceState`).
 - 입력 중 이탈 경고(beforeunload)는 두지 않는다 — 어드민 폼에 그 규칙이 없다.
 
-### AI 상품 초안 (`/products/drafts/new` · `/products/drafts/[draftId]` · `/products/drafts/[draftId]/apply`, #360 · BE #359)
+### AI 상품 초안 (`/products/drafts/new` · `/products/drafts/[draftId]` · `/products/drafts/[draftId]/apply` · `/products/drafts/[draftId]/apply-to-product[/{productId}]`, #360 · BE #359 · #797)
 
-- 계약 정본은 `backend/docs/api-design-guide.md` §2-14. 코드는 `lib/product-draft/`(`form.ts` 폼 · 본문 · 미리 보는 검증, `errors.ts` 요청 · 거절 · 생성 · 다시 만들기 · 적용 실패 처리, `detail.ts` 응답 타입 · 읽기 · 상태 판정,
-  `apply.ts` 적용 흐름 상태 · 본문 · 요약, `apply-storage.ts` 입력 보존),
-  화면은 `components/product-draft/`(`ProductDraftRequestForm` · `DraftImagesField` · `DraftListField` · `ProductDraftDetailView` · `ProductDraftRejectAction` · `ProductDraftRegenerateAction` · `ProductDraftApplyFlow` · `ProductDraftApplySteps` · `ApplyUnavailable` · `SuggestionWrite`)다.
+- 계약 정본은 `backend/docs/api-design-guide.md` §2-14. 코드는 `lib/product-draft/`(`form.ts` 폼 · 본문 · 미리 보는 검증, `errors.ts` 요청 · 거절 · 생성 · 다시 만들기 · 적용 · 기존 상품 적용 실패 처리, `detail.ts` 응답 타입 · 읽기 · 상태 판정,
+  `apply.ts` 적용 흐름 상태 · 본문 · 요약, `apply-to-product.ts` 기존 상품 적용 상태 · 본문 · 비교, `apply-storage.ts` 두 흐름의 입력 보존),
+  화면은 `components/product-draft/`(`ProductDraftRequestForm` · `DraftImagesField` · `DraftListField` · `ProductDraftDetailView` · `ProductDraftRejectAction` · `ProductDraftRegenerateAction` · `ProductDraftApplyFlow` · `ProductDraftApplySteps` ·
+  `ProductDraftApplyToProductFlow` · `ProductDraftApplyToProductSteps` · `ApplyUnavailable` · `SuggestionWrite`)다.
   상품 등록 화면 머리에 "AI 초안으로 시작" 링크가 있다. 경로 권한은 `/products` 아래라 `CATALOG_READ` 로 열리고, 요청 · 거절은 서버가 `CATALOG_MANAGE` 로 막는다(403 은 `AccessNotice` · 칸 문구).
 - **요청(`POST /api/v1/admin/product-drafts`)** — 사진(대표 1 + 추가 7)과 사실(상품명 후보 · 카테고리 · 원산지 · 치수 메모 · 소재 · 세탁 · 인증 · 문구 분위기 · 꼭 넣을/쓰지 않을 표현)이 모두 선택이다.
   목록 칸은 한 줄씩 "더하기"(또는 Enter)로 칩을 더하고 칩마다 "빼기"다(`addListItem` — 1~100자 한 줄, 10개, 같은 항목 한 번). 빈 칸 · 빈 목록 · 사진 없음은 본문에서 뺀다.
@@ -863,7 +864,42 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   - **접근성** — 단계 표시는 실제 순서라 번호를 쓰고(`<ol>` · `aria-current="step"`), 운영자가 단계를 옮기면 실제로 그리는 단계의 제목(`<h2 tabindex="-1">`)으로 포커스를 옮긴다(첫 렌더 · 저장한 입력 복원으로 바뀐 단계는 옮기지 않는다).
     확인 칸 오류는 아직 확인하지 않은 첫 체크박스(`confirmErrorTarget`)의 `Checkbox` `errors` 로 연결한다. 경고는 화면을 열 때부터 있는 정보라 `role="alert"` 없이 제목을 붙인 목록이다.
     "제안 쓰기" 확인 상자가 열리면 "바꾸기" 로, "그만두기" 뒤에는 "제안 쓰기" 로 포커스를 옮긴다. 375px 에서 넘치지 않게 단계 줄 · 요약 표는 줄바꿈 · `break-words` 다.
-- **한계** — 이미 있는 상품에 적용하는 일(BE #797)은 이 흐름에 없다. 생성 진행 알림(알림 센터) · 초안 목록 API 가 없어
+- **기존 상품에 적용(#360 PR2 · BE #797, `/products/drafts/[draftId]/apply-to-product` → `/{productId}`)** — 상세의 "상품으로 등록하기" 옆 "기존 상품에 적용하기"(`READY` 만)로 연다.
+  적용됨 초안의 상세 · 안내 링크는 "적용한 상품 보기"다(`appliedProductId` 는 만든 상품이거나 덮어쓴 대상 상품 — 응답만으로 어느 쪽인지 모른다). 상태 안내 `statusNote` 도 두 길을 다 적는다.
+  READY 가 아니면 두 화면 모두 `ApplyUnavailable`(`mode="existing"` 이면 "상품에 적용" 문구)이다.
+  - **① 상품 고르기** — 서버 페이지가 `ProductPicker`(숨김 상품도 고름)를 그대로 쓴다. 고르면 `.../apply-to-product/{productId}` 서버 페이지가 초안과 어드민 상품 상세를 함께 읽어
+    `toApplyTarget`(상품 아이디 · `version` · 국문 상품명 · 요약 · 상세 설명 — 만든 회원 아이디는 넘기지 않는다)만 흐름에 넘긴다. 상품이 없거나 삭제됐거나(404 · 형식이 틀린 주소) `version` 이 비었으면
+    `ApplyTargetUnavailable`(다른 상품 고르기 · 초안 화면 링크)이다. 흐름은 `applyToProductFlowKey`(초안 · 회차 · 상품)로 마운트한다.
+  - **② 검토** — 운영자 사실 · AI 제안 · 확인할 사실 묶음은 새 상품 적용과 같은 컴포넌트(`OperatorFactsBlock` · `AiSuggestionBlock` · `ConfirmFactsBlock` — PR1 `ProductDraftApplySteps` 에서 꺼냈고 PR1 마크업은 그대로)다.
+    모든 미확인 사실을 확인해야 다음 단계다. 상품명 · 요약 · 상세 설명 칸의 **처음 값은 지금 상품 값**(`initialApplyToProductState`)이고, AI 제안은 `SuggestionWrite` 로만 들어간다(값이 있으면 확인 — PR1 규칙 그대로).
+    상세 설명 제안은 `descriptionHtmlOf` 로 바꾼다. 요약은 대응하는 제안이 없어 직접 쓴다. 검색 태그 · SEO 는 `REFERENCE_ONLY` 와 함께 읽기 전용이고 대체 텍스트 칸은 없다.
+  - **운영자 입력 우선 = 바꾼 칸만 지킨다** — 상태(`ApplyToProductState`)는 운영자가 바꾼 칸과 그 값(`edited` — 직접 입력 · 제안 쓰기, 원래 값으로 되돌려 써도 바꾼 칸)만 든다.
+    화면 · 본문의 손대지 않은 칸은 언제나 **지금 대상 상품 값**(`textFormFor`)이라, 409 뒤 다시 읽기 · `router.refresh` · 저장한 입력 복원으로 대상이 바뀌면 새 상품 값을 따른다 —
+    손대지 않은 칸의 옛 값으로 그사이 다른 사람이 고친 값을 되돌리지 않는다. 바꾼 칸마다 처음 고친 때의 상품 값(`baseline`, 복원한 칸은 화면을 연 때 값 — 메모리에만)을 두고,
+    대상의 그 칸이 기준값과 달라졌고 운영자 값과도 다르면 확인 단계 비교 행에 "다른 곳에서도 바뀐 칸입니다"(`changedElsewhere`)를 붙인다. 칸 합치기 · 판정은 순수 함수(`editText` · `textFormFor` · `changedElsewhere` · `pickTarget` · `applyToProductView`)로 시험한다.
+  - **③ 확인** — 칸별로 지금 값 → 바뀔 값(`compareRows`, 본문 기준 — 상품명 · 요약은 앞뒤 공백 뺀 값, 빈 칸은 지움)을 보이고 바뀌지 않는 칸은 "그대로"다. 상세 설명 HTML 은 렌더링하지 않고 글자로 보인다.
+    앞뒤 공백만 다르면(손대지 않은 칸도 본문은 공백을 뺀다) "앞뒤 공백 정리" 를 붙인다. 확인 단계 문구는 실패 · 충돌 · 결과 모름(`danger` — `role="alert"` · 위험 색)과
+    다시 읽기 성공 같은 안내(`info` — `role="status"` · 중립 색)로 나눈다. 단계를 옮기면 결과 모름이 아닐 때 확인 단계 문구를 비운다(`messagesAfterMove`).
+    **바뀌지 않는 것**(`UNCHANGED_ITEMS` — 판매 상태 · 스토어 노출 · 영문 문구 · 가격 · 재고 · 옵션 · SKU · 카테고리 · 맞춤 제작 · 예약 판매 · 이미지)과 "대체 텍스트는 이미지 수정 화면에서"(링크)를 적은 뒤 "이 상품에 적용"이다.
+    바뀌는 칸이 없어도 막지 않고 "초안만 적용됨이 된다" 고 알린다.
+  - **본문** — `{productId, version, name, summary, descriptionHtml, confirmedFacts}`(`applyToProductBody`). 칸 규칙은 상품 기본 정보 수정과 같아 `headerRequest` 를 재사용한다(판매 상태 · 노출 인자는 본문에 싣지 않는다).
+    빈 요약 · 설명은 null, `confirmedFacts` 는 `unconfirmedFacts` 전부라 같은 상태 · 같은 버전은 같은 본문이다. 서버가 같은 hash 면 상품을 다시 바꾸지 않고 지금 상품을 돌려주므로
+    결과 모름(연결 끊김 · 502 · 503 · 504 · 5xx)은 "같은 내용으로 다시 적용" 이고 그동안 "이전" · "다른 상품 고르기" 를 막는다. 성공하면 보존한 입력을 지우고 그 상품 상세로 `replace`(`afterAppliedToProduct` → `updatedProductHref`).
+  - **버전 충돌** — 409 `PRODUCT_010` 은 "적용하는 사이 다른 곳에서 상품이 바뀌었습니다. 지금 값을 다시 불러옵니다" 를 보이고 곧바로 어드민 상품 상세를 다시 읽어 버전 · 비교를 새로 고친다.
+    다시 읽으면 "운영자가 고친 칸은 그대로 두고, 나머지는 지금 상품 값으로 바꿨습니다" 를 안내(`info`)로 보인다. 새 버전으로 본문이 달라져 결과 모름 안내도 거둔다.
+    다시 읽기가 403 이면 접근 안내, 없음 · 버전 없는 상품이면 "다른 상품 고르기"(보존한 입력을 지운다), 그 밖은 "다시 불러오기"(그동안 적용 버튼을 막는다)다(`productReloadFailure`).
+    서버 컴포넌트가 다시 그린 대상(`router.refresh`)이 다시 읽은 대상보다 새 버전이면 그쪽을 쓴다(`pickTarget`).
+  - **오류(`applyToProductFailure` → `applyToProductOutcome`)** — `PRODUCT_001` 은 상품 없음(`gone: 'product'` — 다른 상품 고르기), `060` · `061`(다른 상품 · 다른 값 · 이미 새 상품으로 적용) · `022` · `001` 은 초안 끝남(`gone: 'draft'`).
+    경로의 초안 아이디 형식 위반은 이 엔드포인트에서 `PRODUCT_017`(필드 `draftId`)이라 `001` 과 같은 초안 없음이다(`PRODUCT_DRAFT_127` 은 이 엔드포인트가 쓰지 않지만 같은 뜻이라 같게 둔다).
+    `025` 는 화면 다시 읽기, `062` · `confirmedFacts` 검증은 검토 단계 확인 칸, `050` 은 서버 운영자 문구, 그 밖의 `PRODUCT_017`(대상 · 버전 모양)은 다시 읽기를 권하는 확정 실패,
+    상품 문구 검증은 `updateFailure` 의 칸 문구로 검토 단계 칸이다 — `confirmedFacts` · `017` 과 섞여 와도 칸 오류를 함께 붙인다. 이 흐름이 모르는 4xx(429 · 그 밖의 409 등)는 서버 문구 대신 일반 실패 문구다.
+    `gone` 이면 보존한 입력을 지운다. 코드 원문은 보이지 않는다.
+  - **입력 보존** — `apply-storage.ts` 에 새 상품 적용과 **다른 키** `cf.productdraft.applyToProduct.{draftId}` 로 고른 상품 아이디 · 단계 · **운영자가 바꾼 칸과 그 값**(`edited`) · 확인 코드만 담는다.
+    손대지 않은 칸의 값 · 기준값 · 상품 버전 같은 상품 값은 담지 않는다 — 다시 열면 손대지 않은 칸은 새로 읽은 상품 값을 따른다(복원한 칸의 "다른 곳에서도 바뀐 칸" 판정은 화면을 연 뒤의 변경만 안다).
+    회차 · 고른 상품이 다르거나 옛 모양이면 버리고 키를 지운다. 버전은 `APPLY_TO_PRODUCT_STORAGE_VERSION`(2 — 세 칸 전부에서 바꾼 칸만으로 바꿨다)이다. 읽기는 PR1 과 같은 `useSyncExternalStore` 다.
+  - **시험** — 단계 화면은 정적 렌더(`ProductDraftApplyToProduct.test.tsx`), 흐름 상호작용(성공 · 409 다시 읽기 · 버전 우선 · 결과 모름 잠금 · 저장값 복원/버림 · 다시 읽기 실패)은
+    jsdom(`ProductDraftApplyToProductFlow.test.tsx` — `apiFetch` · 라우터 · 링크 mock, 선례 `analytics-wiring.test.tsx`)이다.
+- **한계** — 기존 상품 적용은 국문 문구만이고 기존 이미지마다 대체 텍스트를 같이 적용하는 일은 BE 범위 밖이다. 생성 진행 알림(알림 센터) · 초안 목록 API 가 없어
   **다시 찾기는 상세 주소뿐이다**(상세 · not-found 가 안내한다). BE 투어 허용 목록에 초안 화면이 없어 투어는 두지 않았다. 남은 것: 작업 진행 알림 · 다시 열기(목록) · 투어.
 
 ### 이미지 업로드 (`components/upload/ImageUploadField`, #29 · BE #9 F1)
