@@ -609,6 +609,55 @@
     comment on column operations.low_stock_alert_state.version is
         '낙관적 락 버전';
 
+    create table operations.marketing_delivery (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        finished_at timestamp(6) with time zone,
+        member_id bigint not null,
+        scenario varchar(32) not null check ((scenario in ('ABANDONED_CART','RESTOCK','NEW_PRODUCT','BIRTHDAY_COUPON','FIRST_PURCHASE_COUPON','REPURCHASE_COUPON'))),
+        scheduled_at timestamp(6) with time zone not null,
+        status varchar(32) not null check ((status in ('SCHEDULED','STUB_ACCEPTED','SKIPPED_NO_CONSENT'))),
+        subject_key varchar(100) not null,
+        version bigint not null,
+        primary key (id),
+        constraint uk_marketing_delivery_scenario_member_id_subject_key unique (scenario, member_id, subject_key),
+        constraint ck_marketing_delivery_finished check ((status = 'SCHEDULED') = (finished_at is null))
+    );
+
+    comment on table operations.marketing_delivery is
+        '마케팅 발송 예약';
+
+    comment on column operations.marketing_delivery.id is
+        '발송 예약 아이디 (Snowflake)';
+
+    comment on column operations.marketing_delivery.created_at is
+        '생성 시각';
+
+    comment on column operations.marketing_delivery.updated_at is
+        '수정 시각';
+
+    comment on column operations.marketing_delivery.finished_at is
+        '끝 상태가 된 시각. 예약 중이면 null';
+
+    comment on column operations.marketing_delivery.member_id is
+        '받는 회원 (외부 FK: auth-service member.id) — 연락처는 저장하지 않는다';
+
+    comment on column operations.marketing_delivery.scenario is
+        '시나리오';
+
+    comment on column operations.marketing_delivery.scheduled_at is
+        '실행 시각 (야간 발송 제한 창 밖)';
+
+    comment on column operations.marketing_delivery.status is
+        '상태 — STUB_ACCEPTED 는 스텁이 받았을 뿐 실제 발송이 아니다';
+
+    comment on column operations.marketing_delivery.subject_key is
+        '시나리오 안의 대상 키 (개인정보 없음)';
+
+    comment on column operations.marketing_delivery.version is
+        '낙관적 락 버전';
+
     create table operations.notification (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
