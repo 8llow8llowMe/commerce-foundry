@@ -75,14 +75,21 @@ tasks.named('test') {
     // 캐시에 남는 컨텍스트 수의 상한 — 넘치면 가장 오래 쓰지 않은 것부터 닫는다(LRU). 로컬 768m 에서도 쌓이는 양이 정해진다.
     // 시험끼리 컨텍스트 상태를 기대지 않으므로(공유 상태는 @DirtiesContext · 시험마다 정리) 닫히면 다음 시험이 다시 띄울 뿐이다.
     systemProperty 'spring.test.context.cache.maxSize', '16'
-    // CI 로그에 캐시 크기 · 적중 · 미스를 남겨 힙 원인을 다시 가릴 수 있게 한다(아래 onOutput 이 통계 줄만 올린다).
+    // CI 로그에 캐시 크기 · 적중 · 미스를 남겨 힙 원인을 다시 가릴 수 있게 한다. 스프링은 컨텍스트를 꺼낼 때마다 통계를 찍어(실행당 약 14,000줄)
+    // 아래 onOutput 이 미스 수가 늘어난 줄 — 컨텍스트를 새로 띄운 때(캐시 상한으로 밀려난 것을 다시 띄운 때 포함) — 만 올린다.
     systemProperty 'logging.level.org.springframework.test.context.cache', 'DEBUG'
     // OOM 뒤 Kafka/Hikari 스레드만 살아 CI 제한 시간까지 대기하지 않도록 worker 를 즉시 실패시킨다(order · product 와 같다).
     jvmArgs '-XX:+ExitOnOutOfMemoryError'
     // 성공한 CI는 테스트 artifact를 올리지 않는다. 지정한 합성 계측만 로그에 남겨 결과를 회수한다.
+    def lastContextMiss = -1
     onOutput { descriptor, event ->
         if (event.message.contains('Spring test ApplicationContext cache statistics')) {
-            logger.lifecycle("CONTEXT_CACHE ${descriptor.className}: ${event.message.stripTrailing()}")
+            def miss = event.message =~ /missCount = (\d+)/
+            if (miss.find() && (miss.group(1) as int) > lastContextMiss) {
+                lastContextMiss = miss.group(1) as int
+                def stats = event.message.substring(event.message.indexOf('[DefaultContextCache')).stripTrailing()
+                logger.lifecycle("CONTEXT_CACHE ${descriptor.className}: ${stats}")
+            }
         }
         if (descriptor.className == 'com.commercefoundry.global.messaging.OutboxIndexExplainTest' && event.message.startsWith('OUTBOX_INDEX_')) {
             logger.lifecycle(event.message.stripTrailing())
