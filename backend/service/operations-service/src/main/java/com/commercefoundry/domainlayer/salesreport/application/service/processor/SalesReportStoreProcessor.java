@@ -1,0 +1,69 @@
+package com.commercefoundry.domainlayer.salesreport.application.service.processor;
+
+import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportErrorCode;
+import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportException;
+import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportRepositoryPort;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * 매출 리포트 저장소 경계 — 메서드마다 짧은 트랜잭션이다. 작업 핸들러({@link SalesReportJobProcessor})는 트랜잭션 밖에서 불려 이것으로 읽고 쓴다
+ * (같은 빈 안의 {@code @Transactional} 자기 호출은 프록시를 거치지 않아서다). 일별 요약 읽기는 한 트랜잭션이라 세 테이블이 같은 시점이다.
+ */
+@Component
+@RequiredArgsConstructor
+public class SalesReportStoreProcessor {
+
+    private final SalesReportRepositoryPort repository;
+    private final ObjectMapper mapper;
+
+    @Transactional(readOnly = true)
+    public SalesDailyRowsQueryResult readDailyRows(LocalDate from, LocalDate to) {
+        return repository.readDailyRows(from, to);
+    }
+
+    @Transactional(readOnly = true)
+    public List<SalesDailyRowsQueryResult.Summary> findDailySummaries(LocalDate from, LocalDate to) {
+        return repository.findDailySummaries(from, to);
+    }
+
+    @Transactional
+    public SalesReport save(SalesReport report) {
+        repository.insert(report);
+        return report;
+    }
+
+    /** 최신순 한 페이지 — 결과 JSON 없이. */
+    @Transactional(readOnly = true)
+    public Page<SalesReportInfo> findPage(SalesReportPeriod.Type periodType, int page, int size) {
+        return repository.findSummaryPage(periodType, page, size).map(SalesReportStoreProcessor::toItem);
+    }
+
+    /** 상세 — 저장한 결과 JSON 을 그대로 읽어 싣는다. 없으면 {@code SALES_REPORT_001}. */
+    @Transactional(readOnly = true)
+    public SalesReportInfo get(long reportId) {
+        SalesReport report = repository.findById(reportId).orElseThrow(() -> new SalesReportException(SalesReportErrorCode.NOT_FOUND_REPORT));
+        JsonNode result = mapper.readTree(report.resultJson());
+        List<String> notices = new ArrayList<>();
+        result.path("notices").forEach(line -> notices.add(line.asString()));
+        return new SalesReportInfo(report.id(), report.period().type(), report.period().startDate(), report.period().endDate(), report.source(),
+            report.jobId(), report.definitionVersion(), report.generatedAt(), result, notices);
+    }
+
+    private static SalesReportInfo toItem(SalesReportSummaryQueryResult row) {
+        return new SalesReportInfo(row.reportId(), row.periodType(), row.startDate(), row.endDate(), row.source(), row.jobId(), row.definitionVersion(),
+            row.generatedAt(), null, List.of());
+    }
+}

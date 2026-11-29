@@ -15,4 +15,7 @@ public interface SalesDailyPaymentMethodRepository extends JpaRepository<SalesDa
     int deleteAllOfDate(LocalDate salesDate);
 
     List<SalesDailyPaymentMethodEntity> findAllBySalesDate(LocalDate salesDate);
+
+    /** 리포트 읽기 (#220 PR3b) — [from, to] 의 결제수단 행. 하루 (통화 x 결제수단) 몇 행이라 그대로 읽는다. */
+    List<SalesDailyPaymentMethodEntity> findAllBySalesDateBetween(LocalDate from, LocalDate to);
 }
