@@ -50,6 +50,14 @@ spring:
           settlementReconcileClient:
             connect-timeout: 2000
             read-timeout: 900000
+          # 일별 매출 요약 원천 (#220, sales-report.md) — 작업 워커 스레드에서만 부른다. 서버 쪽 상한(order 읽기 트랜잭션 5초 · payment 2초)보다 넉넉히 둔다.
+          # 상품 카테고리 벌크(productCategoryClient, 100개씩)는 default(읽기 3초)를 쓴다
+          orderSalesSummaryClient:
+            connect-timeout: 2000
+            read-timeout: 10000
+          paymentApprovalSummaryClient:
+            connect-timeout: 2000
+            read-timeout: 5000
   # Kafka 접속 (deploy-guide.md §4-4). 주소는 Vault 값이다 — 저장소에 쓰지 않는다. 앱은 토픽을 만들지 않는다
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:}
@@ -106,7 +114,7 @@ resilience4j:
       # 느린 정산 호출이 관측 서킷의 실패율을 흔들지 않게. 하루 7번만 부르는 작업이라 서킷(20회 창 · 최소 10회)이 열릴 일은 드물다 — 열려도 10초 뒤 반열림이다
       payment-settlement:
         base-config: default
-      # 결제 반영 재고 복원 작업 관측 (GET /internal/v1/payment-restorations/observation, #808)
+      # 결제 반영 재고 복원 작업 관측 (GET /internal/v1/payment-restorations/observation, #808) · 일별 매출 요약 원천 (GET /internal/v1/orders/sales-summary, #220)
       order-service:
         base-config: default
 
@@ -156,6 +164,14 @@ operations:
     zone: ${MARKETING_DELIVERY_ZONE:Asia/Seoul}
     quiet-start: ${MARKETING_DELIVERY_QUIET_START:21:00}
     quiet-end: ${MARKETING_DELIVERY_QUIET_END:08:00}
+  # 일별 매출 요약 집계 작업 SALES_DAILY_AGGREGATE (#220, sales-report.md). 기본 OFF — 운영 DDL(sales_daily_* 세 테이블) 적용 · 배포 뒤 켠다.
+  # 핸들러는 늘 등록된다(꺼져 있으면 실행돼도 SALES_REPORT_DISABLED 로 끝난다). 값이 범위를 벗어나면 기동하지 않는다 (SalesReportProperties)
+  sales-report:
+    enabled: ${SALES_REPORT_ENABLED:false}
+    # 하루 경계를 정하는 매장 시간대
+    zone: ${SALES_REPORT_ZONE:Asia/Seoul}
+    # 정기 실행이 다시 집계하는 최근 일수(어제부터, 1~62). 반품은 구매 확정(배송 완료 + 7일) 전까지라 배송 기간을 더해 30일로 둔다 — 그보다 늦은 환불은 과거 수치에 반영되지 않는다
+    recompute-days: ${SALES_REPORT_RECOMPUTE_DAYS:30}
   jobs:
     result-file:
       cleanup-initial-delay: ${OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY:1m}
@@ -214,6 +230,12 @@ operations:
       # - type: SETTLEMENT_RECONCILE
       #   cadence: DAILY
       #   time: "07:00"
+      #   zone: Asia/Seoul
+      #   payload-json: "{}"
+      # 일별 매출 요약(#220) — 매일 06:00 매장 시간대에 최근 recompute-days 일을 다시 집계한다. operations.sales-report.enabled 를 켠 뒤 넣는다
+      # - type: SALES_DAILY_AGGREGATE
+      #   cadence: DAILY
+      #   time: "06:00"
       #   zone: Asia/Seoul
       #   payload-json: "{}"
       schedules: []
