@@ -77,6 +77,11 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
   페이로드 v1 은 `{scenario, memberId(문자열), subjectKey, occurredAt}` 이다. 이름 · 연락처 · 이메일 · 주소 · 상품명 · 금액을 싣지 않는다.
   시나리오는 `ABANDONED_CART`(발행 order #839) · `RESTOCK`(발행 product #229) · `NEW_PRODUCT` · `BIRTHDAY_COUPON` · `FIRST_PURCHASE_COUPON` · `REPURCHASE_COUPON` 이다.
   `subjectKey` 는 `[A-Za-z0-9:_-]{1,100}`(예: `sku:42`)이고 같은 시나리오 · 회원 · 대상은 한 번만 예약된다(유니크 키 — inbox 를 두지 않는다).
+  **유니크 키는 영구적이다** — 같은 대상에 다시 보낼 수 있는 시나리오(재입고 · 장바구니 이탈 등)는 생산자가 `subjectKey` 에 회차를 넣는다
+  (예: 재입고 `sku:42:r3` — SKU 42 의 세 번째 재입고, 장바구니 `cart:<판정 단위>`). 같은 회차의 재발행은 한 건으로 합쳐지고, 새 회차는 새 예약이 된다.
+  회차는 생산자가 자기 원장으로 정한다(product 재입고 사건 번호 등).
+  **eventId 는 페이로드에 두지 않는다** — 공통 봉투(`EventEnvelope.eventId`, 헤더 `cf-event-id`)가 이미 이벤트마다 UUID 를 갖고 있어
+  재전송 추적 · DLT 대조는 그 값으로 한다(DLT 예외 메시지에도 봉투 eventId 만 남긴다). 업무 멱등은 위 유니크 키가 맡는다.
   모르는 시나리오 · 버전 · 형식 오류는 바로 DLT, 동의 조회 실패 · DB 오류는 재시도 뒤 DLT 다. 예외 메시지에 회원 아이디 · 대상 키를 싣지 않는다.
 - **광고성 판정** — 모든 시나리오를 광고성으로 보고 MARKETING 동의를 필수로 한다(보수적). 재입고처럼 고객이 신청한 정보성 안내는 법무 확인 뒤 시나리오 플래그로 연다.
 - **예약** — 트리거마다 이 문서 위의 internal 조회로 동의를 확인한다(DB 트랜잭션 밖). 동의가 없으면 행을 만들지 않는다. 있으면 `operations.marketing_delivery` 행과

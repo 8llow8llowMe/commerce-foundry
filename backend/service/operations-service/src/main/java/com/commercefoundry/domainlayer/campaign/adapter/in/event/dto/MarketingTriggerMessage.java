@@ -11,7 +11,10 @@ import java.time.Instant;
  *
  * @param scenario 시나리오 이름 — {@code MarketingScenario}
  * @param memberId 받는 회원 아이디 (문자열 — JS 정밀도)
- * @param subjectKey 시나리오 안의 대상 키({@code [A-Za-z0-9:_-]{1,100}}) — 예: 재입고 SKU 아이디. 같은 시나리오 · 회원 · 대상은 한 번만 예약된다
+ * <p>이벤트 아이디는 페이로드에 두지 않는다 — 공통 봉투의 {@code eventId} 로 재전송 · DLT 를 대조한다.
+ *
+ * @param subjectKey 시나리오 안의 대상 키({@code [A-Za-z0-9:_-]{1,100}}). 같은 시나리오 · 회원 · 대상은 영구히 한 번만 예약된다 — 반복 가능한 시나리오는
+ *     회차를 넣는다(예: 재입고 {@code sku:42:r3})
  * @param occurredAt 생산 서비스에서 판정한 시각
  */
 public record MarketingTriggerMessage(String scenario, String memberId, String subjectKey, Instant occurredAt) {
