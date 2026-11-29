@@ -2495,6 +2495,9 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 기존 메시지/커서 정책과 오류는 support-conversation-guide.md를 따른다.
 상담원 연결 요청 `POST .../{id}/handoff` 와 취소 `POST .../{id}/handoff/cancel`(#471)은 본문 · 멱등 키 없이 200 + 대화 Detail 을 돌려준다.
 이미 목표 쪽 상태면 무변경 200, 종료 · 수락된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다. 판정 순서는 support-conversation-guide.md "상담원 이관 상태 머신".
+어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순) ·
+`GET .../{id}`(CS_READ, 요약 + 처리 이력, 메시지 본문 없음) · `POST .../{id}/assign`(CS_MANAGE, 본문 없이 본인 수락, 이미 다른 상담원 몫이면 409 SUPPORT_021) ·
+`PATCH .../{id}/status {status: RESOLVED|CLOSED}`(CS_MANAGE, 같은 상태면 무변경 200, 표 밖 409 SUPPORT_020)다. 쓰기 응답은 다시 읽은 상세이고 상태 · 사유는 `{code, name, description}` 이다.
 필수 support-write 제한의 보호 설정 부재/Redis 장애는 503, 실제 초과만 429 + Retry-After다.
 게스트 발급은 아래 B2b-1 절, 대화 생성(B2b-2)·WebSocket(C)은 후속이다. FE #223 계약 검토자는 seonghoho다.
 
