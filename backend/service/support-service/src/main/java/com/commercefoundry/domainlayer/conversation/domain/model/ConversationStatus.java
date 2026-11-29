@@ -1,5 +1,19 @@
 package com.commercefoundry.domainlayer.conversation.domain.model;
 
-public enum ConversationStatus {
-    AI_ACTIVE, WAITING_AGENT, HUMAN_ACTIVE, RESOLVED, CLOSED
+import com.commercefoundry.common.dto.metadata.CodeNameDescribable;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+
+/** 고객 응답은 코드만(제어 코드 예외), 어드민 응답은 {@code {code, name, description}} 으로 내린다. */
+@Getter
+@RequiredArgsConstructor
+public enum ConversationStatus implements CodeNameDescribable {
+    AI_ACTIVE("AI 상담 중", "AI 가 답하고 있는 대화입니다."),
+    WAITING_AGENT("상담원 대기", "고객이 상담원 연결을 기다리고 있습니다."),
+    HUMAN_ACTIVE("상담원 상담 중", "담당 상담원이 응대하고 있습니다."),
+    RESOLVED("해결", "상담원이 해결로 마친 대화입니다."),
+    CLOSED("종료", "더 이상 진행하지 않는 대화입니다.");
+
+    private final String displayName;
+    private final String description;
 }

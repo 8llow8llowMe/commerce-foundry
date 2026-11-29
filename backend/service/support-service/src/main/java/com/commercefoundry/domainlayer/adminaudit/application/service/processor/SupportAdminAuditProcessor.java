@@ -33,6 +33,14 @@ public class SupportAdminAuditProcessor {
     }
 
     private void write(SupportAdminAuditAction action, long actor, Long documentId, boolean succeeded) {
-        AdminAuditLog.write(action.name(), actor, documentId == null ? null : AdminAuditLog.target("knowledge", documentId), succeeded);
+        AdminAuditLog.write(action.name(), actor, documentId == null ? null : AdminAuditLog.target(action.getTargetType(), documentId), succeeded);
+    }
+
+    public void assigned(long actor, long conversationId, boolean succeeded) {
+        write(SupportAdminAuditAction.CONVERSATION_ASSIGN, actor, conversationId, succeeded);
+    }
+
+    public void statusChanged(long actor, long conversationId, boolean succeeded) {
+        write(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, actor, conversationId, succeeded);
     }
 }

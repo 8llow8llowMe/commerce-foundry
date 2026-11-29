@@ -4,7 +4,12 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapper;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import jakarta.persistence.EntityManager;
@@ -52,6 +57,20 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
     @Override
     public Optional<Conversation> findByIdAndGuestSessionId(long id, long guestSessionId) {
         return repository.findByIdAndGuestSessionId(id, guestSessionId).map(mapper::toDomain);
+    }
+
+    @Override
+    public Optional<Conversation> findById(long id) {
+        return repository.findById(id).map(mapper::toDomain);
+    }
+
+    @Override
+    public Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size) {
+        // 대기 큐 인덱스 (status, handoff_requested_at, id) 순서와 같다
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Order.asc("handoffRequestedAt"), Sort.Order.asc("id")));
+        Page<ConversationEntity> rows = assigneeMemberId == null ? repository.findByStatus(status, pageable)
+            : repository.findByStatusAndAssigneeMemberId(status, assigneeMemberId, pageable);
+        return rows.map(mapper::toDomain);
     }
 
     @Override

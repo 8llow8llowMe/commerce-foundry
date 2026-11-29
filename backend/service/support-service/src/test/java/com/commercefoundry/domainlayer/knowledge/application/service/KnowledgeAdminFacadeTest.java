@@ -82,15 +82,20 @@ class KnowledgeAdminFacadeTest {
     }
 
     @ParameterizedTest
-    @EnumSource(SupportAdminAuditAction.class)
+    // 상담 대화 감사(CONVERSATION_*)는 ConversationAdminFacadeTest 가 본다
+    @EnumSource(value = SupportAdminAuditAction.class, names = "KNOWLEDGE_.*", mode = EnumSource.Mode.MATCH_ALL)
     void everyBusinessSuccessWritesOneSafeAuditLine(SupportAdminAuditAction action) {
         invoke(action);
         assertThat(audit.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage()).isEqualTo(
             "action=" + action + " actorMemberId=99 target=knowledge:101 result=SUCCESS"));
     }
 
+    private static Stream<SupportAdminAuditAction> knowledgeActions() {
+        return Arrays.stream(SupportAdminAuditAction.values()).filter(action -> action.name().startsWith("KNOWLEDGE_"));
+    }
+
     static Stream<Arguments> failures() {
-        return Arrays.stream(SupportAdminAuditAction.values()).flatMap(action -> Stream.of(
+        return knowledgeActions().flatMap(action -> Stream.of(
             new KnowledgeException(KnowledgeErrorCode.NOT_FOUND), new KnowledgeException(KnowledgeErrorCode.CONCURRENTLY_CHANGED),
             new IllegalStateException("Private title Private body"))
             .map(failure -> Arguments.of(action, failure)));
@@ -125,7 +130,7 @@ class KnowledgeAdminFacadeTest {
     void declarationsMatchEnumAndAllRequestLoggingIsRedacted() {
         var declarations = Arrays.stream(KnowledgeAdminController.class.getDeclaredMethods())
             .map(method -> method.getAnnotation(AdminAudited.class)).filter(annotation -> annotation != null).map(AdminAudited::action).toList();
-        assertThat(declarations).containsExactlyInAnyOrderElementsOf(Arrays.stream(SupportAdminAuditAction.values()).map(Enum::name).toList());
+        assertThat(declarations).containsExactlyInAnyOrderElementsOf(knowledgeActions().map(Enum::name).toList());
         var content = new KnowledgeAdminRequests.Content(CONTENT.title(), CONTENT.body(), CONTENT.category(), NOW, null);
         assertThat(new KnowledgeAdminRequests.Create(KnowledgeType.FAQ, KnowledgeLocale.KO, content).toString())
             .doesNotContain(CONTENT.title(), CONTENT.body());

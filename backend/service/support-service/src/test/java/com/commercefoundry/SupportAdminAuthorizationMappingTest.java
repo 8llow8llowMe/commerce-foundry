@@ -32,6 +32,7 @@ class SupportAdminAuthorizationMappingTest {
 
     /**
      * 상담 지식 = CS. 초안 작성 · 편집 · 개정은 CS_MANAGE(매니저)이고, 고객 AI 응답에 나가는 승인 · 게시 · 보관은 SETTINGS_MANAGE(대표만)다 — 매니저 초안, 대표 승인.
+     * 상담 대화(#471): 큐 · 상세는 CS_READ(STAFF 포함), 수락 · 해결 · 종료는 CS_MANAGE 다.
      */
     private static final Map<String, String> EXPECTED = Map.ofEntries(
         Map.entry("GET /api/v1/admin/support/knowledge", AdminAuthority.CS_READ),
@@ -41,7 +42,11 @@ class SupportAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/support/knowledge/{documentId}/revisions", AdminAuthority.CS_MANAGE),
         Map.entry("POST /api/v1/admin/support/knowledge/{documentId}/approve", AdminAuthority.SETTINGS_MANAGE),
         Map.entry("POST /api/v1/admin/support/knowledge/{documentId}/publish", AdminAuthority.SETTINGS_MANAGE),
-        Map.entry("DELETE /api/v1/admin/support/knowledge/{documentId}", AdminAuthority.SETTINGS_MANAGE)
+        Map.entry("DELETE /api/v1/admin/support/knowledge/{documentId}", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("GET /api/v1/admin/support/conversations", AdminAuthority.CS_READ),
+        Map.entry("GET /api/v1/admin/support/conversations/{conversationId}", AdminAuthority.CS_READ),
+        Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/assign", AdminAuthority.CS_MANAGE),
+        Map.entry("PATCH /api/v1/admin/support/conversations/{conversationId}/status", AdminAuthority.CS_MANAGE)
     );
 
     @Autowired
