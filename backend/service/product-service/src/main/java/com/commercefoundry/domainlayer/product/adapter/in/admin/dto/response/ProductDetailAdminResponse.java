@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.Product
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductSkuAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductImageAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.CustomOrderFieldAdminItem;
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductContentBlockAdminItem;
 
 @Builder
 @Schema(description = "어드민 상품 상세 응답")
@@ -88,6 +89,9 @@ public record ProductDetailAdminResponse(
     List<ProductImageAdminItem> images,
 
     @Schema(description = "저장된 맞춤 제작 입력 항목")
-    List<CustomOrderFieldAdminItem> customOrderFields
+    List<CustomOrderFieldAdminItem> customOrderFields,
+
+    @Schema(description = "상세 콘텐츠 블록 (노출 순서, 두 언어 모두). 없으면 빈 배열")
+    List<ProductContentBlockAdminItem> contentBlocks
 ) {
 }

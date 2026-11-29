@@ -21,12 +21,14 @@ import com.commercefoundry.domainlayer.product.application.exception.ProductExce
 import com.commercefoundry.domainlayer.product.application.info.CategoryPathInfo;
 import com.commercefoundry.domainlayer.product.application.info.CustomOrderFieldInfo;
 import com.commercefoundry.domainlayer.product.application.info.PreorderInfo;
+import com.commercefoundry.domainlayer.product.application.info.ProductContentBlockInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductDetailInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductImageInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductOptionGroupInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductOptionValueInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductSkuInfo;
 import com.commercefoundry.domainlayer.product.application.port.out.PriceSourceSnapshotRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductCustomOrderFieldRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductImageRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductOptionRepositoryPort;
@@ -37,6 +39,9 @@ import com.commercefoundry.domainlayer.product.application.port.out.query.PriceS
 import com.commercefoundry.domainlayer.product.domain.model.CustomOrderInputType;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
+import com.commercefoundry.domainlayer.product.domain.model.ProductContentBlock;
+import com.commercefoundry.domainlayer.product.domain.model.ProductContentBlockFit;
+import com.commercefoundry.domainlayer.product.domain.model.ProductContentBlockType;
 import com.commercefoundry.domainlayer.product.domain.model.ProductCurrencyPrice;
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
@@ -49,6 +54,7 @@ import com.commercefoundry.shared.commerce.Money;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -89,6 +95,62 @@ class ProductDetailProcessorTest {
 
     @Mock
     private PriceSourceSnapshotRepositoryPort priceSourceSnapshotRepositoryPort;
+
+    @Mock
+    private ProductContentBlockRepositoryPort productContentBlockRepositoryPort;
+
+    @Nested
+    @DisplayName("콘텐츠 블록 (#810)")
+    class ContentBlocks {
+
+        @Test
+        @DisplayName("블록이 없으면 빈 목록이고, 블록 조회는 상품 단위 한 번이다")
+        void emptyWhenNoBlocks() {
+            Product product = ProductFixtures.product(PRODUCT_ID);
+            givenOptions();
+
+            ProductDetailInfo detail = processor(true).getDetail(product, PATH);
+
+            assertThat(detail.contentBlocks()).isEmpty();
+            verify(productContentBlockRepositoryPort, times(1)).findAllByProductId(PRODUCT_ID);
+        }
+
+        @Test
+        @DisplayName("영문 요청은 칸마다 영문을 고르고 비면 한국어로 돌아가며, 블록 이미지는 이미 읽은 갤러리 이미지로만 푼다")
+        void localizesAndResolvesImagesWithoutExtraReads() {
+            Product product = ProductFixtures.product(PRODUCT_ID);
+            givenOptions();
+            given(productImageRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(List.of(
+                ProductFixtures.image(10, PRODUCT_ID, ImageType.THUMBNAIL, 0),
+                ProductFixtures.image(11, PRODUCT_ID, ImageType.GALLERY, 1),
+                ProductFixtures.image(12, PRODUCT_ID, ImageType.GALLERY, 2)
+            ));
+            given(productContentBlockRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(List.of(
+                new ProductContentBlock(70, PRODUCT_ID, ProductContentBlockType.CRAFT, 1, "제작 이야기", "Craft story", "<p>손바느질</p>", null, null,
+                    List.of(12L, 10L, 11L)),
+                new ProductContentBlock(71, PRODUCT_ID, ProductContentBlockType.FIT, 2, "착용", null, null, "<p>Relaxed</p>",
+                    new ProductContentBlockFit(165, "M", "넉넉해요", null), List.of())
+            ));
+
+            ProductDetailInfo english = processor(true).getDetail(product, PATH, Locale.forLanguageTag("en-US"));
+            ProductDetailInfo korean = processor(true).getDetail(product, PATH, Locale.KOREAN);
+
+            ProductContentBlockInfo craft = english.contentBlocks().getFirst();
+            assertThat(craft.type()).isEqualTo(ProductContentBlockType.CRAFT);
+            assertThat(craft.title()).isEqualTo("Craft story");
+            assertThat(craft.bodyHtml()).isEqualTo("<p>손바느질</p>");
+            // 고른 순서대로, 대표 이미지(10)는 빠진다
+            assertThat(craft.images()).extracting(ProductImageInfo::imageId).containsExactly(12L, 11L);
+            ProductContentBlockInfo fit = english.contentBlocks().get(1);
+            assertThat(fit.title()).isEqualTo("착용");
+            assertThat(fit.bodyHtml()).isEqualTo("<p>Relaxed</p>");
+            assertThat(fit.fit()).isEqualTo(new ProductContentBlockInfo.Fit(165, "M", "넉넉해요"));
+            assertThat(korean.contentBlocks().getFirst().title()).isEqualTo("제작 이야기");
+            assertThat(korean.contentBlocks().get(1).bodyHtml()).isNull();
+            // 블록 이미지를 풀려고 미디어를 다시 읽지 않는다 — 상세 두 번에 두 번이다
+            verify(productImageRepositoryPort, times(2)).findAllByProductId(PRODUCT_ID);
+        }
+    }
 
     @Nested
     @DisplayName("getVisibleProduct")
@@ -640,7 +702,7 @@ class ProductDetailProcessorTest {
     private ProductDetailProcessor processor(StoreProperties.Features features, PriceSourceProperties.Mode mode) {
         return new ProductDetailProcessor(
             productRepositoryPort, productOptionRepositoryPort, skuRepositoryPort, stockRepositoryPort, productImageRepositoryPort, productCustomOrderFieldRepositoryPort,
-            new StoreProperties(features), priceSourceSnapshotRepositoryPort, new PriceSourceProperties(mode)
+            new StoreProperties(features), priceSourceSnapshotRepositoryPort, new PriceSourceProperties(mode), productContentBlockRepositoryPort
         );
     }
 

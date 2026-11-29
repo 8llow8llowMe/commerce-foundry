@@ -7,6 +7,8 @@ import com.commercefoundry.domainlayer.product.application.exception.ProductExce
 import com.commercefoundry.domainlayer.product.application.info.CategoryPathInfo;
 import com.commercefoundry.domainlayer.product.application.info.CustomOrderFieldInfo;
 import com.commercefoundry.domainlayer.product.application.info.CustomOrderInfo;
+import com.commercefoundry.domainlayer.product.application.info.ProductContentBlockInfo;
+import com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.info.PreorderInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductDetailInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductImageInfo;
@@ -49,7 +51,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * 고객 상품 상세. 쿼리는 상품 → (Facade 가 부르는 카테고리 전체) → 옵션 그룹 → 옵션 값 → SKU → 재고 → 이미지 → (맞춤 제작일 때만) 입력 항목이고,
+ * 고객 상품 상세. 쿼리는 상품 → (Facade 가 부르는 카테고리 전체) → 옵션 그룹 → 옵션 값 → SKU → 재고 → 이미지 → (맞춤 제작일 때만) 입력 항목 → 콘텐츠 블록 · 블록 이미지(#810, 블록이 없으면 블록 한 번)이고,
  * 재고는 그 상품 SKU 아이디의 in 절 한 번, 나머지는 상품 아이디 단건 조건이다. 나누기 · 정렬은 메모리에서 한다.
  *
  * <p>은퇴한 옵션 그룹 · 값과 은퇴 값을 하나라도 쓰는 SKU 는 고객에게 내지 않는다 — 은퇴 그룹의 값은 값 자신이 은퇴하지 않았어도 은퇴로 본다.
@@ -76,6 +78,7 @@ public class ProductDetailProcessor {
     private final StoreProperties storeProperties;
     private final PriceSourceSnapshotRepositoryPort priceSourceSnapshotRepositoryPort;
     private final PriceSourceProperties priceSourceProperties;
+    private final ProductContentBlockRepositoryPort productContentBlockRepositoryPort;
 
     /**
      * 고객에게 보이는 상품. 판매 종료 상품도 돌려준다 — 화면은 "판매 종료" 로 보인다.
@@ -137,7 +140,18 @@ public class ProductDetailProcessor {
             .skus(toSkuInfos(product, skus, stocks, optionValueRanks(groups, valuesByGroupId)))
             .customOrder(customOrderOf(product))
             .preorder(preorderOf(product))
+            .contentBlocks(contentBlocksOf(product, images, locale))
             .build();
+    }
+
+    /**
+     * 상세 콘텐츠 블록 (#810) — 상품 단위로 한 번 읽고(블록 · 블록 이미지 최대 2회), 블록 이미지는 위에서 읽은 상품 미디어로 푼다(추가 조회 없음).
+     * 기능 플래그가 없다 — 블록이 없는 상품은 빈 목록이라 화면이 지금 구성 그대로다.
+     */
+    private List<ProductContentBlockInfo> contentBlocksOf(Product product, List<ProductImage> images, Locale locale) {
+        return productContentBlockRepositoryPort.findAllByProductId(product.id()).stream()
+            .map(block -> ProductContentBlockInfo.of(block, images, locale))
+            .toList();
     }
 
     /**

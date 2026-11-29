@@ -1,6 +1,13 @@
 package com.commercefoundry.domainlayer.product.adapter.in.admin.presenter;
 
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductContentBlockAdminItem;
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductContentBlockFitAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductListAdminItem;
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductContentBlocksAdminResponse;
+import com.commercefoundry.domainlayer.product.application.info.ProductContentBlockAdminInfo;
+import com.commercefoundry.domainlayer.product.application.info.ProductContentBlocksReplaceInfo;
+import com.commercefoundry.domainlayer.product.domain.model.ProductContentBlock;
+import com.commercefoundry.domainlayer.product.domain.model.ProductContentBlockFit;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductOptionGroupAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductOptionValueAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.ProductSkuAdminItem;
@@ -70,6 +77,31 @@ public class ProductAdminPresenter {
             .skus(info.skus().stream().map(this::toSkuItem).toList())
             .images(info.images().stream().map(this::toImageItem).toList())
             .customOrderFields(info.customOrderFields().stream().map(this::toCustomFieldItem).toList())
+            .contentBlocks(info.contentBlocks().stream().map(this::toContentBlockItem).toList())
+            .build();
+    }
+
+    /** 콘텐츠 블록 전체 교체 결과 (#810) — 블록은 어드민 상세의 {@code contentBlocks} 와 같은 모양이다. */
+    public ProductContentBlocksAdminResponse toContentBlocksResponse(ProductContentBlocksReplaceInfo info) {
+        return ProductContentBlocksAdminResponse.builder()
+            .productId(String.valueOf(info.productId()))
+            .version(info.version())
+            .contentBlocks(info.contentBlocks().stream().map(this::toContentBlockItem).toList())
+            .sanitized(info.sanitized())
+            .build();
+    }
+
+    private ProductContentBlockAdminItem toContentBlockItem(ProductContentBlockAdminInfo info) {
+        ProductContentBlock block = info.block();
+        ProductContentBlockFit fit = block.fit();
+        return ProductContentBlockAdminItem.builder()
+            .blockId(String.valueOf(block.id()))
+            .type(block.type().toMetadata())
+            .displayOrder(block.displayOrder())
+            .title(block.title()).titleEn(block.titleEn())
+            .bodyHtml(block.bodyHtml()).bodyHtmlEn(block.bodyHtmlEn())
+            .images(info.images().stream().map(this::toImageItem).toList())
+            .fit(fit == null ? null : new ProductContentBlockFitAdminItem(fit.modelHeightCm(), fit.wornSize(), fit.note(), fit.noteEn()))
             .build();
     }
 

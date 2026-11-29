@@ -7,7 +7,7 @@ import org.springframework.http.HttpStatus;
 /**
  * 상품 도메인 오류 코드 ({@code coding-conventions.md} §8). 필드별 검증 코드(101~)는 {@link ProductValidationMessage} 에 둔다.
  *
- * <p>대역 — {@code 00x} 없는 리소스(404), {@code 01x} 어드민 상품 쓰기(#9 — 삭제 010, 등록 012~016, 맞춤 제작 설정 011(#9 PR-B), 후속 015 · 017),
+ * <p>대역 — {@code 00x} 없는 리소스(404), {@code 01x} 어드민 상품 쓰기(#9 — 삭제 010, 등록 012~016, 맞춤 제작 설정 011(#9 PR-B), 상세 콘텐츠 블록 015 · 017(#810)),
  * {@code 020~031} 재고(조정 · 선점 · 복원 충돌과 부족, 409), {@code 032~036} 상품 이미지 업로드 · 스토리지(#9 F), {@code 037} · {@code 038} 등록 필드 검증, {@code 039} 온보딩 memberId 검증(#448), {@code 040~045} 어드민 카테고리 관리,
  * {@code 074~099} · {@code 169} · {@code 1xx} 요청 검증(400). {@code 046~073} 은 메인 전시({@code DisplayErrorCode}) · 사이즈표({@code SizeChartErrorCode})가 쓴다 —
  * 2026-10-20 에 승인한 업로드 050~054 · 검증 131~ 은 먼저 쓰여 032~036 · 074~ 로 옮겼다.
@@ -48,6 +48,16 @@ public enum ProductErrorCode {
      * 상품은 만들지 않는다. 등록 첨부의 {@code PRODUCT_032} 를 적용 문맥의 운영자 문구로 바꾼 코드다.
      */
     DRAFT_IMAGE_CHANGED("PRODUCT_015", "초안의 이미지가 바뀌어 적용할 수 없습니다. 새 초안을 만들어 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 상세 콘텐츠 블록 구성이 맞지 않는다 (#810) — FIT 블록에 착용 정보(fit)가 없거나, FIT 이 아닌 블록에 착용 정보를 보냈다.
+     * 필드 하나의 형식 오류는 {@code PRODUCT_EDIT_115~123} 이고, 이 코드는 칸 사이의 관계다. 메시지에 몇 번째 블록인지 싣는다.
+     */
+    PRODUCT_CONTENT_BLOCK_INVALID("PRODUCT_005", "콘텐츠 블록 구성이 올바르지 않습니다: %s", HttpStatus.BAD_REQUEST),
+    /**
+     * 블록 이미지가 이 상품의 갤러리 이미지가 아니거나(대표 이미지 · 영상 · 다른 상품 · 없는 아이디) 한 블록에 같은 이미지가 두 번 있다 (#810).
+     * 블록은 새로 올리지 않고 이미 올린 갤러리 이미지를 가리킨다. 메시지에 받아들이지 않은 아이디를 싣는다.
+     */
+    PRODUCT_CONTENT_BLOCK_IMAGE_INVALID("PRODUCT_006", "블록 이미지는 이 상품의 갤러리 이미지만 블록마다 한 번씩 고를 수 있습니다: %s", HttpStatus.BAD_REQUEST),
 
     /** 어드민 재고 조정의 기대 수량(CAS)이 현재 수량과 다르거나, 첫 재고 등록이 동시에 겹쳤다. 다시 읽고 조정한다. */
     STOCK_ADJUSTMENT_CONFLICT("PRODUCT_020", "재고가 그 사이 바뀌었습니다. 현재 재고를 다시 확인한 뒤 조정해 주세요.", HttpStatus.CONFLICT),

@@ -21,6 +21,9 @@ public enum ProductAdminAuditAction {
     /** 맞춤 제작 설정 전체 교체 (#9 PR-B). 대상 {@code product:<id>} */
     PRODUCT_CUSTOM_ORDER_REPLACE,
 
+    /** 상품 상세 콘텐츠 블록 전체 교체 (#810). 대상 {@code product:<id>} — 블록 제목 · 본문 · 모델 정보는 싣지 않는다 */
+    PRODUCT_CONTENT_BLOCKS_REPLACE,
+
     PRODUCT_IMAGES_REPLACE,
 
     /** 상품 기본 판매가 · 정가 전체 교체. 대상 {@code product:<id>} */

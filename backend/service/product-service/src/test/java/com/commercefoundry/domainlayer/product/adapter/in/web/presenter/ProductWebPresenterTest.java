@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.product.application.info.CategoryPathInfo
 import com.commercefoundry.domainlayer.product.application.info.CustomOrderFieldInfo;
 import com.commercefoundry.domainlayer.product.application.info.CustomOrderInfo;
 import com.commercefoundry.domainlayer.product.application.info.PreorderInfo;
+import com.commercefoundry.domainlayer.product.application.info.ProductContentBlockInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductDetailInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductImageInfo;
 import com.commercefoundry.domainlayer.product.application.info.ProductListItemInfo;
@@ -28,6 +29,7 @@ import com.commercefoundry.domainlayer.product.application.info.ProductOptionVal
 import com.commercefoundry.domainlayer.product.application.info.ProductSkuInfo;
 import com.commercefoundry.domainlayer.product.domain.model.CustomOrderInputType;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
+import com.commercefoundry.domainlayer.product.domain.model.ProductContentBlockType;
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.persistence.dto.SliceResponse;
 import com.commercefoundry.shared.commerce.Money;
@@ -224,5 +226,44 @@ class ProductWebPresenterTest {
         assertThat(response.preorder()).isNull();
         assertThat(response.skus()).isEmpty();
         assertThat(response.optionGroups()).isEmpty();
+        // 블록이 없으면 null 이 아니라 빈 배열이다 (#810)
+        assertThat(response.contentBlocks()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("콘텐츠 블록 — 고른 언어의 문구 · 식별자 String · 유형 metadata 는 표시 언어 · 착용 메모는 하나만 내린다")
+    void presentsContentBlocksInTheChosenLanguage() {
+        var image = new ProductImageInfo(SNOWFLAKE_ID, ImageType.GALLERY, "https://cdn.example.com/a.jpg", 600, 800, "앞", 1, null);
+        var info = ProductDetailInfo.builder()
+            .productId(1L).name("하의").categoryPath(List.of()).images(List.of()).salePrice(Money.of(1_000, KRW))
+            .saleStatus(SaleAvailability.ON_SALE).optionGroups(List.of()).skus(List.of())
+            .contentBlocks(List.of(
+                new ProductContentBlockInfo(ProductContentBlockType.CRAFT, "Hand-finished collar", "<p>Hand</p>", List.of(image), null),
+                new ProductContentBlockInfo(ProductContentBlockType.FIT, "착용", null, List.of(), new ProductContentBlockInfo.Fit(165, "M", "Relaxed"))))
+            .build();
+
+        var english = presenter.toDetailResponse(info, Locale.US);
+        var korean = presenter.toDetailResponse(info);
+
+        assertThat(english.contentBlocks()).hasSize(2);
+        var craft = english.contentBlocks().getFirst();
+        assertThat(craft.type().code()).isEqualTo("CRAFT");
+        assertThat(craft.type().name()).isEqualTo("Craftsmanship");
+        assertThat(craft.title()).isEqualTo("Hand-finished collar");
+        assertThat(craft.bodyHtml()).isEqualTo("<p>Hand</p>");
+        assertThat(craft.fit()).isNull();
+        assertThat(craft.images()).singleElement().satisfies(item -> {
+            assertThat(item.imageId()).isEqualTo(String.valueOf(SNOWFLAKE_ID));
+            assertThat(item.mediaType()).isEqualTo("IMAGE");
+            assertThat(item.url()).isEqualTo("https://cdn.example.com/a.jpg");
+        });
+        var fit = english.contentBlocks().get(1);
+        assertThat(fit.bodyHtml()).isNull();
+        assertThat(fit.images()).isEmpty();
+        assertThat(fit.fit().modelHeightCm()).isEqualTo(165);
+        assertThat(fit.fit().wornSize()).isEqualTo("M");
+        assertThat(fit.fit().note()).isEqualTo("Relaxed");
+        assertThat(korean.contentBlocks().getFirst().type().name()).isEqualTo("제작 공정");
+        assertThat(korean.contentBlocks().get(1).type().name()).isEqualTo("착용 정보");
     }
 }

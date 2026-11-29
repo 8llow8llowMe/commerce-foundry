@@ -439,6 +439,107 @@
     comment on column product.product_category.product_id is
         '상품 아이디 (FK: product.id)';
 
+    create table product.product_content_block (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        block_type varchar(20) not null check ((block_type in ('CRAFT','MATERIAL','FIT'))),
+        body_html text,
+        body_html_en text,
+        display_order integer not null,
+        fit_model_height_cm integer,
+        fit_note varchar(200),
+        fit_note_en varchar(200),
+        fit_worn_size varchar(20),
+        product_id bigint not null,
+        title varchar(60) not null,
+        title_en varchar(60),
+        primary key (id),
+        constraint uk_product_content_block_product_id_display_order unique (product_id, display_order),
+        constraint ck_product_content_block_display_order_positive check (display_order >= 1),
+        constraint ck_product_content_block_fit_fields check ((block_type = 'FIT' and fit_model_height_cm is not null and fit_worn_size is not null) or (block_type <> 'FIT' and fit_model_height_cm is null and fit_worn_size is null and fit_note is null and fit_note_en is null)),
+        constraint ck_product_content_block_fit_model_height_range check (fit_model_height_cm is null or fit_model_height_cm between 100 and 250)
+    );
+
+    comment on table product.product_content_block is
+        '상품 상세 콘텐츠 블록 (제작 공정 · 소재 · 착용 정보)';
+
+    comment on column product.product_content_block.id is
+        '콘텐츠 블록 아이디 (Snowflake). 교체마다 새로 발급한다';
+
+    comment on column product.product_content_block.created_at is
+        '생성 시각';
+
+    comment on column product.product_content_block.updated_at is
+        '수정 시각';
+
+    comment on column product.product_content_block.block_type is
+        '블록 유형 (CRAFT 제작 공정 / MATERIAL 소재 / FIT 착용 정보)';
+
+    comment on column product.product_content_block.body_html is
+        '정제한 본문 HTML';
+
+    comment on column product.product_content_block.body_html_en is
+        '정제한 영문 본문 HTML. 없으면 고객 영문 요청에 기본 본문 사용';
+
+    comment on column product.product_content_block.display_order is
+        '상품 안의 노출 순서 (1 부터, 오름차순)';
+
+    comment on column product.product_content_block.fit_model_height_cm is
+        'FIT 모델 키 (cm, 100~250). FIT 이 아니면 null';
+
+    comment on column product.product_content_block.fit_note is
+        'FIT 착용 메모';
+
+    comment on column product.product_content_block.fit_note_en is
+        'FIT 영문 착용 메모. 없으면 고객 영문 요청에 기본 메모 사용';
+
+    comment on column product.product_content_block.fit_worn_size is
+        'FIT 모델 착용 사이즈 표시 문자열 (옵션 아이디가 아니다). FIT 이 아니면 null';
+
+    comment on column product.product_content_block.product_id is
+        '상품 아이디 (FK: product.id)';
+
+    comment on column product.product_content_block.title is
+        '제목';
+
+    comment on column product.product_content_block.title_en is
+        '영문 제목. 없으면 고객 영문 요청에 기본 제목 사용';
+
+    create table product.product_content_block_image (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        block_id bigint not null,
+        display_order integer not null,
+        image_id bigint not null,
+        primary key (id),
+        constraint uk_product_content_block_image_block_id_display_order unique (block_id, display_order),
+        constraint uk_product_content_block_image_block_id_image_id unique (block_id, image_id),
+        constraint ck_product_content_block_image_display_order_positive check (display_order >= 1)
+    );
+
+    comment on table product.product_content_block_image is
+        '콘텐츠 블록 이미지 참조 (상품 갤러리 이미지)';
+
+    comment on column product.product_content_block_image.id is
+        '블록 이미지 참조 아이디 (Snowflake). 블록 교체마다 새로 발급한다';
+
+    comment on column product.product_content_block_image.created_at is
+        '생성 시각';
+
+    comment on column product.product_content_block_image.updated_at is
+        '수정 시각';
+
+    comment on column product.product_content_block_image.block_id is
+        '콘텐츠 블록 아이디 (FK: product_content_block.id)';
+
+    comment on column product.product_content_block_image.display_order is
+        '블록 안의 이미지 순서 (1 부터, 오름차순)';
+
+    comment on column product.product_content_block_image.image_id is
+        '상품 갤러리 이미지 아이디 (FK: product_image.id)';
+
     create table product.product_custom_order_field (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
@@ -1568,6 +1669,9 @@
 
     create index idx_product_category_category_id_product_id
        on product.product_category (category_id, product_id);
+
+    create index idx_product_content_block_image_image_id
+       on product.product_content_block_image (image_id);
 
     create index idx_product_draft_status_expires_at
        on product.product_draft (status, expires_at);

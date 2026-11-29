@@ -199,7 +199,7 @@ class ProductServiceApplicationTests {
         assertThat(tables).contains(
             "category", "product", "product_category", "product_option_group", "product_option_value",
             "sku", "stock", "stock_adjustment_history", "stock_reservation", "stock_reservation_item", "stock_restoration", "stock_restoration_item",
-            "product_image", "product_custom_order_field", "processed_event"
+            "product_image", "product_custom_order_field", "product_content_block", "product_content_block_image", "processed_event"
         );
     }
 

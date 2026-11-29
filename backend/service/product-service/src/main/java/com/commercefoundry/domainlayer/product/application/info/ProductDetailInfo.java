@@ -16,13 +16,15 @@ import lombok.Builder;
  * @param skus 아이디 오름차순
  * @param customOrder 맞춤 제작 안내. 스토어 기능 플래그 · 상품 설정 중 하나라도 꺼지면 null
  * @param preorder 프리오더 안내. 스토어 기능 플래그 · 상품 설정 중 하나라도 꺼지면 null
+ * @param contentBlocks 상세 콘텐츠 블록(#810) — 노출 순서대로. 없으면(빌더에서 생략해도) 빈 목록
  */
 @Builder
 public record ProductDetailInfo(
     long productId, String name, String summary, List<CategoryPathInfo> categoryPath,
     ProductImageInfo thumbnail, List<ProductImageInfo> images, String descriptionHtml,
     Money salePrice, Money listPrice, Integer discountRate, SaleAvailability saleStatus, Integer maxQuantityPerOrder,
-    List<ProductOptionGroupInfo> optionGroups, List<ProductSkuInfo> skus, CustomOrderInfo customOrder, PreorderInfo preorder
+    List<ProductOptionGroupInfo> optionGroups, List<ProductSkuInfo> skus, CustomOrderInfo customOrder, PreorderInfo preorder,
+    List<ProductContentBlockInfo> contentBlocks
 ) {
 
     public ProductDetailInfo {
@@ -30,5 +32,6 @@ public record ProductDetailInfo(
         images = List.copyOf(images);
         optionGroups = List.copyOf(optionGroups);
         skus = List.copyOf(skus);
+        contentBlocks = contentBlocks == null ? List.of() : List.copyOf(contentBlocks);
     }
 }

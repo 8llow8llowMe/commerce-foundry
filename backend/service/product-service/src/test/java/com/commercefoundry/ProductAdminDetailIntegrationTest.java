@@ -62,7 +62,7 @@ class ProductAdminDetailIntegrationTest {
     }
 
     @Test
-    void readsEditorSnapshotWithAllStorefrontFlagsDisabledAndSevenQueries() {
+    void readsEditorSnapshotWithAllStorefrontFlagsDisabledAndEightQueries() {
         em.persist(product(ID, null));
         em.persist(product(ID + 100, null));
         em.persist(ProductCategoryEntity.builder().id(1L).productId(ID).categoryId(30L).displayOrder(0).build());
@@ -88,7 +88,9 @@ class ProductAdminDetailIntegrationTest {
 
         var response = useCase.getProduct(ID);
 
-        assertThat(stats.getPrepareStatementCount()).isEqualTo(7);
+        // 상품 · 카테고리 · 옵션 그룹 · 옵션 값 · SKU · 미디어 · 맞춤 입력 항목 · 콘텐츠 블록(#810 — 블록이 없어 블록 이미지는 읽지 않는다)
+        assertThat(stats.getPrepareStatementCount()).isEqualTo(8);
+        assertThat(response.contentBlocks()).isEmpty();
         assertThat(response.visible()).isFalse();
         assertThat(response.categoryIds()).containsExactly("5", "20", "30");
         assertThat(response.optionGroups()).singleElement().satisfies(group -> {
