@@ -106,6 +106,8 @@ SKU 는 해외 배송비 · 통관용 배송 무게 · HS 코드(둘 다 nullabl
 
 operations-service는 상품 상세 조회를 수집하고 일별·기간별 조회수를 제공한다 ([방문 분석](visit-analytics.md), #226).
 
+operations-service의 `salesreport` 컨텍스트는 `SALES_DAILY_AGGREGATE` 작업으로 매장 시간대 하루 단위 매출 요약(`sales_daily_summary` · `sales_daily_product` · `sales_daily_payment_method`)을 쌓는다 — order 결제 승인 코호트 · payment 정상 승인 · product 대표 카테고리를 날짜마다 읽어 그 날짜를 통째 교체한다. 플래그 `operations.sales-report.enabled` 기본 OFF, 플래너 기본 미등록. 정의는 [매출 리포트](sales-report.md) (#220 PR3a, 어드민 조회 API 는 후속).
+
 ## 2. 서비스 간 호출 (동기, Feign)
 
 | 호출하는 쪽 | 대상 | 용도 |
@@ -121,7 +123,7 @@ operations-service는 상품 상세 조회를 수집하고 일별·기간별 조
 | operations-service | delivery-service | 운영자 온보딩 업무 사실 — 국내 배송비 정책 저장 여부 · 운영자별 최초 저장 시각(`GET /internal/v1/onboarding-facts/shipping-policy`, #357). memberId 는 operations 가 access 토큰으로 확인한 운영자. 호출 구현 #357 PR-B2 (`ShippingPolicyFactClient`, 서킷 `delivery-service`) — 장애면 그 업무만 `UNAVAILABLE`, 조회는 200 |
 | operations-service | product-service | 운영자 온보딩 상품 등록 사실 — 구매 가능 상품 존재 여부 · 운영자별 미삭제 상품 최초 등록 시각(`GET /internal/v1/onboarding-facts/product-registration`, #402). `ProductRegistrationFactClient`, 서킷 `product-service` — 장애면 상품 업무만 `UNAVAILABLE`, 조회는 200. 등록자 기록을 쓰는 상품 등록 API는 #9 의존 |
 | operations-service | product-service | 시점 원가 일괄 조회(`POST /internal/v1/sku-costs/query`, #361 PR-B) — 공헌이익 집계가 주문 항목의 (SKU, 주문 시각) 쌍을 100개씩 보내 그 시각의 유형별 원가를 받는다. 없는 SKU 는 빠지고 원가 미입력은 빈 costs 다. 호출 구현은 #362 |
-| operations-service | product-service | 상품 대표 · 최상위 카테고리 벌크 조회(`GET /internal/v1/products/categories?ids=`, #220 PR2) — 리포트가 상품별 매출을 카테고리로 묶는다. 숨김 · 삭제 상품 포함, 없는 아이디 · 경로를 풀지 못한 상품은 빠진다. 호출 구현은 #220 후속 |
+| operations-service | product-service | 상품 대표 · 최상위 카테고리 벌크 조회(`GET /internal/v1/products/categories?ids=`, #220 PR2) — 리포트가 상품별 매출을 카테고리로 묶는다. 숨김 · 삭제 상품 포함, 없는 아이디 · 경로를 풀지 못한 상품은 빠진다. 호출은 #220 PR3a `SALES_DAILY_AGGREGATE` 작업이 날짜마다 상품 아이디를 100개씩 묶어 부른다(`ProductCategoryClient`, contextId `productCategoryClient`, 읽기 3초 기본값, 서킷 `product-service`) |
 | operations-service | product-service | 품절 임박 커서 조회(`GET /internal/v1/stocks/low`, #229 PR-2). operations-service만 허용하는 조회 기반이다. 소비자 `LowStockObservationClient`(contextId 같은 이름, 서킷 `product-service` 공유, 응답 계약 검증은 서킷 밖)와 점검 상태 저장은 #229 PR-3a, 스케줄러·활성화 게이트(`LOW_STOCK_ALERT_ENABLED`, 기본 OFF)는 PR-3b |
 | operations-service | product-service | AI 상품 초안 생성 입력 · 이미지 바이트(`GET /internal/v1/product-drafts/{draftId}/generation-input` · `…/generation-images/{index}`, #359 PR-2a 계약). 생성 요청 때 고정한 관리 키 · ETag 로만 읽고 바뀌었으면 410 `PRODUCT_DRAFT_044`. 플래그 `product-draft.generation-enabled` 기본 닫힘. `PRODUCT_DRAFT_GENERATE` 작업(#359 PR-2b)이 시도마다 입력 1번 + 이미지 순번마다 1번(최대 8) 부른다. `ProductDraftGenerationInputClient`(contextId 같은 이름, 읽기 10초), 서킷 `product-service`. 4xx 는 재시도 불가 종결(410 `044` → `IMAGE_CHANGED`), 5xx · 서킷은 재시도 |
 | product-service | operations-service | AI 상품 초안 생성 등록(`POST /internal/v1/product-draft-generation-jobs`) · 결과 조회(`GET /internal/v1/product-draft-generation-jobs/{jobId}/result`) (#359 등록 연결 B1, 결과 반영 B2). (draft ID, 회차 1~3) 영수증으로 재생하고 hash · 요청자 · 만료가 다르면 409 `PRODUCT_DRAFT_GENERATION_002`. product 는 초안 커밋 뒤 회차를 claim 해 등록하고 jobId 를 묶는다. 상품 초안 전용 서킷을 써 사이즈표 호출과 분리한다. 플래그 `operations.product-draft-generation.enabled` 기본 닫힘(신규 등록만 503). 계약은 `api-design-guide.md` §7-3 |
@@ -130,7 +132,8 @@ operations-service는 상품 상세 조회를 수집하고 일별·기간별 조
 
 operations-service의 정상 승인 집계 읽기 권한(#550): payment-service가
 `GET /internal/v1/payments/approval-summary?from=&to=`를 operations 전용으로 제공한다. 승인일 기준 최대 31일의 통화 · 수단별 건수와 원금을
-단일 질의로 반환하며 식별자 · 결제키는 없다. 취소 뒤에도 최초 승인액을 유지하고 늦은 승인은 제외한다. 호출 구현 · 리포트 연결은 #220 후속이다.
+단일 질의로 반환하며 식별자 · 결제키는 없다. 취소 뒤에도 최초 승인액을 유지하고 늦은 승인은 제외한다. 호출은 #220 PR3a `SALES_DAILY_AGGREGATE` 작업이 매장 시간대 하루 창으로 날짜마다 1번 부른다
+(`PaymentApprovalSummaryClient`, contextId `paymentApprovalSummaryClient`, 읽기 5초, 서킷 `payment-service` — `sales-report.md`).
 
 operations-service의 PG 정산 대사 실행 권한(#219): payment-service가 `POST /internal/v1/settlements/reconcile`(본문 매출일)을 operations 전용으로 제공한다.
 payment `settlement` 컨텍스트가 토스 정산 조회(별도 Feign `toss-settlements`, read 60초) · 거래 저장 · 결제 원장 대사 · 불일치 기록을 소유하고, operations 는 정기 작업으로
@@ -139,13 +142,14 @@ payment `settlement` 컨텍스트가 토스 정산 조회(별도 Feign `toss-set
 operations-service의 주문 매출 집계 읽기 권한(#220 PR1): order-service가
 `GET /internal/v1/orders/sales-summary?from=&to=`를 operations 전용으로 제공한다. 결제 승인 시각 기준 최대 31일 코호트의 통화 · 배송 범위별
 주문 수 · 스냅숏 금액 · 환불액 · 순매출 · 취소/반품 주문 수와 상품별 항목 합(최대 1000행)을 한 읽기 스냅숏으로 반환하며 주문 · 회원 식별자는 없다.
-정의는 `order-flow-guide.md` §2-6이다. operations 호출 구현 · 일별 요약 저장은 #220 후속 PR이다.
+정의는 `order-flow-guide.md` §2-6이다. 호출 · 일별 요약 저장은 #220 PR3a `SALES_DAILY_AGGREGATE` 작업이다(`OrderSalesSummaryClient`, contextId `orderSalesSummaryClient`,
+읽기 10초, 서킷 `order-service`, 매장 시간대 하루 창으로 날짜마다 1번 — `sales-report.md`).
 
 operations-service의 상품 대표 카테고리 읽기 권한(#220 PR2): product-service가 `GET /internal/v1/products/categories?ids=`(최대 100개)를
 operations 전용으로 제공한다. 상품별 대표 카테고리(`product.category_id`)와 `parent_id`를 따라 올라간 최상위 카테고리의 아이디 · 이름만 돌려주며,
 숨김 · 삭제 상품과 숨긴 카테고리도 포함한다(리포트는 지난 판매 상품도 묶는다). 카테고리 경로를 풀지 못한 데이터 이상 상품은 응답에서 빠지므로
 호출하는 쪽이 "미분류"로 묶는다. 컨텍스트는 product(Facade)가 카테고리 컨텍스트 `CategoryProcessor#rootPathsOf`를 부르는 기존 의존 방향이다.
-계약은 `api-design-guide.md` §1-3 목록이다. operations 호출 구현은 #220 후속 PR이다.
+계약은 `api-design-guide.md` §1-3 목록이다. operations 호출은 #220 PR3a `SALES_DAILY_AGGREGATE` 작업이다(`sales-report.md`).
 
 operations-service의 payment outbox 원천 관측 권한(#477 A3a): payment-service의
 `GET /internal/v1/outbox-observations/ready`는 `SERVICE_operations-service`만 허용한다. 미래 예약을 제외한 발행 가능 미발행 건수·최소시각을
