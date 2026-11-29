@@ -31,6 +31,7 @@ const claim = (type: string, situation: string, requestedAt = '2026-11-01T00:00:
       retryable: true,
       refundConfirmable: false,
       completable: false,
+      cancellationRejectable: false,
       lastDecision: null,
       version: 3,
     },

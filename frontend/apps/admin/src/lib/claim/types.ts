@@ -5,7 +5,7 @@ import type { CodeName } from '@/lib/product/detail';
  * 어드민 클레임 API(#17 · BE PR #574 · #680 · #686 · #696, order-service `ClaimAdminController`) — 목록 · 상세 조회,
  * 결제 후 취소 "다시 시도"(`POST {claimId}/retries`), 수동 환불 확정(`POST {claimId}/refund-confirmation`) ·
  * 재고 복원 없이 종결(`POST {claimId}/completion`), 반품 승인 · 거절(`POST {claimId}/return-approval` · `return-rejection`, #17 B2c-2).
- * 결제 후 취소 거절은 아직 API 가 없다(BE #17 잔여) — 화면에도 자리를 두지 않는다. BFF 는 범용 프록시(`app/api/[...path]`)가 그대로 넘긴다.
+ * 결제 후 취소 거절(`POST {claimId}/cancellation-rejection`, #17 A4 · #816)은 대표의 결정이다. BFF 는 범용 프록시(`app/api/[...path]`)가 그대로 넘긴다.
  */
 export const ADMIN_CLAIMS_PATH = '/api/v1/admin/claims';
 export const adminClaimPath = (claimId: string) =>
@@ -17,6 +17,9 @@ export const adminClaimRefundConfirmationPath = (claimId: string) =>
 /** 재고 복원 없이 종결(#17 A3, SETTLEMENT_MANAGE) — 재고 서비스를 부르지 않고 닫기만 한다 */
 export const adminClaimCompletionPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/completion`;
+/** 결제 후 취소 거절(#17 A4 · #816, SETTLEMENT_MANAGE) — 결제사에 환불이 없음을 서버가 확인한 뒤 취소 요청 전 상태로 되돌린다. 환불 · 재고 복원은 하지 않는다 */
+export const adminClaimCancellationRejectionPath = (claimId: string) =>
+  `${adminClaimPath(claimId)}/cancellation-rejection`;
 /** 반품 승인(#17 B2c-2, ORDER_MANAGE) — 같은 요청에서 결제사 환불 · 재고 복원까지 이어 간다 */
 export const adminClaimReturnApprovalPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/return-approval`;
@@ -96,7 +99,13 @@ export type ClaimRecovery = {
   refundConfirmable: boolean;
   /** 지금 "재고 복원 없이 종결" 을 할 수 있는가(#17 A3). `refundConfirmable` 과 같은 규칙이다 */
   completable: boolean;
-  /** 마지막 운영자 결정(확정 · 종결). 없으면 null. 마지막 결정만 남는다(확정 뒤 종결하면 확정 사유는 덮인다, BE #694) */
+  /**
+   * 지금 "취소 거절" 을 할 수 있는가(#17 A4). 결제사가 환불을 거절해 실패한 취소 접수를 대표가 거절로 닫는다 — 클레임만 본 후보라
+   * 결제사에 환불이 없었는지는 누를 때 서버가 확인한다. 결제사 거절 환불 실패에서는 `refundConfirmable` 과 함께 true 다(둘 중 하나를 고른다).
+   * 보는 사람의 권한과 무관하다.
+   */
+  cancellationRejectable: boolean;
+  /** 마지막 운영자 결정(확정 · 종결 · 취소 거절). 없으면 null. 마지막 결정만 남는다(확정 뒤 종결하면 확정 사유는 덮인다, BE #694) */
   lastDecision: ClaimDecision | null;
   /** 화면 버전 — 다시 시도 · 확정 · 종결 본문의 `expectedVersion` 으로 그대로 보낸다(멱등 키 대신 낙관적 버전으로 겹친 요청을 막는다) */
   version: number;

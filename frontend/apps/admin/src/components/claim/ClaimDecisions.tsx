@@ -5,10 +5,12 @@ import { Button, FieldError } from '@cf/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import {
+  DECISION_CHOICE_HINT,
   DECISION_DONE,
   DECISION_LABEL,
   DECISION_OWNER_ONLY,
   DECISION_REASON_MAX,
+  showsDecisionChoiceHint,
   decisionActions,
   decisionFailure,
   decisionNeedsOwner,
@@ -43,11 +45,26 @@ const CONFIRM_COPY: Record<DecisionKind, { title: string; lines: string[] }> = {
       '종결하면 이 클레임은 완료가 되고 재고 복원을 다시 시도하지 않습니다.',
     ],
   },
+  cancellationRejection: {
+    title: '취소를 거절하고 주문을 취소 요청 전 상태로 되돌립니다',
+    lines: [
+      '결제 확인 화면에서 이 건이 실제로 환불되지 않았는지 확인한 뒤에만 거절하세요. 이미 환불됐다면 "환불 완료로 확정"을 고르세요.',
+      '누르면 결제사에 이 취소의 환불이 없었는지 한 번 확인하고, 없었음이 확인된 경우에만 거절합니다. 이 버튼은 환불도 재고 복원도 하지 않습니다.',
+      '취소를 거절하면 주문이 취소 요청 전 상태로 돌아가고, 고객은 이 주문을 다시 취소할 수 없습니다. 되돌릴 수 없습니다. 사유는 어드민에만 남고 고객에게는 보이지 않습니다.',
+    ],
+  },
+};
+
+/** 사유 칸 예시 — 결정마다 근거가 다르다 */
+const REASON_EXAMPLE: Record<DecisionKind, string> = {
+  refundConfirmation: 'PG 상점관리자에서 취소 완료 확인',
+  completion: '재고 이력에서 복원 내역 확인',
+  cancellationRejection: '결제 확인 화면에서 환불 없음 확인',
 };
 
 /**
- * 결제 후 취소 · 승인된 반품의 운영자 결정 — 수동 환불 확정 · 재고 복원 없이 종결(#30 · BE #17 A3 · B2b). 처리 상황 칸(`ClaimRecovery`) 안에 그린다.
- * 버튼은 서버 플래그(`refundConfirmable` · `completable`)가 true 이고 대표 관리자(`canSettle`)일 때만 둔다. 역할을 모르면(null) 두고 서버 403 에 맡긴다.
+ * 결제 후 취소 · 승인된 반품의 운영자 결정 — 수동 환불 확정 · 재고 복원 없이 종결 · 결제 후 취소 거절(#30 · BE #17 A3 · A4 · B2b · #816). 처리 상황 칸(`ClaimRecovery`) 안에 그린다.
+ * 버튼은 서버 플래그(`refundConfirmable` · `completable` · `cancellationRejectable`)가 true 이고 대표 관리자(`canSettle`)일 때만 둔다. 역할을 모르면(null) 두고 서버 403 에 맡긴다.
  * 확인 단계에서 사유(필수)를 받고, 보내는 중에는 다시 보낼 수 없다(ref 로 연타도 막는다). 409 · 결과 모름은 상세를 다시 읽는다.
  */
 export function ClaimDecisions({
@@ -167,6 +184,10 @@ export function ClaimDecisions({
       <h3 className="text-sm font-medium">운영자 확정 (대표 관리자)</h3>
       {needsOwner && <p className="text-sm text-muted-fg">{DECISION_OWNER_ONLY}</p>}
 
+      {!open && showsDecisionChoiceHint(actions) && (
+        <p className="text-sm text-muted-fg">{DECISION_CHOICE_HINT}</p>
+      )}
+
       {actions.length > 0 && !open && (
         <div className="flex flex-wrap gap-3">
           {actions.map((kind) => (
@@ -231,8 +252,8 @@ export function ClaimDecisions({
               className="h-10 min-w-0 rounded-md border border-border bg-bg px-3"
             />
             <p id={hintId} className="text-xs text-muted-fg">
-              예: PG 상점관리자에서 취소 완료 확인. {DECISION_REASON_MAX}자 이하. 클레임 상세를 볼
-              수 있는 운영자에게 보이니 고객 개인정보 · 계좌번호는 적지 마세요.
+              예: {REASON_EXAMPLE[open]}. {DECISION_REASON_MAX}자 이하. 클레임 상세를 볼 수 있는
+              운영자에게 보이니 고객 개인정보 · 계좌번호는 적지 마세요.
             </p>
             <FieldError id={errorId} messages={reasonError ? [reasonError] : []} />
           </div>

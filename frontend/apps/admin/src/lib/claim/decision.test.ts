@@ -2,6 +2,10 @@ import { ApiError } from '@cf/api-client';
 import { describe, expect, it } from 'vitest';
 import { canManageSettlement } from '@/lib/auth/permissions';
 import {
+  CANCELLATION_REJECT_ALREADY_REFUNDED,
+  CANCELLATION_REJECT_NOT_VERIFIED,
+  CANCELLATION_REJECT_UNAVAILABLE,
+  DECISION_CHOICE_HINT,
   DECISION_FAILED,
   DECISION_REASON_MAX,
   DECISION_SESSION_EXPIRED,
@@ -15,6 +19,7 @@ import {
   decisionPath,
   decisionReasonError,
   normalizeDecisionReason,
+  showsDecisionChoiceHint,
 } from './decision';
 import type { ClaimDetail } from './types';
 
@@ -26,7 +31,11 @@ const apiError = (
 ) => new ApiError(kind, status, code, message, []);
 
 const claim = (
-  flags: { refundConfirmable?: boolean; completable?: boolean } = {},
+  flags: {
+    refundConfirmable?: boolean;
+    completable?: boolean;
+    cancellationRejectable?: boolean;
+  } = {},
   type = 'CANCELLATION',
 ) =>
   ({
@@ -43,6 +52,7 @@ const claim = (
       retryable: false,
       refundConfirmable: flags.refundConfirmable ?? false,
       completable: flags.completable ?? false,
+      cancellationRejectable: flags.cancellationRejectable ?? false,
       lastDecision: null,
       version: 3,
     },
@@ -56,6 +66,9 @@ describe('decisionPath', () => {
       '/api/v1/admin/claims/7/refund-confirmation',
     );
     expect(decisionPath('completion', '7')).toBe('/api/v1/admin/claims/7/completion');
+    expect(decisionPath('cancellationRejection', '7')).toBe(
+      '/api/v1/admin/claims/7/cancellation-rejection',
+    );
   });
 });
 
@@ -98,6 +111,41 @@ describe('decisionActions · decisionNeedsOwner', () => {
     const pending = claim({}, 'RETURN');
     expect(decisionActions(pending, true)).toEqual([]);
     expect(decisionNeedsOwner(pending, false)).toBe(false);
+  });
+});
+
+describe('decisionActions · 취소 거절(#816)', () => {
+  it('cancellationRejectable 이 true 이고 대표일 때만 취소 거절이 보인다', () => {
+    const rejectable = claim({ cancellationRejectable: true });
+    expect(decisionActions(rejectable, true)).toEqual(['cancellationRejection']);
+    // 역할을 모르면 숨기지 않고 서버 403 에 맡긴다
+    expect(decisionActions(rejectable, null)).toEqual(['cancellationRejection']);
+    // 플래그가 false 면 대표여도 없다
+    expect(decisionActions(claim(), true)).toEqual([]);
+  });
+
+  it('대표가 아니면 숨기고 대표 전용 안내를 둔다 — 플래그가 없으면 안내도 없다', () => {
+    const rejectable = claim({ cancellationRejectable: true });
+    expect(decisionActions(rejectable, false)).toEqual([]);
+    expect(decisionNeedsOwner(rejectable, false)).toBe(true);
+    expect(decisionNeedsOwner(rejectable, true)).toBe(false);
+    expect(decisionNeedsOwner(rejectable, null)).toBe(false);
+    expect(decisionNeedsOwner(claim(), false)).toBe(false);
+  });
+
+  it('결제사 거절 환불 실패에서는 확정과 취소 거절이 함께 보이고 고르라는 안내가 따른다', () => {
+    const both = claim({ refundConfirmable: true, cancellationRejectable: true });
+    const actions = decisionActions(both, true);
+    expect(actions).toEqual(['refundConfirmation', 'cancellationRejection']);
+    expect(showsDecisionChoiceHint(actions)).toBe(true);
+    expect(DECISION_CHOICE_HINT).toContain('결제 확인 화면');
+    // 하나만 열리면 안내는 필요 없다
+    expect(showsDecisionChoiceHint(decisionActions(claim({ refundConfirmable: true }), true))).toBe(
+      false,
+    );
+    expect(
+      showsDecisionChoiceHint(decisionActions(claim({ cancellationRejectable: true }), true)),
+    ).toBe(false);
   });
 });
 
@@ -162,6 +210,27 @@ describe('decisionFailure', () => {
       message: '서버 문구',
       reload: true,
     });
+  });
+
+  it.each([
+    ['ORDER_052', 409, 'conflict', CANCELLATION_REJECT_ALREADY_REFUNDED],
+    ['ORDER_053', 409, 'conflict', CANCELLATION_REJECT_NOT_VERIFIED],
+    ['ORDER_054', 503, 'unavailable', CANCELLATION_REJECT_UNAVAILABLE],
+  ] as const)(
+    '취소 거절의 결제사 확인 실패 %s 는 이 화면의 업무 문구이고 다시 읽지 않는다(원시 코드 · 서버 문구 비노출)',
+    (code, status, kind, message) => {
+      const failure = decisionFailure(apiError(kind, status, code, '서버 원문 ORDER_052'));
+      expect(failure).toEqual({ kind: 'inline', message, reload: false });
+      expect(message).not.toMatch(/ORDER_\d+/);
+    },
+  );
+
+  it('ORDER_052 는 결제 확인 화면에서 확인한 뒤 환불 완료로 확정하라고, 053 · 054 는 잠시 뒤 다시라고 안내한다', () => {
+    expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('환불 완료로 확정');
+    expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('결제 확인 화면');
+    expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('잠시 뒤');
+    expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('결제 확인 화면');
+    expect(CANCELLATION_REJECT_UNAVAILABLE).toContain('잠시 뒤');
   });
 
   it('결과 모름 · 연결 끊김 · 알 수 없는 실패는 다시 읽어 실제 상태를 보인다', () => {
