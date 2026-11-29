@@ -116,6 +116,14 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   `Cache-Control: no-store`, 응답 `{soldDate, itemCount, pgAmountTotal(§2-3, 음수 가능), mismatchCount, newMismatchCount, autoClearedCount, graceDeferredCount,
   approvalUncollectedCount, netZeroSkippedCount, staleDeletedCount, status(metadata)}` 에 결제키 · 식별자는 없다. 호출자 read timeout 은 서버 최악 처리 시간(약 13분)
   이상 · 리스(15분) 이하로 둔다(산식은 `payment-guide.md` §10). 규칙은 `payment-guide.md` §10. FE 직접 영향은 없다.
+- 주문 매출 집계: order-service `GET /internal/v1/orders/sales-summary?from=&to=` (#220). 허용 호출자는 operations-service다.
+  결제 승인 시각 UTC `[from, to)`, 양의 기간 · 최대 31일(정확히 31일 허용), `Cache-Control: no-store`다. `{from, to, definitionVersion("v1"),
+  groups:[{shippingScope, paidOrderCount, itemsAmount · shippingFeeAmount · grossAmount · refundedAmount · netAmount:{amount, currency},
+  cancellationOrderCount, returnOrderCount}], products:[{productId(문자열), productName, quantity, lineAmount:{amount, currency}, orderCount}], productsTruncated}`.
+  그룹은 통화 · 배송 범위 코드순, 상품은 통화 코드순으로 잇고 통화마다 줄 금액 내림차순 · 상품 아이디순 최대 1000행이며 빈 범위는 빈 배열이다. 주문 · 회원 식별자는 없다.
+  누락 `ORDER_199` · 형식 `ORDER_198` · 기간 `ORDER_058`은 400, 합칠 수 없는 기록(합계 overflow · 환불 통화 불일치 · 그룹 환불액 > gross · 결제 그룹 없는 클레임 묶음 ·
+  상품명 조회 누락)은 500 `ORDER_060`, DB · 트랜잭션 실패는 503 `ORDER_059`다.
+  정의는 `order-flow-guide.md` §2-6 "리포트용 주문 매출 집계 internal"을 따른다. FE 직접 영향은 없다.
 - 시점 원가(벌크): product-service `POST /internal/v1/sku-costs/query` (#361 PR-B). 허용 호출자는 operations-service(공헌이익 집계 #362).
   조회 키가 `ids` 가 아니라 (SKU, 시각) 쌍 목록이라 본문으로 받는 **읽기 전용 POST** 다 — 위 표의 상한(원문 100개) · 중복(첫 등장 순서로 합침) · 없는 아이디(뺌) ·
   순서(요청 순서) · in 절 벌크 규칙은 그대로 따른다. 계약은 §2-12 "서비스 간 시점 원가 조회".
