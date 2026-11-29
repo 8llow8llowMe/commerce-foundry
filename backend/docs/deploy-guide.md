@@ -101,6 +101,7 @@ compose 의 `environment` 에는 **그 모듈이 실제로 읽는 키만** 넘�
 | `AUTH_LOGIN_GUARD_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | | O | | | | | |
 | `AUTH_OTP_SECRET_KEY` | O | `:?` 필수 | | | O | | | | | |
 | `TOSS_SECRET_KEY` | O | `:?` 필수 | | | | | | O | | |
+| `PAYMENT_SETTLEMENT_ENABLED` | - | `:-false` (정산 대사 #219 — 운영 DDL 적용 · 정산 응답 계약 확인 뒤에만 true) | | | | | | O | | |
 | `AUTH_OTP_SECRET_KEY_PREVIOUS` | O | `:-` 빈 값 | | | O | | | | | |
 | `AUTH_OTP_ISSUER` | - | `:-Commerce Foundry Admin` | | | O | | | | | |
 | `AUTH_SOCIAL_ENABLED` · `KAKAO_LOGIN_ENABLED` · `NAVER_LOGIN_ENABLED` | - | `:-false` | | | O | | | | | |
