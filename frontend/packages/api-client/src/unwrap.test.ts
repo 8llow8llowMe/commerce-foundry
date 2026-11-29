@@ -46,6 +46,46 @@ describe('unwrap', () => {
     });
   });
 
+  it('기술 문구 공통 코드는 kind 기본 문구로 바꾸고 code 는 지킨다(#902)', async () => {
+    const failure = (status: number, code: string, message: string) =>
+      unwrap(
+        envelope(status, {
+          dataHeader: {
+            success: false,
+            resultCode: code,
+            resultMessage: message,
+            fieldErrors: null,
+          },
+          dataBody: null,
+        }),
+      ).catch((e: unknown) => e);
+    for (const code of ['COMMON_001', 'GATEWAY_001', 'BFF_001']) {
+      await expect(failure(404, code, '요청한 경로를 찾을 수 없습니다.')).resolves.toMatchObject({
+        kind: 'notFound',
+        code,
+        message: '요청한 정보를 찾을 수 없습니다.',
+      });
+    }
+    await expect(
+      failure(405, 'COMMON_002', '지원하지 않는 요청 메서드입니다.'),
+    ).resolves.toMatchObject({
+      kind: 'server',
+      code: 'COMMON_002',
+      message: '일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+    });
+    await expect(
+      failure(415, 'COMMON_003', '지원하지 않는 요청 본문 형식입니다.'),
+    ).resolves.toMatchObject({
+      kind: 'server',
+      code: 'COMMON_003',
+      message: '일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+    });
+    // 업무 문구 공통 코드는 서버 문구 그대로
+    await expect(failure(400, 'COMMON_004', '잘못된 요청입니다.')).resolves.toMatchObject({
+      message: '잘못된 요청입니다.',
+    });
+  });
+
   it('fieldErrors 를 그대로 싣는다', async () => {
     const fieldErrors = [{ code: 'MEMBER_103', field: 'phone', message: '형식 오류' }];
     const res = envelope(400, {
