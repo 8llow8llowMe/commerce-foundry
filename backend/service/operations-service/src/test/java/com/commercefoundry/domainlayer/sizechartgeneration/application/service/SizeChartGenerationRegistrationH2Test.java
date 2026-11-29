@@ -73,9 +73,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Real job + outbox + receipt persistence and transaction proxies; no worker, AI, Kafka, or network. */
+/**
+ * Real job + outbox + receipt persistence and transaction proxies; no worker, AI, Kafka, or network.
+ *
+ * <p>LOCK_TIMEOUT (#857): the losing registration blocks on the winner's uncommitted {@code uk_job_type_active_dedup_key} row. PostgreSQL waits
+ * until the holder ends (bounded by the facade's 5s write transaction), so the loser only fails after the winner committed and its replay
+ * sees the winning receipt. H2's default 1s lock wait turned a slow winner on a busy CI runner into a loser lock timeout before the commit,
+ * so the replay found nothing and answered 503 instead of 409. 10s keeps the transaction timeout, not the lock wait, as the bound.
+ */
 @DataJpaTest(properties = {
-    "spring.datasource.url=jdbc:h2:mem:size-chart-registration;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;"
+    "spring.datasource.url=jdbc:h2:mem:size-chart-registration;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000;"
         + "INIT=CREATE SCHEMA IF NOT EXISTS operations",
     "spring.datasource.username=sa",
     "spring.datasource.password=",
@@ -290,6 +297,24 @@ class SizeChartGenerationRegistrationH2Test {
     @Test
     void simultaneousDifferentHashesLeaveOneJobAndOne409() throws Exception {
         race(command(10, HASH), command(10, "b".repeat(64)), true);
+    }
+
+    /**
+     * #857 reproduction: the winner holds its uncommitted job row for longer than H2's default 1s lock wait before committing. The loser,
+     * blocked on the same dedup key, must still see the committed winner and answer exactly one 409 — never a 503 from a lock timeout.
+     * Only the first receipt insert can be the winner's (the loser is still blocked on the job insert), so only that call is delayed.
+     */
+    @Test
+    void slowWinnerCommitStillLeavesLoserOne409() throws Exception {
+        AtomicInteger inserts = new AtomicInteger();
+        doAnswer(invocation -> {
+            if (inserts.getAndIncrement() == 0) {
+                Thread.sleep(1_500);
+            }
+            return invocation.callRealMethod();
+        }).when(receipts).insert(any());
+        race(command(10, HASH), command(10, "b".repeat(64)), true);
+        assertThat(inserts.get()).isEqualTo(1);
     }
 
     @Test
