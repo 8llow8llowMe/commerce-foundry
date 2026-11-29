@@ -117,7 +117,7 @@ class PaymentLedgerProcessorTest {
     static Payment done(long id, String paymentKey) {
         return Payment.ready(id, id + 1, 7_000_000_001L, krw(129_000), "생활한복 저고리")
             .startApproval(paymentKey, "3f2b8c1e-6a4d-4e2f-9b1a-7c5d2e8f0a11", APPROVED_AT.minusSeconds(3))
-            .approve(new PaymentApproval(paymentKey, PaymentMethod.CARD, null, APPROVED_AT, "DONE", krw(129_000)));
+            .approve(new PaymentApproval(paymentKey, PaymentMethod.CARD, null, APPROVED_AT, "DONE", krw(129_000), null));
     }
 
     static final class FakePort implements PaymentLedgerQueryPort {
