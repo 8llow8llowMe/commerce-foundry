@@ -31,6 +31,11 @@ commerce:
     enabled: false
     namespace: commerce-foundry.test
 
+payment:
+  settlement:
+    # 정산 대사는 꺼 둔다 — PC 환경변수 PAYMENT_SETTLEMENT_ENABLED 가 true 여도 스모크 시험의 "꺼짐 → 409" 가 흔들리지 않게 (#219)
+    enabled: false
+
 toss:
   # 실키가 아니다 — 기동 가드의 형식(test_sk_ + 영문 · 숫자)만 맞춘 더미다. 토스에 보내도 401 이다 (secret-management.md §5)
   secret-key: test_sk_dummyForContextTestsOnly000
