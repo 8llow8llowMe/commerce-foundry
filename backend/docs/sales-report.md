@@ -1,7 +1,7 @@
 # 일별 매출 요약 (#220)
 
 operations-service `salesreport` 컨텍스트가 매장 시간대 하루 단위의 매출 요약을 쌓는다. 원천은 세 서비스의 operations 전용 internal 집계이고,
-operations 는 그 결과를 날짜 단위로 저장만 한다 — 주문 · 결제 원장을 다시 계산하지 않는다. 어드민 리포트 조회 API 는 후속 PR 이다.
+operations 는 그 결과를 날짜 단위로 저장만 한다 — 주문 · 결제 원장을 다시 계산하지 않는다. 기간(일 · 주 · 월) 리포트와 어드민 API 는 §7 (#220 PR3b) 이다.
 
 ## 1. 원천과 흐름
 
@@ -32,7 +32,7 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
   `operations.sales-report.recompute-days`(기본 30, 1 ~ 62)일을 다시 집계한다.
   - 근거: order 에 반품 가능 기간 설정은 없고 반품은 구매 확정 전까지 받는다. 자동 구매 확정(`order.purchase-confirmation.auto.period`, 기본 7일)은 배송 완료 뒤부터라
     결제일로부터 배송 기간 + 7일 안팎에서 끝난다 — 여유를 두어 30일이다.
-  - **이 창보다 늦게 확정된 환불 · 클레임은 과거 수치에 반영되지 않는다.** 필요하면 `{"date":"yyyy-MM-dd"}` payload 로 그 하루를 다시 집계한다(작업 등록 경로는 후속).
+  - **이 창보다 늦게 확정된 환불 · 클레임은 과거 수치에 반영되지 않는다.** 필요하면 `{"date":"yyyy-MM-dd"}` payload 로 그 하루를 다시 집계한다(어드민 등록 경로는 아직 없다 — §7 의 API 는 리포트만 만든다).
 - **상품명은 집계 당시 주문 스냅숏 이름**이다(그 묶음에서 가장 최근 주문 항목의 주문 시점 이름). 현재 상품명이 아니다.
 - **카테고리는 집계 시점의 현재 대표 카테고리**(product `category_id` 와 최상위 카테고리)다 — 주문 당시 카테고리가 아니다(결정 D5). 재집계하면 그때의 카테고리로 바뀐다.
   product 응답에 없는 상품(없는 아이디 · 경로를 풀지 못한 데이터 이상)은 **미분류**로, 카테고리 네 칸이 모두 null 이다.
@@ -86,3 +86,98 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
 - 켜는 순서: 운영 DDL(세 테이블) 적용 → 배포 → 플래그 켜기 → `operations.jobs.planner.schedules` 에 `SALES_DAILY_AGGREGATE` DAILY(예: 06:00 Asia/Seoul, payload `{}`) 추가.
   핸들러는 플래그와 무관하게 늘 등록된다(플래너는 핸들러 없는 종류면 기동하지 않는다).
 - 결과 JSON 은 `{"processedDays":30,"truncatedDays":0,"fromDate":"…","toDate":"…"}` 뿐이다.
+
+## 7. 매출 리포트 (#220 PR3b)
+
+일별 요약 세 테이블을 기간으로 합산해 `sales_report` 에 남긴다. 원천(order · payment · product)을 다시 부르지 않는다.
+
+```text
+SALES_REPORT (작업 엔진, 트랜잭션 밖)
+  payload → 기간 확정 → SalesReportStoreProcessor.readDailyRows (읽기 트랜잭션 하나: 요약 · 상품 합 · 결제수단 · 잘린 날짜, 테이블마다 질의 1번)
+          → findDailySummaries(직전 기간) → SalesReportContent.assemble → save (@Transactional, 새 행)
+          → SalesReportGeneratedEvent → (정기 생성만) 리포트 준비 알림
+```
+
+### 7-1. 기간 규칙
+
+- 매장 시간대(`operations.sales-report.zone`) 날짜이고 시작일 · 종료일 모두 포함이다. 일간 = 하루, 주간 = 월요일 ~ 일요일, 월간 = 1일 ~ 말일.
+- payload `{"period":"DAILY|WEEKLY|MONTHLY","date":"yyyy-MM-dd"(선택),"source":"REQUESTED"(선택)}`.
+  date 가 없으면 오늘 바로 앞에 끝난 기간(어제 · 지난주 · 지난달), 있으면 그 날짜가 속한 기간이다.
+  **끝나지 않은 기간**(종료일이 오늘 이후 — 오늘 · 이번 주 · 이번 달 포함)은 재시도 없는 실패다.
+- `source` 는 어드민 요청 API 만 넣는다. 없으면 정기 생성(SCHEDULED)이다. 다른 칸이 있으면 형식 오류다.
+- 어드민 요청은 **요청 시점에 기간을 확정해** payload 에 시작일을 넣는다 — 자정 무렵 대기하다 실행돼도 운영자가 본 기간이 바뀌지 않는다.
+- 비교 기준(직전 기간)은 같은 단위의 바로 앞 기간이다 — 전날 · 전주 · 전월. 월간은 달력 월이라 길이가 다를 수 있다(3월 vs 2월).
+
+### 7-2. 리포트 내용 (정의 `v1`, `SalesReportContent`)
+
+| 칸 | 내용 |
+|----|------|
+| `currencies[]` | 통화별(KRW · USD 따로, 환산 · 합산 없음). 이번 기간 · 직전 기간 · 상품 · 결제수단 행에 나온 통화 모두 |
+| `totals` | 주문 수 · 결제 금액(gross) · 환불 · 순매출 · 객단가 · 취소/반품 주문 수 · 취소율 · 반품률 |
+| `shippingScopes[]` | 국내(DOMESTIC) · 해외(INTERNATIONAL) 별 주문 수 · 금액 |
+| `comparison` | 직전 기간 주문 수 · 결제 금액 · 순매출과 그 차이 · 증감률 |
+| `topProducts[]` | 줄 금액 합 순 상위 10개(같으면 수량 많은 순 · 상품 아이디 작은 순). 상품명은 기간 안 가장 늦은 날짜의 집계 당시 이름 |
+| `categories[]` | 최상위 카테고리별 수량 · 줄 금액 합(전체 상품 기준), 미분류는 `classified=false` 한 줄 |
+| `paymentMethods[]` | 결제수단별 정상 승인 건수 · 최초 승인 원금(#550) — **순매출이 아니다** |
+| `missingDates` | 기간 안에서 일별 요약도 결제수단 행도 없는 날짜 |
+| `truncatedDates` | 원천이 상품 행을 상한에서 자른 날짜(`products_truncated`) — 그날 상품 · 카테고리 합은 전체가 아니다 |
+| `previousMissingDateCount` | 직전 기간에서 요약이 없는 날짜 수 |
+| `sourceDefinitionVersions` · `notices` | 합산한 일별 행의 원천 정의 버전 · 운영자 안내 문구 |
+
+- **객단가** = 결제 금액 합 ÷ 주문 수를 최소 화폐 단위 정수로 반올림(HALF_UP — 0.5 는 올림). 주문이 없으면 null.
+- **취소율 · 반품률** = 취소 · 반품 클레임이 있는 주문 수 ÷ 주문 수(결제일 코호트), 소수 넷째 자리 HALF_UP(0.1234 = 12.34%). 주문이 없으면 null.
+- **증감** = 이번 값 - 직전 값, **증감률** = 증감 ÷ 직전 값(소수 넷째 자리). 직전 값이 0 이면 증감률 null.
+- 상품 합은 DB 에서 (통화, 상품, 상품명, 최상위 카테고리)로 묶어 읽는다 — 날짜별 상품 행(하루 통화별 최대 1000행)을 메모리에 다 올리지 않는다.
+  같은 상품의 이름 · 카테고리가 기간 중 바뀌었으면 가장 늦은 날짜 줄의 값으로 합친다(카테고리 합도 그 카테고리에 모두 넣는다).
+- **매출 기록이 없는 날짜**는 "집계하지 않은 날"과 "매출이 0 인 날"을 구분하지 못한다 — 집계 작업이 매출 없는 날에 행을 남기지 않아서다. 안내 문구도 둘 다로 쓴다.
+- 안내 문구(고정): 결제한 날 기준 · 이후 취소 · 반품으로 바뀔 수 있음 / 30일이 지난 뒤의 취소 · 반품 미반영 / 상품명은 집계 당시 이름 / 카테고리는 지금 기준 /
+  결제수단 금액은 순매출이 아님. 기록 없는 날짜 · 잘린 날짜가 있으면 문구가 하나씩 더 붙는다.
+- 주문번호 · 회원 · 고객 정보는 결과에 없다 — 상품 · 카테고리 · 결제수단 단위 합만 있다. 아이디는 문자열, 날짜는 `yyyy-MM-dd` 문자열이다.
+
+### 7-3. 저장 · 실패
+
+- `sales_report`: id(Snowflake) · period_type · start_date · end_date(포함) · result_json(varchar(262144) — 256KiB 상한. H2 validate 시험과 타입을 맞추려고 text 대신 상한 길이를 둔다) · definition_version · generated_at · job_id · generation_source(SCHEDULED / REQUESTED).
+  같은 기간을 다시 만들면 **새 행**이다(이력 — 지우지 않는다). 목록은 아이디 내림차순(만든 순서) — 전체는 PK, 단위별은 `idx_sales_report_period_type_id`.
+  운영 DDL 은 스냅숏 `operations-schema.sql` 의 `sales_report` 와 인덱스 하나, `notification.kind` check 에 `REPORT_READY` 추가다 (#220 PR3b 본문).
+- 작업 결과 JSON 은 `{"reportId":"…","periodType":"WEEKLY","startDate":"…","endDate":"…","missingDateCount":0}` 뿐이다.
+- 저장 뒤 시도가 실패해 다시 실행되면 리포트 행 · 정기 알림이 한 번 더 생길 수 있다(저장이 마지막 단계라 틈은 짧다).
+
+| 코드 | 재시도 | 언제 |
+|------|--------|------|
+| `SALES_REPORT_DISABLED` | 아니오 | 기능 플래그가 꺼져 있다 (집계 작업과 같은 `operations.sales-report.enabled`) |
+| `SALES_REPORT_PAYLOAD_INVALID` | 아니오 | payload 형식 오류 · 끝나지 않은 기간 |
+| `SALES_REPORT_RESULT_TOO_LARGE` | 아니오 | 결과 JSON 이 256KiB 를 넘는다 |
+
+### 7-4. 어드민 API
+
+| API | 권한 | 응답 | 오류 |
+|-----|------|------|------|
+| `POST /api/v1/admin/reports/sales?period=&date=` + `Idempotency-Key` | `REPORT_MANAGE`, `@AdminAudited(SALES_REPORT_REGISTER)` | 202 `{jobId, periodType, startDate, endDate}`, no-store | 400 `SALES_REPORT_002` · `103` · `198` · `199`, 409 `003` · `004`, 503 `501` · `502` |
+| `GET /api/v1/admin/reports/sales?periodType=&page=&size=` | `REPORT_READ` | `PageResponse<{reportId, periodType, startDate, endDate, source, jobId, definitionVersion, generatedAt}>` 최신순, 결과 JSON 없음 | 400 `101` · `102` · `198` |
+| `GET /api/v1/admin/reports/sales/{reportId}` | `REPORT_READ` | 목록 칸 + `notices` + `result`(저장한 JSON 그대로) | 404 `SALES_REPORT_001`, 400 `104` · `198` |
+
+- 같은 요청 키는 작업 엔진 멱등 키 `sales-report:{memberId}:{key}` 로 묶는다. 같은 키의 작업이 **대기 · 실행 중이면** 그 작업을 돌려주고(다른 기간이면 409 `003`),
+  끝난 뒤 다시 보내면 새 리포트를 만든다. 동시 등록에서 진 쪽은 새 트랜잭션에서 이긴 작업을 읽는다 — 그 사이 끝났으면 409 `004`(다시 시도).
+- 진행 · 실패 안내는 어드민 작업 API(`/api/v1/admin/jobs/{jobId}`)로 본다. 게이트웨이 라우트는 `ServiceRoute.OPERATIONS` 의 `/api/v1/admin/reports/**` 다.
+
+### 7-5. 알림
+
+- **정기 생성(요청자 없음)만** `REPORT_READY` 알림을 auth 활성 대표 관리자(ADMIN · OWNER)마다 하나씩 남긴다 — 정산 대사 불일치 알림과 같은 수신자 조회 · 일괄 저장 · 커밋 뒤 푸시다.
+  제목 "주간 매출 리포트가 준비되었습니다 (2026-11-23 ~ 2026-11-29)", 링크 `/admin/reports/sales/{reportId}`, 심각도 INFO.
+- 운영자가 요청한 리포트는 요청자에게 기존 작업 완료 알림(`/admin/jobs/{jobId}`)만 간다 — 중복으로 보내지 않는다.
+- MANAGER 도 `REPORT_READ` 가 있지만 수신자 조회 API 가 대표 관리자만 돌려줘 알림을 받지 않는다(목록에서 본다). 역할별 수신자가 필요하면 auth internal API 를 넓힌다.
+- 알림 실패는 리포트 작업을 실패시키지 않는다(고정 사유 로그만).
+
+### 7-6. 정기 생성
+
+`operations.jobs.planner.schedules` 는 기본 `[]` 이다. 켜는 순서: 운영 DDL(`sales_report` · notification check) → 배포 → `operations.sales-report.enabled` → 아래 항목 추가.
+
+```yaml
+- { type: SALES_REPORT, cadence: DAILY, time: "07:00", zone: Asia/Seoul, payload-json: '{"period":"DAILY"}' }
+- { type: SALES_REPORT, cadence: WEEKLY, day-of-week: MONDAY, time: "07:30", zone: Asia/Seoul, payload-json: '{"period":"WEEKLY"}' }
+- { type: SALES_REPORT, cadence: MONTHLY, day-of-month: 1, time: "08:00", zone: Asia/Seoul, payload-json: '{"period":"MONTHLY"}' }
+```
+
+- 같은 종류의 서로 다른 주기는 함께 둘 수 있다 — 플래너의 중복 판정은 (종류, 주기, 시간대, 시각, 요일, 일자)이고 payload 는 보지 않는다(`JobProperties.Planner`).
+  슬롯 멱등 키도 `planner:{주기}:{시간대}:{로컬 시각}` 이라 1일 07:00 일간과 1일 08:00 월간이 겹치지 않는다. 같은 주기 · 시각에 payload 만 다른 두 항목은 기동 실패다.
+- 일별 요약 집계(06:00) 뒤에 두어 어제 행이 먼저 쌓이게 한다. 집계가 늦으면 그 날은 `missingDates` 로 드러난다.

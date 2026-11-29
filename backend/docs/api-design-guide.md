@@ -34,7 +34,7 @@
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
-| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**` |
+| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220) |
 | support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
 
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).
@@ -2347,6 +2347,7 @@ public ResponseEntity<Response<OrderDetailResponse>> getOrder(
 
 - 종류 · 심각도는 `{code, name, description}` 다. 제목 · 링크에 고객 개인정보 원문을 넣지 않는다. `linkPath` 는 어드민 화면 경로(`/admin/jobs/{jobId}` 처럼 `/` 로 시작)이거나 null 이다.
 - 작업이 끝나면(#212 종료 이벤트) 요청한 어드민에게 알림 한 건이 생긴다. 같은 작업 · 같은 종류의 재전달은 새 행을 만들지 않는다. 요청자가 없는 시스템 작업은 알림을 만들지 않는다.
+  예외로 정기 매출 리포트는 `REPORT_READY`(리포트 준비) 알림을 대표 관리자 전원에게 남긴다 — 링크 `/admin/reports/sales/{reportId}` (sales-report.md §7-5).
 - 다른 기능의 Facade 는 `NotificationRecordProcessor.record(NotificationRequest)` 만 부른다. 보존(기본 90일)이 지난 행은 스케줄러가 지운다.
 - 단건·모두 읽음은 그 어드민의 읽지 않은 행만 조건부 UPDATE로 처리한다(`read_at` · `updated_at` · 호환 버전 증가).
   단건은 도메인 `markRead` 판정 뒤 ID·수신자·미읽음 조건으로 갱신하고 DB 결과를 재조회한다. 경합해도 최초 저장된 읽음 시각을 유지한다.
@@ -2492,6 +2493,21 @@ comment on column operations.product_draft_generation_receipt.requested_by_membe
 
 commit;
 ```
+
+### 7-4. 어드민 매출 리포트 (operations-service, #220 PR3b)
+
+만들기 요청은 `AdminAuthority.REPORT_MANAGE`(ADMIN · OWNER), 목록 · 상세는 `REPORT_READ`(ADMIN · OWNER · MANAGER)다. 만들기는 작업 엔진(`SALES_REPORT`)에 맡기고 202 로 답한다 —
+진행은 7-1 작업 API 로 본다. 정의 · 기간 규칙 · 계산 · 알림은 [sales-report.md](sales-report.md) §7. 게이트웨이 라우트 `/api/v1/admin/reports/**` 는 후속이다.
+
+| API | 응답 | 오류 |
+|-----|------|------|
+| `POST /api/v1/admin/reports/sales?period=&date=` (헤더 `Idempotency-Key` 16~80자) | 202 `{jobId, periodType, startDate, endDate}`, `Cache-Control: no-store` — date 가 없으면 어제 · 지난주(월~일) · 지난달, 있으면 그 날짜가 속한 기간. 같은 키의 진행 중 작업이 있으면 그 작업 | 400 `SALES_REPORT_002`(끝나지 않은 기간) · `103`(키 형식) · `198`(없는 period · 날짜 형식) · `199`(period · 키 없음), 409 `003`(같은 키 다른 기간) · `004`(동시 등록 경합 — 다시 시도), 503 `501`(기능 꺼짐) · `502` |
+| `GET /api/v1/admin/reports/sales?periodType=&page=&size=` | `PageResponse<{reportId, periodType, startDate, endDate, source, jobId, definitionVersion, generatedAt}>` — 아이디 내림차순(만든 순서), 리포트 내용 없음 | 400 `SALES_REPORT_101`(page) · `102`(size 1~100) · `198`(없는 periodType) |
+| `GET /api/v1/admin/reports/sales/{reportId}` | 목록 항목 칸 + `notices`(안내 문구) + `result`(만들 때 저장한 리포트 JSON 그대로) | 404 `SALES_REPORT_001`, 400 `SALES_REPORT_104`(양수) · `198` |
+
+- `periodType` · `source` 는 `{code, name, description}` 다. 아이디는 문자열, 날짜는 매장 시간대 `yyyy-MM-dd`, 시각은 UTC ISO 다.
+- `result` 금액은 최소 화폐 단위 정수(KRW 원 · USD 센트)이고 통화를 섞지 않는다. 비율 · 증감률은 소수 넷째 자리 숫자(0.1234 = 12.34%)이고 분모가 0 이면 null 이다.
+  주문번호 · 고객 정보는 없다. FE 는 `notices` 를 리포트와 함께 보여 준다.
 
 ## 8. Swagger
 
