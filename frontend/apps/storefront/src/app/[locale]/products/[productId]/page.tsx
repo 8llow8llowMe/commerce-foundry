@@ -1,7 +1,7 @@
 import { ApiError } from '@cf/api-client';
 import { sanitizeProductHtml } from '@cf/sanitize';
 import type { Metadata } from 'next';
-import { ProductViewTracker } from '@/components/analytics/ProductViewTracker';
+import { VisitAnalyticsProductView } from '@/components/analytics/VisitAnalytics';
 import { Link } from '@/components/i18n/Link';
 import { notFound } from 'next/navigation';
 import { cache, Suspense } from 'react';
@@ -16,6 +16,7 @@ import { preorderNote } from '@/lib/catalog/preorder';
 import { productJsonLd } from '@/lib/catalog/product-jsonld';
 import { shopHref } from '@/lib/catalog/shop-query';
 import type { ProductDetail } from '@/lib/catalog/types';
+import { visitAnalyticsEnabled } from '@/lib/env';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
 import { serverFetch } from '@/lib/server-api';
 
@@ -163,8 +164,8 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
         </section>
       )}
 
-      {/* 방문 분석 — 동의했을 때만 이 조회를 한 번 보낸다(#227) */}
-      <ProductViewTracker productId={product.productId} />
+      {/* 방문 분석 — 수집을 켰고(런타임 플래그) 동의했을 때만 이 조회를 한 번 보낸다(#227) */}
+      <VisitAnalyticsProductView enabled={visitAnalyticsEnabled} productId={product.productId} />
 
       <script
         type="application/ld+json"

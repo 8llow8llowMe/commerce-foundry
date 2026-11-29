@@ -23,6 +23,9 @@ x-storefront-environment: &storefront_environment
   LOCALE_HOSTS: ${LOCALE_HOSTS:-}
   # 메인 전시 미리보기(#71)를 iframe 으로 여는 어드민 origin. 비면 미리보기를 닫는다. 빌드 때와 같은 값이어야 한다
   ADMIN_ORIGIN: ${ADMIN_ORIGIN:-}
+  # 방문 분석 수집(#227). 정확히 true 일 때만 켠다(기본 꺼짐). 런타임 키라 재빌드 없이 재시작으로 바뀐다.
+  # 켜기 전에 개인정보처리방침 · 운영 동의 정책을 확인하고 BE visit-analytics.enabled 와 같이 켠다(deploy.md 2절)
+  VISIT_ANALYTICS_ENABLED: ${VISIT_ANALYTICS_ENABLED:-false}
 
 x-logging: &default_logging
   driver: json-file
