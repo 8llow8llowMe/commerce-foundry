@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.order.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -42,13 +43,17 @@ class PaymentRestorationObservationInternalFacadeTest {
 
     @Test
     void dataAccessOrTransactionFailureBecomesUnavailableWithoutCause() {
-        when(port.observe(any())).thenThrow(new DataAccessResourceFailureException("PRIVATE db detail"));
+        // 다시 스텁할 때 앞 스텁의 예외가 튀지 않게 doThrow 로 건다.
+        doThrow(new DataAccessResourceFailureException("PRIVATE db detail")).when(port).observe(any());
         assertThatThrownBy(facade::observe).isInstanceOfSatisfying(OrderException.class, exception -> {
             assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE);
             assertThat(exception).hasNoCause().hasMessageNotContaining("PRIVATE");
         });
 
-        when(port.observe(any())).thenThrow(new CannotCreateTransactionException("PRIVATE tx detail"));
-        assertThatThrownBy(facade::observe).isInstanceOf(OrderException.class).hasNoCause();
+        doThrow(new CannotCreateTransactionException("PRIVATE tx detail")).when(port).observe(any());
+        assertThatThrownBy(facade::observe).isInstanceOfSatisfying(OrderException.class, exception -> {
+            assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE);
+            assertThat(exception).hasNoCause().hasMessageNotContaining("PRIVATE");
+        });
     }
 }
