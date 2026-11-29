@@ -128,9 +128,9 @@ public class OrderSalesSummaryCustomRepositoryImpl implements OrderSalesSummaryC
                 // 같은 스냅숏에서 방금 센 항목이 없으면 기록이 맞지 않는다
                 throw new OrderException(OrderErrorCode.SALES_SUMMARY_INCONSISTENT);
             }
-            CurrencyCode currency = row.get(orderItemEntity.lineCurrency);
+            CurrencyCode lineCurrency = row.get(orderItemEntity.lineCurrency);
             return new OrderSalesProductQueryResult(row.get(orderItemEntity.productId), productName, exact(row.get(quantity)),
-                Money.of(exact(row.get(lineAmount)), currency), row.get(orderCount));
+                Money.of(exact(row.get(lineAmount)), lineCurrency), row.get(orderCount));
         }).toList();
     }
 
