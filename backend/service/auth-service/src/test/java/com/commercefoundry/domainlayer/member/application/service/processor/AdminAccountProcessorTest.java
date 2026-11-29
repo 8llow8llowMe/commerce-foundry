@@ -53,7 +53,7 @@ class AdminAccountProcessorTest {
     }
 
     @Test
-    @DisplayName("이메일이 없으면 관리자 계정을 만든다 — 고객으로 올리지 않는다")
+    @DisplayName("이메일이 없으면 관리자 계정을 만든다 — 고객으로 올리지 않고, 발급 플래그가 켜져 있으면 역할 없는 추가는 대표(OWNER)다 (#236)")
     void createsAdmin() {
         given(memberRepositoryPort.existsByEmail("staff@example.com")).willReturn(false);
         given(snowflakeIdGenerator.generateId()).willReturn(9L);
@@ -63,13 +63,13 @@ class AdminAccountProcessorTest {
         assertThat(created.id()).isEqualTo(9L);
         assertThat(created.email()).isEqualTo("staff@example.com");
         assertThat(created.name()).isEqualTo("김운영");
-        assertThat(created.role()).isEqualTo(MemberRole.ADMIN);
+        assertThat(created.role()).isEqualTo(MemberRole.OWNER);
         assertThat(created.isActiveOperator()).isTrue();
         assertThat(created.phone()).isNull();
     }
 
     @Test
-    @DisplayName("역할 없는 추가는 발급 플래그가 꺼져 있어도 ADMIN 으로 만든다 (#236)")
+    @DisplayName("역할 없는 추가는 발급 플래그를 끈 되돌리기 상태에서 이행 전과 같은 ADMIN 으로 만든다 (#236)")
     void createsAdminWithIssuanceDisabled() {
         given(snowflakeIdGenerator.generateId()).willReturn(9L);
 

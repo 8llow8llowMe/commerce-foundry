@@ -6,7 +6,9 @@ import com.commercefoundry.domainlayer.member.application.exception.MemberExcept
 import com.commercefoundry.domainlayer.member.application.info.AdminSeedOutcome;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.global.properties.OperatorRoleProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.MemberRole;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +37,7 @@ public class AdminSeedProcessor {
     private final MemberRepositoryPort memberRepositoryPort;
     private final PasswordEncoder passwordEncoder;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
+    private final OperatorRoleProperties operatorRoleProperties;
 
     /**
      * 설정 규칙을 보고 정규화한 커맨드(소문자 이메일 · 앞뒤 공백 없는 이름 · 비면 {@value #DEFAULT_NAME})를 돌려준다. 이메일 · 비밀번호가 모두 비면 빈 값이다.
@@ -82,7 +85,10 @@ public class AdminSeedProcessor {
             log.debug("admin seed found existing member: memberId={}, role={}", member.id(), member.role());
             return member.isOperator() ? AdminSeedOutcome.ALREADY_OPERATOR : AdminSeedOutcome.CUSTOMER_EXISTS;
         }
-        Member admin = memberRepositoryPort.save(Member.admin(snowflakeIdGenerator.generateId(), email, passwordHash, name));
+        // 발급 플래그가 켜져 있으면 대표(OWNER), 꺼져 있으면 이행 전과 같은 ADMIN 이다 (#236) — 플래그를 끄면 예전 동작으로 돌아간다
+        long id = snowflakeIdGenerator.generateId();
+        Member admin = memberRepositoryPort.save(operatorRoleProperties.issuanceEnabled()
+            ? Member.operator(id, email, passwordHash, name, MemberRole.OWNER) : Member.admin(id, email, passwordHash, name));
         log.debug("admin seed created: memberId={}", admin.id());
         return AdminSeedOutcome.CREATED;
     }

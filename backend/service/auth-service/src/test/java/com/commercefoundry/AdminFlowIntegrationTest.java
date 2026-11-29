@@ -77,7 +77,7 @@ class AdminFlowIntegrationTest {
         assertThat(adminSeedUseCase.seed(new AdminSeedCommand(email, "other-password-2", "새 이름"))).isEqualTo(AdminSeedOutcome.ALREADY_OPERATOR);
 
         assertThat(memberRepositoryPort.findByEmail(email)).hasValueSatisfying(admin -> {
-            assertThat(admin.role()).isEqualTo(MemberRole.ADMIN);
+            assertThat(admin.role()).isEqualTo(MemberRole.OWNER); // 발급 플래그 기본 켜짐 — 시드는 대표(#236)
             assertThat(admin.name()).isEqualTo("관리자");
             assertThat(admin.phone()).isNull();
         });
@@ -100,7 +100,7 @@ class AdminFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("관리자 로그인은 role=ADMIN access 만 주고 Cache-Control: no-store 다 — 성공 · 실패가 감사 로그에 남고 이메일 · 비밀번호는 남지 않는다")
+    @DisplayName("관리자 로그인은 저장된 역할(시드는 OWNER) access 만 주고 Cache-Control: no-store 다 — 성공 · 실패가 감사 로그에 남고 이메일 · 비밀번호는 남지 않는다")
     void adminLogin(CapturedOutput output) throws Exception {
         String email = uniqueEmail();
         adminSeedUseCase.seed(new AdminSeedCommand(email, PASSWORD, null));
@@ -114,7 +114,7 @@ class AdminFlowIntegrationTest {
         assertThat(body).doesNotContain("refreshToken");
         SignedJWT token = SignedJWT.parse(JsonPath.read(body, "$.dataBody.accessToken"));
         assertThat(token.getJWTClaimsSet().getSubject()).isEqualTo(String.valueOf(adminId));
-        assertThat(token.getJWTClaimsSet().getStringClaim(MemberRole.CLAIM_NAME)).isEqualTo("ADMIN");
+        assertThat(token.getJWTClaimsSet().getStringClaim(MemberRole.CLAIM_NAME)).isEqualTo("OWNER");
         assertThat(JsonPath.<Integer>read(body, "$.dataBody.accessTokenExpiresIn")).isBetween(1790, 1800);
 
         assertThat(login(email, "wrong-password-9")).hasStatus(HttpStatus.BAD_REQUEST);
@@ -174,14 +174,14 @@ class AdminFlowIntegrationTest {
         assertThat(JsonPath.<Integer>read(content(page), "$.dataBody.totalElements")).isGreaterThanOrEqualTo(4);
         assertThat(content(page)).doesNotContain(firstEmail, secondEmail, "홍길동", "남궁민수", "01012345678", "passwordHash", "version");
 
-        MvcTestResult admins = mvc.get().uri(ADMIN_MEMBERS + "?role=ADMIN&size=100").header(HttpHeaders.AUTHORIZATION, adminToken).exchange();
+        MvcTestResult admins = mvc.get().uri(ADMIN_MEMBERS + "?role=OWNER&size=100").header(HttpHeaders.AUTHORIZATION, adminToken).exchange();
         assertThat(admins).hasStatusOk();
-        assertThat(JsonPath.<List<String>>read(content(admins), "$.dataBody.contents[*].role")).isNotEmpty().containsOnly("ADMIN");
+        assertThat(JsonPath.<List<String>>read(content(admins), "$.dataBody.contents[*].role")).isNotEmpty().containsOnly("OWNER");
         assertThat(JsonPath.<List<String>>read(content(admins), "$.dataBody.contents[*].memberId")).contains(String.valueOf(adminId));
 
         assertThat(output.getOut())
             .contains("action=MEMBER_SEARCH actorMemberId=" + adminId + " target=members?role=ALL&page=0&size=3 result=SUCCESS")
-            .contains("action=MEMBER_SEARCH actorMemberId=" + adminId + " target=members?role=ADMIN&page=0&size=100 result=SUCCESS");
+            .contains("action=MEMBER_SEARCH actorMemberId=" + adminId + " target=members?role=OWNER&page=0&size=100 result=SUCCESS");
     }
 
     @Test
