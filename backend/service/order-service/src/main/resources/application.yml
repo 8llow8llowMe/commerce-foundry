@@ -267,3 +267,7 @@ order:
       max-backoff: 1h
       # 고객 요청이 접수한 클레임을 스케줄러가 집지 않는 시간. paymentCancelClient read-timeout(10초)보다 충분히 커야 한다(30s~1h)
       lease: 2m
+  # 환불 기록 연속 실패 경보 (ClaimRefundRecordingAlertProperties, #727). 재시도 스케줄러가 같은 클레임에서 503 ORDER_036 을 이만큼 잇달아 받으면
+  # ERROR 경보 로그를 한 번 남기고 operations 관측 API 가 센다. 2~100(1 은 잠금 경합 한 번에도 울려 받지 않는다)
+  claim-refund-recording-alert:
+    threshold: 3

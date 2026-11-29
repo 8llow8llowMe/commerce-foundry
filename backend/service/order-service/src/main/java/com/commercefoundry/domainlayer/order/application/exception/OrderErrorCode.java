@@ -198,6 +198,8 @@ public enum OrderErrorCode {
      * 넘거나, 결제 그룹 없는 클레임 묶음이 나오거나, 방금 센 상품의 이름을 같은 스냅숏에서 못 읽었다. 부분 그룹을 내지 않고 요청 전체가 실패한다.
      */
     SALES_SUMMARY_INCONSISTENT("ORDER_060", "주문 매출을 집계할 수 없는 기록이 있습니다. 시스템 관리자에게 확인을 요청해 주세요.", HttpStatus.INTERNAL_SERVER_ERROR),
+    /** 환불 기록 연속 실패 관측(#727, operations internal)의 DB 조회 · 트랜잭션 실패 — 관측 불가이지 0 건이 아니다. */
+    CLAIM_REFUND_RECORDING_OBSERVATION_UNAVAILABLE("ORDER_061", "환불 기록 현황을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

@@ -1457,6 +1457,14 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
   닫고 재고 · 주문은 건드리지 않는다. 잠금 규칙상 도달하지 않는 데이터 이상이라 운영자 조사 몫이다(수습 경로는 B2b · #695).
 - **주문 잠금에서 지면** 기록 트랜잭션이 잠금 예외로 롤백되고 파이프라인이 503 `ORDER_036` 으로 바꾼다 — 클레임은 `APPROVED` + lease 그대로라 스케줄러가 같은
   클레임 아이디 · 같은 본문으로 다시 보내고, payment 는 같은 claimId 의 성공 원장을 보고 PG 없이 200 이다(`payment-guide.md` §8). 실패 횟수로 세지 않는다.
+- **환불 기록 연속 실패 경보 (#727)** — `ORDER_036` 을 실패 횟수로 세지 않으므로 결정적 원인(주문 행 없음 등)이면 클레임이 환불 대기 + lease 로 끝없이 재전송된다.
+  재시도 스케줄러(`ClaimCancellationRetrySchedulerFacade`, 취소 · 반품 공통)는 한 클레임을 다시 보낸 결과마다 관측 전용 기록 `orders.claim_refund_recording_failure`
+  (클레임당 한 행)를 고친다. `ORDER_036` 이면 연속 횟수를 올리고, 성공 · 다른 실패면 행을 지운다. 연속 횟수가 `order.claim-refund-recording-alert.threshold`
+  (기본 3, 2~100)에 **닿은 그 한 번** ERROR `claim refund recording keeps failing, operator check needed. claimId=…, type=…, consecutive=…` 를 남긴다(주문 · 고객 · 금액 없음).
+  재전송 간격이 1분부터 두 배라 기본 3이면 수 분 이상 이어진 실패만 걸리고, 잠금 경합 한 번은 다음 재전송에서 성공해 지워진다.
+  관측은 자기 짧은 트랜잭션(REQUIRES_NEW)이고 실패를 삼키므로 클레임 상태 · 실패 횟수 · lease · 503 계약은 그대로다. 고객 · 운영자 화면에서 부른 재시도는 세지 않는다.
+  operations 는 internal 관측(`api-design-guide.md` §1-5b)으로 아직 재시도 중인 기준 이상 클레임 수를 읽어 이상 알림을 낸다(#727 PR-B). 클레임이 다른 경로로
+  종결되면(다음 시각 null) 남은 행은 관측에서 빠진다.
 - **주문 잠금 없이 바꾸는 반품 전이는 열림 · 정산 분류를 넘지 않는다** — 선점(`holdUntil`, 상태 그대로), 미확정 실패(`APPROVED` → `REFUND_FAILED`, 둘 다 열림),
   복원 기록(`REFUNDED` → `COMPLETED` · `RESTORATION_FAILED`, 모두 정산)은 주문을 잠그지 않는다. 열림 → 정산(또는 그 반대)으로 넘는 전이 — 환불 기록 · 승인 · 거절 ·
   수동 확정 · 종결 — 는 반드시 주문을 먼저 잠근다(§1-2). 새 전이를 더할 때 이 분류를 넘으면 주문 잠금을 붙인다.

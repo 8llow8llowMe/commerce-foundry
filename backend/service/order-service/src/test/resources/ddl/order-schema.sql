@@ -228,6 +228,38 @@
     comment on column orders.claim_item.reason is
         '접수 사유 (반품 CHANGE_OF_MIND / DEFECTIVE / WRONG_ITEM, 취소 CHANGE_OF_MIND / ORDER_MISTAKE / PAYMENT_ISSUE / OTHER)';
 
+    create table orders.claim_refund_recording_failure (
+        claim_id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        consecutive_count integer not null,
+        first_failed_at timestamp(6) with time zone not null,
+        last_failed_at timestamp(6) with time zone not null,
+        primary key (claim_id),
+        constraint ck_claim_refund_recording_failure_count_positive check (consecutive_count >= 1 and first_failed_at <= last_failed_at)
+    );
+
+    comment on table orders.claim_refund_recording_failure is
+        '클레임 환불 기록 연속 실패 관측 (503 ORDER_036, 클레임당 1행)';
+
+    comment on column orders.claim_refund_recording_failure.claim_id is
+        '클레임 아이디 (FK: claim.id)';
+
+    comment on column orders.claim_refund_recording_failure.created_at is
+        '생성 시각';
+
+    comment on column orders.claim_refund_recording_failure.updated_at is
+        '수정 시각';
+
+    comment on column orders.claim_refund_recording_failure.consecutive_count is
+        '잇단 환불 기록 실패(ORDER_036) 횟수';
+
+    comment on column orders.claim_refund_recording_failure.first_failed_at is
+        '이번 연속 실패의 첫 시각';
+
+    comment on column orders.claim_refund_recording_failure.last_failed_at is
+        '이번 연속 실패의 마지막 시각';
+
     create table orders.order_item (
         id bigint not null,
         created_at timestamp(6) with time zone not null,

@@ -4,6 +4,7 @@ import com.commercefoundry.common.exception.RedactedThrowable;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.port.in.ClaimCancellationRetrySchedulerUseCase;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundRecordingFailureProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
@@ -36,6 +37,7 @@ public class ClaimCancellationRetrySchedulerFacade implements ClaimCancellationR
     private final OrderCancellationPipelineProcessor orderCancellationPipelineProcessor;
     private final OrderCancellationProperties properties;
     private final Clock clock;
+    private final ClaimRefundRecordingFailureProcessor claimRefundRecordingFailureProcessor;
 
     @Override
     @Transactional(propagation = Propagation.NEVER)
@@ -69,15 +71,34 @@ public class ClaimCancellationRetrySchedulerFacade implements ClaimCancellationR
         }
         try {
             orderCancellationPipelineProcessor.progress(held);
+            observeRecording(held, false);
             return true;
         } catch (RuntimeException exception) {
             log.error("cancellation claim retry failed. claimId={}, error={}, rootCause={}", target.id(), exception.getClass().getSimpleName(),
                 NestedExceptionUtils.getMostSpecificCause(exception).getClass().getSimpleName(), RedactedThrowable.of(exception));
-            if (!(exception instanceof OrderException failure
-                && failure.getErrorCode() == OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE)) {
+            boolean recordingUnavailable = exception instanceof OrderException failure
+                && failure.getErrorCode() == OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE;
+            observeRecording(held, recordingUnavailable);
+            if (!recordingUnavailable) {
                 countFailure(held);
             }
             return false;
+        }
+    }
+
+    /**
+     * 환불 기록 연속 실패 관측 (#727) — 관측 전용이라 실패해도 재시도 흐름(상태 · 실패 횟수 · lease)에 번지지 않게 삼킨다.
+     * {@code ORDER_036} 이면 연속 횟수를 올리고, 그 밖의 결과(성공 · 다른 실패)면 연속을 끊는다.
+     */
+    private void observeRecording(Claim held, boolean recordingUnavailable) {
+        try {
+            if (recordingUnavailable) {
+                claimRefundRecordingFailureProcessor.recordUnavailable(held);
+            } else {
+                claimRefundRecordingFailureProcessor.clear(held.id());
+            }
+        } catch (RuntimeException exception) {
+            log.warn("claim refund recording observation not saved. claimId={}, error={}", held.id(), exception.getClass().getSimpleName());
         }
     }
 
