@@ -30,6 +30,8 @@ describe('helpTopicFor · toursFor', () => {
     expect(helpTopicFor('/jobs/9').title).toBe('백그라운드 작업');
     expect(helpTopicFor('/practice').title).toBe('샘플 주문 업무 연습');
     expect(helpTopicFor('/practice').tour).toBeNull();
+    // 방문 분석은 도움말만 있고 투어는 아직 없다(서버 안내 허용 목록에 더하지 않았다)
+    expect(helpTopicFor('/analytics')).toMatchObject({ title: '방문 분석', tour: null });
     expect(helpTopicFor('/nope').title).toBe('도움말');
   });
 

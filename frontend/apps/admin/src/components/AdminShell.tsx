@@ -64,6 +64,11 @@ const NAV: NavGroup[] = [
     ],
   },
   {
+    // 매출 · 방문 같은 업무 지표. 리포트(#221)가 생기면 여기 더한다 — '운영' 은 작업 · 계정 · 보안 기록 같은 콘솔 관리 묶음이다
+    title: '분석',
+    items: [{ label: '방문 분석', href: '/analytics' }],
+  },
+  {
     title: '운영',
     items: [
       { label: '백그라운드 작업', href: '/jobs' },
@@ -103,12 +108,14 @@ export function AdminShell({ role, children }: { role: OperatorRole | null; chil
       </header>
       <div className="flex flex-1 flex-col md:flex-row">
         <aside data-tour="nav" className="bg-muted px-3 print:hidden py-6 md:w-56 md:shrink-0">
-          <NavLinks groups={visibleNav(NAV, permissions)} />
+          <NavLinks groups={visibleNav(NAV, permissions, role)} />
         </aside>
         {/* tabIndex 를 두지 않는다 — 브라우저가 #main 을 다음 Tab 의 시작점으로 삼는다. tabIndex -1 이면 본문 빈 곳을 누를 때마다
             main 이 포커스를 받아 투어가 끝난 뒤 그리로 돌아간다 */}
         <main id={MAIN_ID} className="min-w-0 flex-1 px-4 py-8 md:px-10">
-          <RouteGate permissions={permissions}>{children}</RouteGate>
+          <RouteGate permissions={permissions} role={role}>
+            {children}
+          </RouteGate>
         </main>
       </div>
       <TourRunner />
