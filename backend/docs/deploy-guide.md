@@ -559,6 +559,19 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **FE 계약** — 새 경로 1개(`api-design-guide.md` 클레임 어드민 표), 상세 `recovery.cancellationRejectable`, 새 오류 코드 `ORDER_052` · `053`(409) · `054`(503),
   고객 취소 409 `ORDER_055`(§2-17). 고객 `cancelable` 은 PR-3 이 바꾼다.
 
+### 상담원 이관 상태 머신 (#471 A1)
+
+- **DDL 필요 (앱 배포 전, dev 도 수동)** — `service/support-service/src/test/resources/ddl/support-conversation-handoff.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 실행한다.
+  `support_conversation` 에 `assignee_member_id` · `handoff_reason` · `handoff_requested_at` 칸 · `ck_support_conversation_handoff` · 인덱스
+  `idx_support_conversation_status_handoff_requested_at_id`, 새 테이블 `support_conversation_event`(+ `idx_support_conversation_event_conversation_id_id`)를 만든다.
+  기존 대화 행은 새 칸이 모두 null 이라 그대로 통과한다. dev 의 `ddl-auto=update` 는 check 이름 · 인덱스를 스냅숏과 같게 만들지 않으므로 dev 도 스크립트로 맞춘다.
+- **설정** — `store.support.guest-handoff`(환경 변수 `STORE_SUPPORT_GUEST_HANDOFF`, 기본 `false`). 켜면 비회원도 상담원 연결을 요청한다. 끄면 새 요청만 막히고
+  이미 이관된 비회원 대화는 그대로 이어진다. Vault 비밀은 없다.
+- **FE 계약** — 고객 경로 2개 `POST /api/v1/support/conversations/{id}/handoff` · `.../handoff/cancel`(본문 없음, 200 Detail), 새 오류 `SUPPORT_020` · `022`(409).
+  비회원 메시지 쓰기가 WAITING_AGENT · HUMAN_ACTIVE 에서도 열린다(`support-conversation-guide.md` "상담원 이관 상태 머신").
+- **롤백** — 앱만 되돌리면 새 칸 · 테이블은 남아도 옛 앱이 읽지 않는다(옛 매퍼는 새 칸을 모른다). 다만 그사이 WAITING_AGENT 가 된 대화는 옛 앱에서 비회원 쓰기가 다시 막힌다.
+  DDL 은 되돌리지 않는다.
+
 ### 결제 후 취소 클레임 배포 (#16 PR-2a)
 
 `claim`에 결제 후 취소(CANCELLATION) 유형 · 환불/복원 상태 · 재시도 칸(`payment_id`, `attempt_count`, `next_attempt_at`, `failure_code`)을 더한다.

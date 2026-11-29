@@ -10,8 +10,8 @@ HTTP가 없으므로 coding-conventions §8-1의 ExceptionHandler 생략 예외�
 `locale=KO|EN`, `channel=WEB`, `status`, `lastSeq`, 낙관적 락 `version`과 BaseEntity 감사 시각을 가진다.
 소유 XOR·양수·순번 비음수는 도메인과 DB check가 함께 강제한다. 외부 회원은 auth 소유 ID이며
 JPA 관계나 서비스 간 물리 FK를 두지 않는다. 비회원 세션도 raw FK와 컬럼 주석으로 참조한다.
-신규 상태는 `AI_ACTIVE`, 순번은 0이다. `WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED`는 향후 전이를 위한 값이며
-이번 변경에는 상태 전이, 담당자, 이관, AI 실행, 해결 정보, 소유 변경 기능이 없다.
+신규 상태는 `AI_ACTIVE`, 순번은 0이다. 상태 전이 · 담당자 · 상담원 이관은 아래 "상담원 이관 상태 머신 (#471)" 절이 정본이다.
+AI 실행, 해결 정보, 소유 변경 기능은 아직 없다.
 
 내부 memberId는 인증 경계에서 검증된 신뢰 가능한 양수 ID만 전달한다. 호출자가 임의의 회원 ID를 받는
 공개 API로 직접 노출해서는 안 된다. Snowflake ID는 추측 방지 비밀이나 인증 수단이 아니다.
@@ -75,8 +75,8 @@ raw 본문과 지문은 저장하지 않는다. 이름·비정형 주소·주문
 멱등 범위는 `(conversationId, clientMessageId)`다. 같은 키와 같은 canonical masked 본문이면 기존 MessageInfo를 반환하고
 부모 seq·version과 메시지 행을 바꾸지 않는다. 서로 다른 전화번호도 둘 다 `[PHONE]`이면 같은 본문으로 간주한다.
 같은 키에 다른 canonical 본문은 SUPPORT_014다. 종료 상태에서도 기존 키 재생은 허용하지만 인증·소유 확인은 항상 선행한다.
-새 키만 상태를 검사한다. 회원은 AI_ACTIVE·WAITING_AGENT·HUMAN_ACTIVE, 비회원은 AI_ACTIVE에서만 추가할 수 있다.
-비회원 상담원 대화 허용 플래그는 후속 범위다.
+새 키만 상태를 검사한다. 회원 · 비회원 모두 AI_ACTIVE·WAITING_AGENT·HUMAN_ACTIVE에서 추가할 수 있다.
+비회원 상담원 연결 플래그(`store.support.guest-handoff`)는 이관 진입만 막는다 — 이미 이관된 비회원 대화는 플래그를 끈 뒤에도 소유자가 계속 쓴다(#471).
 
 새 메시지는 Math.addExact로 부모 순번을 1 증가시키고 부모 saveAndFlush 후 메시지 insertAndFlush한다.
 둘은 하나의 트랜잭션이며 메시지 삽입 실패나 호출자 롤백 시 부모 seq·version도 함께 복구된다.
@@ -177,3 +177,61 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 명칭 변경·삭제는 계약 변경이고, 새 작성자·상태는 후속 API 계약과 FE 처리를 함께 확장한다.
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
 서비스에 닿지 않은 401·429·503에도 같은 계약을 적용하며 다른 서비스 경로의 캐시 정책은 바꾸지 않는다.
+
+## 상담원 이관 상태 머신 (#471)
+
+### 허용 전이 표
+
+도메인 `Conversation` 의 `TRANSITIONS` 표만 전이를 허용한다. 표 밖은 `ConversationTransitionException` 이고 Processor 가 409 `SUPPORT_020` 으로 바꾼다.
+같은 상태로의 재요청도 도메인은 거절하며, 멱등(200 무변경) 판정은 Processor 몫이다.
+
+| 전이 | 행위자 | 진입 |
+|------|--------|------|
+| AI_ACTIVE → WAITING_AGENT | 고객(회원) · 비회원(플래그 on) · 시스템 | 고객 `POST .../handoff`, 시스템은 #222-D 가 부른다 |
+| WAITING_AGENT → AI_ACTIVE | 고객(회원) · 비회원 | 고객 `POST .../handoff/cancel` — 대기 중일 때만 |
+| WAITING_AGENT → HUMAN_ACTIVE | 어드민(CS_MANAGE), 담당 = 수락자 본인 | #471 A2 |
+| WAITING_AGENT → CLOSED | 어드민(스팸 · 중복) | #471 A2 |
+| HUMAN_ACTIVE → RESOLVED · CLOSED | 어드민 | #471 A2 |
+| RESOLVED → CLOSED | 시스템 | 표에만 둔다 |
+| RESOLVED · CLOSED → 그 밖 | 없음 | 재문의는 새 대화 |
+
+재개 전이는 두지 않는다. RESOLVED · CLOSED 는 열린 칸을 비우므로 재문의는 새 대화를 만든다(#470 B2b-2 "소유자당 열린 대화 1개" 와 충돌하지 않게).
+
+이관 사유 `handoffReason` 은 진입 경로 3종(`CUSTOMER_REQUEST` · `AI_DECISION` · `AI_FAILURE`)으로 고정한다. 고객 · 비회원은 CUSTOMER_REQUEST,
+시스템은 AI_* 만 쓴다. AI 세부 사유는 #222-D 범위다. 사유와 요청 시각은 둘 다 있거나 둘 다 없다(도메인 + `ck_support_conversation_handoff`). 취소하면 둘 다 비운다.
+
+### 전이 기록
+
+`support_conversation_event` 는 추가만 한다. 전이 저장과 같은 트랜잭션에 쓰므로 기록 INSERT 가 실패하면 전이도 롤백된다.
+종류는 `HANDOFF_REQUESTED`(사유 필수) · `HANDOFF_CANCELLED` · `ASSIGNED`(담당 필수) · `STATUS_CHANGED` 다.
+고객 · 어드민 행위자는 회원 아이디가 있고, 비회원 · 시스템은 없다. 같은 규칙을 도메인과 `ck_support_conversation_event_state` 가 함께 강제한다.
+
+### 고객 이관 · 취소 API
+
+`POST /api/v1/support/conversations/{id}/handoff` · `.../handoff/cancel` — 본문 · 멱등 키 없음, 인가식은 다른 고객 상담 API 와 같다
+(`isAnonymous() or hasRole('CUSTOMER')`, 회원 JWT 가 비회원 토큰보다 우선). 응답은 200 + 대화 Detail 이다. 게이트웨이 support-write 필수 정책이 센다.
+
+판정 순서(요청):
+1. 인증 — 비회원 토큰 오류는 401 GUEST_SESSION_001
+2. 소유 — 없는 대화 · 남의 대화 404 SUPPORT_010
+3. 이미 WAITING_AGENT · HUMAN_ACTIVE 면 200 무변경 (응답 유실 뒤 재요청)
+4. RESOLVED · CLOSED 면 409 SUPPORT_020
+5. 비회원이고 `store.support.guest-handoff` 가 꺼져 있으면 409 SUPPORT_022
+6. 전이 저장 + 기록
+
+취소는 1 · 2 뒤 AI_ACTIVE 면 200 무변경, WAITING_AGENT 면 전이, 그 밖(상담원이 수락함 · 종료)은 409 SUPPORT_020 이다. 비회원 플래그는 취소를 막지 않는다.
+
+트랜잭션은 Facade 하나다: 비회원 자격 잠금(`resolveForUpdate`) → 대화 행 `PESSIMISTIC_WRITE NOWAIT` → 도메인 전이 → `saveAndFlush`(@Version) → 기록 INSERT.
+잠금 순서가 메시지 쓰기와 같아 교착이 없고, 진행 중인 메시지 쓰기와 겹치면 409 SUPPORT_012 로 빨리 실패한다. bulk UPDATE 는 쓰지 않는다.
+
+### 오류 코드
+
+`SUPPORT_016` 은 #470 B2b-2(열린 대화 1개), `SUPPORT_021` 은 #471 A2(어드민 수락 경합) 예약이다.
+`SUPPORT_020` 표 밖 전이 · `SUPPORT_022` 비회원 연결 꺼짐(둘 다 409).
+
+### 범위 밖 · 후속
+
+- 어드민 큐 · 상세 · 수락 · 상태 변경 · 감사: #471 A2. 동시 수락은 @Version + Facade 재시도(새 트랜잭션, 최대 3회), 패자 409 SUPPORT_021.
+- 어드민 메시지 읽기 · 쓰기(AGENT 작성자): #471 A3.
+- 다른 운영자 지정 배정 · 재배정: #790. v1 은 본인 수락만이다.
+- 이관 알림(outbox → operations): #471-B. AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.
