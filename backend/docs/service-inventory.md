@@ -106,6 +106,11 @@ SKU 는 해외 배송비 · 통관용 배송 무게 · HS 코드(둘 다 nullabl
 
 operations-service는 상품 상세 조회를 수집하고 일별·기간별 조회수를 제공한다 ([방문 분석](visit-analytics.md), #226).
 
+operations-service의 `salesreport` 컨텍스트는 `SALES_DAILY_AGGREGATE` 작업으로 매장 시간대 하루 단위 매출 요약(`sales_daily_summary` · `sales_daily_product` · `sales_daily_payment_method`)을 쌓는다 — order 결제 승인 코호트 · payment 정상 승인 · product 대표 카테고리를 날짜마다 읽어 그 날짜를 통째 교체한다. 플래그 `operations.sales-report.enabled` 기본 OFF, 플래너 기본 미등록. 정의는 [매출 리포트](sales-report.md) (#220 PR3a).
+같은 컨텍스트의 `SALES_REPORT` 작업은 그 일별 요약만 합산해 일간 · 주간 · 월간 리포트를 `sales_report` 에 이력으로 남기고(원천 재호출 없음), 어드민 API
+`POST · GET /api/v1/admin/reports/sales` · `GET /api/v1/admin/reports/sales/{reportId}` 로 요청 · 목록 · 상세를 낸다. 정기 생성분만 대표 관리자에게 `REPORT_READY` 알림을 남긴다.
+같은 플래그를 따르고 플래너 기본 미등록, 게이트웨이 라우트는 `ServiceRoute.OPERATIONS` 의 `/api/v1/admin/reports/**` 다 (#220 PR3b, `sales-report.md` §7).
+
 ## 2. 서비스 간 호출 (동기, Feign)
 
 | 호출하는 쪽 | 대상 | 용도 |
