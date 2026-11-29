@@ -3,7 +3,9 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.SupportAdminAuditProcessor;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationAdminResponses;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationAdminPresenter;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
@@ -32,8 +34,9 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     private final Clock clock;
 
     @Override
-    public PageResponse<ConversationAdminResponses.Summary> list(ConversationStatus status, boolean mine, long actor, int page, int size) {
-        return presenter.toPage(processor.list(status == null ? ConversationStatus.WAITING_AGENT : status, mine ? actor : null, page, size));
+    public PageResponse<ConversationAdminResponses.Summary> list(ConversationAdminQuery query, long actor) {
+        ConversationStatus status = query.status() == null ? ConversationStatus.WAITING_AGENT : query.status();
+        return presenter.toPage(processor.list(status, query.mine() ? actor : null, query.page(), query.size()));
     }
 
     @Override
@@ -48,8 +51,8 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     }
 
     @Override
-    public ConversationAdminResponses.Detail changeStatus(long conversationId, ConversationStatus target, long actor) {
-        audited(() -> retrying(() -> processor.changeStatus(conversationId, target, actor, clock.instant())),
+    public ConversationAdminResponses.Detail changeStatus(long conversationId, ConversationStatusChangeCommand command, long actor) {
+        audited(() -> retrying(() -> processor.changeStatus(conversationId, command.target(), actor, clock.instant())),
             ok -> audit.statusChanged(actor, conversationId, ok));
         return get(conversationId);
     }

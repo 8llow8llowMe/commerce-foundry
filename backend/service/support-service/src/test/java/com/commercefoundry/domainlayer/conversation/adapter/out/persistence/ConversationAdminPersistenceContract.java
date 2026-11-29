@@ -12,7 +12,11 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationAdminResponses;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
+import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAdminFacade;
@@ -92,22 +96,22 @@ abstract class ConversationAdminPersistenceContract {
         long guest = conversations.createForGuest(credential.token(), ConversationLocale.KO).id();
         setHandoff(guest, ConversationStatus.WAITING_AGENT, null, NOW.minusSeconds(30));
 
-        var queue = admin.list(null, false, ADMIN, 0, 20);
+        var queue = list(null, false, ADMIN, 0, 20);
         assertThat(queue.contents()).extracting(summary -> summary.id())
             .containsExactly(Long.toString(older), Long.toString(newer), Long.toString(guest));
         assertThat(queue.totalElements()).isEqualTo(3);
         assertThat(queue.contents().get(2).customerType().code()).isEqualTo("GUEST");
         assertThat(queue.contents().get(2).memberId()).isNull();
-        assertThat(admin.list(ConversationStatus.AI_ACTIVE, false, ADMIN, 0, 20).contents()).extracting(summary -> summary.id())
+        assertThat(list(ConversationStatus.AI_ACTIVE, false, ADMIN, 0, 20).contents()).extracting(summary -> summary.id())
             .containsExactly(Long.toString(ai));
-        assertThat(admin.list(null, false, ADMIN, 1, 2).contents()).hasSize(1);
+        assertThat(list(null, false, ADMIN, 1, 2).contents()).hasSize(1);
 
         admin.assign(older, ADMIN);
         when(clock.instant()).thenReturn(NOW.plusSeconds(1));
         admin.assign(newer, OTHER_ADMIN);
-        assertThat(admin.list(ConversationStatus.HUMAN_ACTIVE, true, ADMIN, 0, 20).contents()).extracting(summary -> summary.id())
+        assertThat(list(ConversationStatus.HUMAN_ACTIVE, true, ADMIN, 0, 20).contents()).extracting(summary -> summary.id())
             .containsExactly(Long.toString(older));
-        assertThat(admin.list(ConversationStatus.HUMAN_ACTIVE, false, ADMIN, 0, 20).contents()).hasSize(2);
+        assertThat(list(ConversationStatus.HUMAN_ACTIVE, false, ADMIN, 0, 20).contents()).hasSize(2);
     }
 
     @Test
@@ -141,7 +145,7 @@ abstract class ConversationAdminPersistenceContract {
     @Test
     void statusChangesFollowTheTransitionTableAndRecordEvents() {
         long waitingToClose = waiting(11, NOW.minusSeconds(60));
-        var closed = admin.changeStatus(waitingToClose, ConversationStatus.CLOSED, ADMIN);
+        var closed = changeStatus(waitingToClose, ConversationStatus.CLOSED, ADMIN);
         assertThat(closed.conversation().status().code()).isEqualTo("CLOSED");
         assertThat(closed.events()).singleElement().satisfies(event -> {
             assertThat(event.kind().code()).isEqualTo("STATUS_CHANGED");
@@ -149,21 +153,21 @@ abstract class ConversationAdminPersistenceContract {
             assertThat(event.toStatus().code()).isEqualTo("CLOSED");
         });
         // 같은 상태 재요청은 무변경, 종료 뒤 해결은 표 밖
-        assertThat(admin.changeStatus(waitingToClose, ConversationStatus.CLOSED, ADMIN).events()).hasSize(1);
-        failure(() -> admin.changeStatus(waitingToClose, ConversationStatus.RESOLVED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        assertThat(changeStatus(waitingToClose, ConversationStatus.CLOSED, ADMIN).events()).hasSize(1);
+        failure(() -> changeStatus(waitingToClose, ConversationStatus.RESOLVED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
 
         long active = waiting(12, NOW.minusSeconds(30));
         admin.assign(active, ADMIN);
-        var resolved = admin.changeStatus(active, ConversationStatus.RESOLVED, OTHER_ADMIN);
+        var resolved = changeStatus(active, ConversationStatus.RESOLVED, OTHER_ADMIN);
         assertThat(resolved.conversation().status().code()).isEqualTo("RESOLVED");
         assertThat(resolved.conversation().assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
         assertThat(resolved.events()).extracting(event -> event.kind().code()).containsExactly("ASSIGNED", "STATUS_CHANGED");
         assertThat(resolved.events().get(1).actorMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
-        failure(() -> admin.changeStatus(active, ConversationStatus.CLOSED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        failure(() -> changeStatus(active, ConversationStatus.CLOSED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
 
         long ai = conversations.createForMember(13, ConversationLocale.KO).id();
-        failure(() -> admin.changeStatus(ai, ConversationStatus.RESOLVED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
-        failure(() -> admin.changeStatus(ai, ConversationStatus.CLOSED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        failure(() -> changeStatus(ai, ConversationStatus.RESOLVED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        failure(() -> changeStatus(ai, ConversationStatus.CLOSED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
         assertThat(repository.findById(ai).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
     }
 
@@ -183,6 +187,14 @@ abstract class ConversationAdminPersistenceContract {
             assertThat(event.actorType().name()).isEqualTo("회원 고객");
             assertThat(event.reason().code()).isEqualTo("CUSTOMER_REQUEST");
         });
+    }
+
+    private PageResponse<ConversationAdminResponses.Summary> list(ConversationStatus status, boolean mine, long actor, int page, int size) {
+        return admin.list(new ConversationAdminQuery(status, mine, page, size), actor);
+    }
+
+    private ConversationAdminResponses.Detail changeStatus(long id, ConversationStatus target, long actor) {
+        return admin.changeStatus(id, new ConversationStatusChangeCommand(target), actor);
     }
 
     /** 회원 대화를 만들고 상담원 대기로 둔다(고객 이관 경로는 #471 A1 계약이 본다). */

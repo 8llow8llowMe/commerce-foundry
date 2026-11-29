@@ -18,7 +18,9 @@ import com.commercefoundry.domainlayer.adminaudit.application.model.SupportAdmin
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.SupportAdminAuditProcessor;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller.ConversationAdminController;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationAdminPresenter;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminDetailInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo;
@@ -72,7 +74,7 @@ class ConversationAdminFacadeTest {
     @Test
     void listDefaultsToWaitingQueueAndMineFiltersByActor() {
         when(processor.list(any(), any(), eq(0), eq(20))).thenReturn(new PageImpl<>(List.of(WAITING), PageRequest.of(0, 20), 1));
-        var page = facade.list(null, false, ACTOR, 0, 20);
+        var page = facade.list(new ConversationAdminQuery(null, false, 0, 20), ACTOR);
         assertThat(page.contents()).singleElement().satisfies(summary -> {
             assertThat(summary.id()).isEqualTo("101");
             assertThat(summary.status().code()).isEqualTo("WAITING_AGENT");
@@ -84,7 +86,7 @@ class ConversationAdminFacadeTest {
             assertThat(summary.messageCount()).isEqualTo(2);
         });
         verify(processor).list(ConversationStatus.WAITING_AGENT, null, 0, 20);
-        facade.list(ConversationStatus.HUMAN_ACTIVE, true, ACTOR, 0, 20);
+        facade.list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 0, 20), ACTOR);
         verify(processor).list(ConversationStatus.HUMAN_ACTIVE, ACTOR, 0, 20);
     }
 
@@ -118,13 +120,13 @@ class ConversationAdminFacadeTest {
     @Test
     void statusChangeUsesServerClockAndAuthenticatedActor() {
         when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenReturn(TAKEN);
-        facade.changeStatus(ID, ConversationStatus.RESOLVED, ACTOR);
+        facade.changeStatus(ID, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), ACTOR);
         verify(processor).changeStatus(ID, ConversationStatus.RESOLVED, ACTOR, NOW);
         assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "SUCCESS");
 
         audit.list.clear();
         when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenThrow(new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED));
-        assertThatThrownBy(() -> facade.changeStatus(ID, ConversationStatus.CLOSED, ACTOR)).isInstanceOf(ConversationException.class);
+        assertThatThrownBy(() -> facade.changeStatus(ID, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), ACTOR)).isInstanceOf(ConversationException.class);
         assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "FAILURE");
     }
 
