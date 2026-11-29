@@ -60,6 +60,13 @@ public interface ProductAdminUseCase {
     ProductCreateAdminResponse applyDraft(com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand command);
 
     /**
+     * AI 상품 초안의 기존 상품 적용 (#797) — 검토한 국문 상품명 · 요약 · 상세설명만 덮어쓴다. 초안 검토 대기 → 적용 전이를 같은 트랜잭션의 첫 쓰기로 두고, 버전이 다르면
+     * {@code PRODUCT_010}(409)로 둘 다 롤백된다. 같은 검토 값의 재시도는 상품을 다시 바꾸지 않고 지금 상품을 돌려주며, 다른 값 · 다른 상품은 {@code PRODUCT_DRAFT_061}(409)이다.
+     */
+    com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse applyDraftToProduct(
+        com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand command);
+
+    /**
      * 상품 이미지 업로드 자리 발급 (#9 F) — 발급한 어드민에게 묶인 임시 키와 서명 주소. 형식은 {@code PRODUCT_033}, 크기는 {@code 034}(400),
      * 스토리지 장애는 {@code 035} · 꺼짐은 {@code 036}(503)이다.
      *

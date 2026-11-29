@@ -289,12 +289,74 @@ public class ProductAdminFacade implements ProductAdminUseCase {
     private ProductCreateAdminResponse replayApplied(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraft applied, String requestHash,
         ProductCreateCommand reviewed) {
         productDraftApplyProcessor.requireSameRequest(applied, requestHash);
+        var info = readSnapshot(applied.application().productId());
+        return productAdminPresenter.toCreateResponse(info, productDescriptionSanitizer.sanitize(reviewed.descriptionHtml()).changed());
+    }
+
+    /**
+     * AI 상품 초안의 기존 상품 적용 (#797). 상품 기본 정보 수정과 같은 버전 검사 · 정제를 거쳐 국문 상품명 · 요약 · 상세설명만 바꾼다 — 판매 상태 · 공개 여부 등
+     * 나머지는 같은 트랜잭션에서 읽은 값 그대로다. 트랜잭션의 첫 쓰기가 초안 검토 대기 → 적용 전이라, 버전 충돌(409)이면 초안도 검토 대기로 남는다.
+     *
+     * <p><b>재시도</b> — 새 상품 적용(C2)과 같은 규칙이다. 같은 hash 면 상품을 다시 바꾸지 않고 지금 상품을 돌려주고, 다른 hash(다른 상품 · 다른 값 · 새 상품으로 적용함)는
+     * 409 다. 동시 적용은 초안 행 {@code @Version} 으로 하나만 커밋되고, 진 쪽은 롤백 뒤 다시 읽어 같은 규칙으로 판정한다.
+     * 잠금 순서는 초안 행 → 상품 행이고, 상품을 먼저 잠그고 초안을 잠그는 경로는 없다.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse applyDraftToProduct(
+        com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand command) {
+        boolean succeeded = false;
+        try {
+            var response = applyDraftToProductInternal(command);
+            succeeded = true;
+            return response;
+        } finally {
+            productAdminAuditProcessor.productDraftAppliedToProduct(command.actorMemberId(), command.draftId(), succeeded);
+        }
+    }
+
+    private com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse applyDraftToProductInternal(
+        com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand command) {
+        String requestHash = productFromDraftProcessor.requestHash(command);
+        var draft = productDraftApplyProcessor.prepareForProduct(command.draftId(), command.confirmedFacts());
+        ProductDescriptionSanitizer.Result description = productDescriptionSanitizer.sanitize(command.descriptionHtml());
+        if (draft.application() != null) {
+            return replayAppliedToProduct(draft, requestHash, description);
+        }
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setTimeout(LOCKING_TIMEOUT_SECONDS);
+        try {
+            var info = transaction.execute(status -> {
+                productDraftApplyProcessor.markApplied(command.draftId(), command.productId(), command.actorMemberId(), requestHash);
+                return productHeaderUpdateProcessor.replaceText(command.productId(), command.version(), command.name(), command.summary(), description.html());
+            });
+            return new com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse(
+                productAdminPresenter.toDetailResponse(info), description.changed());
+        } catch (RuntimeException exception) {
+            // 동시 적용이 먼저 커밋했으면 그 결과로 판정한다 — 같은 검토 값이면 지금 상품, 다르면 409.
+            var current = productDraftApplyProcessor.current(command.draftId());
+            if (current.application() != null) {
+                return replayAppliedToProduct(current, requestHash, description);
+            }
+            throw exception;
+        }
+    }
+
+    private com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse replayAppliedToProduct(
+        com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraft applied, String requestHash, ProductDescriptionSanitizer.Result description) {
+        productDraftApplyProcessor.requireSameRequest(applied, requestHash);
+        var info = readSnapshot(applied.application().productId());
+        return new com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse(
+            productAdminPresenter.toDetailResponse(info), description.changed());
+    }
+
+    /** 재생 응답 — 상품을 한 스냅숏으로 읽는다. */
+    private com.commercefoundry.domainlayer.product.application.info.ProductAdminDetailInfo readSnapshot(long productId) {
         TransactionTemplate read = new TransactionTemplate(transactionManager);
         read.setReadOnly(true);
         read.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
         read.setTimeout(LOCKING_TIMEOUT_SECONDS);
-        var info = read.execute(status -> productAdminDetailProcessor.getProduct(applied.application().productId()));
-        return productAdminPresenter.toCreateResponse(info, productDescriptionSanitizer.sanitize(reviewed.descriptionHtml()).changed());
+        return read.execute(status -> productAdminDetailProcessor.getProduct(productId));
     }
 
     /**

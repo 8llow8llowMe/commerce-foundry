@@ -40,6 +40,31 @@ public class ProductDraftApplyProcessor {
      */
     @Transactional(readOnly = true)
     public ProductDraft prepare(long draftId, Set<String> confirmedFacts, int altTextCount) {
+        ProductDraft draft = judge(draftId, confirmedFacts);
+        if (draft.status() == ProductDraftStatus.APPLIED) {
+            return draft;
+        }
+        if (altTextCount != draft.images().size()) {
+            throw new ProductDraftException(ProductDraftErrorCode.APPLY_IMAGE_ALT_MISMATCH);
+        }
+        if (!draft.imagesPinned()) {
+            throw new ProductDraftException(ProductDraftErrorCode.GENERATION_SOURCE_MISSING);
+        }
+        return draft;
+    }
+
+    /**
+     * 기존 상품 적용 전 판정 (#797) — 문구만 옮기므로 대체 텍스트 수 · 이미지 고정은 보지 않는다. 나머지 판정 · 오류는 {@link #prepare} 와 같다.
+     *
+     * @param confirmedFacts 운영자가 확인했다고 체크한 속성 코드
+     */
+    @Transactional(readOnly = true)
+    public ProductDraft prepareForProduct(long draftId, Set<String> confirmedFacts) {
+        return judge(draftId, confirmedFacts);
+    }
+
+    /** 기능 닫힘 050 → 없음 001 → 이미 적용(그대로 반환) → 만료 022 → 검토 대기 아님 060 → 미확인 속성 062. */
+    private ProductDraft judge(long draftId, Set<String> confirmedFacts) {
         if (!productDraftProperties.generationEnabled()) {
             throw new ProductDraftException(ProductDraftErrorCode.GENERATION_START_DISABLED);
         }
@@ -57,12 +82,6 @@ public class ProductDraftApplyProcessor {
         }
         if (!draft.unconfirmedFactsExcept(confirmedFacts).isEmpty()) {
             throw new ProductDraftException(ProductDraftErrorCode.APPLY_FACTS_UNCONFIRMED);
-        }
-        if (altTextCount != draft.images().size()) {
-            throw new ProductDraftException(ProductDraftErrorCode.APPLY_IMAGE_ALT_MISMATCH);
-        }
-        if (!draft.imagesPinned()) {
-            throw new ProductDraftException(ProductDraftErrorCode.GENERATION_SOURCE_MISSING);
         }
         return draft;
     }

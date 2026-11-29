@@ -92,5 +92,7 @@ public enum ProductAdminAuditAction {
     /** AI 상품 초안 재생성 (#359 B3). 대상 {@code product-draft:<id>} — 이미 다음 회차를 시작해 그대로 200 인 재전송도 {@code SUCCESS}. 회차 · 작업은 싣지 않는다 */
     PRODUCT_DRAFT_REGENERATE,
     /** AI 상품 초안 적용 (#359 C2). 대상 {@code product-draft:<id>} — 같은 검토 값의 재시도(같은 상품 재생)도 {@code SUCCESS}. 만든 상품 · 검토 값은 싣지 않는다 */
-    PRODUCT_DRAFT_APPLY
+    PRODUCT_DRAFT_APPLY,
+    /** AI 상품 초안의 기존 상품 적용 (#797). 대상 {@code product-draft:<id>} — 같은 검토 값의 재시도(상품을 다시 바꾸지 않는 재생)도 {@code SUCCESS}. 대상 상품 · 검토 값은 싣지 않는다 */
+    PRODUCT_DRAFT_APPLY_TO_PRODUCT
 }

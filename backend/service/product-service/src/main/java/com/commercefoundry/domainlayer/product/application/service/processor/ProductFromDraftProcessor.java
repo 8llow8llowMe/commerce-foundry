@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.product.application.service.processor;
 
 import com.commercefoundry.domainlayer.product.application.command.ProductCreateCommand;
+import com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyToProductCommand;
 import com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.ProductException;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
@@ -33,6 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class ProductFromDraftProcessor {
 
     static final String HASH_VERSION = "product-draft-apply/v1";
+    static final String TO_PRODUCT_HASH_VERSION = "product-draft-apply-to-product/v1";
     /** 정규 JSON 은 Jackson 기본값으로 쓴다 — 서비스 Jackson 설정이 바뀌어도 hash 가 흔들리지 않게 자체 매퍼다. */
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -63,6 +65,26 @@ public class ProductFromDraftProcessor {
         document.add(values);
         document.add(altTexts);
         document.add(new TreeSet<>(confirmedFacts));
+        return sha256(document);
+    }
+
+    /**
+     * 기존 상품 적용 (#797) 의 요청 hash — {@code ["product-draft-apply-to-product/v1", 대상 상품, 보고 있던 버전, 상품명, 요약, 상세설명, 정렬한 확인 속성]}.
+     * 접두어가 새 상품 적용과 달라, 새 상품으로 적용한 초안에 기존 상품 적용을 보내면 다른 요청(409)이다. 대상 상품이 다르면 역시 다른 요청이다.
+     */
+    public String requestHash(ProductDraftApplyToProductCommand command) {
+        List<Object> document = new ArrayList<>();
+        document.add(TO_PRODUCT_HASH_VERSION);
+        document.add(command.productId());
+        document.add(command.version());
+        document.add(command.name());
+        document.add(command.summary());
+        document.add(command.descriptionHtml());
+        document.add(new TreeSet<>(command.confirmedFacts()));
+        return sha256(document);
+    }
+
+    private static String sha256(List<Object> document) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsString(document).getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException exception) {
