@@ -27,6 +27,11 @@ describe('helpTopicFor · toursFor', () => {
     expect(helpTopicFor('/size-charts/batch').title).toBe('여러 상품 AI 초안 요청');
     expect(helpTopicFor('/size-charts/batch').tour).toBeNull();
     expect(helpTopicFor('/stocks/7').title).toBe('옵션별 재고');
+    // 재주문 추천은 옵션별 재고 패턴(`/stocks/{상품}`)보다 먼저 맞아 재고 상세 투어가 뜨지 않는다(#841)
+    expect(helpTopicFor('/stocks/reorder-suggestions').title).toBe('재주문 추천');
+    expect(toursFor('/stocks/reorder-suggestions').map((tour) => tour.id)).toEqual([
+      CONSOLE_TOUR.id,
+    ]);
     expect(helpTopicFor('/jobs/9').title).toBe('백그라운드 작업');
     expect(helpTopicFor('/practice').title).toBe('샘플 주문 업무 연습');
     expect(helpTopicFor('/practice').tour).toBeNull();

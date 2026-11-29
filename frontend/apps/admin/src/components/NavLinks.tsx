@@ -10,9 +10,28 @@ export type NavGroup = {
   items: { label: string; href?: string }[];
 };
 
+const underHref = (pathname: string, href: string) =>
+  pathname === href || pathname.startsWith(`${href}/`);
+
+/**
+ * 지금 화면에 켤 메뉴 주소. 경로가 같거나 그 아래인 메뉴 중 가장 긴 주소 하나다 —
+ * `/stocks/reorder-suggestions` 에서 '재고'(`/stocks`)와 '재주문 추천' 이 함께 켜지지 않게(#841).
+ */
+export function activeNavHref(groups: NavGroup[], pathname: string): string | null {
+  let best: string | null = null;
+  for (const group of groups) {
+    for (const { href } of group.items) {
+      if (href && underHref(pathname, href) && (best === null || href.length > best.length))
+        best = href;
+    }
+  }
+  return best;
+}
+
 /** 어드민 왼쪽 메뉴. 지금 화면(경로가 같거나 그 아래)을 굵게 · 밝은 배경으로 표시한다(메뉴 바탕이 muted 다) */
 export function NavLinks({ groups }: { groups: NavGroup[] }) {
   const pathname = usePathname();
+  const activeHref = activeNavHref(groups, pathname);
 
   return (
     <nav aria-label="어드민 메뉴" className="flex flex-col gap-6">
@@ -28,7 +47,7 @@ export function NavLinks({ groups }: { groups: NavGroup[] }) {
                   </li>
                 );
               }
-              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const active = item.href === activeHref;
               return (
                 <li key={item.label}>
                   <Link
