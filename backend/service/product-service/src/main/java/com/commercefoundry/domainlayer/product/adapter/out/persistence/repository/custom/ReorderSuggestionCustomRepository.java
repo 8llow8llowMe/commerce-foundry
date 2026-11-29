@@ -1,9 +1,12 @@
 package com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.custom;
 
 import com.commercefoundry.domainlayer.product.application.port.out.query.StockReorderQueryResult;
+import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface ReorderSuggestionCustomRepository {
 
@@ -18,4 +21,10 @@ public interface ReorderSuggestionCustomRepository {
 
     /** 입고 예정 수량을 입력한 뒤 "입고" 재고 조정이 있었던 SKU. */
     List<Long> findSkuIdsRestockedAfterIncoming();
+
+    /**
+     * 스냅숏 목록을 상품명 · 옵션과 함께 읽는다. 계산 뒤 삭제된 상품은 뺀다. status 가 null 이면 전체.
+     * 정렬: 상태 순위 → 버틸 일수(없으면 뒤) → SKU 아이디.
+     */
+    Page<StockReorderQueryResult.SuggestionRow> findSuggestions(StockReorderPolicy.Status status, Pageable pageable);
 }

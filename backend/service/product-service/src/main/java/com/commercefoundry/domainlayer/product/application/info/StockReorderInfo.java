@@ -1,6 +1,9 @@
 package com.commercefoundry.domainlayer.product.application.info;
 
+import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import java.time.Instant;
+import java.util.List;
+import org.springframework.data.domain.Page;
 
 public final class StockReorderInfo {
 
@@ -16,6 +19,26 @@ public final class StockReorderInfo {
         NONE,
         BUSY,
         STALE
+    }
+
+    /** 추천 목록 한 행. 원가 · 공급처는 싣지 않는다. */
+    public record SuggestionItem(
+        long skuId, long productId, String productName, String optionValueKey, long availableQuantity, long netSoldQuantity, int effectiveDays,
+        Long daysOfCover, Integer leadTimeDays, StockReorderPolicy.LeadTimeSource leadTimeSource, Long incomingQuantity, Long reorderPointQuantity,
+        Long recommendedQuantity, long recentSoldQuantity, long previousSoldQuantity, StockReorderPolicy.Status status,
+        List<StockReorderPolicy.Uncertainty> uncertainties
+    ) {
+    }
+
+    /**
+     * 추천 목록. 아직 계산 전이면 calculatedAt · 계산 설정이 null 이고 stale=true, 빈 페이지다.
+     *
+     * @param stale 계산 전이거나 마지막 계산이 {@code stock.reorder.stale-after} 보다 오래됐다
+     */
+    public record SuggestionList(
+        Instant calculatedAt, boolean stale, Integer salesWindowDays, Integer defaultLeadTimeDays, Integer safetyDays, Integer coverDays,
+        Page<SuggestionItem> suggestions
+    ) {
     }
 
     private StockReorderInfo() {

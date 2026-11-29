@@ -129,6 +129,22 @@ stock:
       # 스윕은 이벤트가 오지 않은 것만 푸는 안전망이다 (order-flow-guide.md §3-3 · §3-5, #309). 주문 만료 스윕(30s) + 릴레이(1s)보다 넉넉히 둔다.
       # 꺼져 있으면 스윕이 주 경로라 쓰지 않는다. 0 이상 1시간 이하
       event-grace: 2m
+  # 재주문 추천 스냅숏 정기 재계산 (#229 ②, stock-alert-guide.md 재주문 추천 절). 기본 OFF — 운영 DDL(sku_reorder_setting · reorder_*) 적용 뒤 켠다.
+  # 판매 기간 · 안전 일수 · 보충 주기 · 기본 납기는 업무 결정 값이다(#229 결정 댓글). 꺼져 있어도 범위를 검증한다
+  reorder:
+    enabled: ${REORDER_SUGGESTION_ENABLED:false}
+    initial-delay: 5m
+    fixed-delay: 1h
+    # 마지막 계산이 이보다 오래되면 목록 응답에 stale=true
+    stale-after: 3h
+    # 판매 기간(일, 14~365) · 안전 일수(0~365) · 보충 주기(일, 1~365)
+    sales-window-days: 28
+    safety-days: 7
+    cover-days: 14
+    # 상품별 납기가 없을 때 쓰는 기본 납기(일, 1~365). 두지 않으면 납기 없는 상품은 "납기 입력 필요"로 수량을 내지 않는다
+    # default-lead-time-days: 14
+    # 판매 기간 순판매가 이보다 적으면 "판매 적음"으로 표시
+    low-sample-quantity: 5
 
 # AI 상품 초안 (#359, api-design-guide.md §2-14)
 product-draft:
