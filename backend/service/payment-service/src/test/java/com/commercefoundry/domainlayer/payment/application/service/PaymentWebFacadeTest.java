@@ -426,6 +426,18 @@ class PaymentWebFacadeTest {
         }
 
         @Test
+        @DisplayName("주문 만료 정리가 먼저 커밋해 승인 시작이 버전에서 지면 다시 읽은 ABORTED(ORDER_EXPIRED)로 409 PAYMENT_006 — PG 를 부르지 않는다 (#892)")
+        void startApprovalLosesToOrderExpiryAbort() {
+            givenCurrent(PaymentFixtures.ready());
+            willThrow(new PaymentPersistenceConflictException(Kind.VERSION, PAYMENT_ID, ORDER_ID)).given(paymentProcessor).startApproval(any(), anyString(), anyString(), any());
+            given(paymentProcessor.getOwned(PAYMENT_ID, MEMBER_ID))
+                .willReturn(PaymentFixtures.ready().abort(com.commercefoundry.domainlayer.payment.domain.model.PaymentAbortReason.ORDER_EXPIRED));
+
+            assertError(() -> confirm(KEY, CONFIRM), PaymentErrorCode.PAYMENT_ATTEMPT_CLOSED);
+            verifyNoInteractions(paymentGatewayProcessor);
+        }
+
+        @Test
         @DisplayName("같은 키 · 같은 결제키인데 금액 · 통화가 다른 재요청(DONE · UNKNOWN)은 409 PAYMENT_014 — 같은 요청의 재전송이 아니다")
         void sameKeyReplayWithOtherAmount() {
             for (Payment payment : new Payment[] {PaymentFixtures.done(), PaymentFixtures.unknown()}) {
