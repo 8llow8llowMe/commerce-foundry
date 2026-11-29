@@ -102,7 +102,7 @@ class PaymentSchemaSnapshotTest {
 
     @Test
     void automaticOperationalScriptsSetUtf8BeforeTransaction() throws IOException {
-        for (String name : List.of("payment-auto-cancel.sql", "payment-auto-cancel-scheduler.sql")) {
+        for (String name : List.of("payment-auto-cancel.sql", "payment-auto-cancel-scheduler.sql", "payment-partial-cancelable.sql")) {
             try (var input = getClass().getResourceAsStream("/ddl/" + name)) {
                 assertThat(input).isNotNull();
                 String sql = new String(input.readAllBytes(), StandardCharsets.UTF_8);
@@ -110,6 +110,29 @@ class PaymentSchemaSnapshotTest {
                 assertThat(encoding).isGreaterThanOrEqualTo(0).isLessThan(sql.indexOf("begin;"));
             }
         }
+    }
+
+    @Test
+    @DisplayName("부분 취소 가능 여부(#684) 운영 DDL 은 칸 추가 1건이고, 칸 타입 · 코멘트가 Hibernate 출력과 같다")
+    void partialCancelableOperationalDdlMatchesHibernateOutput() throws IOException {
+        String operational;
+        try (var input = getClass().getResourceAsStream("/ddl/payment-partial-cancelable.sql")) {
+            assertThat(input).isNotNull();
+            operational = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        String generated = generateDdl();
+
+        assertThat(generated).contains("partial_cancelable boolean,");
+        assertThat(operational).contains("alter table payment.payment add column partial_cancelable boolean;");
+        assertThat(partialCancelableComment(operational)).hasSize(1).containsExactlyElementsOf(partialCancelableComment(generated));
+    }
+
+    private static List<String> partialCancelableComment(String sql) {
+        return java.util.Arrays.stream(sql.replaceAll("(?m)^--.*$", "").split(";"))
+            .map(String::trim)
+            .filter(s -> s.startsWith("comment on column payment.payment.partial_cancelable "))
+            .map(s -> s.replaceAll("\\s+", " "))
+            .toList();
     }
 
     @Test

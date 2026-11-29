@@ -42,12 +42,23 @@ class PaymentInternalPresenterTest {
         assertThat(failed.status().code()).isEqualTo("FAILED");
         assertThat(failed.method()).isNull();
         assertThat(failed.approvedAt()).isNull();
+        assertThat(ready.partialCancelable()).isNull();
+        assertThat(failed.partialCancelable()).isNull();
     }
 
     @Test
-    @DisplayName("응답 칸은 진위 확인에 필요한 일곱 개뿐이다 — 결제키 · 멱등 키 · 주문명 · PG 원문 · 실패 사유 칸이 없다")
+    @DisplayName("부분 취소 가능 여부(#684) — 저장된 true · false 를 그대로, 모름(null)은 null 로 낸다. 불가로 볼지는 order 가 정한다")
+    void partialCancelable() {
+        assertThat(presenter.toResponse(PaymentFixtures.done(Boolean.TRUE)).partialCancelable()).isTrue();
+        assertThat(presenter.toResponse(PaymentFixtures.done(Boolean.FALSE)).partialCancelable()).isFalse();
+        assertThat(presenter.toResponse(PaymentFixtures.done(null)).partialCancelable()).isNull();
+        assertThat(presenter.toResponse(PaymentFixtures.done(Boolean.FALSE).recordCancellation(PaymentFixtures.krw(129_000))).partialCancelable()).isFalse();
+    }
+
+    @Test
+    @DisplayName("응답 칸은 진위 확인 일곱 개와 부분 취소 가능 여부(#684) 하나뿐이다 — 결제키 · 멱등 키 · 주문명 · PG 원문 · 실패 사유 칸이 없다")
     void exposesOnlyVerificationFields() {
         assertThat(Arrays.stream(PaymentInternalResponse.class.getRecordComponents()).map(RecordComponent::getName))
-            .containsExactly("paymentId", "orderId", "memberId", "status", "amount", "method", "approvedAt");
+            .containsExactly("paymentId", "orderId", "memberId", "status", "amount", "method", "approvedAt", "partialCancelable");
     }
 }

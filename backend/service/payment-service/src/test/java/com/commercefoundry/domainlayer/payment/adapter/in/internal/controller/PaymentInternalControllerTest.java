@@ -342,6 +342,10 @@ class PaymentInternalControllerTest {
     }
 
     private static PaymentInternalResponse done() {
+        return done(true);
+    }
+
+    private static PaymentInternalResponse done(Boolean partialCancelable) {
         return PaymentInternalResponse.builder()
             .paymentId(String.valueOf(PAYMENT_ID))
             .orderId("4611686018427387905")
@@ -350,6 +354,7 @@ class PaymentInternalControllerTest {
             .amount(MoneyItem.of(129_000, "KRW"))
             .method(PaymentMethod.EASY_PAY.toMetadata())
             .approvedAt(Instant.parse("2026-10-21T01:00:03Z"))
+            .partialCancelable(partialCancelable)
             .build();
     }
 
@@ -405,6 +410,26 @@ class PaymentInternalControllerTest {
             assertThat(result).bodyJson().extractingPath("$.dataBody.amount.currency").isEqualTo("KRW");
             assertThat(result).bodyJson().extractingPath("$.dataBody.method.code").isEqualTo("EASY_PAY");
             assertThat(result).bodyJson().extractingPath("$.dataBody.approvedAt").isEqualTo("2026-10-21T01:00:03Z");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.partialCancelable").isEqualTo(true);
+        }
+
+        @Test
+        @DisplayName("부분 취소 불가(false)는 false 로, 모름(null)은 키를 빼지 않고 null 로 낸다 (#684)")
+        void partialCancelableFalseAndNull() {
+            given(paymentInternalUseCase.getPayment(PAYMENT_ID)).willReturn(done(false));
+
+            MvcTestResult flaggedFalse = get(String.valueOf(PAYMENT_ID));
+
+            assertThat(flaggedFalse).hasStatusOk();
+            assertThat(flaggedFalse).bodyJson().extractingPath("$.dataBody.partialCancelable").isEqualTo(false);
+
+            given(paymentInternalUseCase.getPayment(PAYMENT_ID)).willReturn(done(null));
+
+            MvcTestResult unknown = get(String.valueOf(PAYMENT_ID));
+
+            assertThat(unknown).hasStatusOk();
+            assertThat(unknown).bodyJson().hasPath("$.dataBody.partialCancelable");
+            assertThat(unknown).bodyJson().extractingPath("$.dataBody.partialCancelable").isNull();
         }
 
         @ParameterizedTest(name = "{0}")

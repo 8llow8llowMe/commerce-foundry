@@ -25,6 +25,8 @@ public class PaymentInternalPresenter {
             .amount(MoneyItems.of(payment.amount()))
             .method(payment.method() == null ? null : payment.method().toMetadata())
             .approvedAt(payment.approvedAt())
+            // null(모름)을 다른 값으로 바꾸지 않는다 — 불가로 볼지는 order 가 정한다(fail-closed, #684)
+            .partialCancelable(payment.partialCancelable())
             .build();
     }
 

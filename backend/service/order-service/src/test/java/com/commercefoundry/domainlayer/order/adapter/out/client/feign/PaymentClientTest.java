@@ -165,6 +165,24 @@ class PaymentClientTest {
         assertThat(result.approvedAt()).isNull();
     }
 
+    @ParameterizedTest(name = "partialCancelable={0} → {1}, 부분 취소 허용={2}")
+    @CsvSource(nullValues = "NULL", value = {"true, true, true", "false, false, false", "JSON_NULL, NULL, false", "ABSENT, NULL, false"})
+    @DisplayName("부분 취소 가능 여부(#684) — 값을 그대로 옮기고, 모름(null · 칸 없음 — 칸을 내기 전 payment 버전)은 불가로 판정한다(fail-closed)")
+    void partialCancelable(String raw, Boolean expected, boolean allows) {
+        String field = switch (raw) {
+            case "ABSENT" -> "";
+            case "JSON_NULL" -> "\"partialCancelable\":null,";
+            default -> "\"partialCancelable\":" + raw + ",";
+        };
+        RESPONSE_BODY.set(payment("DONE").replace("\"futureField\":1", field + "\"futureField\":1"));
+
+        PaymentQueryResult result = paymentQueryPort.findPayment(PAYMENT_ID).orElseThrow();
+
+        assertThat(result.isDone()).isTrue();
+        assertThat(result.partialCancelable()).isEqualTo(expected);
+        assertThat(result.allowsPartialCancellation()).isEqualTo(allows);
+    }
+
     @Test
     @DisplayName("404 PAYMENT_001 — 없는 결제는 빈 결과다(예외 아님), 서킷 실패로 세지 않는다")
     void notFoundIsEmpty() {

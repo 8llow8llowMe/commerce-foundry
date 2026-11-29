@@ -32,6 +32,9 @@ class PaymentMapperTest {
             Arguments.of("READY(되돌림)", (Supplier<Payment>) PaymentFixtures::reverted),
             Arguments.of("IN_PROGRESS", (Supplier<Payment>) PaymentFixtures::inProgress),
             Arguments.of("DONE", (Supplier<Payment>) PaymentFixtures::done),
+            Arguments.of("DONE 부분 취소 가능", (Supplier<Payment>) () -> PaymentFixtures.done(Boolean.TRUE)),
+            Arguments.of("DONE 부분 취소 불가", (Supplier<Payment>) () -> PaymentFixtures.done(Boolean.FALSE)),
+            Arguments.of("PARTIAL_CANCELED 부분 취소 가능", (Supplier<Payment>) () -> PaymentFixtures.done(Boolean.TRUE).recordCancellation(PaymentFixtures.krw(1_000))),
             Arguments.of("DONE 주문 반영 실패", (Supplier<Payment>) () -> PaymentFixtures.done().markOrderSyncFailed("ORDER_030")),
             Arguments.of("FAILED", (Supplier<Payment>) PaymentFixtures::failed),
             Arguments.of("UNKNOWN", (Supplier<Payment>) PaymentFixtures::unknown),
@@ -61,6 +64,15 @@ class PaymentMapperTest {
         assertThat(active.getActiveOrderId()).isEqualTo(ORDER_ID);
         assertThat(active.getVersion()).as("새 결제 시도는 버전이 없다 — persist 로 간다").isNull();
         assertThat(released.getActiveOrderId()).as("늦은 승인은 슬롯을 다시 잡지 않는다").isNull();
+    }
+
+    @Test
+    @DisplayName("부분 취소 가능 여부(#684)는 partial_cancelable 로 그대로 쓰고 읽는다 — null 을 false 로 바꾸지 않는다")
+    void writesPartialCancelable() {
+        assertThat(paymentMapper.toEntity(PaymentFixtures.done(Boolean.TRUE)).getPartialCancelable()).isTrue();
+        assertThat(paymentMapper.toEntity(PaymentFixtures.done(Boolean.FALSE)).getPartialCancelable()).isFalse();
+        assertThat(paymentMapper.toEntity(PaymentFixtures.done(null)).getPartialCancelable()).isNull();
+        assertThat(paymentMapper.toEntity(PaymentFixtures.ready()).getPartialCancelable()).isNull();
     }
 
     @Test

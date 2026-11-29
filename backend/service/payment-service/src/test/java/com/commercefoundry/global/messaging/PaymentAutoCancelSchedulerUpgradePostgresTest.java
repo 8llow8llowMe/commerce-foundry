@@ -39,6 +39,8 @@ class PaymentAutoCancelSchedulerUpgradePostgresTest {
         jdbc = new JdbcTemplate(source);
         jdbc.execute("drop schema if exists payment cascade");
         jdbc.execute(resource("payment-schema-pre-auto-cancel-scheduler.sql"));
+        // 이 시험과 무관한 뒤 PR 의 칸 추가(#684)는 먼저 적용한다 — 현재 매핑 validate 가 그 칸 없음으로 먼저 실패하지 않게
+        migrate(resource("payment-partial-cancelable.sql"));
         jdbc.update("insert into payment.order_reconciliation_cursor(lane,created_at,updated_at,approved_before,cycle_upper_id,last_id,version)"
             + " values ('RECONCILE',now(),now(),now(),100,10,7),('REJECTED',now(),now(),now(),200,20,8)");
         jdbc.update("insert into payment.payment_cancel(claim_id,created_at,updated_at,payment_id,amount,currency,status,version)"
@@ -79,6 +81,7 @@ class PaymentAutoCancelSchedulerUpgradePostgresTest {
     void actualPre579DatabaseAcceptsBothOperationalScriptsWithoutChangingExistingPositiveReaders() throws Exception {
         jdbc.execute("drop schema payment cascade");
         jdbc.execute(resource("payment-schema-pre-591.sql"));
+        migrate(resource("payment-partial-cancelable.sql"));
         migrate(resource("payment-order-reconciliation.sql"));
         jdbc.update("update payment.order_reconciliation_cursor set cycle_upper_id=100,last_id=10,version=3");
         jdbc.update("insert into payment.payment_cancel(claim_id,created_at,updated_at,payment_id,amount,currency,status,version)"

@@ -112,6 +112,31 @@ class PaymentRepositoryAdapterTest {
     }
 
     @Test
+    @DisplayName("부분 취소 가능 여부(#684) — 승인 때 받은 true · false · null 을 partial_cancelable 에 그대로 저장하고 다시 읽는다. 취소 전이도 값을 지킨다")
+    void storesPartialCancelable() {
+        Payment flaggedTrue = saveDone(PAYMENT_ID, ORDER_ID, "tgen_partial_true_0001", Boolean.TRUE);
+        Payment flaggedFalse = saveDone(OTHER_PAYMENT_ID, OTHER_ORDER_ID, "tgen_partial_false_0002", Boolean.FALSE);
+        Payment unknown = saveDone(OTHER_PAYMENT_ID + 1, OTHER_ORDER_ID + 1, "tgen_partial_null_0003", null);
+        Payment partiallyCanceled = paymentRepositoryPort.save(flaggedTrue.recordCancellation(krw(10_000)));
+        entityManager.clear();
+
+        assertThat(entityManager.find(PaymentEntity.class, PAYMENT_ID).getPartialCancelable()).isTrue();
+        assertThat(entityManager.find(PaymentEntity.class, OTHER_PAYMENT_ID).getPartialCancelable()).isFalse();
+        assertThat(entityManager.find(PaymentEntity.class, OTHER_PAYMENT_ID + 1).getPartialCancelable()).isNull();
+        assertThat(paymentRepositoryPort.findById(PAYMENT_ID)).contains(partiallyCanceled);
+        assertThat(paymentRepositoryPort.findById(PAYMENT_ID).orElseThrow().partialCancelable()).isTrue();
+        assertThat(paymentRepositoryPort.findById(OTHER_PAYMENT_ID)).contains(flaggedFalse);
+        assertThat(paymentRepositoryPort.findById(OTHER_PAYMENT_ID + 1)).contains(unknown);
+    }
+
+    private Payment saveDone(long paymentId, long orderId, String paymentKey, Boolean partialCancelable) {
+        Payment ready = paymentRepositoryPort.save(PaymentFixtures.ready(paymentId, orderId));
+        String approvalKey = java.util.UUID.nameUUIDFromBytes(paymentKey.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        Payment inProgress = paymentRepositoryPort.save(ready.startApproval(paymentKey, approvalKey, STARTED_AT));
+        return paymentRepositoryPort.save(inProgress.approve(approval(paymentKey, krw(129_000), partialCancelable)));
+    }
+
+    @Test
     @DisplayName("버전 충돌: 같은 READY 를 읽은 두 요청 중 나중 저장은 VERSION 충돌이다 — 중복 승인 시작을 막는다. 원인은 싣지 않는다")
     void staleVersionIsRejected() {
         paymentRepositoryPort.save(PaymentFixtures.ready());
@@ -185,7 +210,7 @@ class PaymentRepositoryAdapterTest {
         paymentRepositoryPort.save(PaymentFixtures.ready(PAYMENT_ID, ORDER_ID));
         Payment sameNumber = new Payment(
             OTHER_PAYMENT_ID, OTHER_ORDER_ID, MEMBER_ID, Long.toString(PAYMENT_ID), PaymentGateway.TOSS, krw(1_000), ORDER_NAME, PaymentStatus.READY,
-            null, null, null, null, null, null, null, null, null, false, null, null, null, null
+            null, null, null, null, null, null, null, null, null, false, null, null, null, null, null
         );
 
         assertThatThrownBy(() -> paymentRepositoryPort.save(sameNumber))

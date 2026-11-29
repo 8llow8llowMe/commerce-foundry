@@ -187,7 +187,7 @@ class PaymentRecoveryIntegrationTest {
         Payment returned = reverted();
         returned = new Payment(returned.id(), returned.orderId(), returned.memberId(), returned.pgOrderId(), returned.gateway(), returned.amount(),
             returned.orderName(), returned.status(), returned.paymentKey(), null, null, null, returned.approvalStartedAt(), null,
-            null, null, null, false, null, null, null, null);
+            null, null, null, false, null, null, null, null, null);
         Payment saved = save(returned);
         when(gateway.inquireByPaymentKey(anyString(), anyString())).thenReturn(new PgInquiryQueryResult.Approved(approval(krw(129_000))));
         recovery.recover();
@@ -255,7 +255,7 @@ class PaymentRecoveryIntegrationTest {
         save(ready(PAYMENT_ID + 12, ORDER_ID + 12).startApproval("key12", "00000000-0000-4000-8000-000000000012", NOW));
         Payment legacy = ready(PAYMENT_ID + 13, ORDER_ID + 13);
         save(new Payment(legacy.id(), legacy.orderId(), legacy.memberId(), legacy.pgOrderId(), legacy.gateway(), legacy.amount(), legacy.orderName(),
-            PaymentStatus.READY, "legacy-key", null, null, null, null, null, null, null, null, false, null, null, null, null));
+            PaymentStatus.READY, "legacy-key", null, null, null, null, null, null, null, null, false, null, null, null, null, null));
         var first = queries.findCandidates(PaymentStatus.UNKNOWN, NOW.minusSeconds(60), null, 2);
         var second = queries.findCandidates(PaymentStatus.UNKNOWN, NOW.minusSeconds(60), first.getLast(), 2);
         assertThat(first).extracting(PaymentRecoveryQueryPort.Candidate::id).containsExactly(PAYMENT_ID, PAYMENT_ID + 1);

@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.payment.adapter.out.client.pg.toss.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.math.BigDecimal;
 
 /**
@@ -11,11 +12,14 @@ import java.math.BigDecimal;
  * @param status 결제 상태 (READY · IN_PROGRESS · WAITING_FOR_DEPOSIT · DONE · CANCELED · PARTIAL_CANCELED · ABORTED · EXPIRED)
  * @param approvedAt ISO-8601 오프셋 시각 (예: {@code 2026-10-21T10:00:03+09:00}). 승인 전이면 null
  * @param totalAmount 통화의 주 단위 총 결제 금액
+ * @param partialCancelable 부분 취소 가능 여부 — 토스 칸 이름은 {@code isPartialCancelable} 이다(#684). 승인 판정에 쓰지 않는 칸이라 타입을 고정하지 않는다 —
+ *     boolean 이 아닌 값이 와도 해석이 실패해 승인이 UNKNOWN 으로 가지 않게 하고, 해석은 {@code TossPaymentsResponseSupport} 가 한다(boolean 이 아니면 null)
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record TossPaymentResponse(
     String paymentKey, String orderId, String currency, String method, String status, String approvedAt, BigDecimal totalAmount, BigDecimal balanceAmount,
-    EasyPay easyPay, Failure failure, java.util.List<Cancellation> cancels, String lastTransactionKey
+    EasyPay easyPay, Failure failure, java.util.List<Cancellation> cancels, String lastTransactionKey,
+    @JsonProperty("isPartialCancelable") Object partialCancelable
 ) {
 
     @JsonIgnoreProperties(ignoreUnknown = true)

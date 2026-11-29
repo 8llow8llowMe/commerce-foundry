@@ -74,7 +74,17 @@ public final class PaymentFixtures {
         return approval(PAYMENT_KEY, amount);
     }
 
+    /** 부분 취소 가능 여부는 null(PG 가 주지 않음)이다 — 그 칸을 보는 시험은 {@link #approval(String, Money, Boolean)} 을 쓴다. */
     public static PaymentApproval approval(String paymentKey, Money amount) {
-        return new PaymentApproval(paymentKey, PaymentMethod.EASY_PAY, "카카오페이", APPROVED_AT, "DONE", amount);
+        return approval(paymentKey, amount, null);
+    }
+
+    public static PaymentApproval approval(String paymentKey, Money amount, Boolean partialCancelable) {
+        return new PaymentApproval(paymentKey, PaymentMethod.EASY_PAY, "카카오페이", APPROVED_AT, "DONE", amount, partialCancelable);
+    }
+
+    /** 승인 때 PG 가 부분 취소 가능 여부를 알려 준 DONE. */
+    public static Payment done(Boolean partialCancelable) {
+        return inProgress().approve(approval(PAYMENT_KEY, krw(129_000), partialCancelable));
     }
 }

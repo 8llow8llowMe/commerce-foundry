@@ -138,6 +138,7 @@
         order_name varchar(100) not null,
         order_sync_failure_code varchar(30),
         order_synced boolean not null,
+        partial_cancelable boolean,
         payment_key varchar(200),
         pg_order_id varchar(64) not null,
         pg_status varchar(30),
@@ -222,6 +223,9 @@
 
     comment on column payment.payment.order_synced is
         'order 회신(order-paid)을 받았는가. DONE 계열만 true — false 는 회신 대기 또는 거절 회신(order_sync_failure_code) (LATE_APPROVED 는 회신 대상 아님)';
+
+    comment on column payment.payment.partial_cancelable is
+        '승인 때 PG 가 알려 준 부분 취소 가능 여부 (토스 isPartialCancelable). 승인 전 · PG 가 주지 않음 · 이 칸 추가 전 승인이면 null — order 는 null 을 불가로 본다';
 
     comment on column payment.payment.payment_key is
         'PG 결제키 (승인 시작부터). 승인 시작 전이면 null';
