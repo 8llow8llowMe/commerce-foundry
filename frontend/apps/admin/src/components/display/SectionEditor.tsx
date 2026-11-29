@@ -9,6 +9,7 @@ import {
   FIELDS_BY_TYPE,
   isLookReferenceType,
   isMediaUrlType,
+  isVideoItem,
   sectionRequest,
   sectionWarnings,
   TEXT_LABELS,
@@ -109,6 +110,7 @@ export function SectionEditor({
       const failure = saveFailure(cause, {
         type: form.sectionType,
         mediaCount: form.media.length,
+        videoIndexes: form.media.flatMap((item, at) => (isVideoItem(item) ? [at] : [])),
       });
       if (failure.kind === 'access') onDenied(failure.denied);
       else if (failure.kind === 'reload') onReload(failure.notice);
@@ -241,7 +243,7 @@ export function SectionEditor({
       <FieldError messages={errorsOf('form')} />
       {uploading && (
         <p id={`${id}-uploading`} className="text-sm text-muted-fg">
-          이미지를 올리는 중입니다. 다 올라가면 저장할 수 있습니다.
+          파일을 올리는 중입니다. 다 올라가면 저장할 수 있습니다.
         </p>
       )}
       <div className="flex gap-2">

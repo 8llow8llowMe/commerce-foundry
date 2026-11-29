@@ -15,6 +15,7 @@ import {
   MEDIA_URL_TYPES,
   MOBILE_MEDIA_TYPES,
   TITLE_WIDTH,
+  VIDEO_TYPES,
   type CodeName,
   type DisplayElementAdmin,
   type DisplayItemRequest,
@@ -40,42 +41,68 @@ export const FIELDS_BY_TYPE: Record<SectionTypeCode, readonly TextFieldKey[]> = 
 };
 
 /**
- * 미디어 한 개. 이미지는 주소(`url`)와 대체 텍스트를 고친다(`MEDIA_URL_TYPES`). 영상은 주소를 바꾸지 않고 빼기만 한다.
+ * 미디어 한 개. 이미지는 주소(`url`)와 대체 텍스트를 고친다(`MEDIA_URL_TYPES`).
  * PC · 모바일을 따로 넣는 유형(`MOBILE_MEDIA_TYPES`, HERO)은 모바일 주소 칸도 고친다. 그 밖의 유형은 PC 주소를 바꾸면
  * 모바일 주소를 버린다(예전 사진의 것이다).
+ * 영상(#71 · BE #796)은 영상 주소(`url` → `pcUrl`)와 대표 사진 주소(`posterUrl` → `pcPosterUrl`)를 고친다. 메인은 영상의 모바일 값을 쓰지 않아
+ * 칸을 두지 않고, 저장된 값은 그대로 다시 보내되 짝인 PC 값을 바꾸면 버린다(예전 영상 · 사진의 것이다).
  */
 export type MediaFormItem = {
+  /**
+   * 이 화면 안에서만 쓰는 안정 아이디 — 줄의 React key 다(요청 본문에는 싣지 않는다). 줄을 빼도 다른 줄이 그 줄의 상태
+   * (업로드 확정 재시도 · 오류)를 물려받지 않게 한다. 폼을 만들 때(`editForm` · `createForm` · `newImageItem` · `newVideoItem`) 발급한다
+   */
+  id: string;
   media: DisplayMediaAdmin;
-  /** 이미지 주소 칸(글자 그대로). 처음에는 `media.pcUrl` 이다 */
+  /** 이미지 주소 · 영상 주소 칸(글자 그대로). 처음에는 `media.pcUrl` 이다 */
   url: string;
-  /** 모바일 이미지 주소 칸 — 비우면 메인이 PC 사진을 쓴다. 처음에는 `media.mobileUrl` 이다 */
+  /** 모바일 이미지 주소 칸 — 비우면 메인이 PC 사진을 쓴다. 처음에는 `media.mobileUrl` 이다(영상은 쓰지 않는다) */
   mobileUrl: string;
+  /** 영상의 대표 사진 주소 칸 — 처음에는 `media.pcPosterUrl` 이다(이미지는 쓰지 않는다) */
+  posterUrl: string;
   altText: string;
   /** 설명 문구 칸 — 설명을 쓰는 유형(`CAPTION_TYPES`)만 보이고, 그 밖은 저장된 값을 그대로 다시 보낸다 */
   caption: string;
 };
 
+// 줄 아이디 — 이 모듈 안의 순번이라 화면을 다시 만들어도 겹치지 않고, 테스트에서 결정적이다
+let lastMediaId = 0;
+const newMediaId = () => `media-${++lastMediaId}`;
+
+const blankMedia = (code: 'IMAGE' | 'VIDEO', name: string): MediaFormItem => ({
+  id: newMediaId(),
+  media: {
+    mediaType: { code, name, description: '' },
+    pcUrl: '',
+    mobileUrl: null,
+    pcPosterUrl: null,
+    mobilePosterUrl: null,
+    altText: null,
+  },
+  url: '',
+  mobileUrl: '',
+  posterUrl: '',
+  altText: '',
+  caption: '',
+});
+
 /** 주소로 넣는 새 이미지 — 주소 칸이 빈 채로 시작한다 */
 export function newImageItem(): MediaFormItem {
-  return {
-    media: {
-      mediaType: { code: 'IMAGE', name: '이미지', description: '' },
-      pcUrl: '',
-      mobileUrl: null,
-      pcPosterUrl: null,
-      mobilePosterUrl: null,
-      altText: null,
-    },
-    url: '',
-    mobileUrl: '',
-    altText: '',
-    caption: '',
-  };
+  return blankMedia('IMAGE', '이미지');
 }
+
+/** 새 영상 — 영상 주소 · 대표 사진 칸이 빈 채로 시작한다. 메인이 영상을 재생하는 히어로에서만 넣는다(`VIDEO_TYPES`) */
+export function newVideoItem(): MediaFormItem {
+  return blankMedia('VIDEO', '영상');
+}
+
+export const isVideoItem = (item: MediaFormItem) => item.media.mediaType.code === 'VIDEO';
 
 export const isMediaUrlType = (type: SectionTypeCode) => MEDIA_URL_TYPES.includes(type);
 export const hasMobileMedia = (type: SectionTypeCode) => MOBILE_MEDIA_TYPES.includes(type);
 export const hasMediaCaption = (type: SectionTypeCode) => CAPTION_TYPES.includes(type);
+/** 메인이 영상을 재생하는 유형 — 영상을 새로 넣을 수 있다. 그 밖의 유형에 있는 영상은 대표 사진만 보인다 */
+export const playsVideo = (type: SectionTypeCode) => VIDEO_TYPES.includes(type);
 export const isLookReferenceType = (type: SectionTypeCode) => LOOK_REFERENCE_TYPES.includes(type);
 
 /** 고른 상품. availability 는 이번에 검색해서 더한 상품만 안다(섹션 응답에는 노출 여부만 있다) */
@@ -118,7 +145,10 @@ export const TEXT_LABELS: Record<TextFieldKey, string> = {
 };
 
 /** 길이 안내 — 칸마다 조사가 달라 문장을 통째로 둔다 */
-export const TOO_LONG: Record<TextFieldKey | 'altText' | 'mediaUrl' | 'caption', string> = {
+export const TOO_LONG: Record<
+  TextFieldKey | 'altText' | 'mediaUrl' | 'videoUrl' | 'posterUrl' | 'caption',
+  string
+> = {
   title: `제목은 ${LIMITS.title}자 이하로 써 주세요.`,
   subtitle: `부제는 ${LIMITS.subtitle}자 이하로 써 주세요.`,
   body: `본문은 ${LIMITS.body}자 이하로 써 주세요.`,
@@ -126,6 +156,8 @@ export const TOO_LONG: Record<TextFieldKey | 'altText' | 'mediaUrl' | 'caption',
   linkLabel: `링크 버튼 문구는 ${LIMITS.linkLabel}자 이하로 써 주세요.`,
   altText: `대체 텍스트는 ${LIMITS.altText}자 이하로 써 주세요.`,
   mediaUrl: `이미지 주소는 ${LIMITS.mediaUrl}자 이하로 넣어 주세요.`,
+  videoUrl: `영상 주소는 ${LIMITS.mediaUrl}자 이하로 넣어 주세요.`,
+  posterUrl: `대표 사진 주소는 ${LIMITS.mediaUrl}자 이하로 넣어 주세요.`,
   caption: `설명은 ${LIMITS.caption}자 이하로 써 주세요.`,
 };
 
@@ -146,8 +178,14 @@ export const MEDIA_URL_REQUIRED = '이미지 주소를 넣어 주세요.';
 export const ALT_TEXT_REQUIRED =
   '대체 텍스트를 써 주세요. 사진을 볼 수 없는 고객에게 읽어 주는 문장입니다.';
 export const MEDIA_URL_FORMAT = '이미지 주소에는 공백 · 줄바꿈을 넣을 수 없습니다.';
+export const VIDEO_URL_REQUIRED =
+  '영상 주소를 넣어 주세요. "영상 파일 올리기"로 올리면 채워집니다.';
+export const VIDEO_URL_FORMAT = '영상 주소에는 공백 · 줄바꿈을 넣을 수 없습니다.';
+export const POSTER_URL_REQUIRED =
+  '대표 사진 주소를 넣어 주세요. 영상이 나오기 전과 영상이 재생되지 않는 화면에 보이는 사진입니다.';
+export const POSTER_URL_FORMAT = '대표 사진 주소에는 공백 · 줄바꿈을 넣을 수 없습니다.';
 export const MEDIA_URL_NOT_STORAGE =
-  '이미지 주소는 쇼핑몰 이미지 저장소에 올린 이미지의 주소만 넣을 수 있습니다. 다른 사이트의 주소인지 확인해 주세요.';
+  '이미지 · 영상 주소는 쇼핑몰 저장소에 올린 파일의 주소만 넣을 수 있습니다. 다른 사이트의 주소인지 확인해 주세요.';
 
 /** 상품 수 범위 안내 — 하한 · 상한은 BE 섹션 규칙 */
 export function productCountMessage(type: SectionTypeCode): string {
@@ -191,9 +229,11 @@ export function editForm(section: DisplaySectionAdmin, type: SectionTypeCode): S
       legacyItemCount++;
     } else if (item.media) {
       media.push({
+        id: newMediaId(),
         media: item.media,
         url: item.media.pcUrl,
         mobileUrl: item.media.mobileUrl ?? '',
+        posterUrl: item.media.pcPosterUrl ?? '',
         altText: item.media.altText ?? '',
         caption: item.caption ?? '',
       });
@@ -271,6 +311,7 @@ function periodValue(text: string, loaded: string | null): string | null | undef
  * - 룩 섹션은 룩 참조만 보낸다(BE #372) — 수(1~10)와 중복을 본다. 지워진 룩인지는 서버가 본다(`DISPLAY_001`).
  * - 제목은 BE 200자에 더해 유형별 너비 한도(`TITLE_WIDTH`, 2줄 규칙)를 넘으면 막는다 — 서버는 보지 않는 화면 규칙이다(#71).
  * - 미디어는 이미지 수(BE 하한 · 상한)와 주소(필수 · 500자 · 공백 금지), 모바일 주소(선택, 같은 규칙), 설명(200자 · 한 줄)을 본다.
+ *   영상은 영상 주소 · 대표 사진 주소(둘 다 필수, 같은 규칙)를 본다 — BE 는 VIDEO 에 `pcPosterUrl` 이 없으면 거절한다(`PRODUCT_159`).
  *   저장소 주소인지는 서버가 본다(`PRODUCT_054`).
  */
 export function sectionRequest(form: SectionForm): BuildResult {
@@ -311,19 +352,40 @@ export function sectionRequest(form: SectionForm): BuildResult {
   }
   const mobileEditable = hasMobileMedia(form.sectionType);
   const captionEditable = hasMediaCaption(form.sectionType);
-  const checkUrl = (value: string, key: string) => {
-    if (value.length > LIMITS.mediaUrl) push(errors, key, TOO_LONG.mediaUrl);
-    if (MEDIA_URL_REJECTED.test(value)) push(errors, key, MEDIA_URL_FORMAT);
+  type UrlMessages = { required: string; tooLong: string; format: string };
+  const IMAGE_URL: UrlMessages = {
+    required: MEDIA_URL_REQUIRED,
+    tooLong: TOO_LONG.mediaUrl,
+    format: MEDIA_URL_FORMAT,
+  };
+  const VIDEO_URL: UrlMessages = {
+    required: VIDEO_URL_REQUIRED,
+    tooLong: TOO_LONG.videoUrl,
+    format: VIDEO_URL_FORMAT,
+  };
+  const POSTER_URL: UrlMessages = {
+    required: POSTER_URL_REQUIRED,
+    tooLong: TOO_LONG.posterUrl,
+    format: POSTER_URL_FORMAT,
+  };
+  /** 주소 칸 하나 — 비면 `required` 일 때만 오류, 그 밖은 500자 · 공백 금지 */
+  const checkUrl = (text: string, key: string, messages: UrlMessages, required: boolean) => {
+    const value = normalizeText(text);
+    if (value === null) {
+      if (required) push(errors, key, messages.required);
+      return;
+    }
+    if (value.length > LIMITS.mediaUrl) push(errors, key, messages.tooLong);
+    if (MEDIA_URL_REJECTED.test(value)) push(errors, key, messages.format);
   };
   form.media.forEach((item, index) => {
     const isImage = item.media.mediaType.code === 'IMAGE';
     if (urlEditable && isImage) {
-      const url = normalizeText(item.url);
-      const key = `media.${index}.url`;
-      if (url === null) push(errors, key, MEDIA_URL_REQUIRED);
-      else checkUrl(url, key);
-      const mobileUrl = mobileEditable ? normalizeText(item.mobileUrl) : null;
-      if (mobileUrl !== null) checkUrl(mobileUrl, `media.${index}.mobileUrl`);
+      checkUrl(item.url, `media.${index}.url`, IMAGE_URL, true);
+      if (mobileEditable) checkUrl(item.mobileUrl, `media.${index}.mobileUrl`, IMAGE_URL, false);
+    } else if (urlEditable && isVideoItem(item)) {
+      checkUrl(item.url, `media.${index}.url`, VIDEO_URL, true);
+      checkUrl(item.posterUrl, `media.${index}.posterUrl`, POSTER_URL, true);
     }
     const caption = captionEditable ? normalizeText(item.caption) : null;
     if (caption !== null) {
@@ -378,26 +440,42 @@ export function sectionRequest(form: SectionForm): BuildResult {
 }
 
 /**
- * 폼의 미디어 → 요청. 영상은 주소를 그대로 보낸다. 이미지는 고친 주소를 싣는다 — 모바일 칸이 있는 유형은 그 칸 값을,
- * 없는 유형은 PC 주소를 바꿨으면 모바일 주소를 버린다(예전 사진의 것이다).
+ * 폼의 미디어 → 요청. 이미지는 고친 주소를 싣는다 — 모바일 칸이 있는 유형은 그 칸 값을,
+ * 없는 유형은 PC 주소를 바꿨으면 모바일 주소를 버린다(예전 사진의 것이다). 이미지는 대표 사진을 보내지 않는다(`PRODUCT_159`).
+ * 영상은 `pcUrl` = 영상 주소, `pcPosterUrl` = 대표 사진이다. 모바일 값(메인이 쓰지 않는다)은 그대로 다시 보내되,
+ * 영상 주소를 바꿨으면 `mobileUrl` 을, 대표 사진을 바꿨으면 `mobilePosterUrl` 을 버린다(예전 영상 · 사진의 것이다).
  */
 function formMediaRequest(item: MediaFormItem, type: SectionTypeCode): DisplayItemRequest {
   let media = item.media;
+  const url = normalizeText(item.url) ?? '';
   if (media.mediaType.code === 'IMAGE') {
-    const url = normalizeText(item.url) ?? '';
     const mobileUrl = hasMobileMedia(type)
       ? normalizeText(item.mobileUrl)
       : url === media.pcUrl
         ? media.mobileUrl
         : null;
-    media = { ...media, pcUrl: url, mobileUrl };
+    media = { ...media, pcUrl: url, mobileUrl, pcPosterUrl: null, mobilePosterUrl: null };
+  } else if (media.mediaType.code === 'VIDEO') {
+    const posterUrl = normalizeText(item.posterUrl);
+    media = {
+      ...media,
+      pcUrl: url,
+      mobileUrl: url === media.pcUrl ? media.mobileUrl : null,
+      pcPosterUrl: posterUrl,
+      mobilePosterUrl: posterUrl === media.pcPosterUrl ? media.mobilePosterUrl : null,
+    };
   }
   return mediaRequest(media, normalizeText(item.altText), normalizeText(item.caption));
 }
 
+/** 미리보기에 실을 만큼 채운 미디어인지 — 주소 칸이 빈 이미지, 영상 주소나 대표 사진이 빈 영상(아직 넣는 중)은 뺀다 */
+const isDraftReady = (item: MediaFormItem) =>
+  normalizeText(item.url) !== null &&
+  (!isVideoItem(item) || normalizeText(item.posterUrl) !== null);
+
 /**
  * 미리보기(#71)용 본문 — 저장 전 폼을 그대로 싣는다. 저장(`sectionRequest`)과 달리 칸 오류가 있어도 막지 않는다:
- * 문구는 앞뒤 공백만 빼고, 읽을 수 없는 기간 칸은 비운 것(제한 없음)으로 본다. 주소 칸이 빈 이미지(아직 넣는 중)는 뺀다.
+ * 문구는 앞뒤 공백만 빼고, 읽을 수 없는 기간 칸은 비운 것(제한 없음)으로 본다. 주소 칸이 빈 이미지 · 영상 주소나 대표 사진이 빈 영상(아직 넣는 중)은 뺀다.
  * 스토어프론트가 평문 · 안전한 링크로만 그린다.
  */
 export function draftRequest(form: SectionForm): DisplaySectionRequest {
@@ -411,9 +489,7 @@ export function draftRequest(form: SectionForm): DisplaySectionRequest {
     startAt: periodValue(form.startAt, form.loadedPeriod.startAt) ?? null,
     endAt: periodValue(form.endAt, form.loadedPeriod.endAt) ?? null,
     items: [
-      ...form.media
-        .filter((item) => normalizeText(item.url) !== null)
-        .map((item) => formMediaRequest(item, form.sectionType)),
+      ...form.media.filter(isDraftReady).map((item) => formMediaRequest(item, form.sectionType)),
       ...form.products.map((item): DisplayItemRequest => ({
         itemType: 'PRODUCT',
         productId: item.productId,

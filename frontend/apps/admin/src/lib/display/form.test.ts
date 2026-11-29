@@ -12,7 +12,11 @@ import {
   MEDIA_URL_FORMAT,
   MEDIA_URL_REQUIRED,
   newImageItem,
+  newVideoItem,
   PERIOD_FORMAT,
+  playsVideo,
+  POSTER_URL_FORMAT,
+  POSTER_URL_REQUIRED,
   PERIOD_ORDER,
   PRODUCT_DUPLICATED,
   productCountMessage,
@@ -22,8 +26,11 @@ import {
   titleTooWide,
   TOO_LONG,
   unchangedRequest,
+  VIDEO_URL_FORMAT,
+  VIDEO_URL_REQUIRED,
   type SectionForm,
 } from './form';
+import { previewRequest } from './preview';
 import { localInputToIso } from './text';
 import { lookItem, mediaItem, productItem, section } from './test-fixtures';
 
@@ -86,7 +93,37 @@ describe('createForm', () => {
 
   it('룩은 미디어 칸 없이 빈 룩 목록으로 시작한다(룩 참조, BE #372)', () => {
     expect(createForm('LOOK')).toMatchObject({ media: [], products: [], lookIds: [] });
-    expect(createForm('HERO').media).toEqual([newImageItem()]);
+    expect(createForm('HERO').media).toEqual([{ ...newImageItem(), id: expect.any(String) }]);
+  });
+
+  it('미디어 줄마다 아이디가 새로 발급된다(줄 key — 요청에는 싣지 않는다, #71)', () => {
+    const ids = [
+      ...createForm('HERO').media,
+      ...createForm('HERO').media,
+      newImageItem(),
+      newVideoItem(),
+      ...editForm(section('HERO', { items: [mediaItem(), mediaItem()] }), 'HERO').media,
+    ].map((item) => item.id);
+    expect(ids.every((id) => typeof id === 'string' && id !== '')).toBe(true);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('줄 아이디는 저장 · 미리보기 요청 본문에 없다', () => {
+    const form = editForm(
+      section('HERO', {
+        items: [mediaItem(), mediaItem({ pcUrl: 'https://cdn.example.test/b.jpg' })],
+      }),
+      'HERO',
+    );
+    for (const request of [
+      okRequest(form),
+      draftRequest(form),
+      previewRequest([{ ...draftRequest(form), sectionId: 'new' }]),
+    ]) {
+      const body = JSON.stringify(request);
+      for (const item of form.media) expect(body).not.toContain(item.id);
+      expect(body).not.toMatch(/"id"/);
+    }
   });
 });
 
@@ -167,8 +204,8 @@ describe('sectionRequest — 미디어 주소(#71)', () => {
   });
 
   it('히어로 · 스토리 · 디테일도 주소로 넣는다 — 새 섹션은 미디어 하한만큼 빈 칸으로 시작한다', () => {
-    expect(createForm('HERO').media).toEqual([newImageItem()]);
-    expect(createForm('DETAIL').media).toEqual([newImageItem()]);
+    expect(createForm('HERO').media).toEqual([{ ...newImageItem(), id: expect.any(String) }]);
+    expect(createForm('DETAIL').media).toEqual([{ ...newImageItem(), id: expect.any(String) }]);
     expect(createForm('STORY').media).toEqual([]);
     expect(errorsOf(createForm('DETAIL'))).toEqual({
       'media.0.url': [MEDIA_URL_REQUIRED],
@@ -230,6 +267,162 @@ describe('sectionRequest — 미디어 주소(#71)', () => {
     expect(draftRequest(form).items).toEqual([
       expect.objectContaining({
         media: expect.objectContaining({ pcUrl: 'https://cdn.example.test/l.jpg' }),
+      }),
+    ]);
+  });
+});
+
+describe('sectionRequest — 영상(#71 · BE #796)', () => {
+  const VIDEO = { code: 'VIDEO' as const, name: '영상', description: '' };
+  const storedVideo = () =>
+    mediaItem({
+      mediaType: VIDEO,
+      pcUrl: 'https://cdn.example.test/v.mp4',
+      mobileUrl: 'https://cdn.example.test/v-mo.mp4',
+      pcPosterUrl: 'https://cdn.example.test/v.jpg',
+      mobilePosterUrl: 'https://cdn.example.test/v-mo.jpg',
+      altText: null,
+    });
+
+  it('영상은 메인이 재생하는 히어로에서만 새로 넣는다', () => {
+    expect(playsVideo('HERO')).toBe(true);
+    expect(playsVideo('STORY')).toBe(false);
+    expect(playsVideo('DETAIL')).toBe(false);
+  });
+
+  it('새 영상은 영상 주소 · 대표 사진이 빈 채로 시작하고, 둘 다 넣어야 저장한다(대체 텍스트는 선택)', () => {
+    const video = newVideoItem();
+    expect(video).toMatchObject({ url: '', posterUrl: '', media: { mediaType: VIDEO } });
+    const form = { ...createForm('HERO'), media: [video] };
+    expect(errorsOf(form)).toEqual({
+      'media.0.url': [VIDEO_URL_REQUIRED],
+      'media.0.posterUrl': [POSTER_URL_REQUIRED],
+    });
+    form.media[0] = { ...video, url: ' https://cdn.example.test/new.mp4 ', posterUrl: '  ' };
+    expect(errorsOf(form)).toEqual({ 'media.0.posterUrl': [POSTER_URL_REQUIRED] });
+  });
+
+  it('영상 주소 · 대표 사진 주소도 500자 · 공백 금지다', () => {
+    const form = {
+      ...createForm('HERO'),
+      media: [
+        {
+          ...newVideoItem(),
+          url: 'https://cdn.example.test/a b.mp4',
+          posterUrl: `https://cdn.example.test/${'a'.repeat(500)}.jpg`,
+        },
+      ],
+    };
+    expect(errorsOf(form)).toEqual({
+      'media.0.url': [VIDEO_URL_FORMAT],
+      'media.0.posterUrl': [TOO_LONG.posterUrl],
+    });
+    form.media[0] = {
+      ...form.media[0]!,
+      url: `https://cdn.example.test/${'a'.repeat(500)}.mp4`,
+      posterUrl: 'https://cdn.example.test/a\tb.jpg',
+    };
+    expect(errorsOf(form)).toEqual({
+      'media.0.url': [TOO_LONG.videoUrl],
+      'media.0.posterUrl': [POSTER_URL_FORMAT],
+    });
+  });
+
+  it('새 영상 요청은 pcUrl = 영상 주소, pcPosterUrl = 대표 사진이고 모바일 값은 없다', () => {
+    const form = {
+      ...createForm('HERO'),
+      media: [
+        {
+          ...newVideoItem(),
+          url: 'https://cdn.example.test/new.mp4',
+          posterUrl: 'https://cdn.example.test/new.jpg',
+        },
+      ],
+    };
+    expect(okRequest(form).items).toEqual([
+      {
+        itemType: 'MEDIA',
+        media: {
+          mediaType: 'VIDEO',
+          pcUrl: 'https://cdn.example.test/new.mp4',
+          mobileUrl: null,
+          pcPosterUrl: 'https://cdn.example.test/new.jpg',
+          mobilePosterUrl: null,
+          altText: null,
+        },
+        caption: null,
+      },
+    ]);
+  });
+
+  it('고치지 않은 영상은 모바일 값을 그대로, 바꾼 쪽의 모바일 값만 버린다', () => {
+    const form = editForm(section('HERO', { items: [storedVideo()] }), 'HERO');
+    expect(form.media[0]).toMatchObject({
+      url: 'https://cdn.example.test/v.mp4',
+      posterUrl: 'https://cdn.example.test/v.jpg',
+    });
+    expect(okRequest(form).items[0]).toMatchObject({
+      media: {
+        mobileUrl: 'https://cdn.example.test/v-mo.mp4',
+        mobilePosterUrl: 'https://cdn.example.test/v-mo.jpg',
+      },
+    });
+    // 대표 사진만 바꾸면 모바일 대표 사진을 버리고 모바일 영상은 둔다
+    form.media[0]!.posterUrl = 'https://cdn.example.test/v2.jpg';
+    expect(okRequest(form).items[0]).toMatchObject({
+      media: {
+        pcUrl: 'https://cdn.example.test/v.mp4',
+        mobileUrl: 'https://cdn.example.test/v-mo.mp4',
+        pcPosterUrl: 'https://cdn.example.test/v2.jpg',
+        mobilePosterUrl: null,
+      },
+    });
+    // 영상 주소를 바꾸면 모바일 영상도 버린다
+    form.media[0]!.url = 'https://cdn.example.test/v2.mp4';
+    expect(okRequest(form).items[0]).toMatchObject({
+      media: { pcUrl: 'https://cdn.example.test/v2.mp4', mobileUrl: null },
+    });
+  });
+
+  it('스토리 · 디테일에 있는 영상도 고쳐 저장할 수 있다(메인은 대표 사진만 보인다)', () => {
+    const form = editForm(section('STORY', { items: [storedVideo()] }), 'STORY');
+    form.media[0]!.posterUrl = '';
+    expect(errorsOf(form)).toEqual({ 'media.0.posterUrl': [POSTER_URL_REQUIRED] });
+    form.media[0]!.posterUrl = 'https://cdn.example.test/story.jpg';
+    expect(okRequest(form).items[0]).toMatchObject({
+      media: { mediaType: 'VIDEO', pcPosterUrl: 'https://cdn.example.test/story.jpg' },
+    });
+  });
+
+  it('이미지는 대표 사진을 보내지 않는다(BE PRODUCT_159)', () => {
+    const form = editForm(section('HERO', { items: [mediaItem()] }), 'HERO');
+    form.media[0]!.posterUrl = 'https://cdn.example.test/stray.jpg';
+    expect(okRequest(form).items[0]).toMatchObject({
+      media: { mediaType: 'IMAGE', pcPosterUrl: null, mobilePosterUrl: null },
+    });
+  });
+
+  it('미리보기 본문은 영상 주소나 대표 사진이 빈 영상(넣는 중)을 뺀다', () => {
+    const ready = {
+      ...newVideoItem(),
+      url: 'https://cdn.example.test/ok.mp4',
+      posterUrl: 'https://cdn.example.test/ok.jpg',
+    };
+    const form = {
+      ...createForm('HERO'),
+      media: [
+        newVideoItem(),
+        { ...newVideoItem(), url: 'https://cdn.example.test/no-poster.mp4' },
+        { ...newVideoItem(), posterUrl: 'https://cdn.example.test/no-video.jpg' },
+        ready,
+      ],
+    };
+    expect(draftRequest(form).items).toEqual([
+      expect.objectContaining({
+        media: expect.objectContaining({
+          pcUrl: 'https://cdn.example.test/ok.mp4',
+          pcPosterUrl: 'https://cdn.example.test/ok.jpg',
+        }),
       }),
     ]);
   });

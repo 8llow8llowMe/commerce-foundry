@@ -39,6 +39,7 @@ import {
   productCountMessage,
   SINGLE_LINE_ONLY,
   TOO_LONG,
+  VIDEO_URL_REQUIRED,
 } from './form';
 
 const apiError = (
@@ -176,6 +177,44 @@ describe('saveFailure', () => {
     });
   });
 
+  it('영상 줄의 주소 칸 오류(152 · 153)는 영상 문구이고, 같은 코드라도 이미지 줄은 이미지 문구다(#71)', () => {
+    const failure = saveFailure(
+      apiError('validation', 400, null, null, [
+        { field: 'items[0].media.pcUrl', code: 'PRODUCT_152', message: '원문' },
+        { field: 'items[1].media.pcUrl', code: 'PRODUCT_153', message: '원문' },
+        { field: 'items[2].media.pcUrl', code: 'PRODUCT_152', message: '원문' },
+        { field: 'items[2].media.pcPosterUrl', code: 'PRODUCT_153', message: '원문' },
+      ]),
+      { type: 'HERO', mediaCount: 3, videoIndexes: [0, 1] },
+    );
+    expect(failure).toEqual({
+      kind: 'errors',
+      errors: {
+        'media.0.url': [VIDEO_URL_REQUIRED],
+        'media.1.url': [TOO_LONG.videoUrl],
+        'media.2.url': [MEDIA_URL_REQUIRED],
+        'media.2.posterUrl': [TOO_LONG.posterUrl],
+        form: [CHECK_FIELDS],
+      },
+    });
+    expect(VIDEO_URL_REQUIRED).not.toContain('이미지');
+    expect(TOO_LONG.videoUrl).not.toContain('이미지');
+  });
+
+  it('054(저장소 밖 주소)는 영상 줄이 있어도 이미지 · 영상 중립 문구다(#71)', () => {
+    const failure = saveFailure(apiError('server', 400, 'PRODUCT_054', '서버 원문'), {
+      type: 'HERO',
+      mediaCount: 1,
+      videoIndexes: [0],
+    });
+    expect(failure).toEqual({
+      kind: 'errors',
+      errors: { media: [MEDIA_URL_NOT_STORAGE], form: [CHECK_FIELDS] },
+    });
+    expect(MEDIA_URL_NOT_STORAGE).toContain('이미지 · 영상');
+    expect(MEDIA_URL_NOT_STORAGE).not.toContain('이미지 저장소');
+  });
+
   it('모바일 주소 · 설명 칸 오류는 그 미디어의 칸에 붙는다(#71)', () => {
     const failure = saveFailure(
       apiError('validation', 400, null, null, [
@@ -191,6 +230,19 @@ describe('saveFailure', () => {
         'media.1.caption': [TOO_LONG.caption],
         form: [CHECK_FIELDS],
       },
+    });
+  });
+
+  it('영상 대표 사진 주소 칸 오류는 그 영상의 대표 사진 칸에 붙는다(#71)', () => {
+    const failure = saveFailure(
+      apiError('validation', 400, null, null, [
+        { field: 'items[1].media.pcPosterUrl', code: 'PRODUCT_153', message: '원문' },
+      ]),
+      hero,
+    );
+    expect(failure).toEqual({
+      kind: 'errors',
+      errors: { 'media.1.posterUrl': [TOO_LONG.posterUrl], form: [CHECK_FIELDS] },
     });
   });
 
@@ -318,6 +370,28 @@ describe('previewFailure', () => {
       retry: false,
       cooldownSec: null,
     });
+  });
+
+  it('미리보기도 영상 줄의 주소 칸 오류는 영상 문구다(#71)', () => {
+    const failure = previewFailure(
+      apiError('validation', 400, 'COMMON_001', null, [
+        field('sections[0].items[0].media.pcUrl', 'PRODUCT_152'),
+        field('sections[0].items[1].media.pcUrl', 'PRODUCT_152'),
+      ]),
+      [
+        {
+          title: '히어로',
+          items: [
+            { itemType: 'MEDIA', media: { mediaType: 'VIDEO' } },
+            { itemType: 'MEDIA', media: { mediaType: 'IMAGE' } },
+          ],
+        },
+      ],
+    );
+    expect(failure.details).toEqual([
+      `1번째 섹션(히어로) — ${VIDEO_URL_REQUIRED}`,
+      `1번째 섹션(히어로) — ${MEDIA_URL_REQUIRED}`,
+    ]);
   });
 
   it('섹션 규칙 오류는 코드별 문구다', () => {

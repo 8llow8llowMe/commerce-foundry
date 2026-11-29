@@ -4,6 +4,7 @@ import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
 // 어드민 이미지 업로드(#29 · BE #9 F1, presigned PUT). 순서는 ① BFF 로 업로드 자리를 발급받고 ② 받은 주소로 파일을 스토리지에 직접 올린 뒤
 // ③ 저장 본문에 `uploadKey` 를 싣는다. ② 는 게이트웨이 · BFF 를 지나지 않는다 — 쿠키를 싣지 않고, 서명 주소는 로그 · 화면에 남기지 않는다.
 // 상품 이미지 발급(`PRODUCT_IMAGE_UPLOAD_PATH`)이 첫 사용처다. 전시 이미지는 같은 ①② 뒤에 확정을 더한다(아래 `uploadDisplayImage`).
+// ①② · ③ 의 뼈대(`issueAndPut` · `confirmUpload` · 실패 해석 만들기)는 전시 영상(`video-upload.ts`, #71 · BE #796)도 같이 쓴다 — 문구 · 코드만 종류별이다.
 
 export const PRODUCT_IMAGE_UPLOAD_PATH = '/api/v1/admin/products/image-uploads';
 
@@ -36,10 +37,13 @@ export type ImageUploadTicket = {
   expiresAt: string;
 };
 
-export type ImageUploadFailure =
+/** ①② 실패 — 이미지 · 영상이 같은 모양을 쓴다 */
+export type UploadFailure =
   | { ok: false; kind: 'access'; denied: AccessDenied }
   | { ok: false; kind: 'error'; message: string };
-export type ImageUploadResult = { ok: true; uploadKey: string } | ImageUploadFailure;
+export type UploadResult = { ok: true; uploadKey: string } | UploadFailure;
+export type ImageUploadFailure = UploadFailure;
+export type ImageUploadResult = UploadResult;
 
 /** 올리기 전 검사(형식 · 크기). BE 도 같은 규칙으로 다시 본다 — 여기서는 왕복을 줄이고 문구를 바로 보인다 */
 export function checkImageFile(file: Pick<File, 'type' | 'size'>): string | null {
@@ -82,66 +86,98 @@ export function usableTicket(
   return url.protocol === 'https:' || (url.protocol === 'http:' && pageProtocol === 'http:');
 }
 
-/**
- * 발급 실패 → 화면 처리. 401 은 쓰기 중 세션 만료라 화면을 지키고 문구만, 403 은 접근 상태다.
- * 형식 · 크기(`PRODUCT_033` · `034`)는 검사를 지나친 경우(브라우저가 형식을 다르게 알려 준 파일)다.
- */
-export function uploadFailure(cause: unknown): ImageUploadFailure {
-  const denied = accessDeniedOf(cause);
-  if (denied === 'unauthorized') {
-    return { ok: false, kind: 'error', message: UPLOAD_SESSION_EXPIRED };
-  }
-  if (denied) return { ok: false, kind: 'access', denied };
-  if (cause instanceof ApiError) {
-    // 상품(`PRODUCT_03x`, #9) · 전시(`MEDIA_UPLOAD_00x`, #508) 발급이 같은 뜻의 코드를 쓴다
-    switch (cause.code) {
-      case 'PRODUCT_033':
-      case 'MEDIA_UPLOAD_003':
-        return { ok: false, kind: 'error', message: IMAGE_FORMAT_NOT_ALLOWED };
-      case 'PRODUCT_034':
-      case 'MEDIA_UPLOAD_004':
-        return { ok: false, kind: 'error', message: IMAGE_SIZE_NOT_ALLOWED };
-      case 'PRODUCT_036':
-      case 'MEDIA_UPLOAD_006':
-        return { ok: false, kind: 'error', message: UPLOAD_DISABLED };
-      case 'PRODUCT_035':
-      case 'MEDIA_UPLOAD_007':
-        return { ok: false, kind: 'error', message: UPLOAD_UNAVAILABLE };
-      default:
-        break;
-    }
-    // 429 는 서버 문구만 — 어드민 상품 API 는 게이트웨이 요청 제한 대상(장바구니 · 주문 쓰기)이 아니라 쿨다운을 두지 않는다
-    if (cause.kind === 'rateLimited') return { ok: false, kind: 'error', message: cause.message };
-  }
-  // 발급은 저장이 아니다(키만 만든다) — 결과를 모르는 실패도 다시 고르면 새 키를 받는다
-  return { ok: false, kind: 'error', message: UPLOAD_UNAVAILABLE };
+/** 코드 → 문구 표에서 찾는다. 표에 없는 코드(`toString` 같은 기본 속성 이름 포함)는 undefined */
+function messageOf(table: Readonly<Record<string, string>>, code: string | null) {
+  return code !== null && Object.hasOwn(table, code) ? table[code] : undefined;
 }
 
 /**
- * 파일 하나를 올리고 `uploadKey` 를 돌려준다. 실패는 던지지 않고 결과로 돌려준다 — 취소(`signal`)만 그대로 던진다.
+ * 발급 실패 해석을 만든다(이미지 · 영상 공용). 401 은 쓰기 중 세션 만료라 화면을 지키고 문구만, 403 은 접근 상태,
+ * 표에 있는 업무 코드는 그 문구, 429 는 서버 문구, 그 밖 · 예상 못 한 예외는 일시 오류다.
+ */
+export function issueFailureWith({
+  codes,
+  sessionExpired,
+  unavailable,
+}: {
+  codes: Readonly<Record<string, string>>;
+  sessionExpired: string;
+  unavailable: string;
+}): (cause: unknown) => UploadFailure {
+  return (cause) => {
+    const denied = accessDeniedOf(cause);
+    if (denied === 'unauthorized') return { ok: false, kind: 'error', message: sessionExpired };
+    if (denied) return { ok: false, kind: 'access', denied };
+    if (cause instanceof ApiError) {
+      const message = messageOf(codes, cause.code);
+      if (message !== undefined) return { ok: false, kind: 'error', message };
+      // 429 는 서버 문구만 — 어드민 상품 API 는 게이트웨이 요청 제한 대상(장바구니 · 주문 쓰기)이 아니라 쿨다운을 두지 않는다
+      if (cause.kind === 'rateLimited') return { ok: false, kind: 'error', message: cause.message };
+    }
+    // 발급은 저장이 아니다(키만 만든다) — 결과를 모르는 실패도 다시 고르면 새 키를 받는다
+    return { ok: false, kind: 'error', message: unavailable };
+  };
+}
+
+/**
+ * 이미지 발급 실패 → 화면 처리. 형식 · 크기(`PRODUCT_033` · `034`)는 검사를 지나친 경우(브라우저가 형식을 다르게 알려 준 파일)다.
+ * 상품(`PRODUCT_03x`, #9) · 전시(`MEDIA_UPLOAD_00x`, #508) 발급이 같은 뜻의 코드를 쓴다.
+ */
+export const uploadFailure = issueFailureWith({
+  codes: {
+    PRODUCT_033: IMAGE_FORMAT_NOT_ALLOWED,
+    MEDIA_UPLOAD_003: IMAGE_FORMAT_NOT_ALLOWED,
+    PRODUCT_034: IMAGE_SIZE_NOT_ALLOWED,
+    MEDIA_UPLOAD_004: IMAGE_SIZE_NOT_ALLOWED,
+    PRODUCT_036: UPLOAD_DISABLED,
+    MEDIA_UPLOAD_006: UPLOAD_DISABLED,
+    PRODUCT_035: UPLOAD_UNAVAILABLE,
+    MEDIA_UPLOAD_007: UPLOAD_UNAVAILABLE,
+  },
+  sessionExpired: UPLOAD_SESSION_EXPIRED,
+  unavailable: UPLOAD_UNAVAILABLE,
+});
+
+/**
+ * ①② 공용(이미지 · 영상) — 검사를 지난 파일을 발급받은 자리에 올리고 `uploadKey` 를 돌려준다.
+ * 실패는 던지지 않고 결과로 돌려준다 — 취소(`signal`)만 그대로 던진다.
  * ② 는 같은 origin 이 아니라 쿠키를 싣지 않는다(`credentials: 'omit'`). 헤더는 서명에 들어가 받은 그대로 보낸다.
  * 리다이렉트는 따르지 않는다(`redirect: 'error'`) — presigned PUT 에는 없어야 하고, 따르면 파일이 다른 호스트로 갈 수 있다.
  */
-export async function uploadImage(
+export async function issueAndPut(
   file: File,
-  { issuePath, signal }: { issuePath: string; signal?: AbortSignal },
-  fetchImpl: typeof fetch = fetch,
-): Promise<ImageUploadResult> {
-  const invalid = checkImageFile(file);
-  if (invalid) return { ok: false, kind: 'error', message: invalid };
-
+  {
+    issuePath,
+    contentType,
+    signal,
+    issueFailure,
+    unavailable,
+    failed,
+  }: {
+    issuePath: string;
+    /** 발급 본문의 형식 — 서명에 들어간다 */
+    contentType: string;
+    signal?: AbortSignal;
+    issueFailure: (cause: unknown) => UploadFailure;
+    /** 발급 응답 모양이 계약과 다를 때 */
+    unavailable: string;
+    /** ② 실패(서명 만료 · 스토리지 거절 · 연결 실패) */
+    failed: string;
+  },
+  fetchImpl: typeof fetch,
+): Promise<UploadResult> {
   let ticket: unknown;
   try {
     ticket = await apiFetch<unknown>(
       issuePath,
-      { method: 'POST', json: { contentType: file.type, contentLength: file.size }, signal },
+      { method: 'POST', json: { contentType, contentLength: file.size }, signal },
       fetchImpl,
     );
   } catch (cause) {
     if (signal?.aborted) throw cause;
-    return uploadFailure(cause);
+    return issueFailure(cause);
   }
-  if (!usableTicket(ticket)) return { ok: false, kind: 'error', message: UPLOAD_UNAVAILABLE };
+  if (!usableTicket(ticket)) return { ok: false, kind: 'error', message: unavailable };
 
   try {
     const response = await fetchImpl(ticket.uploadUrl, {
@@ -152,12 +188,34 @@ export async function uploadImage(
       redirect: 'error',
       signal,
     });
-    if (!response.ok) return { ok: false, kind: 'error', message: UPLOAD_FAILED };
+    if (!response.ok) return { ok: false, kind: 'error', message: failed };
   } catch (cause) {
     if (signal?.aborted) throw cause;
-    return { ok: false, kind: 'error', message: UPLOAD_FAILED };
+    return { ok: false, kind: 'error', message: failed };
   }
   return { ok: true, uploadKey: ticket.uploadKey };
+}
+
+/** 이미지 하나를 올리고 `uploadKey` 를 돌려준다 — 검사 뒤 `issueAndPut` */
+export async function uploadImage(
+  file: File,
+  { issuePath, signal }: { issuePath: string; signal?: AbortSignal },
+  fetchImpl: typeof fetch = fetch,
+): Promise<ImageUploadResult> {
+  const invalid = checkImageFile(file);
+  if (invalid) return { ok: false, kind: 'error', message: invalid };
+  return issueAndPut(
+    file,
+    {
+      issuePath,
+      contentType: file.type,
+      signal,
+      issueFailure: uploadFailure,
+      unavailable: UPLOAD_UNAVAILABLE,
+      failed: UPLOAD_FAILED,
+    },
+    fetchImpl,
+  );
 }
 
 // 전시 · 룩 이미지(#71 · BE #508). 상품과 달리 저장 본문에 키가 아니라 **공개 주소**를 싣는다 —
@@ -177,13 +235,14 @@ export const CONFIRM_GONE = '올린 파일을 찾지 못했습니다. 파일을 
 export const CONFIRM_SESSION_EXPIRED =
   '로그인이 만료되어 이미지를 마무리하지 못했습니다. 새 탭에서 어드민에 다시 로그인한 뒤 "다시 확인"을 눌러 주세요.';
 
-/** 전시 업로드 결과. 확정만 실패하면 `retryKey` 로 같은 파일을 다시 확정할 수 있다(키는 화면에 보이지 않는다) */
-export type DisplayImageResult =
+/** 전시 업로드 결과(이미지 · 영상). 확정만 실패하면 `retryKey` 로 같은 파일을 다시 확정할 수 있다(키는 화면에 보이지 않는다) */
+export type DisplayUploadResult =
   | { ok: true; publicUrl: string }
   | { ok: false; kind: 'access'; denied: AccessDenied }
   | { ok: false; kind: 'error'; message: string; retryKey?: string };
+export type DisplayImageResult = DisplayUploadResult;
 
-/** 확정 응답 — BE `MediaImageUploadResponse`. 주소는 업로드 주소와 같은 규칙(https, 로컬 http 화면만 http)으로 본다 */
+/** 확정 응답 — BE `MediaImageUploadResponse` · `MediaVideoUploadResponse`. 주소는 업로드 주소와 같은 규칙(https, 로컬 http 화면만 http)으로 본다 */
 function usablePublicUrl(
   body: unknown,
   pageProtocol: string | null = typeof location === 'undefined' ? null : location.protocol,
@@ -202,60 +261,104 @@ function usablePublicUrl(
     : null;
 }
 
-/** 확정 실패 → 화면 처리. 다시 확정해 풀리는 실패만 `retryKey` 를 남긴다 */
-export function confirmFailure(cause: unknown, uploadKey: string): DisplayImageResult {
-  const retry = (message: string): DisplayImageResult => ({
-    ok: false,
-    kind: 'error',
-    message,
-    retryKey: uploadKey,
-  });
-  const denied = accessDeniedOf(cause);
-  if (denied === 'unauthorized') return retry(CONFIRM_SESSION_EXPIRED);
-  if (denied) return { ok: false, kind: 'access', denied };
-  if (cause instanceof ApiError) {
-    switch (cause.code) {
-      case 'MEDIA_UPLOAD_001':
-      case 'MEDIA_UPLOAD_002':
-      case 'MEDIA_UPLOAD_106':
-        return { ok: false, kind: 'error', message: CONFIRM_GONE };
-      case 'MEDIA_UPLOAD_003':
-        return { ok: false, kind: 'error', message: IMAGE_FORMAT_NOT_ALLOWED };
-      case 'MEDIA_UPLOAD_004':
-        return { ok: false, kind: 'error', message: IMAGE_SIZE_NOT_ALLOWED };
-      case 'MEDIA_UPLOAD_005':
-        return retry(CONFIRM_CHANGED);
-      case 'MEDIA_UPLOAD_006':
-        return { ok: false, kind: 'error', message: UPLOAD_DISABLED };
-      default:
-        break;
+/**
+ * 확정 실패 해석을 만든다(이미지 · 영상 공용). 다시 확정해 풀리는 실패만 `retryKey` 를 남긴다 —
+ * 401 · `retry` 표의 코드 · 429 · 표에 없는 코드 · 결과 모름은 같은 키로 다시 확인하고, `final` 표의 코드는 파일을 다시 고르게 한다.
+ */
+export function confirmFailureWith({
+  final,
+  retry,
+  sessionExpired,
+  unknown,
+}: {
+  final: Readonly<Record<string, string>>;
+  retry: Readonly<Record<string, string>>;
+  sessionExpired: string;
+  unknown: string;
+}): (cause: unknown, uploadKey: string) => DisplayUploadResult {
+  return (cause, uploadKey) => {
+    const again = (message: string): DisplayUploadResult => ({
+      ok: false,
+      kind: 'error',
+      message,
+      retryKey: uploadKey,
+    });
+    const denied = accessDeniedOf(cause);
+    if (denied === 'unauthorized') return again(sessionExpired);
+    if (denied) return { ok: false, kind: 'access', denied };
+    if (cause instanceof ApiError) {
+      const message = messageOf(final, cause.code);
+      if (message !== undefined) return { ok: false, kind: 'error', message };
+      const retryMessage = messageOf(retry, cause.code);
+      if (retryMessage !== undefined) return again(retryMessage);
+      if (cause.kind === 'rateLimited') return again(cause.message);
     }
-    if (cause.kind === 'rateLimited') return retry(cause.message);
-  }
-  // 007(스토리지 장애) · 결과 모름 · 예상 못 한 예외 — 확정은 같은 키로 다시 불러도 안전하다
-  return retry(CONFIRM_UNKNOWN);
+    // 저장소 장애 · 결과 모름 · 예상 못 한 예외 — 확정은 같은 키로 다시 불러도 안전하다
+    return again(unknown);
+  };
 }
 
-/** ③ 만 — 처음 확정과 "다시 확인"이 같이 쓴다. 취소(`signal`)만 그대로 던진다 */
+/** 이미지 확정 실패 → 화면 처리. 007(스토리지 장애)은 표에 없어 결과 모름과 같이 다시 확인이다 */
+export const confirmFailure = confirmFailureWith({
+  final: {
+    MEDIA_UPLOAD_001: CONFIRM_GONE,
+    MEDIA_UPLOAD_002: CONFIRM_GONE,
+    MEDIA_UPLOAD_106: CONFIRM_GONE,
+    MEDIA_UPLOAD_003: IMAGE_FORMAT_NOT_ALLOWED,
+    MEDIA_UPLOAD_004: IMAGE_SIZE_NOT_ALLOWED,
+    MEDIA_UPLOAD_006: UPLOAD_DISABLED,
+  },
+  retry: { MEDIA_UPLOAD_005: CONFIRM_CHANGED },
+  sessionExpired: CONFIRM_SESSION_EXPIRED,
+  unknown: CONFIRM_UNKNOWN,
+});
+
+/** ③ 공용 — 확정 경로를 부르고 공개 주소를 돌려준다. 취소(`signal`)만 그대로 던진다 */
+export async function confirmUpload(
+  confirmPath: string,
+  uploadKey: string,
+  {
+    signal,
+    failure,
+  }: {
+    signal?: AbortSignal;
+    failure: (cause: unknown, uploadKey: string) => DisplayUploadResult;
+  },
+  fetchImpl: typeof fetch,
+): Promise<DisplayUploadResult> {
+  let body: unknown;
+  try {
+    body = await apiFetch<unknown>(confirmPath, { method: 'POST', signal }, fetchImpl);
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    return failure(cause, uploadKey);
+  }
+  const publicUrl = usablePublicUrl(body);
+  // 본문 모양이 다르면 결과를 모르는 것과 같다 — 다시 확정하면 같은 주소를 받는다
+  return publicUrl ? { ok: true, publicUrl } : failure(null, uploadKey);
+}
+
+/** 이미지 ③ 만 — 처음 확정과 "다시 확인"이 같이 쓴다. 취소(`signal`)만 그대로 던진다 */
 export async function confirmDisplayImage(
   uploadKey: string,
   { signal }: { signal?: AbortSignal } = {},
   fetchImpl: typeof fetch = fetch,
 ): Promise<DisplayImageResult> {
-  let body: unknown;
-  try {
-    body = await apiFetch<unknown>(
-      `${DISPLAY_IMAGE_UPLOAD_PATH}/${encodeURIComponent(uploadKey)}/confirm`,
-      { method: 'POST', signal },
-      fetchImpl,
-    );
-  } catch (cause) {
-    if (signal?.aborted) throw cause;
-    return confirmFailure(cause, uploadKey);
-  }
-  const publicUrl = usablePublicUrl(body);
-  // 본문 모양이 다르면 결과를 모르는 것과 같다 — 다시 확정하면 같은 주소를 받는다
-  return publicUrl ? { ok: true, publicUrl } : confirmFailure(null, uploadKey);
+  return confirmUpload(
+    `${DISPLAY_IMAGE_UPLOAD_PATH}/${encodeURIComponent(uploadKey)}/confirm`,
+    uploadKey,
+    { signal, failure: confirmFailure },
+    fetchImpl,
+  );
+}
+
+/** 전시 이미지 ①② 만 — 버튼이 올리기와 마무리 확인을 나눠 보일 때 쓴다 */
+export function uploadDisplayImageFile(
+  file: File,
+  { signal }: { signal?: AbortSignal } = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<ImageUploadResult> {
+  return uploadImage(file, { issuePath: DISPLAY_IMAGE_UPLOAD_PATH, signal }, fetchImpl);
 }
 
 /** 전시 이미지 한 장 — ①② 는 `uploadImage`, ③ 확정까지 해 공개 주소를 돌려준다 */
@@ -264,11 +367,7 @@ export async function uploadDisplayImage(
   { signal }: { signal?: AbortSignal } = {},
   fetchImpl: typeof fetch = fetch,
 ): Promise<DisplayImageResult> {
-  const uploaded = await uploadImage(
-    file,
-    { issuePath: DISPLAY_IMAGE_UPLOAD_PATH, signal },
-    fetchImpl,
-  );
+  const uploaded = await uploadDisplayImageFile(file, { signal }, fetchImpl);
   if (!uploaded.ok) return uploaded;
   return confirmDisplayImage(uploaded.uploadKey, { signal }, fetchImpl);
 }
