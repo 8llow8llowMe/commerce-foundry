@@ -1071,6 +1071,25 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
 - **PR2 플래너 규칙** — 날짜를 **하나씩 차례로(최신 날짜부터)** 부른다. 병렬로 부르지 않는다 — 다른 날짜의 대사가 같은 결제의 불일치 행을 두고 겹치면 교착(409)이 날 수 있고,
   PG 호출이 겹쳐 429 가 늘어난다. **409 를 "끝난 것"으로 보지 않는다** — 그 날짜는 아직 진행 중이거나 다른 실행이 넘겨받은 것이라 다음 주기 · 백오프 재시도로 다시 확인한다.
   503 `003` · `004` 도 재시도 대상이다.
+- **operations 호출 작업 (#219 PR2)** — operations-service `settlementreconcile` 컨텍스트의 작업 종류 **`SETTLEMENT_RECONCILE`**(어드민 작업 이름 "정산 대사", 조회 권한 `SETTLEMENT_READ`).
+  핸들러 `SettlementReconcileJobProcessor` 가 **오늘(KST) 기준 어제부터 7일 전까지**를 최신부터 하나씩 차례로 위 internal 에 요청한다(병렬 없음, 날짜마다 checkpoint "n/7일 확인").
+  - **날짜별 결과** — 성공이면 `newMismatchCount` 를 합산한다. 409 `002` · 503 `003`/`004` · 연결 실패 · 읽기 시간 초과 · 서킷 열림은 **그 날짜만 미완료**로 세고 다음 날짜를 계속한다.
+    끝에 미완료가 있으면 재시도 가능한 실패(백오프 재시도, 시도 상한 3)다 — 날짜별 멱등이라 전체를 다시 돌려도 안전하다(확인한 날짜는 같은 결과로 한 번 더, 못 한 날짜는 새로 채운다).
+    409 `001`(payment 기능 꺼짐)과 그 밖의 4xx(`101`/`102` · 인가 · 형식) · 계약과 다른 2xx 는 **즉시 재시도 불가 실패**다. 이 서비스의 플래그가 꺼져 있어도 같다("정산 대사가 꺼져 있습니다").
+  - **플래그 · 정기 실행 기본 OFF** — `operations.settlement-reconcile.enabled`(env `SETTLEMENT_RECONCILE_ENABLED`, 기본 false, 비밀 아님). 플래너
+    `operations.jobs.planner.schedules` 에는 **기본 등록하지 않는다** — `application.yml` 에 주석 예시만 있다
+    (`type: SETTLEMENT_RECONCILE` · `cadence: DAILY` · `time: "07:00"` · `zone: Asia/Seoul` · `payload-json: "{}"`).
+  - **호출 설정** — Feign `settlementReconcileClient`(connect 2초 · **read 15분**, 위 13분 이상 · 15분 이하), 서킷 전용 인스턴스 **`payment-settlement`**(결제 관측 조회의 `payment-service` 서킷과
+    분리 — 15분짜리 호출이 관측 서킷을 흔들지 않게. 4xx 는 `ignore-exceptions`). 하루 7번만 부르는 작업이라 서킷은 열릴 일이 드물다.
+  - **시간 상한 · 리스** — 한 시도의 `maxRunDuration` 은 2시간(7일 × 호출 한 번 최악 15분 = 105분보다 길다). 리스는 엔진 기본(5분)이다 — 호출 스레드가 15분 막혀도 heartbeat 는
+    전용 스케줄러가 1분마다 리스를 연장하므로 같은 작업이 두 워커에서 돌지 않는다(`architecture-guide.md` §10). 인스턴스당 동시 실행 1건.
+  - **불일치 알림** — 시도가 끝날 때(성공 · 실패 · 취소 · 리스 상실) 이미 확인한 날짜의 신규 불일치 합계가 1 이상이면 `ANOMALY` · 주의 알림을 **수신자(ADMIN · OWNER, `SETTLEMENT_READ` 보유 역할과 같다)마다 1건**
+    남기고(`sourceType=SETTLEMENT_MISMATCH`, 링크 `/admin/jobs/{작업 아이디}`) 커밋 뒤 SSE 로 민다. 제목은 건수만("정산 대사에서 맞지 않는 거래 N건이 새로 나왔습니다") — 거래키 · 결제키 · 주문번호 · 금액을 싣지 않는다.
+    알림 실패는 작업을 실패시키지 않는다. 시도마다 알려도 같은 건이 두 번 가지 않는다 — `newMismatchCount` 는 새로 열리거나 다시 열린 불일치만 세므로 이미 열린 건은 다음 시도에서 0 이다.
+  - **켜는 순서** — ① payment 운영 DDL(새 표 셋) 적용 · 미확인 가정 확인 → ② payment `PAYMENT_SETTLEMENT_ENABLED=true` → ③ operations `SETTLEMENT_RECONCILE_ENABLED=true` →
+    ④ 플래너 `schedules` 에 위 항목을 더해 재배포 → ⑤ (처음 한 번) 90일 백필. 거꾸로 켜면 첫 호출이 409 `001` 로 즉시 실패한다.
+  - **90일 백필(후속)** — 이 작업은 최근 7일로 고정이다(payload 로 날짜 범위를 받지 않는다). 위 "플래그를 켤 때 90일 백필 절차"를 operations 에서 어떻게 돌릴지(날짜 범위 payload 의
+    수동 작업 등록 등)는 #219 후속에서 정한다 — 그 전까지는 최근 7일만 자동으로 채워지고, 더 오래된 승인 · 취소는 `approvalUncollectedCount` 로 남을 수 있다.
 - **동시 실행** — 같은 매출일은 claim 의 잠금(NOWAIT) · 리스로 둘째가 PG 호출 전에 409 `SETTLEMENT_002` 다. 첫 실행 경합은 매출일 유니크 키(매출일, 통화), 다른 날짜 대사의
   같은 결제 경합은 불일치 (결제키, 종류) 유니크 키 · `@Version` · 교착 감지가 409 로 막는다. 불일치는 (결제키, 종류) 순서로 읽고 저장해 잠금 순서를 맞춘다.
 - **대상** — (a) 그 매출일에 수집된 KRW 거래의 결제키 전부 ∪ (b) 승인 시각이 매출일 KST 하루 `[00:00, 다음 날 00:00)` 안인 KRW 결제 전부. 결제키마다 판정한다.
