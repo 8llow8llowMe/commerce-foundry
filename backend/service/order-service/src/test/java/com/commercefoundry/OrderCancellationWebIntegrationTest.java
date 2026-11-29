@@ -184,7 +184,8 @@ class OrderCancellationWebIntegrationTest {
 
     /**
      * #17 A4 — 운영자가 무환불 확인 뒤 거절한 취소가 있는 주문은 고객이 다시 취소해도 409 ORDER_055 다(결정적 키 충돌 ORDER_025 가 아니다). 새 클레임 · 환불 호출이 없고,
-     * 고객 클레임 목록에는 상태 "거절"만 보이고 사유는 보이지 않는다. 거절은 실제 어드민 API(대표 토큰 · 무환불 판정 스텁)로 만든다.
+     * 고객 클레임 목록에는 상태 "거절"만 보이고 사유는 보이지 않는다. 고객 상세 · 목록의 cancelable 은 false 다(PR-3). 거절은 실제 어드민 API(대표 토큰 · 무환불
+     * 판정 스텁)로 만든다.
      */
     @Test
     void customerCannotCancelAgainAfterAdminRejectedCancellation() {
@@ -212,6 +213,16 @@ class OrderCancellationWebIntegrationTest {
         var claims = mvc.get().uri("/api/v1/orders/{orderId}/claims", order.id()).header(HttpHeaders.AUTHORIZATION, "Bearer " + token).exchange();
         assertThat(claims).bodyJson().extractingPath("$.dataBody[0].status.code").isEqualTo("REJECTED");
         assertThat(claims.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8).doesNotContain(reason);
+
+        // PR-3 — 고객 응답의 cancelable 도 같은 판정이라 상세 · 목록 모두 false 다. 거절 클레임이 없는 결제 완료 주문은 목록에서 그대로 true 다
+        Order untouched = create(OrderStatus.PAID, ids.generateId());
+        var detail = mvc.get().uri("/api/v1/orders/{orderId}", order.id()).header(HttpHeaders.AUTHORIZATION, "Bearer " + token).exchange();
+        assertThat(detail).hasStatus(200);
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("PAID");
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.cancelable").isEqualTo(false);
+        var list = mvc.get().uri("/api/v1/orders?size=100").header(HttpHeaders.AUTHORIZATION, "Bearer " + token).exchange();
+        assertThat(list).bodyJson().extractingPath("$.dataBody.contents[?(@.orderId=='" + order.id() + "')].cancelable").asArray().containsExactly(false);
+        assertThat(list).bodyJson().extractingPath("$.dataBody.contents[?(@.orderId=='" + untouched.id() + "')].cancelable").asArray().containsExactly(true);
     }
 
     @Test

@@ -6,6 +6,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 public interface ClaimRepositoryPort {
@@ -43,6 +44,15 @@ public interface ClaimRepositoryPort {
      * @return 주문 아이디 → (주문 항목 아이디 → 수량). 빈 입력이면 질의 없이 빈 맵
      */
     Map<Long, Map<Long, Long>> sumCanceledQuantitiesByOrderIds(Collection<Long> orderIds);
+
+    /**
+     * 여러 주문 가운데 고객의 전체 취소를 막는 클레임이 있는 주문 (#17 A4 PR-3, 고객 주문 상세 · 내역의 {@code cancelable}) — 규칙은
+     * {@link Claim#blocksCustomerCancellation()}(결정적 전체 취소 키의 거절된 취소)이고, 재취소 {@code ORDER_055} 와 같다. 상세는 주문 하나로 부른다 —
+     * 상세와 내역이 같은 질의를 타서 값이 갈리지 않는다. 한 질의로 읽고(N+1 방지, 항목은 읽지 않는다), 묶음 크기(IN 절 길이)는 부르는 쪽이 페이지 크기로 제한한다.
+     *
+     * @return 막힌 주문 아이디. 빈 입력이면 질의 없이 빈 집합
+     */
+    Set<Long> findOrderIdsBlockingCustomerCancellation(Collection<Long> orderIds);
 
     /**
      * 호출자의 주문 잠금 트랜잭션에 참여한다.

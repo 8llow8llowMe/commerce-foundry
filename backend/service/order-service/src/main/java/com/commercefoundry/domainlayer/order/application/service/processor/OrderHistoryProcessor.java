@@ -3,14 +3,19 @@ package com.commercefoundry.domainlayer.order.application.service.processor;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.info.OrderMemberSummaryInfo;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderEventPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.query.OrderMemberSummaryQueryResult;
+import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Component;
@@ -30,18 +35,48 @@ public class OrderHistoryProcessor {
     private final OrderEventPort orderEventPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final OrderCancellationProperties orderCancellationProperties;
+    private final ClaimRepositoryPort claimRepositoryPort;
 
+    /**
+     * 고객 주문 내역 한 쪽 — 줄마다 {@link #cancelable(Order)} 와 같은 규칙으로 {@code cancelable} 을 채운다. 거절된 취소는 상태 판정이 true 인 결제 후 주문만 모아
+     * 한 번에 묻는다(N+1 방지, 없으면 묻지 않는다).
+     */
     @Transactional(readOnly = true, timeout = 5)
     public Slice<OrderMemberSummaryInfo> findSlice(long memberId, int page, int size) {
-        return orderRepositoryPort.findMemberSummarySlice(memberId, page, size).map(result -> OrderMemberSummaryInfo.from(result, cancelable(result.status())));
+        Slice<OrderMemberSummaryQueryResult> slice = orderRepositoryPort.findMemberSummarySlice(memberId, page, size);
+        Set<Long> candidates = slice.getContent().stream()
+            .filter(result -> needsRejectionCheck(result.status()))
+            .map(OrderMemberSummaryQueryResult::orderId)
+            .collect(Collectors.toSet());
+        Set<Long> rejected = candidates.isEmpty() ? Set.of() : claimRepositoryPort.findOrderIdsBlockingCustomerCancellation(candidates);
+        return slice.map(result -> OrderMemberSummaryInfo.from(result, cancelableByStatus(result.status()) && !rejected.contains(result.orderId())));
     }
 
     /**
-     * 고객 응답의 {@code cancelable} — 결제 대기는 늘, 결제 후 상태는 결제 후 취소가 열려 있을 때({@code order.cancellation.retry.enabled})만 true 다.
-     * 제작 중은 {@code allow-while-making} 을 따른다 (#16 PR-2). 판정의 정본은 {@link OrderStatus#isCancelableByCustomer(boolean, boolean)} 다.
+     * 고객 응답의 {@code cancelable} (주문 상세 · 취소 · 구매 확정 응답) — 상태 판정이 true 이고, 결제 후 주문이면 고객 전체 취소를 막는 클레임이 없을 때만 true 다.
+     * 상태 판정은 결제 대기는 늘, 결제 후 상태는 결제 후 취소가 열려 있을 때({@code order.cancellation.retry.enabled})만이고 제작 중은 {@code allow-while-making} 을
+     * 따른다 (#16 PR-2, 정본 {@link OrderStatus#isCancelableByCustomer(boolean, boolean)}). 클레임 판정은 재취소의 {@code ORDER_055} 와 같은
+     * {@link Claim#blocksCustomerCancellation()}(결정적 전체 취소 키의 거절된 취소, #17 A4 PR-3)이다. 상태 판정이 false 거나 결제 대기면 클레임을 읽지 않는다.
+     * 클레임은 내역과 같은 묶음 질의를 주문 하나로 부른다(항목은 읽지 않는다). 트랜잭션을 따로 열지 않는다 — 주문은 앞선 {@link #get} 에서 읽은 값이라 사이에 바뀐 거절을
+     * 한 번 늦게 볼 수 있지만, 표시용 값이고 실제 재취소는 주문 잠금 안의 {@code ORDER_055} 가 막는다.
      */
-    public boolean cancelable(OrderStatus status) {
+    public boolean cancelable(Order order) {
+        if (!cancelableByStatus(order.status())) {
+            return false;
+        }
+        if (!needsRejectionCheck(order.status())) {
+            return true;
+        }
+        return claimRepositoryPort.findOrderIdsBlockingCustomerCancellation(Set.of(order.id())).isEmpty();
+    }
+
+    private boolean cancelableByStatus(OrderStatus status) {
         return status.isCancelableByCustomer(orderCancellationProperties.allowWhileMaking(), orderCancellationProperties.paidCancellationOpen());
+    }
+
+    /** 거절된 취소를 볼 주문인가 — 상태 판정이 true 인 결제 후 주문이다. 결제 대기는 결제 후 취소 클레임이 생길 수 없어 묻지 않는다. */
+    private boolean needsRejectionCheck(OrderStatus status) {
+        return status != OrderStatus.PENDING_PAYMENT && cancelableByStatus(status);
     }
 
     /** 없거나 남의 주문이면 {@code NOT_FOUND_ORDER}(404). */

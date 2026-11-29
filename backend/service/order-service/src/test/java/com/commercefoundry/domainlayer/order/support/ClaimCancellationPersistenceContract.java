@@ -136,6 +136,37 @@ public abstract class ClaimCancellationPersistenceContract {
             .isEqualTo(CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED);
     }
 
+    /** 거절 상태로 바로 넣는 취소 클레임 — 결정 칸은 비운다(ck_claim_admin_decision 은 모두 비어도 된다). */
+    private Claim rejectedCancellation(Order order, UUID requestKey) {
+        return new Claim(IDS.incrementAndGet(), order.id(), requestKey, Claim.Type.CANCELLATION, Claim.Status.REJECTED, Money.of(10_000, CurrencyCode.KRW), 77L,
+            0, null, null, List.of(new ClaimItem(IDS.incrementAndGet(), order.itemIds().get(0), 1, ClaimItem.Reason.OTHER)), null, null);
+    }
+
+    @Test
+    void rejectedCancellationOrderIdsAreOnlyOrdersWithRejectedFullCancellation() {
+        Order rejectedFull = paidOrder();
+        insert(rejectedCancellation(rejectedFull, Claim.cancellationRequestKey(rejectedFull.id())));
+        Order rejectedPartial = paidOrder();
+        insert(rejectedCancellation(rejectedPartial, UUID.randomUUID()));
+        Order openFull = paidOrder();
+        insert(newCancellation(openFull, NOW));
+        Order rejectedReturn = paidOrder();
+        insert(new Claim(IDS.incrementAndGet(), rejectedReturn.id(), Claim.cancellationRequestKey(rejectedReturn.id()), Claim.Type.RETURN, Claim.Status.REJECTED,
+            null, List.of(new ClaimItem(IDS.incrementAndGet(), rejectedReturn.itemIds().get(0), 1, ClaimItem.Reason.CHANGE_OF_MIND)), null, null));
+        Order crossKey = paidOrder();
+        insert(rejectedCancellation(crossKey, Claim.cancellationRequestKey(rejectedFull.id())));
+        Order notAsked = paidOrder();
+        insert(rejectedCancellation(notAsked, Claim.cancellationRequestKey(notAsked.id())));
+        Order untouched = paidOrder();
+
+        assertThat(claims.findOrderIdsBlockingCustomerCancellation(List.of(rejectedFull.id(), rejectedPartial.id(), openFull.id(), rejectedReturn.id(), crossKey.id(),
+            untouched.id(), rejectedFull.id())))
+            .as("고객 키 부분 취소 거절 · 열린 전체 취소 · 반품 거절 · 남의 결정적 키 · 클레임 없음은 빠지고, 묻지 않은 주문은 나오지 않는다")
+            .containsExactly(rejectedFull.id());
+        assertThat(claims.findOrderIdsBlockingCustomerCancellation(List.of(notAsked.id()))).containsExactly(notAsked.id());
+        assertThat(claims.findOrderIdsBlockingCustomerCancellation(List.of())).isEmpty();
+    }
+
     @Test
     void staleAttemptFailureCannotRewritePersistedNewLeaseOrRefundPhase() {
         Claim source = insert(newCancellation(paidOrder(), NOW));

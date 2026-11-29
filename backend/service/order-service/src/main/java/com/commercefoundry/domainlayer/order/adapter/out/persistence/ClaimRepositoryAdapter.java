@@ -84,6 +84,21 @@ public class ClaimRepositoryAdapter implements ClaimRepositoryPort {
     }
 
     @Override
+    public Set<Long> findOrderIdsBlockingCustomerCancellation(Collection<Long> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Set.of();
+        }
+        // 결정적 키는 MD5 이름 기반 UUID 라 질의에서 만들지 않는다 — 주문마다 계산해 키 IN 으로 좁히고, 교차로 걸린 남의 키는 도메인 판정이 거른다.
+        // 질의의 유형 · 상태 조건은 도메인 판정(blocksCustomerCancellation)의 부분 집합이어야 한다 — 판정을 넓히면 이 조건도 함께 넓힌다
+        Set<Long> ids = Set.copyOf(orderIds);
+        Set<UUID> keys = ids.stream().map(Claim::cancellationRequestKey).collect(Collectors.toSet());
+        return claimRepository.findAllByOrderIdInAndRequestKeyInAndTypeAndStatus(ids, keys, Claim.Type.CANCELLATION, Claim.Status.REJECTED).stream()
+            .filter(entity -> Claim.blocksCustomerCancellation(entity.getOrderId(), entity.getRequestKey(), entity.getType(), entity.getStatus()))
+            .map(ClaimEntity::getOrderId)
+            .collect(Collectors.toUnmodifiableSet());
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public Claim insert(Claim claim) {
         if (claim.version() != null || claim.requestedAt() != null) {

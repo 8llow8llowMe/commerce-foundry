@@ -87,8 +87,9 @@ public class OrderCancellationProcessor {
         if (order.status() == OrderStatus.PENDING_PAYMENT || !order.isCancelableByCustomer(properties.allowWhileMaking())) {
             throw new OrderException(OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID, order.status().getDisplayName());
         }
-        // 운영자가 거절한 취소가 있는 주문이다(#17 A4) — 같은 결정적 키라 새로 넣으면 키 충돌(ORDER_025)이 영영 반복된다. 게이트 · 결제 대조보다 먼저 이유를 알린다
-        if (findCancellationClaim(orderId).filter(Claim::isRejectedCancellation).isPresent()) {
+        // 운영자가 거절한 취소가 있는 주문이다(#17 A4) — 같은 결정적 키라 새로 넣으면 키 충돌(ORDER_025)이 영영 반복된다. 게이트 · 결제 대조보다 먼저 이유를 알린다.
+        // 고객 응답의 cancelable(OrderHistoryProcessor)도 같은 판정(Claim#blocksCustomerCancellation)으로 false 를 낸다
+        if (findCancellationClaim(orderId).filter(Claim::blocksCustomerCancellation).isPresent()) {
             throw new OrderException(OrderErrorCode.CANCELLATION_ALREADY_REJECTED);
         }
         // 재시도 스케줄러가 꺼진 채 받으면 미확정 환불 · 복원이 영영 따라오지 않는다 — 접수 전에 닫는다

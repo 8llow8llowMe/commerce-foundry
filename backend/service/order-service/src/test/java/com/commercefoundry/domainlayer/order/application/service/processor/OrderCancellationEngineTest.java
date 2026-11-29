@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -667,6 +668,11 @@ class OrderCancellationEngineTest {
 
         @Override
         public Map<Long, Map<Long, Long>> sumCanceledQuantitiesByOrderIds(Collection<Long> orderIds) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Set<Long> findOrderIdsBlockingCustomerCancellation(Collection<Long> orderIds) {
             throw new UnsupportedOperationException();
         }
 

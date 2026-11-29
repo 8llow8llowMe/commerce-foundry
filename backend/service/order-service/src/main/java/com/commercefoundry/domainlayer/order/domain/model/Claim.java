@@ -325,6 +325,23 @@ public record Claim(
     }
 
     /**
+     * 고객의 전체 취소를 막는 클레임인가 (#17 A4) — 이 주문의 결정적 전체 취소 키({@link #cancellationRequestKey})로 접수된 거절된 취소다.
+     * 고객 재취소의 {@code ORDER_055} 와 고객 응답의 {@code cancelable=false} 가 이 판정 하나를 쓴다({@link #blocksCustomerCancellation(long, UUID, Type, Status)}).
+     * 고객 멱등 키로 접수한 부분 취소의 거절 · 반품 거절 · 열린 취소는 막지 않는다.
+     */
+    public boolean blocksCustomerCancellation() {
+        return blocksCustomerCancellation(orderId, requestKey, type, status);
+    }
+
+    /**
+     * {@link #blocksCustomerCancellation()} 의 칸 단위 판정 — 항목 없이 클레임 행의 칸만 읽는 묶음 조회(주문 내역의 {@code cancelable})가 같은 규칙을 쓰게 한다.
+     * 결정적 키는 MD5 이름 기반 UUID 라 질의로 옮기지 않고 여기서 대조한다.
+     */
+    public static boolean blocksCustomerCancellation(long orderId, UUID requestKey, Type type, Status status) {
+        return type == Type.CANCELLATION && status == Status.REJECTED && isReservedCancellationKey(orderId, requestKey);
+    }
+
+    /**
      * 이 반품이 고객 반품 접수의 "이미 반품에 잡힌 수량"에 들어가는가 — 거절만 빠진다. 환불 실패는 수동 확정으로 환불될 수 있고 복원 실패는 환불이 이미 나갔다 —
      * 빼면 같은 수량을 다시 접수해 이중 환불이 된다. {@link #isSettledReturn()} 또는 {@link #isOpenReturn()} 과 같다. 취소 클레임은 아니다.
      */

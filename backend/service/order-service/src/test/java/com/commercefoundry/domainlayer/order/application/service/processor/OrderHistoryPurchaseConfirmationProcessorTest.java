@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderEventPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
@@ -20,7 +21,8 @@ class OrderHistoryPurchaseConfirmationProcessorTest {
     private final OrderRepositoryPort orders = mock(OrderRepositoryPort.class);
     private final OrderEventPort events = mock(OrderEventPort.class);
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
-    private final OrderHistoryProcessor processor = new OrderHistoryProcessor(orders, events, ids, mock(OrderCancellationProperties.class));
+    private final OrderHistoryProcessor processor = new OrderHistoryProcessor(orders, events, ids, mock(OrderCancellationProperties.class),
+        mock(ClaimRepositoryPort.class));
 
     @Test
     void deliveredOrderRecordsCustomerHistoryWithoutInventoryEvent() {

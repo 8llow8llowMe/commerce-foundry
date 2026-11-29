@@ -15,7 +15,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 고객 주문 내역 · 상세 (#16). 항목 · 금액 · 배송비 · 배송지 모양은 주문 생성 응답과 같다 — {@link OrderQuoteWebPresenter} · {@link OrderWebPresenter} 의 변환을 쓴다.
- * {@code cancelable} 은 application 이 판정한 값을 옮기기만 한다(#16 PR-2 — 결제 후 취소 게이트 · 제작 중 설정이 섞인 정책이다).
+ * {@code cancelable} 은 application 이 판정한 값을 옮기기만 한다(#16 PR-2 — 결제 후 취소 게이트 · 제작 중 설정 · 거절된 결제 후 취소(#17 A4)가
+ * 섞인 정책이다).
  */
 @Component
 @RequiredArgsConstructor

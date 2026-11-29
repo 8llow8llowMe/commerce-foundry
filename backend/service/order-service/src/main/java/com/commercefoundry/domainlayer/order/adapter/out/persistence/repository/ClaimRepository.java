@@ -20,6 +20,14 @@ public interface ClaimRepository extends JpaRepository<ClaimEntity, Long> {
     List<ClaimEntity> findAllByOrderIdOrderByIdDesc(long orderId);
 
     /**
+     * 여러 주문 · 여러 요청 키 · 한 유형 · 한 상태의 클레임 (#17 A4 PR-3) — 주문 상세 · 내역의 거절된 전체 취소 조회다. 요청 키는 부르는 쪽이 주문마다 계산한 결정적 전체 취소 키다.
+     * {@code uk_claim_order_id_request_key}(order_id, request_key) 의 두 열을 Index Cond 로 탄다(PostgreSQL 17 의 배열 SAOP 기준 — 16 이하는 배열 곱만큼
+     * 내려갈 수 있다). 주문 아이디 × 요청 키 교차로 남의 키가 걸릴 수 있어 짝 대조는 부르는 쪽이 한다.
+     */
+    List<ClaimEntity> findAllByOrderIdInAndRequestKeyInAndTypeAndStatus(Collection<Long> orderIds, Collection<UUID> requestKeys, Claim.Type type,
+        Claim.Status status);
+
+    /**
      * 한 주문 · 한 유형에서 {@code statuses} 상태인 클레임의 항목별 수량 합 — 상태 집합은 도메인이 준다(반품은 {@link Claim#returnQuantityReservingStatuses()}, #17 B1,
      * 취소는 {@link Claim#cancellationQuantityReservingStatuses()}, #684).
      */
