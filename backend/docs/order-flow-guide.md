@@ -153,8 +153,8 @@ PR 분할과 이 절의 범위:
 |----|------|------|
 | PR-1 | 도메인 · 저장 기반 — 아래 상태 모델 · 산식 · 정리 판정 · 취소 수량 합 질의 | 완료 |
 | PR-2 | 취소 엔진 일반화 — 부분 취소 뒤 전체 취소는 남은 금액만 환불, 클레임 아이디 재조회, tx2 가 `completeCancellation` 대신 정리 판정 → `settleCancellation`, 어드민 수동 확정 · 복원 생략 종결의 `PAID` 복귀(아래 "취소 엔진") | 완료 |
-| PR-3 | 하류 수량 보정 — 반품 산식 · 반품 가능 수량(주문 − 취소 − 반품) · 피킹 스냅숏 잔여 수량 · 어드민 상세 `canceledQuantity`. **PR-4 보다 먼저 머지한다**(뒤집히면 초과 출고) | 남음 |
-| PR-3b | 부분 취소 가능 여부 — payment 가 승인 응답의 토스 `isPartialCancelable` 을 `payment.partial_cancelable`(nullable, 운영 DDL 칸 추가 1건 · 백필 없음)에 저장하고 기존 internal 결제 조회 `GET /internal/v1/payments/{paymentId}` 의 `partialCancelable` 로 낸다. order 는 `PaymentQueryResult#partialCancelable` · `allowsPartialCancellation()`(null = 불가, fail-closed)까지만 — 호출부 · 접수 거절 · 오류 코드는 PR-4. 이벤트 · `order_payment` 에 싣지 않는다(order DDL 을 만들지 않으려고). 계약은 `payment-guide.md` §8 "부분 취소 가능 여부". **PR-4 보다 먼저 머지 · 배포한다** | 이 PR |
+| PR-3 | 하류 수량 보정 — 반품 산식 · 반품 가능 수량(주문 − 취소 − 반품) · 피킹 스냅숏 잔여 수량 · 어드민 상세 `canceledQuantity` · 반품 정리 판정 입력 바꿔 넣기의 정책 오버로드(아래 "하류 수량"). **PR-4 보다 먼저 머지한다**(뒤집히면 초과 출고) | 이 PR |
+| PR-3b | 부분 취소 가능 여부 — payment 가 승인 응답의 토스 `isPartialCancelable` 을 `payment.partial_cancelable`(nullable, 운영 DDL 칸 추가 1건 · 백필 없음)에 저장하고 기존 internal 결제 조회 `GET /internal/v1/payments/{paymentId}` 의 `partialCancelable` 로 낸다. order 는 `PaymentQueryResult#partialCancelable` · `allowsPartialCancellation()`(null = 불가, fail-closed)까지만 — 호출부 · 접수 거절 · 오류 코드는 PR-4. 이벤트 · `order_payment` 에 싣지 않는다(order DDL 을 만들지 않으려고). 계약은 `payment-guide.md` §8 "부분 취소 가능 여부". **PR-4 보다 먼저 머지 · 배포한다** | 완료 |
 | PR-4 | 고객 API `POST /api/v1/orders/{orderId}/partial-cancellations` · `.../quotes`, 플래그 `order.cancellation.partial-enabled`(기본 false), 오류 `ORDER_047`~`051`, 주문 상세 칸, 부분 취소 불가 결제수단 접수 거절(PR-3b 값 · null 도 거절). **PR-2 · PR-3 · PR-3b 뒤에 머지한다** — PR-2 전의 전체 취소 엔진은 총액 환불 · 결정적 키 재조회 · 무판정 취소 완료라 그 위에 부분 취소가 들어오면 돈 · 주문 · 재고가 갈라진다. 플래그 기본값만으로 막지 않는다 | 남음 |
 
 **상태 모델**
@@ -184,8 +184,9 @@ PR 분할과 이 절의 범위:
 
 - 항목 상태 칸은 두지 않는다. 항목의 취소 수량 = 거절이 아닌 취소 클레임(`Claim#reservesCancellationQuantity`)의 `claim_item` 수량 합이다.
   열린 취소도 넣는다 — 빼면 같은 수량을 다시 접수해 이중 환불이 된다.
-- 질의는 `ClaimRepositoryPort#sumCanceledQuantities(orderId)` · `#sumCanceledQuantitiesByOrderIds(orderIds)`(피킹 잔여 수량 · 어드민 상세용, 한 질의 · `OrderItemClaimQuantityQueryResult`)
-  다. 빈 입력은 질의 없이 빈 맵이고, IN 절 길이는 부르는 쪽이 페이지 크기로 제한한다.
+- 질의는 `ClaimRepositoryPort#sumCanceledQuantities(orderId)`(부분 취소 접수 · 반품 접수 · 어드민 상세) · `#sumCanceledQuantitiesByOrderIds(orderIds)`(피킹 잔여 수량,
+  한 질의 · `OrderItemClaimQuantityQueryResult`)다. 빈 입력은 질의 없이 빈 맵이고, IN 절 길이는 부르는 쪽이 제한한다 — 피킹은 요청 상한 20건
+  (`OrderPickingReadProcessor.MAX_ORDERS`, delivery 출고 묶음 상한과 같다) 안에서 찾은 주문만 묶는다.
 - 수량 맵 팩토리 `Claim.requestCancellation(id, order, requestKey, quantities, …)` 로 항목별 수량을 받는다. 기존 전체 취소 팩토리는 이 팩토리에 위임한다.
 - 고객 멱등 키가 결정적 전체 취소 키(`Claim.cancellationRequestKey(orderId)`)와 같으면 부분 취소로 받지 않는다(`Claim.isReservedCancellationKey`) — 같은 행
   (`uk_claim_order_id_request_key`)을 가리켜 전체 취소 재요청이 부분 취소 클레임을 "이미 접수된 전체 취소"로 읽는다.
@@ -229,6 +230,18 @@ PR 분할과 이 절의 범위:
   복원 재시도 · 운영자 다시 시도, 수동 확정 `PAID` · 취소 완료 · 409, 일부 수량 종결), `CancellationRemainderPolicyTest`, `ClaimAdminRecoveryPolicyPartialCancellationTest`.
   기존 취소 시험은 스텁만 바꿨다(주문 조회 → 주문 잠금, 결정적 키 재조회 → 클레임 아이디). 부분 취소 접수(PR-4)의 DB 동시성 계약 시험은 PR-4 에서 한다.
 
+**하류 수량 (PR-3)** — 부분 취소된 수량이 출고 · 반품 · 어드민 화면에 남지 않게 한다. 새 오류 코드 · DDL 은 없다.
+
+- **반품 산식 · 정리** — 정산된 취소(`Claim#isSettledCancellation`)의 수량 · 환불액을 "이미 빠진 수량 · 금액"으로 반품 정산(`ReturnRefundPolicy.Settled#of`)에
+  더한다. 열린 취소(`Claim#isOpenCancellation`)가 있으면 계산 · 정리 판정을 하지 않는다(fail-closed — 그 주문은 취소 요청이라 반품 경로에 오지 않는다). §5 "환불 산식".
+- **반품 접수 가능 수량** = 주문 수량 − 취소에 잡힌 수량(`sumCanceledQuantities`, 거절 밖 전부) − 반품에 잡힌 수량. 넘으면 기존 409 `ORDER_030`이다(§5 "수량 합산").
+- **피킹 스냅숏** — 항목 수량은 취소 뒤 남은 수량이고 0 인 줄은 내지 않는다(§4 "피킹 스냅숏"). 부분 취소는 결제 완료에서만 받으므로 상품 준비중 주문의
+  취소 수량은 묶음 생성 뒤 바뀌지 않는다(전체 취소는 출고 시점의 주문 상태 재확인이 막는다).
+- **어드민 주문 상세** `items[].canceledQuantity` — 처리 중 · 환불 실패 취소까지 넣은 취소 수량(없으면 0, `api-design-guide.md` §2-16). 목록에는 없다.
+- **반품 정리 판정 입력** — `ReturnRefundPolicy#outcome(order, stored, recorded)` 가 잠금 뒤 읽은 목록에 이번 반품의 갱신 결과를 바꿔 넣는다(취소의 같은 오버로드와 대칭).
+  자동 환불 반영(`OrderCancellationProcessor`) · 수동 환불 확정(`ClaimAdminRecoveryProcessor`) · 반품 거절(`ClaimReturnDecisionProcessor`)이 이것만 쓴다.
+  fail-closed(자동 반영 — `RESTORATION_FAILED`) · 409(운영자 앞) 차이는 각 Processor 에 남긴다.
+
 **알려진 한계**
 
 - 취소 클레임의 `PAYMENT_016`(겹침)은 지금 거절로 분류된다. 앞 부분 취소를 수동 확정해 payment 원장이 PENDING 으로 남은 드문 경우다 — #693 order 2단계와 함께 정한다.
@@ -240,7 +253,7 @@ PR 분할과 이 절의 범위:
   클레임으로 막는다(409 `ORDER_055`). 고객 부분 취소 API(PR-4)는 거절된 전체 취소가 있는 주문을 어떻게 다룰지 그 PR 에서 정한다.
 - **PR-4 머지 조건: 데이터 이상(`RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)으로 `CANCEL_REQUESTED` 에 갇힌 부분 취소는 ERROR 로그 + 지표로 경보한다**
   — 수습 절차는 #695 다.
-- PR-3 전까지 `ReturnRefundPolicy` 는 거절이 아닌 취소 클레임이 있으면 예외를 던진다. 고객 부분 취소 API(PR-4) 전이라 운영 동작에는 영향이 없다.
+- 반품 산식은 열린 취소가 있는 주문만 계산하지 않는다(PR-3 — 정산된 취소는 합산). 열린 취소는 주문이 취소 요청이라 반품 경로에 오지 않으므로 운영 흐름에서는 닿지 않는다.
 
 ## 2. 주문 금액
 
@@ -939,6 +952,18 @@ outbox 이벤트로 하지 않는다 — 출고할 수 있는지를 운영자가
 
 출고 대기(`READY`) 상태는 두지 않는다 — 주문 `PREPARING` 이 곧 출고 대기이고, 송장 행은 등록할 때 생긴다. 송장 행은 주문 반영 여부 `order_synced` 를 갖는다.
 
+**피킹 스냅숏** (출고 묶음 #363 · 잔여 수량 #684 PR-3) — delivery 의 출고 묶음 생성이 `GET /internal/v1/orders/picking-snapshots?orderIds=`(1~20건)로 주문 상태 · 배송 국가 ·
+항목(상품 · SKU · 수량 · 제작 여부)을 읽고 대상 판정은 delivery 가 한다(`api-design-guide.md` §2-20).
+
+- **항목 수량은 취소 뒤 남은 수량이다** — 주문 수량 − 거절 밖 취소에 잡힌 수량(정산된 취소 + 열린 취소, §1-4 "항목 수량")이고 0 인 줄은 내지 않는다.
+  스냅숏 한 질의 뒤 찾은 주문의 취소 수량 합을 한 질의로 읽는다(`OrderPickingReadProcessor`, IN 절 20건 이하). 전량 취소된 제작 줄이 빠지면 남은 주문은 일반 출고 대상이 된다.
+- **주문은 빼지 않는다** — 줄이 다 빠진 주문도 빈 줄 스냅숏 하나로 남아 delivery 가 "상품이 없는 주문"으로 뺀다(응답에 없으면 "찾을 수 없는 주문"이 되므로).
+  delivery 의 주문 단위 규칙(요청 안 중복 거절 · 묶음 안 `uk_picking_order_batch_id_order_id` · 스냅숏 중복 = 계약 위반)은 줄 보정과 무관하게 그대로다.
+  열린 묶음 사이의 동시 담김 방지(#742)는 아직 없다 — 생기면 그것도 주문 아이디 단위라 이 보정과 겹치지 않는다.
+- **데이터 이상** — 취소 수량이 주문 수량을 넘는 줄이 있으면 그 주문은 줄을 하나도 내지 않고(잘못된 수량으로 꺼내지 않음) 주문 · 항목 아이디만 error 로그로 남긴다.
+- 스냅숏 → 취소 수량 순서로 두 문장을 읽는다. 상품 준비중 주문에 그 사이 생길 수 있는 변경은 새 전체 취소(주문이 취소 요청으로 바뀜)뿐이라 갈라져도
+  덜 꺼내는 쪽이고, 묶음 생성 뒤의 취소는 송장 등록이 주문 상태를 다시 확인해 막는다.
+
 **송장 등록 (출고)** — 어드민 단건 · 일괄(1~20건, 건별 결과, 요청 처리 마감 8초)
 
 1. delivery tx1 — 송장 INSERT(`order_synced=false`) + 배송 이력
@@ -1156,14 +1181,18 @@ A1에는 호출부·관리자 상태 전이·새 enum·HTTP 응답·권한 변�
 - **수량 합산** — 고객 반품 접수의 "이미 반품에 잡힌 수량"(`ClaimRepositoryPort#sumRequestedReturnQuantities`, 이름은 그대로)은 **거절(`REJECTED`)만 빼고** 반품의 모든 상태를 더한다
   — 어댑터는 도메인이 준 상태 집합(`Claim.returnQuantityReservingStatuses()`)으로 `in` 질의한다.
   `REFUND_FAILED` 는 수동 확정으로 환불될 수 있고 `RESTORATION_FAILED` 는 환불이 이미 나갔다 — 빼면 같은 수량을 다시 접수해 이중 환불이 된다. 취소 클레임은 넣지 않는다.
-- **주문 정리** — `ReturnRefundPolicy.outcome(order, claims)` 이 다음 상태를 정한다: 정산된 반품의 항목 수량이 모든 주문 항목 수량과 같으면 `RETURNED`,
-  아니고 열린 반품이 있으면 `RETURN_REQUESTED` 유지(`STILL_REQUESTED`), 그 밖(일부만 환불 · 전부 거절)이면 `DELIVERED`. 결과 타입은 `ReturnOutcome` 셋뿐이다.
+  **반품 접수 가능 수량 = 주문 수량 − 취소에 잡힌 수량 − 반품에 잡힌 수량**(#684 PR-3) — 취소 수량은 `ClaimRepositoryPort#sumCanceledQuantities`(거절 밖 취소 전부)로
+  같은 주문 잠금 안에서 따로 읽는다(`OrderReturnProcessor`). 넘으면 409 `ORDER_030` 이다.
+- **주문 정리** — `ReturnRefundPolicy.outcome(order, claims)` 이 다음 상태를 정한다: 정산된 반품의 항목 수량이 모든 주문 항목에서 정산된 취소 뒤 남은 수량과 같으면
+  `RETURNED`, 아니고 열린 반품이 있으면 `RETURN_REQUESTED` 유지(`STILL_REQUESTED`), 그 밖(일부만 환불 · 전부 거절)이면 `DELIVERED`. 결과 타입은 `ReturnOutcome` 셋뿐이다.
+  환불 기록 · 거절 전이의 판정 입력은 오버로드 `outcome(order, stored, recorded)` 가 잠금 뒤 읽은 목록에 이번 반품의 갱신 결과를 바꿔 넣어 만든다(#684 PR-3, §1-4 "하류 수량").
   `Order#settleReturn(ReturnOutcome)` 만 `RETURN_REQUESTED` → `RETURNED` · `DELIVERED` 를 하고 배송 완료 · 출고 시각을 보존한다 — 주문은 클레임을 읽지 않는다.
   `changeStatus(DELIVERED)` 는 여전히 거절이고 어드민 직접 전이(`AdminStatusChangePolicy`)에도 넣지 않았다 — 어드민 PATCH 로 `RETURN_REQUESTED` → `DELIVERED` 는 이제 표 안이라 `ORDER_020` 대신 `ORDER_023` 이다.
   배송 완료로 돌아간 주문은 보존된 배송 완료 시각 기준으로 자동 구매 확정 대상이 된다 — 기간이 이미 지났으면 다음 배치에서 바로 확정된다(정리 시점은 반품 환불 기록 트랜잭션 — 아래 B2a).
 
-**환불 산식 `ReturnRefundPolicy`** — 주문 스냅숏만 쓴다(§2 "클레임의 배송비 재부과는 주문 스냅숏으로"). `R = 남은 결제액 = 결제 총액 − 정산한 반품의 정책 금액 합`
-(정산 = 정산된 반품, 정책 금액 = 환불액 + 차감액 — `ReturnRefundPolicy.Settled#of(order, claims, target)`), `before` · `after` = 이번 반품 전 · 뒤에 남는 수량이다.
+**환불 산식 `ReturnRefundPolicy`** — 주문 스냅숏만 쓴다(§2 "클레임의 배송비 재부과는 주문 스냅숏으로"). `R = 남은 결제액 = 결제 총액 − 정산한 반품의 정책 금액 합
+− 정산된 취소의 환불액 합`(정산 = 정산된 반품 + 정산된 취소(#684 PR-3), 반품 정책 금액 = 환불액 + 차감액 — `ReturnRefundPolicy.Settled#of(order, claims, target)`),
+`before` · `after` = 이번 반품 전 · 뒤에 남는 수량(주문 수량에서 정산된 취소 · 반품 수량을 뺀 것)이다.
 
 | 귀책 | 정책 금액 |
 |------|-----------|
@@ -1182,8 +1211,12 @@ A1에는 호출부·관리자 상태 전이·새 enum·HTTP 응답·권한 변�
 - **진행 중 반품이 있으면 계산하지 않는다(fail-closed)** — `Settled#of` 는 대상이 아닌 반품 중 `APPROVED` · `REFUND_FAILED`(`isReturnRefundInFlight`)가 있으면
   `IllegalStateException` 이다. 그 정책 금액이 아직 `R` 에서 빠지지 않아 겹쳐 승인하면 상점 손실(재부과 누락)이나 고객 과소 환불(전량인데 처음 배송비 누락)이 난다.
   대상은 `REQUESTED` 여야 하고 이미 정산에 들어간 클레임은 다시 계산하지 않는다. B2 는 이 예외를 409 로 바꾸고, 주문 FOR UPDATE 뒤 클레임 목록을 읽는다.
-- **거절이 아닌 취소 클레임이 있는 주문은 계산 · 정리 판정을 하지 않는다(fail-closed)** — 지금 전이표로는 도달할 수 없다(취소는 출고 전, 반품은 배송 완료 뒤).
-  **부분 취소(#684)가 들어오면 반품 기준액(`R`) · 정산 수량에 취소 환불 · 취소 수량을 합산해야 한다.**
+- **정산된 부분 취소는 이미 빠진 수량 · 금액이다**(#684 PR-3) — 환불이 기록된 취소(`Claim#isSettledCancellation`)의 수량 · 환불액(차감액 없음)을 정산에 더한다.
+  취소 환불도 `due` 산식이라 취소만 앞섰으면 `R = due(취소 뒤 남은 수량)` 이고, 이어서 남은 수량을 다 반품하면 취소 + 반품 환불 합은 결제 총액이다(망원 합).
+  예: A 40,000 · B 10,000 × 2(무료배송) — A 취소 37,000 → B 변심 `due(B,B) 23,000 − due(B) 13,000` = 10,000 → 마지막 B 13,000. 합 60,000.
+  `ReturnRefundPolicyTest` 가 위 주문들에서 앞 k 개 취소 + 나머지 반품의 모든 순서 · 귀책 조합으로 확인한다. 거절된 취소는 보지 않는다.
+- **열린 취소가 있는 주문은 계산 · 정리 판정을 하지 않는다(fail-closed)** — 환불 대기 · 환불 실패 취소(`Claim#isOpenCancellation`)는 환불이 나갈지 모른다.
+  그 주문은 취소 요청이라 반품 경로에 오지 않는다(취소는 출고 전, 반품은 배송 완료 뒤). 정산된 취소 + 반품이 주문 수량을 넘거나 취소 뒤 남은 수량이 없어도 데이터 이상이다.
 - **환불액이 0 이하면 승인을 거부한다**(사용자 결정, B2 에서 409 오류 코드) — 소액 변심 반품의 재부과가 상품 금액보다 크거나 차감액이 정책 금액 이상인 경우다.
   B1 정책은 `Refund#isPayable()` 로 드러낸다. 도메인 `Claim#approveReturn(order, paymentId, refund, restock, memberId, now, lease)` 는 `Refund` 하나에서 환불액(정책 − 차감) ·
   차감액 · 통화 · 귀책(B2c — `Refund#fault`, 계산에 쓴 귀책)을 꺼내고(0 이하는 `Refund#toMoney` 가 거부), 주문 통화 · 결제 총액 · 항목을 대조하며, 다음 시각을 `now + lease` 로 둔다(`requestCancellation` 과 대칭).
