@@ -690,7 +690,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   "삭제됐거나 없는 상품입니다" 와 목록으로 돌아가기(`not-found.tsx`)다. 401 · 403 은 `AccessNotice`, 그 밖은 다시 불러오기다.
 - 보이는 것 — 기본 정보(판매 상태 · 노출 · 판매가 · 정가 · 1회 최대 수량 · 카테고리 · 요약), 옵션(영문 이름이 있으면 `이름 / 영문`(#707), 은퇴 그룹 · 값은 "(사용 안 함)", 날짜는 `title`),
   SKU(옵션 조합 이름 · 추가금 · 판매 상태 · 무게 · HS 코드, 판매 종료 SKU 는 흐리게, 은퇴 옵션이 섞이면 표시), 이미지 · 영상(영상은 포스터 + `video`, `preload="none"`),
-  프리오더(발송 예정일 — 날짜만이라 시간대 변환 없이 `formatLocalDate`) · 맞춤 제작(소요 일수 · 안내 · 입력 항목과 범위), 상세 설명.
+  프리오더(발송 예정일 — 날짜만이라 시간대 변환 없이 `formatLocalDate`) · 맞춤 제작(소요 일수 · 안내 · 입력 항목과 범위), 상세 콘텐츠(블록 유형 · 제목 · 이미지 수 요약, #826), 상세 설명.
   고객 기능 플래그와 상관없이 저장된 값 그대로다.
 - **아이디 · 코드 원문을 보이지 않는다(#305)** — 상태 · 유형은 서버 `name`, SKU 는 아이디 대신 옵션 조합 이름(그룹 진열 순서, 옵션 없는 SKU 는 "기본", 목록에 없는 값은 "알 수 없는 옵션"),
   카테고리는 어드민 카테고리 트리의 경로 이름(대표를 맨 앞, 트리에 없으면 "찾을 수 없는 카테고리", 트리를 못 읽어도 상세는 보인다). 버전 · 등록자 · 맞춤 항목 키는 그리지 않는다.
@@ -721,7 +721,8 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 ### 상품 섹션 수정 (`/products/[productId]/edit/{section}`, #29 · BE #9 후속)
 
 - 섹션마다 화면 하나다 — `pricing`(`PUT .../pricing`, #553) · `categories`(`PUT .../categories`, #535) · `images`(`PUT .../images`, #560) ·
-  `options`(옵션 · SKU, 아래) · `custom-order`(`PUT .../custom-order`, #580). 상세 위 "○○ 수정" 링크(`productSectionHref`)로 들어온다.
+  `options`(옵션 · SKU, 아래) · `custom-order`(`PUT .../custom-order`, #580) · `content-blocks`(`PUT .../content-blocks`, #826 · BE #810, 아래).
+  상세 위 "○○ 수정" 링크(`productSectionHref`)로 들어온다.
   1회 최대 수량 · 프리오더를 고치는 API 는 아직 없어 화면도 없다(상세가 "준비 중" 으로 알린다).
 - 페이지는 `ProductEditGate`(서버 컴포넌트)로 상세를 읽어 폼에 넘긴다(없음 → not-found, 403 → `AccessNotice`, 실패 → 다시 불러오기). 카테고리는 트리도 서버에서 함께 읽는다.
 - **공통 저장** — `lib/product/use-section-save.ts`(`useSectionSave`) · `section.ts`(`sectionFailure`) · `components/product/SectionEditFrame`(`SectionForm`).
@@ -734,6 +735,11 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   기존 이미지를 빼면 같은 칸이 업로드 칸이 된다. 영상은 보내지 않아도 남는다(안내). 올리는 중에는 저장을 막는다.
 - **맞춤 제작** — 사용 여부 · 안내(줄바꿈 허용) · 소요일 · 입력 항목(키 · 이름 · 숫자/글자 · 단위 · 최소 · 최대 · 증분 · 도움말 · 필수, 위 · 아래로 순서).
   **저장한 항목의 키는 읽기 전용이다** — 주문이 키로 입력값을 남긴다. 바꾸려면 지우고 새로 더한다. 글자 입력은 최대 글자 수(1~500)만 보낸다.
+- **상세 콘텐츠**(`ProductContentBlocksEditForm` · `ContentBlockFields`, 규칙 `lib/product/content-blocks.ts`) — 제작 공정 · 소재 · 체형별 착용 정보 블록 전체 교체(최대 10개, 위 · 아래 버튼으로 순서, 같은 유형 여러 번 가능).
+  블록마다 한 · 영 제목(1~60 · 영문은 비우면 `null`) · 본문 HTML(5000자, 저장할 때 서버가 정제 — 정제됐으면 응답 `sanitized` 로 상세가 `?sanitized=blocks` 안내를 한 번 띄운다) · 이미지(이 상품의 **추가(GALLERY) 이미지**만 체크 목록으로, 4장까지, 고른 순서가 노출 순서, 갤러리가 비면 이미지 수정 링크) ·
+  체형별 착용 정보면 모델 키(100~250) · 착용 사이즈 · 한 · 영 메모. **`fit` 은 FIT 블록에만 보낸다** — 유형을 바꿔도 입력은 폼에 남지만 FIT 가 아니면 싣지 않는다(`PRODUCT_005` 방지). 블록 아이디는 저장마다 새로 발급돼 화면 key 는 따로 쓴다.
+  **저장 응답이 편집용 상세가 아니다**(`{productId, version, contentBlocks, sanitized}`) — `useSectionSave<Saved>` 가 응답 모양을 받고, 폼 틀은 `SectionState` 만 읽는다. 오류: 칸 검증 `PRODUCT_EDIT_115~123` 은 그 블록 칸에(`blocks.0.title`),
+  `PRODUCT_005`(유형 ↔ 착용 정보) · `PRODUCT_006`(갤러리가 아닌 이미지 — 이미지 수정에서 지우거나 대표로 바꾼 경우)는 폼 전체 문구, 409 `PRODUCT_010` 은 공통 "최신 내용 불러오기". 코드 원문은 화면에 내지 않는다. 멱등 키는 다른 섹션과 같이 없다(버전 전체 교체).
 - **옵션 · SKU**(`ProductOptionsEditor` · `ProductSkuPanels`) — 한 화면에 따로 저장하는 폼 넷이다. 저장마다 버전이 바뀌므로 **한 번에 한 폼만** 고친다(고치는 중인 폼 밖은 잠근다,
   `option-panel.ts`). 저장 · 다시 읽기 뒤 모든 폼이 새 상세로 다시 그려지고 화면에 남는다.
   - 옵션 이름 · 순서(`PUT .../options`, #576) — 은퇴 행까지 기존 그룹 · 값 전체, 더하거나 빼지 않는다.

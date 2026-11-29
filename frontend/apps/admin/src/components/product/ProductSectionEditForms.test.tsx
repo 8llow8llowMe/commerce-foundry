@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CategoryNode } from '@/lib/category/types';
 import { adminProduct } from '@/lib/product/test-fixtures';
 import { ProductCategoriesEditForm } from './ProductCategoriesEditForm';
+import type { AdminContentBlock, AdminProductMedia } from '@/lib/product/detail';
+import { ProductContentBlocksEditForm } from './ProductContentBlocksEditForm';
 import { ProductCustomOrderEditForm } from './ProductCustomOrderEditForm';
 import { ProductImagesEditForm } from './ProductImagesEditForm';
 import { ProductPricingEditForm } from './ProductPricingEditForm';
@@ -64,5 +66,107 @@ describe('섹션 수정 화면(#29)', () => {
     expect(html).toMatch(/<input(?=[^>]*value="chest")(?=[^>]*readOnly="")[^>]*>/);
     expect(html).toContain('입력 항목 1개');
     expect(html).toMatch(saveDisabled);
+  });
+
+  describe('상세 콘텐츠(#826)', () => {
+    const gallery = (imageId: string): AdminProductMedia => ({
+      imageId,
+      imageType: { code: 'GALLERY', name: '추가', description: '' },
+      url: `https://img.test/${imageId}.jpg`,
+      width: 800,
+      height: 800,
+      altText: null,
+      displayOrder: 2,
+      posterUrl: null,
+    });
+    const block = (patch: Partial<AdminContentBlock>): AdminContentBlock => ({
+      blockId: '7001',
+      type: { code: 'CRAFT', name: '제작 공정', description: '' },
+      displayOrder: 1,
+      title: '손바느질 깃',
+      titleEn: null,
+      bodyHtml: '<p>본문</p>',
+      bodyHtmlEn: null,
+      images: [],
+      fit: null,
+      ...patch,
+    });
+    const render = (product = adminProduct()) =>
+      renderToStaticMarkup(<ProductContentBlocksEditForm product={product} />);
+
+    it('블록이 없으면 안내하고 더하기만 있다 — 저장은 막혀 있다', () => {
+      const html = render();
+      expect(html).toContain('등록된 상세 콘텐츠가 없습니다.');
+      expect(html).toContain('상세 콘텐츠 0개 (10개까지)');
+      expect(html).toContain('상세 콘텐츠 더하기');
+      expect(html).toMatch(saveDisabled);
+      expect(html).toContain('저장할 때 허용되지 않은 태그');
+    });
+
+    it('갤러리가 비면 이미지 수정으로 안내한다 — 대표 · 영상은 고르는 목록에 없다', () => {
+      const html = render(adminProduct({ contentBlocks: [block({})] }));
+      expect(html).toContain('고를 수 있는 추가 이미지가 없습니다.');
+      expect(html).toContain(`href="/products/${adminProduct().productId}/edit/images"`);
+      expect(html).not.toContain('thumb.jpg');
+    });
+
+    it('갤러리 썸네일을 체크 목록으로 보이고 고른 순서를 표시한다', () => {
+      const html = render(
+        adminProduct({
+          images: [...adminProduct().images, gallery('601'), gallery('602'), gallery('603')],
+          contentBlocks: [block({ images: [gallery('602'), gallery('601')] })],
+        }),
+      );
+      expect(html).toContain('src="https://img.test/601.jpg"');
+      expect(html).toContain('이미지 (선택, 2 / 4장');
+      expect(html).toContain('1번째');
+      expect(html).toContain('2번째');
+      expect(html).toContain('고르기');
+      expect(html).not.toContain('src="https://img.test/clip.mp4"');
+    });
+
+    it('유형은 한글 이름으로 고르고 FIT 블록에만 착용 정보 칸이 있다', () => {
+      const plain = render(adminProduct({ contentBlocks: [block({})] }));
+      for (const label of ['제작 공정', '소재', '체형별 착용 정보']) {
+        expect(plain).toContain(`>${label}</option>`);
+      }
+      expect(plain).not.toContain('착용 정보 (모델이 입은 모습)');
+      expect(plain).not.toContain('>FIT<');
+
+      const fit = render(
+        adminProduct({
+          contentBlocks: [
+            block({
+              type: { code: 'FIT', name: '체형별 착용 정보', description: '' },
+              fit: { modelHeightCm: 165, wornSize: 'M', note: '한 치수 크게', noteEn: null },
+            }),
+          ],
+        }),
+      );
+      expect(fit).toContain('착용 정보 (모델이 입은 모습)');
+      expect(fit).toContain('value="165"');
+      expect(fit).toContain('value="한 치수 크게"');
+    });
+
+    it('순서 바꾸기 · 지우기 버튼에 이름이 있고 처음 · 끝은 막는다', () => {
+      const html = render(
+        adminProduct({
+          contentBlocks: [block({ blockId: '1' }), block({ blockId: '2', title: '두 번째' })],
+        }),
+      );
+      expect(html).toMatch(
+        /<button(?=[^>]*disabled="")(?=[^>]*aria-label="상세 콘텐츠 1 위로 옮기기")[^>]*>/,
+      );
+      expect(html).toMatch(
+        /<button(?=[^>]*disabled="")(?=[^>]*aria-label="상세 콘텐츠 2 아래로 옮기기")[^>]*>/,
+      );
+      expect(html).toContain('aria-label="상세 콘텐츠 2 지우기"');
+    });
+
+    it('블록이 10개면 더하기를 막는다', () => {
+      const ten = Array.from({ length: 10 }, (_, i) => block({ blockId: `${i + 1}` }));
+      const html = render(adminProduct({ contentBlocks: ten }));
+      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>상세 콘텐츠 더하기<\/button>/);
+    });
   });
 });

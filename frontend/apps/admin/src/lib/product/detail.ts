@@ -71,6 +71,33 @@ export type AdminCustomOrderField = {
   displayOrder: number;
 };
 
+/** 착용 정보(`ProductContentBlockFitAdminItem`) — FIT 블록에만 있다 */
+export type AdminContentBlockFit = {
+  /** 모델 키(cm) */
+  modelHeightCm: number;
+  /** 모델이 입은 사이즈 표시 문자열(옵션 아이디가 아니다) */
+  wornSize: string;
+  note: string | null;
+  noteEn: string | null;
+};
+
+/**
+ * 상세 콘텐츠 블록(`ProductContentBlockAdminItem`, BE #810) — 배열 순서가 노출 순서다. 두 언어를 모두 낸다.
+ * `bodyHtml` 은 서버가 정제해 저장한 값이고, `images` 는 고른 순서의 이 상품 갤러리 이미지(지운 이미지는 빠진다).
+ */
+export type AdminContentBlock = {
+  blockId: string;
+  /** CRAFT · MATERIAL · FIT */
+  type: CodeName;
+  displayOrder: number;
+  title: string;
+  titleEn: string | null;
+  bodyHtml: string | null;
+  bodyHtmlEn: string | null;
+  images: AdminProductMedia[];
+  fit: AdminContentBlockFit | null;
+};
+
 /** `ProductDetailAdminResponse` */
 export type AdminProductDetail = {
   productId: string;
@@ -98,6 +125,7 @@ export type AdminProductDetail = {
   skus: AdminSku[];
   images: AdminProductMedia[];
   customOrderFields: AdminCustomOrderField[];
+  contentBlocks: AdminContentBlock[];
 };
 
 export type ProductDetailLoad =

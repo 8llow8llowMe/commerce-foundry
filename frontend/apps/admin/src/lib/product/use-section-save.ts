@@ -11,7 +11,11 @@ import { VERSION_MISSING } from './update';
 
 export type SectionBusy = 'saving' | 'reloading' | null;
 
-export type SectionSave = {
+/**
+ * `Saved` 는 저장 응답 모양이다 — 대부분 편집용 상세지만, 상세 콘텐츠 블록 저장(#826)은
+ * `{productId, version, contentBlocks, sanitized}` 만 돌려준다.
+ */
+export type SectionSave<Saved = AdminProductDetail> = {
   errors: FormErrors;
   errorsOf: (key: string) => string[];
   /** 충돌 · 결과 모름 — 오류 요약에 "최신 내용 불러오기" 를 낸다 */
@@ -28,18 +32,21 @@ export type SectionSave = {
    */
   save: <Body>(
     build: (version: number) => { ok: true; request: Body } | { ok: false; errors: FormErrors },
-    send: (request: Body) => Promise<AdminProductDetail>,
+    send: (request: Body) => Promise<Saved>,
   ) => Promise<void>;
   /** 상세를 다시 읽어 `onReloaded` 로 넘긴다(입력은 최신 값으로 바뀐다) */
   reloadLatest: () => Promise<void>;
 };
+
+/** 폼 틀(`SectionForm` · `SectionErrors`)이 읽는 상태 — 저장 응답 모양과 상관없다 */
+export type SectionState = Omit<SectionSave<unknown>, 'save'>;
 
 /**
  * 상품 섹션 저장의 공통 상태(#29). 상품(`product`)은 부르는 쪽이 들고 있다 — 옵션 · SKU 화면은 여러 폼이 같은 상품을 나눠 쓴다.
  * 401 은 폼을 지키고 다시 로그인하라고 알리고, 403 은 `forbidden`(화면이 `AccessNotice`), 없는 상품은 목록으로 보낸다.
  * 저장이 끝나도(`onSaved`) 바쁨 표시를 풀지 않는 쪽은 부르는 쪽이 고른다 — 상세로 옮기는 화면은 옮길 때까지 버튼을 막아 둔다.
  */
-export function useSectionSave({
+export function useSectionSave<Saved = AdminProductDetail>({
   product,
   onSaved,
   onReloaded,
@@ -47,11 +54,11 @@ export function useSectionSave({
   ...failureOptions
 }: {
   product: AdminProductDetail;
-  onSaved: (saved: AdminProductDetail) => void;
+  onSaved: (saved: Saved) => void;
   onReloaded: (latest: AdminProductDetail) => void;
   /** 성공 뒤 다른 화면으로 옮긴다 — 옮길 때까지 버튼을 막아 둔다 */
   keepBusyAfterSave?: boolean;
-} & SectionFailureOptions): SectionSave {
+} & SectionFailureOptions): SectionSave<Saved> {
   const router = useRouter();
   const [errors, setErrors] = useState<FormErrors>({});
   const [reload, setReload] = useState(false);
@@ -71,7 +78,7 @@ export function useSectionSave({
     setReload(false);
   };
 
-  const save: SectionSave['save'] = async (build, send) => {
+  const save: SectionSave<Saved>['save'] = async (build, send) => {
     if (submitting.current) return;
     if (product.version === null) {
       showErrors({ form: [VERSION_MISSING] });

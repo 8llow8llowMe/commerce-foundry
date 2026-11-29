@@ -98,6 +98,7 @@ export function adminProduct(overrides: Partial<AdminProductDetail> = {}): Admin
       },
     ],
     customOrderFields: [],
+    contentBlocks: [],
     ...overrides,
   };
 }

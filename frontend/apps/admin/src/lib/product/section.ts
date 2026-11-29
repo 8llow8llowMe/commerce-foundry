@@ -17,7 +17,8 @@ import { UPDATE_CONFLICT, UPDATE_UNKNOWN, type UpdateFailure } from './update';
 // 응답은 모두 편집용 상세(`ProductDetailAdminResponse`)라 다음 저장은 응답의 `version` 으로 한다. 멱등 키는 없다 —
 // 결과를 모르는 실패 뒤 같은 버전으로 다시 보내면 반영됐을 때 409 라 두 번 쓰이지 않는다(그래도 자동으로 다시 보내지 않는다).
 
-export type ProductSection = 'pricing' | 'categories' | 'images' | 'options' | 'custom-order';
+export type ProductSection =
+  'pricing' | 'categories' | 'images' | 'options' | 'custom-order' | 'content-blocks';
 
 /** 섹션 수정 화면 주소. 기본 정보는 `productEditHref`(`/edit`) 다 */
 export const productSectionHref = (productId: string, section: ProductSection) =>
@@ -34,6 +35,8 @@ export const optionRetirementsPath = (productId: string) =>
   `${adminProductPath(productId)}/option-retirements`;
 export const productCustomOrderPath = (productId: string) =>
   `${adminProductPath(productId)}/custom-order`;
+export const productContentBlocksPath = (productId: string) =>
+  `${adminProductPath(productId)}/content-blocks`;
 
 /**
  * 버전이 어긋났다 — 상품 섹션은 `PRODUCT_010`, SKU · 옵션 은퇴는 `SKU_ADMIN_002`.

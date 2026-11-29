@@ -125,9 +125,58 @@ describe('ProductDetailView', () => {
   it('구역별 수정 화면으로 가는 링크를 단다(#29)', () => {
     const html = render(adminProduct());
     const id = adminProduct().productId;
-    for (const section of ['pricing', 'categories', 'images', 'options', 'custom-order']) {
+    for (const section of [
+      'pricing',
+      'categories',
+      'images',
+      'options',
+      'custom-order',
+      'content-blocks',
+    ]) {
       expect(html).toContain(`href="/products/${id}/edit/${section}"`);
     }
+    expect(html).toContain('>상세 콘텐츠 수정<');
     expect(html).toContain(`href="/products/${id}/edit"`);
+  });
+
+  it('상세 콘텐츠가 없으면 없다고 알린다(#826)', () => {
+    expect(render()).toContain('등록된 상세 콘텐츠가 없습니다.');
+  });
+
+  it('상세 콘텐츠는 순서대로 유형 · 제목 · 이미지 수를 요약하고 코드 · 아이디 원문은 보이지 않는다(#826)', () => {
+    const media = adminProduct().images[0]!;
+    const html = render(
+      adminProduct({
+        contentBlocks: [
+          {
+            blockId: '7001',
+            type: { code: 'CRAFT', name: '제작 공정', description: '' },
+            displayOrder: 1,
+            title: '손바느질 깃',
+            titleEn: null,
+            bodyHtml: null,
+            bodyHtmlEn: null,
+            images: [media, media],
+            fit: null,
+          },
+          {
+            blockId: '7002',
+            type: { code: 'FIT', name: '체형별 착용 정보', description: '' },
+            displayOrder: 2,
+            title: '착용 모습',
+            titleEn: null,
+            bodyHtml: null,
+            bodyHtmlEn: null,
+            images: [],
+            fit: { modelHeightCm: 165, wornSize: 'M', note: null, noteEn: null },
+          },
+        ],
+      }),
+    );
+    expect(html).toMatch(
+      /제작 공정 · 손바느질 깃 · 이미지 2장<\/li><li>체형별 착용 정보 · 착용 모습<\/li>/,
+    );
+    expect(html).not.toContain('등록된 상세 콘텐츠가 없습니다.');
+    for (const raw of ['7001', '7002', '>CRAFT<', '>FIT<']) expect(html).not.toContain(raw);
   });
 });
