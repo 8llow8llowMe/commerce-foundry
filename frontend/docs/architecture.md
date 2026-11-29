@@ -425,6 +425,13 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   무료배송 판정 기준(할인 후 상품 합계)도 주문서에서 정해진다.
 - 금액은 `formatMoney(money, locale)` 로 정책 통화 그대로 보인다(환산하지 않는다).
 
+### 8-0. 상품 상세 콘텐츠 블록 (#60 · BE #810)
+
+- 상품 상세 응답의 `contentBlocks`(제작 공정 · 소재 · 체형별 착용 정보, `backend/docs/api-design-guide.md` §2-21)를 구매 영역 아래 · 룩 위에 서버 순서대로 그린다(`ProductContentBlocks`).
+  **상세 구성은 블록 유무로만 갈린다** — 가격으로 나누지 않는다. 블록이 없으면(빈 배열 · 필드 없음) 아무것도 그리지 않아 룩이 구매 영역 바로 아래로 와서 스타일링 조합으로 구매를 이끈다.
+- 언어는 서버가 `Accept-Language` 로 골라 준다. `bodyHtml` 은 서버 정제값이어도 서버 컴포넌트에서 `sanitizeProductHtml` 을 다시 거친 뒤 넣고, 제목 · 유형 이름 · 착용 메모는 텍스트로만 그린다.
+- 착용 정보(`fit`)는 모델 키 · 착용 사이즈 사실 줄(`dl`)과 메모로 보인다. 블록 이미지는 4:5 고정 · `altText` 를 `alt` 로(없으면 빈 alt, 섹션이 제목으로 문맥을 준다) · 영상은 거른다.
+
 ### 8-1. 상품 사이즈표 (#218 · BE #216)
 
 - 상품 상세는 `GET /api/v1/products/{id}/size-chart` 를 상품 · 배송비 안내와 **함께** 읽는다(`loadSizeChart`). 표가 없거나(null) 실패하면 null 이고 상품 화면을 막지 않는다.

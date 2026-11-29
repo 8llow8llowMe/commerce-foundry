@@ -277,6 +277,11 @@ export const en: Dictionary = {
       required: 'required',
       optional: 'optional',
     },
+    contentBlocks: {
+      modelHeight: 'Model height',
+      heightValue: '{height} cm',
+      wornSize: 'Size worn',
+    },
   },
   home: {
     craftOverview: 'Full view',

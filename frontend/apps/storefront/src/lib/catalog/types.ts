@@ -125,6 +125,37 @@ export type CustomOrder = {
   fields: CustomOrderField[];
 };
 
+// 상품 상세 콘텐츠 블록 — 제작 공정 · 소재 · 체형별 착용 정보(BE #810, api-design-guide §2-21).
+// 상세 구성은 가격이 아니라 블록 유무로 달라진다. 언어는 서버가 Accept-Language 로 골라서 준다.
+
+/** 블록 유형 메타데이터. code 는 CRAFT · MATERIAL · FIT 이지만 새 유형이 와도 그리도록 string 으로 받는다 */
+export type ContentBlockType = {
+  code: string;
+  /** 서버가 로케일로 고른 이름 — 섹션 소제목에 그대로 쓴다 */
+  name: string;
+  description: string | null;
+};
+
+/** 체형별 착용 정보(FIT 블록). 평문이다 */
+export type ContentBlockFit = {
+  modelHeightCm: number;
+  /** 옵션 아이디가 아니라 표시 문자열(예: `M`) */
+  wornSize: string;
+  note: string | null;
+};
+
+export type ProductContentBlock = {
+  type: ContentBlockType;
+  /** 평문 — 텍스트 노드로만 그린다 */
+  title: string;
+  /** 서버가 정제해 저장한 값이지만 sanitizeProductHtml 을 다시 거쳐 넣는다 */
+  bodyHtml: string | null;
+  /** 상세 갤러리에서 고른 이미지, 운영자가 고른 순서. mediaType 은 IMAGE 만 온다 */
+  images: ProductImage[];
+  /** FIT 블록이 아니면 null */
+  fit: ContentBlockFit | null;
+};
+
 export type ProductDetail = {
   productId: string;
   name: string;
@@ -148,6 +179,8 @@ export type ProductDetail = {
   customOrder: CustomOrder | null;
   /** 프리오더 상품이 아니거나 스토어 기능이 꺼져 있으면 null */
   preorder: Preorder | null;
+  /** 노출 순서의 콘텐츠 블록. 블록이 없으면 빈 배열이고, 필드가 없는 구버전 서버 응답은 빈 배열로 다룬다 */
+  contentBlocks?: ProductContentBlock[];
 };
 
 // GET /api/v1/products/{productId}/looks — 이 상품이 들어간 보이는 룩(Shop the Look, BE #62).

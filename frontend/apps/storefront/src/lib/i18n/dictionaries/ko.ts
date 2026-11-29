@@ -308,6 +308,13 @@ export const ko = {
       required: '필수',
       optional: '선택',
     },
+    /** 상세 콘텐츠 블록(#60) — 블록 제목 · 유형 이름은 운영 데이터라 서버 값을 쓰고, 착용 정보 줄 라벨만 둔다 */
+    contentBlocks: {
+      modelHeight: '모델 키',
+      /** {height}: cm 단위 정수 */
+      heightValue: '{height}cm',
+      wornSize: '착용 사이즈',
+    },
   },
   home: {
     /** 05 Craft 확대에서 전신으로 돌아가기 */
