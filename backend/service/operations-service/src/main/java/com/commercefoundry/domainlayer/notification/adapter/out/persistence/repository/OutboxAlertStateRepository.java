@@ -14,4 +14,9 @@ public interface OutboxAlertStateRepository extends JpaRepository<OutboxAlertSta
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "0"))
     @Query("select s from OutboxAlertStateEntity s where s.source = :source")
     Optional<OutboxAlertStateEntity> findLocked(String source);
+
+    /** 결제 outbox 원천(#477 A3b) — 기존 호출부 호환. */
+    default Optional<OutboxAlertStateEntity> findLocked() {
+        return findLocked("PAYMENT");
+    }
 }
