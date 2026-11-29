@@ -1129,6 +1129,34 @@
     comment on column product.reorder_suggestion.uncertainties is
         '불확실성 코드 쉼표 목록 (선언 순서, 없으면 빈 문자열)';
 
+    create table product.restock_alert_subscription (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        member_id bigint not null,
+        sku_id bigint not null,
+        primary key (id),
+        constraint uk_restock_alert_subscription_member_id_sku_id unique (member_id, sku_id)
+    );
+
+    comment on table product.restock_alert_subscription is
+        '고객 재입고 알림 신청 (회원 × SKU 하나)';
+
+    comment on column product.restock_alert_subscription.id is
+        '재입고 알림 신청 아이디 (Snowflake)';
+
+    comment on column product.restock_alert_subscription.created_at is
+        '생성 시각';
+
+    comment on column product.restock_alert_subscription.updated_at is
+        '수정 시각';
+
+    comment on column product.restock_alert_subscription.member_id is
+        '신청한 회원 아이디 (외부 FK: auth-service 회원 id)';
+
+    comment on column product.restock_alert_subscription.sku_id is
+        'SKU 아이디 (FK: sku.id)';
+
     create table product.shedlock (
         name varchar(64) not null,
         lock_until timestamp(6) with time zone not null,
@@ -1804,6 +1832,9 @@
 
     create index idx_product_size_chart_template_id
        on product.product_size_chart (template_id);
+
+    create index idx_restock_alert_subscription_sku_id
+       on product.restock_alert_subscription (sku_id);
 
     create index idx_size_chart_draft_product_id_id
        on product.size_chart_draft (product_id, id);
