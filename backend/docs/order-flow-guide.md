@@ -94,6 +94,20 @@ RETURN_REQUESTED ──▶ DELIVERED (반품 정리 — 열린 반품 없이 일
   `delivered_at` 은 자동 구매 확정(#18 PR-C)의 기준이고 `idx_orders_status_delivered_at_id(status, delivered_at, id)` 로 읽는다.
   두 칸이 생기기 전에 배송 중 · 배송 완료가 된 주문은 **배포 전 운영 SQL(PR 본문)** 로 상태 이력 시각을 채운다 — 채우지 못한 행은 null 로 남을 수 있어
   상태와 묶는 check 를 두지 않는다.
+- **출고 보류 취소가 있으면 주문 상태와 무관하게 출고 · 진행하지 않는다** (#695 PR-1) — 판정은 `Claim#holdsFulfillment()`: 열린 취소(환불 대기 `REQUESTED` · 환불 실패
+  `REFUND_FAILED`)이거나 정리 불가로 닫힌 취소(`RESTORATION_FAILED` + `ORDER_STATUS_UNEXPECTED`, 상수 `Claim.ORDER_STATUS_UNEXPECTED` — 엔진의
+  `OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED` 와 같은 값을 `ClaimTest` 가 대조)다. 정상 흐름에서는 이런 취소의 주문이 취소 요청에 머물러 이미 막히지만, 엔진 밖 변경
+  (운영 SQL 로 주문 상태를 고침)이나 회귀로 주문이 결제 완료 · 제작 중 · 상품 준비중에 있으면 **환불된 수량이 출고될 수 있어** 상태와 따로 본다.
+  - 출고 반영(`OrderFulfillmentProcessor#ship`): 상품 준비중 → 배송 중을 **실제로 바꿀 때만** 묻는다 — 이미 출고된 뒤의 재요청 200(멱등)은 그대로다. 보류면 409 `ORDER_020` 이고
+    상태 이름 자리가 "환불 확인 필요"다(`OrderFulfillmentProcessor.FULFILLMENT_HOLD_STATUS_NAME`). 판정 순서는 상태 020 → 보류 020 → 시각 400 → 저장이다.
+  - 어드민 상태 변경(`OrderAdminProcessor#changeStatus`, 단건 PATCH · 일괄이 같은 메서드): 목표가 제작 중 · 상품 준비중이면 같은 판정으로 409 `ORDER_020`(같은 문구)이다.
+    정책 판정(023 · 024 · 표 밖 020 · 배송 완료 사유 027) 뒤, 이미 목표 상태(200 그대로)면 묻지 않는다. 배송 중 → 배송 완료는 이미 나간 물건이라 막지 않는다.
+  - 질의는 `ClaimRepositoryPort#existsFulfillmentHoldingCancellation(orderId)` 한 번(항목 없음, `uk_claim_order_id_request_key` 앞 열 order_id)이고 상태 집합 ·
+    코드는 도메인(`Claim.openCancellationStatuses()` · `Claim.ORDER_STATUS_UNEXPECTED`)이 준다 — 영속 계약(`ClaimCancellationPersistenceContract`, H2 · PostgreSQL)이 주문마다
+    질의 결과 = 도메인 판정을 대조한다. 잠그지 않는다 — 판정 뒤 취소 접수 · 정리가 먼저 커밋하면 주문 버전 비교(409 `ORDER_025`)가 가른다.
+  - 반품의 같은 실패(반품 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)는 넣지 않는다 — 반품은 이미 출고된 주문이라 출고와 무관하고 수습은 별도 이슈다.
+  - 보류를 푸는 길은 클레임을 정리하는 것뿐이다. 정리 불가 취소의 어드민 수습 API 는 #695 PR-3 예정이고, 그 전에는 개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가
+    수습 (#695)")을 따른다. **`orders.status` 를 SQL 로 고쳐 풀지 않는다** — 이 판정은 주문 상태를 보지 않으므로 고쳐도 풀리지 않고 돈 · 주문 · 재고만 더 갈라진다.
 - 맞춤 제작 상품은 **제작 착수 후 단순 변심 취소 불가**가 일반적이다 — 정책 문구와 함께 스토어 설정으로 둔다.
 - 상태 변경 이력은 `order_status_history` 에 남긴다 (언제, 누가, 이전 → 이후, 사유). 어드민이 바꾼 것은 관리자 ID 를 남긴다.
 
@@ -285,6 +299,7 @@ PR 분할과 이 절의 범위:
 - **정리 불가 경보 (PR-4 머지 조건 ②)** — 환불 확정 반영(tx2)이 취소 클레임을 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)` 로 닫으면(주문이 취소 요청에 갇혀 출고 보류)
   파이프라인이 고정 표지 ERROR 로그 `CANCELLATION_UNSETTLED … claimId=…, orderId=…, paymentId=…, partial=…`(아이디만)와 카운터
   `commerce.order.cancellation.unsettled.total{scope=partial|full}`(`CancellationMetricsAdapter`, 없으면 무시 · 실패 삼킴)를 남긴다. 0 이 아니면 경보한다. 수습 절차는 #695 다.
+  그 주문은 #695 PR-1 부터 주문 상태와 무관하게 출고 · 제작 중 · 상품 준비중 전환이 409 `ORDER_020`(환불 확인 필요)이다(§1-1 "출고 보류 취소").
 - **판정 · 오류 코드 정리** — `ORDER_047`(400 항목 무효) · `048`(409 수량 초과) · `049`(409 키 재사용 · 예약 키) · `050`(409 환불 0 이하) · `051`(409 환불액 변경) ·
   `056`(409 부분 취소 불가 결제수단 — "이 결제수단은 일부 취소가 안 됩니다. 전체 취소하거나 고객센터에 문의해 주세요."), 기존 `001` · `020` · `025` · `033` · `034`
   (이미 취소에 잡힌 수량이 int 를 넘음 · 정책 거부 — 데이터 이상) · `035` · `055`.
@@ -329,7 +344,9 @@ PR 분할과 이 절의 범위:
 - 취소의 016 을 막힘으로 바꾸면서 진짜 거절(`REJECTED` · `VOIDED` 원장 — payment 가 016 으로 답한다)도 처리 상황은 `REFUND_WAITING` 으로 보인다 — 다시 시도는 같은
   016 이라 무해하고, 운영자는 결제 관리 화면을 확인한 뒤 취소 거절(A4, 무환불 판정 필요) 또는 기한 뒤 수동 확정으로 닫는다.
 - 정리 불가(`ORDER_STATUS_UNEXPECTED`)의 수습은 [#695](https://github.com/8llow8llowMe/commerce-foundry/issues/695) 다 — 경보만 있고 자동 수습은 없다. 그동안 그 주문은
-  취소 요청에 남아 출고가 보류되고 고객 화면은 "취소 처리 중"이다.
+  취소 요청에 남아 출고가 보류되고 고객 화면은 "취소 처리 중"이다. PR-1 이 **주문 상태와 무관한 출고 · 진행 차단**을 더했다(§1-1 "출고 보류 취소") — 운영 SQL 로 주문 상태를
+  바꿔도 출고되지 않는다. 어드민 수습 API(주문 정리)는 PR-3 예정이고, 그 전에는 개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")이다.
+  어드민 상세의 `nextStatuses` 는 보류를 보지 않는다 — 보류 주문도 상품 준비중 버튼이 보이고 누르면 409 `ORDER_020`(환불 확인 필요)이다.
 - 상세 `partialCancelable` 은 결제수단을 보지 않는다(위 "고객 API") — 일부 취소가 안 되는 결제수단의 주문은 버튼이 보이고 미리보기에서 409 `ORDER_056` 을 받는다.
 - 환불 미리보기도 게이트웨이 `ORDER_WRITE` 버킷(분당 12)을 쓴다 — 주문서 미리보기처럼 따로 세려면 게이트웨이 `RateLimitPolicy` 에 경로를 더한다(후속).
 - 반품 산식은 열린 취소가 있는 주문만 계산하지 않는다(PR-3 — 정산된 취소는 합산). 열린 취소는 주문이 취소 요청이라 반품 경로에 오지 않으므로 운영 흐름에서는 닿지 않는다.
@@ -1125,7 +1142,7 @@ outbox 이벤트로 하지 않는다 — 출고할 수 있는지를 운영자가
 |------------|---------------|
 | 200 | 응답 `status` 와 상관없이 반영 완료(등록 `order_synced=true` · 배송 완료 `completion_pending=false`). 멱등 재요청도 200 이다. `status` 는 판정용이 아니라 정보다 — 출고 응답의 `status` 가 `DELIVERED` 이상(구매 확정 · 반품 포함)이어도 송장은 자동으로 맞추지 않고 경고만 남긴다 |
 | 400 `ORDER_159` · `160` · `161`(시각 범위 · 순서) | 보낸 시각이 틀렸다 — 등록이면 대기 송장 행을 지우고, 배송 완료면 송장을 직전 상태로 되돌리고(되돌림 이력 `SYSTEM`) 운영자에게 오류를 낸다(`DELIVERY_016` · `028`). 같은 값으로 다시 보내도 같은 결과다 — 배송 완료는 되돌렸으므로 다시 누르면 그때 시각으로 보낸다 |
-| 404 `ORDER_001` · 409 `ORDER_020`(출고 · 완료할 수 없는 상태 — 취소 요청 · 취소 · 출고 전 등) | 등록이면 대기 송장 행을 지우고 운영자에게 오류를 낸다. 배송 완료면 직전 상태로 되돌리고 오류(`DELIVERY_014` · `027`) |
+| 404 `ORDER_001` · 409 `ORDER_020`(출고 · 완료할 수 없는 상태 — 취소 요청 · 취소 · 출고 전 등. 출고는 상품 준비중이어도 출고 보류 취소가 있으면 020 · 상태 이름 "환불 확인 필요", #695 PR-1 · §1-1) | 등록이면 대기 송장 행을 지우고 운영자에게 오류를 낸다(보류면 "환불 확인 필요 상태라 출고할 수 없습니다." — delivery 코드 변경 없음). 배송 완료면 직전 상태로 되돌리고 오류(`DELIVERY_014` · `027`) |
 | 409 `ORDER_025`(버전 충돌) · 타임아웃 · 5xx · 서킷 오픈 | 행을 남긴다(등록 `order_synced=false`, 배송 완료 `status=DELIVERED` · `completion_pending=true`). 같은 등록 · 완료 요청을 다시 보내면 처음 시각 그대로 다시 보내 order 멱등으로 수렴한다 |
 | 계약과 다른 200(회원 아이디 형식 · 다른 주문 아이디 · 상태 코드 모양 · 성공 봉투 아님) | 행을 남기고(등록 `order_synced=false` · 배송 완료 `completion_pending=true`) error 로그. 다시 보내도 같은 응답이라 **코드 수정 전까지 미반영으로 남는다** |
 
@@ -1171,8 +1188,9 @@ order → delivery 역방향 호출은 두지 않는다(`service-inventory.md` �
 
 - **409 는 `code` 로 나눈다** — 같은 409 라도 `ORDER_020` 은 행을 지우고 `ORDER_025` 는 행을 남긴다. HTTP 상태만 보고 처리하지 않는다.
 - **시각 검증** — order 는 주문을 실제로 바꿀 때만 `shippedAt` · `deliveredAt` 을 지금 시각(order 의 `Clock`)과 견준다. 판정 순서는 404 → 이미 반영(멱등 200) →
-  바꿀 수 없는 상태 409 `ORDER_020` → 범위(지금 − 30일 ~ 지금 + 5분, 밖이면 400 `ORDER_159` · `160`) → 배송 완료가 주문의 출고 시각보다 앞섬(400 `ORDER_161`,
-  같은 시각은 받는다 · 출고 시각이 없는 옛 주문은 보지 않는다) → 저장(409 `ORDER_025`). 이미 반영된 주문의 재시도는 시각을 보지 않는다 — 그 사이 30일이 지나도 200 이다.
+  바꿀 수 없는 상태 409 `ORDER_020` → (출고만) 출고 보류 취소 409 `ORDER_020`(#695 PR-1, §1-1) → 범위(지금 − 30일 ~ 지금 + 5분, 밖이면 400 `ORDER_159` · `160`)
+  → 배송 완료가 주문의 출고 시각보다 앞섬(400 `ORDER_161`, 같은 시각은 받는다 · 출고 시각이 없는 옛 주문은 보지 않는다) → 저장(409 `ORDER_025`). 이미 반영된 주문의
+  재시도는 시각 · 보류를 보지 않는다 — 그 사이 30일이 지나거나 취소 클레임이 생겨도 200 이다.
   미래 5분은 서비스 간 시계 차이, 과거 30일은 택배사 실제 시각 지연 · 밀린 등록의 상한이다 — 먼 미래는 반품 기간 · 자동 구매 확정 시작을 늦추고,
   너무 오래된 배송 완료 시각은 등록 즉시 자동 구매 확정 기간(최대 30일)을 지나 고객이 반품할 틈이 없다.
 - **주문당 송장 1건 (B1 전제)** — 주문당 송장 1건(삭제 · 재등록 포함)은 delivery 가 유니크로 보장하는 전제다. order 는 `deliveryId` 를 저장하지 않으므로(추적 로그만)
@@ -1369,7 +1387,7 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
   | `REFUNDED` | 환불 확정, 재고 복원 대기 | 복원 200 → `COMPLETED`, 종결 409 → `RESTORATION_FAILED`(`PRODUCT_027/028/029/003` — 원격 코드, 환불의 `PAYMENT_*` 와 같은 방식), 클레임 항목이 주문 스냅숏과 안 맞으면 `RESTORATION_DATA_INVALID`, 그 밖 → 백오프 재시도 |
   | `COMPLETED` | 끝 | — |
   | `REFUND_FAILED` | 운영자 확인(#17) — 주문은 `CANCEL_REQUESTED` 그대로 | 같은 원 claim/payment/금액·통화의 확정 환불 성공은 실패 코드보다 우선하여 `REFUNDED`로 반영한다. 두 CAS 소진 뒤에는 A2a 행 잠금 경계를 사용하며, 이미 환불 이후 단계면 복원에 재진입하지 않는다. 어드민 다시 시도(#17 A2b, 기한 안의 `REFUND_UNCONFIRMED` 만) → `REQUESTED`. 대표의 수동 환불 확정(#17 A3, 결제사 거절 · 기한이 지난 `REFUND_UNCONFIRMED`) → `REFUNDED`(+ 주문 잠금 뒤 취소 정리 — 전량 `CANCELED`, 일부 `PAID`, PG 호출 없음). 대표의 취소 거절(#17 A4, 결제사 거절 + payment 무환불 확정) → `REJECTED`(+ 주문 잠금 뒤 이력의 직전 상태, 환불 · 복원 없음) |
-  | `RESTORATION_FAILED` | 운영자 재고 확인(#86) — 주문은 정리된 상태(전량 `CANCELED`, 일부 수량이면 `PAID` 로 돌아간 뒤 진행 중인 상태. `ORDER_STATUS_UNEXPECTED` 면 정리 전 그대로) | 어드민 다시 시도(#17 A2b) → `REFUNDED`(정리를 다시 부르지 않는다). `ORDER_STATUS_UNEXPECTED` 는 다시 시도 · 종결하지 않는다(수습 경로는 #695). 대표의 복원 생략 종결(#17 A3, 확정 실패 코드 + 주문 전 수량 취소면 주문 `CANCELED`, 일부 수량 취소는 주문 상태 무관) → `COMPLETED` |
+  | `RESTORATION_FAILED` | 운영자 재고 확인(#86) — 주문은 정리된 상태(전량 `CANCELED`, 일부 수량이면 `PAID` 로 돌아간 뒤 진행 중인 상태. `ORDER_STATUS_UNEXPECTED` 면 정리 전 그대로) | 어드민 다시 시도(#17 A2b) → `REFUNDED`(정리를 다시 부르지 않는다). `ORDER_STATUS_UNEXPECTED` 는 다시 시도 · 종결하지 않는다(수습 경로는 #695 — PR-1 부터 이 클레임이 있는 주문은 상태와 무관하게 출고 · 진행 차단, §1-1). 대표의 복원 생략 종결(#17 A3, 확정 실패 코드 + 주문 전 수량 취소면 주문 `CANCELED`, 일부 수량 취소는 주문 상태 무관) → `COMPLETED` |
 
   - **종결 실패 수습** — 종결 실패를 저장할 때마다 클레임 · 주문 · 결제 아이디 · 실패 코드를 error 로그로 남기고(금액 제외), 운영자는 어드민 클레임 목록
     (`GET /api/v1/admin/claims?status=`)으로 `REFUND_FAILED` · `RESTORATION_FAILED` 를 매일 확인한다. 상세의 `recovery.situation` 이 업무 언어로 원인을 보인다.
@@ -1653,6 +1671,25 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 `ClaimCancellationPersistenceContract`(H2 · PostgreSQL: 거절된 전체 취소만 잡히고 고객 키 부분 취소 거절 · 열린 취소 · 반품 거절 · 남의 키는 빠짐),
 `OrderCancellationProcessorTest`(055 가 게이트 앞 · 상태 판정 뒤, 늦은 환불 성공 미기록), `ClaimCancellationRejectionContract`(H2 · PostgreSQL: 거절 행 check 제약 통과 ·
 취소 수량 제외 · 재전송 037 · 재거절 041 · 고객 재취소 055), `ClaimCancellationRejectionPostgresTest`(주문 잠금 경합 → 2초 안에 037 → 풀린 뒤 성공).
+
+### 결제 후 취소 정리 불가 — 출고 · 진행 차단 (#695 PR-1)
+
+설계 정본은 #695 설계안 댓글 §2 다. 환불은 나갔는데 주문을 정리하지 못한 취소(`RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)는 정상 코드 경로로는 생기지 않는다 —
+취소 요청에서 나가는 전이(`settleCancellation` · `rejectCancellation`)가 둘 다 주문 NOWAIT 잠금 아래에서만 일어나고, 취소 요청 주문의 어드민 변경 · 출고 · 경합은 이미
+막힌다. 원인은 엔진 밖 변경(운영 SQL)이나 회귀이고, 가장 위험한 것은 **전 수량이 환불된 주문이 결제 완료 · 제작 중 · 상품 준비중으로 남아 출고되는 것**이다.
+
+- **차단 (PR-1)** — 열린 취소 · 정리 불가 취소가 있으면 주문 상태와 무관하게 출고 반영과 어드민의 제작 중 · 상품 준비중 전환을 409 `ORDER_020`(상태 이름 "환불 확인 필요")으로
+  거부한다(§1-1 "출고 보류 취소"). DDL · delivery 코드 변경이 없고 배포 순서 조건도 없다 — delivery 는 020 을 받으면 이미 대기 송장을 지우고 운영자에게
+  "환불 확인 필요 상태라 출고할 수 없습니다." 를 보인다(`OrderShipmentInternalResponseSupport` 가 한글 · 공백 20자까지 상태 이름을 옮긴다). 오류 코드는 새로 만들지 않았다
+  (사용자 결정 D6 — 새 코드면 delivery 가 먼저 배포돼야 결과 모름이 아니라 행 삭제로 번역된다).
+- **수습 (PR-2 · PR-3 예정)** — 어드민 "주문 정리" API(`POST /api/v1/admin/claims/{claimId}/order-settlement`, `SETTLEMENT_MANAGE`)가 클레임 전부로 정리 판정을 다시 하고
+  주문 · 클레임을 정리한 뒤 재고 복원을 잇는다. 그 전에는 개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")만 쓴다. `orders.status` 수동 SQL 로 풀지 않는다.
+- **범위 밖** — 반품의 같은 실패(반품 `ORDER_STATUS_UNEXPECTED`)는 별도 이슈(D10)다. 열린 취소가 있는데 주문이 취소 요청이 아닌 이상(환불 전)도 PR-1 이 출고는 막지만
+  수습은 후속 이슈 후보다.
+- 시험 — `ClaimTest`(판정 표: 상태 × 실패 코드 · 반품 제외 · 엔진 상수와 같은 값), `OrderFulfillmentProcessorTest`(보류 409 · 시각보다 먼저 · 멱등 재요청은 클레임 무조회 ·
+  보류 아님 정상 · 배송 완료 무관), `OrderAdminProcessorTest`(결제 완료 → 제작 중 · 상품 준비중, 제작 중 → 상품 준비중 거부 · 보류 아님 허용 · 배송 완료 무조회 허용 ·
+  이미 목표 상태와 정책 거부는 무조회), `ClaimCancellationPersistenceContract`(H2 · PostgreSQL: 주문마다 질의 = 도메인 판정), `OrderAdminPersistenceContract`
+  (H2 · PostgreSQL: 실제 질의로 출고 · 어드민 전환 거부, 출고된 주문의 멱등 200 · 배송 완료 허용). 새 `@SpringBootTest` 는 만들지 않았다.
 
 ## 6. 어드민 운영 화면이 보는 것
 
