@@ -224,8 +224,8 @@ class GatewaySecurityTest {
      * {@code @PreAuthorize(AdminAuthority.SETTLEMENT_READ)} 가 낸다 ({@code PaymentAdminControllerTest}, {@code security-guide.md} §3-1).
      */
     @ParameterizedTest
-    @ValueSource(strings = {"/api/v1/admin/orders", "/api/v1/admin/claims", "/api/v1/admin/payments"})
-    @DisplayName("MANAGER · STAFF 토큰은 주문 · 클레임 · 결제 어드민 목록 모두 게이트웨이 인가를 통과해 하류에 닿는다 — 기능 권한(정산 403)은 서비스 메서드가 판정한다 (#587)")
+    @ValueSource(strings = {"/api/v1/admin/orders", "/api/v1/admin/claims", "/api/v1/admin/payments", "/api/v1/admin/settlements"})
+    @DisplayName("MANAGER · STAFF 토큰은 주문 · 클레임 · 결제 · 정산 어드민 목록 모두 게이트웨이 인가를 통과해 하류에 닿는다 — 기능 권한(정산 403)은 서비스 메서드가 판정한다 (#587 · #219)")
     void managerReachesOrderAndPaymentAdminRoutes(String path) {
         for (MemberRole role : List.of(MemberRole.MANAGER, MemberRole.STAFF)) {
             UPSTREAM_REQUESTS.clear();

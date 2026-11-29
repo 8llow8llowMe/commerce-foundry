@@ -655,3 +655,6 @@
 
     create index idx_processed_event_processed_at
        on payment.processed_event (processed_at);
+
+    create index idx_settlement_mismatch_status_detected_at
+       on payment.settlement_mismatch (status, detected_at);

@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.settlement.domain.model;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 
 /**
  * 정산 대사의 날짜 규칙 (#219, {@code payment-guide.md} §10). 기준일은 PG 매출일(soldDate) — 토스가 KST 날짜로 매긴다. 서버 시계(UTC)의 Instant 를
@@ -24,6 +25,12 @@ public final class SettlementCalendar {
      * 수집 안 된 과거 승인이 한꺼번에 불일치로 쌓이는 것을 막는다.
      */
     public static final int MAX_LOOKBACK_DAYS = 90;
+
+    /**
+     * 어드민 조회 기간 상한(일, 시작 · 끝 포함). 대사 허용 90일에 여유 2일을 더했다 — 화면이 "최근 90일"을 어제 · 오늘 기준 어느 쪽으로 잡아도 한 번에 읽힌다.
+     * 요약은 하루에 한 행이라 상한이 곧 행 수 상한이다(페이지 없음).
+     */
+    public static final int MAX_QUERY_DAYS = MAX_LOOKBACK_DAYS + 2;
 
     private SettlementCalendar() {
     }
@@ -66,5 +73,15 @@ public final class SettlementCalendar {
      */
     public static boolean reconcilable(LocalDate soldDate, LocalDate today) {
         return soldDate.isBefore(today) && !soldDate.isBefore(today.minusDays(MAX_LOOKBACK_DAYS));
+    }
+
+    /** 어드민이 조회할 수 있는 기간 모양인가 — 시작이 끝보다 늦지 않고, 시작 · 끝을 포함해 {@value #MAX_QUERY_DAYS}일 이하다. */
+    public static boolean validQueryPeriod(LocalDate from, LocalDate to) {
+        return !from.isAfter(to) && ChronoUnit.DAYS.between(from, to) < MAX_QUERY_DAYS;
+    }
+
+    /** 어드민이 조회할 수 있는 끝 날짜인가 — 오늘(KST) 이전(어제까지)이다. 오늘은 PG 정산 자료가 일부라 수집하지 않으므로 행이 없다. */
+    public static boolean queryableUntil(LocalDate to, LocalDate today) {
+        return to.isBefore(today);
     }
 }
