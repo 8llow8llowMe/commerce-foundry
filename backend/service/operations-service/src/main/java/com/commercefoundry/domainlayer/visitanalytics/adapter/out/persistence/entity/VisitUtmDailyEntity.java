@@ -31,15 +31,15 @@ public class VisitUtmDailyEntity {
     private LocalDate visitDay;
 
     @Id
-    @Column(name = "utm_source", nullable = false, length = 50, comment = "utm_source(소문자), 없으면 빈 문자열")
+    @Column(name = "utm_source", nullable = false, length = 50, comment = "utm_source(소문자), 없으면 빈 문자열, 하루 상한을 넘은 조합은 *")
     private String utmSource;
 
     @Id
-    @Column(name = "utm_medium", nullable = false, length = 50, comment = "utm_medium(소문자), 없으면 빈 문자열")
+    @Column(name = "utm_medium", nullable = false, length = 50, comment = "utm_medium(소문자), 없으면 빈 문자열, 하루 상한을 넘은 조합은 *")
     private String utmMedium;
 
     @Id
-    @Column(name = "utm_campaign", nullable = false, length = 50, comment = "utm_campaign(소문자), 없으면 빈 문자열")
+    @Column(name = "utm_campaign", nullable = false, length = 50, comment = "utm_campaign(소문자), 없으면 빈 문자열, 하루 상한을 넘은 조합은 *")
     private String utmCampaign;
 
     @Column(name = "landing_count", nullable = false, comment = "탭 세션의 첫 페이지 조회 수(유입 수)")
