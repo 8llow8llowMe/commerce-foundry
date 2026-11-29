@@ -139,7 +139,7 @@ class SettlementAdminQueryProcessorTest {
         assertThat(page.getContent()).containsExactly(
             new SettlementMismatchAdminInfo(11L, YESTERDAY, "tgen_abc***", 9_001L, SettlementMismatchType.AMOUNT, SettlementMismatchStatus.RESOLVED,
                 SettlementMismatchResolution.AUTO_CLEARED, 129_000, 100_000, CurrencyCode.KRW, AT, AT),
-            new SettlementMismatchAdminInfo(12L, YESTERDAY, "tgen_abc***", null, SettlementMismatchType.MISSING_IN_LEDGER, SettlementMismatchStatus.OPEN, null,
+            new SettlementMismatchAdminInfo(12L, YESTERDAY, "tgen_sho***", null, SettlementMismatchType.MISSING_IN_LEDGER, SettlementMismatchStatus.OPEN, null,
                 0, 5_000, CurrencyCode.KRW, AT, null));
         assertThat(page.getContent()).extracting(SettlementMismatchAdminInfo::maskedPaymentKey).doesNotContain("tgen_abcdefghijklmnop", "tgen_short");
     }
