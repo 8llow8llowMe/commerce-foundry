@@ -401,6 +401,34 @@ READY ──▶ IN_PROGRESS ──▶ DONE ──▶ PARTIAL_CANCELED ──▶ 
 - **`payment.status` 는 PG 상태의 거울이다** — 취소 전이(`recordCancellation`)는 PG 에서 실제로 취소된 누계(`pgCanceled`)로만 하고,
   PG 밖 환불(`OFF_PG_REFUNDED`, #693)은 넣지 않는다. 그래서 OFF_PG 로 전액을 돌려줘도 결제는 `DONE` · `PARTIAL_CANCELED` 로 남는다 — 환불 사실은 원장에 있다.
 
+### 5-1. 주문 만료 → 결제 시도 정리 (#892)
+
+결제하지 않아 주문이 결제 기한으로 만료되면(`order-flow-guide.md` §1-3, 사유 `PAYMENT_TIMEOUT`) payment 가 order 의 `order-expired` 이벤트를 받아 그 주문의 결제 시도를 정리한다.
+그 전에는 만료된 주문의 결제가 `READY` 로 남아 어드민 결제 확인 목록에 "결제 대기"로 쌓이고 활성 슬롯도 비지 않았다.
+
+| 활성 결제 시도 | 처리 |
+|----------------|------|
+| 없음 (결제 준비 전 만료 · 이미 종결 · 같은 이벤트 재수신) | 아무것도 하지 않는다 |
+| `READY` · 결제키 없음 | `abort(ORDER_EXPIRED)` → `ABORTED`, 활성 슬롯이 빈다. 한 트랜잭션 · PG 호출 없음 |
+| 결제키 있음 (되돌린 `READY` · `IN_PROGRESS` · `UNKNOWN`) | 건드리지 않는다 — 승인됐을 수 있어 조회 없이 버리지 않는다. 복구 스윕(§4-2)이 PG 재조회로 확정한다(미승인이면 `abortAfterInquiry(RECOVERY_NOT_APPROVED)`) |
+| 승인됨 (`DONE` 등) | 건드리지 않는다 — order 가 만료된 주문의 승인을 거절 회신하고(§6), 늦은 승인 · 자동 취소 경로가 맡는다 |
+
+- **경합** — 만료 정리와 고객 승인 시작(`startApproval`, READY → IN_PROGRESS)은 같은 행의 `@Version` 으로 한쪽만 커밋한다. 승인 요청은 IN_PROGRESS 커밋 **뒤**에만 나가므로,
+  정리가 먼저면 승인 시작이 버전 충돌 → 다시 읽어 `ABORTED` → 409 `PAYMENT_006` 으로 PG 를 부르지 않는다. 승인 시작이 먼저면 정리가 버전 충돌 → 새 트랜잭션에서 다시 읽어
+  결제키가 있으니 건드리지 않는다(`OrderExpiredEventFacade`). 재준비(새 READY)와 겹치면 다시 읽은 새 READY 를 버린다 — 만료된 주문이라 결제할 수 없다.
+- **늦은 승인** — 결제키 없이 버린 시도는 승인 요청(confirm)을 보낸 적이 없어 정상 경로로는 승인될 수 없다. 그래도 PG 웹훅이 승인을 알려 오면 웹훅 inbox 가
+  `MANUAL_REVIEW`(`PAYMENT_MISSING`)로 사람 확인에 넘긴다 — 복구 스윕은 결제키 없는 행을 고르지 않는다. 확인 뒤 LATE_APPROVED · 전액 취소 대상이다(§7).
+- **남는 READY** — DLT 로 간 이벤트, 게이트가 꺼져 있던 기간, 결제 준비가 주문 확인 뒤 오래 멈췄다가 만료 소비 뒤에 커밋한 경우의 READY 는 남는다. 무해하다 — confirm 이 와도
+  주문 상태 확인(`OrderSummaryProcessor`)이 409 로 막아 PG 를 부르지 않는다. 어드민 "결제 대기" 목록에만 남는다.
+- **멱등** — inbox 를 두지 않는다. 결제 상태가 정본이라 같은 이벤트를 다시 받으면 활성 시도가 없어 끝난다.
+- **소비** — `OrderExpiredEventListener`, 토픽 `<ns>.order.order-expired`, 그룹 `<ns>.payment.order-expiry`(product 선점 해제 컨슈머와 따로 받는다). 봉투 · 페이로드 검증은 §6-4 회신 소비와 같은 방식이고
+  (UUID v1 봉투 · producer/aggregate `order` · 키 = aggregateId = 문자열 `orderId` · `reservationId` 형식 · `reason` 비어 있지 않음 — 값은 order 소유라 읽지 않는다), 어긋나면 바로 DLT,
+  저장 충돌 · DB 오류는 공용 컨테이너 재시도 뒤 DLT 다. DLT 는 order 소유 `order.order-expired.dlt` 를 product 컨슈머와 같이 쓴다 — 원본 토픽으로 재전송하면 두 컨슈머가 다시 받아도
+  둘 다 멱등이다.
+- **게이트** — `commerce.messaging.enabled` 와 `payment.order-expiry.consumer.enabled`(`PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED`, 기본 false)가 모두 true 일 때만 리스너와
+  토픽 확인(`order.order-expired` · `.dlt`, 없으면 기동 거절)이 등록된다. 새 DDL 은 없다. 처음 켜면 새 그룹이 `earliest` 로 시작해 토픽에 남아 있는 만료 이벤트(보존 기간 안)부터
+  정리한다. 보존 기간보다 오래된 만료 주문의 `READY` 는 남는다 — 그 건수는 운영 결제 개방 전이면 dev 데이터뿐이라 따로 이관하지 않는다.
+
 ## 6. 서비스 간 정합성
 
 #14 C2b는 주문 반영 전 프로세스 종료 뒤 결제가 CANCELED/PARTIAL_CANCELED로 바뀐 경우에도, 원승인 정보와 주문 소유를 검증하고 이미 확정한 선점을 복원한다.
@@ -427,6 +455,7 @@ C3b의 `OrderPaymentReplyEventUseCase`가 원천과 로컬 결제의 승인 시�
 | `payment-approved` | `<ns>.payment.payment-approved` · orderId | payment → `<ns>.order.payment-approved` | `paymentId` · `orderId` · `memberId` · `amount`(최소 단위 정수) · `currency` · `approvedAt` · `method`(수단 코드) | 발행 구현(PR-A1) · 소비 구현(PR-B2, 게이트 `order.payment-approval.consumer.enabled` 기본 OFF) |
 | `order-paid` | `<ns>.order.order-paid` · orderId | order → `<ns>.payment.order-payment-result` | `orderId` · `paymentId` · `stockReservationId` · `paidAt` | 발행 구현(PR-B2) · 소비 구현(PR-C3, 게이트 `payment.order-result.consumer.enabled` 기본 OFF) |
 | `order-payment-rejected` | `<ns>.order.order-payment-rejected` · orderId | order → `<ns>.payment.order-payment-result` | `orderId` · `paymentId` · `reason`(`ORDER_CANCELED` · `ORDER_NOT_FOUND` · `PAYMENT_MISMATCH` · `STOCK_UNAVAILABLE` · `ALREADY_PAID` · `PAYMENT_NOT_DONE`) | 발행 구현(PR-B2 · C1 · C2) · 소비 구현(PR-C3, 같은 게이트) |
+| `order-expired` | `<ns>.order.order-expired` · orderId | order → `<ns>.payment.order-expiry` (product 선점 해제와 별도 그룹) | `orderId` · `reservationId` · `reason`(`PAYMENT_TIMEOUT`) | 발행 구현(#96) · 소비 구현(#892 §5-1, 게이트 `payment.order-expiry.consumer.enabled` 기본 OFF) |
 
 - **발행(payment, 구현)** — `PaymentProcessor` 가 DONE 저장과 `PaymentEventPort.approved` 를 한 트랜잭션에서 한다(`saveApproved` 하나로 묶었다 — #15 의 UNKNOWN 재조회 확정도
   이 메서드로 DONE 을 저장해야 한다). 전이가 멱등 no-op(이미 DONE, 같은 인스턴스)이면 저장도 발행도 하지 않는다 — 같은 결제의 승인 이벤트가 두 번 나가지 않는다.
