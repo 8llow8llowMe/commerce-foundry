@@ -43,13 +43,14 @@ class MarketingConsentInternalControllerTest {
     @WithMockUser(authorities = "SERVICE_operations-service")
     void operationsReceivesOnlyIdsAndConsent() {
         given(useCase.query(List.of(2L, 1L))).willReturn(new MarketingConsentInternalResponse(List.of(
-            new MarketingConsentInternalItem("2", true), new MarketingConsentInternalItem("1", false))));
+            new MarketingConsentInternalItem("2", true, true), new MarketingConsentInternalItem("1", false))));
 
         MvcTestResult result = request("{\"memberIds\":[2,1]}");
 
         assertThat(result).hasStatusOk();
-        assertThat(result).bodyJson().extractingPath("$.dataBody.members[0]").isEqualTo(Map.of("memberId", "2", "marketingAgreed", true));
-        assertThat(result).bodyJson().extractingPath("$.dataBody.members[1]").isEqualTo(Map.of("memberId", "1", "marketingAgreed", false));
+        // #230 C2: 야간 수신 nightAgreed 를 추가했다 — 아이디 · 동의 여부 밖의 칸(이름 · 연락처)은 여전히 없다
+        assertThat(result).bodyJson().extractingPath("$.dataBody.members[0]").isEqualTo(Map.of("memberId", "2", "marketingAgreed", true, "nightAgreed", true));
+        assertThat(result).bodyJson().extractingPath("$.dataBody.members[1]").isEqualTo(Map.of("memberId", "1", "marketingAgreed", false, "nightAgreed", false));
         verify(useCase).query(List.of(2L, 1L));
     }
 
