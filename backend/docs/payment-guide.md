@@ -666,6 +666,8 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   됩니다. 전체 취소하거나 고객센터에 문의해 주세요.")이다. 조회 실패(타임아웃 · 5xx · 서킷 · 401/403 · 계약 위반 — `PaymentQueryException`)는 503 `ORDER_035`(다시 시도),
   결제가 없거나(404) 다른 주문 · 회원의 결제면 데이터 이상이라 500 `ORDER_033` 이다. 전체 취소는 이 조회를 부르지 않는다(결제수단과 무관하게 받는다). 접수 뒤 환불은 위
   "order → payment 결제 후 취소 호출" 그대로다 — 금액은 order 가 정책(`CancellationRefundPolicy#breakdown`)으로 계산해 클레임에 저장한 값이다.
+  고객 환불 미리보기(`POST .../partial-cancellations/quotes`, #684 PR-4b)도 같은 메서드 · 같은 코드로 요청마다 한 번 부른다(미리보기를 통과하면 접수도 결제수단으로 거절되지
+  않게). 고객 주문 상세의 `partialCancelable` 은 이 조회를 부르지 않는다 — 결제수단을 보지 않는 표시용 값이다(`api-design-guide.md` §2-17 "고객 일부 취소").
 - **PG** — 결제 게이트는 토스 하나다(PayPal 도 토스 결제수단). 해외 간편결제 · 가상계좌 등에서 토스가 이 칸을 주는지는 저장소에 근거가 없다(미확인) — 주지 않으면 null 이라 불가다.
 - **운영 DDL** — 칸 추가 1건이다. **앱 배포 전에** 적용한다(`ddl-auto=none`, `coding-conventions.md` §9-8) — 엔티티가 이 칸을 읽으므로 칸 없이 배포하면 결제 행 조회가
   전부 실패한다. 기존 행은 null 로 남는다. 정본 스크립트는 `payment-service/src/test/resources/ddl/payment-partial-cancelable.sql` 이고

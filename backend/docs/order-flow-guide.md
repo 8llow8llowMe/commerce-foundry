@@ -155,8 +155,8 @@ PR 분할과 이 절의 범위:
 | PR-2 | 취소 엔진 일반화 — 부분 취소 뒤 전체 취소는 남은 금액만 환불, 클레임 아이디 재조회, tx2 가 `completeCancellation` 대신 정리 판정 → `settleCancellation`, 어드민 수동 확정 · 복원 생략 종결의 `PAID` 복귀(아래 "취소 엔진") | 완료 |
 | PR-3 | 하류 수량 보정 — 반품 산식 · 반품 가능 수량(주문 − 취소 − 반품) · 피킹 스냅숏 잔여 수량 · 어드민 상세 `canceledQuantity` · 반품 정리 판정 입력 바꿔 넣기의 정책 오버로드(아래 "하류 수량"). **PR-4 보다 먼저 머지한다**(뒤집히면 초과 출고) | 완료 |
 | PR-3b | 부분 취소 가능 여부 — payment 가 승인 응답의 토스 `isPartialCancelable` 을 `payment.partial_cancelable`(nullable, 운영 DDL 칸 추가 1건 · 백필 없음)에 저장하고 기존 internal 결제 조회 `GET /internal/v1/payments/{paymentId}` 의 `partialCancelable` 로 낸다. order 는 `PaymentQueryResult#partialCancelable` · `allowsPartialCancellation()`(null = 불가, fail-closed)까지만 — 호출부 · 접수 거절 · 오류 코드는 PR-4. 이벤트 · `order_payment` 에 싣지 않는다(order DDL 을 만들지 않으려고). 계약은 `payment-guide.md` §8 "부분 취소 가능 여부". **PR-4 보다 먼저 머지 · 배포한다** | 완료 |
-| PR-4a | 접수 엔진 — UseCase `OrderPartialCancellationWebUseCase`(컨트롤러 없음) · 판정 · 결제수단 확인 · 접수 tx1 · 같은 키 재생 · 기존 엔진 진행, 플래그 `order.cancellation.partial-enabled`(기본 false), 오류 `ORDER_047`~`051` · `056`, 부분 취소 전용 전이 `Order#requestPartialCancellation`, 환불액을 직접 계산하는 팩토리 `Claim.requestPartialCancellation`, **머지 조건 ① 취소의 016 = 막힘 · ② 정리 불가 경보**(아래 "접수"). **PR-2 · PR-3 · PR-3b 뒤에 머지한다** — PR-2 전의 전체 취소 엔진은 총액 환불 · 결정적 키 재조회 · 무판정 취소 완료라 그 위에 부분 취소가 들어오면 돈 · 주문 · 재고가 갈라진다. 플래그 기본값만으로 막지 않는다 | 이 PR |
-| PR-4b | 고객 API `POST /api/v1/orders/{orderId}/partial-cancellations`(신규 201 · 재생 200, 요청 DTO 검증 `ORDER_174`~) · `.../quotes`(미리보기), 주문 상세 `partialCancelable` · `items[].canceledQuantity`, `api-design-guide.md` · FE 이슈 | 남음 |
+| PR-4a | 접수 엔진 — UseCase `OrderPartialCancellationWebUseCase`(컨트롤러 없음) · 판정 · 결제수단 확인 · 접수 tx1 · 같은 키 재생 · 기존 엔진 진행, 플래그 `order.cancellation.partial-enabled`(기본 false), 오류 `ORDER_047`~`051` · `056`, 부분 취소 전용 전이 `Order#requestPartialCancellation`, 환불액을 직접 계산하는 팩토리 `Claim.requestPartialCancellation`, **머지 조건 ① 취소의 016 = 막힘 · ② 정리 불가 경보**(아래 "접수"). **PR-2 · PR-3 · PR-3b 뒤에 머지한다** — PR-2 전의 전체 취소 엔진은 총액 환불 · 결정적 키 재조회 · 무판정 취소 완료라 그 위에 부분 취소가 들어오면 돈 · 주문 · 재고가 갈라진다. 플래그 기본값만으로 막지 않는다 | 완료 |
+| PR-4b | 고객 API `POST /api/v1/orders/{orderId}/partial-cancellations`(신규 201 · 재생 200, `Idempotency-Key` 는 반품 접수와 같은 UUID 36자, 요청 DTO 검증 `ORDER_174` 하나 신설 — 항목은 반품 접수 코드 재사용) · `.../quotes`(환불 미리보기 — 접수와 같은 판정 · 같은 산식, 쓰기 없음), 주문 상세 `partialCancelable`(결제수단은 보지 않음) · `items[].canceledQuantity`, 결제 검토 LOW-1(판정 · 결제수단 확인의 020 · 055 · 056 뒤 같은 키 재생), `ORDER_030` 문구에 취소 수량, `api-design-guide.md` §2-17 "고객 일부 취소" · FE 이슈(아래 "미리보기" · "고객 API"). **#684 를 닫는다** | 이 PR |
 
 **상태 모델**
 
@@ -244,7 +244,8 @@ PR 분할과 이 절의 범위:
   fail-closed(자동 반영 — `RESTORATION_FAILED`) · 409(운영자 앞) 차이는 각 Processor 에 남긴다.
 
 **접수 (PR-4a)** — `OrderPartialCancellationWebUseCase` → `OrderPartialCancellationWebFacade`(트랜잭션 없음) → `OrderPartialCancellationProcessor`.
-고객 진입(컨트롤러 · 요청 DTO · Presenter)은 PR-4b 다. 입력은 회원 · 주문 · `Idempotency-Key`(UUID) · 사유 · 항목(`orderItemId`, 수량) · `expectedRefundAmount`(선택)다.
+고객 진입(컨트롤러 · 요청 DTO · Presenter)은 PR-4b 다(아래 "고객 API"). 입력은 회원 · 주문 · `Idempotency-Key`(UUID) · 사유 · 항목(`orderItemId`, 수량) ·
+`expectedRefundAmount`(선택 — 금액 · 통화, PR-4b 에서 금액만에서 `Money` 로 바꿨다. 통화가 주문 통화와 달라도 409 `ORDER_051`)다.
 
 - **순서** — ① 판정(읽기, 잠금 없음): 본인 주문(404 `ORDER_001`) → 예약 키(결정적 전체 취소 키) 409 `ORDER_049` → 같은 키 클레임이 있으면 같은 본문은 **재생**
   (원격 · 쓰기 없이 그 클레임, PR-4b 200), 다른 본문(항목 · 수량 · 사유 · 보낸 예상 환불액, 같은 키의 반품 포함)은 409 `ORDER_049` → 게이트(부분 취소 플래그 + 결제 후 취소
@@ -266,6 +267,10 @@ PR 분할과 이 절의 범위:
   `requestCancellation` 은 취소 요청에서 그대로 돌려준다)이 지킨다. 같은 주문의 다른 키 두 건이 겹치면 진 쪽은 잠금에서 지면 409 `ORDER_025`(Facade 가 같은 키 · 같은
   본문이 먼저 접수됐는지 다시 읽어 그렇다면 재생), 이긴 쪽 커밋 뒤면 취소 요청이라 409 `ORDER_020` 이다. 결제 취소 호출은 한 번이다
   (`ClaimCancellationPersistenceContract` H2 · PostgreSQL). 결제수단 확인은 잠금 밖에서 하고 tx1 이 결제 완료 기록의 결제 아이디를 다시 대조한다.
+  같은 키 재시도가 판정 · 결제수단 확인에서 상태성 거절(`ORDER_020` · `055` · `056`)을 받으면 Facade 가 같은 키 · 같은 본문의 클레임을 한 번 더 찾아 있으면 재생한다
+  (결제 검토 LOW-1, PR-4b — tx1 잠금 패배와 같은 방식, `REPLAY_ON_REJECTION`). 판정의 재생 조회 뒤 처음 요청이 접수 · 환불을 마치면 주문은 취소 요청 · 결제 완료(정리) ·
+  취소 완료로, 결제는 부분 · 전액 취소로 바뀌어 재시도가 처음 결과 대신 409 를 받기 때문이다(돈 영향은 없고 응답만 바뀐다). 찾지 못하면 처음 거절, 다른 본문이면 049 다.
+  게이트(035) · 데이터 이상(033) · 404 는 다시 찾지 않는다.
 - **수량 맵 팩토리 보강 (payment M1)** — `Claim.requestPartialCancellation(id, order, key, alreadyCanceled, toCancel, …)` 은 환불액을 받지 않고 안에서
   `breakdown` 으로 계산한다. 누적 수량 초과 · 0 이하 환불 · 0 수량 · 예약 키는 `IllegalArgumentException` 이다 — 오류 코드는 Processor 가 먼저 판정하고, 팩토리는 그 판정이
   빠졌을 때의 불변식이다. 기존 환불액을 받는 팩토리는 전체 취소(남은 수량 전부 — `remaining` 이 이미 검증)만 쓴다. 예약 키면 "전 항목 · 전 수량"이어야 한다는 거부
@@ -288,6 +293,34 @@ PR 분할과 이 절의 범위:
   `ClaimCancellationPersistenceContract`(동시 접수), 016 단언을 바꾼 기존 시험 5개(`ClaimTest` · `ClaimAdminRecoveryPolicyTest` · `ClaimRecoverySituationTest` ·
   `ClaimAdminRecoveryProcessorTest` · `ClaimCancellationRejectionProcessorTest` — 거절의 예시 코드를 016 에서 017 로 옮기고 016 막힘 단언을 더했다).
 
+**미리보기 (PR-4b)** — `OrderPartialCancellationWebFacade#quote` → `OrderPartialCancellationProcessor#prepareQuote`(읽기) → `#requirePartiallyCancelablePayment`(원격 · 트랜잭션
+밖) → `#quote`(읽기). 쓰기 · 잠금 · 이력 · 키가 없다.
+
+- **같은 판정 · 같은 산식** — 접수에서 키 · 재생 · 예상 환불액 대조만 뺀 같은 순서다: 본인 주문(404) → 게이트 · 결제 완료만 · 거절된 전체 취소(503 035 · 409 020 · 055) →
+  결제 완료 기록(500 033) → 결제수단 확인(409 056 · 503 035 · 500 033 — 접수와 같은 메서드, 요청마다 payment 조회 한 번) → 결제 완료 기록이 확인한 결제인가(409 025) →
+  항목(400 047) → 누적 수량(409 048) → `CancellationRefundPolicy#breakdown` → 0 이하(409 050). 판정 · 금액은 접수와 같은 private 메서드(`requireAcceptable` ·
+  `requireCheckedPayment` · `requireItems` · `payableRefund`)를 불러 갈라질 수 없다 — 같은 시점 · 같은 항목이면 미리보기 환불액이 접수의 `expectedRefundAmount` 대조값(051)과
+  같다. 결제수단까지 확인하는 이유는 "미리보기에서 통과하면 접수도 같은 이유로 거절되지 않는다"를 지키려고다(결정: 결제수단 판정 포함 여부는 접수와 같게).
+- **응답** — 항목(아이디 오름차순 — 접수된 클레임 항목과 같은 순서)과 `RefundBreakdown`(상품 금액 · 배송비 환불 · 재부과 · 환불액). 금액은 잠금 없이 읽은 값이라 그 사이 다른 취소가
+  정산되면 접수가 051 로 다시 미리보기를 요구한다(돈은 늘 접수의 잠금 안 계산이 정한다).
+
+**고객 API (PR-4b)** — `OrderPartialCancellationWebController`(`/api/v1/orders/{orderId}/partial-cancellations`, `/quotes`) → UseCase(응답 DTO) → Facade(Presenter
+`OrderPartialCancellationWebPresenter`). 계약 · 오류 표 · 화면 흐름의 정본은 `api-design-guide.md` §2-17 "고객 일부 취소" 다.
+
+- **키 · 본문** — `Idempotency-Key` 는 반품 접수와 같은 완전한 UUID 36자 문자열(대소문자 무관)이고 (주문, 키) 범위다. 본문 `{reason, items[{orderItemId, quantity}],
+  expectedRefundAmount?}` 의 필드 검증은 1xx(새 코드는 `ORDER_174` — 예상 환불액, 항목은 반품 접수 코드)이고 값 판정(주문에 있는가 · 남은 수량)은 Processor 의 047 · 048 이다.
+  경로 · 헤더 제약 때문에 본문 검증도 메서드 검증으로 오는데 `OrderExceptionHandler` 가 반품 접수와 같이 본문 필드 경로를 살린다.
+- **201 · 200** — Facade 의 Info(`created`)로 고른다. 재생은 처음 응답과 같은 클레임을 지금 상태(주문 상태 · 클레임 상태)로 내고 환불 내역은 접수 때 값이다(`breakdownOf`).
+- **주문 상세 칸** — `OrderHistoryProcessor#detail` 이 `cancelable` · `partialCancelable` · 항목별 취소 수량을 한 읽기 트랜잭션에서 낸다. `partialCancelable` = 부분 취소 열림
+  (플래그 + 게이트) AND 결제 완료 AND 거절된 결제 후 취소 없음 — 접수 판정의 앞 세 단계다. **결제수단 · 결제 상태는 보지 않는다**: 상세 · 취소 · 구매 확정 응답마다 payment 를
+  부르면 원격 비용이 들고 payment 장애가 주문 상세로 번진다. 그래서 true 여도 미리보기 · 접수가 056 일 수 있고, 화면은 미리보기의 056 으로 안내한다. 취소 수량은 어드민 상세와
+  같은 `sumCanceledQuantities`(거절 밖 취소 — 처리 중 포함)이고 결제 대기 · 만료는 묻지 않는다. 거절 확인 질의는 `cancelable` 과 한 번 공유한다.
+- **열린 결정(사용자 대기)** — 거절된 전체 취소가 있는 주문의 409 `ORDER_055`, 결제 조회 실패 503 `ORDER_035`, 결제 없음 · 다른 주문 결제 500 `ORDER_033` 은 지금 설계대로 두고
+  `api-design-guide.md` §2-17 "고객 일부 취소" 의 "열린 결정" 에 바꿀 곳을 적었다.
+- 시험 — `OrderPartialCancellationWebControllerTest`(WebMvc: 고객만 · 201/200 · 키 198/199 · 본문 검증 코드 · 항목 필드 경로 · 업무 거절 전달), `OrderPartialCancellationEngineTest`
+  (미리보기 = 접수 금액 세 번 연속 · Presenter 응답 대조 · 같은 판정 코드 · LOW-1 재생 두 경로와 게이트 비대상), `OrderHistoryProcessorTest`(상세 칸 판정 · 질의 생략),
+  `OrderHistoryWebPresenterTest`(상세 0 이상 · 생성 · 미리보기 null). 새 `@SpringBootTest` 는 만들지 않았다 — 영속성 계약 구성(`OrderReturnTestConfig`)에 Presenter 만 더했다.
+
 **알려진 한계**
 
 - 취소 거절(A4)의 어드민 API 는 #17 A4 PR-2 로 들어왔다(§5 "결제 후 취소 거절"). 거절은 같은 주문에 다른 열린 취소가 없고(R5) 이력 최신 행이 직전 상태 → 취소 요청(R6)일
@@ -295,7 +328,10 @@ PR 분할과 이 절의 범위:
   클레임으로 막는다(409 `ORDER_055`). 고객 부분 취소도 같은 판정으로 409 `ORDER_055` 다(PR-4a). 고객 키로 접수한 부분 취소의 거절은 막지 않는다(`blocksCustomerCancellation` 그대로).
 - 취소의 016 을 막힘으로 바꾸면서 진짜 거절(`REJECTED` · `VOIDED` 원장 — payment 가 016 으로 답한다)도 처리 상황은 `REFUND_WAITING` 으로 보인다 — 다시 시도는 같은
   016 이라 무해하고, 운영자는 결제 관리 화면을 확인한 뒤 취소 거절(A4, 무환불 판정 필요) 또는 기한 뒤 수동 확정으로 닫는다.
-- 정리 불가(`ORDER_STATUS_UNEXPECTED`)의 수습은 #695 다 — 경보만 있고 자동 수습은 없다.
+- 정리 불가(`ORDER_STATUS_UNEXPECTED`)의 수습은 [#695](https://github.com/8llow8llowMe/commerce-foundry/issues/695) 다 — 경보만 있고 자동 수습은 없다. 그동안 그 주문은
+  취소 요청에 남아 출고가 보류되고 고객 화면은 "취소 처리 중"이다.
+- 상세 `partialCancelable` 은 결제수단을 보지 않는다(위 "고객 API") — 일부 취소가 안 되는 결제수단의 주문은 버튼이 보이고 미리보기에서 409 `ORDER_056` 을 받는다.
+- 환불 미리보기도 게이트웨이 `ORDER_WRITE` 버킷(분당 12)을 쓴다 — 주문서 미리보기처럼 따로 세려면 게이트웨이 `RateLimitPolicy` 에 경로를 더한다(후속).
 - 반품 산식은 열린 취소가 있는 주문만 계산하지 않는다(PR-3 — 정산된 취소는 합산). 열린 취소는 주문이 취소 요청이라 반품 경로에 오지 않으므로 운영 흐름에서는 닿지 않는다.
 
 ## 2. 주문 금액
@@ -1044,6 +1080,8 @@ outbox 이벤트로 하지 않는다 — 출고할 수 있는지를 운영자가
   delivery 의 주문 단위 규칙(요청 안 중복 거절 · 묶음 안 `uk_picking_order_batch_id_order_id` · 스냅숏 중복 = 계약 위반)은 줄 보정과 무관하게 그대로다.
   열린 묶음 사이의 동시 담김 방지(#742)는 아직 없다 — 생기면 그것도 주문 아이디 단위라 이 보정과 겹치지 않는다.
 - **데이터 이상** — 취소 수량이 주문 수량을 넘는 줄이 있으면 그 주문은 줄을 하나도 내지 않고(잘못된 수량으로 꺼내지 않음) 주문 · 항목 아이디만 error 로그로 남긴다.
+  delivery 화면에는 "상품이 없는 주문"으로만 보이므로, 운영자는 그 주문 아이디로 order-service error 로그 `picking snapshot canceled quantity exceeds ordered quantity`
+  를 찾아 원인(취소 클레임 수량)을 확인한다(#684 PR-3 결제 검토 LOW).
 - 스냅숏 → 취소 수량 순서로 두 문장을 읽는다. 상품 준비중 주문에 그 사이 생길 수 있는 변경은 새 전체 취소(주문이 취소 요청으로 바뀜)뿐이라 갈라져도
   덜 꺼내는 쪽이고, 묶음 생성 뒤의 취소는 송장 등록이 주문 상태를 다시 확인해 막는다.
 
@@ -1276,6 +1314,8 @@ A1에는 호출부·관리자 상태 전이·새 enum·HTTP 응답·권한 변�
 **환불 산식 `ReturnRefundPolicy`** — 주문 스냅숏만 쓴다(§2 "클레임의 배송비 재부과는 주문 스냅숏으로"). `R = 남은 결제액 = 결제 총액 − 정산한 반품의 정책 금액 합
 − 정산된 취소의 환불액 합`(정산 = 정산된 반품 + 정산된 취소(#684 PR-3), 반품 정책 금액 = 환불액 + 차감액 — `ReturnRefundPolicy.Settled#of(order, claims, target)`),
 `before` · `after` = 이번 반품 전 · 뒤에 남는 수량(주문 수량에서 정산된 취소 · 반품 수량을 뺀 것)이다.
+정산된 취소의 환불액은 클레임의 `expected_refund` 다 — **"취소 expectedRefund = PG 실제 환불"** 을 전제한다(자동 환불은 이 금액으로 결제 취소를 부르고, 수동 환불 확정은
+금액을 받지 않는다). 수동 확정에 금액 입력(PG 와 다른 금액으로 확정)이 생기면 이 산식의 "정산된 취소의 환불액 합"을 실제 환불액으로 바꾸도록 다시 본다(#684 PR-3 결제 검토 LOW).
 
 | 귀책 | 정책 금액 |
 |------|-----------|

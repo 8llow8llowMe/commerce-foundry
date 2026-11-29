@@ -805,8 +805,12 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 ### 결제 후 부분 취소 켜기 (#684 PR-4)
 
 고객 부분 취소는 `order.cancellation.partial-enabled`(기본 false)로 연다. 코드 배포만으로는 열리지 않고 order DDL · 새 Vault 키는 없다. 규칙 · 오류 코드는
-[`order-flow-guide.md`](order-flow-guide.md) §1-4 "접수". **아래 순서를 거꾸로 하지 않는다** — 앞 단계 없이 열면 부분 취소 가능 여부를 모르는 결제(null = 불가)만 남아 모든
+[`order-flow-guide.md`](order-flow-guide.md) §1-4 "접수" · "미리보기" · "고객 API", 고객 계약은 [`api-design-guide.md`](api-design-guide.md) §2-17 "고객 일부 취소".
+**아래 순서를 거꾸로 하지 않는다** — 앞 단계 없이 열면 부분 취소 가능 여부를 모르는 결제(null = 불가)만 남아 모든
 부분 취소가 409 `ORDER_056` 이거나, 미확정 환불을 따라갈 스케줄러 없이 주문이 취소 요청에 멈춘다.
+
+플래그가 꺼져 있는 동안(PR-4b 배포 뒤 기본 상태) 고객 API 는 열려 있지만 닫힌 것처럼 동작한다 — 미리보기 · 접수 503 `ORDER_035`, 주문 상세 `partialCancelable=false`
+(화면에 일부 취소 버튼이 없다). 주문 상세의 `items[].canceledQuantity` 는 플래그와 무관하게 채워진다(전체 취소 주문은 전 수량).
 
 1. **payment DDL** — 위 "결제수단 부분 취소 가능 여부 배포"의 `payment.payment.partial_cancelable` 칸을 앱보다 먼저 적용한다.
 2. **payment 배포** — 승인 · 조회 응답의 `isPartialCancelable` 을 저장하고 internal 결제 조회로 내는 버전(PR-3b)으로 모든 인스턴스를 바꾼다. 그 전 승인 건은 null 이라 부분 취소를
@@ -814,10 +818,17 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 3. **order 배포** — PR-2(취소 엔진 일반화) · PR-3(하류 수량) · PR-4a(접수 엔진) · PR-4b(고객 API)가 모두 들어간 버전으로 모든 인스턴스를 바꾼다. 롤링 중 옛 인스턴스는 부분 취소를
    모르지만 플래그가 꺼져 있어 접수가 없다. 피킹 잔여 수량(PR-3)이 먼저 깔려야 부분 취소된 수량이 출고되지 않는다.
 4. **재시도 스케줄러** — `order.cancellation.retry.enabled=true`(결제 후 취소 게이트, 위 "결제 후 취소 클레임 배포")가 켜져 있어야 한다. 꺼져 있으면 플래그를 켜도 503 `ORDER_035` 다.
-5. **플래그** — `order.cancellation.partial-enabled=true` 를 그 환경 프로파일(`application-<profile>.yml`, 재시도 게이트와 같은 자리)에 둔다. env 로 넣으려면
-   Spring 완화 바인딩 이름 `ORDER_CANCELLATION_PARTIALENABLED` 를 compose `environment` 와 `.env.example` 에 같은 PR 에서 더한다.
-6. **켠 뒤 확인** — 지표 `commerce.order.cancellation.unsettled.total`(scope `partial` · `full`)이 0 이 아니거나 ERROR 로그 `CANCELLATION_UNSETTLED` 가 나오면 환불은
-   나갔는데 주문이 취소 요청에 갇힌 것이다 — 출고가 보류되니 #695 수습 절차로 넘긴다. 어드민 클레임의 `REFUND_WAITING`(실패 코드 `PAYMENT_016`)은 다른 환불이 끝난 뒤
-   다시 시도한다. 다시 시도해도 같으면 결제 관리 화면을 확인한 뒤 대표가 취소 거절(무환불 판정)하거나 기한 뒤 수동 확정한다.
+5. **스토어프론트** — 일부 취소 화면(상세 `partialCancelable` 버튼 · 미리보기 · 접수, FE 후속 이슈)이 들어간 버전을 먼저 배포해도 된다 — 플래그가 꺼져 있으면 버튼이 보이지 않는다.
+   거꾸로 플래그를 먼저 켜도 옛 화면은 이 칸을 모르니 접수가 없다. 화면이 미리보기 · 접수의 409 `ORDER_056` · `ORDER_050` · `ORDER_051` 안내를 갖췄는지만 확인한다.
+6. **플래그** — `order.cancellation.partial-enabled=true` 를 그 환경 프로파일(`application-<profile>.yml`, 재시도 게이트와 같은 자리)에 둔다. env 로 넣으려면
+   Spring 완화 바인딩 이름 `ORDER_CANCELLATION_PARTIALENABLED` 를 compose `environment` 와 `.env.example` 에 같은 PR 에서 더한다. dev 에서 먼저 켠다.
+7. **켠 직후 점검(dev)** — 시험 주문(카드 결제, 두 상품 이상) 하나로 상세 `partialCancelable=true` → 미리보기 200 → 미리보기 `refund.refundAmount` 를 실어 접수 201 → 같은 키
+   재요청 200(같은 `claimId`) → 상세 `canceledQuantity` · 클레임 목록 `expectedRefund` · 결제 관리의 부분 취소 금액이 서로 같은지 본다. 부분 취소가 안 되는 결제수단 주문은
+   미리보기가 409 `ORDER_056` 이어야 한다. 실제 주문 · 결제 정보는 이슈 · PR 에 적지 않는다.
+8. **켠 뒤 확인** — 지표 `commerce.order.cancellation.unsettled.total`(scope `partial` · `full`)이 0 이 아니거나 ERROR 로그 `CANCELLATION_UNSETTLED` 가 나오면 환불은
+   나갔는데 주문이 취소 요청에 갇힌 것이다 — 출고가 보류되니 [#695](https://github.com/8llow8llowMe/commerce-foundry/issues/695) 수습 절차로 넘긴다. 어드민 클레임의
+   `REFUND_WAITING`(실패 코드 `PAYMENT_016`)은 다른 환불이 끝난 뒤 다시 시도한다. 다시 시도해도 같으면 결제 관리 화면을 확인한 뒤 대표가 취소 거절(무환불 판정)하거나 기한 뒤
+   수동 확정한다. 게이트웨이 429 가 잦으면 환불 미리보기가 `ORDER_WRITE` 버킷(분당 12)을 쓰는 탓이다 — 화면이 확인 단계에서만 부르는지 본다.
 
 끄기는 플래그만 false 로 돌린다 — 이미 접수된 부분 취소는 재시도 스케줄러가 끝까지 처리하고 같은 키의 재요청(재생)은 그대로 된다. 재시도 스케줄러는 끄지 않는다.
+끈 뒤 새 미리보기 · 접수는 503 `ORDER_035`, 상세 `partialCancelable=false` 다. 코드 롤백(PR-4b 이전 order)은 필요 없다 — 플래그만으로 닫힌다.
