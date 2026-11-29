@@ -1516,7 +1516,7 @@ commit;
 | API | 권한 | 응답 | 오류 |
 |-----|------|------|------|
 | `GET /api/v1/admin/orders?status=&from=&to=&page=0&size=20` | `AdminAuthority.ORDER_READ` | 200 `PageResponse<{orderId, memberId, status, orderName, totalAmount, currency, recipientName, createdAt, paymentDueAt}>` — 최신순(주문 시각 · 아이디 내림차순) | 400 `ORDER_144`(page) · `145`(size 1~100) · `146`(from ≥ to) · `198`(모르는 상태 · 시각 형식) |
-| `GET /api/v1/admin/orders/{orderId}` | `AdminAuthority.ORDER_READ` | 200 `{orderId, memberId, status, nextStatuses[], currency, items[], amounts{itemsAmount, shippingFee, totalAmount}, shippingAddress, histories[], paymentDueAt, createdAt}` — 어드민 전용 DTO(고객 응답과 나눈다) | 400 `ORDER_141` · 404 `ORDER_001` |
+| `GET /api/v1/admin/orders/{orderId}` | `AdminAuthority.ORDER_READ` | 200 `{orderId, memberId, status, nextStatuses[], currency, items[], amounts{itemsAmount, shippingFee, totalAmount}, shippingAddress, histories[], paymentDueAt, createdAt}` — 어드민 전용 DTO(고객 응답과 나눈다). `items[]` 는 `{skuId, productId, productName, optionName, unitPrice, quantity, canceledQuantity, lineAmount, customOrder, customOptions[]}` | 400 `ORDER_141` · 404 `ORDER_001` |
 | `PATCH /api/v1/admin/orders/{orderId}/status` `{status, reason?}` | `AdminAuthority.ORDER_MANAGE` | 200 바뀐 상세(위와 같은 모양). 이미 그 상태면 바꾸지 않고 200 | 400 `ORDER_147`(status) · `148`(사유 200자) · `151`(사유 제어 문자 · 깨진 문자) · `027`(배송 완료 사유 없음) · 404 `ORDER_001` · 409 `ORDER_020` · `023` · `024` · `025` |
 | `POST /api/v1/admin/orders/status-changes` `{orderIds[], status, reason?}` | `AdminAuthority.ORDER_MANAGE` | 200 `{changedCount, unchangedCount, failedCount, results[{orderId, result, errorCode, message}]}` — 요청 순서 | 400 `ORDER_147` · `148` · `149`(1~100개) · `150`(중복) · `151` · `152`(숫자 문자열 · long 범위) · `153`(배송 완료는 일괄 불가) |
 
@@ -1530,6 +1530,10 @@ commit;
   (둘 중 하나만 성공). 새로고침한 상세의 `nextStatuses` 로 다시 판단한다. 다시 읽어 이미 목표 상태면(다른 운영자가 같은 목표로 먼저 바꿈) 실패가 아니라 그대로 둔 것(`UNCHANGED` · 200)이다.
 - **일괄 변경** — 주문마다 따로 바꿔 한 건의 실패가 다른 건을 되돌리지 않는다. `result` 는 `CHANGED` · `UNCHANGED`(이미 그 상태) · `FAILED`(`errorCode` · `message` 는
   단건과 같은 업무 오류. 예상 못 한 저장 오류는 원인을 싣지 않은 `ORDER_026`). 실패한 주문만 다시 보내면 된다. 주문 아이디는 JS 정밀도 때문에 숫자 문자열로 받는다.
+- **취소된 수량** (#684 PR-3) — 상세 · 상태 변경 응답의 `items[].canceledQuantity`(정수, 0 이상)는 결제 뒤 일부 취소로 빠진 수량이다. 환불 처리 중 · 환불 실패 취소도
+  넣고(거절된 취소는 뺀다) 없으면 0 이다. `quantity` 는 주문 수량 그대로이고 남은 수량은 `quantity − canceledQuantity` 다. 줄 금액 · `amounts` 는 주문 시점 값 그대로다.
+  목록(`GET /api/v1/admin/orders`)에는 싣지 않는다. 지금 값이 있는 것은 결제 후 전체 취소 주문(처리 중부터 전 수량)뿐이고, 고객 부분 취소(#684 PR-4)가 열리면
+  일부 수량이 잡힌다. FE 계약 리뷰어는 `seonghoho` 다.
 - **이력** — 바꾼 관리자는 access 토큰의 memberId 로만 남긴다(본문으로 받지 않는다). `histories[]` 는 `{fromStatus, toStatus, changedBy{code, name, description}, changedById, reason, changedAt}`
   이고 `changedBy` 는 고객 · 관리자 · 자동 처리 · 연동 처리다(§2-8 업무 언어). 주문 접수 줄은 `fromStatus` 가 null 이다.
 - **개인정보** — 목록의 받는 분과 상세 배송지의 받는 분 · 연락처는 가리고(홍*동 · 010****5678), 상세 주소 · 배송 요청 사항은 있으면 `****` 다. 기본 주소 · 도시 · 주 · 우편번호는
