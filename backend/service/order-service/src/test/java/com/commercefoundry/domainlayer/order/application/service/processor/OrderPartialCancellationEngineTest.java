@@ -798,6 +798,11 @@ class OrderPartialCancellationEngineTest {
         }
 
         @Override
+        public boolean existsFulfillmentHoldingCancellation(long orderId) {
+            return rows.values().stream().anyMatch(claim -> claim.orderId() == orderId && claim.holdsFulfillment());
+        }
+
+        @Override
         public Claim insert(Claim claim) {
             if (rows.values().stream().anyMatch(row -> row.orderId() == claim.orderId() && row.requestKey().equals(claim.requestKey()))) {
                 throw new ClaimRequestKeyConflictException();

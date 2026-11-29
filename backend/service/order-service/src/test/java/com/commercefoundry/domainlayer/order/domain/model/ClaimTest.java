@@ -8,11 +8,13 @@ import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteL
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -933,6 +935,46 @@ class ClaimTest {
             approvedOrLater ? new Claim.ReturnApproval(CUSTOMER, true, krw(0), 9, NOW) : null);
         assertThat(List.of(returnClaim.reservesCancellationQuantity(), returnClaim.isSettledCancellation(), returnClaim.isOpenCancellation())).containsOnly(false);
         assertThat(Claim.cancellationQuantityReservingStatuses()).isEqualTo(Claim.returnQuantityReservingStatuses());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Claim.Status.class)
+    @DisplayName("출고 보류 판정 (#695 PR-1) — 취소는 환불 대기 · 환불 실패 · 정리 불가 복원 실패(ORDER_STATUS_UNEXPECTED)만 막는다. 다른 복원 실패 코드 · 반품은 막지 않는다")
+    void holdsFulfillmentTable(Claim.Status status) {
+        if (status != Claim.Status.APPROVED) {
+            Instant next = Claim.Type.CANCELLATION.isAwaitingAttempt(status) ? NOW : null;
+            List<ClaimItem> items = List.of(new ClaimItem(3, 11, 1, ClaimItem.Reason.OTHER));
+            List<String> failureCodes = status.isFailed()
+                ? List.of(Claim.ORDER_STATUS_UNEXPECTED, "PRODUCT_028", "PAYMENT_016", Claim.REFUND_UNCONFIRMED, Claim.RESTORATION_UNCONFIRMED)
+                : Collections.singletonList(null);
+            for (String failureCode : failureCodes) {
+                Claim claim = cancellation(status, next, failureCode, items);
+                boolean unsettled = status == Claim.Status.RESTORATION_FAILED && Claim.ORDER_STATUS_UNEXPECTED.equals(failureCode);
+                boolean open = status == Claim.Status.REQUESTED || status == Claim.Status.REFUND_FAILED;
+
+                assertThat(claim.isUnsettledCancellation()).as("%s / %s", status, failureCode).isEqualTo(unsettled);
+                assertThat(claim.holdsFulfillment()).as("%s / %s", status, failureCode).isEqualTo(open || unsettled)
+                    .isEqualTo(claim.isOpenCancellation() || claim.isUnsettledCancellation());
+                assertThat(Claim.openCancellationStatuses().contains(status)).as("질의 상태 집합 = 열린 취소 판정").isEqualTo(claim.isOpenCancellation());
+            }
+        }
+        boolean approvedOrLater = status != Claim.Status.REQUESTED && status != Claim.Status.REJECTED;
+        Claim returnClaim = returnClaim(status, approvedOrLater ? krw(1_000) : null, approvedOrLater ? 77L : null,
+            Claim.Type.RETURN.isAwaitingAttempt(status) ? NOW : null, status.isFailed() ? Claim.ORDER_STATUS_UNEXPECTED : null,
+            approvedOrLater ? new Claim.ReturnApproval(CUSTOMER, true, krw(0), 9, NOW) : null);
+        assertThat(returnClaim.holdsFulfillment()).as("반품의 같은 실패는 별도 이슈다").isFalse();
+        assertThat(returnClaim.isUnsettledCancellation()).isFalse();
+    }
+
+    @Test
+    @DisplayName("정리 불가 코드는 취소 엔진이 RESTORATION_FAILED 로 닫을 때 쓰는 값과 같다 — 도메인은 application 상수를 참조하지 않아 같은 값을 따로 둔다 (#695)")
+    void unsettledFailureCodeMatchesEngine() {
+        assertThat(Claim.ORDER_STATUS_UNEXPECTED).isEqualTo(OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED);
+        Claim unsettled = requested().markRefunded(NOW).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
+        assertThat(unsettled.holdsFulfillment()).isTrue();
+        assertThat(unsettled.hasRecordedRefund()).as("환불은 기록됐다 — 정산된 취소로도 센다").isTrue();
+        assertThat(requested().markRefunded(NOW).complete().holdsFulfillment()).as("정상 완료는 막지 않는다").isFalse();
+        assertThat(requested().markRefunded(NOW).holdsFulfillment()).as("복원 대기는 막지 않는다 — 정리 뒤 남은 수량은 출고한다").isFalse();
     }
 
     @Test

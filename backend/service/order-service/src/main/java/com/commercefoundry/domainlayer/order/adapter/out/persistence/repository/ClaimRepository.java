@@ -52,6 +52,19 @@ public interface ClaimRepository extends JpaRepository<ClaimEntity, Long> {
     List<OrderItemClaimQuantityQueryResult> sumQuantitiesByOrderIds(Collection<Long> orderIds, Claim.Type type, Collection<Claim.Status> statuses);
 
     /**
+     * 한 주문 · 한 유형에서 {@code openStatuses} 상태이거나 {@code failedStatus} + {@code failureCode} 인 클레임이 있는가 (#695 PR-1, 출고 보류) — 상태 · 코드는
+     * 도메인이 준다({@link Claim#openCancellationStatuses()} · {@link Claim#ORDER_STATUS_UNEXPECTED}). {@code uk_claim_order_id_request_key}(order_id, …) 의 앞 열로
+     * 그 주문의 클레임만 읽는다.
+     */
+    @Query("""
+        select case when count(c) > 0 then true else false end
+          from ClaimEntity c
+         where c.orderId = :orderId and c.type = :type
+           and (c.status in :openStatuses or (c.status = :failedStatus and c.failureCode = :failureCode))
+        """)
+    boolean existsHolding(long orderId, Claim.Type type, Collection<Claim.Status> openStatuses, Claim.Status failedStatus, String failureCode);
+
+    /**
      * 한 유형의 재시도 대상 (#16 PR-2, 유형 인자화 #17 B2a) — 유형이 하나라 {@code idx_claim_type_next_attempt_at_id}(type, next_attempt_at, id) 를
      * 정렬된 범위 스캔으로 읽고 {@code limit} 건에서 멈춘다. 유형을 OR 로 섞으면 BitmapOr 뒤 전체 정렬이 되어 조기 종료를 잃으므로 유형마다 따로 부르고
      * 어댑터가 병합한다. 종결 클레임은 {@code next_attempt_at} 이 null 이라 걸리지 않는다(상태 조건은 이중 안전장치). 상태 집합은 도메인이 준다({@link Claim.Type#awaitingAttemptStatuses()}).

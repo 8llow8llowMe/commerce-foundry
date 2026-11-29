@@ -707,6 +707,11 @@ class OrderCancellationEngineTest {
         }
 
         @Override
+        public boolean existsFulfillmentHoldingCancellation(long orderId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public Claim insert(Claim claim) {
             if (!claim.isNew() || rows.values().stream().anyMatch(row -> row.orderId() == claim.orderId() && row.requestKey().equals(claim.requestKey()))) {
                 throw new IllegalStateException("duplicate claim");
