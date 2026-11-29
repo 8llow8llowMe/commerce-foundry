@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.order.adapter.in.admin.presenter;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
+import com.commercefoundry.common.dto.metadata.CodeNameDescribable;
+import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.OrderAdminAmountsItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.OrderAdminCustomOptionItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.OrderAdminItem;
@@ -17,6 +19,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderQuote;
 import com.commercefoundry.domainlayer.order.domain.model.OrderQuoteLine;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistoryReason;
 import com.commercefoundry.domainlayer.order.domain.model.ShippingAddress;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.shared.commerce.Money;
@@ -100,13 +103,17 @@ public class OrderAdminPresenter {
             .build();
     }
 
+    /** 시스템 사유 코드는 업무 문구로 바꿔 싣는다 (#883) — 어드민은 비개발자 운영자다. 운영자가 적은 사유 · 모르는 코드는 저장된 문자열 그대로다. */
     private static OrderStatusHistoryAdminItem toHistoryItem(OrderStatusHistoryInfo history) {
+        CodeNameDescriptionMetadata reasonCode = OrderStatusHistoryReason.describe(history.changedByType(), history.reason())
+            .map(CodeNameDescribable::toMetadata).orElse(null);
         return OrderStatusHistoryAdminItem.builder()
             .fromStatus(history.fromStatus() == null ? null : history.fromStatus().toMetadata())
             .toStatus(history.toStatus().toMetadata())
             .changedBy(history.changedByType().toMetadata())
             .changedById(history.changedById() == null ? null : String.valueOf(history.changedById()))
-            .reason(history.reason())
+            .reason(reasonCode == null ? history.reason() : reasonCode.name())
+            .reasonCode(reasonCode)
             .changedAt(history.changedAt())
             .build();
     }

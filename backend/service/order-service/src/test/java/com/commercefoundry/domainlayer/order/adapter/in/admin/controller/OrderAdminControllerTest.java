@@ -8,6 +8,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.OrderStatusHistoryAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.OrderAdminResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.OrderStatusBulkChangeResponse;
 import com.commercefoundry.domainlayer.order.application.command.OrderAdminSearchCommand;
@@ -17,6 +18,8 @@ import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCod
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.port.in.OrderAdminUseCase;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistoryReason;
+import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
@@ -195,6 +198,27 @@ class OrderAdminControllerTest {
 
         assertThat(get("/api/v1/admin/orders", role)).hasStatusOk();
         assertThat(get("/api/v1/admin/orders/9", role)).hasStatusOk();
+    }
+
+    @Test
+    @DisplayName("상세 이력은 사유 문구와 reasonCode{code, name, description} 를 싣고, 운영자 사유 줄의 reasonCode 는 null 이다 (#883)")
+    void detailHistoryCarriesReasonWordingAndCode() {
+        Instant at = Instant.parse("2026-10-18T09:31:00Z");
+        given(orderAdminUseCase.getOrder(anyLong(), anyLong())).willReturn(OrderAdminResponse.builder().orderId("9").histories(List.of(
+            OrderStatusHistoryAdminItem.builder().toStatus(OrderStatus.EXPIRED.toMetadata()).changedBy(StatusChangedBy.SYSTEM.toMetadata())
+                .reason("결제 기한 지남").reasonCode(OrderStatusHistoryReason.PAYMENT_TIMEOUT.toMetadata()).changedAt(at).build(),
+            OrderStatusHistoryAdminItem.builder().toStatus(OrderStatus.PREPARING.toMetadata()).changedBy(StatusChangedBy.ADMIN.toMetadata())
+                .changedById("9").reason("포장 시작").changedAt(at).build()
+        )).build());
+
+        MvcTestResult result = get("/api/v1/admin/orders/9", MemberRole.ADMIN);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.histories[0].reason").isEqualTo("결제 기한 지남");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.histories[0].reasonCode.code").isEqualTo("PAYMENT_TIMEOUT");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.histories[0].reasonCode.name").isEqualTo("결제 기한 지남");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.histories[1].reason").isEqualTo("포장 시작");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.histories[1].reasonCode").isNull();
     }
 
     @Test
