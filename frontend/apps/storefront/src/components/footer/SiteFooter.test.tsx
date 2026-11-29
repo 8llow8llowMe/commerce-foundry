@@ -33,6 +33,8 @@ const render = (
   links = LINKS,
   labels = ko.footer,
   backdrop: HomeMediaSlot | null = null,
+  // 방문 분석(#227) 런타임 플래그 — 기존 시험은 켠 상태로 본다
+  analyticsEnabled = true,
 ) =>
   renderToStaticMarkup(
     <SiteFooter
@@ -42,6 +44,7 @@ const render = (
       labels={labels}
       backdrop={backdrop}
       year={2026}
+      analyticsEnabled={analyticsEnabled}
     />,
   );
 
@@ -113,6 +116,19 @@ describe('SiteFooter', () => {
       /aria-label="고객 안내"><ul[^>]*><li><button id="analytics-settings"[^>]*>방문 분석 설정<\/button><\/li><\/ul>/,
     );
     expect(render({ kind: 'unregistered' }, [])).not.toContain('aria-label="고객센터"');
+  });
+
+  it('방문 분석이 꺼져 있으면(기본) "방문 분석 설정" 을 그리지 않고, 링크도 없으면 고객 안내 묶음도 없다', () => {
+    const off = render(FULL, LINKS, ko.footer, null, false);
+    expect(off).not.toContain('analytics-settings');
+    expect(off).toContain('href="/terms"');
+    expect(render(FULL, [], ko.footer, null, false)).not.toContain('aria-label="고객 안내"');
+    // prop 을 주지 않으면 꺼짐이다
+    expect(
+      renderToStaticMarkup(
+        <SiteFooter brandName="ACME" links={LINKS} store={FULL} labels={ko.footer} />,
+      ),
+    ).not.toContain('analytics-settings');
   });
 
   it('영문 스토어는 사업자 정보 항목 이름을 영문 사전으로 보인다', () => {

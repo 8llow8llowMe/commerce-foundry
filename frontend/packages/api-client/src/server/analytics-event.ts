@@ -11,6 +11,14 @@ export const ANALYTICS_EVENT_MAX_BYTES = 1024;
 // beacon 은 Blob 의 text/plain(UTF-8), fetch 대체 경로는 application/json 으로 보낸다. 그 밖은 BE 도 415 다
 const ACCEPTED_MEDIA_TYPES = new Set(['application/json', 'text/plain']);
 
+export type AnalyticsEventHandlerOptions = ProxyOptions & {
+  /**
+   * 수집을 켰는가(스토어프론트 런타임 env `VISIT_ANALYTICS_ENABLED`, 기본 꺼짐). 꺼져 있으면 게이트웨이를 부르지 않고 204 다
+   * — 개인정보처리방침 · 운영 동의 정책을 확인하기 전에 이벤트가 BE 로 가지 않게 한다. 빠뜨리지 않도록 필수로 받는다.
+   */
+  enabled: boolean;
+};
+
 /**
  * 브라우저 → Next → 게이트웨이 방문 분석 이벤트 중계(`POST /api/v1/analytics/events`, #227). 일반 프록시와 같은 원칙
  * (같은 출처만 · 클라이언트 IP 덮어쓰기 · Cookie 미전달 · access 쿠키 → Bearer · Set-Cookie 버림)에 이 경로만의 규칙을 더한다.
@@ -26,14 +34,16 @@ const ACCEPTED_MEDIA_TYPES = new Set(['application/json', 'text/plain']);
  *   두 쿠키가 다 없는 요청만 비회원으로 보낸다.
  * - 응답은 상태 그대로 중계한다(204 는 본문 없이). 연결 실패는 BFF_002 503 이다.
  * - POST 만 받는다 — route 가 POST 만 내보내므로 다른 메서드는 Next 가 405 로 답한다.
+ * - `enabled` 가 false(수집 꺼짐 — 앱 런타임 플래그)면 아무것도 보지 않고 게이트웨이를 부르지 않은 채 204 다.
  */
 export function createAnalyticsEventHandler(
-  options: ProxyOptions,
+  options: AnalyticsEventHandlerOptions,
 ): (request: Request) => Promise<Response> {
   const fetchImpl = options.fetch ?? fetch;
   const target = joinUrl(options.gatewayUrl, ANALYTICS_EVENTS_PATH);
 
   return async (request) => {
+    if (!options.enabled) return dropped();
     if (!isSameOrigin(request, new URL(request.url))) {
       return Response.json(errorEnvelope('BFF_003', '허용되지 않은 요청입니다.'), { status: 403 });
     }

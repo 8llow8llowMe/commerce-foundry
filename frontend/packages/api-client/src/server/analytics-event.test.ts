@@ -35,12 +35,17 @@ const request = (init: { body?: BodyInit | null; headers?: Record<string, string
     },
   });
 
-const handlerWith = (fetchImpl: typeof fetch, clientIpHeader: string | null = 'x-real-ip') =>
+const handlerWith = (
+  fetchImpl: typeof fetch,
+  clientIpHeader: string | null = 'x-real-ip',
+  enabled = true,
+) =>
   createAnalyticsEventHandler({
     gatewayUrl: GATEWAY,
     cookies: COOKIES,
     fetch: fetchImpl,
     clientIpHeader,
+    enabled,
   });
 
 const noContent = () =>
@@ -49,6 +54,22 @@ const sentHeaders = (fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>, call = 0
   new Headers(fetchImpl.mock.calls[call]![1]!.headers);
 
 describe('createAnalyticsEventHandler', () => {
+  it('수집이 꺼져 있으면 아무것도 보지 않고 게이트웨이를 부르지 않은 채 204 다', async () => {
+    const fetchImpl = noContent();
+    const handler = handlerWith(fetchImpl, 'x-real-ip', false);
+
+    const member = await handler(request({ headers: { cookie: 'cf_at=tok' } }));
+    // 다른 출처 · 큰 본문이어도 거절 응답 대신 같은 204 다(꺼진 경로는 아무 판단도 하지 않는다)
+    const crossSite = await handler(
+      request({ body: 'x'.repeat(2048), headers: { 'sec-fetch-site': 'cross-site' } }),
+    );
+
+    expect(member.status).toBe(204);
+    expect(member.body).toBeNull();
+    expect(crossSite.status).toBe(204);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('정해 둔 경로로 User-Agent · 클라이언트 IP · Bearer 를 싣고 Cookie 는 넘기지 않는다', async () => {
     const fetchImpl = noContent();
 

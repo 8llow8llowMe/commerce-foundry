@@ -27,3 +27,16 @@ export const adminOrigin =
  * 서버 화면이 읽어 결제 화면에 넘긴다. 비었거나 결제위젯 키 형식이 아니면 결제위젯을 띄우지 않는다(`widgetClientKey`).
  */
 export const tossClientKey = process.env.NEXT_PUBLIC_TOSS_CLIENT_KEY;
+
+/** 켜기 플래그 해석 — 정확히 `true` 일 때만 켠다. `TRUE` · `1` · 빈 값 · 없음은 모두 꺼짐(닫힌 기본값) */
+export function isFlagOn(value: string | undefined): boolean {
+  return value === 'true';
+}
+
+/**
+ * 서버 전용 런타임 키. 방문 분석 수집(#227) — 동의 배너 · 푸터 "방문 분석 설정" · 상품 조회 전송 · BFF 수집 경로를 함께 켠다. **기본 꺼짐.**
+ * BE `visit-analytics.enabled`(같은 이름의 env `VISIT_ANALYTICS_ENABLED`)와 짝이다. 켜기 전에 개인정보처리방침의 방문 분석 항목과
+ * 운영 동의 · 보존 정책을 확인한다(`backend/docs/visit-analytics.md`). NEXT_PUBLIC 이 아니라 번들에 박히지 않는다 — 다시 빌드하지 않고
+ * 컨테이너 env 만 바꿔 재시작하면 켜고 끈다. 서버(레이아웃 · 상세 페이지 · BFF)가 읽어 그릴지 · 보낼지를 정한다.
+ */
+export const visitAnalyticsEnabled = isFlagOn(process.env.VISIT_ANALYTICS_ENABLED);

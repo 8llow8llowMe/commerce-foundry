@@ -3,6 +3,7 @@ export {
   ANALYTICS_EVENT_MAX_BYTES,
   ANALYTICS_EVENTS_PATH,
   createAnalyticsEventHandler,
+  type AnalyticsEventHandlerOptions,
 } from './analytics-event';
 export { clientIpHeaderFromEnv, DEFAULT_CLIENT_IP_HEADER, resolveClientIp } from './client-ip';
 export { readCookie, readRefreshCookie, serializeCookie, type AuthCookieConfig } from './cookies';

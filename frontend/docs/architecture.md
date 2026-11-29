@@ -1409,6 +1409,15 @@ operations-service 공개 API `GET /api/v1/store/legal-documents/{type}?locale=`
 상품 상세 조회를 BE 방문 분석(`POST /api/v1/analytics/events`, 계약 정본 `backend/docs/visit-analytics.md` "#227 소비 계약")에 한 건씩 보낸다.
 **명시적으로 동의한 뒤에만** 보낸다. 코드는 `lib/analytics/`(`consent.ts` 동의 · `product-view.ts` 이벤트 · 전송), `components/analytics/`(배너 · 푸터 버튼 · 상세 추적기)다.
 
+- **켜기 플래그(기본 꺼짐)** — 서버 런타임 env `VISIT_ANALYTICS_ENABLED`(`lib/env.ts` `visitAnalyticsEnabled`). **정확히 `true` 일 때만 켜고** `TRUE` · `1` · 빈 값 · 없음은 모두 꺼짐이다.
+  NEXT_PUBLIC 이 아니라 번들에 박히지 않고, 재빌드 없이 컨테이너 env 를 바꿔 재시작하면 켜고 끈다(`deploy.md` §2). BE `visit-analytics.enabled` 와 짝이며,
+  **켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다.** 꺼져 있으면:
+  - 서버(레이아웃 · 상품 상세)가 플래그를 읽어 배너(`VisitAnalyticsConsent`) · 푸터 "방문 분석 설정"(`SiteFooter` `analyticsEnabled`) · 조회 전송(`VisitAnalyticsProductView`)을 **아예 그리지 않는다**.
+    클라이언트에는 env 를 넘기지 않는다 — 그리느냐는 서버가 정한다.
+  - BFF 수집 경로는 아무것도 보지 않고 게이트웨이를 부르지 않은 채 204 다(`createAnalyticsEventHandler` 의 `enabled`).
+  - 이미 저장된 동의 쿠키는 건드리지 않는다(다시 켜면 그 선택을 그대로 따른다).
+  - 로컬에서 켜려면 `apps/storefront/.env.local` 에 `VISIT_ANALYTICS_ENABLED=true` 를 두고 `pnpm dev` 를 다시 띄운다(BE 도 operations-service 에 `VISIT_ANALYTICS_ENABLED=true`).
+
 - **동의 저장** — 1st-party 쿠키 `cf_analytics_consent=granted|denied` 하나, `Max-Age` 1년(운영 기본값, 해마다 다시 묻는다) · `Path=/` · `SameSite=Lax` · https 면 `Secure`.
   방문자 식별자 · 시각 · 회원 정보는 두지 않는다. 화면이 읽고 쓰는 선택 값이라 httpOnly 가 아니다. 접근은 모두 try/catch 이고 읽지 못하면 "고르지 않음"(보내지 않음)이다.
   쿠키가 막혀 **"허용" 을 저장하지 못하면 보내지 않으므로**, 배너를 닫지 않고 저장 실패를 알린다(화면이 허용된 것처럼 보이지 않게). "허용 안 함" 은 저장하지 못해도 이 화면에서는 따르고 닫는다.
