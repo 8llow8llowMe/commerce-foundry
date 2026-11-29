@@ -21,7 +21,10 @@ import { CustomOrderFields, type CustomOrderValues } from './CustomOrderFields';
 import { OptionGroupsField } from './OptionGroupsField';
 
 /** 클라이언트로 넘기는 상세 데이터. 큰 descriptionHtml 은 서버에서만 쓴다 */
-export type PurchaseProduct = Omit<ProductDetail, 'descriptionHtml' | 'images' | 'categoryPath'>;
+export type PurchaseProduct = Omit<
+  ProductDetail,
+  'descriptionHtml' | 'images' | 'categoryPath' | 'contentBlocks'
+>;
 
 /** 제한이 없을 때(maxQuantityPerOrder null) 화면에서 고를 수 있는 최대 수량 */
 const QUANTITY_CAP = 99;

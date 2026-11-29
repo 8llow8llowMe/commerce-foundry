@@ -5,6 +5,7 @@ import { VisitAnalyticsProductView } from '@/components/analytics/VisitAnalytics
 import { Link } from '@/components/i18n/Link';
 import { notFound } from 'next/navigation';
 import { cache, Suspense } from 'react';
+import { ProductContentBlocks } from '@/components/product/detail/ProductContentBlocks';
 import { ProductGallery } from '@/components/product/detail/ProductGallery';
 import { ProductInfoAccordion } from '@/components/product/detail/ProductInfoAccordion';
 import { PurchasePanel, type PurchaseProduct } from '@/components/product/detail/PurchasePanel';
@@ -13,6 +14,7 @@ import { deliveryNote } from '@/lib/catalog/delivery-note';
 import { loadShippingNotice } from '@/lib/catalog/load-shipping-notice';
 import { loadSizeChart } from '@/lib/catalog/load-size-chart';
 import { preorderNote } from '@/lib/catalog/preorder';
+import { PRODUCT_HTML_CLASS } from '@/lib/catalog/product-html';
 import { productJsonLd } from '@/lib/catalog/product-jsonld';
 import { shopHref } from '@/lib/catalog/shop-query';
 import type { ProductDetail } from '@/lib/catalog/types';
@@ -85,7 +87,7 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
   if (!product) notFound();
 
   // 클라이언트 컴포넌트에는 필요한 것만 넘긴다(원문 HTML · 갤러리는 서버에서만 쓴다)
-  const { descriptionHtml, images, categoryPath, ...purchase } = product;
+  const { descriptionHtml, images, categoryPath, contentBlocks, ...purchase } = product;
   const purchaseProduct: PurchaseProduct = purchase;
   const [shipping, sizeChart] = await Promise.all([shippingNotice, sizeChartLoad]);
   // 프리오더 발송 예정일은 서버에서 문구로 만든다 — 올해 여부(연도 표시)를 서버 시계 하나로 정한다
@@ -143,6 +145,10 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
         </div>
       </div>
 
+      {/* 제작 공정 · 소재 · 착용 정보 블록(#60). 블록이 없는 상품은 아무것도 그리지 않아 룩이 구매 패널 바로 아래에 온다.
+          상세 구성은 가격이 아니라 이 블록 유무로만 달라진다 */}
+      <ProductContentBlocks blocks={contentBlocks} labels={dict.product.contentBlocks} />
+
       {/* 룩은 덧붙이는 영역이라 구매 정보를 기다리게 하지 않는다 */}
       <Suspense fallback={null}>
         <ProductLooks productId={product.productId} />
@@ -157,7 +163,7 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
             Details
           </h2>
           <div
-            className="mt-8 leading-7 [&_a]:underline [&_h2]:mt-10 [&_h2]:font-serif [&_h2]:text-xl [&_h3]:mt-8 [&_h3]:font-serif [&_h3]:text-lg [&_img]:my-6 [&_img]:h-auto [&_img]:w-full [&_li]:ml-5 [&_ol]:list-decimal [&_p]:my-4 [&_table]:my-6 [&_table]:w-full [&_td]:border-b [&_td]:border-border [&_td]:py-2 [&_th]:border-b [&_th]:border-border [&_th]:py-2 [&_th]:text-left [&_ul]:list-disc"
+            className={`mt-8 ${PRODUCT_HTML_CLASS}`}
             // 서버에서 허용 목록으로 거른 HTML 만 넣는다 (@cf/sanitize)
             dangerouslySetInnerHTML={{ __html: sanitizeProductHtml(descriptionHtml) }}
           />
