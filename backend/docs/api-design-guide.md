@@ -1648,13 +1648,17 @@ payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`
 |-----|------|------|------|
 | `GET /api/v1/admin/orders?status=&from=&to=&page=0&size=20` | `AdminAuthority.ORDER_READ` | 200 `PageResponse<{orderId, memberId, status, orderName, totalAmount, currency, recipientName, createdAt, paymentDueAt}>` — 최신순(주문 시각 · 아이디 내림차순) | 400 `ORDER_144`(page) · `145`(size 1~100) · `146`(from ≥ to) · `198`(모르는 상태 · 시각 형식) |
 | `GET /api/v1/admin/orders/{orderId}` | `AdminAuthority.ORDER_READ` | 200 `{orderId, memberId, status, nextStatuses[], currency, items[], amounts{itemsAmount, shippingFee, totalAmount}, shippingAddress, histories[], paymentDueAt, createdAt}` — 어드민 전용 DTO(고객 응답과 나눈다). `items[]` 는 `{skuId, productId, productName, optionName, unitPrice, quantity, canceledQuantity, lineAmount, customOrder, customOptions[]}` | 400 `ORDER_141` · 404 `ORDER_001` |
-| `PATCH /api/v1/admin/orders/{orderId}/status` `{status, reason?}` | `AdminAuthority.ORDER_MANAGE` | 200 바뀐 상세(위와 같은 모양). 이미 그 상태면 바꾸지 않고 200 | 400 `ORDER_147`(status) · `148`(사유 200자) · `151`(사유 제어 문자 · 깨진 문자) · `027`(배송 완료 사유 없음) · 404 `ORDER_001` · 409 `ORDER_020` · `023` · `024` · `025` |
+| `PATCH /api/v1/admin/orders/{orderId}/status` `{status, reason?}` | `AdminAuthority.ORDER_MANAGE` | 200 바뀐 상세(위와 같은 모양). 이미 그 상태면 바꾸지 않고 200 | 400 `ORDER_147`(status) · `148`(사유 200자) · `151`(사유 제어 문자 · 깨진 문자) · `027`(배송 완료 사유 없음) · 404 `ORDER_001` · 409 `ORDER_020`(표 밖 · 출고 보류 취소가 있는 주문의 제작 중 · 상품 준비중 전환 — "환불 확인 필요", #695) · `023` · `024` · `025` |
 | `POST /api/v1/admin/orders/status-changes` `{orderIds[], status, reason?}` | `AdminAuthority.ORDER_MANAGE` | 200 `{changedCount, unchangedCount, failedCount, results[{orderId, result, errorCode, message}]}` — 요청 순서 | 400 `ORDER_147` · `148` · `149`(1~100개) · `150`(중복) · `151` · `152`(숫자 문자열 · long 범위) · `153`(배송 완료는 일괄 불가) |
 
 - **어드민이 직접 바꾸는 전이**(`AdminStatusChangePolicy`): 결제 완료 → 제작 중(맞춤 제작 항목이 있을 때만) · 상품 준비중, 제작 중 → 상품 준비중, 배송 중 → 배송 완료.
   전이 표(`order-flow-guide.md` §1) 밖은 `ORDER_020`, 표 안이지만 다른 흐름이 바꾸는 전이(결제 완료 #14 · 만료 #96 · 출고=송장 등록 #18 · 취소 · 반품 #15 · #16 · 구매 확정)는
   `ORDER_023`, 맞춤 제작 항목 없이 제작 중은 `ORDER_024` 다(취소 요청 → 결제 완료 · 제작 중 · 상품 준비중은 부분 취소 정리 · 취소 거절 #17 A4 의 몫이라
   `ORDER_023`). 어드민이라고 아무 상태로나 바꾸지 않는다. 상세의 `nextStatuses` 가 지금 누를 수 있는 버튼이다.
+- **출고 보류 (#695 PR-1)** — 목표가 제작 중 · 상품 준비중인데 그 주문에 출고 보류 취소(열린 취소 · 환불은 나갔는데 주문을 정리하지 못한 취소)가 있으면 주문 상태와 무관하게
+  409 `ORDER_020` 이고 `message` 는 "현재 주문 상태(환불 확인 필요)에서는 할 수 없는 요청입니다." 다. 일괄 변경도 같은 판정이라 그 주문만 `FAILED` · `ORDER_020` 이다.
+  배송 중 → 배송 완료는 막지 않는다. 정책 판정(020 표 밖 · 023 · 024 · 027) 뒤에 보고, 이미 목표 상태(200 그대로)면 보지 않는다. **`nextStatuses` 는 보류를 보지 않는다**
+  — 버튼이 보여도 409 일 수 있다(FE 는 020 의 `message` 를 그대로 보인다). 수습 API 는 #695 PR-3 예정이다(`order-flow-guide.md` §1-1 · §5).
 - **배송 완료** — 고객의 반품 · 구매 확정 기간이 여기서 시작하므로 사유(배송을 확인한 근거)가 있어야 하고(없으면 400 `ORDER_027`), 한 건씩만 바꾼다(일괄은 400 `ORDER_153`).
   정상 경로는 delivery-service 의 배송 완료 반영(§2-18)이고 이 버튼은 예외 처리용이다. 수동 완료도 `delivered_at`(자동 구매 확정 기준)을 지금 시각으로 채운다 (#18).
 - **동시성** — 주문마다 새 트랜잭션에서 읽고 바꾸며, 저장은 `@Version` 비교다. 읽은 뒤 고객 취소 · 결제 · 다른 운영자가 먼저 커밋했으면 409 `ORDER_025` 이고 아무것도 쓰지 않는다
@@ -1943,7 +1947,9 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 - **응답** — 아이디는 문자열, `status` 는 반영 뒤 `OrderStatus` 제어 코드(멱등이면 지금 상태 그대로 — 구매 확정 · 반품일 수 있다), `countryCode` 는 주문 배송지 스냅숏 국가다.
   delivery 는 `memberId` · `countryCode` 를 송장에 스냅숏해 고객 배송 조회의 소유 판정 · 국내/해외 구분에 쓴다. 200 이면 `status` 와 상관없이 반영 완료로 본다 — `status` 는 정보다.
 - **오류** — 없는 주문 404 `ORDER_001`. 출고 · 완료할 수 없는 상태(출고 전 · 취소 요청 · 취소 · 상품 준비중의 배송 완료 등)는 409 `ORDER_020` 이고 메시지에 현재 상태 이름이 있다.
-  읽은 뒤 고객 취소 · 어드민 처리가 먼저 커밋했으면 409 `ORDER_025` 다 — 같은 요청을 다시 보내면 지금 상태로 판정받는다. 409 는 `code` 로 나눈다. 회원 소유는 보지 않는다(운영 흐름의 호출이다).
+  **출고는 상품 준비중이어도 출고 보류 취소(열린 취소 · 정리 불가로 닫힌 취소)가 있으면 409 `ORDER_020` 이고 상태 이름 자리가 "환불 확인 필요"다**(#695 PR-1,
+  `order-flow-guide.md` §1-1) — 실제로 바꿀 때만 보므로 이미 출고된 뒤의 재요청 200 은 그대로다. delivery 는 기존 020 번역(`DELIVERY_015`, 대기 송장 삭제)으로 받아
+  "환불 확인 필요 상태라 출고할 수 없습니다." 를 보인다(delivery 코드 변경 없음). 배송 완료 반영은 보류를 보지 않는다. 읽은 뒤 고객 취소 · 어드민 처리가 먼저 커밋했으면 409 `ORDER_025` 다 — 같은 요청을 다시 보내면 지금 상태로 판정받는다. 409 는 `code` 로 나눈다. 회원 소유는 보지 않는다(운영 흐름의 호출이다).
 - **시각 검증** — 주문을 실제로 바꿀 때만 지금 기준 30일 전 ~ 5분 뒤 밖이면 400 `ORDER_159`(shippedAt) · `160`(deliveredAt), 배송 완료 시각이 주문의 출고 시각보다
   앞서면 400 `ORDER_161` 이다(같은 시각은 받는다). `fieldErrors[0].field` 는 그 칸 이름이다. 판정 순서는 404 → 이미 반영(200, 시각을 보지 않는다) → 409 `ORDER_020`
   → `159` · `160` → `161` → 409 `ORDER_025` 다 — 이미 반영된 주문의 재시도가 시간이 흘러 깨지지 않게. 상한의 이유는 `order-flow-guide.md` §4.
@@ -1967,7 +1973,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   | 코드 | 뜻 | 송장 | 다시 보내면 |
   |------|-----|------|-------------|
   | `DELIVERY_014` | 없는 주문 (order 404 `ORDER_001`) | 지움 | 같은 결과 |
-  | `DELIVERY_015` | 출고할 수 없는 주문 상태 (order 409 `ORDER_020`) — "`<상태 이름>` 상태라 출고할 수 없습니다." (이름을 못 읽으면 "현재 주문 상태라 …") | 지움 | 주문 상태가 바뀌면 등록된다 |
+  | `DELIVERY_015` | 출고할 수 없는 주문 상태 (order 409 `ORDER_020`) — "`<상태 이름>` 상태라 출고할 수 없습니다." (이름을 못 읽으면 "현재 주문 상태라 …"). 출고 보류 취소가 있는 주문(#695 PR-1)은 "환불 확인 필요 상태라 출고할 수 없습니다." | 지움 | 주문 상태가 바뀌면 등록된다. 환불 확인 필요는 클레임 수습(#695) 뒤에 등록된다 |
   | `DELIVERY_016` | 출고 시각이 order 범위 밖 (order 400 `ORDER_159` · `160` · `161`) — 서비스 간 시계 차이, 또는 반영 전 송장을 30일 지나 재시도 | 지움 | 시계 차이면 고친 뒤, 30일 지난 재시도면 새 송장으로 등록된다 |
   | `DELIVERY_017` | 그 사이 주문이 바뀜 (order 409 `ORDER_025`) | 남김 | 지금 주문 상태로 판정받는다 |
   | `DELIVERY_018` | 주문 서비스 응답 없음 · 결과 모름 (타임아웃 · 5xx · 서킷 · 모르는 응답) | 남김 | order 멱등으로 수렴한다 |

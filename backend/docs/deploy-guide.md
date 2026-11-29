@@ -835,3 +835,35 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 
 끄기는 플래그만 false 로 돌린다 — 이미 접수된 부분 취소는 재시도 스케줄러가 끝까지 처리하고 같은 키의 재요청(재생)은 그대로 된다. 재시도 스케줄러는 끄지 않는다.
 끈 뒤 새 미리보기 · 접수는 503 `ORDER_035`, 상세 `partialCancelable=false` 다. 코드 롤백(PR-4b 이전 order)은 필요 없다 — 플래그만으로 닫힌다.
+
+### 결제 후 취소 정리 불가 수습 (#695)
+
+환불은 나갔는데 주문을 정리하지 못한 결제 후 취소(클레임 `RESTORATION_FAILED` + 실패 코드 `ORDER_STATUS_UNEXPECTED`)의 **개발자 런북**이다. 어드민 수습 API(주문 정리,
+#695 PR-3)가 나오기 전까지의 임시 절차다. 규칙 정본은 [`order-flow-guide.md`](order-flow-guide.md) §1-1 "출고 보류 취소" · §5 "결제 후 취소 정리 불가".
+
+- **배포** — PR-1(출고 · 진행 차단)은 order-service 만 바뀐다. DDL · 새 Vault 키 · 플래그 · delivery 배포 순서 조건이 없다(delivery 는 기존 409 `ORDER_020` 번역으로 대기 송장을 지운다).
+- **경보** — 지표 `commerce.order.cancellation.unsettled.total`(scope `partial` · `full`)이 0 이 아니거나 ERROR 로그 `CANCELLATION_UNSETTLED … claimId=…, orderId=…`
+  가 나오면 이 절차를 시작한다. 로그에는 아이디만 있다 — 주문번호 · 고객 정보 원문을 이슈 · PR · 채팅에 옮기지 않는다(마스킹).
+- **건수 확인 (읽기 전용)** — 운영 DB 에서 조회만 한다.
+
+  ```sql
+  -- 정리 불가 취소 클레임 건수와 그 주문의 지금 상태
+  select o.status as order_status, count(*)
+    from orders.claim c join orders.orders o on o.id = c.order_id
+   where c.type = 'CANCELLATION' and c.status = 'RESTORATION_FAILED' and c.failure_code = 'ORDER_STATUS_UNEXPECTED'
+   group by o.status;
+
+  -- 출고 보류 판정(Claim#holdsFulfillment)에 걸린 주문 가운데 주문이 취소 요청이 아닌 것 — 엔진 밖 변경 · 회귀 신호라 가장 먼저 본다
+  select c.order_id, o.status as order_status, c.status as claim_status, c.failure_code
+    from orders.claim c join orders.orders o on o.id = c.order_id
+   where c.type = 'CANCELLATION'
+     and (c.status in ('REQUESTED', 'REFUND_FAILED') or (c.status = 'RESTORATION_FAILED' and c.failure_code = 'ORDER_STATUS_UNEXPECTED'))
+     and o.status <> 'CANCEL_REQUESTED';
+  ```
+
+- **그동안의 동작** — 이 클레임이 있는 주문은 주문 상태와 무관하게 출고 반영 · 어드민의 제작 중 · 상품 준비중 전환이 409 `ORDER_020`("환불 확인 필요")이다. 부분 취소 주문이면
+  남은 수량도 수습 전까지 출고되지 않는다. 고객 화면은 "취소 처리 중"이다. 어드민 클레임의 다시 시도 · 복원 생략 종결은 이 건의 후보가 아니다(버튼이 없다).
+- **하지 않는 것** — `orders.orders.status` 를 SQL 로 고치지 않는다. 출고 보류는 주문 상태를 보지 않으므로 고쳐도 풀리지 않고, 결제 완료 · 상품 준비중으로 바꾸면 환불된 수량의
+  재고 · 매출 집계만 더 갈라진다(#695 의 원인 자체가 이런 엔진 밖 변경이다). 클레임 행(`orders.claim`)도 손으로 바꾸지 않는다 — 재시도 스케줄러 · 정리 판정이 그 값을 믿는다.
+- **수습** — 결제 관리 화면에서 그 결제의 환불이 실제로 나갔는지 먼저 확인하고(클레임은 환불 기록 상태다), PR-3 의 주문 정리 API 로 정리한다. PR-3 배포 전에 출고가 급하면
+  개발자가 이슈(#695)에 아이디만 적고 대표 결정을 받는다 — 데이터 보정 SQL 은 그 결정과 함께 PR 본문 · 리뷰를 거친 것만 쓴다.
