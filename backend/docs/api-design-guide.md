@@ -2570,6 +2570,8 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순) ·
 `GET .../{id}`(CS_READ, 요약 + 처리 이력, 메시지 본문 없음) · `POST .../{id}/assign`(CS_MANAGE, 본문 없이 본인 수락, 이미 다른 상담원 몫이면 409 SUPPORT_021) ·
 `PATCH .../{id}/status {status: RESOLVED|CLOSED}`(CS_MANAGE, 같은 상태면 무변경 200, 표 밖 409 SUPPORT_020)다. 쓰기 응답은 다시 읽은 상세이고 상태 · 사유는 `{code, name, description}` 이다.
+상담원 메시지(#471 A3)는 `GET .../{id}/messages?cursor=&size=`(CS_READ, 고객 쪽과 같은 커서 페이지) · `POST .../{id}/messages`(CS_MANAGE, `Idempotency-Key` + `{content}`,
+신규 · 재생 모두 200, 내가 맡아 상담 중인 대화가 아니면 409 SUPPORT_023)다. 어드민 응답의 authorType 은 `{code, name, description}` 이다.
 필수 support-write 제한의 보호 설정 부재/Redis 장애는 503, 실제 초과만 429 + Retry-After다.
 게스트 발급은 아래 B2b-1 절, 대화 생성(B2b-2)·WebSocket(C)은 후속이다. FE #223 계약 검토자는 seonghoho다.
 
@@ -2577,7 +2579,7 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 B2a의 locale/channel/status/authorType/message status는 coding-conventions §11의 제어 코드 예외다.
 FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처리, 입력·종료 동작, 말풍선 배치·완료 렌더링에만 사용한다.
 표시가 필요하면 FE의 코드별 ko/en 문구로 변환한다. wire 값은 locale=KO|EN, channel=WEB,
-대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER,
+대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER|AGENT(#471 A3 상담원 답장),
 메시지 status=COMPLETED로 고정하며 각 응답 필드의 Swagger allowableValues에 명시한다.
 명칭 변경·삭제는 계약 변경이고, 새 작성자·상태는 후속 API 계약과 FE 처리를 함께 확장한다.
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.

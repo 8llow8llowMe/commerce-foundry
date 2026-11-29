@@ -80,7 +80,7 @@ raw 본문과 지문은 저장하지 않는다. 이름·비정형 주소·주문
 
 새 메시지는 Math.addExact로 부모 순번을 1 증가시키고 부모 saveAndFlush 후 메시지 insertAndFlush한다.
 둘은 하나의 트랜잭션이며 메시지 삽입 실패나 호출자 롤백 시 부모 seq·version도 함께 복구된다.
-메시지는 양수 Snowflake id·대화 ID·seq, CUSTOMER 작성자, COMPLETED 상태를 가지며 append-only Immutable 엔티티다.
+메시지는 양수 Snowflake id·대화 ID·seq, CUSTOMER(고객) 또는 AGENT(담당 상담원, #471 A3) 작성자, COMPLETED 상태를 가지며 append-only Immutable 엔티티다.
 원 작성자는 잠근 대화의 소유자로부터 정하고 양수 memberId/guestSessionId XOR를 도메인·DB check로 강제한다.
 후속 회원 연결이 생겨도 이 원 작성자 기록은 보존한다. DB unique는 대화별 seq 및 요청 키다. 물리 FK·JPA 관계는 없다.
 
@@ -172,7 +172,7 @@ FE #223은 재시도 시 같은 키와 본문을 유지하고 다음 조회에 n
 B2a의 locale/channel/status/authorType/message status는 coding-conventions §11의 제어 코드 예외다.
 FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처리, 입력·종료 동작, 말풍선 배치·완료 렌더링에만 사용한다.
 표시가 필요하면 FE의 코드별 ko/en 문구로 변환한다. wire 값은 locale=KO|EN, channel=WEB,
-대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER,
+대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER|AGENT(#471 A3),
 메시지 status=COMPLETED로 고정하며 각 응답 필드의 Swagger allowableValues에 명시한다.
 명칭 변경·삭제는 계약 변경이고, 새 작성자·상태는 후속 API 계약과 FE 처리를 함께 확장한다.
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
@@ -244,14 +244,29 @@ STAFF 는 CS_READ 만 있어 큐는 보지만 수락 · 종료는 못 한다(사
 
 감사는 Facade 가 최종 결과(성공 · 실패) 한 줄을 남긴다. 대상은 `conversation:<id>` 다.
 
+### 상담원 메시지 (#471 A3)
+
+| API | 권한 | 동작 |
+|-----|------|------|
+| `GET /{id}/messages?cursor=0&size=20` | CS_READ | 고객 쪽과 같은 커서 페이지(114 · 115 오류도 같다). 고객 · 상담원 메시지를 순번 오름차순으로 보여준다. 읽기는 감사하지 않는다 |
+| `POST /{id}/messages` + `Idempotency-Key` + `{content}` | CS_MANAGE · 감사 `CONVERSATION_MESSAGE_SEND`(본문 없음) | 작성자 AGENT, 작성자 칸은 상담원 회원 아이디 |
+
+- **쓰는 사람**: HUMAN_ACTIVE 이고 본인이 담당일 때만 새 키를 쓴다. 그 밖(대기 · 다른 상담원 담당 · 해결 · 종료)은 409 SUPPORT_023 이다.
+- **멱등**: 범위는 고객과 같은 `(conversationId, clientMessageId)` 다. 같은 상담원 · 같은 키 · 같은 정규화 본문은 상태와 무관하게 재생하고(종료 뒤 응답 유실 재시도 포함),
+  본문이 다르거나 다른 작성자(고객 ↔ 상담원)가 같은 키를 쓰면 409 SUPPORT_014 다.
+- **본문**: 고객 메시지와 같은 정책 — NFKC 정규화 · 개인정보 마스킹 · 1~2000자(SUPPORT_113), 키는 소문자 canonical UUID(SUPPORT_112).
+- **잠금 · 순번**: 고객 쓰기와 같은 대화 행 `PESSIMISTIC_WRITE NOWAIT` 뒤 같은 `lastSeq` 를 1 올린다. 고객과 상담원이 한 순번을 나눠 쓰고, 겹치면 409 SUPPORT_012 로 빨리 실패한다
+  (같은 키로 다시 보내면 된다). 낙관 재시도는 하지 않는다.
+- **DB**: `support_message.author_type` enum check 에 AGENT 를 더하고, `ck_support_message_agent_author`(AGENT 면 회원 작성자 필수)를 둔다.
+- **고객 화면**: 고객 메시지 조회에도 authorType=AGENT 가 섞여 나간다. 말풍선 배치는 FE 가 코드로 고른다.
+
 ### 오류 코드
 
 `SUPPORT_016` 은 #470 B2b-2(열린 대화 1개) 예약이다.
-`SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐(모두 409).
+`SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님(모두 409).
 어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
 
 ### 범위 밖 · 후속
 
-- 어드민 메시지 읽기 · 쓰기(AGENT 작성자): #471 A3.
 - 다른 운영자 지정 배정 · 재배정: #790. v1 은 본인 수락만이다.
 - 이관 알림(outbox → operations): #471-B. AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.
