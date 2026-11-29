@@ -222,3 +222,26 @@ order 의 결제 반영 재고 복원 작업(#582, `order-flow-guide.md` §3-6)�
 - 실패: 수집 실패 · 비정상/오래된/같거나 이전/미래 관측 · 시계 역행은 상태를 보존하고 WARN(`Payment restoration observation ...`)만 남긴다. 정상 · 해소로 추정하지 않는다.
   해소는 대기 · HELD 행이 없다는 뜻뿐이며 환불 완료를 증명하지 않는다. 주문 · 결제 아이디 · 원문 응답 · 예외는 알림 · 로그에 싣지 않는다.
 - 배포: `deploy-guide.md` "결제 반영 재고 복원 이상 알림 활성화 (#808)". 원천 CHECK 확장 운영 DDL 이 필요하다. FE 응답 스키마 변경은 없다.
+
+## 환불 기록 연속 실패 이상 알림 (#727)
+
+결제 후 취소 · 반품의 환불이 결제사에서 끝났는데 주문 반영(order tx2)이 같은 클레임에서 503 `ORDER_036` 으로 잇달아 실패하면 활성 관리자에게 `ANOMALY` 알림을 저장한다.
+order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3) 이상 잇달아 실패해 아직 재시도 중인 클레임만 세어 준다(`order-flow-guide.md` §5
+"환불 기록 연속 실패 경보"). 돈은 안전하다(payment 는 같은 claimId 성공 원장으로 PG 없이 200) — 주문 · 클레임 화면이 실제와 어긋난 상태라 WARNING 이다. 구조는 위 #808 과 같다.
+
+- 게이트: `operations.notifications.refund-recording-alert.enabled`(`REFUND_RECORDING_ALERT_ENABLED`, 기본 false). messaging · 다른 이상 알림과 독립이다.
+  설정은 `suppression=1h`(~7일) · `initial-delay=1m` · `fixed-delay=1m`(~1시간) · `max-observation-age=30s`(~5분) · `lock-at-most=2m`(~10분).
+- 수집: 전용 단일 스레드 스케줄러 · 락 `operations-refund-recording-alert` 안에서 활성 관리자 전체를 먼저 읽고, 성공한 경우에만 order 관측
+  (`GET /internal/v1/claim-refund-recordings/observation`, `api-design-guide.md` §1-5b)을 읽는다. 두 HTTP 는 DB 트랜잭션 밖이고 order-service 서킷을 쓰며 재시도하지 않는다.
+  응답은 성공 봉투 · 정수 기준(2 이상) · 정수 long 건수 · 마이크로초 이하 ISO Instant · 0 건이면 null · 양수면 관측 시각 이하만 받는다. 그 밖은 `NOTIFICATION_055` 로 관측 불가다.
+- 판정: `outbox_alert_state` 의 `REFUND_RECORDING` 한 행을 NOWAIT 잠그고 A3b 와 같은 `OutboxAlertState.accept` 로 판정한다. 멈춘 클레임 수 > 0 이면 즉시(임계 0) 사고,
+  이어지면 마지막 알림부터 1시간 경계에서만 반복하고, 사고 중 신선한 0 관측에서 해소 INFO 를 한 번 저장한다. 사고 전의 0 은 알림이 없다.
+- 저장 · 전달: 상태와 모든 수신자 알림은 15초 상한 트랜잭션 하나다. `sourceType=REFUND_RECORDING_ALERT`, 링크 `/admin/claims`.
+  커밋 뒤 전용 단일 푸시 스레드(최대 16 배치 큐)로 SSE 에 최선 전달하고, 실패하면 저장된 목록으로 복원한다.
+- 문구(고정, 업무 언어, 건수 · 클레임 번호 · 고객 정보 없음): 사고 "결제사 환불은 끝났지만 주문에 반영되지 않는 취소 · 반품이 있습니다. 클레임 화면에서 환불 대기 건을
+  확인하거나 개발 담당자에게 알려 주세요.", 해소 "주문에 반영되지 않던 취소 · 반품 환불이 모두 정리되었습니다."
+- 운영자 대응: 클레임 화면에서 환불 대기가 오래된 건을 찾고 결제 관리 화면의 환불 기록과 대조한다. 클레임 아이디는 order ERROR 로그
+  `claim refund recording keeps failing, operator check needed` 에 있다(알림에는 싣지 않는다). 원인(주문 행 이상 등)은 개발 담당자가 확인한다.
+- 실패: 수집 실패 · 비정상/오래된/같거나 이전/미래 관측 · 시계 역행은 상태를 보존하고 WARN(`Refund recording observation ...`)만 남긴다. 정상 · 해소로 추정하지 않는다.
+  해소는 기준 이상 연속 실패 클레임이 없다는 뜻뿐이며 주문 반영 완료를 증명하지 않는다.
+- 배포: `deploy-guide.md` "환불 기록 연속 실패 이상 알림 활성화 (#727 PR-B)". 원천 CHECK 확장 운영 DDL 이 필요하다. FE 응답 스키마 변경은 없다.

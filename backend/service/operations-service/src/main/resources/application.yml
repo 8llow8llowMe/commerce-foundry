@@ -275,6 +275,15 @@ operations:
       fixed-delay: 1m
       max-observation-age: 30s
       lock-at-most: 2m
+    # 환불 기록 연속 실패 이상 알림(#727) — order 가 기준 횟수(order.claim-refund-recording-alert.threshold) 이상 잇달아 실패한 클레임을
+    # 1건이라도 세면 WARNING, 사고 중 0 이면 해소 INFO. order 관측 API 와 운영 DDL(ck_outbox_alert_state_source) 뒤에 켠다(deploy-guide.md)
+    refund-recording-alert:
+      enabled: ${REFUND_RECORDING_ALERT_ENABLED:false}
+      suppression: 1h
+      initial-delay: 1m
+      fixed-delay: 1m
+      max-observation-age: 30s
+      lock-at-most: 2m
     dlt-alert:
       enabled: ${DLT_ALERT_ENABLED:false}
       suppression: 1h

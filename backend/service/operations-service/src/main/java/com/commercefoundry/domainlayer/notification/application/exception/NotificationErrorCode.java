@@ -13,6 +13,9 @@ import org.springframework.http.HttpStatus;
 @RequiredArgsConstructor
 public enum NotificationErrorCode {
 
+    /** 환불 기록 연속 실패 관측(#727, order internal) 실패 — 관측 불가이지 정상 · 해소가 아니다. */
+    REFUND_RECORDING_OBSERVATION_UNAVAILABLE("NOTIFICATION_055", "환불 반영 지연 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
+
     /** 결제 반영 재고 복원 작업 관측(#808, order internal) 실패 — 관측 불가이지 정상 · 해소가 아니다. */
     PAYMENT_RESTORATION_OBSERVATION_UNAVAILABLE("NOTIFICATION_054", "환불 대기 결제의 재고 정리 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
 

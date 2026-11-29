@@ -1463,7 +1463,7 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
   (기본 3, 2~100)에 **닿은 그 한 번** ERROR `claim refund recording keeps failing, operator check needed. claimId=…, type=…, consecutive=…` 를 남긴다(주문 · 고객 · 금액 없음).
   재전송 간격이 1분부터 두 배라 기본 3이면 수 분 이상 이어진 실패만 걸리고, 잠금 경합 한 번은 다음 재전송에서 성공해 지워진다.
   관측은 자기 짧은 트랜잭션(REQUIRES_NEW)이고 실패를 삼키므로 클레임 상태 · 실패 횟수 · lease · 503 계약은 그대로다. 고객 · 운영자 화면에서 부른 재시도는 세지 않는다.
-  operations 는 internal 관측(`api-design-guide.md` §1-5b)으로 아직 재시도 중인 기준 이상 클레임 수를 읽어 이상 알림을 낸다(#727 PR-B). 클레임이 다른 경로로
+  operations 는 internal 관측(`api-design-guide.md` §1-5b)으로 아직 재시도 중인 기준 이상 클레임 수를 읽어 어드민 알림 센터에 WARNING 을 낸다(#727 PR-B, `anomaly-notifications.md`). 클레임이 다른 경로로
   종결되면(다음 시각 null) 남은 행은 관측에서 빠진다.
 - **주문 잠금 없이 바꾸는 반품 전이는 열림 · 정산 분류를 넘지 않는다** — 선점(`holdUntil`, 상태 그대로), 미확정 실패(`APPROVED` → `REFUND_FAILED`, 둘 다 열림),
   복원 기록(`REFUNDED` → `COMPLETED` · `RESTORATION_FAILED`, 모두 정산)은 주문을 잠그지 않는다. 열림 → 정산(또는 그 반대)으로 넘는 전이 — 환불 기록 · 승인 · 거절 ·
