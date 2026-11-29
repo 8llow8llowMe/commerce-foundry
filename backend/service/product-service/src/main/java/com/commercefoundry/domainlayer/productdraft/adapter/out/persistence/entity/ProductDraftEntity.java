@@ -31,7 +31,7 @@ import org.springframework.data.domain.Persistable;
  * ({@code coding-conventions.md} §9-1). 상태 변경은 읽어 온 관리 엔티티를 {@link #decide} · {@link #recordGeneration} 으로 고치고, {@code @Version} 이 동시 변경을 막는다.
  *
  * <p>생성 회차 칸(#359 PR-B1)은 회차 · 시작한 어드민 · 시각 · 입력 hash · 작업 아이디다. 결과 칸({@code result_json} · {@code failure_code})은 결과 반영(B2)이 쓰고
- * 새 회차 시작(재생성, B3)이 비운다. 적용 기록 칸은 그 기능의 PR 에서 더한다.
+ * 새 회차 시작(재생성, B3)이 비운다. 적용 기록 칸(C2)은 만든 상품 · 적용한 어드민 · 시각 · 요청 hash 이고 {@code APPLIED} 일 때만 모두 찬다.
  */
 @Entity
 @Table(
@@ -51,7 +51,10 @@ import org.springframework.data.domain.Persistable;
                 + " or (generation_no > 0 and generation_requested_by_member_id is not null and generation_requested_at is not null and input_hash is not null)"),
         @CheckConstraint(name = "ck_product_draft_generating_job", constraint = "status <> 'GENERATING' or job_id is not null"),
         @CheckConstraint(name = "ck_product_draft_ready_result", constraint = "status <> 'READY' or result_json is not null"),
-        @CheckConstraint(name = "ck_product_draft_result_json_length", constraint = "char_length(result_json) <= 32768")
+        @CheckConstraint(name = "ck_product_draft_result_json_length", constraint = "char_length(result_json) <= 32768"),
+        @CheckConstraint(name = "ck_product_draft_applied",
+            constraint = "(status = 'APPLIED') = (applied_product_id is not null and applied_by_member_id is not null and applied_at is not null"
+                + " and apply_request_hash is not null)")
     }
 )
 @Getter
@@ -109,9 +112,30 @@ public class ProductDraftEntity extends BaseEntity implements Persistable<Long> 
     @Column(name = "failure_code", length = 64, comment = "생성 실패 코드 (operations 결과의 고정 코드). 실패 전에는 null")
     private String failureCode;
 
+    @Column(name = "applied_product_id", comment = "적용으로 만든 상품 아이디 (#359 C2). 적용 전에는 null")
+    private Long appliedProductId;
+
+    @Column(name = "applied_by_member_id", comment = "적용한 어드민 회원 아이디 (외부 FK: auth-service member.id). 적용 전에는 null")
+    private Long appliedByMemberId;
+
+    @Column(name = "applied_at", comment = "적용 시각. 적용 전에는 null")
+    private Instant appliedAt;
+
+    @Column(name = "apply_request_hash", length = 64, comment = "적용 요청(검토 값) 정규 JSON 의 SHA-256 (소문자 hex 64자) — 같은 값의 재시도는 같은 상품을 돌려준다")
+    private String applyRequestHash;
+
     @Version
     @Column(name = "version", nullable = false, comment = "낙관적 락 버전")
     private Long version;
+
+    /** 상태와 적용 기록 칸을 바꾼다. 판정(검토 대기 → 적용)은 domain 이 끝냈다. */
+    public void recordApplication(ProductDraftStatus status, long productId, long memberId, Instant at, String requestHash) {
+        this.status = status;
+        this.appliedProductId = productId;
+        this.appliedByMemberId = memberId;
+        this.appliedAt = at;
+        this.applyRequestHash = requestHash;
+    }
 
     /** 상태 · 거절 칸을 바꾼다. 판정은 호출한 쪽이 끝냈다. */
     public void decide(ProductDraftStatus status, Long rejectedByMemberId, Instant rejectedAt) {

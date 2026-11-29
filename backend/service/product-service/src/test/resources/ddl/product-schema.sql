@@ -507,6 +507,10 @@
         id bigint not null,
         created_at timestamp(6) with time zone not null,
         updated_at timestamp(6) with time zone not null,
+        applied_at timestamp(6) with time zone,
+        applied_by_member_id bigint,
+        applied_product_id bigint,
+        apply_request_hash varchar(64),
         expires_at timestamp(6) with time zone not null,
         failure_code varchar(64),
         generation_no integer default 0 not null,
@@ -529,7 +533,8 @@
         constraint ck_product_draft_generation_fields check ((generation_no = 0 and generation_requested_by_member_id is null and generation_requested_at is null and input_hash is null and job_id is null) or (generation_no > 0 and generation_requested_by_member_id is not null and generation_requested_at is not null and input_hash is not null)),
         constraint ck_product_draft_generating_job check (status <> 'GENERATING' or job_id is not null),
         constraint ck_product_draft_ready_result check (status <> 'READY' or result_json is not null),
-        constraint ck_product_draft_result_json_length check (char_length(result_json) <= 32768)
+        constraint ck_product_draft_result_json_length check (char_length(result_json) <= 32768),
+        constraint ck_product_draft_applied check ((status = 'APPLIED') = (applied_product_id is not null and applied_by_member_id is not null and applied_at is not null and apply_request_hash is not null))
     );
 
     comment on table product.product_draft is
@@ -543,6 +548,18 @@
 
     comment on column product.product_draft.updated_at is
         '수정 시각';
+
+    comment on column product.product_draft.applied_at is
+        '적용 시각. 적용 전에는 null';
+
+    comment on column product.product_draft.applied_by_member_id is
+        '적용한 어드민 회원 아이디 (외부 FK: auth-service member.id). 적용 전에는 null';
+
+    comment on column product.product_draft.applied_product_id is
+        '적용으로 만든 상품 아이디 (#359 C2). 적용 전에는 null';
+
+    comment on column product.product_draft.apply_request_hash is
+        '적용 요청(검토 값) 정규 JSON 의 SHA-256 (소문자 hex 64자) — 같은 값의 재시도는 같은 상품을 돌려준다';
 
     comment on column product.product_draft.expires_at is
         '보관 만료 시각 — 지나면 적용 · 거절할 수 없다';

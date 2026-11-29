@@ -43,6 +43,11 @@ public enum ProductErrorCode {
      * 목록 · 상세 표시가와 주문 금액이 같은 규칙({@code ProductPricing})으로 나오게 등록에서 막는다.
      */
     PRODUCT_PRICE_RULE_VIOLATED("PRODUCT_016", "가격 설정이 올바르지 않습니다: %s", HttpStatus.BAD_REQUEST),
+    /**
+     * AI 상품 초안 적용(#359 C2) — 초안에 고정한 이미지가 없어졌거나 바뀌었다(ETag · 크기 · 형식이 고정 값과 다름). 같은 초안으로는 다시 시도해도 안 된다.
+     * 상품은 만들지 않는다. 등록 첨부의 {@code PRODUCT_032} 를 적용 문맥의 운영자 문구로 바꾼 코드다.
+     */
+    DRAFT_IMAGE_CHANGED("PRODUCT_015", "초안의 이미지가 바뀌어 적용할 수 없습니다. 새 초안을 만들어 주세요.", HttpStatus.CONFLICT),
 
     /** 어드민 재고 조정의 기대 수량(CAS)이 현재 수량과 다르거나, 첫 재고 등록이 동시에 겹쳤다. 다시 읽고 조정한다. */
     STOCK_ADJUSTMENT_CONFLICT("PRODUCT_020", "재고가 그 사이 바뀌었습니다. 현재 재고를 다시 확인한 뒤 조정해 주세요.", HttpStatus.CONFLICT),

@@ -17,6 +17,7 @@ import java.util.Set;
  * @param rejectedAt 거절 시각. 거절 전에는 null
  * @param createdAt 만든 시각. 저장 전에는 null
  * @param generation AI 생성 회차(#359 PR-B1). 시작 전에는 {@link ProductDraftGeneration#NONE}
+ * @param application 상품 적용 기록(#359 C2). 적용({@code APPLIED}) 전에는 null
  */
 public record ProductDraft(
     long id,
@@ -30,7 +31,8 @@ public record ProductDraft(
     Instant createdAt,
     ProductDraftGeneration generation,
     ProductDraftCandidate candidate,
-    String failureCode
+    String failureCode,
+    ProductDraftApplication application
 ) {
 
     public static final String GENERATION_CANCELLED = "GENERATION_CANCELLED";
@@ -51,6 +53,13 @@ public record ProductDraft(
         Objects.requireNonNull(expiresAt, "expiresAt");
         images = images == null ? List.of() : List.copyOf(images);
         generation = generation == null ? ProductDraftGeneration.NONE : generation;
+    }
+
+    /** 적용 전 초안 — 적용 기록이 없다. */
+    public ProductDraft(long id, ProductDraftStatus status, long requestedByMemberId, ProductDraftFacts facts, List<ProductDraftImage> images,
+        Long rejectedByMemberId, Instant rejectedAt, Instant expiresAt, Instant createdAt, ProductDraftGeneration generation,
+        ProductDraftCandidate candidate, String failureCode) {
+        this(id, status, requestedByMemberId, facts, images, rejectedByMemberId, rejectedAt, expiresAt, createdAt, generation, candidate, failureCode, null);
     }
 
     public ProductDraft(long id, ProductDraftStatus status, long requestedByMemberId, ProductDraftFacts facts, List<ProductDraftImage> images,
@@ -174,6 +183,33 @@ public record ProductDraft(
         }
         return new ProductDraft(id, ProductDraftStatus.REJECTED, requestedByMemberId, facts, images, memberId, now, expiresAt, createdAt,
             generation, candidate, failureCode);
+    }
+
+    /**
+     * 상품 적용(#359 C2) — 기간 안의 검토 대기({@code READY}) 초안만 된다. {@code APPLIED} 가 되고 적용 기록을 남긴다. 제안 · 생성 회차는 그대로 둔다(어떤 회차의 제안을
+     * 적용했는지 남는다). 판정은 호출한 쪽이 업무 오류로 먼저 한다.
+     *
+     * @throws IllegalStateException 적용할 수 없는 상태
+     */
+    public ProductDraft apply(long productId, long memberId, String requestHash, Instant now) {
+        if (statusAt(now) != ProductDraftStatus.READY || candidate == null) {
+            throw new IllegalStateException("적용할 수 없는 초안 상태입니다: " + statusAt(now));
+        }
+        return new ProductDraft(id, ProductDraftStatus.APPLIED, requestedByMemberId, facts, images, rejectedByMemberId, rejectedAt, expiresAt, createdAt,
+            generation, candidate, failureCode, new ProductDraftApplication(productId, memberId, now, requestHash));
+    }
+
+    /**
+     * 운영자가 확인하지 않은 미확인 속성 — 제안의 미확인 속성(소재 · 세탁 · 치수 · 원산지 · 인증) 중 {@code confirmed} 에 없는 것이다. 비어 있어야 적용할 수 있다
+     * (미확인 사실을 운영자 확인 없이 상품에 확정하지 않는다).
+     *
+     * @param confirmed 운영자가 확인했다고 체크한 속성 코드
+     */
+    public List<ProductDraftCandidate.UnconfirmedFact> unconfirmedFactsExcept(Set<String> confirmed) {
+        if (candidate == null) {
+            return List.of();
+        }
+        return candidate.unconfirmedFacts().stream().filter(fact -> !confirmed.contains(fact.name())).toList();
     }
 
     /** 운영자 입력에 아직 없는 등록 필수 입력 — 상품명 → 카테고리 → 대표 이미지 순. 가격 · 옵션 · 재고는 적용 단계에서 받는다. */

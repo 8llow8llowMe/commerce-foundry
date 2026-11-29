@@ -215,4 +215,57 @@ class ProductDraftTest {
                 .isInstanceOf(IllegalStateException.class);
         }
     }
+
+    @Nested
+    @DisplayName("상품 적용 (#359 C2)")
+    class Apply {
+
+        private static final String HASH = "a".repeat(64);
+
+        private ProductDraft ready(Instant expiresAt, List<ProductDraftCandidate.UnconfirmedFact> facts) {
+            var candidate = new ProductDraftCandidate(new ProductDraftCandidate.Suggestion("저고리", "설명", List.of(), "제목", "소개", List.of()), facts, List.of());
+            return new ProductDraft(1L, ProductDraftStatus.READY, 100L, EMPTY_FACTS, List.of(), null, null, expiresAt, NOW.minusSeconds(60),
+                new ProductDraftGeneration(2, 200L, NOW.minusSeconds(30), HASH, 9L), candidate, null);
+        }
+
+        @Test
+        @DisplayName("검토 대기 → 적용 — 만든 상품 · 적용한 어드민 · 시각 · 요청 hash 를 남기고 제안 · 회차는 그대로다")
+        void apply() {
+            ProductDraft applied = ready(NOW.plusSeconds(60), List.of()).apply(77L, 300L, "b".repeat(64), NOW);
+
+            assertThat(applied.status()).isEqualTo(ProductDraftStatus.APPLIED);
+            assertThat(applied.application()).isEqualTo(new ProductDraftApplication(77L, 300L, NOW, "b".repeat(64)));
+            assertThat(applied.application().sameRequest("b".repeat(64))).isTrue();
+            assertThat(applied.application().sameRequest("c".repeat(64))).isFalse();
+            assertThat(applied.candidate()).isNotNull();
+            assertThat(applied.generation().generationNo()).isEqualTo(2);
+            assertThat(applied.statusAt(NOW.plusSeconds(3600))).as("적용한 초안은 기간이 지나도 적용 상태다").isEqualTo(ProductDraftStatus.APPLIED);
+        }
+
+        @Test
+        @DisplayName("검토 대기가 아니거나 만료됐거나 이미 적용한 초안은 적용을 막는다")
+        void applyRefused() {
+            assertThatThrownBy(() -> ready(NOW, List.of()).apply(77L, 300L, HASH, NOW)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> draft(ProductDraftStatus.FAILED, NOW.plusSeconds(60)).apply(77L, 300L, HASH, NOW)).isInstanceOf(IllegalStateException.class);
+            ProductDraft applied = ready(NOW.plusSeconds(60), List.of()).apply(77L, 300L, HASH, NOW);
+            assertThatThrownBy(() -> applied.apply(78L, 300L, HASH, NOW)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> applied.reject(300L, NOW)).isInstanceOf(IllegalStateException.class);
+        }
+
+        @Test
+        @DisplayName("확인하지 않은 미확인 속성만 남는다 — 모두 확인해야 비어 있다")
+        void unconfirmedFacts() {
+            ProductDraft draft = ready(NOW.plusSeconds(60), List.of(ProductDraftCandidate.UnconfirmedFact.MATERIALS, ProductDraftCandidate.UnconfirmedFact.ORIGIN));
+
+            assertThat(draft.unconfirmedFactsExcept(java.util.Set.of("MATERIALS"))).containsExactly(ProductDraftCandidate.UnconfirmedFact.ORIGIN);
+            assertThat(draft.unconfirmedFactsExcept(java.util.Set.of("MATERIALS", "ORIGIN", "CERTIFICATIONS"))).isEmpty();
+        }
+
+        @Test
+        @DisplayName("적용 기록 — 아이디 양수 · hash 소문자 hex 64자여야 한다")
+        void applicationInvariant() {
+            assertThatThrownBy(() -> new ProductDraftApplication(0L, 300L, NOW, HASH)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new ProductDraftApplication(77L, 300L, NOW, "A".repeat(64))).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
 }

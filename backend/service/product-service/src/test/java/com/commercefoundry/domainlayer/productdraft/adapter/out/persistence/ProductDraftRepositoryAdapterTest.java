@@ -243,6 +243,42 @@ class ProductDraftRepositoryAdapterTest {
         assertThatThrownBy(() -> entityManager.flush()).rootCause().hasMessageContaining("uk_product_draft_job_id");
     }
 
+    @Test
+    @DisplayName("적용 기록(#359 C2) — 검토 대기 초안을 적용하면 상태 · 만든 상품 · 적용한 어드민 · 시각 · 요청 hash 가 돌아오고, 제안 · 회차는 그대로다")
+    void applicationRoundTrip() {
+        Instant claimedAt = Instant.parse("2026-11-02T03:00:00Z");
+        port.insert(draft(1L, true));
+        entityManager.flush();
+        entityManager.clear();
+        ProductDraft claimed = port.findById(1L).orElseThrow().claimGeneration(200L, HASH, claimedAt).bindJob(1L, 1, HASH, 31L);
+        port.updateGeneration(claimed);
+        var candidate = new com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftCandidate(
+            new com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftCandidate.Suggestion("저고리", "설명", List.of(), "제목", "소개", List.of()),
+            List.of(), List.of());
+        port.updateGenerationResult(port.findById(1L).orElseThrow().finishGeneration(claimedAt, candidate, null));
+        entityManager.flush();
+        entityManager.clear();
+
+        Instant appliedAt = Instant.parse("2026-11-02T04:00:00Z");
+        port.updateApplication(port.findById(1L).orElseThrow().apply(77L, 300L, "c".repeat(64), appliedAt));
+        entityManager.flush();
+        entityManager.clear();
+
+        ProductDraft found = port.findById(1L).orElseThrow();
+        assertThat(found.status()).isEqualTo(ProductDraftStatus.APPLIED);
+        assertThat(found.application()).isEqualTo(
+            new com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftApplication(77L, 300L, appliedAt, "c".repeat(64)));
+        assertThat(found.candidate()).isNotNull();
+        assertThat(found.generation().jobId()).isEqualTo(31L);
+    }
+
+    @Test
+    @DisplayName("적용 상태와 적용 기록 칸은 함께 있다 — 어긋나면 ck_product_draft_applied 에 걸린다")
+    void appliedCheck() {
+        entityManager.persist(entityBuilder().status(ProductDraftStatus.APPLIED).build());
+        assertThatThrownBy(() -> entityManager.flush()).rootCause().hasMessageContaining("ck_product_draft_applied");
+    }
+
     private static ProductDraftEntity.ProductDraftEntityBuilder entityBuilder() {
         return ProductDraftEntity.builder().id(1L).status(ProductDraftStatus.REQUESTED).requestedByMemberId(100L).inputJson("{}").expiresAt(EXPIRES_AT);
     }
