@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.domainlayer.product.application.model.StockAlertAuditAction;
+import com.commercefoundry.domainlayer.product.application.model.StockReorderAuditAction;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,6 +34,7 @@ class ProductAdminAuditDeclarationTest {
         List<String> declared = declaredActions();
         Set<String> enumValues = Arrays.stream(ProductAdminAuditAction.values()).map(Enum::name).collect(Collectors.toSet());
         enumValues.addAll(Arrays.stream(StockAlertAuditAction.values()).map(Enum::name).collect(Collectors.toSet()));
+        enumValues.addAll(Arrays.stream(StockReorderAuditAction.values()).map(Enum::name).collect(Collectors.toSet()));
         enumValues.addAll(Arrays.stream(SkuAdminAuditAction.values()).map(Enum::name).collect(Collectors.toSet()));
 
         assertThat(declared).as("선언 수집이 비어 있으면 스캔이 잘못된 것이다").isNotEmpty();
