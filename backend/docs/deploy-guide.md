@@ -153,6 +153,11 @@ compose 가 env 파일과 무관하게 고정하는 값:
   결제 게이트(`payment.enabled`)를 켠 인스턴스는 두 테이블이 없으면 기동하지 않는다(`PaymentOutboxSchemaGuard`, `payment-guide.md` §6). 게이트가 닫혀 있으면 WARN 만 남긴다.
   support 는 `<ns>.support.conversation-handoff-requested` · `.dlt` 다(#471-B). support 의 운영 DDL(`support.outbox` · `support.shedlock`)도 **이 버전 배포 전**에 적용한다 —
   꺼져 있어도 고객 상담원 연결 요청이 outbox 에 쓴다(없으면 연결 요청이 500). support 컨테이너에는 `KAFKA_BOOTSTRAP_SERVERS`(Vault) · `KAFKA_NAMESPACE` · `MESSAGING_ENABLED` 를 넘긴다.
+  **상담원 이관 알림 켜는 순서 (#471-B)** — ① support 운영 DDL(`support-messaging.sql`) · support 배포 ② 토픽 `support.conversation-handoff-requested`(+ `.dlt`)를 Infra 에 반영 —
+  operations 의 `DLT_ALERT_ENABLED=true` 환경은 이 DLT 가 없으면 이 operations 버전이 뜨지 않으므로 operations 배포보다 먼저다 ③ operations 운영 DDL(`operations-cs-handoff-alert.sql`,
+  dev 는 `ddl-auto=update` 가 만든다) · operations 배포 ④ support `MESSAGING_ENABLED=true`(쌓인 outbox 부터 나간다) ⑤ operations `MESSAGING_ENABLED=true` 와
+  `OPERATIONS_CS_HANDOFF_ALERT_ENABLED=true` — 켜면 기동 때 토픽 · DLT 를 확인하고, 새 그룹(`<ns>.operations.conversation-handoff`)은 `latest` 라 켜기 전 이관은 알리지 않는다.
+  끌 때는 ⑤ 의 operations 게이트만 끄면 된다(support outbox 는 계속 발행되고 토픽 보존 7일 동안 남는다 — 다시 켜도 latest 가 아니라 마지막 커밋 오프셋부터 읽는다).
   payment 의 `MESSAGING_ENABLED` 는 order 컨슈머(#308 PR-B2) 배포와 함께 켠다 — 그 전에는 outbox 에 쌓아 둔다(켜면 쌓인 것부터 나가고, 토픽 보존은 7일이다).
   **릴레이 운영 안전성(#476)**: `JdbcLockProvider`(`shedlock-provider-jdbc`)는 DB 시각이 아니라 앱 시각으로 `lock_until` 을 비교한다.
   모든 인스턴스를 NTP 동기화하고 시계 차 < `commerce.messaging.outbox.relay.lock-at-most-for / 2`(기본 15초 미만)를 유지한다.

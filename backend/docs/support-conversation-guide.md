@@ -321,7 +321,21 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
   취소 뒤 다시 이관하면 새 회차라 handoffId 가 다르다. 같은 대화의 짧은 반복 이관을 묶을지는 B2 가 정한다.
 - **설정**: `MESSAGING_ENABLED`(기본 false) — 꺼져 있어도 outbox 에는 쌓이고 릴레이만 멈춘다. 락 테이블 `support.shedlock`, 지표 `OutboxMetrics`.
 
+### 이관 알림 받기 — operations (#471-B2)
+
+- **컨슈머**: `ConversationHandoffEventListener`, 그룹 `<ns>.operations.conversation-handoff`, `auto.offset.reset=latest`. 게이트 `OPERATIONS_CS_HANDOFF_ALERT_ENABLED`(기본 false)와
+  메시징이 모두 켜져야 뜨고, 켜면 기동 때 토픽 · DLT 를 확인한다.
+- **흐름**: 받는 사람(활성 운영자 전원, auth internal — 권한 거르기는 #860) 조회는 트랜잭션 밖 → 한 트랜잭션에서 중복 확인 · 억제 판정 · 회차 기록 · 받는 사람별
+  `CS_HANDOFF` 알림(WARNING, 제목 "상담원 연결을 기다리는 문의가 있습니다", 링크 `/admin/support/conversations/{id}`, 고객 정보 없음) → 커밋 뒤 SSE 전달.
+- **중복 방지**: `operations.cs_handoff_alert`(기본키 handoff_id). inbox 를 두지 않는다 — 같은 회차의 재전달 · 재발행은 기록만 보고 끝난다.
+- **재이관 억제**: `operations.cs_handoff_alert_window`(기본키 conversation_id, 마지막 알림 시각). 같은 대화에서 `suppression-window`(기본 10분) 안에 이미 알렸으면
+  새 회차는 `notified=false` 로 기록만 한다. 판정은 조건부 UPDATE 한 문장이라 동시 이벤트는 행 잠금으로 줄을 서고, 처음 보는 대화의 동시 INSERT 는 기본키 충돌로
+  한쪽이 실패해 컨슈머 재시도 뒤 억제된다 — 같은 대화 동시 이벤트 2건에도 알림은 한 번이다(PostgreSQL 시험).
+- **실패**: 받는 사람 조회 실패 · DB 오류는 재시도 뒤 DLT(`support.conversation-handoff-requested.dlt`, DLT 알림이 구독한다). 형식 오류 · 모르는 버전은 바로 DLT 다.
+- **보존**: 두 테이블은 지우지 않는다(회차당 한 행, 대화당 한 행). 커지면 정리 스케줄을 후속으로 둔다.
+
 ### 범위 밖 · 후속
 
 - 다른 운영자 지정 배정 · 재배정: #790. v1 은 본인 수락만이다.
-- 이관 알림 받기(operations 컨슈머 · CS_HANDOFF 알림): #471-B2. AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.
+- CS 이관 알림 대상을 CS_READ 보유 운영자로 좁히기: #860.
+- AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.
