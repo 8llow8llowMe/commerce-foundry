@@ -25,6 +25,7 @@ import {
   productCountMessage,
   SINGLE_LINE_ONLY,
   TOO_LONG,
+  VIDEO_URL_REQUIRED,
 } from './form';
 import { LIMITS, type SectionTypeCode } from './types';
 
@@ -62,7 +63,7 @@ const VALIDATION: Record<string, [string, string]> = {
 
 /**
  * 서버 칸 경로(`items[2].media.altText`) → 폼 칸 키. 아이템은 미디어 → 상품 순으로 보낸다(`sectionRequest`).
- * 미디어의 대체 텍스트 · 주소(pcUrl · mobileUrl) · 설명은 그 미디어의 칸, 그 밖은 미디어 묶음이다.
+ * 미디어의 대체 텍스트 · 주소(pcUrl · mobileUrl) · 영상 대표 사진(pcPosterUrl) · 설명은 그 미디어의 칸, 그 밖은 미디어 묶음이다.
  */
 function formKey(path: string, mediaCount: number): string {
   if (/^(startAt|endAt|periodInRange)$/.test(path)) return 'period';
@@ -74,6 +75,7 @@ function formKey(path: string, mediaCount: number): string {
       if (path.endsWith('.media.altText')) return `media.${index}.altText`;
       if (path.endsWith('.media.pcUrl')) return `media.${index}.url`;
       if (path.endsWith('.media.mobileUrl')) return `media.${index}.mobileUrl`;
+      if (path.endsWith('.media.pcPosterUrl')) return `media.${index}.posterUrl`;
       if (path.endsWith('.caption')) return `media.${index}.caption`;
       return 'media';
     }
@@ -83,13 +85,23 @@ function formKey(path: string, mediaCount: number): string {
   return 'form';
 }
 
-function fieldMessage(code: string, key: string): string {
+/** 폼 칸 키(`media.1.url`)의 미디어가 영상 줄인지 — 서버는 같은 코드를 이미지 · 영상에 모두 쓰므로 줄 종류로 문구를 가른다 */
+function isVideoKey(key: string, videoIndexes: readonly number[]): boolean {
+  const match = /^media\.(\d+)\./.exec(key);
+  return match !== null && videoIndexes.includes(Number(match[1]));
+}
+
+function fieldMessage(code: string, key: string, videoIndexes: readonly number[] = []): string {
   if (code === 'PRODUCT_164') {
     return key === 'body' ? BODY_CHARACTER : SINGLE_LINE_ONLY;
   }
+  const video = isVideoKey(key, videoIndexes);
   if (code === 'PRODUCT_154') return TOO_LONG.altText;
-  if (code === 'PRODUCT_152') return MEDIA_URL_REQUIRED;
-  if (code === 'PRODUCT_153') return TOO_LONG.mediaUrl;
+  if (code === 'PRODUCT_152') return video ? VIDEO_URL_REQUIRED : MEDIA_URL_REQUIRED;
+  if (code === 'PRODUCT_153') {
+    if (key.endsWith('.posterUrl')) return TOO_LONG.posterUrl;
+    return video ? TOO_LONG.videoUrl : TOO_LONG.mediaUrl;
+  }
   if (code === 'PRODUCT_156') return TOO_LONG.caption;
   return VALIDATION[code]?.[1] ?? CHECK_FIELDS;
 }
@@ -114,7 +126,12 @@ export type SaveFailure =
  */
 export function saveFailure(
   cause: unknown,
-  context: { type: SectionTypeCode; mediaCount: number },
+  context: {
+    type: SectionTypeCode;
+    mediaCount: number;
+    /** 영상 줄의 위치(미디어 안에서의 인덱스) — 주소 칸 오류에 영상 문구를 쓴다. 비면 모두 이미지다 */
+    videoIndexes?: readonly number[];
+  },
 ): SaveFailure {
   const denied = accessDeniedOf(cause);
   if (denied === 'unauthorized')
@@ -132,7 +149,7 @@ export function saveFailure(
       let key = VALIDATION[code]?.[0] ?? formKey(item.field, context.mediaCount);
       // 룩 섹션의 아이템은 룩 참조뿐이다(BE #372) — 아이템 칸 오류(`DISPLAY_101` · `DISPLAY_102` 등)는 룩 칸에 붙인다
       if (lookType && /^(media|products)(\.|$)/.test(key)) key = 'looks';
-      const message = fieldMessage(code, key);
+      const message = fieldMessage(code, key, context.videoIndexes);
       if (!(errors[key] ?? []).includes(message)) errors[key] = [...(errors[key] ?? []), message];
     }
     return { kind: 'errors', errors: withSummary(errors) };
@@ -264,7 +281,7 @@ const PREVIEW_RULES: Record<string, string> = {
  */
 /** 미리보기 400 `PRODUCT_054` — 저장소 밖 주소. 미디어 주소는 운영자가 넣으므로(#71) 그 칸을 먼저 보라고 안내한다 */
 export const PREVIEW_MEDIA_URL =
-  '쇼핑몰 이미지 저장소 밖의 이미지 주소가 있어 미리보기를 그리지 못했습니다. 섹션의 이미지 주소를 확인해 주세요. 마지막으로 그린 미리보기를 그대로 두었습니다. 계속되면 개발 담당자에게 문의해 주세요.';
+  '쇼핑몰 저장소 밖의 이미지 · 영상 주소가 있어 미리보기를 그리지 못했습니다. 섹션의 이미지 · 영상 주소를 확인해 주세요. 마지막으로 그린 미리보기를 그대로 두었습니다. 계속되면 개발 담당자에게 문의해 주세요.';
 
 export const PREVIEW_MEDIA_STORAGE =
   '이미지 · 영상 저장소 설정 문제로 미리보기를 그리지 못했습니다. 저장은 하지 않았고 마지막으로 그린 미리보기를 그대로 두었습니다. 계속되면 개발 담당자에게 문의해 주세요.';
@@ -272,7 +289,8 @@ export const PREVIEW_MEDIA_STORAGE =
 /** 미리보기 요청의 섹션 — 위치 · 제목으로 어느 섹션인지 짚는다 */
 export type PreviewFailureSection = {
   title: string | null;
-  items: readonly { itemType: string }[];
+  /** 미디어 아이템은 `media.mediaType` 으로 영상 줄을 가린다(주소 칸 오류 문구) */
+  items: readonly { itemType: string; media?: { mediaType: string } | null }[];
 };
 
 export type PreviewFailure = {
@@ -340,9 +358,12 @@ export function previewFailure(
       if (match) {
         const index = Number(match[1]);
         const section = sections[index];
-        const mediaCount = section?.items.filter((it) => it.itemType === 'MEDIA').length ?? 0;
-        const key = VALIDATION[item.code]?.[0] ?? formKey(match[2] ?? '', mediaCount);
-        detail = `${sectionLabel(index, section)} — ${fieldMessage(item.code, key)}`;
+        const medias = section?.items.filter((it) => it.itemType === 'MEDIA') ?? [];
+        const videoIndexes = medias.flatMap((it, at) =>
+          it.media?.mediaType === 'VIDEO' ? [at] : [],
+        );
+        const key = VALIDATION[item.code]?.[0] ?? formKey(match[2] ?? '', medias.length);
+        detail = `${sectionLabel(index, section)} — ${fieldMessage(item.code, key, videoIndexes)}`;
       }
       if (!details.includes(detail)) details.push(detail);
     }

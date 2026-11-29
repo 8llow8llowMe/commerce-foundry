@@ -140,6 +140,12 @@ export const MEDIA_URL_TYPES: readonly SectionTypeCode[] = SECTION_TYPES.filter(
 /** PC · 모바일 사진을 따로 넣는 유형 — 메인이 칸을 `<picture>` 로 나눠 그린다(`HeroSection`) */
 export const MOBILE_MEDIA_TYPES: readonly SectionTypeCode[] = ['HERO'];
 
+/**
+ * 메인이 영상을 재생하는 유형 — 히어로만 PC 영상 주소 + 대표 사진으로 재생한다(`HeroSection`). 영상은 여기서만 새로 넣는다(#71 · BE #796).
+ * 스토리 · 디테일의 영상은 재생하지 않고 대표 사진만 보인다(스토어프론트 `home-sections`) — 이미 있는 영상 줄은 고칠 수 있다.
+ */
+export const VIDEO_TYPES: readonly SectionTypeCode[] = ['HERO'];
+
 /** 미디어마다 설명 문구(caption)를 쓰는 유형 — 디테일은 클로즈업마다 설명 한 줄을 보인다(`CraftZoom`) */
 export const CAPTION_TYPES: readonly SectionTypeCode[] = ['DETAIL'];
 

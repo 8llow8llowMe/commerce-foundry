@@ -41,6 +41,7 @@ import {
   type DisplaySectionList,
   type SectionTypeCode,
 } from '@/lib/display/types';
+import { MediaRuleNotice } from './MediaRuleNotice';
 import { PreviewPanel } from './PreviewPanel';
 import { SectionEditor } from './SectionEditor';
 import { SectionRow } from './SectionRow';
@@ -333,12 +334,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
             수 있습니다.
           </p>
         )}
-        {loaded?.kind === 'ok' && (
-          <p className="text-xs text-muted-fg">
-            히어로 · 디테일은 이미지가 있어야 저장됩니다. 섹션을 고칠 때 이미지를 올릴 수 있습니다.
-            영상은 아직 올릴 수 없습니다.
-          </p>
-        )}
+        {loaded?.kind === 'ok' && <MediaRuleNotice />}
 
         {/* 결과 안내는 늘 있는 live region 에 쓴다(비어도 렌더 트리에 남긴다) */}
         <p role="status" className="min-h-5 text-sm">
