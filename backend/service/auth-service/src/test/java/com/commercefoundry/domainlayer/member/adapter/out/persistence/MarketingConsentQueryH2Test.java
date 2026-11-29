@@ -17,6 +17,7 @@ import org.springframework.test.context.ActiveProfiles;
 @ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({AuthServiceFeaturesConfig.class, QuerydslConfigurer.class, MarketingConsentQueryAdapter.class,
-    MarketingConsentQueryProcessor.class, MarketingConsentInternalPresenter.class, MarketingConsentInternalFacade.class})
+    MarketingConsentQueryProcessor.class, MarketingConsentInternalPresenter.class, MarketingConsentInternalFacade.class,
+    MarketingConsentQueryContract.ConsentQueryBeans.class})
 class MarketingConsentQueryH2Test extends MarketingConsentQueryContract {
 }

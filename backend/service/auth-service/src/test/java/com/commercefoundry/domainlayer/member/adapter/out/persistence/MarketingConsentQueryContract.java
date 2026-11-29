@@ -197,4 +197,18 @@ abstract class MarketingConsentQueryContract {
     private Statistics statistics() {
         return entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
     }
+
+    /** 조회 Processor 가 받는 재확인 주기(기본 2년) · 시계 — 슬라이스 컨텍스트에는 서비스 설정 빈이 없다 (#230 C2). */
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    static class ConsentQueryBeans {
+        @org.springframework.context.annotation.Bean
+        com.commercefoundry.global.properties.MarketingConsentProperties marketingConsentProperties() {
+            return new com.commercefoundry.global.properties.MarketingConsentProperties(null);
+        }
+
+        @org.springframework.context.annotation.Bean
+        java.time.Clock clock() {
+            return java.time.Clock.systemUTC();
+        }
+    }
 }
