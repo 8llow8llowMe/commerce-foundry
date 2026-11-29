@@ -6,9 +6,9 @@ import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.request.SkuR
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ReorderSuggestionListResponse;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.SkuReorderSettingResponse;
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderValidationMessage;
+import com.commercefoundry.domainlayer.product.application.model.ReorderSuggestionStatusFilter;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderAdminUseCase;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderSuggestionAdminUseCase;
-import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.security.principal.AdminAuthority;
 import com.commercefoundry.security.principal.MemberPrincipal;
@@ -51,7 +51,7 @@ public class StockReorderAdminController {
     @GetMapping("/reorder-suggestions")
     public ResponseEntity<Response<ReorderSuggestionListResponse>> getSuggestions(
         @Parameter(description = "추천 상태로 거르기 (REORDER_NOW / LEAD_TIME_MISSING / SUFFICIENT / NO_RECENT_SALES). 비우면 전체")
-        @RequestParam(required = false) StockReorderPolicy.Status status,
+        @RequestParam(required = false) ReorderSuggestionStatusFilter status,
         @Parameter(description = "페이지 (0부터)") @RequestParam(defaultValue = "0") @PositiveOrZero(message = StockReorderValidationMessage.PAGE_NON_NEGATIVE) int page,
         @Parameter(description = "페이지 크기 (1~100)") @RequestParam(defaultValue = "20")
         @Min(value = 1, message = StockReorderValidationMessage.SIZE_RANGE) @Max(value = 100, message = StockReorderValidationMessage.SIZE_RANGE) int size
