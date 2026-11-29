@@ -559,6 +559,14 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **FE 계약** — 새 경로 1개(`api-design-guide.md` 클레임 어드민 표), 상세 `recovery.cancellationRejectable`, 새 오류 코드 `ORDER_052` · `053`(409) · `054`(503),
   고객 취소 409 `ORDER_055`(§2-17). 거절된 주문의 고객 상세 · 내역 `cancelable` 은 false 다(PR-3, FE #817).
 
+### 상담원 답장 (#471 A3)
+
+- **DDL 필요 (앱 배포 전, dev 도 수동)** — `service/support-service/src/test/resources/ddl/support-agent-message.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 실행한다.
+  preflight 로 enum check 기본 이름(`support_message_author_type_check`)을 확인한 뒤, 한 트랜잭션에서 그 check 를 `('CUSTOMER','AGENT')` 로 바꾸고
+  `ck_support_message_agent_author` 를 더한다. dev 의 `ddl-auto=update` 는 enum check 를 바꾸지 않으므로 dev 도 스크립트로 맞춘다 — 안 하면 상담원 답장 INSERT 가 check 에 걸린다.
+- **FE 계약** — 어드민 경로 2개(`GET` · `POST /api/v1/admin/support/conversations/{id}/messages`), 새 오류 `SUPPORT_023`(409), 고객 메시지 조회의 authorType 에 `AGENT` 가 더해진다.
+- **롤백** — 앱만 되돌리면 이미 쓴 AGENT 메시지를 옛 앱이 enum 으로 읽지 못해 그 대화의 메시지 조회가 실패한다. AGENT 메시지가 생긴 뒤에는 앱을 되돌리지 않는다. DDL 은 되돌리지 않는다.
+
 ### 상담원 이관 상태 머신 (#471 A1)
 
 - **DDL 필요 (앱 배포 전, dev 도 수동)** — `service/support-service/src/test/resources/ddl/support-conversation-handoff.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 실행한다.
