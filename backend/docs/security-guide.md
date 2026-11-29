@@ -288,8 +288,10 @@ order-service · payment-service 어드민 엔드포인트 → 권한 (#587):
   취소 · 환불 · 반품 전이는 들어 있지 않다. MANAGER 의 배송 완료 확정은 구매 확정 대기 시작을 앞당긴다 — 감사 기록(`@AdminAudited`)으로 남는다.
   클레임 조회와 처리 권한은 갈라진다. **결제 후 취소 다시 시도(#17 A2b)는 `ORDER_MANAGE`** 다(사용자 결정 2026-11-06) — 새 금액 · 새 결정을 만들지 않고
   저장된 클레임 아이디 · 결제 · 금액으로 자동 처리(고객 요청 · 재시도 스케줄러와 같은 경로)를 한 번 더 돌릴 뿐이라 MANAGER 에게 연다. 감사는 `CLAIM_RETRY` 다.
-  **수동 환불 확정 · 복원 생략 종결(#17 A3)은 `SETTLEMENT_MANAGE`(ADMIN · OWNER — 대표만)** 다 — PG 를 부르지 않고 운영자 판단으로 돈(환불 완료) · 재고(복원 생략)
-  기록을 닫으므로 `ORDER_MANAGE` 에 얹지 않는다. MANAGER 는 다시 시도는 되지만 확정 · 종결은 403 이다. 감사는 `CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE` 다.
+  **수동 환불 확정 · 복원 생략 종결(#17 A3)은 `SETTLEMENT_MANAGE`(ADMIN · OWNER — 대표만)** 다 — 결제사에 환불을 요청하지 않고 운영자 판단으로 돈(환불 완료) · 재고(복원 생략)
+  기록을 닫으므로 `ORDER_MANAGE` 에 얹지 않는다. 확정은 운영자가 신고한 환불 경로(`channel`)로 payment 원장에 되돌릴 수 없는 외부 확인 환불을 먼저 쓴다(#693,
+  기존 order → payment internal 클라이언트의 경로 하나를 더 부를 뿐 새 서비스 간 권한은 없다 — §9-4 그대로). MANAGER 는 다시 시도는 되지만 확정 · 종결은 403 이다.
+  감사는 `CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE` 이고 대상은 `claim:{id}` 그대로다 — 경로는 감사가 아니라 order 로그에만 남는다.
   상세의 `refundConfirmable` · `completable` · `cancellationRejectable` 은 보는 사람 권한과 무관한 클레임 판정이라 FE 가 역할로 버튼을 한 번 더 거른다.
   **결제 후 취소 거절(#17 A4)도 `SETTLEMENT_MANAGE`(대표만)** 다(사용자 결정 2026-11-28) — 결제사가 환불을 거절한 취소를 끝내고 주문을 다시 출고로 돌리는
   돈 기록을 닫는 새 결정이고, payment 원장에 되돌릴 수 없는 무환불 봉인(`VOIDED`, `payment-guide.md` §8-1)을 쓴다. 같은 클레임의 다른 출구인 수동 환불 확정도

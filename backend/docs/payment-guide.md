@@ -662,23 +662,37 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   14일 기한(반품은 **승인 시각** 기준, `Claim#refundDeadlineBase`)도 취소와 같다. payment 쪽 변경은 없다. 흐름은 `order-flow-guide.md` §5 "반품 환불 · 복원 엔진".
   - **한계 — 같은 결제에 다른 claimId 의 `PENDING` 이 있으면 409 `PAYMENT_016`** (아래 판정 순서) — 앞선 반품의 결과 미확인이 남은 결제의 다음 반품은 결제사 종결
     거절처럼 `REFUND_FAILED`(`PAYMENT_016`)로 닫힌다. order 는 같은 주문에 `APPROVED` · `REFUND_FAILED` 반품이 있으면 승인을 받지 않아(B2c-2, 409 `ORDER_043`) 정상 흐름에서는
-    겹치지 않지만, 반품 수동 확정 뒤 payment 원장이 `PENDING` 으로 남는 경우(#693 PR B + order 호출 전)는 연쇄될 수 있다.
+    겹치지 않는다. 반품 수동 확정도 payment 에 외부 확인 환불을 먼저 기록해야 커밋되므로(#693 PR-2) 확정된 반품의 원장이 `PENDING` 으로 남아 다음 반품을 막는 연쇄는
+    없다 — 그 원장 행이 14일 + 여유 안의 `PENDING` 이면 확정이 `ORDER_062`(대기 중)로 먼저 막힌다.
   - 이미 환불된 claimId 의 재요청은 PG 없이 200 이다 — 취소 · 반품 환불 기록이 주문 잠금에서 짧은 재시도(50 · 100 · 200ms, #788)까지 져 503 `ORDER_036` 으로 끝난 뒤
     스케줄러가 같은 클레임을 다시 보낼 때의 수습 경로다. 잠금 경합은 환불 시도 횟수로 세지 않는다.
   - `LATE_APPROVED` 결제는 대상이 아니다 — 반품의 결제 아이디는 order 의 결제 완료 기록(`order_payment` `PAID`)에서 오고, `LATE_APPROVED` 는 주문에 반영하지 않는다(§6).
     order 가 사전 차단할 필요가 없다.
 - **타임아웃 · 서킷** — `paymentCancelClient`(contextId) read timeout **10초**(PG 취소 대기, 조회 3초와 따로), 서킷 `payment-cancellation` 은 조회 서킷
   `payment-service` 와 분리한다 — PG 취소 장애가 승인 반영 재조회를 막지 않게. 클레임 lease(`order.cancellation.retry.lease`, 기본 2분)는 read timeout 보다 충분히 길어야 한다.
-- **order 의 수동 환불 확정과 결제 장부 (#17 A3)** — 대표가 order 어드민에서 환불 실패 클레임을 수동 확정(`refund-confirmation`)해도 **payment-service 에는 알리지 않는다.**
-  그 결제의 `payment_cancel` 은 `REJECTED`(결제사 거절) · `PENDING`(결과 미확인) 그대로, `payment` 는 `DONE` 그대로 남는다 — 거절 원장이 있는 건은 위 어드민 결제 목록의
-  `status=REFUND_FAILED`(취소거절 이력)에 계속 보이고, PENDING 만 있는 건은 그 필터에도 잡히지 않는다. 운영 규칙:
+- **order 의 수동 환불 확정과 결제 장부 (#17 A3 · #693)** — 대표가 order 어드민에서 환불 실패 클레임을 수동 확정(`refund-confirmation`, 본문 `channel` `PG` · `OFF_PG`)하면
+  order 가 **먼저 이 결제에 외부 확인 환불을 기록하고**(아래 "외부 확인 환불 기록 명령", order 트랜잭션 밖 1회) `RECORDED` · `ALREADY_REFUNDED` 일 때만 order 를 커밋한다
+  (#693 — PR A 원장 상태 · 두 합계 · 이중 환불 차단, PR B 받는 쪽 명령, order PR-1 호출 계층, PR-2 흐름 연결. outbox 없음). 기록되면 그 claimId 의 `payment_cancel` 은
+  `EXTERNAL_PG_REFUNDED`(PG 채널 — 결제 상태도 `PARTIAL_CANCELED` · `CANCELED` 로 옮긴다) · `OFF_PG_REFUNDED`(PG 밖 — 결제 상태 그대로)가 되고, 어드민 결제 목록의
+  `status=EXTERNAL_REFUNDED`(외부 확인 환불 이력)에 나온다. 기록하지 못하면(`UNCONFIRMED` · `UNAVAILABLE`) order 는 409 `ORDER_062` · 503 `ORDER_063` 로 확정하지 않는다.
+  가상계좌 · KRW 외 · 결제키 없는 결제는 `PG_CHECK_UNSUPPORTED` 라 확정이 늘 `ORDER_062` 이다(후속 #879, 운영 개방 게이트 `deploy-guide.md` ⑧). 운영 규칙:
   - **PG 상점관리자(콘솔)에서 다시 취소하지 않는다** — order 는 이미 환불 완료로 보고 재고를 돌렸다. 콘솔 재취소는 이중 환불이 되거나 우리 장부에 없는 취소를 만든다.
-  - **대사 기준** — 클레임 아이디(= 결제 취소 멱등 키 · `payment_cancel` 의 클레임 아이디) · 결제 아이디로 맞춘다. order-service 가 확정 때 남기는 warn 로그
-    `cancellation refund confirmed by admin without PG call. claimId=…, orderId=…, paymentId=…, previousFailureCode=…, adminId=…` 와
-    감사 행위 `CLAIM_REFUND_CONFIRM` 이 수동 확정 목록의 근거다. PG 거래 내역에서 그 결제의 취소가 실제로 있는지 대조한다(§10).
-  - 결제 쪽 장부를 order 의 확정에 맞추는 정합(취소 원장 · 결제 상태 반영)은 #693 이다. PR A 는 원장 상태 · 두 합계 · 이중 환불 차단을 준비했고(아래
-    "취소 원장 상태와 두 합계"), PR B 는 받는 쪽 기록 명령(아래 "외부 확인 환불 기록 명령")을 더했다. **order 의 호출 계층은 있으나(#693 PR-1) 흐름 연결은 #693 PR-2 다**(order 2단계 —
-    payment 를 먼저 부르고 order 를 나중에 커밋한다). 그 전까지 결제 어드민의 환불 실패 표시는 "order 수동 확정 여부"를 모른다.
+  - **대사 기준** — 클레임 아이디(= 결제 취소 멱등 키 · `payment_cancel` 의 클레임 아이디) · 결제 아이디로 맞춘다. 정상이면 payment `status=EXTERNAL_REFUNDED` 의 원장 행과
+    order 클레임 `REFUNDED` 이후 상태가 claimId 로 짝을 이룬다. order-service 가 확정 때 남기는 warn 로그
+    `cancellation refund confirmed by admin without PG call. claimId=…, orderId=…, paymentId=…, previousFailureCode=…, adminId=…`(tx2 — order 자신은 PG 를 부르지 않는다는 뜻)와
+    payment 기록 결과 로그 `refund confirmation recorded in payment. claimId=…, paymentId=…, channel=…`(경로가 신고와 다르거나 이미 환불이면 대신 이중 환불 의심 warn),
+    감사 행위 `CLAIM_REFUND_CONFIRM` 이 수동 확정 목록의 근거다.
+    PG 거래 내역에서 그 결제의 취소가 실제로 있는지 대조한다(§10).
+  - **대사로 찾는 갈라짐** — payment 에는 외부 확인 환불이 있는데 order 클레임이 `REFUND_FAILED` 로 남은 건(`status=EXTERNAL_REFUNDED` ↔ order 환불 실패). order 의 확정(tx2)이
+    잠금 · 버전에서 졌거나 응답 전에 끊긴 경우로, 대개 같은 동작을 다시 하면 payment 가 PG 재조회 없이 같은 기록(`CLAIM_ALREADY_RECORDED`)으로 답해 맞춰진다 — order warn
+    `refund confirmation recorded in payment but order not confirmed, retry the same action to converge. claimId=…, paymentId=…` 가 단서다. 다만 **tx2 전에 다른 대표의 취소 거절(A4)이
+    커밋됐다면** 다시 해도 order 는 `REJECTED` 라 041 이고 갈라짐이 남는다 — 봉인(`VOIDED`)된 클레임도 PG 채널은 PG 증거로 기록되기 때문이다. 이때 order 는 error
+    `refund confirmation recorded in payment but order closed otherwise, records diverged permanently` 를 남긴다. 그 건은 PG 거래 내역으로 실제 환불 여부를 확인해 운영자가 처리한다.
+    (다른 요청이 먼저 확정한 동시 요청의 진 쪽은 info `order already confirmed by another request` 라 갈라짐이 아니다 — 문장 기준은 `deploy-guide.md` "운영 알림 (#693)".)
+    503 `ORDER_063`(시간 초과 등) 뒤 운영자가 다시 누르지 않으면 payment 에만 기록이 남을 수 있다 — order 로그에는 기록됐는지 모르는 warn(`payment record unavailable`)만 있어
+    지금은 이 수동 대사로만 찾고, 주기 대사는 후속 #910 이다.
+  - 응답 `channel` 이 원장 정본이다 — 이미 기록된 claimId 면 신고와 다를 수 있고, order 는 원장 경로로 확정한다. 이 경우와 `ALREADY_REFUNDED`(신고 경로 무관) 모두 같은 환불이
+    두 번 나갔을 수 있어 order 가 이중 환불 의심 warn(`refund confirmation possible double refund`)을 남긴다.
 
 ### 부분 취소 가능 여부 (#684 PR-3b)
 
@@ -757,7 +771,8 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
 #### 외부 확인 환불 기록 명령 (#693 PR B)
 
 `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/external-refund` — `SERVICE_order-service` 만(`@Hidden`). order 어드민이 환불 실패 클레임을
-수동 환불 확정하기 **전에** 부른다(order 2단계 — payment 먼저, order 커밋 나중, outbox 없음. order 호출 계층은 #693 PR-1, 흐름 연결은 PR-2).
+수동 환불 확정하기 **전에** 부른다(order 2단계 — payment 먼저, order 커밋 나중, outbox 없음. order 호출 계층 #693 PR-1 · 흐름 연결 PR-2 완료 — order
+`ClaimRefundConfirmationPaymentProcessor` 가 자격 확인 tx1 뒤 어드민 동작 1회당 1회 부르고, `OrderServiceArchitectureTest` 가 유일 호출자로 고정한다).
 
 - **본문** `{orderId, amount, currency, channel}` — 주문 · 금액 · 통화는 접수 때 클레임에 저장한 값이다(`orderId` 는 문자열로 보내도 된다).
   `channel` 은 운영자가 신고한 경로 `PG`(상점관리자 콘솔 환불) | `OFF_PG`(계좌 송금 등)이고, 없거나 그 밖의 값(소문자 포함)이면 400 `PAYMENT_124` 다.
@@ -766,7 +781,9 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   - `outcome` — `RECORDED`(외부 확인 환불로 원장에 있음) · `ALREADY_REFUNDED`(우리 PG 취소가 이미 성공) · `UNCONFIRMED`(지금은 기록 못 함).
     order 는 `RECORDED` · `ALREADY_REFUNDED` 일 때만 수동 확정한다.
   - `channel` 은 `RECORDED` 에만 있고 그 밖은 null 이다. **응답 `channel` 이 원장의 정본이다** — 이미 기록된 claimId 면 요청 채널이 아니라 기록된 채널을 답하므로
-    요청과 다를 수 있다. order 2단계는 응답 `channel` 로 확정을 기록하고, 요청 채널과 다르면 경고(운영자 확인)를 남긴다.
+    요청과 다를 수 있다. order 는 응답 `channel` 을 어드민 확정 응답 `refundConfirmation.channel` 로 내고, 요청 채널과 다르면 warn(운영자 확인)을 남긴다.
+    order 의 매핑 — `UNCONFIRMED` 는 운영자 안내 묶음별 409 `ORDER_062`, `PG_UNAVAILABLE` · 전송 실패 · 시간 초과 · 서킷 · 계약 위반 · 호출 예외는 503 `ORDER_063`
+    (`order-flow-guide.md` §5 "수동 환불 확정" 표).
   - `refundedAmount` = 이 결제의 `refundedTotal`, `retainedAmount` = 결제액 − `refundedTotal`. 기록됐으면 기록 뒤 값, 아니면 판정에 쓴 원장 값이다.
   - `paymentStatus` 는 응답 시점의 결제 상태다 — PG 채널 기록이면 전이 뒤 값, PG 밖 채널은 그대로다.
 
