@@ -230,7 +230,7 @@ Info → Presenter → Response
 - 그 밖(UseCase · Facade · Presenter · Info · Port · Adapter · Mapper · Entity · Repository · Q 타입)은 쓰지 않는다.
   다른 컨텍스트의 포트 · 리포지토리를 직접 부르면 그 컨텍스트의 조회 규칙(숨김 · 정렬 · 캐시)을 비켜 간다.
 - domain 은 다른 컨텍스트 domain 을 필드로 갖지 않고 아이디로만 가리킨다 (예: `Product.categoryId`).
-- 의존은 한 방향으로만 둔다 (지금 product → category, cart → catalog, order → catalog, skucost → product, sizechart → product, 어드민 쓰기 컨텍스트 → adminaudit). adminaudit 는 어느 컨텍스트에도 의존하지 않는 가로 컨텍스트다(application 만 — `security-guide.md` §11-4). 역방향이 필요해지면 컨텍스트 경계를 다시 정한다.
+- 의존은 한 방향으로만 둔다 (지금 product → category, cart → catalog, order → catalog, skucost → product, sizechart → product, settlement → payment(#219 — 정산 Facade 가 `PaymentLedgerProcessor` 로 결제 원장을 읽고 payment domain model 만 받는다), 어드민 쓰기 컨텍스트 → adminaudit). adminaudit 는 어느 컨텍스트에도 의존하지 않는 가로 컨텍스트다(application 만 — `security-guide.md` §11-4). 역방향이 필요해지면 컨텍스트 경계를 다시 정한다.
 - 트랜잭션은 호출한 Facade 가 건다.
 - 다른 컨텍스트 Processor 가 던진 도메인 예외는 같은 서비스 · 같은 코드 접두어(예: auth 의 `AUTH_`)면 번역하지 않고 그대로 올린다 —
   예: auth 배송지 Facade 가 부르는 `MemberLockProcessor` 의 `AUTH_003`(회원 없음)은 그 컨텍스트의 advice 가 봉투로 만든다 (#7).
@@ -369,6 +369,8 @@ Info → Presenter → Response
   결제 승인됨 · 주문 만료됨 · 작업 등록됨 같은 사실은 outbox → Kafka → 컨슈머로 전한다.
 - **업무 주기 조회는 두 곳에만 남는다** — ① outbox 릴레이 ② 시간 기준 만료 판정 트리거(주문 만료 · 재고 선점 안전망 · 작업 lease 회수 · 결제 재조회 등).
   운영 관측 예외로 operations는 읽기 전용 internal outbox 사실을 주기 조회하여 발행 지연·해소 알림만 저장할 수 있다(#477). 같은 예외로 product의 읽기 전용 internal 품절 임박 관측을 주기 조회해 알림·알림 상태만 저장할 수 있다(#229, `stock-alert-guide.md`). 또 product는 자기 스키마의 확정 선점·복원·재고·재주문 설정을 주기 집계해 재주문 추천 스냅숏만 다시 계산·저장할 수 있다(#229 ②, `stock-alert-guide.md` 재주문 추천 절) — 재고·선점·주문 상태를 바꾸지 않고 다른 서비스를 부르지 않으며 outbox를 발행하지 않는다. 업무 상태 변경·PG 호출·후속 업무 처리를 폴링으로 실행하지 않는다.
+  **정산 대사(#219)는 시간 기준 트리거 예외다**(사용자 결정 2026-11-17) — PG 정산 내역은 이벤트로 오지 않아 operations 정기 작업이 매일 최근 7일의 매출일을 한 날짜씩 차례로
+  payment 의 internal API 로 요청하고, PG 조회 · 대사 · 불일치 기록은 payment `settlement` 컨텍스트가 한다(`payment-guide.md` §10). operations 가 PG 를 직접 부르지 않는다.
   그 밖의 업무 처리는 모두 Kafka 컨슈머가 한다. 만료 트리거는 판정 + 상태 전이 + outbox 발행만 하고(건별 트랜잭션 · `@Version`), 후속 처리는 컨슈머가 한다.
   #591 payment 주문 회신 재대조는 유실된 회신의 금전 정합성을 위한 한정 예외다. 오래된 미회신 결제와 DB에 남은 거절을 제한된 영속 커서로 순회하고 order의 기존 결과 조회로만 원천을 확인한다. 승인·주문 상태를 재실행하거나 Kafka 이벤트를 재발행하지 않으며, payment/inbox 기록은 기존 컨슈머와 같은 도메인 전이·짧은 트랜잭션을 쓴다(`payment-guide.md` §6-3). 일반 업무 폴링 허용 규칙으로 확대하지 않는다.
 - **발행 정합성 = transactional outbox + 폴링 릴레이**(CDC · Debezium 은 쓰지 않는다 — 사용자 결정). 업무 트랜잭션과 같은 커밋으로 서비스 스키마의 `outbox` 에 행을 넣고,
