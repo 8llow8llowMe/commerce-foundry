@@ -23,8 +23,9 @@ public class DltAlertEventListener {
         try {
             useCase.receive(new DltAlertCommand(record.topic(), record.partition(), record.offset()));
             acknowledgment.acknowledge();
-        } catch (RuntimeException ignored) {
-            log.warn("DLT alert processing unavailable; retry scheduled");
+        } catch (RuntimeException exception) {
+            // 메시지는 레코드 내용을 담을 수 있어 남기지 않는다 — 원인을 가를 수 있게 예외 종류만 남긴다
+            log.warn("DLT alert processing unavailable; retry scheduled. error={}", exception.getClass().getSimpleName());
             acknowledgment.nack(Duration.ofSeconds(5));
         }
     }
