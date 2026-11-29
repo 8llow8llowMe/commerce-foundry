@@ -1548,10 +1548,10 @@ commit;
   둘 다 결제 통화, 없는 채널은 `amount: 0` 이다. 우리 PG 취소 성공(`SUCCEEDED`)은 넣지 않으며 `amount`(결제 시도 원금)에서 빼지 않는다.
   집계는 페이지의 결제 아이디로 `payment_id IN (...)` + 상태 · 통화별 GROUP BY 한 문장이다(`idx_payment_cancel_payment_id`, `payment-guide.md` "어드민 결제 목록").
 
-#### 어드민 정산 요약 · 불일치 목록 (#219 PR3a, 읽기 범위)
+#### 어드민 정산 요약 · 불일치 목록 · 불일치 직접 해소 (#219 PR3a 읽기 · PR3b 직접 해소)
 
-payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`)이다. 두 경로 모두 `AdminAuthority.SETTLEMENT_READ`(ADMIN · OWNER — MANAGER · STAFF 는 403 `SECURITY_005`,
-`security-guide.md` §3-1)이고 응답은 `Cache-Control: no-store` 다. 쓰기(수동 해소)는 PR3b, 재대사 진입은 PR3c 이며 이번 범위가 아니다.
+payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`)이다. 조회 두 경로는 `AdminAuthority.SETTLEMENT_READ`(ADMIN · OWNER — MANAGER · STAFF 는 403 `SECURITY_005`,
+`security-guide.md` §3-1)이고, 직접 해소(아래)는 `SETTLEMENT_MANAGE`(ADMIN · OWNER)다. 응답은 모두 `Cache-Control: no-store` 다. 재대사 진입은 PR3c 이며 이번 범위가 아니다.
 
 `GET /api/v1/admin/settlements?from=yyyy-MM-dd&to=yyyy-MM-dd` — PG 매출일별 원화(KRW) 정산 요약. `Response<List<SettlementDayAdminItem>>`, 페이지 없음(최대 92행).
 
@@ -1578,11 +1578,30 @@ payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`
 - 필터는 AND 이다. 정렬은 발견 시각(`detectedAt`) 내림차순, 같으면 불일치 아이디 내림차순이다. 조건에 맞는 건이 없으면 200 빈 `contents` 이고 뒤쪽 빈 페이지도 전체 `totalElements` 를 보존한다.
 - 항목: `mismatchId`(문자열), `soldDate`(처음 발견한 대사의 매출일 — 다시 발견해도 바뀌지 않는다), `paymentKey`(**앞 8자 + `***` 로 가림** — 원문은 응답에 없다), `paymentId`(문자열, 결제 기록 누락이면 null —
   어드민 결제 목록의 `paymentId` 와 맞춰 보는 용도), `type` · `status` · `resolution`(metadata, `resolution` 은 미해결이면 null), `expected`(우리 결제 기록 쪽) · `actual`(PG 쪽)(금액 `{amount, currency}`,
-  `actual` 은 취소분이 섞이면 음수일 수 있다 — 종류마다 비교 대상이 다르다), `detectedAt`(마지막으로 발견한 시각) · `resolvedAt`(UTC ISO, 미해결이면 null).
+  `actual` 은 취소분이 섞이면 음수일 수 있다 — 종류마다 비교 대상이 다르다), `detectedAt`(마지막으로 발견한 시각) · `resolvedAt`(UTC ISO, 미해결이면 null),
+  `resolutionNote`(PR3b — `resolution` 이 `MANUAL`(직접 확인 후 해소)일 때 운영자가 적은 사유, 그 밖에는 null). 해소한 관리자 아이디는 내리지 않는다(이름은 auth 소관 — 감사 로그로 추적한다).
 - **주문번호(PG 주문 번호) · 고객 정보는 응답에 없다.** 결제키 원문은 DB 에만 있고 projection 에서 Processor 가 가려 Info 로 넘긴다.
 - 쿼리는 QueryDSL 한 건 + count 한 건(같은 `REPEATABLE_READ` 읽기 스냅숏)이다. 인덱스는 `idx_settlement_mismatch_status_detected_at`(`status`, `detected_at`) 하나를 더했다 —
   종류 · 매출일 필터는 상태로 좁힌 뒤 거른다(불일치는 운영자가 닫아 가는 소수 행이다). 운영 DDL 은 PR 본문에만 적는다(`create index concurrently`, `begin`/`commit` 밖).
 - 예외 처리는 settlement 패키지 핸들러(`SettlementExceptionHandler`, 범위 `domainlayer.settlement`)가 어드민 진입까지 덮는다. 폴백은 서비스 공용 `PAYMENT_198`(형식) · `PAYMENT_199`(필수)다.
+
+`POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve` `{reason}` — 운영자가 직접 확인한 불일치를 "직접 확인 후 해소"(`MANUAL`)로 닫는다(#219 PR3b).
+권한 `AdminAuthority.SETTLEMENT_MANAGE`(ADMIN · OWNER — MANAGER · STAFF 는 403 `SECURITY_005`, 고객 403, 무토큰 401), 감사 `SETTLEMENT_MISMATCH_RESOLVE`(`security-guide.md` §11-4).
+성공 200 `Response<SettlementMismatchAdminItem>` — 닫힌 뒤의 불일치 한 건(위 목록 항목과 같은 모양, `status` = `RESOLVED` · `resolution` = `MANUAL` · `resolutionNote` · `resolvedAt`)이다.
+
+| 입력 | 규칙 | 오류 |
+|---|---|---|
+| `mismatchId`(경로) | 양수 아이디. 목록의 `mismatchId` 문자열을 그대로 쓴다 | 양수가 아님 400 `SETTLEMENT_114`, 숫자가 아니거나 범위 밖 400 `PAYMENT_198` |
+| `reason`(본문) | 필수. **앞뒤 공백(전각 공백 포함)을 뺀 뒤 1~500자**이고 줄바꿈 · 탭 · 서식 문자는 쓸 수 없다. 고객 개인정보 · 주문번호 · 계좌번호는 적지 않는다 | 없음 · 공백만 400 `SETTLEMENT_115`, 500자 초과 400 `SETTLEMENT_116`, 제어 · 서식 문자 400 `SETTLEMENT_117`, 깨진 JSON 400 `PAYMENT_100` |
+| 대상 | 없는 불일치 | 404 `SETTLEMENT_005` |
+| 상태 | 이미 해결된 불일치(자동 해소 · 직접 해소 모두) — 사유를 덮어쓰지 않는다 | 409 `SETTLEMENT_006` |
+| 동시성 | 읽은 뒤 재대사(또는 다른 운영자)가 같은 행을 먼저 바꿨다(낙관적 락) — 아무것도 쓰지 않는다 | 409 `SETTLEMENT_007` |
+
+- **사유는 저장하고 응답(`resolutionNote`)에 싣지만 로그 · 감사 줄에는 넣지 않는다** — 자유 입력이라 주문번호 · 개인정보가 섞일 수 있다. 감사 줄은 `action · actorMemberId · target(settlement-mismatch:<아이디>) · result` 뿐이고
+  실패(404 · 409 포함)도 한 줄 남긴다. 관리자 아이디는 토큰의 memberId 로만 남기고 본문으로 받지 않는다.
+- **재대사와의 관계** — 직접 닫은 불일치는 다음 대사가 같은 기대 · 실제 금액을 다시 찾아도 다시 열지 않는다(금액이 바뀌면 다시 연다). 닫을 때마다 해소 이력(누가 · 언제 · 어떤 금액을 보고 · 어떤 사유로)이
+  `payment.settlement_mismatch_resolution` 에 쌓이고 다시 열어도 지우지 않는다. **이력 조회 API 는 후속이다** — 이번 범위가 아니다(`payment-guide.md` §10).
+- 새 FE 계약: 항목에 `resolutionNote` 가 더해졌고(기존 필드 변경 없음), 해소 API 를 호출한다. 응답 안의 `resolution.name` 은 "직접 확인 후 해소"다. FE 계약 리뷰어는 `seonghoho` 다.
 
 ### 2-16. 어드민 주문 관리 (order-service, #17 PR-1)
 

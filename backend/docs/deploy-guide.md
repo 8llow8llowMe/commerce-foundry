@@ -754,7 +754,7 @@ operations 의 `SETTLEMENT_RECONCILE` 작업(어제부터 7일 전까지 PG 매�
 
 | 설정 | 위치 | 기본 | 비고 |
 |------|------|------|------|
-| `PAYMENT_SETTLEMENT_ENABLED` | payment-service (`docker-compose-payment-service.yml`) | `false` | 운영 DDL(새 표 셋) 적용 · 토스 정산 응답 계약 확인 뒤 |
+| `PAYMENT_SETTLEMENT_ENABLED` | payment-service (`docker-compose-payment-service.yml`) | `false` | 운영 DDL(새 표 셋 + PR3b 직접 해소 칼럼 · 이력 표) 적용 · 토스 정산 응답 계약 확인 뒤 — 이미 켠 환경은 PR3b DDL 을 앱 배포보다 먼저 적용한다(없으면 기동 중단) |
 | `SETTLEMENT_RECONCILE_ENABLED` | operations-service (`operations.settlement-reconcile.enabled`) | `false` | **새 env** — 비밀 아님, Vault 등록 불필요. 저장소에 operations compose 가 없어 실제 배포 프로세스에 주입한다 |
 | `operations.jobs.planner.schedules` 항목 | operations-service `application.yml` | 없음(주석 예시만) | `SETTLEMENT_RECONCILE` · `DAILY` · `"07:00"` · `Asia/Seoul` · `payload-json: "{}"` — 플래너가 매일 한 번 작업을 등록한다 |
 
