@@ -637,6 +637,14 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 4. 저장된 알림 목록과 WARN(`Payment restoration observation ...`)을 확인한다. 끌 때는 플래그만 끈다 — 상태 행은 남겨 둔다(다시 켜면 첫 관측부터 워터마크를 이어 간다).
    기본값(임계 30분 · 억제 1시간 · 신선도 30초 · 락 2분)과 판정 의미는 [anomaly-notifications.md](anomaly-notifications.md) "결제 반영 재고 복원 이상 알림".
 
+### 마케팅 발송 예약 활성화 (#230 PR-C1)
+
+기본 OFF(`MARKETING_DELIVERY_ENABLED=false`) — 트리거 컨슈머를 만들지 않고, 예약된 실행 작업도 보내지 않고 실패로 끝낸다. **발송 채널 연동(C3) 전에는 켜지 않는다** —
+켜도 스텁 채널이 받기만 하고(`STUB_ACCEPTED`, 지표 `marketing.delivery.stub.accepted`) 고객에게 나가는 것은 없다.
+순서: ① 운영 DDL(`operations.marketing_delivery`, PR 본문) 적용 → ② 토픽 `order.marketing-trigger` · `product.marketing-trigger` 생성(topics.txt) →
+③ operations 배포(게이트 OFF) → ④ C3 채널 연동 뒤 `MARKETING_DELIVERY_ZONE`(매장 시간대) · 야간 창(`MARKETING_DELIVERY_QUIET_START/END`, 기본 21:00~08:00) 확인 →
+⑤ `MARKETING_DELIVERY_ENABLED=true`. 끄면 컨슈머가 멈추고 남은 예약은 보내지 않는다.
+
 ### 품절 임박 정기 점검 활성화 (#229 PR-3a · PR-3b)
 
 operations 스키마 스냅숏(`ddl/operations-schema.sql`)에서 신규 `operations.low_stock_alert_state`(점검 워터마크 단일 행, `source='PRODUCT'`)와
