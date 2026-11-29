@@ -68,6 +68,15 @@ public class SizeChartGenerationInternalFacade implements SizeChartGenerationInt
                         throw new SizeChartGenerationException(SizeChartGenerationErrorCode.UNAVAILABLE);
                     }
                     var registration = jobRegistrationProcessor.register(receiptProcessor.request(command));
+                    if (!registration.created()) {
+                        // #857: a concurrent winner committed its job and receipt together after our empty receipt read, so the
+                        // engine handed back the winner's active job. READ_COMMITTED re-reads the now committed receipt: same
+                        // input replays it, different input is 409 — binding our command to the winner's job would be a false 503.
+                        var winner = receiptProcessor.replay(command);
+                        if (winner.isPresent()) {
+                            return winner.get();
+                        }
+                    }
                     return receiptProcessor.record(command, registration.job());
                 }));
             } catch (SizeChartGenerationException exception) {
