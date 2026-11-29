@@ -335,7 +335,7 @@ class SettlementReconcileProcessorTest {
         Money paid = Money.of(amount, CurrencyCode.KRW);
         Payment done = Payment.ready(id, id + 1, 7_000_000_001L, paid, "생활한복 저고리")
             .startApproval(paymentKey, APPROVAL_KEY, APPROVED_AT.minusSeconds(3))
-            .approve(new PaymentApproval(paymentKey, PaymentMethod.CARD, null, APPROVED_AT, "DONE", paid));
+            .approve(new PaymentApproval(paymentKey, PaymentMethod.CARD, null, APPROVED_AT, "DONE", paid, null));
         Payment payment = pgCanceled == 0 ? done : done.recordCancellation(Money.of(pgCanceled, CurrencyCode.KRW));
         Money canceled = Money.of(pgCanceled, CurrencyCode.KRW);
         return new PaymentLedgerEntry(payment, new PaymentCancelLedger(canceled, canceled), lastPgCancelAt);
@@ -346,7 +346,7 @@ class SettlementReconcileProcessorTest {
         Payment payment = entry.payment();
         Payment old = new Payment(payment.id(), payment.orderId(), payment.memberId(), payment.pgOrderId(), payment.gateway(), payment.amount(),
             payment.orderName(), payment.status(), payment.paymentKey(), payment.method(), payment.easyPayProvider(), payment.pgStatus(),
-            payment.approvalStartedAt(), Instant.parse("2026-10-01T01:00:00Z"), null, null, null, false, null, null, APPROVAL_KEY, 1L);
+            payment.approvalStartedAt(), Instant.parse("2026-10-01T01:00:00Z"), null, null, null, false, null, null, APPROVAL_KEY, payment.partialCancelable(), 1L);
         return new PaymentLedgerEntry(old, entry.cancelLedger(), entry.lastPgCancelAt());
     }
 
@@ -359,7 +359,7 @@ class SettlementReconcileProcessorTest {
         PaymentAbortReason abortReason = status == PaymentStatus.ABORTED ? PaymentAbortReason.REPREPARED : null;
         Payment payment = new Payment(id, id + 1, 7_000_000_001L, Long.toString(id), PaymentGateway.TOSS, paid, "생활한복 저고리", status, paymentKey,
             approved ? PaymentMethod.CARD : null, null, approved ? "DONE" : null, APPROVED_AT.minusSeconds(3), approved ? APPROVED_AT : null, failureCode, null,
-            unknownReason, false, null, abortReason, APPROVAL_KEY, 1L);
+            unknownReason, false, null, abortReason, APPROVAL_KEY, null, 1L);
         Money zero = Money.zero(CurrencyCode.KRW);
         return new PaymentLedgerEntry(payment, new PaymentCancelLedger(zero, zero), null);
     }
@@ -367,7 +367,7 @@ class SettlementReconcileProcessorTest {
     static PaymentLedgerEntry usd(long id, String paymentKey, long amount) {
         Money paid = Money.of(amount, CurrencyCode.USD);
         Payment payment = new Payment(id, id + 1, 7_000_000_001L, Long.toString(id), PaymentGateway.TOSS, paid, "Hanbok jeogori", PaymentStatus.DONE,
-            paymentKey, PaymentMethod.CARD, null, "DONE", APPROVED_AT.minusSeconds(3), APPROVED_AT, null, null, null, false, null, null, APPROVAL_KEY, 1L);
+            paymentKey, PaymentMethod.CARD, null, "DONE", APPROVED_AT.minusSeconds(3), APPROVED_AT, null, null, null, false, null, null, APPROVAL_KEY, null, 1L);
         Money zero = Money.zero(CurrencyCode.USD);
         return new PaymentLedgerEntry(payment, new PaymentCancelLedger(zero, zero), null);
     }
