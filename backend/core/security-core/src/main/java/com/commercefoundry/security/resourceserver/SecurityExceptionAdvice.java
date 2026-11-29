@@ -1,6 +1,7 @@
 package com.commercefoundry.security.resourceserver;
 
 import com.commercefoundry.common.dto.Response;
+import com.commercefoundry.security.audit.AdminAccessDeniedAudit;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.error.SecurityErrorEnvelope;
 import com.commercefoundry.security.error.SecurityErrorResolver;
@@ -26,12 +27,23 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SecurityExceptionAdvice {
 
+    /** 운영자 권한 거부 감사 (#236). {@code null} 이면 감사하지 않는다 — 시험용 무인자 생성자. */
+    private final AdminAccessDeniedAudit accessDeniedAudit;
+
+    public SecurityExceptionAdvice() {
+        this(null);
+    }
+
+    public SecurityExceptionAdvice(AdminAccessDeniedAudit accessDeniedAudit) {
+        this.accessDeniedAudit = accessDeniedAudit;
+    }
+
     /** 아직 로그인하지 않았으면(익명) 001(401), 로그인했는데 역할이 모자라면 005(403). */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Response<Void>> handleAccessDenied(AccessDeniedException exception, HttpServletRequest request) {
         Authentication current = SecurityContextHolder.getContextHolderStrategy().getContext().getAuthentication();
         SecurityErrorCode errorCode = SecurityErrorResolver.resolveAccessDenied(current);
-        SecurityErrorResponder.logAccessDenied(request, errorCode, current);
+        SecurityErrorResponder.logAccessDenied(request, errorCode, current, accessDeniedAudit);
         return toResponse(errorCode);
     }
 
