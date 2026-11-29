@@ -698,6 +698,13 @@ product 를 배포한다(`ddl-auto=none`). order · operations · payment 의 ou
 이 PR 에는 발행하는 업무 이벤트가 없어 행이 생기지 않는다 — 첫 발행(재입고 트리거)은 ③-2b 다. `MESSAGING_ENABLED=false` 면 릴레이가 돌지 않고 행은 쌓였다가 켜면 나간다.
 **테이블 없이 이 PR 을 배포하면 메시징이 켜진 환경에서 릴레이 조회가 실패한다** — DDL 을 먼저 적용한다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
 
+### 재입고 알림 트리거 (#229 ③-2b)
+
+새 DDL 은 없다(③-1 `restock_alert_subscription` · ③-2a `outbox` 를 쓴다). product `commerce.messaging.required-topics` 에 `product.marketing-trigger` · `.dlt` 를 더했다 —
+**`MESSAGING_ENABLED=true` 인 환경은 배포 전에 Infra 가 두 토픽을 만들어 두어야 한다**(없으면 product 가 뜨지 않는다, `docker/kafka/topics.txt` 에 이미 있음 — #846).
+메시징이 꺼진 환경은 토픽 없이도 뜨고, 재입고 트리거는 outbox 에 쌓였다가 켜면 나간다. 소비 쪽(operations 마케팅 발송, `MARKETING_DELIVERY_ENABLED`)이 꺼져 있으면
+토픽에 쌓이기만 하고 고객에게 나가는 것은 없다. 롤백은 이전 이미지이며 남은 outbox 행 · 토픽은 무해하다.
+
 ### DLT 알림 활성화 (#477 A2)
 
 operations 스키마 스냅숏에서 신규 `operations.dlt_alert_state`·`operations.dlt_partition_checkpoint` DDL만 추출해 `DLT_ALERT_ENABLED=true` 활성화 전에 적용한다. `ddl-auto=none`은 테이블을 만들지 않는다. 실제 프로세스에 `MESSAGING_ENABLED=true`·올바른 `KAFKA_NAMESPACE`도 주입한다. 기존 네 DLT와 주문 결제 회신 DLT 두 토픽의 READ/DESCRIBE, namespace가 붙은 `operations.dlt-alerts` 그룹 READ ACL, auth A1 활성 관리자 API·operations internal 서비스 토큰 허용을 확인한다. 두 회신 DLT 토픽은 #308 C3c 배포 시 생성돼야 하며, 없으면 DLT 알림 활성 상태의 operations 기동이 실패한다. 새 비밀 키는 없다. 허용 목록·재시도·롤백·상한·토픽 재생성 대응은 [anomaly-notifications.md](anomaly-notifications.md)를 따른다.

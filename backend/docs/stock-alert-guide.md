@@ -232,8 +232,8 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
 
 ## 고객 재입고 알림 신청 (③-1)
 
-로그인 고객이 품절 옵션(SKU)에 재입고 알림을 신청 · 취소한다. product 는 **신청만 저장**한다 — 발송 · 마케팅 수신 동의 판정 · 야간 제한은 operations(#230) 몫이고,
-입고 때 신청자에게 트리거 이벤트를 내는 것은 ③-2(#230 C1 트리거 계약 머지 뒤)다.
+로그인 고객이 품절 옵션(SKU)에 재입고 알림을 신청 · 취소한다. product 는 **신청을 저장하고, 재입고 때 트리거만 낸다**(아래 ③-2b) —
+발송 · 마케팅 수신 동의 판정 · 야간 제한은 operations(#230) 몫이다.
 
 | API (`hasRole('CUSTOMER')`) | 내용 |
 |-----------------------------|------|
@@ -246,8 +246,23 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
   재고 관리 옵션이고 판매 가능 0(재고 행이 없으면 품절, 무제한 · 재고 있음 409 `004`) · 회원당 신청 100개 미만(409 `005`). 검증 `RESTOCK_ALERT_101~102`.
 - 저장: `product.restock_alert_subscription`(아이디 Snowflake, 회원 · SKU, 유니크 `(member_id, sku_id)`, 인덱스 `sku_id`). 같은 회원 × 옵션 동시 신청은 유니크 키로
   한 행만 남고, 진 쪽은 새 읽기 트랜잭션으로 이긴 신청을 돌려준다. 재고는 읽기만 하고 잠그거나 바꾸지 않는다. 이름 · 연락처 · 이메일은 저장하지 않는다.
-- ③-2 예정: 재고 조정으로 판매 가능 0 → 양수가 되면 그 SKU 신청자마다 `<ns>.product.marketing-trigger` 에 시나리오 `RESTOCK` 을 outbox 로 내고,
-  같은 트랜잭션에서 신청 행을 지운다. 대상 키는 `sku:<skuId>:s:<신청 아이디>` 라 다시 품절 → 재신청하면 새 알림이 된다(operations 유니크 키에 막히지 않음).
+## 재입고 알림 트리거 (③-2b)
+
+어드민 재고 조정(`PATCH /api/v1/admin/stocks/{skuId}`)이 **품절(재고 관리 · 판매 가능 0 이하) → 판매 가능(재고 관리 · 양수 또는 무제한)** 전이일 때만,
+그 조정 트랜잭션 안에서 SKU 신청자마다 마케팅 트리거를 outbox(`product.outbox`)에 쓰고 신청 행을 지운다(`RestockTriggerProcessor`). 조정 사유(입고 · 실사 · 관리 전환)와 무관하다.
+재고 변경 · 조정 이력 · outbox · 신청 삭제가 함께 커밋되거나 함께 롤백된다 — outbox 쓰기가 실패하면 조정도 실패한다(알림만 빠진 재입고가 생기지 않는다).
+
+- 계약: 토픽 `<ns>.product.marketing-trigger`, 키 회원 아이디, 페이로드 v1 `{scenario:"RESTOCK", memberId(문자열), subjectKey, occurredAt}`
+  ([marketing-consent-guide.md](marketing-consent-guide.md) 트리거 계약). 이름 · 연락처 · 상품명 · 금액은 싣지 않는다. 발송 · 수신 동의 · 야간 제한은 operations(#230) 몫이다.
+- 대상 키 `sku:<skuId>:s:<신청 아이디>` — operations 의 (시나리오, 회원, 대상 키) 유니크는 영구라, 신청마다 다른 키를 써서 다시 품절 → 재신청 → 재입고 때 새 알림이 된다.
+- 판정 기준은 조정 이력에 남는 조정 전 · 후 값이다. 판매 가능 → 판매 가능(수량만 늘림) · 품절 → 품절은 보내지 않는다.
+- 상품이 숨김 · 삭제 · 판매 종료이거나 옵션이 판매 종료면 보내지 않고 **신청을 남긴다** — 판매를 다시 열고 다음에 품절 → 판매 가능이 될 때 보낸다.
+- **결제 후 취소 · 반품의 재고 복원으로 판매 가능해져도 알림이 가지 않는다**(중추 결정, 후속 #856). 결제 전 선점 해제 · 만료도 마찬가지다.
+- 규모: 한 SKU 신청자 수에 상한을 두지 않는다. outbox 는 배치 INSERT(`batch_size` 50), 신청 삭제는 IN 1,000개씩이다. PostgreSQL 17 시험(`RestockTriggerPostgresTest`)이
+  신청자 1,000명을 한 트랜잭션에서 쓰고 지우는 시간을 `RESTOCK_TRIGGER_PROBE` 로 남기고 5초 미만을 단언한다. **신청자가 수만 명이면 어드민 조정 응답이 그만큼 길어지고
+  outbox 가 한꺼번에 쌓인다** — 그 규모가 보이면 비동기 팬아웃(재입고 사건만 기록하고 스케줄러가 나눠 발행)으로 바꾼다.
+- 메시징이 꺼져 있으면(`MESSAGING_ENABLED=false`) outbox 행은 쌓이기만 하고, 켜면 쌓인 것부터 나간다. 켜려면 토픽 `product.marketing-trigger` 와 `.dlt` 가 먼저 있어야 한다
+  (`required-topics` — 없으면 product 가 뜨지 않는다).
 
 ## 검증 범위
 
