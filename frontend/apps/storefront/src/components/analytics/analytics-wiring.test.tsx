@@ -1,0 +1,231 @@
+// @vitest-environment jsdom
+// 컴포넌트 연결부(#227) — 동의 상태 · idle 예약 · beacon · 포커스가 실제 렌더에서 맞물리는지 본다.
+// requestIdleCallback · sendBeacon 은 가짜로 두고, document.cookie 는 jsdom 의 실제 쿠키 저장소를 쓴다.
+import { act, StrictMode, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chooseConsent, CONSENT_COOKIE, resetConsentStateForTest } from '@/lib/analytics/consent';
+import { ANALYTICS_EVENTS_URL } from '@/lib/analytics/product-view';
+import { AnalyticsConsent } from './AnalyticsConsent';
+import { AnalyticsSettingsButton } from './AnalyticsSettingsButton';
+import { ProductViewTracker } from './ProductViewTracker';
+
+const segment = vi.hoisted(() => vi.fn<() => string | null>());
+vi.mock('next/navigation', () => ({ useSelectedLayoutSegment: segment }));
+// next/link 는 앱 라우터 없이 그릴 수 없다 — 링크 모양만 본다
+vi.mock('@/components/i18n/Link', () => ({
+  Link: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** 예약된 idle 콜백. 취소하면 빠진다 */
+const idle = new Map<number, () => void>();
+let nextHandle = 1;
+const sendBeacon = vi.fn<(url: string, data: Blob) => boolean>();
+
+let container: HTMLDivElement;
+let root: Root;
+
+const render = (node: ReactNode) => act(() => root.render(node));
+const runIdle = () =>
+  act(() => {
+    const pending = [...idle.values()];
+    idle.clear();
+    for (const run of pending) run();
+  });
+const setCookie = (value: string | null) => {
+  document.cookie =
+    value === null ? `${CONSENT_COOKIE}=; Max-Age=0; Path=/` : `${CONSENT_COOKIE}=${value}; Path=/`;
+};
+const sentBodies = () =>
+  Promise.all(sendBeacon.mock.calls.map(async ([, blob]) => JSON.parse(await blob.text())));
+
+beforeEach(() => {
+  segment.mockReturnValue(null);
+  setCookie(null);
+  resetConsentStateForTest();
+  idle.clear();
+  sendBeacon.mockReset().mockReturnValue(true);
+  Object.assign(globalThis, {
+    requestIdleCallback: (run: () => void) => {
+      const handle = nextHandle++;
+      idle.set(handle, run);
+      return handle;
+    },
+    cancelIdleCallback: (handle: number) => idle.delete(handle),
+  });
+  Object.defineProperty(navigator, 'sendBeacon', { value: sendBeacon, configurable: true });
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+describe('ProductViewTracker', () => {
+  it('고르지 않았으면 예약도 전송도 하지 않는다', async () => {
+    await render(<ProductViewTracker productId="42" />);
+    await runIdle();
+
+    expect(sendBeacon).not.toHaveBeenCalled();
+  });
+
+  it('화면에서 동의하면 그 조회를 한 번만 보내고, 다시 렌더돼도 다시 보내지 않는다', async () => {
+    await render(<ProductViewTracker productId="42" />);
+    await act(() => chooseConsent('granted'));
+    // 한가해지기 전에는 보내지 않는다
+    expect(sendBeacon).not.toHaveBeenCalled();
+    await runIdle();
+    await render(<ProductViewTracker productId="42" />);
+    await runIdle();
+
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
+    expect(sendBeacon.mock.calls[0]![0]).toBe(ANALYTICS_EVENTS_URL);
+    expect(await sentBodies()).toEqual([
+      { type: 'PRODUCT_VIEW', eventId: expect.any(String), productId: '42', consent: true },
+    ]);
+  });
+
+  it('StrictMode 의 effect 이중 실행에도 한 번만 보낸다', async () => {
+    setCookie('granted');
+
+    await render(
+      <StrictMode>
+        <ProductViewTracker productId="42" />
+      </StrictMode>,
+    );
+    await runIdle();
+
+    expect(sendBeacon).toHaveBeenCalledTimes(1);
+  });
+
+  it('다른 상품으로 가면 새 UUID 로 보낸다', async () => {
+    setCookie('granted');
+
+    await render(<ProductViewTracker productId="42" />);
+    await runIdle();
+    await render(<ProductViewTracker productId="43" />);
+    await runIdle();
+
+    const [first, second] = await sentBodies();
+    expect(first.productId).toBe('42');
+    expect(second.productId).toBe('43');
+    expect(first.eventId).not.toBe(second.eventId);
+  });
+
+  it('예약한 뒤 철회하면 예약을 취소하고 보내지 않는다', async () => {
+    setCookie('granted');
+    await render(<ProductViewTracker productId="42" />);
+    expect(idle.size).toBe(1);
+
+    await act(() => chooseConsent('denied'));
+    expect(idle.size).toBe(0);
+    await runIdle();
+
+    expect(sendBeacon).not.toHaveBeenCalled();
+  });
+
+  it('상품 id 가 양의 정수 문자열이 아니면 보내지 않는다', async () => {
+    setCookie('granted');
+
+    await render(<ProductViewTracker productId="abc" />);
+    await runIdle();
+
+    expect(idle.size).toBe(0);
+    expect(sendBeacon).not.toHaveBeenCalled();
+  });
+});
+
+describe('AnalyticsConsent', () => {
+  const page = () => (
+    <>
+      <AnalyticsConsent />
+      <ul>
+        <AnalyticsSettingsButton label="방문 분석 설정" />
+      </ul>
+    </>
+  );
+  const region = () => container.querySelector<HTMLElement>('[role="region"]');
+  const settings = () => container.querySelector<HTMLButtonElement>('#analytics-settings');
+  const buttonNamed = (name: string) =>
+    [...container.querySelectorAll('button')].find((button) => button.textContent === name)!;
+
+  it('고르기 전에는 배너를 보이고, 설정 버튼은 펼친 상태다', async () => {
+    await render(page());
+
+    expect(region()).not.toBeNull();
+    expect(settings()?.getAttribute('aria-expanded')).toBe('true');
+    expect(settings()?.getAttribute('aria-controls')).toBe(region()?.id);
+  });
+
+  it('미리보기(/preview)에서는 배너도 설정 버튼도 숨긴다', async () => {
+    segment.mockReturnValue('preview');
+
+    await render(page());
+
+    expect(region()).toBeNull();
+    expect(settings()).toBeNull();
+  });
+
+  it('이미 골랐으면 배너를 숨긴다', async () => {
+    setCookie('denied');
+
+    await render(page());
+
+    expect(region()).toBeNull();
+    expect(settings()?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('설정으로 다시 열면 배너로 포커스를 옮긴다', async () => {
+    setCookie('granted');
+    await render(page());
+
+    await act(() => settings()!.click());
+
+    expect(region()).not.toBeNull();
+    expect(document.activeElement).toBe(region());
+    expect(region()?.textContent).toContain('지금 설정: 허용');
+  });
+
+  it('배너에서 고르면 사라지고 포커스는 푸터 설정 버튼으로 간다', async () => {
+    await render(page());
+    buttonNamed('허용').focus();
+
+    await act(() => buttonNamed('허용').click());
+
+    expect(region()).toBeNull();
+    expect(document.activeElement).toBe(settings());
+    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted`);
+  });
+
+  it('허용을 저장하지 못하면 배너를 닫지 않고 알리며 포커스를 지킨다', async () => {
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => {
+        throw new Error('SecurityError');
+      },
+    });
+    try {
+      await render(page());
+      buttonNamed('허용').focus();
+
+      await act(() => buttonNamed('허용').click());
+
+      expect(region()).not.toBeNull();
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      expect(document.activeElement).toBe(buttonNamed('허용'));
+    } finally {
+      // 인스턴스 속성을 지워 Document.prototype 의 실제 쿠키로 되돌린다
+      delete (document as { cookie?: string }).cookie;
+    }
+  });
+});

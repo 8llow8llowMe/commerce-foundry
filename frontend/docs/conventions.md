@@ -24,6 +24,8 @@
 - 앱 테스트에서도 `@/` 별칭을 쓴다. 루트 `vitest.config.ts` 가 가져오는 파일이 속한 앱의 `src/` 로 푼다(앱 tsconfig 의 `paths` 와 같다).
 - 네트워크는 `fetch` 를 인자로 주입해 `vi.fn<typeof fetch>()` 로 대신한다.
 - 컴포넌트는 `react-dom/server` 의 `renderToStaticMarkup` 문자열로 확인한다(DOM 환경 없음).
+  effect · 포커스 · 브라우저 API(쿠키 · idle 예약 · beacon)가 맞물리는 연결부만 파일 첫 줄 `// @vitest-environment jsdom` 으로 jsdom 에서
+  `react-dom/client` + `act` 로 그린다(예: `components/analytics/analytics-wiring.test.tsx`). 브라우저 API 는 가짜로 두고, `next/link` 처럼 앱 라우터가 필요한 것은 mock 한다.
 - 새 분기·새 오류 kind 에는 테스트를 같이 더한다. CI 는 `packages/api-client` · `packages/ui` 테스트가 0 건이면 실패한다.
 
 ## 4. 포맷·lint
