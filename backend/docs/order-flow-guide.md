@@ -271,8 +271,12 @@ PR 분할과 이 절의 범위:
   빠졌을 때의 불변식이다. 기존 환불액을 받는 팩토리는 전체 취소(남은 수량 전부 — `remaining` 이 이미 검증)만 쓴다. 예약 키면 "전 항목 · 전 수량"이어야 한다는 거부
   (reviewer L2)는 넣지 않았다 — PR-2 부터 결정적 키는 "남은 수량 전부"라 이미 취소된 수량 없이는 판정할 수 없고, 대신 부분 취소 팩토리가 예약 키를 거부한다.
 - **취소의 `PAYMENT_016` = 막힘 (PR-4 머지 조건 ①)** — `Claim#isRefundWaiting` 을 취소에도 적용한다(#17 B2b 반품과 같다). 처리 상황 `REFUND_WAITING`, 운영자 다시 시도는
-  환불 대기(`REQUESTED`)로 다시 열고, 수동 환불 확정은 결제 취소 키 기한(접수 + 14일)이 닫힌 뒤에만, 취소 거절(A4) 후보가 아니다 — 앞 부분 취소의 payment 원장이
+  환불 대기(`REQUESTED`)로 다시 열고, 수동 환불 확정은 결제 취소 키 기한(접수 + 14일)이 닫힌 뒤에만 받는다 — 앞 부분 취소의 payment 원장이
   `PENDING` 으로 남은 채 다음 취소가 016 을 받아도 환불 없이 취소 완료로 가는 길이 없다. 기한 뒤 확정은 결과 미확인과 같이 대표가 PG 를 확인한 뒤다(§5 "반품 수습" 표).
+  **취소 거절(A4) 후보에는 남긴다**(결제 검토 HIGH-1) — payment 는 결제사 진짜 거절(`REJECTED` 원장)도 016 으로 답해 order 가 겹침과 가르지 못한다. 거절 후보에서 빼면
+  진짜 거절은 14일 출고 보류 뒤 수동 확정(환불 없이 정리)만 남는다. 거절은 payment 무환불 판정(`NO_REFUND_CONFIRMED`)을 실행 조건으로 요구하므로 016 이어도 돈과 기록이
+  갈라지지 않는다(`Claim#rejectCancellation` · `ClaimAdminRecoveryPolicy#isCancellationRejectionCandidate`). 처리 상황 안내도 "다시 시도해도 같으면 결제 관리 화면 확인 뒤
+  대표 처리"를 더했다.
 - **정리 불가 경보 (PR-4 머지 조건 ②)** — 환불 확정 반영(tx2)이 취소 클레임을 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)` 로 닫으면(주문이 취소 요청에 갇혀 출고 보류)
   파이프라인이 고정 표지 ERROR 로그 `CANCELLATION_UNSETTLED … claimId=…, orderId=…, paymentId=…, partial=…`(아이디만)와 카운터
   `commerce.order.cancellation.unsettled.total{scope=partial|full}`(`CancellationMetricsAdapter`, 없으면 무시 · 실패 삼킴)를 남긴다. 0 이 아니면 경보한다. 수습 절차는 #695 다.
@@ -289,8 +293,8 @@ PR 분할과 이 절의 범위:
 - 취소 거절(A4)의 어드민 API 는 #17 A4 PR-2 로 들어왔다(§5 "결제 후 취소 거절"). 거절은 같은 주문에 다른 열린 취소가 없고(R5) 이력 최신 행이 직전 상태 → 취소 요청(R6)일
   때만이다 — 부분 취소가 정리돼 결제 완료로 돌아간 뒤의 새 전체 취소도 같은 조건으로 판정한다. 거절된 취소가 있는 주문의 고객 재취소는 결정적 전체 취소 키의
   클레임으로 막는다(409 `ORDER_055`). 고객 부분 취소도 같은 판정으로 409 `ORDER_055` 다(PR-4a). 고객 키로 접수한 부분 취소의 거절은 막지 않는다(`blocksCustomerCancellation` 그대로).
-- 취소의 016 을 막힘으로 바꾸면서 전체 취소의 진짜 거절(`REJECTED` · `VOIDED` 원장 — payment 가 016 으로 답한다)도 기한 안에는 다시 시도만 열리고 A4 거절 후보에서 빠진다 —
-  다시 시도는 같은 016 이라 무해하고, 기한 뒤에는 수동 확정으로 닫는다(반품 B2b 와 같은 비용).
+- 취소의 016 을 막힘으로 바꾸면서 진짜 거절(`REJECTED` · `VOIDED` 원장 — payment 가 016 으로 답한다)도 처리 상황은 `REFUND_WAITING` 으로 보인다 — 다시 시도는 같은
+  016 이라 무해하고, 운영자는 결제 관리 화면을 확인한 뒤 취소 거절(A4, 무환불 판정 필요) 또는 기한 뒤 수동 확정으로 닫는다.
 - 정리 불가(`ORDER_STATUS_UNEXPECTED`)의 수습은 #695 다 — 경보만 있고 자동 수습은 없다.
 - 반품 산식은 열린 취소가 있는 주문만 계산하지 않는다(PR-3 — 정산된 취소는 합산). 열린 취소는 주문이 취소 요청이라 반품 경로에 오지 않으므로 운영 흐름에서는 닿지 않는다.
 
@@ -1531,7 +1535,7 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
 
 | 조건 | 내용 | 판정 |
 |------|------|------|
-| R1 | 저장된 취소 클레임이 `REFUND_FAILED` 이고 실패 코드가 결과 미확인(`REFUND_UNCONFIRMED`)이 아니다 — 결제사 종결 거절 | `ClaimAdminRecoveryPolicy#isCancellationRejectionCandidate` |
+| R1 | 저장된 취소 클레임이 `REFUND_FAILED` 이고 실패 코드가 결과 미확인(`REFUND_UNCONFIRMED`)이 아니다 — 결제사 종결 거절 또는 막힘(`PAYMENT_016`, #684 PR-4a) | `ClaimAdminRecoveryPolicy#isCancellationRejectionCandidate` |
 | R2 | 다음 시도 시각이 없다(자동 처리가 쥐고 있지 않다) | 같다 |
 | R3 | 화면 버전(`expectedVersion`)이 지금 저장된 클레임 버전과 같다 | Processor(tx1 · tx2 모두) |
 | R4 | 같은 저장 주문이 `CANCEL_REQUESTED` 다 | `requireCancellationRejection` |
