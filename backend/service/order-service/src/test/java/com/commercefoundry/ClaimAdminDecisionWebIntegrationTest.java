@@ -22,9 +22,11 @@ import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelP
 import com.commercefoundry.domainlayer.order.application.port.out.StockRestorationPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
+import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
@@ -55,6 +57,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -87,9 +90,28 @@ class ClaimAdminDecisionWebIntegrationTest {
     /** 쓰지 않지만 다른 취소 웹 통합 시험과 빈 구성을 같게 둬 컨텍스트를 공유한다. */
     @MockitoSpyBean ClaimRepositoryPort claimRepository;
 
+    /** 외부 확인 환불 기록을 부를 때마다 본 "실제 트랜잭션 진행 중" 여부 (#693) — Answer 안 단언이 MVC 처리에 묻혀도 시험 본문에서 다시 본다. */
+    private final List<Boolean> transactionActiveOnExternalRefund = new java.util.ArrayList<>();
+
     @BeforeEach
     void succeedByDefault() {
         when(paymentCancelPort.cancel(anyLong(), anyLong(), any())).thenReturn(PaymentCancelQueryResult.succeeded());
+        // 수동 환불 확정은 payment 외부 확인 환불 기록이 확정을 허락해야 이어진다(#693) — 기본은 결제사 관리자 화면 환불이 원장에 기록된 답이다
+        externalRefundAnswers(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, "PG_VERIFIED"));
+    }
+
+    /**
+     * 외부 확인 환불 기록 스텁 (#693) — 실제 Spring 프록시(Facade · Processor 의 {@code Propagation.NEVER}) 경로에서 부를 때 트랜잭션 밖인지 Answer 안에서 단언한다.
+     * PG 잔액 조회를 기다리는 원격이라 DB 커넥션 · 주문 잠금을 쥔 채 부르면 안 된다.
+     * {@code doAnswer().when()} 으로 건다 — {@code when(mock.call())} 로 다시 걸면 스텁하는 순간 앞 Answer 가 한 번 불려 기록이 하나 더 쌓인다.
+     */
+    private void externalRefundAnswers(PaymentExternalRefundQueryResult result) {
+        doAnswer(invocation -> {
+            boolean active = TransactionSynchronizationManager.isActualTransactionActive();
+            transactionActiveOnExternalRefund.add(active);
+            assertThat(active).as("payment 외부 확인 환불 기록은 트랜잭션 밖에서만 부른다").isFalse();
+            return result;
+        }).when(paymentCancelPort).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
     }
 
     private Order paidOrder() {
@@ -136,8 +158,22 @@ class ClaimAdminDecisionWebIntegrationTest {
     }
 
     private MvcTestResult decide(String action, long claimId, long expectedVersion, MemberRole role) {
+        if (action.equals("refund-confirmation")) {
+            return confirmRefund(claimId, expectedVersion, role, ManualRefundChannel.PG);
+        }
         return mvc.post().uri("/api/v1/admin/claims/{claimId}/" + action, claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, role))
             .contentType(MediaType.APPLICATION_JSON).content("{\"expectedVersion\":" + expectedVersion + ",\"reason\":\"" + REASON + "\"}").exchange();
+    }
+
+    /** 수동 환불 확정만 실제로 환불한 경로(channel)를 받는다 (#693). */
+    private MvcTestResult confirmRefund(long claimId, long expectedVersion, MemberRole role, ManualRefundChannel channel) {
+        return mvc.post().uri("/api/v1/admin/claims/{claimId}/refund-confirmation", claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, role))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"expectedVersion\":" + expectedVersion + ",\"reason\":\"" + REASON + "\",\"channel\":\"" + channel.name() + "\"}").exchange();
+    }
+
+    private void neverRecordsExternalRefund() {
+        verify(paymentCancelPort, never()).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
     }
 
     /** 결제사가 거절해 환불 실패로 멈춘 취소 — 주문은 취소 요청 그대로다. */
@@ -150,7 +186,7 @@ class ClaimAdminDecisionWebIntegrationTest {
     }
 
     @Test
-    @DisplayName("거절된 환불을 대표가 확정하면 PG 를 다시 부르지 않고 주문 취소 완료(ADMIN 이력 · 사유) → 재고 복원까지 이어 상세에 결정이 보인다")
+    @DisplayName("거절된 환불을 대표가 확정하면 결제사 환불을 다시 요청하지 않고 payment 에 먼저 기록한 뒤 주문 취소 완료(ADMIN 이력 · 사유) → 재고 복원까지 이어 상세에 결정이 보인다")
     void confirmedRefundCompletesCancellation() {
         Order order = paidOrder();
         long claimId = rejectedRefundClaim(order);
@@ -161,11 +197,20 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(before).bodyJson().extractingPath("$.dataBody.recovery.refundConfirmable").isEqualTo(true);
         assertThat(before).bodyJson().extractingPath("$.dataBody.recovery.completable").isEqualTo(false);
         assertThat(before).bodyJson().extractingPath("$.dataBody.recovery.lastDecision").isNull();
+        assertThat(before).bodyJson().extractingPath("$.dataBody.refundConfirmation").isNull();
         long seen = version(order.id());
 
         MvcTestResult confirmed = decide("refund-confirmation", claimId, seen, MemberRole.OWNER);
 
         assertThat(confirmed).hasStatus(200);
+        // 결제 기록 결과는 이 응답에만 있다 — 경로는 payment 원장의 값이다(#693)
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.outcome.code").isEqualTo("RECORDED");
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.channel.code").isEqualTo("PG");
+        verify(paymentCancelPort, times(1)).recordExternalRefund(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(),
+            ManualRefundChannel.PG);
+        // 실제 프록시 경로에서도 payment 기록은 트랜잭션 밖이다(tx1 이 끝난 뒤 · tx2 전)
+        assertThat(transactionActiveOnExternalRefund).containsExactly(false);
+        assertThat(detail(claimId)).bodyJson().extractingPath("$.dataBody.refundConfirmation").isNull();
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.recovery.situation.code").isEqualTo("NO_ACTION");
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.recovery.refundConfirmable").isEqualTo(false);
@@ -183,11 +228,57 @@ class ClaimAdminDecisionWebIntegrationTest {
         verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any());
         verify(stockRestorationPort, times(1)).restoreCancellation(eq(claimId), anyLong(), any());
 
-        // 같은 화면으로 다시 보낸 확정(더블클릭 · 재전송)은 버전이 올라 409 ORDER_037 이고 아무것도 다시 하지 않는다
+        // 같은 화면으로 다시 보낸 확정(더블클릭 · 재전송)은 버전이 올라 409 ORDER_037 이고 아무것도 다시 하지 않는다 — payment 도 다시 부르지 않는다(tx1 에서 막힌다)
         MvcTestResult replay = decide("refund-confirmation", claimId, seen, MemberRole.OWNER);
         assertThat(replay).hasStatus(409);
         assertThat(replay).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_037");
         verify(stockRestorationPort, times(1)).restoreCancellation(anyLong(), anyLong(), any());
+        verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
+    }
+
+    @ParameterizedTest(name = "{0} → {1} {2}")
+    @CsvSource({"UNCONFIRMED, 409, ORDER_062", "UNAVAILABLE, 503, ORDER_063"})
+    @DisplayName("수동 환불 확정 — payment 가 확정을 허락하지 않으면(확인 못 함 062 · 확인 불가 063) 클레임 · 주문 · 이력이 그대로이고 재고 복원을 부르지 않는다 (#693)")
+    void unrecordedPaymentChangesNothing(PaymentExternalRefundQueryResult.Outcome outcome, int status, String code) {
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        externalRefundAnswers(outcome == PaymentExternalRefundQueryResult.Outcome.UNCONFIRMED
+            ? PaymentExternalRefundQueryResult.unconfirmed(PaymentExternalRefundQueryResult.UnconfirmedReason.WAITING, "REJECTION_SETTLING")
+            : PaymentExternalRefundQueryResult.unavailable("PG_UNAVAILABLE"));
+        Map<String, Object> claimBefore = claim(order.id());
+        long orderVersionBefore = orderVersion(order.id());
+        long historyBefore = historyCount(order.id());
+
+        MvcTestResult result = confirmRefund(claimId, version(order.id()), MemberRole.OWNER, ManualRefundChannel.OFF_PG);
+
+        assertThat(result).hasStatus(status);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+        assertThat(result.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8)
+            .doesNotContain("REJECTION_SETTLING").doesNotContain("PG_UNAVAILABLE").doesNotContain("WAITING");
+        assertThat(claim(order.id())).isEqualTo(claimBefore);
+        assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
+        assertThat(orderVersion(order.id())).isEqualTo(orderVersionBefore);
+        assertThat(historyCount(order.id())).isEqualTo(historyBefore);
+        verify(paymentCancelPort, times(1)).recordExternalRefund(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(),
+            ManualRefundChannel.OFF_PG);
+        assertThat(transactionActiveOnExternalRefund).containsExactly(false);
+        verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("수동 환불 확정 — payment 가 결제사 환불이 이미 있었다고(ALREADY_REFUNDED) 답하면 경로 없이 확정하고 응답 outcome 으로 드러낸다 (#693)")
+    void alreadyRefundedPaymentConfirmsWithoutChannel() {
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        externalRefundAnswers(PaymentExternalRefundQueryResult.alreadyRefunded("CLAIM_REFUND_SUCCEEDED"));
+
+        MvcTestResult confirmed = confirmRefund(claimId, version(order.id()), MemberRole.OWNER, ManualRefundChannel.OFF_PG);
+
+        assertThat(confirmed).hasStatus(200);
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.outcome.code").isEqualTo("ALREADY_REFUNDED");
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.channel").isNull();
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
+        assertThat(orderStatus(order.id())).isEqualTo("CANCELED");
     }
 
     @Test
@@ -269,6 +360,8 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(orderVersion(order.id())).as("같은 트랜잭션에서 올린 버전도 롤백된다").isEqualTo(orderVersionBefore);
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
+        // payment 기록은 tx2 전에 끝났다 — order 만 확정하지 못한 채 037 을 그대로 낸다(같은 화면으로 다시 확정하면 payment 가 같은 기록으로 답한다, #693)
+        verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
     }
 
     @Test
@@ -303,6 +396,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(version(order.id())).isEqualTo(before);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
+        neverRecordsExternalRefund();
     }
 
     // ---- 반품 승인 · 거절 (#17 B2c-2) ----
@@ -547,6 +641,8 @@ class ClaimAdminDecisionWebIntegrationTest {
         MvcTestResult confirm = decide("refund-confirmation", claimId, now, MemberRole.OWNER);
         assertThat(confirm).hasStatus(409);
         assertThat(confirm).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_041");
+        // 거절된 접수는 확정 후보가 아니다 — payment 에 외부 확인 환불을 기록하지 않는다(tx1 에서 막힌다, #693)
+        neverRecordsExternalRefund();
         MvcTestResult again = rejectCancellation(claimId, now, MemberRole.OWNER);
         assertThat(again).hasStatus(409);
         assertThat(again).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_041");

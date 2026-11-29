@@ -9,7 +9,8 @@ import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
 /**
- * 어드민 클레임 수동 환불 확정 · 복원 생략 종결 (#17 A3) — 운영자가 본 상세 화면의 버전과 판단 근거.
+ * 어드민 클레임 복원 생략 종결 (#17 A3) · 반품 거절 (#17 B2c-2) · 결제 후 취소 거절 (#17 A4) — 운영자가 본 상세 화면의 버전과 판단 근거.
+ * 수동 환불 확정은 실제 환불 경로까지 받아 {@link ClaimRefundConfirmationRequest} 로 나눴다(#693) — 버전 · 사유 검증은 같다.
  *
  * <p>사유의 "비었음"은 도메인 {@link com.commercefoundry.domainlayer.order.domain.model.Claim.Decision}({@code String#isBlank}, 즉
  * {@code Character#isWhitespace})과 같은 기준이다 — {@code @NotBlank} 는 U+0020 이하만 공백으로 보므로 전각 공백(U+3000) · 줄 구분자(U+2028)만 있는 사유를

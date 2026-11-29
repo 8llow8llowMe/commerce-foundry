@@ -200,6 +200,18 @@ public enum OrderErrorCode {
     SALES_SUMMARY_INCONSISTENT("ORDER_060", "주문 매출을 집계할 수 없는 기록이 있습니다. 시스템 관리자에게 확인을 요청해 주세요.", HttpStatus.INTERNAL_SERVER_ERROR),
     /** 환불 기록 연속 실패 관측(#727, operations internal)의 DB 조회 · 트랜잭션 실패 — 관측 불가이지 0 건이 아니다. */
     CLAIM_REFUND_RECORDING_OBSERVATION_UNAVAILABLE("ORDER_061", "환불 기록 현황을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /**
+     * 수동 환불 확정 (#17 A3 · #693) — payment 가 이 클레임의 외부 확인 환불을 지금은 기록하지 못했다(UNCONFIRMED). 확정하지 않는다. 코드는 하나이고 {@code %s} 는
+     * 안내 묶음(대기 중 · 다른 환불 진행 중 · 환불 방법 불일치 · 봉인 · 결제 기록 이상 · 대조 불가)별 운영자 문장이다 — {@code ClaimRefundConfirmationPaymentProcessor} 가
+     * 고른다. 결제 쪽 사유 코드는 싣지 않는다. 가상계좌 · USD · 결제키 없는 결제(대조 불가)도 이 코드로 막힌다(후속 #879).
+     */
+    REFUND_CONFIRMATION_UNVERIFIED("ORDER_062", "결제 기록에서 이 환불을 확인하지 못해 환불 완료로 확정하지 않았습니다. %s", HttpStatus.CONFLICT),
+    /**
+     * 수동 환불 확정 (#17 A3 · #693) — payment 판정을 받지 못했다(UNAVAILABLE — 결제사 조회 장애 · 전송 실패 · 시간 초과 · 서킷 열림 · 계약 위반 · 호출 예외). 확정하지 않는다.
+     * 시간 초과는 payment 에 이미 기록됐을 수 있다(order read timeout 10초 &lt; payment 최악 약 18초) — 같은 동작을 다시 하면 payment 가 기록된 결과로 답해 확정이 끝난다.
+     */
+    REFUND_CONFIRMATION_CHECK_UNAVAILABLE("ORDER_063", "지금은 결제 기록을 확인할 수 없어 환불 완료로 확정하지 않았습니다. 결제 쪽에는 기록됐을 수 있으니 잠시 뒤 같은 동작을 "
+        + "다시 해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
