@@ -275,9 +275,12 @@ order-service · payment-service 어드민 엔드포인트 → 권한 (#587):
 | `GET /api/v1/admin/payments` | `SETTLEMENT_READ` | 200 | 403 | 403 |
 | `GET /api/v1/admin/settlements` (#219 PR3a) | `SETTLEMENT_READ` | 200 | 403 | 403 |
 | `GET /api/v1/admin/settlements/mismatches` (#219 PR3a) | `SETTLEMENT_READ` | 200 | 403 | 403 |
+| `POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve` (#219 PR3b) | `SETTLEMENT_MANAGE` | 200 | 403 | 403 |
 
 - 클레임(반품 접수) 조회는 주문 업무라 `ORDER_READ` 다. 결제 목록은 금액 · 결제 수단 · PG 회신을 보는 정산 업무라 `SETTLEMENT_READ` 다.
   정산 매출일 요약 · 불일치 목록(#219 PR3a)도 PG 거래 금액 · 수수료 · 어긋난 결제를 보는 같은 정산 업무라 `SETTLEMENT_READ` 이고, 응답에 주문번호 · 고객 정보가 없고 결제키는 앞 8자만 보인다.
+  **불일치 직접 해소(#219 PR3b)는 `SETTLEMENT_MANAGE`(ADMIN · OWNER — 대표만)** 다 — PG 를 부르지 않고 운영자 판단으로 정산 기록을 닫는 변경이라 조회 권한(`SETTLEMENT_READ`)에 얹지 않는다.
+  MANAGER · STAFF 는 403 이다. 사유(자유 입력)는 저장 · 응답에만 있고 로그 · 감사 줄에는 넣지 않는다. 감사는 `SETTLEMENT_MISMATCH_RESOLVE`(§11-4)다.
 - `ORDER_MANAGE` 의 수동 상태 변경은 `AdminStatusChangePolicy` 의 세 전이(결제 완료 → 제작 중 · 상품 준비중, 제작 중 → 상품 준비중, 배송 중 → 배송 완료)뿐이다.
   취소 · 환불 · 반품 전이는 들어 있지 않다. MANAGER 의 배송 완료 확정은 구매 확정 대기 시작을 앞당긴다 — 감사 기록(`@AdminAudited`)으로 남는다.
   클레임 조회와 처리 권한은 갈라진다. **결제 후 취소 다시 시도(#17 A2b)는 `ORDER_MANAGE`** 다(사용자 결정 2026-11-06) — 새 금액 · 새 결정을 만들지 않고
@@ -1457,6 +1460,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
 |--------|------|------|
 | auth | `ADMIN_LOGIN` · `ADMIN_LOGIN_PASSWORD_VERIFIED` · `MEMBER_SEARCH` · `ADMIN_SEARCH` · `ADMIN_CREATE` · `ADMIN_DEACTIVATE` · `ADMIN_REACTIVATE` · `ADMIN_ROLE_CHANGE` · `ADMIN_PASSWORD_CHANGE` · `ADMIN_OTP_ENROLL` · `ADMIN_OTP_DISABLE` · `ADMIN_OTP_RECOVERY_REGENERATE` · `ADMIN_OTP_PEER_RECOVERY` | 계정 5개(#236 PR-B1 역할 · 상태 포함)·OTP 4개 선언 완료, OTP 등록 시작 면제(#163) — 기존 Port · 로그 + DB 경로 유지 |
 | order | `ORDER_SEARCH` · `ORDER_VIEW` · `ORDER_STATUS_CHANGE` · `CLAIM_SEARCH` · `CLAIM_VIEW` · `CLAIM_RETRY` · `CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE` · `CLAIM_RETURN_APPROVE` · `CLAIM_RETURN_REJECT` · `CLAIM_CANCELLATION_REJECT` | 사용 중 — 상태 변경 · 다시 시도(#17 A2b) · 수동 환불 확정 · 복원 생략 종결(#17 A3) · 결제 후 취소 거절(#17 A4 — SUCCESS 는 거절 기록 커밋 뒤, payment 무환불 판정 거부 052 · 053 · 054 도 false) · 반품 승인 · 거절(#17 B2c-2 — 승인 SUCCESS 는 결정 커밋 직후라 이어진 환불이 503 `ORDER_036` 이어도 SUCCESS 다. 수동 환불 확정 · 다시 시도는 이어지는 원격 단계(progress) 뒤에 기록해 036 이면 false — 이 차이를 알고 읽는다)(모두 실패도 false) 선언 · `OrderAdminAuditProcessor`와 `ClaimAdminAuditProcessor`의 직접 `AdminAuditLog` 호출(요청당 한 줄). 클레임은 JWT 관리자와 검증된 필터/ID만 기록하며 멱등키·항목·사유 원문·개인정보는 제외한다. 결정 사유는 클레임 결정 칸에 **마지막 결정만** 남고(확정 뒤 종결하면 덮인다) 결정 누적 원장은 후속 #694 다 (#17) |
+| payment | `SETTLEMENT_MISMATCH_RESOLVE` (`settlement-mismatch:<id>`) | #219 PR3b. `SETTLEMENT_MANAGE` 의 실제 JWT 관리자, 성공 · 실패(404 · 409 포함) 한 줄. 트랜잭션 밖 Facade 가 `SettlementAdminAuditProcessor`(order 와 같은 직접 로그 방식)로 쓴다. 해소 사유 · 금액 · 결제키는 싣지 않는다 — 정본은 해소 이력 표(`settlement_mismatch_resolution`)다. 검증 400 · 401/403 은 업무 미도달이라 무감사. 서비스 행위 enum 은 아직 없다(order 와 같이 Processor 상수 + 컨트롤러 선언을 시험이 맞춘다) |
 | operations | `JOB_CANCEL` · `JOB_RESULT_DOWNLOAD` | 취소 · 다운로드 발급은 `@AdminAudited` · `AdminAuditLog` 사용. 취소는 `JobAdminAuditProcessor` 직접 호출로 통일(#163 PR-E 일부). 알림 읽음(`markRead` · `markAllRead`) · 온보딩 투어 기록(`updateTour` · `updateTourLegacy`)은 본인 상태라 `@AdminAuditExempt` (#163 PR-E) |
 | operations | `CAMPAIGN_RECIPIENT_PREVIEW` | #230 PR-B. ADMIN의 JWT memberId, 고정 target=`campaign-preview:recipients`, 성공·실패 한 줄. 수신자 ID 목록·원격 본문 없음. 검증400·401/403은 업무 미도달로 감사 없음 |
 | operations | `STORE_FOOTER_DRAFT_SAVE` · `STORE_FOOTER_PUBLISH` | #597. SETTINGS_MANAGE의 실제 JWT 관리자, 고정 target=`store-footer:1`, 성공·실패 한 줄. URL·표시명·저작권 문구는 기록하지 않는다. 수정 이력은 푸터 리비전 표가 소유한다 |

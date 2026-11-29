@@ -1056,7 +1056,8 @@ tx2 는 결제 행을 다시 잠그고 스냅숏(이 claimId 행 상태 · 두 �
 ## 10. 대사 (reconciliation)
 
 PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 · 대사는 payment-service 의 `settlement` 컨텍스트**가 하고, 정기 실행은 operations 작업 엔진(#212)의
-정기 작업이 internal API 를 부른다(PR2 — 시간 기준 트리거 예외, `architecture-guide.md` §8). 불일치 수동 처리 · 어드민 API 는 PR3, CSV 는 PR4 다. 별도 batch 서비스는 두지 않는다.
+정기 작업이 internal API 를 부른다(PR2 — 시간 기준 트리거 예외, `architecture-guide.md` §8). 어드민 조회는 PR3a, 불일치 직접 해소는 PR3b, 재대사 진입은 PR3c, CSV 는 PR4 다.
+별도 batch 서비스는 두지 않는다.
 
 - **기능 플래그 `payment.settlement.enabled`(env `PAYMENT_SETTLEMENT_ENABLED`) 기본 OFF.** 꺼져 있으면 대사 요청을 DB · PG 전에 409 `SETTLEMENT_001` 로 거절한다.
   아래 미확인 가정을 고객사 · 토스와 확인하고 운영 DDL(새 표 셋)을 적용한 뒤에만 켠다. 켜면 기동 때 표 · 칼럼을 확인한다(`PaymentSettlementSchemaGuard`).
@@ -1123,7 +1124,10 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
 - 원장 순액이 0(전액 취소)인 결제는 PG 누락으로 기록하지 않고 `netZeroSkippedCount` 로 센다(미확인 가정 3). 판정은 한 것이라 기존 MISSING_IN_PG 불일치는 자동으로 닫는다.
 - **불일치 행** — (결제키, 종류)마다 한 행이다. 다시 찾으면 금액 · 발견 시각만 바꾸고 RESOLVED 였으면 OPEN 으로 되돌린다(처음 발견 매출일은 그대로).
   판정했는데 더는 어긋나지 않으면 OPEN → RESOLVED(`AUTO_CLEARED`) — **실제로 판정한 종류에만** 한다. 판정할 근거가 없던 종류(유예 중 · 승인 미수집)의 기존 불일치는 그대로 둔다.
-  `mismatchCount` 는 이번 대사가 본 결제들의 OPEN 수, `newMismatchCount` 는 새로 열리거나 다시 열린 수다. 수동 RESOLVED(`MANUAL`)는 PR3 가 enum · check 와 함께 더한다.
+  `mismatchCount` 는 이번 대사가 본 결제들의 OPEN 수, `newMismatchCount` 는 새로 열리거나 다시 열린 수다.
+  **운영자가 직접 닫은 불일치(RESOLVED · `MANUAL`, #219 PR3b)** 는 재대사가 다시 찾은 기대 · 실제 금액이 해소 때와 **같으면 그대로 둔다**(바꾸지 않고 저장 · 새 불일치 알림 대상도 아니며
+  `mismatchCount` 에 넣지 않는다 — 운영 로그의 `manualKept` 로만 센다), **하나라도 달라지면 다시 연다**(OPEN · `newMismatchCount` 로 센다 · 새 불일치 알림 대상).
+  다시 열 때 행의 해소한 관리자 · 사유는 비우지만 해소 이력 표에는 남는다. 자동 해소(`AUTO_CLEARED`)는 금액이 같아도 다시 열린다 — 같은 금액 유지는 사람이 본 판단에만 준다.
 - **토스 정산 조회** — `GET {toss.base-url}/v1/settlements?startDate=D&endDate=D&dateType=soldDate&page=N&size=5000`(Basic 인증은 승인과 같은 시크릿 키).
   별도 Feign 클라이언트 `toss-settlements`: connect 2s · **read 60s**(토스 권고) — `TossSettlementsStartupGuard` 가 없거나 0 이하 · 60s 미만 · 로그 HEADERS/FULL 이면 기동을 막는다.
   승인 클라이언트(`toss-payments`)의 10초 상한과 섞지 않는다. Feign 재시도는 끄고, **429 만** 어댑터가 최대 3회 1s → 2s → 4s(Retry-After 초가 있으면 그 값, 상한 30s) 다시 부른다.
@@ -1140,8 +1144,12 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
   나중에 만들 때는 `create index concurrently` 를 **`begin`/`commit` 밖에서** 실행한다(트랜잭션 안에서는 concurrently 를 쓸 수 없다).
 - **운영 DDL** — 새 표 `payment.pg_settlement_item` · `payment.settlement_day` · `payment.settlement_mismatch`(기존 표 변경 없음). 스냅숏 `ddl/payment-schema.sql` 에서 옮겨
   플래그를 켜기 전에 적용한다. 수동 점검은 어드민 정산 조회(`GET /api/v1/admin/settlements` · `/mismatches`, #219 PR3a — 아래 "어드민 정산 조회")로 불일치 목록을 보고
-  어드민 결제 목록 + 토스 상점관리자로 확인한다. 불일치를 사람이 닫는 수동 해소는 PR3b 가 더하기 전까지 없다. 어드민 조회용 인덱스 `idx_settlement_mismatch_status_detected_at` 는
+  어드민 결제 목록 + 토스 상점관리자로 확인한 뒤, 확인한 불일치를 어드민 직접 해소(`POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve`, #219 PR3b — 아래 "불일치 직접 해소")로 닫는다.
+  어드민 조회용 인덱스 `idx_settlement_mismatch_status_detected_at` 는
   PR3a 운영 DDL(`create index concurrently`, `begin`/`commit` 밖)이며 조회가 이 인덱스 없이도 동작하므로 플래그 ON 과 순서 의존은 없다.
+  **PR3b 운영 DDL**(PR 본문)은 `settlement_mismatch` 에 칼럼 2개(`resolved_by` · `resolution_note`)와 check 2개(`resolution` 값에 `MANUAL` — 이름 없는 Hibernate check 를 조회해 drop / add,
+  새 `ck_settlement_mismatch_manual_fields`), 새 표 `payment.settlement_mismatch_resolution` · 인덱스 `idx_settlement_mismatch_resolution_mismatch_id` 다. **플래그가 켜져 있으면 이 DDL 을
+  앱 배포보다 먼저 적용한다** — `PaymentSettlementSchemaGuard` 가 새 칼럼 · 표가 없으면 기동을 멈춘다(엔티티가 새 칼럼을 읽으므로 대사도 멈춘다).
 - **플래그를 켤 때 90일 백필 절차** — 대사는 정기 실행이 보는 최근 7일만 자동으로 채운다. 켠 직후 과거 승인 · 취소는 수집된 PG 거래가 없어 한쪽만 보이므로 아래 순서로 한다.
   ① 운영 DDL 적용 · 미확인 가정 확인 → ② 플래그 ON → ③ **오늘 − 90일부터 어제까지 과거 날짜를 한 번에 하나씩 차례로 호출**(최신부터 · 409 · 503 은 기다렸다 같은 날짜 재호출) →
   ④ `approvalUncollectedCount` · 불일치 목록(어드민 정산 조회 `GET /api/v1/admin/settlements/mismatches`, #219 PR3a)을 확인. 일부 날짜만 채우면 취소만 수집된 결제가 `approvalUncollectedCount` 로 남는다 — 90일 전체를 채워야 줄어든다.
@@ -1150,7 +1158,20 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
 - **어드민 정산 조회 (#219 PR3a)** — `GET /api/v1/admin/settlements`(매출일 요약, KRW) · `GET /api/v1/admin/settlements/mismatches`(불일치 목록). 계약은 `api-design-guide.md` §2-15 이고
   권한은 `SETTLEMENT_READ`(ADMIN · OWNER)다. 읽기만 하며 PG · 다른 서비스를 부르지 않고 쓰기 어댑터(`Settlement*RepositoryAdapter`)와 분리된 `SettlementAdminQueryPort` 로 읽는다.
   요약은 행이 있는 날짜만 내리고(기간 92일 이하 · 어제까지) 빈 날짜는 FE 가 "아직 수집하지 않음"으로 표시한다. 불일치 응답에는 주문번호 · 고객 정보가 없고 결제키는 앞 8자만 남긴다
-  (`PgSettlementItem.maskPaymentKey` 재사용, Processor 가 가려 Info 로 넘긴다). 실행 아이디 같은 내부 실행 정보는 내리지 않는다. 수동 해소(`MANUAL`)와 재대사 진입은 PR3b · PR3c 다.
+  (`PgSettlementItem.maskPaymentKey` 재사용, Processor 가 가려 Info 로 넘긴다). 실행 아이디 같은 내부 실행 정보는 내리지 않는다. 직접 해소로 닫은 건은 운영자 메모 `resolutionNote` 를
+  함께 내린다(해소한 관리자 아이디는 내리지 않는다 — 이름은 auth 소관이라 감사 로그로 추적한다). 재대사 진입은 PR3c 다.
+- **불일치 직접 해소 (#219 PR3b)** — `POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve` `{reason}`, 권한 `SETTLEMENT_MANAGE`(ADMIN · OWNER — 대표만, `security-guide.md` §3-1),
+  감사 `SETTLEMENT_MISMATCH_RESOLVE`(§11-4). 계약은 `api-design-guide.md` §2-15 다. 운영자가 PG 정산서 · 어드민 결제 목록으로 직접 확인한 불일치를 OPEN → RESOLVED(`MANUAL`)로 닫는다.
+  - **전이** — `SettlementMismatch#resolveManually` 만(OPEN 만 허용, 이미 닫힌 건은 409 `SETTLEMENT_006`). 금액 · 발견 시각은 그대로 두고 해소한 관리자(`resolvedBy`) · 사유(`resolutionNote`) ·
+    닫은 시각을 남긴다. 둘은 MANUAL 일 때만 있다(생성자 불변식 + `ck_settlement_mismatch_manual_fields`).
+  - **재대사와의 관계(중추 결정 2026-11-30)** — 같은 (결제키, 종류)를 재대사가 다시 찾았을 때 기대 · 실제 금액이 해소 때와 같으면 닫힌 채로 둔다(`SettlementMismatch#keepsManualResolution`,
+    Processor 는 저장 · 알림 대상에서 뺀다). 금액이 바뀌면 다시 열고 새 불일치로 센다. 운영자가 그 금액을 보고 닫았으므로 같은 금액의 재발견이 알림을 다시 울리지 않는다.
+  - **이력 보존** — 해소할 때마다 `settlement_mismatch_resolution` 에 한 행을 **더하기만** 한다(id · mismatchId · resolvedBy · note · expected/actual 금액 · currency · resolvedAt, 수정 · 삭제 없음).
+    다시 열면 불일치 행의 관리자 · 사유는 비워지므로 이 표가 "누가 · 언제 · 어떤 금액을 보고 · 어떤 사유로 닫았는지" 의 원본이다. 이력 조회 API 는 후속이다(지금은 DB 로 본다). FK 는 두지 않는다(raw 참조).
+  - **동시성** — 읽은 뒤 저장하는 한 트랜잭션(Processor)이고 저장은 `@Version` 확인 UPDATE 다. 그 사이 재대사(또는 다른 운영자)가 같은 행을 바꿨으면 409 `SETTLEMENT_007` 이고 이력도 남기지 않는다
+    (잠금을 잡지 않아 재대사를 막지 않는다). 운영자는 목록을 다시 보고 판단한다. 외부 호출이 없으므로 PG · 다른 서비스를 부르지 않는다.
+  - **로그 · 감사** — 사유(자유 입력)에는 주문번호 · 개인정보가 섞일 수 있어 **로그 · 감사 줄 · `toString` 에 싣지 않는다**(DB 와 응답에만 있다). 감사는 order-service 선례대로 트랜잭션 밖 Facade 가
+    `SettlementAdminAuditProcessor` 로 성공 · 실패(404 · 409 포함) 모두 남기며 대상은 `settlement-mismatch:<아이디>` 뿐이다. 처리 로그는 불일치 아이디 · 종류 · 관리자 아이디만 남긴다.
 
 ## 11. 테스트
 
