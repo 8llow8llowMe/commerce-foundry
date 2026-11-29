@@ -40,9 +40,11 @@ import tools.jackson.databind.json.JsonMapper;
  *       메시지 쓰기는 REST(멱등 키)다.</li>
  *   <li>보내는 프레임 — {@code snapshot}(지금 상태 + afterSeq 다음 메시지) · {@code message.created} · {@code conversation.status.changed} · {@code pong}.
  *       본문은 저장된 마스킹 본문이다. 구독 전에 온 이벤트는 snapshot 뒤에 순번으로 걸러 보낸다 — 같은 순번은 두 번 나가지 않는다.</li>
+ *   <li>순번 빈틈 — 보낸 순번보다 2 이상 앞선 메시지, 또는 보낸 순번보다 앞선 lastSeq 의 상태 이벤트가 오면 보낸 순번 다음부터 DB 에서 다시 읽어
+ *       {@code snapshot}(afterSeq 포함)으로 먼저 보낸다. 다른 인스턴스 이벤트가 늦게 오거나 pub/sub 에서 빠져도 순서가 지켜진다 (#470 PR-1b).</li>
  *   <li>수명 — {@code support.stream.max-connection-duration}(비회원은 세션 만료까지 중 이른 쪽)이 지나면 서버가 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.</li>
  * </ul>
- * 같은 인스턴스의 연결에만 직접 전달한다 — 다중 인스턴스 전달은 PR-1b(Redis pub/sub). 프레임 · 로그에 본문 원문 · 토큰을 싣지 않는다.
+ * 이벤트는 이 인스턴스의 커밋 뒤 이벤트와, 켜져 있으면 다른 인스턴스가 Redis 로 보낸 것(ConversationEventRedisRelayAdapter)이다. 프레임 · 로그에 본문 원문 · 토큰을 싣지 않는다.
  */
 @Component
 public class ConversationStreamWebSocketHandler extends TextWebSocketHandler implements DisposableBean {
@@ -140,13 +142,7 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
             return;
         }
         synchronized (connection) {
-            Map<String, Object> frame = new LinkedHashMap<>();
-            frame.put("type", "snapshot");
-            frame.put("conversation", snapshot.conversation());
-            frame.put("messages", snapshot.messages());
-            frame.put("truncated", snapshot.truncated());
-            connection.send(json(frame));
-            connection.lastSentSeq = snapshot.messages().isEmpty() ? afterSeq : snapshot.messages().getLast().seq();
+            sendSnapshot(connection, afterSeq, snapshot);
             connection.subscribed = true;
             List<ConversationStreamEvent> pending = new ArrayList<>(connection.pending);
             connection.pending.clear();
@@ -180,8 +176,28 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         }
     }
 
+    private void sendSnapshot(Connection connection, long afterSeq, ConversationWebResponses.StreamSnapshot snapshot) throws IOException {
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "snapshot");
+        frame.put("afterSeq", afterSeq);
+        frame.put("conversation", snapshot.conversation());
+        frame.put("messages", snapshot.messages());
+        frame.put("truncated", snapshot.truncated());
+        connection.send(json(frame));
+        connection.lastSentSeq = snapshot.messages().isEmpty() ? afterSeq : snapshot.messages().getLast().seq();
+    }
+
     private void deliver(Connection connection, ConversationStreamEvent event) throws IOException {
-        if (event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED) {
+        boolean created = event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED;
+        // 순번 빈틈 — 다른 인스턴스의 이벤트가 늦게 오거나 pub/sub 에서 빠졌다. 보낸 순번 다음부터 DB 에서 다시 읽어 순서대로 메운다 (#470 PR-1b)
+        if (event.seq() > connection.lastSentSeq + (created ? 1 : 0)) {
+            ConversationWebResponses.StreamSnapshot recovered = useCase.snapshot(connection.grant, connection.lastSentSeq);
+            sendSnapshot(connection, connection.lastSentSeq, recovered);
+            if (recovered.truncated()) {
+                return; // 나머지는 클라이언트가 커서 조회로 받는다 — 이 이벤트를 먼저 보내면 순서가 뒤집힌다
+            }
+        }
+        if (created) {
             if (event.seq() <= connection.lastSentSeq) {
                 return;
             }

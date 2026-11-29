@@ -40,6 +40,10 @@ x-support-service-environment: &support_service_environment
   INTERNAL_JWT_SECRET_PREVIOUS: ${INTERNAL_JWT_SECRET_PREVIOUS:-}
   # 비회원 상담원 연결 요청 허용(#471, 비밀 아님). 비우면 꺼짐
   STORE_SUPPORT_GUEST_HANDOFF: ${STORE_SUPPORT_GUEST_HANDOFF:-false}
+  # 고객 상담 실시간 연결(#470, 비밀 아님). Origin 이 비면 브라우저 연결을 모두 거절한다 — 게이트웨이 CORS 와 같은 값을 준다.
+  # 인스턴스 간 전달(Redis pub/sub)은 support 를 두 대 이상 띄우기 전에 켠다
+  SUPPORT_STREAM_ALLOWED_ORIGINS: ${SUPPORT_STREAM_ALLOWED_ORIGINS:-}
+  SUPPORT_STREAM_RELAY_ENABLED: ${SUPPORT_STREAM_RELAY_ENABLED:-false}
   # Kafka 메시징(#471-B, 상담원 이관 알림 outbox 릴레이). 꺼져 있어도 outbox 에는 쌓이고 릴레이만 멈춘다. 주소는 Vault 값이다
   MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}
   KAFKA_NAMESPACE: ${KAFKA_NAMESPACE:-}

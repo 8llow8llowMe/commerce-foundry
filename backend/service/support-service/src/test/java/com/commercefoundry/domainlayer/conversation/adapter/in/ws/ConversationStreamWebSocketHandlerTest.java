@@ -141,6 +141,46 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
+    void seqGapIsFilledFromDatabaseInOrderBeforeLaterEvents() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(snapshot(), snapshot(message(1), message(2), message(3)));
+        when(useCase.snapshot(GRANT, 3)).thenReturn(snapshot(message(4), message(5)));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+
+        handler.onEvent(created(3)); // 1 · 2 가 다른 인스턴스에서 아직 안 왔다
+        handler.onEvent(created(2)); // 늦게 온 것 — 이미 메웠다
+        handler.onEvent(ConversationStreamEvent.statusChanged(CONVERSATION, ConversationStatus.RESOLVED, 5)); // 4 · 5 는 pub/sub 에서 빠졌다
+        handler.onEvent(created(6));
+
+        List<JsonNode> frames = sent(session);
+        assertThat(frames).extracting(frame -> frame.path("type").asString())
+            .containsExactly("snapshot", "snapshot", "snapshot", "conversation.status.changed", "message.created");
+        assertThat(frames.get(1).path("afterSeq").asLong()).isZero();
+        assertThat(frames.get(1).path("messages")).extracting(node -> node.path("seq").asLong()).containsExactly(1L, 2L, 3L);
+        assertThat(frames.get(2).path("afterSeq").asLong()).isEqualTo(3);
+        assertThat(frames.get(2).path("messages")).extracting(node -> node.path("seq").asLong()).containsExactly(4L, 5L);
+        assertThat(frames.get(4).path("message").path("seq").asLong()).isEqualTo(6);
+    }
+
+    @Test
+    void truncatedGapRecoveryHoldsBackTheEventSoOrderIsNotInverted() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(snapshot(),
+            new ConversationWebResponses.StreamSnapshot(detail(900), List.of(message(1), message(2)), true));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+
+        handler.onEvent(created(900));
+
+        List<JsonNode> frames = sent(session);
+        assertThat(frames).extracting(frame -> frame.path("type").asString()).containsExactly("snapshot", "snapshot");
+        assertThat(frames.get(1).path("truncated").asBoolean()).isTrue();
+    }
+
+    @Test
     void ownershipLostAfterTicketClosesOnSubscribe() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenThrow(new ConversationException(ConversationErrorCode.NOT_FOUND));
@@ -170,6 +210,14 @@ class ConversationStreamWebSocketHandlerTest {
         ArgumentCaptor<TextMessage> captor = ArgumentCaptor.forClass(TextMessage.class);
         verify(session, atLeast(1)).sendMessage(captor.capture());
         return captor.getAllValues().stream().map(message -> JSON.readTree(message.getPayload())).toList();
+    }
+
+    private static ConversationWebResponses.StreamSnapshot snapshot(ConversationWebResponses.Message... messages) {
+        return new ConversationWebResponses.StreamSnapshot(detail(messages.length == 0 ? 0 : messages[messages.length - 1].seq()), List.of(messages), false);
+    }
+
+    private static ConversationWebResponses.Detail detail(long lastSeq) {
+        return new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", lastSeq);
     }
 
     private static ConversationWebResponses.Message message(long seq) {

@@ -582,6 +582,14 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **롤백** — 앱만 되돌리면 새 칸 · 테이블은 남아도 옛 앱이 읽지 않는다(옛 매퍼는 새 칸을 모른다). 다만 그사이 WAITING_AGENT 가 된 대화는 옛 앱에서 비회원 쓰기가 다시 막힌다.
   DDL 은 되돌리지 않는다.
 
+### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)
+
+- **DDL 없음.** Redis 키 `support:ws-ticket:*`(60초) · 채널 `support:events:conversation` 만 쓴다.
+- **설정** — `SUPPORT_STREAM_ALLOWED_ORIGINS`(비밀 아님, 게이트웨이 `GATEWAY_CORS_ALLOWED_ORIGINS` 와 같은 스토어프론트 Origin 을 콤마로). 비면 브라우저 연결을 모두 거절한다.
+  `SUPPORT_STREAM_RELAY_ENABLED`(기본 `false`) — **support 를 두 대 이상 띄우기 전에 `true`** 로 둔다. 한 대일 때는 꺼도 된다.
+- **확인** — 게이트웨이 `/ws/v1/support/**` 가 support 로 가는지(WebSocket Upgrade 를 앞단 프록시가 넘기는지), 연결 뒤 `subscribe` 에 `snapshot` 이 오는지.
+- **롤백** — 앱만 되돌린다. 남는 티켓은 60초 뒤 사라진다. 상세 계약은 `support-conversation-guide.md` "실시간 연결".
+
 ### 결제 후 취소 클레임 배포 (#16 PR-2a)
 
 `claim`에 결제 후 취소(CANCELLATION) 유형 · 환불/복원 상태 · 재시도 칸(`payment_id`, `attempt_count`, `next_attempt_at`, `failure_code`)을 더한다.
