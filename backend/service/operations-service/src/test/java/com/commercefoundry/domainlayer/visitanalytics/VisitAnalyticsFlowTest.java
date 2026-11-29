@@ -1,11 +1,13 @@
 package com.commercefoundry.domainlayer.visitanalytics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
@@ -30,7 +32,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 class VisitAnalyticsFlowTest {
 
     private static final String EVENTS = "/api/v1/analytics/events";
-    private static final String PRODUCTS = "/api/v1/admin/analytics/products";
+    private static final String ANALYTICS = "/api/v1/admin/analytics";
+    private static final String PRODUCTS = ANALYTICS + "/products";
     private static final String SUBJECT = "Abcdef123456789_-ABCDE";
 
     @Autowired private MockMvc mvc;
@@ -87,13 +90,153 @@ class VisitAnalyticsFlowTest {
     }
 
     @Test
+    void countsPageViewsDwellReferrersAndUtmOnceAndReportsThemAsVisitsNotUniqueVisitors() throws Exception {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        UUID campaign = UUID.randomUUID();
+        String landingWithCampaign = """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"PRODUCT_LIST","landing":true,"referrerHost":"search.example",
+             "utmSource":"NewsLetter","utmMedium":"email","utmCampaign":"winter-sale","consent":true}
+            """.formatted(campaign);
+        mvc.perform(eventRequest(landingWithCampaign).contentType(MediaType.TEXT_PLAIN)).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(landingWithCampaign)).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(pageView("HOME", true, null, true))).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(pageView("PRODUCT_DETAIL", false, "other.example", true))).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(pageView("CART", true, "ignored.example", false))).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(pageView("CART", true, null, true)).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.OWNER)))
+            .andExpect(status().isNoContent());
+        mvc.perform(eventRequest(dwell("PRODUCT_DETAIL", "40"))).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(dwell("PRODUCT_DETAIL", "5000"))).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(dwell("HOME", "20"))).andExpect(status().isNoContent());
+        // 영수증은 type 을 가리지 않는다 — 페이지 조회와 같은 eventId 의 체류는 재전송으로 보고 버린다(문서: 이벤트마다 새 UUID)
+        mvc.perform(eventRequest("""
+            {"type":"DWELL","eventId":"%s","page":"PRODUCT_LIST","seconds":300,"consent":true}
+            """.formatted(campaign))).andExpect(status().isNoContent());
+        // 미동의 체류 · 봇 · 운영자는 세지 않는다
+        mvc.perform(eventRequest(dwell("HOME", "20").replace("\"consent\":true", "\"consent\":false"))).andExpect(status().isNoContent());
+        mvc.perform(post(EVENTS).contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", SUBJECT)
+            .header(HttpHeaders.USER_AGENT, "ExampleBot/1").content(pageView("SEARCH", true, null, true))).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(dwell("SEARCH", "20")).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.STAFF))).andExpect(status().isNoContent());
+
+        // 체류 (40 + 1800(잘림) + 20) / 3 = 620초, 상품 상세는 (40 + 1800) / 2 = 920초
+        mvc.perform(traffic("/summary", today, today, MemberRole.OWNER))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.pageViews").value(3))
+            .andExpect(jsonPath("$.dataBody.visits").value(2))
+            .andExpect(jsonPath("$.dataBody.averageDwellSeconds").value(620))
+            .andExpect(jsonPath("$.dataBody.pages.length()").value(3))
+            .andExpect(jsonPath("$.dataBody.pages[0].page.code").value("HOME"))
+            .andExpect(jsonPath("$.dataBody.pages[0].page.name").value("메인"))
+            .andExpect(jsonPath("$.dataBody.pages[0].averageDwellSeconds").value(20))
+            .andExpect(jsonPath("$.dataBody.pages[1].page.code").value("PRODUCT_DETAIL"))
+            .andExpect(jsonPath("$.dataBody.pages[1].visits").value(0))
+            .andExpect(jsonPath("$.dataBody.pages[1].averageDwellSeconds").value(920))
+            .andExpect(jsonPath("$.dataBody.pages[2].page.code").value("PRODUCT_LIST"))
+            .andExpect(jsonPath("$.dataBody.pages[2].averageDwellSeconds").value(nullValue()));
+        mvc.perform(traffic("/referrers", today, today, MemberRole.ADMIN))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.length()").value(2))
+            .andExpect(jsonPath("$.dataBody[0].host").value(nullValue()))
+            .andExpect(jsonPath("$.dataBody[0].visits").value(1))
+            .andExpect(jsonPath("$.dataBody[1].host").value("search.example"))
+            .andExpect(jsonPath("$.dataBody[1].visits").value(1));
+        mvc.perform(traffic("/utm", today, today, MemberRole.ADMIN))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.length()").value(1))
+            .andExpect(jsonPath("$.dataBody[0].source").value("newsletter"))
+            .andExpect(jsonPath("$.dataBody[0].medium").value("email"))
+            .andExpect(jsonPath("$.dataBody[0].campaign").value("winter-sale"))
+            .andExpect(jsonPath("$.dataBody[0].visits").value(1));
+    }
+
+    @Test
+    void rejectsPageAndDwellEventsOutsideTheContractIncludingPersonalDataInReferrerOrUtm() throws Exception {
+        String id = UUID.randomUUID().toString();
+        for (String body : new String[]{
+            pageView("UNKNOWN", true, null, true),
+            pageView("home", true, null, true),
+            pageView("HOME", true, "Search.Example", true),
+            pageView("HOME", true, "https://search.example/path", true),
+            pageView("HOME", true, "user@mail.example", true),
+            pageView("HOME", true, "010-1234-5678.example", true),
+            pageView("HOME", false, "user@mail.example", true),
+            """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"HOME","consent":true}""".formatted(id),
+            """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"HOME","landing":true,"path":"/orders/1","consent":true}""".formatted(id),
+            """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"HOME","landing":true,"utmCampaign":"010.1234.5678","consent":true}""".formatted(id),
+            """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"HOME","landing":true,"utmSource":"a@b","consent":true}""".formatted(id),
+            """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"HOME","landing":true,"utmMedium":"%s","consent":true}""".formatted(id, "x".repeat(51)),
+            dwell("HOME", "0"),
+            dwell("HOME", "-1"),
+            dwell("HOME", "1.5"),
+            dwell("HOME", "\"10\""),
+            dwell("UNKNOWN", "10"),
+            """
+            {"type":"DWELL","eventId":"%s","page":"HOME","consent":true}""".formatted(id),
+            """
+            {"type":"DWELL","eventId":"%s","page":"HOME","seconds":10,"landing":true,"consent":true}""".formatted(id),
+            """
+            {"type":"VISIT","eventId":"%s","page":"HOME","consent":true}""".formatted(id)
+        }) {
+            mvc.perform(eventRequest(body)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.dataHeader.resultCode").value("VISIT_ANALYTICS_100"));
+        }
+    }
+
+    @Test
+    void trafficReportsAreOwnerAndAdminOnlyWithinThirtyOneDays() throws Exception {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        for (String path : new String[]{"/summary", "/referrers", "/utm"}) {
+            mvc.perform(get(ANALYTICS + path)).andExpect(status().isUnauthorized());
+            for (MemberRole role : new MemberRole[]{MemberRole.CUSTOMER, MemberRole.MANAGER, MemberRole.STAFF}) {
+                mvc.perform(traffic(path, today, today, role)).andExpect(status().isForbidden());
+            }
+            mvc.perform(traffic(path, today.minusDays(31), today, MemberRole.OWNER)).andExpect(status().isBadRequest());
+            mvc.perform(get(ANALYTICS + path).param("from", "2026-13-01").param("to", today.toString())
+                .header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.OWNER))).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void referrerHostsBeyondTheDailyCapAreGroupedAsOtherWhileKnownHostsAndDirectTrafficKeepTheirRows() {
+        LocalDate day = LocalDate.of(2021, 3, 1);
+        jdbc.batchUpdate("insert into operations.visit_referrer_daily (visit_day, referrer_host, landing_count) values (?, ?, 1)",
+            java.util.stream.IntStream.range(0, 2000).mapToObj(i -> new Object[]{day, "site" + i + ".example"}).toList());
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "late.example", null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "late-too.example", null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "site7.example", null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null);
+
+        assertThat(jdbc.queryForObject("select landing_count from operations.visit_referrer_daily where visit_day = ? and referrer_host = '*'",
+            Long.class, day)).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("select landing_count from operations.visit_referrer_daily where visit_day = ? and referrer_host = ?",
+            Long.class, day, "site7.example")).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("select landing_count from operations.visit_referrer_daily where visit_day = ? and referrer_host = ''",
+            Long.class, day)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("select count(*) from operations.visit_referrer_daily where visit_day = ? and referrer_host like 'late%'",
+            Long.class, day)).isZero();
+        jdbc.update("delete from operations.visit_referrer_daily where visit_day = ?", day);
+        jdbc.update("delete from operations.visit_page_daily where visit_day = ?", day);
+    }
+
+    @Test
     void retentionPrunesReceiptsAndCountersAtSeparateCutoffs() {
         LocalDate old = LocalDate.of(2020, 1, 1);
         UUID expired = UUID.randomUUID();
         long product = 99210L;
         store.recordProductView(expired, product, old);
         store.recordProductView(UUID.randomUUID(), product, old.plusDays(1));
+        store.recordPageView(UUID.randomUUID(), old, VisitPage.CART, true, "expired.example", new VisitAnalyticsStore.Utm("old", null, null));
+        store.recordDwell(UUID.randomUUID(), old, VisitPage.CART, 10);
         store.purgeBefore(old.plusDays(2), old.plusDays(1));
+
+        assertThat(store.pageViews(old, old)).isEmpty();
+        assertThat(store.pageDwell(old, old)).isEmpty();
+        assertThat(store.topReferrers(old, old)).isEmpty();
+        assertThat(store.topUtm(old, old)).isEmpty();
 
         assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt where event_id = ?", Long.class, expired))
             .isZero();
@@ -105,6 +248,24 @@ class VisitAnalyticsFlowTest {
     private static MockHttpServletRequestBuilder eventRequest(String body) {
         return post(EVENTS).contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", SUBJECT)
             .header(HttpHeaders.USER_AGENT, "Mozilla/5.0").content(body);
+    }
+
+    private static MockHttpServletRequestBuilder traffic(String path, LocalDate from, LocalDate to, MemberRole role) {
+        return get(ANALYTICS + path).param("from", from.toString()).param("to", to.toString())
+            .header(HttpHeaders.AUTHORIZATION, bearer(role));
+    }
+
+    private static String pageView(String page, boolean landing, String referrerHost, boolean consent) {
+        String referrer = referrerHost == null ? "" : ",\"referrerHost\":\"" + referrerHost + "\"";
+        return """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"%s","landing":%s%s,"consent":%s}
+            """.formatted(UUID.randomUUID(), page, landing, referrer, consent);
+    }
+
+    private static String dwell(String page, String seconds) {
+        return """
+            {"type":"DWELL","eventId":"%s","page":"%s","seconds":%s,"consent":true}
+            """.formatted(UUID.randomUUID(), page, seconds);
     }
 
     private static MockHttpServletRequestBuilder report(String path, LocalDate from, LocalDate to, MemberRole role) {
