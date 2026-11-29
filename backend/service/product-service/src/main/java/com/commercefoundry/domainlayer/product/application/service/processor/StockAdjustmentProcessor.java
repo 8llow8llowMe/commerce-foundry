@@ -43,7 +43,18 @@ public class StockAdjustmentProcessor {
     private final StockReservationRepositoryPort stockReservationRepositoryPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
 
+    /**
+     * 조정 결과와 이력에 남긴 조정 전 · 후 재고. 재입고 알림 트리거(#229 ③-2b)가 "품절 → 판매 가능" 전이를 이 값으로 판정한다 —
+     * 이력과 같은 값이라 화면 · 이력 · 알림 판정이 어긋나지 않는다.
+     */
+    public record Adjusted(StockAdminInfo info, Stock before, Stock after) {
+    }
+
     public StockAdminInfo adjust(StockAdjustmentCommand command) {
+        return adjustDetailed(command).info();
+    }
+
+    public Adjusted adjustDetailed(StockAdjustmentCommand command) {
         long skuId = command.skuId();
         if (!skuRepositoryPort.existsById(skuId)) {
             throw new ProductException(ProductErrorCode.NOT_FOUND_SKU);
@@ -68,7 +79,8 @@ public class StockAdjustmentProcessor {
         long reservedQuantity = stockReservationRepositoryPort.sumReservedQuantitiesBySkuIds(List.of(skuId)).stream()
             .mapToLong(SkuReservedQuantityQueryResult::quantity)
             .sum();
-        return new StockAdminInfo(after.skuId(), after.stockManaged(), after.availableQuantity(), reservedQuantity, after.updatedAt());
+        return new Adjusted(new StockAdminInfo(after.skuId(), after.stockManaged(), after.availableQuantity(), reservedQuantity, after.updatedAt()),
+            before, after.toStock());
     }
 
     /** 재고 행이 없는 SKU 의 첫 등록. 동시에 다른 어드민이 먼저 등록했으면 어댑터가 PK 충돌을 409 로 바꾼다 — 덮어쓰지 않는다. */
