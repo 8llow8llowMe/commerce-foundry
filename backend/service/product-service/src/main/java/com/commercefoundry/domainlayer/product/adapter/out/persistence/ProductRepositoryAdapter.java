@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.product.application.model.ProductAdminSea
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
+import com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.persistence.util.ConstraintViolations;
@@ -64,6 +65,14 @@ public class ProductRepositoryAdapter implements ProductRepositoryPort {
             return List.of();
         }
         return productMapper.toDomains(productRepository.findAllById(productIds));
+    }
+
+    @Override
+    public List<ProductCategoryIdQueryResult> findCategoryIdsByIds(Collection<Long> productIds) {
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return productRepository.findCategoryIdsByIdIn(productIds);
     }
 
     @Override

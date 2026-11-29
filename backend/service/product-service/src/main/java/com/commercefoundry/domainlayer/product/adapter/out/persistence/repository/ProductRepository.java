@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.product.adapter.out.persistence.reposito
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.custom.ProductCustomRepository;
+import com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult;
 import jakarta.persistence.QueryHint;
 import java.time.Instant;
 import java.util.Collection;
@@ -34,4 +35,15 @@ public interface ProductRepository extends JpaRepository<ProductEntity, Long>, P
     /** 미연결 가격 snapshot 전용 제한 조회. count 질의와 노출·삭제·판매 상태 필터를 사용하지 않는다. */
     @QueryHints(@QueryHint(name = "jakarta.persistence.query.timeout", value = "2000"))
     List<ProductEntity> findAllByIdInOrderByIdAsc(Collection<Long> productIds, Pageable pageable);
+
+    /**
+     * 리포트용 대표 카테고리(#220 PR2) — 두 컬럼만 in 절 한 문장으로 읽는다. <b>숨김 · 삭제(soft delete) 상품을 거르지 않는다</b>:
+     * 리포트는 지난 판매 상품도 대표 카테고리로 묶는다. 삭제 조건이 없어 {@link ProductCustomRepository} 가 아니라 여기에 둔다.
+     */
+    @Query("""
+        select new com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult(p.id, p.categoryId)
+        from ProductEntity p
+        where p.id in :productIds
+        """)
+    List<ProductCategoryIdQueryResult> findCategoryIdsByIdIn(Collection<Long> productIds);
 }

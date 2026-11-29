@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.product.application.port.out;
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
+import com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import java.util.Collection;
@@ -35,6 +36,12 @@ public interface ProductRepositoryPort {
      * 행을 빼면 order-service 가 장바구니 줄의 이름 · 가격을 잃고 "없는 SKU" 로 다룬다(계약 변경).
      */
     List<Product> findAllByIdsIncludingHidden(Collection<Long> productIds);
+
+    /**
+     * 대표 카테고리({@code product.category_id}) 쌍을 아이디 목록으로 읽는다 — 진열 카테고리가 아니다. 숨김 · 삭제 상품까지 읽고, 없는 아이디는 빠진다.
+     * 순서는 정하지 않는다. 빈 컬렉션이면 쿼리 없이 빈 목록이다. <b>internal 전용</b> — 리포트용 대표 카테고리 벌크 조회(#220 PR2).
+     */
+    List<ProductCategoryIdQueryResult> findCategoryIdsByIds(Collection<Long> productIds);
 
     /**
      * 어드민 상품 목록 — 숨김 상품을 포함하고 삭제 상품은 뺀다. 전체 건수를 센다. <b>고객 흐름에서 쓰지 않는다.</b>

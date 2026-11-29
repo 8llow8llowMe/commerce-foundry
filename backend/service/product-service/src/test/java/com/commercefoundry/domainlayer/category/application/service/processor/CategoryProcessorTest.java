@@ -14,6 +14,8 @@ import com.commercefoundry.domainlayer.category.domain.model.CategoryNode;
 import com.commercefoundry.domainlayer.category.domain.model.CategoryTree;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -169,5 +171,42 @@ class CategoryProcessorTest {
         categoryProcessor.delete(11L);
 
         verify(categoryRepositoryPort).deleteById(11L);
+    }
+
+    @Test
+    @DisplayName("rootPathsOf 는 빈 목록이면 쿼리 없이 빈 맵이다")
+    void rootPathsOfEmpty() {
+        assertThat(categoryProcessor.rootPathsOf(List.of())).isEmpty();
+        verifyNoInteractions(categoryRepositoryPort);
+    }
+
+    @Test
+    @DisplayName("rootPathsOf 는 최상위부터 자기까지 경로를 내고, 요청에 조상이 섞여 경로가 최상위에 닿아도 깊이 상한(3)을 넘으면 뺀다")
+    void rootPathsOfDropsOverDepthEvenWhenRootReached() {
+        //  4층(4) ─ 42 ─ 43 ─ 44 — 44 는 4층째라 쓰기 쪽이 막는 데이터다
+        List<Category> rows = List.of(
+            new Category(4, null, "4층", 0, true),
+            new Category(42, 4L, "4층-2", 0, true),
+            new Category(43, 42L, "4층-3", 0, true),
+            new Category(44, 43L, "4층-4", 0, true)
+        );
+        given(categoryRepositoryPort.findAllByIds(Set.of(44L, 4L))).willReturn(List.of(rows.get(3), rows.get(0)));
+        given(categoryRepositoryPort.findAllByIds(Set.of(43L))).willReturn(List.of(rows.get(2)));
+        given(categoryRepositoryPort.findAllByIds(Set.of(42L))).willReturn(List.of(rows.get(1)));
+
+        Map<Long, List<Category>> paths = categoryProcessor.rootPathsOf(List.of(44L, 4L, 44L));
+
+        assertThat(paths).containsOnlyKeys(4L);
+        assertThat(paths.get(4L)).containsExactly(rows.get(0));
+    }
+
+    @Test
+    @DisplayName("rootPathsOf 는 3단계 경로를 최상위 → 자기 순으로 낸다")
+    void rootPathsOfThreeLevels() {
+        given(categoryRepositoryPort.findAllByIds(Set.of(111L))).willReturn(List.of(CHAIN.get(2)));
+        given(categoryRepositoryPort.findAllByIds(Set.of(11L))).willReturn(List.of(CHAIN.get(1)));
+        given(categoryRepositoryPort.findAllByIds(Set.of(1L))).willReturn(List.of(CHAIN.get(0)));
+
+        assertThat(categoryProcessor.rootPathsOf(List.of(111L)).get(111L)).containsExactly(CHAIN.get(0), CHAIN.get(1), CHAIN.get(2));
     }
 }
