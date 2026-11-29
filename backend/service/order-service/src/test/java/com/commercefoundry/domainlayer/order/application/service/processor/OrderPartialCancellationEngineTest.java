@@ -12,12 +12,19 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.common.dto.item.MoneyItem;
+import com.commercefoundry.domainlayer.order.adapter.in.web.dto.response.OrderPartialCancellationQuoteResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.web.dto.response.OrderPartialCancellationResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.web.presenter.OrderPartialCancellationWebPresenter;
 import com.commercefoundry.domainlayer.order.application.command.OrderPartialCancellationCommand;
+import com.commercefoundry.domainlayer.order.application.command.OrderPartialCancellationQuoteCommand;
 import com.commercefoundry.domainlayer.order.application.exception.ClaimRequestKeyConflictException;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.PaymentQueryException;
 import com.commercefoundry.domainlayer.order.application.info.OrderPartialCancellationInfo;
+import com.commercefoundry.domainlayer.order.application.info.OrderPartialCancellationQuoteInfo;
+import com.commercefoundry.domainlayer.order.application.port.in.OrderPartialCancellationWebUseCase;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
@@ -80,7 +87,8 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 /**
  * 결제 후 고객 부분 취소 접수 (#684 PR-4a) — 실제 Facade · 접수 Processor · 취소 엔진(Processor · 파이프라인)에 가짜 저장소 · 원격을 붙여, 접수 판정의 오류 분기
  * (047~051 · 056 · 020 · 035 · 055 · 033 · 025) · 같은 키 재생 · 접수 뒤 엔진 진행(결제 완료 복귀 · 연속 부분 취소 · 마지막 수량의 취소 완료) · 막힘(016) ·
- * 정리 불가 경보를 잇는다. 값은 모두 가짜다.
+ * 정리 불가 경보를 잇는다. PR-4b 는 미리보기(같은 판정 · 미리보기 금액 = 접수 금액, Presenter 응답까지)와 결제 검토 LOW-1(판정 · 결제수단 확인의 020 · 055 · 056
+ * 뒤 재생)을 더했다. 값은 모두 가짜다.
  *
  * <p>주문: A 40,000 × 1(SKU 9001, 항목 101) · B 10,000 × 2(SKU 9002, 항목 102), 5만 원 이상 무료배송(기본 배송비 3,000), 결제 60,000.
  * A 부분 취소는 남은 B 20,000 이 기준 아래라 배송비 3,000 을 다시 받아 37,000, 이어서 B × 1 은 10,000, 마지막 B × 1 은 10,000 + 배송비 환불 3,000 = 13,000 이다.
@@ -117,6 +125,8 @@ class OrderPartialCancellationEngineTest {
     };
     /** 주문 NOWAIT 잠금(접수 tx1 · 환불 반영 tx2) 직전에 끼워 넣을 동작 — 다른 TX 의 커밋 · 잠금 경합을 흉내 낸다. */
     private Runnable onMemberOrderLock = () -> { };
+    /** 잠그지 않는 본인 주문 읽기(판정 · 재생 판정 · 결과) 직전에 끼워 넣을 동작 — 판정 사이에 끼어드는 같은 키 요청의 커밋을 흉내 낸다(LOW-1). */
+    private Runnable onMemberOrderRead = () -> { };
     private Runnable onOrderLock = () -> { };
     private OrderCancellationPipelineProcessor pipeline;
 
@@ -125,6 +135,7 @@ class OrderPartialCancellationEngineTest {
         when(orders.findById(anyLong())).thenAnswer(call -> Optional.ofNullable(orderRows.get(call.<Long>getArgument(0))));
         when(orders.findByIdAndMemberId(anyLong(), anyLong())).thenAnswer(call -> {
             events.add("read order");
+            onMemberOrderRead.run();
             long memberId = call.getArgument(1);
             return Optional.ofNullable(orderRows.get(call.<Long>getArgument(0))).filter(order -> order.memberId() == memberId);
         });
@@ -191,7 +202,7 @@ class OrderPartialCancellationEngineTest {
     private OrderPartialCancellationWebFacade facade() {
         OrderPartialCancellationProcessor processor = new OrderPartialCancellationProcessor(orders, claims, payments, id -> paymentQueryPort.findPayment(id),
             properties, ids, clock);
-        return new OrderPartialCancellationWebFacade(processor, pipeline);
+        return new OrderPartialCancellationWebFacade(processor, pipeline, new OrderPartialCancellationWebPresenter());
     }
 
     private OrderPartialCancellationInfo cancel(UUID key, Long expectedRefund, OrderPartialCancellationCommand.Item... items) {
@@ -199,7 +210,11 @@ class OrderPartialCancellationEngineTest {
     }
 
     private static OrderPartialCancellationCommand command(UUID key, Long expectedRefund, OrderPartialCancellationCommand.Item... items) {
-        return new OrderPartialCancellationCommand(MEMBER, ORDER, key, OrderCancelReason.OTHER, List.of(items), expectedRefund);
+        return new OrderPartialCancellationCommand(MEMBER, ORDER, key, OrderCancelReason.OTHER, List.of(items), expectedRefund == null ? null : krw(expectedRefund));
+    }
+
+    private OrderPartialCancellationQuoteInfo quote(OrderPartialCancellationCommand.Item... items) {
+        return facade().quotePartialCancellation(new OrderPartialCancellationQuoteCommand(MEMBER, ORDER, List.of(items)));
     }
 
     private static OrderPartialCancellationCommand.Item item(long orderItemId, int quantity) {
@@ -264,7 +279,7 @@ class OrderPartialCancellationEngineTest {
         properties = properties(false, false);
 
         OrderPartialCancellationInfo replay = facade().requestPartialCancellation(
-            new OrderPartialCancellationCommand(MEMBER, ORDER, key, OrderCancelReason.OTHER, List.of(item(ITEM_A, 1), item(ITEM_B, 1)), 47_000L));
+            new OrderPartialCancellationCommand(MEMBER, ORDER, key, OrderCancelReason.OTHER, List.of(item(ITEM_A, 1), item(ITEM_B, 1)), krw(47_000)));
 
         assertThat(created.created()).isTrue();
         assertThat(replay.created()).isFalse();
@@ -461,6 +476,147 @@ class OrderPartialCancellationEngineTest {
         assertThat(restorations).isEmpty();
     }
 
+    // ---- PR-4b 미리보기 = 접수 금액 ----
+
+    @Test
+    @DisplayName("미리보기 — 쓰지 않고(잠금 · 클레임 · 이력 · 결제 취소 없음) 접수와 같은 내역을 낸다. 그 금액을 예상 환불액으로 보낸 접수는 051 없이 같은 내역이다(세 번 연속)")
+    void quoteMatchesIntakeAmount() {
+        OrderPartialCancellationQuoteInfo first = quote(item(ITEM_A, 1));
+
+        assertThat(first.refund()).extracting(CancellationRefundPolicy.RefundBreakdown::itemsAmount, CancellationRefundPolicy.RefundBreakdown::shippingFeeRefund,
+            CancellationRefundPolicy.RefundBreakdown::shippingFeeRecharge, CancellationRefundPolicy.RefundBreakdown::amount).containsExactly(40_000L, 0L, 3_000L, 37_000L);
+        assertThat(first.quantities()).isEqualTo(Map.of(ITEM_A, 1));
+        assertThat(events).contains("query payment").doesNotContain("lock order");
+        assertNothingWritten();
+
+        OrderPartialCancellationInfo accepted = cancel(UUID.randomUUID(), first.refund().amount(), item(ITEM_A, 1));
+        assertThat(accepted.created()).isTrue();
+        assertThat(accepted.refund()).isEqualTo(first.refund());
+
+        paymentQueryPort = paymentId -> Optional.of(payment("PARTIAL_CANCELED", true));
+        List<Long> amounts = new ArrayList<>(List.of(first.refund().amount()));
+        for (int round = 0; round < 2; round++) {
+            OrderPartialCancellationQuoteInfo next = quote(item(ITEM_B, 1));
+            OrderPartialCancellationInfo done = cancel(UUID.randomUUID(), next.refund().amount(), item(ITEM_B, 1));
+            assertThat(done.refund()).isEqualTo(next.refund());
+            assertThat(done.claim().expectedRefund()).isEqualTo(krw(next.refund().amount()));
+            amounts.add(next.refund().amount());
+        }
+        assertThat(amounts).containsExactly(37_000L, 10_000L, 13_000L);
+        assertThat(orderRows.get(ORDER).status()).isEqualTo(OrderStatus.CANCELED);
+    }
+
+    @Test
+    @DisplayName("미리보기 응답(Presenter)의 refund.refundAmount 를 접수 본문 예상 환불액으로 보내면 접수 응답의 refund 와 같다 — 항목은 아이디 오름차순")
+    void quoteResponseAmountIsAcceptedByIntakeResponse() {
+        OrderPartialCancellationQuoteResponse quoted = facade().quote(new OrderPartialCancellationQuoteCommand(MEMBER, ORDER,
+            List.of(item(ITEM_B, 1), item(ITEM_A, 1))));
+        Money expected = krw(quoted.refund().refundAmount().amount());
+
+        OrderPartialCancellationWebUseCase.Result result = facade().request(new OrderPartialCancellationCommand(MEMBER, ORDER, UUID.randomUUID(),
+            OrderCancelReason.CHANGE_OF_MIND, List.of(item(ITEM_A, 1), item(ITEM_B, 1)), expected));
+
+        assertThat(quoted.items()).extracting(OrderPartialCancellationQuoteResponse.Item::orderItemId).containsExactly(String.valueOf(ITEM_A), String.valueOf(ITEM_B));
+        assertThat(quoted.refund().refundAmount()).isEqualTo(MoneyItem.of(47_000L, "KRW"));
+        assertThat(result.created()).isTrue();
+        assertThat(result.cancellation().refund()).isEqualTo(quoted.refund());
+        assertThat(result.cancellation().orderStatus().code()).isEqualTo("PAID");
+        assertThat(result.cancellation().items()).extracting(OrderPartialCancellationResponse.Item::orderItemId)
+            .containsExactly(String.valueOf(ITEM_A), String.valueOf(ITEM_B));
+    }
+
+    @Test
+    @DisplayName("미리보기는 접수와 같은 판정 · 같은 코드다 — 047 · 048 · 056 · 035 · 020 · 050 · 055 · 001, 어느 쪽도 쓰지 않는다")
+    void quoteRejectsLikeIntake() {
+        assertSameRejection(OrderErrorCode.PARTIAL_CANCELLATION_ITEM_INVALID, item(999L, 1));
+        assertSameRejection(OrderErrorCode.PARTIAL_CANCELLATION_QUANTITY_EXCEEDED, item(ITEM_A, 2));
+
+        paymentQueryPort = paymentId -> Optional.of(payment(PaymentQueryResult.DONE, false));
+        assertSameRejection(OrderErrorCode.PARTIAL_CANCELLATION_NOT_SUPPORTED, item(ITEM_A, 1));
+        paymentQueryPort = paymentId -> Optional.of(payment(PaymentQueryResult.DONE, true));
+
+        properties = properties(false, true);
+        assertSameRejection(OrderErrorCode.CANCELLATION_UNAVAILABLE, item(ITEM_A, 1));
+        properties = properties(true, true);
+
+        givenOrder(OrderStatus.PREPARING);
+        assertSameRejection(OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID, item(ITEM_A, 1));
+
+        quote = domesticQuote(quoteLine(9001, 48_000, 1), quoteLine(9002, 2_000, 1));
+        givenOrder(OrderStatus.PAID);
+        assertSameRejection(OrderErrorCode.PARTIAL_CANCELLATION_REFUND_NOT_PAYABLE, item(ITEM_B, 1));
+        quote = QUOTE;
+        givenOrder(OrderStatus.PAID);
+
+        claims.put(new Claim(900L, ORDER, Claim.cancellationRequestKey(ORDER), Claim.Type.CANCELLATION, Claim.Status.REJECTED, krw(60_000), PAYMENT, 0, null,
+            null, List.of(new ClaimItem(901L, ITEM_A, 1, ClaimItem.Reason.OTHER)), NOW, 2L), 2L);
+        assertSameRejection(OrderErrorCode.CANCELLATION_ALREADY_REJECTED, item(ITEM_B, 1));
+        assertCode(() -> facade().quotePartialCancellation(new OrderPartialCancellationQuoteCommand(MEMBER + 1, ORDER, List.of(item(ITEM_B, 1)))),
+            OrderErrorCode.NOT_FOUND_ORDER);
+
+        assertThat(claims.rows).hasSize(1);
+        assertThat(histories).isEmpty();
+        assertThat(paymentCalls).isEmpty();
+    }
+
+    // ---- PR-4b 결제 검토 LOW-1 — 판정 · 결제수단 확인의 거절 뒤 재생 ----
+
+    @Test
+    @DisplayName("LOW-1 — 판정의 재생 조회 뒤 같은 키 · 같은 본문의 처음 요청이 남은 수량 전부를 접수 · 환불해 결제수단 확인이 056(전액 취소된 결제)이면 재생이다")
+    void sameKeyRetryRejectedByPaymentCheckReplays() {
+        UUID key = UUID.randomUUID();
+        Claim winner = Claim.requestPartialCancellation(800L, orderRows.get(ORDER), key, Map.of(), Map.of(ITEM_A, 1, ITEM_B, 2), PAYMENT, OrderCancelReason.OTHER,
+            new AtomicLong(8_000)::incrementAndGet, NOW, LEASE);
+        paymentQueryPort = paymentId -> {
+            events.add("query payment");
+            // 같은 키의 처음 요청이 그 사이 접수 · 환불 · 정리를 마쳤다 — 결제는 전액 취소, 주문은 취소 완료
+            claims.put(winner, 0L);
+            orderRows.put(ORDER, with(orderRows.get(ORDER), OrderStatus.CANCELED, orderRows.get(ORDER).version() + 1));
+            return Optional.of(payment("CANCELED", true));
+        };
+
+        OrderPartialCancellationInfo replay = cancel(key, null, item(ITEM_B, 2), item(ITEM_A, 1));
+
+        assertThat(replay.created()).isFalse();
+        assertThat(replay.claim().id()).isEqualTo(800L);
+        assertThat(replay.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(replay.refund().amount()).isEqualTo(60_000L);
+        assertThat(events).contains("query payment").doesNotContain("lock order");
+        assertThat(paymentCalls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("LOW-1 — 판정이 주문을 읽은 뒤 같은 키의 처음 요청이 커밋해 상태 판정이 020 이면 재생이다. 재생이 없으면 처음 거절 그대로, 게이트(035)는 재생을 보지 않는다")
+    void sameKeyRetryRejectedByStatusReplays() {
+        UUID key = UUID.randomUUID();
+        Claim winner = Claim.requestPartialCancellation(800L, order(OrderStatus.PAID), key, Map.of(), Map.of(ITEM_A, 1), PAYMENT, OrderCancelReason.OTHER,
+            new AtomicLong(8_000)::incrementAndGet, NOW, LEASE);
+        givenOrder(OrderStatus.CANCEL_REQUESTED);
+        AtomicLong reads = new AtomicLong();
+        // 판정의 주문 읽기(1번째) 뒤 · 재생 판정의 주문 읽기(2번째) 전에 처음 요청의 클레임이 커밋된다
+        onMemberOrderRead = () -> {
+            if (reads.incrementAndGet() == 2) {
+                claims.put(winner, 0L);
+            }
+        };
+
+        OrderPartialCancellationInfo replay = cancel(key, null, item(ITEM_A, 1));
+
+        assertThat(replay.created()).isFalse();
+        assertThat(replay.claim().id()).isEqualTo(800L);
+        assertThat(replay.orderStatus()).isEqualTo(OrderStatus.CANCEL_REQUESTED);
+        assertThat(events).doesNotContain("query payment", "lock order");
+
+        onMemberOrderRead = () -> { };
+        assertCode(() -> cancel(UUID.randomUUID(), null, item(ITEM_B, 1)), OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID);
+
+        givenOrder(OrderStatus.PAID);
+        properties = properties(false, true);
+        events.clear();
+        assertCode(() -> cancel(UUID.randomUUID(), null, item(ITEM_B, 1)), OrderErrorCode.CANCELLATION_UNAVAILABLE);
+        assertThat(events).as("게이트 거절은 재생 판정을 다시 부르지 않는다").containsOnlyOnce("read order");
+    }
+
     // ---- 도메인 · 팩토리 · 설정 ----
 
     @ParameterizedTest
@@ -543,6 +699,12 @@ class OrderPartialCancellationEngineTest {
     private static Order with(Order order, OrderStatus status, long version) {
         return new Order(order.id(), order.memberId(), status, order.quote(), order.itemIds(), order.shippingAddress(), order.stockReservationId(),
             order.paymentDueAt(), order.shippedAt(), order.deliveredAt(), order.createdAt(), version);
+    }
+
+    /** 미리보기와 접수가 같은 코드로 거절한다. */
+    private void assertSameRejection(OrderErrorCode code, OrderPartialCancellationCommand.Item... items) {
+        assertCode(() -> quote(items), code);
+        assertCode(() -> cancel(UUID.randomUUID(), null, items), code);
     }
 
     private void assertNothingWritten() {

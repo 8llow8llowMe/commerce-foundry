@@ -1,10 +1,12 @@
 package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import com.commercefoundry.domainlayer.order.application.command.OrderPartialCancellationCommand;
+import com.commercefoundry.domainlayer.order.application.command.OrderPartialCancellationQuoteCommand;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.PaymentQueryException;
 import com.commercefoundry.domainlayer.order.application.info.OrderPartialCancellationInfo;
+import com.commercefoundry.domainlayer.order.application.info.OrderPartialCancellationQuoteInfo;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
@@ -17,6 +19,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.shared.commerce.Money;
 import java.time.Clock;
 import java.util.HashMap;
 import java.util.List;
@@ -36,6 +39,9 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>같은 키 · 같은 본문의 재생은 게이트 · 상태 · 결제수단 판정보다 먼저다 — 접수 뒤 주문이 취소 요청 · 결제 완료(정리) · 취소 완료로 바뀌거나 운영 게이트가
  * 닫혀도 같은 요청의 재시도는 처음 결과(같은 클레임)를 받는다.
+ *
+ * <p>환불 미리보기(#684 PR-4b — {@link #prepareQuote} · {@link #quote})는 접수와 같은 판정 · 같은 산식을 쓰고 쓰지 않는다. 판정 순서와 환불 계산은 두 경로가
+ * 같은 private 메서드({@code requireAcceptable} · {@code requireCheckedPayment} · {@code requireItems} · {@code payableRefund})를 불러 갈라지지 않는다.
  */
 @Slf4j
 @Component
@@ -62,8 +68,7 @@ public class OrderPartialCancellationProcessor {
      */
     @Transactional(readOnly = true, timeout = 5)
     public Preparation prepare(OrderPartialCancellationCommand command) {
-        Order order = orderRepositoryPort.findByIdAndMemberId(command.orderId(), command.memberId())
-            .orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_ORDER));
+        Order order = ownedOrder(command.memberId(), command.orderId());
         Optional<Claim> replay = findSameRequest(command);
         if (replay.isPresent()) {
             return Preparation.forReplay(replay.get());
@@ -73,23 +78,37 @@ public class OrderPartialCancellationProcessor {
     }
 
     /**
+     * 미리보기 판정 (#684 PR-4b, 읽기 — 잠그지 않는다) — {@link #prepare} 에서 재생만 뺀 같은 순서다(미리보기에는 키가 없다): 본인 주문(404) → 게이트(503 035) →
+     * 결제 완료만(409 020) → 거절된 전체 취소(409 055) → 결제 완료 기록(500 033).
+     *
+     * @return 결제수단을 확인할 결제 아이디
+     */
+    @Transactional(readOnly = true, timeout = 5)
+    public long prepareQuote(long memberId, long orderId) {
+        Order order = ownedOrder(memberId, orderId);
+        requireAcceptable(order);
+        return paidPaymentId(order);
+    }
+
+    /**
      * 결제수단 판정 (원격 — 트랜잭션 밖, 결정 2026-11-28) — payment 결제 조회로 결제사가 이 결제의 부분 취소를 받는지({@link PaymentQueryResult#allowsPartialCancellation()},
      * 모름은 불가) · 결제가 승인 · 부분 취소 상태인지 본다. 아니면 409 {@code ORDER_056}. 조회 실패(장애 · 인증 · 계약 위반)는 503 {@code ORDER_035}(다시 시도),
      * 결제가 없거나 다른 주문 · 회원의 결제면 데이터 이상이라 500 {@code ORDER_033} 이다. 잠금 · 트랜잭션 없이 부른다 — 원격 응답을 기다리며 주문 행을 쥐지 않는다.
+     * 접수 · 미리보기가 같이 쓴다.
      */
     @Transactional(propagation = Propagation.NEVER)
-    public void requirePartiallyCancelablePayment(OrderPartialCancellationCommand command, long paymentId) {
+    public void requirePartiallyCancelablePayment(long memberId, long orderId, long paymentId) {
         Optional<PaymentQueryResult> found;
         try {
             found = paymentQueryPort.findPayment(paymentId);
         } catch (PaymentQueryException exception) {
-            log.warn("payment query failed for partial cancellation. orderId={}, paymentId={}, failure={}", command.orderId(), paymentId, exception.getFailure());
+            log.warn("payment query failed for partial cancellation. orderId={}, paymentId={}, failure={}", orderId, paymentId, exception.getFailure());
             throw new OrderException(OrderErrorCode.CANCELLATION_UNAVAILABLE, exception);
         }
         PaymentQueryResult payment = found.orElse(null);
-        if (payment == null || payment.orderId() != command.orderId() || payment.memberId() != command.memberId()) {
-            log.error("payment for partial cancellation is missing or belongs to another order. orderId={}, paymentId={}, found={}", command.orderId(),
-                paymentId, payment != null);
+        if (payment == null || payment.orderId() != orderId || payment.memberId() != memberId) {
+            log.error("payment for partial cancellation is missing or belongs to another order. orderId={}, paymentId={}, found={}", orderId, paymentId,
+                payment != null);
             throw new OrderException(OrderErrorCode.CANCELLATION_PAYMENT_MISSING);
         }
         if (!payment.allowsPartialCancellation() || !PARTIALLY_CANCELABLE_PAYMENT_STATUSES.contains(payment.statusCode())) {
@@ -103,7 +122,7 @@ public class OrderPartialCancellationProcessor {
      *
      * <p>순서: 본인 주문 잠금(404) → 같은 키 재생 · 예약 키 · 다른 본문(049) → {@link #prepare} 의 게이트 · 상태 · 거절 판정 → 결제 완료 기록이 판정 때와 같은가(409 025) →
      * 항목(400 047) → 누적 수량(409 048 — 이미 취소에 잡힌 수량은 거절 밖 취소 전부. 결제 완료 주문에는 반품이 없어 반품 수량은 빼지 않는다) →
-     * 환불 내역 → 0 이하 환불(409 050) → 예상 환불액(409 051) → 클레임 · 상태 전이. "주문당 열린 취소 하나"는 주문 잠금과
+     * 환불 내역 → 0 이하 환불(409 050) → 예상 환불액 · 통화(409 051) → 클레임 · 상태 전이. "주문당 열린 취소 하나"는 주문 잠금과
      * {@link Order#requestPartialCancellation()}(결제 완료만, 멱등 분기 없음)이 지킨다.
      *
      * @param paymentId {@link #prepare} 가 꺼내고 {@link #requirePartiallyCancelablePayment} 로 확인한 결제 아이디
@@ -118,19 +137,12 @@ public class OrderPartialCancellationProcessor {
             return new Requested(false, replay.get());
         }
         requireAcceptable(order);
-        if (paidPaymentId(order) != paymentId) {
-            // 결제 완료 기록은 주문당 하나이고 바뀌지 않는다 — 판정 뒤 달라졌으면 확인한 결제수단이 이 결제의 것이 아니다. 다시 판정하게 한다
-            log.error("paid payment changed during partial cancellation. orderId={}, checkedPaymentId={}", order.id(), paymentId);
-            throw new OrderException(OrderErrorCode.ORDER_CONCURRENTLY_CHANGED);
-        }
-        Map<Long, Integer> toCancel = requireItems(order, command);
+        requireCheckedPayment(order, paymentId);
+        Map<Long, Integer> toCancel = requireItems(order, command.items());
         Map<Long, Integer> alreadyCanceled = alreadyCanceled(order);
-        requireWithinOrdered(order, alreadyCanceled, toCancel);
-        CancellationRefundPolicy.RefundBreakdown refund = breakdown(order, alreadyCanceled, toCancel);
-        if (!refund.isPayable()) {
-            throw new OrderException(OrderErrorCode.PARTIAL_CANCELLATION_REFUND_NOT_PAYABLE);
-        }
-        if (command.expectedRefundAmount() != null && command.expectedRefundAmount() != refund.amount()) {
+        CancellationRefundPolicy.RefundBreakdown refund = payableRefund(order, alreadyCanceled, toCancel);
+        Money expected = command.expectedRefund();
+        if (expected != null && (expected.amount() != refund.amount() || expected.currency() != refund.currency())) {
             throw new OrderException(OrderErrorCode.PARTIAL_CANCELLATION_REFUND_CHANGED);
         }
         Claim claim = Claim.requestPartialCancellation(snowflakeIdGenerator.generateId(), order, command.requestKey(), alreadyCanceled, toCancel, paymentId,
@@ -141,21 +153,39 @@ public class OrderPartialCancellationProcessor {
     }
 
     /**
-     * 접수에서 진 요청(잠금 · 버전 · 키 충돌)의 재생 판정 — 같은 키 · 같은 본문의 클레임이 먼저 접수됐으면 그 클레임이다. 다른 본문이면 409 {@code ORDER_049},
-     * 없으면 빈 값(부르는 쪽이 409 {@code ORDER_025} 로 다시 시도하게 한다).
+     * 환불 미리보기 (#684 PR-4b, 읽기 — 잠금 · 쓰기 · 이력 없음) — 접수 tx1 에서 키 · 재생 · 예상 환불액 대조만 뺀 같은 판정 · 같은 산식이다: 본인 주문(404) →
+     * 게이트 · 상태 · 거절(503 035 · 409 020 · 055) → 결제 완료 기록이 확인한 결제인가(409 025) → 항목(400 047) → 누적 수량(409 048) → 환불 내역 →
+     * 0 이하(409 050). 그래서 응답 환불액은 같은 시점 · 같은 항목의 접수가 다시 계산하는 값과 같다(접수의 {@code expectedRefundAmount} 로 그대로 보내면 051 이 아니다).
+     * 그 사이 다른 취소가 정산되면 접수가 051 로 다시 미리보기를 요구한다.
+     *
+     * @param paymentId {@link #prepareQuote} 가 꺼내고 {@link #requirePartiallyCancelablePayment} 로 확인한 결제 아이디
+     */
+    @Transactional(readOnly = true, timeout = 5)
+    public OrderPartialCancellationQuoteInfo quote(OrderPartialCancellationQuoteCommand command, long paymentId) {
+        Order order = ownedOrder(command.memberId(), command.orderId());
+        requireAcceptable(order);
+        requireCheckedPayment(order, paymentId);
+        Map<Long, Integer> toCancel = requireItems(order, command.items());
+        return OrderPartialCancellationQuoteInfo.of(order.id(), toCancel, payableRefund(order, alreadyCanceled(order), toCancel));
+    }
+
+    /**
+     * 진 요청의 재생 판정 — 접수 tx1 의 잠금 · 버전 · 키 충돌, 그리고 판정 · 결제수단 확인의 상태성 거절(020 · 055 · 056, 결제 검토 LOW-1)에서 부른다.
+     * 같은 키 · 같은 본문의 클레임이 먼저 접수됐으면 그 클레임이다. 다른 본문이면 409 {@code ORDER_049}, 없으면 빈 값(부르는 쪽이 처음 거절 또는 409
+     * {@code ORDER_025} 로 답한다).
      *
      * @throws OrderException 없거나 남의 주문 {@code NOT_FOUND_ORDER} · 예약 키 · 다른 본문 {@code PARTIAL_CANCELLATION_KEY_REUSED}
      */
     @Transactional(readOnly = true, timeout = 5)
     public Optional<Claim> findReplay(OrderPartialCancellationCommand command) {
-        orderRepositoryPort.findByIdAndMemberId(command.orderId(), command.memberId()).orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_ORDER));
+        ownedOrder(command.memberId(), command.orderId());
         return findSameRequest(command);
     }
 
     /** 응답 시점의 주문 상태 · 클레임 · 환불 내역 — 엔진 진행 뒤(또는 재생) 다시 읽는다. */
     @Transactional(readOnly = true, timeout = 5)
     public OrderPartialCancellationInfo result(long memberId, long orderId, long claimId, boolean created) {
-        Order order = orderRepositoryPort.findByIdAndMemberId(orderId, memberId).orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_ORDER));
+        Order order = ownedOrder(memberId, orderId);
         Claim claim = claimRepositoryPort.findById(claimId).filter(found -> found.orderId() == orderId)
             .orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_CLAIM));
         return new OrderPartialCancellationInfo(created, orderId, order.status(), claim, CancellationRefundPolicy.breakdownOf(order, claim));
@@ -192,6 +222,11 @@ public class OrderPartialCancellationProcessor {
         }
     }
 
+    /** 본인 주문 — 없거나 남의 주문이면 404 {@code ORDER_001}(존재를 숨긴다). */
+    private Order ownedOrder(long memberId, long orderId) {
+        return orderRepositoryPort.findByIdAndMemberId(orderId, memberId).orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_ORDER));
+    }
+
     /** 주문의 결제 완료 기록의 결제 아이디 — 없으면 데이터 이상이라 500 {@code ORDER_033} 이다(전체 취소와 같다). */
     private long paidPaymentId(Order order) {
         return orderPaymentRepositoryPort.findPaidByOrderId(order.id()).map(OrderPayment::paymentId).orElseThrow(() -> {
@@ -200,16 +235,39 @@ public class OrderPartialCancellationProcessor {
         });
     }
 
+    /**
+     * 결제 완료 기록이 판정 때 결제수단을 확인한 결제와 같은가 — 결제 완료 기록은 주문당 하나이고 바뀌지 않는다. 판정 뒤 달라졌으면 확인한 결제수단이 이 결제의 것이
+     * 아니라 다시 판정하게 한다(409 {@code ORDER_025}).
+     */
+    private void requireCheckedPayment(Order order, long paymentId) {
+        if (paidPaymentId(order) != paymentId) {
+            log.error("paid payment changed during partial cancellation. orderId={}, checkedPaymentId={}", order.id(), paymentId);
+            throw new OrderException(OrderErrorCode.ORDER_CONCURRENTLY_CHANGED);
+        }
+    }
+
     /** 항목 판정 — 비었거나 상한을 넘음 · 같은 항목 두 번 · 주문에 없는 항목 · 1 미만 수량이면 400 {@code ORDER_047}. */
-    private static Map<Long, Integer> requireItems(Order order, OrderPartialCancellationCommand command) {
-        List<OrderPartialCancellationCommand.Item> items = command.items();
+    private static Map<Long, Integer> requireItems(Order order, List<OrderPartialCancellationCommand.Item> items) {
         boolean invalid = items.isEmpty() || items.size() > MAX_ITEMS
             || items.stream().map(OrderPartialCancellationCommand.Item::orderItemId).distinct().count() != items.size()
             || items.stream().anyMatch(item -> item.quantity() < 1 || !order.itemIds().contains(item.orderItemId()));
         if (invalid) {
             throw new OrderException(OrderErrorCode.PARTIAL_CANCELLATION_ITEM_INVALID);
         }
-        return command.quantities();
+        return OrderPartialCancellationCommand.quantitiesOf(items);
+    }
+
+    /**
+     * 돌려줄 환불 내역 — 누적 수량(409 {@code ORDER_048}) → 산식 → 0 이하(409 {@code ORDER_050}). 접수 · 미리보기가 이것 하나로 금액을 낸다 — 미리보기 금액이
+     * 접수의 예상 환불액 대조값과 갈라지지 않게.
+     */
+    private static CancellationRefundPolicy.RefundBreakdown payableRefund(Order order, Map<Long, Integer> alreadyCanceled, Map<Long, Integer> toCancel) {
+        requireWithinOrdered(order, alreadyCanceled, toCancel);
+        CancellationRefundPolicy.RefundBreakdown refund = breakdown(order, alreadyCanceled, toCancel);
+        if (!refund.isPayable()) {
+            throw new OrderException(OrderErrorCode.PARTIAL_CANCELLATION_REFUND_NOT_PAYABLE);
+        }
+        return refund;
     }
 
     /**

@@ -98,5 +98,10 @@ public final class OrderValidationMessage {
     public static final String RETURN_DEDUCTION_AMOUNT = "ORDER_172:deductionAmount 는 필수이며 amount 는 0 이상, currency 가 있어야 합니다.";
     /** 반품 승인 예상 환불액 (#17 B2c-2) — 화면에서 본 환불액(정책 금액 − 차감액)이다. */
     public static final String RETURN_EXPECTED_REFUND_AMOUNT = "ORDER_173:expectedRefundAmount 는 필수이며 amount 는 양수, currency 가 있어야 합니다.";
+    /**
+     * 고객 일부 취소 접수의 예상 환불액 (#684 PR-4b) — 미리보기(quotes)의 {@code refund.refundAmount} 를 그대로 보낸다(선택). 보낸다면 금액 · 통화가 다 있어야 한다.
+     * 항목 칸은 반품 접수와 같은 코드를 쓴다 — items 101~103, orderItemId 163 · 164, quantity 106 · 107, 사유 154(전체 취소와 같다).
+     */
+    public static final String PARTIAL_CANCEL_EXPECTED_REFUND_AMOUNT = "ORDER_174:expectedRefundAmount 를 보낸다면 amount 는 1 이상, currency 가 있어야 합니다.";
     public static final String IDEMPOTENCY_KEY_FORMAT ="ORDER_198:Idempotency-Key 는 완전한 UUID 형식이어야 합니다.";
 }

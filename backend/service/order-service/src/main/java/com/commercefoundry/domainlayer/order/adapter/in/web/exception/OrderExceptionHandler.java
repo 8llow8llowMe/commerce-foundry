@@ -4,11 +4,13 @@ import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.common.dto.ValidationErrorItem;
 import com.commercefoundry.common.exception.ValidationErrorSupport;
 import com.commercefoundry.domainlayer.catalog.application.exception.CatalogException;
+import com.commercefoundry.domainlayer.order.adapter.in.web.controller.OrderPartialCancellationWebController;
 import com.commercefoundry.domainlayer.order.adapter.in.web.controller.OrderReturnWebController;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.OrderFieldValidationException;
 import java.util.List;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -37,6 +39,9 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @Slf4j
 @RestControllerAdvice(basePackages = "com.commercefoundry.domainlayer.order")
 public class OrderExceptionHandler {
+
+    /** 경로 · 헤더 제약과 본문 항목 목록을 함께 받아 메서드 검증에서도 본문 필드 경로를 살리는 컨트롤러. */
+    private static final Set<Class<?>> BODY_FIELD_PATH_CONTROLLERS = Set.of(OrderReturnWebController.class, OrderPartialCancellationWebController.class);
 
     @ExceptionHandler(OrderException.class)
     public ResponseEntity<Response<Void>> handleOrderException(OrderException exception) {
@@ -83,10 +88,13 @@ public class OrderExceptionHandler {
         return ValidationErrorSupport.toResponse(exception, OrderErrorCode.INVALID_REQUEST.getCode());
     }
 
-    /** 메서드 파라미터 제약 — 지금 주문 API 에는 없지만 경로 · 쿼리 파라미터가 생기면 여기로 온다. */
+    /**
+     * 메서드 파라미터 제약 — 경로 · 쿼리 · 헤더 제약이 있으면 본문 {@code @Valid} 도 여기로 온다. 반품 접수 · 일부 취소(#684 PR-4b)는 본문 항목 목록의 필드 경로
+     * ({@code items[0].quantity})를 살려 답한다 — FE 가 항목별 오류를 표시한다.
+     */
     @ExceptionHandler(HandlerMethodValidationException.class)
     public ResponseEntity<Response<Void>> handleHandlerMethodValidation(HandlerMethodValidationException exception) {
-        if (exception.getMethod().getDeclaringClass() == OrderReturnWebController.class) {
+        if (BODY_FIELD_PATH_CONTROLLERS.contains(exception.getMethod().getDeclaringClass())) {
             var body = exception.getParameterValidationResults().stream()
                 .filter(ParameterErrors.class::isInstance).map(ParameterErrors.class::cast).findFirst();
             if (body.isPresent()) {

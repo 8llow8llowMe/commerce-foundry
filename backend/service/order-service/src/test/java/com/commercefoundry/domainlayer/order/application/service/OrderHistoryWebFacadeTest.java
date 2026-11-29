@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.order.adapter.in.web.presenter.OrderHisto
 import com.commercefoundry.domainlayer.order.application.exception.ClaimRequestKeyConflictException;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.OrderCustomerDetailInfo;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderClaimHistoryProcessor;
@@ -19,6 +20,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import jakarta.persistence.LockTimeoutException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -57,6 +59,13 @@ class OrderHistoryWebFacadeTest {
         return order;
     }
 
+    /** 이 주문의 상세 판정(Processor) → 응답(Presenter) — 응답이 어느 주문으로 만들어졌는지 본다. */
+    private void presents(Order order, OrderDetailResponse response) {
+        OrderCustomerDetailInfo detail = new OrderCustomerDetailInfo(order, false, false, Map.of());
+        when(processor.detail(order)).thenReturn(detail);
+        when(presenter.toDetailResponse(detail)).thenReturn(response);
+    }
+
     @Test
     @DisplayName("같은 취소(더블 클릭)가 먼저 커밋해 버전 충돌이면 다시 읽은 취소 완료 주문으로 200 이다")
     void lostToSameCancelIsSuccess() {
@@ -65,7 +74,7 @@ class OrderHistoryWebFacadeTest {
         OrderDetailResponse response = OrderDetailResponse.builder().orderId("1").build();
         when(processor.cancel(7L, 1L, OrderCancelReason.OTHER)).thenThrow(new ObjectOptimisticLockingFailureException("orders", 1L));
         when(processor.get(7L, 1L)).thenReturn(pending, canceled);
-        when(presenter.toDetailResponse(canceled, false)).thenReturn(response);
+        presents(canceled, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
         verifyNoInteractions(cancellation, pipeline);
@@ -97,7 +106,7 @@ class OrderHistoryWebFacadeTest {
             .thenThrow(new OrderException(OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID, "결제 완료"));
         when(processor.get(7L, 1L)).thenReturn(pending, paid, requested, pending, paid, requested);
         when(cancellation.request(7L, 1L, OrderCancelReason.OTHER)).thenReturn(new OrderCancellationProcessor.Requested(true, claim));
-        when(presenter.toDetailResponse(requested, false)).thenReturn(response);
+        presents(requested, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
@@ -111,7 +120,7 @@ class OrderHistoryWebFacadeTest {
         OrderDetailResponse response = OrderDetailResponse.builder().orderId("1").build();
         when(processor.get(7L, 1L)).thenReturn(canceled);
         when(processor.cancel(7L, 1L, OrderCancelReason.OTHER)).thenReturn(canceled);
-        when(presenter.toDetailResponse(canceled, false)).thenReturn(response);
+        presents(canceled, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
         verifyNoInteractions(cancellation, pipeline);
@@ -127,7 +136,7 @@ class OrderHistoryWebFacadeTest {
         OrderDetailResponse response = OrderDetailResponse.builder().orderId("1").build();
         when(processor.get(7L, 1L)).thenReturn(before, after);
         when(cancellation.request(7L, 1L, OrderCancelReason.ORDER_MISTAKE)).thenReturn(new OrderCancellationProcessor.Requested(true, claim));
-        when(presenter.toDetailResponse(after, false)).thenReturn(response);
+        presents(after, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.ORDER_MISTAKE)).isSameAs(response);
         verify(pipeline).progress(claim);
@@ -141,7 +150,7 @@ class OrderHistoryWebFacadeTest {
         OrderDetailResponse response = OrderDetailResponse.builder().orderId("1").build();
         when(processor.get(7L, 1L)).thenReturn(requested);
         when(cancellation.request(7L, 1L, OrderCancelReason.OTHER)).thenReturn(new OrderCancellationProcessor.Requested(false, mock(Claim.class)));
-        when(presenter.toDetailResponse(requested, false)).thenReturn(response);
+        presents(requested, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
         verifyNoInteractions(pipeline);
@@ -157,7 +166,7 @@ class OrderHistoryWebFacadeTest {
         when(processor.get(7L, 1L)).thenReturn(paid, requested);
         when(cancellation.request(7L, 1L, OrderCancelReason.OTHER)).thenReturn(new OrderCancellationProcessor.Requested(true, claim));
         when(pipeline.progress(claim)).thenThrow(new CannotCreateTransactionException("db down"));
-        when(presenter.toDetailResponse(requested, false)).thenReturn(response);
+        presents(requested, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
     }
@@ -175,7 +184,7 @@ class OrderHistoryWebFacadeTest {
             .thenThrow(new LockTimeoutException("nowait"))
             .thenThrow(new ObjectOptimisticLockingFailureException("orders", 1L));
         when(cancellation.findReplay(7L, 1L)).thenReturn(Optional.of(requested), Optional.empty(), Optional.empty(), Optional.empty());
-        when(presenter.toDetailResponse(requested, false)).thenReturn(response);
+        presents(requested, response);
 
         assertThat(facade.cancel(7L, 1L, OrderCancelReason.OTHER)).isSameAs(response);
         for (int attempt = 0; attempt < 3; attempt++) {
@@ -215,7 +224,7 @@ class OrderHistoryWebFacadeTest {
         OrderDetailResponse response = OrderDetailResponse.builder().orderId("1").build();
         when(processor.confirmPurchase(7L, 1L)).thenThrow(new ObjectOptimisticLockingFailureException("orders", 1L));
         when(processor.get(7L, 1L)).thenReturn(confirmed);
-        when(presenter.toDetailResponse(confirmed, false)).thenReturn(response);
+        presents(confirmed, response);
 
         assertThat(facade.confirmPurchase(7L, 1L)).isSameAs(response);
     }

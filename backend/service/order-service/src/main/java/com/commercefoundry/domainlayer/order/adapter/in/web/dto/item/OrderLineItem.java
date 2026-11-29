@@ -28,10 +28,14 @@ public record OrderLineItem(
     @Schema(description = "단가 — 판매가 (옵션 추가금 포함)")
     MoneyItem unitPrice,
 
-    @Schema(description = "수량", example = "2")
+    @Schema(description = "수량 (주문 시점 그대로 — 일부 취소해도 줄지 않는다)", example = "2")
     int quantity,
 
-    @Schema(description = "단가 × 수량")
+    @Schema(description = "결제 뒤 취소한 수량 (#684) — 처리 중인 취소도 넣는다(거절된 취소는 뺀다). 남은 수량은 quantity − canceledQuantity. "
+        + "주문 상세 · 취소 · 구매 확정 응답만 채우고(0 이상) 미리보기(quotes) · 주문 생성 응답은 null", example = "0", nullable = true)
+    Integer canceledQuantity,
+
+    @Schema(description = "단가 × 수량 (주문 시점 그대로 — 일부 취소해도 줄지 않는다. 남은 금액 · 환불액을 여기서 계산하지 않는다)")
     MoneyItem lineAmount,
 
     @Schema(description = "맞춤 제작 상품인가 (주문 시점)", example = "false")

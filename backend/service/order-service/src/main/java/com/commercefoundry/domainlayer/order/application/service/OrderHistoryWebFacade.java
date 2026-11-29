@@ -142,8 +142,11 @@ public class OrderHistoryWebFacade implements OrderHistoryWebUseCase {
         return toDetail(confirmed);
     }
 
-    /** 상세 응답 — {@code cancelable} 은 Processor 가 판정한 값을 함께 넘긴다(결제 후 취소 게이트 · 제작 중 설정 · 거절된 결제 후 취소). */
+    /**
+     * 상세 응답 — {@code cancelable} · {@code partialCancelable} · 항목별 취소 수량은 Processor 가 판정한다(결제 후 취소 게이트 · 제작 중 설정 · 거절된 결제 후 취소 ·
+     * 부분 취소 플래그, #684 PR-4b). 원격(payment)을 부르지 않는다.
+     */
     private OrderDetailResponse toDetail(Order order) {
-        return orderHistoryWebPresenter.toDetailResponse(order, orderHistoryProcessor.cancelable(order));
+        return orderHistoryWebPresenter.toDetailResponse(orderHistoryProcessor.detail(order));
     }
 }

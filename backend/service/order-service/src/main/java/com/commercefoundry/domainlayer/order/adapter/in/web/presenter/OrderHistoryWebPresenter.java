@@ -4,6 +4,7 @@ import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.order.adapter.in.web.dto.item.OrderClaimItem;
 import com.commercefoundry.domainlayer.order.adapter.in.web.dto.item.OrderSummaryItem;
 import com.commercefoundry.domainlayer.order.adapter.in.web.dto.response.OrderDetailResponse;
+import com.commercefoundry.domainlayer.order.application.info.OrderCustomerDetailInfo;
 import com.commercefoundry.domainlayer.order.application.info.OrderMemberSummaryInfo;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
@@ -15,8 +16,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 고객 주문 내역 · 상세 (#16). 항목 · 금액 · 배송비 · 배송지 모양은 주문 생성 응답과 같다 — {@link OrderQuoteWebPresenter} · {@link OrderWebPresenter} 의 변환을 쓴다.
- * {@code cancelable} 은 application 이 판정한 값을 옮기기만 한다(#16 PR-2 — 결제 후 취소 게이트 · 제작 중 설정 · 거절된 결제 후 취소(#17 A4)가
- * 섞인 정책이다).
+ * {@code cancelable} · {@code partialCancelable} · 항목별 취소 수량은 application 이 판정한 값을 옮기기만 한다(#16 PR-2 — 결제 후 취소 게이트 · 제작 중 설정 ·
+ * 거절된 결제 후 취소(#17 A4) · 부분 취소 플래그(#684)가 섞인 정책이다).
  */
 @Component
 @RequiredArgsConstructor
@@ -28,15 +29,17 @@ public class OrderHistoryWebPresenter {
         return SliceResponse.of(slice).map(OrderHistoryWebPresenter::toSummaryItem);
     }
 
-    /** @param cancelable Processor 가 판정한 지금 취소 가능 여부 */
-    public OrderDetailResponse toDetailResponse(Order order, boolean cancelable) {
+    /** 주문 상세 — 판정 칸({@code cancelable} · {@code partialCancelable}) · 항목별 취소 수량은 Processor 가 낸 값을 옮기기만 한다(#684 PR-4b). */
+    public OrderDetailResponse toDetailResponse(OrderCustomerDetailInfo detail) {
+        Order order = detail.order();
         return OrderDetailResponse.builder()
             .orderId(String.valueOf(order.id()))
             .status(order.status().toMetadata())
-            .cancelable(cancelable)
+            .cancelable(detail.cancelable())
+            .partialCancelable(detail.partialCancelable())
             .paymentDueAt(order.paymentDueAt())
             .currency(order.quote().currency().name())
-            .items(orderQuoteWebPresenter.toLineItems(order.quote().lines(), order.itemIds()))
+            .items(orderQuoteWebPresenter.toLineItems(order.quote().lines(), order.itemIds(), detail.canceledQuantities()))
             .amounts(orderQuoteWebPresenter.toAmountsItem(order.quote()))
             .shipping(orderQuoteWebPresenter.toShippingFeeItem(order.quote().shippingFeeQuote()))
             .shippingAddress(OrderWebPresenter.toShippingAddressItem(order.shippingAddress()))
