@@ -32,7 +32,7 @@ public class ReorderSuggestionCustomRepositoryImpl implements ReorderSuggestionC
     public List<StockReorderQueryResult.Sales> sumConfirmedSales(Instant from, Instant recentFrom, Instant previousFrom, Instant until) {
         DateTimePath<Instant> confirmedAt = stockReservationEntity.confirmedAt;
         NumberPath<Integer> quantity = stockReservationItemEntity.quantity;
-        List<Tuple> rows = queryFactory.select(stockReservationItemEntity.skuId, quantity.sum(), bucket(quantity, confirmedAt, recentFrom, until),
+        List<Tuple> rows = queryFactory.select(stockReservationItemEntity.skuId, quantity.sumLong(), bucket(quantity, confirmedAt, recentFrom, until),
                 bucket(quantity, confirmedAt, previousFrom, recentFrom))
             .from(stockReservationItemEntity)
             .join(stockReservationEntity).on(stockReservationEntity.id.eq(stockReservationItemEntity.reservationId))
@@ -46,7 +46,7 @@ public class ReorderSuggestionCustomRepositoryImpl implements ReorderSuggestionC
     public List<StockReorderQueryResult.Sales> sumRestoredSales(Instant from, Instant recentFrom, Instant previousFrom, Instant until) {
         DateTimePath<Instant> confirmedAt = stockReservationEntity.confirmedAt;
         NumberPath<Integer> quantity = stockRestorationItemEntity.quantity;
-        List<Tuple> rows = queryFactory.select(stockRestorationItemEntity.skuId, quantity.sum(), bucket(quantity, confirmedAt, recentFrom, until),
+        List<Tuple> rows = queryFactory.select(stockRestorationItemEntity.skuId, quantity.sumLong(), bucket(quantity, confirmedAt, recentFrom, until),
                 bucket(quantity, confirmedAt, previousFrom, recentFrom))
             .from(stockRestorationItemEntity)
             .join(stockRestorationEntity).on(stockRestorationEntity.id.eq(stockRestorationItemEntity.restorationId))
@@ -82,9 +82,9 @@ public class ReorderSuggestionCustomRepositoryImpl implements ReorderSuggestionC
             .fetch();
     }
 
-    /** [from, until) 에 확정된 수량만 더한다. */
-    private static NumberExpression<Integer> bucket(NumberPath<Integer> quantity, DateTimePath<Instant> confirmedAt, Instant from, Instant until) {
-        return new CaseBuilder().when(confirmedAt.goe(from).and(confirmedAt.lt(until))).then(quantity).otherwise(0).sum();
+    /** [from, until) 에 확정된 수량만 더한다. QueryDSL 7(OpenFeign) 은 인자 없는 sum() 대신 sumLong() 을 쓴다 — JPQL SUM(정수)은 Long 이다. */
+    private static NumberExpression<Long> bucket(NumberPath<Integer> quantity, DateTimePath<Instant> confirmedAt, Instant from, Instant until) {
+        return new CaseBuilder().when(confirmedAt.goe(from).and(confirmedAt.lt(until))).then(quantity).otherwise(0).sumLong();
     }
 
     /** JPQL SUM 은 정수 칸이어도 Long 으로 돌아올 수 있어 Number 로 받는다. */
