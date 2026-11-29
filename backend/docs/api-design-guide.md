@@ -755,6 +755,16 @@ PUT은 `{thresholdQuantity}`(필수 long, 0 이상)를 받고 정책만 교체�
 검증 코드 `STOCK_ALERT_101~105`, 저장·잠금·감사·목록 필드와 후속 범위는 [품절 임박 기준 가이드](stock-alert-guide.md)를 따른다.
 정기 알림·재주문 추천·재입고 발송은 이 API의 기능이 아니다.
 
+#### SKU별 재주문 설정 (#229 ② R1)
+
+`GET/PUT/DELETE /api/v1/admin/stocks/{skuId}/reorder-setting`은 조회(GET)가 `INVENTORY_READ`, 저장 · 삭제가 `INVENTORY_MANAGE` 다(`STAFF` 는 조회도 403).
+PUT은 `{leadTimeDays, incomingQuantity}`를 받아 설정 전체를 교체한다. 납기 `leadTimeDays` 는 1~365(int), 입고 예정 수량 `incomingQuantity` 는 0 이상(long)이며
+각각 null(생략)이면 "기본 납기" · "모름"이다. 둘 다 null이면 400 `STOCK_REORDER_003` — 비우려면 DELETE를 쓴다.
+GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,updatedAt}`이며 미설정은 `configured:false`와 nullable 칸 null이다.
+`incomingUpdatedAt` 은 입고 예정 수량이 바뀐 시각이고, 같은 수량을 다시 보내면 보존된다. DELETE는 미설정도 200이다.
+없는 SKU·삭제 상품은 404 `STOCK_REORDER_001`, 잠금 경합은 409 `STOCK_REORDER_002`, 검증 코드는 `STOCK_REORDER_101~103` 이다.
+재고 수량·선점·복원은 변경하지 않고 입고 처리와 연동하지 않는다. 추천 목록 계산과 공급처 · 발주서는 이 API의 기능이 아니다([품절 임박 기준 가이드](stock-alert-guide.md) 재주문 설정 절).
+
 ### 2-7. 고객 상품의 프리오더 · 영상 필드 (product-service, #61)
 
 고객 상품 목록과 상세의 상품명·요약·상세 HTML은 `Accept-Language`가 `en` 계열일 때 영문 저장 값을 우선한다(#20).

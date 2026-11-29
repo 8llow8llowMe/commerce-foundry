@@ -21,6 +21,7 @@
 | product | `/admin/products/{productId}/categories` | 유지. 대표·진열 카테고리 집합 전체 교체. |
 | product | `/admin/products/{productId}/header` | PATCH 후보, 이번에는 보류. 국문 기본 칸은 교체하지만 영문 칸은 누락/null이면 기존 값 유지라 혼합 계약이다. 상품 이미지·수정 작업 PR #560 및 다국어 #20과 조율 후 별도 이슈에서 결정한다. |
 | product | `/admin/stocks/{skuId}/low-stock-policy` | 유지. 기준 수량 한 값으로 정책 설정/교체. 실제 재고 변경 아님. |
+| product | `/admin/stocks/{skuId}/reorder-setting` | 유지. 납기 · 입고 예정 수량 두 칸 전체 교체(null = 기본 납기 · 모름, 둘 다 null은 400). 실제 재고 변경 아님(#229 ② R1). |
 | product | `/admin/displays/sections/{sectionId}` | 유지. 섹션 내용·아이템 전체 교체. |
 | product | `/admin/looks/{lookId}` | 유지. 룩 내용·이미지·구성 상품 전체 교체. |
 | product | `/admin/size-chart-templates/{templateId}` | 유지. 템플릿·열 전체 교체. |
