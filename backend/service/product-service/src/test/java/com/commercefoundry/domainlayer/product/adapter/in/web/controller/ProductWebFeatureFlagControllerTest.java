@@ -8,6 +8,7 @@ import static org.mockito.BDDMockito.given;
 import com.commercefoundry.domainlayer.category.application.service.processor.CategoryProcessor;
 import com.commercefoundry.domainlayer.product.adapter.in.web.presenter.ProductWebPresenter;
 import com.commercefoundry.domainlayer.product.application.port.out.PriceSourceSnapshotRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductCustomOrderFieldRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductImageRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductOptionRepositoryPort;
@@ -83,6 +84,10 @@ class ProductWebFeatureFlagControllerTest {
 
     @MockitoBean
     private ProductCustomOrderFieldRepositoryPort productCustomOrderFieldRepositoryPort;
+
+    /** 상세 콘텐츠 블록(#810) — 목은 빈 목록을 돌려줘 블록 없는 상세가 된다. */
+    @MockitoBean
+    private ProductContentBlockRepositoryPort productContentBlockRepositoryPort;
 
     /** 가격 정본은 LEGACY 다 — snapshot 포트는 불리지 않는다(#20 B4). */
     @MockitoBean
