@@ -144,6 +144,11 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   중복은 첫 등장 순서로 합치고 `{memberId: String, marketingAgreed: boolean}`만 반환한다. 고객 계정·비활성화 시각 없음·최신 MARKETING 이력 true를 모두 만족해야 true다.
   검증 코드는 `AUTH_154`(목록 없음/비어 있음), `AUTH_155`(100개 초과), `AUTH_156`(null/0/음수 ID), 깨진 JSON/타입 불일치는 기존 `AUTH_100`이다.
   최신 동의 판정은 `created_at desc, id desc`이고 읽기 스냅숏이다. 발송 직전 재확인과 조회 후 철회 경합·채널별 발송 정책은 [마케팅 동의 계약](marketing-consent-guide.md)을 따른다.
+  #230 C2 부터 항목에 `nightAgreed`(야간 광고성 정보 수신)를 **추가**한다 — 마케팅이 false 면 늘 false 이고, 같은 SQL 한 문장에서 읽는다. 모르는 칸을 무시하는 기존 호출자는 그대로 동작한다.
+- 수신 동의 재확인 대상: auth-service `POST /internal/v1/marketing-consents/reconfirm-targets` (#230 C2). 허용 호출자는 operations-service 하나다.
+  본문 `{afterMemberId?, size?}`(기본 0 · 100, 범위 오류 400 `AUTH_164` · `AUTH_165`), 응답 `{members: [{memberId, agreedAt}], nextAfterMemberId}` — 최신 MARKETING 동의가
+  재확인 주기(`auth.marketing-consent.reconfirm-period`, 기본 `P2Y`)보다 오래된 활성 고객을 회원 아이디 오름차순 커서로 준다. **이름 · 이메일 · 전화를 싣지 않는다.**
+  꽉 찬 쪽이면 마지막 아이디가 다음 커서이고 덜 찼으면 null 이다. 안내 발송 · 이미 안내한 회원 거르기는 operations C3 가 한다.
 
 **internal 쓰기 API** 도 같은 자리(`/internal/v1/**`, `@Hidden`, 허용 호출자 `@PreAuthorize`)에 둔다. 아래를 더 지킨다.
 
@@ -343,7 +348,8 @@ return ResponseEntity.ok().body(Response.success(response));
 |-----|------|------|-----------|
 | `POST /api/v1/auth/sign-up` | `permitAll()` | 201 `{memberId}` — 토큰은 주지 않는다(로그인을 따로 한다) | 400 `AUTH_1xx` · 409 `AUTH_002` · 429 `AUTH_041` + `Retry-After` |
 | `GET /api/v1/members/me` | `isAuthenticated()` | 200 `{memberId, email, name, phone, marketingAgreed}` | 401 `SECURITY_001` · 404 `AUTH_003` |
-| `PATCH /api/v1/members/me` | `isAuthenticated()` | 200 바뀐 내 정보 — `{name?, phone?, marketingAgreed?}` 중 보낸 칸만 바꾼다 | 400 `AUTH_1xx` · 404 `AUTH_003` · 409 `AUTH_004` |
+| `PATCH /api/v1/members/me` | `isAuthenticated()` | 200 바뀐 내 정보 — `{name?, phone?, marketingAgreed?}` 중 보낸 칸만 바꾼다. `marketingAgreed:false` 면 야간 수신 동의도 철회된다(#230 C2) | 400 `AUTH_1xx` · 404 `AUTH_003` · 409 `AUTH_004` |
+| `PUT /api/v1/members/me/marketing-consent` (#230 C2) | `isAuthenticated()` | 200 `{marketingAgreed, nightAgreed, changed, processedAt}` — 본문 `{marketing, night}`(둘 다 필수). 바뀐 항목만 동의 이력을 남기고 같은 값이면 `changed:false` · `processedAt:null`. 야간은 마케팅 동의가 있어야 한다 | 400 `AUTH_113` · `AUTH_162` · `AUTH_163` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `POST /api/v1/auth/login` | `permitAll()` | 200 토큰 쌍(아래) · `Cache-Control: no-store` — 본문 `{email, password}` | 400 `AUTH_001` · `AUTH_101` · `AUTH_102` · `AUTH_104` · 429 `AUTH_040` + `Retry-After` · 503 `AUTH_013` |
 | `POST /api/v1/auth/token/reissue` | `permitAll()` | 200 토큰 쌍 · `Cache-Control: no-store` — 본문 `{refreshToken}`. 보낸 refresh 는 회전돼 더 쓰지 않는다 | 401 `AUTH_010`(없음 · 빈 값 포함) · `AUTH_011` · `AUTH_012` · 503 `AUTH_013` |
 | `POST /api/v1/auth/logout` | `isAuthenticated()` | 200 `dataBody: null` — 본문 `{refreshToken?}`(본문 생략 가능). 모르는 · 남의 refresh 여도 access 는 막고 200(멱등) | 401 `SECURITY_001` · 503 `AUTH_013` |
@@ -410,6 +416,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_120~129` | 400 | 배송지 검증 — 별칭 120 · 받는 사람 121 · 연락처 122 · 123(형식) · 국가 124 · 우편번호 125(KR 필수) · 126(형식) · 주소 127 · 길이 128 · 해외 도시 129 |
 | `AUTH_130~153` | 400 | 관리자 · 표시 이름 · 운영자 계정 · OTP 필드 검증 (#6 · #286 · #322 · #193 · #238) — 관리자 로그인 이메일 필수 130 · 254자 131 · 비밀번호 필수 132, 어드민 목록 `page` 133 · `size` 134, 감사 로그 `actorMemberId` 135 · `target` 136, 표시 이름 `ids` 137 · 100개 138 · 양수 139, 운영자 추가 이메일 형식 140 · 비밀번호 10~64자 141 · 비밀번호 형식 142 · 이름 필수 143 · 이름 길이 144 · 현재 비밀번호 필수 145 · 관리자 아이디 양수 146, OTP 코드 필수 147 · 등록 확인 6자리 148 · 해제 · 재발급 · 로그인 2단계 6자리 또는 복구 코드(32자 이하) 149. 로그인 2단계 `challengeToken` 필수는 소셜(150~152) 다음의 153 이다 |
 | `AUTH_159` · `AUTH_160` | 400 | 운영자 계정 (#236 PR-B1) — 159 역할이 없거나 `OWNER` · `MANAGER` · `STAFF` 가 아니다(운영자 추가의 선택 `role` 도 같다, `ADMIN` · `CUSTOMER` · 소문자 거절) · 160 사용 여부(`active`) 없음. 154~158 은 마케팅 동의 · 알림 수신자 internal 조회가 쓴다 |
+| `AUTH_162~165` | 400 | 광고성 정보 수신 동의 (#230 C2) — 162 야간 수신 동의 여부 없음 · 163 마케팅 동의 없이 야간 수신 선택, 재확인 대상 internal 조회의 164 `afterMemberId` 음수 · 165 `size` 1~100 밖 |
 | `AUTH_198` · `AUTH_199` | 400 | 파라미터 타입 불일치(`page=x` · 없는 `role`) · 필수 파라미터 누락 |
 
 코드 대역 — 회원 `001~009` · 토큰 `010~019` · 배송지 `020~029` · 관리자(#6) `030~033` · 관리자 OTP(#238) `034~039` · 시도 제한(#66) `040~049`(OTP 시도 `043` · OTP 잠금 대기 `044` — `045` 동료 OTP 본인 대상 · `046~049` 운영자 계정 관리(#236)는 관리자 대역이 차서 이 대역 끝을 빌려 쓴다), 검증은 회원 `101~115` · 배송지 `120~129` · 관리자(#6) `130~` 이다.
