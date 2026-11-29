@@ -1,0 +1,105 @@
+package com.commercefoundry.domainlayer.conversation.application.service.processor;
+
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationTransitionException;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
+import com.commercefoundry.global.properties.SupportStoreProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Clock;
+import java.util.function.Function;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 고객 · 비회원의 상담원 이관 요청과 취소(#471). 대화 행을 잠근 뒤 판정하고, 전이 저장(@Version)과 전이 기록을 호출자 트랜잭션 하나에 쓴다.
+ *
+ * <p>판정 순서: 소유(남의 대화 404) → 이미 목표 쪽 상태면 무변경 → 표 밖 상태 409 SUPPORT_020 → (요청만) 비회원 플래그 409 SUPPORT_022 → 전이.
+ */
+@Component
+@RequiredArgsConstructor
+@Transactional(propagation = Propagation.MANDATORY)
+public class ConversationHandoffProcessor {
+    private final ConversationRepositoryPort conversations;
+    private final ConversationEventRepositoryPort events;
+    private final SupportStoreProperties store;
+    private final SnowflakeIdGenerator ids;
+    private final Clock clock;
+
+    public ConversationInfo requestForMember(long id, long memberId) {
+        return request(lockForMember(id, memberId), ConversationActorType.CUSTOMER);
+    }
+
+    public ConversationInfo requestForGuest(long id, GuestSessionIdentity guest) {
+        return request(lockForGuest(id, guest), ConversationActorType.GUEST);
+    }
+
+    public ConversationInfo cancelForMember(long id, long memberId) {
+        return cancel(lockForMember(id, memberId), ConversationActorType.CUSTOMER);
+    }
+
+    public ConversationInfo cancelForGuest(long id, GuestSessionIdentity guest) {
+        return cancel(lockForGuest(id, guest), ConversationActorType.GUEST);
+    }
+
+    private ConversationInfo request(Conversation conversation, ConversationActorType actor) {
+        ConversationStatus status = conversation.status();
+        if (status == ConversationStatus.WAITING_AGENT || status == ConversationStatus.HUMAN_ACTIVE) {
+            return ConversationInfo.from(conversation);
+        }
+        if (status != ConversationStatus.AI_ACTIVE) {
+            throw new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        }
+        if (actor == ConversationActorType.GUEST && !store.guestHandoff()) {
+            throw new ConversationException(ConversationErrorCode.GUEST_HANDOFF_DISABLED);
+        }
+        return apply(conversation, current -> current.requestHandoff(actor, HandoffReason.CUSTOMER_REQUEST, clock.instant()));
+    }
+
+    private ConversationInfo cancel(Conversation conversation, ConversationActorType actor) {
+        ConversationStatus status = conversation.status();
+        if (status == ConversationStatus.AI_ACTIVE) {
+            return ConversationInfo.from(conversation);
+        }
+        if (status != ConversationStatus.WAITING_AGENT) {
+            throw new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        }
+        return apply(conversation, current -> current.cancelHandoff(actor, clock.instant()));
+    }
+
+    private ConversationInfo apply(Conversation conversation, Function<Conversation, Conversation.Transition> transition) {
+        Conversation.Transition result;
+        try {
+            result = transition.apply(conversation);
+        } catch (ConversationTransitionException exception) {
+            throw new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        }
+        Conversation saved = conversations.saveAndFlush(result.conversation());
+        events.append(ids.generateId(), result.event());
+        return ConversationInfo.from(saved);
+    }
+
+    private Conversation lockForMember(long id, long memberId) {
+        if (memberId <= 0) {
+            throw new ConversationException(ConversationErrorCode.INVALID_OWNER);
+        }
+        return conversations.findByIdAndMemberIdForUpdate(id, memberId).orElseThrow(ConversationHandoffProcessor::missing);
+    }
+
+    private Conversation lockForGuest(long id, GuestSessionIdentity guest) {
+        return conversations.findByIdAndGuestSessionIdForUpdate(id, guest.id()).orElseThrow(ConversationHandoffProcessor::missing);
+    }
+
+    private static ConversationException missing() {
+        return new ConversationException(ConversationErrorCode.NOT_FOUND);
+    }
+}

@@ -118,15 +118,19 @@
         id bigint not null,
         created_at timestamp(6) with time zone not null,
         updated_at timestamp(6) with time zone not null,
+        assignee_member_id bigint,
         channel varchar(20) not null check ((channel in ('WEB'))),
         guest_session_id bigint,
+        handoff_reason varchar(20) check ((handoff_reason in ('CUSTOMER_REQUEST','AI_DECISION','AI_FAILURE'))),
+        handoff_requested_at timestamp(6) with time zone,
         last_seq bigint not null,
         locale varchar(2) not null check ((locale in ('KO','EN'))),
         member_id bigint,
         status varchar(20) not null check ((status in ('AI_ACTIVE','WAITING_AGENT','HUMAN_ACTIVE','RESOLVED','CLOSED'))),
         version bigint not null,
         primary key (id),
-        constraint ck_support_conversation_state check (id > 0 and last_seq >= 0 and ((member_id is not null and member_id > 0 and guest_session_id is null) or (member_id is null and guest_session_id is not null and guest_session_id > 0)))
+        constraint ck_support_conversation_state check (id > 0 and last_seq >= 0 and ((member_id is not null and member_id > 0 and guest_session_id is null) or (member_id is null and guest_session_id is not null and guest_session_id > 0))),
+        constraint ck_support_conversation_handoff check ((assignee_member_id is null or assignee_member_id > 0) and ((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null)))
     );
 
     comment on table support.support_conversation is
@@ -141,11 +145,20 @@
     comment on column support.support_conversation.updated_at is
         '수정 시각';
 
+    comment on column support.support_conversation.assignee_member_id is
+        '담당 상담원 아이디 (외부 FK: auth-service member.id), 수락 전 null';
+
     comment on column support.support_conversation.channel is
         '상담 채널';
 
     comment on column support.support_conversation.guest_session_id is
         '비회원 세션 아이디 (FK: support_guest_session.id)';
+
+    comment on column support.support_conversation.handoff_reason is
+        '상담원 이관 진입 경로, 이관 전 · 취소 후 null';
+
+    comment on column support.support_conversation.handoff_requested_at is
+        '상담원 이관 요청 시각 (UTC), 이관 사유와 함께 채운다';
 
     comment on column support.support_conversation.last_seq is
         '마지막 메시지 순번, 신규 대화는 0';
@@ -161,6 +174,62 @@
 
     comment on column support.support_conversation.version is
         '낙관적 락 버전';
+
+    create table support.support_conversation_event (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        actor_member_id bigint,
+        actor_type varchar(20) not null check ((actor_type in ('CUSTOMER','GUEST','ADMIN','SYSTEM'))),
+        assignee_member_id bigint,
+        conversation_id bigint not null,
+        from_status varchar(20) not null check ((from_status in ('AI_ACTIVE','WAITING_AGENT','HUMAN_ACTIVE','RESOLVED','CLOSED'))),
+        kind varchar(30) not null check ((kind in ('HANDOFF_REQUESTED','HANDOFF_CANCELLED','ASSIGNED','STATUS_CHANGED'))),
+        occurred_at timestamp(6) with time zone not null,
+        reason varchar(20) check ((reason in ('CUSTOMER_REQUEST','AI_DECISION','AI_FAILURE'))),
+        to_status varchar(20) not null check ((to_status in ('AI_ACTIVE','WAITING_AGENT','HUMAN_ACTIVE','RESOLVED','CLOSED'))),
+        primary key (id),
+        constraint ck_support_conversation_event_state check (id > 0 and conversation_id > 0 and from_status <> to_status and ((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or (actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and ((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and ((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null)))
+    );
+
+    comment on table support.support_conversation_event is
+        '상담 대화 상태 전이 기록 (추가만 한다)';
+
+    comment on column support.support_conversation_event.id is
+        '기록 아이디 (Snowflake)';
+
+    comment on column support.support_conversation_event.created_at is
+        '생성 시각';
+
+    comment on column support.support_conversation_event.updated_at is
+        '수정 시각';
+
+    comment on column support.support_conversation_event.actor_member_id is
+        '바꾼 회원 · 운영자 아이디 (외부 FK: auth-service member.id), 비회원 · 시스템이면 null';
+
+    comment on column support.support_conversation_event.actor_type is
+        '바꾼 주체 유형';
+
+    comment on column support.support_conversation_event.assignee_member_id is
+        '수락으로 정해진 담당 상담원 아이디 (외부 FK: auth-service member.id), 수락 기록에만 있다';
+
+    comment on column support.support_conversation_event.conversation_id is
+        '대화 아이디 (FK: support_conversation.id)';
+
+    comment on column support.support_conversation_event.from_status is
+        '이전 상태';
+
+    comment on column support.support_conversation_event.kind is
+        '전이 종류';
+
+    comment on column support.support_conversation_event.occurred_at is
+        '전이 시각 (UTC)';
+
+    comment on column support.support_conversation_event.reason is
+        '상담원 이관 진입 경로, 이관 요청 기록에만 있다';
+
+    comment on column support.support_conversation_event.to_status is
+        '바뀐 상태';
 
     create table support.support_guest_session (
         id bigint not null,
@@ -258,3 +327,9 @@
 
     create index idx_knowledge_revision_status_valid_from_valid_to_id
        on support.knowledge_revision (status, valid_from, valid_to, id);
+
+    create index idx_support_conversation_status_handoff_requested_at_id
+       on support.support_conversation (status, handoff_requested_at, id);
+
+    create index idx_support_conversation_event_conversation_id_id
+       on support.support_conversation_event (conversation_id, id);

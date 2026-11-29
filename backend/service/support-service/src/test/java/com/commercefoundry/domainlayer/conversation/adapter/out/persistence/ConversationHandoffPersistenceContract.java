@@ -1,0 +1,262 @@
+package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEventEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationWebFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
+import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
+import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.repository.GuestSessionRepository;
+import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
+import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import com.commercefoundry.global.properties.SupportStoreProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Clock;
+import java.time.Instant;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 고객 · 비회원 상담원 이관 요청 · 취소(#471 A1)의 판정 순서, 전이 기록, 같은 트랜잭션 롤백, DB check 를 H2 · PostgreSQL 에서 같이 본다.
+ */
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
+    ConversationMapperImpl.class, ConversationProcessor.class, ConversationInternalFacade.class, ConversationHandoffProcessor.class,
+    ConversationWebFacade.class, ConversationWebPresenter.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class,
+    GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
+    MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
+    ConversationHandoffPersistenceContract.Config.class})
+abstract class ConversationHandoffPersistenceContract {
+    protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
+    protected static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
+    protected static final long MEMBER = 11L;
+    @Autowired ConversationInternalUseCase conversations;
+    @Autowired ConversationMessageInternalUseCase messages;
+    @Autowired ConversationWebUseCase web;
+    @Autowired ConversationRepository repository;
+    @Autowired ConversationEventRepository eventRepository;
+    @Autowired MessageRepository messageRepository;
+    @Autowired GuestSessionRepository guestRepository;
+    @Autowired GuestSessionProcessor guests;
+    @Autowired SupportStoreProperties store;
+    @Autowired PlatformTransactionManager manager;
+    @Autowired Clock clock;
+    protected TransactionTemplate tx;
+
+    @TestConfiguration
+    static class Config {
+        @Bean SnowflakeIdGenerator handoffIds() { return new SnowflakeIdGenerator(1, 1); }
+        @Bean Clock handoffClock() { return mock(Clock.class); }
+        @Bean SupportStoreProperties handoffStore() { return mock(SupportStoreProperties.class); }
+    }
+
+    @BeforeEach
+    void clean() {
+        tx = new TransactionTemplate(manager);
+        tx.executeWithoutResult(status -> {
+            eventRepository.deleteAllInBatch();
+            messageRepository.deleteAllInBatch();
+            repository.deleteAllInBatch();
+            guestRepository.deleteAllInBatch();
+        });
+        when(clock.instant()).thenReturn(NOW);
+        when(store.guestHandoff()).thenReturn(false);
+    }
+
+    @Test
+    void memberRequestRecordsHandoffOnceAndCancelReturnsToAiOnce() {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+
+        assertThat(web.requestHandoff(conversation.id(), MEMBER, null).status()).isEqualTo("WAITING_AGENT");
+        var waiting = repository.findById(conversation.id()).orElseThrow();
+        assertThat(waiting.getHandoffReason()).isEqualTo(HandoffReason.CUSTOMER_REQUEST);
+        assertThat(waiting.getHandoffRequestedAt()).isEqualTo(NOW);
+        assertThat(waiting.getAssigneeMemberId()).isNull();
+        var requested = eventRepository.findByConversationIdOrderByIdAsc(conversation.id());
+        assertThat(requested).singleElement().satisfies(event -> {
+            assertThat(event.getKind()).isEqualTo(ConversationEventKind.HANDOFF_REQUESTED);
+            assertThat(event.getFromStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+            assertThat(event.getToStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.CUSTOMER);
+            assertThat(event.getActorMemberId()).isEqualTo(MEMBER);
+            assertThat(event.getReason()).isEqualTo(HandoffReason.CUSTOMER_REQUEST);
+            assertThat(event.getOccurredAt()).isEqualTo(NOW);
+        });
+
+        // 응답 유실 뒤 재요청: 200 무변경, 기록 · 버전이 늘지 않는다
+        assertThat(web.requestHandoff(conversation.id(), MEMBER, null).status()).isEqualTo("WAITING_AGENT");
+        assertThat(eventRepository.count()).isEqualTo(1);
+        assertThat(repository.findById(conversation.id()).orElseThrow().getVersion()).isEqualTo(waiting.getVersion());
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(30));
+        assertThat(web.cancelHandoff(conversation.id(), MEMBER, null).status()).isEqualTo("AI_ACTIVE");
+        var cancelled = repository.findById(conversation.id()).orElseThrow();
+        assertThat(cancelled.getHandoffReason()).isNull();
+        assertThat(cancelled.getHandoffRequestedAt()).isNull();
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(conversation.id())).hasSize(2).last().satisfies(event -> {
+            assertThat(event.getKind()).isEqualTo(ConversationEventKind.HANDOFF_CANCELLED);
+            assertThat(event.getReason()).isNull();
+            assertThat(event.getOccurredAt()).isEqualTo(NOW.plusSeconds(30));
+        });
+
+        assertThat(web.cancelHandoff(conversation.id(), MEMBER, null).status()).isEqualTo("AI_ACTIVE");
+        assertThat(eventRepository.count()).isEqualTo(2);
+    }
+
+    @Test
+    void ownershipPrecedesStateAndClosedOrAcceptedConversationsRejectChanges() {
+        var member = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        var credential = guests.issue();
+        var guest = conversations.createForGuest(credential.token(), ConversationLocale.KO);
+        setState(member.id(), ConversationStatus.CLOSED);
+
+        failure(() -> web.requestHandoff(member.id(), 12L, null), ConversationErrorCode.NOT_FOUND);
+        failure(() -> web.requestHandoff(member.id(), null, credential.token()), ConversationErrorCode.NOT_FOUND);
+        failure(() -> web.requestHandoff(guest.id(), MEMBER, null), ConversationErrorCode.NOT_FOUND);
+        failure(() -> web.cancelHandoff(member.id(), 12L, null), ConversationErrorCode.NOT_FOUND);
+        failure(() -> web.requestHandoff(member.id(), 0L, null), ConversationErrorCode.INVALID_OWNER);
+
+        for (ConversationStatus terminal : new ConversationStatus[] {ConversationStatus.RESOLVED, ConversationStatus.CLOSED}) {
+            setState(member.id(), terminal);
+            failure(() -> web.requestHandoff(member.id(), MEMBER, null), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+            failure(() -> web.cancelHandoff(member.id(), MEMBER, null), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        }
+
+        // 상담원이 이미 수락한 대화: 이관 재요청은 무변경 200, 취소는 거절한다
+        setState(member.id(), ConversationStatus.HUMAN_ACTIVE);
+        assertThat(web.requestHandoff(member.id(), MEMBER, null).status()).isEqualTo("HUMAN_ACTIVE");
+        failure(() -> web.cancelHandoff(member.id(), MEMBER, null), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        assertThat(eventRepository.count()).isZero();
+    }
+
+    @Test
+    void guestFlagBlocksOnlyHandoffEntry() {
+        var credential = guests.issue();
+        var guest = conversations.createForGuest(credential.token(), ConversationLocale.KO);
+
+        failure(() -> web.requestHandoff(guest.id(), null, credential.token()), ConversationErrorCode.GUEST_HANDOFF_DISABLED);
+        assertThat(repository.findById(guest.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+
+        when(store.guestHandoff()).thenReturn(true);
+        assertThat(web.requestHandoff(guest.id(), null, credential.token()).status()).isEqualTo("WAITING_AGENT");
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(guest.id())).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.GUEST);
+            assertThat(event.getActorMemberId()).isNull();
+        });
+
+        // 플래그가 꺼져도 이미 이관된 대화는 소유자가 계속 쓰고, 취소할 수 있다
+        when(store.guestHandoff()).thenReturn(false);
+        assertThat(messages.appendForGuest(guest.id(), credential.token(), KEY, "hello").seq()).isEqualTo(1);
+        assertThat(web.requestHandoff(guest.id(), null, credential.token()).status()).isEqualTo("WAITING_AGENT");
+        assertThat(web.cancelHandoff(guest.id(), null, credential.token()).status()).isEqualTo("AI_ACTIVE");
+        assertThat(eventRepository.count()).isEqualTo(2);
+    }
+
+    @Test
+    void callerRollbackUndoesTransitionAndEventTogether() {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        var before = repository.findById(conversation.id()).orElseThrow();
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+            web.requestHandoff(conversation.id(), MEMBER, null);
+            throw new IllegalStateException("rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        var after = repository.findById(conversation.id()).orElseThrow();
+        assertThat(after.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(after.getHandoffReason()).isNull();
+        assertThat(after.getVersion()).isEqualTo(before.getVersion());
+        assertThat(eventRepository.count()).isZero();
+    }
+
+    @Test
+    void databaseChecksRejectInconsistentHandoffAndEventRows() {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        var current = repository.findById(conversation.id()).orElseThrow();
+        invalid(() -> repository.saveAndFlush(conversationRow(current, ConversationStatus.WAITING_AGENT, null, HandoffReason.CUSTOMER_REQUEST, null)));
+        invalid(() -> repository.saveAndFlush(conversationRow(current, ConversationStatus.WAITING_AGENT, null, null, NOW)));
+        invalid(() -> repository.saveAndFlush(conversationRow(current, ConversationStatus.HUMAN_ACTIVE, 0L, null, null)));
+
+        long id = conversation.id();
+        invalid(() -> eventRepository.saveAndFlush(event(1, id, ConversationEventKind.HANDOFF_REQUESTED, ConversationActorType.CUSTOMER, MEMBER, null, null)));
+        invalid(() -> eventRepository.saveAndFlush(event(2, id, ConversationEventKind.HANDOFF_CANCELLED, ConversationActorType.CUSTOMER, MEMBER, null,
+            HandoffReason.CUSTOMER_REQUEST)));
+        invalid(() -> eventRepository.saveAndFlush(event(3, id, ConversationEventKind.HANDOFF_REQUESTED, ConversationActorType.ADMIN, null, null,
+            HandoffReason.AI_DECISION)));
+        invalid(() -> eventRepository.saveAndFlush(event(4, id, ConversationEventKind.HANDOFF_REQUESTED, ConversationActorType.GUEST, MEMBER, null,
+            HandoffReason.CUSTOMER_REQUEST)));
+        invalid(() -> eventRepository.saveAndFlush(event(5, id, ConversationEventKind.STATUS_CHANGED, ConversationActorType.ADMIN, 77L, 77L, null)));
+        invalid(() -> eventRepository.saveAndFlush(event(6, id, ConversationEventKind.ASSIGNED, ConversationActorType.ADMIN, 77L, null, null)));
+        tx.executeWithoutResult(status -> eventRepository.saveAndFlush(event(7, id, ConversationEventKind.HANDOFF_REQUESTED, ConversationActorType.CUSTOMER,
+            MEMBER, null, HandoffReason.CUSTOMER_REQUEST)));
+        assertThat(eventRepository.count()).isEqualTo(1);
+    }
+
+    protected void setState(long id, ConversationStatus state) {
+        tx.executeWithoutResult(status -> {
+            var current = repository.findById(id).orElseThrow();
+            repository.saveAndFlush(conversationRow(current, state, current.getAssigneeMemberId(), current.getHandoffReason(),
+                current.getHandoffRequestedAt()));
+        });
+    }
+
+    protected void failure(Runnable operation, ConversationErrorCode code) {
+        assertThatThrownBy(operation::run).isInstanceOfSatisfying(ConversationException.class, error -> {
+            assertThat(error.getErrorCode()).isEqualTo(code);
+            assertThat(error.getCause()).isNull();
+        });
+    }
+
+    private void invalid(Runnable write) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> write.run())).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    private static ConversationEntity conversationRow(ConversationEntity current, ConversationStatus state, Long assignee, HandoffReason reason,
+                                                      Instant requestedAt) {
+        return ConversationEntity.builder().id(current.getId()).memberId(current.getMemberId()).guestSessionId(current.getGuestSessionId())
+            .locale(current.getLocale()).channel(current.getChannel()).status(state).lastSeq(current.getLastSeq()).version(current.getVersion())
+            .assigneeMemberId(assignee).handoffReason(reason).handoffRequestedAt(requestedAt).build();
+    }
+
+    private static ConversationEventEntity event(long id, long conversationId, ConversationEventKind kind, ConversationActorType actor, Long actorMember,
+                                                 Long assignee, HandoffReason reason) {
+        return ConversationEventEntity.builder().id(id).conversationId(conversationId).kind(kind).fromStatus(ConversationStatus.AI_ACTIVE)
+            .toStatus(ConversationStatus.WAITING_AGENT).actorType(actor).actorMemberId(actorMember).assigneeMemberId(assignee).reason(reason)
+            .occurredAt(NOW).build();
+    }
+}

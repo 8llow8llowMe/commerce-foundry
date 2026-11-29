@@ -140,6 +140,39 @@ class ConversationWebTest {
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_112"));
     }
 
+    @Test
+    void handoffAndCancelAreIdempotentOwnerOnlyAndGuestEntryFollowsTheFlag() throws Exception {
+        long id = conversations.createForMember(TestTokens.MEMBER_ID, ConversationLocale.KO).id();
+        String auth = bearer(TestTokens.MEMBER_ID, MemberRole.CUSTOMER);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post(path(id) + "/handoff").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.dataBody.id").value(String.valueOf(id))).andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"));
+        }
+        String other = bearer(TestTokens.MEMBER_ID + 1, MemberRole.CUSTOMER);
+        mvc.perform(post(path(id) + "/handoff").header("Authorization", other))
+            .andExpect(status().isNotFound()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_010"));
+        mvc.perform(post(path(id) + "/handoff/cancel").header("Authorization", other)).andExpect(status().isNotFound());
+        for (MemberRole role : MemberRole.OPERATOR_ROLES) {
+            mvc.perform(post(path(id) + "/handoff").header("Authorization", bearer(TestTokens.MEMBER_ID, role))).andExpect(status().isForbidden());
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post(path(id) + "/handoff/cancel").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value("AI_ACTIVE"));
+        }
+
+        // 기본 설정은 비회원 상담원 연결이 꺼져 있다 (store.support.guest-handoff)
+        var guest = guests.issue();
+        long guestConversation = conversations.createForGuest(guest.token(), ConversationLocale.KO).id();
+        mvc.perform(post(path(guestConversation) + "/handoff")).andExpect(status().isUnauthorized());
+        mvc.perform(post(path(guestConversation) + "/handoff").header("X-Support-Guest-Token", guests.issue().token()))
+            .andExpect(status().isNotFound());
+        mvc.perform(post(path(guestConversation) + "/handoff").header("X-Support-Guest-Token", guest.token()))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_022"));
+        mvc.perform(post(path(guestConversation) + "/handoff/cancel").header("X-Support-Guest-Token", guest.token()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value("AI_ACTIVE"));
+    }
+
     private static String path(long id) { return "/api/v1/support/conversations/" + id; }
     private static String bearer(long id, MemberRole role) {
         return "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(id, role).tokenValue();
