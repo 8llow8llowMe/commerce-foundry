@@ -26,7 +26,9 @@ public class PaymentSettlementSchemaGuard implements SmartInitializingSingleton 
         new RequiredTable("payment.settlement_day", List.of("id", "sold_date", "status", "item_count", "pg_amount_total", "fee_total", "pay_out_total",
             "currency", "mismatch_count", "collected_at", "reconciled_at", "run_id", "run_started_at", "created_at", "updated_at", "version")),
         new RequiredTable("payment.settlement_mismatch", List.of("id", "sold_date", "payment_key", "payment_id", "type", "status", "resolution",
-            "expected_amount", "actual_amount", "currency", "detected_at", "resolved_at", "created_at", "updated_at", "version"))
+            "resolved_by", "resolution_note", "expected_amount", "actual_amount", "currency", "detected_at", "resolved_at", "created_at", "updated_at", "version")),
+        new RequiredTable("payment.settlement_mismatch_resolution", List.of("id", "mismatch_id", "resolved_by", "note", "expected_amount", "actual_amount",
+            "currency", "resolved_at", "created_at", "updated_at"))
     );
 
     private final DataSource dataSource;
@@ -45,7 +47,8 @@ public class PaymentSettlementSchemaGuard implements SmartInitializingSingleton 
         List<String> missing = missingTables();
         if (!missing.isEmpty()) {
             throw new IllegalStateException("정산 대사(payment.settlement.enabled)가 켜져 있는데 정산 테이블 또는 칼럼이 없습니다: " + String.join(", ", missing)
-                + " — 운영 DDL(payment-schema.sql 의 pg_settlement_item · settlement_day · settlement_mismatch)을 먼저 적용하세요 (coding-conventions.md §9-8)");
+                + " — 운영 DDL(payment-schema.sql 의 pg_settlement_item · settlement_day · settlement_mismatch · settlement_mismatch_resolution)을 먼저 적용하세요 "
+                + "(coding-conventions.md §9-8)");
         }
     }
 

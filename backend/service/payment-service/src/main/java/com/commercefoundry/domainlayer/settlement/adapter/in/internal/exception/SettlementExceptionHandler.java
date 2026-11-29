@@ -20,13 +20,14 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
- * 정산 컨트롤러(internal 대사 · 어드민 조회 #219 PR3a)의 업무 · 요청 검증 오류를 {@code Response.fail} 봉투로 바꾼다. 범위는 settlement 패키지 전체라 어드민 진입도 덮는다 —
+ * 정산 컨트롤러(internal 대사 · 어드민 조회 #219 PR3a · 어드민 직접 해소 PR3b)의 업무 · 요청 검증 오류를 {@code Response.fail} 봉투로 바꾼다. 범위는 settlement 패키지 전체라 어드민 진입도 덮는다 —
  * payment 의 요청 검증 advice({@code PaymentExceptionHandler}, 범위 {@code domainlayer.payment})와 같은 컨트롤러를 두고 겹치지 않는다. 폴백 코드(깨진 JSON · 형식 오류)는
  * 서비스 공용 {@code PAYMENT_100} 이다 ({@code coding-conventions.md} §8-2).
  *
  * <p>{@code Exception} · {@code RuntimeException} 을 통째로 잡지 않는다 — {@code @PreAuthorize} 거부는 security-core advice 가 받는다.
  * 대사 트랜잭션 시간 초과(Spring {@code QueryTimeoutException} · {@code TransactionTimedOutException})는 Facade 가 {@code SETTLEMENT_004}(503, 재시도 가능)로 번역해
- * 올리므로 여기서 따로 받지 않는다. 5xx 로그는 코드와 원인 타입만 남긴다(원인 메시지 · 결제키를 남기지 않는다).
+ * 올리므로 여기서 따로 받지 않는다. 5xx 로그는 코드와 원인 타입만 남긴다(원인 메시지 · 결제키를 남기지 않는다). 직접 해소 본문(해소 사유)은 자유 입력이라 어떤 로그에도 싣지 않는다 —
+ * 이 핸들러는 요청 본문 · 거부된 값을 로그에 남기지 않는다.
  */
 @Slf4j
 @RestControllerAdvice(basePackages = "com.commercefoundry.domainlayer.settlement")

@@ -22,7 +22,7 @@ public class SettlementAdminPresenter {
     }
 
     public PageResponse<SettlementMismatchAdminItem> toMismatchPage(Page<SettlementMismatchAdminInfo> page) {
-        return PageResponse.of(page).map(SettlementAdminPresenter::toMismatchItem);
+        return PageResponse.of(page).map(this::toMismatchItem);
     }
 
     private static SettlementDayAdminItem toDayItem(SettlementDayAdminInfo info) {
@@ -32,11 +32,12 @@ public class SettlementAdminPresenter {
             info.reconciledAt());
     }
 
-    private static SettlementMismatchAdminItem toMismatchItem(SettlementMismatchAdminInfo info) {
+    /** 불일치 한 건 — 목록 항목과 직접 해소 응답이 같은 모양이다. 해소한 관리자 아이디는 싣지 않는다(Info 에도 없다). */
+    public SettlementMismatchAdminItem toMismatchItem(SettlementMismatchAdminInfo info) {
         String currency = info.currency().name();
         return new SettlementMismatchAdminItem(String.valueOf(info.mismatchId()), info.soldDate(), info.maskedPaymentKey(),
             info.paymentId() == null ? null : String.valueOf(info.paymentId()), info.type().toMetadata(), info.status().toMetadata(),
             info.resolution() == null ? null : info.resolution().toMetadata(), MoneyItem.of(info.expectedAmount(), currency),
-            MoneyItem.of(info.actualAmount(), currency), info.detectedAt(), info.resolvedAt());
+            MoneyItem.of(info.actualAmount(), currency), info.detectedAt(), info.resolvedAt(), info.resolutionNote());
     }
 }

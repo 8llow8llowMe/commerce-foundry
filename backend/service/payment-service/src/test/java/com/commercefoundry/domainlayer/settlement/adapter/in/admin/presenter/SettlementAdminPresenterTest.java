@@ -13,8 +13,10 @@ import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatc
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchType;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import java.lang.reflect.RecordComponent;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -52,9 +54,9 @@ class SettlementAdminPresenterTest {
     void mismatchItemStringifiesIdsAndKeepsMaskedKey() {
         SettlementMismatchAdminInfo resolved = new SettlementMismatchAdminInfo(4_611_686_018_427_387_904L, SOLD_DATE, "tgen_abc***", 4_611_686_018_427_387_905L,
             SettlementMismatchType.CANCEL_TOTAL, SettlementMismatchStatus.RESOLVED, SettlementMismatchResolution.AUTO_CLEARED, 29_000, -29_000, CurrencyCode.KRW,
-            AT, AT.plusSeconds(60));
+            AT, AT.plusSeconds(60), null);
         SettlementMismatchAdminInfo open = new SettlementMismatchAdminInfo(2L, SOLD_DATE, "***", null, SettlementMismatchType.MISSING_IN_LEDGER,
-            SettlementMismatchStatus.OPEN, null, 0, 5_000, CurrencyCode.KRW, AT, null);
+            SettlementMismatchStatus.OPEN, null, 0, 5_000, CurrencyCode.KRW, AT, null, null);
 
         PageResponse<SettlementMismatchAdminItem> page = presenter.toMismatchPage(new PageImpl<>(List.of(resolved, open), PageRequest.of(2, 2), 6));
 
@@ -75,5 +77,24 @@ class SettlementAdminPresenterTest {
         assertThat(second.paymentId()).isNull();
         assertThat(second.resolution()).isNull();
         assertThat(second.resolvedAt()).isNull();
+        assertThat(first.resolutionNote()).isNull();
+        assertThat(second.resolutionNote()).isNull();
+    }
+
+    @Test
+    @DisplayName("직접 해소(MANUAL)한 불일치는 해소 방법을 운영자 언어로 · 사유를 그대로 싣고, 해소한 관리자 아이디 칸은 없다 (#219 PR3b)")
+    void manualResolutionCarriesNoteAndNoAdminId() {
+        SettlementMismatchAdminInfo manual = new SettlementMismatchAdminInfo(7L, SOLD_DATE, "tgen_abc***", 9L, SettlementMismatchType.AMOUNT,
+            SettlementMismatchStatus.RESOLVED, SettlementMismatchResolution.MANUAL, 129_000, 100_000, CurrencyCode.KRW, AT, AT.plusSeconds(60), "PG 정산서 확인");
+
+        SettlementMismatchAdminItem item = presenter.toMismatchItem(manual);
+
+        assertThat(item.mismatchId()).isEqualTo("7");
+        assertThat(item.resolution().code()).isEqualTo("MANUAL");
+        assertThat(item.resolution().name()).isEqualTo("직접 확인 후 해소");
+        assertThat(item.resolutionNote()).isEqualTo("PG 정산서 확인");
+        assertThat(item.resolvedAt()).isEqualTo(AT.plusSeconds(60));
+        assertThat(Arrays.stream(SettlementMismatchAdminItem.class.getRecordComponents()).map(RecordComponent::getName))
+            .doesNotContain("resolvedBy", "adminMemberId");
     }
 }

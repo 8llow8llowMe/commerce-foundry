@@ -166,6 +166,88 @@ class SettlementReconcileProcessorTest {
     }
 
     @Test
+    @DisplayName("자동 해소했던 불일치가 같은 금액으로 다시 어긋나도 다시 연다 — 같은 금액 유지는 직접 해소(MANUAL)만의 규칙이다 (#219 PR3b 회귀)")
+    void autoClearedReopensEvenWithSameAmounts() {
+        List<PaymentLedgerEntry> ledger = List.of(krw(9_000_000_002L, "tgen_amount_0002", 129_000, 0));
+        collect(approval("tgen_amount_0002", "tx-2", 100_000));
+        run(ledger, TODAY);
+        long id = mismatches.rows.keySet().iterator().next();
+        collect(approval("tgen_amount_0002", "tx-2", 129_000));
+        run(ledger, TODAY);
+        assertThat(mismatches.rows.get(id).resolution()).isEqualTo(SettlementMismatchResolution.AUTO_CLEARED);
+
+        collect(approval("tgen_amount_0002", "tx-2", 100_000));
+        SettlementReconcileInfo reopened = run(ledger, TODAY);
+
+        assertThat(mismatches.rows.get(id).status()).isEqualTo(SettlementMismatchStatus.OPEN);
+        assertThat(reopened.newMismatchCount()).isEqualTo(1);
+        assertThat(reopened.mismatchCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("운영자가 직접 닫은 불일치는 기대 · 실제 금액이 해소 때와 같으면 그대로 둔다 — 저장 · 새 불일치로 세지 않고 미해결 수에도 넣지 않는다 (#219 PR3b)")
+    void manualResolutionIsKeptWhenAmountsUnchanged() {
+        List<PaymentLedgerEntry> ledger = List.of(krw(9_000_000_002L, "tgen_amount_0002", 129_000, 0));
+        collect(approval("tgen_amount_0002", "tx-2", 100_000));
+        run(ledger, TODAY);
+        long id = mismatches.rows.keySet().iterator().next();
+        SettlementMismatch resolved = mismatches.rows.get(id).resolveManually(9_001L, "PG 정산서 확인", NOW);
+        mismatches.rows.put(id, resolved);
+
+        collect(approval("tgen_amount_0002", "tx-2", 100_000));
+        SettlementReconcileInfo kept = run(ledger, TODAY);
+
+        assertThat(mismatches.rows.get(id)).as("저장하지 않았다 — 같은 객체가 그대로 있다").isSameAs(resolved);
+        assertThat(mismatches.saveAllCalls).as("바뀐 것이 없어 저장 호출도 없다").isEqualTo(1);
+        assertThat(kept.newMismatchCount()).isZero();
+        assertThat(kept.mismatchCount()).isZero();
+        assertThat(kept.autoClearedCount()).isZero();
+        assertThat(days.rows.get(SOLD_DATE).mismatchCount()).isZero();
+        assertThat(days.rows.get(SOLD_DATE).status()).isEqualTo(SettlementDayStatus.RECONCILED);
+    }
+
+    @Test
+    @DisplayName("운영자가 직접 닫은 불일치는 PG 가 이제 맞아도(자동 해소 판정) 그대로 닫혀 있다 — 해소 방법이 AUTO_CLEARED 로 바뀌지 않는다")
+    void manualResolutionStaysWhenPgNowMatches() {
+        List<PaymentLedgerEntry> ledger = List.of(krw(9_000_000_002L, "tgen_amount_0002", 129_000, 0));
+        collect(approval("tgen_amount_0002", "tx-2", 100_000));
+        run(ledger, TODAY);
+        long id = mismatches.rows.keySet().iterator().next();
+        SettlementMismatch resolved = mismatches.rows.get(id).resolveManually(9_001L, "PG 정산서 확인", NOW);
+        mismatches.rows.put(id, resolved);
+
+        collect(approval("tgen_amount_0002", "tx-2", 129_000));
+        SettlementReconcileInfo info = run(ledger, TODAY);
+
+        assertThat(mismatches.rows.get(id)).isSameAs(resolved);
+        assertThat(info.autoClearedCount()).isZero();
+        assertThat(info.mismatchCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("운영자가 직접 닫은 불일치의 금액이 바뀌면 다시 열고 새 불일치로 센다 — 알림 대상이며 해소한 관리자 · 사유는 비운다 (#219 PR3b)")
+    void manualResolutionReopensWhenAmountsChange() {
+        List<PaymentLedgerEntry> ledger = List.of(krw(9_000_000_002L, "tgen_amount_0002", 129_000, 0));
+        collect(approval("tgen_amount_0002", "tx-2", 100_000));
+        run(ledger, TODAY);
+        long id = mismatches.rows.keySet().iterator().next();
+        mismatches.rows.put(id, mismatches.rows.get(id).resolveManually(9_001L, "PG 정산서 확인", NOW));
+
+        collect(approval("tgen_amount_0002", "tx-2", 90_000));
+        SettlementReconcileInfo reopened = run(ledger, TODAY);
+
+        SettlementMismatch row = mismatches.rows.get(id);
+        assertThat(mismatches.rows).hasSize(1);
+        assertThat(row.status()).isEqualTo(SettlementMismatchStatus.OPEN);
+        assertThat(row.resolution()).isNull();
+        assertThat(row.resolvedBy()).isNull();
+        assertThat(row.resolutionNote()).isNull();
+        assertThat(row.actualAmount()).isEqualTo(90_000);
+        assertThat(reopened.newMismatchCount()).isEqualTo(1);
+        assertThat(reopened.mismatchCount()).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("부분 취소가 다른 날 수집돼도 결제키 누계로 맞으면 불일치가 없다")
     void partialCancelOnOtherDayMatches() {
         items.upsertAll(List.of(cancel("tgen_partial_0004", "tx-c1", 29_000, SOLD_DATE.plusDays(1))), NOW);
@@ -425,6 +507,7 @@ class SettlementReconcileProcessorTest {
     static final class FakeMismatches implements SettlementMismatchRepositoryPort {
 
         final Map<Long, SettlementMismatch> rows = new LinkedHashMap<>();
+        int saveAllCalls;
 
         List<SettlementMismatch> open() {
             return rows.values().stream().filter(SettlementMismatch::isOpen).toList();
@@ -437,13 +520,15 @@ class SettlementReconcileProcessorTest {
 
         @Override
         public List<SettlementMismatch> saveAll(Collection<SettlementMismatch> changed) {
+            saveAllCalls++;
             Set<String> uniqueKeys = new HashSet<>();
             List<SettlementMismatch> saved = new ArrayList<>();
             for (SettlementMismatch mismatch : changed) {
                 assertThat(uniqueKeys.add(mismatch.paymentKey() + "|" + mismatch.type())).as("한 번의 저장에 같은 (결제키, 종류)가 둘").isTrue();
                 SettlementMismatch stored = new SettlementMismatch(mismatch.id(), mismatch.soldDate(), mismatch.paymentKey(), mismatch.paymentId(),
                     mismatch.type(), mismatch.status(), mismatch.resolution(), mismatch.expectedAmount(), mismatch.actualAmount(), mismatch.currency(),
-                    mismatch.detectedAt(), mismatch.resolvedAt(), mismatch.version() == null ? 0L : mismatch.version() + 1);
+                    mismatch.detectedAt(), mismatch.resolvedAt(), mismatch.resolvedBy(), mismatch.resolutionNote(),
+                    mismatch.version() == null ? 0L : mismatch.version() + 1);
                 rows.put(stored.id(), stored);
                 saved.add(stored);
             }

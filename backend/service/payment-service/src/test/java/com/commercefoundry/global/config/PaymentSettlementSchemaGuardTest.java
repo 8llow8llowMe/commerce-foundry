@@ -18,7 +18,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /**
- * 정산 테이블 기동 가드 (#219) — 정산 대사를 켰으면 {@code pg_settlement_item} · {@code settlement_day} · {@code settlement_mismatch} 와 엔티티 칼럼이 없을 때 기동을 멈춘다.
+ * 정산 테이블 기동 가드 (#219) — 정산 대사를 켰으면 {@code pg_settlement_item} · {@code settlement_day} · {@code settlement_mismatch} ·
+ * {@code settlement_mismatch_resolution}(PR3b) 와 엔티티 칼럼이 없을 때 기동을 멈춘다.
  * H2(PostgreSQL 모드) 인메모리 DB 로 본다 ({@code PaymentOutboxSchemaGuardTest} 선례).
  */
 class PaymentSettlementSchemaGuardTest {
@@ -28,7 +29,7 @@ class PaymentSettlementSchemaGuardTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner().withUserConfiguration(GuardTestConfig.class);
 
     @Test
-    @DisplayName("켜져 있고 세 테이블 · 칼럼이 모두 있으면 기동한다")
+    @DisplayName("켜져 있고 네 테이블 · 칼럼이 모두 있으면 기동한다")
     void startsWhenSchemaExists() {
         runner.withPropertyValues("payment.settlement.enabled=true")
             .run(context -> assertThat(context).hasNotFailed().hasSingleBean(PaymentSettlementSchemaGuard.class));
@@ -44,7 +45,25 @@ class PaymentSettlementSchemaGuardTest {
         runner.withPropertyValues("payment.settlement.enabled=true", "test.create=false")
             .run(context -> assertThat(context).hasFailed().getFailure()
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("없습니다: payment.pg_settlement_item, payment.settlement_day, payment.settlement_mismatch —"));
+                .hasMessageContaining("없습니다: payment.pg_settlement_item, payment.settlement_day, payment.settlement_mismatch, "
+                    + "payment.settlement_mismatch_resolution —"));
+        runner.withPropertyValues("payment.settlement.enabled=true", "test.omit-table=payment.settlement_mismatch_resolution")
+            .run(context -> assertThat(context).hasFailed().getFailure()
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("없습니다: payment.settlement_mismatch_resolution —"));
+    }
+
+    @Test
+    @DisplayName("PR3b 이전 스키마(settlement_mismatch 에 resolved_by · resolution_note 없음)면 기동을 멈춘다 — 운영 DDL 을 먼저 적용하라는 뜻이다")
+    void failsWhenResolutionColumnsMissing() {
+        runner.withPropertyValues("payment.settlement.enabled=true", "test.omit-column=payment.settlement_mismatch.resolved_by")
+            .run(context -> assertThat(context).hasFailed().getFailure()
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("없습니다: payment.settlement_mismatch —"));
+        runner.withPropertyValues("payment.settlement.enabled=true", "test.omit-column=payment.settlement_mismatch.resolution_note")
+            .run(context -> assertThat(context).hasFailed().getFailure()
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("없습니다: payment.settlement_mismatch —"));
     }
 
     @Test
