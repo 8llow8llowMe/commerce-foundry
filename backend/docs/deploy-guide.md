@@ -700,3 +700,14 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 
 - 적용 뒤 #691 스크립트를 다시 돌리지 않는다. 돌려도 자기 점검이 `P0001` 로 막아 6값이 남는다.
 - 외부 확인 환불 행이 한 건이라도 생기면 이전 payment-service 로 롤백하지 않는다. 기록 명령(internal `.../external-refund`)과 order 의 호출은 payment-service 모든 인스턴스가 새 버전이 된 뒤에 켠다.
+
+### 결제수단 부분 취소 가능 여부 배포 (#684 PR-3b)
+
+새 payment-service 기동 **전**(dev 포함)에 `service/payment-service/src/test/resources/ddl/payment-partial-cancelable.sql`로 `payment.payment.partial_cancelable`
+(boolean, null 허용)을 더한다 — 근거 · 값 규칙은 [`payment-guide.md`](payment-guide.md) "부분 취소 가능 여부".
+
+- **반드시 앱보다 먼저 적용한다.** prod 는 `ddl-auto=none` 이라 칸이 없어도 기동은 되지만, 엔티티가 이 칸을 읽고 써서 결제 행 조회 · 저장이 전부 실패한다 — 배포 순간 진행 중이던 승인은 PG 가 승인해도
+  `DONE` 을 저장하지 못해 복구 스케줄러가 정리할 때까지 미결로 남는다.
+- `add column ... boolean`(기본값 없음)은 메타데이터만 바꾸고 `lock_timeout` 이 걸려 있어 쓰기를 오래 막지 않는다. 기존 행은 백필하지 않는다(null = 부분 취소 불가).
+- payment · order 배포 순서는 무관하다 — 옛 order 는 internal 응답의 새 칸을 무시하고, 새 order 는 칸이 없으면 null(불가)로 본다.
+- 이전 payment-service 로 롤백해도 칸은 남겨 둔다(옛 버전은 이 칸을 읽지 않는다).
