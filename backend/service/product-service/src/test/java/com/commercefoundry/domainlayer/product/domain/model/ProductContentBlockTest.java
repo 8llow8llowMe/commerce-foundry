@@ -94,9 +94,12 @@ class ProductContentBlockTest {
         var thumbnail = new ProductImage(13, PRODUCT_ID, ImageType.THUMBNAIL, "https://cdn.example.com/13.jpg", 600, 800, "t", 0, null);
         var video = new ProductImage(14, PRODUCT_ID, ImageType.VIDEO, "https://cdn.example.com/14.mp4", 1080, 1920, "v", 1, "https://cdn.example.com/14.jpg");
         var foreign = new ProductImage(15, PRODUCT_ID + 1, ImageType.GALLERY, "https://cdn.example.com/15.jpg", 600, 800, "f", 1, null);
-        var picked = block(ProductContentBlockType.CRAFT, null, List.of(12L, 13L, 14L, 15L, 99L, 11L));
+        // 블록 이미지는 4개까지라 대표 · 영상과 다른 상품 · 지워진 아이디를 두 블록으로 나눠 본다
+        var picked = block(ProductContentBlockType.CRAFT, null, List.of(12L, 13L, 14L, 11L));
+        var gone = block(ProductContentBlockType.CRAFT, null, List.of(15L, 99L));
 
         assertThat(picked.imagesFrom(List.of(gallery1, gallery2, thumbnail, video, foreign))).containsExactly(gallery2, gallery1);
+        assertThat(gone.imagesFrom(List.of(gallery1, gallery2, thumbnail, video, foreign))).isEmpty();
         assertThat(picked.imagesFrom(List.of())).isEmpty();
         assertThat(block(ProductContentBlockType.CRAFT, null, List.of()).imagesFrom(List.of(gallery1))).isEmpty();
     }

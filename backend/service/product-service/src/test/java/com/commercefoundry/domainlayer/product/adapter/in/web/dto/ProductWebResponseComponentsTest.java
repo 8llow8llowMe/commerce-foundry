@@ -6,6 +6,8 @@ import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CategoryP
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderFieldItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.PreorderItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductContentBlockFitItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductContentBlockItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductImageItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductOptionGroupItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductOptionValueItem;
@@ -48,7 +50,8 @@ class ProductWebResponseComponentsTest {
     private static final Map<Class<?>, List<String>> ALLOWED = Map.ofEntries(
         Map.entry(ProductDetailResponse.class, List.of(
             "productId", "name", "summary", "categoryPath", "thumbnail", "images", "descriptionHtml",
-            "salePrice", "listPrice", "discountRate", "saleStatus", "maxQuantityPerOrder", "optionGroups", "skus", "customOrder", "preorder"
+            "salePrice", "listPrice", "discountRate", "saleStatus", "maxQuantityPerOrder", "optionGroups", "skus", "customOrder", "preorder",
+            "contentBlocks"
         )),
         Map.entry(ProductListItemResponse.class, List.of(
             "productId", "name", "thumbnail", "hoverImage", "salePrice", "listPrice", "discountRate", "hasOptionSurcharge", "saleStatus",
@@ -62,7 +65,10 @@ class ProductWebResponseComponentsTest {
         Map.entry(CategoryPathItem.class, List.of("categoryId", "name")),
         Map.entry(CustomOrderItem.class, List.of("notice", "leadTimeDays", "fields")),
         Map.entry(CustomOrderFieldItem.class, List.of("fieldKey", "label", "inputType", "unit", "required", "min", "max", "step", "helpText")),
-        Map.entry(PreorderItem.class, List.of("expectedShipDate"))
+        Map.entry(PreorderItem.class, List.of("expectedShipDate")),
+        // 상세 콘텐츠 블록 (#810, api-design-guide §2-21) — 고른 언어의 문구 하나씩만 낸다(영문 칸 · 블록 아이디 · 순서 번호는 어드민 전용)
+        Map.entry(ProductContentBlockItem.class, List.of("type", "title", "bodyHtml", "images", "fit")),
+        Map.entry(ProductContentBlockFitItem.class, List.of("modelHeightCm", "wornSize", "note"))
     );
 
     static Stream<Arguments> customerRecords() {
