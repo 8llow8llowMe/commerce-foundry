@@ -1,6 +1,7 @@
 package com.commercefoundry.security.resourceserver;
 
 import com.commercefoundry.common.log.LogPathMask;
+import com.commercefoundry.security.audit.AdminAccessDeniedAudit;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.error.SecurityErrorEnvelope;
 import com.commercefoundry.security.error.SecurityErrorResolver;
@@ -36,17 +37,26 @@ public final class SecurityErrorResponder implements AuthenticationEntryPoint, A
     private final SecurityErrorEnvelope envelope;
     private final Function<AuthenticationException, SecurityErrorCode> authenticationFailureCode;
     private final boolean serviceAuthentication;
+    /** 운영자 권한 거부 감사 (#236). {@code null} 이면 감사하지 않는다(서비스 간 인증 체인 — 회원 토큰이 오지 않는다). */
+    private final AdminAccessDeniedAudit accessDeniedAudit;
 
+    /** 감사 없는 사용자 체인 응답기 — 시험용. 실제 체인은 {@link #SecurityErrorResponder(SecurityErrorEnvelope, AdminAccessDeniedAudit)} 다. */
     public SecurityErrorResponder(SecurityErrorEnvelope envelope) {
-        this(envelope, SecurityErrorResolver::resolve, false);
+        this(envelope, SecurityErrorResolver::resolve, false, null);
+    }
+
+    public SecurityErrorResponder(SecurityErrorEnvelope envelope, AdminAccessDeniedAudit accessDeniedAudit) {
+        this(envelope, SecurityErrorResolver::resolve, false, accessDeniedAudit);
     }
 
     private SecurityErrorResponder(
-        SecurityErrorEnvelope envelope, Function<AuthenticationException, SecurityErrorCode> authenticationFailureCode, boolean serviceAuthentication
+        SecurityErrorEnvelope envelope, Function<AuthenticationException, SecurityErrorCode> authenticationFailureCode, boolean serviceAuthentication,
+        AdminAccessDeniedAudit accessDeniedAudit
     ) {
         this.envelope = envelope;
         this.authenticationFailureCode = authenticationFailureCode;
         this.serviceAuthentication = serviceAuthentication;
+        this.accessDeniedAudit = accessDeniedAudit;
     }
 
     /**
@@ -54,7 +64,7 @@ public final class SecurityErrorResponder implements AuthenticationEntryPoint, A
      * ({@link SecurityErrorResolver#resolveServiceAuthentication}).
      */
     public static SecurityErrorResponder forServiceAuthentication(SecurityErrorEnvelope envelope) {
-        return new SecurityErrorResponder(envelope, SecurityErrorResolver::resolveServiceAuthentication, true);
+        return new SecurityErrorResponder(envelope, SecurityErrorResolver::resolveServiceAuthentication, true, null);
     }
 
     @Override
@@ -72,7 +82,7 @@ public final class SecurityErrorResponder implements AuthenticationEntryPoint, A
     public void handle(HttpServletRequest request, HttpServletResponse response, AccessDeniedException exception) throws IOException {
         Authentication current = SecurityContextHolder.getContextHolderStrategy().getContext().getAuthentication();
         SecurityErrorCode errorCode = SecurityErrorResolver.resolveAccessDenied(current);
-        logAccessDenied(request, errorCode, current);
+        logAccessDenied(request, errorCode, current, accessDeniedAudit);
         write(response, errorCode);
     }
 
@@ -107,12 +117,16 @@ public final class SecurityErrorResponder implements AuthenticationEntryPoint, A
     /**
      * 로그인한 회원의 권한 거부는 어드민 경로 탐색일 수 있어 info 로 memberId · jti 를 남긴다.
      * 서비스의 권한 거부(허용 목록 밖의 호출자)는 배포 · 설정 실수거나 침해 신호라 warn 으로 호출 서비스 · jti 를 남긴다.
+     * 운영자 역할 토큰의 403 은 {@code admin.audit} 줄도 남긴다(#236, {@link AdminAccessDeniedAudit} — 억제 · 개인정보 규칙은 그쪽). 고객 토큰 · 서비스 토큰은 감사하지 않는다.
      */
-    static void logAccessDenied(HttpServletRequest request, SecurityErrorCode errorCode, Authentication current) {
+    static void logAccessDenied(HttpServletRequest request, SecurityErrorCode errorCode, Authentication current, AdminAccessDeniedAudit audit) {
         Object principal = current == null ? null : current.getPrincipal();
         if (principal instanceof MemberPrincipal member) {
             log.info("access denied. code={}, method={}, path={}, memberId={}, jti={}",
                 errorCode.getCode(), request.getMethod(), maskedPath(request), member.memberId(), member.tokenId());
+            if (audit != null && errorCode == SecurityErrorCode.FORBIDDEN && member.role() != null && member.role().isOperator()) {
+                audit.deny(member.memberId(), request.getMethod(), request.getRequestURI());
+            }
         } else if (principal instanceof ServicePrincipal service) {
             log.warn("service access denied. code={}, method={}, path={}, callerService={}, jti={}",
                 errorCode.getCode(), request.getMethod(), maskedPath(request), service.serviceId(), service.tokenId());

@@ -1,5 +1,6 @@
 package com.commercefoundry.security.resourceserver;
 
+import com.commercefoundry.security.audit.AdminAccessDeniedAudit;
 import com.commercefoundry.security.error.SecurityErrorEnvelope;
 import com.commercefoundry.security.principal.MemberJwtAuthenticationConverter;
 import com.commercefoundry.security.principal.MemberRole;
@@ -8,6 +9,7 @@ import com.commercefoundry.security.token.JwtVerificationProperties;
 import java.time.Clock;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.Environment;
 import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -58,11 +60,20 @@ public class ResourceServerSecurityConfigurer {
      * 오류 본문은 서비스의 {@code JsonMapper} 빈(Boot 의 Jackson 자동설정, {@code spring-boot-starter-webmvc} 가 끌고 온다)으로 쓴다 —
      * 다른 오류 응답과 직렬화 설정이 같아야 한다. 빈이 없으면 기본 인스턴스로 몰래 바꾸지 않고 기동을 멈춘다.
      */
+    /**
+     * 운영자 권한 거부 감사 (#236) — 필터 거부(응답기)와 {@code @PreAuthorize} 거부(advice)가 같은 억제 상태를 쓴다.
+     * {@code security.admin-audit.access-denied.*} 를 읽고 범위 밖이면 기동을 멈춘다.
+     */
+    @Bean
+    public AdminAccessDeniedAudit adminAccessDeniedAudit(Environment environment) {
+        return AdminAccessDeniedAudit.fromEnvironment(environment);
+    }
+
     @Bean
     public SecurityFilterChain resourceServerSecurityFilterChain(
-        HttpSecurity http, JwtDecoder accessTokenDecoder, JsonMapper jsonMapper
+        HttpSecurity http, JwtDecoder accessTokenDecoder, JsonMapper jsonMapper, AdminAccessDeniedAudit adminAccessDeniedAudit
     ) throws Exception {
-        SecurityErrorResponder responder = new SecurityErrorResponder(new SecurityErrorEnvelope(jsonMapper));
+        SecurityErrorResponder responder = new SecurityErrorResponder(new SecurityErrorEnvelope(jsonMapper), adminAccessDeniedAudit);
         // Converter 빈으로 두면 MVC 변환 서비스에도 등록된다. 여기서만 쓰므로 직접 만든다
         MemberJwtAuthenticationConverter authenticationConverter = new MemberJwtAuthenticationConverter();
 
@@ -93,8 +104,8 @@ public class ResourceServerSecurityConfigurer {
     }
 
     @Bean
-    public SecurityExceptionAdvice securityExceptionAdvice() {
-        return new SecurityExceptionAdvice();
+    public SecurityExceptionAdvice securityExceptionAdvice(AdminAccessDeniedAudit adminAccessDeniedAudit) {
+        return new SecurityExceptionAdvice(adminAccessDeniedAudit);
     }
 
     /**

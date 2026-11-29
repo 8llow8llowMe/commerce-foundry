@@ -3,9 +3,15 @@ package com.commercefoundry.security.resourceserver;
 import static com.commercefoundry.security.support.SecurityEnvelopeAssertions.assertEnvelope;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.security.audit.AdminAccessDeniedAudit;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.error.SecurityErrorEnvelope;
 import com.commercefoundry.security.internal.ServicePrincipal;
+import com.commercefoundry.security.principal.MemberPrincipal;
+import com.commercefoundry.security.principal.MemberRole;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -104,6 +110,51 @@ class SecurityErrorResponderTest {
         assertEnvelope(response, SecurityErrorCode.FORBIDDEN);
         assertThat(logLines(output, "service access denied")).singleElement().asString()
             .contains("WARN", "callerService=delivery-service", "jti=jti-1", "path=/internal/v1/orders/…").doesNotContain(ORDER_ID);
+        assertThat(logLines(output, "ADMIN_ACCESS_DENIED")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"STAFF, true", "MANAGER, true", "OWNER, true", "ADMIN, true", "CUSTOMER, false"})
+    @DisplayName("회원 토큰의 403 은 운영자 역할일 때만 admin.audit 줄을 남긴다 — 식별자 · jti · 토큰은 감사 줄에 없다 (#236)")
+    void operatorForbiddenIsAudited(MemberRole role, boolean audited, CapturedOutput output) throws Exception {
+        authenticate(role);
+        var responder = new SecurityErrorResponder(envelope, new AdminAccessDeniedAudit(Clock.systemUTC(), Duration.ofMinutes(1), 10));
+        MockHttpServletRequest request = new MockHttpServletRequest("PATCH", "/api/v1/admin/claims/" + ORDER_ID + "/refund");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        responder.handle(request, response, new AccessDeniedException("denied"));
+
+        assertEnvelope(response, SecurityErrorCode.FORBIDDEN);
+        List<String> lines = logLines(output, "ADMIN_ACCESS_DENIED");
+        if (audited) {
+            assertThat(lines).singleElement().asString()
+                .contains("action=ADMIN_ACCESS_DENIED actorMemberId=42 target=admin-api?method=PATCH&resource=claims result=FAILURE")
+                .doesNotContain(ORDER_ID, "jti-member");
+        } else {
+            assertThat(lines).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("@PreAuthorize 거부(advice)도 같은 감사 상태를 쓴다 — 응답기에서 남긴 키는 창 안에서 다시 남지 않는다")
+    void adviceSharesSuppressionWithResponder(CapturedOutput output) throws Exception {
+        authenticate(MemberRole.MANAGER);
+        var audit = new AdminAccessDeniedAudit(Clock.systemUTC(), Duration.ofMinutes(1), 10);
+        new SecurityErrorResponder(envelope, audit).handle(new MockHttpServletRequest("GET", "/api/v1/admin/settlements"),
+            new MockHttpServletResponse(), new AccessDeniedException("denied"));
+
+        var advice = new SecurityExceptionAdvice(audit);
+        assertThat(advice.handleAccessDenied(new AccessDeniedException("denied"), new MockHttpServletRequest("GET", "/api/v1/admin/settlements/9"))
+            .getStatusCode().value()).isEqualTo(403);
+        advice.handleAccessDenied(new AccessDeniedException("denied"), new MockHttpServletRequest("GET", "/api/v1/admin/staff"));
+
+        assertThat(logLines(output, "ADMIN_ACCESS_DENIED")).hasSize(2);
+    }
+
+    private static void authenticate(MemberRole role) {
+        MemberPrincipal member = new MemberPrincipal(42, role, "jti-member", Instant.now());
+        SecurityContextHolder.getContext().setAuthentication(
+            UsernamePasswordAuthenticationToken.authenticated(member, null, AuthorityUtils.createAuthorityList("ROLE_" + role.name())));
     }
 
     private static MockHttpServletRequest request() {
