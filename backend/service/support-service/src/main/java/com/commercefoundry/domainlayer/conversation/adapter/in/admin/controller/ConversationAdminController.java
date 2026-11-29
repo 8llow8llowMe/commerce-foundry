@@ -1,16 +1,12 @@
 package com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller;
 
-import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.ASSIGNEE;
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.CONVERSATION_ID;
-import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.PAGE;
-import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.SIZE;
 
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.request.ConversationAdminRequests;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationAdminResponses;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
-import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.security.principal.AdminAuthority;
@@ -20,21 +16,19 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "[어드민] 상담 대화 관리", description = "상담원 대기 큐 · 상담 수락 · 해결 · 종료")
@@ -52,14 +46,9 @@ public class ConversationAdminController {
     @GetMapping
     public ResponseEntity<Response<PageResponse<ConversationAdminResponses.Summary>>> list(
         @AuthenticationPrincipal MemberPrincipal admin,
-        @Parameter(description = "상담 상태, 기본 WAITING_AGENT(상담원 대기)") @RequestParam(required = false) ConversationStatus status,
-        @Parameter(description = "담당자 조건 — ME(내가 맡은 대화)만 쓸 수 있다") @RequestParam(required = false) @Pattern(regexp = "ME", message = ASSIGNEE)
-        String assignee,
-        @Parameter(description = "0부터 시작하는 페이지") @RequestParam(defaultValue = "0") @Min(value = 0, message = PAGE) int page,
-        @Parameter(description = "페이지 크기 (1~100)") @RequestParam(defaultValue = "20") @Min(value = 1, message = SIZE) @Max(value = 100, message = SIZE)
-        int size
+        @ParameterObject @Valid @ModelAttribute ConversationAdminRequests.ListQuery request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.list(status, assignee != null, admin.memberId(), page, size)));
+        return ResponseEntity.ok(Response.success(useCase.list(request.toQuery(), admin.memberId())));
     }
 
     @Operation(summary = "상담 대화 상세", description = "대화 요약과 처리 이력(연결 요청 · 배정 · 상태 변경)을 보여준다. 메시지 본문은 담지 않는다.")
@@ -93,6 +82,6 @@ public class ConversationAdminController {
         @Parameter(description = "대화 아이디") @PathVariable @Positive(message = CONVERSATION_ID) long conversationId,
         @RequestBody @Valid ConversationAdminRequests.StatusChange request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.changeStatus(conversationId, request.status(), admin.memberId())));
+        return ResponseEntity.ok(Response.success(useCase.changeStatus(conversationId, request.toCommand(), admin.memberId())));
     }
 }

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
+import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -52,7 +54,7 @@ class ConversationAdminControllerTest {
     void csReadersMayReadTheQueue(MemberRole role) {
         assertThat(exchange(HttpMethod.GET, "", null, role)).hasStatusOk();
         assertThat(exchange(HttpMethod.GET, "/101", null, role)).hasStatusOk();
-        verify(useCase).list(null, false, TestTokens.MEMBER_ID, 0, 20);
+        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20), TestTokens.MEMBER_ID);
         verify(useCase).get(101);
     }
 
@@ -74,9 +76,9 @@ class ConversationAdminControllerTest {
         assertThat(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"CLOSED\"}", MemberRole.MANAGER)).hasStatusOk();
         assertThat(exchange(HttpMethod.GET, "?status=HUMAN_ACTIVE&assignee=ME&page=2&size=50", null, MemberRole.MANAGER)).hasStatusOk();
         verify(useCase).assign(101, TestTokens.MEMBER_ID);
-        verify(useCase).changeStatus(101, ConversationStatus.RESOLVED, TestTokens.MEMBER_ID);
-        verify(useCase).changeStatus(101, ConversationStatus.CLOSED, TestTokens.MEMBER_ID);
-        verify(useCase).list(ConversationStatus.HUMAN_ACTIVE, true, TestTokens.MEMBER_ID, 2, 50);
+        verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), TestTokens.MEMBER_ID);
+        verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), TestTokens.MEMBER_ID);
+        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 2, 50), TestTokens.MEMBER_ID);
     }
 
     @Test

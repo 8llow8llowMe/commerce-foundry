@@ -7,6 +7,7 @@ import com.commercefoundry.common.exception.ValidationErrorSupport;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -25,9 +26,15 @@ public class ConversationAdminExceptionHandler {
         return ResponseEntity.status(code.getHttpStatus()).body(Response.fail(code.getCode(), exception.getMessage()));
     }
 
-    /** 본문 Bean Validation 실패 — 코드는 {@code ConversationValidationMessage} 접두어(116~)를 따른다. */
+    /**
+     * 본문 · 목록 조건 Bean Validation 실패 — 코드는 {@code ConversationValidationMessage} 접두어(116~)를 따른다.
+     * 목록 조건의 형식 오류(목록에 없는 상태 값 등)는 변환 예외 원문을 싣지 않고 SUPPORT_100 고정 문구로 낸다.
+     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Response<Void>> invalidBody(MethodArgumentNotValidException exception) {
+        if (exception.getBindingResult().getFieldErrors().stream().anyMatch(FieldError::isBindingFailure)) {
+            return ResponseEntity.badRequest().body(Response.fail(INVALID_REQUEST.getCode(), "요청 조건 형식이 올바르지 않습니다."));
+        }
         return ValidationErrorSupport.toResponse(exception, INVALID_REQUEST.getCode());
     }
 
