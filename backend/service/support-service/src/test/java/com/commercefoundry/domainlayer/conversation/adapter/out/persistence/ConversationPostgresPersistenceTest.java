@@ -67,8 +67,9 @@ class ConversationPostgresPersistenceTest extends ConversationPersistenceContrac
             }
             holder.get(10, TimeUnit.SECONDS);
         }
-        assertThat(conversations.createForGuest(guest.token(), ConversationLocale.EN).id()).isPositive();
-        assertThat(repository.count()).isEqualTo(2);
+        // 잠금이 풀리면 다시 열 수 있다 — 세션당 열린 대화는 하나라 같은 대화를 받는다(#470 B2b-2)
+        assertThat(conversations.openForGuest(guest.token(), ConversationLocale.EN).id()).isEqualTo(conversation.id());
+        assertThat(repository.count()).isEqualTo(1);
     }
 
     @Test

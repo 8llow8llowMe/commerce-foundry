@@ -13,7 +13,8 @@ public enum ConversationErrorCode {
     CONCURRENTLY_CHANGED("SUPPORT_013", "Conversation was concurrently changed.", HttpStatus.CONFLICT),
     MESSAGE_CONFLICT("SUPPORT_014", "Message request conflicts with an existing message.", HttpStatus.CONFLICT),
     SEQUENCE_EXHAUSTED("SUPPORT_015", "Conversation sequence is exhausted.", HttpStatus.CONFLICT),
-    // 016 은 #470 B2b-2(소유자당 열린 대화 1개) 예약이다
+    // 소유자당 열린 대화 1개(#470 B2b-2) — 동시에 만들려던 요청의 패자. 다시 요청하면 이미 열린 대화를 받는다
+    OPEN_CONVERSATION_CONFLICT("SUPPORT_016", "An open conversation was created concurrently. Retry to receive it.", HttpStatus.CONFLICT),
     TRANSITION_NOT_ALLOWED("SUPPORT_020", "Conversation cannot change to the requested state.", HttpStatus.CONFLICT),
     // 어드민 수락 전용 — 운영자 화면에 그대로 보일 수 있어 업무 언어로 쓴다
     ALREADY_TAKEN("SUPPORT_021", "다른 상담원이 이미 맡았거나 상담원 대기 중인 대화가 아닙니다.", HttpStatus.CONFLICT),

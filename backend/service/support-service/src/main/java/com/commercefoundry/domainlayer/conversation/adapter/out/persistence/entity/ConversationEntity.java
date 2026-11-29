@@ -12,7 +12,10 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 import java.time.Instant;
 import lombok.AccessLevel;
@@ -31,7 +34,16 @@ import lombok.NoArgsConstructor;
             + "(member_id is null and guest_session_id is not null and guest_session_id > 0))"),
         // 이관 칸은 state check 와 따로 둔다 — #470 B2b-2 가 state check 를 바꿔도 부딪히지 않게
         @CheckConstraint(name = "ck_support_conversation_handoff", constraint = "(assignee_member_id is null or assignee_member_id > 0) and "
-            + "((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null))")
+            + "((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null))"),
+        // 열린 소유자 칸(#470 B2b-2) — 열린 대화면 소유자 칸을 그대로 옮기고, 해결 · 종료면 둘 다 비운다. 두 유니크가 "소유자당 열린 대화 1개" 를 막는다
+        @CheckConstraint(name = "ck_support_conversation_open", constraint = "(status in ('RESOLVED','CLOSED') and open_member_id is null "
+            + "and open_guest_session_id is null) or (status not in ('RESOLVED','CLOSED') and ((member_id is not null and open_member_id = member_id "
+            + "and open_guest_session_id is null) or (guest_session_id is not null and open_guest_session_id = guest_session_id "
+            + "and open_member_id is null)))")
+    },
+    uniqueConstraints = {
+        @UniqueConstraint(name = "uk_support_conversation_open_member_id", columnNames = "open_member_id"),
+        @UniqueConstraint(name = "uk_support_conversation_open_guest_session_id", columnNames = "open_guest_session_id")
     })
 @Getter
 @Builder
@@ -73,7 +85,22 @@ public class ConversationEntity extends BaseEntity {
     @Column(comment = "상담원 이관 요청 시각 (UTC), 이관 사유와 함께 채운다")
     private Instant handoffRequestedAt;
 
+    @Column(comment = "열린 대화의 회원 아이디 — 해결 · 종료면 null (회원당 열린 대화 1개 유니크)")
+    private Long openMemberId;
+
+    @Column(comment = "열린 대화의 비회원 세션 아이디 — 해결 · 종료면 null (세션당 열린 대화 1개 유니크)")
+    private Long openGuestSessionId;
+
     @Version
     @Column(nullable = false, comment = "낙관적 락 버전")
     private Long version;
+
+    /** 열린 소유자 칸은 상태와 소유자에서만 나온다 — 저장 경로 어디서 만들든 같은 값을 쓴다. */
+    @PrePersist
+    @PreUpdate
+    void syncOpenOwner() {
+        boolean open = status != null && status.isOpen();
+        openMemberId = open ? memberId : null;
+        openGuestSessionId = open ? guestSessionId : null;
+    }
 }

@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationOpenCommand;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
@@ -24,6 +25,13 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     private final GuestSessionProcessor guests;
     private final ConversationWebPresenter presenter;
     private final ConversationStreamProcessor streams;
+
+    // 비회원은 자격 행을 잠그고 열린 대화를 찾으므로 같은 세션의 동시 요청은 줄을 선다. 회원은 잠글 행이 없어 유니크가 패자를 409 SUPPORT_016 으로 막는다
+    @Override
+    public ConversationWebResponses.Detail open(Long memberId, String guestToken, ConversationOpenCommand command) {
+        return presenter.detail(memberId != null ? conversations.openForMember(memberId, command.locale())
+            : conversations.openForGuest(guests.resolveForUpdate(guestToken), command.locale()));
+    }
 
     // Guest reads require a write transaction: credential locks survive through ownership and message reads.
     @Override

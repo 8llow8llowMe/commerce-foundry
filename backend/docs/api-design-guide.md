@@ -2584,8 +2584,9 @@ operations-service의 브랜드 API는 SETTINGS_READ/SETTINGS_MANAGE로 미리�
 
 ## 기존 고객 상담 REST (#470 PR-B2a)
 
-support-service는 GET /api/v1/support/conversations/{id}, GET .../{id}/messages?cursor=0&size=20,
-POST .../{id}/messages만 공개한다. 기존 CUSTOMER JWT 또는 기존 X-Support-Guest-Token으로 본인 대화에 접근한다.
+support-service는 POST /api/v1/support/conversations(상담 열기, #470 B2b-2), GET /api/v1/support/conversations/{id},
+GET .../{id}/messages?cursor=0&size=20, POST .../{id}/messages를 공개한다. 상담 열기는 `{locale: KO|EN}` 을 받아 소유자의 열린 대화를,
+없으면 새 대화를 200 Detail 로 준다(멱등 키 없음, 동시 생성 패자 409 SUPPORT_016, locale 누락 400 SUPPORT_111). 기존 CUSTOMER JWT 또는 기존 X-Support-Guest-Token으로 본인 대화에 접근한다.
 회원 JWT가 우선이며 잘못된 bearer는 비회원으로 대체하지 않는다. 운영자 403, 자격 누락/오류 401, 타인/없는 대화는 동일한 404다.
 POST는 소문자 canonical UUID Idempotency-Key와 {content}를 받고 신규·재생 모두 200이다.
 Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/hasNext/nextCursor/lastSeq이며 다음 입력은 nextCursor다.

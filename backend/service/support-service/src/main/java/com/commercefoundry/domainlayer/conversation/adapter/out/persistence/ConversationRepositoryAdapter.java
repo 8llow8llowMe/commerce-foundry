@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -17,6 +18,7 @@ import jakarta.persistence.EntityNotFoundException;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.LockTimeoutException;
 import jakarta.persistence.PessimisticLockException;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -29,6 +31,8 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
     private final ConversationRepository repository;
     private final ConversationMapper mapper;
     private final EntityManager entityManager;
+    /** uk_support_conversation_open_member_id · uk_support_conversation_open_guest_session_id 공통 접두. */
+    private static final String OPEN_OWNER_CONSTRAINT = "uk_support_conversation_open_";
 
     @Override
     public Optional<Long> findLastSeqByIdAndMemberId(long id, long memberId) {
@@ -46,7 +50,35 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
             return mapper.toDomain(repository.saveAndFlush(mapper.toEntity(conversation)));
         } catch (org.springframework.dao.OptimisticLockingFailureException | jakarta.persistence.OptimisticLockException exception) {
             throw new ConversationException(ConversationErrorCode.CONCURRENTLY_CHANGED);
+        } catch (DataIntegrityViolationException exception) {
+            if (violatesOpenOwner(exception)) {
+                throw new ConversationException(ConversationErrorCode.OPEN_CONVERSATION_CONFLICT);
+            }
+            throw exception;
         }
+    }
+
+    @Override
+    public Optional<Conversation> findOpenByMemberId(long memberId) {
+        return repository.findByOpenMemberId(memberId).map(mapper::toDomain);
+    }
+
+    @Override
+    public Optional<Conversation> findOpenByGuestSessionId(long guestSessionId) {
+        return repository.findByOpenGuestSessionId(guestSessionId).map(mapper::toDomain);
+    }
+
+    /** 열린 소유자 유니크 두 개 중 하나에 걸렸는지 — 드라이버마다 이름 대소문자 · 접두가 달라 원인 사슬의 제약 이름 · 메시지를 소문자로 본다. */
+    private static boolean violatesOpenOwner(Throwable exception) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            String name = cause instanceof org.hibernate.exception.ConstraintViolationException violation ? violation.getConstraintName() : null;
+            String message = cause.getMessage();
+            if (name != null && name.toLowerCase(Locale.ROOT).contains(OPEN_OWNER_CONSTRAINT)
+                || message != null && message.toLowerCase(Locale.ROOT).contains(OPEN_OWNER_CONSTRAINT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

@@ -27,6 +27,16 @@ public class ConversationInternalFacade implements ConversationInternalUseCase {
     }
 
     @Override
+    public ConversationInfo openForMember(long memberId, ConversationLocale locale) {
+        return conversations.openForMember(memberId, locale);
+    }
+
+    @Override
+    public ConversationInfo openForGuest(String token, ConversationLocale locale) {
+        return conversations.openForGuest(guests.resolveForUpdate(token), locale);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public ConversationInfo getForMember(long conversationId, long memberId) {
         return conversations.getForMember(conversationId, memberId);

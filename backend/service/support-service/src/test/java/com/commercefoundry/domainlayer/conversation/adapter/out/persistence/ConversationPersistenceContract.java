@@ -81,14 +81,24 @@ abstract class ConversationPersistenceContract {
     }
 
     @Test
-    void ownersAreIsolatedAndCreationIsDeliberatelyNonIdempotent() {
+    void ownersAreIsolatedAndEachOwnerHasOneOpenConversation() {
         var firstGuest = guests.issue();
         var secondGuest = guests.issue();
         var member = conversations.createForMember(11, ConversationLocale.KO);
-        var duplicate = conversations.createForMember(11, ConversationLocale.KO);
+        openConflict(() -> conversations.createForMember(11, ConversationLocale.KO));
         var guest = conversations.createForGuest(firstGuest.token(), ConversationLocale.EN);
-        assertThat(duplicate.id()).isNotEqualTo(member.id());
+        openConflict(() -> conversations.createForGuest(firstGuest.token(), ConversationLocale.KO));
+        // 열기는 이미 열린 대화를 그대로 준다 — 요청 언어가 달라도 기존 언어다
+        assertThat(conversations.openForMember(11, ConversationLocale.EN)).isEqualTo(member);
+        assertThat(conversations.openForGuest(firstGuest.token(), ConversationLocale.KO)).isEqualTo(guest);
+        var other = conversations.openForMember(12, ConversationLocale.EN);
+        assertThat(other.id()).isNotEqualTo(member.id());
+        assertThat(other.locale()).isEqualTo(ConversationLocale.EN);
         assertThat(repository.count()).isEqualTo(3);
+        assertThat(repository.findById(member.id()).orElseThrow().getOpenMemberId()).isEqualTo(11);
+        assertThat(repository.findById(guest.id()).orElseThrow().getOpenGuestSessionId()).isEqualTo(firstGuest.id());
+        assertThat(repository.findById(guest.id()).orElseThrow().getOpenMemberId()).isNull();
+        missing(() -> conversations.getForMember(other.id(), 11));
         assertThat(conversations.getForMember(member.id(), 11)).isEqualTo(member);
         assertThat(conversations.getForGuest(guest.id(), firstGuest.token())).isEqualTo(guest);
         assertThat(member.status()).isEqualTo(ConversationStatus.AI_ACTIVE);
@@ -160,7 +170,39 @@ abstract class ConversationPersistenceContract {
     }
 
     @Test
+    void resolvedOrClosedConversationFreesTheOpenSlotAndOpenCreatesANewOne() {
+        var guest = guests.issue();
+        var member = conversations.createForMember(11, ConversationLocale.KO);
+        var guestConversation = conversations.createForGuest(guest.token(), ConversationLocale.KO);
+        setStatus(member.id(), ConversationStatus.RESOLVED);
+        setStatus(guestConversation.id(), ConversationStatus.CLOSED);
+
+        var closed = repository.findById(member.id()).orElseThrow();
+        assertThat(closed.getOpenMemberId()).isNull();
+        assertThat(closed.getOpenGuestSessionId()).isNull();
+        var reopened = conversations.openForMember(11, ConversationLocale.EN);
+        var reopenedGuest = conversations.openForGuest(guest.token(), ConversationLocale.EN);
+        assertThat(reopened.id()).isNotEqualTo(member.id());
+        assertThat(reopened.status()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(reopenedGuest.id()).isNotEqualTo(guestConversation.id());
+        assertThat(conversations.getForMember(member.id(), 11).status()).as("지난 대화는 그대로 읽힌다").isEqualTo(ConversationStatus.RESOLVED);
+        assertThat(repository.count()).isEqualTo(4);
+    }
+
+    @Test
+    void databaseRejectsASecondOpenRowForTheSameOwnerEvenWithoutTheProcessor() {
+        tx.executeWithoutResult(status -> repository.saveAndFlush(entity(1L, 11L, null, 0)));
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> repository.saveAndFlush(entity(2L, 11L, null, 0))))
+            .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(repository.count()).isEqualTo(1);
+    }
+
+    @Test
     void invalidTrustedMemberAndLocaleAreRejectedBeforePersistence() {
+        assertThatThrownBy(() -> conversations.openForMember(0, ConversationLocale.KO)).isInstanceOfSatisfying(ConversationException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.INVALID_OWNER));
+        assertThatThrownBy(() -> conversations.openForMember(1, null)).isInstanceOfSatisfying(ConversationException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.INVALID_LOCALE));
         assertThatThrownBy(() -> conversations.createForMember(0, ConversationLocale.KO)).isInstanceOfSatisfying(ConversationException.class,
             failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.INVALID_OWNER));
         assertThatThrownBy(() -> conversations.createForMember(1, null)).isInstanceOfSatisfying(ConversationException.class,
@@ -169,8 +211,27 @@ abstract class ConversationPersistenceContract {
     }
 
     private ConversationEntity entity(Long memberId, Long guestSessionId, long sequence) {
-        return ConversationEntity.builder().id(1L).memberId(memberId).guestSessionId(guestSessionId).locale(ConversationLocale.KO)
+        return entity(1L, memberId, guestSessionId, sequence);
+    }
+
+    private ConversationEntity entity(long id, Long memberId, Long guestSessionId, long sequence) {
+        return ConversationEntity.builder().id(id).memberId(memberId).guestSessionId(guestSessionId).locale(ConversationLocale.KO)
             .channel(ConversationChannel.WEB).status(ConversationStatus.AI_ACTIVE).lastSeq(sequence).build();
+    }
+
+    /** 해결 · 종료는 어드민 전이(#471)가 하는 일 — 여기서는 저장 경로만 같게 상태를 바꾼다. 열린 소유자 칸은 엔티티가 맞춘다. */
+    private void setStatus(long id, ConversationStatus target) {
+        tx.executeWithoutResult(status -> {
+            var current = repository.findById(id).orElseThrow();
+            repository.saveAndFlush(ConversationEntity.builder().id(id).memberId(current.getMemberId()).guestSessionId(current.getGuestSessionId())
+                .locale(current.getLocale()).channel(current.getChannel()).status(target).lastSeq(current.getLastSeq())
+                .version(current.getVersion()).build());
+        });
+    }
+
+    private void openConflict(Runnable action) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(ConversationException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.OPEN_CONVERSATION_CONFLICT));
     }
 
     protected void unavailable(Runnable action) {

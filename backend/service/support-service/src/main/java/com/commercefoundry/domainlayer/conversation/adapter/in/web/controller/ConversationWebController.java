@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.in.web.controller;
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.request.ConversationMessageRequest;
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.request.ConversationOpenRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
 import com.commercefoundry.security.principal.MemberPrincipal;
@@ -31,6 +32,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class ConversationWebController {
     private final ConversationWebUseCase useCase;
     private final com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase streamUseCase;
+
+    @Operation(summary = "상담 열기", description = "열린(해결 · 종료 전) 대화가 있으면 그 대화를, 없으면 새 대화를 200 으로 준다. 회원 · 비회원 세션마다 "
+        + "열린 대화는 하나다. 멱등 키가 없고 다시 보내도 같은 대화다. 동시에 보낸 요청이 겹치면 한쪽은 409 SUPPORT_016 이며 다시 보내면 열린 대화를 받는다. "
+        + "locale 은 새로 만들 때만 쓴다(없으면 400 SUPPORT_111).")
+    @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
+    @PostMapping
+    public ResponseEntity<Response<ConversationWebResponses.Detail>> open(
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken,
+        @RequestBody ConversationOpenRequest request
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.open(member == null ? null : member.memberId(), guestToken, request.toCommand())));
+    }
 
     @Operation(summary = "본인 상담 대화 조회", description = "회원 JWT가 우선하며 비회원은 기존 토큰을 사용한다. 없는 대화와 타인 대화는 동일한 404다.")
     @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")

@@ -8,7 +8,14 @@ import org.springframework.data.domain.Page;
 public interface ConversationRepositoryPort {
     Optional<Long> findLastSeqByIdAndMemberId(long id, long memberId);
     Optional<Long> findLastSeqByIdAndGuestSessionId(long id, long guestSessionId);
+    /** 저장한다. 같은 소유자의 열린 대화가 이미 있어 유니크에 걸리면 SUPPORT_016 이다 (#470 B2b-2). */
     Conversation saveAndFlush(Conversation conversation);
+
+    /** 회원의 열린(해결 · 종료 전) 대화 — 있으면 하나뿐이다(유니크 open_member_id). */
+    Optional<Conversation> findOpenByMemberId(long memberId);
+
+    /** 비회원 세션의 열린 대화 — 있으면 하나뿐이다(유니크 open_guest_session_id). */
+    Optional<Conversation> findOpenByGuestSessionId(long guestSessionId);
     Optional<Conversation> findByIdAndMemberId(long id, long memberId);
     Optional<Conversation> findByIdAndGuestSessionId(long id, long guestSessionId);
     Optional<Conversation> findByIdAndMemberIdForUpdate(long id, long memberId);
