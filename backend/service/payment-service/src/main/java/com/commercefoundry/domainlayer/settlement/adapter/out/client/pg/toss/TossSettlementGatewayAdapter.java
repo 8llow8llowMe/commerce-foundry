@@ -38,12 +38,13 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <ul>
  *   <li><b>429 만</b> 이 어댑터가 다시 부른다(GET 조회라 안전) — 최대 {@value #MAX_RATE_LIMIT_RETRIES}회, 1s → 2s → 4s, {@code Retry-After}(초)가 있으면 그 값
- *       (상한 30s). 5xx · 타임아웃 · 연결 실패 · 그 밖의 4xx 는 다시 부르지 않고 수집 실패다. Feign 단계 재시도는 끈다({@link TossSettlementsClientConfiguration}).</li>
+ *       (상한 30s). 5xx · 타임아웃 · 연결 실패 · 그 밖의 4xx 는 다시 부르지 않고 수집 실패다. Feign 단계 재시도는 끈다({@link TossSettlementsClientConfiguration}).
+ *       단, JDK HttpURLConnection(Feign {@code Client.Default})은 연결이 끊긴 GET 을 전송 계층에서 한 번 더 보낼 수 있다 — 조회라 해가 없다.</li>
  *   <li><b>서킷을 걸지 않는다.</b> 결제 승인용 {@code toss} 서킷을 같이 쓰면 정산 실패가 승인 서킷을 열어 결제를 막는다. 따로 둘 이유도 약하다 — 하루 몇 번 부르는
  *       배치 조회라 서킷이 열릴 만큼 호출이 쌓이지 않고, 실패는 수집 실패로 끝나 호출자(operations 작업 엔진)가 백오프로 다시 부른다.</li>
  *   <li><b>수집 전체 시간 상한 {@value #COLLECTION_DEADLINE_MINUTES}분.</b> 모든 페이지 · 429 백오프를 합쳐 넘으면 다음 요청을 보내기 전에 {@code UNAVAILABLE} 로 끊는다.
  *       매출일 수집 리스(15분, 같은 매출일의 중복 실행 방지)보다 짧아야 한다 — 리스가 풀린 뒤에도 이 수집이 PG 를 계속 부르면 같은 매출일이 겹쳐 돈다.
- *       마지막 요청 하나가 read timeout(60초)까지 갈 수 있어 최악은 10분 + 60초이고 리스 안이다.</li>
+ *       마지막 요청 하나가 read timeout(60초)까지, 위 전송 계층 재전송까지 겹쳐도 최악은 10분 + 2분이고 리스 안이다.</li>
  *   <li>로그에 시크릿 · Authorization · 결제키 · 주문번호 · 금액 값을 남기지 않는다 — 매출일 · 페이지 · 항목 순번 · 칸 이름 · 상태 코드 · 예외 타입만.</li>
  * </ul>
  */

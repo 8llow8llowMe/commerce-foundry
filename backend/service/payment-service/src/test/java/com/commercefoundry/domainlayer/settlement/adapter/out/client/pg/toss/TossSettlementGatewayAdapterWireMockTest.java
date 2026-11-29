@@ -4,6 +4,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.lessThanOrExactly;
+import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -142,7 +144,10 @@ class TossSettlementGatewayAdapterWireMockTest extends TossWireMockSupport {
         stubPage(1, aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER));
 
         assertFailure(Failure.UNAVAILABLE);
-        TOSS.verify(1, getRequestedFor(urlPathEqualTo(PATH)));
+        // 어댑터는 다시 부르지 않는다. 다만 JDK HttpURLConnection(Feign Client.Default)은 연결이 끊긴 GET 을 전송 계층에서 한 번 더 보낼 수 있다 —
+        // 승인용 POST 시험이 1회인 것과 다른 이유다. 그래서 1~2회까지 받고, 어댑터 재시도(429 경로처럼 4회)는 걸러낸다
+        TOSS.verify(moreThanOrExactly(1), getRequestedFor(urlPathEqualTo(PATH)));
+        TOSS.verify(lessThanOrExactly(2), getRequestedFor(urlPathEqualTo(PATH)));
     }
 
     // 미확인 가정 — 운영 켜기 전 고객사 · 토스 확인: 최상위는 JSON 배열이다. 래퍼 객체면 파싱 메서드만 바꾼다
