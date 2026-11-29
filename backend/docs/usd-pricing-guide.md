@@ -360,6 +360,31 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
   묶음 상한 고정 시험(`SkuInternalSnapshotChunkLimitTest`)과 뺀 상품이 옵션 값·입력 항목 조회 인자에서도 빠지는 시험,
   order `ProductSkuClientAdapterTest`(주문 줄 상한 `OrderQuoteCommand.MAX_LINES` 50 ≤ 호출당 상한 `ProductSkuClient.MAX_IDS_PER_CALL` 100 — 주문 한 건의 SKU 조회는 한 번·한 시점)도 둔다.
 
+### PR-2b-B5 · B6 목록류 호환 투영 · 대조
+
+- **D9 (사용자 결정)** — 목록류는 `PRICE_BOOK` 에서도 legacy 컬럼을 **호환 투영**으로 계속 읽는다. 대상: 고객 상품 목록(`ProductListProcessor.search`),
+  전시 섹션(`DisplaySectionProcessor`)·룩(`LookWebProcessor`) — 셋 다 `ProductListProcessor.summarize`/`summarizeVisible` 을 공유한다 — 와 어드민 상품 목록(`ProductAdminQueryProcessor`).
+  writer 는 legacy 컬럼과 기준통화 가격행을 같은 TX·부모 CAS 로 동기화하므로(§4 1단계, B3) legacy 컬럼은 가격행의 호환 투영이다(§4 "전환 완료 후 기존 필드는 호환 투영").
+- **D1** — 목록 정렬 `PRICE_ASC`/`PRICE_DESC` 는 legacy `salePriceAmount` 를 유지한다. 인덱스·DDL 변경 없음. 비기준통화(USD 등) 정렬은 범위 밖이다.
+- **D10** — 어드민 상품 상세(`ProductAdminDetailProcessor`)는 legacy 원값을 유지한다. 데이터가 어긋나도 운영자가 상품을 열어 고칠 수 있어야 하고, 불일치는 전환 전 점검이 드러낸다.
+- 금액이 **확정되는** 곳만 정본(가격행)을 직접 읽는다: 고객 상세(B4)·internal 주문 금액(B4b, 불일치면 주문 거절).
+- 전체 snapshot 을 목록에 붙이지 않은 이유: 고객 목록 페이지 상한이 100 이라 20개 묶음 × 5 = 페이지당 SELECT 최대 20개가 늘고 SKU 전체 행을 최대 1만 행까지 읽는다(지금은 상품 투영 1 + SKU 집계 1).
+  고객 목록·전시·룩 Facade 를 REPEATABLE_READ 로 올려야 하고, 불일치 상품을 빼면 offset 페이지에서 항목이 당겨지거나 건너뛰어진다.
+- 대조 시험(`LegacyPriceWritersIntegrationTest`, H2 + PostgreSQL 하위 클래스): 다섯 writer 각각 직후, 그리고 추가 통화(USD) 행·정가(할인율)·판매중지 SKU·숨김 상품이 섞인 경우에
+  legacy 를 읽는 고객 카드(`summarizeVisible` — 판매가·정가·할인율·옵션 추가금 여부·판매 상태)와 어드민 목록 값(판매가·정가·재고 상태·SKU 수)이,
+  같은 상품의 가격행 투영(REQUIRES_NEW snapshot → `PriceSourceSnapshotResolver`)에 운영 규칙 `ProductSaleSummary.ofSkus` 를 적용한 값과 같은지 본다. 규칙을 시험에서 다시 계산하지 않는다.
+- 한계: 대조 시험은 **writer 경로**가 둘을 갈라놓지 않음을 고정할 뿐이다. 운영 데이터에 이미 있는 과거 drift·누락은 아래 B7 전환 전 점검이 잡는다.
+
+### PR-2b-B7 전환 전 점검 (정본 체크리스트)
+
+`PriceSourceModeGuard` 삭제(B7)와 운영 `PRICE_SOURCE_MODE=PRICE_BOOK` 전환은 서로 다른 승인이다. 운영 전환 전에 아래를 모두 확인한다.
+
+1. B3 · B4 · B4b · B5/B6 가 develop 에 머지됐고, B7 PR(가드 삭제 + `PRICE_BOOK` 과 backfill `mode != OFF` 동시 기동 거절)이 CI 와 실제 PostgreSQL 에서 통과했다.
+2. B1c-B 사전 점검 결과가 **READY** 다 — BLOCKING 0, 특히 `PRODUCT_PRICE_BASE_DRIFT` · `SKU_PRICE_BASE_DRIFT` 0(legacy↔가격행 drift 0).
+3. 기준통화 가격행 누락 0 — `PRODUCT_PRICE_BASE_MISSING` · `SKU_PRICE_BASE_MISSING` 0(backfill APPLY 뒤 after=READY 확인, B1c-C).
+4. 사용자 승인. backfill APPLY 와 운영 모드 전환은 각각 승인받는다.
+5. 롤백은 §4-1 을 따른다 — 전환 뒤 `LEGACY` 단순 원복이나 legacy 투영을 원천으로 한 자동 backfill 복구는 하지 않는다.
+
 B 후속은 모든 고객·internal·admin reader, 목록 정렬·페이지/count·SKU 집계·display/look과 다섯 가격 writer,
 전체 Product 저장 경로를 같은 단일 정본으로 연결하는 작업이다. 동시 읽기 일관성·양방향 writer 경합·실패 rollback·혼합 배포와
 원복 검증을 마친 뒤 운영 전환을 별도로 승인한다. A 완료는 PR-2b·B1·#20 전체 완료나 USD 구매 개방을 뜻하지 않는다.
@@ -456,7 +481,7 @@ order/payment/delivery 코드나 운영 플래그를 B1에 끌어오지 않는�
 2. 논리 가격행의 제약·인덱스와 기존 컬럼 투영을 설계한다. 실제 스키마·DDL은 별도 승인한다.
 3. 기존 모든 writer를 같은 DB 트랜잭션·CAS로 동기화하고 기존 요청/응답을 보존한다.
 4. 실제 currency 그대로 backfill하고 version fence·재시도·중단 재개·대조 절차를 구현한다.
-5. 모든 writer 호환과 대조 완료 후에만 가격행 정본 전환을 검증한다.
+5. 모든 writer 호환과 대조 완료 후에만 가격행 정본 전환을 검증한다. 운영 전환 조건의 정본은 §4 "PR-2b-B7 전환 전 점검" 이다.
 
 완료 기준은 신규 KRW뿐 아니라 기존 단일 USD 상품의 금액·기준통화·응답이 보존되는 것이다.
 판매 중지·은퇴 SKU의 기준통화 추가금행과 신규 SKU 생성의 같은 TX/CAS 보장을 검증한다.
