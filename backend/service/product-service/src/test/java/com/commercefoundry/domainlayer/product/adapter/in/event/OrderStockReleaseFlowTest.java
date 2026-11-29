@@ -68,7 +68,8 @@ import org.springframework.test.context.ActiveProfiles;
     partitions = 1,
     bootstrapServersProperty = "spring.kafka.bootstrap-servers",
     topics = {
-        OrderStockReleaseFlowTest.EXPIRED, OrderStockReleaseFlowTest.EXPIRED + ".dlt", OrderStockReleaseFlowTest.CANCELED, OrderStockReleaseFlowTest.CANCELED + ".dlt"
+        OrderStockReleaseFlowTest.EXPIRED, OrderStockReleaseFlowTest.EXPIRED + ".dlt", OrderStockReleaseFlowTest.CANCELED, OrderStockReleaseFlowTest.CANCELED + ".dlt",
+        OrderStockReleaseFlowTest.MARKETING_TRIGGER, OrderStockReleaseFlowTest.MARKETING_TRIGGER + ".dlt"
     },
     brokerProperties = {"offsets.topic.num.partitions=1", "offsets.topic.replication.factor=1", "group.initial.rebalance.delay.ms=0"}
 )
@@ -76,6 +77,8 @@ class OrderStockReleaseFlowTest {
 
     static final String EXPIRED = "commerce-foundry.test.order.order-expired";
     static final String CANCELED = "commerce-foundry.test.order.order-canceled";
+    /** product 가 내는 재입고 마케팅 트리거(#229 ③-2b) — required-topics 기동 확인용으로만 만든다. */
+    static final String MARKETING_TRIGGER = "commerce-foundry.test.product.marketing-trigger";
     private static final String GROUP = "commerce-foundry.test.product.order-stock-release";
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final long STOCK = 10L;

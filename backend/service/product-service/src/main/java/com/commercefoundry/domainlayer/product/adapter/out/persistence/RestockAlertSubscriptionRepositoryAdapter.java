@@ -15,6 +15,9 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class RestockAlertSubscriptionRepositoryAdapter implements RestockAlertSubscriptionRepositoryPort {
 
+    /** IN 절 바인드 수 상한 — PostgreSQL 바인드 한도와 패딩(2의 거듭제곱)을 넉넉히 밑돈다. */
+    static final int DELETE_CHUNK = 1000;
+
     private final RestockAlertSubscriptionRepository repository;
     private final RestockAlertSubscriptionMapper mapper;
     private final EntityManager entityManager;
@@ -48,5 +51,17 @@ public class RestockAlertSubscriptionRepositoryAdapter implements RestockAlertSu
     @Override
     public void delete(long memberId, long skuId) {
         repository.deleteByMemberAndSku(memberId, skuId);
+    }
+
+    @Override
+    public List<RestockAlertSubscription> findAllBySku(long skuId) {
+        return repository.findAllBySkuIdOrderByIdAsc(skuId).stream().map(mapper::toDomain).toList();
+    }
+
+    @Override
+    public void deleteAll(List<Long> subscriptionIds) {
+        for (int start = 0; start < subscriptionIds.size(); start += DELETE_CHUNK) {
+            repository.deleteByIdIn(subscriptionIds.subList(start, Math.min(subscriptionIds.size(), start + DELETE_CHUNK)));
+        }
     }
 }

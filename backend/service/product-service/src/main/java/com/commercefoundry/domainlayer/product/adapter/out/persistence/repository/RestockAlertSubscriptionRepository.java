@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.product.adapter.out.persistence.repository;
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.RestockAlertSubscriptionEntity;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -21,4 +22,12 @@ public interface RestockAlertSubscriptionRepository extends JpaRepository<Restoc
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from RestockAlertSubscriptionEntity subscription where subscription.memberId = :memberId and subscription.skuId = :skuId")
     int deleteByMemberAndSku(long memberId, long skuId);
+
+    /** 재입고 트리거 — 한 SKU 의 신청 전부를 아이디 순으로 읽는다({@code idx_restock_alert_subscription_sku_id}). */
+    List<RestockAlertSubscriptionEntity> findAllBySkuIdOrderByIdAsc(Long skuId);
+
+    /** 재입고 트리거가 발행한 신청만 지운다. 호출자가 IN 크기를 나눠 부른다. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("delete from RestockAlertSubscriptionEntity subscription where subscription.id in :ids")
+    int deleteByIdIn(Collection<Long> ids);
 }

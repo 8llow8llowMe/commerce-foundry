@@ -17,4 +17,10 @@ public interface RestockAlertSubscriptionRepositoryPort {
 
     /** 없으면 아무것도 하지 않는다. */
     void delete(long memberId, long skuId);
+
+    /** 한 SKU 의 신청 전부(아이디 순). 재입고 트리거가 재고 조정 트랜잭션 안에서 부른다. */
+    List<RestockAlertSubscription> findAllBySku(long skuId);
+
+    /** 발행한 신청을 지운다. 같은 트랜잭션에서 outbox 를 쓴 뒤 부른다 — 함께 커밋되거나 함께 롤백된다. */
+    void deleteAll(List<Long> subscriptionIds);
 }

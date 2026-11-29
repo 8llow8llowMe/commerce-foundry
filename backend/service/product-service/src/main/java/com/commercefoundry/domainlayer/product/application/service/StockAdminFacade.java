@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.Sto
 import com.commercefoundry.domainlayer.product.adapter.in.admin.presenter.StockAdminPresenter;
 import com.commercefoundry.domainlayer.product.application.command.StockAdjustmentCommand;
 import com.commercefoundry.domainlayer.product.application.port.in.StockAdminUseCase;
+import com.commercefoundry.domainlayer.product.application.service.processor.RestockTriggerProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockAdjustmentProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockAdminQueryProcessor;
 import com.commercefoundry.persistence.dto.PageResponse;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class StockAdminFacade implements StockAdminUseCase {
 
     private final StockAdjustmentProcessor stockAdjustmentProcessor;
+    private final RestockTriggerProcessor restockTriggerProcessor;
     private final StockAdminQueryProcessor stockAdminQueryProcessor;
     private final StockAdminPresenter stockAdminPresenter;
     private final ProductAdminAuditProcessor productAdminAuditProcessor;
@@ -50,13 +52,18 @@ public class StockAdminFacade implements StockAdminUseCase {
      * <p><b>감사 (#163 PR-C′)</b> — 조정 결과를 {@link ProductAdminAuditProcessor} 로 {@code sku:<skuId>} 대상 한 줄 남긴다(선례: {@code CategoryAdminFacade}).
      * 트랜잭션 안에서 불러도 줄은 커밋 결과로 남는다(롤백되면 성공으로 부른 것도 {@code FAILURE}). 업무 예외는 기록한 뒤 그대로 다시 던진다.
      * 수량 · 관리 여부 · 사유 · 메모는 싣지 않는다 — 정본은 조정 이력 표다. {@code FAILURE} 는 요청이 오류로 끝났다는 뜻이지 반영되지 않았다는 뜻이 아니다.
+     *
+     * <p><b>재입고 알림 (#229 ③-2b)</b> — 조정이 품절 → 판매 가능 전이면 같은 트랜잭션에서 신청자별 마케팅 트리거를 outbox 에 쓰고 신청을 지운다.
+     * outbox 쓰기가 실패하면 조정도 롤백된다(알림만 빠진 재입고가 생기지 않는다).
      */
     @Override
     @Transactional
     public StockAdminResponse adjustStock(StockAdjustmentCommand command) {
         StockAdminResponse response;
         try {
-            response = stockAdminPresenter.toResponse(stockAdjustmentProcessor.adjust(command));
+            StockAdjustmentProcessor.Adjusted adjusted = stockAdjustmentProcessor.adjustDetailed(command);
+            restockTriggerProcessor.onAdjusted(adjusted.before(), adjusted.after());
+            response = stockAdminPresenter.toResponse(adjusted.info());
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.stockAdjusted(command.adminMemberId(), command.skuId(), false);
             throw exception;
