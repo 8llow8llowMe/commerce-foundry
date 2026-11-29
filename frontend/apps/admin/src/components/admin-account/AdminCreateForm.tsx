@@ -110,7 +110,7 @@ export function AdminCreateForm({
           <label htmlFor="add-role" className="text-sm font-medium">
             역할
           </label>
-          {/* 고르지 않으면 역할 없이(기존 관리자 · 모든 권한) 만든다. 역할을 고르면 서버의 역할 나누기가 켜져 있어야 한다(아니면 AUTH_049) */}
+          {/* 고르지 않으면 역할 없이 만든다 — 서버가 대표 관리자 권한(OWNER 또는 이행용 ADMIN)으로 둔다. 역할을 고르면 서버의 역할 나누기가 켜져 있어야 한다(아니면 AUTH_049) */}
           <select
             id="add-role"
             name="role"
@@ -119,7 +119,7 @@ export function AdminCreateForm({
             aria-invalid={errors.role?.length ? true : undefined}
             className="h-10 min-w-0 rounded-md border border-border bg-bg px-3"
           >
-            <option value="">{ROLE_LABEL.ADMIN} — 모든 권한</option>
+            <option value="">고르지 않음 — {ROLE_LABEL.OWNER}와 같은 모든 권한</option>
             {ASSIGNABLE_ROLES.map((role) => (
               <option key={role} value={role}>
                 {ROLE_LABEL[role]} — {ROLE_HINT[role]}

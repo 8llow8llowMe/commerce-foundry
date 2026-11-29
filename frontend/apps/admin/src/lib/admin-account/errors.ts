@@ -7,6 +7,7 @@ import {
   type AccessDenied,
   type FormErrors,
 } from '@/lib/api-errors';
+import { ROLE_SPLIT_OFF_CREATE } from './roles';
 
 /**
  * 비밀번호 규칙 — BE `AdminRequestPatterns.PASSWORD` · `@Size(10, 64)` 와 같다. 정본은 서버다.
@@ -93,12 +94,11 @@ export function createAdminFailure(cause: unknown): SubmitFailure {
   if (cause instanceof ApiError && cause.code === 'AUTH_046') {
     return { kind: 'errors', errors: { role: [cause.message] } };
   }
-  return submitFailure(
-    cause,
-    CREATE_FIELDS,
-    { AUTH_002: 'email', AUTH_049: 'role' },
-    CREATE_UNKNOWN,
-  );
+  // 역할 나누기 꺼짐 — 서버 문구 대신 할 일(역할을 고르지 않고 추가)을 알린다(#894)
+  if (cause instanceof ApiError && cause.code === 'AUTH_049') {
+    return { kind: 'errors', errors: { role: [ROLE_SPLIT_OFF_CREATE] } };
+  }
+  return submitFailure(cause, CREATE_FIELDS, { AUTH_002: 'email' }, CREATE_UNKNOWN);
 }
 
 const PASSWORD_FIELDS = new Set(['currentPassword', 'newPassword']);

@@ -8,6 +8,7 @@ import {
   PASSWORD_UNKNOWN,
   passwordProblem,
 } from './errors';
+import { ROLE_SPLIT_OFF_CREATE } from './roles';
 
 const apiError = (
   kind: ConstructorParameters<typeof ApiError>[0],
@@ -141,7 +142,7 @@ describe('createAdminFailure — 역할(#237)', () => {
   it('역할 나누기 꺼짐(AUTH_049) · 줄 수 없는 역할(403 AUTH_046)은 역할 칸에 둔다', () => {
     expect(createAdminFailure(apiError('conflict', 409, 'AUTH_049', '준비 중'))).toEqual({
       kind: 'errors',
-      errors: { role: ['준비 중'] },
+      errors: { role: [ROLE_SPLIT_OFF_CREATE] },
     });
     expect(createAdminFailure(apiError('forbidden', 403, 'AUTH_046', '권한 없음'))).toEqual({
       kind: 'errors',
