@@ -54,6 +54,12 @@ class OrderFulfillmentProcessorTest {
     }
 
     @Test
+    @DisplayName("보류 상태 이름은 delivery 의 원인 추출 정규식([가-힣 ]{1,20})에 맞아야 한다 — 어긋나면 운영자 문구에서 '환불 확인 필요' 가 빠진다")
+    void holdStatusNameMatchesDeliveryTranslationContract() {
+        assertThat(OrderFulfillmentProcessor.FULFILLMENT_HOLD_STATUS_NAME).matches("^[가-힣 ]{1,20}$");
+    }
+
+    @Test
     @DisplayName("보류 판정이 시각 범위보다 먼저다 — 범위 밖 시각이어도 보류면 409 다(같은 송장을 시각만 고쳐 다시 보내도 출고되지 않는다)")
     void holdIsCheckedBeforeTimeWindow() {
         when(orders.findById(ORDER_ID)).thenReturn(Optional.of(order(OrderStatus.PREPARING, null)));
