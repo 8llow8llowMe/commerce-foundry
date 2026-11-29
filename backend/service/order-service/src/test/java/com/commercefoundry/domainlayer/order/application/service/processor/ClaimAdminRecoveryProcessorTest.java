@@ -96,7 +96,7 @@ class ClaimAdminRecoveryProcessorTest {
     }
 
     @ParameterizedTest(name = "{0} → {1}")
-    @CsvSource({"REFUND_FAILED, REFUND_UNCONFIRMED, REQUESTED",
+    @CsvSource({"REFUND_FAILED, REFUND_UNCONFIRMED, REQUESTED", "REFUND_FAILED, PAYMENT_016, REQUESTED",
         "RESTORATION_FAILED, RESTORATION_UNCONFIRMED, REFUNDED", "RESTORATION_FAILED, PRODUCT_028, REFUNDED"})
     @DisplayName("종결 실패는 그 단계의 대기 상태로 다시 열어 lease 까지 선점하고 저장된 값(올라간 버전)을 돌려준다")
     void reopensFailedClaim(Claim.Status status, String failure, Claim.Status reopened) {
@@ -112,8 +112,8 @@ class ClaimAdminRecoveryProcessorTest {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"PAYMENT_016", "PAYMENT_017", "PAYMENT_019"})
-    @DisplayName("결제사가 거절한 환불은 409 ORDER_038 이고 저장하지 않는다 — 다시 보내도 같은 거절이라 수동 확정(A3)으로 넘긴다")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
+    @DisplayName("결제사가 거절한 환불은 409 ORDER_038 이고 저장하지 않는다 — 다시 보내도 같은 거절이라 수동 확정(A3)으로 넘긴다. 막힘(016)은 #684 부터 다시 연다(위)")
     void rejectedRefundIsNotRetried(String failure) {
         Claim rejected = stored(cancellation(Claim.Status.REFUND_FAILED, null, failure));
 
@@ -280,7 +280,7 @@ class ClaimAdminRecoveryProcessorTest {
     @Test
     @DisplayName("수동 환불 확정 — 주문이 이미 취소 완료면 클레임만 바꾼다")
     void confirmRefundLeavesCanceledOrder() {
-        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016"));
+        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
         storedOrder(OrderStatus.CANCELED);
 
         assertThat(processor(true).confirmRefund(2, 4, REASON, 9).status()).isEqualTo(Claim.Status.REFUNDED);
@@ -291,7 +291,7 @@ class ClaimAdminRecoveryProcessorTest {
     @EnumSource(value = OrderStatus.class, names = {"CANCEL_REQUESTED", "CANCELED"}, mode = EnumSource.Mode.EXCLUDE)
     @DisplayName("수동 환불 확정 — 주문이 취소 요청 · 취소 완료가 아니면 409 ORDER_041 이고 아무것도 저장하지 않는다")
     void confirmRefundRejectsUnexpectedOrderStatus(OrderStatus status) {
-        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016"));
+        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
         storedOrder(status);
 
         assertCode(() -> processor(true).confirmRefund(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
@@ -335,10 +335,29 @@ class ClaimAdminRecoveryProcessorTest {
     @Test
     @DisplayName("결제사가 거절한 환불은 접수 직후(기한 안)에도 확정할 수 있다 — 다시 시도는 닫혀 있다")
     void rejectedRefundConfirmableRegardlessOfDeadline() {
-        Claim rejected = cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016");
+        Claim rejected = cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017");
 
         assertThat(processor(true).isRefundConfirmable(rejected)).isTrue();
         assertThat(processor(true).isRetryable(rejected)).isFalse();
+    }
+
+    @Test
+    @DisplayName("#684 머지 조건 ① — 취소의 막힘(016)은 기한 안에서 다시 시도만 열리고 수동 확정은 409 ORDER_041 이다(환불 없이 취소 완료로 가는 길을 막는다)")
+    void blockedCancellationRefundIsRetriedBeforeConfirmation() {
+        Claim waiting = stored(cancellation(Claim.Status.REFUND_FAILED, null, Claim.REFUND_BLOCKED_CODE));
+        storedOrder(OrderStatus.CANCEL_REQUESTED);
+
+        assertThat(waiting.isRefundWaiting()).isTrue();
+        assertThat(processor(true).isRetryable(waiting)).isTrue();
+        assertThat(processor(true).isRefundConfirmable(waiting)).isFalse();
+        assertCode(() -> processor(true).confirmRefund(2, 4, REASON, 9), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+        verify(claims, never()).update(any());
+        verify(orders, never()).saveStatusChange(any(), any());
+
+        // 결제 취소 키 기한(접수 + 14일)이 lease 안에 끝난 뒤에는 결과 미확인처럼 수동 확정 후보다
+        Claim closed = stored(requestedLongAgo(Claim.Status.REFUND_FAILED, null, Claim.REFUND_BLOCKED_CODE, Duration.ofDays(14).minus(LEASE)));
+        assertThat(processor(true).isRetryable(closed)).isFalse();
+        assertThat(processor(true).isRefundConfirmable(closed)).isTrue();
     }
 
     @Test
@@ -354,7 +373,7 @@ class ClaimAdminRecoveryProcessorTest {
     @Test
     @DisplayName("수동 환불 확정 — 재시도 스케줄러가 꺼져 있으면 읽기 전에 503 ORDER_040 이다(이어지는 복원을 따라갈 쪽이 없다)")
     void confirmRefundClosedWhenSchedulerDisabled() {
-        Claim failed = cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016");
+        Claim failed = cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017");
 
         assertCode(() -> processor(false).confirmRefund(2, 4, REASON, 9), OrderErrorCode.CLAIM_RETRY_UNAVAILABLE);
         verify(claims, never()).findById(2L);
@@ -365,7 +384,7 @@ class ClaimAdminRecoveryProcessorTest {
     @Test
     @DisplayName("수동 환불 확정 · 종결 — 화면 버전이 다르면 409 ORDER_037 이다. 이미 바뀐 뒤의 같은 요청(더블클릭 · 재전송)도 이 응답이다")
     void decisionsRejectStaleVersion() {
-        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016"));
+        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
         assertCode(() -> processor(true).confirmRefund(2, 3, REASON, 9), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         stored(cancellation(Claim.Status.RESTORATION_FAILED, null, "PRODUCT_028"));
         assertCode(() -> processor(true).complete(2, 3, REASON, 9), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
@@ -379,14 +398,14 @@ class ClaimAdminRecoveryProcessorTest {
     @Test
     @DisplayName("수동 환불 확정 — 버전 대조 뒤 클레임 · 주문 저장에서 지면(스케줄러 · 늦은 환불 결과 · 다른 운영자가 먼저 커밋) 409 ORDER_037 이다")
     void confirmRefundLostSaveIsConcurrentChange() {
-        when(claims.findById(2L)).thenReturn(Optional.of(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016")));
+        when(claims.findById(2L)).thenReturn(Optional.of(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017")));
         storedOrder(OrderStatus.CANCEL_REQUESTED);
         when(claims.update(any())).thenThrow(new ObjectOptimisticLockingFailureException("ClaimEntity", 2L));
 
         assertCode(() -> processor(true).confirmRefund(2, 4, REASON, 9), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         verify(orders, never()).saveStatusChange(any(), any());
 
-        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_016"));
+        stored(cancellation(Claim.Status.REFUND_FAILED, null, "PAYMENT_017"));
         org.mockito.Mockito.doThrow(new ObjectOptimisticLockingFailureException("OrderEntity", 1L)).when(orders).saveStatusChange(any(), any());
 
         assertCode(() -> processor(true).confirmRefund(2, 4, REASON, 9), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);

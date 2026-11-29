@@ -48,7 +48,7 @@ class ClaimRecoverySituationTest {
     }
 
     @ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"PAYMENT_016", "PAYMENT_017", "PAYMENT_019"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
     @DisplayName("결제사가 거절한 환불은 다시 열지 않는다 — 같은 claimId 는 늘 같은 거절이라 진짜 사유 코드만 지워진다")
     void rejectedRefundIsNotReopened(String failure) {
         Claim rejected = cancellation(Claim.Status.REFUND_FAILED, failure, 0);
@@ -56,6 +56,17 @@ class ClaimRecoverySituationTest {
         assertThat(rejected.isRefundRejected()).isTrue();
         assertThatThrownBy(() -> rejected.reopen(NOW, 0)).isInstanceOf(IllegalStateException.class);
         assertThat(cancellation(Claim.Status.REFUND_FAILED, Claim.REFUND_UNCONFIRMED, 0).isRefundRejected()).isFalse();
+    }
+
+    @Test
+    @DisplayName("#684 PR-4 — 취소의 막힘(016)은 거절이 아니다 — 환불 대기(REQUESTED)로 다시 열고 처리 상황은 다른 환불 처리 대기다")
+    void blockedCancellationRefundIsReopened() {
+        Claim blocked = cancellation(Claim.Status.REFUND_FAILED, Claim.REFUND_BLOCKED_CODE, 0);
+
+        assertThat(blocked.isRefundWaiting()).isTrue();
+        assertThat(blocked.isRefundRejected()).isFalse();
+        assertThat(blocked.reopen(NOW, 0).status()).isEqualTo(Claim.Status.REQUESTED);
+        assertThat(ClaimRecoverySituation.of(blocked)).isEqualTo(ClaimRecoverySituation.REFUND_WAITING);
     }
 
     @Test
@@ -76,7 +87,8 @@ class ClaimRecoverySituationTest {
         "REFUNDED,           null,                    AUTO_PROCESSING",
         "COMPLETED,          null,                    NO_ACTION",
         "REFUND_FAILED,      REFUND_UNCONFIRMED,      REFUND_UNCONFIRMED",
-        "REFUND_FAILED,      PAYMENT_016,             REFUND_REJECTED",
+        "REFUND_FAILED,      PAYMENT_016,             REFUND_WAITING",
+        "REFUND_FAILED,      PAYMENT_017,             REFUND_REJECTED",
         "REFUND_FAILED,      PAYMENT_019,             REFUND_REJECTED",
         "RESTORATION_FAILED, RESTORATION_UNCONFIRMED, RESTORATION_UNCONFIRMED",
         "RESTORATION_FAILED, PRODUCT_028,             RESTORATION_REJECTED",
@@ -108,12 +120,13 @@ class ClaimRecoverySituationTest {
         assertThat(ClaimRecoverySituation.of(cancellation(Claim.Status.REJECTED, null, 0))).isEqualTo(ClaimRecoverySituation.NO_ACTION);
         // #17 B2b — 승인된 반품은 환불 대기(APPROVED + 다음 시각)라 취소의 REQUESTED 와 같이 자동 처리 중이다
         assertThat(ClaimRecoverySituation.of(approved)).isEqualTo(ClaimRecoverySituation.AUTO_PROCESSING);
-        // 반품의 016 은 막힘(다른 환불 처리 대기), 그 밖은 취소와 같은 상황이다. 취소의 016 은 그대로 결제사 거절이다
+        // 016 은 반품 · 취소 모두 막힘(다른 환불 처리 대기, 취소는 #684 PR-4 부터), 그 밖은 취소와 같은 상황이다
         assertThat(ClaimRecoverySituation.of(approved.failRefund(Claim.REFUND_BLOCKED_CODE))).isEqualTo(ClaimRecoverySituation.REFUND_WAITING);
         assertThat(ClaimRecoverySituation.of(approved.failRefund("PAYMENT_017"))).isEqualTo(ClaimRecoverySituation.REFUND_REJECTED);
         assertThat(ClaimRecoverySituation.of(approved.failRefund(Claim.REFUND_UNCONFIRMED))).isEqualTo(ClaimRecoverySituation.REFUND_UNCONFIRMED);
         assertThat(ClaimRecoverySituation.of(approved.markRefunded(NOW).failRestoration("PRODUCT_028"))).isEqualTo(ClaimRecoverySituation.RESTORATION_REJECTED);
-        assertThat(ClaimRecoverySituation.of(cancellation(Claim.Status.REFUND_FAILED, "PAYMENT_016", 0))).isEqualTo(ClaimRecoverySituation.REFUND_REJECTED);
+        assertThat(ClaimRecoverySituation.of(cancellation(Claim.Status.REFUND_FAILED, "PAYMENT_016", 0))).isEqualTo(ClaimRecoverySituation.REFUND_WAITING);
+        assertThat(ClaimRecoverySituation.of(cancellation(Claim.Status.REFUND_FAILED, "PAYMENT_017", 0))).isEqualTo(ClaimRecoverySituation.REFUND_REJECTED);
         assertThat(ClaimRecoverySituation.of(requested.rejectReturn(REJECTION))).isEqualTo(ClaimRecoverySituation.NO_ACTION);
     }
 

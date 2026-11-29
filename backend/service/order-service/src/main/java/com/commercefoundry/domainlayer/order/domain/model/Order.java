@@ -262,6 +262,22 @@ public record Order(
     }
 
     /**
+     * 결제 후 고객 부분 취소 요청 (#684) — 결제 완료({@link OrderStatus#acceptsPartialCancellation()})만 취소 요청으로 바꾼다. 환불 · 재고 복원은 클레임이 잇고,
+     * 환불이 확정되면 {@link #settleCancellation} 이 결제 완료(남은 수량 출고) · 취소 완료로 정리한다.
+     *
+     * <p>{@link #requestCancellation()} 과 달리 <b>멱등 분기가 없다</b> — 이미 취소 요청 · 취소 완료면 전이 예외다. "주문당 열린 취소 클레임은 하나"를 도메인이
+     * 지킨다: 열린 취소가 있는 동안 주문은 취소 요청이라 두 번째 부분 취소의 전이가 여기서 막힌다(같은 키의 재생은 부르는 쪽이 전이 전에 클레임으로 판정한다).
+     *
+     * @throws OrderStatusTransitionException 결제 완료가 아닌 상태(제작 중 · 상품 준비중 · 취소 요청 · 취소 완료 등) · 저장 전 주문
+     */
+    public Order requestPartialCancellation() {
+        if (isNew() || !status.acceptsPartialCancellation()) {
+            throw new OrderStatusTransitionException(status, OrderStatus.CANCEL_REQUESTED);
+        }
+        return transitionTo(OrderStatus.CANCEL_REQUESTED);
+    }
+
+    /**
      * 취소 정리 (#684) — 취소 요청 주문을 {@link CancellationRefundPolicy#outcome} 이 판정한 상태로 바꾼다. 환불이 기록된 취소 수량이 모든 주문 수량이면 취소 완료,
      * 열린 취소 없이 일부만이면 결제 완료로 돌아가고(부분 취소 — 남은 수량을 출고한다), 열린 취소가 남았으면 취소 요청에 머문다. 이미 그 상태면 바꾸지 않은 이 값을
      * 돌려준다 — 확정 반영 재시도가 안전하다. 목표는 정책 결과로만 받는다 — 주문은 클레임을 읽지 않는다.

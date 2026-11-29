@@ -87,6 +87,31 @@ public final class CancellationRefundPolicy {
     }
 
     /**
+     * 저장된 취소 클레임의 환불 내역 (#684 PR-4) — 접수 때의 {@link #breakdown} 을 클레임 · 주문 스냅숏만으로 다시 나눈다(같은 키 재생 · 접수 뒤 응답용).
+     * 상품 금액은 수량에 선형({@code 단가 × 취소 수량} 합)이고, 접수 때 내역의 배송비 환불 · 재부과는 둘 중 하나만 0보다 크므로
+     * {@code 환불액 − 상품 금액} 의 부호로 되돌릴 수 있다 — 그 뒤 다른 취소가 정산돼도 값이 바뀌지 않는다.
+     *
+     * @throws IllegalArgumentException 다른 주문의 클레임 · 취소 클레임이 아님 · 주문에 없는 항목 · 주문과 다른 통화
+     */
+    public static RefundBreakdown breakdownOf(Order order, Claim claim) {
+        Objects.requireNonNull(order, "order");
+        Objects.requireNonNull(claim, "claim");
+        if (claim.orderId() != order.id() || claim.type() != Claim.Type.CANCELLATION || claim.expectedRefund().currency() != order.quote().currency()) {
+            throw new IllegalArgumentException("이 주문의 취소 클레임이 아닙니다: orderId=%d, claimId=%d".formatted(order.id(), claim.id()));
+        }
+        long items = 0;
+        for (ClaimItem item : claim.items()) {
+            int index = order.itemIds().indexOf(item.orderItemId());
+            if (index < 0) {
+                throw new IllegalArgumentException("주문에 없는 항목의 취소입니다: claimId=%d, orderItemId=%d".formatted(claim.id(), item.orderItemId()));
+            }
+            items = Math.addExact(items, Math.multiplyExact(order.quote().lines().get(index).unitPrice().amount(), (long) item.quantity()));
+        }
+        long shipping = Math.subtractExact(claim.expectedRefund().amount(), items);
+        return new RefundBreakdown(items, Math.max(0, shipping), Math.max(0, -shipping), order.quote().currency());
+    }
+
+    /**
      * 남은 수량 전부를 취소하는 전체 취소 (#684 PR-2) — 거절 밖 취소 클레임({@link Claim#reservesCancellationQuantity()})에 잡히지 않은 주문 수량 전부와 그 환불액
      * {@code due(before)} 다. 선행 취소가 없으면 전 항목 · 전 수량 · 결제 총액({@link #fullRefund})과 같다. 정산된 취소의 환불 합도 함께 낸다 — 부르는 쪽이
      * {@code 정산된 취소 환불 합 + 이번 환불 = 결제 금액} 으로 결제 기록과 대조한다.

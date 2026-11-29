@@ -150,7 +150,7 @@ class OrderCancellationEngineTest {
             }
         };
         processor = new OrderCancellationProcessor(orders, claims, payments, properties, ids, clock);
-        pipeline = new OrderCancellationPipelineProcessor(processor, paymentCancelPort, stockRestorationPort);
+        pipeline = new OrderCancellationPipelineProcessor(processor, paymentCancelPort, stockRestorationPort, partial -> events.add("unsettled " + partial));
         recovery = new ClaimAdminRecoveryProcessor(claims, orders, ids, properties, clock);
     }
 

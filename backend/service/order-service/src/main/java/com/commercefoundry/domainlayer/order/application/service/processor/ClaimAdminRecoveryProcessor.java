@@ -244,7 +244,7 @@ public class ClaimAdminRecoveryProcessor {
             throw new OrderException(OrderErrorCode.CLAIM_AUTO_PROCESSING);
         }
         // 결제사가 거절한 환불은 다시 보내도 같은 거절(PAYMENT_016)이고 진짜 사유만 지워진다 — 대표 관리자의 수동 확정으로 넘긴다.
-        // 반품의 016 은 다른 환불에 막힌 것일 수 있어 거절이 아니다({@link Claim#isRefundWaiting}) — 같은 claimId 로 다시 보내는 것이 정본 경로다(#17 B2b)
+        // 취소 · 반품의 016 은 다른 환불에 막힌 것일 수 있어 거절이 아니다({@link Claim#isRefundWaiting}) — 같은 claimId 로 다시 보내는 것이 정본 경로다(#17 B2b · #684)
         if (claim.isRefundRejected()) {
             throw new OrderException(OrderErrorCode.CLAIM_RETRY_NOT_ALLOWED);
         }

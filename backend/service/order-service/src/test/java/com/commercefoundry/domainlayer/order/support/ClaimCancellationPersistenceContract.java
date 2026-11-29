@@ -12,14 +12,18 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.order.application.command.OrderPartialCancellationCommand;
 import com.commercefoundry.domainlayer.order.application.exception.ClaimRequestKeyConflictException;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
+import com.commercefoundry.domainlayer.order.application.port.out.PaymentQueryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentQueryResult;
 import com.commercefoundry.domainlayer.order.application.service.OrderHistoryWebFacade;
+import com.commercefoundry.domainlayer.order.application.service.OrderPartialCancellationWebFacade;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.CancellationRefundPolicy;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
@@ -36,6 +40,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -65,6 +70,8 @@ public abstract class ClaimCancellationPersistenceContract {
     @Autowired protected OrderHistoryWebFacade facade;
     @Autowired protected OrderCancellationProcessor cancellationProcessor;
     @Autowired protected PaymentCancelPort paymentCancelPort;
+    @Autowired protected OrderPartialCancellationWebFacade partialCancellationFacade;
+    @Autowired protected PaymentQueryPort paymentQueryPort;
 
     protected TransactionTemplate tx() {
         return new TransactionTemplate(transactionManager);
@@ -384,6 +391,39 @@ public abstract class ClaimCancellationPersistenceContract {
 
         assertThat(results).contains("CANCELED").allSatisfy(result -> assertThat(result).isIn("CANCELED", "CANCEL_REQUESTED", "ORDER_025"));
         assertThat(jdbc.queryForObject("select count(*) from orders.claim where order_id = ?", Long.class, order.id())).isEqualTo(1);
+        verify(paymentCancelPort, times(1)).cancel(eq(paymentId), anyLong(), any());
+    }
+
+    /**
+     * 같은 주문에 다른 키 · 다른 항목의 부분 취소 두 건이 동시에 들어오면(#684 PR-4a, db L2) 주문 NOWAIT 잠금과 상태 전이(결제 완료만 — 멱등 분기 없음)로 클레임은
+     * 하나, 결제 취소 호출도 한 번이다. 진 쪽은 잠금에서 지면 409 {@code ORDER_025}, 이긴 쪽 커밋 뒤면 취소 요청이라 409 {@code ORDER_020} 이다.
+     * 환불은 미확정으로 남긴다 — 이긴 쪽이 정리로 결제 완료에 돌아가면 진 쪽의 순차 접수가 정상이라 경합을 볼 수 없다.
+     */
+    @Test
+    void concurrentPartialCancellationsWithDifferentKeysCreateOneClaimAndOneRefundCall() throws Exception {
+        Order order = paidOrder();
+        long paymentId = IDS.incrementAndGet();
+        tx().executeWithoutResult(s -> payments.insert(OrderPayment.paid(IDS.incrementAndGet(), order, paymentId, order.quote().totalAmount(), NOW,
+            UUID.randomUUID())));
+        when(paymentQueryPort.findPayment(paymentId)).thenReturn(Optional.of(new PaymentQueryResult(paymentId, order.id(), order.memberId(),
+            PaymentQueryResult.DONE, order.quote().totalAmount(), NOW, "카드", true)));
+        when(paymentCancelPort.cancel(eq(paymentId), anyLong(), any())).thenReturn(PaymentCancelQueryResult.unknown());
+        AtomicLong thread = new AtomicLong();
+
+        List<String> results = race(2, () -> {
+            long orderItemId = order.itemIds().get((int) (thread.incrementAndGet() % 2));
+            try {
+                return partialCancellationFacade.requestPartialCancellation(new OrderPartialCancellationCommand(order.memberId(), order.id(), UUID.randomUUID(),
+                    OrderCancelReason.ORDER_MISTAKE, List.of(new OrderPartialCancellationCommand.Item(orderItemId, 1)), null)).orderStatus().name();
+            } catch (OrderException exception) {
+                return exception.getErrorCode().getCode();
+            }
+        });
+
+        assertThat(results).filteredOn("CANCEL_REQUESTED"::equals).hasSize(1);
+        assertThat(results).allSatisfy(result -> assertThat(result).isIn("CANCEL_REQUESTED", "ORDER_020", "ORDER_025"));
+        assertThat(jdbc.queryForObject("select count(*) from orders.claim where order_id = ?", Long.class, order.id())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select status from orders.orders where id = ?", String.class, order.id())).isEqualTo("CANCEL_REQUESTED");
         verify(paymentCancelPort, times(1)).cancel(eq(paymentId), anyLong(), any());
     }
 

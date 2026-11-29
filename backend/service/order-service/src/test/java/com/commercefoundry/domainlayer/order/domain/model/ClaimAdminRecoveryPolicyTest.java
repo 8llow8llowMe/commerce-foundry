@@ -38,7 +38,7 @@ class ClaimAdminRecoveryPolicyTest {
     @ParameterizedTest
     @EnumSource(value = Claim.Status.class, names = {"APPROVED", "REJECTED"}, mode = EnumSource.Mode.EXCLUDE)
     void retryEligibilityDoesNotChangeState(Claim.Status status) {
-        Claim source = claim(status, status.isFailed() ? "PAYMENT_016" : null);
+        Claim source = claim(status, status.isFailed() ? "PAYMENT_017" : null);
         if (status == Claim.Status.COMPLETED) {
             assertThatThrownBy(() -> ClaimAdminRecoveryPolicy.requireRetry(source, NOW)).isInstanceOf(IllegalStateException.class);
         } else {
@@ -67,7 +67,7 @@ class ClaimAdminRecoveryPolicyTest {
     @ParameterizedTest
     @EnumSource(value = Claim.Status.class, names = "APPROVED", mode = EnumSource.Mode.EXCLUDE)
     void refundConfirmationAcceptsOnlyRefundFailure(Claim.Status status) {
-        Claim source = claim(status, status.isFailed() ? "PAYMENT_016" : null);
+        Claim source = claim(status, status.isFailed() ? "PAYMENT_017" : null);
         Order order = order(1, OrderStatus.CANCEL_REQUESTED, 0L);
         if (status == Claim.Status.REFUND_FAILED) {
             assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(source, false)).isTrue();
@@ -162,7 +162,7 @@ class ClaimAdminRecoveryPolicyTest {
 
     @Test
     void policiesRejectUnsavedAndReturnClaims() {
-        Claim base = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim base = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         Claim unsaved = new Claim(base.id(), base.orderId(), base.requestKey(), base.type(), base.status(), base.expectedRefund(), base.paymentId(),
             base.attemptCount(), base.nextAttemptAt(), base.failureCode(), base.items(), null, null);
         Claim returned = new Claim(2, 1, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null,
@@ -250,8 +250,16 @@ class ClaimAdminRecoveryPolicyTest {
 
         Claim rejected = returnClaim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(rejected, false)).as("그 밖의 결제사 거절은 늘 후보").isTrue();
-        // 취소의 016 은 그대로 결제사 거절이다(주문당 한 건이라 겹침이 없다)
-        assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(claim(Claim.Status.REFUND_FAILED, "PAYMENT_016"), false)).isTrue();
+        // #684 PR-4 — 취소의 016 도 막힘이다(한 결제에 부분 취소가 여럿) — 기한 안에는 수동 확정 후보가 아니라 환불 없이 취소 완료로 가지 않는다
+        Claim blockedCancellation = claim(Claim.Status.REFUND_FAILED, Claim.REFUND_BLOCKED_CODE);
+        assertThat(blockedCancellation.isRefundWaiting()).isTrue();
+        assertThat(blockedCancellation.isRefundRejected()).isFalse();
+        assertThatCode(() -> ClaimAdminRecoveryPolicy.requireRetry(blockedCancellation, NOW)).doesNotThrowAnyException();
+        assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(blockedCancellation, false)).isFalse();
+        assertThat(ClaimAdminRecoveryPolicy.isRefundConfirmationCandidate(blockedCancellation, true)).isTrue();
+        assertThatThrownBy(() -> ClaimAdminRecoveryPolicy.requireRefundConfirmation(blockedCancellation, order(1, OrderStatus.CANCEL_REQUESTED, 0L), false))
+            .isInstanceOf(IllegalStateException.class);
+        assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(blockedCancellation)).as("취소 거절(A4) 후보도 아니다").isFalse();
     }
 
     @Test
@@ -281,7 +289,7 @@ class ClaimAdminRecoveryPolicyTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"PAYMENT_016", "PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
+    @ValueSource(strings = {"PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
     void cancellationRejectionCandidateIsProviderRejectedRefundFailure(String failure) {
         assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(claim(Claim.Status.REFUND_FAILED, failure))).isTrue();
     }
@@ -295,7 +303,7 @@ class ClaimAdminRecoveryPolicyTest {
             assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(claim(status, status.isFailed() ? "PRODUCT_028" : null))).as(status.name())
                 .isFalse();
         }
-        Claim base = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim base = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         Claim unsaved = new Claim(base.id(), base.orderId(), base.requestKey(), base.type(), base.status(), base.expectedRefund(), base.paymentId(),
             base.attemptCount(), base.nextAttemptAt(), base.failureCode(), base.items(), null, null);
         assertThat(ClaimAdminRecoveryPolicy.isCancellationRejectionCandidate(unsaved)).isFalse();
@@ -311,7 +319,7 @@ class ClaimAdminRecoveryPolicyTest {
     @ParameterizedTest
     @EnumSource(value = OrderStatus.class, names = {"PAID", "MAKING", "PREPARING"})
     void cancellationRejectionReturnsRestoreTargetWhenAllRulesHold(OrderStatus from) {
-        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         // 같은 주문의 이 클레임 자신(열린 취소지만 아이디로 뺀다) · 정산된 취소 · 거절된 취소는 R5 를 막지 않는다
         List<Claim> orderClaims = List.of(failed, cancellation(5, Claim.Status.COMPLETED, null), cancellation(6, Claim.Status.REJECTED, null),
             cancellation(7, Claim.Status.RESTORATION_FAILED, "PRODUCT_028"));
@@ -332,7 +340,7 @@ class ClaimAdminRecoveryPolicyTest {
             assertThatThrownBy(() -> requireRejection(source, order, List.of(source), OrderStatus.PAID, OrderStatus.CANCEL_REQUESTED, RECORDED_PAYMENT_ID))
                 .as(source.type() + " " + source.status() + " " + source.failureCode()).isInstanceOf(IllegalStateException.class);
         }
-        Claim base = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim base = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         Claim unsaved = new Claim(base.id(), base.orderId(), base.requestKey(), base.type(), base.status(), base.expectedRefund(), base.paymentId(),
             base.attemptCount(), base.nextAttemptAt(), base.failureCode(), base.items(), null, null);
         assertThatThrownBy(() -> requireRejection(unsaved, order, List.of(), OrderStatus.PAID, OrderStatus.CANCEL_REQUESTED, RECORDED_PAYMENT_ID))
@@ -360,7 +368,7 @@ class ClaimAdminRecoveryPolicyTest {
 
     @Test
     void cancellationRejectionRequiresR5NoOtherOpenCancellation() {
-        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         Order order = order(1, OrderStatus.CANCEL_REQUESTED, 0L);
         for (Claim other : List.of(cancellation(5, Claim.Status.REQUESTED, null), cancellation(5, Claim.Status.REFUND_FAILED, "PAYMENT_017"),
             cancellation(5, Claim.Status.REFUND_FAILED, Claim.REFUND_UNCONFIRMED))) {
@@ -378,7 +386,7 @@ class ClaimAdminRecoveryPolicyTest {
 
     @Test
     void cancellationRejectionRequiresR6LatestHistoryFromPaidBeforeShipmentToCancelRequested() {
-        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         Order order = order(1, OrderStatus.CANCEL_REQUESTED, 0L);
         for (OrderStatus from : OrderStatus.values()) {
             boolean restorable = from == OrderStatus.PAID || from == OrderStatus.MAKING || from == OrderStatus.PREPARING;
@@ -405,7 +413,7 @@ class ClaimAdminRecoveryPolicyTest {
 
     @Test
     void cancellationRejectionRequiresR7RecordedPaymentMatchesClaim() {
-        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_016");
+        Claim failed = claim(Claim.Status.REFUND_FAILED, "PAYMENT_017");
         Order order = order(1, OrderStatus.CANCEL_REQUESTED, 0L);
 
         assertThatThrownBy(() -> requireRejection(failed, order, List.of(failed), OrderStatus.PAID, OrderStatus.CANCEL_REQUESTED, 78L))
