@@ -266,7 +266,20 @@ STAFF 는 CS_READ 만 있어 큐는 보지만 수락 · 종료는 못 한다(사
 `SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님(모두 409).
 어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
 
+### 상담원 이관 알림 이벤트 (#471-B)
+
+support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-requested` 로 알린다. messaging-core transactional outbox 다(core/messaging-core/README.md).
+
+- **원자성**: `ConversationHandoffProcessor` 가 전이 저장 · 전이 기록 INSERT · outbox INSERT 를 한 트랜잭션에서 한다. 하나라도 실패하거나 호출자가 롤백하면 셋 다 남지 않는다.
+  취소 · 수락 · 상태 변경은 알리지 않는다. 이미 대기 · 상담 중이라 무변경 200 인 재요청도 알리지 않는다.
+- **토픽 · 키**: `<ns>.support.conversation-handoff-requested`(+ `.dlt`, `docker/kafka/topics.txt`), Kafka 키 · aggregateId 는 대화 아이디, aggregateType `conversation`.
+- **페이로드 v1**: `conversationId` · `handoffId`(이번 이관의 `support_conversation_event.id`) · `reason`(CUSTOMER_REQUEST · AI_DECISION · AI_FAILURE) ·
+  `requestedBy`(CUSTOMER · GUEST · SYSTEM) · `requestedAt`. 고객 메시지 · 회원 아이디 · 비회원 세션 · 개인정보는 싣지 않는다.
+- **멱등 키**: 받는 쪽(#471-B2)은 `(conversationId, handoffId)` 로 한 번만 알린다 — 같은 이벤트의 재발행은 같은 handoffId 다.
+  취소 뒤 다시 이관하면 새 회차라 handoffId 가 다르다. 같은 대화의 짧은 반복 이관을 묶을지는 B2 가 정한다.
+- **설정**: `MESSAGING_ENABLED`(기본 false) — 꺼져 있어도 outbox 에는 쌓이고 릴레이만 멈춘다. 락 테이블 `support.shedlock`, 지표 `OutboxMetrics`.
+
 ### 범위 밖 · 후속
 
 - 다른 운영자 지정 배정 · 재배정: #790. v1 은 본인 수락만이다.
-- 이관 알림(outbox → operations): #471-B. AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.
+- 이관 알림 받기(operations 컨슈머 · CS_HANDOFF 알림): #471-B2. AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.

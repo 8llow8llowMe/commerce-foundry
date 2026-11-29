@@ -151,6 +151,8 @@ compose 가 env 파일과 무관하게 고정하는 값:
   payment 는 `<ns>.payment.payment-approved` · `.dlt` 다 — `required-topics` 에 적혀 있어 없으면 켠 서비스가 뜨지 않는다.
   payment 의 운영 DDL(`payment.outbox` · `payment.shedlock`)은 메시징을 켜기 전이 아니라 **이 버전 배포 전**에 적용한다 — 꺼져 있어도 결제 승인이 outbox 에 쓴다(없으면 승인 기록이 500 `PAYMENT_013`).
   결제 게이트(`payment.enabled`)를 켠 인스턴스는 두 테이블이 없으면 기동하지 않는다(`PaymentOutboxSchemaGuard`, `payment-guide.md` §6). 게이트가 닫혀 있으면 WARN 만 남긴다.
+  support 는 `<ns>.support.conversation-handoff-requested` · `.dlt` 다(#471-B). support 의 운영 DDL(`support.outbox` · `support.shedlock`)도 **이 버전 배포 전**에 적용한다 —
+  꺼져 있어도 고객 상담원 연결 요청이 outbox 에 쓴다(없으면 연결 요청이 500). support 컨테이너에는 `KAFKA_BOOTSTRAP_SERVERS`(Vault) · `KAFKA_NAMESPACE` · `MESSAGING_ENABLED` 를 넘긴다.
   payment 의 `MESSAGING_ENABLED` 는 order 컨슈머(#308 PR-B2) 배포와 함께 켠다 — 그 전에는 outbox 에 쌓아 둔다(켜면 쌓인 것부터 나가고, 토픽 보존은 7일이다).
   **릴레이 운영 안전성(#476)**: `JdbcLockProvider`(`shedlock-provider-jdbc`)는 DB 시각이 아니라 앱 시각으로 `lock_until` 을 비교한다.
   모든 인스턴스를 NTP 동기화하고 시계 차 < `commerce.messaging.outbox.relay.lock-at-most-for / 2`(기본 15초 미만)를 유지한다.
