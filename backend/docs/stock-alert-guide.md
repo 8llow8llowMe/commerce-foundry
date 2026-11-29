@@ -199,6 +199,37 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
   더 새 스냅숏이 있으면 `STALE` 로 아무것도 쓰지 않고 다음 주기에 다시 계산한다. 재고 · 선점 · 주문 상태는 바꾸지 않는다.
 - 운영 DDL 은 두 신규 테이블이며 앱 배포 전에 적용한다(`deploy-guide.md`).
 
+## 재주문 추천 정기 실행 · 어드민 목록 (② R3)
+
+**정기 재계산** — `StockReorderSnapshotScheduler` 가 R2 재계산을 주기 실행한다. 게이트 `stock.reorder.enabled`(`REORDER_SUGGESTION_ENABLED`, 기본 false)가
+꺼져 있으면 스케줄러와 전용 스레드(`stockReorderTaskScheduler`, 1개)를 만들지 않는다. 전용 스레드는 기본 스케줄러(1개)를 쓰는 선점 만료 스윕을 밀어내지 않게 나눈 것이다.
+분산 락(ShedLock)은 두지 않는다 — 인스턴스 여럿이 겹쳐도 상태 행 `NOWAIT` 잠금과 계산 시각 엄격 증가로 한 인스턴스만 스냅숏을 바꾸고 나머지는
+`BUSY` · `STALE` 로 아무것도 쓰지 않는다(R2 PostgreSQL 시험). 실패는 예외 종류만 WARN 으로 남기고 다음 주기에 처음부터 다시 계산한다.
+
+| 설정 키 (`stock.reorder.*`) | 기본값 | 범위 · 뜻 |
+|------------------------------|--------|-----------|
+| `enabled` | `false` | 게이트. 운영 DDL(R1 `sku_reorder_setting` · R2 `reorder_*`) 적용 뒤 켠다 |
+| `initial-delay` · `fixed-delay` | 5분 · 1시간 | 0 보다 큼 |
+| `stale-after` | 3시간 | 마지막 계산이 이보다 오래되면 목록 `stale=true` |
+| `sales-window-days` · `safety-days` · `cover-days` | 28 · 7 · 14 | 14~365 · 0~365 · 1~365 — **업무 결정 대기 값**(#229 결정 댓글) |
+| `default-lead-time-days` | 없음 | 1~365. 두지 않으면 납기 없는 상품은 "납기 입력 필요"로 수량을 내지 않는다 — **업무 결정 대기 값** |
+| `low-sample-quantity` | 5 | 0 이상. 순판매가 이보다 적으면 "판매 적음" |
+
+값이 범위를 벗어나면 게이트가 꺼져 있어도 기동하지 않는다.
+
+**어드민 목록** — `GET /api/v1/admin/stocks/reorder-suggestions?status=&page=0&size=20`(`INVENTORY_READ`, 검증 `STOCK_REORDER_104~105`).
+조회할 때 다시 계산하지 않고 스냅숏을 읽는다(상태 행 · 목록 · count 를 REPEATABLE_READ 한 스냅숏으로).
+
+- 본문 `{calculatedAt, stale, salesWindowDays, defaultLeadTimeDays, safetyDays, coverDays, suggestions: PageResponse}`. 계산 전이면 `calculatedAt` · 계산 기준이 null,
+  `stale=true`, 빈 목록이다. 계산 기준은 그 스냅숏을 만들 때 쓴 값이라 설정을 바꾼 직후에는 다음 계산 전까지 이전 값이 보인다.
+- 항목: SKU · 상품 아이디(문자열) · 상품명 · 옵션 키 · 가용 재고 · 순판매 · 계산 일수 · 버틸 일수 · 납기 · 납기 출처 · 입고 예정 · 재주문 시점 수량 · 추천 수량 ·
+  최근 7일 / 직전 7일 판매 · 상태 · 확인할 점(불확실성 배열). 상태 · 납기 출처 · 확인할 점은 `{code, name, description}` 이고 name · description 은 운영자 업무 문구다.
+  **원가 · 공급처 · 금액은 싣지 않는다.** 계산 뒤 삭제된 상품의 행은 뺀다.
+- 정렬: 상태(지금 주문 필요 → 납기 입력 필요 → 재고 충분 → 최근 판매 없음) → 버틸 일수 짧은 순(없으면 뒤) → SKU 아이디. `status` 로 한 상태만 거를 수 있다.
+
+**켜는 순서**: ① R1 · R2 운영 DDL 적용 → ② product 배포(게이트 OFF) → ③ 업무 결정 값 확인 후 `REORDER_SUGGESTION_ENABLED=true` 로 재기동 →
+④ 첫 계산은 5분 뒤, 목록의 `calculatedAt` 확인. 롤백은 게이트 OFF(마지막 스냅숏은 남아 `stale=true` 로 보인다).
+
 ## 검증 범위
 
 H2 웹 흐름은 실제 저장·교체·해제, 정책 변경 전후 재고 수량 보존, ADMIN 인가 및 검증 오류 봉투를 확인한다.

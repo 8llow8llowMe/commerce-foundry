@@ -660,6 +660,13 @@ product 스키마 스냅숏에서 신규 `product.reorder_suggestion`(PK `sku_id
 (PK `name`, 단일 행 `DEFAULT`, CHECK 2개)의 `create table` · 제약 · 주석만 사람이 먼저 적용한 뒤 product 를 배포한다(`ddl-auto=none`).
 R2 에는 재계산을 부르는 실행 경로가 없어 배포만으로 테이블을 쓰지 않는다. 주기 실행 · 기능 플래그는 R3 에서 켠다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
 
+### 재주문 추천 정기 재계산 활성화 (#229 ② R3)
+
+새 DDL 은 없다(R1 · R2 테이블을 쓴다). 순서: ① R1 `sku_reorder_setting` · R2 `reorder_suggestion` · `reorder_snapshot_state` 운영 DDL 적용 →
+② product 를 모든 인스턴스에 배포(게이트 OFF — 스케줄러 · 전용 스레드 없음, 목록 API 는 계산 전 빈 목록) → ③ 판매 기간 · 안전 일수 · 보충 주기 · 기본 납기 업무 값을 확인해
+`stock.reorder.*` 를 맞추고 product 프로세스에 `REORDER_SUGGESTION_ENABLED=true` 를 주입해 재기동 → ④ 5분 뒤 목록 `calculatedAt` 확인.
+롤백은 게이트 OFF 이며 마지막 스냅숏은 남아 `stale=true` 로 보인다. 분산 락 테이블 · 새 Vault 비밀은 없다. 설정 키 표는 [stock-alert-guide.md](stock-alert-guide.md) 재주문 추천 절.
+
 ### DLT 알림 활성화 (#477 A2)
 
 operations 스키마 스냅숏에서 신규 `operations.dlt_alert_state`·`operations.dlt_partition_checkpoint` DDL만 추출해 `DLT_ALERT_ENABLED=true` 활성화 전에 적용한다. `ddl-auto=none`은 테이블을 만들지 않는다. 실제 프로세스에 `MESSAGING_ENABLED=true`·올바른 `KAFKA_NAMESPACE`도 주입한다. 기존 네 DLT와 주문 결제 회신 DLT 두 토픽의 READ/DESCRIBE, namespace가 붙은 `operations.dlt-alerts` 그룹 READ ACL, auth A1 활성 관리자 API·operations internal 서비스 토큰 허용을 확인한다. 두 회신 DLT 토픽은 #308 C3c 배포 시 생성돼야 하며, 없으면 DLT 알림 활성 상태의 operations 기동이 실패한다. 새 비밀 키는 없다. 허용 목록·재시도·롤백·상한·토픽 재생성 대응은 [anomaly-notifications.md](anomaly-notifications.md)를 따른다.
