@@ -10,7 +10,8 @@ operations-service가 기존 DLT 메타데이터를 받아 활성 관리자에�
 | 전용 이상 징후 이벤트 | 향후 도메인이 확인한 이상·복구 증거 전달 | 생산자 계약·outbox·버전 관리 필요. A2 미구현 |
 | internal POST | 향후 동기 운영 신호 전달 | 서비스 인증·재시도·중복 방지·가용성 결합 검토 필요. A2 미구현 |
 
-`TopicNames`로 namespace를 붙인 `operations.job-run.dlt`, `order.order-expired.dlt`, `order.order-canceled.dlt`, `payment.payment-approved.dlt`, `order.order-paid.dlt`, `order.order-payment-rejected.dlt`만 명시적으로 구독한다. 패턴 구독·DLT 재발행은 없다. 리스너는 topic·partition·offset만 읽고 key·value·headers는 읽거나 남기지 않는다. 결제·주문·재고 상태를 바꾸지 않는다.
+`TopicNames`로 namespace를 붙인 `operations.job-run.dlt`, `order.order-expired.dlt`, `order.order-canceled.dlt`, `payment.payment-approved.dlt`, `order.order-paid.dlt`, `order.order-payment-rejected.dlt`, `support.conversation-handoff-requested.dlt`(#471-B2, 링크 `/admin/support/conversations`)만 명시적으로 구독한다.
+DLT 알림을 켠 환경은 이 목록의 토픽이 모두 있어야 뜨므로, support 토픽을 먼저 만든 뒤 이 버전을 배포한다. 패턴 구독·DLT 재발행은 없다. 리스너는 topic·partition·offset만 읽고 key·value·headers는 읽거나 남기지 않는다. 결제·주문·재고 상태를 바꾸지 않는다.
 
 결제 승인과 주문 결제 회신 DLT는 CRITICAL, 나머지는 WARNING이다. 제목은 담당자의 점검을 요청하는 고정 한국어 문구다. 개인정보·주문번호·예외 원문·Kafka 이름을 넣지 않는다. 결제 관련 알림은 기존 `/admin/payments`, 작업은 `/admin/jobs`로 연결하고 그 밖의 주문 이벤트 알림 링크는 null이다. 목록·읽음·모두 읽음·SSE 계약은 유지한다. `sourceType=DLT_ALERT`, `sourceId=수신자별 알림 Snowflake ID`로 기존 JOB 출처 유니크 제약을 보존한다. FE 신규 API·화면은 필요하지 않다.
 
