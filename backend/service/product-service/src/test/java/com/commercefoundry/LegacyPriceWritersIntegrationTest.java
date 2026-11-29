@@ -21,6 +21,7 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.Sk
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuPriceEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockEntity;
 import com.commercefoundry.domainlayer.product.application.command.OptionRetirementCommand;
+import com.commercefoundry.domainlayer.product.application.command.ProductAdminSearchCommand;
 import com.commercefoundry.domainlayer.product.application.command.ProductCreateCommand;
 import com.commercefoundry.domainlayer.product.application.command.ProductPricingUpdateCommand;
 import com.commercefoundry.domainlayer.product.application.command.SkuAddCommand;
@@ -29,15 +30,24 @@ import com.commercefoundry.domainlayer.product.application.exception.ProductErro
 import com.commercefoundry.domainlayer.product.application.exception.ProductException;
 import com.commercefoundry.domainlayer.product.application.exception.SkuAdminErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.SkuAdminException;
+import com.commercefoundry.domainlayer.product.application.model.ProductAdminSortType;
+import com.commercefoundry.domainlayer.product.application.model.ProductSaleSummary;
 import com.commercefoundry.domainlayer.product.application.port.in.ProductAdminUseCase;
 import com.commercefoundry.domainlayer.product.application.port.in.SkuAdminUseCase;
 import com.commercefoundry.domainlayer.product.application.port.out.PriceBookRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.PriceSourceSnapshotRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.SkuAdminRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.StockRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.service.processor.LegacyPriceWriteProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.PriceSourceSnapshotResolver;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductAdminQueryProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductWriteProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.ProductCurrencyPrice;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.domainlayer.product.domain.model.Sku;
 import com.commercefoundry.domainlayer.product.domain.model.SkuCurrencyPrice;
+import com.commercefoundry.domainlayer.product.domain.model.SkuStocks;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import jakarta.persistence.EntityManager;
@@ -75,6 +85,11 @@ class LegacyPriceWritersIntegrationTest {
     @Autowired ProductAdminUseCase products;
     @Autowired SkuAdminUseCase skus;
     @Autowired ProductWriteProcessor create;
+    // B6 대조용 — @Autowired 만 쓴다(빈 오버라이드를 더하면 컨텍스트 캐시 키가 바뀐다)
+    @Autowired ProductListProcessor listing;
+    @Autowired ProductAdminQueryProcessor adminListing;
+    @Autowired PriceSourceSnapshotRepositoryPort snapshots;
+    @Autowired StockRepositoryPort stocks;
     @MockitoSpyBean PriceBookRepositoryPort prices;
     @MockitoSpyBean LegacyPriceWriteProcessor coordinator;
     @MockitoSpyBean SkuAdminRepositoryPort writes;
@@ -128,6 +143,7 @@ class LegacyPriceWritersIntegrationTest {
         mutate(writer);
         long id = writer == Writer.CREATE ? NEW : ID;
         assertProjection(id);
+        assertListReadersMatchProjection(id);
         tx.executeWithoutResult(s -> {
             assertThat(em.find(StockEntity.class, SKU).getAvailableQuantity()).isEqualTo(7);
             assertThat(em.find(ProductEntity.class, id).getVersion()).isEqualTo(writer == Writer.CREATE ? 0L : 1L);
@@ -248,6 +264,25 @@ class LegacyPriceWritersIntegrationTest {
         assertThat(prices.findSkuPrices(allIds).stream().filter(p -> p.additionalPrice().currency() == USD)).containsExactlyElementsOf(extraBefore);
         assertThat(prices.findProductPrices(List.of(ID)).stream().filter(p -> p.salePrice().currency() == USD)).containsExactlyElementsOf(productBefore);
         assertThat(allIds).hasSize(3);
+    }
+
+    /** B6 — 추가 통화(USD) 행 · 정가(할인율) · 판매중지 SKU · 숨김 상품이 섞여도 목록류 legacy 값이 기준통화 투영과 같다. */
+    @Test
+    void listReadersMatchBaseProjectionWithAdditionalCurrencyStoppedSkuAndHiddenProduct() {
+        additionalPrices();
+        products.updatePricing(new ProductPricingUpdateCommand(ID, 0, 99, Money.of(1000, KRW), Money.of(1500, KRW)));
+        assertListReadersMatchProjection(ID);
+        skus.replace(bulk(1, ON_SALE, 30));
+        assertListReadersMatchProjection(ID);
+        skus.retireOptions(new OptionRetirementCommand(ID, 2, 99, Set.of(), Set.of(VALUE + 1)));
+        assertListReadersMatchProjection(ID);
+        tx.executeWithoutResult(s -> em.createQuery("update ProductEntity set visible = false where id = :id").setParameter("id", ID).executeUpdate());
+        assertListReadersMatchProjection(ID);
+        tx.executeWithoutResult(s -> {
+            assertThat(em.find(ProductEntity.class, ID).getVersion()).isEqualTo(3L);
+            assertThat(em.find(SkuEntity.class, SKU + 1).getSaleStatus()).isEqualTo(STOP_SELLING);
+        });
+        assertThat(prices.findProductPrices(List.of(ID)).stream().map(p -> p.salePrice().currency())).containsExactlyInAnyOrder(KRW, USD);
     }
 
     @Test
@@ -478,6 +513,40 @@ class LegacyPriceWritersIntegrationTest {
             assertThat(rows.stream().filter(p -> p.skuId() == sku.getId())).singleElement()
                 .satisfies(p -> assertThat(p.additionalPrice().amount()).isEqualTo(sku.getAdditionalPriceAmount()));
         }
+    }
+
+    /**
+     * B6 — 목록류 호환 투영(D9)이 정본과 갈라지지 않는다. legacy 컬럼을 읽는 고객 카드({@link ProductListProcessor#summarizeVisible} — 목록 · 전시 · 룩이
+     * 같은 summarize 를 공유한다)와 어드민 목록 값을, 같은 상품의 가격행 투영(REQUIRES_NEW snapshot → resolver)에 운영 규칙
+     * {@link ProductSaleSummary#ofSkus}(PRICE_BOOK 상세와 같은 진입점)를 적용한 값과 비교한다. 규칙을 시험에서 다시 계산하지 않는다.
+     * 상품 판매가 · 정가 · SKU 추가금 자체의 일치는 {@link #assertProjection} 이 본다.
+     */
+    private void assertListReadersMatchProjection(long productId) {
+        var projection = PriceSourceSnapshotResolver.resolve(snapshots.readByProductIds(List.of(productId))).get(0);
+        var product = projection.product();
+        var skuIds = projection.skus().stream().map(Sku::id).toList();
+        var expected = tx.execute(s -> ProductSaleSummary.ofSkus(
+            product.saleStatus(), product.salePrice(), product.listPrice(), projection.skus(), SkuStocks.of(stocks.findAllBySkuIds(skuIds))));
+        var cards = tx.execute(s -> listing.summarizeVisible(List.of(productId)));
+        if (product.visible()) {
+            assertThat(cards.keySet()).containsExactly(productId);
+            var card = cards.get(productId);
+            assertThat(card.salePrice()).isEqualTo(expected.salePrice());
+            assertThat(card.listPrice()).isEqualTo(expected.listPrice());
+            assertThat(card.discountRate()).isEqualTo(expected.discountRate());
+            assertThat(card.hasOptionSurcharge()).isEqualTo(expected.hasOptionSurcharge());
+            assertThat(card.saleStatus()).isEqualTo(expected.saleStatus());
+        } else {
+            assertThat(cards).isEmpty(); // 숨긴 상품은 고객 목록류에 없다 — 어드민 목록만 대조한다
+        }
+        var search = ProductAdminSearchCommand.builder().keyword(product.name()).sortType(ProductAdminSortType.NEWEST).page(0).size(100).build();
+        var adminItems = tx.execute(s -> adminListing.search(search, null)).getContent().stream().filter(item -> item.productId() == productId).toList();
+        assertThat(adminItems).singleElement().satisfies(item -> {
+            assertThat(item.salePrice()).isEqualTo(product.salePrice());
+            assertThat(item.listPrice()).isEqualTo(product.listPrice());
+            assertThat(item.availability()).isEqualTo(expected.saleStatus());
+            assertThat(item.skuCount()).isEqualTo(projection.skus().size());
+        });
     }
 
     private void assertRolledBack() {
