@@ -1,10 +1,12 @@
 import { ApiError } from '@cf/api-client';
 import { describe, expect, it } from 'vitest';
-import { SESSION_EXPIRED_ON_SAVE } from '@/lib/api-errors';
+import { SAVE_FAILED, SESSION_EXPIRED_ON_SAVE } from '@/lib/api-errors';
 import {
+  isProductGone,
   moveSlot,
   optionRetirementsPath,
   productSectionHref,
+  reloadFailure,
   productSkusPath,
   sectionFailure,
   underAny,
@@ -40,7 +42,46 @@ describe('sectionFailure', () => {
     }
   });
 
+  it('상품과 무관한 404 는 목록으로 보내지 않고 그 자리에서 알린다(#835)', () => {
+    // 경로 없음 — 서버 문구 그대로(기본 정보 수정과 같다)
+    expect(sectionFailure(error(404, 'COMMON_001'), options)).toEqual({
+      kind: 'errors',
+      errors: { form: ['서버 문구'] },
+      reload: false,
+    });
+    // 하위 자원 404(업로드 이미지 없음)
+    expect(sectionFailure(error(404, 'MEDIA_UPLOAD_001'), options)).toEqual({
+      kind: 'errors',
+      errors: { form: ['서버 문구'] },
+      reload: false,
+    });
+    // 코드 없는 게이트웨이 404
+    expect(sectionFailure(error(404, null), options)).toEqual({
+      kind: 'errors',
+      errors: { form: [SAVE_FAILED] },
+      reload: false,
+    });
+  });
+
+  it('isProductGone 은 상품 없음 코드만 참이다', () => {
+    expect(isProductGone(error(404, 'PRODUCT_001'))).toBe(true);
+    expect(isProductGone(error(404, 'SKU_ADMIN_001'))).toBe(true);
+    expect(isProductGone(error(404, 'COMMON_001'))).toBe(false);
+    expect(isProductGone(error(404, null))).toBe(false);
+    expect(isProductGone(new Error('x'))).toBe(false);
+  });
+
+  it('최신 내용 불러오기 실패는 상품 없음만 gone, 그 밖의 404 는 failed', () => {
+    expect(reloadFailure(error(404, 'PRODUCT_001'))).toBe('gone');
+    expect(reloadFailure(error(404, 'COMMON_001'))).toBe('failed');
+    expect(reloadFailure(error(404, null))).toBe('failed');
+    expect(reloadFailure(new ApiError('forbidden', 403, null, ''))).toBe('forbidden');
+    expect(reloadFailure(new ApiError('unauthorized', 401, null, ''))).toBe('failed');
+    expect(reloadFailure(new Error('x'))).toBe('failed');
+  });
+
   it('없거나 삭제된 상품은 gone, 403 은 forbidden, 401 은 폼을 지킨다', () => {
+    expect(sectionFailure(error(404, 'PRODUCT_001'), options)).toEqual({ kind: 'gone' });
     expect(sectionFailure(error(404, 'SKU_ADMIN_001'), options)).toEqual({ kind: 'gone' });
     expect(sectionFailure(error(400, 'PRODUCT_001'), options)).toEqual({ kind: 'gone' });
     expect(sectionFailure(new ApiError('forbidden', 403, null, ''), options)).toEqual({

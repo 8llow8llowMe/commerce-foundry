@@ -46,6 +46,24 @@ const CONFLICT_CODES = new Set(['PRODUCT_010', 'SKU_ADMIN_002', 'SKU_ADMIN_005']
 /** 없거나 삭제된 상품 */
 const GONE_CODES = new Set(['PRODUCT_001', 'SKU_ADMIN_001']);
 
+/**
+ * 상품이 없거나 삭제됐다는 응답인가 — 상품 없음 코드일 때만이다(#835).
+ * 404 라도 경로 없음(`COMMON_001`) · 코드 없는 게이트웨이 404 · 하위 자원 404(업로드 이미지 등)는 상품과 무관하니
+ * 목록으로 보내지 않고 그 자리에서 실패를 알린다. 기본 정보 수정(`update.ts`) · 삭제(`delete.ts`)와 같은 기준이다.
+ */
+export const isProductGone = (cause: unknown): boolean =>
+  cause instanceof ApiError && cause.code !== null && GONE_CODES.has(cause.code);
+
+/**
+ * "최신 내용 불러오기"(상세 재조회) 실패 → 화면 처리. 섹션 화면과 기본 정보 수정이 같이 쓴다.
+ * `failed` 는 입력을 지키고 다시 불러오기를 낸다(`LOAD_FAILED`).
+ */
+export function reloadFailure(cause: unknown): 'forbidden' | 'gone' | 'failed' {
+  if (accessDeniedOf(cause) === 'forbidden') return 'forbidden';
+  if (isProductGone(cause)) return 'gone';
+  return 'failed';
+}
+
 export type SectionFailureOptions = {
   /** 이 폼에 칸이 있는 키인가(`fieldKey` 로 바꾼 뒤). 아니면 폼 전체 오류로 모은다 */
   isField: (key: string) => boolean;
@@ -78,9 +96,7 @@ export function sectionFailure(cause: unknown, options: SectionFailureOptions): 
     }
     return errorsOnly(errors);
   }
-  if (cause.kind === 'notFound' || (cause.code !== null && GONE_CODES.has(cause.code))) {
-    return { kind: 'gone' };
-  }
+  if (isProductGone(cause)) return { kind: 'gone' };
   if (cause.code !== null && CONFLICT_CODES.has(cause.code)) {
     return errorsOnly({ form: [UPDATE_CONFLICT] }, true);
   }

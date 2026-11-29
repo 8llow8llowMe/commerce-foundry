@@ -1,12 +1,12 @@
 'use client';
 
-import { apiFetch, ApiError } from '@cf/api-client';
+import { apiFetch } from '@cf/api-client';
 import { Button, FieldError, TextField } from '@cf/ui';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useId, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import { accessDeniedOf, LOAD_FAILED, type FormErrors } from '@/lib/api-errors';
+import { LOAD_FAILED, type FormErrors } from '@/lib/api-errors';
 import {
   NAME_MAX,
   SALE_STATUS_LABELS,
@@ -16,6 +16,7 @@ import {
 import { errorSummary } from '@/lib/product/create-errors';
 import { productDeletedHref } from '@/lib/product/delete';
 import { adminProductPath, type AdminProductDetail } from '@/lib/product/detail';
+import { reloadFailure } from '@/lib/product/section';
 import {
   headerFormOf,
   headerRequest,
@@ -101,11 +102,10 @@ export function ProductHeaderEditForm({ product }: { product: AdminProductDetail
       setErrors({});
       setReload(false);
     } catch (cause) {
-      const denied = accessDeniedOf(cause);
-      if (denied === 'forbidden') setForbidden(true);
-      else if (cause instanceof ApiError && cause.kind === 'notFound') {
-        router.replace(productDeletedHref('gone'));
-      } else showErrors({ form: [LOAD_FAILED] }, true);
+      const failure = reloadFailure(cause);
+      if (failure === 'forbidden') setForbidden(true);
+      else if (failure === 'gone') router.replace(productDeletedHref('gone'));
+      else showErrors({ form: [LOAD_FAILED] }, true);
     } finally {
       setBusy(null);
     }
