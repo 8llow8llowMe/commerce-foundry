@@ -256,6 +256,12 @@ operations:
     dlt-alert:
       enabled: ${DLT_ALERT_ENABLED:false}
       suppression: 1h
+    # 상담원 이관 알림 (#471-B2). support 의 conversation-handoff-requested 를 받아 활성 운영자 전원에게 CS 이관 알림을 남긴다.
+    # 기본 OFF — 메시징(MESSAGING_ENABLED)과 둘 다 켜야 리스너가 뜬다. 운영 DDL(cs_handoff_alert · cs_handoff_alert_window) · 토픽 뒤에 켠다(deploy-guide.md)
+    cs-handoff-alert:
+      enabled: ${OPERATIONS_CS_HANDOFF_ALERT_ENABLED:false}
+      # 같은 대화에서 이 시간 안에 이미 알렸으면 새 이관 회차도 알림 없이 기록만 한다 (0 초과 · 1일 이하)
+      suppression-window: 10m
     # 품절 임박 정기 점검 (#229, stock-alert-guide.md). 운영 DDL(low_stock_alert_state · low_stock_alert_sku) 적용 · 배포 뒤 켠다. 롤백은 OFF.
     # 값이 빠지면 아래 기본값, 범위를 벗어나면 기동하지 않는다 (LowStockAlertProperties). max-pages 상한 40 (페이지당 SKU 100개)
     low-stock-alert:

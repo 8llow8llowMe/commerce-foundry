@@ -186,6 +186,62 @@
     comment on column operations.ai_usage_month.warned_at is
         '경고 임계(한도 × warn-ratio)를 처음 넘은 시각. 기간당 한 번. 아직이면 null';
 
+    create table operations.cs_handoff_alert (
+        handoff_id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        conversation_id bigint not null,
+        notified boolean not null,
+        requested_at timestamp(6) with time zone not null,
+        primary key (handoff_id),
+        constraint ck_cs_handoff_alert_ids check (handoff_id > 0 and conversation_id > 0)
+    );
+
+    comment on table operations.cs_handoff_alert is
+        '받은 상담원 이관 회차 (알림 중복 방지)';
+
+    comment on column operations.cs_handoff_alert.handoff_id is
+        '이관 회차 아이디 (외부 FK: support-service support_conversation_event.id)';
+
+    comment on column operations.cs_handoff_alert.created_at is
+        '생성 시각';
+
+    comment on column operations.cs_handoff_alert.updated_at is
+        '수정 시각';
+
+    comment on column operations.cs_handoff_alert.conversation_id is
+        '대화 아이디 (외부 FK: support-service support_conversation.id)';
+
+    comment on column operations.cs_handoff_alert.notified is
+        '운영자 알림을 만들었는지 — 같은 대화의 억제 시간 안 재이관이면 false';
+
+    comment on column operations.cs_handoff_alert.requested_at is
+        '이관 요청 시각 (UTC, 이벤트 값)';
+
+    create table operations.cs_handoff_alert_window (
+        conversation_id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        last_notified_at timestamp(6) with time zone not null,
+        primary key (conversation_id),
+        constraint ck_cs_handoff_alert_window_conversation_id check (conversation_id > 0)
+    );
+
+    comment on table operations.cs_handoff_alert_window is
+        '대화별 마지막 상담원 이관 알림 시각 (재이관 알림 억제)';
+
+    comment on column operations.cs_handoff_alert_window.conversation_id is
+        '대화 아이디 (외부 FK: support-service support_conversation.id)';
+
+    comment on column operations.cs_handoff_alert_window.created_at is
+        '생성 시각';
+
+    comment on column operations.cs_handoff_alert_window.updated_at is
+        '수정 시각';
+
+    comment on column operations.cs_handoff_alert_window.last_notified_at is
+        '마지막으로 운영자 알림을 만든 시각 (UTC)';
+
     create table operations.dlt_alert_state (
         topic varchar(249) not null,
         created_at timestamp(6) with time zone not null,

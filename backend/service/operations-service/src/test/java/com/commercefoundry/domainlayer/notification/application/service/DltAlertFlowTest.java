@@ -32,7 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
 @EmbeddedKafka(partitions = 1, topics = {"dlt.test.operations.job-run", "dlt.test.operations.job-run.dlt", "dlt.test.order.order-expired.dlt",
     "dlt.test.order.order-canceled.dlt", "dlt.test.payment.payment-approved.dlt", "dlt.test.order.order-paid.dlt",
-    "dlt.test.order.order-payment-rejected.dlt"}, bootstrapServersProperty = "spring.kafka.bootstrap-servers")
+    "dlt.test.order.order-payment-rejected.dlt", "dlt.test.support.conversation-handoff-requested.dlt"}, bootstrapServersProperty = "spring.kafka.bootstrap-servers")
 class DltAlertFlowTest {
     @MockitoBean
     NotificationRecipientPort recipients;
