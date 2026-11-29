@@ -23,6 +23,10 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
+import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
+import com.commercefoundry.global.properties.SupportStreamProperties;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
@@ -67,7 +71,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationAdminFacade.class, ConversationAdminPresenter.class, SupportAdminAuditProcessor.class, GuestSessionStoreAdapter.class,
     GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
     MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
-    ConversationAdminPersistenceContract.Config.class})
+    ConversationStreamProcessor.class, ConversationEventLocalPublishAdapter.class, ConversationAdminPersistenceContract.Config.class})
 abstract class ConversationAdminPersistenceContract {
     protected static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
     protected static final long ADMIN = 77L;
@@ -90,6 +94,9 @@ abstract class ConversationAdminPersistenceContract {
     static class Config {
         @Bean SnowflakeIdGenerator adminIds() { return new SnowflakeIdGenerator(1, 2); }
         @Bean Clock adminClock() { return mock(Clock.class); }
+        // 실시간 전달(#470 PR-1a) — 커밋 뒤 로컬 이벤트는 실제로 내고, 티켓 저장소(Redis)만 대신한다
+        @Bean ConversationStreamTicketPort adminStreamTickets() { return mock(ConversationStreamTicketPort.class); }
+        @Bean SupportStreamProperties adminStream() { return new SupportStreamProperties(null, null, null, null, null, null, null); }
     }
 
     @BeforeEach
