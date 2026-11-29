@@ -215,6 +215,11 @@ public class ProductAdminAuditProcessor {
         write(ProductAdminAuditAction.PRODUCT_DRAFT_REGENERATE, actorMemberId, AdminAuditLog.target(PRODUCT_DRAFT, draftId), succeeded);
     }
 
+    /** 상품 적용 (#359 C2). 대상은 초안이다 — 만든 상품 아이디 · 검토 값 · 요청 hash 는 싣지 않는다(정본은 초안의 적용 기록) */
+    public void productDraftApplied(long actorMemberId, long draftId, boolean succeeded) {
+        write(ProductAdminAuditAction.PRODUCT_DRAFT_APPLY, actorMemberId, AdminAuditLog.target(PRODUCT_DRAFT, draftId), succeeded);
+    }
+
     private static void write(ProductAdminAuditAction action, long actorMemberId, String target, boolean succeeded) {
         AdminAuditLog.write(action.name(), actorMemberId, target, succeeded);
     }

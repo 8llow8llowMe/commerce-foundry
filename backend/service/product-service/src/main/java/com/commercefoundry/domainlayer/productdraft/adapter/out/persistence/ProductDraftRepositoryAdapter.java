@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.productdraft.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.productdraft.adapter.out.persistence.repository.ProductDraftRepository;
 import com.commercefoundry.domainlayer.productdraft.application.port.out.ProductDraftRepositoryPort;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraft;
+import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftApplication;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftCandidate;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftFacts;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftGeneration;
@@ -99,6 +100,17 @@ public class ProductDraftRepositoryAdapter implements ProductDraftRepositoryPort
         return productDraftRepository.countGenerationSlots(GENERATION_SLOT_STATUSES, now, since);
     }
 
+    @Override
+    public void updateApplication(ProductDraft draft) {
+        ProductDraftApplication application = draft.application();
+        if (application == null) {
+            throw new IllegalStateException("적용 기록이 없는 초안입니다. draftId=" + draft.id());
+        }
+        managed(draft.id()).recordApplication(draft.status(), application.productId(), application.appliedByMemberId(), application.appliedAt(),
+            application.requestHash());
+        productDraftRepository.flush();
+    }
+
     private ProductDraftEntity managed(long draftId) {
         return productDraftRepository.findById(draftId).orElseThrow(() -> new IllegalStateException("바꿀 초안이 없습니다. draftId=" + draftId));
     }
@@ -111,8 +123,15 @@ public class ProductDraftRepositoryAdapter implements ProductDraftRepositoryPort
             entity.getId(), entity.getStatus(), entity.getRequestedByMemberId(), input.facts().toDomain(),
             input.images().stream().map(ImageDocument::toDomain).toList(),
             entity.getRejectedByMemberId(), entity.getRejectedAt(), entity.getExpiresAt(), toDbPrecision(entity.getCreatedAt()), generation,
-            readResult(entity), entity.getFailureCode()
+            readResult(entity), entity.getFailureCode(), readApplication(entity)
         );
+    }
+
+    private static ProductDraftApplication readApplication(ProductDraftEntity entity) {
+        if (entity.getAppliedProductId() == null) {
+            return null;
+        }
+        return new ProductDraftApplication(entity.getAppliedProductId(), entity.getAppliedByMemberId(), entity.getAppliedAt(), entity.getApplyRequestHash());
     }
 
     private static ProductDraftCandidate readResult(ProductDraftEntity entity) {

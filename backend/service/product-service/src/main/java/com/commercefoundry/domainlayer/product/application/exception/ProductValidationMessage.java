@@ -104,6 +104,10 @@ public final class ProductValidationMessage {
     // 1xx 대역 소진으로 등록의 미사용 019 를 쓴다. 040~045 는 카테고리 계약이므로 재사용하지 않는다.
     public static final String PRODUCT_IMAGES_INVALID = "PRODUCT_019:images 는 최대 8장입니다. 업로드 키와 200자 이하 대체 텍스트를 확인해 주세요.";
 
+    // AI 상품 초안 적용 본문(#359 C2). 대역 소진으로 비어 있던 017 을 쓴다.
+    public static final String DRAFT_APPLY_INVALID =
+        "PRODUCT_017:product 는 필수이고 이미지는 보내지 않습니다. imageAltTexts 는 최대 8개 · 200자 이하 한 줄, confirmedFacts 는 최대 5개 속성 코드입니다.";
+
     private ProductValidationMessage() {
     }
 }

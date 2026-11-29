@@ -55,6 +55,9 @@ public record ProductDraftAdminResponse(
     int generationNo,
 
     @Schema(description = "지금 '다시 생성'을 할 수 있는가 — 검토 대기 또는 다시 만들 수 있는 실패이고, 남은 회차가 있고, 보관 기간 안일 때만 true", example = "true")
-    boolean regenerationAvailable
+    boolean regenerationAvailable,
+
+    @Schema(description = "적용으로 만든 상품 아이디 (#359 C2). 적용(APPLIED) 전에는 null", example = "4611686018427387906", nullable = true)
+    String appliedProductId
 ) {
 }

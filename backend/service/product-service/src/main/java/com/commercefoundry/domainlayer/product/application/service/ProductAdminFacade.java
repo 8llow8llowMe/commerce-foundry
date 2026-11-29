@@ -78,6 +78,9 @@ public class ProductAdminFacade implements ProductAdminUseCase {
     private final com.commercefoundry.domainlayer.product.application.service.processor.ProductOptionsUpdateProcessor productOptionsUpdateProcessor;
     private final com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor productCustomOrderProcessor;
 
+    private final com.commercefoundry.domainlayer.product.application.service.processor.ProductFromDraftProcessor productFromDraftProcessor;
+    private final com.commercefoundry.domainlayer.productdraft.application.service.processor.ProductDraftApplyProcessor productDraftApplyProcessor;
+
     @Override
     @Transactional(timeout = LOCKING_TIMEOUT_SECONDS)
     public ProductDetailAdminResponse updateOptions(com.commercefoundry.domainlayer.product.application.command.ProductOptionsUpdateCommand command) {
@@ -232,6 +235,72 @@ public class ProductAdminFacade implements ProductAdminUseCase {
     }
 
     private ProductCreateAdminResponse createInternal(ProductCreateCommand command, java.util.concurrent.atomic.AtomicReference<Long> createdProductId) {
+        return createInternal(command, createdProductId, productId -> { });
+    }
+
+    /**
+     * AI 상품 초안 적용 (#359 C2). 상품 등록과 같은 판정 · 이미지 복사 · 등록 트랜잭션을 거친다 — 다른 점은 등록 트랜잭션의 첫 쓰기로 초안 검토 대기 → 적용 전이를 두는 것이다
+     * (초안 컨텍스트의 {@code ProductDraftApplyProcessor}, 같은 트랜잭션이라 상품 INSERT 와 함께 커밋 · 롤백된다).
+     *
+     * <p><b>재시도</b> — 검토 값의 hash 로 판정한다. 적용한 초안에 같은 hash 가 오면 저장된 상품을 그대로 돌려주고(상품을 다시 만들지 않는다), 다른 hash 면 409 다.
+     * 동시 적용은 초안 행 {@code @Version} 으로 하나만 커밋되고, 진 쪽은 롤백(복사한 이미지 보상) 뒤 다시 읽어 같은 규칙으로 판정한다.
+     * 초안 이미지가 그 사이 바뀌었으면(첨부의 {@code PRODUCT_032}) 운영자 문구 {@code PRODUCT_015}(409)로 바꾼다.
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public ProductCreateAdminResponse applyDraft(com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand command) {
+        boolean succeeded = false;
+        try {
+            ProductCreateAdminResponse response = applyDraftInternal(command);
+            succeeded = true;
+            return response;
+        } finally {
+            productAdminAuditProcessor.productDraftApplied(command.actorMemberId(), command.draftId(), succeeded);
+        }
+    }
+
+    private ProductCreateAdminResponse applyDraftInternal(com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand command) {
+        ProductCreateCommand reviewed = command.reviewed();
+        String requestHash = productFromDraftProcessor.requestHash(reviewed, command.imageAltTexts(), command.confirmedFacts());
+        var draft = productDraftApplyProcessor.prepare(command.draftId(), command.confirmedFacts(), command.imageAltTexts().size());
+        if (draft.application() != null) {
+            return replayApplied(draft, requestHash, reviewed);
+        }
+        ProductCreateCommand create = productFromDraftProcessor.commandOf(reviewed, draft, command.imageAltTexts());
+        try {
+            return createInternal(create, new java.util.concurrent.atomic.AtomicReference<>(),
+                productId -> productDraftApplyProcessor.markApplied(command.draftId(), productId, command.actorMemberId(), requestHash));
+        } catch (ProductException exception) {
+            if (exception.getErrorCode() == ProductErrorCode.IMAGE_UPLOAD_NOT_FOUND) {
+                throw new ProductException(ProductErrorCode.DRAFT_IMAGE_CHANGED, exception);
+            }
+            throw exception;
+        } catch (RuntimeException exception) {
+            // 동시 적용이 먼저 커밋했으면 그 결과로 판정한다 — 같은 검토 값이면 같은 상품, 다르면 409.
+            var current = productDraftApplyProcessor.current(command.draftId());
+            if (current.application() != null) {
+                return replayApplied(current, requestHash, reviewed);
+            }
+            throw exception;
+        }
+    }
+
+    /** 적용한 초안의 재시도 — 같은 검토 값이면 만든 상품을 한 스냅숏으로 읽어 등록 응답 모양으로 돌려준다. 상세 HTML 정제 여부는 같은 본문을 다시 정제해 얻는다. */
+    private ProductCreateAdminResponse replayApplied(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraft applied, String requestHash,
+        ProductCreateCommand reviewed) {
+        productDraftApplyProcessor.requireSameRequest(applied, requestHash);
+        TransactionTemplate read = new TransactionTemplate(transactionManager);
+        read.setReadOnly(true);
+        read.setIsolationLevel(TransactionTemplate.ISOLATION_REPEATABLE_READ);
+        var info = read.execute(status -> productAdminDetailProcessor.getProduct(applied.application().productId()));
+        return productAdminPresenter.toCreateResponse(info, productDescriptionSanitizer.sanitize(reviewed.descriptionHtml()).changed());
+    }
+
+    /**
+     * @param firstWriteInTransaction 등록 트랜잭션 안에서 카테고리 잠금 전에 먼저 할 쓰기(상품 아이디를 받는다). 상품 등록은 없고, 초안 적용은 초안 전이다
+     */
+    private ProductCreateAdminResponse createInternal(ProductCreateCommand command, java.util.concurrent.atomic.AtomicReference<Long> createdProductId,
+        java.util.function.LongConsumer firstWriteInTransaction) {
         ProductDescriptionSanitizer.Result description = productDescriptionSanitizer.sanitize(command.descriptionHtml());
         productWriteProcessor.validate(command);
         productCustomOrderProcessor.validate(command.customOrder());
@@ -253,6 +322,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
                         }
                     }
                 });
+                firstWriteInTransaction.accept(productId);
                 var lockedCategories = categoryProcessor.getTreeForUpdate();
                 return productRegistrationProcessor.register(productId, command, description.html(), categoryIds, images, lockedCategories);
             });

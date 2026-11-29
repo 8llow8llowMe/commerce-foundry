@@ -38,6 +38,7 @@ public class ProductDraftAdminPresenter {
             .failureNotice(status == ProductDraftStatus.FAILED ? failureNotice(draft, now) : null)
             .generationNo(draft.generation().generationNo())
             .regenerationAvailable(draft.regenerationAvailableAt(now))
+            .appliedProductId(draft.application() == null ? null : String.valueOf(draft.application().productId()))
             .build();
     }
 

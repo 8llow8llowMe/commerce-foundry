@@ -36,4 +36,10 @@ public interface ProductDraftRepositoryPort {
      * 생성 자리를 차지한 초안 수 — 회차를 시작한 생성 대기 · 생성 중 초안 중 보관 기간 안이고 회차 시작이 {@code since} 뒤인 것. {@link #lockGenerationGate} 뒤에 부른다.
      */
     long countGenerationSlots(Instant now, Instant since);
+
+    /**
+     * 상태와 적용 기록 칸만 바꾸고 바로 내보낸다(flush, #359 C2). 같은 트랜잭션에서 먼저 읽은 버전으로 판정한다 — 그 사이 다른 트랜잭션이 커밋했으면 이 호출이
+     * 낙관적 락 예외({@code ObjectOptimisticLockingFailureException})를 낸다. 다른 트랜잭션이 아직 커밋하지 않았으면 그 행 잠금이 풀릴 때까지 기다린다.
+     */
+    void updateApplication(ProductDraft draft);
 }

@@ -84,6 +84,19 @@ public enum ProductDraftErrorCode {
     /** 같은 입력으로는 다시 생성해도 안 되는 실패다(이미지 변경 · 입력 · 결과 보관 만료 · 입력 거절). */
     REGENERATION_NEW_DRAFT_REQUIRED("PRODUCT_DRAFT_055", "이 초안으로는 다시 생성할 수 없습니다. 새 초안을 만들어 주세요.", HttpStatus.CONFLICT),
 
+    /*
+     * 06x — 상품 적용({@code POST /{draftId}/apply}, #359 C2). 만료 · 동시 변경 · 없음 · 기능 닫힘은 {@link #DRAFT_EXPIRED} · {@link #DRAFT_BUSY} ·
+     * {@link #NOT_FOUND_DRAFT} · {@link #GENERATION_START_DISABLED} 를 쓴다. 등록 검증 오류는 상품 등록과 같은 {@code PRODUCT_*} 다.
+     */
+    /** 검토 대기가 아니다(생성 대기 · 생성 중 · 실패 · 거절). 적용한 초안은 같은 검토 값이면 그대로 200 이다. */
+    APPLY_NOT_READY("PRODUCT_DRAFT_060", "검토 대기 중인 초안만 상품으로 적용할 수 있습니다.", HttpStatus.CONFLICT),
+    /** 이미 다른 검토 값으로 적용한 초안이다. 같은 초안으로 상품을 하나만 만든다. */
+    APPLY_CONFLICT("PRODUCT_DRAFT_061", "이미 다른 내용으로 적용한 초안입니다. 만든 상품을 확인해 주세요.", HttpStatus.CONFLICT),
+    /** 제안의 확인이 필요한 속성(소재 · 세탁 · 치수 · 원산지 · 인증)을 운영자가 모두 확인하지 않았다. */
+    APPLY_FACTS_UNCONFIRMED("PRODUCT_DRAFT_062", "확인이 필요한 속성을 모두 확인해 주세요.", HttpStatus.BAD_REQUEST),
+    /** 대체 텍스트 수가 초안 이미지 수와 다르다 — 초안 이미지마다 하나(없으면 null)를 같은 순서로 보낸다. */
+    APPLY_IMAGE_ALT_MISMATCH("PRODUCT_DRAFT_063", "이미지 대체 텍스트를 초안 이미지 수만큼 보내 주세요.", HttpStatus.BAD_REQUEST),
+
     /** 이미지 저장소를 확인하지 못했다(꺼짐 · 장애). 초안 생성 · internal 이미지 읽기 공통이고, 잠시 뒤 같은 요청을 다시 보내면 된다. */
     IMAGE_STORAGE_UNAVAILABLE("PRODUCT_DRAFT_501", "이미지 저장소를 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     /**

@@ -53,6 +53,13 @@ public interface ProductAdminUseCase {
     ProductCreateAdminResponse create(ProductCreateCommand command);
 
     /**
+     * AI 상품 초안 적용 (#359 C2) — 검토한 값으로 새 상품을 만든다. 상품 등록과 같은 검증 · 트랜잭션을 거치고, 초안 검토 대기 → 적용 전이를 같은 트랜잭션의 첫 쓰기로 둔다.
+     * 같은 검토 값의 재시도는 같은 상품을 돌려주고(상품을 다시 만들지 않는다), 다른 값은 {@code PRODUCT_DRAFT_061}(409)이다. 초안 이미지가 바뀌었으면
+     * {@code PRODUCT_015}(409), 초안 판정 오류는 {@code PRODUCT_DRAFT_*} 다.
+     */
+    ProductCreateAdminResponse applyDraft(com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand command);
+
+    /**
      * 상품 이미지 업로드 자리 발급 (#9 F) — 발급한 어드민에게 묶인 임시 키와 서명 주소. 형식은 {@code PRODUCT_033}, 크기는 {@code 034}(400),
      * 스토리지 장애는 {@code 035} · 꺼짐은 {@code 036}(503)이다.
      *
