@@ -38,4 +38,18 @@ class OrderServiceArchitectureTest extends ControllerAuthorizationArchTestSuppor
             .because("payment 무환불 판정은 어드민 취소 거절 동작 1회당 1회만 부른다 — 자동 재시도 · 조회 경로에 붙이지 않는다(payment-guide.md §8-1)")
             .check(hexagonalTargetClasses());
     }
+
+    @Test
+    @DisplayName("payment 외부 확인 환불 기록(PaymentCancelPort#recordExternalRefund)을 부르는 main 클래스는 아직 없다 — 호출 계층만 둔다 (#693 PR-1)")
+    void nothingCallsRecordExternalRefundYet() {
+        DescribedPredicate<JavaMethodCall> recordExternalRefund = new DescribedPredicate<>("call PaymentCancelPort.recordExternalRefund") {
+            @Override
+            public boolean test(JavaMethodCall call) {
+                return "recordExternalRefund".equals(call.getTarget().getName()) && call.getTargetOwner().isAssignableTo(PaymentCancelPort.class);
+            }
+        };
+        noClasses().should().callMethodWhere(recordExternalRefund)
+            .because("#693 PR-1 은 동작 변화가 없다 — 수동 환불 확정 흐름 연결(PR-2)에서 이 규칙을 그 Processor 하나만 부르도록 좁힌다(payment-guide.md §8)")
+            .check(hexagonalTargetClasses());
+    }
 }
