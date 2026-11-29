@@ -781,3 +781,23 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 - `add column ... boolean`(기본값 없음)은 메타데이터만 바꾸고 `lock_timeout` 이 걸려 있어 쓰기를 오래 막지 않는다. 기존 행은 백필하지 않는다(null = 부분 취소 불가).
 - payment · order 배포 순서는 무관하다 — 옛 order 는 internal 응답의 새 칸을 무시하고, 새 order 는 칸이 없으면 null(불가)로 본다.
 - 이전 payment-service 로 롤백해도 칸은 남겨 둔다(옛 버전은 이 칸을 읽지 않는다).
+
+### 결제 후 부분 취소 켜기 (#684 PR-4)
+
+고객 부분 취소는 `order.cancellation.partial-enabled`(기본 false)로 연다. 코드 배포만으로는 열리지 않고 order DDL · 새 Vault 키는 없다. 규칙 · 오류 코드는
+[`order-flow-guide.md`](order-flow-guide.md) §1-4 "접수". **아래 순서를 거꾸로 하지 않는다** — 앞 단계 없이 열면 부분 취소 가능 여부를 모르는 결제(null = 불가)만 남아 모든
+부분 취소가 409 `ORDER_056` 이거나, 미확정 환불을 따라갈 스케줄러 없이 주문이 취소 요청에 멈춘다.
+
+1. **payment DDL** — 위 "결제수단 부분 취소 가능 여부 배포"의 `payment.payment.partial_cancelable` 칸을 앱보다 먼저 적용한다.
+2. **payment 배포** — 승인 · 조회 응답의 `isPartialCancelable` 을 저장하고 internal 결제 조회로 내는 버전(PR-3b)으로 모든 인스턴스를 바꾼다. 그 전 승인 건은 null 이라 부분 취소를
+   받지 않는다(전체 취소는 된다) — 백필하지 않는다.
+3. **order 배포** — PR-2(취소 엔진 일반화) · PR-3(하류 수량) · PR-4a(접수 엔진) · PR-4b(고객 API)가 모두 들어간 버전으로 모든 인스턴스를 바꾼다. 롤링 중 옛 인스턴스는 부분 취소를
+   모르지만 플래그가 꺼져 있어 접수가 없다. 피킹 잔여 수량(PR-3)이 먼저 깔려야 부분 취소된 수량이 출고되지 않는다.
+4. **재시도 스케줄러** — `order.cancellation.retry.enabled=true`(결제 후 취소 게이트, 위 "결제 후 취소 클레임 배포")가 켜져 있어야 한다. 꺼져 있으면 플래그를 켜도 503 `ORDER_035` 다.
+5. **플래그** — `order.cancellation.partial-enabled=true` 를 그 환경 프로파일(`application-<profile>.yml`, 재시도 게이트와 같은 자리)에 둔다. env 로 넣으려면
+   Spring 완화 바인딩 이름 `ORDER_CANCELLATION_PARTIALENABLED` 를 compose `environment` 와 `.env.example` 에 같은 PR 에서 더한다.
+6. **켠 뒤 확인** — 지표 `commerce.order.cancellation.unsettled.total`(scope `partial` · `full`)이 0 이 아니거나 ERROR 로그 `CANCELLATION_UNSETTLED` 가 나오면 환불은
+   나갔는데 주문이 취소 요청에 갇힌 것이다 — 출고가 보류되니 #695 수습 절차로 넘긴다. 어드민 클레임의 `REFUND_WAITING`(실패 코드 `PAYMENT_016`)은 다른 환불이 끝난 뒤
+   다시 시도한다.
+
+끄기는 플래그만 false 로 돌린다 — 이미 접수된 부분 취소는 재시도 스케줄러가 끝까지 처리하고 같은 키의 재요청(재생)은 그대로 된다. 재시도 스케줄러는 끄지 않는다.
