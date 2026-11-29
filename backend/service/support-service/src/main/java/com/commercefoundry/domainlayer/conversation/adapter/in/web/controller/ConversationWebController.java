@@ -30,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/support/conversations")
 public class ConversationWebController {
     private final ConversationWebUseCase useCase;
+    private final com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase streamUseCase;
 
     @Operation(summary = "본인 상담 대화 조회", description = "회원 JWT가 우선하며 비회원은 기존 토큰을 사용한다. 없는 대화와 타인 대화는 동일한 404다.")
     @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
@@ -90,5 +91,17 @@ public class ConversationWebController {
         @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken
     ) {
         return ResponseEntity.ok(Response.success(useCase.cancelHandoff(conversationId, member == null ? null : member.memberId(), guestToken)));
+    }
+
+    @Operation(summary = "실시간 연결 티켓 발급", description = "본인 대화의 1회용 연결 티켓(기본 60초)을 준다. path?ticket=<티켓> 으로 WebSocket 을 열고 "
+        + "subscribe{afterSeq} 프레임을 보내면 그 다음 메시지부터 순서대로 받는다. 티켓은 한 번만 쓸 수 있다. 없는 대화와 타인 대화는 동일한 404다.")
+    @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
+    @PostMapping("/{conversationId}/stream-tickets")
+    public ResponseEntity<Response<ConversationWebResponses.StreamTicket>> issueStreamTicket(
+        @Parameter(description = "대화 아이디") @PathVariable long conversationId,
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken
+    ) {
+        return ResponseEntity.ok(Response.success(streamUseCase.issueTicket(conversationId, member == null ? null : member.memberId(), guestToken)));
     }
 }

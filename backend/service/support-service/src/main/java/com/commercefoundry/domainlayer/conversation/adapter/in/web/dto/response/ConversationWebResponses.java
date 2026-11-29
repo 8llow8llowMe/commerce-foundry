@@ -6,6 +6,33 @@ import java.util.List;
 public final class ConversationWebResponses {
     private ConversationWebResponses() { }
 
+    /** 실시간 연결 1회용 티켓 (#470 PR-1a). */
+    public record StreamTicket(
+        @Schema(description = "1회용 연결 티켓 — 연결 주소의 ticket 쿼리로 한 번만 쓴다")
+        String ticket,
+
+        @Schema(description = "연결 경로", example = "/ws/v1/support")
+        String path,
+
+        @Schema(description = "티켓 수명(초)", example = "60")
+        long expiresInSeconds
+    ) {
+        @Override
+        public String toString() {
+            return "StreamTicket[path=" + path + "]";
+        }
+    }
+
+    /** 순번 재구독 결과 — WebSocket {@code snapshot} 프레임의 본문 (#470 PR-1a). */
+    public record StreamSnapshot(Detail conversation, List<Message> messages, boolean truncated) {
+        public StreamSnapshot { messages = List.copyOf(messages); }
+
+        @Override
+        public String toString() {
+            return "StreamSnapshot[count=" + messages.size() + ", truncated=" + truncated + "]";
+        }
+    }
+
     public record Detail(
         @Schema(description = "대화 아이디")
         String id,

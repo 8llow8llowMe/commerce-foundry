@@ -56,8 +56,10 @@ class ConversationAdminFacadeTest {
         ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
 
     private final ConversationAdminProcessor processor = mock(ConversationAdminProcessor.class);
+    private final com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor streams =
+        mock(com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor.class);
     private final ConversationAdminFacade facade = new ConversationAdminFacade(processor, new ConversationAdminPresenter(),
-        new SupportAdminAuditProcessor(), Clock.fixed(NOW, ZoneOffset.UTC));
+        new SupportAdminAuditProcessor(), Clock.fixed(NOW, ZoneOffset.UTC), streams);
     private final Logger logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
     private ListAppender<ILoggingEvent> audit;
 

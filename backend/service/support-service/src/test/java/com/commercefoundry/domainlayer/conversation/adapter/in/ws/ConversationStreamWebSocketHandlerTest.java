@@ -1,0 +1,186 @@
+package com.commercefoundry.domainlayer.conversation.adapter.in.ws;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
+import com.commercefoundry.global.properties.SupportStreamProperties;
+import java.net.URI;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class ConversationStreamWebSocketHandlerTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
+    private static final long CONVERSATION = 11L;
+    private static final String TICKET = "T".repeat(43);
+    private static final ConversationStreamGrant GRANT = ConversationStreamGrant.member(CONVERSATION, 7L);
+
+    private final ConversationStreamUseCase useCase = mock(ConversationStreamUseCase.class);
+    private ConversationStreamWebSocketHandler handler = handler(new SupportStreamProperties(null, null, null, null, null, null, null));
+
+    @AfterEach
+    void shutdown() {
+        handler.destroy();
+    }
+
+    @Test
+    void missingOrSpentTicketIsClosedAsPolicyViolationAndFrameLimitIsApplied() throws Exception {
+        when(useCase.open(any())).thenReturn(Optional.empty());
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+
+        handler.afterConnectionEstablished(session);
+
+        verify(session).setTextMessageSizeLimit(4096);
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
+        assertThat(handler.connectionCount()).isZero();
+
+        WebSocketSession noQuery = session("s2", "/ws/v1/support");
+        handler.afterConnectionEstablished(noQuery);
+        verify(useCase).open(null);
+        verify(noQuery).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    @Test
+    void connectionsBeyondPerConversationCapAreClosedAsOverloaded() throws Exception {
+        handler.destroy();
+        handler = handler(new SupportStreamProperties(null, null, null, 1, null, null, null));
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+
+        WebSocketSession first = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        WebSocketSession second = session("s2", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(first);
+        handler.afterConnectionEstablished(second);
+
+        verify(first, never()).close(any());
+        verify(second).close(ConversationStreamWebSocketHandler.OVERLOADED);
+        assertThat(ConversationStreamWebSocketHandler.OVERLOADED.getCode()).isEqualTo(1013);
+        assertThat(handler.connectionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void eventsBeforeSubscribeAreBufferedThenDeduplicatedBySeqAfterSnapshot() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 3)).thenReturn(new ConversationWebResponses.StreamSnapshot(
+            new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", 5), List.of(message(4), message(5)), false));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+
+        handler.onEvent(created(5));
+        handler.onEvent(created(99, 6));
+        verify(session, never()).sendMessage(any());
+
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":3}"));
+        handler.onEvent(created(6));
+        handler.onEvent(created(6));
+        handler.onEvent(ConversationStreamEvent.statusChanged(CONVERSATION, ConversationStatus.RESOLVED, 6));
+
+        List<JsonNode> frames = sent(session);
+        assertThat(frames).extracting(frame -> frame.path("type").asString())
+            .containsExactly("snapshot", "message.created", "conversation.status.changed");
+        assertThat(frames.get(0).path("messages")).hasSize(2);
+        assertThat(frames.get(1).path("message").path("seq").asLong()).isEqualTo(6);
+        assertThat(frames.get(1).path("message").path("id").isString()).isTrue();
+        assertThat(frames.get(2).path("status").asString()).isEqualTo("RESOLVED");
+    }
+
+    @Test
+    void resubscribeReplacesCursorAndPingAnswersPong() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(new ConversationWebResponses.StreamSnapshot(
+            new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", 0), List.of(), false));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+
+        handler.handleMessage(session, new TextMessage("{\"type\":\"ping\"}"));
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+        handler.onEvent(created(1));
+
+        assertThat(sent(session)).extracting(frame -> frame.path("type").asString()).containsExactly("pong", "snapshot", "message.created");
+    }
+
+    @Test
+    void malformedFramesCloseWithBadData() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        for (String payload : new String[] {"not json", "{\"type\":\"send\",\"content\":\"x\"}", "{\"type\":\"subscribe\",\"afterSeq\":-1}",
+            "{\"type\":\"subscribe\",\"afterSeq\":\"3\"}", "{\"type\":\"subscribe\"}"}) {
+            WebSocketSession session = session("s-" + payload.hashCode(), "/ws/v1/support?ticket=" + TICKET);
+            handler.afterConnectionEstablished(session);
+            handler.handleMessage(session, new TextMessage(payload));
+            verify(session).close(CloseStatus.BAD_DATA);
+            handler.afterConnectionClosed(session, CloseStatus.BAD_DATA);
+        }
+        verify(useCase, never()).snapshot(any(), anyLong());
+        assertThat(handler.connectionCount()).isZero();
+    }
+
+    @Test
+    void ownershipLostAfterTicketClosesOnSubscribe() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenThrow(new ConversationException(ConversationErrorCode.NOT_FOUND));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
+        verify(session, never()).sendMessage(any());
+        assertThat(handler.connectionCount()).isZero();
+    }
+
+    private ConversationStreamWebSocketHandler handler(SupportStreamProperties properties) {
+        return new ConversationStreamWebSocketHandler(useCase, JSON, properties, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private static WebSocketSession session(String id, String path) {
+        WebSocketSession session = mock(WebSocketSession.class);
+        when(session.getId()).thenReturn(id);
+        when(session.getUri()).thenReturn(URI.create("ws://localhost" + path));
+        when(session.isOpen()).thenReturn(true);
+        return session;
+    }
+
+    private static List<JsonNode> sent(WebSocketSession session) throws Exception {
+        ArgumentCaptor<TextMessage> captor = ArgumentCaptor.forClass(TextMessage.class);
+        verify(session, atLeast(1)).sendMessage(captor.capture());
+        return captor.getAllValues().stream().map(message -> JSON.readTree(message.getPayload())).toList();
+    }
+
+    private static ConversationWebResponses.Message message(long seq) {
+        return new ConversationWebResponses.Message(String.valueOf(1000 + seq), "11", seq, "CUSTOMER", "COMPLETED", "m" + seq);
+    }
+
+    private static ConversationStreamEvent created(long seq) {
+        return created(CONVERSATION, seq);
+    }
+
+    private static ConversationStreamEvent created(long conversationId, long seq) {
+        return ConversationStreamEvent.messageCreated(conversationId, 1000 + seq, seq, MessageAuthorType.CUSTOMER, MessageStatus.COMPLETED, "m" + seq);
+    }
+}

@@ -52,7 +52,9 @@ class RateLimitPolicyTest {
         "/api/v1/support/conversations,                 SUPPORT_WRITE",
         "/api/v1/support/conversations/123/messages,    SUPPORT_WRITE",
         "/api/v1/support/conversations/123,             SUPPORT_WRITE",
-        "/api/v1/support,                               SUPPORT_WRITE"
+        // 실시간 연결 1회용 티켓 발급도 필수 보호 쓰기 한도로 센다 (#470 PR-1a)
+        "/api/v1/support/conversations/123/stream-tickets, SUPPORT_WRITE",
+        "/api/v1/support,                             SUPPORT_WRITE"
     })
     @DisplayName("상담 POST — 비회원 발급이 support-write catch-all 보다 먼저 맞는다 (#470 B2b-1)")
     void supportPostsMatchGuestSessionBeforeCatchAll(String path, RateLimitPolicy expected) {
