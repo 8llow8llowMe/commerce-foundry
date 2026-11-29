@@ -1504,7 +1504,8 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
   - 누구나 부를 수 있는 POST 라 `readPreviewDisplay` 가 응답 모양을 다시 본다 — BE 상한(섹션 50 · 아이템 30)까지만 읽고, 섹션 아이디는 `[\w-]` 64자 · 상품 아이디는 숫자만,
     미디어 · 상품 사진 주소는 http(s) 만(`<img>` 로만 그리고 서버가 가져가지 않는다), 금액은 정수 · KRW/USD 만, 모양이 다른 섹션 · 아이템 · 상품은 버린다.
     문구는 평문 · 링크는 `safeHref` 그대로라 결과는 부른 브라우저에만 돌아가고 저장 · 캐시되지 않는다.
-    다른 사이트의 브라우저 호출은 Next 의 서버 액션 Origin 검사가 막지만 직접 호출은 막지 못한다 — 인증 · 속도 제한이 없다. 앞단(Nginx)의 `/preview/*` POST 속도 제한은 배포 구성(#197) 후속이다.
+    다른 사이트의 브라우저 호출은 Next 의 서버 액션 Origin 검사가 막지만 직접 호출은 막지 못한다 — 인증 · 속도 제한이 없다.
+    앞단이 원래 Host 를 넘기지 않아도 받도록 이 스토어 자신의 호스트(빌드 env `NEXT_PUBLIC_SITE_URL` · `LOCALE_HOSTS`)만 `serverActions.allowedOrigins` 로 허용한다(#834, `deploy.md` §8). 앞단(Nginx)의 `/preview/*` POST 속도 제한은 배포 구성(#197) 후속이다.
   - 서버 액션 인자가 BE 응답 전체라서 BE 상한을 꽉 채우면(섹션 50, 룩 10개 × 상품 카드 20개) Next 기본 `serverActions.bodySizeLimit` 1MB 에 가까워질 수 있다.
     실제 운영 규모에서는 문제없고, 넘으면 iframe 이 실패 문구를 보인다(설정은 바꾸지 않았다).
 - **배포는 두 앱을 함께 한다** — 미리보기 메시지가 `cf:main-preview:draft`(편집 상태)에서 `cf:main-preview:display`(BE 응답)로 바뀌었다(#71 · #340 전환).
