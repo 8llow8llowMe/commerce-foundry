@@ -790,10 +790,11 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 - **정제 안내** — 응답 `descriptionHtmlSanitized: true` 면 상세 주소에 `?sanitized=1` 을 붙여 옮기고, 상세가 안내를 한 번 보인 뒤 주소에서 지운다(`SanitizedNotice`, `history.replaceState`).
 - 입력 중 이탈 경고(beforeunload)는 두지 않는다 — 어드민 폼에 그 규칙이 없다.
 
-### AI 상품 초안 (`/products/drafts/new` · `/products/drafts/[draftId]`, #360 · BE #359)
+### AI 상품 초안 (`/products/drafts/new` · `/products/drafts/[draftId]` · `/products/drafts/[draftId]/apply`, #360 · BE #359)
 
-- 계약 정본은 `backend/docs/api-design-guide.md` §2-14. 코드는 `lib/product-draft/`(`form.ts` 폼 · 본문 · 미리 보는 검증, `errors.ts` 요청 · 거절 실패 처리, `detail.ts` 응답 타입 · 읽기 · 상태 판정),
-  화면은 `components/product-draft/`(`ProductDraftRequestForm` · `DraftImagesField` · `DraftListField` · `ProductDraftDetailView` · `ProductDraftRejectAction`)다.
+- 계약 정본은 `backend/docs/api-design-guide.md` §2-14. 코드는 `lib/product-draft/`(`form.ts` 폼 · 본문 · 미리 보는 검증, `errors.ts` 요청 · 거절 · 생성 · 다시 만들기 · 적용 실패 처리, `detail.ts` 응답 타입 · 읽기 · 상태 판정,
+  `apply.ts` 적용 흐름 상태 · 본문 · 요약, `apply-storage.ts` 입력 보존),
+  화면은 `components/product-draft/`(`ProductDraftRequestForm` · `DraftImagesField` · `DraftListField` · `ProductDraftDetailView` · `ProductDraftRejectAction` · `ProductDraftRegenerateAction` · `ProductDraftApplyFlow` · `ProductDraftApplySteps` · `ApplyUnavailable` · `SuggestionWrite`)다.
   상품 등록 화면 머리에 "AI 초안으로 시작" 링크가 있다. 경로 권한은 `/products` 아래라 `CATALOG_READ` 로 열리고, 요청 · 거절은 서버가 `CATALOG_MANAGE` 로 막는다(403 은 `AccessNotice` · 칸 문구).
 - **요청(`POST /api/v1/admin/product-drafts`)** — 사진(대표 1 + 추가 7)과 사실(상품명 후보 · 카테고리 · 원산지 · 치수 메모 · 소재 · 세탁 · 인증 · 문구 분위기 · 꼭 넣을/쓰지 않을 표현)이 모두 선택이다.
   목록 칸은 한 줄씩 "더하기"(또는 Enter)로 칩을 더하고 칩마다 "빼기"다(`addListItem` — 1~100자 한 줄, 10개, 같은 항목 한 번). 빈 칸 · 빈 목록 · 사진 없음은 본문에서 뺀다.
@@ -819,10 +820,51 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   화면이 그대로라 "아직 만들고 있습니다" 를 남긴다. 결과 확인의 503 `502` 는 서버 문구가 생성 등록 실패용이라 "결과를 가져오지 못함 — 생성은 진행 중" 화면 문구를 쓴다. 오류(`generationFailure`)는 `022` · `025` · `037` · `050` · `051` · `052` · `502` · `504` 의
   서버 문구(운영자 한국어)를 쓰고, 상태가 바뀌었을 수 있는 `022` · `025` · `051` · `052` 는 화면을 다시 읽는다. 생성 플래그가 닫혀 있으면 `050` 문구가 보인다.
 - **검토(`READY`)** — `result` 의 제안(상품명 · 설명 · 검색 태그 · 검색 노출 제목 · 설명 · 사진 대체 텍스트)을 평문으로 보이고 "검토 전 제안, 상품에 아직 없음" 을 적는다.
+  검색 태그 · 검색 노출 제목 · 설명 칸에는 "상품에 저장되지 않는 참고 정보입니다"(`REFERENCE_ONLY`)를 붙인다 — 상품 등록 본문에 그 칸이 없다.
   확인이 필요한 사실(`unconfirmedFacts`)은 따로 묶고, 경고는 `index` 로 운영자가 넣은 꼭 넣을(`MUST_INCLUDE_MISSING`) · 쓰지 않을(`MUST_AVOID_USED`) 표현을 찾아 같이 보인다(`warningPhrase`).
   `FAILED` 는 `failureNotice` 를 보인다.
-- **한계** — 상품 적용 · 다시 생성 API 가 아직 없어 검토 대기에서는 "제안을 상품 등록 화면에 옮겨 적기" 를 안내한다. 생성 진행 알림(알림 센터) · 초안 목록 API 가 없어
-  **다시 찾기는 상세 주소뿐이다**(상세 · not-found 가 안내한다). BE 투어 허용 목록에 초안 화면이 없어 투어는 두지 않았다. 남은 것: 상품 등록 폼에 적용 · 작업 진행 알림 · 다시 열기 · 투어.
+- **다시 만들기(BE #359 B3, `ProductDraftRegenerateAction`)** — 검토 대기 · 실패이고 응답 `regenerationAvailable` 이 true 일 때만 버튼을 둔다(`canRegenerate`). 응답의 `generationNo`(0~3)로
+  "n / 3회 만들었습니다"(`generationLine`)를 보인다. 누르면 "지금 제안은 사라지고 n+1회차가 된다" 를 한 번 더 확인한 뒤 `POST .../{draftId}/regenerate` 본문 `{generationNo}`(화면의 지금 회차)를 보낸다.
+  서버는 같은 회차면 다음 회차를, 이미 올랐으면 같은 요청의 재시도로 보고 200 이라 결과 모름(502 · 504 · 연결 끊김) 뒤 다시 눌러도 두 번 만들어지지 않는다. 보내는 중 두 번째 클릭은 ref 로 막고 성공하면 `router.refresh()` 다.
+  오류(`regenerateFailure`)는 `054`(횟수 소진) · `055`(새 초안 필요) · `053`(매장 동시 생성 3건) · `051` 을 화면 문구로 쓰고(코드 원문 없음), 나머지는 `generationFailure` 와 같다(`022` · `025` · `037` · `050` · `502` · `504`).
+  본문 검증 400 `128` · `129` 는 서버가 받지 않은 확정 실패라 결과 모름 문구가 아니라 "시작하지 않았다 — 다시 불러와 회차 확인" 문구와 화면 다시 읽기다. 확인 문구(n+1회차)는 `regenerateConfirmText` 다.
+  확인 상자가 열리면 "다시 만들기 시작" 으로, "그만두기" 뒤에는 "다시 만들기" 로 포커스를 옮긴다.
+- **상품으로 등록(BE #359 C2, `/products/drafts/[draftId]/apply`)** — 상세의 "상품으로 등록하기" 링크(`READY` 만, `canApply`)로 연다. 서버 컴포넌트가 초안을 읽어 `READY` 가 아니면(생성 전 · 만료 · 적용됨 · 거절)
+  단계 화면 대신 상태 안내와 초안 화면 링크(`ApplyUnavailable` — 서버 페이지가 그리는 별도 파일, 적용됨이면 `appliedProductId` 로 만든 상품 링크도)를 보인다. 클라이언트 흐름(`ProductDraftApplyFlow`)에는 회원 아이디 같은 값을 뺀 초안(`toApplyDraft`)만 넘긴다. 적용으로 만든 상품은 상세가 `appliedProductId` 로 링크한다.
+  - **회차가 바뀌면 새로 시작** — 페이지는 흐름을 `applyFlowKey`(초안 · 회차) key 로 마운트한다. 다른 탭에서 다시 만들어 회차가 바뀐 뒤 화면을 다시 읽으면(`062` 등의 `router.refresh`) **이 화면에서 넣은 입력(가격 · 옵션 포함)을 버리고 새로 시작한다** —
+    옛 회차의 제안 쓰기 값 · 확인한 사실을 새 회차 제안에 섞지 않기 위해서다. 바꾼 상태도 회차와 함께 들고(`ApplyEdits` · `editsFor`) 저장 effect 는 다른 회차 값을 새 회차 키로 쓰지 않는다(`saveEdits`).
+  - **① 검토** — 운영자 입력 사실 · AI 제안 · 직접 확인해야 할 사실을 서로 다른 묶음(테두리 · 배경 토큰)으로 가른다. 미확인 사실마다 "직접 확인했습니다" 체크박스가 있고 **모두 확인해야 다음 단계 버튼이 켜진다**.
+    사진마다 대체 텍스트 칸(200자 이하 한 줄)이 있고 AI 제안은 "제안 쓰기" 로 넣는다. 경고는 표시만 한다. 검색 태그 · SEO 제목 · 설명은 읽기 전용 참고 정보다.
+  - **② 상품 정보** — 상품 등록 폼(`ProductCreateForm`)을 그대로 쓴다(가격 · 옵션 · SKU · 재고 · 카테고리 · 노출 · 판매 상태 · 설명 · 맞춤 제작). 폼에 선택 props 를 더해 재사용한다 —
+    `initialForm` · `initialErrors` · `onFormChange`(값을 바깥에 알려 단계를 오가도 지킴) · `onValid`(있으면 검증 통과 본문을 API 로 보내지 않고 넘김) · `header` · `imagesSection`(이미지 칸을 "초안 사진 n장이 그대로 붙습니다" 로 교체) · `fieldExtras`(상품명 · 상세 설명 아래 제안 칸) · `submitLabel` · `cancel`.
+    **props 를 안 주면 기존 등록 화면 그대로**다(테스트로 고정).
+  - **③ 확인** — 바뀐 값 요약(상품명 · 판매가 · 판매 상태 · 노출 · 사진 수 · 확인한 사실)과 공개 상태 안내(노출이 켜져 있으면 "고객에게 바로 보일 수 있음") 뒤 "상품 등록". 금액은 운영자가 입력한 값을 `formatMoney` 로 표시만 한다.
+  - **운영자 입력 우선** — 처음 상품명은 운영자 `nameHint`, 카테고리는 운영자가 고른 값이고 설명 · 대체 텍스트는 비어 있다(`initialApplyState`). **AI 제안은 어디에도 자동으로 들어가지 않는다.** "제안 쓰기"(`SuggestionWrite`)는
+    빈 칸이면 바로 넣고, 같은 값이면 할 일이 없고, **다른 값이 있으면 "바꿀까요?" 확인을 받은 뒤에만** 덮어쓴다(`suggestionWrite` → 클릭 배선 `suggestionClick` · `onSuggestionClick` — 값이 있는 칸에서 쓰기 함수가 바로 불리지 않음을 시험으로 고정).
+    제안 설명은 평문(BE 가 꺾쇠 · 링크를 거른다)이라 상세 설명 칸(HTML)에 넣을 때 이스케이프한 문단(`<p>` · `<br>`, 공백만 있는 줄도 문단 사이)으로 바꾼다(`descriptionHtmlOf`).
+  - **본문** — `POST .../{draftId}/apply` `{product, imageAltTexts, confirmedFacts}`(`applyBody`). `product` 는 상품 등록 본문에서 `images` 를 뺀 것(보내면 400 `PRODUCT_017`), `imageAltTexts` 는 초안 사진과 같은 순서 · 개수(빈 칸은 null),
+    `confirmedFacts` 는 `unconfirmedFacts` 의 코드 전부다. 같은 상태는 늘 같은 본문이고 서버가 본문 hash 로 멱등을 판정하므로 **같은 본문 재시도는 같은 상품**이다 — 그래서 결과 모름(502 · 504 · 연결 끊김 · 503 · 5xx)이면
+    "같은 내용으로 다시 등록" 으로 안내한다(상품 등록 폼처럼 목록 확인을 요구하지 않는다). 확인 체크 순서 · 켰다 끈 이력 · 검증 기준일(today)이 달라도 본문은 같다(시험으로 고정).
+    **결과 모름 중에는 ③ 의 "이전" 을 막는다** — 내용을 바꿔 다시 보내면 다른 hash 라 상품이 두 개 생길 수 있어서다. 결과 모름 안내는 결과를 몰랐던 본문과 지금 본문이 다를 때만 거둔다(`stillUncertain`).
+    보내는 중 중복 클릭은 ref 와 `saving` 으로 막고, 성공하면 보존한 입력을 지운 뒤 상품 상세로 `replace` 한다(`afterApplied` → `afterProductCreated` · `createdProductHref` 재사용).
+    ② 의 폼이 검증 통과 본문을 넘길지(`onValid`) 등록 API 를 부를지는 `handOffValid` 가 고른다.
+  - **오류(`applyFailure`)** — `060`(검토 대기 아님) · `061`(다른 값으로 이미 적용) · `022`(만료) · `PRODUCT_015`(초안 사진이 바뀜 — 새 초안 필요) · `001` · `127` 은 이 초안으로 더 등록할 수 없다(`gone` — 초안 화면으로 돌아가는 링크만),
+    `025` 는 화면을 다시 읽고 입력을 남긴다, `062`(확인 안 한 사실)는 검토 단계 확인 칸, `063` · `050` · `PRODUCT_045`(카테고리 잠금) · 사진 저장소 503 `PRODUCT_035` · `036`(저장 전 오류라 결과 모름이 아님)은 확인 단계 문구다.
+    상품 등록 검증 오류는 **서버 경로의 `product.` 접두어를 벗겨**(`applyFieldPath`) 상품 폼 칸 키(`createFieldKey`)에 붙이고, 대체 텍스트(`imageAltTexts[n]` · 목록 원소 경로 `imageAltTexts[n].<list element>`)는 검토 단계 그 사진 칸, `confirmedFacts` 는 확인 칸이다.
+    이미지 칸 오류(첨부 업무 오류 · 이미지 경로 검증)는 이 화면에 이미지 칸이 없어 상품 단계가 아니라 `PRODUCT_015` 와 같은 "초안 사진이 바뀜"(`gone`)이다.
+    화면 상태 전이는 순수 함수 `applyOutcome` 이다 — 검토 칸 키(`isReviewErrorKey`)와 상품 칸 키를 나눠 각 단계 오류에 넣고, 폼 전체 문구는 확인 단계 문구(그 단계가 상품 정보 · 검토면 그 단계에도), `gone` 이면 보존한 입력을 지운다.
+    접두어의 근거는 BE `ProductDraftApplyRequest` 가 `@Valid ProductCreateRequest product` 를 품고 `ValidationErrorSupport` 가 Spring `FieldError.getField()`(중첩 경로 `product.name`)를 그대로 싣기 때문이다 —
+    접두어 없이 오는 경우도 같은 규칙으로 처리된다. 오류가 난 단계로 돌아가 입력을 지킨 채 칸에 보이고, 코드 원문은 보이지 않는다(`createFailure` 에 `fieldPath` 인자를 더해 재사용).
+  - **입력 보존** — 입력은 흐름 컴포넌트의 상태로 단계를 오가며 유지하고, 같은 탭 `sessionStorage` 에 초안마다 한 키(`cf.productdraft.apply.{draftId}`)로 남겨 새로고침 · 다시 열기에서 이어 간다(`apply-storage.ts`).
+    일괄 사이즈표 키 장부와 같은 선례라 규칙상 허용이다(금지는 토큰을 JS · localStorage 에 두는 것). 담는 값은 운영자가 입력한 상품 값 · 단계 · 대체 텍스트 · 확인한 사실 코드뿐이고 토큰 · 사진 파일은 없다.
+    다시 만들어 회차가 바뀌었거나 사진 수가 다르면 쓰지 않고, 지금 초안에 없는 확인 코드는 버린다. 읽을 때는 `useSyncExternalStore`(서버 · 첫 하이드레이션은 저장 없음)라 서버 렌더와 어긋나지 않는다.
+    복원한 값으로 본문을 한 번 만들어 보고 던지면(옛 폼 모양) 버리고 키를 지운다(덜 채워 검증에 걸리는 것은 정상 입력이라 그대로). **상품 등록 폼 모양을 바꾸면 `APPLY_STORAGE_VERSION` 을 올린다** — 폼 칸 목록을 버전과 함께 시험이 고정한다.
+    바꾼 입력만 저장하고, 등록 성공 · 더 등록할 수 없는 오류(`gone`) · 쓸 수 없는 저장 값에서 지운다. 저장소를 못 쓰면 메모리 상태로만 동작한다.
+  - **접근성** — 단계 표시는 실제 순서라 번호를 쓰고(`<ol>` · `aria-current="step"`), 운영자가 단계를 옮기면 실제로 그리는 단계의 제목(`<h2 tabindex="-1">`)으로 포커스를 옮긴다(첫 렌더 · 저장한 입력 복원으로 바뀐 단계는 옮기지 않는다).
+    확인 칸 오류는 아직 확인하지 않은 첫 체크박스(`confirmErrorTarget`)의 `Checkbox` `errors` 로 연결한다. 경고는 화면을 열 때부터 있는 정보라 `role="alert"` 없이 제목을 붙인 목록이다.
+    "제안 쓰기" 확인 상자가 열리면 "바꾸기" 로, "그만두기" 뒤에는 "제안 쓰기" 로 포커스를 옮긴다. 375px 에서 넘치지 않게 단계 줄 · 요약 표는 줄바꿈 · `break-words` 다.
+- **한계** — 이미 있는 상품에 적용하는 일(BE #797)은 이 흐름에 없다. 생성 진행 알림(알림 센터) · 초안 목록 API 가 없어
+  **다시 찾기는 상세 주소뿐이다**(상세 · not-found 가 안내한다). BE 투어 허용 목록에 초안 화면이 없어 투어는 두지 않았다. 남은 것: 작업 진행 알림 · 다시 열기(목록) · 투어.
 
 ### 이미지 업로드 (`components/upload/ImageUploadField`, #29 · BE #9 F1)
 
