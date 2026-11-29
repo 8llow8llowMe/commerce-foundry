@@ -52,7 +52,8 @@ class MemberWebFacadeTest {
 
     @BeforeEach
     void setUp() {
-        facade = new MemberWebFacade(loginGuardProcessor, memberSignUpProcessor, memberProfileProcessor, new MemberWebPresenter());
+        facade = new MemberWebFacade(loginGuardProcessor, memberSignUpProcessor, memberProfileProcessor, new MemberWebPresenter(),
+            org.mockito.Mockito.mock(com.commercefoundry.domainlayer.member.application.service.processor.MarketingConsentProcessor.class));
     }
 
     @Test
