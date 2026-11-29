@@ -321,19 +321,19 @@ public class OrderCancellationProcessor {
      * 고객 추가 접수와 겹쳐 "열린 반품이 없는데 반품 요청에 멈춘 주문"이나 "열린 반품이 있는데 배송 완료로 돌아간 주문"이 생기지 않게 한다. 잠금에서 지면 잠금 예외가
      * 그대로 나가 파이프라인이 503 {@code ORDER_036} 으로 바꾸고, 클레임은 승인 + lease 로 남아 스케줄러가 같은 클레임으로 다시 보낸다(payment 200, PG 없음).
      *
-     * <p>클레임 REFUNDED(재고로 되돌리지 않는 반품은 바로 COMPLETED) → 이 주문의 클레임 목록에 이 행을 메모리로 바꿔 넣어 {@link ReturnRefundPolicy#outcome} →
-     * {@link Order#settleReturn} → 바뀌었으면 {@code SERVICE} 이력({@link OrderStatusHistory#RETURN_REFUNDED})까지 한 커밋이다. 주문이 반품 요청이 아니거나
-     * 정리 판정이 불가능하면(데이터 이상 — 잠금 규칙상 도달하지 않는다) 재고를 건드리지 않고 RESTORATION_FAILED({@link #ORDER_STATUS_UNEXPECTED})로 닫는다.
+     * <p>클레임 REFUNDED(재고로 되돌리지 않는 반품은 바로 COMPLETED) → 판정 입력(잠금 뒤 읽은 이 주문의 클레임 목록에 이 행의 갱신 결과를 바꿔 넣은 것 —
+     * {@link ReturnRefundPolicy#outcome(Order, List, Claim)} 가 바꿔 넣는다) → {@link Order#settleReturn} → 바뀌었으면 {@code SERVICE} 이력
+     * ({@link OrderStatusHistory#RETURN_REFUNDED})까지 한 커밋이다. 주문이 반품 요청이 아니거나 정리 판정이 불가능하면(데이터 이상 — 잠금 규칙상 도달하지 않는다)
+     * 재고를 건드리지 않고 RESTORATION_FAILED({@link #ORDER_STATUS_UNEXPECTED})로 닫는다.
      */
     private Claim applyReturnRefunded(Claim claim, Order order) {
         Claim refunded = claim.markConfirmedRefund(clock.instant().plus(properties.retry().lease()));
         Claim recorded = refunded.requiresRestoration() ? refunded : refunded.complete();
         ReturnRefundPolicy.ReturnOutcome outcome = null;
         if (order.status() == OrderStatus.RETURN_REQUESTED) {
-            List<Claim> claims = claimRepositoryPort.findAllByOrderId(order.id()).stream()
-                .map(stored -> stored.id() == recorded.id() ? recorded : stored).toList();
+            List<Claim> stored = claimRepositoryPort.findAllByOrderId(order.id());
             try {
-                outcome = ReturnRefundPolicy.outcome(order, claims);
+                outcome = ReturnRefundPolicy.outcome(order, stored, recorded);
             } catch (IllegalStateException | IllegalArgumentException invalid) {
                 log.error("return refunded but order claims cannot be settled. claimId={}, orderId={}, error={}", claim.id(), claim.orderId(),
                     invalid.getClass().getSimpleName());

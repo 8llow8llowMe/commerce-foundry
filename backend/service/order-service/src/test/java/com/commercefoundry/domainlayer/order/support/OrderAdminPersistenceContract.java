@@ -10,21 +10,28 @@ import com.commercefoundry.domainlayer.order.application.model.OrderStatusFilter
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.OrderFieldValidationException;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.info.OrderAdminSummaryInfo;
 import com.commercefoundry.domainlayer.order.application.port.out.query.OrderStatusHistoryQueryResult;
 import com.commercefoundry.domainlayer.order.application.info.OrderFulfillmentInfo;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderAdminProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderFulfillmentProcessor;
+import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
+import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderCustomOptions;
 import com.commercefoundry.domainlayer.order.domain.model.OrderQuoteLine;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -53,6 +60,7 @@ public abstract class OrderAdminPersistenceContract {
     private static final long ADMIN_ID = 77;
 
     @MockitoSpyBean protected OrderRepositoryPort orders;
+    @Autowired protected ClaimRepositoryPort claims;
     @Autowired protected OrderAdminProcessor processor;
     @Autowired protected OrderFulfillmentProcessor fulfillmentProcessor;
     @Autowired protected JdbcTemplate jdbc;
@@ -385,6 +393,22 @@ public abstract class OrderAdminPersistenceContract {
         Page<OrderAdminSummaryInfo> beyond = tx().execute(status -> processor.search(new OrderAdminSearchCommand(null, before, null, 1000, 20)));
         assertThat(beyond.getContent()).isEmpty();
         assertThat(beyond.getTotalElements()).isGreaterThanOrEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("상세의 항목별 취소 수량 (#684 PR-3) — 환불 대기(열린) 취소도 넣고, 취소가 없는 주문은 비어 있다(화면은 0) · 반품은 넣지 않는다")
+    void detailCarriesCanceledQuantitiesIncludingOpenCancellation() {
+        long untouched = place(IDS.incrementAndGet(), OrderStatus.PAID, quoteLine(101, 1000, 2), quoteLine(102, 500, 1));
+        long partial = place(IDS.incrementAndGet(), OrderStatus.PAID, quoteLine(101, 1000, 2), quoteLine(102, 500, 1));
+        Order order = read(partial);
+        long first = order.itemIds().getFirst();
+        tx().executeWithoutResult(s -> claims.insert(Claim.requestCancellation(IDS.incrementAndGet(), order, UUID.randomUUID(), Map.of(first, 1), 77L,
+            krw(1_000), OrderCancelReason.ORDER_MISTAKE, IDS::incrementAndGet, Instant.now(), Duration.ofMinutes(2))));
+        tx().executeWithoutResult(s -> claims.insert(new Claim(IDS.incrementAndGet(), partial, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null,
+            List.of(new ClaimItem(IDS.incrementAndGet(), order.itemIds().getLast(), 1, ClaimItem.Reason.CHANGE_OF_MIND)), null, null)));
+
+        assertThat(processor.getDetail(untouched).canceledQuantities()).isEmpty();
+        assertThat(processor.getDetail(partial).canceledQuantities()).isEqualTo(Map.of(first, 1));
     }
 
     private void assertRejected(long orderId, OrderStatus target, OrderErrorCode code) {

@@ -301,18 +301,141 @@ class ReturnRefundPolicyTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Claim.Status.class, names = {"REJECTED", "APPROVED"}, mode = EnumSource.Mode.EXCLUDE)
-    @DisplayName("거절이 아닌 취소 클레임이 있으면 정산 · 정리 판정을 하지 않는다 — 부분 취소(#684) 전까지 fail-closed (결제 MEDIUM 2)")
-    void liveCancellationFailsClosed(Claim.Status status) {
+    @EnumSource(value = Claim.Status.class, names = {"REQUESTED", "REFUND_FAILED"})
+    @DisplayName("열린 취소(환불 대기 · 환불 실패)가 있으면 정산 · 정리 판정을 하지 않는다 — 그 환불이 나갈지 모른다 (#684 PR-3, fail-closed)")
+    void openCancellationFailsClosed(Claim.Status status) {
         Order order = order(domesticQuote(quoteLine(1, 10_000, 2), quoteLine(2, 5_000, 1)));
         long a = item(order, 0);
-        Claim target = claim(order, 2, Claim.Status.REQUESTED, a, 1, 0, 0);
-        Claim cancellation = new Claim(31, order.id(), UUID.randomUUID(), Claim.Type.CANCELLATION, status, krw(28_000), 77L, 0,
-            Claim.Type.CANCELLATION.isAwaitingAttempt(status) ? NOW : null, status.isFailed() ? "PAYMENT_016" : null,
-            List.of(new ClaimItem(311, a, 2, ClaimItem.Reason.OTHER)), NOW, 0L);
+        Claim target = claim(order, 2, Claim.Status.REQUESTED, item(order, 1), 1, 0, 0);
+        Claim open = cancellation(order, 31, status, Map.of(a, 1), 10_000);
 
-        assertThatThrownBy(() -> Settled.of(order, List.of(cancellation, target), target)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, List.of(cancellation))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> Settled.of(order, List.of(open, target), target)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, List.of(open))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, List.of(open), target)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Claim.Status.class, names = {"REFUNDED", "RESTORATION_FAILED", "COMPLETED"})
+    @DisplayName("환불이 기록된 취소는 이미 빠진 수량 · 금액이다 — 정산에 취소 수량 · 환불액을 더하고(차감액 없음), 거절된 취소는 넣지 않는다 (#684 PR-3)")
+    void settledCancellationCountsAsAlreadyRemoved(Claim.Status status) {
+        Order order = order(domesticQuote(quoteLine(1, 10_000, 2), quoteLine(2, 5_000, 1)));
+        long a = item(order, 0);
+        long b = item(order, 1);
+        Claim settledCancellation = cancellation(order, 31, status, Map.of(a, 1), 10_000);
+        Claim rejectedCancellation = cancellation(order, 32, Claim.Status.REJECTED, Map.of(a, 1, b, 1), 15_000);
+        Claim target = claim(order, 2, Claim.Status.REQUESTED, b, 1, 0, 0);
+
+        Settled settled = Settled.of(order, List.of(settledCancellation, rejectedCancellation, target), target);
+
+        assertThat(settled.quantities()).isEqualTo(Map.of(a, 1));
+        assertThat(settled.amount()).isEqualTo(10_000);
+        assertThat(settled.claimIds()).containsExactly(31L);
+        assertThatThrownBy(() -> ReturnRefundPolicy.refund(order, settled, Map.of(a, 2), Fault.CUSTOMER)).as("취소된 1 개는 반품할 수 없다")
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(settledCancellation, rejectedCancellation))).as("남은 수량 반품 없음").isEqualTo(ReturnOutcome.DELIVERED);
+    }
+
+    @Test
+    @DisplayName("부분 취소(정산) 뒤 반품 (#684 PR-3) — A 40,000 · B 10,000 × 2(무료배송): A 취소 37,000 뒤 B 변심 반품 10,000 · 13,000, 합은 결제 총액 60,000")
+    void returnsAfterSettledPartialCancellationUseRemainingQuantities() {
+        Order order = order(domesticQuote(quoteLine(1, 40_000, 1), quoteLine(2, 10_000, 2)));
+        long a = item(order, 0);
+        long b = item(order, 1);
+        long canceledRefund = CancellationRefundPolicy.refund(order, Map.of(), Map.of(a, 1)).amount();
+        Claim canceled = cancellation(order, 31, Claim.Status.COMPLETED, Map.of(a, 1), canceledRefund);
+        Claim first = claim(order, 1, Claim.Status.REQUESTED, b, 1, 0, 0);
+
+        Settled beforeFirst = Settled.of(order, List.of(canceled, first), first);
+        Refund firstRefund = ReturnRefundPolicy.refund(order, beforeFirst, first, Fault.CUSTOMER);
+        Claim firstSettled = claim(order, 1, Claim.Status.COMPLETED, b, 1, firstRefund.policyAmount(), 0);
+        Claim second = claim(order, 2, Claim.Status.REQUESTED, b, 1, 0, 0);
+        Settled beforeSecond = Settled.of(order, List.of(canceled, firstSettled, second), second);
+        Refund secondRefund = ReturnRefundPolicy.refund(order, beforeSecond, second, Fault.CUSTOMER);
+
+        assertThat(canceledRefund).as("due(A,B,B) 60,000 − due(B,B) 23,000 — B 20,000 이 기준 미만이라 배송비 3,000 재부과").isEqualTo(37_000);
+        assertThat(beforeFirst.amount()).as("정산액 = 취소 환불 37,000 — 남은 결제액은 23,000").isEqualTo(37_000);
+        assertThat(firstRefund.policyAmount()).as("due(B,B) 23,000 − due(B) 13,000").isEqualTo(10_000);
+        assertThat(ReturnRefundPolicy.refund(order, beforeFirst, first, Fault.SELLER).policyAmount()).as("판매자 귀책 — 반품 항목 금액").isEqualTo(10_000);
+        assertThat(secondRefund.policyAmount()).as("남은 결제액 13,000 전부").isEqualTo(13_000);
+        assertThat(canceledRefund + firstRefund.policyAmount() + secondRefund.policyAmount()).isEqualTo(order.quote().totalAmount().amount());
+        assertThatThrownBy(() -> ReturnRefundPolicy.refund(order, beforeFirst, Map.of(b, 2, a, 1), Fault.CUSTOMER)).as("취소된 A 는 반품 수량에 없다")
+            .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(canceled, firstSettled))).as("B 1 개 남음").isEqualTo(ReturnOutcome.DELIVERED);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(canceled, firstSettled, second))).isEqualTo(ReturnOutcome.STILL_REQUESTED);
+        Claim secondSettled = claim(order, 2, Claim.Status.COMPLETED, b, 1, secondRefund.policyAmount(), 0);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(canceled, firstSettled, secondSettled))).as("취소 뒤 남은 수량을 다 반품 — 반품 완료")
+            .isEqualTo(ReturnOutcome.RETURNED);
+        Claim everythingCanceled = cancellation(order, 33, Claim.Status.COMPLETED, Map.of(a, 1, b, 2), 60_000);
+        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, List.of(everythingCanceled))).as("취소 뒤 남은 수량이 없는 데이터 이상")
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, List.of(canceled, claim(order, 3, Claim.Status.COMPLETED, a, 1, 1_000, 0))))
+            .as("취소 + 반품이 주문 수량을 넘는 데이터 이상").isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("부분 취소를 먼저 하고 남은 수량을 귀책 · 순서를 바꿔 반품해도 매 단계 정책 금액은 0 이상 · 남은 결제액 이하이고 취소 + 반품 환불 합은 결제 총액이다 (#684 PR-3)")
+    void cancellationsThenReturnsNeverExceedTotal() {
+        for (Order order : sampleOrders()) {
+            long total = order.quote().totalAmount().amount();
+            for (List<Long> sequence : permutations(units(order))) {
+                for (int canceledCount = 1; canceledCount < sequence.size(); canceledCount++) {
+                    Map<Long, Integer> canceled = new HashMap<>();
+                    long canceledAmount = 0;
+                    boolean payable = true;
+                    for (int step = 0; step < canceledCount && payable; step++) {
+                        CancellationRefundPolicy.Refund refund = CancellationRefundPolicy.refund(order, canceled, Map.of(sequence.get(step), 1));
+                        payable = refund.isPayable();
+                        canceledAmount += refund.amount();
+                        canceled.merge(sequence.get(step), 1, Integer::sum);
+                    }
+                    if (!payable) {
+                        // 0 이하 환불의 부분 취소는 접수하지 않는다(사용자 결정 Q2) — 그 뒤 순서는 생기지 않는다
+                        continue;
+                    }
+                    int returns = sequence.size() - canceledCount;
+                    for (int mask = 0; mask < (1 << returns); mask++) {
+                        Map<Long, Integer> settledQuantities = new HashMap<>(canceled);
+                        long settledAmount = canceledAmount;
+                        for (int step = 0; step < returns; step++) {
+                            Fault fault = (mask & (1 << step)) == 0 ? Fault.CUSTOMER : Fault.SELLER;
+                            long unit = sequence.get(canceledCount + step);
+                            long amount = refund(order, new Settled(settledQuantities, settledAmount, CurrencyCode.KRW), Map.of(unit, 1), fault).policyAmount();
+                            assertThat(amount).as("%s canceled %d mask %d step %d", sequence, canceledCount, mask, step).isBetween(0L, total - settledAmount);
+                            settledAmount += amount;
+                            settledQuantities.merge(unit, 1, Integer::sum);
+                        }
+                        assertThat(settledAmount).as("%s canceled %d mask %d", sequence, canceledCount, mask).isEqualTo(total);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("정리 판정 오버로드 (hex M2) — 바꿔 넣기를 빠뜨리면(갱신 전 목록) 이번 클레임이 열린 반품으로 보여 판정이 반품 요청 유지로 갈린다")
+    void outcomeOverloadSwapsRecordedClaim() {
+        Order order = order(domesticQuote(quoteLine(1, 10_000, 2), quoteLine(2, 5_000, 1)));
+        long first = item(order, 0);
+        long second = item(order, 1);
+        Claim approved = claim(order, 1, Claim.Status.APPROVED, first, 2, 20_000, 0);
+        Claim refunded = claim(order, 1, Claim.Status.REFUNDED, first, 2, 20_000, 0);
+        Claim otherSettled = claim(order, 2, Claim.Status.COMPLETED, second, 1, 8_000, 0);
+        List<Claim> stored = List.of(approved, otherSettled);
+
+        assertThat(ReturnRefundPolicy.outcome(order, stored)).as("갱신 전 목록 — 회귀하면 이 값").isEqualTo(ReturnOutcome.STILL_REQUESTED);
+        assertThat(ReturnRefundPolicy.outcome(order, stored, refunded)).isEqualTo(ReturnOutcome.RETURNED);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(otherSettled), refunded)).as("목록에 없던 클레임은 더한다").isEqualTo(ReturnOutcome.RETURNED);
+
+        Claim requested = claim(order, 1, Claim.Status.REQUESTED, first, 2, 0, 0);
+        Claim rejected = claim(order, 1, Claim.Status.REJECTED, first, 2, 0, 0);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(requested))).isEqualTo(ReturnOutcome.STILL_REQUESTED);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(requested), rejected)).as("거절 결과를 바꿔 넣으면 배송 완료").isEqualTo(ReturnOutcome.DELIVERED);
+
+        Claim canceled = cancellation(order, 31, Claim.Status.COMPLETED, Map.of(second, 1), 8_000);
+        assertThat(ReturnRefundPolicy.outcome(order, List.of(canceled, approved), refunded)).as("정산된 취소 뒤 남은 수량을 다 반품").isEqualTo(ReturnOutcome.RETURNED);
+        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, null, refunded)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> ReturnRefundPolicy.outcome(order, stored, null)).isInstanceOf(NullPointerException.class);
     }
 
     @Test
@@ -335,23 +458,33 @@ class ReturnRefundPolicyTest {
         assertThat(sumOf(order, List.of(Map.of(a, 1), Map.of(b, 1), Map.of(c, 1)), List.of(Fault.SELLER, Fault.CUSTOMER, Fault.SELLER))).isEqualTo(60_000);
     }
 
-    @Test
-    @DisplayName("귀책 · 순서를 모두 바꿔 한 개씩 다 반품해도 매 단계 정책 금액은 0 이상 · 남은 결제액 이하이고 합은 결제 총액이다 — 국내 무료 · 유료 · 해외 무료배송")
-    void anyFaultAndOrderNeverExceedsTotal() {
+    /** 순서 · 귀책 조합 시험의 주문 — 국내 무료 · 유료 · 무료(두 줄) · 해외 무료배송. */
+    private static List<Order> sampleOrders() {
         ShippingFeeQuote international = new ShippingFeeQuote(krw(0), krw(5_000), true, krw(0), null, krw(100_000), 4L, ShippingScope.INTERNATIONAL, "북미",
             krw(20_000), 1_000);
-        List<Order> orders = List.of(
+        return List.of(
             order(domesticQuote(quoteLine(1, 40_000, 1), quoteLine(2, 10_000, 1), quoteLine(3, 10_000, 1))),
             order(domesticQuote(quoteLine(1, 10_000, 2), quoteLine(2, 5_000, 1))),
             order(domesticQuote(quoteLine(1, 30_000, 1), quoteLine(2, 25_000, 1))),
             order(quote(CurrencyCode.KRW, "US", international, quoteLine(1, 60_000, 2), quoteLine(2, 30_000, 1))));
-        for (Order order : orders) {
-            List<Long> units = new ArrayList<>();
-            for (int line = 0; line < order.itemIds().size(); line++) {
-                for (int count = 0; count < order.quote().lines().get(line).quantity(); count++) {
-                    units.add(item(order, line));
-                }
+    }
+
+    /** 주문 수량을 한 개씩 편 항목 아이디 목록. */
+    private static List<Long> units(Order order) {
+        List<Long> units = new ArrayList<>();
+        for (int line = 0; line < order.itemIds().size(); line++) {
+            for (int count = 0; count < order.quote().lines().get(line).quantity(); count++) {
+                units.add(item(order, line));
             }
+        }
+        return units;
+    }
+
+    @Test
+    @DisplayName("귀책 · 순서를 모두 바꿔 한 개씩 다 반품해도 매 단계 정책 금액은 0 이상 · 남은 결제액 이하이고 합은 결제 총액이다 — 국내 무료 · 유료 · 해외 무료배송")
+    void anyFaultAndOrderNeverExceedsTotal() {
+        for (Order order : sampleOrders()) {
+            List<Long> units = units(order);
             long total = order.quote().totalAmount().amount();
             for (List<Long> sequence : permutations(units)) {
                 for (int mask = 0; mask < (1 << sequence.size()); mask++) {
@@ -433,6 +566,14 @@ class ReturnRefundPolicyTest {
             steps.get(index).forEach((id, quantity) -> settledQuantities.merge(id, quantity, Integer::sum));
         }
         return settledAmount;
+    }
+
+    /** 취소 클레임 한 건 — 대기 상태(환불 대기 · 복원 대기)면 다음 시각, 종결 실패면 실패 코드를 채운다. 항목 사유는 취소 사유다. */
+    private static Claim cancellation(Order order, long id, Claim.Status status, Map<Long, Integer> quantities, long refund) {
+        List<ClaimItem> items = new ArrayList<>();
+        quantities.forEach((orderItemId, quantity) -> items.add(new ClaimItem(id * 10 + items.size(), orderItemId, quantity, ClaimItem.Reason.OTHER)));
+        return new Claim(id, order.id(), UUID.randomUUID(), Claim.Type.CANCELLATION, status, krw(refund), 77L, 0,
+            Claim.Type.CANCELLATION.isAwaitingAttempt(status) ? NOW : null, status.isFailed() ? "PAYMENT_016" : null, items, NOW, 0L);
     }
 
     private static Claim returnClaim(Order order, List<ClaimItem> items) {

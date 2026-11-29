@@ -55,7 +55,8 @@ class OrderPickingReadAdapterTest {
         assertThat(snapshot.countryCode()).isEqualTo("KR");
         assertThat(snapshot.lines()).hasSize(2);
         assertThat(snapshot.lines()).extracting(line -> line.productId()).containsOnly(7010L);
-        assertThat(snapshot.lines()).extracting(line -> line.quantity()).containsExactly(2L, 3L);
+        assertThat(snapshot.lines()).extracting(line -> line.quantity()).as("주문 수량 그대로 — 취소 뒤 남은 수량은 Processor 가 뺀다").containsExactly(2L, 3L);
+        assertThat(snapshot.lines()).extracting(line -> line.orderItemId()).as("취소 수량과 맞추는 항목 아이디(줄 순서)").containsExactlyElementsOf(order.itemIds());
         assertThat(snapshot.lines().getLast().customOrder()).isTrue();
         assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
         assertThat(statistics.getEntityLoadCount()).isZero();

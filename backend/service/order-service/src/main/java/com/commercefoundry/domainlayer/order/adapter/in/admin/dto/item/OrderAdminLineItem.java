@@ -25,8 +25,12 @@ public record OrderAdminLineItem(
     @Schema(description = "단가")
     MoneyItem unitPrice,
 
-    @Schema(description = "수량", example = "2")
+    @Schema(description = "주문 수량 (취소 전)", example = "2")
     int quantity,
+
+    @Schema(description = "취소된 수량 — 결제 뒤 일부 취소로 빠진 수량이다. 환불을 처리 중이거나 환불에 실패한 취소도 넣는다(거절된 취소는 빼고). 없으면 0. "
+        + "남은 수량 = 주문 수량 − 취소된 수량", example = "1")
+    int canceledQuantity,
 
     @Schema(description = "줄 금액 = 단가 × 수량")
     MoneyItem lineAmount,

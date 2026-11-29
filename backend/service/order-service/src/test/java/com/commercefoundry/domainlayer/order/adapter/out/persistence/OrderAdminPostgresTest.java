@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.order.adapter.out.persistence;
 
+import com.commercefoundry.domainlayer.order.application.mapper.ClaimMapper;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderMapperImpl;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderAdminProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderFulfillmentProcessor;
@@ -31,6 +32,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     OrderServiceFeaturesConfig.class,
     OrderRepositoryAdapter.class,
     OrderMapperImpl.class,
+    ClaimRepositoryAdapter.class,
+    ClaimMapper.class,
     OrderAdminProcessor.class,
     OrderFulfillmentProcessor.class,
     OrderAdminH2Test.Config.class
