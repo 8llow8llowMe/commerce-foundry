@@ -471,6 +471,24 @@ class CartAbandonmentPostgresTest {
         assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
     }
 
+    @Test
+    void checkoutInvalidationSurvivesNoOpButActualCartMutationStartsAnEligibleEpisode() {
+        putState(MEMBER, GENERATION, CUTOFF);
+        putCartItem(MEMBER);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> processor.invalidateForCheckout(MEMBER, GENERATION));
+
+        assertThat(processor.recordIfEligible(MEMBER, GENERATION, IDLE_FOR)).isFalse();
+        cart.changeQuantity(MEMBER, MEMBER, 1, 99);
+        assertThat(processor.recordIfEligible(MEMBER, GENERATION, IDLE_FOR)).isFalse();
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+
+        cart.changeQuantity(MEMBER, MEMBER, 2, 99);
+        UUID next = episode().generation();
+        assertThat(next).isNotEqualTo(GENERATION);
+        jdbc.update("update orders.cart_abandonment_state set last_activity_at = ? where member_id = ?", atUtc(CUTOFF), MEMBER);
+        assertThat(processor.recordIfEligible(MEMBER, next, IDLE_FOR)).isTrue();
+    }
+
     private Episode episode() {
         return jdbc.queryForObject("""
             select generation, last_activity_at, trigger_recorded_at

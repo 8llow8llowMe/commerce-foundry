@@ -21,6 +21,20 @@ public interface CartAbandonmentStateRepository extends JpaRepository<CartAbando
         """)
     int insertIfAbsent(long memberId, UUID generation, Instant activityAt);
 
+    @Query("""
+        select state.generation from CartAbandonmentStateEntity state
+        where state.memberId = :memberId and state.checkoutInvalidatedAt is null
+        and exists (select item.id from CartItemEntity item where item.memberId = :memberId)
+        """)
+    Optional<UUID> findActiveGeneration(long memberId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        select state from CartAbandonmentStateEntity state
+        where state.memberId = :memberId and state.generation = :generation and state.checkoutInvalidatedAt is null
+        """)
+    Optional<CartAbandonmentStateEntity> lockActiveGeneration(long memberId, UUID generation);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select state from CartAbandonmentStateEntity state where state.memberId = :memberId")
     Optional<CartAbandonmentStateEntity> lockByMemberId(long memberId);

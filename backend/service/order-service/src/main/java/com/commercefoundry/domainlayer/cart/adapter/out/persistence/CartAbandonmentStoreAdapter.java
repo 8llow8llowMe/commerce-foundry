@@ -46,7 +46,19 @@ public class CartAbandonmentStoreAdapter implements CartAbandonmentStorePort, Ca
     @Override
     public Optional<CartAbandonmentState> lock(long memberId) {
         return stateRepository.lockByMemberId(memberId)
-            .map(state -> new CartAbandonmentState(state.getGeneration(), state.getLastActivityAt(), state.getTriggerRecordedAt()));
+            .map(state -> new CartAbandonmentState(state.getGeneration(), state.getLastActivityAt(), state.getTriggerRecordedAt(),
+                state.getCheckoutInvalidatedAt()));
+    }
+
+    @Override
+    public Optional<UUID> findActiveGeneration(long memberId) {
+        return stateRepository.findActiveGeneration(memberId);
+    }
+
+    @Override
+    public void invalidateForCheckout(long memberId, UUID generation) {
+        stateRepository.lockActiveGeneration(memberId, generation)
+            .ifPresent(state -> state.invalidateByCheckout(clock.instant()));
     }
 
     @Override
