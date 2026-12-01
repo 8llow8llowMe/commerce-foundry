@@ -114,6 +114,10 @@ describe('동의 상태', () => {
 
     refreshConsent(blockedJar);
     expect(consentSnapshot().consent).toBe('denied');
+
+    jar.cookie = `${CONSENT_COOKIE}=granted`;
+    refreshConsent(jar);
+    expect(consentSnapshot().consent).toBe('granted');
   });
 
   it('다른 탭에서 철회해 쿠키가 바뀌면 이 탭의 다음 전송도 막힌다', () => {
@@ -132,6 +136,35 @@ describe('동의 상태', () => {
     chooseConsent('denied', blockedJar);
 
     expect(isConsentGranted(jar)).toBe(false);
+  });
+
+  it('철회 저장에 실패하면 이전 허용을 무시하고 새 허용을 저장한 뒤에만 다시 보낸다', () => {
+    let value = `${CONSENT_COOKIE}=granted`;
+    let writable = false;
+    const jar = {
+      get cookie() {
+        return value;
+      },
+      set cookie(next: string) {
+        if (writable) value = next.split(';')[0]!;
+      },
+    };
+
+    refreshConsent(jar);
+    expect(isConsentGranted(jar)).toBe(true);
+    expect(chooseConsent('denied', jar)).toBe(false);
+    expect(isConsentGranted(jar)).toBe(false);
+
+    refreshConsent(jar);
+    expect(consentSnapshot().consent).toBe('denied');
+    expect(isConsentGranted(jar)).toBe(false);
+    expect(chooseConsent('granted', jar)).toBe(false);
+    expect(isConsentGranted(jar)).toBe(false);
+
+    writable = true;
+    expect(chooseConsent('granted', jar)).toBe(true);
+    expect(consentSnapshot().consent).toBe('granted');
+    expect(isConsentGranted(jar)).toBe(true);
   });
 
   it('설정을 다시 열면 지금 값을 유지한 채 배너를 연다', () => {
