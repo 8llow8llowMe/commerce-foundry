@@ -15,7 +15,7 @@ import com.commercefoundry.domainlayer.notification.application.port.out.LowStoc
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
 import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockAlertStateProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockObservationProcessor;
-import com.commercefoundry.domainlayer.notification.application.service.processor.PaymentAnomalyAlertPushProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockAlertPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.LowStockAlertPolicy;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
@@ -40,7 +40,7 @@ class LowStockAlertSchedulerFacadeTest {
     private final NotificationRecipientPort recipients = mock(NotificationRecipientPort.class);
     private final LowStockAlertLockPort lock = mock(LowStockAlertLockPort.class);
     private final LowStockAlertStateProcessor states = mock(LowStockAlertStateProcessor.class);
-    private final PaymentAnomalyAlertPushProcessor push = mock(PaymentAnomalyAlertPushProcessor.class);
+    private final LowStockAlertPushProcessor push = mock(LowStockAlertPushProcessor.class);
     private final LongSupplier ticker = mock(LongSupplier.class);
     private final LowStockAlertProperties properties = properties(true, 3);
     private final LowStockObservationProcessor observations = new LowStockObservationProcessor(source, recipients, lock);

@@ -7,17 +7,17 @@ import com.commercefoundry.domainlayer.notification.adapter.out.persistence.enti
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.LowStockAlertSkuRepository;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.LowStockAlertStateRepository;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.NotificationRepository;
-import com.commercefoundry.domainlayer.notification.adapter.out.stream.PaymentAnomalyAlertPushAdapter;
+import com.commercefoundry.domainlayer.notification.adapter.out.stream.LowStockAlertPushAdapter;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
 import com.commercefoundry.domainlayer.notification.application.model.NotificationStream;
 import com.commercefoundry.domainlayer.notification.application.port.out.LowStockObservationPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationPushPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
-import com.commercefoundry.domainlayer.notification.application.port.out.PaymentAnomalyAlertPushPort;
+import com.commercefoundry.domainlayer.notification.application.port.out.LowStockAlertPushPort;
 import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockAlertStateProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockObservationProcessor;
-import com.commercefoundry.domainlayer.notification.application.service.processor.PaymentAnomalyAlertPushProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockAlertPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.LowStockAlertPolicy;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.global.config.LowStockAlertConfig;
@@ -67,8 +67,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @EnableTransactionManagement
 @EntityScan(basePackageClasses = NotificationEntity.class)
 @Import({LowStockAlertConfig.class, LowStockAlertScheduler.class, LowStockAlertSchedulerFacade.class, LowStockObservationProcessor.class,
-    LowStockAlertStateProcessor.class, LowStockAlertStateAdapter.class, NotificationBatchInsertAdapter.class, PaymentAnomalyAlertPushProcessor.class,
-    PaymentAnomalyAlertPushAdapter.class})
+    LowStockAlertStateProcessor.class, LowStockAlertStateAdapter.class, NotificationBatchInsertAdapter.class, LowStockAlertPushProcessor.class,
+    LowStockAlertPushAdapter.class})
 class LowStockAlertFlowConfig {
     @Bean
     LowStockAlertStateRepository lowStockStates(EntityManagerFactory factory) {
@@ -118,7 +118,7 @@ class LowStockAlertFlowConfig {
     /** 실제 전달 Adapter 앞에서 enqueue 호출만 센다. */
     @Bean
     @Primary
-    CountingPush lowStockCountingPush(PaymentAnomalyAlertPushAdapter delegate) {
+    CountingPush lowStockCountingPush(LowStockAlertPushAdapter delegate) {
         return new CountingPush(delegate);
     }
 
@@ -255,11 +255,11 @@ class LowStockAlertFlowConfig {
         }
     }
 
-    static final class CountingPush implements PaymentAnomalyAlertPushPort {
+    static final class CountingPush implements LowStockAlertPushPort {
         final AtomicInteger batches = new AtomicInteger();
-        private final PaymentAnomalyAlertPushPort delegate;
+        private final LowStockAlertPushPort delegate;
 
-        CountingPush(PaymentAnomalyAlertPushPort delegate) {
+        CountingPush(LowStockAlertPushPort delegate) {
             this.delegate = delegate;
         }
 
