@@ -1,6 +1,7 @@
 import { checkGateway } from '@cf/api-client/server';
 import { brand } from '@cf/brand';
 import { Suspense } from 'react';
+import { HomeAlerts } from '@/components/home/HomeAlerts';
 import { HomeTasks } from '@/components/home/HomeTasks';
 import { StartChecklist } from '@/components/onboarding/StartChecklist';
 import { gatewayUrl } from '@/lib/env';
@@ -31,6 +32,20 @@ export default async function AdminHomePage() {
           }
         >
           <HomeTasks />
+        </Suspense>
+      </section>
+      <section aria-labelledby="home-alerts-title" className="flex flex-col gap-3">
+        <h2 id="home-alerts-title" className="text-lg font-semibold">
+          최근 알림
+        </h2>
+        <Suspense
+          fallback={
+            <p role="status" className="text-sm text-muted-fg">
+              최근 알림을 불러오는 중입니다.
+            </p>
+          }
+        >
+          <HomeAlerts />
         </Suspense>
       </section>
       <p className="text-sm">
