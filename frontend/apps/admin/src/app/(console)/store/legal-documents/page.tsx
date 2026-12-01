@@ -24,7 +24,7 @@ export default async function LegalDocumentsPage({
   const operatorId = memberIdOfToken(token);
   return (
     <LegalDocumentScreen
-      key={key}
+      key={key + '-' + (operatorId ?? 'unknown')}
       query={query}
       generationOperatorId={
         operatorId !== null && (role === 'ADMIN' || role === 'OWNER') ? operatorId : undefined

@@ -12,12 +12,14 @@ describe('법률 생성 응답과 사실 입력 확인', () => {
   it('일치하는 문서의 제목과 본문 빈칸만 사용한다', () => {
     const template = {
       ...query,
+      templateId: 'legal-terms-ko',
       version: 1,
       title: '{{COMPANY_NAME}} 안내',
       body: '{{COMPANY_NAME}} 안내\r\n\r\n1. 운영\r\n{{SERVICE_SCOPE}}: 운영 정보를 확인한다.',
       checklist: ['예시 {{IGNORE_ME}}'],
     };
     expect(readGenerationTemplate(template, query)).toEqual({
+      templateId: 'legal-terms-ko',
       version: 1,
       fields: [
         { key: 'COMPANY_NAME', label: '공개 사업자명' },
@@ -52,10 +54,55 @@ describe('법률 생성 응답과 사실 입력 확인', () => {
     expect(readAcceptedJob({ jobId: '9007199254771005' })).toBe('9007199254771005');
     expect(() => readAcceptedJob({ jobId: '1/review' })).toThrow();
     expect(() => readAcceptedJob({ jobId: 123 })).toThrow();
-    expect(
-      readGenerationJob({ jobId: '123', status: { code: 'SUCCEEDED' }, candidate: null }, '123'),
-    ).toEqual({ status: 'SUCCEEDED', candidateReady: false });
-    expect(() => readGenerationJob({ jobId: '456', status: { code: 'RUNNING' } }, '123')).toThrow();
-    expect(() => readGenerationJob({ jobId: '123', status: { code: 'UNKNOWN' } }, '123')).toThrow();
+    const source = { templateId: 'legal-terms-ko', version: 1 };
+    const result = { jobId: '123', status: { code: 'SUCCEEDED' }, candidate: null };
+    expect(readGenerationJob(result, '123', query, source)).toEqual({
+      status: 'SUCCEEDED',
+      candidate: null,
+      reviewedAt: null,
+    });
+    expect(() => readGenerationJob({ ...result, jobId: '456' }, '123', query, source)).toThrow();
+    expect(() =>
+      readGenerationJob({ ...result, status: { code: 'UNKNOWN' } }, '123', query, source),
+    ).toThrow();
+
+    const candidate = {
+      type: { code: 'TERMS' },
+      locale: 'ko',
+      title: 'Synthetic title',
+      body: 'Synthetic body',
+      templateId: source.templateId,
+      templateVersion: source.version,
+      unresolvedItems: ['SERVICE_SCOPE'],
+      reviewChecklist: ['Review synthetic facts'],
+    };
+    expect(readGenerationJob({ ...result, candidate }, '123', query, source).candidate?.body).toBe(
+      candidate.body,
+    );
+    for (const invalid of [
+      { locale: 'en' },
+      { type: { code: 'PRIVACY' } },
+      { templateVersion: 2 },
+      { templateId: 'other' },
+      { body: 'x'.repeat(50_001) },
+      { unresolvedItems: ['bad item'] },
+    ]) {
+      expect(() =>
+        readGenerationJob(
+          { ...result, candidate: { ...candidate, ...invalid } },
+          '123',
+          query,
+          source,
+        ),
+      ).toThrow();
+    }
+    expect(() =>
+      readGenerationJob(
+        { ...result, candidate, reviewedAt: 'not an instant' },
+        '123',
+        query,
+        source,
+      ),
+    ).toThrow();
   });
 });

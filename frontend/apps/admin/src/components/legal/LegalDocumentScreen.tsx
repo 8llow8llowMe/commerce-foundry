@@ -2,7 +2,15 @@
 
 import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
 import { Button, cx, FieldError, TextField } from '@cf/ui';
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
 import { writeFailure } from '@/lib/legal/errors';
@@ -15,6 +23,7 @@ import {
   publishBlocker,
   type LegalForm,
 } from '@/lib/legal/form';
+import { sameComparisonBase, type ComparisonBase } from '@/lib/legal/generation';
 import type { LegalQuery } from '@/lib/legal/query';
 import {
   legalPath,
@@ -89,7 +98,7 @@ export function LegalDocumentScreen({
   const id = useId();
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [summaries, setSummaries] = useState<LegalSummary[] | null>(null);
-  const [form, setForm] = useState<LegalForm>(formOf(null));
+  const [form, updateForm] = useState<LegalForm>(formOf(null));
   const [unconfirmedAI, setUnconfirmedAI] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -102,6 +111,17 @@ export function LegalDocumentScreen({
   const [pending, setPending] = useState<'save' | 'publish' | 'template' | null>(null);
   const [historyKey, setHistoryKey] = useState(0);
   const sending = useRef(false);
+  const currentForm = useRef(form);
+  const editRevision = useRef(0);
+  const comparisonContext = useRef<{ version: number | null; blocked: boolean }>({
+    version: null,
+    blocked: true,
+  });
+  const setForm = useCallback((next: LegalForm) => {
+    currentForm.current = next;
+    editRevision.current += 1;
+    updateForm(next);
+  }, []);
 
   const fail = useCallback((cause: unknown) => {
     const denied = accessDeniedOf(cause);
@@ -119,7 +139,7 @@ export function LegalDocumentScreen({
       setForm(formOf(base));
     }, fail);
     refreshSummaries();
-  }, [query, fail, refreshSummaries]);
+  }, [query, fail, refreshSummaries, setForm]);
 
   useEffect(() => {
     start();
@@ -127,6 +147,32 @@ export function LegalDocumentScreen({
 
   const base = load.kind === 'ready' ? load.base : null;
   const dirty = load.kind === 'ready' && isDirty(form, base);
+
+  useLayoutEffect(() => {
+    comparisonContext.current = {
+      version: base?.document.version ?? null,
+      blocked: load.kind !== 'ready' || publishing || overwrite !== null,
+    };
+  }, [base, load.kind, publishing, overwrite]);
+
+  function readComparisonBase(): ComparisonBase | null {
+    const context = comparisonContext.current;
+    if (context.blocked || sending.current) return null;
+    return {
+      form: currentForm.current,
+      version: context.version,
+      editRevision: editRevision.current,
+    };
+  }
+
+  function applyCandidate(expected: ComparisonBase, fields: Partial<LegalForm>): boolean {
+    const current = readComparisonBase();
+    if (!current || !sameComparisonBase(expected, current)) return false;
+    setForm({ ...current.form, ...fields });
+    setErrors({});
+    setReviewChecked(false);
+    return true;
+  }
 
   useEffect(() => {
     if (!dirty && !unconfirmedAI) return;
@@ -156,6 +202,7 @@ export function LegalDocumentScreen({
   const begin = (kind: 'save' | 'publish' | 'template') => {
     if (sending.current) return false;
     sending.current = true;
+    editRevision.current += 1;
     setPending(kind);
     return true;
   };
@@ -331,6 +378,8 @@ export function LegalDocumentScreen({
           query={query}
           operatorId={generationOperatorId}
           onUnconfirmedChange={setUnconfirmedAI}
+          readComparisonBase={readComparisonBase}
+          onApply={applyCandidate}
         />
       )}
 
