@@ -92,6 +92,11 @@ class StockReorderSuggestionFlowIntegrationTest {
 
     @Test
     void settingAndSaleProduceReorderNowAfterRecalculationAndFilterWorks() {
+        jdbc.update("insert into product.product_option_group (id, created_at, updated_at, product_id, name, display_order)"
+            + " values (229204, current_timestamp, current_timestamp, ?, ?, 0)", PRODUCT_ID, "색상");
+        jdbc.update("insert into product.product_option_value (id, created_at, updated_at, product_id, option_group_id, name, display_order)"
+            + " values (229205, current_timestamp, current_timestamp, ?, 229204, ?, 0)", PRODUCT_ID, "빨강");
+        jdbc.update("update product.sku set option_value_key = '229205' where id = ?", SKU_ID);
         assertThat(mvc.put().uri("/api/v1/admin/stocks/" + SKU_ID + "/reorder-setting").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))
             .contentType(MediaType.APPLICATION_JSON).content("{\"leadTimeDays\":14}").exchange()).hasStatusOk();
 
@@ -107,6 +112,8 @@ class StockReorderSuggestionFlowIntegrationTest {
             assertThat(row.at("/status/code").asString()).isEqualTo("REORDER_NOW");
         }
         assertThat(item.at("/productName").asString()).isEqualTo("재주문 추천 상품");
+        assertThat(item.at("/optionValueKey").asString()).isEqualTo("229205");
+        assertThat(item.at("/optionName").asString()).isEqualTo("색상: 빨강");
         assertThat(item.at("/netSoldQuantity").asLong()).isEqualTo(10);
         assertThat(item.at("/availableQuantity").asLong()).isEqualTo(5);
         // 등록 당일 SKU: D = 1일, 하루 10개 → 재주문점 10 × 21 = 210, 목표 10 × 35 = 350, 추천 350 − 5 = 345
@@ -147,6 +154,7 @@ class StockReorderSuggestionFlowIntegrationTest {
         JsonNode list = body(exchange(LIST + "?status=REORDER_NOW&size=100", MemberRole.ADMIN));
         JsonNode recommendation = findSku(list);
         assertThat(recommendation).isNotNull();
+        assertThat(recommendation.at("/optionName").isNull()).isTrue();
         String calculatedAt = list.at("/dataBody/calculatedAt").asString();
         var suggestionBefore = jdbc.queryForMap("select * from product.reorder_suggestion where sku_id = ?", SKU_ID);
         var stateBefore = jdbc.queryForMap("select * from product.reorder_snapshot_state");
@@ -249,6 +257,8 @@ class StockReorderSuggestionFlowIntegrationTest {
         jdbc.update("delete from product.sku_reorder_setting where sku_id = ?", SKU_ID);
         stocks.deleteById(SKU_ID);
         skus.deleteById(SKU_ID);
+        jdbc.update("delete from product.product_option_value where product_id = ?", PRODUCT_ID);
+        jdbc.update("delete from product.product_option_group where product_id = ?", PRODUCT_ID);
         products.deleteById(PRODUCT_ID);
     }
 

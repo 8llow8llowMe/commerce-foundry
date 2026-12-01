@@ -3,31 +3,44 @@ package com.commercefoundry.domainlayer.product.application.service.processor;
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderException;
 import com.commercefoundry.domainlayer.product.application.info.StockReorderInfo;
+import com.commercefoundry.domainlayer.product.application.port.out.ProductOptionRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.ReorderSnapshotPort;
 import com.commercefoundry.domainlayer.product.application.port.out.query.StockReorderQueryResult;
+import com.commercefoundry.domainlayer.product.domain.model.OptionGroup;
+import com.commercefoundry.domainlayer.product.domain.model.OptionValue;
+import com.commercefoundry.domainlayer.product.domain.model.SkuOptionKey;
 import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.commercefoundry.global.properties.StockReorderProperties;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 
-/** 저장된 추천 스냅숏을 읽기만 한다. 계산은 정기 재계산(R2 · R3)이 하고 조회는 집계를 다시 돌리지 않는다. */
+/** 저장된 추천 스냅숏과 조회 시점 표시명을 읽는다. 계산은 정기 재계산(R2 · R3)이 하고 조회는 집계를 다시 돌리지 않는다. */
 @Component
 @RequiredArgsConstructor
 public class StockReorderSuggestionProcessor {
 
+    private static final String UNKNOWN_OPTION = "알 수 없는 옵션";
+
     private final ReorderSnapshotPort snapshotPort;
+    private final ProductOptionRepositoryPort optionPort;
     private final StockReorderProperties properties;
     private final Clock clock;
 
     public StockReorderInfo.SuggestionList getSuggestions(StockReorderPolicy.Status status, int page, int size) {
         Optional<StockReorderQueryResult.SnapshotState> state = snapshotPort.findState();
-        Page<StockReorderInfo.SuggestionItem> items = snapshotPort.findSuggestions(status, page, size).map(StockReorderSuggestionProcessor::toItem);
+        Page<StockReorderInfo.SuggestionItem> items = withOptionNames(snapshotPort.findSuggestions(status, page, size));
         if (state.isEmpty()) {
             return new StockReorderInfo.SuggestionList(null, true, null, null, null, null, items);
         }
@@ -54,9 +67,58 @@ public class StockReorderSuggestionProcessor {
         );
     }
 
-    private static StockReorderInfo.SuggestionItem toItem(StockReorderQueryResult.SuggestionRow row) {
-        return new StockReorderInfo.SuggestionItem(row.skuId(), row.productId(), row.productName(), row.optionValueKey(), row.availableQuantity(),
-            row.netSoldQuantity(), row.effectiveDays(), row.daysOfCover(), row.leadTimeDays(), row.leadTimeSource(), row.incomingQuantity(),
+    private Page<StockReorderInfo.SuggestionItem> withOptionNames(Page<StockReorderQueryResult.SuggestionRow> rows) {
+        Map<Long, List<Long>> optionValueIdsBySku = new HashMap<>();
+        for (var row : rows) {
+            try {
+                optionValueIdsBySku.put(row.skuId(), SkuOptionKey.fromStored(row.optionValueKey()).valueIds());
+            } catch (IllegalStateException ignored) {
+                // 잘못된 조합 키는 해당 행만 알 수 없는 옵션으로 표시한다.
+            }
+        }
+
+        var optionValueIds = optionValueIdsBySku.values().stream().flatMap(List::stream).collect(Collectors.toSet());
+        Map<Long, OptionValue> values = optionValueIds.isEmpty() ? Map.of() : optionPort.findValuesByIds(optionValueIds).stream()
+            .collect(Collectors.toMap(OptionValue::id, Function.identity()));
+        var optionGroupIds = values.values().stream().map(OptionValue::optionGroupId).collect(Collectors.toSet());
+        Map<Long, OptionGroup> groups = optionGroupIds.isEmpty() ? Map.of() : optionPort.findGroupsByIds(optionGroupIds).stream()
+            .collect(Collectors.toMap(OptionGroup::id, Function.identity()));
+
+        return rows.map(row -> toItem(row, optionName(row.productId(), optionValueIdsBySku.get(row.skuId()), values, groups)));
+    }
+
+    private static String optionName(long productId, List<Long> optionValueIds, Map<Long, OptionValue> values, Map<Long, OptionGroup> groups) {
+        if (optionValueIds == null) {
+            return UNKNOWN_OPTION;
+        }
+        if (optionValueIds.isEmpty()) {
+            return null;
+        }
+
+        List<NamedOption> namedOptions = new ArrayList<>();
+        for (long id : optionValueIds) {
+            OptionValue value = values.get(id);
+            OptionGroup group = value == null ? null : groups.get(value.optionGroupId());
+            if (group != null && value.productId() == productId && group.productId() == productId) {
+                namedOptions.add(new NamedOption(group, value));
+            }
+        }
+        // 어드민 상품 상세와 같은 순서이며 은퇴한 그룹과 값도 이름을 표시한다.
+        namedOptions.sort(Comparator.comparingInt((NamedOption option) -> option.group().displayOrder()).thenComparingLong(option -> option.group().id()));
+        List<String> parts = new ArrayList<>();
+        namedOptions.forEach(option -> parts.add(option.group().name() + ": " + option.value().name()));
+        if (namedOptions.size() < optionValueIds.size()) {
+            parts.add(UNKNOWN_OPTION);
+        }
+        return String.join(" · ", parts);
+    }
+
+    private record NamedOption(OptionGroup group, OptionValue value) {
+    }
+
+    private static StockReorderInfo.SuggestionItem toItem(StockReorderQueryResult.SuggestionRow row, String optionName) {
+        return new StockReorderInfo.SuggestionItem(row.skuId(), row.productId(), row.productName(), row.optionValueKey(), optionName,
+            row.availableQuantity(), row.netSoldQuantity(), row.effectiveDays(), row.daysOfCover(), row.leadTimeDays(), row.leadTimeSource(), row.incomingQuantity(),
             row.reorderPointQuantity(), row.recommendedQuantity(), row.recentSoldQuantity(), row.previousSoldQuantity(), row.status(),
             uncertainties(row.uncertainties()));
     }

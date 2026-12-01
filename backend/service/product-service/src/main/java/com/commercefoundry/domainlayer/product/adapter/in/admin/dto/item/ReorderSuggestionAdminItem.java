@@ -56,6 +56,9 @@ public record ReorderSuggestionAdminItem(
     CodeNameDescriptionMetadata status,
 
     @Schema(description = "계산을 믿기 전에 확인할 점. 없으면 빈 배열")
-    List<CodeNameDescriptionMetadata> uncertainties
+    List<CodeNameDescriptionMetadata> uncertainties,
+
+    @Schema(description = "조회 시점의 옵션 표시명. 옵션이 없으면 null", example = "색상: 빨강 · 사이즈: M", nullable = true)
+    String optionName
 ) {
 }

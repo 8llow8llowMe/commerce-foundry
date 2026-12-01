@@ -830,6 +830,11 @@ GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,update
 검증 코드 `STOCK_REORDER_104~105`. 항목의 상태 · 납기 출처 · 확인할 점은 `{code,name,description}` 이고 금액 · 원가 · 공급처는 없다. 자동 발주는 하지 않는다.
 필드 · 정렬 · 산식은 [품절 임박 기준 가이드](stock-alert-guide.md) 재주문 추천 절을 따른다.
 
+각 추천 항목은 nullable 문자열 `optionName`과 기존 `optionValueKey`를 반환한다(#914).
+표시명은 조회 시점의 그룹·옵션 이름을 그룹 진열 순서와 그룹 ID 순으로 연결한다. 예를 들어 `색상: 빨강 · 사이즈: M`이다.
+은퇴한 그룹과 값의 이름도 포함한다. 옵션이 없는 SKU는 null이고, 참조를 찾을 수 없으면 `알 수 없는 옵션`으로 표시한다.
+이름·순서의 변경은 다음 조회에 반영되며 계산 시각·추천 수치·상태는 저장된 스냅숏 값을 유지한다.
+
 #### 재주문 추천 설명 입력 internal (#815 P1)
 
 `GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input?calculatedAt=<ISO instant>`는 `SERVICE_operations-service`만 호출할 수 있다.
