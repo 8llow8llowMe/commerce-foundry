@@ -1,0 +1,45 @@
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { CUSTOMER_CARE_PATH, customerCareContact } from '@/lib/customer-care';
+import { getI18n, localeAlternates } from '@/lib/i18n/server';
+import { loadStoreProfile } from '@/lib/store-profile';
+
+export async function generateMetadata(): Promise<Metadata> {
+  const [{ dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
+  const title = dict.customerCare.title;
+  if (!customerCareContact(store)) return { title, robots: { index: false } };
+  return { title, alternates: await localeAlternates(CUSTOMER_CARE_PATH) };
+}
+
+export default async function CustomerCarePage() {
+  const [{ dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
+  const contact = customerCareContact(store);
+  if (!contact) notFound();
+  const labels = dict.customerCare;
+
+  return (
+    <main className="mx-auto max-w-screen-md px-4 pt-12 pb-20 sm:px-6 lg:pt-20">
+      <h1 className="font-display text-3xl sm:text-4xl">{labels.title}</h1>
+      <dl className="mt-8 divide-y divide-border border-y border-border">
+        <div className="grid gap-2 py-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
+          <dt className="text-sm text-muted-fg">{labels.email}</dt>
+          <dd className="min-w-0">
+            <a href={contact.email.href} className="wrap-anywhere underline underline-offset-4">
+              {contact.email.label}
+            </a>
+          </dd>
+        </div>
+        {contact.phone && (
+          <div className="grid gap-2 py-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
+            <dt className="text-sm text-muted-fg">{labels.phone}</dt>
+            <dd>
+              <a href={contact.phone.href} className="underline underline-offset-4">
+                {contact.phone.label}
+              </a>
+            </dd>
+          </div>
+        )}
+      </dl>
+    </main>
+  );
+}
