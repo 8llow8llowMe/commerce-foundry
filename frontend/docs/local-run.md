@@ -22,6 +22,14 @@ pnpm install
 
 영문 스토어는 `http://localhost:3000/en` 이다. 호스트 방식(`LOCALE_HOSTS=en=en.localhost`)을 로컬에서 보려면 `http://en.localhost:3000` 으로 연다(`*.localhost` 는 브라우저가 자기 자신으로 푼다).
 
+### 회원 고객 상담 위젯 (#223)
+
+스토어프론트 런타임에 구성하는 `STOREFRONT_SUPPORT_WIDGET_ENABLED`는 정확히 `true`일 때 회원에게 위젯을 표시한다. 기본값은 꺼짐이다.
+개발에서 켜려면 `apps/storefront/.env.local`에 값을 지정하고 앱을 재시작한다. 이력과 상담 상태는 위젯에서 새로고침할 수 있다.
+상담 쓰기에는 게이트웨이의 `support-write` 정책이 필요하다. 로컬에서도 Redis와 클라이언트 IP 해석이 준비되어야 한다.
+회원 대상 미리보기에서 위젯을 다시 열면 진행 중인 대화의 이력이 복원된다.
+종료되거나 해결된 대화의 내역 재진입, 비회원, FAQ, 빠른 문의와 실시간 AI 응답은 후속 범위다.
+
 ## 3. 실행
 
 ```bash
