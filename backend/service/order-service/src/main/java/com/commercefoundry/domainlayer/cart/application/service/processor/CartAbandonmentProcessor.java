@@ -2,8 +2,12 @@ package com.commercefoundry.domainlayer.cart.application.service.processor;
 
 import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentStorePort;
 import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentTriggerPort;
+import com.commercefoundry.domainlayer.cart.domain.model.CartAbandonmentCandidate;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -12,7 +16,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 장바구니 이탈 회차의 후보 판정과 outbox 기록. 자동 호출 진입점은 후속에서 연결한다. */
+/** 잠금 없는 후보 조회와 회원별 트랜잭션에서의 회차 재판정 및 outbox 기록. */
 @Component
 @RequiredArgsConstructor
 public class CartAbandonmentProcessor {
@@ -43,7 +47,34 @@ public class CartAbandonmentProcessor {
 
         var state = store.lock(memberId);
         var now = clock.instant();
-        if (state.isEmpty() || !state.get().isEligible(expectedGeneration, now.minus(idleFor)) || !store.hasCartItems(memberId)) {
+        if (state.isEmpty() || !state.get().isEligible(expectedGeneration, now.minus(idleFor))) {
+            return false;
+        }
+        return enqueueForNonEmptyCart(memberId, expectedGeneration, now);
+    }
+
+    @Transactional(readOnly = true, timeout = 3)
+    public List<CartAbandonmentCandidate> findDue(Instant eligibleFrom, Instant cutoff, Instant afterActivityAt, long afterMemberId, int limit) {
+        return store.findDue(eligibleFrom, cutoff, afterActivityAt, afterMemberId, limit);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 3)
+    public boolean recordScannedCandidate(CartAbandonmentCandidate candidate, Instant eligibleFrom, Instant roundCutoff, Duration idleFor) {
+        var state = store.tryLockGeneration(candidate.memberId(), candidate.generation());
+        if (state.isEmpty() || !state.get().lastActivityAt().isAfter(eligibleFrom)) {
+            return false;
+        }
+        var now = clock.instant();
+        var currentCutoff = now.minus(idleFor).truncatedTo(ChronoUnit.MICROS);
+        var cutoff = currentCutoff.isBefore(roundCutoff) ? currentCutoff : roundCutoff;
+        if (!state.get().isEligible(candidate.generation(), cutoff)) {
+            return false;
+        }
+        return enqueueForNonEmptyCart(candidate.memberId(), candidate.generation(), now);
+    }
+
+    private boolean enqueueForNonEmptyCart(long memberId, UUID expectedGeneration, Instant now) {
+        if (!store.hasCartItems(memberId)) {
             return false;
         }
 

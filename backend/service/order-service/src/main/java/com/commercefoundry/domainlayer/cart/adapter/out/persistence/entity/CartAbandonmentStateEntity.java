@@ -4,6 +4,7 @@ import jakarta.persistence.CheckConstraint;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
@@ -17,6 +18,10 @@ import lombok.NoArgsConstructor;
 @Table(
     name = "cart_abandonment_state",
     comment = "회원 장바구니 이탈 판정 회차",
+    indexes = @Index(
+        name = "idx_cart_abandonment_state_trigger_checkout_activity_member",
+        columnList = "trigger_recorded_at, checkout_invalidated_at, last_activity_at, member_id"
+    ),
     check = @CheckConstraint(
         name = "ck_cart_abandonment_state_member_id_trigger_recorded_at",
         constraint = "member_id > 0 and (trigger_recorded_at is null or trigger_recorded_at >= last_activity_at)"

@@ -1073,6 +1073,9 @@
     comment on column orders.shedlock.locked_by is
         '락을 잡은 인스턴스 (호스트 이름)';
 
+    create index idx_cart_abandonment_state_trigger_checkout_activity_member
+       on orders.cart_abandonment_state (trigger_recorded_at, checkout_invalidated_at, last_activity_at, member_id);
+
     create index idx_claim_type_next_attempt_at_id
        on orders.claim (type, next_attempt_at, id);
 
