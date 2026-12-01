@@ -225,6 +225,22 @@ DB·트랜잭션 실패는 503 `ORDER_057`이며 0건·해소로 바꾸지 않�
 UNKNOWN 전체에 수동 검토 부분집합을 합산하지 않으며 후보 시각 누락·미래는
 전체 503 `PAYMENT_OBSERVATION_001`이다. 상태 체류시간·임계값 판정이 아닌 [결제 관측 계약](payment-observation-guide.md)을 따른다.
 
+### 1-5c. 수동 환불 대사 이상 관측 (order-service, #910 C1)
+
+`GET /internal/v1/manual-refund-reconciliations/observation`은 인자 없는 읽기 전용 API다. `SERVICE_operations-service`만 허용한다(`@Hidden`).
+공통 봉투에 `observedAt`, `scanGeneration`, `permanentDivergence`, `restorationFailed`, `orderCleanupFailed`를 반환하며 `Cache-Control: no-store`를 적용한다.
+세 버킷은 각각 `{count, oldestAt}`이다. 공개된 기존 관측에서 해당 분류의 행을 세고, `oldestAt`에는 최초 관측 시각의 최솟값을 담는다.
+빈 버킷은 `{count: 0, oldestAt: null}`이다. 환불 반영 대기·연결 확인 관측과 개별 주문·클레임·결제 식별자는 응답에서 제외한다.
+
+커서 세대와 집계는 한 DB 조회에서 읽는다. `observedAt`은 마이크로초 단위 UTC 조회 시각이다. `scanGeneration`은 수집기가 페이지를 커밋할 때 증가하며 빈 페이지에도 증가한다.
+미초기화 커서, 조회·트랜잭션 실패, 집계 계약 위반은 503 `ORDER_064`로 응답한다. 초기화 이후의 0건은 그 시점에 해당 분류의 저장 관측이 비어 있다는 뜻이다.
+C2는 조회 시각의 신선도와 성공 표본 사이의 세대 진전을 함께 검증한다. 시작 또는 장기 중단 이후 첫 표본은 기준선으로 삼고, 실패·정체·역행 동안 기존 경보 상태를 보존한다.
+세대는 전체 순회 완료 시각이나 결제 원장의 수렴을 증명하지 않는다.
+
+수집 기본값은 OFF이며 켜면 기본 1분마다 최대 100건을 순회한다. 알림 지연은 전체 순회 시간과 C2 폴링에 좌우된다.
+집계의 응답 크기는 세 버킷으로 고정하고, 조회 트랜잭션은 2초로 제한한다. 조회에 필요한 행 수는 운영 중 보관된 관측의 규모에 따라 달라진다.
+C2를 활성화하기 전에 대표 규모의 PostgreSQL 실행 계획·최대 순회 시간·경보 신선도 기준을 함께 확인한다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
