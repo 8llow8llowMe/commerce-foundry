@@ -49,9 +49,12 @@ public enum PaymentErrorCode {
     CANCELLATION_KEY_REUSED("PAYMENT_019", "이미 다른 취소 요청에 사용한 클레임입니다.", HttpStatus.CONFLICT),
     APPROVAL_SUMMARY_OVERFLOW("PAYMENT_020", "승인 집계 금액의 허용 범위를 초과했습니다.", HttpStatus.INTERNAL_SERVER_ERROR),
 
+    MANUAL_REFUND_CANDIDATES_UNAVAILABLE("PAYMENT_021", "수동 환불 대사 후보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+
     /** 접두어 없는 검증 메시지 · 역직렬화 실패(깨진 JSON · 타입 불일치)의 폴백. */
     INVALID_REQUEST("PAYMENT_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     APPROVAL_SUMMARY_PERIOD_INVALID("PAYMENT_122", "집계 기간은 시작보다 뒤에 끝나야 하며 31일 이하여야 합니다.", HttpStatus.BAD_REQUEST),
+    MANUAL_REFUND_CURSOR_INVALID("PAYMENT_127", "수동 환불 대사 조회 범위가 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     /** 경로 변수 · 헤더 형식 오류(바인딩 단계). */
     PARAMETER_TYPE_INVALID("PAYMENT_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     /** 필수 요청 파라미터 · 헤더 누락. */

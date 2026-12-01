@@ -106,6 +106,12 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   `outcome` 은 `RECORDED` · `ALREADY_REFUNDED` · `UNCONFIRMED` 다. 응답 `channel` 이 원장 정본이다 — 이미 기록된 claimId 면 요청과 다를 수 있어
   호출자는 응답 값으로 확정하고 다르면 경고한다. 404 `PAYMENT_001`, 409 `PAYMENT_019` · `017` · `012`,
   400 `PAYMENT_100`(알 수 없는 통화 · 범위 밖 금액) · `101` · `102` · `110` · `111` · `115` · `123` · `124`(channel) · `198`. 계약 · 판정 표는 `payment-guide.md` §8 "외부 확인 환불 기록 명령".
+- 수동 환불 대사 후보 조회 (#910): payment-service `GET /internal/v1/manual-refund-reconciliations/candidates`는 `SERVICE_order-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`).
+  `afterClaimId`는 기본 0, `size`는 기본 100(1~100)이다. 첫 요청에서 `upperClaimId`를 생략하면 조회 가능한 가장 큰 claimId를 상한으로 고정한다(빈 원장은 0).
+  양수 `afterClaimId`에는 상한이 필수이며 하한은 상한 이하여야 한다. 공통 봉투 데이터는
+  `{upperClaimId, items:[{claimId,paymentId,status}], nextAfterClaimId}`다. ID와 커서는 십진 문자열이며 상태는 `EXTERNAL_PG_REFUNDED` 또는 `OFF_PG_REFUNDED` 문자열이다.
+  후속 페이지는 응답 상한과 다음 커서를 그대로 보낸다. `nextAfterClaimId=null`이면 해당 순회가 끝난다. 다음 순회는 다시 상한 없이 처음부터 조회한다.
+  무토큰·사용자 토큰은 401, 유효한 조회 인자를 보낸 다른 서비스는 403, 잘못된 인자는 400, 원천 조회 실패는 503 `PAYMENT_021`이다. 상세 기준은 `payment-guide.md` §8을 따른다.
 - 정상 승인 집계: payment-service `GET /internal/v1/payments/approval-summary?from=&to=` (#550). 허용 호출자는 operations-service다.
   필수 UTC `[from, to)`, 양의 기간 · 최대 31일이며 `Cache-Control: no-store`다. `{from, to, groups:[{method(metadata), approvalCount,
   grossApprovedAmount:{amount, currency}}]}`를 기존 봉투로 반환한다. 그룹은 통화 · 수단 코드순, 빈 범위는 빈 배열이다.

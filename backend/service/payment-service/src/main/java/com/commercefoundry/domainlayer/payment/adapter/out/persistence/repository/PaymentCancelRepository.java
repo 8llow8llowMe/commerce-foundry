@@ -1,13 +1,24 @@
 package com.commercefoundry.domainlayer.payment.adapter.out.persistence.repository;
 
 import com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.PaymentCancelEntity;
+import com.commercefoundry.domainlayer.payment.application.port.out.query.ManualRefundCandidateQueryResult;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status;
 import jakarta.persistence.QueryHint;
 import java.util.Collection;
 import java.util.List;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
 
 public interface PaymentCancelRepository extends JpaRepository<PaymentCancelEntity, Long> {
+
+    String MANUAL_REFUND_FILTER = """
+        from PaymentCancelEntity cancel
+        where cancel.status in :statuses
+          and not exists (select 1 from PaymentAutoCancelEntity autoCancel where autoCancel.claimId = cancel.claimId)
+        """;
+
     List<PaymentCancelEntity> findAllByPaymentId(Long paymentId);
 
     /**
@@ -16,4 +27,19 @@ public interface PaymentCancelRepository extends JpaRepository<PaymentCancelEnti
      */
     @QueryHints(@QueryHint(name = "org.hibernate.readOnly", value = "true"))
     List<PaymentCancelEntity> findAllByPaymentIdIn(Collection<Long> paymentIds);
+
+    @Query("select max(cancel.claimId) " + MANUAL_REFUND_FILTER)
+    Long findManualRefundUpperClaimId(Collection<Status> statuses);
+
+    @Query("""
+        select new com.commercefoundry.domainlayer.payment.application.port.out.query.ManualRefundCandidateQueryResult(
+            cancel.claimId, cancel.paymentId, cancel.status)
+        """ + MANUAL_REFUND_FILTER + """
+          and cancel.claimId > :afterClaimId
+          and cancel.claimId <= :upperClaimId
+        order by cancel.claimId
+        """)
+    List<ManualRefundCandidateQueryResult> findManualRefundCandidates(
+        Collection<Status> statuses, long afterClaimId, long upperClaimId, Limit limit
+    );
 }

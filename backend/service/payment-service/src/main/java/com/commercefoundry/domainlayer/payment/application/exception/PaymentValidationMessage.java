@@ -47,6 +47,9 @@ public final class PaymentValidationMessage {
     // 외부 확인 환불 기록 (POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/external-refund, #693) — 채널 누락 · 모르는 값
     public static final String EXTERNAL_REFUND_CHANNEL_INVALID = "PAYMENT_124:환불 경로는 PG 또는 OFF_PG 여야 합니다.";
 
+    public static final String MANUAL_REFUND_AFTER_INVALID = "PAYMENT_125:마지막으로 조회한 클레임 아이디는 0 이상이어야 합니다.";
+    public static final String MANUAL_REFUND_UPPER_INVALID = "PAYMENT_126:클레임 아이디 상한은 0 이상이어야 합니다.";
+
     private PaymentValidationMessage() {
     }
 }

@@ -694,6 +694,16 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   - 응답 `channel` 이 원장 정본이다 — 이미 기록된 claimId 면 신고와 다를 수 있고, order 는 원장 경로로 확정한다. 이 경우와 `ALREADY_REFUNDED`(신고 경로 무관) 모두 같은 환불이
     두 번 나갔을 수 있어 order 가 이중 환불 의심 warn(`refund confirmation possible double refund`)을 남긴다.
 
+### 수동 환불 대사 후보 원장 (#910)
+
+`payment_cancel`에서 외부 확인 환불 두 상태를 읽고, 같은 claimId를 `payment_auto_cancel`이 소유하는 행은 제외한다.
+order-service는 [internal 조회 계약](api-design-guide.md#1-3-서비스-간-벌크-조회-internalv1)을 사용해 claimId 오름차순으로 읽는다.
+한 순회에서 상한을 유지하되 마지막 페이지 다음에는 처음부터 다시 훑는다. 이미 지나간 낮은 claimId가 외부 확인 환불로 전이하거나 뒤늦게 커밋되면 다음 순회에서 발견할 수 있다.
+이 API는 페이지 조회 시점의 원장을 제공한다. 운영 전에는 페이지 상한과 호출 간격에서 전체 순회 시간과 원장 조회 비용을 측정한다.
+
+#219는 매출일 기준 PG 정산, #691은 단건 결제의 PG 잔액 판정이므로 order가 별도 주기로 원장 후보를 대조한다.
+대사 주기 실행, order 불일치 목록, operations 알림은 후속 단계에서 연결한다.
+
 ### 부분 취소 가능 여부 (#684 PR-3b)
 
 결제사가 부분 취소를 받지 않는 결제수단(토스 `isPartialCancelable=false`)에 부분 취소를 보내면 `NOT_PARTIAL_CANCELABLE_PAYMENT` 로 종결 거절되고, 주문 전체가 취소 요청
