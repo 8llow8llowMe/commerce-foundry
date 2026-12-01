@@ -108,7 +108,7 @@ class PaymentAnomalyAlertHttpPostgresTest {
         // Preserve the row because JdbcLockProvider caches previously inserted lock names.
         expireLease();
         observedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
-        when(recipients.page(null, 100)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
+        when(recipients.page(null, 100, null)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
         firstStream = stream(7);
         secondStream = stream(8);
         streams.register(7, firstStream);

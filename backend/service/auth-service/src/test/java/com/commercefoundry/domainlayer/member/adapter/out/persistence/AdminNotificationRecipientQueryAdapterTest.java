@@ -3,7 +3,7 @@ package com.commercefoundry.domainlayer.member.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberEntity;
-import com.commercefoundry.domainlayer.member.application.port.out.AdminNotificationRecipientQueryPort;
+import com.commercefoundry.domainlayer.member.application.service.processor.AdminNotificationRecipientQueryProcessor;
 import com.commercefoundry.global.config.AuthServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.security.principal.MemberRole;
@@ -36,7 +36,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.jpa.properties.hibernate.generate_statistics=true",
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"
 })
-@Import({AuthServiceFeaturesConfig.class, QuerydslConfigurer.class, AdminNotificationRecipientQueryAdapter.class})
+@Import({AuthServiceFeaturesConfig.class, QuerydslConfigurer.class, AdminNotificationRecipientQueryAdapter.class,
+    AdminNotificationRecipientQueryProcessor.class})
 class AdminNotificationRecipientQueryAdapterTest {
 
     @Container
@@ -47,7 +48,7 @@ class AdminNotificationRecipientQueryAdapterTest {
     private TestEntityManager entityManager;
 
     @Autowired
-    private AdminNotificationRecipientQueryPort queryPort;
+    private AdminNotificationRecipientQueryProcessor recipients;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -68,13 +69,14 @@ class AdminNotificationRecipientQueryAdapterTest {
 
         var statistics = entityManager.getEntityManager().getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
         statistics.clear();
-        assertThat(queryPort.findActiveOwnerIdsAfter(0L, 100)).containsExactly(2L, 50L, 100L);
+        assertThat(recipients.findIds(0L, 100, null)).containsExactly(2L, 50L, 100L);
         assertThat(statistics.getPrepareStatementCount()).as("count/N+1 없이 한 번 조회").isEqualTo(1L);
         assertThat(statistics.getEntityLoadCount()).as("개인정보 Entity 없이 ID projection만 조회").isZero();
-        assertThat(queryPort.findActiveOwnerIdsAfter(2L, 1)).containsExactly(50L);
-        assertThat(queryPort.findActiveOwnerIdsAfter(50L, 100)).containsExactly(100L);
-        assertThat(queryPort.findActiveOwnerIdsAfter(100L, 100)).isEmpty();
-        assertThat(queryPort.findActiveOwnerIdsAfter(Long.MAX_VALUE, 100)).isEmpty();
+        assertThat(recipients.findIds(0L, 100, "CS_READ")).containsExactly(2L, 50L, 100L);
+        assertThat(recipients.findIds(2L, 1, null)).containsExactly(50L);
+        assertThat(recipients.findIds(50L, 100, null)).containsExactly(100L);
+        assertThat(recipients.findIds(100L, 100, null)).isEmpty();
+        assertThat(recipients.findIds(Long.MAX_VALUE, 100, null)).isEmpty();
         entityManager.clear();
         MemberEntity active = entityManager.find(MemberEntity.class, 2L);
         assertThat(active.getVersion()).isZero();
@@ -93,21 +95,27 @@ class AdminNotificationRecipientQueryAdapterTest {
         entityManager.flush();
         entityManager.clear();
 
-        List<Long> first = queryPort.findActiveOwnerIdsAfter(0L, 100);
-        List<Long> second = queryPort.findActiveOwnerIdsAfter(first.getLast(), 100);
+        List<Long> first = recipients.findIds(0L, 100, "CS_READ");
+        List<Long> second = recipients.findIds(first.getLast(), 100, "CS_READ");
         List<Long> all = new ArrayList<>(first);
         all.addAll(second);
 
         assertThat(first).hasSize(100);
         assertThat(second).hasSize(5);
         assertThat(all).containsExactlyElementsOf(expected).doesNotHaveDuplicates();
-        assertThat(queryPort.findActiveOwnerIdsAfter(second.getLast(), 100)).isEmpty();
+        assertThat(recipients.findIds(second.getLast(), 100, "CS_READ")).isEmpty();
     }
 
     @Test
     @DisplayName("활성 운영자가 없으면 빈 목록이며 복합 인덱스가 role/deactivated_at/id 순서로 존재한다")
     void emptyAndIndexDefinition() {
-        assertThat(queryPort.findActiveOwnerIdsAfter(0L, 100)).isEmpty();
+        save(2L, MemberRole.CUSTOMER, null);
+        save(3L, MemberRole.STAFF, null);
+        save(4L, MemberRole.OWNER, Instant.now());
+        entityManager.flush();
+
+        assertThat(recipients.findIds(0L, 100, null)).isEmpty();
+        assertThat(recipients.findIds(0L, 100, "CS_READ")).isEmpty();
         String definition = jdbcTemplate.queryForObject("""
             select indexdef from pg_indexes
              where schemaname = 'auth' and indexname = 'idx_member_role_deactivated_at_id'

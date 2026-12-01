@@ -3,6 +3,9 @@ package com.commercefoundry.domainlayer.notification.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertRepository;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertWindowRepository;
@@ -14,6 +17,7 @@ import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -26,7 +30,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 상담원 이관 알림(#471-B2)의 중복 방지 · 재이관 억제 · 원자성을 H2 · PostgreSQL 에서 같이 본다. 받는 사람 조회(원격)는 시험 밖이다.
+ * 상담원 이관 알림(#471-B2)의 중복 방지 · 재이관 억제 · 원자성을 H2 · PostgreSQL 에서 같이 본다. 수신자 자격 조회는 포트 대역으로 검증한다.
  */
 abstract class CsHandoffAlertPersistenceContract {
     static final Instant NOW = Instant.parse("2026-11-29T01:00:00Z");
@@ -35,6 +39,7 @@ abstract class CsHandoffAlertPersistenceContract {
     static final long CONVERSATION = 1001L;
 
     @Autowired ConversationHandoffAlertProcessor processor;
+    @Autowired NotificationRecipientPort recipients;
     @Autowired CsHandoffAlertRepository alerts;
     @Autowired CsHandoffAlertWindowRepository windows;
     @Autowired NotificationRepository notifications;
@@ -63,7 +68,10 @@ abstract class CsHandoffAlertPersistenceContract {
 
     @Test
     void firstHandoffNotifiesEveryRecipientOnceAndReplaysAreIgnored() {
-        var saved = record(CONVERSATION, 1, NOW);
+        when(recipients.findAllActiveAdminIds(AdminPermission.CS_READ)).thenReturn(RECIPIENTS);
+        var saved = processor.record(new ConversationHandoffAlertCommand(CONVERSATION, 1, NOW.minusSeconds(1)), processor.recipients(), NOW, WINDOW);
+        verify(recipients).findAllActiveAdminIds(AdminPermission.CS_READ);
+        verifyNoMoreInteractions(recipients);
         assertThat(saved).hasSize(2).allSatisfy(notification -> {
             assertThat(notification.kind()).isEqualTo(NotificationKind.CS_HANDOFF);
             assertThat(notification.severity()).isEqualTo(NotificationSeverity.WARNING);

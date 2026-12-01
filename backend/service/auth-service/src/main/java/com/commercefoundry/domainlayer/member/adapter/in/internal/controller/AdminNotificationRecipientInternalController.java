@@ -32,8 +32,9 @@ public class AdminNotificationRecipientInternalController {
         @PositiveOrZero(message = MemberValidationMessage.NOTIFICATION_RECIPIENT_AFTER_ID_MIN) long afterId,
         @RequestParam(defaultValue = "100")
         @Min(value = 1, message = MemberValidationMessage.NOTIFICATION_RECIPIENT_SIZE_RANGE)
-        @Max(value = 100, message = MemberValidationMessage.NOTIFICATION_RECIPIENT_SIZE_RANGE) int size
+        @Max(value = 100, message = MemberValidationMessage.NOTIFICATION_RECIPIENT_SIZE_RANGE) int size,
+        @RequestParam(required = false) String authority
     ) {
-        return ResponseEntity.ok(Response.success(adminNotificationRecipientInternalUseCase.list(afterId, size)));
+        return ResponseEntity.ok(Response.success(adminNotificationRecipientInternalUseCase.list(afterId, size, authority)));
     }
 }

@@ -331,7 +331,7 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 - **컨슈머**: `ConversationHandoffEventListener`, 그룹 `<ns>.operations.conversation-handoff`, `auto.offset.reset=latest`. 게이트 `OPERATIONS_CS_HANDOFF_ALERT_ENABLED`(기본 false)와
   메시징이 모두 켜져야 뜨고, 켜면 기동 때 토픽 · DLT 를 확인한다.
-- **흐름**: 받는 사람(활성 운영자 전원, auth internal — 권한 거르기는 #860) 조회는 트랜잭션 밖 → 한 트랜잭션에서 중복 확인 · 억제 판정 · 회차 기록 · 받는 사람별
+- **흐름**: 받는 사람(활성 대표 관리자 중 `CS_READ` 보유자, auth internal #860) 조회는 트랜잭션 밖 → 한 트랜잭션에서 중복 확인 · 억제 판정 · 회차 기록 · 받는 사람별
   `CS_HANDOFF` 알림(WARNING, 제목 "상담원 연결을 기다리는 문의가 있습니다", 링크 `/admin/support/conversations/{id}`, 고객 정보 없음) → 커밋 뒤 SSE 전달.
 - **중복 방지**: `operations.cs_handoff_alert`(기본키 handoff_id). inbox 를 두지 않는다 — 같은 회차의 재전달 · 재발행은 기록만 보고 끝난다.
 - **재이관 억제**: `operations.cs_handoff_alert_window`(기본키 conversation_id, 마지막 알림 시각). 같은 대화에서 `suppression-window`(기본 10분) 안에 이미 알렸으면
@@ -342,5 +342,4 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 ### 범위 밖 · 후속
 
-- CS 이관 알림 대상을 CS_READ 보유 운영자로 좁히기: #860.
 - AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.

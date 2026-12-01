@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.notification.domain.model.NotificationKin
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationRequest;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,7 +39,7 @@ public class ConversationHandoffAlertProcessor {
 
     /** 받는 사람(활성 운영자). 원격 호출이라 트랜잭션 밖에서 부른다. 실패는 그대로 던진다(컨슈머 재시도 → DLT). */
     public List<Long> recipients() {
-        return recipients.findAllActiveAdminIds();
+        return recipients.findAllActiveAdminIds(AdminPermission.CS_READ);
     }
 
     /** @return 이번에 만든 알림(없으면 빈 목록 — 이미 받은 회차이거나 억제됨) */

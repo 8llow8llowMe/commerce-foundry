@@ -22,6 +22,7 @@ import com.commercefoundry.domainlayer.notification.domain.model.LowStockAlertPo
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.global.config.LowStockAlertConfig;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.AdminPermission;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.time.Instant;
@@ -209,7 +210,10 @@ class LowStockAlertFlowConfig {
         volatile Supplier<List<Long>> ids = () -> List.of(7L, 8L);
 
         @Override
-        public List<Long> findAllActiveAdminIds() {
+        public List<Long> findAllActiveAdminIds(AdminPermission authority) {
+            if (authority != null) {
+                throw new AssertionError("Low stock recipients must stay unfiltered");
+            }
             calls.incrementAndGet();
             return ids.get();
         }
