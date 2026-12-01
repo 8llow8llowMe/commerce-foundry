@@ -14,12 +14,14 @@ export default async function ConversationDetailPage({
   if (!/^[1-9]\d{0,18}$/.test(conversationId)) notFound();
   const store = await cookies();
   const token = store.get(authCookies.accessName)?.value;
+  const role = operatorRoleOfToken(token);
   // STAFF는 CS_READ만 보유한다. 실제 수락 권한과 본인 판정은 API가 확인한다.
   return (
     <ConversationDetailScreen
       key={conversationId}
       conversationId={conversationId}
-      canAssign={operatorRoleOfToken(token) !== 'STAFF'}
+      canAssign={role !== 'STAFF'}
+      canManage={role === 'ADMIN' || role === 'OWNER' || role === 'MANAGER'}
       operatorId={memberIdOfToken(token)}
     />
   );

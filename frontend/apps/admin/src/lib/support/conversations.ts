@@ -1,4 +1,16 @@
 const API = '/api/v1/admin/support/conversations';
+export const CONVERSATION_OPERATOR_HEADER = 'x-cf-support-operator';
+export const CONVERSATION_SESSION_CHANGED = 'BFF_SUPPORT_SESSION_CHANGED';
+
+export function isConversationMutation(method: string, pathname: string): boolean {
+  if (!pathname.startsWith(API + '/')) return false;
+  const suffix = pathname.slice(API.length);
+  return (
+    (method === 'POST' && /^\/[^/]+\/messages\/?$/.test(suffix)) ||
+    (method === 'PATCH' && /^\/[^/]+\/status\/?$/.test(suffix))
+  );
+}
+
 export const CONVERSATIONS_HREF = '/support/conversations';
 
 type CodeMetadata = { code: string; name: string; description: string };

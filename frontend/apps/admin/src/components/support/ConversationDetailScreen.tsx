@@ -3,70 +3,138 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import { accessDeniedOf, FORBIDDEN_INLINE, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import {
+  accessDeniedOf,
+  FORBIDDEN_INLINE,
+  LOAD_FAILED,
+  SESSION_EXPIRED_ON_SAVE,
+  type AccessDenied,
+} from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import {
   CONVERSATIONS_HREF,
   conversationPath,
   type ConversationDetail,
+  type ConversationMessage,
 } from '@/lib/support/conversations';
+import { ConversationActions } from './ConversationActions';
 import { ConversationMessages } from './ConversationMessages';
 
 type LoadResult =
   | { kind: 'ready'; detail: ConversationDetail }
   | { kind: 'denied'; denied: AccessDenied }
   | { kind: 'missing' }
-  | { kind: 'failed' };
+  | { kind: 'failed'; saveSessionExpired?: boolean };
+
+type Refresh = { afterMutation: boolean };
 
 type Notice = 'accepted' | 'conflict' | 'forbidden' | 'uncertain';
 
 export function ConversationDetailScreen({
   conversationId,
   canAssign,
+  canManage,
   operatorId,
 }: {
   conversationId: string;
   canAssign: boolean;
+  canManage: boolean;
   operatorId: string | null;
 }) {
   const path = conversationPath(conversationId);
-  const [loaded, setLoaded] = useState<{ refresh: number; result: LoadResult } | null>(null);
-  const [refresh, setRefresh] = useState(0);
+  const [loaded, setLoaded] = useState<{ refresh: Refresh; result: LoadResult } | null>(null);
+  const [refresh, setRefresh] = useState<Refresh>({ afterMutation: false });
+  const [messagesRefresh, setMessagesRefresh] = useState(0);
+  const [showMessages, setShowMessages] = useState(false);
+  const [sentReplies, setSentReplies] = useState<ConversationMessage[]>([]);
+  const [confirmedClosed, setConfirmedClosed] = useState<ConversationDetail | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
-  const assigning = useRef(false);
+  const mutationLock = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (notice) heading.current?.focus();
   }, [notice]);
 
+  const clearReadData = useCallback(() => {
+    setShowMessages(false);
+    setConfirmedClosed(null);
+    setSentReplies([]);
+  }, []);
+
+  const handleReadDenial = useCallback(
+    (denied: AccessDenied) => {
+      clearReadData();
+      const result: LoadResult =
+        denied === 'unauthorized' && canManage && operatorId
+          ? { kind: 'failed', saveSessionExpired: true }
+          : { kind: 'denied', denied };
+      setLoaded((previous) => previous && { ...previous, result });
+    },
+    [canManage, clearReadData, operatorId],
+  );
+
   useEffect(() => {
     const request = new AbortController();
     const save = (result: LoadResult) => {
-      if (!request.signal.aborted) setLoaded({ refresh, result });
+      if (request.signal.aborted) return;
+      setLoaded({ refresh, result });
+      if (result.kind === 'ready') setShowMessages(true);
+      if (
+        result.kind === 'denied' ||
+        result.kind === 'missing' ||
+        (result.kind === 'failed' && result.saveSessionExpired)
+      ) {
+        clearReadData();
+      }
+      if (
+        refresh.afterMutation &&
+        (result.kind === 'ready' || (result.kind === 'failed' && !result.saveSessionExpired))
+      ) {
+        setMessagesRefresh((value) => value + 1);
+      }
     };
-    void apiFetch<ConversationDetail>(path, { signal: request.signal }).then(
+    void apiFetch<ConversationDetail>(path, { signal: request.signal, cache: 'no-store' }).then(
       (detail) => save({ kind: 'ready', detail }),
       (cause: unknown) => {
         const denied = accessDeniedOf(cause);
-        if (denied) save({ kind: 'denied', denied });
+        if (denied === 'unauthorized' && refresh.afterMutation) {
+          save({ kind: 'failed', saveSessionExpired: true });
+        } else if (denied) save({ kind: 'denied', denied });
         else if (cause instanceof ApiError && cause.kind === 'notFound') save({ kind: 'missing' });
         else save({ kind: 'failed' });
       },
     );
     return () => request.abort();
-  }, [path, refresh]);
+  }, [path, refresh, clearReadData]);
 
   const current = loaded?.refresh === refresh ? loaded.result : null;
-  const detail = current?.kind === 'ready' ? current.detail : null;
+  const freshDetail = current?.kind === 'ready' ? current.detail : null;
+  const detail =
+    current?.kind === 'denied' ||
+    current?.kind === 'missing' ||
+    (current?.kind === 'failed' && current.saveSessionExpired)
+      ? null
+      : freshDetail?.conversation.status.code === 'CLOSED'
+        ? freshDetail
+        : (confirmedClosed ?? freshDetail);
   const waiting = detail?.conversation.status.code === 'WAITING_AGENT';
 
+  function acquireMutation() {
+    if (mutationLock.current) return false;
+    mutationLock.current = true;
+    return true;
+  }
+
+  function releaseMutation() {
+    mutationLock.current = false;
+  }
+
   async function accept() {
-    if (!canAssign || !waiting || assigning.current || notice === 'forbidden') return;
-    assigning.current = true;
+    if (!canAssign || !waiting || notice === 'forbidden' || !acquireMutation()) return;
     setPending(true);
     setNotice(null);
 
@@ -87,12 +155,24 @@ export function ConversationDetailScreen({
             : 'uncertain',
         );
         // 이미 성공했거나 다른 운영자가 맡았을 수 있다. 쓰기를 재전송하기 전에 상태를 읽는다.
-        setRefresh((value) => value + 1);
+        setRefresh({ afterMutation: false });
       }
     } finally {
-      assigning.current = false;
+      releaseMutation();
       setPending(false);
     }
+  }
+
+  function reconcileAction(update?: { closed?: ConversationDetail; reply?: ConversationMessage }) {
+    const { closed, reply } = update ?? {};
+    if (closed) setConfirmedClosed(closed);
+    if (reply) {
+      setSentReplies((messages) => [
+        ...messages.filter((message) => message.seq !== reply.seq),
+        reply,
+      ]);
+    }
+    setRefresh({ afterMutation: true });
   }
 
   const message = noticeText(notice, detail, operatorId);
@@ -135,15 +215,39 @@ export function ConversationDetailScreen({
       {current?.kind === 'failed' && (
         <div className="flex items-center gap-3">
           <p role="alert" className="text-sm text-danger">
-            {LOAD_FAILED}
+            {current.saveSessionExpired ? SESSION_EXPIRED_ON_SAVE : LOAD_FAILED}
           </p>
-          <Button variant="secondary" onClick={() => setRefresh((value) => value + 1)}>
+          <Button
+            variant="secondary"
+            onClick={() => setRefresh({ afterMutation: refresh.afterMutation })}
+          >
             다시 불러오기
           </Button>
         </div>
       )}
       {detail && <ConversationOverview detail={detail} operatorId={operatorId} />}
-      {loaded?.result.kind === 'ready' && <ConversationMessages conversationId={conversationId} />}
+      {showMessages && (
+        <ConversationMessages
+          conversationId={conversationId}
+          refresh={messagesRefresh}
+          sentReplies={sentReplies}
+          onReadDenied={handleReadDenial}
+        />
+      )}
+      {canManage && operatorId && (
+        <ConversationActions
+          key={conversationId + ':' + operatorId}
+          conversationId={conversationId}
+          operatorId={operatorId}
+          detail={freshDetail ? detail : null}
+          knownClosed={detail?.conversation.status.code === 'CLOSED'}
+          isMutationLocked={() => mutationLock.current}
+          acquireMutation={acquireMutation}
+          releaseMutation={releaseMutation}
+          onReconcile={reconcileAction}
+          onReadDenied={handleReadDenial}
+        />
+      )}
     </div>
   );
 }
