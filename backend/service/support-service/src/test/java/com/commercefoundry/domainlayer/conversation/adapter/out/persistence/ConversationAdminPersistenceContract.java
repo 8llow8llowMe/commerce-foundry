@@ -22,9 +22,11 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAssignmentEligibilityProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.SupportAssignmentEligibilityPort;
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
 import com.commercefoundry.global.properties.SupportStreamProperties;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
@@ -51,12 +53,16 @@ import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -68,7 +74,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
     ConversationMapperImpl.class, ConversationProcessor.class, ConversationInternalFacade.class, ConversationAdminProcessor.class,
-    ConversationAdminFacade.class, ConversationAdminPresenter.class, SupportAdminAuditProcessor.class, GuestSessionStoreAdapter.class,
+    ConversationAdminFacade.class, ConversationAdminPresenter.class, ConversationAssignmentEligibilityProcessor.class,
+    SupportAdminAuditProcessor.class, GuestSessionStoreAdapter.class,
     GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
     MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
     ConversationStreamProcessor.class, ConversationEventLocalPublishAdapter.class, ConversationAdminPersistenceContract.Config.class})
@@ -88,6 +95,7 @@ abstract class ConversationAdminPersistenceContract {
     @Autowired GuestSessionProcessor guests;
     @Autowired PlatformTransactionManager manager;
     @Autowired Clock clock;
+    @MockitoBean SupportAssignmentEligibilityPort eligibility;
     protected TransactionTemplate tx;
 
     @TestConfiguration
@@ -136,6 +144,96 @@ abstract class ConversationAdminPersistenceContract {
         assertThat(list(ConversationStatus.HUMAN_ACTIVE, true, ADMIN, 0, 20).contents()).extracting(summary -> summary.id())
             .containsExactly(Long.toString(older));
         assertThat(list(ConversationStatus.HUMAN_ACTIVE, false, ADMIN, 0, 20).contents()).hasSize(2);
+    }
+
+    @Test
+    void designatedAssignmentAndReassignmentPersistActorAndTarget() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        when(eligibility.isEligible(OTHER_ADMIN)).thenReturn(true);
+        when(eligibility.isEligible(ADMIN)).thenReturn(true);
+
+        var assigned = admin.assignTo(id, OTHER_ADMIN, ADMIN);
+        assertThat(assigned.conversation().assigneeMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
+        assertThat(assigned.events()).singleElement().satisfies(event -> {
+            assertThat(event.kind().code()).isEqualTo("ASSIGNED");
+            assertThat(event.fromStatus().code()).isEqualTo("WAITING_AGENT");
+            assertThat(event.toStatus().code()).isEqualTo("HUMAN_ACTIVE");
+            assertThat(event.actorMemberId()).isEqualTo(Long.toString(ADMIN));
+            assertThat(event.assigneeMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
+        });
+
+        var reassigned = admin.assignTo(id, ADMIN, OTHER_ADMIN);
+        assertThat(reassigned.conversation().assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
+        assertThat(reassigned.events()).hasSize(2);
+        var event = reassigned.events().getLast();
+        assertThat(event.kind().code()).isEqualTo("ASSIGNED");
+        assertThat(event.fromStatus().code()).isEqualTo("HUMAN_ACTIVE");
+        assertThat(event.toStatus().code()).isEqualTo("HUMAN_ACTIVE");
+        assertThat(event.actorMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
+        assertThat(event.assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
+
+        var version = repository.findById(id).orElseThrow().getVersion();
+        assertThat(admin.assignTo(id, ADMIN, OTHER_ADMIN).events()).hasSize(2);
+        assertThat(repository.findById(id).orElseThrow().getVersion()).isEqualTo(version);
+    }
+
+    @Test
+    void selfAcceptanceWinsAgainstOverlappingDesignatedAssignment() throws Exception {
+        long id = waiting(11, NOW.minusSeconds(60));
+        var lookupStarted = new CountDownLatch(1);
+        var completeLookup = new CountDownLatch(1);
+        when(eligibility.isEligible(OTHER_ADMIN)).thenAnswer(invocation -> {
+            lookupStarted.countDown();
+            assertThat(completeLookup.await(5, TimeUnit.SECONDS)).isTrue();
+            return true;
+        });
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var designated = executor.submit(() -> failure(() -> admin.assignTo(id, OTHER_ADMIN, 99L), ConversationErrorCode.ALREADY_TAKEN));
+            try {
+                assertThat(lookupStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(admin.assign(id, ADMIN).conversation().assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
+            } finally {
+                completeLookup.countDown();
+            }
+            designated.get(5, TimeUnit.SECONDS);
+        }
+
+        assertThat(admin.get(id).conversation().assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
+        assertThat(eventRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void onlyOneOverlappingReassignmentCanReplaceTheIncumbent() throws Exception {
+        long id = waiting(11, NOW.minusSeconds(60));
+        admin.assign(id, ADMIN);
+        long otherTarget = 99L;
+        var lookupStarted = new CountDownLatch(1);
+        var completeLookup = new CountDownLatch(1);
+        when(eligibility.isEligible(otherTarget)).thenAnswer(invocation -> {
+            lookupStarted.countDown();
+            assertThat(completeLookup.await(5, TimeUnit.SECONDS)).isTrue();
+            return true;
+        });
+        when(eligibility.isEligible(OTHER_ADMIN)).thenReturn(true);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var later = executor.submit(() -> failure(() -> admin.assignTo(id, otherTarget, ADMIN), ConversationErrorCode.ALREADY_TAKEN));
+            try {
+                assertThat(lookupStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                var winner = admin.assignTo(id, OTHER_ADMIN, ADMIN);
+                assertThat(winner.conversation().status().code()).isEqualTo("HUMAN_ACTIVE");
+                assertThat(winner.conversation().assigneeMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
+            } finally {
+                completeLookup.countDown();
+            }
+            later.get(5, TimeUnit.SECONDS);
+        }
+
+        var detail = admin.get(id);
+        assertThat(detail.conversation().assigneeMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
+        assertThat(detail.events()).hasSize(2);
+        assertThat(detail.events().getLast().assigneeMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
     }
 
     @Test

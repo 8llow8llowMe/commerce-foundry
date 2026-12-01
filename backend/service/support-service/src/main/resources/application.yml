@@ -21,6 +21,13 @@ spring:
         query:
           # IN 절 바인드 파라미터 수를 2의 거듭제곱으로 채운다 — 개수마다 다른 SQL 이 생겨 쿼리 계획 · PreparedStatement 캐시가 늘어나지 않게 (coding-conventions.md §9-6)
           in_clause_parameter_padding: true
+  cloud:
+    openfeign:
+      client:
+        config:
+          supportAssignmentEligibilityClient:
+            connect-timeout: 2000
+            read-timeout: 3000
   web:
     resources:
       # 정적 리소스를 내지 않는다. 켜 두면 Swagger 를 닫아도 /webjars/swagger-ui/** 가 그대로 열린다 (Swagger UI 는 springdoc 이 따로 낸다)
@@ -41,6 +48,20 @@ spring:
       password: ${REDIS_PASSWORD}
       timeout: 1s            # 명령 타임아웃 — 없거나 0 이하면 기동하지 않는다
       connect-timeout: 2s    # 연결 타임아웃 — 없거나 0 이하면 기동하지 않는다
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      auth-service:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - feign.FeignException$FeignClientException
 
 eureka:
   client:

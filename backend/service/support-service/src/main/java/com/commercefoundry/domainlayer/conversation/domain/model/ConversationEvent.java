@@ -15,7 +15,9 @@ public record ConversationEvent(long conversationId, ConversationEventKind kind,
         Objects.requireNonNull(toStatus);
         Objects.requireNonNull(actorType);
         Objects.requireNonNull(occurredAt);
-        if (conversationId <= 0 || fromStatus == toStatus || actorMemberId != null && actorMemberId <= 0
+        boolean reassigned = kind == ConversationEventKind.ASSIGNED && actorType == ConversationActorType.ADMIN
+            && fromStatus == ConversationStatus.HUMAN_ACTIVE && toStatus == ConversationStatus.HUMAN_ACTIVE;
+        if (conversationId <= 0 || (fromStatus == toStatus && !reassigned) || actorMemberId != null && actorMemberId <= 0
             || assigneeMemberId != null && assigneeMemberId <= 0) {
             throw new IllegalArgumentException("Invalid conversation event");
         }

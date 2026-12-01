@@ -27,7 +27,10 @@ import com.commercefoundry.domainlayer.conversation.application.info.Conversatio
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
+import com.commercefoundry.domainlayer.conversation.application.port.out.SupportAssignmentEligibilityPort;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor.AssignmentState;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAssignmentEligibilityProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
@@ -58,8 +61,9 @@ class ConversationAdminFacadeTest {
     private final ConversationAdminProcessor processor = mock(ConversationAdminProcessor.class);
     private final com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor streams =
         mock(com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor.class);
+    private final SupportAssignmentEligibilityPort eligibility = mock(SupportAssignmentEligibilityPort.class);
     private final ConversationAdminFacade facade = new ConversationAdminFacade(processor, new ConversationAdminPresenter(),
-        new SupportAdminAuditProcessor(), Clock.fixed(NOW, ZoneOffset.UTC), streams);
+        new SupportAdminAuditProcessor(), Clock.fixed(NOW, ZoneOffset.UTC), new ConversationAssignmentEligibilityProcessor(eligibility), streams);
     private final Logger logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
     private ListAppender<ILoggingEvent> audit;
 
@@ -120,6 +124,32 @@ class ConversationAdminFacadeTest {
         verify(processor, never()).get(ID + 1);
         assertThat(audit.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage()).isEqualTo(
             "action=CONVERSATION_ASSIGN actorMemberId=99 target=conversation:102 result=FAILURE"));
+    }
+
+    @Test
+    void designatedAssignmentReusesItsOriginalStateAndChecksEligibilityOnce() {
+        var expected = new AssignmentState(ConversationStatus.WAITING_AGENT, null, NOW);
+        when(processor.assignmentState(ID)).thenReturn(expected);
+        when(eligibility.isEligible(ACTOR)).thenReturn(true);
+        when(processor.assignTo(ID, ACTOR, ACTOR + 1, expected, NOW)).thenThrow(conflict()).thenReturn(TAKEN);
+
+        assertThat(facade.assignTo(ID, ACTOR, ACTOR + 1).conversation().assigneeMemberId()).isEqualTo("99");
+
+        verify(processor).assignmentState(ID);
+        verify(eligibility).isEligible(ACTOR);
+        verify(processor, times(2)).assignTo(ID, ACTOR, ACTOR + 1, expected, NOW);
+        assertThat(audit.list).singleElement()
+            .satisfies(event -> assertThat(event.getFormattedMessage()).contains("action=CONVERSATION_ASSIGN", "result=SUCCESS"));
+    }
+
+    @Test
+    void ineligibleTargetFailsBeforeWritingAndAuditsOnce() {
+        when(processor.assignmentState(ID)).thenReturn(new AssignmentState(ConversationStatus.WAITING_AGENT, null, NOW));
+        assertThatThrownBy(() -> facade.assignTo(ID, ACTOR + 1, ACTOR)).isInstanceOfSatisfying(ConversationException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ConversationErrorCode.ASSIGNEE_INELIGIBLE));
+
+        verify(processor, never()).assignTo(anyLong(), anyLong(), anyLong(), any(), any());
+        assertAudit(SupportAdminAuditAction.CONVERSATION_ASSIGN, "FAILURE");
     }
 
     @Test
