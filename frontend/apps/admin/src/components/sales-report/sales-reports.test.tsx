@@ -219,6 +219,110 @@ describe('어드민 매출 리포트 조회', () => {
     ]);
   });
 
+  it('저장된 기간·카테고리 값을 같은 통화 안에서 부호가 있는 막대로 표시한다', async () => {
+    const content = result();
+    const [krw, usd] = content.currencies;
+    const largest = Number.MAX_SAFE_INTEGER;
+    const krwCategories = [
+      ...krw!.categories,
+      {
+        rootCategoryId: '11',
+        rootCategoryName: '환불을 반영한 긴 카테고리 이름',
+        classified: true,
+        quantity: 1,
+        lineAmount: -6000,
+      },
+      {
+        rootCategoryId: '12',
+        rootCategoryName: '영 원',
+        classified: true,
+        quantity: 0,
+        lineAmount: 0,
+      },
+    ];
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        result: {
+          ...content,
+          previousMissingDateCount: 1,
+          truncatedDates: ['2026-11-19'],
+          currencies: [
+            {
+              ...krw,
+              comparison: {
+                ...krw!.comparison,
+                previousNetAmount: 4500,
+                netAmount: { difference: 4500, rate: 1 },
+              },
+              categories: krwCategories,
+            },
+            {
+              ...usd,
+              totals: {
+                ...usd!.totals,
+                grossAmount: 0,
+                refundedAmount: largest,
+                netAmount: -largest,
+              },
+              comparison: {
+                ...usd!.comparison,
+                previousGrossAmount: 0,
+                previousNetAmount: 0,
+                grossAmount: { difference: 0, rate: null },
+                netAmount: { difference: -largest, rate: null },
+              },
+            },
+          ],
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    const findTable = (currency: string, caption: string) =>
+      [...node.querySelectorAll<HTMLTableElement>(`[aria-label="${currency} 매출"] table`)].find(
+        (table) => table.caption?.textContent?.startsWith(caption),
+      )!;
+    const fill = (cell: HTMLTableCellElement) =>
+      cell.querySelector<HTMLElement>('[aria-hidden="true"] [style]');
+    const krwComparison = findTable('KRW', '직전 기간 대비');
+    const usdComparison = findTable('USD', '직전 기간 대비');
+    expect(krwComparison.tHead?.textContent).toContain('이번 기간 (2026-11-16 ~ 2026-11-22)');
+    expect(krwComparison.tHead?.textContent).toContain('직전 기간 (2026-11-09 ~ 2026-11-15)');
+    expect(krwComparison.caption?.textContent).toContain('기록이 없는 날짜');
+    const krwNet = krwComparison.tBodies[0]!.rows[2]!.cells;
+    expect(krwNet[1]!.textContent).toBe('9,000원');
+    expect(krwNet[2]!.textContent).toBe('4,500원');
+    expect(fill(krwNet[1]!)?.style.width).toBe('50%');
+    expect(fill(krwNet[2]!)?.style.width).toBe('25%');
+    expect(fill(krwNet[1]!)?.classList.contains('left-1/2')).toBe(true);
+    const usdNet = usdComparison.tBodies[0]!.rows[2]!.cells;
+    expect(usdNet[1]!.textContent).toBe('-$90,071,992,547,409.91');
+    expect(usdNet[2]!.textContent).toBe('$0.00');
+    expect(usdNet[4]!.textContent).toBe('—');
+    expect(fill(usdNet[1]!)?.style.width).toBe('50%');
+    expect(fill(usdNet[1]!)?.classList.contains('right-1/2')).toBe(true);
+    expect(fill(usdNet[2]!)).toBeNull();
+
+    const categories = findTable('KRW', '카테고리별 매출');
+    expect(categories.caption?.textContent).toContain('상품 집계가 일부인 날짜');
+    const [positive, negative, zero] = [...categories.tBodies[0]!.rows];
+    expect(positive!.cells[0]!.getAttribute('scope')).toBe('row');
+    expect(negative!.cells[0]!.textContent).toBe('환불을 반영한 긴 카테고리 이름');
+    expect(negative!.cells[2]!.textContent).toBe('-6,000원');
+    expect(fill(positive!.cells[2]!)?.style.width).toBe('50%');
+    expect(fill(negative!.cells[2]!)?.style.width).toBe('25%');
+    expect(fill(negative!.cells[2]!)?.classList.contains('right-1/2')).toBe(true);
+    expect(zero!.cells[2]!.textContent).toBe('0원');
+    expect(fill(zero!.cells[2]!)).toBeNull();
+    expect(findTable('USD', '카테고리별 매출').textContent).toContain(
+      '저장된 카테고리 금액이 없습니다.',
+    );
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + '/' + ID]);
+  });
+
   it.each([
     { amount: Number.MAX_SAFE_INTEGER, displayed: '$90,071,992,547,409.91' },
     { amount: -Number.MAX_SAFE_INTEGER, displayed: '-$90,071,992,547,409.91' },
@@ -259,6 +363,7 @@ describe('어드민 매출 리포트 조회', () => {
       expect(node.textContent).toContain('2026-11-16 ~ 2026-11-22');
       expect(node.textContent).toContain('저장 스냅숏 안내');
       expect(node.textContent).not.toContain('12,000원');
+      expect(node.querySelector('[aria-label="KRW 매출"] table')).toBeNull();
     },
   );
 
