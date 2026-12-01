@@ -198,6 +198,16 @@ develop 에 Rebase and merge
 | `SSR 첫 화면 ... 가 200 이 아닙니다` | 아래 가린 로그를 본다. 307/308 이면 `smokePath` 가 리다이렉트 경로다 |
 | 테스트 건수 0 으로 실패 | `frontend-test-count.mjs` 가 필수 패키지 테스트를 찾지 못했다. frontend-ci 와 같은 원인이다 |
 
+### 회원 상담 WebSocket (#223)
+
+`STOREFRONT_SUPPORT_WIDGET_ENABLED=true`와 `STOREFRONT_SUPPORT_REALTIME_ENABLED=true`를 모두 앱 런타임에 전달해야 회원 상담의 실시간 갱신이 켜진다. 표준 storefront compose는 두 키를 전달하며 기본값은 모두 `false`다.
+
+- REST와 WebSocket 티켓 발급은 기존 인증 BFF가 중계한다. 스토어프론트의 **같은 HTTPS 출처**, 고정 `/ws/v1/support` 경로만 운영 앞단이 게이트웨이에 WebSocket으로 업그레이드한다. `Origin`과 업그레이드 헤더는 유지하고, 업스트림으로 `Cookie`와 `Authorization`을 전달하지 않는다. Next standalone 및 개발 서버에는 WebSocket 업그레이드 라우트가 없다.
+- 접속 URI의 티켓은 BE 계약상 필요하다. 1회 사용하며 기본 60초 후 만료한다. 브라우저 네트워크 도구에서 핸드셰이크 URI를 확인할 수 있다. 활성화 전에 CDN·LB·Nginx·게이트웨이의 접근·오류 로그 및 APM에서 URI의 쿼리와 티켓 응답 본문이 제외되는지 검증한다. 앱은 연결 URI, 원시 프레임, 티켓을 기록하거나 브라우저 저장소에 저장하지 않는다.
+- BE의 `SUPPORT_STREAM_ALLOWED_ORIGINS`에 실제 스토어프론트 Origin을 추가한다. support-service를 여러 대 운영하면 인스턴스 간 전달 설정을 확인한다. 상세 계약은 [상담 대화 가이드](../../backend/docs/support-conversation-guide.md#실시간-연결-470-pr-1a--pr-1b)를 따른다.
+- 브라우저에서 계정을 전환하거나 창을 벗어나면 위젯이 연결을 닫는다. 돌아올 때 현재 세션의 소유권을 확인한 뒤 이력을 다시 표시한다. 서버에서 세션을 강제 폐기해도 이미 열린 WebSocket은 즉시 폐기되지 않으며, 이후 REST 조회에서 접근 실패를 확인하면 위젯이 닫는다.
+- 소켓은 변경 신호로 사용한다. 신호를 모아 현재 세션으로 대화 상세와 커서 이력을 REST 조회하며, 변경 묶음당 상세와 이력 요청이 한 번씩 발생한다. 이력이 여러 페이지면 페이지를 추가로 읽는다. 실시간을 사용할 수 없는 경우 수동 새로고침으로 확인할 수 있다.
+
 ## 8. 앞단 · 클라이언트 IP · `GATEWAY_TRUSTED_PROXIES` (#134 → #135)
 
 ```text

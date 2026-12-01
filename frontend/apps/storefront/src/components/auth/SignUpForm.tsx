@@ -9,6 +9,7 @@ import { Link } from '@/components/i18n/Link';
 import { NO_AGREEMENTS, type SignUpAgreements } from '@/lib/auth/agreements';
 import { rateLimitTextOf } from '@/lib/auth/rate-limit';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
+import { withSessionChange } from '@/lib/auth/session-change';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { AgreementsFieldset } from './AgreementsFieldset';
 import { SocialLoginButtons } from './SocialLoginButtons';
@@ -80,17 +81,19 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
     setSubmitting(true);
     setErrors(NO_ERRORS);
     try {
-      const result = await apiFetch<SignUpResult>('/api/v1/auth/sign-up', {
-        method: 'POST',
-        json: {
-          email: String(data.get('email') ?? ''),
-          password,
-          name: String(data.get('name') ?? ''),
-          phone: phone === '' ? null : phone,
-          // 세 칸 모두 보낸다 — 마케팅도 빠지면 AUTH_113
-          agreements,
-        },
-      });
+      const result = await withSessionChange(() =>
+        apiFetch<SignUpResult>('/api/v1/auth/sign-up', {
+          method: 'POST',
+          json: {
+            email: String(data.get('email') ?? ''),
+            password,
+            name: String(data.get('name') ?? ''),
+            phone: phone === '' ? null : phone,
+            // 세 칸 모두 보낸다 — 마케팅도 빠지면 AUTH_113
+            agreements,
+          },
+        }),
+      );
       if (result.signedIn) {
         router.replace(localize(returnPath));
         router.refresh();

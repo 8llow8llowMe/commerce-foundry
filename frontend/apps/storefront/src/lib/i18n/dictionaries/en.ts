@@ -18,6 +18,10 @@ export const en: Dictionary = {
     message: 'Message',
     send: 'Send',
     refresh: 'Refresh conversation',
+    reconnecting: 'Connecting to live updates.',
+    newAgentReply: 'A new reply from support is available.',
+    realtimeUnavailable:
+      'Live updates are unavailable. Refresh the conversation to check for replies.',
     requestAgent: 'Request an agent',
     cancelRequest: 'Cancel agent request',
     retry: 'Try again',

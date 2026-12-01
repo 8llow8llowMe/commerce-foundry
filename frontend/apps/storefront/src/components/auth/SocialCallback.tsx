@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useDictionary, useLocalePrefix, useLocalizedHref } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { hasRequiredAgreements, NO_AGREEMENTS, type SignUpAgreements } from '@/lib/auth/agreements';
+import { withSessionChange } from '@/lib/auth/session-change';
 import {
   SOCIAL_ACCOUNTS_PATH,
   callbackPurpose,
@@ -38,7 +39,9 @@ type View =
 
 /** BFF 소셜 로그인 — 토큰은 httpOnly 쿠키로 심기고 본문에는 없다 */
 function sendSocialLogin(provider: SocialProvider, body: SocialLoginBody): Promise<null> {
-  return apiFetch<null>(`/api/v1/auth/oauth/${provider}/login`, { method: 'POST', json: body });
+  return withSessionChange(() =>
+    apiFetch<null>(`/api/v1/auth/oauth/${provider}/login`, { method: 'POST', json: body }),
+  );
 }
 
 /** 연결 완료 — 일반 BFF 프록시가 고객 access 쿠키를 Bearer 로 붙인다. 응답(연결 목록)에 토큰은 없다 */
