@@ -7,8 +7,9 @@ import { SessionProvider } from '@/components/auth/SessionProvider';
 import { CartMerge } from '@/components/cart/CartMerge';
 import { SiteHeader } from '@/components/header/SiteHeader';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
+import { SupportWidget } from '@/components/support/SupportWidget';
 import { hasSession } from '@/lib/auth/session';
-import { siteUrl, visitAnalyticsEnabled } from '@/lib/env';
+import { siteUrl, supportWidgetEnabled, visitAnalyticsEnabled } from '@/lib/env';
 import { hasLocale, localeRouting } from '@/lib/i18n/config';
 import { getDictionary } from '@/lib/i18n/dictionaries';
 import { localePrefix, localeTarget, localeUrl } from '@/lib/i18n/routing';
@@ -81,6 +82,7 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
               signedIn={signedIn}
             />
             <CartMerge />
+            {supportWidgetEnabled && <SupportWidget />}
             <div className="flex-1">{children}</div>
             {/* 방문 분석 동의(#227) — 고르기 전 · 다시 열었을 때만 보인다. 모바일은 푸터 바로 위, PC 는 왼쪽 아래에 떠 있다.
                 런타임 플래그(VISIT_ANALYTICS_ENABLED, 기본 꺼짐)가 꺼져 있으면 배너 · 푸터 설정 버튼을 그리지 않는다 */}

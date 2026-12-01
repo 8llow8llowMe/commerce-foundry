@@ -40,3 +40,6 @@ export function isFlagOn(value: string | undefined): boolean {
  * 컨테이너 env 만 바꿔 재시작하면 켜고 끈다. 서버(레이아웃 · 상세 페이지 · BFF)가 읽어 그릴지 · 보낼지를 정한다.
  */
 export const visitAnalyticsEnabled = isFlagOn(process.env.VISIT_ANALYTICS_ENABLED);
+
+/** 서버 런타임 플래그. 회원 고객 상담 위젯의 기본값은 꺼짐이다. */
+export const supportWidgetEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_WIDGET_ENABLED);
