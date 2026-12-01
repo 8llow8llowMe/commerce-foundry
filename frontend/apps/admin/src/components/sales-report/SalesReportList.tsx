@@ -15,6 +15,7 @@ import {
 } from '@/lib/sales-report/query';
 import { isReportsPage, type ReportsPage } from '@/lib/sales-report/report';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
+import { SalesReportRequest } from './SalesReportRequest';
 
 const PERIODS: { type: PeriodType | null; label: string }[] = [
   { type: null, label: '전체' },
@@ -23,7 +24,13 @@ const PERIODS: { type: PeriodType | null; label: string }[] = [
   { type: 'MONTHLY', label: PERIOD_LABELS.MONTHLY },
 ];
 
-export function SalesReportList({ query }: { query: ReportQuery }) {
+export function SalesReportList({
+  query,
+  requestOperatorId,
+}: {
+  query: ReportQuery;
+  requestOperatorId?: string | null;
+}) {
   const { state, reload } = useReportRead(reportsApiPath(query));
 
   return (
@@ -34,7 +41,15 @@ export function SalesReportList({ query }: { query: ReportQuery }) {
           새로 고침
         </Button>
       </div>
-      <nav aria-label="기간 유형" className="flex flex-wrap gap-2">
+      {requestOperatorId && (
+        <SalesReportRequest
+          key={requestOperatorId}
+          operatorId={requestOperatorId}
+          initialPeriod={query.periodType ?? 'DAILY'}
+          onUnauthorized={reload}
+        />
+      )}
+      <nav id="saved-sales-reports" aria-label="기간 유형" className="flex flex-wrap gap-2">
         {PERIODS.map(({ type, label }) => (
           <Link
             key={label}

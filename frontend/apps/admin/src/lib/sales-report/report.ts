@@ -93,7 +93,7 @@ const integers = (row: Record<string, unknown>, keys: string[]) =>
 const metadata = (value: unknown): value is StatusMeta =>
   record(value) && string(value.code) && string(value.name) && string(value.description);
 
-function date(value: unknown): value is string {
+export function isReportDate(value: unknown): value is string {
   if (!string(value) || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const instant = new Date(value);
   return Number.isFinite(instant.getTime()) && instant.toISOString().startsWith(value + 'T');
@@ -105,8 +105,8 @@ function isReportItem(value: unknown): value is ReportItem {
     isReportId(value.reportId) &&
     metadata(value.periodType) &&
     isPeriodType(value.periodType.code) &&
-    date(value.startDate) &&
-    date(value.endDate) &&
+    isReportDate(value.startDate) &&
+    isReportDate(value.endDate) &&
     value.startDate <= value.endDate &&
     metadata(value.source) &&
     (value.jobId === null || isReportId(value.jobId)) &&
@@ -193,10 +193,10 @@ function isReportContent(value: unknown): value is ReportContent {
   return (
     record(value) &&
     isPeriodType(value.periodType) &&
-    date(value.startDate) &&
-    date(value.endDate) &&
-    date(value.previousStartDate) &&
-    date(value.previousEndDate) &&
+    isReportDate(value.startDate) &&
+    isReportDate(value.endDate) &&
+    isReportDate(value.previousStartDate) &&
+    isReportDate(value.previousEndDate) &&
     value.previousStartDate <= value.previousEndDate &&
     value.previousEndDate < value.startDate &&
     string(value.zone) &&
@@ -204,8 +204,8 @@ function isReportContent(value: unknown): value is ReportContent {
     Array.isArray(value.currencies) &&
     value.currencies.every(isCurrencySection) &&
     new Set(value.currencies.map((section) => section.currency)).size === value.currencies.length &&
-    listOf(value.missingDates, date) &&
-    listOf(value.truncatedDates, date) &&
+    listOf(value.missingDates, isReportDate) &&
+    listOf(value.truncatedDates, isReportDate) &&
     count(value.previousMissingDateCount) &&
     listOf(value.sourceDefinitionVersions, string)
   );

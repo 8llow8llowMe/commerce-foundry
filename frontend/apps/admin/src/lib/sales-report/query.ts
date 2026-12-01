@@ -3,10 +3,22 @@ const PAGE_SIZE = 20;
 // The persistence query binds the page offset as a signed Java int.
 const MAX_PAGE_INDEX = Math.floor(2_147_483_647 / PAGE_SIZE);
 export const SALES_REPORTS_HREF = '/reports/sales';
+export const SALES_REPORT_OPERATOR_HEADER = 'x-cf-sales-report-operator';
+export const SALES_REPORT_SESSION_CHANGED = 'BFF_SALES_REPORT_SESSION_CHANGED';
 
 export const PERIOD_LABELS = { DAILY: '일간', WEEKLY: '주간', MONTHLY: '월간' } as const;
 export type PeriodType = keyof typeof PERIOD_LABELS;
 export type ReportQuery = { periodType: PeriodType | null; page: number };
+
+export function salesReportRequestPath(period: PeriodType, date: string): string {
+  const params = new URLSearchParams({ period });
+  if (date) params.set('date', date);
+  return `${API_PATH}?${params}`;
+}
+
+export function isSalesReportRegistration(method: string, pathname: string): boolean {
+  return method === 'POST' && (pathname === API_PATH || pathname === API_PATH + '/');
+}
 
 export function isPeriodType(value: unknown): value is PeriodType {
   return typeof value === 'string' && Object.hasOwn(PERIOD_LABELS, value);
