@@ -30,6 +30,15 @@ public final class StockReorderInfo {
     ) {
     }
 
+    /** 설명 입력 전용 스냅숏 수치와 조회 시점 상품명. */
+    public record ExplanationInput(
+        long skuId, Instant calculatedAt, String productName, int salesWindowDays, int safetyDays, int coverDays,
+        long availableQuantity, long netSoldQuantity, int effectiveDays, long recentSoldQuantity, long previousSoldQuantity,
+        Long daysOfCover, Integer leadTimeDays, StockReorderPolicy.LeadTimeSource leadTimeSource, Long incomingQuantity, Long reorderPointQuantity,
+        Long recommendedQuantity, StockReorderPolicy.Status status, List<StockReorderPolicy.Uncertainty> uncertainties
+    ) {
+    }
+
     /**
      * 추천 목록. 아직 계산 전이면 calculatedAt · 계산 설정이 null 이고 stale=true, 빈 페이지다.
      *

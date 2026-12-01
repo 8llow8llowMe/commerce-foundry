@@ -1,11 +1,14 @@
 package com.commercefoundry.domainlayer.product.application.service.processor;
 
+import com.commercefoundry.domainlayer.product.application.exception.StockReorderErrorCode;
+import com.commercefoundry.domainlayer.product.application.exception.StockReorderException;
 import com.commercefoundry.domainlayer.product.application.info.StockReorderInfo;
 import com.commercefoundry.domainlayer.product.application.port.out.ReorderSnapshotPort;
 import com.commercefoundry.domainlayer.product.application.port.out.query.StockReorderQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.commercefoundry.global.properties.StockReorderProperties;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +35,23 @@ public class StockReorderSuggestionProcessor {
         boolean stale = snapshot.calculatedAt().plus(properties.staleAfter()).isBefore(clock.instant());
         return new StockReorderInfo.SuggestionList(snapshot.calculatedAt(), stale, snapshot.salesWindowDays(), snapshot.defaultLeadTimeDays(),
             snapshot.safetyDays(), snapshot.coverDays(), items);
+    }
+
+    public StockReorderInfo.ExplanationInput getExplanationInput(long skuId, Instant calculatedAt) {
+        var snapshot = snapshotPort.findState()
+            .orElseThrow(() -> new StockReorderException(StockReorderErrorCode.EXPLANATION_INPUT_NOT_FOUND));
+        if (!snapshot.calculatedAt().equals(calculatedAt)) {
+            throw new StockReorderException(StockReorderErrorCode.SNAPSHOT_CHANGED);
+        }
+
+        var row = snapshotPort.findExplanationInput(skuId)
+            .orElseThrow(() -> new StockReorderException(StockReorderErrorCode.EXPLANATION_INPUT_NOT_FOUND));
+        return new StockReorderInfo.ExplanationInput(
+            row.skuId(), snapshot.calculatedAt(), row.productName(), snapshot.salesWindowDays(), snapshot.safetyDays(), snapshot.coverDays(),
+            row.availableQuantity(), row.netSoldQuantity(), row.effectiveDays(), row.recentSoldQuantity(), row.previousSoldQuantity(),
+            row.daysOfCover(), row.leadTimeDays(), row.leadTimeSource(), row.incomingQuantity(), row.reorderPointQuantity(),
+            row.recommendedQuantity(), row.status(), uncertainties(row.uncertainties())
+        );
     }
 
     private static StockReorderInfo.SuggestionItem toItem(StockReorderQueryResult.SuggestionRow row) {

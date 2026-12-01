@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
@@ -27,4 +28,7 @@ public interface ReorderSuggestionCustomRepository {
      * 정렬: 상태 순위 → 버틸 일수(없으면 뒤) → SKU 아이디.
      */
     Page<StockReorderQueryResult.SuggestionRow> findSuggestions(StockReorderPolicy.Status status, Pageable pageable);
+
+    /** SKU 기본 키로 설명 입력을 읽는다. 계산 뒤 삭제된 상품은 뺀다. */
+    Optional<StockReorderQueryResult.ExplanationRow> findExplanationInput(long skuId);
 }

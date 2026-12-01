@@ -20,4 +20,7 @@ public interface ReorderSnapshotPort {
 
     /** 스냅숏 목록 한 페이지. 같은 읽기 트랜잭션에서 {@link #findState()} 와 함께 부른다. */
     Page<StockReorderQueryResult.SuggestionRow> findSuggestions(StockReorderPolicy.Status status, int page, int size);
+
+    /** 같은 읽기 트랜잭션에서 상태 행을 확인한 뒤 SKU 하나의 저장 수치와 조회 시점 상품명을 읽는다. */
+    Optional<StockReorderQueryResult.ExplanationRow> findExplanationInput(long skuId);
 }
