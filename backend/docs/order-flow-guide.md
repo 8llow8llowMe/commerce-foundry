@@ -1464,6 +1464,10 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
     (`PG_CHECK_UNSUPPORTED`) 확정이 늘 `ORDER_062`(대조 불가)이다 — 출구는 후속 #879, 그 전에는 운영 개방 게이트에서 막는다(`deploy-guide.md` 게이트 ⑧). 클레임 결정 칸은 **마지막 결정만 남는다** —
     확정 뒤 종결하면 확정 사유 · 결정자는 덮인다. 남는 것은 감사 로그(행위 · 관리자 · 시각, 사유 제외)와 주문 이력(확정이 주문 상태를 바꾼 경우 — 취소 완료 · 결제 완료 복귀 — 의 사유)뿐이다.
     결정 누적 원장은 후속 #694 다.
+  - **주기 대사 계획 (#910)** — order가 payment의 [수동 환불 대사 후보 원장](payment-guide.md#수동-환불-대사-후보-원장-910)을 읽어 claimId와 paymentId로 대조한다.
+    수동 확정이 지연된 건, 이미 취소를 거절한 영구 갈라짐, 환불 확정 뒤 재고 복원에 실패한 건(`RESTORATION_FAILED`)을 구분한다.
+    취소 거절 뒤 주문이 출고로 진행돼도 해당 클레임의 거절 결과를 기준으로 판정한다. order가 관리자 목록과 관측을 제공하고 operations가 #727의 수집·억제 방식으로 알림을 맡는다.
+    대상 수집, 관리자 목록, 알림은 원장 조회 계약 배포 뒤 구현한다.
   - **A3 시험 (#693)** — `ClaimRefundConfirmationPaymentProcessorTest`(outcome 별 매핑 · 묶음별 문장 · 경로 불일치 · 이중 환불 의심 warn · 포트 예외 063 · `NEVER`),
     `ClaimAdminFacadeTest`(tx1 → payment → tx2 순서 · tx1 거절이면 payment 미호출 · 062 · 063 면 tx2 미호출 · tx2 실패 재전파 · 실패 뒤 다시 읽은 상태별 info · warn · error ·
     다시 읽기 실패), `ClaimAdminRecoveryProcessorTest`(tx1 판정 순서 · 결제 아이디 없음 · 환불액 0 · 쓰기 없음),
