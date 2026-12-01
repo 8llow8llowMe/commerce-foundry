@@ -3,16 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { SAVE_FAILED, SESSION_EXPIRED_ON_SAVE } from '@/lib/api-errors';
 import {
   calculationState,
-  distinctProductIds,
   emptyReorderSetting,
   parseReorderQuery,
   reorderApiPath,
   reorderHref,
+  reorderOptionLabel,
   reorderSettingFailure,
   reorderSettingForm,
   reorderSettingPath,
   reorderSettingRequest,
-  type ReorderSuggestion,
   type ReorderSuggestionList,
 } from './reorder';
 
@@ -66,10 +65,23 @@ describe('계산 상태', () => {
     expect(calculationState(list({ stale: true }))).toBe('stale');
     expect(calculationState(list({}))).toBe('fresh');
   });
+});
 
-  it('옵션 이름을 읽을 상품은 중복 없이 처음 나온 순서다', () => {
-    const row = (productId: string) => ({ productId }) as ReorderSuggestion;
-    expect(distinctProductIds([row('2'), row('1'), row('2')])).toEqual(['2', '1']);
+describe('추천 옵션명', () => {
+  it('명시적인 null은 옵션 없는 SKU의 기본 이름이다', () => {
+    expect(reorderOptionLabel(null)).toBe('기본');
+  });
+
+  it.each([undefined, '', '  ', 123, {}])(
+    '누락되거나 잘못된 옵션명 %j에는 안내를 표시한다',
+    (name) => {
+      expect(reorderOptionLabel(name)).toBe('옵션 이름을 확인할 수 없습니다');
+    },
+  );
+
+  it('은퇴한 이름과 알 수 없는 옵션이 섞인 서버 문구를 그대로 쓴다', () => {
+    const name = '색상: 군청(은퇴) · 알 수 없는 옵션';
+    expect(reorderOptionLabel(name)).toBe(name);
   });
 });
 

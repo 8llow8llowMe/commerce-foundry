@@ -25,6 +25,7 @@ const row = (patch: Partial<ReorderSuggestion> = {}): ReorderSuggestion => ({
   productId: '4611686018427387000',
   productName: '생활한복 저고리',
   optionValueKey: '11:21',
+  optionName: '색상: 쪽빛 · 크기: L',
   availableQuantity: 30,
   netSoldQuantity: 56,
   effectiveDays: 28,
@@ -56,14 +57,7 @@ const row = (patch: Partial<ReorderSuggestion> = {}): ReorderSuggestion => ({
 });
 
 const table = (rows: ReorderSuggestion[]) =>
-  renderToStaticMarkup(
-    <ReorderTable
-      rows={rows}
-      optionLabelOf={() => '색상: 쪽빛 · 크기: L'}
-      openSkuId={null}
-      onOpenSetting={() => {}}
-    />,
-  );
+  renderToStaticMarkup(<ReorderTable rows={rows} openSkuId={null} onOpenSetting={() => {}} />);
 
 describe('계산 상태 안내', () => {
   it('계산 전 · 오래됨 · 최신 세 상태가 구분돼 보인다', () => {

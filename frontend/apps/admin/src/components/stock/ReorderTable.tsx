@@ -4,6 +4,7 @@ import {
   daysText,
   NEEDS_LEAD_TIME,
   quantityText,
+  reorderOptionLabel,
   type ReorderSuggestion,
 } from '@/lib/stock/reorder';
 
@@ -17,12 +18,10 @@ export const settingButtonId = (skuId: string) => `reorder-setting-${skuId}`;
  */
 export function ReorderTable({
   rows,
-  optionLabelOf,
   openSkuId,
   onOpenSetting,
 }: {
   rows: ReorderSuggestion[];
-  optionLabelOf: (row: ReorderSuggestion) => string;
   /** 지금 설정 패널이 열린 옵션 */
   openSkuId: string | null;
   onOpenSetting: (row: ReorderSuggestion) => void;
@@ -72,7 +71,8 @@ export function ReorderTable({
           {rows.map((row) => {
             const open = openSkuId === row.skuId;
             // 행마다 같은 버튼이 반복돼 스크린리더에서 어느 상품인지 들리게 이름에 상품 · 옵션을 넣는다
-            const target = `${row.productName} ${optionLabelOf(row)}`;
+            const optionLabel = reorderOptionLabel(row.optionName);
+            const target = `${row.productName} ${optionLabel}`;
             return (
               <tr
                 key={row.skuId}
@@ -85,7 +85,7 @@ export function ReorderTable({
                   >
                     {row.productName}
                   </Link>
-                  <p className="mt-1 text-xs text-muted-fg">{optionLabelOf(row)}</p>
+                  <p className="mt-1 text-xs text-muted-fg">{optionLabel}</p>
                 </th>
                 <td className="py-3 pr-4">
                   <span

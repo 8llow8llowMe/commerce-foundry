@@ -6,6 +6,7 @@ import {
   type AccessDenied,
   type FormErrors,
 } from '@/lib/api-errors';
+import { DEFAULT_SKU_LABEL } from '@/lib/product/detail';
 import { STOCKS_PATH } from './types';
 
 /**
@@ -46,8 +47,10 @@ export type ReorderSuggestion = {
   skuId: string;
   productId: string;
   productName: string;
-  /** 옵션 값 아이디 조합(옵션 없으면 빈 문자열) — 화면에 보이지 않는다. 옵션 이름은 상품 상세로 읽는다 */
+  /** 옵션 값 아이디 조합(옵션 없으면 빈 문자열). 화면에는 표시하지 않는다. */
   optionValueKey: string;
+  /** null은 기본 SKU, 필드 누락은 옵션명을 내려주기 전 서버의 응답이다. */
+  optionName?: string | null;
   availableQuantity: number;
   /** 판매 기간 안의 순판매 수량 */
   netSoldQuantity: number;
@@ -149,13 +152,12 @@ export function formatCalculatedAt(value: string): string | null {
   return Number.isNaN(date.getTime()) ? null : dateTime.format(date);
 }
 
-/** 옵션 이름을 읽는 중 · 못 읽음 — 옵션 값 아이디 원문은 보이지 않는다(#305) */
-export const OPTION_LOADING = '옵션 이름을 불러오는 중…';
-export const OPTION_UNAVAILABLE = '옵션 이름을 불러오지 못했습니다';
-
-/** 한 페이지 행이 가리키는 상품 아이디(중복 없이, 처음 나온 순서) — 옵션 이름을 상품 상세로 읽는다 */
-export function distinctProductIds(rows: ReorderSuggestion[]): string[] {
-  return [...new Set(rows.map((row) => row.productId))];
+/** 목록 응답의 옵션명을 표시하고 구버전 응답의 누락은 기본 SKU와 구분한다. */
+export function reorderOptionLabel(optionName: unknown): string {
+  if (optionName === null) return DEFAULT_SKU_LABEL;
+  return typeof optionName === 'string' && optionName.trim() !== ''
+    ? optionName
+    : '옵션 이름을 확인할 수 없습니다';
 }
 
 /** 일수 표시. null 은 칸마다 뜻이 달라 부르는 쪽이 문구를 준다 */
