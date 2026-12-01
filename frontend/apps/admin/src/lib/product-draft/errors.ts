@@ -321,6 +321,8 @@ export const APPLY_IMAGES_CHANGED =
   '초안에 넣은 사진이 바뀌었거나 없어졌습니다. 새 초안을 만들어 주세요.';
 export const APPLY_BUSY =
   '다른 변경과 겹쳤습니다. 화면을 다시 불러온 뒤 내용을 확인하고 다시 등록해 주세요.';
+export const APPLY_GENERATION_CHANGED =
+  '검토한 뒤 초안이 다시 만들어졌습니다. 최신 초안을 다시 검토해 주세요.';
 export const APPLY_FACTS_UNCONFIRMED =
   '확인하지 않은 사실이 있습니다. 검토 단계에서 확인이 필요한 사실을 모두 확인해 주세요.';
 export const APPLY_ALTS_MISMATCH =
@@ -420,6 +422,8 @@ export function applyFailure(cause: unknown): ApplyFailure {
         return unconfirmedFailure();
       case 'PRODUCT_DRAFT_063':
         return failed(APPLY_ALTS_MISMATCH, { refresh: true });
+      case 'PRODUCT_DRAFT_064':
+        return failed(APPLY_GENERATION_CHANGED, { step: 'review', refresh: true });
       case 'PRODUCT_035':
       case 'PRODUCT_036':
         return failed(APPLY_IMAGE_STORAGE);

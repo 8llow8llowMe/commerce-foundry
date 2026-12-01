@@ -181,8 +181,9 @@ export function reviewErrors(
 
 // ---------- 본문 ----------
 
-/** `POST .../{draftId}/apply` 본문 — 상품 등록 본문(이미지 없이) + 사진별 대체 텍스트 + 확인한 사실 */
+/** `POST .../{draftId}/apply` 본문 — 검토 회차 + 상품 등록 본문(이미지 없이) + 사진별 대체 텍스트 + 확인한 사실 */
 export type ProductDraftApplyBody = {
+  generationNo: number;
   product: Omit<ProductCreateRequest, 'images'>;
   imageAltTexts: (string | null)[];
   confirmedFacts: string[];
@@ -195,7 +196,7 @@ export type BuildApply =
 /**
  * 상태 → 적용 본문. 처음 틀린 단계(검토 → 상품 정보)와 그 단계의 칸 오류를 돌려준다.
  * 이미지는 보내지 않는다(초안 사진을 서버가 붙인다 — 보내면 400 `PRODUCT_017`).
- * 같은 상태는 늘 같은 본문이다 — 서버가 본문 hash 로 멱등을 판정하므로 같은 본문 재시도는 같은 상품이 돌아온다.
+ * 같은 회차의 같은 상태는 늘 같은 본문이다. 서버가 회차와 검토 값으로 재시도를 판정한다.
  * `confirmedFacts` 는 `unconfirmedFacts` 전부다(검토 단계가 모두 확인해야 넘어가므로).
  */
 export function applyBody(
@@ -212,6 +213,7 @@ export function applyBody(
   return {
     ok: true,
     body: {
+      generationNo: draft.generationNo,
       product,
       imageAltTexts: draft.images.map((_, index) => state.altTexts[index]?.trim() || null),
       confirmedFacts: unconfirmedFactsOf(draft).map((fact) => fact.code),
