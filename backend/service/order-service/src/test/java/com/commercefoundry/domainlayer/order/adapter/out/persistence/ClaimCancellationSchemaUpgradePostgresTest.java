@@ -85,6 +85,7 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             // #727 — 새 관측 테이블뿐이라 기존 클레임 행은 그대로다
             run(source, "ddl/claim-refund-recording-failure.sql");
             run(source, "ddl/manual-refund-reconciliation.sql");
+            run(source, "ddl/cart-abandonment-state.sql");
             jdbc.execute("create database fresh");
             run(new DriverManagerDataSource(database.getJdbcUrl().replace("/" + database.getDatabaseName(), "/fresh"), database.getUsername(),
                 database.getPassword()), "ddl/order-schema.sql");
