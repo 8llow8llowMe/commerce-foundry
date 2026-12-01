@@ -8,7 +8,12 @@ import com.commercefoundry.ai.metering.AiCallInterceptor;
 import com.commercefoundry.ai.metering.AiCallOutcome;
 import com.commercefoundry.ai.metering.AiCallOutcome.Status;
 import com.commercefoundry.ai.properties.AiProperties;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
+import com.fasterxml.jackson.databind.type.LogicalType;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
@@ -27,6 +32,7 @@ import com.openai.models.responses.ResponseStreamEvent;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Iterator;
@@ -41,6 +47,8 @@ import java.util.function.Function;
 /** Stateless Responses transport. SDK types and error bodies stay inside ai-core. */
 @Slf4j
 final class OpenAiClient implements AiClient, AutoCloseable {
+    private static final ObjectMapper SINGLE_DISPATCH_RESULT_MAPPER = strictTextMapper();
+
     private final OpenAIClient client;
     private final AiProperties properties;
     private final PiiMasker masker;
@@ -84,19 +92,35 @@ final class OpenAiClient implements AiClient, AutoCloseable {
     @Override
 
     public <T> AiStructuredResult<T> complete(AiRequest request, Class<T> type, AiOutputValidator<T> validator) {
+        return completeStructured(request, type, validator, null);
+    }
+
+    @Override
+    public <T> AiStructuredResult<T> completeSingleDispatch(
+            AiRequest request, Class<T> type, AiOutputValidator<T> validator, SingleDispatchOptions options) {
+        return completeStructured(request, type, validator, Objects.requireNonNull(options, "options"));
+    }
+
+    private <T> AiStructuredResult<T> completeStructured(
+            AiRequest request, Class<T> type, AiOutputValidator<T> validator, SingleDispatchOptions options) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(validator, "validator");
         var format = ResponseCreateParams.builder().text(type).build().rawParams().text().orElseThrow();
-        Prepared prepared = prepare(request, tree(format));
-        return execute(prepared.context(), exchange -> {
-                    JsonNode response = send(prepared.params(), exchange);
+        Integer maxTokens = options == null ? null : Math.min(properties.resolve(request.feature()).maxTokens(), options.maxOutputTokens());
+        Duration acquireTimeout = options == null
+            ? properties.acquireTimeout() : OpenAiSingleDispatchTransport.minimum(properties.acquireTimeout(), options.acquireTimeout());
+        Prepared prepared = prepare(request, tree(format), maxTokens);
+        ObjectMapper resultMapper = options == null ? AiJson.MAPPER : SINGLE_DISPATCH_RESULT_MAPPER;
+        return execute(prepared.context(), acquireTimeout, exchange -> {
+                    JsonNode response = options == null
+                        ? send(prepared.params(), exchange) : sendSingleDispatch(prepared.params(), exchange, options.requestTimeout());
                     AiConversationResult result = result(request.feature(), List.of(), response, exchange);
                     if (result.stopReason() == AiStopReason.MAX_TOKENS) {
                         throw invalid(request.feature());
                     }
                     T value;
                     try {
-                        value = AiJson.MAPPER.readValue(result.text(), type);
+                        value = resultMapper.readValue(result.text(), type);
                         List<String> problems = value == null ? null : validator.validate(value);
                         if (problems == null || !problems.isEmpty()) {
                             throw invalid(request.feature());
@@ -126,12 +150,26 @@ final class OpenAiClient implements AiClient, AutoCloseable {
         client.close();
     }
 
+    private static ObjectMapper strictTextMapper() {
+        ObjectMapper mapper = AiJson.MAPPER.copy()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES);
+        mapper.coercionConfigFor(LogicalType.Textual)
+            .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+            .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+            .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail);
+        return mapper;
+    }
+
     private record Prepared(ResponseCreateParams params, AiCallContext context) {}
 
     private Prepared prepare(AiRequest request, JsonNode format) {
+        return prepare(request, format, null);
+    }
+
+    private Prepared prepare(AiRequest request, JsonNode format, Integer maxTokens) {
         long length = (request.system() == null ? 0L : request.system().length()) + request.prompt().length() + (format == null ? 0L : AiJson.write(format).length());
         limit(length, request.images().size(), request.feature());
-        ObjectNode body = base(request.feature(), null);
+        ObjectNode body = base(request.feature(), maxTokens);
         ObjectNode message = AiJson.MAPPER.createObjectNode().put("role", "user");
         ArrayNode content = message.putArray("content");
         for (AiImage image : request.images())
@@ -155,7 +193,7 @@ final class OpenAiClient implements AiClient, AutoCloseable {
                 new AiCallContext(
                         UUID.randomUUID().toString(),
                         request.feature(),
-                        request.promptVersion(), request.callerRef(), settings.model(), settings.maxTokens(), maskedLength,
+                        request.promptVersion(), request.callerRef(), settings.model(), body.path("max_output_tokens").intValue(), maskedLength,
                         request.images().size(), format != null, 1, 0, false, "openai"));
     }
 
@@ -246,8 +284,18 @@ final class OpenAiClient implements AiClient, AutoCloseable {
         return builder.build();
     }
 
+    private JsonNode sendSingleDispatch(ResponseCreateParams params, Exchange exchange, Duration requestTimeout) {
+        try (var transport = OpenAiSingleDispatchTransport.open(properties, requestTimeout)) {
+            return send(transport.client(), params, exchange);
+        }
+    }
+
     private JsonNode send(ResponseCreateParams params, Exchange exchange) {
-        JsonNode response = tree(client.responses().create(params));
+        return send(client, params, exchange);
+    }
+
+    private JsonNode send(OpenAIClient transport, ResponseCreateParams params, Exchange exchange) {
+        JsonNode response = tree(transport.responses().create(params));
         capture(response, exchange);
         return response;
     }
@@ -497,6 +545,10 @@ final class OpenAiClient implements AiClient, AutoCloseable {
     }
 
     private <T> T execute(AiCallContext context, Function<Exchange, T> body) {
+        return execute(context, properties.acquireTimeout(), body);
+    }
+
+    private <T> T execute(AiCallContext context, Duration acquireTimeout, Function<Exchange, T> body) {
         AiCallHandle handle = null;
         if (interceptor != null) {
             try {
@@ -515,7 +567,7 @@ final class OpenAiClient implements AiClient, AutoCloseable {
         long started = System.nanoTime();
         try {
             try {
-                acquired = permits.tryAcquire(properties.acquireTimeout().toMillis(), TimeUnit.MILLISECONDS);
+                acquired = permits.tryAcquire(acquireTimeout.toMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
