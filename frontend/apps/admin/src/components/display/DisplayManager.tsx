@@ -20,11 +20,25 @@ import {
 } from '@dnd-kit/sortable';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import {
+  accessDeniedOf,
+  LOAD_FAILED,
+  SESSION_EXPIRED_ON_SAVE,
+  type AccessDenied,
+} from '@/lib/api-errors';
 import { DELETE_FAILED, orderFailure, rowFailure, TOGGLE_FAILED } from '@/lib/display/errors';
 import { createForm, editForm, unchangedRequest, type SectionForm } from '@/lib/display/form';
 import { moveItem, orderRequest, sameOrder } from '@/lib/display/order';
 import { previewSections } from '@/lib/display/preview';
+import {
+  FIRST_PUBLICATION_CONFIRM,
+  isDisplaySectionList,
+  isLiveRequest,
+  PUBLICATION_CHECK_FAILED,
+  PUBLICATION_TARGET_CHANGED,
+  savedMainMode,
+  type PublicationCheck,
+} from '@/lib/display/publication';
 import {
   DRAG_INSTRUCTIONS,
   dragAnnouncements,
@@ -39,6 +53,7 @@ import {
   TYPE_LABELS,
   type DisplaySectionAdmin,
   type DisplaySectionList,
+  type DisplaySectionRequest,
   type SectionTypeCode,
 } from '@/lib/display/types';
 import { MediaRuleNotice } from './MediaRuleNotice';
@@ -51,7 +66,8 @@ type Loaded =
   | { kind: 'failed' }
   | { kind: 'denied'; denied: AccessDenied };
 
-type Editing = { mode: 'create'; type: SectionTypeCode } | { mode: 'edit'; sectionId: string };
+type Editing =
+  { mode: 'create'; type: SectionTypeCode } | { mode: 'edit'; section: DisplaySectionAdmin };
 
 const sectionPath = (sectionId: string) =>
   `${DISPLAY_SECTIONS_PATH}/${encodeURIComponent(sectionId)}`;
@@ -84,25 +100,34 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
   const [draft, setDraft] = useState<{ key: string; form: SectionForm } | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<string | null>(null);
+  const readSequence = useRef(0);
+  const mounted = useRef(false);
+  const toggling = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // 상태는 응답 콜백에서만 바꾼다. 다시 읽는 동안에는 이전 목록을 그대로 보인다
   useEffect(() => {
-    let alive = true;
-    apiFetch<DisplaySectionList>(DISPLAY_SECTIONS_PATH).then(
+    const read = ++readSequence.current;
+    apiFetch<DisplaySectionList>(DISPLAY_SECTIONS_PATH, { cache: 'no-store' }).then(
       (data) => {
-        if (!alive) return;
-        setLoaded({ kind: 'ok', sections: data.sections });
+        if (!mounted.current || read !== readSequence.current) return;
+        setLoaded(
+          isDisplaySectionList(data) ? { kind: 'ok', sections: data.sections } : { kind: 'failed' },
+        );
         setOrder(null);
       },
       (cause: unknown) => {
-        if (!alive) return;
+        if (!mounted.current || read !== readSequence.current) return;
         const denied = accessDeniedOf(cause);
         setLoaded(denied ? { kind: 'denied', denied } : { kind: 'failed' });
       },
     );
-    return () => {
-      alive = false;
-    };
   }, [reloadKey]);
 
   const reload = (message: string | null) => {
@@ -127,6 +152,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
   };
 
   const saved = loaded?.kind === 'ok' ? loaded.sections : [];
+  const mainMode = loaded?.kind === 'ok' ? savedMainMode(loaded.sections) : null;
   const byId = new Map(saved.map((section) => [section.sectionId, section]));
   const savedIds = saved.map((section) => section.sectionId);
   const ids = order ?? savedIds;
@@ -168,27 +194,88 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
     }
   };
 
+  const checkPublication = async (
+    request: DisplaySectionRequest,
+    target: DisplaySectionAdmin | null,
+  ): Promise<PublicationCheck> => {
+    if (!isLiveRequest(request)) return { kind: 'proceed' };
+
+    const read = ++readSequence.current;
+    try {
+      const data = await apiFetch<DisplaySectionList>(DISPLAY_SECTIONS_PATH, { cache: 'no-store' });
+      if (!mounted.current || read !== readSequence.current) return { kind: 'cancelled' };
+      if (!isDisplaySectionList(data)) {
+        return { kind: 'blocked', message: PUBLICATION_CHECK_FAILED };
+      }
+
+      const mode = savedMainMode(data.sections);
+      setLoaded({ kind: 'ok', sections: data.sections });
+      setOrder(null);
+      if (mode === 'unknown') return { kind: 'blocked', message: PUBLICATION_CHECK_FAILED };
+      if (target) {
+        const latest = data.sections.find((section) => section.sectionId === target.sectionId);
+        // 상품 이름이나 서버 시각에 따른 liveStatus 변화는 편집 내용의 동시 변경으로 보지 않는다.
+        if (
+          !latest ||
+          JSON.stringify(unchangedRequest(latest, {})) !==
+            JSON.stringify(unchangedRequest(target, {}))
+        ) {
+          return { kind: 'blocked', message: PUBLICATION_TARGET_CHANGED };
+        }
+      }
+      if (
+        mode === 'default' &&
+        isLiveRequest(request) &&
+        !window.confirm(FIRST_PUBLICATION_CONFIRM)
+      ) {
+        return { kind: 'cancelled' };
+      }
+      return { kind: 'proceed' };
+    } catch (cause) {
+      if (!mounted.current || read !== readSequence.current) return { kind: 'cancelled' };
+      const message =
+        accessDeniedOf(cause) === 'unauthorized'
+          ? SESSION_EXPIRED_ON_SAVE
+          : PUBLICATION_CHECK_FAILED;
+      return { kind: 'blocked', message };
+    }
+  };
+
+  const recordSavedSection = (updated: DisplaySectionAdmin) => {
+    ++readSequence.current;
+    setLoaded((current) => {
+      if (current?.kind !== 'ok') return current;
+      const exists = current.sections.some((section) => section.sectionId === updated.sectionId);
+      const sections = exists
+        ? current.sections.map((section) =>
+            section.sectionId === updated.sectionId ? updated : section,
+          )
+        : [...current.sections, updated];
+      return { kind: 'ok', sections };
+    });
+  };
+
   const toggle = async (section: DisplaySectionAdmin) => {
-    if (actionsLocked) return;
+    if (actionsLocked || toggling.current) return;
+    toggling.current = true;
     setRowBusy({ sectionId: section.sectionId, action: 'toggle' });
     setRowError(null);
     setNotice(null);
     const visible = !section.visible;
+    const request = unchangedRequest(section, { visible });
     try {
+      const decision = await checkPublication(request, section);
+      if (!mounted.current || decision.kind === 'cancelled') return;
+      if (decision.kind === 'blocked') {
+        setNotice(decision.message);
+        return;
+      }
       const updated = await apiFetch<DisplaySectionAdmin>(sectionPath(section.sectionId), {
         method: 'PUT',
-        json: unchangedRequest(section, { visible }),
+        json: request,
       });
-      setLoaded((current) =>
-        current?.kind === 'ok'
-          ? {
-              kind: 'ok',
-              sections: current.sections.map((item) =>
-                item.sectionId === updated.sectionId ? updated : item,
-              ),
-            }
-          : current,
-      );
+      if (!mounted.current) return;
+      recordSavedSection(updated);
       setNotice(
         `‘${sectionName(updated)}’ 을(를) ${visible ? '노출' : '숨김'}으로 바꿨습니다. 지금 상태: ${updated.liveStatus.name}. 메인에는 1분 안에 반영됩니다.`,
       );
@@ -198,6 +285,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
       else if (failure.kind === 'reload') reload(failure.notice);
       else setRowError({ sectionId: section.sectionId, message: failure.message });
     } finally {
+      toggling.current = false;
       setRowBusy(null);
     }
   };
@@ -241,7 +329,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
     focusLater(...(returnFocus.current ? [returnFocus.current] : []));
   };
 
-  const editor = editing && loaded?.kind === 'ok' ? editorProps(editing, byId) : null;
+  const editor = editing && loaded?.kind === 'ok' ? editorProps(editing) : null;
   const draftForm = editor && draft?.key === editor.key ? draft.form : null;
   const preview = useMemo(() => {
     if (!previewOpen || loaded?.kind !== 'ok') return null;
@@ -252,7 +340,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
     const editingNow =
       editing && draftForm
         ? editing.mode === 'edit'
-          ? { mode: 'edit' as const, sectionId: editing.sectionId, form: draftForm }
+          ? { mode: 'edit' as const, sectionId: editing.section.sectionId, form: draftForm }
           : { mode: 'create' as const, form: draftForm }
         : null;
     return previewSections(ordered, editingNow);
@@ -297,7 +385,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
             </h1>
             <p className="mt-1 text-sm text-muted-fg">
               쇼핑몰 메인 화면에 보이는 섹션의 순서 · 노출 · 문구 · 상품을 바꿉니다. 저장한 내용은
-              메인에 1분 안에 반영됩니다. 보이는 섹션이 하나도 없으면 메인은 기본 화면을 보입니다.
+              메인에 1분 안에 반영됩니다.
             </p>
           </div>
           {loaded?.kind === 'ok' && (
@@ -328,6 +416,15 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
             </div>
           )}
         </div>
+        {mainMode !== null && (
+          <p className="rounded-md bg-muted px-4 py-3 text-sm">
+            {mainMode === 'default'
+              ? '저장된 전시 기준으로 기본 메인 화면을 표시합니다.'
+              : mainMode === 'custom'
+                ? '저장된 전시 기준으로 운영자 구성의 메인 화면을 표시합니다.'
+                : '저장된 전시의 메인 노출 상태를 확인할 수 없습니다.'}
+          </p>
+        )}
         {loaded?.kind === 'ok' && atLimit && (
           <p className="text-sm text-muted-fg">
             섹션은 최대 {LIMITS.sections}개까지 만들 수 있습니다. 쓰지 않는 섹션을 지우면 새로 만들
@@ -358,9 +455,16 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
             heading={editor.heading}
             sectionId={editor.sectionId}
             initial={editor.initial}
-            onSaved={(name) =>
-              closeEditor(`‘${name}’ 을(를) 저장했습니다. 메인에는 1분 안에 반영됩니다.`, true)
+            beforeSave={(request) =>
+              checkPublication(request, editing?.mode === 'edit' ? editing.section : null)
             }
+            onSaved={(section) => {
+              recordSavedSection(section);
+              closeEditor(
+                `‘${sectionName(section)}’ 을(를) 저장했습니다. 메인에는 1분 안에 반영됩니다.`,
+                true,
+              );
+            }}
             onReload={(message) => closeEditor(message, true)}
             onDenied={(denied) => setLoaded({ kind: 'denied', denied })}
             onCancel={() => closeEditor(null, false)}
@@ -369,9 +473,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
         )}
 
         {loaded?.kind === 'ok' && sections.length === 0 && (
-          <p className="text-sm text-muted-fg">
-            아직 섹션이 없습니다. 지금 메인은 기본 화면을 보입니다.
-          </p>
+          <p className="text-sm text-muted-fg">아직 저장된 섹션이 없습니다.</p>
         )}
         {loaded?.kind === 'ok' && sections.length > 0 && (
           <div className="flex flex-col gap-3">
@@ -445,7 +547,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
                         onToggle={() => void toggle(section)}
                         onEdit={() => {
                           const type = editableType(section);
-                          if (type) open({ mode: 'edit', sectionId: id }, `edit:${id}`);
+                          if (type) open({ mode: 'edit', section }, `edit:${id}`);
                         }}
                         onAskDelete={() => {
                           setConfirming(id);
@@ -481,8 +583,8 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
   );
 }
 
-/** 편집 대상 → 폼 속성. 고칠 섹션이 다시 읽은 목록에 없으면(다른 곳에서 지움) 폼을 닫는다 */
-function editorProps(editing: Editing, byId: Map<string, DisplaySectionAdmin>) {
+/** 편집을 시작한 저장본을 유지해 목록을 다시 읽어도 편집 중인 입력을 지킨다. */
+function editorProps(editing: Editing) {
   if (editing.mode === 'create') {
     return {
       key: `create:${editing.type}`,
@@ -491,9 +593,9 @@ function editorProps(editing: Editing, byId: Map<string, DisplaySectionAdmin>) {
       initial: createForm(editing.type),
     };
   }
-  const section = byId.get(editing.sectionId);
-  const type = section ? editableType(section) : null;
-  if (!section || !type) return null;
+  const { section } = editing;
+  const type = editableType(section);
+  if (!type) return null;
   return {
     key: `edit:${section.sectionId}`,
     heading: `‘${sectionName(section)}’ 수정`,

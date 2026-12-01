@@ -16,6 +16,7 @@ import {
   type SectionForm,
   type TextFieldKey,
 } from '@/lib/display/form';
+import type { PublicationCheck } from '@/lib/display/publication';
 import { titleWidth } from '@/lib/display/text';
 import {
   DISPLAY_SECTIONS_PATH,
@@ -23,6 +24,7 @@ import {
   LIMITS,
   TITLE_WIDTH,
   type DisplaySectionAdmin,
+  type DisplaySectionRequest,
 } from '@/lib/display/types';
 import { LookPickField } from './LookPickField';
 import { MediaUrlFields } from './MediaUrlFields';
@@ -47,6 +49,7 @@ export function SectionEditor({
   heading,
   sectionId,
   initial,
+  beforeSave,
   onSaved,
   onReload,
   onDenied,
@@ -57,8 +60,9 @@ export function SectionEditor({
   /** 고칠 섹션. null 이면 새로 만든다 */
   sectionId: string | null;
   initial: SectionForm;
-  /** 저장한 섹션 이름(안내 문구용) */
-  onSaved: (name: string) => void;
+  beforeSave: (request: DisplaySectionRequest) => Promise<PublicationCheck>;
+  /** 최신 서버 응답으로 저장 상태를 반영한다. */
+  onSaved: (section: DisplaySectionAdmin) => void;
   onReload: (notice: string) => void;
   onDenied: (denied: AccessDenied) => void;
   onCancel: () => void;
@@ -67,8 +71,14 @@ export function SectionEditor({
 }) {
   const id = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const mounted = useRef(false);
+  const submitting = useRef(false);
   useEffect(() => {
+    mounted.current = true;
     headingRef.current?.focus();
+    return () => {
+      mounted.current = false;
+    };
   }, []);
   const [form, setForm] = useState<SectionForm>(initial);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -89,24 +99,31 @@ export function SectionEditor({
   const mediaByUrl = isMediaUrlType(form.sectionType);
 
   const submit = async () => {
-    if (saving || uploading) return;
+    if (submitting.current || uploading) return;
     const built = sectionRequest(form);
     if (!built.ok) {
       setErrors(withSummary(built.errors));
       return;
     }
+    submitting.current = true;
     setSaving(true);
     setErrors({});
     try {
+      const decision = await beforeSave(built.request);
+      if (!mounted.current || decision.kind === 'cancelled') return;
+      if (decision.kind === 'blocked') {
+        setErrors({ form: [decision.message] });
+        return;
+      }
       const saved = await apiFetch<DisplaySectionAdmin>(
         sectionId === null
           ? DISPLAY_SECTIONS_PATH
           : `${DISPLAY_SECTIONS_PATH}/${encodeURIComponent(sectionId)}`,
         { method: sectionId === null ? 'POST' : 'PUT', json: built.request },
       );
-      onSaved(saved.title ?? `${saved.sectionType.name} 섹션`);
+      if (mounted.current) onSaved(saved);
     } catch (cause) {
-      setSaving(false);
+      if (!mounted.current) return;
       const failure = saveFailure(cause, {
         type: form.sectionType,
         mediaCount: form.media.length,
@@ -115,6 +132,9 @@ export function SectionEditor({
       if (failure.kind === 'access') onDenied(failure.denied);
       else if (failure.kind === 'reload') onReload(failure.notice);
       else setErrors(failure.errors);
+    } finally {
+      submitting.current = false;
+      if (mounted.current) setSaving(false);
     }
   };
 
