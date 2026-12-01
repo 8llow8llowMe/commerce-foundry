@@ -9,6 +9,7 @@ import { SiteHeader } from '@/components/header/SiteHeader';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { SupportWidget } from '@/components/support/SupportWidget';
 import { hasSession } from '@/lib/auth/session';
+import { customerCareLinks } from '@/lib/customer-care';
 import {
   siteUrl,
   supportRealtimeEnabled,
@@ -21,7 +22,7 @@ import { localePrefix, localeTarget, localeUrl } from '@/lib/i18n/routing';
 import { getI18n, localeHomeHref } from '@/lib/i18n/server';
 import { headerLogoOf, iconsOf, loadStoreBrandAssets } from '@/lib/store-brand-assets';
 import { loadStoreFooter } from '@/lib/store-footer';
-import { loadStoreNavigation, navigationFor } from '@/lib/store-navigation';
+import { loadStoreNavigation } from '@/lib/store-navigation';
 import { loadStoreProfile } from '@/lib/store-profile';
 import '../globals.css';
 
@@ -65,6 +66,13 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
     loadStoreNavigation(locale),
     loadStoreBrandAssets(),
   ]);
+  const { navigation, footerLinks } = customerCareLinks({
+    store,
+    menu,
+    navigation: content.navigation,
+    footerLinks: content.footerLinks,
+    label: dict.customerCare.title,
+  });
   const languages = brand.locales.map((code) => ({
     locale: code,
     name: getDictionary(code).languageName,
@@ -81,7 +89,7 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
             <SiteHeader
               brandName={brand.name}
               logo={headerLogoOf(brandAssets)}
-              navigation={navigationFor(menu, content.navigation)}
+              navigation={navigation}
               labels={dict.header}
               languages={languages}
               signedIn={signedIn}
@@ -94,7 +102,7 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
             <VisitAnalyticsConsent enabled={visitAnalyticsEnabled} />
             <SiteFooter
               brandName={brand.name}
-              links={content.footerLinks}
+              links={footerLinks}
               store={store}
               channels={channels}
               labels={dict.footer}

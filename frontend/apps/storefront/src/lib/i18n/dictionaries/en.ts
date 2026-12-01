@@ -194,6 +194,11 @@ export const en: Dictionary = {
       seconds: '{n} sec',
     },
   },
+  customerCare: {
+    title: 'Customer care',
+    email: 'Email',
+    phone: 'Phone',
+  },
   footer: {
     customerLinks: 'Customer care',
     business: 'Company information',

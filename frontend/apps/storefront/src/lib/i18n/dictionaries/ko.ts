@@ -212,6 +212,11 @@ export const ko = {
       seconds: '{n}초',
     },
   },
+  customerCare: {
+    title: '고객센터',
+    email: '이메일',
+    phone: '전화',
+  },
   footer: {
     customerLinks: '고객 안내',
     business: '사업자 정보',
