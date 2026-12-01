@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.product.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 
 import com.commercefoundry.domainlayer.product.adapter.in.internal.presenter.StockReorderExplanationInternalPresenter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ReorderSnapshotAdapter;
@@ -51,7 +52,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -94,6 +97,7 @@ class StockReorderSnapshotPostgresTest {
     @Autowired private StockReorderExplanationInternalUseCase explanationInput;
     @Autowired private TransactionTemplate transactions;
     @Autowired private DataSource dataSource;
+    @MockitoSpyBean private ReorderSnapshotAdapter snapshotAdapter;
 
     private JdbcTemplate jdbc;
 
@@ -182,6 +186,42 @@ class StockReorderSnapshotPostgresTest {
         assertThat(input.uncertainties()).containsExactly("INCOMING_POSSIBLY_STALE");
         assertThat(explanationInput.getExplanationInput(4L, NOW).incomingQuantity()).isNull();
         assertThatThrownBy(() -> explanationInput.getExplanationInput(1L, NOW.plusNanos(1)))
+            .isInstanceOfSatisfying(StockReorderException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(StockReorderErrorCode.SNAPSHOT_CHANGED));
+    }
+
+    @Test
+    void explanationKeepsTheSelectedGenerationAcrossConcurrentReplacement() throws Exception {
+        assertThat(facade.recalculate(SETTINGS).replaced()).isTrue();
+        Instant oldGeneration = NOW.minusSeconds(1);
+        jdbc.update("update product.reorder_snapshot_state set calculated_at = ?", Timestamp.from(oldGeneration));
+
+        var readingSuggestion = new CountDownLatch(1);
+        var replacementCommitted = new CountDownLatch(1);
+        ReorderSnapshotAdapter spyTarget = AopTestUtils.getUltimateTargetObject(snapshotAdapter);
+        doAnswer(invocation -> {
+            readingSuggestion.countDown();
+            await(replacementCommitted);
+            return invocation.callRealMethod();
+        }).when(spyTarget).findExplanationInput(1L);
+
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var oldRead = pool.submit(() -> explanationInput.getExplanationInput(1L, oldGeneration));
+            try {
+                assertThat(readingSuggestion.await(10, TimeUnit.SECONDS)).isTrue();
+                jdbc.update("update product.stock set available_quantity = 55 where sku_id = 1");
+                assertThat(facade.recalculate(SETTINGS).replaced()).isTrue();
+            } finally {
+                replacementCommitted.countDown();
+            }
+
+            var old = oldRead.get(20, TimeUnit.SECONDS);
+            assertThat(old.calculatedAt()).isEqualTo(oldGeneration);
+            assertThat(old.availableQuantity()).isEqualTo(30);
+        }
+
+        assertThat(explanationInput.getExplanationInput(1L, NOW).availableQuantity()).isEqualTo(55);
+        assertThatThrownBy(() -> explanationInput.getExplanationInput(1L, oldGeneration))
             .isInstanceOfSatisfying(StockReorderException.class,
                 failure -> assertThat(failure.getErrorCode()).isEqualTo(StockReorderErrorCode.SNAPSHOT_CHANGED));
     }
