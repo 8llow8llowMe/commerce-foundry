@@ -62,7 +62,7 @@ export const updatedProductHref = (response: ProductHeaderUpdateResponse) =>
 const saleStatusOf = (code: string): SaleStatusCode =>
   code === 'ON_SALE' ? 'ON_SALE' : 'STOP_SELLING';
 
-/** 상세 → 폼. 상세 설명은 서버가 저장한 원문 그대로다(textarea 에만 넣고 렌더링하지 않는다) */
+/** 상세 → 폼. 폼에는 서버가 저장한 상세 설명 원문을 둔다. 에디터는 별도로 정제한 값을 표시한다 */
 export function headerFormOf(product: AdminProductDetail): ProductHeaderForm {
   return {
     name: product.name,

@@ -15,8 +15,8 @@ import {
 } from '@/lib/product/create';
 import { errorSummary } from '@/lib/product/create-errors';
 import { productDeletedHref } from '@/lib/product/delete';
-import { adminProductPath, type AdminProductDetail } from '@/lib/product/detail';
-import { reloadFailure } from '@/lib/product/section';
+import type { AdminProductDetail } from '@/lib/product/detail';
+import { reloadProductHeaderEdit } from '@/lib/product/load-header-edit';
 import {
   headerFormOf,
   headerRequest,
@@ -28,7 +28,7 @@ import {
   type ProductHeaderForm as Form,
   type ProductHeaderUpdateResponse,
 } from '@/lib/product/update';
-import { DescriptionHtmlField } from './DescriptionHtmlField';
+import { ProductDescriptionEditor } from './ProductDescriptionEditor';
 import { VisibleField } from './VisibleField';
 
 /**
@@ -38,10 +38,21 @@ import { VisibleField } from './VisibleField';
  * 저장하면 상세로 옮기고, 상세 설명을 정리해 저장했으면 상세가 한 번 알린다(`?sanitized=1`).
  * 구역 · 저장 줄의 `data-tour` 는 온보딩 투어(#228 `product-edit-v1`)가 가리키는 앵커다 — 이름을 바꾸면 투어 정의도 같이 바꾼다.
  */
-export function ProductHeaderEditForm({ product }: { product: AdminProductDetail }) {
+export function ProductHeaderEditForm({
+  product,
+  initialDescriptionHtml,
+}: {
+  product: AdminProductDetail;
+  initialDescriptionHtml: string;
+}) {
   const id = useId();
   const router = useRouter();
-  const [base, setBase] = useState(product);
+  const [descriptionSource, setDescriptionSource] = useState({
+    html: initialDescriptionHtml,
+    revision: 0,
+    product,
+  });
+  const base = descriptionSource.product;
   const [form, setForm] = useState<Form>(() => headerFormOf(product));
   const [errors, setErrors] = useState<FormErrors>({});
   const [reload, setReload] = useState(false);
@@ -96,16 +107,25 @@ export function ProductHeaderEditForm({ product }: { product: AdminProductDetail
   const reloadLatest = async () => {
     setBusy('reloading');
     try {
-      const latest = await apiFetch<AdminProductDetail>(adminProductPath(base.productId));
-      setBase(latest);
-      setForm(headerFormOf(latest));
-      setErrors({});
-      setReload(false);
-    } catch (cause) {
-      const failure = reloadFailure(cause);
-      if (failure === 'forbidden') setForbidden(true);
-      else if (failure === 'gone') router.replace(productDeletedHref('gone'));
-      else showErrors({ form: [LOAD_FAILED] }, true);
+      const latest = await reloadProductHeaderEdit(base.productId);
+      if (latest.kind === 'ok') {
+        setDescriptionSource(({ revision }) => ({
+          html: latest.initialDescriptionHtml,
+          revision: revision + 1,
+          product: latest.product,
+        }));
+        setForm(headerFormOf(latest.product));
+        setErrors({});
+        setReload(false);
+      } else if (latest.kind === 'forbidden') {
+        setForbidden(true);
+      } else if (latest.kind === 'gone') {
+        router.replace(productDeletedHref('gone'));
+      } else {
+        showErrors({ form: [LOAD_FAILED] }, true);
+      }
+    } catch {
+      showErrors({ form: [LOAD_FAILED] }, true);
     } finally {
       setBusy(null);
     }
@@ -178,10 +198,13 @@ export function ProductHeaderEditForm({ product }: { product: AdminProductDetail
             onChange={(event) => set({ summary: event.currentTarget.value })}
             errors={errorsOf('summary')}
           />
-          <DescriptionHtmlField
+          <ProductDescriptionEditor
+            key={descriptionSource.revision}
+            initialHtml={descriptionSource.html}
             value={form.descriptionHtml}
             onChange={(descriptionHtml) => set({ descriptionHtml })}
             errors={errorsOf('descriptionHtml')}
+            disabled={busy !== null}
           />
         </div>
         <div className="flex flex-col gap-6" data-tour="product-edit-status">

@@ -34,6 +34,7 @@ import { CategoryFields } from './CategoryFields';
 import { VisibleField } from './VisibleField';
 import { CustomOrderFields } from './CustomOrderFields';
 import { DescriptionHtmlField } from './DescriptionHtmlField';
+import { ProductDescriptionEditor } from './ProductDescriptionEditor';
 import { OptionEditor } from './OptionEditor';
 import { ProductImagesField } from './ProductImagesField';
 import { SkuTable } from './SkuTable';
@@ -60,6 +61,8 @@ type Categories =
  */
 export type ProductCreateFormProps = {
   initialForm?: Form;
+  /** 일반 등록 화면에서 켠다. 초안 적용 폼은 기존 HTML 입력을 사용한다. */
+  richDescription?: boolean;
   /** 서버가 돌려준 칸 오류를 처음부터 보인다(다른 단계에서 난 등록 오류) */
   initialErrors?: FormErrors;
   onFormChange?: (form: Form) => void;
@@ -83,6 +86,7 @@ export type FieldApi = { value: string; write: (value: string) => void };
 
 export function ProductCreateForm({
   initialForm,
+  richDescription = false,
   initialErrors,
   onFormChange,
   onValid,
@@ -318,11 +322,20 @@ export function ProductCreateForm({
             onChange={(event) => set({ summary: event.currentTarget.value })}
             errors={errorsOf('summary')}
           />
-          <DescriptionHtmlField
-            value={form.descriptionHtml}
-            onChange={(descriptionHtml) => set({ descriptionHtml })}
-            errors={errorsOf('descriptionHtml')}
-          />
+          {richDescription ? (
+            <ProductDescriptionEditor
+              value={form.descriptionHtml}
+              onChange={(descriptionHtml) => set({ descriptionHtml })}
+              errors={errorsOf('descriptionHtml')}
+              disabled={saving}
+            />
+          ) : (
+            <DescriptionHtmlField
+              value={form.descriptionHtml}
+              onChange={(descriptionHtml) => set({ descriptionHtml })}
+              errors={errorsOf('descriptionHtml')}
+            />
+          )}
           {fieldExtras?.afterDescription?.({
             value: form.descriptionHtml,
             write: (descriptionHtml) => set({ descriptionHtml }),

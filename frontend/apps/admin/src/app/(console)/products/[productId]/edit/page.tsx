@@ -4,8 +4,7 @@ import { AccessNotice } from '@/components/AccessNotice';
 import { ProductHeaderEditForm } from '@/components/product/ProductHeaderEditForm';
 import { RefreshButton } from '@/components/product/RefreshButton';
 import { LOAD_FAILED } from '@/lib/api-errors';
-import { loadProductDetail } from '@/lib/product/detail';
-import { serverFetch } from '@/lib/server-api';
+import { loadProductHeaderEdit } from '@/lib/product/load-header-edit';
 
 export const metadata: Metadata = { title: '상품 기본 정보 수정' };
 
@@ -15,7 +14,7 @@ export const metadata: Metadata = { title: '상품 기본 정보 수정' };
  */
 export default async function ProductEditPage({ params }: PageProps<'/products/[productId]/edit'>) {
   const { productId } = await params;
-  const loaded = await loadProductDetail(productId, serverFetch);
+  const loaded = await loadProductHeaderEdit(productId);
 
   if (loaded.kind === 'notFound') notFound();
   if (loaded.kind === 'denied') return <AccessNotice denied={loaded.denied} />;
@@ -27,5 +26,10 @@ export default async function ProductEditPage({ params }: PageProps<'/products/[
       </div>
     );
   }
-  return <ProductHeaderEditForm product={loaded.product} />;
+  return (
+    <ProductHeaderEditForm
+      product={loaded.product}
+      initialDescriptionHtml={loaded.initialDescriptionHtml}
+    />
+  );
 }

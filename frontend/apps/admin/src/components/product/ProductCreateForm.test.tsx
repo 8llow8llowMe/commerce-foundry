@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import ProductCreatePage from '@/app/(console)/products/new/page';
 import { emptyProductForm } from '@/lib/product/create';
 import { PRODUCT_NEW_TOUR } from '@/lib/tour/tours';
 import { afterProductCreated, handOffValid, ProductCreateForm } from './ProductCreateForm';
@@ -27,6 +28,17 @@ const render = (loaded: boolean) => {
 };
 
 describe('ProductCreateForm', () => {
+  it('일반 등록 화면에는 서식 편집기를 띄우고 AI 초안 적용에는 HTML 입력을 남긴다', () => {
+    const standalone = renderToStaticMarkup(<ProductCreatePage />);
+    expect(standalone).toContain('contentEditable="false"');
+    expect(standalone).toContain('상세 설명 서식');
+    expect(standalone).not.toContain('상세 설명 HTML (선택)');
+
+    const draftApply = renderToStaticMarkup(<ProductCreateForm onValid={vi.fn()} />);
+    expect(draftApply).not.toContain('contentEditable');
+    expect(draftApply).toContain('상세 설명 HTML (선택)');
+  });
+
   it('카테고리를 불러오면 상품 등록 투어(#228 product-new-v2)가 가리키는 앵커를 모두 한 번씩 정의 순서로 단다', () => {
     const anchors = [...render(true).matchAll(/data-tour="([^"]+)"/g)].map((match) => match[1]);
     // 정의와 폼이 어긋나면 필수 요소가 없어 투어가 시작하지 않는다 — 폼에 없는 앵커 · 정의에 없는 앵커 둘 다 잡는다
