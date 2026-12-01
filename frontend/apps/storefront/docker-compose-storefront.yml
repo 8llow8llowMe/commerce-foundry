@@ -26,6 +26,9 @@ x-storefront-environment: &storefront_environment
   # 방문 분석 수집(#227). 정확히 true 일 때만 켠다(기본 꺼짐). 런타임 키라 재빌드 없이 재시작으로 바뀐다.
   # 켜기 전에 개인정보처리방침 · 운영 동의 정책을 확인하고 BE visit-analytics.enabled 와 같이 켠다(deploy.md 2절)
   VISIT_ANALYTICS_ENABLED: ${VISIT_ANALYTICS_ENABLED:-false}
+  # 회원 상담 위젯과 실시간 갱신(#223). WebSocket 운영 경로·로그 점검 뒤에만 실시간을 켠다.
+  STOREFRONT_SUPPORT_WIDGET_ENABLED: ${STOREFRONT_SUPPORT_WIDGET_ENABLED:-false}
+  STOREFRONT_SUPPORT_REALTIME_ENABLED: ${STOREFRONT_SUPPORT_REALTIME_ENABLED:-false}
 
 x-logging: &default_logging
   driver: json-file

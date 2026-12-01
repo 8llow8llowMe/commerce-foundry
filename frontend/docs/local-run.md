@@ -30,6 +30,8 @@ pnpm install
 회원 대상 미리보기에서 위젯을 다시 열면 진행 중인 대화의 이력이 복원된다.
 종료되거나 해결된 대화의 내역 재진입, 비회원, FAQ, 빠른 문의와 실시간 AI 응답은 후속 범위다.
 
+실시간 갱신을 로컬에서 검증하려면 같은 출처의 `/ws/v1/support` 업그레이드를 개발 게이트웨이로 보내는 앞단과 BE 허용 Origin을 먼저 구성한다. 위젯 플래그와 `STOREFRONT_SUPPORT_REALTIME_ENABLED=true`를 함께 설정한다. 일반 `next dev`에는 WebSocket 중계가 없으므로 앞단이 없는 환경에서는 실시간 플래그를 끄고 수동 새로고침을 사용한다. 운영 조건은 [배포 문서](deploy.md#회원-상담-websocket-223)를 따른다.
+
 ## 3. 실행
 
 ```bash

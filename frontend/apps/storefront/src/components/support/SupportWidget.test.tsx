@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '@/components/auth/SessionProvider';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
+import { announceSessionChange } from '@/lib/auth/session-change';
+import { supportStreamUrl } from '@/lib/support-realtime';
 import { getDictionary } from '@/lib/i18n/dictionaries';
 import { SupportWidget } from './SupportWidget';
 
@@ -42,7 +44,7 @@ function envelope(body: unknown, status = 200, code: string | null = null) {
   );
 }
 
-function render(signedIn = true, locale: 'ko' | 'en' = 'en') {
+function render(signedIn = true, locale: 'ko' | 'en' = 'en', realtime = false) {
   act(() =>
     root.render(
       <LocaleProvider
@@ -51,7 +53,7 @@ function render(signedIn = true, locale: 'ko' | 'en' = 'en') {
         dict={getDictionary(locale)}
       >
         <SessionProvider signedIn={signedIn}>
-          <SupportWidget />
+          <SupportWidget realtime={realtime} />
         </SessionProvider>
       </LocaleProvider>,
     ),
@@ -96,6 +98,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -301,5 +305,354 @@ describe('SupportWidget', () => {
     expect(textInOrder()).toEqual([]);
     expect(container.querySelector('[role=alert]')?.textContent).toBe(labels.signInAgain);
     expect(container.querySelector('a')?.getAttribute('href')).toBe('/login');
+  });
+});
+
+const sockets: FakeSocket[] = [];
+const streamTicket = { ticket: 'A'.repeat(43), path: '/ws/v1/support', expiresInSeconds: 60 };
+
+class FakeSocket {
+  sent: unknown[] = [];
+  close = vi.fn();
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: (event: { code: number }) => void;
+
+  constructor(readonly url: string) {
+    sockets.push(this);
+  }
+
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+
+  frame(type: string, fields?: object) {
+    this.onmessage?.({ data: JSON.stringify({ type, ...fields }) });
+  }
+}
+
+function page(nextCursor: number, messages: ReturnType<typeof message>[] = []) {
+  return envelope({ messages, hasNext: false, nextCursor, lastSeq: nextCursor });
+}
+
+function setDraft(value: string) {
+  const input = container.querySelector('textarea')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+      input,
+      value,
+    );
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function advance(ms: number) {
+  await act(async () => vi.advanceTimersByTimeAsync(ms));
+}
+
+function ticketUrls() {
+  return request.mock.calls.filter(([url]) => String(url).endsWith('/stream-tickets'));
+}
+
+describe('SupportWidget live updates', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  });
+
+  async function open() {
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'Old')]))
+      .mockResolvedValueOnce(envelope(streamTicket));
+    render(true, 'en', true);
+    await click(labels.title);
+    expect(ticketUrls()[0]?.[1]).toMatchObject({ method: 'POST', cache: 'no-store' });
+    const socket = sockets[0]!;
+    act(() => socket.onopen?.());
+    return socket;
+  }
+
+  it('현재 인증의 REST로 최신 상담원 답장을 읽고, 재접속에서 커서와 미확정 송신 키를 보존한다', async () => {
+    const socket = await open();
+    expect(socket.sent).toEqual([{ type: 'subscribe', afterSeq: 1 }]);
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(2, [message(2, 'AGENT', 'Verified reply')]));
+    act(() => {
+      socket.frame('snapshot', { conversation: conversation('WAITING_AGENT'), messages: [] });
+      socket.frame('message.created', { message: message(99, 'AGENT', 'Ignored content') });
+      socket.frame('conversation.status.changed', { status: 'CLOSED' });
+    });
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(textInOrder()).toEqual(['YouOld', 'Support agentVerified reply']);
+    expect(container.textContent).toContain(labels.connected);
+    expect(container.querySelector('p[role="status"].sr-only')?.textContent).toBe(
+      labels.newAgentReply,
+    );
+
+    setDraft('Retry me');
+    request.mockRejectedValueOnce(new TypeError('connection interrupted'));
+    await click(labels.send);
+    const firstSend = request.mock.calls.at(-1)?.[1];
+    const retryTicket = { ...streamTicket, ticket: 'B'.repeat(43) };
+    request.mockResolvedValueOnce(envelope(retryTicket));
+    act(() => socket.onclose?.({ code: 1001 }));
+    await advance(1500);
+    expect(ticketUrls()).toHaveLength(2);
+    const next = sockets[1]!;
+    expect(new URL(next.url).searchParams.get('ticket')).toBe(retryTicket.ticket);
+    act(() => next.onopen?.());
+    expect(next.sent).toEqual([{ type: 'subscribe', afterSeq: 2 }]);
+
+    const stored = message(4, 'CUSTOMER', 'Retry me');
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(
+        envelope({
+          messages: [message(3, 'AGENT', 'Missing reply')],
+          hasNext: true,
+          nextCursor: 3,
+          lastSeq: 4,
+        }),
+      )
+      .mockResolvedValueOnce(page(4, [stored]))
+      .mockResolvedValueOnce(envelope(stored));
+    act(() => {
+      socket.frame('message.created');
+      next.frame('snapshot', { truncated: true });
+    });
+    await advance(100);
+    expect(request.mock.calls.slice(-2).map(([url]) => url)).toEqual([
+      `${path}/123/messages?cursor=2`,
+      `${path}/123/messages?cursor=3`,
+    ]);
+    expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(4);
+    await click(labels.send);
+    const retry = request.mock.calls.at(-1)?.[1];
+    expect(new Headers(retry?.headers).get('idempotency-key')).toBe(
+      new Headers(firstSend?.headers).get('idempotency-key'),
+    );
+    expect(retry?.body).toBe(firstSend?.body);
+    expect(textInOrder()).toEqual([
+      'YouOld',
+      'Support agentVerified reply',
+      'Support agentMissing reply',
+      'YouRetry me',
+    ]);
+  });
+
+  it('탭이 돌아오면 이전 이력을 숨긴 상태로 소유권을 확인하고 잃었으면 새 티켓을 받지 않는다', async () => {
+    const socket = await open();
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    expect(textInOrder()).toEqual([]);
+    request
+      .mockResolvedValueOnce(envelope(null, 404, 'SUPPORT_010'))
+      .mockResolvedValueOnce(page(1));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance(0);
+    act(() => socket.frame('snapshot', { messages: [message(2, 'AGENT', 'Stale')] }));
+    await advance(1500);
+    expect(ticketUrls()).toHaveLength(1);
+    expect(container.textContent).toContain(labels.noAccess);
+    expect(textInOrder()).toEqual([]);
+  });
+
+  it('티켓 발급 제한은 Retry-After를 지키고 정책이 반복 거절하면 수동 조회만 남긴다', async () => {
+    const limited = envelope(null, 429, 'TOO_MANY_REQUESTS');
+    limited.headers.set('Retry-After', '5');
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(0))
+      .mockResolvedValueOnce(limited)
+      .mockResolvedValueOnce(envelope(streamTicket))
+      .mockResolvedValueOnce(envelope({ ...streamTicket, ticket: 'C'.repeat(43) }));
+    render(true, 'en', true);
+    await click(labels.title);
+    await advance(4999);
+    expect(ticketUrls()).toHaveLength(1);
+    await advance(1);
+    expect(ticketUrls()).toHaveLength(2);
+    act(() => sockets[0]?.onclose?.({ code: 1008 }));
+    await advance(3000);
+    expect(ticketUrls()).toHaveLength(3);
+    act(() => sockets[1]?.onclose?.({ code: 1008 }));
+    await advance(60_000);
+    expect(ticketUrls()).toHaveLength(3);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [message(1, 'AGENT', 'Manual reply')]));
+    await click(labels.refresh);
+    await advance(0);
+    expect(textInOrder()).toEqual(['Support agentManual reply']);
+  });
+
+  it('티켓 요청 응답이 오지 않으면 중단하고 새 티켓을 요청한다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(0))
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+              once: true,
+            });
+          }),
+      )
+      .mockResolvedValueOnce(envelope(streamTicket));
+    render(true, 'en', true);
+    await click(labels.title);
+    const first = ticketUrls()[0]?.[1]?.signal;
+    await advance(15_000);
+    expect(first?.aborted).toBe(true);
+    expect(sockets).toHaveLength(0);
+    await advance(1000);
+    expect(ticketUrls()).toHaveLength(2);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('재접속 한도를 넘겼어도 온라인으로 돌아오면 현 세션 확인 후 새 티켓으로 연결한다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    let socket = await open();
+    for (const delay of [1000, 2000, 4000, 8000]) {
+      request.mockResolvedValueOnce(envelope(streamTicket));
+      act(() => socket.onclose?.({ code: 1006 }));
+      await advance(delay);
+      socket = sockets.at(-1)!;
+    }
+    act(() => socket.onclose?.({ code: 1006 }));
+    expect(ticketUrls()).toHaveLength(5);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(2, [message(2, 'AGENT', 'Recovered reply')]))
+      .mockResolvedValueOnce(envelope({ ...streamTicket, ticket: 'D'.repeat(43) }));
+    act(() => window.dispatchEvent(new Event('online')));
+    await advance(0);
+    expect(ticketUrls()).toHaveLength(6);
+    const recovered = sockets.at(-1)!;
+    act(() => recovered.onopen?.());
+    expect(recovered.sent).toEqual([{ type: 'subscribe', afterSeq: 2 }]);
+    expect(textInOrder()).toEqual(['YouOld', 'Support agentRecovered reply']);
+  });
+
+  it('조회 중 한 요청이 제한되면 나머지를 중단하고 알림 폭주에도 Retry-After를 지킨다', async () => {
+    const socket = await open();
+    const limited = envelope(null, 429, 'TOO_MANY_REQUESTS');
+    limited.headers.set('Retry-After', '5');
+    request.mockResolvedValueOnce(limited).mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    const sibling = request.mock.calls.at(-1)?.[1]?.signal;
+    expect(sibling?.aborted).toBe(true);
+    act(() => socket.frame('message.created'));
+    await advance(4999);
+    expect(request).toHaveBeenCalledTimes(5);
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(1));
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(7);
+  });
+
+  it('다른 창의 계정 변경 시작으로 이전 상담을 닫고 완료 신호가 유실돼도 새 진입을 허용한다', async () => {
+    const channels: EventTarget[] = [];
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class extends EventTarget {
+        constructor() {
+          super();
+          channels.push(this);
+        }
+        close() {}
+        postMessage() {}
+      },
+    );
+    const socket = await open();
+    act(() => channels[0]?.dispatchEvent(new MessageEvent('message', { data: 'changing' })));
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    expect(textInOrder()).toEqual([]);
+    expect(container.querySelector('dialog')).toBeNull();
+    await advance(29_999);
+    expect(container.querySelector('dialog')).toBeNull();
+    expect(ticketUrls()).toHaveLength(1);
+    await advance(1);
+    expect(container.querySelector('dialog')?.open).toBe(false);
+    request
+      .mockResolvedValueOnce(envelope({ ...conversation('HUMAN_ACTIVE'), id: '456' }))
+      .mockResolvedValueOnce(page(0))
+      .mockResolvedValueOnce(envelope(streamTicket));
+    render(true, 'en', true);
+    await click(labels.title);
+    expect(String(ticketUrls().at(-1)?.[0])).toContain('/456/stream-tickets');
+    expect(textInOrder()).toEqual([]);
+  });
+
+  it('로그인 상태가 유지된 계정 교체와 로그아웃에서 늦은 티켓·소켓을 폐기한다', async () => {
+    const socket = await open();
+    act(() => announceSessionChange());
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    expect(textInOrder()).toEqual([]);
+
+    let resolveTicket: (response: Response) => void = () => {};
+    request
+      .mockResolvedValueOnce(envelope({ ...conversation('HUMAN_ACTIVE'), id: '456' }))
+      .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'New account')]))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveTicket = resolve;
+          }),
+      );
+    render(true, 'en', true);
+    await click(labels.title);
+    expect(textInOrder()).toEqual(['YouNew account']);
+    const pending = ticketUrls().at(-1)?.[1]?.signal;
+    act(() => announceSessionChange('changing'));
+    expect(container.querySelector('dialog')).toBeNull();
+    expect(textInOrder()).toEqual([]);
+    expect(pending?.aborted).toBe(true);
+    await act(async () => resolveTicket(envelope(streamTicket)));
+    expect(sockets).toHaveLength(1);
+    act(() => announceSessionChange());
+    expect(container.querySelector('dialog')?.open).toBe(false);
+    render(false, 'en', true);
+    act(() => announceSessionChange());
+    expect(container.querySelector('dialog')).toBeNull();
+  });
+});
+
+describe('supportStreamUrl', () => {
+  it('현재 출처의 고정 WSS 경로와 계약상 티켓 쿼리만 사용한다', () => {
+    const url = new URL(supportStreamUrl('https://shop.example', streamTicket));
+    expect(url.origin).toBe('wss://shop.example');
+    expect(url.pathname).toBe('/ws/v1/support');
+    expect([...url.searchParams]).toEqual([['ticket', streamTicket.ticket]]);
+    expect(() =>
+      supportStreamUrl('https://shop.example', { ...streamTicket, path: '//external.example' }),
+    ).toThrow();
+    expect(() =>
+      supportStreamUrl('https://shop.example', { ...streamTicket, ticket: 'exposed#extra' }),
+    ).toThrow();
+    expect(() =>
+      supportStreamUrl('https://shop.example', { ...streamTicket, expiresInSeconds: 0 }),
+    ).toThrow();
+    expect(() => supportStreamUrl('http://shop.example', streamTicket)).toThrow();
   });
 });

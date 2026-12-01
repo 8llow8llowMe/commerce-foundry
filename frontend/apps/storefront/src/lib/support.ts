@@ -2,6 +2,33 @@ import { ApiError, apiFetch } from '@cf/api-client';
 
 const conversationsPath = '/api/v1/support/conversations';
 
+export async function withSupportRequest<T>(
+  parent: AbortSignal,
+  request: (signal: AbortSignal) => Promise<T>,
+  timeoutMs?: number,
+): Promise<T> {
+  parent.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(parent.reason);
+  parent.addEventListener('abort', cancel, { once: true });
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(
+          () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
+          timeoutMs,
+        );
+  try {
+    const result = await request(controller.signal);
+    controller.signal.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    parent.removeEventListener('abort', cancel);
+    controller.abort();
+  }
+}
+
 export type SupportConversation = { id: string; status: string };
 export type SupportMessage = { seq: number; authorType: string; content: string };
 type MessagePage = {
@@ -10,6 +37,16 @@ type MessagePage = {
   nextCursor: number;
   lastSeq: number;
 };
+
+export type SupportStreamTicket = { ticket: string; path: string; expiresInSeconds: number };
+
+export function getSupportStreamTicket(id: string, signal: AbortSignal) {
+  return apiFetch<SupportStreamTicket>(`${conversationPath(id)}/stream-tickets`, {
+    method: 'POST',
+    cache: 'no-store',
+    signal,
+  });
+}
 
 function conversationPath(id: string) {
   return `${conversationsPath}/${encodeURIComponent(id)}`;

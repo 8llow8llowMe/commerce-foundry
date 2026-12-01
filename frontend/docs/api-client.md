@@ -42,6 +42,8 @@
 | `rateLimited` | 429 (`GATEWAY_006` 등 요청 제한) | 안내 + 같은 버튼을 `retryAfterSec` 동안 막는다 (§3-1). 자동 재시도 금지 |
 | `server` | 그 밖 | `message` 표시 |
 
+회원 상담의 연결용 1회 티켓 발급(#223)은 예외다. 소켓을 다시 열 때마다 `Retry-After`와 제한된 백오프를 지켜 발급하되, 메시지 송신과 이관 요청은 자동으로 재전송하지 않는다.
+
 - `message` 는 서버 `resultMessage` 가 있으면 그것, 없으면 kind 별 기본 문구다.
   단 서버 문구가 기술 용어인 공통 코드(`TECHNICAL_MESSAGE_CODES` — 경로 없음 `COMMON_001` · `GATEWAY_001` · `BFF_001`,
   `COMMON_002` 메서드 · `COMMON_003` 본문 형식)는 kind 기본 문구로 바꾼다(#902). `code` 는 그대로라 코드 판정은 영향이 없다.

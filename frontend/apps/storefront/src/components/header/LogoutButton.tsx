@@ -4,6 +4,7 @@ import { apiFetch } from '@cf/api-client';
 import { useRouter } from 'next/navigation';
 import { useState, type ReactNode } from 'react';
 import { useLocalizedHref } from '@/components/i18n/LocaleProvider';
+import { announceSessionChange } from '@/lib/auth/session-change';
 
 /**
  * BFF `POST /api/v1/auth/logout` 은 서버 결과와 무관하게 쿠키를 지우고 200 이다. 요청이 아예 실패해도(연결 끊김)
@@ -25,6 +26,7 @@ export function LogoutButton({
   const onClick = async () => {
     if (pending) return;
     setPending(true);
+    announceSessionChange('changing');
     try {
       await apiFetch<null>('/api/v1/auth/logout', { method: 'POST' });
       onDone?.();
@@ -32,6 +34,7 @@ export function LogoutButton({
     } catch {
       // 아래 refresh 로 실제 상태를 다시 읽는다
     } finally {
+      announceSessionChange();
       router.refresh();
       setPending(false);
     }

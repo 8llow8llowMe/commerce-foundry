@@ -1,10 +1,11 @@
 'use client';
 
-import { ApiError, createIdempotencyKey } from '@cf/api-client';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { createIdempotencyKey, type ApiError } from '@cf/api-client';
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
 import { useSignedIn } from '@/components/auth/SessionProvider';
 import { Link } from '@/components/i18n/Link';
 import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
+import { watchSessionChanges } from '@/lib/auth/session-change';
 import {
   changeSupportHandoff,
   getSupportConversation,
@@ -12,9 +13,11 @@ import {
   mergeSupportMessages,
   openSupportConversation,
   sendSupportMessage,
+  withSupportRequest,
   type SupportConversation,
   type SupportMessage,
 } from '@/lib/support';
+import { isSupportAccessError, startSupportRealtime } from '@/lib/support-realtime';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { SupportMessages, SupportStatus } from './SupportMessages';
 
@@ -30,37 +33,136 @@ type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited';
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
 const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disabled:opacity-50';
 
-export function SupportWidget() {
-  return useSignedIn() ? <MemberSupportWidget /> : null;
+export function SupportWidget({ realtime = false }: { realtime?: boolean }) {
+  const signedIn = useSignedIn();
+  const [session, setSession] = useState({ version: 0, changing: false });
+  useEffect(() => {
+    let release: ReturnType<typeof setTimeout> | undefined;
+    const stop = watchSessionChanges((change) => {
+      clearTimeout(release);
+      setSession(({ version }) => ({ version: version + 1, changing: change === 'changing' }));
+      if (change === 'changing') {
+        // 전환 탭이 닫혀 완료 알림이 사라져도, 다음 열기는 소유 확인부터 시작한다.
+        release = setTimeout(() => {
+          setSession(({ version }) => ({ version, changing: false }));
+        }, 30_000);
+      }
+    });
+    return () => {
+      clearTimeout(release);
+      stop();
+    };
+  }, []);
+  return signedIn && !session.changing ? (
+    <MemberSupportWidget key={session.version} realtime={realtime} />
+  ) : null;
 }
 
-function MemberSupportWidget() {
+function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const locale = useLocale();
   const labels = useDictionary().support;
   const dialogId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
   const operation = useRef<AbortController | null>(null);
+  const live = useRef<ReturnType<typeof startSupportRealtime> | null>(null);
+  const threadRef = useRef<Thread | null>(null);
+  const statusRevision = useRef(0);
   const cooldown = useRetryCooldown();
   const attempt = useRef<SendAttempt | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
+  const [suspended, setSuspended] = useState(false);
+  const [connection, setConnection] = useState<'connecting' | 'live' | 'fallback'>('connecting');
   const [draft, setDraft] = useState('');
+  const [latestReply, setLatestReply] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorLabel | null>(null);
 
   useEffect(() => () => operation.current?.abort(), []);
 
-  const messageCount = thread?.messages.length ?? 0;
+  const visibleThread = suspended ? null : thread;
+  const messageCount = visibleThread?.messages.length ?? 0;
   useEffect(() => {
     const scroll = messageScroll.current;
     if (messageCount > 0 && scroll) scroll.scrollTop = scroll.scrollHeight;
   }, [messageCount]);
 
+  function updateThread(next: Thread | null) {
+    threadRef.current = next;
+    setThread(next);
+    if (next === null) setLatestReply(null);
+  }
+
   function clearThread() {
-    setThread(null);
+    updateThread(null);
     setDraft('');
     attempt.current = null;
   }
+
+  function abortOperation() {
+    operation.current?.abort();
+    operation.current = null;
+    setBusy(false);
+  }
+
+  function showAccessError(error: ApiError) {
+    live.current?.stop();
+    abortOperation();
+    clearThread();
+    setSuspended(false);
+    setError(error.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
+  }
+
+  async function syncThread(id: string, signal: AbortSignal) {
+    const current = threadRef.current;
+    if (current?.conversation.id !== id) return;
+    const revision = statusRevision.current;
+    const [conversation, history] = await withSupportRequest(signal, (batchSignal) =>
+      Promise.all([
+        getSupportConversation(id, batchSignal),
+        getSupportMessages(id, current.cursor, batchSignal),
+      ]),
+    );
+    signal.throwIfAborted();
+    const latest = threadRef.current;
+    if (latest?.conversation.id !== id) return;
+    const newReply = history.messages.findLast(
+      (message) => message.seq > latest.cursor && message.authorType === 'AGENT',
+    );
+    if (newReply) setLatestReply(newReply.seq);
+    updateThread({
+      conversation: revision === statusRevision.current ? conversation : latest.conversation,
+      messages: mergeSupportMessages(latest.messages, history.messages),
+      cursor: Math.max(latest.cursor, history.cursor),
+    });
+  }
+
+  const onAccessLost = useEffectEvent(showAccessError);
+  const syncLive = useEffectEvent(syncThread);
+  const id = thread?.conversation.id;
+  useEffect(() => {
+    if (!realtime || !id) return;
+    const controller = startSupportRealtime({
+      conversationId: id,
+      cursor: () => threadRef.current?.cursor ?? 0,
+      sync: (signal) => syncLive(id, signal),
+      onAccessLost: (error) => onAccessLost(error),
+      onSuspended: (next) => {
+        if (next) {
+          operation.current?.abort();
+          operation.current = null;
+          setBusy(false);
+        }
+        setSuspended(next);
+      },
+      onConnection: setConnection,
+    });
+    live.current = controller;
+    return () => {
+      controller.stop();
+      live.current = null;
+    };
+  }, [id, realtime]);
 
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (operation.current) return;
@@ -72,12 +174,8 @@ function MemberSupportWidget() {
       await work(controller.signal);
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (
-        cause instanceof ApiError &&
-        (cause.kind === 'unauthorized' || cause.kind === 'forbidden' || cause.kind === 'notFound')
-      ) {
-        clearThread();
-        setError(cause.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
+      if (isSupportAccessError(cause)) {
+        showAccessError(cause);
       } else {
         setError(cooldown.startFrom(cause) ? 'rateLimited' : 'tryAgain');
       }
@@ -104,7 +202,7 @@ function MemberSupportWidget() {
         setDraft('');
       }
       setDraft(attempt.current?.content ?? '');
-      setThread({
+      updateThread({
         conversation,
         messages: mergeSupportMessages([], history.messages),
         cursor: history.cursor,
@@ -115,43 +213,37 @@ function MemberSupportWidget() {
   function show() {
     dialog.current?.showModal();
     // 보관된 상세를 먼저 그리지 않고 현재 세션으로 소유 검사를 다시 거친다.
-    setThread(null);
+    updateThread(null);
+    setSuspended(false);
+    setConnection('connecting');
     open();
   }
 
   function onClose() {
     if (dialog.current?.open) return;
-    operation.current?.abort();
-    operation.current = null;
-    setThread(null);
+    live.current?.stop();
+    abortOperation();
+    updateThread(null);
     setDraft('');
-    setBusy(false);
+    setSuspended(false);
     setError(null);
   }
 
   function refresh() {
-    if (!thread) return;
-    const { conversation, cursor, messages } = thread;
-    void run(async (signal) => {
-      const [latest, history] = await Promise.all([
-        getSupportConversation(conversation.id, signal),
-        getSupportMessages(conversation.id, cursor, signal),
-      ]);
-      signal.throwIfAborted();
-      setThread({
-        conversation: latest,
-        messages: mergeSupportMessages(messages, history.messages),
-        cursor: history.cursor,
-      });
-    });
+    if (live.current) {
+      live.current.sync();
+      return;
+    }
+    if (id) void run((signal) => syncThread(id, signal));
   }
 
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const content = draft.trim();
-    if (!thread || !content || writesDisabled || !canSend(thread.conversation.status)) return;
+    if (!visibleThread || !content || writesDisabled || !canSend(visibleThread.conversation.status))
+      return;
     void run(async (signal) => {
-      const id = thread.conversation.id;
+      const id = visibleThread.conversation.id;
       const previous = attempt.current;
       const current =
         previous?.id === id && previous.content === content
@@ -161,22 +253,32 @@ function MemberSupportWidget() {
       const message = await sendSupportMessage(id, content, current.key, signal);
       signal.throwIfAborted();
       // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
-      setThread({ ...thread, messages: mergeSupportMessages(thread.messages, [message]) });
+      const latest = threadRef.current;
+      if (latest?.conversation.id !== id) return;
+      updateThread({ ...latest, messages: mergeSupportMessages(latest.messages, [message]) });
       setDraft('');
       attempt.current = null;
     });
   }
 
   function handoff(cancel: boolean) {
-    if (!thread || writesDisabled) return;
+    if (!visibleThread || writesDisabled) return;
     void run(async (signal) => {
-      const conversation = await changeSupportHandoff(thread.conversation.id, cancel, signal);
+      const conversation = await changeSupportHandoff(
+        visibleThread.conversation.id,
+        cancel,
+        signal,
+      );
       signal.throwIfAborted();
-      setThread({ ...thread, conversation });
+      const latest = threadRef.current;
+      if (latest?.conversation.id !== conversation.id) return;
+      statusRevision.current += 1;
+      updateThread({ ...latest, conversation });
+      live.current?.sync();
     });
   }
 
-  const status = thread?.conversation.status;
+  const status = visibleThread?.conversation.status;
   const writesDisabled = busy || cooldown.coolingDown;
   return (
     <>
@@ -206,8 +308,23 @@ function MemberSupportWidget() {
             </button>
           </header>
           {status && <SupportStatus status={status} labels={labels} />}
+          <p role="status" className="sr-only">
+            {visibleThread && latestReply !== null && (
+              <span key={latestReply}>{labels.newAgentReply}</span>
+            )}
+          </p>
+          {realtime && thread && connection !== 'live' && (
+            <p role="status" className="px-4 py-2 text-sm text-muted-fg">
+              {connection === 'connecting' ? labels.reconnecting : labels.realtimeUnavailable}
+            </p>
+          )}
+          {suspended && connection === 'fallback' && (
+            <button type="button" className={actionClass} onClick={refresh}>
+              {labels.retry}
+            </button>
+          )}
           <div ref={messageScroll} className="min-h-0 overflow-y-auto">
-            {thread && <SupportMessages messages={thread.messages} labels={labels} />}
+            {visibleThread && <SupportMessages messages={visibleThread.messages} labels={labels} />}
             {busy && (
               <p role="status" className="px-4 py-3 text-sm text-muted-fg">
                 {labels.loading}
@@ -234,7 +351,7 @@ function MemberSupportWidget() {
               </button>
             )}
           </div>
-          {thread && (
+          {visibleThread && (
             <div className="border-t border-border px-4 py-3">
               <div className="flex flex-wrap items-center gap-x-2">
                 <button type="button" className={actionClass} disabled={busy} onClick={refresh}>

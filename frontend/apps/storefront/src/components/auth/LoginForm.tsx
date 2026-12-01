@@ -8,6 +8,7 @@ import { useDictionary, useLocalizedHref } from '@/components/i18n/LocaleProvide
 import { Link } from '@/components/i18n/Link';
 import { SocialLoginButtons } from './SocialLoginButtons';
 import { rateLimitTextOf } from '@/lib/auth/rate-limit';
+import { withSessionChange } from '@/lib/auth/session-change';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 
@@ -46,13 +47,15 @@ export function LoginForm({
     setSubmitting(true);
     setErrors(NO_ERRORS);
     try {
-      await apiFetch<null>('/api/v1/auth/login', {
-        method: 'POST',
-        json: {
-          email: String(data.get('email') ?? ''),
-          password: String(data.get('password') ?? ''),
-        },
-      });
+      await withSessionChange(() =>
+        apiFetch<null>('/api/v1/auth/login', {
+          method: 'POST',
+          json: {
+            email: String(data.get('email') ?? ''),
+            password: String(data.get('password') ?? ''),
+          },
+        }),
+      );
       router.replace(localize(returnPath));
       router.refresh();
     } catch (cause) {

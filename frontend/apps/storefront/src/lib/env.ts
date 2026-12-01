@@ -43,3 +43,6 @@ export const visitAnalyticsEnabled = isFlagOn(process.env.VISIT_ANALYTICS_ENABLE
 
 /** 서버 런타임 플래그. 회원 고객 상담 위젯의 기본값은 꺼짐이다. */
 export const supportWidgetEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_WIDGET_ENABLED);
+
+/** 지원 WebSocket 앞단이 준비된 환경에서만 켠다. */
+export const supportRealtimeEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_REALTIME_ENABLED);
