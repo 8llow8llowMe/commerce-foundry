@@ -102,6 +102,7 @@ const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: AdminRe
   ['/orders', 'ORDER_READ'],
   ['/claims', 'ORDER_READ'],
   ['/payments', 'SETTLEMENT_READ'],
+  ['/settlements', 'SETTLEMENT_READ'],
   ['/shipping-policies', 'FULFILLMENT_READ'],
   ['/picking', 'FULFILLMENT_READ'],
   ['/members', 'CS_READ'],

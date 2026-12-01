@@ -1,0 +1,153 @@
+'use client';
+
+import { Button } from '@cf/ui';
+import { AccessNotice } from '@/components/AccessNotice';
+import { LOAD_FAILED } from '@/lib/api-errors';
+import { useReportRead } from '@/lib/sales-report/use-report-read';
+import { isMismatchPage, isSettlementDays } from '@/lib/settlement/model';
+import {
+  MISMATCH_STATUSES,
+  MISMATCH_TYPES,
+  SETTLEMENT_HREF,
+  settlementDaysPath,
+  settlementMismatchesPath,
+  settlementPeriodError,
+  type SettlementQuery,
+} from '@/lib/settlement/query';
+import { MismatchRows, SettlementDayRows } from './SettlementRows';
+
+const input = 'rounded-md border border-border bg-bg px-2 py-1.5 text-fg';
+
+export function SettlementView({
+  query,
+  latestDate,
+}: {
+  query: SettlementQuery;
+  latestDate: string;
+}) {
+  const error = settlementPeriodError(query, latestDate);
+  return (
+    <div className="flex max-w-7xl flex-col gap-6">
+      <h1 className="text-xl font-semibold">정산 조회</h1>
+      <form action={SETTLEMENT_HREF} method="get" className="space-y-3" aria-label="정산 조회 조건">
+        <p className="text-sm text-muted-fg">
+          매출일 기준으로 시작일과 종료일을 포함해 조회합니다. 한국 시간 기준 어제까지 최대 92일을
+          선택할 수 있습니다.
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="grid gap-1 text-sm">
+            시작일
+            <input
+              key={query.from}
+              type="date"
+              name="from"
+              max={latestDate}
+              required
+              defaultValue={query.from}
+              className={input}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            종료일
+            <input
+              key={query.to}
+              type="date"
+              name="to"
+              max={latestDate}
+              required
+              defaultValue={query.to}
+              className={input}
+            />
+          </label>
+          <label className="grid gap-1 text-sm">
+            처리 상태
+            <select key={query.status} name="status" defaultValue={query.status} className={input}>
+              <option value="">전체 상태</option>
+              {Object.entries(MISMATCH_STATUSES).map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm">
+            불일치 종류
+            <select key={query.type} name="type" defaultValue={query.type} className={input}>
+              <option value="">전체 종류</option>
+              {Object.entries(MISMATCH_TYPES).map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button type="submit">조회</Button>
+        </div>
+      </form>
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : (
+        <SettlementResults query={query} />
+      )}
+    </div>
+  );
+}
+
+function SettlementResults({ query }: { query: SettlementQuery }) {
+  const days = useReportRead(settlementDaysPath(query));
+  const mismatches = useReportRead(settlementMismatchesPath(query));
+  const denied = [days.state, mismatches.state].find((state) => state?.kind === 'denied');
+  if (denied?.kind === 'denied') return <AccessNotice denied={denied.denied} />;
+
+  return (
+    <>
+      <section aria-labelledby="settlement-days">
+        <h2 id="settlement-days" className="text-lg font-semibold">
+          일별 정산 요약
+        </h2>
+        <p className="mt-1 text-sm text-muted-fg">지급 금액은 매출일별 최근 수집분입니다.</p>
+        {!days.state ? (
+          <Loading />
+        ) : days.state.kind === 'ready' && isSettlementDays(days.state.data) ? (
+          <SettlementDayRows days={days.state.data} query={query} />
+        ) : (
+          <Failed retry={days.reload} />
+        )}
+      </section>
+      <section aria-labelledby="settlement-mismatches">
+        <h2 id="settlement-mismatches" className="text-lg font-semibold">
+          대사 불일치
+        </h2>
+        <p className="mt-1 text-sm text-muted-fg">기간은 처음 발견한 대사의 매출일에 적용됩니다.</p>
+        {!mismatches.state ? (
+          <Loading />
+        ) : mismatches.state.kind === 'ready' && isMismatchPage(mismatches.state.data) ? (
+          <MismatchRows page={mismatches.state.data} query={query} />
+        ) : (
+          <Failed retry={mismatches.reload} />
+        )}
+      </section>
+    </>
+  );
+}
+
+function Loading() {
+  return (
+    <p role="status" className="mt-3 text-sm text-muted-fg">
+      불러오는 중…
+    </p>
+  );
+}
+
+function Failed({ retry }: { retry: () => void }) {
+  return (
+    <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+      <p className="text-danger">{LOAD_FAILED}</p>
+      <Button variant="secondary" onClick={retry}>
+        다시 조회
+      </Button>
+    </div>
+  );
+}

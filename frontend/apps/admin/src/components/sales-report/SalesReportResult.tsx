@@ -1,4 +1,4 @@
-import { formatMoney } from '@cf/api-client';
+import { formatAdminMoney } from '@/lib/admin-money';
 import type { ReportContent, ReportCurrency } from '@/lib/sales-report/report';
 
 const number = new Intl.NumberFormat('ko-KR');
@@ -56,16 +56,8 @@ export function SalesReportResult({ content }: { content: ReportContent }) {
 
 function CurrencyResult({ section }: { section: ReportCurrency }) {
   const { currency, totals, comparison } = section;
-  const money = (amount: number | null) => {
-    if (amount === null) return '—';
-    // Above this magnitude, dividing USD cents by 100 can round by a full cent.
-    if (currency === 'USD' && Math.abs(amount) >= 100 * 2 ** 46) {
-      const cents = amount % 100;
-      const wholeDollars = formatMoney({ amount: amount - cents, currency });
-      return wholeDollars.replace(/\.00$/, `.${String(Math.abs(cents)).padStart(2, '0')}`);
-    }
-    return formatMoney({ amount, currency });
-  };
+  const money = (amount: number | null) =>
+    amount === null ? '—' : formatAdminMoney({ amount, currency });
   const metrics = [
     ['순매출', money(totals.netAmount)],
     ['결제 금액', money(totals.grossAmount)],

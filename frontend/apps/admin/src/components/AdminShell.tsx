@@ -30,6 +30,7 @@ const NAV: NavGroup[] = [
     items: [
       { label: '주문 목록', href: '/orders' },
       { label: '결제 확인', href: '/payments' },
+      { label: '정산 조회', href: '/settlements' },
       { label: '클레임', href: '/claims' },
     ],
   },
