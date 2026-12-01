@@ -23,6 +23,7 @@ vi.mock('next/link', () => ({
     </a>
   ),
 }));
+vi.mock('./VisitBreakdowns', () => ({ VisitBreakdowns: () => null }));
 const loads = vi.hoisted(() => ({ loadTopProducts: vi.fn(), loadDailyViews: vi.fn() }));
 vi.mock('@/lib/analytics/load', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/analytics/load')>()),

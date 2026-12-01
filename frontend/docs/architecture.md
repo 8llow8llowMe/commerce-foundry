@@ -1525,7 +1525,7 @@ operations-service `/api/v1/admin/store/brand-assets`(계약 정본 `backend/doc
 
 ### 방문 분석 (`/analytics`, #227 · BE #226)
 
-메뉴 `분석 > 방문 분석`. 스토어프론트가 모은 상품 상세 조회(§12)를 기간별로 본다. 계약 정본은 `backend/docs/visit-analytics.md` "#227 소비 계약" —
+메뉴 `분석 > 방문 분석`. 스토어프론트가 모은 상품 상세 조회와 방문 요약·유입(§12)을 기간별로 본다. 계약 정본은 `backend/docs/visit-analytics.md` "#227 소비 계약" —
 `GET /api/v1/admin/analytics/products/top?from=&to=`(`[{productId, views}]`, 최대 20개, 조회수 내림차순) ·
 `GET .../products/{productId}/daily?from=&to=`(`[{day, views}]`, 날짜 오름차순, **0 인 날은 빠진다**). 코드는 `lib/analytics/`(기간 `period.ts` · 순위 · 추이 계산 `series.ts` ·
 읽기 `load.ts` · 상품 이름 `product-names.ts`), 화면은 `components/analytics/` 다.
@@ -1552,7 +1552,10 @@ operations-service `/api/v1/admin/store/brand-assets`(계약 정본 `backend/doc
   "표로 보기" 가 날짜 · 조회수 표로 바꾸며, 상품 · 기간을 바꿔도 유지된다(상태는 `VisitAnalytics` 가 든다). 위에 합계 · 일평균(0 인 날 포함)을 둔다.
 - **요청** — 순위 · 일별은 기간(과 상품)이 바뀌면 이전 요청을 취소하고, 취소 뒤에 끝난 응답과 요청 키가 다른 응답(늦게 온 이전 응답)을 버린다. 401 · 403 은 `AccessNotice`, 400 `VISIT_ANALYTICS_102` 는 상품 안내,
   그 밖은 "다시 불러오기" 다. 서버 문구는 보이지 않는다.
-- **배치** — 데스크톱(`lg`)은 순위(5칸 중 3) | 일별 추이(2), 모바일은 기간 → 순위 → 추이 순이다. 다음 절(유입 경로 · 페이지 조회 등, #226)은 같은 기간 아래 절로 더한다.
+- **배치** — 데스크톱(`lg`)은 순위(5칸 중 3) | 일별 추이(2), 모바일은 기간 → 순위 → 추이 순이다. 방문 요약과 유입은 순위·추이 아래 같은 기간의 집계로 표시한다.
+- **방문 요약·유입** — 같은 기간의 `GET .../summary`, `GET .../referrers`, `GET .../utm` 을 BFF 에서 각각 캐시 없이 읽는다. 유입 수는 첫 페이지 조회 수다.
+  체류 표본이 없는 평균은 대시, 서버가 보낸 0초는 그대로 표시한다. 출처가 null 인 유입은 직접 유입, `*` 는 기타, 누락 UTM 은 대시로 표시한다.
+  출처·UTM 은 일반 텍스트로 표시하며 형식이 맞지 않거나 이메일·전화번호·IP 형태인 값은 가린다. 실패한 절만 다시 읽으며, 권한 오류는 화면을 기존 권한 안내로 전환한다.
 - **시험** — 계산은 `lib/analytics/*.test.ts`, 정적 렌더는 `ProductRanking` · `DailyViewsChart` 테스트, 요청 순서 · 선택 · 이름 캐시 · 기간 검사 · 키보드 · 터치는
   jsdom 연결부 시험 `components/analytics/analytics-wiring.test.tsx` 다.
 - 도움말은 `lib/tour/tours.ts` 에 있고 투어는 아직 없다(서버 안내 허용 목록에 없다).
