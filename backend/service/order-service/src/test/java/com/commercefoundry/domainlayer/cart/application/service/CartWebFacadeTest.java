@@ -10,6 +10,7 @@ import static com.commercefoundry.domainlayer.cart.support.CartFixtures.stopSell
 import static com.commercefoundry.domainlayer.cart.support.CartFixtures.withMaxQuantity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.cart.adapter.in.web.dto.item.CartLineItem;
@@ -20,6 +21,7 @@ import com.commercefoundry.domainlayer.cart.adapter.in.web.presenter.CartWebPres
 import com.commercefoundry.domainlayer.cart.application.command.CartMergeCommand;
 import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
 import com.commercefoundry.domainlayer.cart.application.exception.CartException;
+import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentMutationPort;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartProcessor;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartViewProcessor;
 import com.commercefoundry.domainlayer.cart.support.InMemoryCartItemRepository;
@@ -48,7 +50,8 @@ class CartWebFacadeTest {
         repository = new InMemoryCartItemRepository();
         skuQueryPort = new FakeSkuQueryPort();
         facade = new CartWebFacade(
-            new CartProcessor(repository, new SnowflakeIdGenerator(1, 3)), new CatalogSkuProcessor(skuQueryPort), new CartViewProcessor(), new CartWebPresenter());
+            new CartProcessor(repository, new SnowflakeIdGenerator(1, 3), mock(CartAbandonmentMutationPort.class)),
+            new CatalogSkuProcessor(skuQueryPort), new CartViewProcessor(), new CartWebPresenter());
     }
 
     private static CartLineItem lineOf(CartResponse cart, long skuId) {

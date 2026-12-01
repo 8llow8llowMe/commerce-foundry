@@ -1,10 +1,24 @@
 package com.commercefoundry.domainlayer.cart.adapter.out.persistence;
 
+import static com.commercefoundry.domainlayer.cart.support.CartFixtures.add;
+import static com.commercefoundry.domainlayer.cart.support.CartFixtures.catalogSku;
+import static com.commercefoundry.domainlayer.cart.support.CartFixtures.onSale;
+import static com.commercefoundry.domainlayer.cart.support.CartFixtures.withMaxQuantity;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.commercefoundry.domainlayer.cart.adapter.out.event.CartAbandonmentTriggerAdapter;
+import com.commercefoundry.domainlayer.cart.application.command.CartMergeCommand;
+import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
+import com.commercefoundry.domainlayer.cart.application.exception.CartException;
+import com.commercefoundry.domainlayer.cart.application.mapper.CartItemMapperImpl;
+import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkip;
+import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkipReason;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartAbandonmentProcessor;
+import com.commercefoundry.domainlayer.cart.application.service.processor.CartProcessor;
+import com.commercefoundry.domainlayer.cart.domain.model.CartItem;
+import com.commercefoundry.domainlayer.catalog.domain.model.CatalogSku;
 import com.commercefoundry.global.config.OrderServiceFeaturesConfig;
 import com.commercefoundry.global.messaging.JpaOutboxStore;
 import com.commercefoundry.messaging.event.EventEnvelope;
@@ -21,6 +35,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -45,7 +60,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 실제 order outbox 저장소까지만 구동한다. 상태와 장바구니는 합성 fixture로 준비한다. */
+/** 실제 장바구니 쓰기와 order outbox 저장소까지만 구동한다. 시험 데이터는 합성 fixture로 준비한다. */
 @DataJpaTest
 @Testcontainers
 @EnabledWithDockerOrOnCi
@@ -62,6 +77,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     OrderServiceFeaturesConfig.class,
     CartAbandonmentProcessor.class,
     CartAbandonmentStoreAdapter.class,
+    CartProcessor.class,
+    CartItemRepositoryAdapter.class,
+    CartItemMapperImpl.class,
     CartAbandonmentTriggerAdapter.class,
     JpaOutboxStore.class,
     CartAbandonmentPostgresTest.Config.class
@@ -81,6 +99,9 @@ class CartAbandonmentPostgresTest {
 
     @Autowired
     private CartAbandonmentProcessor processor;
+
+    @Autowired
+    private CartProcessor cart;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -250,6 +271,226 @@ class CartAbandonmentPostgresTest {
 
         assertThat(triggerRecordedAt(MEMBER)).isEqualTo(NOW);
         assertThat(outbox.findPublishable(NOW, 10)).hasSize(1);
+    }
+
+    @Test
+    void actualCartChangesActivateAndRotateTheGenerationWithoutRecordingAnEvent() {
+        cart.addItem(MEMBER, add(9001, 1), sku(9001));
+        var created = episode();
+        assertThat(created.activityAt()).isEqualTo(NOW);
+        assertThat(created.recordedAt()).isNull();
+        jdbc.update("update orders.cart_abandonment_state set trigger_recorded_at = ? where member_id = ?", atUtc(NOW), MEMBER);
+        long itemId = cart.getItems(MEMBER).getFirst().id();
+
+        cart.addItem(MEMBER, add(9001, 1), sku(9001));
+        var added = episode();
+        assertThat(added.generation()).isNotEqualTo(created.generation());
+        assertThat(added.recordedAt()).isNull();
+        assertThat(cart.getItem(MEMBER, itemId).quantity()).isEqualTo(2);
+
+        cart.changeQuantity(MEMBER, itemId, 3, 99);
+        var changed = episode();
+        assertThat(changed.generation()).isNotEqualTo(added.generation());
+        assertThat(cart.getItem(MEMBER, itemId).quantity()).isEqualTo(3);
+
+        var merge = new CartMergeCommand(List.of(add(9001, 2), add(9002, 1), add(9003, 1)));
+        assertThat(cart.merge(MEMBER, merge, Map.of(9001L, sku(9001), 9002L, sku(9002))))
+            .extracting(CartMergeSkip::reason).containsExactly(CartMergeSkipReason.SKU_NOT_FOUND);
+        var merged = episode();
+        assertThat(merged.generation()).isNotEqualTo(changed.generation());
+        assertThat(cart.getItems(MEMBER)).hasSize(2);
+        assertThat(cart.getItem(MEMBER, itemId).quantity()).isEqualTo(5);
+
+        cart.removeItem(MEMBER, itemId);
+        assertThat(episode().generation()).isNotEqualTo(merged.generation());
+        assertThat(cart.getItems(MEMBER)).singleElement().extracting(CartItem::skuId).isEqualTo(9002L);
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    @Test
+    void noOpsLeaveLegacyCartUntrackedAndPreserveAnExistingRecordedGeneration() {
+        putCartItem(MEMBER);
+        var cappedSku = catalogSku(withMaxQuantity(onSale(9001, 10_000), 1));
+        var capped = new CartMergeCommand(List.of(add(9001, 1)));
+        var missing = new CartMergeCommand(List.of(add(9002, 1)));
+
+        cart.changeQuantity(MEMBER, MEMBER, 1, 99);
+        assertThat(cart.merge(MEMBER, capped, Map.of(9001L, cappedSku))).isEmpty();
+        assertThat(cart.merge(MEMBER, missing, Map.of()))
+            .extracting(CartMergeSkip::reason).containsExactly(CartMergeSkipReason.SKU_NOT_FOUND);
+        assertThat(stateCount(MEMBER)).isZero();
+        assertThat(cart.getItem(MEMBER, MEMBER).quantity()).isOne();
+
+        putState(MEMBER, GENERATION, CUTOFF);
+        jdbc.update("update orders.cart_abandonment_state set trigger_recorded_at = ? where member_id = ?", atUtc(NOW), MEMBER);
+        var recorded = episode();
+        cart.changeQuantity(MEMBER, MEMBER, 1, 99);
+        assertThat(cart.merge(MEMBER, capped, Map.of(9001L, cappedSku))).isEmpty();
+        assertThat(episode()).isEqualTo(recorded);
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    @Test
+    void lastPhysicalDeleteKeepsLockRowAndInvalidatesOldGeneration() {
+        putState(MEMBER, GENERATION, CUTOFF);
+        putCartItem(MEMBER);
+
+        cart.removeItem(MEMBER, MEMBER);
+        var emptied = episode();
+        assertThat(emptied.generation()).isNotEqualTo(GENERATION);
+        assertThat(emptied.activityAt()).isEqualTo(NOW);
+        assertThat(cart.getItems(MEMBER)).isEmpty();
+        assertThat(stateCount(MEMBER)).isOne();
+        assertThat(processor.recordIfEligible(MEMBER, GENERATION, IDLE_FOR)).isFalse();
+
+        jdbc.update("update orders.cart_abandonment_state set last_activity_at = ? where member_id = ?", atUtc(CUTOFF), MEMBER);
+        assertThat(processor.recordIfEligible(MEMBER, emptied.generation(), IDLE_FOR)).isFalse();
+        cart.addItem(MEMBER, add(9001, 1), sku(9001));
+        assertThat(episode().generation()).isNotEqualTo(emptied.generation());
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    @Test
+    void validationAndOwnershipFailuresDoNotCommitProvisionalRows() {
+        putCartItem(MEMBER);
+        assertThatThrownBy(() -> cart.changeQuantity(MEMBER, MEMBER, 6, 5)).isInstanceOfSatisfying(CartException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(CartErrorCode.CART_QUANTITY_EXCEEDED));
+        long other = MEMBER + 1;
+        assertThatThrownBy(() -> cart.removeItem(other, MEMBER)).isInstanceOfSatisfying(CartException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(CartErrorCode.CART_ITEM_NOT_FOUND));
+        assertThat(stateCount(MEMBER)).isZero();
+        assertThat(stateCount(other)).isZero();
+        assertThat(cart.getItem(MEMBER, MEMBER).quantity()).isOne();
+    }
+
+    @Test
+    void rollbackRevertsTheCartAndGenerationTogether() {
+        var transaction = new TransactionTemplate(transactionManager);
+        transaction.executeWithoutResult(status -> {
+            cart.addItem(MEMBER, add(9001, 1), sku(9001));
+            entityManager.flush();
+            assertThat(stateCount(MEMBER)).isOne();
+            status.setRollbackOnly();
+        });
+        assertThat(cart.getItems(MEMBER)).isEmpty();
+        assertThat(stateCount(MEMBER)).isZero();
+
+        putState(MEMBER, GENERATION, CUTOFF);
+        putCartItem(MEMBER);
+        transaction.executeWithoutResult(status -> {
+            cart.changeQuantity(MEMBER, MEMBER, 2, 99);
+            entityManager.flush();
+            assertThat(episode().generation()).isNotEqualTo(GENERATION);
+            assertThat(cart.getItem(MEMBER, MEMBER).quantity()).isEqualTo(2);
+            status.setRollbackOnly();
+        });
+        assertThat(episode()).isEqualTo(new Episode(GENERATION, CUTOFF, null));
+        assertThat(cart.getItem(MEMBER, MEMBER).quantity()).isOne();
+    }
+
+    @Test
+    void realConcurrentFirstAddsSerializeOnTheNewStateRow() throws Exception {
+        var firstWritten = new CountDownLatch(1);
+        var commitFirst = new CountDownLatch(1);
+        var secondReady = new CountDownLatch(1);
+        var secondBackend = new AtomicInteger();
+        var transaction = new TransactionTemplate(transactionManager);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> transaction.execute(status -> {
+                cart.addItem(MEMBER, add(9001, 1), sku(9001));
+                entityManager.flush();
+                var initialGeneration = episode().generation();
+                firstWritten.countDown();
+                awaitLatch(commitFirst);
+                return initialGeneration;
+            }));
+            try {
+                awaitLatch(firstWritten);
+                var second = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                    secondBackend.set(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                    secondReady.countDown();
+                    cart.addItem(MEMBER, add(9001, 1), sku(9001));
+                }));
+                awaitLatch(secondReady);
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    "select cardinality(pg_blocking_pids(?))", Integer.class, secondBackend.get())).isPositive());
+                commitFirst.countDown();
+
+                var initial = first.get(10, TimeUnit.SECONDS);
+                second.get(10, TimeUnit.SECONDS);
+                assertThat(episode().generation()).isNotEqualTo(initial);
+            } finally {
+                commitFirst.countDown();
+            }
+        }
+
+        assertThat(cart.getItems(MEMBER)).singleElement().extracting(CartItem::quantity).isEqualTo(2);
+        assertThat(stateCount(MEMBER)).isOne();
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    @Test
+    void candidateWaitingForCartChangeRejectsTheOldGeneration() throws Exception {
+        putState(MEMBER, GENERATION, CUTOFF);
+        putCartItem(MEMBER);
+        var item = cart.getItems(MEMBER).getFirst();
+        var cartChanged = new CountDownLatch(1);
+        var commitCart = new CountDownLatch(1);
+        var candidateReady = new CountDownLatch(1);
+        var candidateBackend = new AtomicInteger();
+        var transaction = new TransactionTemplate(transactionManager);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var writer = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                cart.changeQuantity(MEMBER, item.id(), item.quantity() + 1, 99);
+                entityManager.flush();
+                cartChanged.countDown();
+                awaitLatch(commitCart);
+            }));
+            try {
+                awaitLatch(cartChanged);
+                var candidate = executor.submit(() -> transaction.execute(status -> {
+                    candidateBackend.set(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                    candidateReady.countDown();
+                    return processor.recordIfEligible(MEMBER, GENERATION, IDLE_FOR);
+                }));
+                awaitLatch(candidateReady);
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    "select cardinality(pg_blocking_pids(?))", Integer.class, candidateBackend.get())).isPositive());
+                commitCart.countDown();
+
+                writer.get(10, TimeUnit.SECONDS);
+                assertThat(candidate.get(10, TimeUnit.SECONDS)).isFalse();
+            } finally {
+                commitCart.countDown();
+            }
+        }
+
+        assertThat(episode().generation()).isNotEqualTo(GENERATION);
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    private Episode episode() {
+        return jdbc.queryForObject("""
+            select generation, last_activity_at, trigger_recorded_at
+            from orders.cart_abandonment_state where member_id = ?
+            """, (rs, row) -> {
+                var recordedAt = rs.getObject("trigger_recorded_at", OffsetDateTime.class);
+                return new Episode(rs.getObject("generation", UUID.class),
+                    rs.getObject("last_activity_at", OffsetDateTime.class).toInstant(), recordedAt == null ? null : recordedAt.toInstant());
+            }, MEMBER);
+    }
+
+    private int stateCount(long memberId) {
+        return jdbc.queryForObject("select count(*) from orders.cart_abandonment_state where member_id = ?", Integer.class, memberId);
+    }
+
+    private static CatalogSku sku(long skuId) {
+        return catalogSku(onSale(skuId, 10_000));
+    }
+
+    private record Episode(UUID generation, Instant activityAt, Instant recordedAt) {
     }
 
     private void putState(long memberId, UUID generation, Instant activityAt) {

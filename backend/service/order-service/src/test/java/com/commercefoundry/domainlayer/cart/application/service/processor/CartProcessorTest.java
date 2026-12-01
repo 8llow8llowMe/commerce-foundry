@@ -12,6 +12,7 @@ import static com.commercefoundry.domainlayer.cart.support.CartFixtures.withMaxQ
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.entry;
+import static org.mockito.Mockito.mock;
 
 import com.commercefoundry.domainlayer.cart.application.command.CartItemAddCommand;
 import com.commercefoundry.domainlayer.cart.application.command.CartMergeCommand;
@@ -19,6 +20,7 @@ import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
 import com.commercefoundry.domainlayer.cart.application.exception.CartException;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkip;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkipReason;
+import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentMutationPort;
 import com.commercefoundry.domainlayer.cart.domain.model.CartItem;
 import com.commercefoundry.domainlayer.cart.domain.model.CustomOption;
 import com.commercefoundry.domainlayer.cart.domain.model.CustomOptions;
@@ -42,7 +44,7 @@ class CartProcessorTest {
     @BeforeEach
     void setUp() {
         repository = new InMemoryCartItemRepository();
-        processor = new CartProcessor(repository, new SnowflakeIdGenerator(1, 3));
+        processor = new CartProcessor(repository, new SnowflakeIdGenerator(1, 3), mock(CartAbandonmentMutationPort.class));
     }
 
     private void givenLines(long memberId, long fromSkuId, int count) {

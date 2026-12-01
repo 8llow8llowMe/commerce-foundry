@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
 import com.commercefoundry.domainlayer.cart.application.exception.CartException;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkip;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkipReason;
+import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentMutationPort;
 import com.commercefoundry.domainlayer.cart.application.port.out.CartItemRepositoryPort;
 import com.commercefoundry.domainlayer.cart.domain.model.CartItem;
 import com.commercefoundry.domainlayer.cart.domain.model.CustomOptions;
@@ -32,6 +33,7 @@ public class CartProcessor {
 
     private final CartItemRepositoryPort cartItemRepositoryPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
+    private final CartAbandonmentMutationPort abandonment;
 
     /** 최근에 담은 순. */
     @Transactional(readOnly = true)
@@ -52,6 +54,7 @@ public class CartProcessor {
      */
     @Transactional
     public void addItem(long memberId, CartItemAddCommand command, CatalogSku sku) {
+        abandonment.lockForMutation(memberId);
         int maxQuantity = CartItem.maxQuantity(sku.maxQuantityPerOrder());
         List<CartItem> items = cartItemRepositoryPort.findAllByMemberId(memberId);
         Optional<CartItem> sameLine = findSameLine(items, command.skuId(), command.customOptions());
@@ -62,6 +65,7 @@ public class CartProcessor {
                 throw new CartException(CartErrorCode.CART_QUANTITY_EXCEEDED, maxQuantity);
             }
             cartItemRepositoryPort.saveAll(List.of(item.addQuantity(command.quantity(), maxQuantity)));
+            abandonment.rotateGeneration(memberId);
             return;
         }
         if (items.size() >= CartItem.MAX_LINES_PER_CART) {
@@ -71,6 +75,7 @@ public class CartProcessor {
             throw new CartException(CartErrorCode.CART_QUANTITY_EXCEEDED, maxQuantity);
         }
         cartItemRepositoryPort.saveAll(List.of(newItem(memberId, command.skuId(), command.quantity(), command.customOptions(), maxQuantity)));
+        abandonment.rotateGeneration(memberId);
     }
 
     /**
@@ -80,17 +85,21 @@ public class CartProcessor {
      */
     @Transactional
     public void changeQuantity(long memberId, long cartItemId, int quantity, int maxQuantity) {
+        boolean provisional = abandonment.lockForMutation(memberId);
         CartItem item = findOwnedItem(memberId, cartItemId);
         if (!CartItem.isQuantityAllowed(quantity, maxQuantity)) {
             throw new CartException(CartErrorCode.CART_QUANTITY_EXCEEDED, maxQuantity);
         }
         cartItemRepositoryPort.saveAll(List.of(item.changeQuantity(quantity, maxQuantity)));
+        finishMutation(memberId, provisional, quantity != item.quantity());
     }
 
     @Transactional
     public void removeItem(long memberId, long cartItemId) {
+        abandonment.lockForMutation(memberId);
         CartItem item = findOwnedItem(memberId, cartItemId);
         cartItemRepositoryPort.delete(item.id());
+        abandonment.rotateGeneration(memberId);
     }
 
     /**
@@ -112,6 +121,7 @@ public class CartProcessor {
      */
     @Transactional
     public List<CartMergeSkip> merge(long memberId, CartMergeCommand command, Map<Long, CatalogSku> skus) {
+        boolean provisional = abandonment.lockForMutation(memberId);
         List<CartItem> lines = new ArrayList<>(cartItemRepositoryPort.findAllByMemberId(memberId));
         Map<Long, CartItem> changed = new LinkedHashMap<>();
         List<CartMergeSkip> skipped = new ArrayList<>();
@@ -151,7 +161,16 @@ public class CartProcessor {
         if (!changed.isEmpty()) {
             cartItemRepositoryPort.saveAll(List.copyOf(changed.values()));
         }
+        finishMutation(memberId, provisional, !changed.isEmpty());
         return List.copyOf(skipped);
+    }
+
+    private void finishMutation(long memberId, boolean provisional, boolean changed) {
+        if (changed) {
+            abandonment.rotateGeneration(memberId);
+        } else if (provisional) {
+            abandonment.discardProvisionalState(memberId);
+        }
     }
 
     /**
