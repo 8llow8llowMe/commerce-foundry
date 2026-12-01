@@ -53,7 +53,10 @@ const NAV: NavGroup[] = [
   },
   {
     title: 'CS',
-    items: [{ label: '지식 관리', href: '/support/knowledge' }],
+    items: [
+      { label: '상담 인박스', href: '/support/conversations' },
+      { label: '지식 관리', href: '/support/knowledge' },
+    ],
   },
   {
     title: '쇼핑몰 설정',

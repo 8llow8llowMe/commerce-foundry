@@ -1,0 +1,222 @@
+'use client';
+
+import { apiFetch, type PageResponse } from '@cf/api-client';
+import { Button, cx } from '@cf/ui';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import { AccessNotice } from '@/components/AccessNotice';
+import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { formatDateTime } from '@/lib/display/text';
+import {
+  conversationHref,
+  conversationListHref,
+  conversationListPath,
+  type ConversationQuery,
+  type ConversationSummary,
+} from '@/lib/support/conversations';
+
+type LoadResult =
+  | { kind: 'ready'; data: PageResponse<ConversationSummary>; loadedAt: number }
+  | { kind: 'denied'; denied: AccessDenied }
+  | { kind: 'failed' };
+
+export function ConversationList({ query }: { query: ConversationQuery }) {
+  const path = conversationListPath(query);
+  const [result, setResult] = useState<{ path: string; refresh: number; value: LoadResult } | null>(
+    null,
+  );
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const request = new AbortController();
+    const save = (value: LoadResult) => {
+      if (!request.signal.aborted) setResult({ path, refresh, value });
+    };
+    void apiFetch<PageResponse<ConversationSummary>>(path, { signal: request.signal }).then(
+      (data) => save({ kind: 'ready', data, loadedAt: Date.now() }),
+      (cause: unknown) => {
+        const denied = accessDeniedOf(cause);
+        save(denied ? { kind: 'denied', denied } : { kind: 'failed' });
+      },
+    );
+    return () => request.abort();
+  }, [path, refresh]);
+
+  const current = result?.path === path && result.refresh === refresh ? result.value : null;
+  const active = query.status === 'HUMAN_ACTIVE';
+
+  return (
+    <div className="flex max-w-6xl flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold">상담 인박스</h1>
+        <Button variant="secondary" disabled={!current} onClick={() => setRefresh((n) => n + 1)}>
+          새로고침
+        </Button>
+      </div>
+
+      <nav aria-label="상담 상태" className="flex flex-wrap gap-2">
+        <FilterLink selected={!active} query={{ status: 'WAITING_AGENT', mine: false, page: 0 }}>
+          수락 대기
+        </FilterLink>
+        <FilterLink selected={active} query={{ status: 'HUMAN_ACTIVE', mine: false, page: 0 }}>
+          상담 진행
+        </FilterLink>
+      </nav>
+      {active && (
+        <nav aria-label="상담 담당자" className="flex flex-wrap gap-2">
+          <FilterLink selected={!query.mine} query={{ ...query, mine: false, page: 0 }}>
+            전체 담당
+          </FilterLink>
+          <FilterLink selected={query.mine} query={{ ...query, mine: true, page: 0 }}>
+            내 담당
+          </FilterLink>
+        </nav>
+      )}
+
+      {!current && (
+        <p role="status" className="text-sm text-muted-fg">
+          불러오는 중…
+        </p>
+      )}
+      {current?.kind === 'denied' && <AccessNotice denied={current.denied} />}
+      {current?.kind === 'failed' && (
+        <p role="alert" className="text-sm text-danger">
+          {LOAD_FAILED}
+        </p>
+      )}
+      {current?.kind === 'ready' && <ConversationResults query={query} {...current} />}
+    </div>
+  );
+}
+
+function FilterLink({
+  selected,
+  query,
+  children,
+}: {
+  selected: boolean;
+  query: ConversationQuery;
+  children: string;
+}) {
+  return (
+    <Link
+      href={conversationListHref(query)}
+      aria-current={selected ? 'page' : undefined}
+      className={cx(
+        'rounded-md border px-4 py-2 text-sm font-medium',
+        selected ? 'border-primary bg-primary text-primary-fg' : 'border-border hover:bg-muted',
+      )}
+    >
+      {children}
+    </Link>
+  );
+}
+
+function ConversationResults({
+  data,
+  loadedAt,
+  query,
+}: {
+  data: PageResponse<ConversationSummary>;
+  loadedAt: number;
+  query: ConversationQuery;
+}) {
+  if (data.contents.length === 0) {
+    return (
+      <p className="text-sm text-muted-fg">
+        {data.page > 0 ? '이 페이지에는 상담이 없습니다. ' : '조건에 맞는 상담이 없습니다.'}
+        {data.page > 0 && (
+          <Link href={conversationListHref({ ...query, page: 0 })} className="underline">
+            첫 페이지로
+          </Link>
+        )}
+      </p>
+    );
+  }
+
+  return (
+    <>
+      <p className="text-sm text-muted-fg">{data.totalElements}건</p>
+      <div className="overflow-x-auto rounded-md border border-border">
+        <table className="w-full min-w-[44rem] text-left text-sm">
+          <thead className="border-b border-border bg-muted text-muted-fg">
+            <tr>
+              {['상담', '상태', '고객 구분', '담당자', '이관 요청', '메시지'].map((heading) => (
+                <th key={heading} scope="col" className="px-4 py-3 font-medium">
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {data.contents.map((item) => (
+              <tr key={item.id}>
+                <th scope="row" className="px-4 py-3 text-fg">
+                  <Link
+                    href={conversationHref(item.id)}
+                    className="font-medium underline underline-offset-4"
+                  >
+                    #{item.id}
+                  </Link>
+                </th>
+                <td className="px-4 py-3">{item.status.name}</td>
+                <td className="px-4 py-3">{item.customerType.name}</td>
+                <td className="px-4 py-3">{item.assigneeMemberId ?? '미지정'}</td>
+                <td className="px-4 py-3">
+                  {item.handoffRequestedAt ? (
+                    <>
+                      <time dateTime={item.handoffRequestedAt}>
+                        {formatDateTime(item.handoffRequestedAt)}
+                      </time>
+                      {item.status.code === 'WAITING_AGENT' && (
+                        <p className="text-muted-fg">
+                          {waitingLabel(item.handoffRequestedAt, loadedAt)}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+                <td className="px-4 py-3">{item.messageCount}건</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {data.totalPages > 1 && (
+        <nav aria-label="상담 목록 페이지" className="flex items-center gap-4 text-sm">
+          {data.page > 0 && (
+            <Link
+              className="underline"
+              href={conversationListHref({ ...query, page: data.page - 1 })}
+            >
+              이전
+            </Link>
+          )}
+          <span>
+            {data.page + 1} / {data.totalPages}
+          </span>
+          {data.page + 1 < data.totalPages && (
+            <Link
+              className="underline"
+              href={conversationListHref({ ...query, page: data.page + 1 })}
+            >
+              다음
+            </Link>
+          )}
+        </nav>
+      )}
+    </>
+  );
+}
+
+function waitingLabel(requestedAt: string, loadedAt: number): string | null {
+  const elapsed = loadedAt - Date.parse(requestedAt);
+  if (!Number.isFinite(elapsed)) return null;
+  const minutes = Math.max(0, Math.floor(elapsed / 60_000));
+  if (minutes === 0) return '1분 미만 대기';
+  if (minutes < 60) return `${minutes}분 대기`;
+  return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분 대기`;
+}
