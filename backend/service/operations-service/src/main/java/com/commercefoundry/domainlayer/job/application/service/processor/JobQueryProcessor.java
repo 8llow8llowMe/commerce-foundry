@@ -41,23 +41,25 @@ public class JobQueryProcessor {
     private final JobRepositoryPort jobRepositoryPort;
     private final JobHandlerProcessor jobHandlerProcessor;
 
-    public Page<JobSummaryInfo> search(JobAdminSearchCommand command, Set<AdminPermission> permissions) {
+    public Page<JobSummaryInfo> search(JobAdminSearchCommand command, long adminMemberId, Set<AdminPermission> permissions) {
         JobStatus status = command.status() == null ? null : command.status().toJobStatus();
         Set<String> types = jobHandlerProcessor.readableTypes(permissions);
         if (command.type() != null) {
             types = types.contains(command.type()) ? Set.of(command.type()) : Set.of();
         }
-        return jobRepositoryPort.findSummaryPage(status, types, command.page(), command.size()).map(this::toInfo);
+        return jobRepositoryPort.findSummaryPage(status, types, adminMemberId, command.page(), command.size()).map(this::toInfo);
     }
 
-    /** @throws JobException {@code NOT_FOUND_JOB} */
-    public JobSummaryInfo get(long jobId) {
-        return jobRepositoryPort.findSummary(jobId).map(this::toInfo).orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));
+    /** 취소 권한으로 전이를 마친 작업을 읽는다. 요청자 전용 작업의 소유 경계는 응답에도 적용한다. */
+    public JobSummaryInfo getAfterCancel(long jobId, long adminMemberId) {
+        return jobRepositoryPort.findVisibleSummary(jobId, adminMemberId)
+            .map(this::toInfo)
+            .orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));
     }
 
-    /** 조회 권한이 없거나 등록되지 않은 종류도 존재하지 않는 작업으로 처리한다. */
-    public JobSummaryInfo get(long jobId, Set<AdminPermission> permissions) {
-        return jobRepositoryPort.findSummary(jobId)
+    /** 요청자 범위나 조회 권한에 들지 않는 작업은 존재하지 않는 작업으로 처리한다. */
+    public JobSummaryInfo get(long jobId, long adminMemberId, Set<AdminPermission> permissions) {
+        return jobRepositoryPort.findVisibleSummary(jobId, adminMemberId)
             .filter(job -> jobHandlerProcessor.readableTypes(permissions).contains(job.type()))
             .map(this::toInfo)
             .orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));

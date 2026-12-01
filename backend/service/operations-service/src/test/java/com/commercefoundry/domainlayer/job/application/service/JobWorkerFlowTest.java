@@ -213,9 +213,9 @@ class JobWorkerFlowTest {
             assertThat(signal.getAvailableAt()).isEqualTo(scheduledAt);
             assertThat(signal.getPublishedAt()).isNull();
         });
-        assertThat(jobAdminUseCase.getJobs(new JobAdminSearchCommand(JobStatusFilter.QUEUED, FlowHandlers.OK, 0, 100), AdminPermission.grantedTo(MemberRole.OWNER)).contents())
+        assertThat(jobAdminUseCase.getJobs(new JobAdminSearchCommand(JobStatusFilter.QUEUED, FlowHandlers.OK, 0, 100), 7L, AdminPermission.grantedTo(MemberRole.OWNER)).contents())
             .extracting(JobAdminItem::jobId).contains(String.valueOf(jobId));
-        assertThat(jobAdminUseCase.getJob(jobId, AdminPermission.grantedTo(MemberRole.OWNER)).status().code()).isEqualTo("QUEUED");
+        assertThat(jobAdminUseCase.getJob(jobId, 7L, AdminPermission.grantedTo(MemberRole.OWNER)).status().code()).isEqualTo("QUEUED");
 
         JobAdminResponse cancelled = jobAdminUseCase.cancel(jobId, 9L);
 

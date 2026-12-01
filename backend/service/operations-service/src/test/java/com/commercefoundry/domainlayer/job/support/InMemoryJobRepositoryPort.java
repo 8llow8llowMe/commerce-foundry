@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPor
 import com.commercefoundry.domainlayer.job.application.port.out.query.ExpiredJobLeaseQueryResult;
 import com.commercefoundry.domainlayer.job.application.port.out.query.JobSummaryQueryResult;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import java.time.Instant;
 import java.util.Comparator;
@@ -51,10 +52,11 @@ public class InMemoryJobRepositoryPort implements JobRepositoryPort {
 
     /** 어댑터와 같은 순서 — 아이디 내림차순. */
     @Override
-    public Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, int page, int size) {
+    public Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, long adminMemberId, int page, int size) {
         List<Job> matched = jobs.values().stream()
             .filter(job -> status == null || job.status() == status)
             .filter(job -> types.contains(job.type()))
+            .filter(job -> JobRequesterAccess.isVisibleTo(job.type(), job.requestedByMemberId(), adminMemberId))
             .sorted(Comparator.comparingLong(Job::id).reversed())
             .toList();
         List<JobSummaryQueryResult> content = matched.stream().skip((long) page * size).limit(size).map(this::toSummary).toList();
@@ -62,8 +64,10 @@ public class InMemoryJobRepositoryPort implements JobRepositoryPort {
     }
 
     @Override
-    public Optional<JobSummaryQueryResult> findSummary(long jobId) {
-        return findById(jobId).map(this::toSummary);
+    public Optional<JobSummaryQueryResult> findVisibleSummary(long jobId, long adminMemberId) {
+        return findById(jobId)
+            .filter(job -> JobRequesterAccess.isVisibleTo(job.type(), job.requestedByMemberId(), adminMemberId))
+            .map(this::toSummary);
     }
 
     /** 요청 시각은 넣은 때의 예약 시각으로 흉내 낸다(실제 어댑터는 행의 생성 시각). */

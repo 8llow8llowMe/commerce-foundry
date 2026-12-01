@@ -2340,12 +2340,16 @@ public ResponseEntity<Response<OrderDetailResponse>> getOrder(
 | `POST /api/v1/admin/jobs/{jobId}/cancel` | 상세와 같다. QUEUED 는 바로 `CANCELLED`, RUNNING 은 상태 그대로 취소 요청 안내 문구가 붙고 `cancellable=false`(멱등) | 404 `JOB_001`, 409 `JOB_022`(이미 끝남) · `JOB_021`(워커와 계속 겹침 — 다시 시도) |
 | `POST /api/v1/admin/jobs/{jobId}/result-download` | `Response<{url,expiresAt,fileName,contentType,sizeBytes}>`, `Cache-Control: no-store` — 성공한 현재 시도의 비공개 결과에 최대 60초 서명 | 404 `JOB_001`(작업) · `JOB_004`(결과 없음), 410 `JOB_023`(보관 만료), 409 `JOB_021`(경합), 503 `JOB_501`(저장소) |
 
+- **재주문 설명 작업은 요청자 전용(#815 P2b)** — `REORDER_EXPLANATION`만 인증된 운영자 본인이 요청한 행을 조회한다. 목록과 총건수에 같은 요청자 조건을 적용한 뒤 페이지를 정한다.
+  다른 운영자의 작업과 요청자가 없는 작업은 상세·취소·결과 다운로드에서 404 `JOB_001`이다.
+  목록·상세·다운로드는 기존 `REPORT_READ`와 종류별 읽기 권한도 확인한다. 취소는 `REPORT_MANAGE`와 요청자 일치를 확인한다.
+  작업 등록·실행은 후속 단계다.
 - **운영자 칸만 낸다(§2-8, #305)** — 작업 이름(`typeName`, 핸들러의 `displayName`, 없으면 종류 코드) · 상태 `{code, name, description}` · 진행률 · 진행 문구 ·
   안내 문구(`notice`) · 취소 가능 여부 · 요청 시각(행의 생성 시각) · 끝난 시각. 시도 · 우선순위 · 멱등 키 · 입력 · 결과 원문 · 오류 코드 · 오류 원문 · 워커 · 요청자 · 취소자 아이디는 내리지 않는다.
 - 안내 문구 — 실패면 핸들러 `failureNotice(errorCode)` → 엔진 공통 문구(실행 시간 초과 · 결과 과대 · 일시 오류) → 일반 문구 순, 재시도를 기다리는 대기면 "잠시 뒤 다시 시도",
   취소를 요청한 대기 · 실행이면 "취소를 요청했습니다". 성공 · 취소로 끝났으면 없다(null). 결과 파일은 별도 `POST /{jobId}/result-download`로 발급한다. 목록·상세에 서명 URL을 저장하지 않는다.
 - 아이디는 문자열, 시각은 UTC ISO 다. 조회는 운영자 칸만 읽는 읽기 모델(`JobSummaryQueryResult`)로 한다 — 도메인 `Job` 을 통째로 읽지 않는다.
-- 상태 · 종류는 `application/model` 의 `JobStatusFilter` · 문자열로 받는다(H1). 조건 조합마다 파생 쿼리 하나다 — 종류 조건은 `idx_job_type_id` 를 그대로 타고,
+- 상태 · 종류는 `application/model` 의 `JobStatusFilter` · 문자열로 받는다(H1). 상태 조건의 유무에 따라 JPQL을 고른다 — 종류 조건은 `idx_job_type_id` 를 그대로 타고,
   상태 조건은 상태 선두 인덱스로 거른 뒤 정렬한다(어드민 전용). 이 비용은 끝난 작업을 90일 뒤 지우는 보존 정리(`JOB_RETENTION_CLEANUP`, #212 PR-D)를 전제로 한다 —
   그 전까지는 끝난 작업이 쌓이므로, 정리 없이 행이 크게 늘면 `(status, id)` 인덱스를 검토한다.
 - 그 밖의 요청 검증 실패(메시지에 코드가 없는 제약)는 400 `JOB_100` 이다.

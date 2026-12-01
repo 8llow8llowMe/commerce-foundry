@@ -25,12 +25,13 @@ public interface JobRepositoryPort {
      *
      * @param status 없으면 전체
      * @param types 허용된 등록 종류. 비어 있으면 빈 페이지
+     * @param adminMemberId 인증된 운영자. 요청자 전용 유형은 자신이 요청한 작업만 조회한다
      * @param page 0 부터 센다
      */
-    Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, int page, int size);
+    Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, long adminMemberId, int page, int size);
 
-    /** 어드민 작업 상세 — 목록과 같은 읽기 모델. */
-    Optional<JobSummaryQueryResult> findSummary(long jobId);
+    /** 요청자 범위를 적용한 작업 상세 — 목록과 같은 읽기 모델. */
+    Optional<JobSummaryQueryResult> findVisibleSummary(long jobId, long adminMemberId);
 
     /** 같은 종류 · 같은 멱등 키의 활성(QUEUED · RUNNING) 작업 — {@code uk_job_type_active_dedup_key} 로 찾는다. */
     Optional<Job> findActiveByDedupKey(String type, String dedupKey);

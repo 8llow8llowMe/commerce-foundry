@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.job.application.service;
 
+import static com.commercefoundry.domainlayer.job.support.JobFixtures.handler;
 import static com.commercefoundry.domainlayer.job.support.JobFixtures.handlers;
 import static com.commercefoundry.domainlayer.job.support.JobFixtures.properties;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,18 +31,18 @@ import org.junit.jupiter.params.provider.CsvSource;
 class JobResultDownloadFacadeTest {
 
     @ParameterizedTest
-    @CsvSource({"MANAGER,SETTLEMENT", "OWNER,UNKNOWN_HISTORY", "MANAGER,MISSING"})
-    void deniesBeforeFileLookupAndSigning(MemberRole role, String type) {
+    @CsvSource({"MANAGER,SETTLEMENT,7", "OWNER,UNKNOWN_HISTORY,7", "MANAGER,MISSING,7", "OWNER,REORDER_EXPLANATION,8", "OWNER,REORDER_EXPLANATION,"})
+    void deniesBeforeFileLookupAndSigning(MemberRole role, String type, Long requestedByMemberId) {
         var repository = new InMemoryJobRepositoryPort();
         if (!type.equals("MISSING")) {
-            repository.insert(Job.register(42L, type, "{}", null, 7L, 0, Instant.now(), 3));
+            repository.insert(Job.register(42L, type, "{}", null, requestedByMemberId, 0, Instant.now(), 3));
         }
         JobHandler settlement = new JobHandler() {
             @Override public String type() { return "SETTLEMENT"; }
             @Override public AdminPermission permission() { return AdminPermission.SETTLEMENT_READ; }
             @Override public JobOutcome execute(JobExecution execution) { return JobOutcome.empty(); }
         };
-        var queries = new JobQueryProcessor(repository, new JobHandlerProcessor(handlers(settlement), properties()));
+        var queries = new JobQueryProcessor(repository, new JobHandlerProcessor(handlers(settlement, handler("REORDER_EXPLANATION")), properties()));
         var files = mock(JobResultFileProcessor.class);
         var downloads = mock(JobResultDownloadProcessor.class);
         var audit = mock(JobResultAuditProcessor.class);

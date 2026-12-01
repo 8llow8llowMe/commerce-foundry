@@ -64,7 +64,9 @@ public class JobAdminController {
         @Parameter(description = "페이지 크기 (1~100)") @RequestParam(defaultValue = "20")
         @Min(value = 1, message = JobValidationMessage.SIZE_RANGE) @Max(value = 100, message = JobValidationMessage.SIZE_RANGE) int size
     ) {
-        return ResponseEntity.ok().body(Response.success(jobAdminUseCase.getJobs(new JobAdminSearchCommand(status, type, page, size), AdminPermission.grantedTo(member.role()))));
+        return ResponseEntity.ok().body(Response.success(jobAdminUseCase.getJobs(
+            new JobAdminSearchCommand(status, type, page, size), member.memberId(), AdminPermission.grantedTo(member.role())
+        )));
     }
 
     @Operation(
@@ -77,7 +79,7 @@ public class JobAdminController {
         @AuthenticationPrincipal MemberPrincipal member,
         @Parameter(description = "작업 아이디") @PathVariable @Positive(message = JobValidationMessage.JOB_ID_POSITIVE) long jobId
     ) {
-        return ResponseEntity.ok().body(Response.success(jobAdminUseCase.getJob(jobId, AdminPermission.grantedTo(member.role()))));
+        return ResponseEntity.ok().body(Response.success(jobAdminUseCase.getJob(jobId, member.memberId(), AdminPermission.grantedTo(member.role()))));
     }
 
     @Operation(

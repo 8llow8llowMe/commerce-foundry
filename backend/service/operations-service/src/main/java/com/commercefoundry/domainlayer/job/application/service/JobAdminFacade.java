@@ -39,14 +39,14 @@ public class JobAdminFacade implements JobAdminUseCase {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<JobAdminItem> getJobs(JobAdminSearchCommand command, Set<AdminPermission> permissions) {
-        return jobAdminPresenter.toPageResponse(jobQueryProcessor.search(command, permissions));
+    public PageResponse<JobAdminItem> getJobs(JobAdminSearchCommand command, long adminMemberId, Set<AdminPermission> permissions) {
+        return jobAdminPresenter.toPageResponse(jobQueryProcessor.search(command, adminMemberId, permissions));
     }
 
     @Override
     @Transactional(readOnly = true)
-    public JobAdminResponse getJob(long jobId, Set<AdminPermission> permissions) {
-        return jobAdminPresenter.toResponse(jobQueryProcessor.get(jobId, permissions));
+    public JobAdminResponse getJob(long jobId, long adminMemberId, Set<AdminPermission> permissions) {
+        return jobAdminPresenter.toResponse(jobQueryProcessor.get(jobId, adminMemberId, permissions));
     }
 
     /**
@@ -63,7 +63,7 @@ public class JobAdminFacade implements JobAdminUseCase {
         }
         jobAdminAuditProcessor.cancelSucceeded(adminMemberId, jobId);
         // 응답은 운영자 칸(요청 시각 · 안내 문구)이 필요해 읽기 모델로 다시 읽는다 — 취소가 커밋된 뒤다
-        return jobAdminPresenter.toResponse(jobQueryProcessor.get(jobId));
+        return jobAdminPresenter.toResponse(jobQueryProcessor.getAfterCancel(jobId, adminMemberId));
     }
 
     private Job requestCancel(long jobId, long adminMemberId) {

@@ -27,7 +27,7 @@ public class JobResultDownloadFacade implements JobResultDownloadUseCase {
     @Override
     public JobResultDownloadResponse download(long jobId, long adminMemberId, Set<AdminPermission> permissions) {
         try {
-            jobs.get(jobId, permissions);
+            jobs.get(jobId, adminMemberId, permissions);
             var file = files.downloadable(jobId);
             var signed = downloads.sign(file);
             var current = files.downloadable(jobId);
