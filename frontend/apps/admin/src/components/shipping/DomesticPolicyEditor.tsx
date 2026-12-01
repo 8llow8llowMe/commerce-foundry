@@ -37,6 +37,7 @@ export function DomesticPolicyEditor() {
   return (
     <PolicyEditorFrame
       title="국내 배송비 정책"
+      missingPolicyMessage="정책을 저장하기 전에는 고객이 국내 배송지로 주문할 수 없습니다."
       editor={editor}
       after={<DomesticPolicyHistory key={editor.revision} />}
     >

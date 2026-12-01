@@ -253,6 +253,16 @@ export function ProductCreateForm({
             </Link>
             하세요. 초안은 상품을 만들거나 공개하지 않습니다.
           </p>
+          <p className="text-sm text-muted-fg">
+            국내 주문을 받으려면{' '}
+            <Link
+              href="/shipping-policies/domestic"
+              className="text-fg underline underline-offset-4"
+            >
+              국내 배송비 정책
+            </Link>
+            을 저장해야 합니다.
+          </p>
         </div>
       )}
 

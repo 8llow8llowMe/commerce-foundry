@@ -102,6 +102,7 @@ describe('ProductCreateForm', () => {
 
     it('props 없이는 기본 머리 · 이미지 칸 · 등록 버튼 · 취소 링크가 그대로다', () => {
       const html = render(true);
+      expect(html).toContain('href="/shipping-policies/domestic"');
       expect(html).toContain('같은 내용으로 두 번 등록하면 상품이 두 개 생깁니다.');
       expect(html).toContain('type="file"');
       expect(html).toMatch(/<button[^>]*type="submit"[^>]*>상품 등록<\/button>/);

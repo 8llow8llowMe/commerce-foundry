@@ -31,7 +31,11 @@ export function InternationalPolicyEditor() {
   });
 
   return (
-    <PolicyEditorFrame title="해외 배송비 정책" editor={editor}>
+    <PolicyEditorFrame
+      title="해외 배송비 정책"
+      missingPolicyMessage="해외 판매를 시작하려면 배송비 정책을 저장하세요. 정책을 저장하기 전에는 고객이 해외 배송지로 주문할 수 없습니다."
+      editor={editor}
+    >
       {(form) => {
         const { errors } = editor;
         const set = (patch: Partial<InternationalForm>, rowsChanged = false) =>
