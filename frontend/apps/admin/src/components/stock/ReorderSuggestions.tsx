@@ -3,20 +3,17 @@
 import { apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
-import { loadProductDetail, skuOptionLabels } from '@/lib/product/detail';
 import {
   calculationState,
   daysText,
-  distinctProductIds,
   formatCalculatedAt,
-  OPTION_LOADING,
-  OPTION_UNAVAILABLE,
   REORDER_STATUSES,
   reorderApiPath,
   reorderHref,
+  reorderOptionLabel,
   STATUS_FILTER_LABELS,
   type ReorderQuery,
   type ReorderSuggestion,
@@ -30,12 +27,9 @@ type Loaded =
   | { path: string; tick: number; kind: 'failed' }
   | { path: string; tick: number; kind: 'denied'; denied: AccessDenied };
 
-/** 상품별 옵션 이름(skuId → 이름). 못 읽은 상품은 'failed' */
-type OptionLabels = Record<string, Map<string, string> | 'failed'>;
-
 /**
  * 어드민 재주문 추천(#841). 백엔드가 1시간마다 계산해 둔 결과를 읽기만 하고, 자동으로 주문하지 않는다.
- * 조건(상태 · 페이지)은 주소가 정본이다. 옵션 이름은 응답에 없어(옵션 값 아이디 조합뿐) 그 페이지 상품의 어드민 상세로 읽는다.
+ * 조건(상태 · 페이지)은 주소가 정본이다. 옵션 이름은 추천 목록에서 읽는다.
  * 행의 "재주문 설정" 은 표 위 패널로 연다 — 저장 · 삭제는 대표 관리자만(`canManage`).
  */
 export function ReorderSuggestions({
@@ -49,15 +43,10 @@ export function ReorderSuggestions({
   const path = reorderApiPath(query);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [tick, setTick] = useState(0);
-  const [options, setOptions] = useState<OptionLabels>({});
-  // 옵션 이름은 늦게 올 수 있어 열 때 문자열로 박지 않고 그릴 때 찾는다
-  const [open, setOpen] = useState<{
-    skuId: string;
-    productId: string;
-    productName: string;
-  } | null>(null);
-  // 요청을 보낸 상품 — 응답 하나가 올 때마다 나머지를 버리고 다시 보내지 않게 effect 밖에 둔다
-  const requested = useRef(new Set<string>());
+  const [open, setOpen] = useState<Pick<
+    ReorderSuggestion,
+    'skuId' | 'productName' | 'optionName'
+  > | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -78,42 +67,8 @@ export function ReorderSuggestions({
   const refreshing = current !== null && current.tick !== tick;
   const rows = current?.kind === 'ok' ? current.data.suggestions.contents : [];
 
-  // 아직 요청하지 않은 상품만 상세를 한 번씩 읽는다. 상세 권한(CATALOG_READ)은 재고 조회 역할이 모두 갖는다.
-  // 결과는 상품 단위로 반영하고 버리지 않는다(페이지를 옮겨도 다시 쓴다). 실패한 상품은 "새로 고침" 때 다시 읽는다
-  const productKey = distinctProductIds(rows).join(',');
-  useEffect(() => {
-    if (productKey === '') return;
-    for (const productId of productKey.split(',')) {
-      if (requested.current.has(productId)) continue;
-      requested.current.add(productId);
-      void loadProductDetail(productId, apiFetch).then((result) => {
-        if (result.kind !== 'ok') requested.current.delete(productId);
-        const labels =
-          result.kind === 'ok'
-            ? new Map(
-                [...skuOptionLabels(result.product)].map(([skuId, label]) => [skuId, label.text]),
-              )
-            : 'failed';
-        setOptions((prev) => ({ ...prev, [productId]: labels }));
-      });
-    }
-  }, [productKey, tick]);
-
-  const refresh = () => {
-    // 못 읽은 옵션 이름은 읽는 중으로 되돌려 다시 읽는다
-    setOptions((prev) =>
-      Object.fromEntries(Object.entries(prev).filter(([, labels]) => labels !== 'failed')),
-    );
-    setTick((n) => n + 1);
-  };
-
-  const optionLabel = (productId: string, skuId: string) => {
-    const labels = options[productId];
-    if (labels === undefined) return OPTION_LOADING;
-    if (labels === 'failed') return OPTION_UNAVAILABLE;
-    return labels.get(skuId) ?? OPTION_UNAVAILABLE;
-  };
-  const optionLabelOf = (row: ReorderSuggestion) => optionLabel(row.productId, row.skuId);
+  const settingRow = open && (rows.find((row) => row.skuId === open.skuId) ?? open);
+  const refresh = () => setTick((n) => n + 1);
 
   const closeSetting = () => {
     const skuId = open?.skuId;
@@ -142,11 +97,11 @@ export function ReorderSuggestions({
 
       <StatusFilter query={query} />
 
-      {open && (
+      {settingRow && (
         <ReorderSettingPanel
-          key={open.skuId}
-          skuId={open.skuId}
-          label={`${open.productName} · ${optionLabel(open.productId, open.skuId)}`}
+          key={settingRow.skuId}
+          skuId={settingRow.skuId}
+          label={`${settingRow.productName} · ${reorderOptionLabel(settingRow.optionName)}`}
           canManage={canManage}
           onClose={closeSetting}
         />
@@ -170,7 +125,6 @@ export function ReorderSuggestions({
           <p className="text-sm text-muted-fg">{current.data.suggestions.totalElements}건</p>
           <ReorderTable
             rows={rows}
-            optionLabelOf={optionLabelOf}
             openSkuId={open?.skuId ?? null}
             onOpenSetting={(row) =>
               // 열린 행을 다시 누르면 닫는다
@@ -178,7 +132,7 @@ export function ReorderSuggestions({
                 ? closeSetting()
                 : setOpen({
                     skuId: row.skuId,
-                    productId: row.productId,
+                    optionName: row.optionName,
                     productName: row.productName,
                   })
             }
