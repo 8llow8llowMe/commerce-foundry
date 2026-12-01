@@ -56,6 +56,11 @@ dependencies {
 
 // CI 로그에서도 구 DB upgrade · 실제 저장소 계약 · cleanup 배선의 메서드별 실행 결과를 확인한다.
 tasks.named('test') {
+    // CI 전체 결제 테스트가 기본 512m에서 힙 부족으로 중단되어 테스트 JVM 힙을 늘린다.
+    if (System.getenv('CI') == 'true') {
+        maxHeapSize = '1g'
+    }
+
     onOutput { descriptor, event ->
         if (descriptor.className?.endsWith('PaymentOrderSyncQueryPostgresTest') && event.message.startsWith('C3a-2 PG')) {
             logger.lifecycle(event.message.trim())
