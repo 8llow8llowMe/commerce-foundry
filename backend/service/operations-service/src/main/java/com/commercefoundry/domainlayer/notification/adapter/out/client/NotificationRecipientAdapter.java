@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.notification.adapter.out.client.support.N
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.security.principal.AdminPermission;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -18,12 +19,13 @@ public class NotificationRecipientAdapter implements NotificationRecipientPort {
     private final NotificationRecipientInternalResponseSupport support;
 
     @Override
-    public List<Long> findAllActiveAdminIds() {
+    public List<Long> findAllActiveAdminIds(AdminPermission authority) {
+        String authorityName = authority == null ? null : authority.name();
         List<Long> all = new ArrayList<>();
         Long afterId = null;
         // DLT alert metadata only; see anomaly-notifications.md.
         for (int page = 0; page < 11; page++) {
-            List<Long> ids = support.page(client, afterId);
+            List<Long> ids = support.page(client, afterId, authorityName);
             all.addAll(ids);
             if (all.size() > 1000) {
                 break;

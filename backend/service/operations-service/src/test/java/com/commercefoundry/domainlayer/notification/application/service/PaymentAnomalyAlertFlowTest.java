@@ -71,7 +71,7 @@ class PaymentAnomalyAlertFlowTest {
         notifications.deleteAll();
         when(clock.instant()).thenReturn(START);
         when(ticker.getAsLong()).thenReturn(0L);
-        when(recipients.page(null, 100)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
+        when(recipients.page(null, 100, null)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
         doAnswer(call -> {
             call.getArgument(0, Runnable.class).run();
             return null;
@@ -81,7 +81,7 @@ class PaymentAnomalyAlertFlowTest {
     @Test
     void recipientsThenSourceThenCommitAreVisibleFromActualStreamDelivery() throws Exception {
         when(source.observe()).thenAnswer(call -> {
-            verify(recipients).page(null, 100);
+            verify(recipients).page(null, 100, null);
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             assertThat(states.count()).isZero();
             return sample(START, true);
@@ -133,13 +133,13 @@ class PaymentAnomalyAlertFlowTest {
         }
         clearInvocations(delivery, source, recipients);
         var before = snapshot();
-        when(recipients.page(null, 100)).thenThrow(new IllegalStateException("recipient unavailable"));
+        when(recipients.page(null, 100, null)).thenThrow(new IllegalStateException("recipient unavailable"));
         scheduler.observe();
         verifyNoInteractions(source, delivery);
         assertThat(snapshot()).isEqualTo(before);
 
         doReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))))
-            .when(recipients).page(null, 100);
+            .when(recipients).page(null, 100, null);
         when(source.observe()).thenThrow(new IllegalStateException("source unavailable"));
         scheduler.observe();
         verify(source).observe();

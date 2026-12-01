@@ -85,7 +85,7 @@ class PaymentAnomalyAlertPostgresTest {
         start = Instant.now().truncatedTo(ChronoUnit.MICROS);
         when(clock.instant()).thenReturn(start);
         when(ticker.getAsLong()).thenReturn(0L);
-        when(recipients.page(null, 100)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
+        when(recipients.page(null, 100, null)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
     }
 
     @Test
@@ -105,7 +105,7 @@ class PaymentAnomalyAlertPostgresTest {
             return null;
         }).when(push).push(any());
         when(source.observe()).thenAnswer(call -> {
-            verify(recipients).page(null, 100);
+            verify(recipients).page(null, 100, null);
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             return sample(start, true);
         });

@@ -978,6 +978,15 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
 
   출고 · 배송 완료는 회원 소유를 보지 않는 운영 흐름 명령이라 delivery-service 외 서비스(payment 포함)는 403 이다. 컨트롤러 테스트가 경로마다 허용 · 거부 호출자를 본다.
 
+  auth-service의 운영자 알림 수신자 조회:
+
+  | 엔드포인트 | 허용 호출자 | 비고 |
+  |------------|-------------|------|
+  | `GET /internal/v1/admin-notification-recipients` | `SERVICE_operations-service` | 읽기, 활성 대표 관리자 ID만 반환. 선택 `authority`는 `AdminPermission` 이름으로 같은 계정 집합을 필터링한다 (#860). |
+
+  `authority`는 수신자 조건이다. 요청의 호출 권한은 서비스 토큰과 메서드 허용 목록에서 확인한다.
+  계정의 활성 여부는 `deactivatedAt`으로 판단한다. 이슈의 잠금 표현과 달리 현재 계정 모델에 별도 잠금 상태는 없으며, 일시적인 Redis 로그인 시도 제한은 수신자 조건에 포함하지 않는다.
+
   payment-service 의 허용 호출자 목록:
 
   | 엔드포인트 | 허용 호출자 | 비고 |

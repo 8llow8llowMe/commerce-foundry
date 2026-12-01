@@ -85,7 +85,7 @@ class PaymentAnomalyAlertSchedulerFacadeTest {
     void invalidRecipientCountDoesNotCallSourceOrState(int count) {
         recipientPages(count);
         assertThatCode(facade::observe).doesNotThrowAnyException();
-        verify(recipients, times(count == 0 ? 1 : 11)).page(any(), eq(100));
+        verify(recipients, times(count == 0 ? 1 : 11)).page(any(), eq(100), eq(null));
         verifyNoInteractions(source, states, push, clock, ticker);
     }
 
@@ -93,16 +93,16 @@ class PaymentAnomalyAlertSchedulerFacadeTest {
     void thousandRecipientsRequireEleventhEmptyPageBeforeSourceAndState() {
         recipientPages(1000);
         when(source.observe()).thenAnswer(call -> {
-            verify(recipients).page(1000L, 100);
+            verify(recipients).page(1000L, 100, null);
             verifyNoInteractions(states, push);
             return sample;
         });
         when(states.accept(any(), any(), any(), any())).thenReturn(List.of());
         facade.observe();
         var order = inOrder(recipients, source, states);
-        order.verify(recipients).page(null, 100);
+        order.verify(recipients).page(null, 100, null);
         for (long after = 100; after <= 1000; after += 100) {
-            order.verify(recipients).page(after, 100);
+            order.verify(recipients).page(after, 100, null);
         }
         order.verify(source).observe();
         order.verify(states).accept(eq(sample), eq(LongStream.rangeClosed(1, 1000).boxed().toList()), eq(properties.settings()), any());
@@ -115,13 +115,13 @@ class PaymentAnomalyAlertSchedulerFacadeTest {
     void failedOrIncompleteLaterRecipientPageDoesNotUsePartialRecipients(boolean throwsException) {
         recipientPages(100);
         if (throwsException) {
-            when(recipients.page(100L, 100)).thenThrow(new IllegalStateException("auth unavailable"));
+            when(recipients.page(100L, 100, null)).thenThrow(new IllegalStateException("auth unavailable"));
         } else {
-            when(recipients.page(100L, 100)).thenReturn(Response.success(null));
+            when(recipients.page(100L, 100, null)).thenReturn(Response.success(null));
         }
         assertThatCode(facade::observe).doesNotThrowAnyException();
-        verify(recipients).page(null, 100);
-        verify(recipients).page(100L, 100);
+        verify(recipients).page(null, 100, null);
+        verify(recipients).page(100L, 100, null);
         verifyNoInteractions(source, states, push, clock, ticker);
     }
 
@@ -205,7 +205,7 @@ class PaymentAnomalyAlertSchedulerFacadeTest {
         facade.observe();
         var timing = ArgumentCaptor.forClass(PaymentAnomalyObservationTiming.class);
         var order = inOrder(recipients, clock, ticker, source, states);
-        order.verify(recipients).page(null, 100);
+        order.verify(recipients).page(null, 100, null);
         order.verify(clock).instant();
         order.verify(ticker).getAsLong();
         order.verify(source).observe();
@@ -221,7 +221,7 @@ class PaymentAnomalyAlertSchedulerFacadeTest {
     }
 
     private void recipientPages(int total) {
-        when(recipients.page(any(), eq(100))).thenAnswer(call -> {
+        when(recipients.page(any(), eq(100), eq(null))).thenAnswer(call -> {
             Long after = call.getArgument(0);
             long first = after == null ? 1 : after + 1;
             var ids = LongStream.range(first, Math.min(first + 100, total + 1L)).mapToObj(Long::toString).toList();

@@ -12,7 +12,8 @@ import org.springframework.web.bind.annotation.RequestParam;
     configuration = InternalFeignClientConfiguration.class)
 public interface NotificationRecipientClient {
     @GetMapping("/internal/v1/admin-notification-recipients")
-    Response<RecipientPage> page(@RequestParam("afterId") Long afterId, @RequestParam("size") int size);
+    Response<RecipientPage> page(@RequestParam("afterId") Long afterId, @RequestParam("size") int size,
+        @RequestParam(value = "authority", required = false) String authority);
 
     record RecipientPage(List<String> memberIds) {
     }

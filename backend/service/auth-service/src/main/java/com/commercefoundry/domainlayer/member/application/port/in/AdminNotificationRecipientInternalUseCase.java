@@ -4,5 +4,5 @@ import com.commercefoundry.domainlayer.member.adapter.in.internal.dto.response.A
 
 public interface AdminNotificationRecipientInternalUseCase {
 
-    AdminNotificationRecipientInternalResponse list(long afterId, int size);
+    AdminNotificationRecipientInternalResponse list(long afterId, int size, String authority);
 }

@@ -17,7 +17,7 @@ public class AdminNotificationRecipientInternalFacade implements AdminNotificati
 
     @Override
     @Transactional(readOnly = true)
-    public AdminNotificationRecipientInternalResponse list(long afterId, int size) {
-        return adminNotificationRecipientInternalPresenter.toResponse(adminNotificationRecipientQueryProcessor.findIds(afterId, size));
+    public AdminNotificationRecipientInternalResponse list(long afterId, int size, String authority) {
+        return adminNotificationRecipientInternalPresenter.toResponse(adminNotificationRecipientQueryProcessor.findIds(afterId, size, authority));
     }
 }

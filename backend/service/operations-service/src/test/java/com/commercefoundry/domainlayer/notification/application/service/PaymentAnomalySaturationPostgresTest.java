@@ -435,7 +435,13 @@ class PaymentAnomalySaturationPostgresTest {
         @Bean Clock clock() { return Clock.systemUTC(); }
         @Bean SnowflakeIdGenerator ids() { return new SnowflakeIdGenerator(3, 8); }
         @Bean(name = "paymentAnomalyTicker", defaultCandidate = false) LongSupplier ticker() { return System::nanoTime; }
-        @Bean NotificationRecipientPort recipients() { return () -> RECIPIENTS; }
+        @Bean
+        NotificationRecipientPort recipients() {
+            return authority -> {
+                assertThat(authority).isNull();
+                return RECIPIENTS;
+            };
+        }
         @Bean PaymentAnomalyAlertLockPort lock() { return Runnable::run; }
         @Bean
         PaymentAnomalyObservationPort source(Clock clock) {
