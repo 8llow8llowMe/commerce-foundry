@@ -5,14 +5,15 @@ import { getDictionary } from '@/lib/i18n/dictionaries';
 import type { StoreProfileState } from '@/lib/store-profile';
 import CustomerCarePage, { generateMetadata } from './page';
 
-const { getI18n, loadStoreProfile, localeAlternates } = vi.hoisted(() => ({
+const { getI18n, loadStoreProfile, localeAlternates, serverFetch } = vi.hoisted(() => ({
   getI18n: vi.fn(),
   localeAlternates: vi.fn(),
   loadStoreProfile: vi.fn<() => Promise<StoreProfileState>>(),
+  serverFetch: vi.fn(),
 }));
 vi.mock('@/lib/i18n/server', () => ({ getI18n, localeAlternates }));
 vi.mock('@/lib/store-profile', () => ({ loadStoreProfile }));
-vi.mock('@/lib/server-api', () => ({ serverFetch: vi.fn() }));
+vi.mock('@/lib/server-api', () => ({ serverFetch }));
 
 const registered = {
   kind: 'registered',
@@ -42,9 +43,10 @@ const fallback = {
 } as const satisfies Parameters<typeof customerCareLinks>[0];
 
 beforeEach(() => {
-  getI18n.mockReset().mockResolvedValue({ dict: getDictionary('ko') });
+  getI18n.mockReset().mockResolvedValue({ locale: 'ko', dict: getDictionary('ko') });
   loadStoreProfile.mockReset();
   localeAlternates.mockReset();
+  serverFetch.mockReset().mockResolvedValue(null);
 });
 
 describe('고객센터 화면', () => {
@@ -52,7 +54,7 @@ describe('고객센터 화면', () => {
     '%s 공개 공용 연락처를 이 언어의 제목과 함께 표시한다',
     async (locale) => {
       const dict = getDictionary(locale);
-      getI18n.mockResolvedValue({ dict });
+      getI18n.mockResolvedValue({ locale, dict });
       loadStoreProfile.mockResolvedValue(registered);
 
       const html = renderToStaticMarkup(await CustomerCarePage());
@@ -62,6 +64,7 @@ describe('고객센터 화면', () => {
       expect(html).toContain(dict.customerCare.phone);
       expect(html).toContain('href="tel:+10000000000"');
       expect(html).not.toContain(registered.profile.customerServiceHours);
+      expect(html).not.toContain(dict.customerCare.shippingHeading);
       const alternates = { canonical: locale === 'ko' ? CUSTOMER_CARE_PATH : '/en/customer-care' };
       localeAlternates.mockResolvedValue(alternates);
       expect(await generateMetadata()).toEqual({ title: dict.customerCare.title, alternates });
@@ -74,6 +77,7 @@ describe('고객센터 화면', () => {
     async (store) => {
       loadStoreProfile.mockResolvedValue(store);
       await expect(CustomerCarePage()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;404');
+      expect(serverFetch).not.toHaveBeenCalled();
       expect(await generateMetadata()).toMatchObject({ robots: { index: false } });
       expect(localeAlternates).not.toHaveBeenCalled();
     },
@@ -104,6 +108,122 @@ describe('고객센터 화면', () => {
     const html = renderToStaticMarkup(await CustomerCarePage());
     expect(html).toContain('mailto:care%23tag%3Fpercent%250A@example.test');
     expect(html).not.toContain('tel:');
+  });
+});
+
+const domestic = {
+  baseFee: { amount: 3000, currency: 'KRW' },
+  freeShippingThreshold: { amount: 50000, currency: 'KRW' },
+  remoteAreas: [
+    { name: '합성 권역', surcharge: { amount: 2500, currency: 'KRW' } },
+    { name: '잘못된 통화 권역', surcharge: { amount: 99, currency: 'USD' } },
+  ],
+};
+const international = {
+  baseFee: { amount: 0, currency: 'USD' },
+  freeShippingThreshold: { amount: 10000, currency: 'USD' },
+  customsNotice: 'Untranslated customs fixture',
+  zones: [
+    {
+      countryCodes: ['US'],
+      rates: [{ maxWeightGrams: 500, fee: { amount: 900, currency: 'USD' } }],
+    },
+    {
+      countryCodes: ['JP'],
+      rates: [{ maxWeightGrams: 500, fee: { amount: 900, currency: 'KRW' } }],
+    },
+  ],
+};
+
+describe('고객센터 배송비 안내', () => {
+  it('국문에는 검증된 국내 기본료, 할인 후 기준 및 도서산간 추가료를 표시한다', async () => {
+    loadStoreProfile.mockResolvedValue(registered);
+    serverFetch.mockResolvedValue(domestic);
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(serverFetch).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/shipping-fees/policy',
+      { signal: expect.any(AbortSignal) },
+      { anonymous: true },
+    );
+    expect(html).toContain('>국내 배송비</h2>');
+    expect(html).toContain('기본 배송비 3,000원');
+    expect(html).toContain('할인 후 상품 합계가 50,000원 이상이면 기본 배송비가 면제됩니다.');
+    expect(html).toContain('합성 권역 2,500원');
+    expect(html).not.toContain('잘못된 통화 권역');
+  });
+
+  it('국내 무료 기본료와 null 기준도 확인된 정책으로 표시한다', async () => {
+    loadStoreProfile.mockResolvedValue(registered);
+    serverFetch.mockResolvedValue({
+      ...domestic,
+      baseFee: { amount: 0, currency: 'KRW' },
+      freeShippingThreshold: null,
+    });
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(html).toContain('기본 배송비 0원');
+    expect(html).not.toContain('할인 후 상품 합계');
+    expect(html).toContain('합성 권역 2,500원');
+  });
+
+  it('영문에는 대상 국가, 무게 요금 조건과 기본료가 0이어도 적용되는 무료 기준을 표시한다', async () => {
+    getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
+    loadStoreProfile.mockResolvedValue(registered);
+    serverFetch.mockResolvedValue(international);
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(serverFetch).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/shipping-fees/international-policy',
+      { signal: expect.any(AbortSignal) },
+      { anonymous: true },
+    );
+    expect(html).toContain('>International shipping fees</h2>');
+    expect(html).toContain('$0.00');
+    expect(html).toContain('Eligible destinations: United States');
+    expect(html).toContain('The base and weight-based shipping fees are waived');
+    expect(html).toContain('$100.00');
+    expect(html).not.toContain('Japan');
+    expect(html).not.toContain(international.customsNotice);
+  });
+
+  it.each([
+    ['지원하지 않는 국내 통화', 'ko', { ...domestic, baseFee: { amount: 300, currency: 'USD' } }],
+    ['지원하지 않는 해외 통화', 'en', { ...international, baseFee: domestic.baseFee }],
+    ['기준 통화 불일치', 'ko', { ...domestic, freeShippingThreshold: international.baseFee }],
+    ['기준 필드 누락', 'ko', { baseFee: domestic.baseFee }],
+    ['음수 요금', 'ko', { ...domestic, baseFee: { amount: -1, currency: 'KRW' } }],
+    ['최소 화폐 단위 소수', 'ko', { ...domestic, baseFee: { amount: 1.1, currency: 'KRW' } }],
+    [
+      '배송할 수 있는 해외 국가 없음',
+      'en',
+      { ...international, zones: [{ ...international.zones[0], countryCodes: ['KR', 'ZZ'] }] },
+    ],
+    [
+      '확인된 요금표 없음',
+      'en',
+      { ...international, zones: [{ countryCodes: ['US'], rates: [] }] },
+    ],
+    ['미등록 정책', 'ko', null],
+    ['해외 정책 꺼짐', 'en', null],
+  ] as const)('%s이면 배송비 섹션만 숨긴다', async (_case, locale, policy) => {
+    const dict = getDictionary(locale);
+    getI18n.mockResolvedValue({ locale, dict });
+    loadStoreProfile.mockResolvedValue(registered);
+    serverFetch.mockResolvedValue(policy);
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(html).not.toContain(dict.customerCare.shippingHeading);
+    expect(html).toContain('href="mailto:care%2Borders@example.test"');
+  });
+
+  it('배송 정책 조회 실패에도 기존 연락처는 유지한다', async () => {
+    loadStoreProfile.mockResolvedValue(registered);
+    serverFetch.mockRejectedValue(new Error('fixture network failure'));
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(html).not.toContain(getDictionary('ko').customerCare.shippingHeading);
+    expect(html).toContain('href="mailto:care%2Borders@example.test"');
   });
 });
 

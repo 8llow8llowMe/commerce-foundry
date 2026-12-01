@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { loadCustomerCareShippingLines } from '@/lib/catalog/load-shipping-notice';
 import { CUSTOMER_CARE_PATH, customerCareContact } from '@/lib/customer-care';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
 import { loadStoreProfile } from '@/lib/store-profile';
@@ -12,10 +13,11 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function CustomerCarePage() {
-  const [{ dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
+  const [{ locale, dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
   const contact = customerCareContact(store);
   if (!contact) notFound();
   const labels = dict.customerCare;
+  const shipping = await loadCustomerCareShippingLines(locale, dict);
 
   return (
     <main className="mx-auto max-w-screen-md px-4 pt-12 pb-20 sm:px-6 lg:pt-20">
@@ -40,6 +42,18 @@ export default async function CustomerCarePage() {
           </div>
         )}
       </dl>
+      {shipping.length > 0 && (
+        <section className="mt-10" aria-labelledby="customer-care-shipping">
+          <h2 id="customer-care-shipping" className="font-display text-2xl">
+            {labels.shippingHeading}
+          </h2>
+          <ul className="mt-4 space-y-2 text-sm leading-relaxed">
+            {shipping.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </section>
+      )}
     </main>
   );
 }

@@ -216,6 +216,13 @@ export const ko = {
     title: '고객센터',
     email: '이메일',
     phone: '전화',
+    shippingHeading: '국내 배송비',
+    shippingBaseFee: '기본 배송비 {fee}',
+    shippingFreeOver: '할인 후 상품 합계가 {amount} 이상이면 기본 배송비가 면제됩니다.',
+    shippingDestinations: '배송 가능 국가: {countries}',
+    shippingRemote:
+      '일부 지역에는 추가 배송비가 적용됩니다({areas}). 기본 배송비가 면제되어도 추가 배송비는 붙습니다.',
+    shippingCheckout: '실제 배송비는 주문서에서 배송지를 입력하면 확인할 수 있습니다.',
   },
   footer: {
     customerLinks: '고객 안내',
