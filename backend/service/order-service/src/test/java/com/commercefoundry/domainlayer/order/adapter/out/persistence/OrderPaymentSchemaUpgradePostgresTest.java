@@ -72,9 +72,10 @@ class OrderPaymentSchemaUpgradePostgresTest {
             abandonedConfirmation.setSqlScriptEncoding("UTF-8");
             abandonedConfirmation.execute(source);
             abandonedConfirmation.execute(source);
-            var refundReconciliation = new ResourceDatabasePopulator(new ClassPathResource("ddl/manual-refund-reconciliation.sql"));
-            refundReconciliation.setSqlScriptEncoding("UTF-8");
-            refundReconciliation.execute(source);
+            var latestFixtures = new ResourceDatabasePopulator(new ClassPathResource("ddl/manual-refund-reconciliation.sql"),
+                new ClassPathResource("ddl/cart-abandonment-state.sql"));
+            latestFixtures.setSqlScriptEncoding("UTF-8");
+            latestFixtures.execute(source);
             return database;
         } catch (RuntimeException | Error failure) {
             database.stop();

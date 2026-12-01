@@ -13,6 +13,8 @@ public interface CartItemRepository extends JpaRepository<CartItemEntity, Long> 
 
     Optional<CartItemEntity> findByIdAndMemberId(Long id, Long memberId);
 
+    boolean existsByMemberId(Long memberId);
+
     /** 엔티티를 읽지 않고 한 문장으로 지운다. 소유 확인은 호출한 쪽이 먼저 한다. */
     @Modifying
     @Query("delete from CartItemEntity c where c.id = :id")
