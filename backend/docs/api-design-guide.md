@@ -1716,6 +1716,15 @@ payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`
   결제수단 필터는 order 에 결제 정보가 없어 결제 연동(#14) 뒤에 더한다. 클레임 조회 · 수습(다시 시도 · 수동 환불 확정 · 복원 생략 종결) · 반품 승인 · 거절 ·
   결제 후 취소 거절은 아래 계약이다.
 
+#### 어드민 수동 환불 대사 목록 (#910 B)
+
+`GET /api/v1/admin/claims/manual-refund-reconciliations`는 `SETTLEMENT_READ` 권한이 있는 대표만 호출한다.
+`page` 기본 0, `size` 기본 20(1~100), `page × size` 범위 초과는 `ORDER_167`이다.
+클레임 아이디 내림차순의 `PageResponse`와 `Cache-Control: no-store`를 반환한다. 항목은 문자열 `claimId`, `paymentId`, `orderId`(연결 미확인 시 null),
+`reason`(코드·이름·설명), `firstObservedAt`, `lastObservedAt`이다. `reason.code`는 `PENDING`, `PERMANENT_DIVERGENCE`, `RESTORATION_FAILED`,
+`ORDER_CLEANUP_FAILED`, `CORRELATION_ERROR`다. 목록 읽기 실패는 503 `ORDER_064`다. 성공 조회는 `CLAIM_REFUND_RECONCILIATION_SEARCH`로 감사한다.
+목록은 공개할 수 있는 저장 관측을 보여주므로 초기 및 수집 중단 시점에는 최신 원장과 차이가 있을 수 있다. 어드민 화면과 operations 알림은 후속이다.
+
 #### 어드민 클레임 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 (#17)
 
 조회 두 경로는 `AdminAuthority.ORDER_READ`(ADMIN · OWNER · MANAGER · STAFF), 다시 시도 · 반품 승인 · 거절은 `AdminAuthority.ORDER_MANAGE`(ADMIN · OWNER · MANAGER),

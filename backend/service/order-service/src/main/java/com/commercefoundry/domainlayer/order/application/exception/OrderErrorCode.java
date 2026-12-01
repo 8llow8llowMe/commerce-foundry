@@ -213,6 +213,9 @@ public enum OrderErrorCode {
     REFUND_CONFIRMATION_CHECK_UNAVAILABLE("ORDER_063", "지금은 결제 기록을 확인할 수 없어 환불 완료로 확정하지 않았습니다. 결제 쪽에는 기록됐을 수 있으니 잠시 뒤 같은 동작을 "
         + "다시 해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
+    MANUAL_REFUND_OBSERVATION_UNAVAILABLE("ORDER_064", "수동 환불 대사 목록을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        HttpStatus.SERVICE_UNAVAILABLE),
+
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     /** 타입 불일치 — {@code Idempotency-Key} 가 UUID 가 아닌 경우도 여기다. */
