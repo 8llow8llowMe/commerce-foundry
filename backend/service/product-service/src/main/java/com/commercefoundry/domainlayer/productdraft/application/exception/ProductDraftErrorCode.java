@@ -96,6 +96,8 @@ public enum ProductDraftErrorCode {
     APPLY_FACTS_UNCONFIRMED("PRODUCT_DRAFT_062", "확인이 필요한 속성을 모두 확인해 주세요.", HttpStatus.BAD_REQUEST),
     /** 대체 텍스트 수가 초안 이미지 수와 다르다 — 초안 이미지마다 하나(없으면 null)를 같은 순서로 보낸다. */
     APPLY_IMAGE_ALT_MISMATCH("PRODUCT_DRAFT_063", "이미지 대체 텍스트를 초안 이미지 수만큼 보내 주세요.", HttpStatus.BAD_REQUEST),
+    /** 검토한 회차와 서버의 현재 회차가 다른 새 상품 적용 요청 (#850). */
+    APPLY_GENERATION_MISMATCH("PRODUCT_DRAFT_064", "검토한 뒤 초안이 다시 만들어졌습니다. 최신 초안을 다시 검토해 주세요.", HttpStatus.CONFLICT),
 
     /** 이미지 저장소를 확인하지 못했다(꺼짐 · 장애). 초안 생성 · internal 이미지 읽기 공통이고, 잠시 뒤 같은 요청을 다시 보내면 된다. */
     IMAGE_STORAGE_UNAVAILABLE("PRODUCT_DRAFT_501", "이미지 저장소를 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),

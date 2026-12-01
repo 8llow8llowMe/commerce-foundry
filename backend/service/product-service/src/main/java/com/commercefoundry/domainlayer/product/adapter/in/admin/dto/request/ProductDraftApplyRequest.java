@@ -5,12 +5,19 @@ import com.commercefoundry.domainlayer.product.application.exception.ProductVali
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.HashSet;
 import java.util.List;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 /**
  * AI 상품 초안 적용 본문 (#359 C2). {@code product} 는 상품 등록({@code POST /api/v1/admin/products})과 같은 모양 · 검증이고 이미지는 보내지 않는다 —
@@ -18,6 +25,13 @@ import java.util.List;
  */
 @Schema(description = "AI 상품 초안 적용 — 운영자가 검토한 최종 값")
 public record ProductDraftApplyRequest(
+
+    @Schema(description = "운영자가 검토한 회차(초안 응답의 generationNo, 1~3)", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
+    @JsonDeserialize(using = GenerationNoDeserializer.class)
+    @NotNull(message = ProductValidationMessage.DRAFT_APPLY_GENERATION_REQUIRED)
+    @Min(value = 1, message = ProductValidationMessage.DRAFT_APPLY_GENERATION_RANGE)
+    @Max(value = 3, message = ProductValidationMessage.DRAFT_APPLY_GENERATION_RANGE)
+    Integer generationNo,
 
     @Schema(description = "검토한 상품 등록 값 — 상품 등록 본문과 같다. images 는 보내지 않는다(초안 이미지를 서버가 붙인다)",
         requiredMode = Schema.RequiredMode.REQUIRED)
@@ -37,6 +51,16 @@ public record ProductDraftApplyRequest(
         @Size(max = 40, message = ProductValidationMessage.DRAFT_APPLY_INVALID) String> confirmedFacts
 ) {
 
+    static final class GenerationNoDeserializer extends ValueDeserializer<Integer> {
+        @Override
+        public Integer deserialize(JsonParser parser, DeserializationContext context) {
+            if (!parser.hasToken(JsonToken.VALUE_NUMBER_INT)) {
+                return context.reportInputMismatch(Integer.class, "generationNo must be an integer");
+            }
+            return parser.getIntValue();
+        }
+    }
+
     /** 적용 화면에서는 새 업로드를 받지 않는다(D15). */
     @Schema(hidden = true)
     @AssertTrue(message = ProductValidationMessage.DRAFT_APPLY_INVALID)
@@ -47,7 +71,7 @@ public record ProductDraftApplyRequest(
     public ProductDraftApplyCommand toCommand(long draftId, long actorMemberId) {
         List<String> altTexts = imageAltTexts == null ? List.of()
             : imageAltTexts.stream().map(text -> text == null || text.isBlank() ? null : text.strip()).toList();
-        return new ProductDraftApplyCommand(draftId, actorMemberId, product.toCommand(actorMemberId), altTexts,
+        return new ProductDraftApplyCommand(draftId, actorMemberId, generationNo, product.toCommand(actorMemberId), altTexts,
             confirmedFacts == null ? null : new HashSet<>(confirmedFacts));
     }
 }

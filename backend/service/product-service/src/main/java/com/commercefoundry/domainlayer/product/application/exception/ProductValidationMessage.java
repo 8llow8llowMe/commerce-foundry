@@ -108,6 +108,10 @@ public final class ProductValidationMessage {
     public static final String DRAFT_APPLY_INVALID =
         "PRODUCT_017:product 는 필수이고 이미지는 보내지 않습니다. imageAltTexts 는 최대 8개 · 200자 이하 한 줄, confirmedFacts 는 최대 5개 속성 코드입니다.";
 
+    // 적용과 재생성은 검토 회차의 검증 코드를 공유한다(#850).
+    public static final String DRAFT_APPLY_GENERATION_REQUIRED = "PRODUCT_DRAFT_128:generationNo 는 필수입니다.";
+    public static final String DRAFT_APPLY_GENERATION_RANGE = "PRODUCT_DRAFT_129:generationNo 는 1~3 이어야 합니다.";
+
     private ProductValidationMessage() {
     }
 }

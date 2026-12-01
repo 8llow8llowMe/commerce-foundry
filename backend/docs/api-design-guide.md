@@ -1348,7 +1348,7 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
 | `POST /api/v1/admin/product-drafts/{draftId}/generate` | `CATALOG_MANAGE` | 200 초안 — 생성 시작 · 같은 회차 등록 재시도. 이미 생성 중이면 그대로 200 | 400 `PRODUCT_DRAFT_037` · `050` · `127` · 404 `001` · 409 `022` · `025` · `051` · `052` · `053` · 502 `504` · 503 `502` |
 | `POST /api/v1/admin/product-drafts/{draftId}/refresh` | `CATALOG_MANAGE` | 200 초안 — 작업 결과를 현재 회차에 반영 | 400 `PRODUCT_DRAFT_050` · `127` · 404 `001` · 409 `022` · `025` · 502 `504` · 503 `502` |
 | `POST /api/v1/admin/product-drafts/{draftId}/regenerate` | `CATALOG_MANAGE` | 200 초안 — 본문 `{generationNo}`(화면의 지금 회차). 다음 회차 시작. 이미 다음 회차를 시작했으면 그대로 200 | 400 `PRODUCT_DRAFT_037` · `050` · `127~129` · 404 `001` · 409 `022` · `025` · `051` · `052` · `053` · `054` · `055` · 502 `504` · 503 `502` |
-| `POST /api/v1/admin/product-drafts/{draftId}/apply` | `CATALOG_MANAGE` | 200 상품 등록 응답 `{product, descriptionHtmlSanitized}` — 검토 값으로 새 상품. 같은 본문 재시도는 같은 상품 | 400 `PRODUCT_DRAFT_050` · `062` · `063` · `PRODUCT_017` · 상품 등록 검증 오류 · 404 `PRODUCT_DRAFT_001` · 409 `PRODUCT_DRAFT_022` · `025` · `060` · `061` · `PRODUCT_015` · `045` · 503 `PRODUCT_035` · `036` |
+| `POST /api/v1/admin/product-drafts/{draftId}/apply` | `CATALOG_MANAGE` | 200 상품 등록 응답 `{product, descriptionHtmlSanitized}` — 검토한 회차와 값으로 새 상품. 같은 본문 재시도는 같은 상품 | 400 `PRODUCT_DRAFT_050` · `062` · `063` · `128` · `129` · `PRODUCT_017` · `100` · 상품 등록 검증 오류 · 404 `PRODUCT_DRAFT_001` · 409 `PRODUCT_DRAFT_022` · `025` · `060` · `061` · `064` · `PRODUCT_015` · `045` · 503 `PRODUCT_035` · `036` |
 | `POST /api/v1/admin/product-drafts/{draftId}/apply-to-product` | `CATALOG_MANAGE` | 200 상품 기본 정보 수정 응답 `{product, descriptionHtmlSanitized}` — 검토한 국문 상품명 · 요약 · 상세설명만 기존 상품에. 같은 본문 재시도는 상품을 다시 바꾸지 않는다 | 400 `PRODUCT_DRAFT_050` · `062` · `PRODUCT_017` · 상품 문구 검증 오류 · 404 `PRODUCT_DRAFT_001` · `PRODUCT_001` · 409 `PRODUCT_DRAFT_022` · `025` · `060` · `061` · `PRODUCT_010` |
 
 - **본문(생성)**: `{nameHint?, categoryId?, materials?[], careNotes?[], measurementsNote?, origin?, certifications?[], tone?, mustInclude?[], mustAvoid?[], images?[{url, imageType, width?, height?}]}`.
@@ -1371,7 +1371,8 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
   상품 등록용으로 직접 올린 상품 사진(이미 공개 확정한 `products/media` 객체)이고, 초안 결과가 운영자 검토를 거쳐서만 상품에 들어가기 때문이다.
   대신 **사진에 고객 정보(이름 · 연락처 · 주소 · 주문 화면 · 송장)를 넣지 않는다** — 이미지 안의 글자는 마스킹되지 않고 AI 에 그대로 간다. 어드민 화면은 업로드 칸에 이 안내를 둔다.
 - **응답**: `{draftId, status{code,name,description}, facts{...입력 그대로}, images[{url, imageType, width, height}], missingRequiredInputs[{code,name,description}],
-  requestedByMemberId, requestedAt, expiresAt, rejectedAt, result?, failureNotice?, generationNo, regenerationAvailable}`.
+  requestedByMemberId, requestedAt, expiresAt, rejectedAt, result?, failureNotice?, generationNo, regenerationAvailable, appliedProductId}`.
+  `appliedProductId` 는 적용한 상품 아이디(문자열)이며 적용 전에는 null 이다.
   `generationNo` 는 지금 회차(0 = 시작 전, 최대 3)이고 `regenerationAvailable` 은 지금 '다시 생성'을 할 수 있는지다(B3 — 아래 재생성 문단). `missingRequiredInputs` 는 서버가 운영자 입력으로 계산한다(AI 출력이 아니다) — `PRODUCT_NAME` → `CATEGORY` →
   `THUMBNAIL_IMAGE` 순이고, 가격 · 옵션 · 재고는 초안이 담지 않아 적용 단계에서 입력한다. 카테고리 존재는 적용 때 상품 등록 검증이 본다.
 - **상태**: `REQUESTED`(생성 대기) → `GENERATING`(생성 중) → `READY`(검토 대기) / `FAILED`(생성 실패) → `APPLIED`(적용 완료) / `REJECTED`(거절). 끝나지 않은 초안
@@ -1409,8 +1410,10 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
 자리를 놓은 "시작함 · 작업 없음" 초안을 `/generate` 로 다시 등록하면 그 순간 진행 중 생성이 3건을 넘을 수 있다(알려진 한계, 실제 AI 호출은 operations 동시 1 로 막힌다). 저장 뒤 자동 시작이 `053` 이어도 저장은 201
   `REQUESTED` 이고 `/generate` 로 다시 시도한다. 게이트 행이 없으면(아래 운영 DDL 의 insert 누락) 503 `502` 다.
 - **사이즈표** — 상품 초안은 사이즈표를 만들거나 적용하지 않는다. 사이즈표는 #217 사이즈표 AI 초안의 기존 적용 경로를 따로 쓴다.
-- **상품 적용 (C2)** — `POST /{draftId}/apply` 본문은 `{product: <상품 등록 본문 — images 없이>, imageAltTexts[], confirmedFacts[]}` 이다. 운영자가 검토한 최종 값만 상품이 된다 —
-  AI 제안을 서버가 상품에 넣지 않는다. 응답은 상품 등록과 같은 모양(200)이고 초안 응답에는 `appliedProductId` 가 생긴다.
+- **상품 적용 (C2)** — `POST /{draftId}/apply` 본문은 `{generationNo, product: <상품 등록 본문 — images 없이>, imageAltTexts[], confirmedFacts[]}` 이다.
+  운영자가 검토한 최종 값으로 등록한다. 응답은 상품 등록과 같은 모양(200)이고 초안 응답에는 `appliedProductId` 가 생긴다.
+  - **검토한 회차 (#850)** — `generationNo` 는 검토한 초안 응답의 회차다(필수, 1~3). 현재 회차와 다르면 409 `PRODUCT_DRAFT_064` 이며 적용 기록과 상품을 만들지 않는다.
+    사전 판정과 등록 트랜잭션의 첫 쓰기 직전에 확인한다. 어드민 검토 화면(#360)은 화면에 표시한 회차를 본문에 보내고 `064` 에서 최신 초안을 읽어 다시 검토하도록 안내한다.
   - **컨텍스트** — 상품을 만드는 쓰기라 product 컨텍스트(`ProductDraftApplyAdminController` · `ProductAdminFacade#applyDraft`)가 받는다. 경로만 초안 자원 아래다.
     의존은 product → productdraft 한 방향이고, product Facade 가 초안의 `ProductDraftApplyProcessor` 를 부르며 초안은 domain model 로만 받는다(`architecture-guide.md` §3).
   - **검증** — 상품 등록(#9 E1 · F2)과 같은 판정 · 정제 · 가격행(#20) · 카테고리 잠금 · 이미지 복사 · 보상을 그대로 거친다(`ProductWriteProcessor` · `ProductRegistrationProcessor`).
@@ -1419,9 +1422,10 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
     미확인 사실을 운영자 확인 없이 확정하지 않는다. 경고는 표시만 하고 막지 않는다. 생성 플래그가 닫혀 있으면 400 `050` 이다.
   - **전이 · 멱등** — 검토 대기(`READY`)만 적용된다(그 밖 409 `060`, 만료 `022`). 상품 등록 트랜잭션의 첫 쓰기가 초안 `READY` → `APPLIED` 와 적용 기록
     (만든 상품 · 적용한 어드민 · 시각 · 요청 hash)이라 상품 INSERT 와 함께 커밋 · 롤백된다. 요청 hash 는 검토 값(만든 어드민 제외) · 대체 텍스트 · 정렬한 확인 속성의
-    정규 JSON SHA-256 이다. 적용한 초안에 같은 hash 가 오면 만든 상품을 그대로 돌려주고(상품을 다시 만들지 않는다 — 보관 기간이 지나도 된다), 다른 hash 는 409 `061` 이다.
-    동시 적용은 초안 행 `@Version` 으로 하나만 커밋되고, 진 쪽은 롤백(복사한 이미지 보상) 뒤 다시 읽어 같은 규칙으로 답한다. 어떤 회차 · 작업의 제안이었는지는
-    초안의 생성 회차 · 작업 아이디로 남는다(모델 · 프롬프트 버전은 operations 작업이 갖는다).
+    정규 JSON SHA-256 이다. 회차는 별도로 확인해 종전 적용 기록의 hash 를 그대로 쓴다. `APPLIED` 는 회차를 다시 시작할 수 없다.
+    적용한 회차와 hash 가 같으면 보관 기간이 지나도 만든 상품을 돌려주고, 같은 회차에서 hash 가 다르면 409 `061` 이다.
+    동시 적용은 초안 행 `@Version` 으로 하나만 커밋된다. 진 쪽은 롤백(복사한 이미지 보상) 뒤 다시 읽어 회차가 같을 때만 같은 규칙으로 재시도를 판정한다.
+    어떤 회차 · 작업의 제안이었는지는 초안의 생성 회차 · 작업 아이디로 남는다(모델 · 프롬프트 버전은 operations 작업이 갖는다).
   - **이미지 변경** — 초안 이미지가 고정 뒤 없어졌거나 바뀌었으면 첨부가 `PRODUCT_032` 로 거절하고, 적용은 이를 운영자 문구 409 `PRODUCT_015`("새 초안을 만들어 주세요")로
     바꾼다. 업로드 키로 붙이는 상품 등록 · 이미지 편집의 `032`("업로드한 이미지를 찾을 수 없음") 의미는 그대로다 — `015` 는 적용에서만 나온다.
   - **감사** — `PRODUCT_DRAFT_APPLY`(대상 `product-draft:<id>`, 같은 값 재생도 `SUCCESS`). 상품 등록 감사 `PRODUCT_CREATE` 는 따로 남기지 않는다.
@@ -1463,9 +1467,9 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
   `034`(대표 두 장 400) · `035`(같은 이미지 400) · `031`(업로드 확정 미디어 키 아님 400) · `033`(저장소에 없음 400) · `036`(크기 · 형식 400) · `037`(이미지 합계 초과 400) · `501`(이미지 저장소 장애 503).
   생성 연결 `050`(기능 닫힘 400) · `051`(시작 불가 상태 409) · `052`(원본 미고정 409) · `053`(매장 동시 생성 3건 409) · `054`(재생성 횟수 소진 409) ·
   `055`(새 초안 필요 — 재생성 불가 실패 409) · `502`(등록 불가 · 게이트 행 없음 503) · `504`(등록 응답 계약 위반 502).
-  상품 적용 `060`(검토 대기 아님 409) · `061`(다른 값으로 이미 적용 409) · `062`(확인 안 한 속성 400) · `063`(대체 텍스트 수 400) — 적용의 상품 쪽 코드는 `PRODUCT_015` · `017`.
+  상품 적용 `060`(검토 대기 아님 409) · `061`(다른 값으로 이미 적용 409) · `062`(확인 안 한 속성 400) · `063`(대체 텍스트 수 400) · `064`(검토 회차 불일치 409) — 적용의 상품 쪽 코드는 `PRODUCT_015` · `017`.
   internal 전용 `040`(생성 기능 닫힘 400) · `041`(거절 409) · `042`(생성할 수 없는 상태 409) · `043`(원본 미고정 409) · `044`(이미지 바뀜 410) · `045`(이미지 순번 없음 404).
-  필드 검증 `PRODUCT_DRAFT_101~126`, 경로 draftId 양수 `127`, 재생성 본문 `generationNo` 필수 `128` · 1~3 `129`(`ProductDraftValidationMessage`).
+  필드 검증 `PRODUCT_DRAFT_101~126`, 경로 draftId 양수 `127`, 재생성 · 새 상품 적용 본문 `generationNo` 필수 `128` · 1~3 `129`(`ProductDraftValidationMessage`와 새 상품 적용의 `ProductValidationMessage`).
   `PRODUCT_1xx` 검증 대역이 차서 컨텍스트 접두어 `PRODUCT_DRAFT_` 를 새로 열었다(§2-11 · §2-12 와 같다). 깨진 JSON · 타입 불일치(`imageType` 오타 포함)는 서비스 공용 `PRODUCT_100` · `198` 이다.
 - **게이트웨이**: 새 접두어 `/api/v1/admin/product-drafts/**` 는 §1-2 와 `ServiceRoute.PRODUCT` 에 함께 있다.
 
