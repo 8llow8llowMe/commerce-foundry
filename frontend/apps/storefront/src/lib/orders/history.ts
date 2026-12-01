@@ -7,7 +7,7 @@ import type { Dictionary } from '@/lib/i18n/dictionaries';
 /**
  * 고객 주문 내역 · 상세 · 취소(결제 전 · 결제 후 전체) · 구매 확정 · 부분 반품 접수(order-service, BE #16). 고객 전용이고 남의 주문은 없는 주문처럼 404 `ORDER_001` 이다.
  * 정본은 `backend/docs/api-design-guide.md` §2-17 · `backend/docs/order-flow-guide.md` §1-1.
- * 결제 후 취소(BE #16 PR-2a-2)는 같은 취소 API 로 전액 환불 → 취소 → 재고 복원을 잇는다. 부분 취소 · 환불액 표시는 BE PR-2b 뒤다.
+ * 결제 후 취소(BE #16 PR-2a-2)는 같은 취소 API 로 전액 환불 → 취소 → 재고 복원을 잇는다. 고객 일부 취소는 `partial-cancellation.ts`(BE #895).
  * 배송 조회는 `delivery.ts`(BE #18 PR-B2).
  */
 export const ORDER_HISTORY_PATH = '/api/v1/orders';
@@ -39,6 +39,8 @@ export type OrderDetailLine = QuoteLine & { orderItemId: string };
 export type OrderDetail = Omit<OrderCreated, 'items'> & {
   items: OrderDetailLine[];
   cancelable: boolean;
+  /** BE #895 이전 또는 기능이 꺼진 환경에서는 일부 취소를 노출하지 않는다 */
+  partialCancelable?: boolean;
 };
 
 export const orderListPath = (page: number) =>
@@ -84,7 +86,7 @@ export type OrderReturnBody = {
 /**
  * 반품 접수 본문 — 고른 항목(주문 항목 아이디 → 수량)을 주문 순서대로 싣고 사유는 모두 같은 것을 쓴다.
  * 고른 항목이 없거나 사유가 없으면 null(버튼을 막는다). 수량은 1 ~ 주문 수량으로 자른다 —
- * 이미 접수한 수량을 뺀 잔여 수량은 서버만 알아서 넘으면 409 `ORDER_030` 이다. 금액은 싣지 않는다.
+ * 이미 취소했거나 반품을 접수한 수량을 뺀 잔여 수량은 서버가 판단하며, 넘으면 409 `ORDER_030` 이다. 금액은 싣지 않는다.
  */
 export function returnRequestBody(
   order: Pick<OrderDetail, 'items'>,

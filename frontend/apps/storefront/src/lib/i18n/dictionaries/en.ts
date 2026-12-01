@@ -566,7 +566,7 @@ export const en: Dictionary = {
     cancelRequested:
       'We received your cancellation. The order will show as canceled once the refund is confirmed.',
     cancelInProgress:
-      'We are processing your cancellation. The order will show as canceled once the refund is confirmed. If it doesn’t change for a long time, please contact customer service.',
+      'We are processing your cancellation. The order status will update once the refund is confirmed. If it doesn’t change for a long time, please contact customer service.',
     cancelRecheck: 'Check cancellation status',
     cancelSupport: 'We can’t take the cancellation right now. Please contact customer service.',
     cancelFailed: 'We couldn’t cancel the order. Please try again in a moment.',
@@ -595,6 +595,66 @@ export const en: Dictionary = {
       ORDER_154: 'Please choose a reason.',
       GATEWAY_006: 'Too many requests. Please try again in a moment.',
     } as Record<string, string>,
+    partialCancellation: {
+      open: 'Cancel some items',
+      selectTitle: 'Choose items and quantities to cancel',
+      quantity: 'Quantity to cancel for {name}',
+      numberedItem: '{name} (order item {position})',
+      signInToRetry:
+        'Your session expired. Sign in in another tab, then return here and retry the same request.',
+      none: 'None',
+      quote: 'Check refund amount',
+      quoting: 'Checking refund amount',
+      confirmTitle: 'Review partial cancellation',
+      itemsAmount: 'Canceled item amount',
+      shippingFeeRefund: 'Shipping refund',
+      shippingFeeRecharge: 'Shipping fee reapplied',
+      refundAmount: 'Estimated refund',
+      submit: 'Submit partial cancellation',
+      submitting: 'Submitting partial cancellation',
+      edit: 'Back to item selection',
+      retry: 'Retry the same request',
+      accepted: 'Your partial cancellation was received.',
+      processing: 'Cancellation in progress',
+      refreshFailed: 'We could not load the latest order status. Check the order status again.',
+      unavailable: 'No items are currently eligible for partial cancellation.',
+      selectionLimit: 'You can select up to 50 order items at a time.',
+      quoteConflict:
+        'The order status changed. Check the updated order before requesting a new refund estimate.',
+      failed: 'We could not process the partial cancellation request. Please try again shortly.',
+      unknown:
+        'We could not confirm the request. Check the order status or retry the same request.',
+      errors: {
+        ORDER_001: 'We could not find this order.',
+        ORDER_020:
+          'Partial cancellation is unavailable for the current order status. Check the order status.',
+        ORDER_025: 'The order status changed. Check the order status and retry the same request.',
+        ORDER_033:
+          'We could not verify the payment details. Contact customer service if this continues.',
+        ORDER_034:
+          'We could not verify the cancellation quantities or refund amount. Contact customer service if this continues.',
+        ORDER_035: 'Partial cancellation is temporarily unavailable. Please try again shortly.',
+        ORDER_036: 'The refund is complete. Check the order status to confirm that it was updated.',
+        ORDER_047: 'Check the selected items and quantities, then make a new selection.',
+        ORDER_048:
+          'The selected quantity exceeds the remaining quantity. Choose again using the updated order.',
+        ORDER_049:
+          'This request key was already used for another request. Start again by choosing your items.',
+        ORDER_050:
+          'There is no refund for this selection. Choose more items or close this panel and cancel the whole order.',
+        ORDER_051: 'The refund amount changed. Check the new refund amount before submitting.',
+        ORDER_055: 'Contact customer service about partially canceling this order.',
+        ORDER_056:
+          'This payment method does not support partial cancellation. Close this panel to cancel the whole order or contact customer service.',
+        ORDER_174:
+          'We could not verify the refund amount or currency. Check the refund amount again.',
+        ORDER_198:
+          'This cancellation request is invalid. Start again by checking the refund amount.',
+        ORDER_199:
+          'This cancellation request is missing required information. Start again by checking the refund amount.',
+        GATEWAY_006: 'Too many requests. Please try again shortly.',
+      } as Record<string, string>,
+    },
     confirm: 'Confirm purchase',
     confirmTitle: 'Confirm this purchase?',
     confirmCaution:
@@ -639,7 +699,7 @@ export const en: Dictionary = {
       ORDER_025: 'The order status just changed. Please press the button again.',
       ORDER_029: 'Please choose the items to return again.',
       ORDER_030:
-        'Together with earlier return requests, this exceeds the ordered quantity. Please lower the quantity.',
+        'Together with earlier cancellations and return requests, this exceeds the ordered quantity. Please lower the quantity.',
       ORDER_031: 'The return request changed. Please press the button again.',
       GATEWAY_006: 'Too many requests. Please try again in a moment.',
     } as Record<string, string>,

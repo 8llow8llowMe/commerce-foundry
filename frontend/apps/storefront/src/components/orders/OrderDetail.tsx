@@ -8,6 +8,7 @@ import { SignedOutNotice } from '@/components/account/SignedOutNotice';
 import { QuoteSummary } from '@/components/checkout/QuoteSummary';
 import { useDictionary, useFormatMoney, useLocale } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
+import { PartialCancellation } from '@/components/orders/PartialCancellation';
 import { countryOptions } from '@/lib/account/countries';
 import { formatDueAt, nextAttempt, type OrderAttempt } from '@/lib/checkout/order';
 import { paymentPageHref } from '@/lib/checkout/payment';
@@ -51,6 +52,10 @@ import {
   type OrderReturnResult,
   type ReturnReason,
 } from '@/lib/orders/history';
+import {
+  canPartiallyCancel,
+  type PartialCancellationResult,
+} from '@/lib/orders/partial-cancellation';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 
 type Load =
@@ -69,6 +74,7 @@ type Load =
  * 주문 상태(반품 요청)를 반영한다. 실패 처리는 `returnFailure`(같은 키로 다시 보낼지 가른다).
  * 결제 후 취소(BE #16 PR-2a-2)는 같은 취소 API 다 — 확인 패널에 전액 환불 안내를 두고, 응답이 `CANCEL_REQUESTED`(환불 미확정)면
  * "처리 중" 안내와 다시 확인 버튼을 둔다(서버가 재시도로 잇는다). 미개방(503 `ORDER_035`) 등 접수 거절은 고객센터로 안내한다.
+ * 일부 취소(#898 · BE #895)는 환불 금액 확인과 접수를 나눈다. 접수 결과가 돌아오면 주문과 클레임을 다시 읽는다.
  * 배송 조회(BE #18 PR-B2)는 상세와 함께 따로 읽는다 — 실패해도 상세는 그대로 보이고 배송 자리에서만 다시 시도한다.
  * 내 클레임(취소 · 반품 접수, BE #609)도 같은 방식으로 따로 읽고, 취소 · 반품 접수와 그 뒤 다시 읽기마다 함께 다시 읽는다.
  */
@@ -96,39 +102,71 @@ export function OrderDetail({ orderId }: { orderId: string }) {
   const [returnError, setReturnError] = useState<string | null>(null);
   // 같은 키로 다시 보내도 되는 실패 뒤에만 남는 시도(본문 + 키). 본문이 바뀌면 nextAttempt 가 새 키를 만든다
   const returnAttempt = useRef<OrderAttempt | null>(null);
+  const [partialOpen, setPartialOpen] = useState(false);
+  const [partialRefresh, setPartialRefresh] = useState<'loading' | 'failed' | null>(null);
+  const partialReading = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
   const cooldown = useRetryCooldown();
   // 패널이 열리고 닫히면 누른 버튼이 사라진다 — 다음 렌더 뒤 포커스를 옮길 곳(주문서의 pendingFocus 와 같은 방식)
   const pendingFocus = useRef<
-    'panel' | 'trigger' | 'returnTrigger' | 'notice' | 'delivery' | 'claims' | null
+    | 'panel'
+    | 'trigger'
+    | 'returnTrigger'
+    | 'partialTrigger'
+    | 'notice'
+    | 'delivery'
+    | 'claims'
+    | null
   >(null);
   const panelTitle = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLDivElement>(null);
   const returnTrigger = useRef<HTMLDivElement>(null);
+  const partialTrigger = useRef<HTMLDivElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const deliveryTitle = useRef<HTMLHeadingElement>(null);
   const [delivery, setDelivery] = useState<DeliveryLoad>({ status: 'loading' });
   const claimsTitle = useRef<HTMLHeadingElement>(null);
+  const claimsReadSequence = useRef(0);
+  const detailReadSequence = useRef(0);
   const [claims, setClaims] = useState<ClaimsLoad>({ status: 'loading' });
 
   const read = useCallback(
-    () =>
-      apiFetch<Order>(orderDetailPath(orderId)).then(
-        (order) => setLoad({ status: 'ready', order, now: Date.now() }),
-        (cause: unknown) => {
-          const kind = cause instanceof ApiError ? cause.kind : null;
-          setLoad({
-            status:
-              kind === 'unauthorized' ? 'signedOut' : kind === 'notFound' ? 'notFound' : 'failed',
-          });
+    (keepDetailOnError = false) => {
+      const sequence = ++detailReadSequence.current;
+      return apiFetch<Order>(orderDetailPath(orderId)).then(
+        (order) => {
+          if (sequence !== detailReadSequence.current) return null;
+          setLoad({ status: 'ready', order, now: Date.now() });
+          return order;
         },
-      ),
+        (cause: unknown) => {
+          if (!keepDetailOnError && sequence === detailReadSequence.current) {
+            const kind = cause instanceof ApiError ? cause.kind : null;
+            setLoad({
+              status:
+                kind === 'unauthorized' ? 'signedOut' : kind === 'notFound' ? 'notFound' : 'failed',
+            });
+          }
+          return null;
+        },
+      );
+    },
     [orderId],
   );
 
   const readDelivery = useCallback(() => readOrderDelivery(orderId).then(setDelivery), [orderId]);
   // 다시 읽는 동안에는 지금 목록을 그대로 둔다(로딩으로 바꾸면 자리가 깜빡인다)
-  const readClaims = useCallback(() => readOrderClaims(orderId).then(setClaims), [orderId]);
+  const readClaims = useCallback(
+    async (focus = false) => {
+      const sequence = ++claimsReadSequence.current;
+      const next = await readOrderClaims(orderId);
+      // 접수 전 시작한 조회는 접수 뒤 새로 읽은 목록을 덮지 않는다.
+      if (sequence !== claimsReadSequence.current) return;
+      if (focus) pendingFocus.current = 'claims';
+      setClaims(next);
+    },
+    [orderId],
+  );
 
   useEffect(() => {
     void read();
@@ -144,15 +182,17 @@ export function OrderDetail({ orderId }: { orderId: string }) {
     const element =
       target === 'panel'
         ? panelTitle.current
-        : target === 'trigger'
-          ? (trigger.current?.querySelector('button') ?? noticeRef.current)
-          : target === 'returnTrigger'
-            ? (returnTrigger.current?.querySelector('button') ?? noticeRef.current)
-            : target === 'delivery'
-              ? deliveryTitle.current
-              : target === 'claims'
-                ? claimsTitle.current
-                : noticeRef.current;
+        : target === 'partialTrigger'
+          ? (partialTrigger.current?.querySelector('button') ?? noticeRef.current)
+          : target === 'trigger'
+            ? (trigger.current?.querySelector('button') ?? noticeRef.current)
+            : target === 'returnTrigger'
+              ? (returnTrigger.current?.querySelector('button') ?? noticeRef.current)
+              : target === 'delivery'
+                ? deliveryTitle.current
+                : target === 'claims'
+                  ? claimsTitle.current
+                  : noticeRef.current;
     element?.focus();
   });
 
@@ -294,6 +334,34 @@ export function OrderDetail({ orderId }: { orderId: string }) {
 
   const { order } = load;
   const actions = orderActions(order);
+  const partialActionsBlocked = partialOpen || partialRefresh !== null;
+  const refreshAfterPartial = async () => {
+    if (partialReading.current) return null;
+    partialReading.current = true;
+    setPartialRefresh('loading');
+    try {
+      const [latest] = await Promise.all([read(true), readClaims()]);
+      setPartialRefresh(latest ? null : 'failed');
+      if (latest && !cancelInProgress(latest)) {
+        setNotice((current) =>
+          current === t.partialCancellation.processing ? t.partialCancellation.accepted : current,
+        );
+      }
+      return latest;
+    } finally {
+      partialReading.current = false;
+    }
+  };
+  const acceptPartial = async (result: PartialCancellationResult) => {
+    const message =
+      result.orderStatus.code === 'CANCEL_REQUESTED'
+        ? t.partialCancellation.processing
+        : t.partialCancellation.accepted;
+    pendingFocus.current = 'notice';
+    setPartialOpen(false);
+    setNotice(message);
+    await refreshAfterPartial();
+  };
 
   const recheckCancel = async () => {
     if (rechecking) return;
@@ -395,19 +463,25 @@ export function OrderDetail({ orderId }: { orderId: string }) {
             onRetry={() => {
               if (claims.status === 'failed' && claims.retrying) return;
               setClaims({ status: 'failed', retrying: true });
-              void readOrderClaims(orderId).then((next) => {
-                pendingFocus.current = 'claims';
-                setClaims(next);
-              });
+              void readClaims(true);
             }}
           />
         }
       />
-      {cancelInProgress(order) && (
-        <CancelProgress t={t} rechecking={rechecking} onRecheck={() => void recheckCancel()} />
+      {!partialActionsBlocked && cancelInProgress(order) && (
+        <CancelProgress
+          t={t}
+          rechecking={rechecking}
+          onRecheck={() =>
+            void (notice === t.partialCancellation.processing
+              ? refreshAfterPartial()
+              : recheckCancel())
+          }
+        />
       )}
       {/* 반품 · 구매 확정 패널은 한 번에 하나만 연다 — 제목 포커스 ref 를 함께 쓴다 */}
-      {actions.requestReturn &&
+      {!partialActionsBlocked &&
+        actions.requestReturn &&
         !confirmOpen &&
         (returnOpen ? (
           <ReturnPanel
@@ -451,7 +525,8 @@ export function OrderDetail({ orderId }: { orderId: string }) {
             </Button>
           </div>
         ))}
-      {actions.confirmPurchase &&
+      {!partialActionsBlocked &&
+        actions.confirmPurchase &&
         !returnOpen &&
         (confirmOpen ? (
           <ConfirmPurchasePanel
@@ -477,7 +552,52 @@ export function OrderDetail({ orderId }: { orderId: string }) {
             </Button>
           </div>
         ))}
-      {actions.cancel &&
+      {partialOpen ? (
+        <PartialCancellation
+          order={order}
+          coolingDown={cooldown.coolingDown}
+          refreshFailed={partialRefresh === 'failed'}
+          onWriteError={cooldown.startFrom}
+          onRefresh={refreshAfterPartial}
+          onAccepted={acceptPartial}
+          onSignedOut={() => setLoad({ status: 'signedOut' })}
+          onClose={() => {
+            pendingFocus.current = 'partialTrigger';
+            setPartialOpen(false);
+          }}
+        />
+      ) : partialRefresh !== null ? (
+        <div className="flex flex-col gap-3">
+          {partialRefresh === 'failed' && (
+            <p role="alert" className="text-sm text-danger">
+              {t.partialCancellation.refreshFailed}
+            </p>
+          )}
+          <Button
+            variant="secondary"
+            disabled={partialRefresh === 'loading'}
+            aria-busy={partialRefresh === 'loading'}
+            onClick={() => void refreshAfterPartial()}
+          >
+            {t.cancelRecheck}
+          </Button>
+        </div>
+      ) : !cancelOpen && canPartiallyCancel(order) ? (
+        <div ref={partialTrigger}>
+          <Button
+            variant="secondary"
+            className="h-12 w-full"
+            onClick={() => {
+              setNotice(null);
+              setPartialOpen(true);
+            }}
+          >
+            {t.partialCancellation.open}
+          </Button>
+        </div>
+      ) : null}
+      {!partialActionsBlocked &&
+        actions.cancel &&
         (cancelOpen ? (
           <CancelPanel
             titleRef={panelTitle}
@@ -948,7 +1068,7 @@ export function ConfirmPurchasePanel({
 
 /**
  * 부분 반품 접수 — 항목(주문 항목 아이디로 구분)을 고르고 수량(1 ~ 주문 수량) · 사유(모든 항목 공통)를 정한다.
- * 고른 항목과 사유가 있어야 누를 수 있다. 이미 접수한 수량을 뺀 잔여 수량은 서버가 판단한다(넘으면 `ORDER_030`).
+ * 고른 항목과 사유가 있어야 누를 수 있다. 취소 및 이미 접수한 수량을 뺀 잔여 수량은 서버가 판단한다(넘으면 `ORDER_030`).
  */
 export function ReturnPanel({
   titleRef,

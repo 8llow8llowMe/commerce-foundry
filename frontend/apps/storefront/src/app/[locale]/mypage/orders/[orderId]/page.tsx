@@ -24,7 +24,7 @@ export default async function OrderDetailPage({
   const { dict } = await getI18n();
   return (
     <AccountShell title={dict.orders.detailTitle} back={dict.orders.back} backHref="/mypage/orders">
-      <OrderDetail orderId={orderId} />
+      <OrderDetail key={orderId} orderId={orderId} />
     </AccountShell>
   );
 }
