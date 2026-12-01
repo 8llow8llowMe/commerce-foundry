@@ -50,6 +50,7 @@ export type TaskView = {
   key: string;
   task: StartTask;
   progress: TaskProgress;
+  storeStatus: string | undefined;
   /** 내가 처음 해낸 시각(UTC ISO). `done` 일 때만 있다 */
   completedAt: string | null;
 };
@@ -78,7 +79,13 @@ export function taskViewsOf(me: OnboardingMe | null | undefined): TaskView[] {
     const progress = progressOf(item.myStatus?.code);
     const completedAt =
       progress === 'done' && typeof item.myCompletedAt === 'string' ? item.myCompletedAt : null;
-    views.push({ key, task: START_TASKS[key]!, progress, completedAt });
+    views.push({
+      key,
+      task: START_TASKS[key]!,
+      progress,
+      storeStatus: item.storeStatus?.code,
+      completedAt,
+    });
   }
   return views;
 }

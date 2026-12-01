@@ -147,6 +147,10 @@ export function StartChecklistView({
     );
   }
 
+  const missingShippingPolicy =
+    !tasks.loading &&
+    !tasks.failed &&
+    views?.some((view) => view.key === 'SHIPPING_POLICY_SAVED' && view.storeStatus === 'NOT_READY');
   const collapsed = pref === 'collapsed';
   const doneCount = views?.filter((view) => view.progress === 'done').length ?? 0;
 
@@ -187,6 +191,16 @@ export function StartChecklistView({
           </Button>
         </div>
       </div>
+
+      {missingShippingPolicy && (
+        <p
+          role="alert"
+          className="rounded-md border border-danger bg-bg p-3 text-sm font-medium text-danger"
+        >
+          국내 배송비 정책이 필요합니다. 정책을 저장하기 전에는 고객이 국내 배송지로 주문할 수
+          없습니다.
+        </p>
+      )}
 
       <div id={bodyId} hidden={collapsed} className="flex flex-col gap-3">
         {tasks.failed && (

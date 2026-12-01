@@ -5,13 +5,13 @@ import type { StartCardPref, TasksState } from '@/lib/onboarding/tasks-store';
 import type { ServerProgress, TourState } from '@/lib/tour/progress';
 import { focusAfterSwap, progressLabel, StartChecklistView } from './StartChecklist';
 
-const views = (my: string) =>
+const views = (my: string, store = 'READY') =>
   taskViewsOf({
     tours: [],
     tasks: [
       {
         taskKey: 'SHIPPING_POLICY_SAVED',
-        storeStatus: { code: 'READY' },
+        storeStatus: { code: store },
         myStatus: { code: my },
         myCompletedAt: my === 'COMPLETED' ? '2026-10-01T00:00:00Z' : null,
       },
@@ -48,6 +48,27 @@ describe('StartChecklistView', () => {
     expect(html).toContain('안내와 함께 열기');
     // 카드에서 완료로 바꾸는 체크박스는 없다
     expect(html).not.toContain('type="checkbox"');
+  });
+
+  it('스토어의 배송비 정책이 없으면 본인 완료 기록이 있어도 경고하고 설정으로 연결한다', () => {
+    const tasks = { tasks: views('COMPLETED', 'NOT_READY'), loading: false, failed: false };
+    const html = render(tasks);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('국내 배송비 정책이 필요합니다.');
+    expect(html).toContain('href="/shipping-policies/domestic"');
+    expect(render(tasks, 'collapsed')).toContain('국내 배송비 정책이 필요합니다.');
+  });
+
+  it('스토어에 정책이 있거나 최신 상태를 확인하지 못하면 주문 차단을 단정하지 않는다', () => {
+    const absent = views('NOT_COMPLETED', 'NOT_READY');
+    for (const tasks of [
+      { tasks: views('NO_EVIDENCE'), loading: false, failed: false },
+      { tasks: views('UNAVAILABLE', 'UNAVAILABLE'), loading: false, failed: false },
+      { tasks: absent, loading: true, failed: false },
+      { tasks: absent, loading: false, failed: true },
+    ]) {
+      expect(render(tasks)).not.toContain('국내 배송비 정책이 필요합니다.');
+    }
   });
 
   it('서버가 상품 등록 업무를 주면 배송비 업무 다음에 상품 등록 화면 이동 · 안내와 함께 열기를 보인다', () => {

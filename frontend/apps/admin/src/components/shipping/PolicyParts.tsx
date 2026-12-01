@@ -120,11 +120,13 @@ export function PolicyEditorFrame<
   Form extends { version: number | null; updatedAt: string | null },
 >({
   title,
+  missingPolicyMessage,
   editor,
   children,
   after,
 }: {
   title: string;
+  missingPolicyMessage: string;
   editor: PolicyEditor<Form>;
   children: (form: Form) => ReactNode;
   after?: ReactNode;
@@ -135,13 +137,22 @@ export function PolicyEditorFrame<
     <div className="flex max-w-3xl flex-col gap-6">
       <div>
         <h1 className="text-xl font-semibold">{title}</h1>
-        {status.kind === 'ready' && form && (
-          <p className="mt-1 text-sm text-muted-fg">
-            {form.version === null
-              ? '아직 설정한 정책이 없습니다. 저장하면 새로 만듭니다.'
-              : form.updatedAt && `마지막 저장 ${dateTime.format(new Date(form.updatedAt))}`}
-          </p>
-        )}
+        {status.kind === 'ready' &&
+          form &&
+          (form.version === null ? (
+            <p
+              role="alert"
+              className="mt-3 rounded-md border border-danger bg-bg p-3 text-sm font-medium text-danger"
+            >
+              {missingPolicyMessage}
+            </p>
+          ) : (
+            form.updatedAt && (
+              <p className="mt-1 text-sm text-muted-fg">
+                마지막 저장 {dateTime.format(new Date(form.updatedAt))}
+              </p>
+            )
+          ))}
       </div>
 
       {status.kind === 'loading' && <p className="text-sm text-muted-fg">불러오는 중…</p>}
