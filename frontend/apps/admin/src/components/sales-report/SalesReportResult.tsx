@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { formatAdminMoney } from '@/lib/admin-money';
 import type { ReportContent, ReportCurrency } from '@/lib/sales-report/report';
 
@@ -48,13 +49,13 @@ export function SalesReportResult({ content }: { content: ReportContent }) {
         <p className="text-sm text-muted-fg">저장된 매출 수치가 없습니다.</p>
       )}
       {content.currencies.map((section) => (
-        <CurrencyResult key={section.currency} section={section} />
+        <CurrencyResult key={section.currency} section={section} content={content} />
       ))}
     </div>
   );
 }
 
-function CurrencyResult({ section }: { section: ReportCurrency }) {
+function CurrencyResult({ section, content }: { section: ReportCurrency; content: ReportContent }) {
   const { currency, totals, comparison } = section;
   const money = (amount: number | null) =>
     amount === null ? '—' : formatAdminMoney({ amount, currency });
@@ -74,25 +75,35 @@ function CurrencyResult({ section }: { section: ReportCurrency }) {
     ],
   ];
   const comparisons = [
-    [
-      '주문 수',
-      number.format(comparison.previousOrderCount),
-      number.format(comparison.orderCount.difference),
-      ratio(comparison.orderCount.rate),
-    ],
-    [
-      '결제 금액',
-      money(comparison.previousGrossAmount),
-      money(comparison.grossAmount.difference),
-      ratio(comparison.grossAmount.rate),
-    ],
-    [
-      '순매출',
-      money(comparison.previousNetAmount),
-      money(comparison.netAmount.difference),
-      ratio(comparison.netAmount.rate),
-    ],
+    {
+      label: '주문 수',
+      current: totals.orderCount,
+      previous: comparison.previousOrderCount,
+      difference: number.format(comparison.orderCount.difference),
+      rate: ratio(comparison.orderCount.rate),
+      format: number.format,
+    },
+    {
+      label: '결제 금액',
+      current: totals.grossAmount,
+      previous: comparison.previousGrossAmount,
+      difference: money(comparison.grossAmount.difference),
+      rate: ratio(comparison.grossAmount.rate),
+      format: money,
+    },
+    {
+      label: '순매출',
+      current: totals.netAmount,
+      previous: comparison.previousNetAmount,
+      difference: money(comparison.netAmount.difference),
+      rate: ratio(comparison.netAmount.rate),
+      format: money,
+    },
   ];
+  const categoryScale = section.categories.reduce(
+    (largest, row) => Math.max(largest, Math.abs(row.lineAmount)),
+    0,
+  );
 
   return (
     <section
@@ -110,8 +121,32 @@ function CurrencyResult({ section }: { section: ReportCurrency }) {
       </dl>
       <ReportTable
         title="직전 기간 대비"
-        columns={['지표', '직전 기간', '차이', '증감률']}
-        rows={comparisons}
+        note={
+          <>
+            막대 중앙이 0이며 왼쪽은 음수, 오른쪽은 양수입니다. 같은 지표 안에서 두 기간의 막대를
+            비교합니다.
+            {(content.missingDates.length > 0 || content.previousMissingDateCount > 0) && (
+              <> 기록이 없는 날짜가 있어 저장된 수치만 표시합니다.</>
+            )}
+          </>
+        }
+        columns={[
+          '지표',
+          `이번 기간 (${content.startDate} ~ ${content.endDate})`,
+          `직전 기간 (${content.previousStartDate} ~ ${content.previousEndDate})`,
+          '차이',
+          '증감률',
+        ]}
+        rows={comparisons.map(({ label, current, previous, difference, rate, format }) => {
+          const scale = Math.max(Math.abs(current), Math.abs(previous));
+          return [
+            label,
+            <BarValue key="current" value={current} scale={scale} formatted={format(current)} />,
+            <BarValue key="previous" value={previous} scale={scale} formatted={format(previous)} />,
+            difference,
+            rate,
+          ];
+        })}
       />
       <ReportTable
         title="배송 범위별 매출"
@@ -141,11 +176,27 @@ function CurrencyResult({ section }: { section: ReportCurrency }) {
       />
       <ReportTable
         title="카테고리별 매출"
+        note={
+          section.categories.length > 0 && (
+            <>
+              같은 통화의 상품 금액으로 막대를 표시합니다. 막대 중앙이 0입니다.
+              {content.truncatedDates.length > 0 && (
+                <> 상품 집계가 일부인 날짜는 저장된 상품 금액만 반영합니다.</>
+              )}
+            </>
+          )
+        }
         columns={['카테고리', '수량', '상품 금액 합']}
+        emptyMessage="저장된 카테고리 금액이 없습니다."
         rows={section.categories.map((row) => [
           row.classified ? (row.rootCategoryName ?? '—') : '미분류',
           number.format(row.quantity),
-          money(row.lineAmount),
+          <BarValue
+            key="category-amount"
+            value={row.lineAmount}
+            scale={categoryScale}
+            formatted={money(row.lineAmount)}
+          />,
         ])}
       />
       <ReportTable
@@ -161,20 +212,56 @@ function CurrencyResult({ section }: { section: ReportCurrency }) {
   );
 }
 
+function BarValue({
+  value,
+  scale,
+  formatted,
+}: {
+  value: number;
+  scale: number;
+  formatted: string;
+}) {
+  return (
+    <div className="space-y-1">
+      <span className="whitespace-nowrap">{formatted}</span>
+      <span aria-hidden="true" className="relative block h-2 w-24 rounded-sm bg-muted sm:w-32">
+        {value !== 0 && scale > 0 && (
+          <span
+            className={
+              value < 0
+                ? 'absolute inset-y-0 right-1/2 bg-primary'
+                : 'absolute inset-y-0 left-1/2 bg-primary'
+            }
+            style={{ width: `${(Math.abs(value) / scale) * 50}%` }}
+          />
+        )}
+        <span className="absolute inset-y-0 left-1/2 w-px bg-muted-fg" />
+      </span>
+    </div>
+  );
+}
+
 function ReportTable({
   title,
   columns,
   rows,
+  note,
+  emptyMessage,
 }: {
   title: string;
   columns: string[];
-  rows: string[][];
+  rows: ReactNode[][];
+  note?: ReactNode;
+  emptyMessage?: string;
 }) {
-  if (!rows.length) return null;
+  if (!rows.length && !emptyMessage) return null;
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
-        <caption className="pb-2 text-left font-semibold">{title}</caption>
+        <caption className="pb-2 text-left font-semibold">
+          {title}
+          {note && <span className="mt-1 block text-xs font-normal text-muted-fg">{note}</span>}
+        </caption>
         <thead className="text-muted-fg">
           <tr>
             {columns.map((column) => (
@@ -185,9 +272,16 @@ function ReportTable({
           </tr>
         </thead>
         <tbody>
+          {rows.length === 0 && (
+            <tr className="border-t border-border">
+              <td colSpan={columns.length} className="px-3 py-2 text-muted-fg">
+                {emptyMessage}
+              </td>
+            </tr>
+          )}
           {rows.map(([label, ...values], index) => (
             <tr key={index} className="border-t border-border">
-              <th scope="row" className="px-3 py-2 font-medium">
+              <th scope="row" className="px-3 py-2 font-medium [overflow-wrap:anywhere]">
                 {label}
               </th>
               {values.map((value, column) => (
