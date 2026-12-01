@@ -23,7 +23,8 @@ public final class StockReorderInfo {
 
     /** 추천 목록 한 행. 원가 · 공급처는 싣지 않는다. */
     public record SuggestionItem(
-        long skuId, long productId, String productName, String optionValueKey, long availableQuantity, long netSoldQuantity, int effectiveDays,
+        long skuId, long productId, String productName, String optionValueKey, String optionName, long availableQuantity, long netSoldQuantity,
+        int effectiveDays,
         Long daysOfCover, Integer leadTimeDays, StockReorderPolicy.LeadTimeSource leadTimeSource, Long incomingQuantity, Long reorderPointQuantity,
         Long recommendedQuantity, long recentSoldQuantity, long previousSoldQuantity, StockReorderPolicy.Status status,
         List<StockReorderPolicy.Uncertainty> uncertainties

@@ -25,6 +25,6 @@ public class StockReorderAdminPresenter {
         return new ReorderSuggestionAdminItem(String.valueOf(item.skuId()), String.valueOf(item.productId()), item.productName(), item.optionValueKey(),
             item.availableQuantity(), item.netSoldQuantity(), item.effectiveDays(), item.daysOfCover(), item.leadTimeDays(), item.leadTimeSource().toMetadata(),
             item.incomingQuantity(), item.reorderPointQuantity(), item.recommendedQuantity(), item.recentSoldQuantity(), item.previousSoldQuantity(),
-            item.status().toMetadata(), item.uncertainties().stream().map(StockReorderPolicy.Uncertainty::toMetadata).toList());
+            item.status().toMetadata(), item.uncertainties().stream().map(StockReorderPolicy.Uncertainty::toMetadata).toList(), item.optionName());
     }
 }

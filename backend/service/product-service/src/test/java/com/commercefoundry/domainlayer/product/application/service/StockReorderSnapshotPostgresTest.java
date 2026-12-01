@@ -4,13 +4,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 
+import com.commercefoundry.domainlayer.product.adapter.in.admin.presenter.StockReorderAdminPresenter;
 import com.commercefoundry.domainlayer.product.adapter.in.internal.presenter.StockReorderExplanationInternalPresenter;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductOptionRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ReorderSnapshotAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.StockReorderSourceAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductOptionGroupEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductOptionValueEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ReorderSnapshotStateEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ReorderSuggestionEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductOptionGroupRepository;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductOptionValueRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSnapshotStateRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSuggestionRepository;
@@ -19,7 +26,9 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderException;
 import com.commercefoundry.domainlayer.product.application.info.StockReorderInfo;
+import com.commercefoundry.domainlayer.product.application.mapper.ProductOptionMapperImpl;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderExplanationInternalUseCase;
+import com.commercefoundry.domainlayer.product.application.port.in.StockReorderSuggestionAdminUseCase;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSnapshotProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSuggestionProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
@@ -29,6 +38,7 @@ import com.commercefoundry.global.properties.StockReorderProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import jakarta.persistence.EntityManagerFactory;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -39,6 +49,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,7 +82,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=product"})
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, StockReorderSourceAdapter.class, ReorderSnapshotAdapter.class,
     StockReorderSnapshotProcessor.class, StockReorderSnapshotFacade.class, StockReorderSuggestionProcessor.class,
-    StockReorderExplanationInternalFacade.class, StockReorderExplanationInternalPresenter.class, StockReorderSnapshotPostgresTest.ClockConfig.class})
+    StockReorderExplanationInternalFacade.class, StockReorderExplanationInternalPresenter.class, StockReorderSnapshotPostgresTest.ClockConfig.class,
+    StockReorderSuggestionAdminFacade.class, StockReorderAdminPresenter.class, ProductOptionRepositoryAdapter.class, ProductOptionMapperImpl.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class StockReorderSnapshotPostgresTest {
 
@@ -89,6 +101,10 @@ class StockReorderSnapshotPostgresTest {
     }
 
     @Autowired private ProductRepository products;
+    @Autowired private ProductOptionGroupRepository optionGroups;
+    @Autowired private ProductOptionValueRepository optionValues;
+    @Autowired private EntityManagerFactory entityManagerFactory;
+    @Autowired private StockReorderSuggestionAdminUseCase suggestionList;
     @Autowired private SkuRepository skus;
     @Autowired private StockRepository stocks;
     @Autowired private ReorderSuggestionRepository suggestions;
@@ -134,7 +150,8 @@ class StockReorderSnapshotPostgresTest {
     @AfterEach
     void tearDown() {
         for (String table : List.of("reorder_suggestion", "reorder_snapshot_state", "stock_restoration_item", "stock_restoration", "stock_reservation_item",
-            "stock_reservation", "stock_adjustment_history", "sku_reorder_setting", "stock", "sku", "product")) {
+            "stock_reservation", "stock_adjustment_history", "sku_reorder_setting", "stock", "sku", "product_option_value", "product_option_group",
+            "product")) {
             jdbc.update("delete from product." + table);
         }
     }
@@ -169,6 +186,78 @@ class StockReorderSnapshotPostgresTest {
         assertThat(state.getCalculatedAt()).isEqualTo(NOW);
         assertThat(state.getSkuCount()).isEqualTo(2);
         assertThat(jdbc.queryForObject("select available_quantity from product.stock where sku_id = 1", Long.class)).as("재고는 그대로").isEqualTo(30);
+    }
+
+    @Test
+    void readsTwentySuggestionsAcrossProductsWithTwoOptionQueriesAndCurrentNames() {
+        products.saveAndFlush(product(3, false));
+        optionGroups.saveAllAndFlush(List.of(
+            optionGroup(11, 1, "색상", 2, true),
+            optionGroup(12, 1, "사이즈", 1, false),
+            optionGroup(13, 1, "소재", 1, false),
+            optionGroup(14, 3, "핏", 0, false)));
+        optionValues.saveAllAndFlush(List.of(
+            optionValue(21, 11, 1, "빨강", false),
+            optionValue(22, 13, 1, "면", true)));
+        for (int i = 0; i < 20; i++) {
+            long skuId = 100 + i;
+            long valueId = 30 + i;
+            long productId = i < 10 ? 1 : 3;
+            String key = String.valueOf(valueId);
+            if (i == 10) {
+                key = "";
+            } else {
+                optionValues.saveAndFlush(optionValue(valueId, i < 10 ? 12 : 14, productId, "값 " + i, false));
+                if (i == 0) {
+                    key = "21,22," + key;
+                }
+            }
+            skus.saveAndFlush(SkuEntity.builder().id(skuId).productId(productId).optionValueKey(key)
+                .saleStatus(SaleStatus.ON_SALE).additionalPriceCurrency(CurrencyCode.KRW).build());
+            suggestions.saveAndFlush(ReorderSuggestionEntity.builder().skuId(skuId).availableQuantity(3).netSoldQuantity(7)
+                .effectiveDays(28).daysOfCover(4L).leadTimeDays(14).leadTimeSource(StockReorderPolicy.LeadTimeSource.SKU)
+                .reorderPointQuantity(8L).recommendedQuantity(10L).status(StockReorderPolicy.Status.REORDER_NOW).uncertainties("").build());
+        }
+        states.saveAndFlush(ReorderSnapshotStateEntity.builder().name(ReorderSnapshotStateEntity.DEFAULT_NAME).calculatedAt(NOW)
+            .salesWindowDays(28).safetyDays(7).coverDays(14).skuCount(20).build());
+
+        var stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        boolean wasEnabled = stats.isStatisticsEnabled();
+        stats.setStatisticsEnabled(true);
+        try {
+            stats.clear();
+            assertThat(suggestionList.getSuggestions(null, 0, 1).suggestions().contents()).hasSize(1);
+            assertThat(stats.getPrepareStatementCount()).as("상태 1 · 목록 1 · count 1 · 옵션 값 1 · 그룹 1").isEqualTo(5);
+            stats.clear();
+            var before = suggestionList.getSuggestions(null, 0, 20);
+            assertThat(stats.getPrepareStatementCount()).as("20행에도 조회 수는 같다").isEqualTo(5);
+            assertThat(before.suggestions().totalElements()).isEqualTo(20);
+            var rows = before.suggestions().contents();
+            assertThat(rows).hasSize(20);
+            assertThat(rows.getFirst().optionName()).isEqualTo("사이즈: 값 0 · 소재: 면 · 색상: 빨강");
+            assertThat(rows.get(10).optionName()).isNull();
+            assertThat(rows.getLast().optionName()).isEqualTo("핏: 값 19");
+
+            jdbc.update("update product.product_option_group set name = ?, display_order = 0 where id = 11", "색");
+            jdbc.update("update product.product_option_value set name = ? where id = 21", "장미");
+            var after = suggestionList.getSuggestions(null, 0, 20);
+            var updatedRows = after.suggestions().contents();
+            assertThat(updatedRows.getFirst().optionName()).isEqualTo("색: 장미 · 사이즈: 값 0 · 소재: 면");
+            assertThat(updatedRows.getFirst()).usingRecursiveComparison().ignoringFields("optionName").isEqualTo(rows.getFirst());
+            assertThat(updatedRows.subList(1, 20)).containsExactlyElementsOf(rows.subList(1, 20));
+            assertThat(after.calculatedAt()).isEqualTo(before.calculatedAt());
+            assertThat(after.stale()).isEqualTo(before.stale());
+        } finally {
+            stats.setStatisticsEnabled(wasEnabled);
+        }
+    }
+
+    private static ProductOptionGroupEntity optionGroup(long id, long productId, String name, int order, boolean retired) {
+        return ProductOptionGroupEntity.builder().id(id).productId(productId).name(name).displayOrder(order).retiredAt(retired ? NOW : null).build();
+    }
+
+    private static ProductOptionValueEntity optionValue(long id, long groupId, long productId, String name, boolean retired) {
+        return ProductOptionValueEntity.builder().id(id).optionGroupId(groupId).productId(productId).name(name).retiredAt(retired ? NOW : null).build();
     }
 
     @Test
