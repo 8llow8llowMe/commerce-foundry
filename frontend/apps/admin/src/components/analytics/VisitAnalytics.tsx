@@ -1,9 +1,9 @@
 'use client';
 
 import { Button } from '@cf/ui';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import { LOAD_FAILED } from '@/lib/api-errors';
+import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { loadDailyViews, loadTopProducts, type AnalyticsLoad } from '@/lib/analytics/load';
 import { analyticsHref, PERIOD_REJECTED_TEXT, type Period } from '@/lib/analytics/period';
 import {
@@ -17,12 +17,13 @@ import type { DailyViews, TopProduct } from '@/lib/analytics/types';
 import { DailyViewsChart } from './DailyViewsChart';
 import { PeriodPicker } from './PeriodPicker';
 import { ProductRanking } from './ProductRanking';
+import { VisitBreakdowns } from './VisitBreakdowns';
 
 /** 응답 + 어느 요청의 응답인지. 지금 요청과 다르면(늦게 온 이전 응답) 쓰지 않는다 */
 type Loaded<T> = AnalyticsLoad<T> & { key: string; tick: number };
 
 export const INTRO_TEXT =
-  '방문 분석에 동의한 고객의 상품 상세 조회만 셉니다. 구매 수나 방문자 수가 아닙니다.';
+  '방문 분석에 동의한 고객의 활동을 집계합니다. 상품 순위는 상세 조회수 기준입니다.';
 export const EMPTY_TEXT = '이 기간에 집계된 상품 조회가 없습니다.';
 export const EMPTY_HINT =
   '방문 분석에 동의한 고객이 아직 없거나, 집계가 아직 시작되지 않았을 수 있습니다.';
@@ -38,7 +39,7 @@ const SIDE_BY_SIDE = '(min-width: 64rem)';
  * 기간은 주소가 정본이다(`PeriodPicker`). 기간을 빠르게 바꿔도 이전 요청은 취소하고, 늦게 온 응답은 요청 키로 버린다.
  * 401 · 403 은 `AccessNotice`, 400 기간 · 상품 오류는 안내 문구, 그 밖은 "다시 불러오기" 다.
  *
- * 절(section)마다 따로 읽고 그린다 — 다음 절(유입 경로 · 페이지 조회 등, #226)은 같은 기간 아래 절로 더한다.
+ * 상품 순위와 방문 요약·유입은 같은 기간으로 각각 읽는다.
  */
 export function VisitAnalytics({
   period,
@@ -130,7 +131,29 @@ export function VisitAnalytics({
   const dailyHeading = useId();
   const dailyRef = useRef<HTMLElement>(null);
   const [announcement, setAnnouncement] = useState('');
-  const denied = currentRanking?.kind === 'denied' ? currentRanking.denied : null;
+  const [breakdownAccess, setBreakdownAccess] = useState<{
+    key: string;
+    denied: AccessDenied | null;
+  }>(() => ({ key: periodKey, denied: null }));
+  if (breakdownAccess.key !== periodKey) {
+    setBreakdownAccess({ key: periodKey, denied: null });
+  }
+  const onBreakdownDenied = useCallback(
+    (denied: AccessDenied) => {
+      setBreakdownAccess((current) =>
+        current.key !== periodKey || current.denied === 'unauthorized'
+          ? current
+          : { key: periodKey, denied },
+      );
+    },
+    [periodKey],
+  );
+  const rankDenial = currentRanking?.kind === 'denied' ? currentRanking.denied : null;
+  const reportDenial = breakdownAccess.key === periodKey ? breakdownAccess.denied : null;
+  const denied =
+    rankDenial === 'unauthorized' || reportDenial === 'unauthorized'
+      ? 'unauthorized'
+      : (rankDenial ?? reportDenial);
   const selectedLabel =
     selectedId === null ? null : productLabel(selectedId, names.get(selectedId));
 
@@ -238,6 +261,7 @@ export function VisitAnalytics({
               </section>
             </div>
           )}
+          <VisitBreakdowns key={periodKey} period={period} onDenied={onBreakdownDenied} />
           <p aria-live="polite" className="sr-only">
             {announcement}
           </p>
