@@ -398,7 +398,10 @@ export const ko = {
     exceeded: '최대 {count}개까지 주문할 수 있어 합계에서 빠졌습니다.',
     excluded: '합계에서 빠집니다.',
     checkout: '주문하기',
-    guestNotice: '로그인하면 담은 상품이 회원 장바구니로 옮겨지고 주문 금액을 확인할 수 있습니다.',
+    guestSubtotal: '예상 상품 합계 (배송비 제외)',
+    guestSubtotalNote:
+      '상품 상세의 판매가와 현재 장바구니 수량으로 계산했습니다. 최신 가격은 주문서에서 확인할 수 있습니다.',
+    guestNotice: '로그인하면 담은 상품을 회원 장바구니로 옮겨 주문할 수 있습니다.',
     login: '로그인하고 주문하기',
     productUnavailable: '판매하지 않는 상품입니다.',
     /** 로그인 직후 병합에서 건너뛴 상품. {count}: 건너뛴 수 */

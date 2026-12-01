@@ -355,7 +355,10 @@ export const en: Dictionary = {
     exceeded: 'Only {count} can be ordered, so this is excluded from the subtotal.',
     excluded: 'Excluded from the subtotal.',
     checkout: 'Checkout',
-    guestNotice: 'Sign in to move these items to your account bag and see your order total.',
+    guestSubtotal: 'Estimated item subtotal (excludes shipping)',
+    guestSubtotalNote:
+      'Based on product page prices and the quantities in your bag. Check the latest prices at checkout.',
+    guestNotice: 'Sign in to move these items to your account bag and continue to checkout.',
     login: 'Sign in to check out',
     productUnavailable: 'This item is no longer available.',
     mergeSkipped: '{count} item(s) could not be moved to your account bag.',
