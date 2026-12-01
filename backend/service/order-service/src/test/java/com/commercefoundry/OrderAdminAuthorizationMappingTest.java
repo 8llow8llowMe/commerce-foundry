@@ -40,6 +40,7 @@ class OrderAdminAuthorizationMappingTest {
         // 클레임
         Map.entry("GET /api/v1/admin/claims", AdminAuthority.ORDER_READ),
         Map.entry("GET /api/v1/admin/claims/{claimId}", AdminAuthority.ORDER_READ),
+        Map.entry("GET /api/v1/admin/claims/manual-refund-reconciliations", AdminAuthority.SETTLEMENT_READ),
         // 결제 후 취소 다시 시도(#17 A2b) — 같은 금액 · 같은 접수로 자동 처리를 다시 돌린다. 사용자 결정(2026-11-06)으로 ORDER_MANAGE
         Map.entry("POST /api/v1/admin/claims/{claimId}/retries", AdminAuthority.ORDER_MANAGE),
         // 반품 승인 · 거절(#17 B2c-2) — 검수 결과로 결정하고 환불액은 서버가 계산 · 대조한다. 주문 처리 업무라 ORDER_MANAGE
