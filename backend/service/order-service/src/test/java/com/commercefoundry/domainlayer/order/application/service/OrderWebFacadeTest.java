@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
+import com.commercefoundry.domainlayer.cart.application.service.processor.CartAbandonmentProcessor;
 import com.commercefoundry.domainlayer.catalog.adapter.out.client.ProductSkuClientAdapter;
 import com.commercefoundry.domainlayer.catalog.adapter.out.client.feign.ProductSkuClient;
 import com.commercefoundry.domainlayer.catalog.adapter.out.client.feign.dto.ProductSkuInternalItem;
@@ -35,6 +36,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
@@ -52,7 +54,9 @@ class OrderWebFacadeTest {
         var stocks = mock(OrderStockProcessor.class);
         var orders = mock(OrderProcessor.class);
         var presenter = mock(OrderWebPresenter.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders, presenter);
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders,
+            mock(CartAbandonmentProcessor.class), commits, presenter);
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         var owned = OrderRequest.start(1, 2, key, command.fingerprint(), 3, Instant.now(), Duration.ofSeconds(30));
@@ -61,7 +65,7 @@ class OrderWebFacadeTest {
         when(requests.check(2, key, command.fingerprint())).thenReturn(checked);
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(checked), any())).thenReturn(acquired);
         when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
-        when(orders.create(eq(2L), eq(owned), eq(command), any(), any())).thenThrow(new OrderSaveException(reason, "SafeFailureType"));
+        when(commits.commit(eq(2L), eq(owned), eq(command), any(), any(), any())).thenThrow(new OrderSaveException(reason, "SafeFailureType"));
         if (reason == OrderSaveException.Reason.ALREADY_SAVED) {
             when(orders.getOwned(2, 3)).thenReturn(mock(Order.class));
             assertThat(facade.create(2, key, command).created()).isFalse();
@@ -82,7 +86,9 @@ class OrderWebFacadeTest {
         var quotes = mock(OrderQuoteProcessor.class);
         var requests = mock(OrderRequestProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, mock(OrderStockProcessor.class), orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, mock(OrderStockProcessor.class), orders,
+            mock(CartAbandonmentProcessor.class), commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         CatalogSku sku = mock(CatalogSku.class);
@@ -106,7 +112,9 @@ class OrderWebFacadeTest {
         var requests = mock(OrderRequestProcessor.class);
         var stocks = mock(OrderStockProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders,
+            mock(CartAbandonmentProcessor.class), commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         when(requests.check(2, key, command.fingerprint())).thenReturn(OrderRequestClaim.none());
@@ -126,7 +134,9 @@ class OrderWebFacadeTest {
         var requests = mock(OrderRequestProcessor.class);
         var stocks = mock(OrderStockProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders,
+            mock(CartAbandonmentProcessor.class), commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         var owned = OrderRequest.start(1, 2, key, command.fingerprint(), 3, Instant.now(), Duration.ofSeconds(30));
@@ -140,7 +150,7 @@ class OrderWebFacadeTest {
             ex -> assertThat(ex.getErrorCode()).isEqualTo(OrderErrorCode.ACTIVE_ORDER_REQUESTS_EXCEEDED));
         verify(requests).endLeaseQuietly(owned);
         verifyNoInteractions(stocks);
-        verify(orders, never()).create(anyLong(), any(), any(), any(), any());
+        verifyNoInteractions(commits);
     }
 
     @Test
@@ -151,17 +161,27 @@ class OrderWebFacadeTest {
         var requests = mock(OrderRequestProcessor.class);
         var stocks = mock(OrderStockProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var carts = mock(CartAbandonmentProcessor.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders,
+            carts, commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
+        var generation = Optional.of(UUID.randomUUID());
+        when(carts.findActiveGeneration(2L)).thenReturn(generation);
         var pending = OrderRequest.start(1, 2, key, command.fingerprint(), 3, Instant.now(), Duration.ofSeconds(30));
         var takeOver = new OrderRequestClaim(OrderRequestClaim.Outcome.TAKE_OVER, pending);
         when(requests.check(2, key, command.fingerprint())).thenReturn(takeOver);
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(takeOver), any())).thenReturn(new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, pending));
         when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
-        when(orders.create(eq(2L), eq(pending), eq(command), any(), any())).thenReturn(mock(Order.class));
+        when(commits.commit(eq(2L), eq(pending), eq(command), any(), any(), eq(generation))).thenReturn(mock(Order.class));
 
         assertThat(facade.create(2, key, command).created()).isTrue();
+        var checkout = inOrder(carts, catalog, stocks, commits);
+        checkout.verify(carts).findActiveGeneration(2L);
+        checkout.verify(catalog).findSkus(any());
+        checkout.verify(stocks).reserve(eq(3L), any());
+        checkout.verify(commits).commit(eq(2L), eq(pending), eq(command), any(), any(), eq(generation));
         verify(requests, times(2)).requireCapacity(2, pending);
         // 견적 단계 · 잡은 뒤 모두 자기 기록(인수한 기록)을 빼고 수량을 센다 (#436)
         verify(orders, times(2)).heldQuantitiesByProduct(2, Set.of(), 1);
@@ -172,6 +192,8 @@ class OrderWebFacadeTest {
         when(orders.getOwned(2, 5)).thenReturn(mock(Order.class));
 
         assertThat(facade.create(2, replayKey, command).created()).isFalse();
+        verify(carts, times(1)).findActiveGeneration(2L);
+        verifyNoMoreInteractions(commits);
         verify(requests, never()).requireCapacity(2, completed);
         verify(requests, never()).requireCapacity(2, null);
     }
@@ -184,7 +206,9 @@ class OrderWebFacadeTest {
         var requests = mock(OrderRequestProcessor.class);
         var stocks = mock(OrderStockProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders,
+            mock(CartAbandonmentProcessor.class), commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 4)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         CatalogSku sku = mock(CatalogSku.class);
@@ -212,7 +236,7 @@ class OrderWebFacadeTest {
         order.verify(quotes).requireQuantityWithinLimit(command.items(), skus, Map.of(7101L, 8));
         order.verify(requests).endLeaseQuietly(owned);
         verifyNoInteractions(stocks);
-        verify(orders, never()).create(anyLong(), any(), any(), any(), any());
+        verifyNoInteractions(commits);
     }
 
     @Test
@@ -222,7 +246,9 @@ class OrderWebFacadeTest {
         var quotes = mock(OrderQuoteProcessor.class);
         var requests = mock(OrderRequestProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, mock(OrderStockProcessor.class), orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, mock(OrderStockProcessor.class), orders,
+            mock(CartAbandonmentProcessor.class), commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(101, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         var owned = OrderRequest.start(1, 2, key, command.fingerprint(), 3, Instant.now(), Duration.ofSeconds(30));
@@ -230,7 +256,7 @@ class OrderWebFacadeTest {
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(OrderRequestClaim.none()), any()))
             .thenReturn(new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, owned));
         when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
-        when(orders.create(eq(2L), eq(owned), eq(command), any(), any())).thenThrow(new OrderException(OrderErrorCode.IDEMPOTENCY_IN_PROGRESS));
+        when(commits.commit(eq(2L), eq(owned), eq(command), any(), any(), any())).thenThrow(new OrderException(OrderErrorCode.IDEMPOTENCY_IN_PROGRESS));
 
         assertThatThrownBy(() -> facade.create(2, key, command)).isInstanceOfSatisfying(OrderException.class,
             ex -> assertThat(ex.getErrorCode().getCode()).isEqualTo("ORDER_018"));
@@ -256,7 +282,9 @@ class OrderWebFacadeTest {
         var requests = mock(OrderRequestProcessor.class);
         var stocks = mock(OrderStockProcessor.class);
         var orders = mock(OrderProcessor.class);
-        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders, mock(OrderWebPresenter.class));
+        var commits = mock(OrderCheckoutCommitFacade.class);
+        var facade = new OrderWebFacade(catalog, quotes, requests, stocks, orders,
+            mock(CartAbandonmentProcessor.class), commits, mock(OrderWebPresenter.class));
         var command = new OrderCreateCommand(List.of(OrderFixtures.line(9101, 1), OrderFixtures.line(9102, 1)), OrderFixtures.address("KR"), null);
         UUID key = UUID.randomUUID();
         when(requests.check(2, key, command.fingerprint())).thenReturn(OrderRequestClaim.none());
@@ -267,7 +295,7 @@ class OrderWebFacadeTest {
         });
         verify(requests, never()).acquire(anyLong(), any(), any(), any(), any());
         verifyNoInteractions(stocks);
-        verify(orders, never()).create(anyLong(), any(), any(), any(), any());
+        verifyNoInteractions(commits);
         assertThat(circuitBreakers.circuitBreaker("product-service").getMetrics().getNumberOfFailedCalls()).isZero();
     }
 }

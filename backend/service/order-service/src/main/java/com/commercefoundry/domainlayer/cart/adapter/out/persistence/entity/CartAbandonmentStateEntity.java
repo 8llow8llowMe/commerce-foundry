@@ -37,10 +37,18 @@ public class CartAbandonmentStateEntity {
     @Column(name = "trigger_recorded_at", comment = "현재 회차의 outbox 기록 시각 (미기록이면 null)")
     private Instant triggerRecordedAt;
 
+    @Column(name = "checkout_invalidated_at", comment = "현재 회차의 주문 생성에 따른 중단 시각")
+    private Instant checkoutInvalidatedAt;
+
+    public void invalidateByCheckout(Instant now) {
+        checkoutInvalidatedAt = now;
+    }
+
     public void rotateGeneration(UUID generation, Instant activityAt) {
         this.generation = generation;
         lastActivityAt = activityAt;
         triggerRecordedAt = null;
+        checkoutInvalidatedAt = null;
     }
 
     public boolean recordTrigger(Instant recordedAt) {

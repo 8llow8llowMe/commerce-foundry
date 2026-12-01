@@ -86,6 +86,7 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             run(source, "ddl/claim-refund-recording-failure.sql");
             run(source, "ddl/manual-refund-reconciliation.sql");
             run(source, "ddl/cart-abandonment-state.sql");
+            run(source, "ddl/cart-abandonment-checkout-invalidation.sql");
             jdbc.execute("create database fresh");
             run(new DriverManagerDataSource(database.getJdbcUrl().replace("/" + database.getDatabaseName(), "/fresh"), database.getUsername(),
                 database.getPassword()), "ddl/order-schema.sql");

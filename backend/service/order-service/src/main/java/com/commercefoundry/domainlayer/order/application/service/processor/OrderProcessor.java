@@ -64,7 +64,7 @@ public class OrderProcessor {
      *     {@code ORDER_SAVE_FAILED}(500) — DB 가 거절했다
      * @throws OrderSaveException {@code ALREADY_SAVED} — 같은 주문 아이디의 주문을 다른 시도가 먼저 저장했다(부른 쪽이 그 주문을 재생한다)
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 5)
+    @Transactional(propagation = Propagation.MANDATORY)
     public Order create(long memberId, OrderRequest request, OrderCreateCommand command, OrderQuote quote, StockReservation reservation) {
         if (request.memberId() != memberId || request.orderId() != reservation.orderId()
             || !request.matches(command.fingerprint()) || !quote.countryCode().equals(command.shippingAddress().countryCode())) {

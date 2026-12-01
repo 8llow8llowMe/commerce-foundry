@@ -73,7 +73,8 @@ class OrderPaymentSchemaUpgradePostgresTest {
             abandonedConfirmation.execute(source);
             abandonedConfirmation.execute(source);
             var latestFixtures = new ResourceDatabasePopulator(new ClassPathResource("ddl/manual-refund-reconciliation.sql"),
-                new ClassPathResource("ddl/cart-abandonment-state.sql"));
+                new ClassPathResource("ddl/cart-abandonment-state.sql"),
+                new ClassPathResource("ddl/cart-abandonment-checkout-invalidation.sql"));
             latestFixtures.setSqlScriptEncoding("UTF-8");
             latestFixtures.execute(source);
             return database;

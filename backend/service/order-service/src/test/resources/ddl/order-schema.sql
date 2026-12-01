@@ -3,6 +3,7 @@
 
     create table orders.cart_abandonment_state (
         member_id bigint not null,
+        checkout_invalidated_at timestamp(6) with time zone,
         generation uuid not null,
         last_activity_at timestamp(6) with time zone not null,
         trigger_recorded_at timestamp(6) with time zone,
@@ -15,6 +16,9 @@
 
     comment on column orders.cart_abandonment_state.member_id is
         '회원 아이디 (외부 FK: auth-service member.id)';
+
+    comment on column orders.cart_abandonment_state.checkout_invalidated_at is
+        '현재 회차의 주문 생성에 따른 중단 시각';
 
     comment on column orders.cart_abandonment_state.generation is
         '장바구니 변경 회차의 불투명 식별자';
