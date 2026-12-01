@@ -10,6 +10,11 @@ import {
 } from '@/lib/legal/generation';
 
 import {
+  isSalesReportRegistration,
+  SALES_REPORT_OPERATOR_HEADER,
+  SALES_REPORT_SESSION_CHANGED,
+} from '@/lib/sales-report/query';
+import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
   isConversationMutation,
@@ -18,25 +23,33 @@ import {
 const proxy = createProxyHandler(bffOptions);
 
 function handler(request: Request) {
-  const pathname = new URL(request.url).pathname;
-  const conversation = isConversationMutation(request.method, pathname);
-  if (conversation || isLegalGenerationPost(request.method, pathname)) {
+  const { pathname } = new URL(request.url);
+  const guard = writeSessionGuard(request.method, pathname);
+  if (guard) {
     const token = readCookie(request.headers.get('cookie'), authCookies.accessName);
     const operatorId = memberIdOfToken(token);
-    // Reject stale tabs if another operator replaced the cookie. The proxy forwards this same
-    // cookie token and the service authenticates the actor and authorizes the write.
-    const header = conversation ? CONVERSATION_OPERATOR_HEADER : LEGAL_GENERATION_OPERATOR_HEADER;
-    if (!operatorId || operatorId !== request.headers.get(header)) {
-      return Response.json(
-        errorEnvelope(
-          conversation ? CONVERSATION_SESSION_CHANGED : LEGAL_GENERATION_SESSION_CHANGED,
-          '현재 로그인 계정을 확인해 주세요.',
-        ),
-        { status: 401, headers: { 'Cache-Control': 'no-store' } },
-      );
+    // Use the same cookie the proxy will forward. The service authenticates and authorizes it.
+    if (!operatorId || operatorId !== request.headers.get(guard.header)) {
+      return Response.json(errorEnvelope(guard.code, '현재 로그인 계정을 확인해 주세요.'), {
+        status: 401,
+        headers: { 'Cache-Control': 'no-store' },
+      });
     }
   }
   return proxy(request);
+}
+
+function writeSessionGuard(method: string, pathname: string) {
+  if (isConversationMutation(method, pathname)) {
+    return { header: CONVERSATION_OPERATOR_HEADER, code: CONVERSATION_SESSION_CHANGED };
+  }
+  if (isLegalGenerationPost(method, pathname)) {
+    return { header: LEGAL_GENERATION_OPERATOR_HEADER, code: LEGAL_GENERATION_SESSION_CHANGED };
+  }
+  if (isSalesReportRegistration(method, pathname)) {
+    return { header: SALES_REPORT_OPERATOR_HEADER, code: SALES_REPORT_SESSION_CHANGED };
+  }
+  return null;
 }
 
 function isLegalGenerationPost(method: string, pathname: string): boolean {

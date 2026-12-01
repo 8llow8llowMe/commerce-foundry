@@ -5,6 +5,10 @@ import {
   LEGAL_GENERATION_SESSION_CHANGED,
 } from '@/lib/legal/generation';
 import {
+  SALES_REPORT_OPERATOR_HEADER,
+  SALES_REPORT_SESSION_CHANGED,
+} from '@/lib/sales-report/query';
+import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
 } from '@/lib/support/conversations';
@@ -120,5 +124,75 @@ describe('법률 문서 생성 시작 요청의 세션 일치 확인', () => {
     expect((await PUT(request(manual + '/draft', 'PUT', '100'))).status).toBe(200);
     expect((await POST(request(manual + '/publish', 'POST', '100'))).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('매출 리포트 생성 요청의 세션 일치 확인', () => {
+  const path = '/api/v1/admin/reports/sales?period=WEEKLY&date=2026-11-18';
+
+  function request(method: string, expectedId?: string, origin = BASE) {
+    const headers = new Headers({ Cookie: `cf_admin_at=${cookie('200')}`, Origin: origin });
+    if (expectedId) headers.set(SALES_REPORT_OPERATOR_HEADER, expectedId);
+    headers.set('Idempotency-Key', '00000000-0000-4000-8000-000000000001');
+    return new Request(BASE + path, { method, headers });
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream.mockReset().mockResolvedValue(Response.json({ dataHeader: { success: true } }));
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['100', undefined])(
+    '화면 계정 %s와 쿠키가 다르면 생성 POST를 중계하지 않는다',
+    async (id) => {
+      const { POST } = await import('./route');
+      const rejected = await POST(request('POST', id));
+      expect(rejected.status).toBe(401);
+      expect(rejected.headers.get('Cache-Control')).toBe('no-store');
+      expect(await rejected.json()).toMatchObject({
+        dataHeader: { resultCode: SALES_REPORT_SESSION_CHANGED },
+      });
+      expect(upstream).not.toHaveBeenCalled();
+    },
+  );
+
+  it('같은 쿠키로 기간과 요청 키를 넘기며 세션 확인 헤더는 BFF에서 소비한다', async () => {
+    const { POST } = await import('./route');
+    expect((await POST(request('POST', '200'))).status).toBe(200);
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toContain(path);
+    const forwarded = new Headers(init?.headers);
+    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('200')}`);
+    expect(forwarded.get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000001');
+    expect(forwarded.has(SALES_REPORT_OPERATOR_HEADER)).toBe(false);
+  });
+
+  it('생성 요청 세션 검사를 기존 same-origin 검사와 따로 적용한다', async () => {
+    const { POST } = await import('./route');
+    const response = await POST(request('POST', '200', 'https://fixture.example'));
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { method: 'PATCH', target: '/api/v1/admin/reports/sales' },
+    { method: 'POST', target: '/api/v1/admin/reports/sales/export' },
+  ] as const)(
+    '$method $target에는 생성 세션 헤더를 요구하지 않는다',
+    async ({ method, target }) => {
+      const handler = (await import('./route'))[method];
+      const { headers } = request(method);
+      const response = await handler(new Request(BASE + target, { method, headers }));
+      expect(response.status).toBe(200);
+      expect(upstream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('저장된 리포트 조회는 생성 요청 세션 확인 없이 중계한다', async () => {
+    const { GET } = await import('./route');
+    expect((await GET(request('GET'))).status).toBe(200);
+    expect(upstream).toHaveBeenCalledOnce();
   });
 });

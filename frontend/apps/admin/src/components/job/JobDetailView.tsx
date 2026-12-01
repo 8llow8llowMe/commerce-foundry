@@ -4,6 +4,7 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { SalesReportJobResult } from '@/components/sales-report/SalesReportJobResult';
 import { LOAD_FAILED } from '@/lib/api-errors';
 import { isActiveJob, JOB_NOT_FOUND_TEXT, POLL_FAILED_NOTICE } from '@/lib/job/detail';
 import { createJobDetailController } from '@/lib/job/detail-controller';
@@ -83,6 +84,7 @@ export function JobDetailView({ jobId }: { jobId: string }) {
             onConfirm={() => void cancel()}
           />
           <JobFields job={view.job} />
+          <SalesReportJobResult job={view.job} />
         </>
       )}
     </div>
