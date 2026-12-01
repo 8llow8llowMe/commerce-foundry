@@ -35,12 +35,13 @@ public class ProductDraftApplyProcessor {
      * 적용 전 판정 — 외부 복사 전에 끝낸다. 이미 적용한 초안은 그대로 돌려준다(호출한 쪽이 {@link #requireSameRequest} 로 재생 · 409 를 가른다).
      * 기능 닫힘 {@code 050}(400) · 없음 {@code 001}(404) · 만료 {@code 022} · 검토 대기 아님 {@code 060}(409) · 미확인 속성 {@code 062} · 대체 텍스트 수 {@code 063}(400).
      *
+     * @param expectedGenerationNo 운영자가 검토한 회차. 현재 회차와 다르면 064(409)
      * @param confirmedFacts 운영자가 확인했다고 체크한 속성 코드
      * @param altTextCount 보낸 대체 텍스트 수 — 초안 이미지 수와 같아야 한다
      */
     @Transactional(readOnly = true)
-    public ProductDraft prepare(long draftId, Set<String> confirmedFacts, int altTextCount) {
-        ProductDraft draft = judge(draftId, confirmedFacts);
+    public ProductDraft prepare(long draftId, int expectedGenerationNo, Set<String> confirmedFacts, int altTextCount) {
+        ProductDraft draft = judge(requireGeneration(findForApply(draftId), expectedGenerationNo), confirmedFacts);
         if (draft.status() == ProductDraftStatus.APPLIED) {
             return draft;
         }
@@ -54,21 +55,24 @@ public class ProductDraftApplyProcessor {
     }
 
     /**
-     * 기존 상품 적용 전 판정 (#797) — 문구만 옮기므로 대체 텍스트 수 · 이미지 고정은 보지 않는다. 나머지 판정 · 오류는 {@link #prepare} 와 같다.
+     * 기존 상품 적용 전 판정 (#797) — 상태와 확인 속성을 검사한다. 회차 · 이미지 조건은 새 상품 적용에서만 검사한다.
      *
      * @param confirmedFacts 운영자가 확인했다고 체크한 속성 코드
      */
     @Transactional(readOnly = true)
     public ProductDraft prepareForProduct(long draftId, Set<String> confirmedFacts) {
-        return judge(draftId, confirmedFacts);
+        return judge(findForApply(draftId), confirmedFacts);
     }
 
-    /** 기능 닫힘 050 → 없음 001 → 이미 적용(그대로 반환) → 만료 022 → 검토 대기 아님 060 → 미확인 속성 062. */
-    private ProductDraft judge(long draftId, Set<String> confirmedFacts) {
+    private ProductDraft findForApply(long draftId) {
         if (!productDraftProperties.generationEnabled()) {
             throw new ProductDraftException(ProductDraftErrorCode.GENERATION_START_DISABLED);
         }
-        ProductDraft draft = find(draftId);
+        return find(draftId);
+    }
+
+    /** 이미 적용(그대로 반환) → 만료 022 → 검토 대기 아님 060 → 미확인 속성 062. */
+    private ProductDraft judge(ProductDraft draft, Set<String> confirmedFacts) {
         Instant now = clock.instant();
         ProductDraftStatus status = draft.statusAt(now);
         if (status == ProductDraftStatus.APPLIED) {
@@ -87,12 +91,22 @@ public class ProductDraftApplyProcessor {
     }
 
     /**
-     * 적용 기록 — 상품 등록 트랜잭션 안에서 첫 쓰기로 부른다. DB 에서 다시 읽어 판정한다. 그 사이 적용 · 동시 변경이면 {@code 025}, 거절 등 검토 대기가 아니면
+     * 적용 기록 — 상품 등록 트랜잭션 안에서 첫 쓰기로 부른다. DB 에서 다시 읽어 회차가 다르면 {@code 064}다. 같은 회차가 그 사이 적용 · 동시 변경이면
+     * {@code 025}, 거절 등 검토 대기가 아니면
      * {@code 060}, 만료는 {@code 022}(409)이고 트랜잭션은 롤백된다(상품도 생기지 않는다).
      */
     @Transactional(propagation = Propagation.MANDATORY)
+    public ProductDraft markApplied(long draftId, int expectedGenerationNo, long productId, long memberId, String requestHash) {
+        return markApplied(requireGeneration(find(draftId), expectedGenerationNo), productId, memberId, requestHash);
+    }
+
+    /** 기존 상품 적용의 첫 쓰기 (#797). */
+    @Transactional(propagation = Propagation.MANDATORY)
     public ProductDraft markApplied(long draftId, long productId, long memberId, String requestHash) {
-        ProductDraft draft = find(draftId);
+        return markApplied(find(draftId), productId, memberId, requestHash);
+    }
+
+    private ProductDraft markApplied(ProductDraft draft, long productId, long memberId, String requestHash) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         ProductDraftStatus status = draft.statusAt(now);
         if (status == ProductDraftStatus.APPLIED) {
@@ -117,6 +131,19 @@ public class ProductDraftApplyProcessor {
     @Transactional(readOnly = true)
     public ProductDraft current(long draftId) {
         return find(draftId);
+    }
+
+    /** 새 상품 적용 경합 후 재조회 — 다른 회차의 적용 결과를 재생하지 않는다. */
+    @Transactional(readOnly = true)
+    public ProductDraft current(long draftId, int expectedGenerationNo) {
+        return requireGeneration(find(draftId), expectedGenerationNo);
+    }
+
+    private static ProductDraft requireGeneration(ProductDraft draft, int expectedGenerationNo) {
+        if (draft.generation().generationNo() != expectedGenerationNo) {
+            throw new ProductDraftException(ProductDraftErrorCode.APPLY_GENERATION_MISMATCH);
+        }
+        return draft;
     }
 
     /** 적용한 초안의 재시도 판정 — 같은 검토 값이면 그대로 두고, 다르면 {@code 061}(409)이다. */

@@ -77,22 +77,31 @@ class ProductDraftApplyProcessorTest {
     @DisplayName("판정 — 검토 대기 · 미확인 속성을 모두 확인 · 대체 텍스트가 이미지 수만큼이면 초안을 돌려준다")
     void prepares() {
         stored(ready());
-        assertThat(processor(true).prepare(5L, Set.of("MATERIALS"), 1).id()).isEqualTo(5L);
+        assertThat(processor(true).prepare(5L, 1, Set.of("MATERIALS"), 1).id()).isEqualTo(5L);
+    }
+
+    @Test
+    @DisplayName("다른 회차의 초안은 확인 속성이 충족되어도 064 로 거절하고 적용 기록을 저장하지 않는다")
+    void staleReviewIsRejected() {
+        stored(ready());
+
+        assertCode(() -> processor(true).prepare(5L, 2, Set.of("MATERIALS"), 1), ProductDraftErrorCode.APPLY_GENERATION_MISMATCH);
+        verify(port, never()).updateApplication(any());
     }
 
     @Test
     @DisplayName("판정 거절 — 기능 닫힘 050 · 없음 001 · 만료 022 · 미확인 속성 062 · 대체 텍스트 수 063")
     void prepareRefusals() {
-        assertCode(() -> processor(false).prepare(5L, Set.of("MATERIALS"), 1), ProductDraftErrorCode.GENERATION_START_DISABLED);
+        assertCode(() -> processor(false).prepare(5L, 1, Set.of("MATERIALS"), 1), ProductDraftErrorCode.GENERATION_START_DISABLED);
         given(port.findById(5L)).willReturn(Optional.empty());
-        assertCode(() -> processor(true).prepare(5L, Set.of("MATERIALS"), 1), ProductDraftErrorCode.NOT_FOUND_DRAFT);
+        assertCode(() -> processor(true).prepare(5L, 1, Set.of("MATERIALS"), 1), ProductDraftErrorCode.NOT_FOUND_DRAFT);
 
         stored(draft(ProductDraftStatus.READY, NOW, List.of(), null));
-        assertCode(() -> processor(true).prepare(5L, Set.of(), 1), ProductDraftErrorCode.DRAFT_EXPIRED);
+        assertCode(() -> processor(true).prepare(5L, 1, Set.of(), 1), ProductDraftErrorCode.DRAFT_EXPIRED);
 
         stored(ready());
-        assertCode(() -> processor(true).prepare(5L, Set.of("ORIGIN"), 1), ProductDraftErrorCode.APPLY_FACTS_UNCONFIRMED);
-        assertCode(() -> processor(true).prepare(5L, Set.of("MATERIALS"), 0), ProductDraftErrorCode.APPLY_IMAGE_ALT_MISMATCH);
+        assertCode(() -> processor(true).prepare(5L, 1, Set.of("ORIGIN"), 1), ProductDraftErrorCode.APPLY_FACTS_UNCONFIRMED);
+        assertCode(() -> processor(true).prepare(5L, 1, Set.of("MATERIALS"), 0), ProductDraftErrorCode.APPLY_IMAGE_ALT_MISMATCH);
     }
 
     @ParameterizedTest
@@ -102,7 +111,7 @@ class ProductDraftApplyProcessorTest {
         stored(new ProductDraft(5L, status, 100L, FACTS, List.of(IMAGE), status == ProductDraftStatus.REJECTED ? 300L : null,
             status == ProductDraftStatus.REJECTED ? NOW : null, NOW.plusSeconds(60), NOW.minusSeconds(600),
             new ProductDraftGeneration(1, 100L, NOW.minusSeconds(300), HASH, 9L)));
-        assertCode(() -> processor(true).prepare(5L, Set.of(), 1), ProductDraftErrorCode.APPLY_NOT_READY);
+        assertCode(() -> processor(true).prepare(5L, 1, Set.of(), 1), ProductDraftErrorCode.APPLY_NOT_READY);
     }
 
     @Test
@@ -112,7 +121,10 @@ class ProductDraftApplyProcessorTest {
             new ProductDraftApplication(77L, 300L, NOW.minusSeconds(100), "b".repeat(64)));
         stored(applied);
 
-        assertThat(processor(true).prepare(5L, Set.of(), 0)).isEqualTo(applied);
+        assertThat(processor(true).prepare(5L, 1, Set.of(), 0)).isEqualTo(applied);
+        assertThat(processor(true).current(5L, 1)).isEqualTo(applied);
+        assertCode(() -> processor(true).prepare(5L, 2, Set.of(), 0), ProductDraftErrorCode.APPLY_GENERATION_MISMATCH);
+        assertCode(() -> processor(true).current(5L, 2), ProductDraftErrorCode.APPLY_GENERATION_MISMATCH);
         processor(true).requireSameRequest(applied, "b".repeat(64));
         assertCode(() -> processor(true).requireSameRequest(applied, "c".repeat(64)), ProductDraftErrorCode.APPLY_CONFLICT);
     }
@@ -127,7 +139,7 @@ class ProductDraftApplyProcessorTest {
             NOW.minusSeconds(600), new ProductDraftGeneration(1, 100L, NOW.minusSeconds(300), HASH, 9L), candidate, null, null);
         stored(unpinnedReady);
         assertThat(processor(true).prepareForProduct(5L, Set.of("MATERIALS"))).isEqualTo(unpinnedReady);
-        assertCode(() -> processor(true).prepare(5L, Set.of("MATERIALS"), 1), ProductDraftErrorCode.GENERATION_SOURCE_MISSING);
+        assertCode(() -> processor(true).prepare(5L, 1, Set.of("MATERIALS"), 1), ProductDraftErrorCode.GENERATION_SOURCE_MISSING);
 
         assertCode(() -> processor(true).prepareForProduct(5L, Set.of()), ProductDraftErrorCode.APPLY_FACTS_UNCONFIRMED);
         assertCode(() -> processor(false).prepareForProduct(5L, Set.of("MATERIALS")), ProductDraftErrorCode.GENERATION_START_DISABLED);
@@ -146,11 +158,26 @@ class ProductDraftApplyProcessorTest {
     void marksApplied() {
         stored(ready());
 
-        ProductDraft applied = processor(true).markApplied(5L, 77L, 300L, "b".repeat(64));
+        ProductDraft applied = processor(true).markApplied(5L, 1, 77L, 300L, "b".repeat(64));
 
         verify(port).updateApplication(applied);
         assertThat(applied.status()).isEqualTo(ProductDraftStatus.APPLIED);
         assertThat(applied.application()).isEqualTo(new ProductDraftApplication(77L, 300L, Instant.parse("2026-11-29T03:00:00.123456Z"), "b".repeat(64)));
+    }
+
+    @Test
+    @DisplayName("사전 판정 뒤 다음 회차가 검토 대기가 되었으면 적용 기록을 쓰기 전에 064 로 거절한다")
+    void generationChangedBeforeWrite() {
+        ProductDraft first = ready();
+        ProductDraft second = new ProductDraft(first.id(), first.status(), first.requestedByMemberId(), first.facts(), first.images(), null, null,
+            first.expiresAt(), first.createdAt(), new ProductDraftGeneration(2, 300L, NOW.minusSeconds(100), HASH, 10L), first.candidate(), null, null);
+        var subject = processor(true);
+        stored(first);
+        assertThat(subject.prepare(5L, 1, Set.of("MATERIALS"), 1)).isEqualTo(first);
+
+        stored(second);
+        assertCode(() -> subject.markApplied(5L, 1, 77L, 300L, HASH), ProductDraftErrorCode.APPLY_GENERATION_MISMATCH);
+        verify(port, never()).updateApplication(any());
     }
 
     @Test
@@ -177,7 +204,10 @@ class ProductDraftApplyProcessorTest {
     void transactions() throws NoSuchMethodException {
         assertThat(ProductDraftApplyProcessor.class.getMethod("markApplied", long.class, long.class, long.class, String.class)
             .getAnnotation(Transactional.class).propagation()).isEqualTo(Propagation.MANDATORY);
-        assertThat(ProductDraftApplyProcessor.class.getMethod("prepare", long.class, Set.class, int.class).getAnnotation(Transactional.class).readOnly()).isTrue();
-        assertThat(ProductDraftApplyProcessor.class.getMethod("current", long.class).getAnnotation(Transactional.class).readOnly()).isTrue();
+        assertThat(ProductDraftApplyProcessor.class.getMethod("prepare", long.class, int.class, Set.class, int.class)
+            .getAnnotation(Transactional.class).readOnly()).isTrue();
+        assertThat(ProductDraftApplyProcessor.class.getMethod("markApplied", long.class, int.class, long.class, long.class, String.class)
+            .getAnnotation(Transactional.class).propagation()).isEqualTo(Propagation.MANDATORY);
+        assertThat(ProductDraftApplyProcessor.class.getMethod("current", long.class, int.class).getAnnotation(Transactional.class).readOnly()).isTrue();
     }
 }

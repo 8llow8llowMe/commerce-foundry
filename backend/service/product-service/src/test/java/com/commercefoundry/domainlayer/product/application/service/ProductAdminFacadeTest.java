@@ -32,6 +32,8 @@ import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.shared.commerce.Money;
+import com.commercefoundry.domainlayer.productdraft.application.exception.ProductDraftErrorCode;
+import com.commercefoundry.domainlayer.productdraft.application.exception.ProductDraftException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
@@ -268,7 +270,7 @@ class ProductAdminFacadeTest {
     }
 
     private static com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand applyCommand() {
-        return new com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand(5L, 100L, createCommand("<p>본문</p>"), List.of(),
+        return new com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand(5L, 100L, 1, createCommand("<p>본문</p>"), List.of(),
             java.util.Set.of());
     }
 
@@ -276,7 +278,7 @@ class ProductAdminFacadeTest {
     @DisplayName("초안 적용 — 판정 → 등록 트랜잭션에서 초안 적용 기록을 카테고리 잠금 · 상품 저장보다 먼저 쓴다. 성공을 적용 감사로 남긴다")
     void applyDraftMarksDraftFirstInRegistrationTransaction() {
         var command = applyCommand();
-        given(draftApply.prepare(5L, java.util.Set.of(), 0)).willReturn(draft(
+        given(draftApply.prepare(5L, 1, java.util.Set.of(), 0)).willReturn(draft(
             com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null));
         given(productWriteProcessor.displayCategoryIdsOf(any())).willReturn(List.of(12L));
         given(categoryProcessor.getTreeForUpdate()).willReturn(CategoryTree.of(List.of()));
@@ -288,8 +290,8 @@ class ProductAdminFacadeTest {
 
         assertThat(response.product().productId()).isEqualTo("7");
         InOrder order = inOrder(draftApply, categoryProcessor, productWriteProcessor);
-        order.verify(draftApply).prepare(5L, java.util.Set.of(), 0);
-        order.verify(draftApply).markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(100L),
+        order.verify(draftApply).prepare(5L, 1, java.util.Set.of(), 0);
+        order.verify(draftApply).markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(100L),
             org.mockito.ArgumentMatchers.matches("[0-9a-f]{64}"));
         order.verify(categoryProcessor).getTreeForUpdate();
         order.verify(productWriteProcessor).create(any(), any(), any(), org.mockito.ArgumentMatchers.anyLong());
@@ -304,12 +306,12 @@ class ProductAdminFacadeTest {
         var applied = draft(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.APPLIED,
             new com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftApplication(7L, 100L, java.time.Instant.parse("2026-11-02T00:00:00Z"),
                 "b".repeat(64)));
-        given(draftApply.prepare(5L, java.util.Set.of(), 0)).willReturn(applied);
+        given(draftApply.prepare(5L, 1, java.util.Set.of(), 0)).willReturn(applied);
         given(productAdminDetailProcessor.getProduct(7L)).willReturn(detailInfo(7L));
 
         assertThat(facade.applyDraft(command).product().productId()).isEqualTo("7");
         verify(draftApply).requireSameRequest(org.mockito.ArgumentMatchers.eq(applied), org.mockito.ArgumentMatchers.matches("[0-9a-f]{64}"));
-        verify(draftApply, never()).markApplied(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(),
+        verify(draftApply, never()).markApplied(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyLong(),
             org.mockito.ArgumentMatchers.anyLong(), any());
         verifyNoInteractions(categoryProcessor);
         verify(productAdminAuditProcessor).productDraftApplied(100L, 5L, true);
@@ -319,16 +321,16 @@ class ProductAdminFacadeTest {
     @DisplayName("초안 적용 경합 — 적용 기록에서 지면(동시 적용이 먼저 커밋) 롤백 뒤 다시 읽어 그 적용으로 판정한다")
     void applyDraftLoserReplaysWinner() {
         var command = applyCommand();
-        given(draftApply.prepare(5L, java.util.Set.of(), 0)).willReturn(draft(
+        given(draftApply.prepare(5L, 1, java.util.Set.of(), 0)).willReturn(draft(
             com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null));
         given(productWriteProcessor.displayCategoryIdsOf(any())).willReturn(List.of(12L));
-        given(draftApply.markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(100L), any()))
-            .willThrow(new com.commercefoundry.domainlayer.productdraft.application.exception.ProductDraftException(
-                com.commercefoundry.domainlayer.productdraft.application.exception.ProductDraftErrorCode.DRAFT_BUSY));
+        given(draftApply.markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(100L), any()))
+            .willThrow(new ProductDraftException(
+                ProductDraftErrorCode.DRAFT_BUSY));
         var winner = draft(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.APPLIED,
             new com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftApplication(8L, 101L, java.time.Instant.parse("2026-11-02T00:00:00Z"),
                 "b".repeat(64)));
-        given(draftApply.current(5L)).willReturn(winner);
+        given(draftApply.current(5L, 1)).willReturn(winner);
         given(productAdminDetailProcessor.getProduct(8L)).willReturn(detailInfo(8L));
 
         assertThat(facade.applyDraft(command).product().productId()).isEqualTo("8");
@@ -352,7 +354,7 @@ class ProductAdminFacadeTest {
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductOptionsUpdateProcessor.class),
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor.class),
             new com.commercefoundry.domainlayer.product.application.service.processor.ProductFromDraftProcessor(), draftApply);
-        given(draftApply.prepare(5L, java.util.Set.of(), 0)).willReturn(draft(
+        given(draftApply.prepare(5L, 1, java.util.Set.of(), 0)).willReturn(draft(
             com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null));
         given(productWriteProcessor.displayCategoryIdsOf(any())).willReturn(List.of(12L));
         given(attachment.attach(org.mockito.ArgumentMatchers.eq(7L), any(ProductCreateCommand.class)))
@@ -360,8 +362,27 @@ class ProductAdminFacadeTest {
 
         assertThatThrownBy(() -> subject.applyDraft(applyCommand())).isInstanceOfSatisfying(ProductException.class,
             e -> assertThat(e.getErrorCode()).isEqualTo(ProductErrorCode.DRAFT_IMAGE_CHANGED));
-        verify(draftApply, never()).markApplied(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(),
+        verify(draftApply, never()).markApplied(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyLong(),
             org.mockito.ArgumentMatchers.anyLong(), any());
+        verify(productAdminAuditProcessor).productDraftApplied(100L, 5L, false);
+    }
+
+    @Test
+    @DisplayName("다른 회차가 동시 적용을 먼저 커밋하면 상품 응답을 재생하지 않고 064 를 반환한다")
+    void applyDraftDoesNotReplayAfterGenerationChanges() {
+        var command = applyCommand();
+        given(draftApply.prepare(5L, 1, java.util.Set.of(), 0)).willReturn(draft(
+            com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null));
+        given(productWriteProcessor.displayCategoryIdsOf(any())).willReturn(List.of(12L));
+        given(draftApply.markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(7L),
+            org.mockito.ArgumentMatchers.eq(100L), any())).willThrow(new ProductDraftException(ProductDraftErrorCode.DRAFT_BUSY));
+        given(draftApply.current(5L, 1)).willThrow(new ProductDraftException(ProductDraftErrorCode.APPLY_GENERATION_MISMATCH));
+
+        assertThatThrownBy(() -> facade.applyDraft(command)).isInstanceOfSatisfying(ProductDraftException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(ProductDraftErrorCode.APPLY_GENERATION_MISMATCH));
+        verifyNoInteractions(categoryProcessor, productAdminDetailProcessor);
+        verify(productWriteProcessor, never()).create(any(), any(), any(), org.mockito.ArgumentMatchers.anyLong());
+        verify(draftApply, never()).requireSameRequest(any(), any());
         verify(productAdminAuditProcessor).productDraftApplied(100L, 5L, false);
     }
 

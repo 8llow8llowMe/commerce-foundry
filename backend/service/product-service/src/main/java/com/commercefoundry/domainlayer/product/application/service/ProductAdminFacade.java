@@ -242,7 +242,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
      * AI 상품 초안 적용 (#359 C2). 상품 등록과 같은 판정 · 이미지 복사 · 등록 트랜잭션을 거친다 — 다른 점은 등록 트랜잭션의 첫 쓰기로 초안 검토 대기 → 적용 전이를 두는 것이다
      * (초안 컨텍스트의 {@code ProductDraftApplyProcessor}, 같은 트랜잭션이라 상품 INSERT 와 함께 커밋 · 롤백된다).
      *
-     * <p><b>재시도</b> — 검토 값의 hash 로 판정한다. 적용한 초안에 같은 hash 가 오면 저장된 상품을 그대로 돌려주고(상품을 다시 만들지 않는다), 다른 hash 면 409 다.
+     * <p><b>재시도</b> — 검토한 생성 회차를 먼저 확인하고 검토 값의 hash 로 판정한다. 같은 회차와 같은 hash 면 적용한 상품을 그대로 돌려준다.
      * 동시 적용은 초안 행 {@code @Version} 으로 하나만 커밋되고, 진 쪽은 롤백(복사한 이미지 보상) 뒤 다시 읽어 같은 규칙으로 판정한다.
      * 초안 이미지가 그 사이 바뀌었으면(첨부의 {@code PRODUCT_032}) 운영자 문구 {@code PRODUCT_015}(409)로 바꾼다.
      */
@@ -262,22 +262,22 @@ public class ProductAdminFacade implements ProductAdminUseCase {
     private ProductCreateAdminResponse applyDraftInternal(com.commercefoundry.domainlayer.product.application.command.ProductDraftApplyCommand command) {
         ProductCreateCommand reviewed = command.reviewed();
         String requestHash = productFromDraftProcessor.requestHash(reviewed, command.imageAltTexts(), command.confirmedFacts());
-        var draft = productDraftApplyProcessor.prepare(command.draftId(), command.confirmedFacts(), command.imageAltTexts().size());
+        var draft = productDraftApplyProcessor.prepare(command.draftId(), command.generationNo(), command.confirmedFacts(), command.imageAltTexts().size());
         if (draft.application() != null) {
             return replayApplied(draft, requestHash, reviewed);
         }
         ProductCreateCommand create = productFromDraftProcessor.commandOf(reviewed, draft, command.imageAltTexts());
         try {
             return createInternal(create, new java.util.concurrent.atomic.AtomicReference<>(),
-                productId -> productDraftApplyProcessor.markApplied(command.draftId(), productId, command.actorMemberId(), requestHash));
+                productId -> productDraftApplyProcessor.markApplied(command.draftId(), command.generationNo(), productId, command.actorMemberId(), requestHash));
         } catch (ProductException exception) {
             if (exception.getErrorCode() == ProductErrorCode.IMAGE_UPLOAD_NOT_FOUND) {
                 throw new ProductException(ProductErrorCode.DRAFT_IMAGE_CHANGED, exception);
             }
             throw exception;
         } catch (RuntimeException exception) {
-            // 동시 적용이 먼저 커밋했으면 그 결과로 판정한다 — 같은 검토 값이면 같은 상품, 다르면 409.
-            var current = productDraftApplyProcessor.current(command.draftId());
+            // 경합 후에도 검토 회차가 같을 때만, 먼저 커밋된 적용 결과를 재생할 수 있다.
+            var current = productDraftApplyProcessor.current(command.draftId(), command.generationNo());
             if (current.application() != null) {
                 return replayApplied(current, requestHash, reviewed);
             }

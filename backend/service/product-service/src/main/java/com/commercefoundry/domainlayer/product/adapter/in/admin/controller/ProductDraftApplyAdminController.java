@@ -45,7 +45,9 @@ public class ProductDraftApplyAdminController {
         description = "검토 대기(READY) 초안을 운영자가 검토한 값으로 새 상품으로 만든다(200, 응답은 상품 등록과 같은 모양). 상품 등록과 같은 검증을 거치며 "
             + "상품은 product 의 판매 상태 · 노출 값 그대로 만들어진다. 초안 이미지는 그 순서 · 유형으로 붙고 imageAltTexts 는 이미지마다 하나다(새 업로드는 받지 않는다). "
             + "result.unconfirmedFacts 의 속성은 모두 confirmedFacts 로 확인해야 한다(아니면 400 PRODUCT_DRAFT_062). 사이즈표는 적용하지 않는다(사이즈표 AI 초안 경로를 쓴다). "
-            + "같은 본문을 다시 보내면 같은 상품을 돌려주고, 다른 본문이면 409(PRODUCT_DRAFT_061)다. 검토 대기가 아니면 409(PRODUCT_DRAFT_060), 보관 기간이 지났으면 "
+            + "본문 generationNo 는 화면에서 검토한 초안 회차(필수, 1~3)다. 현재 회차와 다르면 409(PRODUCT_DRAFT_064)이며 상품을 만들지 않는다. "
+            + "같은 회차와 같은 검토 값으로 재시도하면 같은 상품을 돌려주고, 같은 회차의 다른 검토 값이면 409(PRODUCT_DRAFT_061)다. "
+            + "검토 대기가 아니면 409(PRODUCT_DRAFT_060), 보관 기간이 지났으면 "
             + "409(PRODUCT_DRAFT_022), 다른 변경과 겹치면 409(PRODUCT_DRAFT_025), 초안 이미지가 바뀌었으면 409(PRODUCT_015 — 새 초안을 만든다), "
             + "대체 텍스트 수가 다르면 400(PRODUCT_DRAFT_063), AI 기능이 꺼져 있으면 400(PRODUCT_DRAFT_050)이다. 등록 검증 오류는 상품 등록과 같다(PRODUCT_012 · 013 · 014 · 016 · 045 등)."
     )
