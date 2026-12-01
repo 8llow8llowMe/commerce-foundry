@@ -69,9 +69,11 @@ const NAV: NavGroup[] = [
     ],
   },
   {
-    // 매출 · 방문 같은 업무 지표. 리포트(#221)가 생기면 여기 더한다 — '운영' 은 작업 · 계정 · 보안 기록 같은 콘솔 관리 묶음이다
     title: '분석',
-    items: [{ label: '방문 분석', href: '/analytics' }],
+    items: [
+      { label: '방문 분석', href: '/analytics' },
+      { label: '매출 리포트', href: '/reports/sales' },
+    ],
   },
   {
     title: '운영',

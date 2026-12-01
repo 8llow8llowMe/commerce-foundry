@@ -87,6 +87,16 @@ describe('requiredPermissionOf', () => {
 });
 
 describe('canAccessPath', () => {
+  it('매출 리포트 목록과 상세는 REPORT_READ로 조회한다', () => {
+    for (const path of ['/reports/sales', '/reports/sales/4611686018427387904']) {
+      expect(canAccessPath(permissionsOf('ADMIN'), path, 'ADMIN')).toBe(true);
+      expect(canAccessPath(permissionsOf('OWNER'), path, 'OWNER')).toBe(true);
+      expect(canAccessPath(permissionsOf('MANAGER'), path, 'MANAGER')).toBe(true);
+      expect(canAccessPath(permissionsOf('STAFF'), path, 'STAFF')).toBe(false);
+    }
+    expect(requiredPermissionOf('/reports/sales-summary')).toBeNull();
+  });
+
   it('MANAGER 는 결제 확인(정산) · 관리자 계정(직원 관리)에 들어갈 수 없다', () => {
     const manager = permissionsOf('MANAGER');
     expect(canAccessPath(manager, '/payments')).toBe(false);

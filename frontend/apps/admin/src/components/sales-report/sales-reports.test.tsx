@@ -1,0 +1,284 @@
+// @vitest-environment jsdom
+
+import { act, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SalesReportDetail } from './SalesReportDetail';
+import { SalesReportList } from './SalesReportList';
+import { parseReportQuery } from '@/lib/sales-report/query';
+
+vi.mock('next/link', () => ({
+  default: (props: ComponentProps<'a'>) => <a {...props} />,
+}));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: vi.fn() }),
+}));
+
+const ID = '4611686018427387904';
+const JOB = '4611686018427387905';
+const API = '/api/v1/admin/reports/sales';
+const PATH = '/reports/sales';
+const META = {
+  reportId: ID,
+  periodType: { code: 'WEEKLY', name: '주간', description: '' },
+  startDate: '2026-11-16',
+  endDate: '2026-11-22',
+  source: { code: 'SCHEDULED', name: '정기 생성', description: '' },
+  jobId: JOB,
+  definitionVersion: 'v1',
+  generatedAt: '2026-11-23T22:30:00Z',
+};
+const totals = {
+  orderCount: 2,
+  grossAmount: 12000,
+  refundedAmount: 3000,
+  netAmount: 9000,
+  averageOrderAmount: 6000,
+  cancellationOrderCount: 1,
+  returnOrderCount: 0,
+  cancellationRate: 0.1234,
+  returnRate: null,
+};
+const comparison = {
+  previousOrderCount: 1,
+  previousGrossAmount: 1000,
+  previousNetAmount: 1000,
+  orderCount: { difference: 1, rate: 1 },
+  grossAmount: { difference: 11000, rate: 11 },
+  netAmount: { difference: 8000, rate: 8 },
+};
+
+const result = () => ({
+  periodType: 'WEEKLY',
+  startDate: META.startDate,
+  endDate: META.endDate,
+  previousStartDate: '2026-11-09',
+  previousEndDate: '2026-11-15',
+  zone: 'Asia/Seoul',
+  missingDates: ['2026-11-18'],
+  truncatedDates: [],
+  previousMissingDateCount: 0,
+  sourceDefinitionVersions: ['v1'],
+  notices: ['저장 스냅숏 안내'],
+  currencies: [
+    {
+      currency: 'KRW',
+      totals,
+      comparison,
+      shippingScopes: [
+        {
+          shippingScope: 'DOMESTIC',
+          orderCount: 2,
+          grossAmount: 12000,
+          refundedAmount: 3000,
+          netAmount: 9000,
+        },
+      ],
+      categories: [
+        {
+          rootCategoryId: null,
+          rootCategoryName: null,
+          classified: false,
+          quantity: 3,
+          lineAmount: 12000,
+        },
+      ],
+      topProducts: [
+        {
+          productId: ID,
+          productName: '예시 상품',
+          rank: 1,
+          quantity: 3,
+          lineAmount: 12000,
+          orderCount: 2,
+        },
+      ],
+      paymentMethods: [{ method: 'CARD', approvalCount: 2, grossApprovedAmount: 12000 }],
+    },
+    {
+      currency: 'USD',
+      totals: {
+        ...totals,
+        grossAmount: 100,
+        refundedAmount: 225,
+        netAmount: -125,
+        averageOrderAmount: null,
+      },
+      comparison: { ...comparison, netAmount: { difference: -125, rate: null } },
+      shippingScopes: [],
+      categories: [],
+      topProducts: [],
+      paymentMethods: [],
+    },
+  ],
+});
+
+function ok(dataBody: unknown) {
+  return Response.json({ dataHeader: { success: true }, dataBody });
+}
+
+function fail(status: number) {
+  return Response.json({ dataHeader: { success: false }, dataBody: null }, { status });
+}
+
+describe('어드민 매출 리포트 조회', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  let node: HTMLElement;
+  let root: Root;
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    node = document.createElement('div');
+    document.body.append(node);
+    root = createRoot(node);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  });
+  const render = (content: React.ReactNode) => act(async () => root.render(content));
+  const links = () => [...node.querySelectorAll('a')];
+
+  it('기간 필터와 0부터 시작하는 페이지를 보내고 기간을 바꾸면 첫 페이지로 이동한다', async () => {
+    fetchMock.mockResolvedValue(
+      ok({ contents: [META], page: 1, size: 20, totalPages: 3, totalElements: 45 }),
+    );
+    await render(<SalesReportList query={parseReportQuery({ periodType: 'WEEKLY', page: '1' })} />);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(API + '?periodType=WEEKLY&page=1&size=20');
+    expect(
+      links()
+        .find((link) => link.textContent === '주간')
+        ?.getAttribute('aria-current'),
+    ).toBe('page');
+    expect(
+      links()
+        .find((link) => link.textContent === '일간')
+        ?.getAttribute('href'),
+    ).toBe(PATH + '?periodType=DAILY');
+    expect(
+      links()
+        .find((link) => link.textContent === '다음')
+        ?.getAttribute('href'),
+    ).toBe(PATH + '?periodType=WEEKLY&page=2');
+    expect(node.querySelector(`a[href="${PATH}/${ID}"]`)?.textContent).toBe(
+      '주간 2026-11-16 ~ 2026-11-22',
+    );
+    expect(node.textContent).toContain('저장됨');
+  });
+
+  it('리포트 페이지 오프셋이 서버 저장소의 정수 범위를 넘으면 첫 페이지로 돌아간다', () => {
+    expect(parseReportQuery({ page: '107374182' }).page).toBe(107_374_182);
+    expect(parseReportQuery({ page: '107374183' }).page).toBe(0);
+  });
+
+  it('생성 플래그 기본 OFF에서 볼 수 있는 빈 응답은 빈 목록으로 보고 생성 요청을 보내지 않는다', async () => {
+    const query = parseReportQuery({ periodType: 'UNKNOWN', page: '2147483648' });
+    fetchMock.mockResolvedValue(
+      ok({ contents: [], page: 0, size: 20, totalPages: 0, totalElements: 0 }),
+    );
+    await render(<SalesReportList query={query} />);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(API + '?page=0&size=20');
+    expect(node.textContent).toContain('저장된 리포트가 없습니다.');
+    expect([...node.querySelectorAll('button')].map((button) => button.textContent)).toEqual([
+      '새로 고침',
+    ]);
+    expect(fetchMock.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
+  });
+
+  it('저장 당시의 기간·정의를 읽고 승인 수치와 통화별 최소 단위, 실제 작업 상태를 구분한다', async () => {
+    fetchMock.mockImplementation(async (input) =>
+      input === API + '/' + ID
+        ? ok({ ...META, result: result(), notices: ['저장 스냅숏 안내'] })
+        : ok({ jobId: JOB, status: { code: 'RUNNING', name: '실행 중', description: '' } }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+    const krw = node.querySelector('[aria-label="KRW 매출"]');
+    const usd = node.querySelector('[aria-label="USD 매출"]');
+    expect(krw?.textContent).toContain('12,000원');
+    expect(krw?.textContent).toContain('12.34%');
+    expect(krw?.textContent).toContain('최초 승인 원금');
+    expect(usd?.textContent).toContain('-$1.25');
+    expect(usd?.textContent).not.toContain('원');
+    expect(node.textContent).toContain('2026-11-09 ~ 2026-11-15');
+    expect(node.textContent).toContain('Asia/Seoul');
+    expect(node.textContent).toContain('정의 버전v1');
+    expect(node.textContent).toContain('저장 스냅숏 안내');
+    expect(node.textContent).toContain('실행 중');
+    expect(
+      links()
+        .find((link) => link.textContent === '작업 상세')
+        ?.getAttribute('href'),
+    ).toBe('/jobs/' + JOB);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      API + '/' + ID,
+      '/api/v1/admin/jobs/' + JOB,
+    ]);
+  });
+
+  it.each([
+    { amount: Number.MAX_SAFE_INTEGER, displayed: '$90,071,992,547,409.91' },
+    { amount: -Number.MAX_SAFE_INTEGER, displayed: '-$90,071,992,547,409.91' },
+  ])('큰 USD 저장 금액의 마지막 센트와 부호를 보존한다', async ({ amount, displayed }) => {
+    const content = result();
+    const usd = content.currencies.find((section) => section.currency === 'USD')!;
+    usd.totals = {
+      ...usd.totals,
+      grossAmount: Math.max(amount, 0),
+      refundedAmount: -Math.min(amount, 0),
+      netAmount: amount,
+    };
+    fetchMock.mockResolvedValue(ok({ ...META, jobId: null, result: content, notices: [] }));
+
+    await render(<SalesReportDetail reportId={ID} />);
+
+    expect(node.querySelector('[aria-label="USD 매출"]')?.textContent).toContain(displayed);
+  });
+
+  it.each(['unknown version', 'unsafe amount', 'different period'])(
+    '과거 스냅숏 %s는 금액을 그리지 않고 메타데이터를 남긴다',
+    async (caseName) => {
+      const content = result();
+      if (caseName === 'unsafe amount')
+        content.currencies[0]!.totals = { ...totals, netAmount: Number.MAX_SAFE_INTEGER + 1 };
+      if (caseName === 'different period') content.endDate = '2026-11-23';
+      fetchMock.mockResolvedValue(
+        ok({
+          ...META,
+          jobId: null,
+          definitionVersion: caseName === 'unknown version' ? 'v2' : 'v1',
+          result: content,
+          notices: ['저장 스냅숏 안내'],
+        }),
+      );
+      await render(<SalesReportDetail reportId={ID} />);
+      expect(node.textContent).toContain('저장된 리포트 내용을 표시할 수 없습니다.');
+      expect(node.textContent).toContain('2026-11-16 ~ 2026-11-22');
+      expect(node.textContent).toContain('저장 스냅숏 안내');
+      expect(node.textContent).not.toContain('12,000원');
+    },
+  );
+
+  it('작업 조회 실패도 저장된 리포트 내용과 독립적으로 표시한다', async () => {
+    fetchMock.mockImplementation(async (input) =>
+      input === API + '/' + ID ? ok({ ...META, result: result(), notices: [] }) : fail(404),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+    expect(node.textContent).toContain('작업 상태를 확인할 수 없습니다.');
+    expect(node.textContent).toContain('12,000원');
+  });
+
+  it.each([
+    [403, '이 기능을 사용할 권한이 없습니다.'],
+    [404, '리포트를 찾을 수 없습니다.'],
+    [503, '불러오지 못했습니다.'],
+  ] as const)('상세 GET %s는 빈 데이터와 구분한다', async (status, notice) => {
+    fetchMock.mockResolvedValue(fail(status));
+    await render(<SalesReportDetail reportId={ID} />);
+    expect(node.textContent).toContain(notice);
+    expect(node.textContent).not.toContain('저장됨');
+  });
+});
