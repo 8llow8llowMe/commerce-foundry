@@ -3,9 +3,10 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { useDictionary } from '@/components/i18n/LocaleProvider';
+import { useDictionary, useFormatMoney } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import type { ProductDetail } from '@/lib/catalog/types';
+import { guestSubtotal, isGuestPrice } from '@/lib/cart/guest-subtotal';
 import { guestLineView } from '@/lib/cart/line-view';
 import {
   readLocalCart,
@@ -21,14 +22,16 @@ type ProductState = ProductDetail | null | 'error';
 
 const noop = () => () => {};
 
-/** 상품 상세를 읽는다. 없거나 숨긴 상품(404)은 null, 그 밖의 실패는 'error'(다시 불러오기 대상) */
+/** 상품 상세를 읽는다. 없거나 숨긴 상품(PRODUCT_001)은 null, 그 밖의 실패는 'error'(다시 불러오기 대상) */
 function fetchProducts(ids: string[]): Promise<[string, ProductState][]> {
   return Promise.all(
     ids.map(async (id): Promise<[string, ProductState]> => {
       try {
         return [id, await apiFetch<ProductDetail>(`/api/v1/products/${encodeURIComponent(id)}`)];
       } catch (cause) {
-        return [id, cause instanceof ApiError && cause.kind === 'notFound' ? null : 'error'];
+        const unavailable =
+          cause instanceof ApiError && cause.kind === 'notFound' && cause.code === 'PRODUCT_001';
+        return [id, unavailable ? null : 'error'];
       }
     }),
   );
@@ -36,11 +39,12 @@ function fetchProducts(ids: string[]): Promise<[string, ProductState][]> {
 
 /**
  * 비회원(로컬) 장바구니. 줄에는 SKU · 수량 · 맞춤 제작 입력만 있으므로 상품마다 상세 API 로 현재 이름 · 가격 · 상태를 읽는다
- * (보통 몇 개라 상품 수만큼 부른다). 없거나 숨긴 상품(404)은 판매하지 않는 상품으로 남겨 지울 수 있게 한다.
- * 합계는 보이지 않는다 — 금액은 서버가 계산한 값만 보이는 규칙이라, 로그인하면 회원 장바구니가 합계를 낸다.
+ * (보통 몇 개라 상품 수만큼 부른다). 없거나 숨긴 상품(PRODUCT_001)은 판매하지 않는 상품으로 남겨 지울 수 있게 한다.
+ * 모든 상세 조회를 마치면 구매 가능한 줄의 단가와 수량으로 배송비를 제외한 예상 상품 합계를 표시한다.
  */
 export function GuestCart({ freeShipping }: { freeShipping: string | null }) {
   const t = useDictionary().cart;
+  const formatMoney = useFormatMoney();
   const lines = useSyncExternalStore(subscribeLocalCart, readLocalCart, serverLocalCart);
   const [products, setProducts] = useState<Map<string, ProductState>>(new Map());
   const hydrated = useSyncExternalStore(
@@ -74,6 +78,19 @@ export function GuestCart({ freeShipping }: { freeShipping: string | null }) {
   if (lines.length === 0) return <EmptyCart />;
 
   const pending = unloadedKey !== '';
+  const rows = pending
+    ? []
+    : lines.flatMap((local) => {
+        const product = products.get(local.productId);
+        if (product === 'error' || product === undefined) return [];
+        const view = guestLineView(local, product);
+        // 유효하지 않은 단가는 표시하지 않는다. 구매 가능한 줄의 가격이 빠지면 합계도 보이지 않는다.
+        return [
+          { local, view: isGuestPrice(view.unitPrice) ? view : { ...view, unitPrice: null } },
+        ];
+      });
+  const subtotal =
+    rows.length === lines.length ? guestSubtotal(rows.map(({ view }) => view)) : null;
 
   return (
     <div className="flex flex-col gap-8">
@@ -83,21 +100,17 @@ export function GuestCart({ freeShipping }: { freeShipping: string | null }) {
         </p>
       ) : (
         <ul className="flex flex-col gap-2">
-          {lines.map((line) => {
-            const product = products.get(line.productId);
-            if (product === 'error' || product === undefined) return null;
-            return (
-              <CartLineItem
-                key={`${line.skuId}-${line.addedAt}`}
-                line={guestLineView(line, product)}
-                busy={false}
-                onQuantity={(quantity) =>
-                  setLocalQuantity(line.skuId, line.customOptions, quantity)
-                }
-                onRemove={() => removeLocalLine(line.skuId, line.customOptions)}
-              />
-            );
-          })}
+          {rows.map(({ local, view }) => (
+            <CartLineItem
+              key={view.key}
+              line={view}
+              busy={false}
+              onQuantity={(quantity) =>
+                setLocalQuantity(local.skuId, local.customOptions, quantity)
+              }
+              onRemove={() => removeLocalLine(local.skuId, local.customOptions)}
+            />
+          ))}
         </ul>
       )}
       {failedIds.length > 0 && (
@@ -112,6 +125,15 @@ export function GuestCart({ freeShipping }: { freeShipping: string | null }) {
       )}
 
       <div className="flex flex-col gap-4 sm:ml-auto sm:w-80">
+        {subtotal && (
+          <div className="flex flex-col gap-1">
+            <div role="status" className="flex items-baseline justify-between gap-2">
+              <span className="text-sm">{t.guestSubtotal}</span>
+              <span className="shrink-0 text-lg">{formatMoney(subtotal)}</span>
+            </div>
+            <p className="text-xs text-muted-fg">{t.guestSubtotalNote}</p>
+          </div>
+        )}
         <p className="text-sm text-muted-fg">{t.guestNotice}</p>
         {freeShipping && <p className="text-xs text-muted-fg">{freeShipping}</p>}
         <Link
