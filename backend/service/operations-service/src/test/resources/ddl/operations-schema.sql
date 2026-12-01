@@ -1008,6 +1008,43 @@
     comment on column operations.product_draft_generation_receipt.requested_by_member_id is
         '요청자 식별자 (외부 FK: auth-service member.id)';
 
+    create table operations.reorder_explanation_execution (
+        sku_id bigint not null,
+        calculated_at timestamp(6) with time zone not null,
+        recipe_version varchar(64) not null,
+        dispatch_token uuid not null,
+        explanation varchar(400),
+        generated_at timestamp(6) with time zone,
+        job_id bigint not null,
+        primary key (sku_id, calculated_at, recipe_version),
+        constraint ck_reorder_explanation_execution_ids check (sku_id > 0 and job_id > 0),
+        constraint ck_reorder_explanation_execution_result check ((explanation is null and generated_at is null) or (explanation is not null and generated_at is not null))
+    );
+
+    comment on table operations.reorder_explanation_execution is
+        '재주문 설명 입력별 전송 예약과 검증된 결과';
+
+    comment on column operations.reorder_explanation_execution.sku_id is
+        '상품 스냅숏의 SKU 식별자 (외부 FK: product-service sku.id)';
+
+    comment on column operations.reorder_explanation_execution.calculated_at is
+        '상품 추천 스냅숏의 계산 시각';
+
+    comment on column operations.reorder_explanation_execution.recipe_version is
+        '서버가 지정한 설명 레시피 버전';
+
+    comment on column operations.reorder_explanation_execution.dispatch_token is
+        '최초 실행자만 결과를 저장할 수 있는 예약 토큰';
+
+    comment on column operations.reorder_explanation_execution.explanation is
+        '검증된 재주문 설명 평문';
+
+    comment on column operations.reorder_explanation_execution.generated_at is
+        '설명 생성 시각';
+
+    comment on column operations.reorder_explanation_execution.job_id is
+        '예약한 작업 식별자 (FK: operations.job.id)';
+
     create table operations.reorder_explanation_input (
         sku_id bigint not null,
         calculated_at timestamp(6) with time zone not null,
