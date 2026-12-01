@@ -80,6 +80,8 @@ export type ConsentState = {
 };
 
 let state: ConsentState | null = null;
+// 저장하지 못한 철회는 이 화면에서 명시적으로 다시 허용을 저장할 때까지 유지한다.
+let withdrawnLocally = false;
 const listeners = new Set<() => void>();
 
 /**
@@ -105,8 +107,9 @@ function watchOtherTabs(on: boolean) {
   document[method]('visibilitychange', onReturn);
 }
 
-/** 쿠키 값이 지금 상태와 다르면 맞춘다(다른 탭에서 바꿨을 때) */
+/** 다른 탭에서 바꾼 쿠키를 반영한다. 저장하지 못한 이 화면의 철회가 우선이다. */
 export function refreshConsent(jar: CookieJar | undefined = browserJar()): void {
+  if (withdrawnLocally) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   const stored = readConsent(jar);
   const current = consentSnapshot();
@@ -133,11 +136,16 @@ function update(next: ConsentState) {
  * 고르면 쿠키에 쓰고 배너를 닫는다. 철회(`denied`)는 다음 전송부터 바로 막는다(`isConsentGranted` 가 매번 다시 읽는다).
  * 쓰지 못했을 때(쿠키가 막힌 환경):
  * - `granted` — 전송은 쿠키를 기준으로 하므로 실제로는 보내지 않는다. 화면이 "허용됨" 으로 보이지 않게 배너를 열어 둔 채 안내한다(`saveFailed`).
- * - `denied` — 보내지 않는 쪽이라 실제 동작과 같다. 이 화면 안에서는 철회를 따르고 닫는다(다음 화면에서 다시 묻는다).
+ * - `denied` — 이 화면에서 철회를 따르고 배너를 닫는다. 저장 실패로 남은 이전 허용 쿠키보다 메모리의 철회가 우선이다.
  * 저장됐으면 true.
  */
 export function chooseConsent(choice: AnalyticsConsent, jar?: CookieJar): boolean {
-  const saved = writeConsent(choice, jar ?? browserJar());
+  const storage = jar ?? browserJar();
+  // 이전 허용이 남아 있으면 허용을 다시 읽는 것만으로는 쓰기가 성공했는지 확인할 수 없다.
+  const staleGrant = choice === 'granted' && withdrawnLocally && readConsent(storage) === 'granted';
+  const saved = (!staleGrant || writeConsent('denied', storage)) && writeConsent(choice, storage);
+  if (choice === 'denied' && !saved) withdrawnLocally = true;
+  if (choice === 'granted' && saved) withdrawnLocally = false;
   if (!saved && choice === 'granted') {
     // 배너는 이미 보이는 중이다(고르기 전이거나 다시 연 상태) — open 을 바꾸지 않아 포커스를 옮기지 않는다
     update({ ...consentSnapshot(), saveFailed: true });
@@ -162,12 +170,13 @@ export function isBannerVisible(current: ConsentState | null): boolean {
  * 쿠키가 `granted` 이고 이 화면에서 철회하지 않았을 때만 참이다. 쿠키를 쓸 수 없는 환경은 보내지 않는다(닫힌 쪽).
  */
 export function isConsentGranted(jar: CookieJar | undefined = browserJar()): boolean {
-  return readConsent(jar) === 'granted' && state?.consent !== 'denied';
+  return !withdrawnLocally && state?.consent !== 'denied' && readConsent(jar) === 'granted';
 }
 
 /** 시험 전용 — 모듈 상태를 비운다 */
 export function resetConsentStateForTest(): void {
   state = null;
+  withdrawnLocally = false;
   listeners.clear();
   watchOtherTabs(false);
 }
