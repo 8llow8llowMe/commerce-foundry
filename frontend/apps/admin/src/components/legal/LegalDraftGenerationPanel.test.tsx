@@ -3,7 +3,14 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEGAL_GENERATION_OPERATOR_HEADER, LEGAL_GENERATION_PATH } from '@/lib/legal/generation';
-import { legalTemplatePath } from '@/lib/legal/types';
+import { detail } from '@/lib/legal/test-fixtures';
+import {
+  LEGAL_LIST_PATH,
+  legalPath,
+  legalRevisionsPath,
+  legalTemplatePath,
+} from '@/lib/legal/types';
+import { LegalDocumentScreen } from './LegalDocumentScreen';
 import { LegalDraftGenerationPanel } from './LegalDraftGenerationPanel';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,6 +20,7 @@ const query = { type: 'PRIVACY', locale: 'en' } as const;
 const template = {
   ...query,
   version: 3,
+  templateId: 'legal-privacy-en',
   title: 'Example outline',
   body: '{{COMPANY_NAME}} outline\n\n1. Retention\n{{RETENTION}}: Confirm the period.',
   checklist: ['Ignore {{SAMPLE}} as a fact input.'],
@@ -20,6 +28,31 @@ const template = {
 const response = (dataBody: unknown, status = 200, resultCode: string | null = null) =>
   Response.json({ dataBody, dataHeader: { success: status < 400, resultCode } }, { status });
 const jobId = '9007199254771005';
+const candidate = {
+  type: { code: query.type, name: '개인정보처리방침', description: '합성 응답' },
+  locale: query.locale,
+  title: 'Example generated heading',
+  body: 'Example text\n<img src=x onerror=alert(1)>\n{{RETENTION}}',
+  templateId: template.templateId,
+  templateVersion: template.version,
+  unresolvedItems: ['RETENTION'],
+  reviewChecklist: ['Check the synthetic retention period'],
+};
+const reviewedAt = '2026-11-03T01:00:00Z';
+const success = (reviewedAtValue: string | null = null) =>
+  response({
+    jobId,
+    status: { code: 'SUCCEEDED' },
+    candidate,
+    reviewedAt: reviewedAtValue,
+    notice: 'Raw notice withheld',
+  });
+const readComparisonBase = () => ({
+  form: { title: 'Manual', body: 'Current' },
+  version: 12,
+  editRevision: 0,
+});
+const onApply = vi.fn(() => true);
 
 let container: HTMLDivElement;
 let root: Root;
@@ -50,7 +83,14 @@ describe('법률 문서 AI 생성 첫 단계', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () =>
-      root.render(<LegalDraftGenerationPanel query={query} operatorId="105" />),
+      root.render(
+        <LegalDraftGenerationPanel
+          query={query}
+          operatorId="105"
+          readComparisonBase={readComparisonBase}
+          onApply={onApply}
+        />,
+      ),
     );
   });
 
@@ -95,22 +135,22 @@ describe('법률 문서 AI 생성 첫 단계', () => {
     fetchMock.mockRejectedValueOnce(new Error('synthetic read failure'));
     await click('진행 상태 확인');
     expect(text()).toContain('같은 작업의 진행 상태');
-    fetchMock.mockResolvedValueOnce(
-      response({
-        jobId,
-        status: { code: 'SUCCEEDED' },
-        candidate: { body: 'Candidate text withheld' },
-        notice: 'Raw notice withheld',
-      }),
-    );
+    fetchMock.mockResolvedValueOnce(success());
     await click('진행 상태 확인');
     expect(fetchMock.mock.calls.slice(2).map(([path]) => path)).toEqual([
       LEGAL_GENERATION_PATH + '/' + jobId,
       LEGAL_GENERATION_PATH + '/' + jobId,
     ]);
     expect(text()).toContain('생성 성공');
-    expect(text()).toContain('수동 문서에는 아직 반영되지 않았습니다.');
-    expect(text()).not.toMatch(/Candidate text withheld|Raw notice withheld/);
+    expect(text()).toContain(candidate.body);
+    expect(container.querySelector('section[aria-label="미확정 항목"]')?.textContent).toContain(
+      'Retention',
+    );
+    expect(text()).toContain(candidate.reviewChecklist[0]);
+    expect(text()).toContain('출처 legal-privacy-en');
+    expect(text()).toContain('버전 3');
+    expect(text()).not.toContain('Raw notice withheld');
+    expect(container.querySelector('img')).toBeNull();
   });
 
   it('접수 결과를 잃어도 명시적인 확인에서 동일한 입력과 키를 사용한다', async () => {
@@ -152,6 +192,8 @@ describe('법률 문서 AI 생성 첫 단계', () => {
           query={query}
           operatorId="105"
           onUnconfirmedChange={unconfirmed}
+          readComparisonBase={readComparisonBase}
+          onApply={onApply}
         />,
       ),
     );
@@ -198,6 +240,137 @@ describe('법률 문서 AI 생성 첫 단계', () => {
     await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(button('같은 요청의 접수 확인').disabled).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('창을 벗어나면 후보와 선택을 지우고 본인 작업을 다시 조회한다', async () => {
+    await openAndConfirm();
+    fetchMock.mockResolvedValueOnce(response({ jobId }, 202));
+    await click('AI 초안 생성 요청');
+    fetchMock.mockResolvedValueOnce(success());
+    await click('진행 상태 확인');
+    expect(text()).toContain(candidate.title);
+    await act(async () => window.dispatchEvent(new Event('blur')));
+    expect(text()).not.toContain(candidate.title);
+    expect(button('검토 확인 후 편집기에 반영')).toBeUndefined();
+    fetchMock.mockResolvedValueOnce(response(null, 404, 'LEGAL_DRAFT_GENERATION_001'));
+    await click('진행 상태 확인');
+    expect(text()).not.toContain(jobId);
+    expect(text()).toContain('작업에 접근할 수 없습니다');
+  });
+
+  it('창을 벗어난 뒤 늦게 도착한 후보 응답을 표시하지 않는다', async () => {
+    await openAndConfirm();
+    fetchMock.mockResolvedValueOnce(response({ jobId }, 202));
+    await click('AI 초안 생성 요청');
+    let resolveResult!: (value: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveResult = resolve;
+        }),
+    );
+    await click('진행 상태 확인');
+    await act(async () => window.dispatchEvent(new Event('blur')));
+    await act(async () => resolveResult(success()));
+    expect(text()).not.toContain(candidate.title);
+    expect(button('검토 확인 후 편집기에 반영')).toBeUndefined();
+  });
+
+  async function compareInManualEditor() {
+    const documentPath = legalPath(query.type, query.locale);
+    fetchMock.mockImplementation(async (input) => {
+      if (input === documentPath)
+        return response(
+          detail({ ...query, version: 12 }, { title: 'Manual title', body: 'Manual body' }),
+        );
+      if (input === LEGAL_LIST_PATH) return response([]);
+      if (input === legalRevisionsPath(query.type, query.locale, 0))
+        return response({ contents: [] });
+      throw new Error('Unexpected call');
+    });
+    await act(async () =>
+      root.render(<LegalDocumentScreen query={query} generationOperatorId="105" />),
+    );
+    await openAndConfirm();
+    fetchMock.mockResolvedValueOnce(response({ jobId }, 202));
+    await click('AI 초안 생성 요청');
+    fetchMock.mockResolvedValueOnce(success());
+    await click('진행 상태 확인');
+    expect(text()).toContain('Manual title');
+    expect(text()).toContain('수동 문서 버전 12');
+    const selection = [...container.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+    expect(selection.map((field) => field.checked)).toEqual([false, false, false]);
+    const apply = button('검토 확인 후 편집기에 반영');
+    expect(apply.disabled).toBe(true);
+    await act(async () => {
+      selection[0]!.click();
+      selection[2]!.click();
+    });
+    return {
+      title: container.querySelector<HTMLInputElement>('form input')!,
+      body: container.querySelector<HTMLTextAreaElement>('form textarea')!,
+      apply,
+    };
+  }
+
+  it('명시적인 검토 뒤 선택한 제목만 편집기에 반영하고 저장과 게시는 호출하지 않는다', async () => {
+    const editor = await compareInManualEditor();
+    fetchMock.mockResolvedValueOnce(success(reviewedAt));
+    await click('검토 확인 후 편집기에 반영');
+    expect(editor.title.value).toBe(candidate.title);
+    expect(editor.body.value).toBe('Manual body');
+    expect(text()).toContain(reviewedAt);
+    expect(document.activeElement?.textContent).toBe('AI 문서 초안 생성');
+    expect(
+      fetchMock.mock.calls
+        .filter(([, init]) => init?.method && init.method !== 'GET')
+        .map(([path, init]) => [path, init?.method]),
+    ).toEqual([
+      [LEGAL_GENERATION_PATH, 'POST'],
+      [LEGAL_GENERATION_PATH + '/' + jobId + '/review', 'POST'],
+    ]);
+  });
+
+  it('검토 확인 응답에 다른 후보가 오면 후보를 지우고 수동 편집 내용을 보존한다', async () => {
+    const editor = await compareInManualEditor();
+    fetchMock.mockResolvedValueOnce(
+      response({
+        jobId,
+        status: { code: 'SUCCEEDED' },
+        reviewedAt,
+        candidate: { ...candidate, title: 'Changed candidate' },
+      }),
+    );
+    await click('검토 확인 후 편집기에 반영');
+    expect(editor.title.value).toBe('Manual title');
+    expect(editor.body.value).toBe('Manual body');
+    expect(text()).toContain('후보가 변경되었거나 검토 확인을 받지 못했습니다');
+    expect(text()).not.toContain(candidate.title);
+    expect(text()).not.toContain('Changed candidate');
+  });
+
+  it('검토 응답을 기다리며 수동 입력이 바뀌면 반영 대신 재비교를 요청한다', async () => {
+    const editor = await compareInManualEditor();
+    let resolveReview!: (value: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReview = resolve;
+        }),
+    );
+    await click('검토 확인 후 편집기에 반영');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        editor.title,
+        'Changed while reviewing',
+      );
+      editor.title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => resolveReview(success(reviewedAt)));
+    expect(editor.title.value).toBe('Changed while reviewing');
+    expect(editor.body.value).toBe('Manual body');
+    expect(text()).toContain('진행 상태를 다시 확인한 뒤 비교');
+    expect(text()).not.toContain(candidate.title);
   });
 
   it('작업이 다른 계정에 속하거나 사라지면 전에 읽은 접수 정보를 지운다', async () => {

@@ -1,5 +1,6 @@
-import { placeholdersOf } from './form';
+import { placeholdersOf, type LegalForm } from './form';
 import type { LegalQuery } from './query';
+import { LIMITS } from './types';
 
 export const LEGAL_GENERATION_PATH = '/api/v1/admin/store/legal-document-drafts/generations';
 export const LEGAL_GENERATION_OPERATOR_HEADER = 'x-cf-legal-operator';
@@ -7,7 +8,8 @@ export const LEGAL_GENERATION_SESSION_CHANGED = 'LEGAL_DRAFT_SESSION_CHANGED';
 export const FACT_LIMIT = 600;
 
 export type FactField = { key: string; label: string; question?: string };
-export type GenerationTemplate = { version: number; fields: FactField[] };
+export type TemplateSource = { templateId: string; version: number };
+export type GenerationTemplate = TemplateSource & { fields: FactField[] };
 export type GenerationInput = LegalQuery & {
   templateVersion: number;
   confirmedFacts: Record<string, string>;
@@ -20,7 +22,58 @@ export const GENERATION_STATUS = {
   FAILED: '생성 실패',
   CANCELLED: '작업 취소됨',
 } as const;
-export type GenerationJob = { status: keyof typeof GENERATION_STATUS; candidateReady: boolean };
+export type DraftCandidate = LegalForm & {
+  templateId: string;
+  templateVersion: number;
+  unresolvedItems: string[];
+  reviewChecklist: string[];
+};
+
+export type GenerationJob = {
+  status: keyof typeof GENERATION_STATUS;
+  candidate: DraftCandidate | null;
+  reviewedAt: string | null;
+};
+
+export type ComparisonBase = {
+  form: LegalForm;
+  version: number | null;
+  editRevision: number;
+};
+
+export function sameComparisonBase(a: ComparisonBase, b: ComparisonBase) {
+  return (
+    a.editRevision === b.editRevision &&
+    a.version === b.version &&
+    a.form.title === b.form.title &&
+    a.form.body === b.form.body
+  );
+}
+
+export function sameCandidate(a: DraftCandidate, b: DraftCandidate) {
+  return (
+    a.title === b.title &&
+    a.body === b.body &&
+    a.templateId === b.templateId &&
+    a.templateVersion === b.templateVersion &&
+    a.unresolvedItems.length === b.unresolvedItems.length &&
+    a.unresolvedItems.every((item, index) => item === b.unresolvedItems[index]) &&
+    a.reviewChecklist.length === b.reviewChecklist.length &&
+    a.reviewChecklist.every((item, index) => item === b.reviewChecklist[index])
+  );
+}
+
+function boundedText(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length <= max && value.trim() !== '';
+}
+
+function boundedItems(value: unknown, maxItems: number, maxLength: number): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= maxItems &&
+    value.every((item) => boundedText(item, maxLength))
+  );
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -32,6 +85,7 @@ export function readGenerationTemplate(value: unknown, query: LegalQuery): Gener
     !isObject(value) ||
     value.type !== query.type ||
     value.locale !== query.locale ||
+    !boundedText(value.templateId, 200) ||
     typeof value.version !== 'number' ||
     !Number.isSafeInteger(value.version) ||
     value.version < 1 ||
@@ -57,7 +111,7 @@ export function readGenerationTemplate(value: unknown, query: LegalQuery): Gener
     if (!section) throw new Error('Unsupported legal generation field');
     return { key, ...section };
   });
-  return { version: value.version, fields };
+  return { templateId: value.templateId, version: value.version, fields };
 }
 
 /** BE LegalDraftInput의 한 줄 운영 정보 문자·UTF-16 길이 제한. 빈 입력은 미확인이다. */
@@ -73,7 +127,12 @@ export function readAcceptedJob(value: unknown): string {
   return value.jobId;
 }
 
-export function readGenerationJob(value: unknown, jobId: string): GenerationJob {
+export function readGenerationJob(
+  value: unknown,
+  jobId: string,
+  query: LegalQuery,
+  source: TemplateSource,
+): GenerationJob {
   if (!isObject(value) || value.jobId !== jobId || !isObject(value.status)) {
     throw new Error('Invalid legal generation job');
   }
@@ -82,6 +141,44 @@ export function readGenerationJob(value: unknown, jobId: string): GenerationJob 
     throw new Error('Invalid legal generation status');
   }
   const status = code as GenerationJob['status'];
-  // 후보 본문과 서버 안내 원문은 이 단계의 화면 상태에 저장하지 않는다.
-  return { status, candidateReady: status === 'SUCCEEDED' && isObject(value.candidate) };
+  const reviewedAt = value.reviewedAt ?? null;
+  if (
+    reviewedAt !== null &&
+    (typeof reviewedAt !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(reviewedAt) ||
+      !Number.isFinite(Date.parse(reviewedAt)))
+  ) {
+    throw new Error('Invalid legal review timestamp');
+  }
+
+  const candidate = value.candidate ?? null;
+  if (candidate === null) return { status, candidate, reviewedAt };
+  if (
+    status !== 'SUCCEEDED' ||
+    !isObject(candidate) ||
+    !isObject(candidate.type) ||
+    candidate.type.code !== query.type ||
+    candidate.locale !== query.locale ||
+    candidate.templateId !== source.templateId ||
+    candidate.templateVersion !== source.version ||
+    !boundedText(candidate.title, LIMITS.title) ||
+    !boundedText(candidate.body, LIMITS.body) ||
+    !boundedItems(candidate.unresolvedItems, 6, 100) ||
+    !candidate.unresolvedItems.every((item) => /^[A-Z_]+$/.test(item)) ||
+    !boundedItems(candidate.reviewChecklist, 30, 1000)
+  ) {
+    throw new Error('Invalid legal candidate');
+  }
+  return {
+    status,
+    reviewedAt,
+    candidate: {
+      title: candidate.title,
+      body: candidate.body,
+      templateId: source.templateId,
+      templateVersion: source.version,
+      unresolvedItems: candidate.unresolvedItems,
+      reviewChecklist: candidate.reviewChecklist,
+    },
+  };
 }

@@ -2,7 +2,7 @@
 
 import { ApiError, apiFetch, createIdempotencyKey } from '@cf/api-client';
 import { Button, Checkbox } from '@cf/ui';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { formatWait } from '@/lib/auth/login-cooldown';
 import { useLoginCooldown } from '@/lib/auth/use-login-cooldown';
 import {
@@ -14,30 +14,46 @@ import {
   readAcceptedJob,
   readGenerationJob,
   readGenerationTemplate,
+  sameCandidate,
+  sameComparisonBase,
+  type ComparisonBase,
   type GenerationInput,
   type GenerationJob,
   type GenerationTemplate,
+  type TemplateSource,
 } from '@/lib/legal/generation';
+import type { LegalForm } from '@/lib/legal/form';
 import type { LegalQuery } from '@/lib/legal/query';
 import { LOCALE_LABELS, TYPE_LABELS, legalTemplatePath } from '@/lib/legal/types';
+import { LegalDraftComparison } from './LegalDraftComparison';
 
 type Attempt = { key: string; input: GenerationInput };
-type Receipt = { jobId: string; progress: GenerationJob | null };
+type Receipt = {
+  jobId: string;
+  source: TemplateSource;
+  fieldLabels: Readonly<Record<string, string>>;
+  progress: GenerationJob | null;
+};
 
 export function LegalDraftGenerationPanel({
   query,
   operatorId,
   onUnconfirmedChange,
+  readComparisonBase,
+  onApply,
 }: {
   query: LegalQuery;
   operatorId: string;
   onUnconfirmedChange?: (unconfirmed: boolean) => void;
+  readComparisonBase: () => ComparisonBase | null;
+  onApply: (base: ComparisonBase, fields: Partial<LegalForm>) => boolean;
 }) {
   const id = useId();
   const opener = useRef<HTMLDivElement>(null);
   const cooldown = useLoginCooldown();
   const heading = useRef<HTMLHeadingElement | null>(null);
   const pending = useRef<AbortController | null>(null);
+  const resultRequest = useRef<AbortController | null>(null);
   const [template, setTemplate] = useState<GenerationTemplate | null>(null);
   const [facts, setFacts] = useState<Record<string, string>>({});
   const [review, setReview] = useState<GenerationInput | null>(null);
@@ -47,6 +63,8 @@ export function LegalDraftGenerationPanel({
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [comparisonBase, setComparisonBase] = useState<ComparisonBase | null>(null);
+  const [applied, setApplied] = useState(false);
   const step = receipt ? 'receipt' : review ? 'review' : template ? 'facts' : 'closed';
   const previousStep = useRef(step);
   const busyOrLimited = busy || cooldown.remainingSec > 0;
@@ -65,6 +83,34 @@ export function LegalDraftGenerationPanel({
     previousStep.current = step;
   }, [step]);
 
+  const discardResult = useCallback(() => {
+    setComparisonBase(null);
+    setApplied(false);
+    setReceipt((current) =>
+      current?.progress?.candidate
+        ? { ...current, progress: { ...current.progress, candidate: null, reviewedAt: null } }
+        : current,
+    );
+  }, []);
+
+  useEffect(() => {
+    const closeResult = () => {
+      resultRequest.current?.abort();
+      discardResult();
+    };
+    const closeHidden = () => {
+      if (document.visibilityState === 'hidden') closeResult();
+    };
+    window.addEventListener('blur', closeResult);
+    window.addEventListener('pagehide', closeResult);
+    document.addEventListener('visibilitychange', closeHidden);
+    return () => {
+      window.removeEventListener('blur', closeResult);
+      window.removeEventListener('pagehide', closeResult);
+      document.removeEventListener('visibilitychange', closeHidden);
+    };
+  }, [discardResult]);
+
   function clearForm() {
     setTemplate(null);
     setFacts({});
@@ -78,10 +124,12 @@ export function LegalDraftGenerationPanel({
     request: (signal: AbortSignal) => Promise<T>,
     success: (value: T) => void,
     fail: (cause: unknown) => void,
+    readsResult = false,
   ) {
     if (pending.current || cooldown.remainingSec > 0) return;
     const controller = new AbortController();
     pending.current = controller;
+    if (readsResult) resultRequest.current = controller;
     let timedOut = false;
     const deadline = setTimeout(() => {
       timedOut = true;
@@ -102,13 +150,19 @@ export function LegalDraftGenerationPanel({
       ) {
         clearForm();
         setReceipt(null);
+        setComparisonBase(null);
+        setApplied(false);
         setLocked(true);
         setError('작업에 접근할 수 없습니다. 현재 로그인 계정과 권한을 확인해 주세요.');
       } else if (!cooldown.startFrom(cause)) fail(cause);
+      if (readsResult) discardResult();
     } finally {
       clearTimeout(deadline);
-      if (pending.current === controller) pending.current = null;
-      if (!controller.signal.aborted || timedOut) setBusy(false);
+      if (resultRequest.current === controller) resultRequest.current = null;
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -141,7 +195,8 @@ export function LegalDraftGenerationPanel({
   }
 
   function submit() {
-    if (!review || !confirmed || busyOrLimited || pending.current) return;
+    if (!template || !review || !confirmed || busyOrLimited || pending.current) return;
+    const source = { templateId: template.templateId, version: template.version };
     const request = attempt ?? { key: createIdempotencyKey(), input: review };
     setAttempt(request);
     onUnconfirmedChange?.(true);
@@ -158,7 +213,10 @@ export function LegalDraftGenerationPanel({
         ),
       (jobId) => {
         clearForm();
-        setReceipt({ jobId, progress: null });
+        const fieldLabels = Object.fromEntries(
+          template.fields.map(({ key, label }) => [key, label]),
+        );
+        setReceipt({ jobId, source, fieldLabels, progress: null });
       },
       (cause) => {
         const code = cause instanceof ApiError ? cause.code : null;
@@ -191,8 +249,9 @@ export function LegalDraftGenerationPanel({
   }
 
   function refresh() {
-    if (!receipt) return;
-    const { jobId } = receipt;
+    if (!receipt || busyOrLimited || pending.current) return;
+    const { jobId, source } = receipt;
+    discardResult();
     void run(
       async (signal) =>
         readGenerationJob(
@@ -201,13 +260,74 @@ export function LegalDraftGenerationPanel({
             signal,
           }),
           jobId,
+          query,
+          source,
         ),
-      (progress) => setReceipt({ jobId, progress }),
+      (progress) => {
+        setReceipt({ ...receipt, progress });
+        setComparisonBase(progress.candidate ? readComparisonBase() : null);
+      },
       () => setError('진행 상태를 읽지 못했습니다. 같은 작업의 진행 상태를 다시 확인해 주세요.'),
+      true,
+    );
+  }
+
+  function apply(fields: Partial<LegalForm>) {
+    const currentBase = readComparisonBase();
+    const candidate = receipt?.progress?.candidate;
+    if (!receipt || !candidate || !comparisonBase || busyOrLimited || pending.current) return;
+    if (!currentBase || !sameComparisonBase(comparisonBase, currentBase)) {
+      heading.current?.focus();
+      discardResult();
+      setError('편집 내용이나 문서 버전이 바뀌었습니다. 진행 상태를 다시 확인한 뒤 비교해 주세요.');
+      return;
+    }
+    const { jobId, source } = receipt;
+    void run(
+      async (signal) =>
+        readGenerationJob(
+          await apiFetch<unknown>(LEGAL_GENERATION_PATH + '/' + jobId + '/review', {
+            method: 'POST',
+            cache: 'no-store',
+            signal,
+          }),
+          jobId,
+          query,
+          source,
+        ),
+      (progress) => {
+        if (
+          !progress.candidate ||
+          !progress.reviewedAt ||
+          !sameCandidate(candidate, progress.candidate)
+        ) {
+          heading.current?.focus();
+          discardResult();
+          setError(
+            '후보가 변경되었거나 검토 확인을 받지 못했습니다. 진행 상태를 다시 확인해 주세요.',
+          );
+          return;
+        }
+        if (!onApply(comparisonBase, fields)) {
+          heading.current?.focus();
+          discardResult();
+          setError(
+            '편집 내용이나 문서 버전이 바뀌었습니다. 진행 상태를 다시 확인한 뒤 비교해 주세요.',
+          );
+          return;
+        }
+        setComparisonBase(null);
+        setReceipt({ ...receipt, progress });
+        setApplied(true);
+        heading.current?.focus();
+      },
+      () => setError('검토 확인을 완료하지 못했습니다. 진행 상태를 다시 확인해 주세요.'),
+      true,
     );
   }
 
   const status = receipt?.progress?.status;
+  const candidate = receipt?.progress?.candidate;
   return (
     <section
       aria-labelledby={id}
@@ -359,11 +479,40 @@ export function LegalDraftGenerationPanel({
           <p role="status" className="text-sm">
             작업 {receipt.jobId} · {status ? GENERATION_STATUS[status] : '접수 완료'}
           </p>
-          {status === 'SUCCEEDED' && (
+          {candidate && (
+            <>
+              <p className="text-sm text-muted-fg">
+                출처 {candidate.templateId} · 시작 템플릿 버전 {candidate.templateVersion}
+                {receipt.progress?.reviewedAt && (
+                  <> · 최초 후보 검토 확인 {receipt.progress.reviewedAt}</>
+                )}
+              </p>
+              {comparisonBase ? (
+                <LegalDraftComparison
+                  candidate={candidate}
+                  base={comparisonBase}
+                  fieldLabels={receipt.fieldLabels}
+                  busy={busyOrLimited}
+                  onApprove={apply}
+                />
+              ) : (
+                !applied && (
+                  <p className="text-sm text-muted-fg">
+                    편집기가 준비되면 진행 상태를 다시 확인해 비교할 수 있습니다.
+                  </p>
+                )
+              )}
+            </>
+          )}
+          {applied && (
+            <p role="status" className="text-sm">
+              선택한 내용을 편집기에 반영했습니다.
+            </p>
+          )}
+          {status === 'SUCCEEDED' && !candidate && (
             <p className="text-sm text-muted-fg">
-              {receipt.progress?.candidateReady
-                ? '검토용 후보가 준비되었습니다. 수동 문서에는 아직 반영되지 않았습니다.'
-                : '이 작업의 후보를 표시할 수 없습니다. 시작 템플릿 버전을 확인해 주세요.'}
+              후보를 보려면 진행 상태를 다시 확인해 주세요. 시작 템플릿이 바뀐 작업은 후보를 복원할
+              수 없습니다.
             </p>
           )}
           {status === 'FAILED' && (
