@@ -64,7 +64,7 @@ class OrderWebFacadeTest {
         var acquired = new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, owned);
         when(requests.check(2, key, command.fingerprint())).thenReturn(checked);
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(checked), any())).thenReturn(acquired);
-        when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
+        when(quotes.quoteForCreation(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
         when(commits.commit(eq(2L), eq(owned), eq(command), any(), any(), any())).thenThrow(new OrderSaveException(reason, "SafeFailureType"));
         if (reason == OrderSaveException.Reason.ALREADY_SAVED) {
             when(orders.getOwned(2, 3)).thenReturn(mock(Order.class));
@@ -97,7 +97,7 @@ class OrderWebFacadeTest {
         when(requests.check(2, key, command.fingerprint())).thenReturn(OrderRequestClaim.none());
         when(orders.heldQuantitiesByProduct(2, Set.of(7101L), 0)).thenReturn(Map.of(7101L, 3));
         doThrow(new OrderException(OrderErrorCode.QUANTITY_EXCEEDED, "치마(최대 3개, 결제 대기 주문에 3개)"))
-            .when(quotes).quote(any(), any(), eq(Map.of(7101L, 3)));
+            .when(quotes).quoteForCreation(any(), any(), eq(Map.of(7101L, 3)));
 
         assertThatThrownBy(() -> facade.create(2, key, command)).isInstanceOfSatisfying(OrderException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(OrderErrorCode.QUANTITY_EXCEEDED));
@@ -143,7 +143,7 @@ class OrderWebFacadeTest {
         when(requests.check(2, key, command.fingerprint())).thenReturn(OrderRequestClaim.none());
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(OrderRequestClaim.none()), any()))
             .thenReturn(new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, owned));
-        when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
+        when(quotes.quoteForCreation(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
         doThrow(new OrderException(OrderErrorCode.ACTIVE_ORDER_REQUESTS_EXCEEDED)).when(requests).requireCapacity(2, owned);
 
         assertThatThrownBy(() -> facade.create(2, key, command)).isInstanceOfSatisfying(OrderException.class,
@@ -173,7 +173,7 @@ class OrderWebFacadeTest {
         var takeOver = new OrderRequestClaim(OrderRequestClaim.Outcome.TAKE_OVER, pending);
         when(requests.check(2, key, command.fingerprint())).thenReturn(takeOver);
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(takeOver), any())).thenReturn(new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, pending));
-        when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
+        when(quotes.quoteForCreation(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
         when(commits.commit(eq(2L), eq(pending), eq(command), any(), any(), eq(generation))).thenReturn(mock(Order.class));
 
         assertThat(facade.create(2, key, command).created()).isTrue();
@@ -218,7 +218,7 @@ class OrderWebFacadeTest {
         var owned = OrderRequest.start(1, 2, key, command.fingerprint(), 3, Instant.now(), Duration.ofSeconds(30));
         when(requests.check(2, key, command.fingerprint())).thenReturn(OrderRequestClaim.none());
         var quote = OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 4));
-        when(quotes.quote(any(), any(), any())).thenReturn(quote);
+        when(quotes.quoteForCreation(any(), any(), any())).thenReturn(quote);
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(OrderRequestClaim.none()), any()))
             .thenReturn(new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, owned));
         when(orders.heldQuantitiesByProduct(2, Set.of(7101L), 0)).thenReturn(Map.of());
@@ -255,7 +255,7 @@ class OrderWebFacadeTest {
         when(requests.check(2, key, command.fingerprint())).thenReturn(OrderRequestClaim.none());
         when(requests.acquire(eq(2L), eq(key), eq(command.fingerprint()), eq(OrderRequestClaim.none()), any()))
             .thenReturn(new OrderRequestClaim(OrderRequestClaim.Outcome.ACQUIRED, owned));
-        when(quotes.quote(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
+        when(quotes.quoteForCreation(any(), any(), any())).thenReturn(OrderFixtures.domesticQuote(OrderFixtures.quoteLine(101, 1000, 1)));
         when(commits.commit(eq(2L), eq(owned), eq(command), any(), any(), any())).thenThrow(new OrderException(OrderErrorCode.IDEMPOTENCY_IN_PROGRESS));
 
         assertThatThrownBy(() -> facade.create(2, key, command)).isInstanceOfSatisfying(OrderException.class,
