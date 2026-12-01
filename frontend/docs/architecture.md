@@ -865,14 +865,14 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   - **운영자 입력 우선** — 처음 상품명은 운영자 `nameHint`, 카테고리는 운영자가 고른 값이고 설명 · 대체 텍스트는 비어 있다(`initialApplyState`). **AI 제안은 어디에도 자동으로 들어가지 않는다.** "제안 쓰기"(`SuggestionWrite`)는
     빈 칸이면 바로 넣고, 같은 값이면 할 일이 없고, **다른 값이 있으면 "바꿀까요?" 확인을 받은 뒤에만** 덮어쓴다(`suggestionWrite` → 클릭 배선 `suggestionClick` · `onSuggestionClick` — 값이 있는 칸에서 쓰기 함수가 바로 불리지 않음을 시험으로 고정).
     제안 설명은 평문(BE 가 꺾쇠 · 링크를 거른다)이라 상세 설명 칸(HTML)에 넣을 때 이스케이프한 문단(`<p>` · `<br>`, 공백만 있는 줄도 문단 사이)으로 바꾼다(`descriptionHtmlOf`).
-  - **본문** — `POST .../{draftId}/apply` `{product, imageAltTexts, confirmedFacts}`(`applyBody`). `product` 는 상품 등록 본문에서 `images` 를 뺀 것(보내면 400 `PRODUCT_017`), `imageAltTexts` 는 초안 사진과 같은 순서 · 개수(빈 칸은 null),
-    `confirmedFacts` 는 `unconfirmedFacts` 의 코드 전부다. 같은 상태는 늘 같은 본문이고 서버가 본문 hash 로 멱등을 판정하므로 **같은 본문 재시도는 같은 상품**이다 — 그래서 결과 모름(502 · 504 · 연결 끊김 · 503 · 5xx)이면
+  - **본문** — `POST .../{draftId}/apply` `{generationNo, product, imageAltTexts, confirmedFacts}`(`applyBody`). `product` 는 상품 등록 본문에서 `images` 를 뺀 것(보내면 400 `PRODUCT_017`), `imageAltTexts` 는 초안 사진과 같은 순서 · 개수(빈 칸은 null),
+    `generationNo` 는 화면에서 검토한 초안 회차이고, `confirmedFacts` 는 `unconfirmedFacts` 의 코드 전부다. **같은 회차에 같은 본문을 다시 보내면 같은 상품**을 돌려준다 — 그래서 결과 모름(502 · 504 · 연결 끊김 · 503 · 5xx)이면
     "같은 내용으로 다시 등록" 으로 안내한다(상품 등록 폼처럼 목록 확인을 요구하지 않는다). 확인 체크 순서 · 켰다 끈 이력 · 검증 기준일(today)이 달라도 본문은 같다(시험으로 고정).
     **결과 모름 중에는 ③ 의 "이전" 을 막는다** — 내용을 바꿔 다시 보내면 다른 hash 라 상품이 두 개 생길 수 있어서다. 결과 모름 안내는 결과를 몰랐던 본문과 지금 본문이 다를 때만 거둔다(`stillUncertain`).
     보내는 중 중복 클릭은 ref 와 `saving` 으로 막고, 성공하면 보존한 입력을 지운 뒤 상품 상세로 `replace` 한다(`afterApplied` → `afterProductCreated` · `createdProductHref` 재사용).
     ② 의 폼이 검증 통과 본문을 넘길지(`onValid`) 등록 API 를 부를지는 `handOffValid` 가 고른다.
   - **오류(`applyFailure`)** — `060`(검토 대기 아님) · `061`(다른 값으로 이미 적용) · `022`(만료) · `PRODUCT_015`(초안 사진이 바뀜 — 새 초안 필요) · `001` · `127` 은 이 초안으로 더 등록할 수 없다(`gone` — 초안 화면으로 돌아가는 링크만),
-    `025` 는 화면을 다시 읽고 입력을 남긴다, `062`(확인 안 한 사실)는 검토 단계 확인 칸, `063` · `050` · `PRODUCT_045`(카테고리 잠금) · 사진 저장소 503 `PRODUCT_035` · `036`(저장 전 오류라 결과 모름이 아님)은 확인 단계 문구다.
+    `025` 는 화면을 다시 읽고 입력을 남긴다. `064`(검토한 뒤 회차가 바뀜)는 최신 초안을 다시 읽고 검토 단계에서 재검토를 안내한다. `062`(확인 안 한 사실)는 검토 단계 확인 칸, `063` · `050` · `PRODUCT_045`(카테고리 잠금) · 사진 저장소 503 `PRODUCT_035` · `036`(저장 전 오류라 결과 모름이 아님)은 확인 단계 문구다.
     상품 등록 검증 오류는 **서버 경로의 `product.` 접두어를 벗겨**(`applyFieldPath`) 상품 폼 칸 키(`createFieldKey`)에 붙이고, 대체 텍스트(`imageAltTexts[n]` · 목록 원소 경로 `imageAltTexts[n].<list element>`)는 검토 단계 그 사진 칸, `confirmedFacts` 는 확인 칸이다.
     이미지 칸 오류(첨부 업무 오류 · 이미지 경로 검증)는 이 화면에 이미지 칸이 없어 상품 단계가 아니라 `PRODUCT_015` 와 같은 "초안 사진이 바뀜"(`gone`)이다.
     화면 상태 전이는 순수 함수 `applyOutcome` 이다 — 검토 칸 키(`isReviewErrorKey`)와 상품 칸 키를 나눠 각 단계 오류에 넣고, 폼 전체 문구는 확인 단계 문구(그 단계가 상품 정보 · 검토면 그 단계에도), `gone` 이면 보존한 입력을 지운다.

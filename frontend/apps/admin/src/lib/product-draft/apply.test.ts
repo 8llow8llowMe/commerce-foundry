@@ -33,6 +33,7 @@ import {
 } from './apply-storage';
 import {
   APPLY_FACTS_UNCONFIRMED,
+  APPLY_GENERATION_CHANGED,
   APPLY_IMAGES_CHANGED,
   APPLY_UNKNOWN,
   applyFailure,
@@ -183,7 +184,11 @@ describe('검토 단계', () => {
 
 describe('적용 본문', () => {
   it('이미지 없이 상품 본문 · 사진 수만큼의 대체 텍스트 · 확인한 사실 전부를 보낸다', () => {
-    const built = applyBody(draft, filled({ altTexts: ['  정면 사진  '] }), '2026-11-29');
+    const built = applyBody(
+      { ...draft, generationNo: 2 },
+      filled({ altTexts: ['  정면 사진  '] }),
+      '2026-11-29',
+    );
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     expect(built.body.product).not.toHaveProperty('images');
@@ -194,6 +199,7 @@ describe('적용 본문', () => {
     });
     expect(built.body.imageAltTexts).toEqual(['정면 사진']);
     expect(built.body.confirmedFacts).toEqual(CODES);
+    expect(built.body.generationNo).toBe(2);
   });
 
   it('빈 대체 텍스트는 null 이고 개수는 늘 초안 사진 수와 같다', () => {
@@ -356,6 +362,20 @@ describe('등록 결과 → 화면 상태', () => {
       productErrors: {},
       messages: [],
       refresh: true,
+      clearStorage: false,
+    });
+  });
+
+  it('회차 충돌(064)은 결과 모름으로 잠그지 않고 최신 초안 검토를 안내한다', () => {
+    const outcome = applyOutcome(
+      errorsFailure(new ApiError('conflict', 409, 'PRODUCT_DRAFT_064', 'x')),
+    );
+    expect(outcome).toMatchObject({
+      step: 'review',
+      reviewErrors: { form: [APPLY_GENERATION_CHANGED] },
+      refresh: true,
+      uncertain: false,
+      gone: false,
       clearStorage: false,
     });
   });

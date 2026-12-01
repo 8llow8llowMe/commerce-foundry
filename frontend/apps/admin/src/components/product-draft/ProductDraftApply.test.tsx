@@ -364,6 +364,7 @@ describe('③ 확인', () => {
   it('요약은 서버로 보낼 본문에서 만든다(금액은 입력값 표시만)', () => {
     const state = initialApplyState(draft);
     const built = confirmSummary(draft, {
+      generationNo: draft.generationNo,
       product: {
         name: state.form.name,
         categoryId: '10',
