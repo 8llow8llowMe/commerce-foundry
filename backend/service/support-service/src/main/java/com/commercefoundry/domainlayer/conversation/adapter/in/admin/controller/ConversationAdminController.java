@@ -62,16 +62,21 @@ public class ConversationAdminController {
         return ResponseEntity.ok(Response.success(useCase.get(conversationId)));
     }
 
-    @Operation(summary = "상담 수락", description = "상담원 대기 중인 대화를 내가 맡는다. 이미 내가 맡은 대화는 그대로 성공이고, "
-        + "다른 상담원이 먼저 맡았거나 대기 중이 아니면 409 SUPPORT_021이다.")
+    @Operation(summary = "상담 수락 · 지정 배정 · 재배정", description = "본문 없이 대기 중인 대화를 내가 맡는다. "
+        + "assigneeMemberId를 보내면 대기 중이거나 상담 중인 대화를 해당 운영자에게 배정한다. "
+        + "이미 지정 대상이 담당 중이면 그대로 성공한다. 대상이 배정 불가면 400 SUPPORT_024, 경합 또는 배정 불가 상태면 409 SUPPORT_021이다.")
     @PreAuthorize(AdminAuthority.CS_MANAGE)
     @AdminAudited(action = "CONVERSATION_ASSIGN")
     @PostMapping("/{conversationId}/assign")
     public ResponseEntity<Response<ConversationAdminResponses.Detail>> assign(
         @AuthenticationPrincipal MemberPrincipal admin,
-        @Parameter(description = "대화 아이디") @PathVariable @Positive(message = CONVERSATION_ID) long conversationId
+        @Parameter(description = "대화 아이디") @PathVariable @Positive(message = CONVERSATION_ID) long conversationId,
+        @RequestBody(required = false) @Valid ConversationAdminRequests.Assignment request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.assign(conversationId, admin.memberId())));
+        var detail = request == null
+            ? useCase.assign(conversationId, admin.memberId())
+            : useCase.assignTo(conversationId, request.toAssigneeMemberId(), admin.memberId());
+        return ResponseEntity.ok(Response.success(detail));
     }
 
     @Operation(summary = "상담 해결 · 종료", description = "상담 중인 대화를 해결(RESOLVED)로, 대기 · 상담 중인 대화를 종료(CLOSED)로 바꾼다. "

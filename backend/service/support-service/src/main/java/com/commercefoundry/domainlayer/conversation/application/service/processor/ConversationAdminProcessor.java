@@ -73,6 +73,33 @@ public class ConversationAdminProcessor {
         return apply(conversation.assign(adminMemberId, now));
     }
 
+    /** 지정 배정이 기준으로 삼는 상태. auth 조회 전에 트랜잭션을 닫는다. */
+    @Transactional(readOnly = true)
+    public AssignmentState assignmentState(long id) {
+        return AssignmentState.from(find(id));
+    }
+
+    public ConversationAdminSummaryInfo assignTo(long id, long assigneeMemberId, long actor, AssignmentState expected, Instant now) {
+        Conversation conversation = find(id);
+        if (!expected.equals(AssignmentState.from(conversation))) {
+            throw new ConversationException(ConversationErrorCode.ALREADY_TAKEN);
+        }
+        if (conversation.status() == ConversationStatus.HUMAN_ACTIVE && Objects.equals(conversation.assigneeMemberId(), assigneeMemberId)) {
+            return ConversationAdminSummaryInfo.from(conversation);
+        }
+        try {
+            return apply(conversation.assignTo(actor, assigneeMemberId, now));
+        } catch (ConversationTransitionException exception) {
+            throw new ConversationException(ConversationErrorCode.ALREADY_TAKEN);
+        }
+    }
+
+    public record AssignmentState(ConversationStatus status, Long assigneeMemberId, Instant handoffRequestedAt) {
+        private static AssignmentState from(Conversation conversation) {
+            return new AssignmentState(conversation.status(), conversation.assigneeMemberId(), conversation.handoffRequestedAt());
+        }
+    }
+
     /** RESOLVED(상담 중 → 해결) · CLOSED(대기 · 상담 중 → 종료). 같은 상태 재요청은 무변경, 표 밖은 409 SUPPORT_020. */
     public ConversationAdminSummaryInfo changeStatus(long id, ConversationStatus target, long adminMemberId, Instant now) {
         Conversation conversation = find(id);

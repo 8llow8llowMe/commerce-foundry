@@ -16,7 +16,8 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         ConversationStatus.WAITING_AGENT, Map.of(ConversationStatus.HUMAN_ACTIVE, Set.of(ConversationActorType.ADMIN),
             ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN),
             ConversationStatus.AI_ACTIVE, Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST)),
-        ConversationStatus.HUMAN_ACTIVE, Map.of(ConversationStatus.RESOLVED, Set.of(ConversationActorType.ADMIN),
+        ConversationStatus.HUMAN_ACTIVE, Map.of(ConversationStatus.HUMAN_ACTIVE, Set.of(ConversationActorType.ADMIN),
+            ConversationStatus.RESOLVED, Set.of(ConversationActorType.ADMIN),
             ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN)),
         ConversationStatus.RESOLVED, Map.of(ConversationStatus.CLOSED, Set.of(ConversationActorType.SYSTEM)),
         ConversationStatus.CLOSED, Map.of());
@@ -93,11 +94,19 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
 
     /** WAITING_AGENT → HUMAN_ACTIVE. 담당자는 수락한 어드민 본인이다. */
     public Transition assign(long adminMemberId, Instant now) {
+        if (status != ConversationStatus.WAITING_AGENT) {
+            throw new ConversationTransitionException(status, ConversationStatus.HUMAN_ACTIVE, ConversationActorType.ADMIN);
+        }
+        return assignTo(adminMemberId, adminMemberId, now);
+    }
+
+    /** 대기 중 또는 상담 중인 대화를 지정한 운영자에게 맡긴다. */
+    public Transition assignTo(long actor, long assignee, Instant now) {
         Objects.requireNonNull(now);
         ensureAllowed(ConversationStatus.HUMAN_ACTIVE, ConversationActorType.ADMIN);
-        Conversation next = withStatus(ConversationStatus.HUMAN_ACTIVE, adminMemberId);
+        Conversation next = withStatus(ConversationStatus.HUMAN_ACTIVE, assignee);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.ASSIGNED, status, next.status(), ConversationActorType.ADMIN,
-            adminMemberId, adminMemberId, null, now));
+            actor, assignee, null, now));
     }
 
     /** HUMAN_ACTIVE → RESOLVED. */

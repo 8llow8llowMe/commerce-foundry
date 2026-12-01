@@ -225,13 +225,14 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 ### 허용 전이 표
 
 도메인 `Conversation` 의 `TRANSITIONS` 표만 전이를 허용한다. 표 밖은 `ConversationTransitionException` 이고 Processor 가 409 `SUPPORT_020` 으로 바꾼다.
-같은 상태로의 재요청도 도메인은 거절하며, 멱등(200 무변경) 판정은 Processor 몫이다.
+같은 상태로의 전이는 담당자가 바뀌는 재배정만 허용한다. 멱등(200 무변경)은 Processor 에서 판정한다.
 
 | 전이 | 행위자 | 진입 |
 |------|--------|------|
 | AI_ACTIVE → WAITING_AGENT | 고객(회원) · 비회원(플래그 on) · 시스템 | 고객 `POST .../handoff`, 시스템은 #222-D 가 부른다 |
 | WAITING_AGENT → AI_ACTIVE | 고객(회원) · 비회원 | 고객 `POST .../handoff/cancel` — 대기 중일 때만 |
-| WAITING_AGENT → HUMAN_ACTIVE | 어드민(CS_MANAGE), 담당 = 수락자 본인 | 어드민 `POST .../assign` |
+| WAITING_AGENT → HUMAN_ACTIVE | 어드민(CS_MANAGE), 담당은 수락자 본인 또는 지정 운영자 | 어드민 `POST .../assign` |
+| HUMAN_ACTIVE → HUMAN_ACTIVE | 어드민(CS_MANAGE), 지정 운영자로 담당 변경 | 어드민 `POST .../assign {assigneeMemberId}` |
 | WAITING_AGENT → CLOSED | 어드민(스팸 · 중복) | 어드민 `PATCH .../status {CLOSED}` |
 | HUMAN_ACTIVE → RESOLVED · CLOSED | 어드민 | 어드민 `PATCH .../status {RESOLVED\|CLOSED}` |
 | RESOLVED → CLOSED | 시스템 | 표에만 둔다 |
@@ -246,6 +247,7 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 
 `support_conversation_event` 는 추가만 한다. 전이 저장과 같은 트랜잭션에 쓰므로 기록 INSERT 가 실패하면 전이도 롤백된다.
 종류는 `HANDOFF_REQUESTED`(사유 필수) · `HANDOFF_CANCELLED` · `ASSIGNED`(담당 필수) · `STATUS_CHANGED` 다.
+`ASSIGNED` 의 행위자는 요청한 운영자이고 담당자는 새 운영자다. 재배정은 `HUMAN_ACTIVE → HUMAN_ACTIVE` 로 기록한다.
 고객 · 어드민 행위자는 회원 아이디가 있고, 비회원 · 시스템은 없다. 같은 규칙을 도메인과 `ck_support_conversation_event_state` 가 함께 강제한다.
 
 ### 고객 이관 · 취소 API
@@ -266,7 +268,7 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 트랜잭션은 Facade 하나다: 비회원 자격 잠금(`resolveForUpdate`) → 대화 행 `PESSIMISTIC_WRITE NOWAIT` → 도메인 전이 → `saveAndFlush`(@Version) → 기록 INSERT.
 잠금 순서가 메시지 쓰기와 같아 교착이 없고, 진행 중인 메시지 쓰기와 겹치면 409 SUPPORT_012 로 빨리 실패한다. bulk UPDATE 는 쓰지 않는다.
 
-### 어드민 상담 큐 · 수락 · 상태 변경 API (#471 A2)
+### 어드민 상담 큐 · 배정 · 상태 변경 API (#471 A2 · #790)
 
 경로는 `/api/v1/admin/support/conversations`, 진입은 `adapter/in/admin` → `ConversationAdminUseCase` → `ConversationAdminFacade` → `ConversationAdminProcessor` 다.
 
@@ -274,14 +276,18 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 |-----|------|------|
 | `GET ?status=&assignee=ME&page=&size=` | CS_READ | `PageResponse`. 기본 상태 WAITING_AGENT, 이관 요청 오래된 순 · 아이디 순(인덱스 `(status, handoff_requested_at, id)`). `assignee=ME` 면 내가 맡은 대화만 |
 | `GET /{id}` | CS_READ | 요약 + 처리 이력(전이 기록, 오래된 순). 메시지 본문 · 비회원 세션 아이디는 내리지 않는다 |
-| `POST /{id}/assign` | CS_MANAGE · 감사 `CONVERSATION_ASSIGN` | 본문 없음, 본인 수락만(#790 전까지). 이미 본인 담당이면 200 무변경, 그 밖의 대기 아닌 대화는 409 SUPPORT_021 |
+| `POST /{id}/assign` | CS_MANAGE · 감사 `CONVERSATION_ASSIGN` | 본문을 생략하면 본인 수락이다. `{"assigneeMemberId":"9007199254740993"}` 을 보내면 대기 중 대화를 지정 배정하거나 상담 중 담당자를 바꾼다. 이미 요청된 담당자면 200 무변경이다. |
 | `PATCH /{id}/status {status}` | CS_MANAGE · 감사 `CONVERSATION_STATUS_CHANGE` | RESOLVED · CLOSED 만(그 밖은 400 SUPPORT_119). 같은 상태면 200 무변경, 표 밖은 409 SUPPORT_020 |
 
-STAFF 는 CS_READ 만 있어 큐는 보지만 수락 · 종료는 못 한다(사용자 결정 4). 응답의 상태 · 사유 · 처리 종류 · 주체는 `{code, name, description}` 이고 이름은 업무 언어다.
+STAFF 는 CS_READ 만 있어 큐를 볼 수 있다. 수락 · 지정 배정 · 재배정 · 종료는 CS_MANAGE 가 필요하다. 응답의 상태 · 사유 · 처리 종류 · 주체는 `{code, name, description}` 이고 이름은 업무 언어다.
 쓰기 응답은 처리 뒤 다시 읽은 상세다.
 
 동시성: 어드민은 대화 행을 잠그지 않는다. Processor 가 시도마다 자기 트랜잭션에서 조회 → 도메인 전이 → `saveAndFlush`(@Version) → 기록 INSERT 를 하고,
 낙관 충돌(SUPPORT_013)이면 Facade 가 새 트랜잭션으로 최대 3번 다시 시도한다. 다시 읽은 대화를 다른 상담원이 맡았으면 SUPPORT_021 로 끝난다(동시 수락 1승 1패).
+지정 요청은 상태 · 담당자 · 이관 요청 시각을 읽고 읽기 트랜잭션을 닫은 뒤, auth-service 에서 대상 운영자의 활성 상태와 CS_MANAGE 를 조회한다.
+대상이 없거나 자격이 없으면 400 SUPPORT_024, 조회 장애나 응답 계약 위반은 503 SUPPORT_503 이다. 쓰기 시도마다 처음 읽은 배정 상태와 비교하고 달라졌으면 409 SUPPORT_021 로 끝낸다.
+배정할 수 없는 상태나 본인 수락 중 다른 담당자가 생겼을 때도 같은 409 다.
+
 고객 글이 쓰일 때마다 version 이 오르므로 어드민이 기대 버전을 보내는 방식은 쓰지 않는다 — 재시도가 그 경합을 흡수한다. 고객 쪽 NOWAIT 잠금과 겹치면 어드민 UPDATE 가 잠깐 기다린다.
 
 감사는 Facade 가 최종 결과(성공 · 실패) 한 줄을 남긴다. 대상은 `conversation:<id>` 다.
@@ -336,6 +342,5 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 ### 범위 밖 · 후속
 
-- 다른 운영자 지정 배정 · 재배정: #790. v1 은 본인 수락만이다.
 - CS 이관 알림 대상을 CS_READ 보유 운영자로 좁히기: #860.
 - AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.

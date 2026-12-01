@@ -282,7 +282,7 @@
         reason varchar(20) check ((reason in ('CUSTOMER_REQUEST','AI_DECISION','AI_FAILURE'))),
         to_status varchar(20) not null check ((to_status in ('AI_ACTIVE','WAITING_AGENT','HUMAN_ACTIVE','RESOLVED','CLOSED'))),
         primary key (id),
-        constraint ck_support_conversation_event_state check (id > 0 and conversation_id > 0 and from_status <> to_status and ((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or (actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and ((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and ((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null)))
+        constraint ck_support_conversation_event_state check (id > 0 and conversation_id > 0 and (from_status <> to_status or (kind = 'ASSIGNED' and actor_type = 'ADMIN' and from_status = 'HUMAN_ACTIVE' and to_status = 'HUMAN_ACTIVE')) and ((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or (actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and ((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and ((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null)))
     );
 
     comment on table support.support_conversation_event is

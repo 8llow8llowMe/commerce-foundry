@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAssignmentEligibilityProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.persistence.dto.PageResponse;
@@ -32,6 +33,7 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     private final ConversationAdminPresenter presenter;
     private final SupportAdminAuditProcessor audit;
     private final Clock clock;
+    private final ConversationAssignmentEligibilityProcessor eligibility;
     private final com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor streams;
 
     @Override
@@ -48,6 +50,17 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     @Override
     public ConversationAdminResponses.Detail assign(long conversationId, long actor) {
         statusChanged(audited(() -> retrying(() -> processor.assign(conversationId, actor, clock.instant())), ok -> audit.assigned(actor, conversationId, ok)));
+        return get(conversationId);
+    }
+
+    @Override
+    public ConversationAdminResponses.Detail assignTo(long conversationId, long assigneeMemberId, long actor) {
+        var summary = audited(() -> {
+            var expected = processor.assignmentState(conversationId);
+            eligibility.requireEligible(assigneeMemberId);
+            return retrying(() -> processor.assignTo(conversationId, assigneeMemberId, actor, expected, clock.instant()));
+        }, ok -> audit.assigned(actor, conversationId, ok));
+        statusChanged(summary);
         return get(conversationId);
     }
 

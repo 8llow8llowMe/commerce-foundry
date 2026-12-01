@@ -21,6 +21,8 @@ public enum ConversationErrorCode {
     GUEST_HANDOFF_DISABLED("SUPPORT_022", "Agent handoff is unavailable for guest conversations.", HttpStatus.CONFLICT),
     // 어드민 상담원 메시지 전용 — 업무 언어
     NOT_ASSIGNEE("SUPPORT_023", "내가 맡아 상담 중인 대화에만 답할 수 있습니다.", HttpStatus.CONFLICT),
+    ASSIGNEE_INELIGIBLE("SUPPORT_024", "상담을 배정할 수 있는 운영자가 아닙니다.", HttpStatus.BAD_REQUEST),
+    ASSIGNMENT_AUTH_UNAVAILABLE("SUPPORT_503", "운영자 배정 자격을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     INVALID_REQUEST("SUPPORT_100", "Invalid request.", HttpStatus.BAD_REQUEST),
     INVALID_OWNER("SUPPORT_110", "Conversation owner must be a positive identifier.", HttpStatus.BAD_REQUEST),
     INVALID_LOCALE("SUPPORT_111", "Conversation locale is required.", HttpStatus.BAD_REQUEST),

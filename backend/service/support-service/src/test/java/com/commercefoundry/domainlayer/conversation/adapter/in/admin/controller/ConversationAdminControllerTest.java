@@ -43,8 +43,9 @@ class ConversationAdminControllerTest {
     @ParameterizedTest
     @CsvSource({"GET, ''", "GET, /101", "POST, /101/assign", "PATCH, /101/status", "GET, /101/messages", "POST, /101/messages"})
     void everyHandlerRejectsAnonymousAndCustomer(String method, String suffix) {
-        assertThat(exchange(HttpMethod.valueOf(method), suffix, RESOLVE, null)).hasStatus(401);
-        assertThat(exchange(HttpMethod.valueOf(method), suffix, RESOLVE, MemberRole.CUSTOMER)).hasStatus(403);
+        String body = suffix.endsWith("/assign") ? "{\"assigneeMemberId\":\"5\"}" : RESOLVE;
+        assertThat(exchange(HttpMethod.valueOf(method), suffix, body, null)).hasStatus(401);
+        assertThat(exchange(HttpMethod.valueOf(method), suffix, body, MemberRole.CUSTOMER)).hasStatus(403);
         verifyNoInteractions(useCase);
     }
 
@@ -89,9 +90,9 @@ class ConversationAdminControllerTest {
     }
 
     @Test
-    @DisplayName("매니저의 수락 · 상태 변경은 토큰의 memberId 로 유스케이스에 닿는다 — 본문으로 다른 운영자를 지정할 수 없다")
+    @DisplayName("매니저의 본문 없는 수락과 상태 변경은 토큰의 memberId로 처리한다")
     void managerActsAsThemselves() {
-        assertThat(exchange(HttpMethod.POST, "/101/assign", "{\"assigneeMemberId\":\"5\"}", MemberRole.MANAGER)).hasStatusOk();
+        assertThat(exchange(HttpMethod.POST, "/101/assign", null, MemberRole.MANAGER)).hasStatusOk();
         assertThat(exchange(HttpMethod.PATCH, "/101/status", RESOLVE, MemberRole.MANAGER)).hasStatusOk();
         assertThat(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"CLOSED\"}", MemberRole.MANAGER)).hasStatusOk();
         assertThat(exchange(HttpMethod.GET, "?status=HUMAN_ACTIVE&assignee=ME&page=2&size=50", null, MemberRole.MANAGER)).hasStatusOk();
@@ -99,6 +100,15 @@ class ConversationAdminControllerTest {
         verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), TestTokens.MEMBER_ID);
         verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), TestTokens.MEMBER_ID);
         verify(useCase).list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 2, 50), TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    void designatedAssignmentKeepsTokenActorAndUsesStringAssignee() {
+        String body = "{\"assigneeMemberId\":\"9007199254740993\"}";
+        assertThat(exchange(HttpMethod.POST, "/101/assign", body, MemberRole.MANAGER)).hasStatusOk();
+        verify(useCase).assignTo(101, 9_007_199_254_740_993L, TestTokens.MEMBER_ID);
+        SecurityEnvelopeAssertions.assertEnvelope(exchange(HttpMethod.POST, "/101/assign", body, MemberRole.STAFF).getResponse(),
+            SecurityErrorCode.FORBIDDEN);
     }
 
     @Test
@@ -111,6 +121,13 @@ class ConversationAdminControllerTest {
         assertCode(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"AI_ACTIVE\"}", MemberRole.MANAGER), "SUPPORT_119");
         assertCode(exchange(HttpMethod.PATCH, "/101/status", "{}", MemberRole.MANAGER), "SUPPORT_119");
         assertCode(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"UNKNOWN\"}", MemberRole.MANAGER), "SUPPORT_100");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "null", MemberRole.MANAGER), "SUPPORT_100");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "[]", MemberRole.MANAGER), "SUPPORT_100");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "{}", MemberRole.MANAGER), "SUPPORT_121");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "{\"assigneeMemberId\":null}", MemberRole.MANAGER), "SUPPORT_121");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "{\"assigneeMemberId\":\"0\"}", MemberRole.MANAGER), "SUPPORT_121");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "{\"assigneeMemberId\":\"9223372036854775808\"}", MemberRole.MANAGER), "SUPPORT_121");
+        assertCode(exchange(HttpMethod.POST, "/101/assign", "{\"assigneeMemberId\":123}", MemberRole.MANAGER), "SUPPORT_100");
         verifyNoInteractions(useCase);
     }
 

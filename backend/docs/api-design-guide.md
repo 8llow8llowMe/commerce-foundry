@@ -181,6 +181,11 @@ Presenter가 Snowflake 문자열로 바꾼다. 계정명 · 이메일 · OTP 상
 페이지 사이 활성 변경에 대한 전체 snapshot은 보장하지 않는다. 조회 도중 낮은 ID가 활성화되면 다음 이상 알림의 수신자 조회부터 포함될 수 있다.
 ID projection + limit 한 번이며 count/잠금/개인정보 로딩이 없다. operations 호출 어댑터와 DLT · 알림 생성은 후속 범위다.
 
+### 1-4a. 상담 배정 자격 조회 (auth-service, #790)
+
+`GET /internal/v1/support-assignment-eligibility/{memberId}` 는 `SERVICE_support-service` 만 호출한다. 양수 회원 아이디 한 개를 받아 200 `dataBody: { eligible: boolean }` 을 돌려준다.
+활성 운영자에게 현재 CS_MANAGE 가 있으면 true 다. 없는 회원, 비활성 운영자, CS_MANAGE 가 없는 회원은 false 다.
+
 ### 1-5. 결제 outbox 원천 관측 (payment-service, #477 A3a)
 
 `GET /internal/v1/outbox-observations/ready`는 인자 없는 읽기 전용 internal API이며 `SERVICE_operations-service`만 허용한다(`@Hidden`).
@@ -2821,8 +2826,13 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 상담원 연결 요청 `POST .../{id}/handoff` 와 취소 `POST .../{id}/handoff/cancel`(#471)은 본문 · 멱등 키 없이 200 + 대화 Detail 을 돌려준다.
 이미 목표 쪽 상태면 무변경 200, 종료 · 수락된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다. 판정 순서는 support-conversation-guide.md "상담원 이관 상태 머신".
 어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순) ·
-`GET .../{id}`(CS_READ, 요약 + 처리 이력, 메시지 본문 없음) · `POST .../{id}/assign`(CS_MANAGE, 본문 없이 본인 수락, 이미 다른 상담원 몫이면 409 SUPPORT_021) ·
+`GET .../{id}`(CS_READ, 요약 + 처리 이력, 메시지 본문 없음) · `POST .../{id}/assign`(CS_MANAGE, 본문을 생략하면 본인 수락, 본문을 보내면 지정 배정 · 재배정) ·
 `PATCH .../{id}/status {status: RESOLVED|CLOSED}`(CS_MANAGE, 같은 상태면 무변경 200, 표 밖 409 SUPPORT_020)다. 쓰기 응답은 다시 읽은 상세이고 상태 · 사유는 `{code, name, description}` 이다.
+지정 배정(#790) 요청은 `{"assigneeMemberId":"9007199254740993"}` 형태다. 양의 Snowflake 문자열을 보내며, 대기 중 대화 또는 상담 중 대화를 배정할 수 있다.
+이미 요청된 담당자면 200 무변경이다. 유효하지 않은 아이디는 400 SUPPORT_121, JSON 타입 오류는 400 SUPPORT_100, 대상이 없거나 배정 자격이 없으면 400 SUPPORT_024 다.
+대화 부재는 404 SUPPORT_010, 상태 충돌이나 배정 경합의 패자는 409 SUPPORT_021, 계속되는 낙관 충돌은 409 SUPPORT_013, auth 조회 장애는 503 SUPPORT_503 이다.
+어드민 상담 큐의 지정 배정 UI 는 FE 후속 범위다.
+
 상담원 메시지(#471 A3)는 `GET .../{id}/messages?cursor=&size=`(CS_READ, 고객 쪽과 같은 커서 페이지) · `POST .../{id}/messages`(CS_MANAGE, `Idempotency-Key` + `{content}`,
 신규 · 재생 모두 200, 내가 맡아 상담 중인 대화가 아니면 409 SUPPORT_023)다. 어드민 응답의 authorType 은 `{code, name, description}` 이다.
 필수 support-write 제한의 보호 설정 부재/Redis 장애는 503, 실제 초과만 429 + Retry-After다.

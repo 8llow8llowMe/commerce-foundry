@@ -27,7 +27,8 @@ import org.springframework.data.domain.Persistable;
 @Entity
 @Table(name = "support_conversation_event", comment = "상담 대화 상태 전이 기록 (추가만 한다)",
     indexes = @Index(name = "idx_support_conversation_event_conversation_id_id", columnList = "conversation_id, id"),
-    check = @CheckConstraint(name = "ck_support_conversation_event_state", constraint = "id > 0 and conversation_id > 0 and from_status <> to_status and "
+    check = @CheckConstraint(name = "ck_support_conversation_event_state", constraint = "id > 0 and conversation_id > 0 and "
+        + "(from_status <> to_status or (kind = 'ASSIGNED' and actor_type = 'ADMIN' and from_status = 'HUMAN_ACTIVE' and to_status = 'HUMAN_ACTIVE')) and "
         + "((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or "
         + "(actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and "
         + "((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and "

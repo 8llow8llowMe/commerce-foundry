@@ -11,6 +11,8 @@ public final class ConversationValidationMessage {
     public static final String TARGET_STATUS = "SUPPORT_119:바꿀 상태는 해결(RESOLVED) 또는 종료(CLOSED)만 고를 수 있습니다.";
     public static final String ASSIGNEE = "SUPPORT_120:담당자 조건은 ME 만 쓸 수 있습니다.";
 
+    public static final String ASSIGNEE_MEMBER_ID = "SUPPORT_121:담당 운영자 아이디는 양의 정수 문자열이어야 합니다.";
+
     private ConversationValidationMessage() {
     }
 }
