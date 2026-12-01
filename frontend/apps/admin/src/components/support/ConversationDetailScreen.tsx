@@ -1,0 +1,261 @@
+'use client';
+
+import { ApiError, apiFetch } from '@cf/api-client';
+import { Button } from '@cf/ui';
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
+import { AccessNotice } from '@/components/AccessNotice';
+import { accessDeniedOf, FORBIDDEN_INLINE, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { formatDateTime } from '@/lib/display/text';
+import {
+  CONVERSATIONS_HREF,
+  conversationPath,
+  type ConversationDetail,
+} from '@/lib/support/conversations';
+import { ConversationMessages } from './ConversationMessages';
+
+type LoadResult =
+  | { kind: 'ready'; detail: ConversationDetail }
+  | { kind: 'denied'; denied: AccessDenied }
+  | { kind: 'missing' }
+  | { kind: 'failed' };
+
+type Notice = 'accepted' | 'conflict' | 'forbidden' | 'uncertain';
+
+export function ConversationDetailScreen({
+  conversationId,
+  canAssign,
+  operatorId,
+}: {
+  conversationId: string;
+  canAssign: boolean;
+  operatorId: string | null;
+}) {
+  const path = conversationPath(conversationId);
+  const [loaded, setLoaded] = useState<{ refresh: number; result: LoadResult } | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [pending, setPending] = useState(false);
+  const assigning = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (notice) heading.current?.focus();
+  }, [notice]);
+
+  useEffect(() => {
+    const request = new AbortController();
+    const save = (result: LoadResult) => {
+      if (!request.signal.aborted) setLoaded({ refresh, result });
+    };
+    void apiFetch<ConversationDetail>(path, { signal: request.signal }).then(
+      (detail) => save({ kind: 'ready', detail }),
+      (cause: unknown) => {
+        const denied = accessDeniedOf(cause);
+        if (denied) save({ kind: 'denied', denied });
+        else if (cause instanceof ApiError && cause.kind === 'notFound') save({ kind: 'missing' });
+        else save({ kind: 'failed' });
+      },
+    );
+    return () => request.abort();
+  }, [path, refresh]);
+
+  const current = loaded?.refresh === refresh ? loaded.result : null;
+  const detail = current?.kind === 'ready' ? current.detail : null;
+  const waiting = detail?.conversation.status.code === 'WAITING_AGENT';
+
+  async function accept() {
+    if (!canAssign || !waiting || assigning.current || notice === 'forbidden') return;
+    assigning.current = true;
+    setPending(true);
+    setNotice(null);
+
+    try {
+      const response = await apiFetch<ConversationDetail>(`${path}/assign`, { method: 'POST' });
+      setLoaded({ refresh, result: { kind: 'ready', detail: response } });
+      setNotice('accepted');
+    } catch (cause: unknown) {
+      const denied = accessDeniedOf(cause);
+      if (denied === 'unauthorized') {
+        setLoaded({ refresh, result: { kind: 'denied', denied } });
+      } else if (denied === 'forbidden') {
+        setNotice('forbidden');
+      } else {
+        setNotice(
+          cause instanceof ApiError && cause.status === 409 && cause.code === 'SUPPORT_021'
+            ? 'conflict'
+            : 'uncertain',
+        );
+        // 이미 성공했거나 다른 운영자가 맡았을 수 있다. 쓰기를 재전송하기 전에 상태를 읽는다.
+        setRefresh((value) => value + 1);
+      }
+    } finally {
+      assigning.current = false;
+      setPending(false);
+    }
+  }
+
+  const message = noticeText(notice, detail, operatorId);
+
+  return (
+    <div className="flex max-w-4xl flex-col gap-6">
+      <Link href={CONVERSATIONS_HREF} className="w-fit text-sm underline underline-offset-4">
+        상담 인박스
+      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold">
+          상담 상세 #{conversationId}
+        </h1>
+        {canAssign && waiting && notice !== 'forbidden' && (
+          <Button onClick={() => void accept()} disabled={pending}>
+            {pending ? '수락 중…' : '내가 수락하기'}
+          </Button>
+        )}
+      </div>
+
+      {message && (
+        <p
+          role={notice === 'accepted' ? 'status' : 'alert'}
+          className="rounded-md bg-muted px-4 py-3 text-sm"
+        >
+          {message}
+        </p>
+      )}
+      {!current && (
+        <p role="status" className="text-sm text-muted-fg">
+          상담을 불러오는 중…
+        </p>
+      )}
+      {current?.kind === 'denied' && <AccessNotice denied={current.denied} />}
+      {current?.kind === 'missing' && (
+        <p role="status" className="text-sm text-muted-fg">
+          상담을 찾을 수 없습니다.
+        </p>
+      )}
+      {current?.kind === 'failed' && (
+        <div className="flex items-center gap-3">
+          <p role="alert" className="text-sm text-danger">
+            {LOAD_FAILED}
+          </p>
+          <Button variant="secondary" onClick={() => setRefresh((value) => value + 1)}>
+            다시 불러오기
+          </Button>
+        </div>
+      )}
+      {detail && <ConversationOverview detail={detail} operatorId={operatorId} />}
+      {loaded?.result.kind === 'ready' && <ConversationMessages conversationId={conversationId} />}
+    </div>
+  );
+}
+
+function noticeText(
+  notice: Notice | null,
+  detail: ConversationDetail | null,
+  operatorId: string | null,
+): string | null {
+  switch (notice) {
+    case 'accepted':
+      return '상담을 수락했습니다.';
+    case 'forbidden':
+      return FORBIDDEN_INLINE;
+    case 'uncertain':
+      return '수락 결과를 확인하지 못했습니다. 최신 상담 상태를 확인해 주세요.';
+    case 'conflict': {
+      const conversation = detail?.conversation;
+      if (
+        operatorId &&
+        conversation?.assigneeMemberId &&
+        conversation.assigneeMemberId !== operatorId
+      )
+        return '다른 운영자가 먼저 수락했습니다.';
+      if (conversation && conversation.status.code !== 'WAITING_AGENT')
+        return '상담이 수락 대기 상태에서 변경되었습니다.';
+      return '다른 운영자가 먼저 수락했거나 상담이 수락 대기 상태에서 변경되었습니다.';
+    }
+    default:
+      return null;
+  }
+}
+
+function ConversationOverview({
+  detail,
+  operatorId,
+}: {
+  detail: ConversationDetail;
+  operatorId: string | null;
+}) {
+  const { conversation, events } = detail;
+  const fields = [
+    ['상태', conversation.status.name],
+    [
+      '담당자',
+      conversation.assigneeMemberId === operatorId && operatorId
+        ? '내 담당'
+        : (conversation.assigneeMemberId ?? '미지정'),
+    ],
+    ['고객 구분', conversation.customerType.name],
+    ['상담 언어', conversation.locale.name],
+    ['이관 사유', conversation.handoffReason?.name ?? '—'],
+    [
+      '이관 요청 시각',
+      conversation.handoffRequestedAt ? formatDateTime(conversation.handoffRequestedAt) : '—',
+    ],
+  ];
+
+  return (
+    <>
+      <section
+        aria-labelledby="conversation-overview"
+        className="rounded-md border border-border p-4"
+      >
+        <h2 id="conversation-overview" className="font-semibold">
+          상담 정보
+        </h2>
+        <dl className="mt-3 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
+          {fields.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-muted-fg">{label}</dt>
+              <dd className="mt-1 font-medium">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {conversation.status.code === 'HUMAN_ACTIVE' && (
+          <p className="mt-4 text-sm text-muted-fg">
+            상담원이 응대 중이며 AI 자동 답변은 중지되었습니다.
+          </p>
+        )}
+      </section>
+      <section
+        aria-labelledby="conversation-events"
+        className="rounded-md border border-border p-4"
+      >
+        <h2 id="conversation-events" className="font-semibold">
+          처리 이력
+        </h2>
+        {events.length === 0 ? (
+          <p className="mt-3 text-sm text-muted-fg">아직 처리 이력이 없습니다.</p>
+        ) : (
+          <ol className="mt-3 divide-y divide-border text-sm">
+            {events.map((event, index) => (
+              <li
+                key={`${event.occurredAt}-${index}`}
+                className="flex flex-wrap justify-between gap-2 py-2"
+              >
+                <div>
+                  <p className="font-medium">{event.kind.name}</p>
+                  <p className="text-muted-fg">
+                    {event.fromStatus.name} → {event.toStatus.name} · {event.actorType.name}
+                    {event.reason && ` · ${event.reason.name}`}
+                  </p>
+                </div>
+                <time dateTime={event.occurredAt} className="text-muted-fg">
+                  {formatDateTime(event.occurredAt)}
+                </time>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+    </>
+  );
+}
