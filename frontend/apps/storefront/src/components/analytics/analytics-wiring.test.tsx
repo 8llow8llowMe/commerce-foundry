@@ -232,9 +232,9 @@ describe('ProductViewTracker', () => {
 });
 
 describe('AnalyticsConsent', () => {
-  const page = () => (
+  const page = (offerAttribution = false) => (
     <>
-      <AnalyticsConsent />
+      <AnalyticsConsent offerAttribution={offerAttribution} />
       <ul>
         <AnalyticsSettingsButton label="방문 분석 설정" />
       </ul>
@@ -290,6 +290,38 @@ describe('AnalyticsConsent', () => {
 
     expect(region()).toBeNull();
     expect(document.activeElement).toBe(settings());
+    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v2`);
+  });
+
+  it('유입은 별도 칸을 선택한 뒤 허용해야 저장하고 설정에서 철회할 수 있다', async () => {
+    await render(page(true));
+    const checkbox = () => region()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox().checked).toBe(false);
+    await act(() => buttonNamed('허용').click());
+    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v2`);
+
+    await act(() => settings()!.click());
+    await act(() => checkbox().click());
+    await act(() => buttonNamed('허용').click());
+    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v3`);
+
+    await act(() => settings()!.click());
+    expect(checkbox().checked).toBe(false);
+    await act(() => buttonNamed('허용').click());
+    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v2`);
+  });
+
+  it('다른 탭이 유입을 철회해도 열린 설정의 기본 허용으로 유입이 복원되지 않는다', async () => {
+    document.cookie = consentCookie('granted', false, true);
+    await render(page(true));
+    await act(() => settings()!.click());
+    const checkbox = region()!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(false);
+    await act(() => {
+      document.cookie = consentCookie('granted', false);
+      window.dispatchEvent(new Event('focus'));
+    });
+    await act(() => buttonNamed('허용').click());
     expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v2`);
   });
 

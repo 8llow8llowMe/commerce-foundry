@@ -4,6 +4,7 @@ import {
   consentCookie,
   consentSnapshot,
   CONSENT_COOKIE,
+  isAttributionGranted,
   isBannerVisible,
   isConsentGranted,
   openConsentSettings,
@@ -78,6 +79,61 @@ describe('readConsent · writeConsent', () => {
     expect(readConsent(blockedJar)).toBeNull();
     expect(writeConsent('granted', blockedJar, false)).toBe(false);
     expect(isConsentGranted(blockedJar)).toBe(false);
+  });
+});
+
+describe('선택 유입 동의', () => {
+  it('기본 허용과 유입 허용을 같은 쿠키의 별도 값으로 저장한다', () => {
+    const jar = jarWith(`${CONSENT_COOKIE}=granted-v2`);
+    expect(isConsentGranted(jar)).toBe(true);
+    expect(isAttributionGranted(jar)).toBe(false);
+
+    expect(chooseConsent('granted', jar, true)).toBe(true);
+    expect(jar.cookie).toBe(`${CONSENT_COOKIE}=granted-v3`);
+    expect(isConsentGranted(jar)).toBe(true);
+    expect(isAttributionGranted(jar)).toBe(true);
+
+    expect(chooseConsent('granted', jar)).toBe(true);
+    expect(jar.cookie).toBe(`${CONSENT_COOKIE}=granted-v2`);
+    expect(isAttributionGranted(jar)).toBe(false);
+  });
+
+  it('이전 v2를 읽을 수 있지만 저장 실패하면 유입 선택을 새로 허용하지 않는다', () => {
+    const jar = {
+      get cookie() {
+        return `${CONSENT_COOKIE}=granted-v2`;
+      },
+      set cookie(_next: string) {
+        throw new Error('SecurityError');
+      },
+    };
+    expect(chooseConsent('granted', jar, true)).toBe(false);
+    expect(isConsentGranted(jar)).toBe(true);
+    expect(isAttributionGranted(jar)).toBe(false);
+  });
+
+  it('잠긴 v3를 기본 허용으로 낮추지 못해도 유입을 차단하고 이전 v3 재조회로 풀지 않는다', () => {
+    const jar = {
+      get cookie() {
+        return `${CONSENT_COOKIE}=granted-v3`;
+      },
+      set cookie(_next: string) {
+        throw new Error('SecurityError');
+      },
+    };
+    expect(isAttributionGranted(jar)).toBe(true);
+    expect(chooseConsent('granted', jar)).toBe(false);
+    refreshConsent(jar);
+    expect(isConsentGranted(jar)).toBe(true);
+    expect(isAttributionGranted(jar)).toBe(false);
+    expect(chooseConsent('granted', jar, true)).toBe(false);
+    expect(isAttributionGranted(jar)).toBe(false);
+
+    const writable = jarWith(jar.cookie);
+    expect(chooseConsent('granted', writable, true)).toBe(true);
+    expect(isAttributionGranted(writable)).toBe(true);
+    expect(chooseConsent('denied', writable, true)).toBe(true);
+    expect(isAttributionGranted(writable)).toBe(false);
   });
 });
 

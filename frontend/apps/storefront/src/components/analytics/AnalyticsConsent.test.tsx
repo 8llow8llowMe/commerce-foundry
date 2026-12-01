@@ -34,6 +34,15 @@ describe('ConsentBanner', () => {
     expect(html).not.toMatch(/\[#|rgb\(/);
   });
 
+  it('유입 목록이 있을 때만 기본 미선택인 추가 동의 항목을 보인다', () => {
+    const base = { labels: ko.analytics, current: null, onChoose: vi.fn() };
+    expect(renderToStaticMarkup(<ConsentBanner {...base} />)).not.toContain('type="checkbox"');
+    const html = renderToStaticMarkup(<ConsentBanner {...base} offerAttribution />);
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain(ko.analytics.attribution);
+    expect(html).not.toContain('checked');
+  });
+
   it('다시 열면 지금 설정을 알리고 고른 쪽을 눌림 상태로 표시한다', () => {
     const html = renderToStaticMarkup(
       <ConsentBanner labels={en.analytics} current="denied" onChoose={vi.fn()} />,

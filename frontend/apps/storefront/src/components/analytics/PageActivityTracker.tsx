@@ -2,6 +2,7 @@
 
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef } from 'react';
+import type { AttributionCatalogue } from '@/lib/analytics/attribution';
 import { isConsentGranted, subscribeConsent } from '@/lib/analytics/consent';
 import { sendPageActivity, visitPageFor, type VisitPage } from '@/lib/analytics/page-activity';
 import { scheduleIdle } from '@/lib/analytics/product-view';
@@ -26,12 +27,14 @@ function finishDwell(visit: Visit) {
   if (seconds > 0) sendPageActivity({ type: 'DWELL', page: visit.page, seconds });
 }
 
-export function PageActivityTracker() {
+export function PageActivityTracker({ catalogue }: { catalogue?: AttributionCatalogue } = {}) {
   const consent = useConsentState()?.consent;
-  return consent === 'granted' && isConsentGranted() ? <ConsentedPageActivity /> : null;
+  return consent === 'granted' && isConsentGranted() ? (
+    <ConsentedPageActivity catalogue={catalogue} />
+  ) : null;
 }
 
-function ConsentedPageActivity() {
+function ConsentedPageActivity({ catalogue }: { catalogue?: AttributionCatalogue }) {
   const pathname = usePathname();
   const active = useRef<Visit | null>(null);
 
@@ -89,7 +92,7 @@ function ConsentedPageActivity() {
         if (visit.sent || !canStart()) return;
         visit.sent = true;
         visit.startedAt = performance.now();
-        sendPageActivity({ type: 'PAGE_VIEW', page: visit.page });
+        sendPageActivity({ type: 'PAGE_VIEW', page: visit.page }, catalogue);
       });
     }
 
@@ -125,7 +128,7 @@ function ConsentedPageActivity() {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', start);
     };
-  }, [pathname]);
+  }, [pathname, catalogue]);
 
   return null;
 }

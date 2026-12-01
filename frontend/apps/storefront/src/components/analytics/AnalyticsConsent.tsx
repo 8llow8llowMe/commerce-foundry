@@ -31,7 +31,9 @@ const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visi
  * (화면은 움직이지 않는다). 그 버튼은 푸터 맨 위 묶음이라 모바일에서는 사라진 배너 자리로 올라와 보이고, 하단 고정 바에 가리지 않는다.
  * "허용" 을 저장하지 못하면 배너를 닫지 않고 안내한다(포커스도 그대로).
  */
-export function AnalyticsConsent() {
+export function AnalyticsConsent({
+  offerAttribution = false,
+}: { offerAttribution?: boolean } = {}) {
   const state = useConsentState();
   const preview = useIsPreview();
   const labels = useDictionary().analytics;
@@ -45,9 +47,9 @@ export function AnalyticsConsent() {
 
   if (preview || !state || !isBannerVisible(state)) return null;
 
-  const choose = (choice: Choice) => {
+  const choose = (choice: Choice, attribution: boolean) => {
     const hadFocus = regionRef.current?.contains(document.activeElement) ?? false;
-    chooseConsent(choice);
+    chooseConsent(choice, undefined, offerAttribution && attribution);
     if (hadFocus && !isBannerVisible(consentSnapshot())) {
       document.getElementById(ANALYTICS_SETTINGS_ID)?.focus({ preventScroll: true });
     }
@@ -59,6 +61,7 @@ export function AnalyticsConsent() {
       labels={labels}
       current={state.open ? state.consent : null}
       saveFailed={state.saveFailed}
+      offerAttribution={offerAttribution}
       onChoose={choose}
     />
   );
@@ -70,7 +73,8 @@ export type ConsentBannerProps = {
   current: Choice | null;
   /** "허용" 을 저장하지 못했다(쿠키가 막힌 환경) — 보내지 않는다고 알린다 */
   saveFailed?: boolean;
-  onChoose: (choice: Choice) => void;
+  offerAttribution?: boolean;
+  onChoose: (choice: Choice, attribution: boolean) => void;
   ref?: Ref<HTMLDivElement>;
 };
 
@@ -79,9 +83,11 @@ export function ConsentBanner({
   labels,
   current,
   saveFailed = false,
+  offerAttribution = false,
   onChoose,
   ref,
 }: ConsentBannerProps) {
+  const attributionRef = useRef<HTMLInputElement>(null);
   const choiceLabel = (choice: Choice) => (choice === 'granted' ? labels.allow : labels.deny);
   return (
     <div
@@ -107,6 +113,12 @@ export function ConsentBanner({
           {fill(labels.current, { choice: choiceLabel(current) })}
         </p>
       )}
+      {offerAttribution && (
+        <label className="mt-3 flex items-start gap-2">
+          <input ref={attributionRef} type="checkbox" className={FOCUS} />
+          <span>{labels.attribution}</span>
+        </label>
+      )}
       {saveFailed && (
         <p role="alert" className="mt-2 text-xs text-danger">
           {labels.saveFailed}
@@ -117,7 +129,7 @@ export function ConsentBanner({
         {(['granted', 'denied'] as const).map((choice) => (
           <Button
             key={choice}
-            onClick={() => onChoose(choice)}
+            onClick={() => onChoose(choice, attributionRef.current?.checked ?? false)}
             aria-pressed={current === null ? undefined : current === choice}
             className={cx('w-full', FOCUS)}
           >

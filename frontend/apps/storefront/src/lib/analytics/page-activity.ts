@@ -1,4 +1,5 @@
-import { isConsentGranted } from './consent';
+import { landingSourceFields, type AttributionCatalogue } from './attribution';
+import { isAttributionGranted, isConsentGranted } from './consent';
 import { ANALYTICS_EVENTS_URL, isProductId, newEventId } from './product-view';
 
 /** 현재 스토어프론트 경로에 대응하는 BE VisitPage 코드. */
@@ -48,15 +49,33 @@ function markLanding(): boolean {
   }
 }
 
+function pageViewFields(catalogue: AttributionCatalogue | undefined) {
+  const landing = markLanding();
+  if (
+    !landing ||
+    !catalogue ||
+    (catalogue.hosts.length === 0 && catalogue.campaigns.length === 0) ||
+    !isAttributionGranted()
+  )
+    return { landing };
+  const sources = landingSourceFields(
+    catalogue,
+    () => document.referrer,
+    () => window.location.search,
+    window.location.hostname,
+  );
+  return isAttributionGranted() ? { landing, ...sources } : { landing };
+}
+
 /** 페이지를 떠날 때도 전송할 수 있고 Referer에는 출처만 사용한다. */
-export function sendPageActivity(activity: PageActivity): void {
+export function sendPageActivity(activity: PageActivity, catalogue?: AttributionCatalogue): void {
   if (!isConsentGranted() || typeof fetch !== 'function') return;
   try {
     const eventId = newEventId();
     const common = { type: activity.type, page: activity.page, eventId, consent: true };
     const body = JSON.stringify(
       activity.type === 'PAGE_VIEW'
-        ? { ...common, landing: markLanding() }
+        ? { ...common, ...pageViewFields(catalogue) }
         : { ...common, seconds: activity.seconds },
     );
     if (!isConsentGranted()) return;
