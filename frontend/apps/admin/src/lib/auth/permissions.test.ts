@@ -67,6 +67,8 @@ describe('permissionsOf', () => {
 describe('requiredPermissionOf', () => {
   it('경로가 같거나 그 아래면 그 화면의 권한이다', () => {
     expect(requiredPermissionOf('/payments')).toBe('SETTLEMENT_READ');
+    expect(requiredPermissionOf('/settlements')).toBe('SETTLEMENT_READ');
+    expect(requiredPermissionOf('/settlements-other')).toBeNull();
     expect(requiredPermissionOf('/admins')).toBe('STAFF_READ');
     expect(requiredPermissionOf('/products/new')).toBe('CATALOG_READ');
     expect(requiredPermissionOf('/store/footer')).toBe('SETTINGS_READ');
@@ -87,6 +89,18 @@ describe('requiredPermissionOf', () => {
 });
 
 describe('canAccessPath', () => {
+  it.each([
+    ['ADMIN', true],
+    ['OWNER', true],
+    ['MANAGER', false],
+    ['STAFF', false],
+  ] as const)('%s의 정산 조회 접근을 SETTLEMENT_READ로 제한한다', (role, allowed) => {
+    const permissions = permissionsOf(role);
+    const nav = [{ title: '주문', items: [{ label: '정산 조회', href: '/settlements' }] }];
+    expect(canAccessPath(permissions, '/settlements', role)).toBe(allowed);
+    expect(visibleNav(nav, permissions, role).length).toBe(allowed ? 1 : 0);
+  });
+
   it('매출 리포트 목록과 상세는 REPORT_READ로 조회한다', () => {
     for (const path of ['/reports/sales', '/reports/sales/4611686018427387904']) {
       expect(canAccessPath(permissionsOf('ADMIN'), path, 'ADMIN')).toBe(true);
