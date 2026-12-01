@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  LEGAL_GENERATION_OPERATOR_HEADER,
+  LEGAL_GENERATION_PATH,
+  LEGAL_GENERATION_SESSION_CHANGED,
+} from '@/lib/legal/generation';
+import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
 } from '@/lib/support/conversations';
@@ -54,5 +59,66 @@ describe('상담 변경 요청의 세션 일치 확인', () => {
     upstream.mockResolvedValueOnce(Response.json({ dataHeader: { success: true } }));
     expect((await POST(browserRequest('POST', '/assign', '100'))).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('법률 문서 생성 시작 요청의 세션 일치 확인', () => {
+  const KEY = '00000000-0000-4000-8000-000000000009';
+
+  function request(path: string, method: string, cookieId?: string, expectedId?: string) {
+    const headers = new Headers({ Origin: BASE, 'Idempotency-Key': KEY });
+    if (cookieId) headers.set('Cookie', 'cf_admin_at=' + cookie(cookieId));
+    if (expectedId) headers.set(LEGAL_GENERATION_OPERATOR_HEADER, expectedId);
+    return new Request(BASE + path, { method, headers });
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream.mockReset().mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [LEGAL_GENERATION_PATH, '200', '100'],
+    [LEGAL_GENERATION_PATH, '100', undefined],
+    [LEGAL_GENERATION_PATH, undefined, '100'],
+    [LEGAL_GENERATION_PATH.replace('generations', 'gener%61tions') + ';example=1/', '200', '100'],
+  ])('세션이 없거나 다르면 %s 요청을 중계하지 않는다', async (path, cookieId, expectedId) => {
+    const { POST } = await import('./route');
+    const response = await POST(request(path, 'POST', cookieId, expectedId));
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({
+      dataHeader: { resultCode: LEGAL_GENERATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('현재 세션의 Bearer와 멱등 키만 게이트웨이로 중계한다', async () => {
+    const { POST } = await import('./route');
+    const response = await POST(request(LEGAL_GENERATION_PATH, 'POST', '100', '100'));
+    expect(response.status).toBe(200);
+    const forwarded = new Headers(upstream.mock.calls[0]?.[1]?.headers);
+    expect(forwarded.get('Authorization')).toBe('Bearer ' + cookie('100'));
+    expect(forwarded.get('Idempotency-Key')).toBe(KEY);
+    expect(forwarded.has(LEGAL_GENERATION_OPERATOR_HEADER)).toBe(false);
+  });
+
+  it('세션 헤더가 같아도 다른 출처의 POST를 중계하지 않는다', async () => {
+    const { POST } = await import('./route');
+    const crossOrigin = request(LEGAL_GENERATION_PATH, 'POST', '100', '100');
+    crossOrigin.headers.set('Origin', 'https://foreign.example.test');
+    expect((await POST(crossOrigin)).status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('본인 작업 조회와 기존 수동 저장 및 게시 경로에는 헤더를 요구하지 않는다', async () => {
+    const { GET, POST, PUT } = await import('./route');
+    const manual = '/api/v1/admin/store/legal-documents/TERMS/ko';
+    expect((await GET(request(LEGAL_GENERATION_PATH + '/100', 'GET', '100'))).status).toBe(200);
+    expect((await PUT(request(manual + '/draft', 'PUT', '100'))).status).toBe(200);
+    expect((await POST(request(manual + '/publish', 'POST', '100'))).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(3);
   });
 });

@@ -21,6 +21,8 @@ x-admin-environment: &admin_environment
   CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
   # 메인 전시 미리보기(#71)가 iframe 으로 여는 스토어프론트 origin. 비면 미리보기 버튼이 없다
   STOREFRONT_ORIGIN: ${STOREFRONT_ORIGIN:-}
+  # 법률 문서 AI 초안 UI(#572) — 운영 서비스의 생성 허용과 별도인 표시 플래그
+  ADMIN_LEGAL_DRAFT_GENERATION_ENABLED: ${ADMIN_LEGAL_DRAFT_GENERATION_ENABLED:-false}
 
 x-logging: &default_logging
   driver: json-file

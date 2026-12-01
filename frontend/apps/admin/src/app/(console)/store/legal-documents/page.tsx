@@ -1,5 +1,9 @@
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import { LegalDocumentScreen } from '@/components/legal/LegalDocumentScreen';
+import { authCookies } from '@/lib/auth-cookies';
+import { memberIdOfToken, operatorRoleOfToken } from '@/lib/auth/session-member';
+import { legalDraftGenerationEnabled } from '@/lib/env';
 import { parseLegalQuery } from '@/lib/legal/query';
 
 export const metadata: Metadata = { title: '약관 · 개인정보처리방침' };
@@ -12,5 +16,19 @@ export default async function LegalDocumentsPage({
   searchParams,
 }: PageProps<'/store/legal-documents'>) {
   const query = parseLegalQuery(await searchParams);
-  return <LegalDocumentScreen key={`${query.type}-${query.locale}`} query={query} />;
+  const key = query.type + '-' + query.locale;
+  if (!legalDraftGenerationEnabled) return <LegalDocumentScreen key={key} query={query} />;
+
+  const token = (await cookies()).get(authCookies.accessName)?.value;
+  const role = operatorRoleOfToken(token);
+  const operatorId = memberIdOfToken(token);
+  return (
+    <LegalDocumentScreen
+      key={key}
+      query={query}
+      generationOperatorId={
+        operatorId !== null && (role === 'ADMIN' || role === 'OWNER') ? operatorId : undefined
+      }
+    />
+  );
 }

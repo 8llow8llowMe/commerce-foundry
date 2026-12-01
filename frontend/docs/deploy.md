@@ -62,6 +62,7 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
 | `LOCALE_HOSTS` | storefront | O | `:-` | proxy 가 읽는다. 빌드 · 실행에 같은 값. 호스트는 Server Action 허용 호스트로도 빌드에 박힌다(§8, #834) — 바꾸면 재시작이 아니라 다시 빌드한다 |
 | `ADMIN_ORIGIN` | storefront | O | `:-` | 메인 전시 미리보기(#71)를 iframe 으로 여는 어드민 origin. proxy · 미리보기 화면이 읽어 빌드 · 실행에 같은 값. 비면 운영에서는 미리보기를 닫는다(`frame-ancestors 'none'`) |
 | `STOREFRONT_ORIGIN` | admin | - | `:-` | 미리보기가 여는 스토어프론트 origin(요청 시점에 읽어 빌드에는 쓰지 않는다). 비면 운영에서는 미리보기 버튼이 없다 |
+| `ADMIN_LEGAL_DRAFT_GENERATION_ENABLED` | admin | - | `:-false` | `true`에서만 대표 권한에 법률 문서 AI 초안 화면을 표시한다(#572). 운영 생성에는 백엔드의 `OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED`와 `AI_ENABLED`도 필요하다. 각 서비스 재시작으로 반영하며 수동 작성·게시는 기존대로 동작한다 |
 | `VISIT_ANALYTICS_ENABLED` | storefront | - | `:-false` | 방문 분석 수집(#227) — 동의 배너 · 푸터 "방문 분석 설정" · 상품 조회 전송 · BFF 수집 경로. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐). 서버가 요청 시점에 쓰는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. BE `visit-analytics.enabled` 와 짝이며, 켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다(`architecture.md` §12) |
 | `GATEWAY_URL` | 둘 다 | O | **`:?` 필수** | `http://commerce-api-gateway-<env>:8000` (같은 네트워크의 게이트웨이 컨테이너 이름, §3) |
 | `CLIENT_IP_HEADER` | 둘 다 | - | `:-` | 앞단 구성에 맞춘다(§8). 비면 앱 기본값 `x-real-ip` |

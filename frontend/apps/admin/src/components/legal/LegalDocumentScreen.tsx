@@ -41,6 +41,8 @@ import {
   TextPreview,
 } from './LegalParts';
 
+import { LegalDraftGenerationPanel } from './LegalDraftGenerationPanel';
+
 type Load =
   | { kind: 'loading' }
   | { kind: 'denied'; denied: AccessDenied }
@@ -77,11 +79,18 @@ async function loadDetail(query: LegalQuery): Promise<LegalDetail | null> {
  * - 게시는 저장한 최신 리비전만, 최종 본문 · 공개 언어를 다시 보이고 검토 확인을 받은 뒤 보낸다.
  * - 409 · 결과 모름은 자동으로 다시 보내지 않는다(초안 저장은 멱등이 아니다). 입력은 지키고 최신 상세를 다시 읽어 비교하게 한다.
  */
-export function LegalDocumentScreen({ query }: { query: LegalQuery }) {
+export function LegalDocumentScreen({
+  query,
+  generationOperatorId,
+}: {
+  query: LegalQuery;
+  generationOperatorId?: string;
+}) {
   const id = useId();
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [summaries, setSummaries] = useState<LegalSummary[] | null>(null);
   const [form, setForm] = useState<LegalForm>(formOf(null));
+  const [unconfirmedAI, setUnconfirmedAI] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
   const [notice, setNotice] = useState<Notice | null>(null);
   const [comparing, setComparing] = useState(false);
@@ -120,11 +129,11 @@ export function LegalDocumentScreen({ query }: { query: LegalQuery }) {
   const dirty = load.kind === 'ready' && isDirty(form, base);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !unconfirmedAI) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, unconfirmedAI]);
 
   if (load.kind === 'loading') return <p className="text-sm text-muted-fg">불러오는 중…</p>;
   if (load.kind === 'denied') return <AccessNotice denied={load.denied} />;
@@ -304,8 +313,26 @@ export function LegalDocumentScreen({ query }: { query: LegalQuery }) {
       <LegalPicker
         current={query}
         summaries={summaries}
-        onNavigate={() => !dirty || window.confirm(UNSAVED_LEAVE)}
+        onNavigate={() => {
+          if (
+            unconfirmedAI &&
+            !window.confirm(
+              'AI 작업의 접수 여부를 아직 확인하지 못했습니다. 이동하면 같은 요청을 확인할 정보를 잃습니다. 이동할까요?',
+            )
+          )
+            return false;
+          return !dirty || window.confirm(UNSAVED_LEAVE);
+        }}
       />
+
+      {generationOperatorId && (
+        <LegalDraftGenerationPanel
+          key={generationOperatorId}
+          query={query}
+          operatorId={generationOperatorId}
+          onUnconfirmedChange={setUnconfirmedAI}
+        />
+      )}
 
       <section aria-labelledby={`${id}-state`} className="flex flex-col gap-1">
         <h2 id={`${id}-state`} className="font-semibold">
