@@ -31,7 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * 주문서 금액 계산. 주문서 미리보기와 주문 생성이 <b>같은 {@link #quote}</b> 를 쓴다 — 두 금액이 갈라지지 않게 계산 코드를 하나로 둔다 ({@code order-flow-guide.md} §2-3).
+ * 주문서 미리보기와 주문 생성의 금액 계산을 한 곳에 둔다 ({@code order-flow-guide.md} §2-3).
  *
  * <p>DB 를 쓰지 않아 트랜잭션을 걸지 않는다. 원격 호출은 배송비 견적(delivery)뿐이고, SKU 조회(product)는 부른 Facade 가 {@code CatalogSkuProcessor#findSkus} 로
  * 먼저 끝내 결과만 넘긴다 — 다른 컨텍스트의 Processor 를 여기 주입하지 않는다 ({@code architecture-guide.md} §3).
@@ -72,6 +72,7 @@ public class OrderQuoteProcessor {
      *   <li><b>상품 단위</b> 수량 합이 상품의 {@code maxQuantityPerOrder}(null 이면 {@code order.quantity-limit.default-per-product})를 넘는다 —
      *       {@code QUANTITY_EXCEEDED}(409). 주문 생성은 회원이 이미 쥔 수량(진행 중 시도 · 결제 대기 주문)을 더한다 ({@link #requireQuantityWithinLimit})</li>
      *   <li>판매가 통화가 섞였다 — {@code CURRENCY_MIXED}(409). 주문 통화는 SKU 판매가의 통화다</li>
+     *   <li>주문 생성에서 유효 통화가 USD다 — {@code USD_CHECKOUT_UNAVAILABLE}(409, #20)</li>
      *   <li>줄 금액 = 단가 × 수량, 상품 합계 = Σ 줄 금액</li>
      *   <li>배송 국가로 국내 · 해외를 가른다({@link ShippingScope#ofCountry}, 통화는 보지 않는다). 해외면 배송 가능 국가 → 무게 · HS 미입력 → 총 무게 순이다
      *       ({@code order-flow-guide.md} §2-2) — 무게 또는 HS 가 없는 SKU 가 있으면 배송 가능 국가를 먼저 확인해 false 면 {@code DESTINATION_NOT_SUPPORTED}(400),
@@ -88,15 +89,19 @@ public class OrderQuoteProcessor {
      * @throws OrderException 위 거절, 또는 배송비 견적의 거절 · 장애 ({@link ShippingFeeQueryPort#quote})
      */
     public OrderQuote quote(OrderQuoteCommand command, Map<Long, CatalogSku> skus) {
-        return quote(command, skus, Map.of());
+        return quote(command, skus, Map.of(), false);
     }
 
     /**
-     * 주문 생성용 — {@link #quote(OrderQuoteCommand, Map)} 와 같고, 상품 수량 상한에 회원이 이미 쥔 수량을 더한다 (#426 · #436).
+     * 주문 생성용 — 상품 수량 상한에 회원이 이미 쥔 수량을 더하고 (#426 · #436), 배송비를 계산하기 전에 USD 신규 주문을 거절한다 (#20).
      *
      * @param heldByProduct 상품 아이디 → 진행 중 시도 · 결제 대기 주문의 수량 합 ({@code OrderProcessor#heldQuantitiesByProduct}). 없는 상품은 0 이다
      */
-    public OrderQuote quote(OrderQuoteCommand command, Map<Long, CatalogSku> skus, Map<Long, Integer> heldByProduct) {
+    public OrderQuote quoteForCreation(OrderQuoteCommand command, Map<Long, CatalogSku> skus, Map<Long, Integer> heldByProduct) {
+        return quote(command, skus, heldByProduct, true);
+    }
+
+    private OrderQuote quote(OrderQuoteCommand command, Map<Long, CatalogSku> skus, Map<Long, Integer> heldByProduct, boolean forCreation) {
         List<OrderItemCommand> items = command.items();
         rejectDuplicateLines(items, skus);
         rejectLines(items, skus, (item, sku) -> sku == null || !sku.purchasable(), OrderErrorCode.ITEM_NOT_PURCHASABLE);
@@ -107,6 +112,9 @@ public class OrderQuoteProcessor {
         }
         requireQuantityWithinLimit(items, skus, heldByProduct);
         CurrencyCode currency = currencyOf(items, skus);
+        if (forCreation && currency == CurrencyCode.USD) {
+            throw new OrderException(OrderErrorCode.USD_CHECKOUT_UNAVAILABLE);
+        }
 
         List<OrderQuoteLine> lines = items.stream().map(item -> toLine(item, skus.get(item.skuId()))).toList();
         Money itemsAmount = lines.stream().map(OrderQuoteLine::lineAmount).reduce(Money.zero(currency), Money::plus);

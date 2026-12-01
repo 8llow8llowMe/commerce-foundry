@@ -59,8 +59,9 @@ public class OrderWebFacade implements OrderWebUseCase {
      * <ol>
      *   <li>기록을 본다 — 다른 본문이면 409, 완료면 저장된 주문을 다시 읽어 200(원격 호출 없음), lease 안의 처리 중이면 409.
      *       회원의 다른 활성 시도(선점 TTL 창 안 요청 기록, 자기 기록 제외) 수가 상한 이상이면 409 {@code ORDER_022}(원격 호출 없음, #231)</li>
-     *   <li>원격 호출 전에 추적 중인 카트 회차를 잠금 없이 읽는다. 계산 — SKU 조회 → 항목 판정(상품 수량 상한에 회원이 이미 쥔 수량 — 진행 중 시도 · 결제 대기 주문 — 을 더한다, #426 · #436) → <b>배송비 견적</b> → 금액 → {@code expectedTotalAmount} 대조.
-     *       부작용이 없다 — 거절이면 아무것도 쓰지 않는다</li>
+     *   <li>원격 호출 전에 추적 중인 카트 회차를 잠금 없이 읽는다. SKU 조회 → 항목 판정(#426 · #436 수량 포함) → SKU 판매가 통화 판정.
+     *       USD 신규 주문은 409 {@code ORDER_065}로 거절한다. 거절 직전 같은 요청을 다시 읽고 그 사이 완료되었으면 200으로 재생한다.
+     *       이 단계를 통과하면 배송비 견적 → 금액 → {@code expectedTotalAmount} 대조를 진행한다</li>
      *   <li>기록을 잡는다 — 새 기록을 상품별 수량과 함께 넣거나 lease 가 지난 기록을 같은 주문 아이디로 이어받는다. 충돌이면 다시 읽어 1 의 규칙으로 답한다</li>
      *   <li>활성 시도 수를 다시 센다 → 상품 수량 상한을 다시 판정한다(둘 다 자기 기록 제외 — 동시 넘침 차단, 넘치면 409) → 재고 선점 (주문 아이디가 업무 키, 마지막 원격 호출)</li>
      *   <li>[저장] 일치하는 카트 회차 중단 + 기록 완료(버전 비교) + 주문 · 배송지 · 항목 · 입력 · 상태 이력</li>
@@ -90,7 +91,21 @@ public class OrderWebFacade implements OrderWebUseCase {
         // 상품 수량 상한에 회원이 이미 쥔 수량(진행 중 시도 · 결제 대기 주문)을 더한다 (#426 · #436) — 1차 판정. 인수면 자기 기록은 뺀다
         Set<Long> productIds = skus.values().stream().map(CatalogSku::productId).collect(Collectors.toSet());
         long ownRequestId = checked.request() == null ? 0 : checked.request().id();
-        OrderQuote quote = orderQuoteProcessor.quote(command.toQuoteCommand(), skus, orderProcessor.heldQuantitiesByProduct(memberId, productIds, ownRequestId));
+        Map<Long, Integer> heldByProduct = orderProcessor.heldQuantitiesByProduct(memberId, productIds, ownRequestId);
+        OrderQuote quote;
+        try {
+            quote = orderQuoteProcessor.quoteForCreation(command.toQuoteCommand(), skus, heldByProduct);
+        } catch (OrderException exception) {
+            if (exception.getErrorCode() != OrderErrorCode.USD_CHECKOUT_UNAVAILABLE) {
+                throw exception;
+            }
+            // 첫 확인과 통화 판정 사이에 완료된 요청도 재생한다. 읽기만 하므로 만료된 lease를 인수하지 않는다.
+            OrderRequestClaim reread = orderRequestProcessor.check(memberId, idempotencyKey, requestHash);
+            if (reread.isReplay()) {
+                return replay(memberId, reread.orderId());
+            }
+            throw exception;
+        }
         orderProcessor.requireExpectedTotal(quote, command.expectedTotalAmount());
 
         OrderRequestClaim claim = orderRequestProcessor.acquire(memberId, idempotencyKey, requestHash, checked, OrderRequestItem.of(quote));

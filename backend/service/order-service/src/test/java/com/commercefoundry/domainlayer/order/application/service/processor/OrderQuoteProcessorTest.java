@@ -353,13 +353,13 @@ class OrderQuoteProcessorTest {
         void pendingQuantityCountsTowardLimit() {
             CatalogSku limited = withMaxQuantity(sku(1001, 7001, "치마", "S", 40_000), 3);
 
-            OrderException exceeded = rejected(() -> processor.quote(domestic(item(1001, 2)), skus(limited), Map.of(7001L, 2)),
+            OrderException exceeded = rejected(() -> processor.quoteForCreation(domestic(item(1001, 2)), skus(limited), Map.of(7001L, 2)),
                 OrderErrorCode.QUANTITY_EXCEEDED);
             assertThat(exceeded.getMessage()).endsWith(": 치마(최대 3개, 결제 대기 주문에 2개)");
             assertNoShippingCall();
 
-            assertThat(processor.quote(domestic(item(1001, 1)), skus(limited), Map.of(7001L, 2)).lines()).as("합이 상한과 같으면 통과").hasSize(1);
-            assertThat(processor.quote(domestic(item(1001, 3)), skus(limited), Map.of(9999L, 5)).lines()).as("다른 상품의 결제 대기 수량은 보지 않는다").hasSize(1);
+            assertThat(processor.quoteForCreation(domestic(item(1001, 1)), skus(limited), Map.of(7001L, 2)).lines()).as("합이 상한과 같으면 통과").hasSize(1);
+            assertThat(processor.quoteForCreation(domestic(item(1001, 3)), skus(limited), Map.of(9999L, 5)).lines()).as("다른 상품의 결제 대기 수량은 보지 않는다").hasSize(1);
         }
 
         @Test

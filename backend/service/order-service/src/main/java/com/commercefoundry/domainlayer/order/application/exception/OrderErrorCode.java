@@ -215,6 +215,8 @@ public enum OrderErrorCode {
 
     MANUAL_REFUND_OBSERVATION_UNAVAILABLE("ORDER_064", "수동 환불 대사 목록을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
         HttpStatus.SERVICE_UNAVAILABLE),
+    /** 고객 주문 생성에서 SKU 판매가의 유효 통화가 USD다 (#20). */
+    USD_CHECKOUT_UNAVAILABLE("ORDER_065", "현재 USD 주문을 접수할 수 없습니다.", HttpStatus.CONFLICT),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
