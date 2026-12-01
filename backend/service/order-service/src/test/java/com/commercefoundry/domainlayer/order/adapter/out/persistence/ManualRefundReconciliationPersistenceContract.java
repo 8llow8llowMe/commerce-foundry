@@ -9,10 +9,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.repository.ManualRefundObservationRepository;
+import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
+import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.PaymentQueryException;
+import com.commercefoundry.domainlayer.order.application.info.ManualRefundAlertObservationInfo.Bucket;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderMapperImpl;
 import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundCandidatePort;
 import com.commercefoundry.domainlayer.order.application.service.ManualRefundReconciliationFacade;
+import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundAlertObservationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundCandidateProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundReconciliationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundCandidatePage;
@@ -56,7 +60,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({ManualRefundReconciliationPersistenceContract.Config.class, QuerydslConfigurer.class, OrderServiceFeaturesConfig.class,
-    ManualRefundReconciliationAdapter.class, ManualRefundReconciliationProcessor.class, ManualRefundReconciliationFacade.class, ManualRefundCandidateProcessor.class})
+    ManualRefundReconciliationAdapter.class, ManualRefundReconciliationProcessor.class, ManualRefundReconciliationFacade.class,
+    ManualRefundCandidateProcessor.class, ManualRefundAlertQueryAdapter.class, ManualRefundAlertObservationProcessor.class})
 @TestPropertySource(properties = {
     "spring.jpa.properties.hibernate.default_schema=orders", "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false",
     "commerce.messaging.enabled=false"
@@ -70,6 +75,7 @@ abstract class ManualRefundReconciliationPersistenceContract {
 
     @Autowired ManualRefundReconciliationFacade facade;
     @Autowired ManualRefundReconciliationProcessor processor;
+    @Autowired ManualRefundAlertObservationProcessor alertObservation;
     @Autowired ManualRefundObservationRepository observations;
     @Autowired EntityManager em;
     @Autowired JdbcTemplate jdbc;
@@ -84,6 +90,53 @@ abstract class ManualRefundReconciliationPersistenceContract {
         jdbc.update("delete from orders.claim");
         jdbc.update("delete from orders.orders");
         when(clock.instant()).thenReturn(NOW);
+    }
+
+    @Test
+    void alertSnapshotRequiresInitializedCursorButAcceptsAnEmptyCommittedScan() {
+        assertThatThrownBy(alertObservation::observe).isInstanceOfSatisfying(OrderException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.MANUAL_REFUND_OBSERVATION_UNAVAILABLE));
+
+        processor.apply(processor.cursor(), finalPage(0), GRACE);
+        when(clock.instant()).thenReturn(NOW.plusNanos(123_456_789));
+
+        var observation = alertObservation.observe();
+
+        assertThat(observation.observedAt()).isEqualTo(NOW.plusNanos(123_456_000));
+        assertThat(observation.scanGeneration()).isEqualTo(processor.cursor().generation()).isPositive();
+        assertThat(observation.permanentDivergence()).isEqualTo(new Bucket(0, null));
+        assertThat(observation.restorationFailed()).isEqualTo(new Bucket(0, null));
+        assertThat(observation.orderCleanupFailed()).isEqualTo(new Bucket(0, null));
+    }
+
+    @Test
+    void alertSnapshotCountsOnlyVisibleAlertReasonsAndKeepsTheirOldestTime() {
+        createOrder(1);
+        claim(11, 1, 77, "REJECTED", null);
+        claim(12, 1, 77, "RESTORATION_FAILED", "STOCK_FAILURE");
+        claim(13, 1, 77, "RESTORATION_FAILED", "ORDER_STATUS_UNEXPECTED");
+        claim(14, 1, 77, "REFUND_FAILED", "REFUND_FAILED");
+        claim(15, 1, 78, "REJECTED", null);
+        processor.apply(processor.cursor(), finalPage(15, 11, 12, 13, 14, 15), GRACE);
+
+        when(clock.instant()).thenReturn(NOW.plus(GRACE));
+        claim(16, 1, 77, "REJECTED", null);
+        claim(17, 1, 77, "REJECTED", null);
+        processor.apply(processor.cursor(), finalPage(17, 14, 16, 17), GRACE);
+        assertThat(observation(14).visible()).isTrue();
+        assertThat(observation(15).visible()).isTrue();
+        jdbc.update("update orders.manual_refund_observation set visible = false where claim_id = 17");
+
+        var observation = alertObservation.observe();
+
+        assertThat(observation.scanGeneration()).isEqualTo(processor.cursor().generation());
+        assertThat(observation.permanentDivergence()).isEqualTo(new Bucket(2, NOW));
+        assertThat(observation.restorationFailed()).isEqualTo(new Bucket(1, NOW));
+        assertThat(observation.orderCleanupFailed()).isEqualTo(new Bucket(1, NOW));
+
+        when(clock.instant()).thenReturn(NOW.minusSeconds(1));
+        assertThatThrownBy(alertObservation::observe).isInstanceOfSatisfying(OrderException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.MANUAL_REFUND_OBSERVATION_UNAVAILABLE));
     }
 
     @Test
