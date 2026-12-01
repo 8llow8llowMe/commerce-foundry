@@ -1,9 +1,10 @@
 'use client';
 
-import { apiFetch, formatMoney, type Money } from '@cf/api-client';
+import { apiFetch, type Money } from '@cf/api-client';
 import { Button, FieldError } from '@cf/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { formatAdminMoney } from '@/lib/admin-money';
 import {
   DECISION_REASON_MAX,
   decisionReasonError,
@@ -247,7 +248,7 @@ export function ClaimReturnDecision({
           {decision.refundByFault.map((option) => (
             <div key={option.fault.code} className="contents">
               <dt className="text-muted-fg">정책 환불액 ({option.fault.name})</dt>
-              <dd>{formatMoney(option.amount)}</dd>
+              <dd>{formatAdminMoney(option.amount)}</dd>
             </div>
           ))}
         </dl>
@@ -282,7 +283,7 @@ export function ClaimReturnDecision({
                     <span>
                       {option.fault.name}
                       {option.code === decision.defaultFault.code && ' (기본)'}
-                      {' · '}정책 환불액 {formatMoney(option.amount)}
+                      {' · '}정책 환불액 {formatAdminMoney(option.amount)}
                     </span>
                     {option.amount.amount <= 0 ? (
                       <span className="text-danger">이 귀책으로는 승인할 수 없습니다.</span>
@@ -411,14 +412,14 @@ export function ClaimReturnDecision({
           className="flex flex-col gap-3 rounded-md bg-muted p-3"
         >
           <p id={`${id}-approve-title`} className="text-sm font-medium">
-            환불 예정액은 {formatMoney(pendingApproval.expectedRefundAmount)}입니다. 이 금액으로
-            반품을 승인합니다.
+            환불 예정액은 {formatAdminMoney(pendingApproval.expectedRefundAmount)}입니다. 이
+            금액으로 반품을 승인합니다.
           </p>
           <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
             <li>
               귀책 {faultNameOf(pendingApproval.fault) ?? pendingApproval.fault} · 재고{' '}
               {pendingApproval.restock ? '되돌림' : '되돌리지 않음'} · 차감액{' '}
-              {formatMoney(pendingApproval.deductionAmount)}
+              {formatAdminMoney(pendingApproval.deductionAmount)}
             </li>
             <li>승인하면 바로 결제사에 환불을 요청합니다. 승인한 뒤에는 되돌릴 수 없습니다.</li>
           </ul>
@@ -512,7 +513,7 @@ export function ClaimReturnDecision({
           <dt className="text-muted-fg">재고</dt>
           <dd>{approval.restock ? '재고로 되돌림' : '되돌리지 않음'}</dd>
           <dt className="text-muted-fg">차감액</dt>
-          <dd>{formatMoney(approval.deduction)}</dd>
+          <dd>{formatAdminMoney(approval.deduction)}</dd>
           <dt className="text-muted-fg">환불액</dt>
           <dd>{refundLabel(claim.expectedRefund)}</dd>
           <dt className="text-muted-fg">승인 시각</dt>
@@ -560,11 +561,11 @@ function RefundBreakdown({
     <dl className="flex flex-col gap-2 rounded-md bg-muted p-4 text-sm">
       <div className="flex items-baseline justify-between gap-4">
         <dt className="text-muted-fg">정책 환불액{faultName && ` (${faultName})`}</dt>
-        <dd>{policy ? formatMoney(policy) : '—'}</dd>
+        <dd>{policy ? formatAdminMoney(policy) : '—'}</dd>
       </div>
       <div className="flex items-baseline justify-between gap-4">
         <dt className="text-muted-fg">차감액</dt>
-        <dd>{deduction ? `− ${formatMoney(deduction)}` : '—'}</dd>
+        <dd>{deduction ? `− ${formatAdminMoney(deduction)}` : '—'}</dd>
       </div>
       <div className="flex items-baseline justify-between gap-4 border-t border-border pt-2">
         <dt className="font-medium">환불 예정액</dt>
@@ -576,7 +577,7 @@ function RefundBreakdown({
               : 'text-lg font-semibold'
           }
         >
-          {refund ? formatMoney(refund) : '—'}
+          {refund ? formatAdminMoney(refund) : '—'}
         </dd>
       </div>
     </dl>

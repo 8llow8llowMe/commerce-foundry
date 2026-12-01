@@ -502,6 +502,25 @@ describe('ClaimReturnDecision', () => {
     expect(html).not.toContain('ORDER_');
   });
 
+  it('큰 USD 정책 환불액을 마지막 센트까지 정확히 표시한다', () => {
+    const html = render(
+      detail({
+        returnDecision: decision({
+          refundByFault: [
+            {
+              fault: fault('SELLER', '판매자 귀책'),
+              amount: { amount: Number.MAX_SAFE_INTEGER, currency: 'USD' },
+            },
+          ],
+        }),
+      }),
+      true,
+    );
+
+    expect(html).toContain('정책 환불액 $90,071,992,547,409.91');
+    expect(html).not.toContain('$90,071,992,547,409.90');
+  });
+
   it('정책 환불액이 0 이하인 귀책은 승인할 수 없다고 바로 알린다', () => {
     const html = render(
       detail({
