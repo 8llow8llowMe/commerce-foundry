@@ -717,6 +717,10 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 
 ### 상품 상세 (`/products/[productId]`, #418)
 
+- **고객 화면 열기 (#890)** — 서버에서 `STOREFRONT_ORIGIN`의 HTTP(S) 루트 주소와 상품 아이디를 확인한다. 고객 공개 상품의 `/products/{productId}`를 새 탭으로 연다.
+  설정한 전용 언어 호스트에서는 그 언어, 그 외 호스트에서는 스토어 기본 언어를 사용한다. 숨긴 상품·설정 누락·유효하지 않은 주소는 각각 안내한다.
+  공개된 판매 종료 상품은 고객 화면 링크와 주문 불가 안내를 함께 표시한다.
+
 - 어드민 상품 상세 `GET /api/v1/admin/products/{productId}`(BE #394, `backend/docs/api-design-guide.md` 어드민 상품 상세) — 쓰기는 "기본 정보 수정"(`/edit`) · 섹션 수정(`/edit/{section}`, 아래) 화면과 맨 아래 "판매 중지 · 삭제"(아래)다.
 - **서버 컴포넌트에서 `serverFetch` 로 읽는다** — 상세 설명 HTML 을 서버에서 `sanitizeProductHtml`(`@cf/sanitize`, 스토어프론트 상세와 같은 허용 목록)로 거른 뒤 넣어야 해서다(`conventions.md` §2).
   어드민의 다른 화면은 클라이언트 `apiFetch` 지만 여기는 읽기만이라 재발급이 없는 어드민 세션에서도 차이가 없다. 실패하면 "다시 불러오기"(`router.refresh()`)다.
@@ -789,6 +793,9 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 - 투어는 기본 정보 수정(`product-edit-v1`)만 있다. 섹션 화면은 도움말(`상품 구역 수정`)만 있다.
 
 ### 상품 등록 (`/products/new`, #29 · BE #9 E1 · F2 · PR-B)
+
+- **숨김 등록 확인 (#890)** — 수동 등록은 숨김 기본값을 중립적인 안내로 표시한다. 검증을 통과한 숨김 제출만 확인창을 열며 처음에는 취소에 초점을 둔다.
+  취소나 Escape는 입력을 유지하고 등록 버튼에 초점을 돌려준다. 확인하면 기존 단일 등록 요청을 보낸다. AI 초안 적용은 기존 검증 본문 전달과 다음 단계를 사용한다.
 
 - `POST /api/v1/admin/products`(`backend/docs/api-design-guide.md` 어드민 상품 등록). 코드는 `lib/product/create.ts`(폼 · 조합 · 본문 · 미리 보는 검증) · `create-errors.ts`(실패 처리),
   화면은 `components/product/ProductCreateForm` · `OptionEditor` · `SkuTable` 이다. 목록 위 "상품 등록" 버튼과 시작 체크리스트의 상품 등록 업무(`PRODUCT_REGISTERED`)가 이 화면으로 온다.
