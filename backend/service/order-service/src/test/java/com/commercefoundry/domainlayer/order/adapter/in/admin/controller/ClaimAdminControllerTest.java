@@ -8,11 +8,17 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ManualRefundReconciliationAdminPresenter;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
 import com.commercefoundry.domainlayer.order.application.port.in.ClaimAdminUseCase;
+import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundReconciliationAdminQueryPort.Observation;
+import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundReconciliationAdminQueryPort;
+import com.commercefoundry.domainlayer.order.application.service.ManualRefundReconciliationAdminFacade;
+import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundReconciliationAdminProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
+import com.commercefoundry.domainlayer.order.domain.model.ManualRefundObservationReason;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -33,6 +39,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -44,8 +52,9 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
  * 어드민 클레임 조회 API 의 인가 계약 (#587) — 클레임 조회는 주문 업무라 {@code AdminAuthority.ORDER_READ} 다. 테스트 값은 모두 가짜다.
  * 슬라이스라 {@code *BeansConfig} 가 빠지므로 보안 구성을 직접 import 한다 ({@code security-guide.md} §5-3).
  */
-@WebMvcTest(ClaimAdminController.class)
-@Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class})
+@WebMvcTest({ClaimAdminController.class, ManualRefundReconciliationAdminController.class})
+@Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class, ManualRefundReconciliationAdminFacade.class,
+    ManualRefundReconciliationAdminProcessor.class, ManualRefundReconciliationAdminPresenter.class})
 class ClaimAdminControllerTest {
 
     private static final String PATH = "/api/v1/admin/claims";
@@ -55,6 +64,9 @@ class ClaimAdminControllerTest {
 
     @MockitoBean
     private ClaimAdminUseCase claimAdminUseCase;
+
+    @MockitoBean
+    private ManualRefundReconciliationAdminQueryPort reconciliationQuery;
 
     private static String bearer(MemberRole role) {
         return "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
@@ -408,5 +420,61 @@ class ClaimAdminControllerTest {
         assertThat(approval).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
         assertThat(rejection).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
         verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
+    void settlementReadersCanReadReconciliationObservations(MemberRole role) {
+        Instant observed = Instant.parse("2026-12-01T00:00:00Z");
+        given(reconciliationQuery.findVisible(0, 20)).willReturn(new PageImpl<>(List.of(new Observation(
+            9007199254740993L, 9007199254740994L, null, ManualRefundObservationReason.CORRELATION_ERROR, observed, observed
+        ))));
+        var result = listReconciliation(role);
+        assertThat(result).hasStatusOk();
+        assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0]").asMap()
+            .containsOnlyKeys("claimId", "paymentId", "orderId", "reason", "firstObservedAt", "lastObservedAt");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].claimId").isEqualTo("9007199254740993");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].paymentId").isEqualTo("9007199254740994");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].orderId").isNull();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].reason.code").isEqualTo("CORRELATION_ERROR");
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF", "CUSTOMER"})
+    void operatorsWithoutSettlementReadCannotReadReconciliationObservations(MemberRole role) {
+        SecurityEnvelopeAssertions.assertEnvelope(listReconciliation(role).getResponse(), SecurityErrorCode.FORBIDDEN);
+        verifyNoInteractions(reconciliationQuery);
+    }
+
+    @Test
+    void anonymousCannotReadReconciliationObservations() {
+        assertThat(mvc.get().uri(PATH + "/manual-refund-reconciliations").exchange()).hasStatus(HttpStatus.UNAUTHORIZED);
+        verifyNoInteractions(reconciliationQuery);
+    }
+
+    @Test
+    void rejectsReconciliationOffsetOverflowBeforeQuery() {
+        var result = mvc.get().uri(PATH + "/manual-refund-reconciliations").param("page", String.valueOf(Integer.MAX_VALUE))
+            .param("size", "2").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.OWNER)).exchange();
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].code").isEqualTo("ORDER_167");
+        verifyNoInteractions(reconciliationQuery);
+    }
+
+    @Test
+    void unavailableReconciliationReadDoesNotLookLikeEmptyListOrLeakCause() throws Exception {
+        given(reconciliationQuery.findVisible(0, 20))
+            .willThrow(new DataAccessResourceFailureException("synthetic-private-order-detail"));
+        var result = listReconciliation(MemberRole.OWNER);
+        assertThat(result).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_064");
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        assertThat(result.getResponse().getContentAsString()).doesNotContain("synthetic-private-order-detail");
+    }
+
+    private MvcTestResult listReconciliation(MemberRole role) {
+        return mvc.get().uri(PATH + "/manual-refund-reconciliations").header(HttpHeaders.AUTHORIZATION, bearer(role)).exchange();
     }
 }
