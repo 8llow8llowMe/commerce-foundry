@@ -29,11 +29,17 @@ public interface JobRepository extends JpaRepository<JobEntity, Long> {
     /** 같은 종류 · 같은 멱등 키의 작업 — 끝난 작업의 {@code dedup_key} 도 포함한다. {@code idx_job_type_dedup_key}. */
     boolean existsByTypeAndDedupKey(String type, String dedupKey);
 
-    /** 허용된 등록 종류만 DB에서 거른 뒤 페이지·count를 계산한다. */
-    Page<JobEntity> findAllByTypeInOrderByIdDesc(Set<String> types, Pageable pageable);
+    String REQUESTER_SCOPE = "(j.type <> :requesterOnlyType or j.requestedByMemberId = :adminMemberId)";
 
-    /** 상태와 허용된 등록 종류를 함께 적용한다. */
-    Page<JobEntity> findAllByStatusAndTypeInOrderByIdDesc(JobStatus status, Set<String> types, Pageable pageable);
+    /** 허용된 종류와 요청자 범위는 목록·count 양쪽에 적용한다. */
+    @Query("select j from JobEntity j where j.type in :types and " + REQUESTER_SCOPE + " order by j.id desc")
+    Page<JobEntity> findVisiblePage(Set<String> types, String requesterOnlyType, long adminMemberId, Pageable pageable);
+
+    @Query("select j from JobEntity j where j.status = :status and j.type in :types and " + REQUESTER_SCOPE + " order by j.id desc")
+    Page<JobEntity> findVisiblePageByStatus(JobStatus status, Set<String> types, String requesterOnlyType, long adminMemberId, Pageable pageable);
+
+    @Query("select j from JobEntity j where j.id = :jobId and " + REQUESTER_SCOPE)
+    Optional<JobEntity> findVisibleById(long jobId, String requesterOnlyType, long adminMemberId);
 
     /** lease 가 만료된 RUNNING(워커가 죽었다)의 첫 배치 — {@code idx_job_status_lease_expires_at}. 오래 만료된 것부터. */
     @Query("""

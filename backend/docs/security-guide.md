@@ -351,7 +351,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
   발송 · 예약 API 를 만들 때 권한을 따로 정한다.
 - **백그라운드 작업은 `REPORT_READ` / `REPORT_MANAGE`** 로 진입을 제한한다. 목록·상세·결과 다운로드는 `JobHandler.permission()`에 선언한
   종류별 READ 권한을 추가로 확인한다(#639). 미등록 종류와 권한 없는 종류는 목록에서 숨기고 상세·다운로드는 404다. 아래 종류별 조회 규칙을 따른다.
-  취소는 기존 `REPORT_MANAGE` 계약을 유지한다.
+  취소는 기존 `REPORT_MANAGE` 계약을 유지한다. `REORDER_EXPLANATION`은 목록·총건수·상세·취소·다운로드가 모두 요청자 본인 범위다(#815 P2b).
+  운영자 식별자는 access 토큰에서 읽는다. 다른 요청자의 작업과 요청자가 없는 작업은 상세·취소·다운로드에서 404 `JOB_001`이다.
 - 법적 문서 · 상점 공개 정보는 공개 사업자 정보와 약관이라 조회도 `SETTINGS_READ`(대표만)다.
 - **상단 메뉴(#599)** 도 같은 `SETTINGS_*` 다. 공개 `GET /api/v1/store/navigation?locale=ko|en` 은 `@PreAuthorize("permitAll()")`(익명 · 고객 토큰 모두 200)이며
   **게시본만** 내린다 — 초안 · 숨김 항목과 그 하위 · 편집용 key · 버전 · 작성자는 공개 응답에 없다. 미등록 · 미게시는 404 `STORE_NAV_001` 이다.

@@ -104,8 +104,8 @@ class JobAdminFacadeTest {
         queued(3L, "SETTLEMENT");
         queued(4L, "UNKNOWN_HISTORY");
 
-        PageResponse<JobAdminItem> all = facade().getJobs(new JobAdminSearchCommand(null, null, 0, 2), AdminPermission.grantedTo(MemberRole.OWNER));
-        PageResponse<JobAdminItem> queuedReports = facade().getJobs(new JobAdminSearchCommand(JobStatusFilter.QUEUED, REPORT, 0, 20), AdminPermission.grantedTo(MemberRole.OWNER));
+        PageResponse<JobAdminItem> all = facade().getJobs(new JobAdminSearchCommand(null, null, 0, 2), ADMIN, AdminPermission.grantedTo(MemberRole.OWNER));
+        PageResponse<JobAdminItem> queuedReports = facade().getJobs(new JobAdminSearchCommand(JobStatusFilter.QUEUED, REPORT, 0, 20), ADMIN, AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(all.contents()).extracting(JobAdminItem::jobId).containsExactly("3", "2");
         assertThat(all.totalElements()).isEqualTo(3);
@@ -125,12 +125,12 @@ class JobAdminFacadeTest {
         failFinally(2L, Job.RUN_TIMEOUT);
         failFinally(3L, "UNKNOWN_FAILURE");
 
-        JobAdminResponse handlerCode = facade().getJob(1L, AdminPermission.grantedTo(MemberRole.OWNER));
+        JobAdminResponse handlerCode = facade().getJob(1L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER));
         assertThat(handlerCode.status().code()).isEqualTo("FAILED");
         assertThat(handlerCode.notice()).isEqualTo("조회 기간을 확인해 주세요.");
         assertThat(handlerCode.cancellable()).isFalse();
-        assertThat(facade().getJob(2L, AdminPermission.grantedTo(MemberRole.OWNER)).notice()).isEqualTo("작업이 너무 오래 걸려 중단했습니다. 범위를 줄여 다시 요청해 주세요.");
-        assertThat(facade().getJob(3L, AdminPermission.grantedTo(MemberRole.OWNER)).notice()).startsWith("작업을 끝내지 못했습니다.");
+        assertThat(facade().getJob(2L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER)).notice()).isEqualTo("작업이 너무 오래 걸려 중단했습니다. 범위를 줄여 다시 요청해 주세요.");
+        assertThat(facade().getJob(3L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER)).notice()).startsWith("작업을 끝내지 못했습니다.");
         assertThat(handlerCode.toString()).doesNotContain("내부 진단 원문", "INVALID_PERIOD");
     }
 
@@ -139,7 +139,7 @@ class JobAdminFacadeTest {
     void retryWaitingNotice() {
         repository.overwrite(running(1L, REPORT).fail("UPSTREAM_DOWN", "내부 진단 원문", true, NOW, RETRY));
 
-        JobAdminResponse response = facade().getJob(1L, AdminPermission.grantedTo(MemberRole.OWNER));
+        JobAdminResponse response = facade().getJob(1L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(response.status().code()).isEqualTo("QUEUED");
         assertThat(response.notice()).isEqualTo("일시적인 오류로 잠시 뒤 다시 시도합니다.");
@@ -149,7 +149,7 @@ class JobAdminFacadeTest {
     @Test
     @DisplayName("없는 작업 상세는 404(JOB_001)다")
     void notFound() {
-        assertThatThrownBy(() -> facade().getJob(404L, AdminPermission.grantedTo(MemberRole.OWNER)))
+        assertThatThrownBy(() -> facade().getJob(404L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER)))
             .isInstanceOfSatisfying(JobException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
     }
 
@@ -274,7 +274,7 @@ class JobAdminFacadeTest {
         RuntimeException failure = new IllegalStateException("synthetic response lookup failure");
         repository = new InMemoryJobRepositoryPort() {
             @Override
-            public Optional<JobSummaryQueryResult> findSummary(long jobId) {
+            public Optional<JobSummaryQueryResult> findVisibleSummary(long jobId, long adminMemberId) {
                 throw failure;
             }
         };
@@ -297,26 +297,26 @@ class JobAdminFacadeTest {
         queued(4L, "UNKNOWN_HISTORY");
         var manager = AdminPermission.grantedTo(MemberRole.MANAGER);
         var owner = AdminPermission.grantedTo(MemberRole.OWNER);
-        var first = facade().getJobs(new JobAdminSearchCommand(null, null, 0, 1), manager);
+        var first = facade().getJobs(new JobAdminSearchCommand(null, null, 0, 1), ADMIN, manager);
         assertThat(first.contents()).extracting(JobAdminItem::jobId).containsExactly("3");
         assertThat(first.totalElements()).isEqualTo(2);
         assertThat(first.totalPages()).isEqualTo(2);
-        assertThat(facade().getJobs(new JobAdminSearchCommand(null, null, 1, 1), manager).contents())
+        assertThat(facade().getJobs(new JobAdminSearchCommand(null, null, 1, 1), ADMIN, manager).contents())
             .extracting(JobAdminItem::jobId).containsExactly("1");
-        assertThat(facade().getJobs(new JobAdminSearchCommand(null, null, 0, 1), owner).totalElements()).isEqualTo(3);
-        assertThat(facade().getJobs(new JobAdminSearchCommand(null, "SETTLEMENT", 0, 1), manager).totalElements()).isZero();
-        assertThat(facade().getJobs(new JobAdminSearchCommand(null, "UNKNOWN_HISTORY", 0, 1), owner).totalElements()).isZero();
-        assertThat(facade().getJobs(new JobAdminSearchCommand(null, null, 0, 1), java.util.Set.of()).totalElements()).isZero();
+        assertThat(facade().getJobs(new JobAdminSearchCommand(null, null, 0, 1), ADMIN, owner).totalElements()).isEqualTo(3);
+        assertThat(facade().getJobs(new JobAdminSearchCommand(null, "SETTLEMENT", 0, 1), ADMIN, manager).totalElements()).isZero();
+        assertThat(facade().getJobs(new JobAdminSearchCommand(null, "UNKNOWN_HISTORY", 0, 1), ADMIN, owner).totalElements()).isZero();
+        assertThat(facade().getJobs(new JobAdminSearchCommand(null, null, 0, 1), ADMIN, java.util.Set.of()).totalElements()).isZero();
     }
 
     @Test
     void unreadableAndUnregisteredDetailsAreNotFound() {
         queued(1L, "SETTLEMENT");
         queued(2L, "UNKNOWN_HISTORY");
-        assertThat(facade().getJob(1L, AdminPermission.grantedTo(MemberRole.OWNER)).jobId()).isEqualTo("1");
-        assertThatThrownBy(() -> facade().getJob(1L, AdminPermission.grantedTo(MemberRole.MANAGER)))
+        assertThat(facade().getJob(1L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER)).jobId()).isEqualTo("1");
+        assertThatThrownBy(() -> facade().getJob(1L, ADMIN, AdminPermission.grantedTo(MemberRole.MANAGER)))
             .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
-        assertThatThrownBy(() -> facade().getJob(2L, AdminPermission.grantedTo(MemberRole.OWNER)))
+        assertThatThrownBy(() -> facade().getJob(2L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER)))
             .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
     }
 

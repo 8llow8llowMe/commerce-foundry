@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPor
 import com.commercefoundry.domainlayer.job.application.port.out.query.ExpiredJobLeaseQueryResult;
 import com.commercefoundry.domainlayer.job.application.port.out.query.JobSummaryQueryResult;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import java.time.Instant;
@@ -41,22 +42,23 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
         return jobRepository.findById(jobId).map(jobMapper::toDomain);
     }
 
-    /** 허용된 등록 종류를 DB 조건에 포함한다. 페이지와 count 모두 같은 조건을 적용한다. */
+    /** 권한으로 허용된 종류와 요청자 범위를 DB에서 함께 거른다. */
     @Override
-    public Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, int page, int size) {
+    public Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, long adminMemberId, int page, int size) {
         PageRequest pageable = PageRequest.of(page, size);
         if (types.isEmpty()) {
             return Page.empty(pageable);
         }
         Page<JobEntity> jobs = status == null
-            ? jobRepository.findAllByTypeInOrderByIdDesc(types, pageable)
-            : jobRepository.findAllByStatusAndTypeInOrderByIdDesc(status, types, pageable);
+            ? jobRepository.findVisiblePage(types, JobRequesterAccess.REORDER_EXPLANATION, adminMemberId, pageable)
+            : jobRepository.findVisiblePageByStatus(status, types, JobRequesterAccess.REORDER_EXPLANATION, adminMemberId, pageable);
         return jobs.map(JobRepositoryAdapter::toSummary);
     }
 
     @Override
-    public Optional<JobSummaryQueryResult> findSummary(long jobId) {
-        return jobRepository.findById(jobId).map(JobRepositoryAdapter::toSummary);
+    public Optional<JobSummaryQueryResult> findVisibleSummary(long jobId, long adminMemberId) {
+        return jobRepository.findVisibleById(jobId, JobRequesterAccess.REORDER_EXPLANATION, adminMemberId)
+            .map(JobRepositoryAdapter::toSummary);
     }
 
     /** 요청 시각은 행의 생성 시각(감사 칸)이다 — 도메인 {@code Job} 에는 없다. */

@@ -141,31 +141,31 @@ class JobPersistenceAdapterTest {
         jobRepositoryPort.insert(queued(35L, "UNKNOWN_HISTORY", 0, NOW, null));
         entityManager.clear();
 
-        Page<JobSummaryQueryResult> all = jobRepositoryPort.findSummaryPage(null, Set.of("REPORT", "OTHER"), 0, 3);
+        Page<JobSummaryQueryResult> all = jobRepositoryPort.findSummaryPage(null, Set.of("REPORT", "OTHER"), 7L, 0, 3);
 
         assertThat(all.getContent()).extracting(JobSummaryQueryResult::jobId).containsExactly(34L, 33L, 32L);
         assertThat(all.getContent()).allSatisfy(summary -> assertThat(summary.requestedAt()).isNotNull());
         assertThat(all.getTotalElements()).isEqualTo(4);
-        assertThat(jobRepositoryPort.findSummaryPage(JobStatus.QUEUED, Set.of("REPORT", "OTHER"), 0, 10).getContent())
+        assertThat(jobRepositoryPort.findSummaryPage(JobStatus.QUEUED, Set.of("REPORT", "OTHER"), 7L, 0, 10).getContent())
             .extracting(JobSummaryQueryResult::jobId).containsExactly(34L, 32L, 31L);
-        assertThat(jobRepositoryPort.findSummaryPage(null, Set.of("REPORT"), 0, 10).getContent())
+        assertThat(jobRepositoryPort.findSummaryPage(null, Set.of("REPORT"), 7L, 0, 10).getContent())
             .extracting(JobSummaryQueryResult::jobId).containsExactly(34L, 33L, 31L);
-        assertThat(jobRepositoryPort.findSummaryPage(JobStatus.RUNNING, Set.of("REPORT"), 0, 10).getContent())
+        assertThat(jobRepositoryPort.findSummaryPage(JobStatus.RUNNING, Set.of("REPORT"), 7L, 0, 10).getContent())
             .extracting(JobSummaryQueryResult::jobId).containsExactly(33L);
-        assertThat(jobRepositoryPort.findSummary(33L)).hasValueSatisfying(summary -> assertThat(summary.status()).isEqualTo(JobStatus.RUNNING));
-        Page<JobSummaryQueryResult> beyond = jobRepositoryPort.findSummaryPage(null, Set.of("REPORT", "OTHER"), 5, 3);
+        assertThat(jobRepositoryPort.findVisibleSummary(33L, 7L)).hasValueSatisfying(summary -> assertThat(summary.status()).isEqualTo(JobStatus.RUNNING));
+        Page<JobSummaryQueryResult> beyond = jobRepositoryPort.findSummaryPage(null, Set.of("REPORT", "OTHER"), 7L, 5, 3);
         assertThat(beyond.getContent()).isEmpty();
         assertThat(beyond.getTotalElements()).isEqualTo(4);
-        Page<JobSummaryQueryResult> reports = jobRepositoryPort.findSummaryPage(null, Set.of("REPORT"), 0, 2);
+        Page<JobSummaryQueryResult> reports = jobRepositoryPort.findSummaryPage(null, Set.of("REPORT"), 7L, 0, 2);
         assertThat(reports.getContent()).extracting(JobSummaryQueryResult::jobId).containsExactly(34L, 33L);
         assertThat(reports.getTotalElements()).isEqualTo(3);
         assertThat(reports.getTotalPages()).isEqualTo(2);
-        assertThat(jobRepositoryPort.findSummaryPage(null, Set.of("REPORT"), 1, 2).getContent())
+        assertThat(jobRepositoryPort.findSummaryPage(null, Set.of("REPORT"), 7L, 1, 2).getContent())
             .extracting(JobSummaryQueryResult::jobId).containsExactly(31L);
-        var queuedReports = jobRepositoryPort.findSummaryPage(JobStatus.QUEUED, Set.of("REPORT"), 0, 1);
+        var queuedReports = jobRepositoryPort.findSummaryPage(JobStatus.QUEUED, Set.of("REPORT"), 7L, 0, 1);
         assertThat(queuedReports.getTotalElements()).isEqualTo(2);
         assertThat(queuedReports.getContent()).extracting(JobSummaryQueryResult::jobId).containsExactly(34L);
-        assertThat(jobRepositoryPort.findSummaryPage(null, Set.of(), 0, 2).getTotalElements()).isZero();
+        assertThat(jobRepositoryPort.findSummaryPage(null, Set.of(), 7L, 0, 2).getTotalElements()).isZero();
 
     }
 

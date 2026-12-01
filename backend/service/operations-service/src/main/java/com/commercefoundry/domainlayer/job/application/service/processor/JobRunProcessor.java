@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.job.application.model.PreparedJobResultFi
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.job.domain.model.JobTransitionException;
 import com.commercefoundry.global.properties.JobProperties;
@@ -135,7 +136,9 @@ public class JobRunProcessor {
     @Transactional
     public Job requestCancel(long jobId, Long memberId) {
         Instant now = clock.instant();
-        Job job = jobRepositoryPort.findById(jobId).orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));
+        Job job = jobRepositoryPort.findById(jobId)
+            .filter(found -> JobRequesterAccess.isVisibleTo(found.type(), found.requestedByMemberId(), memberId))
+            .orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));
         Job requested;
         try {
             requested = job.requestCancel(memberId, now);
