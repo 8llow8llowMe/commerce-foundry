@@ -31,7 +31,7 @@ public class MarketingConsentInternalController {
         return ResponseEntity.ok(Response.success(marketingConsentInternalUseCase.query(request.memberIds())));
     }
 
-    /** 수신 동의 재확인 대상 (#230 C2) — 회원 아이디 · 동의 시각만 낸다(연락처 · 이름 없음). 안내 발송은 operations C3. */
+    /** 수신 동의 재확인 대상 — 회원 아이디와 최신 동의 또는 재확인 응답 시각만 낸다. 안내 발송은 operations가 맡는다. */
     @PreAuthorize("hasAuthority('SERVICE_operations-service')")
     @PostMapping("/reconfirm-targets")
     public ResponseEntity<Response<MarketingReconfirmTargetsInternalResponse>> reconfirmTargets(

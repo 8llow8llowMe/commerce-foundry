@@ -60,8 +60,11 @@ public class MemberAgreementEntity implements Persistable<Long> {
     private String termsVersion;
 
     @CreatedDate
-    @Column(name = "created_at", nullable = false, updatable = false, comment = "동의 · 철회 시각")
+    @Column(name = "created_at", nullable = false, updatable = false, comment = "동의 · 철회 · 재확인 응답 시각")
     private Instant createdAt;
+
+    @Column(name = "reconfirmed", comment = "수신 동의 재확인 응답이면 true")
+    private Boolean reconfirmed;
 
     /** 감사 시각은 persist 때 채워진다 — 비어 있으면 아직 저장하지 않은 행이다. */
     @Override

@@ -21,6 +21,7 @@ import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSourc
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.properties.AgreementProperties;
+import com.commercefoundry.global.properties.MarketingConsentProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import java.util.List;
@@ -60,7 +61,7 @@ class MemberProfileProcessorTest {
         // #230 C2: 마케팅 동의 규칙을 동의 화면과 같은 Processor 로 돌린다 — 아래 기존 단언은 그대로다(회귀 없음)
         processor = new MemberProfileProcessor(memberRepositoryPort,
             new MarketingConsentProcessor(memberRepositoryPort, memberAgreementRepositoryPort, snowflakeIdGenerator, AGREEMENT_PROPERTIES, java.time.Clock.systemUTC(),
-                marketingConsentEventPort));
+                marketingConsentEventPort, new MarketingConsentProperties(null)));
     }
 
     @Nested

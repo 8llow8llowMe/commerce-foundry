@@ -19,6 +19,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -69,5 +70,17 @@ public class MemberWebController {
         @Parameter(hidden = true) @AuthenticationPrincipal MemberPrincipal member, @Valid @RequestBody MarketingConsentUpdateRequest request
     ) {
         return ResponseEntity.ok().body(Response.success(memberWebUseCase.updateMyMarketingConsent(member.memberId(), request.toCommand())));
+    }
+
+    @Operation(
+        summary = "광고성 정보 수신 동의 재확인",
+        description = "재확인 주기가 지난 본인의 수신 동의를 계속 유지한다. 동의가 없거나 주기가 지나지 않았으면 이력 추가 없이 성공한다. "
+            + "다른 요청이 먼저 회원 정보를 바꾸면 409(AUTH_004)다."
+    )
+    @PreAuthorize("hasRole('CUSTOMER')")
+    @PostMapping("/marketing-consent/reconfirmations")
+    public ResponseEntity<Response<Void>> reconfirmMyMarketingConsent(@Parameter(hidden = true) @AuthenticationPrincipal MemberPrincipal member) {
+        memberWebUseCase.reconfirmMyMarketingConsent(member.memberId());
+        return ResponseEntity.ok(Response.success());
     }
 }

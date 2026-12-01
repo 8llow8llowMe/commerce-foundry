@@ -59,4 +59,10 @@ public class MemberWebFacade implements MemberWebUseCase {
         com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand command) {
         return memberWebPresenter.toMarketingConsentResponse(marketingConsentProcessor.update(memberId, command));
     }
+
+    @Override
+    @Transactional
+    public void reconfirmMyMarketingConsent(long memberId) {
+        marketingConsentProcessor.reconfirm(memberId);
+    }
 }

@@ -366,6 +366,17 @@ class MemberWebControllerTest {
         }
     }
 
+    @Test
+    @DisplayName("재확인은 요청 본문 없이 토큰의 회원 ID로 처리하고 성공 봉투를 반환한다")
+    void reconfirmMyMarketingConsent() {
+        MvcTestResult result = mvc.post().uri(ME + "/marketing-consent/reconfirmations").header(HttpHeaders.AUTHORIZATION, bearer()).exchange();
+
+        assertThat(result).hasStatus(HttpStatus.OK);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(true);
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        verify(memberWebUseCase).reconfirmMyMarketingConsent(MEMBER_ID);
+    }
+
     private static void assertValidationError(MvcTestResult result, String code, String field) {
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(false);

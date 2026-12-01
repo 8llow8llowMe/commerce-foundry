@@ -1,24 +1,39 @@
 package com.commercefoundry.domainlayer.member.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberAgreementEntity;
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberEntity;
 import com.commercefoundry.domainlayer.member.adapter.in.internal.dto.response.MarketingConsentInternalResponse;
+import com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand;
+import com.commercefoundry.domainlayer.member.application.mapper.MemberAgreementMapperImpl;
+import com.commercefoundry.domainlayer.member.application.mapper.MemberMapperImpl;
 import com.commercefoundry.domainlayer.member.application.port.in.MarketingConsentInternalUseCase;
+import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentQueryPort;
+import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.service.processor.MarketingConsentProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
+import com.commercefoundry.global.properties.AgreementProperties;
+import com.commercefoundry.global.properties.MarketingConsentProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.stream.LongStream;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,6 +57,18 @@ abstract class MarketingConsentQueryContract {
 
     @Autowired
     MarketingConsentQueryPort queryPort;
+
+    @Autowired
+    MemberRepositoryPort memberRepository;
+
+    @Autowired
+    MemberAgreementRepositoryPort agreementRepository;
+
+    @Autowired
+    MarketingConsentProperties marketingConsentProperties;
+
+    @Autowired
+    Clock clock;
 
     @Test
     void laterTimeWinsEvenWithLowerIdAndOtherAgreementTypesDoNotAffectIt() {
@@ -177,6 +204,53 @@ abstract class MarketingConsentQueryContract {
             .containsExactly("memberId", "agreedAt");
     }
 
+    @Test
+    void reconfirmedConsentIsExcludedUntilTheNextCycleAndWithdrawalStillWins() {
+        long memberId = 1L;
+        Instant old = Instant.parse("2020-01-01T00:00:00Z");
+        member(memberId, MemberRole.CUSTOMER, null);
+        agreement(100L, memberId, true, old, AgreementType.MARKETING);
+        entityManager.clear();
+        assertThat(useCase.reconfirmTargets(0L, 10).members()).extracting(target -> target.memberId()).containsExactly("1");
+        assertThat(agreementRepository.findLatest(memberId, AgreementType.MARKETING).orElseThrow().reconfirmed()).isNull();
+
+        var events = mock(MarketingConsentEventPort.class);
+        var versions = new AgreementProperties.Versions("tos-v1", "privacy-v1", "marketing-v2");
+        var processor = new MarketingConsentProcessor(memberRepository, agreementRepository, new SnowflakeIdGenerator(1, 1),
+            new AgreementProperties(versions), clock, events, marketingConsentProperties);
+
+        processor.reconfirm(memberId);
+        entityManager.flush();
+        entityManager.clear();
+        var response = agreementRepository.findLatest(memberId, AgreementType.MARKETING).orElseThrow();
+        assertThat(response.agreed()).isTrue();
+        assertThat(response.reconfirmed()).isTrue();
+        assertThat(response.termsVersion()).isEqualTo("test-v1");
+        assertThat(response.createdAt()).isAfter(old);
+        assertThat(useCase.reconfirmTargets(0L, 10).members()).isEmpty();
+
+        processor.reconfirm(memberId);
+        verifyNoInteractions(events);
+        assertThat(agreementRepository.findLatest(memberId, AgreementType.MARKETING)).contains(response);
+        assertThat(jdbc.queryForObject("select count(*) from auth.member_agreement where member_id = ?", Long.class, memberId)).isEqualTo(2L);
+
+        assertThat(queryPort.findReconfirmTargets(response.createdAt(), 0L, 10).targets()).isEmpty();
+        Instant afterNextCycle = response.createdAt().atZone(ZoneOffset.UTC).plus(marketingConsentProperties.reconfirmPeriod()).plusDays(1).toInstant();
+        Instant laterCutoff = marketingConsentProperties.reconfirmCutoff(afterNextCycle);
+        assertThat(queryPort.findReconfirmTargets(laterCutoff, 0L, 10).targets())
+            .singleElement().satisfies(target -> {
+                assertThat(target.memberId()).isEqualTo(memberId);
+                assertThat(target.agreedAt()).isEqualTo(response.createdAt());
+            });
+
+        processor.update(memberId, new MarketingConsentUpdateCommand(false, false));
+        entityManager.flush();
+        entityManager.clear();
+        processor.reconfirm(memberId);
+        assertThat(queryPort.findReconfirmTargets(laterCutoff, 0L, 10).targets()).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from auth.member_agreement where member_id = ?", Long.class, memberId)).isEqualTo(3L);
+    }
+
     private MarketingConsentInternalResponse query(Long... ids) {
         entityManager.flush();
         entityManager.clear();
@@ -200,15 +274,16 @@ abstract class MarketingConsentQueryContract {
 
     /** 조회 Processor 가 받는 재확인 주기(기본 2년) · 시계 — 슬라이스 컨텍스트에는 서비스 설정 빈이 없다 (#230 C2). */
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @Import({MemberRepositoryAdapter.class, MemberAgreementRepositoryAdapter.class, MemberMapperImpl.class, MemberAgreementMapperImpl.class})
     static class ConsentQueryBeans {
         @org.springframework.context.annotation.Bean
-        com.commercefoundry.global.properties.MarketingConsentProperties marketingConsentProperties() {
-            return new com.commercefoundry.global.properties.MarketingConsentProperties(null);
+        MarketingConsentProperties marketingConsentProperties() {
+            return new MarketingConsentProperties(null);
         }
 
         @org.springframework.context.annotation.Bean
-        java.time.Clock clock() {
-            return java.time.Clock.systemUTC();
+        Clock clock() {
+            return Clock.systemUTC();
         }
     }
 }

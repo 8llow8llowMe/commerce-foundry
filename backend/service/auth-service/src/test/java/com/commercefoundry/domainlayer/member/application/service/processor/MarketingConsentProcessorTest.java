@@ -4,10 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
@@ -22,6 +24,7 @@ import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSourc
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.properties.AgreementProperties;
+import com.commercefoundry.global.properties.MarketingConsentProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import java.time.Clock;
@@ -37,6 +40,7 @@ class MarketingConsentProcessorTest {
 
     private static final long MEMBER_ID = 7L;
     private static final Instant NOW = Instant.parse("2026-11-29T03:00:00Z");
+    private static final Instant CUTOFF = Instant.parse("2024-11-29T03:00:00Z");
     private static final Member MEMBER = new Member(MEMBER_ID, "customer@example.com", "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 2L, null);
 
     private final MemberRepositoryPort members = mock(MemberRepositoryPort.class);
@@ -44,7 +48,8 @@ class MarketingConsentProcessorTest {
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
     private final MarketingConsentEventPort events = mock(MarketingConsentEventPort.class);
     private final MarketingConsentProcessor processor = new MarketingConsentProcessor(members, agreements, ids,
-        new AgreementProperties(new AgreementProperties.Versions("tos", "privacy", "marketing-v2")), Clock.fixed(NOW, ZoneOffset.UTC), events);
+        new AgreementProperties(new AgreementProperties.Versions("tos", "privacy", "marketing-v2")), Clock.fixed(NOW, ZoneOffset.UTC), events,
+        new MarketingConsentProperties(null));
 
     private void stored(boolean marketing, boolean night) {
         given(members.findById(MEMBER_ID)).willReturn(Optional.of(MEMBER));
@@ -102,9 +107,72 @@ class MarketingConsentProcessorTest {
             .isInstanceOfSatisfying(MemberException.class, e -> assertThat(e.getErrorCode()).isEqualTo(MemberErrorCode.NOT_FOUND_MEMBER));
 
         stored(false, false);
-        org.mockito.BDDMockito.willThrow(new MemberException(MemberErrorCode.MEMBER_UPDATE_CONFLICT)).given(members).incrementVersion(MEMBER);
+        willThrow(new MemberException(MemberErrorCode.MEMBER_UPDATE_CONFLICT)).given(members).incrementVersion(MEMBER);
         assertThatThrownBy(() -> processor.update(MEMBER_ID, new MarketingConsentUpdateCommand(true, false))).isInstanceOf(MemberException.class);
         verify(agreements, never()).appendAll(any());
         verify(events, never()).changed(any(), any());
+    }
+
+    @Test
+    @DisplayName("기한이 지난 동의에 응답하면 기존 약관 버전으로 재확인 이력만 추가한다")
+    void reconfirmAppendsAnExplicitResponseAfterVersionCheck() {
+        given(members.findById(MEMBER_ID)).willReturn(Optional.of(MEMBER));
+        given(agreements.findLatest(MEMBER_ID, AgreementType.MARKETING))
+            .willReturn(Optional.of(new MemberAgreement(1L, MEMBER_ID, AgreementType.MARKETING, true, "v1", CUTOFF.minusSeconds(1), null)));
+        given(ids.generateId()).willReturn(11L);
+
+        processor.reconfirm(MEMBER_ID);
+
+        var order = inOrder(members, agreements);
+        order.verify(members).incrementVersion(MEMBER);
+        order.verify(agreements).appendAll(List.of(new MemberAgreement(11L, MEMBER_ID, AgreementType.MARKETING, true, "v1", null, true)));
+        verify(agreements, never()).findLatest(MEMBER_ID, AgreementType.MARKETING_NIGHT);
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    @DisplayName("이력이 없거나 철회했거나 재확인 주기 경계에 있으면 추가하지 않는다")
+    void reconfirmDoesNothingWithoutCurrentAndOverdueConsent() {
+        given(members.findById(MEMBER_ID)).willReturn(Optional.of(MEMBER));
+        given(agreements.findLatest(MEMBER_ID, AgreementType.MARKETING))
+            .willReturn(Optional.empty())
+            .willReturn(Optional.of(new MemberAgreement(1L, MEMBER_ID, AgreementType.MARKETING, false, "v1", CUTOFF.minusSeconds(1), null)))
+            .willReturn(Optional.of(new MemberAgreement(2L, MEMBER_ID, AgreementType.MARKETING, true, "v1", CUTOFF, true)));
+
+        processor.reconfirm(MEMBER_ID);
+        processor.reconfirm(MEMBER_ID);
+        processor.reconfirm(MEMBER_ID);
+
+        verify(members, never()).incrementVersion(any());
+        verify(agreements, never()).appendAll(any());
+        verifyNoInteractions(ids, events);
+    }
+
+    @Test
+    @DisplayName("재확인 전에 실제 활성 고객 계정인지 확인한다")
+    void reconfirmRequiresAnActiveCustomer() {
+        Member operator = Member.restore(MEMBER_ID, MEMBER.email(), MEMBER.passwordHash(), MEMBER.name(), null, MemberRole.ADMIN, 2L, null);
+        Member inactive = Member.restore(MEMBER_ID, MEMBER.email(), MEMBER.passwordHash(), MEMBER.name(), null, MemberRole.CUSTOMER, 2L, NOW);
+        given(members.findById(MEMBER_ID)).willReturn(Optional.empty()).willReturn(Optional.of(operator)).willReturn(Optional.of(inactive));
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            assertThatThrownBy(() -> processor.reconfirm(MEMBER_ID))
+                .isInstanceOfSatisfying(MemberException.class, e -> assertThat(e.getErrorCode()).isEqualTo(MemberErrorCode.NOT_FOUND_MEMBER));
+        }
+        verifyNoInteractions(agreements, ids, events);
+    }
+
+    @Test
+    @DisplayName("재확인이 동시 저장 충돌에서 지면 이력은 추가하지 않는다")
+    void reconfirmDoesNotAppendAfterLosingTheVersionCheck() {
+        given(members.findById(MEMBER_ID)).willReturn(Optional.of(MEMBER));
+        given(agreements.findLatest(MEMBER_ID, AgreementType.MARKETING))
+            .willReturn(Optional.of(new MemberAgreement(1L, MEMBER_ID, AgreementType.MARKETING, true, "v1", CUTOFF.minusSeconds(1), null)));
+        willThrow(new MemberException(MemberErrorCode.MEMBER_UPDATE_CONFLICT)).given(members).incrementVersion(MEMBER);
+
+        assertThatThrownBy(() -> processor.reconfirm(MEMBER_ID))
+            .isInstanceOfSatisfying(MemberException.class, e -> assertThat(e.getErrorCode()).isEqualTo(MemberErrorCode.MEMBER_UPDATE_CONFLICT));
+        verify(agreements, never()).appendAll(any());
+        verifyNoInteractions(ids, events);
     }
 }
