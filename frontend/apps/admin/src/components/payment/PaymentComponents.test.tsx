@@ -38,6 +38,16 @@ describe('PaymentTable', () => {
     expect(html).toContain('—');
   });
 
+  it('결제 확인 중 원금의 큰 USD 센트 값을 정확히 표시한다', () => {
+    const html = renderToStaticMarkup(
+      <PaymentTable
+        payments={[payment({ amount: { amount: Number.MAX_SAFE_INTEGER, currency: 'USD' } })]}
+      />,
+    );
+    expect(html).toContain('>결제 확인 중<');
+    expect(html).toContain('$90,071,992,547,409.91');
+  });
+
   it('수단 · USD 금액을 서버 값 그대로 보이고 사유가 없으면 그 줄을 뺀다', () => {
     const html = renderToStaticMarkup(
       <PaymentTable
@@ -58,6 +68,16 @@ describe('PaymentTable', () => {
     expect(html).not.toContain('사유:');
     expect(html).toContain('>수신<');
   });
+});
+
+it('안전 정수 밖의 USD를 큰 센트 표시 분기로 우회하지 않는다', () => {
+  expect(() =>
+    renderToStaticMarkup(
+      <PaymentTable
+        payments={[payment({ amount: { amount: Number.MAX_SAFE_INTEGER + 1, currency: 'USD' } })]}
+      />,
+    ),
+  ).toThrow(/최소 화폐 단위 정수/);
 });
 
 describe('orderSyncLabel', () => {

@@ -1,5 +1,6 @@
-import { formatMoney, type Money } from '@cf/api-client';
+import type { Money } from '@cf/api-client';
 import Link from 'next/link';
+import { formatAdminMoney } from '@/lib/admin-money';
 import { claimHref } from '@/lib/claim/query';
 import type { ClaimListItem } from '@/lib/claim/types';
 import { orderHref } from '@/lib/order/query';
@@ -12,8 +13,8 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 
 export const formatClaimTime = (value: string) => dateTime.format(new Date(value));
 
-/** 예상 환불액 — null 은 미산정(0원과 다르다). 서버 값을 `formatMoney` 로 표시만 한다 */
-export const refundLabel = (money: Money | null) => (money ? formatMoney(money) : '미산정');
+/** 예상 환불액 — null 은 미산정(0원과 다르다). 서버 값을 `formatAdminMoney` 로 표시만 한다 */
+export const refundLabel = (money: Money | null) => (money ? formatAdminMoney(money) : '미산정');
 
 /**
  * 클레임 표 — 접수 시각 · 클레임(상세 링크) · 주문(상세 링크) · 유형 · 상태 · 예상 환불액.

@@ -92,6 +92,19 @@ describe('ClaimDetailView', () => {
     expect(html).not.toContain('<button');
   });
 
+  it('환불 실패의 예상 환불액을 목록과 상세에서 큰 USD 센트까지 정확히 표시한다', () => {
+    const failed = detail({
+      status: { code: 'REFUND_FAILED', name: '환불 실패', description: '' },
+      expectedRefund: { amount: Number.MAX_SAFE_INTEGER, currency: 'USD' },
+    });
+    const listHtml = renderToStaticMarkup(<ClaimTable claims={[failed]} />);
+    const detailHtml = renderToStaticMarkup(<ClaimDetailView claim={failed} />);
+    expect(listHtml).toContain('>환불 실패<');
+    expect(listHtml).toContain('$90,071,992,547,409.91');
+    expect(detailHtml).toContain('>환불 실패<');
+    expect(detailHtml).toContain('$90,071,992,547,409.91');
+  });
+
   it('투어(#228 claim-detail-v2)의 필수 앵커 — 접수 내용 · 접수 항목 — 를 단다', () => {
     const html = renderToStaticMarkup(<ClaimDetailView claim={detail()} />);
     expect(html).toContain('data-tour="claim-summary"');
