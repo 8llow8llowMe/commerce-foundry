@@ -1,3 +1,4 @@
+import { configuredAttribution } from '@/lib/analytics/source-config';
 import { AnalyticsConsent } from './AnalyticsConsent';
 import { PageActivityTracker } from './PageActivityTracker';
 import { ProductViewTracker } from './ProductViewTracker';
@@ -10,12 +11,14 @@ import { ProductViewTracker } from './ProductViewTracker';
 
 /** 동의 배너와 페이지 활동 추적. 꺼져 있으면 그리지 않는다 */
 export function VisitAnalyticsConsent({ enabled }: { enabled: boolean }) {
-  return enabled ? (
+  if (!enabled) return null;
+  const catalogue = configuredAttribution();
+  return (
     <>
-      <AnalyticsConsent />
-      <PageActivityTracker />
+      <AnalyticsConsent offerAttribution={catalogue !== undefined} />
+      <PageActivityTracker catalogue={catalogue} />
     </>
-  ) : null;
+  );
 }
 
 /** 상품 상세 조회 전송. 꺼져 있으면 그리지 않는다(예약 · 전송 없음) */

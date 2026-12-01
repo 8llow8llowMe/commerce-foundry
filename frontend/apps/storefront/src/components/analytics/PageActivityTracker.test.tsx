@@ -9,6 +9,7 @@ import {
   consentCookie,
   resetConsentStateForTest,
 } from '@/lib/analytics/consent';
+import type { AttributionCatalogue } from '@/lib/analytics/attribution';
 import { visitPageFor } from '@/lib/analytics/page-activity';
 import { ANALYTICS_EVENTS_URL } from '@/lib/analytics/product-view';
 import { PageActivityTracker } from './PageActivityTracker';
@@ -43,12 +44,12 @@ class TestBroadcastChannel extends EventTarget {
   }
 }
 
-function nav(pathname: string) {
+function nav(pathname: string, catalogue?: AttributionCatalogue) {
   usePathname.mockReturnValue(pathname);
   act(() =>
     root.render(
       <StrictMode>
-        <PageActivityTracker />
+        <PageActivityTracker catalogue={catalogue} />
       </StrictMode>,
     ),
   );
@@ -117,6 +118,125 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetConsentStateForTest();
+});
+
+describe('선택 유입 수집', () => {
+  const approvedCampaign = { utmSource: 'mail', utmMedium: 'email', utmCampaign: 'season' };
+  const catalogue = {
+    hosts: ['search.example.com'],
+    campaigns: [approvedCampaign],
+    internalHosts: [],
+  };
+
+  it('동의 전이나 기본 범위·유입 거절에 출처를 읽지 않는다', () => {
+    const referrer = vi
+      .spyOn(document, 'referrer', 'get')
+      .mockReturnValue('https://search.example.com/');
+    nav('/', catalogue);
+    runIdle();
+    expect(referrer).not.toHaveBeenCalled();
+    expect(events()).toEqual([]);
+
+    act(() => chooseConsent('granted'));
+    runIdle();
+    expect(events()).toEqual([
+      {
+        type: 'PAGE_VIEW',
+        page: 'HOME',
+        eventId: expect.any(String),
+        consent: true,
+        landing: true,
+      },
+    ]);
+    expect(referrer).not.toHaveBeenCalled();
+
+    act(() => chooseConsent('granted', undefined, true));
+    nav('/cart', catalogue);
+    runIdle();
+    expect(events()).toHaveLength(2);
+    expect(events()[1]).not.toHaveProperty('referrerHost');
+    expect(referrer).not.toHaveBeenCalled();
+  });
+
+  it('저장한 유입 동의는 첫 페이지에 승인 필드만 넣고 체류나 다음 페이지에는 넣지 않는다', () => {
+    const referrer = vi
+      .spyOn(document, 'referrer', 'get')
+      .mockReturnValue('https://search.example.com/private/path?email=synthetic%40example.com');
+    const previous = window.location.pathname + window.location.search;
+    window.history.replaceState(
+      null,
+      '',
+      '/?utm_source=MAIL&utm_medium=email&utm_campaign=season&unknown=id_001',
+    );
+    try {
+      act(() => chooseConsent('granted', undefined, true));
+      nav('/', catalogue);
+      runIdle();
+      expect(events()[0]).toEqual({
+        type: 'PAGE_VIEW',
+        page: 'HOME',
+        eventId: expect.any(String),
+        consent: true,
+        landing: true,
+        referrerHost: 'search.example.com',
+        ...approvedCampaign,
+      });
+      time = 3000;
+      nav('/cart', catalogue);
+      runIdle();
+      expect(events().slice(1)).toEqual([
+        { type: 'DWELL', page: 'HOME', eventId: expect.any(String), consent: true, seconds: 3 },
+        {
+          type: 'PAGE_VIEW',
+          page: 'CART',
+          eventId: expect.any(String),
+          consent: true,
+          landing: false,
+        },
+      ]);
+      expect(referrer).toHaveBeenCalledTimes(1);
+    } finally {
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it('첫 idle 전 기본 범위로 돌아가면 페이지 조회만 보낸다', () => {
+    const referrer = vi
+      .spyOn(document, 'referrer', 'get')
+      .mockReturnValue('https://search.example.com/');
+    act(() => chooseConsent('granted', undefined, true));
+    nav('/', catalogue);
+    act(() => chooseConsent('granted'));
+    runIdle();
+    expect(events()).toEqual([
+      {
+        type: 'PAGE_VIEW',
+        page: 'HOME',
+        eventId: expect.any(String),
+        consent: true,
+        landing: true,
+      },
+    ]);
+    expect(referrer).not.toHaveBeenCalled();
+  });
+
+  it('설정이나 첫 idle 전 철회 시 출처를 읽지 않는다', () => {
+    const referrer = vi
+      .spyOn(document, 'referrer', 'get')
+      .mockReturnValue('https://search.example.com/');
+    act(() => chooseConsent('granted', undefined, true));
+    nav('/');
+    runIdle();
+    expect(events()[0]).not.toHaveProperty('referrerHost');
+    expect(referrer).not.toHaveBeenCalled();
+
+    window.sessionStorage.clear();
+    nav('/cart', catalogue);
+    act(() => chooseConsent('denied'));
+    runIdle();
+    expect(events()).toHaveLength(1);
+    expect(referrer).not.toHaveBeenCalled();
+  });
 });
 
 describe('페이지 종류', () => {

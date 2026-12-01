@@ -223,11 +223,13 @@ export const en: Dictionary = {
     description:
       'If you allow it, we record page types, the products you view, and time spent to understand how the store is used. We store these measurements without page addresses or personal identifiers.',
     privacy: 'Privacy Policy',
+    attribution:
+      'Optional: Also allow approved external referrer hostnames and campaign values to be recorded with the first page view.',
     allow: 'Allow',
     deny: "Don't allow",
     current: 'Current setting: {choice}',
     saveFailed:
-      "We couldn't save your choice because of your browser settings, so analytics stays off. Allow cookies and choose again.",
+      "We couldn't save your choice because of your browser settings. Allow cookies and choose again.",
   },
   shop: {
     categories: 'Categories',
