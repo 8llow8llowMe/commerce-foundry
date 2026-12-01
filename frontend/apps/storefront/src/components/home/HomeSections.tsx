@@ -1,4 +1,4 @@
-import type { InstagramLink } from '@cf/ui';
+import { cx, type InstagramLink } from '@cf/ui';
 import type { HomeBlock } from '@/lib/display/home-sections';
 import { DetailSection } from './DetailSection';
 import { HeroSection } from './HeroSection';
@@ -25,9 +25,15 @@ export function HomeSections({
   const panelId = sections.find(
     (section) => section.type === 'STORY' && section.layout === 'panel',
   )?.id;
+  const firstSection = sections[0];
   return (
     // 섹션 간격 — 모바일 96 · 태블릿 120 · PC 160px. 섹션 안의 어떤 간격보다 크게(#57 §3)
-    <div className="flex flex-col gap-24 pb-24 md:gap-30 md:pb-30 lg:gap-40 lg:pb-40">
+    <div
+      className={cx(
+        'flex flex-col gap-24 pb-24 md:gap-30 md:pb-30 lg:gap-40 lg:pb-40',
+        firstSection && firstSection.type !== 'HERO' && 'pt-24 md:pt-30 lg:pt-40',
+      )}
+    >
       {sections.map((section) => {
         // 히어로는 첫 화면이라 바로 보이고, 나머지는 처음 보일 때 떠오른다(#57 §6)
         switch (section.type) {

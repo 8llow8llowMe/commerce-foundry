@@ -529,5 +529,13 @@ describe('메인 전시 API 블록', () => {
       />,
     );
     expect(html.indexOf('first-title')).toBeLessThan(html.indexOf('hero-2-title'));
+    expect(html).toMatch(/^<div class="[^"]*pt-24 md:pt-30 lg:pt-40">/);
+  });
+
+  it('keeps the top flush for a hero-first or empty home', () => {
+    for (const sections of [[HERO], []]) {
+      const html = renderToStaticMarkup(<HomeSections sections={sections} />);
+      expect(html.match(/^<div class="[^"]*">/)?.[0]).not.toMatch(/pt-\d/);
+    }
   });
 });
