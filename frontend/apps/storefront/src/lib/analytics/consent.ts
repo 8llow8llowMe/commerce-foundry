@@ -1,6 +1,6 @@
 /**
- * 방문 분석 동의(#227). 방문자가 고른 값(`granted` · `denied`) 하나만 1st-party 쿠키에 둔다 — 방문자 식별자 · 시각 · 회원 정보는 두지 않는다.
- * 고르지 않았으면 쿠키가 없고, 그동안은 아무것도 보내지 않는다(명시적 동의 뒤에만 수집, `backend/docs/visit-analytics.md`).
+ * 방문 분석 동의(#227). 방문자가 고른 값(`granted-v2` · `denied`) 하나만 1st-party 쿠키에 둔다 — 방문자 식별자 · 시각 · 회원 정보는 두지 않는다.
+ * 현재 범위에 동의하기 전에는 아무것도 보내지 않는다(명시적 동의 뒤에만 수집, `backend/docs/visit-analytics.md`).
  *
  * 쿠키를 고른 이유: 보관 기간을 브라우저가 Max-Age 로 지켜 주고(만료 시각을 따로 적지 않아도 된다), 서버로 가도 BFF 가 게이트웨이에 Cookie 를 넘기지 않는다.
  * httpOnly 가 아니다 — 토큰이 아니라 화면이 읽고 쓰는 선택 값이다. 쿠키 접근이 막힌 환경(설정 · 샌드박스)에서는 읽기 · 쓰기가 실패할 수 있어
@@ -10,6 +10,8 @@
 export type AnalyticsConsent = 'granted' | 'denied';
 
 export const CONSENT_COOKIE = 'cf_analytics_consent';
+// 상품 조회만 허용한 이전 선택은 페이지 조회와 체류까지 허용하지 않는다.
+const GRANTED_COOKIE_VALUE = 'granted-v2';
 /**
  * 보관 기간 1년. 한 번 고른 값을 매번 묻지 않되, 오래된 선택을 무기한 붙들지 않도록 해마다 다시 묻는다.
  * 법령이 정한 기한이 아니라 운영 기본값이다 — 개인정보처리방침의 방문 분석 항목과 함께 사업자가 정하면 바꾼다.
@@ -24,7 +26,8 @@ export function parseConsent(cookieHeader: string | null | undefined): Analytics
     const index = part.indexOf('=');
     if (index < 0 || part.slice(0, index).trim() !== CONSENT_COOKIE) continue;
     const value = part.slice(index + 1).trim();
-    return value === 'granted' || value === 'denied' ? value : null;
+    if (value === GRANTED_COOKIE_VALUE) return 'granted';
+    return value === 'denied' ? value : null;
   }
   return null;
 }
@@ -32,7 +35,7 @@ export function parseConsent(cookieHeader: string | null | undefined): Analytics
 /** `document.cookie` 에 쓸 문자열. https 에서는 Secure 를 붙인다(http 개발 서버에서는 Secure 쿠키를 쓸 수 없다) */
 export function consentCookie(choice: AnalyticsConsent, secure: boolean): string {
   const parts = [
-    `${CONSENT_COOKIE}=${choice}`,
+    `${CONSENT_COOKIE}=${choice === 'granted' ? GRANTED_COOKIE_VALUE : choice}`,
     `Max-Age=${CONSENT_MAX_AGE_SEC}`,
     'Path=/',
     'SameSite=Lax',
@@ -83,10 +86,10 @@ let state: ConsentState | null = null;
 // 저장하지 못한 철회는 이 화면에서 명시적으로 다시 허용을 저장할 때까지 유지한다.
 let withdrawnLocally = false;
 const listeners = new Set<() => void>();
+let consentChannel: BroadcastChannel | null = null;
 
 /**
- * 구독. 첫 구독자가 생기면 탭이 다시 보이거나(focus · visibilitychange) 할 때 쿠키를 다시 읽어 다른 탭에서 바꾼 값을 표시에 반영한다.
- * 쿠키를 읽지 못하거나 비어 있으면 지금 상태를 둔다(이 화면에서만 따르는 철회를 되돌리지 않는다).
+ * 탭 간 저장된 선택을 동기화한다. 알림을 받지 못하면 포커스나 가시성 복귀 때 쿠키를 다시 읽는다.
  */
 export function subscribeConsent(listener: () => void): () => void {
   if (listeners.size === 0) watchOtherTabs(true);
@@ -105,15 +108,52 @@ function watchOtherTabs(on: boolean) {
   const method = on ? 'addEventListener' : 'removeEventListener';
   window[method]('focus', onReturn);
   document[method]('visibilitychange', onReturn);
+  if (on) {
+    try {
+      if (typeof window.BroadcastChannel !== 'function') return;
+      consentChannel = new window.BroadcastChannel(CONSENT_COOKIE);
+      consentChannel.addEventListener('message', onConsentMessage);
+    } catch {
+      // 브라우저가 채널을 막으면 쿠키를 다시 읽는 방식으로 동작한다.
+      closeConsentChannel();
+    }
+  } else {
+    closeConsentChannel();
+  }
+}
+
+function closeConsentChannel() {
+  const channel = consentChannel;
+  consentChannel = null;
+  try {
+    channel?.removeEventListener('message', onConsentMessage);
+    channel?.close();
+  } catch {
+    // 채널 정리 실패는 현재 선택에 영향을 주지 않는다.
+  }
+}
+
+function onConsentMessage({ data }: MessageEvent<unknown>) {
+  if (withdrawnLocally || (data !== 'denied' && data !== 'granted')) return;
+  const current = consentSnapshot();
+  // 철회 알림이 늦어 쿠키가 이미 허용으로 돌아왔어도 이전 측정은 먼저 끝낸다.
+  if (data === 'denied' && current.consent !== 'denied') {
+    update({ consent: 'denied', open: current.open, saveFailed: false });
+  }
+  syncConsentCookie(browserJar());
 }
 
 /** 다른 탭에서 바꾼 쿠키를 반영한다. 저장하지 못한 이 화면의 철회가 우선이다. */
 export function refreshConsent(jar: CookieJar | undefined = browserJar()): void {
-  if (withdrawnLocally) return;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  syncConsentCookie(jar);
+}
+
+function syncConsentCookie(jar: CookieJar | undefined) {
+  if (withdrawnLocally) return;
   const stored = readConsent(jar);
   const current = consentSnapshot();
-  if (stored === null || stored === current.consent) return;
+  if (stored === current.consent || (stored === null && current.consent !== 'granted')) return;
   update({ consent: stored, open: current.open, saveFailed: false });
 }
 
@@ -151,6 +191,13 @@ export function chooseConsent(choice: AnalyticsConsent, jar?: CookieJar): boolea
     update({ ...consentSnapshot(), saveFailed: true });
   } else {
     update({ consent: choice, open: false, saveFailed: false });
+  }
+  if (saved && storage === browserJar()) {
+    try {
+      consentChannel?.postMessage(choice);
+    } catch {
+      // 쿠키가 정본이다. 알림 실패는 현재 선택에 영향을 주지 않는다.
+    }
   }
   return saved;
 }

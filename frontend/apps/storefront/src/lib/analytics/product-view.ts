@@ -2,7 +2,7 @@
  * 상품 상세 조회 이벤트(#227, BE 계약 `backend/docs/visit-analytics.md` "#227 소비 계약").
  * 상세 화면 한 번 들어온 것을 이벤트 한 건으로, 같은 출처 BFF(`/api/v1/analytics/events`)에 보낸다.
  *
- * 보내지 않는 것: 페이지 조회 · 체류 시간 · referrer · UTM · 방문자 식별자 · 회원 id — BE 계약이 아직 없거나(후속 범위) 이 기능이 모으지 않는 값이다.
+ * 이 모듈의 상품 이벤트는 상품 ID와 이벤트 ID만 사용한다. 페이지 조회와 체류는 page-activity.ts가 다룬다.
  * 회원 여부는 BFF 가 httpOnly 쿠키로 정한다(JS 는 토큰을 모른다).
  */
 export const ANALYTICS_EVENTS_URL = '/api/v1/analytics/events';

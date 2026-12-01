@@ -1658,23 +1658,24 @@ operations-service 공개 API `GET /api/v1/store/legal-documents/{type}?locale=`
 
 ## 12. 방문 분석 수집 (#227 · BE #226)
 
-상품 상세 조회를 BE 방문 분석(`POST /api/v1/analytics/events`, 계약 정본 `backend/docs/visit-analytics.md` "#227 소비 계약")에 한 건씩 보낸다.
-**명시적으로 동의한 뒤에만** 보낸다. 코드는 `lib/analytics/`(`consent.ts` 동의 · `product-view.ts` 이벤트 · 전송), `components/analytics/`(배너 · 푸터 버튼 · 상세 추적기)다.
+상품 상세 조회와 페이지 조회·체류를 BE 방문 분석(`POST /api/v1/analytics/events`, 계약 정본 `backend/docs/visit-analytics.md` "#227 소비 계약")에 한 건씩 보낸다.
+**명시적으로 동의한 뒤에만** 보낸다. 코드는 `lib/analytics/`(`consent.ts` 동의 · `product-view.ts` 상품 조회 · `page-activity.ts` 페이지 조회·체류), `components/analytics/`(배너 · 푸터 버튼 · 추적기)다.
 
 - **켜기 플래그(기본 꺼짐)** — 서버 런타임 env `VISIT_ANALYTICS_ENABLED`(`lib/env.ts` `visitAnalyticsEnabled`). **정확히 `true` 일 때만 켜고** `TRUE` · `1` · 빈 값 · 없음은 모두 꺼짐이다.
   NEXT_PUBLIC 이 아니라 번들에 박히지 않고, 재빌드 없이 컨테이너 env 를 바꿔 재시작하면 켜고 끈다(`deploy.md` §2). BE `visit-analytics.enabled` 와 짝이며,
   **켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다.** 꺼져 있으면:
-  - 서버(레이아웃 · 상품 상세)가 플래그를 읽어 배너(`VisitAnalyticsConsent`) · 푸터 "방문 분석 설정"(`SiteFooter` `analyticsEnabled`) · 조회 전송(`VisitAnalyticsProductView`)을 **아예 그리지 않는다**.
+  - 서버(레이아웃 · 상품 상세)가 플래그를 읽어 배너·페이지 추적기(`VisitAnalyticsConsent`) · 푸터 "방문 분석 설정"(`SiteFooter` `analyticsEnabled`) · 조회 전송(`VisitAnalyticsProductView`)을 **아예 그리지 않는다**.
     클라이언트에는 env 를 넘기지 않는다 — 그리느냐는 서버가 정한다.
   - BFF 수집 경로는 아무것도 보지 않고 게이트웨이를 부르지 않은 채 204 다(`createAnalyticsEventHandler` 의 `enabled`).
   - 이미 저장된 동의 쿠키는 건드리지 않는다(다시 켜면 그 선택을 그대로 따른다).
   - 로컬에서 켜려면 `apps/storefront/.env.local` 에 `VISIT_ANALYTICS_ENABLED=true` 를 두고 `pnpm dev` 를 다시 띄운다(BE 도 operations-service 에 `VISIT_ANALYTICS_ENABLED=true`).
 
-- **동의 저장** — 1st-party 쿠키 `cf_analytics_consent=granted|denied` 하나, `Max-Age` 1년(운영 기본값, 해마다 다시 묻는다) · `Path=/` · `SameSite=Lax` · https 면 `Secure`.
+- **동의 저장** — 1st-party 쿠키 `cf_analytics_consent=granted-v2|denied` 하나, `Max-Age` 1년(운영 기본값, 해마다 다시 묻는다) · `Path=/` · `SameSite=Lax` · https 면 `Secure`.
   방문자 식별자 · 시각 · 회원 정보는 두지 않는다. 화면이 읽고 쓰는 선택 값이라 httpOnly 가 아니다. 접근은 모두 try/catch 이고 읽지 못하면 "고르지 않음"(보내지 않음)이다.
   쿠키가 막혀 **"허용" 을 저장하지 못하면 보내지 않으므로**, 배너를 닫지 않고 저장 실패를 알린다(화면이 허용된 것처럼 보이지 않게). "허용 안 함" 은 저장하지 못해도 이 화면에서는 따르고 닫는다.
-  탭이 다시 보이거나 포커스를 받으면 쿠키를 다시 읽어 다른 탭에서 바꾼 값을 표시에 반영한다. 호스트 방식 언어(`LOCALE_HOSTS`)는 호스트마다 따로 묻는다(쿠키 Domain 을 넓히지 않는다).
-- **문구** — 저장 기준으로 사실만 쓴다: 본 상품만 기록하고 개인을 알아볼 수 있는 정보는 저장하지 않는다(BE 는 IP · User-Agent · 회원 id 를 거르는 데만 쓰고 저장하지 않는다). BE 처리가 바뀌면 사전 문구도 바꾼다.
+  저장된 선택만 같은 출처의 탭에 알린다. 철회 알림을 받으면 이전 측정을 버리고 현재 쿠키를 다시 읽는다. 채널이 막혔거나 알림을 놓치면 포커스·가시성 복귀 및 전송 직전의 쿠키 확인이 작동한다.
+  탭 복귀 때 허용 쿠키가 사라져 있으면 다시 묻는다. 호스트 방식 언어(`LOCALE_HOSTS`)는 호스트마다 따로 묻는다(쿠키 Domain 을 넓히지 않는다).
+- **문구** — 저장 기준으로 사실만 쓴다: 페이지 종류·본 상품·체류를 기록한다. 원본 주소와 개인 식별 정보는 저장하지 않는다(BE 는 IP · User-Agent · 회원 id 를 거르는 데만 쓰고 저장하지 않는다). BE 처리가 바뀌면 사전 문구도 바꾼다.
 - **배너** — 고르기 전 · 푸터 "방문 분석 설정" 으로 다시 열었을 때만 보인다(서버 렌더에는 없다 — hydration 뒤 쿠키를 읽고 나타난다). `role="region"` + 이름, 한 문장 설명 · `/privacy` 링크 ·
   같은 모양의 "허용" · "허용 안 함". 모바일은 푸터 바로 위 흐름대로 놓여 하단 고정 구매 · 필터 바를 가리지 않고, PC(`lg`)만 왼쪽 아래에 떠 있다. 메인 전시 미리보기(`/preview`)에는 배너 · 설정 버튼을 두지 않는다.
   고르면 사라지고 포커스가 배너 안에 있었으면 푸터 설정 버튼으로 옮긴다(`preventScroll`). 다시 열면 배너로 포커스를 옮긴다.
@@ -1693,4 +1694,10 @@ operations-service 공개 API `GET /api/v1/store/legal-documents/{type}?locale=`
   **회원 조회를 비회원 조회로 바꿔 보내지 않는다** — BE 는 회원 요청의 access 토큰으로 운영자 계정 조회를 거른다. 그래서 재발급하지 않고(수집은 permitAll, beacon 은 새 쿠키를 받을 흐름이 아니다)
   **access 쿠키 없이 refresh 쿠키만 있거나, 토큰을 붙였는데 401 이면 게이트웨이로 (다시) 보내지 않고 204 로 끝낸다.** 토큰 없이 다시 보내면 운영자 거르기가 빠져 운영자 조회가 섞일 수 있다
   — 그 회원 조회 하나를 잃는 쪽을 택한다(집계 정확도보다 섞이지 않는 쪽). 인증 쿠키가 아예 없는 요청만 비회원으로 보낸다. 응답은 상태 그대로(204 는 본문 없이)다.
-- **보내지 않는 것** — 페이지 조회 · 체류 시간 · referrer · UTM · 국가(BE 계약이 없다, 후속), 방문자 식별 쿠키 · 회원 id(이 기능이 만들거나 저장하지 않는다).
+- **페이지 조회·체류** — 현재 범위의 허용 쿠키(`granted-v2`)를 확인한 뒤에만 `PageActivityTracker`를 시작한다. 상품 조회만 허용한 예전 `granted`는 다시 묻고 `denied`는 유지한다.
+  - 경로는 전환을 구분하고 고정된 페이지 종류를 확인하는 데만 사용한다. 미리보기와 로그인 콜백은 제외한다. 원본 주소·쿼리·referrer·UTM·국가·회원 식별자는 보내지 않는다.
+  - 탭의 첫 전송 시도만 `landing=true`로 표시한다. 탭 저장소에는 확인 가능한 불리언 표식 하나만 둔다. 저장소가 막혔으면 유입을 추정하지 않는다.
+  - 화면이 보이고 연결된 동안 한가할 때 조회를 보낸다. 그 시점부터 첫 숨김 · 이탈 · 경로 전환까지의 가시 시간을 초 단위(최대 1800초)로 한 번 보낸다. 1초 미만은 건너뛴다.
+    숨김·오프라인이 발생하면 예약을 취소한다. 오프라인 이후 체류 표본은 버리고, 복귀 때 현재 화면이 아직 조회를 보내지 않았고 동의가 유효할 때만 예약한다.
+  - 조회와 체류에는 서로 다른 UUID v4를 쓴다. 같은 출처 BFF에 `fetch` keepalive 및 `referrerPolicy: 'origin'`으로 Referer에는 출처만 넣어 보내고 응답 실패는 재시도하지 않는다. 상품 조회는 기존 전송을 유지한다.
+  - 이 단계에서 출처·캠페인을 보내지 않으므로 해당 유입은 BE의 출처 미입력 집계에 들어간다. 운영 활성화 전 개인정보처리방침과 수집 한도를 확인한다.

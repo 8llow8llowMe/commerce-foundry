@@ -5,7 +5,12 @@ import { createAnalyticsEventHandler } from '@cf/api-client/server';
 import { act, StrictMode, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chooseConsent, CONSENT_COOKIE, resetConsentStateForTest } from '@/lib/analytics/consent';
+import {
+  chooseConsent,
+  consentCookie,
+  CONSENT_COOKIE,
+  resetConsentStateForTest,
+} from '@/lib/analytics/consent';
 import { ANALYTICS_EVENTS_URL } from '@/lib/analytics/product-view';
 import { AnalyticsConsent } from './AnalyticsConsent';
 import { AnalyticsSettingsButton } from './AnalyticsSettingsButton';
@@ -40,9 +45,9 @@ const runIdle = () =>
     idle.clear();
     for (const run of pending) run();
   });
-const setCookie = (value: string | null) => {
+const setCookie = (value: 'granted' | 'denied' | null) => {
   document.cookie =
-    value === null ? `${CONSENT_COOKIE}=; Max-Age=0; Path=/` : `${CONSENT_COOKIE}=${value}; Path=/`;
+    value === null ? `${CONSENT_COOKIE}=; Max-Age=0; Path=/` : consentCookie(value, false);
 };
 const sentBodies = () =>
   Promise.all(sendBeacon.mock.calls.map(async ([, blob]) => JSON.parse(await blob.text())));
@@ -197,7 +202,7 @@ describe('ProductViewTracker', () => {
         window.dispatchEvent(new Event('focus'));
         document.dispatchEvent(new Event('visibilitychange'));
       });
-      expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted`);
+      expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v2`);
       await runIdle();
       await render(<ProductViewTracker productId="43" />);
       await runIdle();
@@ -285,7 +290,7 @@ describe('AnalyticsConsent', () => {
 
     expect(region()).toBeNull();
     expect(document.activeElement).toBe(settings());
-    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted`);
+    expect(document.cookie).toContain(`${CONSENT_COOKIE}=granted-v2`);
   });
 
   it('허용을 저장하지 못하면 배너를 닫지 않고 알리며 포커스를 지킨다', async () => {
