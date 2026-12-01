@@ -96,6 +96,9 @@ resilience4j:
       # 결제 승인 이벤트의 결제 재조회 (GET /internal/v1/payments/{paymentId}, #308). 404 PAYMENT_001 은 없는 결제 — 4xx 라 서킷이 세지 않는다
       payment-service:
         base-config: default
+      # 수동 환불 대사의 원장 조회 실패가 결제 승인 재조회에 영향을 주지 않게 분리한다 (#910).
+      payment-manual-refund-reconciliation:
+        base-config: default
       # 결제 후 취소의 환불 실행 (POST /internal/v1/payments/{paymentId}/cancellations, #16 PR-2). 조회와 나눠 PG 취소 장애가 승인 반영 재조회를 막지 않게 한다.
       # 503 PAYMENT_018(미확정)은 실패로 센다. 서킷이 열리면 UNKNOWN — 재시도 스케줄러가 같은 클레임으로 다시 보낸다
       payment-cancellation:
@@ -267,6 +270,10 @@ order:
       max-backoff: 1h
       # 고객 요청이 접수한 클레임을 스케줄러가 집지 않는 시간. paymentCancelClient read-timeout(10초)보다 충분히 커야 한다(30s~1h)
       lease: 2m
+  manual-refund-reconciliation:
+    enabled: ${ORDER_MANUAL_REFUND_RECONCILIATION_ENABLED:false}
+    interval: ${ORDER_MANUAL_REFUND_RECONCILIATION_INTERVAL:1m}
+    grace: ${ORDER_MANUAL_REFUND_RECONCILIATION_GRACE:1m}
   # 환불 기록 연속 실패 경보 (ClaimRefundRecordingAlertProperties, #727). 재시도 스케줄러가 같은 클레임에서 503 ORDER_036 을 이만큼 잇달아 받으면
   # ERROR 경보 로그를 한 번 남기고 operations 관측 API 가 센다. 2~100(1 은 잠금 경합 한 번에도 울려 받지 않는다)
   claim-refund-recording-alert:

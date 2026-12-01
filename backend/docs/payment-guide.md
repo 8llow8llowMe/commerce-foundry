@@ -690,7 +690,7 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
     `refund confirmation recorded in payment but order closed otherwise, records diverged permanently` 를 남긴다. 그 건은 PG 거래 내역으로 실제 환불 여부를 확인해 운영자가 처리한다.
     (다른 요청이 먼저 확정한 동시 요청의 진 쪽은 info `order already confirmed by another request` 라 갈라짐이 아니다 — 문장 기준은 `deploy-guide.md` "운영 알림 (#693)".)
     503 `ORDER_063`(시간 초과 등) 뒤 운영자가 다시 누르지 않으면 payment 에만 기록이 남을 수 있다 — order 로그에는 기록됐는지 모르는 warn(`payment record unavailable`)만 있어
-    지금은 이 수동 대사로만 찾고, 주기 대사는 후속 #910 이다.
+    주기 대사(#910)를 켜기 전에는 이 수동 대사로 찾는다.
   - 응답 `channel` 이 원장 정본이다 — 이미 기록된 claimId 면 신고와 다를 수 있고, order 는 원장 경로로 확정한다. 이 경우와 `ALREADY_REFUNDED`(신고 경로 무관) 모두 같은 환불이
     두 번 나갔을 수 있어 order 가 이중 환불 의심 warn(`refund confirmation possible double refund`)을 남긴다.
 
@@ -702,7 +702,7 @@ order-service는 [internal 조회 계약](api-design-guide.md#1-3-서비스-간-
 이 API는 페이지 조회 시점의 원장을 제공한다. 운영 전에는 페이지 상한과 호출 간격에서 전체 순회 시간과 원장 조회 비용을 측정한다.
 
 #219는 매출일 기준 PG 정산, #691은 단건 결제의 PG 잔액 판정이므로 order가 별도 주기로 원장 후보를 대조한다.
-대사 주기 실행, order 불일치 목록, operations 알림은 후속 단계에서 연결한다.
+order 수집은 `order-flow-guide.md` §5의 주기 대사를 따른다. operations 알림과 실제 환경 활성화는 후속 단계에서 진행한다.
 
 ### 부분 취소 가능 여부 (#684 PR-3b)
 

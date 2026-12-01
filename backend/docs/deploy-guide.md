@@ -820,6 +820,19 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 - order-service 의 void 호출(#17 A4 PR-2 — 대표의 취소 거절 API)은 payment-service 모든 인스턴스가 새 버전이 된 뒤에 배포한다(따로 켜는 플래그가 없다, 위 "결제 후 취소 거절 API") —
   롤링 중 옛 인스턴스는 `VOIDED` 행을 읽으면 enum 변환에 실패한다.
 
+### 수동 환불 대사 배포 (#910 B)
+
+1. payment의 #910 후보 원장 API를 배포한다. `OrderSchemaSnapshotTest`가 생성한 `ddl/order-schema.sql`의 새 `orders.manual_refund_scan_cursor`와
+   `orders.manual_refund_observation`, 목록 인덱스를 PR 운영 DDL로 적용한다. 커서 행은 성공한 첫 페이지의 트랜잭션에서 초기화한다.
+2. order를 먼저 기본 OFF로 배포한다. 환경 변수는 `ORDER_MANUAL_REFUND_RECONCILIATION_ENABLED=false`,
+   `ORDER_MANUAL_REFUND_RECONCILIATION_INTERVAL=1m`, `ORDER_MANUAL_REFUND_RECONCILIATION_GRACE=1m`다.
+   비활성화하거나 다시 시작해도 관측·커서는 DB에서 유지된다.
+3. PostgreSQL 17의 운영 규모와 유사한 시험 환경에서 `EXPLAIN (ANALYZE, BUFFERS)`로 payment의 최초 최대 ID와 후속 100건 조회를 확인한다.
+   외부 확인 환불이 없는 원장, 희소한 원장, 많은 원장, 커서가 깊어진 페이지를 포함한다. 검사 행 수, 실행 시간, 읽은 버퍼와 payment 2초 조회 제한을 비교한다.
+   order에서는 100건 PK 일괄 조회, 관측 페이지·count, 커서 잠금과 페이지 트랜잭션 시간을 측정한다.
+4. 복제본 중첩까지 포함해 전체 순회시간의 최댓값과 원천 실패 뒤 재시도 시간을 기록한다. 한 번에 최대 100건이라 검출 시간에는 한 순회의 처리 시간과 실행 간격이 모두 들어가고,
+   보류 중인 건의 노출은 유예 이후의 성공한 재관측까지 걸린다. 관측 주기와 비용을 확인한 뒤 환경에서 스캔 활성화 여부를 결정한다.
+
 ### 외부 확인 환불 상태 배포 (#693)
 
 새 payment-service 기동 **전**(dev 포함)에 `service/payment-service/src/test/resources/ddl/payment-cancel-external-refund-status.sql`로 `payment_cancel.status` check 를 6값(`EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED` 추가)으로 바꾼다 — #691 적용 여부와 무관하게 이 스크립트 하나면 된다. 이름 확인 · 롤백 불가 조건은 [취소 DDL 문서](payment-cancellation-ddl.md) "#693 외부 확인 환불 상태".
