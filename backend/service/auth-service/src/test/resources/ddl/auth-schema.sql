@@ -159,6 +159,7 @@
         agreement_type varchar(30) not null check ((agreement_type in ('TERMS_OF_SERVICE','PRIVACY_POLICY','MARKETING','MARKETING_NIGHT'))),
         created_at timestamp(6) with time zone not null,
         member_id bigint not null,
+        reconfirmed boolean,
         terms_version varchar(20) not null,
         primary key (id)
     );
@@ -176,10 +177,13 @@
         '동의 유형 (TERMS_OF_SERVICE / PRIVACY_POLICY / MARKETING / MARKETING_NIGHT)';
 
     comment on column auth.member_agreement.created_at is
-        '동의 · 철회 시각';
+        '동의 · 철회 · 재확인 응답 시각';
 
     comment on column auth.member_agreement.member_id is
         '회원 아이디 (FK: member.id)';
+
+    comment on column auth.member_agreement.reconfirmed is
+        '수신 동의 재확인 응답이면 true';
 
     comment on column auth.member_agreement.terms_version is
         '동의 당시 시행 중이던 약관 버전 (auth.agreement.versions.*)';

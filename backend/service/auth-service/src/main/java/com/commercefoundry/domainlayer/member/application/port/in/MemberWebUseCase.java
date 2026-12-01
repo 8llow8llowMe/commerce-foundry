@@ -25,4 +25,7 @@ public interface MemberWebUseCase {
      */
     com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.MarketingConsentResponse updateMyMarketingConsent(long memberId,
         com.commercefoundry.domainlayer.member.application.command.MarketingConsentUpdateCommand command);
+
+    /** 기한이 지난 수신 동의를 재확인한다. 현재 수신 동의가 없거나 주기가 지나지 않았으면 그대로 성공한다. */
+    void reconfirmMyMarketingConsent(long memberId);
 }

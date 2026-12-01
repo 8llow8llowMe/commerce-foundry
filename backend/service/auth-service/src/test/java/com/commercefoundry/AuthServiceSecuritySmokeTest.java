@@ -91,6 +91,16 @@ class AuthServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
         assertThat(response.getStatus()).isEqualTo(200);
     }
 
+    @Test
+    @DisplayName("수신 동의 재확인 응답은 익명과 관리자 토큰을 거절한다")
+    void reconfirmResponseRequiresCustomerToken() throws Exception {
+        String path = ME + "/marketing-consent/reconfirmations";
+        var anonymous = perform(post(path));
+        assertEnvelope(anonymous, SecurityErrorCode.UNAUTHORIZED);
+        assertWwwAuthenticate(anonymous, "Bearer");
+        assertEnvelope(perform(post(path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))), SecurityErrorCode.FORBIDDEN);
+    }
+
     @Override
     protected boolean issuerExpected() {
         return true;

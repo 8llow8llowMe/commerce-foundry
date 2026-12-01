@@ -33,7 +33,7 @@ public interface MemberAgreementRepository extends JpaRepository<MemberAgreement
 
     /**
      * 수신 동의 재확인 대상 (#230 C2) — 유형의 최신 이력이 동의이고 그 동의가 {@code agreedBefore} 보다 이른 활성 고객. 회원 아이디 오름차순 커서다.
-     * 회원 아이디 · 동의 시각만 읽는다(연락처 · 이름 없음).
+     * 마케팅 재확인 응답은 같은 유형의 동의 행이므로 최신 시각에 포함된다. 회원 아이디 · 최신 이력 시각만 읽는다(연락처 · 이름 없음).
      */
     @Query("""
         select a.memberId as memberId, a.createdAt as agreedAt from MemberAgreementEntity a, MemberEntity m

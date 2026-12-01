@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.member.domain.model.MarketingConsentSourc
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.properties.AgreementProperties;
+import com.commercefoundry.global.properties.MarketingConsentProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ public class MarketingConsentProcessor {
     private final AgreementProperties agreementProperties;
     private final Clock clock;
     private final MarketingConsentEventPort marketingConsentEventPort;
+    private final MarketingConsentProperties marketingConsentProperties;
 
     /** 이력이 없으면(관리자 계정 등) 동의하지 않은 것이다. */
     public MarketingConsent current(long memberId) {
@@ -77,6 +79,21 @@ public class MarketingConsentProcessor {
         memberRepositoryPort.incrementVersion(member);
         append(rows, MarketingConsentSource.CONSENT_SETTINGS);
         return new MarketingConsentInfo(after.marketing(), after.night(), true, clock.instant());
+    }
+
+    /** 실제 응답만 이력에 추가한다. 동의 상태가 바뀌지 않으므로 처리 결과 통지 이벤트는 발행하지 않는다. */
+    public void reconfirm(long memberId) {
+        Member member = memberRepositoryPort.findById(memberId)
+            .filter(found -> found.isCustomer() && found.deactivatedAt() == null)
+            .orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
+        var cutoff = marketingConsentProperties.reconfirmCutoff(clock.instant());
+        memberAgreementRepositoryPort.findLatest(memberId, AgreementType.MARKETING)
+            .filter(MemberAgreement::agreed)
+            .filter(agreement -> agreement.createdAt().isBefore(cutoff))
+            .ifPresent(agreement -> {
+                memberRepositoryPort.incrementVersion(member);
+                memberAgreementRepositoryPort.appendAll(List.of(MemberAgreement.reconfirmationOf(snowflakeIdGenerator.generateId(), agreement)));
+            });
     }
 
     private boolean latest(long memberId, AgreementType type) {

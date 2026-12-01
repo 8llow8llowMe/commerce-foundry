@@ -148,8 +148,9 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   최신 동의 판정은 `created_at desc, id desc`이고 읽기 스냅숏이다. 발송 직전 재확인과 조회 후 철회 경합·채널별 발송 정책은 [마케팅 동의 계약](marketing-consent-guide.md)을 따른다.
   #230 C2 부터 항목에 `nightAgreed`(야간 광고성 정보 수신)를 **추가**한다 — 마케팅이 false 면 늘 false 이고, 같은 SQL 한 문장에서 읽는다. 모르는 칸을 무시하는 기존 호출자는 그대로 동작한다.
 - 수신 동의 재확인 대상: auth-service `POST /internal/v1/marketing-consents/reconfirm-targets` (#230 C2). 허용 호출자는 operations-service 하나다.
-  본문 `{afterMemberId?, size?}`(기본 0 · 100, 범위 오류 400 `AUTH_164` · `AUTH_165`), 응답 `{members: [{memberId, agreedAt}], nextAfterMemberId}` — 최신 MARKETING 동의가
-  재확인 주기(`auth.marketing-consent.reconfirm-period`, 기본 `P2Y`)보다 오래된 활성 고객을 회원 아이디 오름차순 커서로 준다. **이름 · 이메일 · 전화를 싣지 않는다.**
+  본문 `{afterMemberId?, size?}`(기본 0 · 100, 범위 오류 400 `AUTH_164` · `AUTH_165`), 응답 `{members: [{memberId, agreedAt}], nextAfterMemberId}`.
+  최신 MARKETING 이력이 동의인 활성 고객 중 동의 또는 재확인 응답의 최신 시각(`agreedAt`)이 재확인 주기(`auth.marketing-consent.reconfirm-period`, 기본 `P2Y`)보다 오래됐으면
+  회원 아이디 오름차순 커서로 준다. **이름 · 이메일 · 전화를 싣지 않는다.**
   꽉 찬 쪽이면 마지막 아이디가 다음 커서이고 덜 찼으면 null 이다. 안내 발송 · 이미 안내한 회원 거르기는 operations C3 가 한다.
 
 **internal 쓰기 API** 도 같은 자리(`/internal/v1/**`, `@Hidden`, 허용 호출자 `@PreAuthorize`)에 둔다. 아래를 더 지킨다.
@@ -366,6 +367,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `GET /api/v1/members/me` | `isAuthenticated()` | 200 `{memberId, email, name, phone, marketingAgreed}` | 401 `SECURITY_001` · 404 `AUTH_003` |
 | `PATCH /api/v1/members/me` | `isAuthenticated()` | 200 바뀐 내 정보 — `{name?, phone?, marketingAgreed?}` 중 보낸 칸만 바꾼다. `marketingAgreed:false` 면 야간 수신 동의도 철회된다(#230 C2) | 400 `AUTH_1xx` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `PUT /api/v1/members/me/marketing-consent` (#230 C2) | `isAuthenticated()` | 200 `{marketingAgreed, nightAgreed, changed, processedAt}` — 본문 `{marketing, night}`(둘 다 필수). 바뀐 항목만 동의 이력을 남기고 같은 값이면 `changed:false` · `processedAt:null`. 야간은 마케팅 동의가 있어야 한다 | 400 `AUTH_113` · `AUTH_162` · `AUTH_163` · 404 `AUTH_003` · 409 `AUTH_004` |
+| `POST /api/v1/members/me/marketing-consent/reconfirmations` (#867) | `hasRole('CUSTOMER')` | 본문 없이 200 성공 봉투. 주기가 지난 유효한 마케팅 동의에 재확인 응답을 추가한다. 동의가 없거나 아직 주기 안이면 200으로 끝낸다 | 401 `SECURITY_001` · 403 `SECURITY_005` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `POST /api/v1/auth/login` | `permitAll()` | 200 토큰 쌍(아래) · `Cache-Control: no-store` — 본문 `{email, password}` | 400 `AUTH_001` · `AUTH_101` · `AUTH_102` · `AUTH_104` · 429 `AUTH_040` + `Retry-After` · 503 `AUTH_013` |
 | `POST /api/v1/auth/token/reissue` | `permitAll()` | 200 토큰 쌍 · `Cache-Control: no-store` — 본문 `{refreshToken}`. 보낸 refresh 는 회전돼 더 쓰지 않는다 | 401 `AUTH_010`(없음 · 빈 값 포함) · `AUTH_011` · `AUTH_012` · 503 `AUTH_013` |
 | `POST /api/v1/auth/logout` | `isAuthenticated()` | 200 `dataBody: null` — 본문 `{refreshToken?}`(본문 생략 가능). 모르는 · 남의 refresh 여도 access 는 막고 200(멱등) | 401 `SECURITY_001` · 503 `AUTH_013` |
