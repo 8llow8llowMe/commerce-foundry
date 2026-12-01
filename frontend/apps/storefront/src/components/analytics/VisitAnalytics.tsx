@@ -1,4 +1,5 @@
 import { AnalyticsConsent } from './AnalyticsConsent';
+import { PageActivityTracker } from './PageActivityTracker';
 import { ProductViewTracker } from './ProductViewTracker';
 
 /*
@@ -7,9 +8,14 @@ import { ProductViewTracker } from './ProductViewTracker';
  * 'use client' 가 아니다 — 서버 컴포넌트로 남아 판단이 서버에서 끝난다.
  */
 
-/** 동의 배너. 꺼져 있으면 그리지 않는다 */
+/** 동의 배너와 페이지 활동 추적. 꺼져 있으면 그리지 않는다 */
 export function VisitAnalyticsConsent({ enabled }: { enabled: boolean }) {
-  return enabled ? <AnalyticsConsent /> : null;
+  return enabled ? (
+    <>
+      <AnalyticsConsent />
+      <PageActivityTracker />
+    </>
+  ) : null;
 }
 
 /** 상품 상세 조회 전송. 꺼져 있으면 그리지 않는다(예약 · 전송 없음) */

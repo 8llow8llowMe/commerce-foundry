@@ -44,10 +44,11 @@ beforeEach(() => resetConsentStateForTest());
 
 describe('parseConsent', () => {
   it('고른 값만 읽고, 없거나 모르는 값이면 null 이다', () => {
-    expect(parseConsent(`a=1; ${CONSENT_COOKIE}=granted`)).toBe('granted');
+    expect(parseConsent(`a=1; ${CONSENT_COOKIE}=granted-v2`)).toBe('granted');
+    expect(parseConsent(`${CONSENT_COOKIE}=granted`)).toBeNull();
     expect(parseConsent(`${CONSENT_COOKIE}=denied`)).toBe('denied');
     expect(parseConsent(`${CONSENT_COOKIE}=yes`)).toBeNull();
-    expect(parseConsent(`x${CONSENT_COOKIE}=granted`)).toBeNull();
+    expect(parseConsent(`x${CONSENT_COOKIE}=granted-v2`)).toBeNull();
     expect(parseConsent('')).toBeNull();
     expect(parseConsent(undefined)).toBeNull();
   });
@@ -56,7 +57,7 @@ describe('parseConsent', () => {
 describe('consentCookie', () => {
   it('선택 값만 1년 동안 두고, https 에서만 Secure 를 붙인다', () => {
     expect(consentCookie('granted', false)).toBe(
-      `${CONSENT_COOKIE}=granted; Max-Age=31536000; Path=/; SameSite=Lax`,
+      `${CONSENT_COOKIE}=granted-v2; Max-Age=31536000; Path=/; SameSite=Lax`,
     );
     expect(consentCookie('denied', true)).toMatch(/; Secure$/);
   });
@@ -115,10 +116,24 @@ describe('동의 상태', () => {
     refreshConsent(blockedJar);
     expect(consentSnapshot().consent).toBe('denied');
 
-    jar.cookie = `${CONSENT_COOKIE}=granted`;
+    jar.cookie = `${CONSENT_COOKIE}=granted-v2`;
     refreshConsent(jar);
     expect(consentSnapshot().consent).toBe('granted');
   });
+
+  it.each(['', `${CONSENT_COOKIE}=granted`])(
+    '현재 허용 쿠키가 사라지면 메모리의 허용을 버리고 다시 묻는다 (%s)',
+    (cookie) => {
+      const jar = jarWith();
+      chooseConsent('granted', jar);
+
+      refreshConsent(jarWith(cookie));
+
+      expect(consentSnapshot().consent).toBeNull();
+      expect(isBannerVisible(consentSnapshot())).toBe(true);
+      expect(isConsentGranted(jarWith(cookie))).toBe(false);
+    },
+  );
 
   it('다른 탭에서 철회해 쿠키가 바뀌면 이 탭의 다음 전송도 막힌다', () => {
     const jar = jarWith();
@@ -130,7 +145,7 @@ describe('동의 상태', () => {
   });
 
   it('쿠키 쓰기가 막혀도 이 화면의 철회는 따른다', () => {
-    const jar = jarWith(`${CONSENT_COOKIE}=granted`);
+    const jar = jarWith(`${CONSENT_COOKIE}=granted-v2`);
     expect(consentSnapshot().consent).toBeNull(); // 시험의 document 가 없어 기본 저장소는 비어 있다
 
     chooseConsent('denied', blockedJar);
@@ -139,7 +154,7 @@ describe('동의 상태', () => {
   });
 
   it('철회 저장에 실패하면 이전 허용을 무시하고 새 허용을 저장한 뒤에만 다시 보낸다', () => {
-    let value = `${CONSENT_COOKIE}=granted`;
+    let value = `${CONSENT_COOKIE}=granted-v2`;
     let writable = false;
     const jar = {
       get cookie() {

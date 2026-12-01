@@ -221,7 +221,7 @@ export const en: Dictionary = {
   analytics: {
     region: 'Analytics settings',
     description:
-      'If you allow it, we record only the product you viewed to count which products are popular, and we do not store information that can identify you.',
+      'If you allow it, we record page types, the products you view, and time spent to understand how the store is used. We store these measurements without page addresses or personal identifiers.',
     privacy: 'Privacy Policy',
     allow: 'Allow',
     deny: "Don't allow",
