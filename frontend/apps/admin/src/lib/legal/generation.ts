@@ -1,0 +1,87 @@
+import { placeholdersOf } from './form';
+import type { LegalQuery } from './query';
+
+export const LEGAL_GENERATION_PATH = '/api/v1/admin/store/legal-document-drafts/generations';
+export const LEGAL_GENERATION_OPERATOR_HEADER = 'x-cf-legal-operator';
+export const LEGAL_GENERATION_SESSION_CHANGED = 'LEGAL_DRAFT_SESSION_CHANGED';
+export const FACT_LIMIT = 600;
+
+export type FactField = { key: string; label: string; question?: string };
+export type GenerationTemplate = { version: number; fields: FactField[] };
+export type GenerationInput = LegalQuery & {
+  templateVersion: number;
+  confirmedFacts: Record<string, string>;
+};
+
+export const GENERATION_STATUS = {
+  QUEUED: '대기 중',
+  RUNNING: '생성 중',
+  SUCCEEDED: '생성 성공',
+  FAILED: '생성 실패',
+  CANCELLED: '작업 취소됨',
+} as const;
+export type GenerationJob = { status: keyof typeof GENERATION_STATUS; candidateReady: boolean };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// 템플릿 자체의 제목과 본문에서만 키를 얻는다. 체크리스트의 예시 빈칸은 입력 키가 아니다.
+export function readGenerationTemplate(value: unknown, query: LegalQuery): GenerationTemplate {
+  if (
+    !isObject(value) ||
+    value.type !== query.type ||
+    value.locale !== query.locale ||
+    typeof value.version !== 'number' ||
+    !Number.isSafeInteger(value.version) ||
+    value.version < 1 ||
+    typeof value.title !== 'string' ||
+    typeof value.body !== 'string'
+  ) {
+    throw new Error('Invalid legal generation template');
+  }
+  const { tokens, strayMarks } = placeholdersOf({ title: value.title, body: value.body });
+  if (strayMarks || tokens.length === 0 || tokens.length > 6) {
+    throw new Error('Invalid legal generation fields');
+  }
+  const sections = new Map<string, { label: string; question: string }>();
+  for (const [, label, key, question] of value.body.matchAll(
+    /^\d+\. (.+)\r?\n\{\{([A-Z_]+)\}\}: (.+)$/gm,
+  )) {
+    if (key && label && question) sections.set(key, { label, question });
+  }
+  const fields = tokens.map((token): FactField => {
+    const key = token.slice(2, -2);
+    if (key === 'COMPANY_NAME') return { key, label: '공개 사업자명' };
+    const section = sections.get(key);
+    if (!section) throw new Error('Unsupported legal generation field');
+    return { key, ...section };
+  });
+  return { version: value.version, fields };
+}
+
+/** BE LegalDraftInput의 한 줄 운영 정보 문자·UTF-16 길이 제한. 빈 입력은 미확인이다. */
+export function isFactValue(value: string): boolean {
+  const outsideAllowed = /[^\p{L}\p{M}\p{N}\p{Zs}.,;:/@'’()·%&+_–—~!?-]/u;
+  return value.length <= FACT_LIMIT && !outsideAllowed.test(value);
+}
+
+export function readAcceptedJob(value: unknown): string {
+  if (!isObject(value) || typeof value.jobId !== 'string' || !/^[1-9]\d{0,18}$/.test(value.jobId)) {
+    throw new Error('Invalid legal generation receipt');
+  }
+  return value.jobId;
+}
+
+export function readGenerationJob(value: unknown, jobId: string): GenerationJob {
+  if (!isObject(value) || value.jobId !== jobId || !isObject(value.status)) {
+    throw new Error('Invalid legal generation job');
+  }
+  const code = value.status.code;
+  if (typeof code !== 'string' || !Object.hasOwn(GENERATION_STATUS, code)) {
+    throw new Error('Invalid legal generation status');
+  }
+  const status = code as GenerationJob['status'];
+  // 후보 본문과 서버 안내 원문은 이 단계의 화면 상태에 저장하지 않는다.
+  return { status, candidateReady: status === 'SUCCEEDED' && isObject(value.candidate) };
+}
