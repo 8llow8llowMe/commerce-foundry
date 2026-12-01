@@ -198,6 +198,15 @@ export const en: Dictionary = {
     title: 'Customer care',
     email: 'Email',
     phone: 'Phone',
+    shippingHeading: 'International shipping fees',
+    shippingBaseFee: 'Base shipping fee {fee}',
+    shippingFreeOver:
+      'The base and weight-based shipping fees are waived when the merchandise subtotal after discounts is {amount} or more.',
+    shippingDestinations: 'Eligible destinations: {countries}',
+    shippingRemote:
+      'Some areas have a surcharge ({areas}) that still applies when the base shipping fee is waived.',
+    shippingCheckout:
+      'Shipping availability and the final fee depend on destination and parcel weight.',
   },
   footer: {
     customerLinks: 'Customer care',
