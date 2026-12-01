@@ -361,7 +361,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 |------|------|-----|
 | `/mypage` | 하위 화면 메뉴 | — |
 | `/mypage/orders` | 주문 내역 — 최신순 조각을 "더 보기"로 이어 붙인다 | `GET /api/v1/orders?page&size=20` (BE #16 PR-1) |
-| `/mypage/orders/[orderId]` | 주문 상세 · 결제 이어하기 · 취소 · 구매 확정 · 반품 접수 · 배송 조회 · 취소 · 반품 내역 | `GET /api/v1/orders/{orderId}` · `POST .../cancellation` (BE #16 PR-1) · `GET /api/v1/deliveries?orderId=` (BE #18 PR-B2) · `GET .../claims` (BE #609) |
+| `/mypage/orders/[orderId]` | 주문 상세 · 결제 이어하기 · 전체 및 일부 취소 · 구매 확정 · 반품 접수 · 배송 조회 · 취소 · 반품 내역 | `GET /api/v1/orders/{orderId}` · `POST .../cancellation` (BE #16 PR-1) · `POST .../partial-cancellations/quotes` · `POST .../partial-cancellations` (BE #895) · `GET /api/v1/deliveries?orderId=` (BE #18 PR-B2) · `GET .../claims` (BE #609) |
 | `/mypage/profile` | 회원 정보 수정 — 이메일은 읽기만 | `GET` · `PATCH /api/v1/members/me` |
 | `/mypage/addresses` | 배송지 목록 · 추가 · 수정 · 삭제 · 기본 지정 | `/api/v1/members/me/shipping-addresses/**` (BE #7) |
 | `/mypage/social` | 카카오 · 네이버 간편 로그인 연결 — 연결 여부 · 비밀번호 재인증 후 연결(§3-2) | `/api/v1/members/me/social-accounts/**` (BE #355) |
@@ -382,6 +382,10 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
     — 아직 취소할 수 있으면 다시 누르면 된다. 429 는 주문 쓰기 버킷이라 `useRetryCooldown` 으로 막고, 503 · 그 밖의 4xx 는 문구만이다. 문구는 사전(`orders.cancelErrors`)만 쓴다(서버 409 문구에 국문 상태 이름이 섞인다).
   - **결제 진행 중 취소** — 결제창을 연 채 · 결제가 `UNKNOWN` · `IN_PROGRESS` 로 남은 채 취소하면 PG 승인이 취소된 주문에 대해 끝날 수 있다(BE #308 이 전액 취소).
     주문 응답에 결제 상태가 없어 화면이 막을 수 없어 취소 패널에 안내만 둔다 — 결제 요약이 생기면(#308) 결제 진행 중에는 취소 버튼을 막는다.
+  - **결제 후 일부 취소**(#898 · BE #895) — 결제 완료(`PAID`)이고 상세 `partialCancelable` 이 true 면 남은 수량(`quantity − canceledQuantity`) 안에서 일부 취소할 수 있다.
+    환불 금액 확인을 누를 때만 미리보기를 호출한다. 미리보기와 접수에는 같은 주문 쓰기 제한을 적용한다. 확인 단계에서 UUID 키 하나와 서버의 `refund.refundAmount` 를 포함한 접수 본문을 만들고,
+    결과 미확정 · 5xx · `ORDER_025` · 429 뒤에는 같은 키와 본문으로 재시도한다. `ORDER_051` 이면 환불 금액을 다시 확인한다. 접수 201 · 재생 200 뒤 주문 상세와 클레임을 다시 읽고,
+    `CANCEL_REQUESTED` 면 취소 처리 중으로 안내한다. `ORDER_036` 은 환불이 끝났으므로 주문 반영 여부를 확인한다.
   - **배송 조회**(`lib/orders/delivery.ts`, 계약 정본 `backend/docs/api-design-guide.md` §2-19) — 상세와 함께 `GET /api/v1/deliveries?orderId=` 를 따로 읽는다.
     송장이 없으면(출고 전 · 남의 주문 · 출고 반영 전) 200 + `null` 이라 배송 자리를 그리지 않는다. 배송 완료가 주문에 반영되기 전이면 서버가 배송 중으로 내린다(주문 상세와 맞춘다).
     택배사 · 송장 번호 · 배송 상태 · 출고 · 배송 완료 일시를 보이고, 상태 · 택배사 이름은 주문 상태와 같은 방식(국문 서버 이름, 영문 사전 `orders.deliveryStatuses` · `orders.carriers`)이다.

@@ -26,6 +26,8 @@ export type QuoteLine = {
   optionName: string;
   unitPrice: Money;
   quantity: number;
+  /** 결제 후 취소 수량. 주문서 미리보기 · 주문 생성 응답은 null, 이전 서버에서는 생략 */
+  canceledQuantity?: number | null;
   lineAmount: Money;
   customOrder: boolean;
   customOptions: CustomOption[];
