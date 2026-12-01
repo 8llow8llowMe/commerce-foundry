@@ -31,6 +31,16 @@ final class RoutedAiClient implements AiClient, AutoCloseable {
     }
 
     @Override
+    public <T> AiStructuredResult<T> completeSingleDispatch(
+            AiRequest request, Class<T> type, AiOutputValidator<T> validator, SingleDispatchOptions options) {
+        AiProperties.Feature selected = properties.features().get(request.feature());
+        if (selected == null || !"openai".equals(selected.provider())) {
+            return AiClient.super.completeSingleDispatch(request, type, validator, options);
+        }
+        return client(request.feature()).completeSingleDispatch(request, type, validator, options);
+    }
+
+    @Override
 
     public AiConversationResult converse(AiConversationRequest request) {
         return client(request.feature()).converse(request);

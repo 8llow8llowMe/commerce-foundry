@@ -1,5 +1,8 @@
 package com.commercefoundry.ai.client;
 
+import java.time.Duration;
+import java.util.Objects;
+
 /**
  * Claude API 호출의 공통 입구. 구현은 언제나 개인정보를 가린 뒤 보낸다 — 가리지 않고 보내는 경로는 없다.
  *
@@ -28,6 +31,26 @@ public interface AiClient {
      *                     {@code INVALID_RESPONSE}(재시도 안 함)
      */
     <T> AiStructuredResult<T> complete(AiRequest request, Class<T> type, AiOutputValidator<T> validator);
+
+    /**
+     * 명시적으로 지원하는 공급자로 구조화 요청을 최대 한 번 전송한다.
+     * 요청·동시 상한 대기·출력 토큰에 추가 상한을 적용한다. 미지원 구현은 발신 전에 실패한다.
+     */
+    default <T> AiStructuredResult<T> completeSingleDispatch(
+            AiRequest request, Class<T> type, AiOutputValidator<T> validator, SingleDispatchOptions options) {
+        throw new AiException(AiException.Reason.DISABLED, request.feature());
+    }
+
+    record SingleDispatchOptions(Duration requestTimeout, Duration acquireTimeout, int maxOutputTokens) {
+        public SingleDispatchOptions {
+            Objects.requireNonNull(requestTimeout, "requestTimeout");
+            Objects.requireNonNull(acquireTimeout, "acquireTimeout");
+            if (requestTimeout.isZero() || requestTimeout.isNegative() || acquireTimeout.isZero() || acquireTimeout.isNegative()
+                    || maxOutputTokens < 16) {
+                throw new IllegalArgumentException("Invalid single-dispatch limits");
+            }
+        }
+    }
 
     /** 업무 검증 없이 스키마 · 파싱만 본다. */
     default <T> AiStructuredResult<T> complete(AiRequest request, Class<T> type) {
