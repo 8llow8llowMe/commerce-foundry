@@ -16,6 +16,7 @@ import {
 import { contentBlockSummary } from '@/lib/product/content-blocks';
 import { productSectionHref, type ProductSection } from '@/lib/product/section';
 import { productEditHref } from '@/lib/product/update';
+import type { StorefrontProductLink } from '@/lib/product/storefront-link';
 import { ProductDeleteAction } from './ProductDeleteAction';
 
 /** 섹션 수정 화면 링크(#29) */
@@ -25,6 +26,13 @@ const EDIT_LINK =
 /** 다른 화면으로 옮기는 링크 — 수정 버튼과 구분되게 테두리만 둔다 */
 const RELATED_LINK =
   'inline-flex h-9 items-center rounded-md border border-border px-3 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2';
+
+const CUSTOMER_LINK_UNAVAILABLE = {
+  hidden: '스토어 노출이 꺼져 있어 고객 화면에서 볼 수 없습니다.',
+  missing: '스토어 주소를 설정하면 고객 화면을 열 수 있습니다.',
+  invalidOrigin: '스토어 주소 설정을 확인해 주세요.',
+  invalidProduct: '고객 화면의 상품 주소를 확인할 수 없습니다.',
+} as const;
 
 const SECTION_LINKS: [ProductSection, string][] = [
   ['pricing', '가격 수정'],
@@ -43,9 +51,11 @@ const SECTION_LINKS: [ProductSection, string][] = [
 export function ProductDetailView({
   product,
   categories,
+  customerLink,
 }: {
   product: AdminProductDetail;
   categories: CategoryNode[] | null;
+  customerLink?: StorefrontProductLink;
 }) {
   const optionLabels = skuOptionLabels(product);
   const categoryRows = categoryLabels(product, categories);
@@ -60,6 +70,29 @@ export function ProductDetailView({
           ← 상품 목록
         </Link>
         <h1 className="text-xl font-semibold">{product.name}</h1>
+        {customerLink && (
+          <div className="flex flex-col items-start gap-1">
+            {customerLink.kind === 'link' ? (
+              <a
+                href={customerLink.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={RELATED_LINK}
+              >
+                고객 화면에서 보기 (새 탭)
+              </a>
+            ) : (
+              <p className="text-sm text-muted-fg">
+                {CUSTOMER_LINK_UNAVAILABLE[customerLink.kind]}
+              </p>
+            )}
+            {product.visible && product.saleStatus.code === STOP_SELLING && (
+              <p className="text-sm text-muted-fg">
+                고객 화면에 공개되어 있습니다. 판매가 종료되어 주문할 수 없습니다.
+              </p>
+            )}
+          </div>
+        )}
         <p className="text-sm text-muted-fg">
           구역마다 따로 수정합니다. 1회 최대 수량 · 프리오더 수정은 준비 중입니다. 판매 중지 ·
           삭제는 맨 아래에 있습니다.

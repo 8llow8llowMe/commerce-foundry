@@ -31,6 +31,7 @@ import {
 } from '@/lib/product/create';
 import { createFailure, errorSummary } from '@/lib/product/create-errors';
 import { CategoryFields } from './CategoryFields';
+import { HiddenProductConfirmation } from './HiddenProductConfirmation';
 import { VisibleField } from './VisibleField';
 import { CustomOrderFields } from './CustomOrderFields';
 import { DescriptionHtmlField } from './DescriptionHtmlField';
@@ -63,6 +64,8 @@ export type ProductCreateFormProps = {
   initialForm?: Form;
   /** 일반 등록 화면에서 켠다. 초안 적용 폼은 기존 HTML 입력을 사용한다. */
   richDescription?: boolean;
+  /** 수동 등록 화면의 숨김 상태 제출을 확인한다. */
+  confirmHidden?: boolean;
   /** 서버가 돌려준 칸 오류를 처음부터 보인다(다른 단계에서 난 등록 오류) */
   initialErrors?: FormErrors;
   onFormChange?: (form: Form) => void;
@@ -87,6 +90,7 @@ export type FieldApi = { value: string; write: (value: string) => void };
 export function ProductCreateForm({
   initialForm,
   richDescription = false,
+  confirmHidden = false,
   initialErrors,
   onFormChange,
   onValid,
@@ -102,11 +106,13 @@ export function ProductCreateForm({
   const [errors, setErrors] = useState<FormErrors>(initialErrors ?? {});
   const [uncertain, setUncertain] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [hiddenRequest, setHiddenRequest] = useState<ProductCreateRequest | null>(null);
   const [denied, setDenied] = useState<AccessDenied | null>(null);
   const [categories, setCategories] = useState<Categories>({ kind: 'loading' });
   const [categoryLoad, setCategoryLoad] = useState(0);
   const [uploading, setUploading] = useState<ReadonlySet<string>>(new Set());
   const submitting = useRef(false);
+  const submitRow = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
 
   const errorsOf = useCallback((key: string) => errors[key] ?? [], [errors]);
@@ -170,7 +176,7 @@ export function ProductCreateForm({
     });
 
   const submit = async () => {
-    if (submitting.current || uploading.size > 0) return;
+    if (submitting.current || hiddenRequest || uploading.size > 0) return;
     const built = productRequest(form);
     if (!built.ok) {
       setUncertain(false);
@@ -181,6 +187,15 @@ export function ProductCreateForm({
       setErrors({});
       return;
     }
+    if (confirmHidden && !built.request.visible) {
+      setHiddenRequest(built.request);
+      return;
+    }
+    await createProduct(built.request);
+  };
+
+  const createProduct = async (request: ProductCreateRequest) => {
+    if (submitting.current) return;
     submitting.current = true;
     setSaving(true);
     setErrors({});
@@ -188,7 +203,7 @@ export function ProductCreateForm({
     try {
       const created = await apiFetch<ProductCreateResponse>(CREATE_PRODUCT_PATH, {
         method: 'POST',
-        json: built.request,
+        json: request,
       });
       // 상세로 옮길 때까지 버튼을 막아 둔다(다시 누르면 상품이 하나 더 생긴다)
       afterProductCreated(created, router.replace);
@@ -421,6 +436,7 @@ export function ProductCreateForm({
             onChange={(visible) => set({ visible })}
             errors={errorsOf('visible')}
             hiddenNote="끈 채로 등록하면 숨긴 상품이 되어 고객에게 보이지 않습니다."
+            neutral={confirmHidden}
           />
         </Section>
 
@@ -536,7 +552,11 @@ export function ProductCreateForm({
         </Section>
       </fieldset>
 
-      <div className="flex items-center gap-3" data-tour={tourAnchor('product-submit')}>
+      <div
+        ref={submitRow}
+        className="flex items-center gap-3"
+        data-tour={tourAnchor('product-submit')}
+      >
         <Button
           type="submit"
           disabled={saving || uncertain || uploading.size > 0 || categories.kind !== 'ok'}
@@ -556,6 +576,18 @@ export function ProductCreateForm({
           </Link>
         )}
       </div>
+      {hiddenRequest && (
+        <HiddenProductConfirmation
+          onCancel={() => {
+            setHiddenRequest(null);
+            submitRow.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+          }}
+          onConfirm={() => {
+            setHiddenRequest(null);
+            void createProduct(hiddenRequest);
+          }}
+        />
+      )}
     </form>
   );
 }

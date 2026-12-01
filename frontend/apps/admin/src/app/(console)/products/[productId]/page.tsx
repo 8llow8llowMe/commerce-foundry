@@ -9,6 +9,7 @@ import { CATEGORIES_PATH, type CategoryTree } from '@/lib/category/types';
 import { SANITIZED_BLOCKS } from '@/lib/product/content-blocks';
 import { SANITIZED_PARAM } from '@/lib/product/create';
 import { loadProductDetail } from '@/lib/product/detail';
+import { storefrontProductLink } from '@/lib/product/storefront-link';
 import { serverFetch } from '@/lib/server-api';
 
 export const metadata: Metadata = { title: '상품 상세' };
@@ -44,13 +45,18 @@ export default async function ProductDetailPage({
       </div>
     );
   }
-  if (sanitized === null) {
-    return <ProductDetailView product={loaded.product} categories={categories} />;
-  }
+  const detail = (
+    <ProductDetailView
+      product={loaded.product}
+      categories={categories}
+      customerLink={storefrontProductLink(loaded.product, process.env.STOREFRONT_ORIGIN)}
+    />
+  );
+  if (sanitized === null) return detail;
   return (
     <div className="flex flex-col gap-6">
       <SanitizedNotice kind={sanitized} />
-      <ProductDetailView product={loaded.product} categories={categories} />
+      {detail}
     </div>
   );
 }

@@ -39,6 +39,15 @@ describe('ProductCreateForm', () => {
     expect(draftApply).toContain('상세 설명 HTML (선택)');
   });
 
+  it('수동 등록의 첫 숨김 상태는 오류 색 없이 안내로 표시한다', () => {
+    const html = renderToStaticMarkup(<ProductCreatePage />);
+    const note = html.match(/<p[^>]*role="status"[^>]*>노출이 꺼져 있습니다[^<]*<\/p>/)?.[0];
+    expect(note).toContain('border-border');
+    expect(note).toContain('bg-muted');
+    expect(note).not.toContain('danger');
+    expect(html).not.toContain('<dialog');
+  });
+
   it('카테고리를 불러오면 상품 등록 투어(#228 product-new-v2)가 가리키는 앵커를 모두 한 번씩 정의 순서로 단다', () => {
     const anchors = [...render(true).matchAll(/data-tour="([^"]+)"/g)].map((match) => match[1]);
     // 정의와 폼이 어긋나면 필수 요소가 없어 투어가 시작하지 않는다 — 폼에 없는 앵커 · 정의에 없는 앵커 둘 다 잡는다

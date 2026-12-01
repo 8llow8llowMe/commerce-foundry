@@ -1,18 +1,56 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { storefrontProductLink } from '@/lib/product/storefront-link';
 import { adminProduct } from '@/lib/product/test-fixtures';
 import { helpTopicFor } from '@/lib/tour/tours';
 import { ProductDetailView } from './ProductDetailView';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
 
-const render = (product = adminProduct()) =>
-  renderToStaticMarkup(<ProductDetailView product={product} categories={null} />);
+const render = (product = adminProduct(), origin?: string) =>
+  renderToStaticMarkup(
+    <ProductDetailView
+      product={product}
+      categories={null}
+      customerLink={storefrontProductLink(product, origin)}
+    />,
+  );
 
 describe('ProductDetailView', () => {
   it('상품 상세 투어(#228 product-detail-v1)가 가리키는 앵커를 모두 한 번씩 정의 순서로 단다', () => {
     const anchors = [...render().matchAll(/data-tour="([^"]+)"/g)].map((match) => match[1]);
     expect(anchors).toEqual(helpTopicFor('/products/42').tour?.steps.map((step) => step.target));
+  });
+
+  it('공개된 판매 종료 상품은 고객 화면 링크와 주문 불가 안내를 함께 표시한다', () => {
+    const html = render(
+      adminProduct({
+        visible: true,
+        saleStatus: { code: 'STOP_SELLING', name: '판매 종료', description: '' },
+      }),
+      'https://en.example.test/',
+    );
+    expect(html).toContain('href="https://en.example.test/products/4611686018427387904"');
+    expect(html).toMatch(
+      /<a[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>고객 화면에서 보기/,
+    );
+    expect(html).toContain('판매가 종료되어 주문할 수 없습니다.');
+  });
+
+  it('숨김이나 스토어 주소 설정 문제는 각각 안내하고 고객 화면 링크를 열지 않는다', () => {
+    const cases = [
+      [render(adminProduct(), 'https://shop.example.test'), '스토어 노출이 꺼져 있어'],
+      [render(adminProduct({ visible: true })), '스토어 주소를 설정하면'],
+      [
+        render(adminProduct({ visible: true }), 'https://shop.example.test/path'),
+        '스토어 주소 설정을 확인해 주세요',
+      ],
+    ] as const;
+    for (const [html, message] of cases) {
+      expect(html).toContain(message);
+      expect(html).not.toContain('고객 화면에서 보기');
+      expect(html).not.toContain('https://shop.example.test/path');
+    }
   });
 
   it('숨긴 상품의 저장된 상태 · 가격을 서버 이름과 formatMoney 로 보인다', () => {
