@@ -25,6 +25,7 @@ import com.querydsl.jpa.impl.JPAQueryFactory;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -61,6 +62,21 @@ public class ReorderSuggestionCustomRepositoryImpl implements ReorderSuggestionC
             .where(filter)
             .fetchOne();
         return new PageImpl<>(rows, pageable, total == null ? 0 : total);
+    }
+
+    @Override
+    public Optional<StockReorderQueryResult.ExplanationRow> findExplanationInput(long skuId) {
+        return Optional.ofNullable(queryFactory.select(Projections.constructor(StockReorderQueryResult.ExplanationRow.class,
+                reorderSuggestionEntity.skuId, productEntity.name, reorderSuggestionEntity.availableQuantity, reorderSuggestionEntity.netSoldQuantity,
+                reorderSuggestionEntity.effectiveDays, reorderSuggestionEntity.recentSoldQuantity, reorderSuggestionEntity.previousSoldQuantity,
+                reorderSuggestionEntity.daysOfCover, reorderSuggestionEntity.leadTimeDays, reorderSuggestionEntity.leadTimeSource,
+                reorderSuggestionEntity.incomingQuantity, reorderSuggestionEntity.reorderPointQuantity, reorderSuggestionEntity.recommendedQuantity,
+                reorderSuggestionEntity.status, reorderSuggestionEntity.uncertainties))
+            .from(reorderSuggestionEntity)
+            .join(skuEntity).on(skuEntity.id.eq(reorderSuggestionEntity.skuId))
+            .join(productEntity).on(productEntity.id.eq(skuEntity.productId))
+            .where(reorderSuggestionEntity.skuId.eq(skuId), productEntity.deletedAt.isNull())
+            .fetchOne());
     }
 
     @Override

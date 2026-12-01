@@ -46,6 +46,11 @@ public class ReorderSnapshotAdapter implements ReorderSnapshotPort {
     }
 
     @Override
+    public Optional<StockReorderQueryResult.ExplanationRow> findExplanationInput(long skuId) {
+        return suggestionRepository.findExplanationInput(skuId);
+    }
+
+    @Override
     public void replace(Instant calculatedAt, StockReorderPolicy.Settings settings, List<StockReorderPolicy.Suggestion> suggestions, boolean stateExists) {
         if (stateExists) {
             stateRepository.updateState(ReorderSnapshotStateEntity.DEFAULT_NAME, calculatedAt, settings.salesWindowDays(), settings.defaultLeadTimeDays(),

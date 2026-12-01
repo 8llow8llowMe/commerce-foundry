@@ -1006,6 +1006,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
 
   | 엔드포인트 | 허용 호출자 | 비고 |
   |------------|-------------|------|
+  | `GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input` (product) | `SERVICE_operations-service` | 계산 시각 일치 시 SKU 단건의 저장 추천 수치와 현재 상품명, `no-store`. 고객·주문 원본·옵션·금액 없음 (#815 P1) |
   | `GET /internal/v1/size-chart-drafts/{draftId}/generation-input` (product) | `SERVICE_operations-service` | 만료 전 안전한 TEXT·템플릿 불변 스냅숏과 IMAGE 이미지별 해시·형식만, `no-store`. 원문 이미지·스토리지 키·서명 URL 없음 |
   | `GET /internal/v1/size-chart-drafts/{draftId}/generation-images/{index}` (product) | `SERVICE_operations-service` | 승인한 관리 키 이미지 바이트(`application/octet-stream`, `no-store`, `nosniff`). 읽는 시점 SHA-256 재검증, 불일치 410 `SIZE_CHART_DRAFT_016` |
   | `POST /internal/v1/size-chart-generation-jobs` (operations) | `SERVICE_product-service` | draft ID·입력 해시·요청자·만료만 등록. 완료 뒤에도 같은 영수증 재생 |

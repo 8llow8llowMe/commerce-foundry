@@ -26,6 +26,14 @@ public final class StockReorderQueryResult {
     ) {
     }
 
+    /** 설명 입력 조회용 스냅숏 한 행. 상품명만 현재 카탈로그에서 읽는다. */
+    public record ExplanationRow(
+        long skuId, String productName, long availableQuantity, long netSoldQuantity, int effectiveDays, long recentSoldQuantity, long previousSoldQuantity,
+        Long daysOfCover, Integer leadTimeDays, StockReorderPolicy.LeadTimeSource leadTimeSource, Long incomingQuantity, Long reorderPointQuantity,
+        Long recommendedQuantity, StockReorderPolicy.Status status, String uncertainties
+    ) {
+    }
+
     private StockReorderQueryResult() {
     }
 }

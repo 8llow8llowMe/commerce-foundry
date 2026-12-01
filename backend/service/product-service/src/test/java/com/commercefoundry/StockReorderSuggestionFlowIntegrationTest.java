@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.product.application.port.in.StockReorderS
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.sql.Timestamp;
@@ -49,6 +50,7 @@ class StockReorderSuggestionFlowIntegrationTest {
     private static final long SKU_ID = 229202L;
     private static final long RESERVATION_ID = 229203L;
     private static final String LIST = "/api/v1/admin/stocks/reorder-suggestions";
+    private static final String EXPLANATION_INPUT = "/internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input";
     private static final StockReorderPolicy.Settings SETTINGS = new StockReorderPolicy.Settings(28, null, 7, 14, 5);
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -135,6 +137,108 @@ class StockReorderSuggestionFlowIntegrationTest {
         assertThat(exchange(LIST + "?status=UNKNOWN", MemberRole.ADMIN)).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(exchange(LIST, null)).hasStatus(HttpStatus.UNAUTHORIZED);
         assertThat(exchange(LIST, MemberRole.CUSTOMER)).hasStatus(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void explanationInputReadsOnlyPersistedFactsAndCurrentProductName() {
+        assertThat(mvc.put().uri("/api/v1/admin/stocks/" + SKU_ID + "/reorder-setting").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"leadTimeDays\":14}").exchange()).hasStatusOk();
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        JsonNode list = body(exchange(LIST + "?status=REORDER_NOW&size=100", MemberRole.ADMIN));
+        JsonNode recommendation = findSku(list);
+        assertThat(recommendation).isNotNull();
+        String calculatedAt = list.at("/dataBody/calculatedAt").asString();
+        var suggestionBefore = jdbc.queryForMap("select * from product.reorder_suggestion where sku_id = ?", SKU_ID);
+        var stateBefore = jdbc.queryForMap("select * from product.reorder_snapshot_state");
+
+        jdbc.update("update product.product set name = ? where id = ?", "이름을 바꾼 재주문 추천 상품", PRODUCT_ID);
+        var result = explanationInput(SKU_ID, calculatedAt, operations());
+
+        assertThat(result).hasStatusOk();
+        assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        JsonNode payload = body(result).at("/dataBody");
+        assertThat(payload.properties()).extracting(Map.Entry::getKey).containsExactlyInAnyOrder(
+            "skuId", "calculatedAt", "productName", "salesWindowDays", "safetyDays", "coverDays", "availableQuantity",
+            "netSoldQuantity", "effectiveDays", "recentSoldQuantity", "previousSoldQuantity", "daysOfCover", "leadTimeDays",
+            "leadTimeSource", "incomingQuantity", "reorderPointQuantity", "recommendedQuantity", "status", "uncertainties"
+        );
+        assertThat(payload.at("/skuId").isString()).isTrue();
+        assertThat(payload.at("/skuId").asString()).isEqualTo(Long.toString(SKU_ID));
+        assertThat(payload.at("/calculatedAt").asString()).isEqualTo(calculatedAt);
+        assertThat(payload.at("/productName").asString()).isEqualTo("이름을 바꾼 재주문 추천 상품");
+        assertThat(payload.at("/salesWindowDays").asInt()).isEqualTo(28);
+        assertThat(payload.at("/safetyDays").asInt()).isEqualTo(7);
+        assertThat(payload.at("/coverDays").asInt()).isEqualTo(14);
+        for (String field : List.of("availableQuantity", "netSoldQuantity", "effectiveDays", "recentSoldQuantity", "previousSoldQuantity",
+            "daysOfCover", "leadTimeDays", "incomingQuantity", "reorderPointQuantity", "recommendedQuantity")) {
+            assertThat(payload.get(field)).as(field).isEqualTo(recommendation.get(field));
+        }
+        assertThat(payload.at("/leadTimeSource").asString()).isEqualTo("SKU");
+        assertThat(payload.at("/status").asString()).isEqualTo("REORDER_NOW");
+        assertThat(payload.at("/uncertainties/0").asString()).isEqualTo("INCOMING_UNKNOWN");
+        assertThat(payload.at("/uncertainties/1").asString()).isEqualTo("SHORT_HISTORY");
+
+        assertThat(jdbc.queryForMap("select * from product.reorder_suggestion where sku_id = ?", SKU_ID)).isEqualTo(suggestionBefore);
+        assertThat(jdbc.queryForMap("select * from product.reorder_snapshot_state")).isEqualTo(stateBefore);
+        assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).isEqualTo(5);
+    }
+
+    @Test
+    void explanationInputChecksExactSnapshotBeforeLookingForSku() {
+        String initial = "2000-01-01T00:00:00.123456Z";
+        String authorization = operations();
+        assertFailure(explanationInput(SKU_ID, initial, authorization), HttpStatus.NOT_FOUND, "STOCK_REORDER_004");
+
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        // 저장된 시각이 오래되어도 여전히 현재 세대면 조회한다. 마이크로초 미만 차이는 다른 시각으로 본다.
+        jdbc.update("update product.reorder_snapshot_state set calculated_at = ?", Timestamp.from(Instant.parse(initial)));
+        assertFailure(explanationInput(Long.MAX_VALUE, "2000-01-01T00:00:00.123456001Z", authorization), HttpStatus.CONFLICT, "STOCK_REORDER_005");
+        assertFailure(explanationInput(Long.MAX_VALUE, initial, authorization), HttpStatus.NOT_FOUND, "STOCK_REORDER_004");
+
+        var oldButCurrent = explanationInput(SKU_ID, initial, authorization);
+        assertThat(oldButCurrent).hasStatusOk();
+        assertThat(body(oldButCurrent).at("/dataBody/leadTimeDays").isNull()).isTrue();
+        assertThat(body(oldButCurrent).at("/dataBody/recommendedQuantity").isNull()).isTrue();
+
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        assertFailure(explanationInput(SKU_ID, initial, authorization), HttpStatus.CONFLICT, "STOCK_REORDER_005");
+        String refreshed = body(exchange(LIST, MemberRole.ADMIN)).at("/dataBody/calculatedAt").asString();
+        jdbc.update("update product.product set deleted_at = ?, visible = false, sale_status = 'STOP_SELLING' where id = ?",
+            Timestamp.from(Instant.now()), PRODUCT_ID);
+        assertFailure(explanationInput(SKU_ID, refreshed, authorization), HttpStatus.NOT_FOUND, "STOCK_REORDER_004");
+    }
+
+    @Test
+    void explanationInputRequiresOperationsServiceAndValidParameters() {
+        String calculatedAt = "2000-01-01T00:00:00Z";
+        assertFailure(explanationInput(SKU_ID, calculatedAt, null), HttpStatus.UNAUTHORIZED, "SECURITY_007");
+        assertFailure(explanationInput(SKU_ID, calculatedAt, bearer(MemberRole.ADMIN)), HttpStatus.UNAUTHORIZED, "SECURITY_007");
+        assertFailure(explanationInput(SKU_ID, calculatedAt, TestServiceTokens.bearer("order-service", "product-service")),
+            HttpStatus.FORBIDDEN, "SECURITY_005");
+        assertFailure(explanationInput(0L, calculatedAt, operations()), HttpStatus.BAD_REQUEST, "STOCK_REORDER_101");
+        assertFailure(explanationInput(SKU_ID, null, operations()), HttpStatus.BAD_REQUEST, "PRODUCT_199");
+        assertFailure(explanationInput(SKU_ID, "bad", operations()), HttpStatus.BAD_REQUEST, "PRODUCT_198");
+    }
+
+    private MvcTestResult explanationInput(long skuId, String calculatedAt, String authorization) {
+        var request = mvc.get().uri(EXPLANATION_INPUT, skuId);
+        if (calculatedAt != null) {
+            request = request.param("calculatedAt", calculatedAt);
+        }
+        if (authorization != null) {
+            request = request.header(HttpHeaders.AUTHORIZATION, authorization);
+        }
+        return request.exchange();
+    }
+
+    private static String operations() {
+        return TestServiceTokens.bearer("operations-service", "product-service");
+    }
+
+    private static void assertFailure(MvcTestResult result, HttpStatus status, String code) {
+        assertThat(result).hasStatus(status);
+        assertThat(body(result).at("/dataHeader/resultCode").asString()).isEqualTo(code);
+        assertThat(body(result).at("/dataBody").isNull()).isTrue();
     }
 
     private void cleanUp() {

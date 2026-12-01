@@ -1,7 +1,9 @@
 package com.commercefoundry.domainlayer.product.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.product.adapter.in.internal.presenter.StockReorderExplanationInternalPresenter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ReorderSnapshotAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.StockReorderSourceAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
@@ -13,11 +15,16 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSuggestionRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.StockRepository;
+import com.commercefoundry.domainlayer.product.application.exception.StockReorderErrorCode;
+import com.commercefoundry.domainlayer.product.application.exception.StockReorderException;
 import com.commercefoundry.domainlayer.product.application.info.StockReorderInfo;
+import com.commercefoundry.domainlayer.product.application.port.in.StockReorderExplanationInternalUseCase;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSnapshotProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSuggestionProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
+import com.commercefoundry.global.properties.StockReorderProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -35,6 +42,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -59,7 +67,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=product"})
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, StockReorderSourceAdapter.class, ReorderSnapshotAdapter.class,
-    StockReorderSnapshotProcessor.class, StockReorderSnapshotFacade.class, StockReorderSnapshotPostgresTest.ClockConfig.class})
+    StockReorderSnapshotProcessor.class, StockReorderSnapshotFacade.class, StockReorderSuggestionProcessor.class,
+    StockReorderExplanationInternalFacade.class, StockReorderExplanationInternalPresenter.class, StockReorderSnapshotPostgresTest.ClockConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class StockReorderSnapshotPostgresTest {
 
@@ -71,6 +80,7 @@ class StockReorderSnapshotPostgresTest {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
 
     @TestConfiguration
+    @EnableConfigurationProperties(StockReorderProperties.class)
     static class ClockConfig {
         @Bean Clock clock() { return Clock.fixed(NOW, ZoneOffset.UTC); }
     }
@@ -81,6 +91,7 @@ class StockReorderSnapshotPostgresTest {
     @Autowired private ReorderSuggestionRepository suggestions;
     @Autowired private ReorderSnapshotStateRepository states;
     @Autowired private StockReorderSnapshotFacade facade;
+    @Autowired private StockReorderExplanationInternalUseCase explanationInput;
     @Autowired private TransactionTemplate transactions;
     @Autowired private DataSource dataSource;
 
@@ -154,6 +165,25 @@ class StockReorderSnapshotPostgresTest {
         assertThat(state.getCalculatedAt()).isEqualTo(NOW);
         assertThat(state.getSkuCount()).isEqualTo(2);
         assertThat(jdbc.queryForObject("select available_quantity from product.stock where sku_id = 1", Long.class)).as("재고는 그대로").isEqualTo(30);
+    }
+
+    @Test
+    void explanationReadsPersistedSnapshotFromPostgres() {
+        assertThat(facade.recalculate(SETTINGS).replaced()).isTrue();
+
+        var input = explanationInput.getExplanationInput(1L, NOW);
+
+        assertThat(input.skuId()).isEqualTo("1");
+        assertThat(input.calculatedAt()).isEqualTo(NOW);
+        assertThat(input.productName()).isEqualTo("상품1");
+        assertThat(input.recentSoldQuantity()).isEqualTo(36);
+        assertThat(input.previousSoldQuantity()).isEqualTo(20);
+        assertThat(input.recommendedQuantity()).isEqualTo(suggestions.findById(1L).orElseThrow().getRecommendedQuantity());
+        assertThat(input.uncertainties()).containsExactly("INCOMING_POSSIBLY_STALE");
+        assertThat(explanationInput.getExplanationInput(4L, NOW).incomingQuantity()).isNull();
+        assertThatThrownBy(() -> explanationInput.getExplanationInput(1L, NOW.plusNanos(1)))
+            .isInstanceOfSatisfying(StockReorderException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(StockReorderErrorCode.SNAPSHOT_CHANGED));
     }
 
     @Test

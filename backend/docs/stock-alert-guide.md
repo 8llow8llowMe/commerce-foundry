@@ -227,6 +227,15 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
   **원가 · 공급처 · 금액은 싣지 않는다.** 계산 뒤 삭제된 상품의 행은 뺀다.
 - 정렬: 상태(지금 주문 필요 → 납기 입력 필요 → 재고 충분 → 최근 판매 없음) → 버틸 일수 짧은 순(없으면 뒤) → SKU 아이디. `status` 로 한 상태만 거를 수 있다.
 
+**설명 입력 internal (#815 P1)** — `GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input?calculatedAt=<ISO instant>`.
+계산 상태 행과 SKU 단건 추천을 읽기 전용 REPEATABLE_READ 트랜잭션으로 읽는다. 현재 저장된 계산 시각에만 일치해야 하므로 계산된 지 오래된 현재 스냅숏도 읽을 수 있다.
+
+- `skuId`(문자열), `calculatedAt`, `productName`, `salesWindowDays`, `safetyDays`, `coverDays`, `availableQuantity`, `netSoldQuantity`, `effectiveDays`,
+  `recentSoldQuantity`, `previousSoldQuantity`, `daysOfCover`, `leadTimeDays`, `leadTimeSource`, `incomingQuantity`, `reorderPointQuantity`, `recommendedQuantity`, `status`, `uncertainties`만 반환한다.
+- 상품명은 조회 시점 카탈로그의 이름이다. 수치와 상태는 저장한 추천 그대로 쓰고 납기 등 미상 수치는 null을 유지한다. 납기 출처와 상태는 코드, 불확실성은 코드 배열이다.
+- 이름과 추천 수치 조회에 주문·고객 원본, 상품 아이디, 옵션, 금액, 공급처를 쓰지 않는다. SKU 아이디와 계산 시각은 작업 연결에 쓰며 후속 AI 입력에는 SKU 아이디를 보내지 않는다.
+- 이 API의 책임은 입력 조회다. 추천 수량의 정본은 기존 산식과 저장 스냅숏에 있다.
+
 **켜는 순서**: ① R1 · R2 운영 DDL 적용 → ② product 배포(게이트 OFF) → ③ 업무 결정 값 확인 후 `REORDER_SUGGESTION_ENABLED=true` 로 재기동 →
 ④ 첫 계산은 5분 뒤, 목록의 `calculatedAt` 확인. 롤백은 게이트 OFF(마지막 스냅숏은 남아 `stale=true` 로 보인다).
 

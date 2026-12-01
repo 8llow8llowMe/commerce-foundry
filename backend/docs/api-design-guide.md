@@ -828,6 +828,15 @@ GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,update
 검증 코드 `STOCK_REORDER_104~105`. 항목의 상태 · 납기 출처 · 확인할 점은 `{code,name,description}` 이고 금액 · 원가 · 공급처는 없다. 자동 발주는 하지 않는다.
 필드 · 정렬 · 산식은 [품절 임박 기준 가이드](stock-alert-guide.md) 재주문 추천 절을 따른다.
 
+#### 재주문 추천 설명 입력 internal (#815 P1)
+
+`GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input?calculatedAt=<ISO instant>`는 `SERVICE_operations-service`만 호출할 수 있다.
+`skuId`는 양수, `calculatedAt`은 어드민 목록 응답에 표시된 계산 시각이 필수다. 200 응답은 `Response` 봉투와 `Cache-Control: no-store`를 쓴다.
+
+- 미계산 또는 해당 SKU 추천 없음(상품 삭제 포함)은 404 `STOCK_REORDER_004`. 현재 스냅숏 시각과 다른 요청은 SKU 조회 전에 409 `STOCK_REORDER_005`.
+- SKU 양수 제약은 400 `STOCK_REORDER_101`, 파라미터 형식 오류는 `PRODUCT_198`, 계산 시각 누락은 `PRODUCT_199`.
+- 본문 필드와 출처는 [품절 임박 기준 가이드](stock-alert-guide.md)의 재주문 추천 설명 입력 절을 따른다. 어드민 추천 목록의 응답 계약은 계속 같은 형태다.
+
 #### 고객 재입고 알림 신청 (#229 ③-1)
 
 `PUT · DELETE /api/v1/products/{productId}/restock-alerts/{skuId}` 와 `GET /api/v1/products/{productId}/restock-alerts` 는 `hasRole('CUSTOMER')` 다(비로그인 401, 운영자 토큰 403).
