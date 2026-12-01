@@ -2,8 +2,10 @@ package com.commercefoundry.domainlayer.visitanalytics.adapter.in.web.controller
 
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitAnalyticsHttpErrors;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitEventFields;
+import com.commercefoundry.domainlayer.visitanalytics.application.command.RecordPageViewCommand;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitAnalyticsUseCase;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitEventWebUseCase;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -45,11 +47,11 @@ public class VisitEventController {
     private static final Set<String> PAGE_VIEW_ALLOWED =
         Set.of("type", "eventId", "page", "landing", "consent", "referrerHost", "utmSource", "utmMedium", "utmCampaign");
     private static final Set<String> DWELL_FIELDS = Set.of("type", "eventId", "page", "seconds", "consent");
-    private final VisitAnalyticsUseCase useCase;
+    private final VisitEventWebUseCase useCase;
     private final ObjectReader reader;
     private final boolean enabled;
 
-    public VisitEventController(VisitAnalyticsUseCase useCase, ObjectMapper mapper,
+    public VisitEventController(VisitEventWebUseCase useCase, ObjectMapper mapper,
         @Value("${visit-analytics.enabled:${VISIT_ANALYTICS_ENABLED:false}}") boolean enabled) {
         this.useCase = useCase;
         this.reader = mapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
@@ -118,7 +120,8 @@ public class VisitEventController {
         String utmMedium = VisitEventFields.utm(event, "utmMedium");
         String utmCampaign = VisitEventFields.utm(event, "utmCampaign");
         if (consent && !isExcluded(request, member)) {
-            useCase.recordPageView(eventId, page, landing, referrerHost, utmSource, utmMedium, utmCampaign);
+            useCase.recordPageView(new RecordPageViewCommand(eventId, page, landing, referrerHost,
+                VisitUtm.ofNullable(utmSource, utmMedium, utmCampaign)));
         }
     }
 

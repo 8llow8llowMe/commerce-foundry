@@ -1,7 +1,14 @@
 package com.commercefoundry.domainlayer.visitanalytics.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitDailyViewsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitProductViewsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitReferrerVisitsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitUtmVisitsQueryResult;
 import jakarta.persistence.EntityManager;
 import java.time.LocalDate;
 import java.util.List;
@@ -50,7 +57,7 @@ public class VisitAnalyticsJdbcAdapter implements VisitAnalyticsStore {
 
     @Override
     @Transactional
-    public void recordPageView(UUID eventId, LocalDate day, VisitPage page, boolean landing, String referrerHost, Utm utm) {
+    public void recordPageView(UUID eventId, LocalDate day, VisitPage page, boolean landing, String referrerHost, VisitUtm utm) {
         if (!claim(eventId, day)) {
             return;
         }
@@ -136,73 +143,73 @@ public class VisitAnalyticsJdbcAdapter implements VisitAnalyticsStore {
 
     @Override
     @Transactional(readOnly = true)
-    public List<ProductViews> topProducts(LocalDate from, LocalDate to) {
+    public List<VisitProductViewsQueryResult> topProducts(LocalDate from, LocalDate to) {
         return entityManager.createQuery("""
             select counter.productId, sum(counter.viewCount)
               from VisitProductDailyEntity counter
              where counter.visitDay between :from and :to
              group by counter.productId
              order by sum(counter.viewCount) desc, counter.productId asc
-            """, ProductViews.class).setParameter("from", from).setParameter("to", to).setMaxResults(TOP_LIMIT).getResultList();
+            """, VisitProductViewsQueryResult.class).setParameter("from", from).setParameter("to", to).setMaxResults(TOP_LIMIT).getResultList();
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<DailyViews> dailyProduct(long productId, LocalDate from, LocalDate to) {
+    public List<VisitDailyViewsQueryResult> dailyProduct(long productId, LocalDate from, LocalDate to) {
         return entityManager.createQuery("""
             select counter.visitDay, counter.viewCount
               from VisitProductDailyEntity counter
              where counter.productId = :productId and counter.visitDay between :from and :to
              order by counter.visitDay
-            """, DailyViews.class).setParameter("productId", productId).setParameter("from", from).setParameter("to", to).getResultList();
+            """, VisitDailyViewsQueryResult.class).setParameter("productId", productId).setParameter("from", from).setParameter("to", to).getResultList();
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<PageViews> pageViews(LocalDate from, LocalDate to) {
+    public List<VisitPageViewsQueryResult> pageViews(LocalDate from, LocalDate to) {
         return entityManager.createQuery("""
             select counter.page, sum(counter.viewCount), sum(counter.landingCount)
               from VisitPageDailyEntity counter
              where counter.visitDay between :from and :to
              group by counter.page
-            """, PageViews.class).setParameter("from", from).setParameter("to", to).getResultList();
+            """, VisitPageViewsQueryResult.class).setParameter("from", from).setParameter("to", to).getResultList();
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<PageDwell> pageDwell(LocalDate from, LocalDate to) {
+    public List<VisitPageDwellQueryResult> pageDwell(LocalDate from, LocalDate to) {
         return entityManager.createQuery("""
             select counter.page, sum(counter.dwellSeconds), sum(counter.sampleCount)
               from VisitDwellDailyEntity counter
              where counter.visitDay between :from and :to
              group by counter.page
-            """, PageDwell.class).setParameter("from", from).setParameter("to", to).getResultList();
+            """, VisitPageDwellQueryResult.class).setParameter("from", from).setParameter("to", to).getResultList();
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<ReferrerVisits> topReferrers(LocalDate from, LocalDate to) {
+    public List<VisitReferrerVisitsQueryResult> topReferrers(LocalDate from, LocalDate to) {
         return entityManager.createQuery("""
             select counter.referrerHost, sum(counter.landingCount)
               from VisitReferrerDailyEntity counter
              where counter.visitDay between :from and :to
              group by counter.referrerHost
              order by sum(counter.landingCount) desc, counter.referrerHost asc
-            """, ReferrerVisits.class).setParameter("from", from).setParameter("to", to).setMaxResults(TOP_LIMIT).getResultList()
-            .stream().map(row -> new ReferrerVisits(orNull(row.host()), row.visits())).toList();
+            """, VisitReferrerVisitsQueryResult.class).setParameter("from", from).setParameter("to", to).setMaxResults(TOP_LIMIT).getResultList()
+            .stream().map(row -> new VisitReferrerVisitsQueryResult(orNull(row.host()), row.visits())).toList();
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<UtmVisits> topUtm(LocalDate from, LocalDate to) {
+    public List<VisitUtmVisitsQueryResult> topUtm(LocalDate from, LocalDate to) {
         return entityManager.createQuery("""
             select counter.utmSource, counter.utmMedium, counter.utmCampaign, sum(counter.landingCount)
               from VisitUtmDailyEntity counter
              where counter.visitDay between :from and :to
              group by counter.utmSource, counter.utmMedium, counter.utmCampaign
              order by sum(counter.landingCount) desc, counter.utmSource asc, counter.utmMedium asc, counter.utmCampaign asc
-            """, UtmVisits.class).setParameter("from", from).setParameter("to", to).setMaxResults(TOP_LIMIT).getResultList()
-            .stream().map(row -> new UtmVisits(orNull(row.source()), orNull(row.medium()), orNull(row.campaign()), row.visits())).toList();
+            """, VisitUtmVisitsQueryResult.class).setParameter("from", from).setParameter("to", to).setMaxResults(TOP_LIMIT).getResultList()
+            .stream().map(row -> new VisitUtmVisitsQueryResult(orNull(row.source()), orNull(row.medium()), orNull(row.campaign()), row.visits())).toList();
     }
 
     @Override

@@ -1,6 +1,6 @@
 package com.commercefoundry.domainlayer.visitanalytics.adapter.in.scheduler;
 
-import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitAnalyticsUseCase;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitAnalyticsRetentionSchedulerUseCase;
 import java.time.Clock;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class VisitAnalyticsRetentionScheduler {
 
-    private final VisitAnalyticsUseCase useCase;
+    private final VisitAnalyticsRetentionSchedulerUseCase useCase;
     private final LockProvider locks;
     private final Clock clock;
 

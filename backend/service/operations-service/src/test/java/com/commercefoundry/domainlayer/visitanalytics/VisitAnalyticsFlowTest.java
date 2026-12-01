@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
@@ -229,7 +230,7 @@ class VisitAnalyticsFlowTest {
         long product = 99210L;
         store.recordProductView(expired, product, old);
         store.recordProductView(UUID.randomUUID(), product, old.plusDays(1));
-        store.recordPageView(UUID.randomUUID(), old, VisitPage.CART, true, "expired.example", new VisitAnalyticsStore.Utm("old", null, null));
+        store.recordPageView(UUID.randomUUID(), old, VisitPage.CART, true, "expired.example", VisitUtm.ofNullable("old", null, null));
         store.recordDwell(UUID.randomUUID(), old, VisitPage.CART, 10);
         store.purgeBefore(old.plusDays(2), old.plusDays(1));
 
