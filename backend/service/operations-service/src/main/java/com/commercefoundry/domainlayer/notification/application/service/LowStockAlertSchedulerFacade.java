@@ -3,7 +3,7 @@ package com.commercefoundry.domainlayer.notification.application.service;
 import com.commercefoundry.domainlayer.notification.application.port.in.LowStockAlertSchedulerUseCase;
 import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockAlertStateProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockObservationProcessor;
-import com.commercefoundry.domainlayer.notification.application.service.processor.PaymentAnomalyAlertPushProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.LowStockAlertPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.LowStockAlertPolicy;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.global.properties.LowStockAlertProperties;
@@ -26,11 +26,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class LowStockAlertSchedulerFacade implements LowStockAlertSchedulerUseCase {
     private final LowStockObservationProcessor observations;
     private final LowStockAlertStateProcessor states;
-    private final PaymentAnomalyAlertPushProcessor push;
+    private final LowStockAlertPushProcessor push;
     private final LowStockAlertProperties properties;
     private final LongSupplier ticker;
 
-    public LowStockAlertSchedulerFacade(LowStockObservationProcessor observations, LowStockAlertStateProcessor states, PaymentAnomalyAlertPushProcessor push,
+    public LowStockAlertSchedulerFacade(LowStockObservationProcessor observations, LowStockAlertStateProcessor states, LowStockAlertPushProcessor push,
                                         LowStockAlertProperties properties, @Qualifier("lowStockAlertTicker") LongSupplier ticker) {
         this.observations = observations;
         this.states = states;

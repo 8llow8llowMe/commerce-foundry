@@ -68,11 +68,11 @@ product 변경은 없다. PR-3a는 원천 클라이언트·순수 판정·상태
   로그는 고정 사유만 남긴다 — `low_stock_alert_failed reason=lock|recipient|recipient_limit|source|storage`,
   `low_stock_alert_skipped reason=lock_busy|no_recipient`, `low_stock_alert_unlock_failed`(점검은 끝났고 lease 만료로 풀림),
   `low_stock_alert_push_failed reason=postcommit`, 스케줄러 진입부의 `low_stock_alert_tick_failed`. SKU 아이디·상품명·원격 본문·예외 원문은 넣지 않는다.
-- SSE: 저장 트랜잭션이 커밋되어 돌아온 알림만 기존 `PaymentAnomalyAlertPushProcessor.enqueue`(단일 worker, 대기 16배치)로 넘긴다. 최선 전달이며
-  큐가 차거나 연결이 끊겨도 저장은 되돌리지 않는다 — 어드민 화면은 목록 조회로 따라잡는다.
-  - **결제 이상 알림과 전달 대기열을 공유한다**(worker 1·대기 16배치). 품절 요약을 전달하는 동안 결제 이상 알림의 SSE 전달이 늦어지거나,
-    대기열이 차면 어느 쪽이든 `capacity`로 거절될 수 있다. 이때 품절 임박 전달이어도 로그 키는 `payment_anomaly_push_rejected`·`payment_anomaly_push_failed`로 찍힌다.
-    저장된 알림은 남으므로 목록 조회로 보인다. 전달 포트·실행기 분리(로그 키 중립화 포함)는 후속 이슈 #800 이다.
+- SSE(#800): 저장 트랜잭션이 커밋되어 돌아온 알림을 `LowStockAlertPushProcessor → LowStockAlertPushPort → LowStockAlertPushAdapter`로 넘긴다.
+  품절 임박 전용 worker 1개와 대기 16배치로 제출 순서를 유지한다(배치당 최대 5,000건). 결제 이상과 각각 대기열을 가지므로 어느 한쪽이 포화되어도 다른 쪽은 제출할 수 있다.
+  같은 어드민 SSE 연결로 향하는 전송은 연결에서 직렬화되며, 두 업무 사이의 전달 순서는 보장하지 않는다.
+  - 최선 전달이다. 제출 거절은 `low_stock_push_rejected reason=capacity|closed`, 건별 실패는 `low_stock_push_failed reason=delivery`,
+    종료 잔류는 `low_stock_push_shutdown reason=timeout|interrupted`로 기록한다. 전달 실패에도 저장된 알림은 목록에서 확인할 수 있다.
 
 - 원천: `LowStockObservationClient`(`afterSkuId`·`size` 최대 100). 응답에서 `observedAt`·`contents[].skuId`·`hasNext`·`nextAfterSkuId`만 읽는다.
   서킷 `product-service`는 다른 product 호출과 공유하므로 서킷 안에서는 원격 호출만 하고 **계약 검증은 서킷 밖**에서 한다. 4xx는 서킷 실패로 세지 않는다.
