@@ -236,8 +236,10 @@ class MemberPersistenceAdapterTest {
         entityManager.flush();
         entityManager.clear();
 
+        Instant latestCreatedAt = entityManager.find(MemberAgreementEntity.class, 13L).getCreatedAt();
+        assertThat(latestCreatedAt).isNotNull();
         assertThat(memberAgreementRepositoryPort.findLatest(1L, AgreementType.MARKETING))
-            .contains(new MemberAgreement(13L, 1L, AgreementType.MARKETING, true, "2026-11-01"));
+            .contains(new MemberAgreement(13L, 1L, AgreementType.MARKETING, true, "2026-11-01", latestCreatedAt, null));
         assertThat(memberAgreementRepositoryPort.findLatest(1L, AgreementType.PRIVACY_POLICY)).isEmpty();
         assertThat(memberAgreementRepositoryPort.findLatest(3L, AgreementType.MARKETING)).isEmpty();
         assertThat(entityManager.find(MemberAgreementEntity.class, 11L).getCreatedAt()).isNotNull();
