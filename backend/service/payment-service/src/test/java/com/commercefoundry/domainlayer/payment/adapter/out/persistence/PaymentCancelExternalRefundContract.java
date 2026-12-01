@@ -1,5 +1,11 @@
 package com.commercefoundry.domainlayer.payment.adapter.out.persistence;
 
+import static com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status.EXTERNAL_PG_REFUNDED;
+import static com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status.OFF_PG_REFUNDED;
+import static com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status.PENDING;
+import static com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status.REJECTED;
+import static com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status.SUCCEEDED;
+import static com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status.VOIDED;
 import static com.commercefoundry.domainlayer.payment.support.PaymentFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -13,8 +19,13 @@ import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelExternalRefundResponse;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.presenter.PaymentInternalPresenter;
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.PaymentAutoCancelEntity;
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.PaymentCancelEntity;
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.repository.PaymentAutoCancelRepository;
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.repository.PaymentCancelRepository;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentErrorCode;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentException;
+import com.commercefoundry.domainlayer.payment.application.info.ManualRefundReconciliationInfo;
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo.Channel;
 import com.commercefoundry.domainlayer.payment.application.mapper.PaymentMapperImpl;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationExternalRefundUseCase;
@@ -25,11 +36,13 @@ import com.commercefoundry.domainlayer.payment.application.port.out.PaymentRepos
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PgRetentionQueryResult;
 import com.commercefoundry.domainlayer.payment.application.service.PaymentCancellationExternalRefundFacade;
 import com.commercefoundry.domainlayer.payment.application.service.PaymentCancellationFacade;
+import com.commercefoundry.domainlayer.payment.application.service.processor.ManualRefundReconciliationProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentCancelExternalRefundProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentCancelProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentGatewayProcessor;
-import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentAutoCancel;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
 import com.commercefoundry.global.config.PaymentServiceFeaturesConfig;
 import com.commercefoundry.global.properties.PaymentCancelExternalRefundProperties;
@@ -39,6 +52,7 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.concurrent.Callable;
@@ -69,6 +83,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, PaymentMapperImpl.class, PaymentRepositoryAdapter.class,
     PaymentCancelPersistenceAdapter.class, PaymentCancelProcessor.class, PaymentCancelExternalRefundProcessor.class, PaymentGatewayProcessor.class,
     PaymentCancellationFacade.class, PaymentCancellationExternalRefundFacade.class, PaymentInternalPresenter.class,
+    ManualRefundCandidateQueryAdapter.class, ManualRefundReconciliationProcessor.class,
     PaymentCancelExternalRefundContract.ExternalRefundConfig.class})
 @TestPropertySource(properties = {"spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -83,10 +98,14 @@ abstract class PaymentCancelExternalRefundContract {
     @Autowired PaymentCancellationExternalRefundUseCase externalRefunds;
     @Autowired PlatformTransactionManager transactions;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PaymentCancelRepository reconciliationRows;
+    @Autowired PaymentAutoCancelRepository reconciliationAutoCancellations;
+    @Autowired ManualRefundReconciliationProcessor reconciliation;
     @MockitoBean PaymentGatewayPort gateway;
 
     @AfterEach
     void cleanup() {
+        reconciliationAutoCancellations.deleteAllInBatch();
         jdbc.update("delete from payment.payment_cancel");
         jdbc.update("delete from payment.payment");
     }
@@ -453,6 +472,78 @@ abstract class PaymentCancelExternalRefundContract {
                 start.countDown();
             }
         }
+    }
+
+    @Test
+    void emptyAndNonRefundedLedgersHaveNoCandidates() {
+        assertEmpty(reconciliation.candidates(0, null, 100));
+
+        reconciliationRow(1, PENDING);
+        reconciliationRow(2, REJECTED);
+        reconciliationRow(3, SUCCEEDED);
+        reconciliationRow(4, VOIDED);
+
+        assertEmpty(reconciliation.candidates(0, null, 100));
+    }
+
+    @Test
+    void fixedUpperBoundAndExclusiveCursorKeepPagesOrderedAndExcludeAutoCancellationClaim() {
+        reconciliationRow(30, OFF_PG_REFUNDED);
+        reconciliationRow(10, EXTERNAL_PG_REFUNDED);
+        reconciliationRow(20, PENDING);
+        reconciliationRow(99, OFF_PG_REFUNDED);
+        saveAutoCancellation(99);
+
+        var first = reconciliation.candidates(0, null, 1);
+        assertThat(first.upperClaimId()).isEqualTo(30);
+        assertThat(first.items()).containsExactly(new ManualRefundReconciliationInfo.Candidate(10, PAYMENT_ID, EXTERNAL_PG_REFUNDED));
+        assertThat(first.nextAfterClaimId()).isEqualTo(10);
+
+        reconciliationRow(40, EXTERNAL_PG_REFUNDED);
+        var last = reconciliation.candidates(first.nextAfterClaimId(), first.upperClaimId(), 1);
+        assertThat(last.upperClaimId()).isEqualTo(30);
+        assertThat(last.items()).containsExactly(new ManualRefundReconciliationInfo.Candidate(30, PAYMENT_ID, OFF_PG_REFUNDED));
+        assertThat(last.nextAfterClaimId()).isNull();
+
+        var fresh = reconciliation.candidates(0, null, 100);
+        assertThat(fresh.upperClaimId()).isEqualTo(40);
+        assertThat(fresh.items()).extracting(ManualRefundReconciliationInfo.Candidate::claimId).containsExactly(10L, 30L, 40L);
+        assertThat(fresh.nextAfterClaimId()).isNull();
+    }
+
+    @Test
+    void newSweepFindsOlderClaimThatChangedAfterItsCursorWasPassed() {
+        reconciliationRow(5, REJECTED);
+        reconciliationRow(10, EXTERNAL_PG_REFUNDED);
+        reconciliationRow(20, OFF_PG_REFUNDED);
+        var first = reconciliation.candidates(0, null, 1);
+        assertThat(first.nextAfterClaimId()).isEqualTo(10);
+
+        var old = reconciliationRows.findById(5L).orElseThrow();
+        old.setStatus(old.toDomain().externallyRefunded(OFF_PG_REFUNDED).status());
+        reconciliationRows.saveAndFlush(old);
+
+        assertThat(reconciliation.candidates(first.nextAfterClaimId(), first.upperClaimId(), 100).items())
+            .extracting(ManualRefundReconciliationInfo.Candidate::claimId).containsExactly(20L);
+        assertThat(reconciliation.candidates(0, null, 100).items())
+            .extracting(ManualRefundReconciliationInfo.Candidate::claimId).containsExactly(5L, 10L, 20L);
+    }
+
+    private void reconciliationRow(long claimId, PaymentCancel.Status status) {
+        reconciliationRows.saveAndFlush(PaymentCancelEntity.from(new PaymentCancel(claimId, PAYMENT_ID, krw(AMOUNT), status)));
+    }
+
+    private void saveAutoCancellation(long claimId) {
+        Instant attemptedAt = Instant.parse("2026-11-01T00:00:00Z");
+        var autoCancel = new PaymentAutoCancel(PAYMENT_ID, claimId, "synthetic-test-intent", krw(AMOUNT), PaymentAutoCancel.State.MANUAL_REVIEW,
+            1, attemptedAt, null, null, attemptedAt, null, "test");
+        reconciliationAutoCancellations.saveAndFlush(PaymentAutoCancelEntity.from(autoCancel));
+    }
+
+    private static void assertEmpty(ManualRefundReconciliationInfo result) {
+        assertThat(result.upperClaimId()).isZero();
+        assertThat(result.items()).isEmpty();
+        assertThat(result.nextAfterClaimId()).isNull();
     }
 
     @TestConfiguration(proxyBeanMethods = false)

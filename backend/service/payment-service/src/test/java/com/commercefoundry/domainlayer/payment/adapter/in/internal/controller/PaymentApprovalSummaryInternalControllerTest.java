@@ -1,10 +1,14 @@
 package com.commercefoundry.domainlayer.payment.adapter.in.internal.controller;
 
+import static com.commercefoundry.security.support.SecurityEnvelopeAssertions.assertEnvelope;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commercefoundry.domainlayer.payment.adapter.in.internal.presenter.ManualRefundReconciliationInternalPresenter;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.presenter.PaymentApprovalSummaryInternalPresenter;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentErrorCode;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentException;
@@ -12,10 +16,15 @@ import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancel
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationVoidUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentInternalUseCase;
+import com.commercefoundry.domainlayer.payment.application.port.out.ManualRefundCandidateQueryPort;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentApprovalSummaryQueryPort;
+import com.commercefoundry.domainlayer.payment.application.port.out.query.ManualRefundCandidateQueryResult;
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PaymentApprovalSummaryQueryResult;
+import com.commercefoundry.domainlayer.payment.application.service.ManualRefundReconciliationInternalFacade;
 import com.commercefoundry.domainlayer.payment.application.service.PaymentApprovalSummaryInternalFacade;
+import com.commercefoundry.domainlayer.payment.application.service.processor.ManualRefundReconciliationProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentApprovalSummaryProcessor;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.internal.InternalTokenPropertiesConfig;
@@ -30,30 +39,40 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.time.Instant;
 import java.util.List;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import tools.jackson.databind.json.JsonMapper;
 
-@WebMvcTest({PaymentApprovalSummaryInternalController.class, PaymentInternalController.class})
+@WebMvcTest({PaymentApprovalSummaryInternalController.class, PaymentInternalController.class, ManualRefundReconciliationInternalController.class})
 @Import({InternalResourceServerConfigurer.class, InternalTokenPropertiesConfig.class, JwtVerificationPropertiesConfig.class,
     ResourceServerSecurityConfigurer.class, PaymentApprovalSummaryInternalFacade.class, PaymentApprovalSummaryProcessor.class,
-    PaymentApprovalSummaryInternalPresenter.class})
+    PaymentApprovalSummaryInternalPresenter.class, ManualRefundReconciliationInternalPresenter.class, ManualRefundReconciliationInternalFacade.class,
+    ManualRefundReconciliationProcessor.class})
 class PaymentApprovalSummaryInternalControllerTest {
     private static final Instant FROM = Instant.parse("2024-12-15T00:00:00Z");
     private static final Instant TO = Instant.parse("2025-01-15T00:00:00Z");
     private static final String SELF = "payment-service";
     @Autowired MockMvcTester mvc;
     @MockitoBean PaymentApprovalSummaryQueryPort queryPort;
+    @MockitoBean ManualRefundCandidateQueryPort manualRefundQueryPort;
     @MockitoBean PaymentInternalUseCase paymentInternalUseCase;
     @MockitoBean PaymentCancellationUseCase paymentCancellationUseCase;
     @MockitoBean PaymentCancellationVoidUseCase paymentCancellationVoidUseCase;
@@ -161,5 +180,109 @@ class PaymentApprovalSummaryInternalControllerTest {
 
     private static String service(String caller) {
         return TestServiceTokens.bearer(caller, SELF);
+    }
+
+    @Nested
+    @ExtendWith(OutputCaptureExtension.class)
+    class ManualRefundReconciliation {
+        private static final String PATH = "/internal/v1/manual-refund-reconciliations/candidates";
+        private static final long FIRST_CLAIM = 9_007_199_254_740_993L;
+        private static final long UPPER_CLAIM = FIRST_CLAIM + 1;
+        private static final long PAYMENT_ID = UPPER_CLAIM + 1;
+        private static final JsonMapper JSON = JsonMapper.builder().build();
+
+        @Autowired MockMvc mockMvc;
+
+        @Test
+        void orderReceivesOnlyCandidateFactsAndStringCursorsWithNoStore() throws Exception {
+            when(manualRefundQueryPort.findUpperClaimId()).thenReturn(UPPER_CLAIM);
+            when(manualRefundQueryPort.findCandidates(0L, UPPER_CLAIM, 2)).thenReturn(List.of(
+                new ManualRefundCandidateQueryResult(FIRST_CLAIM, PAYMENT_ID, Status.EXTERNAL_PG_REFUNDED),
+                new ManualRefundCandidateQueryResult(UPPER_CLAIM, PAYMENT_ID, Status.OFF_PG_REFUNDED)
+            ));
+
+            var response = mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", orderToken()).param("size", "1"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+            assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+            var envelope = JSON.readTree(response.getContentAsString());
+            assertThat(envelope.get("dataHeader").get("success").asBoolean()).isTrue();
+            var body = envelope.get("dataBody");
+            assertThat(body.propertyNames()).containsExactlyInAnyOrder("upperClaimId", "nextAfterClaimId", "items");
+            assertThat(body.get("upperClaimId").isString()).isTrue();
+            assertThat(body.get("upperClaimId").asText()).isEqualTo(Long.toString(UPPER_CLAIM));
+            assertThat(body.get("nextAfterClaimId").isString()).isTrue();
+            assertThat(body.get("nextAfterClaimId").asText()).isEqualTo(Long.toString(FIRST_CLAIM));
+            assertThat(body.get("items").size()).isEqualTo(1);
+            var item = body.get("items").get(0);
+            assertThat(item.propertyNames()).containsExactlyInAnyOrder("claimId", "paymentId", "status");
+            assertThat(item.get("claimId").isString()).isTrue();
+            assertThat(item.get("claimId").asText()).isEqualTo(Long.toString(FIRST_CLAIM));
+            assertThat(item.get("paymentId").isString()).isTrue();
+            assertThat(item.get("paymentId").asText()).isEqualTo(Long.toString(PAYMENT_ID));
+            assertThat(item.get("status").asText()).isEqualTo("EXTERNAL_PG_REFUNDED");
+        }
+
+        @Test
+        void omittedSizeDefaultsToOneHundredAndCompletedPageHasNullCursor() throws Exception {
+            when(manualRefundQueryPort.findUpperClaimId()).thenReturn(UPPER_CLAIM);
+            when(manualRefundQueryPort.findCandidates(0L, UPPER_CLAIM, 101)).thenReturn(List.of(
+                new ManualRefundCandidateQueryResult(UPPER_CLAIM, PAYMENT_ID, Status.OFF_PG_REFUNDED)
+            ));
+
+            var response = mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", orderToken()))
+                .andExpect(status().isOk()).andReturn().getResponse();
+            var body = JSON.readTree(response.getContentAsString()).get("dataBody");
+            assertThat(body.get("nextAfterClaimId").isNull()).isTrue();
+            assertThat(body.get("items").get(0).get("status").asText()).isEqualTo("OFF_PG_REFUNDED");
+            verify(manualRefundQueryPort).findCandidates(0L, UPPER_CLAIM, 101);
+        }
+
+        @Test
+        void otherServiceUserAndUnauthenticatedRequestsNeverQueryTheLedger() throws Exception {
+            assertEnvelope(mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", TestServiceTokens.bearer("operations-service", "payment-service")))
+                .andReturn().getResponse(), SecurityErrorCode.FORBIDDEN);
+            assertEnvelope(mockMvc.perform(MockMvcRequestBuilders.get(PATH)).andReturn().getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+            assertEnvelope(mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", TestServiceTokens.bearer("order-service", "operations-service")))
+                .andReturn().getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+            String user = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.ADMIN).tokenValue();
+            assertEnvelope(mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", "Bearer " + user))
+                .andReturn().getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+            verifyNoInteractions(manualRefundQueryPort);
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+            "size,0,PAYMENT_117", "size,101,PAYMENT_117", "afterClaimId,-1,PAYMENT_125", "upperClaimId,-1,PAYMENT_126",
+            "afterClaimId,1,PAYMENT_127", "afterClaimId,9223372036854775808,PAYMENT_198", "upperClaimId,invalid,PAYMENT_198"
+        })
+        void malformedOrInvalidParametersAreRejectedWithoutReadingLedger(String field, String value, String code) throws Exception {
+            var response = mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", orderToken()).param(field, value))
+                .andExpect(status().isBadRequest()).andReturn().getResponse();
+            assertThat(response.getContentAsString()).contains(code);
+            verifyNoInteractions(manualRefundQueryPort);
+        }
+
+        @Test
+        void afterAboveExplicitUpperIsRejected() throws Exception {
+            var response = mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", orderToken()).param("afterClaimId", "2").param("upperClaimId", "1"))
+                .andExpect(status().isBadRequest()).andReturn().getResponse();
+            assertThat(response.getContentAsString()).contains("PAYMENT_127");
+            verifyNoInteractions(manualRefundQueryPort);
+        }
+
+        @Test
+        void ledgerFailureReturnsSafe503WithoutOriginalCause(CapturedOutput output) throws Exception {
+            String sentinel = "synthetic-private-refund-detail";
+            when(manualRefundQueryPort.findCandidates(1L, 2L, 101)).thenThrow(new DataAccessResourceFailureException(sentinel));
+
+            var response = mockMvc.perform(MockMvcRequestBuilders.get(PATH).header("Authorization", orderToken()).param("afterClaimId", "1").param("upperClaimId", "2"))
+                .andExpect(status().isServiceUnavailable()).andReturn().getResponse();
+            assertThat(response.getContentAsString()).contains("PAYMENT_021").doesNotContain(sentinel);
+            assertThat(output.getAll()).contains("PAYMENT_021", "DataAccessResourceFailureException").doesNotContain(sentinel);
+        }
+
+        private static String orderToken() {
+            return TestServiceTokens.bearer("order-service", "payment-service");
+        }
     }
 }
