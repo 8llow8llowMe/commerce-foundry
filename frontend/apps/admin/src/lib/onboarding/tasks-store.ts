@@ -1,3 +1,4 @@
+import { ApiError } from '@cf/api-client';
 import { onboardingApi, type OnboardingApi } from '@/lib/tour/onboarding-api';
 import { taskViewsOf, type TaskView } from './start-tasks';
 
@@ -6,7 +7,7 @@ import { taskViewsOf, type TaskView } from './start-tasks';
  * 화면에서 완료로 바꾸지 않고, 저장이 끝나면(`invalidate`) 서버에서 다시 읽는다. 조회는 원천 서비스를 거쳐 몇 초 걸릴 수 있다.
  */
 export type TasksState = {
-  /** 마지막으로 읽은 업무. 한 번도 못 읽었으면 null */
+  /** 마지막으로 읽은 업무. 한 번도 못 읽었거나 접근이 거절됐으면 null */
   tasks: readonly TaskView[] | null;
   /** 읽는 중 — 그동안 업무 상태는 "확인 중" 으로 그린다(지난 값을 미완료로 보이지 않게) */
   loading: boolean;
@@ -46,9 +47,10 @@ export function createOnboardingTasksStore(
       const me = await api.getMine();
       if (mine !== seq) return;
       set({ tasks: taskViewsOf(me), loading: false, failed: false });
-    } catch {
+    } catch (cause) {
       if (mine !== seq) return;
-      set({ ...state, loading: false, failed: true });
+      const denied = cause instanceof ApiError && (cause.status === 401 || cause.status === 403);
+      set({ tasks: denied ? null : state.tasks, loading: false, failed: true });
     }
   };
 

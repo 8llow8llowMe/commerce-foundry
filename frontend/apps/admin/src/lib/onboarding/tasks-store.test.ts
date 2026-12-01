@@ -73,6 +73,28 @@ describe('createOnboardingTasksStore', () => {
     expect(store.get().tasks?.[0]?.progress).toBe('done');
   });
 
+  it.each([
+    ['unauthorized', 401],
+    ['forbidden', 403],
+    ['invalidResponse', 401],
+    ['invalidResponse', 403],
+  ] as const)(
+    '다시 읽다가 접근이 거절되면 (%s, %i) 이전 완료 기록을 버린다',
+    async (kind, status) => {
+      const { api, calls } = manualApi();
+      const store = createOnboardingTasksStore(api);
+      const first = store.load();
+      calls[0]!.resolve(me('COMPLETED'));
+      await first;
+      expect(store.get().tasks?.[0]?.progress).toBe('done');
+
+      const second = store.load();
+      calls[1]!.reject(new ApiError(kind, status, null, null));
+      await second;
+      expect(store.get()).toEqual({ tasks: null, loading: false, failed: true });
+    },
+  );
+
   it('겹쳐 읽으면 마지막 결과만 반영한다', async () => {
     const { api, calls } = manualApi();
     const store = createOnboardingTasksStore(api);
