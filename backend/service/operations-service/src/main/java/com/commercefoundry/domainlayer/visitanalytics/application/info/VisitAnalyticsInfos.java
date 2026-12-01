@@ -26,6 +26,6 @@ public final class VisitAnalyticsInfos {
     public record Referrer(String host, long visits) {
     }
 
-    public record Utm(String source, String medium, String campaign, long visits) {
+    public record UtmInfo(String source, String medium, String campaign, long visits) {
     }
 }

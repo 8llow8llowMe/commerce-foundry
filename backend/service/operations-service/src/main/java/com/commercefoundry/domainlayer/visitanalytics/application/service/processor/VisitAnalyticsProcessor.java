@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.visitanalytics.application.service.processor;
 
+import com.commercefoundry.domainlayer.visitanalytics.application.command.RecordPageViewCommand;
 import com.commercefoundry.domainlayer.visitanalytics.application.exception.VisitAnalyticsErrorCode;
 import com.commercefoundry.domainlayer.visitanalytics.application.exception.VisitAnalyticsException;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Day;
@@ -7,11 +8,11 @@ import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnal
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Product;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Referrer;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Summary;
-import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Utm;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.UtmInfo;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.PageDwell;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.PageViews;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -43,15 +44,9 @@ public class VisitAnalyticsProcessor {
     }
 
     /** referrer · UTM 은 탭 세션의 첫 조회({@code landing})에서만 센다 — 아니면 버린다. 값은 진입 계층이 검증 · 소문자화했고 빠진 값은 null 이다. */
-    public void recordPageView(UUID eventId, VisitPage page, boolean landing, String referrerHost, String utmSource, String utmMedium,
-        String utmCampaign) {
-        if (!landing) {
-            store.recordPageView(eventId, today(), page, false, null, null);
-            return;
-        }
-        boolean hasUtm = utmSource != null || utmMedium != null || utmCampaign != null;
-        store.recordPageView(eventId, today(), page, true, referrerHost,
-            hasUtm ? new VisitAnalyticsStore.Utm(utmSource, utmMedium, utmCampaign) : null);
+    public void recordPageView(RecordPageViewCommand command) {
+        store.recordPageView(command.eventId(), today(), command.page(), command.landing(),
+            command.landing() ? command.referrerHost() : null, command.landing() ? command.utm() : null);
     }
 
     /** {@code seconds} 는 진입 계층이 1 이상으로 검증했다. 상한을 넘으면 잘라 센다. */
@@ -72,20 +67,20 @@ public class VisitAnalyticsProcessor {
     /** 페이지 조회 · 유입 · 평균 체류 요약. 페이지별 줄은 조회가 있는 종류만, 조회 수 내림차순 · 코드 오름차순이다. */
     public Summary summary(LocalDate from, LocalDate to) {
         validatePeriod(from, to);
-        List<PageViews> views = store.pageViews(from, to);
-        Map<VisitPage, PageDwell> dwell = store.pageDwell(from, to).stream().collect(Collectors.toMap(PageDwell::page, Function.identity()));
+        List<VisitPageViewsQueryResult> views = store.pageViews(from, to);
+        Map<VisitPage, VisitPageDwellQueryResult> dwell = store.pageDwell(from, to).stream().collect(Collectors.toMap(VisitPageDwellQueryResult::page, Function.identity()));
         List<PageSummary> pages = views.stream()
             .filter(row -> row.views() > 0)
             .map(row -> {
-                PageDwell pageDwell = dwell.get(row.page());
+                VisitPageDwellQueryResult pageDwell = dwell.get(row.page());
                 return new PageSummary(row.page(), row.views(), row.landings(),
                     pageDwell == null ? null : average(pageDwell.seconds(), pageDwell.samples()));
             })
             .sorted(Comparator.comparingLong(PageSummary::views).reversed().thenComparing(summary -> summary.page().name()))
             .toList();
-        long seconds = dwell.values().stream().mapToLong(PageDwell::seconds).sum();
-        long samples = dwell.values().stream().mapToLong(PageDwell::samples).sum();
-        return new Summary(views.stream().mapToLong(PageViews::views).sum(), views.stream().mapToLong(PageViews::landings).sum(),
+        long seconds = dwell.values().stream().mapToLong(VisitPageDwellQueryResult::seconds).sum();
+        long samples = dwell.values().stream().mapToLong(VisitPageDwellQueryResult::samples).sum();
+        return new Summary(views.stream().mapToLong(VisitPageViewsQueryResult::views).sum(), views.stream().mapToLong(VisitPageViewsQueryResult::landings).sum(),
             average(seconds, samples), pages);
     }
 
@@ -94,9 +89,9 @@ public class VisitAnalyticsProcessor {
         return store.topReferrers(from, to).stream().map(row -> new Referrer(row.host(), row.visits())).toList();
     }
 
-    public List<Utm> topUtm(LocalDate from, LocalDate to) {
+    public List<UtmInfo> topUtm(LocalDate from, LocalDate to) {
         validatePeriod(from, to);
-        return store.topUtm(from, to).stream().map(row -> new Utm(row.source(), row.medium(), row.campaign(), row.visits())).toList();
+        return store.topUtm(from, to).stream().map(row -> new UtmInfo(row.source(), row.medium(), row.campaign(), row.visits())).toList();
     }
 
     public void purgeExpiredData() {

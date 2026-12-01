@@ -8,7 +8,7 @@ import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.respo
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Summary;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Utm;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitAnalyticsHttpErrors;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitAnalyticsUseCase;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitAnalyticsAdminUseCase;
 import com.commercefoundry.security.principal.AdminAuthority;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -36,7 +36,7 @@ public class VisitAnalyticsAdminController {
 
     private static final String ANALYTICS_READ = AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')";
 
-    private final VisitAnalyticsUseCase useCase;
+    private final VisitAnalyticsAdminUseCase useCase;
 
     @Operation(summary = "기간 방문 요약",
         description = "페이지 조회 수 · 유입 수 · 평균 체류 시간과 화면 종류별 요약입니다. 유입 수는 고유 방문자 수가 아닙니다. "

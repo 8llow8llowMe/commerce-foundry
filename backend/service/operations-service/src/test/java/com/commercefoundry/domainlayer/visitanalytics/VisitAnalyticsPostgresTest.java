@@ -3,13 +3,13 @@ package com.commercefoundry.domainlayer.visitanalytics;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.DailyViews;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.PageDwell;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.PageViews;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.ReferrerVisits;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.Utm;
-import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore.UtmVisits;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitDailyViewsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitReferrerVisitsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitUtmVisitsQueryResult;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.LocalDate;
 import java.util.List;
@@ -62,7 +62,7 @@ class VisitAnalyticsPostgresTest {
             }
         }
 
-        assertThat(adapter.dailyProduct(42L, day, day)).containsExactly(new DailyViews(day, 3L));
+        assertThat(adapter.dailyProduct(42L, day, day)).containsExactly(new VisitDailyViewsQueryResult(day, 3L));
         assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt where visit_day = ?", Long.class, day)).isEqualTo(3L);
     }
 
@@ -72,7 +72,7 @@ class VisitAnalyticsPostgresTest {
         UUID duplicate = UUID.randomUUID();
         UUID dwell = UUID.randomUUID();
         var start = new CountDownLatch(1);
-        var utm = new Utm("newsletter", null, "winter-sale");
+        var utm = VisitUtm.ofNullable("newsletter", null, "winter-sale");
 
         try (var pool = Executors.newFixedThreadPool(4)) {
             var tasks = List.of(
@@ -105,10 +105,10 @@ class VisitAnalyticsPostgresTest {
         adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, false, null, null);
 
         assertThat(adapter.pageViews(day, day)).containsExactlyInAnyOrder(
-            new PageViews(VisitPage.PRODUCT_LIST, 1L, 1L), new PageViews(VisitPage.HOME, 2L, 1L));
-        assertThat(adapter.pageDwell(day, day)).containsExactly(new PageDwell(VisitPage.PRODUCT_LIST, 30L, 1L));
-        assertThat(adapter.topReferrers(day, day)).containsExactly(new ReferrerVisits(null, 1L), new ReferrerVisits("search.example", 1L));
-        assertThat(adapter.topUtm(day, day)).containsExactly(new UtmVisits("newsletter", null, "winter-sale", 1L));
+            new VisitPageViewsQueryResult(VisitPage.PRODUCT_LIST, 1L, 1L), new VisitPageViewsQueryResult(VisitPage.HOME, 2L, 1L));
+        assertThat(adapter.pageDwell(day, day)).containsExactly(new VisitPageDwellQueryResult(VisitPage.PRODUCT_LIST, 30L, 1L));
+        assertThat(adapter.topReferrers(day, day)).containsExactly(new VisitReferrerVisitsQueryResult(null, 1L), new VisitReferrerVisitsQueryResult("search.example", 1L));
+        assertThat(adapter.topUtm(day, day)).containsExactly(new VisitUtmVisitsQueryResult("newsletter", null, "winter-sale", 1L));
     }
 
     private static void await(CountDownLatch start) throws InterruptedException {

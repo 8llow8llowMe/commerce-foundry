@@ -7,31 +7,29 @@ import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.respo
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Summary;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Utm;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos;
-import java.time.LocalDate;
+import org.springframework.stereotype.Component;
 
-public final class VisitAnalyticsPresenter {
+@Component
+public class VisitAnalyticsAdminPresenter {
 
-    private VisitAnalyticsPresenter() {
+    public Product product(VisitAnalyticsInfos.Product info) {
+        return new Product(Long.toString(info.productId()), info.views());
     }
 
-    public static Product product(long productId, long views) {
-        return new Product(Long.toString(productId), views);
+    public Day day(VisitAnalyticsInfos.Day info) {
+        return new Day(info.day(), info.views());
     }
 
-    public static Day day(LocalDate day, long views) {
-        return new Day(day, views);
-    }
-
-    public static Summary summary(VisitAnalyticsInfos.Summary info) {
+    public Summary summary(VisitAnalyticsInfos.Summary info) {
         return new Summary(info.pageViews(), info.visits(), info.averageDwellSeconds(), info.pages().stream()
             .map(page -> new PageSummary(page.page().toMetadata(), page.views(), page.visits(), page.averageDwellSeconds())).toList());
     }
 
-    public static Referrer referrer(VisitAnalyticsInfos.Referrer info) {
+    public Referrer referrer(VisitAnalyticsInfos.Referrer info) {
         return new Referrer(info.host(), info.visits());
     }
 
-    public static Utm utm(VisitAnalyticsInfos.Utm info) {
+    public Utm utm(VisitAnalyticsInfos.UtmInfo info) {
         return new Utm(info.source(), info.medium(), info.campaign(), info.visits());
     }
 }
