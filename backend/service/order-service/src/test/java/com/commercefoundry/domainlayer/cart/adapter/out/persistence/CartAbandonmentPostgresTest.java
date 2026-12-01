@@ -7,20 +7,26 @@ import static com.commercefoundry.domainlayer.cart.support.CartFixtures.withMaxQ
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 
 import com.commercefoundry.domainlayer.cart.adapter.out.event.CartAbandonmentTriggerAdapter;
+import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartAbandonmentStateRepository;
 import com.commercefoundry.domainlayer.cart.application.command.CartMergeCommand;
 import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
 import com.commercefoundry.domainlayer.cart.application.exception.CartException;
 import com.commercefoundry.domainlayer.cart.application.mapper.CartItemMapperImpl;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkip;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkipReason;
+import com.commercefoundry.domainlayer.cart.application.service.CartAbandonmentScanSchedulerFacade;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartAbandonmentProcessor;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartProcessor;
+import com.commercefoundry.domainlayer.cart.domain.model.CartAbandonmentCandidate;
 import com.commercefoundry.domainlayer.cart.domain.model.CartItem;
 import com.commercefoundry.domainlayer.catalog.domain.model.CatalogSku;
 import com.commercefoundry.global.config.OrderServiceFeaturesConfig;
 import com.commercefoundry.global.messaging.JpaOutboxStore;
+import com.commercefoundry.global.properties.CartAbandonmentScanProperties;
 import com.commercefoundry.messaging.event.EventEnvelope;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.messaging.outbox.OutboxRow;
@@ -52,6 +58,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -94,11 +101,18 @@ class CartAbandonmentPostgresTest {
     private static final Instant NOW = Instant.parse("2026-11-15T09:00:00Z");
     private static final Duration IDLE_FOR = Duration.ofHours(2);
     private static final Instant CUTOFF = NOW.minus(IDLE_FOR);
+    private static final Instant ELIGIBLE_FROM = CUTOFF.minusSeconds(3600);
     private static final UUID GENERATION = UUID.fromString("00000000-0000-4000-8000-000000000001");
     private static final UUID NEXT_GENERATION = UUID.fromString("00000000-0000-4000-8000-000000000002");
 
     @Autowired
     private CartAbandonmentProcessor processor;
+
+    @MockitoSpyBean
+    private CartAbandonmentTriggerAdapter trigger;
+
+    @Autowired
+    private CartAbandonmentStateRepository stateRepository;
 
     @Autowired
     private CartProcessor cart;
@@ -487,6 +501,154 @@ class CartAbandonmentPostgresTest {
         assertThat(next).isNotEqualTo(GENERATION);
         jdbc.update("update orders.cart_abandonment_state set last_activity_at = ? where member_id = ?", atUtc(CUTOFF), MEMBER);
         assertThat(processor.recordIfEligible(MEMBER, next, IDLE_FOR)).isTrue();
+    }
+
+    @Test
+    void duePagesUseTheActivityAndMemberKeyAndExcludeIneligibleRows() {
+        putCandidate(109, CUTOFF);
+        putCandidate(108, CUTOFF);
+        putCandidate(107, CUTOFF.minusSeconds(1));
+        putCandidate(106, ELIGIBLE_FROM);
+        putCandidate(105, ELIGIBLE_FROM.minusSeconds(1));
+        putCandidate(104, CUTOFF.plusNanos(1_000));
+        putCandidate(103, CUTOFF.minusSeconds(2));
+        putCandidate(102, CUTOFF.minusSeconds(3));
+        putState(101, GENERATION, ELIGIBLE_FROM.plusSeconds(1));
+        jdbc.update("update orders.cart_abandonment_state set trigger_recorded_at = last_activity_at where member_id = 103");
+        jdbc.update("update orders.cart_abandonment_state set checkout_invalidated_at = last_activity_at where member_id = 102");
+
+        var page = processor.findDue(ELIGIBLE_FROM, CUTOFF, ELIGIBLE_FROM, 0, 2);
+        assertThat(page).extracting(CartAbandonmentCandidate::memberId).containsExactly(107L, 108L);
+        var last = page.getLast();
+        assertThat(processor.findDue(ELIGIBLE_FROM, CUTOFF, last.lastActivityAt(), last.memberId(), 2))
+            .extracting(CartAbandonmentCandidate::memberId).containsExactly(109L);
+    }
+
+    @Test
+    void busyAndFailingCandidatesDoNotBlockLaterPagesOrRestart() throws Exception {
+        putCandidate(101, ELIGIBLE_FROM.plusSeconds(1));
+        putCandidate(102, ELIGIBLE_FROM.plusSeconds(2));
+        putCandidate(103, ELIGIBLE_FROM.plusSeconds(3));
+        doThrow(new IllegalStateException("synthetic outbox failure")).when(trigger).enqueue(101, GENERATION, NOW);
+        var scanner = scanner(2);
+        var transaction = new TransactionTemplate(transactionManager);
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var cartWriter = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                assertThat(stateRepository.lockActiveGeneration(102, GENERATION)).isPresent();
+                locked.countDown();
+                awaitLatch(release);
+            }));
+            try {
+                awaitLatch(locked);
+                // The writer still holds its row. The scanner must finish this tick and then reach the next page.
+                var scan = executor.submit(() -> {
+                    scanner.scanOnePage();
+                    scanner.scanOnePage();
+                });
+                scan.get(5, TimeUnit.SECONDS);
+                assertThat(outbox.findPublishable(NOW, 10)).extracting(OutboxRow::aggregateId).containsExactly("103");
+            } finally {
+                release.countDown();
+            }
+            cartWriter.get(10, TimeUnit.SECONDS);
+        }
+
+        var restarted = scanner(2);
+        restarted.scanOnePage();
+        restarted.scanOnePage();
+        assertThat(outbox.findPublishable(NOW, 10)).extracting(OutboxRow::aggregateId).containsExactly("103", "102");
+        assertThat(triggerRecordedAt(101)).isNull();
+    }
+
+    @Test
+    void overlappingScannersRecordOnlyOnceWithAnUncommittedMarker() throws Exception {
+        putCandidate(MEMBER, CUTOFF);
+        var recording = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            recording.countDown();
+            awaitLatch(release);
+            return null;
+        }).when(trigger).enqueue(MEMBER, GENERATION, NOW);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(scanner(1)::scanOnePage);
+            try {
+                awaitLatch(recording);
+                // The second replica sees the old committed state but cannot lock the row.
+                executor.submit(scanner(1)::scanOnePage).get(2, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            first.get(10, TimeUnit.SECONDS);
+        }
+
+        assertThat(outbox.findPublishable(NOW, 10)).singleElement().extracting(OutboxRow::aggregateId).isEqualTo("101");
+    }
+
+    @Test
+    void scannedGenerationIsRecheckedAfterMutationCheckoutAndClockRollback() {
+        putCandidate(101, CUTOFF);
+        putCandidate(102, CUTOFF);
+        putCandidate(103, CUTOFF.plusNanos(1_000));
+        Instant laterRoundCutoff = CUTOFF.plusSeconds(1);
+        var page = processor.findDue(ELIGIBLE_FROM, laterRoundCutoff, ELIGIBLE_FROM, 0, 3);
+        assertThat(page).hasSize(3);
+        cart.changeQuantity(101, 101, 2, 99);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> processor.invalidateForCheckout(102, GENERATION));
+
+        for (var candidate : page) {
+            assertThat(processor.recordScannedCandidate(candidate, ELIGIBLE_FROM, laterRoundCutoff, IDLE_FOR)).isFalse();
+        }
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    @Test
+    void postgresqlUsesDueIndexForTheBoundedKeysetWithSelectiveMarkers() {
+        jdbc.update("""
+            insert into orders.cart_abandonment_state (member_id, generation, last_activity_at, trigger_recorded_at, checkout_invalidated_at)
+            select id, ?, ?, case when id % 2 = 0 then ? end, case when id % 2 = 1 then ? end
+            from generate_series(1000, 10000) id
+            """, GENERATION, atUtc(CUTOFF), atUtc(CUTOFF), atUtc(CUTOFF));
+        jdbc.update("""
+            insert into orders.cart_item (id, created_at, updated_at, custom_option_hash, member_id, quantity, sku_id, version)
+            select id, ?, ?, '', id, 1, 9001, 0 from generate_series(1000, 10000) id
+            """, atUtc(CUTOFF), atUtc(CUTOFF));
+        putCandidate(101, CUTOFF);
+        putCandidate(102, CUTOFF);
+        putCandidate(103, CUTOFF);
+        jdbc.execute("analyze orders.cart_abandonment_state");
+        jdbc.execute("analyze orders.cart_item");
+
+        // Same predicates/order/limit as the HQL tuple query. Run on the default PostgreSQL planner.
+        List<String> plan = jdbc.queryForList("""
+            explain (analyze, buffers)
+            select state.member_id, state.generation, state.last_activity_at
+            from orders.cart_abandonment_state state
+            where state.trigger_recorded_at is null and state.checkout_invalidated_at is null
+              and state.last_activity_at > ? and state.last_activity_at <= ?
+              and (state.last_activity_at, state.member_id) > (?, ?)
+              and exists (select item.id from orders.cart_item item where item.member_id = state.member_id)
+            order by state.last_activity_at, state.member_id
+            fetch first ? rows only
+            """, String.class, atUtc(ELIGIBLE_FROM), atUtc(CUTOFF), atUtc(CUTOFF), 101L, 1);
+        assertThat(plan).anySatisfy(row -> assertThat(row).contains("idx_cart_abandonment_state_trigger_checkout_activity_member"));
+        assertThat(processor.findDue(ELIGIBLE_FROM, CUTOFF, CUTOFF, 101, 1))
+            .extracting(CartAbandonmentCandidate::memberId).containsExactly(102L);
+    }
+
+    private CartAbandonmentScanSchedulerFacade scanner(int pageSize) {
+        var properties = new CartAbandonmentScanProperties(ELIGIBLE_FROM, IDLE_FOR, Duration.ofMinutes(1), pageSize);
+        return new CartAbandonmentScanSchedulerFacade(processor, properties, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private void putCandidate(long memberId, Instant activityAt) {
+        putState(memberId, GENERATION, activityAt);
+        putCartItem(memberId);
     }
 
     private Episode episode() {

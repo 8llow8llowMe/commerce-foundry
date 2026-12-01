@@ -1,15 +1,19 @@
 package com.commercefoundry.domainlayer.cart.adapter.out.persistence;
 
+import com.commercefoundry.domainlayer.cart.adapter.out.persistence.entity.CartAbandonmentStateEntity;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartAbandonmentStateRepository;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartItemRepository;
 import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentMutationPort;
 import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentStorePort;
+import com.commercefoundry.domainlayer.cart.domain.model.CartAbandonmentCandidate;
 import com.commercefoundry.domainlayer.cart.domain.model.CartAbandonmentState;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,9 +49,22 @@ public class CartAbandonmentStoreAdapter implements CartAbandonmentStorePort, Ca
 
     @Override
     public Optional<CartAbandonmentState> lock(long memberId) {
-        return stateRepository.lockByMemberId(memberId)
-            .map(state -> new CartAbandonmentState(state.getGeneration(), state.getLastActivityAt(), state.getTriggerRecordedAt(),
-                state.getCheckoutInvalidatedAt()));
+        return stateRepository.lockByMemberId(memberId).map(CartAbandonmentStoreAdapter::toState);
+    }
+
+    @Override
+    public List<CartAbandonmentCandidate> findDue(Instant eligibleFrom, Instant cutoff, Instant afterActivityAt, long afterMemberId, int limit) {
+        return stateRepository.findDue(eligibleFrom, cutoff, afterActivityAt, afterMemberId, Limit.of(limit));
+    }
+
+    @Override
+    public Optional<CartAbandonmentState> tryLockGeneration(long memberId, UUID generation) {
+        return stateRepository.tryLockGeneration(memberId, generation).map(CartAbandonmentStoreAdapter::toState);
+    }
+
+    private static CartAbandonmentState toState(CartAbandonmentStateEntity entity) {
+        return new CartAbandonmentState(entity.getGeneration(), entity.getLastActivityAt(), entity.getTriggerRecordedAt(),
+            entity.getCheckoutInvalidatedAt());
     }
 
     @Override
