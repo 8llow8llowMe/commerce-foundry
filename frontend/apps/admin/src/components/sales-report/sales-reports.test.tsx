@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Blob as NodeBlob } from 'node:buffer';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -217,6 +218,62 @@ describe('어드민 매출 리포트 조회', () => {
       API + '/' + ID,
       '/api/v1/admin/jobs/' + JOB,
     ]);
+  });
+
+  it('저장 버전이 검증된 경우에만 추가 요청 없이 CSV를 저장한다', async () => {
+    const snapshot = result();
+    snapshot.currencies[0]!.topProducts[0]!.productName = ' =SUM(1,2), "예시"';
+    snapshot.currencies[1]!.totals.netAmount = -Number.MAX_SAFE_INTEGER;
+    fetchMock.mockResolvedValue(
+      ok({ ...META, jobId: null, result: snapshot, notices: ['저장 스냅숏 안내'] }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    const createObjectURL = vi.fn<(blob: Blob) => string>().mockReturnValue('blob:report');
+    const revokeObjectURL = vi.fn();
+    const clicked = vi.fn<(filename: string, href: string) => void>();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicked(this.download, this.href);
+    });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+    vi.stubGlobal('Blob', NodeBlob);
+    vi.useFakeTimers();
+    try {
+      const button = [...node.querySelectorAll('button')].find(
+        (item) => item.textContent === '매출 리포트 CSV 받기',
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+      expect(clicked).toHaveBeenCalledExactlyOnceWith(
+        `sales-report-2026-11-16-2026-11-22-${ID}.csv`,
+        'blob:report',
+      );
+
+      const blob = createObjectURL.mock.calls[0]![0];
+      expect(blob.type).toBe('text/csv;charset=utf-8');
+      const csv = await blob.text();
+      expect(csv).toContain('"상위 상품","KRW","\' =SUM(1,2), ""예시"""');
+      expect(csv).toContain('"이번 기간 합계","USD","","순매출",-9007199254740991,"센트"');
+      expect(csv).toContain('"이번 기간 합계","USD","","객단가",,"센트"');
+      expect(csv).toContain('"기본 정보","","","기록 없는 날짜","2026-11-18",""');
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([API + '/' + ID]);
+      vi.runAllTimers();
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:report');
+    } finally {
+      vi.useRealTimers();
+      click.mockRestore();
+    }
+  });
+
+  it('읽을 수 없는 버전에서는 CSV 버튼을 표시하지 않는다', async () => {
+    fetchMock.mockResolvedValue(
+      ok({ ...META, jobId: null, definitionVersion: 'v2', result: result(), notices: [] }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+    expect(node.textContent).toContain('저장된 리포트 내용을 표시할 수 없습니다.');
+    expect(node.textContent).not.toContain('매출 리포트 CSV 받기');
   });
 
   it('저장된 기간·카테고리 값을 같은 통화 안에서 부호가 있는 막대로 표시한다', async () => {

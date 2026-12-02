@@ -1,11 +1,13 @@
 'use client';
 
 import { Button } from '@cf/ui';
+import { useState } from 'react';
 import Link from 'next/link';
 import { AccessNotice } from '@/components/AccessNotice';
 import { LOAD_FAILED } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import { jobApiPath } from '@/lib/job/detail';
+import { salesReportCsv } from '@/lib/sales-report/csv';
 import { reportApiPath, SALES_REPORTS_HREF } from '@/lib/sales-report/query';
 import { isReportDetail, readReportContent, type ReportDetail } from '@/lib/sales-report/report';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
@@ -52,6 +54,28 @@ export function SalesReportDetail({ reportId }: { reportId: string }) {
 
 function StoredReport({ report }: { report: ReportDetail }) {
   const content = readReportContent(report);
+  const [downloadFailed, setDownloadFailed] = useState(false);
+
+  const download = () => {
+    if (!content) return;
+    setDownloadFailed(false);
+    const anchor = document.createElement('a');
+    let url: string | undefined;
+    try {
+      const blob = new Blob([salesReportCsv(report, content)], { type: 'text/csv;charset=utf-8' });
+      url = URL.createObjectURL(blob);
+      anchor.href = url;
+      anchor.download = `sales-report-${content.startDate}-${content.endDate}-${report.reportId}.csv`;
+      document.body.append(anchor);
+      anchor.click();
+    } catch {
+      setDownloadFailed(true);
+    } finally {
+      anchor.remove();
+      const objectUrl = url;
+      if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
+  };
   const rows = [
     { label: '기간 유형', value: report.periodType.name },
     { label: '기간 (시작일·종료일 포함)', value: `${report.startDate} ~ ${report.endDate}` },
@@ -85,7 +109,19 @@ function StoredReport({ report }: { report: ReportDetail }) {
         </section>
       )}
       {content ? (
-        <SalesReportResult content={content} />
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="secondary" onClick={download}>
+              매출 리포트 CSV 받기
+            </Button>
+            {downloadFailed && (
+              <p role="alert" className="text-sm text-danger">
+                리포트를 내려받지 못했습니다. 다시 시도해 주세요.
+              </p>
+            )}
+          </div>
+          <SalesReportResult content={content} />
+        </>
       ) : (
         <p role="status" className="text-sm text-muted-fg">
           저장된 리포트 내용을 표시할 수 없습니다.
