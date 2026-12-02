@@ -29,6 +29,7 @@ import org.springframework.boot.kafka.autoconfigure.ConcurrentKafkaListenerConta
 import org.springframework.boot.kafka.autoconfigure.DefaultKafkaConsumerFactoryCustomizer;
 import org.springframework.boot.kafka.autoconfigure.DefaultKafkaProducerFactoryCustomizer;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
@@ -55,7 +56,7 @@ public class MessagingConfigurer {
 
     /** static — {@code BeanFactoryPostProcessor} 는 설정 클래스 인스턴스보다 먼저 만들어져야 한다. */
     @Bean
-    public static MessagingStartupGuard messagingStartupGuard(Environment environment) {
+    public static MessagingStartupGuard messagingStartupGuard(ConfigurableEnvironment environment) {
         return new MessagingStartupGuard(environment);
     }
 

@@ -41,7 +41,10 @@ Kafka 접속은 Boot `spring.kafka.*` 다 — `spring.kafka.bootstrap-servers: $
 acks · 자동 커밋을 설정으로 덮거나 `NewTopic` 빈을 두면 기동 가드가 막는다. 켜져 있으면 리스너의 구독 토픽 · 그룹이 이 환경 namespace 로 시작해야 뜨고(토픽 패턴 구독 금지),
 꺼져 있으면 `autoStartup` 을 적어도 리스너가 뜨지 않는다.
 kafka-clients 의 `*Config values` INFO 로그에 접속 주소가 찍힌다 — 서비스 yml 에서 `org.apache.kafka.clients.producer.ProducerConfig` · `...consumer.ConsumerConfig` · `...admin.AdminClientConfig` 로거를 WARN 으로 둔다.
-키 이름 · Vault 등록은 #310(`.env.example` · `secret-management.md`)이 정한다 — `KAFKA_BOOTSTRAP_SERVERS`(Vault) · `KAFKA_NAMESPACE` · `MESSAGING_ENABLED`.
+공유 클러스터 인증(#979)은 `KAFKA_SECURITY_PROTOCOL=SASL_SSL` · `KAFKA_SASL_MECHANISM=SCRAM-SHA-512` ·
+`KAFKA_SASL_USERNAME` · `KAFKA_SASL_PASSWORD` · `KAFKA_SSL_CA_BASE64`를 Admin · Producer · Consumer 공통으로 적용한다.
+서버 CA 인증서 PEM 묶음을 한 줄 Base64로 받고 HTTPS 호스트명 검증을 유지한다. 메시징을 켠 prod는 인증이 필수다.
+로컬 · 전환 중 dev · test는 인증 키를 비운 PLAINTEXT 연결을 지원한다. 배포 방법과 Vault 키는 [배포 가이드](../../docs/deploy-guide.md) §4-4를 따른다.
 
 ## 서비스가 둘 테이블 (모양)
 
@@ -82,7 +85,7 @@ shedlock          name(PK) · lock_until · locked_at · locked_by   (ShedLock J
   쓰는 토픽 · DLT 를 `required-topics` 에 적어 기동 때 확인한다.
 - DLT 재처리는 사람이 한다 — Kafka UI 로 재전송하거나 outbox 행의 `published_at` 을 비워 릴레이가 다시 보내게 한다. DLT 헤더에는 예외 · 원인 클래스 이름만 있고 예외 메시지 · 스택트레이스는 없다.
 - `auto.offset.reset=earliest` 라 이미 쌓인 토픽에 **새 컨슈머 그룹**을 붙이면 보존 기간(7일)치를 처음부터 처리한다. 지난 이벤트가 필요 없는 그룹은 리스너에 `properties = "auto.offset.reset=latest"` 를 둔다.
-- **봉투에는 진위 확인 수단이 없다**(PLAINTEXT · ACL 없음 전제, #304 A-2). 돈 · 재고 상태를 바꾸는 컨슈머는 이벤트를 알림으로만 보고 원본 서비스 internal API 로 재조회해 확정한다(웹훅과 같은 원칙).
+- **Kafka 인증은 브로커 연결과 토픽·그룹 접근을 보호한다**(#979). 돈 · 재고 상태를 바꾸는 컨슈머는 이벤트를 알림으로 받고 원본 서비스 internal API 로 재조회해 확정한다(#304 A-2).
   서명 헤더를 둘지는 결제 이벤트(#308) 전에 정한다.
 - 지표: `commerce.messaging.outbox.published.total` · `…outbox.publish.failed.total{error}` · `…outbox.publish.latency` · `commerce.messaging.consumer.dlt.total{topic}`.
   미발행 행 수 · 가장 오래된 미발행 나이 게이지(`commerce.messaging.outbox.unpublished.count` · `…unpublished.oldest.age`)는 저장소를 가진 서비스가 단다 —
