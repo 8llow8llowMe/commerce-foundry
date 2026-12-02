@@ -1,28 +1,40 @@
 'use client';
 
-import { apiFetch } from '@cf/api-client';
+import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import { useEffect, useRef, useState } from 'react';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
+  CONVERSATION_OPERATOR_HEADER,
+  CONVERSATION_SESSION_CHANGED,
   conversationMessagesPath,
   type ConversationMessage,
   type MessagePage,
 } from '@/lib/support/conversations';
 
 type ReadRequest = { cursor: number };
-type ReadResult = { kind: 'ready'; cursor: number; hasNext: boolean } | { kind: 'failed' };
+type ReadResult =
+  | { kind: 'ready'; cursor: number; hasNext: boolean }
+  | { kind: 'rateLimited'; retryAt: number }
+  | { kind: 'failed' };
+
+const MESSAGE_POLL_INTERVAL = 10_000;
+const MESSAGE_CATCH_UP_INTERVAL = 1_000;
 
 export function ConversationMessages({
   conversationId,
+  operatorId,
   refresh,
   sentReplies,
   onReadDenied,
+  onReadMissing,
 }: {
   conversationId: string;
+  operatorId: string | null;
   refresh: number;
   sentReplies: ConversationMessage[];
-  onReadDenied: (denied: AccessDenied) => void;
+  onReadDenied: (denied: AccessDenied, sessionChanged?: boolean) => void;
+  onReadMissing: () => void;
 }) {
   const [request, setRequest] = useState<ReadRequest>({ cursor: 0 });
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
@@ -32,26 +44,72 @@ export function ConversationMessages({
     result: ReadResult;
   } | null>(null);
   const lastReadCursor = useRef(0);
+  const followingTail = useRef(false);
+  const limitedRequest = useRef<ReadRequest>(null);
+  const [retryReadyAt, setRetryReadyAt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    const readCursor = Math.max(request.cursor, lastReadCursor.current);
-    void apiFetch<MessagePage>(conversationMessagesPath(conversationId, readCursor), {
-      signal: controller.signal,
-      cache: 'no-store',
-    }).then(
-      (page) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reading = false;
+
+    const canPoll = () =>
+      operatorId &&
+      followingTail.current &&
+      limitedRequest.current !== request &&
+      !document.hidden &&
+      navigator.onLine;
+
+    function schedule(delay: number) {
+      clearTimeout(timer);
+      if (canPoll()) {
+        timer = setTimeout(() => {
+          if (canPoll()) void read();
+        }, delay);
+      }
+    }
+
+    async function read() {
+      reading = true;
+      const readCursor = Math.max(request.cursor, lastReadCursor.current);
+      try {
+        const page = await apiFetch<MessagePage>(
+          conversationMessagesPath(conversationId, readCursor),
+          {
+            signal: controller.signal,
+            cache: 'no-store',
+            headers: operatorId ? { [CONVERSATION_OPERATOR_HEADER]: operatorId } : undefined,
+          },
+        );
         if (controller.signal.aborted) return;
         const cursor = Math.max(page.nextCursor, readCursor);
         lastReadCursor.current = cursor;
-        setMessages((previous) => mergeMessages(previous, page.messages));
+        if (page.messages.length) setMessages((previous) => mergeMessages(previous, page.messages));
         setResponse({ request, refresh, result: { kind: 'ready', cursor, hasNext: page.hasNext } });
-      },
-      (cause: unknown) => {
+        followingTail.current ||= !page.hasNext;
+        schedule(
+          page.hasNext && cursor > readCursor ? MESSAGE_CATCH_UP_INTERVAL : MESSAGE_POLL_INTERVAL,
+        );
+      } catch (cause: unknown) {
         if (controller.signal.aborted) return;
         const denied = accessDeniedOf(cause);
         if (denied) {
-          onReadDenied(denied);
+          followingTail.current = false;
+          onReadDenied(
+            denied,
+            cause instanceof ApiError && cause.code === CONVERSATION_SESSION_CHANGED,
+          );
+          return;
+        }
+        if (cause instanceof ApiError && cause.kind === 'notFound') {
+          followingTail.current = false;
+          onReadMissing();
+          return;
+        }
+        if (cause instanceof ApiError && cause.kind === 'rateLimited') {
+          limitedRequest.current = request;
+          const retryAt = Date.now() + Math.max(cause.retryAfterSec ?? 30, 1) * 1_000;
+          setResponse({ request, refresh, result: { kind: 'rateLimited', retryAt } });
           return;
         }
         setResponse({
@@ -59,13 +117,46 @@ export function ConversationMessages({
           refresh,
           result: { kind: 'failed' },
         });
-      },
-    );
-    return () => controller.abort();
-  }, [conversationId, request, refresh, onReadDenied]);
+        schedule(MESSAGE_POLL_INTERVAL);
+      } finally {
+        reading = false;
+      }
+    }
+
+    function resume() {
+      if (!reading) schedule(0);
+    }
+
+    function pause() {
+      clearTimeout(timer);
+    }
+
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
+    window.addEventListener('offline', pause);
+    if (limitedRequest.current !== request) void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('offline', pause);
+    };
+  }, [conversationId, operatorId, request, refresh, onReadDenied, onReadMissing]);
 
   const previous = response?.result;
-  const current = response?.request === request && response.refresh === refresh ? previous : null;
+  const current =
+    response?.request === request &&
+    (response.refresh === refresh || previous?.kind === 'rateLimited')
+      ? previous
+      : null;
+  const retryAt = current?.kind === 'rateLimited' ? current.retryAt : 0;
+  const coolingDown = retryAt > retryReadyAt;
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = setTimeout(() => setRetryReadyAt(retryAt), Math.max(0, retryAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [retryAt]);
   // The POST response can be beyond the page cursor. Only GET advances the read cursor.
   const history = sentReplies.length ? mergeMessages(sentReplies, messages) : messages;
 
@@ -109,17 +200,23 @@ export function ConversationMessages({
           {LOAD_FAILED}
         </p>
       )}
+      {current?.kind === 'rateLimited' && (
+        <p role="alert" className="mt-3 text-sm text-danger">
+          요청이 많습니다. 잠시 후 다시 시도해 주세요.
+        </p>
+      )}
       {previous && (
         <Button
           className="mt-4"
           variant="secondary"
           aria-disabled={!current}
+          disabled={coolingDown}
           onClick={() => {
-            if (!current) return;
+            if (!current || coolingDown) return;
             setRequest({ cursor: current.kind === 'ready' ? current.cursor : request.cursor });
           }}
         >
-          {previous.kind === 'failed'
+          {previous.kind !== 'ready'
             ? '다시 불러오기'
             : previous.hasNext
               ? '다음 메시지 보기'

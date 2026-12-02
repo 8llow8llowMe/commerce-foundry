@@ -26,7 +26,7 @@ function browserRequest(method: string, suffix: string, cookieId: string, expect
   return new Request(BASE + PATH + suffix, { method, headers });
 }
 
-describe('상담 변경 요청의 세션 일치 확인', () => {
+describe('상담 요청의 세션 일치 확인', () => {
   beforeEach(() => {
     vi.resetModules();
     upstream.mockReset().mockResolvedValue(Response.json({ dataHeader: { success: true } }));
@@ -63,6 +63,26 @@ describe('상담 변경 요청의 세션 일치 확인', () => {
     upstream.mockResolvedValueOnce(Response.json({ dataHeader: { success: true } }));
     expect((await POST(browserRequest('POST', '/assign', '100'))).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('메시지 조회가 화면 계정을 지정하면 같은 세션에서만 중계한다', async () => {
+    const { GET } = await import('./route');
+    const rejected = await GET(browserRequest('GET', '/messages?cursor=21', '200', '100'));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('Cache-Control')).toBe('no-store');
+    expect(await rejected.json()).toMatchObject({
+      dataHeader: { resultCode: CONVERSATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+
+    expect((await GET(browserRequest('GET', '/messages?cursor=21', '100', '100'))).status).toBe(
+      200,
+    );
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toContain('/messages?cursor=21');
+    const forwarded = new Headers(init?.headers);
+    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+    expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
   });
 });
 

@@ -71,6 +71,8 @@ describe('상담 상세', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     target.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -90,6 +92,76 @@ describe('상담 상세', () => {
   function button(label: string) {
     return [...target.querySelectorAll('button')].find((node) => node.textContent === label);
   }
+
+  it('재연결 후 마지막 조회 커서부터 여러 페이지를 따라잡고 중복 메시지를 제거한다', async () => {
+    vi.useFakeTimers();
+    let hidden = false;
+    let online = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
+    const cursors: number[] = [];
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === PATH) return ok(detail(OPERATOR));
+      const cursor = Number(new URL(String(input), 'http://localhost').searchParams.get('cursor'));
+      cursors.push(cursor);
+      expect(new Headers(init?.headers).get('x-cf-support-operator')).toBe(OPERATOR);
+      if (cursor === 0) return page([message(1, '기존 대화')], 1);
+      if (cursor === 1) return page([message(2, '연결 중 빠진 대화')], 2, true);
+      return page([message(2, '연결 중 빠진 대화'), message(3, '이후 대화')], 3);
+    });
+
+    await render();
+    hidden = true;
+    online = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('offline'));
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(cursors).toEqual([0]);
+
+    online = true;
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(cursors).toEqual([0]);
+
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(1_001);
+    });
+    expect(cursors).toEqual([0, 1, 2]);
+    const history = target.querySelector('[aria-labelledby=conversation-messages] ol');
+    expect(
+      [...history!.querySelectorAll('li > p:last-child')].map((item) => item.textContent),
+    ).toEqual(['기존 대화', '연결 중 빠진 대화', '이후 대화']);
+  });
+
+  it.each([401, 403, 404])(
+    '자동 조회가 %s이면 상담 정보를 지우고 요청을 중단한다',
+    async (status) => {
+      vi.useFakeTimers();
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      fetchMock.mockImplementation(async (input) => {
+        if (input === PATH) return ok(detail(OPERATOR));
+        return String(input).includes('cursor=0')
+          ? page([message(1, '기존 대화')], 1)
+          : Response.json({ dataHeader: { success: false, resultCode: 'fixture' } }, { status });
+      });
+
+      await render();
+      expect(target.textContent).toContain('기존 대화');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(target.textContent).not.toContain('기존 대화');
+      expect(target.textContent).not.toContain('상담 정보');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('내 계정으로 본문 없이 한 번만 수락하고 서버가 반환한 상담 정보를 보여준다', async () => {
     fetchMock.mockImplementation(async (input) => {

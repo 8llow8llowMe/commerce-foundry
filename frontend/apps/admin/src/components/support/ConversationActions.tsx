@@ -196,7 +196,10 @@ export function ConversationActions({
     let submitted = false;
 
     try {
-      const fresh = await apiFetch<ConversationDetail>(path, { cache: 'no-store' });
+      const fresh = await apiFetch<ConversationDetail>(path, {
+        cache: 'no-store',
+        headers: { [CONVERSATION_OPERATOR_HEADER]: operatorId },
+      });
       if (
         fresh?.conversation.id === conversationId &&
         fresh.conversation.status.code === 'CLOSED'
