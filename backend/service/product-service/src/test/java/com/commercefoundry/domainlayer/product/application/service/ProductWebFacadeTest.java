@@ -67,9 +67,9 @@ class ProductWebFacadeTest {
     void searchWithoutCategory() {
         given(productListProcessor.search(any(), any())).willReturn(EMPTY);
 
-        facade.searchProducts(null, ProductSortType.PRICE_ASC, 2, 30);
+        facade.searchProducts(null, null, ProductSortType.PRICE_ASC, 2, 30);
 
-        verify(productListProcessor).search(new ProductSearchCriteria(null, ProductSortType.PRICE_ASC, 2, 30), LocaleContextHolder.getLocale());
+        verify(productListProcessor).search(new ProductSearchCriteria(null, null, ProductSortType.PRICE_ASC, 2, 30), LocaleContextHolder.getLocale());
         verifyNoInteractions(categoryProcessor);
         verify(productWebPresenter).toListResponse(EMPTY, LocaleContextHolder.getLocale());
     }
@@ -80,9 +80,9 @@ class ProductWebFacadeTest {
         given(categoryProcessor.subtreeIdsOf(11L)).willReturn(Set.of(11L, 111L, 1111L));
         given(productListProcessor.search(any(), any())).willReturn(EMPTY);
 
-        facade.searchProducts(11L, ProductSortType.NEWEST, 0, 20);
+        facade.searchProducts(null, 11L, ProductSortType.NEWEST, 0, 20);
 
-        verify(productListProcessor).search(new ProductSearchCriteria(Set.of(11L, 111L, 1111L), ProductSortType.NEWEST, 0, 20),
+        verify(productListProcessor).search(new ProductSearchCriteria(null, Set.of(11L, 111L, 1111L), ProductSortType.NEWEST, 0, 20),
             LocaleContextHolder.getLocale());
     }
 
@@ -92,9 +92,20 @@ class ProductWebFacadeTest {
         given(categoryProcessor.subtreeIdsOf(999L)).willReturn(Set.of());
         given(productListProcessor.search(any(), any())).willReturn(EMPTY);
 
-        facade.searchProducts(999L, ProductSortType.NEWEST, 0, 20);
+        facade.searchProducts(null, 999L, ProductSortType.NEWEST, 0, 20);
 
-        verify(productListProcessor).search(new ProductSearchCriteria(Set.of(), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
+        verify(productListProcessor).search(new ProductSearchCriteria(null, Set.of(), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
+    }
+
+    @Test
+    @DisplayName("검색어는 앞뒤 공백을 뺀 채 카테고리 조건과 함께 조회 조건에 담는다")
+    void searchWithKeyword() {
+        given(categoryProcessor.subtreeIdsOf(11L)).willReturn(Set.of(11L));
+        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+
+        facade.searchProducts("  저고리 ", 11L, ProductSortType.NEWEST, 0, 20);
+
+        verify(productListProcessor).search(new ProductSearchCriteria("저고리", Set.of(11L), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
     }
 
     @Test
@@ -128,7 +139,7 @@ class ProductWebFacadeTest {
             given(categoryProcessor.visiblePathOf(1111L)).willReturn(VISIBLE_PATH);
             given(productDetailProcessor.getDetail(product, VISIBLE_PATH, Locale.ENGLISH)).willReturn(detail);
 
-            facade.searchProducts(null, ProductSortType.NEWEST, 0, 20);
+            facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20);
             facade.getProduct(7L);
 
             verify(productListProcessor).search(any(), org.mockito.ArgumentMatchers.eq(Locale.ENGLISH));
@@ -149,7 +160,7 @@ class ProductWebFacadeTest {
                 LocaleContextHolder.setLocale(Locale.KOREAN);
                 return EMPTY;
             });
-            facade.searchProducts(null, ProductSortType.NEWEST, 0, 20);
+            facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20);
             verify(productWebPresenter).toListResponse(EMPTY, Locale.UK);
         } finally {
             LocaleContextHolder.setLocaleContext(previous);

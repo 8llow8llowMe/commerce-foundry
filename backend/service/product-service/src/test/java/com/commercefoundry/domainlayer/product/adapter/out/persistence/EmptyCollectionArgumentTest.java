@@ -64,7 +64,7 @@ class EmptyCollectionArgumentTest {
         ProductMapper mapper = mock(ProductMapper.class);
 
         Slice<ProductListQueryResult> slice = new ProductRepositoryAdapter(repository, mapper)
-            .searchVisible(new ProductSearchCriteria(Set.of(), ProductSortType.PRICE_ASC, 2, 20));
+            .searchVisible(new ProductSearchCriteria(null, Set.of(), ProductSortType.PRICE_ASC, 2, 20));
 
         assertThat(slice.getContent()).isEmpty();
         assertThat(slice.hasNext()).isFalse();
@@ -143,7 +143,7 @@ class EmptyCollectionArgumentTest {
         JPAQueryFactory queryFactory = mock(JPAQueryFactory.class);
 
         Slice<ProductListQueryResult> slice = new ProductCustomRepositoryImpl(queryFactory)
-            .searchVisible(new ProductSearchCriteria(Set.of(), ProductSortType.NEWEST, 0, 20));
+            .searchVisible(new ProductSearchCriteria(null, Set.of(), ProductSortType.NEWEST, 0, 20));
         assertThat(slice.getContent()).isEmpty();
         assertThat(slice.hasNext()).isFalse();
         assertThat(new SkuCustomRepositoryImpl(queryFactory).aggregateByProductIds(List.of())).isEmpty();

@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
@@ -114,8 +115,8 @@ class ProductWebControllerTest {
                 mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null),
                 mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)), new ProductWebPresenter());
         // Reuse this MVC slice: only the mocked entry port delegates; the entire customer read/formatting path is real.
-        given(productWebUseCase.searchProducts(null, ProductSortType.NEWEST, 0, 20))
-            .willAnswer(invocation -> facade.searchProducts(null, ProductSortType.NEWEST, 0, 20));
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20))
+            .willAnswer(invocation -> facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20));
         given(productWebUseCase.getProduct(1L)).willAnswer(invocation -> facade.getProduct(1));
 
         for (String language : new String[]{"en-US", null, "en-GB", "fr", "ko", "", null}) {
@@ -172,7 +173,7 @@ class ProductWebControllerTest {
     @Test
     void acceptLanguageReachesLocaleContextAndResponseVariesByLanguage() {
         AtomicReference<Locale> seen = new AtomicReference<>();
-        given(productWebUseCase.searchProducts(null, ProductSortType.NEWEST, 0, 20)).willAnswer(invocation -> {
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willAnswer(invocation -> {
             seen.set(LocaleContextHolder.getLocale());
             return new SliceResponse<>(List.of(), false);
         });
@@ -187,7 +188,7 @@ class ProductWebControllerTest {
     @Test
     void noLanguageHeaderUsesKoreanByDefault() {
         AtomicReference<Locale> seen = new AtomicReference<>();
-        given(productWebUseCase.searchProducts(null, ProductSortType.NEWEST, 0, 20)).willAnswer(invocation -> {
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willAnswer(invocation -> {
             seen.set(LocaleContextHolder.getLocale());
             return new SliceResponse<>(List.of(), false);
         });
@@ -208,7 +209,7 @@ class ProductWebControllerTest {
             .saleStatus(CodeNameDescriptionMetadata.of("ON_SALE", "판매중", "구매할 수 있습니다."))
             .customOrder(false)
             .build();
-        given(productWebUseCase.searchProducts(null, ProductSortType.NEWEST, 0, 20)).willReturn(new SliceResponse<>(List.of(item), true));
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willReturn(new SliceResponse<>(List.of(item), true));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products").exchange();
 
@@ -237,7 +238,7 @@ class ProductWebControllerTest {
         ProductListItemResponse regular = ProductListItemResponse.builder()
             .productId("2").name("정가").salePrice(MoneyItem.of(39_000, "KRW")).hasOptionSurcharge(false).saleStatus(onSale).customOrder(false)
             .build();
-        given(productWebUseCase.searchProducts(null, ProductSortType.NEWEST, 0, 20)).willReturn(new SliceResponse<>(List.of(discounted, regular), false));
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willReturn(new SliceResponse<>(List.of(discounted, regular), false));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products").exchange();
 
@@ -303,10 +304,34 @@ class ProductWebControllerTest {
     @Test
     @DisplayName("파라미터를 주면 그대로 넘긴다")
     void listPassesParameters() {
-        given(productWebUseCase.searchProducts(101L, ProductSortType.PRICE_DESC, 3, 100)).willReturn(new SliceResponse<>(List.of(), false));
+        given(productWebUseCase.searchProducts(null, 101L, ProductSortType.PRICE_DESC, 3, 100)).willReturn(new SliceResponse<>(List.of(), false));
 
         assertThat(mvc.get().uri("/api/v1/products?categoryId=101&sortType=PRICE_DESC&page=3&size=100")).hasStatusOk();
-        verify(productWebUseCase).searchProducts(101L, ProductSortType.PRICE_DESC, 3, 100);
+        verify(productWebUseCase).searchProducts(null, 101L, ProductSortType.PRICE_DESC, 3, 100);
+    }
+
+    @Test
+    @DisplayName("검색어는 원문 그대로 유스케이스에 넘긴다 — 100자는 받는다(공백 정리는 조회 조건이 한다)")
+    void listPassesKeyword() {
+        String longest = "가".repeat(100);
+        given(productWebUseCase.searchProducts(any(), any(), any(), anyInt(), anyInt()))
+            .willReturn(new SliceResponse<>(List.of(), false));
+
+        assertThat(mvc.get().uri("/api/v1/products").param("keyword", " 린넨 저고리 ").param("categoryId", "101")).hasStatusOk();
+        assertThat(mvc.get().uri("/api/v1/products").param("keyword", longest)).hasStatusOk();
+
+        verify(productWebUseCase).searchProducts(" 린넨 저고리 ", 101L, ProductSortType.NEWEST, 0, 20);
+        verify(productWebUseCase).searchProducts(longest, null, ProductSortType.NEWEST, 0, 20);
+    }
+
+    @Test
+    @DisplayName("검색어가 100자를 넘으면 400 · PRODUCT_139 이고 유스케이스를 부르지 않는다")
+    void listKeywordTooLong() {
+        MvcTestResult result = mvc.get().uri("/api/v1/products").param("keyword", "가".repeat(101)).exchange();
+
+        assertBadRequest(result, "PRODUCT_139", "keyword");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo("keyword 는 100자 이하여야 합니다.");
+        verifyNoInteractions(productWebUseCase);
     }
 
     @ParameterizedTest(name = "{0}={1} → {2}")

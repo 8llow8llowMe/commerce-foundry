@@ -59,6 +59,9 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
      * <p>카테고리 필터는 {@code product_category} 에 EXISTS 로 건다. JOIN 하면 한 상품이 고른 카테고리 여러 곳에 진열됐을 때
      * 행이 겹쳐 같은 상품이 두 번 나오고 페이지 크기가 어긋난다.
      *
+     * <p>검색어는 국문명 또는 영문명 부분 일치다({@link #nameOrNameEnContains}). 앞이 열린 {@code like} 라 인덱스를 타지 않는다 —
+     * 노출 · 카테고리 조건과 함께 product 표 스캔을 상품 수 규모에서 받아들인다.
+     *
      * <p>빈 카테고리 집합 검사는 방어용이다 — "빈 집합이면 쿼리 없이 빈 Slice" 계약은 어댑터({@code ProductRepositoryAdapter})가 지킨다.
      */
     @Override
@@ -72,7 +75,7 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
         List<ProductListQueryResult> rows = queryFactory
             .select(listRow())
             .from(productEntity)
-            .where(visibleToCustomer(), displayedInAny(categoryIds))
+            .where(visibleToCustomer(), nameOrNameEnContains(criteria.keyword()), displayedInAny(categoryIds))
             .orderBy(orderOf(criteria.sortType()))
             .offset(pageRequest.getOffset())
             .limit(criteria.size() + 1L)
@@ -224,6 +227,14 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
      */
     private static BooleanExpression nameContains(String keyword) {
         return keyword == null ? null : productEntity.name.containsIgnoreCase(keyword);
+    }
+
+    /**
+     * 고객 목록 검색어 — 국문명 또는 영문명 부분 일치(대소문자 무시). 영문명이 null 인 행은 그쪽 비교가 SQL NULL 이라 국문명으로만 맞는다.
+     * 검색어의 {@code %} · {@code _} 는 QueryDSL 이 escape 해 글자로 찾는다(어드민 {@link #nameContains} 와 같다).
+     */
+    private static BooleanExpression nameOrNameEnContains(String keyword) {
+        return keyword == null ? null : productEntity.name.containsIgnoreCase(keyword).or(productEntity.nameEn.containsIgnoreCase(keyword));
     }
 
     /**

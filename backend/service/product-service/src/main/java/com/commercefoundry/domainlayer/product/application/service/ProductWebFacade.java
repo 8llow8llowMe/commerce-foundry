@@ -39,10 +39,10 @@ public class ProductWebFacade implements ProductWebUseCase {
      * 카테고리 조건은 하위 카테고리까지 펼친다 — 숨김 여부와 무관하다(숨김은 메뉴에서만 뺀다). 없는 아이디는 빈 집합이라 어댑터가 쿼리 없이 빈 목록을 준다.
      */
     @Override
-    public SliceResponse<ProductListItemResponse> searchProducts(Long categoryId, ProductSortType sortType, int page, int size) {
+    public SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size) {
         Locale locale = LocaleContextHolder.getLocale();
         Set<Long> categoryIds = categoryId == null ? null : categoryProcessor.subtreeIdsOf(categoryId);
-        ProductSearchCriteria criteria = new ProductSearchCriteria(categoryIds, sortType, page, size);
+        ProductSearchCriteria criteria = new ProductSearchCriteria(keyword, categoryIds, sortType, page, size);
         return productWebPresenter.toListResponse(productListProcessor.search(criteria, locale), locale);
     }
 

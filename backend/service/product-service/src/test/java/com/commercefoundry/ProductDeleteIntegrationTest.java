@@ -105,7 +105,7 @@ class ProductDeleteIntegrationTest {
             }
             assertThat(em.find(StockEntity.class, ID).getAvailableQuantity()).isEqualTo(10);
             assertThat(repository.findVisibleById(ID)).isEmpty();
-            assertThat(repository.searchVisible(new ProductSearchCriteria(null, ProductSortType.NEWEST, 0, 20)).getContent())
+            assertThat(repository.searchVisible(new ProductSearchCriteria(null, null, ProductSortType.NEWEST, 0, 20)).getContent())
                 .extracting(row -> row.productId()).doesNotContain(ID);
             var admin = repository.searchForAdmin(ProductAdminSearchCriteria.builder().keyword("retained")
                 .sortType(ProductAdminSortType.NEWEST).page(0).size(20).build());
