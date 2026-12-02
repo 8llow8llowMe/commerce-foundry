@@ -27,10 +27,20 @@ import java.util.regex.Pattern;
  * @param phone 숫자만({@code 01012345678}). 없으면 null
  * @param version 낙관적 락 버전. 아직 저장하지 않은 회원은 null
  * @param deactivatedAt 운영자 비활성화 시각 (#193). 고객은 null. null 이면 활성 운영자다
+ * @param withdrawnAt 고객 탈퇴 시각 (#884). 탈퇴하지 않았으면 null. 운영자 비활성화({@code deactivatedAt})와 달리 되돌리지 않고, 고객에게만 있다
+ *                    (DB {@code ck_member_withdrawn_at_customer})
  */
-public record Member(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt) {
+public record Member(
+    long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
+) {
 
     public static final int EMAIL_MAX_LENGTH = 254;
+
+    /**
+     * 탈퇴 회원 이메일 묘비값의 도메인 (#884). RFC 2606 의 {@code .invalid} 최상위 도메인이라 실제 메일함이 없다.
+     * 가입(이메일 · 소셜)은 이 도메인(과 하위 도메인)을 받지 않는다({@link #isReservedEmail}) — 누가 먼저 묘비값으로 가입해 탈퇴 익명화가 유니크 키에 막히지 않게.
+     */
+    public static final String WITHDRAWN_EMAIL_DOMAIN = "withdrawn.invalid";
 
     /** 운영자 추가 · 역할 변경으로 줄 수 있는 역할 (#236). 기존 ADMIN 은 이행용이라 {@link #admin} 으로만 만들고, 새로 주거나 되돌리지 않는다. */
     public static final Set<MemberRole> ASSIGNABLE_ROLES = Collections.unmodifiableSet(EnumSet.of(MemberRole.OWNER, MemberRole.MANAGER, MemberRole.STAFF));
@@ -39,6 +49,7 @@ public record Member(long id, String email, String passwordHash, String name, St
     /** 국내 휴대폰 번호 — 숫자만 10~11자리. 해외 번호는 영문 스토어 회원가입 이슈에서 넓힌다. */
     private static final Pattern PHONE_DIGITS = Pattern.compile("01[0-9]{8,9}");
     private static final Pattern PHONE_SEPARATORS = Pattern.compile("[\\s-]");
+    private static final Pattern TRAILING_DOTS = Pattern.compile("\\.+$");
 
     public Member {
         Objects.requireNonNull(email, "email");
@@ -47,9 +58,26 @@ public record Member(long id, String email, String passwordHash, String name, St
         Objects.requireNonNull(role, "role");
     }
 
-    /** 고객 회원가입. 값을 정규화 · 검증한다. 역할은 언제나 {@link MemberRole#CUSTOMER} 다 — 요청으로 역할을 받지 않는다. */
+    /**
+     * 탈퇴하지 않은 회원 — 탈퇴 칸(#884) 전의 여덟 칸 생성자다. {@link #restore} 의 칸 수별 오버로드와 같은 이유로 둔다.
+     * 저장된 회원을 옮겨 담을 때는 쓰지 않는다 — 탈퇴 시각을 잃는다. 도메인의 복사 메서드는 모두 캐노니컬 생성자를 쓴다.
+     */
+    public Member(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt) {
+        this(id, email, passwordHash, name, phone, role, version, deactivatedAt, null);
+    }
+
+    /**
+     * 고객 회원가입. 값을 정규화 · 검증한다. 역할은 언제나 {@link MemberRole#CUSTOMER} 다 — 요청으로 역할을 받지 않는다.
+     *
+     * @throws IllegalArgumentException 이메일 · 이름 · 전화가 규칙 밖이거나, 이메일이 묘비값 도메인이다({@link #isReservedEmail}).
+     *                                  요청 검증(AUTH_1xx)을 지나온 값이라 여기서 걸리면 호출 코드의 오류다
+     */
     public static Member signUp(long id, String email, String passwordHash, String name, String phone) {
-        return new Member(id, normalizeEmail(email), passwordHash, normalizeName(name), normalizePhone(phone), MemberRole.CUSTOMER, null, null);
+        String normalizedEmail = normalizeEmail(email);
+        if (isReservedEmail(normalizedEmail)) {
+            throw new IllegalArgumentException("가입에 쓸 수 없는 이메일 도메인이다");
+        }
+        return new Member(id, normalizedEmail, passwordHash, normalizeName(name), normalizePhone(phone), MemberRole.CUSTOMER, null, null, null);
     }
 
     /**
@@ -73,19 +101,26 @@ public record Member(long id, String email, String passwordHash, String name, St
     }
 
     private static Member newOperator(long id, String email, String passwordHash, String name, MemberRole role) {
-        return new Member(id, normalizeEmail(email), passwordHash, normalizeName(name), null, role, null, null);
+        return new Member(id, normalizeEmail(email), passwordHash, normalizeName(name), null, role, null, null, null);
     }
 
-    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼만 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. 비활성화 시각은 없다. */
+    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼만 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. 비활성화 · 탈퇴 시각은 없다. */
     public static Member restore(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version) {
-        return restore(id, email, passwordHash, name, phone, role, version, null);
+        return restore(id, email, passwordHash, name, phone, role, version, null, null);
     }
 
-    /** 저장된 행을 검증 없이 되살린다. {@code deactivatedAt} 이 있으면 비활성 관리자다 (#193). */
+    /** 저장된 행을 검증 없이 되살린다. {@code deactivatedAt} 이 있으면 비활성 관리자다 (#193). 탈퇴 시각은 없다. */
     public static Member restore(
         long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt
     ) {
-        return new Member(id, email, passwordHash, name, phone, role, version, deactivatedAt);
+        return restore(id, email, passwordHash, name, phone, role, version, deactivatedAt, null);
+    }
+
+    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼가 쓴다. {@code withdrawnAt} 이 있으면 탈퇴한 고객이다 (#884). */
+    public static Member restore(
+        long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
+    ) {
+        return new Member(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt);
     }
 
     /**
@@ -97,13 +132,13 @@ public record Member(long id, String email, String passwordHash, String name, St
     public Member changeProfile(String newName, String newPhone) {
         String changedName = newName == null ? name : normalizeName(newName);
         String changedPhone = newPhone == null ? phone : normalizePhone(newPhone);
-        return new Member(id, email, passwordHash, changedName, changedPhone, role, version, deactivatedAt);
+        return new Member(id, email, passwordHash, changedName, changedPhone, role, version, deactivatedAt, withdrawnAt);
     }
 
     /** 비밀번호 해시를 바꾼 회원. 원문은 받지 않는다. */
     public Member changePassword(String newPasswordHash) {
         Objects.requireNonNull(newPasswordHash, "passwordHash");
-        return new Member(id, email, newPasswordHash, name, phone, role, version, deactivatedAt);
+        return new Member(id, email, newPasswordHash, name, phone, role, version, deactivatedAt, withdrawnAt);
     }
 
     /**
@@ -116,7 +151,7 @@ public record Member(long id, String email, String passwordHash, String name, St
         if (!isOperator()) {
             throw new IllegalArgumentException("운영자 계정만 비활성화한다");
         }
-        return new Member(id, email, passwordHash, name, phone, role, version, at);
+        return new Member(id, email, passwordHash, name, phone, role, version, at, withdrawnAt);
     }
 
     /**
@@ -128,7 +163,7 @@ public record Member(long id, String email, String passwordHash, String name, St
         if (!isOperator()) {
             throw new IllegalArgumentException("운영자 계정만 다시 켠다");
         }
-        return new Member(id, email, passwordHash, name, phone, role, version, null);
+        return new Member(id, email, passwordHash, name, phone, role, version, null, withdrawnAt);
     }
 
     /**
@@ -142,12 +177,28 @@ public record Member(long id, String email, String passwordHash, String name, St
             throw new IllegalArgumentException("운영자 계정만 역할을 바꾼다");
         }
         requireAssignableRole(newRole);
-        return new Member(id, email, passwordHash, name, phone, newRole, version, deactivatedAt);
+        return new Member(id, email, passwordHash, name, phone, newRole, version, deactivatedAt, withdrawnAt);
     }
 
-    /** 고객 로그인 · 토큰 재발급을 쓸 수 있는 계정인가. 관리자 계정은 고객 로그인으로 들어오지 못한다 (#4 결정 4, 관리자 로그인은 #6). */
+    /**
+     * 고객 역할 계정인가. 관리자 계정은 고객 로그인으로 들어오지 못한다 (#4 결정 4, 관리자 로그인은 #6).
+     * 고객 로그인 · 토큰 재발급 · 내 정보처럼 "지금 쓸 수 있는 고객" 판정은 탈퇴까지 보는 {@link #isActiveCustomer} 로 한다.
+     */
     public boolean isCustomer() {
         return role == MemberRole.CUSTOMER;
+    }
+
+    /** 탈퇴한 고객인가 (#884). 탈퇴는 되돌리지 않는다 — 운영자 비활성화({@link #deactivatedAt})와 뜻이 다르다. */
+    public boolean isWithdrawn() {
+        return withdrawnAt != null;
+    }
+
+    /**
+     * 고객 로그인 · 토큰 재발급 · 소셜 로그인 · 간편 로그인 연결을 지금 쓸 수 있는 고객인가 — 고객 역할이고 탈퇴하지 않았다 (#884).
+     * 탈퇴 회원은 거절 이유를 따로 밝히지 않는다(로그인은 {@code AUTH_001}, 재발급은 {@code AUTH_011}).
+     */
+    public boolean isActiveCustomer() {
+        return isCustomer() && !isWithdrawn();
     }
 
     /**
@@ -251,6 +302,30 @@ public record Member(long id, String email, String passwordHash, String name, St
         return email == null ? "" : email.strip().toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * 탈퇴 회원 이메일 묘비값 (#884) — {@code withdrawn-<회원 아이디>@}{@value #WITHDRAWN_EMAIL_DOMAIN}. 탈퇴 익명화가 이메일 칸을 이 값으로 바꾼다.
+     * 회원 아이디가 유일해 {@code uk_member_email} 과 겹치지 않고, 소문자라 {@code ck_member_email_normalized} 를 지나고, 254자를 넘지 않는다.
+     * 가입은 이 도메인을 받지 않으므로({@link #isReservedEmail}) 같은 값의 회원이 미리 있을 수 없다.
+     */
+    public static String withdrawnEmail(long memberId) {
+        return "withdrawn-" + memberId + "@" + WITHDRAWN_EMAIL_DOMAIN;
+    }
+
+    /**
+     * 가입에 쓸 수 없는 예약 이메일인가 (#884) — 도메인이 묘비값 도메인({@value #WITHDRAWN_EMAIL_DOMAIN})이거나 그 하위 도메인이다.
+     * 저장 · 조회 키와 같은 형태({@link #canonicalEmail})로 비교하고 도메인 끝의 점(FQDN 표기)은 무시한다 — 대소문자 · 공백 · 끝 점만 다른 변형도 예약이다.
+     * {@code @} 가 없으면 예약이 아니다(형식 검증은 부르는 쪽 몫이다).
+     */
+    public static boolean isReservedEmail(String email) {
+        String canonical = canonicalEmail(email);
+        int at = canonical.lastIndexOf('@');
+        if (at < 0) {
+            return false;
+        }
+        String domain = TRAILING_DOTS.matcher(canonical.substring(at + 1)).replaceAll("");
+        return domain.equals(WITHDRAWN_EMAIL_DOMAIN) || domain.endsWith("." + WITHDRAWN_EMAIL_DOMAIN);
+    }
+
     private static String normalizeName(String name) {
         Objects.requireNonNull(name, "name");
         String normalized = name.strip();
@@ -278,6 +353,6 @@ public record Member(long id, String email, String passwordHash, String name, St
     /** 비밀번호 해시 · 개인정보(이메일 · 이름 · 전화)를 싣지 않는다 — 로그 · 예외 메시지로 새지 않게 ({@code coding-conventions.md} §8). */
     @Override
     public String toString() {
-        return "Member[id=" + id + ", role=" + role + ", version=" + version + ", deactivatedAt=" + deactivatedAt + "]";
+        return "Member[id=" + id + ", role=" + role + ", version=" + version + ", deactivatedAt=" + deactivatedAt + ", withdrawnAt=" + withdrawnAt + "]";
     }
 }

@@ -40,7 +40,8 @@ public class SocialAccountProcessor {
         return identities.findProviders(memberId);
     }
 
+    // A withdrawn customer (#884) is answered like a missing member, so a still-valid access token cannot list or attach identities.
     private void requireCustomer(java.util.Optional<Member> member) {
-        member.filter(Member::isCustomer).orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
+        member.filter(Member::isActiveCustomer).orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
     }
 }

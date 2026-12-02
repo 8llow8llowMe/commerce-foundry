@@ -25,6 +25,9 @@ import lombok.NoArgsConstructor;
  *
  * <p>이메일은 정규화(앞뒤 공백 제거 + 소문자)한 값만 들어온다 — 유니크 키가 대소문자만 다른 중복을 막으려면 저장 전에 맞춰야 한다.
  * 애플리케이션을 거치지 않은 쓰기(이관 #19 · 수동 SQL)도 막도록 {@code ck_member_email_normalized} 가 소문자를 강제한다.
+ *
+ * <p>탈퇴 시각(#884)은 고객 행에만 있다 — 탈퇴는 고객 기능이고 운영자 계정은 비활성화({@code deactivated_at})로 끈다. {@code ck_member_withdrawn_at_customer} 가 강제한다.
+ * 회원 목록 · 동의 조회는 기본 키로 좁힌 뒤 이 칸을 걸러 인덱스를 따로 두지 않는다.
  */
 @Entity
 @Table(
@@ -32,7 +35,10 @@ import lombok.NoArgsConstructor;
     comment = "회원 (고객 · 관리자)",
     indexes = @Index(name = "idx_member_role_deactivated_at_id", columnList = "role, deactivated_at, id"),
     uniqueConstraints = @UniqueConstraint(name = MemberEntity.UK_EMAIL, columnNames = "email"),
-    check = @CheckConstraint(name = "ck_member_email_normalized", constraint = "email = lower(email)")
+    check = {
+        @CheckConstraint(name = "ck_member_email_normalized", constraint = "email = lower(email)"),
+        @CheckConstraint(name = MemberEntity.CK_WITHDRAWN_AT_CUSTOMER, constraint = "withdrawn_at is null or role = 'CUSTOMER'")
+    }
 )
 @Getter
 @Builder
@@ -42,6 +48,9 @@ public class MemberEntity extends BaseEntity {
 
     /** 동시 가입이 사전 조회를 함께 지나면 이 키가 막는다 — 어댑터가 위반을 이메일 중복(AUTH_002)으로 바꾼다. */
     public static final String UK_EMAIL = "uk_member_email";
+
+    /** 탈퇴 시각은 고객 행에만 (#884). */
+    public static final String CK_WITHDRAWN_AT_CUSTOMER = "ck_member_withdrawn_at_customer";
 
     @Id
     @Column(name = "id", comment = "회원 아이디 (Snowflake)")
@@ -65,6 +74,9 @@ public class MemberEntity extends BaseEntity {
 
     @Column(name = "deactivated_at", comment = "관리자 비활성화 시각 (#193). 고객 · 활성 관리자는 null")
     private Instant deactivatedAt;
+
+    @Column(name = "withdrawn_at", comment = "고객 탈퇴 시각 (#884). 되돌리지 않는다. 탈퇴하지 않은 고객 · 관리자는 null")
+    private Instant withdrawnAt;
 
     @Version
     @Column(name = "version", nullable = false, comment = "낙관적 락 버전")

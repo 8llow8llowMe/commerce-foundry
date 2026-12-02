@@ -66,10 +66,14 @@ public class MarketingConsentProcessor {
     /**
      * 동의 화면의 저장. 바뀐 것이 있으면 읽은 회원 버전으로 버전을 올려 같은 화면의 동시 저장이 이력을 둘 다 남기지 않게 한다(진 쪽 {@code AUTH_004}, 이력도 롤백).
      *
-     * @throws MemberException {@link MemberErrorCode#NOT_FOUND_MEMBER}, {@link MemberErrorCode#MEMBER_UPDATE_CONFLICT}
+     * <p>탈퇴 회원(#884)은 없는 회원과 같은 404 다 — 탈퇴 회원의 동의는 이력 · 통지 없이 회원 상태로 false 판정하므로(동의 조회 JPQL) 이력을 더 남기지 않는다.
+     *
+     * @throws MemberException {@link MemberErrorCode#NOT_FOUND_MEMBER} — 없거나 탈퇴했다, {@link MemberErrorCode#MEMBER_UPDATE_CONFLICT}
      */
     public MarketingConsentInfo update(long memberId, MarketingConsentUpdateCommand command) {
-        Member member = memberRepositoryPort.findById(memberId).orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
+        Member member = memberRepositoryPort.findById(memberId)
+            .filter(found -> !found.isWithdrawn())
+            .orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
         MarketingConsent before = current(memberId);
         MarketingConsent after = before.change(command.marketing(), command.night());
         List<MemberAgreement> rows = historyOf(memberId, before, after);
@@ -81,10 +85,10 @@ public class MarketingConsentProcessor {
         return new MarketingConsentInfo(after.marketing(), after.night(), true, clock.instant());
     }
 
-    /** 실제 응답만 이력에 추가한다. 동의 상태가 바뀌지 않으므로 처리 결과 통지 이벤트는 발행하지 않는다. */
+    /** 실제 응답만 이력에 추가한다. 동의 상태가 바뀌지 않으므로 처리 결과 통지 이벤트는 발행하지 않는다. 탈퇴 고객(#884)은 없는 회원과 같다. */
     public void reconfirm(long memberId) {
         Member member = memberRepositoryPort.findById(memberId)
-            .filter(found -> found.isCustomer() && found.deactivatedAt() == null)
+            .filter(found -> found.isActiveCustomer() && found.deactivatedAt() == null)
             .orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
         var cutoff = marketingConsentProperties.reconfirmCutoff(clock.instant());
         memberAgreementRepositoryPort.findLatest(memberId, AgreementType.MARKETING)

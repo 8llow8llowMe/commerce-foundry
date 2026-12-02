@@ -31,10 +31,18 @@ public class SocialMemberProcessor {
     private final PasswordEncoder passwordEncoder;
     private final MarketingConsentEventPort marketingConsentEvents;
 
+    /**
+     * 연결된 회원. 연결이 없으면 빈 값(새 가입으로 간다).
+     *
+     * <p>연결이 탈퇴 회원(#884)을 가리키면 그 회원으로 로그인시키지 않는다. 탈퇴 처리는 소셜 연결을 같은 트랜잭션에서 지우므로 정상이면 "연결 없음 → 새 가입" 이고,
+     * 여기는 연결이 남은 경우의 방어다 — 관리자 계정을 가리킬 때와 같은 {@code AUTH_001} 로 끝내고 연결을 고치지 않는다(조회 트랜잭션).
+     *
+     * @throws MemberException {@link MemberErrorCode#LOGIN_FAILED} — 연결된 회원이 없거나 · 고객이 아니거나 · 탈퇴했다
+     */
     @Transactional(readOnly = true)
     public Optional<Member> find(SocialProfile profile) {
         return identityRepository.findMemberId(profile.provider(), profile.subject()).map(id ->
-            memberRepository.findById(id).filter(Member::isCustomer)
+            memberRepository.findById(id).filter(Member::isActiveCustomer)
                 .orElseThrow(() -> new MemberException(MemberErrorCode.LOGIN_FAILED)));
     }
 
@@ -43,7 +51,10 @@ public class SocialMemberProcessor {
         return passwordEncoder.encode(SocialAuthorizationProcessor.randomToken());
     }
 
-    /** 외부 provider I/O와 BCrypt가 끝난 뒤 회원 · identity · 약관을 함께 저장한다. */
+    /**
+     * 외부 provider I/O와 BCrypt가 끝난 뒤 회원 · identity · 약관을 함께 저장한다.
+     * 제공자 이메일이 묘비값 도메인(#884, {@link Member#isReservedEmail})이면 쓸 수 있는 이메일이 없는 것과 같이 {@code AUTH_055} 다.
+     */
     @Transactional
     public Member register(SocialProfile profile, SignUpAgreements agreements, String passwordHash) {
         if (agreements == null) {
@@ -55,7 +66,7 @@ public class SocialMemberProcessor {
         String email;
         try {
             email = Member.normalizeEmail(profile.email());
-            if (!email.matches("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")) {
+            if (!email.matches("[^\\s@]+@[^\\s@]+\\.[^\\s@]+") || Member.isReservedEmail(email)) {
                 throw new IllegalArgumentException();
             }
         } catch (IllegalArgumentException invalid) {

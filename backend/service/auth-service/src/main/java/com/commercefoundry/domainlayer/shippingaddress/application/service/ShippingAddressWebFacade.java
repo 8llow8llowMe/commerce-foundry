@@ -33,6 +33,9 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>회원이 없으면 잠금에서 {@code MemberException}(404 · AUTH_003)이 그대로 올라간다 — 같은 서비스 · 같은 {@code AUTH_} 코드 공간이라 배송지 예외로
  * 번역하지 않는다 ({@code architecture-guide.md} §3 컨텍스트 간 의존).
+ *
+ * <p>탈퇴 회원(#884)의 요청은 모두 같은 404 · AUTH_003 이다 — 잠그는 쓰기는 잠금이, 잠그지 않는 조회 · 전체 교체는
+ * {@link MemberLockProcessor#rejectWithdrawn} 이 트랜잭션 맨 앞에서 거절한다. 탈퇴 뒤 아직 살아 있는 access 토큰(게이트웨이 컷오프 전)으로 주소를 읽거나 쓰지 못하게.
  */
 @Service
 @RequiredArgsConstructor
@@ -48,12 +51,14 @@ public class ShippingAddressWebFacade implements ShippingAddressWebUseCase {
     @Override
     @Transactional(readOnly = true)
     public ShippingAddressListResponse getMyAddresses(long memberId) {
+        memberLockProcessor.rejectWithdrawn(memberId);
         return shippingAddressWebPresenter.toListResponse(shippingAddressProcessor.getAddresses(memberId));
     }
 
     @Override
     @Transactional(readOnly = true)
     public ShippingAddressResponse getMyAddress(long memberId, long addressId) {
+        memberLockProcessor.rejectWithdrawn(memberId);
         return shippingAddressWebPresenter.toResponse(shippingAddressProcessor.getAddress(memberId, addressId));
     }
 
@@ -67,6 +72,7 @@ public class ShippingAddressWebFacade implements ShippingAddressWebUseCase {
     @Override
     @Transactional
     public ShippingAddressResponse update(long memberId, long addressId, ShippingAddressCommand command) {
+        memberLockProcessor.rejectWithdrawn(memberId);
         return shippingAddressWebPresenter.toResponse(shippingAddressProcessor.update(memberId, addressId, command));
     }
 
