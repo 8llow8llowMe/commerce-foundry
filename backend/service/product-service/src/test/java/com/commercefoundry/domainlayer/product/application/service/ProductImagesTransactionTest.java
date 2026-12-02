@@ -10,7 +10,6 @@ import com.commercefoundry.domainlayer.product.application.service.processor.*;
 import com.commercefoundry.domainlayer.product.domain.model.*;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.ProductAdminAuditProcessor;
 import com.commercefoundry.domainlayer.category.application.service.processor.CategoryProcessor;
-import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.util.List;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -45,9 +44,9 @@ class ProductImagesTransactionTest {
         if (mode.equals("copy")) when(attachment.attach(eq(7L), eq(99L), anyList())).thenThrow(failure);
         if (mode.equals("rollback")) when(update.update(eq(command), anyList())).thenThrow(failure);
         if (mode.equals("presenter")) when(presenter.toDetailResponse(any())).thenThrow(failure);
-        var facade = new ProductAdminFacade(mock(SnowflakeIdGenerator.class), mock(ProductRegistrationProcessor.class), attachment, manager,
+        var facade = new ProductAdminFacade(mock(ProductCreationPipelineProcessor.class), attachment, manager,
             mock(CategoryProcessor.class), mock(ProductAdminQueryProcessor.class), presenter, mock(ProductAdminDetailProcessor.class),
-            mock(ProductWriteProcessor.class), mock(ProductDescriptionSanitizer.class), mock(ProductImageUploadProcessor.class),
+            mock(ProductDescriptionSanitizer.class), mock(ProductImageUploadProcessor.class),
             mock(ProductDeleteProcessor.class), mock(ProductHeaderUpdateProcessor.class), mock(ProductCategoryUpdateProcessor.class),
             audit, mock(ProductPricingUpdateProcessor.class), prepare, update, mock(ProductOptionsUpdateProcessor.class),
             mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor.class),

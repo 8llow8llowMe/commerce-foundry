@@ -86,12 +86,14 @@ class ProductAdminFacadeTest {
 
     @BeforeEach
     void setUp() {
-        facade = new ProductAdminFacade(idGenerator(), new com.commercefoundry.domainlayer.product.application.service.processor.ProductRegistrationProcessor(
+        var attachments = attachments();
+        var transactionManager = new TestTransactionManager(null);
+        facade = new ProductAdminFacade(pipeline(new com.commercefoundry.domainlayer.product.application.service.processor.ProductRegistrationProcessor(
             productWriteProcessor, productAdminDetailProcessor,
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.port.out.ProductImageRepositoryPort.class),
-            org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor.class)),
-            attachments(), new TestTransactionManager(null), categoryProcessor, productAdminQueryProcessor, new ProductAdminPresenter(), productAdminDetailProcessor,
-            productWriteProcessor, new ProductDescriptionSanitizer(), org.mockito.Mockito.mock(
+            org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor.class)), attachments, transactionManager),
+            attachments, transactionManager, categoryProcessor, productAdminQueryProcessor, new ProductAdminPresenter(), productAdminDetailProcessor,
+            new ProductDescriptionSanitizer(), org.mockito.Mockito.mock(
             com.commercefoundry.domainlayer.product.application.service.processor.ProductImageUploadProcessor.class),
             productDeleteProcessor, headerUpdate,
             productCategoryUpdateProcessor,
@@ -181,6 +183,16 @@ class ProductAdminFacadeTest {
         var ids = org.mockito.Mockito.mock(com.commercefoundry.persistence.util.SnowflakeIdGenerator.class);
         org.mockito.Mockito.lenient().when(ids.generateId()).thenReturn(7L);
         return ids;
+    }
+
+    /** 등록 단계 묶음 — 판정 · 아이디 · 정제는 이 테스트의 mock · 실제 객체를 그대로 쓴다. */
+    private com.commercefoundry.domainlayer.product.application.service.processor.ProductCreationPipelineProcessor pipeline(
+        com.commercefoundry.domainlayer.product.application.service.processor.ProductRegistrationProcessor registration,
+        com.commercefoundry.domainlayer.product.application.service.processor.ProductImageAttachmentProcessor attachment,
+        org.springframework.transaction.PlatformTransactionManager transactionManager) {
+        return new com.commercefoundry.domainlayer.product.application.service.processor.ProductCreationPipelineProcessor(new ProductDescriptionSanitizer(),
+            productWriteProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductCustomOrderProcessor.class),
+            idGenerator(), attachment, registration, transactionManager);
     }
 
     private com.commercefoundry.domainlayer.product.application.service.processor.ProductImageAttachmentProcessor attachments() {
@@ -343,9 +355,9 @@ class ProductAdminFacadeTest {
     void applyDraftTranslatesChangedImage() {
         var attachment = org.mockito.Mockito.mock(
             com.commercefoundry.domainlayer.product.application.service.processor.ProductImageAttachmentProcessor.class);
-        var subject = new ProductAdminFacade(idGenerator(), null, attachment, new TestTransactionManager(null),
+        var subject = new ProductAdminFacade(pipeline(null, attachment, new TestTransactionManager(null)), attachment, new TestTransactionManager(null),
             categoryProcessor, productAdminQueryProcessor,
-            new ProductAdminPresenter(), productAdminDetailProcessor, productWriteProcessor, new ProductDescriptionSanitizer(), null,
+            new ProductAdminPresenter(), productAdminDetailProcessor, new ProductDescriptionSanitizer(), null,
             productDeleteProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductHeaderUpdateProcessor.class),
             productCategoryUpdateProcessor,
             productAdminAuditProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductPricingUpdateProcessor.class),
@@ -417,9 +429,10 @@ class ProductAdminFacadeTest {
             return detailInfo(7L);
         }).when(registration).register(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(command),
             isNull(), any(), any(), any());
-        var subject = new ProductAdminFacade(idGenerator(), registration, attachment,
-            new TestTransactionManager(confirmedRollback ? null : failure), categoryProcessor, productAdminQueryProcessor,
-            new ProductAdminPresenter(), productAdminDetailProcessor, productWriteProcessor, new ProductDescriptionSanitizer(), null,
+        var transactionManager = new TestTransactionManager(confirmedRollback ? null : failure);
+        var subject = new ProductAdminFacade(pipeline(registration, attachment, transactionManager), attachment,
+            transactionManager, categoryProcessor, productAdminQueryProcessor,
+            new ProductAdminPresenter(), productAdminDetailProcessor, new ProductDescriptionSanitizer(), null,
             productDeleteProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductHeaderUpdateProcessor.class),
             productCategoryUpdateProcessor,
             productAdminAuditProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductPricingUpdateProcessor.class),
@@ -448,9 +461,10 @@ class ProductAdminFacadeTest {
             isNull(), any(), any(), any())).willReturn(detailInfo(7L));
         var failure = new IllegalStateException("response conversion");
         given(presenter.toCreateResponse(any(), org.mockito.ArgumentMatchers.anyBoolean())).willThrow(failure);
-        var subject = new ProductAdminFacade(idGenerator(), registration, attachment, new TestTransactionManager(null),
+        var transactionManager = new TestTransactionManager(null);
+        var subject = new ProductAdminFacade(pipeline(registration, attachment, transactionManager), attachment, transactionManager,
             categoryProcessor, productAdminQueryProcessor,
-            presenter, productAdminDetailProcessor, productWriteProcessor, new ProductDescriptionSanitizer(), null,
+            presenter, productAdminDetailProcessor, new ProductDescriptionSanitizer(), null,
             productDeleteProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductHeaderUpdateProcessor.class),
             productCategoryUpdateProcessor,
             productAdminAuditProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductPricingUpdateProcessor.class),
@@ -470,9 +484,9 @@ class ProductAdminFacadeTest {
     void issueImageUploadAudits() {
         var uploads = org.mockito.Mockito.mock(
             com.commercefoundry.domainlayer.product.application.service.processor.ProductImageUploadProcessor.class);
-        var subject = new ProductAdminFacade(idGenerator(), null, null, new TestTransactionManager(null),
+        var subject = new ProductAdminFacade(null, null, new TestTransactionManager(null),
             categoryProcessor, productAdminQueryProcessor,
-            new ProductAdminPresenter(), productAdminDetailProcessor, productWriteProcessor, new ProductDescriptionSanitizer(), uploads,
+            new ProductAdminPresenter(), productAdminDetailProcessor, new ProductDescriptionSanitizer(), uploads,
             productDeleteProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductHeaderUpdateProcessor.class),
             productCategoryUpdateProcessor,
             productAdminAuditProcessor, org.mockito.Mockito.mock(com.commercefoundry.domainlayer.product.application.service.processor.ProductPricingUpdateProcessor.class),
