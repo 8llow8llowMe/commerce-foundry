@@ -422,6 +422,38 @@ class ProductPersistenceAdapterTest {
     }
 
     @Test
+    @DisplayName("목록 검색어: 국문명 또는 영문명 부분 일치 · 대소문자 무시, % · _ 는 글자이고, 숨김 상품은 빠지며 카테고리와 함께 걸린다")
+    void searchByKeyword() {
+        persistAll(
+            product(106L, 1_000L, true, SaleStatus.ON_SALE).name("MOKO 저고리 100%").nameEn("Linen Jacket").build(),
+            product(107L, 1_000L, true, SaleStatus.ON_SALE).name("모코 바지").nameEn("mokoyuri pants").build(),
+            product(109L, 1_000L, false, SaleStatus.ON_SALE).name("숨긴 저고리").nameEn("Hidden linen jacket").build(),
+            displayedIn(9007L, 106L, 12L),
+            displayedIn(9008L, 107L, 11L),
+            displayedIn(9009L, 109L, 12L)
+        );
+
+        assertThat(keywordIds(null, null)).as("검색어가 없으면 보이는 상품 전체").containsExactly(107L, 106L, 105L, 103L, 102L, 101L);
+        // 국문명 — 영문명이 null 인 행(101~105)도 국문명으로 맞는다. 숨김 104 · 삭제 108 은 빠진다
+        assertThat(keywordIds("상품 10", null)).containsExactly(105L, 103L, 102L, 101L);
+        assertThat(keywordIds("저고리", null)).as("숨김 109 는 검색어가 맞아도 빠진다").containsExactly(106L);
+        assertThat(keywordIds("숨긴", null)).isEmpty();
+        // 영문명 — 국문명에 없는 글자로 영문명만 맞는다. 대소문자를 무시한다
+        assertThat(keywordIds("linen", null)).containsExactly(106L);
+        assertThat(keywordIds("JACKET", null)).containsExactly(106L);
+        // 국문명(MOKO) · 영문명(mokoyuri) 어느 쪽이 맞아도 나온다
+        assertThat(keywordIds("moko", null)).containsExactly(107L, 106L);
+        // 검색어의 % · _ 는 와일드카드가 아니라 글자다
+        assertThat(keywordIds("100%", null)).containsExactly(106L);
+        assertThat(keywordIds("%", null)).containsExactly(106L);
+        assertThat(keywordIds("_", null)).isEmpty();
+        // 카테고리 조건과 AND
+        assertThat(keywordIds("moko", Set.of(11L))).containsExactly(107L);
+        assertThat(keywordIds("상품 10", Set.of(10L))).containsExactly(102L, 101L);
+        assertThat(keywordIds("linen", Set.of(11L))).isEmpty();
+    }
+
+    @Test
     @DisplayName("상세: 보이는 상품만 찾는다 — 숨김 · 없는 상품은 비어 있다")
     void findVisibleById() {
         assertThat(productRepositoryPort.findVisibleById(102L)).hasValueSatisfying(product -> {
@@ -882,7 +914,13 @@ class ProductPersistenceAdapterTest {
     }
 
     private static ProductSearchCriteria criteria(Set<Long> categoryIds, ProductSortType sortType, int page, int size) {
-        return new ProductSearchCriteria(categoryIds, sortType, page, size);
+        return new ProductSearchCriteria(null, categoryIds, sortType, page, size);
+    }
+
+    /** 고객 목록 검색어 조건 — 최신순 · 0페이지 · 20건. */
+    private List<Long> keywordIds(String keyword, Set<Long> categoryIds) {
+        return productRepositoryPort.searchVisible(new ProductSearchCriteria(keyword, categoryIds, ProductSortType.NEWEST, 0, 20)).getContent().stream()
+            .map(ProductListQueryResult::productId).toList();
     }
 
     /** 어드민 목록 조건 — 기본은 조건 없음 · 최신순 · 0페이지 · 20건. */

@@ -13,6 +13,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import java.util.Locale;
 import org.springframework.context.i18n.LocaleContext;
 import lombok.RequiredArgsConstructor;
@@ -37,17 +38,21 @@ import org.springframework.web.bind.annotation.RestController;
 public class ProductWebController {
 
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_KEYWORD_LENGTH = 100;
 
     private final ProductWebUseCase productWebUseCase;
 
     @Operation(
         summary = "상품 목록 조회",
         description = "숨긴 상품은 빠지고 판매 종료 상품은 포함한다(saleStatus 로 뱃지). 카테고리 조건은 하위 카테고리를 포함하며 없는 카테고리면 빈 목록이다. "
+            + "keyword 는 상품명 검색어로 국문명 또는 영문명 부분 일치(대소문자 무시)이고, 앞뒤 공백을 빼고 비면 조건 없음이다. "
             + "전체 건수를 세지 않는 Slice 다. hoverImage 는 정지 이미지 정렬의 두 번째이고 1장 이하면 null 이다. 로그인 없이 호출할 수 있다."
     )
     @PreAuthorize("permitAll()")
     @GetMapping
     public ResponseEntity<Response<SliceResponse<ProductListItemResponse>>> searchProducts(
+        @Parameter(description = "상품명 검색어 — 국문명 또는 영문명 부분 일치, 대소문자 무시, 앞뒤 공백 제거 후 비면 조건 없음 (100자 이하)")
+        @RequestParam(required = false) @Size(max = MAX_KEYWORD_LENGTH, message = ProductValidationMessage.PRODUCT_KEYWORD_SIZE_MAX) String keyword,
         @Parameter(description = "카테고리 아이디 — 하위 카테고리 포함. 없으면 전체") @RequestParam(required = false) Long categoryId,
         @Parameter(description = "정렬 — NEWEST(최신순, 기본) · PRICE_ASC(낮은 가격순) · PRICE_DESC(높은 가격순). 같은 값끼리는 최신순")
         @RequestParam(defaultValue = "NEWEST") ProductSortType sortType,
@@ -62,7 +67,7 @@ public class ProductWebController {
         }
         try {
             return ResponseEntity.ok().varyBy("Accept-Language")
-                .body(Response.success(productWebUseCase.searchProducts(categoryId, sortType, page, size)));
+                .body(Response.success(productWebUseCase.searchProducts(keyword, categoryId, sortType, page, size)));
         } finally {
             LocaleContextHolder.setLocaleContext(previous);
         }

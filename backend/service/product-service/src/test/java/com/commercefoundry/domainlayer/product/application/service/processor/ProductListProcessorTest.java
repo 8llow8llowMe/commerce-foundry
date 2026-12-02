@@ -37,7 +37,7 @@ import org.springframework.data.domain.SliceImpl;
 @ExtendWith(MockitoExtension.class)
 class ProductListProcessorTest {
 
-    private static final ProductSearchCriteria CRITERIA = new ProductSearchCriteria(null, ProductSortType.NEWEST, 0, 20);
+    private static final ProductSearchCriteria CRITERIA = new ProductSearchCriteria(null, null, ProductSortType.NEWEST, 0, 20);
 
     @Mock
     private ProductRepositoryPort productRepositoryPort;

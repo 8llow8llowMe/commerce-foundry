@@ -114,7 +114,7 @@ class ProductPricingUpdateIntegrationTest {
         assertThat(response.version()).isEqualTo(1L);
         assertThat(current()).usingRecursiveComparison().ignoringFields("salePrice", "listPrice", "version").isEqualTo(before);
         var detail = web.getProduct(ID);
-        var list = web.searchProducts(null, ProductSortType.NEWEST, 0, 100).contents().stream()
+        var list = web.searchProducts(null, null, ProductSortType.NEWEST, 0, 100).contents().stream()
             .filter(p -> p.productId().equals(String.valueOf(ID))).findFirst().orElseThrow();
         assertThat(detail.salePrice().amount()).isEqualTo(15000);
         assertThat(detail.skus().getFirst().salePrice().amount()).isEqualTo(15000);

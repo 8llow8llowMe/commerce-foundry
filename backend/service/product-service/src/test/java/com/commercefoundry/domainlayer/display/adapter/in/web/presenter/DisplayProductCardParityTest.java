@@ -57,7 +57,7 @@ import tools.jackson.databind.json.JsonMapper;
 class DisplayProductCardParityTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final ProductSearchCriteria CRITERIA = new ProductSearchCriteria(null, ProductSortType.NEWEST, 0, 20);
+    private static final ProductSearchCriteria CRITERIA = new ProductSearchCriteria(null, null, ProductSortType.NEWEST, 0, 20);
 
     @ParameterizedTest(name = "맞춤 제작 플래그 {0} · 프리오더 플래그 {1}")
     @CsvSource({"true, true", "true, false", "false, true", "false, false"})
