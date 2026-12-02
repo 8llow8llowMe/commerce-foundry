@@ -36,9 +36,11 @@
 - Claude API 키(#215, `ai.*`)는 `AI_API_KEY` 하나를 Vault 에 둔다 — AI 를 쓰는 서비스(operations)에만 넣는다. 툴링이 자동으로 읽는
   `ANTHROPIC_API_KEY` 이름을 쓰지 않는다(개발 PC 셸의 개인 키가 서비스로 섞이지 않게). `AI_ENABLED` 는 비밀이 아니라 설정 스위치다 —
   배포 설정의 환경변수로 넣고 Vault 에 등록하지 않는다. 기본값은 꺼짐이고, 켜면 키 · 타임아웃이 있어야 기동한다 (`bootstrap-conventions.md` AI).
-- Kafka(#304 · #310) 접속 주소 `KAFKA_BOOTSTRAP_SERVERS` 는 Vault 에 둔다 — 비밀은 아니지만 공유 클러스터의 서버 주소라 저장소에 쓰지 않는다.
-  SASL 계정 `KAFKA_SASL_USERNAME` · `KAFKA_SASL_PASSWORD` 도 Vault 키로 예약한다(지금은 비움 — ACL 은 Infra 후속). `MESSAGING_ENABLED` · `KAFKA_NAMESPACE` ·
-  `KAFKA_SECURITY_PROTOCOL` · `KAFKA_SASL_MECHANISM` 은 비밀이 아닌 배포 설정이다(`deploy-guide.md` §4-4). `KAFKA_PORT` 는 로컬 compose 전용이다.
+- 공유 Kafka(#979) 주소 `KAFKA_BOOTSTRAP_SERVERS`, 환경별 SASL 계정 `KAFKA_SASL_USERNAME` · `KAFKA_SASL_PASSWORD`, 서버 신뢰 자료 `KAFKA_SSL_CA_BASE64` 는
+  기존 `kv/commerce-foundry/backend/<env>/env` 에 둔다. CA 값은 Infra에서 받은 서버 CA PEM 전체를 표준 Base64 한 줄로 인코딩한다.
+  dev와 prod 계정은 따로 발급하고 해당 환경의 토픽·그룹 권한만 부여한다. 주소·계정·CA 값은 저장소에 기록하지 않으며 배포 설정 원문은 출력하지 않는다.
+  `MESSAGING_ENABLED` · `KAFKA_NAMESPACE` · `KAFKA_SECURITY_PROTOCOL` · `KAFKA_SASL_MECHANISM` 은 비밀이 아닌 배포 설정이다. `KAFKA_PORT` 는 로컬 Compose 전용이다.
+  인증 접속의 전환 순서와 검증 방법은 [deploy-guide.md](deploy-guide.md#4-4-kafka-공유-클러스터-310--979)를 따른다.
 - JWT 키 만들기 · 환경변수 한 줄 변환 · 교체 순서는 [security-guide.md](security-guide.md) §6 이 정본이다.
 - 서비스 토큰 비밀(`INTERNAL_JWT_SECRET`)은 `openssl rand -base64 32` 로 만들고 서비스 전부에 **같은 값**을 넣는다. 게이트웨이에는 넣지 않는다.
   교체는 `INTERNAL_JWT_SECRET_PREVIOUS` 로 3단계를 밟는다 — 정본은 [security-guide.md](security-guide.md) §9-6 · §9-7.

@@ -397,7 +397,8 @@ Info → Presenter → Response
 - **이벤트 봉투** — `{eventId, eventType, schemaVersion, occurredAt, producer, aggregateType, aggregateId, payload}`. 필드는 추가만 하고, 호환을 깨면 `schemaVersion` 과
   토픽 접미사 `.v2` 를 올린다. **payload 에 이름 · 연락처 · 주소 · 이메일 · 카드 정보 · PG 결제 키 · 오류 원문을 싣지 않는다** — 아이디 · 금액 · 상태 코드 · 시각만 두고
   세부는 컨슈머가 internal API 로 읽는다(Kafka UI 로 본문이 열람되고 7일 보존된다).
-- 클러스터는 지금 PLAINTEXT · ACL 없음이다 — 이름으로 구분할 뿐 격리가 아니다. SASL · ACL 은 Infra 후속 이슈로 하고 앱은 `KAFKA_SASL_*` 키를 예약만 한다.
+- 공유 클러스터의 인증 접속은 SASL_SSL · SCRAM-SHA-512와 환경별 계정·서버 CA를 사용한다(#979). 접근은 Infra가 부여한 환경별 토픽·그룹 ACL로 제한한다.
+  로컬과 인증 전환 중인 dev는 PLAINTEXT로 접속할 수 있다. 접속 설정과 전환 순서는 [deploy-guide.md](deploy-guide.md#4-4-kafka-공유-클러스터-310--979)를 따른다.
 
 ## 9. 멀티 스토어(재사용) 기준
 

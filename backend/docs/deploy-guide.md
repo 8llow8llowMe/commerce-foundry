@@ -139,10 +139,10 @@ compose 가 env 파일과 무관하게 고정하는 값:
   영문 · 숫자 · `. _ ~ -` 밖의 문자가 있거나 32자 미만이면 Eureka 가 뜨지 않는다(`security-guide.md` §12).
 - `GATEWAY_CORS_ALLOWED_ORIGINS` 는 비어도 뜨지만 어떤 origin 도 허용하지 않는다(닫힌 기본값). 배포 환경은 프론트 origin 을 채운다.
 - `STORE_FEATURES_*` 는 dev 프로파일 yml 이 `true` 로 덮어 dev 에서는 env 를 읽지 않는다.
-- 아직 어느 모듈의 yml 도 읽지 않는 `.env.example` 키(`TOSS_SECRET_KEY` 밖의 `TOSS_*` · `STORAGE_PUBLIC_BASE_URL` 밖의 `STORAGE_*` · `STORE_BUSINESS_*` · `KAFKA_SASL_*`(§4-4))는 compose 에 넘기지 않는다.
+- 아직 어느 모듈의 yml 도 읽지 않는 `.env.example` 키(`TOSS_SECRET_KEY` 밖의 `TOSS_*` · `STORAGE_PUBLIC_BASE_URL` 밖의 `STORAGE_*` · `STORE_BUSINESS_*`)는 compose 에 넘기지 않는다.
   `STORAGE_PUBLIC_BASE_URL` 은 product-service 가 메인 전시 미디어 주소 판정에 읽는다(#63, `:-` 빈 값 — 비면 미디어 쓰기만 503).
-  `MESSAGING_ENABLED` · `KAFKA_NAMESPACE` · `KAFKA_BOOTSTRAP_SERVERS` · `KAFKA_SECURITY_PROTOCOL` 은 product-service · order-service · payment-service · support-service · auth-service compose 가 넘긴다
-  (#309 주문 만료 · 취소 컨슈머 · #96 `order-expired` outbox 릴레이 · #308 `payment-approved` outbox 릴레이, `:-` 기본 꺼짐).
+  §4-4의 Kafka 접속·인증 설정은 product-service · order-service · payment-service · support-service · auth-service Compose가 넘긴다.
+  operations-service도 같은 메시징 코어 설정을 읽는다. 배포 Compose를 추가할 때 같은 키를 전달한다.
   order-service · payment-service 는 꺼져 있어도 `orders.outbox` · `payment.outbox` 에 쌓기만 하고 릴레이가 멈춘다 — 켜면 쌓인 것부터 나간다.
   꺼진 동안 미결제 만료 · 결제 승인마다 행이 계속 쌓여 `commerce.messaging.outbox.unpublished.count` · `…unpublished.oldest.age` 가 오른다 —
   메시징을 끈 환경은 이 두 지표를 알림에서 뺀다(켠 환경에서만 릴레이 정지 신호다).
@@ -200,19 +200,38 @@ compose 가 env 파일과 무관하게 고정하는 값:
 - **`ADMIN_SEED_*` 는 최초 시드 뒤 secret 에서 비우고 다시 배포한다**(`security-guide.md` §11-3). 관리자가 이미 있으면 시드는 아무것도 하지 않으므로,
   남겨 둘 이유 없이 비밀번호만 컨테이너 env 에 계속 노출된다.
 
-### 4-4. Kafka (공유 클러스터, #310 · 설계 #304 A 절)
+### 4-4. Kafka (공유 클러스터, #310 · #979)
 
-Infra 의 Kafka 는 3노드 KRaft 클러스터(apache/kafka 4.3 · RF 3 · min ISR 2)를 여러 프로젝트가 공유한다. 서비스는 messaging-core(#306)가 생긴 뒤
-아래 키를 읽는다 — 그 PR 이 Kafka 를 쓰는 모듈의 yml · compose(§4-2)에 키를 더하고, Jenkins 필수 키는 compose 의 `:?` 에서 자동으로 잡힌다
-(`jenkins-cicd-guide.md`). **주소 · 계정 값은 저장소에 쓰지 않는다.**
+Infra 의 Kafka 는 3노드 KRaft 클러스터(apache/kafka 4.3 · RF 3 · min ISR 2)를 여러 프로젝트가 공유한다.
+Jenkins 배포는 `kv/commerce-foundry/backend/<env>/env`에서 아래 접속 자료와 배포 설정을 읽어 Compose로 전달한다.
+부트스트랩 주소 · 계정 · CA 값은 저장소에 기록하지 않으며 배포 설정 원문은 출력하지 않는다.
 
 | 키 | 비밀 · 위치 | 비고 |
 |----|-------------|------|
-| `MESSAGING_ENABLED` | 아니오 · 배포 설정 | 기본 꺼짐. 켜면 아래 키가 모두 필수다 |
+| `MESSAGING_ENABLED` | 아니오 · 배포 설정 | 기본 꺼짐. 켜면 부트스트랩 주소와 환경에 맞는 namespace가 필요하다. prod에서는 인증 설정도 필수다 |
 | `KAFKA_BOOTSTRAP_SERVERS` | Vault (dev/prod) | 공유 클러스터 주소(쉼표로 브로커 여럿) — `DB_URL` 과 같이 취급한다 |
 | `KAFKA_NAMESPACE` | 아니오 · 배포 설정 | `commerce-foundry.<env>`. 마지막 토막이 실행 프로파일과 다르면 뜨지 않는다(프로파일 없음 = prod) |
-| `KAFKA_SECURITY_PROTOCOL` · `KAFKA_SASL_MECHANISM` | 아니오 · 배포 설정 | 지금은 `PLAINTEXT` · 빈 값 |
-| `KAFKA_SASL_USERNAME` · `KAFKA_SASL_PASSWORD` | Vault | 지금은 비운다. 둘 중 하나만 채우면 기동 실패 |
+| `KAFKA_SECURITY_PROTOCOL` · `KAFKA_SASL_MECHANISM` | 아니오 · 배포 설정 | 인증 접속은 `SASL_SSL` · `SCRAM-SHA-512`. 로컬과 전환 전 dev는 `PLAINTEXT` · 빈 값 |
+| `KAFKA_SASL_USERNAME` · `KAFKA_SASL_PASSWORD` | Vault (dev/prod) | 인증 접속 시 둘 다 필수. dev와 prod는 별도 계정을 쓴다 |
+| `KAFKA_SSL_CA_BASE64` | Vault (dev/prod) | 인증 접속 시 필수. 서버 CA 인증서 PEM 묶음 전체를 표준 Base64 한 줄로 저장한다 |
+
+**전환 순서**
+
+1. [Infra #75](https://github.com/8llow8llowMe/infra/issues/75)에서 인증 리스너, 환경별 SCRAM 계정, 토픽·그룹 ACL과 토픽(원본·DLT)을 준비한다.
+   부트스트랩 및 advertised 주소의 호스트 이름은 각 브로커 인증서 SAN과 일치해야 한다. 서버 CA 파일은 `base64 -w0 kafka-ca.pem`으로 한 줄로 인코딩한다.
+   Commerce Foundry `backend/`에서 `sh docker/kafka/create-topics.sh dev`(prod는 `prod`)로 정본의 목록을 출력하고 대상 환경을 확인한다.
+   Infra Kafka 호스트에서는 그 목록을 `sh apply-commerce-foundry-topics.sh kafka-1 dev /secure/dev-topics.txt`로 적용한다.
+   이 명령은 브로커 컨테이너 내부에서 관리 리스너를 사용한다. prod는 환경 인자와 목록 파일을 모두 prod로 바꾼다.
+2. dev에서 인증 지원 앱을 먼저 배포할 경우 기존 브로커의 PLAINTEXT 설정으로 기동한다. 실제 전환 때는 Infra의 외부 리스너 변경과
+   클라이언트 설정 배포를 같은 창에 진행한다. `KAFKA_SECURITY_PROTOCOL=SASL_SSL` · `KAFKA_SASL_MECHANISM=SCRAM-SHA-512`와
+   주소·계정·CA를 dev Vault 및 배포 설정에 함께 반영한다.
+3. dev에서 Admin 토픽 조회와 허용 범위의 발행·소비를 확인한다. 환경 접두사가 다른 토픽·그룹 접근, 틀린 계정·CA·호스트명은 실패해야 한다.
+   발행 대기(outbox)와 컨슈머 지연이 회복되는지 확인한 뒤 prod의 별도 자격 증명과 ACL로 같은 절차를 수행한다. prod는 인증 리스너가 준비된 뒤 메시징을 켠다.
+4. dev에서 이전 리스너로 롤백할 경우 브로커와 앱을 함께 되돌린다. 기존 주소와 `PLAINTEXT`를 사용하고 SASL·CA 키를 비운다.
+   prod에서 인증 연결을 복구하는 동안에는 해당 흐름의 업무 게이트를 닫고 메시징을 끈다. 릴레이·소비가 멈추고 신규 outbox 이벤트는 저장된다.
+
+Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰하고 HTTPS 호스트명 검증을 수행한다.
+메시징을 켠 상태에서 인증 설정이 비거나 일부만 주입되면 기동 가드가 입력값을 숨긴 채 잘못된 키 이름을 알린다.
 
 | 항목 | 정한 것 | 결정 대기 |
 |------|---------|-----------|
@@ -220,8 +239,8 @@ Infra 의 Kafka 는 3노드 KRaft 클러스터(apache/kafka 4.3 · RF 3 · min I
 | 토픽 생성 | **앱은 만들지 않는다**(브로커 자동 생성 끔 · `spring.kafka.admin.auto-create=false` · `NewTopic` 빈 금지 — #306). 목록의 정본은 `backend/docker/kafka/topics.txt`(`<생산 서비스>.<aggregate>-<event> <보존 ms>`). 생산 서비스는 `create-topics.sh` 가 허용 목록(auth · product · order · payment · delivery · operations · support)으로 검사한다 — 새 서비스가 이벤트를 내면 그 PR 이 목록을 넓힌다(support 는 #471-B). 로컬은 `create-topics.sh` 가 만들고, dev · prod 는 `create-topics.sh dev` · `prod` 가 출력한 목록을 Infra 레포의 선언 스크립트가 `--if-not-exists` 로 만든다. 파티션 local 3 · dev 3 · prod 6, 복제 local 1 · dev · prod 3, DLT 는 같이 만든다 | prod 파티션 6 · 보존 168h 확정, dev · prod 가 한 클러스터를 namespace 로만 나눠 써도 되는지(#304 Q6) |
 | 토픽 추가 절차 | **이벤트를 정의하는 PR(#307 · #308 · #309 …)이 `topics.txt` 에 그 토픽을 더하고**, PR 본문에 `create-topics.sh dev` · `prod` 출력을 붙여 Infra 반영을 요청한다. 앱은 기동 때 토픽이 있는지 보고 없으면 뜨지 않는다(#306) — Infra 반영이 배포보다 먼저다 | — |
 | 결제 → 주문 반영 켜는 순서 (#308) | 거꾸로 켜면 기동이 실패하거나(토픽 · 테이블 부재) 이벤트가 쌓인다. ① 운영 DDL — 각 PR 본문의 테이블(order 의 `order_payment` · `processed_event` · 확정 증거 테이블, payment 의 `outbox` · `processed_event`) ② 토픽 — `payment.payment-approved` · `order.order-paid` · `order.order-payment-rejected`(+ `.dlt`)를 Infra 에 반영 ③ `MESSAGING_ENABLED=true`(order · payment) — **④ · ⑤ 소비 게이트를 켜기 전에 #582(결제 반영 재고 복원 · 거절 회신 스윕)를 배포하고 스윕 `ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED=true` 를 켠다 — 순서는 아래 "결제 반영 복원 작업원장 배포 (#582 A)" 의 켜는 순서 체크리스트.** 스윕 없이 켜면 DLT · 복원 대기 행이 사람 손으로만 풀리고, 결제 전 취소 거절이 product 장애에 묶인다(`order-flow-guide.md` §3-6) ④ order 컨슈머 `ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED=true` — 기동 때 위 토픽을 확인한다 ⑤ payment 회신 컨슈머 `payment.order-result.consumer.enabled=true`(#308 PR-C3c 구현 · 기본 OFF — 메시징과 이 게이트가 모두 켜져야 리스너와 두 회신 토픽 · DLT 확인이 등록된다) ⑤-1 payment 주문 만료 컨슈머 `PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED=true`(#892, 기본 OFF · 새 DDL 없음 — 토픽 `order.order-expired` · `.dlt` 가 있어야 기동한다. 꺼져 있으면 결제 기한으로 만료된 주문의 결제가 `READY`(결제 대기)로 남는다, `payment-guide.md` §5-1) ⑥ 운영 결제 게이트 `payment.enabled`(#15 복구 경로까지 갖춘 뒤, `payment-guide.md` §3-4) ⑦ 결제 후 취소 재시도 `order.cancellation.retry.enabled=true`(환경 변수 `ORDER_CANCELLATION_RETRY_ENABLED`, #16 PR-2 — ⑥ 과 같은 배포 또는 그 전에 켠다. 꺼져 있으면 결제 후 고객 취소가 503 `ORDER_035` 로 닫힌다, `order-flow-guide.md` §1-1 · §5) ⑧ **결제 후 취소 종결 실패 수습 경로 확인 — #17 어드민 처리 또는 #477 알림 연결 전에는 운영 결제를 열지 않는다.** 그 전까지 운영자는 어드민 클레임 목록(`GET /api/v1/admin/claims?type=CANCELLATION&status=`)에서 `REFUND_FAILED` · `RESTORATION_FAILED` 를 매일 확인하고, 실패 코드(`failure_code` — 지금 어드민 응답에는 없어 error 로그 `cancellation claim failed` 또는 DB 로 본다)가 `*_UNCONFIRMED` 면 PG 거래 · 재고의 실제 상태를 먼저 확인한다. **#17 A3 의 수동 환불 확정(`POST /api/v1/admin/claims/{claimId}/refund-confirmation`)은 #693 배포로 이 조건이 풀린다** — 확정 전에 payment 에 외부 확인 환불을 먼저 기록하고 기록됐을 때만 order 를 커밋한다(`payment-guide.md` §8). 배포 순서는 **payment 먼저**(#719 외부 확인 환불 상태 DDL → #721 기록 명령, 모든 인스턴스 새 버전 — 아래 "외부 확인 환불 상태 배포 (#693)"), 그 뒤 order(#693 PR-2)다. order 가 먼저 올라가도 확정이 503 `ORDER_063` 로 막힐 뿐(확정하지 않는 닫힌 쪽) 장부가 갈라지지는 않는다. **대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 여전히 막힘이다** — payment 가 PG 잔액으로 확인하지 못해(`PG_CHECK_UNSUPPORTED`) 수동 확정은 409 `ORDER_062`, 취소 거절은 409 `ORDER_053` 이라 그 결제의 결제 후 취소가 환불 실패로 멈추면 어드민 출구가 없다. 후속 #879 전에는 그 결제수단 · 통화를 운영에서 열지 않는다. 끌 때는 거꾸로 — 결제 게이트부터 닫는다 | — |
-| 접속 주소 | 키 이름 `KAFKA_BOOTSTRAP_SERVERS`, 값은 Vault | **결정 대기** — backend 컨테이너가 공유 클러스터에 닿는 방식(EXTERNAL 리스너 [권장] vs Infra 공유 네트워크 합류, #304 Q1) |
-| 보안 | 로컬 · 지금은 `PLAINTEXT`, SASL 키는 예약만 | **결정 대기** — 공유 클러스터 ACL(SASL/SCRAM + prefix ACL)은 Infra 후속, 그 전까지 ACL 없이 출발할지(#304 Q6) |
+| 접속 주소 | `KAFKA_BOOTSTRAP_SERVERS`에 Infra 외부 리스너 주소를 Vault로 주입한다 | — |
+| 보안 | 로컬·전환 중 dev는 `PLAINTEXT`를 지원한다. 공유 클러스터 인증은 `SASL_SSL` · `SCRAM-SHA-512` · 서버 CA와 환경별 ACL을 사용한다 | — |
 
 ## 5. 헬스 체크 · 기동 순서
 

@@ -34,10 +34,20 @@ class MessagingStartupGuardTest {
     }
 
     @Test
-    @DisplayName("켜져 있고 namespace 마지막 토막이 활성 환경과 같으면 뜬다 — 프로파일이 없으면 prod")
+    @DisplayName("dev · local · test는 기존 PLAINTEXT 설정으로 기동한다")
     void enabledValid() {
         assertThat(new MessagingStartupGuard(enabled("dev", "commerce-foundry.dev")).check()).isEmpty();
-        assertThat(new MessagingStartupGuard(enabled(null, "commerce-foundry.prod")).check()).isEmpty();
+        assertThat(new MessagingStartupGuard(enabled("local", "commerce-foundry.local")).check()).isEmpty();
+        assertThat(new MessagingStartupGuard(enabled("test", "commerce-foundry.test")).check()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("prod에서 메시징을 켜면 인증 접속이 필수다 — 프로파일이 없으면 prod")
+    void prodRequiresAuthentication() {
+        assertThat(new MessagingStartupGuard(enabled(null, "commerce-foundry.prod")).check())
+            .singleElement().asString().contains("KAFKA_SECURITY_PROTOCOL", "SASL_SSL");
+        assertThat(new MessagingStartupGuard(enabled("prod", "commerce-foundry.prod")).check())
+            .singleElement().asString().contains("KAFKA_SECURITY_PROTOCOL", "SASL_SSL");
     }
 
     @Test
@@ -52,10 +62,11 @@ class MessagingStartupGuardTest {
     void enabledRequirements() {
         MockEnvironment environment = new MockEnvironment()
             .withProperty("commerce.messaging.enabled", "true")
-            .withProperty("commerce.messaging.namespace", "commerce-foundry.prod")
+            .withProperty("commerce.messaging.namespace", "commerce-foundry.dev")
             .withProperty("spring.kafka.bootstrap-servers", "${KAFKA_BOOTSTRAP_SERVERS}")
             .withProperty("spring.kafka.producer.acks", "1")
             .withProperty("spring.kafka.consumer.enable-auto-commit", "true");
+        environment.setActiveProfiles("dev");
 
         List<String> violations = new MessagingStartupGuard(environment).check();
 
@@ -80,10 +91,10 @@ class MessagingStartupGuardTest {
     }
 
     @Test
-    @DisplayName("SASL 계정은 둘 다 있거나 둘 다 없고, 있으면 PLAINTEXT 가 아니어야 한다 — 값은 내지 않는다")
-    void saslPair() {
+    @DisplayName("PLAINTEXT에 자격 증명이 섞이거나 인증 설정이 불완전하면 기동을 막는다")
+    void saslRequirements() {
         MockEnvironment userOnly = enabled("dev", "commerce-foundry.dev").withProperty("KAFKA_SASL_USERNAME", "secret-user");
-        assertThat(new MessagingStartupGuard(userOnly).check()).singleElement().asString().contains("둘 다").doesNotContain("secret-user");
+        assertThat(new MessagingStartupGuard(userOnly).check()).singleElement().asString().contains("KAFKA_SECURITY_PROTOCOL").doesNotContain("secret-user");
 
         MockEnvironment plaintext = enabled("dev", "commerce-foundry.dev")
             .withProperty("KAFKA_SASL_USERNAME", "u").withProperty("KAFKA_SASL_PASSWORD", "p").withProperty("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT");
@@ -91,7 +102,24 @@ class MessagingStartupGuardTest {
 
         MockEnvironment sasl = enabled("dev", "commerce-foundry.dev")
             .withProperty("KAFKA_SASL_USERNAME", "u").withProperty("KAFKA_SASL_PASSWORD", "p").withProperty("KAFKA_SECURITY_PROTOCOL", "SASL_SSL");
-        assertThat(new MessagingStartupGuard(sasl).check()).isEmpty();
+        assertThat(String.join("\n", new MessagingStartupGuard(sasl).check())).contains("KAFKA_SASL_MECHANISM", "KAFKA_SSL_CA_BASE64");
+    }
+
+    @Test
+    @DisplayName("인증 설정 오류에는 입력값이나 파서 예외를 남기지 않는다")
+    void hidesInvalidAuthInput() {
+        MockEnvironment environment = enabled("dev", "commerce-foundry.dev")
+            .withProperty("KAFKA_SECURITY_PROTOCOL", "SASL_SSL")
+            .withProperty("KAFKA_SASL_MECHANISM", "PRIVATE_MECHANISM")
+            .withProperty("KAFKA_SASL_USERNAME", "PRIVATE_USERNAME")
+            .withProperty("KAFKA_SASL_PASSWORD", "PRIVATE_PASSWORD\n")
+            .withProperty("KAFKA_SSL_CA_BASE64", "PRIVATE_CA!");
+
+        assertThatThrownBy(() -> new MessagingStartupGuard(environment).postProcessBeanFactory(null))
+            .isInstanceOf(IllegalStateException.class)
+            .hasNoCause()
+            .hasMessageContainingAll("KAFKA_SASL_MECHANISM", "KAFKA_SASL_PASSWORD", "KAFKA_SSL_CA_BASE64")
+            .hasMessageNotContainingAny("PRIVATE_MECHANISM", "PRIVATE_USERNAME", "PRIVATE_PASSWORD", "PRIVATE_CA!");
     }
 
     @Test

@@ -11,6 +11,7 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.context.properties.bind.BindException;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.core.KafkaAdmin;
 
@@ -23,7 +24,7 @@ import org.springframework.kafka.core.KafkaAdmin;
  *   <li>namespace 형식 · 마지막 토막 = 활성 환경(local · dev · test, 없으면 prod) — {@link MessagingProperties#violations}</li>
  *   <li>{@code spring.kafka.admin.auto-create=false} — 앱은 토픽을 만들지 않는다. KafkaAdmin 은 브로커 자동 생성이 꺼져도 만들기 때문에 앱에서 막는다</li>
  *   <li>모듈이 강제하는 값을 덮지 않았다 — {@code spring.kafka.producer.acks} 는 {@code all}, {@code spring.kafka.consumer.enable-auto-commit} 은 false</li>
- *   <li>{@code KAFKA_SASL_USERNAME} · {@code KAFKA_SASL_PASSWORD} 는 둘 다 있거나 둘 다 없고, 있으면 {@code KAFKA_SECURITY_PROTOCOL} 이 PLAINTEXT 가 아니다</li>
+ *   <li>공유 Kafka 인증 모드에서는 SASL_SSL · SCRAM-SHA-512 · 계정 · 서버 CA가 필요하다. prod는 인증 접속이 필수다</li>
  * </ul>
  */
 public final class MessagingStartupGuard implements BeanFactoryPostProcessor {
@@ -31,15 +32,16 @@ public final class MessagingStartupGuard implements BeanFactoryPostProcessor {
     private static final List<String> ENVIRONMENTS = List.of("local", "dev", "test");
     private static final Set<String> ALL_ACKS = Set.of("all", "-1");
 
-    private final Environment environment;
+    private final ConfigurableEnvironment environment;
 
-    public MessagingStartupGuard(Environment environment) {
+    public MessagingStartupGuard(ConfigurableEnvironment environment) {
         this.environment = environment;
     }
 
     @Override
     public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
-        List<String> violations = new ArrayList<>(check());
+        KafkaClientSecurity security = new KafkaClientSecurity();
+        List<String> violations = new ArrayList<>(check(security));
         if (beanFactory != null && (beanFactory.getBeanNamesForType(NewTopic.class, true, false).length > 0
             || beanFactory.getBeanNamesForType(KafkaAdmin.NewTopics.class, true, false).length > 0)) {
             // 꺼져 있어도 KafkaAdmin(auto-create 기본 true)이 기동 때 만들려 든다 — 켜짐과 상관없이 막는다
@@ -48,9 +50,16 @@ public final class MessagingStartupGuard implements BeanFactoryPostProcessor {
         if (!violations.isEmpty()) {
             throw new IllegalStateException("Kafka 메시징 설정이 기동 조건에 맞지 않습니다 (core/messaging-core/README.md)\n- " + String.join("\n- ", violations));
         }
+        if (beanFactory != null) {
+            beanFactory.addBeanPostProcessor(security);
+        }
     }
 
     List<String> check() {
+        return check(new KafkaClientSecurity());
+    }
+
+    private List<String> check(KafkaClientSecurity security) {
         Binder binder = Binder.get(environment);
         MessagingProperties properties;
         try {
@@ -60,7 +69,8 @@ public final class MessagingStartupGuard implements BeanFactoryPostProcessor {
             // 원인 메시지에 설정값이 들어 있어 잇지 않는다
             return List.of(MessagingProperties.PREFIX + ".* 의 형식이 틀렸습니다(시간은 1s · 500ms · 7d, 수치는 정수) — " + exception.getName());
         }
-        List<String> violations = new ArrayList<>(properties.violations(expectedEnvironment(environment)));
+        String expectedEnvironment = expectedEnvironment(environment);
+        List<String> violations = new ArrayList<>(properties.violations(expectedEnvironment));
         if (!properties.enabled()) {
             return violations;
         }
@@ -79,26 +89,8 @@ public final class MessagingStartupGuard implements BeanFactoryPostProcessor {
         if ("true".equalsIgnoreCase(text(binder, "spring.kafka.consumer.enable-auto-commit"))) {
             violations.add("spring.kafka.consumer.enable-auto-commit 을 true 로 덮었습니다 — 처리 커밋 뒤에만 오프셋을 커밋합니다");
         }
-        // 계정은 둘 다 있거나 둘 다 없다 (#304 A-7, deploy-guide §4-4). 계정이 있으면 평문 프로토콜로 보내지 않는다
-        boolean saslUser = present(environment, "KAFKA_SASL_USERNAME");
-        boolean saslPassword = present(environment, "KAFKA_SASL_PASSWORD");
-        if (saslUser != saslPassword) {
-            violations.add("KAFKA_SASL_USERNAME · KAFKA_SASL_PASSWORD 는 둘 다 채우거나 둘 다 비워야 합니다");
-        } else if (saslUser && (!present(environment, "KAFKA_SECURITY_PROTOCOL")
-            || "PLAINTEXT".equalsIgnoreCase(environment.getProperty("KAFKA_SECURITY_PROTOCOL", "").strip()))) {
-            violations.add("KAFKA_SASL_* 를 채웠으면 KAFKA_SECURITY_PROTOCOL 이 PLAINTEXT 가 아니어야 합니다");
-        }
+        security.configure(environment, "prod".equals(expectedEnvironment), violations);
         return violations;
-    }
-
-    /** 값을 읽지 않고 채워졌는지만 본다. */
-    private static boolean present(Environment environment, String key) {
-        try {
-            String value = environment.getProperty(key);
-            return value != null && !value.isBlank();
-        } catch (RuntimeException unresolved) {
-            return true;
-        }
     }
 
     /** Binder 로 읽는다 — 풀리지 않은 플레이스홀더를 예외 없이 문자 그대로 받아(값을 내지 않고) 비었다고 판정한다. 목록 값은 쉼표로 이은 문자열이다. */
