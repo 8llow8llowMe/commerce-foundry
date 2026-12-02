@@ -15,6 +15,8 @@ import {
 import { formatDateTime } from '@/lib/display/text';
 import {
   CONVERSATIONS_HREF,
+  CONVERSATION_OPERATOR_HEADER,
+  CONVERSATION_SESSION_CHANGED,
   conversationPath,
   type ConversationDetail,
   type ConversationMessage,
@@ -48,11 +50,14 @@ export function ConversationDetailScreen({
   const [refresh, setRefresh] = useState<Refresh>({ afterMutation: false });
   const [messagesRefresh, setMessagesRefresh] = useState(0);
   const [showMessages, setShowMessages] = useState(false);
+  const [sessionChanged, setSessionChanged] = useState(false);
   const [sentReplies, setSentReplies] = useState<ConversationMessage[]>([]);
   const [confirmedClosed, setConfirmedClosed] = useState<ConversationDetail | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
   const mutationLock = useRef(false);
+  const detailRead = useRef<{ request: AbortController; refresh: Refresh }>(null);
+  const readsBlocked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -60,29 +65,49 @@ export function ConversationDetailScreen({
   }, [notice]);
 
   const clearReadData = useCallback(() => {
+    readsBlocked.current = true;
     setShowMessages(false);
     setConfirmedClosed(null);
     setSentReplies([]);
   }, []);
 
-  const handleReadDenial = useCallback(
-    (denied: AccessDenied) => {
+  const invalidateDetail = useCallback(
+    (result: LoadResult) => {
+      const active = detailRead.current;
+      active?.request.abort();
       clearReadData();
+      if (active) setLoaded({ refresh: active.refresh, result });
+    },
+    [clearReadData],
+  );
+
+  const handleReadDenial = useCallback(
+    (denied: AccessDenied, changed = false) => {
+      if (changed) setSessionChanged(true);
       const result: LoadResult =
         denied === 'unauthorized' && canManage && operatorId
           ? { kind: 'failed', saveSessionExpired: true }
           : { kind: 'denied', denied };
-      setLoaded((previous) => previous && { ...previous, result });
+      invalidateDetail(result);
     },
-    [canManage, clearReadData, operatorId],
+    [canManage, invalidateDetail, operatorId],
   );
+
+  const handleReadMissing = useCallback(() => {
+    invalidateDetail({ kind: 'missing' });
+  }, [invalidateDetail]);
 
   useEffect(() => {
     const request = new AbortController();
+    detailRead.current = { request, refresh };
     const save = (result: LoadResult) => {
       if (request.signal.aborted) return;
       setLoaded({ refresh, result });
-      if (result.kind === 'ready') setShowMessages(true);
+      if (result.kind === 'ready') {
+        readsBlocked.current = false;
+        setSessionChanged(false);
+        setShowMessages(true);
+      }
       if (
         result.kind === 'denied' ||
         result.kind === 'missing' ||
@@ -97,9 +122,17 @@ export function ConversationDetailScreen({
         setMessagesRefresh((value) => value + 1);
       }
     };
-    void apiFetch<ConversationDetail>(path, { signal: request.signal, cache: 'no-store' }).then(
+    void apiFetch<ConversationDetail>(path, {
+      signal: request.signal,
+      cache: 'no-store',
+      headers: operatorId ? { [CONVERSATION_OPERATOR_HEADER]: operatorId } : undefined,
+    }).then(
       (detail) => save({ kind: 'ready', detail }),
       (cause: unknown) => {
+        if (request.signal.aborted) return;
+        if (cause instanceof ApiError && cause.code === CONVERSATION_SESSION_CHANGED) {
+          setSessionChanged(true);
+        }
         const denied = accessDeniedOf(cause);
         if (denied === 'unauthorized' && refresh.afterMutation) {
           save({ kind: 'failed', saveSessionExpired: true });
@@ -109,7 +142,7 @@ export function ConversationDetailScreen({
       },
     );
     return () => request.abort();
-  }, [path, refresh, clearReadData]);
+  }, [path, refresh, operatorId, clearReadData]);
 
   const current = loaded?.refresh === refresh ? loaded.result : null;
   const freshDetail = current?.kind === 'ready' ? current.detail : null;
@@ -140,9 +173,11 @@ export function ConversationDetailScreen({
 
     try {
       const response = await apiFetch<ConversationDetail>(`${path}/assign`, { method: 'POST' });
+      if (readsBlocked.current) return;
       setLoaded({ refresh, result: { kind: 'ready', detail: response } });
       setNotice('accepted');
     } catch (cause: unknown) {
+      if (readsBlocked.current) return;
       const denied = accessDeniedOf(cause);
       if (denied === 'unauthorized') {
         setLoaded({ refresh, result: { kind: 'denied', denied } });
@@ -164,6 +199,7 @@ export function ConversationDetailScreen({
   }
 
   function reconcileAction(update?: { closed?: ConversationDetail; reply?: ConversationMessage }) {
+    if (readsBlocked.current) return;
     const { closed, reply } = update ?? {};
     if (closed) setConfirmedClosed(closed);
     if (reply) {
@@ -229,12 +265,14 @@ export function ConversationDetailScreen({
       {showMessages && (
         <ConversationMessages
           conversationId={conversationId}
+          operatorId={operatorId}
           refresh={messagesRefresh}
           sentReplies={sentReplies}
           onReadDenied={handleReadDenial}
+          onReadMissing={handleReadMissing}
         />
       )}
-      {canManage && operatorId && (
+      {canManage && operatorId && !sessionChanged && (
         <ConversationActions
           key={conversationId + ':' + operatorId}
           conversationId={conversationId}

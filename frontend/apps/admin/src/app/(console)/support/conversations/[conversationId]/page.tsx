@@ -15,14 +15,15 @@ export default async function ConversationDetailPage({
   const store = await cookies();
   const token = store.get(authCookies.accessName)?.value;
   const role = operatorRoleOfToken(token);
+  const operatorId = memberIdOfToken(token);
   // STAFF는 CS_READ만 보유한다. 실제 수락 권한과 본인 판정은 API가 확인한다.
   return (
     <ConversationDetailScreen
-      key={conversationId}
+      key={`${conversationId}:${operatorId ?? ''}`}
       conversationId={conversationId}
       canAssign={role !== 'STAFF'}
       canManage={role === 'ADMIN' || role === 'OWNER' || role === 'MANAGER'}
-      operatorId={memberIdOfToken(token)}
+      operatorId={operatorId}
     />
   );
 }

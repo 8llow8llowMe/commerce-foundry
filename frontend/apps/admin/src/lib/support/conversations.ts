@@ -11,6 +11,14 @@ export function isConversationMutation(method: string, pathname: string): boolea
   );
 }
 
+export function isConversationDetailRead(method: string, pathname: string): boolean {
+  return (
+    method === 'GET' &&
+    pathname.startsWith(API + '/') &&
+    /^\/[^/]+(?:\/messages)?\/?$/.test(pathname.slice(API.length))
+  );
+}
+
 export const CONVERSATIONS_HREF = '/support/conversations';
 
 type CodeMetadata = { code: string; name: string; description: string };

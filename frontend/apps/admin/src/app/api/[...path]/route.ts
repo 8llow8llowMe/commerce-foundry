@@ -17,6 +17,7 @@ import {
 import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
+  isConversationDetailRead,
   isConversationMutation,
 } from '@/lib/support/conversations';
 
@@ -24,7 +25,7 @@ const proxy = createProxyHandler(bffOptions);
 
 function handler(request: Request) {
   const { pathname } = new URL(request.url);
-  const guard = writeSessionGuard(request.method, pathname);
+  const guard = sessionGuard(request, pathname);
   if (guard) {
     const token = readCookie(request.headers.get('cookie'), authCookies.accessName);
     const operatorId = memberIdOfToken(token);
@@ -39,8 +40,11 @@ function handler(request: Request) {
   return proxy(request);
 }
 
-function writeSessionGuard(method: string, pathname: string) {
-  if (isConversationMutation(method, pathname)) {
+function sessionGuard({ method, headers }: Request, pathname: string) {
+  if (
+    isConversationMutation(method, pathname) ||
+    (isConversationDetailRead(method, pathname) && headers.has(CONVERSATION_OPERATOR_HEADER))
+  ) {
     return { header: CONVERSATION_OPERATOR_HEADER, code: CONVERSATION_SESSION_CHANGED };
   }
   if (isLegalGenerationPost(method, pathname)) {
@@ -67,4 +71,4 @@ function isLegalGenerationPost(method: string, pathname: string): boolean {
 }
 
 export const dynamic = 'force-dynamic';
-export { proxy as DELETE, proxy as GET, handler as PATCH, handler as POST, proxy as PUT };
+export { proxy as DELETE, handler as GET, handler as PATCH, handler as POST, proxy as PUT };
