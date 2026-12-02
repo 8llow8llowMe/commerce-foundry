@@ -25,7 +25,7 @@ public class MemberProfileProcessor {
     private final MemberRepositoryPort memberRepositoryPort;
     private final MarketingConsentProcessor marketingConsentProcessor;
 
-    /** @throws MemberException {@link MemberErrorCode#NOT_FOUND_MEMBER} — 토큰은 유효하지만 회원이 없다 */
+    /** @throws MemberException {@link MemberErrorCode#NOT_FOUND_MEMBER} — 토큰은 유효하지만 회원이 없거나 탈퇴했다(#884) */
     public MemberProfileInfo getProfile(long memberId) {
         Member member = getMember(memberId);
         return toInfo(member, marketingConsentProcessor.current(memberId).marketing());
@@ -61,8 +61,14 @@ public class MemberProfileProcessor {
         return toInfo(changed, after.marketing());
     }
 
+    /**
+     * 탈퇴 회원(#884)은 없는 회원과 같은 404 다 — 탈퇴 뒤 아직 살아 있는 access 토큰(게이트웨이 컷오프 전)으로 내 정보를 읽거나 고치지 못하게.
+     * 탈퇴했다는 사실도 따로 밝히지 않는다.
+     */
     private Member getMember(long memberId) {
-        return memberRepositoryPort.findById(memberId).orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
+        return memberRepositoryPort.findById(memberId)
+            .filter(member -> !member.isWithdrawn())
+            .orElseThrow(() -> new MemberException(MemberErrorCode.NOT_FOUND_MEMBER));
     }
 
     private static MemberProfileInfo toInfo(Member member, boolean marketingAgreed) {

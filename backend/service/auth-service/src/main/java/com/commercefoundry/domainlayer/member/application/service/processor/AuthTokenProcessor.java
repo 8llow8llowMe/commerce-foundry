@@ -84,7 +84,7 @@ public class AuthTokenProcessor {
     }
 
     private static void requireCustomer(Member member) {
-        if (!member.isCustomer()) {
+        if (!member.isActiveCustomer()) {
             throw new IllegalArgumentException("고객 계정만 refresh 토큰을 받는다");
         }
     }
@@ -110,16 +110,17 @@ public class AuthTokenProcessor {
     /**
      * 세션을 회전하고 새 쌍을 발급한다. 회원 조회는 회전 <b>전에</b> 끝나 있다 — DB 장애로 "회전됐는데 새 토큰을 못 받은" 상태가 생기지 않게.
      *
-     * @param customer 세션 주인 — 지금도 고객 로그인을 쓸 수 있는 회원({@code MemberLoginProcessor#findCustomer}). 없거나 관리자면 null 이고,
-     *                 그때는 family 를 폐기하고 무효로 답한다(고객 로그인은 관리자를 막으므로 정상 흐름에는 없다)
-     * @throws MemberException {@link MemberErrorCode#REFRESH_TOKEN_INVALID} — 주인 없음 · 관리자 · 읽은 뒤 무효가 됐다 · family 절대 수명 초과 · family 값 손상
-     *                         (뒤의 둘은 family 를 폐기했다).
+     * @param customer 세션 주인 — 지금도 고객 로그인을 쓸 수 있는 회원({@code MemberLoginProcessor#findCustomer}). 없거나 관리자거나 탈퇴했으면(#884) null 이고,
+     *                 그때는 family 를 폐기하고 무효로 답한다(고객 로그인은 관리자를 막으므로 정상 흐름에서는 탈퇴 전에 받은 refresh 토큰만 여기에 온다)
+     * @throws MemberException {@link MemberErrorCode#REFRESH_TOKEN_INVALID} — 주인 없음 · 관리자 · 탈퇴 · 읽은 뒤 무효가 됐다 · family 절대 수명 초과 · family 값 손상
+     *                         (주인 판정 실패와 뒤의 둘은 family 를 폐기했다).
      *                         {@link MemberErrorCode#REFRESH_TOKEN_REUSED} — 유예 밖 재사용 · 형제 상한 초과, family 를 폐기했다
      */
     public AuthTokenInfo reissue(RefreshTokenSession session, Member customer) {
-        if (customer == null) {
+        if (customer == null || !customer.isActiveCustomer() || customer.id() != session.memberId()) {
             refreshTokenStorePort.revokeFamily(session.familyId());
-            log.info("refresh token owner is missing or not a customer, family revoked: memberId={}, familyId={}", session.memberId(), session.familyId());
+            log.info("refresh token owner is missing, not a customer or withdrawn, family revoked: memberId={}, familyId={}",
+                session.memberId(), session.familyId());
             throw new MemberException(MemberErrorCode.REFRESH_TOKEN_INVALID);
         }
 

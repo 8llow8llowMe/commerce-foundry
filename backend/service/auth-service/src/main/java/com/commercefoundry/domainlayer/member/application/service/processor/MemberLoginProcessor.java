@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 고객 · 관리자(#6) 로그인의 회원 확인. 조회(readOnly 트랜잭션)와 비밀번호 비교(BCrypt — 트랜잭션 밖)를 나눠 둔다.
  *
- * <p>실패는 이유와 무관하게 {@link MemberErrorCode#LOGIN_FAILED} 하나다 — 이메일 없음 · 비밀번호 틀림 · 관리자 계정을 구분하지 않는다
+ * <p>실패는 이유와 무관하게 {@link MemberErrorCode#LOGIN_FAILED} 하나다 — 이메일 없음 · 비밀번호 틀림 · 관리자 계정 · 탈퇴 회원(#884)을 구분하지 않는다
  * ({@code security-guide.md} §10). 응답 시간으로도 갈리지 않게 회원이 없어도 더미 해시로 한 번 비교한다.
  */
 @Component
@@ -61,14 +61,18 @@ public class MemberLoginProcessor {
     }
 
     /**
-     * 비밀번호를 비교하고 고객 계정이면 돌려준다. 회원이 없어도 · 관리자여도 비교는 언제나 한 번 한다.
+     * 비밀번호를 비교하고 지금 쓸 수 있는 고객 계정({@link Member#isActiveCustomer})이면 돌려준다. 회원이 없어도 · 관리자여도 · 탈퇴했어도 비교는 언제나 한 번 한다.
      *
-     * @throws MemberException {@link MemberErrorCode#LOGIN_FAILED} — 회원 없음 · 비밀번호 틀림 · 관리자 계정
+     * <p>탈퇴 회원(#884)은 저장된 해시 대신 더미 해시와 비교한다 — 탈퇴 익명화가 해시를 무효 값으로 바꿔도(BCrypt 모양이 아니면 비교가 바로 끝난다)
+     * "없는 회원" 과 같은 시간 · 같은 응답이 되게. 시도 계수(#66)는 부르는 쪽이 이 비교 전에 이미 셌고, 실패라 지우지 않는다.
+     *
+     * @throws MemberException {@link MemberErrorCode#LOGIN_FAILED} — 회원 없음 · 비밀번호 틀림 · 관리자 계정 · 탈퇴 회원
      */
     public Member authenticate(Optional<Member> candidate, String rawPassword) {
-        boolean matches = matches(rawPassword, candidate.map(Member::passwordHash).orElse(dummyPasswordHash));
+        String hash = candidate.filter(member -> !member.isWithdrawn()).map(Member::passwordHash).orElse(dummyPasswordHash);
+        boolean matches = matches(rawPassword, hash);
         return candidate
-            .filter(member -> matches && member.isCustomer())
+            .filter(member -> matches && member.isActiveCustomer())
             .orElseThrow(() -> new MemberException(MemberErrorCode.LOGIN_FAILED));
     }
 
@@ -91,12 +95,13 @@ public class MemberLoginProcessor {
     }
 
     /**
-     * 재발급 — refresh 토큰 주인이 지금도 고객 로그인을 쓸 수 있는 회원인가. 없거나 관리자면 빈 값이다.
-     * "누가 고객 토큰을 쓸 수 있나" 판정을 로그인({@link #authenticate})과 같은 곳({@link Member#isCustomer})에 모은다.
+     * 재발급 — refresh 토큰 주인이 지금도 고객 로그인을 쓸 수 있는 회원인가. 없거나 관리자거나 탈퇴했으면(#884) 빈 값이다.
+     * 저장소가 아니라 DB 를 다시 읽어 판정하므로 탈퇴 전에 받은 refresh 토큰도 다음 재발급에서 끊긴다.
+     * "누가 고객 토큰을 쓸 수 있나" 판정을 로그인({@link #authenticate})과 같은 곳({@link Member#isActiveCustomer})에 모은다.
      */
     @Transactional(readOnly = true)
     public Optional<Member> findCustomer(long memberId) {
-        return memberRepositoryPort.findById(memberId).filter(Member::isCustomer);
+        return memberRepositoryPort.findById(memberId).filter(Member::isActiveCustomer);
     }
 
     /**

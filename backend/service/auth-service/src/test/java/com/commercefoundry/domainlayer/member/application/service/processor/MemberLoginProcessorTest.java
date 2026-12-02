@@ -101,6 +101,18 @@ class MemberLoginProcessorTest {
     }
 
     @Test
+    void withdrawnCustomerUsesDummyHashAndCannotRefresh() {
+        Member withdrawn = Member.restore(CUSTOMER.id(), CUSTOMER.email(), "invalid", CUSTOMER.name(), null,
+            MemberRole.CUSTOMER, 1L, null, Instant.EPOCH);
+        given(memberRepositoryPort.findById(withdrawn.id())).willReturn(Optional.of(withdrawn));
+        given(passwordEncoder.matches("fixture-password", DUMMY_HASH)).willReturn(true);
+
+        assertLoginFailed(() -> processor.authenticate(Optional.of(withdrawn), "fixture-password"));
+        assertThat(processor.findCustomer(withdrawn.id())).isEmpty();
+        verify(passwordEncoder).matches("fixture-password", DUMMY_HASH);
+    }
+
+    @Test
     @DisplayName("회원이 없어도 더미 해시로 한 번 비교한 뒤 AUTH_001 이다 — 응답 시간으로 존재가 드러나지 않게")
     void absentMemberStillCompares() {
         assertLoginFailed(() -> processor.authenticate(Optional.empty(), "mokoyuri2026!"));

@@ -13,10 +13,10 @@ public interface MemberMapper {
     default Member toDomain(MemberEntity entity) {
         return Member.restore(
             entity.getId(), entity.getEmail(), entity.getPasswordHash(), entity.getName(), entity.getPhone(),
-            entity.getRole(), entity.getVersion(), entity.getDeactivatedAt()
+            entity.getRole(), entity.getVersion(), entity.getDeactivatedAt(), entity.getWithdrawnAt()
         );
     }
 
-    /** 버전을 그대로 옮긴다 — null 이면 새 회원(persist), 값이 있으면 그 버전에 대한 수정(merge 후 버전 비교)이다. */
+    /** 버전 · 비활성화 · 탈퇴 시각을 그대로 옮긴다 — 버전이 null 이면 새 회원(persist), 값이 있으면 그 버전에 대한 수정(merge 후 버전 비교)이다. */
     MemberEntity toEntity(Member member);
 }
