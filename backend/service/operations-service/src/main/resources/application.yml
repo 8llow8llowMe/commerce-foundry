@@ -427,6 +427,13 @@ operations:
       days: 400
       batch-size: 500
       max-batches-per-run: 20
+    internal:
+      # 원장 internal API(POST /internal/v1/ai-usage/reservations, #222 A1) — 호출 서비스 ID → 원장 예약을 허용할 기능 이름(ai-core AiRequest.feature) 목록.
+      # WIP에서는 예약과 정산이 등록되지 않는다. 예약 소유권 검증을 구현하고 두 경로를 등록한 뒤에만 이 설정을 사용한다.
+      # 등록 후 빈 목록이면 support-service의 모든 예약이 거절된다. 운영 기능을 연결할 때 허용 기능 이름을 쉼표로 적는다.
+      # 켜기 전에 위 budget.monthly-usd · pricing 이 있어야 한다 — 비어 있으면 예약이 503 AI_USAGE_501 이다(AiMeteringReadinessConfig 는 operations 의 ai.enabled 만 본다)
+      allowed-features:
+        support-service: ""
 
 # Claude API (ai-core, bootstrap-conventions.md AI). 닫힌 기본값 — AI_ENABLED 가 비면 꺼진 채 뜨고 AiClient 호출은 AiException(DISABLED) 다.
 # 켜면 ai-core 기동 가드가 키 · 타임아웃과 계량 인터셉터(AiUsageMeteringInterceptor) 하나를 본다 — 모든 호출이 operations.ai 원장에 예약 · 정산된다.

@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.ResourceServerSmokeTestSupport;
+import com.commercefoundry.security.support.TestServiceTokens;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 
@@ -22,5 +23,20 @@ class OperationsServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport 
             .contentType(MediaType.APPLICATION_JSON).content("{}")).getStatus()).isEqualTo(403);
         assertThat(perform(post(path).header("Authorization", bearer(MemberRole.ADMIN))
             .contentType(MediaType.APPLICATION_JSON).content("{}")).getStatus()).isEqualTo(400);
+    }
+
+    @Test
+    void aiUsageWriteEndpointsStayUnmappedUntilReservationOwnershipIsEnforced() throws Exception {
+        String reservations = "/internal/v1/ai-usage/reservations";
+        String supportToken = TestServiceTokens.bearer("support-service", "operations-service");
+
+        assertThat(perform(post(reservations)
+            .header("Authorization", supportToken)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{}")).getStatus()).isEqualTo(404);
+        assertThat(perform(post(reservations + "/1/settlement")
+            .header("Authorization", supportToken)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{}")).getStatus()).isEqualTo(404);
     }
 }
