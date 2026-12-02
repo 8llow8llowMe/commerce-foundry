@@ -3,6 +3,8 @@ package com.commercefoundry.domainlayer.aiusage.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.presenter.AiUsageInternalPresenter;
+import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageInternalReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettleCommand;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiBudgetExceededException;
@@ -15,9 +17,11 @@ import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallR
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthQueryResult;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiBudgetProcessor;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMaintenanceProcessor;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMeterProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.global.properties.AiUsageInternalProperties;
 import com.commercefoundry.global.properties.AiUsageProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
@@ -240,7 +244,7 @@ class AiUsageMeterFacadeTest {
     @DisplayName("엇갈림이 시도 상한(3회)을 넘으면 재시도 가능한 RESERVE_CONTENDED 다 — 거절도 초과 표시도 아니다")
     void repeatedContentionFailsRetryably() {
         months.createIfAbsent(PERIOD, 10_000L, T0);
-        months.missedReserves = AiUsageMeterFacade.MAX_RESERVE_ATTEMPTS;
+        months.missedReserves = AiUsageMeterProcessor.MAX_RESERVE_ATTEMPTS;
 
         assertThatThrownBy(() -> meter(properties("0.01")).reserve(command(2_000, 1_000)))
             .isInstanceOfSatisfying(AiUsageException.class, exception -> {
@@ -288,8 +292,99 @@ class AiUsageMeterFacadeTest {
         assertThat(months.get(PERIOD).reserved).isZero();
     }
 
+    @Test
+    @DisplayName("internal 경로도 같은 Processor 로 같은 월 카운터를 다툰다 — in-process 예약 뒤 internal 예약이 한도를 넘으면 429 거절이고, internal 정산은 멱등이다")
+    void internalPathSharesMoneyPathWithInProcess() {
+        AiUsageMeterProcessor processor = processor(properties("0.01"));
+        AiUsageMeterFacade inProcess = new AiUsageMeterFacade(processor);
+        AiUsageInternalFacade internal = internal(processor, "support-chat");
+
+        AiUsageReservation local = inProcess.reserve(command(2_000, 1_000));
+        assertThatThrownBy(() -> internal.reserve(internalCommand("support-service", "support-chat")))
+            .isInstanceOfSatisfying(AiBudgetExceededException.class, exception -> {
+                assertThat(exception.getErrorCode().getHttpStatus().value()).isEqualTo(429);
+                assertThat(exception.getAlert().exceedCrossed()).isTrue();
+            });
+        assertThat(calls.rows).hasSize(1);
+
+        inProcess.settle(settle(local.callId(), AiUsageStatus.NOT_SENT, null));
+        String callId = internal.reserve(internalCommand("support-service", "support-chat")).callId();
+        assertThat(months.get(PERIOD).reserved).isEqualTo(ESTIMATE);
+
+        assertThat(internal.settle(settle(Long.parseLong(callId), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 0, 0))).applied()).isTrue();
+        assertThat(internal.settle(settle(Long.parseLong(callId), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 0, 0))).applied()).isFalse();
+        assertThat(internal.settle(settle(999L, AiUsageStatus.TIMEOUT, null)).applied()).as("없는 호출도 applied=false").isFalse();
+        Month month = months.get(PERIOD);
+        assertThat(month.reserved).isEqualTo(200L);
+        assertThat(month.settled).isEqualTo(200L);
+        assertThat(month.calls).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("internal 경로도 같은 시도 상한을 쓴다 — 엇갈림이 3회를 넘으면 RESERVE_CONTENDED(409), 그 달 첫 예약은 월 행을 만든 뒤 예약한다")
+    void internalPathSharesRetryLoop() {
+        AiUsageInternalFacade internal = internal(processor(properties("0.01")), "support-chat");
+
+        String first = internal.reserve(internalCommand("support-service", "support-chat")).callId();
+        assertThat(calls.rows.get(Long.parseLong(first)).status()).isEqualTo(AiUsageStatus.PENDING);
+        assertThat(months.get(PERIOD).limit).isEqualTo(10_000L);
+
+        months.missedReserves = AiUsageMeterProcessor.MAX_RESERVE_ATTEMPTS;
+        assertThatThrownBy(() -> internal.reserve(internalCommand("support-service", "support-chat")))
+            .isInstanceOfSatisfying(AiUsageException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo(AiUsageErrorCode.RESERVE_CONTENDED);
+                assertThat(exception.getErrorCode().getHttpStatus().value()).isEqualTo(409);
+            });
+        assertThat(calls.rows).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("internal 경로는 허용 목록 밖이면 원장을 건드리지 않는다 — 기본(빈 목록) · 다른 호출자 · 목록 밖 기능 모두 403")
+    void internalPathDeniesBeforeTouchingLedger() {
+        AiUsageMeterProcessor processor = processor(properties("0.01"));
+        AiUsageInternalFacade closed = new AiUsageInternalFacade(processor, AiUsageInternalProperties.closed(), new AiUsageInternalPresenter());
+        AiUsageInternalFacade open = internal(processor, "support-chat");
+
+        assertThatThrownBy(() -> closed.reserve(internalCommand("support-service", "support-chat")))
+            .isInstanceOfSatisfying(AiUsageException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(AiUsageErrorCode.FEATURE_NOT_ALLOWED));
+        assertThatThrownBy(() -> open.reserve(internalCommand("support-service", "size-chart")))
+            .isInstanceOfSatisfying(AiUsageException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(AiUsageErrorCode.FEATURE_NOT_ALLOWED));
+        assertThatThrownBy(() -> open.reserve(internalCommand("product-service", "support-chat")))
+            .isInstanceOfSatisfying(AiUsageException.class, exception -> assertThat(exception.getErrorCode().getHttpStatus().value()).isEqualTo(403));
+
+        assertThat(calls.rows).isEmpty();
+        assertThat(months.find(PERIOD)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("internal 경로의 설정 누락(월 한도 없음)은 원장 장애와 같이 503 LEDGER_UNAVAILABLE 이다")
+    void internalPathTranslatesMissingBudgetToUnavailable() {
+        AiUsageInternalFacade internal = internal(processor(properties("")), "support-chat");
+
+        assertThatThrownBy(() -> internal.reserve(internalCommand("support-service", "support-chat")))
+            .isInstanceOfSatisfying(AiUsageException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo(AiUsageErrorCode.LEDGER_UNAVAILABLE);
+                assertThat(exception.getErrorCode().getHttpStatus().value()).isEqualTo(503);
+            });
+        assertThat(calls.rows).isEmpty();
+    }
+
     private AiUsageMeterFacade meter(AiUsageProperties properties) {
-        return new AiUsageMeterFacade(new AiBudgetProcessor(calls, months, new SnowflakeIdGenerator(1, 1), properties), clock, new NoOpTransactionManager());
+        return new AiUsageMeterFacade(processor(properties));
+    }
+
+    private AiUsageMeterProcessor processor(AiUsageProperties properties) {
+        return new AiUsageMeterProcessor(new AiBudgetProcessor(calls, months, new SnowflakeIdGenerator(1, 1), properties), clock, new NoOpTransactionManager());
+    }
+
+    private static AiUsageInternalFacade internal(AiUsageMeterProcessor processor, String... supportFeatures) {
+        AiUsageInternalProperties allowList = new AiUsageInternalProperties(Map.of("support-service", List.of(supportFeatures)));
+        return new AiUsageInternalFacade(processor, allowList, new AiUsageInternalPresenter());
+    }
+
+    /** 기본 호출과 같은 예상치(6,000 micro)의 internal 예약. */
+    private static AiUsageInternalReserveCommand internalCommand(String callerService, String feature) {
+        return new AiUsageInternalReserveCommand(callerService, new AiUsageReserveCommand(feature, 1, "conversation:1", "test-small", 1_000, 2_000, 0, false, "anthropic"));
     }
 
     /** 단위 테스트용 — 트랜잭션 경계 없이 콜백만 부른다. */
