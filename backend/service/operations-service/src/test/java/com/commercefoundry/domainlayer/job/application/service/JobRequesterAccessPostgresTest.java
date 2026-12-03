@@ -36,6 +36,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
@@ -111,6 +112,7 @@ class JobRequesterAccessPostgresTest {
     @MockitoBean private JobResultFileProcessor files;
     @MockitoBean private JobResultDownloadProcessor signing;
     @MockitoBean private JobResultAuditPort downloadAudit;
+    @MockitoBean private SalesReportStoreProcessor salesReportStore;
 
     @AfterEach
     void cleanUp() {
