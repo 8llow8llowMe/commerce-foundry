@@ -52,6 +52,7 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/analytics/referrers", AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')"),
         Map.entry("GET /api/v1/admin/analytics/utm", AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')"),
         // 백그라운드 작업
+        Map.entry("POST /api/v1/admin/jobs/cafe24-product-preflights", AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/jobs", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/jobs/{jobId}", AdminAuthority.REPORT_READ),
         Map.entry("POST /api/v1/admin/jobs/{jobId}/cancel", AdminAuthority.REPORT_MANAGE),
