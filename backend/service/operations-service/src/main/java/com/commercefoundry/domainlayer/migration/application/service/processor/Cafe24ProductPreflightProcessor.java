@@ -25,7 +25,18 @@ public class Cafe24ProductPreflightProcessor {
     private final MigrationSourceReaderPort sourceReader;
 
     public Cafe24ProductPreflightInfo validate(InputStream input, Charset charset, Cafe24ProductColumns columns) {
-        List<SourceRow> rows = sourceReader.read(input, charset, List.of(columns.productCode(), columns.name(), columns.salePrice()));
+        return validate(sourceReader.read(input, charset, requiredColumns(columns)), columns);
+    }
+
+    public Cafe24ProductPreflightInfo validate(InputStream input, Charset charset, Cafe24ProductColumns columns, int maxRows) {
+        return validate(sourceReader.read(input, charset, requiredColumns(columns), maxRows), columns);
+    }
+
+    private static List<String> requiredColumns(Cafe24ProductColumns columns) {
+        return List.of(columns.productCode(), columns.name(), columns.salePrice());
+    }
+
+    private Cafe24ProductPreflightInfo validate(List<SourceRow> rows, Cafe24ProductColumns columns) {
         Cafe24ProductRowMapper mapper = new Cafe24ProductRowMapper(columns);
         Map<MigrationIssueCode, Integer> issueCounts = new EnumMap<>(MigrationIssueCode.class);
         List<RowIssue> issues = new ArrayList<>();

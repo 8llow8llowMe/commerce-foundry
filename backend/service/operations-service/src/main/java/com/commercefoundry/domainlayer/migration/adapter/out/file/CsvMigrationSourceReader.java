@@ -42,21 +42,35 @@ public class CsvMigrationSourceReader implements MigrationSourceReaderPort {
 
     @Override
     public List<SourceRow> read(InputStream input, Charset charset, Collection<String> requiredColumns) {
-        try (Reader reader = withoutByteOrderMark(new BufferedReader(new InputStreamReader(input, charset)));
+        return read(new InputStreamReader(input, charset), requiredColumns, Integer.MAX_VALUE);
+    }
+
+    @Override
+    public List<SourceRow> read(InputStream input, Charset charset, Collection<String> requiredColumns, int maxRows) {
+        if (maxRows < 0) {
+            throw new IllegalArgumentException("maxRows는 0 이상이어야 합니다.");
+        }
+        return read(new InputStreamReader(input, charset.newDecoder()), requiredColumns, maxRows);
+    }
+
+    private List<SourceRow> read(Reader input, Collection<String> requiredColumns, int maxRows) {
+        try (BufferedReader buffered = new BufferedReader(input);
+             Reader reader = withoutByteOrderMark(buffered);
              CSVParser parser = FORMAT.parse(reader)) {
             List<String> headers = parser.getHeaderNames();
             if (!headers.containsAll(requiredColumns)) {
                 throw new MigrationException(MigrationErrorCode.SOURCE_COLUMN_MISSING);
             }
             List<SourceRow> rows = new ArrayList<>();
-            int rowNumber = 0;
             for (CSVRecord record : parser) {
-                rowNumber++;
+                if (rows.size() == maxRows) {
+                    throw new MigrationException(MigrationErrorCode.SOURCE_ROW_LIMIT_EXCEEDED);
+                }
                 Map<String, String> cells = new HashMap<>();
                 for (int index = 0; index < headers.size() && index < record.size(); index++) {
                     cells.put(headers.get(index), record.get(index));
                 }
-                rows.add(new SourceRow(rowNumber, cells));
+                rows.add(new SourceRow(rows.size() + 1, cells));
             }
             return rows;
         } catch (MigrationException exception) {
