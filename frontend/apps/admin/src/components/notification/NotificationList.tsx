@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { formatJobTime } from '@/lib/job/format';
-import { consolePathOf } from '@/lib/notification/link';
+import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
 
 /**
@@ -23,7 +23,7 @@ export function NotificationList({
   return (
     <ul className="divide-y divide-border">
       {items.map((item) => {
-        const href = consolePathOf(item.linkPath);
+        const href = notificationActionHref(item);
         return (
           <li key={item.notificationId} className="flex items-start gap-3 px-4 py-3">
             <span

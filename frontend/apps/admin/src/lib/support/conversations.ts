@@ -108,6 +108,17 @@ export function conversationListHref(query: ConversationQuery): string {
   return `${CONVERSATIONS_HREF}?${queryString(query)}`;
 }
 
+export function parseHandoffNoticeId(value: string | string[] | undefined): string | undefined {
+  return typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) ? value : undefined;
+}
+
+export function conversationHandoffHref(notificationId: string): string {
+  const params = queryString({ status: 'WAITING_AGENT', mine: false, page: 0 });
+  const handoffNotice = parseHandoffNoticeId(notificationId);
+  if (handoffNotice) params.set('handoffNotice', handoffNotice);
+  return `${CONVERSATIONS_HREF}?${params}`;
+}
+
 export function conversationHref(id: string): string {
   return `${CONVERSATIONS_HREF}/${encodeURIComponent(id)}`;
 }

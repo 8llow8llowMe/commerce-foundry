@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { NotificationToast } from '@/lib/notification/center-controller';
-import { consolePathOf } from '@/lib/notification/link';
+import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
 
 /** 스크린 리더에 읽힐 토스트 한 장의 문장 */
@@ -54,7 +54,7 @@ export function NotificationToasts({
       >
         {toasts.map((toast) => {
           const critical = toast.kind === 'item' && toast.item.severity.code === 'CRITICAL';
-          const href = toast.kind === 'item' ? consolePathOf(toast.item.linkPath) : null;
+          const href = toast.kind === 'item' ? notificationActionHref(toast.item) : null;
           return (
             <div
               key={toast.key}
@@ -84,7 +84,7 @@ export function NotificationToasts({
                         }}
                         className="self-start text-sm underline underline-offset-4"
                       >
-                        보기
+                        {toast.item.kind.code === 'CS_HANDOFF' ? '대기 목록 보기' : '보기'}
                       </Link>
                     )}
                   </>

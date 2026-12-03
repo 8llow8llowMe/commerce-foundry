@@ -20,6 +20,15 @@ function item(overrides: Partial<NotificationItem> = {}): NotificationItem {
   };
 }
 
+const handoff = item({
+  kind: { code: 'CS_HANDOFF', name: 'CS 이관', description: '' },
+  title: '상담원 연결 요청이 도착했습니다.',
+  linkPath: '/admin/support/conversations/42',
+});
+
+const WAITING_QUEUE_LINK =
+  'href="/support/conversations?status=WAITING_AGENT&amp;page=0&amp;handoffNotice=7"';
+
 describe('NotificationList', () => {
   it('제목을 콘솔 경로 링크로, 종류 · 심각도 name · 한국 시각과 읽음 버튼을 보인다(코드는 보이지 않는다)', () => {
     const html = renderToStaticMarkup(
@@ -62,6 +71,15 @@ describe('NotificationList', () => {
       renderToStaticMarkup(<NotificationList items={[]} onOpen={noop} onMarkRead={noop} />),
     ).toContain('알림이 없습니다.');
   });
+
+  it('CS 이관 알림은 상세 대신 대기 첫 페이지로 이동한다', () => {
+    const html = renderToStaticMarkup(
+      <NotificationList items={[handoff]} onOpen={noop} onMarkRead={noop} />,
+    );
+    expect(html).toContain(WAITING_QUEUE_LINK);
+    expect(html).not.toContain('/support/conversations/42');
+    expect(html).toContain('읽음으로 표시');
+  });
 });
 
 describe('NotificationToasts', () => {
@@ -86,6 +104,21 @@ describe('NotificationToasts', () => {
     expect(html).toContain('보기');
     expect(html).toContain('새 알림 5건이 있습니다.');
     expect(html).toContain('알림 보기');
+    expect(html).toContain('aria-label="알림 닫기"');
+  });
+
+  it('CS 이관 토스트의 대기 목록 링크와 닫기 버튼을 보인다', () => {
+    const html = renderToStaticMarkup(
+      <NotificationToasts
+        toasts={[{ key: 'handoff', kind: 'item', item: handoff }]}
+        onOpen={noop}
+        onDismiss={noop}
+        onShowAll={noop}
+        onHold={noop}
+      />,
+    );
+    expect(html).toContain(WAITING_QUEUE_LINK);
+    expect(html).toContain('대기 목록 보기');
     expect(html).toContain('aria-label="알림 닫기"');
   });
 
