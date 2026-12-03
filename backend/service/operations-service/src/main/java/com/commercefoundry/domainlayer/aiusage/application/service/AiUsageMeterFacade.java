@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageReservati
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageSettleResult;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMeterProcessor;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -28,7 +29,7 @@ public class AiUsageMeterFacade implements AiUsageMeterUseCase {
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AiUsageReservation reserve(AiUsageReserveCommand command) {
-        return aiUsageMeterProcessor.reserve(command);
+        return aiUsageMeterProcessor.reserve(command, AiUsageCall.LOCAL_OWNER_SERVICE);
     }
 
     /**
@@ -41,7 +42,7 @@ public class AiUsageMeterFacade implements AiUsageMeterUseCase {
     public AiUsageSettleResult settle(AiUsageSettleCommand command) {
         boolean interrupted = Thread.interrupted();
         try {
-            return aiUsageMeterProcessor.settle(command);
+            return aiUsageMeterProcessor.settle(command, AiUsageCall.LOCAL_OWNER_SERVICE);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();

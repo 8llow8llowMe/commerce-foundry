@@ -27,6 +27,9 @@ public class AiUsageCallRepositoryAdapter implements AiUsageCallRepositoryPort {
         if (call.provider() == null) {
             throw new IllegalArgumentException("provider is required for new reservations");
         }
+        if (call.ownerService() == null) {
+            throw new IllegalArgumentException("새 호출의 예약 소유 서비스가 필요합니다.");
+        }
         if (!call.status().isPending()) {
             throw new IllegalArgumentException("새 호출은 PENDING 이어야 합니다: " + call.status());
         }
@@ -39,14 +42,16 @@ public class AiUsageCallRepositoryAdapter implements AiUsageCallRepositoryPort {
     }
 
     @Override
-    public boolean closeIfPending(AiUsageCall closed) {
+    public boolean closeIfPending(AiUsageCall closed, String expectedOwnerService) {
         if (closed.status().isPending()) {
             throw new IllegalArgumentException("닫힌 호출이 아닙니다.");
         }
+        boolean includesLegacy = AiUsageCall.LOCAL_OWNER_SERVICE.equals(expectedOwnerService);
         AiTokenUsage usage = closed.usage();
         return aiUsageCallRepository.closeIfPending(
-            closed.id(), AiUsageStatus.PENDING, closed.status(), closed.model(), usage.inputTokens(), usage.outputTokens(), usage.cacheCreationInputTokens(),
-            usage.cacheReadInputTokens(), closed.costMicros(), closed.pricingVersion(), closed.pricedBy(), closed.reason(), closed.httpStatus(),
+            closed.id(), AiUsageStatus.PENDING, expectedOwnerService, includesLegacy, closed.status(), closed.model(), usage.inputTokens(),
+            usage.outputTokens(), usage.cacheCreationInputTokens(), usage.cacheReadInputTokens(), closed.costMicros(), closed.pricingVersion(),
+            closed.pricedBy(), closed.reason(), closed.httpStatus(),
             closed.messageId(), closed.elapsedMs(), closed.settledAt()
         ) == 1;
     }
@@ -78,6 +83,7 @@ public class AiUsageCallRepositoryAdapter implements AiUsageCallRepositoryPort {
             .callerRef(call.callerRef())
             .requestedModel(call.requestedModel())
             .provider(call.provider())
+            .ownerService(call.ownerService())
             .model(call.model())
             .structured(call.structured())
             .imageCount(call.imageCount())
@@ -107,7 +113,7 @@ public class AiUsageCallRepositoryAdapter implements AiUsageCallRepositoryPort {
             entity.getRequestedModel(), entity.getModel(), entity.isStructured(), entity.getImageCount(), entity.getInputChars(), entity.getEstimateCostMicros(),
             new AiTokenUsage(entity.getInputTokens(), entity.getOutputTokens(), entity.getCacheCreationInputTokens(), entity.getCacheReadInputTokens()),
             entity.getCostMicros(), entity.getPricingVersion(), entity.getPricedBy(), entity.getStatus(), entity.getReason(), entity.getHttpStatus(),
-            entity.getMessageId(), entity.getElapsedMs(), entity.getCalledAt(), entity.getSettledAt(), entity.getProvider()
+            entity.getMessageId(), entity.getElapsedMs(), entity.getCalledAt(), entity.getSettledAt(), entity.getProvider(), entity.getOwnerService()
         );
     }
 }

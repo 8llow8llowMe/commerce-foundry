@@ -311,9 +311,13 @@ class AiUsageMeterFacadeTest {
         String callId = internal.reserve(internalCommand("support-service", "support-chat")).callId();
         assertThat(months.get(PERIOD).reserved).isEqualTo(ESTIMATE);
 
-        assertThat(internal.settle(settle(Long.parseLong(callId), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 0, 0))).applied()).isTrue();
-        assertThat(internal.settle(settle(Long.parseLong(callId), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 0, 0))).applied()).isFalse();
-        assertThat(internal.settle(settle(999L, AiUsageStatus.TIMEOUT, null)).applied()).as("없는 호출도 applied=false").isFalse();
+        AiUsageSettleCommand completed = settle(Long.parseLong(callId), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 0, 0));
+        assertThat(internal.settle("product-service", completed).applied()).isFalse();
+        assertThat(inProcess.settle(completed).applied()).isFalse();
+        AiUsageInternalFacade disabled = new AiUsageInternalFacade(processor, AiUsageInternalProperties.closed(), new AiUsageInternalPresenter());
+        assertThat(disabled.settle("support-service", completed).applied()).isTrue();
+        assertThat(internal.settle("support-service", completed).applied()).isFalse();
+        assertThat(internal.settle("support-service", settle(999L, AiUsageStatus.TIMEOUT, null)).applied()).as("없는 호출도 applied=false").isFalse();
         Month month = months.get(PERIOD);
         assertThat(month.reserved).isEqualTo(200L);
         assertThat(month.settled).isEqualTo(200L);
@@ -323,11 +327,12 @@ class AiUsageMeterFacadeTest {
     @Test
     @DisplayName("internal 경로도 같은 시도 상한을 쓴다 — 엇갈림이 3회를 넘으면 RESERVE_CONTENDED(409), 그 달 첫 예약은 월 행을 만든 뒤 예약한다")
     void internalPathSharesRetryLoop() {
-        AiUsageInternalFacade internal = internal(processor(properties("0.01")), "support-chat");
+        AiUsageInternalFacade internal = internal(processor(properties("0.1")), "support-chat");
 
         String first = internal.reserve(internalCommand("support-service", "support-chat")).callId();
         assertThat(calls.rows.get(Long.parseLong(first)).status()).isEqualTo(AiUsageStatus.PENDING);
-        assertThat(months.get(PERIOD).limit).isEqualTo(10_000L);
+        assertThat(months.get(PERIOD).limit).isEqualTo(100_000L);
+        assertThat(months.get(PERIOD).reserved * 2).isLessThanOrEqualTo(months.get(PERIOD).limit);
 
         months.missedReserves = AiUsageMeterProcessor.MAX_RESERVE_ATTEMPTS;
         assertThatThrownBy(() -> internal.reserve(internalCommand("support-service", "support-chat")))
@@ -474,10 +479,10 @@ class AiUsageMeterFacadeTest {
         private Boolean interruptedWhileClosing;
 
         @Override
-        public boolean closeIfPending(AiUsageCall closed) {
+        public boolean closeIfPending(AiUsageCall closed, String expectedOwnerService) {
             interruptedWhileClosing = Thread.currentThread().isInterrupted();
             AiUsageCall current = rows.get(closed.id());
-            if (current == null || !current.status().isPending()) {
+            if (current == null || !current.status().isPending() || !current.effectiveOwnerService().equals(expectedOwnerService)) {
                 return false;
             }
             rows.put(closed.id(), closed);

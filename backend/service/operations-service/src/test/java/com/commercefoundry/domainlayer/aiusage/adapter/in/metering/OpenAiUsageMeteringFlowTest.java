@@ -11,16 +11,21 @@ import com.commercefoundry.ai.client.AiStreamHandle;
 import com.commercefoundry.ai.client.AiStreamListener;
 import com.commercefoundry.ai.client.AiTool;
 import com.commercefoundry.ai.support.StubMessagesServer;
+import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageInternalReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettleCommand;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageInternalUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallRepositoryPort;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -33,6 +38,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Real SDK -> common metering -> H2 ledger. No paid API is called. */
 @SpringBootTest(properties = {
@@ -42,6 +48,7 @@ import org.springframework.test.context.DynamicPropertySource;
     "ai.api-key=stub-key", "ai.default-model=test-small", "ai.features.legacy.provider=anthropic", "ai.allow-insecure-loopback=true",
     "operations.ai.pricing.providers.openai.models.test-small.input=2", "operations.ai.pricing.providers.openai.models.test-small.output=10",
     "operations.ai.pricing.providers.openai.models.test-small.cache-write=2.5", "operations.ai.pricing.providers.openai.models.test-small.cache-read=0.2",
+    "operations.ai.internal.allowed-features.support-service=support-chat",
     "ai.default-max-tokens=100", "ai.connect-timeout=2s", "ai.read-timeout=2s", "ai.request-timeout=3s", "ai.max-retries=0"
 })
 @ActiveProfiles("test")
@@ -53,6 +60,8 @@ class OpenAiUsageMeteringFlowTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private AiUsageMeterUseCase meter;
     @Autowired private AiUsageCallRepositoryPort calls;
+    @Autowired private AiUsageInternalUseCase internal;
+    @Autowired private AiUsageMonthRepositoryPort months;
     @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
 
     private static HttpServer start() {
@@ -167,9 +176,57 @@ class OpenAiUsageMeteringFlowTest {
         var legacy = calls.findById(reserved.callId()).orElseThrow();
         assertThatThrownBy(() -> calls.insert(legacy)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("provider");
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status ->
-            assertThat(calls.closeIfPending(legacy.abandon(java.time.Instant.now()))).isTrue());
+            assertThat(calls.closeIfPending(legacy.abandon(java.time.Instant.now()), legacy.effectiveOwnerService())).isTrue());
         assertThat(row("job:209").get("provider")).isNull();
         assertThat(row("job:209").get("status")).isEqualTo("ABANDONED");
+    }
+
+    @Test
+    void settlementRequiresTheRecordedOwnerIncludingLegacyRows() {
+        var local = meter.reserve(new AiUsageReserveCommand("support-chat", null, "job:ownership-local", "test-small", 100, 10, 0, false));
+        var legacy = meter.reserve(new AiUsageReserveCommand("support-chat", null, "job:ownership-legacy", "test-small", 100, 10, 0, false));
+        jdbc.update("update operations.ai_usage_call set owner_service = null where id = ?", legacy.callId());
+        long remoteId = Long.parseLong(internal.reserve(new AiUsageInternalReserveCommand("support-service",
+            new AiUsageReserveCommand("support-chat", null, "job:ownership-remote", "test-small", 100, 10, 0, false))).callId());
+        var localPending = calls.findById(local.callId()).orElseThrow();
+        var legacyPending = calls.findById(legacy.callId()).orElseThrow();
+        var remotePending = calls.findById(remoteId).orElseThrow();
+        var month = months.find(local.period()).orElseThrow();
+
+        assertThat(localPending.ownerService()).isEqualTo(AiUsageCall.LOCAL_OWNER_SERVICE);
+        assertThat(legacyPending.ownerService()).isNull();
+        assertThat(remotePending.ownerService()).isEqualTo("support-service");
+        assertThat(internal.settle("support-service", notSent(local.callId())).applied()).isFalse();
+        assertThat(internal.settle("support-service", notSent(legacy.callId())).applied()).isFalse();
+        assertThat(internal.settle("product-service", notSent(remoteId)).applied()).isFalse();
+        assertThat(meter.settle(notSent(remoteId)).applied()).isFalse();
+
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            assertThat(calls.closeIfPending(localPending.abandon(Instant.now()), "support-service")).isFalse();
+            assertThat(calls.closeIfPending(legacyPending.abandon(Instant.now()), "support-service")).isFalse();
+            assertThat(calls.closeIfPending(remotePending.abandon(Instant.now()), AiUsageCall.LOCAL_OWNER_SERVICE)).isFalse();
+        });
+        assertThat(calls.findById(local.callId())).contains(localPending);
+        assertThat(calls.findById(legacy.callId())).contains(legacyPending);
+        assertThat(calls.findById(remoteId)).contains(remotePending);
+        assertThat(months.find(local.period())).contains(month);
+
+        assertThat(meter.settle(notSent(local.callId())).applied()).isTrue();
+        assertThat(meter.settle(notSent(legacy.callId())).applied()).isTrue();
+        assertThat(internal.settle("support-service", notSent(remoteId)).applied()).isTrue();
+        assertThat(internal.settle("support-service", notSent(remoteId)).applied()).isFalse();
+        var updated = months.find(local.period()).orElseThrow();
+        assertThat(updated.reservedMicros()).isEqualTo(
+            month.reservedMicros() - local.estimateCostMicros() - legacy.estimateCostMicros() - remotePending.estimateCostMicros()
+        );
+        assertThat(updated.settledMicros()).isEqualTo(month.settledMicros());
+        assertThat(updated.callCount()).isEqualTo(month.callCount());
+        assertThat(calls.findById(legacy.callId()).orElseThrow().ownerService()).isNull();
+        assertThat(calls.findById(remoteId).orElseThrow().ownerService()).isEqualTo("support-service");
+    }
+
+    private static AiUsageSettleCommand notSent(long callId) {
+        return new AiUsageSettleCommand(callId, AiUsageStatus.NOT_SENT, null, null, null, null, null, 1);
     }
 
     @Test void legacyNullProviderLoadsAndRemainsNullAfterSettlement() {

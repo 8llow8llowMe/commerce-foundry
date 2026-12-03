@@ -16,6 +16,7 @@ import java.util.Objects;
  * @param costMicros         확정 비용 (micro-USD). PENDING 이면 {@code null}
  * @param pricingVersion     비용 계산에 쓴 단가표 버전 — PENDING 이면 예상치의 버전이다
  * @param pricedBy           비용 계산에 쓴 단가 출처 — PENDING 이면 예상치의 출처다
+ * @param ownerService       예약한 서비스. 배포 전 생성된 null 행은 로컬 계량만 정산할 수 있다
  * @param provider           예약 시 선택한 Provider. 과거 행의 null은 미기록이며 정산·회수에서도 그대로 보존한다
  */
 public record AiUsageCall(
@@ -41,7 +42,8 @@ public record AiUsageCall(
     Integer elapsedMs,
     Instant calledAt,
     Instant settledAt,
-    String provider
+    String provider,
+    String ownerService
 ) {
 
     /** Legacy rows may have no recorded provider; never infer it from the model. */
@@ -50,9 +52,11 @@ public record AiUsageCall(
                        String pricingVersion, AiPricedBy pricedBy, AiUsageStatus status, String reason, Integer httpStatus, String messageId,
                        Integer elapsedMs, Instant calledAt, Instant settledAt) {
         this(id, period, feature, promptVersion, callerRef, requestedModel, model, structured, imageCount, inputChars, estimateCostMicros, usage, costMicros,
-            pricingVersion, pricedBy, status, reason, httpStatus, messageId, elapsedMs, calledAt, settledAt, null);
+            pricingVersion, pricedBy, status, reason, httpStatus, messageId, elapsedMs, calledAt, settledAt, null, null);
     }
 
+    public static final String LOCAL_OWNER_SERVICE = "operations-service";
+    public static final int OWNER_SERVICE_MAX_LENGTH = 63;
     public static final int FEATURE_MAX_LENGTH = 63;
     public static final int CALLER_REF_MAX_LENGTH = 100;
     public static final int MODEL_MAX_LENGTH = 64;
@@ -74,6 +78,9 @@ public record AiUsageCall(
         requireText(feature, FEATURE_MAX_LENGTH, "feature");
         requireText(requestedModel, MODEL_MAX_LENGTH, "requestedModel");
         requireLength(callerRef, CALLER_REF_MAX_LENGTH, "callerRef");
+        if (ownerService != null) {
+            requireText(ownerService, OWNER_SERVICE_MAX_LENGTH, "ownerService");
+        }
         requireLength(model, MODEL_MAX_LENGTH, "model");
         requireLength(reason, REASON_MAX_LENGTH, "reason");
         requireLength(pricingVersion, PRICING_VERSION_MAX_LENGTH, "pricingVersion");
@@ -93,21 +100,27 @@ public record AiUsageCall(
     public static AiUsageCall pending(long id, AiBudgetPeriod period, String feature, Integer promptVersion, String callerRef, String requestedModel,
                                       boolean structured, int imageCount, long inputChars, long estimateCostMicros, AiPriceQuote estimateQuote, Instant calledAt) {
         return pending(id, period, feature, promptVersion, callerRef, requestedModel, structured, imageCount, inputChars, estimateCostMicros, estimateQuote,
-            calledAt, "anthropic");
+            calledAt, "anthropic", LOCAL_OWNER_SERVICE);
     }
 
     public static AiUsageCall pending(
         long id, AiBudgetPeriod period, String feature, Integer promptVersion, String callerRef, String requestedModel, boolean structured,
-        int imageCount, long inputChars, long estimateCostMicros, AiPriceQuote estimateQuote, Instant calledAt, String provider
+        int imageCount, long inputChars, long estimateCostMicros, AiPriceQuote estimateQuote, Instant calledAt, String provider, String ownerService
     ) {
         if (!java.util.Set.of("anthropic", "openai").contains(provider == null ? "" : provider)) {
             throw new IllegalArgumentException("provider must be anthropic or openai");
         }
         Objects.requireNonNull(estimateQuote, "estimateQuote");
+        requireText(ownerService, OWNER_SERVICE_MAX_LENGTH, "ownerService");
         return new AiUsageCall(
             id, period, feature, promptVersion, callerRef, requestedModel, null, structured, imageCount, Math.toIntExact(inputChars), estimateCostMicros,
-            AiTokenUsage.ZERO, null, estimateQuote.version(), estimateQuote.pricedBy(), AiUsageStatus.PENDING, null, null, null, null, calledAt, null, provider
+            AiTokenUsage.ZERO, null, estimateQuote.version(), estimateQuote.pricedBy(), AiUsageStatus.PENDING, null, null, null, null, calledAt, null, provider, ownerService
         );
+    }
+
+    /** 기존 행의 null은 저장된 값으로 보존하면서 정산 권한은 로컬에만 준다. */
+    public String effectiveOwnerService() {
+        return ownerService == null ? LOCAL_OWNER_SERVICE : ownerService;
     }
 
     /**
@@ -146,7 +159,7 @@ public record AiUsageCall(
             id, period, feature, promptVersion, callerRef, requestedModel, model == null ? requestedModel : truncate(model, MODEL_MAX_LENGTH), structured,
             imageCount, inputChars, estimateCostMicros, settledUsage, outcome.settledCostMicros(actualMicros, estimateCostMicros), settledPricingVersion,
             settledPricedBy, outcome, truncate(reason, REASON_MAX_LENGTH), httpStatus, truncate(messageId, MESSAGE_ID_MAX_LENGTH),
-            (int) Math.min(Math.max(elapsedMs, 0L), Integer.MAX_VALUE), calledAt, now, provider
+            (int) Math.min(Math.max(elapsedMs, 0L), Integer.MAX_VALUE), calledAt, now, provider, ownerService
         );
     }
 
@@ -157,7 +170,7 @@ public record AiUsageCall(
         return new AiUsageCall(
             id, period, feature, promptVersion, callerRef, requestedModel, model, structured, imageCount, inputChars, estimateCostMicros, usage,
             AiUsageStatus.ABANDONED.settledCostMicros(0, estimateCostMicros), pricingVersion, pricedBy, AiUsageStatus.ABANDONED, null, null, null, null,
-            calledAt, now, provider
+            calledAt, now, provider, ownerService
         );
     }
 

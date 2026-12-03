@@ -14,11 +14,11 @@ public interface AiUsageCallRepositoryPort {
     Optional<AiUsageCall> findById(long callId);
 
     /**
-     * 닫힌 호출({@link AiUsageCall#settle} · {@link AiUsageCall#abandon} 결과)을 "아직 PENDING 일 때만" 쓴다.
+     * 닫힌 호출({@link AiUsageCall#settle} · {@link AiUsageCall#abandon} 결과)을 동일 소유 서비스의 PENDING 행에만 쓴다. 기존 null 행은 로컬 소유로 취급한다.
      *
      * @return 이번에 닫았으면 {@code true}. 다른 쪽(중복 정산 · 회수)이 먼저 닫았으면 {@code false} 이고 아무것도 바꾸지 않았다
      */
-    boolean closeIfPending(AiUsageCall closed);
+    boolean closeIfPending(AiUsageCall closed, String expectedOwnerService);
 
     /** 호출 시각이 {@code calledBefore} 보다 이른 PENDING 을 오래된 순으로 최대 {@code limit} 건. */
     List<AiUsageCall> findPendingCalledBefore(Instant calledBefore, int limit);

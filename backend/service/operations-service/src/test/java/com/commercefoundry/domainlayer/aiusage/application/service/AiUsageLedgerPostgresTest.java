@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.aiusage.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.entity.AiUsageCallEntity;
 import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.entity.AiUsageMonthEntity;
@@ -15,6 +16,7 @@ import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMainte
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallRepositoryPort;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMeterProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiBudgetPeriod;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPrice;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPriceTable.AiPriceQuote;
@@ -36,6 +38,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -82,6 +85,9 @@ class AiUsageLedgerPostgresTest {
 
     @Autowired
     private AiUsageMeterUseCase aiUsageMeterUseCase;
+
+    @Autowired
+    private AiUsageMeterProcessor aiUsageMeterProcessor;
 
     @Autowired
     private AiUsageMaintenanceUseCase aiUsageMaintenanceUseCase;
@@ -134,7 +140,7 @@ class AiUsageLedgerPostgresTest {
             var abandoned = aiUsageMeterUseCase.reserve(new AiUsageReserveCommand("chat", null, null, "test-small", 100, 10, 0, false, provider));
             transactionTemplate.executeWithoutResult(status -> {
                 AiUsageCall pending = aiUsageCallRepositoryPort.findById(abandoned.callId()).orElseThrow();
-                assertThat(aiUsageCallRepositoryPort.closeIfPending(pending.abandon(Instant.now()))).isTrue();
+                assertThat(aiUsageCallRepositoryPort.closeIfPending(pending.abandon(Instant.now()), pending.effectiveOwnerService())).isTrue();
             });
             assertThat(aiUsageCallRepository.findById(abandoned.callId()).orElseThrow().getProvider()).isEqualTo(provider);
         }
@@ -149,22 +155,22 @@ class AiUsageLedgerPostgresTest {
         transactionTemplate.executeWithoutResult(status -> {
             AiUsageCall pending = aiUsageCallRepositoryPort.findById(legacyAbandoned.callId()).orElseThrow();
             assertThat(pending.provider()).isNull();
-            assertThat(aiUsageCallRepositoryPort.closeIfPending(pending.abandon(Instant.now()))).isTrue();
+            assertThat(aiUsageCallRepositoryPort.closeIfPending(pending.abandon(Instant.now()), pending.effectiveOwnerService())).isTrue();
         });
         assertThat(aiUsageCallRepository.findById(legacyAbandoned.callId()).orElseThrow().getProvider()).isNull();
     }
 
     @Test
-    @DisplayName("실제 회수 경로가 두 Provider와 과거 NULL을 보존하고 월 비용을 한 번만 옮긴다")
-    void maintenancePreservesProvidersAndMovesMonthlyCostsOnce() {
+    @DisplayName("실제 회수 경로가 공급자·소유 서비스와 과거 NULL을 보존하고 월 비용을 한 번만 옮긴다")
+    void maintenancePreservesProviderAndOwnerAndMovesMonthlyCostsOnce() {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         String period = AiBudgetPeriod.of(now, ZoneId.of("Asia/Seoul")).value();
         aiUsageMonthRepositoryPort.createIfAbsent(period, LIMIT, now);
         Instant staleAt = now.minus(Duration.ofHours(1));
         insertPending(1L, period, staleAt, "anthropic");
-        insertPending(2L, period, staleAt, "openai");
+        insertPending(2L, period, staleAt, "openai", "support-service");
         insertPending(3L, period, staleAt, "anthropic");
-        jdbc.update("update operations.ai_usage_call set provider = null where id = ?", 3L);
+        jdbc.update("update operations.ai_usage_call set provider = null, owner_service = null where id = ?", 3L);
         insertPending(4L, period, now, "openai");
 
         assertThat(aiUsageMaintenanceUseCase.abandonStale()).isEqualTo(3);
@@ -172,6 +178,9 @@ class AiUsageLedgerPostgresTest {
         assertThat(aiUsageCallRepository.findById(1L).orElseThrow().getProvider()).isEqualTo("anthropic");
         assertThat(aiUsageCallRepository.findById(2L).orElseThrow().getProvider()).isEqualTo("openai");
         assertThat(aiUsageCallRepository.findById(3L).orElseThrow().getProvider()).isNull();
+        assertThat(aiUsageCallRepository.findById(1L).orElseThrow().getOwnerService()).isEqualTo(AiUsageCall.LOCAL_OWNER_SERVICE);
+        assertThat(aiUsageCallRepository.findById(2L).orElseThrow().getOwnerService()).isEqualTo("support-service");
+        assertThat(aiUsageCallRepository.findById(3L).orElseThrow().getOwnerService()).isNull();
         for (long id : List.of(1L, 2L, 3L)) {
             AiUsageCallEntity call = aiUsageCallRepository.findById(id).orElseThrow();
             assertThat(call.getStatus()).isEqualTo(AiUsageStatus.ABANDONED);
@@ -231,6 +240,59 @@ class AiUsageLedgerPostgresTest {
     }
 
     @Test
+    void concurrentSettlementOnlyAppliesTheOwnersOutcomeOnce() throws Exception {
+        AiUsageReservation reservation = aiUsageMeterProcessor.reserve(command(), "support-service");
+        AiUsageSettleCommand accepted = new AiUsageSettleCommand(
+            reservation.callId(), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 10, 100), "test-small", null, null, null, 1
+        );
+        AiUsageSettleCommand rejected = new AiUsageSettleCommand(
+            reservation.callId(), AiUsageStatus.NOT_SENT, null, null, null, null, null, 1
+        );
+        AtomicInteger next = new AtomicInteger();
+        List<Outcome> outcomes = runConcurrently(() -> next.getAndIncrement() % 2 == 0
+            ? aiUsageMeterProcessor.settle(accepted, "support-service")
+            : aiUsageMeterProcessor.settle(rejected, "product-service"), 10);
+
+        assertThat(outcomes).extracting(Outcome::settle).filteredOn(AiUsageSettleResult::applied)
+            .singleElement().satisfies(result -> assertThat(result.status()).isEqualTo(AiUsageStatus.COMPLETED));
+        AiUsageCallEntity call = aiUsageCallRepository.findById(reservation.callId()).orElseThrow();
+        assertThat(call.getOwnerService()).isEqualTo("support-service");
+        assertThat(call.getStatus()).isEqualTo(AiUsageStatus.COMPLETED);
+        AiUsageMonthEntity month = aiUsageMonthRepository.findByPeriod(reservation.period()).orElseThrow();
+        assertThat(month.getReservedMicros()).isEqualTo(223L);
+        assertThat(month.getSettledMicros()).isEqualTo(223L);
+        assertThat(month.getCallCount()).isEqualTo(1L);
+    }
+
+    @Test
+    void failedMonthlyUpdateRollsBackTheOwnedSettlementAndAllowsRetry() {
+        AiUsageReservation reservation = aiUsageMeterProcessor.reserve(command(), "support-service");
+        AiUsageSettleCommand completed = new AiUsageSettleCommand(
+            reservation.callId(), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 10, 100), "test-small", null, null, null, 1
+        );
+        aiUsageMonthRepository.deleteAllInBatch();
+
+        assertThatThrownBy(() -> aiUsageMeterProcessor.settle(completed, "support-service"))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("월 카운터");
+        AiUsageCallEntity pending = aiUsageCallRepository.findById(reservation.callId()).orElseThrow();
+        assertThat(pending.getStatus()).isEqualTo(AiUsageStatus.PENDING);
+        assertThat(pending.getCostMicros()).isNull();
+        assertThat(pending.getSettledAt()).isNull();
+
+        Instant now = Instant.now();
+        aiUsageMonthRepositoryPort.createIfAbsent(reservation.period(), LIMIT, now);
+        transactionTemplate.executeWithoutResult(status ->
+            assertThat(aiUsageMonthRepositoryPort.reserve(reservation.period(), reservation.estimateCostMicros(), LIMIT, now)).isTrue());
+
+        assertThat(aiUsageMeterProcessor.settle(completed, "support-service").applied()).isTrue();
+        assertThat(aiUsageMeterProcessor.settle(completed, "support-service").applied()).isFalse();
+        AiUsageMonthEntity month = aiUsageMonthRepository.findByPeriod(reservation.period()).orElseThrow();
+        assertThat(month.getReservedMicros()).isEqualTo(223L);
+        assertThat(month.getSettledMicros()).isEqualTo(223L);
+        assertThat(month.getCallCount()).isEqualTo(1L);
+    }
+
+    @Test
     @DisplayName("③ 경고 · 초과 표시는 조건을 만족할 때 기간당 한 번만 선다 — 월 행 첫 생성은 유니크 키 경합에서 진 쪽이 false 다")
     void thresholdsAndMonthCreation() {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -265,8 +327,8 @@ class AiUsageLedgerPostgresTest {
         AiUsageCall expired = insertPending(3L, period, now.minus(Duration.ofDays(401)));
         AiUsageCall expiredPending = insertPending(4L, period, now.minus(Duration.ofDays(402)));
         transactionTemplate.executeWithoutResult(status -> {
-            assertThat(aiUsageCallRepositoryPort.closeIfPending(expired.settle(AiUsageStatus.FAILED, null, null, null, "UNAVAILABLE", 503, null, 10, now)))
-                .isTrue();
+            AiUsageCall failed = expired.settle(AiUsageStatus.FAILED, null, null, null, "UNAVAILABLE", 503, null, 10, now);
+            assertThat(aiUsageCallRepositoryPort.closeIfPending(failed, expired.effectiveOwnerService())).isTrue();
             aiUsageMonthRepositoryPort.settle(period, ESTIMATE, 0L, 1, now);
         });
 
@@ -292,8 +354,12 @@ class AiUsageLedgerPostgresTest {
     }
 
     private AiUsageCall insertPending(long id, String period, Instant calledAt, String provider) {
+        return insertPending(id, period, calledAt, provider, AiUsageCall.LOCAL_OWNER_SERVICE);
+    }
+
+    private AiUsageCall insertPending(long id, String period, Instant calledAt, String provider, String ownerService) {
         AiUsageCall call = AiUsageCall.pending(
-            id, new AiBudgetPeriod(period), "size-chart", 1, "job:" + id, "test-small", false, 0, 2_000, ESTIMATE, QUOTE, calledAt, provider
+            id, new AiBudgetPeriod(period), "size-chart", 1, "job:" + id, "test-small", false, 0, 2_000, ESTIMATE, QUOTE, calledAt, provider, ownerService
         );
         transactionTemplate.executeWithoutResult(status -> {
             assertThat(aiUsageMonthRepositoryPort.reserve(period, ESTIMATE, LIMIT, calledAt)).isTrue();

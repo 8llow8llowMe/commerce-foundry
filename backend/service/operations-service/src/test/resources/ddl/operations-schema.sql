@@ -21,6 +21,7 @@
         message_id varchar(64),
         model varchar(64),
         output_tokens bigint not null,
+        owner_service varchar(63),
         period varchar(7) not null,
         priced_by varchar(16) check ((priced_by in ('CONFIG','MAX_FALLBACK'))),
         pricing_version varchar(20),
@@ -96,6 +97,9 @@
 
     comment on column operations.ai_usage_call.output_tokens is
         '실측 출력 토큰. 응답이 없으면 0';
+
+    comment on column operations.ai_usage_call.owner_service is
+        '예약을 소유한 서비스 ID. 기존 null 행은 로컬 계량만 정산 가능';
 
     comment on column operations.ai_usage_call.period is
         '비용을 매기는 월 YYYY-MM (예약 시각, operations.ai.budget.zone 기준). ai_usage_month.period 와 같다';

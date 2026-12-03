@@ -10,7 +10,7 @@ import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettle
  * 같은 돈 경로를 쓴다.
  *
  * <p>v1 에서 하지 않는 것: 예약 멱등 키(유실된 예약은 {@code stale-after} 뒤 회수가 예상치로 닫는다 — 과대 계상 쪽으로만 틀린다),
- * 정산 호출자 범위 검사(그 원장 호출 아이디를 그 호출자가 예약했는지 보지 않는다), 한도 초과의 {@code Retry-After}.
+ * 한도 초과의 {@code Retry-After}.
  */
 public interface AiUsageInternalUseCase {
 
@@ -23,9 +23,9 @@ public interface AiUsageInternalUseCase {
     AiUsageReservationResponse reserve(AiUsageInternalReserveCommand command);
 
     /**
-     * 결과로 호출을 닫는다. 멱등이다 — 없거나 이미 닫힌 호출이면 아무것도 바꾸지 않고 {@code applied=false} 다.
+     * 인증된 호출 서비스가 소유한 PENDING 호출만 닫는다. 없거나 이미 닫혔거나 다른 소유자의 호출이면 {@code applied=false} 다.
      *
      * @throws com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException {@code LEDGER_UNAVAILABLE}(503)
      */
-    AiUsageSettlementResponse settle(AiUsageSettleCommand command);
+    AiUsageSettlementResponse settle(String callerService, AiUsageSettleCommand command);
 }

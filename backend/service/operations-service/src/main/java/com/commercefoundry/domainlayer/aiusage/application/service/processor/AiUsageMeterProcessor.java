@@ -51,10 +51,10 @@ public class AiUsageMeterProcessor {
      * @throws IllegalStateException     월 한도 · 단가 설정이 없다
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public AiUsageReservation reserve(AiUsageReserveCommand command) {
+    public AiUsageReservation reserve(AiUsageReserveCommand command, String ownerService) {
         Instant now = clock.instant();
         for (int attempt = 0; attempt < MAX_RESERVE_ATTEMPTS; attempt++) {
-            ReserveAttempt result = aiBudgetProcessor.tryReserve(command, now);
+            ReserveAttempt result = aiBudgetProcessor.tryReserve(command, ownerService, now);
             switch (result.outcome()) {
                 case RESERVED -> {
                     return result.reservation();
@@ -70,12 +70,13 @@ public class AiUsageMeterProcessor {
     }
 
     /**
-     * 호출 행 닫기 · 월 카운터 이동 · 임계 판정이 한 트랜잭션이다 — 셋 중 하나만 남지 않는다. 멱등이다 — 없거나 이미 닫힌 호출이면 아무것도 바꾸지 않고 {@code applied=false} 다.
+     * 호출 행 닫기 · 월 카운터 이동 · 임계 판정이 한 트랜잭션이다 — 셋 중 하나만 남지 않는다.
+     * 없거나 다른 소유 서비스의 호출이거나 이미 닫혔으면 아무것도 바꾸지 않고 {@code applied=false} 다.
      *
      * <p>인터럽트 플래그는 보지 않는다 — 플래그가 켜진 채 불릴 수 있는 in-process 진입({@code AiUsageMeterFacade#settle})이 이 메서드를 부르기 전에 내리고 뒤에 되살린다.
      * 트랜잭션은 선언형이 아니라 이 안에서 연다 — 그래서 플래그를 내린 <b>뒤에</b> 커넥션을 얻는다.
      */
-    public AiUsageSettleResult settle(AiUsageSettleCommand command) {
-        return settleTransaction.execute(status -> aiBudgetProcessor.settle(command, clock.instant()));
+    public AiUsageSettleResult settle(AiUsageSettleCommand command, String ownerService) {
+        return settleTransaction.execute(status -> aiBudgetProcessor.settle(command, ownerService, clock.instant()));
     }
 }
