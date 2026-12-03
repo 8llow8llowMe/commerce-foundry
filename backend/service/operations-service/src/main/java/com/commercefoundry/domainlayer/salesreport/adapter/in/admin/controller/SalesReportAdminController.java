@@ -89,7 +89,7 @@ public class SalesReportAdminController {
 
     @Operation(
         summary = "매출 리포트 상세",
-        description = "만들 때 저장한 리포트 내용을 그대로 돌려주고 안내 문구를 함께 싣는다. 없는 리포트면 404(SALES_REPORT_001)다."
+        description = "만들 때 저장한 리포트 내용과 안내 문구를 돌려준다. 검증된 AI 요약이 있으면 aiSummary에 함께 제공한다. 없는 리포트면 404(SALES_REPORT_001)다."
     )
     @PreAuthorize(AdminAuthority.REPORT_READ)
     @GetMapping("/{reportId}")

@@ -51,7 +51,21 @@ public class SalesReportStoreProcessor {
     /** 확정 성공 결과가 가리키는 리포트가 이 작업에 속할 때만 식별자를 제공한다. */
     @Transactional(readOnly = true)
     public Optional<Long> findJobResultReportId(long jobId, String resultJson) {
-        long reportId;
+        return parseJobResultReportId(resultJson).filter(reportId -> repository.existsByIdAndJobId(reportId, jobId));
+    }
+
+    /** 확정 결과를 만드는 데 쓰인 저장 리포트만 반환한다. */
+    @Transactional(readOnly = true)
+    public Optional<SalesReport> findForJobResult(long jobId, String resultJson) {
+        return parseJobResultReportId(resultJson).flatMap(repository::findById)
+            .filter(report -> Long.valueOf(jobId).equals(report.jobId()));
+    }
+
+    /** 작업 엔진 결과에서 저장 리포트의 정규 식별자만 읽는다. */
+    public Optional<Long> parseJobResultReportId(String resultJson) {
+        if (resultJson == null) {
+            return Optional.empty();
+        }
         try {
             JsonNode result = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                 DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(resultJson);
@@ -59,11 +73,10 @@ public class SalesReportStoreProcessor {
             if (id == null || !id.isString() || !id.stringValue().matches("[1-9][0-9]{0,18}")) {
                 return Optional.empty();
             }
-            reportId = Long.parseLong(id.stringValue());
+            return Optional.of(Long.parseLong(id.stringValue()));
         } catch (JacksonException | NumberFormatException exception) {
             return Optional.empty();
         }
-        return repository.existsByIdAndJobId(reportId, jobId) ? Optional.of(reportId) : Optional.empty();
     }
 
     /** 최신순 한 페이지 — 결과 JSON 없이. */
