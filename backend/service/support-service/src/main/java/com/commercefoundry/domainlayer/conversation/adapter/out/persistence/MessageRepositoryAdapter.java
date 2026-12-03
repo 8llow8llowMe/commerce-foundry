@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapper;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import java.util.Optional;
 import java.util.List;
@@ -26,6 +27,21 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
     }
 
     @Override
+    public Optional<Message> findByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType) {
+        return repository.findByIdAndConversationIdAndAuthorType(id, conversationId, authorType).map(mapper::toDomain);
+    }
+
+    @Override
+    public Optional<Message> findByConversationIdAndSourceCustomerMessageId(long conversationId, long sourceCustomerMessageId) {
+        return repository.findByConversationIdAndSourceCustomerMessageId(conversationId, sourceCustomerMessageId).map(mapper::toDomain);
+    }
+
+    @Override
+    public boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType) {
+        return repository.existsByIdAndConversationIdAndAuthorType(id, conversationId, authorType);
+    }
+
+    @Override
     public List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, int limit) {
         return repository.findByConversationIdAndSequenceRange(conversationId, afterSeq, lastSeq, PageRequest.of(0, limit))
             .stream().map(mapper::toDomain).toList();
@@ -37,7 +53,8 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
             return mapper.toDomain(repository.saveAndFlush(mapper.toEntity(message)));
         } catch (DataIntegrityViolationException exception) {
             if (ConstraintViolations.violates(exception, "uk_support_message_conversation_id_seq")
-                || ConstraintViolations.violates(exception, "uk_support_message_conversation_id_client_message_id")) {
+                || ConstraintViolations.violates(exception, "uk_support_message_conversation_id_client_message_id")
+                || ConstraintViolations.violates(exception, "uk_support_message_conversation_id_source_customer_message_id")) {
                 throw new ConversationException(ConversationErrorCode.MESSAGE_CONFLICT);
             }
             throw exception;

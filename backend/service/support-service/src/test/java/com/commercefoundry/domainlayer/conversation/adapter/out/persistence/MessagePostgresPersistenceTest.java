@@ -76,6 +76,54 @@ class MessagePostgresPersistenceTest extends MessagePersistenceContract {
     }
 
     @Test
+    void aiAppendAndAgentAcceptanceSerializeThroughTheConversationRow() throws Exception {
+        var parent = conversations.createForMember(11, ConversationLocale.KO);
+        var firstSource = messages.appendForMember(parent.id(), 11, KEY, "first question");
+        var nextSource = messages.appendForMember(parent.id(), 11, NEXT_KEY, "next question");
+        var aiLocked = new CountDownLatch(1);
+        var releaseAi = new CountDownLatch(1);
+        var agentLocked = new CountDownLatch(1);
+        var releaseAgent = new CountDownLatch(1);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var aiHolder = executor.submit(() -> tx.execute(status -> {
+                var stored = aiMessages.appendAiForMember(parent.id(), 11, firstSource.id(), "first reply");
+                aiLocked.countDown();
+                await(releaseAi);
+                return stored;
+            }));
+            try {
+                ready(aiLocked, aiHolder);
+                failure(() -> requestHandoff(parent.id(), 11), ConversationErrorCode.LOCK_UNAVAILABLE);
+                failure(() -> aiMessages.appendAiForMember(parent.id(), 11, firstSource.id(), "first reply"), ConversationErrorCode.LOCK_UNAVAILABLE);
+            } finally {
+                releaseAi.countDown();
+            }
+            var firstAi = aiHolder.get(10, TimeUnit.SECONDS);
+            assertThat(aiMessages.appendAiForMember(parent.id(), 11, firstSource.id(), "first reply")).isEqualTo(firstAi);
+
+            requestHandoff(parent.id(), 11);
+            var acceptance = executor.submit(() -> tx.executeWithoutResult(status -> {
+                accept(parent.id());
+                agentLocked.countDown();
+                await(releaseAgent);
+            }));
+            try {
+                ready(agentLocked, acceptance);
+                failure(() -> aiMessages.appendAiForMember(parent.id(), 11, nextSource.id(), "late reply"), ConversationErrorCode.LOCK_UNAVAILABLE);
+            } finally {
+                releaseAgent.countDown();
+            }
+            acceptance.get(10, TimeUnit.SECONDS);
+            failure(() -> aiMessages.appendAiForMember(parent.id(), 11, nextSource.id(), "late reply"), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+            failure(() -> aiMessages.appendAiForMember(parent.id(), 11, firstSource.id(), "first reply"), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+            assertThat(messageRepository.count()).isEqualTo(3);
+            assertThat(repository.findById(parent.id()).orElseThrow().getLastSeq()).isEqualTo(3);
+            assertThat(aiMessages.isAiMessageInConversation(parent.id(), firstAi.id())).isTrue();
+        }
+    }
+
+    @Test
     void revokeHoldingGuestRowRejectsMessageThenCommittedRevokeRejectsReplay() throws Exception {
         var guest = guests.issue();
         var parent = conversations.createForGuest(guest.token(), ConversationLocale.KO);
