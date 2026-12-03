@@ -152,8 +152,12 @@ export type ReturnApproval = {
   approvedAt: string;
 };
 
-/** `ClaimAdminResponse` — 항목은 주문 항목 아이디 오름차순. 다시 시도 · 확정 · 종결 · 반품 승인 · 거절 응답도 같은 모양(현재 상세)이다 */
+export type ManualRefundChannel = 'PG' | 'OFF_PG';
+
+/** `ClaimAdminResponse` — 항목은 주문 항목 아이디 오름차순. 운영자 동작도 현재 상세를 반환한다. */
 export type ClaimDetail = ClaimListItem & {
+  /** 수동 환불 확정 POST 응답의 결제 기록. 상세 조회와 다른 동작은 null이다. */
+  refundConfirmation?: { outcome: CodeName; channel: CodeName | null } | null;
   items: ClaimLine[];
   recovery: ClaimRecovery;
   /** 승인된 반품에만 있다(승인 전 · 거절 반품과 취소는 null) */

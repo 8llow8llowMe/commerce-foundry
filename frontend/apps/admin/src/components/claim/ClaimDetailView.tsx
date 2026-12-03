@@ -8,6 +8,7 @@ import { formatClaimTime, refundLabel } from './ClaimTable';
  * 상품 이름은 응답에 없어 주문 상세에서 확인하게 한다. 금액은 서버 값 그대로다.
  */
 export function ClaimDetailView({ claim }: { claim: ClaimDetail }) {
+  const confirmation = claim.refundConfirmation;
   return (
     <>
       <section
@@ -31,6 +32,18 @@ export function ClaimDetailView({ claim }: { claim: ClaimDetail }) {
           <dd>{formatClaimTime(claim.requestedAt)}</dd>
           <dt className="text-muted-fg">예상 환불액</dt>
           <dd>{refundLabel(claim.expectedRefund)}</dd>
+          {confirmation?.channel && (
+            <>
+              <dt className="text-muted-fg">확정된 환불 경로</dt>
+              <dd>{confirmation.channel.name}</dd>
+            </>
+          )}
+          {confirmation?.outcome.code === 'ALREADY_REFUNDED' && (
+            <>
+              <dt className="text-muted-fg">환불 확인</dt>
+              <dd>결제사에서 이미 환불된 건입니다. 중복 환불 여부를 확인해 주세요.</dd>
+            </>
+          )}
         </dl>
       </section>
 

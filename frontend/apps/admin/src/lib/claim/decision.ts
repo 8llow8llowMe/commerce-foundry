@@ -9,10 +9,9 @@ import {
 
 /**
  * 결제 후 취소 · 승인된 반품의 운영자 결정(#30 · BE #17 A3 · A4 · B2b · PR #696) — 수동 환불 확정 · 재고 복원 없이 종결 · 결제 후 취소 거절(#816).
- * 확정 · 종결은 **결제사(PG)는 부르지 않는다.** 취소 거절은 서버가 결제사에 이 취소의 환불이 없었는지 한 번 확인한 뒤에만 반영하고
- * 환불 · 재고 복원은 하지 않는다(주문은 취소 요청 전 상태로 돌아간다). 확정은 같은 커밋에서 주문을 정리(취소 → 취소 완료, 반품 → 반품 완료 · 배송 완료)하고 커밋 뒤 재고 복원(원격)으로 이어지며,
- * 종결만 원격 호출이 없다. 본문은 `{expectedVersion, reason}` 이고
- * 멱등 키는 계약에 없다 — 같은 화면 버전으로 두 번 보내면 두 번째는 409 `ORDER_037` 이라 겹쳐도 한 번만 반영된다.
+ * 수동 확정은 결제 기록에서 외부 환불을 확인한 뒤 클레임과 주문을 정리한다. 서버가 필요에 따라 재고 복원을 이어 간다.
+ * 수동 환불 확정 본문에는 `channel`도 필수다.
+ * 중복 확정은 주문의 버전 검증과 기존 결제 기록 재사용으로 제어한다.
  * 할 수 있는지의 정본은 서버 플래그(`refundConfirmable` · `completable` · `cancellationRejectable`)와 권한(`SETTLEMENT_MANAGE`, 대표만)이다.
  */
 export type DecisionKind = 'refundConfirmation' | 'completion' | 'cancellationRejection';
@@ -52,7 +51,7 @@ export function decisionActions(claim: ClaimDetail, canSettle: boolean | null): 
  * 두 버튼이 같이 보일 때만 이 안내를 둔다.
  */
 export const DECISION_CHOICE_HINT =
-  '결제 확인 화면에서 이 건이 실제로 환불됐는지 확인한 뒤 고르세요. 환불됐다면 "환불 완료로 확정", 환불되지 않았다면 "취소 거절" 입니다.';
+  '결제사 관리 화면과 송금 내역에서 이 건의 환불 여부를 확인한 뒤 고르세요. 환불됐다면 "환불 완료로 확정", 환불되지 않았다면 "취소 거절" 입니다.';
 
 export const showsDecisionChoiceHint = (actions: DecisionKind[]) =>
   actions.includes('refundConfirmation') && actions.includes('cancellationRejection');
@@ -74,6 +73,12 @@ export const DECISION_OWNER_ONLY =
   '환불 완료 확정 · 재고 복원 없이 종결 · 취소 거절은 대표 관리자만 할 수 있습니다. 필요하면 대표 관리자에게 요청해 주세요.';
 
 /** 400 `ORDER_170` 과 같은 뜻 — 브라우저 검사는 미리 알려 줄 뿐이고 정본은 서버다 */
+export const REFUND_CHANNEL_REQUIRED = '실제로 환불한 경로를 선택해 주세요.';
+export const REFUND_CONFIRMATION_CHECK_UNAVAILABLE =
+  '환불 완료를 확정하지 못했습니다. 결제 쪽에 이미 기록됐을 수 있으니 잠시 뒤 같은 경로와 사유로 확정을 다시 시도해 주세요.';
+export const REFUND_CONFIRMATION_REVIEW =
+  '먼저 기록된 환불 경로가 선택한 경로와 다릅니다. 중복 환불 여부를 결제사와 송금 내역에서 확인해 주세요.';
+
 export const REASON_REQUIRED = '처리 사유를 적어 주세요.';
 export const REASON_TOO_LONG = `처리 사유는 ${DECISION_REASON_MAX}자 이하로 적어 주세요.`;
 export const REASON_INVALID_CHARACTER =
@@ -159,6 +164,7 @@ export type DecisionFailure =
   | { kind: 'access'; denied: 'forbidden' }
   /** 사유 칸 오류 — 확인 단계와 입력을 그대로 두고 칸 아래에 보인다 */
   | { kind: 'reason'; message: string }
+  | { kind: 'channel'; message: string }
   /** 쓰기 401 — 확인 단계와 입력을 그대로 두고 확인 단계 전체 오류로 보인다(사유가 틀린 것이 아니다) */
   | { kind: 'form'; message: string }
   /** 칸 밖에 붙이는 결과 문구. 확인 단계는 닫는다. `reload` 면 상세를 다시 읽는다 */
@@ -171,6 +177,11 @@ export function decisionFailure(cause: unknown): DecisionFailure {
   if (denied === 'forbidden') return { kind: 'access', denied };
   if (!(cause instanceof ApiError))
     return { kind: 'inline', message: DECISION_FAILED, reload: true };
+  if (cause.code === 'ORDER_175' || cause.fieldErrors.some((error) => error.field === 'channel'))
+    return { kind: 'channel', message: REFUND_CHANNEL_REQUIRED };
+  if (cause.code === 'ORDER_062') return { kind: 'form', message: cause.message };
+  if (cause.code === 'ORDER_063')
+    return { kind: 'form', message: REFUND_CONFIRMATION_CHECK_UNAVAILABLE };
   // 연결 끊김도 서버가 처리했는지 모른다 — 결과 모름과 같이 다시 읽어 보인다
   if (cause.kind === 'unknownOutcome' || cause.kind === 'network')
     return { kind: 'inline', message: DECISION_UNKNOWN, reload: true };

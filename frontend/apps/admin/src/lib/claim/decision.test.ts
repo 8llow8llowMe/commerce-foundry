@@ -60,6 +60,30 @@ const claim = (
     returnDecision: null,
   }) satisfies ClaimDetail;
 
+describe('수동 환불 확정 오류', () => {
+  it('환불 경로 유효성 오류를 입력 칸으로 돌린다', () => {
+    expect(decisionFailure(apiError('validation', 400, 'ORDER_175'))).toEqual({
+      kind: 'channel',
+      message: '실제로 환불한 경로를 선택해 주세요.',
+    });
+  });
+
+  it('환불 미확정의 원인별 서버 안내를 유지한다', () => {
+    const message = '외부 환불 대기 기간이 끝난 뒤 다시 확정해 주세요.';
+    expect(decisionFailure(apiError('conflict', 409, 'ORDER_062', message))).toEqual({
+      kind: 'form',
+      message,
+    });
+  });
+
+  it('결제 기록 확인 불가는 입력을 유지하고 같은 경로와 사유로 안내한다', () => {
+    expect(decisionFailure(apiError('unavailable', 503, 'ORDER_063'))).toEqual({
+      kind: 'form',
+      message: expect.stringContaining('같은 경로와 사유로'),
+    });
+  });
+});
+
 describe('decisionPath', () => {
   it('같은 출처 /api/v1 의 확정 · 종결 경로다(BFF 범용 프록시가 넘긴다)', () => {
     expect(decisionPath('refundConfirmation', '7')).toBe(
@@ -138,7 +162,7 @@ describe('decisionActions · 취소 거절(#816)', () => {
     const actions = decisionActions(both, true);
     expect(actions).toEqual(['refundConfirmation', 'cancellationRejection']);
     expect(showsDecisionChoiceHint(actions)).toBe(true);
-    expect(DECISION_CHOICE_HINT).toContain('결제 확인 화면');
+    expect(DECISION_CHOICE_HINT).toContain('결제사 관리 화면과 송금 내역');
     // 하나만 열리면 안내는 필요 없다
     expect(showsDecisionChoiceHint(decisionActions(claim({ refundConfirmable: true }), true))).toBe(
       false,
