@@ -5,13 +5,7 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import {
-  accessDeniedOf,
-  FORBIDDEN_INLINE,
-  LOAD_FAILED,
-  SESSION_EXPIRED_ON_SAVE,
-  type AccessDenied,
-} from '@/lib/api-errors';
+import { accessDeniedOf, FORBIDDEN_INLINE, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import {
   CONVERSATIONS_HREF,
@@ -27,6 +21,7 @@ import { ConversationMessages } from './ConversationMessages';
 type LoadResult =
   | { kind: 'ready'; detail: ConversationDetail }
   | { kind: 'denied'; denied: AccessDenied }
+  | { kind: 'sessionChanged' }
   | { kind: 'missing' }
   | { kind: 'failed'; saveSessionExpired?: boolean };
 
@@ -50,7 +45,6 @@ export function ConversationDetailScreen({
   const [refresh, setRefresh] = useState<Refresh>({ afterMutation: false });
   const [messagesRefresh, setMessagesRefresh] = useState(0);
   const [showMessages, setShowMessages] = useState(false);
-  const [sessionChanged, setSessionChanged] = useState(false);
   const [sentReplies, setSentReplies] = useState<ConversationMessage[]>([]);
   const [confirmedClosed, setConfirmedClosed] = useState<ConversationDetail | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -76,14 +70,23 @@ export function ConversationDetailScreen({
       const active = detailRead.current;
       active?.request.abort();
       clearReadData();
-      if (active) setLoaded({ refresh: active.refresh, result });
+      if (active) {
+        setLoaded((previous) =>
+          previous?.result.kind === 'sessionChanged'
+            ? previous
+            : { refresh: active.refresh, result },
+        );
+      }
     },
     [clearReadData],
   );
 
   const handleReadDenial = useCallback(
     (denied: AccessDenied, changed = false) => {
-      if (changed) setSessionChanged(true);
+      if (changed) {
+        invalidateDetail({ kind: 'sessionChanged' });
+        return;
+      }
       const result: LoadResult =
         denied === 'unauthorized' && canManage && operatorId
           ? { kind: 'failed', saveSessionExpired: true }
@@ -97,7 +100,10 @@ export function ConversationDetailScreen({
     invalidateDetail({ kind: 'missing' });
   }, [invalidateDetail]);
 
+  const sessionChanged = loaded?.result.kind === 'sessionChanged';
+
   useEffect(() => {
+    if (sessionChanged) return;
     const request = new AbortController();
     detailRead.current = { request, refresh };
     const save = (result: LoadResult) => {
@@ -105,11 +111,11 @@ export function ConversationDetailScreen({
       setLoaded({ refresh, result });
       if (result.kind === 'ready') {
         readsBlocked.current = false;
-        setSessionChanged(false);
         setShowMessages(true);
       }
       if (
         result.kind === 'denied' ||
+        result.kind === 'sessionChanged' ||
         result.kind === 'missing' ||
         (result.kind === 'failed' && result.saveSessionExpired)
       ) {
@@ -131,7 +137,8 @@ export function ConversationDetailScreen({
       (cause: unknown) => {
         if (request.signal.aborted) return;
         if (cause instanceof ApiError && cause.code === CONVERSATION_SESSION_CHANGED) {
-          setSessionChanged(true);
+          save({ kind: 'sessionChanged' });
+          return;
         }
         const denied = accessDeniedOf(cause);
         if (denied === 'unauthorized' && refresh.afterMutation) {
@@ -142,12 +149,13 @@ export function ConversationDetailScreen({
       },
     );
     return () => request.abort();
-  }, [path, refresh, operatorId, clearReadData]);
+  }, [path, refresh, operatorId, clearReadData, sessionChanged]);
 
-  const current = loaded?.refresh === refresh ? loaded.result : null;
+  const current = loaded && (sessionChanged || loaded.refresh === refresh) ? loaded.result : null;
   const freshDetail = current?.kind === 'ready' ? current.detail : null;
   const detail =
     current?.kind === 'denied' ||
+    sessionChanged ||
     current?.kind === 'missing' ||
     (current?.kind === 'failed' && current.saveSessionExpired)
       ? null
@@ -167,12 +175,16 @@ export function ConversationDetailScreen({
   }
 
   async function accept() {
-    if (!canAssign || !waiting || notice === 'forbidden' || !acquireMutation()) return;
+    if (!canAssign || !operatorId || !waiting || notice === 'forbidden' || !acquireMutation())
+      return;
     setPending(true);
     setNotice(null);
 
     try {
-      const response = await apiFetch<ConversationDetail>(`${path}/assign`, { method: 'POST' });
+      const response = await apiFetch<ConversationDetail>(`${path}/assign`, {
+        method: 'POST',
+        headers: { [CONVERSATION_OPERATOR_HEADER]: operatorId },
+      });
       if (readsBlocked.current) return;
       setLoaded({ refresh, result: { kind: 'ready', detail: response } });
       setNotice('accepted');
@@ -180,7 +192,11 @@ export function ConversationDetailScreen({
       if (readsBlocked.current) return;
       const denied = accessDeniedOf(cause);
       if (denied === 'unauthorized') {
-        setLoaded({ refresh, result: { kind: 'denied', denied } });
+        invalidateDetail(
+          cause instanceof ApiError && cause.code === CONVERSATION_SESSION_CHANGED
+            ? { kind: 'sessionChanged' }
+            : { kind: 'denied', denied },
+        );
       } else if (denied === 'forbidden') {
         setNotice('forbidden');
       } else {
@@ -222,7 +238,7 @@ export function ConversationDetailScreen({
         <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold">
           상담 상세 #{conversationId}
         </h1>
-        {canAssign && waiting && notice !== 'forbidden' && (
+        {canAssign && operatorId && waiting && notice !== 'forbidden' && (
           <Button onClick={() => void accept()} disabled={pending}>
             {pending ? '수락 중…' : '내가 수락하기'}
           </Button>
@@ -243,6 +259,11 @@ export function ConversationDetailScreen({
         </p>
       )}
       {current?.kind === 'denied' && <AccessNotice denied={current.denied} />}
+      {sessionChanged && (
+        <p role="alert" className="text-sm text-danger">
+          이 상담을 열었던 계정으로 다시 로그인해 주세요.
+        </p>
+      )}
       {current?.kind === 'missing' && (
         <p role="status" className="text-sm text-muted-fg">
           상담을 찾을 수 없습니다.
@@ -251,7 +272,9 @@ export function ConversationDetailScreen({
       {current?.kind === 'failed' && (
         <div className="flex items-center gap-3">
           <p role="alert" className="text-sm text-danger">
-            {current.saveSessionExpired ? SESSION_EXPIRED_ON_SAVE : LOAD_FAILED}
+            {current.saveSessionExpired
+              ? '로그인이 만료되어 상담을 불러올 수 없습니다. 새 탭에서 어드민에 다시 로그인한 뒤 다시 불러와 주세요.'
+              : LOAD_FAILED}
           </p>
           <Button
             variant="secondary"

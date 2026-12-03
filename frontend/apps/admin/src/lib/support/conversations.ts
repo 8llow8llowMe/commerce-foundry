@@ -19,6 +19,14 @@ export function isConversationDetailRead(method: string, pathname: string): bool
   );
 }
 
+export function isConversationAssignment(method: string, pathname: string): boolean {
+  return (
+    method === 'POST' &&
+    pathname.startsWith(API + '/') &&
+    /^\/[^/]+\/assign\/?$/.test(pathname.slice(API.length))
+  );
+}
+
 export const CONVERSATIONS_HREF = '/support/conversations';
 
 type CodeMetadata = { code: string; name: string; description: string };
