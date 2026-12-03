@@ -61,6 +61,9 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/reports/sales", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/reports/sales/{reportId}", AdminAuthority.REPORT_READ),
         // 법적 문서
+        Map.entry("GET /api/v1/admin/store/customer-care-guides/{locale}", AdminAuthority.SETTINGS_READ),
+        Map.entry("PUT /api/v1/admin/store/customer-care-guides/{locale}/draft", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("POST /api/v1/admin/store/customer-care-guides/{locale}/publish", AdminAuthority.SETTINGS_MANAGE),
         Map.entry("GET /api/v1/admin/store/legal-documents", AdminAuthority.SETTINGS_READ),
         Map.entry("GET /api/v1/admin/store/legal-documents/{type}/{locale}", AdminAuthority.SETTINGS_READ),
         Map.entry("PUT /api/v1/admin/store/legal-documents/{type}/{locale}/draft", AdminAuthority.SETTINGS_MANAGE),
