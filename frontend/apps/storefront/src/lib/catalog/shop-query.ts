@@ -13,6 +13,8 @@ export type ShopQuery = {
   sort: ProductSortType;
 };
 
+export type ProductListQuery = ShopQuery & { keyword?: string };
+
 type RawSearchParams = Record<string, string | string[] | undefined>;
 
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
@@ -37,8 +39,13 @@ export function shopHref(query: ShopQuery): string {
 }
 
 /** 상품 목록 API 경로. page 는 0 부터, size 는 1~100(BE 검증) */
-export function productsApiPath(query: ShopQuery, page: number, size: number = PAGE_SIZE): string {
+export function productsApiPath(
+  query: ProductListQuery,
+  page: number,
+  size: number = PAGE_SIZE,
+): string {
   const params = new URLSearchParams();
+  if (query.keyword) params.set('keyword', query.keyword);
   if (query.categoryId) params.set('categoryId', query.categoryId);
   params.set('sortType', query.sort);
   params.set('page', String(page));

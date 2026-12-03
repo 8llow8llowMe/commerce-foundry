@@ -58,6 +58,19 @@ describe('productsApiPath', () => {
   });
 });
 
+it('상품명 검색어를 한 번만 인코딩하고 목록 조건 및 페이지와 함께 보낸다', () => {
+  const keyword = '린넨 & Silk+_%';
+  const path = productsApiPath({ keyword, categoryId: '7', sort: 'PRICE_ASC' }, 2);
+  const params = new URL(path, 'https://example.test').searchParams;
+  expect(Object.fromEntries(params)).toEqual({
+    keyword,
+    categoryId: '7',
+    sortType: 'PRICE_ASC',
+    page: '2',
+    size: '24',
+  });
+});
+
 describe('categoryTrail', () => {
   const tree = [node('1', [node('11'), node('12', [node('121')])]), node('2')];
 

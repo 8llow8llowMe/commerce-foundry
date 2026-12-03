@@ -1,6 +1,12 @@
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import type { ProductListItem } from '@/lib/catalog/types';
+import { en } from '@/lib/i18n/dictionaries/en';
 import { ProductGrid } from './ProductGrid';
 
 const item = (productId: string): ProductListItem => ({
@@ -43,4 +49,76 @@ describe('ProductGrid (서버 렌더 초기 상태)', () => {
     expect(html).toContain('아직 등록된 상품이 없습니다.');
     expect(html).not.toContain('<ul');
   });
+});
+
+it('IntersectionObserver 없이 더 보기를 눌러도 검색어와 언어가 다음 요청에 유지된다', async () => {
+  const keyword = '린넨 & Silk+_%';
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          dataHeader: {
+            success: false,
+            resultCode: 'PRODUCT_500',
+            resultMessage: '서버 오류 원문',
+          },
+          dataBody: null,
+        },
+        { status: 500 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        dataHeader: { success: true, resultCode: null, resultMessage: null, fieldErrors: null },
+        dataBody: { contents: [item('2')], hasNext: false },
+      }),
+    );
+  vi.stubGlobal('fetch', fetchImpl);
+  vi.stubGlobal('IntersectionObserver', undefined);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider locale="en" prefix="/en" dict={en}>
+          <ProductGrid
+            query={{ ...QUERY, keyword }}
+            initial={{ contents: [item('1')], hasNext: true }}
+          />
+        </LocaleProvider>,
+      ),
+    );
+
+    const button = container.querySelector('button');
+    expect(button?.textContent).toBe(en.shop.more);
+    await act(async () => button?.click());
+
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(en.shop.loadMoreFailed);
+    const retry = container.querySelector('button');
+    expect(retry?.textContent).toBe(en.shop.retry);
+    await act(async () => retry?.click());
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    for (const [path, init] of fetchImpl.mock.calls) {
+      expect(typeof path).toBe('string');
+      const request = new URL(String(path), 'https://example.test');
+      expect(request.pathname).toBe('/api/v1/products');
+      expect(Object.fromEntries(request.searchParams)).toEqual({
+        keyword,
+        sortType: 'NEWEST',
+        page: '1',
+        size: '24',
+      });
+      expect(new Headers(init?.headers).get('accept-language')).toBe('en');
+    }
+    expect(container.querySelector('a[href="/en/products/1"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/en/products/2"]')).not.toBeNull();
+    expect(container.querySelector('button')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });
