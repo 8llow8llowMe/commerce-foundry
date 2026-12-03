@@ -152,6 +152,14 @@ export function MemberList({ query }: { query: MemberQuery }) {
                   <tr key={member.memberId} className="border-t border-border">
                     <th scope="row" className="py-3 pr-4 font-medium whitespace-nowrap">
                       {member.name}
+                      {member.role === 'CUSTOMER' && member.withdrawnAt && (
+                        <>
+                          {' '}
+                          <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-fg">
+                            탈퇴
+                          </span>
+                        </>
+                      )}
                     </th>
                     <td className="max-w-[20rem] truncate py-3 pr-4" title={member.email}>
                       {member.email}
