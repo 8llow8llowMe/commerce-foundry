@@ -225,11 +225,21 @@ describe('어드민 매출 리포트 조회', () => {
     snapshot.currencies[0]!.topProducts[0]!.productName = ' =SUM(1,2), "예시"';
     snapshot.currencies[1]!.totals.netAmount = -Number.MAX_SAFE_INTEGER;
     fetchMock.mockResolvedValue(
-      ok({ ...META, jobId: null, result: snapshot, notices: ['저장 스냅숏 안내'] }),
+      ok({
+        ...META,
+        jobId: null,
+        result: { ...snapshot, truncatedDates: ['2026-11-19'], previousMissingDateCount: 2 },
+        notices: ['저장 스냅숏 안내', '＋1', '\t문구', '@합계', '쉼표, 인용부호 "와" 줄바꿈\r\n'],
+      }),
     );
     await render(<SalesReportDetail reportId={ID} />);
 
-    const createObjectURL = vi.fn<(blob: Blob) => string>().mockReturnValue('blob:report');
+    const createObjectURL = vi
+      .fn<(blob: Blob) => string>()
+      .mockImplementationOnce(() => {
+        throw new Error('Blob URL을 만들 수 없음');
+      })
+      .mockReturnValue('blob:report');
     const revokeObjectURL = vi.fn();
     const clicked = vi.fn<(filename: string, href: string) => void>();
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
@@ -246,14 +256,27 @@ describe('어드민 매출 리포트 조회', () => {
       );
       expect(button).toBeDefined();
       await act(async () => button!.click());
+      expect(node.querySelector('[role="alert"]')?.textContent).toContain('내려받지 못했습니다');
+      expect(clicked).not.toHaveBeenCalled();
+
+      await act(async () => button!.click());
+      expect(node.querySelector('[role="alert"]')).toBeNull();
       expect(clicked).toHaveBeenCalledExactlyOnceWith(
         `sales-report-2026-11-16-2026-11-22-${ID}.csv`,
         'blob:report',
       );
 
-      const blob = createObjectURL.mock.calls[0]![0];
+      const blob = createObjectURL.mock.calls[1]![0];
       expect(blob.type).toBe('text/csv;charset=utf-8');
+      expect([...new Uint8Array(await blob.slice(0, 3).arrayBuffer())]).toEqual([239, 187, 191]);
       const csv = await blob.text();
+      expect(csv).toContain('"이번 기간 합계","KRW","","순매출",9000,"원"');
+      expect(csv).toContain('"기본 정보","","","상품 집계 일부인 날짜","2026-11-19",""');
+      expect(csv).toContain('"기본 정보","","","직전 기간 기록 없는 날짜 수",2,"일"');
+      expect(csv).toContain('"안내","\'＋1",""\r\n');
+      expect(csv).toContain('"안내","\'\t문구",""\r\n');
+      expect(csv).toContain('"안내","\'@합계",""\r\n');
+      expect(csv).toContain('"안내","쉼표, 인용부호 ""와"" 줄바꿈\r\n",""\r\n');
       expect(csv).toContain('"상위 상품","KRW","\' =SUM(1,2), ""예시"""');
       expect(csv).toContain('"이번 기간 합계","USD","","순매출",-9007199254740991,"센트"');
       expect(csv).toContain('"이번 기간 합계","USD","","객단가",,"센트"');
@@ -442,5 +465,6 @@ describe('어드민 매출 리포트 조회', () => {
     await render(<SalesReportDetail reportId={ID} />);
     expect(node.textContent).toContain(notice);
     expect(node.textContent).not.toContain('저장됨');
+    expect(node.textContent).not.toContain('매출 리포트 CSV 받기');
   });
 });
