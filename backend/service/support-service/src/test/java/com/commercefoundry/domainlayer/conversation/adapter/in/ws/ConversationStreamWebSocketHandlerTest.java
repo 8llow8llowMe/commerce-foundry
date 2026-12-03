@@ -111,6 +111,37 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
+    void aiEventsAreHiddenBeforeAndAfterSubscribeAndHumanSequenceGapsRecover() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenAnswer(invocation -> {
+            handler.onEvent(ConversationStreamEvent.messageCreated(CONVERSATION, 1002, 2, MessageAuthorType.AI, MessageStatus.COMPLETED, "internal AI"));
+            handler.onEvent(created(3));
+            return snapshot(message(1));
+        });
+        when(useCase.snapshot(GRANT, 1)).thenReturn(snapshot(message(3)));
+        var agent = new ConversationWebResponses.Message("1005", "11", 5, "AGENT", "COMPLETED", "agent reply");
+        when(useCase.snapshot(GRANT, 3)).thenReturn(snapshot(agent));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+        handler.onEvent(ConversationStreamEvent.messageCreated(CONVERSATION, 1004, 4, MessageAuthorType.AI, MessageStatus.COMPLETED, "late AI"));
+        handler.onEvent(ConversationStreamEvent.messageCreated(CONVERSATION, 1005, 5, MessageAuthorType.AGENT, MessageStatus.COMPLETED, "agent reply"));
+        handler.onEvent(created(6));
+        handler.onEvent(ConversationStreamEvent.statusChanged(CONVERSATION, ConversationStatus.HUMAN_ACTIVE, 6));
+
+        List<JsonNode> frames = sent(session);
+        assertThat(frames).extracting(frame -> frame.path("type").asString())
+            .containsExactly("snapshot", "snapshot", "snapshot", "message.created", "conversation.status.changed");
+        assertThat(frames.get(1).path("afterSeq").asLong()).isOne();
+        assertThat(frames.get(1).path("messages")).extracting(node -> node.path("seq").asLong()).containsExactly(3L);
+        assertThat(frames.get(2).path("afterSeq").asLong()).isEqualTo(3);
+        assertThat(frames.get(2).path("messages").get(0).path("authorType").asString()).isEqualTo("AGENT");
+        assertThat(frames.get(3).path("message").path("seq").asLong()).isEqualTo(6);
+        assertThat(frames.toString()).doesNotContain("internal AI", "late AI", "1002", "1004");
+    }
+
+    @Test
     void resubscribeReplacesCursorAndPingAnswersPong() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenReturn(new ConversationWebResponses.StreamSnapshot(

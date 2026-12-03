@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.global.properties.SupportStreamProperties;
 import java.io.IOException;
 import java.net.URI;
@@ -155,6 +156,10 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
     /** 커밋된 이벤트 — 그 대화를 구독한 연결에만 보낸다. 구독(snapshot) 전이면 쌓아 뒀다가 snapshot 뒤에 순번으로 걸러 보낸다. */
     @EventListener
     public void onEvent(ConversationStreamEvent event) {
+        // #222 공개 전에는 로컬·Redis 양쪽에서 도착한 AI 생성 이벤트를 대기열에도 올리지 않는다.
+        if (event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED && event.authorType() == MessageAuthorType.AI) {
+            return;
+        }
         for (Map.Entry<String, Connection> entry : connections.entrySet()) {
             Connection connection = entry.getValue();
             if (connection.grant.conversationId() != event.conversationId()) {

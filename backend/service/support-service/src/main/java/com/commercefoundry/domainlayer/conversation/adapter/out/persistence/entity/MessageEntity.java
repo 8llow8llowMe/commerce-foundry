@@ -23,11 +23,15 @@ import org.springframework.data.domain.Persistable;
 @Immutable
 @Table(name = "support_message", comment = "고객 상담 메시지", uniqueConstraints = {
     @UniqueConstraint(name = "uk_support_message_conversation_id_seq", columnNames = {"conversation_id", "seq"}),
-    @UniqueConstraint(name = "uk_support_message_conversation_id_client_message_id", columnNames = {"conversation_id", "client_message_id"})
+    @UniqueConstraint(name = "uk_support_message_conversation_id_client_message_id", columnNames = {"conversation_id", "client_message_id"}),
+    @UniqueConstraint(name = "uk_support_message_conversation_id_source_customer_message_id", columnNames = {"conversation_id", "source_customer_message_id"})
 }, check = {
     @CheckConstraint(name = "ck_support_message_state", constraint = "id > 0 and conversation_id > 0 and seq > 0 and length(trim(content)) > 0 and "
+        + "((author_type = 'AI' and author_member_id is null and author_guest_session_id is null and client_message_id is null "
+        + "and source_customer_message_id is not null and source_customer_message_id > 0) or "
+        + "(author_type in ('CUSTOMER', 'AGENT') and client_message_id is not null and source_customer_message_id is null and "
         + "((author_member_id is not null and author_member_id > 0 and author_guest_session_id is null) or "
-        + "(author_member_id is null and author_guest_session_id is not null and author_guest_session_id > 0))"),
+        + "(author_member_id is null and author_guest_session_id is not null and author_guest_session_id > 0))))"),
     // 상담원 메시지(#471 A3)의 작성자는 상담원 회원 아이디다 — 비회원 세션으로 쓸 수 없다
     @CheckConstraint(name = "ck_support_message_agent_author", constraint = "author_type <> 'AGENT' or author_member_id is not null")
 })
@@ -60,8 +64,11 @@ public class MessageEntity extends BaseEntity implements Persistable<Long> {
     @Column(nullable = false, length = 20, comment = "메시지 완료 상태")
     private MessageStatus status;
 
-    @Column(nullable = false, length = 36, comment = "대화별 멱등 요청 키 (canonical lowercase UUID)")
+    @Column(length = 36, comment = "대화별 멱등 요청 키 (canonical lowercase UUID)")
     private String clientMessageId;
+
+    @Column(comment = "AI 답변을 생성한 같은 대화의 고객 메시지 아이디")
+    private Long sourceCustomerMessageId;
 
     @Column(nullable = false, length = 2000, comment = "NFKC 정규화 및 개인정보 마스킹된 본문")
     private String content;

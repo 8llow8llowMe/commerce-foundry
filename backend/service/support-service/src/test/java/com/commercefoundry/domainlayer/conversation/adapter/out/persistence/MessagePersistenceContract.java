@@ -11,24 +11,30 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAiMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationAiMessageInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.repository.GuestSessionRepository;
+import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionErrorCode;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
 import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
@@ -54,13 +60,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationMapperImpl.class, ConversationProcessor.class,
     ConversationInternalFacade.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class,
     GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class, MessageContentPolicy.class,
-    ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, MessagePersistenceContract.Config.class})
+    ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, ConversationAiMessageInternalFacade.class,
+    MessagePersistenceContract.Config.class})
 abstract class MessagePersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final String NEXT_KEY = "12345678-1234-1234-1234-123456789abd";
     protected static final Instant NOW = Instant.parse("2026-11-03T00:00:00Z");
     @Autowired ConversationInternalUseCase conversations;
     @Autowired ConversationMessageInternalUseCase messages;
+    @Autowired ConversationAiMessageInternalUseCase aiMessages;
+    @Autowired ConversationMessageProcessor messageProcessor;
     @Autowired ConversationRepository repository;
     @Autowired MessageRepository messageRepository;
     @Autowired ConversationRepositoryPort conversationPort;
@@ -108,6 +117,154 @@ abstract class MessagePersistenceContract {
         var stored = messageRepository.findByConversationIdAndClientMessageId(parent.id(), KEY).orElseThrow();
         assertThat(stored.getAuthorMemberId()).isEqualTo(11);
         assertThat(stored.getAuthorGuestSessionId()).isNull();
+    }
+
+    @Test
+    void aiSourceIsScopedToTheCurrentAuthorAndReplaysOnlyTheSameMaskedContent() {
+        var parent = conversations.createForMember(11, ConversationLocale.KO);
+        var other = conversations.createForMember(12, ConversationLocale.KO);
+        var source = messages.appendForMember(parent.id(), 11, KEY, "question");
+        var foreignSource = messages.appendForMember(other.id(), 12, KEY, "other question");
+
+        // 저장 후 소유자와 원문 작성자가 달라진 기존 행도 AI 요청의 원본으로 인정하지 않는다.
+        tx.executeWithoutResult(status -> {
+            messageRepository.saveAndFlush(entity(9001, parent.id(), 15, 12L, null, NEXT_KEY, "foreign author"));
+            messageRepository.saveAndFlush(MessageEntity.builder().id(9002L).conversationId(parent.id()).seq(16)
+                .authorType(MessageAuthorType.AGENT).authorMemberId(11L).status(MessageStatus.COMPLETED)
+                .clientMessageId("12345678-1234-1234-1234-123456789abe").content("agent response").build());
+        });
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 12, source.id(), null), ConversationErrorCode.NOT_FOUND);
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, foreignSource.id(), null), ConversationErrorCode.NOT_FOUND);
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, 9001, null), ConversationErrorCode.NOT_FOUND);
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, 9002, null), ConversationErrorCode.NOT_FOUND);
+        assertThat(repository.findById(parent.id()).orElseThrow().getLastSeq()).isOne();
+
+        var first = aiMessages.appendAiForMember(parent.id(), 11, source.id(), "ＡＩ synthetic@example.test");
+        var afterFirst = repository.findById(parent.id()).orElseThrow();
+        assertThat(first.seq()).isEqualTo(2);
+        assertThat(aiMessages.appendAiForMember(parent.id(), 11, source.id(), "AI synthetic@example.test")).isEqualTo(first);
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, source.id(), "different"), ConversationErrorCode.MESSAGE_CONFLICT);
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, first.id(), null), ConversationErrorCode.NOT_FOUND);
+        assertThat(repository.findById(parent.id()).orElseThrow().getVersion()).isEqualTo(afterFirst.getVersion());
+        assertThat(repository.findById(parent.id()).orElseThrow().getLastSeq()).isEqualTo(2);
+        var stored = messageRepository.findById(first.id()).orElseThrow();
+        assertThat(stored.getAuthorType()).isEqualTo(MessageAuthorType.AI);
+        assertThat(stored.getSourceCustomerMessageId()).isEqualTo(source.id());
+        assertThat(stored.getAuthorMemberId()).isNull();
+        assertThat(stored.getAuthorGuestSessionId()).isNull();
+        assertThat(stored.getClientMessageId()).isNull();
+        assertThat(stored.getContent()).startsWith("AI ").doesNotContain("synthetic@example.test");
+        assertThat(first.toString()).doesNotContain(stored.getContent());
+        assertThat(aiMessages.isAiMessageInConversation(parent.id(), first.id())).isTrue();
+        assertThat(aiMessages.isAiMessageInConversation(parent.id(), source.id())).isFalse();
+        assertThat(aiMessages.isAiMessageInConversation(other.id(), first.id())).isFalse();
+    }
+
+    @Test
+    void validGuestCanStoreButOtherAndRevokedGuestsCannotReplay() {
+        var owner = guests.issue();
+        var other = guests.issue();
+        var parent = conversations.createForGuest(owner.token(), ConversationLocale.KO);
+        var source = messages.appendForGuest(parent.id(), owner.token(), KEY, "guest question");
+
+        failure(() -> aiMessages.appendAiForGuest(parent.id(), other.token(), source.id(), null), ConversationErrorCode.NOT_FOUND);
+        var stored = aiMessages.appendAiForGuest(parent.id(), owner.token(), source.id(), "guest answer");
+        assertThat(aiMessages.appendAiForGuest(parent.id(), owner.token(), source.id(), "guest answer")).isEqualTo(stored);
+        assertThat(messages.getForGuest(parent.id(), owner.token(), 0, 10).messages()).extracting(MessageInfo::id).containsExactly(source.id());
+
+        guests.revoke(owner.id());
+        assertThatThrownBy(() -> aiMessages.appendAiForGuest(parent.id(), owner.token(), source.id(), "guest answer"))
+            .isInstanceOfSatisfying(GuestSessionException.class, error -> assertThat(error.getErrorCode()).isEqualTo(GuestSessionErrorCode.UNAVAILABLE));
+        assertThat(messageRepository.count()).isEqualTo(2);
+    }
+
+    @Test
+    void aiRowsAreFilteredBeforePageLimitsAndAreNotReplayedAfterHandoffOrAcceptance() {
+        var parent = conversations.createForMember(11, ConversationLocale.KO);
+        var first = messages.appendForMember(parent.id(), 11, KEY, "first question");
+        var firstAi = aiMessages.appendAiForMember(parent.id(), 11, first.id(), "first reply");
+        var second = messages.appendForMember(parent.id(), 11, NEXT_KEY, "second question");
+        var secondAi = aiMessages.appendAiForMember(parent.id(), 11, second.id(), "second reply");
+
+        assertThat(firstAi.seq()).isEqualTo(2);
+        assertThat(secondAi.seq()).isEqualTo(4);
+        var page = messages.getForMember(parent.id(), 11, 0, 1);
+        assertThat(page.messages()).extracting(MessageInfo::seq).containsExactly(1L);
+        assertThat(page.hasNext()).isTrue();
+        assertThat(page.nextCursor()).isOne();
+        assertThat(page.lastSeq()).isEqualTo(4);
+        var next = messages.getForMember(parent.id(), 11, page.nextCursor(), 1);
+        assertThat(next.messages()).extracting(MessageInfo::seq).containsExactly(3L);
+        assertThat(next.nextCursor()).isEqualTo(3);
+        assertThat(next.hasNext()).isFalse();
+        var tail = messages.getForMember(parent.id(), 11, next.nextCursor(), 1);
+        assertThat(tail.messages()).isEmpty();
+        assertThat(tail.hasNext()).isFalse();
+        assertThat(tail.nextCursor()).isEqualTo(3);
+        assertThat(tail.lastSeq()).isEqualTo(4);
+
+        requestHandoff(parent.id(), 11);
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, first.id(), null), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+        tx.executeWithoutResult(status -> accept(parent.id()));
+        failure(() -> aiMessages.appendAiForMember(parent.id(), 11, first.id(), "first reply"), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+        var customerAfterAcceptance = messages.getForMember(parent.id(), 11, 0, 10);
+        var adminAfterAcceptance = tx.execute(status -> messageProcessor.getForAdmin(parent.id(), 0, 10));
+        assertThat(adminAfterAcceptance.messages()).isEqualTo(customerAfterAcceptance.messages())
+            .extracting(MessageInfo::id).containsExactly(first.id(), second.id());
+        assertThat(aiMessages.isAiMessageInConversation(parent.id(), firstAi.id())).isTrue();
+        assertThat(messageRepository.count()).isEqualTo(4);
+    }
+
+    @Test
+    void aiInsertFailureRollsBackSequenceAndVersion() {
+        var parent = conversations.createForMember(11, ConversationLocale.KO);
+        // 원본은 유효하다. 불일치한 테스트 순번이 실제 INSERT를 실패시켜 대화 갱신 롤백을 검증한다.
+        tx.executeWithoutResult(status -> messageRepository.saveAndFlush(entity(9001, parent.id(), 1, 11L, null, KEY, "question")));
+        var before = repository.findById(parent.id()).orElseThrow();
+
+        assertThatThrownBy(() -> aiMessages.appendAiForMember(parent.id(), 11, 9001, "answer"))
+            .isInstanceOf(sequenceConflictType()).satisfies(failure -> {
+                if (failure instanceof ConversationException exception) {
+                    assertThat(exception.getErrorCode()).isEqualTo(ConversationErrorCode.MESSAGE_CONFLICT);
+                }
+            });
+        var after = repository.findById(parent.id()).orElseThrow();
+        assertThat(after.getLastSeq()).isZero();
+        assertThat(after.getVersion()).isEqualTo(before.getVersion());
+        assertThat(messageRepository.count()).isOne();
+    }
+
+    @Test
+    void databaseChecksSeparateAiSourceAndHumanRequestKeys() {
+        invalid(aiEntity(100, 1, 2, null).build());
+        invalid(aiEntity(100, 1, 2, 0L).build());
+        invalid(aiEntity(100, 1, 2, 90L).authorMemberId(11L).build());
+        invalid(aiEntity(100, 1, 2, 90L).authorGuestSessionId(11L).build());
+        invalid(aiEntity(100, 1, 2, 90L).clientMessageId(KEY).build());
+        invalid(aiEntity(100, 1, 2, 90L).authorType(MessageAuthorType.CUSTOMER).authorMemberId(11L).clientMessageId(KEY).build());
+        invalid(aiEntity(100, 1, 2, null).authorType(MessageAuthorType.AGENT).authorMemberId(11L).build());
+
+        tx.executeWithoutResult(status -> messageRepository.saveAndFlush(aiEntity(100, 1, 2, 90L).build()));
+        invalid(aiEntity(101, 1, 3, 90L).build());
+        tx.executeWithoutResult(status -> messageRepository.saveAndFlush(aiEntity(101, 1, 3, 91L).build()));
+        assertThat(messageRepository.count()).isEqualTo(2);
+    }
+
+    protected void requestHandoff(long conversationId, long memberId) {
+        tx.executeWithoutResult(status -> {
+            var row = conversationPort.findByIdAndMemberIdForUpdate(conversationId, memberId).orElseThrow();
+            conversationPort.saveAndFlush(row.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW).conversation());
+        });
+    }
+
+    protected void accept(long conversationId) {
+        var row = conversationPort.findById(conversationId).orElseThrow();
+        conversationPort.saveAndFlush(row.assign(99, NOW).conversation());
+    }
+
+    private MessageEntity.MessageEntityBuilder aiEntity(long id, long conversationId, long seq, Long source) {
+        return MessageEntity.builder().id(id).conversationId(conversationId).seq(seq).authorType(MessageAuthorType.AI)
+            .sourceCustomerMessageId(source).status(MessageStatus.COMPLETED).content("answer");
     }
 
     @Test

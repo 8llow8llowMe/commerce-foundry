@@ -20,6 +20,23 @@ class MessageTest {
     }
 
     @Test
+    void aiSourceAndHumanAuthorAndKeyAreMutuallyExclusive() {
+        var ai = new Message(1, 2, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "synthetic answer", 987L);
+        assertThat(ai.sourceCustomerMessageId()).isEqualTo(987L);
+        assertThat(ai.toString()).doesNotContain("synthetic answer", "987");
+        assertThatThrownBy(() -> new Message(1, 2, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "answer", null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Message(1, 2, 3, MessageAuthorType.AI, 4L, null, MessageStatus.COMPLETED, null, "answer", 987L))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Message(1, 2, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, KEY, "answer", 987L))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Message(1, 2, 3, MessageAuthorType.CUSTOMER, 4L, null, MessageStatus.COMPLETED, KEY, "answer", 987L))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Message(1, 2, 3, MessageAuthorType.AGENT, null, 4L, MessageStatus.COMPLETED, KEY, "answer"))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void sequenceOverflowCannotWrap() {
         var conversation = new Conversation(1, 2L, null, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.AI_ACTIVE, Long.MAX_VALUE, 1L);
         assertThatThrownBy(conversation::advanceSequence).isInstanceOf(ArithmeticException.class);
