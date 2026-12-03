@@ -26,6 +26,7 @@ public class MemberAdminPresenter {
             .phone(MemberMasking.maskPhone(info.phone()))
             .role(info.role())
             .createdAt(info.createdAt())
+            .withdrawnAt(info.withdrawnAt())
             .build();
     }
 }

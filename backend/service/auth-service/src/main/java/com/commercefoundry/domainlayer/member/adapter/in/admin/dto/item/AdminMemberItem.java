@@ -28,7 +28,10 @@ public record AdminMemberItem(
     MemberRole role,
 
     @Schema(description = "가입 시각 (ISO-8601 UTC)", example = "2026-10-18T03:00:00Z")
-    Instant createdAt
+    Instant createdAt,
+
+    @Schema(description = "고객 탈퇴 시각 (ISO-8601 UTC). 탈퇴하지 않은 고객과 운영자는 null", example = "2026-12-01T04:00:00Z", nullable = true)
+    Instant withdrawnAt
 ) {
 
 }
