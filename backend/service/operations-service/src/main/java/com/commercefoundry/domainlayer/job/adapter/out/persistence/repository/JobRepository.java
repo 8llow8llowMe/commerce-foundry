@@ -29,17 +29,17 @@ public interface JobRepository extends JpaRepository<JobEntity, Long> {
     /** 같은 종류 · 같은 멱등 키의 작업 — 끝난 작업의 {@code dedup_key} 도 포함한다. {@code idx_job_type_dedup_key}. */
     boolean existsByTypeAndDedupKey(String type, String dedupKey);
 
-    String REQUESTER_SCOPE = "(j.type <> :requesterOnlyType or j.requestedByMemberId = :adminMemberId)";
+    String REQUESTER_SCOPE = "(j.type not in :requesterOnlyTypes or j.requestedByMemberId = :adminMemberId)";
 
     /** 허용된 종류와 요청자 범위는 목록·count 양쪽에 적용한다. */
     @Query("select j from JobEntity j where j.type in :types and " + REQUESTER_SCOPE + " order by j.id desc")
-    Page<JobEntity> findVisiblePage(Set<String> types, String requesterOnlyType, long adminMemberId, Pageable pageable);
+    Page<JobEntity> findVisiblePage(Set<String> types, Set<String> requesterOnlyTypes, long adminMemberId, Pageable pageable);
 
     @Query("select j from JobEntity j where j.status = :status and j.type in :types and " + REQUESTER_SCOPE + " order by j.id desc")
-    Page<JobEntity> findVisiblePageByStatus(JobStatus status, Set<String> types, String requesterOnlyType, long adminMemberId, Pageable pageable);
+    Page<JobEntity> findVisiblePageByStatus(JobStatus status, Set<String> types, Set<String> requesterOnlyTypes, long adminMemberId, Pageable pageable);
 
     @Query("select j from JobEntity j where j.id = :jobId and " + REQUESTER_SCOPE)
-    Optional<JobEntity> findVisibleById(long jobId, String requesterOnlyType, long adminMemberId);
+    Optional<JobEntity> findVisibleById(long jobId, Set<String> requesterOnlyTypes, long adminMemberId);
 
     @Query("select j.resultJson from JobEntity j where j.id = :jobId and j.type = :type and j.status = :status")
     Optional<String> findResultJson(long jobId, String type, JobStatus status);

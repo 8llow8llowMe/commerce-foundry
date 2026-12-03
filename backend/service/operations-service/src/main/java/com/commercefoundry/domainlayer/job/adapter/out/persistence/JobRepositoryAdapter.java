@@ -50,14 +50,14 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
             return Page.empty(pageable);
         }
         Page<JobEntity> jobs = status == null
-            ? jobRepository.findVisiblePage(types, JobRequesterAccess.REORDER_EXPLANATION, adminMemberId, pageable)
-            : jobRepository.findVisiblePageByStatus(status, types, JobRequesterAccess.REORDER_EXPLANATION, adminMemberId, pageable);
+            ? jobRepository.findVisiblePage(types, JobRequesterAccess.REQUESTER_ONLY_TYPES, adminMemberId, pageable)
+            : jobRepository.findVisiblePageByStatus(status, types, JobRequesterAccess.REQUESTER_ONLY_TYPES, adminMemberId, pageable);
         return jobs.map(JobRepositoryAdapter::toSummary);
     }
 
     @Override
     public Optional<JobSummaryQueryResult> findVisibleSummary(long jobId, long adminMemberId) {
-        return jobRepository.findVisibleById(jobId, JobRequesterAccess.REORDER_EXPLANATION, adminMemberId)
+        return jobRepository.findVisibleById(jobId, JobRequesterAccess.REQUESTER_ONLY_TYPES, adminMemberId)
             .map(JobRepositoryAdapter::toSummary);
     }
 

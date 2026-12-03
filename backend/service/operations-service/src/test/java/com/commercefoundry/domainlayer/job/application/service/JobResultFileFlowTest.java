@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobResultFileRepository;
+import com.commercefoundry.domainlayer.job.application.command.JobAdminSearchCommand;
 import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
@@ -13,17 +14,20 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobResu
 import com.commercefoundry.domainlayer.job.application.service.processor.JobResultUploadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobResultContent;
 import com.commercefoundry.domainlayer.job.domain.model.JobResultFile;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.job.support.FakeJobResultStorage;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberRole;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,6 +63,7 @@ class JobResultFileFlowTest {
     @Autowired private JobRunProcessor run;
     @Autowired private JobResultCleanupFacade cleanup;
     @Autowired private JobResultDownloadFacade download;
+    @Autowired private JobAdminFacade admin;
     @Autowired private FakeJobResultStorage storage;
     @Autowired private MutableClock clock;
     @Autowired private PlatformTransactionManager transactionManager;
@@ -97,6 +102,42 @@ class JobResultFileFlowTest {
         assertThat(response.fileName()).isEqualTo("report.csv");
         assertThat(storage.ttl).isEqualTo(Duration.ofSeconds(60));
         assertThat(response.toString()).doesNotContain("signature", "SECRET");
+    }
+
+    @Test
+    void cafe24PreflightResultIsRequesterOnlyAndExpiresAfterOneHour() {
+        String type = JobRequesterAccess.CAFE24_PRODUCT_PREFLIGHT;
+        Job job = running(type, 7L);
+        Job otherJob = running(type, 8L);
+        var content = new JobResultContent("cafe24-product-preflight.json", "application/json",
+            "{\"inspectedRows\":1}".getBytes(StandardCharsets.UTF_8), true);
+        var staged = processor.reserve(job.id(), WORKER, 1, content);
+        assertThat(run.succeed(job.id(), WORKER, 1, null, upload.upload(staged, content))).isTrue();
+        var file = processor.downloadable(job.id());
+        assertThat(file.expiresAt()).isEqualTo(NOW.plus(Duration.ofHours(1)));
+
+        var permissions = Set.of(AdminPermission.REPORT_READ, AdminPermission.CATALOG_READ);
+        var reportOnly = Set.of(AdminPermission.REPORT_READ);
+        var search = new JobAdminSearchCommand(null, type, 0, 1);
+        var callerPage = admin.getJobs(search, 7L, permissions);
+        assertThat(callerPage.totalElements()).isOne();
+        assertThat(callerPage.contents()).extracting(item -> item.jobId()).containsExactly(Long.toString(job.id()));
+        assertThat(admin.getJobs(search, 8L, permissions).contents()).extracting(item -> item.jobId()).containsExactly(Long.toString(otherJob.id()));
+        assertThat(admin.getJobs(search, 9L, permissions).totalElements()).isZero();
+        assertThat(admin.getJobs(search, 7L, reportOnly).totalElements()).isZero();
+        assertThat(admin.getJob(job.id(), 7L, permissions).jobId()).isEqualTo(Long.toString(job.id()));
+        assertThatThrownBy(() -> admin.getJob(job.id(), 9L, permissions))
+            .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThatThrownBy(() -> download.download(job.id(), 9L, permissions))
+            .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThatThrownBy(() -> download.download(job.id(), 7L, reportOnly))
+            .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThat(download.download(job.id(), 7L, permissions).fileName()).isEqualTo("cafe24-product-preflight.json");
+        assertThat(storage.ttl).isEqualTo(Duration.ofSeconds(60));
+
+        clock.now = file.expiresAt();
+        assertThatThrownBy(() -> download.download(job.id(), 7L, permissions))
+            .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.RESULT_FILE_EXPIRED));
     }
 
     @Test
@@ -248,8 +289,12 @@ class JobResultFileFlowTest {
     }
 
     private Job running() {
+        return running("RESULT_TEST", null);
+    }
+
+    private Job running(String type, Long memberId) {
         return tx().execute(status -> {
-            var registered = jobs.insert(Job.register(IDS.incrementAndGet(), "RESULT_TEST", "{}", null, null, 0, clock.instant(), 3));
+            var registered = jobs.insert(Job.register(IDS.incrementAndGet(), type, "{}", null, memberId, 0, clock.instant(), 3));
             return jobs.update(registered.claim(WORKER, clock.instant(), Duration.ofMinutes(5)));
         });
     }
