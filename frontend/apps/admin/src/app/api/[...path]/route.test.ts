@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  PREFLIGHT_OPERATOR_HEADER,
+  PREFLIGHT_REGISTRATION_PATH,
+  PREFLIGHT_SESSION_CHANGED,
+} from '@/lib/cafe24-preflight/contract';
+import {
   LEGAL_GENERATION_OPERATOR_HEADER,
   LEGAL_GENERATION_PATH,
   LEGAL_GENERATION_SESSION_CHANGED,
@@ -300,5 +305,79 @@ describe('매출 리포트 생성 요청의 세션 일치 확인', () => {
     const { GET } = await import('./route');
     expect((await GET(request('GET'))).status).toBe(200);
     expect(upstream).toHaveBeenCalledOnce();
+  });
+});
+
+describe('상품 CSV 사전 검증의 세션 일치 확인', () => {
+  const download = '/api/v1/admin/jobs/111/result-download';
+  const key = '00000000-0000-4000-8000-000000000019';
+
+  function request(path: string, cookieId: string | null, actor?: string, origin = BASE) {
+    const headers = new Headers({ Origin: origin, 'Idempotency-Key': key });
+    if (cookieId) headers.set('Cookie', `cf_admin_at=${cookie(cookieId)}`);
+    if (actor !== undefined) headers.set(PREFLIGHT_OPERATOR_HEADER, actor);
+    return new Request(BASE + path, { method: 'POST', headers });
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream.mockReset().mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [PREFLIGHT_REGISTRATION_PATH, '200', '100'],
+    [PREFLIGHT_REGISTRATION_PATH, '100', undefined],
+    [PREFLIGHT_REGISTRATION_PATH, null, '100'],
+    [PREFLIGHT_REGISTRATION_PATH.replace('product', 'prod%75ct') + ';param=1/', '200', '100'],
+    [download, '200', '100'],
+    [download, null, '100'],
+    [download.replace('download', 'down%6coad') + '/', '200', '100'],
+  ] as const)('화면 계정이 없거나 바뀌면 %s 요청을 차단한다', async (path, cookieId, actor) => {
+    const { POST } = await import('./route');
+    const response = await POST(request(path, cookieId, actor));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      dataHeader: { resultCode: PREFLIGHT_SESSION_CHANGED },
+    });
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([PREFLIGHT_REGISTRATION_PATH, download])(
+    '세션 일치 시 %s를 중계하고 화면 계정 헤더를 제거한다',
+    async (path) => {
+      const { POST } = await import('./route');
+      const response = await POST(request(path, '100', '100'));
+      expect(response.status).toBe(200);
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(String(url)).toContain(path);
+      const forwarded = new Headers(init?.headers);
+      expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+      expect(forwarded.get('Idempotency-Key')).toBe(key);
+      expect(forwarded.has(PREFLIGHT_OPERATOR_HEADER)).toBe(false);
+      if (path === download)
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    },
+  );
+
+  it('일반 작업 결과 발급 및 기존 작업 경로에 사전 검증 계정 헤더를 요구하지 않는다', async () => {
+    const { POST } = await import('./route');
+    expect((await POST(request(download, '100'))).status).toBe(200);
+    expect((await POST(request('/api/v1/admin/jobs/111/cancel', '100', '200'))).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('사전 검증 계정이 같아도 다른 출처의 요청을 거절한다', async () => {
+    const { POST } = await import('./route');
+    const crossOrigin = request(
+      PREFLIGHT_REGISTRATION_PATH,
+      '100',
+      '100',
+      'https://foreign.example',
+    );
+    expect((await POST(crossOrigin)).status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
   });
 });

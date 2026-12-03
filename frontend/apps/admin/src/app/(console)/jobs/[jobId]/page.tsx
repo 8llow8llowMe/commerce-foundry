@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { JobDetailView } from '@/components/job/JobDetailView';
+import { getPreflightAccess } from '@/lib/cafe24-preflight/actor';
 
 export const metadata: Metadata = { title: '백그라운드 작업' };
 
@@ -9,5 +10,6 @@ export const metadata: Metadata = { title: '백그라운드 작업' };
  */
 export default async function JobPage({ params }: PageProps<'/jobs/[jobId]'>) {
   const { jobId } = await params;
-  return <JobDetailView key={jobId} jobId={jobId} />;
+  const { reader } = await getPreflightAccess();
+  return <JobDetailView key={jobId} jobId={jobId} preflightReader={reader} />;
 }

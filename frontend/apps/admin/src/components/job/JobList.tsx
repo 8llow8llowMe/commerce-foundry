@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { PREFLIGHT_JOBS_HREF, PREFLIGHT_REGISTRATION_HREF } from '@/lib/cafe24-preflight/contract';
 import { hasFilter, jobsApiPath, jobsHref, type JobQuery } from '@/lib/job/query';
 import type { JobItem } from '@/lib/job/types';
 import { JobFilters } from './JobFilters';
@@ -21,7 +22,13 @@ type Loaded =
  * 작업은 서버 이름(`typeName`), 상태는 서버 `status.name` 과 서버 안내 문구(`notice`)를 그대로 보인다(`JobTable`). 진행 상황은 상세에서 주기적으로 갱신한다 —
  * 목록은 "새로 고침" 으로만 다시 읽는다.
  */
-export function JobList({ query }: { query: JobQuery }) {
+export function JobList({
+  query,
+  preflightAccess,
+}: {
+  query: JobQuery;
+  preflightAccess?: { reader: string | null; registrar: string | null };
+}) {
   const path = jobsApiPath(query);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [tick, setTick] = useState(0);
@@ -60,6 +67,22 @@ export function JobList({ query }: { query: JobQuery }) {
           {refreshing ? '불러오는 중…' : '새로 고침'}
         </Button>
       </div>
+
+      {preflightAccess?.reader && (
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          {preflightAccess.registrar && (
+            <Link
+              href={PREFLIGHT_REGISTRATION_HREF}
+              className="rounded-md bg-primary px-3 py-2 font-medium text-primary-fg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-primary"
+            >
+              상품 CSV 사전 검증 등록
+            </Link>
+          )}
+          <Link href={PREFLIGHT_JOBS_HREF} className="underline underline-offset-4">
+            내 사전 검증 작업
+          </Link>
+        </div>
+      )}
 
       <JobFilters key={jobsHref(query)} query={query} />
 

@@ -4,8 +4,10 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { PreflightJobResult } from '@/components/cafe24-preflight/PreflightJobResult';
 import { SalesReportJobResult } from '@/components/sales-report/SalesReportJobResult';
 import { LOAD_FAILED } from '@/lib/api-errors';
+import { PREFLIGHT_TYPE } from '@/lib/cafe24-preflight/contract';
 import { isActiveJob, JOB_NOT_FOUND_TEXT, POLL_FAILED_NOTICE } from '@/lib/job/detail';
 import { createJobDetailController } from '@/lib/job/detail-controller';
 import { trackedJobs } from '@/lib/job/tracked-jobs';
@@ -19,7 +21,13 @@ import { JobFields } from './JobFields';
  * 취소에 성공하면 응답 본문(상태 · 서버 안내 · cancellable)이 곧 결과라 따로 안내하지 않고, 실패만 안내한다.
  * 페이지가 `key={jobId}` 로 붙여 작업마다 새 컨트롤러다. 실행 중인 작업은 상단 바 작업 진행 표시(`JobTray`)에 더한다.
  */
-export function JobDetailView({ jobId }: { jobId: string }) {
+export function JobDetailView({
+  jobId,
+  preflightReader,
+}: {
+  jobId: string;
+  preflightReader?: string | null;
+}) {
   const [controller] = useState(() => createJobDetailController(jobId));
   const { view, pollFailed, cancelling, cancelError } = useSyncExternalStore(
     controller.subscribe,
@@ -85,6 +93,16 @@ export function JobDetailView({ jobId }: { jobId: string }) {
           />
           <JobFields job={view.job} />
           <SalesReportJobResult jobId={jobId} job={view.job} />
+          {preflightReader &&
+            view.job.jobId === jobId &&
+            view.job.type === PREFLIGHT_TYPE &&
+            view.job.status.code === 'SUCCEEDED' && (
+              <PreflightJobResult
+                key={preflightReader}
+                jobId={jobId}
+                operatorId={preflightReader}
+              />
+            )}
         </>
       )}
     </div>
