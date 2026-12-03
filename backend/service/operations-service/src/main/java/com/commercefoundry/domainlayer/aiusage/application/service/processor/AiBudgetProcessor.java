@@ -63,7 +63,7 @@ public class AiBudgetProcessor {
      * @throws IllegalStateException 월 한도 · 단가 설정이 없다
      */
     @Transactional
-    public ReserveAttempt tryReserve(AiUsageReserveCommand command, Instant now) {
+    public ReserveAttempt tryReserve(AiUsageReserveCommand command, String ownerService, Instant now) {
         long limitMicros = limitMicros();
         String period = AiBudgetPeriod.of(now, budget.zone()).value();
         AiPriceQuote quote = priceTable.quote(command.provider(), command.requestedModel());
@@ -80,7 +80,7 @@ public class AiBudgetProcessor {
         if (aiUsageMonthRepositoryPort.reserve(period, estimateMicros, limitMicros, now)) {
             AiUsageCall call = AiUsageCall.pending(
                 snowflakeIdGenerator.generateId(), new AiBudgetPeriod(period), command.feature(), command.promptVersion(), command.callerRef(),
-                command.requestedModel(), command.structured(), command.imageCount(), command.inputChars(), estimateMicros, quote, now, command.provider()
+                command.requestedModel(), command.structured(), command.imageCount(), command.inputChars(), estimateMicros, quote, now, command.provider(), ownerService
             );
             aiUsageCallRepositoryPort.insert(call);
             return ReserveAttempt.reserved(new AiUsageReservation(call.id(), period, estimateMicros));
@@ -110,9 +110,9 @@ public class AiBudgetProcessor {
      * <p>응답을 받은 결과(COMPLETED · UNUSABLE)는 답한 모델(없으면 요청한 모델)의 단가로 실측 비용을 계산한다. 나머지는 단가가 필요 없다.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public AiUsageSettleResult settle(AiUsageSettleCommand command, Instant now) {
+    public AiUsageSettleResult settle(AiUsageSettleCommand command, String ownerService, Instant now) {
         Optional<AiUsageCall> found = aiUsageCallRepositoryPort.findById(command.callId());
-        if (found.isEmpty() || !found.get().status().isPending()) {
+        if (found.isEmpty() || !found.get().status().isPending() || !found.get().effectiveOwnerService().equals(ownerService)) {
             return AiUsageSettleResult.notApplied();
         }
         AiUsageCall call = found.get();
@@ -122,7 +122,7 @@ public class AiBudgetProcessor {
         AiUsageCall closed = call.settle(
             command.outcome(), command.usage(), command.model(), actualQuote, command.reason(), command.httpStatus(), command.messageId(), command.elapsedMs(), now
         );
-        if (!aiUsageCallRepositoryPort.closeIfPending(closed)) {
+        if (!aiUsageCallRepositoryPort.closeIfPending(closed, ownerService)) {
             return AiUsageSettleResult.notApplied();
         }
         String period = closed.period().value();

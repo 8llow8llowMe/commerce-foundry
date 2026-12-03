@@ -28,7 +28,7 @@ import org.springframework.transaction.TransactionException;
  * <p>트랜잭션을 걸지 않는다 — 예약은 시도마다, 정산은 한 번 Processor 가 자기 트랜잭션을 연다({@code architecture-guide.md} §3 Facade 트랜잭션 예외).
  * 요청 스레드라 인터럽트 플래그를 다루지 않는다(그 처리는 in-process {@code AiUsageMeterFacade#settle} 에만 있다).
  *
- * <p>로그에는 호출 서비스 · 기능 이름 · 원장 호출 아이디 · 금액(micro-USD) · 오류 코드 · 예외 타입만 남긴다. 예외 메시지 · 원인은 싣지 않는다 — SQL · 값이 실릴 수 있다.
+ * <p>로그에는 호출 서비스 · 허용된 기능 이름 · 상태 · 금액(micro-USD) · 예외 타입만 남긴다. 예외 메시지 · 원인은 싣지 않는다 — SQL · 값이 실릴 수 있다.
  * 요청에는 원문(프롬프트 · 응답 본문)이 없다 — 글자 수 · 장수 · 토큰 수뿐이다.
  */
 @Slf4j
@@ -49,12 +49,12 @@ public class AiUsageInternalFacade implements AiUsageInternalUseCase {
         String callerService = command.callerService();
         AiUsageReserveCommand reservation = command.reservation();
         if (!aiUsageInternalProperties.allows(callerService, reservation.feature())) {
-            log.warn("ai usage internal reserve denied — feature not allowed. callerService={}, feature={}", callerService, reservation.feature());
+            log.warn("ai usage internal reserve denied — feature not allowed. callerService={}", callerService);
             throw new AiUsageException(AiUsageErrorCode.FEATURE_NOT_ALLOWED);
         }
         AiUsageReservation reserved;
         try {
-            reserved = aiUsageMeterProcessor.reserve(reservation);
+            reserved = aiUsageMeterProcessor.reserve(reservation, callerService);
         } catch (AiBudgetExceededException exception) {
             logBudgetRejected(callerService, reservation.feature(), exception);
             throw exception;
@@ -66,22 +66,20 @@ public class AiUsageInternalFacade implements AiUsageInternalUseCase {
     }
 
     /**
-     * 정산은 허용 목록을 보지 않는다 — 예약이 돌려준 원장 호출 아이디로만 닫는다. v1 은 그 아이디를 이 호출자가 예약했는지도 보지 않는다(호출자 범위 검사 생략,
-     * {@link AiUsageInternalUseCase}). 없거나 이미 닫힌 호출이면 {@code applied=false} 로 200 이다.
+     * 예약 기능이 비활성화된 뒤에도 해당 서비스를 소유자로 기록한 PENDING 호출은 정산한다.
+     * 누락·기종결·소유 불일치에는 모두 {@code applied=false} 로 200을 반환한다.
      */
     @Override
-    public AiUsageSettlementResponse settle(AiUsageSettleCommand command) {
+    public AiUsageSettlementResponse settle(String callerService, AiUsageSettleCommand command) {
         AiUsageSettleResult result;
         try {
-            result = aiUsageMeterProcessor.settle(command);
+            result = aiUsageMeterProcessor.settle(command, callerService);
         } catch (DataAccessException | TransactionException | IllegalStateException exception) {
-            log.warn("ai usage internal settle failed, reservation will be swept. callId={}, status={}, error={}",
-                command.callId(), command.outcome(), exception.getClass().getName());
+            log.warn("ai usage internal settle failed, reservation will be swept. callerService={}, status={}, error={}",
+                callerService, command.outcome(), exception.getClass().getName());
             throw new AiUsageException(AiUsageErrorCode.LEDGER_UNAVAILABLE);
         }
-        if (!result.applied()) {
-            log.debug("ai usage internal settle not applied (already closed). callId={}", command.callId());
-        } else if (result.alert() != null) {
+        if (result.alert() != null) {
             logBudgetCrossed(result.alert());
         }
         return aiUsageInternalPresenter.settlement(result);

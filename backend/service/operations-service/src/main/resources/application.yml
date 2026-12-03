@@ -429,8 +429,8 @@ operations:
       max-batches-per-run: 20
     internal:
       # 원장 internal API(POST /internal/v1/ai-usage/reservations, #222 A1) — 호출 서비스 ID → 원장 예약을 허용할 기능 이름(ai-core AiRequest.feature) 목록.
-      # WIP에서는 예약과 정산이 등록되지 않는다. 예약 소유권 검증을 구현하고 두 경로를 등록한 뒤에만 이 설정을 사용한다.
-      # 등록 후 빈 목록이면 support-service의 모든 예약이 거절된다. 운영 기능을 연결할 때 허용 기능 이름을 쉼표로 적는다.
+      # 빈 목록이면 support-service의 모든 예약이 거절된다. 운영 기능을 연결할 때 허용 기능 이름을 쉼표로 적는다.
+      # 허용 목록을 변경해도 이미 만들어진 예약은 같은 소유 서비스가 정산할 수 있다.
       # 켜기 전에 위 budget.monthly-usd · pricing 이 있어야 한다 — 비어 있으면 예약이 503 AI_USAGE_501 이다(AiMeteringReadinessConfig 는 operations 의 ai.enabled 만 본다)
       allowed-features:
         support-service: ""

@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.entity;
 
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPricedBy;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.persistence.entity.BaseEntity;
 import jakarta.persistence.CheckConstraint;
@@ -81,6 +82,10 @@ public class AiUsageCallEntity extends BaseEntity implements Persistable<Long> {
 
     @Column(name = "provider", length = 32, comment = "예약 시 선택한 AI Provider (anthropic/openai). null은 미기록 — 모델 이름으로 추정하지 않음")
     private String provider;
+
+    @Column(name = "owner_service", length = AiUsageCall.OWNER_SERVICE_MAX_LENGTH, updatable = false,
+        comment = "예약을 소유한 서비스 ID. 기존 null 행은 로컬 계량만 정산 가능")
+    private String ownerService;
 
     @Column(name = "model", length = 64, comment = "답한 모델 ID. 응답이 없으면 요청한 모델, PENDING · ABANDONED 면 null")
     private String model;

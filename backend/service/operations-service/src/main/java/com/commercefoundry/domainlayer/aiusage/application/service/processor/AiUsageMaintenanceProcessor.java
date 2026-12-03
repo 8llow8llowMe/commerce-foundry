@@ -27,7 +27,7 @@ public class AiUsageMaintenanceProcessor {
     /**
      * 멈춘 PENDING 한 배치를 닫는다. 호출자의 트랜잭션 안에서 돈다.
      *
-     * <p>건마다 "아직 PENDING 일 때만" 조건부 UPDATE 다 — 같은 순간 도착한 정산 · 다른 인스턴스의 회수와 겹쳐도 한 쪽만 닫는다. 그 영향 행 수가 곧 "내가 닫았다" 의
+     * <p>건마다 조회한 소유 서비스의 PENDING 호출만 닫는 조건부 UPDATE 다 — 같은 순간 도착한 정산 · 다른 인스턴스의 회수와 겹쳐도 한 쪽만 닫는다. 그 영향 행 수가 곧 "내가 닫았다" 의
      * 증거라 in 절 한 문장으로 묶지 않는다(묶으면 어느 행을 닫았는지 몰라 월 카운터를 얼마 옮길지 정할 수 없다). 멈춘 예약은 예외 상황이라 배치가 작다.
      * 월 카운터는 월별로 합쳐 한 번씩 옮긴다 — 월 이름 순서로 잡아 인스턴스 간 교착을 피한다. 예상치를 그대로 비용으로 남기므로 예약 누계는 그대로다.
      *
@@ -43,7 +43,7 @@ public class AiUsageMaintenanceProcessor {
         int abandoned = 0;
         for (AiUsageCall call : stale) {
             AiUsageCall closed = call.abandon(now);
-            if (!aiUsageCallRepositoryPort.closeIfPending(closed)) {
+            if (!aiUsageCallRepositoryPort.closeIfPending(closed, call.effectiveOwnerService())) {
                 continue;
             }
             abandoned++;
