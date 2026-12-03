@@ -19,6 +19,9 @@ import org.springframework.test.context.TestPropertySource;
  * 원장 예약은 테스트용 월 한도와 기능 허용 목록을 사용한다.
  */
 @TestPropertySource(properties = {
+    // 테스트 설정으로 분리된 컨텍스트가 공용 H2 스키마를 삭제하지 않도록 DB 이름을 분리한다.
+    "spring.datasource.url=jdbc:h2:mem:operations-ai-usage-security;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1;"
+        + "INIT=CREATE SCHEMA IF NOT EXISTS operations",
     "operations.ai.budget.monthly-usd=1",
     "operations.ai.internal.allowed-features.support-service=support-chat"
 })
