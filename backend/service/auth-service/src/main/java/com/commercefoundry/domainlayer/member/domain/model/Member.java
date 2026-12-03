@@ -49,7 +49,6 @@ public record Member(
     /** 국내 휴대폰 번호 — 숫자만 10~11자리. 해외 번호는 영문 스토어 회원가입 이슈에서 넓힌다. */
     private static final Pattern PHONE_DIGITS = Pattern.compile("01[0-9]{8,9}");
     private static final Pattern PHONE_SEPARATORS = Pattern.compile("[\\s-]");
-    private static final Pattern TRAILING_DOTS = Pattern.compile("\\.+$");
 
     public Member {
         Objects.requireNonNull(email, "email");
@@ -327,7 +326,11 @@ public record Member(
         if (at < 0) {
             return false;
         }
-        String domain = TRAILING_DOTS.matcher(canonical.substring(at + 1)).replaceAll("");
+        int domainEnd = canonical.length();
+        while (domainEnd > at + 1 && canonical.charAt(domainEnd - 1) == '.') {
+            domainEnd--;
+        }
+        String domain = canonical.substring(at + 1, domainEnd);
         return domain.equals(WITHDRAWN_EMAIL_DOMAIN) || domain.endsWith("." + WITHDRAWN_EMAIL_DOMAIN);
     }
 
