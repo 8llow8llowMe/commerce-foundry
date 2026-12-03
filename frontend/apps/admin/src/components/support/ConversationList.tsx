@@ -3,14 +3,17 @@
 import { apiFetch, type PageResponse } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import {
+  CONVERSATION_WAIT_PRESETS,
   conversationHref,
   conversationListHref,
   conversationListPath,
+  isConversationWaitPreset,
   type ConversationQuery,
   type ConversationSummary,
 } from '@/lib/support/conversations';
@@ -23,6 +26,7 @@ type LoadResult =
 const WAIT_DISPLAY_INTERVAL_MS = 30_000;
 
 export function ConversationList({ query }: { query: ConversationQuery }) {
+  const router = useRouter();
   const path = conversationListPath(query);
   const [result, setResult] = useState<{ path: string; refresh: number; value: LoadResult } | null>(
     null,
@@ -49,18 +53,40 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
 
   const current = result?.path === path && result.refresh === refresh ? result.value : null;
   const active = query.status === 'HUMAN_ACTIVE';
+  const wait = active ? undefined : query.wait;
+
+  function selectWait(value: string) {
+    const filter = isConversationWaitPreset(value)
+      ? { preset: value, asOf: new Date().toISOString() }
+      : undefined;
+    router.push(conversationListHref({ ...query, page: 0, wait: filter }));
+  }
+
+  function refreshList() {
+    if (wait) {
+      const asOf = new Date().toISOString();
+      if (asOf !== wait.asOf || query.page !== 0) {
+        router.replace(conversationListHref({ ...query, page: 0, wait: { ...wait, asOf } }));
+        return;
+      }
+    }
+    setRefresh((n) => n + 1);
+  }
 
   return (
     <div className="flex max-w-6xl flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">상담 인박스</h1>
-        <Button variant="secondary" disabled={!current} onClick={() => setRefresh((n) => n + 1)}>
+        <Button variant="secondary" disabled={!current} onClick={refreshList}>
           새로고침
         </Button>
       </div>
 
       <nav aria-label="상담 상태" className="flex flex-wrap gap-2">
-        <FilterLink selected={!active} query={{ status: 'WAITING_AGENT', mine: false, page: 0 }}>
+        <FilterLink
+          selected={!active}
+          query={{ status: 'WAITING_AGENT', mine: false, page: 0, wait }}
+        >
           수락 대기
         </FilterLink>
         <FilterLink selected={active} query={{ status: 'HUMAN_ACTIVE', mine: false, page: 0 }}>
@@ -76,6 +102,30 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
             내 담당
           </FilterLink>
         </nav>
+      )}
+      {!active && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <label className="flex items-center gap-2 font-medium">
+            대기 시간
+            <select
+              value={wait?.preset ?? ''}
+              onChange={(event) => selectWait(event.currentTarget.value)}
+              className="h-10 rounded-md border border-border bg-bg px-3"
+            >
+              <option value="">전체</option>
+              {Object.entries(CONVERSATION_WAIT_PRESETS).map(([value, { label }]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {wait && current?.kind === 'ready' && (
+            <p className="text-muted-fg">
+              조회 기준 <time dateTime={wait.asOf}>{formatDateTime(wait.asOf)}</time>
+            </p>
+          )}
+        </div>
       )}
 
       {!current && (
@@ -140,7 +190,11 @@ function ConversationResults({
   if (data.contents.length === 0) {
     return (
       <p className="text-sm text-muted-fg">
-        {data.page > 0 ? '이 페이지에는 상담이 없습니다. ' : '조건에 맞는 상담이 없습니다.'}
+        {data.page > 0
+          ? '이 페이지에는 상담이 없습니다. '
+          : query.wait
+            ? '선택한 대기 시간에 해당하는 상담이 없습니다.'
+            : '조건에 맞는 상담이 없습니다.'}
         {data.page > 0 && (
           <Link href={conversationListHref({ ...query, page: 0 })} className="underline">
             첫 페이지로

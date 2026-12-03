@@ -16,6 +16,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.respons
 import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
@@ -53,6 +54,7 @@ import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -144,6 +146,62 @@ abstract class ConversationAdminPersistenceContract {
         assertThat(list(ConversationStatus.HUMAN_ACTIVE, true, ADMIN, 0, 20).contents()).extracting(summary -> summary.id())
             .containsExactly(Long.toString(older));
         assertThat(list(ConversationStatus.HUMAN_ACTIVE, false, ADMIN, 0, 20).contents()).hasSize(2);
+    }
+
+    @Test
+    void waitWindowFiltersBeforePaginationAndPreservesTheTotalOnEveryPage() {
+        Instant oldest = NOW.minus(15, ChronoUnit.MINUTES);
+        Instant latest = NOW.minus(5, ChronoUnit.MINUTES);
+        waiting(11, oldest.minus(1, ChronoUnit.MICROS));
+        waiting(12, oldest);
+        long first = waiting(13, oldest.plus(1, ChronoUnit.MICROS));
+        long tiedFirst = waiting(14, NOW.minus(10, ChronoUnit.MINUTES));
+        long tiedSecond = waiting(15, NOW.minus(10, ChronoUnit.MINUTES));
+        long nearLatest = waiting(16, latest.minus(1, ChronoUnit.MICROS));
+        long last = waiting(17, latest);
+        waiting(18, latest.plus(1, ChronoUnit.MICROS));
+        long active = waiting(19, latest);
+        setHandoff(active, ConversationStatus.HUMAN_ACTIVE, ADMIN, latest);
+
+        var window = new HandoffRequestedWindow(oldest, latest);
+        var firstPage = admin.list(new ConversationAdminQuery(null, false, 0, 2, window), ADMIN);
+        assertThat(firstPage.contents()).extracting(ConversationAdminResponses.Summary::id)
+            .containsExactly(Long.toString(first), Long.toString(tiedFirst));
+        assertThat(firstPage.totalElements()).isEqualTo(5);
+        assertThat(firstPage.totalPages()).isEqualTo(3);
+
+        when(clock.instant()).thenReturn(NOW.plus(1, ChronoUnit.HOURS));
+        var secondPage = admin.list(new ConversationAdminQuery(null, false, 1, 2, window), ADMIN);
+        assertThat(secondPage.contents()).extracting(ConversationAdminResponses.Summary::id)
+            .containsExactly(Long.toString(tiedSecond), Long.toString(nearLatest));
+        assertThat(secondPage.totalElements()).isEqualTo(5);
+
+        var lastPage = admin.list(new ConversationAdminQuery(null, false, 2, 2, window), ADMIN);
+        assertThat(lastPage.contents()).extracting(ConversationAdminResponses.Summary::id).containsExactly(Long.toString(last));
+        assertThat(lastPage.totalElements()).isEqualTo(5);
+
+        var outOfRange = admin.list(new ConversationAdminQuery(null, false, 3, 2, window), ADMIN);
+        assertThat(outOfRange.contents()).isEmpty();
+        assertThat(outOfRange.totalElements()).isEqualTo(5);
+        assertThat(outOfRange.totalPages()).isEqualTo(3);
+    }
+
+    @Test
+    void minimumOnlyWaitWindowExcludesUnknownAndFutureRequestsAndKeepsTheAssigneeFilter() {
+        long older = waiting(11, NOW.minus(30, ChronoUnit.MINUTES));
+        long atAsOf = waiting(12, NOW);
+        waiting(13, NOW.plus(1, ChronoUnit.MICROS));
+        waiting(14, null);
+        var noMaximum = new HandoffRequestedWindow(null, NOW);
+
+        var queue = admin.list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 20, noMaximum), ADMIN);
+        assertThat(queue.contents()).extracting(ConversationAdminResponses.Summary::id).containsExactly(Long.toString(older), Long.toString(atAsOf));
+        assertThat(queue.totalElements()).isEqualTo(2);
+        assertThat(list(ConversationStatus.WAITING_AGENT, false, ADMIN, 0, 20).totalElements()).isEqualTo(4);
+
+        var mine = admin.list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, true, 0, 20, noMaximum), ADMIN);
+        assertThat(mine.contents()).isEmpty();
+        assertThat(mine.totalElements()).isZero();
     }
 
     @Test
@@ -371,7 +429,7 @@ abstract class ConversationAdminPersistenceContract {
     }
 
     private PageResponse<ConversationAdminResponses.Summary> list(ConversationStatus status, boolean mine, long actor, int page, int size) {
-        return admin.list(new ConversationAdminQuery(status, mine, page, size), actor);
+        return admin.list(new ConversationAdminQuery(status, mine, page, size, null), actor);
     }
 
     private ConversationAdminResponses.Detail changeStatus(long id, ConversationStatus target, long actor) {
@@ -390,7 +448,8 @@ abstract class ConversationAdminPersistenceContract {
             var current = repository.findById(id).orElseThrow();
             repository.saveAndFlush(ConversationEntity.builder().id(id).memberId(current.getMemberId()).guestSessionId(current.getGuestSessionId())
                 .locale(current.getLocale()).channel(current.getChannel()).status(state).lastSeq(current.getLastSeq()).version(current.getVersion())
-                .assigneeMemberId(assignee).handoffReason(HandoffReason.CUSTOMER_REQUEST).handoffRequestedAt(requestedAt).build());
+                .assigneeMemberId(assignee).handoffReason(requestedAt == null ? null : HandoffReason.CUSTOMER_REQUEST)
+                .handoffRequestedAt(requestedAt).build());
         });
     }
 

@@ -82,8 +82,8 @@ class ConversationAdminFacadeTest {
 
     @Test
     void listDefaultsToWaitingQueueAndMineFiltersByActor() {
-        when(processor.list(any(), any(), eq(0), eq(20))).thenReturn(new PageImpl<>(List.of(WAITING), PageRequest.of(0, 20), 1));
-        var page = facade.list(new ConversationAdminQuery(null, false, 0, 20), ACTOR);
+        when(processor.list(any(), any(), eq(0), eq(20), any())).thenReturn(new PageImpl<>(List.of(WAITING), PageRequest.of(0, 20), 1));
+        var page = facade.list(new ConversationAdminQuery(null, false, 0, 20, null), ACTOR);
         assertThat(page.contents()).singleElement().satisfies(summary -> {
             assertThat(summary.id()).isEqualTo("101");
             assertThat(summary.status().code()).isEqualTo("WAITING_AGENT");
@@ -94,9 +94,9 @@ class ConversationAdminFacadeTest {
             assertThat(summary.handoffReason().code()).isEqualTo("CUSTOMER_REQUEST");
             assertThat(summary.messageCount()).isEqualTo(2);
         });
-        verify(processor).list(ConversationStatus.WAITING_AGENT, null, 0, 20);
-        facade.list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 0, 20), ACTOR);
-        verify(processor).list(ConversationStatus.HUMAN_ACTIVE, ACTOR, 0, 20);
+        verify(processor).list(ConversationStatus.WAITING_AGENT, null, 0, 20, null);
+        facade.list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 0, 20, null), ACTOR);
+        verify(processor).list(ConversationStatus.HUMAN_ACTIVE, ACTOR, 0, 20, null);
     }
 
     @Test

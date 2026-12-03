@@ -43,7 +43,7 @@ public class ConversationAdminController {
     private final ConversationAdminUseCase useCase;
 
     @Operation(summary = "상담 대화 목록", description = "상태별 대화를 상담원 연결 요청이 오래된 순으로 보여준다. 상태를 고르지 않으면 상담원 대기 중인 대화다. "
-        + "assignee=ME 면 내가 맡은 대화만 보여준다.")
+        + "assignee=ME 면 내가 맡은 대화만 보여준다. 상담원 대기 상태에서 대기 시간 범위와 기준 시각을 지정할 수 있다.")
     @PreAuthorize(AdminAuthority.CS_READ)
     @GetMapping
     public ResponseEntity<Response<PageResponse<ConversationAdminResponses.Summary>>> list(
