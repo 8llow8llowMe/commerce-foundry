@@ -101,6 +101,11 @@ public class CategoryProcessor {
         return paths;
     }
 
+    /** 공개 루트와 SHOP 검색에 포함되는 숨김 자손까지 읽는다. 응답 공개 여부는 자손별로 따로 판정한다. */
+    public List<CategoryNode> getShopAvailabilityRoots() {
+        return loadTree().allRoots().stream().filter(node -> node.category().visible()).toList();
+    }
+
     /** 어드민 트리 — 숨긴 카테고리와 그 하위도 담는다 ({@link CategoryTree#allRoots()}). */
     public List<CategoryNode> getAdminTree() {
         return loadTree().allRoots();

@@ -2,10 +2,12 @@ package com.commercefoundry.domainlayer.product.application.port.out;
 
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
+import com.commercefoundry.domainlayer.product.application.port.out.query.DirectCategoryAvailability;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -13,6 +15,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Slice;
 
 public interface ProductRepositoryPort {
+
+    List<DirectCategoryAvailability> findDirectCategoryAvailability(Collection<Long> categoryIds, CurrencyCode currency);
 
     /** 고객에게 보이는 상품 목록. 판매 종료 상품도 포함한다 — 숨김 · 삭제 상품만 뺀다. 카테고리 조건이 빈 집합이면 쿼리 없이 빈 Slice 다. */
     Slice<ProductListQueryResult> searchVisible(ProductSearchCriteria criteria);

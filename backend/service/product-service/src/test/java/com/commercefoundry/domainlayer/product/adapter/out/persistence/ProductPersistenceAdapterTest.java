@@ -7,7 +7,17 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductCategoryEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductCustomOrderFieldEntity;
+import com.commercefoundry.domainlayer.category.adapter.out.persistence.CategoryRepositoryAdapter;
+import com.commercefoundry.domainlayer.category.adapter.out.persistence.repository.CategoryRepository;
+import com.commercefoundry.domainlayer.category.application.mapper.CategoryMapperImpl;
+import com.commercefoundry.domainlayer.category.application.service.processor.CategoryProcessor;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
+import com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode;
+import com.commercefoundry.domainlayer.product.application.exception.ProductException;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.response.CategoryAvailabilityResponse;
+import com.commercefoundry.domainlayer.product.adapter.in.web.presenter.CategoryAvailabilityPresenter;
+import com.commercefoundry.domainlayer.product.application.service.CategoryAvailabilityFacade;
+import com.commercefoundry.domainlayer.product.application.service.processor.CategoryAvailabilityProcessor;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductImageEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductOptionGroupEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductOptionValueEntity;
@@ -55,8 +65,11 @@ import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.LongStream;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -142,6 +155,9 @@ class ProductPersistenceAdapterTest {
 
     @Autowired
     private ProductRepository factRepository;
+
+    @Autowired
+    private CategoryRepository categoryRepository;
 
     @Test
     @DisplayName("온보딩 사실: 구매 가능한 노출 상품만 storeReady, 본인 최초 시각은 미삭제 등록 상품만 계산")
@@ -246,6 +262,94 @@ class ProductPersistenceAdapterTest {
                 new BigDecimal("50.00"), new BigDecimal("150.00"), new BigDecimal("0.50"), 1),
             customOrderField(5002L, 102L, "memo", CustomOrderInputType.TEXT, false, null, new BigDecimal("200"), null, 0)
         );
+    }
+
+    @Test
+    @DisplayName("시장별 진열 판정은 품절·빠진 재고·판매 종료·삭제·숨김을 빼고 크기와 무관하게 한 번에 조회한다")
+    void directCategoryAvailability() {
+        sql("insert into product.category (id, parent_id, name, display_order, visible, created_at, updated_at)"
+            + " values (10, null, '부모', 0, true, now(), now()),"
+            + " (11, 10, '자손', 1, false, now(), now()), (12, null, '빈 카테고리', 2, true, now(), now())");
+        entityManager.flush();
+
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(10L, 11L, 12L), KRW))
+            .extracting("categoryId").containsExactly(10L);
+
+        // 재고는 두 번째 SKU에 있지만 가격 통화는 첫 번째 SKU만 맞는다.
+        sql("update product.sku set additional_price_currency = 'USD' where id = 1005");
+        persistAll(stock(1005L, false, 0L));
+        entityManager.flush();
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(11L), KRW))
+            .singleElement().extracting("hasInvalidPrice").isEqualTo(true);
+
+        // 정상 SKU가 하나 생겨도 같은 범위 안의 가격 무결성 오류는 전달한다.
+        sql("update product.stock set available_quantity = 1 where sku_id = 1004");
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(11L), KRW))
+            .singleElement().extracting("hasInvalidPrice").isEqualTo(true);
+
+        sql("update product.sku set additional_price_currency = 'KRW' where id = 1005");
+        sql("update product.product set sale_price_amount = 9223372036854775807 where id = 103");
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(11L), KRW))
+            .singleElement().extracting("hasInvalidPrice").isEqualTo(true);
+
+        sql("update product.product set sale_price_amount = 0 where id = 103");
+        sql("update product.stock set available_quantity = 0 where sku_id = 1004");
+        persistAll(displayedIn(9091L, 103L, 10L));
+        entityManager.flush();
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(10L, 11L, 12L), KRW))
+            .extracting("categoryId").containsExactlyInAnyOrder(10L, 11L);
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(11L), KRW))
+            .singleElement().extracting("hasInvalidPrice").isEqualTo(false);
+
+        // 공개 부모의 적격 상품은 숨김 자손 진열에서만 온다.
+        sql("delete from product.product_category where category_id = 10 and product_id in (101, 103)");
+        sql("insert into product.category (id, parent_id, name, display_order, visible, created_at, updated_at)"
+            + " values (13, 11, '숨김 아래 공개', 0, true, now(), now()), (14, null, '숨김 루트', 0, false, now(), now())");
+        persistAll(displayedIn(9092L, 103L, 13L), displayedIn(9093L, 101L, 14L));
+        entityManager.flush();
+        CategoryAvailabilityFacade facade = new CategoryAvailabilityFacade(
+            new CategoryProcessor(new CategoryRepositoryAdapter(categoryRepository, new CategoryMapperImpl()), null),
+            new CategoryAvailabilityProcessor(productRepositoryPort), new CategoryAvailabilityPresenter()
+        );
+        assertThat(facade.getAvailability("KR")).containsExactly(new CategoryAvailabilityResponse("10", true), new CategoryAvailabilityResponse("12", false));
+        sql("update product.sku set additional_price_currency = 'USD' where id = 1005");
+        assertThatThrownBy(() -> facade.getAvailability("KR")).isInstanceOfSatisfying(ProductException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(ProductErrorCode.CATEGORY_AVAILABILITY_PRICE_INVALID));
+        sql("update product.sku set additional_price_currency = 'KRW' where id = 1005");
+
+        sql("update product.product set sale_price_currency = 'USD' where id = 103");
+        sql("update product.sku set additional_price_currency = 'USD' where product_id = 103");
+        assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(11L), KRW)).isEmpty();
+        assertThat(facade.getAvailability("KR")).containsExactly(new CategoryAvailabilityResponse("10", false), new CategoryAvailabilityResponse("12", false));
+        persistAll(displayedIn(9094L, 101L, 10L));
+        entityManager.flush();
+
+        sql("insert into product.category (id, name, display_order, visible, created_at, updated_at)"
+            + " select id, '합성 카테고리 ' || id, 0, true, now(), now() from generate_series(1000, 1199) id");
+        var statistics = entityManager.getEntityManager().getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        boolean wasEnabled = statistics.isStatisticsEnabled();
+        statistics.setStatisticsEnabled(true);
+        try {
+            long before = statistics.getPrepareStatementCount();
+            assertThat(productRepositoryPort.findDirectCategoryAvailability(List.of(10L), KRW)).hasSize(1);
+            assertThat(statistics.getPrepareStatementCount() - before).isEqualTo(1);
+
+            List<Long> expanded = new ArrayList<>(LongStream.range(1000, 1200).boxed().toList());
+            expanded.add(10L);
+            before = statistics.getPrepareStatementCount();
+            assertThat(productRepositoryPort.findDirectCategoryAvailability(expanded, KRW)).hasSize(1);
+            assertThat(statistics.getPrepareStatementCount() - before).isEqualTo(1);
+
+            before = statistics.getPrepareStatementCount();
+            assertThat(facade.getAvailability("KR")).hasSize(202).contains(new CategoryAvailabilityResponse("10", true));
+            assertThat(statistics.getPrepareStatementCount() - before).isEqualTo(2);
+        } finally {
+            statistics.setStatisticsEnabled(wasEnabled);
+        }
+    }
+
+    private void sql(String statement) {
+        entityManager.getEntityManager().createNativeQuery(statement).executeUpdate();
     }
 
     @Test

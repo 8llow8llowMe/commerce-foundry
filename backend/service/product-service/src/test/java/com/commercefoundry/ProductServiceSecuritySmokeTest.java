@@ -15,6 +15,7 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.ResourceServerSmokeTestSupport;
 import com.commercefoundry.security.support.TestTokens;
 import java.util.Map;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -39,11 +40,23 @@ class ProductServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/api/v1/categories", "/api/v1/products", "/api/v1/products?categoryId=1&sortType=PRICE_ASC", "/api/v1/displays/main", "/api/v1/looks"})
+    @ValueSource(strings = {"/api/v1/categories", "/api/v1/categories/availability?market=KR", "/api/v1/products", "/api/v1/products?categoryId=1&sortType=PRICE_ASC", "/api/v1/displays/main", "/api/v1/looks"})
     @DisplayName("공개 조회 API 는 익명 · 회원 모두 200 이다 (permitAll)")
     void publicCatalogIsOpen(String path) throws Exception {
         assertThat(perform(get(path)).getStatus()).as("익명 " + path).isEqualTo(200);
         assertThat(perform(get(path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER))).getStatus()).as("회원 " + path).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("시장 파라미터 누락과 미지원은 익명에게도 오류를 제공한다")
+    void categoryAvailabilityMarketErrors() throws Exception {
+        var missing = perform(get("/api/v1/categories/availability"));
+        assertThat(missing.getStatus()).isEqualTo(400);
+        var error = JsonPath.parse(missing.getContentAsString());
+        assertThat(error.read("$.dataHeader.resultCode", String.class)).isEqualTo("PRODUCT_199");
+        assertThat(error.read("$.dataHeader.fieldErrors[0].field", String.class)).isEqualTo("market");
+        assertEnvelope(perform(get("/api/v1/categories/availability").param("market", "US")), 400,
+            "PRODUCT_007", "지원하는 카테고리 판매 시장은 KR입니다.");
     }
 
     @Test
