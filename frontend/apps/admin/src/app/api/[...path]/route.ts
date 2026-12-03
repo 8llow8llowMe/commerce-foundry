@@ -4,6 +4,11 @@ import { authCookies } from '@/lib/auth-cookies';
 import { memberIdOfToken } from '@/lib/auth/session-member';
 import { bffOptions } from '@/lib/bff-options';
 import {
+  PREFLIGHT_OPERATOR_HEADER,
+  PREFLIGHT_SESSION_CHANGED,
+  preflightPostKind,
+} from '@/lib/cafe24-preflight/contract';
+import {
   LEGAL_GENERATION_OPERATOR_HEADER,
   LEGAL_GENERATION_PATH,
   LEGAL_GENERATION_SESSION_CHANGED,
@@ -27,7 +32,13 @@ const proxy = createProxyHandler(bffOptions);
 async function handler(request: Request) {
   const { pathname } = new URL(request.url);
   const supportRead = isConversationDetailRead(request.method, pathname);
-  const guard = sessionGuard(request, pathname);
+  const preflight = preflightPostKind(request.method, pathname);
+  const preflightDownload =
+    preflight === 'download' && request.headers.has(PREFLIGHT_OPERATOR_HEADER);
+  const guard =
+    preflight === 'registration' || preflightDownload
+      ? { header: PREFLIGHT_OPERATOR_HEADER, code: PREFLIGHT_SESSION_CHANGED }
+      : sessionGuard(request, pathname);
   if (guard) {
     const token = readCookie(request.headers.get('cookie'), authCookies.accessName);
     const operatorId = memberIdOfToken(token);
@@ -35,12 +46,14 @@ async function handler(request: Request) {
     if (!operatorId || operatorId !== request.headers.get(guard.header)) {
       return Response.json(errorEnvelope(guard.code, '현재 로그인 계정을 확인해 주세요.'), {
         status: 401,
-        headers: { 'Cache-Control': supportRead ? 'private, no-store' : 'no-store' },
+        headers: {
+          'Cache-Control': supportRead || preflightDownload ? 'private, no-store' : 'no-store',
+        },
       });
     }
   }
   const response = await proxy(request);
-  if (supportRead) {
+  if (supportRead || preflightDownload) {
     response.headers.set('Cache-Control', 'private, no-store');
   }
   return response;
