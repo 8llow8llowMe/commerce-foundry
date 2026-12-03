@@ -4,7 +4,7 @@ packages:
 
 # 공유 의존성 버전은 여기 한 곳에만 적는다. 패키지는 "catalog:" 로 참조한다.
 catalog:
-  next: 16.4.2
+  next: 16.4.5
   react: 19.3.1
   react-dom: 19.3.1
   typescript: 6.0.3
