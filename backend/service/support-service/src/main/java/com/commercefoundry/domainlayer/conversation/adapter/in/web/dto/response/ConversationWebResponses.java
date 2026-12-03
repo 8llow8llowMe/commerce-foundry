@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
@@ -73,6 +74,64 @@ public final class ConversationWebResponses {
         @Override
         public String toString() {
             return "Message[id=" + id + ", conversationId=" + conversationId + ", seq=" + seq + "]";
+        }
+    }
+
+    /** POST만 확장한다. 기존 고객 메시지 필드는 유지하고 FAQ를 요청한 경우에만 선택 필드가 생긴다. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record AppendedMessage(
+        @Schema(description = "저장했거나 재생한 고객 메시지 아이디")
+        String id,
+
+        @Schema(description = "대화 아이디")
+        String conversationId,
+
+        @Schema(description = "메시지 순번")
+        long seq,
+
+        @Schema(description = "메시지를 보낸 작성자 코드", allowableValues = {"CUSTOMER"})
+        String authorType,
+
+        @Schema(description = "메시지 완료 상태", allowableValues = {"COMPLETED"})
+        String status,
+
+        @Schema(description = "저장된 마스킹 본문")
+        String content,
+
+        @Schema(description = "현재 AI 상담에서 확인된 게시 FAQ 답변. 그 외에는 생략한다")
+        FaqAnswer faqAnswer,
+
+        @Schema(description = "FAQ 답변을 확인하지 못한 AI 상담에서의 고정 안내. 그 외에는 생략한다")
+        String faqNotice
+    ) {
+        @Override
+        public String toString() {
+            return "AppendedMessage[id=" + id + ", conversationId=" + conversationId + ", seq=" + seq + "]";
+        }
+    }
+
+    public record FaqAnswer(
+        @Schema(description = "AI 답변 아이디")
+        String id,
+
+        @Schema(description = "답변의 대화 내 순번")
+        long seq,
+
+        @Schema(description = "원본 고객 메시지 아이디")
+        String sourceCustomerMessageId,
+
+        @Schema(description = "게시 FAQ에서 저장된 마스킹 본문")
+        String content,
+
+        @Schema(description = "근거 문서 아이디")
+        String documentId,
+
+        @Schema(description = "근거 문서 리비전 번호")
+        int revisionNumber
+    ) {
+        @Override
+        public String toString() {
+            return "FaqAnswer[id=" + id + ", seq=" + seq + "]";
         }
     }
 

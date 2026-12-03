@@ -140,14 +140,14 @@ PostgreSQL 17 전용 검증은 양방향 비회원 조회·폐기 잠금 경합�
 기존 대화에 대한 공개 진입은 Controller → ConversationWebUseCase → ConversationWebFacade → 기존 Processor → Presenter다.
 WebFacade는 InternalUseCase/Facade를 호출하지 않는다. 회원·비회원 분기는 검증된 JWT memberId의 존재로 정하고
 회원일 때 guest 헤더는 무시한다. 비회원 인증 잠금을 유지하기 위해 Facade의 짧은 쓰기 트랜잭션 안에서
-GuestSessionProcessor.resolveForUpdate → Conversation/MessageProcessor 순서로 조합한다. 외부 I/O는 없다.
+GuestSessionProcessor.resolveForUpdate → Conversation/MessageProcessor 순서로 조합한다. 게시 FAQ 선택에 필요한 외부 I/O는 메시지 커밋 뒤의 별도 단계에서 실행한다.
 
 | 메서드·경로 | 입력 | 성공 dataBody |
 |---|---|---|
 | POST /api/v1/support/conversations (#470 B2b-2) | 인증 헤더, {locale: KO\|EN} | id(String), locale, channel, status, lastSeq |
 | GET /api/v1/support/conversations/{id} | 인증 헤더 | id(String), locale, channel, status, lastSeq |
 | GET /api/v1/support/conversations/{id}/messages | cursor=0, size=20 기본 | messages, hasNext, nextCursor, lastSeq |
-| POST /api/v1/support/conversations/{id}/messages | Idempotency-Key, {content} | id(String), conversationId(String), seq, authorType, status, content |
+| POST /api/v1/support/conversations/{id}/messages | Idempotency-Key, {content, includeFaqAnswer?} | id(String), conversationId(String), seq, authorType, status, content, 선택 faqAnswer 또는 faqNotice |
 
 모두 Response 봉투와 Cache-Control: no-store를 사용한다. POST 신규·동일 키 재생은 모두 200이며
 저장된 마스킹 본문만 반환한다. 소문자 canonical UUID, 본문 2000 UTF-16 상한·NUL 거절·소유 우선 검증은
@@ -187,6 +187,23 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 명칭 변경·삭제는 계약 변경이고, 새 작성자·상태는 후속 API 계약과 FE 처리를 함께 확장한다.
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
 서비스에 닿지 않은 401·429·503에도 같은 계약을 적용하며 다른 서비스 경로의 캐시 정책은 바꾸지 않는다.
+
+## 게시 FAQ 응답과 사용량 원장 (#222)
+
+- 기존 메시지 POST에 `includeFaqAnswer: true`를 넣으면 게시 FAQ 답변 또는 현재 언어의 고정 안내를 요청한다. `support.ai.enabled` 기본값은 false다.
+  답변은 별도 `faqAnswer`에 id(String), seq, sourceCustomerMessageId(String), content, documentId(String), revisionNumber를 돌려준다.
+  고객 메시지 필드와 Cache-Control은 기존 계약을 따른다. GET·어드민·WebSocket은 CUSTOMER와 AGENT 메시지만 조회하고 전달한다.
+- 회원·비회원 소유 확인과 고객 메시지 저장이 먼저 커밋된다. 새 저장만 원장 예약과 모델 선택을 시도한다.
+  동일 키는 FAQ 근거가 있는 기존 답변만 현재 AI 상담과 원본 귀속 아래 재생한다. 최초 비옵트인·실패·기능 끔으로 저장된 같은 키는 재호출 없이 고객 메시지를 돌려준다.
+- 원본 고객 메시지의 마스킹된 본문과 대화 언어를 사용한다. 후보는 같은 언어에 게시되어 승인·유효 조건을 충족하는 사이즈 또는 소재 FAQ다.
+  NFKC, 공백 및 대소문자를 정리한 질문과 제목 전체가 정확히 일치하는 문서 한 건만 선택한다. 후보가 100건을 넘거나 일치 후보가 여러 건이면 고정 안내를 쓴다.
+  모델에는 저장 가능한 답안을 확인한 뒤 게시 제목만 전달한다. 모델의 선택을 받은 후 서버가 게시된 리비전에서 본문을 다시 읽어 기존 마스킹 정책으로 저장하고, 근거를 붙여 반환한다.
+- 원장과 모델 호출 중에는 DB 트랜잭션과 대화 잠금을 해제한다. 저장과 안내 직전에는 비회원 자격·대화 소유·원본·현재 AI 상태 및 메시지 직후의 대화 버전을 확인한다.
+  지식 후보 유일성은 조회 스냅숏에 따르며, 선택한 문서는 공유 잠금 아래 현재 게시 포인터·승인·유효기간을 다시 확인한다.
+  최종 판정보다 먼저 수락·취소·후속 메시지가 커밋돼 대화 상태나 버전이 바뀐 턴은 생략한다.
+- `support-faq` 호출은 operations 원장에 사용량을 예약하고 동일 호출 아이디로 정산한다. 예산 거절·예약 오류·근거 부족은 허용 상태에서만 안전 안내로 이어진다.
+  정산 오류가 발생하면 모델 결과를 보존하고, 미정산 예약은 operations의 기존 회수 절차로 정리한다.
+  실제 모델 전송은 ai-core의 단일 전송 경로를 지원하는 구성에 한정한다. 현재 지원되는 공급자는 OpenAI이며 Anthropic 단일 전송은 후속 범위다.
 
 ## 실시간 연결 (#470 PR-1a · PR-1b)
 

@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.knowledge.application.command.KnowledgeSearchCommand;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSearchInfo;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.in.KnowledgeSearchUseCase;
@@ -20,6 +21,7 @@ import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class KnowledgeSearchFacadeTest {
@@ -38,6 +40,18 @@ class KnowledgeSearchFacadeTest {
         verify(processor).search(command, NOW);
         assertThat(KnowledgeSearchCommand.class.getRecordComponents()).extracting(java.lang.reflect.RecordComponent::getName)
             .containsExactly("question", "locale", "category", "topN");
+    }
+
+    @Test
+    void exactFaqFailsClosedWhenTheSentinelShowsFurtherCandidates() {
+        KnowledgeRepositoryPort port = mock(KnowledgeRepositoryPort.class);
+        KnowledgeProcessor processor = new KnowledgeProcessor(port, mock(SnowflakeIdGenerator.class));
+        var limitReached = IntStream.rangeClosed(1, 101)
+            .mapToObj(id -> new KnowledgeFaqEvidence(id, 1, id == 1 ? "Ｆit guide" : "Other title " + id)).toList();
+        when(port.findPublishedFaqTitles(KnowledgeLocale.EN, NOW, 101)).thenReturn(limitReached, limitReached.subList(0, 100));
+
+        assertThat(processor.exactFaq("fit guide", KnowledgeLocale.EN, NOW)).isEmpty();
+        assertThat(processor.exactFaq("fit guide", KnowledgeLocale.EN, NOW)).contains(limitReached.getFirst());
     }
 
     @Test

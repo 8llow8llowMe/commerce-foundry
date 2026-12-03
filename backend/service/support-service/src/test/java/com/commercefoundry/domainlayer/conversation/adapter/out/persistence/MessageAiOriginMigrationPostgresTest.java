@@ -66,6 +66,38 @@ class MessageAiOriginMigrationPostgresTest {
         assertThatThrownBy(() -> insertWithOrigin(jdbc, 26, "AGENT", 103L, null, AGENT_KEY, null))
             .isInstanceOf(DataIntegrityViolationException.class)
             .hasMessageContaining("uk_support_message_conversation_id_client_message_id");
+
+        new ResourceDatabasePopulator(new ClassPathResource("ddl/support-message-faq-evidence.sql")).execute(database);
+        assertThat(jdbc.queryForObject("""
+            select count(*) from support.support_message where knowledge_document_id is null and knowledge_revision_number is null
+            """, Long.class)).isEqualTo(5L);
+        assertThat(jdbc.queryForList("""
+            select id, author_type, author_member_id, author_guest_session_id, client_message_id, content
+            from support.support_message where author_type <> 'AI' order by id
+            """)).isEqualTo(original);
+
+        insertFaqEvidence(jdbc, 30, "AI", null, null, null, 13L, 91L, 1);
+        assertThat(jdbc.queryForObject("select knowledge_document_id from support.support_message where id = 30", Long.class)).isEqualTo(91L);
+        assertThat(jdbc.queryForObject("select knowledge_revision_number from support.support_message where id = 30", Integer.class)).isEqualTo(1);
+        assertThatThrownBy(() -> insertFaqEvidence(jdbc, 31, "AI", null, null, null, 14L, 91L, null))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_faq_evidence");
+        assertThatThrownBy(() -> insertFaqEvidence(jdbc, 32, "AI", null, null, null, 15L, null, 1))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_faq_evidence");
+        assertThatThrownBy(() -> insertFaqEvidence(jdbc, 33, "AI", null, null, null, 16L, 91L, 0))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_faq_evidence");
+        assertThatThrownBy(() -> insertFaqEvidence(jdbc, 34, "CUSTOMER", 101L, null, "00000000-0000-0000-0000-000000000004", null, 91L, 1))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_faq_evidence");
+    }
+
+    private static void insertFaqEvidence(
+        JdbcTemplate jdbc, long id, String author, Long member, Long guest, String key, Long source, Long document, Integer revision
+    ) {
+        jdbc.update("""
+            insert into support.support_message
+              (id, conversation_id, seq, author_type, author_member_id, author_guest_session_id, status, client_message_id, content,
+               created_at, updated_at, source_customer_message_id, knowledge_document_id, knowledge_revision_number)
+            values (?, 1, ?, ?, ?, ?, 'COMPLETED', ?, '합성 답변', current_timestamp, current_timestamp, ?, ?, ?)
+            """, id, id, author, member, guest, key, source, document, revision);
     }
 
     private static void insertLegacy(JdbcTemplate jdbc, long id, String author, Long member, Long guest, String key) {

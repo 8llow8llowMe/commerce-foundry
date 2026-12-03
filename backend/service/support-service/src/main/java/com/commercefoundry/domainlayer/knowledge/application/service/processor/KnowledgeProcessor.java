@@ -5,18 +5,24 @@ import com.commercefoundry.domainlayer.knowledge.application.command.KnowledgeSe
 import com.commercefoundry.domainlayer.knowledge.application.exception.KnowledgeErrorCode;
 import com.commercefoundry.domainlayer.knowledge.application.exception.KnowledgeException;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeAdminInfo;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSearchInfo;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSummaryInfo;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.KnowledgeRepositoryPort;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeDocument;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeRevision;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeStatus;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.text.Normalizer;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.Objects;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
@@ -30,11 +36,47 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Transactional
 public class KnowledgeProcessor {
+    private static final int FAQ_SEARCH_LIMIT = 100;
+    private static final int FAQ_TITLE_LENGTH_LIMIT = 200;
 
     private final KnowledgeRepositoryPort repository;
     private final SnowflakeIdGenerator idGenerator;
 
     // One SELECT joins the current pointer and revision in the database statement snapshot.
+    @Transactional(readOnly = true)
+    public Optional<KnowledgeFaqEvidence> exactFaq(String question, KnowledgeLocale locale, Instant cutoff) {
+        if (question == null || question.length() > FAQ_TITLE_LENGTH_LIMIT || locale == null) {
+            return Optional.empty();
+        }
+        String normalized = normalizeFaqTitle(question);
+        if (normalized.isEmpty() || normalized.length() > FAQ_TITLE_LENGTH_LIMIT) {
+            return Optional.empty();
+        }
+        // 검색 결과에서 빠진 동치 제목이 없는 경우에만 유일 일치로 판단한다.
+        List<KnowledgeFaqEvidence> candidates = repository.findPublishedFaqTitles(locale, cutoff, FAQ_SEARCH_LIMIT + 1);
+        if (candidates.size() > FAQ_SEARCH_LIMIT) {
+            return Optional.empty();
+        }
+        List<KnowledgeFaqEvidence> exact = candidates.stream()
+            .filter(candidate -> normalizeFaqTitle(candidate.title()).equals(normalized)).limit(2).toList();
+        return exact.size() == 1 ? Optional.of(exact.getFirst()) : Optional.empty();
+    }
+
+    public Optional<String> lockCurrentFaqBody(long documentId, int revisionNumber, KnowledgeLocale locale, Clock clock) {
+        return repository.lockPublishedDocument(documentId)
+            .filter(document -> document.type() == KnowledgeType.FAQ && document.locale() == locale
+                && Objects.equals(document.publishedRevision(), revisionNumber))
+            .flatMap(document -> repository.findRevision(documentId, revisionNumber))
+            .filter(revision -> revision.status() == KnowledgeStatus.PUBLISHED && revision.approvedBy() != null && revision.approvedAt() != null
+                && revision.content().effectiveAt(clock.instant())
+                && (revision.content().category() == KnowledgeCategory.SIZE || revision.content().category() == KnowledgeCategory.MATERIAL))
+            .map(revision -> revision.content().body());
+    }
+
+    private static String normalizeFaqTitle(String title) {
+        return Normalizer.normalize(title, Normalizer.Form.NFKC).replaceAll("(?U)\\s+", " ").strip().toLowerCase(Locale.ROOT);
+    }
+
     @Transactional(readOnly = true)
     public List<KnowledgeSearchInfo> search(KnowledgeSearchCommand command, Instant cutoff) {
         var criteria = KnowledgeSearchCriteria.from(command);

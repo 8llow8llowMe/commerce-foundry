@@ -4,7 +4,8 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.application.command.ConversationOpenCommand;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
-import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResult;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
@@ -12,8 +13,12 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @RequiredArgsConstructor
@@ -25,6 +30,8 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     private final GuestSessionProcessor guests;
     private final ConversationWebPresenter presenter;
     private final ConversationStreamProcessor streams;
+    private final PlatformTransactionManager transactions;
+    private final ObjectProvider<ConversationFaqTurnFacade> faqTurns;
 
     // 비회원은 자격 행을 잠그고 열린 대화를 찾으므로 같은 세션의 동시 요청은 줄을 선다. 회원은 잠글 행이 없어 유니크가 패자를 409 SUPPORT_016 으로 막는다
     @Override
@@ -49,10 +56,27 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     // 실시간 연결(#470 PR-1a)에는 커밋 뒤에만 나간다 — 롤백되면 나가지 않는다. 같은 키 재생도 같은 순번이라 받는 쪽이 거른다
     @Override
     public ConversationWebResponses.Message append(long conversationId, Long memberId, String guestToken, String key, String content) {
-        MessageInfo message = memberId != null ? messages.appendForMember(conversationId, memberId, key, content)
-            : messages.appendForGuest(conversationId, guests.resolveForUpdate(guestToken), key, content);
-        streams.publishAfterCommit(ConversationStreamProcessor.messageCreated(message));
-        return presenter.message(message);
+        return presenter.message(writeCustomerMessage(conversationId, memberId, guestToken, key, content).message());
+    }
+
+    /** 고객 메시지와 기존 WS 이벤트부터 커밋하고, 그 밖에서 선택 요청에만 FAQ를 시도한다. */
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public ConversationWebResponses.AppendedMessage appendWithFaq(
+        long conversationId, Long memberId, String guestToken, String key, String content, boolean includeFaqAnswer
+    ) {
+        MessageAppendInfo write = new TransactionTemplate(transactions)
+            .execute(status -> writeCustomerMessage(conversationId, memberId, guestToken, key, content));
+        ConversationFaqTurnFacade faq = includeFaqAnswer ? faqTurns.getIfAvailable() : null;
+        FaqTurnResult result = faq == null ? FaqTurnResult.NONE : faq.answer(conversationId, memberId, guestToken, write);
+        return presenter.appendedMessage(write.message(), result);
+    }
+
+    private MessageAppendInfo writeCustomerMessage(long conversationId, Long memberId, String guestToken, String key, String content) {
+        MessageAppendInfo write = memberId != null ? messages.appendTrackedForMember(conversationId, memberId, key, content)
+            : messages.appendTrackedForGuest(conversationId, guests.resolveForUpdate(guestToken), key, content);
+        streams.publishAfterCommit(ConversationStreamProcessor.messageCreated(write.message()));
+        return write;
     }
 
     // 잠금 순서는 메시지 쓰기와 같다: 비회원 자격 → 대화 행. 전이 저장과 전이 기록은 이 트랜잭션 하나로 함께 커밋 · 롤백된다.

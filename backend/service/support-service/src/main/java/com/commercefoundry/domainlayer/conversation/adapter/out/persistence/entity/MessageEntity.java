@@ -33,7 +33,10 @@ import org.springframework.data.domain.Persistable;
         + "((author_member_id is not null and author_member_id > 0 and author_guest_session_id is null) or "
         + "(author_member_id is null and author_guest_session_id is not null and author_guest_session_id > 0))))"),
     // 상담원 메시지(#471 A3)의 작성자는 상담원 회원 아이디다 — 비회원 세션으로 쓸 수 없다
-    @CheckConstraint(name = "ck_support_message_agent_author", constraint = "author_type <> 'AGENT' or author_member_id is not null")
+    @CheckConstraint(name = "ck_support_message_agent_author", constraint = "author_type <> 'AGENT' or author_member_id is not null"),
+    @CheckConstraint(name = "ck_support_message_faq_evidence", constraint = "(knowledge_document_id is null and knowledge_revision_number is null) or "
+        + "(author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 "
+        + "and knowledge_revision_number is not null and knowledge_revision_number > 0)")
 })
 @Getter
 @Builder
@@ -69,6 +72,12 @@ public class MessageEntity extends BaseEntity implements Persistable<Long> {
 
     @Column(comment = "AI 답변을 생성한 같은 대화의 고객 메시지 아이디")
     private Long sourceCustomerMessageId;
+
+    @Column(comment = "FAQ 답변 근거 문서 아이디 (knowledge_document.id 참조값)")
+    private Long knowledgeDocumentId;
+
+    @Column(comment = "FAQ 답변 근거 문서 리비전 번호")
+    private Integer knowledgeRevisionNumber;
 
     @Column(nullable = false, length = 2000, comment = "NFKC 정규화 및 개인정보 마스킹된 본문")
     private String content;

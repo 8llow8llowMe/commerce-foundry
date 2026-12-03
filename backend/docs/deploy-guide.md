@@ -621,6 +621,19 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **롤백** — 앱만 되돌리면 새 칸 · 테이블은 남아도 옛 앱이 읽지 않는다(옛 매퍼는 새 칸을 모른다). 다만 그사이 WAITING_AGENT 가 된 대화는 옛 앱에서 비회원 쓰기가 다시 막힌다.
   DDL 은 되돌리지 않는다.
 
+### 게시 FAQ 응답 배포 (#222)
+
+- 기존 `support.support_message`가 있는 환경은 support-service 기동 전에
+  `service/support-service/src/test/resources/ddl/support-message-faq-evidence.sql`을 UTF-8로 적용한다.
+  이 증분의 선행 조건은 #999의 AI 원본 DDL 적용이다. 신규 환경은 `ddl/support-schema.sql`을 사용한다.
+  기능이 꺼져 있어도 기존 메시지 ORM 조회가 새 근거 칸을 읽으므로 앱을 먼저 기동하면 기존 상담이 실패한다.
+- 기존 사람 행과 저장 전용 AI 행의 근거 두 칸은 NULL을 유지한다. 새 FAQ 답변은 같은 AI 행에 양수 문서 아이디와 리비전 번호를 함께 기록한다.
+  앱을 되돌릴 때에는 기존 행·감사 이력과 호환되는 추가 칸을 유지할 수 있다.
+- `SUPPORT_AI_ENABLED`와 support-service의 `AI_ENABLED`는 기본 false다. 표준 support-service Compose 배포는 이번 변경으로 두 플래그와 공급자 설정을 컨테이너에 전달하지 않는다.
+  실제 활성화는 Compose 환경 변수 전달을 추가하는 별도 배포 변경에서 다룬다. 그때 `AI_PROVIDER=openai`의 단일 전송 경로와 Vault 자격,
+  operations의 `operations.ai.internal.allowed-features.support-service` 내 `support-faq` 허용, 월 한도·모델 단가·서비스 간 인증을 확인한다.
+  모델 설정이 꺼져 있거나 선택한 공급자가 단일 전송을 지원하지 않으면 안전 안내로 끝난다.
+
 ### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)
 
 - **DDL 없음.** Redis 키 `support:ws-ticket:*`(60초) · 채널 `support:events:conversation` 만 쓴다.
