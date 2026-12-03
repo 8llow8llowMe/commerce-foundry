@@ -1,15 +1,19 @@
 package com.commercefoundry.domainlayer.job.domain.model;
 
-/** 기존 종류의 관리 범위를 보존하고 재주문 설명 작업만 최초 요청자로 제한한다. */
+import java.util.Set;
+
+/** 목록·상세·다운로드·취소에서 최초 요청자로 접근을 제한하는 작업 종류. */
 public final class JobRequesterAccess {
 
     public static final String REORDER_EXPLANATION = "REORDER_EXPLANATION";
+    public static final String CAFE24_PRODUCT_PREFLIGHT = "CAFE24_PRODUCT_PREFLIGHT";
+    public static final Set<String> REQUESTER_ONLY_TYPES = Set.of(REORDER_EXPLANATION, CAFE24_PRODUCT_PREFLIGHT);
 
     private JobRequesterAccess() {
     }
 
     public static boolean isVisibleTo(String type, Long requestedByMemberId, Long adminMemberId) {
-        return !REORDER_EXPLANATION.equals(type)
+        return type == null || !REQUESTER_ONLY_TYPES.contains(type)
             || requestedByMemberId != null && requestedByMemberId.equals(adminMemberId);
     }
 }

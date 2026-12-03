@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobResultContent;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
@@ -21,7 +22,7 @@ import tools.jackson.databind.SerializationFeature;
 @RequiredArgsConstructor
 public class Cafe24ProductPreflightJobProcessor implements JobHandler {
 
-    public static final String TYPE = "CAFE24_PRODUCT_PREFLIGHT";
+    public static final String TYPE = JobRequesterAccess.CAFE24_PRODUCT_PREFLIGHT;
     private static final int MAX_ROWS = 1_000;
     private static final Cafe24ProductColumns SYNTHETIC_V1 =
         new Cafe24ProductColumns("productCode", "name", "salePrice", "listPrice", "weight", WeightUnit.GRAM, "hsCode");
