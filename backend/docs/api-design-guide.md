@@ -875,6 +875,12 @@ GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,update
 `en`, `en-US`, `en-GB` 등 en 계열은 영어 `name`/`description`, 한국어 · 미지원 언어 · 헤더 없음은 기존 한국어다.
 JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유지한다. 상품 문구에 영문 저장 값이 없어 한국어로 폴백해도 상태 표시는 요청 언어를 따른다.
 
+**고객 상품 목록 검색어 (#981)**
+
+공개 `GET /api/v1/products`의 선택적 `keyword`는 요청 원문 기준 100자까지 받는다. 앞뒤 공백을 제거한 뒤 비었거나 생략하면 전체 목록 조건을 사용한다. 100자를 넘으면 기존 오류 봉투로 HTTP 400 `PRODUCT_139`를 반환한다.
+
+검색은 `Accept-Language`와 무관하게 국문명과 영문명 중 하나에 대소문자를 무시한 부분 일치를 적용한다. `%`와 `_`는 일반 문자로 검색한다. 표시 언어는 기존 `Accept-Language` 규칙을 따르고, 숨김·삭제 상품 제외, 카테고리·하위 카테고리, 정렬과 `SliceResponse` 규약은 그대로 적용한다. 일치하는 상품이 없으면 빈 Slice를 반환한다. 스토어프론트 검색 화면(#896)은 목록 요청에 `keyword`를 전달하고 같은 상품 목록 응답을 사용한다.
+
 **전시 · 룩 · 사이즈표 표시 언어 (#20)** — 고객 메인 전시(`GET /api/v1/displays/main`), 룩 목록 · 상세 · 상품별 룩(`GET /api/v1/looks` · `/looks/{lookId}` · `/products/{productId}/looks`),
 상품 사이즈표(`GET /api/v1/products/{productId}/size-chart`)도 같은 `Accept-Language` 규칙을 따르고 `Vary: Accept-Language` 를 싣는다(공개 캐시가 언어를 섞지 않게).
 상품 카드의 이름 · `saleStatus` 는 상품 목록과 같은 값이고, 섹션 유형 `sectionType` · 사이즈표 `baseUnit` · `displayUnit` metadata 도 요청 언어다(code 는 그대로).
