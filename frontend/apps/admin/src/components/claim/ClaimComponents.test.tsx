@@ -81,6 +81,21 @@ describe('ClaimTable', () => {
   });
 });
 
+it('서버가 이미 결제사 환불을 확인하면 경로 대신 중복 확인을 안내한다', () => {
+  const html = renderToStaticMarkup(
+    <ClaimDetailView
+      claim={detail({
+        refundConfirmation: {
+          outcome: { code: 'ALREADY_REFUNDED', name: '이미 환불됨', description: '' },
+          channel: null,
+        },
+      })}
+    />,
+  );
+  expect(html).toContain('결제사에서 이미 환불된 건입니다');
+  expect(html).not.toContain('확정된 환불 경로');
+});
+
 describe('ClaimDetailView', () => {
   it('주문 링크 · 항목별 수량 · 사유 name 을 보이고 처리 버튼은 두지 않는다', () => {
     const html = renderToStaticMarkup(<ClaimDetailView claim={detail()} />);
@@ -316,7 +331,9 @@ describe('ClaimDecisions · 마지막 운영자 결정', () => {
     );
     expect(html).toContain('>환불 완료로 확정</button>');
     expect(html).toContain('>취소 거절</button>');
-    expect(html).toContain('결제 확인 화면에서 이 건이 실제로 환불됐는지 확인한 뒤 고르세요');
+    expect(html).toContain(
+      '결제사 관리 화면과 송금 내역에서 이 건의 환불 여부를 확인한 뒤 고르세요',
+    );
     // 대표가 아니면 안내 문구 대신 대표 전용 안내만 있다
     const manager = decisions(
       cancellation({ refundConfirmable: true, cancellationRejectable: true }),

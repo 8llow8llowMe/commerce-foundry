@@ -10,6 +10,8 @@ import {
   DECISION_LABEL,
   DECISION_OWNER_ONLY,
   DECISION_REASON_MAX,
+  REFUND_CHANNEL_REQUIRED,
+  REFUND_CONFIRMATION_REVIEW,
   showsDecisionChoiceHint,
   decisionActions,
   decisionFailure,
@@ -19,22 +21,26 @@ import {
   normalizeDecisionReason,
   type DecisionKind,
 } from '@/lib/claim/decision';
-import type { ClaimDetail } from '@/lib/claim/types';
+import type { ClaimDetail, ManualRefundChannel } from '@/lib/claim/types';
+
+const REFUND_CHANNEL_OPTIONS = [
+  { value: 'PG', label: '결제사 관리 화면에서 환불' },
+  { value: 'OFF_PG', label: '결제사 밖에서 환불 (계좌 송금 등)' },
+] as const;
 
 type Notice = { tone: 'info' | 'error'; message: string };
 
 /**
- * 확인 단계 설명 — 결제사를 부르지 않는다는 것을 먼저 말한다. 실제 환불 확인 · 재취소 금지의 대상은 PG 상점관리자(결제사 콘솔)이고,
- * 우리 어드민 화면은 "결제 확인 화면" 으로만 부른다(`backend/docs/payment-guide.md` 수동 환불 확정 절).
- * 확정은 같은 커밋에서 주문을 정리하고 커밋 뒤 재고 복원으로 이어지며, 종결만 원격 호출이 없다. 결제 후 취소 · 승인된 반품에 같은 문구를 쓴다.
+ * 운영자가 실제 외부 환불을 확인한 뒤 서버에 그 기록을 요청하도록 안내한다.
+ * 결제 후 취소와 승인된 반품의 확정, 종결, 거절에 같은 확인 UI를 쓴다.
  */
 const CONFIRM_COPY: Record<DecisionKind, { title: string; lines: string[] }> = {
   refundConfirmation: {
-    title: '결제사에 환불을 요청하지 않습니다',
+    title: '이미 진행한 환불을 확인합니다',
     lines: [
-      'PG 상점관리자(결제사 콘솔)에서 고객에게 실제로 환불된 것을 확인한 뒤에만 확정하세요. 이 버튼은 돈을 돌려주지 않습니다.',
-      '확정하면 이 클레임을 환불 완료로 기록하고 주문을 정리한 뒤(취소 요청은 취소 완료, 반품 요청은 반품 완료 또는 배송 완료), 재고로 되돌릴 것이 있으면 재고 복원을 이어 갑니다.',
-      '결제 확인 화면의 환불 실패 표시는 바뀌지 않습니다. PG 상점관리자에서 같은 건을 다시 취소하지 마세요 — 두 번 환불될 수 있습니다.',
+      '결제사 관리 화면이나 송금 내역에서 고객에게 실제로 환불된 것을 확인한 뒤 확정하세요.',
+      '확정하면 이 클레임에 환불 완료를 기록하고 주문 상태를 정리합니다. 필요한 재고 복원은 이어서 진행합니다.',
+      '중복 환불을 막으려면 같은 건의 환불 내역을 먼저 확인하세요.',
     ],
   },
   completion: {
@@ -57,7 +63,7 @@ const CONFIRM_COPY: Record<DecisionKind, { title: string; lines: string[] }> = {
 
 /** 사유 칸 예시 — 결정마다 근거가 다르다 */
 const REASON_EXAMPLE: Record<DecisionKind, string> = {
-  refundConfirmation: 'PG 상점관리자에서 취소 완료 확인',
+  refundConfirmation: '결제사 또는 송금 내역에서 환불 완료 확인',
   completion: '재고 이력에서 복원 내역 확인',
   cancellationRejection: '결제 확인 화면에서 환불 없음 확인',
 };
@@ -83,6 +89,8 @@ export function ClaimDecisions({
   const [confirming, setConfirming] = useState<DecisionKind | null>(null);
   /** 결정별 입력 — 실패로 확인 단계를 닫아도 다시 열면 남아 있다 */
   const [drafts, setDrafts] = useState<Partial<Record<DecisionKind, string>>>({});
+  const [refundChannel, setRefundChannel] = useState<ManualRefundChannel | null>(null);
+  const [channelError, setChannelError] = useState<string | null>(null);
   const [reasonError, setReasonError] = useState<string | null>(null);
   /** 확인 단계 전체 오류(쓰기 401 등) — 사유 칸이 틀린 것이 아니라 칸에 붙이지 않는다 */
   const [formError, setFormError] = useState<string | null>(null);
@@ -97,7 +105,7 @@ export function ClaimDecisions({
 
   useEffect(() => {
     const key = pendingFocus.current;
-    if (!key) return;
+    if (!key || sending) return;
     pendingFocus.current = null;
     const root = rootRef.current;
     // 옮길 곳이 사라졌으면(다시 읽은 상세가 버튼을 거둠) 결과 문구로 옮긴다
@@ -113,12 +121,19 @@ export function ClaimDecisions({
   const open = confirming && actions.includes(confirming) ? confirming : null;
   if (actions.length === 0 && !needsOwner && !notice && !denied) return null;
 
+  const channelName = `${id}-refund-channel`;
+  const channelErrorId = `${id}-refund-channel-error`;
   const reasonId = `${id}-reason`;
   const hintId = `${id}-reason-hint`;
   const errorId = `${id}-reason-error`;
 
   const send = (kind: DecisionKind) => {
-    if (inFlight.current) return;
+    if (inFlight.current || !actions.includes(kind)) return;
+    if (kind === 'refundConfirmation' && !refundChannel) {
+      setChannelError(REFUND_CHANNEL_REQUIRED);
+      rootRef.current?.querySelector<HTMLElement>('[data-focus="decision-channel"]')?.focus();
+      return;
+    }
     const draft = drafts[kind] ?? '';
     const invalid = decisionReasonError(draft);
     if (invalid) {
@@ -131,14 +146,26 @@ export function ClaimDecisions({
     setNotice(null);
     setDenied(null);
     setReasonError(null);
+    setChannelError(null);
     setFormError(null);
     apiFetch<ClaimDetail>(decisionPath(kind, claim.claimId), {
       method: 'POST',
-      json: { expectedVersion: claim.recovery.version, reason: normalizeDecisionReason(draft) },
+      json: {
+        expectedVersion: claim.recovery.version,
+        reason: normalizeDecisionReason(draft),
+        ...(kind === 'refundConfirmation' ? { channel: refundChannel } : {}),
+      },
     })
       .then(
         (updated) => {
-          setNotice({ tone: 'info', message: DECISION_DONE[kind] });
+          const recordedChannel = updated.refundConfirmation?.channel?.code;
+          const requiresReview =
+            kind === 'refundConfirmation' && recordedChannel && recordedChannel !== refundChannel;
+          setNotice({
+            tone: 'info',
+            message: requiresReview ? REFUND_CONFIRMATION_REVIEW : DECISION_DONE[kind],
+          });
+          if (kind === 'refundConfirmation') setRefundChannel(null);
           setDrafts((current) => ({ ...current, [kind]: '' }));
           setConfirming(null);
           pendingFocus.current = 'decision-notice';
@@ -152,13 +179,19 @@ export function ClaimDecisions({
             pendingFocus.current = 'decision-reason';
             return;
           }
+          if (failure.kind === 'channel') {
+            setChannelError(failure.message);
+            pendingFocus.current = 'decision-channel';
+            return;
+          }
           if (failure.kind === 'form') {
-            // 확인 단계와 입력은 그대로 — 다시 로그인한 뒤 다시 누른다
+            // 권한을 다시 얻거나 결제 기록을 다시 확인할 때 같은 입력을 유지한다.
             setFormError(failure.message);
             pendingFocus.current = 'decision-form-error';
             return;
           }
           setConfirming(null);
+          if (kind === 'refundConfirmation') setRefundChannel(null);
           if (failure.kind === 'access') {
             setDenied(failure.denied);
             pendingFocus.current = `decision-${kind}`;
@@ -197,11 +230,13 @@ export function ClaimDecisions({
               data-focus={`decision-${kind}`}
               onClick={() => {
                 setConfirming(kind);
+                setChannelError(null);
                 setReasonError(null);
                 setFormError(null);
                 setNotice(null);
                 setDenied(null);
-                pendingFocus.current = 'decision-reason';
+                pendingFocus.current =
+                  kind === 'refundConfirmation' ? 'decision-channel' : 'decision-reason';
               }}
             >
               {DECISION_LABEL[kind]}
@@ -224,6 +259,34 @@ export function ClaimDecisions({
               <li key={line}>{line}</li>
             ))}
           </ul>
+          {open === 'refundConfirmation' && (
+            <fieldset
+              disabled={sending}
+              aria-describedby={channelError ? channelErrorId : undefined}
+              className="flex flex-col gap-1"
+            >
+              <legend className="mb-1 text-sm font-medium">실제로 환불한 경로 (필수)</legend>
+              {REFUND_CHANNEL_OPTIONS.map(({ value, label }, index) => (
+                <label key={value} className="flex min-h-10 items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name={channelName}
+                    value={value}
+                    checked={refundChannel === value}
+                    required
+                    data-focus={index === 0 ? 'decision-channel' : undefined}
+                    onChange={() => {
+                      setRefundChannel(value);
+                      setChannelError(null);
+                    }}
+                    className="accent-primary"
+                  />
+                  {label}
+                </label>
+              ))}
+              <FieldError id={channelErrorId} messages={channelError ? [channelError] : []} />
+            </fieldset>
+          )}
           <div className="flex flex-col gap-1">
             <label htmlFor={reasonId} className="text-sm font-medium">
               처리 사유 (필수)
@@ -277,6 +340,8 @@ export function ClaimDecisions({
               aria-disabled={sending || undefined}
               onClick={() => {
                 if (inFlight.current) return;
+                if (open === 'refundConfirmation') setRefundChannel(null);
+                setChannelError(null);
                 setConfirming(null);
                 setReasonError(null);
                 setFormError(null);

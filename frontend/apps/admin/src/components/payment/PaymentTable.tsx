@@ -28,6 +28,10 @@ export function orderSyncLabel(payment: PaymentListItem): string {
 export function PaymentTable({ payments }: { payments: PaymentListItem[] }) {
   return (
     <div data-tour="payment-table" className="relative overflow-x-auto">
+      <p className="mb-2 text-sm text-muted-fg">
+        외부 확인 환불은 결제사 관리 화면과 계좌 송금 등에서 확인한 환불만 집계합니다. 전체 환불
+        내역과 환불 가능액을 판단할 때는 주문 상세와 결제사·송금 내역을 함께 확인해 주세요.
+      </p>
       <table className="w-full min-w-[60rem] text-left text-sm">
         <caption className="sr-only">결제 목록</caption>
         <thead className="text-muted-fg">
@@ -49,6 +53,9 @@ export function PaymentTable({ payments }: { payments: PaymentListItem[] }) {
             </th>
             <th scope="col" className="py-2 pr-4 text-right font-medium">
               결제 원금
+            </th>
+            <th scope="col" className="py-2 pr-4 font-medium">
+              외부 확인 환불
             </th>
             <th scope="col" className="py-2 pr-4 font-medium">
               주문 회신
@@ -93,6 +100,22 @@ export function PaymentTable({ payments }: { payments: PaymentListItem[] }) {
               </td>
               <td className="py-3 pr-4 text-right whitespace-nowrap">
                 {formatAdminMoney(payment.amount)}
+              </td>
+              <td className="py-3 pr-4 whitespace-nowrap">
+                {payment.externalRefund ? (
+                  <dl className="grid grid-cols-[max-content_1fr] gap-x-2">
+                    <dt>결제사</dt>
+                    <dd className="text-right">
+                      {formatAdminMoney(payment.externalRefund.pgAmount)}
+                    </dd>
+                    <dt>결제사 밖</dt>
+                    <dd className="text-right">
+                      {formatAdminMoney(payment.externalRefund.offPgAmount)}
+                    </dd>
+                  </dl>
+                ) : (
+                  <span className="text-muted-fg">—</span>
+                )}
               </td>
               <td className="py-3 pr-4 whitespace-nowrap">{orderSyncLabel(payment)}</td>
               <td className="py-3 whitespace-nowrap text-muted-fg">

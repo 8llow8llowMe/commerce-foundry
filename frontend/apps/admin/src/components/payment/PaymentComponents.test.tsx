@@ -24,6 +24,36 @@ const payment = (overrides: Partial<PaymentListItem> = {}): PaymentListItem => (
   ...overrides,
 });
 
+it('서버가 집계한 두 외부 환불 금액을 원금과 별도로 표시한다', () => {
+  const html = renderToStaticMarkup(
+    <PaymentTable
+      payments={[
+        payment({
+          amount: { amount: 9300, currency: 'USD' },
+          externalRefund: {
+            pgAmount: { amount: 1234, currency: 'USD' },
+            offPgAmount: { amount: 0, currency: 'USD' },
+          },
+        }),
+      ]}
+    />,
+  );
+  expect(html).toContain('외부 확인 환불');
+  expect(html).toContain('환불만 집계합니다');
+  expect(html).toContain('$93.00');
+  expect(html).toContain('$12.34');
+  expect(html).toContain('$0.00');
+});
+
+it.each([undefined, null])(
+  '외부 환불 정보가 %s이면 환불 금액을 만들어 표시하지 않는다',
+  (externalRefund) => {
+    const html = renderToStaticMarkup(<PaymentTable payments={[payment({ externalRefund })]} />);
+    expect(html).not.toContain('<dt>결제사</dt>');
+    expect(html).not.toContain('<dt>결제사 밖</dt>');
+  },
+);
+
 describe('PaymentTable', () => {
   it('주문 상세 링크 · 서버 상태 name · 미확정 사유 · formatMoney 원금 · 회신 상태를 보인다', () => {
     const html = renderToStaticMarkup(<PaymentTable payments={[payment()]} />);

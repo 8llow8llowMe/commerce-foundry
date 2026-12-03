@@ -51,6 +51,8 @@ export type PaymentListItem = {
   status: CodeName;
   /** 저장된 결제 시도 원금 — 환불 차감 잔액 · PG 대사 결과가 아니다 */
   amount: Money;
+  /** 결제 통화로 집계한 외부 확인 환불. 기존 응답은 필드를 생략할 수 있다. */
+  externalRefund?: { pgAmount: Money; offPgAmount: Money } | null;
   /** 승인 전이면 null */
   method: CodeName | null;
   /** 미확정 사유. 해결된(DONE · FAILED) 뒤에도 과거 원인으로 남을 수 있다 */
