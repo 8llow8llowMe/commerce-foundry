@@ -27,18 +27,18 @@ export default async function SearchPage({ searchParams }: PageProps<'/[locale]/
 
   if (keyword && !tooLong) {
     const query: ProductListQuery = { keyword, categoryId: null, sort: 'NEWEST' };
-    try {
-      const initial = await serverFetch<SliceResponse<ProductListItem>>(
-        productsApiPath(query, 0),
-        undefined,
-        { anonymous: true },
-      );
+    const initial = await serverFetch<SliceResponse<ProductListItem>>(
+      productsApiPath(query, 0),
+      undefined,
+      { anonymous: true },
+    ).catch(() => null);
+    if (initial) {
       results = initial.contents.length ? (
         <ProductGrid key={keyword} query={query} initial={initial} />
       ) : (
         <p className="py-24 text-center text-sm text-muted-fg">{labels.empty}</p>
       );
-    } catch {
+    } else {
       const params = new URLSearchParams({ keyword });
       results = (
         <div className="flex flex-col items-center gap-4 py-24 text-center">
