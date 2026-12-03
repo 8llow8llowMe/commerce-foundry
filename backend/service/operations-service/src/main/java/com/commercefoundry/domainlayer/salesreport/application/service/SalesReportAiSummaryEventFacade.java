@@ -19,7 +19,7 @@ public class SalesReportAiSummaryEventFacade implements SalesReportAiSummaryEven
 
     /** 커밋된 부모를 새 트랜잭션에서 잠근 뒤 최신 자식 작업의 등록 이력을 확인한다. */
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED, timeout = 5)
     public void registerAfterSuccess(long parentJobId) {
         if (summaries.enabled()) {
             jobs.registerOnceAfterSuccess(parentJobId, SalesReportJobProcessor.TYPE, summaries.jobRequest(parentJobId));

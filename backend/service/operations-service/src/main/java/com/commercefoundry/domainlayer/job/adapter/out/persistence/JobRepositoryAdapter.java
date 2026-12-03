@@ -16,6 +16,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -47,7 +48,9 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
 
     @Override
     public Optional<Job> findByIdForUpdate(long jobId) {
-        return Optional.ofNullable(entityManager.find(JobEntity.class, jobId, LockModeType.PESSIMISTIC_WRITE)).map(jobMapper::toDomain);
+        return Optional.ofNullable(entityManager.find(
+            JobEntity.class, jobId, LockModeType.PESSIMISTIC_WRITE, Map.of("jakarta.persistence.lock.timeout", 0)
+        )).map(jobMapper::toDomain);
     }
 
     /** 권한으로 허용된 종류와 요청자 범위를 DB에서 함께 거른다. */

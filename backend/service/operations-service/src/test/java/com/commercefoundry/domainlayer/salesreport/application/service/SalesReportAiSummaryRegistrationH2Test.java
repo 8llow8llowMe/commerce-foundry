@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
-import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAiSummaryEventUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportSummaryProcessor;
 import java.time.Duration;
@@ -35,9 +34,6 @@ class SalesReportAiSummaryRegistrationH2Test {
     private static final Duration LEASE = Duration.ofMinutes(1);
 
     @Autowired
-    private SalesReportAiSummaryEventUseCase registration;
-
-    @Autowired
     private JobRepositoryPort jobs;
 
     @Autowired
@@ -59,8 +55,8 @@ class SalesReportAiSummaryRegistrationH2Test {
 
         var ready = new CyclicBarrier(2);
         try (var threads = Executors.newFixedThreadPool(2)) {
-            var first = threads.submit(() -> registerWhenReady(ready, parentId));
-            var second = threads.submit(() -> registerWhenReady(ready, parentId));
+            var first = threads.submit(() -> publishWhenReady(ready, parent));
+            var second = threads.submit(() -> publishWhenReady(ready, parent));
             first.get(30, TimeUnit.SECONDS);
             second.get(30, TimeUnit.SECONDS);
         }
@@ -108,9 +104,9 @@ class SalesReportAiSummaryRegistrationH2Test {
         assertThat(childCount(key)).isEqualTo(1);
     }
 
-    private Void registerWhenReady(CyclicBarrier ready, long parentId) throws Exception {
+    private Void publishWhenReady(CyclicBarrier ready, Job parent) throws Exception {
         ready.await(10, TimeUnit.SECONDS);
-        registration.registerAfterSuccess(parentId);
+        transactions.executeWithoutResult(status -> events.publishEvent(JobFinishedEvent.of(parent)));
         return null;
     }
 
