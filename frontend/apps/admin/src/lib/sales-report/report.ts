@@ -29,7 +29,7 @@ type Totals = {
   returnRate: number | null;
 };
 
-export type ReportCurrency = {
+type ReportCurrencyData = {
   currency: Currency;
   totals: Totals;
   comparison: {
@@ -65,18 +65,28 @@ export type ReportCurrency = {
   paymentMethods: { method: string; approvalCount: number; grossApprovedAmount: number }[];
 };
 
-export type ReportContent = {
+type DailyNetSale = { date: string; netAmount: number };
+
+export type ReportCurrency = ReportCurrencyData & { dailyNetSales: DailyNetSale[] | null };
+
+type ReportSnapshot = {
   periodType: PeriodType;
   startDate: string;
   endDate: string;
   previousStartDate: string;
   previousEndDate: string;
   zone: string;
-  currencies: ReportCurrency[];
+  currencies: (ReportCurrencyData & { dailyNetSales?: unknown })[];
   missingDates: string[];
   truncatedDates: string[];
   previousMissingDateCount: number;
   sourceDefinitionVersions: string[];
+};
+
+export type ReportContent = Omit<ReportSnapshot, 'currencies'> & {
+  definitionVersion: 'v1' | 'v2';
+  currencies: ReportCurrency[];
+  dailyNetSalesDates: string[] | null;
 };
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -131,7 +141,7 @@ export function isReportDetail(value: unknown): value is ReportDetail {
   return record(value) && listOf(value.notices, string) && isReportItem(value);
 }
 
-function isCurrencySection(value: unknown): value is ReportCurrency {
+function isCurrencySection(value: unknown): value is ReportSnapshot['currencies'][number] {
   if (!record(value) || (value.currency !== 'KRW' && value.currency !== 'USD')) return false;
   const { totals, comparison } = value;
   const change = (item: unknown) => record(item) && integer(item.difference) && rate(item.rate);
@@ -189,7 +199,7 @@ function isCurrencySection(value: unknown): value is ReportCurrency {
 }
 
 /** 결과 JSON은 저장 당시 스키마를 따른다. 정의를 모르거나 안전하게 읽을 수 없으면 메타데이터만 표시한다. */
-function isReportContent(value: unknown): value is ReportContent {
+function isReportContent(value: unknown): value is ReportSnapshot {
   return (
     record(value) &&
     isPeriodType(value.periodType) &&
@@ -211,15 +221,61 @@ function isReportContent(value: unknown): value is ReportContent {
   );
 }
 
+/** 매장 달력의 날짜 문자열을 비교하고 UTC를 사용해 하루씩 센다. 이미 저장된 날짜를 재해석하지 않는다. */
+function trendDates(startDate: string, endDate: string): string[] | null {
+  const dayMs = 86_400_000;
+  const start = Date.parse(startDate);
+  const dayCount = (Date.parse(endDate) - start) / dayMs + 1;
+  if (dayCount < 1 || dayCount > 31) return null;
+  return Array.from({ length: dayCount }, (_, index) =>
+    new Date(start + index * dayMs).toISOString().slice(0, 10),
+  );
+}
+
+function readDailyNetSales(
+  value: unknown,
+  dates: string[],
+  missingDates: string[],
+): DailyNetSale[] | null {
+  if (!Array.isArray(value) || value.length > dates.length) return null;
+
+  const rows: DailyNetSale[] = [];
+  let previousDate = '';
+  for (const item of value) {
+    if (
+      !record(item) ||
+      !string(item.date) ||
+      !dates.includes(item.date) ||
+      item.date <= previousDate ||
+      missingDates.includes(item.date) ||
+      !integer(item.netAmount)
+    ) {
+      return null;
+    }
+    rows.push({ date: item.date, netAmount: item.netAmount });
+    previousDate = item.date;
+  }
+  return rows;
+}
+
 export function readReportContent(report: ReportDetail): ReportContent | null {
-  const { result } = report;
+  const { definitionVersion, result } = report;
   if (
-    report.definitionVersion !== 'v1' ||
+    (definitionVersion !== 'v1' && definitionVersion !== 'v2') ||
     !isReportContent(result) ||
     report.periodType.code !== result.periodType ||
     report.startDate !== result.startDate ||
     report.endDate !== result.endDate
   )
     return null;
-  return result;
+  const dates = definitionVersion === 'v2' ? trendDates(result.startDate, result.endDate) : null;
+  return {
+    ...result,
+    definitionVersion,
+    dailyNetSalesDates: dates,
+    currencies: result.currencies.map(({ dailyNetSales, ...section }) => ({
+      ...section,
+      dailyNetSales: dates ? readDailyNetSales(dailyNetSales, dates, result.missingDates) : null,
+    })),
+  };
 }

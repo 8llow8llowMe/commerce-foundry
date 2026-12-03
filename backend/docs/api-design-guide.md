@@ -2568,7 +2568,7 @@ commit;
 ### 7-4. 어드민 매출 리포트 (operations-service, #220 PR3b)
 
 만들기 요청은 `AdminAuthority.REPORT_MANAGE`(ADMIN · OWNER), 목록 · 상세는 `REPORT_READ`(ADMIN · OWNER · MANAGER)다. 만들기는 작업 엔진(`SALES_REPORT`)에 맡기고 202 로 답한다 —
-진행은 7-1 작업 API 로 본다. 정의 · 기간 규칙 · 계산 · 알림은 [sales-report.md](sales-report.md) §7. 게이트웨이 라우트 `/api/v1/admin/reports/**` 는 후속이다.
+진행은 7-1 작업 API 로 본다. 정의 · 기간 규칙 · 계산 · 알림은 [sales-report.md](sales-report.md) §7. 게이트웨이 라우트 `/api/v1/admin/reports/**` 는 `ServiceRoute.OPERATIONS` 로 연결한다.
 
 | API | 응답 | 오류 |
 |-----|------|------|
@@ -2579,6 +2579,9 @@ commit;
 - `periodType` · `source` 는 `{code, name, description}` 다. 아이디는 문자열, 날짜는 매장 시간대 `yyyy-MM-dd`, 시각은 UTC ISO 다.
 - `result` 금액은 최소 화폐 단위 정수(KRW 원 · USD 센트)이고 통화를 섞지 않는다. 비율 · 증감률은 소수 넷째 자리 숫자(0.1234 = 12.34%)이고 분모가 0 이면 null 이다.
   주문번호 · 고객 정보는 없다. FE 는 `notices` 를 리포트와 함께 보여 준다.
+- 저장 정의 v2의 통화별 `dailyNetSales`는 `{date, netAmount}` 배열이다. 날짜 오름차순이며 해당 통화의 일별 순매출 요약이 있는 날만 담는다.
+  저장 정의 v1에는 이 칸이 없다. 기본 OFF인 `operations.sales-report.daily-trend-enabled`에서 신규 저장은 v1을 사용한다.
+  모든 어드민이 v1·v2를 읽는 것을 확인한 뒤 운영자가 켜면 이후 저장분만 v2로 생성된다.
 
 ### 7-5. 어드민 카페24 상품 사전 검증 (operations-service, #19)
 

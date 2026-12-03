@@ -9,7 +9,7 @@ import lombok.RequiredArgsConstructor;
 
 /**
  * 만들어 둔 매출 리포트 한 건 ({@code sales-report.md} §7). 일별 요약 세 테이블에서만 합산한 결과 JSON 을 그대로 보관한다 — 같은 기간을 다시 만들면 새 행이다(이력).
- * 결과에는 상품 · 카테고리 · 결제수단 단위 합계만 있고 주문 · 회원 식별자와 고객 정보는 없다. 행을 고치지 않는다.
+ * 결과에는 날짜 · 상품 · 카테고리 · 결제수단 단위 합계가 있으며 주문 · 회원 식별자와 고객 정보는 없다. 행을 고치지 않는다.
  *
  * @param id 리포트 아이디 (Snowflake)
  * @param jobId 만든 작업 아이디. 작업 없이 만든 행이면 null
@@ -18,8 +18,10 @@ import lombok.RequiredArgsConstructor;
  */
 public record SalesReport(long id, SalesReportPeriod period, Source source, Long jobId, String definitionVersion, String resultJson, Instant generatedAt) {
 
-    /** 지금 리포트 정의 버전. 결과 칸 · 계산 규칙(반올림 · 비율 · 상위 개수)이 바뀌면 올린다. */
-    public static final String DEFINITION_VERSION = "v1";
+    /** 일별 순매출 저장이 꺼져 있을 때 사용하는 기존 정의. */
+    public static final String LEGACY_DEFINITION_VERSION = "v1";
+    /** 일별 순매출을 저장하는 정의. 결과 칸 · 계산 규칙(반올림 · 비율 · 상위 개수)이 바뀌면 올린다. */
+    public static final String DEFINITION_VERSION = "v2";
     /** 결과 JSON 상한 (UTF-8 바이트). 상위 상품은 통화별 10개라 보통 수십 KiB 다 — 카테고리가 아주 많아도 넘지 않게 넉넉히 둔다. */
     public static final int MAX_RESULT_JSON_BYTES = 256 * 1024;
     public static final int DEFINITION_VERSION_MAX_LENGTH = 20;

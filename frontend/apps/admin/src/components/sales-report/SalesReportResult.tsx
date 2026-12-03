@@ -48,6 +48,9 @@ export function SalesReportResult({ content }: { content: ReportContent }) {
       {content.currencies.length === 0 && (
         <p className="text-sm text-muted-fg">저장된 매출 수치가 없습니다.</p>
       )}
+      {content.definitionVersion === 'v1' && content.currencies.length > 0 && (
+        <p className="text-sm text-muted-fg">이 리포트에는 일별 순매출이 저장되지 않았습니다.</p>
+      )}
       {content.currencies.map((section) => (
         <CurrencyResult key={section.currency} section={section} content={content} />
       ))}
@@ -148,6 +151,7 @@ function CurrencyResult({ section, content }: { section: ReportCurrency; content
           ];
         })}
       />
+      {content.definitionVersion === 'v2' && <DailyNetSales section={section} content={content} />}
       <ReportTable
         title="배송 범위별 매출"
         columns={['배송 범위', '주문 수', '결제 금액', '환불 금액', '순매출']}
@@ -209,6 +213,55 @@ function CurrencyResult({ section, content }: { section: ReportCurrency; content
         ])}
       />
     </section>
+  );
+}
+
+function DailyNetSales({ section, content }: { section: ReportCurrency; content: ReportContent }) {
+  const { currency, dailyNetSales } = section;
+  const dates = content.dailyNetSalesDates;
+  if (!dates || !dailyNetSales) {
+    return <p className="text-sm text-muted-fg">일별 순매출을 표시할 수 없습니다.</p>;
+  }
+
+  const amounts = new Map(dailyNetSales.map(({ date, netAmount }) => [date, netAmount]));
+  const scale = dailyNetSales.reduce(
+    (largest, { netAmount }) => Math.max(largest, Math.abs(netAmount)),
+    0,
+  );
+  return (
+    <ReportTable
+      title="일별 순매출 추이"
+      columns={['매출일', '순매출']}
+      note={
+        dailyNetSales.length > 0 &&
+        '막대 중앙이 0이며 왼쪽은 음수, 오른쪽은 양수입니다. 그날의 통화별 집계가 없으면 기록 없음으로 표시합니다.'
+      }
+      emptyMessage="이 기간에 저장된 일별 순매출 기록이 없습니다."
+      rows={
+        dailyNetSales.length === 0
+          ? []
+          : dates.map((date) => {
+              const amount = amounts.get(date);
+              return [
+                <time key="date" dateTime={date}>
+                  {date}
+                </time>,
+                amount === undefined ? (
+                  <span key="missing" className="text-muted-fg">
+                    기록 없음
+                  </span>
+                ) : (
+                  <BarValue
+                    key="net"
+                    value={amount}
+                    scale={scale}
+                    formatted={formatAdminMoney({ amount, currency })}
+                  />
+                ),
+              ];
+            })
+      }
+    />
   );
 }
 

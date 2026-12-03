@@ -50,6 +50,7 @@ public class SalesReportJobProcessor implements JobHandler {
     static final String DISABLED = "SALES_REPORT_DISABLED";
     static final String PAYLOAD_INVALID = "SALES_REPORT_PAYLOAD_INVALID";
     static final String RESULT_TOO_LARGE = "SALES_REPORT_RESULT_TOO_LARGE";
+    static final String DAILY_NET_AMOUNT_OVERFLOW = "SALES_REPORT_DAILY_NET_AMOUNT_OVERFLOW";
     /** 한 시도의 시간 상한. DB 읽기 네 번(월간도 일별 요약 31일치) · 계산 · 쓰기 한 번이라 보통 1초 안팎이다. */
     static final Duration MAX_RUN_DURATION = Duration.ofMinutes(5);
     private static final Set<String> PAYLOAD_FIELDS = Set.of("period", "date", "source");
@@ -91,6 +92,7 @@ public class SalesReportJobProcessor implements JobHandler {
             case DISABLED -> "매출 리포트가 꺼져 있습니다.";
             case PAYLOAD_INVALID -> "리포트 기간을 확인해 주세요. 아직 끝나지 않은 기간은 만들 수 없습니다.";
             case RESULT_TOO_LARGE -> "리포트 내용이 너무 커서 저장하지 못했습니다. 담당자에게 문의해 주세요.";
+            case DAILY_NET_AMOUNT_OVERFLOW -> "일별 순매출 합계가 저장할 수 있는 금액 범위를 넘었습니다. 담당자에게 문의해 주세요.";
             default -> null;
         };
     }
@@ -100,6 +102,7 @@ public class SalesReportJobProcessor implements JobHandler {
         if (!properties.enabled()) {
             throw new JobExecutionException(DISABLED, false);
         }
+        boolean dailyTrendEnabled = properties.dailyTrendEnabled();
         ZoneId zone = properties.zone();
         RequestedReport requested = parse(execution.payloadJson(), LocalDate.now(clock.withZone(zone)));
         SalesReportPeriod period = requested.period();
@@ -109,14 +112,20 @@ public class SalesReportJobProcessor implements JobHandler {
         SalesReportPeriod previousPeriod = period.previous();
         List<SalesDailyRowsQueryResult.Summary> previousSummaries = store.findDailySummaries(previousPeriod.startDate(), previousPeriod.endDate());
 
-        SalesReportContent content = SalesReportContent.assemble(period, zone, current, previousSummaries);
+        SalesReportContent content;
+        try {
+            content = SalesReportContent.assemble(period, zone, current, previousSummaries, dailyTrendEnabled);
+        } catch (SalesReportContent.DailyNetSalesOverflowException exception) {
+            throw new JobExecutionException(DAILY_NET_AMOUNT_OVERFLOW, false);
+        }
         String resultJson = mapper.writeValueAsString(content);
         if (SalesReport.resultBytes(resultJson) > SalesReport.MAX_RESULT_JSON_BYTES) {
             throw new JobExecutionException(RESULT_TOO_LARGE, false, "period=" + period.type() + ":" + period.startDate());
         }
 
         execution.checkpoint(80, "매출 리포트를 저장하는 중");
-        SalesReport report = store.save(new SalesReport(ids.generateId(), period, requested.source(), execution.jobId(), SalesReport.DEFINITION_VERSION,
+        String definitionVersion = dailyTrendEnabled ? SalesReport.DEFINITION_VERSION : SalesReport.LEGACY_DEFINITION_VERSION;
+        SalesReport report = store.save(new SalesReport(ids.generateId(), period, requested.source(), execution.jobId(), definitionVersion,
             resultJson, clock.instant()));
         eventPublisher.publishEvent(new SalesReportGeneratedEvent(report.id(), execution.jobId(), period, report.source()));
         log.info("sales report generated. jobId={}, reportId={}, period={}, startDate={}, missingDates={}", execution.jobId(), report.id(), period.type(),

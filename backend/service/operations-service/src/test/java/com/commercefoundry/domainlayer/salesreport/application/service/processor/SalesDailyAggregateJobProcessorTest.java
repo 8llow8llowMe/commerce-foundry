@@ -66,7 +66,7 @@ class SalesDailyAggregateJobProcessorTest {
     private final List<String> messages = new ArrayList<>();
 
     private SalesDailyAggregateJobProcessor handlerOf(boolean enabled, ZoneId zone, int recomputeDays) {
-        return new SalesDailyAggregateJobProcessor(new SalesReportProperties(enabled, zone, recomputeDays), sources, writer, JsonMapper.builder().build(), CLOCK);
+        return new SalesDailyAggregateJobProcessor(new SalesReportProperties(enabled, zone, recomputeDays, false), sources, writer, JsonMapper.builder().build(), CLOCK);
     }
 
     private static OrderSalesSummaryQueryResult orders(List<OrderSalesSummaryQueryResult.Product> products, boolean truncated) {
@@ -297,10 +297,10 @@ class SalesDailyAggregateJobProcessorTest {
     @Test
     @DisplayName("recompute-days 는 1 ~ 62, 비우면 30, 시간대가 없으면 기동하지 않는다")
     void propertiesValidateRange() {
-        assertThat(new SalesReportProperties(false, SEOUL, null).recomputeDays()).isEqualTo(30);
-        assertThatThrownBy(() -> new SalesReportProperties(false, SEOUL, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new SalesReportProperties(false, SEOUL, 63)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new SalesReportProperties(false, null, 30)).isInstanceOf(IllegalArgumentException.class);
-        assertThat(new SalesReportProperties(false, SEOUL, 62).recomputeDays()).isEqualTo(62);
+        assertThat(new SalesReportProperties(false, SEOUL, null, false).recomputeDays()).isEqualTo(30);
+        assertThatThrownBy(() -> new SalesReportProperties(false, SEOUL, 0, false)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SalesReportProperties(false, SEOUL, 63, false)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new SalesReportProperties(false, null, 30, false)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(new SalesReportProperties(false, SEOUL, 62, false).recomputeDays()).isEqualTo(62);
     }
 }

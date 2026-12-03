@@ -169,6 +169,7 @@ operations:
   # 매출 리포트 작업 SALES_REPORT · 어드민 리포트 요청 API(#220 PR3b)도 이 플래그를 따른다 — 꺼져 있으면 요청은 503, 작업은 재시도 없는 실패다. 운영 DDL(sales_report)도 먼저 적용한다
   sales-report:
     enabled: ${SALES_REPORT_ENABLED:false}
+    daily-trend-enabled: ${SALES_REPORT_DAILY_TREND_ENABLED:false}
     # 하루 경계를 정하는 매장 시간대
     zone: ${SALES_REPORT_ZONE:Asia/Seoul}
     # 정기 실행이 다시 집계하는 최근 일수(어제부터, 1~62). 반품은 구매 확정(배송 완료 + 7일) 전까지라 배송 기간을 더해 30일로 둔다 — 그보다 늦은 환불은 과거 수치에 반영되지 않는다
