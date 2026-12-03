@@ -42,6 +42,6 @@ public class MemberAdminProcessor {
     }
 
     private static AdminMemberInfo toInfo(MemberListQueryResult row) {
-        return new AdminMemberInfo(row.memberId(), row.email(), row.name(), row.phone(), row.role(), row.createdAt());
+        return new AdminMemberInfo(row.memberId(), row.email(), row.name(), row.phone(), row.role(), row.createdAt(), row.withdrawnAt());
     }
 }

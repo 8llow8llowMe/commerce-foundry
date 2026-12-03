@@ -43,7 +43,10 @@ class MemberAdminFacadeTest {
     @Test
     @DisplayName("저장소 페이지를 마스킹한 응답으로 바꾸고, 누가 어느 조건 · 페이지를 봤는지 감사한다")
     void searchMembers() {
-        MemberListQueryResult row = new MemberListQueryResult(5L, "customer@example.com", "홍길동", "01012345678", MemberRole.CUSTOMER, CREATED_AT);
+        Instant withdrawnAt = CREATED_AT.plusSeconds(60);
+        MemberListQueryResult row = new MemberListQueryResult(
+            5L, "customer@example.com", "홍길동", "01012345678", MemberRole.CUSTOMER, CREATED_AT, withdrawnAt
+        );
         given(memberRepositoryPort.findPage(MemberRole.CUSTOMER, 2, 10)).willReturn(new PageImpl<>(List.of(row), PageRequest.of(2, 10), 21));
 
         PageResponse<AdminMemberItem> response = facade.searchMembers(9L, true, MemberRole.CUSTOMER, 2, 10);
@@ -54,6 +57,7 @@ class MemberAdminFacadeTest {
             assertThat(item.memberId()).isEqualTo("5");
             assertThat(item.email()).isEqualTo("cu***@e***.com");
             assertThat(item.name()).isEqualTo("홍*동");
+            assertThat(item.withdrawnAt()).isEqualTo(withdrawnAt);
         });
         verify(adminAuditPort).membersSearched(9L, MemberRole.CUSTOMER, 2, 10);
     }
@@ -103,7 +107,7 @@ class MemberAdminFacadeTest {
     @Test
     @DisplayName("Info 는 개인정보를 toString 에 싣지 않는다")
     void infoToStringHidesPersonalData() {
-        AdminMemberInfo info = new AdminMemberInfo(5L, "customer@example.com", "홍길동", "01012345678", MemberRole.CUSTOMER, CREATED_AT);
+        AdminMemberInfo info = new AdminMemberInfo(5L, "customer@example.com", "홍길동", "01012345678", MemberRole.CUSTOMER, CREATED_AT, null);
 
         assertThat(info.toString()).doesNotContain("customer@example.com", "홍길동", "01012345678");
     }

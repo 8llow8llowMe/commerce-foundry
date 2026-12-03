@@ -103,7 +103,8 @@ public class MemberRepositoryAdapter implements MemberRepositoryPort {
     }
 
     private static MemberListQueryResult toListRow(MemberEntity entity) {
-        return new MemberListQueryResult(entity.getId(), entity.getEmail(), entity.getName(), entity.getPhone(), entity.getRole(), entity.getCreatedAt());
+        return new MemberListQueryResult(
+            entity.getId(), entity.getEmail(), entity.getName(), entity.getPhone(), entity.getRole(), entity.getCreatedAt(), entity.getWithdrawnAt());
     }
 
     /** 빈 목록은 {@code in ()} 를 만들지 않는다. 있는 회원만, 이름 원문 그대로다. */

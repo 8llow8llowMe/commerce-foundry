@@ -409,7 +409,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `POST /api/v1/admin/me/otp/deactivation` (#238) | `AdminAuthority.OPERATOR` | 200 `dataBody: null` — 본문 `{currentPassword, code}`(code 는 6자리 또는 복구 코드). 자격 · 복구 코드를 모두 지운다 | 404 `AUTH_036` · `AUTH_033` · 400 `AUTH_032` · `AUTH_035` · `AUTH_145` · `AUTH_147` · `AUTH_149` · 409 `AUTH_044` · 429 `AUTH_043` + `Retry-After` · 503 `AUTH_013` · `AUTH_039` |
 | `POST /api/v1/admin/me/otp/recovery-codes` (#238) | `AdminAuthority.OPERATOR` | 200 `{recoveryCodes}` · `no-store` — 본문은 해제와 같다. 이전 코드는 모두 무효 | 해제와 같다 |
 | `POST /api/v1/admin/admins/{memberId}/otp/recovery` (#238 PR-C) | `AdminAuthority.SECURITY_MANAGE` | 200 `{recoveryCodes: [8개 xxxxx-xxxxx]}` · `no-store` — 본문 `{currentPassword, code}`는 **행위자 본인**의 재인증. 다른 활성 운영자의 OTP 비밀·자격 ID·복구 코드를 교체하고 새 코드 원문은 이 응답에서만 준다 | 403 `SECURITY_005` · 400 `AUTH_032` · `AUTH_035` · `AUTH_045` · `AUTH_145` · `AUTH_146` · `AUTH_147` · `AUTH_149` · 404 `AUTH_033` · `AUTH_036` · 409 `AUTH_044` · 429 `AUTH_043` + `Retry-After` · 503 `AUTH_013` · `AUTH_039` |
-| `GET /api/v1/admin/members` (#6) | `AdminAuthority.CS_READ` | 200 `PageResponse<{memberId, email, name, phone, role, createdAt}>` — 개인정보는 마스킹(아래). `?page=0&size=20&role=` | 400 `AUTH_133` · `AUTH_134` · `AUTH_198` · 401 `SECURITY_001` · 403 `SECURITY_005` |
+| `GET /api/v1/admin/members` (#6) | `AdminAuthority.CS_READ` | 200 `PageResponse<{memberId, email, name, phone, role, createdAt, withdrawnAt}>` — 개인정보는 마스킹(아래). `?page=0&size=20&role=` | 400 `AUTH_133` · `AUTH_134` · `AUTH_198` · 401 `SECURITY_001` · 403 `SECURITY_005` |
 | `GET /api/v1/admin/audit-logs` (#192 · #286 · #322) | `AdminAuthority.SECURITY_READ` | 200 `PageResponse<{auditLogId, action, actorMemberId, actorDisplayName, target, targetDisplayName, result, createdAt}>` — 최신순(아래). `?action=&actorMemberId=&target=&result=&page=0&size=20` | 400 `AUTH_133` · `AUTH_134` · `AUTH_135` · `AUTH_136` · `AUTH_198` · 401 `SECURITY_001` · 403 `SECURITY_005` |
 
 토큰 쌍 (로그인 · 재발급 공통, #4 결정 1 — 전달은 응답 본문이고 쿠키는 BFF 가 만든다)
@@ -597,13 +597,14 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
   **운영자 계정 행은 직원 조회 권한(`ADMIN_STAFF_READ` — ADMIN · OWNER)이 있어야 보인다.** 없으면(매니저 · 스태프) 역할을 주지 않아도 고객 행만 내리고,
   운영자 역할로 거르면 400 이 아니라 빈 페이지(`totalElements=0`)다 — 운영자 계정이 있는지 드러나지 않게. 감사 로그에는 요청한 역할 조건 그대로 남는다. 정렬은 최신순 하나(회원 아이디 내림차순 —
   Snowflake 라 생성 순서다)라 `sortType` 이 없다. 마지막 페이지 너머는 빈 `contents` 다. 조회는 관리자 감사 로그에 남는다(`security-guide.md` §11-4).
-- 항목 `{memberId(string), email, name, phone, role, createdAt}` — **이메일 · 이름 · 전화는 마스킹한 값만 내린다**(원문 조회 API 는 없다). 규칙(`MemberMasking`):
+- 항목 `{memberId(string), email, name, phone, role, createdAt, withdrawnAt}` — **이메일 · 이름 · 전화는 마스킹한 값만 내린다**(원문 조회 API 는 없다). 규칙(`MemberMasking`):
 
 | 칸 | 규칙 | 예 |
 |----|------|-----|
 | `email` | 아이디 앞 2자(2자면 1자, 1자면 0자) + `***` + `@` + 도메인 첫 글자 + `***` + 마지막 점부터(최상위 도메인). `@` 가 없는 이관 값은 앞 1자 + `***` | `customer@example.com` → `cu***@e***.com` |
 | `name` | 3자 이상은 첫 글자 + `*` + 마지막 글자(별은 하나 — 길이를 드러내지 않는다), 2자는 첫 글자 + `*`, 1자는 `*`. 코드 포인트로 센다 | `홍길동` → `홍*동`, `남궁민수` → `남*수` |
 | `phone` | 앞 3자리 + `-****-` + 끝 4자리. 7자 미만 이관 값은 `****`, 없으면 `null` | `01012345678` → `010-****-5678` |
+| `withdrawnAt` (#884) | 고객 탈퇴 시각(ISO-8601 UTC). 탈퇴하지 않은 고객과 운영자는 `null` | `"2026-12-01T04:00:00Z"` 또는 `null` |
 
 어드민 감사 로그 조회 (#192) — `GET /api/v1/admin/audit-logs`
 
