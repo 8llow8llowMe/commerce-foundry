@@ -6,6 +6,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -36,6 +38,7 @@ class ConversationAdminControllerTest {
 
     private static final String PATH = "/api/v1/admin/support/conversations";
     private static final String RESOLVE = "{\"status\":\"RESOLVED\"}";
+    private static final String WAIT_AS_OF = "2026-12-03T04:00:00Z";
 
     @Autowired MockMvcTester mvc;
     @MockitoBean ConversationAdminUseCase useCase;
@@ -55,8 +58,70 @@ class ConversationAdminControllerTest {
     void csReadersMayReadTheQueue(MemberRole role) {
         assertThat(exchange(HttpMethod.GET, "", null, role)).hasStatusOk();
         assertThat(exchange(HttpMethod.GET, "/101", null, role)).hasStatusOk();
-        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20), TestTokens.MEMBER_ID);
+        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, null), TestTokens.MEMBER_ID);
         verify(useCase).get(101);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    void csReadersMayFilterTheQueueWithAFixedAsOf(MemberRole role) {
+        String query = "?waitMinMinutes=5&waitMaxMinutes=15&waitAsOf=" + WAIT_AS_OF + "&assignee=ME&page=1&size=10";
+        assertThat(exchange(HttpMethod.GET, query, null, role)).hasStatusOk();
+        Instant asOf = Instant.parse(WAIT_AS_OF);
+        var window = new HandoffRequestedWindow(asOf.minusSeconds(900), asOf.minusSeconds(300));
+        verify(useCase).list(new ConversationAdminQuery(null, true, 1, 10, window), TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    void waitingRangeUsesZeroAsTheDefaultMinimumAndAllowsAnOmittedMaximum() {
+        Instant asOf = Instant.parse(WAIT_AS_OF);
+        assertThat(exchange(HttpMethod.GET, "?waitMaxMinutes=5&waitAsOf=" + WAIT_AS_OF, null, MemberRole.STAFF)).hasStatusOk();
+        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, new HandoffRequestedWindow(asOf.minusSeconds(300), asOf)),
+            TestTokens.MEMBER_ID);
+
+        String query = "?status=WAITING_AGENT&waitMinMinutes=15&waitAsOf=" + WAIT_AS_OF;
+        assertThat(exchange(HttpMethod.GET, query, null, MemberRole.STAFF)).hasStatusOk();
+        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 20,
+            new HandoffRequestedWindow(null, asOf.minusSeconds(900))), TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    void waitingRangeDoesNotChangeTheQueuePermissions() {
+        String query = "?waitMaxMinutes=5&waitAsOf=" + WAIT_AS_OF;
+        assertThat(exchange(HttpMethod.GET, query, null, null)).hasStatus(401);
+        assertThat(exchange(HttpMethod.GET, query, null, MemberRole.CUSTOMER)).hasStatus(403);
+        verifyNoInteractions(useCase);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "?waitMinMinutes=5",
+        "?waitAsOf=" + WAIT_AS_OF,
+        "?waitMinMinutes=-1&waitAsOf=" + WAIT_AS_OF,
+        "?waitMaxMinutes=-1&waitAsOf=" + WAIT_AS_OF,
+        "?waitMaxMinutes=0&waitAsOf=" + WAIT_AS_OF,
+        "?waitMinMinutes=5&waitMaxMinutes=5&waitAsOf=" + WAIT_AS_OF,
+        "?waitMinMinutes=15&waitMaxMinutes=5&waitAsOf=" + WAIT_AS_OF,
+        "?status=HUMAN_ACTIVE&waitMinMinutes=5&waitAsOf=" + WAIT_AS_OF,
+        "?waitMinMinutes=5&waitAsOf=0000-01-01T00:00:00Z",
+        "?waitMinMinutes=5&waitAsOf=2026-12-03T04:00:00-01:00",
+        "?waitMinMinutes=5&waitAsOf=2026-12-03T04:00:00.000000001Z"
+    })
+    void invalidWaitingRangesUseTheWaitRangeCode(String query) {
+        assertCode(exchange(HttpMethod.GET, query, null, MemberRole.MANAGER), "SUPPORT_122");
+        verifyNoInteractions(useCase);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "?waitMinMinutes=invalid&waitAsOf=" + WAIT_AS_OF,
+        "?waitMinMinutes=5&waitAsOf=invalid",
+        "?waitMinMinutes=5&waitAsOf=2026-12-03T04:00:00",
+        "?waitMaxMinutes=2147483648&waitAsOf=" + WAIT_AS_OF
+    })
+    void waitingRangeBindingErrorsUseTheGeneralInputCode(String query) {
+        assertCode(exchange(HttpMethod.GET, query, null, MemberRole.MANAGER), "SUPPORT_100");
+        verifyNoInteractions(useCase);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -99,7 +164,7 @@ class ConversationAdminControllerTest {
         verify(useCase).assign(101, TestTokens.MEMBER_ID);
         verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), TestTokens.MEMBER_ID);
         verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), TestTokens.MEMBER_ID);
-        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 2, 50), TestTokens.MEMBER_ID);
+        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 2, 50, null), TestTokens.MEMBER_ID);
     }
 
     @Test

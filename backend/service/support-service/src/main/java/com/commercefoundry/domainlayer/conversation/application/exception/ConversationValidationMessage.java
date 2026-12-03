@@ -12,6 +12,7 @@ public final class ConversationValidationMessage {
     public static final String ASSIGNEE = "SUPPORT_120:담당자 조건은 ME 만 쓸 수 있습니다.";
 
     public static final String ASSIGNEE_MEMBER_ID = "SUPPORT_121:담당 운영자 아이디는 양의 정수 문자열이어야 합니다.";
+    public static final String WAIT_RANGE = "SUPPORT_122:상담원 대기 상태에서 기준 시각과 올바른 대기 시간 범위를 입력해 주세요.";
 
     private ConversationValidationMessage() {
     }

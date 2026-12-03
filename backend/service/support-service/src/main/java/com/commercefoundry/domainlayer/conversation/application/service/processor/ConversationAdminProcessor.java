@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.application.service.processor;
 
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminDetailInfo;
@@ -35,12 +36,13 @@ public class ConversationAdminProcessor {
     private final ConversationMessageProcessor messages;
 
     @Transactional(readOnly = true)
-    public Page<ConversationAdminSummaryInfo> list(ConversationStatus status, Long assigneeMemberId, int page, int size) {
+    public Page<ConversationAdminSummaryInfo> list(ConversationStatus status, Long assigneeMemberId, int page, int size,
+                                                  HandoffRequestedWindow handoffWindow) {
         Objects.requireNonNull(status);
         if (page < 0 || size < 1 || size > 100) {
             throw new ConversationException(ConversationErrorCode.INVALID_REQUEST);
         }
-        return conversations.findAdminPage(status, assigneeMemberId, page, size).map(ConversationAdminSummaryInfo::from);
+        return conversations.findAdminPage(status, assigneeMemberId, page, size, handoffWindow).map(ConversationAdminSummaryInfo::from);
     }
 
     @Transactional(readOnly = true)

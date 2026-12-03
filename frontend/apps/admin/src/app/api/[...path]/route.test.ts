@@ -73,6 +73,31 @@ describe('상담 요청의 세션 일치 확인', () => {
     expect(upstream).toHaveBeenCalledTimes(2);
   });
 
+  it('대기 큐의 분 경계, 기준 시각, 페이지를 기존 어드민 세션으로 중계한다', async () => {
+    const { GET } = await import('./route');
+    const path = '/api/v1/admin/support/conversations';
+    const query = new URLSearchParams({
+      status: 'WAITING_AGENT',
+      page: '2',
+      size: '20',
+      waitMinMinutes: '5',
+      waitMaxMinutes: '15',
+      waitAsOf: '2026-12-01T01:00:00.123456Z',
+    });
+    const response = await GET(
+      new Request(`${BASE}${path}?${query}`, {
+        headers: { Cookie: `cf_admin_at=${cookie('100')}` },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveBeenCalledOnce();
+    const [url, init] = upstream.mock.calls[0]!;
+    const target = new URL(String(url));
+    expect(target.pathname).toBe(path);
+    expect(target.searchParams.toString()).toBe(query.toString());
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+  });
+
   it.each(['', '/messages?cursor=21'])('상담 조회 %s의 계정과 캐시를 제한한다', async (suffix) => {
     const { GET } = await import('./route');
     const rejected = await GET(browserRequest('GET', suffix, '200', '100'));

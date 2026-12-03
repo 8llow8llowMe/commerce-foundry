@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapper;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
@@ -97,9 +98,12 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
     }
 
     @Override
-    public Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size) {
+    public Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size, HandoffRequestedWindow handoffWindow) {
         // 대기 큐 인덱스 (status, handoff_requested_at, id) 순서와 같다
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Order.asc("handoffRequestedAt"), Sort.Order.asc("id")));
+        if (handoffWindow != null) {
+            return repository.findAdminPageInHandoffWindow(status, assigneeMemberId, handoffWindow, pageable).map(mapper::toDomain);
+        }
         Page<ConversationEntity> rows = assigneeMemberId == null ? repository.findByStatus(status, pageable)
             : repository.findByStatusAndAssigneeMemberId(status, assigneeMemberId, pageable);
         return rows.map(mapper::toDomain);

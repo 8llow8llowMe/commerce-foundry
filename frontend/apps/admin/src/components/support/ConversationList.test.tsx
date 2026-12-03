@@ -2,20 +2,24 @@
 
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ConversationsPage from '@/app/(console)/support/conversations/page';
 import type { ConversationSummary } from '@/lib/support/conversations';
 
-const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
+const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 
 vi.mock('next/link', () => ({
   default: (props: ComponentProps<'a'>) => <a {...props} />,
 }));
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ replace }),
+  useRouter: () => ({ push, replace }),
 }));
 
 const WAITING_PATH = '/api/v1/admin/support/conversations?status=WAITING_AGENT&page=0&size=20';
+const AS_OF = '2026-12-01T01:00:00.000Z';
+const AS_OF_ENCODED = encodeURIComponent(AS_OF);
+const LATER = '2026-12-01T01:02:00.000Z';
 const metadata = (code: string, name: string) => ({ code, name, description: '' });
 const requestedAt = '2026-12-01T01:00:00Z';
 
@@ -37,10 +41,15 @@ function summary(
   };
 }
 
-function page(contents: ConversationSummary[], pageNumber = 0, totalPages = 1) {
+function page(
+  contents: ConversationSummary[],
+  pageNumber = 0,
+  totalPages = 1,
+  totalElements = contents.length,
+) {
   return Response.json({
     dataHeader: { success: true },
-    dataBody: { contents, page: pageNumber, size: 20, totalPages, totalElements: contents.length },
+    dataBody: { contents, page: pageNumber, size: 20, totalPages, totalElements },
   });
 }
 
@@ -51,6 +60,7 @@ describe('상담 인박스 목록', () => {
 
   beforeEach(() => {
     fetchMock.mockReset();
+    push.mockReset();
     replace.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -73,6 +83,40 @@ describe('상담 인박스 목록', () => {
     });
     await act(async () => root.render(screen));
   }
+
+  function hrefFor(text: string) {
+    return Array.from(target.querySelectorAll('a'))
+      .find((link) => link.textContent === text)
+      ?.getAttribute('href');
+  }
+
+  async function selectWait(value: string) {
+    const select = target.querySelector('select')!;
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  async function refresh() {
+    const button = Array.from(target.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === '새로고침',
+    )!;
+    await act(async () => button.click());
+  }
+
+  async function navigateHref(href: string) {
+    await navigate(Object.fromEntries(new URL(href, 'http://localhost').searchParams));
+  }
+
+  it('필터 URL의 초기 서버 렌더에서는 호스트 시간대에 따른 기준 시각을 표시하지 않는다', async () => {
+    const screen = await ConversationsPage({
+      params: Promise.resolve({}),
+      searchParams: Promise.resolve({ wait: '15-plus', waitAsOf: AS_OF }),
+    });
+
+    expect(renderToStaticMarkup(screen)).not.toContain('조회 기준');
+  });
 
   it('이미 열린 대기 목록에서 새 이관 알림을 누르면 같은 서버 목록을 다시 조회한다', async () => {
     fetchMock.mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([summary('42', null)]));
@@ -116,6 +160,88 @@ describe('상담 인박스 목록', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('대기 범위 선택은 첫 페이지로 이동하고 페이지 링크에 같은 시각과 서버 집계를 유지한다', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(AS_OF));
+    fetchMock
+      .mockResolvedValueOnce(page([], 2))
+      .mockResolvedValueOnce(
+        page(
+          [summary('10', '2026-12-01T00:46:00Z'), summary('2', '2026-12-01T00:55:00Z')],
+          0,
+          3,
+          42,
+        ),
+      )
+      .mockResolvedValueOnce(page([summary('8', '2026-12-01T00:55:00Z')], 1, 3, 42));
+
+    await navigate({ page: '2' });
+    await selectWait('5-to-15');
+    const first = `/support/conversations?status=WAITING_AGENT&page=0&wait=5-to-15&waitAsOf=${AS_OF_ENCODED}`;
+    expect(push).toHaveBeenCalledWith(first);
+
+    await navigateHref(first);
+    expect(target.querySelector('select')?.value).toBe('5-to-15');
+    expect(target.textContent).toContain('조회 기준');
+    expect(target.querySelector('time')?.dateTime).toBe(AS_OF);
+    expect(target.textContent).toContain('42건');
+    expect(Array.from(target.querySelectorAll('tbody th')).map((cell) => cell.textContent)).toEqual(
+      ['#10', '#2'],
+    );
+    const next = hrefFor('다음')!;
+    expect(next).toBe(first.replace('page=0', 'page=1'));
+    expect(hrefFor('상담 진행')).toBe('/support/conversations?status=HUMAN_ACTIVE&page=0');
+
+    vi.setSystemTime(new Date(LATER));
+    await navigateHref(next);
+    expect(hrefFor('이전')).toBe(first);
+    expect(target.querySelector('time')?.dateTime).toBe(AS_OF);
+    expect(fetchMock.mock.calls.slice(1).map(([url]) => url)).toEqual([
+      `${WAITING_PATH}&waitMinMinutes=5&waitMaxMinutes=15&waitAsOf=${AS_OF_ENCODED}`,
+      `${WAITING_PATH.replace('page=0', 'page=1')}&waitMinMinutes=5&waitMaxMinutes=15&waitAsOf=${AS_OF_ENCODED}`,
+    ]);
+  });
+
+  it('빈 후속 페이지 링크는 기준을 유지하고 새로고침은 새 기준의 첫 페이지로 이동한다', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(LATER));
+    fetchMock.mockResolvedValueOnce(page([], 2, 1)).mockResolvedValueOnce(page([]));
+
+    await navigate({ wait: '15-plus', waitAsOf: AS_OF, page: '2' });
+    expect(target.textContent).toContain('이 페이지에는 상담이 없습니다.');
+    expect(hrefFor('첫 페이지로')).toBe(
+      `/support/conversations?status=WAITING_AGENT&page=0&wait=15-plus&waitAsOf=${AS_OF_ENCODED}`,
+    );
+    await refresh();
+    const next = `/support/conversations?status=WAITING_AGENT&page=0&wait=15-plus&waitAsOf=${encodeURIComponent(LATER)}`;
+    expect(replace).toHaveBeenCalledWith(next);
+
+    await navigateHref(next);
+    expect(target.textContent).toContain('선택한 대기 시간에 해당하는 상담이 없습니다.');
+    await selectWait('');
+    expect(push).toHaveBeenCalledWith('/support/conversations?status=WAITING_AGENT&page=0');
+  });
+
+  it('필터 화면에서 이관 알림을 열면 전체 대기 큐를 조회하고 기존 새로고침을 유지한다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([summary('42', null)]));
+
+    await navigate({ wait: 'under-5', waitAsOf: AS_OF });
+    await navigate({ status: 'WAITING_AGENT', handoffNotice: '8' });
+    expect(target.querySelector('select')?.value).toBe('');
+    expect(target.textContent).toContain('조건에 맞는 상담이 없습니다.');
+    await refresh();
+    expect(replace).not.toHaveBeenCalled();
+    expect(target.querySelector('a[href="/support/conversations/42"]')).not.toBeNull();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${WAITING_PATH}&waitMaxMinutes=5&waitAsOf=${AS_OF_ENCODED}`,
+      WAITING_PATH,
+      WAITING_PATH,
+    ]);
+  });
+
   it('진행 목록은 담당자와 페이지를 서버에 전달하고 대기 경과를 표시하지 않는다', async () => {
     fetchMock
       .mockResolvedValueOnce(
@@ -123,7 +249,8 @@ describe('상담 인박스 목록', () => {
       )
       .mockResolvedValueOnce(page([], 2, 1));
 
-    await navigate({ status: 'HUMAN_ACTIVE', assignee: 'ME' });
+    await navigate({ status: 'HUMAN_ACTIVE', assignee: 'ME', wait: '15-plus', waitAsOf: AS_OF });
+    expect(target.querySelector('select')).toBeNull();
     expect(target.querySelector('time')?.dateTime).toBe(requestedAt);
     expect(target.textContent).not.toContain('분 대기');
     expect(

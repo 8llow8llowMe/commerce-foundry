@@ -39,7 +39,7 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
     @Override
     public PageResponse<ConversationAdminResponses.Summary> list(ConversationAdminQuery query, long actor) {
         ConversationStatus status = query.status() == null ? ConversationStatus.WAITING_AGENT : query.status();
-        return presenter.toPage(processor.list(status, query.mine() ? actor : null, query.page(), query.size()));
+        return presenter.toPage(processor.list(status, query.mine() ? actor : null, query.page(), query.size(), query.handoffWindow()));
     }
 
     @Override

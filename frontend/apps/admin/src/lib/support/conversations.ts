@@ -72,11 +72,38 @@ export type MessagePage = {
 const PAGE_SIZE = 20;
 const MAX_PAGE = Math.floor(2_147_483_647 / PAGE_SIZE);
 
+export const CONVERSATION_WAIT_PRESETS = {
+  'under-5': { label: '5분 미만', minMinutes: null, maxMinutes: 5 },
+  '5-to-15': { label: '5분 이상 15분 미만', minMinutes: 5, maxMinutes: 15 },
+  '15-plus': { label: '15분 이상', minMinutes: 15, maxMinutes: null },
+} as const;
+
+type ConversationWaitPreset = keyof typeof CONVERSATION_WAIT_PRESETS;
+
 export type ConversationQuery = {
   status: 'WAITING_AGENT' | 'HUMAN_ACTIVE';
   mine: boolean;
   page: number;
+  wait?: { preset: ConversationWaitPreset; asOf: string };
 };
+
+export function isConversationWaitPreset(value: unknown): value is ConversationWaitPreset {
+  return typeof value === 'string' && Object.hasOwn(CONVERSATION_WAIT_PRESETS, value);
+}
+
+function isWaitAsOf(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value) ||
+    value.startsWith('0000-')
+  ) {
+    return false;
+  }
+  const instant = Date.parse(value);
+  return (
+    Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 19) === value.slice(0, 19)
+  );
+}
 
 export function parseConversationQuery(
   params: Record<string, string | string[] | undefined>,
@@ -84,11 +111,19 @@ export function parseConversationQuery(
   const status = params.status === 'HUMAN_ACTIVE' ? 'HUMAN_ACTIVE' : 'WAITING_AGENT';
   const page =
     typeof params.page === 'string' && /^\d+$/.test(params.page) ? Number(params.page) : 0;
-  return {
+  const query: ConversationQuery = {
     status,
     mine: status === 'HUMAN_ACTIVE' && params.assignee === 'ME',
     page: page <= MAX_PAGE ? page : 0,
   };
+  if (
+    status === 'WAITING_AGENT' &&
+    isConversationWaitPreset(params.wait) &&
+    isWaitAsOf(params.waitAsOf)
+  ) {
+    query.wait = { preset: params.wait, asOf: params.waitAsOf };
+  }
+  return query;
 }
 
 function queryString({ status, mine, page }: ConversationQuery): URLSearchParams {
@@ -101,11 +136,22 @@ function queryString({ status, mine, page }: ConversationQuery): URLSearchParams
 export function conversationListPath(query: ConversationQuery): string {
   const params = queryString(query);
   params.set('size', String(PAGE_SIZE));
+  if (query.status === 'WAITING_AGENT' && query.wait) {
+    const { minMinutes, maxMinutes } = CONVERSATION_WAIT_PRESETS[query.wait.preset];
+    if (minMinutes !== null) params.set('waitMinMinutes', String(minMinutes));
+    if (maxMinutes !== null) params.set('waitMaxMinutes', String(maxMinutes));
+    params.set('waitAsOf', query.wait.asOf);
+  }
   return `${API}?${params}`;
 }
 
 export function conversationListHref(query: ConversationQuery): string {
-  return `${CONVERSATIONS_HREF}?${queryString(query)}`;
+  const params = queryString(query);
+  if (query.status === 'WAITING_AGENT' && query.wait) {
+    params.set('wait', query.wait.preset);
+    params.set('waitAsOf', query.wait.asOf);
+  }
+  return `${CONVERSATIONS_HREF}?${params}`;
 }
 
 export function parseHandoffNoticeId(value: string | string[] | undefined): string | undefined {

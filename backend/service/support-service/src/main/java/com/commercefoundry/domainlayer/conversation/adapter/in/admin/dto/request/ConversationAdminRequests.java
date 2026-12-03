@@ -5,9 +5,11 @@ import static com.commercefoundry.domainlayer.conversation.application.exception
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.PAGE;
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.SIZE;
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.TARGET_STATUS;
+import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.WAIT_RANGE;
 
 import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.AssertTrue;
@@ -17,8 +19,13 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import lombok.Getter;
 import lombok.Setter;
+import org.springframework.format.annotation.DateTimeFormat;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationContext;
@@ -34,6 +41,9 @@ public final class ConversationAdminRequests {
     @Getter
     @Setter
     public static class ListQuery {
+
+        private static final Instant MIN_WAIT_AS_OF = Instant.parse("0001-01-01T00:00:00Z");
+        private static final Instant MAX_WAIT_AS_OF = Instant.parse("9999-12-31T23:59:59.999999Z");
 
         @Schema(description = "상담 상태, 기본 WAITING_AGENT(상담원 대기)")
         private ConversationStatus status;
@@ -51,8 +61,44 @@ public final class ConversationAdminRequests {
         @Max(value = 100, message = SIZE)
         private int size = 20;
 
+        @Schema(description = "상담원 대기 시간의 최소 분(포함), 최대만 지정하면 0분")
+        @Min(value = 0, message = WAIT_RANGE)
+        private Integer waitMinMinutes;
+
+        @Schema(description = "상담원 대기 시간의 최대 분(제외)")
+        @Min(value = 0, message = WAIT_RANGE)
+        private Integer waitMaxMinutes;
+
+        @Schema(description = "대기 시간 계산 기준 UTC 시각. 대기 조건과 함께 보내고 페이지를 이동할 때 같은 값을 사용한다.",
+            example = "2026-12-03T04:00:00Z")
+        @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+        private OffsetDateTime waitAsOf;
+
+        @Schema(hidden = true)
+        @AssertTrue(message = WAIT_RANGE)
+        public boolean isWaitRangeValid() {
+            if (waitMinMinutes == null && waitMaxMinutes == null) {
+                return waitAsOf == null;
+            }
+            if (waitAsOf == null || !ZoneOffset.UTC.equals(waitAsOf.getOffset())
+                || (status != null && status != ConversationStatus.WAITING_AGENT)) {
+                return false;
+            }
+            Instant asOf = waitAsOf.toInstant();
+            return !asOf.isBefore(MIN_WAIT_AS_OF) && !asOf.isAfter(MAX_WAIT_AS_OF) && asOf.getNano() % 1_000 == 0
+                && (waitMaxMinutes == null || waitMaxMinutes > minimumWaitMinutes());
+        }
+
         public ConversationAdminQuery toQuery() {
-            return new ConversationAdminQuery(status, assignee != null, page, size);
+            Instant asOf = waitAsOf == null ? null : waitAsOf.toInstant();
+            HandoffRequestedWindow window = asOf == null ? null : new HandoffRequestedWindow(
+                waitMaxMinutes == null ? null : asOf.minus(waitMaxMinutes, ChronoUnit.MINUTES),
+                asOf.minus(minimumWaitMinutes(), ChronoUnit.MINUTES));
+            return new ConversationAdminQuery(status, assignee != null, page, size, window);
+        }
+
+        private int minimumWaitMinutes() {
+            return waitMinMinutes == null ? 0 : waitMinMinutes;
         }
     }
 

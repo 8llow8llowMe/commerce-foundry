@@ -2899,6 +2899,8 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 대화 부재는 404 SUPPORT_010, 상태 충돌이나 배정 경합의 패자는 409 SUPPORT_021, 계속되는 낙관 충돌은 409 SUPPORT_013, auth 조회 장애는 503 SUPPORT_503 이다.
 어드민 상담 큐의 지정 배정 UI 는 FE 후속 범위다.
 
+상담원 대기 목록의 선택적 대기 범위(#473)는 `waitMinMinutes`(포함), `waitMaxMinutes`(제외), `waitAsOf`(예: `2026-12-03T04:00:00Z`)를 받는다. 최소를 생략하면 0분이며, 분 단위 조건 중 하나 이상과 기준 시각을 함께 보낸다. 기준 시각은 UTC 오프셋(`Z` 또는 `+00:00`), 0001~9999년, 마이크로초 정밀도까지 받는다. 범위 조건은 전체 건수와 페이지 조회에 같이 적용된다. 페이지를 이동할 때 같은 기준 시각을 사용한다. 범위·조합 검증에 실패하면 400 `SUPPORT_122`를 반환한다.
+
 상담원 메시지(#471 A3)는 `GET .../{id}/messages?cursor=&size=`(CS_READ, 고객 쪽과 같은 커서 페이지) · `POST .../{id}/messages`(CS_MANAGE, `Idempotency-Key` + `{content}`,
 신규 · 재생 모두 200, 내가 맡아 상담 중인 대화가 아니면 409 SUPPORT_023)다. 어드민 응답의 authorType 은 `{code, name, description}` 이다.
 필수 support-write 제한의 보호 설정 부재/Redis 장애는 503, 실제 초과만 429 + Retry-After다.
