@@ -10,15 +10,18 @@ import com.commercefoundry.domainlayer.product.application.model.ProductAdminSea
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSortType;
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductSortType;
+import com.commercefoundry.domainlayer.product.application.port.out.query.DirectCategoryAvailability;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.querydsl.core.types.ConstructorExpression;
 import com.querydsl.core.types.OrderSpecifier;
 import com.querydsl.core.types.Predicate;
 import com.querydsl.core.types.Projections;
 import com.querydsl.core.types.dsl.BooleanExpression;
+import com.querydsl.core.types.dsl.CaseBuilder;
 import com.querydsl.jpa.JPAExpressions;
 import com.querydsl.jpa.impl.JPAQuery;
 import com.querydsl.jpa.impl.JPAQueryFactory;
@@ -45,6 +48,27 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
         return queryFactory.selectOne().from(productEntity)
             .where(visibleToCustomer(), productEntity.saleStatus.eq(SaleStatus.ON_SALE), hasPurchasableSku())
             .fetchFirst() != null;
+    }
+
+    @Override
+    public List<DirectCategoryAvailability> findDirectCategoryAvailability(Collection<Long> categoryIds, CurrencyCode currency) {
+        QSkuEntity sku = new QSkuEntity("marketSku");
+        QStockEntity stock = new QStockEntity("marketStock");
+        BooleanExpression invalidPrice = sku.additionalPriceCurrency.ne(currency)
+            .or(sku.additionalPriceAmount.gt(productEntity.salePriceAmount.negate().add(Long.MAX_VALUE)));
+        BooleanExpression hasInvalidPrice = new CaseBuilder().when(invalidPrice).then(1).otherwise(0).max().eq(1);
+
+        return queryFactory
+            .select(Projections.constructor(DirectCategoryAvailability.class, productCategoryEntity.categoryId, hasInvalidPrice))
+            .from(productCategoryEntity)
+            .innerJoin(productEntity).on(productEntity.id.eq(productCategoryEntity.productId))
+            .innerJoin(sku).on(sku.productId.eq(productEntity.id))
+            .innerJoin(stock).on(stock.skuId.eq(sku.id))
+            .where(productCategoryEntity.categoryId.in(categoryIds), visibleToCustomer(),
+                productEntity.saleStatus.eq(SaleStatus.ON_SALE), productEntity.salePriceCurrency.eq(currency),
+                SkuCustomRepositoryImpl.onSale(sku), SkuCustomRepositoryImpl.inStock(stock))
+            .groupBy(productCategoryEntity.categoryId)
+            .fetch();
     }
 
     @Override

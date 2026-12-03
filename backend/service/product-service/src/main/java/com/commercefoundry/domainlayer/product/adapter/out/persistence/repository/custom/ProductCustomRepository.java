@@ -3,8 +3,10 @@ package com.commercefoundry.domainlayer.product.adapter.out.persistence.reposito
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
+import com.commercefoundry.domainlayer.product.application.port.out.query.DirectCategoryAvailability;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +27,8 @@ public interface ProductCustomRepository {
     boolean existsLiveProductInCategory(long categoryId);
 
     boolean existsPurchasableProduct();
+
+    List<DirectCategoryAvailability> findDirectCategoryAvailability(Collection<Long> categoryIds, CurrencyCode currency);
 
     Optional<Instant> findFirstRegisteredAt(long memberId);
 }

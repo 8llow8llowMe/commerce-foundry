@@ -8,11 +8,13 @@ import com.commercefoundry.domainlayer.product.application.mapper.ProductMapper;
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.port.out.ProductRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.query.DirectCategoryAvailability;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductCategoryIdQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.persistence.util.ConstraintViolations;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -36,6 +38,11 @@ public class ProductRepositoryAdapter implements ProductRepositoryPort {
 
     private final ProductRepository productRepository;
     private final ProductMapper productMapper;
+
+    @Override
+    public List<DirectCategoryAvailability> findDirectCategoryAvailability(Collection<Long> categoryIds, CurrencyCode currency) {
+        return categoryIds.isEmpty() ? List.of() : productRepository.findDirectCategoryAvailability(categoryIds, currency);
+    }
 
     @Override
     public Slice<ProductListQueryResult> searchVisible(ProductSearchCriteria criteria) {

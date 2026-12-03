@@ -620,6 +620,21 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
 - 이 조회 자체는 감사하지 않는다 — 저장된 행에 개인정보 원문이 없고, 남기면 조회마다 행이 늘어난다. 표시 이름을 읽는 것도 회원 목록 조회가 아니라서 `MEMBER_SEARCH` 행이 생기지 않는다.
   기록 방식은 `security-guide.md` §11-4. 화면(#320)은 `actorDisplayName` · `targetDisplayName` 이 있으면 그 이름을, null 이면 관리자로 보인다. FE 코드는 이 변경에 포함하지 않는다.
 
+### 공개 카테고리 시장별 판매 가능 여부 (#998)
+
+`GET /api/v1/categories/availability?market=KR`는 비로그인 고객도 호출할 수 있다. `KR`은 현재 구매 경로가 지원하는
+국내 시장이며 KRW의 상품 기본 판매가와 동일 SKU의 추가금을 사용한다. 표시 로케일은 판정과 무관하다.
+
+성공 응답의 `dataBody`는 공개 트리 순서로 정렬한 `{ "categoryId": "101", "hasSellableProducts": true }` 항목 배열이다.
+공개·미삭제·판매 중인 상품에 해당 시장의 유효한 가격과 가용 재고를 함께 갖춘 판매 중 SKU가 있으면 `true`다.
+현행 SHOP 검색처럼 숨김 자손에 진열된 상품도 공개 부모에 반영한다. 숨김 카테고리와 그 하위 ID는 응답에서 제외한다.
+
+입력 누락은 400 `PRODUCT_199`, 지원하지 않는 값은 400 `PRODUCT_007`이다. 판매·재고 조건을 충족한 KRW 상품 SKU의 가격
+통화 불일치나 합산 불가 상태는 500 `PRODUCT_008`이다. 조회 장애도 오류로 전달한다. #893의 SHOP 및 내비는 성공 응답에서
+같은 시장의 ID에 `false`가 명시된 경우에만 카테고리를 숨기고, 오류나 ID 누락 시 기존 공개 트리 규칙을 적용한다.
+`GET /api/v1/categories` 및 SHOP 상품 조회 계약은 기존과 같다. #20에서 활성 구매 시장이나 가격 원천을 변경할 때 이 조회의
+판정 범위도 함께 검토한다.
+
 ### 2-5. 어드민 카테고리 관리 (product-service, #9)
 
 조회(GET)는 `AdminAuthority.CATALOG_READ`, 생성 · 수정 · 삭제는 `CATALOG_MANAGE` 다(`security-guide.md` §3-1). 고객 트리(`GET /api/v1/categories` — 숨긴 카테고리는 하위까지 빠진다)와 DTO 를 공유하지 않는다. 경로는 `/api/v1/admin/categories` (아래 `…`).

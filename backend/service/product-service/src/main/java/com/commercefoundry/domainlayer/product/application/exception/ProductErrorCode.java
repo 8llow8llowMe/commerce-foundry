@@ -119,6 +119,9 @@ public enum ProductErrorCode {
     /** 다른 어드민의 카테고리 쓰기가 카테고리 잠금을 쥐고 있어 시간 상한(5초) 안에 끝나지 않았다. 요청끼리 겹친 것이라 503 이 아니다. */
     CATEGORY_BUSY("PRODUCT_045", "다른 카테고리 변경을 처리 중입니다. 다시 시도해 주세요.", HttpStatus.CONFLICT),
 
+    CATEGORY_MARKET_UNSUPPORTED("PRODUCT_007", "지원하는 카테고리 판매 시장은 KR입니다.", HttpStatus.BAD_REQUEST),
+    CATEGORY_AVAILABILITY_PRICE_INVALID("PRODUCT_008", "카테고리 판매 가능 여부를 확인할 수 없습니다.", HttpStatus.INTERNAL_SERVER_ERROR),
+
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("PRODUCT_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     PARAMETER_TYPE_INVALID("PRODUCT_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
