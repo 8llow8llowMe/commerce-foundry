@@ -227,6 +227,13 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
   - 상품명 · 카테고리 · 옵션 · 판매 상태 이름 등 **운영 데이터는 사전에 두지 않는다**. BE 가 `Accept-Language` 로 고른 값을 그대로 보인다(#20).
 - 금액은 클라이언트에서 `useFormatMoney()`, 서버에서 `formatMoney(money, locale)` — 영문 스토어의 KRW 는 `₩129,000`.
 
+### 국내 시장의 카테고리 진입점 (#893)
+
+국내 구매를 안내하는 국문 화면은 #998의 `GET /api/v1/categories/availability?market=KR`를 인증 없이 서버에서 조회한다.
+조회에 성공했고 공개 카테고리 ID에 `hasSellableProducts: false`가 있으면 게시 메뉴, 홈의 해당 SHOP 링크·카테고리 상품 픽,
+SHOP의 선택지에서 해당 진입점을 숨긴다. 국제 배송을 안내하는 영문 화면과 시장 판정 실패·ID 누락에는 기존 공개 규칙을 적용한다.
+SHOP의 직접 링크는 기존 URL로 상품을 조회하고 선택 경로·제목·정렬을 유지한다.
+
 ## 6. 장바구니 (#26)
 
 BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)는 **회원 전용**이다. 비회원 줄은 브라우저에 두고 로그인 직후 병합한다.

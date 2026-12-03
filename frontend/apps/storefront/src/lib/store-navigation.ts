@@ -2,6 +2,8 @@ import { ApiError } from '@cf/api-client';
 import type { Locale, NavItem, NavLink } from '@cf/ui';
 import { unstable_rethrow } from 'next/navigation';
 import { cache } from 'react';
+import { NO_UNAVAILABLE_CATEGORIES } from '@/lib/catalog/category-availability';
+import { loadUnavailableCategoryIds } from '@/lib/catalog/load-category-availability';
 import { shopHref } from '@/lib/catalog/shop-query';
 import { serverFetch } from '@/lib/server-api';
 import { safeFooterUrl } from '@/lib/store-footer';
@@ -49,7 +51,7 @@ export function safeInternalPath(url: unknown): string | null {
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 
-type Target = { href: string | null; external: boolean };
+type Target = { href: string | null; external: boolean; categoryId?: string };
 
 /** 유형별 링크. 모르는 유형 · 틀린 대상은 null(항목을 그리지 않는다) */
 function targetOf(record: Record<string, unknown>): Target | null {
@@ -69,7 +71,7 @@ function targetOf(record: Record<string, unknown>): Target | null {
     case 'CATEGORY': {
       const id = typeof record.categoryId === 'string' ? record.categoryId : null;
       return id && /^[1-9]\d{0,18}$/.test(id)
-        ? { href: shopHref({ categoryId: id, sort: 'NEWEST' }), external: false }
+        ? { href: shopHref({ categoryId: id, sort: 'NEWEST' }), external: false, categoryId: id }
         : null;
     }
     case 'NONE':
@@ -79,53 +81,64 @@ function targetOf(record: Record<string, unknown>): Target | null {
   }
 }
 
-function readLinks(value: unknown, depth: number): NavLink[] {
-  if (depth > MAX_DEPTH || !Array.isArray(value)) return [];
-  const links: NavLink[] = [];
+/** 판매 가능 상품이 없는 카테고리 링크는 생략하고 나머지 하위 링크는 그 자리에 올린다. */
+function* visibleNavigationEntries(
+  value: unknown,
+  depth: number,
+  unavailable: ReadonlySet<string>,
+): Generator<{ item: Record<string, unknown>; label: string; target: Target; depth: number }> {
+  if (depth > MAX_DEPTH || !Array.isArray(value)) return;
   for (const raw of value as unknown[]) {
     if (typeof raw !== 'object' || raw === null) continue;
-    const record = raw as Record<string, unknown>;
-    const label = text(record.label);
-    const target = targetOf(record);
+    const item = raw as Record<string, unknown>;
+    const label = text(item.label);
+    const target = targetOf(item);
     if (!label || !target) continue;
-    const children = readLinks(record.children, depth + 1);
-    links.push({
+    if (target.categoryId && unavailable.has(target.categoryId)) {
+      yield* visibleNavigationEntries(item.children, depth + 1, unavailable);
+    } else {
+      yield { item, label, target, depth };
+    }
+  }
+}
+
+function readLinks(value: unknown, depth: number, unavailable: ReadonlySet<string>): NavLink[] {
+  return Array.from(visibleNavigationEntries(value, depth, unavailable), (entry) => {
+    const { item, label, target } = entry;
+    const children = readLinks(item.children, entry.depth + 1, unavailable);
+    return {
       label,
       href: target.href,
       ...(target.external && { external: true }),
       ...(children.length > 0 && { children }),
-    });
-  }
-  return links;
+    };
+  });
 }
 
 /**
  * 응답 data → 헤더 메뉴(`NavItem[]`). 봉투 모양이 다르면 null(장애). 항목 하나가 틀리면(모르는 유형 · 빈 표시명 · 안전하지 않은 주소)
  * 그 항목만 하위째 뺀다 — 나머지 메뉴는 보인다. 최상위의 설명이 없으면 빈 문자열이다(하위 설명은 헤더가 쓰지 않는다).
  */
-export function readStoreNavigation(body: unknown): NavItem[] | null {
+export function readStoreNavigation(
+  body: unknown,
+  unavailable: ReadonlySet<string> = NO_UNAVAILABLE_CATEGORIES,
+): NavItem[] | null {
   if (typeof body !== 'object' || body === null) return null;
   const record = body as Record<string, unknown>;
   if (!Array.isArray(record.items)) return null;
-  const items: NavItem[] = [];
-  for (const raw of record.items as unknown[]) {
-    if (typeof raw !== 'object' || raw === null) continue;
-    const item = raw as Record<string, unknown>;
-    const label = text(item.label);
-    const target = targetOf(item);
-    if (!label || !target) continue;
-    const children = readLinks(item.children, 2);
-    items.push({
+  return Array.from(visibleNavigationEntries(record.items, 1, unavailable), (entry) => {
+    const { item, label, target, depth } = entry;
+    const children = readLinks(item.children, depth + 1, unavailable);
+    return {
       label,
-      description: text(item.description) ?? '',
+      description: depth === 1 ? (text(item.description) ?? '') : '',
       href: target.href,
       ...(target.external && { external: true }),
-      ...(item.primary === true && { primary: true }),
-      ...(item.shortcut === true && { shortcut: true }),
+      ...(depth === 1 && item.primary === true && { primary: true }),
+      ...(depth === 1 && item.shortcut === true && { shortcut: true }),
       ...(children.length > 0 && { children }),
-    });
-  }
-  return items;
+    };
+  });
 }
 
 /** 조회 실패를 상태로 — 미등록 · 미게시 404 만 unpublished, 나머지는 unavailable */
@@ -148,12 +161,15 @@ export function navigationFor(state: StoreNavigationState, fallback: NavItem[]):
  */
 export const loadStoreNavigation = cache(async (locale: Locale): Promise<StoreNavigationState> => {
   try {
-    const body = await serverFetch<unknown>(
-      `${STORE_NAVIGATION_PATH}?locale=${locale}`,
-      { cache: 'no-store', signal: AbortSignal.timeout(STORE_NAVIGATION_TIMEOUT_MS) },
-      { anonymous: true },
-    );
-    const items = readStoreNavigation(body);
+    const [body, unavailable] = await Promise.all([
+      serverFetch<unknown>(
+        `${STORE_NAVIGATION_PATH}?locale=${locale}`,
+        { cache: 'no-store', signal: AbortSignal.timeout(STORE_NAVIGATION_TIMEOUT_MS) },
+        { anonymous: true },
+      ),
+      loadUnavailableCategoryIds(locale),
+    ]);
+    const items = readStoreNavigation(body, unavailable);
     return items ? { kind: 'published', items } : { kind: 'unavailable' };
   } catch (cause) {
     unstable_rethrow(cause);

@@ -1,6 +1,7 @@
 import { ApiError } from '@cf/api-client';
-import type { HomeSection, LookSection } from '@cf/ui';
+import type { HomeSection, Locale, LookSection } from '@cf/ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CATEGORY_AVAILABILITY_PATH } from '@/lib/catalog/load-category-availability';
 import { LOOKS_PATH, MAIN_LOOK_CANDIDATES } from '@/lib/catalog/look-products';
 import { DISPLAY_MAIN_PATH, DISPLAY_MAIN_REVALIDATE_SEC, loadHomeBlocks } from './load-home';
 
@@ -20,8 +21,10 @@ const TEMPLATE: HomeSection[] = [
 ];
 // 테스트마다 바꿔 끼우는 브랜드 설정 메인
 let template: HomeSection[] = TEMPLATE;
+let locale: Locale = 'en';
 vi.mock('@/lib/i18n/server', () => ({
   getI18n: async () => ({
+    locale,
     dict: { home: { more: '더 보기', viewAll: 'VIEW ALL', shop: 'SHOP', craftOverview: '' } },
     content: { home: template },
   }),
@@ -30,6 +33,7 @@ vi.mock('@/lib/i18n/server', () => ({
 beforeEach(() => {
   serverFetch.mockReset();
   template = TEMPLATE;
+  locale = 'en';
 });
 
 describe('loadHomeBlocks', () => {
@@ -64,6 +68,64 @@ describe('loadHomeBlocks', () => {
   ])('%s 면 브랜드 설정으로 메인을 그린다', async (_, error) => {
     serverFetch.mockRejectedValue(error);
     await expect(loadHomeBlocks()).resolves.toBe(TEMPLATE);
+  });
+
+  it('국내 메인에서 확인된 카테고리 링크·픽만 처리하고 전시 섹션과 외부 링크는 유지한다', async () => {
+    locale = 'ko';
+    const link = { label: '빈 카테고리', href: '/shop?category=42' };
+    const media = { image: null, placeholder: '' };
+    template = [
+      {
+        type: 'HERO',
+        id: 'hero',
+        title: ['전시'],
+        subtitle: null,
+        cta: link,
+        secondaryCta: null,
+        desktop: media,
+        mobile: media,
+        video: null,
+      },
+      {
+        type: 'PRODUCT_PICK',
+        id: 'empty-pick',
+        title: '빈 픽',
+        viewAll: link,
+        source: { categoryId: '42', limit: 4 },
+      },
+      {
+        type: 'PRODUCT_PICK',
+        id: 'all-pick',
+        title: '신상품',
+        viewAll: link,
+        source: { categoryId: null, limit: 4 },
+      },
+      {
+        type: 'STORY',
+        id: 'brand-story',
+        title: '브랜드 이야기',
+        body: '',
+        media: [],
+        layout: 'centered',
+        links: [
+          link,
+          { label: '다른 카테고리', href: '/shop?category=43' },
+          { label: '외부', href: 'https://example.test/shop?category=42' },
+        ],
+      },
+    ];
+    serverFetch.mockImplementation(async (path: string) =>
+      path === CATEGORY_AVAILABILITY_PATH
+        ? [{ categoryId: '42', hasSellableProducts: false }]
+        : { sections: [] },
+    );
+    const blocks = await loadHomeBlocks();
+    expect(blocks.map(({ id }) => id)).toEqual(['hero', 'all-pick', 'brand-story']);
+    expect(blocks[0]).toMatchObject({ title: ['전시'], cta: { label: 'SHOP', href: '/shop' } });
+    expect(blocks[1]).toMatchObject({ viewAll: null, source: { categoryId: null } });
+    expect(blocks[2]).toMatchObject({
+      links: [{ href: '/shop?category=43' }, { href: 'https://example.test/shop?category=42' }],
+    });
   });
 
   it('보이는 섹션이 없으면(빈 배열) 브랜드 설정이다', async () => {

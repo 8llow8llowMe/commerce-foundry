@@ -1,11 +1,15 @@
+import type { HomeSection } from '@cf/ui';
+import { loadUnavailableCategoryIds } from '@/lib/catalog/load-category-availability';
 import { getI18n } from '@/lib/i18n/server';
 import { serverFetch } from '@/lib/server-api';
 import { fetchMainLook } from '@/lib/catalog/look-products';
 import {
   fallbackLookOf,
+  homeBlocksForAvailability,
   replaceFallbackLook,
   resolveHomeBlocks,
   type HomeBlock,
+  type HomeLinkLabels,
 } from './home-sections';
 
 export const DISPLAY_MAIN_PATH = '/api/v1/displays/main';
@@ -23,14 +27,25 @@ export const DISPLAY_MAIN_REVALIDATE_SEC = 60;
  * 그 결과 브랜드 설정 LOOK 이 들어가면 룩 API(#62)의 첫 룩으로 바꾼다 — 운영 룩이 없을 때만 설정 LOOK 이 보인다.
  */
 export async function loadHomeBlocks(): Promise<HomeBlock[]> {
-  const { dict, content } = await getI18n();
+  const { dict, content, locale } = await getI18n();
+  const [unavailable, blocks] = await Promise.all([
+    loadUnavailableCategoryIds(locale),
+    loadDisplayBlocks(content.home, dict.home),
+  ]);
+  return homeBlocksForAvailability(blocks, unavailable, dict.home.shop);
+}
+
+async function loadDisplayBlocks(
+  template: HomeSection[],
+  labels: HomeLinkLabels,
+): Promise<HomeBlock[]> {
   const body = await serverFetch<unknown>(
     DISPLAY_MAIN_PATH,
     { cache: 'force-cache', next: { revalidate: DISPLAY_MAIN_REVALIDATE_SEC } },
     { anonymous: true },
   ).catch(() => null);
-  const blocks = resolveHomeBlocks(body, content.home, dict.home);
+  const blocks = resolveHomeBlocks(body, template, labels);
   // 설정 LOOK 이 대신 들어갔을 때만 룩 목록을 부른다 — 전시 API 가 LOOK 을 그리면 부르지 않는다
-  const fallback = fallbackLookOf(blocks, content.home);
+  const fallback = fallbackLookOf(blocks, template);
   return fallback ? replaceFallbackLook(blocks, fallback, await fetchMainLook()) : blocks;
 }
