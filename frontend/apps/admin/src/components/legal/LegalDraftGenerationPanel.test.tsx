@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEGAL_GENERATION_OPERATOR_HEADER, LEGAL_GENERATION_PATH } from '@/lib/legal/generation';
+import { rememberReceipt } from '@/lib/legal/generation-receipt';
 import { detail } from '@/lib/legal/test-fixtures';
 import {
   LEGAL_LIST_PATH,
@@ -47,6 +48,8 @@ const success = (reviewedAtValue: string | null = null) =>
     reviewedAt: reviewedAtValue,
     notice: 'Raw notice withheld',
   });
+const progress = (code: string, notice: string | null = null) =>
+  response({ jobId, status: { code }, candidate: null, notice });
 const readComparisonBase = () => ({
   form: { title: 'Manual', body: 'Current' },
   version: 12,
@@ -77,6 +80,7 @@ async function openAndConfirm(value = 'Example Group') {
 
 describe('법률 문서 AI 생성 첫 단계', () => {
   beforeEach(async () => {
+    window.sessionStorage.clear();
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     container = document.createElement('div');
@@ -87,6 +91,7 @@ describe('법률 문서 AI 생성 첫 단계', () => {
         <LegalDraftGenerationPanel
           query={query}
           operatorId="105"
+          readDocumentVersion={() => 12}
           readComparisonBase={readComparisonBase}
           onApply={onApply}
         />,
@@ -153,6 +158,184 @@ describe('법률 문서 AI 생성 첫 단계', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
+  it('문서 버전을 아직 읽지 못한 동안에는 새 접수를 보내지 않는다', async () => {
+    const version = vi.fn<() => number | null | undefined>().mockReturnValue(undefined);
+    await act(async () =>
+      root.render(
+        <LegalDraftGenerationPanel
+          query={query}
+          operatorId="105"
+          readDocumentVersion={version}
+          readComparisonBase={readComparisonBase}
+          onApply={onApply}
+        />,
+      ),
+    );
+    await openAndConfirm();
+    await click('AI 초안 생성 요청');
+    expect(text()).toContain('열린 문서의 버전을 확인한 뒤');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    version.mockReturnValue(null);
+    fetchMock.mockResolvedValueOnce(response({ jobId }, 202));
+    await click('AI 초안 생성 요청');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(window.sessionStorage.getItem('cf-legal-generation:105:PRIVACY:en')!),
+    ).toMatchObject({ documentVersion: null });
+  });
+
+  it('이 탭의 접수 정보로 본인 작업을 확인하고 실행 중 취소와 종료 상태를 구분한다', async () => {
+    await openAndConfirm();
+    fetchMock.mockResolvedValueOnce(response({ jobId }, 202));
+    await click('AI 초안 생성 요청');
+
+    const stored = Object.values(window.sessionStorage);
+    expect(stored).toHaveLength(1);
+    expect(JSON.parse(stored[0]!)).toEqual({
+      jobId,
+      source: { templateId: template.templateId, version: template.version },
+      documentVersion: 12,
+    });
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <LegalDraftGenerationPanel
+          query={query}
+          operatorId="105"
+          readDocumentVersion={() => 12}
+          readComparisonBase={readComparisonBase}
+          onApply={onApply}
+        />,
+      ),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValueOnce(progress('RUNNING'));
+    await click('이 탭의 최근 작업 확인');
+    const [statusPath, statusInit] = fetchMock.mock.calls[2]!;
+    expect(statusPath).toBe(LEGAL_GENERATION_PATH + '/' + jobId);
+    expect(statusInit).toMatchObject({ method: 'GET', cache: 'no-store' });
+    expect(new Headers(statusInit?.headers).get(LEGAL_GENERATION_OPERATOR_HEADER)).toBe('105');
+
+    fetchMock.mockResolvedValueOnce(progress('RUNNING'));
+    await act(async () => {
+      const cancel = button('작업 취소 요청');
+      cancel.click();
+      cancel.click();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const [cancelPath, cancelInit] = fetchMock.mock.calls[3]!;
+    expect(cancelPath).toBe(statusPath + '/cancel');
+    expect(cancelInit?.method).toBe('POST');
+    expect(cancelInit?.body).toBeUndefined();
+    const headers = new Headers(cancelInit?.headers);
+    expect(headers.get(LEGAL_GENERATION_OPERATOR_HEADER)).toBe('105');
+    expect(headers.get('Idempotency-Key')).toBeNull();
+    expect(text()).toContain('취소 요청이 접수되었습니다');
+    expect(button('작업 취소 요청')).toBeUndefined();
+    expect(button('새 생성 준비')).toBeUndefined();
+
+    fetchMock.mockResolvedValueOnce(progress('CANCELLED'));
+    await click('진행 상태 확인');
+    expect(button('새 생성 준비')).toBeDefined();
+    expect(text()).not.toContain('취소 요청이 접수되었습니다');
+  });
+
+  it('처음 저장한 버전 0의 작업도 복원하며 취소 요청이 접수되면 다시 보내지 않는다', async () => {
+    rememberReceipt('105', query, {
+      jobId,
+      source: { templateId: template.templateId, version: template.version },
+      documentVersion: 0,
+    });
+    await act(async () =>
+      root.render(
+        <LegalDraftGenerationPanel
+          query={query}
+          operatorId="105"
+          readDocumentVersion={() => 0}
+          readComparisonBase={() => null}
+          onApply={onApply}
+        />,
+      ),
+    );
+    fetchMock.mockResolvedValueOnce(progress('RUNNING', '취소를 요청했습니다.'));
+    await click('이 탭의 최근 작업 확인');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('취소 요청이 접수되었습니다');
+    expect(button('작업 취소 요청')).toBeUndefined();
+  });
+
+  it('불확실한 취소 뒤에는 상태를 먼저 확인하고 재생성에는 최신 템플릿과 새 멱등 키를 사용한다', async () => {
+    await openAndConfirm();
+    fetchMock.mockResolvedValueOnce(response({ jobId }, 202));
+    await click('AI 초안 생성 요청');
+    const originalKey = new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('Idempotency-Key');
+    fetchMock.mockResolvedValueOnce(progress('QUEUED'));
+    await click('진행 상태 확인');
+    fetchMock.mockResolvedValueOnce(response(null, 409, 'LEGAL_DRAFT_GENERATION_005'));
+    await click('작업 취소 요청');
+    expect(text()).toContain('취소 결과를 확인하지 못했습니다');
+    expect(button('작업 취소 요청')).toBeUndefined();
+
+    fetchMock.mockResolvedValueOnce(progress('FAILED'));
+    await click('진행 상태 확인');
+    fetchMock.mockResolvedValueOnce(response({ ...template, version: 4 }));
+    await click('새 생성 준비');
+    expect(fetchMock.mock.calls[5]?.[0]).toBe(legalTemplatePath(query.type, query.locale));
+    expect((container.querySelector('input[type=text]') as HTMLInputElement).value).toBe('');
+    await click('전송 범위 검토');
+    expect(button('AI 초안 생성 요청').disabled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(),
+    );
+    fetchMock.mockResolvedValueOnce(response({ jobId: '9007199254771006' }, 202));
+    await click('AI 초안 생성 요청');
+    const [path, init] = fetchMock.mock.calls[6]!;
+    expect(path).toBe(LEGAL_GENERATION_PATH);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      ...query,
+      templateVersion: 4,
+      confirmedFacts: {},
+    });
+    expect(new Headers(init?.headers).get('Idempotency-Key')).not.toBe(originalKey);
+  });
+
+  it('계정이나 열린 문서가 달라지면 저장된 작업을 조회하지 않는다', async () => {
+    const saved = {
+      jobId,
+      source: { templateId: template.templateId, version: template.version },
+      documentVersion: 12,
+    };
+    rememberReceipt('106', query, saved);
+    rememberReceipt('105', { ...query, locale: 'ko' }, saved);
+    await click('이 탭의 최근 작업 확인');
+    expect(text()).toContain('이 탭에서 접수한 작업을 찾을 수 없습니다');
+    rememberReceipt('105', query, { ...saved, documentVersion: 11 });
+    await click('이 탭의 최근 작업 확인');
+    expect(text()).toContain('편집기에 열린 문서 버전이');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 404])(
+    '본인 조회 권한을 잃으면 %s 응답에서 접수 정보를 폐기한다',
+    async (status) => {
+      rememberReceipt('105', query, {
+        jobId,
+        source: { templateId: template.templateId, version: template.version },
+        documentVersion: 12,
+      });
+      fetchMock.mockResolvedValueOnce(response(null, status, 'LEGAL_DRAFT_GENERATION_001'));
+      await click('이 탭의 최근 작업 확인');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(text()).toContain('작업에 접근할 수 없습니다');
+      expect(window.sessionStorage.length).toBe(0);
+      expect(button('이 탭의 최근 작업 확인')).toBeUndefined();
+    },
+  );
+
   it('접수 결과를 잃어도 명시적인 확인에서 동일한 입력과 키를 사용한다', async () => {
     await openAndConfirm('');
     fetchMock.mockRejectedValueOnce(new Error('synthetic post failure'));
@@ -192,6 +375,7 @@ describe('법률 문서 AI 생성 첫 단계', () => {
           query={query}
           operatorId="105"
           onUnconfirmedChange={unconfirmed}
+          readDocumentVersion={() => 12}
           readComparisonBase={readComparisonBase}
           onApply={onApply}
         />,

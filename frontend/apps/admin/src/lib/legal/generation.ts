@@ -31,6 +31,7 @@ export type DraftCandidate = LegalForm & {
 
 export type GenerationJob = {
   status: keyof typeof GENERATION_STATUS;
+  cancelRequested: boolean;
   candidate: DraftCandidate | null;
   reviewedAt: string | null;
 };
@@ -151,8 +152,11 @@ export function readGenerationJob(
     throw new Error('Invalid legal review timestamp');
   }
 
+  // 법률 API의 고정 취소 안내만 인식한다. 서버의 자유 형식 안내는 화면에 전달하지 않는다.
+  const cancelRequested =
+    (status === 'QUEUED' || status === 'RUNNING') && value.notice === '취소를 요청했습니다.';
   const candidate = value.candidate ?? null;
-  if (candidate === null) return { status, candidate, reviewedAt };
+  if (candidate === null) return { status, cancelRequested, candidate, reviewedAt };
   if (
     status !== 'SUCCEEDED' ||
     !isObject(candidate) ||
@@ -171,6 +175,7 @@ export function readGenerationJob(
   }
   return {
     status,
+    cancelRequested,
     reviewedAt,
     candidate: {
       title: candidate.title,

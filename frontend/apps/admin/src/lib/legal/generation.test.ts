@@ -58,9 +58,19 @@ describe('법률 생성 응답과 사실 입력 확인', () => {
     const result = { jobId: '123', status: { code: 'SUCCEEDED' }, candidate: null };
     expect(readGenerationJob(result, '123', query, source)).toEqual({
       status: 'SUCCEEDED',
+      cancelRequested: false,
       candidate: null,
       reviewedAt: null,
     });
+    const running = { ...result, status: { code: 'RUNNING' } };
+    expect(
+      readGenerationJob({ ...running, notice: '취소를 요청했습니다.' }, '123', query, source)
+        .cancelRequested,
+    ).toBe(true);
+    expect(
+      readGenerationJob({ ...running, notice: '합성 안내 원문' }, '123', query, source)
+        .cancelRequested,
+    ).toBe(false);
     expect(() => readGenerationJob({ ...result, jobId: '456' }, '123', query, source)).toThrow();
     expect(() =>
       readGenerationJob({ ...result, status: { code: 'UNKNOWN' } }, '123', query, source),
