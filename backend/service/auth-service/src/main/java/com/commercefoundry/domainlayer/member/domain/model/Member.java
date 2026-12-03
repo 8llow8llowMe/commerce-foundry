@@ -38,7 +38,7 @@ public record Member(
 
     /**
      * 탈퇴 회원 이메일 묘비값의 도메인 (#884). RFC 2606 의 {@code .invalid} 최상위 도메인이라 실제 메일함이 없다.
-     * 가입(이메일 · 소셜)은 이 도메인(과 하위 도메인)을 받지 않는다({@link #isReservedEmail}) — 누가 먼저 묘비값으로 가입해 탈퇴 익명화가 유니크 키에 막히지 않게.
+     * 신규 고객·운영자 계정은 이 도메인과 하위 도메인을 받지 않는다({@link #isReservedEmail}). 기존 계정 이메일은 복원한다.
      */
     public static final String WITHDRAWN_EMAIL_DOMAIN = "withdrawn.invalid";
 
@@ -73,11 +73,8 @@ public record Member(
      *                                  요청 검증(AUTH_1xx)을 지나온 값이라 여기서 걸리면 호출 코드의 오류다
      */
     public static Member signUp(long id, String email, String passwordHash, String name, String phone) {
-        String normalizedEmail = normalizeEmail(email);
-        if (isReservedEmail(normalizedEmail)) {
-            throw new IllegalArgumentException("가입에 쓸 수 없는 이메일 도메인이다");
-        }
-        return new Member(id, normalizedEmail, passwordHash, normalizeName(name), normalizePhone(phone), MemberRole.CUSTOMER, null, null, null);
+        return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), normalizePhone(phone),
+            MemberRole.CUSTOMER, null, null, null);
     }
 
     /**
@@ -101,7 +98,15 @@ public record Member(
     }
 
     private static Member newOperator(long id, String email, String passwordHash, String name, MemberRole role) {
-        return new Member(id, normalizeEmail(email), passwordHash, normalizeName(name), null, role, null, null, null);
+        return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), null, role, null, null, null);
+    }
+
+    private static String normalizeNewAccountEmail(String email) {
+        String normalized = normalizeEmail(email);
+        if (isReservedEmail(normalized)) {
+            throw new IllegalArgumentException("계정 생성에 쓸 수 없는 이메일 도메인이다");
+        }
+        return normalized;
     }
 
     /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼만 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. 비활성화 · 탈퇴 시각은 없다. */
@@ -304,8 +309,8 @@ public record Member(
 
     /**
      * 탈퇴 회원 이메일 묘비값 (#884) — {@code withdrawn-<회원 아이디>@}{@value #WITHDRAWN_EMAIL_DOMAIN}. 탈퇴 익명화가 이메일 칸을 이 값으로 바꾼다.
-     * 회원 아이디가 유일해 {@code uk_member_email} 과 겹치지 않고, 소문자라 {@code ck_member_email_normalized} 를 지나고, 254자를 넘지 않는다.
-     * 가입은 이 도메인을 받지 않으므로({@link #isReservedEmail}) 같은 값의 회원이 미리 있을 수 없다.
+     * 회원 아이디별로 생성값이 서로 다르며, 소문자라 {@code ck_member_email_normalized} 를 지나고, 254자를 넘지 않는다.
+     * 신규 계정은 이 도메인을 받지 않는다({@link #isReservedEmail}). 실제 익명화를 적용하기 전에는 기존 데이터의 주소 충돌을 확인한다.
      */
     public static String withdrawnEmail(long memberId) {
         return "withdrawn-" + memberId + "@" + WITHDRAWN_EMAIL_DOMAIN;

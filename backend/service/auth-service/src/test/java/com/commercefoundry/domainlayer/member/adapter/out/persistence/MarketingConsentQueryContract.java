@@ -140,6 +140,30 @@ abstract class MarketingConsentQueryContract {
     }
 
     @Test
+    void withdrawnCustomerIsExcludedFromDeliveryAndReconfirmation() {
+        member(1, MemberRole.CUSTOMER, null);
+        entityManager.persist(MemberEntity.builder().id(2L).email("withdrawn@example.invalid").passwordHash("invalid")
+            .name("fixture").role(MemberRole.CUSTOMER).withdrawnAt(NOW.plusSeconds(1)).build());
+        agreement(100, 1, true, NOW, AgreementType.MARKETING);
+        agreement(101, 1, true, NOW, AgreementType.MARKETING_NIGHT);
+        agreement(200, 2, true, NOW, AgreementType.MARKETING);
+        agreement(201, 2, true, NOW, AgreementType.MARKETING_NIGHT);
+
+        assertThat(query(1L, 2L).members()).satisfiesExactly(
+            active -> {
+                assertThat(active.marketingAgreed()).isTrue();
+                assertThat(active.nightAgreed()).isTrue();
+            },
+            withdrawn -> {
+                assertThat(withdrawn.marketingAgreed()).isFalse();
+                assertThat(withdrawn.nightAgreed()).isFalse();
+            }
+        );
+        assertThat(queryPort.findReconfirmTargets(NOW.plusSeconds(2), 0L, 10).targets())
+            .singleElement().satisfies(target -> assertThat(target.memberId()).isEqualTo(1L));
+    }
+
+    @Test
     void emptyAdapterInputDoesNotIssueAnInvalidInQuery() {
         statistics().clear();
         assertThat(queryPort.findLatestAgreedCustomers(List.of()).agreedMemberIds()).isEmpty();

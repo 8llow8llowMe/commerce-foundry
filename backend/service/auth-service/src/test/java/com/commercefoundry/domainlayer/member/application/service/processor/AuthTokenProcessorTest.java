@@ -232,14 +232,41 @@ class AuthTokenProcessorTest {
     }
 
     @Test
-    @DisplayName("고객 주인이 없으면(null — 없음 · 관리자) 회전하지 않고 family 를 폐기한 뒤 AUTH_011 이다")
-    void ownerMissingOrAdmin() {
+    @DisplayName("고객 주인 조회가 비어 있으면 회전하지 않고 family를 폐기한 뒤 AUTH_011이다")
+    void ownerMissing() {
         RefreshTokenSession session = session();
 
-        assertError(() -> processor.reissue(session, null), MemberErrorCode.REFRESH_TOKEN_INVALID);
+        assertInvalidOwner(session, null);
+    }
 
-        verify(store, times(1)).revokeFamily(session.familyId());
+    @Test
+    @DisplayName("탈퇴한 고객은 새 토큰을 받지 못하고 기존 refresh family는 폐기된다")
+    void withdrawnOwnerCannotReceiveTokens() {
+        RefreshTokenSession session = session();
+        Member withdrawn = Member.restore(
+            session.memberId(), "withdrawn@example.invalid", "invalid", "탈퇴 회원", null, MemberRole.CUSTOMER, 1L, null, TestTokens.NOW
+        );
+
+        assertThatThrownBy(() -> processor.issueForLogin(withdrawn)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(store, revocation);
+        assertInvalidOwner(session, withdrawn);
+    }
+
+    @Test
+    @DisplayName("다른 고객을 조회한 경우 현재 세션의 refresh family를 폐기하고 AUTH_011을 반환한다")
+    void mismatchedOwnerCannotReceiveTokens() {
+        RefreshTokenSession session = session();
+        Member other = Member.restore(session.memberId() + 1, "other@example.invalid", "hash", "다른 고객", null, MemberRole.CUSTOMER, 0L);
+
+        assertInvalidOwner(session, other);
+    }
+
+    private void assertInvalidOwner(RefreshTokenSession session, Member owner) {
+        assertError(() -> processor.reissue(session, owner), MemberErrorCode.REFRESH_TOKEN_INVALID);
+
+        verify(store).revokeFamily(session.familyId());
         verify(store, never()).rotate(any(), anyString(), any(), any());
+        verifyNoInteractions(revocation);
     }
 
     @Test

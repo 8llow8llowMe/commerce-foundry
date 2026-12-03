@@ -1,11 +1,11 @@
 package com.commercefoundry.domainlayer.member.adapter.in.admin.dto.request;
 
 import com.commercefoundry.domainlayer.member.adapter.in.admin.dto.validation.AdminNormalizedEmailLength;
+import com.commercefoundry.domainlayer.member.adapter.in.support.NewMemberEmail;
 import com.commercefoundry.domainlayer.member.application.exception.MemberValidationMessage;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.security.principal.MemberRole;
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -17,7 +17,7 @@ public record AdminAccountCreateRequest(
     @NotBlank(message = MemberValidationMessage.ADMIN_EMAIL_REQUIRED)
     @Size(max = Member.EMAIL_MAX_LENGTH, message = MemberValidationMessage.ADMIN_EMAIL_LENGTH_INVALID)
     @AdminNormalizedEmailLength(message = MemberValidationMessage.ADMIN_EMAIL_LENGTH_INVALID)
-    @Email(regexp = AdminRequestPatterns.EMAIL, message = MemberValidationMessage.ADMIN_ACCOUNT_EMAIL_FORMAT)
+    @NewMemberEmail(regexp = AdminRequestPatterns.EMAIL, message = MemberValidationMessage.ADMIN_ACCOUNT_EMAIL_FORMAT)
     String email,
 
     @Schema(description = "비밀번호 — 10~64자. 영문 · 숫자를 1자 이상씩 포함하고 공백 없는 ASCII", example = "shop-staff-2026")
