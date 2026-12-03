@@ -139,6 +139,7 @@ class AdminAccountAdminControllerTest {
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
         "이메일 형식 | {\"email\":\"not-an-email\",\"password\":\"shop-staff-2026\",\"name\":\"김운영\"} | AUTH_140 | email",
+        "예약 이메일 | {\"email\":\"staff@SUB.WITHDRAWN.INVALID\",\"password\":\"shop-staff-2026\",\"name\":\"김운영\"} | AUTH_140 | email",
         "비밀번호 짧음 | {\"email\":\"staff@example.com\",\"password\":\"short1\",\"name\":\"김운영\"} | AUTH_141 | password",
         "이름 없음 | {\"email\":\"staff@example.com\",\"password\":\"shop-staff-2026\",\"name\":\"  \"} | AUTH_143 | name"
     })

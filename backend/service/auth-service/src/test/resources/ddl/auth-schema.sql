@@ -115,9 +115,11 @@
         phone varchar(20),
         role varchar(20) not null check ((role in ('CUSTOMER','ADMIN','OWNER','MANAGER','STAFF'))),
         version bigint not null,
+        withdrawn_at timestamp(6) with time zone,
         primary key (id),
         constraint uk_member_email unique (email),
-        constraint ck_member_email_normalized check (email = lower(email))
+        constraint ck_member_email_normalized check (email = lower(email)),
+        constraint ck_member_withdrawn_at_customer check (withdrawn_at is null or role = 'CUSTOMER')
     );
 
     comment on table auth.member is
@@ -152,6 +154,9 @@
 
     comment on column auth.member.version is
         '낙관적 락 버전';
+
+    comment on column auth.member.withdrawn_at is
+        '고객 탈퇴 시각 (#884). 되돌리지 않는다. 탈퇴하지 않은 고객 · 관리자는 null';
 
     create table auth.member_agreement (
         id bigint not null,

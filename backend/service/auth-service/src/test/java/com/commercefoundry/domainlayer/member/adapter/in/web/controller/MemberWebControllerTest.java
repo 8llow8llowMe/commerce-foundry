@@ -96,6 +96,8 @@ class MemberWebControllerTest {
             "이메일 없음            | ''                     | mokoyuri2026! | 홍길동 | AUTH_101 | email",
             "이메일 형식            | not-an-email           | mokoyuri2026! | 홍길동 | AUTH_103 | email",
             "이메일 점 없는 도메인  | a@localhost            | mokoyuri2026! | 홍길동 | AUTH_103 | email",
+            "예약 이메일 도메인     | a@WITHDRAWN.INVALID    | mokoyuri2026! | 홍길동 | AUTH_103 | email",
+            "예약 이메일 하위 도메인 | a@sub.withdrawn.invalid | mokoyuri2026! | 홍길동 | AUTH_103 | email",
             "비밀번호 없음          | customer@example.com   | ''            | 홍길동 | AUTH_104 | password",
             "비밀번호 7자           | customer@example.com   | abcd123       | 홍길동 | AUTH_105 | password",
             "비밀번호 숫자 없음     | customer@example.com   | abcdefghij    | 홍길동 | AUTH_106 | password",

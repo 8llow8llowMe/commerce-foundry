@@ -1,12 +1,12 @@
 package com.commercefoundry.domainlayer.member.adapter.in.web.dto.request;
 
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.validation.ValidNormalizedEmailLength;
+import com.commercefoundry.domainlayer.member.adapter.in.support.NewMemberEmail;
 import com.commercefoundry.domainlayer.member.application.command.SignUpCommand;
 import com.commercefoundry.domainlayer.member.application.exception.MemberValidationMessage;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -19,7 +19,7 @@ public record SignUpRequest(
     @NotBlank(message = MemberValidationMessage.EMAIL_REQUIRED)
     @Size(max = Member.EMAIL_MAX_LENGTH, message = MemberValidationMessage.EMAIL_LENGTH_INVALID)
     @ValidNormalizedEmailLength(message = MemberValidationMessage.EMAIL_LENGTH_INVALID)
-    @Email(regexp = MemberRequestPatterns.EMAIL, message = MemberValidationMessage.EMAIL_FORMAT_INVALID)
+    @NewMemberEmail(regexp = MemberRequestPatterns.EMAIL, message = MemberValidationMessage.EMAIL_FORMAT_INVALID)
     String email,
 
     @Schema(description = "비밀번호 — 8~64자. 영문 · 숫자를 1자 이상씩 포함하고, 공백 없이 영문 · 숫자 · 특수문자(ASCII)만", example = "mokoyuri2026!")

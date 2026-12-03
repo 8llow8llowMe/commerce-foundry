@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
@@ -123,6 +126,19 @@ class ShippingAddressWebFacadeTest {
 
         assertThat(list.addresses()).singleElement().satisfies(item -> assertThat(item.addressId()).isEqualTo("4611686018427387904"));
         assertThat(list.maxCount()).isEqualTo(20);
-        verifyNoInteractions(memberLockProcessor);
+        verify(memberLockProcessor, times(3)).rejectWithdrawn(MEMBER_ID);
+        verify(memberLockProcessor, never()).lock(MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("탈퇴한 회원의 조회 · 전체 교체는 AUTH_003이고 배송지를 읽거나 수정하지 않는다")
+    void withdrawnMemberCannotReadOrUpdate() {
+        willThrow(new MemberException(MemberErrorCode.NOT_FOUND_MEMBER)).given(memberLockProcessor).rejectWithdrawn(MEMBER_ID);
+
+        assertThatThrownBy(() -> facade.getMyAddresses(MEMBER_ID)).isInstanceOf(MemberException.class)
+            .extracting(exception -> ((MemberException) exception).getErrorCode()).isEqualTo(MemberErrorCode.NOT_FOUND_MEMBER);
+        assertThatThrownBy(() -> facade.getMyAddress(MEMBER_ID, ADDRESS_ID)).isInstanceOf(MemberException.class);
+        assertThatThrownBy(() -> facade.update(MEMBER_ID, ADDRESS_ID, COMMAND)).isInstanceOf(MemberException.class);
+        verifyNoInteractions(shippingAddressProcessor);
     }
 }
