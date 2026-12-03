@@ -122,6 +122,40 @@ class Cafe24ProductPreflightProcessorTest {
             });
     }
 
+    @Test
+    @DisplayName("머리글과 빈 줄을 제외하고 인용된 여러 줄은 데이터 행 하나로 센다")
+    void acceptsExactlyTheMaximumNumberOfLogicalRows() {
+        String csv = """
+            code,name,price,memo
+            P00000001,첫 상품,1000,"첫 줄
+            둘째 줄"
+
+            P00000002,다음 상품,2000,메모
+            """;
+
+        assertThat(processor.validate(new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8, COLUMNS, 2))
+            .isEqualTo(new Cafe24ProductPreflightInfo(2, 2, 0, Map.of(), List.of()));
+    }
+
+    @Test
+    @DisplayName("행 상한을 초과하는 첫 레코드에서 파일 오류를 내고 일부 보고서는 반환하지 않는다")
+    void rejectsTheFirstRowOverTheLimit() {
+        String csv = """
+            code,name,price
+            P00000001,정상 합성 상품,1000
+            P00000002,초과 합성 상품,2000
+            P00000003,"깨진 뒷부분
+            """;
+
+        assertThatThrownBy(() ->
+            processor.validate(new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8, COLUMNS, 1))
+            .isInstanceOfSatisfying(MigrationException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo(MigrationErrorCode.SOURCE_ROW_LIMIT_EXCEEDED);
+                assertThat(exception.getErrorCode().getCode()).isEqualTo("MIGRATION_003");
+                assertThat(exception.getMessage()).doesNotContain("P00000002", "초과 합성 상품", "깨진 뒷부분");
+            });
+    }
+
     private Cafe24ProductPreflightInfo validate(String csv, Charset charset, Cafe24ProductColumns columns) {
         return processor.validate(new ByteArrayInputStream(csv.getBytes(charset)), charset, columns);
     }

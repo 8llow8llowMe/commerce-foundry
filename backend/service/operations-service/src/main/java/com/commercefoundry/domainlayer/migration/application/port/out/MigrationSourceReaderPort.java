@@ -17,4 +17,13 @@ public interface MigrationSourceReaderPort {
      * @throws com.commercefoundry.domainlayer.migration.application.exception.MigrationException {@code SOURCE_UNREADABLE} · {@code SOURCE_COLUMN_MISSING}
      */
     List<SourceRow> read(InputStream input, Charset charset, Collection<String> requiredColumns);
+
+    /**
+     * 머리글과 빈 줄을 제외한 데이터 레코드에 한도를 적용한다. 인용된 필드의 줄바꿈은 같은 레코드로 센다. 잘못된 인코딩도 파일 오류다.
+     *
+     * @param maxRows 허용하는 데이터 레코드 수의 상한(0 이상)
+     * @throws IllegalArgumentException 상한이 음수인 경우
+     * @throws com.commercefoundry.domainlayer.migration.application.exception.MigrationException 파일 오류 또는 {@code SOURCE_ROW_LIMIT_EXCEEDED}
+     */
+    List<SourceRow> read(InputStream input, Charset charset, Collection<String> requiredColumns, int maxRows);
 }
