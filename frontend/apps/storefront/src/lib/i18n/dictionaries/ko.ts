@@ -217,6 +217,8 @@ export const ko = {
     email: '이메일',
     phone: '전화',
     shippingHeading: '국내 배송비',
+    deliveryPeriodHeading: '배송 기간',
+    exchangeReturnHeading: '교환 및 반품',
     shippingBaseFee: '기본 배송비 {fee}',
     shippingFreeOver: '할인 후 상품 합계가 {amount} 이상이면 기본 배송비가 면제됩니다.',
     shippingDestinations: '배송 가능 국가: {countries}',

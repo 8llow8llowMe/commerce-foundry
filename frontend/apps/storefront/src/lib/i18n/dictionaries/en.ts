@@ -199,6 +199,8 @@ export const en: Dictionary = {
     email: 'Email',
     phone: 'Phone',
     shippingHeading: 'International shipping fees',
+    deliveryPeriodHeading: 'Delivery times',
+    exchangeReturnHeading: 'Exchanges and returns',
     shippingBaseFee: 'Base shipping fee {fee}',
     shippingFreeOver:
       'The base and weight-based shipping fees are waived when the merchandise subtotal after discounts is {amount} or more.',
