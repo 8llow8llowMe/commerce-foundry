@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response;
 
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -45,8 +46,19 @@ public record SalesReportAdminResponse(
             + "금액은 최소 화폐 단위 정수(KRW 원 · USD 센트)이고 통화를 섞지 않는다. 주문번호 · 고객 정보는 없다",
         type = "object"
     )
-    JsonNode result
+    JsonNode result,
+
+    @Schema(description = "저장 집계에서 선택한 AI 요약. 검증된 요약이 있으면 제공하며, 없으면 필드가 생략됩니다")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    AiSummary aiSummary
 ) {
+
+    @Schema(description = "매출 리포트 AI 요약")
+    public record AiSummary(
+        @Schema(description = "저장 집계 기준으로 작성된 요약 문구 3~5개")
+        List<String> lines
+    ) {
+    }
 
     @Schema(description = "매출 리포트 생성 접수")
     public record Accepted(

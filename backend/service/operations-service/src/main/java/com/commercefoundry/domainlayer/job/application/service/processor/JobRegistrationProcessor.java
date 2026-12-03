@@ -8,12 +8,14 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobHand
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRegistration;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -64,6 +66,20 @@ public class JobRegistrationProcessor {
         Job saved = jobRepositoryPort.insert(job);
         jobDispatchPort.dispatch(saved);
         return new JobRegistration(saved, true);
+    }
+
+    /**
+     * 부모의 확정 성공 뒤 같은 종류·키로 한 번만 등록한다. 잠근 부모의 상태를 확인하고 종료 작업까지 포함해 찾으므로
+     * 같은 부모의 완료 이벤트가 중복 전달되거나 등록 직후 자식이 끝나도 다시 등록되지 않는다.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void registerOnceAfterSuccess(long parentJobId, String parentType, JobRequest request) {
+        Optional<Job> parent = jobRepositoryPort.findByIdForUpdate(parentJobId);
+        if (parent.isEmpty() || !parentType.equals(parent.get().type()) || parent.get().status() != JobStatus.SUCCEEDED
+            || jobRepositoryPort.existsByDedupKey(request.type(), request.dedupKey())) {
+            return;
+        }
+        register(request);
     }
 
     /** 같은 종류 · 같은 멱등 키의 활성 작업 — 동시 등록에서 진 쪽이 새 트랜잭션으로 이긴 작업을 읽는다. */

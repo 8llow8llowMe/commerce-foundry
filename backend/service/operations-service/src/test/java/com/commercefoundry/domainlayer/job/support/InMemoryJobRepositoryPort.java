@@ -50,6 +50,11 @@ public class InMemoryJobRepositoryPort implements JobRepositoryPort {
         return Optional.ofNullable(jobs.get(jobId));
     }
 
+    @Override
+    public Optional<Job> findByIdForUpdate(long jobId) {
+        return findById(jobId);
+    }
+
     /** 어댑터와 같은 순서 — 아이디 내림차순. */
     @Override
     public Page<JobSummaryQueryResult> findSummaryPage(JobStatus status, Set<String> types, long adminMemberId, int page, int size) {
@@ -74,6 +79,15 @@ public class InMemoryJobRepositoryPort implements JobRepositoryPort {
     public Optional<String> findSucceededResultJson(long jobId, String type) {
         return findById(jobId)
             .filter(job -> job.status() == JobStatus.SUCCEEDED && type.equals(job.type()))
+            .map(Job::resultJson);
+    }
+
+    @Override
+    public Optional<String> findSucceededSystemResultJson(String type, String dedupKey) {
+        return jobs.values().stream()
+            .filter(job -> type.equals(job.type()) && dedupKey.equals(job.dedupKey()) && job.status() == JobStatus.SUCCEEDED)
+            .filter(job -> job.requestedByMemberId() == null && job.resultJson() != null)
+            .max(Comparator.comparingLong(Job::id))
             .map(Job::resultJson);
     }
 

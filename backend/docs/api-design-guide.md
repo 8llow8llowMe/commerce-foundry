@@ -2598,6 +2598,8 @@ commit;
   저장 정의 v1에는 이 칸이 없다. 기본 OFF인 `operations.sales-report.daily-trend-enabled`에서 신규 저장은 v1을 사용한다.
   모든 어드민이 v1·v2를 읽는 것을 확인한 뒤 운영자가 켜면 이후 저장분만 v2로 생성된다.
 
+- 상세의 선택 필드 `aiSummary`는 `{lines: string[]}`이다. 기존 `REPORT_READ` 범위에서 정확히 같은 저장 리포트의 성공 요약이 있을 때만 제공한다. 진행 중·부재·실패 시 생략한다. 국문 평문 3~5줄이며 `result`, `definitionVersion`, 목록·CSV 계약과 별도로 제공한다. 생성·비활성화·실패 동작은 [sales-report.md](sales-report.md#7-7-선택적-ai-요약-220)를 따른다.
+
 ### 7-5. 어드민 카페24 상품 사전 검증 (operations-service, #19)
 
 `POST /api/v1/admin/jobs/cafe24-product-preflights`는 비공개 경로에 사전 배치한 상품 CSV를 선택하고 `202 + jobId`를 반환한다. 등록에는 카탈로그 관리 권한과 공통 작업의 보고 조회 권한이 필요하다. 작업 목록에는 보고 조회·카탈로그 조회 권한을 모두 가진 호출자 본인의 사전 검증만 표시한다. 상세 및 결과 다운로드에도 동일한 권한과 최초 요청자 조건을 적용한다. 입력과 오류, 만료의 세부 계약은 [이관 가이드](migration-guide.md#8-어드민-상품-csv-사전-검증-작업)를 따른다.

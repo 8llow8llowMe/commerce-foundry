@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response
 import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.persistence.dto.PageResponse;
+import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 
@@ -21,9 +22,10 @@ public class SalesReportAdminPresenter {
         return PageResponse.of(reports).map(this::toItem);
     }
 
-    public SalesReportAdminResponse toResponse(SalesReportInfo report) {
+    public SalesReportAdminResponse toResponse(SalesReportInfo report, List<String> summaryLines) {
+        var aiSummary = summaryLines.isEmpty() ? null : new SalesReportAdminResponse.AiSummary(summaryLines);
         return new SalesReportAdminResponse(Long.toString(report.reportId()), report.periodType().toMetadata(), report.startDate(), report.endDate(),
-            report.source().toMetadata(), jobIdOf(report), report.definitionVersion(), report.generatedAt(), report.notices(), report.result());
+            report.source().toMetadata(), jobIdOf(report), report.definitionVersion(), report.generatedAt(), report.notices(), report.result(), aiSummary);
     }
 
     private SalesReportAdminItem toItem(SalesReportInfo report) {

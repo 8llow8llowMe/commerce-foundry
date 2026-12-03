@@ -75,10 +75,29 @@ class SalesReportAdminControllerTest {
     }
 
     private static SalesReportAdminResponse detail() {
+        return detail(null);
+    }
+
+    private static SalesReportAdminResponse detail(SalesReportAdminResponse.AiSummary aiSummary) {
         return new SalesReportAdminResponse("4611686018427387904", SalesReportPeriod.Type.DAILY.toMetadata(), LocalDate.of(2026, 11, 28),
             LocalDate.of(2026, 11, 28), SalesReport.Source.REQUESTED.toMetadata(), null, "v1", Instant.parse("2026-11-28T22:00:00Z"),
             List.of("카테고리는 지금 기준입니다."),
-            JsonMapper.builder().build().readTree("{\"currencies\":[{\"currency\":\"KRW\",\"totals\":{\"grossAmount\":53000}}],\"missingDates\":[]}"));
+            JsonMapper.builder().build().readTree("{\"currencies\":[{\"currency\":\"KRW\",\"totals\":{\"grossAmount\":53000}}],\"missingDates\":[]}"), aiSummary);
+    }
+
+    @Test
+    void detailIncludesSummaryOnlyWhenAvailable() {
+        var lines = List.of("저장 집계 기준 KRW 결제 금액은 53,000원입니다.", "저장 집계 기준 KRW 순매출은 53,000원입니다.",
+            "저장 집계 기준 KRW 환불 금액은 0원입니다.");
+        given(salesReportAdminUseCase.getReport(4611686018427387904L))
+            .willReturn(detail(), detail(new SalesReportAdminResponse.AiSummary(lines)));
+
+        assertThat(get(REPORT_PATH, MemberRole.MANAGER)).bodyJson().doesNotHavePath("$.dataBody.aiSummary");
+        MvcTestResult summarized = get(REPORT_PATH, MemberRole.MANAGER);
+        assertThat(summarized).hasStatusOk();
+        assertThat(summarized).bodyJson().extractingPath("$.dataBody.aiSummary.lines[0]").isEqualTo(lines.getFirst());
+        assertThat(summarized).bodyJson().extractingPath("$.dataBody.result.currencies[0].totals.grossAmount").isEqualTo(53000);
+        assertThat(summarized).bodyJson().doesNotHavePath("$.dataBody.result.aiSummary");
     }
 
     private MvcTestResult get(String uri, MemberRole role) {

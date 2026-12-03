@@ -1,19 +1,25 @@
 package com.commercefoundry.domainlayer.salesreport.application.service;
 
+import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportAdminResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.presenter.SalesReportAdminPresenter;
+import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportAdminProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportSummaryProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.persistence.dto.PageResponse;
 import java.time.LocalDate;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
@@ -21,6 +27,7 @@ import org.springframework.stereotype.Service;
  * 같은 요청 키가 동시에 들어와 진 쪽은 그 트랜잭션이 롤백된 뒤 새 읽기 트랜잭션에서 이긴 작업을 읽어야 해서다(관례: {@code JobRegisterFacade}).
  * 목록 · 상세는 저장소 Processor 의 읽기 트랜잭션이다. 작업 엔진은 그 컨텍스트의 Processor 로만 부르고 돌려받은 domain(Job)만 자기 Processor 에 넘긴다.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SalesReportAdminFacade implements SalesReportAdminUseCase {
@@ -28,6 +35,8 @@ public class SalesReportAdminFacade implements SalesReportAdminUseCase {
     private final SalesReportAdminProcessor admin;
     private final SalesReportStoreProcessor store;
     private final JobRegistrationProcessor jobRegistration;
+    private final JobContextReadProcessor jobs;
+    private final SalesReportSummaryProcessor summaries;
     private final SalesReportAdminPresenter presenter;
 
     @Override
@@ -62,6 +71,30 @@ public class SalesReportAdminFacade implements SalesReportAdminUseCase {
 
     @Override
     public SalesReportAdminResponse getReport(long reportId) {
-        return presenter.toResponse(store.get(reportId));
+        SalesReportInfo report = store.get(reportId);
+        return presenter.toResponse(report, findSummary(report));
+    }
+
+    private List<String> findSummary(SalesReportInfo report) {
+        Long jobId = report.jobId();
+        if (jobId == null) {
+            return List.of();
+        }
+        try {
+            List<String> lines = jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(jobId))
+                .map(json -> summaries.readResult(jobId, report.reportId(), json))
+                .orElseGet(List::of);
+            if (!summaries.matchesSnapshot(lines, report.definitionVersion(), report.result())) {
+                return List.of();
+            }
+            return jobs.findSucceededResultJson(jobId, SalesReportJobProcessor.TYPE)
+                .flatMap(store::parseJobResultReportId)
+                .filter(parentReportId -> parentReportId == report.reportId())
+                .map(parentReportId -> lines)
+                .orElseGet(List::of);
+        } catch (RuntimeException ignored) {
+            log.warn("sales report ai summary lookup failed. reportId={}", report.reportId());
+            return List.of();
+        }
     }
 }
