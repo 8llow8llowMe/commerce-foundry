@@ -359,6 +359,13 @@ ADMIN 편집·검토 확인 후 즉시 게시·이력·브랜드 비종속 시�
 AI·외부 수집·auth 동의 수집을 호출하지 않으며 새 초안은 공개 게시본을 바꾸지 않는다.
 계약·운영 DDL·FE #570 영향과 #566 store route 배포 의존은 [store-legal-guide.md](store-legal-guide.md)를 따른다.
 
+## 스토어 배송 기간·교환 및 반품 안내 (#992)
+
+operations-service `customercareguide`가 국문·영문 배송 기간과 교환·반품 안내의 초안, 현재 게시본, 낙관적 버전을 소유한다.
+설정 권한이 있는 운영자가 검토를 확인하고 게시하면 해당 언어의 새 안내만 익명 고객 조회에 반영된다.
+FE #897은 게시된 평문을 표시한다. 기존 스토어 라우트와 관리자 감사 체계를 사용하며 외부 호출과 새 Vault 키는 없다.
+운영 DDL은 Hibernate가 생성한 `operations-schema.sql`에서 고객 안내 테이블과 제약을 발췌한다.
+
 ## 스토어 푸터 링크 (#597)
 
 operations-service `storefooter`는 배포당 하나의 이중 언어 푸터 초안·게시본·이력과 외부 링크 순서를 소유한다.

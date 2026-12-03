@@ -2850,6 +2850,30 @@ operations-service의 어드민(조회 `AdminAuthority.SETTINGS_READ`, 초안 �
 FE는 버전 충돌 409 후 상세를 재조회하고 본문을 escape한 텍스트로 렌더링한다. 템플릿은 법적 적합성 보장이 아니다.
 정확한 필드·오류·게시 재시도·배포 의존(#566)은 [스토어 법적 문서 계약](store-legal-guide.md)을 따른다. FE #570, API 리뷰 대상은 `seonghoho`다.
 
+## 스토어 배송 기간·교환 및 반품 안내 (#992)
+
+operations-service의 공개 `GET /api/v1/store/customer-care-guides?locale=ko|en`은
+요청 언어의 현재 게시본을 인증 없이 반환한다. `locale`은 필수이며 국문·영문 게시본은 독립적이다.
+응답은 공통 봉투의 `dataBody`에 `locale`, `publishedAt`, 게시된 `deliveryPeriodText` 및 `exchangeReturnText`를 담는다.
+빈 항목은 생략한다. 미등록·미게시 언어는 404 `CUSTOMER_CARE_GUIDE_001`이다.
+
+| 어드민 경로 (`/api/v1/admin/store/customer-care-guides/{locale}` 기준) | 권한 | 계약 |
+|---|---|---|
+| `GET` | `SETTINGS_READ` | `{locale, version, draft, published}` 조회. 미등록은 언어 이외의 값이 모두 `null` |
+| `PUT /draft` | `SETTINGS_MANAGE` | `expectedVersion`과 두 선택 필드로 초안 전체 교체. 첫 저장의 기대 버전은 `null` |
+| `POST /publish` | `SETTINGS_MANAGE` | 현재 `expectedVersion`과 `reviewConfirmed: true`로 초안을 명시적으로 게시 |
+
+초안은 두 텍스트를 포함하며 게시본은 두 텍스트와 `publishedAt`을 포함한다. 쓰기 성공 시 최신 편집 상태를 반환한다.
+두 필드는 각각 요청 원문 4,000자(UTF-16 코드 단위) 이내의 평문이다. 줄바꿈과 탭을 제외한 제어 문자는 금지한다.
+앞뒤 공백을 제거한 뒤 빈 값은 공개 응답에서 생략한다.
+초안 저장은 직전 게시본을 유지한다. 검토 미확인과 두 항목이 모두 빈 초안의 게시는 각각 400 `CUSTOMER_CARE_GUIDE_021`, `CUSTOMER_CARE_GUIDE_022`다.
+필드 검증은 공통 오류 봉투에 `CUSTOMER_CARE_GUIDE_101`(언어), `102`(배송 기간), `103`(교환·반품), `104`(버전), `105`(검토 확인)을 담는다.
+버전이 오래되었거나 동시 최초 저장에 실패한 경우 409 `CUSTOMER_CARE_GUIDE_020` 이후 어드민 상세를 다시 읽는다.
+현재 버전으로 같은 초안을 다시 게시하면 직전 게시본과 게시 시각을 유지한다. 전체 게시 철회는 이 API 범위 밖이다.
+
+응답은 `Cache-Control: no-store`다. #897은 게시된 해당 언어 원문을 평문으로 표시하고 미등록 언어 또는 빈 항목의 안내를 숨긴다.
+기존 공개 프로필·약관·개인정보처리방침·배송비 계약과 고객센터 연락처 기준은 유지한다. API 검토자는 `seonghoho`다.
+
 ## 스토어 푸터 채널·추가 링크 (#597)
 
 operations-service의 `GET/PUT /api/v1/admin/store/footer`, `POST /api/v1/admin/store/footer/publication`,
