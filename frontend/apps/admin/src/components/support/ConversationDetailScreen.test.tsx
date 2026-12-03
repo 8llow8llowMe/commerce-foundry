@@ -3,7 +3,12 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ConversationDetail, ConversationMessage } from '@/lib/support/conversations';
+import {
+  CONVERSATION_OPERATOR_HEADER,
+  CONVERSATION_SESSION_CHANGED,
+  type ConversationDetail,
+  type ConversationMessage,
+} from '@/lib/support/conversations';
 import { ConversationDetailScreen } from './ConversationDetailScreen';
 
 vi.mock('next/link', () => ({
@@ -104,7 +109,7 @@ describe('상담 상세', () => {
       if (input === PATH) return ok(detail(OPERATOR));
       const cursor = Number(new URL(String(input), 'http://localhost').searchParams.get('cursor'));
       cursors.push(cursor);
-      expect(new Headers(init?.headers).get('x-cf-support-operator')).toBe(OPERATOR);
+      expect(new Headers(init?.headers).get(CONVERSATION_OPERATOR_HEADER)).toBe(OPERATOR);
       if (cursor === 0) return page([message(1, '기존 대화')], 1);
       if (cursor === 1) return page([message(2, '연결 중 빠진 대화')], 2, true);
       return page([message(2, '연결 중 빠진 대화'), message(3, '이후 대화')], 3);
@@ -163,6 +168,87 @@ describe('상담 상세', () => {
     },
   );
 
+  it.each([
+    { header: '2', wait: 2_000 },
+    { header: null, wait: 3_000 },
+    { header: '99999999999', wait: 3_600_000 },
+  ])(
+    '자동 조회 429 ($header) 뒤 연결·탭이 돌아와도 수동으로 마지막 커서부터 재시도한다',
+    async ({ header, wait }) => {
+      vi.useFakeTimers();
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      let limited = false;
+      fetchMock.mockImplementation(async (input) => {
+        if (input === PATH) return ok(detail(OPERATOR));
+        if (input === `${PATH}/messages?cursor=0&size=20`)
+          return page([message(1, '기존 대화')], 1);
+        if (limited) return page([message(2, '다시 읽은 대화')], 2);
+        limited = true;
+        const response = apiFailure(429, 'GATEWAY_006');
+        if (header !== null) response.headers.set('Retry-After', header);
+        return response;
+      });
+
+      await render();
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(target.textContent).toContain('요청이 많습니다.');
+      expect(target.textContent).toContain('기존 대화');
+      expect(button('다시 불러오기')?.disabled).toBe(true);
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(wait - 1);
+      });
+      expect(button('다시 불러오기')?.disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(button('다시 불러오기')?.disabled).toBe(false);
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      await act(async () => button('다시 불러오기')?.click());
+      expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+        PATH,
+        `${PATH}/messages?cursor=0&size=20`,
+        `${PATH}/messages?cursor=1&size=20`,
+        `${PATH}/messages?cursor=1&size=20`,
+      ]);
+      expect(target.textContent).toContain('다시 읽은 대화');
+    },
+  );
+
+  it.each(['자동 조회', '답장 전송'])(
+    '%s 중 계정 전환을 확인하면 이전 대화와 초안을 제거한다',
+    async (action) => {
+      vi.useFakeTimers();
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      fetchMock.mockImplementation(async (input) => {
+        if (input === PATH) return ok(detail(OPERATOR));
+        return input === `${PATH}/messages?cursor=0&size=20`
+          ? page([message(1, '이전 계정 대화')], 1)
+          : apiFailure(401, CONVERSATION_SESSION_CHANGED);
+      });
+
+      await render();
+      await enterReply('이전 계정 초안');
+      expect(textarea().value).toBe('이전 계정 초안');
+      expect(target.textContent).toContain('이전 계정 대화');
+      if (action === '답장 전송') await act(async () => button('답장 보내기')?.click());
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+
+      expect(target.querySelector('textarea')).toBeNull();
+      expect(target.textContent).not.toContain('이전 계정 대화');
+      expect(target.textContent).not.toContain('상담 정보');
+      expect(target.textContent).toContain('이 상담을 열었던 계정으로 다시 로그인해 주세요.');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it('내 계정으로 본문 없이 한 번만 수락하고 서버가 반환한 상담 정보를 보여준다', async () => {
     fetchMock.mockImplementation(async (input) => {
       if (input === `${PATH}/assign`) return ok(detail(OPERATOR));
@@ -181,10 +267,101 @@ describe('상담 상세', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]?.[1]?.method).toBe('POST');
     expect(writes[0]?.[1]?.body).toBeUndefined();
+    expect(new Headers(writes[0]?.[1]?.headers).get(CONVERSATION_OPERATOR_HEADER)).toBe(OPERATOR);
     expect(target.textContent).toContain('상담을 수락했습니다.');
     expect(target.textContent).toContain('내 담당');
     expect(target.textContent).toContain('AI 자동 답변은 중지되었습니다.');
     expect(button('내가 수락하기')).toBeUndefined();
+  });
+
+  it('수락에서 계정 전환이 확인되면 이전 상세와 대화 이력을 지운다', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      if (input === PATH) return ok(detail());
+      return input === `${PATH}/assign`
+        ? apiFailure(401, CONVERSATION_SESSION_CHANGED)
+        : page([message(1, '이전 계정 대화')], 1);
+    });
+
+    await render();
+    expect(target.textContent).toContain('이전 계정 대화');
+    await act(async () => button('내가 수락하기')?.click());
+
+    expect(button('내가 수락하기')).toBeUndefined();
+    expect(target.textContent).not.toContain('이전 계정 대화');
+    expect(target.textContent).not.toContain('상담 정보');
+    expect(target.textContent).toContain('이 상담을 열었던 계정으로 다시 로그인해 주세요.');
+  });
+
+  it('계정 전환이 확인된 뒤 늦게 온 종료 권한 확인 실패로 초안을 복원하지 않는다', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    let initialDetail = true;
+    let finishCloseRead!: (response: Response) => void;
+    const closeRead = new Promise<Response>((resolve) => {
+      finishCloseRead = resolve;
+    });
+    fetchMock.mockImplementation(async (input) => {
+      if (input === PATH) {
+        if (!initialDetail) return closeRead;
+        initialDetail = false;
+        return ok(detail(OPERATOR));
+      }
+      return input === `${PATH}/messages?cursor=0&size=20`
+        ? page([message(1, '이전 계정 대화')], 1)
+        : apiFailure(401, CONVERSATION_SESSION_CHANGED);
+    });
+
+    await render();
+    await enterReply('이전 계정 초안');
+    await act(async () => button('상담 종료')?.click());
+    await act(async () => button('종료 확인')?.click());
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => finishCloseRead(apiFailure(401, 'SECURITY_001')));
+
+    expect(target.querySelector('textarea')).toBeNull();
+    expect(target.textContent).not.toContain('이전 계정 대화');
+    expect(target.textContent).toContain('이 상담을 열었던 계정으로 다시 로그인해 주세요.');
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(0);
+  });
+
+  it('종료 성공과 계정 전환이 함께 도착하면 이전 초안을 지우고 상세를 재조회하지 않는다', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    let finishClose!: (response: Response) => void;
+    const close = new Promise<Response>((resolve) => {
+      finishClose = resolve;
+    });
+    let finishPoll!: (response: Response) => void;
+    const poll = new Promise<Response>((resolve) => {
+      finishPoll = resolve;
+    });
+    fetchMock.mockImplementation(async (input) => {
+      if (input === PATH) return ok(detail(OPERATOR));
+      if (input === `${PATH}/status`) return close;
+      return input === `${PATH}/messages?cursor=0&size=20`
+        ? page([message(1, '이전 계정 대화')], 1)
+        : poll;
+    });
+
+    await render();
+    await enterReply('이전 계정 초안');
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => button('상담 종료')?.click());
+    await act(async () => button('종료 확인')?.click());
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(1);
+
+    await act(async () => {
+      finishClose(ok(closed()));
+      await Promise.resolve();
+      finishPoll(apiFailure(401, CONVERSATION_SESSION_CHANGED));
+    });
+
+    expect(target.querySelector('textarea')).toBeNull();
+    expect(target.textContent).not.toContain('이전 계정 대화');
+    expect(target.textContent).toContain('이 상담을 열었던 계정으로 다시 로그인해 주세요.');
+    expect(fetchMock.mock.calls.filter(([input]) => input === PATH)).toHaveLength(2);
   });
 
   it('동시 수락 409 뒤 상세를 다시 읽고 다른 운영자의 수락을 안내한다', async () => {

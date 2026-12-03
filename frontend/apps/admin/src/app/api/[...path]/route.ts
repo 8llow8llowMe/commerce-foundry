@@ -17,14 +17,16 @@ import {
 import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
+  isConversationAssignment,
   isConversationDetailRead,
   isConversationMutation,
 } from '@/lib/support/conversations';
 
 const proxy = createProxyHandler(bffOptions);
 
-function handler(request: Request) {
+async function handler(request: Request) {
   const { pathname } = new URL(request.url);
+  const supportRead = isConversationDetailRead(request.method, pathname);
   const guard = sessionGuard(request, pathname);
   if (guard) {
     const token = readCookie(request.headers.get('cookie'), authCookies.accessName);
@@ -33,17 +35,22 @@ function handler(request: Request) {
     if (!operatorId || operatorId !== request.headers.get(guard.header)) {
       return Response.json(errorEnvelope(guard.code, '현재 로그인 계정을 확인해 주세요.'), {
         status: 401,
-        headers: { 'Cache-Control': 'no-store' },
+        headers: { 'Cache-Control': supportRead ? 'private, no-store' : 'no-store' },
       });
     }
   }
-  return proxy(request);
+  const response = await proxy(request);
+  if (supportRead) {
+    response.headers.set('Cache-Control', 'private, no-store');
+  }
+  return response;
 }
 
 function sessionGuard({ method, headers }: Request, pathname: string) {
   if (
     isConversationMutation(method, pathname) ||
-    (isConversationDetailRead(method, pathname) && headers.has(CONVERSATION_OPERATOR_HEADER))
+    (headers.has(CONVERSATION_OPERATOR_HEADER) &&
+      (isConversationDetailRead(method, pathname) || isConversationAssignment(method, pathname)))
   ) {
     return { header: CONVERSATION_OPERATOR_HEADER, code: CONVERSATION_SESSION_CHANGED };
   }

@@ -108,7 +108,8 @@ export function ConversationMessages({
         }
         if (cause instanceof ApiError && cause.kind === 'rateLimited') {
           limitedRequest.current = request;
-          const retryAt = Date.now() + Math.max(cause.retryAfterSec ?? 30, 1) * 1_000;
+          const wait = Math.min(3_600, Math.max(1, cause.retryAfterSec ?? 3));
+          const retryAt = Date.now() + wait * 1_000;
           setResponse({ request, refresh, result: { kind: 'rateLimited', retryAt } });
           return;
         }

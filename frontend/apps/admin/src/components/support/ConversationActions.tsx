@@ -55,7 +55,7 @@ export function ConversationActions({
   isMutationLocked: () => boolean;
   acquireMutation: () => boolean;
   releaseMutation: () => void;
-  onReadDenied: (denied: AccessDenied) => void;
+  onReadDenied: (denied: AccessDenied, sessionChanged?: boolean) => void;
   onReconcile: (update?: { closed?: ConversationDetail; reply?: ConversationMessage }) => void;
 }) {
   const [draft, setDraft] = useState('');
@@ -105,10 +105,7 @@ export function ConversationActions({
 
   function handleAccessFailure(cause: unknown) {
     if (cause instanceof ApiError && cause.code === CONVERSATION_SESSION_CHANGED) {
-      onReadDenied('unauthorized');
-      setNotice({
-        text: '로그인 계정이 바뀌었습니다. 이 화면을 열었던 계정으로 다시 로그인해 주세요.',
-      });
+      onReadDenied('unauthorized', true);
       return true;
     }
     const denied = accessDeniedOf(cause);

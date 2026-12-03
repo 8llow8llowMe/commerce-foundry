@@ -19,8 +19,14 @@ const PATH = '/api/v1/admin/support/conversations/123';
 const cookie = (id: string) =>
   `fixture.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.fixture`;
 
-function browserRequest(method: string, suffix: string, cookieId: string, expectedId?: string) {
-  const headers = new Headers({ Cookie: `cf_admin_at=${cookie(cookieId)}`, Origin: BASE });
+function browserRequest(
+  method: string,
+  suffix: string,
+  cookieId: string | null,
+  expectedId?: string,
+) {
+  const headers = new Headers({ Origin: BASE });
+  if (cookieId) headers.set('Cookie', `cf_admin_at=${cookie(cookieId)}`);
   if (expectedId) headers.set(CONVERSATION_OPERATOR_HEADER, expectedId);
   if (method === 'POST') headers.set('Idempotency-Key', '00000000-0000-4000-8000-000000000001');
   return new Request(BASE + PATH + suffix, { method, headers });
@@ -59,15 +65,54 @@ describe('상담 요청의 세션 일치 확인', () => {
 
   it('기존 메시지 조회와 본인 수락은 세션 확인 헤더 없이 중계한다', async () => {
     const { GET, POST } = await import('./route');
-    expect((await GET(browserRequest('GET', '/messages', '100'))).status).toBe(200);
+    const messages = await GET(browserRequest('GET', '/messages', '100'));
+    expect(messages.status).toBe(200);
+    expect(messages.headers.get('Cache-Control')).toBe('private, no-store');
     upstream.mockResolvedValueOnce(Response.json({ dataHeader: { success: true } }));
     expect((await POST(browserRequest('POST', '/assign', '100'))).status).toBe(200);
     expect(upstream).toHaveBeenCalledTimes(2);
   });
 
-  it('메시지 조회가 화면 계정을 지정하면 같은 세션에서만 중계한다', async () => {
+  it.each(['', '/messages?cursor=21'])('상담 조회 %s의 계정과 캐시를 제한한다', async (suffix) => {
     const { GET } = await import('./route');
-    const rejected = await GET(browserRequest('GET', '/messages?cursor=21', '200', '100'));
+    const rejected = await GET(browserRequest('GET', suffix, '200', '100'));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await rejected.json()).toMatchObject({
+      dataHeader: { resultCode: CONVERSATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+
+    upstream.mockResolvedValueOnce(
+      Response.json(
+        { dataHeader: { success: true } },
+        { headers: { 'Cache-Control': 'public, max-age=60' } },
+      ),
+    );
+    const response = await GET(browserRequest('GET', suffix, '100', '100'));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toContain(PATH + suffix);
+    const forwarded = new Headers(init?.headers);
+    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+    expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
+  });
+
+  it('화면 계정을 지정한 조회에 어드민 쿠키가 없으면 중계하지 않는다', async () => {
+    const { GET } = await import('./route');
+    const response = await GET(browserRequest('GET', '/messages', null, '100'));
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toMatchObject({
+      dataHeader: { resultCode: CONVERSATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('화면 계정을 지정한 수락이 계정 전환 뒤에는 게이트웨이에 닿지 않는다', async () => {
+    const { POST } = await import('./route');
+    const rejected = await POST(browserRequest('POST', '/assign', '200', '100'));
     expect(rejected.status).toBe(401);
     expect(rejected.headers.get('Cache-Control')).toBe('no-store');
     expect(await rejected.json()).toMatchObject({
@@ -75,12 +120,8 @@ describe('상담 요청의 세션 일치 확인', () => {
     });
     expect(upstream).not.toHaveBeenCalled();
 
-    expect((await GET(browserRequest('GET', '/messages?cursor=21', '100', '100'))).status).toBe(
-      200,
-    );
-    const [url, init] = upstream.mock.calls[0]!;
-    expect(String(url)).toContain('/messages?cursor=21');
-    const forwarded = new Headers(init?.headers);
+    expect((await POST(browserRequest('POST', '/assign', '100', '100'))).status).toBe(200);
+    const forwarded = new Headers(upstream.mock.calls[0]?.[1]?.headers);
     expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
     expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
   });
