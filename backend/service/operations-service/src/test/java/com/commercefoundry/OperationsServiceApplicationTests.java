@@ -241,7 +241,13 @@ class OperationsServiceApplicationTests {
     }
 
     @Nested
-    @TestPropertySource(properties = {"springdoc.api-docs.enabled=true", "springdoc.swagger-ui.enabled=true"})
+    @TestPropertySource(properties = {
+        "springdoc.api-docs.enabled=true",
+        "springdoc.swagger-ui.enabled=true",
+        // 설정을 달리하는 Swagger 컨텍스트가 종료돼도 다른 테스트의 create-drop 스키마는 유지한다.
+        "spring.datasource.url=jdbc:h2:mem:operations-swagger-opened;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;"
+            + "DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS operations"
+    })
     @DisplayName("Swagger 를 연 프로파일(local · dev)")
     class SwaggerOpened {
 
