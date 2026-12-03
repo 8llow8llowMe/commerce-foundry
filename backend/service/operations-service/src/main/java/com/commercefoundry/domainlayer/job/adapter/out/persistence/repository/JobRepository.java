@@ -41,6 +41,9 @@ public interface JobRepository extends JpaRepository<JobEntity, Long> {
     @Query("select j from JobEntity j where j.id = :jobId and " + REQUESTER_SCOPE)
     Optional<JobEntity> findVisibleById(long jobId, String requesterOnlyType, long adminMemberId);
 
+    @Query("select j.resultJson from JobEntity j where j.id = :jobId and j.type = :type and j.status = :status")
+    Optional<String> findResultJson(long jobId, String type, JobStatus status);
+
     /** lease 가 만료된 RUNNING(워커가 죽었다)의 첫 배치 — {@code idx_job_status_lease_expires_at}. 오래 만료된 것부터. */
     @Query("""
         select new com.commercefoundry.domainlayer.job.application.port.out.query.ExpiredJobLeaseQueryResult(j.id, j.leaseExpiresAt)

@@ -1,13 +1,14 @@
 package com.commercefoundry.domainlayer.job.adapter.in.admin.dto.response;
 
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import lombok.Builder;
 
 /**
  * 어드민 작업 상세 · 취소 응답 — 목록 항목과 같은 운영자 칸이다 ({@code api-design-guide.md} §2-8, #305). 화면이 진행 중인 작업 하나를 다시 읽을 때 쓴다.
- * 작업 실패도 200 이다 — 상태 {@code FAILED} 와 안내 문구로 알린다. 결과 파일 링크는 결과 파일(#212 PR-E)이 생기면 더한다.
+ * 작업 실패도 200 이다 — 상태 {@code FAILED} 와 안내 문구로 알린다. 검증된 매출 리포트 식별자는 작업 상세 조회에만 담는다.
  */
 @Builder
 @Schema(description = "어드민 작업 상세")
@@ -45,6 +46,10 @@ public record JobAdminResponse(
     Instant requestedAt,
 
     @Schema(description = "끝난 시각 (성공 · 실패 · 취소일 때만)", example = "2026-10-24T03:31:00Z", nullable = true)
-    Instant finishedAt
+    Instant finishedAt,
+
+    @Schema(description = "성공한 매출 리포트 작업 상세의 저장 리포트 아이디. 확인할 수 없으면 생략", example = "4611686018427387905")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    String salesReportId
 ) {
 }

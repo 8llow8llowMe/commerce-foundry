@@ -20,6 +20,9 @@ public interface SalesReportRepositoryPort {
 
     Optional<SalesReport> findById(long reportId);
 
+    /** 저장된 리포트가 지정한 작업의 행인지 확인한다. 리포트 본문은 읽지 않는다. */
+    boolean existsByIdAndJobId(long reportId, long jobId);
+
     /**
      * 최신순(아이디 내림차순 — Snowflake 라 만든 순서) 한 페이지. 결과 JSON 은 읽지 않는다.
      *

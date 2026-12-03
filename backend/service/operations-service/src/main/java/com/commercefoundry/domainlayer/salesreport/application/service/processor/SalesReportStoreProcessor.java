@@ -11,10 +11,13 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPerio
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,6 +46,24 @@ public class SalesReportStoreProcessor {
     public SalesReport save(SalesReport report) {
         repository.insert(report);
         return report;
+    }
+
+    /** 확정 성공 결과가 가리키는 리포트가 이 작업에 속할 때만 식별자를 제공한다. */
+    @Transactional(readOnly = true)
+    public Optional<Long> findJobResultReportId(long jobId, String resultJson) {
+        long reportId;
+        try {
+            JsonNode result = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(resultJson);
+            JsonNode id = result == null ? null : result.get("reportId");
+            if (id == null || !id.isString() || !id.stringValue().matches("[1-9][0-9]{0,18}")) {
+                return Optional.empty();
+            }
+            reportId = Long.parseLong(id.stringValue());
+        } catch (JacksonException | NumberFormatException exception) {
+            return Optional.empty();
+        }
+        return repository.existsByIdAndJobId(reportId, jobId) ? Optional.of(reportId) : Optional.empty();
     }
 
     /** 최신순 한 페이지 — 결과 JSON 없이. */

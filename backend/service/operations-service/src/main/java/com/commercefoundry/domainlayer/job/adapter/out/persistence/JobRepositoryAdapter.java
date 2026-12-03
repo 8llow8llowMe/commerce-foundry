@@ -61,6 +61,11 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
             .map(JobRepositoryAdapter::toSummary);
     }
 
+    @Override
+    public Optional<String> findSucceededResultJson(long jobId, String type) {
+        return jobRepository.findResultJson(jobId, type, JobStatus.SUCCEEDED);
+    }
+
     /** 요청 시각은 행의 생성 시각(감사 칸)이다 — 도메인 {@code Job} 에는 없다. */
     private static JobSummaryQueryResult toSummary(JobEntity entity) {
         return new JobSummaryQueryResult(

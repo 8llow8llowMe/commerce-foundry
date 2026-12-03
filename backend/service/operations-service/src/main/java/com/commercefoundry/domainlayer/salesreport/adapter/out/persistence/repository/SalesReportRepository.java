@@ -14,6 +14,8 @@ import org.springframework.data.jpa.repository.Query;
  */
 public interface SalesReportRepository extends JpaRepository<SalesReportEntity, Long> {
 
+    boolean existsByIdAndJobId(long id, long jobId);
+
     @Query(
         value = "select new com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult("
             + "r.id, r.periodType, r.startDate, r.endDate, r.generationSource, r.jobId, r.definitionVersion, r.generatedAt)"

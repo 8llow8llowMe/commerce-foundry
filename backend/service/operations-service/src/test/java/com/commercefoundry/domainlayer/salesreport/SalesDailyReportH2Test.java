@@ -226,6 +226,11 @@ class SalesDailyReportH2Test {
         assertThat(daily.getContent().get(1).startDate()).isEqualTo(DAY);
         assertThat(daily.getContent().get(1).endDate()).isEqualTo(DAY);
 
+        assertThat(reportAdapter.existsByIdAndJobId(101L, 9001L)).isTrue();
+        assertThat(reportAdapter.existsByIdAndJobId(102L, 9001L)).isFalse();
+        assertThat(reportAdapter.existsByIdAndJobId(103L, 9001L)).isFalse();
+        assertThat(reportAdapter.existsByIdAndJobId(999L, 9001L)).isFalse();
+
         SalesReport found = transactions.execute(status -> reportAdapter.findById(101L).orElseThrow());
         assertThat(found).isEqualTo(first);
         Optional<SalesReport> missing = transactions.execute(status -> reportAdapter.findById(999L));

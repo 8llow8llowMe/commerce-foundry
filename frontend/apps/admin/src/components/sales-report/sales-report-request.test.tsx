@@ -4,6 +4,8 @@ import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SalesReportsPage from '@/app/(console)/reports/sales/page';
+import { JobDetailView } from '@/components/job/JobDetailView';
+import { jobApiPath } from '@/lib/job/detail';
 import { trackedJobs } from '@/lib/job/tracked-jobs';
 import { SALES_REPORT_OPERATOR_HEADER } from '@/lib/sales-report/query';
 import { SalesReportJobResult } from './SalesReportJobResult';
@@ -32,7 +34,14 @@ const report = {
 const job = {
   jobId: JOB,
   type: 'SALES_REPORT',
+  typeName: '매출 리포트 생성',
   status: { code: 'SUCCEEDED', name: '완료', description: '' },
+  progressPercent: 100,
+  progressMessage: null,
+  notice: null,
+  cancellable: false,
+  requestedAt: '2025-01-13T00:00:00Z',
+  finishedAt: '2025-01-13T00:01:00Z',
 };
 
 function reply(dataBody: unknown, status = 200, code: string | null = null, headers?: HeadersInit) {
@@ -281,35 +290,54 @@ describe('어드민 매출 리포트 생성과 결과 이동', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it('성공한 매출 작업의 ID가 일치하는 최근 저장 건만 상세로 연다', async () => {
-    fetchMock.mockResolvedValue(page([{ ...report, jobId: '1', reportId: '2' }, report]));
-    await render(<SalesReportJobResult job={job} />);
-    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + '?page=0&size=20']);
-    const targets = [...node.querySelectorAll('a')].map((link) => link.getAttribute('href'));
-    expect(targets).toEqual(['/reports/sales/' + REPORT, '/reports/sales']);
+  it('오래된 성공 작업도 작업 상세의 정확한 리포트 ID로 연결한다', async () => {
+    fetchMock.mockResolvedValueOnce(reply({ ...job, salesReportId: REPORT }));
+    await render(<JobDetailView jobId={JOB} />);
+
+    expect(node.querySelector('a[href="/reports/sales/' + REPORT + '"]')?.textContent).toBe(
+      '저장된 리포트 열기',
+    );
+    expect(node.querySelector('a[href="/reports/sales"]')).not.toBeNull();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([jobApiPath(JOB)]);
   });
 
-  it.each(
-    [
-      [{ ...report, jobId: '1' }],
-      [{ ...report, reportId: '90000000000000000000' }],
-      [report, { ...report, reportId: '1' }],
-    ].map((contents) => ({ contents })),
-  )('확정할 수 없는 저장 결과는 목록 링크만 남긴다', async ({ contents }) => {
-    fetchMock.mockResolvedValue(page(contents));
-    await render(<SalesReportJobResult job={job} />);
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect([...node.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual([
-      '/reports/sales',
-    ]);
+  it.each([undefined, null, '0', '9223372036854775808', 42])(
+    '결과 식별자가 누락되거나 유효하지 않으면 목록 링크만 표시한다 (%s)',
+    async (salesReportId) => {
+      fetchMock.mockResolvedValueOnce(reply({ ...job, salesReportId }));
+      await render(<JobDetailView jobId={JOB} />);
+
+      expect(node.querySelector('a[href^="/reports/sales/"]')).toBeNull();
+      expect(node.querySelector('a[href="/reports/sales"]')).not.toBeNull();
+      expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([jobApiPath(JOB)]);
+    },
+  );
+
+  it('요청과 다른 작업의 상세가 오면 리포트 결과를 표시하지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(reply({ ...job, jobId: '1', salesReportId: REPORT }));
+    await render(<JobDetailView jobId={JOB} />);
+
+    expect(node.querySelector('a[href^="/reports/sales"]')).toBeNull();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([jobApiPath(JOB)]);
+  });
+
+  it('작업 상세 조회가 거부되면 리포트 링크를 표시하지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(reply(null, 403, 'SECURITY_005'));
+    await render(<JobDetailView jobId={JOB} />);
+
+    expect(node.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
+    expect(node.querySelector('a[href^="/reports/sales"]')).toBeNull();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([jobApiPath(JOB)]);
   });
 
   it.each([
     { ...job, type: 'OTHER' },
     { ...job, status: { ...job.status, code: 'FAILED' } },
     { ...job, status: { ...job.status, code: 'RUNNING' } },
-  ])('성공한 매출 리포트 작업에서만 저장 결과를 조회한다', async (candidate) => {
-    await render(<SalesReportJobResult job={candidate} />);
+  ])('성공한 매출 리포트 작업에서만 저장 결과를 표시한다', async (candidate) => {
+    await render(
+      <SalesReportJobResult jobId={JOB} job={{ ...candidate, salesReportId: REPORT }} />,
+    );
     expect(node.querySelector('a')).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });

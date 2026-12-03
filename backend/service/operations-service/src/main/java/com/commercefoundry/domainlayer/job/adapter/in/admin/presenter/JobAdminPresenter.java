@@ -16,7 +16,12 @@ public class JobAdminPresenter {
     }
 
     public JobAdminResponse toResponse(JobSummaryInfo job) {
+        return toResponse(job, null);
+    }
+
+    public JobAdminResponse toResponse(JobSummaryInfo job, Long salesReportId) {
         return JobAdminResponse.builder()
+            .salesReportId(salesReportId == null ? null : salesReportId.toString())
             .jobId(String.valueOf(job.jobId()))
             .type(job.type())
             .typeName(job.typeName())
