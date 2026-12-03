@@ -20,6 +20,8 @@ type LoadResult =
   | { kind: 'denied'; denied: AccessDenied }
   | { kind: 'failed' };
 
+const WAIT_DISPLAY_INTERVAL_MS = 30_000;
+
 export function ConversationList({ query }: { query: ConversationQuery }) {
   const path = conversationListPath(query);
   const [result, setResult] = useState<{ path: string; refresh: number; value: LoadResult } | null>(
@@ -32,7 +34,10 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     const save = (value: LoadResult) => {
       if (!request.signal.aborted) setResult({ path, refresh, value });
     };
-    void apiFetch<PageResponse<ConversationSummary>>(path, { signal: request.signal }).then(
+    void apiFetch<PageResponse<ConversationSummary>>(path, {
+      signal: request.signal,
+      cache: 'no-store',
+    }).then(
       (data) => save({ kind: 'ready', data, loadedAt: Date.now() }),
       (cause: unknown) => {
         const denied = accessDeniedOf(cause);
@@ -121,6 +126,17 @@ function ConversationResults({
   loadedAt: number;
   query: ConversationQuery;
 }) {
+  const [now, setNow] = useState(loadedAt);
+  const hasWaitingTime = data.contents.some(
+    (item) => item.status.code === 'WAITING_AGENT' && item.handoffRequestedAt,
+  );
+
+  useEffect(() => {
+    if (!hasWaitingTime) return;
+    const timer = window.setInterval(() => setNow(Date.now()), WAIT_DISPLAY_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [hasWaitingTime]);
+
   if (data.contents.length === 0) {
     return (
       <p className="text-sm text-muted-fg">
@@ -163,20 +179,11 @@ function ConversationResults({
                 <td className="px-4 py-3">{item.customerType.name}</td>
                 <td className="px-4 py-3">{item.assigneeMemberId ?? '미지정'}</td>
                 <td className="px-4 py-3">
-                  {item.handoffRequestedAt ? (
-                    <>
-                      <time dateTime={item.handoffRequestedAt}>
-                        {formatDateTime(item.handoffRequestedAt)}
-                      </time>
-                      {item.status.code === 'WAITING_AGENT' && (
-                        <p className="text-muted-fg">
-                          {waitingLabel(item.handoffRequestedAt, loadedAt)}
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    '—'
-                  )}
+                  <HandoffTime
+                    requestedAt={item.handoffRequestedAt}
+                    waiting={item.status.code === 'WAITING_AGENT'}
+                    now={now}
+                  />
                 </td>
                 <td className="px-4 py-3">{item.messageCount}건</td>
               </tr>
@@ -212,10 +219,28 @@ function ConversationResults({
   );
 }
 
-function waitingLabel(requestedAt: string, loadedAt: number): string | null {
-  const elapsed = loadedAt - Date.parse(requestedAt);
-  if (!Number.isFinite(elapsed)) return null;
-  const minutes = Math.max(0, Math.floor(elapsed / 60_000));
+function HandoffTime({
+  requestedAt,
+  waiting,
+  now,
+}: {
+  requestedAt: string | null;
+  waiting: boolean;
+  now: number;
+}) {
+  if (!requestedAt) return '—';
+  const requestedMs = Date.parse(requestedAt);
+  if (!Number.isFinite(requestedMs)) return '—';
+  return (
+    <>
+      <time dateTime={requestedAt}>{formatDateTime(requestedAt)}</time>
+      {waiting && <p className="text-muted-fg">{waitingLabel(now - requestedMs)}</p>}
+    </>
+  );
+}
+
+function waitingLabel(elapsedMs: number): string {
+  const minutes = Math.max(0, Math.floor(elapsedMs / 60_000));
   if (minutes === 0) return '1분 미만 대기';
   if (minutes < 60) return `${minutes}분 대기`;
   return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분 대기`;

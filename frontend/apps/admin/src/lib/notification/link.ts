@@ -1,4 +1,6 @@
 import { resolveSitePath, safeReturnPath } from '@/lib/auth/return-path';
+import { conversationHandoffHref } from '@/lib/support/conversations';
+import type { NotificationItem } from './types';
 
 /** BE 가 알림 링크에 붙이는 어드민 접두어. 어드민 콘솔은 자기 origin 의 루트에서 돈다 */
 const ADMIN_PREFIX = '/admin';
@@ -25,4 +27,10 @@ export function consolePathOf(linkPath: string | null): string | null {
   const safe = safeReturnPath(path);
   // 안전하지 않으면 safeReturnPath 가 홈('/')으로 바꾼다 — 원래 홈이 아니었으면 링크를 두지 않는다
   return safe === '/' && path !== '/' ? null : safe;
+}
+
+export function notificationActionHref(item: NotificationItem): string | null {
+  return item.kind.code === 'CS_HANDOFF'
+    ? conversationHandoffHref(item.notificationId)
+    : consolePathOf(item.linkPath);
 }

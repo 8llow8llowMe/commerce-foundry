@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  conversationHandoffHref,
   conversationHref,
   conversationListHref,
   conversationListPath,
   conversationMessagesPath,
   parseConversationQuery,
+  parseHandoffNoticeId,
 } from './conversations';
 
 describe('상담 인박스 조회 조건', () => {
@@ -25,6 +27,25 @@ describe('상담 인박스 조회 조건', () => {
     expect(conversationListPath(query)).toBe(
       '/api/v1/admin/support/conversations?status=HUMAN_ACTIVE&assignee=ME&page=2&size=20',
     );
+  });
+
+  it('이관 알림은 대기 첫 페이지로 가고 알림 ID는 API로 보내지 않는다', () => {
+    const id = '1234567890123456789';
+    expect(conversationHandoffHref(id)).toBe(
+      `/support/conversations?status=WAITING_AGENT&page=0&handoffNotice=${id}`,
+    );
+    expect(parseHandoffNoticeId(id)).toBe(id);
+    expect(
+      conversationListPath(parseConversationQuery({ status: 'WAITING_AGENT', handoffNotice: id })),
+    ).toBe('/api/v1/admin/support/conversations?status=WAITING_AGENT&page=0&size=20');
+  });
+
+  it('잘못된 알림 ID를 URL이나 페이지 키에 넣지 않는다', () => {
+    expect(conversationHandoffHref('1&assignee=ME')).toBe(
+      '/support/conversations?status=WAITING_AGENT&page=0',
+    );
+    expect(parseHandoffNoticeId(['1', '2'])).toBeUndefined();
+    expect(parseHandoffNoticeId('12345678901234567890')).toBeUndefined();
   });
 
   it('상담 ID를 문자열로 유지하고 메시지의 다음 커서를 그대로 보낸다', () => {
