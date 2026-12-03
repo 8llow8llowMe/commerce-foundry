@@ -220,83 +220,319 @@ describe('어드민 매출 리포트 조회', () => {
     ]);
   });
 
-  it('저장 버전이 검증된 경우에만 추가 요청 없이 CSV를 저장한다', async () => {
-    const snapshot = result();
-    snapshot.currencies[0]!.topProducts[0]!.productName = ' =SUM(1,2), "예시"';
-    snapshot.currencies[1]!.totals.netAmount = -Number.MAX_SAFE_INTEGER;
-    fetchMock.mockResolvedValue(
-      ok({
-        ...META,
-        jobId: null,
-        result: { ...snapshot, truncatedDates: ['2026-11-19'], previousMissingDateCount: 2 },
-        notices: ['저장 스냅숏 안내', '＋1', '\t문구', '@합계', '쉼표, 인용부호 "와" 줄바꿈\r\n'],
-      }),
-    );
-    await render(<SalesReportDetail reportId={ID} />);
-
-    const createObjectURL = vi
-      .fn<(blob: Blob) => string>()
-      .mockImplementationOnce(() => {
-        throw new Error('Blob URL을 만들 수 없음');
-      })
-      .mockReturnValue('blob:report');
-    const revokeObjectURL = vi.fn();
-    const clicked = vi.fn<(filename: string, href: string) => void>();
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      clicked(this.download, this.href);
-    });
-    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
-    vi.stubGlobal('Blob', NodeBlob);
-    vi.useFakeTimers();
-    try {
-      const button = [...node.querySelectorAll('button')].find(
-        (item) => item.textContent === '매출 리포트 CSV 받기',
+  it.each(['v1', 'v2'] as const)(
+    '%s의 기존 CSV를 추가 요청 없이 저장한다',
+    async (definitionVersion) => {
+      const snapshot = result();
+      snapshot.currencies[0]!.topProducts[0]!.productName = ' =SUM(1,2), "예시"';
+      snapshot.currencies[1]!.totals.netAmount = -Number.MAX_SAFE_INTEGER;
+      const currencies =
+        definitionVersion === 'v2'
+          ? snapshot.currencies.map((section) => ({
+              ...section,
+              dailyNetSales: [{ date: '2026-11-20', netAmount: section.totals.netAmount }],
+            }))
+          : snapshot.currencies;
+      fetchMock.mockResolvedValue(
+        ok({
+          ...META,
+          jobId: null,
+          definitionVersion,
+          result: {
+            ...snapshot,
+            currencies,
+            truncatedDates: ['2026-11-19'],
+            previousMissingDateCount: 2,
+          },
+          notices: ['저장 스냅숏 안내', '＋1', '\t문구', '@합계', '쉼표, 인용부호 "와" 줄바꿈\r\n'],
+        }),
       );
-      expect(button).toBeDefined();
-      await act(async () => button!.click());
-      expect(node.querySelector('[role="alert"]')?.textContent).toContain('내려받지 못했습니다');
-      expect(clicked).not.toHaveBeenCalled();
+      await render(<SalesReportDetail reportId={ID} />);
 
-      await act(async () => button!.click());
-      expect(node.querySelector('[role="alert"]')).toBeNull();
-      expect(clicked).toHaveBeenCalledExactlyOnceWith(
-        `sales-report-2026-11-16-2026-11-22-${ID}.csv`,
-        'blob:report',
+      const createObjectURL = vi
+        .fn<(blob: Blob) => string>()
+        .mockImplementationOnce(() => {
+          throw new Error('Blob URL을 만들 수 없음');
+        })
+        .mockReturnValue('blob:report');
+      const revokeObjectURL = vi.fn();
+      const clicked = vi.fn<(filename: string, href: string) => void>();
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        clicked(this.download, this.href);
+      });
+      vi.stubGlobal(
+        'URL',
+        Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }),
       );
+      vi.stubGlobal('Blob', NodeBlob);
+      vi.useFakeTimers();
+      try {
+        const button = [...node.querySelectorAll('button')].find(
+          (item) => item.textContent === '매출 리포트 CSV 받기',
+        );
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+        expect(node.querySelector('[role="alert"]')?.textContent).toContain('내려받지 못했습니다');
+        expect(clicked).not.toHaveBeenCalled();
 
-      const blob = createObjectURL.mock.calls[1]![0];
-      expect(blob.type).toBe('text/csv;charset=utf-8');
-      expect([...new Uint8Array(await blob.slice(0, 3).arrayBuffer())]).toEqual([239, 187, 191]);
-      const csv = await blob.text();
-      expect(csv).toContain('"이번 기간 합계","KRW","","순매출",9000,"원"');
-      expect(csv).toContain('"기본 정보","","","상품 집계 일부인 날짜","2026-11-19",""');
-      expect(csv).toContain('"기본 정보","","","직전 기간 기록 없는 날짜 수",2,"일"');
-      expect(csv).toContain('"안내","\'＋1",""\r\n');
-      expect(csv).toContain('"안내","\'\t문구",""\r\n');
-      expect(csv).toContain('"안내","\'@합계",""\r\n');
-      expect(csv).toContain('"안내","쉼표, 인용부호 ""와"" 줄바꿈\r\n",""\r\n');
-      expect(csv).toContain('"상위 상품","KRW","\' =SUM(1,2), ""예시"""');
-      expect(csv).toContain('"이번 기간 합계","USD","","순매출",-9007199254740991,"센트"');
-      expect(csv).toContain('"이번 기간 합계","USD","","객단가",,"센트"');
-      expect(csv).toContain('"기본 정보","","","기록 없는 날짜","2026-11-18",""');
-      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([API + '/' + ID]);
-      vi.runAllTimers();
-      expect(revokeObjectURL).toHaveBeenCalledWith('blob:report');
-    } finally {
-      vi.useRealTimers();
-      click.mockRestore();
-    }
-  });
+        await act(async () => button!.click());
+        expect(node.querySelector('[role="alert"]')).toBeNull();
+        expect(clicked).toHaveBeenCalledExactlyOnceWith(
+          `sales-report-2026-11-16-2026-11-22-${ID}.csv`,
+          'blob:report',
+        );
+
+        const blob = createObjectURL.mock.calls[1]![0];
+        expect(blob.type).toBe('text/csv;charset=utf-8');
+        expect([...new Uint8Array(await blob.slice(0, 3).arrayBuffer())]).toEqual([239, 187, 191]);
+        const csv = await blob.text();
+        expect(csv).toContain('"기본 정보","","","정의 버전","' + definitionVersion + '",""');
+        expect(csv).not.toContain('2026-11-20');
+        expect(csv).toContain('"이번 기간 합계","KRW","","순매출",9000,"원"');
+        expect(csv).toContain('"기본 정보","","","상품 집계 일부인 날짜","2026-11-19",""');
+        expect(csv).toContain('"기본 정보","","","직전 기간 기록 없는 날짜 수",2,"일"');
+        expect(csv).toContain('"안내","\'＋1",""\r\n');
+        expect(csv).toContain('"안내","\'\t문구",""\r\n');
+        expect(csv).toContain('"안내","\'@합계",""\r\n');
+        expect(csv).toContain('"안내","쉼표, 인용부호 ""와"" 줄바꿈\r\n",""\r\n');
+        expect(csv).toContain('"상위 상품","KRW","\' =SUM(1,2), ""예시"""');
+        expect(csv).toContain('"이번 기간 합계","USD","","순매출",-9007199254740991,"센트"');
+        expect(csv).toContain('"이번 기간 합계","USD","","객단가",,"센트"');
+        expect(csv).toContain('"기본 정보","","","기록 없는 날짜","2026-11-18",""');
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([API + '/' + ID]);
+        vi.runAllTimers();
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:report');
+      } finally {
+        vi.useRealTimers();
+        click.mockRestore();
+      }
+    },
+  );
 
   it('읽을 수 없는 버전에서는 CSV 버튼을 표시하지 않는다', async () => {
     fetchMock.mockResolvedValue(
-      ok({ ...META, jobId: null, definitionVersion: 'v2', result: result(), notices: [] }),
+      ok({ ...META, jobId: null, definitionVersion: 'v3', result: result(), notices: [] }),
     );
     await render(<SalesReportDetail reportId={ID} />);
     expect(node.textContent).toContain('저장된 리포트 내용을 표시할 수 없습니다.');
     expect(node.textContent).not.toContain('매출 리포트 CSV 받기');
+  });
+
+  const trendTable = (currency: string) =>
+    [...node.querySelectorAll<HTMLTableElement>(`[aria-label="${currency} 매출"] table`)].find(
+      (table) => table.caption?.textContent?.startsWith('일별 순매출 추이'),
+    );
+
+  it('v1의 기존 합계와 CSV를 표시하며 일별 값은 읽지 않는다', async () => {
+    const content = result();
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        result: {
+          ...content,
+          currencies: content.currencies.map((section) => ({
+            ...section,
+            dailyNetSales: [{ date: META.startDate, netAmount: 9000 }],
+          })),
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    expect(node.textContent).toContain('이 리포트에는 일별 순매출이 저장되지 않았습니다.');
+    expect(node.textContent).toContain('매출 리포트 CSV 받기');
+    expect(node.textContent).toContain('9,000원');
+    expect(trendTable('KRW')).toBeUndefined();
+    expect(trendTable('USD')).toBeUndefined();
+  });
+
+  it('v2는 같은 통화의 실제 일별 금액과 기록 없음, 저장된 0을 구분한다', async () => {
+    const content = result();
+    const [krw, usd] = content.currencies;
+    const largest = Number.MAX_SAFE_INTEGER;
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        definitionVersion: 'v2',
+        result: {
+          ...content,
+          truncatedDates: ['2026-11-19'],
+          currencies: [
+            {
+              ...krw,
+              dailyNetSales: [
+                { date: META.startDate, netAmount: 6000 },
+                { date: '2026-11-17', netAmount: 0 },
+                { date: META.endDate, netAmount: 3000 },
+              ],
+            },
+            {
+              ...usd,
+              totals: {
+                ...usd!.totals,
+                grossAmount: 0,
+                refundedAmount: largest,
+                netAmount: -largest,
+              },
+              comparison: {
+                ...usd!.comparison,
+                previousNetAmount: 0,
+                netAmount: { difference: -largest, rate: null },
+              },
+              dailyNetSales: [{ date: META.endDate, netAmount: -largest }],
+            },
+          ],
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    const krwRows = trendTable('KRW')!.tBodies[0]!.rows;
+    const usdRows = trendTable('USD')!.tBodies[0]!.rows;
+    const fill = (cell: HTMLTableCellElement) =>
+      cell.querySelector<HTMLElement>('[aria-hidden="true"] [style]');
+    expect(krwRows).toHaveLength(7);
+    expect(krwRows[0]!.cells[0]!.getAttribute('scope')).toBe('row');
+    expect(krwRows[0]!.cells[0]!.querySelector('time')?.dateTime).toBe(META.startDate);
+    expect(krwRows[0]!.cells[1]!.textContent).toBe('6,000원');
+    expect(fill(krwRows[0]!.cells[1]!)?.style.width).toBe('50%');
+    expect(krwRows[1]!.cells[1]!.textContent).toBe('0원');
+    expect(fill(krwRows[1]!.cells[1]!)).toBeNull();
+    expect(krwRows[2]!.cells[1]!.textContent).toBe('기록 없음');
+    expect(krwRows[2]!.cells[1]!.querySelector('[aria-hidden]')).toBeNull();
+    expect(krwRows[3]!.cells[1]!.textContent).toBe('기록 없음');
+    expect(krwRows[6]!.cells[0]!.textContent).toBe(META.endDate);
+    expect(fill(krwRows[6]!.cells[1]!)?.style.width).toBe('25%');
+    expect(usdRows[0]!.cells[1]!.textContent).toBe('기록 없음');
+    expect(usdRows[6]!.cells[1]!.textContent).toBe('-$90,071,992,547,409.91');
+    expect(fill(usdRows[6]!.cells[1]!)?.style.width).toBe('50%');
+    expect(fill(usdRows[6]!.cells[1]!)?.classList.contains('right-1/2')).toBe(true);
+    expect(node.textContent).toContain('상품 집계가 일부인 날짜');
+    expect(node.textContent).toContain('직전 기간 대비');
+    expect(node.textContent).toContain('매출 리포트 CSV 받기');
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + '/' + ID]);
+  });
+
+  it.each([
+    {
+      label: '월간 윤일',
+      periodType: { code: 'MONTHLY', name: '월간', description: '' },
+      startDate: '2024-02-01',
+      endDate: '2024-02-29',
+      previousStartDate: '2024-01-01',
+      previousEndDate: '2024-01-31',
+      dayCount: 29,
+    },
+    {
+      label: '일간 연초',
+      periodType: { code: 'DAILY', name: '일간', description: '' },
+      startDate: '2027-01-01',
+      endDate: '2027-01-01',
+      previousStartDate: '2026-12-31',
+      previousEndDate: '2026-12-31',
+      dayCount: 1,
+    },
+  ])(
+    '매장 달력의 $label 날짜와 빈 통화 추이를 구분한다',
+    async ({ periodType, startDate, endDate, previousStartDate, previousEndDate, dayCount }) => {
+      const content = result();
+      fetchMock.mockResolvedValue(
+        ok({
+          ...META,
+          jobId: null,
+          definitionVersion: 'v2',
+          periodType,
+          startDate,
+          endDate,
+          result: {
+            ...content,
+            periodType: periodType.code,
+            startDate,
+            endDate,
+            previousStartDate,
+            previousEndDate,
+            zone: 'America/Los_Angeles',
+            missingDates: [],
+            currencies: [
+              { ...content.currencies[0], dailyNetSales: [{ date: endDate, netAmount: 100 }] },
+              { ...content.currencies[1], dailyNetSales: [] },
+            ],
+          },
+          notices: [],
+        }),
+      );
+      await render(<SalesReportDetail reportId={ID} />);
+
+      const rows = trendTable('KRW')!.tBodies[0]!.rows;
+      expect(rows).toHaveLength(dayCount);
+      expect(rows[0]!.cells[0]!.textContent).toBe(startDate);
+      expect(rows[dayCount - 1]!.cells[0]!.querySelector('time')?.dateTime).toBe(endDate);
+      expect(rows[dayCount - 1]!.cells[1]!.textContent).toBe('100원');
+      expect(trendTable('USD')?.textContent).toContain(
+        '이 기간에 저장된 일별 순매출 기록이 없습니다.',
+      );
+      expect(node.textContent).toContain('America/Los_Angeles');
+    },
+  );
+
+  it.each([
+    { label: '필드 누락', points: undefined },
+    { label: '없는 달력 날짜', points: [{ date: '2026-11-31', netAmount: 1 }] },
+    { label: '기간 밖 날짜', points: [{ date: '2026-11-15', netAmount: 1 }] },
+    { label: '누락일 충돌', points: [{ date: '2026-11-18', netAmount: 1 }] },
+    {
+      label: '중복 날짜',
+      points: [
+        { date: META.startDate, netAmount: 1 },
+        { date: META.startDate, netAmount: 2 },
+      ],
+    },
+    {
+      label: '역순 날짜',
+      points: [
+        { date: META.endDate, netAmount: 1 },
+        { date: META.startDate, netAmount: 2 },
+      ],
+    },
+    {
+      label: '안전 정수 초과',
+      points: [{ date: META.startDate, netAmount: Number.MAX_SAFE_INTEGER + 1 }],
+    },
+  ])('v2의 $label 추이는 제외하고 다른 통화와 기존 결과를 표시한다', async ({ points }) => {
+    const content = result();
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        definitionVersion: 'v2',
+        result: {
+          ...content,
+          currencies: [
+            { ...content.currencies[0], dailyNetSales: points },
+            {
+              ...content.currencies[1],
+              dailyNetSales: [{ date: META.startDate, netAmount: -125 }],
+            },
+          ],
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    expect(trendTable('KRW')).toBeUndefined();
+    expect(node.querySelector('[aria-label="KRW 매출"]')?.textContent).toContain(
+      '일별 순매출을 표시할 수 없습니다.',
+    );
+    expect(trendTable('USD')?.textContent).toContain('-$1.25');
+    expect(node.textContent).toContain('9,000원');
+    expect(node.textContent).toContain('매출 리포트 CSV 받기');
   });
 
   it('저장된 기간·카테고리 값을 같은 통화 안에서 부호가 있는 막대로 표시한다', async () => {
@@ -433,7 +669,7 @@ describe('어드민 매출 리포트 조회', () => {
         ok({
           ...META,
           jobId: null,
-          definitionVersion: caseName === 'unknown version' ? 'v2' : 'v1',
+          definitionVersion: caseName === 'unknown version' ? 'v3' : 'v1',
           result: content,
           notices: ['저장 스냅숏 안내'],
         }),
@@ -466,5 +702,6 @@ describe('어드민 매출 리포트 조회', () => {
     expect(node.textContent).toContain(notice);
     expect(node.textContent).not.toContain('저장됨');
     expect(node.textContent).not.toContain('매출 리포트 CSV 받기');
+    expect(node.textContent).not.toContain('일별 순매출');
   });
 });

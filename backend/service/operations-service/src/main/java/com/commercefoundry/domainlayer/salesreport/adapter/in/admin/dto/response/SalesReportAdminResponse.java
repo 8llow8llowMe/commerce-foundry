@@ -29,7 +29,7 @@ public record SalesReportAdminResponse(
     @Schema(description = "리포트를 만든 작업 아이디. 없으면 null", example = "4611686018427387905", nullable = true)
     String jobId,
 
-    @Schema(description = "리포트 정의 버전 — 칸 · 계산 규칙이 바뀌면 올라간다", example = "v1")
+    @Schema(description = "리포트 정의 버전 — 신규 v2는 일별 순매출 포함, 기존 v1은 일별 순매출 없음", example = "v2")
     String definitionVersion,
 
     @Schema(description = "리포트를 만든 시각 (UTC, ISO-8601)", example = "2026-11-23T22:30:00Z")
@@ -41,6 +41,7 @@ public record SalesReportAdminResponse(
     @Schema(
         description = "리포트 내용 — 만들 때 저장한 그대로다. 통화별(currencies) 주문 수 · 결제 금액 · 환불 · 순매출 · 객단가 · 취소율 · 반품률 · 국내/해외 · 직전 기간 대비 증감 · "
             + "상위 상품 10개 · 최상위 카테고리별 합 · 결제수단별 승인 건수와 승인 원금, 매출 기록이 없는 날짜(missingDates) · 상품이 잘린 날짜(truncatedDates) · 안내 문구(notices). "
+            + "v2는 통화별 일별 순매출(dailyNetSales: date, netAmount)을 날짜 오름차순으로 담는다. 일별 요약이 없는 날짜에는 항목이 없다. "
             + "금액은 최소 화폐 단위 정수(KRW 원 · USD 센트)이고 통화를 섞지 않는다. 주문번호 · 고객 정보는 없다",
         type = "object"
     )

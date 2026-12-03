@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.salesreport.application.model;
 
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -14,20 +15,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
  * 매출 리포트 내용 — {@code sales_report.result_json} 에 이 모양 그대로 저장하고 어드민 상세가 그대로 돌려준다 ({@code sales-report.md} §7).
- * 일별 요약 세 테이블만 합산한다(원천 재호출 없음). 통화는 섞지 않는다 — 통화마다 따로 합하고 환산하지 않는다. 상품 · 카테고리 · 결제수단 단위 합만 있고
+ * 일별 요약 세 테이블만 합산한다(원천 재호출 없음). 통화는 섞지 않는다 — 통화마다 따로 합하고 환산하지 않는다. 날짜 · 상품 · 카테고리 · 결제수단 단위로 합하며
  * 주문번호 · 회원 · 고객 정보는 없다. 아이디는 문자열, 날짜는 {@code yyyy-MM-dd} 문자열이다.
  *
- * <p>계산 규칙 (정의 {@code v1})
+ * <p>계산 규칙 (정의 {@code v1} · {@code v2})
  * <ul>
  *   <li>객단가 = 결제 금액 합 ÷ 주문 수, 최소 화폐 단위 정수로 반올림(0.5 는 올림, HALF_UP). 주문이 없으면 null.</li>
  *   <li>취소율 · 반품률 = 취소 · 반품 클레임이 있는 주문 수 ÷ 주문 수 (결제일 코호트), 소수 넷째 자리 반올림(0.1234 = 12.34%). 주문이 없으면 null.</li>
  *   <li>증감 = 이번 값 - 직전 같은 단위 기간 값, 증감률 = 증감 ÷ 직전 값(소수 넷째 자리 반올림). 직전 값이 0 이면 증감률은 null.</li>
  *   <li>상위 상품은 통화별 줄 금액 합 순 {@value #TOP_PRODUCT_LIMIT}개(같으면 수량 많은 순 · 상품 아이디 작은 순). 카테고리는 최상위 카테고리별 합이고 미분류를 한 줄로 둔다.</li>
  *   <li>결제수단은 PG 최초 승인 원금 합이라 순매출이 아니다.</li>
+ *   <li>v2의 일별 순매출은 이번 기간 일별 요약의 날짜별 순매출 합이다. 같은 통화에서 배송 범위를 합치고 요약이 있는 날짜만 저장한다.</li>
  * </ul>
  *
  * @param missingDates 기간 안에서 일별 요약도 결제수단 행도 없는 날짜 — 아직 집계하지 않았거나 매출이 없던 날이다
@@ -59,9 +62,22 @@ public record SalesReportContent(String periodType, String startDate, String end
         notices = List.copyOf(notices);
     }
 
-    /** 한 통화의 합계 · 비교 · 상위 상품 · 카테고리 · 결제수단. */
+    /** 한 통화의 합계 · 일별 순매출 · 비교 · 상위 상품 · 카테고리 · 결제수단. */
     public record CurrencySection(String currency, Totals totals, List<ShippingScopeTotal> shippingScopes, Comparison comparison,
-                                  List<TopProduct> topProducts, List<CategoryTotal> categories, List<PaymentMethodTotal> paymentMethods) {
+                                  List<TopProduct> topProducts, List<CategoryTotal> categories, List<PaymentMethodTotal> paymentMethods,
+                                  @JsonInclude(JsonInclude.Include.NON_NULL) List<DailyNetSale> dailyNetSales) {
+    }
+
+    /** 현재 기간에 기록된 날짜의 순매출. 날짜는 매장 시간대, 금액은 상위 통화의 최소 단위다. */
+    public record DailyNetSale(String date, long netAmount) {
+    }
+
+    /** 기존 기간 집계의 산술 오류와 구분해 일별 순매출 계산 실패만 작업 오류로 번역한다. */
+    public static final class DailyNetSalesOverflowException extends RuntimeException {
+
+        private DailyNetSalesOverflowException(ArithmeticException cause) {
+            super(cause);
+        }
     }
 
     /**
@@ -101,9 +117,10 @@ public record SalesReportContent(String periodType, String startDate, String end
      *
      * @param current 이번 기간 [startDate, endDate] 의 일별 요약 · 상품 합 · 결제수단 · 잘린 날짜
      * @param previousSummaries 직전 기간의 일별 요약 행
+     * @param dailyTrendEnabled v2에서 현재 기간의 일별 순매출을 계산한다. v1에서는 계산과 저장을 생략한다
      */
     public static SalesReportContent assemble(SalesReportPeriod period, ZoneId zone, SalesDailyRowsQueryResult current,
-                                              List<SalesDailyRowsQueryResult.Summary> previousSummaries) {
+                                              List<SalesDailyRowsQueryResult.Summary> previousSummaries, boolean dailyTrendEnabled) {
         Objects.requireNonNull(period, "period");
         Objects.requireNonNull(zone, "zone");
         SalesReportPeriod previousPeriod = period.previous();
@@ -116,7 +133,7 @@ public record SalesReportContent(String periodType, String startDate, String end
 
         List<CurrencySection> sections = new ArrayList<>();
         for (String code : currencyCodes) {
-            sections.add(section(code, current, previousSummaries));
+            sections.add(section(code, current, previousSummaries, dailyTrendEnabled));
         }
 
         Set<LocalDate> recordedDates = new HashSet<>();
@@ -144,7 +161,8 @@ public record SalesReportContent(String periodType, String startDate, String end
             versions, noticeLines);
     }
 
-    private static CurrencySection section(String currency, SalesDailyRowsQueryResult current, List<SalesDailyRowsQueryResult.Summary> previousSummaries) {
+    private static CurrencySection section(String currency, SalesDailyRowsQueryResult current, List<SalesDailyRowsQueryResult.Summary> previousSummaries,
+                                           boolean dailyTrendEnabled) {
         List<SalesDailyRowsQueryResult.Summary> mine = current.summaries().stream().filter(row -> row.currency().equals(currency)).toList();
         List<SalesDailyRowsQueryResult.Summary> before = previousSummaries.stream().filter(row -> row.currency().equals(currency)).toList();
 
@@ -165,7 +183,20 @@ public record SalesReportContent(String periodType, String startDate, String end
 
         List<MergedProduct> merged = mergeProducts(current.productTotals().stream().filter(row -> row.currency().equals(currency)).toList());
         return new CurrencySection(currency, totals, shippingScopes(mine), comparison, topProducts(merged), categories(merged),
-            paymentMethods(current.paymentMethods().stream().filter(row -> row.currency().equals(currency)).toList()));
+            paymentMethods(current.paymentMethods().stream().filter(row -> row.currency().equals(currency)).toList()),
+            dailyTrendEnabled ? dailyNetSales(mine) : null);
+    }
+
+    private static List<DailyNetSale> dailyNetSales(List<SalesDailyRowsQueryResult.Summary> rows) {
+        Map<LocalDate, Long> sums = new TreeMap<>();
+        for (SalesDailyRowsQueryResult.Summary row : rows) {
+            try {
+                sums.merge(row.salesDate(), row.netAmount(), Math::addExact);
+            } catch (ArithmeticException exception) {
+                throw new DailyNetSalesOverflowException(exception);
+            }
+        }
+        return sums.entrySet().stream().map(entry -> new DailyNetSale(entry.getKey().toString(), entry.getValue())).toList();
     }
 
     private static List<ShippingScopeTotal> shippingScopes(List<SalesDailyRowsQueryResult.Summary> rows) {

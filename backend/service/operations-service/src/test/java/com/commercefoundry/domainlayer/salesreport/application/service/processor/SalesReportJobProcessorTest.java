@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -34,18 +36,23 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.context.ApplicationEventPublisher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * 매출 리포트 핸들러 — 저장소 Processor · 이벤트 발행은 mock 이다.
@@ -65,11 +72,20 @@ class SalesReportJobProcessorTest {
     private final JobExecution execution = mock(JobExecution.class);
 
     private SalesReportJobProcessor handlerOf(boolean enabled) {
-        return new SalesReportJobProcessor(new SalesReportProperties(enabled, SEOUL, 30), store, events, new SnowflakeIdGenerator(1, 1), mapper, CLOCK);
+        return handlerOf(enabled, true);
+    }
+
+    private SalesReportJobProcessor handlerOf(boolean enabled, boolean dailyTrendEnabled) {
+        return new SalesReportJobProcessor(new SalesReportProperties(enabled, SEOUL, 30, dailyTrendEnabled), store, events,
+            new SnowflakeIdGenerator(1, 1), mapper, CLOCK);
     }
 
     private static SalesDailyRowsQueryResult empty() {
         return new SalesDailyRowsQueryResult(List.of(), List.of(), List.of(), List.of());
+    }
+
+    private static SalesDailyRowsQueryResult.Summary storedNetSummary(LocalDate date, long amount) {
+        return new SalesDailyRowsQueryResult.Summary(date, "KRW", "DOMESTIC", 1, amount, 0, amount, 0, 0, "v1");
     }
 
     @BeforeEach
@@ -96,6 +112,21 @@ class SalesReportJobProcessorTest {
             assertThat(exception.getErrorCode()).isEqualTo("SALES_REPORT_PAYLOAD_INVALID");
             assertThat(exception.isRetryable()).isFalse();
         });
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"false", "true"})
+    @DisplayName("일별 추이 설정이 없거나 false면 끄고 true에서만 켠다")
+    void bindsDailyTrendFlag(String configured) {
+        var source = new MapConfigurationPropertySource(Map.of("operations.sales-report.enabled", "true", "operations.sales-report.zone", SEOUL.getId()));
+        if (configured != null) {
+            source.put("operations.sales-report.daily-trend-enabled", configured);
+        }
+
+        SalesReportProperties bound = new Binder(source).bindOrCreate("operations.sales-report", SalesReportProperties.class);
+
+        assertThat(bound.dailyTrendEnabled()).isEqualTo("true".equals(configured));
     }
 
     @Nested
@@ -162,7 +193,7 @@ class SalesReportJobProcessorTest {
             assertThat(report.period()).isEqualTo(new SalesReportPeriod(SalesReportPeriod.Type.WEEKLY, WEEK_START, WEEK_END));
             assertThat(report.source()).isEqualTo(SalesReport.Source.SCHEDULED);
             assertThat(report.jobId()).isEqualTo(42L);
-            assertThat(report.definitionVersion()).isEqualTo("v1");
+            assertThat(report.definitionVersion()).isEqualTo("v2");
             assertThat(report.generatedAt()).isEqualTo(CLOCK.instant());
             verify(store).readDailyRows(WEEK_START, WEEK_END);
             verify(store).findDailySummaries(LocalDate.of(2026, 11, 16), LocalDate.of(2026, 11, 22));
@@ -180,12 +211,19 @@ class SalesReportJobProcessorTest {
         @Test
         @DisplayName("어드민 요청 payload(date · source)는 그 날짜가 속한 기간의 요청 생성이다")
         void requestedMonthly() {
+            LocalDate first = LocalDate.of(2026, 2, 1);
+            LocalDate last = LocalDate.of(2026, 2, 28);
             when(execution.payloadJson()).thenReturn("{\"period\":\"MONTHLY\",\"date\":\"2026-02-01\",\"source\":\"REQUESTED\"}");
+            when(store.readDailyRows(first, last)).thenReturn(new SalesDailyRowsQueryResult(
+                List.of(storedNetSummary(last, 200), storedNetSummary(first, 100)), List.of(), List.of(), List.of()));
 
             handlerOf(true).execute(execution);
 
             SalesReport report = savedReport();
-            assertThat(report.period()).isEqualTo(new SalesReportPeriod(SalesReportPeriod.Type.MONTHLY, LocalDate.of(2026, 2, 1), LocalDate.of(2026, 2, 28)));
+            assertThat(report.period()).isEqualTo(new SalesReportPeriod(SalesReportPeriod.Type.MONTHLY, first, last));
+            assertThat(mapper.readTree(report.resultJson()).path("currencies").get(0).path("dailyNetSales")).isEqualTo(mapper.readTree("""
+                [{"date":"2026-02-01","netAmount":100},{"date":"2026-02-28","netAmount":200}]
+                """));
             assertThat(report.source()).isEqualTo(SalesReport.Source.REQUESTED);
             ArgumentCaptor<SalesReportGeneratedEvent> event = ArgumentCaptor.forClass(SalesReportGeneratedEvent.class);
             verify(events).publishEvent(event.capture());
@@ -196,10 +234,18 @@ class SalesReportJobProcessorTest {
         @DisplayName("일간 기본값은 매장 시간대 어제다 (UTC 날짜로는 하루 어긋난다)")
         void scheduledDailyIsYesterdayInStoreZone() {
             when(execution.payloadJson()).thenReturn("{\"period\":\"DAILY\"}");
+            when(store.readDailyRows(WEEK_END, WEEK_END)).thenReturn(new SalesDailyRowsQueryResult(
+                List.of(storedNetSummary(WEEK_END, 200)), List.of(), List.of(), List.of()));
 
             handlerOf(true).execute(execution);
 
-            assertThat(savedReport().period().startDate()).isEqualTo(WEEK_END);
+            SalesReport report = savedReport();
+            assertThat(report.period().startDate()).isEqualTo(WEEK_END);
+            JsonNode result = mapper.readTree(report.resultJson());
+            assertThat(result.path("zone").asString()).isEqualTo("Asia/Seoul");
+            assertThat(result.path("currencies").get(0).path("dailyNetSales")).isEqualTo(mapper.readTree("""
+                [{"date":"2026-11-29","netAmount":200}]
+                """));
         }
 
         @ParameterizedTest
@@ -340,6 +386,105 @@ class SalesReportJobProcessorTest {
         }
 
         @Test
+        @DisplayName("통화별 날짜를 정렬하고 같은 날 배송 범위를 합친다. 실제 0은 저장하며 요약 없는 날에는 금액을 만들지 않는다")
+        void dailyNetSalesFromStoredSummaries() {
+            long largeUsdCents = 9_007_199_254_740_991L;
+            var rows = new SalesDailyRowsQueryResult(
+                List.of(summary(WEEK_END, "KRW", "DOMESTIC", 1, 900, 900, 0, 1),
+                    summary(WEEK_START, "USD", "INTERNATIONAL", 1, largeUsdCents, 0, 0, 0),
+                    summary(WEEK_START, "KRW", "INTERNATIONAL", 1, 801, 501, 0, 1),
+                    summary(WEEK_START, "KRW", "DOMESTIC", 1, 800, 100, 0, 0)),
+                List.of(),
+                List.of(new SalesDailyRowsQueryResult.PaymentMethod(WEEK_START.plusDays(1), "USD", "PAYPAL", 1, 700)),
+                List.of(WEEK_START));
+            JsonNode result = generateWeek(rows, List.of());
+
+            JsonNode krw = result.path("currencies").get(0);
+            JsonNode usd = result.path("currencies").get(1);
+            assertThat(krw.path("currency").asString()).isEqualTo("KRW");
+            assertThat(krw.path("dailyNetSales")).isEqualTo(mapper.readTree("""
+                [{"date":"2026-11-23","netAmount":1000},{"date":"2026-11-29","netAmount":0}]
+                """));
+            assertThat(krw.path("totals").path("netAmount").asLong()).isEqualTo(1000);
+            assertThat(usd.path("currency").asString()).isEqualTo("USD");
+            assertThat(usd.path("dailyNetSales")).hasSize(1);
+            JsonNode usdPoint = usd.path("dailyNetSales").get(0);
+            assertThat(usdPoint.path("date").asString()).isEqualTo(WEEK_START.toString());
+            assertThat(usdPoint.path("netAmount").isIntegralNumber()).isTrue();
+            assertThat(usdPoint.path("netAmount").asLong()).isEqualTo(largeUsdCents);
+            assertThat(usd.path("totals").path("netAmount").asLong()).isEqualTo(largeUsdCents);
+            assertThat(result.path("missingDates")).isEqualTo(mapper.readTree("""
+                ["2026-11-25","2026-11-26","2026-11-27","2026-11-28"]
+                """));
+            assertThat(result.path("truncatedDates")).isEqualTo(mapper.readTree("[\"2026-11-23\"]"));
+            verify(store).readDailyRows(WEEK_START, WEEK_END);
+        }
+
+        @Test
+        @DisplayName("가드를 켜면 v2에 일별 순매출만 추가하고 가드를 끄면 기존 v1 JSON을 저장한다")
+        void dailyTrendFlagSelectsVersionAndLeavesExistingFieldsUnchanged() {
+            when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
+            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(weekRows());
+            when(store.findDailySummaries(WEEK_START.minusWeeks(1), WEEK_END.minusWeeks(1)))
+                .thenReturn(List.of(summary(WEEK_START.minusWeeks(1), "KRW", "DOMESTIC", 2, 100000, 0, 0, 0)));
+
+            handlerOf(true, false).execute(execution);
+            handlerOf(true, true).execute(execution);
+
+            ArgumentCaptor<SalesReport> captor = ArgumentCaptor.forClass(SalesReport.class);
+            verify(store, times(2)).save(captor.capture());
+            SalesReport legacy = captor.getAllValues().get(0);
+            SalesReport trend = captor.getAllValues().get(1);
+            assertThat(legacy.definitionVersion()).isEqualTo("v1");
+            assertThat(trend.definitionVersion()).isEqualTo("v2");
+            JsonNode legacyResult = mapper.readTree(legacy.resultJson());
+            JsonNode trendResult = mapper.readTree(trend.resultJson());
+            for (JsonNode section : legacyResult.path("currencies")) {
+                assertThat(section.has("dailyNetSales")).isFalse();
+            }
+            for (JsonNode section : trendResult.path("currencies")) {
+                assertThat(section.path("dailyNetSales").isArray()).isTrue();
+                ((ObjectNode) section).remove("dailyNetSales");
+            }
+            assertThat(trendResult).isEqualTo(legacyResult);
+        }
+
+        private void prepareDailyNetSalesOverflow() {
+            when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
+            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(new SalesDailyRowsQueryResult(
+                List.of(summary(WEEK_START, "KRW", "DOMESTIC", 1, Long.MAX_VALUE, 0, 0, 0),
+                    summary(WEEK_START, "KRW", "INTERNATIONAL", 1, 1, 0, 0, 0)),
+                List.of(), List.of(), List.of()));
+        }
+
+        @Test
+        @DisplayName("가드가 꺼져 있으면 일별 합산 범위를 넘는 원천 값에도 v1을 저장한다")
+        void dailyNetSalesOverflowDoesNotFailLegacyGeneration() {
+            prepareDailyNetSalesOverflow();
+
+            handlerOf(true, false).execute(execution);
+
+            SalesReport report = savedReport();
+            assertThat(report.definitionVersion()).isEqualTo("v1");
+            assertThat(mapper.readTree(report.resultJson()).path("currencies").get(0).has("dailyNetSales")).isFalse();
+        }
+
+        @Test
+        @DisplayName("가드가 켜졌고 일별 순매출 합이 long 범위를 넘으면 재시도 없이 실패하고 저장·통지하지 않는다")
+        void dailyNetSalesOverflowFailsBeforeSaving() {
+            prepareDailyNetSalesOverflow();
+            SalesReportJobProcessor handler = handlerOf(true);
+
+            assertThatThrownBy(() -> handler.execute(execution)).isInstanceOfSatisfying(JobExecutionException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo("SALES_REPORT_DAILY_NET_AMOUNT_OVERFLOW");
+                assertThat(exception.isRetryable()).isFalse();
+                assertThat(handler.failureNotice(exception.getErrorCode())).contains("일별 순매출", "금액 범위");
+            });
+            verify(store, never()).save(any());
+            verifyNoInteractions(events);
+        }
+
+        @Test
         @DisplayName("직전 같은 단위 기간 대비 증감 — 직전 값이 0 이면 증감률은 null")
         void comparisonWithPreviousPeriod() {
             JsonNode result = generateWeek(weekRows(), List.of(summary(LocalDate.of(2026, 11, 20), "KRW", "DOMESTIC", 2, 100000, 0, 0, 0)));
@@ -434,6 +579,8 @@ class SalesReportJobProcessorTest {
             assertThat(usd.path("totals").path("averageOrderAmount").isNull()).isTrue();
             assertThat(usd.path("totals").path("cancellationRate").isNull()).isTrue();
             assertThat(usd.path("comparison").path("grossAmount").path("rate").decimalValue()).isEqualByComparingTo("-1");
+            assertThat(usd.path("dailyNetSales").isArray()).isTrue();
+            assertThat(usd.path("dailyNetSales")).isEmpty();
             assertThat(result.path("missingDates")).hasSize(7);
             assertThat(result.path("truncatedDates")).isEmpty();
         }
