@@ -113,8 +113,8 @@ export function LegalDocumentScreen({
   const sending = useRef(false);
   const currentForm = useRef(form);
   const editRevision = useRef(0);
-  const comparisonContext = useRef<{ version: number | null; blocked: boolean }>({
-    version: null,
+  const comparisonContext = useRef<{ version: number | null | undefined; blocked: boolean }>({
+    version: undefined,
     blocked: true,
   });
   const setForm = useCallback((next: LegalForm) => {
@@ -150,14 +150,14 @@ export function LegalDocumentScreen({
 
   useLayoutEffect(() => {
     comparisonContext.current = {
-      version: base?.document.version ?? null,
+      version: load.kind === 'ready' ? (base?.document.version ?? null) : undefined,
       blocked: load.kind !== 'ready' || publishing || overwrite !== null,
     };
   }, [base, load.kind, publishing, overwrite]);
 
   function readComparisonBase(): ComparisonBase | null {
     const context = comparisonContext.current;
-    if (context.blocked || sending.current) return null;
+    if (context.blocked || sending.current || context.version === undefined) return null;
     return {
       form: currentForm.current,
       version: context.version,
@@ -378,6 +378,7 @@ export function LegalDocumentScreen({
           query={query}
           operatorId={generationOperatorId}
           onUnconfirmedChange={setUnconfirmedAI}
+          readDocumentVersion={() => comparisonContext.current.version}
           readComparisonBase={readComparisonBase}
           onApply={applyCandidate}
         />

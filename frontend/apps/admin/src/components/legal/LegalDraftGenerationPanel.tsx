@@ -22,29 +22,38 @@ import {
   type GenerationTemplate,
   type TemplateSource,
 } from '@/lib/legal/generation';
+import {
+  forgetReceipt,
+  readRememberedReceipt,
+  rememberReceipt,
+} from '@/lib/legal/generation-receipt';
 import type { LegalForm } from '@/lib/legal/form';
 import type { LegalQuery } from '@/lib/legal/query';
 import { LOCALE_LABELS, TYPE_LABELS, legalTemplatePath } from '@/lib/legal/types';
 import { LegalDraftComparison } from './LegalDraftComparison';
 
-type Attempt = { key: string; input: GenerationInput };
+type Attempt = { key: string; input: GenerationInput; documentVersion: number | null };
 type Receipt = {
   jobId: string;
   source: TemplateSource;
   fieldLabels: Readonly<Record<string, string>>;
   progress: GenerationJob | null;
+  documentVersion: number | null;
+  cancelState?: 'checking' | 'requested';
 };
 
 export function LegalDraftGenerationPanel({
   query,
   operatorId,
   onUnconfirmedChange,
+  readDocumentVersion,
   readComparisonBase,
   onApply,
 }: {
   query: LegalQuery;
   operatorId: string;
   onUnconfirmedChange?: (unconfirmed: boolean) => void;
+  readDocumentVersion: () => number | null | undefined;
   readComparisonBase: () => ComparisonBase | null;
   onApply: (base: ComparisonBase, fields: Partial<LegalForm>) => boolean;
 }) {
@@ -148,6 +157,7 @@ export function LegalDraftGenerationPanel({
         cause.status !== null &&
         [401, 403, 404].includes(cause.status)
       ) {
+        forgetReceipt(operatorId, query);
         clearForm();
         setReceipt(null);
         setComparisonBase(null);
@@ -176,7 +186,13 @@ export function LegalDraftGenerationPanel({
           }),
           query,
         ),
-      setTemplate,
+      (next) => {
+        clearForm();
+        setReceipt(null);
+        setComparisonBase(null);
+        setApplied(false);
+        setTemplate(next);
+      },
       () => setError('생성용 시작 템플릿을 읽지 못했습니다. 다시 열어 주세요.'),
     );
   }
@@ -196,8 +212,13 @@ export function LegalDraftGenerationPanel({
 
   function submit() {
     if (!template || !review || !confirmed || busyOrLimited || pending.current) return;
+    const documentVersion = attempt ? attempt.documentVersion : readDocumentVersion();
+    if (documentVersion === undefined) {
+      setError('열린 문서의 버전을 확인한 뒤 다시 진행해 주세요.');
+      return;
+    }
     const source = { templateId: template.templateId, version: template.version };
-    const request = attempt ?? { key: createIdempotencyKey(), input: review };
+    const request = attempt ?? { key: createIdempotencyKey(), input: review, documentVersion };
     setAttempt(request);
     onUnconfirmedChange?.(true);
     void run(
@@ -216,7 +237,18 @@ export function LegalDraftGenerationPanel({
         const fieldLabels = Object.fromEntries(
           template.fields.map(({ key, label }) => [key, label]),
         );
-        setReceipt({ jobId, source, fieldLabels, progress: null });
+        rememberReceipt(operatorId, query, {
+          jobId,
+          source,
+          documentVersion: request.documentVersion,
+        });
+        setReceipt({
+          jobId,
+          source,
+          fieldLabels,
+          progress: null,
+          documentVersion: request.documentVersion,
+        });
       },
       (cause) => {
         const code = cause instanceof ApiError ? cause.code : null;
@@ -248,27 +280,87 @@ export function LegalDraftGenerationPanel({
     );
   }
 
-  function refresh() {
-    if (!receipt || busyOrLimited || pending.current) return;
-    const { jobId, source } = receipt;
+  function matchesDocument(current: Receipt): boolean {
+    const version = readDocumentVersion();
+    if (version === current.documentVersion) return true;
+    discardResult();
+    if (version === undefined) {
+      setError('열린 문서의 버전을 확인한 뒤 다시 진행해 주세요.');
+      return false;
+    }
+    setReceipt(null);
+    setError('편집기에 열린 문서 버전이 작업을 접수한 버전과 다릅니다.');
+    return false;
+  }
+
+  async function readStatus(current: Receipt, signal: AbortSignal, cancel = false) {
+    const path = LEGAL_GENERATION_PATH + '/' + current.jobId;
+    return readGenerationJob(
+      await apiFetch<unknown>(cancel ? path + '/cancel' : path, {
+        method: cancel ? 'POST' : 'GET',
+        headers: { [LEGAL_GENERATION_OPERATOR_HEADER]: operatorId },
+        cache: 'no-store',
+        signal,
+      }),
+      current.jobId,
+      query,
+      current.source,
+    );
+  }
+
+  function refresh(current: Receipt | null) {
+    if (!current || busyOrLimited || pending.current || !matchesDocument(current)) return;
     discardResult();
     void run(
-      async (signal) =>
-        readGenerationJob(
-          await apiFetch<unknown>(LEGAL_GENERATION_PATH + '/' + jobId, {
-            cache: 'no-store',
-            signal,
-          }),
-          jobId,
-          query,
-          source,
-        ),
+      (signal) => readStatus(current, signal),
       (progress) => {
-        setReceipt({ ...receipt, progress });
+        if (!matchesDocument(current)) return;
+        setReceipt({
+          ...current,
+          progress,
+          cancelState:
+            progress.cancelRequested || current.cancelState === 'requested'
+              ? 'requested'
+              : undefined,
+        });
         setComparisonBase(progress.candidate ? readComparisonBase() : null);
       },
       () => setError('진행 상태를 읽지 못했습니다. 같은 작업의 진행 상태를 다시 확인해 주세요.'),
       true,
+    );
+  }
+
+  function resume() {
+    if (busyOrLimited || pending.current) return;
+    const remembered = readRememberedReceipt(operatorId, query);
+    if (!remembered) {
+      setError('이 탭에서 접수한 작업을 찾을 수 없습니다.');
+      return;
+    }
+    refresh({ ...remembered, fieldLabels: {}, progress: null });
+  }
+
+  function cancelGeneration() {
+    if (!receipt || busyOrLimited || pending.current || receipt.cancelState) return;
+    const currentStatus = receipt.progress?.status;
+    if ((currentStatus !== 'QUEUED' && currentStatus !== 'RUNNING') || !matchesDocument(receipt))
+      return;
+    setReceipt({ ...receipt, cancelState: 'checking' });
+    void run(
+      (signal) => readStatus(receipt, signal, true),
+      (progress) => {
+        if (!matchesDocument(receipt)) return;
+        // 실행이 앞서 끝나도 후보 조회와 비교는 운영자가 별도로 시작한다.
+        setReceipt({
+          ...receipt,
+          progress: { ...progress, candidate: null, reviewedAt: null },
+          cancelState: 'requested',
+        });
+      },
+      () => {
+        if (!matchesDocument(receipt)) return;
+        setError('취소 결과를 확인하지 못했습니다. 진행 상태를 다시 확인해 주세요.');
+      },
     );
   }
 
@@ -288,6 +380,7 @@ export function LegalDraftGenerationPanel({
         readGenerationJob(
           await apiFetch<unknown>(LEGAL_GENERATION_PATH + '/' + jobId + '/review', {
             method: 'POST',
+            headers: { [LEGAL_GENERATION_OPERATOR_HEADER]: operatorId },
             cache: 'no-store',
             signal,
           }),
@@ -356,9 +449,12 @@ export function LegalDraftGenerationPanel({
         </p>
       )}
       {!template && !receipt && !locked && (
-        <div ref={opener}>
+        <div ref={opener} className="flex flex-wrap gap-2">
           <Button variant="secondary" disabled={busyOrLimited} onClick={open}>
             AI 초안 입력 열기
+          </Button>
+          <Button variant="secondary" disabled={busyOrLimited} onClick={resume}>
+            이 탭의 최근 작업 확인
           </Button>
         </div>
       )}
@@ -521,14 +617,26 @@ export function LegalDraftGenerationPanel({
               편집을 계속할 수 있습니다.
             </p>
           )}
-          <div>
-            <Button variant="secondary" disabled={busyOrLimited} onClick={refresh}>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={busyOrLimited} onClick={() => refresh(receipt)}>
               진행 상태 확인
             </Button>
+            {(status === 'QUEUED' || status === 'RUNNING') && !receipt.cancelState && (
+              <Button variant="secondary" disabled={busyOrLimited} onClick={cancelGeneration}>
+                작업 취소 요청
+              </Button>
+            )}
+            {(status === 'FAILED' || status === 'CANCELLED') && (
+              <Button variant="secondary" disabled={busyOrLimited} onClick={open}>
+                새 생성 준비
+              </Button>
+            )}
           </div>
-          <p className="text-sm text-muted-fg">
-            이 문서 화면을 벗어나면 작업 번호 확인이 끝납니다.
-          </p>
+          {(status === 'QUEUED' || status === 'RUNNING') && receipt.cancelState === 'requested' && (
+            <p role="status" className="text-sm text-muted-fg">
+              취소 요청이 접수되었습니다. 실행이 먼저 끝날 수 있으니 상태를 다시 확인해 주세요.
+            </p>
+          )}
         </>
       )}
     </section>

@@ -152,7 +152,7 @@ describe('상담 요청의 세션 일치 확인', () => {
   });
 });
 
-describe('법률 문서 생성 시작 요청의 세션 일치 확인', () => {
+describe('법률 문서 생성 작업의 세션 일치 확인', () => {
   const KEY = '00000000-0000-4000-8000-000000000009';
 
   function request(path: string, method: string, cookieId?: string, expectedId?: string) {
@@ -203,13 +203,33 @@ describe('법률 문서 생성 시작 요청의 세션 일치 확인', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('본인 작업 조회와 기존 수동 저장 및 게시 경로에는 헤더를 요구하지 않는다', async () => {
-    const { GET, POST, PUT } = await import('./route');
+  it.each([
+    ['GET', '/100'],
+    ['POST', '/100/cancel'],
+    ['POST', '/100/review'],
+    ['POST', '/100/can%63el;example=1/'],
+  ] as const)('%s %s 요청에는 현재 계정과 일치하는 헤더가 필요하다', async (method, suffix) => {
+    const handlers = await import('./route');
+    const handle = handlers[method];
+    const path = LEGAL_GENERATION_PATH + suffix;
+    for (const operator of [undefined, '200']) {
+      const result = await handle(request(path, method, '100', operator));
+      expect(result.status).toBe(401);
+    }
+    expect(upstream).not.toHaveBeenCalled();
+
+    expect((await handle(request(path, method, '100', '100'))).status).toBe(200);
+    const forwarded = new Headers(upstream.mock.calls[0]?.[1]?.headers);
+    expect(forwarded.get('Authorization')).toBe('Bearer ' + cookie('100'));
+    expect(forwarded.has(LEGAL_GENERATION_OPERATOR_HEADER)).toBe(false);
+  });
+
+  it('기존 수동 저장 및 게시 경로에는 생성 작업 헤더를 요구하지 않는다', async () => {
+    const { POST, PUT } = await import('./route');
     const manual = '/api/v1/admin/store/legal-documents/TERMS/ko';
-    expect((await GET(request(LEGAL_GENERATION_PATH + '/100', 'GET', '100'))).status).toBe(200);
     expect((await PUT(request(manual + '/draft', 'PUT', '100'))).status).toBe(200);
     expect((await POST(request(manual + '/publish', 'POST', '100'))).status).toBe(200);
-    expect(upstream).toHaveBeenCalledTimes(3);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -54,7 +54,7 @@ function sessionGuard({ method, headers }: Request, pathname: string) {
   ) {
     return { header: CONVERSATION_OPERATOR_HEADER, code: CONVERSATION_SESSION_CHANGED };
   }
-  if (isLegalGenerationPost(method, pathname)) {
+  if (isLegalGenerationRequest(method, pathname)) {
     return { header: LEGAL_GENERATION_OPERATOR_HEADER, code: LEGAL_GENERATION_SESSION_CHANGED };
   }
   if (isSalesReportRegistration(method, pathname)) {
@@ -63,15 +63,18 @@ function sessionGuard({ method, headers }: Request, pathname: string) {
   return null;
 }
 
-function isLegalGenerationPost(method: string, pathname: string): boolean {
-  if (method !== 'POST') return false;
+function isLegalGenerationRequest(method: string, pathname: string): boolean {
+  if (method !== 'GET' && method !== 'POST') return false;
   try {
     // 상위 라우터가 같은 컬렉션으로 해석할 수 있는 표기만 함께 확인한다.
     const normalized = decodeURIComponent(pathname)
       .replace(/;[^/]*/g, '')
       .replace(/\/{2,}/g, '/')
       .replace(/\/+$/, '');
-    return normalized === LEGAL_GENERATION_PATH;
+    return (
+      (method === 'POST' && normalized === LEGAL_GENERATION_PATH) ||
+      normalized.startsWith(LEGAL_GENERATION_PATH + '/')
+    );
   } catch {
     return false;
   }
