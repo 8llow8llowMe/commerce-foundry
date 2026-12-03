@@ -38,7 +38,16 @@ public interface ObjectStorageClient {
      *
      * @param ttl 1초 이상의 정수 초, storage.presign-ttl 이하. 결과 보관 만료까지의 남은 시간도 넘지 않게 서비스가 정한다
      */
-    PresignedDownload presignGet(String key, Duration ttl);
+    default PresignedDownload presignGet(String key, Duration ttl) {
+        return presignGet(key, ttl, null);
+    }
+
+    /**
+     * 비공개 GET의 attachment에 서버가 정한 표시 이름을 선택적으로 포함한다.
+     *
+     * @param attachmentFileName ASCII 영숫자로 시작하는 1~128자 파일명(나머지는 ASCII 영숫자, 점, 밑줄, 하이픈), 기본 attachment는 null
+     */
+    PresignedDownload presignGet(String key, Duration ttl, String attachmentFileName);
 
     /** 객체의 크기 · 형식 · ETag. 없으면 비어 있다. ETag 는 언제나 있다 — 이어지는 {@link #readRange} · {@link #copy} 의 조건으로 그대로 넘긴다. */
     Optional<StoredObject> head(String key);

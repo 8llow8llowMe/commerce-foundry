@@ -100,6 +100,7 @@ class JobResultFileFlowTest {
         assertThat(processor.downloadable(job.id()).state()).isEqualTo(JobResultFile.State.AVAILABLE);
         var response = download.download(job.id(), 7L, AdminPermission.grantedTo(MemberRole.OWNER));
         assertThat(response.fileName()).isEqualTo("report.csv");
+        assertThat(storage.attachmentFileName).isNull();
         assertThat(storage.ttl).isEqualTo(Duration.ofSeconds(60));
         assertThat(response.toString()).doesNotContain("signature", "SECRET");
     }
@@ -109,7 +110,7 @@ class JobResultFileFlowTest {
         String type = JobRequesterAccess.CAFE24_PRODUCT_PREFLIGHT;
         Job job = running(type, 7L);
         Job otherJob = running(type, 8L);
-        var content = new JobResultContent("cafe24-product-preflight.json", "application/json",
+        var content = new JobResultContent("stored-name.json", "application/json",
             "{\"inspectedRows\":1}".getBytes(StandardCharsets.UTF_8), true);
         var staged = processor.reserve(job.id(), WORKER, 1, content);
         assertThat(run.succeed(job.id(), WORKER, 1, null, upload.upload(staged, content))).isTrue();
@@ -132,7 +133,9 @@ class JobResultFileFlowTest {
             .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
         assertThatThrownBy(() -> download.download(job.id(), 7L, reportOnly))
             .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThat(storage.ttl).isNull();
         assertThat(download.download(job.id(), 7L, permissions).fileName()).isEqualTo("cafe24-product-preflight.json");
+        assertThat(storage.attachmentFileName).isEqualTo("cafe24-product-preflight.json");
         assertThat(storage.ttl).isEqualTo(Duration.ofSeconds(60));
 
         clock.now = file.expiresAt();

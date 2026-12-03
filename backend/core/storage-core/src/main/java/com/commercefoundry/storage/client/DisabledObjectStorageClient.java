@@ -24,7 +24,7 @@ final class DisabledObjectStorageClient implements ObjectStorageClient {
     }
 
     @Override
-    public PresignedDownload presignGet(String key, Duration ttl) {
+    public PresignedDownload presignGet(String key, Duration ttl, String attachmentFileName) {
         throw disabled(Operation.PRESIGN_GET);
     }
 

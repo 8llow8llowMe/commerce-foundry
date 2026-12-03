@@ -90,6 +90,29 @@ class S3CompatibleObjectStorageClientTest {
     }
 
     @Test
+    @DisplayName("GET은 서버가 지정한 ASCII 파일명을 attachment에 넣고 비공개 응답 정책을 유지한다")
+    void presignsPrivateDownloadWithAttachmentFileName() {
+        try (S3CompatibleObjectStorageClient client = client(true, Duration.ofMinutes(5))) {
+            String fileName = "cafe24-product-preflight.json";
+            URI url = URI.create(client.presignGet(KEY, Duration.ofSeconds(31), fileName).downloadUrl());
+            assertThat(query(url)).containsEntry("X-Amz-Expires", "31")
+                .containsEntry("response-content-disposition", "attachment; filename=\"" + fileName + "\"")
+                .containsEntry("response-content-type", "application/octet-stream")
+                .containsEntry("response-cache-control", "private, no-store")
+                .containsKey("X-Amz-Signature");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "../report.json", "report\".json", "report;\r\n.json", "검증.json"})
+    @DisplayName("GET은 헤더와 파일 경로에 안전하지 않은 표시 이름을 거절한다")
+    void rejectsInvalidAttachmentFileName(String fileName) {
+        try (S3CompatibleObjectStorageClient client = client(true, Duration.ofMinutes(5))) {
+            assertThatThrownBy(() -> client.presignGet(KEY, Duration.ofSeconds(31), fileName)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     @DisplayName("GET은 1초와 설정 TTL 경계까지 허용하고 virtual-hosted 버킷을 지원한다")
     void downloadSupportsTtlBoundariesAndVirtualHost() {
         try (S3CompatibleObjectStorageClient client = client(false, Duration.ofMinutes(5))) {
