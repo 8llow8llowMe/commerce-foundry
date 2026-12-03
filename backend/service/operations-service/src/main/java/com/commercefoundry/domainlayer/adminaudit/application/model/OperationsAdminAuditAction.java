@@ -1,10 +1,12 @@
 package com.commercefoundry.domainlayer.adminaudit.application.model;
 
-/** Profile/legal/footer/navigation subset only; JOB/CAMPAIGN actions are not included. */
+/** 스토어 운영 설정과 직접 호출되는 운영 작업의 감사 이벤트. */
 public enum OperationsAdminAuditAction {
     STORE_PROFILE_UPDATE,
     LEGAL_DOCUMENT_DRAFT_SAVE,
     LEGAL_DOCUMENT_PUBLISH,
+    CUSTOMER_CARE_GUIDE_DRAFT_SAVE,
+    CUSTOMER_CARE_GUIDE_PUBLISH,
     STORE_FOOTER_DRAFT_SAVE,
     STORE_FOOTER_PUBLISH,
     STORE_NAVIGATION_DRAFT_SAVE,

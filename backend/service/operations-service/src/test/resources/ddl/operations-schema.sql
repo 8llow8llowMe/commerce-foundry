@@ -246,6 +246,61 @@
     comment on column operations.cs_handoff_alert_window.last_notified_at is
         '마지막으로 운영자 알림을 만든 시각 (UTC)';
 
+    create table operations.customer_care_guide (
+        id bigint not null,
+        draft_delivery_period_text varchar(4000),
+        draft_exchange_return_text varchar(4000),
+        draft_revision bigint not null,
+        locale varchar(2) not null,
+        published_at timestamp(6) with time zone,
+        published_by bigint,
+        published_delivery_period_text varchar(4000),
+        published_draft_revision bigint,
+        published_exchange_return_text varchar(4000),
+        version bigint not null,
+        primary key (id),
+        constraint uk_customer_care_guide_locale unique (locale),
+        constraint ck_customer_care_guide_locale check (locale in ('ko', 'en')),
+        constraint ck_customer_care_guide_draft_revision check (draft_revision > 0),
+        constraint ck_customer_care_guide_published_snapshot check ((published_draft_revision is null and published_at is null and published_by is null and published_delivery_period_text is null and published_exchange_return_text is null) or (published_draft_revision is not null and published_draft_revision > 0 and published_draft_revision <= draft_revision and published_at is not null and published_by is not null and (published_delivery_period_text is not null or published_exchange_return_text is not null)))
+    );
+
+    comment on table operations.customer_care_guide is
+        '언어별 고객 안내 초안과 게시본';
+
+    comment on column operations.customer_care_guide.id is
+        '고객 안내 아이디 (Snowflake)';
+
+    comment on column operations.customer_care_guide.draft_delivery_period_text is
+        '배송 기간 초안 평문';
+
+    comment on column operations.customer_care_guide.draft_exchange_return_text is
+        '교환·반품 초안 평문';
+
+    comment on column operations.customer_care_guide.draft_revision is
+        '초안 저장 순번';
+
+    comment on column operations.customer_care_guide.locale is
+        '고객 안내 언어 (ko/en)';
+
+    comment on column operations.customer_care_guide.published_at is
+        '현재 게시 시각';
+
+    comment on column operations.customer_care_guide.published_by is
+        '게시한 어드민 회원 아이디 (외부 FK: auth-service member.id)';
+
+    comment on column operations.customer_care_guide.published_delivery_period_text is
+        '배송 기간 게시본 평문';
+
+    comment on column operations.customer_care_guide.published_draft_revision is
+        '현재 게시본에 사용된 초안 순번 (미게시 null)';
+
+    comment on column operations.customer_care_guide.published_exchange_return_text is
+        '교환·반품 게시본 평문';
+
+    comment on column operations.customer_care_guide.version is
+        '낙관적 편집 버전';
+
     create table operations.dlt_alert_state (
         topic varchar(249) not null,
         created_at timestamp(6) with time zone not null,

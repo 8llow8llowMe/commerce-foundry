@@ -33,6 +33,14 @@ public class OperationsAdminAuditProcessor {
         legalDocumentFinished(OperationsAdminAuditAction.LEGAL_DOCUMENT_PUBLISH, actorMemberId, type, locale, succeeded);
     }
 
+    public void customerCareGuideDraftSaved(long actorMemberId, String locale, boolean succeeded) {
+        write(OperationsAdminAuditAction.CUSTOMER_CARE_GUIDE_DRAFT_SAVE, actorMemberId, customerCareGuideTarget(locale), succeeded);
+    }
+
+    public void customerCareGuidePublished(long actorMemberId, String locale, boolean succeeded) {
+        write(OperationsAdminAuditAction.CUSTOMER_CARE_GUIDE_PUBLISH, actorMemberId, customerCareGuideTarget(locale), succeeded);
+    }
+
     public void footerDraftSaved(long actorMemberId, boolean succeeded) {
         write(OperationsAdminAuditAction.STORE_FOOTER_DRAFT_SAVE, actorMemberId, "store-footer:1", succeeded);
     }
@@ -85,6 +93,10 @@ public class OperationsAdminAuditProcessor {
 
     private static String legalDraftGenerationTarget(Long jobId) {
         return jobId == null ? null : AdminAuditLog.target("legal-draft-generation", jobId);
+    }
+
+    private static String customerCareGuideTarget(String locale) {
+        return "ko".equals(locale) || "en".equals(locale) ? AdminAuditLog.target("customer-care-guide", locale) : "-";
     }
 
     private void legalDocumentFinished(OperationsAdminAuditAction action, long actorMemberId, String type, String locale, boolean succeeded) {
