@@ -34,6 +34,8 @@ export type MemberListItem = {
   /** enum 이름 그대로 온다 — 모르는 값이 와도 화면이 깨지지 않게 string 으로 받는다 */
   role: string;
   createdAt: string;
+  /** 이전 배포에서는 생략되며, 탈퇴하지 않은 고객과 운영자는 null이다. */
+  withdrawnAt?: string | null;
 };
 
 type SearchParams = Record<string, string | string[] | undefined>;
