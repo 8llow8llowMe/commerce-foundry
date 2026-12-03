@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.AiMessageStoredInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
@@ -15,6 +16,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -63,10 +65,18 @@ public class ConversationMessageProcessor {
     }
 
     public MessageInfo appendForMember(long id, long memberId, String key, String raw) {
+        return appendTrackedForMember(id, memberId, key, raw).message();
+    }
+
+    public MessageAppendInfo appendTrackedForMember(long id, long memberId, String key, String raw) {
         return append(lockForMember(id, memberId), key, raw);
     }
 
     public MessageInfo appendForGuest(long id, GuestSessionIdentity guest, String key, String raw) {
+        return appendTrackedForGuest(id, guest, key, raw).message();
+    }
+
+    public MessageAppendInfo appendTrackedForGuest(long id, GuestSessionIdentity guest, String key, String raw) {
         return append(lockForGuest(id, guest), key, raw);
     }
 
@@ -82,7 +92,7 @@ public class ConversationMessageProcessor {
         return messages.existsByIdAndConversationIdAndAuthorType(messageId, id, MessageAuthorType.AI);
     }
 
-    private Conversation lockForMember(long id, long memberId) {
+    public Conversation lockForMember(long id, long memberId) {
         if (memberId <= 0) {
             throw new ConversationException(ConversationErrorCode.INVALID_OWNER);
         }
@@ -90,7 +100,7 @@ public class ConversationMessageProcessor {
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
     }
 
-    private Conversation lockForGuest(long id, GuestSessionIdentity guest) {
+    public Conversation lockForGuest(long id, GuestSessionIdentity guest) {
         return conversations.findByIdAndGuestSessionIdForUpdate(id, guest.id())
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
     }
@@ -100,9 +110,7 @@ public class ConversationMessageProcessor {
         if (conversation.status() != ConversationStatus.AI_ACTIVE) {
             throw new ConversationException(ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
         }
-        messages.findByIdAndConversationIdAndAuthorType(sourceCustomerMessageId, conversation.id(), MessageAuthorType.CUSTOMER)
-            .filter(source -> Objects.equals(source.authorMemberId(), conversation.memberId())
-                && Objects.equals(source.authorGuestSessionId(), conversation.guestSessionId()))
+        findSource(conversation, sourceCustomerMessageId)
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
         String content = contentPolicy.canonicalize(raw);
         var existing = messages.findByConversationIdAndSourceCustomerMessageId(conversation.id(), sourceCustomerMessageId);
@@ -113,10 +121,37 @@ public class ConversationMessageProcessor {
             }
             return AiMessageStoredInfo.from(found);
         }
-        long seq = advanceSequence(conversation);
-        Message message = new Message(ids.generateId(), conversation.id(), seq, MessageAuthorType.AI, null, null,
-            MessageStatus.COMPLETED, null, content, sourceCustomerMessageId);
-        return AiMessageStoredInfo.from(messages.insertAndFlush(message));
+        return AiMessageStoredInfo.from(storeAi(conversation, sourceCustomerMessageId, content, null, null));
+    }
+
+    public Optional<Message> findSource(Conversation conversation, long sourceId) {
+        return messages.findByIdAndConversationIdAndAuthorType(sourceId, conversation.id(), MessageAuthorType.CUSTOMER)
+            .filter(source -> Objects.equals(source.authorMemberId(), conversation.memberId())
+                && Objects.equals(source.authorGuestSessionId(), conversation.guestSessionId()));
+    }
+
+    public Optional<Message> findStoredAi(long conversationId, long sourceId) {
+        return messages.findByConversationIdAndSourceCustomerMessageId(conversationId, sourceId);
+    }
+
+    public Message storeGroundedAi(Conversation conversation, long sourceId, String publishedBody, long documentId, int revisionNumber) {
+        return storeAi(conversation, sourceId, contentPolicy.canonicalize(publishedBody), documentId, revisionNumber);
+    }
+
+    public boolean canStoreGroundedAi(String publishedBody) {
+        try {
+            contentPolicy.canonicalize(publishedBody);
+            return true;
+        } catch (ConversationException invalidContent) {
+            return false;
+        }
+    }
+
+    private Message storeAi(Conversation conversation, long sourceId, String canonicalContent, Long documentId, Integer revisionNumber) {
+        Conversation advanced = advanceSequence(conversation);
+        Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), MessageAuthorType.AI, null, null,
+            MessageStatus.COMPLETED, null, canonicalContent, sourceId, documentId, revisionNumber);
+        return messages.insertAndFlush(message);
     }
 
     /** 어드민 상담 메시지 읽기 — 소유자 제한 없이 고객 쪽과 같은 커서 규칙. 호출자(어드민 Processor)의 읽기 트랜잭션에 참여한다. */
@@ -133,10 +168,10 @@ public class ConversationMessageProcessor {
         Conversation conversation = conversations.findByIdForUpdate(id).orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
         return append(conversation, key, raw, MessageAuthorType.AGENT, agentMemberId, null,
             current -> current.status() == ConversationStatus.HUMAN_ACTIVE && Objects.equals(current.assigneeMemberId(), agentMemberId),
-            ConversationErrorCode.NOT_ASSIGNEE);
+            ConversationErrorCode.NOT_ASSIGNEE).message();
     }
 
-    private MessageInfo append(Conversation conversation, String key, String raw) {
+    private MessageAppendInfo append(Conversation conversation, String key, String raw) {
         // 비회원 이관 플래그는 진입(이관 요청)만 막는다. 이미 이관된 대화는 회원 · 비회원 소유자 모두 계속 쓴다(#471)
         return append(conversation, key, raw, MessageAuthorType.CUSTOMER, conversation.memberId(), conversation.guestSessionId(),
             current -> current.status() == ConversationStatus.AI_ACTIVE || current.status() == ConversationStatus.WAITING_AGENT
@@ -144,7 +179,7 @@ public class ConversationMessageProcessor {
             ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
     }
 
-    private MessageInfo append(Conversation conversation, String key, String raw, MessageAuthorType authorType, Long authorMemberId,
+    private MessageAppendInfo append(Conversation conversation, String key, String raw, MessageAuthorType authorType, Long authorMemberId,
                                Long authorGuestSessionId, Predicate<Conversation> writable, ConversationErrorCode unavailable) {
         contentPolicy.validateKey(key);
         String content = contentPolicy.canonicalize(raw);
@@ -156,25 +191,24 @@ public class ConversationMessageProcessor {
                 || !Objects.equals(found.authorGuestSessionId(), authorGuestSessionId)) {
                 throw new ConversationException(ConversationErrorCode.MESSAGE_CONFLICT);
             }
-            return MessageInfo.from(found);
+            return new MessageAppendInfo(MessageInfo.from(found), false, conversation.version());
         }
         if (!writable.test(conversation)) {
             throw new ConversationException(unavailable);
         }
-        long seq = advanceSequence(conversation);
-        Message message = new Message(ids.generateId(), conversation.id(), seq, authorType, authorMemberId, authorGuestSessionId,
+        Conversation advanced = advanceSequence(conversation);
+        Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), authorType, authorMemberId, authorGuestSessionId,
             MessageStatus.COMPLETED, key, content);
-        return MessageInfo.from(messages.insertAndFlush(message));
+        return new MessageAppendInfo(MessageInfo.from(messages.insertAndFlush(message)), true, advanced.version());
     }
 
-    private long advanceSequence(Conversation conversation) {
+    private Conversation advanceSequence(Conversation conversation) {
         Conversation advanced;
         try {
             advanced = conversation.advanceSequence();
         } catch (ArithmeticException exception) {
             throw new ConversationException(ConversationErrorCode.SEQUENCE_EXHAUSTED);
         }
-        conversations.saveAndFlush(advanced);
-        return advanced.lastSeq();
+        return conversations.saveAndFlush(advanced);
     }
 }

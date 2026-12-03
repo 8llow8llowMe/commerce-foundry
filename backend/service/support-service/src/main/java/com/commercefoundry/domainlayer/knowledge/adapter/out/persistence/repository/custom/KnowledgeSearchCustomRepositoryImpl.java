@@ -3,9 +3,13 @@ package com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.reposi
 import static com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.entity.QKnowledgeDocumentEntity.knowledgeDocumentEntity;
 import static com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.entity.QKnowledgeRevisionEntity.knowledgeRevisionEntity;
 
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSearchQueryResult;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeStatus;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.querydsl.core.BooleanBuilder;
 import com.querydsl.core.types.Projections;
 import com.querydsl.core.types.dsl.CaseBuilder;
@@ -31,8 +35,7 @@ public class KnowledgeSearchCustomRepositoryImpl implements KnowledgeSearchCusto
         if (criteria.category() != null) {
             filter.and(r.category.eq(criteria.category()));
         }
-        filter.and(r.status.eq(KnowledgeStatus.PUBLISHED)).and(r.approvedBy.isNotNull()).and(r.approvedAt.isNotNull())
-            .and(r.validFrom.loe(cutoff)).and(r.validTo.isNull().or(r.validTo.gt(cutoff)));
+        filter.and(activeAt(cutoff));
         NumberExpression<Integer> score = Expressions.asNumber(0);
         for (String token : criteria.tokens()) {
             String pattern = literalPattern(token);
@@ -43,6 +46,23 @@ public class KnowledgeSearchCustomRepositoryImpl implements KnowledgeSearchCusto
                 d.id, r.id, r.revisionNumber, r.title, r.body, r.category, d.type, d.locale, score, r.validFrom, r.validTo))
             .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))
             .where(filter, score.gt(0)).orderBy(score.desc(), d.id.desc()).limit(criteria.topN()).fetch();
+    }
+
+    @Override
+    public List<KnowledgeFaqEvidence> findPublishedFaqTitles(KnowledgeLocale locale, Instant cutoff, int limit) {
+        var d = knowledgeDocumentEntity;
+        var r = knowledgeRevisionEntity;
+        return queryFactory.select(Projections.constructor(KnowledgeFaqEvidence.class, d.id, r.revisionNumber, r.title))
+            .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))
+            .where(d.locale.eq(locale), d.type.eq(KnowledgeType.FAQ), r.category.in(KnowledgeCategory.SIZE, KnowledgeCategory.MATERIAL), activeAt(cutoff))
+            .orderBy(d.id.asc()).limit(limit).fetch();
+    }
+
+    private static BooleanBuilder activeAt(Instant cutoff) {
+        var revision = knowledgeRevisionEntity;
+        return new BooleanBuilder(revision.status.eq(KnowledgeStatus.PUBLISHED))
+            .and(revision.approvedBy.isNotNull()).and(revision.approvedAt.isNotNull())
+            .and(revision.validFrom.loe(cutoff)).and(revision.validTo.isNull().or(revision.validTo.gt(cutoff)));
     }
 
     static String literalPattern(String token) {

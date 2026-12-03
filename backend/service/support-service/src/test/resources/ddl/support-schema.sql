@@ -371,6 +371,8 @@
         client_message_id varchar(36),
         content varchar(2000) not null,
         conversation_id bigint not null,
+        knowledge_document_id bigint,
+        knowledge_revision_number integer,
         seq bigint not null,
         source_customer_message_id bigint,
         status varchar(20) not null check ((status in ('COMPLETED'))),
@@ -379,7 +381,8 @@
         constraint uk_support_message_conversation_id_client_message_id unique (conversation_id, client_message_id),
         constraint uk_support_message_conversation_id_source_customer_message_id unique (conversation_id, source_customer_message_id),
         constraint ck_support_message_state check (id > 0 and conversation_id > 0 and seq > 0 and length(trim(content)) > 0 and ((author_type = 'AI' and author_member_id is null and author_guest_session_id is null and client_message_id is null and source_customer_message_id is not null and source_customer_message_id > 0) or (author_type in ('CUSTOMER', 'AGENT') and client_message_id is not null and source_customer_message_id is null and ((author_member_id is not null and author_member_id > 0 and author_guest_session_id is null) or (author_member_id is null and author_guest_session_id is not null and author_guest_session_id > 0))))),
-        constraint ck_support_message_agent_author check (author_type <> 'AGENT' or author_member_id is not null)
+        constraint ck_support_message_agent_author check (author_type <> 'AGENT' or author_member_id is not null),
+        constraint ck_support_message_faq_evidence check ((knowledge_document_id is null and knowledge_revision_number is null) or (author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 and knowledge_revision_number is not null and knowledge_revision_number > 0))
     );
 
     comment on table support.support_message is
@@ -411,6 +414,12 @@
 
     comment on column support.support_message.conversation_id is
         '대화 아이디 (FK: support_conversation.id)';
+
+    comment on column support.support_message.knowledge_document_id is
+        'FAQ 답변 근거 문서 아이디 (knowledge_document.id 참조값)';
+
+    comment on column support.support_message.knowledge_revision_number is
+        'FAQ 답변 근거 문서 리비전 번호';
 
     comment on column support.support_message.seq is
         '대화별 단조 증가 순번';

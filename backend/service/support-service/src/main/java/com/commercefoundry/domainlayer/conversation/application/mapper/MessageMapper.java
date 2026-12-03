@@ -11,11 +11,13 @@ public interface MessageMapper {
     default MessageEntity toEntity(Message value) {
         return MessageEntity.builder().id(value.id()).conversationId(value.conversationId()).seq(value.seq()).authorType(value.authorType())
             .authorMemberId(value.authorMemberId()).authorGuestSessionId(value.authorGuestSessionId()).status(value.status())
-            .clientMessageId(value.clientMessageId()).content(value.content()).sourceCustomerMessageId(value.sourceCustomerMessageId()).build();
+            .clientMessageId(value.clientMessageId()).content(value.content()).sourceCustomerMessageId(value.sourceCustomerMessageId())
+            .knowledgeDocumentId(value.knowledgeDocumentId()).knowledgeRevisionNumber(value.knowledgeRevisionNumber()).build();
     }
 
     default Message toDomain(MessageEntity value) {
         return new Message(value.getId(), value.getConversationId(), value.getSeq(), value.getAuthorType(), value.getAuthorMemberId(),
-            value.getAuthorGuestSessionId(), value.getStatus(), value.getClientMessageId(), value.getContent(), value.getSourceCustomerMessageId());
+            value.getAuthorGuestSessionId(), value.getStatus(), value.getClientMessageId(), value.getContent(), value.getSourceCustomerMessageId(),
+            value.getKnowledgeDocumentId(), value.getKnowledgeRevisionNumber());
     }
 }

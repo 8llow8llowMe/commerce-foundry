@@ -127,11 +127,16 @@ class ConversationWebTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"hello 010-1234-5678\"}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.seq").value(1))
             .andExpect(jsonPath("$.dataBody.content").value("hello [PHONE]"))
+            .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotExist()).andExpect(jsonPath("$.dataBody.faqNotice").doesNotExist())
             .andReturn().getResponse().getContentAsString();
         String replay = mvc.perform(post(path(id) + "/messages").header("Authorization", auth).header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"hello 010-1234-5678\"}"))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertThat(replay).isEqualTo(response);
+        mvc.perform(post(path(id) + "/messages").header("Authorization", auth).header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"hello 010-1234-5678\",\"includeFaqAnswer\":true}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.faqAnswer").doesNotExist())
+            .andExpect(jsonPath("$.dataBody.faqNotice").doesNotExist());
         mvc.perform(post(path(id) + "/messages").header("Authorization", auth).header("Idempotency-Key", UUID.randomUUID().toString())
                 .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"second\"}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.seq").value(2));

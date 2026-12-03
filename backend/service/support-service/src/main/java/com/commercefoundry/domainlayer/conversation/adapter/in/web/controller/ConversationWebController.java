@@ -70,17 +70,20 @@ public class ConversationWebController {
         return ResponseEntity.ok(Response.success(useCase.messages(conversationId, member == null ? null : member.memberId(), guestToken, cursor, size)));
     }
 
-    @Operation(summary = "고객 메시지 저장 또는 재생", description = "소문자 canonical UUID 멱등 키를 사용한다. 신규와 재생은 모두 200이다.")
+    @Operation(summary = "고객 메시지 저장 또는 재생",
+        description = "소문자 canonical UUID 멱등 키를 사용한다. 신규와 재생은 모두 200이다. "
+            + "게시 FAQ 응답을 요청하면 가능한 경우에만 FAQ 답변 또는 안내를 같이 반환한다.")
     @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
     @PostMapping("/{conversationId}/messages")
-    public ResponseEntity<Response<ConversationWebResponses.Message>> append(
+    public ResponseEntity<Response<ConversationWebResponses.AppendedMessage>> append(
         @Parameter(description = "대화 아이디") @PathVariable long conversationId,
         @AuthenticationPrincipal MemberPrincipal member,
         @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken,
         @Parameter(description = "소문자 canonical UUID 멱등 키") @RequestHeader(value = "Idempotency-Key", required = false) String key,
         @RequestBody ConversationMessageRequest request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.append(conversationId, member == null ? null : member.memberId(), guestToken, key, request.content())));
+        return ResponseEntity.ok(Response.success(useCase.appendWithFaq(conversationId, member == null ? null : member.memberId(), guestToken, key,
+            request.content(), Boolean.TRUE.equals(request.includeFaqAnswer()))));
     }
 
     @Operation(summary = "상담원 연결 요청", description = "AI 상담을 상담원 대기로 넘긴다. 본문 · 멱등 키가 없고, 이미 대기 · 상담 중이면 바꾸지 않고 200이다. "
