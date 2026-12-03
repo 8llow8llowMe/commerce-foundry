@@ -8,23 +8,14 @@ import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.ResourceServerSmokeTestSupport;
 import com.commercefoundry.security.support.TestServiceTokens;
-import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.test.context.TestPropertySource;
 
 /**
  * 인가 스모크 — security-core Resource Server 가 이 서비스에 실제로 걸렸는지 본다 ({@code security-guide.md} §5-3).
- * 원장 예약은 테스트용 월 한도와 기능 허용 목록을 사용한다.
+ * 기본 서비스 컨텍스트를 공유하고 원격 예약 기능의 기본 차단을 확인한다.
  */
-@TestPropertySource(properties = {
-    // 테스트 설정으로 분리된 컨텍스트가 공용 H2 스키마를 삭제하지 않도록 DB 이름을 분리한다.
-    "spring.datasource.url=jdbc:h2:mem:operations-ai-usage-security;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1;"
-        + "INIT=CREATE SCHEMA IF NOT EXISTS operations",
-    "operations.ai.budget.monthly-usd=1",
-    "operations.ai.internal.allowed-features.support-service=support-chat"
-})
 class OperationsServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
 
     private static final String AI_RESERVATIONS = "/internal/v1/ai-usage/reservations";
@@ -63,30 +54,12 @@ class OperationsServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport 
     }
 
     @Test
-    void authorizedServiceCanReserveAndSettleOnce() throws Exception {
+    void aiUsageReservationsAreDeniedByDefault() throws Exception {
         String support = TestServiceTokens.bearer("support-service", "operations-service");
-        var forbidden = postAiUsage(AI_RESERVATIONS, support, AI_RESERVATION_BODY.replace("support-chat", "unconfigured-chat"));
+        var forbidden = postAiUsage(AI_RESERVATIONS, support, AI_RESERVATION_BODY);
         assertThat(forbidden.getStatus()).isEqualTo(403);
-        assertThat(forbidden.getContentAsString()).contains("AI_USAGE_010").doesNotContain("unconfigured-chat");
-
-        var reservation = postAiUsage(AI_RESERVATIONS, support, AI_RESERVATION_BODY);
-        assertThat(reservation.getStatus()).isEqualTo(200);
-        assertThat(reservation.getHeader("Cache-Control")).isEqualTo("no-store");
-        String callId = JsonPath.read(reservation.getContentAsString(), "$.dataBody.callId");
-        assertThat(callId).matches("[1-9][0-9]*");
-
-        String path = AI_RESERVATIONS + "/" + callId + "/settlement";
-        var settled = postAiUsage(path, support, AI_SETTLEMENT_BODY);
-        assertThat(settled.getStatus()).isEqualTo(200);
-        assertThat(settled.getHeader("Cache-Control")).isEqualTo("no-store");
-        assertThat(JsonPath.<Boolean>read(settled.getContentAsString(), "$.dataBody.applied")).isTrue();
-
-        var repeated = postAiUsage(path, support, AI_SETTLEMENT_BODY);
-        var unknown = postAiUsage(AI_RESERVATIONS + "/1/settlement", support, AI_SETTLEMENT_BODY);
-        assertThat(repeated.getStatus()).isEqualTo(200);
-        assertThat(unknown.getStatus()).isEqualTo(200);
-        assertThat(repeated.getContentAsString()).isEqualTo(unknown.getContentAsString());
-        assertThat(JsonPath.<Boolean>read(repeated.getContentAsString(), "$.dataBody.applied")).isFalse();
+        assertThat(forbidden.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(forbidden.getContentAsString()).contains("AI_USAGE_010").doesNotContain("support-chat");
     }
 
     private MockHttpServletResponse postAiUsage(String path, String token, String body) throws Exception {

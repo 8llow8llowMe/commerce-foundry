@@ -2,6 +2,8 @@ package com.commercefoundry.domainlayer.aiusage.adapter.in.metering;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
 import com.commercefoundry.ai.client.AiClient;
 import com.commercefoundry.ai.client.AiConversationRequest;
 import com.commercefoundry.ai.client.AiException;
@@ -21,6 +23,8 @@ import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonth
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.security.support.TestServiceTokens;
+import com.jayway.jsonpath.JsonPath;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -34,10 +38,14 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** Real SDK -> common metering -> H2 ledger. No paid API is called. */
@@ -52,11 +60,13 @@ import org.springframework.transaction.support.TransactionTemplate;
     "ai.default-max-tokens=100", "ai.connect-timeout=2s", "ai.read-timeout=2s", "ai.request-timeout=3s", "ai.max-retries=0"
 })
 @ActiveProfiles("test")
+@AutoConfigureMockMvc
 class OpenAiUsageMeteringFlowTest {
     private static final Queue<Reply> REPLIES = new ConcurrentLinkedQueue<>();
     private static final HttpServer SERVER = start();
     private static final StubMessagesServer CLAUDE = new StubMessagesServer();
     @Autowired private AiClient client;
+    @Autowired private MockMvc mockMvc;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private AiUsageMeterUseCase meter;
     @Autowired private AiUsageCallRepositoryPort calls;
@@ -179,6 +189,48 @@ class OpenAiUsageMeteringFlowTest {
             assertThat(calls.closeIfPending(legacy.abandon(java.time.Instant.now()), legacy.effectiveOwnerService())).isTrue());
         assertThat(row("job:209").get("provider")).isNull();
         assertThat(row("job:209").get("status")).isEqualTo("ABANDONED");
+    }
+
+    @Test
+    void authorizedServiceCanReserveAndSettleOnce() throws Exception {
+        String reservations = "/internal/v1/ai-usage/reservations";
+        String reservationBody = """
+            {"feature":"support-chat","requestedModel":"test-small","maxTokens":10,
+             "inputChars":10,"imageCount":0,"structured":false,"provider":"openai"}
+            """;
+        String settlementBody = """
+            {"status":"NOT_SENT","elapsedMs":1}
+            """;
+        String support = TestServiceTokens.bearer("support-service", "operations-service");
+
+        var forbidden = postAiUsage(reservations, support, reservationBody.replace("support-chat", "unconfigured-chat"));
+        assertThat(forbidden.getStatus()).isEqualTo(403);
+        assertThat(forbidden.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(forbidden.getContentAsString()).contains("AI_USAGE_010").doesNotContain("unconfigured-chat");
+
+        var reservation = postAiUsage(reservations, support, reservationBody);
+        assertThat(reservation.getStatus()).isEqualTo(200);
+        assertThat(reservation.getHeader("Cache-Control")).isEqualTo("no-store");
+        String callId = JsonPath.read(reservation.getContentAsString(), "$.dataBody.callId");
+        assertThat(callId).matches("[1-9][0-9]*");
+
+        String path = reservations + "/" + callId + "/settlement";
+        var settled = postAiUsage(path, support, settlementBody);
+        assertThat(settled.getStatus()).isEqualTo(200);
+        assertThat(settled.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(JsonPath.<Boolean>read(settled.getContentAsString(), "$.dataBody.applied")).isTrue();
+
+        var repeated = postAiUsage(path, support, settlementBody);
+        var unknown = postAiUsage(reservations + "/1/settlement", support, settlementBody);
+        assertThat(repeated.getStatus()).isEqualTo(200);
+        assertThat(unknown.getStatus()).isEqualTo(200);
+        assertThat(repeated.getContentAsString()).isEqualTo(unknown.getContentAsString());
+        assertThat(JsonPath.<Boolean>read(repeated.getContentAsString(), "$.dataBody.applied")).isFalse();
+    }
+
+    private MockHttpServletResponse postAiUsage(String path, String token, String body) throws Exception {
+        return mockMvc.perform(post(path).header("Authorization", token).contentType(MediaType.APPLICATION_JSON).content(body))
+            .andReturn().getResponse();
     }
 
     @Test
