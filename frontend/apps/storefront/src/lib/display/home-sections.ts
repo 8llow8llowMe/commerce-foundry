@@ -9,6 +9,7 @@ import type {
   ProductPickSection,
   StorySection,
 } from '@cf/ui';
+import { isUnavailableCategoryLink } from '@/lib/catalog/category-availability';
 import type { ProductListItem, ProductLook } from '@/lib/catalog/types';
 import type {
   DisplayElementItem,
@@ -41,6 +42,50 @@ export type HomeLinkLabels = {
 
 /** 히어로 보조 버튼 · 링크 없는 히어로의 주 버튼이 가는 곳 */
 export const SHOP_PATH = '/shop';
+
+/** 카테고리로 가는 동작만 정리하고 전시 문구·미디어는 유지한다. */
+export function homeBlocksForAvailability(
+  blocks: HomeBlock[],
+  unavailable: ReadonlySet<string>,
+  shopLabel: string,
+): HomeBlock[] {
+  if (unavailable.size === 0) return blocks;
+  const visibleLink = (link: HomeLink | null) =>
+    link && !isUnavailableCategoryLink(link.href, unavailable) ? link : null;
+
+  return blocks.flatMap((block): HomeBlock[] => {
+    switch (block.type) {
+      case 'HERO': {
+        const cta = visibleLink(block.cta);
+        const secondaryCta = visibleLink(block.secondaryCta);
+        return [
+          {
+            ...block,
+            cta: cta ?? secondaryCta ?? { label: shopLabel, href: SHOP_PATH },
+            secondaryCta: cta ? secondaryCta : null,
+          },
+        ];
+      }
+      case 'PRODUCT_PICK':
+        return 'source' in block &&
+          block.source.categoryId !== null &&
+          unavailable.has(block.source.categoryId)
+          ? []
+          : [{ ...block, viewAll: visibleLink(block.viewAll) }];
+      case 'STORY':
+        return [
+          {
+            ...block,
+            links: block.links.filter((link) => !isUnavailableCategoryLink(link.href, unavailable)),
+          },
+        ];
+      case 'LOOK':
+        return [{ ...block, link: visibleLink(block.link) }];
+      case 'DETAIL':
+        return [block];
+    }
+  });
+}
 
 const RELATIVE_PATH = /^\/(?![/\\])[^\s\\]*$/;
 const HTTPS_URL = /^https:\/\/[^\s\\/]+[^\s\\]*$/;

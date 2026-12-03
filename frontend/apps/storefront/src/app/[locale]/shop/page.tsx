@@ -3,6 +3,8 @@ import { cx } from '@cf/ui';
 import type { Metadata } from 'next';
 import { ProductGrid } from '@/components/product/ProductGrid';
 import { ShopFilters } from '@/components/product/ShopFilters';
+import { shopFilterCategories } from '@/lib/catalog/category-availability';
+import { loadUnavailableCategoryIds } from '@/lib/catalog/load-category-availability';
 import { categoryTrail, parseShopQuery, productsApiPath, shopHref } from '@/lib/catalog/shop-query';
 import type { CategoryTreeResponse, ProductListItem } from '@/lib/catalog/types';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
@@ -15,12 +17,15 @@ export async function generateMetadata(): Promise<Metadata> {
 
 export default async function ShopPage({ searchParams }: PageProps<'/[locale]/shop'>) {
   const query = parseShopQuery(await searchParams);
-  const { href, dict } = await getI18n();
+  const { href, dict, locale } = await getI18n();
 
   // 카테고리를 못 받아도 상품 목록은 보여 준다(필터 줄만 빠진다)
-  const [categoriesResult, productsResult] = await Promise.allSettled([
-    serverFetch<CategoryTreeResponse>('/api/v1/categories'),
-    serverFetch<SliceResponse<ProductListItem>>(productsApiPath(query, 0)),
+  const [[categoriesResult, productsResult], unavailable] = await Promise.all([
+    Promise.allSettled([
+      serverFetch<CategoryTreeResponse>('/api/v1/categories'),
+      serverFetch<SliceResponse<ProductListItem>>(productsApiPath(query, 0)),
+    ]),
+    loadUnavailableCategoryIds(locale),
   ]);
   const categories =
     categoriesResult.status === 'fulfilled' ? categoriesResult.value.categories : [];
@@ -39,7 +44,11 @@ export default async function ShopPage({ searchParams }: PageProps<'/[locale]/sh
         {current?.name ?? 'Shop'}
       </h1>
 
-      <ShopFilters categories={categories} query={query} labels={dict.shop} />
+      <ShopFilters
+        categories={shopFilterCategories(categories, query.categoryId, unavailable)}
+        query={query}
+        labels={dict.shop}
+      />
 
       <div className="mt-8 lg:mt-10">
         {productsResult.status === 'fulfilled' ? (

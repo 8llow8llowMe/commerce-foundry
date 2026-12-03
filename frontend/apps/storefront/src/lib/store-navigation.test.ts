@@ -1,6 +1,7 @@
 import { ApiError } from '@cf/api-client';
 import type { NavItem } from '@cf/ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CATEGORY_AVAILABILITY_PATH } from './catalog/load-category-availability';
 import {
   loadStoreNavigation,
   navigationFor,
@@ -120,6 +121,31 @@ describe('readStoreNavigation', () => {
     expect(items).toEqual([{ label: 'OK', description: '', href: '/shop' }]);
   });
 
+  it('빈 CATEGORY만 생략하고 원위치에 살아 있는 하위 링크를 올린다', () => {
+    const category = (id: string, children: unknown[] = []) =>
+      node({ label: id, type: 'CATEGORY', url: null, categoryId: id, children });
+    const hiddenRoot = category('42', [
+      category('43', [node({ label: '도움말', url: '/guide', shortcut: true })]),
+      category('44'),
+    ]);
+    const items = readStoreNavigation(
+      {
+        items: [
+          node({ label: '전체', url: '/shop' }),
+          hiddenRoot,
+          node({ label: '외부', type: 'EXTERNAL', url: 'https://magazine.example.com/shop' }),
+        ],
+      },
+      new Set(['42', '43']),
+    );
+    expect(items).toEqual([
+      { label: '전체', description: '', href: '/shop' },
+      { label: '도움말', description: '', href: '/guide' },
+      { label: '44', description: '', href: '/shop?category=44' },
+      { label: '외부', description: '', href: 'https://magazine.example.com/shop', external: true },
+    ]);
+  });
+
   it('4단계 이하는 그리지 않는다', () => {
     const items = readStoreNavigation({
       items: [
@@ -164,6 +190,24 @@ describe('loadStoreNavigation', () => {
       expect.objectContaining({ cache: 'no-store' }),
       { anonymous: true },
     );
+  });
+
+  it('국내 메뉴를 모두 숨겨도 빈 게시본을 유지하고 가용성 장애 때는 원래 링크를 쓴다', async () => {
+    serverFetch.mockImplementation(async (path: string) =>
+      path === CATEGORY_AVAILABILITY_PATH
+        ? [{ categoryId: '42', hasSellableProducts: false }]
+        : { items: [node({ type: 'CATEGORY', categoryId: '42', url: null })] },
+    );
+    await expect(loadStoreNavigation('ko')).resolves.toEqual({ kind: 'published', items: [] });
+
+    serverFetch.mockImplementation(async (path: string) => {
+      if (path === CATEGORY_AVAILABILITY_PATH) throw new ApiError('network', null, null, null);
+      return { items: [node({ type: 'CATEGORY', categoryId: '42', url: null })] };
+    });
+    await expect(loadStoreNavigation('ko')).resolves.toEqual({
+      kind: 'published',
+      items: [{ label: '메뉴', description: '', href: '/shop?category=42' }],
+    });
   });
 
   it('미게시 404 는 unpublished, 장애 · 모양 불일치는 unavailable', async () => {
