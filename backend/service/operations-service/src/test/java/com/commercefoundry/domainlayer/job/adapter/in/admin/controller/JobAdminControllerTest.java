@@ -180,6 +180,7 @@ class JobAdminControllerTest {
             assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].finishedAt").isEqualTo("2026-10-24T03:10:00Z");
             assertThat(result).bodyJson().doesNotHavePath("$.dataBody.contents[0].errorCode");
             assertThat(result).bodyJson().doesNotHavePath("$.dataBody.contents[0].attempt");
+            assertThat(result).bodyJson().doesNotHavePath("$.dataBody.contents[0].salesReportId");
             assertThat(result).bodyJson().extractingPath("$.dataBody.totalElements").asNumber().isEqualTo(1);
             verify(jobAdminUseCase).getJobs(new JobAdminSearchCommand(null, null, 0, 20), TestTokens.MEMBER_ID, AdminPermission.grantedTo(MemberRole.ADMIN));
         }
@@ -226,10 +227,29 @@ class JobAdminControllerTest {
             assertThat(result).bodyJson().extractingPath("$.dataBody.progressPercent").asNumber().isEqualTo(40);
             assertThat(result).bodyJson().extractingPath("$.dataBody.progressMessage").isEqualTo("3/10 구간 집계 중");
             assertThat(result).bodyJson().extractingPath("$.dataBody.requestedAt").isEqualTo("2026-10-24T03:00:00Z");
+            assertThat(result).bodyJson().doesNotHavePath("$.dataBody.salesReportId");
             for (String technical : List.of("attempt", "maxAttempts", "priority", "dedupKey", "payloadJson", "resultJson", "errorCode", "errorMessage",
                 "workerId", "requestedByMemberId", "cancelRequestedByMemberId")) {
                 assertThat(result).bodyJson().doesNotHavePath("$.dataBody." + technical);
             }
+        }
+
+        @Test
+        @DisplayName("조회 권한이 있는 MANAGER의 성공 매출 리포트 상세에 문자열 식별자만 포함한다")
+        void returnsSalesReportIdAsString() {
+            JobAdminResponse response = JobAdminResponse.builder()
+                .jobId("4611686018427387904")
+                .type("SALES_REPORT")
+                .status(CodeNameDescriptionMetadata.of("SUCCEEDED", "성공", "작업이 끝났습니다."))
+                .salesReportId("4611686018427387905")
+                .build();
+            given(jobAdminUseCase.getJob(4611686018427387904L, TestTokens.MEMBER_ID, AdminPermission.grantedTo(MemberRole.MANAGER))).willReturn(response);
+
+            MvcTestResult result = get(JOB_PATH, MemberRole.MANAGER);
+
+            assertThat(result).hasStatusOk();
+            assertThat(result).bodyJson().extractingPath("$.dataBody.salesReportId").asString().isEqualTo("4611686018427387905");
+            assertThat(result).bodyJson().doesNotHavePath("$.dataBody.resultJson");
         }
 
         @Test
@@ -269,6 +289,7 @@ class JobAdminControllerTest {
             assertThat(result).bodyJson().extractingPath("$.dataBody.cancellable").isEqualTo(false);
             assertThat(result).bodyJson().extractingPath("$.dataBody.notice").asString().startsWith("취소를 요청했습니다");
             assertThat(result).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("RUNNING");
+            assertThat(result).bodyJson().doesNotHavePath("$.dataBody.salesReportId");
             verify(jobAdminUseCase).cancel(4611686018427387904L, TestTokens.MEMBER_ID);
         }
 

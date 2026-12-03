@@ -148,6 +148,8 @@ class JobWorkerFlowTest {
 
         Job job = awaitJob(registered.jobId(), finished -> finished.status() == JobStatus.SUCCEEDED);
         assertThat(job.resultJson()).isEqualTo("{\"ok\":true}");
+        assertThat(jobRepositoryPort.findSucceededResultJson(registered.jobId(), FlowHandlers.OK)).hasValue("{\"ok\":true}");
+        assertThat(jobRepositoryPort.findSucceededResultJson(registered.jobId(), FlowHandlers.FLAKY)).isEmpty();
         assertThat(job.attempt()).isEqualTo(1);
         assertThat(job.progressPercent()).isEqualTo(100);
         assertThat(finishedEvents.of(registered.jobId())).singleElement()

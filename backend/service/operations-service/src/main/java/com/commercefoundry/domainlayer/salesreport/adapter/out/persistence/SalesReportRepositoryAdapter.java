@@ -44,6 +44,11 @@ public class SalesReportRepositoryAdapter implements SalesReportRepositoryPort {
     }
 
     @Override
+    public boolean existsByIdAndJobId(long reportId, long jobId) {
+        return reports.existsByIdAndJobId(reportId, jobId);
+    }
+
+    @Override
     public Page<SalesReportSummaryQueryResult> findSummaryPage(SalesReportPeriod.Type periodType, int page, int size) {
         PageRequest pageable = PageRequest.of(page, size);
         return periodType == null ? reports.findSummaryPage(pageable) : reports.findSummaryPageByPeriodType(periodType, pageable);

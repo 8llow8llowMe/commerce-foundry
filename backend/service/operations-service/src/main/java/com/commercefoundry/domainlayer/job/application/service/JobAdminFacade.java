@@ -6,11 +6,14 @@ import com.commercefoundry.domainlayer.job.adapter.in.admin.presenter.JobAdminPr
 import com.commercefoundry.domainlayer.job.application.command.JobAdminSearchCommand;
 import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
+import com.commercefoundry.domainlayer.job.application.info.JobSummaryInfo;
 import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobAdminAuditProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobQueryProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.util.Set;
@@ -36,6 +39,7 @@ public class JobAdminFacade implements JobAdminUseCase {
     private final JobRunProcessor jobRunProcessor;
     private final JobAdminAuditProcessor jobAdminAuditProcessor;
     private final JobAdminPresenter jobAdminPresenter;
+    private final SalesReportStoreProcessor salesReportStoreProcessor;
 
     @Override
     @Transactional(readOnly = true)
@@ -46,7 +50,11 @@ public class JobAdminFacade implements JobAdminUseCase {
     @Override
     @Transactional(readOnly = true)
     public JobAdminResponse getJob(long jobId, long adminMemberId, Set<AdminPermission> permissions) {
-        return jobAdminPresenter.toResponse(jobQueryProcessor.get(jobId, adminMemberId, permissions));
+        JobSummaryInfo job = jobQueryProcessor.get(jobId, adminMemberId, permissions);
+        Long salesReportId = jobQueryProcessor.findSucceededResultJson(job, SalesReportJobProcessor.TYPE)
+            .flatMap(result -> salesReportStoreProcessor.findJobResultReportId(job.jobId(), result))
+            .orElse(null);
+        return jobAdminPresenter.toResponse(job, salesReportId);
     }
 
     /**

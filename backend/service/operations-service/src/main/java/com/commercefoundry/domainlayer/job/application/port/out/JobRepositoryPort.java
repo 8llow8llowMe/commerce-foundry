@@ -33,6 +33,9 @@ public interface JobRepositoryPort {
     /** 요청자 범위를 적용한 작업 상세 — 목록과 같은 읽기 모델. */
     Optional<JobSummaryQueryResult> findVisibleSummary(long jobId, long adminMemberId);
 
+    /** 가시성을 확인한 단건의 확정 성공 결과. 종류와 상태가 다르면 읽지 않는다. */
+    Optional<String> findSucceededResultJson(long jobId, String type);
+
     /** 같은 종류 · 같은 멱등 키의 활성(QUEUED · RUNNING) 작업 — {@code uk_job_type_active_dedup_key} 로 찾는다. */
     Optional<Job> findActiveByDedupKey(String type, String dedupKey);
 

@@ -65,6 +65,14 @@ public class JobQueryProcessor {
             .orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));
     }
 
+    /** 가시성과 종류별 권한을 확인한 {@link #get} 결과로만 상세의 성공 결과를 읽는다. */
+    public Optional<String> findSucceededResultJson(JobSummaryInfo job, String type) {
+        if (job.status() != JobStatus.SUCCEEDED || !type.equals(job.type())) {
+            return Optional.empty();
+        }
+        return jobRepositoryPort.findSucceededResultJson(job.jobId(), type);
+    }
+
     private JobSummaryInfo toInfo(JobSummaryQueryResult job) {
         Optional<JobHandler> handler = jobHandlerProcessor.find(job.type()).map(JobHandlerProcessor.RegisteredJobHandler::handler);
         boolean active = job.status().isActive();

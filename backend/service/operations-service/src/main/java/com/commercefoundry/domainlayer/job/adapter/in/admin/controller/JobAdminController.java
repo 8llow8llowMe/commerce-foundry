@@ -51,7 +51,7 @@ public class JobAdminController {
     @Operation(
         summary = "작업 목록 조회",
         description = "등록 최신순(아이디 내림차순)으로 페이지 단위로 읽는다. 상태 · 종류로 거를 수 있고, 없으면 전체다. 조건에 맞는 작업이 없으면 빈 목록이다. "
-            + "입력 · 결과 JSON 은 상세에서 본다."
+            + "목록에 입력 · 결과 원문은 포함하지 않는다."
     )
     @PreAuthorize(AdminAuthority.REPORT_READ)
     @GetMapping
@@ -71,7 +71,8 @@ public class JobAdminController {
 
     @Operation(
         summary = "작업 상세 조회",
-        description = "상태 · 진행률 · 시도 · 입력 · 결과 · 오류를 본다. 작업이 실패해도 200 이고 status 가 FAILED, errorCode 가 이유다. 없는 작업이면 404(JOB_001)다."
+        description = "상태 · 진행률 · 운영자 안내를 본다. 성공한 매출 리포트 작업에 검증된 결과가 있으면 salesReportId를 함께 제공한다. "
+            + "작업이 실패해도 상태 FAILED와 안내 문구를 200으로 반환한다. 없는 작업이면 404(JOB_001)다."
     )
     @PreAuthorize(AdminAuthority.REPORT_READ)
     @GetMapping("/{jobId}")

@@ -4,8 +4,11 @@ import static com.commercefoundry.domainlayer.job.support.JobFixtures.handlers;
 import static com.commercefoundry.domainlayer.job.support.JobFixtures.properties;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.domainlayer.job.adapter.in.admin.dto.item.JobAdminItem;
@@ -28,6 +31,9 @@ import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
 import com.commercefoundry.domainlayer.job.support.InMemoryJobRepositoryPort;
 import com.commercefoundry.domainlayer.job.support.RecordingJobDispatchPort;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportRepositoryPort;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberRole;
@@ -37,14 +43,20 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 어드민 작업 Facade — 운영자 응답(작업 이름 · 안내 문구 · 취소 가능 여부, #305) · 목록 조건 · 상세 404 · 취소(QUEUED · RUNNING · 끝남 · 워커와 겹침)와
@@ -60,25 +72,28 @@ class JobAdminFacadeTest {
 
     private InMemoryJobRepositoryPort repository;
     private JobAdminAuditProcessor auditProcessor;
+    private SalesReportRepositoryPort salesReports;
     private List<Object> events;
 
     @BeforeEach
     void setUp() {
         repository = new InMemoryJobRepositoryPort();
         auditProcessor = mock(JobAdminAuditProcessor.class);
+        salesReports = mock(SalesReportRepositoryPort.class);
         events = new ArrayList<>();
     }
 
     private JobAdminFacade facade() {
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        JobHandlerProcessor handlerProcessor = new JobHandlerProcessor(handlers(new ReportHandler(), new SettlementHandler()), properties());
+        JobHandlerProcessor handlerProcessor = new JobHandlerProcessor(handlers(new ReportHandler(), new SettlementHandler(), new SalesReportHandler()), properties());
         return new JobAdminFacade(
             new JobQueryProcessor(repository, handlerProcessor),
             new JobRunProcessor(
             org.mockito.Mockito.mock(com.commercefoundry.domainlayer.job.application.service.processor.JobResultFileProcessor.class),
             repository, new RecordingJobDispatchPort(), properties(), events::add, clock),
             auditProcessor,
-            new JobAdminPresenter()
+            new JobAdminPresenter(),
+            new SalesReportStoreProcessor(salesReports, JsonMapper.builder().build())
         );
     }
 
@@ -318,6 +333,77 @@ class JobAdminFacadeTest {
             .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
         assertThatThrownBy(() -> facade().getJob(2L, ADMIN, AdminPermission.grantedTo(MemberRole.OWNER)))
             .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+    }
+
+    @Test
+    @DisplayName("재시도 전 저장 행이 더 최신이어도 성공 시도가 확정한 리포트만 표시한다")
+    void linksTheReportFromTheSuccessfulAttempt() {
+        long earlierAttemptReportId = 4611686018427387906L;
+        long successfulReportId = 4611686018427387905L;
+        Map<Long, Long> storedReportJobs = Map.of(earlierAttemptReportId, 1L, successfulReportId, 1L);
+        given(salesReports.existsByIdAndJobId(anyLong(), anyLong())).willAnswer(invocation ->
+            invocation.<Long>getArgument(1).equals(storedReportJobs.get(invocation.<Long>getArgument(0))));
+
+        Instant retryAt = NOW.plus(Duration.ofHours(1));
+        repository.overwrite(running(1L, SalesReportJobProcessor.TYPE).fail("TEMPORARY_FAILURE", null, true, NOW, RETRY));
+        JobAdminFacade facade = facade();
+        Set<AdminPermission> reportReaders = AdminPermission.grantedTo(MemberRole.MANAGER);
+        assertThat(facade.getJob(1L, ADMIN, reportReaders).salesReportId()).isNull();
+
+        Job retry = repository.get(1L).claim(WORKER, retryAt, Duration.ofMinutes(5));
+        assertThat(retry.attempt()).isEqualTo(2);
+        repository.overwrite(retry.succeed("{\"reportId\":\"%s\"}".formatted(successfulReportId), retryAt.plusSeconds(1)));
+
+        assertThat(facade.getJob(1L, ADMIN, reportReaders).salesReportId()).isEqualTo(Long.toString(successfulReportId));
+        verify(salesReports).existsByIdAndJobId(successfulReportId, 1L);
+        verifyNoMoreInteractions(salesReports);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {
+        "", "{}", "{", "{\"reportId\":11}", "{\"reportId\":\"\"}", "{\"reportId\":\"0\"}", "{\"reportId\":\"-1\"}",
+        "{\"reportId\":\"+11\"}", "{\"reportId\":\"011\"}", "{\"reportId\":\"9223372036854775808\"}",
+        "{\"reportId\":\"11\"} {}", "{\"reportId\":\"11\",\"reportId\":\"12\"}"
+    })
+    @DisplayName("이전 작업의 결과가 없거나 식별자 형식이 틀리면 링크 없이 상세를 표시한다")
+    void omitsMissingOrMalformedSalesReportIds(String result) {
+        repository.overwrite(running(1L, SalesReportJobProcessor.TYPE).succeed(result, NOW));
+
+        assertThat(facade().getJob(1L, ADMIN, Set.of(AdminPermission.REPORT_READ)).salesReportId()).isNull();
+        verifyNoInteractions(salesReports);
+    }
+
+    @Test
+    @DisplayName("결과가 다른 작업 리포트를 가리키면 달아 주지 않고 결과는 상세 권한을 확인한 뒤에만 읽는다")
+    void omitsForeignReportAndKeepsTheReadGate() {
+        repository.overwrite(running(1L, SalesReportJobProcessor.TYPE).succeed("{\"reportId\":\"91\"}", NOW));
+        JobAdminFacade facade = facade();
+        assertThatThrownBy(() -> facade.getJob(1L, ADMIN, Set.of()))
+            .isInstanceOfSatisfying(JobException.class, error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        verifyNoInteractions(salesReports);
+
+        assertThat(facade.getJob(1L, ADMIN, Set.of(AdminPermission.REPORT_READ)).salesReportId()).isNull();
+        verify(salesReports).existsByIdAndJobId(91L, 1L);
+    }
+
+    @Test
+    @DisplayName("매출 리포트가 아닌 성공 작업이나 실패한 매출 작업에는 결과 식별자를 표시하지 않는다")
+    void ignoresOtherTypesAndFailedJobs() {
+        repository.overwrite(running(1L, REPORT).succeed("{\"reportId\":\"91\"}", NOW));
+        repository.overwrite(running(2L, SalesReportJobProcessor.TYPE).fail("FAILED", null, false, NOW, RETRY));
+
+        JobAdminFacade facade = facade();
+        Set<AdminPermission> reportReaders = Set.of(AdminPermission.REPORT_READ);
+        assertThat(facade.getJob(1L, ADMIN, reportReaders).salesReportId()).isNull();
+        assertThat(facade.getJob(2L, ADMIN, reportReaders).salesReportId()).isNull();
+        verifyNoInteractions(salesReports);
+    }
+
+    private static final class SalesReportHandler implements JobHandler {
+        @Override public AdminPermission permission() { return AdminPermission.REPORT_READ; }
+        @Override public String type() { return SalesReportJobProcessor.TYPE; }
+        @Override public JobOutcome execute(JobExecution execution) { return JobOutcome.empty(); }
     }
 
     private static final class SettlementHandler implements JobHandler {

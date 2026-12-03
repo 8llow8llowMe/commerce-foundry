@@ -84,7 +84,7 @@ export function JobDetailView({ jobId }: { jobId: string }) {
             onConfirm={() => void cancel()}
           />
           <JobFields job={view.job} />
-          <SalesReportJobResult job={view.job} />
+          <SalesReportJobResult jobId={jobId} job={view.job} />
         </>
       )}
     </div>

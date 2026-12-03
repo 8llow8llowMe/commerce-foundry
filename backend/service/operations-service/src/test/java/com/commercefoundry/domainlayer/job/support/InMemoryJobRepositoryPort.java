@@ -70,6 +70,13 @@ public class InMemoryJobRepositoryPort implements JobRepositoryPort {
             .map(this::toSummary);
     }
 
+    @Override
+    public Optional<String> findSucceededResultJson(long jobId, String type) {
+        return findById(jobId)
+            .filter(job -> job.status() == JobStatus.SUCCEEDED && type.equals(job.type()))
+            .map(Job::resultJson);
+    }
+
     /** 요청 시각은 넣은 때의 예약 시각으로 흉내 낸다(실제 어댑터는 행의 생성 시각). */
     private JobSummaryQueryResult toSummary(Job job) {
         return new JobSummaryQueryResult(
