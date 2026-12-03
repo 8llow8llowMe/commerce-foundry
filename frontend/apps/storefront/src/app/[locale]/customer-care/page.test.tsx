@@ -1,3 +1,4 @@
+import { ApiError } from '@cf/api-client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CUSTOMER_CARE_PATH, customerCareContact, customerCareLinks } from '@/lib/customer-care';
@@ -42,11 +43,19 @@ const fallback = {
   label,
 } as const satisfies Parameters<typeof customerCareLinks>[0];
 
+const fetchShippingPolicy = vi.fn();
+const fetchGuide = vi.fn();
+
 beforeEach(() => {
   getI18n.mockReset().mockResolvedValue({ locale: 'ko', dict: getDictionary('ko') });
   loadStoreProfile.mockReset();
   localeAlternates.mockReset();
-  serverFetch.mockReset().mockResolvedValue(null);
+  fetchShippingPolicy.mockReset().mockResolvedValue(null);
+  fetchGuide.mockReset().mockResolvedValue(null);
+  serverFetch.mockReset().mockImplementation((path: string) => {
+    if (path.startsWith('/api/v1/store/customer-care-guides?')) return fetchGuide();
+    return fetchShippingPolicy();
+  });
 });
 
 describe('고객센터 화면', () => {
@@ -138,10 +147,11 @@ const international = {
 describe('고객센터 배송비 안내', () => {
   it('국문에는 검증된 국내 기본료, 할인 후 기준 및 도서산간 추가료를 표시한다', async () => {
     loadStoreProfile.mockResolvedValue(registered);
-    serverFetch.mockResolvedValue(domestic);
+    fetchShippingPolicy.mockResolvedValue(domestic);
 
     const html = renderToStaticMarkup(await CustomerCarePage());
-    expect(serverFetch).toHaveBeenCalledExactlyOnceWith(
+    expect(fetchShippingPolicy).toHaveBeenCalledTimes(1);
+    expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/shipping-fees/policy',
       { signal: expect.any(AbortSignal) },
       { anonymous: true },
@@ -155,7 +165,7 @@ describe('고객센터 배송비 안내', () => {
 
   it('국내 무료 기본료와 null 기준도 확인된 정책으로 표시한다', async () => {
     loadStoreProfile.mockResolvedValue(registered);
-    serverFetch.mockResolvedValue({
+    fetchShippingPolicy.mockResolvedValue({
       ...domestic,
       baseFee: { amount: 0, currency: 'KRW' },
       freeShippingThreshold: null,
@@ -170,10 +180,11 @@ describe('고객센터 배송비 안내', () => {
   it('영문에는 대상 국가, 무게 요금 조건과 기본료가 0이어도 적용되는 무료 기준을 표시한다', async () => {
     getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
     loadStoreProfile.mockResolvedValue(registered);
-    serverFetch.mockResolvedValue(international);
+    fetchShippingPolicy.mockResolvedValue(international);
 
     const html = renderToStaticMarkup(await CustomerCarePage());
-    expect(serverFetch).toHaveBeenCalledExactlyOnceWith(
+    expect(fetchShippingPolicy).toHaveBeenCalledTimes(1);
+    expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/shipping-fees/international-policy',
       { signal: expect.any(AbortSignal) },
       { anonymous: true },
@@ -210,7 +221,7 @@ describe('고객센터 배송비 안내', () => {
     const dict = getDictionary(locale);
     getI18n.mockResolvedValue({ locale, dict });
     loadStoreProfile.mockResolvedValue(registered);
-    serverFetch.mockResolvedValue(policy);
+    fetchShippingPolicy.mockResolvedValue(policy);
 
     const html = renderToStaticMarkup(await CustomerCarePage());
     expect(html).not.toContain(dict.customerCare.shippingHeading);
@@ -219,12 +230,133 @@ describe('고객센터 배송비 안내', () => {
 
   it('배송 정책 조회 실패에도 기존 연락처는 유지한다', async () => {
     loadStoreProfile.mockResolvedValue(registered);
-    serverFetch.mockRejectedValue(new Error('fixture network failure'));
+    fetchShippingPolicy.mockRejectedValue(new Error('fixture network failure'));
 
     const html = renderToStaticMarkup(await CustomerCarePage());
     expect(html).not.toContain(getDictionary('ko').customerCare.shippingHeading);
     expect(html).toContain('href="mailto:care%2Borders@example.test"');
   });
+});
+
+const publishedAt = '2026-12-03T00:00:00Z';
+const koGuide = {
+  locale: 'ko',
+  publishedAt,
+  deliveryPeriodText: '합성 배송 안내\n\t<b>다음 줄</b>',
+  exchangeReturnText: '합성 교환 안내',
+} as const;
+const enGuide = {
+  locale: 'en',
+  publishedAt,
+  deliveryPeriodText: 'Example delivery details',
+  exchangeReturnText: 'Example returns details',
+} as const;
+
+describe('고객센터 게시 안내', () => {
+  beforeEach(() => {
+    loadStoreProfile.mockResolvedValue(registered);
+  });
+
+  it.each([
+    [koGuide, '배송 기간', '교환 및 반품', '합성 배송 안내\n\t&lt;b&gt;다음 줄&lt;/b&gt;'],
+    [enGuide, 'Delivery times', 'Exchanges and returns', enGuide.deliveryPeriodText],
+  ] as const)(
+    '$0.locale 게시본에만 현재 언어의 본문과 링크를 표시한다',
+    async (guide, deliveryHeading, returnsHeading, deliveryMarkup) => {
+      getI18n.mockResolvedValue({ locale: guide.locale, dict: getDictionary(guide.locale) });
+      fetchGuide.mockResolvedValue({
+        ...guide,
+        draft: { deliveryPeriodText: 'Unpublished fixture' },
+      });
+      fetchShippingPolicy.mockResolvedValue(guide.locale === 'ko' ? domestic : international);
+
+      const html = renderToStaticMarkup(await CustomerCarePage());
+      expect(fetchGuide).toHaveBeenCalledTimes(1);
+      expect(serverFetch).toHaveBeenCalledWith(
+        `/api/v1/store/customer-care-guides?locale=${guide.locale}`,
+        { cache: 'no-store', signal: expect.any(AbortSignal) },
+        { anonymous: true },
+      );
+      expect(html).toContain(`>${deliveryHeading}</h2>`);
+      expect(html).toContain(`>${returnsHeading}</h2>`);
+      expect(html).toContain('href="#delivery-period"');
+      expect(html).toContain('href="#exchange-return"');
+      expect(html).toContain('id="delivery-period"');
+      expect(html).toContain('id="exchange-return"');
+      expect(html).toContain('whitespace-pre-wrap');
+      expect(html).toContain(deliveryMarkup);
+      expect(html).toContain(guide.exchangeReturnText);
+      expect(html).toContain('href="mailto:care%2Borders@example.test"');
+      expect(html).toContain(getDictionary(guide.locale).customerCare.shippingHeading);
+      expect(html).not.toContain('<b>다음 줄</b>');
+      expect(html).not.toContain('Unpublished fixture');
+    },
+  );
+
+  it.each([
+    ['delivery-period', 'exchange-return', { deliveryPeriodText: koGuide.deliveryPeriodText }],
+    [
+      'exchange-return',
+      'delivery-period',
+      { deliveryPeriodText: ' \n\t ', exchangeReturnText: koGuide.exchangeReturnText },
+    ],
+  ] as const)('%s 안내만 있으면 해당 링크와 섹션만 표시한다', async (shown, hidden, fields) => {
+    fetchGuide.mockResolvedValue({ locale: 'ko', publishedAt, ...fields });
+    fetchShippingPolicy.mockRejectedValue(new Error('fixture shipping failure'));
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(html).toContain(`href="#${shown}"`);
+    expect(html).toContain(`id="${shown}"`);
+    expect(html).not.toContain(`href="#${hidden}"`);
+    expect(html).not.toContain(`id="${hidden}"`);
+    expect(html).not.toContain(getDictionary('ko').customerCare.shippingHeading);
+    expect(html).toContain('href="mailto:care%2Borders@example.test"');
+  });
+
+  it.each([
+    ['다른 언어', enGuide],
+    ['게시 시각 없음', { ...koGuide, publishedAt: null }],
+    [
+      '표시할 항목 없음',
+      { locale: 'ko', publishedAt, deliveryPeriodText: ' ', exchangeReturnText: null },
+    ],
+  ] as const)('%s 응답에서 안내 링크는 숨기고 연락처와 배송비는 유지한다', async (_case, body) => {
+    fetchGuide.mockResolvedValue(body);
+    fetchShippingPolicy.mockResolvedValue(domestic);
+
+    const html = renderToStaticMarkup(await CustomerCarePage());
+    expect(html).not.toContain('href="#delivery-period"');
+    expect(html).not.toContain('href="#exchange-return"');
+    expect(html).not.toContain('id="delivery-period"');
+    expect(html).not.toContain('id="exchange-return"');
+    expect(html).toContain('href="mailto:care%2Borders@example.test"');
+    expect(html).toContain('기본 배송비 3,000원');
+  });
+
+  it.each([
+    ['미게시', new ApiError('notFound', 404, 'CUSTOMER_CARE_GUIDE_001', null)],
+    ['장애', new ApiError('unavailable', 503, null, null)],
+    ['시간 초과', new DOMException('fixture timeout', 'TimeoutError')],
+  ] as const)(
+    '%s 요청에서 안내와 링크만 숨기고 국문으로 재요청하지 않는다',
+    async (_case, cause) => {
+      getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
+      fetchGuide.mockRejectedValue(cause);
+      fetchShippingPolicy.mockResolvedValue(international);
+
+      const html = renderToStaticMarkup(await CustomerCarePage());
+      expect(fetchGuide).toHaveBeenCalledTimes(1);
+      expect(serverFetch.mock.calls.map(([path]) => path)).not.toContain(
+        '/api/v1/store/customer-care-guides?locale=ko',
+      );
+      expect(html).not.toContain('href="#delivery-period"');
+      expect(html).not.toContain('href="#exchange-return"');
+      expect(html).not.toContain('id="delivery-period"');
+      expect(html).not.toContain('id="exchange-return"');
+      expect(html).toContain('href="mailto:care%2Borders@example.test"');
+      expect(html).toContain('International shipping fees');
+    },
+  );
 });
 
 describe('고객센터 진입 링크', () => {
