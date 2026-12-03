@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { LanguageLink } from '@/components/i18n/LanguageLinks';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
+import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { SiteHeader } from './SiteHeader';
 
@@ -74,10 +75,21 @@ describe('SiteHeader', () => {
     expect(html).toContain('alt="ACME"');
   });
 
-  it('검색 화면이 없는 동안 검색 링크를 그리지 않는다 (#836)', () => {
-    const html = render();
-    expect(html).not.toContain('/search');
-    expect(html).not.toMatch(/aria-label="검색"/);
+  it('검색 링크는 스토어 언어의 상품 검색 화면으로 간다 (#896)', () => {
+    expect(linkLabelled(render(), '검색')).toContain('href="/search"');
+
+    const html = renderToStaticMarkup(
+      <LocaleProvider locale="en" prefix="/en" dict={en}>
+        <SiteHeader
+          brandName="ACME"
+          navigation={NAV}
+          labels={en.header}
+          languages={[]}
+          signedIn={false}
+        />
+      </LocaleProvider>,
+    );
+    expect(linkLabelled(html, 'Search')).toContain('href="/en/search"');
   });
 
   it('로그아웃 상태면 계정 아이콘은 로그인으로, 메뉴 계정 줄은 로그인 · 회원가입이다', () => {

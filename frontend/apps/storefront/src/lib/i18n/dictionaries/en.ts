@@ -240,6 +240,15 @@ export const en: Dictionary = {
     saveFailed:
       "We couldn't save your choice because of your browser settings. Allow cookies and choose again.",
   },
+  search: {
+    title: 'Product search',
+    keyword: 'Product name',
+    submit: 'Search',
+    results: 'Search results',
+    empty: 'No products match your search.',
+    keywordTooLong: 'Enter a search term of 100 characters or fewer.',
+    loadFailed: 'Unable to load search results.',
+  },
   shop: {
     categories: 'Categories',
     all: 'All',

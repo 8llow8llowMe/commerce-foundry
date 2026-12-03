@@ -268,6 +268,15 @@ export const ko = {
     saveFailed:
       '브라우저 설정 때문에 선택을 저장하지 못했습니다. 쿠키를 허용한 뒤 다시 골라 주세요.',
   },
+  search: {
+    title: '상품 검색',
+    keyword: '상품명',
+    submit: '검색',
+    results: '검색 결과',
+    empty: '검색 결과가 없습니다.',
+    keywordTooLong: '검색어는 100자 이하로 입력해 주세요.',
+    loadFailed: '검색 결과를 불러오지 못했습니다.',
+  },
   shop: {
     categories: '카테고리',
     all: '전체',

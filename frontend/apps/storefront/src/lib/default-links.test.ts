@@ -68,6 +68,10 @@ describe('브랜드 기본 링크 (#836)', () => {
     expect(routeExists('/missing-default-link')).toBe(false);
   });
 
+  it('헤더 상품 검색 링크에 실제 페이지가 있다 (#896)', () => {
+    expect(existsSync(join(LOCALE_APP_DIR, 'search', 'page.tsx'))).toBe(true);
+  });
+
   it('고객센터 조건부 링크에 실제 페이지가 있다', () => {
     expect(existsSync(join(LOCALE_APP_DIR, 'customer-care', 'page.tsx'))).toBe(true);
   });

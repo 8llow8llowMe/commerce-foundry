@@ -4,7 +4,7 @@ import { Link } from '@/components/i18n/Link';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import type { BrandImage } from '@/lib/store-brand-assets';
 import { BrandWordmark } from './BrandWordmark';
-import { AccountIcon, BagIcon } from './HeaderIcons';
+import { AccountIcon, BagIcon, SearchIcon } from './HeaderIcons';
 import { MenuPanel } from './MenuPanel';
 import { NavAnchor } from './NavAnchor';
 
@@ -43,9 +43,9 @@ export function SiteHeader({
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-bg">
       <div className="mx-auto max-w-screen-xl px-4 lg:px-8">
-        {/* 양옆 칸은 내용보다 좁아지지 않는다 — 좁은 화면에서 로고가 가운데 칸을 넘치면 아이콘과 겹치지 않게 로고가 조금 비켜난다.
+        {/* 좁은 화면에서도 아이콘 폭을 확보하고 가운데 칸만 줄인다.
             공간이 있으면 양옆이 같은 폭이라 로고는 정가운데다 */}
-        <div className="grid h-14 grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-center lg:h-16">
+        <div className="grid h-14 grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center lg:h-16">
           <div className="flex items-center">
             <MenuPanel
               brandName={brandName}
@@ -58,13 +58,19 @@ export function SiteHeader({
 
           <Link
             href="/"
-            className="justify-self-center font-display text-xl tracking-[0.25em] whitespace-nowrap uppercase sm:text-2xl lg:text-3xl"
+            className="min-w-0 max-w-full justify-self-center truncate font-display text-xl tracking-[0.25em] uppercase sm:text-2xl lg:text-3xl [&>img]:max-w-[min(100%,45vw)] lg:[&>img]:max-w-[min(100%,20rem)]"
           >
             <BrandWordmark brandName={brandName} logo={logo} />
           </Link>
 
           <div className="-mr-2 flex items-center justify-end">
-            {/* 검색 화면이 생기기 전까지 검색 아이콘을 두지 않는다 — 없는 화면(404)으로 보내지 않는다(#836) */}
+            <Link
+              href="/search"
+              aria-label={labels.search}
+              className="inline-flex size-10 items-center justify-center"
+            >
+              <SearchIcon />
+            </Link>
             <Link
               href={signedIn ? '/mypage' : '/login'}
               aria-label={signedIn ? labels.account : labels.login}

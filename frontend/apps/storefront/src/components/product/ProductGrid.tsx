@@ -4,12 +4,12 @@ import { ApiError, apiFetch, type SliceResponse } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
-import { productsApiPath, type ShopQuery } from '@/lib/catalog/shop-query';
+import { productsApiPath, type ProductListQuery } from '@/lib/catalog/shop-query';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { ProductCard } from './ProductCard';
 
 export type ProductGridProps = {
-  query: ShopQuery;
+  query: ProductListQuery;
   /** 서버가 그린 0 페이지 */
   initial: SliceResponse<ProductListItem>;
 };
@@ -55,7 +55,7 @@ export function ProductGrid({ query, initial }: ProductGridProps) {
     } catch (cause) {
       // 화면을 떠나 취소된 요청은 안내하지 않는다
       if (controller.signal.aborted) return;
-      setError(cause instanceof ApiError ? cause.message : t.loadMoreFailed);
+      setError(!query.keyword && cause instanceof ApiError ? cause.message : t.loadMoreFailed);
     } finally {
       loadingRef.current = false;
       if (!controller.signal.aborted) setLoading(false);
@@ -67,7 +67,7 @@ export function ProductGrid({ query, initial }: ProductGridProps) {
   // 오류가 나면 자동으로 다시 부르지 않는다 — 사용자가 '다시 시도' 를 누른다
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || !hasNext || error) return;
+    if (!sentinel || !hasNext || error || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) void loadMore();
