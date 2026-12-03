@@ -8,7 +8,7 @@ import java.util.Optional;
 public interface JobResultStoragePort {
     void put(String key, JobResultContent content);
     Optional<Metadata> head(String key);
-    Download sign(String key, Duration ttl);
+    Download sign(String key, Duration ttl, String attachmentFileName);
     void delete(String key);
     Duration maximumTtl();
     boolean enabled();

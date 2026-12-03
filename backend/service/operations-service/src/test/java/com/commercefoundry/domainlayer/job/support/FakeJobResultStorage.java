@@ -17,6 +17,7 @@ public class FakeJobResultStorage implements JobResultStoragePort {
     public int puts;
     public int deletes;
     public Duration ttl;
+    public String attachmentFileName;
     public Duration extraExpiry = Duration.ZERO;
     private final Clock clock;
 
@@ -24,7 +25,7 @@ public class FakeJobResultStorage implements JobResultStoragePort {
 
     public void reset() {
         objects.clear(); failPut = false; failHead = false; failDelete = false; enabled = true;
-        puts = 0; deletes = 0; ttl = null; extraExpiry = Duration.ZERO;
+        puts = 0; deletes = 0; ttl = null; attachmentFileName = null; extraExpiry = Duration.ZERO;
     }
 
     @Override
@@ -41,8 +42,9 @@ public class FakeJobResultStorage implements JobResultStoragePort {
     }
 
     @Override
-    public Download sign(String key, Duration duration) {
+    public Download sign(String key, Duration duration, String fileName) {
         ttl = duration;
+        attachmentFileName = fileName;
         return new Download("https://private.example.test/file?signature=SECRET", clock.instant().plus(duration).plus(extraExpiry));
     }
 

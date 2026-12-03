@@ -27,9 +27,9 @@ public class JobResultDownloadFacade implements JobResultDownloadUseCase {
     @Override
     public JobResultDownloadResponse download(long jobId, long adminMemberId, Set<AdminPermission> permissions) {
         try {
-            jobs.get(jobId, adminMemberId, permissions);
+            var job = jobs.get(jobId, adminMemberId, permissions);
             var file = files.downloadable(jobId);
-            var signed = downloads.sign(file);
+            var signed = downloads.sign(file, job.type());
             var current = files.downloadable(jobId);
             if (current.id() != file.id() || !current.version().equals(file.version())) {
                 throw new JobException(JobErrorCode.JOB_CONFLICT);

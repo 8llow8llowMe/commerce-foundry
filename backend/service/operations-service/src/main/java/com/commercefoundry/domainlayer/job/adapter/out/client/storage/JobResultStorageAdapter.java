@@ -29,9 +29,9 @@ public class JobResultStorageAdapter implements JobResultStoragePort {
     }
 
     @Override
-    public Download sign(String key, Duration ttl) {
+    public Download sign(String key, Duration ttl, String attachmentFileName) {
         return safely(() -> {
-            var signed = client.presignGet(key, ttl);
+            var signed = client.presignGet(key, ttl, attachmentFileName);
             return new Download(signed.downloadUrl(), signed.expiresAt());
         });
     }

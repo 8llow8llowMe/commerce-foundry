@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -63,6 +64,7 @@ final class S3CompatibleObjectStorageClient implements ObjectStorageClient, Auto
     private static final String NO_SUCH_BUCKET = "NoSuchBucket";
     private static final int PRECONDITION_FAILED = 412;
     private static final int RANGE_NOT_SATISFIABLE = 416;
+    private static final Pattern ATTACHMENT_FILE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
     /** 첫 시도 + 재시도 1번. */
     static final int MAX_ATTEMPTS = 2;
 
@@ -171,13 +173,17 @@ final class S3CompatibleObjectStorageClient implements ObjectStorageClient, Auto
     }
 
     @Override
-    public PresignedDownload presignGet(String key, Duration ttl) {
+    public PresignedDownload presignGet(String key, Duration ttl, String attachmentFileName) {
         ObjectKeys.requireValid(key);
         if (ttl == null || ttl.compareTo(Duration.ofSeconds(1)) < 0 || ttl.getNano() != 0 || ttl.compareTo(presignTtl) > 0) {
             throw new IllegalArgumentException("ttl은 1초 이상의 정수 초이며 storage.presign-ttl 이하여야 합니다");
         }
+        if (attachmentFileName != null && !ATTACHMENT_FILE_NAME.matcher(attachmentFileName).matches()) {
+            throw new IllegalArgumentException("지원하지 않는 다운로드 파일명 형식입니다");
+        }
+        String disposition = attachmentFileName == null ? "attachment" : "attachment; filename=\"" + attachmentFileName + "\"";
         GetObjectRequest get = GetObjectRequest.builder().bucket(bucket).key(key)
-            .responseContentDisposition("attachment")
+            .responseContentDisposition(disposition)
             .responseContentType("application/octet-stream")
             .responseCacheControl("private, no-store")
             .build();

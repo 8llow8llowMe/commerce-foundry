@@ -57,7 +57,8 @@ STAGED 확정 기한은 보관 만료와 staging timeout 중 이른 시각이며
 - FE는 다운로드 버튼 클릭 때마다 URL을 발급받고 즉시 사용한다. URL을 상태 목록·브라우저 저장소·분석 도구·로그에 저장하지 않는다.
   URL은 만료 전 재사용 가능한 bearer 권한이며 일회용 링크가 아니다.
 - 실제 GET은 storage-core의 `attachment`, `application/octet-stream`, `private, no-store` 서명 응답이다.
-  응답의 fileName/contentType은 화면 안내용 메타데이터다. 서버 지정 파일명으로 Content-Disposition을 보장하지 않는다.
+  카페24 상품 CSV 사전 검증(#19)은 조회 권한을 확인한 서버 작업 유형에 따라 고정 파일명 `cafe24-product-preflight.json`을 Content-Disposition에 함께 서명한다.
+  다른 작업은 기본 attachment 헤더를 사용하며 API 응답의 fileName/contentType은 화면 안내용 메타데이터다.
 - 성공·실패 감사는 `AdminAuditLog`로 `action=JOB_RESULT_DOWNLOAD actorMemberId=<id> target=job:<id> result=SUCCESS|FAILURE` 네 칸만 남긴다.
   URL·객체 키·ETag·파일 내용은 감사와 예외 로그에 싣지 않는다.
 
