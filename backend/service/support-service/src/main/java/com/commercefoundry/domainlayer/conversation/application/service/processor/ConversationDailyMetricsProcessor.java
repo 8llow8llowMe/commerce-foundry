@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -15,6 +16,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class ConversationDailyMetricsProcessor {
     private final ConversationMetricsProcessor metrics;
     private final ConversationDailyMetricsStorePort store;
+
+    @Transactional(readOnly = true)
+    public List<ConversationDailyMetrics> read(LocalDate from, LocalDate to) {
+        return store.findByDateRange(from, to);
+    }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public ConversationDailyMetrics rebuild(LocalDate metricDate, Instant from, Instant to, Instant cutoff) {

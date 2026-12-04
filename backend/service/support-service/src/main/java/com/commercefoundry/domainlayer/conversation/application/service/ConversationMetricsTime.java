@@ -1,9 +1,12 @@
 package com.commercefoundry.domainlayer.conversation.application.service;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 
 final class ConversationMetricsTime {
+    // 시간대 변경은 저장 키의 데이터 이행과 함께 결정한다.
+    static final ZoneId DAILY_ZONE = ZoneId.of("Asia/Seoul");
     private static final Instant MIN_TIMESTAMP = Instant.parse("0001-01-01T00:00:00Z");
     private static final Instant MAX_TIMESTAMP = Instant.parse("9999-12-31T23:59:59.999999Z");
 
