@@ -95,3 +95,5 @@ Healthy Patterns:
 Next Fix Order:
 1. ...
 ```
+
+검증용 합성 문장입니다.
