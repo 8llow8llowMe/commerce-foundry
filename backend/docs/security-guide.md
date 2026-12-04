@@ -1000,11 +1000,13 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/manual-refund-reconciliations/candidates` | `SERVICE_order-service` | 읽기, 클레임·결제 ID와 외부 확인 상태만 반환. `no-store` (#910) |
   | `GET /internal/v1/payments/approval-summary` | `SERVICE_operations-service` | 읽기, 최대 31일의 정상 승인 건수 · 원금 집계만 반환. 식별자 · 결제키 없음, `no-store` (#550) |
   | `POST /internal/v1/settlements/reconcile` | `SERVICE_operations-service` | 쓰기(정산 거래 · 매출일 · 불일치), 회원 필터 없음, 응답에 결제키 · 식별자 없음, `no-store`, 플래그 `payment.settlement.enabled` 기본 OFF (#219) |
+  | `GET /internal/v1/settlements/payment-fees` | `SERVICE_operations-service` | 읽기, 결제 아이디 1~100개의 PG 수수료 · 확정 여부만 반환. 결제키 · PG 주문번호 · 거래키 · 회원 정보 · 정산 금액 원문 없음, `no-store`, 플래그 OFF 면 정산 표를 읽지 않음 (#362) |
   | `GET /internal/v1/outbox-observations/ready` | `SERVICE_operations-service` | 읽기, 발행 가능한 미발행 건수·최소시각·조회 기준시각만 반환. 결제 정보·outbox 본문 없음 (#477 A3a) |
   | `GET /internal/v1/payment-observations/anomalies` | `SERVICE_operations-service` | 읽기, 고정 여섯 후보 건수·최소시각·관측시각만 반환. 원문 결제 정보 없음, DB 실패는 원인 없는 고정 503 (#477 A4a, [계약](payment-observation-guide.md)) |
 
-  결제 단건 정보는 order-service만, 비식별 승인 집계는 operations-service만 읽는다. 각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`).
-  정산 대사(#219)는 operations-service 정기 작업만 부르고, 그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다 — 컨트롤러 슬라이스 테스트와 `PaymentServiceSecuritySmokeTest` 가 같이 고정한다.
+  결제 단건 정보는 order-service만, 비식별 승인 집계와 결제별 PG 수수료(결제 아이디 · 수수료 · 확정 여부만, 결제키 없음, #362)는 operations-service만 읽는다. 각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`,
+  `SettlementPaymentFeeInternalControllerTest`).
+  정산 대사(#219) · 결제별 수수료(#362)는 operations-service만 부르고, 그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다 — 컨트롤러 슬라이스 테스트와 `PaymentServiceSecuritySmokeTest` 가 같이 고정한다.
 
   product-service 의 리포트용 허용 호출자 목록 (#220):
 

@@ -21,6 +21,11 @@ public final class SettlementValidationMessage {
     public static final String RESOLVE_REASON_LENGTH_MAX = "SETTLEMENT_116:해소 사유는 500자 이하로 적어 주세요.";
     public static final String RESOLVE_REASON_INVALID_CHARACTER = "SETTLEMENT_117:해소 사유에는 줄바꿈 · 탭 같은 제어 문자나 깨진 문자를 쓸 수 없습니다.";
 
+    // 결제별 수수료 조회 (GET /internal/v1/settlements/payment-fees?ids=, #362) — 벌크 규칙(api-design-guide.md §1-3). 숫자가 아니면 PAYMENT_198, 파라미터가 없으면 PAYMENT_199
+    public static final String PAYMENT_FEE_IDS_REQUIRED = "SETTLEMENT_118:ids 는 필수입니다.";
+    public static final String PAYMENT_FEE_IDS_SIZE_MAX = "SETTLEMENT_119:ids 는 최대 100개입니다.";
+    public static final String PAYMENT_FEE_ID_POSITIVE = "SETTLEMENT_120:id 는 양수여야 합니다.";
+
     private SettlementValidationMessage() {
     }
 }

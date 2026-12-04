@@ -5,6 +5,7 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -28,4 +29,10 @@ public interface SettlementDayRepository extends JpaRepository<SettlementDayEnti
      * 인덱스를 더하지 않는다. 호출자가 기간을 92일 이하로 묶어 행 수가 최대 92 다.
      */
     List<SettlementDayEntity> findAllBySoldDateBetweenAndCurrencyOrderBySoldDateDesc(LocalDate from, LocalDate to, CurrencyCode currency);
+
+    /**
+     * 결제별 수수료 확정 판정 (#362) — 매출일 목록 · 통화의 행을 잠그지 않고 읽는다. {@code uk_settlement_day_sold_date_currency} 가 (sold_date, currency)를 덮는다.
+     * 호출자가 목록을 나눠 IN 절 크기를 제한한다.
+     */
+    List<SettlementDayEntity> findAllBySoldDateInAndCurrency(Collection<LocalDate> soldDates, CurrencyCode currency);
 }
