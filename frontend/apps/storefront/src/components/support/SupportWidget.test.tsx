@@ -7,6 +7,7 @@ import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { announceSessionChange } from '@/lib/auth/session-change';
 import { supportStreamUrl } from '@/lib/support-realtime';
 import { getDictionary } from '@/lib/i18n/dictionaries';
+import { SupportEntry } from './SupportEntry';
 import { SupportWidget } from './SupportWidget';
 
 vi.mock('next/link', () => ({
@@ -63,7 +64,7 @@ function envelope(body: unknown, status = 200, code: string | null = null) {
   );
 }
 
-function render(signedIn = true, locale: 'ko' | 'en' = 'en', realtime = false) {
+function render(signedIn = true, locale: 'ko' | 'en' = 'en', realtime = false, entry = false) {
   act(() =>
     root.render(
       <LocaleProvider
@@ -73,6 +74,15 @@ function render(signedIn = true, locale: 'ko' | 'en' = 'en', realtime = false) {
       >
         <SessionProvider signedIn={signedIn}>
           <SupportWidget realtime={realtime} />
+          {entry && (
+            <>
+              <SupportEntry returnPath="/customer-care" contactId="contact" />
+              <dl id="contact" tabIndex={-1}>
+                <dt>Contact</dt>
+                <dd>Example</dd>
+              </dl>
+            </>
+          )}
         </SessionProvider>
       </LocaleProvider>,
     ),
@@ -120,6 +130,58 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('고객 안내에서 상담 이어가기', () => {
+  it.each(['ko', 'en'] as const)(
+    '%s 회원은 단일 기존 위젯을 열고 명시적으로 이관할 수 있다',
+    async (locale) => {
+      const copy = getDictionary(locale);
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'Existing conversation')]))
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')));
+      render(true, locale, false, true);
+      expect(request).not.toHaveBeenCalled();
+
+      await click(copy.customerCare.openSupport);
+      expect(container.querySelectorAll('dialog')).toHaveLength(1);
+      expect(container.querySelector('dialog')?.open).toBe(true);
+      expect(textInOrder()).toEqual([`${copy.support.customer}Existing conversation`]);
+      expect(request.mock.calls[0]?.[1]?.body).toBe(
+        JSON.stringify({ locale: locale.toUpperCase() }),
+      );
+      await click(copy.customerCare.openSupport);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      await click(copy.support.requestAgent);
+      expect(request.mock.calls[2]?.[0]).toBe(`${path}/123/handoff`);
+      expect(container.textContent).toContain(copy.support.waiting);
+    },
+  );
+
+  it.each(['ko', 'en'] as const)(
+    '%s 비회원은 검색어 없이 고객센터로 돌아오는 로그인 링크를 받는다',
+    (locale) => {
+      const copy = getDictionary(locale).customerCare;
+      render(false, locale, false, true);
+      const link = container.querySelector('a');
+      expect(link?.textContent).toBe(copy.signInForSupport);
+      expect(link?.getAttribute('href')).toBe(
+        `${locale === 'en' ? '/en' : ''}/login?next=%2Fcustomer-care`,
+      );
+      expect(container.querySelector('dialog')).toBeNull();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it('세션 전환 중 위젯이 없으면 새 대화 대신 공개 연락처로 초점을 옮긴다', async () => {
+    render(true, 'en', false, true);
+    act(() => announceSessionChange('changing'));
+    await click(getDictionary('en').customerCare.openSupport);
+    expect(document.activeElement).toBe(container.querySelector('#contact'));
+    expect(request).not.toHaveBeenCalled();
+  });
 });
 
 describe('SupportWidget', () => {
