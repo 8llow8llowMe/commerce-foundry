@@ -15,6 +15,8 @@ import {
 } from '@/lib/stock/low';
 import { LowStockTable } from './LowStockTable';
 
+const formatCount = new Intl.NumberFormat('ko-KR');
+
 type Loaded =
   | { path: string; tick: number; kind: 'ok'; data: PageResponse<LowStockItem> }
   | { path: string; tick: number; kind: 'failed' }
@@ -97,7 +99,7 @@ export function LowStockList({ query }: { query: LowStockQuery }) {
       )}
       {data && data.contents.length > 0 && (
         <>
-          <p className="text-sm text-muted-fg">{data.totalElements}건</p>
+          <p className="text-sm text-muted-fg">{`${formatCount.format(data.totalElements)}건`}</p>
           <LowStockTable rows={data.contents} />
           {data.totalPages > 1 && (
             <nav aria-label="페이지" className="flex items-center gap-3 text-sm">
@@ -127,7 +129,12 @@ function PageLink({
   disabled: boolean;
   children: string;
 }) {
-  if (disabled) return <span className="text-muted-fg">{children}</span>;
+  if (disabled)
+    return (
+      <span aria-disabled="true" className="text-muted-fg">
+        {children}
+      </span>
+    );
   return (
     <Link
       href={lowStockHref({ page })}

@@ -1,7 +1,7 @@
 import { accessDeniedOf } from '@/lib/api-errors';
 import { canAccessPath, permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
 import { DEFAULT_QUERY, isDate, ordersApiPath, ordersHref } from '@/lib/order/query';
-import { LOW_STOCK_HREF, LOW_STOCK_PATH } from '@/lib/stock/low';
+import { DEFAULT_LOW_QUERY, LOW_STOCK_HREF, lowStockApiPath } from '@/lib/stock/low';
 import { DEFAULT_REORDER_QUERY, reorderApiPath, reorderHref } from '@/lib/stock/reorder';
 import {
   conversationListHref,
@@ -16,7 +16,7 @@ const HANDOFF_QUERY: ConversationQuery = { status: 'WAITING_AGENT', mine: false,
 const REORDER_QUERY = { ...DEFAULT_REORDER_QUERY, status: 'REORDER_NOW' } as const;
 
 /** 품절 임박 SKU(BE `StockAlertAdminController#getLowStocks`, `INVENTORY_READ`) */
-const LOW_STOCK_API_PATH = `${LOW_STOCK_PATH}?page=0&size=1`;
+const LOW_STOCK_API_PATH = lowStockApiPath(DEFAULT_LOW_QUERY);
 
 type TaskDefinition = {
   id: 'paid' | 'preparing' | 'handoff' | 'reorder' | 'lowStock';

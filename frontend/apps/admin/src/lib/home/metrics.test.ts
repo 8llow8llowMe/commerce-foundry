@@ -12,8 +12,8 @@ const NOW = new Date('2026-12-02T03:00:00Z');
 const ORDERS =
   '/api/v1/admin/orders?from=2026-12-01T15%3A00%3A00Z&to=2026-12-02T15%3A00%3A00Z&page=0&size=1';
 const VISITS = '/api/v1/admin/analytics/summary?from=2026-12-02&to=2026-12-02';
-const DAILY_LIST = '/api/v1/admin/reports/sales?periodType=DAILY&page=0&size=1';
-const WEEKLY_LIST = '/api/v1/admin/reports/sales?periodType=WEEKLY&page=0&size=1';
+const DAILY_LIST = '/api/v1/admin/reports/sales?periodType=DAILY&page=0&size=10';
+const WEEKLY_LIST = '/api/v1/admin/reports/sales?periodType=WEEKLY&page=0&size=10';
 const DAILY_ID = '4611686018427387910';
 const DAILY_DETAIL = `/api/v1/admin/reports/sales/${DAILY_ID}`;
 const WEEKLY_DETAIL = `/api/v1/admin/reports/sales/${SALES_REPORT_ID}`;
@@ -328,6 +328,66 @@ describe('loadHomeMetrics', () => {
     expect(byId(metrics, 'dailySales').label).toBe('최근 일간 매출');
     expect(byId(metrics, 'weeklySales').label).toBe('최근 주간 매출');
   });
+
+  it('지난 기간을 다시 만들어 첫 줄이 되어도 끝 날짜가 가장 늦은 리포트를 읽고, 같으면 앞 줄이다', async () => {
+    const regeneratedId = '4611686018427387920';
+    const regenerated = {
+      ...SALES_REPORT_META,
+      reportId: regeneratedId,
+      generatedAt: '2026-12-02T01:00:00Z',
+    };
+    const sameEndId = '4611686018427387921';
+    const sameEndNewer = { ...dailyMeta, reportId: sameEndId };
+    const load = loader({
+      ...okRoutes(),
+      [WEEKLY_LIST]: listOf(regenerated, weeklyMeta),
+      [DAILY_LIST]: listOf(sameEndNewer, dailyMeta),
+      [`/api/v1/admin/reports/sales/${sameEndId}`]: {
+        ...sameEndNewer,
+        notices: [],
+        result: dailyResult(),
+      },
+    });
+    const metrics = await loadHomeMetrics('OWNER', load, NOW);
+
+    const paths = load.mock.calls.map(([path]) => path);
+    expect(paths).toContain(WEEKLY_DETAIL);
+    expect(paths).not.toContain(`/api/v1/admin/reports/sales/${regeneratedId}`);
+    expect(paths).not.toContain(DAILY_DETAIL);
+    expect(byId(metrics, 'weeklySales')).toMatchObject({
+      label: '지난주 매출',
+      state: { kind: 'sales', report: { reportId: SALES_REPORT_ID, endDate: '2026-11-30' } },
+    });
+    expect(byId(metrics, 'dailySales').state).toMatchObject({ report: { reportId: sameEndId } });
+  });
+
+  it.each([
+    { endDate: '2026-12-01', label: '지난주 매출' },
+    { endDate: '2026-11-25', label: '지난주 매출' },
+    { endDate: '2026-11-24', label: '최근 주간 매출' },
+  ])(
+    '주간은 끝 날짜가 어제 ~ 7일 전이면 "지난주" 다 — 오늘 2026-12-02, 끝 $endDate',
+    async ({ endDate, label }) => {
+      const start = new Date(`${endDate}T00:00:00Z`);
+      start.setUTCDate(start.getUTCDate() - 6);
+      const startDate = start.toISOString().slice(0, 10);
+      const meta = { ...weeklyMeta, startDate, endDate };
+      const metrics = await loadHomeMetrics(
+        'OWNER',
+        loader({
+          ...okRoutes(),
+          [WEEKLY_LIST]: listOf(meta),
+          [WEEKLY_DETAIL]: {
+            ...meta,
+            notices: [],
+            result: { ...weeklyResult(), startDate, endDate },
+          },
+        }),
+        NOW,
+      );
+      expect(byId(metrics, 'weeklySales').label).toBe(label);
+    },
+  );
 });
 
 describe('표시 도우미', () => {

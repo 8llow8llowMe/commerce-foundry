@@ -13,12 +13,17 @@ export function homeRequestInit(): RequestInit {
   return { cache: 'no-store', signal: AbortSignal.timeout(HOME_TIMEOUT_MS) };
 }
 
-/** 목록 경로의 `size` 를 1 로 바꾼다(다른 조건은 그대로) */
-export function sizeOnePath(apiPath: string): string {
+/** 목록 경로의 `size` 를 바꾼다(다른 조건은 그대로) */
+export function pageSizePath(apiPath: string, size: number): string {
   const [pathname, search] = apiPath.split('?');
   const params = new URLSearchParams(search);
-  params.set('size', '1');
+  params.set('size', String(size));
   return `${pathname}?${params}`;
+}
+
+/** 목록 경로의 `size` 를 1 로 바꾼다 — 건수(`totalElements`)만 읽을 때 */
+export function sizeOnePath(apiPath: string): string {
+  return pageSizePath(apiPath, 1);
 }
 
 /** `PageResponse` 의 `totalElements`. 0 이상의 안전한 정수가 아니면 null(모르는 값) */
