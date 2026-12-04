@@ -5,19 +5,22 @@ import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domest
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.order.adapter.out.client.ManualRefundCandidateClientAdapter;
+import com.commercefoundry.domainlayer.order.adapter.out.client.feign.ManualRefundReconciliationClient;
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.repository.ManualRefundObservationRepository;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.exception.PaymentQueryException;
 import com.commercefoundry.domainlayer.order.application.info.ManualRefundAlertObservationInfo.Bucket;
+import com.commercefoundry.domainlayer.order.application.info.ManualRefundReconciliationAdminInfo;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderMapperImpl;
-import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundCandidatePort;
 import com.commercefoundry.domainlayer.order.application.service.ManualRefundReconciliationFacade;
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundAlertObservationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundCandidateProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundReconciliationAdminProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundReconciliationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundCandidatePage;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundCandidatePage.Candidate;
@@ -29,6 +32,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.global.config.OrderServiceFeaturesConfig;
 import com.commercefoundry.global.properties.ManualRefundReconciliationProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -56,18 +60,23 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({ManualRefundReconciliationPersistenceContract.Config.class, QuerydslConfigurer.class, OrderServiceFeaturesConfig.class,
     ManualRefundReconciliationAdapter.class, ManualRefundReconciliationProcessor.class, ManualRefundReconciliationFacade.class,
-    ManualRefundCandidateProcessor.class, ManualRefundAlertQueryAdapter.class, ManualRefundAlertObservationProcessor.class})
+    ManualRefundCandidateProcessor.class, ManualRefundCandidateClientAdapter.class, ManualRefundReconciliationAdminQueryAdapter.class,
+    ManualRefundReconciliationAdminProcessor.class, ManualRefundAlertQueryAdapter.class, ManualRefundAlertObservationProcessor.class})
 @TestPropertySource(properties = {
     "spring.jpa.properties.hibernate.default_schema=orders", "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false",
     "commerce.messaging.enabled=false"
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 abstract class ManualRefundReconciliationPersistenceContract {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     static final Duration GRACE = Duration.ofMinutes(1);
     static final Instant NOW = Instant.parse("2026-11-01T00:00:00Z");
@@ -76,11 +85,12 @@ abstract class ManualRefundReconciliationPersistenceContract {
     @Autowired ManualRefundReconciliationFacade facade;
     @Autowired ManualRefundReconciliationProcessor processor;
     @Autowired ManualRefundAlertObservationProcessor alertObservation;
+    @Autowired ManualRefundReconciliationAdminProcessor admin;
     @Autowired ManualRefundObservationRepository observations;
     @Autowired EntityManager em;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactions;
-    @MockitoBean ManualRefundCandidatePort candidates;
+    @MockitoBean ManualRefundReconciliationClient payment;
     @MockitoBean Clock clock;
 
     @BeforeEach
@@ -164,6 +174,58 @@ abstract class ManualRefundReconciliationPersistenceContract {
     }
 
     @Test
+    void exposesPermanentDivergenceFromSyntheticPaymentFactsWithoutChangingOrderOrClaims() {
+        createOrder(1);
+        jdbc.update("update orders.orders set status = 'PAID' where id = 1");
+        claim(11, 1, 77, "REJECTED", null);
+        claim(12, 1, 77, "REFUND_FAILED", "REFUND_FAILED");
+        claim(13, 1, 77, "COMPLETED", null);
+        claim(14, 1, 78, "REFUNDED", null);
+        claim(15, 1, 77, "REFUNDED", null);
+        var originalOrder = jdbc.queryForMap("select * from orders.orders where id = 1");
+        var originalClaims = jdbc.queryForList("select * from orders.claim order by id");
+        var wire = wirePage("15", """
+            [
+              {"claimId":"11","paymentId":"77","status":"EXTERNAL_PG_REFUNDED"},
+              {"claimId":"12","paymentId":"77","status":"OFF_PG_REFUNDED"},
+              {"claimId":"13","paymentId":"77","status":"OFF_PG_REFUNDED"},
+              {"claimId":"14","paymentId":"77","status":"EXTERNAL_PG_REFUNDED"},
+              {"claimId":"15","paymentId":"77","status":"EXTERNAL_PG_REFUNDED"}
+            ]
+            """);
+        when(payment.candidates(0, null, 100)).thenReturn(wire);
+
+        facade.scanOnePage();
+
+        assertThat(observation(11).sourceStatus()).isEqualTo(SourceStatus.EXTERNAL_PG_REFUNDED);
+        assertThat(observation(12).sourceStatus()).isEqualTo(SourceStatus.OFF_PG_REFUNDED);
+        assertThat(observations.findById(13L)).isEmpty();
+        assertThat(observations.findById(15L)).isEmpty();
+        assertThat(admin.list(0, 10).getContent())
+            .extracting(ManualRefundReconciliationAdminInfo::claimId, ManualRefundReconciliationAdminInfo::reason)
+            .containsExactly(tuple(14L, ManualRefundObservationReason.CORRELATION_ERROR),
+                tuple(11L, ManualRefundObservationReason.PERMANENT_DIVERGENCE));
+        var first = alertObservation.observe();
+        assertThat(first.permanentDivergence()).isEqualTo(new Bucket(1, NOW));
+        assertThat(first.restorationFailed()).isEqualTo(new Bucket(0, null));
+        assertThat(first.orderCleanupFailed()).isEqualTo(new Bucket(0, null));
+
+        when(clock.instant()).thenReturn(NOW.plus(GRACE));
+        facade.scanOnePage();
+
+        assertThat(admin.list(0, 10).getContent()).extracting(ManualRefundReconciliationAdminInfo::reason)
+            .containsExactly(ManualRefundObservationReason.CORRELATION_ERROR, ManualRefundObservationReason.PENDING,
+                ManualRefundObservationReason.PERMANENT_DIVERGENCE);
+        var second = alertObservation.observe();
+        assertThat(second.scanGeneration()).isEqualTo(first.scanGeneration() + 1);
+        assertThat(second.permanentDivergence()).isEqualTo(first.permanentDivergence());
+        assertThat(second.restorationFailed()).isEqualTo(first.restorationFailed());
+        assertThat(second.orderCleanupFailed()).isEqualTo(first.orderCleanupFailed());
+        assertThat(jdbc.queryForMap("select * from orders.orders where id = 1")).isEqualTo(originalOrder);
+        assertThat(jdbc.queryForList("select * from orders.claim order by id")).isEqualTo(originalClaims);
+    }
+
+    @Test
     void pendingBecomesVisibleOnlyOnValidReobservationAndAnExplicitMatchedRefundClearsIt() {
         createOrder(1);
         claim(11, 1, 77, "REFUND_FAILED", "REFUND_FAILED");
@@ -172,11 +234,12 @@ abstract class ManualRefundReconciliationPersistenceContract {
         assertThat(observation(11).visible()).isFalse();
 
         when(clock.instant()).thenReturn(NOW.plus(GRACE));
-        when(candidates.readPage(firstCursor)).thenAnswer(invocation -> {
+        when(payment.candidates(0, null, 100)).thenAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-            throw new PaymentQueryException(PaymentQueryException.Failure.UNAVAILABLE);
+            throw new IllegalStateException("synthetic payment timeout");
         });
-        assertThatThrownBy(facade::scanOnePage).isInstanceOf(PaymentQueryException.class);
+        assertThatThrownBy(facade::scanOnePage).isInstanceOfSatisfying(PaymentQueryException.class,
+            failure -> assertThat(failure.getFailure()).isEqualTo(PaymentQueryException.Failure.UNAVAILABLE));
         assertThat(processor.cursor()).isEqualTo(firstCursor);
         assertThat(observation(11).lastObservedAt()).isEqualTo(NOW);
         assertThat(observation(11).visible()).isFalse();
@@ -199,10 +262,11 @@ abstract class ManualRefundReconciliationPersistenceContract {
         processor.apply(initial, first, GRACE);
         var resumed = new ManualRefundScanCursor(1, 100, 200L);
         assertThat(processor.cursor()).isEqualTo(resumed);
-        when(candidates.readPage(any())).thenAnswer(invocation -> {
-            assertThat(invocation.<ManualRefundScanCursor>getArgument(0)).isEqualTo(resumed);
+        when(payment.candidates(100, 200L, 100)).thenAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-            return finalPage(200, 200);
+            return wirePage("200", """
+                [{"claimId":"200","paymentId":"77","status":"EXTERNAL_PG_REFUNDED"}]
+                """);
         });
 
         facade.scanOnePage();
@@ -269,6 +333,12 @@ abstract class ManualRefundReconciliationPersistenceContract {
         return new ManualRefundCandidatePage(upper, Arrays.stream(ids).mapToObj(ManualRefundReconciliationPersistenceContract::candidate).toList(), null);
     }
 
+    private static JsonNode wirePage(String upper, String items) {
+        return JSON.readTree("""
+            {"dataHeader":{"success":true},"dataBody":{"upperClaimId":"%s","items":%s,"nextAfterClaimId":null}}
+            """.formatted(upper, items));
+    }
+
     private static Candidate candidate(long id) {
         return new Candidate(id, 77, SOURCE);
     }
@@ -286,6 +356,10 @@ abstract class ManualRefundReconciliationPersistenceContract {
     static class Config {
         @Bean ManualRefundReconciliationProperties properties() {
             return new ManualRefundReconciliationProperties(GRACE, GRACE);
+        }
+
+        @Bean CircuitBreakerRegistry circuitBreakerRegistry() {
+            return CircuitBreakerRegistry.ofDefaults();
         }
     }
 }
