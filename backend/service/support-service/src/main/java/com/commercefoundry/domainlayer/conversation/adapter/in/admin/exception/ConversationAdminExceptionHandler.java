@@ -4,6 +4,7 @@ import static com.commercefoundry.domainlayer.conversation.application.exception
 
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.common.exception.ValidationErrorSupport;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller.ConversationAdminController;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -17,7 +18,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 /**
  * 상담 대화 어드민 API 의 도메인 · 요청 검증 오류를 {@code Response.fail} 봉투로 바꾼다. {@code @PreAuthorize} 거부는 security-core 의 advice 가 받는다.
  */
-@RestControllerAdvice(basePackages = "com.commercefoundry.domainlayer.conversation.adapter.in.admin")
+@RestControllerAdvice(assignableTypes = ConversationAdminController.class)
 public class ConversationAdminExceptionHandler {
 
     @ExceptionHandler(ConversationException.class)

@@ -155,6 +155,16 @@ class SupportServiceApplicationTests {
         }
 
         @Test
+        void adminMetricsSchemaAllowsNullsForUnobservedDays() {
+            var body = assertThat(mockMvc.get().uri("/v3/api-docs/admin").exchange()).hasStatusOk().bodyJson();
+            body.extractingPath("$.paths['/api/v1/admin/support/metrics'].get.parameters[*].name")
+                .asArray().containsExactlyInAnyOrder("from", "to", "groupBy");
+            body.extractingPath("$.components.schemas.Day.properties.asOf.type").asArray().containsExactlyInAnyOrder("string", "null");
+            body.extractingPath("$.components.schemas.Day.properties.receivedCount.type").asArray().containsExactlyInAnyOrder("integer", "null");
+            body.extractingPath("$.components.schemas.Day.properties.handoffRate.type").asArray().containsExactlyInAnyOrder("number", "null");
+        }
+
+        @Test
         @DisplayName("그룹 없는 기본 문서는 내지 않는다 — 그룹 경로 필터를 거치지 않아 /internal/** 까지 담기 때문이다")
         void defaultDocsAreClosed() {
             assertThat(mockMvc.get().uri("/v3/api-docs")).hasStatus(HttpStatus.NOT_FOUND);

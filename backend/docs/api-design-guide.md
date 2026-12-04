@@ -2623,6 +2623,10 @@ commit;
 - `@Tag` 는 고객/어드민을 나눠 단다: `@Tag(name = "상품")`, `@Tag(name = "[어드민] 상품 관리")`.
 - 사유 코드처럼 문자열로 내리는 enum 값은 `@Schema(allowableValues = {...})` 로 허용값을 밝힌다.
 
+## 어드민 상담 일별 지표 (#472)
+
+`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 날짜별 관측 시각과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
+
 ## 소셜 로그인 계약 (#5)
 
 고객 공개 API이며 provider는 kakao 또는 naver다. 두 응답 모두 Cache-Control: no-store다.

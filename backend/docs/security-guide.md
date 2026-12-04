@@ -341,6 +341,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/support/conversations` · `GET .../{conversationId}` (상담 큐 · 상세, #471) | `CS_READ` | 200 | 200 | 200 |
 | `POST .../{conversationId}/assign` · `PATCH .../{conversationId}/status` (본인 수락 · 지정 배정 · 재배정 · 해결 · 종료) | `CS_MANAGE` | 200 | 200 | 403 |
 | `GET .../{conversationId}/messages` (상담 메시지 읽기, #471 A3) | `CS_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/support/metrics` (상담 일별 지표, #472) | `CS_READ` | 200 | 200 | 200 |
 | `POST .../{conversationId}/messages` (상담원 답장 — 담당 본인만, 그 밖 409) | `CS_MANAGE` | 200 | 200 | 403 |
 
 - **배송비 정책 교체는 대표만(`SETTINGS_MANAGE`)** 이다 — 배송비는 고객 결제 금액을 바꾸는 상점 설정이다. 조회는 출고 업무에 필요해 `FULFILLMENT_READ` 로 연다.

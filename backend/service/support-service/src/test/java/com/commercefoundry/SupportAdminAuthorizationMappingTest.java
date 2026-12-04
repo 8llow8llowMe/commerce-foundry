@@ -43,6 +43,7 @@ class SupportAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/support/knowledge/{documentId}/approve", AdminAuthority.SETTINGS_MANAGE),
         Map.entry("POST /api/v1/admin/support/knowledge/{documentId}/publish", AdminAuthority.SETTINGS_MANAGE),
         Map.entry("DELETE /api/v1/admin/support/knowledge/{documentId}", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("GET /api/v1/admin/support/metrics", AdminAuthority.CS_READ),
         Map.entry("GET /api/v1/admin/support/conversations", AdminAuthority.CS_READ),
         Map.entry("GET /api/v1/admin/support/conversations/{conversationId}", AdminAuthority.CS_READ),
         Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/assign", AdminAuthority.CS_MANAGE),
