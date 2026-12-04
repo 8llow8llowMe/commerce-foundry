@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.storenavigation.application.command.Store
 import com.commercefoundry.domainlayer.storenavigation.application.exception.StoreNavigationErrorCode;
 import com.commercefoundry.domainlayer.storenavigation.application.exception.StoreNavigationException;
 import com.commercefoundry.domainlayer.storenavigation.application.port.out.query.StoreNavigationQueryResults;
+import com.commercefoundry.domainlayer.storenavigation.application.port.out.StoreNavigationCategoryQueryPort;
 import com.commercefoundry.domainlayer.storenavigation.application.service.processor.StoreNavigationProcessor;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent.Item;
@@ -223,7 +224,7 @@ class StoreNavigationH2Test {
     void publicationMovesPointerOnceKeepsFirstPublisherAndNewDraftNeverChangesPublicTree() {
         var first = draft(null, content("Original"));
         assertThat(adapter.published()).isEmpty();
-        var published = adapter.publish(first.navigation().version(), 1, 8, NOW.plusSeconds(1));
+        var published = processorAt(NOW.plusSeconds(1)).publish(8, new StoreNavigationCommands.Publish(first.navigation().version(), 1));
         assertThat(published.navigation().version()).isEqualTo(1L);
         assertThat(published.navigation().publishedRevision()).isEqualTo(1);
         var original = adapter.published().orElseThrow();
@@ -236,7 +237,9 @@ class StoreNavigationH2Test {
         assertThat(adapter.published().orElseThrow()).isEqualTo(original);
         var beforeRetry = adapter.detail().orElseThrow();
         // 현재 게시본의 반복 게시는 오래된 버전이어도 변경 없이 현재 상태를 돌려준다.
-        assertThat(adapter.publish(0L, 1, 9, NOW.plusSeconds(9))).isEqualTo(beforeRetry);
+        var retry = processorAt(NOW.plusSeconds(9)).publish(9, new StoreNavigationCommands.Publish(0L, 1));
+        assertThat(retry.navigation()).isEqualTo(beforeRetry.navigation());
+        assertThat(retry.revision()).isEqualTo(beforeRetry.revision());
         assertThat(adapter.detail().orElseThrow()).isEqualTo(beforeRetry);
         assertThat(adapter.published().orElseThrow()).isEqualTo(original);
 
@@ -260,6 +263,26 @@ class StoreNavigationH2Test {
         assertThat(adapter.detail().orElseThrow()).isEqualTo(before);
         assertThat(adapter.published()).isEmpty();
         assertThat(revisions.count()).isEqualTo(1);
+    }
+
+    @Test
+    void draftCommittedWhileLookupIsInFlightMakesPublicationConflictWithoutMarkingHistory() {
+        draft(null, content("First"));
+        var processor = processorAt(NOW, categoryIds -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(categoryIds).containsExactly(Long.MAX_VALUE);
+            draft(0L, content("Second"));
+            return true;
+        });
+
+        error(() -> processor.publish(8, new StoreNavigationCommands.Publish(0L, 1)), StoreNavigationErrorCode.CONFLICT);
+        assertThat(processor.detail().navigation().version()).isEqualTo(1);
+        assertThat(processor.detail().navigation().publishedRevision()).isNull();
+        assertThat(processor.revisions(0, 10).contents()).allSatisfy(revision -> {
+            assertThat(revision.publishedBy()).isNull();
+            assertThat(revision.publishedAt()).isNull();
+        });
+        assertThat(adapter.published()).isEmpty();
     }
 
     @Test
@@ -302,7 +325,11 @@ class StoreNavigationH2Test {
     }
 
     private StoreNavigationProcessor processorAt(Instant now) {
-        return new StoreNavigationProcessor(adapter, urls, Clock.fixed(now, ZoneOffset.UTC), new SnowflakeIdGenerator(0, 0));
+        return processorAt(now, ids -> true);
+    }
+
+    private StoreNavigationProcessor processorAt(Instant now, StoreNavigationCategoryQueryPort categories) {
+        return new StoreNavigationProcessor(adapter, categories, urls, Clock.fixed(now, ZoneOffset.UTC), new SnowflakeIdGenerator(0, 0));
     }
 
     private void error(Runnable action, StoreNavigationErrorCode code) {

@@ -329,7 +329,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `PUT /api/v1/admin/store/legal-documents/{type}/{locale}/draft` · `POST .../publish` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/store/profile` | `SETTINGS_READ` | 200 | 403 | 403 |
 | `PUT /api/v1/admin/store/profile` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
-| `GET /api/v1/admin/store/navigation` | `SETTINGS_READ` | 200 | 403 | 403 |
+| `GET /api/v1/admin/store/navigation` · `GET /api/v1/admin/store/navigation/revisions` | `SETTINGS_READ` | 200 | 403 | 403 |
 | `PUT /api/v1/admin/store/navigation` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `POST /api/v1/admin/store/navigation/publication` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/store/brand-assets` · `GET .../publications` · `GET .../uploads/{kind}/{assetId}` | `SETTINGS_READ` | 200 | 403 | 403 |
@@ -1009,13 +1009,16 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   `SettlementPaymentFeeInternalControllerTest`).
   정산 대사(#219) · 결제별 수수료(#362)는 operations-service만 부르고, 그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다 — 컨트롤러 슬라이스 테스트와 `PaymentServiceSecuritySmokeTest` 가 같이 고정한다.
 
-  product-service 의 리포트용 허용 호출자 목록 (#220):
+  product-service의 카테고리 내부 API 허용 호출자 목록 (#220, #599):
 
   | 엔드포인트 | 허용 호출자 | 비고 |
   |------------|-------------|------|
   | `GET /internal/v1/products/categories?ids=` | `SERVICE_operations-service` | 읽기, 상품별 대표 · 최상위 카테고리 아이디 · 이름만(숨김 · 삭제 상품 포함). 가격 · 재고 · 회원 정보 없음, `no-store` (#220 PR2) |
+  | `GET /internal/v1/products/categories/existing?ids=` | `SERVICE_operations-service` | 상단 메뉴 게시 검증용. 숨김을 포함해 존재하는 카테고리 ID만 응답, `no-store` (#599) |
 
-  그 밖의 서비스 토큰 · 회원 권한은 403, 토큰 없음은 401 이다(`ProductCategoryInternalControllerTest`).
+  그 밖의 서비스 토큰은 403이다. 토큰이 없거나 실제 회원 access 토큰을 보내면 서비스 인증에서 401이다
+  (`StoreNavigationCategoryInternalIntegrationTest`). 상품 대표 카테고리 컨트롤러 슬라이스는 이미 인증된 회원 권한의 403도 확인한다
+  (`ProductCategoryInternalControllerTest`).
 
   AI 사이즈표 초안(#217)은 기능 전용 internal 계약만 추가한다([ai-size-chart-guide.md](ai-size-chart-guide.md)).
 

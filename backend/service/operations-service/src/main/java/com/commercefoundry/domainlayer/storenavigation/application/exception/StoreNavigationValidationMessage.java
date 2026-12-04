@@ -15,6 +15,8 @@ public final class StoreNavigationValidationMessage {
     public static final String DESCRIPTION = "STORE_NAV_114:설명은 없거나 두 언어 모두 제어문자 없는 1~80자여야 합니다.";
     public static final String PLACEMENT = "STORE_NAV_115:PC 1차 메뉴·모바일 바로가기는 최상위 항목만 켤 수 있습니다.";
 
+    public static final String PAGE = "STORE_NAV_100:페이지 번호는 0 이상이고 크기는 1~20이어야 합니다.";
+
     private StoreNavigationValidationMessage() {
     }
 }

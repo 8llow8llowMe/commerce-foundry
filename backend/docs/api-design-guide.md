@@ -2923,11 +2923,14 @@ Gateway는 기존 `/api/v1/store/**`·`/api/v1/admin/store/**` 라우트를 재�
 ## 스토어 상단 메뉴 (#599)
 
 operations-service의 `GET/PUT /api/v1/admin/store/navigation`, `POST /api/v1/admin/store/navigation/publication`은
-SETTINGS_READ/SETTINGS_MANAGE로 초안과 게시를 분리한다. PUT은 `parentKey`로 트리를 만드는 **평평한 항목 목록 전체 교체**이고
+SETTINGS_READ/SETTINGS_MANAGE로 초안과 게시를 분리한다. `GET /api/v1/admin/store/navigation/revisions`는
+SETTINGS_READ 이력 페이지이며 이전 게시 항목은 PUT으로 새 초안을 만든 뒤 게시해 복원한다. PUT은 `parentKey`로 트리를 만드는 **평평한 항목 목록 전체 교체**이고
 항목 식별자는 리비전 안 편집용 `key`다. `expectedVersion`으로 충돌을 막고 반복 게시는 현재 게시본을 바꾸지 않는다.
 익명 `GET /api/v1/store/navigation?locale=ko|en`은 게시본의 **중첩 트리**만 내린다 — 노드는
 `{label,description,type,url,categoryId,primary,shortcut,children}`이고 key·숨김 항목·초안·버전은 없다. 카테고리 아이디는 문자열이다.
 모든 응답은 공통 봉투·no-store다. 상한·URL 정책·헤더 매핑(FE #602)·오류 `STORE_NAV_*`는 [스토어 상단 메뉴 가이드](store-navigation-guide.md)를 따른다.
+새 게시 전에 operations-service 전용 `GET /internal/v1/products/categories/existing?ids=...`로 참조를 확인한다.
+product-service는 양수 ID 1~100개를 받아 존재하는 ID 문자열만 중복 없이 요청 순서대로 반환한다(공통 봉투, no-store).
 Gateway는 기존 `/api/v1/store/**`·`/api/v1/admin/store/**` 라우트를 재사용한다. 계약 검토자 `seonghoho`다.
 
 ## 스토어 브랜드 이미지 (#598)

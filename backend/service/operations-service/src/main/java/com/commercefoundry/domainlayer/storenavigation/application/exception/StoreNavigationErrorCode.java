@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 @RequiredArgsConstructor
 public enum StoreNavigationErrorCode {
     NOT_FOUND("STORE_NAV_001", "조회할 상단 메뉴 설정 또는 게시본이 없습니다.", HttpStatus.NOT_FOUND),
+    CATEGORY_LOOKUP_UNAVAILABLE("STORE_NAV_002", "게시할 카테고리를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     CONFLICT("STORE_NAV_020", "상단 메뉴 설정이 변경되었습니다. 다시 조회해 주세요.", HttpStatus.CONFLICT),
     INVALID_REQUEST("STORE_NAV_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     VERSION("STORE_NAV_101", "버전은 0 이상이어야 합니다.", HttpStatus.BAD_REQUEST),
@@ -21,7 +22,7 @@ public enum StoreNavigationErrorCode {
     LABELS("STORE_NAV_108", "표시명은 두 언어 모두 제어문자 없는 1~40자여야 합니다.", HttpStatus.BAD_REQUEST),
     URL("STORE_NAV_109", "INTERNAL 은 / 로 시작하는 내부 경로, EXTERNAL 은 허용된 HTTPS 주소여야 하며 CATEGORY·NONE 은 URL 을 넣지 않습니다.",
         HttpStatus.BAD_REQUEST),
-    CATEGORY("STORE_NAV_110", "CATEGORY 유형은 양수 카테고리 ID 가 필수이고 다른 유형은 카테고리 ID 를 넣지 않습니다.", HttpStatus.BAD_REQUEST),
+    CATEGORY("STORE_NAV_110", "CATEGORY 유형은 양수 카테고리 ID 가 필요하며 게시할 때 존재해야 합니다. 다른 유형은 카테고리 ID 를 넣지 않습니다.", HttpStatus.BAD_REQUEST),
     ORDER("STORE_NAV_111", "표시 순서는 같은 상위 항목 아래에서 중복 없는 0~999여야 합니다.", HttpStatus.BAD_REQUEST),
     VISIBLE("STORE_NAV_112", "노출 여부는 필수입니다.", HttpStatus.BAD_REQUEST),
     REVISION("STORE_NAV_113", "리비전 번호는 양수여야 합니다.", HttpStatus.BAD_REQUEST),

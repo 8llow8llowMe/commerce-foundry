@@ -13,22 +13,25 @@ import com.commercefoundry.domainlayer.storenavigation.application.port.out.quer
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigation;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationRevision;
-import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationUrlPolicy;
-import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationValidator;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.PersistenceException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -39,11 +42,10 @@ public class StoreNavigationRepositoryAdapter implements StoreNavigationReposito
     private final StoreNavigationRevisionRepository revisions;
     private final StoreNavigationItemRepository items;
     private final EntityManager entityManager;
-    private final StoreNavigationUrlPolicy urls;
     private final PlatformTransactionManager transactions;
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<StoreNavigationQueryResults.Detail> detail() {
         return navigations.findById(1L).map(entity -> detail(entity.toDomain()));
     }
@@ -53,6 +55,22 @@ public class StoreNavigationRepositoryAdapter implements StoreNavigationReposito
     public Optional<StoreNavigationRevision> published() {
         return navigations.findById(1L).map(StoreNavigationEntity::toDomain)
             .filter(navigation -> navigation.publishedRevision() != null).map(navigation -> revision(navigation.publishedRevision()));
+    }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<StoreNavigationRevision> revisions(Pageable pageable) {
+        root();
+        var page = revisions.findAllByNavigationId(1L, pageable);
+        if (page.isEmpty()) {
+            return page.map(entity -> entity.toDomain(new StoreNavigationContent(List.of())));
+        }
+        var ids = page.getContent().stream().map(StoreNavigationRevisionEntity::getId).toList();
+        var itemsByRevision = items.findAllByRevisionIdIn(ids).stream()
+            .collect(Collectors.groupingBy(StoreNavigationItemEntity::getRevisionId,
+                Collectors.mapping(StoreNavigationItemEntity::toDomain, Collectors.toList())));
+        return page.map(entity -> entity.toDomain(new StoreNavigationContent(
+            itemsByRevision.getOrDefault(entity.getId(), List.of())).ordered()));
     }
 
     @Override
@@ -80,24 +98,18 @@ public class StoreNavigationRepositoryAdapter implements StoreNavigationReposito
     }
 
     @Override
-    public StoreNavigationQueryResults.Detail publish(Long expectedVersion, int revisionNumber, long actorMemberId, Instant now) {
+    public StoreNavigationQueryResults.Detail publish(StoreNavigation next, StoreNavigationRevision publication) {
         return commit(false, () -> {
             var entity = root();
-            var navigation = entity.toDomain();
-            var next = navigation.publish(expectedVersion, revisionNumber);
-            if (next == navigation) {
-                // 현재 게시 리비전의 반복 게시: 버전·게시자·게시 시각을 바꾸지 않는다.
-                return detail(navigation);
+            if (!Objects.equals(entity.toDomain().version(), next.version())) {
+                throw new StoreNavigationException(StoreNavigationErrorCode.CONFLICT);
             }
-            var revisionEntity = revisionEntity(revisionNumber);
-            var revision = revision(revisionEntity);
-            // 저장 뒤 배포 설정에서 허용 호스트가 빠졌을 수 있다. 새 게시는 지금 규칙으로 다시 검증한다.
-            StoreNavigationValidator.validate(revision.content(), urls);
-            var published = revision.publish(actorMemberId, now);
+            var revisionEntity = revisionEntity(publication.revisionNumber());
             entity.apply(next);
-            revisionEntity.applyPublication(published);
             entityManager.flush();
-            return new StoreNavigationQueryResults.Detail(entity.toDomain(), published);
+            revisionEntity.applyPublication(publication);
+            entityManager.flush();
+            return new StoreNavigationQueryResults.Detail(entity.toDomain(), publication);
         });
     }
 
