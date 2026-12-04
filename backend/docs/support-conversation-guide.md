@@ -416,7 +416,19 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 이관률의 분모는 접수 건수다. 분모가 양수이고 이관이 0건이면 0이며, 분모가 0이면 미산출이다. 최초 종료 건수는 `RESOLVED + CLOSED`이며, 자동 해결률·재문의율의 관측 완료 분모와는 별개다. 종료 이벤트가 없는 이탈은 종료 건수에 들어가지 않는다. 이탈 건수와 미확인 종료 전체 건수, 자동 해결률, 재문의율은 근거가 마련되기까지 미산출이다. AI 미확인 종료 후보 건수는 이들 지표의 대용값으로 사용하지 않는다.
 
-이 유스케이스는 support 내부 호출용이다. 기존 서비스 토큰 조회는 요청 범위의 원천 이벤트를 계속 읽는다. 플래너의 정기 실행과 어드민 지표 조회는 후속 범위다.
+재집계 유스케이스는 support 내부 호출용이다. 기존 서비스 토큰 조회는 요청 범위의 원천 이벤트를 계속 읽는다. 플래너의 정기 실행은 후속 범위다.
+
+### 어드민 일별 지표 조회
+
+`GET /api/v1/admin/support/metrics?from=2026-11-01&to=2026-12-02&groupBy=DAY`는 `AdminAuthority.CS_READ`가 필요하다. 필수 `from`(포함)과 `to`(제외)는 서울 달력 날짜 `yyyy-MM-dd`다. 두 날짜의 연도는 0001~9999이고 기간은 1~31일이다. `groupBy`는 필수이며 `DAY`를 받는다.
+
+성공 응답은 공통 응답 봉투와 `Cache-Control: no-store`를 사용한다. `dataBody`에는 `from`, `to`, `zone`(`Asia/Seoul`), 날짜 오름차순의 `days`가 담긴다. 각 `metricDate`에는 저장된 최신 스냅숏의 `asOf`(UTC 관측 제외 경계)가 담긴다. 날짜별 컷오프는 다를 수 있고, 집계가 끝나기 전에 저장된 날은 그 시점까지의 관측값일 수 있다.
+
+- `receivedCount`는 이관률 분모, `handoffRequestedCount`는 분자다. `handoffRate`는 0~1이며 소수 넷째 자리로 반올림한다. 집계 행이 있으면 접수 0건일 때 비율은 `null`이며, 접수는 있고 이관이 0건이면 비율은 0이다.
+- `terminalCount`는 최초 종료 상태별 `resolvedCount + closedCount`다. `unconfirmedAiClosureCandidateCount`는 후보 건수다. `unconfirmedClosureCount`, `abandonedCount`, `automaticResolutionRate`, `recontactRate`는 미산출이므로 명시적으로 `null`이다.
+- 요청 기간의 모든 날짜를 담는다. 스냅숏이 없는 날은 `asOf`와 모든 지표가 `null`이다. 집계가 저장된 빈 날은 `asOf`와 건수 0으로 나타낸다. 조회는 저장된 스냅숏만 읽는다.
+
+잘못된 기간은 400 `SUPPORT_124`, 날짜 형식·지원하지 않는 그룹은 400 `SUPPORT_198`, 필수 파라미터 누락은 400 `SUPPORT_199`다. 인증 실패는 401, 권한 부족은 403, 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
 
 ### AI 비용 집계 원천
 

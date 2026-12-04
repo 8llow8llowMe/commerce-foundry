@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence.rep
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationDailyMetricsEntity;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -11,6 +12,8 @@ import org.springframework.data.repository.Repository;
 public interface ConversationDailyMetricsRepository extends Repository<ConversationDailyMetricsEntity, LocalDate> {
 
     Optional<ConversationDailyMetricsEntity> findById(LocalDate date);
+
+    List<ConversationDailyMetricsEntity> findByMetricDateGreaterThanEqualAndMetricDateLessThan(LocalDate from, LocalDate to);
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""

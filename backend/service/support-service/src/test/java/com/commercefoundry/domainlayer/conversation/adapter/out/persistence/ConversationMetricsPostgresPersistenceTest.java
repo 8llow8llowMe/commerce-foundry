@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationMetricsInternalPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationDailyMetricsRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
@@ -54,6 +56,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class,
     ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
+    ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class})
 class ConversationMetricsPostgresPersistenceTest {
 
@@ -75,6 +78,7 @@ class ConversationMetricsPostgresPersistenceTest {
     @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
     @Autowired JdbcTemplate jdbc;
     @Autowired ConversationMetricsInternalFacade internalMetrics;
+    @Autowired ConversationMetricsAdminFacade adminMetrics;
 
     @AfterEach
     void clearFixtures() {
@@ -176,6 +180,49 @@ class ConversationMetricsPostgresPersistenceTest {
     void rejectsEmptyOrReversedQueryWindows() {
         assertThatIllegalArgumentException().isThrownBy(() -> metrics.read(FROM, FROM, AS_OF));
         assertThatIllegalArgumentException().isThrownBy(() -> metrics.read(TO, FROM, AS_OF));
+    }
+
+    @Test
+    void adminReadsTheLatestPersistedSnapshotsInsideTheHalfOpenDateRange() {
+        LocalDate missingDay = METRIC_DATE.plusDays(1);
+        LocalDate emptyDay = METRIC_DATE.plusDays(2);
+        LocalDate upperBound = METRIC_DATE.plusDays(3);
+        Instant cutoff = AS_OF.plus(4, ChronoUnit.DAYS);
+
+        dailyMetrics.rebuild(upperBound, cutoff);
+        dailyMetrics.rebuild(emptyDay, cutoff);
+        dailyMetrics.rebuild(METRIC_DATE.minusDays(1), cutoff);
+        dailyMetrics.rebuild(METRIC_DATE, AS_OF);
+        conversations(1, 2);
+        message(1, 1, "CUSTOMER", SEOUL_MIDNIGHT);
+        handoff(11, 1, AS_OF);
+        dailyMetrics.rebuild(METRIC_DATE, cutoff.minusSeconds(1));
+        // 원천에는 새 접수가 생겼지만 아직 재집계하지 않았으므로 저장 스냅숏에는 반영되지 않는다.
+        message(2, 1, "CUSTOMER", FROM);
+
+        var report = adminMetrics.readDaily(METRIC_DATE, upperBound);
+
+        assertThat(report.zone()).isEqualTo("Asia/Seoul");
+        assertThat(report.days()).hasSize(3);
+        assertThat(report.days().get(0)).satisfies(day -> {
+            assertThat(day.metricDate()).isEqualTo(METRIC_DATE);
+            assertThat(day.asOf()).isEqualTo(cutoff.minusSeconds(1));
+            assertThat(day.receivedCount()).isEqualTo(1);
+            assertThat(day.handoffRequestedCount()).isEqualTo(1);
+            assertThat(day.handoffRate()).isEqualByComparingTo("1.0000");
+        });
+        assertThat(report.days().get(1)).satisfies(day -> {
+            assertThat(day.metricDate()).isEqualTo(missingDay);
+            assertThat(day.asOf()).isNull();
+            assertThat(day.receivedCount()).isNull();
+        });
+        assertThat(report.days().get(2)).satisfies(day -> {
+            assertThat(day.metricDate()).isEqualTo(emptyDay);
+            assertThat(day.asOf()).isEqualTo(cutoff);
+            assertThat(day.receivedCount()).isZero();
+            assertThat(day.handoffRate()).isNull();
+        });
+        assertThat(dailyMetricsRepository.findById(missingDay)).isEmpty();
     }
 
     @Test
