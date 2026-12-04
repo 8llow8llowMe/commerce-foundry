@@ -8,8 +8,10 @@ import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPor
 import com.commercefoundry.domainlayer.job.application.port.out.query.JobSummaryQueryResult;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.security.principal.AdminPermission;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -43,7 +45,7 @@ public class JobQueryProcessor {
 
     public Page<JobSummaryInfo> search(JobAdminSearchCommand command, long adminMemberId, Set<AdminPermission> permissions) {
         JobStatus status = command.status() == null ? null : command.status().toJobStatus();
-        Set<String> types = jobHandlerProcessor.readableTypes(permissions);
+        Set<String> types = readableTypes(permissions);
         if (command.type() != null) {
             types = types.contains(command.type()) ? Set.of(command.type()) : Set.of();
         }
@@ -60,9 +62,20 @@ public class JobQueryProcessor {
     /** 요청자 범위나 조회 권한에 들지 않는 작업은 존재하지 않는 작업으로 처리한다. */
     public JobSummaryInfo get(long jobId, long adminMemberId, Set<AdminPermission> permissions) {
         return jobRepositoryPort.findVisibleSummary(jobId, adminMemberId)
-            .filter(job -> jobHandlerProcessor.readableTypes(permissions).contains(job.type()))
+            .filter(job -> readableTypes(permissions).contains(job.type()))
             .map(this::toInfo)
             .orElseThrow(() -> new JobException(JobErrorCode.NOT_FOUND_JOB));
+    }
+
+    private Set<String> readableTypes(Set<AdminPermission> permissions) {
+        Set<String> types = jobHandlerProcessor.readableTypes(permissions);
+        if (permissions.contains(AdminPermission.INVENTORY_READ)
+            && jobHandlerProcessor.find(JobRequesterAccess.REORDER_EXPLANATION).isEmpty()) {
+            // 실행을 닫아도 이미 발급된 영수증과 요청자 완료 알림에서 작업을 조회할 수 있다.
+            types = new HashSet<>(types);
+            types.add(JobRequesterAccess.REORDER_EXPLANATION);
+        }
+        return types;
     }
 
     /** 가시성과 종류별 권한을 확인한 {@link #get} 결과로만 상세의 성공 결과를 읽는다. */
@@ -79,7 +92,7 @@ public class JobQueryProcessor {
         return new JobSummaryInfo(
             job.jobId(),
             job.type(),
-            handler.map(JobHandler::displayName).orElse(job.type()),
+            handler.map(JobHandler::displayName).orElseGet(() -> fallbackDisplayName(job.type())),
             job.status(),
             job.progressPercent(),
             job.progressMessage(),
@@ -88,6 +101,10 @@ public class JobQueryProcessor {
             job.requestedAt(),
             job.finishedAt()
         );
+    }
+
+    private static String fallbackDisplayName(String type) {
+        return JobRequesterAccess.REORDER_EXPLANATION.equals(type) ? "재주문 추천 설명" : type;
     }
 
     /** 운영자가 알아야 할 것 하나. 끝난 성공 · 취소에는 없다. */

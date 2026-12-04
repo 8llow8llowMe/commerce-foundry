@@ -8,6 +8,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class StockReorderAuditProcessor {
 
+    public void explanationRequested(long actorMemberId, long skuId, boolean succeeded) {
+        AdminAuditLog.write(StockReorderAuditAction.STOCK_REORDER_EXPLANATION_REQUEST.name(), actorMemberId, AdminAuditLog.target("sku", skuId), succeeded);
+    }
+
     public void settingSet(long actorMemberId, long skuId, boolean succeeded) {
         AdminAuditLog.write(StockReorderAuditAction.STOCK_REORDER_SETTING_SET.name(), actorMemberId, AdminAuditLog.target("sku", skuId), succeeded);
     }
