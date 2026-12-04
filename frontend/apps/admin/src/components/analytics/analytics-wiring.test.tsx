@@ -254,7 +254,9 @@ describe('PeriodPicker', () => {
 
     await typeDate(to, '2026-11-25');
     await click(buttonNamed('조회'));
-    expect(push).toHaveBeenCalledWith('/analytics?from=2026-11-20&to=2026-11-25');
+    expect(push).toHaveBeenCalledWith('/analytics?from=2026-11-20&to=2026-11-25', {
+      scroll: false,
+    });
   });
 
   it('빠른 선택은 그 기간의 주소로 간다', async () => {
@@ -267,6 +269,66 @@ describe('PeriodPicker', () => {
       '/analytics?from=2026-10-31&to=2026-11-29',
       '/analytics?from=2026-10-01&to=2026-10-31',
     ]);
+  });
+
+  it('현재 기간을 다시 선택하면 잘못된 입력을 되돌리고 날짜 안내와 초점을 유지한다', async () => {
+    loads.loadTopProducts.mockResolvedValue(top('42'));
+    await render(page(A));
+    const [from, to] = dateInputs() as [HTMLInputElement, HTMLInputElement];
+    const hintId = from.getAttribute('aria-describedby')!;
+    expect(document.getElementById(hintId)?.textContent).toContain('한국 날짜');
+    await typeDate(to, '2026-11-10');
+    await typeDate(from, '2026-11-20');
+    await click(buttonNamed('조회'));
+    expect(text()).toContain(PERIOD_ERROR_TEXT.inverted);
+    expect(to.getAttribute('aria-describedby')?.split(' ')).toHaveLength(2);
+
+    const activeRange = buttonNamed('이번 달');
+    activeRange.focus();
+    await click(activeRange);
+    expect(document.activeElement).toBe(activeRange);
+    expect(from.value).toBe(A.from);
+    expect(to.value).toBe(A.to);
+    expect(to.getAttribute('aria-describedby')).toBe(hintId);
+    expect(text()).not.toContain(PERIOD_ERROR_TEXT.inverted);
+    expect(push).toHaveBeenCalledWith('/analytics?from=2026-11-01&to=2026-11-29', {
+      scroll: false,
+    });
+  });
+
+  it('다른 기간이 적용되기 전에 현재 기간을 고르면 마지막 선택도 주소로 보낸다', async () => {
+    await render(<PeriodPicker period={A} today={TODAY} />);
+    await click(buttonNamed('최근 7일'));
+    await click(buttonNamed('이번 달'));
+    expect(push.mock.calls).toEqual([
+      ['/analytics?from=2026-11-23&to=2026-11-29', { scroll: false }],
+      ['/analytics?from=2026-11-01&to=2026-11-29', { scroll: false }],
+    ]);
+  });
+
+  it('적용 기간 변경과 이전 주소 복원에도 같은 기간 컨트롤에 초점이 남는다', async () => {
+    loads.loadTopProducts.mockResolvedValue(top('42'));
+    await render(page(A));
+    const preset = buttonNamed('최근 7일');
+    preset.focus();
+    await click(preset);
+    expect(push).toHaveBeenCalledWith('/analytics?from=2026-11-23&to=2026-11-29', {
+      scroll: false,
+    });
+    await render(page(B));
+    expect(document.activeElement).toBe(preset);
+    expect(preset.getAttribute('aria-pressed')).toBe('true');
+    expect(dateInputs().map(({ value }) => value)).toEqual([B.from, B.to]);
+    expect(
+      container.querySelector('section[aria-label="기간"] [role="status"]')?.textContent,
+    ).toContain('2026년 11월 23일');
+
+    const [from] = dateInputs() as [HTMLInputElement];
+    from.focus();
+    await render(page(A));
+    expect(document.activeElement).toBe(from);
+    expect(preset.getAttribute('aria-pressed')).toBe('false');
+    expect(dateInputs().map(({ value }) => value)).toEqual([A.from, A.to]);
   });
 
   it('같은 기간에 맞는 빠른 선택은 모두 눌림이다(7일의 이번 달 = 최근 7일)', async () => {

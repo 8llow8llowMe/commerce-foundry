@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { AccessNotice } from '@/components/AccessNotice';
 import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { loadDailyViews, loadTopProducts, type AnalyticsLoad } from '@/lib/analytics/load';
-import { analyticsHref, PERIOD_REJECTED_TEXT, type Period } from '@/lib/analytics/period';
+import { PERIOD_REJECTED_TEXT, type Period } from '@/lib/analytics/period';
 import {
   failedNameIds,
   loadProductNames,
@@ -183,7 +183,7 @@ export function VisitAnalytics({
               {ADJUSTED_TEXT}
             </p>
           )}
-          <PeriodPicker key={analyticsHref(period)} period={period} today={today} />
+          <PeriodPicker period={period} today={today} />
 
           {!currentRanking && <p className="text-sm text-muted-fg">불러오는 중…</p>}
           {currentRanking?.kind === 'invalidPeriod' && (
