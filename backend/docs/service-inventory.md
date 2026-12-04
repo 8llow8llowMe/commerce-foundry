@@ -385,6 +385,12 @@ operations-service `storenavigation`은 배포당 하나의 이중 언어 상단
 (`STORE_NAVIGATION_ALLOWED_EXTERNAL_HOSTS`, 기본 빈 목록 = 외부 링크 거부, 비밀 아님)는 푸터 허용 목록과 별개다.
 테이블 3개(PR-A #772) + 항목 컬럼 4개·check 2개(PR-B)·운영 DDL·FE #602 헤더 매핑은 [store-navigation-guide.md](store-navigation-guide.md)를 따른다. 새 Vault 비밀은 없다.
 
+## 스토어 테마 (#72)
+
+operations-service `storetheme`은 배포별 테마 프리셋, 초안, 불변 게시 이력과 공개 토큰을 소유한다.
+기존 스토어 공통 라우트를 사용한다. 미게시 상태는 빈 토큰으로 브랜드 CSS를 유지한다.
+API 및 스키마 적용은 [스토어 테마 가이드](store-theme-guide.md)를 따른다.
+
 ## 스토어 브랜드 이미지 (#598)
 
 operations-service `storebrand`는 배포별 기본·어두운 배경용 로고, 사이트 아이콘의 검증·등록과 초안·게시·복구를 소유한다.

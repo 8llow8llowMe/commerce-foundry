@@ -86,6 +86,12 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/store/navigation/revisions", AdminAuthority.SETTINGS_READ),
         Map.entry("PUT /api/v1/admin/store/navigation", AdminAuthority.SETTINGS_MANAGE),
         Map.entry("POST /api/v1/admin/store/navigation/publication", AdminAuthority.SETTINGS_MANAGE),
+        // 테마 초안·게시
+        Map.entry("GET /api/v1/admin/store/theme", AdminAuthority.SETTINGS_READ),
+        Map.entry("GET /api/v1/admin/store/theme/history", AdminAuthority.SETTINGS_READ),
+        Map.entry("PUT /api/v1/admin/store/theme", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("POST /api/v1/admin/store/theme/publication", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("POST /api/v1/admin/store/theme/history/{revision}/restoration", AdminAuthority.SETTINGS_MANAGE),
         // 스토어 브랜드 이미지
         Map.entry("GET /api/v1/admin/store/brand-assets", AdminAuthority.SETTINGS_READ),
         Map.entry("GET /api/v1/admin/store/brand-assets/publications", AdminAuthority.SETTINGS_READ),

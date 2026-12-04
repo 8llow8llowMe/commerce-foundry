@@ -40,6 +40,7 @@ import com.commercefoundry.domainlayer.storenavigation.adapter.in.admin.presente
 import com.commercefoundry.domainlayer.storenavigation.application.command.StoreNavigationCommands;
 import com.commercefoundry.domainlayer.storenavigation.application.service.StoreNavigationAdminFacade;
 import com.commercefoundry.domainlayer.storenavigation.application.service.processor.StoreNavigationProcessor;
+import com.commercefoundry.domainlayer.storetheme.adapter.in.admin.controller.StoreThemeAdminController;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.audit.AdminAudited;
 import java.time.LocalDate;
@@ -61,12 +62,12 @@ class OperationsAdminAuditProcessorTest {
     void enumMatchesOnlyMigratedControllersNotAllOperationsActions() {
         var declared = Stream.of(StoreProfileAdminController.class, LegalDocumentAdminController.class, CustomerCareGuideAdminController.class, StoreFooterAdminController.class,
                 StoreNavigationAdminController.class, BrandAssetAdminController.class, LegalDraftGenerationAdminController.class,
-                SettlementReconcileAdminController.class)
+                SettlementReconcileAdminController.class, StoreThemeAdminController.class)
             .flatMap(type -> Arrays.stream(type.getDeclaredMethods()))
             .filter(method -> method.isAnnotationPresent(AdminAudited.class))
             .map(method -> method.getAnnotation(AdminAudited.class).action()).toList();
         assertThat(declared).containsExactlyInAnyOrderElementsOf(Arrays.stream(OperationsAdminAuditAction.values()).map(Enum::name).toList());
-        assertThat(declared).hasSize(16).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
+        assertThat(declared).hasSize(19).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
     }
 
     @ParameterizedTest
