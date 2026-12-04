@@ -1,7 +1,7 @@
 import { isSocialProvider } from '@cf/api-client';
 import { NextResponse, type NextRequest } from 'next/server';
 import { previewFramePolicy, parseOrigin } from '@/lib/display/preview';
-import { adminOrigin } from '@/lib/env';
+import { adminOrigin, siteUrl } from '@/lib/env';
 import { setFramePolicy } from '@/lib/frame-policy';
 import { localeRouting } from '@/lib/i18n/config';
 import { routeRequest } from '@/lib/i18n/routing';
@@ -34,7 +34,7 @@ export function proxy(request: NextRequest) {
   const oauthCallback = isOAuthCallback(pathname);
   // 앞단 프록시 · 로드밸런서 뒤에서는 원래 호스트가 x-forwarded-host 에 있다. 언어 선택에만 쓴다
   const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-  const decision = routeRequest(localeRouting, host, pathname, search);
+  const decision = routeRequest(localeRouting, siteUrl, host, pathname, search);
 
   if (decision.type === 'redirect') {
     // 콜백 주소에는 일회용 쿼리가 있어 임시 이동(307)한다. 일반 경로는 영구 이동(308)한다.

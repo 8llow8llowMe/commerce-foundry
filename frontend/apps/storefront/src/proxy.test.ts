@@ -28,12 +28,15 @@ describe('proxy — iframe 허용 범위(클릭재킹, #345)', () => {
     },
   );
 
-  it.each(['/api/v1/products', '/_next/static/a.js', '/favicon.ico'])(
-    '%s 는 화면이 아니라 proxy 를 타지 않는다',
-    (url) => {
-      expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
-    },
-  );
+  it.each([
+    '/api/v1/products',
+    '/_next/static/a.js',
+    '/favicon.ico',
+    '/sitemap.xml',
+    '/robots.txt',
+  ])('%s 는 화면이 아니라 proxy 를 타지 않는다', (url) => {
+    expect(unstable_doesMiddlewareMatch({ config, url })).toBe(false);
+  });
 });
 
 describe('proxy — OAuth 콜백 응답 보호', () => {
