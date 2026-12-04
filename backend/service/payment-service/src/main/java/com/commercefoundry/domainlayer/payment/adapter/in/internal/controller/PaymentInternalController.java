@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.request.PaymentCancelExternalRefundRequest;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.request.PaymentCancelRequest;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.request.PaymentCancelVoidRequest;
+import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.request.PaymentManualNoRefundRequest;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelExternalRefundResponse;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelResponse;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelVoidResponse;
@@ -13,6 +14,7 @@ import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancel
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationVoidUseCase;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentValidationMessage;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentInternalUseCase;
+import com.commercefoundry.domainlayer.payment.application.port.in.PaymentManualNoRefundUseCase;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.Valid;
@@ -44,6 +46,7 @@ public class PaymentInternalController {
     private final PaymentCancellationUseCase paymentCancellationUseCase;
     private final PaymentCancellationVoidUseCase paymentCancellationVoidUseCase;
     private final PaymentCancellationExternalRefundUseCase paymentCancellationExternalRefundUseCase;
+    private final PaymentManualNoRefundUseCase paymentManualNoRefundUseCase;
 
     @PreAuthorize("hasAuthority('SERVICE_order-service')")
     @PostMapping("/{paymentId}/cancellations")
@@ -86,6 +89,18 @@ public class PaymentInternalController {
     ) {
         return ResponseEntity.ok(Response.success(paymentCancellationExternalRefundUseCase.recordExternalRefund(
             paymentId, request.orderId(), claimId, request.amount(), request.currency(), request.channelValue())));
+    }
+
+    /** order-service는 대표 인가 뒤 실제 행위자와 결제사 화면의 확인 근거를 전달한다. */
+    @PreAuthorize("hasAuthority('SERVICE_order-service')")
+    @PostMapping("/{paymentId}/cancellations/{claimId}/manual-no-refund")
+    public ResponseEntity<Response<PaymentCancelVoidResponse>> sealManualNoRefund(
+        @PathVariable @Positive(message = PaymentValidationMessage.PAYMENT_ID_POSITIVE) long paymentId,
+        @PathVariable @Positive(message = PaymentValidationMessage.CLAIM_ID_POSITIVE) long claimId,
+        @Valid @RequestBody PaymentManualNoRefundRequest request
+    ) {
+        return ResponseEntity.ok(Response.success(paymentManualNoRefundUseCase.seal(paymentId, request.orderId(), claimId, request.amount(),
+            request.currency(), request.actorId(), request.sourceValue(), request.memo())));
     }
 
     @PreAuthorize("hasAuthority('SERVICE_order-service')")

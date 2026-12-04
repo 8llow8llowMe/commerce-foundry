@@ -79,6 +79,11 @@ public record PaymentCancelVoidInfo(
         /** 이 claimId 행이 판정 규칙이 모르는 상태다 — 닫힌 쪽(미확정)으로 답한다. */
         CLAIM_STATE_UNSUPPORTED,
         /** PG 조회 사이에 원장이 바뀌었다 — 봉인하지 않았다. 다시 부르면 새로 판정한다. */
-        LEDGER_CHANGED
+        LEDGER_CHANGED,
+        MANUAL_CONFIRMATION,
+        PG_CHECK_SUPPORTED,
+        LOCAL_LEDGER_MISMATCH,
+        OTHER_CANCEL_SETTLING,
+        AUTO_CANCEL_UNRESOLVED
     }
 }

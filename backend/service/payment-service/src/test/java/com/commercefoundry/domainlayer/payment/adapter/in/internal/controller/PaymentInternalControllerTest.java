@@ -11,12 +11,14 @@ import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelVoidResponse;
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo.Channel;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationExternalRefundUseCase;
+import com.commercefoundry.domainlayer.payment.application.port.in.PaymentManualNoRefundUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationVoidUseCase;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentErrorCode;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentException;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentInternalUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationUseCase;
+import com.commercefoundry.domainlayer.payment.domain.model.ManualNoRefundEvidence.Source;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -81,6 +83,9 @@ class PaymentInternalControllerTest {
     @MockitoBean
     private PaymentCancellationExternalRefundUseCase paymentCancellationExternalRefundUseCase;
 
+    @MockitoBean
+    private PaymentManualNoRefundUseCase paymentManualNoRefundUseCase;
+
     private static final long ORDER_ID = 4611686018427387905L;
     private static final String VOID_BODY = "{\"orderId\":\"4611686018427387905\",\"amount\":10000,\"currency\":\"KRW\"}";
 
@@ -96,6 +101,66 @@ class PaymentInternalControllerTest {
             request.header(HttpHeaders.AUTHORIZATION, authorization);
         }
         return request.exchange();
+    }
+
+    @Nested
+    @DisplayName("수동 무환불 봉인 (#795)")
+    class ManualNoRefund {
+        private static final String BODY = """
+            {"orderId":"4611686018427387905","amount":10000,"currency":"KRW","actorId":"71","source":"PG_CONSOLE","memo":"환불 내역 없음"}
+            """;
+
+        private MvcTestResult request(String authorization, String body) {
+            var request = mvc.post().uri("/internal/v1/payments/" + PAYMENT_ID + "/cancellations/42/manual-no-refund")
+                .contentType(MediaType.APPLICATION_JSON).content(body);
+            if (authorization != null) {
+                request.header(HttpHeaders.AUTHORIZATION, authorization);
+            }
+            return request.exchange();
+        }
+
+        @Test
+        void orderServicePassesEvidenceWithoutEchoingIt() throws Exception {
+            given(paymentManualNoRefundUseCase.seal(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, 71, Source.PG_CONSOLE, "환불 내역 없음"))
+                .willReturn(PaymentCancelVoidResponse.builder().paymentId(Long.toString(PAYMENT_ID)).claimId("42")
+                    .outcome("NO_REFUND_CONFIRMED").reason("MANUAL_CONFIRMATION").sealed(true).build());
+            MvcTestResult result = request(TestServiceTokens.bearer(ORDER_SERVICE, SELF), BODY);
+            assertThat(result).hasStatusOk();
+            assertThat(result).bodyJson().extractingPath("$.dataBody.reason").isEqualTo("MANUAL_CONFIRMATION");
+            assertThat(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
+                .doesNotContain("actorId", "PG_CONSOLE", "환불 내역 없음");
+        }
+
+        @Test
+        void onlyOrderServiceWithPaymentAudienceCanInvokeCommand() {
+            SecurityEnvelopeAssertions.assertEnvelope(request(null, BODY).getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+            SecurityEnvelopeAssertions.assertEnvelope(request(TestServiceTokens.bearer(ORDER_SERVICE, "delivery-service"), BODY).getResponse(),
+                SecurityErrorCode.SERVICE_UNAUTHORIZED);
+            SecurityEnvelopeAssertions.assertEnvelope(request(TestServiceTokens.bearer("delivery-service", SELF), BODY).getResponse(),
+                SecurityErrorCode.FORBIDDEN);
+            String member = "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.OWNER).tokenValue();
+            SecurityEnvelopeAssertions.assertEnvelope(request(member, BODY).getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+            verifyNoInteractions(paymentManualNoRefundUseCase);
+        }
+
+        @Test
+        void fractionalIdentityOrAmountAndNonTextMemoFailBeforeUseCase() {
+            for (String body : java.util.List.of(BODY.replace("\"71\"", "71.9"), BODY.replace(":10000,", ":10000.9,"),
+                BODY.replace("\"4611686018427387905\"", "4611686018427387905.1"), BODY.replace("\"환불 내역 없음\"", "42"))) {
+                assertThat(request(TestServiceTokens.bearer(ORDER_SERVICE, SELF), body)).hasStatus(HttpStatus.BAD_REQUEST);
+            }
+            verifyNoInteractions(paymentManualNoRefundUseCase);
+        }
+
+        @Test
+        void missingActorUnknownSourceAndForbiddenMemoFailBeforeUseCase() {
+            for (String body : java.util.List.of(BODY.replace("\"71\"", "0"), BODY.replace("PG_CONSOLE", "UNKNOWN"),
+                BODY.replace("환불 내역 없음", " "), BODY.replace("환불 내역 없음", "금지\\n문자"),
+                BODY.replace("환불 내역 없음", "가".repeat(201)))) {
+                assertThat(request(TestServiceTokens.bearer(ORDER_SERVICE, SELF), body)).hasStatus(HttpStatus.BAD_REQUEST);
+            }
+            verifyNoInteractions(paymentManualNoRefundUseCase);
+        }
     }
 
     @Nested

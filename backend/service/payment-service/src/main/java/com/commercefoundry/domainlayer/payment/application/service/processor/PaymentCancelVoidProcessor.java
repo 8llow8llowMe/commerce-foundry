@@ -53,6 +53,15 @@ public class PaymentCancelVoidProcessor {
      */
     @Transactional
     public Inspection inspect(long paymentId, long orderId, long claimId, Money amount) {
+        LockedLedger snapshot = lockLedger(paymentId, orderId, claimId, amount);
+        Inspection inspection = inspectLocal(snapshot, claimId, amount, PaymentCancelLedger.of(snapshot.entries(), amount.currency()));
+        if (inspection instanceof Candidate candidate && !snapshot.payment().supportsPgRetentionInquiry()) {
+            return new Decided(candidate.unconfirmedBy(RetentionOutcome.UNSUPPORTED));
+        }
+        return inspection;
+    }
+
+    LockedLedger lockLedger(long paymentId, long orderId, long claimId, Money amount) {
         Payment payment = cancelPort.lockPayment(paymentId).orElseThrow(() -> new PaymentException(PaymentErrorCode.NOT_FOUND_PAYMENT));
         if (payment.orderId() != orderId) {
             throw new PaymentException(PaymentErrorCode.CANCELLATION_KEY_REUSED);
@@ -67,8 +76,13 @@ public class PaymentCancelVoidProcessor {
         if (existing != null && !sameClaim(existing, paymentId, amount)) {
             throw new PaymentException(PaymentErrorCode.CANCELLATION_KEY_REUSED);
         }
-        List<PaymentCancel> all = cancelPort.findByPaymentId(paymentId);
-        PaymentCancelLedger ledger = PaymentCancelLedger.of(all, payment.amount().currency());
+        return new LockedLedger(payment, existing, cancelPort.findByPaymentId(paymentId));
+    }
+
+    Inspection inspectLocal(LockedLedger snapshot, long claimId, Money amount, PaymentCancelLedger ledger) {
+        Payment payment = snapshot.payment();
+        long paymentId = payment.id();
+        PaymentCancel existing = snapshot.claim();
         Money retained = ledger.retained(payment.amount());
         boolean sealed = sealed(existing);
         if (!SUPPORTED.contains(payment.status())) {
@@ -81,14 +95,11 @@ public class PaymentCancelVoidProcessor {
         if (!isCandidate(reason)) {
             return unconfirmed(payment, claimId, reason, retained, sealed);
         }
-        if (hasOtherPending(all, claimId)) {
+        if (hasOtherPending(snapshot.entries(), claimId)) {
             return unconfirmed(payment, claimId, Reason.OTHER_CANCEL_PENDING, retained, sealed);
         }
         if (amount.isGreaterThan(retained)) {
             return unconfirmed(payment, claimId, Reason.RETAINED_SHORT, retained, sealed);
-        }
-        if (!payment.supportsPgRetentionInquiry()) {
-            return unconfirmed(payment, claimId, Reason.PG_CHECK_UNSUPPORTED, retained, sealed);
         }
         return new Candidate(payment, claimId, amount, existing == null ? null : existing.status(), ledger, reason);
     }
@@ -166,6 +177,8 @@ public class PaymentCancelVoidProcessor {
     private static Decided unconfirmed(Payment payment, long claimId, Reason reason, Money retained, boolean sealed) {
         return new Decided(PaymentCancelVoidInfo.unconfirmed(payment.id(), claimId, reason, payment.status(), retained, sealed));
     }
+
+    record LockedLedger(Payment payment, PaymentCancel claim, List<PaymentCancel> entries) { }
 
     /** {@link #inspect} 의 결과 — 이미 정해진 판정이거나, PG 잔액 대조가 필요한 후보다. */
     public sealed interface Inspection permits Decided, Candidate { }
