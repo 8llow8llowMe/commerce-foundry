@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
@@ -73,9 +74,14 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     }
 
     private MessageAppendInfo writeCustomerMessage(long conversationId, Long memberId, String guestToken, String key, String content) {
-        MessageAppendInfo write = memberId != null ? messages.appendTrackedForMember(conversationId, memberId, key, content)
-            : messages.appendTrackedForGuest(conversationId, guests.resolveForUpdate(guestToken), key, content);
+        GuestSessionIdentity guest = memberId == null ? guests.resolveForUpdate(guestToken) : null;
+        MessageAppendInfo write = guest == null ? messages.appendTrackedForMember(conversationId, memberId, key, content)
+            : messages.appendTrackedForGuest(conversationId, guest, key, content);
         streams.publishAfterCommit(ConversationStreamProcessor.messageCreated(write.message()));
+        if (write.inserted()) {
+            handoffs.requestForInquiry(memberId, guest, write.message())
+                .ifPresent(conversation -> streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(conversation)));
+        }
         return write;
     }
 
