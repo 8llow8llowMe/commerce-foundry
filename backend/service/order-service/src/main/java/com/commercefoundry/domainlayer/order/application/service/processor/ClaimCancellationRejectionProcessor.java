@@ -2,12 +2,14 @@ package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.OrderStatusHistoryQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimAdminRecoveryPolicy;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimDecisionHistory.Kind;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
@@ -41,6 +43,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @RequiredArgsConstructor
 public class ClaimCancellationRejectionProcessor {
+    private final ClaimDecisionHistoryPort decisionHistory;
 
     private final ClaimRepositoryPort claimRepositoryPort;
     private final OrderRepositoryPort orderRepositoryPort;
@@ -88,6 +91,7 @@ public class ClaimCancellationRejectionProcessor {
         Order restored;
         try {
             saved = claimRepositoryPort.update(rejected);
+            decisionHistory.append(saved, Kind.CANCELLATION_REJECTION);
             restored = order.rejectCancellation(restoreTo);
             orderRepositoryPort.saveStatusChange(restored,
                 OrderStatusHistory.changedByAdmin(snowflakeIdGenerator.generateId(), order, restored, adminId, reason));

@@ -87,6 +87,7 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             run(source, "ddl/manual-refund-reconciliation.sql");
             run(source, "ddl/cart-abandonment-state.sql");
             run(source, "ddl/cart-abandonment-checkout-invalidation.sql");
+            run(source, "ddl/claim-decision.sql");
             jdbc.execute("create database fresh");
             run(new DriverManagerDataSource(database.getJdbcUrl().replace("/" + database.getDatabaseName(), "/fresh"), database.getUsername(),
                 database.getPassword()), "ddl/order-schema.sql");
@@ -112,19 +113,19 @@ class ClaimCancellationSchemaUpgradePostgresTest {
         return jdbc.queryForList("""
             select 'column' as kind, table_name || '.' || column_name as name,
                    data_type || coalesce('(' || character_maximum_length || ')', '') || ' ' || is_nullable || ' ' || coalesce(column_default, '') as definition
-              from information_schema.columns where table_schema = 'orders' and table_name in ('claim', 'claim_item')
+              from information_schema.columns where table_schema = 'orders' and table_name in ('claim', 'claim_item', 'claim_decision')
             union all
             select 'constraint', rel.relname || '.' || con.conname, pg_get_constraintdef(con.oid)
               from pg_constraint con join pg_class rel on rel.oid = con.conrelid join pg_namespace ns on ns.oid = rel.relnamespace
-             where ns.nspname = 'orders' and rel.relname in ('claim', 'claim_item')
+             where ns.nspname = 'orders' and rel.relname in ('claim', 'claim_item', 'claim_decision')
             union all
-            select 'index', tablename || '.' || indexname, indexdef from pg_indexes where schemaname = 'orders' and tablename in ('claim', 'claim_item')
+            select 'index', tablename || '.' || indexname, indexdef from pg_indexes where schemaname = 'orders' and tablename in ('claim', 'claim_item', 'claim_decision')
             union all
             select 'comment', c.table_name || '.' || c.column_name, col_description(('orders.' || c.table_name)::regclass, c.ordinal_position)
-              from information_schema.columns c where c.table_schema = 'orders' and c.table_name in ('claim', 'claim_item')
+              from information_schema.columns c where c.table_schema = 'orders' and c.table_name in ('claim', 'claim_item', 'claim_decision')
             union all
             select 'comment', relname, obj_description(oid, 'pg_class') from pg_class
-             where relnamespace = 'orders'::regnamespace and relname in ('claim', 'claim_item')
+             where relnamespace = 'orders'::regnamespace and relname in ('claim', 'claim_item', 'claim_decision')
             order by 1, 2
             """);
     }
@@ -132,6 +133,7 @@ class ClaimCancellationSchemaUpgradePostgresTest {
     @Test
     void upgradedClaimTablesMatchFreshSnapshotAndPreserveLegacyReturn() {
         assertThat(shape(jdbc)).isEqualTo(shape(fresh()));
+        assertThat(jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, LEGACY_CLAIM_ID)).isZero();
         assertThat(jdbc.queryForMap("select type, status, attempt_count, payment_id, next_attempt_at, failure_code from orders.claim where id = ?",
             LEGACY_CLAIM_ID)).containsEntry("type", "RETURN").containsEntry("status", "REQUESTED").containsEntry("attempt_count", 0)
             .containsEntry("payment_id", null).containsEntry("next_attempt_at", null).containsEntry("failure_code", null);

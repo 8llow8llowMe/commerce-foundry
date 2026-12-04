@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
@@ -56,7 +57,7 @@ class ClaimAdminRecoveryProcessorTest {
     }
 
     private ClaimAdminRecoveryProcessor processor(boolean enabled) {
-        return new ClaimAdminRecoveryProcessor(claims, orders, new SnowflakeIdGenerator(1, 3), properties(enabled), clock);
+        return new ClaimAdminRecoveryProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, new SnowflakeIdGenerator(1, 3), properties(enabled), clock);
     }
 
     private Order storedOrder(OrderStatus status) {

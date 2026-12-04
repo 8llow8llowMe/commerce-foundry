@@ -1788,7 +1788,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 | API | 응답 | 검증/오류 |
 |-----|------|-----------|
 | `GET /api/v1/admin/claims?orderId=&type=&status=&page=0&size=20` | 200 `PageResponse<{claimId,orderId,type,status,expectedRefund,requestedAt}>` | page 0 이상 `ORDER_144`, size 1~100 `ORDER_145`, orderId 양수 `ORDER_141`, page×size가 JPA offset 한도 초과 `ORDER_167`, 타입·범위 오류 `ORDER_198` (400) |
-| `GET /api/v1/admin/claims/{claimId}` | 200 `{claimId,orderId,type,status,expectedRefund,requestedAt,items:[{orderItemId,quantity,reason}],recovery:{situation,nextAutomaticAttemptAt,retryable,refundConfirmable,completable,cancellationRejectable,lastDecision:{reason,decidedAt}\|null,version},returnApproval:{fault,restock,deduction,approvedAt}\|null,returnDecision:{approvable,rejectable,reason\|null,defaultFault,refundByFault:[{fault,amount}]}\|null}` | claimId 양수 `ORDER_166` (400), 없음 `ORDER_032` (404), 타입·범위 오류 `ORDER_198` (400) |
+| `GET /api/v1/admin/claims/{claimId}` | 200 `{claimId,orderId,type,status,expectedRefund,requestedAt,items:[{orderItemId,quantity,reason}],recovery:{situation,nextAutomaticAttemptAt,retryable,refundConfirmable,completable,cancellationRejectable,lastDecision:{reason,decidedAt}\|null,version},returnApproval:{fault,restock,deduction,approvedAt}\|null,returnDecision:{approvable,rejectable,reason\|null,defaultFault,refundByFault:[{fault,amount}]}\|null,decisionHistory:[{kind,reason,decidedAt}]}` | claimId 양수 `ORDER_166` (400), 없음 `ORDER_032` (404), 타입·범위 오류 `ORDER_198` (400) |
 | `POST /api/v1/admin/claims/{claimId}/retries` `{expectedVersion}` (#17 A2b) | 200 다시 읽은 상세(위와 같은 모양) | expectedVersion 없음 · 음수 `ORDER_169` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경 `ORDER_037` · 다시 시도할 수 없음(처리 완료 · 승인 전 · 거절된 반품 · 주문 상태 이상) `ORDER_038` · 자동 처리 중(lease 안) `ORDER_039` (409), 결제 취소 결과 미반영 `ORDER_036` · 재시도 스케줄러 꺼짐 `ORDER_040` (503) |
 | `POST /api/v1/admin/claims/{claimId}/refund-confirmation` `{expectedVersion,reason,channel}` (#17 A3 · #693) | 200 다시 읽은 상세(위와 같은 모양) + `refundConfirmation:{outcome,channel\|null}`(이 응답에만, 상세 조회 · 다른 동작은 null) | expectedVersion 없음 · 음수 `ORDER_169` · 사유 없음 · 공백 `ORDER_170` · 200자 초과 `ORDER_148` · 제어 문자 `ORDER_151` · channel 없음 · `PG`/`OFF_PG` 정확 일치가 아님 `ORDER_175` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 환불 실패가 아님 · 결과 미확인 · 막힘인데 다시 시도 기한 안 · 주문이 취소 요청 · 취소 완료(반품은 반품 요청)가 아님 · 취소 · 반품 정리 판정 불가 `ORDER_041` · 결제 기록에서 환불을 확인하지 못함(메시지가 묶음별 할 일을 안내, 가상계좌 · USD · 결제키 없는 결제 포함) `ORDER_062` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 기록 확인 불가(결제 쪽에는 기록됐을 수 있음 — 같은 동작을 다시) `ORDER_063` (503) |
 | `POST /api/v1/admin/claims/{claimId}/completion` `{expectedVersion,reason}` (#17 A3) | 200 다시 읽은 상세(위와 같은 모양) | 본문 검증은 위와 같다(`ORDER_169` · `170` · `148` · `151`, 400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경 `ORDER_037` · 종결 후보가 아님(복원 결과 미확인 · 주문 상태 이상 · 다른 상태) · 주문 전 수량 취소인데 주문이 취소 완료가 아님 `ORDER_041` (409) |
@@ -1881,7 +1881,10 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   네 플래그(`retryable` · `refundConfirmable` · `completable` · `cancellationRejectable`)는 보는 사람 권한과 무관하다 — FE 는 역할(대표 = ADMIN · OWNER)로 확정 · 종결 ·
   취소 거절 버튼을 한 번 더 거른다.
   `lastDecision` 은 마지막 확정 · 종결 · 거절의 사유 · 시각이고 결정자 아이디 · 직전 실패 코드는 내지 않는다. 결정이 없으면 null 이다.
-  클레임 결정 칸은 **마지막 결정만 남는다** — 확정 뒤 종결하면 확정 사유 · 결정자는 덮인다. 결정 누적 원장은 후속 #694 다.
+  상세 및 상세를 반환하는 처리 응답에 `decisionHistory` 배열을 추가한다(#694). 각 항목은 `kind`(`REFUND_CONFIRMATION`, `COMPLETION`,
+  `CANCELLATION_REJECTION`, `RETURN_REJECTION`), `reason`, UTC `decidedAt`이며 먼저 저장된 결정부터 반환한다.
+  `ORDER_READ` 범위는 기존 상세와 같다. 결정자 아이디와 원시 실패 코드는 내부 대사에만 쓴다.
+  기록이 없으면 `[]`를 반환한다. 배포 전 결정은 `recovery.lastDecision`에서 기존과 같이 확인할 수 있다.
 - **확정 · 종결의 멱등 · 경합 (#17 A3)** — 헤더 멱등 키는 쓰지 않는다. 같은 화면 버전으로 두 번 보내면(더블클릭 · 재전송) 첫 요청이 버전을 올리므로 두 번째는 409 `ORDER_037` 이다 —
   FE 는 상세를 다시 읽어 `status` · `lastDecision` 으로 이미 처리됐는지 본다. 스케줄러 · 늦은 환불 결과 · 다른 운영자와 겹치면 `@Version` 저장에서 이긴 한쪽만 커밋하고 진 쪽은 409
   `ORDER_037` 이다. 종결 실패 상태에는 자동 처리 lease 가 없어(다음 시각 없음) 다시 시도의 `ORDER_039` 검사는 하지 않는다.
@@ -1892,9 +1895,10 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   대조한다(`payment-guide.md` §8 "외부 확인 환불 기록 명령"의 대사). 503 `ORDER_063` 뒤 운영자가 다시 누르지 않아 남는 갈라짐은 지금 수동 대사로만 찾는다 — 주기 대사는
   후속 #910 이다. 감사 `CLAIM_REFUND_CONFIRM` 은 대상 `claim:{id}` 그대로이고 신고 · 원장 경로는 order 로그에만 남는다.
   같은 claimId 로 늦게 온 환불 성공은 이미 환불 이후 단계라 반영하지 않는다(복원 재진입 없음).
-  감사(`CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE`)에는 사유 원문을 넣지 않는다. 사유는 클레임 결정 칸(마지막 결정만)과, 확정이 주문을 취소 완료로 바꾼 경우의 주문 이력에만 남는다.
+  감사(`CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE`)에는 사유 원문을 넣지 않는다. 사유는 클레임의 마지막 결정 칸과 누적 이력(`claim_decision`, #694)에 남는다.
+  수동 확정으로 주문 상태가 바뀌면 주문 이력에도 사유를 남긴다.
   사유는 클레임 상세를 볼 수 있는 `ORDER_READ`(STAFF 포함)에게 보이므로 고객 개인정보 · 계좌번호를 적지 않는다.
-- **사유 검증 (#17 A3)** — 비었음은 도메인 `Claim.Decision`(`String#isBlank`)과 같은 기준이라 전각 공백(U+3000) · 줄 구분자(U+2028)처럼 유니코드 공백만인 사유도 400 `ORDER_170` 이다. `Character#isWhitespace` 가 공백으로 보지 않는 NBSP(U+00A0) · U+2007 · U+202F · 한글 채움 문자(U+3164 · U+115F)만인 사유는 지금 받는다 — 서버 · 도메인 · DB 기준이 같아 정합 문제는 없고, 막을지는 #694(결정 누적 이력)에서 함께 정한다.
+- **사유 검증 (#17 A3)** — 비었음은 도메인 `Claim.Decision`(`String#isBlank`)과 같은 기준이라 전각 공백(U+3000) · 줄 구분자(U+2028)처럼 유니코드 공백만인 사유도 400 `ORDER_170` 이다. `Character#isWhitespace` 가 공백으로 보지 않는 NBSP(U+00A0) · U+2007 · U+202F · 한글 채움 문자(U+3164 · U+115F)만인 사유는 지금 받는다 — 서버 · 도메인 · DB 기준이 같아 정합 문제는 없고, 결정 누적 이력(#694)에도 같은 입력 검증을 사용한다.
   이 본문만 다른 사유 입력보다 금지 문자를 넓혀 서식 문자(Cf, 예: U+200B) · 줄 · 문단 구분자(U+2028 · U+2029)를 섞으면 400 `ORDER_151` 이다.
 
 - 필터는 모두 선택적이고 함께 지정하면 AND다. 지원 값은 `type=RETURN|CANCELLATION`,

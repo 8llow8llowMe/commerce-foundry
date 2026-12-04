@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.order.application.exception.OrderExceptio
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo.Blocker;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo.FaultRefund;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo.ReturnDecision;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
@@ -78,7 +79,7 @@ class ClaimReturnDecisionProcessorTest {
     }
 
     private ClaimReturnDecisionProcessor processor(boolean retryEnabled) {
-        return new ClaimReturnDecisionProcessor(orders, claims, payments, new SnowflakeIdGenerator(1, 1), properties(retryEnabled),
+        return new ClaimReturnDecisionProcessor(mock(ClaimDecisionHistoryPort.class), orders, claims, payments, new SnowflakeIdGenerator(1, 1), properties(retryEnabled),
             Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

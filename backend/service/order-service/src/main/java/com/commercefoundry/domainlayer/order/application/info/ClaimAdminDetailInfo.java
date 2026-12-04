@@ -22,7 +22,7 @@ import lombok.RequiredArgsConstructor;
  */
 public record ClaimAdminDetailInfo(
     long claimId, long orderId, Claim.Type type, Claim.Status status, Money expectedRefund, Instant requestedAt, List<Line> items, Recovery recovery,
-    ReturnApproval returnApproval, ReturnDecision returnDecision
+    ReturnApproval returnApproval, ReturnDecision returnDecision, List<ClaimDecisionInfo> decisionHistory
 ) {
     /**
      * @param retryable 다시 시도 선점 조건(A2b)
@@ -33,7 +33,8 @@ public record ClaimAdminDetailInfo(
      * @param returnDecision 반품 결정 미리보기. 결정 대기 반품이 아니면 null 을 넘긴다
      */
     public static ClaimAdminDetailInfo from(
-        Claim claim, boolean retryable, boolean refundConfirmable, boolean completable, boolean cancellationRejectable, ReturnDecision returnDecision
+        Claim claim, boolean retryable, boolean refundConfirmable, boolean completable, boolean cancellationRejectable, ReturnDecision returnDecision,
+        List<ClaimDecisionInfo> decisionHistory
     ) {
         Claim.Decision decision = claim.decision();
         Claim.ReturnApproval approval = claim.approval();
@@ -41,7 +42,7 @@ public record ClaimAdminDetailInfo(
             claim.items().stream().map(item -> new Line(item.orderItemId(), item.quantity(), item.reason())).toList(),
             new Recovery(ClaimRecoverySituation.of(claim), claim.nextAttemptAt(), retryable, refundConfirmable, completable, cancellationRejectable,
                 decision == null ? null : new LastDecision(decision.reason(), decision.decidedAt()), claim.version()),
-            approval == null ? null : new ReturnApproval(approval.fault(), approval.restock(), approval.deduction(), approval.approvedAt()), returnDecision);
+            approval == null ? null : new ReturnApproval(approval.fault(), approval.restock(), approval.deduction(), approval.approvedAt()), returnDecision, decisionHistory);
     }
 
     public record Line(long orderItemId, int quantity, ClaimItem.Reason reason) {

@@ -48,11 +48,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 public abstract class ClaimAdminQueryContract {
     private static final AtomicLong IDS = new AtomicLong(4_611_686_018_430_000_000L);
     /**
-     * 결정 대기 반품 상세의 고정 쿼리 수 (#17 B2c) — 클레임 2(헤더 · 항목) + 주문 4. 주문이 반품 요청이면 같은 주문 클레임 목록 2 · 결제 기록 1 을 더 읽는다.
-     * 항목 수와 무관하다. 결정 대기 반품이 아닌 상세는 클레임 2 그대로다.
+     * 결정 대기 반품 상세의 고정 쿼리 수 (#17 B2c) — 클레임 2(헤더 · 항목) + 결정 이력 1 + 주문 4. 주문이 반품 요청이면 같은 주문 클레임 목록 2 · 결제 기록 1 을 더 읽는다.
+     * 항목 수와 무관하다. 결정 대기 반품이 아닌 상세는 클레임과 결정 이력 3이다.
      */
-    private static final int REQUESTED_RETURN_UNDECIDABLE_DETAIL_QUERIES = 6;
-    private static final int REQUESTED_RETURN_DETAIL_QUERIES = 9;
+    private static final int REQUESTED_RETURN_UNDECIDABLE_DETAIL_QUERIES = 7;
+    private static final int REQUESTED_RETURN_DETAIL_QUERIES = 10;
     @Autowired protected MockMvc mvc;
     @Autowired private ClaimRepositoryPort claims;
     @Autowired private OrderRepositoryPort orders;
@@ -154,6 +154,7 @@ public abstract class ClaimAdminQueryContract {
             jsonPath("$.dataBody.items[0].reason.code").value("DEFECTIVE").match(result);
             jsonPath("$.dataBody.items.length()").value(id == f.older() ? 1 : 2).match(result);
             jsonPath("$.dataBody.recovery.version").isNumber().match(result);
+            jsonPath("$.dataBody.decisionHistory").isEmpty().match(result);
             jsonPath("$.dataBody.recovery.retryable").value(false).match(result);
             assertSafe(result.getResponse());
         }
@@ -207,7 +208,7 @@ public abstract class ClaimAdminQueryContract {
         });
         stats().clear();
         var approved = mvc.perform(get("/api/v1/admin/claims/" + approvedId).header(HttpHeaders.AUTHORIZATION, bearer())).andReturn();
-        assertThat(stats().getPrepareStatementCount()).as("결정 대기가 아닌 상세는 클레임만 읽는다").isEqualTo(2);
+        assertThat(stats().getPrepareStatementCount()).as("결정 대기가 아닌 상세는 클레임과 결정 이력을 읽는다").isEqualTo(3);
         jsonPath("$.dataBody.returnDecision").value((Object) null).match(approved);
         jsonPath("$.dataBody.returnApproval.fault.code").value("SELLER").match(approved);
         jsonPath("$.dataBody.returnApproval.restock").value(false).match(approved);

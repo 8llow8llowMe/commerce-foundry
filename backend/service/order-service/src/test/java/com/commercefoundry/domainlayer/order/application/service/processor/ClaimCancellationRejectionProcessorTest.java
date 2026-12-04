@@ -18,6 +18,7 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
@@ -70,7 +71,7 @@ class ClaimCancellationRejectionProcessorTest {
     private final OrderRepositoryPort orders = mock(OrderRepositoryPort.class);
     private final ClaimRepositoryPort claims = mock(ClaimRepositoryPort.class);
     private final OrderPaymentRepositoryPort payments = mock(OrderPaymentRepositoryPort.class);
-    private final ClaimCancellationRejectionProcessor processor = new ClaimCancellationRejectionProcessor(claims, orders, payments,
+    private final ClaimCancellationRejectionProcessor processor = new ClaimCancellationRejectionProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, payments,
         new SnowflakeIdGenerator(1, 1), Clock.fixed(NOW, ZoneOffset.UTC));
 
     @BeforeEach

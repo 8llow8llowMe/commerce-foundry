@@ -38,7 +38,9 @@ public class ClaimAdminPresenter {
             new ClaimAdminRecoveryItem(recovery.situation().toMetadata(), recovery.nextAutomaticAttemptAt(), recovery.retryable(), recovery.refundConfirmable(),
                 recovery.completable(), recovery.cancellationRejectable(),
                 decision == null ? null : new ClaimAdminRecoveryItem.DecisionItem(decision.reason(), decision.decidedAt()), recovery.version()),
-            toApprovalItem(claim.returnApproval()), toDecisionItem(claim.returnDecision()), toRefundConfirmationItem(refundConfirmation));
+            toApprovalItem(claim.returnApproval()), toDecisionItem(claim.returnDecision()), toRefundConfirmationItem(refundConfirmation),
+            claim.decisionHistory().stream()
+                .map(entry -> new ClaimAdminResponse.DecisionHistoryItem(entry.kind().name(), entry.reason(), entry.decidedAt())).toList());
     }
 
     private static ClaimAdminRefundConfirmationItem toRefundConfirmationItem(ClaimRefundConfirmationInfo confirmation) {

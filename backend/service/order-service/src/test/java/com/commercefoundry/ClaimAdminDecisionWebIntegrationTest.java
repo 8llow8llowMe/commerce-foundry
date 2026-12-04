@@ -232,6 +232,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         MvcTestResult replay = decide("refund-confirmation", claimId, seen, MemberRole.OWNER);
         assertThat(replay).hasStatus(409);
         assertThat(replay).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_037");
+        assertThat(detail(claimId)).bodyJson().extractingPath("$.dataBody.decisionHistory.length()").isEqualTo(1);
         verify(stockRestorationPort, times(1)).restoreCancellation(anyLong(), anyLong(), any());
         verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
     }
@@ -296,12 +297,28 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.recovery.completable").isEqualTo(true);
         assertThat(orderStatus(order.id())).isEqualTo("CANCELED");
 
-        MvcTestResult completed = decide("completion", claimId, version(order.id()), MemberRole.OWNER);
+        String completionReason = "재고를 별도로 조정함";
+        MvcTestResult completed = mvc.post().uri("/api/v1/admin/claims/{claimId}/completion", claimId)
+            .header(HttpHeaders.AUTHORIZATION, bearer(2, MemberRole.OWNER)).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"expectedVersion\":" + version(order.id()) + ",\"reason\":\"" + completionReason + "\"}").exchange();
 
         assertThat(completed).hasStatus(200);
         assertThat(completed).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
         assertThat(completed).bodyJson().extractingPath("$.dataBody.recovery.completable").isEqualTo(false);
-        assertThat(completed).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(REASON);
+        assertThat(completed).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(completionReason);
+        MvcTestResult history = detail(claimId);
+        assertThat(history).bodyJson().extractingPath("$.dataBody.decisionHistory.length()").isEqualTo(2);
+        assertThat(history).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("REFUND_CONFIRMATION");
+        assertThat(history).bodyJson().extractingPath("$.dataBody.decisionHistory[0].reason").isEqualTo(REASON);
+        assertThat(history).bodyJson().extractingPath("$.dataBody.decisionHistory[0].decidedAt").isNotNull();
+        assertThat(history).bodyJson().extractingPath("$.dataBody.decisionHistory[1].kind").isEqualTo("COMPLETION");
+        assertThat(history).bodyJson().extractingPath("$.dataBody.decisionHistory[1].reason").isEqualTo(completionReason);
+        assertThat(history.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8)
+            .doesNotContain("decidedBy", "previousFailureCode", "PAYMENT_019", "PRODUCT_028");
+        assertThat(jdbc.queryForList("select decided_by_member_id from orders.claim_decision where claim_id = ? order by id", Long.class, claimId))
+            .containsExactly(1L, 2L);
+        assertThat(jdbc.queryForList("select previous_failure_code from orders.claim_decision where claim_id = ? order by id", String.class, claimId))
+            .containsExactly("PAYMENT_019", "PRODUCT_028");
         assertThat(claim(order.id())).containsEntry("status", "COMPLETED").containsEntry("decision_failure_code", "PRODUCT_028");
         assertThat(orderStatus(order.id())).isEqualTo("CANCELED");
         verify(stockRestorationPort, times(1)).restoreCancellation(anyLong(), anyLong(), any());
@@ -358,6 +375,7 @@ class ClaimAdminDecisionWebIntegrationTest {
             .containsEntry("decision_reason", null).containsEntry("decided_by_member_id", null).containsEntry("decision_failure_code", null);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         assertThat(orderVersion(order.id())).as("같은 트랜잭션에서 올린 버전도 롤백된다").isEqualTo(orderVersionBefore);
+        assertThat(jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, claimId)).isZero();
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
         // payment 기록은 tx2 전에 끝났다 — order 만 확정하지 못한 채 037 을 그대로 낸다(같은 화면으로 다시 확정하면 payment 가 같은 기록으로 답한다, #693)
@@ -470,6 +488,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(rejected).hasStatus(200);
         assertThat(rejected).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("REJECTED");
         assertThat(rejected).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(RETURN_REASON);
+        assertThat(rejected).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("RETURN_REJECTION");
         assertThat(claimRow(requested.id())).containsEntry("status", "REJECTED").containsEntry("decision_reason", RETURN_REASON);
         assertThat(orderStatus(order.id())).isEqualTo("DELIVERED");
         assertThat(jdbc.queryForMap("select from_status, changed_by_type, reason from orders.order_status_history where order_id = ? and to_status = 'DELIVERED'",
@@ -534,6 +553,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(rejected).bodyJson().extractingPath("$.dataBody.recovery.cancellationRejectable").isEqualTo(false);
         assertThat(rejected).bodyJson().extractingPath("$.dataBody.recovery.refundConfirmable").isEqualTo(false);
         assertThat(rejected).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(REJECTION_REASON);
+        assertThat(rejected).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("CANCELLATION_REJECTION");
         assertThat(rejected.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8)
             .doesNotContain("PAYMENT_019").doesNotContain("decidedBy").doesNotContain("CLAIM_REJECTED_BY_PG");
         assertThat(orderStatus(order.id())).isEqualTo(before.name());
@@ -616,6 +636,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(claim(order.id())).isEqualTo(claimBefore).containsEntry("status", "REFUND_FAILED").containsEntry("decision_reason", null);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         assertThat(orderVersion(order.id())).as("같은 트랜잭션에서 올린 버전도 롤백된다").isEqualTo(orderVersionBefore);
+        assertThat(jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, claimId)).isZero();
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
     }
 
