@@ -1,0 +1,55 @@
+# Codex Cloud 실행 PoC
+
+Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검증 [#1008](https://github.com/8llow8llowMe/commerce-foundry/issues/1008). 실측일 2026-12-03~04 KST.
+
+## 실측 결과
+
+| 표면 | 상태 | 확인 내용 |
+| --- | --- | --- |
+| Windows CLI 및 인증 | VERIFIED | Windows 11 Pro의 Codex CLI 0.173.0에서 `codex login status`가 ChatGPT 로그인을 반환했다. |
+| Cloud 작업 조회 | VERIFIED | `codex cloud list --limit 5 --json`은 12월 3일과 4일 모두 정상 종료했다. `tasks`와 `cursor`가 반환됐고 조회 결과는 0건이었다. 작업별 상태 필드와 페이지 이동은 미검증이다. |
+| 실행 환경 선택 | BLOCKED | 12월 3일 공식 `codex cloud`의 새 작업 화면에 `Env: none`이 표시됐고 이 저장소에서 사용할 환경을 확인하지 못했다. 12월 4일 공식 웹 화면도 브라우저 연결 제한으로 확인할 수 없었다. 작업 목록 0건만으로 승인 환경의 부재를 판단하지 않는다. |
+| Multi Backend | EXPERIMENTAL | `features.tui_multi_backend`는 설치본에서 `under development`다. 12월 3일 플래그를 켜면 기존 공용 서버가 설정 불일치를 알렸다. 12월 4일 설정 목록은 이미 활성 상태를 표시했다. 별도 `--no-daemon` TUI를 실행했으나 Windows에서 Cloud 전환은 확인하지 못했다. 공식 안내는 적격 macOS·Linux 세션을 대상으로 한다. WSL2에서 Linux 실행을 확인했다. 확인한 Ubuntu의 PATH는 Windows npm의 Codex 실행 경로를 반환했고 Herdr는 찾지 못했다. 네이티브 Linux Codex·Herdr 조합의 Cloud 전환은 미검증이다. |
+| 제출과 결과 CLI | DOCUMENTED | 설치본 도움말에 `cloud exec --env`, `--branch`, `--attempts`와 `cloud status`, `cloud diff`, `cloud apply`가 있다. 실행 환경 선택 차단으로 Task ID, 실제 checkout, Cloud 빌드·테스트, diff 및 적용은 미검증이다. |
+| Local App Server | VERIFIED | 임시 stdio 프로세스의 `initialize`와 `thread/list`가 응답했다. 설치본 스키마의 `ThreadResume`, `TurnSteer`, `TurnInterrupt`를 확인했다. |
+| Cloud 세션 직접 제어 | 미검증 | 설치본의 공식 `codex cloud` 하위 명령에서 기존 Task의 직접 메시징·중단·재개 명령을 확인하지 못했다. `queue`와 App Server의 로컬 thread 실측을 Cloud Task에 일반화할 수 없다. Cloud UI 후속 작업은 공식 문서에 있다. |
+| Cloud 지속·동시성·사용량 | BLOCKED | 이 계정에서 CLI 종료 후 작업 지속, 감독 재시작 후 추적, 동시에 허용되는 작업 수, 구독 사용량 차감을 확인하려면 실제 Task가 필요하다. |
+
+## 읽기 전용 재현
+
+Windows PowerShell에서 아래 명령을 실행한다. 로그에 작업 제목·프롬프트·계정 정보가 포함될 수 있으므로 공개 이슈에는 버전·출구 상태·스키마 키 등 필요한 결과만 기록한다.
+
+```powershell
+codex --version
+codex login status
+codex features list | Select-String '^tui_multi_backend'
+codex -c features.tui_multi_backend=true features list | Select-String '^tui_multi_backend'
+codex cloud --help
+codex cloud exec --help
+codex cloud list --help
+codex cloud status --help
+codex cloud diff --help
+codex cloud apply --help
+codex cloud list --limit 5 --json
+codex queue --help
+codex resume --help
+codex app-server --help
+```
+
+기존 공용 서버가 설정 불일치를 보고하면 그 세션에서 재시작을 취소한다. 독립 TUI 확인이 필요할 때 `codex --no-daemon -c features.tui_multi_backend=true`를 사용한다. 설치 확인과 사용자 세션의 실제 Cloud 전환을 각각 기록한다.
+
+## 승인된 환경에서 Cloud 한 건 검증
+
+1. 공식 Cloud UI에서 `8llow8llowMe/commerce-foundry`를 연결한 환경을 확인한다. 환경이 없으면 해당 작업공간에서 환경 생성·게시 또는 GitHub 연결 권한을 가진 사람이 승인한다. PoC에는 저장소의 공개 소스와 합성 파일만 사용하며 운영 VAULT, 실계정 자격증명, 사내 네트워크는 사용하지 않는다.
+2. 원격에 있는 PoC 기준 브랜치와 기대 시작 SHA를 기록한다. CLI 도움말에서 `--branch`를 확인한 버전에서 `codex cloud exec --env $environmentId --branch $branch $prompt`를 1회 실행한다. 프롬프트에는 아래 시험을 지정하고 PR·push는 감독에게 남긴다.
+3. Task에 실제 Git 시작 SHA, 실행 OS, 파일 변경 및 테스트 종료 코드를 보고하도록 요청한다. 합성 문서 또는 테스트 한 파일을 변경한 뒤 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex*.py'`를 VM에서 실행한다. 목록에 나타난 ID와 CLI 출력 ID를 검증한다. 출력이 불명확하면 해당 환경의 목록에서 먼저 일치하는 작업을 찾고 자동 재제출을 보류한다.
+4. 제출 명령 종료 뒤 같은 Task를 `codex cloud list --env $environmentId --limit 5 --json`과 `codex cloud status $taskId`로 조회한다. 상태·작업 ID·완료 상태 및 관측한 사용량을 기록한다. 실제 진행을 확인할 수 없으면 UNKNOWN으로 남긴다.
+5. `codex cloud diff $taskId`로 경로와 내용을 검토한다. 로컬에서는 동일 기준 SHA를 가리키는 깨끗한 별도 worktree에만 적용한다. diff가 예상 범위를 충족하는지, 적용 후 변경 경로·검증·해시가 기대 결과와 맞는지 감독이 확인한다. 같은 결과의 재적용, dirty 경로, 다른 작업 트리 적용은 건너뛴다.
+6. 실제 Cloud 편집·테스트·상태 재조회·결과 수집을 모두 확인한 뒤 #1008의 완료 기준을 갱신한다. Herdr pane 메시징은 [#1009](https://github.com/8llow8llowMe/commerce-foundry/issues/1009)에서 별도로 실측하고, 실행 계약은 [#1010](https://github.com/8llow8llowMe/commerce-foundry/issues/1010)에서 확정한다.
+
+## 출처
+
+- [Codex 개발자 명령과 TUI 전환](https://learn.chatgpt.com/docs/developer-commands)
+- [Codex Cloud 환경](https://learn.chatgpt.com/docs/environments/cloud-environments)
+- [Codex Cloud 후속 작업](https://learn.chatgpt.com/docs/cloud)
+- [Codex App Server](https://learn.chatgpt.com/docs/app-server)
