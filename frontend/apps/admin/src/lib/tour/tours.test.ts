@@ -32,6 +32,7 @@ describe('helpTopicFor · toursFor', () => {
     expect(toursFor('/stocks/reorder-suggestions').map((tour) => tour.id)).toEqual([
       CONSOLE_TOUR.id,
     ]);
+    expect(helpTopicFor('/stocks/low')).toMatchObject({ title: '품절 임박 SKU', tour: null });
     expect(helpTopicFor('/jobs/9').title).toBe('백그라운드 작업');
     expect(helpTopicFor('/practice').title).toBe('샘플 주문 업무 연습');
     expect(helpTopicFor('/practice').tour).toBeNull();

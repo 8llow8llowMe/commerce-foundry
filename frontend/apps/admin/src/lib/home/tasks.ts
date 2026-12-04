@@ -1,8 +1,8 @@
 import { accessDeniedOf } from '@/lib/api-errors';
 import { canAccessPath, permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
 import { DEFAULT_QUERY, isDate, ordersApiPath, ordersHref } from '@/lib/order/query';
+import { LOW_STOCK_HREF, LOW_STOCK_PATH } from '@/lib/stock/low';
 import { DEFAULT_REORDER_QUERY, reorderApiPath, reorderHref } from '@/lib/stock/reorder';
-import { STOCKS_PATH } from '@/lib/stock/types';
 import {
   conversationListHref,
   conversationListPath,
@@ -15,8 +15,8 @@ const PREPARING_QUERY = { ...DEFAULT_QUERY, status: 'PREPARING' } as const;
 const HANDOFF_QUERY: ConversationQuery = { status: 'WAITING_AGENT', mine: false, page: 0 };
 const REORDER_QUERY = { ...DEFAULT_REORDER_QUERY, status: 'REORDER_NOW' } as const;
 
-/** 품절 임박 SKU(BE `StockAlertAdminController#getLowStocks`, `INVENTORY_READ`) — 어드민에 이 목록 화면은 아직 없다 */
-const LOW_STOCK_API_PATH = `${STOCKS_PATH}/low?page=0&size=1`;
+/** 품절 임박 SKU(BE `StockAlertAdminController#getLowStocks`, `INVENTORY_READ`) */
+const LOW_STOCK_API_PATH = `${LOW_STOCK_PATH}?page=0&size=1`;
 
 type TaskDefinition = {
   id: 'paid' | 'preparing' | 'handoff' | 'reorder' | 'lowStock';
@@ -30,8 +30,6 @@ type TaskDefinition = {
   apiPath: string;
   /** 건수 단위 */
   unit: '건' | '개';
-  /** 링크가 없는 이유처럼 건수 아래에 늘 붙이는 안내 */
-  note: string | null;
 };
 
 const TASKS: readonly TaskDefinition[] = [
@@ -43,7 +41,6 @@ const TASKS: readonly TaskDefinition[] = [
     apiPath: ordersApiPath(PAYMENT_QUERY),
     unit: '건',
     description: null,
-    note: null,
   },
   {
     id: 'preparing',
@@ -53,7 +50,6 @@ const TASKS: readonly TaskDefinition[] = [
     apiPath: ordersApiPath(PREPARING_QUERY),
     unit: '건',
     description: null,
-    note: null,
   },
   {
     id: 'handoff',
@@ -63,7 +59,6 @@ const TASKS: readonly TaskDefinition[] = [
     apiPath: conversationListPath(HANDOFF_QUERY),
     unit: '건',
     description: null,
-    note: null,
   },
   {
     id: 'reorder',
@@ -73,17 +68,15 @@ const TASKS: readonly TaskDefinition[] = [
     accessPath: '/stocks/reorder-suggestions',
     apiPath: reorderApiPath(REORDER_QUERY),
     unit: '개',
-    note: null,
   },
   {
     id: 'lowStock',
     title: '품절 임박 SKU',
     description: '기준 수량을 정해 둔 SKU 중 판매 가능 수량이 기준 이하인 SKU 입니다.',
-    href: null,
+    href: LOW_STOCK_HREF,
     accessPath: '/stocks',
     apiPath: LOW_STOCK_API_PATH,
     unit: '개',
-    note: '어느 SKU 인지 보여 주는 목록 화면은 아직 없습니다.',
   },
 ];
 
@@ -91,7 +84,7 @@ type TaskState =
   | { kind: 'ready'; count: number }
   | { kind: 'forbidden' | 'unauthorized' | 'notCalculated' | 'stale' | 'error' };
 
-export type HomeTask = Pick<TaskDefinition, 'id' | 'title' | 'description' | 'unit' | 'note'> & {
+export type HomeTask = Pick<TaskDefinition, 'id' | 'title' | 'description' | 'unit'> & {
   href: string | null;
   state: TaskState;
 };
@@ -154,7 +147,6 @@ export async function loadHomeTasks(
         title: task.title,
         description: task.description,
         unit: task.unit,
-        note: task.note,
         href: state.kind === 'forbidden' || state.kind === 'unauthorized' ? null : task.href,
         state,
       };

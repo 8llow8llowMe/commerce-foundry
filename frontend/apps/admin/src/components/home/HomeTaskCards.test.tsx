@@ -11,7 +11,6 @@ const paid: HomeTask = {
   id: 'paid',
   description: null,
   unit: '건',
-  note: null,
   title: '결제 완료 주문',
   href: '/orders?status=PAID',
   state: { kind: 'ready', count: 0 },
@@ -20,7 +19,6 @@ const preparing: HomeTask = {
   id: 'preparing',
   description: null,
   unit: '건',
-  note: null,
   title: '상품 준비 중 주문',
   href: '/orders?status=PREPARING',
   state: { kind: 'ready', count: 1_024 },
@@ -29,7 +27,6 @@ const handoff: HomeTask = {
   id: 'handoff',
   description: null,
   unit: '건',
-  note: null,
   title: '상담 이관 대기',
   href: null,
   state: { kind: 'unauthorized' },
@@ -39,7 +36,6 @@ const reorder: HomeTask = {
   title: '지금 주문이 필요한 SKU',
   description: '최근 판매량과 납기로 계산한 재주문 추천입니다.',
   unit: '개',
-  note: null,
   href: null,
   state: { kind: 'forbidden' },
 };
@@ -49,8 +45,7 @@ const lowStock: HomeTask = {
   title: '품절 임박 SKU',
   description: '기준 수량을 정해 둔 SKU 중 판매 가능 수량이 기준 이하인 SKU 입니다.',
   unit: '개',
-  note: '어느 SKU 인지 보여 주는 목록 화면은 아직 없습니다.',
-  href: null,
+  href: '/stocks/low',
   state: { kind: 'ready', count: 0 },
 };
 
@@ -95,7 +90,7 @@ describe('HomeTaskCards', () => {
     expect(html).toContain('>업무 건수 다시 불러오기</button>');
   });
 
-  it('품절 임박은 SKU 단위 건수와 정의 · 목록 화면이 없다는 안내를 보이고 링크를 두지 않는다', () => {
+  it('품절 임박은 SKU 단위 건수와 정의와 목록 링크를 보인다', () => {
     const html = renderToStaticMarkup(
       <HomeTaskCards
         tasks={[
@@ -113,16 +108,16 @@ describe('HomeTaskCards', () => {
     expect(html).toContain('판매 가능 수량이 기준 이하인 SKU 입니다.');
     expect(html).toContain('3개');
     expect(html).toContain('0개');
-    expect(html).toContain('목록 화면은 아직 없습니다.');
-    expect(html).not.toContain('aria-label="품절 임박 SKU 목록 보기"');
-    expect(html.match(/목록 보기"/g)).toHaveLength(1);
+    expect(html).toContain('href="/stocks/low"');
+    expect(html).toContain('aria-label="품절 임박 SKU 목록 보기"');
+    expect(html.match(/목록 보기"/g)).toHaveLength(2);
   });
 
-  it('품절 임박 권한이 없으면 목록 화면 안내 없이 권한 문구만 보인다', () => {
+  it('품절 임박 권한이 없으면 링크 없이 권한 문구만 보인다', () => {
     const html = renderToStaticMarkup(
-      <HomeTaskCards tasks={[{ ...lowStock, state: { kind: 'forbidden' } }]} />,
+      <HomeTaskCards tasks={[{ ...lowStock, href: null, state: { kind: 'forbidden' } }]} />,
     );
     expect(html).toContain('조회 권한이 없습니다.');
-    expect(html).not.toContain('목록 화면은 아직 없습니다.');
+    expect(html).not.toContain('href="/stocks/low"');
   });
 });

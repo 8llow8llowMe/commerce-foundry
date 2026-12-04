@@ -190,4 +190,10 @@ describe('canManageInventory', () => {
     expect(canAccessPath(permissionsOf('STAFF'), '/stocks/reorder-suggestions')).toBe(false);
     expect(canAccessPath(permissionsOf('MANAGER'), '/stocks/reorder-suggestions')).toBe(true);
   });
+
+  it('품절 임박 SKU 화면도 INVENTORY_READ 다', () => {
+    expect(requiredPermissionOf('/stocks/low')).toBe('INVENTORY_READ');
+    expect(canAccessPath(permissionsOf('STAFF'), '/stocks/low')).toBe(false);
+    expect(canAccessPath(permissionsOf('MANAGER'), '/stocks/low')).toBe(true);
+  });
 });
