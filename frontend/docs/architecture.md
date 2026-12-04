@@ -853,7 +853,9 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   `contenteditable`을 쓰므로 에디터 패키지를 추가하지 않는다. 서식 버튼과 삽입 필드는 키보드로 조작할 수 있고, 붙여넣기는 줄바꿈이 있는 텍스트만 가져온다.
   기본 정보의 최초 조회와 최신 내용 재조회에서 서버가 `@cf/sanitize`로 편집기에 표시할 HTML을 정제한다. 본문을 건드리지 않으면 기존 폼 원문을 쓴다.
   저장 형식과 글자 제한은 기존 `descriptionHtml` 계약을 따르며, 스토어 DETAILS도 같은 HTML을 정제해 표시한다.
-  이미지는 공개 HTTP(S) 주소와 대체 텍스트로 넣는다. 상품 이미지 업로드에서 받는 임시 키는 이미지 첨부용이며 상세 HTML의 공개 주소와 별개다.
+  실행 취소로 본문이 처음 표시한 내용과 같아지면 원래 폼 값으로 복원한다. 이미지 주소가 유효해도 브라우저가 삽입을 거절하면 입력을 보존하고 주소 칸으로 초점을 돌린다.
+  이미지는 공개 HTTP(S) 주소와 대체 텍스트로 넣는다. 상품 이미지 업로드에서 받는 임시 키는 이미지 첨부용이다.
+  설명 이미지 파일은 첨부 없이 업로드를 확정하고 안정적인 공개 주소를 반환하는 계약과 스토리지 배포 검증(#451)이 필요하다.
 
 ### AI 상품 초안 (`/products/drafts/new` · `/products/drafts/[draftId]` · `/products/drafts/[draftId]/apply` · `/products/drafts/[draftId]/apply-to-product[/{productId}]`, #360 · BE #359 · #797)
 

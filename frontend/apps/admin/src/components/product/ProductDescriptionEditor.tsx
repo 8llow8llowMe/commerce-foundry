@@ -1,7 +1,15 @@
 'use client';
 
 import { Button, FieldError, TextField } from '@cf/ui';
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+} from 'react';
 import { DESCRIPTION_MAX } from '@/lib/product/create';
 import {
   descriptionEditorHtml,
@@ -59,6 +67,12 @@ export function ProductDescriptionEditor({
   const resourcePanel = useRef<HTMLDivElement>(null);
   const selection = useRef<Range | null>(null);
   const lastPublished = useRef(value);
+  // 화면의 정제·직렬화된 HTML과 폼의 원래 HTML은 다를 수 있다.
+  const initial = useRef({ html: '', value });
+  const attachEditor = useCallback((node: HTMLDivElement | null) => {
+    editor.current = node;
+    if (node) initial.current.html = node.innerHTML;
+  }, []);
   // 이후 본문은 브라우저가 관리한다. 다시 그릴 때 초기 HTML로 덮으면 커서와 실행 취소 기록을 잃는다.
   const [initialContent] = useState(() => ({ __html: initialHtml }));
   const [draft, setDraft] = useState<ResourceDraft | null>(null);
@@ -93,7 +107,8 @@ export function ProductDescriptionEditor({
   }
 
   function publish(node: HTMLDivElement) {
-    const html = descriptionEditorHtml(node);
+    const html =
+      node.innerHTML === initial.current.html ? initial.current.value : descriptionEditorHtml(node);
     if (html === lastPublished.current) return;
     lastPublished.current = html;
     onChange(html);
@@ -144,22 +159,24 @@ export function ProductDescriptionEditor({
     focusEditor(node);
     const document = node.ownerDocument;
     const range = editorRange(node);
+    let applied: boolean;
     if (draft.kind === 'link' && range && !range.collapsed) {
-      if (execute('createLink', url)) setDraft(null);
-      return;
-    }
-
-    // 입력은 DOM 속성·텍스트로 설정하고, 브라우저가 이스케이프한 요소만 삽입한다.
-    const element =
-      draft.kind === 'image' ? document.createElement('img') : document.createElement('a');
-    if (element.tagName === 'IMG') {
-      element.setAttribute('src', url);
-      element.setAttribute('alt', draft.alt.trim());
+      applied = execute('createLink', url);
     } else {
-      element.setAttribute('href', url);
-      element.textContent = url;
+      // 입력은 DOM 속성·텍스트로 설정하고, 브라우저가 이스케이프한 요소만 삽입한다.
+      const element =
+        draft.kind === 'image' ? document.createElement('img') : document.createElement('a');
+      if (element.tagName === 'IMG') {
+        element.setAttribute('src', url);
+        element.setAttribute('alt', draft.alt.trim());
+      } else {
+        element.setAttribute('href', url);
+        element.textContent = url;
+      }
+      applied = execute('insertHTML', element.outerHTML);
     }
-    if (execute('insertHTML', element.outerHTML)) setDraft(null);
+    if (applied) setDraft(null);
+    else resourcePanel.current?.querySelector('input')?.focus();
   }
 
   return (
@@ -251,7 +268,7 @@ export function ProductDescriptionEditor({
         </div>
       )}
       <div
-        ref={editor}
+        ref={attachEditor}
         role="textbox"
         aria-labelledby={`${id}-label`}
         aria-multiline="true"
