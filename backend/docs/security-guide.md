@@ -978,6 +978,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/claim-refund-recordings/observation` | `SERVICE_operations-service` | 읽기, 환불 기록 연속 실패 클레임 수 · 최소 첫 실패 시각 · 관측시각 · 기준 횟수만 반환. 클레임 · 주문 아이디 없음, `no-store` (#727) |
   | `GET /internal/v1/manual-refund-reconciliations/observation` | `SERVICE_operations-service` | 읽기, 확정된 수동 환불 대사 세 분류별 건수 · 최초 관측 최소시각, 조회 시각 · 커서 세대. 개별 식별자 없음, `no-store` (#910 C1) |
   | `GET /internal/v1/orders/sales-summary` | `SERVICE_operations-service` | 읽기, 최대 31일 결제 승인 코호트의 통화 · 배송 범위별 매출 · 환불 · 클레임 주문 수와 상품별 항목 합만 반환. 주문 · 회원 아이디 · 고객 정보 없음, `no-store` (#220) |
+  | `GET /internal/v1/orders/sales-lines` | `SERVICE_operations-service` | 읽기, 승인 주문·라인·확정 환불 원자료 및 재입고 근거 상태. 회원·주소·결제키·관리자 원문 제외, `no-store` (#362 B) |
   | `GET /internal/v1/orders/picking-snapshots?orderIds=` | `SERVICE_delivery-service` | 읽기, 피킹용 주문 스냅숏(상태 · 국가 코드 · 항목 SKU · 수량 · 제작 여부) 최대 20건. 받는 분 · 연락처 · 주소는 SELECT 하지 않는다 (#363) |
 
   출고 · 배송 완료는 회원 소유를 보지 않는 운영 흐름 명령이라 delivery-service 외 서비스(payment 포함)는 403 이다. 컨트롤러 테스트가 경로마다 허용 · 거부 호출자를 본다.
