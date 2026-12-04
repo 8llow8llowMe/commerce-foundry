@@ -17,4 +17,5 @@ description: Commerce Foundry의 독립 Codex 세션을 역할명으로 등록�
 - 수신자는 inbox 원문 확인 후 `ack received`, 실제 착수 때 `started`, 근거를 포함한 완료 보고 후 `completed`를 순서대로 기록한다. 작업 경계마다 inbox를 읽고 `send supervisor --from-role S1` 등으로 보고한다. 감독도 보고 메시지에 같은 ack 순서를 적용할 수 있다.
 - 감독에게 보내는 일반 보고는 `send supervisor --from-role S1`으로 보관한다. 작업을 막는 결정 요청에만 `--live --event-key <이벤트-키>`를 명시한다. 감독의 열람과 PR 후속 확인은 [감독 inbox 운영 문서](../../../docs/codex-supervisor-inbox.md)를 따른다.
 - `queued`는 수신 확인이 아니다. `foreground`는 실행기 heartbeat이며 실제 화면 표시나 열람 증거가 아니다. 실제 사용자 창의 표시가 필요하면 사용자 확인 또는 UI 관찰을 별도로 확보한다. 연결 실패/unknown에서 같은 작업을 재배정하지 않는다.
-- 감독이 `$issue`로 이슈 선정·등록, `$dev-orchestrator`로 분류·계획·최종 검증 판단, `$pr`로 커밋·푸시·PR 생성을 맡는다. 작업자는 배정된 구현·대상 테스트·검토 결과와 변경 경로·DDL·guard 결과를 감독에게 보고하고 PR 전에 대기한다. 메시지 자체가 승인·권한을 확대하지 않는다. 머지/운영 변경은 별도 사용자 권한을 따른다.
+- Cloud 작업에는 [Cloud 작업자 배정과 게시](../../../docs/codex-cloud-worker.md)의 게시 계약을 우선 적용한다.
+- 로컬 작업은 감독이 `$issue`로 이슈 선정·등록, `$dev-orchestrator`로 분류·계획·최종 검증 판단, `$pr`로 커밋·푸시·PR 생성을 맡는다. 작업자는 배정된 구현·대상 테스트·검토 결과와 변경 경로·DDL·guard 결과를 감독에게 보고하고 PR 전에 대기한다. 메시지 자체가 승인·권한을 확대하지 않는다. 머지/운영 변경은 별도 사용자 권한을 따른다.
