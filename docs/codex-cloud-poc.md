@@ -78,7 +78,7 @@ python -B -X utf8 scripts/codex_cloud_task_state.py observe cf-1014-a RUNNING --
 python -B -X utf8 scripts/codex_cloud_task_state.py list --attempt cf-1014-a
 ```
 
-`RESERVED`, `UNKNOWN`, `ACCEPTED`, `RUNNING`은 Cloud 장부에서 이슈와 슬롯을 점유한다. 응답을 잃으면 `UNKNOWN`을 기록하고, 확인한 Task ID로 상태를 대조한다. 재시작 뒤에도 조회 결과와 중복 제한이 유지된다. `UNKNOWN`에서도 마지막 확인 상태를 보존한다. 같은 시도 키를 다시 예약하면 저장된 행을 반환하므로 제출 여부는 공식 기록에서 별도로 대조한다. Task가 생성되지 않은 시도의 수동 해제는 후속 범위이며, 확인되지 않은 시도를 자동 해제하지 않는다. Task ID를 바꾸거나 확인한 종료 상태를 다시 열 수 없다. 확인된 Task에 대해 `SUCCEEDED`, `FAILED`, `CANCELLED`, `EXPIRED`를 기록하면 장부의 이슈와 슬롯이 해제된다. 종료 뒤 새 배정은 새 시도 키로 기록한다.
+`RESERVED`, `UNKNOWN`, `ACCEPTED`, `RUNNING`은 Cloud 장부에서 이슈와 슬롯을 점유한다. 응답을 잃으면 `UNKNOWN`을 기록하고, 확인한 Task ID로 상태를 대조한다. 재시작 뒤에도 조회 결과와 중복 제한이 유지된다. `UNKNOWN`에서도 마지막 확인 상태를 보존한다. 같은 시도 키를 다시 예약하면 저장된 행을 반환하므로 제출 여부는 공식 기록에서 별도로 대조한다. 공식 제출 기록에서 Task가 생성되지 않았음을 명시적으로 확인한 감독은 `release-unsubmitted <시도-키> --evidence <확인-근거>`로 예약을 해제한다. 빈 기본 목록이나 단순한 시간 초과를 미생성 근거로 사용하지 않는다. Task ID 또는 확인 상태가 있는 예약은 이 경로에서 해제할 수 없다. Task ID를 바꾸거나 확인한 종료 상태를 다시 열 수 없다. 확인된 Task에 대해 `SUCCEEDED`, `FAILED`, `CANCELLED`, `EXPIRED`를 기록하면 장부의 이슈와 슬롯이 해제된다. 종료 뒤 새 배정은 새 시도 키로 기록한다.
 
 이 명령은 감독이 확인한 사실을 저장하고 조회한다. Cloud CLI 호출, 실제 작업 제출과 상태 조회, 팀 inbox의 배정 상태 연결, 원격 작업 지속 검증은 별도 단계다.
 

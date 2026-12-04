@@ -34,6 +34,23 @@ class CloudTaskLedgerTests(unittest.TestCase):
     def ledger(self):
         return CloudTaskLedger(self.team, self.supervisor)
 
+    def test_release_requires_unsubmitted_attempt_and_keeps_audit(self):
+        ledger = CloudTaskLedger(self.team, self.supervisor)
+        ledger.reserve("release-1", 61, "S1", BASE)
+        ledger.observe("release-1", "UNKNOWN")
+        with self.assertRaisesRegex(ValueError, "확인 근거"):
+            ledger.release_unsubmitted("release-1", " ")
+        with self.assertRaises(ValueError):
+            ledger.reserve("release-2", 61, "S1", BASE)
+        evidence = "시험 환경의 공식 제출 기록에서 Task 미생성을 확인"
+        row = ledger.release_unsubmitted("release-1", evidence)
+        self.assertEqual(("NOT_CREATED", evidence), (row["state"], row["release_evidence"]))
+        self.assertEqual(row, ledger.release_unsubmitted("release-1", evidence))
+        ledger.reserve("release-2", 61, "S1", BASE)
+        ledger.observe("release-2", "UNKNOWN", "task-present")
+        with self.assertRaisesRegex(ValueError, "미생성"):
+            ledger.release_unsubmitted("release-2", evidence)
+
     def test_persistent_unknown_holds_issue_and_slot_after_reopen(self):
         ledger = self.ledger()
         reserved = ledger.reserve("cf-42-a", 42, "S1", BASE)
