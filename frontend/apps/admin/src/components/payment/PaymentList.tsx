@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { hasFilter, paymentsApiPath, paymentsHref, type PaymentQuery } from '@/lib/payment/query';
+import { REFUND_RECONCILIATIONS_ROUTE } from '@/lib/payment/refund-reconciliation';
 import type { PaymentListItem } from '@/lib/payment/types';
 import { PaymentFilters } from './PaymentFilters';
 import { PaymentTable } from './PaymentTable';
@@ -55,6 +56,16 @@ export function PaymentList({ query }: { query: PaymentQuery }) {
           저장된 결제 시도와 주문 회신 상태를 봅니다. 결제사에 다시 조회하거나 승인 · 취소하지
           않습니다. 금액은 결제 시도 원금이며 환불 뒤 잔액이 아닙니다. 주문 아이디를 누르면 주문
           상세로 갑니다.
+        </p>
+        <p className="mt-2 text-sm text-muted-fg">
+          수동 환불이 기록됐는데 클레임이 맞춰지지 않은 건은{' '}
+          <Link
+            href={REFUND_RECONCILIATIONS_ROUTE}
+            className="text-fg underline underline-offset-4"
+          >
+            수동 환불 대사
+          </Link>
+          에서 봅니다.
         </p>
       </div>
 

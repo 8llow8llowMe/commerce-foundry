@@ -437,9 +437,10 @@ describe('ClaimQuickFilters', () => {
     expect(html.match(/aria-current/g)).toHaveLength(1);
     expect(html).toContain(`href="${PAYMENT_UNKNOWN_HREF}"`);
     expect(PAYMENT_UNKNOWN_HREF).toBe('/payments?status=UNKNOWN');
+    expect(html).toContain('href="/payments/refund-reconciliations"');
   });
 
-  it('결제 확인 권한이 없으면 결제 확인 중 바로가기를 두지 않는다 · 조건이 다르면 선택 표시가 없다', () => {
+  it('결제 확인 권한이 없으면 결제 확인 중 · 수동 환불 대사 바로가기를 두지 않는다 · 조건이 다르면 선택 표시가 없다', () => {
     const html = renderToStaticMarkup(
       <ClaimQuickFilters
         query={{ ...DEFAULT_QUERY, status: 'REFUND_FAILED', orderId: '7' }}
@@ -447,6 +448,7 @@ describe('ClaimQuickFilters', () => {
       />,
     );
     expect(html).not.toContain('결제 확인 중');
+    expect(html).not.toContain('수동 환불 대사');
     expect(html).not.toContain('aria-current');
   });
 
