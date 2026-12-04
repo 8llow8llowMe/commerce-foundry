@@ -1,17 +1,26 @@
 package com.commercefoundry.domainlayer.notification.adapter.out.client;
 
+import static com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertObservation.Category.ORDER_CLEANUP_FAILED;
+import static com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertObservation.Category.PERMANENT_DIVERGENCE;
+import static com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertPolicy.Signal.OPENED;
+import static com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertPolicy.Signal.RESOLVED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.commercefoundry.security.internal.client.InternalFeignClientConfiguration;
 import com.commercefoundry.domainlayer.notification.adapter.out.client.feign.ManualRefundAlertObservationClient;
 import com.commercefoundry.domainlayer.notification.adapter.out.client.support.ManualRefundAlertObservationInternalResponseSupport;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
+import com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertObservation;
+import com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertPolicy;
+import com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertPolicy.Settings;
+import com.commercefoundry.domainlayer.notification.domain.model.ManualRefundAlertPolicy.Timing;
+import com.commercefoundry.security.internal.client.InternalFeignClientConfiguration;
 import feign.Feign;
 import feign.Request;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Instant;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,6 +32,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 class ManualRefundAlertObservationAdapterTest {
 
@@ -89,6 +99,30 @@ class ManualRefundAlertObservationAdapterTest {
         assertThat(observation.orderCleanupFailed().count()).isEqualTo(3);
     }
 
+    @Test
+    void permanentDivergenceHasItsOwnSignalAndNeedsACommittedScanToResolve() {
+        Instant now = Instant.parse("2026-12-01T00:00:01Z");
+        var settings = Settings.defaults();
+        var baseline = ManualRefundAlertPolicy.evaluate(null, adapter(() -> ResponseEntity.ok(JSON.readTree(SUCCESS))).observe(),
+            new Timing(now, now, now, 0), false, settings);
+        assertThat(baseline.signals()).isEmpty();
+
+        Instant next = now.plusSeconds(1);
+        var opened = ManualRefundAlertPolicy.evaluate(baseline.state(), observation(next, 6, 2),
+            new Timing(next, next, next, 0), false, settings);
+        assertThat(opened.signals()).containsExactlyInAnyOrderEntriesOf(Map.of(PERMANENT_DIVERGENCE, OPENED, ORDER_CLEANUP_FAILED, OPENED));
+
+        Instant later = next.plusSeconds(1);
+        var timing = new Timing(later, later, later, 0);
+        var sameScan = ManualRefundAlertPolicy.evaluate(opened.state(), observation(later, 6, 0), timing, false, settings);
+        assertThat(sameScan.state()).isSameAs(opened.state());
+        assertThat(sameScan.signals()).isEmpty();
+
+        var resolved = ManualRefundAlertPolicy.evaluate(opened.state(), observation(later, 7, 0), timing, false, settings);
+        assertThat(resolved.signals()).containsExactlyEntriesOf(Map.of(PERMANENT_DIVERGENCE, RESOLVED));
+        assertThat(resolved.state().lastAlertAt()).containsExactlyEntriesOf(Map.of(ORDER_CLEANUP_FAILED, next));
+    }
+
     @ParameterizedTest
     @MethodSource("malformedObservations")
     void rejectsWholeMalformedObservation(String source) {
@@ -102,6 +136,19 @@ class ManualRefundAlertObservationAdapterTest {
         });
         assertUnavailable(() -> ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build());
         assertUnavailable(() -> ResponseEntity.status(HttpStatus.CREATED).body(JSON.readTree(SUCCESS)));
+    }
+
+    private static ManualRefundAlertObservation observation(Instant observedAt, long generation, long permanentCount) {
+        var root = JSON.readTree(SUCCESS);
+        var body = (ObjectNode) root.path("dataBody");
+        body.put("observedAt", observedAt.toString());
+        body.put("scanGeneration", generation);
+        var permanent = (ObjectNode) body.path("permanentDivergence");
+        permanent.put("count", permanentCount);
+        if (permanentCount == 0) {
+            permanent.putNull("oldestAt");
+        }
+        return adapter(() -> ResponseEntity.ok(root)).observe();
     }
 
     private static ManualRefundAlertObservationAdapter adapter(ManualRefundAlertObservationClient client) {
