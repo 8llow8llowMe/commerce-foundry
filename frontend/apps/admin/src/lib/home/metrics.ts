@@ -13,7 +13,13 @@ import {
   type PeriodType,
 } from '@/lib/sales-report/query';
 import { isReportDetail, isReportsPage, readReportContent } from '@/lib/sales-report/report';
-import { homeRequestInit, sizeOnePath, totalElementsOf, type HomeLoad } from './request';
+import {
+  homeRequestInit,
+  pageSizePath,
+  sizeOnePath,
+  totalElementsOf,
+  type HomeLoad,
+} from './request';
 
 /**
  * 홈 핵심 지표(#225). 오늘 주문 · 오늘 방문은 지금까지의 값, 매출은 **저장된** 일간 · 주간 리포트의 값이다.
@@ -99,18 +105,26 @@ async function loadVisits(today: string, load: HomeLoad): Promise<MetricState> {
   }
 }
 
+/** 기간이 가장 늦은 리포트를 고를 때 읽는 목록 줄 수 */
+export const SALES_CANDIDATE_SIZE = 10;
+
 /**
- * 그 주기의 목록 첫 줄(서버 정렬: 만든 순서 최신순)을 상세로 읽는다.
- * 같은 기간을 다시 만들면 따로 쌓이므로 첫 줄은 "가장 최근에 만든 리포트" 이고, 기간이 가장 늦은 리포트라는 보장은 없다.
+ * 그 주기의 목록(서버 정렬: 만든 순서 최신순) 앞 {@link SALES_CANDIDATE_SIZE}줄에서 끝 날짜가 가장 늦은 리포트를 상세로 읽는다.
+ * 지난 기간을 다시 만들면 그 리포트가 첫 줄이 되므로 첫 줄만 쓰지 않는다. 끝 날짜가 같으면 앞 줄(나중에 만든 것)이다.
+ * 앞 줄 수보다 많이 다시 만들었으면 최신 기간을 놓칠 수 있다 — 그때 라벨은 "최근" 이 된다.
  */
 async function loadSales(periodType: SalesPeriod, load: HomeLoad): Promise<MetricState> {
   try {
     const page = await load(
-      sizeOnePath(reportsApiPath({ periodType, page: 0 })),
+      pageSizePath(reportsApiPath({ periodType, page: 0 }), SALES_CANDIDATE_SIZE),
       homeRequestInit(),
     );
     if (!isReportsPage(page)) return { kind: 'error' };
-    const latest = page.contents[0];
+    // 날짜는 검증된 YYYY-MM-DD 문자열이라 사전 순서가 날짜 순서다
+    const latest = page.contents.reduce<(typeof page.contents)[number] | undefined>(
+      (best, item) => (best === undefined || item.endDate > best.endDate ? item : best),
+      undefined,
+    );
     if (latest === undefined) return { kind: 'noReport' };
     if (latest.periodType.code !== periodType) return { kind: 'error' };
 
