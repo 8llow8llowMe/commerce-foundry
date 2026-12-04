@@ -64,6 +64,7 @@ export function localizePath(routing: LocaleRouting, locale: Locale, path: strin
  */
 export function routeRequest(
   routing: LocaleRouting,
+  siteOrigin: string,
   host: string | null,
   pathname: string,
   search = '',
@@ -74,10 +75,12 @@ export function routeRequest(
   if (prefixed) {
     const { locale, rest } = prefixed;
     const current = hostname(host);
-    // 전용 호스트가 있는 언어를 다른 호스트의 경로로 왔으면 그 호스트로
     const dedicated = routing.hosts[locale];
-    if (dedicated && dedicated !== current) {
-      return { type: 'redirect', url: `https://${dedicated}${rest}${search}` };
+    // 현재 호스트가 다른 언어의 전용 호스트일 때도 정식 호스트가 다르면 옮긴다.
+    // 국문 전용 호스트가 기본 호스트와 같으면 그 호스트의 /en/...은 경로 방식으로 남는다.
+    const targetHost = dedicated ?? (hostLocale ? new URL(siteOrigin).hostname : null);
+    if (targetHost && targetHost !== current) {
+      return { type: 'redirect', url: `${localeUrl(routing, locale, rest, siteOrigin)}${search}` };
     }
     // 접두어가 필요 없는 주소(언어 호스트에 온 /en/..., 기본 호스트의 /ko/...)는 접두어를 뗀다
     if (locale === hostLocale || (!hostLocale && locale === routing.defaultLocale)) {
@@ -102,6 +105,21 @@ export function localeUrl(
 ): string {
   const host = routing.hosts[locale];
   return host ? `https://${host}${path}` : `${origin}${localizePath(routing, locale, path)}`;
+}
+
+/** HTML과 사이트맵에 같은 언어별 주소를 제공한다. */
+export function localeLanguageUrls(
+  routing: LocaleRouting,
+  path: string,
+  origin: string,
+): Record<string, string> | undefined {
+  if (routing.locales.length < 2) return undefined;
+  return {
+    ...Object.fromEntries(
+      routing.locales.map((locale) => [locale, localeUrl(routing, locale, path, origin)]),
+    ),
+    'x-default': localeUrl(routing, routing.defaultLocale, path, origin),
+  };
 }
 
 /** 다른 언어의 같은 화면으로 가는 데 필요한 값. 서버가 라우팅 설정으로 만들어 클라이언트에 넘긴다 */

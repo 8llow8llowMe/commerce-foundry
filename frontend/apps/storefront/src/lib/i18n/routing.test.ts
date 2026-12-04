@@ -11,6 +11,7 @@ import {
 } from './routing';
 
 const byPath: LocaleRouting = { defaultLocale: 'ko', locales: ['ko', 'en'], hosts: {} };
+const siteOrigin = 'https://example.com';
 const byHost: LocaleRouting = { ...byPath, hosts: { en: 'en.example.com' } };
 
 describe('parseLocaleHosts', () => {
@@ -24,34 +25,40 @@ describe('parseLocaleHosts', () => {
 
 describe('routeRequest — 경로 방식', () => {
   it('접두어 없는 주소는 기본 언어로 그린다', () => {
-    expect(routeRequest(byPath, 'example.com', '/')).toEqual({ type: 'rewrite', pathname: '/ko' });
-    expect(routeRequest(byPath, 'example.com', '/shop')).toEqual({
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/')).toEqual({
+      type: 'rewrite',
+      pathname: '/ko',
+    });
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/shop')).toEqual({
       type: 'rewrite',
       pathname: '/ko/shop',
     });
   });
 
   it('다른 언어 접두어는 그대로 그린다', () => {
-    expect(routeRequest(byPath, 'example.com', '/en/shop')).toEqual({
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/en/shop')).toEqual({
       type: 'rewrite',
       pathname: '/en/shop',
     });
-    expect(routeRequest(byPath, 'example.com', '/en')).toEqual({
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/en')).toEqual({
       type: 'rewrite',
       pathname: '/en',
     });
   });
 
   it('기본 언어 접두어는 떼고 보낸다(쿼리 유지)', () => {
-    expect(routeRequest(byPath, 'example.com', '/ko/shop', '?sort=NEWEST')).toEqual({
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/ko/shop', '?sort=NEWEST')).toEqual({
       type: 'redirect',
       url: '/shop?sort=NEWEST',
     });
-    expect(routeRequest(byPath, 'example.com', '/ko')).toEqual({ type: 'redirect', url: '/' });
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/ko')).toEqual({
+      type: 'redirect',
+      url: '/',
+    });
   });
 
   it('언어처럼 보여도 지원하지 않는 접두어는 기본 언어의 경로다', () => {
-    expect(routeRequest(byPath, 'example.com', '/fr/shop')).toEqual({
+    expect(routeRequest(byPath, siteOrigin, 'example.com', '/fr/shop')).toEqual({
       type: 'rewrite',
       pathname: '/ko/fr/shop',
     });
@@ -60,28 +67,43 @@ describe('routeRequest — 경로 방식', () => {
 
 describe('routeRequest — 호스트 방식', () => {
   it('언어 호스트의 접두어 없는 주소는 그 언어다', () => {
-    expect(routeRequest(byHost, 'en.example.com:3000', '/shop')).toEqual({
+    expect(routeRequest(byHost, siteOrigin, 'en.example.com:3000', '/shop')).toEqual({
       type: 'rewrite',
       pathname: '/en/shop',
     });
   });
 
   it('언어 호스트에 같은 언어 접두어로 오면 뗀다', () => {
-    expect(routeRequest(byHost, 'en.example.com', '/en/shop')).toEqual({
+    expect(routeRequest(byHost, siteOrigin, 'en.example.com', '/en/shop')).toEqual({
       type: 'redirect',
       url: '/shop',
     });
   });
 
   it('기본 호스트에서 전용 호스트 언어를 경로로 오면 그 호스트로 보낸다', () => {
-    expect(routeRequest(byHost, 'example.com', '/en/shop', '?a=1')).toEqual({
+    expect(routeRequest(byHost, siteOrigin, 'example.com', '/en/shop', '?a=1')).toEqual({
       type: 'redirect',
       url: 'https://en.example.com/shop?a=1',
     });
   });
 
+  it('영문 전용 호스트의 기본 언어 접두어는 기본 호스트로 보낸다', () => {
+    expect(routeRequest(byHost, siteOrigin, 'en.example.com', '/ko/shop', '?a=1')).toEqual({
+      type: 'redirect',
+      url: 'https://example.com/shop?a=1',
+    });
+  });
+
+  it('국문 전용 호스트가 기본 호스트와 같으면 영문 경로를 그대로 그린다', () => {
+    const mixed = { ...byPath, hosts: { ko: 'example.com' } };
+    expect(routeRequest(mixed, siteOrigin, 'example.com', '/en/shop', '?a=1')).toEqual({
+      type: 'rewrite',
+      pathname: '/en/shop',
+    });
+  });
+
   it('기본 호스트는 여전히 기본 언어다', () => {
-    expect(routeRequest(byHost, 'example.com', '/shop')).toEqual({
+    expect(routeRequest(byHost, siteOrigin, 'example.com', '/shop')).toEqual({
       type: 'rewrite',
       pathname: '/ko/shop',
     });
