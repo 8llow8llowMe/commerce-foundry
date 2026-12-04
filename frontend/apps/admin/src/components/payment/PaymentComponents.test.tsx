@@ -119,12 +119,13 @@ describe('orderSyncLabel', () => {
 });
 
 describe('PaymentFilters', () => {
-  it('REFUND_FAILED 없이 상태를 고르고, 지금 조건의 바로가기를 표시한다', () => {
+  it('환불 이력 조건을 제공하고, UNKNOWN 바로가기를 표시한다', () => {
     const html = renderToStaticMarkup(
       <PaymentFilters query={{ ...DEFAULT_QUERY, status: 'UNKNOWN' }} />,
     );
     expect(html).toContain('value="UNKNOWN"');
-    expect(html).not.toContain('REFUND_FAILED');
+    expect(html).toContain('value="REFUND_FAILED">취소거절 이력');
+    expect(html).toContain('value="EXTERNAL_REFUNDED">외부 환불 확인');
     expect(html).toMatch(/aria-current="page"[^>]*href="\/payments\?status=UNKNOWN"/);
     expect(html.match(/aria-current/g)).toHaveLength(1);
     expect(html).toContain('href="/payments?status=DONE&amp;orderSynced=false"');

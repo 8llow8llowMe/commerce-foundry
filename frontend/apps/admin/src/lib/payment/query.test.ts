@@ -22,13 +22,21 @@ describe('parsePaymentQuery', () => {
     expect(parsePaymentQuery({ orderSynced: 'true' }).orderSynced).toBe(true);
   });
 
-  it('모르는 상태 · REFUND_FAILED · 잘못된 주문 아이디 · 회신 값 · 페이지는 전체(기본값)다', () => {
+  it('모르는 상태 · 잘못된 주문 아이디 · 회신 값 · 페이지는 전체(기본값)다', () => {
     expect(
       parsePaymentQuery({ status: 'unknown', orderId: '0', orderSynced: 'yes', page: '-1' }),
     ).toEqual(DEFAULT_QUERY);
-    // 서버가 아직 받지 않는 상태(400 PAYMENT_198)
-    expect(parsePaymentQuery({ status: 'REFUND_FAILED' }).status).toBeNull();
   });
+
+  it.each(['REFUND_FAILED', 'EXTERNAL_REFUNDED'])(
+    '환불 이력 %s를 주문 조건과 함께 중계한다',
+    (status) => {
+      const query = parsePaymentQuery({ status, orderId: '42' });
+      expect(paymentsApiPath(query)).toBe(
+        `/api/v1/admin/payments?status=${status}&orderId=42&page=0&size=20`,
+      );
+    },
+  );
 
   it('배열 파라미터는 첫 값만 본다', () => {
     expect(parsePaymentQuery({ status: ['CANCELED', 'DONE'] }).status).toBe('CANCELED');

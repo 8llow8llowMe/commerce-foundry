@@ -70,8 +70,26 @@ export function PaymentList({ query }: { query: PaymentQuery }) {
       </div>
 
       <PaymentFilters key={paymentsHref(query)} query={query} />
+      {query.status === 'REFUND_FAILED' && (
+        <p className="text-sm text-muted-fg">
+          결제 취소가 거절된 기록이 남아 있는 결제입니다. 현재 환불 처리 상황은 주문의 클레임에서
+          확인하세요.
+        </p>
+      )}
+      {query.status === 'EXTERNAL_REFUNDED' && (
+        <p className="text-sm text-muted-fg">
+          결제사 관리 화면이나 송금 등으로 확인된 환불이 원장에 기록된 결제입니다.
+        </p>
+      )}
 
       {!current && <p className="text-sm text-muted-fg">불러오는 중…</p>}
+      {current?.kind === 'ok' && query.status === 'UNKNOWN' && (
+        <div>
+          <Button variant="secondary" disabled={refreshing} onClick={() => setReload((n) => n + 1)}>
+            {refreshing ? '불러오는 중…' : '결제 목록 새로고침'}
+          </Button>
+        </div>
+      )}
       {current?.kind === 'denied' && <AccessNotice denied={current.denied} />}
       {current?.kind === 'failed' && (
         <div role="alert" className="flex items-center gap-4">
