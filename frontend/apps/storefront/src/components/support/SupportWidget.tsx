@@ -28,7 +28,10 @@ type Thread = {
 };
 
 type SendAttempt = { id: string; content: string; key: string };
-type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited';
+type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited' | 'statusUnavailable';
+
+const draftTopics = ['size', 'exchange', 'order'] as const;
+const postSendReadTimeout = 15_000;
 
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
 const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disabled:opacity-50';
@@ -64,16 +67,20 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const dialogId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
+  const messageInput = useRef<HTMLTextAreaElement>(null);
   const operation = useRef<AbortController | null>(null);
   const live = useRef<ReturnType<typeof startSupportRealtime> | null>(null);
   const threadRef = useRef<Thread | null>(null);
   const statusRevision = useRef(0);
   const cooldown = useRetryCooldown();
+  const readCooldown = useRetryCooldown();
   const attempt = useRef<SendAttempt | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [suspended, setSuspended] = useState(false);
   const [connection, setConnection] = useState<'connecting' | 'live' | 'fallback'>('connecting');
   const [draft, setDraft] = useState('');
+  const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
+  const [receipt, setReceipt] = useState(false);
   const [latestReply, setLatestReply] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorLabel | null>(null);
@@ -90,7 +97,11 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   function updateThread(next: Thread | null) {
     threadRef.current = next;
     setThread(next);
-    if (next === null) setLatestReply(null);
+    if (next === null) {
+      setLatestReply(null);
+      setReceipt(false);
+      setShowDeliveryGuide(false);
+    }
   }
 
   function clearThread() {
@@ -113,15 +124,18 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     setError(error.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
   }
 
-  async function syncThread(id: string, signal: AbortSignal) {
+  async function syncThread(id: string, signal: AbortSignal, timeoutMs?: number) {
     const current = threadRef.current;
     if (current?.conversation.id !== id) return;
     const revision = statusRevision.current;
-    const [conversation, history] = await withSupportRequest(signal, (batchSignal) =>
-      Promise.all([
-        getSupportConversation(id, batchSignal),
-        getSupportMessages(id, current.cursor, batchSignal),
-      ]),
+    const [conversation, history] = await withSupportRequest(
+      signal,
+      (batchSignal) =>
+        Promise.all([
+          getSupportConversation(id, batchSignal),
+          getSupportMessages(id, current.cursor, batchSignal),
+        ]),
+      timeoutMs,
     );
     signal.throwIfAborted();
     const latest = threadRef.current;
@@ -164,7 +178,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     };
   }, [id, realtime]);
 
-  async function run(work: (signal: AbortSignal) => Promise<void>) {
+  async function run(work: (signal: AbortSignal) => Promise<void>, requestCooldown = cooldown) {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -177,7 +191,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       if (isSupportAccessError(cause)) {
         showAccessError(cause);
       } else {
-        setError(cooldown.startFrom(cause) ? 'rateLimited' : 'tryAgain');
+        setError(requestCooldown.startFrom(cause) ? 'rateLimited' : 'tryAgain');
       }
     } finally {
       if (operation.current === controller) {
@@ -234,7 +248,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       live.current.sync();
       return;
     }
-    if (id) void run((signal) => syncThread(id, signal));
+    if (id && !readCooldown.coolingDown) {
+      void run((signal) => syncThread(id, signal), readCooldown);
+    }
   }
 
   function send(event: FormEvent<HTMLFormElement>) {
@@ -250,6 +266,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
           ? previous
           : { id, content, key: createIdempotencyKey() };
       attempt.current = current;
+      setReceipt(false);
       const message = await sendSupportMessage(id, content, current.key, signal);
       signal.throwIfAborted();
       // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
@@ -258,6 +275,26 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       updateThread({ ...latest, messages: mergeSupportMessages(latest.messages, [message]) });
       setDraft('');
       attempt.current = null;
+      setReceipt(true);
+
+      // 분류와 자동 이관은 서버에서 확정된다. 저장 응답에는 대화 상태가 없다.
+      statusRevision.current += 1;
+      if (live.current) {
+        live.current.sync();
+        return;
+      }
+      if (readCooldown.coolingDown) {
+        setError('statusUnavailable');
+        return;
+      }
+      try {
+        await syncThread(id, signal, postSendReadTimeout);
+      } catch (cause) {
+        signal.throwIfAborted();
+        if (isSupportAccessError(cause)) throw cause;
+        readCooldown.startFrom(cause);
+        setError('statusUnavailable');
+      }
     });
   }
 
@@ -325,6 +362,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
           )}
           <div ref={messageScroll} className="min-h-0 overflow-y-auto">
             {visibleThread && <SupportMessages messages={visibleThread.messages} labels={labels} />}
+            <p role="status" className={receipt && visibleThread ? 'px-4 py-2 text-sm' : 'sr-only'}>
+              {receipt && visibleThread ? labels.messageReceived : null}
+            </p>
             {busy && (
               <p role="status" className="px-4 py-3 text-sm text-muted-fg">
                 {labels.loading}
@@ -354,7 +394,12 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
           {visibleThread && (
             <div className="border-t border-border px-4 py-3">
               <div className="flex flex-wrap items-center gap-x-2">
-                <button type="button" className={actionClass} disabled={busy} onClick={refresh}>
+                <button
+                  type="button"
+                  className={actionClass}
+                  disabled={busy || (!realtime && readCooldown.coolingDown)}
+                  onClick={refresh}
+                >
                   {labels.refresh}
                 </button>
                 {status === 'AI_ACTIVE' && (
@@ -379,26 +424,73 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                 )}
               </div>
               {status && canSend(status) && (
-                <form onSubmit={send} className="mt-2 flex items-end gap-2">
-                  <label className="min-w-0 flex-1 text-sm">
-                    {labels.message}
-                    <textarea
-                      className="mt-1 block w-full resize-none border border-border bg-bg p-2 text-base"
-                      maxLength={2000}
-                      rows={2}
-                      value={draft}
-                      onChange={(event) => setDraft(event.target.value)}
-                      disabled={busy}
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    className={primaryClass}
-                    disabled={writesDisabled || !draft.trim()}
+                <>
+                  <div
+                    role="group"
+                    aria-label={labels.quickTopics}
+                    className="flex flex-wrap gap-x-2"
                   >
-                    {labels.send}
-                  </button>
-                </form>
+                    <button
+                      type="button"
+                      className={actionClass}
+                      aria-expanded={showDeliveryGuide}
+                      aria-controls={`${dialogId}-delivery`}
+                      onClick={() => setShowDeliveryGuide((open) => !open)}
+                    >
+                      {labels.delivery}
+                    </button>
+                    {draftTopics.map((topic) => (
+                      <button
+                        type="button"
+                        key={topic}
+                        className={actionClass}
+                        disabled={busy || Boolean(draft.trim())}
+                        onClick={() => {
+                          setDraft(labels[topic].draft);
+                          messageInput.current?.focus();
+                        }}
+                      >
+                        {labels[topic].label}
+                      </button>
+                    ))}
+                  </div>
+                  <div id={`${dialogId}-delivery`} hidden={!showDeliveryGuide} className="text-sm">
+                    {showDeliveryGuide && (
+                      <>
+                        <p>{labels.deliveryGuide}</p>
+                        <Link
+                          href="/mypage/orders"
+                          prefetch={false}
+                          onNavigate={() => dialog.current?.close()}
+                          className={`inline-flex items-center ${actionClass}`}
+                        >
+                          {labels.viewOrders}
+                        </Link>
+                      </>
+                    )}
+                  </div>
+                  <form onSubmit={send} className="mt-2 flex items-end gap-2">
+                    <label className="min-w-0 flex-1 text-sm">
+                      {labels.message}
+                      <textarea
+                        ref={messageInput}
+                        className="mt-1 block w-full resize-none border border-border bg-bg p-2 text-base"
+                        maxLength={2000}
+                        rows={2}
+                        value={draft}
+                        onChange={(event) => setDraft(event.target.value)}
+                        disabled={busy}
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className={primaryClass}
+                      disabled={writesDisabled || !draft.trim()}
+                    >
+                      {labels.send}
+                    </button>
+                  </form>
+                </>
               )}
             </div>
           )}

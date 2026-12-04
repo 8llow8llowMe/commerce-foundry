@@ -4,6 +4,16 @@ import type { Dictionary } from './ko';
 export const en: Dictionary = {
   languageName: 'English',
   support: {
+    quickTopics: 'Quick questions',
+    delivery: 'Delivery',
+    deliveryGuide: 'Select an order in your order history to see tracking details when available.',
+    viewOrders: 'View order history',
+    size: { label: 'Sizing', draft: 'I have a question about product sizing.' },
+    exchange: { label: 'Exchanges and refunds', draft: 'How do I request an exchange or refund?' },
+    order: { label: 'Orders', draft: 'I have a question about my order.' },
+    messageReceived: 'Your message was received.',
+    statusUnavailable:
+      'We could not check the latest conversation status. Please refresh the conversation.',
     title: 'Customer support',
     close: 'Close',
     loading: 'Loading your conversation.',

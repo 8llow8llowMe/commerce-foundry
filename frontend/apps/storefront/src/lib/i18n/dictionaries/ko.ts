@@ -6,6 +6,15 @@ import type { CancelReason, ReturnReason } from '@/lib/orders/history';
 export const ko = {
   languageName: '한국어',
   support: {
+    quickTopics: '빠른 문의',
+    delivery: '배송',
+    deliveryGuide: '주문 내역에서 주문을 선택하면 등록된 배송 정보를 확인할 수 있습니다.',
+    viewOrders: '주문 내역 보기',
+    size: { label: '사이즈', draft: '상품 사이즈를 문의하고 싶어요.' },
+    exchange: { label: '교환/환불', draft: '교환이나 환불 신청 방법을 알려 주세요.' },
+    order: { label: '주문', draft: '주문에 대해 문의하고 싶어요.' },
+    messageReceived: '메시지가 접수되었습니다.',
+    statusUnavailable: '최신 상담 상태를 확인하지 못했습니다. 대화를 새로고침해 주세요.',
     title: '고객 상담',
     close: '닫기',
     loading: '상담 정보를 불러오는 중입니다.',
