@@ -52,7 +52,7 @@ describe('loadHomeTasks', () => {
         href: '/stocks/reorder-suggestions?status=REORDER_NOW',
         state: { kind: 'ready', count: 9 },
       },
-      { id: 'lowStock', href: null, state: { kind: 'ready', count: 4 } },
+      { id: 'lowStock', href: '/stocks/low', state: { kind: 'ready', count: 4 } },
     ]);
     expect(JSON.stringify(results)).not.toContain('목록 내용을 홈에 보내지 않는다');
   });
@@ -66,7 +66,7 @@ describe('loadHomeTasks', () => {
     expect(results[4]).toMatchObject({ id: 'lowStock', href: null, state: { kind: 'forbidden' } });
   });
 
-  it('품절 임박은 재고 조회 권한이 있는 역할만 부르고, 목록 화면이 없어 링크 대신 안내를 둔다', async () => {
+  it('품절 임박은 재고 조회 권한이 있는 역할만 부르고 품절 임박 목록으로 잇는다', async () => {
     const load = vi.fn(async (path: string) =>
       path === REORDER ? { calculatedAt, stale: false, suggestions: page(2) } : page(7),
     );
@@ -78,12 +78,11 @@ describe('loadHomeTasks', () => {
       title: '품절 임박 SKU',
       description: expect.stringContaining('기준 수량'),
       unit: '개',
-      note: expect.stringContaining('목록 화면은 아직 없습니다'),
-      href: null,
+      href: '/stocks/low',
       state: { kind: 'ready', count: 7 },
     });
     expect(results[3]).toMatchObject({ title: '지금 주문이 필요한 SKU', unit: '개' });
-    expect(results[0]).toMatchObject({ unit: '건', description: null, note: null });
+    expect(results[0]).toMatchObject({ unit: '건', description: null });
   });
 
   it.each([

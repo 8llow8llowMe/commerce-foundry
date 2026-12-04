@@ -914,6 +914,17 @@ const ROUTES: Route[] = [
     },
   },
   {
+    // `/stocks/{productId}` 규칙보다 먼저 둔다
+    pattern: /^\/stocks\/low$/,
+    topic: {
+      title: '품절 임박 SKU',
+      summary:
+        '기준 수량을 정해 둔 SKU 중 판매 가능 수량이 기준 이하인 SKU 를 적은 순으로 봅니다. 수량은 "재고 보기" 에서 조정합니다.',
+      faq: COMMON_FAQ,
+      tour: null,
+    },
+  },
+  {
     pattern: /^\/stocks\/[^/]+$/,
     topic: {
       title: '옵션별 재고',
