@@ -317,6 +317,64 @@
     comment on column product.outbox.version is
         '낙관적 락 버전 — 발행 표시 · 실패 기록이 올린다';
 
+    create table product.page_document (
+        id bigint not null,
+        latest_version integer not null,
+        slug varchar(80) not null,
+        primary key (id),
+        constraint uk_page_document_slug unique (slug),
+        constraint ck_page_document_latest_version check (latest_version > 0)
+    );
+
+    comment on table product.page_document is
+        '페이지 문서 초안 루트';
+
+    comment on column product.page_document.id is
+        '페이지 아이디 (Snowflake)';
+
+    comment on column product.page_document.latest_version is
+        '최신 문서 버전 번호';
+
+    comment on column product.page_document.slug is
+        '생성 뒤 고정되는 페이지 slug';
+
+    create table product.page_document_version (
+        page_id bigint not null,
+        version_number integer not null,
+        authored_by bigint not null,
+        created_at timestamp(6) with time zone not null,
+        document_json text not null,
+        schema_version integer not null,
+        title varchar(100) not null,
+        primary key (page_id, version_number),
+        constraint ck_page_document_version_positive check (version_number > 0 and schema_version > 0 and authored_by > 0),
+        constraint ck_page_document_version_payload_size check (octet_length(document_json) between 1 and 65536)
+    );
+
+    comment on table product.page_document_version is
+        '페이지별 불변 문서 버전';
+
+    comment on column product.page_document_version.page_id is
+        '페이지 아이디 (FK: page_document.id)';
+
+    comment on column product.page_document_version.version_number is
+        '페이지 안 문서 버전 번호';
+
+    comment on column product.page_document_version.authored_by is
+        '작성 관리자 아이디 (외부 FK: auth.member.id)';
+
+    comment on column product.page_document_version.created_at is
+        '작성 시각 (UTC)';
+
+    comment on column product.page_document_version.document_json is
+        '검증한 JSON 문서 원문 (UTF-8 최대 64 KiB)';
+
+    comment on column product.page_document_version.schema_version is
+        'JSON 문서 스키마 버전';
+
+    comment on column product.page_document_version.title is
+        '해당 버전의 페이지 제목 (평문)';
+
     create table product.processed_event (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
