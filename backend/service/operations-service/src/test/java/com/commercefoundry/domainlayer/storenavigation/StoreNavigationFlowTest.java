@@ -6,6 +6,10 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -13,7 +17,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.storenavigation.adapter.in.admin.presenter.StoreNavigationAdminPresenter;
+import com.commercefoundry.domainlayer.storenavigation.adapter.out.client.feign.StoreNavigationCategoryClient;
 import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.repository.StoreNavigationItemRepository;
 import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.repository.StoreNavigationRepository;
 import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.repository.StoreNavigationRevisionRepository;
@@ -34,6 +40,7 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
@@ -47,6 +54,7 @@ import tools.jackson.databind.json.JsonMapper;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class StoreNavigationFlowTest extends ResourceServerSmokeTestSupport {
     private static final String ADMIN = "/api/v1/admin/store/navigation";
+    private static final String HISTORY = ADMIN + "/revisions";
     private static final String PUBLICATION = ADMIN + "/publication";
     private static final String PUBLIC = "/api/v1/store/navigation";
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -54,21 +62,25 @@ class StoreNavigationFlowTest extends ResourceServerSmokeTestSupport {
     @Autowired StoreNavigationRevisionRepository revisions;
     @Autowired StoreNavigationItemRepository items;
     @MockitoSpyBean StoreNavigationAdminPresenter presenter;
+    @MockitoBean StoreNavigationCategoryClient categoryClient;
 
     @BeforeEach
     void clear() {
         items.deleteAll();
         revisions.deleteAll();
         navigations.deleteAll();
+        when(categoryClient.existingCategoryIds(List.of(42L))).thenReturn(Response.success(List.of("42")));
     }
 
     @Test
     void actualJwtEnforcesReadAndManageAuthorities() throws Exception {
         assertThat(perform(get(ADMIN)).getStatus()).isEqualTo(401);
+        assertThat(perform(get(HISTORY)).getStatus()).isEqualTo(401);
         assertThat(perform(put(ADMIN).contentType(MediaType.APPLICATION_JSON).content(draft(null, "Example"))).getStatus()).isEqualTo(401);
         assertThat(perform(post(PUBLICATION).contentType(MediaType.APPLICATION_JSON).content(publication(0, 1))).getStatus()).isEqualTo(401);
         for (MemberRole role : List.of(MemberRole.CUSTOMER, MemberRole.MANAGER, MemberRole.STAFF)) {
             assertThat(request(get(ADMIN), null, role).getStatus()).isEqualTo(403);
+            assertThat(request(get(HISTORY), null, role).getStatus()).isEqualTo(403);
             assertThat(request(put(ADMIN), draft(null, "Example"), role).getStatus()).isEqualTo(403);
             assertThat(request(post(PUBLICATION), publication(0, 1), role).getStatus()).isEqualTo(403);
         }
@@ -76,6 +88,7 @@ class StoreNavigationFlowTest extends ResourceServerSmokeTestSupport {
         assertThat(request(put(ADMIN), draft(null, "Example"), MemberRole.OWNER).getStatus()).isEqualTo(200);
         for (MemberRole role : List.of(MemberRole.ADMIN, MemberRole.OWNER)) {
             assertThat(request(get(ADMIN), null, role).getStatus()).isEqualTo(200);
+            assertThat(request(get(HISTORY), null, role).getStatus()).isEqualTo(200);
         }
         assertThat(request(post(PUBLICATION), publication(0, 1), MemberRole.OWNER).getStatus()).isEqualTo(200);
         assertThat(save(1L, "Admin").getStatus()).isEqualTo(200);
@@ -83,6 +96,78 @@ class StoreNavigationFlowTest extends ResourceServerSmokeTestSupport {
         // 공개 조회는 토큰이 없어도 되고, 고객 토큰이어도 같은 결과다.
         assertThat(perform(get(PUBLIC)).getStatus()).isEqualTo(200);
         assertThat(request(get(PUBLIC), null, MemberRole.CUSTOMER).getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    void historyPagesDraftsAndPublicationsAndRestoresAnOldPublicationThroughTheExistingVersionedApis() throws Exception {
+        error(request(get(HISTORY), null, MemberRole.ADMIN), 404, "STORE_NAV_001");
+        assertThat(save(null, "First").getStatus()).isEqualTo(200);
+        var firstPublication = data(publish(0, 1)).get("revision");
+        assertThat(save(1L, "Second").getStatus()).isEqualTo(200);
+        assertThat(publish(2, 2).getStatus()).isEqualTo(200);
+        assertThat(save(3L, "Private").getStatus()).isEqualTo(200);
+
+        var response = request(get(HISTORY).param("size", "2"), null, MemberRole.ADMIN);
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(response.getHeader("Cache-Control")).contains("no-store");
+        var firstPage = data(response).get("contents");
+        assertThat(firstPage).extracting(node -> node.get("revisionNumber").intValue()).containsExactly(3, 2);
+        assertThat(firstPage.get(0).get("publishedAt").isNull()).isTrue();
+        assertThat(firstPage.get(1).get("publishedAt").isNull()).isFalse();
+
+        var secondPage = data(request(get(HISTORY).param("page", "1").param("size", "2"), null, MemberRole.ADMIN)).get("contents");
+        assertThat(secondPage).containsExactly(firstPublication);
+        var emptyPage = data(request(get(HISTORY).param("page", "2").param("size", "2"), null, MemberRole.ADMIN)).get("contents");
+        assertThat(emptyPage).isEmpty();
+        error(request(get(HISTORY).param("size", "21"), null, MemberRole.ADMIN), 400, "STORE_NAV_100");
+        error(request(get(HISTORY).param("page", "-1"), null, MemberRole.ADMIN), 400, "STORE_NAV_100");
+        error(request(get(HISTORY).param("page", "2147483647").param("size", "2"), null, MemberRole.ADMIN), 400, "STORE_NAV_100");
+
+        var restoredItems = firstPublication.get("items");
+        var staleBody = JSON.writeValueAsString(Map.of("expectedVersion", 3, "items", restoredItems));
+        error(request(put(ADMIN), staleBody, MemberRole.ADMIN), 409, "STORE_NAV_020");
+        var restoreBody = JSON.writeValueAsString(Map.of("expectedVersion", 4, "items", restoredItems));
+        var restored = data(request(put(ADMIN), restoreBody, MemberRole.ADMIN));
+        assertThat(restored.get("latestRevision").intValue()).isEqualTo(4);
+        assertThat(restored.get("publishedRevision").intValue()).isEqualTo(2);
+        assertThat(data(publish(5, 4)).get("publishedRevision").intValue()).isEqualTo(4);
+        assertThat(data(perform(get(PUBLIC).param("locale", "en"))).at("/items/0/label").stringValue()).isEqualTo("Women First");
+        assertThat(data(request(get(HISTORY), null, MemberRole.ADMIN)).at("/contents/3")).isEqualTo(firstPublication);
+    }
+
+    @Test
+    void onlyNewPublicationsCheckCategoryExistenceAndMissingOrUnavailableLeavesHistoryUntouched() throws Exception {
+        assertThat(save(null, "First").getStatus()).isEqualTo(200);
+        verifyNoInteractions(categoryClient);
+        assertThat(publish(0, 1).getStatus()).isEqualTo(200);
+
+        var newItems = List.of(
+            item("one", null, "CATEGORY", "상품", "Products", 1, true, null, 42L, Map.of()),
+            item("two", null, "CATEGORY", "분류", "Categories", 2, false, null, 42L, Map.of()),
+            item("three", null, "CATEGORY", "새 상품", "New", 3, false, null, 43L, Map.of()));
+        var newDraft = JSON.writeValueAsString(Map.of("expectedVersion", 1, "items", newItems));
+        assertThat(request(put(ADMIN), newDraft, MemberRole.ADMIN).getStatus()).isEqualTo(200);
+        var requestedIds = List.of(42L, 43L);
+        when(categoryClient.existingCategoryIds(requestedIds)).thenReturn(
+            Response.success(List.of("42")), Response.fail("PRODUCT_UNAVAILABLE", "Unavailable"), Response.success(List.of("42", "43")));
+
+        var before = data(adminGet());
+        var beforeHistory = data(request(get(HISTORY), null, MemberRole.ADMIN));
+        var beforePublic = data(perform(get(PUBLIC)));
+        error(publish(1, 2), 409, "STORE_NAV_020");
+        assertThat(data(publish(0, 1))).isEqualTo(before);
+        error(publish(2, 2), 400, "STORE_NAV_110");
+        error(publish(2, 2), 503, "STORE_NAV_002");
+        assertThat(data(adminGet())).isEqualTo(before);
+        assertThat(data(perform(get(PUBLIC)))).isEqualTo(beforePublic);
+        assertThat(data(request(get(HISTORY), null, MemberRole.ADMIN))).isEqualTo(beforeHistory);
+
+        var published = data(publish(2, 2));
+        assertThat(published.get("version").longValue()).isEqualTo(3);
+        assertThat(published.get("publishedRevision").intValue()).isEqualTo(2);
+        assertThat(data(publish(2, 2))).isEqualTo(published);
+        verify(categoryClient, times(3)).existingCategoryIds(requestedIds);
+        verify(categoryClient).existingCategoryIds(List.of(42L));
     }
 
     @Test

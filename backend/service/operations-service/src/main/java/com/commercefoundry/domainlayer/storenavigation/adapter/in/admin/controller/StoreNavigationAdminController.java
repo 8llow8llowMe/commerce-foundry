@@ -4,14 +4,19 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.storenavigation.adapter.in.admin.dto.request.StoreNavigationAdminRequests;
 import com.commercefoundry.domainlayer.storenavigation.adapter.in.admin.dto.response.StoreNavigationAdminResponses;
+import com.commercefoundry.domainlayer.storenavigation.application.exception.StoreNavigationValidationMessage;
 import com.commercefoundry.domainlayer.storenavigation.application.port.in.StoreNavigationAdminUseCase;
+import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.security.principal.AdminAuthority;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +27,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "[어드민] 스토어 상단 메뉴", description = "이중 언어 상단 메뉴 트리의 불변 초안·게시 관리")
@@ -37,6 +43,19 @@ public class StoreNavigationAdminController {
     @GetMapping
     public ResponseEntity<Response<StoreNavigationAdminResponses.Detail>> detail() {
         return ok(useCase.detail());
+    }
+
+    @Operation(summary = "상단 메뉴 리비전 이력", description = "최신순으로 조회합니다. 이전 게시본은 이력 내용을 새 초안으로 저장한 뒤 게시해 복원합니다.")
+    @PreAuthorize(AdminAuthority.SETTINGS_READ)
+    @GetMapping("/revisions")
+    public ResponseEntity<Response<PageResponse<StoreNavigationAdminResponses.Revision>>> revisions(
+        @Parameter(description = "페이지 번호 (0부터)")
+        @RequestParam(defaultValue = "0") @Min(value = 0, message = StoreNavigationValidationMessage.PAGE) int page,
+        @Parameter(description = "페이지 크기 (1~20)")
+        @RequestParam(defaultValue = "10") @Min(value = 1, message = StoreNavigationValidationMessage.PAGE)
+        @Max(value = 20, message = StoreNavigationValidationMessage.PAGE) int size
+    ) {
+        return ok(useCase.revisions(page, size));
     }
 
     @Operation(summary = "상단 메뉴 새 초안 저장",

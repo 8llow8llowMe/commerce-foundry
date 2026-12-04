@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.storenavigation.adapter.in.admin.presente
 import com.commercefoundry.domainlayer.storenavigation.application.command.StoreNavigationCommands;
 import com.commercefoundry.domainlayer.storenavigation.application.port.in.StoreNavigationAdminUseCase;
 import com.commercefoundry.domainlayer.storenavigation.application.service.processor.StoreNavigationProcessor;
+import com.commercefoundry.persistence.dto.PageResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -20,6 +21,11 @@ public class StoreNavigationAdminFacade implements StoreNavigationAdminUseCase {
     @Override
     public StoreNavigationAdminResponses.Detail detail() {
         return presenter.detail(processor.detail());
+    }
+
+    @Override
+    public PageResponse<StoreNavigationAdminResponses.Revision> revisions(int page, int size) {
+        return processor.revisions(page, size).map(presenter::revision);
     }
 
     @Override

@@ -129,6 +129,7 @@ operations-service의 `salesreport` 컨텍스트는 `SALES_DAILY_AGGREGATE` 작�
 | operations-service | product-service | 운영자 온보딩 상품 등록 사실 — 구매 가능 상품 존재 여부 · 운영자별 미삭제 상품 최초 등록 시각(`GET /internal/v1/onboarding-facts/product-registration`, #402). `ProductRegistrationFactClient`, 서킷 `product-service` — 장애면 상품 업무만 `UNAVAILABLE`, 조회는 200. 등록자 기록을 쓰는 상품 등록 API는 #9 의존 |
 | operations-service | product-service | 시점 원가 일괄 조회(`POST /internal/v1/sku-costs/query`, #361 PR-B) — 공헌이익 집계가 주문 항목의 (SKU, 주문 시각) 쌍을 100개씩 보내 그 시각의 유형별 원가를 받는다. 없는 SKU 는 빠지고 원가 미입력은 빈 costs 다. 호출 구현은 #362 |
 | operations-service | product-service | 상품 대표 · 최상위 카테고리 벌크 조회(`GET /internal/v1/products/categories?ids=`, #220 PR2) — 리포트가 상품별 매출을 카테고리로 묶는다. 숨김 · 삭제 상품 포함, 없는 아이디 · 경로를 풀지 못한 상품은 빠진다. 호출 구현은 #220 후속 |
+| operations-service | product-service | 스토어 상단 메뉴 게시 전 카테고리 존재 확인(`GET /internal/v1/products/categories/existing?ids=`, #599). `StoreNavigationCategoryClient`와 기존 `product-service` 서킷을 사용한다. |
 | operations-service | product-service | 품절 임박 커서 조회(`GET /internal/v1/stocks/low`, #229 PR-2). operations-service만 허용하는 조회 기반이다. 소비자 `LowStockObservationClient`(contextId 같은 이름, 서킷 `product-service` 공유, 응답 계약 검증은 서킷 밖)와 점검 상태 저장은 #229 PR-3a, 스케줄러·활성화 게이트(`LOW_STOCK_ALERT_ENABLED`, 기본 OFF)는 PR-3b |
 | operations-service | product-service | AI 상품 초안 생성 입력 · 이미지 바이트(`GET /internal/v1/product-drafts/{draftId}/generation-input` · `…/generation-images/{index}`, #359 PR-2a 계약). 생성 요청 때 고정한 관리 키 · ETag 로만 읽고 바뀌었으면 410 `PRODUCT_DRAFT_044`. 플래그 `product-draft.generation-enabled` 기본 닫힘. `PRODUCT_DRAFT_GENERATE` 작업(#359 PR-2b)이 시도마다 입력 1번 + 이미지 순번마다 1번(최대 8) 부른다. `ProductDraftGenerationInputClient`(contextId 같은 이름, 읽기 10초), 서킷 `product-service`. 4xx 는 재시도 불가 종결(410 `044` → `IMAGE_CHANGED`), 5xx · 서킷은 재시도 |
 | product-service | operations-service | AI 상품 초안 생성 등록(`POST /internal/v1/product-draft-generation-jobs`) · 결과 조회(`GET /internal/v1/product-draft-generation-jobs/{jobId}/result`) (#359 등록 연결 B1, 결과 반영 B2). (draft ID, 회차 1~3) 영수증으로 재생하고 hash · 요청자 · 만료가 다르면 409 `PRODUCT_DRAFT_GENERATION_002`. product 는 초안 커밋 뒤 회차를 claim 해 등록하고 jobId 를 묶는다. 상품 초안 전용 서킷을 써 사이즈표 호출과 분리한다. 플래그 `operations.product-draft-generation.enabled` 기본 닫힘(신규 등록만 503). 계약은 `api-design-guide.md` §7-3 |
@@ -378,7 +379,8 @@ FE #600 안전 렌더링과 운영 DDL은 [store-footer-guide.md](store-footer-g
 ## 스토어 상단 메뉴 (#599)
 
 operations-service `storenavigation`은 배포당 하나의 이중 언어 상단 메뉴 트리 초안·게시본과 항목 순서·노출 위치를 소유한다.
-카테고리는 아이디만 참조하며 존재 확인(product-service 호출)은 하지 않는다. 관리자 저장은 공개 포인터를 바꾸지 않고
+관리자는 보존된 리비전과 최초 게시 기록을 조회한다. 새 게시 전에는 product-service의 operations 전용 internal API로 카테고리 ID의 존재만 확인한다.
+관리자 저장은 공개 포인터를 바꾸지 않고
 명시적 게시 후에만 공개 GET(`/api/v1/store/navigation`)에 반영된다. 설정 키 `commerce.store.navigation.allowed-external-hosts`
 (`STORE_NAVIGATION_ALLOWED_EXTERNAL_HOSTS`, 기본 빈 목록 = 외부 링크 거부, 비밀 아님)는 푸터 허용 목록과 별개다.
 테이블 3개(PR-A #772) + 항목 컬럼 4개·check 2개(PR-B)·운영 DDL·FE #602 헤더 매핑은 [store-navigation-guide.md](store-navigation-guide.md)를 따른다. 새 Vault 비밀은 없다.

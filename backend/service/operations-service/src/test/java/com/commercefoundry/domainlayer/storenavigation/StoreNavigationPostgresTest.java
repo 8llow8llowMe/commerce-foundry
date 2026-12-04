@@ -9,16 +9,23 @@ import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.e
 import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.repository.StoreNavigationItemRepository;
 import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.repository.StoreNavigationRepository;
 import com.commercefoundry.domainlayer.storenavigation.adapter.out.persistence.repository.StoreNavigationRevisionRepository;
+import com.commercefoundry.domainlayer.storenavigation.application.command.StoreNavigationCommands;
 import com.commercefoundry.domainlayer.storenavigation.application.exception.StoreNavigationErrorCode;
 import com.commercefoundry.domainlayer.storenavigation.application.exception.StoreNavigationException;
+import com.commercefoundry.domainlayer.storenavigation.application.info.StoreNavigationInfos;
 import com.commercefoundry.domainlayer.storenavigation.application.port.out.query.StoreNavigationQueryResults;
+import com.commercefoundry.domainlayer.storenavigation.application.service.processor.StoreNavigationProcessor;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent;
+import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationUrlPolicy;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent.Item;
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent.Text;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -46,6 +53,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -80,6 +88,7 @@ class StoreNavigationPostgresTest {
     @Autowired StoreNavigationRevisionRepository revisions;
     @Autowired StoreNavigationItemRepository items;
     @Autowired JdbcTemplate jdbc;
+    @Autowired StoreNavigationUrlPolicy urls;
 
     @BeforeEach
     @AfterEach
@@ -172,7 +181,7 @@ class StoreNavigationPostgresTest {
     void draftAndPublishRaceCommitExactlyOneCompleteChange() throws Exception {
         draft(null, 4000, content("Initial"));
         var original = adapter.detail().orElseThrow().revision();
-        var outcomes = race(() -> draft(0L, REVISION_A, content("Next")), () -> adapter.publish(0L, 1, 8, NOW.plusSeconds(1)));
+        var outcomes = race(() -> draft(0L, REVISION_A, content("Next")), () -> publish(0L, 1, 8, NOW.plusSeconds(1)));
         var result = adapter.detail().orElseThrow();
         assertThat(result.navigation().version()).isEqualTo(1L);
         if (outcomes.get(0)) {
@@ -194,16 +203,42 @@ class StoreNavigationPostgresTest {
     @Test
     void concurrentPublicationsHaveOne409AndRetryRetainsFirstPublisherAndVersion() throws Exception {
         draft(null, 4000, content("Initial"));
-        var outcomes = race(() -> adapter.publish(0L, 1, 8, NOW.plusSeconds(1)), () -> adapter.publish(0L, 1, 9, NOW.plusSeconds(2)));
+        var outcomes = race(() -> publish(0L, 1, 8, NOW.plusSeconds(1)), () -> publish(0L, 1, 9, NOW.plusSeconds(2)));
         var before = adapter.detail().orElseThrow();
         assertThat(before.navigation().version()).isEqualTo(1L);
         assertThat(before.navigation().publishedRevision()).isEqualTo(1);
         assertThat(before.revision().publishedBy()).isEqualTo(outcomes.get(0) ? 8L : 9L);
         assertThat(before.revision().publishedAt()).isEqualTo(NOW.plusSeconds(outcomes.get(0) ? 1 : 2));
-        assertThat(adapter.publish(0L, 1, 10, NOW.plusSeconds(3))).isEqualTo(before);
+        var retried = publish(0L, 1, 10, NOW.plusSeconds(3));
+        assertThat(retried.navigation()).isEqualTo(before.navigation());
+        assertThat(retried.revision()).isEqualTo(before.revision());
         assertThat(adapter.detail()).contains(before);
         assertThat(adapter.published()).contains(before.revision());
         counts(1, 3);
+    }
+
+    @Test
+    void failedPublicationMetadataUpdateRollsBackFlushedPointerAndVersion() {
+        draft(null, 4000, content("Initial"));
+        var before = adapter.detail().orElseThrow();
+        jdbc.execute("alter table operations.store_navigation_revision add constraint reject_test_publisher check (published_by <> 8)");
+        try {
+            assertThatThrownBy(() -> publish(0L, 1, 8, NOW)).satisfies(
+                failure -> databaseFailure(failure, "reject_test_publisher", "23514"));
+            assertThat(adapter.detail()).contains(before);
+            assertThat(adapter.published()).isEmpty();
+            counts(1, 3);
+        } finally {
+            jdbc.execute("alter table operations.store_navigation_revision drop constraint reject_test_publisher");
+        }
+        assertThat(publish(0L, 1, 9, NOW).revision().publishedBy()).isEqualTo(9L);
+    }
+
+    private StoreNavigationInfos.Detail publish(
+        Long version, int revision, long publisher, Instant time
+    ) {
+        var processor = new StoreNavigationProcessor(adapter, ids -> true, urls, Clock.fixed(time, ZoneOffset.UTC), new SnowflakeIdGenerator(0, 0));
+        return processor.publish(publisher, new StoreNavigationCommands.Publish(version, revision));
     }
 
     private long itemRows(long revisionId) {
@@ -244,8 +279,9 @@ class StoreNavigationPostgresTest {
         Advised repository = (Advised) navigations;
         MethodInterceptor synchronizeRootReads = invocation -> {
             Object result = invocation.proceed();
-            if (invocation.getMethod().getName().equals("findById") && Long.valueOf(1).equals(invocation.getArguments()[0])) {
-                // 두 트랜잭션이 모두 root 를 읽은 뒤에 쓰게 맞춘다.
+            if (invocation.getMethod().getName().equals("findById") && Long.valueOf(1).equals(invocation.getArguments()[0])
+                && !TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+                // 원격 검증 앞의 읽기는 통과시킨다. 두 쓰기 트랜잭션이 모두 root 를 읽은 뒤 flush 에서 경합한다.
                 bothRead.countDown();
                 assertThat(release.await(15, TimeUnit.SECONDS)).as("release both root readers").isTrue();
             }
