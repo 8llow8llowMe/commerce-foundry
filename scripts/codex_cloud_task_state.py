@@ -19,8 +19,9 @@ KEY = re.compile(r"[A-Za-z0-9_-]{1,160}")
 SLOT = re.compile(r"S[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 ACTIVE_SQL = "state IN ('RESERVED', 'UNKNOWN', 'ACCEPTED', 'RUNNING')"
-TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
-OBSERVED = ("UNKNOWN", "ACCEPTED", "RUNNING", *TERMINAL)
+TASK_TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
+TERMINAL = (*TASK_TERMINAL, "NOT_CREATED")
+OBSERVED = ("UNKNOWN", "ACCEPTED", "RUNNING", *TASK_TERMINAL)
 
 
 class CloudTaskLedger:
@@ -33,7 +34,11 @@ class CloudTaskLedger:
             self.db.execute("""CREATE TABLE IF NOT EXISTS cloud_task_attempts (
                 attempt TEXT PRIMARY KEY, issue INTEGER NOT NULL, slot TEXT NOT NULL,
                 base_sha TEXT NOT NULL, task_id TEXT UNIQUE, state TEXT NOT NULL,
-                reserved_at REAL NOT NULL, observed_at REAL, last_confirmed_state TEXT)""")
+                reserved_at REAL NOT NULL, observed_at REAL, last_confirmed_state TEXT,
+                release_evidence TEXT)""")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(cloud_task_attempts)")}
+            if "release_evidence" not in columns:
+                self.db.execute("ALTER TABLE cloud_task_attempts ADD COLUMN release_evidence TEXT")
             self.db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_active_issue
                 ON cloud_task_attempts(issue) WHERE {ACTIVE_SQL}""")
             self.db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_active_slot
@@ -106,6 +111,24 @@ class CloudTaskLedger:
             )
             return dict(self._find(attempt))
 
+    def release_unsubmitted(self, attempt, evidence):
+        if not KEY.fullmatch(attempt) or not evidence.strip() or len(evidence) > 512:
+            raise ValueError("시도 키와 Task가 미생성된 확인 근거를 적으세요")
+        with self.team.transaction():
+            self._authorize()
+            row = self._find(attempt)
+            if not row:
+                raise ValueError("먼저 시도 키를 예약하세요")
+            if row["state"] == "NOT_CREATED" and row["release_evidence"] == evidence:
+                return dict(row)
+            if (row["state"] not in ("RESERVED", "UNKNOWN") or row["task_id"] is not None
+                    or row["last_confirmed_state"] is not None):
+                raise ValueError("Task 관측 없이 미생성이 확인된 예약만 해제할 수 있습니다")
+            self.db.execute("""UPDATE cloud_task_attempts
+                SET state='NOT_CREATED',observed_at=?,release_evidence=? WHERE attempt=?""",
+                            (time.time(), evidence, attempt))
+            return dict(self._find(attempt))
+
     def list(self, attempt=None):
         with self.team.transaction():
             self._authorize()
@@ -128,6 +151,9 @@ def main():
     observe.add_argument("attempt")
     observe.add_argument("state", choices=OBSERVED)
     observe.add_argument("--task-id")
+    release = sub.add_parser("release-unsubmitted", help="공식 기록의 Task 미생성을 확인하고 예약 해제")
+    release.add_argument("attempt")
+    release.add_argument("--evidence", required=True, help="미생성을 확인한 근거의 요약 또는 참조")
     listing = sub.add_parser("list", help="기록한 배정 시도 조회")
     listing.add_argument("--attempt")
     args = parser.parse_args()
@@ -141,6 +167,8 @@ def main():
             result = ledger.reserve(args.attempt, args.issue, args.slot, args.base)
         elif args.command == "observe":
             result = ledger.observe(args.attempt, args.state, args.task_id)
+        elif args.command == "release-unsubmitted":
+            result = ledger.release_unsubmitted(args.attempt, args.evidence)
         else:
             result = ledger.list(args.attempt)
         print(json.dumps(result, ensure_ascii=False, indent=2))
