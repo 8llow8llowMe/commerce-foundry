@@ -1,4 +1,5 @@
 from contextlib import closing, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
+from codex_cloud_reports import record_cloud_summary
 import codex_pr_watch as watch
 import codex_team
 from codex_team_inbox import cells, preview, view_inbox
@@ -73,6 +75,77 @@ class SupervisorInboxTests(unittest.TestCase):
             self.assertEqual("pending", rows[0]["state"])
             self.assertIsNone(rows[1]["read_at"])
             self.assertEqual("첫 줄\n두 번째 줄\n\x1b[2J콘솔 이스케이프", rows[0]["body"])
+
+    def slot_status(self, thread=None, path=None):
+        args = ["codex_team.py", "view", "--slot-status", "--thread", thread or self.owner]
+        out = StringIO()
+        with patch.object(sys, "argv", args), \
+             patch.object(codex_team, "state_path", return_value=path or self.path), \
+             patch.object(codex_team.subprocess, "run") as run, \
+             patch.object(codex_team.subprocess, "Popen") as popen, redirect_stdout(out):
+            self.assertEqual(0, codex_team.main())
+            run.assert_not_called()
+            popen.assert_not_called()
+        return out.getvalue()
+
+    def test_slot_status_shows_local_observation_and_only_projected_cloud_summary(self):
+        mid = self.team.send("supervisor", self.owner, "S1", "...비공개 배정 원문", "#1019")
+        self.team.ack("S1", self.worker, mid, "received")
+        self.team.ack("S1", self.worker, mid, "started")
+        self.team.reserve("S1", self.path.parent)
+        self.team.reserve("S2", self.path.parent)
+        self.team.db.execute("UPDATE members SET heartbeat=1 WHERE role='S2'")
+        observed = datetime.now(timezone.utc) - timedelta(minutes=7)
+        config = {"since": "2026-12-01T00:00:00+00:00",
+                  "cloud": {"retained-key": {"issue": 410, "role": "S1", "authors": ["worker"]}},
+                  "branches": {"feature/cloud": {"issue": 410, "role": "S1", "cloud_key": "retained-key"}}}
+        prs = [{"number": 123, "state": "OPEN", "headRefName": "feature/cloud",
+                "url": "https://github.com/8llow8llowMe/commerce-foundry/pull/123"}]
+        record_cloud_summary(self.team, config, prs, {123: "CI 성공"}, observed)
+        self.team.record_cloud_summary("Cloud 슬롯 5분 요약 · 2026-12-04T00:00:00+00:00\n"
+                                       "S1 · #410 · older | 보고 | PR #555 닫힘 · 링크",
+                                       int(observed.timestamp()) // 300 - 1)
+        self.team.record_cloud_summary("Cloud 슬롯 5분 요약 · 2026-12-04T00:15:00+00:00\n"
+                                       "S1 · #410 · not-held | 보고 | PR #333 머지 · 링크",
+                                       int(observed.timestamp()) // 300 + 1)
+        self.team.db.execute("UPDATE messages SET transport='live_accepted' WHERE body LIKE '%not-held%'")
+        self.report("Cloud 슬롯 5분 요약 · 2026-12-04T00:20:00+00:00\n"
+                    "S2 · #410 · impostor | 보고 | PR #444 머지 · 링크")
+        old_content = self.path.read_bytes()
+
+        display = self.slot_status()
+
+        self.assertIn("S1 | 전경 heartbeat 유효", display)
+        self.assertIn("배정 #1019 · 착수", display)
+        self.assertIn("S2 | 전경 heartbeat 만료", display)
+        self.assertIn("오래된 보고", display)
+        self.assertIn("S1 | #410 | 배정 retained-key | PR #123 열림", display)
+        for hidden in (self.owner, self.worker, "비공개 배정 원문", "CI 성공", "github.com",
+                       "older", "not-held", "impostor"):
+            self.assertNotIn(hidden, display)
+        self.assertEqual(old_content, self.path.read_bytes())
+        self.assertIsNone(self.team.db.execute("SELECT read_at FROM messages WHERE id=?", (mid,)).fetchone()[0])
+
+    def test_slot_status_displays_blocked_report_before_pr_and_query_failure(self):
+        now = datetime.now(timezone.utc)
+        self.team.record_cloud_summary(
+            f"Cloud 슬롯 5분 요약 · {now.isoformat()}\n"
+            "일부 또는 전체 Cloud 댓글 조회 실패 · 이전 수집 기록 기준\n"
+            f"S2 · #410 · slot-2 | 차단 보고 · 최초 확인 {now.isoformat(timespec='seconds')} | 등록된 PR 확인 불가",
+            int(now.timestamp()) // 300,
+        )
+        display = self.slot_status()
+        self.assertIn("PR 상태 확인 불가 | 차단 보고 · 최초 확인", display)
+        self.assertIn("Cloud 댓글 조회 실패", display)
+
+    def test_slot_status_requires_supervisor_and_preserves_missing_database(self):
+        self.assertIn("등록된 Cloud 슬롯 요약 확인 불가", self.slot_status())
+        with self.assertRaisesRegex(ValueError, "소유자"):
+            self.slot_status(thread=self.worker)
+        missing = self.path.with_name("missing.sqlite")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.slot_status(path=missing)
+        self.assertFalse(missing.exists())
 
     def test_preview_fits_an_80_column_terminal_with_wide_text(self):
         self.report("미리보기" * 70, work_key="#777/" + "업무" * 100)
@@ -210,6 +283,15 @@ class SupervisorInboxTests(unittest.TestCase):
                 INSERT INTO messages VALUES ('old','S1','supervisor','이전 원문',NULL,
                     'received','live_accepted',NULL,1,2);
             """)
+            connection.execute("""CREATE TABLE members (
+                role TEXT PRIMARY KEY, thread TEXT UNIQUE, generation INTEGER NOT NULL,
+                token TEXT, heartbeat REAL, cwd TEXT NOT NULL)""")
+            connection.execute("INSERT INTO members VALUES('supervisor',?,1,NULL,NULL,?)",
+                               (self.owner, str(self.path.parent)))
+            connection.commit()
+        before = path.read_bytes()
+        self.assertIn("등록된 Cloud 슬롯 요약 확인 불가", self.slot_status(path=path))
+        self.assertEqual(before, path.read_bytes())
         with closing(codex_team.Team(path)) as migrated:
             migrated.join("supervisor", self.owner, self.path.parent)
             row, = migrated.inbox("supervisor", self.owner)

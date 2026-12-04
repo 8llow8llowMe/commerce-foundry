@@ -40,7 +40,11 @@ def state_path() -> Path:
 
 
 class Team:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, readonly=False):
+        if readonly:
+            self.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15, isolation_level=None)
+            self.db.row_factory = sqlite3.Row
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=15, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -418,7 +422,9 @@ def main():
     inbox.add_argument("--all", action="store_true", help="완료된 보고와 인계도 포함")
     view = sub.add_parser("view", help="별도 터미널에서 감독 inbox 미리보기")
     view.add_argument("--thread", help="등록된 감독 세션 UUID")
-    view.add_argument("--actions", action="store_true", help="미완료 PR 후속 처리만 표시")
+    view_mode = view.add_mutually_exclusive_group()
+    view_mode.add_argument("--actions", action="store_true", help="미완료 PR 후속 처리만 표시")
+    view_mode.add_argument("--slot-status", action="store_true", help="Local·Cloud 슬롯 관측 상태를 한 번 표시")
     inbox.add_argument("--actions", action="store_true", help="미완료 PR 후속 처리만 조회")
     ack = sub.add_parser("ack")
     ack.add_argument("role")
@@ -429,7 +435,7 @@ def main():
     thread = args.thread if args.command == "view" and args.thread else os.environ.get("CODEX_THREAD_ID")
     if args.command not in ("status", "launch", "peers") and not thread:
         parser.error("CODEX_THREAD_ID가 필요합니다. 별도 터미널의 view는 --thread를 사용하세요")
-    team = Team(state_path())
+    team = Team(state_path(), readonly=args.command == "view" and args.slot_status)
     try:
         if args.command in ("peers", "bind"):
             from codex_live import Client, same_repo, independent
@@ -484,8 +490,11 @@ def main():
             rows = team.inbox(args.role, thread, args.all, actions_only=args.actions)
             print(json.dumps(rows, ensure_ascii=False, indent=2))
         elif args.command == "view":
-            from codex_team_inbox import view_inbox
-            view_inbox(team, SUPERVISOR, thread, actions_only=args.actions)
+            from codex_team_inbox import view_inbox, view_slot_status
+            if args.slot_status:
+                view_slot_status(team, SUPERVISOR, thread, cloud_sender=CLOUD_WATCH, foreground_live=live)
+            else:
+                view_inbox(team, SUPERVISOR, thread, actions_only=args.actions)
         elif args.command == "ack":
             team.ack(args.role, thread, args.id, args.state)
             print(f"{args.id}: {args.state}")
