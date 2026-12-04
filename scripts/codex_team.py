@@ -17,6 +17,9 @@ import uuid
 
 from codex_team_local import codex, launch_foreground, queue_message, stop_child
 
+from codex_team_backend import CAPABILITIES, message_backend, select_backend
+
+
 ROOT = Path(__file__).resolve().parents[1]
 SUPERVISOR = "supervisor"
 PR_WATCH = "PR 감시"
@@ -408,6 +411,10 @@ def main():
     send.add_argument("--work-key", help="보고의 이슈·작업 식별자")
     send.add_argument("--event-key", help="같은 이벤트를 재호출해도 원문과 ID 유지")
     send.add_argument("--live", action="store_true", help="이미 로드된 공용 서버 세션에 전달")
+    send.add_argument("--backend", choices=CAPABILITIES, help="메시지 실행 방식")
+    send.add_argument("--fallback-local", action="store_true", help="Cloud 미지원 시 지정한 Local 역할로 전달")
+    capabilities = sub.add_parser("capabilities", help="실행 방식별 메시지 기능 조회")
+    capabilities.add_argument("--backend", choices=CAPABILITIES)
     sub.add_parser("peers")
     bind = sub.add_parser("bind")
     bind.add_argument("role")
@@ -426,6 +433,17 @@ def main():
     ack.add_argument("state", choices=STATES)
     sub.add_parser("status")
     args = parser.parse_args()
+    if args.command in ("capabilities", "send"):
+        try:
+            backend = select_backend(args.backend, os.environ.get("CODEX_TEAM_BACKEND"))
+            if args.command == "capabilities":
+                print(json.dumps({"backend": backend, **CAPABILITIES[backend]}, ensure_ascii=False))
+                return
+            target = message_backend(backend, live=args.live, fallback_local=args.fallback_local)
+        except ValueError as error:
+            parser.error(str(error))
+        if target != backend:
+            print(f"명시적 Local 대체 · 등록 역할 {args.recipient}", file=sys.stderr)
     thread = args.thread if args.command == "view" and args.thread else os.environ.get("CODEX_THREAD_ID")
     if args.command not in ("status", "launch", "peers") and not thread:
         parser.error("CODEX_THREAD_ID가 필요합니다. 별도 터미널의 view는 --thread를 사용하세요")

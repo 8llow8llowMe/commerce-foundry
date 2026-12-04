@@ -2,6 +2,12 @@
 
 Local·Cloud 실행 방식과 복구 기준은 [하이브리드 실행과 전달 계약](codex-team-cloud.md)을 따른다.
 
+## 팀 메시지의 실행 방식 확인
+
+`python -B -X utf8 scripts/codex_team.py capabilities --backend cloud`로 CLI가 지원하는 메시지·steer 기능을 확인한다. `send --backend`를 생략하면 `CODEX_TEAM_BACKEND`를 사용하고, 그 설정도 없으면 기존 Local 전달 경로를 사용한다. 이 선택은 `capabilities`와 `send`에 적용되며 기존 팀 DB의 등록과 상태는 그대로 읽는다.
+
+Cloud `send`와 `--live`는 미지원 오류를 반환한다. 운영자가 기존 Local 역할로 전환해서 전달하기로 했다면 Cloud 선택에 `--fallback-local`을 명시한다. Local 역할 소유·대상 확인과 긴급 전달 조건은 기존 규칙을 따른다. Cloud 공지는 기존 GitHub 비동기 보고 경로로 수집한다.
+
 이 프로젝트는 `scripts/codex_team.py`로 새·기존 독립 세션에 `supervisor`, `S1`, `S2` 같은 역할을 붙인다. 새 채팅에서도 역할을 인수해 이전 작업·메시지를 읽을 수 있다. 하위 에이전트와는 별개다. Python 3와 설치된 Codex CLI가 필요하다.
 
 **이미 열린 세션끼리 통신하려면 [공용 App Server 전달](codex-live-routing.md)을 우선 사용한다.** 감독의 `peers → bind → send --live`로 작업자에게 별도 수동 join이나 터미널 재시작을 요구하지 않고 연결할 수 있다. 아래 `launch --no-daemon`은 별도 단독 전경 실행 방식이며 공용 서버 수신과 구분한다.
