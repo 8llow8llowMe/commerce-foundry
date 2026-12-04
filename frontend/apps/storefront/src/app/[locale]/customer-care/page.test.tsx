@@ -277,8 +277,8 @@ describe('고객센터 게시 안내', () => {
         { cache: 'no-store', signal: expect.any(AbortSignal) },
         { anonymous: true },
       );
-      expect(html).toContain(`>${deliveryHeading}</h2>`);
-      expect(html).toContain(`>${returnsHeading}</h2>`);
+      expect(html).toContain(`>${deliveryHeading}</h3>`);
+      expect(html).toContain(`>${returnsHeading}</h3>`);
       expect(html).toContain('href="#delivery-period"');
       expect(html).toContain('href="#exchange-return"');
       expect(html).toContain('id="delivery-period"');
@@ -286,6 +286,8 @@ describe('고객센터 게시 안내', () => {
       expect(html).toContain('whitespace-pre-wrap');
       expect(html).toContain(deliveryMarkup);
       expect(html).toContain(guide.exchangeReturnText);
+      expect(html).toContain(getDictionary(guide.locale).customerCare.guideSearch);
+      expect(html).toContain('href="#customer-care-contact"');
       expect(html).toContain('href="mailto:care%2Borders@example.test"');
       expect(html).toContain(getDictionary(guide.locale).customerCare.shippingHeading);
       expect(html).not.toContain('<b>다음 줄</b>');
@@ -338,8 +340,8 @@ describe('고객센터 게시 안내', () => {
     ['장애', new ApiError('unavailable', 503, null, null)],
     ['시간 초과', new DOMException('fixture timeout', 'TimeoutError')],
   ] as const)(
-    '%s 요청에서 안내와 링크만 숨기고 국문으로 재요청하지 않는다',
-    async (_case, cause) => {
+    '%s는 미게시와 장애를 구분하고 영어 연락처 및 기존 페이지를 보존한다',
+    async (scenario, cause) => {
       getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
       fetchGuide.mockRejectedValue(cause);
       fetchShippingPolicy.mockResolvedValue(international);
@@ -355,6 +357,11 @@ describe('고객센터 게시 안내', () => {
       expect(html).not.toContain('id="exchange-return"');
       expect(html).toContain('href="mailto:care%2Borders@example.test"');
       expect(html).toContain('International shipping fees');
+      const copy = getDictionary('en').customerCare;
+      expect(html).toContain(scenario === '미게시' ? copy.guideEmpty : copy.guideUnavailable);
+      expect(html).not.toContain(scenario === '미게시' ? copy.guideUnavailable : copy.guideEmpty);
+      expect(html).toContain('href="#customer-care-contact"');
+      expect(html).not.toContain('fixture timeout');
     },
   );
 });
