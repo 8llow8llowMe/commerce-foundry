@@ -880,6 +880,13 @@ GET은 `{skuId,configured,leadTimeDays,incomingQuantity,incomingUpdatedAt,update
 
 #### 재주문 추천 설명 입력 internal (#815 P1)
 
+**어드민 재주문 설명 요청 (#815)**
+
+- `POST /api/v1/admin/stocks/reorder-suggestions/explanations`은 `INVENTORY_MANAGE`와 `INVENTORY_READ`가 모두 필요하다. 요청은 숫자 문자열 `skuId`와 조회한 추천의 ISO-8601 `calculatedAt`이다.
+- 등록과 동일 운영자의 영수증 재생은 모두 202와 `dataBody: { jobId: string }`을 반환한다. 영수증은 SKU·계산 시각·서버 레시피에 고정되며 작업 종료 뒤에도 같은 ID를 반환한다. 요청자는 JWT에서 확인한다.
+- 추천 없음은 404 `STOCK_REORDER_004`, 다른 요청자 또는 교체된 추천은 409 `STOCK_REORDER_006`, 기능 비활성 또는 등록 장애는 503 `STOCK_REORDER_007`이다. 오류에는 다른 요청자의 식별자를 싣지 않는다.
+- product-service는 서비스 JWT로 `POST /internal/v1/reorder-explanations`을 호출한다. 이 POST는 `SERVICE_product-service`만 허용한다. 작업 상세와 완료 알림은 기존 요청자 전용 작업 계약을 사용한다. 설명 실행이 꺼져도 발급된 작업의 목록과 상세를 읽을 수 있다. 추천 목록에 설명을 표시하는 계약은 후속 범위다.
+
 `GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input?calculatedAt=<ISO instant>`는 `SERVICE_operations-service`만 호출할 수 있다.
 `skuId`는 양수, `calculatedAt`은 어드민 목록 응답에 표시된 계산 시각이 필수다. 200 응답은 `Response` 봉투와 `Cache-Control: no-store`를 쓴다.
 

@@ -1053,6 +1053,8 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   `products/media` 객체는 이미 공개 확정된 미디어라 업로더(actorId) 소속을 보지 않는다 — 다른 운영자가 올린 공개 미디어도 초안 근거로 쓸 수 있다(수용한 위험, 사이즈표와 같다).
   상품 사진 초안은 개인정보 제거 확인을 요구하지 않는다(D12) — 대신 사진에 고객 정보를 넣지 않는다는 안내를 둔다.
 
+재주문 설명 등록(`POST /internal/v1/reorder-explanations`, #815)은 `SERVICE_product-service`만 허용한다. 공개 POST는 `INVENTORY_MANAGE`와 `INVENTORY_READ`를 모두 요구하며 소유자는 인증 토큰에서 결정한다.
+
 ### 9-5. 호출 쪽 — Feign Capability
 
 ```java

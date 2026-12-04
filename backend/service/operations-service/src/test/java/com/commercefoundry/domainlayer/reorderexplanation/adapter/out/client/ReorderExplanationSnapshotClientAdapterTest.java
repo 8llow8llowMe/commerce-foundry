@@ -6,8 +6,13 @@ import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.reorderexplanation.adapter.out.client.feign.ReorderExplanationSnapshotClient;
+import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand.Facts;
+import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand.Uncertainty;
+import com.commercefoundry.domainlayer.reorderexplanation.application.exception.ReorderExplanationErrorCode;
+import com.commercefoundry.domainlayer.reorderexplanation.application.exception.ReorderExplanationException;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationSnapshotPort;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationSnapshotPort.State;
 import com.commercefoundry.domainlayer.reorderexplanation.application.service.processor.ReorderExplanationJobProcessor;
@@ -17,6 +22,7 @@ import com.commercefoundry.security.support.TestServiceTokens;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -118,6 +124,30 @@ class ReorderExplanationSnapshotClientAdapterTest {
         json(200, success("\"" + SKU_ID + "\"", CALCULATED_AT).replace(",\"resultCode\":null", ""));
 
         assertThat(adapter.check(KEY)).isEqualTo(State.CURRENT);
+    }
+
+    @Test
+    void loadsOnlyApprovedSnapshotFactsForRegistration() {
+        String body = registrationBody();
+        json(200, body);
+
+        assertThat(adapter.load(KEY)).isEqualTo(new Facts(SENTINEL, 28, 21, 10, 6, 3, 4, null, 2L, List.of(Uncertainty.SHORT_HISTORY)));
+
+        json(200, body.replace("\"availableQuantity\":4", "\"availableQuantity\":\"4\""));
+        assertLoadError(ReorderExplanationErrorCode.UNAVAILABLE);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "404, STOCK_REORDER_004, SNAPSHOT_NOT_FOUND",
+        "409, STOCK_REORDER_005, SNAPSHOT_STALE",
+        "409, STOCK_REORDER_004, UNAVAILABLE",
+        "503, STOCK_REORDER_005, UNAVAILABLE"
+    })
+    void registrationPreservesOnlyTheRecognizedSnapshotErrors(int status, String code, ReorderExplanationErrorCode expected) {
+        json(status, error(code));
+
+        assertLoadError(expected);
     }
 
     @ParameterizedTest
@@ -222,6 +252,22 @@ class ReorderExplanationSnapshotClientAdapterTest {
         return """
             {"dataHeader":{"success":true,"resultCode":null},"dataBody":{"skuId":%s,"calculatedAt":"%s","productName":"%s","recommendedQuantity":25}}
             """.formatted(sku, calculatedAt, SENTINEL);
+    }
+
+    private static String registrationBody() {
+        return """
+            {"dataHeader":{"success":true},"dataBody":{"skuId":"%d","calculatedAt":"%s","productName":"%s",
+             "salesWindowDays":28,"effectiveDays":21,"netSoldQuantity":10,"recentSoldQuantity":6,"previousSoldQuantity":3,"availableQuantity":4,
+             "leadTimeDays":null,"incomingQuantity":2,"uncertainties":["SHORT_HISTORY"],"recommendedQuantity":25,"daysOfCover":3}}
+            """.formatted(SKU_ID, CALCULATED_AT, SENTINEL);
+    }
+
+    private void assertLoadError(ReorderExplanationErrorCode expected) {
+        assertThatThrownBy(() -> adapter.load(KEY)).isInstanceOfSatisfying(ReorderExplanationException.class, failure -> {
+            assertThat(failure.getErrorCode()).isEqualTo(expected);
+            assertThat(failure.getMessage()).doesNotContain(SENTINEL);
+            assertThat(failure.getCause()).isNull();
+        });
     }
 
     private static String error(String code) {
