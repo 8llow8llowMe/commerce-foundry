@@ -36,6 +36,14 @@ public class CategoryProcessor {
     private final CategoryRepositoryPort categoryRepositoryPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
 
+    /** 숨김 포함 실제 존재하는 아이디만 중복 없이 요청 순서대로 돌려준다. */
+    public List<Long> existingIds(List<Long> ids) {
+        Set<Long> requested = new LinkedHashSet<>(ids);
+        Set<Long> found = new HashSet<>();
+        categoryRepositoryPort.findAllByIds(requested).forEach(category -> found.add(category.id()));
+        return requested.stream().filter(found::contains).toList();
+    }
+
     /** 스토어프론트 메뉴 — 숨긴 노드는 그 하위까지 뺀다 ({@link CategoryTree#visibleRoots()}). */
     public CategoryTreeInfo getVisibleTree() {
         return new CategoryTreeInfo(toInfos(loadTree().visibleRoots()));

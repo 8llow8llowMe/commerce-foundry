@@ -12,4 +12,6 @@ public interface ProductCategoryInternalUseCase {
      * @param productIds 검증을 통과한 1~100개의 양수 아이디
      */
     ProductCategoryInternalResponse getCategories(List<Long> productIds);
+
+    List<String> existingCategoryIds(List<Long> categoryIds);
 }
