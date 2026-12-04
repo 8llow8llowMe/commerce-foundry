@@ -2,7 +2,12 @@ import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import { ClaimDetailScreen } from '@/components/claim/ClaimDetailScreen';
 import { authCookies } from '@/lib/auth-cookies';
-import { canManageOrders, canManageSettlement } from '@/lib/auth/permissions';
+import {
+  canAccessPath,
+  canManageOrders,
+  canManageSettlement,
+  permissionsOf,
+} from '@/lib/auth/permissions';
 import { operatorRoleOfToken } from '@/lib/auth/session-member';
 
 export const metadata: Metadata = { title: '클레임 상세' };
@@ -17,8 +22,10 @@ export default async function ClaimDetailPage({ params }: PageProps<'/claims/[cl
   const role = operatorRoleOfToken(store.get(authCookies.accessName)?.value);
   return (
     <ClaimDetailScreen
+      key={claimId}
       claimId={claimId}
       canSettle={canManageSettlement(role)}
+      showPayments={canAccessPath(permissionsOf(role), '/payments')}
       canManageOrders={canManageOrders(role)}
     />
   );

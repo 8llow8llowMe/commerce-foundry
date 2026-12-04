@@ -32,6 +32,7 @@ import {
 } from '@/lib/claim/return-decision';
 import type { ClaimDetail, ReturnFaultCode } from '@/lib/claim/types';
 import { formatClaimTime, refundLabel } from './ClaimTable';
+import { useClaimMutation } from './claim-mutation';
 
 type Notice = { tone: 'info' | 'error'; message: string };
 type FieldKey = ReturnFieldKey;
@@ -52,7 +53,7 @@ export function ClaimReturnDecision({
   /** 주문 쓰기 권한(`canManageOrders`). null 은 역할을 모름 */
   canManage: boolean | null;
   onUpdated: (claim: ClaimDetail) => void;
-  onReload: () => void;
+  onReload: () => Promise<unknown> | void;
 }) {
   const id = useId();
   const decision = claim.type.code === 'RETURN' ? claim.returnDecision : null;
@@ -74,7 +75,7 @@ export function ClaimReturnDecision({
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [denied, setDenied] = useState<'forbidden' | null>(null);
-  const inFlight = useRef(false);
+  const mutation = useClaimMutation();
   const pendingFocus = useRef<string | null>(null);
   const rootRef = useRef<HTMLElement>(null);
 
@@ -142,7 +143,7 @@ export function ClaimReturnDecision({
   };
 
   const startApprove = () => {
-    if (inFlight.current) return;
+    if (mutation.isLocked()) return;
     resetMessages();
     setAttempted(true);
     if (plan.blocker || !plan.request) {
@@ -156,14 +157,14 @@ export function ClaimReturnDecision({
   };
 
   const startReject = () => {
-    if (inFlight.current) return;
+    if (mutation.isLocked()) return;
     resetMessages();
     setSnapshot({ action: 'reject', expectedVersion: claim.recovery.version });
     pendingFocus.current = 'return-reason';
   };
 
   const send = (action: ReturnAction) => {
-    if (inFlight.current || !live || live.action !== action) return;
+    if (mutation.isLocked() || !live || live.action !== action) return;
     let json: ReturnApprovalRequest | { expectedVersion: number; reason: string };
     if (live.action === 'approve') {
       json = live.request;
@@ -180,7 +181,7 @@ export function ClaimReturnDecision({
         reason: normalizeDecisionReason(rejectReason),
       };
     }
-    inFlight.current = true;
+    if (!mutation.start()) return;
     setSending(true);
     resetMessages();
     apiFetch<ClaimDetail>(returnActionPath(action, claim.claimId), { method: 'POST', json })
@@ -204,17 +205,17 @@ export function ClaimReturnDecision({
           setNotice(next.notice);
           setDenied(next.denied);
           pendingFocus.current = next.focus;
-          if (next.reload) onReload();
+          if (next.reload) return onReload();
         },
       )
       .finally(() => {
-        inFlight.current = false;
+        mutation.finish();
         setSending(false);
       });
   };
 
   const cancelConfirm = (action: ReturnAction) => {
-    if (inFlight.current) return;
+    if (mutation.isLocked()) return;
     setSnapshot(null);
     setFieldErrors({});
     setFormError(null);
@@ -391,14 +392,19 @@ export function ClaimReturnDecision({
           {mode.approve && (
             <Button
               data-focus="return-approve"
-              aria-disabled={plan.blocker ? true : undefined}
+              aria-disabled={Boolean(plan.blocker) || mutation.busy || undefined}
               onClick={startApprove}
             >
               {RETURN_ACTION_LABEL.approve}
             </Button>
           )}
           {mode.reject && (
-            <Button variant="secondary" data-focus="return-reject" onClick={startReject}>
+            <Button
+              variant="secondary"
+              data-focus="return-reject"
+              aria-disabled={mutation.busy || undefined}
+              onClick={startReject}
+            >
               {RETURN_ACTION_LABEL.reject}
             </Button>
           )}
@@ -426,6 +432,7 @@ export function ClaimReturnDecision({
           <ConfirmButtons
             label={RETURN_ACTION_LABEL.approve}
             sending={sending}
+            busy={mutation.busy}
             focusKey="return-confirm-approve"
             formError={formError}
             onConfirm={() => send('approve')}
@@ -493,6 +500,7 @@ export function ClaimReturnDecision({
           <ConfirmButtons
             label={RETURN_ACTION_LABEL.reject}
             sending={sending}
+            busy={mutation.busy}
             focusKey="return-confirm-reject"
             formError={formError}
             onConfirm={() => send('reject')}
@@ -587,6 +595,7 @@ function RefundBreakdown({
 function ConfirmButtons({
   label,
   sending,
+  busy,
   focusKey,
   formError,
   onConfirm,
@@ -594,6 +603,7 @@ function ConfirmButtons({
 }: {
   label: string;
   sending: boolean;
+  busy: boolean;
   focusKey: string;
   formError: string | null;
   onConfirm: () => void;
@@ -613,10 +623,10 @@ function ConfirmButtons({
       )}
       <div className="flex flex-col gap-3 sm:flex-row">
         {/* 보내는 중에도 disabled 로 두지 않는다 — 포커스가 body 로 빠진다. 겹친 요청은 send 가 막는다 */}
-        <Button data-focus={focusKey} aria-disabled={sending || undefined} onClick={onConfirm}>
+        <Button data-focus={focusKey} aria-disabled={busy || undefined} onClick={onConfirm}>
           {sending ? '보내는 중…' : `${label} 확인`}
         </Button>
-        <Button variant="secondary" aria-disabled={sending || undefined} onClick={onCancel}>
+        <Button variant="secondary" aria-disabled={busy || undefined} onClick={onCancel}>
           취소
         </Button>
       </div>

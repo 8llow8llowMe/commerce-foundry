@@ -65,10 +65,22 @@ function remainingLabel(ms: number): string | null {
   return '1시간 미만 남음';
 }
 
-export const RETRY_SENT =
-  '다시 보냈습니다. 결제사가 다시 거절했을 수 있으니 아래 처리 상황을 확인해 주세요.';
-export const RETRY_FAILED = '다시 시도하지 못했습니다. 처리 상황을 다시 불러왔습니다.';
-export const RETRY_UNKNOWN = '다시 시도 결과를 확인하지 못했습니다. 처리 상황을 다시 불러왔습니다.';
+export function retryOutcome(claim: ClaimDetail): { tone: 'info' | 'error'; message: string } {
+  switch (claim.status.code) {
+    case 'COMPLETED':
+      return { tone: 'info', message: '클레임 처리가 완료됐습니다.' };
+    case 'REFUND_FAILED':
+    case 'RESTORATION_FAILED':
+      return {
+        tone: 'error',
+        message: `다시 시도한 결과: ${claim.recovery.situation.name}. 처리 상황을 확인해 주세요.`,
+      };
+    default:
+      return { tone: 'info', message: '다시 시도했습니다. 처리 상황을 확인해 주세요.' };
+  }
+}
+export const RETRY_UNKNOWN =
+  '다시 시도 결과를 확인하지 못했습니다. 최신 처리 상황을 확인해 주세요.';
 /** 다시 시도는 ORDER_MANAGE — STAFF 에게는 버튼 대신 이 안내를 둔다 */
 export const RETRY_MANAGER_ONLY =
   '다시 시도는 주문 관리 권한이 있는 운영자(대표 관리자 · 매니저)만 할 수 있습니다. 필요하면 권한이 있는 운영자에게 요청해 주세요.';
@@ -97,7 +109,7 @@ export type RetryFailure =
 export function retryFailure(cause: unknown): RetryFailure {
   const denied = accessDeniedOf(cause);
   if (denied) return { kind: 'access', denied };
-  if (!(cause instanceof ApiError)) return { kind: 'inline', message: RETRY_FAILED, reload: true };
+  if (!(cause instanceof ApiError)) return { kind: 'inline', message: RETRY_UNKNOWN, reload: true };
   if (cause.kind === 'unknownOutcome')
     return { kind: 'inline', message: RETRY_UNKNOWN, reload: true };
   if (cause.code && RELOAD_CODES.has(cause.code))
@@ -106,5 +118,5 @@ export function retryFailure(cause: unknown): RetryFailure {
   if (cause.code === 'ORDER_040') return { kind: 'inline', message: cause.message, reload: false };
   if (cause.status !== null && cause.status >= 400 && cause.status < 500 && cause.code)
     return { kind: 'inline', message: cause.message, reload: true };
-  return { kind: 'inline', message: RETRY_FAILED, reload: true };
+  return { kind: 'inline', message: RETRY_UNKNOWN, reload: true };
 }

@@ -214,8 +214,7 @@ export function approvalOutcome(claim: ClaimDetail): { tone: 'info' | 'error'; m
     case 'REFUND_FAILED':
       return {
         tone: 'error',
-        message:
-          '반품은 승인했지만 환불이 처리되지 않았습니다. 아래 처리 상황을 확인해 주세요. 결제사 화면에서 같은 건을 따로 환불하지 마세요.',
+        message: `반품을 승인했습니다. 환불 상황: ${claim.recovery.situation.name}. 처리 상황을 확인하고 같은 건의 별도 환불은 보류해 주세요.`,
       };
     case 'RESTORATION_FAILED':
       return {
@@ -234,8 +233,8 @@ export function approvalOutcome(claim: ClaimDetail): { tone: 'info' | 'error'; m
 
 /** 서버 처리 결과를 모르는 실패 — 승인은 돈이 나갔을 수 있으니 다시 누르지 말고 다시 불러온 상태를 보게 한다 */
 export const RETURN_UNKNOWN =
-  '처리 결과를 확인하지 못했습니다. 최신 상태를 다시 불러왔으니 상태 · 처리 상황을 먼저 확인해 주세요.';
-export const RETURN_FAILED = '처리하지 못했습니다. 최신 상태를 다시 불러왔습니다.';
+  '처리 결과를 확인하지 못했습니다. 최신 상태와 처리 상황을 먼저 확인해 주세요.';
+export const RETURN_FAILED = '처리하지 못했습니다. 최신 상태를 확인해 주세요.';
 export const RETURN_RATE_LIMITED = '요청이 너무 많습니다. 잠시 뒤 다시 눌러 주세요.';
 /** 쓰기 401 — 서버가 처리하지 않은 요청이라 다시 로그인한 뒤 다시 눌러도 안전하다(`DECISION_SESSION_EXPIRED` 와 같은 규칙) */
 export const RETURN_SESSION_EXPIRED =

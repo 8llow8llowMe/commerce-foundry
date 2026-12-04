@@ -1,12 +1,6 @@
 import { ApiError } from '@cf/api-client';
 import { describe, expect, it } from 'vitest';
-import {
-  REFUND_KEY_VALIDITY_MS,
-  RETRY_FAILED,
-  RETRY_UNKNOWN,
-  refundDeadlineOf,
-  retryFailure,
-} from './retry';
+import { REFUND_KEY_VALIDITY_MS, RETRY_UNKNOWN, refundDeadlineOf, retryFailure } from './retry';
 import type { ClaimDetail } from './types';
 
 const apiError = (
@@ -83,7 +77,7 @@ describe('retryFailure', () => {
     });
   });
 
-  it('그 밖의 4xx 는 서버 문구, 연결 실패 · 5xx · 알 수 없는 오류는 공통 문구로 다시 읽는다', () => {
+  it('그 밖의 4xx 는 서버 문구, 연결 실패 · 5xx · 알 수 없는 오류는 결과 미확인 문구로 다시 읽는다', () => {
     expect(retryFailure(apiError('validation', 400, 'ORDER_169', '버전 필요'))).toEqual({
       kind: 'inline',
       message: '버전 필요',
@@ -94,7 +88,7 @@ describe('retryFailure', () => {
       apiError('server', 500, 'COMMON_001', '서버 오류'),
       new Error('boom'),
     ]) {
-      expect(retryFailure(cause)).toEqual({ kind: 'inline', message: RETRY_FAILED, reload: true });
+      expect(retryFailure(cause)).toEqual({ kind: 'inline', message: RETRY_UNKNOWN, reload: true });
     }
   });
 });

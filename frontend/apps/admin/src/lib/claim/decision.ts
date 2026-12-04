@@ -109,8 +109,8 @@ export const DECISION_DONE: Record<DecisionKind, string> = {
   cancellationRejection:
     '취소를 거절했습니다. 주문은 취소 요청 전 상태로 돌아갔고 환불 · 재고 복원은 하지 않았습니다.',
 };
-export const DECISION_FAILED = '처리하지 못했습니다. 처리 상황을 다시 불러왔습니다.';
-export const DECISION_UNKNOWN = '처리 결과를 확인하지 못했습니다. 처리 상황을 다시 불러왔습니다.';
+export const DECISION_FAILED = '처리하지 못했습니다. 최신 처리 상황을 확인해 주세요.';
+export const DECISION_UNKNOWN = '처리 결과를 확인하지 못했습니다. 최신 처리 상황을 확인해 주세요.';
 /**
  * 쓰기 401 — 입력한 사유를 지키려고 로그인 화면으로 보내지 않는다(`SESSION_EXPIRED_ON_SAVE` 와 같은 규칙).
  * 401 은 서버가 처리하지 않은 요청이라 다시 로그인한 뒤 다시 눌러도 안전하다.
@@ -144,12 +144,12 @@ const RELOAD_CODES = new Set([
 
 /**
  * 취소 거절이 결제사 확인에서 막힌 경우(409 `ORDER_052` · `ORDER_053` · 503 `ORDER_054`) — 세 경우 모두 클레임 · 주문은 그대로라 다시 읽지 않는다.
- * 서버 문구 대신 이 화면의 말을 쓴다(결제사 콘솔은 "PG 상점관리자", 우리 어드민은 "결제 확인 화면"). 원시 코드는 보이지 않는다.
+ * 실제 환불 대조는 결제사 관리 화면과 송금 내역에서 한다. 원시 코드는 보이지 않는다.
  */
 export const CANCELLATION_REJECT_ALREADY_REFUNDED =
-  '결제사에서 이미 환불된 건이라 취소를 거절할 수 없습니다. 결제 확인 화면에서 환불을 확인한 뒤 "환불 완료로 확정"을 눌러 주세요.';
+  '이미 환불된 건이라 취소를 거절할 수 없습니다. 결제사 관리 화면이나 송금 내역에서 확인하고, "환불 완료로 확정"이 표시되면 이 클레임에 반영해 주세요.';
 export const CANCELLATION_REJECT_NOT_VERIFIED =
-  '결제사에서 환불이 없었음을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요. 계속 같으면 결제 확인 화면에서 환불 여부를 확인해 주세요.';
+  '결제사에서 환불이 없었음을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요. 계속 같으면 결제사 관리 화면과 송금 내역에서 환불 여부를 확인해 주세요.';
 export const CANCELLATION_REJECT_UNAVAILABLE =
   '지금 결제사에 확인할 수 없어 취소를 거절하지 못했습니다. 잠시 뒤 다시 눌러 주세요.';
 

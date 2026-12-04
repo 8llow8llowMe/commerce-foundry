@@ -7,6 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { adminClaimPath, type ClaimDetail } from '@/lib/claim/types';
+import { DEFAULT_QUERY, paymentsHref } from '@/lib/payment/query';
+import { ClaimMutationContext, useClaimMutationLock } from './claim-mutation';
 import { ClaimDetailView } from './ClaimDetailView';
 import { ClaimRecovery } from './ClaimRecovery';
 import { ClaimReturnDecision } from './ClaimReturnDecision';
@@ -27,17 +29,21 @@ type Status =
 export function ClaimDetailScreen({
   claimId,
   canSettle = null,
+  showPayments = false,
   canManageOrders = null,
 }: {
   claimId: string;
   /** 정산 쓰기 권한(서버 컴포넌트가 access 쿠키의 역할로 정한다, #237). null 은 역할을 모름 */
   canSettle?: boolean | null;
+  showPayments?: boolean;
   /** 주문 쓰기 권한 — 반품 승인 · 거절 · 다시 시도 버튼을 거른다. null 은 역할을 모름 */
   canManageOrders?: boolean | null;
 }) {
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
   /** 마지막으로 보낸 읽기 — 늦게 온 이전 응답(다시 불러오기 연타)이 최신을 덮지 않게 */
   const latest = useRef(0);
+  // 쓰기와 실패 후 재조회가 끝날 때까지 다른 결정도 같은 클레임에 보낼 수 없다.
+  const mutation = useClaimMutationLock();
 
   // 상태는 응답 콜백에서만 바꾼다 — 마운트 effect 가 부른다
   const load = useCallback(() => {
@@ -96,8 +102,16 @@ export function ClaimDetailScreen({
         </div>
       )}
       {status.kind === 'ready' && (
-        <>
+        <ClaimMutationContext.Provider value={mutation}>
           <ClaimDetailView claim={status.claim} />
+          {showPayments && status.claim.status.code === 'REFUND_FAILED' && (
+            <Link
+              href={paymentsHref({ ...DEFAULT_QUERY, orderId: status.claim.orderId })}
+              className="self-start text-sm underline underline-offset-4"
+            >
+              이 주문의 결제 기록 보기
+            </Link>
+          )}
           {/* 다시 읽기는 '불러오는 중' 으로 바꾸지 않는다 — 반품 결정 · 처리 상황 칸의 결과 문구가 남게 */}
           <ClaimReturnDecision
             claim={status.claim}
@@ -106,7 +120,7 @@ export function ClaimDetailScreen({
               ++latest.current;
               setStatus({ kind: 'ready', claim });
             }}
-            onReload={() => void load()}
+            onReload={load}
           />
           <ClaimRecovery
             claim={status.claim}
@@ -116,9 +130,9 @@ export function ClaimDetailScreen({
               ++latest.current;
               setStatus({ kind: 'ready', claim });
             }}
-            onReload={() => void load()}
+            onReload={load}
           />
-        </>
+        </ClaimMutationContext.Provider>
       )}
     </div>
   );

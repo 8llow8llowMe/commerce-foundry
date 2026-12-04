@@ -1327,8 +1327,10 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 메뉴 `주문 > 결제 확인`. payment-service `GET /api/v1/admin/payments?status=&orderId=&orderSynced=&page=&size=20`(ADMIN, 조건 AND, 결제 아이디 내림차순 `PageResponse`) — **읽기만 있다.**
 PG 재조회 · 재승인 · 취소 · 환불은 하지 않는다(BE #15 잔여). BFF 는 범용 프록시가 넘긴다. 코드는 `lib/payment/`(계약 `types.ts` · 조건 `query.ts`), 화면은 `components/payment/` 다.
 
-- **조건은 주소가 정본이다**(`parsePaymentQuery`) — 모르는 상태 · `REFUND_FAILED`(서버가 아직 400 `PAYMENT_198`) · long 범위 밖 주문 아이디(`isOrderId`, 서버 `102`)는 "전체" 로 읽는다.
+- **조건은 주소가 정본이다**(`parsePaymentQuery`) — 모르는 상태 · long 범위 밖 주문 아이디(`isOrderId`, 서버 `102`)는 "전체" 로 읽는다.
   바로가기로 결제 확인 중(`UNKNOWN`) · 늦은 승인 · 결제 완료 + 주문 회신 없음을 한 번에 건다.
+- 취소거절 이력(`REFUND_FAILED`)과 외부 환불 확인(`EXTERNAL_REFUNDED`)은 결제 취소 원장으로 거르는 조회 조건이다. 표에는 실제 결제 상태를 표시한다. 현재 환불 실패의 조치 여부는 클레임에서 확인한다.
+  `UNKNOWN` 목록의 새로고침은 저장된 결제 목록 GET을 다시 보낸다.
 - **표** — 생성 시각 · 결제 아이디 · 주문 아이디(주문 상세 링크) · 상태(+ 미확정 사유) · 수단 · 원금(`formatMoney`) · 주문 회신 · 승인 시작 · 완료 시각.
   원금은 결제 시도 금액이지 환불 뒤 잔액이 아니다. 미확정 사유는 DONE · FAILED 에도 과거 원인으로 남을 수 있다. 주문 회신은 수신 · 거절(코드) · 미수신이며, 미수신이 곧 복구 대상은 아니다.
 - 결제키 · 멱등 키 · PG 원문 · 회원 정보는 서버가 내려 주지 않고 화면도 다루지 않는다.
@@ -1338,14 +1340,14 @@ PG 재조회 · 재승인 · 취소 · 환불은 하지 않는다(BE #15 잔여)
 메뉴 `주문 > 클레임`. order-service `GET /api/v1/admin/claims?type=&status=&orderId=&page=&size=20`(ORDER_READ, 조건 AND, 클레임 아이디 내림차순 `PageResponse`) ·
 `GET /api/v1/admin/claims/{claimId}` 와 결제 후 취소의 쓰기 셋 — 다시 시도 `POST .../retries`(ORDER_MANAGE) · 수동 환불 확정 `POST .../refund-confirmation` ·
 재고 복원 없이 종결 `POST .../completion`(둘 다 SETTLEMENT_MANAGE, BE #17 A3), 반품 승인 `POST .../return-approval` · 거절 `POST .../return-rejection`(둘 다 ORDER_MANAGE, BE #17 B2c-2).
-결제 후 취소 거절은 BE #17 잔여라 버튼 자리도 두지 않는다.
+결제 후 취소는 접수 뒤 서버가 자동으로 환불을 진행한다. 지원하는 운영자 결정은 아래 취소 거절·재시도·수동 확정 계약을 따른다.
 BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` · 조건 `query.ts` · 다시 시도 `retry.ts` · 확정 · 종결 `decision.ts` · 반품 승인 · 거절 `return-decision.ts`), 화면은 `components/claim/` 다.
 
 - **조건은 주소가 정본이다**(`parseClaimQuery`) — 유형 `RETURN` · `CANCELLATION`, 상태는 BE `ClaimAdminFilter.Status` 와 같은 일곱 값(`REQUESTED` · `APPROVED` · `REFUNDED` · `COMPLETED` · `REJECTED` ·
   `REFUND_FAILED` · `RESTORATION_FAILED`)만 받는다(다른 값은 400). 그 밖의 값 · long 범위 밖 주문 아이디는 "전체" 로 읽는다.
   BE 가 상태 · 유형을 늘리면 `CLAIM_TYPES` · `CLAIM_STATUSES` 에 BE enum 이름 그대로 더한다.
 - **확인이 필요한 건**(`ClaimQuickFilters`, 목록 위) — 반품 승인 대기(`type=RETURN&status=REQUESTED`) · 환불 실패 · 재고 복원 실패 바로가기(`CLAIM_PRESETS`). 지금 조건과 같으면 `aria-current`.
-  결제 확인 화면에 들어갈 수 있으면(`SETTLEMENT_READ`, 역할을 모르면 둔다) 결제 확인 화면의 "결제 확인 중"(`/payments?status=UNKNOWN`)도 둔다. 결제 쪽 환불 실패 필터는 서버가 받지 않아(`PAYMENT_198`) 두지 않는다.
+  결제 확인 화면에 들어갈 수 있으면(`SETTLEMENT_READ`, 역할을 모르면 둔다) 결제 확인 화면의 "결제 확인 중"(`/payments?status=UNKNOWN`)도 둔다. 환불 실패 상세에서는 같은 권한으로 해당 주문의 결제 기록에 들어갈 수 있다.
 - **반품 결정**(`ClaimReturnDecision`, 반품에만) — 접수 반품은 상세의 `returnDecision` 으로 그린다. 승인은 귀책(서버 `defaultFault` 가 기본) · 재고로 되돌릴지(서버 필수라
   "되돌림 / 되돌리지 않음" 을 고르기 전엔 승인하지 않는다) · 차감액(비면 0, `parseMoneyInput` 으로 주문 통화 최소 단위 정수, 음수 · 자릿수 초과 막음)을 받고,
   칸의 중심은 "정책 환불액(고른 귀책의 `refundByFault`) − 차감액 = 환불 예정액" 내역이다. **이 뺄셈이 "클라이언트에서 금액을 계산하지 않는다" 의 유일한 예외다** —
@@ -1366,22 +1368,20 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
   승인된 반품도 취소와 같은 처리 상황 · 버튼 플래그 · 수습 API 를 쓴다(BE #17 B2b). 기한의 기준만 다르다 — 취소는 **접수**, 반품은 **승인 시각**(`returnApproval.approvedAt`) + 14일이고
   승인 기록이 없으면 보이지 않는다(`refundDeadlineOf`). 반품의 `REFUND_WAITING`(같은 결제의 다른 환불에 막힘)은 결제사 거절이 아니라 다시 시도가 열린 환불 단계라 기한도 보인다.
   칸은 결제 후 취소 · 승인된 반품에 그리고, 접수 · 거절 반품은 서버 플래그가 모두 false 면 그리지 않아 반품 결정 칸과 겹치지 않는다(`showsRecovery`).
-  "다시 시도" 는 `retryable` 일 때만 두고 확인 단계를 거쳐 `{expectedVersion: recovery.version}` 을 보낸다. 200 은 "다시 보냈다" 일 뿐이라 응답 상세를 그대로 다시 그린다.
-- **운영자 확정 · 종결**(`ClaimDecisions`, 처리 상황 칸 안, 결제 후 취소 · 승인된 반품) — **둘 다 결제사(PG)는 부르지 않는다.** 확정은 같은 커밋에서 주문을 정리하고(취소 요청 → 취소 완료,
-  반품 요청 → 반품 완료 · 배송 완료) 커밋 뒤 재고 복원(원격)으로 이어지며, 종결만 원격 호출이 없다. 유형은 보지 않고 서버 플래그(`refundConfirmable` · `completable`)만 따른다 —
-  서버는 반품의 `ORDER_STATUS_MISMATCH` 에 플래그를 주지 않는다.
-  확인 단계에서 먼저 말한다 — 확정은 PG 상점관리자(결제사 콘솔)에서 실제 환불을 확인한 뒤에만 누르고, 결제 쪽 장부(결제 확인 화면의 환불 실패)가 그대로라
-  PG 상점관리자에서 다시 취소하면 두 번 환불될 수 있다(BE #693). 종결은 재고 조정 전에 재고 이력에서 이 주문의 복원이 이미 들어갔는지 먼저 확인하고(`PRODUCT_029` 처럼 이미 복원됐을 수 있다),
-  이미 복원됐으면 조정 없이 종결한다. 문구에서 "결제 관리 화면" 처럼 모호한 말을 쓰지 않는다 — 결제사 콘솔은 "PG 상점관리자", 우리 어드민은 "결제 확인 화면" 이다.
-  버튼은 서버 플래그(`refundConfirmable` · `completable`)가 true 이고 대표 관리자일 때만 둔다 — 플래그는 보는 사람 권한과 무관해서 역할로 한 번 더 거른다(`decisionActions`).
-  대표가 아니면 버튼 대신 "대표 관리자만" 안내를 두고, 역할을 모르면 숨기지 않고 403 → 공통 403 안내다. 본문은 `{expectedVersion, reason}` 이고 멱등 키는 없다.
+  "다시 시도"는 `retryable`일 때만 두고, 확인 단계를 열 때 저장한 버전을 `expectedVersion`으로 보낸다. 응답의 상태·처리 상황으로 완료, 진행 중, 실패를 안내한다.
+  한 상세에서 쓰기부터 결과 미확인·충돌 후 재조회까지 한 번에 처리한다. 버전이 바뀌면 열린 확인을 닫아 운영자가 최신 상태를 다시 확인하게 한다.
+- **운영자 확정 · 종결**(`ClaimDecisions`, 처리 상황 칸 안) — 실제로 진행한 환불을 확인한 뒤 확정한다. `refund-confirmation`은 `{expectedVersion, reason, channel}`을 받는다.
+  경로는 결제사 관리자 화면의 `PG` 또는 송금 등 결제사 밖의 `OFF_PG`다. 서버는 결제 원장에 기록하거나 이미 성공한 환불을 확인한 뒤 주문·클레임을 정리하고 필요한 재고 복원을 잇는다.
+  서버가 돌려준 경로 또는 `ALREADY_REFUNDED` 판정을 표시한다. 입력과 다른 경로나 이미 성공한 환불은 중복 환불 여부를 확인하도록 안내한다.
+  종결은 `{expectedVersion, reason}`으로 요청한다. 재고 이력에서 동일 복원 기록이 있는지 먼저 확인하고, 복원하지 않고 클레임을 닫는다.
+  버튼은 서버 플래그(`refundConfirmable` · `completable`)와 대표 관리자 권한을 따른다. 역할을 모르면 서버의 403을 안내한다. 이 관리자 요청의 중복 · 경합은 `expectedVersion`으로 제어한다.
   사유는 필수 · 200자 · 한 줄 입력이며, 보내기 전에 앞뒤 공백을 빼고 빈 값 · 길이 · 제어 · 서식 문자를 미리 본다(정본은 서버 `ORDER_170` · `148` · `151`, 이 셋은 확인 단계를 열어 둔 채 사유 칸에 붙인다).
   보내는 중에는 ref 로 연타를 막고 버튼은 `aria-disabled` 로 둔다(포커스 유지). 409 `ORDER_037`(버전 · 겹친 요청) · `ORDER_041`(지금 상태에서 할 수 없음) · `ORDER_169` · 404 `ORDER_032` ·
   503 `ORDER_040` · 결과 모름 · 연결 끊김은 서버 문구(결과 모름 · 연결 끊김은 고정 문구)를 두고 상세를 다시 읽는다 — `ORDER_041` 뒤 다시 읽은 상세가 `retryable` 이면 다시 시도 버튼이 보인다.
   쓰기 401 은 입력한 사유를 지키려고 로그인 화면으로 보내지 않고 확인 단계 전체 오류(`role="alert"`, 사유 칸의 `aria-invalid` 는 아님)로 둔다. 한글 조합 중 Enter 로는 보내지 않는다. 마지막 결정(`lastDecision` 사유 · 시각)은 처리 상황 표에 보인다(결정자는 내려오지 않는다).
 - **결제 후 취소 거절**(#816 · BE #17 A4, `ClaimDecisions` 의 세 번째 결정 — `POST /api/v1/admin/claims/{claimId}/cancellation-rejection` `{expectedVersion, reason}`) — 결제사가 환불을 거절한 취소 접수를 대표가 거절로 닫고 주문을 취소 요청 전 상태로 되돌린다(환불 · 재고 복원 없음, 되돌릴 수 없다고 확인 단계에서 먼저 말한다).
-  버튼은 `recovery.cancellationRejectable` 이고 대표일 때만 둔다(`decisionActions`, 대표가 아니면 같은 "대표 관리자만" 안내 — `decisionNeedsOwner` 도 이 플래그를 본다). 결제사 거절 환불 실패에서는 `refundConfirmable` 과 함께 true 라 두 버튼이 같이 보이고, 어느 쪽인지는 운영자가 결제 확인 화면을 보고 고른다는 안내 한 줄이 붙는다.
-  누르면 서버가 결제사에 환불이 없었는지 한 번 확인하므로 409 `ORDER_052`(이미 환불됨 → 결제 확인 화면에서 확인한 뒤 "환불 완료로 확정") · `ORDER_053`(환불 없음을 확인 못 함 → 잠시 뒤 다시, 계속되면 결제 확인 화면) · 503 `ORDER_054`(결제사 확인 불가 → 잠시 뒤 다시)는 서버 문구 대신 화면 문구로 안내하고
+  버튼은 `recovery.cancellationRejectable` 이고 대표일 때만 둔다(`decisionActions`, 대표가 아니면 같은 "대표 관리자만" 안내 — `decisionNeedsOwner` 도 이 플래그를 본다). 결제사 거절 환불 실패에서는 `refundConfirmable` 과 함께 true 라 두 버튼이 같이 보이고, 어느 쪽인지는 운영자가 결제사 관리 화면과 송금 내역을 확인한 뒤 고른다는 안내 한 줄이 붙는다.
+  누르면 서버가 결제사에 환불이 없었는지 한 번 확인하므로 409 `ORDER_052`(이미 환불됨 → 결제사 관리 화면에서 확인한 뒤 "환불 완료로 확정") · `ORDER_053`(환불 없음을 확인 못 함 → 잠시 뒤 다시, 계속되면 결제사 관리 화면과 송금 내역) · 503 `ORDER_054`(결제사 확인 불가 → 잠시 뒤 다시)는 서버 문구 대신 화면 문구로 안내하고
   클레임 · 주문이 그대로라 상세를 다시 읽지 않는다. 나머지 오류 · 사유 검증 · 연타 방지 · 응답 상세로 갱신은 확정 · 종결과 같다(`ORDER_037` · `041` 은 다시 읽는다). 사유 원문은 어드민에만 보인다 — 고객 화면에는 상태 "거절"만 보이므로 스토어프론트는 건드리지 않는다.
 - **주문 ↔ 클레임** — 클레임 목록 · 상세의 주문 아이디는 주문 상세 링크다. 주문 상세는 아래에 이 주문의 클레임(`?orderId=`)을 클레임 상세 링크로 보인다(`OrderClaims`).
   이 칸이 실패해도 주문 상세는 그대로 두고 이 칸만 안내한다.
