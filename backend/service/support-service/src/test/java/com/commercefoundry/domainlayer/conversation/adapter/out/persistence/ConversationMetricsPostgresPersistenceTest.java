@@ -3,7 +3,9 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationMetricsInternalPresenter;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationMetricsInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Timestamp;
@@ -33,7 +35,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=support",
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"
 })
-@Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class})
+@Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class,
+    ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @Container
@@ -46,6 +49,7 @@ class ConversationMetricsPostgresPersistenceTest {
 
     @Autowired ConversationMetricsProcessor metrics;
     @Autowired JdbcTemplate jdbc;
+    @Autowired ConversationMetricsInternalFacade internalMetrics;
 
     @AfterEach
     void clearFixtures() {
@@ -126,6 +130,20 @@ class ConversationMetricsPostgresPersistenceTest {
 
         assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsInfo(4, 0, 3, 1, 1));
         assertThat(metrics.read(FROM, TO, terminalAt.plusSeconds(1))).isEqualTo(new ConversationMetricsInfo(4, 0, 3, 1, 2));
+    }
+
+    @Test
+    void internalReadPreservesHalfOpenNanosecondBoundsWithPostgresTimestamps() {
+        conversations(1);
+        message(1, 1, "CUSTOMER", FROM);
+        handoff(11, 1, FROM);
+        Instant afterEvent = FROM.plusNanos(100);
+
+        var included = internalMetrics.read(FROM.minusSeconds(1), afterEvent, afterEvent);
+        assertThat(included.receivedCount()).isEqualTo(1);
+        assertThat(included.handoffRequestedCount()).isEqualTo(1);
+        assertThat(included.asOf()).isEqualTo(afterEvent);
+        assertThat(internalMetrics.read(afterEvent, TO, AS_OF).receivedCount()).isZero();
     }
 
     @Test

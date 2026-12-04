@@ -398,9 +398,15 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 `ConversationMetricsProcessor.read(from, to, asOf)`는 접수 건수, 그중 이관 요청이 있었던 건수, 최초 종료 상태별 건수(`RESOLVED` · `CLOSED`)와 AI 미확인 종료 후보 건수를 반환한다. 최초 고객 메시지는 관측된 `CUSTOMER` 메시지의 대화 내 순번으로 정하고 집계일은 그 행의 저장 시각으로 정한다. 종료 집계는 접수 집계와 별개이며, 첫 종료 전이는 `occurred_at` · 이벤트 아이디 순으로 판정한다.
 
-AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 종료 시각까지 AI 답변이 저장됐고 `asOf` 전에 저장된 상담원 메시지가 없는 건이다. 종료 요청이 전이 전에 시각을 얻으므로 상담원 메시지를 전이 시각만으로 배제하지 않는다. 이 집계에는 고객 무응답이나 이탈로 종료됐는지 판정할 근거가 없다. 현재 읽기 계약은 미확인 종료 전체 건수, 자동 해결률과 재문의율을 제공하지 않는다.
+AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 종료 시각까지 AI 답변이 저장됐고 `asOf` 전에 저장된 상담원 메시지가 없는 건이다. 종료 요청이 전이 전에 시각을 얻으므로 상담원 메시지를 전이 시각만으로 배제하지 않는다. 이 집계에는 고객 무응답이나 이탈로 종료됐는지 판정할 근거가 없다. 미확인 종료 전체 건수와 자동 해결률, 재문의율에는 별도 관측 근거가 필요하다.
 
-두 집계는 독립 읽기 트랜잭션의 같은 DB 스냅숏에서 실행하며 대화·고객 식별자와 메시지 본문을 반환하지 않는다. 호출자는 조회 기간과 관측 기준 시각을 제공한다. 기준 시각은 현재 읽을 수 있는 메시지의 저장 시각과 전이의 발생 시각에 적용한다. 이 계약에는 외부 HTTP 진입점과 정기 작업 연결이 없다.
+두 집계는 독립 읽기 트랜잭션의 같은 DB 스냅숏에서 실행하며 대화·고객 식별자와 메시지 본문을 반환하지 않는다. 호출자는 조회 기간과 관측 기준 시각을 제공한다. 기준 시각은 현재 읽을 수 있는 메시지의 저장 시각과 전이의 발생 시각에 적용한다.
+
+서비스 간 조회는 `GET /internal/v1/support/metrics?from=&to=&asOf=`이며 `SERVICE_operations-service`만 허용한다. 세 파라미터는 필수 ISO-8601 시각이며 UTC 기준 `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지 받는다. `from < to`이고 기간은 최대 31 × 24시간이다. `asOf`는 독립 컷오프이며 조회 기간의 끝보다 앞서거나 뒤따를 수 있다. 나노초 입력은 원래 경계를 응답에 유지하고 저장된 마이크로초 시각을 그 경계와 비교한다.
+
+성공은 `Cache-Control: no-store`와 공통 응답 봉투를 사용한다. 본문은 UTC `from` · `to` · `asOf`, `receivedCount` · `handoffRequestedCount`, `terminalCount` · `resolvedCount` · `closedCount`, `unconfirmedAiClosureCandidateCount`를 제공한다. `handoffRate`는 이관 수를 접수 수로 나눈 0~1 사이의 비율이며 소수 넷째 자리로 반올림한다. 접수 수가 0이면 `handoffRate`는 `null`이다. `automaticResolutionRate` · `recontactRate` · `unconfirmedClosureCount`는 미산출이므로 명시적으로 `null`이다.
+
+시각 범위 또는 기간 위반은 400 `SUPPORT_123`, 형식 오류와 누락은 각각 400 `SUPPORT_198` · `SUPPORT_199`다. 지원 서비스용 토큰이 없거나 유효하지 않으면 401 `SECURITY_007`, 시각 형식이 유효한 요청을 보낸 허용 목록 밖 서비스면 403 `SECURITY_005`다. 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
 
 ### AI 비용 집계 원천
 
