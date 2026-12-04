@@ -6,7 +6,7 @@ import { locale as localeParam } from 'next/root-params';
 import { hasLocale, localeRouting } from './config';
 import { getDictionary, type Dictionary } from './dictionaries';
 import { siteUrl } from '@/lib/env';
-import { localeUrl, localizePath } from './routing';
+import { localeLanguageUrls, localeUrl, localizePath } from './routing';
 
 /**
  * 지금 요청의 언어(app/[locale] 루트 파라미터). 서버 컴포넌트 · 서버 유틸에서만 쓴다
@@ -52,13 +52,9 @@ export function localeHomeHref(locale: Locale): string {
  */
 export async function localeAlternates(path: string): Promise<Metadata['alternates']> {
   const locale = await getLocale();
-  const url = (code: Locale) => localeUrl(localeRouting, code, path, siteUrl);
-  if (localeRouting.locales.length < 2) return { canonical: url(locale) };
+  const languages = localeLanguageUrls(localeRouting, path, siteUrl);
   return {
-    canonical: url(locale),
-    languages: {
-      ...Object.fromEntries(localeRouting.locales.map((code) => [code, url(code)])),
-      'x-default': url(localeRouting.defaultLocale),
-    },
+    canonical: localeUrl(localeRouting, locale, path, siteUrl),
+    ...(languages && { languages }),
   };
 }
