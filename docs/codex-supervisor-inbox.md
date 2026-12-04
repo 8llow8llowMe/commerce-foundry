@@ -111,6 +111,20 @@ python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --auto-rebase
 
 계정의 GitHub 조회·머지 권한과 실제 Cloud 발신자 설정은 운영 PC에서 확인한다. Cloud가 이슈 댓글을 게시할 수 없으면 세션에서 인계하며, PR이 있으면 PR 감시에서 관측한다.
 
+## 같은 스케줄러에서 Cloud 슬롯 5분 요약
+
+기존 5분 감시 작업의 실행 인수에 `--cloud-summary`를 추가한다. 감시를 별도 예약 작업으로 복제하지 않는다. `--auto-rebase`는 독립 옵션이며 머지 승인 범위에 맞춰 사용한다.
+
+```powershell
+python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --cloud-summary
+```
+
+요약은 설정의 `cloud`에 등록된 역할·이슈·배정 키별로 감독 inbox에 남는다. PR을 연결할 브랜치에 같은 `cloud_key`, `issue`, `role`을 지정한다. PR은 해당 감시 구간에 같은 저장소의 `develop` 대상으로 관측된 기록에서 열린 항목을 우선 선택한다.
+
+- 승인된 작성자의 수신·착수·차단·인계 중 마지막 수집 보고를 표시한다. 공개 댓글 원문은 요약에 포함하지 않는다. 보고가 있으면 로컬 inbox가 처음 확인한 시각을 표시하고, 기록이 없으면 확인 불가로 표시한다.
+- 동일 HEAD에서 조회한 PR·CI 상태를 표시한다. `CI 체크 완료`는 체크 조회 결과이며 자동 머지 요건 충족이나 Cloud VM의 내부 실행 상태를 의미하지 않는다. PR 조회 또는 댓글 조회가 실패한 주기에도 확인 가능한 내용은 inbox에 보관하고 감시 명령은 실패 상태를 반환한다.
+- 팀 DB 기준 UTC 5분 구간에 요약을 한 건만 기록한다. 재시작이나 중복 호출에서도 저장된 원문을 유지한다. 감독이 오프라인이어도 `held`로 저장하며, 공식 팀 inbox에서 확인한다. 다른 채팅이나 숨은 작업 세션을 열지 않는다. 작업을 막는 별도 결정 요청은 기존 `send --live --event-key` 경로를 사용한다.
+
 ## 검증 기록
 
 - Windows Python 3.13.5에서 `python -B -X utf8 -m unittest discover -s scripts -p 'test_*.py'`로 77개 테스트를 실행했다. 이관·중복·PR 후속 신호는 격리 SQLite와 고정 GitHub 응답으로 검증했다.

@@ -1,7 +1,7 @@
 """Import explicitly registered GitHub issue reports into the local team inbox."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import re
 import subprocess
@@ -79,3 +79,44 @@ def record_cloud_reports(team, config, fetch=fetch_comments):
     if failed_issues:
         raise RuntimeError(f"Cloud 댓글 조회 실패: {', '.join(failed_issues)} · 다른 이슈에서 {recorded}건 저장")
     return recorded
+
+
+REPORT_STAGES = {"received": "수신", "started": "착수", "blocked": "차단", "handoff": "인계"}
+PR_STATES = {"OPEN": "열림", "MERGED": "머지", "CLOSED": "닫힘"}
+
+
+def record_cloud_summary(team, config, prs, ci, observed_at, *, pr_lookup_failed=False, cloud_lookup_failed=False):
+    jobs = cloud_jobs(config)
+    if not jobs:
+        return False
+    since = datetime.fromisoformat(config["since"]).timestamp()
+    branches = config["branches"]
+    lines = [f"Cloud 슬롯 5분 요약 · {observed_at.isoformat(timespec='seconds')}",
+             "등록된 GitHub 댓글과 PR·CI 관측 기준입니다. Cloud 세션 내부 진행은 확인할 수 없습니다."]
+    if pr_lookup_failed:
+        lines.append("일부 또는 전체 PR 조회 실패 · 미확인 결과 포함")
+    if cloud_lookup_failed:
+        lines.append("일부 또는 전체 Cloud 댓글 조회 실패 · 이전 수집 기록 기준")
+    for issue, assignments in sorted(jobs.items()):
+        for key, (role, _) in sorted(assignments.items()):
+            work = f"#{issue} / {role} / {key}"
+            report = team.latest_cloud_report(work, since)
+            cloud = "등록된 보고 확인 불가"
+            stage = report["body"].partition(" · ")[0].removeprefix("Cloud ") if report else None
+            if stage in REPORT_STAGES:
+                seen = datetime.fromtimestamp(report["created"], timezone.utc).isoformat(timespec="seconds")
+                cloud = f"{REPORT_STAGES[stage]} 보고 · 최초 확인 {seen}"
+            candidates = []
+            for pr in prs:
+                branch = branches[pr["headRefName"]]
+                if branch.get("cloud_key") == key and branch["issue"] == issue and branch["role"] == role:
+                    candidates.append(pr)
+            pr = max(candidates, key=lambda item: (item["state"] == "OPEN", item["number"]), default=None)
+            github = "등록된 PR 확인 불가"
+            if pr:
+                state = PR_STATES.get(pr["state"], "상태 확인 불가")
+                check = ci.get(pr["number"], "CI 확인 불가") if pr["state"] == "OPEN" else "CI 조회 대상 아님"
+                github = f"PR #{pr['number']} {state} · {check} · {pr['url']}"
+            lines.append(f"{role} · #{issue} · {key} | {cloud} | {github}")
+    _, created = team.record_cloud_summary("\n".join(lines), int(observed_at.timestamp()) // 300)
+    return created
