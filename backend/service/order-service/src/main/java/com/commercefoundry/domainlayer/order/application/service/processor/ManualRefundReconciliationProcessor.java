@@ -55,7 +55,7 @@ public class ManualRefundReconciliationProcessor {
                 ? ManualRefundObservationReason.PERMANENT_DIVERGENCE : ManualRefundObservationReason.PENDING;
             case RESTORATION_FAILED -> claim.type() == Claim.Type.CANCELLATION && Claim.ORDER_STATUS_UNEXPECTED.equals(claim.failureCode())
                 ? ManualRefundObservationReason.ORDER_CLEANUP_FAILED : ManualRefundObservationReason.RESTORATION_FAILED;
-            default -> ManualRefundObservationReason.PENDING;
+            case REQUESTED, APPROVED, REFUND_FAILED -> ManualRefundObservationReason.PENDING;
         };
         return new Decision(candidate.claimId(), candidate.paymentId(), claim.orderId(), candidate.sourceStatus(), reason);
     }
