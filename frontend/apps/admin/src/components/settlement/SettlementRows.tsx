@@ -1,11 +1,16 @@
+'use client';
+
 import type { PageResponse } from '@cf/api-client';
+import { Button } from '@cf/ui';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { formatAdminMoney } from '@/lib/admin-money';
 import { periodDays } from '@/lib/analytics/period';
 import { formatJobTime } from '@/lib/job/format';
 import type { SettlementDay, SettlementMismatch } from '@/lib/settlement/model';
 import { MAX_MISMATCH_PAGE, settlementHref, type SettlementQuery } from '@/lib/settlement/query';
+import { isOpenMismatch } from '@/lib/settlement/resolve';
+import { MismatchResolvePanel } from './MismatchResolvePanel';
 
 const dayHeaders = [
   '매출일 (KST)',
@@ -90,13 +95,43 @@ export function SettlementDayRows({
   );
 }
 
+/**
+ * 대사 불일치 목록. 정산 쓰기 권한(`canManage`)이 false 가 아니면 맨 끝에 '처리' 열을 두고 미해결 행에만 '직접 해소' 버튼을 둔다 —
+ * 역할을 모르면(null) 숨기지 않고 서버 403 에 맡긴다. 버튼을 누르면 그 행 바로 아래에 해소 패널을 연다(한 번에 하나).
+ */
 export function MismatchRows({
   page,
   query,
+  canManage,
+  onOpen,
+  onResolved,
+  onReload,
 }: {
   page: PageResponse<SettlementMismatch>;
   query: SettlementQuery;
+  /** 정산 쓰기 권한(`canManageSettlement`). null 은 역할을 모름 */
+  canManage: boolean | null;
+  /** 해소 패널을 열 때 — 앞선 결과 알림을 지운다 */
+  onOpen: () => void;
+  onResolved: (resolved: SettlementMismatch) => void;
+  onReload: () => void;
 }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  /** 패널을 닫은 뒤 포커스를 돌려줄 행의 버튼 */
+  const pendingFocus = useRef<string | null>(null);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const manageable = canManage !== false;
+  const headers = manageable ? [...mismatchHeaders, '처리'] : mismatchHeaders;
+  // 다시 읽은 목록에서 행이 사라졌거나 해결됐으면 패널을 그리지 않는다
+  const openRow = page.contents.find((row) => row.mismatchId === openId && isOpenMismatch(row));
+
+  useEffect(() => {
+    const key = pendingFocus.current;
+    if (!key) return;
+    pendingFocus.current = null;
+    tableRef.current?.querySelector<HTMLElement>(`[data-resolve="${key}"]`)?.focus();
+  });
+
   return (
     <>
       <p className="mt-2 text-sm text-muted-fg">전체 {page.totalElements}건</p>
@@ -107,29 +142,67 @@ export function MismatchRows({
             : '조회 조건에 맞는 불일치가 없습니다.'}
         </p>
       ) : (
-        <Table caption="대사 불일치 목록" headers={mismatchHeaders}>
+        <Table caption="대사 불일치 목록" headers={headers} containerRef={tableRef}>
           {page.contents.map((row) => (
-            <tr key={row.mismatchId} className="border-t border-border">
-              <th scope="row" className={cell}>
-                {row.soldDate}
-              </th>
-              <td className={cell}>{row.paymentKey ?? dash}</td>
-              <td className={cell}>{row.paymentId ?? dash}</td>
-              <td className={cell}>{row.type.name}</td>
-              <td className={cell}>{row.status.name}</td>
-              <td className={cell}>{formatAdminMoney(row.expected)}</td>
-              <td className={cell}>{formatAdminMoney(row.actual)}</td>
-              <td className={cell}>
-                <Time value={row.detectedAt} />
-              </td>
-              <td className={cell}>{row.resolution?.name ?? dash}</td>
-              <td className={cell}>
-                <Time value={row.resolvedAt} />
-              </td>
-              <td className={`${cell} min-w-32 max-w-72 whitespace-pre-wrap wrap-anywhere`}>
-                {row.resolutionNote ?? dash}
-              </td>
-            </tr>
+            <Fragment key={row.mismatchId}>
+              <tr className="border-t border-border">
+                <th scope="row" className={cell}>
+                  {row.soldDate}
+                </th>
+                <td className={cell}>{row.paymentKey ?? dash}</td>
+                <td className={cell}>{row.paymentId ?? dash}</td>
+                <td className={cell}>{row.type.name}</td>
+                <td className={cell}>{row.status.name}</td>
+                <td className={cell}>{formatAdminMoney(row.expected)}</td>
+                <td className={cell}>{formatAdminMoney(row.actual)}</td>
+                <td className={cell}>
+                  <Time value={row.detectedAt} />
+                </td>
+                <td className={cell}>{row.resolution?.name ?? dash}</td>
+                <td className={cell}>
+                  <Time value={row.resolvedAt} />
+                </td>
+                <td className={`${cell} min-w-32 max-w-72 whitespace-pre-wrap wrap-anywhere`}>
+                  {row.resolutionNote ?? dash}
+                </td>
+                {manageable && (
+                  <td className={cell}>
+                    {isOpenMismatch(row) ? (
+                      <Button
+                        variant="secondary"
+                        data-resolve={row.mismatchId}
+                        aria-expanded={openRow === row}
+                        aria-label={`직접 해소 — ${row.soldDate} ${row.type.name}`}
+                        onClick={() => {
+                          setOpenId(row.mismatchId);
+                          onOpen();
+                        }}
+                      >
+                        직접 해소
+                      </Button>
+                    ) : (
+                      dash
+                    )}
+                  </td>
+                )}
+              </tr>
+              {openRow === row && (
+                <MismatchResolvePanel
+                  key={row.mismatchId}
+                  row={row}
+                  colSpan={headers.length}
+                  onCancel={() => {
+                    setOpenId(null);
+                    pendingFocus.current = row.mismatchId;
+                  }}
+                  onResolved={(resolved) => {
+                    setOpenId(null);
+                    onResolved(resolved);
+                  }}
+                  onReload={onReload}
+                />
+              )}
+            </Fragment>
           ))}
         </Table>
       )}
@@ -160,14 +233,16 @@ export function MismatchRows({
 function Table({
   caption,
   headers,
+  containerRef,
   children,
 }: {
   caption: string;
   headers: string[];
+  containerRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   return (
-    <div className="mt-3 overflow-x-auto">
+    <div ref={containerRef} className="mt-3 overflow-x-auto">
       <table className="w-full min-w-max text-left text-sm">
         <caption className="sr-only">{caption}</caption>
         <thead className="text-muted-fg">

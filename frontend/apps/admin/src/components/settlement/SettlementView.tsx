@@ -1,6 +1,7 @@
 'use client';
 
 import { Button } from '@cf/ui';
+import { useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { LOAD_FAILED } from '@/lib/api-errors';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
@@ -14,6 +15,7 @@ import {
   settlementPeriodError,
   type SettlementQuery,
 } from '@/lib/settlement/query';
+import { RESOLVE_DONE } from '@/lib/settlement/resolve';
 import { MismatchRows, SettlementDayRows } from './SettlementRows';
 
 const input = 'rounded-md border border-border bg-bg px-2 py-1.5 text-fg';
@@ -21,9 +23,12 @@ const input = 'rounded-md border border-border bg-bg px-2 py-1.5 text-fg';
 export function SettlementView({
   query,
   latestDate,
+  canManage,
 }: {
   query: SettlementQuery;
   latestDate: string;
+  /** 정산 쓰기 권한(`canManageSettlement`) — 불일치 직접 해소 버튼을 거른다. null 은 역할을 모름(숨기지 않는다) */
+  canManage: boolean | null;
 }) {
   const error = settlementPeriodError(query, latestDate);
   return (
@@ -89,17 +94,39 @@ export function SettlementView({
           {error}
         </p>
       ) : (
-        <SettlementResults query={query} />
+        <SettlementResults query={query} canManage={canManage} />
       )}
     </div>
   );
 }
 
-function SettlementResults({ query }: { query: SettlementQuery }) {
+function SettlementResults({
+  query,
+  canManage,
+}: {
+  query: SettlementQuery;
+  canManage: boolean | null;
+}) {
+  const mismatchesPath = settlementMismatchesPath(query);
   const days = useReportRead(settlementDaysPath(query));
-  const mismatches = useReportRead(settlementMismatchesPath(query));
+  const mismatches = useReportRead(mismatchesPath);
+  /** 해소 결과 알림 — 조건을 바꾸면(목록 경로가 바뀌면) 보이지 않는다 */
+  const [notice, setNotice] = useState<{ path: string; message: string } | null>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const shownNotice = notice?.path === mismatchesPath ? notice.message : null;
+
+  useEffect(() => {
+    if (notice) noticeRef.current?.focus();
+  }, [notice]);
+
   const denied = [days.state, mismatches.state].find((state) => state?.kind === 'denied');
   if (denied?.kind === 'denied') return <AccessNotice denied={denied.denied} />;
+
+  // 해소 · 어긋남 뒤에는 불일치 목록과 매출일 요약(미해결 불일치 건수)을 함께 다시 읽는다
+  const reloadBoth = () => {
+    days.reload();
+    mismatches.reload();
+  };
 
   return (
     <>
@@ -121,10 +148,28 @@ function SettlementResults({ query }: { query: SettlementQuery }) {
           대사 불일치
         </h2>
         <p className="mt-1 text-sm text-muted-fg">기간은 처음 발견한 대사의 매출일에 적용됩니다.</p>
+        {shownNotice && (
+          <p ref={noticeRef} role="status" tabIndex={-1} className="mt-3 text-sm">
+            {shownNotice}
+          </p>
+        )}
         {!mismatches.state ? (
           <Loading />
         ) : mismatches.state.kind === 'ready' && isMismatchPage(mismatches.state.data) ? (
-          <MismatchRows page={mismatches.state.data} query={query} />
+          <MismatchRows
+            page={mismatches.state.data}
+            query={query}
+            canManage={canManage}
+            onOpen={() => setNotice(null)}
+            onResolved={() => {
+              setNotice({ path: mismatchesPath, message: RESOLVE_DONE });
+              reloadBoth();
+            }}
+            onReload={() => {
+              setNotice(null);
+              reloadBoth();
+            }}
+          />
         ) : (
           <Failed retry={mismatches.reload} />
         )}

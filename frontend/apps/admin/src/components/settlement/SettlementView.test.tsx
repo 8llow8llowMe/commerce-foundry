@@ -108,7 +108,7 @@ describe('정산 조회 화면', () => {
 
   function show(params: Record<string, string | undefined> = range) {
     const props = parseSettlementQuery(params, now);
-    return act(async () => root.render(<SettlementView {...props} />));
+    return act(async () => root.render(<SettlementView {...props} canManage={null} />));
   }
 
   it('매출일별 수집 자료와 해소 상태를 표시하고 두 경로로 조회만 한다', async () => {

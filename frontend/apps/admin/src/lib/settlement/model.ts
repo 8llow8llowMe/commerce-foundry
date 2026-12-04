@@ -95,6 +95,11 @@ function mismatch(value: unknown): value is SettlementMismatch {
   );
 }
 
+/** 불일치 한 건 — 목록 항목과 직접 해소 응답(닫힌 뒤의 항목)이 같은 모양이다 */
+export function isSettlementMismatch(value: unknown): value is SettlementMismatch {
+  return mismatch(value);
+}
+
 export function isSettlementDays(value: unknown): value is SettlementDay[] {
   return Array.isArray(value) && value.every(day);
 }
