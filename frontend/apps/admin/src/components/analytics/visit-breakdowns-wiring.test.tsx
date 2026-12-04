@@ -154,6 +154,76 @@ describe('방문 분석 요약과 유입 연결', () => {
     );
   });
 
+  it('국문 표시와 영문 호스트·UTM을 현재 기간의 안전한 표 값에서만 검색한다', async () => {
+    const data: Record<string, unknown> = {
+      summary: { ...emptySummary, pageViews: 3, averageDwellSeconds: 0 },
+      referrers: [
+        { host: 'search.example', visits: 3 },
+        { host: null, visits: 2 },
+        { host: 'hidden@example.test', visits: 1 },
+      ],
+      utm: [
+        { source: 'newsletter', medium: 'email', campaign: 'winter-sale', visits: 2 },
+        { source: 'paid', medium: 'social', campaign: 'summer-sale', visits: 1 },
+      ],
+    };
+    fetchMock.mockImplementation(async (url) => respond(data[endpointOf(url)]));
+    await render();
+    const search = (label: string) =>
+      [...container.querySelectorAll('label')].find((node) => node.textContent === label)!
+        .control as HTMLInputElement;
+    const enter = (input: HTMLInputElement, value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    const referrers = search('유입 경로 검색');
+    const utm = search('UTM 유입 검색');
+    expect(referrers.type).toBe('search');
+    expect(
+      document.getElementById(referrers.getAttribute('aria-describedby')!)?.textContent,
+    ).toContain('최대 20개');
+    referrers.focus();
+    await enter(referrers, ' SEARCH.EXAMPLE ');
+    expect(document.activeElement).toBe(referrers);
+    expect(table('유입 경로 집계').querySelector('tbody')?.textContent).toBe('search.example3');
+    await enter(referrers, '직접 유입');
+    expect(table('유입 경로 집계').querySelector('tbody')?.textContent).toBe('직접 유입2');
+    await enter(utm, 'WINTER');
+    expect(table('UTM 유입 집계').querySelector('tbody')?.textContent).toBe(
+      'newsletteremailwinter-sale2',
+    );
+    expect(text()).toContain('1개 항목이 일치합니다.');
+
+    await enter(referrers, 'hidden');
+    expect(
+      [...container.querySelectorAll('[role="status"]')].some(
+        (node) => node.textContent === '검색어와 일치하는 항목이 없습니다.',
+      ),
+    ).toBe(true);
+    expect(table('유입 경로 집계')).toBeUndefined();
+    expect(text()).not.toContain('이 기간에 집계된 유입 경로가 없습니다.');
+    expect(text()).not.toContain('hidden@example.test');
+    expect(text()).toContain('0초');
+    expect(text()).toContain('상품 조회수 순위');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await enter(referrers, '');
+    expect(table('유입 경로 집계').querySelectorAll('tbody tr')).toHaveLength(3);
+    await render(B);
+    expect(search('유입 경로 검색').value).toBe('');
+    expect(search('UTM 유입 검색').value).toBe('');
+    expect(table('UTM 유입 집계').querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(fetchMock.mock.calls.slice(3).map(([url]) => url)).toEqual(
+      ['summary', 'referrers', 'utm'].map(
+        (endpoint) => `${BASE}/${endpoint}?from=${B.from}&to=${B.to}`,
+      ),
+    );
+  });
+
   it('요약 기간 오류와 경로 실패를 독립 처리하고 UTM 빈 상태와 상품 보기를 유지한다', async () => {
     const retry = vi.fn().mockResolvedValue(respond([{ host: 'search.example', visits: 12 }]));
     const referrers = vi
@@ -173,6 +243,7 @@ describe('방문 분석 요약과 유입 연결', () => {
     expect(text()).toContain('상품 조회수 순위');
     expect(text()).not.toContain('raw-failure@example.test');
     expect(text()).not.toContain('raw-error@example.test');
+    expect(container.querySelector('input[type="search"]')).toBeNull();
 
     await act(async () =>
       container

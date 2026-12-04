@@ -1,6 +1,6 @@
 'use client';
 
-import { Button } from '@cf/ui';
+import { Button, TextField } from '@cf/ui';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
@@ -88,10 +88,28 @@ export function VisitBreakdowns({
         {(data) => <Summary data={data} />}
       </BreakdownSection>
       <BreakdownSection title="유입 경로" {...referrers}>
-        {(rows) => <Referrers rows={rows} />}
+        {(rows) => (
+          <TrafficFilter
+            label="유입 경로 검색"
+            rows={rows}
+            values={(row) => [optionalLabel(row.host, '직접 유입')]}
+          >
+            {(filtered) => <Referrers rows={filtered} />}
+          </TrafficFilter>
+        )}
       </BreakdownSection>
       <BreakdownSection title="UTM 유입" {...utm}>
-        {(rows) => <Utm rows={rows} />}
+        {(rows) => (
+          <TrafficFilter
+            label="UTM 유입 검색"
+            rows={rows}
+            values={(row) =>
+              [row.source, row.medium, row.campaign].map((value) => optionalLabel(value))
+            }
+          >
+            {(filtered) => <Utm rows={filtered} />}
+          </TrafficFilter>
+        )}
       </BreakdownSection>
     </div>
   );
@@ -196,6 +214,49 @@ function Summary({ data }: { data: VisitSummary }) {
           </tr>
         ))}
       </BreakdownTable>
+    </>
+  );
+}
+
+function TrafficFilter<T>({
+  label,
+  rows,
+  values,
+  children,
+}: {
+  label: string;
+  rows: T[];
+  values: (row: T) => string[];
+  children: (filtered: T[]) => ReactNode;
+}) {
+  const id = useId();
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase();
+  const filtered = term
+    ? rows.filter((row) => values(row).some((value) => value.toLowerCase().includes(term)))
+    : rows;
+
+  if (rows.length === 0) return children(rows);
+  return (
+    <>
+      <TextField
+        type="search"
+        label={label}
+        value={query}
+        aria-describedby={id}
+        onChange={(event) => setQuery(event.currentTarget.value)}
+        className="max-w-sm"
+      />
+      <p id={id} className="mt-1 text-sm text-muted-fg">
+        현재 기간에 불러온 집계 결과(최대 20개)에서 검색합니다.
+      </p>
+      <p role="status" className="my-2 text-sm text-muted-fg">
+        {term &&
+          (filtered.length === 0
+            ? '검색어와 일치하는 항목이 없습니다.'
+            : `${formatCount(filtered.length)}개 항목이 일치합니다.`)}
+      </p>
+      {filtered.length > 0 && children(filtered)}
     </>
   );
 }
