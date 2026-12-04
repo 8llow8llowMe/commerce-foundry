@@ -2,7 +2,7 @@
 
 Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검증 [#1008](https://github.com/8llow8llowMe/commerce-foundry/issues/1008). 실측일 2026-12-03~04 KST.
 
-## 실측 결과
+## 초기 실측 결과
 
 | 표면 | 상태 | 확인 내용 |
 | --- | --- | --- |
@@ -14,6 +14,14 @@ Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검
 | Local App Server | VERIFIED | 임시 stdio 프로세스의 `initialize`와 `thread/list`가 응답했다. 설치본 스키마의 `ThreadResume`, `TurnSteer`, `TurnInterrupt`를 확인했다. |
 | Cloud 세션 직접 제어 | 미검증 | 설치본의 공식 `codex cloud` 하위 명령에서 기존 Task의 직접 메시징·중단·재개 명령을 확인하지 못했다. `queue`와 App Server의 로컬 thread 실측을 Cloud Task에 일반화할 수 없다. Cloud UI 후속 작업은 공식 문서에 있다. |
 | Cloud 지속·동시성·사용량 | BLOCKED | 이 계정에서 CLI 종료 후 작업 지속, 감독 재시작 후 추적, 동시에 허용되는 작업 수, 구독 사용량 차감을 확인하려면 실제 Task가 필요하다. |
+
+## 정식 CLI 0.174.0 후속 검증
+
+2026-12-04 감독은 Windows PowerShell에서 정식 Codex CLI의 대화형 Cloud 경로로 이 저장소를 열었다. Cloud 작업 공간에서 `origin`과 시작 커밋 `2ec23c4f`를 확인했다. 독립 CLI Cloud 세션 두 개는 병렬로 같은 저장소를 확인하고 완료했다. 앱에 표시된 시험 채팅 한 건에는 별도로 후속 요청을 전달했다. [감독의 #1008 시험 기록](https://github.com/8llow8llowMe/commerce-foundry/issues/1008#issuecomment-7403586102)
+
+정식 CLI로 기존 알파 작업을 전체 ID로 열었다. 당시 정식 CLI 기본 목록에서 그 작업을 찾지 못했으므로 배정 기록에는 확인한 ID와 확인한 결과를 남긴다. 기본 목록에 보이지 않는 작업은 보존한 ID로 확인하며, 조회 실패만 근거로 재배정하지 않는다.
+
+이 결과는 대화형 배정, Cloud checkout, 후속 요청과 결과 수신의 근거다. 매개변수로 지정한 브랜치의 checkout, 비대화형 `cloud exec` 응답 형식과 `status`·`diff`·`apply`, 합성 변경의 Cloud 빌드·테스트와 격리 적용, 계정 사용량·한도는 추가 시험이 필요하다. Cloud에서 로컬 감독으로 직접 메시지를 보낼 수 있는지는 확인되지 않았다. 로컬 감독의 보고 수집은 등록된 GitHub 보고와 PR 관측 경로를 사용한다.
 
 ## 읽기 전용 재현
 
@@ -38,7 +46,7 @@ codex app-server --help
 
 기존 공용 서버가 설정 불일치를 보고하면 그 세션에서 재시작을 취소한다. 독립 TUI 확인이 필요할 때 `codex --no-daemon -c features.tui_multi_backend=true`를 사용한다. 설치 확인과 사용자 세션의 실제 Cloud 전환을 각각 기록한다.
 
-## 승인된 환경에서 Cloud 한 건 검증
+## 승인된 환경에서 합성 변경과 결과 수집 검증
 
 1. 공식 Cloud UI에서 `8llow8llowMe/commerce-foundry`를 연결한 환경을 확인한다. 환경이 없으면 해당 작업공간에서 환경 생성·게시 또는 GitHub 연결 권한을 가진 사람이 승인한다. PoC에는 저장소의 공개 소스와 합성 파일만 사용하며 운영 VAULT, 실계정 자격증명, 사내 네트워크는 사용하지 않는다.
 2. 원격에 있는 PoC 기준 브랜치와 기대 시작 SHA를 기록한다. CLI 도움말에서 `--branch`를 확인한 버전에서 `codex cloud exec --env $environmentId --branch $branch $prompt`를 1회 실행한다. 프롬프트에는 아래 시험을 지정하고 PR·push는 감독에게 남긴다.
