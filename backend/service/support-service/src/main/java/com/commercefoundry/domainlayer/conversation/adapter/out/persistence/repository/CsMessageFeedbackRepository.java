@@ -6,5 +6,5 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface CsMessageFeedbackRepository extends JpaRepository<CsMessageFeedbackEntity, Long> {
 
-    Optional<CsMessageFeedbackEntity> findByConversationIdAndMessageIdAndReviewerMemberId(long conversationId, long messageId, long reviewerMemberId);
+    Optional<CsMessageFeedbackEntity> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId);
 }

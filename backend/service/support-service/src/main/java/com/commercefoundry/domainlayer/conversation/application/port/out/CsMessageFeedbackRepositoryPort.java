@@ -7,7 +7,20 @@ import java.util.Optional;
 /** 검증된 운영자 피드백의 추가·조회 전용 영속성 경계. */
 public interface CsMessageFeedbackRepositoryPort {
 
-    void insert(CsMessageFeedback feedback);
+    /**
+     * 새 피드백 한 행을 바로 flush 해 넣고, DB 에 저장된 값(작성 시각은 DB 정밀도 마이크로초)으로 돌려준다 — 생성 직후 영수증과
+     * 나중 {@link #findByMessageIdAndReviewerMemberId} 영수증의 작성 시각이 같다. 호출자 트랜잭션 안에서만 부른다(트랜잭션이 없으면 실패한다).
+     *
+     * <p>같은 메시지 · 같은 운영자 행이 이미 있으면(동시 삽입 포함) {@code ConversationErrorCode.CS_MESSAGE_FEEDBACK_CONFLICT} 다.
+     * 유일 위반 뒤 바깥 트랜잭션은 rollback-only 라, 기존 행 재조회는 그 트랜잭션이 끝난 뒤 밖(새 트랜잭션)에서 한다.
+     * 실패한 트랜잭션 안에서 {@code REQUIRES_NEW} 로 부르면 조회는 되지만 바깥 커밋이 {@code UnexpectedRollbackException} 이 된다.
+     * 대화 · 메시지 귀속과 AI 행 여부는 확인하지 않는다 — 호출자가 먼저 확인한다.
+     */
+    CsMessageFeedbackQueryResult insertAndFlush(CsMessageFeedback feedback);
 
-    Optional<CsMessageFeedbackQueryResult> find(long conversationId, long messageId, long reviewerMemberId);
+    /**
+     * 유일키 {@code (message_id, reviewer_member_id)} 그대로 찾는다. 대화 아이디는 조건에 넣지 않아 {@code conversationId} 가 요청과 다른 행도
+     * 돌려준다 — 호출자가 대화 아이디를 함께 비교한다.
+     */
+    Optional<CsMessageFeedbackQueryResult> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId);
 }
