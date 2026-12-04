@@ -25,6 +25,10 @@ Windows·WSL·Herdr를 사용하는 운영자는 [실행 계약](codex-team-clou
 | Cloud 결과가 오래됐거나 충돌 | 확인한 Task·배정 SHA·소유 경로를 대조한다. 다른 작업 트리나 기준에 결과를 적용하지 않고 감독에게 검토를 남긴다. |
 | 자동화 비활성화 | 새 배정을 멈추고 예약 작업의 현재 실행을 확인한다. 기존 팀 DB와 요청·응답 불명 기록을 보존하면서 [롤백 절차](codex-team-cloud.md#권한과-운영-중지)를 따른다. |
 
+## 단일 슬롯 로컬 리허설
+
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_rehearsal.py'`로 격리 Git·SQLite에서 한 슬롯의 합성 시험을 실행한다. 고정 GitHub 응답으로 Cloud 인계·PR·CI를 관측하고, 새 감독의 역할 인수 후 보고 중복과 기존 Local ack 보존을 확인한다. 결과 patch를 임시 Git 인덱스로 검증하며 실제 파일·HEAD·자동 머지 요청은 변경하지 않는다. Cloud VM, 계정 한도, 공식 결과 다운로드 및 실제 적용은 승인 환경의 종단 실측에서 확인한다.
+
 ## 남은 승인 환경 검증
 
 실제 한 슬롯의 합성 변경·빌드·테스트와 Cloud 결과 조회·격리 적용, 새 감독의 해당 Task 인수, 명시적 Local 전환과 Herdr 승인 pane은 [#1020](https://github.com/8llow8llowMe/commerce-foundry/issues/1020)에서 증거를 확보한다. 운영 문서의 각 항목을 결과와 맞춘 뒤 [#1021](https://github.com/8llow8llowMe/commerce-foundry/issues/1021)의 완료 여부를 판단한다.
