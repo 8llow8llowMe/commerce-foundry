@@ -64,8 +64,9 @@ class SalesReportAiSummaryRegistrationH2Test {
         assertThat(childCount(key)).isEqualTo(1);
         transactions.executeWithoutResult(status -> {
             Job child = jobs.findActiveByDedupKey(SalesReportSummaryProcessor.TYPE, key).orElseThrow();
-            Instant now = Instant.now();
-            jobs.update(child.claim("summary-test-worker", now, LEASE).succeed(null, now));
+            // 벽시계 대신 저장된 예약 시각에 가져간다 — DB 시각 정밀도 · 시계 보정과 무관하게 가져갈 수 있다.
+            Instant claimAt = child.scheduledAt();
+            jobs.update(child.claim("summary-test-worker", claimAt, LEASE).succeed(null, claimAt));
         });
 
         transactions.executeWithoutResult(status -> events.publishEvent(JobFinishedEvent.of(parent)));

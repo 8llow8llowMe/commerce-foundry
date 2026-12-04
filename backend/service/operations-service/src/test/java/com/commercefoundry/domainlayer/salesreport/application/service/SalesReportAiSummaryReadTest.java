@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.presenter.SalesReportAdminPresenter;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportRepositoryPort;
@@ -55,13 +56,13 @@ class SalesReportAiSummaryReadTest {
         when(reports.findById(REPORT_ID)).thenReturn(Optional.of(report(PARENT_ID)));
         String wrongReport = savedSummary(summaries, REPORT_ID + 1);
         String correctReport = savedSummary(summaries, REPORT_ID);
-        when(jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
-            .thenReturn(Optional.empty(), Optional.of(wrongReport), Optional.of(correctReport));
-        when(jobs.findSucceededResultJson(PARENT_ID, "SALES_REPORT")).thenReturn(Optional.of(parentResult(REPORT_ID)));
+        when(jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
+            .thenReturn(Optional.empty(), Optional.of(summaryResult(wrongReport)), Optional.of(summaryResult(correctReport)));
+        when(jobs.findSucceededResult(PARENT_ID, "SALES_REPORT")).thenReturn(Optional.of(parentJobResult(REPORT_ID)));
 
         assertThat(facade.getReport(REPORT_ID).aiSummary()).isNull();
         assertThat(facade.getReport(REPORT_ID).aiSummary()).isNull();
-        verify(jobs, never()).findSucceededResultJson(PARENT_ID, "SALES_REPORT");
+        verify(jobs, never()).findSucceededResult(PARENT_ID, "SALES_REPORT");
 
         var detail = facade.getReport(REPORT_ID);
         assertThat(detail.aiSummary().lines()).containsExactlyElementsOf(FACTS.stream().map(SalesReportSummaryFact::text).toList());
@@ -72,7 +73,7 @@ class SalesReportAiSummaryReadTest {
     void keepsExistingDetailWhenOptionalReadFails() {
         var facade = adminFacade(new SalesReportSummaryProcessor(mapper, true));
         when(reports.findById(REPORT_ID)).thenReturn(Optional.of(report(PARENT_ID)));
-        when(jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, DEDUP_KEY)).thenThrow(new IllegalStateException());
+        when(jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, DEDUP_KEY)).thenThrow(new IllegalStateException());
 
         var detail = facade.getReport(REPORT_ID);
         assertThat(detail.aiSummary()).isNull();
@@ -83,9 +84,9 @@ class SalesReportAiSummaryReadTest {
     void readsExistingSummaryWhenGenerationIsDisabled() {
         var summaries = new SalesReportSummaryProcessor(mapper, false);
         when(reports.findById(REPORT_ID)).thenReturn(Optional.of(report(PARENT_ID)));
-        when(jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
-            .thenReturn(Optional.of(savedSummary(summaries, REPORT_ID)));
-        when(jobs.findSucceededResultJson(PARENT_ID, "SALES_REPORT")).thenReturn(Optional.of(parentResult(REPORT_ID)));
+        when(jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
+            .thenReturn(Optional.of(summaryResult(savedSummary(summaries, REPORT_ID))));
+        when(jobs.findSucceededResult(PARENT_ID, "SALES_REPORT")).thenReturn(Optional.of(parentJobResult(REPORT_ID)));
 
         assertThat(adminFacade(summaries).getReport(REPORT_ID).aiSummary()).isNotNull();
     }
@@ -94,10 +95,10 @@ class SalesReportAiSummaryReadTest {
     void omitsSummaryWhenParentIsNotSuccessfulOrPointsToAnotherReport() {
         var summaries = new SalesReportSummaryProcessor(mapper, true);
         when(reports.findById(REPORT_ID)).thenReturn(Optional.of(report(PARENT_ID)));
-        when(jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
-            .thenReturn(Optional.of(savedSummary(summaries, REPORT_ID)));
-        when(jobs.findSucceededResultJson(PARENT_ID, "SALES_REPORT"))
-            .thenReturn(Optional.empty(), Optional.of(parentResult(REPORT_ID + 1)));
+        when(jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
+            .thenReturn(Optional.of(summaryResult(savedSummary(summaries, REPORT_ID))));
+        when(jobs.findSucceededResult(PARENT_ID, "SALES_REPORT"))
+            .thenReturn(Optional.empty(), Optional.of(parentJobResult(REPORT_ID + 1)));
 
         assertThat(adminFacade(summaries).getReport(REPORT_ID).aiSummary()).isNull();
         assertThat(adminFacade(summaries).getReport(REPORT_ID).aiSummary()).isNull();
@@ -110,13 +111,13 @@ class SalesReportAiSummaryReadTest {
         String saved = savedSummary(summaries, REPORT_ID);
         String wrongAmount = saved.replace("2,000원", "9,000원");
         String inventedText = saved.replace("KRW 순매출은 2,000원입니다.", "KRW 임의 문구입니다.");
-        when(jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
-            .thenReturn(Optional.of(wrongAmount), Optional.of(inventedText));
+        when(jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, DEDUP_KEY))
+            .thenReturn(Optional.of(summaryResult(wrongAmount)), Optional.of(summaryResult(inventedText)));
 
         var facade = adminFacade(summaries);
         assertThat(facade.getReport(REPORT_ID).aiSummary()).isNull();
         assertThat(facade.getReport(REPORT_ID).aiSummary()).isNull();
-        verify(jobs, never()).findSucceededResultJson(PARENT_ID, "SALES_REPORT");
+        verify(jobs, never()).findSucceededResult(PARENT_ID, "SALES_REPORT");
     }
 
     @Test
@@ -161,6 +162,14 @@ class SalesReportAiSummaryReadTest {
 
     private static Job succeeded(Job job) {
         return job.claim("worker", NOW, Duration.ofMinutes(1)).succeed(parentResult(REPORT_ID), NOW);
+    }
+
+    private static JobSucceededResult summaryResult(String json) {
+        return new JobSucceededResult(SalesReportSummaryProcessor.TYPE, json);
+    }
+
+    private static JobSucceededResult parentJobResult(long reportId) {
+        return new JobSucceededResult("SALES_REPORT", parentResult(reportId));
     }
 
     private static String parentResult(long reportId) {

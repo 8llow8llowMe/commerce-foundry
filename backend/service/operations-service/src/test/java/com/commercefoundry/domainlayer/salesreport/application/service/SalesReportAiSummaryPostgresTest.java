@@ -118,7 +118,7 @@ class SalesReportAiSummaryPostgresTest {
                 }, executor).orTimeout(10, TimeUnit.SECONDS).join();
 
                 assertThat(childCount(key)).isZero();
-                assertThat(dispatchCount()).isZero();
+                assertThat(dispatchCount(key)).isZero();
             });
         }
 
@@ -130,7 +130,7 @@ class SalesReportAiSummaryPostgresTest {
 
         publishFinished(parent);
         assertThat(childCount(key)).isEqualTo(1);
-        assertThat(dispatchCount()).isEqualTo(1);
+        assertThat(dispatchCount(key)).isEqualTo(1);
 
         transactions.executeWithoutResult(status -> {
             Job child = jobs.findActiveByDedupKey(SUMMARY_TYPE, key).orElseThrow();
@@ -140,7 +140,7 @@ class SalesReportAiSummaryPostgresTest {
         publishFinished(parent);
 
         assertThat(childCount(key)).isEqualTo(1);
-        assertThat(dispatchCount()).isEqualTo(1);
+        assertThat(dispatchCount(key)).isEqualTo(1);
         assertThat(jobs.findActiveByDedupKey(SUMMARY_TYPE, key)).isEmpty();
     }
 
@@ -154,10 +154,13 @@ class SalesReportAiSummaryPostgresTest {
         );
     }
 
-    private long dispatchCount() {
-        return jdbcTemplate.queryForObject(
-            "select count(*) from operations.outbox where aggregate_type = ? and event_type = ?",
-            Long.class, JobRunMessage.AGGREGATE_TYPE, JobRunMessage.EVENT_TYPE
+    /** 이 부모의 자식 작업 실행 메시지만 센다 — 같은 클래스의 다른 시험이 남긴 outbox 행과 섞이지 않는다. */
+    private long dispatchCount(String key) {
+        return jdbcTemplate.queryForObject("""
+            select count(*) from operations.outbox
+            where aggregate_type = ? and event_type = ?
+                and aggregate_id in (select cast(id as varchar(100)) from operations.job where type = ? and dedup_key = ?)
+            """, Long.class, JobRunMessage.AGGREGATE_TYPE, JobRunMessage.EVENT_TYPE, SUMMARY_TYPE, key
         );
     }
 
