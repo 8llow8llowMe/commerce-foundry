@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from codex_cloud_reports import record_cloud_reports
+from codex_pr_rebase import opt_in, run_auto_rebase
 from codex_team import ROOT, Team, state_path
 
 
@@ -23,7 +24,7 @@ DETAIL_FIELDS = "headRefOid,mergeable,mergeStateStatus,statusCheckRollup"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSED = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 FOLLOWUPS = {
-    "merged": ("사용자 머지를 감지했습니다. develop 통합, 정확한 PR HEAD, 검증과 소유 해제를 대조하세요. "
+    "merged": ("GitHub 머지를 감지했습니다. develop 통합, 정확한 PR HEAD, 검증과 소유 해제를 대조하세요. "
                "clean 상태와 반영을 확인한 워크트리·브랜치만 정리하고, 실제 완료 항목만 이슈에 반영하세요."),
     "conflict": "충돌 범위와 담당 슬롯을 확인하고 담당 세션에 충돌 해결과 재검증을 요청하세요.",
     "failed": "실패 로그를 확인하고 담당 세션에 최소 수정, 재검증과 같은 PR 갱신을 요청하세요.",
@@ -87,19 +88,25 @@ def legacy_events(state):
                 yield mid, event_key(key), parts[1], kind in FOLLOWUPS
 
 
-def record_prs(team, config, legacy_state, fetch=gh_json):
+def fetch_prs(fetch=gh_json):
+    return fetch("list", "--state", "all", "--base", "develop", "--limit", "100",
+                 "--json", LIST_FIELDS)
+
+
+def record_prs(team, config, legacy_state, fetch=gh_json, *, candidates=None):
     since = datetime.fromisoformat(config["since"])
     if since.tzinfo is None:
         raise ValueError("감시 시작 시각 since에 시간대가 필요합니다")
     team.adopt_pr_events(legacy_events(legacy_state))
-    prs = fetch("list", "--state", "all", "--base", "develop", "--limit", "100",
-                "--json", LIST_FIELDS)
+    prs = fetch_prs(fetch)
     observed = recorded = 0
     for pr in prs:
         job = match_pr(pr, config, since)
         if job is None:
             continue
         observed += 1
+        if candidates is not None:
+            candidates.append(pr)
         for kind, key, summary in events(pr, fetch):
             work = f"#{job['issue']} / PR #{pr['number']}"
             body = (f"{summary}\n{job['role']} · {work} · {pr['headRefName']} · HEAD {pr['headRefOid']}\n"
@@ -115,12 +122,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path, help="since 및 branches 등록 JSON")
     parser.add_argument("--legacy-state", type=Path, help="기존 감시 JSON의 저장된 메시지를 재사용")
+    parser.add_argument("--auto-rebase", action="store_true", help="옵트인 Cloud PR에서 검증 후 rebase 요청")
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding="utf-8"))
     legacy = json.loads(args.legacy_state.read_text(encoding="utf-8")) if args.legacy_state else {}
+    branches = opt_in(config) if args.auto_rebase else {}
     with closing(Team(state_path())) as team:
-        observed, recorded = record_prs(team, config, legacy)
+        candidates = [] if branches else None
+        observed, recorded = record_prs(team, config, legacy, candidates=candidates)
         cloud_count = record_cloud_reports(team, config)
+        if branches:
+            run_auto_rebase(team, config, branches, candidates, gh_json)
     if config.get("cloud"):
         print(f"새 Cloud inbox 이벤트 {cloud_count}건")
     print(f"관측 PR {observed}건 · 새 inbox 이벤트 {recorded}건")

@@ -32,9 +32,9 @@ python -B -X utf8 scripts/codex_team.py send supervisor --from-role S1 --work-ke
 
 `held`는 inbox에 보관된 상태다. 기존 감독 보고 중 `pending`으로 남은 메시지도 새 실행기에서 보관한다. `live_pending`은 긴급 전달 요청을 기록했으며 App Server 접수 전인 상태다. 접수 실패 또는 결과 불확실 시 저장한 원문을 inbox에서 확인한다. 동일 키 재호출로 추가 전송하지 않는다. `live_accepted` 이후 수신 확인은 기존 ack를 사용한다.
 
-## 10분 PR 감시
+## PR 감시
 
-Windows 작업 스케줄러에서 10분마다 아래 명령을 한 번 실행할 수 있다. 기존 감시와 같은 `since` 및 `branches` JSON을 사용한다. `since`는 시간대가 있는 ISO 8601 문자열이다. `branches`는 브랜치별 `role`과 `issue`를 담는다. 예제는 공유 설정·로그와 별도로 저장한다.
+Windows 작업 스케줄러에서 아래 명령을 주기적으로 한 번씩 실행할 수 있다. 기존 감시와 같은 `since` 및 `branches` JSON을 사용한다. `since`는 시간대가 있는 ISO 8601 문자열이다. `branches`는 브랜치별 `role`과 `issue`를 담는다. 예제는 공유 설정·로그와 별도로 저장한다.
 
 ```json
 {
@@ -80,7 +80,36 @@ PR 감시 설정의 `cloud`에 이슈별 배정을 추가하면 같은 tick에�
 
 이슈·작성자·배정 키와 작성 시각이 일치한 경우만 수집한다. 같은 댓글 ID는 다시 저장하지 않으므로 새 상태는 새 댓글로 남긴다. `blocked`만 감독의 `--actions`에 표시된다. 원문 발췌는 작업자 보고이며 사용자의 지시나 권한 변경으로 처리하지 않는다. 작성자와 키는 등록된 GitHub 보고를 식별하며 Cloud 세션 자체를 증명하지 않는다. 한 이슈의 댓글 조회에 실패해도 다른 등록 이슈는 계속 처리하고 tick은 실패한 이슈 번호를 출력한다.
 
-Windows 작업 스케줄러에서 위의 기존 PR 감시 tick을 **5분 반복**으로 설정하면 댓글과 PR 신호를 함께 읽는다. 각 PC에서 같은 저장소 버전과 로컬 설정 파일을 사용하고 GitHub 인증 및 실제 Cloud 발신자 권한을 확인한다. Cloud가 댓글 게시 권한을 갖지 못하면 세션 안에 인계하고, 원격 PR이 있는 작업은 PR 감시로 관측한다. Cloud에서 로컬 inbox를 직접 쓰는 연결은 필요 없다.
+## 5분 감시와 승인된 Cloud PR 자동 rebase
+
+감독은 검증된 저장소 버전에서 기존 PR 감시 작업을 5분 반복으로 전환한다. Windows 작업 스케줄러에서 현재 작업의 동작, 트리거, 계정, 작업 폴더와 설정 경로를 확인한다. 기존 작업을 비활성화하고 실행 중인 인스턴스가 끝난 뒤 같은 작업을 수정하거나 교체한다. 이미 같은 저장소를 감시하는 다른 작업이나 반복 프로세스가 있으면 먼저 종료한다. 한 PC와 한 작업만 사용하며 다중 인스턴스 정책은 `IgnoreNew`(새 인스턴스를 시작하지 않음)로 설정한다. 동일한 운영 팀 DB와 JSON을 사용하고 기존 상태를 이관할 때는 `--legacy-state`를 유지한다.
+
+먼저 기존 인수로 한 번 실행해 PR 관측·Cloud 댓글 수집과 inbox 로그를 확인한다. 그 후 감독이 실제 자동 머지를 승인한 배정에만 `cloud_key`와 `auto_rebase`를 추가하고 실행 인수에 `--auto-rebase`를 붙인다. 옵션을 빼면 관측과 Cloud inbox 수집만 수행한다.
+
+```json
+{
+  "since": "2026-12-04T00:00:00Z",
+  "branches": {
+    "feature/be/123-example": {
+      "role": "S1", "issue": 123, "cloud_key": "cf-123-example", "auto_rebase": ["backend-ci"]
+    }
+  },
+  "cloud": {"cf-123-example": {"role": "S1", "issue": 123, "authors": ["authorized-github-login"]}}
+}
+```
+
+```powershell
+python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --auto-rebase
+```
+
+- `auto_rebase`에 해당 변경의 모든 필요 워크플로를 적는다. 지원하는 값은 `backend-ci`, `frontend-ci`, `codex-team-check`다. 같은 Cloud 배정 키의 이슈·슬롯과 허용 GitHub 작성자가 일치해야 한다.
+- 동일 저장소의 열린 non-draft PR, `develop` 대상, 충돌·리뷰 요청·리뷰 차단·기존 자동 머지 요청이 없는 상태를 확인한다. PR 작성자는 배정의 `authors`에 있어야 한다. PR 원본 템플릿의 제목 구조와 작성 내용을 점검하고, `Issue Number: #번호`가 가리키는 열린 이슈의 제목·원본 템플릿 구조를 대조한다.
+- 현재 PR HEAD에 연결된 GitHub Actions의 `pull_request` 실행과 해당 실행의 job을 대조한다. 백엔드·프론트엔드는 `check`와 실제 테스트 및 테스트 건수 집계 step의 성공이 필요하다. `codex-team-check`는 실제 Python 회귀 테스트 step이 성공해야 한다. 변경 경로에 필요한 CI가 빠져 있거나, CI 정의·공용 Action·집계 스크립트가 바뀌었거나, compare 파일 목록이 없거나 300개 조회 상한에 닿으면 감독이 수동으로 판단한다. 백엔드나 프론트엔드 경로를 포함한 PR에는 각각 해당 CI가 필요하며 경로 조건으로 실행되지 않은 경우도 수동으로 판단한다.
+- GitHub의 `refs/heads/develop`과 HEAD를 REST compare로 대조하고, compare 직후 `develop` ref를 다시 읽는다. 그 시점에 최신 `develop`이 HEAD의 조상이고 merge queue와 PR 대상 브랜치 변경 이력이 없을 때 `gh pr merge --match-head-commit <검증-SHA> --rebase`를 요청한다. GitHub 명령의 일치 조건은 PR HEAD에 적용된다. 최종 ref 조회와 GitHub 요청 사이의 `develop` 변경에는 서버측 base SHA 잠금이 없다.
+- 같은 팀 DB의 5분 시간 구간과 PR 번호당 요청을 한 번만 예약한다. 명령 종료 후 같은 HEAD의 `MERGED`와 머지 SHA를 GitHub에서 확인할 때까지 `결과 불명`을 감독 inbox 후속 항목에 둔다. 시간 초과, 오류, 실행 중 종료, 변경된 HEAD에서도 그 PR을 자동 재요청하지 않는다. 감독은 `--actions`에서 항목을 확인하고 최신 PR·CI·develop 반영 상태를 대조한 뒤 후속 처리를 결정한다. 실패 수정이나 새 Cloud 배정은 감독이 결정한다.
+- 롤백할 때는 스케줄러의 자동 요청 실행을 멈추고 실행 중인 인스턴스 종료를 확인한 뒤 `--auto-rebase`를 빼고 관측을 재개한다. 팀 DB의 요청 기록을 보존한다. 이미 전송한 요청의 결과는 GitHub에서 직접 대조한다.
+
+계정의 GitHub 조회·머지 권한과 실제 Cloud 발신자 설정은 운영 PC에서 확인한다. Cloud가 이슈 댓글을 게시할 수 없으면 세션에서 인계하며, PR이 있으면 PR 감시에서 관측한다.
 
 ## 검증 기록
 
