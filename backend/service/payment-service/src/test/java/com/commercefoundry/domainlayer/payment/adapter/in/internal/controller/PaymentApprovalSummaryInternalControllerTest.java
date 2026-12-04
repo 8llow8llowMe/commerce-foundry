@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.payment.adapter.in.internal.presenter.Pay
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentErrorCode;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentException;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationExternalRefundUseCase;
+import com.commercefoundry.domainlayer.payment.application.port.in.PaymentManualNoRefundUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancellationVoidUseCase;
 import com.commercefoundry.domainlayer.payment.application.port.in.PaymentInternalUseCase;
@@ -77,6 +78,7 @@ class PaymentApprovalSummaryInternalControllerTest {
     @MockitoBean PaymentCancellationUseCase paymentCancellationUseCase;
     @MockitoBean PaymentCancellationVoidUseCase paymentCancellationVoidUseCase;
     @MockitoBean PaymentCancellationExternalRefundUseCase paymentCancellationExternalRefundUseCase;
+    @MockitoBean PaymentManualNoRefundUseCase paymentManualNoRefundUseCase;
 
     @Test
     void operationsGetsOnlyAnonymousAggregateFieldsWithMoneyMetadataAndUtcEchoAt31Days() {

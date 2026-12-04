@@ -50,6 +50,10 @@ public final class PaymentValidationMessage {
     public static final String MANUAL_REFUND_AFTER_INVALID = "PAYMENT_125:마지막으로 조회한 클레임 아이디는 0 이상이어야 합니다.";
     public static final String MANUAL_REFUND_UPPER_INVALID = "PAYMENT_126:클레임 아이디 상한은 0 이상이어야 합니다.";
 
+    public static final String MANUAL_SEAL_ACTOR_INVALID = "PAYMENT_128:확인 관리자 아이디가 올바르지 않습니다.";
+    public static final String MANUAL_SEAL_SOURCE_INVALID = "PAYMENT_129:확인 출처가 올바르지 않습니다.";
+    public static final String MANUAL_SEAL_MEMO_INVALID = "PAYMENT_130:확인 메모가 올바르지 않습니다.";
+
     private PaymentValidationMessage() {
     }
 }
