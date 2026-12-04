@@ -1,0 +1,30 @@
+name: agent-config-drift
+
+on:
+  pull_request:
+    paths:
+      - '.claude/**'
+      - '.agents/**'
+      - '.codex/**'
+      - '.cursor/**'
+      - 'scripts/sync-agent-skills.py'
+      - '.github/workflows/agent-config-drift.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 스킬·역할 생성 파일 검사
+        id: verify
+        run: python -B -X utf8 scripts/sync-agent-skills.py
+      - name: 생성 파일 갱신 명령 안내
+        if: failure() && steps.verify.outcome == 'failure'
+        run: echo '::error title=에이전트 설정 동기화 실패::python scripts/sync-agent-skills.py --write 실행 후 생성 파일을 함께 커밋하세요.'

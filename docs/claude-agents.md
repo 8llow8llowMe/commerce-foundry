@@ -145,4 +145,5 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 **hondigagae 경로·여행 도메인 용어가 등장하면 잘못된 정의를 읽고 있는 것이다.**
 
 Cursor 는 `.claude/agents/` 도 하위 에이전트로 읽는다. 같은 이름이면 `.cursor/agents/` 가 이기므로, 동기화 스크립트가
-Cursor 전용 정의를 생성해 덮어쓴다 ([ai-agents.md](ai-agents.md)). 역할을 추가·변경하면 `--write` 로 다시 생성한다.
+Cursor 전용 정의를 생성해 덮어쓴다 ([ai-agents.md](ai-agents.md)).
+원본을 변경하면 `python scripts/sync-agent-skills.py --write`를 실행하고 생성 파일을 함께 커밋한다. `agent-config-drift` CI가 원본과 사본, 모델 설정의 불일치를 검사한다.
