@@ -54,6 +54,9 @@ class Team:
                 created REAL NOT NULL, updated REAL NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS active_task ON messages(task_key)
                 WHERE task_key IS NOT NULL AND state != 'completed';
+            CREATE TABLE IF NOT EXISTS auto_rebase_attempts (
+                pr INTEGER PRIMARY KEY, head TEXT NOT NULL, tick INTEGER NOT NULL UNIQUE,
+                message_id TEXT NOT NULL, merged TEXT);
         """)
 
         with self.transaction():
@@ -198,6 +201,39 @@ class Team:
         with self.transaction():
             return self._insert(PR_WATCH, SUPERVISOR, body, None, work_key, event_key, "held",
                                 action_required)
+
+    def auto_rebase_reserved(self, pr):
+        return self.db.execute("SELECT 1 FROM auto_rebase_attempts WHERE pr=?", (pr,)).fetchone() is not None
+
+    def reserve_auto_rebase(self, pr, head, work_key, summary):
+        """Persist an uncertain result before dispatch, once per PR and five-minute window."""
+        with self.transaction():
+            tick = int(time.time()) // 300
+            if self.db.execute("SELECT 1 FROM auto_rebase_attempts WHERE pr=? OR tick=?",
+                               (pr, tick)).fetchone():
+                return False
+            mid, _ = self._insert(PR_WATCH, SUPERVISOR, f"자동 rebase 결과 불명 · 요청 기록\n{summary}",
+                                  None, work_key, f"auto-rebase:{pr}", "held", True)
+            self.db.execute("INSERT INTO auto_rebase_attempts (pr,head,tick,message_id) VALUES (?,?,?,?)",
+                            (pr, head, tick, mid))
+            return True
+
+    def annotate_auto_rebase(self, pr, summary):
+        with self.transaction():
+            self.db.execute("""UPDATE messages SET body=?,updated=? WHERE id=(
+                SELECT message_id FROM auto_rebase_attempts WHERE pr=? AND merged IS NULL)""",
+                            (f"자동 rebase 결과 불명 · {summary}", time.time(), pr))
+
+    def confirm_auto_rebase(self, pr, head, merged):
+        with self.transaction():
+            row = self.db.execute("""SELECT message_id FROM auto_rebase_attempts
+                WHERE pr=? AND head=? AND merged IS NULL""", (pr, head)).fetchone()
+            if row is None:
+                return
+            self.db.execute("UPDATE auto_rebase_attempts SET merged=? WHERE pr=?", (merged, pr))
+            self.db.execute("""UPDATE messages SET body=?,updated=?,action_required=0 WHERE id=?""",
+                            (f"자동 rebase 요청 결과 확인 · PR #{pr} · 머지 {merged}",
+                             time.time(), row["message_id"]))
 
     def record_cloud_report(self, body, work_key, event_key, *, action_required=False):
         """Store an asynchronous Cloud report without opening a supervisor turn."""
