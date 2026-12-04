@@ -166,6 +166,58 @@ abstract class MessagePersistenceContract {
     }
 
     @Test
+    void shippingInquiryWithoutEvidenceMasksOrderReferenceAndKeepsManualHandoffAvailable() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        String orderReference = "4611686018427387904";
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, "주문번호 " + orderReference + " 배송은 언제 오나요?", true);
+
+        assertThat(result.content()).contains("[CARD]").doesNotContain(orderReference);
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).contains("상담 안내").doesNotContain(orderReference);
+        assertThat(messageRepository.findAll()).singleElement()
+            .satisfies(message -> assertThat(message.getContent()).doesNotContain(orderReference));
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(model, handoffEvents);
+
+        assertThat(web.requestHandoff(id, 11L, null).status()).isEqualTo("WAITING_AGENT");
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.CUSTOMER);
+            assertThat(event.getReason()).isEqualTo(HandoffReason.CUSTOMER_REQUEST);
+        });
+    }
+
+    @Test
+    void shippingInquiryCannotUseAnotherMembersConversation() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        var guest = guests.issue();
+        String question = "주문번호 4611686018427387904 배송은 언제 오나요?";
+
+        failure(() -> web.appendWithFaq(id, 12L, null, KEY, question, true), ConversationErrorCode.NOT_FOUND);
+        failure(() -> web.appendWithFaq(id, null, guest.token(), KEY, question, true), ConversationErrorCode.NOT_FOUND);
+
+        assertThat(messageRepository.count()).isZero();
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(model, handoffEvents);
+    }
+
+    @Test
+    void guestShippingInquiryReturnsOnlyTheExistingGuidance() {
+        var guest = guests.issue();
+        long id = conversations.createForGuest(guest.token(), ConversationLocale.EN).id();
+        String orderReference = "4611686018427387904";
+
+        var result = web.appendWithFaq(id, null, guest.token(), KEY, "Where is my order " + orderReference + "?", true);
+
+        assertThat(result.content()).contains("[CARD]").doesNotContain(orderReference);
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).contains("support guidance").doesNotContain(orderReference);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(model, handoffEvents);
+    }
+
+    @Test
     void keepsRoutineExchangeGuidanceInAiWithTheExistingNotice() {
         long id = conversations.createForMember(11, ConversationLocale.KO).id();
 
