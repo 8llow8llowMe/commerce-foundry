@@ -1,0 +1,225 @@
+package com.commercefoundry.domainlayer.order.adapter.out.persistence;
+
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.commercefoundry.domainlayer.order.application.command.OrderContributionSourceQuery;
+import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
+import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.OrderRow;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RecordedRefund;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RestockState;
+import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderContributionSourceProcessor;
+import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.domainlayer.order.domain.model.Order;
+import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.support.OrderReturnTestConfig;
+import com.commercefoundry.persistence.config.QuerydslConfigurer;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@DataJpaTest
+@Testcontainers
+@EnabledWithDockerOrOnCi
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@TestPropertySource(properties = {
+    "spring.jpa.properties.hibernate.default_schema=orders", "spring.jpa.hibernate.ddl-auto=validate",
+    "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "commerce.messaging.enabled=false"
+})
+@Import({OrderReturnTestConfig.class, QuerydslConfigurer.class, OrderContributionSourceQueryAdapter.class, OrderContributionSourceProcessor.class})
+class OrderContributionSourcePostgresTest {
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/order-schema.sql");
+
+    private static final AtomicLong IDS = new AtomicLong(9_000_000_000_000_000L);
+    private static final AtomicLong DAYS = new AtomicLong();
+    private static final CurrencyCode KRW = CurrencyCode.KRW;
+
+    @Autowired
+    private OrderContributionSourceProcessor processor;
+    @Autowired
+    private OrderRepositoryPort orders;
+    @Autowired
+    private OrderPaymentRepositoryPort payments;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Test
+    void pagesPaidOrdersAtEqualApprovalTimeAndExcludesUpperBoundaryAndRejected() {
+        Instant from = window();
+        Instant to = from.plus(1, ChronoUnit.DAYS);
+        Order first = paid(from, OrderStatus.CANCELED);
+        Order second = paid(from, OrderStatus.PAID);
+        paid(to, OrderStatus.PAID);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> payments.insert(
+            OrderPayment.rejected(id(), first.id(), id(), first.memberId(), first.quote().totalAmount(), from, OrderPayment.Result.REJECTED_ALREADY_PAID,
+                UUID.randomUUID())));
+
+        var page = processor.read(new OrderContributionSourceQuery(from, to, KRW, 1, null, null));
+        assertThat(page.orders()).extracting(OrderRow::orderId).containsExactly(first.id());
+        assertThat(page.next().approvedAt()).isEqualTo(from);
+        var next = processor.read(new OrderContributionSourceQuery(from, to, KRW, 1, page.next().approvedAt(), page.next().approvalId()));
+        assertThat(next.orders()).extracting(OrderRow::orderId).containsExactly(second.id());
+        assertThat(next.next()).isNull();
+        assertThat(processor.read(new OrderContributionSourceQuery(from, to, CurrencyCode.USD, 50, null, null)).orders()).isEmpty();
+    }
+
+    @Test
+    void readsRecordedRefundHeadersOnceAndNeverInfersRestockingFromCompleted() {
+        Instant from = window();
+        Order order = paid(from, OrderStatus.PAID);
+        long firstLine = order.itemIds().getFirst();
+        long secondLine = order.itemIds().getLast();
+        long cancel = claim(order, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, false);
+        refundLine(cancel, firstLine, 1);
+        refundLine(cancel, secondLine, 1);
+        long unknown = claim(order, Claim.Type.RETURN, Claim.Status.COMPLETED, true);
+        refundLine(unknown, firstLine, 1);
+        long noRestock = claim(order, Claim.Type.RETURN, Claim.Status.COMPLETED, false);
+        refundLine(noRestock, secondLine, 1);
+        long pending = claim(order, Claim.Type.RETURN, Claim.Status.APPROVED, true);
+        refundLine(pending, secondLine, 1);
+
+        OrderRow row = read(from).orders().getFirst();
+
+        assertThat(row.totalAmount().amount()).isEqualTo(order.quote().totalAmount().amount());
+        assertThat(row.lines()).extracting(line -> line.lineId()).containsExactly(firstLine, secondLine);
+        assertThat(row.refunds()).extracting(RecordedRefund::claimId).containsExactly(cancel, unknown, noRestock);
+        assertThat(row.refunds()).extracting(RecordedRefund::restockState)
+            .containsExactly(RestockState.NOT_APPLICABLE, RestockState.UNKNOWN, RestockState.NOT_REQUESTED);
+        assertThat(row.refunds().getFirst().recordedRefund().amount()).isEqualTo(200L);
+        assertThat(row.refunds().getFirst().lines()).hasSize(2);
+        assertThat(row.refunds().getLast().returnDeduction().amount()).isEqualTo(10L);
+    }
+
+    @Test
+    void rejectsAnApprovalWithoutAnOrderAndRefundLinesFromAnotherOrder() {
+        Instant orphanWindow = window();
+        Order orphan = paid(orphanWindow, OrderStatus.PAID);
+        jdbc.update("delete from orders.orders where id = ?", orphan.id());
+        assertInconsistent(orphanWindow);
+
+        Instant refundWindow = window();
+        Order order = paid(refundWindow, OrderStatus.PAID);
+        Order other = paid(refundWindow, OrderStatus.PAID);
+        long claim = claim(order, Claim.Type.RETURN, Claim.Status.COMPLETED, false);
+        refundLine(claim, other.itemIds().getFirst(), 1);
+        assertInconsistent(refundWindow);
+    }
+
+    @Test
+    void rejectsCumulativeRefundQuantityAboveTheOriginalLine() {
+        Instant from = window();
+        Order order = paid(from, OrderStatus.PAID);
+        long first = claim(order, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, false);
+        long second = claim(order, Claim.Type.RETURN, Claim.Status.COMPLETED, true);
+        refundLine(first, order.itemIds().getFirst(), 2);
+        refundLine(second, order.itemIds().getFirst(), 2);
+        assertInconsistent(from);
+    }
+
+    @Test
+    void rejectsPartialLineLossAndCumulativeRefundAboveApproval() {
+        Instant lineWindow = window();
+        Order order = paid(lineWindow, OrderStatus.PAID);
+        jdbc.update("delete from orders.order_item where id = ?", order.itemIds().getLast());
+        assertInconsistent(lineWindow);
+
+        Instant refundWindow = window();
+        Order refunded = paid(refundWindow, OrderStatus.PAID);
+        long first = claim(refunded, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, false);
+        long second = claim(refunded, Claim.Type.RETURN, Claim.Status.COMPLETED, false);
+        refundLine(first, refunded.itemIds().getFirst(), 1);
+        refundLine(second, refunded.itemIds().getLast(), 1);
+        // 각각 양수이고 승인액 이하라도 두 원천 행의 합이 승인액을 넘으면 실패한다.
+        jdbc.update("update orders.claim set expected_refund_amount = ? where id = ?", refunded.quote().totalAmount().amount(), first);
+        assertInconsistent(refundWindow);
+        jdbc.update("update orders.claim set expected_refund_amount = ? where id = ?", refunded.quote().totalAmount().amount() - 205, first);
+        assertInconsistent(refundWindow);
+    }
+
+    private OrderContributionSourceInfo read(Instant from) {
+        return processor.read(new OrderContributionSourceQuery(from, from.plus(1, ChronoUnit.DAYS), null, 50, null, null));
+    }
+
+    private void assertInconsistent(Instant from) {
+        assertThatThrownBy(() -> read(from)).isInstanceOfSatisfying(OrderException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.CONTRIBUTION_SOURCE_INCONSISTENT));
+    }
+
+    private Order paid(Instant at, OrderStatus current) {
+        var quote = domesticQuote(quoteLine(101, 1_000, 3), quoteLine(102, 2_000, 3));
+        var placed = Order.place(id(), 7L, quote, OrderContributionSourcePostgresTest::id, address("KR"), id(), at.plusSeconds(600));
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            orders.insert(placed, OrderStatusHistory.created(id(), placed));
+            var paid = new Order(placed.id(), placed.memberId(), OrderStatus.PAID, placed.quote(), placed.itemIds(), placed.shippingAddress(),
+                placed.stockReservationId(), placed.paymentDueAt(), null, null, null, 1L);
+            payments.insert(OrderPayment.paid(id(), paid, id(), quote.totalAmount(), at, UUID.randomUUID()));
+            jdbc.update("update orders.orders set status = ? where id = ?", current.name(), placed.id());
+        });
+        return placed;
+    }
+
+    private long claim(Order order, Claim.Type type, Claim.Status status, boolean restock) {
+        long claimId = id();
+        Long paymentId = jdbc.queryForObject("select payment_id from orders.order_payment where paid_order_id = ?", Long.class, order.id());
+        Timestamp now = Timestamp.from(Instant.now());
+        boolean returned = type == Claim.Type.RETURN;
+        boolean waiting = status == Claim.Status.REFUNDED || status == Claim.Status.APPROVED;
+        jdbc.update("""
+            insert into orders.claim (id, created_at, updated_at, order_id, request_key, type, status, expected_refund_amount, expected_refund_currency,
+                payment_id, attempt_count, next_attempt_at, approved_at, approved_by_member_id, restock, deduction_amount, return_fault, version)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0)
+            """, claimId, now, now, order.id(), UUID.randomUUID(), type.name(), status.name(), Money.of(200, KRW).amount(), KRW.name(), paymentId,
+            waiting ? now : null, returned ? now : null, returned ? 9L : null, returned ? restock : null, returned ? 10L : null, returned ? "SELLER" : null);
+        return claimId;
+    }
+
+    private void refundLine(long claimId, long lineId, int quantity) {
+        Timestamp now = Timestamp.from(Instant.now());
+        jdbc.update("insert into orders.claim_item (id, created_at, updated_at, claim_id, order_item_id, quantity, reason) values (?, ?, ?, ?, ?, ?, ?)",
+            id(), now, now, claimId, lineId, quantity, "OTHER");
+    }
+
+    private static Instant window() {
+        return Instant.parse("2025-01-01T00:00:00Z").plus(DAYS.getAndIncrement() * 2, ChronoUnit.DAYS);
+    }
+
+    private static long id() {
+        return IDS.incrementAndGet();
+    }
+}

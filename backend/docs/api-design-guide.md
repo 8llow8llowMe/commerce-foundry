@@ -139,6 +139,7 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   누락 `ORDER_199` · 형식 `ORDER_198` · 기간 `ORDER_058`은 400, 합칠 수 없는 기록(합계 overflow · 환불 통화 불일치 · 그룹 환불액 > gross · 결제 그룹 없는 클레임 묶음 ·
   상품명 조회 누락)은 500 `ORDER_060`, DB · 트랜잭션 실패는 503 `ORDER_059`다.
   정의는 `order-flow-guide.md` §2-6 "리포트용 주문 매출 집계 internal"을 따른다. FE 직접 영향은 없다.
+- 공헌이익 주문 원천: order-service `GET /internal/v1/orders/sales-lines` (#362 B). 승인 코호트·주문 라인·확정 환불 원자료와 재입고 근거 상태를 operations-service에 제공한다. [주문 소유 원천의 상세 계약](contribution-margin.md#주문-소유-원천-조회-362-b).
 - 상품 대표 카테고리(벌크): product-service `GET /internal/v1/products/categories?ids=` (#220 PR2). 허용 호출자는 operations-service다(리포트의 카테고리 묶음).
   위 표 규칙 그대로이고 `Cache-Control: no-store`, 검증 코드는 SKU 벌크와 같은 `PRODUCT_103` · `104` · `105` · `198` · `199`다.
   항목은 `{productId, categoryId, categoryName, rootCategoryId, rootCategoryName}`(아이디는 문자열)이고 대표 카테고리는 `product.category_id`다(진열 카테고리 아님).
