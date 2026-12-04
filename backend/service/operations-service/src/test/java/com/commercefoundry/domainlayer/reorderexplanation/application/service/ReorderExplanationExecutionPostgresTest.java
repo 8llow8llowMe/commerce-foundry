@@ -6,7 +6,11 @@ import static com.commercefoundry.domainlayer.reorderexplanation.application.por
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
@@ -22,6 +26,13 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.job.support.JobFixtures;
+import com.commercefoundry.domainlayer.notification.adapter.in.event.JobFinishedNotificationListener;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.NotificationRepositoryAdapter;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.NotificationRepository;
+import com.commercefoundry.domainlayer.notification.application.port.out.NotificationPushPort;
+import com.commercefoundry.domainlayer.notification.application.service.NotificationRecordFacade;
+import com.commercefoundry.domainlayer.notification.application.service.processor.NotificationRecordProcessor;
+import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
 import com.commercefoundry.domainlayer.reorderexplanation.adapter.out.persistence.ReorderExplanationExecutionRepositoryAdapter;
 import com.commercefoundry.domainlayer.reorderexplanation.adapter.out.persistence.ReorderExplanationInputRepositoryAdapter;
 import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand;
@@ -41,6 +52,7 @@ import com.commercefoundry.domainlayer.reorderexplanation.domain.model.ReorderEx
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Clock;
 import java.time.Duration;
@@ -93,6 +105,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Import({
     QuerydslConfigurer.class, OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class,
     JobContextReadProcessor.class, JobClaimProcessor.class, JobLeaseProcessor.class, JobRunProcessor.class,
+    JobFinishedNotificationListener.class, NotificationRecordFacade.class, NotificationRecordProcessor.class, NotificationRepositoryAdapter.class,
     ReorderExplanationInputRepositoryAdapter.class, ReorderExplanationExecutionRepositoryAdapter.class, ReorderExplanationInputProcessor.class,
     ReorderExplanationExecutionPostgresTest.Fixtures.class
 })
@@ -118,11 +131,13 @@ class ReorderExplanationExecutionPostgresTest {
     @Autowired private JobClaimProcessor claims;
     @Autowired private JobLeaseProcessor leases;
     @Autowired private JobRunProcessor runs;
+    @Autowired private NotificationRepository notifications;
     @Autowired private AdjustableClock clock;
     @Autowired private DataSource dataSource;
     @Autowired private TransactionTemplate transaction;
     @MockitoBean private JobDispatchPort jobDispatch;
     @MockitoBean private JobResultFileProcessor jobFiles;
+    @MockitoBean private NotificationPushPort notificationPush;
     @MockitoSpyBean private ReorderExplanationExecutionPort executionSpy;
 
     @BeforeEach
@@ -133,6 +148,7 @@ class ReorderExplanationExecutionPostgresTest {
     @AfterEach
     void cleanup() {
         var jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("delete from operations.notification");
         jdbc.update("delete from operations.reorder_explanation_execution");
         jdbc.update("delete from operations.reorder_explanation_input");
         jdbc.update("delete from operations.job");
@@ -195,7 +211,7 @@ class ReorderExplanationExecutionPostgresTest {
     }
 
     @Test
-    void storedCandidateReplaysAfterLeaseExpiryOnlyForCurrentGenerationAndEngineOwner() {
+    void storedCandidateReplaysForCurrentGenerationAndOnlyCommittedSuccessNotifiesTheRequester() {
         Job original = createRunning(OWNER);
         AtomicInteger calls = new AtomicInteger();
         var snapshot = new AtomicReference<>(CURRENT);
@@ -213,11 +229,36 @@ class ReorderExplanationExecutionPostgresTest {
         snapshot.set(CURRENT);
         assertThat(handler.execute(new Execution(resumed))).isEqualTo(outcome);
         assertThat(runs.succeed(original.id(), original.workerId(), original.attempt(), outcome.resultJson())).isFalse();
+        assertThat(notifications.count()).isZero();
+
+        transaction.executeWithoutResult(status -> {
+            assertThat(runs.succeed(resumed.id(), resumed.workerId(), resumed.attempt(), outcome.resultJson())).isTrue();
+            assertThat(notifications.count()).isOne();
+            verifyNoInteractions(notificationPush);
+            status.setRollbackOnly();
+        });
+        assertThat(notifications.count()).isZero();
+        verifyNoInteractions(notificationPush);
+
         assertThat(runs.succeed(resumed.id(), resumed.workerId(), resumed.attempt(), outcome.resultJson())).isTrue();
+        assertThat(runs.succeed(resumed.id(), resumed.workerId(), resumed.attempt(), outcome.resultJson())).isFalse();
         assertThat(jobs.findById(JOB_ID)).hasValueSatisfying(job -> {
             assertThat(job.status()).isEqualTo(JobStatus.SUCCEEDED);
             assertThat(job.resultJson()).isEqualTo(outcome.resultJson()).doesNotContain("Quantity", "productName", "owner", "price");
+            var result = JSON.readTree(job.resultJson());
+            assertThat(result.size()).isEqualTo(2);
+            assertThat(result.path("explanation").stringValue()).startsWith("최근 판매 흐름과 재고를 함께 확인하세요.");
+            assertThat(result.path("generatedAt").stringValue()).isEqualTo(NOW.toString());
         });
+        assertThat(notifications.findAll()).singleElement().satisfies(note -> {
+            assertThat(note.getRecipientMemberId()).isEqualTo(OWNER);
+            assertThat(note.getKind()).isEqualTo(NotificationKind.JOB_SUCCEEDED);
+            assertThat(note.getSourceType()).isEqualTo("JOB");
+            assertThat(note.getSourceId()).isEqualTo(JOB_ID);
+            assertThat(note.getLinkPath()).isEqualTo("/admin/jobs/" + JOB_ID);
+            verify(notificationPush).push(argThat(notice -> notice.id() == note.getId()));
+        });
+        verifyNoMoreInteractions(notificationPush);
         assertThat(calls).hasValue(1);
     }
 
@@ -286,6 +327,11 @@ class ReorderExplanationExecutionPostgresTest {
         @Bean
         JobProperties jobProperties() {
             return JobFixtures.properties();
+        }
+
+        @Bean
+        SnowflakeIdGenerator notificationIds() {
+            return new SnowflakeIdGenerator(1, 1);
         }
 
         @Bean

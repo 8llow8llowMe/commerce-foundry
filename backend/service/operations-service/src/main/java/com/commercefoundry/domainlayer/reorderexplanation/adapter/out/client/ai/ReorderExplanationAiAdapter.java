@@ -14,7 +14,7 @@ import tools.jackson.databind.json.JsonMapper;
 /** 재주문 설명의 단일 전송 어댑터. 작업을 활성화하는 단계에서 명시적으로 조립한다. */
 public final class ReorderExplanationAiAdapter implements ReorderExplanationProviderPort {
 
-    private static final String FEATURE = "reorder-explanation";
+    public static final String FEATURE = "reorder-explanation";
     private static final int PROMPT_VERSION = 1;
     private static final int MAX_EXPLANATION_LENGTH = 300;
     // 미전송 대기를 한 번 더 하더라도 요청과 작업 실행 한도(75초) 사이에 여유를 둔다.
@@ -42,10 +42,11 @@ public final class ReorderExplanationAiAdapter implements ReorderExplanationProv
             // 작업 프로세서는 저장 전 평문·마크업·PII를 다시 검증하고 시즌 비교 한계를 붙인다.
             return JSON.writeValueAsString(output);
         } catch (AiException failure) {
-            if (failure.reason() == AiException.Reason.BUSY || failure.reason() == AiException.Reason.METERING_FAILED) {
-                throw new NotSent();
-            }
-            throw generationFailed();
+            throw switch (failure.reason()) {
+                case BUSY, METERING_FAILED -> new NotSent();
+                case BUDGET_EXCEEDED -> new BudgetExceeded();
+                default -> generationFailed();
+            };
         } catch (RuntimeException failed) {
             throw generationFailed();
         }
