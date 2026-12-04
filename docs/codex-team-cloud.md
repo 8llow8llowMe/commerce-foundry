@@ -2,6 +2,8 @@
 
 이 계약은 [Cloud CLI 실측](codex-cloud-poc.md)과 [로컬 전경 전달](codex-live-routing.md)을 기준으로 한다. #1008·#1009의 미검증 항목은 실제 실행 기능을 열기 전까지 보류한다.
 
+설정·감독 인수·실패 대응은 [운영 절차](codex-team-cloud-runbook.md)를 따른다.
+
 ## 실행 방식 선택
 
 | 조건 | 선택과 기록 |
