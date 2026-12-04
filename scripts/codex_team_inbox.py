@@ -1,12 +1,22 @@
-"""Keyboard-driven supervisor inbox for a separate terminal."""
+"""Supervisor inbox and read-only slot status for a separate terminal."""
 
-from datetime import datetime
+from datetime import datetime, timezone
+import re
 import shutil
 import sys
 import unicodedata
 
 
 PAGE_SIZE = 10
+CLOUD_SUMMARY_MAX_AGE = 5 * 60
+CLOUD_SLOT = re.compile(r"(S[1-9][0-9]*) · (#[1-9][0-9]*) · ([a-zA-Z0-9_-]{1,80}) \| ([^|]+) \| (.+)")
+CLOUD_PR = re.compile(r"(PR #[1-9][0-9]* (?:열림|머지|닫힘)) · ")
+CLOUD_REPORT = re.compile(r"(수신|착수|차단|인계) 보고 · 최초 확인 (\S+)")
+CLOUD_WARNINGS = {
+    "일부 또는 전체 PR 조회 실패 · 미확인 결과 포함",
+    "일부 또는 전체 Cloud 댓글 조회 실패 · 이전 수집 기록 기준",
+}
+ASSIGNMENT_STATES = {"pending": "수신 대기", "received": "수신", "started": "착수"}
 
 
 def terminal_text(value, multiline=False):
@@ -50,6 +60,92 @@ def preview(row, width):
     work = clip(work, min(24, max(0, available // 3)))
     remaining = available - sum(map(cells, work))
     return clip(f"{header}{work} | {clip(terminal_text(body), remaining)}", width)
+
+
+def format_time(timestamp):
+    if timestamp is None:
+        return "시각 확인 불가"
+    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
+
+
+def cloud_slot_lines(summary, now):
+    if summary is None:
+        return ["등록된 Cloud 슬롯 요약 확인 불가"]
+    headline, *details = summary["body"].splitlines()
+    prefix, _, observed = headline.partition(" · ")
+    if prefix != "Cloud 슬롯 5분 요약" or not observed:
+        return ["등록된 Cloud 슬롯 요약 확인 불가"]
+    try:
+        observed_at = datetime.fromisoformat(observed)
+        if observed_at.tzinfo is None:
+            return ["등록된 Cloud 슬롯 요약 확인 불가"]
+    except ValueError:
+        return ["등록된 Cloud 슬롯 요약 확인 불가"]
+    timestamp = observed_at.timestamp()
+    freshness = " · 오래된 보고" if now - timestamp >= CLOUD_SUMMARY_MAX_AGE else ""
+    lines = [f"GitHub 관측 {format_time(timestamp)}{freshness}"]
+    for detail in details:
+        slot = CLOUD_SLOT.fullmatch(detail)
+        if slot is None:
+            continue
+        role, issue, key, evidence, github = slot.groups()
+        pr = CLOUD_PR.match(github)
+        status = pr[1] if pr else "PR 상태 확인 불가"
+        report_status = "등록된 보고 확인 불가"
+        if report := CLOUD_REPORT.fullmatch(evidence):
+            try:
+                reported = datetime.fromisoformat(report[2])
+                if reported.tzinfo is not None:
+                    report_status = f"{report[1]} 보고 · 최초 확인 {format_time(reported.timestamp())}"
+            except ValueError:
+                pass
+        lines.append(f"{role} | {issue} | 배정 {key} | {status} | {report_status}")
+    if len(lines) == 1:
+        lines.append("등록된 Cloud 슬롯 확인 불가")
+    lines.extend(detail for detail in details if detail in CLOUD_WARNINGS)
+    return lines
+
+
+def view_slot_status(team, role, thread, *, cloud_sender, foreground_live):
+    with team.db:
+        team.db.execute("BEGIN")
+        team.actor(role, thread)
+        members = team.db.execute("""SELECT m.role, m.thread IS NOT NULL AS registered,
+            m.token IS NOT NULL AS token, m.heartbeat, a.task_key, a.state, a.updated
+            FROM members m LEFT JOIN messages a
+            ON a.recipient=m.role AND a.sender=? AND a.task_key IS NOT NULL AND a.state!='completed'
+            WHERE m.role!=? ORDER BY m.role""", (role, role)).fetchall()
+        columns = {row["name"] for row in team.db.execute("PRAGMA table_info(messages)")}
+        summary = None
+        if {"event_key", "work_key"} <= columns:
+            summary = team.db.execute("""SELECT body FROM messages
+                WHERE sender=? AND recipient=? AND transport='held'
+                AND work_key='Cloud 슬롯 요약' AND event_key LIKE 'cloud-summary:%'
+                ORDER BY CAST(substr(event_key, length('cloud-summary:') + 1) AS INTEGER) DESC,
+                    rowid DESC LIMIT 1""", (cloud_sender, role)).fetchone()
+
+    print("Local 슬롯")
+    if not members:
+        print("등록된 Local 슬롯 확인 불가")
+    for member in members:
+        if foreground_live(member):
+            foreground = "전경 heartbeat 유효" if member["registered"] else "전경 연결 대기"
+        elif member["heartbeat"] is not None:
+            foreground = "전경 heartbeat 만료"
+        else:
+            foreground = "등록됨 · 전경 확인 불가" if member["registered"] else "세션 등록 확인 불가"
+        line = f"{member['role']} | {foreground} | {format_time(member['heartbeat'])}"
+        if member["task_key"] is None:
+            line += " | 미완료 배정 없음"
+        else:
+            key = member["task_key"]
+            state = ASSIGNMENT_STATES.get(member["state"], "상태 확인 불가")
+            line += f" | 배정 {key} · {state} · {format_time(member['updated'])}"
+        print(terminal_text(line))
+
+    print("\nCloud 슬롯 · GitHub 보고 기준 · Cloud Task ID 확인 불가")
+    for line in cloud_slot_lines(summary, datetime.now(timezone.utc).timestamp()):
+        print(terminal_text(line))
 
 
 def view_inbox(team, role, thread, *, actions_only=False):

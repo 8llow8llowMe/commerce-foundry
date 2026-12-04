@@ -65,3 +65,16 @@ Herdr TUI의 `agent prompt`는 대상 터미널에 입력한다. `--wait`는 관
 3. App/Core 시험은 `hc`에 표시된 정확한 터미널을 사용해 입력·회신을 대조한다. 해당 터미널의 화면과 모델 표시 및 Cloud 실행 표면을 각각 기록한다. 대상이나 모델을 확인할 수 없으면 보류 상태와 남은 증거를 이슈에 기록한다.
 
 현재 운영은 [프로젝트 팀 inbox](codex-supervisor-inbox.md)에 등록된 GitHub 보고와 PR·CI 관측을 사용한다. 승인 pane 시험을 완료할 때까지 Herdr 경로를 기존 Cloud 전달이나 팀 `ack`의 대체로 연결하지 않는다.
+
+
+### 기존 pane에서 슬롯 상태 읽기
+
+등록된 감독은 기존 pane에서 다음 명령을 한 번 실행해 로컬 팀 DB의 슬롯 상태를 확인할 수 있다.
+
+```powershell
+python -B -X utf8 scripts/codex_team.py view --slot-status --thread <등록된-감독-세션-UUID>
+```
+
+Local 행은 등록 역할, 전경 heartbeat 상태와 시각, 미완료 배정의 키와 진행 상태를 표시한다. heartbeat가 없으면 전경 표시는 확인 불가다. Cloud 행은 마지막 보관 요약의 GitHub 관측 시각, 역할·이슈, 배정 키, 링크된 PR 번호와 상태, 허용한 GitHub 보고 단계와 최초 확인 시각을 표시한다. 소스 조회에 실패한 요약은 조회 실패 상태를 함께 표시한다. 요약 관측 시각이 5분 이상 지났으면 오래된 보고로 표시하며, 요약이나 연결 PR을 찾을 수 없으면 확인 불가로 표시한다.
+
+이 출력은 Local thread UUID와 토큰을 노출하지 않는다. Cloud Task ID와 Cloud 내부 진행 상태는 이 조회 경로에서 확인할 수 없다. DB는 읽기 전용으로 열며 메시지의 읽음·ack 상태를 유지한다. 관측 시각은 UTC로 표시한다. 화면을 갱신하려면 명령을 다시 실행한다. Herdr native 연동과 승인 pane 실측은 별도의 검증 범위다.
