@@ -113,6 +113,8 @@ function SettlementResults({
   /** 해소 결과 알림 — 조건을 바꾸면(목록 경로가 바뀌면) 보이지 않는다 */
   const [notice, setNotice] = useState<{ path: string; message: string } | null>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
+  /** 목록을 다시 읽으면 패널 · 버튼이 사라진다 — 포커스가 body 로 빠지지 않게 이 제목으로 옮긴다 */
+  const mismatchHeadingRef = useRef<HTMLHeadingElement>(null);
   const shownNotice = notice?.path === mismatchesPath ? notice.message : null;
 
   useEffect(() => {
@@ -144,7 +146,12 @@ function SettlementResults({
         )}
       </section>
       <section aria-labelledby="settlement-mismatches">
-        <h2 id="settlement-mismatches" className="text-lg font-semibold">
+        <h2
+          id="settlement-mismatches"
+          ref={mismatchHeadingRef}
+          tabIndex={-1}
+          className="text-lg font-semibold"
+        >
           대사 불일치
         </h2>
         <p className="mt-1 text-sm text-muted-fg">기간은 처음 발견한 대사의 매출일에 적용됩니다.</p>
@@ -166,6 +173,7 @@ function SettlementResults({
               reloadBoth();
             }}
             onReload={() => {
+              mismatchHeadingRef.current?.focus();
               setNotice(null);
               reloadBoth();
             }}

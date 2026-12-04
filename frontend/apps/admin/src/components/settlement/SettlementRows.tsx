@@ -3,7 +3,7 @@
 import type { PageResponse } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { Fragment, useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { formatAdminMoney } from '@/lib/admin-money';
 import { periodDays } from '@/lib/analytics/period';
 import { formatJobTime } from '@/lib/job/format';
@@ -98,6 +98,7 @@ export function SettlementDayRows({
 /**
  * 대사 불일치 목록. 정산 쓰기 권한(`canManage`)이 false 가 아니면 맨 끝에 '처리' 열을 두고 미해결 행에만 '직접 해소' 버튼을 둔다 —
  * 역할을 모르면(null) 숨기지 않고 서버 403 에 맡긴다. 버튼을 누르면 그 행 바로 아래에 해소 패널을 연다(한 번에 하나).
+ * 패널이 보내는 중이면 다른 행으로 바꾸지 않는다 — 앞선 요청의 결과가 새 패널을 닫거나 실패 안내가 사라지지 않게 한다.
  */
 export function MismatchRows({
   page,
@@ -117,6 +118,14 @@ export function MismatchRows({
   onReload: () => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const panelId = useId();
+  /** 패널이 보내는 중 — 버튼 표시용 상태와, 상태 반영 전 클릭도 막는 ref */
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const onSendingChange = (value: boolean) => {
+    sendingRef.current = value;
+    setSending(value);
+  };
   /** 패널을 닫은 뒤 포커스를 돌려줄 행의 버튼 */
   const pendingFocus = useRef<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
@@ -172,8 +181,12 @@ export function MismatchRows({
                         variant="secondary"
                         data-resolve={row.mismatchId}
                         aria-expanded={openRow === row}
-                        aria-label={`직접 해소 — ${row.soldDate} ${row.type.name}`}
+                        aria-controls={openRow === row ? panelId : undefined}
+                        aria-disabled={sending || undefined}
+                        aria-label={`직접 해소 — ${row.soldDate} ${row.type.name}, 우리 기록 ${formatAdminMoney(row.expected)}, PG ${formatAdminMoney(row.actual)}`}
+                        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                         onClick={() => {
+                          if (sendingRef.current) return;
                           setOpenId(row.mismatchId);
                           onOpen();
                         }}
@@ -189,8 +202,10 @@ export function MismatchRows({
               {openRow === row && (
                 <MismatchResolvePanel
                   key={row.mismatchId}
+                  id={panelId}
                   row={row}
                   colSpan={headers.length}
+                  onSendingChange={onSendingChange}
                   onCancel={() => {
                     setOpenId(null);
                     pendingFocus.current = row.mismatchId;

@@ -23,17 +23,23 @@ type Outcome = { message: string };
 /**
  * 대사 불일치 직접 해소 패널(#221) — 불일치 표에서 고른 행 바로 아래에 전체 폭으로 연다(한 번에 하나).
  * 사유(필수 · 한 줄 · 500자)를 받아 앞뒤 공백을 뺀 값을 보낸다. 멱등 키가 없어 보내는 중에는 ref 로 연타를 막고 버튼은 `aria-disabled` 로 둔다(포커스 유지).
- * 400 은 사유 칸 아래, 404 · 409 · 결과 모름은 패널 안내 + 목록 다시 불러오기, 403 은 공통 403 안내, 쓰기 401 은 입력을 지킨 채 패널 오류다.
+ * 보내는 중인지는 `onSendingChange` 로 목록에 알린다 — 목록이 그동안 다른 행으로 패널을 바꾸지 못하게 막는다(결과가 다른 패널을 닫거나 실패가 사라지지 않게).
+ * 사유 규칙 400 은 사유 칸 아래, 그 밖의 400 · 429 는 패널 오류, 404 · 409 · 결과 모름은 패널 안내 + 목록 다시 불러오기, 403 은 공통 403 안내, 쓰기 401 은 입력을 지킨 채 패널 오류다.
  */
 export function MismatchResolvePanel({
+  id: panelId,
   row,
   colSpan,
+  onSendingChange,
   onCancel,
   onResolved,
   onReload,
 }: {
+  /** 패널 요소 id — 행 버튼의 `aria-controls` 가 가리킨다 */
+  id: string;
   row: SettlementMismatch;
   colSpan: number;
+  onSendingChange: (sending: boolean) => void;
   onCancel: () => void;
   onResolved: (resolved: SettlementMismatch) => void;
   onReload: () => void;
@@ -75,6 +81,7 @@ export function MismatchResolvePanel({
     }
     inFlight.current = true;
     setSending(true);
+    onSendingChange(true);
     setReasonError(null);
     setFormError(null);
     apiFetch<unknown>(mismatchResolvePath(row.mismatchId), {
@@ -111,6 +118,7 @@ export function MismatchResolvePanel({
       .finally(() => {
         inFlight.current = false;
         setSending(false);
+        onSendingChange(false);
       });
   };
 
@@ -123,6 +131,7 @@ export function MismatchResolvePanel({
       <td colSpan={colSpan} className="px-3 pb-3">
         <div
           ref={rootRef}
+          id={panelId}
           role="group"
           aria-labelledby={titleId}
           className="flex max-w-3xl flex-col gap-3 rounded-md bg-muted p-4 whitespace-normal"
@@ -173,12 +182,12 @@ export function MismatchResolvePanel({
                 <label htmlFor={reasonId} className="text-sm font-medium">
                   해소 사유
                 </label>
+                {/* maxLength 를 두지 않는다 — 붙여넣은 긴 사유가 말없이 잘리지 않게 글자 수 표시와 500자 초과 안내에 맡긴다 */}
                 <input
                   id={reasonId}
                   type="text"
                   data-focus="resolve-reason"
                   value={reason}
-                  maxLength={RESOLVE_REASON_MAX}
                   readOnly={sending}
                   required
                   aria-required="true"

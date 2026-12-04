@@ -51,9 +51,9 @@ export const RESOLVE_SESSION_EXPIRED =
   '로그인이 만료되어 해소하지 못했습니다. 입력한 사유는 그대로 두었습니다. 새 탭에서 어드민에 다시 로그인한 뒤 다시 눌러 주세요.';
 
 export type ResolveFailure =
-  /** 400 — 사유 칸 아래에 서버 문구. 입력을 그대로 두고 고쳐 다시 보낸다 */
+  /** 사유 규칙 400(`SETTLEMENT_115` ~ `117`) — 사유 칸 아래에 서버 문구. 입력을 그대로 두고 고쳐 다시 보낸다 */
   | { kind: 'reason'; message: string }
-  /** 서버가 처리하지 않은 실패(쓰기 401 · 429) — 입력을 그대로 두고 패널 전체 오류로 보인다 */
+  /** 서버가 처리하지 않은 실패(쓰기 401 · 429 · 사유가 아닌 400) — 입력을 그대로 두고 패널 전체 오류로 보인다 */
   | { kind: 'form'; message: string }
   /** 403 — 공통 403 안내(`AccessNotice`) */
   | { kind: 'access' }
@@ -62,13 +62,8 @@ export type ResolveFailure =
   /** 결과 모름(연결 끊김 · 5xx · 봉투 아님 · 응답 모양 이상) — 다시 보내기보다 목록 확인을 먼저 안내한다 */
   | { kind: 'unknown'; message: string };
 
-/** 사유 칸에 붙이는 400 — 사유 없음 · 500자 초과 · 금지 문자 · 아이디 형식 */
-const REASON_CODES = new Set([
-  'SETTLEMENT_114',
-  'SETTLEMENT_115',
-  'SETTLEMENT_116',
-  'SETTLEMENT_117',
-]);
+/** 사유 칸에 붙이는 400 — 사유 없음 · 500자 초과 · 금지 문자 */
+const REASON_CODES = new Set(['SETTLEMENT_115', 'SETTLEMENT_116', 'SETTLEMENT_117']);
 
 /** 직접 해소 실패 → 화면 처리 */
 export function resolveFailure(cause: unknown): ResolveFailure {
@@ -76,11 +71,15 @@ export function resolveFailure(cause: unknown): ResolveFailure {
   if (denied === 'unauthorized') return { kind: 'form', message: RESOLVE_SESSION_EXPIRED };
   if (denied === 'forbidden') return { kind: 'access' };
   if (!(cause instanceof ApiError)) return { kind: 'unknown', message: RESOLVE_UNKNOWN };
-  if ((cause.code !== null && REASON_CODES.has(cause.code)) || cause.status === 400)
-    return { kind: 'reason', message: cause.message };
+  if (cause.status === 400)
+    // 그 밖의 400(아이디 형식 `SETTLEMENT_114` · 본문 형식 · 코드 없음 · 봉투 아님)은 사유가 틀린 것이 아니다 — 서버가 처리하지 않았으니 입력은 둔다
+    return cause.code !== null && REASON_CODES.has(cause.code)
+      ? { kind: 'reason', message: cause.message }
+      : { kind: 'form', message: cause.message };
   if (cause.status === 404 || cause.status === 409)
     return { kind: 'stale', message: cause.message };
-  // 요청 제한은 서비스에 닿지 않았다 — 입력을 두고 잠시 뒤 다시 누르게 한다(자동 재시도 금지)
+  // 요청 제한은 서비스에 닿지 않았다 — 입력을 두고 잠시 뒤 다시 누르게 한다(자동 재시도 금지).
+  // 정산 쓰기는 게이트웨이 회원 단위 제한 대상이 아니라 Retry-After 쿨다운은 두지 않는다. 503 은 아래 결과 모름이다
   if (cause.kind === 'rateLimited') return { kind: 'form', message: cause.message };
   return { kind: 'unknown', message: RESOLVE_UNKNOWN };
 }

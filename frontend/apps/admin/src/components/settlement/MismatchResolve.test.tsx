@@ -89,17 +89,17 @@ function page(contents: unknown[]) {
 describe('불일치 해소 사유 검사', () => {
   it.each([
     ['', RESOLVE_REASON_REQUIRED],
-    ['  　 ', RESOLVE_REASON_REQUIRED],
+    ['  \u3000 ', RESOLVE_REASON_REQUIRED],
     ['가'.repeat(501), RESOLVE_REASON_TOO_LONG],
     ['합성\t메모', RESOLVE_REASON_INVALID_CHARACTER],
-    ['합성​메모', RESOLVE_REASON_INVALID_CHARACTER],
-    ['합성 메모', RESOLVE_REASON_INVALID_CHARACTER],
+    ['합성\u200b메모', RESOLVE_REASON_INVALID_CHARACTER],
+    ['합성\u2028메모', RESOLVE_REASON_INVALID_CHARACTER],
   ])('보내지 않을 사유를 미리 막는다 (%j)', (reason, message) => {
     expect(resolveReasonError(reason)).toBe(message);
   });
 
   it('앞뒤 공백을 뺀 500자는 받는다', () => {
-    expect(resolveReasonError(` ${'가'.repeat(500)}　`)).toBeNull();
+    expect(resolveReasonError(` ${'가'.repeat(500)}\u3000`)).toBeNull();
   });
 
   it('서버가 처리하지 않은 실패와 결과 모름을 나눈다', () => {
@@ -123,6 +123,25 @@ describe('불일치 해소 사유 검사', () => {
       kind: 'form',
       message: '합성 제한',
     });
+    expect(resolveFailure(new ApiError('unavailable', 503, 'BFF_002', '합성 장애'))).toEqual({
+      kind: 'unknown',
+      message: RESOLVE_UNKNOWN,
+    });
+  });
+
+  it('사유 규칙 400 만 사유 칸에 붙이고 그 밖의 400 은 패널 오류로 둔다', () => {
+    for (const code of ['SETTLEMENT_115', 'SETTLEMENT_116', 'SETTLEMENT_117'])
+      expect(resolveFailure(new ApiError('validation', 400, code, '합성 사유 오류'))).toEqual({
+        kind: 'reason',
+        message: '합성 사유 오류',
+      });
+    for (const cause of [
+      new ApiError('server', 400, 'SETTLEMENT_114', '합성 아이디 오류'),
+      new ApiError('server', 400, 'PAYMENT_100', '합성 본문 오류'),
+      new ApiError('server', 400, null, '합성 코드 없음'),
+      new ApiError('invalidResponse', 400, null, null),
+    ])
+      expect(resolveFailure(cause)).toEqual({ kind: 'form', message: cause.message });
   });
 });
 
@@ -217,8 +236,15 @@ describe('대사 불일치 직접 해소', () => {
     expect(group.textContent).toContain('고객 개인정보 · 주문번호 · 계좌번호는 적지 않습니다.');
     expect(group.textContent).toContain('금액이 달라지면 다시 열립니다.');
     expect(document.activeElement).toBe(reasonInput());
-    expect(reasonInput().maxLength).toBe(500);
+    // 붙여넣은 긴 사유가 말없이 잘리지 않게 maxLength 를 두지 않는다
+    expect(reasonInput().hasAttribute('maxlength')).toBe(false);
     expect(group.querySelector(`label[for="${reasonInput().id}"]`)?.textContent).toBe('해소 사유');
+    const rowButton = node.querySelector<HTMLButtonElement>('button[data-resolve="101"]')!;
+    expect(rowButton.getAttribute('aria-expanded')).toBe('true');
+    expect(rowButton.getAttribute('aria-controls')).toBe(group.id);
+    expect(rowButton.getAttribute('aria-label')).toBe(
+      '직접 해소 — 2026-11-30 승인 금액 불일치, 우리 기록 12,000원, PG 11,500원',
+    );
 
     await click(button('취소', group));
     expect(panel()).toBeNull();
@@ -242,7 +268,7 @@ describe('대사 불일치 직접 해소', () => {
     serve(() => ok(closed));
     await show();
     await openPanel();
-    await type('  합성 정산서 확인　');
+    await type('  합성 정산서 확인\u3000');
     expect(panel()!.textContent).toContain('9 / 500자');
     const readsBefore = reads().length;
     await submit();
@@ -290,6 +316,90 @@ describe('대사 불일치 직접 해소', () => {
     const readsBefore = reads().length;
     await click(button('목록 다시 불러오기'));
     expect(reads()).toHaveLength(readsBefore + 2);
+    expect(posts()).toHaveLength(1);
+    // 다시 읽으며 패널 · 버튼이 사라져도 포커스는 body 로 빠지지 않는다
+    expect(document.activeElement?.id).toBe('settlement-mismatches');
+    expect(document.activeElement?.textContent).toBe('대사 불일치');
+  });
+
+  it.each([
+    ['아이디 형식', () => fail(400, 'SETTLEMENT_114', '불일치 아이디가 올바르지 않습니다.')],
+    ['코드 없는 400', () => fail(400)],
+    ['봉투 아닌 400', () => new Response('bad request', { status: 400 })],
+  ])('사유가 아닌 400(%s)은 입력을 둔 패널 오류로 보인다', async (_, respond) => {
+    serve(respond);
+    await show();
+    await openPanel();
+    await type('합성 정산서 확인');
+    await submit();
+    const alert = panel()!.querySelector<HTMLElement>('[role="alert"]');
+    expect(alert?.dataset.focus).toBe('resolve-form-error');
+    expect(document.activeElement).toBe(alert);
+    expect(reasonInput().value).toBe('합성 정산서 확인');
+    expect(reasonInput().hasAttribute('aria-invalid')).toBe(false);
+    expect(button('직접 해소', panel()!)).toBeDefined();
+  });
+
+  it('429 는 쿨다운 없이 입력을 둔 패널 오류로 보이고 다시 누를 수 있다', async () => {
+    serve(() => fail(429, 'GATEWAY_006', '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.'));
+    await show();
+    await openPanel();
+    await type('합성 정산서 확인');
+    await submit();
+    expect(panel()!.querySelector('[role="alert"]')?.textContent).toBe(
+      '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.',
+    );
+    expect(reasonInput().value).toBe('합성 정산서 확인');
+    const send = button('직접 해소', panel()!)!;
+    expect(send.hasAttribute('aria-disabled')).toBe(false);
+    await click(send);
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('사유 칸의 Enter 로 보내고 한글 조합 중 Enter 는 무시한다', async () => {
+    serve(() => ok(closed));
+    await show();
+    await openPanel();
+    await type('합성 정산서 확인');
+    const press = (isComposing: boolean) =>
+      act(async () => {
+        reasonInput().dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing }),
+        );
+      });
+    await press(true);
+    expect(posts()).toHaveLength(0);
+    expect(panel()).not.toBeNull();
+    await press(false);
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(String(posts()[0]![1]?.body))).toEqual({ reason: '합성 정산서 확인' });
+    expect(panel()).toBeNull();
+  });
+
+  it('보내는 중에는 다른 행으로 패널을 바꾸지 않는다', async () => {
+    const other = { ...open, mismatchId: '103', soldDate: '2026-11-29', expected: money(8_000) };
+    let deliver!: () => void;
+    serve(
+      () =>
+        new Promise<Response>((resolve) => {
+          deliver = () => resolve(ok(closed));
+        }),
+      [open, other],
+    );
+    await show();
+    await click(node.querySelector<HTMLButtonElement>('button[data-resolve="101"]')!);
+    await type('합성 정산서 확인');
+    await submit();
+    const otherButton = node.querySelector<HTMLButtonElement>('button[data-resolve="103"]')!;
+    expect(otherButton.getAttribute('aria-disabled')).toBe('true');
+    await click(otherButton);
+    expect(panel()!.textContent).toContain('2026-11-30');
+    expect(reasonInput().value).toBe('합성 정산서 확인');
+    expect(otherButton.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => deliver());
+    expect(panel()).toBeNull();
+    expect(node.textContent).toContain('불일치를 해소했습니다.');
     expect(posts()).toHaveLength(1);
   });
 
