@@ -2,17 +2,33 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationMetricsInternalPresenter;
-import com.commercefoundry.domainlayer.conversation.application.info.ConversationMetricsInfo;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationDailyMetricsRepository;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -20,6 +36,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.junit.jupiter.Container;
@@ -36,7 +53,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"
 })
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class,
-    ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class})
+    ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
+    ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @Container
@@ -47,12 +65,20 @@ class ConversationMetricsPostgresPersistenceTest {
     private static final Instant TO = FROM.plusSeconds(3600);
     private static final Instant AS_OF = TO.plusSeconds(60);
 
+    private static final LocalDate METRIC_DATE = LocalDate.of(2026, 11, 29);
+    private static final Instant SEOUL_MIDNIGHT = Instant.parse("2026-11-28T15:00:00Z");
+    private static final Instant NEXT_SEOUL_MIDNIGHT = Instant.parse("2026-11-29T15:00:00Z");
+
     @Autowired ConversationMetricsProcessor metrics;
+    @Autowired ConversationDailyMetricsUseCase dailyMetrics;
+    @Autowired ConversationDailyMetricsRepository dailyMetricsRepository;
+    @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
     @Autowired JdbcTemplate jdbc;
     @Autowired ConversationMetricsInternalFacade internalMetrics;
 
     @AfterEach
     void clearFixtures() {
+        jdbc.update("delete from support.support_cs_daily_metrics");
         jdbc.update("delete from support.support_conversation_event");
         jdbc.update("delete from support.support_message");
         jdbc.update("delete from support.support_conversation");
@@ -79,9 +105,9 @@ class ConversationMetricsPostgresPersistenceTest {
         handoff(61, 6, AS_OF);
         message(7, 1, "CUSTOMER", FROM);
 
-        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsInfo(3, 2, 0, 0, 0));
-        assertThat(metrics.read(FROM, TO, TO)).isEqualTo(new ConversationMetricsInfo(3, 1, 0, 0, 0));
-        assertThat(metrics.read(FROM, TO, FROM)).isEqualTo(new ConversationMetricsInfo(0, 0, 0, 0, 0));
+        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(3, 2, 0, 0, 0));
+        assertThat(metrics.read(FROM, TO, TO)).isEqualTo(new ConversationMetricsCounts(3, 1, 0, 0, 0));
+        assertThat(metrics.read(FROM, TO, FROM)).isEqualTo(new ConversationMetricsCounts(0, 0, 0, 0, 0));
     }
 
     @Test
@@ -105,7 +131,7 @@ class ConversationMetricsPostgresPersistenceTest {
         event(51, 5, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", TO);
 
         var report = metrics.read(FROM, TO, AS_OF);
-        assertThat(report).isEqualTo(new ConversationMetricsInfo(0, 0, 1, 1, 1));
+        assertThat(report).isEqualTo(new ConversationMetricsCounts(0, 0, 1, 1, 1));
         assertThat(report.terminalCount()).isEqualTo(2);
         assertThat(metrics.read(FROM, AS_OF, TO)).isEqualTo(report);
     }
@@ -128,8 +154,8 @@ class ConversationMetricsPostgresPersistenceTest {
         message(4, 2, "AI", FROM);
         event(41, 4, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", terminalAt);
 
-        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsInfo(4, 0, 3, 1, 1));
-        assertThat(metrics.read(FROM, TO, terminalAt.plusSeconds(1))).isEqualTo(new ConversationMetricsInfo(4, 0, 3, 1, 2));
+        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(4, 0, 3, 1, 1));
+        assertThat(metrics.read(FROM, TO, terminalAt.plusSeconds(1))).isEqualTo(new ConversationMetricsCounts(4, 0, 3, 1, 2));
     }
 
     @Test
@@ -150,6 +176,138 @@ class ConversationMetricsPostgresPersistenceTest {
     void rejectsEmptyOrReversedQueryWindows() {
         assertThatIllegalArgumentException().isThrownBy(() -> metrics.read(FROM, FROM, AS_OF));
         assertThatIllegalArgumentException().isThrownBy(() -> metrics.read(TO, FROM, AS_OF));
+    }
+
+    @Test
+    void rollupUsesSeoulDayAndKeepsReceiptAndTerminalCohortsSeparate() {
+        conversations(1, 2, 3, 4, 5, 6);
+        message(1, 1, "CUSTOMER", SEOUL_MIDNIGHT);
+        message(1, 2, "CUSTOMER", FROM);
+        handoff(11, 1, FROM);
+        handoff(12, 1, NEXT_SEOUL_MIDNIGHT);
+
+        message(2, 1, "CUSTOMER", SEOUL_MIDNIGHT.minus(1, ChronoUnit.MICROS));
+        message(2, 2, "AI", SEOUL_MIDNIGHT);
+        resolve(21, 2, SEOUL_MIDNIGHT);
+        event(22, 2, "STATUS_CHANGED", "RESOLVED", "CLOSED", FROM);
+
+        message(3, 1, "CUSTOMER", NEXT_SEOUL_MIDNIGHT);
+        event(41, 4, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", FROM);
+
+        // 종료 이벤트 없는 무응답 건은 접수로만 남는다.
+        message(5, 1, "CUSTOMER", FROM);
+        message(5, 2, "AI", TO);
+
+        message(6, 1, "CUSTOMER", SEOUL_MIDNIGHT.minusSeconds(1));
+        event(61, 6, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", NEXT_SEOUL_MIDNIGHT);
+
+        Instant cutoff = NEXT_SEOUL_MIDNIGHT.plusSeconds(1);
+        var rebuilt = dailyMetrics.rebuild(METRIC_DATE, cutoff);
+        assertThat(rebuilt.counts()).isEqualTo(new ConversationMetricsCounts(2, 1, 1, 0, 1));
+        assertThat(rebuilt.counts().handoffRate()).isEqualByComparingTo("0.5000");
+        var nextDay = dailyMetrics.rebuild(METRIC_DATE.plusDays(1), cutoff);
+        assertThat(nextDay.counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 0, 1, 0));
+        assertThat(nextDay.counts().handoffRate()).isEqualByComparingTo("0.0000");
+        assertThat(dailyMetricsRepository.findById(METRIC_DATE).orElseThrow().getUnconfirmedAiClosureCandidateCount()).isEqualTo(1);
+        assertThat(dailyMetricsRepository.findById(METRIC_DATE.plusDays(1)).orElseThrow().getClosedCount()).isEqualTo(1);
+    }
+
+    @Test
+    void rebuildCanReplaceSameCutoffWithLateFactsAndAnOlderCutoffCannotUndoIt() {
+        var empty = dailyMetrics.rebuild(METRIC_DATE, FROM);
+        assertThat(empty.counts().handoffRate()).isNull();
+        assertThat(dailyMetricsRepository.findById(METRIC_DATE).orElseThrow().getReceivedCount()).isZero();
+
+        conversations(1);
+        message(1, 1, "CUSTOMER", FROM.minusSeconds(1));
+        handoff(11, 1, FROM);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, FROM).counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 0, 0, 0));
+
+        var newer = dailyMetrics.rebuild(METRIC_DATE, FROM.plusNanos(100));
+        assertThat(newer.asOf()).isEqualTo(FROM.plus(1, ChronoUnit.MICROS));
+        assertThat(newer.counts()).isEqualTo(new ConversationMetricsCounts(1, 1, 0, 0, 0));
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, FROM.minusSeconds(2))).isEqualTo(newer);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, FROM.plusNanos(100))).isEqualTo(newer);
+        assertThat(dailyMetricsRepository.findById(METRIC_DATE).orElseThrow().getHandoffRequestedCount()).isEqualTo(1);
+        assertSingleRollup();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentRebuildsRetryFromFreshSnapshotAndKeepNewestCutoff(boolean existingDay) throws Exception {
+        if (existingDay) {
+            dailyMetrics.rebuild(METRIC_DATE, FROM.minusSeconds(1));
+        }
+        conversations(1);
+        message(1, 1, "CUSTOMER", FROM);
+        handoff(11, 1, TO);
+
+        var barrier = new CyclicBarrier(2);
+        var reads = new AtomicInteger();
+        doAnswer(invocation -> {
+            Object counts = invocation.callRealMethod();
+            // 두 DB 세션이 최초 읽기 스냅숏을 확정한 뒤 쓰도록 한다.
+            if (reads.incrementAndGet() <= 2) {
+                barrier.await(10, TimeUnit.SECONDS);
+            }
+            return counts;
+        }).when(metricsReadAdapter).countReceipts(any(), any(), any());
+
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var older = workers.submit(() -> dailyMetrics.rebuild(METRIC_DATE, TO));
+            var newer = workers.submit(() -> dailyMetrics.rebuild(METRIC_DATE, AS_OF));
+
+            assertThat(newer.get(20, TimeUnit.SECONDS))
+                .isEqualTo(new ConversationDailyMetrics(METRIC_DATE, AS_OF, new ConversationMetricsCounts(1, 1, 0, 0, 0)));
+            assertThat(older.get(20, TimeUnit.SECONDS).asOf()).isIn(TO, AS_OF);
+        }
+
+        assertThat(reads.get()).isEqualTo(3);
+        var stored = dailyMetricsRepository.findById(METRIC_DATE).orElseThrow();
+        assertThat(stored.getAsOf()).isEqualTo(AS_OF);
+        assertThat(stored.getHandoffRequestedCount()).isEqualTo(1);
+        assertSingleRollup();
+    }
+
+    @Test
+    void equalCutoffCannotOverwriteFactsThatAnotherWorkerAlreadyCommitted() throws Exception {
+        conversations(1);
+        message(1, 1, "CUSTOMER", FROM);
+
+        var firstRead = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var reads = new AtomicInteger();
+        doAnswer(invocation -> {
+            Object counts = invocation.callRealMethod();
+            if (reads.incrementAndGet() == 1) {
+                firstRead.countDown();
+                assertThat(releaseFirst.await(10, TimeUnit.SECONDS)).isTrue();
+            }
+            return counts;
+        }).when(metricsReadAdapter).countReceipts(any(), any(), any());
+
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var first = worker.submit(() -> dailyMetrics.rebuild(METRIC_DATE, AS_OF));
+            ConversationDailyMetrics second;
+            try {
+                assertThat(firstRead.await(10, TimeUnit.SECONDS)).isTrue();
+                handoff(11, 1, TO);
+                second = dailyMetrics.rebuild(METRIC_DATE, AS_OF);
+                assertThat(second.counts().handoffRequestedCount()).isEqualTo(1);
+            } finally {
+                releaseFirst.countDown();
+            }
+
+            assertThat(first.get(20, TimeUnit.SECONDS)).isEqualTo(second);
+        }
+
+        assertThat(reads.get()).isEqualTo(3);
+        assertThat(dailyMetricsRepository.findById(METRIC_DATE).orElseThrow().getHandoffRequestedCount()).isEqualTo(1);
+        assertSingleRollup();
+    }
+
+    private void assertSingleRollup() {
+        assertThat(jdbc.queryForObject("select count(*) from support.support_cs_daily_metrics", Long.class)).isEqualTo(1L);
     }
 
     private void conversations(long... ids) {

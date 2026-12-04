@@ -324,6 +324,42 @@
     comment on column support.support_conversation_event.to_status is
         '바뀐 상태';
 
+    create table support.support_cs_daily_metrics (
+        metric_date date not null,
+        as_of timestamp(6) with time zone not null,
+        closed_count bigint not null,
+        handoff_requested_count bigint not null,
+        received_count bigint not null,
+        resolved_count bigint not null,
+        unconfirmed_ai_closure_candidate_count bigint not null,
+        primary key (metric_date),
+        constraint ck_support_cs_daily_metrics_counts check (received_count >= 0 and handoff_requested_count between 0 and received_count and resolved_count >= 0 and closed_count >= 0 and unconfirmed_ai_closure_candidate_count between 0 and resolved_count)
+    );
+
+    comment on table support.support_cs_daily_metrics is
+        '상담 이벤트 일별 집계';
+
+    comment on column support.support_cs_daily_metrics.metric_date is
+        '일별 집계 기준일 (Asia/Seoul)';
+
+    comment on column support.support_cs_daily_metrics.as_of is
+        '제외 경계인 관측 기준 시각 (UTC, 마이크로초)';
+
+    comment on column support.support_cs_daily_metrics.closed_count is
+        '첫 종료 전이가 CLOSED인 대화 수';
+
+    comment on column support.support_cs_daily_metrics.handoff_requested_count is
+        '접수 대화 중 이관 요청이 관측된 대화 수';
+
+    comment on column support.support_cs_daily_metrics.received_count is
+        '최초 고객 메시지 기준 상담 접수 건수 및 이관률 분모';
+
+    comment on column support.support_cs_daily_metrics.resolved_count is
+        '첫 종료 전이가 RESOLVED인 대화 수';
+
+    comment on column support.support_cs_daily_metrics.unconfirmed_ai_closure_candidate_count is
+        'AI 미확인 종료 후보 수';
+
     create table support.support_cs_message_feedback (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
