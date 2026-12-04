@@ -22,6 +22,7 @@ import {
   type DecisionKind,
 } from '@/lib/claim/decision';
 import type { ClaimDetail, ManualRefundChannel } from '@/lib/claim/types';
+import { useClaimMutation } from './claim-mutation';
 
 const REFUND_CHANNEL_OPTIONS = [
   { value: 'PG', label: '결제사 관리 화면에서 환불' },
@@ -54,7 +55,7 @@ const CONFIRM_COPY: Record<DecisionKind, { title: string; lines: string[] }> = {
   cancellationRejection: {
     title: '취소를 거절하고 주문을 취소 요청 전 상태로 되돌립니다',
     lines: [
-      '결제 확인 화면에서 이 건이 실제로 환불되지 않았는지 확인한 뒤에만 거절하세요. 이미 환불됐다면 "환불 완료로 확정"을 고르세요.',
+      '결제사 관리 화면과 송금 내역에서 이 건이 실제로 환불되지 않았는지 확인한 뒤에만 거절하세요. 이미 환불됐다면 "환불 완료로 확정"을 고르세요.',
       '누르면 결제사에 이 취소의 환불이 없었는지 한 번 확인하고, 없었음이 확인된 경우에만 거절합니다. 이 버튼은 환불도 재고 복원도 하지 않습니다.',
       '취소를 거절하면 주문이 취소 요청 전 상태로 돌아가고, 고객은 이 주문을 다시 취소할 수 없습니다. 되돌릴 수 없습니다. 사유는 어드민에만 남고 고객에게는 보이지 않습니다.',
     ],
@@ -65,7 +66,7 @@ const CONFIRM_COPY: Record<DecisionKind, { title: string; lines: string[] }> = {
 const REASON_EXAMPLE: Record<DecisionKind, string> = {
   refundConfirmation: '결제사 또는 송금 내역에서 환불 완료 확인',
   completion: '재고 이력에서 복원 내역 확인',
-  cancellationRejection: '결제 확인 화면에서 환불 없음 확인',
+  cancellationRejection: '결제사 관리 화면과 송금 내역에서 환불 없음 확인',
 };
 
 /**
@@ -83,10 +84,13 @@ export function ClaimDecisions({
   /** 정산 쓰기 권한(`canManageSettlement`). null 은 역할을 모름 */
   canSettle: boolean | null;
   onUpdated: (claim: ClaimDetail) => void;
-  onReload: () => void;
+  onReload: () => Promise<unknown> | void;
 }) {
   const id = useId();
-  const [confirming, setConfirming] = useState<DecisionKind | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    kind: DecisionKind;
+    version: number;
+  } | null>(null);
   /** 결정별 입력 — 실패로 확인 단계를 닫아도 다시 열면 남아 있다 */
   const [drafts, setDrafts] = useState<Partial<Record<DecisionKind, string>>>({});
   const [refundChannel, setRefundChannel] = useState<ManualRefundChannel | null>(null);
@@ -97,8 +101,7 @@ export function ClaimDecisions({
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [denied, setDenied] = useState<'forbidden' | null>(null);
-  /** 겹친 요청 막기 — 상태 반영 전 연타도 막으려고 ref 로 둔다 */
-  const inFlight = useRef(false);
+  const mutation = useClaimMutation();
   /** 전환 뒤 포커스를 둘 `data-focus` 키(ClaimRecovery 와 같은 방식) */
   const pendingFocus = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -117,8 +120,16 @@ export function ClaimDecisions({
 
   const actions = decisionActions(claim, canSettle);
   const needsOwner = decisionNeedsOwner(claim, canSettle);
-  // 다시 읽은 상세에서 플래그가 꺼졌으면 확인 단계도 그리지 않는다
-  const open = confirming && actions.includes(confirming) ? confirming : null;
+  const open =
+    confirmation &&
+    confirmation.version === claim.recovery.version &&
+    actions.includes(confirmation.kind)
+      ? confirmation.kind
+      : null;
+  if (confirmation && !open && !sending) {
+    setConfirmation(null);
+    setRefundChannel(null);
+  }
   if (actions.length === 0 && !needsOwner && !notice && !denied) return null;
 
   const channelName = `${id}-refund-channel`;
@@ -128,7 +139,7 @@ export function ClaimDecisions({
   const errorId = `${id}-reason-error`;
 
   const send = (kind: DecisionKind) => {
-    if (inFlight.current || !actions.includes(kind)) return;
+    if (mutation.isLocked() || !confirmation || open !== kind) return;
     if (kind === 'refundConfirmation' && !refundChannel) {
       setChannelError(REFUND_CHANNEL_REQUIRED);
       rootRef.current?.querySelector<HTMLElement>('[data-focus="decision-channel"]')?.focus();
@@ -141,7 +152,7 @@ export function ClaimDecisions({
       pendingFocus.current = 'decision-reason';
       return;
     }
-    inFlight.current = true;
+    if (!mutation.start()) return;
     setSending(true);
     setNotice(null);
     setDenied(null);
@@ -151,7 +162,7 @@ export function ClaimDecisions({
     apiFetch<ClaimDetail>(decisionPath(kind, claim.claimId), {
       method: 'POST',
       json: {
-        expectedVersion: claim.recovery.version,
+        expectedVersion: confirmation.version,
         reason: normalizeDecisionReason(draft),
         ...(kind === 'refundConfirmation' ? { channel: refundChannel } : {}),
       },
@@ -161,13 +172,20 @@ export function ClaimDecisions({
           const recordedChannel = updated.refundConfirmation?.channel?.code;
           const requiresReview =
             kind === 'refundConfirmation' && recordedChannel && recordedChannel !== refundChannel;
+          const alreadyRefunded =
+            kind === 'refundConfirmation' &&
+            updated.refundConfirmation?.outcome.code === 'ALREADY_REFUNDED';
           setNotice({
             tone: 'info',
-            message: requiresReview ? REFUND_CONFIRMATION_REVIEW : DECISION_DONE[kind],
+            message: alreadyRefunded
+              ? '결제사에서 이미 처리한 환불을 클레임에 반영했습니다.'
+              : requiresReview
+                ? REFUND_CONFIRMATION_REVIEW
+                : DECISION_DONE[kind],
           });
           if (kind === 'refundConfirmation') setRefundChannel(null);
           setDrafts((current) => ({ ...current, [kind]: '' }));
-          setConfirming(null);
+          setConfirmation(null);
           pendingFocus.current = 'decision-notice';
           onUpdated(updated);
         },
@@ -190,7 +208,7 @@ export function ClaimDecisions({
             pendingFocus.current = 'decision-form-error';
             return;
           }
-          setConfirming(null);
+          setConfirmation(null);
           if (kind === 'refundConfirmation') setRefundChannel(null);
           if (failure.kind === 'access') {
             setDenied(failure.denied);
@@ -199,11 +217,11 @@ export function ClaimDecisions({
           }
           setNotice({ tone: 'error', message: failure.message });
           pendingFocus.current = 'decision-notice';
-          if (failure.reload) onReload();
+          if (failure.reload) return onReload();
         },
       )
       .finally(() => {
-        inFlight.current = false;
+        mutation.finish();
         setSending(false);
       });
   };
@@ -228,8 +246,10 @@ export function ClaimDecisions({
               key={kind}
               variant="secondary"
               data-focus={`decision-${kind}`}
+              aria-disabled={mutation.busy || undefined}
               onClick={() => {
-                setConfirming(kind);
+                if (mutation.isLocked()) return;
+                setConfirmation({ kind, version: claim.recovery.version });
                 setChannelError(null);
                 setReasonError(null);
                 setFormError(null);
@@ -332,17 +352,17 @@ export function ClaimDecisions({
           )}
           <div className="flex flex-wrap items-center gap-3">
             {/* 보내는 중에도 disabled 로 두지 않는다 — 포커스가 body 로 빠진다. 겹친 요청은 send 가 막는다 */}
-            <Button aria-disabled={sending || undefined} onClick={() => send(open)}>
+            <Button aria-disabled={mutation.busy || undefined} onClick={() => send(open)}>
               {sending ? '보내는 중…' : `${DECISION_LABEL[open]} 확인`}
             </Button>
             <Button
               variant="secondary"
-              aria-disabled={sending || undefined}
+              aria-disabled={mutation.busy || undefined}
               onClick={() => {
-                if (inFlight.current) return;
+                if (mutation.isLocked()) return;
                 if (open === 'refundConfirmation') setRefundChannel(null);
                 setChannelError(null);
-                setConfirming(null);
+                setConfirmation(null);
                 setReasonError(null);
                 setFormError(null);
                 pendingFocus.current = `decision-${open}`;

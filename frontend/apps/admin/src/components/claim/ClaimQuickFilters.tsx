@@ -4,7 +4,7 @@ import { CLAIM_PRESETS, claimsHref, isClaimPreset, type ClaimQuery } from '@/lib
 import { DEFAULT_QUERY as DEFAULT_PAYMENT_QUERY, paymentsHref } from '@/lib/payment/query';
 import { REFUND_RECONCILIATIONS_ROUTE } from '@/lib/payment/refund-reconciliation';
 
-/** 결제 확인 화면의 "결제 확인 중"(UNKNOWN) — 결제 쪽 환불 실패는 서버 필터가 없어(`PAYMENT_198`) 두지 않는다 */
+/** 결제 승인 결과가 미확정인 건의 조회 전용 바로가기 */
 export const PAYMENT_UNKNOWN_HREF = paymentsHref({ ...DEFAULT_PAYMENT_QUERY, status: 'UNKNOWN' });
 
 const linkClass = (active: boolean) =>

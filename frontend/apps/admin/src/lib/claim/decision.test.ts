@@ -249,11 +249,11 @@ describe('decisionFailure', () => {
     },
   );
 
-  it('ORDER_052 는 결제 확인 화면에서 확인한 뒤 환불 완료로 확정하라고, 053 · 054 는 잠시 뒤 다시라고 안내한다', () => {
+  it('ORDER_052 는 결제사 관리 화면에서 확인한 뒤 환불 완료로 확정하라고, 053 · 054 는 잠시 뒤 다시라고 안내한다', () => {
     expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('환불 완료로 확정');
-    expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('결제 확인 화면');
+    expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('결제사 관리 화면');
     expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('잠시 뒤');
-    expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('결제 확인 화면');
+    expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('결제사 관리 화면과 송금 내역');
     expect(CANCELLATION_REJECT_UNAVAILABLE).toContain('잠시 뒤');
   });
 

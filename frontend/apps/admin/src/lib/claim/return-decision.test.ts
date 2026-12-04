@@ -279,6 +279,19 @@ describe('approvalOutcome', () => {
     expect(approvalOutcome(after('REFUND_FAILED')).tone).toBe('error');
     expect(approvalOutcome(after('RESTORATION_FAILED')).tone).toBe('error');
   });
+
+  it('환불 결과가 미확정이면 실패로 단정하지 않고 서버 처리 상황을 알린다', () => {
+    const failed = after('REFUND_FAILED');
+    const outcome = approvalOutcome({
+      ...failed,
+      recovery: {
+        ...failed.recovery,
+        situation: { code: 'REFUND_UNCONFIRMED', name: '결제 취소 결과 미확인', description: '' },
+      },
+    });
+    expect(outcome.message).toContain('결제 취소 결과 미확인');
+    expect(outcome.message).not.toContain('환불이 처리되지 않았');
+  });
 });
 
 describe('returnFailure', () => {

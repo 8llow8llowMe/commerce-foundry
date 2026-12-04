@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClaimDetail } from '@/lib/claim/types';
 import { ClaimDecisions } from './ClaimDecisions';
+import { ClaimDetailScreen } from './ClaimDetailScreen';
 import { ClaimDetailView } from './ClaimDetailView';
 
 vi.mock('@cf/api-client', async (importOriginal) => ({
@@ -150,6 +151,88 @@ describe('수동 환불 확정 경로', () => {
     });
     await click(button('환불 완료로 확정 확인'));
     expect(vi.mocked(apiFetch).mock.calls[1]).toEqual(vi.mocked(apiFetch).mock.calls[0]);
+  });
+
+  it('결제사에서 이미 환불됐으면 클레임 반영과 중복 환불 확인을 안내한다', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      ...recorded,
+      refundConfirmation: {
+        outcome: metadata('ALREADY_REFUNDED', '결제사 환불 이미 완료'),
+        channel: null,
+      },
+    });
+    await open();
+    await enterReason();
+    await click(radio('OFF_PG'));
+    await click(button('환불 완료로 확정 확인'));
+
+    expect(container.textContent).toContain('결제사에서 이미 처리한 환불을 클레임에 반영했습니다.');
+    expect(container.textContent).toContain('중복 환불 여부를 확인해 주세요.');
+    expect(container.textContent).not.toContain('확정된 환불 경로');
+  });
+
+  it('재시도 결과 미확인 시 상세 조회가 끝날 때까지 쓰기를 막고 새 버전을 다시 확인한다', async () => {
+    const waiting: ClaimDetail = {
+      ...initial,
+      recovery: {
+        ...initial.recovery,
+        situation: metadata('REFUND_WAITING', '다른 환불 처리 대기'),
+        retryable: true,
+        refundConfirmable: false,
+        cancellationRejectable: true,
+      },
+    };
+    const refreshed = { ...waiting, recovery: { ...waiting.recovery, version: 5 } };
+    let resolveReload!: (claim: ClaimDetail) => void;
+    let rejectRetry!: (cause: ApiError) => void;
+    const reload = new Promise<ClaimDetail>((resolve) => {
+      resolveReload = resolve;
+    });
+    const retry = new Promise<ClaimDetail>((_, reject) => {
+      rejectRetry = reject;
+    });
+    vi.mocked(apiFetch)
+      .mockResolvedValueOnce(waiting)
+      .mockReturnValueOnce(retry)
+      .mockReturnValueOnce(reload)
+      .mockResolvedValueOnce(refreshed);
+    await act(async () => {
+      root.render(<ClaimDetailScreen claimId="7" canSettle canManageOrders showPayments />);
+    });
+    expect(container.querySelector('a[href="/payments?orderId=2"]')).not.toBeNull();
+
+    await click(button('취소 거절'));
+    await enterReason();
+    await click(button('다시 시도'));
+    const confirmRetry = button('다시 시도 확인');
+    await act(async () => {
+      confirmRetry.click();
+      confirmRetry.click();
+      button('취소 거절 확인').click();
+    });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(apiFetch).mock.calls[1]).toEqual([
+      '/api/v1/admin/claims/7/retries',
+      { method: 'POST', json: { expectedVersion: 4 } },
+    ]);
+
+    await act(async () => rejectRetry(new ApiError('unknownOutcome', 504, null, null)));
+    expect(vi.mocked(apiFetch).mock.calls[2]).toEqual(['/api/v1/admin/claims/7']);
+    expect(button('취소 거절 확인').getAttribute('aria-disabled')).toBe('true');
+    await click(button('취소 거절 확인'));
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('다시 시도 결과를 확인하지 못했습니다.');
+
+    await act(async () => resolveReload(refreshed));
+    expect(button('취소 거절 확인')).toBeUndefined();
+    expect(apiFetch).toHaveBeenCalledTimes(3);
+    await click(button('다시 시도'));
+    await click(button('다시 시도 확인'));
+    expect(vi.mocked(apiFetch).mock.calls[3]).toEqual([
+      '/api/v1/admin/claims/7/retries',
+      { method: 'POST', json: { expectedVersion: 5 } },
+    ]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('다른 환불 처리 대기');
   });
 
   it('서버가 대표 관리자 권한을 거절하면 기존 권한 안내를 표시한다', async () => {

@@ -5,10 +5,16 @@ import { Button } from '@cf/ui';
 import { useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import type { AccessDenied } from '@/lib/api-errors';
-import { refundDeadlineOf, RETRY_MANAGER_ONLY, RETRY_SENT, retryFailure } from '@/lib/claim/retry';
+import {
+  refundDeadlineOf,
+  RETRY_MANAGER_ONLY,
+  retryFailure,
+  retryOutcome,
+} from '@/lib/claim/retry';
 import { adminClaimRetryPath, type ClaimDetail } from '@/lib/claim/types';
 import { ClaimDecisions } from './ClaimDecisions';
 import { formatClaimTime } from './ClaimTable';
+import { useClaimMutation } from './claim-mutation';
 
 type Notice = { tone: 'info' | 'error'; message: string };
 
@@ -44,17 +50,16 @@ export function ClaimRecovery({
   /** 다시 시도 응답(현재 상세)으로 화면을 바꾼다 */
   onUpdated: (claim: ClaimDetail) => void;
   /** 서버 상태가 화면과 다를 수 있을 때 상세를 다시 읽는다(화면은 그대로 둔 채) */
-  onReload: () => void;
+  onReload: () => Promise<unknown> | void;
   /** 결제 취소 기한 계산 기준 — 테스트에서 고정한다. 없으면 이 칸을 처음 그린 시각이다(남은 시간은 참고용이라 매번 갱신하지 않는다) */
   now?: number;
 }) {
   const [shownAt] = useState(() => Date.now());
-  const [confirming, setConfirming] = useState(false);
+  const [confirmedVersion, setConfirmedVersion] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [denied, setDenied] = useState<AccessDenied | null>(null);
-  /** 겹친 요청 막기 — 상태 반영 전 연타도 막으려고 ref 로 둔다 */
-  const inFlight = useRef(false);
+  const mutation = useClaimMutation();
   // 누른 버튼이 사라지는 전환 뒤 포커스를 둘 `data-focus` 키(AdminAccountManager 와 같은 방식)
   const pendingFocus = useRef<string | null>(null);
   const rootRef = useRef<HTMLElement>(null);
@@ -72,22 +77,30 @@ export function ClaimRecovery({
   });
 
   const { recovery } = claim;
+  const confirming = confirmedVersion !== null && confirmedVersion === recovery.version;
+  if (
+    confirmedVersion !== null &&
+    (!confirming || !recovery.retryable || canManageOrders === false) &&
+    !sending
+  )
+    setConfirmedVersion(null);
   if (!showsRecovery(claim)) return null;
   const deadline = refundDeadlineOf(claim, now ?? shownAt);
 
   const send = () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
+    if (mutation.isLocked() || !confirming || !recovery.retryable || canManageOrders === false)
+      return;
+    if (!mutation.start()) return;
     setSending(true);
     setNotice(null);
     setDenied(null);
     apiFetch<ClaimDetail>(adminClaimRetryPath(claim.claimId), {
       method: 'POST',
-      json: { expectedVersion: recovery.version },
+      json: { expectedVersion: confirmedVersion },
     })
       .then(
         (updated) => {
-          setNotice({ tone: 'info', message: RETRY_SENT });
+          setNotice(retryOutcome(updated));
           pendingFocus.current = 'notice';
           onUpdated(updated);
         },
@@ -101,13 +114,13 @@ export function ClaimRecovery({
           setNotice({ tone: 'error', message: failure.message });
           // 결과 문구로 옮긴다 — 다시 읽은 상세가 버튼을 거둬도(retryable=false) 포커스가 body 로 빠지지 않게
           pendingFocus.current = 'notice';
-          if (failure.reload) onReload();
+          if (failure.reload) return onReload();
         },
       )
       .finally(() => {
-        inFlight.current = false;
+        mutation.finish();
         setSending(false);
-        setConfirming(false);
+        setConfirmedVersion(null);
       });
   };
 
@@ -142,6 +155,14 @@ export function ClaimRecovery({
             </dd>
           </>
         )}
+        {claim.type.code === 'CANCELLATION' &&
+          claim.status.code === 'REQUESTED' &&
+          recovery.situation.code === 'AUTO_PROCESSING' && (
+            <>
+              <dt className="text-muted-fg">취소 처리</dt>
+              <dd>결제 후 취소는 접수 후 자동으로 환불을 진행합니다.</dd>
+            </>
+          )}
         <dt className="text-muted-fg">다시 시도</dt>
         <dd>{recovery.retryable ? '할 수 있습니다' : '할 수 없습니다'}</dd>
         {recovery.lastDecision && (
@@ -168,15 +189,19 @@ export function ClaimRecovery({
             </p>
             <div className="flex flex-wrap items-center gap-3">
               {/* 보내는 중에도 disabled 로 두지 않는다 — 포커스가 body 로 빠진다. 겹친 요청은 send 가 막는다 */}
-              <Button data-focus="confirm" aria-disabled={sending || undefined} onClick={send}>
+              <Button
+                data-focus="confirm"
+                aria-disabled={mutation.busy || undefined}
+                onClick={send}
+              >
                 {sending ? '보내는 중…' : '다시 시도 확인'}
               </Button>
               <Button
                 variant="secondary"
-                aria-disabled={sending || undefined}
+                aria-disabled={mutation.busy || undefined}
                 onClick={() => {
-                  if (inFlight.current) return;
-                  setConfirming(false);
+                  if (mutation.isLocked()) return;
+                  setConfirmedVersion(null);
                   pendingFocus.current = 'retry';
                 }}
               >
@@ -190,8 +215,10 @@ export function ClaimRecovery({
               variant="secondary"
               data-focus="retry"
               data-tour="claim-retry"
+              aria-disabled={mutation.busy || undefined}
               onClick={() => {
-                setConfirming(true);
+                if (mutation.isLocked()) return;
+                setConfirmedVersion(recovery.version);
                 setNotice(null);
                 setDenied(null);
                 pendingFocus.current = 'confirm';
