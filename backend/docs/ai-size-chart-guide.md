@@ -62,8 +62,11 @@ IMAGE 항목은 승인 이미지 바이트 재확인(스토리지 api-call-timeo
 IMAGE 입력은 아래 순서를 따른다. 응답·오류·로그에는 스토리지 키·바이트·프롬프트를 싣지 않는다(미리보기는 우리 공개 주소만).
 
 1. **후보** — 상품의 대표·갤러리 이미지(`IMG-{imageId}`)와 국문·영문 상세 본문 `<img src>`(`DESC-{주소 SHA-256 앞 32자}`)를 모은다(최대 40개).
-   `storage_key`가 이 상품 경로(`products/{productId}/…`)인 이미지, 본문 중 공개 저장소 주소로 키를 정확히 역산할 수 있는 미디어(`products/media/…`)·이 상품 이미지만
-   `eligible=true`다. 관리 키가 없는 이관 이미지 `LEGACY_IMAGE`, 외부 주소 `EXTERNAL_IMAGE`(미리보기 없음), 다른 상품 경로 `OTHER_PRODUCT_IMAGE`는 사유만 돌려준다.
+   `storage_key`가 이 상품 경로(`products/{productId}/…`)인 이미지와 공개 저장소 주소로 키를 정확히 역산할 수 있는 본문의 미디어(`products/media/…`)·이 상품 이미지·
+   D5 이관 이미지(`products/migrated/{소문자 SHA-256}.{jpg|png|webp}`)가 `eligible=true`다. 이관 키는 현재 상품의 실제 `<img src>`에 있을 때만 본문 후보로 인정한다.
+   같은 이관 URL이 관리 키 없는 갤러리 행에도 있으면 본문의 적격 후보를 별도로 제공한다. 국문·영문 본문 사이 같은 URL은 하나만 센다.
+   유효한 관리 키가 없는 갤러리 이미지 또는 지원하지 않는 관리 경로는 `LEGACY_IMAGE`, 외부 주소는 `EXTERNAL_IMAGE`(미리보기 없음), 다른 상품 경로는 `OTHER_PRODUCT_IMAGE`다.
+   후보 조회는 객체를 읽지 않는다. D5의 원본 확보·스토리지 적재·본문 URL 치환은 후속 이관 작업이다.
 2. **확인(inspection)** — 요청마다 현재 상품에서 후보를 다시 만들어 소속을 확인한 뒤 HEAD → ETag 조건 상한 읽기(storage-core `read`, 5MiB) →
    magic bytes(JPEG·PNG·WebP, GIF·SVG 거절) → SHA-256 소문자 16진수를 돌려준다. 확장자·저장된 Content-Type은 믿지 않는다.
 3. **생성** — 운영자가 개인정보 제거를 확인(`personalInfoRemovedConfirmed=true`)하고 확인값을 `approvedContentHash`로 보낸다.
