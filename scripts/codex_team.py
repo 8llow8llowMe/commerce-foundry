@@ -241,6 +241,17 @@ class Team:
             return self._insert(CLOUD_WATCH, SUPERVISOR, body, None, work_key, event_key, "held",
                                 action_required)
 
+    def latest_cloud_report(self, work_key, since):
+        return self.db.execute("""SELECT body,created FROM messages
+            WHERE sender=? AND recipient=? AND work_key=? AND created>=? AND event_key LIKE 'github-comment:%'
+            ORDER BY CAST(substr(event_key, length('github-comment:') + 1) AS INTEGER) DESC LIMIT 1""",
+                               (CLOUD_WATCH, SUPERVISOR, work_key, since)).fetchone()
+
+    def record_cloud_summary(self, body, tick):
+        with self.transaction():
+            return self._insert(CLOUD_WATCH, SUPERVISOR, body, None, "Cloud 슬롯 요약",
+                                f"cloud-summary:{tick}", "held")
+
     def _insert(self, sender, recipient, body, task_key, work_key, event_key, transport,
                 action_required=False):
         if not body.strip() or len(body.encode("utf-8")) > 32768:

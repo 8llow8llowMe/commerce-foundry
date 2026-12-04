@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 import sys
 
-from codex_cloud_reports import record_cloud_reports
+from codex_cloud_reports import record_cloud_reports, record_cloud_summary
 from codex_pr_rebase import opt_in, run_auto_rebase
 from codex_team import ROOT, Team, state_path
 
@@ -23,6 +23,7 @@ LIST_FIELDS = ("number,state,headRefName,headRefOid,headRepositoryOwner,"
 DETAIL_FIELDS = "headRefOid,mergeable,mergeStateStatus,statusCheckRollup"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSED = {"SUCCESS", "SKIPPED", "NEUTRAL"}
+LOOKUP_ERRORS = (RuntimeError, ValueError, OSError, subprocess.SubprocessError)
 FOLLOWUPS = {
     "merged": ("GitHub 머지를 감지했습니다. develop 통합, 정확한 PR HEAD, 검증과 소유 해제를 대조하세요. "
                "clean 상태와 반영을 확인한 워크트리·브랜치만 정리하고, 실제 완료 항목만 이슈에 반영하세요."),
@@ -48,7 +49,7 @@ def match_pr(pr, config, since):
     return None
 
 
-def events(pr, fetch):
+def events(pr, fetch, ci=None):
     number, head = pr["number"], pr["headRefOid"]
     if pr["state"] == "MERGED":
         merged = (pr.get("mergeCommit") or {}).get("oid")
@@ -66,11 +67,23 @@ def events(pr, fetch):
     checks = details.get("statusCheckRollup") or []
     failures = sorted({check.get("name") or check.get("context") or "check" for check in checks
                        if check.get("conclusion") in FAILED or check.get("state") in {"FAILURE", "ERROR"}})
+    complete = bool(checks) and all(
+        (check.get("status") == "COMPLETED" and check.get("conclusion") in PASSED)
+        or check.get("state") == "SUCCESS" for check in checks
+    )
+    if ci is not None:
+        if failures:
+            ci[number] = "CI 실패"
+        elif any(check.get("conclusion") in {"CANCELLED", "STALE"} for check in checks):
+            ci[number] = "CI 취소·만료 있음"
+        elif complete:
+            ci[number] = "CI 체크 완료"
+        elif checks:
+            ci[number] = "CI 결과 대기"
     if failures:
         names = ", ".join(failures)
         yield "failed", f"failed:{number}:{head}:{names}", f"CI 실패 감지 · {names}"
-    elif checks and all((check.get("status") == "COMPLETED" and check.get("conclusion") in PASSED)
-                        or check.get("state") == "SUCCESS" for check in checks):
+    elif complete:
         yield "ready", f"ready:{number}:{head}", "CI 완료 감지 · PR HEAD와 검증·리뷰 대조 필요"
 
 
@@ -93,13 +106,14 @@ def fetch_prs(fetch=gh_json):
                  "--json", LIST_FIELDS)
 
 
-def record_prs(team, config, legacy_state, fetch=gh_json, *, candidates=None):
+def record_prs(team, config, legacy_state, fetch=gh_json, *, candidates=None, ci=None):
     since = datetime.fromisoformat(config["since"])
     if since.tzinfo is None:
         raise ValueError("감시 시작 시각 since에 시간대가 필요합니다")
     team.adopt_pr_events(legacy_events(legacy_state))
     prs = fetch_prs(fetch)
     observed = recorded = 0
+    unavailable = []
     for pr in prs:
         job = match_pr(pr, config, since)
         if job is None:
@@ -107,15 +121,51 @@ def record_prs(team, config, legacy_state, fetch=gh_json, *, candidates=None):
         observed += 1
         if candidates is not None:
             candidates.append(pr)
-        for kind, key, summary in events(pr, fetch):
-            work = f"#{job['issue']} / PR #{pr['number']}"
-            body = (f"{summary}\n{job['role']} · {work} · {pr['headRefName']} · HEAD {pr['headRefOid']}\n"
-                    f"{pr['url']}")
-            if kind in FOLLOWUPS:
-                body += "\n" + FOLLOWUPS[kind]
-            _, created = team.record_pr_event(body, work, event_key(key), action_required=kind in FOLLOWUPS)
-            recorded += created
+        try:
+            for kind, key, summary in events(pr, fetch, ci):
+                work = f"#{job['issue']} / PR #{pr['number']}"
+                body = (f"{summary}\n{job['role']} · {work} · {pr['headRefName']} · HEAD {pr['headRefOid']}\n"
+                        f"{pr['url']}")
+                if kind in FOLLOWUPS:
+                    body += "\n" + FOLLOWUPS[kind]
+                _, created = team.record_pr_event(body, work, event_key(key), action_required=kind in FOLLOWUPS)
+                recorded += created
+        except LOOKUP_ERRORS:
+            if ci is None:
+                raise
+            unavailable.append(f"#{pr['number']}")
+    if unavailable:
+        raise RuntimeError(f"PR 상세 조회 실패: {', '.join(unavailable)}")
     return observed, recorded
+
+
+def watch_tick(team, config, legacy, branches, *, summary=False):
+    observed_at = datetime.now(timezone.utc)
+    candidates = [] if branches or summary else None
+    ci = {} if summary else None
+    pr_error = cloud_error = None
+    try:
+        observed, recorded = record_prs(team, config, legacy, candidates=candidates, ci=ci)
+    except LOOKUP_ERRORS as exc:
+        if not summary:
+            raise
+        pr_error = exc
+    try:
+        cloud_count = record_cloud_reports(team, config)
+    except LOOKUP_ERRORS as exc:
+        if not summary:
+            raise
+        cloud_error = exc
+
+    if summary and record_cloud_summary(team, config, candidates, ci, observed_at,
+                                       pr_lookup_failed=pr_error is not None, cloud_lookup_failed=cloud_error is not None):
+        print("Cloud 슬롯 요약을 감독 inbox에 저장했습니다")
+    if pr_error or cloud_error:
+        detail = " · ".join(str(error) for error in (pr_error, cloud_error) if error is not None)
+        raise RuntimeError(detail)
+    if branches:
+        run_auto_rebase(team, config, branches, candidates, gh_json)
+    return observed, recorded, cloud_count
 
 
 def main():
@@ -123,16 +173,13 @@ def main():
     parser.add_argument("--config", required=True, type=Path, help="since 및 branches 등록 JSON")
     parser.add_argument("--legacy-state", type=Path, help="기존 감시 JSON의 저장된 메시지를 재사용")
     parser.add_argument("--auto-rebase", action="store_true", help="옵트인 Cloud PR에서 검증 후 rebase 요청")
+    parser.add_argument("--cloud-summary", action="store_true", help="등록 Cloud 슬롯의 5분 요약을 감독 inbox에 보관")
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding="utf-8"))
     legacy = json.loads(args.legacy_state.read_text(encoding="utf-8")) if args.legacy_state else {}
     branches = opt_in(config) if args.auto_rebase else {}
     with closing(Team(state_path())) as team:
-        candidates = [] if branches else None
-        observed, recorded = record_prs(team, config, legacy, candidates=candidates)
-        cloud_count = record_cloud_reports(team, config)
-        if branches:
-            run_auto_rebase(team, config, branches, candidates, gh_json)
+        observed, recorded, cloud_count = watch_tick(team, config, legacy, branches, summary=args.cloud_summary)
     if config.get("cloud"):
         print(f"새 Cloud inbox 이벤트 {cloud_count}건")
     print(f"관측 PR {observed}건 · 새 inbox 이벤트 {recorded}건")
