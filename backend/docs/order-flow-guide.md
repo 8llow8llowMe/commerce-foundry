@@ -1340,6 +1340,7 @@ A1에는 호출부·관리자 상태 전이·새 enum·HTTP 응답·권한 변�
   `Order#settleReturn(ReturnOutcome)` 만 `RETURN_REQUESTED` → `RETURNED` · `DELIVERED` 를 하고 배송 완료 · 출고 시각을 보존한다 — 주문은 클레임을 읽지 않는다.
   `changeStatus(DELIVERED)` 는 여전히 거절이고 어드민 직접 전이(`AdminStatusChangePolicy`)에도 넣지 않았다 — 어드민 PATCH 로 `RETURN_REQUESTED` → `DELIVERED` 는 이제 표 안이라 `ORDER_020` 대신 `ORDER_023` 이다.
   배송 완료로 돌아간 주문은 보존된 배송 완료 시각 기준으로 자동 구매 확정 대상이 된다 — 기간이 이미 지났으면 다음 배치에서 바로 확정된다(정리 시점은 반품 환불 기록 트랜잭션 — 아래 B2a).
+  거절 후 재접수 유예의 결정 항목과 회귀 기준은 [#722 정책 검토](return-reapply-grace.md)에 정리한다.
 
 **환불 산식 `ReturnRefundPolicy`** — 주문 스냅숏만 쓴다(§2 "클레임의 배송비 재부과는 주문 스냅숏으로"). `R = 남은 결제액 = 결제 총액 − 정산한 반품의 정책 금액 합
 − 정산된 취소의 환불액 합`(정산 = 정산된 반품 + 정산된 취소(#684 PR-3), 반품 정책 금액 = 환불액 + 차감액 — `ReturnRefundPolicy.Settled#of(order, claims, target)`),
