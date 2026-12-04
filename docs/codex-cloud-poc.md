@@ -55,6 +55,18 @@ codex app-server --help
 5. `codex cloud diff $taskId`로 경로와 내용을 검토한다. 로컬에서는 동일 기준 SHA를 가리키는 깨끗한 별도 worktree에만 적용한다. diff가 예상 범위를 충족하는지, 적용 후 변경 경로·검증·해시가 기대 결과와 맞는지 감독이 확인한다. 같은 결과의 재적용, dirty 경로, 다른 작업 트리 적용은 건너뛴다.
 6. 실제 Cloud 편집·테스트·상태 재조회·결과 수집을 모두 확인한 뒤 #1008의 완료 기준을 갱신한다. Herdr pane 메시징은 [#1009](https://github.com/8llow8llowMe/commerce-foundry/issues/1009)에서 별도로 실측하고, 실행 계약은 [#1010](https://github.com/8llow8llowMe/commerce-foundry/issues/1010)에서 확정한다.
 
+## 결과 patch의 오프라인 사전 검증
+
+공식 경로로 확인한 Task ID와 검토할 unified diff를 확보한 뒤, 해당 작업 브랜치와 정확한 배정 SHA의 연결 워크트리에서 사전 검증할 수 있다.
+
+```powershell
+python -B -X utf8 scripts/codex_cloud_result.py --worktree <검증-워크트리> --base <배정-기준-SHA> --task <확인한-Task-ID> --patch <검토한-로컬-diff> --owned-path <정확한-소유-경로>
+```
+
+소유 파일이 여러 개면 `--owned-path`를 반복한다. 사전 검증은 동일 Git 공용 디렉터리와 배정 저장소, 비교 기준 SHA, clean 상태를 확인한 뒤 임시 인덱스와 객체 디렉터리를 사용한다. 원본 워크트리, 실제 인덱스, 브랜치, 팀 상태는 읽기만 한다. 결과에는 patch SHA-256, 기준 SHA, Task ID와 확인한 변경 경로를 남긴다.
+
+`READY`는 임시 인덱스에서 해당 patch의 적용이 가능했다는 의미다. `ALREADY_PRESENT`는 기준 SHA에 변경이 이미 있어 같은 patch의 역방향만 적용할 수 있었다는 뜻이다. `CONFLICT`는 검토 대기이며, 입력 경로·저장소·기준이 다르거나 소유 경계를 벗어나도 명령은 실패한다. 이 단계에서는 Cloud 응답의 출처 확인과 실제 파일 적용을 수행하지 않는다.
+
 ## 출처
 
 - [Codex 개발자 명령과 TUI 전환](https://learn.chatgpt.com/docs/developer-commands)
