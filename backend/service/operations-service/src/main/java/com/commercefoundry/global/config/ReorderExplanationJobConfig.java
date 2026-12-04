@@ -43,7 +43,7 @@ public class ReorderExplanationJobConfig {
     }
 
     @Bean
-    ReorderExplanationSnapshotPort reorderExplanationSnapshots(ReorderExplanationSnapshotClient client) {
+    ReorderExplanationSnapshotClientAdapter reorderExplanationSnapshots(ReorderExplanationSnapshotClient client) {
         return new ReorderExplanationSnapshotClientAdapter(client);
     }
 

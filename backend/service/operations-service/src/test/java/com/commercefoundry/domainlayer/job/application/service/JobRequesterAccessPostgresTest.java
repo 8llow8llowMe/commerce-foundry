@@ -31,10 +31,8 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobResu
 import com.commercefoundry.domainlayer.job.application.service.processor.JobResultFileProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
-import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
-import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
@@ -149,12 +147,16 @@ class JobRequesterAccessPostgresTest {
     }
 
     @Test
-    void detailRetainsTypePermissionsAndTrustedReadsRemainUnscoped() {
+    void detailRetainsTypePermissionsWithExplanationHandlerOff() {
         insert(10, REORDER_EXPLANATION, REQUESTER);
         insert(11, REORDER_EXPLANATION, null);
         insert(12, REPORT, OTHER);
+        transitionToRunning(10);
+        transaction.executeWithoutResult(ignored -> jobs.update(jobs.findById(10).orElseThrow().succeed("{}", NOW)));
 
-        assertThat(admin.getJob(10, REQUESTER, BOTH_TYPES).jobId()).isEqualTo("10");
+        var completed = admin.getJob(10, REQUESTER, BOTH_TYPES);
+        assertThat(completed.jobId()).isEqualTo("10");
+        assertThat(completed.status().code()).isEqualTo("SUCCEEDED");
         assertThat(admin.getJob(12, REQUESTER, BOTH_TYPES).jobId()).isEqualTo("12");
         assertError(() -> admin.getJob(10, OTHER, BOTH_TYPES), JobErrorCode.NOT_FOUND_JOB);
         assertError(() -> admin.getJob(11, REQUESTER, BOTH_TYPES), JobErrorCode.NOT_FOUND_JOB);
@@ -249,13 +251,5 @@ class JobRequesterAccessPostgresTest {
             return handler(REPORT);
         }
 
-        @Bean
-        JobHandler explanationHandler() {
-            return new JobHandler() {
-                @Override public String type() { return REORDER_EXPLANATION; }
-                @Override public AdminPermission permission() { return AdminPermission.INVENTORY_READ; }
-                @Override public JobOutcome execute(JobExecution execution) { throw new AssertionError("실행하지 않는 조회용 유형"); }
-            };
-        }
     }
 }

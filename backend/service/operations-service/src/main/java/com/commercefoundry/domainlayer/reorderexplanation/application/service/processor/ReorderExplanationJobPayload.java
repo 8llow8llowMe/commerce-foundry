@@ -2,6 +2,8 @@ package com.commercefoundry.domainlayer.reorderexplanation.application.service.p
 
 import com.commercefoundry.ai.masking.PiiMasker;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand.Facts;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort;
 import com.commercefoundry.domainlayer.reorderexplanation.domain.model.ReorderExplanationExecution.Result;
@@ -98,6 +100,16 @@ record ReorderExplanationJobPayload(Key key, String inputHash) {
 
     static JobOutcome outcome(Result result) {
         return new JobOutcome(JSON.writeValueAsString(new OutcomeFields(result.explanation(), result.generatedAt().toString())));
+    }
+
+    static JobRequest request(ReorderExplanationInput input) {
+        Key key = input.key();
+        String payload = JSON.writeValueAsString(new InputFields(key.skuId(), key.calculatedAt().toString(), key.recipeVersion(), input.inputHash()));
+        String dedupKey = "reorder-explanation:" + key.skuId() + ":" + key.calculatedAt() + ":" + key.recipeVersion();
+        return new JobRequest(JobRequesterAccess.REORDER_EXPLANATION, payload, dedupKey, input.requestedByMemberId(), 0, null);
+    }
+
+    private record InputFields(long skuId, String calculatedAt, String recipeVersion, String inputHash) {
     }
 
     record OutcomeFields(String explanation, String generatedAt) {

@@ -231,6 +231,11 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
   옵션 값과 그룹은 페이지 안에서 각 한 번 이하로 벌크 조회한다.
 - 정렬: 상태(지금 주문 필요 → 납기 입력 필요 → 재고 충분 → 최근 판매 없음) → 버틸 일수 짧은 순(없으면 뒤) → SKU 아이디. `status` 로 한 상태만 거를 수 있다.
 
+**설명 요청 (#815)** — `POST /api/v1/admin/stocks/reorder-suggestions/explanations`은 조회한 추천의 SKU와 계산 시각을 받는다.
+같은 운영자·세대의 영수증은 작업 종료나 추천 교체 뒤에도 같은 작업 ID를 돌려준다.
+새 등록을 여는 환경은 기존 재주문 설명 작업 핸들러와 기능별 OpenAI 설정이 필요하다. 모든 워커에서 실행 구성을 먼저 배포한다.
+설명은 추천 수량과 상품·재고 데이터를 변경하지 않는다.
+
 **설명 입력 internal (#815 P1)** — `GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input?calculatedAt=<ISO instant>`.
 계산 상태 행과 SKU 단건 추천을 읽기 전용 REPEATABLE_READ 트랜잭션으로 읽는다. 현재 저장된 계산 시각에만 일치해야 하므로 계산된 지 오래된 현재 스냅숏도 읽을 수 있다.
 
