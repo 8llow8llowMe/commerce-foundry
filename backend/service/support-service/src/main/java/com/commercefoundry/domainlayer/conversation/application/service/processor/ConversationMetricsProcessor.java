@@ -1,7 +1,7 @@
 package com.commercefoundry.domainlayer.conversation.application.service.processor;
 
-import com.commercefoundry.domainlayer.conversation.application.info.ConversationMetricsInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import java.time.Instant;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -17,7 +17,7 @@ public class ConversationMetricsProcessor {
 
     /** 두 집계가 같은 DB 스냅숏을 읽는다. 관측 사실의 기준 시각은 호출자가 고정한다. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
-    public ConversationMetricsInfo read(Instant from, Instant to, Instant asOf) {
+    public ConversationMetricsCounts read(Instant from, Instant to, Instant asOf) {
         Objects.requireNonNull(from, "from");
         Objects.requireNonNull(to, "to");
         Objects.requireNonNull(asOf, "asOf");
@@ -25,9 +25,14 @@ public class ConversationMetricsProcessor {
             throw new IllegalArgumentException("조회 시작 시각은 끝 시각보다 앞서야 합니다.");
         }
 
+        return countInSnapshot(from, to, asOf);
+    }
+
+    // 일별 집계는 원천 조회와 스냅숏 저장을 같은 트랜잭션에서 수행한다.
+    ConversationMetricsCounts countInSnapshot(Instant from, Instant to, Instant asOf) {
         var receipts = metricsPort.countReceipts(from, to, asOf);
         var terminals = metricsPort.countTerminals(from, to, asOf);
-        return new ConversationMetricsInfo(receipts.receivedCount(), receipts.handoffRequestedCount(),
+        return new ConversationMetricsCounts(receipts.receivedCount(), receipts.handoffRequestedCount(),
             terminals.resolvedCount(), terminals.closedCount(), terminals.unconfirmedAiClosureCandidateCount());
     }
 }
