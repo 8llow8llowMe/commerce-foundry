@@ -173,6 +173,9 @@ class TeamTests(unittest.TestCase):
         self.assertNotIn("shell", popen.call_args.kwargs)
         self.assertEqual(["codex", "--no-daemon", "resume", self.worker], popen.call_args.args[0][:4])
 
+        script = Path(team.__file__).resolve()
+        self.assertIn(f'python -B -X utf8 "{script}" join S1', popen.call_args.args[0][-1])
+
     def test_release_runs_even_when_child_shutdown_fails(self):
         child = Mock()
         child.poll.return_value = 0
