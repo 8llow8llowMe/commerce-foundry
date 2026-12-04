@@ -351,19 +351,19 @@
         '수정 시각';
 
     comment on column support.support_cs_message_feedback.conversation_id is
-        '대화 아이디 (support_conversation.id 참조값)';
+        '대화 아이디 (FK: support_conversation.id)';
 
     comment on column support.support_cs_message_feedback.masked_memo is
         '저장 전에 마스킹한 선택 메모';
 
     comment on column support.support_cs_message_feedback.message_id is
-        '피드백 대상 AI 메시지 아이디 (support_message.id 참조값)';
+        '피드백 대상 AI 메시지 아이디 (FK: support_message.id)';
 
     comment on column support.support_cs_message_feedback.reason is
         '운영자 피드백 사유';
 
     comment on column support.support_cs_message_feedback.reviewer_member_id is
-        '피드백 작성 운영자 아이디 (auth-service member.id 참조값)';
+        '피드백 작성 운영자 아이디 (외부 FK: auth-service member.id)';
 
     create table support.support_guest_session (
         id bigint not null,
@@ -485,3 +485,6 @@
 
     create index idx_support_conversation_event_conversation_id_id
        on support.support_conversation_event (conversation_id, id);
+
+    create index idx_support_cs_message_feedback_created_at_id
+       on support.support_cs_message_feedback (created_at, id);
