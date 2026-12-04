@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 
+from codex_cloud_reports import record_cloud_reports
 from codex_team import ROOT, Team, state_path
 
 
@@ -119,6 +120,9 @@ def main():
     legacy = json.loads(args.legacy_state.read_text(encoding="utf-8")) if args.legacy_state else {}
     with closing(Team(state_path())) as team:
         observed, recorded = record_prs(team, config, legacy)
+        cloud_count = record_cloud_reports(team, config)
+    if config.get("cloud"):
+        print(f"새 Cloud inbox 이벤트 {cloud_count}건")
     print(f"관측 PR {observed}건 · 새 inbox 이벤트 {recorded}건")
 
 

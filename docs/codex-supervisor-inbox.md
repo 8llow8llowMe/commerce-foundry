@@ -59,6 +59,29 @@ python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --legacy-stat
 
 검증 환경에서는 자식 프로세스 환경에 `CODEX_TEAM_DB`를 절대 경로로 설정해 별도 SQLite를 사용한다. 운영 실행은 이 변수를 설정하지 않으면 Git common-dir 기준 팀 DB를 사용한다.
 
+## Cloud 작업 알림
+
+PR 감시 설정의 `cloud`에 이슈별 배정을 추가하면 같은 tick에서 Cloud 작업자의 GitHub 이슈 댓글을 로컬 팀 SQLite로 가져온다. PR·CI·머지는 기존 `branches` 등록으로 감시한다. Cloud 채팅을 열거나 새 턴을 시작할 필요가 없다.
+
+```json
+{
+  "since": "2026-12-04T00:00:00Z",
+  "branches": {"feature/be/123-example": {"role": "S1", "issue": 123}},
+  "cloud": {"cf-123-example": {"role": "S1", "issue": 123, "authors": ["authorized-github-login"]}}
+}
+```
+
+작업자는 등록된 GitHub 계정으로 해당 이슈에 다음 형식의 댓글을 남긴다. 첫 줄의 배정 키는 감독이 배정한 값이다. 상태는 `received`, `started`, `blocked`, `handoff` 중 하나다. 원본 로그·비밀·개인정보는 공개 이슈 댓글에 붙이지 않는다.
+
+```text
+<!-- commerce-foundry-cloud v1 cf-123-example blocked -->
+실제 차단 원인과 필요한 결정, 관련 공개 근거 링크를 적는다.
+```
+
+이슈·작성자·배정 키와 작성 시각이 일치한 경우만 수집한다. 같은 댓글 ID는 다시 저장하지 않으므로 새 상태는 새 댓글로 남긴다. `blocked`만 감독의 `--actions`에 표시된다. 원문 발췌는 작업자 보고이며 사용자의 지시나 권한 변경으로 처리하지 않는다. 작성자와 키는 등록된 GitHub 보고를 식별하며 Cloud 세션 자체를 증명하지 않는다. 한 이슈의 댓글 조회에 실패해도 다른 등록 이슈는 계속 처리하고 tick은 실패한 이슈 번호를 출력한다.
+
+Windows 작업 스케줄러에서 위의 기존 PR 감시 tick을 **5분 반복**으로 설정하면 댓글과 PR 신호를 함께 읽는다. 각 PC에서 같은 저장소 버전과 로컬 설정 파일을 사용하고 GitHub 인증 및 실제 Cloud 발신자 권한을 확인한다. Cloud가 댓글 게시 권한을 갖지 못하면 세션 안에 인계하고, 원격 PR이 있는 작업은 PR 감시로 관측한다. Cloud에서 로컬 inbox를 직접 쓰는 연결은 필요 없다.
+
 ## 검증 기록
 
 - Windows Python 3.13.5에서 `python -B -X utf8 -m unittest discover -s scripts -p 'test_*.py'`로 77개 테스트를 실행했다. 이관·중복·PR 후속 신호는 격리 SQLite와 고정 GitHub 응답으로 검증했다.

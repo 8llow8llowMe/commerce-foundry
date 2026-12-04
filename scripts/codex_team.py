@@ -19,6 +19,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 SUPERVISOR = "supervisor"
 PR_WATCH = "PR 감시"
+CLOUD_WATCH = "Cloud 감시"
 ROLES = re.compile(r"supervisor|S[1-9][0-9]*")
 STATES = ("received", "started", "completed")
 
@@ -196,6 +197,12 @@ class Team:
         """Record a local watcher observation without starting a Codex turn."""
         with self.transaction():
             return self._insert(PR_WATCH, SUPERVISOR, body, None, work_key, event_key, "held",
+                                action_required)
+
+    def record_cloud_report(self, body, work_key, event_key, *, action_required=False):
+        """Store an asynchronous Cloud report without opening a supervisor turn."""
+        with self.transaction():
+            return self._insert(CLOUD_WATCH, SUPERVISOR, body, None, work_key, event_key, "held",
                                 action_required)
 
     def _insert(self, sender, recipient, body, task_key, work_key, event_key, transport,
