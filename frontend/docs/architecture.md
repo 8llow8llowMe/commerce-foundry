@@ -483,7 +483,11 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   **인가의 정본은 서버다** — 숨김은 보조이고, 역할을 읽지 못하면(고객 · 모르는 값 · 모양 다름) 거르지 않고 서버 403 안내에 맡긴다.
   역할 · 권한을 내려주는 BE API 가 생기면 claim 읽기와 사본을 그 응답으로 바꾼다. 버튼 단위(`*_MANAGE`) 숨김은 클레임 상세의 확정 · 종결(`SETTLEMENT_MANAGE`,
   `canManageSettlement` — 대표 ADMIN · OWNER 만)과 반품 승인 · 거절 · 처리 상황의 다시 시도(`ORDER_MANAGE`, `canManageOrders` — STAFF 만 없음)다.
-  숨긴 자리에는 권한 안내를 둔다.
+  숨긴 자리에는 권한 안내를 둔다. 예외로 정산 조회의 대사 불일치 직접 해소(#221, `SETTLEMENT_MANAGE`)는 '처리' 열째 빼고 안내를 두지 않는다 —
+  정산 화면 자체가 대표만 들어오는 화면(`SETTLEMENT_READ`)이라 역할을 아는데 버튼이 없는 경우가 드물다.
+  해소는 `POST /api/v1/admin/settlements/mismatches/{id}/resolve` `{reason}`(멱등 키 없음 — 서버 버전 확인이 겹친 요청을 409 로 막는다)이고 코드는 `lib/settlement/resolve.ts` · `components/settlement/MismatchResolvePanel.tsx` 다.
+  미해결(`OPEN`) 행 아래에 패널을 열어 사유(앞뒤 공백을 뺀 1~500자 · 제어 · 서식 문자 불가)를 받고, 성공하면 불일치 목록과 매출일 요약을 다시 읽는다.
+  404 · 409 는 서버 문구 + 목록 다시 불러오기, 결과 모름(연결 끊김 · 5xx · 응답 모양 이상)은 다시 보내지 않고 목록 확인을 먼저 안내한다.
   그 페이지(서버 컴포넌트)가 같은 claim 읽기로 정해 넘기고, 역할을 모르면 숨기지 않는다.
   그 밖의 쓰기는 서버 403 → `AccessNotice` 다.
   **저장(쓰기) 중 401 은 예외다** — 세션이 30분뿐이라 폼을 오래 쓰면 생기는데, 로그인 화면으로 보내면 입력이 사라진다. 폼을 그대로 두고
