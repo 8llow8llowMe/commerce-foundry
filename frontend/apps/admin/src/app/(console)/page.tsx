@@ -2,6 +2,7 @@ import { checkGateway } from '@cf/api-client/server';
 import { brand } from '@cf/brand';
 import { Suspense } from 'react';
 import { HomeAlerts } from '@/components/home/HomeAlerts';
+import { HomeMetrics } from '@/components/home/HomeMetrics';
 import { HomeTasks } from '@/components/home/HomeTasks';
 import { StartChecklist } from '@/components/onboarding/StartChecklist';
 import { gatewayUrl } from '@/lib/env';
@@ -32,6 +33,26 @@ export default async function AdminHomePage() {
           }
         >
           <HomeTasks />
+        </Suspense>
+      </section>
+      <section aria-labelledby="home-metrics-title" className="flex flex-col gap-3">
+        <div>
+          <h2 id="home-metrics-title" className="text-lg font-semibold">
+            핵심 지표
+          </h2>
+          <p className="mt-1 text-sm text-muted-fg">
+            주문과 방문은 오늘 지금까지의 값이고, 매출은 저장된 리포트의 값입니다. 아직 끝나지 않은
+            기간의 매출은 들어 있지 않습니다.
+          </p>
+        </div>
+        <Suspense
+          fallback={
+            <p role="status" className="text-sm text-muted-fg">
+              핵심 지표를 불러오는 중입니다.
+            </p>
+          }
+        >
+          <HomeMetrics />
         </Suspense>
       </section>
       <section aria-labelledby="home-alerts-title" className="flex flex-col gap-3">

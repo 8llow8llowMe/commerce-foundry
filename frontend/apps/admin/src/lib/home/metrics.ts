@@ -1,0 +1,242 @@
+import type { Money } from '@cf/api-client';
+import { normalizeSummary } from '@/lib/analytics/breakdowns';
+import { addDays, ANALYTICS_HREF, analyticsHref, seoulToday } from '@/lib/analytics/period';
+import { accessDeniedOf } from '@/lib/api-errors';
+import { canAccessPath, permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
+import { ordersApiPath, ordersHref, type OrderQuery } from '@/lib/order/query';
+import {
+  reportApiPath,
+  reportHref,
+  reportsApiPath,
+  reportsHref,
+  SALES_REPORTS_HREF,
+  type PeriodType,
+} from '@/lib/sales-report/query';
+import { isReportDetail, isReportsPage, readReportContent } from '@/lib/sales-report/report';
+import { homeRequestInit, sizeOnePath, totalElementsOf, type HomeLoad } from './request';
+
+/**
+ * 홈 핵심 지표(#225). 오늘 주문 · 오늘 방문은 지금까지의 값, 매출은 **저장된** 일간 · 주간 리포트의 값이다.
+ * 금액은 서버가 리포트에 적은 통화별 순매출을 그대로 옮긴다 — 통화를 더하거나 바꾸지 않는다.
+ */
+
+export type ReportMeta = {
+  reportId: string;
+  startDate: string;
+  endDate: string;
+  generatedAt: string;
+};
+
+export type MetricState =
+  | { kind: 'orders'; count: number }
+  | { kind: 'visits'; visits: number; pageViews: number }
+  /** 리포트의 통화별 순매출. 리포트에 통화가 없으면 빈 배열이다 */
+  | { kind: 'sales'; report: ReportMeta; amounts: Money[] }
+  /** 리포트는 있지만 저장 당시 형식을 읽을 수 없다 — 상세 화면으로 보낸다 */
+  | { kind: 'unreadableReport'; report: ReportMeta }
+  /** 오늘 기록된 화면 조회가 하나도 없다(수집이 꺼져 있어도 같다) */
+  | { kind: 'noVisits' }
+  /** 그 주기로 저장된 리포트가 없다 */
+  | { kind: 'noReport' }
+  | { kind: 'forbidden' | 'unauthorized' | 'error' };
+
+export type HomeMetric = {
+  id: 'todayOrders' | 'visits' | 'dailySales' | 'weeklySales';
+  label: string;
+  /** 숫자가 무엇을 센 값인지 */
+  basis: string;
+  href: string | null;
+  linkLabel: string;
+  state: MetricState;
+};
+
+export const TODAY_BASIS =
+  '오늘 0시(한국 시간)부터 지금까지 들어온 주문, 주문 상태와 관계없이 셉니다.';
+export const VISIT_BASIS =
+  '오늘 0시(한국 시간)부터, 탭을 연 뒤 처음 본 화면 수입니다. 고유 방문자 수가 아닙니다.';
+
+const SALES = {
+  DAILY: {
+    id: 'dailySales',
+    latestLabel: '어제 매출',
+    olderLabel: '최근 일간 매출',
+    basis: '저장된 일간 리포트의 순매출',
+  },
+  WEEKLY: {
+    id: 'weeklySales',
+    latestLabel: '지난주 매출',
+    olderLabel: '최근 주간 매출',
+    basis: '저장된 주간 리포트의 순매출',
+  },
+} as const;
+
+type SalesPeriod = keyof typeof SALES & PeriodType;
+
+function deniedOrError(cause: unknown): MetricState {
+  return { kind: accessDeniedOf(cause) ?? 'error' };
+}
+
+async function loadTodayOrders(query: OrderQuery, load: HomeLoad): Promise<MetricState> {
+  try {
+    const count = totalElementsOf(await load(sizeOnePath(ordersApiPath(query)), homeRequestInit()));
+    return count === null ? { kind: 'error' } : { kind: 'orders', count };
+  } catch (cause) {
+    return deniedOrError(cause);
+  }
+}
+
+async function loadVisits(today: string, load: HomeLoad): Promise<MetricState> {
+  const params = new URLSearchParams({ from: today, to: today });
+  try {
+    const summary = normalizeSummary(
+      await load(`/api/v1/admin/analytics/summary?${params}`, homeRequestInit()),
+    );
+    if (summary === null) return { kind: 'error' };
+    if (summary.pageViews === 0) return { kind: 'noVisits' };
+    return { kind: 'visits', visits: summary.visits, pageViews: summary.pageViews };
+  } catch (cause) {
+    return deniedOrError(cause);
+  }
+}
+
+/**
+ * 그 주기의 목록 첫 줄(서버 정렬: 만든 순서 최신순)을 상세로 읽는다.
+ * 같은 기간을 다시 만들면 따로 쌓이므로 첫 줄은 "가장 최근에 만든 리포트" 이고, 기간이 가장 늦은 리포트라는 보장은 없다.
+ */
+async function loadSales(periodType: SalesPeriod, load: HomeLoad): Promise<MetricState> {
+  try {
+    const page = await load(
+      sizeOnePath(reportsApiPath({ periodType, page: 0 })),
+      homeRequestInit(),
+    );
+    if (!isReportsPage(page)) return { kind: 'error' };
+    const latest = page.contents[0];
+    if (latest === undefined) return { kind: 'noReport' };
+    if (latest.periodType.code !== periodType) return { kind: 'error' };
+
+    const detail = await load(reportApiPath(latest.reportId), homeRequestInit());
+    if (!isReportDetail(detail) || detail.reportId !== latest.reportId) return { kind: 'error' };
+    const report: ReportMeta = {
+      reportId: detail.reportId,
+      startDate: detail.startDate,
+      endDate: detail.endDate,
+      generatedAt: detail.generatedAt,
+    };
+    const content = readReportContent(detail);
+    if (content === null) return { kind: 'unreadableReport', report };
+    return {
+      kind: 'sales',
+      report,
+      amounts: content.currencies.map(({ currency, totals }) => ({
+        amount: totals.netAmount,
+        currency,
+      })),
+    };
+  } catch (cause) {
+    return deniedOrError(cause);
+  }
+}
+
+/** 가장 최근에 끝난 기간이면 "어제" · "지난주", 그보다 앞이면 "최근" 으로 부른다 */
+function salesLabel(periodType: SalesPeriod, state: MetricState, today: string): string {
+  const { latestLabel, olderLabel } = SALES[periodType];
+  if (state.kind !== 'sales' && state.kind !== 'unreadableReport') return latestLabel;
+  const { endDate } = state.report;
+  const yesterday = addDays(today, -1);
+  // 리포트는 끝난 기간만 만든다 — 가장 최근에 끝난 주는 어제부터 7일 전 사이에 끝난다
+  const latest =
+    periodType === 'DAILY'
+      ? endDate === yesterday
+      : addDays(today, -7) <= endDate && endDate <= yesterday;
+  return latest ? latestLabel : olderLabel;
+}
+
+function salesMetric(periodType: SalesPeriod, state: MetricState, today: string): HomeMetric {
+  const { id, basis } = SALES[periodType];
+  const base = { id, label: salesLabel(periodType, state, today), basis };
+  switch (state.kind) {
+    case 'sales':
+    case 'unreadableReport':
+      return {
+        ...base,
+        href: reportHref(state.report.reportId),
+        linkLabel: '리포트 상세 보기',
+        state,
+      };
+    case 'forbidden':
+    case 'unauthorized':
+      return { ...base, href: null, linkLabel: '', state };
+    default:
+      return {
+        ...base,
+        href: reportsHref({ periodType, page: 0 }),
+        linkLabel: '매출 리포트 목록 보기',
+        state,
+      };
+  }
+}
+
+const withoutDenied = (href: string, state: MetricState) =>
+  state.kind === 'forbidden' || state.kind === 'unauthorized' ? null : href;
+
+/**
+ * 권한이 있는 지표만 병렬로 읽는다. 권한이 없으면 부르지 않고 `forbidden` 이다.
+ * "오늘" 은 서버 시각의 한국 날짜다 — 테스트는 `now` 를 넣는다.
+ */
+export async function loadHomeMetrics(
+  role: OperatorRole | null,
+  load: HomeLoad,
+  now: Date = new Date(),
+): Promise<HomeMetric[]> {
+  const permissions = permissionsOf(role);
+  const allowed = (pathname: string) => canAccessPath(permissions, pathname, role);
+  const forbidden: MetricState = { kind: 'forbidden' };
+  const today = seoulToday(now);
+  const todayQuery: OrderQuery = { status: null, from: today, to: today, page: 0 };
+  const visitHref = analyticsHref({ from: today, to: today });
+
+  const [orders, visits, daily, weekly] = await Promise.all([
+    allowed('/orders') ? loadTodayOrders(todayQuery, load) : forbidden,
+    allowed(ANALYTICS_HREF) ? loadVisits(today, load) : forbidden,
+    allowed(SALES_REPORTS_HREF) ? loadSales('DAILY', load) : forbidden,
+    allowed(SALES_REPORTS_HREF) ? loadSales('WEEKLY', load) : forbidden,
+  ]);
+
+  return [
+    {
+      id: 'todayOrders',
+      label: '오늘 주문',
+      basis: TODAY_BASIS,
+      href: withoutDenied(ordersHref(todayQuery), orders),
+      linkLabel: '오늘 주문 목록 보기',
+      state: orders,
+    },
+    {
+      id: 'visits',
+      label: '오늘 방문(유입)',
+      basis: VISIT_BASIS,
+      href: withoutDenied(visitHref, visits),
+      linkLabel: '방문 분석 보기',
+      state: visits,
+    },
+    salesMetric('DAILY', daily, today),
+    salesMetric('WEEKLY', weekly, today),
+  ];
+}
+
+const kstDateTime = new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Seoul',
+});
+
+/** 리포트 생성 시각(ISO) → 한국 시각. 읽을 수 없으면 원문 */
+export function formatKstDateTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : kstDateTime.format(date);
+}
+
+/** 리포트 기간. 하루면 날짜 하나 */
+export function reportPeriodText({ startDate, endDate }: ReportMeta): string {
+  return startDate === endDate ? startDate : `${startDate} ~ ${endDate}`;
+}

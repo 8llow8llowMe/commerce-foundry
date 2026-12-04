@@ -81,7 +81,7 @@ function reportLabel(value: unknown, kind: 'host' | 'utm'): string | null {
     : MASKED;
 }
 
-function normalizeSummary(value: unknown): VisitSummary | null {
+export function normalizeSummary(value: unknown): VisitSummary | null {
   if (!record(value)) return null;
   const { pageViews, visits, averageDwellSeconds, pages } = value;
   if (

@@ -19,18 +19,24 @@ export function HomeTaskCards({ tasks }: { tasks: readonly HomeTask[] }) {
   return (
     <div className="flex flex-col gap-3">
       <ul className="grid gap-3 sm:grid-cols-2">
-        {tasks.map(({ id, title, href, state }) => (
+        {tasks.map(({ id, title, description, href, unit, note, state }) => (
           <li
             key={id}
             className="flex flex-col items-start gap-2 rounded-md border border-border bg-bg p-4"
           >
-            <h3 className="text-sm font-medium">{title}</h3>
+            <div>
+              <h3 className="text-sm font-medium">{title}</h3>
+              {description && <p className="mt-1 text-xs text-muted-fg">{description}</p>}
+            </div>
             {state.kind === 'ready' ? (
               <p className="text-2xl font-semibold tabular-nums">
-                {`${formatCount.format(state.count)}${id === 'reorder' ? '개' : '건'}`}
+                {`${formatCount.format(state.count)}${unit}`}
               </p>
             ) : (
               <p className="text-sm text-muted-fg">{TASK_STATUS[state.kind]}</p>
+            )}
+            {note && state.kind !== 'forbidden' && state.kind !== 'unauthorized' && (
+              <p className="mt-auto text-xs text-muted-fg">{note}</p>
             )}
             {href && (
               <Link
