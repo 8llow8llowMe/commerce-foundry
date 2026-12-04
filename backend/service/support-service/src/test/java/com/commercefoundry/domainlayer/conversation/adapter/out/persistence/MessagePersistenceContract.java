@@ -14,6 +14,7 @@ import com.commercefoundry.ai.client.AiException;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
@@ -25,6 +26,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationHandoffEventPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAiMessageInternalFacade;
@@ -32,11 +34,11 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationWebFacade;
-import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
-import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
@@ -63,12 +65,15 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeRevision;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -85,8 +90,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @TestPropertySource(properties = "support.ai.enabled=true")
-@Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationMapperImpl.class, ConversationProcessor.class,
-    ConversationInternalFacade.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class,
+@Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
+    ConversationMapperImpl.class, ConversationProcessor.class, ConversationHandoffProcessor.class, ConversationInternalFacade.class,
+    GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class,
     GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class, MessageContentPolicy.class,
     ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, ConversationAiMessageInternalFacade.class,
     ConversationWebFacade.class, ConversationWebPresenter.class, FaqDecisionProcessor.class, ConversationFaqTurnFacade.class,
@@ -101,6 +107,7 @@ abstract class MessagePersistenceContract {
     @Autowired ConversationAiMessageInternalUseCase aiMessages;
     @Autowired ConversationMessageProcessor messageProcessor;
     @Autowired ConversationRepository repository;
+    @Autowired ConversationEventRepository eventRepository;
     @Autowired MessageRepository messageRepository;
     @Autowired ConversationRepositoryPort conversationPort;
     @Autowired GuestSessionRepository guestRepository;
@@ -112,7 +119,7 @@ abstract class MessagePersistenceContract {
     @Autowired KnowledgeProcessor knowledge;
     @Autowired KnowledgeDocumentRepository knowledgeDocuments;
     @Autowired KnowledgeRevisionRepository knowledgeRevisions;
-    @MockitoBean ConversationHandoffProcessor handoffs;
+    @MockitoBean ConversationHandoffEventPort handoffEvents;
     @MockitoBean ConversationStreamProcessor streams;
     @MockitoBean FaqDecisionPort model;
     protected TransactionTemplate tx;
@@ -121,12 +128,14 @@ abstract class MessagePersistenceContract {
     static class Config {
         @Bean SnowflakeIdGenerator messageIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock messageClock() { return mock(Clock.class); }
+        @Bean SupportStoreProperties messageStore() { return new SupportStoreProperties(false); }
     }
 
     @BeforeEach
     void clean() {
         tx = new TransactionTemplate(manager);
         tx.executeWithoutResult(status -> {
+            eventRepository.deleteAllInBatch();
             messageRepository.deleteAllInBatch();
             repository.deleteAllInBatch();
             guestRepository.deleteAllInBatch();
@@ -134,6 +143,54 @@ abstract class MessagePersistenceContract {
             knowledgeDocuments.deleteAllInBatch();
         });
         when(clock.instant()).thenReturn(NOW);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "KO, 파손 방지 소재는 무엇인가요?, 완충용 종이를 사용합니다.",
+        "EN, What packing material prevents items from being damaged?, We use cushioning paper."
+    })
+    void answersPublishedMaterialsQuestionAboutDamagePrevention(ConversationLocale locale, String question, String answer) {
+        long id = conversations.createForMember(11, locale).id();
+        var published = publishFaq(KnowledgeLocale.valueOf(locale.name()), question, answer);
+        when(model.permitsAnswer(eq(id), anyLong(), eq(question))).thenReturn(true);
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+
+        assertThat(result.faqAnswer()).isNotNull();
+        assertThat(result.faqAnswer().content()).isEqualTo(answer);
+        assertThat(result.faqAnswer().documentId()).isEqualTo(Long.toString(published.documentId()));
+        assertThat(result.faqNotice()).isNull();
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        verifyNoInteractions(handoffEvents);
+    }
+
+    @Test
+    void keepsRoutineExchangeGuidanceInAiWithTheExistingNotice() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, "교환은 어떻게 하나요?", true);
+
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).contains("상담 안내");
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        verifyNoInteractions(model, handoffEvents);
+    }
+
+    @Test
+    void handsOffDamageReportEvenWhenTheTitleMatchesAPublishedFaq() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        String question = "상품이 파손됐어요";
+        publishFaq(KnowledgeLocale.KO, question, "상담이 필요합니다.");
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).isNull();
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(eventRepository.count()).isOne();
+        assertThat(messageRepository.count()).isOne();
+        verifyNoInteractions(model);
     }
 
     @Test

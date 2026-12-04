@@ -65,6 +65,36 @@ class ConversationHandoffPostgresPersistenceTest extends ConversationHandoffPers
         assertThat(eventRepository.count()).isEqualTo(1);
     }
 
+    @Test
+    void racingAutomaticHandoffsLeaveOneTransitionAfterRetry() throws Exception {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        String retryKey = "12345678-1234-1234-1234-123456789abd";
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var holder = executor.submit(() -> tx.execute(status -> {
+                var message = web.append(conversation.id(), MEMBER, null, KEY, "상품이 파손됐어요");
+                locked.countDown();
+                await(release);
+                return message;
+            }));
+            try {
+                ready(locked, holder);
+                executor.submit(() -> failure(() -> web.append(conversation.id(), MEMBER, null, retryKey, "환불 승인 요청"),
+                    ConversationErrorCode.LOCK_UNAVAILABLE)).get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            holder.get(10, TimeUnit.SECONDS);
+        }
+
+        web.append(conversation.id(), MEMBER, null, retryKey, "환불 승인 요청");
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(messageRepository.count()).isEqualTo(2);
+        assertThat(eventRepository.count()).isEqualTo(1);
+        assertThat(outboxRepository.count()).isEqualTo(1);
+    }
+
     private static void await(CountDownLatch signal) {
         try {
             if (!signal.await(10, TimeUnit.SECONDS)) {

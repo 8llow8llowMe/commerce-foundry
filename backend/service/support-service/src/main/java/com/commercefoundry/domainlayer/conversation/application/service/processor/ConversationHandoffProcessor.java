@@ -3,12 +3,13 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationHandoffEventPort;
-import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationTransitionException;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
@@ -16,6 +17,7 @@ import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIde
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
+import java.util.Optional;
 import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -44,6 +46,20 @@ public class ConversationHandoffProcessor {
 
     public ConversationInfo requestForGuest(long id, GuestSessionIdentity guest) {
         return request(lockForGuest(id, guest), ConversationActorType.GUEST);
+    }
+
+    /** 새 고객 메시지를 저장한 트랜잭션에서만 판정한다. 이관과 알림도 같은 트랜잭션에 기록한다. */
+    public Optional<ConversationInfo> requestForInquiry(Long memberId, GuestSessionIdentity guest, MessageInfo source) {
+        if ((guest != null && !store.guestHandoff()) || !InquiryClassifier.classify(source.content()).requiresHuman()) {
+            return Optional.empty();
+        }
+        Conversation conversation = guest == null ? lockForMember(source.conversationId(), memberId)
+            : lockForGuest(source.conversationId(), guest);
+        if (conversation.status() != ConversationStatus.AI_ACTIVE || conversation.lastSeq() != source.seq()) {
+            return Optional.empty();
+        }
+        return Optional.of(apply(conversation,
+            current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, clock.instant())));
     }
 
     public ConversationInfo cancelForMember(long id, long memberId) {

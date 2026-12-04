@@ -2,6 +2,9 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +60,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -84,6 +88,7 @@ abstract class ConversationHandoffPersistenceContract {
     @Autowired ConversationEventRepository eventRepository;
     @Autowired MessageRepository messageRepository;
     @Autowired OutboxRepository outboxRepository;
+    @MockitoSpyBean ConversationHandoffEventAdapter handoffEventAdapter;
     @Autowired GuestSessionRepository guestRepository;
     @Autowired GuestSessionProcessor guests;
     @Autowired SupportStoreProperties store;
@@ -259,6 +264,77 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
         assertThat(eventRepository.count()).isZero();
         assertThat(outboxRepository.count()).isZero();
+    }
+
+    @Test
+    void onlyNewCustomerMessagesCanTriggerSystemHandoff() {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        web.append(conversation.id(), MEMBER, null, KEY, "배송은 언제 오나요?");
+        assertThat(eventRepository.count()).isZero();
+
+        String refundKey = "12345678-1234-1234-1234-123456789abd";
+        web.appendWithFaq(conversation.id(), MEMBER, null, refundKey, "환불 승인해 주세요", true);
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(conversation.id())).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.SYSTEM);
+            assertThat(event.getReason()).isEqualTo(HandoffReason.AI_DECISION);
+            assertThat(event.getToStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        });
+        assertThat(outboxRepository.findAll()).singleElement()
+            .satisfies(row -> assertThat(row.getPayload()).contains("\"requestedBy\":\"SYSTEM\"").doesNotContain("환불"));
+
+        web.cancelHandoff(conversation.id(), MEMBER, null);
+        web.appendWithFaq(conversation.id(), MEMBER, null, refundKey, "환불 승인해 주세요", true);
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+
+        setState(conversation.id(), ConversationStatus.HUMAN_ACTIVE);
+        web.append(conversation.id(), MEMBER, null, "12345678-1234-1234-1234-123456789abe", "상품이 파손됐어요");
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.HUMAN_ACTIVE);
+        assertThat(messageRepository.count()).isEqualTo(3);
+        assertThat(eventRepository.count()).isEqualTo(2);
+        assertThat(outboxRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void guestPolicySkipsAutomaticHandoffWithoutRejectingMessage() {
+        var credential = guests.issue();
+        var conversation = conversations.createForGuest(credential.token(), ConversationLocale.EN);
+
+        web.append(conversation.id(), null, credential.token(), KEY, "Wrong item received");
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(messageRepository.count()).isEqualTo(1);
+        assertThat(outboxRepository.count()).isZero();
+
+        when(store.guestHandoff()).thenReturn(true);
+        web.append(conversation.id(), null, credential.token(), "12345678-1234-1234-1234-123456789abd", "Wrong item received");
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(eventRepository.count()).isEqualTo(1);
+        assertThat(outboxRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void automaticHandoffOutboxFailureRollsBackMessageSequenceAndTransition() {
+        var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
+        String content = "상품이 파손됐어요";
+        doAnswer(call -> {
+            call.callRealMethod();
+            assertThat(outboxRepository.count()).isOne();
+            throw new IllegalStateException("synthetic outbox failure");
+        }).doCallRealMethod().when(handoffEventAdapter).handoffRequested(anyLong(), any());
+
+        assertThatThrownBy(() -> web.appendWithFaq(conversation.id(), MEMBER, null, KEY, content, true))
+            .isInstanceOf(IllegalStateException.class).hasMessage("synthetic outbox failure");
+        var after = repository.findById(conversation.id()).orElseThrow();
+        assertThat(after.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(after.getLastSeq()).isZero();
+        assertThat(messageRepository.count()).isZero();
+        assertThat(eventRepository.count()).isZero();
+        assertThat(outboxRepository.count()).isZero();
+
+        assertThat(web.appendWithFaq(conversation.id(), MEMBER, null, KEY, content, true).seq()).isOne();
+        assertThat(repository.findById(conversation.id()).orElseThrow().getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(messageRepository.count()).isOne();
+        assertThat(eventRepository.count()).isOne();
+        assertThat(outboxRepository.count()).isOne();
     }
 
     @Test
