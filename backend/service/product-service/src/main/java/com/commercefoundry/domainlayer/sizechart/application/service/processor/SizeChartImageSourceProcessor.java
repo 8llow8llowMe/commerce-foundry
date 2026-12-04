@@ -26,6 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
+import org.jsoup.Jsoup;
 import org.springframework.stereotype.Component;
 
 /**
@@ -43,11 +44,10 @@ public class SizeChartImageSourceProcessor {
     private static final int MAX_CANDIDATES = 40;
     private static final String IMAGE_PREFIX = SizeChartImageLimits.IMAGE_SOURCE_PREFIX;
     private static final String DESCRIPTION_PREFIX = SizeChartImageLimits.DESCRIPTION_SOURCE_PREFIX;
-    private static final Pattern IMG_SRC = Pattern.compile(
-        "<img\\b[^>]*?\\bsrc\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))", Pattern.CASE_INSENSITIVE);
     private static final Pattern PRODUCT_KEY = Pattern.compile("products/([1-9][0-9]{0,18})/[1-9][0-9]{0,18}\\.(?:jpg|png|webp)");
     private static final Pattern MEDIA_KEY = Pattern.compile(
         "products/media/[1-9][0-9]{0,18}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{64}\\.(?:jpg|png|webp)");
+    private static final Pattern MIGRATED_KEY = Pattern.compile("products/migrated/[0-9a-f]{64}\\.(?:jpg|png|webp)");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
     private final SizeChartImageStoragePort storage;
@@ -118,9 +118,9 @@ public class SizeChartImageSourceProcessor {
             throw failure(SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_FOUND);
         }
         List<Candidate> result = new ArrayList<>();
-        Set<String> urls = new HashSet<>();
+        Set<String> galleryUrls = new HashSet<>();
         for (ProductImage image : images == null ? List.<ProductImage>of() : images) {
-            if (image.productId() != productId || image.imageType() == ImageType.VIDEO || !urls.add(image.url())) {
+            if (image.productId() != productId || image.imageType() == ImageType.VIDEO || !galleryUrls.add(image.url())) {
                 continue;
             }
             String key = image.storageKey();
@@ -128,18 +128,23 @@ public class SizeChartImageSourceProcessor {
             result.add(new Candidate(IMAGE_PREFIX + image.id(), preview(image.url()), managed ? key : null,
                 managed ? null : SizeChartImageSourceRejection.LEGACY_IMAGE));
         }
+        Set<String> descriptionUrls = new HashSet<>();
         for (String url : descriptionImageUrls(product)) {
             if (result.size() >= MAX_CANDIDATES) {
                 break;
             }
-            if (!urls.add(url)) {
+            if (!descriptionUrls.add(url)) {
                 continue;
             }
             Optional<String> key = storage.managedKeyOf(url);
+            boolean migrated = key.filter(value -> MIGRATED_KEY.matcher(value).matches()).isPresent();
+            if (!migrated && galleryUrls.contains(url)) {
+                continue;
+            }
             String id = DESCRIPTION_PREFIX + sha256(url.getBytes(StandardCharsets.UTF_8)).substring(0, 32);
             if (key.isEmpty()) {
                 result.add(new Candidate(id, null, null, SizeChartImageSourceRejection.EXTERNAL_IMAGE));
-            } else if (MEDIA_KEY.matcher(key.get()).matches() || PRODUCT_KEY.matcher(key.get()).matches() && ownedBy(key.get(), productId)) {
+            } else if (migrated || MEDIA_KEY.matcher(key.get()).matches() || ownedBy(key.get(), productId)) {
                 result.add(new Candidate(id, url, key.get(), null));
             } else if (PRODUCT_KEY.matcher(key.get()).matches()) {
                 result.add(new Candidate(id, url, null, SizeChartImageSourceRejection.OTHER_PRODUCT_IMAGE));
@@ -161,17 +166,13 @@ public class SizeChartImageSourceProcessor {
 
     /** 본문 국문 · 영문의 {@code <img src>} 주소. 주소를 따라가지 않는다. */
     private static List<String> descriptionImageUrls(Product product) {
-        List<String> urls = new ArrayList<>();
-        Stream.of(product.descriptionHtml(), product.descriptionHtmlEn()).filter(html -> html != null && !html.isBlank()).forEach(html -> {
-            Matcher matcher = IMG_SRC.matcher(html);
-            while (matcher.find() && urls.size() < MAX_CANDIDATES) {
-                String src = Stream.of(matcher.group(1), matcher.group(2), matcher.group(3)).filter(v -> v != null).findFirst().orElse("").strip();
-                if (!src.isEmpty() && src.length() <= 2048) {
-                    urls.add(src);
-                }
-            }
-        });
-        return urls;
+        return Stream.of(product.descriptionHtml(), product.descriptionHtmlEn())
+            .filter(html -> html != null && !html.isBlank())
+            .flatMap(html -> Jsoup.parseBodyFragment(html).selectStream("img[src]"))
+            .map(image -> image.attr("src").strip())
+            .filter(src -> !src.isEmpty() && src.length() <= 2048)
+            .limit(MAX_CANDIDATES)
+            .toList();
     }
 
     private static SizeChartImageObjectQueryResult.Found found(SizeChartImageObjectQueryResult result, SizeChartDraftTransportErrorCode changed) {

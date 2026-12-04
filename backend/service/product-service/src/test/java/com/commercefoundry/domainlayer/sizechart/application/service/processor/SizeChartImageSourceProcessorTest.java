@@ -35,6 +35,7 @@ class SizeChartImageSourceProcessorTest {
     private static final String BASE = "https://cdn.example.com/";
     private static final String GALLERY_KEY = "products/700/4611686018427387905.png";
     private static final String MEDIA_KEY = "products/media/40/11111111-1111-4111-8111-111111111111/" + "d".repeat(64) + ".jpg";
+    private static final String MIGRATED_KEY = "products/migrated/" + "a".repeat(64) + ".png";
     private static final String OTHER_KEY = "products/701/4611686018427387906.png";
     private static final String EXTERNAL = "https://shop.example.org/size.jpg";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
@@ -72,6 +73,43 @@ class SizeChartImageSourceProcessorTest {
         assertThat(sources.get(4).rejection()).isEqualTo(SizeChartImageSourceRejection.OTHER_PRODUCT_IMAGE);
         // 미리보기는 우리 공개 주소만 싣는다. 외부 주소는 응답에 다시 싣지 않는다.
         assertThat(sources.toString()).doesNotContain("shop.example.org", "legacy.example.org");
+        verify(storage, never()).read(anyString(), anyInt());
+    }
+
+    @Test
+    void migratedBodySourceRemainsEligibleWhenALegacyGalleryRowUsesTheSameUrl() {
+        String migratedUrl = BASE + MIGRATED_KEY;
+        var imported = product("<img src='" + migratedUrl + "'>", "<img src='" + migratedUrl + "'>");
+        var legacy = new ProductImage(1, PRODUCT_ID, ImageType.GALLERY, migratedUrl, null, null, null, 0, null);
+
+        var sources = processor.sources(PRODUCT_ID, imported, List.of(legacy));
+
+        assertThat(sources).extracting(SizeChartImageSourceInfo::eligible).containsExactly(false, true);
+        assertThat(sources.getFirst().rejection()).isEqualTo(SizeChartImageSourceRejection.LEGACY_IMAGE);
+        assertThat(sources.getLast().sourceId()).matches("DESC-[0-9a-f]{32}");
+        assertThat(sources.getLast().previewUrl()).isEqualTo(migratedUrl);
+        failure(() -> processor.inspect(PRODUCT_ID, product, List.of(legacy), sources.getLast().sourceId()),
+            SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_FOUND);
+        verify(storage, never()).read(anyString(), anyInt());
+    }
+
+    @Test
+    void onlyActualBodySrcAndExactManagedMigrationKeyCanBeEligible() {
+        String migratedUrl = BASE + MIGRATED_KEY;
+        String externalCopy = "https://shop.example.org/" + MIGRATED_KEY;
+        String malformedKey = "products/migrated/" + "A".repeat(64) + ".png";
+        String unsupportedExtension = "products/migrated/" + "a".repeat(64) + ".gif";
+        var imported = product("<!-- <img src='" + migratedUrl + "'> --><img data-src='" + migratedUrl + "'>"
+            + "<img data-src='" + migratedUrl + "' src='" + externalCopy + "'>"
+            + "<img src='" + BASE + malformedKey + "'><img src='" + BASE + unsupportedExtension + "'>");
+
+        var sources = processor.sources(PRODUCT_ID, imported, List.of());
+
+        assertThat(sources).extracting(SizeChartImageSourceInfo::rejection).containsExactly(
+            SizeChartImageSourceRejection.EXTERNAL_IMAGE, SizeChartImageSourceRejection.LEGACY_IMAGE, SizeChartImageSourceRejection.LEGACY_IMAGE);
+        assertThat(sources.getFirst().previewUrl()).isNull();
+        failure(() -> processor.inspect(PRODUCT_ID, imported, List.of(), sources.getFirst().sourceId()),
+            SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE);
         verify(storage, never()).read(anyString(), anyInt());
     }
 
@@ -145,7 +183,11 @@ class SizeChartImageSourceProcessorTest {
     }
 
     private static Product product(String html) {
+        return product(html, null);
+    }
+
+    private static Product product(String html, String htmlEn) {
         return new Product(PRODUCT_ID, 1L, "상품", null, html, SaleStatus.ON_SALE, true, Money.of(39000, CurrencyCode.KRW), null, null,
-            false, null, null, false, null, 0L, null, null);
+            false, null, null, false, null, 0L, null, null, null, null, htmlEn);
     }
 }
