@@ -87,6 +87,9 @@ public class PaymentCancelVoidProcessor {
         if (amount.isGreaterThan(retained)) {
             return unconfirmed(payment, claimId, Reason.RETAINED_SHORT, retained, sealed);
         }
+        if (!payment.supportsPgRetentionInquiry()) {
+            return unconfirmed(payment, claimId, Reason.PG_CHECK_UNSUPPORTED, retained, sealed);
+        }
         return new Candidate(payment, claimId, amount, existing == null ? null : existing.status(), ledger, reason);
     }
 

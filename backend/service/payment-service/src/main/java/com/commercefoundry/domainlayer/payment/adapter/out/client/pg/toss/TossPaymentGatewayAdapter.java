@@ -11,8 +11,6 @@ import com.commercefoundry.domainlayer.payment.application.port.out.query.PgCanc
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PgCancellationQueryResult;
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PgRetentionQueryResult;
 import com.commercefoundry.domainlayer.payment.domain.model.Payment;
-import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
-import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.global.properties.TossPaymentsProperties;
 import java.util.Objects;
@@ -58,7 +56,7 @@ public class TossPaymentGatewayAdapter implements PaymentGatewayPort {
     @Override
     public PgRetentionQueryResult inquireRetention(Payment payment, Money expectedBalance) {
         Objects.requireNonNull(payment, "payment");
-        if (payment.paymentKey() == null || payment.method() == PaymentMethod.VIRTUAL_ACCOUNT || payment.amount().currency() != CurrencyCode.KRW) {
+        if (!payment.supportsPgRetentionInquiry()) {
             return PgRetentionQueryResult.unsupported();
         }
         if (expectedBalance == null || expectedBalance.currency() != payment.amount().currency() || expectedBalance.isGreaterThan(payment.amount())) {
