@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobCont
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportAdminResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.presenter.SalesReportAdminPresenter;
@@ -81,13 +82,14 @@ public class SalesReportAdminFacade implements SalesReportAdminUseCase {
             return List.of();
         }
         try {
-            List<String> lines = jobs.findSucceededSystemResultJson(SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(jobId))
-                .map(json -> summaries.readResult(jobId, report.reportId(), json))
+            List<String> lines = jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(jobId))
+                .map(result -> summaries.readResult(jobId, report.reportId(), result.resultJson()))
                 .orElseGet(List::of);
             if (!summaries.matchesSnapshot(lines, report.definitionVersion(), report.result())) {
                 return List.of();
             }
-            return jobs.findSucceededResultJson(jobId, SalesReportJobProcessor.TYPE)
+            return jobs.findSucceededResult(jobId, SalesReportJobProcessor.TYPE)
+                .map(JobSucceededResult::resultJson)
                 .flatMap(store::parseJobResultReportId)
                 .filter(parentReportId -> parentReportId == report.reportId())
                 .map(parentReportId -> lines)

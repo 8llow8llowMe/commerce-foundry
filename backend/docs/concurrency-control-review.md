@@ -38,7 +38,7 @@ DB 내부의 쓰기 잠금을 사용하므로, 이 개선을 DB 락이 전혀 �
 | payment `payment` / `PaymentRepositoryAdapter` | 승인·재조회 등의 상태 확정 merge + 버전 검사 | 유지. PG 호출을 DB 트랜잭션 안에 넣지 않고 UNKNOWN과 재조회로 복구하는 경계를 보존한다 | #14/#15, PR #444/#505 |
 | delivery `shipment` / `ShipmentRepositoryPort` | 송장 상태 저장 버전 검사, 주문당 유니크 키, 상태 이력 | 유지. 주문 출고·배송 완료 반영 대기와 재시도까지 포함한 전이다 | #18, PR #465/#481 |
 | delivery `shipping_policy` / `ShippingPolicyRepository` | 정책 버전 검사와 자식 요율·지역 교체, 버전 조건 UPDATE | 유지. 전체 정책 교체의 오래된 편집 거절과 이력 원자성을 보존한다 | #69 |
-| operations `job` / `JobRepository`, `JobClaimProcessor`, `JobLeaseProcessor` | claim·완료·회수 버전 검사, heartbeat·취소 요청은 소유권 조건 UPDATE | 유지. lease를 회수한 뒤 이전 워커의 저장을 막는 시도·소유권 검사를 없애면 안 된다 | #212/#304, PR #501 |
+| operations `job` / `JobRepository`, `JobClaimProcessor`, `JobLeaseProcessor`, `JobRegistrationProcessor#registerOnceAfterSuccess` | claim·완료·회수 버전 검사, heartbeat·취소 요청은 소유권 조건 UPDATE. 성공 후속 작업은 확정 부모 행 비관적 잠금(NOWAIT) 뒤 종료 포함 멱등 키 확인 후 1회 등록 | 유지. lease를 회수한 뒤 이전 워커의 저장을 막는 시도·소유권 검사를 없애면 안 된다. 후속 등록 경합은 기다리지 않고 실패하며 같은 부모의 재전달로만 다시 시도된다 | #212/#304/#220, PR #501 |
 | operations `job_result_file` / `JobResultFileEntity` | 파일 저장·만료 상태 변경 버전 검사 | 유지. 오브젝트 I/O 실패와 DB 만료 상태의 복구 흐름까지 함께 판단한다. PR #507과 수정 범위를 분리한다 | #212 |
 | operations `ai_usage_month` / `AiUsageMonthRepository` | 월 한도 예약·정산·경고 표시는 조건부 UPDATE, 호환 버전 증가 | 유지. 이미 원장과 함께 DB 트랜잭션으로 한도를 보호한다 | #215/#435, PR #403/#453 |
 | operations `notification` / `NotificationAdminProcessor`, `NotificationRepository` | 기존 단건 merge, 전체 읽음 조건 UPDATE | **개선**. 단건도 ID·수신자·미읽음 조건 UPDATE로 통일. 승자의 시각 재조회. 버전 필드는 혼합 배포 호환용으로 남긴다 | #213, PR #336/#339, #510 |

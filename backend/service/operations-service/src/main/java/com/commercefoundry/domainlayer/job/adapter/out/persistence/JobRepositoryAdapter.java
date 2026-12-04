@@ -12,11 +12,8 @@ import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.persistence.util.ConstraintViolations;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +36,6 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
 
     private final JobRepository jobRepository;
     private final JobMapper jobMapper;
-    private final EntityManager entityManager;
 
     @Override
     public Optional<Job> findById(long jobId) {
@@ -48,9 +44,7 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
 
     @Override
     public Optional<Job> findByIdForUpdate(long jobId) {
-        return Optional.ofNullable(entityManager.find(
-            JobEntity.class, jobId, LockModeType.PESSIMISTIC_WRITE, Map.of("jakarta.persistence.lock.timeout", 0)
-        )).map(jobMapper::toDomain);
+        return jobRepository.findByIdForUpdate(jobId).map(jobMapper::toDomain);
     }
 
     /** 권한으로 허용된 종류와 요청자 범위를 DB에서 함께 거른다. */
@@ -79,19 +73,7 @@ public class JobRepositoryAdapter implements JobRepositoryPort {
 
     @Override
     public Optional<String> findSucceededSystemResultJson(String type, String dedupKey) {
-        return entityManager.createQuery("""
-            select j.resultJson from JobEntity j
-            where j.type = :type and j.dedupKey = :dedupKey and j.status = :status
-                and j.requestedByMemberId is null and j.resultJson is not null
-            order by j.id desc
-            """, String.class)
-            .setParameter("type", type)
-            .setParameter("dedupKey", dedupKey)
-            .setParameter("status", JobStatus.SUCCEEDED)
-            .setMaxResults(1)
-            .getResultList()
-            .stream()
-            .findFirst();
+        return jobRepository.findSystemResultJson(type, dedupKey, JobStatus.SUCCEEDED, Limit.of(1)).stream().findFirst();
     }
 
     /** 요청 시각은 행의 생성 시각(감사 칸)이다 — 도메인 {@code Job} 에는 없다. */

@@ -3,6 +3,8 @@ package com.commercefoundry.domainlayer.job.adapter.out.persistence.repository;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
 import com.commercefoundry.domainlayer.job.application.port.out.query.ExpiredJobLeaseQueryResult;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.QueryHint;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -11,8 +13,10 @@ import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
 
 /**
  * 백그라운드 작업. 상태를 바꾸는 JPQL 을 두지 않는다 — 도메인 전이 뒤 {@code saveAndFlush}(merge, {@code @Version} 검사)로만 바꾼다.
@@ -43,6 +47,21 @@ public interface JobRepository extends JpaRepository<JobEntity, Long> {
 
     @Query("select j.resultJson from JobEntity j where j.id = :jobId and j.type = :type and j.status = :status")
     Optional<String> findResultJson(long jobId, String type, JobStatus status);
+
+    /** 쓰기 잠금 — 기다리지 않는다(PostgreSQL {@code NOWAIT}, 경합이면 SQLSTATE 55P03). 잠금은 호출자 트랜잭션 종료까지 유지된다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "0"))
+    @Query("select j from JobEntity j where j.id = :jobId")
+    Optional<JobEntity> findByIdForUpdate(long jobId);
+
+    /** 같은 종류 · 멱등 키의 시스템 작업 중 결과가 있는 확정 성공 — 아이디 내림차순. {@code idx_job_type_dedup_key}. */
+    @Query("""
+        select j.resultJson from JobEntity j
+        where j.type = :type and j.dedupKey = :dedupKey and j.status = :status
+            and j.requestedByMemberId is null and j.resultJson is not null
+        order by j.id desc
+        """)
+    List<String> findSystemResultJson(String type, String dedupKey, JobStatus status, Limit limit);
 
     /** lease 가 만료된 RUNNING(워커가 죽었다)의 첫 배치 — {@code idx_job_status_lease_expires_at}. 오래 만료된 것부터. */
     @Query("""
