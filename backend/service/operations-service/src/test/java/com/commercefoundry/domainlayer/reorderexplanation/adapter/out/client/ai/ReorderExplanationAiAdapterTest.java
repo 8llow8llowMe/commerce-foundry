@@ -15,6 +15,7 @@ import com.commercefoundry.ai.client.AiStructuredResult;
 import com.commercefoundry.ai.client.AiUsage;
 import com.commercefoundry.domainlayer.reorderexplanation.adapter.out.client.ai.ReorderExplanationAiAdapter.Explanation;
 import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand.Uncertainty;
+import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.BudgetExceeded;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.Facts;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.NotSent;
 import java.time.Duration;
@@ -75,8 +76,21 @@ class ReorderExplanationAiAdapterTest {
         verify(aiClient).completeSingleDispatch(any(), eq(Explanation.class), any(), any());
     }
 
+    @Test
+    void signalsBudgetExhaustionWithoutProviderDetails() {
+        when(aiClient.completeSingleDispatch(any(), eq(Explanation.class), any(), any()))
+            .thenThrow(new AiException(Reason.BUDGET_EXCEEDED, "reorder-explanation", null, "SENTINEL"));
+
+        assertThatThrownBy(() -> adapter.generate(FACTS))
+            .isExactlyInstanceOf(BudgetExceeded.class)
+            .hasMessage(null)
+            .hasNoCause();
+        verify(aiClient).completeSingleDispatch(any(), eq(Explanation.class), any(), any());
+        verifyNoMoreInteractions(aiClient);
+    }
+
     @ParameterizedTest
-    @EnumSource(value = Reason.class, names = {"BUSY", "METERING_FAILED"}, mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = Reason.class, names = {"BUSY", "METERING_FAILED", "BUDGET_EXCEEDED"}, mode = EnumSource.Mode.EXCLUDE)
     void allOtherFailuresAreTerminalAndDoNotExposeVendorDetails(Reason reason) {
         when(aiClient.completeSingleDispatch(any(), eq(Explanation.class), any(), any()))
             .thenThrow(new AiException(reason, "reorder-explanation", 503, "SENTINEL"));

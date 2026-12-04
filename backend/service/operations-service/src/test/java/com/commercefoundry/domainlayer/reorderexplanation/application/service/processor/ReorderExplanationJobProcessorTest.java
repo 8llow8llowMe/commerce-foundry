@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand.Facts;
 import com.commercefoundry.domainlayer.reorderexplanation.application.command.PrepareReorderExplanationInputCommand.Uncertainty;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort;
+import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.BudgetExceeded;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.NotSent;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationSnapshotPort;
 import com.commercefoundry.domainlayer.reorderexplanation.application.service.ReorderExplanationExecutionFacade;
@@ -137,6 +138,17 @@ class ReorderExplanationJobProcessorTest {
 
         assertFailure("SEND_UNKNOWN", false);
         verify(provider).generate(any());
+    }
+
+    @Test
+    void exhaustedBudgetStopsTheJobWithTheFixedNoticeAndDoesNotSendAgain() {
+        when(provider.generate(any())).thenThrow(new BudgetExceeded());
+
+        assertFailure("BUDGET_EXCEEDED", false);
+        assertThat(handler.failureNotice("REORDER_EXPLANATION_BUDGET_EXCEEDED"))
+            .isEqualTo("AI 사용량 한도에 도달해 재주문 설명을 만들지 못했습니다.");
+        verify(provider).generate(any());
+        verify(state, times(0)).complete(any(), anyLong(), any(), any());
     }
 
     @Test

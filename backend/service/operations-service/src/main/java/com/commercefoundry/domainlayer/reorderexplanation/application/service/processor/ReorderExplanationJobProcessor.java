@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort;
+import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.BudgetExceeded;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.Facts;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationProviderPort.NotSent;
 import com.commercefoundry.domainlayer.reorderexplanation.application.port.out.ReorderExplanationSnapshotPort;
@@ -21,11 +22,11 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import lombok.RequiredArgsConstructor;
 
-/** 실행 경계 검증용 핸들러. 등록·외부 adapter를 준비할 때까지 Spring 빈으로 올리지 않는다. */
+/** 재주문 추천 세대를 확인하고 설명을 저장하는 전용 작업 핸들러. */
 @RequiredArgsConstructor
 public class ReorderExplanationJobProcessor implements JobHandler {
 
-    private static final JobHandlerOptions OPTIONS = new JobHandlerOptions(Duration.ofMinutes(2), 2, Duration.ofSeconds(75), 1);
+    private static final JobHandlerOptions OPTIONS = new JobHandlerOptions(null, 2, Duration.ofSeconds(75), 1);
 
     private final ReorderExplanationExecutionFacade state;
     private final ReorderExplanationSnapshotPort snapshots;
@@ -111,6 +112,8 @@ public class ReorderExplanationJobProcessor implements JobHandler {
             return provider.generate(facts);
         } catch (NotSent | JobCancelledException definite) {
             throw definite;
+        } catch (BudgetExceeded budgetExceeded) {
+            throw ReorderExplanationJobFailure.BUDGET_EXCEEDED.failure();
         } catch (RuntimeException maybeSent) {
             throw ReorderExplanationJobFailure.SEND_UNKNOWN.failure();
         }
