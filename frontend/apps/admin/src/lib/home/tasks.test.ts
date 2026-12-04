@@ -6,6 +6,7 @@ const PAID = '/api/v1/admin/orders?status=PAID&page=0&size=1';
 const PREPARING = '/api/v1/admin/orders?status=PREPARING&page=0&size=1';
 const HANDOFF = '/api/v1/admin/support/conversations?status=WAITING_AGENT&page=0&size=1';
 const REORDER = '/api/v1/admin/stocks/reorder-suggestions?status=REORDER_NOW&page=0&size=1';
+const LOW_STOCK = '/api/v1/admin/stocks/low?page=0&size=1';
 const calculatedAt = '2026-11-29T10:00:00.123456Z';
 const page = (totalElements: number) => ({
   totalElements,
@@ -23,7 +24,8 @@ describe('loadHomeTasks', () => {
       .mockReturnValueOnce(first)
       .mockResolvedValueOnce(page(0))
       .mockResolvedValueOnce(page(21))
-      .mockResolvedValueOnce({ calculatedAt, stale: false, suggestions: page(9) });
+      .mockResolvedValueOnce({ calculatedAt, stale: false, suggestions: page(9) })
+      .mockResolvedValueOnce(page(4));
     const pending = loadHomeTasks('MANAGER', load);
 
     const options = expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) });
@@ -32,6 +34,7 @@ describe('loadHomeTasks', () => {
       [PREPARING, options],
       [HANDOFF, options],
       [REORDER, options],
+      [LOW_STOCK, options],
     ]);
 
     resolveFirst(page(35));
@@ -49,6 +52,7 @@ describe('loadHomeTasks', () => {
         href: '/stocks/reorder-suggestions?status=REORDER_NOW',
         state: { kind: 'ready', count: 9 },
       },
+      { id: 'lowStock', href: null, state: { kind: 'ready', count: 4 } },
     ]);
     expect(JSON.stringify(results)).not.toContain('목록 내용을 홈에 보내지 않는다');
   });
@@ -59,6 +63,41 @@ describe('loadHomeTasks', () => {
 
     expect(load.mock.calls.map(([path]) => path)).toEqual([PAID, PREPARING, HANDOFF]);
     expect(results[3]).toMatchObject({ id: 'reorder', href: null, state: { kind: 'forbidden' } });
+    expect(results[4]).toMatchObject({ id: 'lowStock', href: null, state: { kind: 'forbidden' } });
+  });
+
+  it('품절 임박은 재고 조회 권한이 있는 역할만 부르고, 목록 화면이 없어 링크 대신 안내를 둔다', async () => {
+    const load = vi.fn(async (path: string) =>
+      path === REORDER ? { calculatedAt, stale: false, suggestions: page(2) } : page(7),
+    );
+    const results = await loadHomeTasks('MANAGER', load);
+
+    expect(load).toHaveBeenCalledWith(LOW_STOCK, expect.anything());
+    expect(results[4]).toEqual({
+      id: 'lowStock',
+      title: '품절 임박 SKU',
+      description: expect.stringContaining('기준 수량'),
+      unit: '개',
+      note: expect.stringContaining('목록 화면은 아직 없습니다'),
+      href: null,
+      state: { kind: 'ready', count: 7 },
+    });
+    expect(results[3]).toMatchObject({ title: '지금 주문이 필요한 SKU', unit: '개' });
+    expect(results[0]).toMatchObject({ unit: '건', description: null, note: null });
+  });
+
+  it.each([
+    { cause: new ApiError('unauthorized', 401, null, null), kind: 'unauthorized' },
+    { cause: new ApiError('forbidden', 403, null, null), kind: 'forbidden' },
+    { cause: new DOMException('timed out', 'TimeoutError'), kind: 'error' },
+  ])('품절 임박 조회 실패를 다른 카드와 따로 구분한다 ($kind)', async ({ cause, kind }) => {
+    const load = vi.fn(async (path: string) => {
+      if (path === LOW_STOCK) throw cause;
+      return path === REORDER ? { calculatedAt, stale: false, suggestions: page(2) } : page(1);
+    });
+    const results = await loadHomeTasks('OWNER', load);
+    expect(results[4]?.state).toEqual({ kind });
+    expect(results[3]?.state).toEqual({ kind: 'ready', count: 2 });
   });
 
   it('권한 힌트를 알 수 없을 때는 서버 응답을 쓰며 각 조회의 실패를 분리한다', async () => {
@@ -67,14 +106,16 @@ describe('loadHomeTasks', () => {
       .mockRejectedValueOnce(new ApiError('unauthorized', 401, null, null))
       .mockRejectedValueOnce(new ApiError('forbidden', 403, null, null))
       .mockRejectedValueOnce(new Error('read failed'))
-      .mockResolvedValueOnce({ calculatedAt, stale: false, suggestions: page(0) });
+      .mockResolvedValueOnce({ calculatedAt, stale: false, suggestions: page(0) })
+      .mockResolvedValueOnce({ contents: [] });
 
     const results = await loadHomeTasks(null, load);
-    expect(load).toHaveBeenCalledTimes(4);
+    expect(load).toHaveBeenCalledTimes(5);
     expect(results[0]).toMatchObject({ href: null, state: { kind: 'unauthorized' } });
     expect(results[1]).toMatchObject({ href: null, state: { kind: 'forbidden' } });
     expect(results[2]).toMatchObject({ state: { kind: 'error' } });
     expect(results[3]).toMatchObject({ state: { kind: 'ready', count: 0 } });
+    expect(results[4]).toMatchObject({ state: { kind: 'error' } });
   });
 
   it.each([

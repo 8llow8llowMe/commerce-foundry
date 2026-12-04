@@ -1,0 +1,345 @@
+import { ApiError } from '@cf/api-client';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  SALES_REPORT_ID,
+  SALES_REPORT_META,
+  salesReportResult,
+} from '@/lib/sales-report/test-fixtures';
+import { formatKstDateTime, loadHomeMetrics, reportPeriodText, type HomeMetric } from './metrics';
+
+// 2026-12-02 12:00 KST
+const NOW = new Date('2026-12-02T03:00:00Z');
+const ORDERS =
+  '/api/v1/admin/orders?from=2026-12-01T15%3A00%3A00Z&to=2026-12-02T15%3A00%3A00Z&page=0&size=1';
+const VISITS = '/api/v1/admin/analytics/summary?from=2026-12-02&to=2026-12-02';
+const DAILY_LIST = '/api/v1/admin/reports/sales?periodType=DAILY&page=0&size=1';
+const WEEKLY_LIST = '/api/v1/admin/reports/sales?periodType=WEEKLY&page=0&size=1';
+const DAILY_ID = '4611686018427387910';
+const DAILY_DETAIL = `/api/v1/admin/reports/sales/${DAILY_ID}`;
+const WEEKLY_DETAIL = `/api/v1/admin/reports/sales/${SALES_REPORT_ID}`;
+
+const summary = (pageViews: number, visits: number) => ({
+  pageViews,
+  visits,
+  averageDwellSeconds: null,
+  pages: [],
+});
+
+const dailyMeta = {
+  ...SALES_REPORT_META,
+  reportId: DAILY_ID,
+  periodType: { code: 'DAILY', name: '일간', description: '' },
+  startDate: '2026-12-01',
+  endDate: '2026-12-01',
+  generatedAt: '2026-12-01T16:05:00Z',
+};
+const dailyResult = () => ({
+  ...salesReportResult(),
+  periodType: 'DAILY',
+  startDate: '2026-12-01',
+  endDate: '2026-12-01',
+  previousStartDate: '2026-11-30',
+  previousEndDate: '2026-11-30',
+});
+const weeklyMeta = { ...SALES_REPORT_META, startDate: '2026-11-24', endDate: '2026-11-30' };
+const weeklyResult = () => ({
+  ...salesReportResult(),
+  startDate: '2026-11-24',
+  endDate: '2026-11-30',
+  previousStartDate: '2026-11-17',
+  previousEndDate: '2026-11-23',
+});
+const listOf = (...contents: unknown[]) => ({
+  contents,
+  page: 0,
+  size: 1,
+  totalElements: contents.length,
+  totalPages: contents.length,
+});
+
+type Routes = Record<string, unknown>;
+
+function loader(routes: Routes) {
+  return vi.fn(async (path: string, _init: RequestInit) => {
+    if (!(path in routes)) throw new Error(`unexpected ${path}`);
+    const value = routes[path];
+    if (value instanceof Error) throw value;
+    return value;
+  });
+}
+
+const okRoutes = (): Routes => ({
+  [ORDERS]: { totalElements: 12, contents: [{ orderName: '목록 내용' }] },
+  [VISITS]: summary(1_200, 340),
+  [DAILY_LIST]: listOf(dailyMeta),
+  [DAILY_DETAIL]: { ...dailyMeta, notices: [], result: dailyResult() },
+  [WEEKLY_LIST]: listOf(weeklyMeta),
+  [WEEKLY_DETAIL]: { ...weeklyMeta, notices: [], result: weeklyResult() },
+});
+
+const byId = (metrics: HomeMetric[], id: HomeMetric['id']) =>
+  metrics.find((metric) => metric.id === id)!;
+
+describe('loadHomeMetrics', () => {
+  it('오늘(KST) 주문 · 방문과 최근 저장 리포트의 통화별 순매출을 캐시 없이 병렬로 읽는다', async () => {
+    const load = loader(okRoutes());
+    const metrics = await loadHomeMetrics('OWNER', load, NOW);
+
+    const options = expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) });
+    expect(load.mock.calls.map(([path]) => path).sort()).toEqual(
+      [ORDERS, VISITS, DAILY_LIST, DAILY_DETAIL, WEEKLY_LIST, WEEKLY_DETAIL].sort(),
+    );
+    for (const [, init] of load.mock.calls) expect(init).toEqual(options);
+
+    expect(metrics.map(({ id }) => id)).toEqual([
+      'todayOrders',
+      'visits',
+      'dailySales',
+      'weeklySales',
+    ]);
+    expect(byId(metrics, 'todayOrders')).toMatchObject({
+      href: '/orders?from=2026-12-02&to=2026-12-02',
+      state: { kind: 'orders', count: 12 },
+    });
+    expect(byId(metrics, 'visits')).toMatchObject({
+      href: '/analytics?from=2026-12-02&to=2026-12-02',
+      state: { kind: 'visits', visits: 340, pageViews: 1_200 },
+    });
+    expect(byId(metrics, 'dailySales')).toEqual({
+      id: 'dailySales',
+      label: '어제 매출',
+      basis: '저장된 일간 리포트의 순매출',
+      href: `/reports/sales/${DAILY_ID}`,
+      linkLabel: '리포트 상세 보기',
+      state: {
+        kind: 'sales',
+        report: {
+          reportId: DAILY_ID,
+          startDate: '2026-12-01',
+          endDate: '2026-12-01',
+          generatedAt: '2026-12-01T16:05:00Z',
+        },
+        amounts: [
+          { amount: 9000, currency: 'KRW' },
+          { amount: -125, currency: 'USD' },
+        ],
+      },
+    });
+    expect(byId(metrics, 'weeklySales')).toMatchObject({
+      label: '지난주 매출',
+      href: `/reports/sales/${SALES_REPORT_ID}`,
+    });
+    expect(JSON.stringify(metrics)).not.toContain('목록 내용');
+  });
+
+  it.each([
+    {
+      now: '2026-12-01T14:59:59Z',
+      today: '2026-12-01',
+      from: '2026-11-30T15',
+      to: '2026-12-01T15',
+    },
+    {
+      now: '2026-12-01T15:00:00Z',
+      today: '2026-12-02',
+      from: '2026-12-01T15',
+      to: '2026-12-02T15',
+    },
+  ])(
+    '오늘은 서버 시각의 한국 날짜다 — UTC 15시가 날짜 경계 ($now)',
+    async ({ now, today, from, to }) => {
+      const load = vi.fn(async () => ({ totalElements: 0 }));
+      await loadHomeMetrics('STAFF', load, new Date(now));
+      expect(load).toHaveBeenCalledTimes(1);
+      const [path] = load.mock.calls[0] as unknown as [string];
+      const params = new URLSearchParams(path.split('?')[1]);
+      expect(params.get('from')).toBe(`${from}:00:00Z`);
+      expect(params.get('to')).toBe(`${to}:00:00Z`);
+      expect(params.get('status')).toBeNull();
+      expect(params.get('size')).toBe('1');
+
+      const metrics = await loadHomeMetrics('STAFF', load, new Date(now));
+      expect(byId(metrics, 'todayOrders').href).toBe(`/orders?from=${today}&to=${today}`);
+    },
+  );
+
+  it('권한이 없는 지표는 부르지 않고 링크 없이 권한 없음으로 둔다', async () => {
+    const staff = loader(okRoutes());
+    const staffMetrics = await loadHomeMetrics('STAFF', staff, NOW);
+    expect(staff.mock.calls.map(([path]) => path)).toEqual([ORDERS]);
+    for (const id of ['visits', 'dailySales', 'weeklySales'] as const) {
+      expect(byId(staffMetrics, id)).toMatchObject({ href: null, state: { kind: 'forbidden' } });
+    }
+
+    // MANAGER 는 REPORT_READ 가 있지만 방문 분석은 ADMIN · OWNER 만이다
+    const manager = loader(okRoutes());
+    const managerMetrics = await loadHomeMetrics('MANAGER', manager, NOW);
+    expect(manager.mock.calls.map(([path]) => path)).not.toContain(VISITS);
+    expect(byId(managerMetrics, 'visits').state).toEqual({ kind: 'forbidden' });
+    expect(byId(managerMetrics, 'dailySales').state.kind).toBe('sales');
+  });
+
+  it('역할을 모르면 모두 부르고 401 · 403 · 그 밖의 실패를 지표마다 나눈다', async () => {
+    const load = loader({
+      ...okRoutes(),
+      [ORDERS]: new ApiError('unauthorized', 401, null, null),
+      [VISITS]: new ApiError('forbidden', 403, null, null),
+      [DAILY_LIST]: new DOMException('timed out', 'TimeoutError'),
+      [WEEKLY_DETAIL]: new ApiError('notFound', 404, null, null),
+    });
+    const metrics = await loadHomeMetrics(null, load, NOW);
+    expect(byId(metrics, 'todayOrders')).toMatchObject({
+      href: null,
+      state: { kind: 'unauthorized' },
+    });
+    expect(byId(metrics, 'visits')).toMatchObject({ href: null, state: { kind: 'forbidden' } });
+    expect(byId(metrics, 'dailySales')).toMatchObject({
+      label: '어제 매출',
+      href: '/reports/sales?periodType=DAILY',
+      state: { kind: 'error' },
+    });
+    expect(byId(metrics, 'weeklySales').state).toEqual({ kind: 'error' });
+  });
+
+  it.each([null, {}, { totalElements: '3' }, { totalElements: -1 }, { totalElements: 1.5 }])(
+    '주문 건수를 읽을 수 없으면 0 이 아니라 오류다 (%o)',
+    async (response) => {
+      const metrics = await loadHomeMetrics(
+        'OWNER',
+        loader({ ...okRoutes(), [ORDERS]: response }),
+        NOW,
+      );
+      expect(byId(metrics, 'todayOrders').state).toEqual({ kind: 'error' });
+    },
+  );
+
+  it('방문 요약이 모양과 다르면 오류, 화면 조회가 하나도 없으면 집계 없음, 유입 0 은 숫자 0 이다', async () => {
+    const cases = [
+      {
+        response: { pageViews: '1', visits: 0, averageDwellSeconds: null, pages: [] },
+        kind: 'error',
+      },
+      { response: summary(0, 0), kind: 'noVisits' },
+    ];
+    for (const { response, kind } of cases) {
+      const metrics = await loadHomeMetrics(
+        'OWNER',
+        loader({ ...okRoutes(), [VISITS]: response }),
+        NOW,
+      );
+      expect(byId(metrics, 'visits').state).toEqual({ kind });
+    }
+    const metrics = await loadHomeMetrics(
+      'OWNER',
+      loader({ ...okRoutes(), [VISITS]: summary(5, 0) }),
+      NOW,
+    );
+    expect(byId(metrics, 'visits').state).toEqual({ kind: 'visits', visits: 0, pageViews: 5 });
+  });
+
+  it('저장된 리포트가 없으면 상세를 부르지 않고 리포트 목록으로 보낸다', async () => {
+    const load = loader({ ...okRoutes(), [DAILY_LIST]: listOf(), [WEEKLY_LIST]: listOf() });
+    const metrics = await loadHomeMetrics('OWNER', load, NOW);
+    expect(load.mock.calls.map(([path]) => path)).not.toContain(DAILY_DETAIL);
+    expect(byId(metrics, 'dailySales')).toMatchObject({
+      label: '어제 매출',
+      href: '/reports/sales?periodType=DAILY',
+      linkLabel: '매출 리포트 목록 보기',
+      state: { kind: 'noReport' },
+    });
+    expect(byId(metrics, 'weeklySales')).toMatchObject({
+      label: '지난주 매출',
+      href: '/reports/sales?periodType=WEEKLY',
+      state: { kind: 'noReport' },
+    });
+  });
+
+  it('리포트 목록 · 상세 모양이 틀리면 오류, 결과만 읽을 수 없으면 상세 링크를 둔다', async () => {
+    const broken = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [DAILY_LIST]: {
+          contents: [{ reportId: 'x' }],
+          page: 0,
+          size: 1,
+          totalElements: 1,
+          totalPages: 1,
+        },
+        [WEEKLY_DETAIL]: { ...weeklyMeta, reportId: DAILY_ID, notices: [], result: weeklyResult() },
+      }),
+      NOW,
+    );
+    expect(byId(broken, 'dailySales').state).toEqual({ kind: 'error' });
+    expect(byId(broken, 'weeklySales').state).toEqual({ kind: 'error' });
+
+    const unreadable = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [DAILY_DETAIL]: { ...dailyMeta, definitionVersion: 'v2', notices: [], result: {} },
+      }),
+      NOW,
+    );
+    expect(byId(unreadable, 'dailySales')).toMatchObject({
+      href: `/reports/sales/${DAILY_ID}`,
+      state: { kind: 'unreadableReport', report: { reportId: DAILY_ID } },
+    });
+  });
+
+  it('리포트에 있는 통화만 서버 금액 그대로 두고, 통화가 없으면 빈 목록이다', async () => {
+    const onlyUsd = { ...dailyResult(), currencies: dailyResult().currencies.slice(1) };
+    const empty = { ...weeklyResult(), currencies: [] };
+    const metrics = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [DAILY_DETAIL]: { ...dailyMeta, notices: [], result: onlyUsd },
+        [WEEKLY_DETAIL]: { ...weeklyMeta, notices: [], result: empty },
+      }),
+      NOW,
+    );
+    expect(byId(metrics, 'dailySales').state).toMatchObject({
+      amounts: [{ amount: -125, currency: 'USD' }],
+    });
+    expect(byId(metrics, 'weeklySales').state).toMatchObject({ kind: 'sales', amounts: [] });
+  });
+
+  it('가장 최근에 끝난 기간이 아닌 리포트는 "최근" 으로 부른다', async () => {
+    const olderDaily = { ...dailyMeta, startDate: '2026-11-28', endDate: '2026-11-28' };
+    const olderDailyResult = {
+      ...dailyResult(),
+      startDate: '2026-11-28',
+      endDate: '2026-11-28',
+      previousStartDate: '2026-11-27',
+      previousEndDate: '2026-11-27',
+    };
+    const metrics = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [DAILY_LIST]: listOf(olderDaily),
+        [DAILY_DETAIL]: { ...olderDaily, notices: [], result: olderDailyResult },
+        [WEEKLY_LIST]: listOf(SALES_REPORT_META),
+        [WEEKLY_DETAIL]: { ...SALES_REPORT_META, notices: [], result: salesReportResult() },
+      }),
+      NOW,
+    );
+    expect(byId(metrics, 'dailySales').label).toBe('최근 일간 매출');
+    expect(byId(metrics, 'weeklySales').label).toBe('최근 주간 매출');
+  });
+});
+
+describe('표시 도우미', () => {
+  it('생성 시각은 한국 시간으로, 기간은 하루면 날짜 하나로 보인다', () => {
+    expect(formatKstDateTime('2026-12-01T16:05:00Z')).toContain('2026. 12. 2.');
+    expect(formatKstDateTime('not-a-date')).toBe('not-a-date');
+    const report = { reportId: DAILY_ID, generatedAt: '' };
+    expect(reportPeriodText({ ...report, startDate: '2026-12-01', endDate: '2026-12-01' })).toBe(
+      '2026-12-01',
+    );
+    expect(reportPeriodText({ ...report, startDate: '2026-11-24', endDate: '2026-11-30' })).toBe(
+      '2026-11-24 ~ 2026-11-30',
+    );
+  });
+});
