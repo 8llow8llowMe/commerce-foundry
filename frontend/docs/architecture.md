@@ -1587,6 +1587,8 @@ operations-service `/api/v1/admin/store/brand-assets`(계약 정본 `backend/doc
 - **방문 요약·유입** — 같은 기간의 `GET .../summary`, `GET .../referrers`, `GET .../utm` 을 BFF 에서 각각 캐시 없이 읽는다. 유입 수는 첫 페이지 조회 수다.
   체류 표본이 없는 평균은 대시, 서버가 보낸 0초는 그대로 표시한다. 출처가 null 인 유입은 직접 유입, `*` 는 기타, 누락 UTM 은 대시로 표시한다.
   출처·UTM 은 일반 텍스트로 표시하며 형식이 맞지 않거나 이메일·전화번호·IP 형태인 값은 가린다. 실패한 절만 다시 읽으며, 권한 오류는 화면을 기존 권한 안내로 전환한다.
+  유입 경로와 UTM 표는 현재 기간에 서버가 반환한 최대 20개 행에서만 각각 검색한다. 표시용 값만 검색하며 검색어는 서버나 주소에 보내지 않는다.
+  검색 일치 행 없음, 집계 없음, 조회 실패를 구분하고 기간 변경 시 검색어를 초기화한다.
 - **시험** — 계산은 `lib/analytics/*.test.ts`, 정적 렌더는 `ProductRanking` · `DailyViewsChart` 테스트, 요청 순서 · 선택 · 이름 캐시 · 기간 검사 · 키보드 · 터치는
   jsdom 연결부 시험 `components/analytics/analytics-wiring.test.tsx` 다.
 - **도움말** — `lib/tour/tours.ts` 에서 기간 선택, 상품 순위와 일별 추이, 체류 시간, 유입 경로와 UTM 해석을 안내한다.
