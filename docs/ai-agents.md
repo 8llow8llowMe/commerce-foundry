@@ -95,6 +95,14 @@ Cursor는 Claude 호환 경로도 탐색하므로 같은 이름의 항목이 함
 - 하위 역할은 재위임·커밋·푸시·이슈·PR을 수행하지 않는다. 메인 세션이 요청 범위 안에서 처리한다.
 - 메인 세션이 범위·계획·최종 결과를 판단하고 실제 검증 결과를 확인한다. 하위 역할의 통과 보고만으로 완료 처리하지 않는다.
 
+## Claude 리뷰어 병렬 호출 실측
+
+2026-12-04 Windows의 Claude Code `2.1.336`에서 격리 작업 폴더를 사용했다. `--agents`로 `be-security-reviewer`, `be-hexagonal-reviewer`, `reviewer` 세 역할에 `sonnet`을 지정했다. 각 역할에 파일이나 서비스에 접근하지 않는 합성 검토 과제를 전달했다.
+
+`--print --output-format stream-json --verbose --include-partial-messages --no-session-persistence --strict-mcp-config --tools Agent`로 실행했다. 스트림에서 한 assistant 메시지에 속하는 세 `Agent` 호출 모두 `run_in_background=true`였고, 호출별로 첫 완료 알림 전에 `task_started`가 세 번 기록됐다. 세 작업 모두 `task_notification`의 상태 `completed`로 끝났으며 CLI는 종료 코드 0을 반환했다.
+
+이 기록은 현재 CLI에서 동일 메시지의 세 리뷰 호출이 동시에 진행된 것을 검증한다. 원격 코드 리뷰와 정확한 실행 구간 측정은 별도 검증 대상이다.
+
 ## Codex 병렬 호출 실측
 
 2026-11-27 Windows의 Codex CLI `0.172.0`에서 읽기 전용 보안·계층 리뷰어를 같은 턴에 연달아 호출했다. 결과를 기다리기 전 두 역할이 동시에 `running`으로 표시됐다. 각 리뷰어가 공통 UTC 시계로 기록한 구간은 다음과 같다.
