@@ -19,6 +19,7 @@ import {
 } from '@/lib/support';
 import { isSupportAccessError, startSupportRealtime } from '@/lib/support-realtime';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
+import { SUPPORT_OPEN_EVENT } from './SupportEntry';
 import { SupportMessages, SupportStatus } from './SupportMessages';
 
 type Thread = {
@@ -225,13 +226,26 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   }
 
   function show() {
-    dialog.current?.showModal();
+    const node = dialog.current;
+    if (!node || node.open) return;
+    node.showModal();
     // 보관된 상세를 먼저 그리지 않고 현재 세션으로 소유 검사를 다시 거친다.
     updateThread(null);
     setSuspended(false);
     setConnection('connecting');
     open();
   }
+
+  const openFromCustomerCare = useEffectEvent((event: Event) => {
+    if (!dialog.current) return;
+    event.preventDefault();
+    show();
+  });
+  useEffect(() => {
+    const open = (event: Event) => openFromCustomerCare(event);
+    window.addEventListener(SUPPORT_OPEN_EVENT, open);
+    return () => window.removeEventListener(SUPPORT_OPEN_EVENT, open);
+  }, []);
 
   function onClose() {
     if (dialog.current?.open) return;
