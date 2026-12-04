@@ -199,6 +199,11 @@ class SettlementCollectProcessorTest {
         }
 
         @Override
+        public List<SettlementDay> findBySoldDates(Collection<LocalDate> soldDates, CurrencyCode currency) {
+            return rows.values().stream().filter(day -> soldDates.contains(day.soldDate()) && day.currency() == currency).toList();
+        }
+
+        @Override
         public SettlementDay save(SettlementDay day) {
             SettlementDay saved = new SettlementDay(day.id(), day.soldDate(), day.status(), day.itemCount(), day.pgAmountTotal(), day.feeTotal(),
                 day.payOutTotal(), day.currency(), day.mismatchCount(), day.collectedAt(), day.reconciledAt(), day.runId(), day.runStartedAt(),

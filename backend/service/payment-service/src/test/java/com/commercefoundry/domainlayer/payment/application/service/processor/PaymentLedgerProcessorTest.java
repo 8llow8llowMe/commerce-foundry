@@ -18,7 +18,7 @@ import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/** 정산 대사용 원장 조회 (#219) — 결제키 · 승인 범위 합집합, 취소 원장 합계, 질의 횟수. */
+/** 정산 대사용 원장 조회 (#219) · 결제별 수수료용 아이디 묶음 조회 (#362) — 결제키 · 승인 범위 합집합, 취소 원장 합계, 질의 횟수. */
 class PaymentLedgerProcessorTest {
 
     static final Instant FROM = Instant.parse("2026-11-19T15:00:00Z");
@@ -110,6 +110,41 @@ class PaymentLedgerProcessorTest {
             .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    @DisplayName("결제 아이디 묶음 (#362) — 있는 결제만 취소 원장 합계(PG 취소 누계)와 묶고, 취소는 찾은 결제 아이디로 한 번만 읽는다")
+    void findsByPaymentIdsWithCancelLedger() {
+        Payment canceled = done(9_000_000_001L, "tgen_ledger_proc_0001");
+        Payment untouched = done(9_000_000_002L, "tgen_ledger_proc_0002");
+        FakePort port = new FakePort(List.of(canceled, untouched), List.of(), List.of(
+            new PaymentCancel(11L, canceled.id(), krw(9_000), PaymentCancel.Status.SUCCEEDED),
+            new PaymentCancel(12L, canceled.id(), krw(1_000), PaymentCancel.Status.OFF_PG_REFUNDED),
+            new PaymentCancel(13L, canceled.id(), krw(500), PaymentCancel.Status.PENDING)));
+
+        List<PaymentLedgerEntry> entries = new PaymentLedgerProcessor(port).findByPaymentIds(List.of(untouched.id(), canceled.id(), 9_000_000_999L));
+
+        assertThat(entries).extracting(entry -> entry.payment().id()).containsExactlyInAnyOrder(canceled.id(), untouched.id());
+        PaymentLedgerEntry first = entries.stream().filter(entry -> entry.payment().id() == canceled.id()).findFirst().orElseThrow();
+        assertThat(first.cancelLedger().pgCanceled()).isEqualTo(krw(9_000));
+        assertThat(first.pgCancelPending()).isTrue();
+        assertThat(entries.stream().filter(entry -> entry.payment().id() == untouched.id()).findFirst().orElseThrow().pgCancelPending()).isFalse();
+        assertThat(port.idQueries).isEqualTo(1);
+        assertThat(port.cancelQueries).isEqualTo(1);
+        assertThat(port.requestedCancelIds).containsExactlyInAnyOrder(canceled.id(), untouched.id());
+    }
+
+    @Test
+    @DisplayName("결제 아이디 묶음 (#362) — 빈 목록이면 질의하지 않고, 찾은 결제가 없으면 취소를 읽지 않는다")
+    void findByPaymentIdsSkipsFollowUpQueries() {
+        FakePort port = new FakePort(List.of(), List.of(), List.of());
+        PaymentLedgerProcessor processor = new PaymentLedgerProcessor(port);
+
+        assertThat(processor.findByPaymentIds(List.of())).isEmpty();
+        assertThat(port.idQueries).isZero();
+        assertThat(processor.findByPaymentIds(List.of(9_000_000_999L))).isEmpty();
+        assertThat(port.idQueries).isEqualTo(1);
+        assertThat(port.cancelQueries).isZero();
+    }
+
     static Money krw(long amount) {
         return Money.of(amount, CurrencyCode.KRW);
     }
@@ -127,6 +162,7 @@ class PaymentLedgerProcessorTest {
         final List<PaymentCancel> cancels;
         final List<Long> requestedCancelIds = new ArrayList<>();
         int keyQueries;
+        int idQueries;
         int cancelQueries;
 
         FakePort(List<Payment> byKeys, List<Payment> byRange, List<PaymentCancel> cancels) {
@@ -139,6 +175,13 @@ class PaymentLedgerProcessorTest {
         public List<Payment> findByPaymentKeys(Collection<String> paymentKeys) {
             keyQueries++;
             return byKeys.stream().filter(payment -> paymentKeys.contains(payment.paymentKey())).toList();
+        }
+
+        /** 결제키 조회 목록에 있는 결제를 아이디로 찾는다. */
+        @Override
+        public List<Payment> findByIds(Collection<Long> paymentIds) {
+            idQueries++;
+            return byKeys.stream().filter(payment -> paymentIds.contains(payment.id())).toList();
         }
 
         @Override

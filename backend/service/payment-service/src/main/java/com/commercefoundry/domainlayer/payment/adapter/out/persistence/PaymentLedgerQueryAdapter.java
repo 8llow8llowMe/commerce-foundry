@@ -36,6 +36,11 @@ public class PaymentLedgerQueryAdapter implements PaymentLedgerQueryPort {
     }
 
     @Override
+    public List<Payment> findByIds(Collection<Long> paymentIds) {
+        return chunked(List.copyOf(paymentIds), chunk -> paymentRepository.findAllById(chunk).stream().map(paymentMapper::toDomain).toList());
+    }
+
+    @Override
     public List<Payment> findApprovedBetween(Instant from, Instant to, CurrencyCode currency) {
         return paymentRepository.findApprovedBetween(from, to, currency).stream().map(paymentMapper::toDomain).toList();
     }

@@ -124,6 +124,13 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   `Cache-Control: no-store`, 응답 `{soldDate, itemCount, pgAmountTotal(§2-3, 음수 가능), mismatchCount, newMismatchCount, autoClearedCount, graceDeferredCount,
   approvalUncollectedCount, netZeroSkippedCount, staleDeletedCount, status(metadata)}` 에 결제키 · 식별자는 없다. 호출자 read timeout 은 서버 최악 처리 시간(약 13분)
   이상 · 리스(15분) 이하로 둔다(산식은 `payment-guide.md` §10). 규칙은 `payment-guide.md` §10. FE 직접 영향은 없다.
+- 결제별 PG 수수료(벌크): payment-service `GET /internal/v1/settlements/payment-fees?ids=` (#362 PR-A). 허용 호출자는 operations-service 하나다(공헌이익 리포트 #362 C2).
+  키는 결제 아이디(payment.id)이고 위 표 규칙 그대로다(원문 100개 · 중복은 첫 등장 순서로 한 번 · **없는 아이디는 뺀다** · 요청 순서). `Cache-Control: no-store`.
+  검증 코드 `SETTLEMENT_118`(빈 목록) · `119`(100개 초과) · `120`(양수 아님 · 빈 원소) · `PAYMENT_198`(숫자 아님) · `PAYMENT_199`(파라미터 없음).
+  응답 `{settlementEnabled, items:[{paymentId(문자열), feeStatus(metadata — CONFIRMED · PROVISIONAL · UNAVAILABLE), feeAmount(§2-3, 음수 가능) | null}]}` —
+  정산 기능 플래그 `payment.settlement.enabled` 가 꺼져 있으면 정산 표를 읽지 않고 `settlementEnabled=false` · 빈 `items` 다(수수료 0 이 아니라 모름).
+  있는 결제는 정산 거래가 없어도 `UNAVAILABLE` · `feeAmount=null` 로 한 항목이다. 결제키 · PG 주문번호 · 거래키 · 회원 정보 · 정산 금액 원문은 없다.
+  순수수료 · 확정 판정 표는 `payment-guide.md` §10 "결제별 수수료 조회". FE 직접 영향은 없다.
 - 주문 매출 집계: order-service `GET /internal/v1/orders/sales-summary?from=&to=` (#220). 허용 호출자는 operations-service다.
   결제 승인 시각 UTC `[from, to)`, 양의 기간 · 최대 31일(정확히 31일 허용), `Cache-Control: no-store`다. `{from, to, definitionVersion("v1"),
   groups:[{shippingScope, paidOrderCount, itemsAmount · shippingFeeAmount · grossAmount · refundedAmount · netAmount:{amount, currency},

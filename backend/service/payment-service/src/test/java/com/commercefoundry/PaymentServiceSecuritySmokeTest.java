@@ -2,6 +2,7 @@ package com.commercefoundry;
 
 import static com.commercefoundry.security.support.SecurityEnvelopeAssertions.assertEnvelope;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -20,11 +21,26 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
  * 애노테이션은 {@link PaymentServiceApplicationTests} 와 같아 컨텍스트를 같이 쓴다.
  *
  * <p>정산 대사(#219) 케이스는 실제 빈 구성(Facade · Processor)과 실제 서비스 토큰으로 본다. test 프로파일은 기능 플래그가 꺼져 있어(기본값) 허용 호출자는 도메인까지 닿아
- * 409 {@code SETTLEMENT_001} 이고, PG · DB 에 닿지 않는다.
+ * 409 {@code SETTLEMENT_001} 이고, PG · DB 에 닿지 않는다. 결제별 수수료 조회(#362)도 같은 이유로 200 · {@code settlementEnabled=false} · 빈 목록이다.
  */
 class PaymentServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
 
     private static final String SETTLEMENT_RECONCILE_PATH = "/internal/v1/settlements/reconcile";
+    private static final String SETTLEMENT_PAYMENT_FEES_PATH = "/internal/v1/settlements/payment-fees";
+
+    @Test
+    @DisplayName("결제별 수수료 — operations-service 는 통과하고 플래그 OFF(기본)라 200 · settlementEnabled=false, order-service 는 403, 토큰 없음은 401 이다 (#362)")
+    void paymentFeesReachOperationsOnlyAndReportDisabledSettlement() throws Exception {
+        MockHttpServletResponse operations = perform(get(SETTLEMENT_PAYMENT_FEES_PATH).param("ids", "1,2")
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("operations-service", serviceId())));
+
+        assertThat(operations.getStatus()).isEqualTo(200);
+        assertThat(operations.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        assertThat(operations.getContentAsString()).contains("\"settlementEnabled\":false").contains("\"items\":[]");
+        assertEnvelope(perform(get(SETTLEMENT_PAYMENT_FEES_PATH).param("ids", "1")
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("order-service", serviceId()))), SecurityErrorCode.FORBIDDEN);
+        assertEnvelope(perform(get(SETTLEMENT_PAYMENT_FEES_PATH).param("ids", "1")), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+    }
 
     private MockHttpServletResponse reconcile(String authorization, String body) throws Exception {
         MockHttpServletRequestBuilder request = post(SETTLEMENT_RECONCILE_PATH).contentType(MediaType.APPLICATION_JSON).content(body);

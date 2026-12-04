@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.settlement.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.PgSettlementItemEntity;
 import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.entity.SettlementMismatchEntity;
@@ -179,6 +180,24 @@ abstract class SettlementPersistenceContract {
 
         assertThat(dayPort.lockBySoldDateAndCurrency(SOLD_DATE, CurrencyCode.KRW).orElseThrow().id()).isEqualTo(12L);
         assertThat(dayPort.lockBySoldDateAndCurrency(SOLD_DATE, CurrencyCode.USD).orElseThrow().id()).isEqualTo(13L);
+    }
+
+    @Test
+    @DisplayName("매출일 목록 조회(#362 결제별 수수료) — 잠그지 않고 그 통화의 있는 매출일만 상태와 함께 읽는다, 빈 목록이면 빈 결과")
+    void daysBySoldDatesFilterByCurrencyWithoutLock() {
+        SettlementDay claimed = dayPort.save(SettlementDay.claimed(14L, SOLD_DATE, CurrencyCode.KRW, RUN, NOW));
+        dayPort.save(dayPort.save(claimed.collected(RUN, summary(1, 129_000), NOW.plusSeconds(5))).reconcile(RUN, 0, NOW.plusSeconds(6)));
+        dayPort.save(SettlementDay.claimed(15L, SOLD_DATE.plusDays(1), CurrencyCode.KRW, OTHER_RUN, NOW));
+        dayPort.save(SettlementDay.claimed(16L, SOLD_DATE.plusDays(2), CurrencyCode.USD, OTHER_RUN, NOW));
+        em.flush();
+        em.clear();
+
+        List<SettlementDay> days = dayPort.findBySoldDates(List.of(SOLD_DATE, SOLD_DATE.plusDays(1), SOLD_DATE.plusDays(2), SOLD_DATE.plusDays(5)),
+            CurrencyCode.KRW);
+
+        assertThat(days).extracting(SettlementDay::id, SettlementDay::status).containsExactlyInAnyOrder(
+            tuple(14L, SettlementDayStatus.RECONCILED), tuple(15L, SettlementDayStatus.COLLECTING));
+        assertThat(dayPort.findBySoldDates(List.of(), CurrencyCode.KRW)).isEmpty();
     }
 
     @Test

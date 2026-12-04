@@ -16,6 +16,9 @@ public interface PaymentLedgerQueryPort {
     /** 결제키가 목록에 있는 결제 시도. 결제키는 유니크({@code uk_payment_payment_key})라 키마다 많아야 하나다. 빈 목록이면 질의하지 않는다. */
     List<Payment> findByPaymentKeys(Collection<String> paymentKeys);
 
+    /** 결제 아이디가 목록에 있는 결제 시도 (#362 결제별 수수료 조회). 없는 아이디는 빠지고 순서는 보장하지 않는다. 빈 목록이면 질의하지 않는다. */
+    List<Payment> findByIds(Collection<Long> paymentIds);
+
     /** PG 승인 시각이 {@code [from, to)} 이고 결제 통화가 {@code currency} 인 결제 시도. 승인 시각은 승인된 상태에만 있다({@code ck_payment_approved_fields}). */
     List<Payment> findApprovedBetween(Instant from, Instant to, CurrencyCode currency);
 

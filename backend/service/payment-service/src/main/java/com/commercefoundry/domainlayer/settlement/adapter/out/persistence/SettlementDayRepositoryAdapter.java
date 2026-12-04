@@ -9,6 +9,8 @@ import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDay;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -35,6 +37,13 @@ public class SettlementDayRepositoryAdapter implements SettlementDayRepositoryPo
         } catch (PessimisticLockingFailureException exception) {
             throw new SettlementException(SettlementErrorCode.RECONCILE_CONFLICT);
         }
+    }
+
+    @Override
+    public List<SettlementDay> findBySoldDates(Collection<LocalDate> soldDates, CurrencyCode currency) {
+        return InClauseChunks.query(soldDates, chunk -> repository.findAllBySoldDateInAndCurrency(chunk, currency)).stream()
+            .map(SettlementDayEntity::toDomain)
+            .toList();
     }
 
     @Override

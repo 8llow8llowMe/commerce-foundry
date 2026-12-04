@@ -19,8 +19,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 정산 대사(#219, {@code payment-guide.md} §10)가 읽는 원장 — 결제 시도와 그 취소 원장 합계({@link PaymentCancelLedger}). 다른 컨텍스트(settlement)의 Facade 만 부른다
- * ({@code architecture-guide.md} §3 컨텍스트 간 의존 규칙). 읽기 전용이고 결제 상태를 바꾸지 않는다.
+ * 정산 대사(#219, {@code payment-guide.md} §10) · 결제별 수수료 조회(#362)가 읽는 원장 — 결제 시도와 그 취소 원장 합계({@link PaymentCancelLedger}).
+ * 다른 컨텍스트(settlement)의 Facade 만 부른다 ({@code architecture-guide.md} §3 컨텍스트 간 의존 규칙). 읽기 전용이고 결제 상태를 바꾸지 않는다.
  */
 @Component
 @RequiredArgsConstructor
@@ -53,6 +53,27 @@ public class PaymentLedgerProcessor {
         return payments.values().stream().map(payment -> toEntry(payment, cancelsByPayment.getOrDefault(payment.id(), List.of()))).toList();
     }
 
+    /**
+     * 결제 아이디 묶음의 원장 — 결제별 수수료 조회(#362)가 결제와 그 PG 취소 누계를 읽는다. 없는 아이디는 빠지고 순서는 보장하지 않는다(호출자가 요청 순서로 맞춘다).
+     * 질의는 결제 IN 절 · 취소 IN 절 각 한 번(목록이 길면 조각마다)이고, 결제가 하나도 없으면 취소를 조회하지 않는다. 통화로 거르지 않는다.
+     * 전파는 {@link #findForSettlement} 와 같다 — 호출자 트랜잭션이 있으면 참여한다.
+     *
+     * @throws IllegalArgumentException 취소 원장 행의 통화가 결제 통화와 다를 때 — 데이터 오류라 조용히 넘기지 않는다({@link PaymentCancelLedger#of})
+     */
+    @Transactional(readOnly = true)
+    public List<PaymentLedgerEntry> findByPaymentIds(Collection<Long> paymentIds) {
+        if (paymentIds.isEmpty()) {
+            return List.of();
+        }
+        List<Payment> payments = ledgerQueryPort.findByIds(paymentIds);
+        if (payments.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, List<PaymentCancel>> cancelsByPayment = ledgerQueryPort.findCancelsByPaymentIds(payments.stream().map(Payment::id).toList()).stream()
+            .collect(Collectors.groupingBy(PaymentCancel::paymentId));
+        return payments.stream().map(payment -> toEntry(payment, cancelsByPayment.getOrDefault(payment.id(), List.of()))).toList();
+    }
+
     private static PaymentLedgerEntry toEntry(Payment payment, List<PaymentCancel> cancels) {
         Instant lastPgCancelAt = cancels.stream()
             .filter(cancel -> cancel.status().reducesPgBalance())
@@ -60,6 +81,7 @@ public class PaymentLedgerProcessor {
             .filter(Objects::nonNull)
             .max(Comparator.naturalOrder())
             .orElse(null);
-        return new PaymentLedgerEntry(payment, PaymentCancelLedger.of(cancels, payment.amount().currency()), lastPgCancelAt);
+        boolean pgCancelPending = cancels.stream().anyMatch(cancel -> cancel.status() == PaymentCancel.Status.PENDING);
+        return new PaymentLedgerEntry(payment, PaymentCancelLedger.of(cancels, payment.amount().currency()), lastPgCancelAt, pgCancelPending);
     }
 }

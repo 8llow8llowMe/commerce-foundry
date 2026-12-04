@@ -16,7 +16,7 @@ import java.util.Objects;
  * @param paidOutDate 지급(정산) 예정일. 없으면 null
  * @param method 결제수단. 없으면 null
  * @param amount 거래 금액 — 승인 양수, 취소 음수 (최소 화폐 단위)
- * @param feeAmount 수수료 합계 — PG 수수료 항목 공급가의 합. 저장 · 합계만 하고 판정에 쓰지 않는다
+ * @param feeAmount 수수료 합계 — PG 수수료 항목 공급가의 합. 대사 판정에는 쓰지 않고, 결제별 수수료 조회(#362)의 원천이다
  * @param payOutAmount 지급 금액. 저장 · 합계만 하고 판정에 쓰지 않는다
  * @param currency 통화
  * @param canceled 취소 거래인가
