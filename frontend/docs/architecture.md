@@ -1586,7 +1586,8 @@ operations-service `/api/v1/admin/store/brand-assets`(계약 정본 `backend/doc
   출처·UTM 은 일반 텍스트로 표시하며 형식이 맞지 않거나 이메일·전화번호·IP 형태인 값은 가린다. 실패한 절만 다시 읽으며, 권한 오류는 화면을 기존 권한 안내로 전환한다.
 - **시험** — 계산은 `lib/analytics/*.test.ts`, 정적 렌더는 `ProductRanking` · `DailyViewsChart` 테스트, 요청 순서 · 선택 · 이름 캐시 · 기간 검사 · 키보드 · 터치는
   jsdom 연결부 시험 `components/analytics/analytics-wiring.test.tsx` 다.
-- 도움말은 `lib/tour/tours.ts` 에 있고 투어는 아직 없다(서버 안내 허용 목록에 없다).
+- **도움말** — `lib/tour/tours.ts` 에서 기간 선택, 상품 순위와 일별 추이, 체류 시간, 유입 경로와 UTM 해석을 안내한다.
+  계정별 온보딩 투어 `analytics-v1` 은 `operations.onboarding.guides` 의 `analytics` 버전 1 등록과 API 계약 문서 갱신이 필요하다.
 
 ## 10. 메인 전시 (#59 · BE #63)
 
