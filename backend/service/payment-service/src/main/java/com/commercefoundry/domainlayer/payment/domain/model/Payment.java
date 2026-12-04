@@ -87,6 +87,13 @@ public record Payment(
 
     private static final int MASKED_PAYMENT_KEY_PREFIX_LENGTH = 8;
 
+    /** 결제 정보만으로 판정하는 PG 잔액 대조 지원 여부. 실제 환불 여부는 별도 증거로 확인한다. */
+    public boolean supportsPgRetentionInquiry() {
+        return switch (gateway) {
+            case TOSS -> paymentKey != null && method != PaymentMethod.VIRTUAL_ACCOUNT && amount.currency() == CurrencyCode.KRW;
+        };
+    }
+
     public Payment {
         Objects.requireNonNull(pgOrderId, "pgOrderId");
         Objects.requireNonNull(gateway, "gateway");

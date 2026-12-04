@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelVoidResponse;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.presenter.PaymentInternalPresenter;
@@ -26,7 +27,9 @@ import com.commercefoundry.domainlayer.payment.application.service.processor.Pay
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentCancelVoidProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentGatewayProcessor;
 import com.commercefoundry.domainlayer.payment.domain.model.Payment;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentApproval;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.global.config.PaymentServiceFeaturesConfig;
 import com.commercefoundry.global.properties.PaymentCancelVoidProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
@@ -39,6 +42,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -89,6 +94,40 @@ abstract class PaymentCancelVoidContract {
 
     void pgMatches() {
         given(gateway.inquireRetention(any(), any())).willAnswer(call -> PgRetentionQueryResult.matched(call.getArgument(1)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "NONE, PG_CHECK_UNSUPPORTED, false",
+        "PENDING, CLAIM_REFUND_PENDING, false",
+        "REJECTED, PG_CHECK_UNSUPPORTED, true",
+        "VOIDED, PG_CHECK_UNSUPPORTED, true"
+    })
+    void unsupportedRetentionKeepsPaymentAndClaimLedgerOnSameKeyReplay(String state, String reason, boolean sealed) {
+        Payment virtualAccount = inProgress()
+            .approve(new PaymentApproval(PAYMENT_KEY, PaymentMethod.VIRTUAL_ACCOUNT, null, APPROVED_AT, "DONE", krw(129_000), null));
+        save(virtualAccount);
+        long claimId = 42;
+        if (state.equals("VOIDED")) {
+            cancellations.insertVoided(PaymentCancel.voided(claimId, PAYMENT_ID, krw(10_000)));
+        } else if (!state.equals("NONE")) {
+            jdbc.update("""
+                insert into payment.payment_cancel (claim_id, payment_id, amount, currency, status, created_at, updated_at)
+                values (?, ?, 10000, 'KRW', ?, '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z')
+                """, claimId, PAYMENT_ID, state);
+        }
+
+        var paymentBefore = jdbc.queryForMap("select * from payment.payment where id = ?", PAYMENT_ID);
+        var ledgerBefore = jdbc.queryForList("select * from payment.payment_cancel where payment_id = ?", PAYMENT_ID);
+        PaymentCancelVoidResponse first = callVoid(claimId);
+
+        assertThat(first.outcome()).isEqualTo("UNCONFIRMED");
+        assertThat(first.reason()).isEqualTo(reason);
+        assertThat(first.sealed()).isEqualTo(sealed);
+        assertThat(callVoid(claimId)).isEqualTo(first);
+        assertThat(jdbc.queryForMap("select * from payment.payment where id = ?", PAYMENT_ID)).isEqualTo(paymentBefore);
+        assertThat(jdbc.queryForList("select * from payment.payment_cancel where payment_id = ?", PAYMENT_ID)).isEqualTo(ledgerBefore);
+        verifyNoInteractions(gateway);
     }
 
     @Test
