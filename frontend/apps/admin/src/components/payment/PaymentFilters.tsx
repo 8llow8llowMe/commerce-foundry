@@ -80,7 +80,7 @@ export function PaymentFilters({ query }: { query: PaymentQuery }) {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
           <div className="flex min-w-0 flex-col gap-1 sm:w-44">
             <label htmlFor={`${id}-status`} className="text-sm font-medium">
-              결제 상태
+              결제 상태 · 환불 이력
             </label>
             <select
               id={`${id}-status`}

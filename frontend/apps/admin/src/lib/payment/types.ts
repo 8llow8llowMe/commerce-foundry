@@ -10,7 +10,7 @@ export const ADMIN_PAYMENTS_PATH = '/api/v1/admin/payments';
 
 /**
  * 서버 `PaymentAdminStatusFilter` — 목록 조건에만 쓴다.
- * `REFUND_FAILED` 는 서버가 아직 받지 않아(400 `PAYMENT_198`) 넣지 않는다.
+ * `REFUND_FAILED`와 `EXTERNAL_REFUNDED`는 결제 원장 이력 조건이다. 응답의 결제 상태는 실제 상태를 유지한다.
  */
 export const PAYMENT_STATUSES = [
   'READY',
@@ -23,11 +23,13 @@ export const PAYMENT_STATUSES = [
   'PARTIAL_CANCELED',
   'CANCELED',
   'WAITING_FOR_DEPOSIT',
+  'REFUND_FAILED',
+  'EXTERNAL_REFUNDED',
 ] as const;
 
 export type PaymentStatusCode = (typeof PAYMENT_STATUSES)[number];
 
-/** 조건 고르기용 이름 — 서버 `PaymentStatus` displayName 과 같다. 응답에 온 상태는 응답의 `name` 을 그대로 보인다 */
+/** 목록 조건의 이름. 결제 행에는 응답의 상태 이름을 그대로 표시한다. */
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatusCode, string> = {
   READY: '결제 대기',
   IN_PROGRESS: '결제 승인 중',
@@ -39,6 +41,8 @@ export const PAYMENT_STATUS_LABELS: Record<PaymentStatusCode, string> = {
   PARTIAL_CANCELED: '부분 취소',
   CANCELED: '결제 취소',
   WAITING_FOR_DEPOSIT: '입금 대기',
+  REFUND_FAILED: '취소거절 이력',
+  EXTERNAL_REFUNDED: '외부 환불 확인',
 };
 
 /**
