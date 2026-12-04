@@ -27,6 +27,12 @@ public class ProductCategoryInternalFacade implements ProductCategoryInternalUse
     private final CategoryProcessor categoryProcessor;
     private final ProductCategoryInternalPresenter productCategoryInternalPresenter;
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<String> existingCategoryIds(List<Long> categoryIds) {
+        return productCategoryInternalPresenter.categoryIds(categoryProcessor.existingIds(categoryIds));
+    }
+
     /**
      * 외부 I/O 가 없는 읽기라 Facade 에 읽기 전용 트랜잭션을 건다. 층마다 다른 문장으로 읽으므로 REPEATABLE_READ 로 한 스냅숏에서 읽는다 —
      * 그 사이 어드민이 카테고리를 옮겨도 한 번도 존재하지 않은 경로(옛 하위 + 새 상위)나 일시적 순환을 보지 않는다. 읽기 전용이라 직렬화 실패가 없다.

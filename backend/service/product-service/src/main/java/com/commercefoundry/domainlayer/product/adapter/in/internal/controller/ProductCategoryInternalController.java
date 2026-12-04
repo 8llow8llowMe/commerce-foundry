@@ -40,6 +40,19 @@ public class ProductCategoryInternalController {
 
     private final ProductCategoryInternalUseCase productCategoryInternalUseCase;
 
+    /** 상단 메뉴 게시 검증 (#599). 숨김 여부와 무관하게 존재하는 카테고리 아이디를 조회한다. */
+    @PreAuthorize("hasAuthority('SERVICE_operations-service')")
+    @GetMapping("/categories/existing")
+    public ResponseEntity<Response<List<String>>> existingCategoryIds(
+        @RequestParam
+        @NotEmpty(message = ProductValidationMessage.IDS_REQUIRED)
+        @Size(max = MAX_IDS, message = ProductValidationMessage.IDS_SIZE_MAX)
+        List<@NotNull(message = ProductValidationMessage.ID_POSITIVE) @Positive(message = ProductValidationMessage.ID_POSITIVE) Long> ids
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(Response.success(productCategoryInternalUseCase.existingCategoryIds(ids)));
+    }
+
     @PreAuthorize("hasAuthority('SERVICE_operations-service')")
     @GetMapping("/categories")
     public ResponseEntity<Response<ProductCategoryInternalResponse>> getCategories(

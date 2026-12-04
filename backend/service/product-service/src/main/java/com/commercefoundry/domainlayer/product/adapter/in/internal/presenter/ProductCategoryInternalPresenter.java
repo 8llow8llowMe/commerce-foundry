@@ -6,7 +6,7 @@ import com.commercefoundry.domainlayer.product.application.info.ProductCategoryI
 import java.util.List;
 import org.springframework.stereotype.Component;
 
-/** 리포트용 상품 대표 카테고리 응답. 식별자 {@code long → String} 변환만 한다. */
+/** 내부 카테고리 응답. 식별자 {@code long → String} 변환만 한다. */
 @Component
 public class ProductCategoryInternalPresenter {
 
@@ -14,6 +14,10 @@ public class ProductCategoryInternalPresenter {
         return ProductCategoryInternalResponse.builder()
             .products(infos.stream().map(this::toItem).toList())
             .build();
+    }
+
+    public List<String> categoryIds(List<Long> ids) {
+        return ids.stream().map(String::valueOf).toList();
     }
 
     private ProductCategoryInternalItem toItem(ProductCategoryInternalInfo info) {
