@@ -9,9 +9,28 @@ import { supportStreamUrl } from '@/lib/support-realtime';
 import { getDictionary } from '@/lib/i18n/dictionaries';
 import { SupportWidget } from './SupportWidget';
 
-vi.mock('@/components/i18n/Link', () => ({
-  Link: ({ href, children }: { href: string; children: ReactNode }) => (
-    <a href={href}>{children}</a>
+vi.mock('next/link', () => ({
+  default: ({
+    href,
+    children,
+    prefetch,
+    onNavigate,
+  }: {
+    href: string;
+    children: ReactNode;
+    prefetch?: boolean;
+    onNavigate?: () => void;
+  }) => (
+    <a
+      href={href}
+      data-prefetch={prefetch}
+      onClick={(event) => {
+        event.preventDefault();
+        onNavigate?.();
+      }}
+    >
+      {children}
+    </a>
   ),
 }));
 
@@ -162,8 +181,9 @@ describe('SupportWidget', () => {
       .mockResolvedValueOnce(envelope(emptyPage))
       .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
       .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
       .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
-      .mockResolvedValueOnce(envelope(emptyPage));
+      .mockResolvedValueOnce(page(1, [message(1, 'AGENT', '무엇을 도와드릴까요?')]));
 
     render(true, 'ko');
     await click(ko.title);
@@ -176,9 +196,158 @@ describe('SupportWidget', () => {
     expect(container.textContent).toContain(ko.waiting);
     await click(ko.cancelRequest);
     expect(request.mock.calls[3]?.[0]).toBe(`${path}/123/handoff/cancel`);
+    await click(ko.requestAgent);
+    expect(container.textContent).toContain(ko.waiting);
     await click(ko.refresh);
     expect(container.textContent).toContain(ko.connected);
     expect(container.textContent).not.toContain(ko.cancelRequest);
+    expect(textInOrder()).toEqual([`${ko.agent}무엇을 도와드릴까요?`]);
+  });
+
+  it.each(['ko', 'en'] as const)(
+    '%s 빠른 문의는 초안을 채우거나 배송 확인을 안내한다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0));
+
+      render(true, locale);
+      await click(copy.title);
+      expect(container.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe(
+        copy.quickTopics,
+      );
+      expect(button(copy.delivery).getAttribute('aria-expanded')).toBe('false');
+      for (const topic of [copy.size, copy.exchange, copy.order]) {
+        await click(topic.label);
+        expect(container.querySelector('textarea')?.value).toBe(topic.draft);
+        expect(document.activeElement).toBe(container.querySelector('textarea'));
+        setDraft('');
+      }
+      setDraft('Existing draft');
+      expect(button(copy.size.label).disabled).toBe(true);
+      await click(copy.delivery);
+      expect(button(copy.delivery).getAttribute('aria-expanded')).toBe('true');
+      expect(container.textContent).toContain(copy.deliveryGuide);
+      expect(container.querySelector('textarea')?.value).toBe('Existing draft');
+
+      const link = container.querySelector<HTMLAnchorElement>('a')!;
+      expect(link.textContent).toBe(copy.viewOrders);
+      expect(link.getAttribute('href')).toBe(
+        locale === 'en' ? '/en/mypage/orders' : '/mypage/orders',
+      );
+      expect(link.getAttribute('data-prefetch')).toBe('false');
+      expect(request.mock.calls.map(([url]) => url)).toEqual([
+        path,
+        `${path}/123/messages?cursor=0`,
+      ]);
+      await act(async () => link.click());
+      expect(container.querySelector('dialog')?.open).toBe(false);
+    },
+  );
+
+  it.each(['ko', 'en'] as const)(
+    '%s 명시적 전송 뒤 접수와 서버 자동 이관을 보여주고 갱신 시 상담원 답장을 확인한다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const edited =
+        locale === 'ko' ? '이 상품을 교환하고 싶어요.' : 'I want to exchange this item.';
+      const stored = message(1, 'CUSTOMER', edited);
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(envelope(stored))
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+        .mockResolvedValueOnce(page(1, [stored]))
+        .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+        .mockResolvedValueOnce(page(2, [message(2, 'AGENT', 'Agent reply')]));
+
+      render(true, locale);
+      await click(copy.title);
+      await click(copy.exchange.label);
+      expect(container.querySelector('textarea')?.value).toBe(copy.exchange.draft);
+      setDraft(edited);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain(copy.messageReceived);
+      await click(copy.send);
+      expect(request.mock.calls[2]?.[1]).toMatchObject({
+        method: 'POST',
+        body: JSON.stringify({ content: edited }),
+      });
+      expect(container.textContent).toContain(copy.messageReceived);
+      expect(container.textContent).toContain(copy.waiting);
+      expect(textInOrder()).toEqual([`${copy.customer}${stored.content}`]);
+      expect(container.querySelector('textarea')?.value).toBe('');
+
+      await click(copy.refresh);
+      expect(request.mock.calls[6]?.[0]).toBe(`${path}/123/messages?cursor=1`);
+      expect(container.textContent).toContain(copy.connected);
+      expect(textInOrder()).toEqual([
+        `${copy.customer}${stored.content}`,
+        `${copy.agent}Agent reply`,
+      ]);
+    },
+  );
+
+  it('접수 직후 상태 조회가 실패해도 저장된 메시지를 유지하고 다시 읽기만 한다', async () => {
+    const stored = message(1, 'CUSTOMER', 'My question');
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(0))
+      .mockResolvedValueOnce(envelope(stored))
+      .mockRejectedValueOnce(new TypeError('read failed'))
+      .mockResolvedValueOnce(page(1, [stored]))
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(1, [stored]));
+
+    render();
+    await click(labels.title);
+    setDraft(stored.content);
+    await click(labels.send);
+    expect(container.textContent).toContain(labels.messageReceived);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(labels.statusUnavailable);
+    expect(textInOrder()).toEqual(['YouMy question']);
+    expect(button(labels.send).disabled).toBe(true);
+
+    await click(labels.refresh);
+    expect(container.textContent).toContain(labels.waiting);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(textInOrder()).toEqual(['YouMy question']);
+    expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2);
+    expect(request.mock.calls[6]?.[0]).toBe(`${path}/123/messages?cursor=0`);
+  });
+
+  it('접수 뒤 조회 제한은 Retry-After 동안 조회만 막는다', async () => {
+    vi.useFakeTimers();
+    const received = message(1, 'CUSTOMER', 'My question');
+    const limited = envelope(null, 429);
+    limited.headers.set('Retry-After', '3');
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(0))
+      .mockResolvedValueOnce(envelope(received))
+      .mockResolvedValueOnce(limited)
+      .mockResolvedValueOnce(page(1, [received]))
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(1, [received]));
+
+    render();
+    await click(labels.title);
+    setDraft(received.content);
+    await click(labels.send);
+    expect(container.textContent).toContain(labels.messageReceived);
+    expect(button(labels.refresh).disabled).toBe(true);
+    setDraft('A new question');
+    expect(button(labels.send).disabled).toBe(false);
+    await advance(2_999);
+    await click(labels.refresh);
+    expect(request).toHaveBeenCalledTimes(5);
+
+    await advance(1);
+    await click(labels.refresh);
+    expect(request).toHaveBeenCalledTimes(7);
+    expect(container.textContent).toContain(labels.waiting);
+    expect(container.querySelector('textarea')?.value).toBe('A new question');
   });
 
   it('중복 송신을 막고 같은 본문의 재시도 키를 유지하며 다음 조회에서 빠진 답장을 채운다', async () => {
@@ -217,7 +386,9 @@ describe('SupportWidget', () => {
     });
     expect(request).toHaveBeenCalledTimes(3);
     expect(container.textContent).toContain(labels.tryAgain);
+    expect(container.textContent).not.toContain(labels.messageReceived);
     await click(labels.send);
+    expect(container.textContent).toContain(labels.messageReceived);
 
     const firstSend = request.mock.calls[2]?.[1];
     const retry = request.mock.calls[3]?.[1];
@@ -226,7 +397,6 @@ describe('SupportWidget', () => {
     expect(new Headers(retry?.headers).get('idempotency-key')).toBe(key);
     expect(firstSend?.body).toBe('{"content":"Next"}');
     expect(retry?.body).toBe(firstSend?.body);
-    await click(labels.refresh);
     expect(request.mock.calls[5]?.[0]).toBe(`${path}/123/messages?cursor=1`);
     expect(textInOrder()).toEqual(['YouFirst', 'Support agentReply', 'YouNext']);
   });
@@ -304,7 +474,7 @@ describe('SupportWidget', () => {
     await click(labels.refresh);
     expect(textInOrder()).toEqual([]);
     expect(container.querySelector('[role=alert]')?.textContent).toBe(labels.signInAgain);
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('/login');
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('/en/login');
   });
 });
 
@@ -444,6 +614,14 @@ describe('SupportWidget live updates', () => {
       'Support agentMissing reply',
       'YouRetry me',
     ]);
+    expect(container.textContent).toContain(labels.messageReceived);
+
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(5, [message(5, 'AGENT', 'Reply after retry')]));
+    await advance(1);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(`${path}/123/messages?cursor=4`);
+    expect(textInOrder().at(-1)).toBe('Support agentReply after retry');
   });
 
   it('탭이 돌아오면 이전 이력을 숨긴 상태로 소유권을 확인하고 잃었으면 새 티켓을 받지 않는다', async () => {
