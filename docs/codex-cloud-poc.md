@@ -67,6 +67,21 @@ python -B -X utf8 scripts/codex_cloud_result.py --worktree <검증-워크트리>
 
 `READY`는 임시 인덱스에서 해당 patch의 적용이 가능했다는 의미다. `ALREADY_PRESENT`는 기준 SHA에 변경이 이미 있어 같은 patch의 역방향만 적용할 수 있었다는 뜻이다. `CONFLICT`는 검토 대기이며, 입력 경로·저장소·기준이 다르거나 소유 경계를 벗어나도 명령은 실패한다. 이 단계에서는 Cloud 응답의 출처 확인과 실제 파일 적용을 수행하지 않는다.
 
+## Cloud Task 장부의 오프라인 기록
+
+등록된 감독은 기존 팀 SQLite에 배정 키·이슈·슬롯·기준 SHA를 기록하고, 확인한 Task ID와 마지막 관측을 이어 저장한다. 명령은 등록된 감독의 `CODEX_THREAD_ID`가 있는 세션에서 실행한다.
+
+```powershell
+python -B -X utf8 scripts/codex_cloud_task_state.py reserve cf-1014-a --issue 1014 --slot S1 --base <배정-기준-SHA>
+python -B -X utf8 scripts/codex_cloud_task_state.py observe cf-1014-a UNKNOWN
+python -B -X utf8 scripts/codex_cloud_task_state.py observe cf-1014-a RUNNING --task-id <확인한-Task-ID>
+python -B -X utf8 scripts/codex_cloud_task_state.py list --attempt cf-1014-a
+```
+
+`RESERVED`, `UNKNOWN`, `ACCEPTED`, `RUNNING`은 Cloud 장부에서 이슈와 슬롯을 점유한다. 응답을 잃으면 `UNKNOWN`을 기록하고, 확인한 Task ID로 상태를 대조한다. 재시작 뒤에도 조회 결과와 중복 제한이 유지된다. `UNKNOWN`에서도 마지막 확인 상태를 보존한다. 같은 시도 키를 다시 예약하면 저장된 행을 반환하므로 제출 여부는 공식 기록에서 별도로 대조한다. Task가 생성되지 않은 시도의 수동 해제는 후속 범위이며, 확인되지 않은 시도를 자동 해제하지 않는다. Task ID를 바꾸거나 확인한 종료 상태를 다시 열 수 없다. 확인된 Task에 대해 `SUCCEEDED`, `FAILED`, `CANCELLED`, `EXPIRED`를 기록하면 장부의 이슈와 슬롯이 해제된다. 종료 뒤 새 배정은 새 시도 키로 기록한다.
+
+이 명령은 감독이 확인한 사실을 저장하고 조회한다. Cloud CLI 호출, 실제 작업 제출과 상태 조회, 팀 inbox의 배정 상태 연결, 원격 작업 지속 검증은 별도 단계다.
+
 ## 출처
 
 - [Codex 개발자 명령과 TUI 전환](https://learn.chatgpt.com/docs/developer-commands)
