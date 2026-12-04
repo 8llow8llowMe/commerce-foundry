@@ -6,10 +6,12 @@ import com.commercefoundry.domainlayer.order.application.exception.OrderExceptio
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo.Blocker;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo.FaultRefund;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo.ReturnDecision;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimDecisionHistory.Kind;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
@@ -50,6 +52,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @RequiredArgsConstructor
 public class ClaimReturnDecisionProcessor {
+    private final ClaimDecisionHistoryPort decisionHistory;
 
     private final OrderRepositoryPort orderRepositoryPort;
     private final ClaimRepositoryPort claimRepositoryPort;
@@ -192,6 +195,7 @@ public class ClaimReturnDecisionProcessor {
         Order settled;
         try {
             saved = claimRepositoryPort.update(rejected);
+            decisionHistory.append(saved, Kind.RETURN_REJECTION);
             settled = order.settleReturn(outcome);
             if (settled.status() != order.status()) {
                 orderRepositoryPort.saveStatusChange(settled,

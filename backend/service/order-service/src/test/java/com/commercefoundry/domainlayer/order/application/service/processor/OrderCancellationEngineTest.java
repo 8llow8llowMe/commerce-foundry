@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.model.CancellationStepOutcome;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
@@ -161,7 +162,7 @@ class OrderCancellationEngineTest {
         };
         processor = new OrderCancellationProcessor(orders, claims, payments, properties, ids, clock);
         pipeline = new OrderCancellationPipelineProcessor(processor, paymentCancelPort, stockRestorationPort, partial -> events.add("unsettled " + partial));
-        recovery = new ClaimAdminRecoveryProcessor(claims, orders, ids, properties, clock);
+        recovery = new ClaimAdminRecoveryProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, ids, properties, clock);
     }
 
     // ---- 접수(tx1) — 남은 수량 전부 · due(before) · 결제 대조 ----

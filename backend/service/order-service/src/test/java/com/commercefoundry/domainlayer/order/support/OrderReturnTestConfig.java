@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.order.adapter.in.web.presenter.OrderParti
 import com.commercefoundry.domainlayer.order.adapter.in.web.presenter.OrderQuoteWebPresenter;
 import com.commercefoundry.domainlayer.order.adapter.in.web.presenter.OrderReturnWebPresenter;
 import com.commercefoundry.domainlayer.order.adapter.out.observation.CancellationMetricsAdapter;
+import com.commercefoundry.domainlayer.order.adapter.out.persistence.ClaimDecisionHistoryAdapter;
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.ClaimRepositoryAdapter;
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.OrderPaymentRepositoryAdapter;
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.OrderRepositoryAdapter;
@@ -43,7 +44,7 @@ import org.springframework.context.annotation.Import;
     OrderReturnProcessor.class, OrderReturnWebFacade.class, OrderReturnWebPresenter.class, OrderHistoryProcessor.class, OrderClaimHistoryProcessor.class,
     OrderPaymentRepositoryAdapter.class, OrderPaymentMapperImpl.class, OrderCancellationProcessor.class, OrderCancellationPipelineProcessor.class,
     OrderHistoryWebFacade.class, OrderHistoryWebPresenter.class, OrderQuoteWebPresenter.class, ClaimAdminRecoveryProcessor.class,
-    CancellationMetricsAdapter.class, OrderPartialCancellationProcessor.class, OrderPartialCancellationWebFacade.class, OrderPartialCancellationWebPresenter.class})
+    ClaimDecisionHistoryAdapter.class, CancellationMetricsAdapter.class, OrderPartialCancellationProcessor.class, OrderPartialCancellationWebFacade.class, OrderPartialCancellationWebPresenter.class})
 public class OrderReturnTestConfig {
     @Bean
     SnowflakeIdGenerator snowflakeIdGenerator() {

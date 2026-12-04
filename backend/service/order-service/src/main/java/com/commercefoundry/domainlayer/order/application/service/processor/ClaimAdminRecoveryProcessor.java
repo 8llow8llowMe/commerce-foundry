@@ -2,11 +2,13 @@ package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.domain.model.CancellationRefundPolicy;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimAdminRecoveryPolicy;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimDecisionHistory.Kind;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusTransitionException;
@@ -39,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @RequiredArgsConstructor
 public class ClaimAdminRecoveryProcessor {
+    private final ClaimDecisionHistoryPort decisionHistory;
 
     /** payment 가 같은 claimId 의 취소를 받는 기간 — 처음 PENDING 뒤 14일이 지나면 영구 {@code PAYMENT_018} 이다. order 설정의 재시도 상한도 이 값에 맞춘다. */
     static final Duration REFUND_KEY_VALIDITY = Duration.ofDays(14);
@@ -102,6 +105,7 @@ public class ClaimAdminRecoveryProcessor {
         Claim saved;
         try {
             saved = claimRepositoryPort.update(recorded);
+            decisionHistory.append(saved, Kind.REFUND_CONFIRMATION);
             if (settled.status() != order.status()) {
                 orderRepositoryPort.saveStatusChange(settled,
                     OrderStatusHistory.changedByAdmin(snowflakeIdGenerator.generateId(), order, settled, adminId, reason));
@@ -214,6 +218,7 @@ public class ClaimAdminRecoveryProcessor {
         Claim saved;
         try {
             saved = claimRepositoryPort.update(claim.completeByAdmin(decision(claim, reason, adminId, clock.instant())));
+            decisionHistory.append(saved, Kind.COMPLETION);
         } catch (OptimisticLockingFailureException exception) {
             throw new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         }

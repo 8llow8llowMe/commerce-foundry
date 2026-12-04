@@ -45,6 +45,11 @@ public record ClaimAdminResponse(
 
     @Schema(description = "이번 수동 환불 확정의 결제 기록 결과 — 환불 완료로 확정(POST .../refund-confirmation) 응답에만 있고 상세 조회 · 다른 동작은 null (#693)",
         nullable = true)
-    ClaimAdminRefundConfirmationItem refundConfirmation
+    ClaimAdminRefundConfirmationItem refundConfirmation,
+
+    @Schema(description = "운영자 결정 이력. 기록 순서대로 반환하며 이력이 없으면 빈 배열")
+    List<DecisionHistoryItem> decisionHistory
 ) {
+    public record DecisionHistoryItem(String kind, String reason, Instant decidedAt) {
+    }
 }
