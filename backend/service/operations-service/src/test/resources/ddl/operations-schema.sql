@@ -1735,6 +1735,53 @@
     comment on column operations.store_profile.version is
         '낙관적 편집 버전';
 
+    create table operations.store_theme (
+        id bigint not null,
+        draft_tokens jsonb not null,
+        published_revision bigint,
+        version bigint not null,
+        primary key (id),
+        constraint ck_store_theme_singleton check (id = 1)
+    );
+
+    comment on table operations.store_theme is
+        '스토어 테마 단일 초안';
+
+    comment on column operations.store_theme.id is
+        '배포당 고정 아이디 (1)';
+
+    comment on column operations.store_theme.draft_tokens is
+        '검증된 초안 CSS 토큰';
+
+    comment on column operations.store_theme.published_revision is
+        '최신 게시 번호 (FK: store_theme_publication.revision, 미게시 null)';
+
+    comment on column operations.store_theme.version is
+        '낙관적 편집 버전';
+
+    create table operations.store_theme_publication (
+        revision bigint not null,
+        published_at timestamp(6) with time zone not null,
+        published_by bigint not null,
+        tokens jsonb not null,
+        primary key (revision)
+    );
+
+    comment on table operations.store_theme_publication is
+        '불변 스토어 테마 게시 이력';
+
+    comment on column operations.store_theme_publication.revision is
+        '스토어 테마 게시 번호';
+
+    comment on column operations.store_theme_publication.published_at is
+        '게시 시각';
+
+    comment on column operations.store_theme_publication.published_by is
+        '게시한 운영자 아이디 (외부 FK: auth-service member.id)';
+
+    comment on column operations.store_theme_publication.tokens is
+        '게시 당시 검증된 CSS 토큰';
+
     create table operations.visit_dwell_daily (
         page varchar(20) not null check ((page in ('HOME','CATEGORY','PRODUCT_LIST','PRODUCT_DETAIL','SEARCH','CART','CHECKOUT','ORDER','MYPAGE','CONTENT','OTHER'))),
         visit_day date not null,

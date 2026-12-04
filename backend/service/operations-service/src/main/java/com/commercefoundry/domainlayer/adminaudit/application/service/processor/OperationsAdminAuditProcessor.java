@@ -57,6 +57,18 @@ public class OperationsAdminAuditProcessor {
         write(OperationsAdminAuditAction.STORE_NAVIGATION_PUBLISH, actorMemberId, "store-navigation:1", succeeded);
     }
 
+    public void themeDraftSaved(long actorMemberId, boolean succeeded) {
+        write(OperationsAdminAuditAction.STORE_THEME_DRAFT_SAVE, actorMemberId, "store-theme:1", succeeded);
+    }
+
+    public void themePublished(long actorMemberId, boolean succeeded) {
+        write(OperationsAdminAuditAction.STORE_THEME_PUBLISH, actorMemberId, "store-theme:1", succeeded);
+    }
+
+    public void themeDraftRestored(long actorMemberId, boolean succeeded) {
+        write(OperationsAdminAuditAction.STORE_THEME_DRAFT_RESTORE, actorMemberId, "store-theme:1", succeeded);
+    }
+
     public void brandDraftSaved(long actorMemberId, boolean succeeded) {
         write(OperationsAdminAuditAction.STORE_BRAND_DRAFT_SAVE, actorMemberId, "store-brand:1", succeeded);
     }
