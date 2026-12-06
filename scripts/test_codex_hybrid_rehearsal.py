@@ -1,9 +1,13 @@
 """One slot rehearsal using isolated Git and SQLite plus fixture GitHub responses."""
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import datetime
 import hashlib
+from io import StringIO
+import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,7 +15,7 @@ import uuid
 
 from codex_cloud_reports import REPO, record_cloud_reports
 from codex_cloud_result import preflight
-from codex_cloud_result_import import import_patch, recorded_result
+import codex_cloud_result_import as importer
 from codex_cloud_task_state import CloudTaskLedger
 import codex_pr_watch as watch
 from codex_team import Team
@@ -44,18 +48,24 @@ class HybridRehearsalTest(unittest.TestCase):
             base = self.git(source, "rev-parse", "HEAD")
             self.git(source, "worktree", "add", "--detach", str(worker), base)
             original = (worker / "result.txt").read_bytes()
+            branch, assignment = "feature/infra/1020-fixture", "cf-1020-fixture"
+            self.git(source, "switch", "--quiet", "--create", branch)
             (source / "result.txt").write_bytes(b"fixture result\n")
             self.git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
                      "commit", "-qam", "fixture result")
-            head = self.git(source, "rev-parse", "HEAD")
-            self.git(source, "diff", "--check", base, head)
+            head = self.git(source, "rev-parse", branch)
+            verification = ["git", "diff", "--check", base, head]
+            checked = subprocess.run(verification, cwd=source, check=True, capture_output=True)
             diff = subprocess.check_output(["git", "-C", str(source), "diff", "--no-ext-diff", "--no-textconv",
-                                            "--binary", "--full-index", base, head])
+                                            "--no-color", "--binary", "--full-index", base, head, "--", "result.txt"])
 
-            branch, assignment = "feature/infra/1020-fixture", "cf-1020-fixture"
             session = str(uuid.uuid4())
             evidence = {"repo": REPO, "branch": branch, "base_sha": base, "session_id": session,
                         "patch_sha256": hashlib.sha256(diff).hexdigest()}
+            evidence_file, patch_file = root / "evidence.json", root / "result.patch"
+            note = (f"배정 {assignment}\n기준 SHA {base}\n게시 HEAD {head}\n"
+                    f"diff SHA-256 {evidence['patch_sha256']}\n"
+                    f"검증 {' '.join(verification)} (exit {checked.returncode})")
             since = "2026-12-04T02:00:00Z"
             config = {"since": since, "branches": {branch: {"issue": 1020, "role": "S1", "cloud_key": assignment}},
                       "cloud": {assignment: {"role": "S1", "issue": 1020, "authors": ["fixture"]}}}
@@ -66,7 +76,7 @@ class HybridRehearsalTest(unittest.TestCase):
                       "statusCheckRollup": [{"name": "test", "conclusion": "FAILURE", "status": "COMPLETED"}]}
             comment = {"id": 20, "issue_url": f"https://api.github.com/repos/{REPO}/issues/1020",
                        "user": {"login": "fixture"}, "created_at": since,
-                       "body": f"<!-- commerce-foundry-cloud v1 {assignment} handoff -->\nfixture result"}
+                       "body": f"<!-- commerce-foundry-cloud v1 {assignment} handoff -->\n{note}"}
             actual_record = watch.record_prs
             database = root / "team.sqlite"
             supervisor, new_supervisor, local = (str(uuid.uuid4()) for _ in range(3))
@@ -105,7 +115,7 @@ class HybridRehearsalTest(unittest.TestCase):
                     attempt, = ledger.list(assignment)
                     self.assertEqual(("UNKNOWN", session), (attempt["state"], attempt["thread_id"]))
                     with self.assertRaisesRegex(ValueError, "성공과 세션 ID"):
-                        recorded_result(resumed, new_supervisor, assignment)
+                        importer.recorded_result(resumed, new_supervisor, assignment)
                     with self.assertRaisesRegex(ValueError, "미완료 Local 배정"):
                         ledger.reserve("cf-1021-duplicate", 1021, "S3", base)
                     detail["statusCheckRollup"][0]["conclusion"] = "SUCCESS"
@@ -120,9 +130,16 @@ class HybridRehearsalTest(unittest.TestCase):
                     self.assertIn("인계 보고", recovered["body"])
                     ready, = [row for row in rows if row["body"].startswith("CI 완료 감지")]
                     self.assertIn(f"HEAD {head}", ready["body"])
+                    report, = [row for row in rows if row["event_key"] == "github-comment:20"]
+                    self.assertEqual(f"#1020 / S1 / {assignment}", report["work_key"])
+                    self.assertTrue(report["body"].endswith(note))
                     self.assertEqual("received", resumed.inbox("S2", local)[0]["state"])
                     self.assertEqual(0, resumed.db.execute("SELECT COUNT(*) FROM auto_rebase_attempts").fetchone()[0])
                     ledger.observe(assignment, "SUCCEEDED", thread_id=session)
+                    other_attempt = "cf-1020-other"
+                    ledger.reserve(other_attempt, 1020, "S1", base, branch="feature/infra/1020-other",
+                                   environment="fixture")
+                    ledger.observe(other_attempt, "SUCCEEDED", thread_id=str(uuid.uuid4()))
                 auto.assert_not_called()
 
             self.assertEqual("READY", preflight(source, worker, base, session, diff, ["result.txt"])["state"])
@@ -133,13 +150,45 @@ class HybridRehearsalTest(unittest.TestCase):
             before = database.read_bytes()
             with closing(Team(database, readonly=True)) as reader:
                 with self.assertRaisesRegex(ValueError, "소유자가 아닙니다"):
-                    recorded_result(reader, supervisor, assignment)
-                record = recorded_result(reader, new_supervisor, assignment)
+                    importer.recorded_result(reader, supervisor, assignment)
+
+            def import_result(attempt_key):
+                args = ["codex_cloud_result_import.py", "--attempt", attempt_key, "--worktree", str(worker),
+                        "--evidence", str(evidence_file), "--patch", str(patch_file), "--owned-path", "result.txt"]
+                output, errors = StringIO(), StringIO()
+                with (patch.object(importer, "ROOT", source), patch.object(sys, "argv", args),
+                      patch.dict(os.environ, CODEX_TEAM_DB=str(database), CODEX_THREAD_ID=new_supervisor),
+                      redirect_stdout(output), redirect_stderr(errors)):
+                    status = importer.main()
+                return status, output.getvalue(), errors.getvalue()
+
+            different_bytes = diff + b"\n"
+            self.assertEqual("READY", preflight(source, worker, base, session, different_bytes, ["result.txt"])["state"])
+            for label, attempt_key, receipt, patch_bytes in (
+                ("다른 성공 배정", other_attempt, evidence, diff),
+                ("다른 기준 SHA", assignment, {**evidence, "base_sha": head}, diff),
+                ("다른 diff 바이트", assignment, evidence, different_bytes),
+            ):
+                with self.subTest(label=label):
+                    evidence_file.write_text(json.dumps(receipt), encoding="utf-8")
+                    patch_file.write_bytes(patch_bytes)
+                    status, output, errors = import_result(attempt_key)
+                    self.assertEqual((1, ""), (status, output))
+                    self.assertIn("배정 및 patch와 대조하세요", errors)
+                    self.assertEqual(base, self.git(worker, "rev-parse", "HEAD"))
+                    self.assertEqual("", self.git(worker, "status", "--porcelain"))
+                    self.assertEqual(original, (worker / "result.txt").read_bytes())
+
+            evidence_file.write_text(json.dumps(evidence), encoding="utf-8")
+            patch_file.write_bytes(diff)
+            status, output, errors = import_result(assignment)
+            self.assertEqual((0, ""), (status, errors))
+            applied = {**evidence, "attempt": assignment, "state": "APPLIED", "paths": ["result.txt"]}
+            self.assertEqual(applied, json.loads(output))
+            status, output, errors = import_result(assignment)
+            self.assertEqual((0, ""), (status, errors))
+            self.assertEqual({**applied, "state": "ALREADY_PRESENT"}, json.loads(output))
             self.assertEqual(before, database.read_bytes())
-            args = (source, worker, record, evidence, diff, ["result.txt"])
-            applied = import_patch(*args)
-            self.assertEqual(("APPLIED", ["result.txt"]), (applied["state"], applied["paths"]))
-            self.assertEqual("ALREADY_PRESENT", import_patch(*args)["state"])
             self.assertEqual(self.git(source, "rev-parse", "HEAD^{tree}"), self.git(worker, "write-tree"))
             self.assertEqual(base, self.git(worker, "rev-parse", "HEAD"))
             self.assertEqual(head, self.git(source, "rev-parse", "HEAD"))
@@ -149,7 +198,10 @@ class HybridRehearsalTest(unittest.TestCase):
             with closing(Team(database)) as final:
                 reviewer = str(uuid.uuid4())
                 final.join("S1", reviewer, source)
-                review = final.send("supervisor", new_supervisor, "S1", "Review the imported result", "1020/review")
+                review = final.send("supervisor", new_supervisor, "S1", report["body"], "1020/review",
+                                    work_key=report["work_key"])
                 final.ack("S1", reviewer, review, "received")
-                self.assertEqual("received", final.inbox("S1", reviewer)[0]["state"])
+                received, = final.inbox("S1", reviewer)
+                self.assertEqual(("received", "1020/review", report["work_key"], report["body"]),
+                                 (received["state"], received["task_key"], received["work_key"], received["body"]))
                 self.assertEqual(mid, final.inbox("S2", local)[0]["id"])
