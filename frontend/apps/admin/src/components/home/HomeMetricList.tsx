@@ -3,8 +3,8 @@ import { RefreshButton } from '@/components/product/RefreshButton';
 import { formatAdminMoney } from '@/lib/admin-money';
 import { loginHref } from '@/lib/auth/return-path';
 import {
+  dateRangeText,
   formatKstDateTime,
-  reportPeriodText,
   type HomeMetric,
   type MetricState,
 } from '@/lib/home/metrics';
@@ -33,6 +33,14 @@ function statusText(id: HomeMetric['id'], kind: StatusKind): string {
 const numberText = 'text-lg font-semibold tabular-nums sm:text-right';
 const statusClass = 'text-sm text-muted-fg sm:col-span-2';
 
+function hasNumericValue(state: MetricState): boolean {
+  return (
+    state.kind === 'orders' ||
+    state.kind === 'visits' ||
+    (state.kind === 'sales' && state.currencies.some(({ amount }) => amount !== null))
+  );
+}
+
 function Value({ metric }: { metric: HomeMetric }) {
   const { state } = metric;
   switch (state.kind) {
@@ -41,41 +49,94 @@ function Value({ metric }: { metric: HomeMetric }) {
     case 'visits':
       return <dd className={numberText}>{`${formatCount.format(state.visits)}회`}</dd>;
     case 'sales':
-      return state.amounts.length > 0 ? (
+      return hasNumericValue(state) ? (
         <dd className={numberText}>
           <ul className="flex flex-col">
-            {state.amounts.map((money) => (
-              <li key={money.currency}>{formatAdminMoney(money)}</li>
-            ))}
+            {state.currencies.map(({ currency, amount }) =>
+              amount === null ? null : (
+                <li key={currency}>{formatAdminMoney({ currency, amount })}</li>
+              ),
+            )}
           </ul>
         </dd>
       ) : (
-        <dd className={statusClass}>이 기간 리포트에 기록된 매출이 없습니다.</dd>
+        <dd className={statusClass}>저장 리포트에서 확인할 수 있는 순매출 기록이 없습니다.</dd>
       );
     default:
       return <dd className={statusClass}>{statusText(metric.id, state.kind)}</dd>;
   }
 }
 
-function basisText({ basis, state }: HomeMetric): string {
-  switch (state.kind) {
-    case 'visits':
-      return `${basis} 페이지 조회는 ${formatCount.format(state.pageViews)}회입니다.`;
-    case 'sales':
-    case 'unreadableReport':
-      return `${basis} · ${reportPeriodText(state.report)} · ${formatKstDateTime(state.report.generatedAt)} 생성`;
-    default:
-      return basis;
-  }
+function ReportDates({
+  state,
+}: {
+  state: Extract<MetricState, { kind: 'sales' | 'unreadableReport' }>;
+}) {
+  const { startDate, endDate, generatedAt, zone } = state.report;
+  const calendar = zone === 'Asia/Seoul' ? '한국 시간' : (zone ?? '매장 시간대');
+  return (
+    <>
+      <span>
+        저장 리포트 기간 ({calendar}) · {dateRangeText(startDate, endDate)}
+      </span>
+      {state.kind === 'sales' && (
+        <>
+          {state.missingDates.length > 0 &&
+            (state.currencies.length === 0 ||
+              state.currencies.some(({ missingDates }) => missingDates === null)) && (
+              <span>리포트에 기록이 없는 날짜 · {state.missingDates.join(', ')}</span>
+            )}
+          {state.currencies.length > 0 && (
+            <ul>
+              {state.currencies.map(({ currency, amount, lastRecordedDate, missingDates }) => (
+                <li key={currency}>
+                  {currency}{' '}
+                  {amount === null
+                    ? '이 기간에 일별 순매출 기록 없음'
+                    : `일별 순매출 마지막 기록일 · ${lastRecordedDate ?? '확인 불가'}`}
+                  {lastRecordedDate !== null && missingDates && missingDates.length > 0 && (
+                    <div>일별 순매출 기록이 없는 날짜 · {missingDates.join(', ')}</div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      <span>
+        리포트 생성 시각 (한국 시간) ·{' '}
+        <time dateTime={generatedAt}>{formatKstDateTime(generatedAt)}</time>
+      </span>
+    </>
+  );
+}
+
+function MetricBasis({ metric }: { metric: HomeMetric }) {
+  const { basis, state } = metric;
+  return (
+    <>
+      {'currentPeriod' in metric && (
+        <span>
+          {metric.id === 'dailySales' ? '오늘 (한국 시간)' : '이번 주 (한국 시간, 월요일~오늘)'} ·{' '}
+          {dateRangeText(metric.currentPeriod.from, metric.currentPeriod.to)} · 진행 중
+        </span>
+      )}
+      <span>
+        {basis}
+        {state.kind === 'visits' &&
+          ` 페이지 조회는 ${formatCount.format(state.pageViews)}회입니다.`}
+      </span>
+      {(state.kind === 'sales' || state.kind === 'unreadableReport') && (
+        <ReportDates state={state} />
+      )}
+    </>
+  );
 }
 
 function MetricRow({ metric }: { metric: HomeMetric }) {
   const { label, href, linkLabel, state } = metric;
   const denied = state.kind === 'forbidden' || state.kind === 'unauthorized';
-  const numeric =
-    state.kind === 'orders' ||
-    state.kind === 'visits' ||
-    (state.kind === 'sales' && state.amounts.length > 0);
+  const numeric = hasNumericValue(state);
   return (
     <div className="flex flex-col gap-1 px-4 py-3 sm:grid sm:grid-cols-[8rem_11rem_minmax(0,1fr)] sm:items-baseline sm:gap-x-4">
       <dt className="text-sm font-medium">{label}</dt>
@@ -84,7 +145,7 @@ function MetricRow({ metric }: { metric: HomeMetric }) {
         <dd
           className={`flex min-w-0 flex-col items-start text-xs text-muted-fg ${numeric ? '' : 'sm:col-span-2 sm:col-start-2'}`}
         >
-          {!denied && <span>{basisText(metric)}</span>}
+          {!denied && <MetricBasis metric={metric} />}
           {href && (
             <Link
               href={href}

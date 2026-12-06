@@ -5,7 +5,7 @@ import {
   SALES_REPORT_META,
   salesReportResult,
 } from '@/lib/sales-report/test-fixtures';
-import { formatKstDateTime, loadHomeMetrics, reportPeriodText, type HomeMetric } from './metrics';
+import { loadHomeMetrics, type HomeMetric } from './metrics';
 import type { HomeLoad } from './request';
 
 // 2026-12-02 12:00 KST
@@ -37,6 +37,26 @@ const dailyMeta = {
   endDate: '2026-12-01',
   generatedAt: '2026-12-01T16:05:00Z',
 };
+
+const reportCurrencies = () => {
+  const [krw, usd] = salesReportResult().currencies;
+  return [
+    krw!,
+    {
+      ...usd!,
+      shippingScopes: [
+        {
+          shippingScope: 'INTERNATIONAL',
+          orderCount: 2,
+          grossAmount: 100,
+          refundedAmount: 225,
+          netAmount: -125,
+        },
+      ],
+    },
+  ] as const;
+};
+
 const dailyResult = () => ({
   ...salesReportResult(),
   periodType: 'DAILY',
@@ -44,14 +64,23 @@ const dailyResult = () => ({
   endDate: '2026-12-01',
   previousStartDate: '2026-11-30',
   previousEndDate: '2026-11-30',
+  missingDates: [],
+  currencies: reportCurrencies(),
 });
-const weeklyMeta = { ...SALES_REPORT_META, startDate: '2026-11-24', endDate: '2026-11-30' };
+const weeklyMeta = {
+  ...SALES_REPORT_META,
+  startDate: '2026-11-23',
+  endDate: '2026-11-29',
+  generatedAt: '2026-11-29T22:30:00Z',
+};
 const weeklyResult = () => ({
   ...salesReportResult(),
-  startDate: '2026-11-24',
-  endDate: '2026-11-30',
-  previousStartDate: '2026-11-17',
-  previousEndDate: '2026-11-23',
+  startDate: weeklyMeta.startDate,
+  endDate: weeklyMeta.endDate,
+  previousStartDate: '2026-11-16',
+  previousEndDate: '2026-11-22',
+  missingDates: ['2026-11-25'],
+  currencies: reportCurrencies(),
 });
 const listOf = (...contents: unknown[]) => ({
   contents,
@@ -136,6 +165,7 @@ describe('loadHomeMetrics', () => {
       id: 'dailySales',
       label: '어제 매출',
       basis: '저장된 일간 리포트의 순매출',
+      currentPeriod: { from: '2026-12-02', to: '2026-12-02' },
       href: `/reports/sales/${DAILY_ID}`,
       linkLabel: '리포트 상세 보기',
       state: {
@@ -145,16 +175,27 @@ describe('loadHomeMetrics', () => {
           startDate: '2026-12-01',
           endDate: '2026-12-01',
           generatedAt: '2026-12-01T16:05:00Z',
+          zone: 'Asia/Seoul',
         },
-        amounts: [
-          { amount: 9000, currency: 'KRW' },
-          { amount: -125, currency: 'USD' },
+        currencies: [
+          { amount: 9000, currency: 'KRW', lastRecordedDate: '2026-12-01', missingDates: [] },
+          { amount: -125, currency: 'USD', lastRecordedDate: '2026-12-01', missingDates: [] },
         ],
+        missingDates: [],
       },
     });
     expect(byId(metrics, 'weeklySales')).toMatchObject({
       label: '지난주 매출',
+      currentPeriod: { from: '2026-11-30', to: '2026-12-02' },
       href: `/reports/sales/${SALES_REPORT_ID}`,
+      state: {
+        kind: 'sales',
+        missingDates: ['2026-11-25'],
+        currencies: [
+          { amount: 9000, currency: 'KRW', lastRecordedDate: null, missingDates: null },
+          { amount: -125, currency: 'USD', lastRecordedDate: null, missingDates: null },
+        ],
+      },
     });
     expect(JSON.stringify(metrics)).not.toContain('목록 내용');
   });
@@ -189,26 +230,38 @@ describe('loadHomeMetrics', () => {
   );
 
   it.each([
-    ['2026-12-06T14:59:59Z', '2026-11-30', '2026-12-06', 2],
-    ['2026-12-06T15:00:00Z', '2026-12-07', '2026-12-07', 1],
-    ['2027-01-01T03:00:00Z', '2026-12-28', '2027-01-01', 2],
-  ])('이번 주는 한국 날짜의 월요일부터 오늘까지다 (%s)', async (now, from, to, callCount) => {
-    const load = vi.fn<HomeLoad>(async (path) =>
-      path.startsWith('/api/v1/admin/analytics/') ? summary(10, 2) : { totalElements: 0 },
-    );
-    const metrics = await loadHomeMetrics('ADMIN', load, new Date(now));
-    const todayPath = `/api/v1/admin/analytics/summary?from=${to}&to=${to}`;
-    const weekPath = `/api/v1/admin/analytics/summary?from=${from}&to=${to}`;
-    const calls = load.mock.calls
-      .map(([path]) => path)
-      .filter((path) => path.includes('/analytics/'));
-    expect(calls).toEqual(callCount === 1 ? [todayPath] : [todayPath, weekPath]);
-    expect(byId(metrics, 'weeklyVisits')).toMatchObject({
-      href: `/analytics?from=${from}&to=${to}`,
-      state: { kind: 'visits', visits: 2, pageViews: 10 },
-    });
-    expect(byId(metrics, 'visits').state).toEqual({ kind: 'visits', visits: 2, pageViews: 10 });
-  });
+    ['2026-12-06T14:59:59Z', '2026-11-30', '2026-12-06', 2, '지난주 매출'],
+    ['2026-12-06T15:00:00Z', '2026-12-07', '2026-12-07', 1, '최근 주간 매출'],
+    ['2027-01-01T03:00:00Z', '2026-12-28', '2027-01-01', 2, '최근 주간 매출'],
+  ])(
+    '이번 주는 한국 날짜의 월요일부터 오늘까지다 (%s)',
+    async (now, from, to, callCount, weeklyLabel) => {
+      const routes = okRoutes();
+      const load = vi.fn<HomeLoad>(async (path) => {
+        if (path.startsWith('/api/v1/admin/analytics/')) return summary(10, 2);
+        if (path.startsWith('/api/v1/admin/reports/')) return routes[path];
+        return { totalElements: 0 };
+      });
+      const metrics = await loadHomeMetrics('ADMIN', load, new Date(now));
+      const todayPath = `/api/v1/admin/analytics/summary?from=${to}&to=${to}`;
+      const weekPath = `/api/v1/admin/analytics/summary?from=${from}&to=${to}`;
+      const calls = load.mock.calls
+        .map(([path]) => path)
+        .filter((path) => path.includes('/analytics/'));
+      expect(calls).toEqual(callCount === 1 ? [todayPath] : [todayPath, weekPath]);
+      expect(byId(metrics, 'weeklyVisits')).toMatchObject({
+        href: `/analytics?from=${from}&to=${to}`,
+        state: { kind: 'visits', visits: 2, pageViews: 10 },
+      });
+      expect(byId(metrics, 'visits').state).toEqual({ kind: 'visits', visits: 2, pageViews: 10 });
+      expect(byId(metrics, 'dailySales')).toMatchObject({ currentPeriod: { from: to, to } });
+      expect(byId(metrics, 'weeklySales')).toMatchObject({
+        label: weeklyLabel,
+        currentPeriod: { from, to },
+        state: { report: { startDate: '2026-11-23', endDate: '2026-11-29' } },
+      });
+    },
+  );
 
   it.each([
     ['2026-12-06T14:59:59Z', '2026-11-30', '2026-12-06', '2026-11-29', '2026-12-06', 2],
@@ -351,7 +404,7 @@ describe('loadHomeMetrics', () => {
     });
     expect(byId(metrics, 'visits')).toMatchObject({ href: null, state: { kind: 'forbidden' } });
     expect(byId(metrics, 'dailySales')).toMatchObject({
-      label: '어제 매출',
+      label: '최근 일간 매출',
       href: '/reports/sales?periodType=DAILY',
       state: { kind: 'error' },
     });
@@ -399,13 +452,13 @@ describe('loadHomeMetrics', () => {
     const metrics = await loadHomeMetrics('OWNER', load, NOW);
     expect(load.mock.calls.map(([path]) => path)).not.toContain(DAILY_DETAIL);
     expect(byId(metrics, 'dailySales')).toMatchObject({
-      label: '어제 매출',
+      label: '최근 일간 매출',
       href: '/reports/sales?periodType=DAILY',
       linkLabel: '매출 리포트 목록 보기',
       state: { kind: 'noReport' },
     });
     expect(byId(metrics, 'weeklySales')).toMatchObject({
-      label: '지난주 매출',
+      label: '최근 주간 매출',
       href: '/reports/sales?periodType=WEEKLY',
       state: { kind: 'noReport' },
     });
@@ -439,27 +492,200 @@ describe('loadHomeMetrics', () => {
       NOW,
     );
     expect(byId(unreadable, 'dailySales')).toMatchObject({
+      label: '최근 일간 매출',
       href: `/reports/sales/${DAILY_ID}`,
-      state: { kind: 'unreadableReport', report: { reportId: DAILY_ID } },
+      state: {
+        kind: 'unreadableReport',
+        report: {
+          reportId: DAILY_ID,
+          startDate: '2026-12-01',
+          endDate: '2026-12-01',
+          zone: null,
+        },
+      },
     });
   });
 
-  it('리포트에 있는 통화만 서버 금액 그대로 두고, 통화가 없으면 빈 목록이다', async () => {
-    const onlyUsd = { ...dailyResult(), currencies: dailyResult().currencies.slice(1) };
-    const empty = { ...weeklyResult(), currencies: [] };
+  it.each([
+    { periodType: { code: 'DAILY', name: '일간', description: '' } },
+    { startDate: '2026-11-24' },
+    { endDate: '2026-11-28' },
+  ])('목록과 상세의 주기나 기간이 다르면 목록 링크와 오류를 표시한다 (%o)', async (difference) => {
     const metrics = await loadHomeMetrics(
       'OWNER',
       loader({
         ...okRoutes(),
-        [DAILY_DETAIL]: { ...dailyMeta, notices: [], result: onlyUsd },
-        [WEEKLY_DETAIL]: { ...weeklyMeta, notices: [], result: empty },
+        [WEEKLY_DETAIL]: { ...weeklyMeta, ...difference, notices: [], result: weeklyResult() },
+      }),
+      NOW,
+    );
+    expect(byId(metrics, 'weeklySales')).toMatchObject({
+      href: '/reports/sales?periodType=WEEKLY',
+      state: { kind: 'error' },
+    });
+  });
+
+  it('리포트 목록의 401과 상세의 403은 각각 지표에 표시하고 링크를 숨긴다', async () => {
+    const load = loader({
+      ...okRoutes(),
+      [DAILY_LIST]: new ApiError('unauthorized', 401, null, null),
+      [WEEKLY_DETAIL]: new ApiError('forbidden', 403, null, null),
+    });
+    const metrics = await loadHomeMetrics('OWNER', load, NOW);
+    expect(byId(metrics, 'dailySales')).toMatchObject({
+      href: null,
+      state: { kind: 'unauthorized' },
+    });
+    expect(byId(metrics, 'weeklySales')).toMatchObject({
+      href: null,
+      state: { kind: 'forbidden' },
+    });
+    expect(load.mock.calls.map(([path]) => path)).not.toContain(DAILY_DETAIL);
+  });
+
+  it.each(['v1', 'v2'])(
+    '%s에서 읽을 일별 배열이 없으면 현재 기간의 배송 범위 합계로 금액을 확인한다',
+    async (definitionVersion) => {
+      const [krw, usd] = reportCurrencies();
+      const meta = { ...dailyMeta, definitionVersion };
+      const daily = {
+        ...dailyResult(),
+        currencies: [
+          { ...krw, dailyNetSales: [{ date: '2026-11-30', netAmount: 9000 }] },
+          {
+            ...usd,
+            totals: { ...usd.totals, netAmount: 0 },
+            shippingScopes: [],
+            paymentMethods: [{ method: 'CARD', approvalCount: 1, grossApprovedAmount: 125 }],
+          },
+        ],
+      };
+      const empty = {
+        ...weeklyResult(),
+        currencies: [],
+        missingDates: [
+          '2026-11-23',
+          '2026-11-24',
+          '2026-11-25',
+          '2026-11-26',
+          '2026-11-27',
+          '2026-11-28',
+          '2026-11-29',
+        ],
+        sourceDefinitionVersions: [],
+      };
+      const metrics = await loadHomeMetrics(
+        'OWNER',
+        loader({
+          ...okRoutes(),
+          [DAILY_LIST]: listOf(meta),
+          [DAILY_DETAIL]: { ...meta, notices: [], result: daily },
+          [WEEKLY_DETAIL]: { ...weeklyMeta, notices: [], result: empty },
+        }),
+        NOW,
+      );
+      expect(byId(metrics, 'dailySales').state).toMatchObject({
+        kind: 'sales',
+        currencies: [
+          {
+            amount: 9000,
+            currency: 'KRW',
+            lastRecordedDate: definitionVersion === 'v1' ? '2026-12-01' : null,
+          },
+          { amount: null, currency: 'USD', lastRecordedDate: null, missingDates: null },
+        ],
+      });
+      expect(byId(metrics, 'weeklySales')).toMatchObject({
+        href: `/reports/sales/${SALES_REPORT_ID}`,
+        state: { kind: 'sales', currencies: [], missingDates: empty.missingDates },
+      });
+    },
+  );
+
+  it('v2는 통화마다 마지막 기록과 기록 없는 날짜를 구분하고 저장 합계를 유지한다', async () => {
+    const [krw, usd] = reportCurrencies();
+    const meta = { ...weeklyMeta, definitionVersion: 'v2' };
+    const result = {
+      ...weeklyResult(),
+      truncatedDates: ['2026-11-27'],
+      currencies: [
+        {
+          ...krw,
+          dailyNetSales: [
+            { date: '2026-11-23', netAmount: 10000 },
+            { date: '2026-11-26', netAmount: -1000 },
+            { date: '2026-11-27', netAmount: 0 },
+          ],
+        },
+        { ...usd, dailyNetSales: [{ date: '2026-11-26', netAmount: -125 }] },
+      ],
+    };
+    const metrics = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [WEEKLY_LIST]: listOf(meta),
+        [WEEKLY_DETAIL]: { ...meta, notices: [], result },
+      }),
+      NOW,
+    );
+    expect(byId(metrics, 'weeklySales').state).toMatchObject({
+      kind: 'sales',
+      missingDates: ['2026-11-25'],
+      currencies: [
+        {
+          amount: 9000,
+          currency: 'KRW',
+          lastRecordedDate: '2026-11-27',
+          missingDates: ['2026-11-24', '2026-11-25', '2026-11-28', '2026-11-29'],
+        },
+        {
+          amount: -125,
+          currency: 'USD',
+          lastRecordedDate: '2026-11-26',
+          missingDates: [
+            '2026-11-23',
+            '2026-11-24',
+            '2026-11-25',
+            '2026-11-27',
+            '2026-11-28',
+            '2026-11-29',
+          ],
+        },
+      ],
+    });
+  });
+
+  it('v2의 실제 순매출 0원은 기록이며 빈 추이의 0은 금액으로 표시하지 않는다', async () => {
+    const [krw, usd] = reportCurrencies();
+    const meta = { ...dailyMeta, definitionVersion: 'v2' };
+    const result = {
+      ...dailyResult(),
+      currencies: [
+        {
+          ...krw,
+          totals: { ...krw.totals, refundedAmount: krw.totals.grossAmount, netAmount: 0 },
+          dailyNetSales: [{ date: '2026-12-01', netAmount: 0 }],
+        },
+        { ...usd, totals: { ...usd.totals, netAmount: 0 }, shippingScopes: [], dailyNetSales: [] },
+      ],
+    };
+    const metrics = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [DAILY_LIST]: listOf(meta),
+        [DAILY_DETAIL]: { ...meta, notices: [], result },
       }),
       NOW,
     );
     expect(byId(metrics, 'dailySales').state).toMatchObject({
-      amounts: [{ amount: -125, currency: 'USD' }],
+      kind: 'sales',
+      currencies: [
+        { amount: 0, currency: 'KRW', lastRecordedDate: '2026-12-01', missingDates: [] },
+        { amount: null, currency: 'USD', lastRecordedDate: null, missingDates: ['2026-12-01'] },
+      ],
     });
-    expect(byId(metrics, 'weeklySales').state).toMatchObject({ kind: 'sales', amounts: [] });
   });
 
   it('가장 최근에 끝난 기간이 아닌 리포트는 "최근" 으로 부른다', async () => {
@@ -513,21 +739,20 @@ describe('loadHomeMetrics', () => {
     expect(paths).not.toContain(DAILY_DETAIL);
     expect(byId(metrics, 'weeklySales')).toMatchObject({
       label: '지난주 매출',
-      state: { kind: 'sales', report: { reportId: SALES_REPORT_ID, endDate: '2026-11-30' } },
+      state: { kind: 'sales', report: { reportId: SALES_REPORT_ID, endDate: '2026-11-29' } },
     });
     expect(byId(metrics, 'dailySales').state).toMatchObject({ report: { reportId: sameEndId } });
   });
 
   it.each([
-    { endDate: '2026-12-01', label: '지난주 매출' },
-    { endDate: '2026-11-25', label: '지난주 매출' },
-    { endDate: '2026-11-24', label: '최근 주간 매출' },
+    ['2026-11-23', '2026-11-29', 'Asia/Seoul', '지난주 매출'],
+    ['2026-11-24', '2026-11-30', 'Asia/Seoul', '최근 주간 매출'],
+    ['2026-11-25', '2026-12-01', 'Asia/Seoul', '최근 주간 매출'],
+    ['2026-11-24', '2026-11-29', 'Asia/Seoul', '최근 주간 매출'],
+    ['2026-11-23', '2026-11-29', 'America/Los_Angeles', '최근 주간 매출'],
   ])(
-    '주간은 끝 날짜가 어제 ~ 7일 전이면 "지난주" 다 — 오늘 2026-12-02, 끝 $endDate',
-    async ({ endDate, label }) => {
-      const start = new Date(`${endDate}T00:00:00Z`);
-      start.setUTCDate(start.getUTCDate() - 6);
-      const startDate = start.toISOString().slice(0, 10);
+    '주간 라벨은 날짜 범위 %s~%s와 매장 시간대 %s를 확인한다',
+    async (startDate, endDate, zone, label) => {
       const meta = { ...weeklyMeta, startDate, endDate };
       const metrics = await loadHomeMetrics(
         'OWNER',
@@ -537,26 +762,38 @@ describe('loadHomeMetrics', () => {
           [WEEKLY_DETAIL]: {
             ...meta,
             notices: [],
-            result: { ...weeklyResult(), startDate, endDate },
+            result: { ...weeklyResult(), startDate, endDate, zone },
           },
         }),
         NOW,
       );
-      expect(byId(metrics, 'weeklySales').label).toBe(label);
+      expect(byId(metrics, 'weeklySales')).toMatchObject({
+        label,
+        state: { report: { startDate, endDate, zone } },
+      });
     },
   );
-});
 
-describe('표시 도우미', () => {
-  it('생성 시각은 한국 시간으로, 기간은 하루면 날짜 하나로 보인다', () => {
-    expect(formatKstDateTime('2026-12-01T16:05:00Z')).toContain('2026. 12. 2.');
-    expect(formatKstDateTime('not-a-date')).toBe('not-a-date');
-    const report = { reportId: DAILY_ID, generatedAt: '' };
-    expect(reportPeriodText({ ...report, startDate: '2026-12-01', endDate: '2026-12-01' })).toBe(
-      '2026-12-01',
+  it('일간의 시작일과 종료일이 모두 어제일 때 어제 매출로 부른다', async () => {
+    const meta = { ...dailyMeta, startDate: '2026-11-30' };
+    const result = {
+      ...dailyResult(),
+      startDate: meta.startDate,
+      previousStartDate: '2026-11-29',
+      previousEndDate: '2026-11-29',
+    };
+    const metrics = await loadHomeMetrics(
+      'OWNER',
+      loader({
+        ...okRoutes(),
+        [DAILY_LIST]: listOf(meta),
+        [DAILY_DETAIL]: { ...meta, notices: [], result },
+      }),
+      NOW,
     );
-    expect(reportPeriodText({ ...report, startDate: '2026-11-24', endDate: '2026-11-30' })).toBe(
-      '2026-11-24 ~ 2026-11-30',
-    );
+    expect(byId(metrics, 'dailySales')).toMatchObject({
+      label: '최근 일간 매출',
+      state: { kind: 'sales', report: { startDate: '2026-11-30', endDate: '2026-12-01' } },
+    });
   });
 });

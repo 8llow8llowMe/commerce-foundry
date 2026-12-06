@@ -1,4 +1,4 @@
-import type { Money } from '@cf/api-client';
+import type { Currency } from '@cf/api-client';
 import { normalizeSummary } from '@/lib/analytics/breakdowns';
 import {
   addDays,
@@ -18,7 +18,12 @@ import {
   SALES_REPORTS_HREF,
   type PeriodType,
 } from '@/lib/sales-report/query';
-import { isReportDetail, isReportsPage, readReportContent } from '@/lib/sales-report/report';
+import {
+  isReportDetail,
+  isReportsPage,
+  readReportContent,
+  type ReportContent,
+} from '@/lib/sales-report/report';
 import {
   homeRequestInit,
   pageSizePath,
@@ -37,13 +42,21 @@ export type ReportMeta = {
   startDate: string;
   endDate: string;
   generatedAt: string;
+  zone: string | null;
+};
+
+type SalesCurrency = {
+  currency: Currency;
+  amount: number | null;
+  lastRecordedDate: string | null;
+  /** null이면 통화별 날짜를 확인할 수 없다. */
+  missingDates: string[] | null;
 };
 
 export type MetricState =
   | { kind: 'orders'; count: number }
   | { kind: 'visits'; visits: number; pageViews: number }
-  /** 리포트의 통화별 순매출. 리포트에 통화가 없으면 빈 배열이다 */
-  | { kind: 'sales'; report: ReportMeta; amounts: Money[] }
+  | { kind: 'sales'; report: ReportMeta; currencies: SalesCurrency[]; missingDates: string[] }
   /** 리포트는 있지만 저장 당시 형식을 읽을 수 없다 — 상세 화면으로 보낸다 */
   | { kind: 'unreadableReport'; report: ReportMeta }
   /** 조회한 기간에 기록된 화면 조회가 없다. 수집 설정은 응답에서 알 수 없다. */
@@ -53,14 +66,16 @@ export type MetricState =
   | { kind: 'forbidden' | 'unauthorized' | 'error' };
 
 export type HomeMetric = {
-  id: 'todayOrders' | 'weeklyOrders' | 'visits' | 'weeklyVisits' | 'dailySales' | 'weeklySales';
   label: string;
   /** 숫자가 무엇을 센 값인지 */
   basis: string;
   href: string | null;
   linkLabel: string;
   state: MetricState;
-};
+} & (
+  | { id: 'todayOrders' | 'weeklyOrders' | 'visits' | 'weeklyVisits' }
+  | { id: 'dailySales' | 'weeklySales'; currentPeriod: Period }
+);
 
 export const TODAY_BASIS =
   '오늘 0시(한국 시간)부터 지금까지 들어온 주문, 주문 상태와 관계없이 셉니다.';
@@ -118,6 +133,37 @@ async function loadVisits(period: Period, load: HomeLoad): Promise<MetricState> 
 /** 기간이 가장 늦은 리포트를 고를 때 읽는 목록 줄 수 */
 export const SALES_CANDIDATE_SIZE = 10;
 
+function salesCurrencies(content: ReportContent): SalesCurrency[] {
+  const { definitionVersion, startDate, endDate, dailyNetSalesDates, missingDates } = content;
+  return content.currencies.map(({ currency, totals, shippingScopes, dailyNetSales }) => {
+    if (dailyNetSales !== null && dailyNetSalesDates !== null) {
+      const recorded = new Set(dailyNetSales.map(({ date }) => date));
+      const lastRecordedDate = dailyNetSales.at(-1)?.date ?? null;
+      return {
+        currency,
+        amount: lastRecordedDate === null ? null : totals.netAmount,
+        lastRecordedDate,
+        missingDates: dailyNetSalesDates.filter((date) => !recorded.has(date)),
+      };
+    }
+
+    // 배송 범위 합계는 직전 기간이나 결제수단 행과 달리 이번 기간의 일별 요약에서만 온다.
+    const hasSummary = shippingScopes.length > 0;
+    const singleDay =
+      definitionVersion === 'v1' &&
+      content.periodType === 'DAILY' &&
+      startDate === endDate &&
+      hasSummary &&
+      !missingDates.includes(startDate);
+    return {
+      currency,
+      amount: hasSummary ? totals.netAmount : null,
+      lastRecordedDate: singleDay ? startDate : null,
+      missingDates: singleDay ? [] : null,
+    };
+  });
+}
+
 /**
  * 그 주기의 목록(서버 정렬: 만든 순서 최신순) 앞 {@link SALES_CANDIDATE_SIZE}줄에서 끝 날짜가 가장 늦은 리포트를 상세로 읽는다.
  * 지난 기간을 다시 만들면 그 리포트가 첫 줄이 되므로 첫 줄만 쓰지 않는다. 끝 날짜가 같으면 앞 줄(나중에 만든 것)이다.
@@ -139,45 +185,54 @@ async function loadSales(periodType: SalesPeriod, load: HomeLoad): Promise<Metri
     if (latest.periodType.code !== periodType) return { kind: 'error' };
 
     const detail = await load(reportApiPath(latest.reportId), homeRequestInit());
-    if (!isReportDetail(detail) || detail.reportId !== latest.reportId) return { kind: 'error' };
+    if (
+      !isReportDetail(detail) ||
+      detail.reportId !== latest.reportId ||
+      detail.periodType.code !== latest.periodType.code ||
+      detail.startDate !== latest.startDate ||
+      detail.endDate !== latest.endDate
+    )
+      return { kind: 'error' };
+    const content = readReportContent(detail);
     const report: ReportMeta = {
       reportId: detail.reportId,
       startDate: detail.startDate,
       endDate: detail.endDate,
       generatedAt: detail.generatedAt,
+      zone: content?.zone ?? null,
     };
-    const content = readReportContent(detail);
     if (content === null) return { kind: 'unreadableReport', report };
     return {
       kind: 'sales',
       report,
-      amounts: content.currencies.map(({ currency, totals }) => ({
-        amount: totals.netAmount,
-        currency,
-      })),
+      currencies: salesCurrencies(content),
+      missingDates: [...new Set(content.missingDates)]
+        .filter((date) => date >= report.startDate && date <= report.endDate)
+        .sort(),
     };
   } catch (cause) {
     return deniedOrError(cause);
   }
 }
 
-/** 가장 최근에 끝난 기간이면 "어제" · "지난주", 그보다 앞이면 "최근" 으로 부른다 */
-function salesLabel(periodType: SalesPeriod, state: MetricState, today: string): string {
+/** 저장된 기간이 한국 달력의 직전 기간과 일치할 때 "어제" · "지난주"로 부른다. */
+function salesLabel(periodType: SalesPeriod, state: MetricState, currentPeriod: Period): string {
   const { latestLabel, olderLabel } = SALES[periodType];
-  if (state.kind !== 'sales' && state.kind !== 'unreadableReport') return latestLabel;
-  const { endDate } = state.report;
-  const yesterday = addDays(today, -1);
-  // 리포트는 끝난 기간만 만든다 — 가장 최근에 끝난 주는 어제부터 7일 전 사이에 끝난다
-  const latest =
-    periodType === 'DAILY'
-      ? endDate === yesterday
-      : addDays(today, -7) <= endDate && endDate <= yesterday;
-  return latest ? latestLabel : olderLabel;
+  if (state.kind !== 'sales' && state.kind !== 'unreadableReport') return olderLabel;
+  const { startDate, endDate, zone } = state.report;
+  if (zone !== 'Asia/Seoul') return olderLabel;
+  const previousEnd = addDays(currentPeriod.from, -1);
+  const previousStart = periodType === 'DAILY' ? previousEnd : addDays(currentPeriod.from, -7);
+  return startDate === previousStart && endDate === previousEnd ? latestLabel : olderLabel;
 }
 
-function salesMetric(periodType: SalesPeriod, state: MetricState, today: string): HomeMetric {
+function salesMetric(
+  periodType: SalesPeriod,
+  state: MetricState,
+  currentPeriod: Period,
+): HomeMetric {
   const { id, basis } = SALES[periodType];
-  const base = { id, label: salesLabel(periodType, state, today), basis };
+  const base = { id, label: salesLabel(periodType, state, currentPeriod), basis, currentPeriod };
   switch (state.kind) {
     case 'sales':
     case 'unreadableReport':
@@ -276,8 +331,8 @@ export async function loadHomeMetrics(
       linkLabel: '방문 분석 보기',
       state: weeklyVisits,
     },
-    salesMetric('DAILY', daily, today),
-    salesMetric('WEEKLY', weekly, today),
+    salesMetric('DAILY', daily, todayPeriod),
+    salesMetric('WEEKLY', weekly, week),
   ];
 }
 
@@ -293,7 +348,7 @@ export function formatKstDateTime(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : kstDateTime.format(date);
 }
 
-/** 리포트 기간. 하루면 날짜 하나 */
-export function reportPeriodText({ startDate, endDate }: ReportMeta): string {
+/** 달력 날짜 범위. 하루면 날짜 하나 */
+export function dateRangeText(startDate: string, endDate: string): string {
   return startDate === endDate ? startDate : `${startDate} ~ ${endDate}`;
 }
