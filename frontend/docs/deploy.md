@@ -48,6 +48,7 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
   `buildAgentLabels`(환경별 빌더)는 선택 항목으로 남아 있다.
 - 검증(2026-11-04): x86_64 빌더에서 storefront 를 위 플래그로 빌드한 standalone 을 backend-1 의 `node:24-bookworm-slim`(arm64)에서 띄워
   `require('sharp')` → libvips 8.18.7 로드 · webp 변환 성공. 빌드 메모리 피크 약 1.9GiB(빌더 상한 3Gi).
+- 두 CPU의 패키지 실파일과 `/_next/image` 응답을 함께 재현하는 절차는 [대상 CPU 검증](#9-1-standalone의-대상-cpu와-이미지-최적화-검증)을 따른다.
 
 ### 어드민 호스트와 검색 차단 (#235)
 
@@ -273,3 +274,98 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:13000/   # 200 (게이
 
 - admin 은 `ADMIN_PORT_DEV` · `ADMIN_PORT_PROD` 로 같은 명령이다(확인 경로 `/login`).
 - 정리: `docker compose -p commerce-storefront-dev -f apps/storefront/docker-compose-storefront.yml down`, `docker network rm cf-local`.
+
+### 9-1. standalone의 대상 CPU와 이미지 최적화 검증
+
+x86_64 glibc Linux의 독립 체크아웃에서 Jenkins의 설치 플래그로 두 앱을 한 번 빌드한다. 같은 앱의 동일 번들을
+linux/amd64와 linux/arm64에서 사용한다. 아래 명령은 `frontend/`에서 실행한다.
+
+```bash
+umask 022
+pnpm install --frozen-lockfile --os=linux --libc=glibc --cpu=x64 --cpu=arm64
+NEXT_PUBLIC_SITE_URL=http://localhost:3000 GATEWAY_URL=http://127.0.0.1:1 pnpm build --force
+```
+
+빌드 호스트에서 Jenkins가 전달하는 세 경로를 타르로 묶는다.
+
+```bash
+check_dir=$(mktemp -d)
+for app in storefront admin; do
+  mkdir -p "apps/$app/public"
+  tar -cf "$check_dir/$app.tar" "apps/$app/.next/standalone" "apps/$app/.next/static" "apps/$app/public"
+done
+```
+
+별도 ARM64 호스트에서 실행할 경우 이 타르 두 개를 전송하고, 빌드에 사용한 것과 같은 리비전의 `frontend/`에서
+`check_dir`를 타르를 옮긴 디렉터리로 지정한다. 타르를 Dockerfile과 같은 배치로 풀고 복사본의 public에 합성 PNG를 추가한다.
+
+```bash
+install -m 0644 browser-tests/standalone-sharp.test.mjs "$check_dir/cf-probe.mjs"
+for app in storefront admin; do
+  mkdir -p "$check_dir/$app"
+  tar -xf "$check_dir/$app.tar" -C "$check_dir/$app"
+  unpacked="$check_dir/$app/apps/$app"
+  runtime="$unpacked/.next/standalone/apps/$app"
+  mkdir -p "$runtime/.next/cache" "$runtime/public"
+  cp -a "$unpacked/.next/static" "$runtime/.next/"
+  cp -a "$unpacked/public/." "$runtime/public/"
+  install -m 0644 browser-tests/fixtures/standalone-sharp.png "$runtime/public/cf-standalone-sharp.png"
+  chmod -R a+rX "$unpacked/.next/standalone"
+done
+```
+
+아래 명령을 각 앱과 플랫폼 조합에 실행한다. Docker가 해당 플랫폼을 실행할 수 있어야 한다. ARM64 네이티브 호스트 또는
+이미 마련된 에뮬레이션을 사용할 수 있다. x86_64에서 정적 QEMU 사용자 공간 실행기로 검증하려면
+`CF_SHARP_QEMU`에 해당 `qemu-aarch64-static`의 절대 경로를 지정한다.
+
+```bash
+(
+  set -eu
+  app=storefront           # storefront 또는 admin
+  platform=linux/amd64     # linux/amd64 또는 linux/arm64
+  bundle="$check_dir/$app/apps/$app/.next/standalone"
+  entry=(--entrypoint /usr/local/bin/node)
+  node_cmd=(/usr/local/bin/node)
+  if [ "$platform" = linux/arm64 ] && [ -n "${CF_SHARP_QEMU:-}" ]; then
+    entry=(--entrypoint /cf-qemu --mount "type=bind,src=$CF_SHARP_QEMU,dst=/cf-qemu,readonly")
+    node_cmd=(/cf-qemu -cpu max /usr/local/bin/node)
+  fi
+  docker pull --platform "$platform" node:24-bookworm-slim
+  cid=$(docker run -d --platform "$platform" --network none --user node -w /app \
+    -e NODE_ENV=production -e NEXT_TELEMETRY_DISABLED=1 -e HOSTNAME=127.0.0.1 -e PORT=3000 \
+    --mount "type=bind,src=$bundle,dst=/app,readonly" \
+    --mount "type=bind,src=$check_dir/cf-probe.mjs,dst=/cf-probe.mjs,readonly" \
+    --tmpfs "/app/apps/$app/.next/cache:uid=1000,gid=1000,mode=0700" \
+    "${entry[@]}" node:24-bookworm-slim "${node_cmd[@]:1}" "apps/$app/server.js")
+  trap 'docker rm -f "$cid" >/dev/null' EXIT
+  ready=false
+  for attempt in $(seq 1 30); do
+    if docker logs "$cid" 2>&1 | grep -q 'Ready'; then
+      ready=true
+      break
+    fi
+    sleep 1
+  done
+  if [ "$ready" != true ]; then
+    docker logs "$cid"
+    exit 1
+  fi
+  docker exec "$cid" "${node_cmd[@]}" /cf-probe.mjs "$app" "$platform"
+)
+```
+
+linux/amd64는 Node `x64`와 ELF64 `e_machine=62`, linux/arm64는 Node `arm64`와 ELF64 `e_machine=183`으로
+대조한다. 프로브는 각 번들의 Next 이미지 최적화기 기준으로 두 CPU의 sharp 네이티브 모듈과 libvips를 찾아 실파일과
+ELF 헤더와 실행 중 로드한 파일을 검사한다. `/_next/image`의 HTTP 200, `image/webp`, RIFF/WEBP 시그니처와 64×48 디코딩 결과까지
+확인한다.
+
+합성 결과로 실제 개발·운영 호스트의 이미지 응답이나 Jenkins 빌드 전후 시간을 판정하지 않는다.
+
+Cloud 합성 검증(2026-12-06, 기준 `d1cafdd6`)에서는 Linux x86_64의 Node 24.22.3·pnpm 10.30.3으로 두 앱을
+빌드했다. 각 번들에 위 두 아키텍처의 ELF가 포함됐다. 공식 Node 24.23.0 Bookworm 컨테이너에서 libvips 8.18.7을
+로드했으며, 다음 네 조합 모두 이미지 최적화 응답 HTTP 200과 64×48 WebP를 확인했다.
+
+| 앱 | linux/amd64 네이티브 | linux/arm64 QEMU 사용자 공간 |
+| --- | --- | --- |
+| storefront | 통과 | 통과 |
+| admin | 통과 | 통과 |
