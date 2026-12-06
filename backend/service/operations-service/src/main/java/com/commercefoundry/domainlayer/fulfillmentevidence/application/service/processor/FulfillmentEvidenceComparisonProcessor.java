@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.fulfillmentevidence.application.command.F
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.Candidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.ShipmentStatus;
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.OverdueFulfillmentReviewInfo;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.in.FulfillmentEvidenceComparisonUseCase;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentOrderSourcePort;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentOrderSourcePort.OrderCandidate;
@@ -37,6 +38,17 @@ public class FulfillmentEvidenceComparisonProcessor implements FulfillmentEviden
         var observations = shipments.readShipments(ids);
         var compared = page.candidates().stream().map(order -> compare(order, observations.get(order.orderId()))).toList();
         return new FulfillmentEvidenceInfo(compared, page.truncated(), page.missingApprovalEvidence());
+    }
+
+    @Override
+    public OverdueFulfillmentReviewInfo readReviewCandidates(FulfillmentEvidenceQuery query) {
+        var evidence = compare(query);
+        var reviewCandidates = evidence.candidates().stream()
+            .filter(row -> row.shipmentStatus() == ShipmentStatus.NO_STORED_SHIPMENT).toList();
+        var awaitingOrderSync = evidence.candidates().stream()
+            .filter(row -> row.shipmentStatus() == ShipmentStatus.ORDER_SYNC_UNCONFIRMED).toList();
+        return new OverdueFulfillmentReviewInfo(
+            reviewCandidates, awaitingOrderSync, evidence.truncated(), evidence.missingApprovalEvidence());
     }
 
     private static Candidate compare(OrderCandidate order, ShipmentQueryResult shipment) {
