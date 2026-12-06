@@ -448,4 +448,8 @@ operations 내부의 `AiUsageMonthlyCostQueryPort.readSupportFaq(period, asOf)`�
 
 operations 내부의 `AiUsageMonthlyBudgetReadProcessor.read(period)`는 예약 월 `period`의 전체 AI 기능 월 카운터 한 행을 읽는다. 금액은 micro-USD 정수다. `settledUsageRatio`는 조회 트랜잭션에서 읽은 확정 정산액을 저장된 한도로 나눈 값이며, 1은 100%다. 비율은 유효숫자 최대 34자리에서 절반 짝수 반올림(DECIMAL128)을 사용하며 1을 넘는 값도 반환한다. 월 행이 없으면 결과가 비어 있고, 한도 0이면 금액과 함께 비율 `null`을 반환한다. 양수 한도에 확정 정산액 0이면 비율은 0이다. 예약 포함 누계는 금액으로 별도 제공한다. 조회할 때마다 보이는 현재 카운터와 저장 한도를 반환하므로 이후에 반영된 정산이나 예약으로 같은 월의 값이 바뀔 수 있다.
 
+operations 내부의 `AiUsageCostOverviewProcessor.readSupportFaq(dailyFrom, dailyTo, reservationMonth, costAsOf)`는 위 세 조회를 조립한다. `supportFaqCosts`에는 호출일 범위, 예약 월, 비용 관측 기준과 일·월 그룹을 담는다. 날짜 범위와 예약 월은 독립적으로 지정한다. 그룹 단위는 기능·공급자·모델·통화이며, 일별 그룹에는 호출일이 붙는다. 금액은 micro-USD 정수이고 실측 토큰, 실측 정산액, 추정 정산액, 미정산 예약액 및 정산액 합계를 원장에서 읽은 대로 전달한다. 각 분류의 미관측은 `null`, 관측된 0은 0, 관측된 그룹이 없으면 빈 목록이다.
+
+`currentOverallMonthlyBudget`에는 같은 예약 월의 전체 AI 기능 카운터를 별도로 담는다. 월 행 부재는 빈 값이다. 세 조회는 조립 경계가 새로 연 읽기 전용 반복 읽기 트랜잭션의 DB 스냅숏을 공유한다. 카운터는 그 스냅숏에 보이는 현재 값이므로 비용 관측 기준 이후 정산과 다른 AI 기능의 비용도 포함할 수 있다.
+
 비용·실패율의 호출 수는 ai-core의 논리 호출 단위이며 SDK 내부 재시도를 개별 공급자 요청으로 펼치지 않는다. 원장 `caller_ref`는 선택적인 내부 참조다. 비용·실패율 집계는 대화나 메시지와의 조인 없이 호출 단위로 계산한다. 호출 행 보존 기간을 지난 기능·모델별 세부 내역은 월 전체 카운터에서 복원할 수 없다. 사용량 결과와 비용의 상세 분류는 [계량 계약](bootstrap-conventions.md#ai-claude-api-를-쓰는-서비스만)과 [Provider 원장 규칙](ai-provider-guide.md#운영-단가와-원장-provider-식별)을 따른다.
