@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item;
 
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.Instant;
 import java.util.List;
 
 @Schema(description = "재주문 추천 한 줄 (상품 옵션별). 금액 · 원가 · 공급처는 싣지 않는다")
@@ -59,6 +60,12 @@ public record ReorderSuggestionAdminItem(
     List<CodeNameDescriptionMetadata> uncertainties,
 
     @Schema(description = "조회 시점의 옵션 표시명. 옵션이 없으면 null", example = "색상: 빨강 · 사이즈: M", nullable = true)
-    String optionName
+    String optionName,
+
+    @Schema(description = "요청자 본인의 현재 추천 세대에 대한 저장 설명. 볼 수 있는 설명이 없으면 null", nullable = true)
+    String explanation,
+
+    @Schema(description = "저장 설명 생성 시각(UTC). 볼 수 있는 설명이 없으면 null", nullable = true)
+    Instant explanationGeneratedAt
 ) {
 }

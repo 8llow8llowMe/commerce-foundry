@@ -6,8 +6,10 @@ import java.util.Objects;
 
 public record ReorderExplanationRegistrationCommand(Key key, long requestedByMemberId) {
 
+    public static final String CURRENT_RECIPE_VERSION = "v1";
+
     public ReorderExplanationRegistrationCommand(long skuId, Instant calculatedAt, long requestedByMemberId) {
-        this(new Key(skuId, calculatedAt, "v1"), requestedByMemberId);
+        this(new Key(skuId, calculatedAt, CURRENT_RECIPE_VERSION), requestedByMemberId);
     }
 
     public ReorderExplanationRegistrationCommand {

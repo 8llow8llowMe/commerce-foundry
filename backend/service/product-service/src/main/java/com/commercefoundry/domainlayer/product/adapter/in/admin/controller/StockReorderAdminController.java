@@ -22,6 +22,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -46,17 +47,19 @@ public class StockReorderAdminController {
 
     @Operation(summary = "재주문 추천 목록",
         description = "정기 계산해 둔 추천을 읽는다(조회할 때 다시 계산하지 않음). 지금 주문 필요 → 납기 입력 필요 → 재고 충분 → 최근 판매 없음, "
-            + "같은 상태는 버틸 일수가 짧은 순. 계산 전이면 calculatedAt=null · stale=true · 빈 목록.")
+            + "같은 상태는 버틸 일수가 짧은 순. 현재 세대의 본인 완료 설명이 있으면 표시한다. 계산 전이면 calculatedAt=null · stale=true · 빈 목록.")
     @PreAuthorize(AdminAuthority.INVENTORY_READ)
     @GetMapping("/reorder-suggestions")
     public ResponseEntity<Response<ReorderSuggestionListResponse>> getSuggestions(
+        @AuthenticationPrincipal MemberPrincipal member,
         @Parameter(description = "추천 상태로 거르기 (REORDER_NOW / LEAD_TIME_MISSING / SUFFICIENT / NO_RECENT_SALES). 비우면 전체")
         @RequestParam(required = false) ReorderSuggestionStatusFilter status,
         @Parameter(description = "페이지 (0부터)") @RequestParam(defaultValue = "0") @PositiveOrZero(message = StockReorderValidationMessage.PAGE_NON_NEGATIVE) int page,
         @Parameter(description = "페이지 크기 (1~100)") @RequestParam(defaultValue = "20")
         @Min(value = 1, message = StockReorderValidationMessage.SIZE_RANGE) @Max(value = 100, message = StockReorderValidationMessage.SIZE_RANGE) int size
     ) {
-        return ResponseEntity.ok(Response.success(suggestionUseCase.getSuggestions(status, page, size)));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(Response.success(suggestionUseCase.getSuggestions(status, page, size, member.memberId())));
     }
 
     @Operation(summary = "SKU 재주문 설정 조회", description = "미설정은 configured=false. 없는 SKU·삭제 상품은 404(STOCK_REORDER_001).")

@@ -236,6 +236,9 @@ daysOfCover = sold = 0 → null, 아니면 floor(가용 재고 × D / sold)
 새 등록을 여는 환경은 기존 재주문 설명 작업 핸들러와 기능별 OpenAI 설정이 필요하다. 모든 워커에서 실행 구성을 먼저 배포한다.
 설명은 추천 수량과 상품·재고 데이터를 변경하지 않는다.
 
+**설명 목록 표시 (#815)** — 각 추천 행의 `explanation`과 `explanationGeneratedAt`은 같은 활성 세대·SKU·요청자의 완료 결과를 읽는다.
+페이지당 한 번 읽으며, 오래된 추천 또는 새 세대로 교체된 조회에는 설명을 붙이지 않는다. 실행 게이트가 꺼졌거나 저장 결과 조회를 할 수 없으면 두 필드는 null이다.
+
 **설명 입력 internal (#815 P1)** — `GET /internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input?calculatedAt=<ISO instant>`.
 계산 상태 행과 SKU 단건 추천을 읽기 전용 REPEATABLE_READ 트랜잭션으로 읽는다. 현재 저장된 계산 시각에만 일치해야 하므로 계산된 지 오래된 현재 스냅숏도 읽을 수 있다.
 
