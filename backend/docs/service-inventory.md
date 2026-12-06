@@ -328,6 +328,16 @@ bash backend/docker/postgres/verify-auth-role-isolation.sh
 저장소 루트에서 로컬 Docker로 `python3 backend/service/order-service/verify-dev-db-credentials.py`를 실행하면 합성 환경에서 전환과 거절을 재현할 수 있다.
 전용 키는 개발 order 배포 환경에만 함께 등록하며, 실제 `orders_app` 계정·Vault 등록 및 배포 확인은 #258의 후속 범위다.
 
+#### 개발 delivery Compose 계정 선택 (#258)
+
+개발 delivery의 선택 입력 `DELIVERY_DB_USERNAME`·`DELIVERY_DB_PASSWORD`가 모두 비어 있으면 공용 `DB_USERNAME`·`DB_PASSWORD`를 사용한다.
+두 값이 모두 있으면 전용 쌍을 기존 앱 변수에 전달하고, 한쪽만 값이 있으면 Java 시작 전에 종료한다.
+운영 delivery는 기존 공용 키를 사용한다. Compose 전체 파일 보간 때문에 공용 두 키는 개발 배포에도 필요하다.
+
+`docker compose config -q`는 Compose 설정을 확인하고, 쌍 검사는 개발 컨테이너의 시작 셸에서 수행한다.
+저장소 루트에서 로컬 Docker로 `python3 backend/service/delivery-service/verify-dev-db-credentials.py`를 실행하면 합성 환경에서 전환과 거절을 재현할 수 있다.
+전용 키는 개발 delivery 배포 환경에만 함께 등록하며, 실제 `delivery_app` 계정·Vault 등록 및 배포 확인은 #258의 후속 범위다.
+
 #### 새 서비스 · 새 환경을 더할 때
 
 | 무엇을 | 어디에 |
