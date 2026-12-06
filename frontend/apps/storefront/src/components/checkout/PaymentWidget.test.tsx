@@ -3,7 +3,13 @@ import { StrictMode, act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PaymentPrepared, PaymentResponse, SuccessReturn } from '@/lib/checkout/payment';
-import { PAYMENT_CONFIRM_PATH, PAYMENTS_PATH, POLL_DELAYS_SEC } from '@/lib/checkout/payment';
+import {
+  PAYMENT_CONFIRM_PATH,
+  PAYMENT_RETRY_AFTER_SEC,
+  PAYMENTS_PATH,
+  POLL_DELAYS_SEC,
+  readFailReturn,
+} from '@/lib/checkout/payment';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { PaymentFailed } from './PaymentFailed';
 import { PaymentResult } from './PaymentResult';
@@ -297,15 +303,7 @@ describe('domestic payment synthetic component audit', () => {
 
   it('confirms once in StrictMode, only polls UNKNOWN, and reuses the attempt key after a remount', async () => {
     vi.useFakeTimers();
-    fetchMock.mockImplementation(async (path, init) => {
-      if (requestMethod(init) === 'POST') {
-        expect(path).toBe(PAYMENT_CONFIRM_PATH);
-        expect(JSON.parse(String(init?.body))).toEqual(result.confirm);
-      } else {
-        expect(path).toBe(PAYMENTS_PATH + '/501');
-      }
-      return reply(paymentResponse('UNKNOWN'));
-    });
+    fetchMock.mockImplementation(async () => reply(paymentResponse('UNKNOWN')));
 
     await render(
       <StrictMode>
@@ -322,18 +320,19 @@ describe('domestic payment synthetic component audit', () => {
     }
     expect(container.textContent).toContain(t.pendingLong);
     expect(container.textContent).not.toContain(t.payAgain);
-    expect(fetchMock.mock.calls.map(([, init]) => requestMethod(init))).toEqual([
-      'POST',
-      'GET',
-      'GET',
-      'GET',
-      'GET',
-      'GET',
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(result.confirm);
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, requestMethod(init)])).toEqual([
+      [PAYMENT_CONFIRM_PATH, 'POST'],
+      ...POLL_DELAYS_SEC.map(() => [`${PAYMENTS_PATH}/${prepared.paymentId}`, 'GET']),
     ]);
 
     await act(async () => button(t.checkAgain).click());
     await act(async () => vi.advanceTimersByTimeAsync(POLL_DELAYS_SEC[0] * 1000));
-    expect(requestMethod(fetchMock.mock.calls.at(-1)?.[1])).toBe('GET');
+    const [recheckPath, recheckInit] = fetchMock.mock.calls.at(-1)!;
+    expect([recheckPath, requestMethod(recheckInit)]).toEqual([
+      `${PAYMENTS_PATH}/${prepared.paymentId}`,
+      'GET',
+    ]);
 
     await render(null);
     fetchMock.mockResolvedValueOnce(reply(paymentResponse('DONE')));
@@ -357,11 +356,65 @@ describe('domestic payment synthetic component audit', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('renders a canceled fail return without calling fetch or the SDK', async () => {
-    await render(<PaymentFailed failure={{ code: 'PAY_PROCESS_CANCELED', orderId: '42' }} />);
-    expect(container.textContent).toContain(t.failCanceled);
-    expect(container.querySelector('a[href="/checkout/payment?orderId=42"]')).not.toBeNull();
+  it('waits for a manual confirmation after a connection failure and reuses the attempt key', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(reply(null, 503, 'PAYMENT_010'))
+      .mockResolvedValueOnce(reply(paymentResponse('DONE')));
+
+    await render(<PaymentResult result={result} returnPath={returnPath} />);
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      t.confirmErrors.PAYMENT_010,
+    );
+    expect(container.textContent).not.toContain(t.payAgain);
+    const recheck = button(t.checkAgain);
+    expect(recheck.disabled).toBe(true);
+
+    await act(async () => vi.advanceTimersByTimeAsync(PAYMENT_RETRY_AFTER_SEC * 1000 - 1));
+    expect(recheck.disabled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(recheck.disabled).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => recheck.click());
+
+    expect(container.textContent).toContain(t.done);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      PAYMENT_CONFIRM_PATH,
+      PAYMENT_CONFIRM_PATH,
+    ]);
+    const keys = fetchMock.mock.calls.map(([, init]) => {
+      expect(requestMethod(init)).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual(result.confirm);
+      return new Headers(init?.headers).get('Idempotency-Key');
+    });
+    expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/i);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('shows an invalid success return without confirming or mounting the SDK', async () => {
+    await render(<PaymentResult result={null} returnPath="/cart" />);
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(t.invalidReturn);
+    expect(container.querySelector('a[href="/cart"]')).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(sdk.load).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { code: 'PAY_PROCESS_CANCELED', message: t.failCanceled },
+    { code: 'REJECT_CARD_COMPANY', message: t.failGeneric },
+  ])(
+    'returns to the original order on $code without a confirmation or SDK call',
+    async ({ code, message }) => {
+      const failure = readFailReturn({ code, order: '42', message: 'Synthetic provider detail' });
+      await render(<PaymentFailed failure={failure} />);
+
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
+      expect(container.querySelector('a[href="/checkout/payment?orderId=42"]')).not.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sdk.load).not.toHaveBeenCalled();
+    },
+  );
 });
