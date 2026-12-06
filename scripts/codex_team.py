@@ -16,6 +16,7 @@ import time
 import uuid
 
 from codex_team_local import codex, launch_foreground, queue_message, stop_child
+from codex_team_assignments import cloud_assignment_conflicts
 
 from codex_team_backend import CAPABILITIES, message_backend, select_backend
 
@@ -170,6 +171,8 @@ class Team:
                 work_key=None, event_key=None, live_delivery=False):
         if recipient == SUPERVISOR and live_delivery and not event_key:
             raise ValueError("감독에게 긴급 전달하려면 --event-key가 필요합니다")
+        if task_key is not None and not task_key.strip():
+            raise ValueError("배정 작업 키가 비어 있습니다")
         if task_key and (sender != SUPERVISOR or recipient == SUPERVISOR):
             raise ValueError("작업 배정은 감독이 작업자에게만 할 수 있습니다")
         transport = "pending"
@@ -276,6 +279,8 @@ class Team:
         if task_key and self.db.execute("""SELECT 1 FROM messages WHERE recipient=?
                 AND task_key IS NOT NULL AND state!='completed'""", (recipient,)).fetchone():
             raise ValueError("작업자에게 미완료 배정이 남아 있습니다")
+        if task_key and cloud_assignment_conflicts(self.db, recipient, task_key):
+            raise ValueError("같은 이슈 또는 슬롯에 활성 Cloud 배정이 있습니다")
         mid, now = str(uuid.uuid4()), time.time()
         try:
             self.db.execute("""INSERT INTO messages

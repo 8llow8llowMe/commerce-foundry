@@ -10,6 +10,7 @@ import uuid
 
 from codex_cloud_reports import REPO, record_cloud_reports
 from codex_cloud_result import preflight
+from codex_cloud_task_state import CloudTaskLedger
 import codex_pr_watch as watch
 from codex_team import Team
 
@@ -73,13 +74,21 @@ class HybridRehearsalTest(unittest.TestCase):
                 with closing(Team(database)) as initial:
                     initial.join("supervisor", supervisor, source)
                     initial.join("S2", local, source)
-                    mid = initial.send("supervisor", supervisor, "S2", "Local fixture", "1020/local")
+                    CloudTaskLedger(initial, supervisor).reserve(assignment, 1020, "S1", base,
+                                                                 branch=branch, environment="fixture")
+                    with self.assertRaisesRegex(ValueError, "활성 Cloud 배정"):
+                        initial.send("supervisor", supervisor, "S2", "Duplicate fixture", "1020/local")
+                    mid = initial.send("supervisor", supervisor, "S2", "Local fixture", "1021/local")
                     initial.ack("S2", local, mid, "received")
                     self.assertEqual((1, 2, 1), watch.watch_tick(initial, config, {}, {}, summary=True))
                 with closing(Team(database)) as resumed:
                     resumed.join("supervisor", new_supervisor, source, takeover=True)
                     with self.assertRaises(ValueError):
                         resumed.inbox("supervisor", supervisor)
+                    ledger = CloudTaskLedger(resumed, new_supervisor)
+                    self.assertEqual("UNKNOWN", ledger.list(assignment)[0]["state"])
+                    with self.assertRaisesRegex(ValueError, "미완료 Local 배정"):
+                        ledger.reserve("cf-1021-duplicate", 1021, "S3", base)
                     self.assertEqual((1, 0, 0), watch.watch_tick(resumed, config, {}, {}, summary=True))
                     rows = resumed.inbox("supervisor", new_supervisor)
                     summary = [row for row in rows if row["event_key"].startswith("cloud-summary:")]

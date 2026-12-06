@@ -78,6 +78,8 @@ python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> completed
 
 ## 상태·기존 감독 도구와의 관계
 
+같은 팀 DB를 사용하는 Local·Cloud 배정은 슬롯과 이슈 점유를 함께 검사한다. GitHub 이슈 작업은 `#582` 또는 `582/restoration`처럼 이슈 번호로 작업 키를 시작한다. 다른 저장소나 별도 상태 파일을 사용하는 감독 도구의 배정은 해당 도구의 작업 목록에서 대조한다.
+
 Git common-dir 기준 저장소 옆 `.commerce-foundry-codex-team/team.sqlite`를 모든 워크트리가 공유한다. 로컬 세션·메시지 원문은 공개 Git에 커밋하지 않는다. SQLite 트랜잭션과 미완료 task key unique 인덱스로 동시 배정을 제어한다. 다른 로컬 사용자를 차단하는 인증 서버는 아니다.
 
 기존 `be_queue_supervisor.py`는 별도 작업/머지 감독 상태이며 이 팀 도구는 통신과 인계를 담당한다. 동일 작업을 양쪽에서 새로 배정하지 않는다. 특히 기존 `assign`·`codex_session_mail.py send`의 `--resume` 기반 경로는 백그라운드 재개일 수 있으므로 전경 모드 대체로 사용하지 않는다. 이 PR은 기존 BE 배정을 자동 이관하거나 오래된 세션을 깨우지 않는다.

@@ -12,13 +12,13 @@ import sys
 import time
 
 from codex_team import SUPERVISOR, Team, state_path
+from codex_team_assignments import ACTIVE_CLOUD_SQL, local_assignment_conflicts
 from codex_cloud_session import (
     ASSIGNMENT_KEY as KEY, ENV_ID, PROJECT_DEFAULT, SESSION_ID, SHA, SLOT,
     launch_args, resume_args, run_session,
 )
 
 
-ACTIVE_SQL = "state IN ('RESERVED', 'UNKNOWN', 'ACCEPTED', 'RUNNING')"
 TASK_TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
 TERMINAL = (*TASK_TERMINAL, "NOT_CREATED")
 OBSERVED = ("UNKNOWN", "ACCEPTED", "RUNNING", *TASK_TERMINAL)
@@ -45,9 +45,9 @@ class CloudTaskLedger:
             self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_thread
                 ON cloud_task_attempts(thread_id) WHERE thread_id IS NOT NULL""")
             self.db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_active_issue
-                ON cloud_task_attempts(issue) WHERE {ACTIVE_SQL}""")
+                ON cloud_task_attempts(issue) WHERE {ACTIVE_CLOUD_SQL}""")
             self.db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_active_slot
-                ON cloud_task_attempts(slot) WHERE {ACTIVE_SQL}""")
+                ON cloud_task_attempts(slot) WHERE {ACTIVE_CLOUD_SQL}""")
 
     def _authorize(self):
         if not self.thread:
@@ -76,10 +76,12 @@ class CloudTaskLedger:
                     raise ValueError("같은 시도 키를 다른 배정에 사용할 수 없습니다")
                 return dict(row)
             if self.db.execute(
-                f"SELECT 1 FROM cloud_task_attempts WHERE {ACTIVE_SQL} AND (issue=? OR slot=?)",
+                f"SELECT 1 FROM cloud_task_attempts WHERE {ACTIVE_CLOUD_SQL} AND (issue=? OR slot=?)",
                 (issue, slot),
             ).fetchone():
                 raise ValueError("같은 이슈 또는 슬롯에 활성 Cloud 시도가 있습니다")
+            if local_assignment_conflicts(self.db, slot, issue):
+                raise ValueError("같은 이슈 또는 슬롯에 미완료 Local 배정이 있습니다")
             initial = "UNKNOWN" if branch is not None else "RESERVED"
             self.db.execute("""INSERT INTO cloud_task_attempts
                 (attempt, issue, slot, base_sha, state, reserved_at, branch, environment)
