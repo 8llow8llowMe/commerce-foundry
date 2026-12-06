@@ -30,12 +30,17 @@ def git(cwd, *args, env=None, patch=None, check=True):
                           capture_output=True, timeout=20, check=check)
 
 
+def git_apply(worktree, *args, patch, env=None, check=True):
+    return git(worktree, "-c", "apply.ignoreWhitespace=no", "apply", "--whitespace=nowarn",
+               *args, "-", env=env, patch=patch, check=check)
+
+
 def git_path(cwd, *args):
     value = git(cwd, "rev-parse", "--path-format=absolute", *args).stdout.decode("utf-8").rstrip("\r\n")
     return Path(value).resolve()
 
 
-def validate_worktree(root, worktree, base):
+def validate_worktree(root, worktree, base, *, clean=True):
     common = git_path(root, "--git-common-dir")
     if (git_path(worktree, "--show-toplevel") != worktree
             or git_path(worktree, "--git-common-dir") != common
@@ -46,7 +51,7 @@ def validate_worktree(root, worktree, base):
         raise ValueError("워크트리 원격 저장소가 배정 저장소와 다릅니다")
     if git(worktree, "rev-parse", "HEAD").stdout.decode("ascii").strip() != base:
         raise ValueError("워크트리 HEAD가 기록한 배정 기준 SHA와 다릅니다")
-    if git(worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout:
+    if clean and git(worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout:
         raise ValueError("워크트리에 추적 또는 미추적 변경이 있습니다")
 
 
@@ -59,8 +64,12 @@ def repo_path(value):
     return value
 
 
-def changed_paths(worktree, base, env):
-    raw = git(worktree, "diff", "--cached", "--raw", "-z", "--no-renames", base, "--", env=env).stdout
+def index_delta(worktree, base, env=None):
+    return git(worktree, "diff", "--cached", "--raw", "--no-abbrev", "-z", "--no-renames",
+               base, "--", env=env).stdout
+
+
+def changed_paths(raw):
     fields = raw.split(b"\0")[:-1]
     paths = set()
     for record, path in zip(fields[::2], fields[1::2], strict=True):
@@ -71,15 +80,10 @@ def changed_paths(worktree, base, env):
     return paths
 
 
-def preflight(root, worktree, base, task, patch, owned_paths):
-    if not SHA.fullmatch(base) or not TASK_ID.fullmatch(task):
-        raise ValueError("배정 기준은 40자리 SHA와 확인한 Cloud Task ID가 필요합니다")
+def inspect_patch(worktree, base, patch, owned_paths):
     owned = {repo_path(path) for path in owned_paths}
     if not patch.strip() or not owned:
         raise ValueError("검토한 patch와 소유 경로가 필요합니다")
-    worktree = worktree.resolve()
-    validate_worktree(root, worktree, base)
-
     with tempfile.TemporaryDirectory(prefix="cf-cloud-result-") as directory:
         temp = Path(directory)
         objects = temp / "objects"
@@ -90,24 +94,30 @@ def preflight(root, worktree, base, task, patch, owned_paths):
         (info / "alternates").write_text(f"{alternates.as_posix()}\n", encoding="utf-8", newline="\n")
         env = {**git_environment(), "GIT_INDEX_FILE": str(temp / "index"), "GIT_OBJECT_DIRECTORY": str(objects)}
         git(worktree, "read-tree", base, env=env)
-        paths = set()
-        state = "CONFLICT"
         for flags, candidate in (([], "READY"), (["--reverse"], "ALREADY_PRESENT")):
-            check = git(worktree, "apply", "--cached", "--check", *flags, "-", env=env, patch=patch, check=False)
+            check = git_apply(worktree, "--cached", "--check", *flags, env=env, patch=patch, check=False)
             if check.returncode:
                 continue
-            git(worktree, "apply", "--cached", *flags, "-", env=env, patch=patch)
-            paths = changed_paths(worktree, base, env)
+            git_apply(worktree, "--cached", *flags, env=env, patch=patch)
+            delta = index_delta(worktree, base, env)
+            paths = changed_paths(delta)
             if not paths:
                 raise ValueError("적용 가능한 변경 경로가 없습니다")
             if not paths <= owned:
                 raise ValueError("소유 범위를 벗어난 변경이 있습니다")
-            state = candidate
-            break
+            return candidate, sorted(paths), delta
+    return "CONFLICT", [], b""
 
+
+def preflight(root, worktree, base, task, patch, owned_paths):
+    if not SHA.fullmatch(base) or not TASK_ID.fullmatch(task):
+        raise ValueError("배정 기준은 40자리 SHA와 확인한 Cloud Task ID가 필요합니다")
+    worktree = worktree.resolve()
+    validate_worktree(root, worktree, base)
+    state, paths, _ = inspect_patch(worktree, base, patch, owned_paths)
     validate_worktree(root, worktree, base)
     return {"state": state, "task": task, "base": base, "patch_sha256": hashlib.sha256(patch).hexdigest(),
-            "paths": sorted(paths)}
+            "paths": paths}
 
 
 def main():

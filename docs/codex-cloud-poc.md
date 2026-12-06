@@ -59,6 +59,10 @@ codex app-server --help
 
 현재 운영은 [대화형 Cloud 배정 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)를 따른다. [정식 CLI의 Cloud 세션](https://github.com/openai/codex/pull/65063)은 기존 Cloud Task와 다른 식별자를 사용한다. [기존 명령 제거 변경](https://github.com/openai/codex/pull/65173)은 `codex cloud`와 `codex apply`를 제거한다.
 
+## 2026-12-06 결과 가져오기 검증
+
+Codex CLI 0.174.0의 대화형 Cloud 세션 한 개에서 `feature/infra/1016-cloud-result-import`와 기준 SHA `1d6237f90eaf9a0a3eb40e941e315856f0cb1038`를 대조했다. Cloud의 `git diff --check`가 통과했고, `docs/codex-cloud-poc.md` 한 줄 변경의 diff는 SHA-256 `e0be2986e36e9826f38c8bc3fb459b38868b2f44c83332f358e3002073f6f465`와 일치했다. 세션의 관측 UUID를 성공 기록에 연결하고, 깨끗한 detached 워크트리에서 가져오기 명령이 `APPLIED`와 재실행 시 `ALREADY_PRESENT`를 반환함을 확인했다. 실제 대상의 HEAD, 소유 경로, 장부 해시를 대조했다. 시험 종료 후 합성 결과를 역적용해 해당 워크트리를 clean 상태로 돌렸다.
+
 ## 기존 Cloud Task CLI의 합성 변경 검증 절차
 
 1. 공식 Cloud UI에서 `8llow8llowMe/commerce-foundry`를 연결한 환경을 확인한다. 환경이 없으면 해당 작업공간에서 환경 생성·게시 또는 GitHub 연결 권한을 가진 사람이 승인한다. PoC에는 저장소의 공개 소스와 합성 파일만 사용하며 운영 VAULT, 실계정 자격증명, 사내 네트워크는 사용하지 않는다.
