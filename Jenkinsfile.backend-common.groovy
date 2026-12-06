@@ -426,6 +426,7 @@ boolean isOwnScopePath(String fsPath, List<String> dependencyDirs, String path) 
 @NonCPS
 boolean isPipelineScopePath(String serviceName, String path) {
     return path == 'Jenkinsfile.backend-common.groovy' || path == 'Jenkinsfile-' + serviceName
+            || (serviceName == 'product-service' && path == 'scripts/jenkins-product-build.sh')
 }
 
 // 변경 파일이 이 모듈 잡에 주는 영향.
@@ -1232,11 +1233,15 @@ void run(Map config) {
                     dir('backend') {
                         boolean gradleSucceeded = false
                         try {
-                            sh """#!/usr/bin/env bash
+                            if (config.serviceName == 'product-service' && runTests) {
+                                sh 'bash ../scripts/jenkins-product-build.sh'
+                            } else {
+                                sh """#!/usr/bin/env bash
 set -euo pipefail
 chmod +x gradlew
 ./gradlew ${tasks} --no-daemon --no-build-cache --stacktrace
 """
+                            }
                             gradleSucceeded = true
                         } finally {
                             if (runTests) {
