@@ -41,8 +41,8 @@ export default async function AdminHomePage() {
             핵심 지표
           </h2>
           <p className="mt-1 text-sm text-muted-fg">
-            주문과 방문은 오늘 지금까지의 값이고, 매출은 저장된 리포트의 값입니다. 아직 끝나지 않은
-            기간의 매출은 들어 있지 않습니다.
+            주문은 오늘, 방문은 오늘과 이번 주의 집계입니다. 매출은 종료된 기간의 저장된 리포트를
+            보여 줍니다.
           </p>
         </div>
         <Suspense

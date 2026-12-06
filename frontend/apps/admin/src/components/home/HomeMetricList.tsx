@@ -11,13 +11,6 @@ import {
 
 const formatCount = new Intl.NumberFormat('ko-KR');
 
-const REPORT_PERIOD: Record<HomeMetric['id'], string> = {
-  todayOrders: '',
-  visits: '',
-  dailySales: '일간',
-  weeklySales: '주간',
-};
-
 type StatusKind = Exclude<MetricState['kind'], 'orders' | 'visits' | 'sales'>;
 
 function statusText(id: HomeMetric['id'], kind: StatusKind): string {
@@ -29,9 +22,9 @@ function statusText(id: HomeMetric['id'], kind: StatusKind): string {
     case 'error':
       return '불러오지 못했습니다. 아래 버튼으로 다시 불러와 주세요.';
     case 'noVisits':
-      return '오늘 기록된 방문이 아직 없습니다. 방문 수집이 꺼져 있어도 이렇게 보입니다.';
+      return '이 기간에 기록된 페이지 조회가 없습니다. 수집 상태는 확인할 수 없습니다.';
     case 'noReport':
-      return `저장된 ${REPORT_PERIOD[id]} 리포트가 없습니다. 매출 리포트 화면에서 만들 수 있습니다.`;
+      return `저장된 ${id === 'dailySales' ? '일간' : '주간'} 리포트가 없습니다. 매출 리포트 화면에서 만들 수 있습니다.`;
     case 'unreadableReport':
       return '리포트 내용을 이 화면에서 읽을 수 없습니다. 상세 화면에서 확인해 주세요.';
   }
