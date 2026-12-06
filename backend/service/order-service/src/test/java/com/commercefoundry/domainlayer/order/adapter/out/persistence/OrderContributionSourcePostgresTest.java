@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.order.application.command.OrderContributi
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.Cursor;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.OrderRow;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RecordedRefund;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RestockState;
@@ -29,7 +30,11 @@ import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -96,6 +101,102 @@ class OrderContributionSourcePostgresTest {
         assertThat(next.orders()).extracting(OrderRow::orderId).containsExactly(second.id());
         assertThat(next.next()).isNull();
         assertThat(processor.read(new OrderContributionSourceQuery(from, to, CurrencyCode.USD, 50, null, null)).orders()).isEmpty();
+    }
+
+    @Test
+    void matchingContinuationPagesCanMissAnEarlierApprovalCommittedAfterTheFirstPage() throws Exception {
+        Instant from = window();
+        Instant firstAt = from.plusSeconds(60);
+        Order first = paid(firstAt, OrderStatus.PAID);
+        Order second = paid(from.plusSeconds(120), OrderStatus.PAID);
+        long lateApprovalId = id();
+        var query = new OrderContributionSourceQuery(from, from.plus(1, ChronoUnit.DAYS), KRW, 1, null, null);
+        var written = new CountDownLatch(1);
+        var commit = new CountDownLatch(1);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var writer = executor.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+                Order late = paid(from, OrderStatus.PAID, lateApprovalId);
+                written.countDown();
+                await(commit);
+                return late;
+            }));
+
+            await(written);
+            var firstPage = processor.read(query);
+            assertThat(firstPage.orders()).extracting(OrderRow::orderId).containsExactly(first.id());
+            assertThat(firstPage.next()).isNotNull();
+            assertThat(firstPage.next().approvedAt()).isEqualTo(firstAt);
+            assertThat(firstPage.next().approvalId()).isLessThan(lateApprovalId);
+
+            var continuation = after(query, firstPage.next());
+            var beforeCommit = processor.read(continuation);
+            assertThat(beforeCommit.orders()).extracting(OrderRow::orderId).containsExactly(second.id());
+            assertThat(beforeCommit.next()).isNull();
+
+            commit.countDown();
+            Order late = writer.get(20, TimeUnit.SECONDS);
+
+            // 커서 재조회에서 행 내용과 종료 표시가 같아도 늦게 커밋한 과거 승인은 확인할 수 없다.
+            assertThat(processor.read(continuation)).isEqualTo(beforeCommit);
+            var restarted = processor.read(new OrderContributionSourceQuery(query.from(), query.to(), query.currency(), 3, null, null));
+            assertThat(restarted.orders()).extracting(OrderRow::orderId).containsExactly(late.id(), first.id(), second.id());
+            assertThat(restarted.next()).isNull();
+        } finally {
+            commit.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void oneCommitCanAddEqualTimeApprovalsOnBothSidesOfAnExistingCursor() throws Exception {
+        Instant from = window();
+        long earlierApprovalId = id();
+        long firstApprovalId = id();
+        long laterApprovalId = id();
+        long tailApprovalId = id();
+        var query = new OrderContributionSourceQuery(from, from.plus(1, ChronoUnit.DAYS), KRW, 1, null, null);
+        var written = new CountDownLatch(1);
+        var commit = new CountDownLatch(1);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var writer = executor.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+                Order earlier = paid(from, OrderStatus.PAID, earlierApprovalId);
+                Order later = paid(from, OrderStatus.PAID, laterApprovalId);
+                written.countDown();
+                await(commit);
+                return List.of(earlier, later);
+            }));
+
+            await(written);
+            Order first = paid(from, OrderStatus.PAID, firstApprovalId);
+            Order tail = paid(from, OrderStatus.PAID, tailApprovalId);
+            var firstPage = processor.read(query);
+            assertThat(firstPage.orders()).extracting(OrderRow::orderId).containsExactly(first.id());
+            assertThat(firstPage.next()).isEqualTo(new Cursor(from, firstApprovalId));
+            var continuation = after(query, firstPage.next());
+            var beforeCommit = processor.read(continuation);
+            assertThat(beforeCommit.orders()).extracting(OrderRow::orderId).containsExactly(tail.id());
+            assertThat(beforeCommit.next()).isNull();
+
+            commit.countDown();
+            var late = writer.get(20, TimeUnit.SECONDS);
+            Order earlier = late.getFirst();
+            Order later = late.getLast();
+
+            // 반영 ID 할당 순서와 커밋 순서가 다르다. 같은 커밋의 두 행 중 커서 뒤 행만 후속 페이지에 나타난다.
+            // 두 행은 함께 보이거나 함께 보이지 않으므로 이 페이지 연결을 단일 스냅숏에서 읽을 수 없다.
+            var secondPage = processor.read(continuation);
+            assertThat(secondPage.orders()).extracting(OrderRow::orderId).containsExactly(later.id());
+            assertThat(secondPage.next()).isEqualTo(new Cursor(from, laterApprovalId));
+            assertThat(processor.read(after(query, secondPage.next()))).isEqualTo(beforeCommit);
+            var restarted = processor.read(new OrderContributionSourceQuery(query.from(), query.to(), query.currency(), 4, null, null));
+            assertThat(restarted.orders()).extracting(OrderRow::orderId).containsExactly(earlier.id(), first.id(), later.id(), tail.id());
+            assertThat(restarted.next()).isNull();
+        } finally {
+            commit.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test
@@ -181,14 +282,31 @@ class OrderContributionSourcePostgresTest {
             exception -> assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.CONTRIBUTION_SOURCE_INCONSISTENT));
     }
 
+    private static OrderContributionSourceQuery after(OrderContributionSourceQuery query, Cursor cursor) {
+        return new OrderContributionSourceQuery(query.from(), query.to(), query.currency(), query.size(), cursor.approvedAt(), cursor.approvalId());
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(20, TimeUnit.SECONDS)).as("트랜잭션 동기화 신호").isTrue();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(exception);
+        }
+    }
+
     private Order paid(Instant at, OrderStatus current) {
+        return paid(at, current, id());
+    }
+
+    private Order paid(Instant at, OrderStatus current, long approvalId) {
         var quote = domesticQuote(quoteLine(101, 1_000, 3), quoteLine(102, 2_000, 3));
         var placed = Order.place(id(), 7L, quote, OrderContributionSourcePostgresTest::id, address("KR"), id(), at.plusSeconds(600));
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             orders.insert(placed, OrderStatusHistory.created(id(), placed));
             var paid = new Order(placed.id(), placed.memberId(), OrderStatus.PAID, placed.quote(), placed.itemIds(), placed.shippingAddress(),
                 placed.stockReservationId(), placed.paymentDueAt(), null, null, null, 1L);
-            payments.insert(OrderPayment.paid(id(), paid, id(), quote.totalAmount(), at, UUID.randomUUID()));
+            payments.insert(OrderPayment.paid(approvalId, paid, id(), quote.totalAmount(), at, UUID.randomUUID()));
             jdbc.update("update orders.orders set status = ? where id = ?", current.name(), placed.id());
         });
         return placed;
