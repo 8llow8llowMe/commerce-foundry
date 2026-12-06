@@ -123,6 +123,20 @@ describe('정산 조회 화면', () => {
     ]);
     expect(fetchMock.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
     expect(fetchMock.mock.calls.every(([, init]) => init?.cache === 'no-store')).toBe(true);
+    const summary = node.querySelector('section[aria-labelledby="settlement-days"]')!;
+    expect(summary.getAttribute('aria-describedby')).toBe('settlement-days-source');
+    const source = summary.querySelector('#settlement-days-source')?.textContent;
+    expect(source).toContain('마지막 수집 성공분의 합계');
+    expect(source).toContain('은행 입금 여부는 별도 증빙으로 확인합니다.');
+    expect(
+      [...summary.querySelectorAll('th[scope="col"]')].map((header) => header.textContent),
+    ).toEqual(expect.arrayContaining(['수집·대사 실행 상태', 'PG 지급 금액']));
+    expect(node.querySelector('select[name="status"]')?.closest('label')?.textContent).toContain(
+      '불일치 처리 상태',
+    );
+    expect(
+      node.querySelector('section[aria-labelledby="settlement-mismatches"] thead')?.textContent,
+    ).toContain('불일치 처리 상태');
     for (const value of [
       '실행 실패',
       '미수집',
@@ -143,7 +157,7 @@ describe('정산 조회 화면', () => {
     expect(node.querySelector('input[name="page"]')).toBeNull();
   });
 
-  it('첫 수집 실패의 초기값과 수집·대사에서 확인한 0을 구분한다', async () => {
+  it('첫 수집 실패, 수집·대사의 0, 미수집 날짜를 구분한다', async () => {
     const initialized = {
       ...day,
       pgAmountTotal: money(0),
@@ -164,7 +178,7 @@ describe('정산 조회 화면', () => {
       String(path).includes('/mismatches') ? mismatchPage([]) : ok([initialized, collected]),
     );
     await show();
-    const [failed, reconciled] = [...node.querySelectorAll('tbody tr')];
+    const [failed, reconciled, missing] = [...node.querySelectorAll('tbody tr')];
     expect(failed?.textContent).toContain('실행 실패');
     expect([...failed!.querySelectorAll('td')].slice(1, 6).map((cell) => cell.textContent)).toEqual(
       ['—', '—', '—', '—', '—'],
@@ -172,6 +186,8 @@ describe('정산 조회 화면', () => {
     expect(
       [...reconciled!.querySelectorAll('td')].slice(1, 6).map((cell) => cell.textContent),
     ).toEqual(['0', '0원', '0원', '0원', '0']);
+    expect(reconciled?.querySelector('td')?.textContent).toBe('대사 완료');
+    expect(missing?.querySelector('td')?.textContent).toBe('미수집');
   });
 
   it.each([
@@ -206,7 +222,9 @@ describe('정산 조회 화면', () => {
       .mockResolvedValueOnce(mismatchPage([], 0, 0))
       .mockResolvedValueOnce(ok([day]));
     await show();
-    expect(node.textContent).toContain('불러오지 못했습니다');
+    const summary = node.querySelector('section[aria-labelledby="settlement-days"]');
+    expect(summary?.querySelector('[role="alert"]')?.textContent).toContain('불러오지 못했습니다');
+    expect(summary?.querySelector('table')).toBeNull();
     expect(node.textContent).toContain('조회 조건에 맞는 불일치가 없습니다.');
     await act(async () => node.querySelector<HTMLButtonElement>('button[type="button"]')?.click());
     expect(node.textContent).toContain('실행 실패');

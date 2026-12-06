@@ -14,21 +14,21 @@ import { MismatchResolvePanel } from './MismatchResolvePanel';
 
 const dayHeaders = [
   '매출일 (KST)',
-  '상태',
+  '수집·대사 실행 상태',
   '거래 수',
   'PG 금액',
   '수수료',
-  '지급 금액',
+  'PG 지급 금액',
   '미해결 불일치',
-  '마지막 수집 (KST)',
-  '마지막 대사 (KST)',
+  '마지막 수집 성공 (KST)',
+  '마지막 대사 완료 (KST)',
 ];
 const mismatchHeaders = [
   '처음 발견한 매출일 (KST)',
   '결제키',
   '결제 ID',
   '유형',
-  '처리 상태',
+  '불일치 처리 상태',
   '결제 기록 금액',
   'PG 금액',
   '마지막 발견 (KST)',

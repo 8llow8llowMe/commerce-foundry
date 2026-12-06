@@ -65,7 +65,7 @@ export function SettlementView({
             />
           </label>
           <label className="grid gap-1 text-sm">
-            처리 상태
+            불일치 처리 상태
             <select key={query.status} name="status" defaultValue={query.status} className={input}>
               <option value="">전체 상태</option>
               {Object.entries(MISMATCH_STATUSES).map(([code, name]) => (
@@ -132,11 +132,14 @@ function SettlementResults({
 
   return (
     <>
-      <section aria-labelledby="settlement-days">
+      <section aria-labelledby="settlement-days" aria-describedby="settlement-days-source">
         <h2 id="settlement-days" className="text-lg font-semibold">
           일별 정산 요약
         </h2>
-        <p className="mt-1 text-sm text-muted-fg">지급 금액은 매출일별 최근 수집분입니다.</p>
+        <p id="settlement-days-source" className="mt-1 text-sm text-muted-fg">
+          PG 지급 금액은 매출일별 마지막 수집 성공분의 합계입니다. 은행 입금 여부는 별도 증빙으로
+          확인합니다. 수집·대사 기록이 없는 항목은 —로 표시합니다.
+        </p>
         {!days.state ? (
           <Loading />
         ) : days.state.kind === 'ready' && isSettlementDays(days.state.data) ? (
