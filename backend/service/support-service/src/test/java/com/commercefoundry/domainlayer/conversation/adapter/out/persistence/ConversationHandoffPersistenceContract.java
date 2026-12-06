@@ -16,14 +16,17 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationWebFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
@@ -53,6 +56,7 @@ import com.commercefoundry.messaging.publish.EventPublisher;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,6 +64,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -72,6 +77,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
     ConversationMapperImpl.class, ConversationProcessor.class, ConversationInternalFacade.class, ConversationHandoffProcessor.class,
+    ConversationAdminProcessor.class,
     ConversationWebFacade.class, ConversationWebPresenter.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class,
     GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
     MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
@@ -81,9 +87,11 @@ abstract class ConversationHandoffPersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final Instant NOW = Instant.parse("2026-11-29T00:00:00Z");
     protected static final long MEMBER = 11L;
+    private static final long ADMIN = 77L;
     @Autowired ConversationInternalUseCase conversations;
     @Autowired ConversationMessageInternalUseCase messages;
     @Autowired ConversationWebUseCase web;
+    @Autowired ConversationAdminProcessor admin;
     @Autowired ConversationRepository repository;
     @Autowired ConversationEventRepository eventRepository;
     @Autowired MessageRepository messageRepository;
@@ -237,13 +245,58 @@ abstract class ConversationHandoffPersistenceContract {
     }
 
     @Test
+    void waitObservationUsesCurrentCommittedHandoffRoundAndExcludesAssignedAndEndedConversations() {
+        long newer = conversations.createForMember(12L, ConversationLocale.KO).id();
+        long oldest = requestHandoffForMember(13L);
+        long requeued = requestHandoffForMember(MEMBER);
+        long assigned = requestHandoffForMember(14L);
+        long closed = requestHandoffForMember(15L);
+        long resolved = requestHandoffForMember(16L);
+
+        Instant cutoff = NOW.plusSeconds(60);
+        when(clock.instant()).thenReturn(cutoff);
+        web.requestHandoff(newer, 12L, null);
+        web.cancelHandoff(requeued, MEMBER, null);
+        admin.assign(assigned, ADMIN, cutoff);
+        admin.changeStatus(closed, ConversationStatus.CLOSED, ADMIN, cutoff);
+        admin.assign(resolved, ADMIN, cutoff);
+        admin.changeStatus(resolved, ConversationStatus.RESOLVED, ADMIN, cutoff);
+
+        Instant newRoundAt = cutoff.plus(1, ChronoUnit.MICROS);
+        when(clock.instant()).thenReturn(newRoundAt);
+        web.requestHandoff(requeued, MEMBER, null);
+
+        var events = eventRepository.findByConversationIdOrderByIdAsc(requeued);
+        assertThat(events).extracting(ConversationEventEntity::getKind)
+            .containsExactly(ConversationEventKind.HANDOFF_REQUESTED, ConversationEventKind.HANDOFF_CANCELLED, ConversationEventKind.HANDOFF_REQUESTED);
+        assertThat(events).extracting(ConversationEventEntity::getOccurredAt).containsExactly(NOW, cutoff, newRoundAt);
+
+        var fixedObservation = observeWaitingThrough(cutoff);
+        assertThat(fixedObservation.getContent()).extracting(ConversationAdminSummaryInfo::id).containsExactly(oldest, newer);
+        assertThat(fixedObservation.getTotalElements()).isEqualTo(2);
+
+        var laterObservation = observeWaitingThrough(newRoundAt);
+        assertThat(laterObservation.getContent()).extracting(ConversationAdminSummaryInfo::id).containsExactly(oldest, newer, requeued);
+        assertThat(laterObservation.getContent()).extracting(ConversationAdminSummaryInfo::handoffRequestedAt)
+            .containsExactly(NOW, cutoff, newRoundAt);
+        assertThat(laterObservation.getTotalElements()).isEqualTo(3);
+    }
+
+    @Test
     void callerRollbackUndoesTransitionAndEventTogether() {
         var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
         var before = repository.findById(conversation.id()).orElseThrow();
+        var observer = new TransactionTemplate(manager);
+        observer.setPropagationBehavior(Propagation.REQUIRES_NEW.value());
+        observer.setReadOnly(true);
+        var rollback = new IllegalStateException("rollback");
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
             web.requestHandoff(conversation.id(), MEMBER, null);
-            throw new IllegalStateException("rollback");
-        })).isInstanceOf(IllegalStateException.class);
+            Page<ConversationAdminSummaryInfo> beforeCommit = observer.execute(read -> observeWaitingThrough(NOW));
+            assertThat(beforeCommit.getContent()).isEmpty();
+            assertThat(beforeCommit.getTotalElements()).isZero();
+            throw rollback;
+        })).isSameAs(rollback);
         var after = repository.findById(conversation.id()).orElseThrow();
         assertThat(after.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
         assertThat(after.getHandoffReason()).isNull();
@@ -251,6 +304,7 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(eventRepository.count()).isZero();
         // 이관 전이와 outbox 쓰기는 같은 트랜잭션이다 — 롤백되면 알림 행도 없다 (#471-B)
         assertThat(outboxRepository.count()).isZero();
+        assertThat(observeWaitingThrough(NOW).getContent()).isEmpty();
     }
 
     @Test
@@ -358,6 +412,16 @@ abstract class ConversationHandoffPersistenceContract {
         tx.executeWithoutResult(status -> eventRepository.saveAndFlush(event(7, id, ConversationEventKind.HANDOFF_REQUESTED, ConversationActorType.CUSTOMER,
             MEMBER, null, HandoffReason.CUSTOMER_REQUEST)));
         assertThat(eventRepository.count()).isEqualTo(1);
+    }
+
+    private long requestHandoffForMember(long memberId) {
+        long id = conversations.createForMember(memberId, ConversationLocale.KO).id();
+        web.requestHandoff(id, memberId, null);
+        return id;
+    }
+
+    private Page<ConversationAdminSummaryInfo> observeWaitingThrough(Instant cutoff) {
+        return admin.list(ConversationStatus.WAITING_AGENT, null, 0, 20, new HandoffRequestedWindow(null, cutoff));
     }
 
     protected void setState(long id, ConversationStatus state) {
