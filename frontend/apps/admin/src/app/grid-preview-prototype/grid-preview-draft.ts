@@ -1,0 +1,259 @@
+import { ApiError, apiFetch } from '@cf/api-client';
+import {
+  toDocument,
+  type Block,
+  type DocumentV1,
+  type EditorBlock,
+} from '@/app/grid-preview-prototype/grid-preview-model';
+
+export const DRAFT_PAGE_ID = '9007199254740993';
+export const DRAFT_PATH = `/api/v1/admin/pages/${DRAFT_PAGE_ID}`;
+export const DRAFT_CONFLICT = 'PAGE_DOCUMENT_021';
+const MAX_VERSION = 2_147_483_647;
+const MAX_DOCUMENT_BYTES = 65_536;
+
+export type DraftSnapshot = {
+  slug: string;
+  version: number;
+  title: string;
+  documentJson: string;
+  document: DocumentV1;
+};
+
+type DraftWrite = { expectedVersion: number; title: string; documentJson: string };
+
+export async function readDraft(fetchImpl: typeof fetch, signal: AbortSignal) {
+  return decodeSnapshot(
+    await apiFetch<unknown>(DRAFT_PATH, { method: 'GET', cache: 'no-store', signal }, fetchImpl),
+  );
+}
+
+export async function saveDraft(
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  base: DraftSnapshot,
+  items: EditorBlock[],
+): Promise<DraftSnapshot> {
+  const json: DraftWrite = {
+    expectedVersion: base.version,
+    title: base.title,
+    documentJson: JSON.stringify(toDocument(items)),
+  };
+  const error = draftWriteProblem(json.expectedVersion, json.documentJson);
+  if (error) throw new Error(error);
+
+  const saved = decodeSnapshot(
+    await apiFetch<unknown>(DRAFT_PATH, { method: 'PUT', json, signal }, fetchImpl),
+  );
+  if (
+    saved.version !== base.version + 1 ||
+    saved.slug !== base.slug ||
+    saved.title !== json.title ||
+    saved.documentJson !== json.documentJson
+  ) {
+    throw new ApiError('invalidResponse', null, null, null);
+  }
+  return saved;
+}
+
+export function isDraftConflict(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.status === 409 && cause.code === DRAFT_CONFLICT;
+}
+
+export function decodeDraftWrite(body: unknown): DraftWrite | null {
+  if (typeof body !== 'string') return null;
+  const value = parseJson(body);
+  if (
+    !hasFields(value, 'expectedVersion', 'title', 'documentJson') ||
+    !isVersion(value.expectedVersion) ||
+    !isTitle(value.title) ||
+    typeof value.documentJson !== 'string' ||
+    !decodeDocument(value.documentJson)
+  ) {
+    return null;
+  }
+  return {
+    expectedVersion: value.expectedVersion,
+    title: value.title,
+    documentJson: value.documentJson,
+  };
+}
+
+function decodeSnapshot(value: unknown): DraftSnapshot {
+  if (
+    isRecord(value) &&
+    value.pageId === DRAFT_PAGE_ID &&
+    typeof value.slug === 'string' &&
+    value.slug.length <= 80 &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\s\S])/.test(value.slug) &&
+    isVersion(value.version) &&
+    isTitle(value.title) &&
+    value.schemaVersion === 1 &&
+    isPositiveLong(value.authoredBy) &&
+    typeof value.createdAt === 'string' &&
+    value.createdAt.endsWith('Z') &&
+    Number.isFinite(Date.parse(value.createdAt)) &&
+    typeof value.documentJson === 'string'
+  ) {
+    const document = decodeDocument(value.documentJson);
+    if (document) {
+      return {
+        slug: value.slug,
+        title: value.title,
+        version: value.version,
+        documentJson: value.documentJson,
+        document,
+      };
+    }
+  }
+  throw new ApiError('invalidResponse', null, null, null);
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasFields<T extends string>(value: unknown, ...fields: T[]): value is Record<T, unknown> {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === fields.length &&
+    fields.every((field) => Object.hasOwn(value, field))
+  );
+}
+
+function isVersion(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= MAX_VERSION
+  );
+}
+
+function isSpan(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 12;
+}
+
+function isPositiveLong(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[1-9][0-9]{0,18}$(?![\s\S])/.test(value) &&
+    (value.length < 19 || value <= '9223372036854775807')
+  );
+}
+
+function isText(value: unknown, limit: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= limit &&
+    !/[<>\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
+  );
+}
+
+function isTitle(value: unknown): value is string {
+  // Java String.isBlank() excludes the three no-break space characters.
+  return (
+    isText(value, 100) &&
+    !/^[ \u1680\u2000-\u2006\u2008-\u200A\u2028\u2029\u205F\u3000]+$/u.test(value)
+  );
+}
+
+function decodeRuns(value: unknown): Extract<Block, { type: 'text' }>['runs'] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 32) return null;
+  const runs: Extract<Block, { type: 'text' }>['runs'] = [];
+  for (const run of value as unknown[]) {
+    if (!hasFields(run, 'text', 'marks') || !isText(run.text, 2048) || !Array.isArray(run.marks)) {
+      return null;
+    }
+    const marks: ('bold' | 'italic')[] = [];
+    for (const mark of run.marks as unknown[]) {
+      if ((mark !== 'bold' && mark !== 'italic') || marks.includes(mark)) return null;
+      marks.push(mark);
+    }
+    runs.push({ text: run.text, marks });
+  }
+  return runs;
+}
+
+function fitsDocumentLimit(text: string): boolean {
+  return (
+    text.length <= MAX_DOCUMENT_BYTES && new TextEncoder().encode(text).length <= MAX_DOCUMENT_BYTES
+  );
+}
+
+export function draftWriteProblem(version: number, documentJson: string): string | null {
+  if (version === MAX_VERSION) return '다음 초안 버전을 만들 수 없습니다.';
+  if (!fitsDocumentLimit(documentJson)) return '초안 문서는 UTF-8 기준 64 KiB 이하여야 합니다.';
+  return null;
+}
+
+export function decodeDocument(text: string): DocumentV1 | null {
+  if (!fitsDocumentLimit(text)) return null;
+  const value = parseJson(text);
+  if (!hasFields(value, 'schemaVersion', 'blocks') || value.schemaVersion !== 1) return null;
+  let count = 0;
+
+  function decodeBlocks(value: unknown, depth: number): Block[] | null {
+    if (!Array.isArray(value) || depth > 4) return null;
+    const blocks: Block[] = [];
+    for (const block of value as unknown[]) {
+      count += 1;
+      if (
+        count > 60 ||
+        !isRecord(block) ||
+        !isSpan(block.desktopSpan) ||
+        !isSpan(block.mobileSpan)
+      ) {
+        return null;
+      }
+      const { type, desktopSpan, mobileSpan } = block;
+      const layout = { desktopSpan, mobileSpan };
+      switch (type) {
+        case 'group': {
+          if (!hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'children')) return null;
+          const children = decodeBlocks(block.children, depth + 1);
+          if (!children?.length) return null;
+          blocks.push({ type, ...layout, children });
+          break;
+        }
+        case 'text': {
+          if (!hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'runs')) return null;
+          const runs = decodeRuns(block.runs);
+          if (!runs) return null;
+          blocks.push({ type, ...layout, runs });
+          break;
+        }
+        case 'product':
+          if (
+            !hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'productId') ||
+            !isPositiveLong(block.productId)
+          ) {
+            return null;
+          }
+          blocks.push({ type, ...layout, productId: block.productId });
+          break;
+        case 'look':
+          if (
+            !hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'lookId') ||
+            !isPositiveLong(block.lookId)
+          ) {
+            return null;
+          }
+          blocks.push({ type, ...layout, lookId: block.lookId });
+          break;
+        default:
+          return null;
+      }
+    }
+    return blocks;
+  }
+
+  const blocks = decodeBlocks(value.blocks, 1);
+  return blocks && { schemaVersion: 1, blocks };
+}

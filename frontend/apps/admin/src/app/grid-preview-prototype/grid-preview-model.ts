@@ -13,7 +13,7 @@ export type Block = Record<SpanField, number> &
     | { type: 'look'; lookId: string }
   );
 
-type DocumentV1 = { schemaVersion: 1; blocks: Block[] };
+export type DocumentV1 = { schemaVersion: 1; blocks: Block[] };
 
 export type EditorBlock = {
   key: string;
@@ -78,6 +78,24 @@ export const sampleBlocks: EditorBlock[] = [
     },
   },
 ];
+
+const BLOCK_NAMES = {
+  text: { key: 'intro', label: '소개 문구' },
+  product: { key: 'product', label: '샘플 상품' },
+  look: { key: 'look', label: '샘플 룩' },
+  group: { key: 'group', label: '샘플 그룹' },
+};
+
+export function toEditorBlocks({ blocks }: DocumentV1): EditorBlock[] {
+  const counts = { text: 0, product: 0, look: 0, group: 0 };
+  return blocks.map((block) => {
+    const { key, label } = BLOCK_NAMES[block.type];
+    const count = ++counts[block.type];
+    return count === 1
+      ? { key, label, block }
+      : { key: `${key}-${count}`, label: `${label} ${count}`, block };
+  });
+}
 
 export function reorderBlocks(items: EditorBlock[], from: number, to: number): EditorBlock[] {
   if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return items;
