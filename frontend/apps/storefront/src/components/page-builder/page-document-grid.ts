@@ -7,7 +7,7 @@ type Span = { desktopSpan: number; mobileSpan: number };
 type TextMark = 'bold' | 'italic';
 type TextRun = { text: string; marks: TextMark[] };
 
-type PageDocumentBlock = Span &
+export type PageDocumentBlock = Span &
   (
     | { type: 'group'; children: PageDocumentBlock[] }
     | { type: 'text'; runs: TextRun[] }
