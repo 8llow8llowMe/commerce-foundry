@@ -8,7 +8,7 @@ import unicodedata
 
 
 PAGE_SIZE = 10
-CLOUD_SUMMARY_MAX_AGE = 5 * 60
+CLOUD_OBSERVATION_MAX_AGE = 5 * 60
 CLOUD_SLOT = re.compile(r"(S[1-9][0-9]*) · (#[1-9][0-9]*) · ([a-zA-Z0-9_-]{1,80}) \| ([^|]+) \| (.+)")
 CLOUD_PR = re.compile(r"(PR #[1-9][0-9]* (?:열림|머지|닫힘)) · ")
 CLOUD_REPORT = re.compile(r"(수신|착수|차단|인계) 보고 · 최초 확인 (\S+)")
@@ -82,7 +82,7 @@ def cloud_slot_lines(summary, now):
     except ValueError:
         return ["등록된 Cloud 슬롯 요약 확인 불가"]
     timestamp = observed_at.timestamp()
-    freshness = " · 오래된 보고" if now - timestamp >= CLOUD_SUMMARY_MAX_AGE else ""
+    freshness = " · 오래된 보고" if now - timestamp >= CLOUD_OBSERVATION_MAX_AGE else ""
     lines = [f"GitHub 관측 {format_time(timestamp)}{freshness}"]
     for detail in details:
         slot = CLOUD_SLOT.fullmatch(detail)
@@ -110,6 +110,7 @@ def view_slot_status(team, role, thread, *, cloud_sender, foreground_live):
     with team.db:
         team.db.execute("BEGIN")
         team.actor(role, thread)
+        cloud_attempts = read_cloud_attempts(team.db)
         members = team.db.execute("""SELECT m.role, m.thread IS NOT NULL AS registered,
             m.token IS NOT NULL AS token, m.heartbeat, a.task_key, a.state, a.updated
             FROM members m LEFT JOIN messages a
@@ -143,9 +144,50 @@ def view_slot_status(team, role, thread, *, cloud_sender, foreground_live):
             line += f" | 배정 {key} · {state} · {format_time(member['updated'])}"
         print(terminal_text(line))
 
-    print("\nCloud 슬롯 · GitHub 보고 기준 · Cloud Task ID 확인 불가")
-    for line in cloud_slot_lines(summary, datetime.now(timezone.utc).timestamp()):
+    now = datetime.now(timezone.utc).timestamp()
+    print("\nCloud 슬롯 · 감독 장부")
+    if not cloud_attempts:
+        print("등록된 Cloud 실행 기록 확인 불가")
+    for attempt in cloud_attempts:
+        print(terminal_text(format_cloud_attempt(attempt, now)))
+
+    print("\nCloud 슬롯 · GitHub 보고 기준")
+    for line in cloud_slot_lines(summary, now):
         print(terminal_text(line))
+
+
+def read_cloud_attempts(db):
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(cloud_task_attempts)")}
+    if not columns:
+        return []
+    # The legacy Task ledger predates the interactive Cloud Session ID column.
+    session = "thread_id" if "thread_id" in columns else "NULL"
+    return db.execute(f"""SELECT slot, issue, attempt, state, task_id, observed_at,
+            last_confirmed_state, session_id FROM (
+        SELECT slot, issue, attempt, state, task_id, observed_at, last_confirmed_state,
+            {session} AS session_id,
+            ROW_NUMBER() OVER (PARTITION BY slot ORDER BY rowid DESC) AS latest
+        FROM cloud_task_attempts
+        ) WHERE latest=1 ORDER BY slot""").fetchall()
+
+
+def format_cloud_attempt(attempt, now):
+    if attempt["session_id"]:
+        identifier = f"Cloud 세션 {attempt['session_id']}"
+    elif attempt["task_id"]:
+        identifier = f"Cloud Task {attempt['task_id']}"
+    else:
+        identifier = "Cloud ID 확인 불가"
+    state = attempt["state"]
+    timestamp = attempt["observed_at"]
+    observation = f"감독 관측 {format_time(timestamp)}" if timestamp is not None else "관측 기록 없음"
+    if (timestamp is not None and state in ("RESERVED", "UNKNOWN", "ACCEPTED", "RUNNING")
+            and now - timestamp >= CLOUD_OBSERVATION_MAX_AGE):
+        observation += " · 오래된 관측"
+    if state == "UNKNOWN" and attempt["last_confirmed_state"]:
+        observation += f" · 이전 확인 {attempt['last_confirmed_state']}"
+    return (f"{attempt['slot']} | #{attempt['issue']} | 배정 {attempt['attempt']} | "
+            f"{identifier} | {state} | {observation}")
 
 
 def view_inbox(team, role, thread, *, actions_only=False):
