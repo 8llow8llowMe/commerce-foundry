@@ -6,10 +6,14 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
 
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionErrorCode;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +45,56 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 class ConversationPostgresPersistenceTest extends ConversationPersistenceContract {
     @MockitoSpyBean GuestSessionStoreAdapter adapter;
+    @MockitoSpyBean ConversationRepositoryAdapter conversationAdapter;
+
+    @Test
+    void concurrentMemberOpensKeepOneConversationAndRetryReturnsTheWinner() throws Exception {
+        long memberId = 11L;
+        var firstFlushed = new CountDownLatch(1);
+        var secondRead = new CountDownLatch(1);
+        var allowCommit = new CountDownLatch(1);
+        ConversationInfo opened;
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var winner = executor.submit(() -> tx.execute(status -> {
+                var conversation = conversations.openForMember(memberId, ConversationLocale.KO);
+                firstFlushed.countDown();
+                await(allowCommit);
+                return conversation;
+            }));
+            try {
+                awaitReady(firstFlushed, winner);
+                // 두 번째 트랜잭션이 커밋 전 실제 조회에서 대화를 못 본 뒤에만 첫 번째를 커밋한다.
+                doAnswer(invocation -> {
+                    var found = (Optional<?>) invocation.callRealMethod();
+                    assertThat(found).isEmpty();
+                    secondRead.countDown();
+                    return found;
+                }).when(conversationAdapter).findOpenByMemberId(memberId);
+
+                var loser = executor.submit(() -> assertThatThrownBy(() -> conversations.openForMember(memberId, ConversationLocale.EN))
+                    .isInstanceOfSatisfying(ConversationException.class,
+                        failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.OPEN_CONVERSATION_CONFLICT)));
+                awaitReady(secondRead, loser);
+                allowCommit.countDown();
+                opened = winner.get(10, TimeUnit.SECONDS);
+                loser.get(10, TimeUnit.SECONDS);
+            } finally {
+                allowCommit.countDown();
+            }
+        } finally {
+            reset(conversationAdapter);
+        }
+
+        assertThat(repository.findAll()).singleElement().satisfies(row -> {
+            assertThat(row.getId()).isEqualTo(opened.id());
+            assertThat(row.getOpenMemberId()).isEqualTo(memberId);
+            assertThat(row.getLocale()).isEqualTo(ConversationLocale.KO);
+            assertThat(row.getLastSeq()).isZero();
+        });
+        assertThat(conversations.openForMember(memberId, ConversationLocale.EN)).isEqualTo(opened);
+        assertThat(repository.count()).isEqualTo(1);
+    }
 
     @Test
     void heldGuestLockRejectsConcurrentCreateAndReadWithoutWritingThenAllowsRetry() throws Exception {
