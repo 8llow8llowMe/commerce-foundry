@@ -24,6 +24,7 @@ import { headerLogoOf, iconsOf, loadStoreBrandAssets } from '@/lib/store-brand-a
 import { loadStoreFooter } from '@/lib/store-footer';
 import { loadStoreNavigation } from '@/lib/store-navigation';
 import { loadStoreProfile } from '@/lib/store-profile';
+import { loadStoreThemeStyle } from '@/lib/store-theme';
 import '../globals.css';
 
 // 언어 접두어(/en)든 언어 호스트든 proxy 가 /[locale]/... 로 바꿔 들어온다 (lib/i18n/routing.ts)
@@ -60,11 +61,12 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
   const signedIn = await hasSession();
   // 사업자 정보(#566) · 게시 푸터(#600) · 게시 메뉴(#602) · 브랜드 이미지(#601)는 따로 실패한다 — 한쪽 장애가 다른 쪽을 숨기지 않게 나란히 부른다.
   // 메뉴는 게시본이 없거나(404) 읽지 못하면 브랜드 설정 메뉴로, 로고는 없거나 읽지 못하면 텍스트 워드마크로 그린다
-  const [store, channels, menu, brandAssets] = await Promise.all([
+  const [store, channels, menu, brandAssets, themeStyle] = await Promise.all([
     loadStoreProfile(),
     loadStoreFooter(locale),
     loadStoreNavigation(locale),
     loadStoreBrandAssets(),
+    loadStoreThemeStyle(false), // #73 게시 테마 적용은 출시 이후 켠다.
   ]);
   const { navigation, footerLinks } = customerCareLinks({
     store,
@@ -81,7 +83,7 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
   }));
 
   return (
-    <html lang={locale}>
+    <html lang={locale} style={themeStyle}>
       {/* 내용이 짧은 페이지에서도 푸터가 화면 아래에 붙게 한다 */}
       <body className="flex min-h-dvh flex-col bg-bg font-sans text-fg antialiased">
         <LocaleProvider locale={locale} prefix={localePrefix(localeRouting, locale)} dict={dict}>
