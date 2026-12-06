@@ -35,7 +35,10 @@ export function CustomerCareHelp({
         ].filter(({ text }) => text !== null)
       : [];
   const matches = term
-    ? items.filter(({ heading, text }) => searchable(`${heading} ${text}`).includes(term))
+    ? items.filter(
+        ({ heading, text }) =>
+          searchable(heading).includes(term) || (text !== null && searchable(text).includes(term)),
+      )
     : items;
 
   return (

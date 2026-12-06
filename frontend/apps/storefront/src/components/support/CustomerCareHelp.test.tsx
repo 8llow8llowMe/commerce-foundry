@@ -70,6 +70,9 @@ describe('공개 고객 안내 검색', () => {
       await enter(labels.exchangeReturnHeading);
       expect(host.querySelector('#exchange-return')).not.toBeNull();
       expect(host.querySelector('#delivery-period')).toBeNull();
+      await enter(`${labels.deliveryPeriodHeading} ${first}`);
+      expect(host.querySelector('#delivery-period')).toBeNull();
+      expect(host.querySelector('[role="status"]')?.textContent).toBe(labels.guideNoMatches);
       await enter('no match for this text');
       expect(host.querySelector('[role="status"]')?.textContent).toBe(labels.guideNoMatches);
       expect(host.querySelector('a')?.getAttribute('href')).toBe('#contact');
