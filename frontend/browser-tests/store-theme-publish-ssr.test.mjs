@@ -23,11 +23,13 @@ import {
   readStorefrontFontProbe,
 } from './fixtures/store-theme-font-probe.mjs';
 import {
+  ADMIN_THEME_PATH,
   ADMIN_TOKEN,
   DRAFT_VERSION,
   EARLIER_THEME,
   HISTORY_PATH,
   LOOPBACK,
+  LOW_CONTRAST_DRAFT,
   PUBLICATION_PATH,
   STORE_DRAFT,
   startThemeGateway,
@@ -68,19 +70,21 @@ function installWorkspace(scratch) {
   return frontend;
 }
 
-async function enableTestGates(frontend) {
-  for (const [file, off, on] of [
-    [
+async function enableTestGates(frontend, apps = ['admin', 'storefront']) {
+  const gates = {
+    admin: [
       'apps/admin/src/app/(console)/store/theme/preview/page.tsx',
       'const THEME_DRAFT_SAVE_ENABLED = false;',
       'const THEME_DRAFT_SAVE_ENABLED = true;',
     ],
-    [
+    storefront: [
       'apps/storefront/src/app/[locale]/layout.tsx',
       'loadStoreThemeStyle(false)',
       'loadStoreThemeStyle(true)',
     ],
-  ]) {
+  };
+  for (const app of apps) {
+    const [file, off, on] = gates[app];
     const path = join(frontend, file);
     const source = await readFile(path, 'utf8');
     assert.equal(source.split(off).length, 2, 'Expected the single default-off gate in ' + file);
@@ -159,14 +163,11 @@ function startNext(frontend, app, gatewayOrigin) {
   };
 }
 
-async function withApps(t, frontend, gateway, exercise) {
-  const apps = [
-    startNext(frontend, 'admin', gateway.origin),
-    startNext(frontend, 'storefront', gateway.origin),
-  ];
+async function withApps(t, frontend, gateway, exercise, appNames = ['admin', 'storefront']) {
+  const apps = appNames.map((app) => startNext(frontend, app, gateway.origin));
   try {
-    const [admin, storefront] = await Promise.all(apps.map((app) => app.origin()));
-    await exercise(admin, storefront);
+    const origins = await Promise.all(apps.map((app) => app.origin()));
+    await exercise(...origins);
   } catch (error) {
     t.diagnostic(stripVTControlCharacters(apps.map((app) => app.logs()).join('\n')));
     throw error;
@@ -527,6 +528,146 @@ test(
       ]);
       assert.deepEqual(gateway.rejectedWrites, []);
     });
+  },
+);
+
+test(
+  'Admin theme contrast guard blocks saving and publishing a low-contrast draft',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-contrast-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend, ['admin']);
+    const gateway = await startThemeGateway({ contrastGuard: true });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      (admin) =>
+        openPage(admin, {}, async (page, context) => {
+          const browserWrites = [];
+          page.on('request', (request) => {
+            const { pathname } = new URL(request.url());
+            if (
+              pathname.startsWith(ADMIN_THEME_PATH) &&
+              !['GET', 'HEAD'].includes(request.method())
+            ) {
+              browserWrites.push({ method: request.method(), url: request.url() });
+            }
+          });
+          await openAdminPreview(page, context, admin);
+          await assertVersions(page, DRAFT_VERSION, '미게시');
+
+          const save = button(page, '초안 저장');
+          const publish = button(page, '테마 게시');
+          const selectedDraft = page.getByRole('button', {
+            name: '저장된 초안',
+            exact: true,
+            pressed: true,
+          });
+          const publication = page.getByRole('region', { name: '테마 게시', exact: true });
+          const confirmation = publication.getByRole('group', {
+            name: /^초안 버전 \d+ 게시 확인$/,
+          });
+          const warning = page.getByRole('status').filter({
+            has: exactText(page, 'WCAG AA 4.5:1에 미달하는 색상 조합이 있습니다.'),
+          });
+          const passing = page.getByRole('status').filter({
+            has: exactText(page, '일반 텍스트 대비 조합 11개가 WCAG AA 4.5:1 기준을 충족합니다.'),
+          });
+          const assertNoPublication = async () => {
+            assert.equal(await publish.getAttribute('aria-expanded'), 'false');
+            assert.equal(await confirmation.count(), 0);
+            assert.deepEqual(gateway.publications, []);
+            assert.deepEqual(gateway.restorations, []);
+            assert.deepEqual(gateway.rejectedWrites, []);
+          };
+          const assertBlockedDraft = async () => {
+            await selectedDraft.waitFor();
+            await exactText(page, '현재 미리보기는 저장된 초안과 같습니다.').waitFor();
+            await assertDraftFrame(page, LOW_CONTRAST_DRAFT);
+            await warning.waitFor();
+            await exactText(warning, '경고 글자 / 기본 배경 4.49:1').waitFor();
+            for (const control of [save, publish]) {
+              assert.ok(
+                await control.evaluate(
+                  (node) => node instanceof HTMLButtonElement && node.disabled,
+                ),
+              );
+              // A native DOM click respects disabled without Playwright's actionability wait.
+              await control.evaluate((node) => node.click());
+            }
+            await assertNoPublication();
+            assert.deepEqual(browserWrites, []);
+            assert.deepEqual(gateway.draftSaves, []);
+          };
+
+          await assertBlockedDraft();
+          await button(page, '중립').click();
+          await passing.waitFor();
+          assert.equal(await warning.count(), 0);
+          assert.equal(await save.isEnabled(), true);
+          assert.equal(await publish.isDisabled(), true);
+          await button(page, '저장된 초안').click();
+          await assertBlockedDraft();
+
+          await button(page, '네이비').click();
+          await passing.waitFor();
+          assert.equal(await warning.count(), 0);
+          await assertDraftFrame(page, STORE_DRAFT);
+          assert.equal(await save.isEnabled(), true);
+          assert.equal(await publish.isDisabled(), true);
+          await exactText(
+            page,
+            '현재 미리보기를 게시하려면 먼저 초안으로 저장해 주세요.',
+          ).waitFor();
+          assert.deepEqual(browserWrites, []);
+          assert.deepEqual(gateway.draftSaves, []);
+
+          const saveUrl = admin + ADMIN_THEME_PATH;
+          const [response] = await Promise.all([
+            page.waitForResponse(
+              (response) => response.url() === saveUrl && response.request().method() === 'PUT',
+            ),
+            save.click(),
+          ]);
+          const colors = Object.fromEntries(
+            Object.entries(STORE_DRAFT).filter(([key]) => key.startsWith('--cf-color-')),
+          );
+          const body = {
+            expectedVersion: DRAFT_VERSION,
+            colors,
+            fontPresets: { '--cf-font-sans': 'arial' },
+          };
+          assert.equal(response.status(), 200);
+          assert.deepEqual(response.request().postDataJSON(), body);
+          await exactText(page, '초안을 저장했습니다.').waitFor();
+          await assertVersions(page, DRAFT_VERSION + 1, '미게시');
+          await assertDraftFrame(page, STORE_DRAFT);
+          await selectedDraft.waitFor();
+          assert.equal(await save.isEnabled(), true);
+          assert.equal(await publish.isEnabled(), true);
+
+          await publish.click();
+          await exactText(confirmation, `초안 버전 ${DRAFT_VERSION + 1} 게시 확인`).waitFor();
+          assert.equal(await button(confirmation, '게시 확인').isEnabled(), true);
+          await button(confirmation, '취소').click();
+          await confirmation.waitFor({ state: 'detached' });
+          await assertNoPublication();
+          assert.deepEqual(browserWrites, [{ method: 'PUT', url: saveUrl }]);
+          assert.deepEqual(gateway.draftSaves, [
+            { authorized: true, method: 'PUT', path: ADMIN_THEME_PATH, body },
+          ]);
+          assert.ok(gateway.adminReads.length > 0);
+          assert.ok(gateway.adminReads.every(({ authorized }) => authorized));
+          assert.deepEqual(gateway.publicReads, []);
+        }),
+      ['admin'],
+    );
   },
 );
 

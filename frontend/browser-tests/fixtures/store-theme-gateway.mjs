@@ -52,6 +52,12 @@ const EARLIER_THEME = Object.freeze({
   ...neutral,
   '--cf-font-sans': fontPresets['--cf-font-sans']['system-sans'],
 });
+// Injected in GET to exercise the browser guard. The real PUT rejects this contrast.
+const LOW_CONTRAST_DRAFT = Object.freeze({
+  ...neutral,
+  '--cf-color-danger': '#77767c',
+  '--cf-font-sans': fontPresets['--cf-font-sans'].arial,
+});
 
 function snapshot(revision, tokens) {
   return {
@@ -80,14 +86,19 @@ function unauthorized(res) {
   return send(res, 401, null, 'SECURITY_001', { 'www-authenticate': 'Bearer' });
 }
 
-async function startThemeGateway({ readOnlyTheme, publishedThemes = [] } = {}) {
+async function startThemeGateway({
+  readOnlyTheme,
+  publishedThemes = [],
+  contrastGuard = false,
+} = {}) {
   const history = publishedThemes.map((tokens, index) => snapshot(index + 1, tokens)).reverse();
   let version = DRAFT_VERSION;
-  let draft = history[0]?.tokens ?? STORE_DRAFT;
+  let draft = contrastGuard ? LOW_CONTRAST_DRAFT : (history[0]?.tokens ?? STORE_DRAFT);
   let publicReadFails = false;
   const adminReads = [];
   const historyReads = [];
   const publicReads = [];
+  const draftSaves = [];
   const publications = [];
   const restorations = [];
   const rejectedWrites = [];
@@ -155,7 +166,11 @@ async function startThemeGateway({ readOnlyTheme, publishedThemes = [] } = {}) {
       });
     }
     const restoration = RESTORATION_PATH_PATTERN.exec(path);
-    if (!readOnlyTheme && method === 'POST' && (path === PUBLICATION_PATH || restoration)) {
+    const savingDraft = contrastGuard && method === 'PUT' && path === ADMIN_THEME_PATH;
+    if (
+      !readOnlyTheme &&
+      (savingDraft || (method === 'POST' && (path === PUBLICATION_PATH || restoration)))
+    ) {
       let body;
       try {
         const chunks = [];
@@ -164,9 +179,26 @@ async function startThemeGateway({ readOnlyTheme, publishedThemes = [] } = {}) {
       } catch {
         body = null;
       }
-      const writes = restoration ? restorations : publications;
+      const writes = savingDraft ? draftSaves : restoration ? restorations : publications;
       writes.push({ authorized, method, path, body });
       if (!authorized) return unauthorized(res);
+      if (savingDraft) {
+        if (body?.expectedVersion !== version) return send(res, 409, null, 'STORE_THEME_001');
+        if (
+          !isDeepStrictEqual(body, {
+            expectedVersion: version,
+            colors: navy,
+            fontPresets: { '--cf-font-sans': 'arial' },
+          })
+        ) {
+          return send(res, 400, null, 'FIXTURE_UNEXPECTED_DRAFT_SAVE');
+        }
+        if (!isDeepStrictEqual(draft, STORE_DRAFT)) {
+          draft = STORE_DRAFT;
+          version += 1;
+        }
+        return send(res, 200, detail());
+      }
       if (!isDeepStrictEqual(body, { expectedVersion: version })) {
         return send(res, 409, null, 'STORE_THEME_001');
       }
@@ -198,6 +230,7 @@ async function startThemeGateway({ readOnlyTheme, publishedThemes = [] } = {}) {
     adminReads,
     historyReads,
     publicReads,
+    draftSaves,
     publications,
     restorations,
     rejectedWrites,
@@ -214,11 +247,13 @@ async function startThemeGateway({ readOnlyTheme, publishedThemes = [] } = {}) {
 }
 
 export {
+  ADMIN_THEME_PATH,
   ADMIN_TOKEN,
   DRAFT_VERSION,
   EARLIER_THEME,
   HISTORY_PATH,
   LOOPBACK,
+  LOW_CONTRAST_DRAFT,
   PUBLICATION_PATH,
   STORE_DRAFT,
   startThemeGateway,
