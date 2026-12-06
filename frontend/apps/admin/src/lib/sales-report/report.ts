@@ -13,7 +13,7 @@ type ReportItem = {
   generatedAt: string;
 };
 
-export type ReportDetail = ReportItem & { notices: string[]; result: unknown };
+export type ReportDetail = ReportItem & { notices: string[]; result: unknown; aiSummary?: unknown };
 export type ReportsPage = PageResponse<ReportItem>;
 
 type Change = { difference: number; rate: number | null };
@@ -139,6 +139,16 @@ export function isReportsPage(value: unknown): value is ReportsPage {
 
 export function isReportDetail(value: unknown): value is ReportDetail {
   return record(value) && listOf(value.notices, string) && isReportItem(value);
+}
+
+export function readReportSummaryLines({ aiSummary }: ReportDetail): string[] | null {
+  if (!record(aiSummary)) return null;
+  const { lines } = aiSummary;
+  if (!Array.isArray(lines) || lines.length === 0) return null;
+  for (const line of lines) {
+    if (!string(line) || !line.trim()) return null;
+  }
+  return lines;
 }
 
 function isCurrencySection(value: unknown): value is ReportSnapshot['currencies'][number] {

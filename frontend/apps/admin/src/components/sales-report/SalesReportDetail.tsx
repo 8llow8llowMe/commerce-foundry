@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@cf/ui';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import Link from 'next/link';
 import { AccessNotice } from '@/components/AccessNotice';
 import { LOAD_FAILED } from '@/lib/api-errors';
@@ -9,7 +9,12 @@ import { formatDateTime } from '@/lib/display/text';
 import { jobApiPath } from '@/lib/job/detail';
 import { salesReportCsv } from '@/lib/sales-report/csv';
 import { reportApiPath, SALES_REPORTS_HREF } from '@/lib/sales-report/query';
-import { isReportDetail, readReportContent, type ReportDetail } from '@/lib/sales-report/report';
+import {
+  isReportDetail,
+  readReportContent,
+  readReportSummaryLines,
+  type ReportDetail,
+} from '@/lib/sales-report/report';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
 import { SalesReportResult } from './SalesReportResult';
 
@@ -22,11 +27,16 @@ export function SalesReportDetail({ reportId }: { reportId: string }) {
 
   return (
     <div className="flex max-w-6xl flex-col gap-6">
-      <div>
-        <Link href={SALES_REPORTS_HREF} className="text-sm underline underline-offset-4">
-          매출 리포트 목록
-        </Link>
-        <h1 className="mt-2 text-xl font-semibold">매출 리포트 상세</h1>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <Link href={SALES_REPORTS_HREF} className="text-sm underline underline-offset-4">
+            매출 리포트 목록
+          </Link>
+          <h1 className="mt-2 text-xl font-semibold">매출 리포트 상세</h1>
+        </div>
+        <Button variant="secondary" onClick={reload} disabled={!state}>
+          새로 고침
+        </Button>
       </div>
       {!state && (
         <p role="status" className="text-sm text-muted-fg">
@@ -54,6 +64,8 @@ export function SalesReportDetail({ reportId }: { reportId: string }) {
 
 function StoredReport({ report }: { report: ReportDetail }) {
   const content = readReportContent(report);
+  const summaryLines = readReportSummaryLines(report);
+  const summaryHeadingId = useId();
   const [downloadFailed, setDownloadFailed] = useState(false);
 
   const download = () => {
@@ -104,6 +116,23 @@ function StoredReport({ report }: { report: ReportDetail }) {
           <ul className="space-y-1 text-sm text-muted-fg">
             {report.notices.map((notice, index) => (
               <li key={index}>{notice}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {summaryLines && (
+        <section
+          aria-labelledby={summaryHeadingId}
+          className="space-y-2 rounded-lg border border-border p-4"
+        >
+          <h2 id={summaryHeadingId} className="text-lg font-semibold">
+            AI 요약
+          </h2>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {summaryLines.map((line, index) => (
+              <li key={index} className="wrap-anywhere whitespace-pre-wrap">
+                {line}
+              </li>
             ))}
           </ul>
         </section>
