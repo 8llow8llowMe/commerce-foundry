@@ -48,7 +48,8 @@ commerce-foundry PR 본문을 작성하고 **gh 로 생성**한다. 대화 기�
      파일 수·줄 수를 보고한다 — 쪼갤지는 호출자가 정한다.
 
 2. **이슈 번호** — 브랜치명 `<type>/<영역>/<번호>-<요약>` 의 번호를 쓴다. `gh issue view <번호> --json title` 로
-   제목을 가져와 **PR 제목을 이슈 제목과 같게** 둔다. 번호를 못 찾으면 멈추고 보고한다 — `Issue Number: #` 를 비워 두지 않는다.
+   제목과 작업 범위를 확인한다. **PR 제목은 커밋된 diff의 영역과 주된 변경 목적**에 따라 [Git 협업 워크플로 §2](../../../docs/git-workflow.md#2-이슈) 기준으로 쓴다.
+   기능 이슈에 연결하는 테스트 전용 PR은 `test`로 제목을 짓고 본문에 원래 `Issue Number: #번호`를 넣는다. 이슈 번호를 찾지 못하면 멈추고 보고한다.
 
 3. **라벨** — 변경 경로로 정한다 (`.github/labeler.yml` 과 같은 표).
 
@@ -60,14 +61,14 @@ commerce-foundry PR 본문을 작성하고 **gh 로 생성**한다. 대화 기�
    | `backend/cloud/api-gateway/**` / `service-discovery/**` | `backend-api-gateway` / `backend-service-discovery` |
    | `backend/docs/**` | `backend-docs` |
 
-   타입 라벨도 붙인다: `feat` → `enhancement`, `fix` → `bug`, `docs` → `documentation`.
+   실제 PR 제목의 타입으로 라벨을 고른다. `feat`는 `enhancement`, `fix`는 `bug`, `docs`는 `documentation`을 붙인다. 다른 타입에는 타입 라벨을 붙이지 않는다.
    `[INFRA]` · 루트 `[DOCS]` 는 서비스 라벨을 생략한다.
 
 4. **리뷰어** — `[BE]` PR 이 API 계약(경로·요청/응답 필드·오류 코드)을 바꾸면 `--reviewer seonghoho` 를 붙인다.
    인자 `리뷰어:` 가 우선이다. 없으면 `*Controller.java`·`*Request.java`·`*Response.java` 변경 여부로 판단한다.
 
 5. **본문 작성** — 템플릿을 채워 파일 편집 도구로 임시 파일에 저장한다.
-   - 실제 확인하지 않은 체크박스는 체크하지 않는다.
+   - `## 타입`에서는 실제 PR 제목과 같은 타입 하나만 체크한다. 검증 체크박스는 확인한 항목만 체크한다.
    - `검증 내역` 에는 인자 `검증:` 으로 받은 **실제로 돌린 명령과 결과**만 적는다. 미실행·실패를 숨기지 않는다.
    - 결제·주문·재고를 건드렸으면 인자로 받은 `/payment-guard` · `/order-flow-guard` 결과 요약을 `참고 사항` 에 적는다.
    - 엔티티를 추가·변경했으면 `운영 DDL` 절에 인자 `DDL:` 로 받은 PostgreSQL DDL 을 적는다 (`coding-conventions.md` §9-8).
@@ -80,7 +81,7 @@ commerce-foundry PR 본문을 작성하고 **gh 로 생성**한다. 대화 기�
    ```
 
    - `MERGED`·`CLOSED` 면 **푸시하지 않고** 보고한다. 머지된 PR 의 브랜치에 푸시한 커밋은 develop 에 들어가지 않는다.
-   - `OPEN` 이면 푸시한 뒤 `gh pr edit <번호> --body-file <본문 파일>` 로 본문·라벨을 보정한다.
+   - `OPEN` 이면 푸시한 뒤 `gh pr edit <번호> --title <PR 제목> --body-file <본문 파일>` 로 제목·본문을 갱신한다. 타입이 바뀌면 이전 타입 라벨을 제거하고 새 타입 라벨을 적용한다.
    - PR 이 없으면 푸시 · 생성한다.
 
    ```bash
@@ -111,15 +112,21 @@ commerce-foundry PR 본문을 작성하고 **gh 로 생성**한다. 대화 기�
 2. [주요 변경 2]
 3. [주요 변경 3]
 
+## 제목 규칙
+
+`[영역] type: 요약` 형식으로 실제 변경의 영역과 목적을 적습니다. 기능 이슈의 테스트 전용 PR도 `[BE] test: 상품 목록 조회 경계값 검증`처럼 작성하고 아래에 원래 이슈 번호를 연결합니다.
+
 ## 타입
 
-- [ ] feat: 새로운 기능 추가
-- [ ] fix: 버그 수정
-- [ ] chore: 빌드 업무 수정, 패키지 매니저 수정
-- [ ] refactor: 코드 리펙토링
-- [ ] style: 코드 포맷팅, 세미콜론 누락, 코드 변경이 없는 경우
-- [ ] docs: 문서 수정
-- [ ] test: 테스트 코드, 리펙토링 테스트 코드 추가
+PR 제목과 같은 타입 하나를 선택합니다.
+
+- [ ] feat: 새 기능 추가 또는 새 기능과 검증 테스트 추가
+- [ ] fix: 기존 버그 수정 또는 버그 수정과 회귀 테스트 추가
+- [ ] chore: 단순 유지보수·빌드·도구·설정 변경
+- [ ] refactor: 외부 동작을 유지하는 코드 구조 개선
+- [ ] style: 동작을 유지하는 공백·들여쓰기 등 형식 정리
+- [ ] docs: 문서 전용 변경
+- [ ] test: 서비스 동작을 유지하는 테스트 추가·보강
 
 ## PR 하기 전에 확인해주세요
 

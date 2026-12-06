@@ -103,7 +103,7 @@ python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --auto-rebase
 ```
 
 - `auto_rebase`에 해당 변경의 모든 필요 워크플로를 적는다. 지원하는 값은 `backend-ci`, `frontend-ci`, `codex-team-check`다. 같은 Cloud 배정 키의 이슈·슬롯과 허용 GitHub 작성자가 일치해야 한다.
-- 동일 저장소의 열린 non-draft PR, `develop` 대상, 충돌·리뷰 요청·리뷰 차단·기존 자동 머지 요청이 없는 상태를 확인한다. PR 작성자는 배정의 `authors`에 있어야 한다. PR 원본 템플릿의 제목 구조와 작성 내용을 점검하고, `Issue Number: #번호`가 가리키는 열린 이슈의 제목·원본 템플릿 구조를 대조한다.
+- 동일 저장소의 열린 non-draft PR, `develop` 대상, 충돌·리뷰 요청·리뷰 차단·기존 자동 머지 요청이 없는 상태를 확인한다. PR 작성자는 배정의 `authors`에 있어야 한다. PR과 연결된 열린 이슈는 각각 `[영역] type: 요약` 형식과 원본 템플릿을 따르는지 확인한다. 연결은 배정된 이슈 번호와 PR 본문의 정확한 `Issue Number: #번호`로 확인한다. 기능 이슈에 연결하는 테스트 전용 PR처럼 두 제목의 타입이나 요약이 달라도 된다.
 - 현재 PR HEAD에 연결된 GitHub Actions의 `pull_request` 실행과 해당 실행의 job을 대조한다. 백엔드·프론트엔드는 `check`와 실제 테스트 및 테스트 건수 집계 step의 성공이 필요하다. `codex-team-check`는 실제 Python 회귀 테스트 step이 성공해야 한다. 변경 경로에 필요한 CI가 빠져 있거나, CI 정의·공용 Action·집계 스크립트가 바뀌었거나, compare 파일 목록이 없거나 300개 조회 상한에 닿으면 감독이 수동으로 판단한다. 백엔드나 프론트엔드 경로를 포함한 PR에는 각각 해당 CI가 필요하며 경로 조건으로 실행되지 않은 경우도 수동으로 판단한다.
 - GitHub의 `refs/heads/develop`과 HEAD를 REST compare로 대조하고, compare 직후 `develop` ref를 다시 읽는다. 그 시점에 최신 `develop`이 HEAD의 조상이고 merge queue와 PR 대상 브랜치 변경 이력이 없을 때 `gh pr merge --match-head-commit <검증-SHA> --rebase`를 요청한다. GitHub 명령의 일치 조건은 PR HEAD에 적용된다. 최종 ref 조회와 GitHub 요청 사이의 `develop` 변경에는 서버측 base SHA 잠금이 없다.
 - 같은 팀 DB의 5분 시간 구간과 PR 번호당 요청을 한 번만 예약한다. 명령 종료 후 같은 HEAD의 `MERGED`와 머지 SHA를 GitHub에서 확인할 때까지 `결과 불명`을 감독 inbox 후속 항목에 둔다. 시간 초과, 오류, 실행 중 종료, 변경된 HEAD에서도 그 PR을 자동 재요청하지 않는다. 감독은 `--actions`에서 항목을 확인하고 최신 PR·CI·develop 반영 상태를 대조한 뒤 후속 처리를 결정한다. 실패 수정이나 새 Cloud 배정은 감독이 결정한다.
