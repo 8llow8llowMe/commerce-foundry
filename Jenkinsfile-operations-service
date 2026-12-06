@@ -1,8 +1,4 @@
-// commerce-foundry operations-service 배포 잡. 운영 기능(#212).
-//
-// **자리만 둔 잡이다.** 모듈 · Dockerfile · docker-compose-operations-service.yml 이 아직 없다.
-// #212 가 모듈과 compose 를 추가하고(deploy-guide.md §2 · §4) .github/labeler.yml 에 backend-operations-service 를 더한 뒤 잡을 등록한다.
-// 그 전에 실행하면 첫 단계가 "배포 단위 파일이 없습니다" 로 멈춘다.
+// commerce-foundry operations-service 배포 잡. 운영 기능(#212), 배포 단위(Dockerfile · compose)는 #1160.
 //
 // Jenkins 멀티브랜치 파이프라인 이름: commerce-foundry-operations-service (Script Path: Jenkinsfile-operations-service)
 // 배포 대상 PR 라벨:                  backend-operations-service
