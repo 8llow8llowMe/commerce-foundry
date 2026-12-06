@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.campaign.adapter.out.sender;
 
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingMessageSenderPort;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
@@ -21,9 +22,9 @@ public class StubMarketingMessageSenderAdapter implements MarketingMessageSender
     private final MeterRegistry meterRegistry;
 
     @Override
-    public boolean send(MarketingDelivery delivery) {
+    public MarketingChannelResult send(MarketingDelivery delivery) {
         meterRegistry.counter(METRIC, "scenario", delivery.scenario().name()).increment();
         log.info("marketing delivery accepted by STUB channel (not sent). deliveryId={}, scenario={}", delivery.id(), delivery.scenario());
-        return false;
+        return MarketingChannelResult.STUB_ACCEPTED;
     }
 }

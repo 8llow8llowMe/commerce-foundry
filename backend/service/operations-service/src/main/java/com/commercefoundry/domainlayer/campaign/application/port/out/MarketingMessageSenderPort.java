@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.campaign.application.port.out;
 
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 
 /**
@@ -11,6 +12,6 @@ import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
  */
 public interface MarketingMessageSenderPort {
 
-    /** @return 실제로 고객에게 보냈으면 true. 스텁은 늘 false 다 */
-    boolean send(MarketingDelivery delivery);
+    /** 채널 응답 분류를 반환한다. 스텁은 STUB_ACCEPTED를 반환한다. */
+    MarketingChannelResult send(MarketingDelivery delivery);
 }

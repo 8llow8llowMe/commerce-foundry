@@ -782,7 +782,7 @@
         member_id bigint not null,
         scenario varchar(32) not null check ((scenario in ('ABANDONED_CART','RESTOCK','NEW_PRODUCT','BIRTHDAY_COUPON','FIRST_PURCHASE_COUPON','REPURCHASE_COUPON'))),
         scheduled_at timestamp(6) with time zone not null,
-        status varchar(32) not null check ((status in ('SCHEDULED','STUB_ACCEPTED','SKIPPED_NO_CONSENT'))),
+        status varchar(32) not null check ((status in ('SCHEDULED','STUB_ACCEPTED','SKIPPED_NO_CONSENT','TEST_ACCEPTED','CHANNEL_REJECTED','OUTCOME_UNKNOWN'))),
         subject_key varchar(100) not null,
         version bigint not null,
         primary key (id),
@@ -803,7 +803,7 @@
         '수정 시각';
 
     comment on column operations.marketing_delivery.finished_at is
-        '끝 상태가 된 시각. 예약 중이면 null';
+        '자동 실행을 닫은 시각 또는 확정 응답 기록 시각. 예약 중이면 null';
 
     comment on column operations.marketing_delivery.member_id is
         '받는 회원 (외부 FK: auth-service member.id) — 연락처는 저장하지 않는다';
@@ -815,7 +815,7 @@
         '실행 시각 (야간 발송 제한 창 밖)';
 
     comment on column operations.marketing_delivery.status is
-        '상태 — STUB_ACCEPTED 는 스텁이 받았을 뿐 실제 발송이 아니다';
+        '자동 실행 상태와 채널 응답 분류 — 고객 도달 상태는 없다';
 
     comment on column operations.marketing_delivery.subject_key is
         '시나리오 안의 대상 키 (개인정보 없음)';
