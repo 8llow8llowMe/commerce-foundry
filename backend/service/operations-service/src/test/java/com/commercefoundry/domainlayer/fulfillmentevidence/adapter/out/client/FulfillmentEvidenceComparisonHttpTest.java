@@ -231,6 +231,113 @@ class FulfillmentEvidenceComparisonHttpTest {
         SERVER.verify(1, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
     }
 
+    @Test
+    void syntheticScanUsesExplicitCutoffAndKeepsOnlyDocumentedReviewCandidates() {
+        Instant cutoff = Instant.parse("2025-11-01T01:00:00.000001Z");
+        Instant laterCutoff = cutoff.plus(1, ChronoUnit.MICROS);
+        String boundary = "9007199254740996";
+        String initialRows = orderRow(FIRST) + "," + orderRow(SECOND) + "," + orderRow(THIRD);
+        String boundaryRow = orderRow(boundary).replace(FROM.toString(), cutoff.toString());
+        replyToScanWindow(cutoff, orderPage(initialRows, false, false));
+        replyToScanWindow(laterCutoff, orderPage(initialRows + "," + boundaryRow, false, false));
+        reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(FIRST, false) + "," + shipmentRow(SECOND, true)));
+
+        var firstScan = new FulfillmentEvidenceQuery(FROM, cutoff, 4);
+        var secondScan = new FulfillmentEvidenceQuery(FROM, laterCutoff, 4);
+        var pending = new Candidate(FIRST, FROM, ShipmentStatus.ORDER_SYNC_UNCONFIRMED, STORED_AT);
+        var review = new Candidate(THIRD, FROM, ShipmentStatus.NO_STORED_SHIPMENT, null);
+
+        assertThat(syntheticScan(firstScan)).isEqualTo(new ScanReport(List.of(review), List.of(pending), false, false));
+        assertThat(syntheticScan(secondScan)).isEqualTo(new ScanReport(
+            List.of(review, new Candidate(boundary, cutoff, ShipmentStatus.NO_STORED_SHIPMENT, null)), List.of(pending), false, false));
+
+        SERVER.verify(1, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)).withQueryParam("ids", equalTo(String.join(",", FIRST, SECOND, THIRD))));
+        SERVER.verify(1, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)).withQueryParam("ids", equalTo(String.join(",", FIRST, SECOND, THIRD, boundary))));
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void syntheticScanKeepsCoverageSignalsWhenItsReviewListIsEmpty(boolean truncated, boolean missingApproval) {
+        reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), truncated, missingApproval));
+        reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(FIRST, true)));
+
+        var outcome = syntheticScan(new FulfillmentEvidenceQuery(FROM, CUTOFF, 1));
+
+        assertThat(outcome).isInstanceOfSatisfying(ScanReport.class, report -> {
+            assertThat(report.reviewCandidates()).isEmpty();
+            assertThat(report.awaitingOrderSync()).isEmpty();
+            assertThat(report.truncated()).isEqualTo(truncated);
+            assertThat(report.missingApprovalEvidence()).isEqualTo(missingApproval);
+            assertThat(report.canReportEmptyReview()).isEqualTo(!truncated && !missingApproval);
+        });
+    }
+
+    @Test
+    void syntheticScanKeepsReviewedEvidenceOnAnIncompletePage() {
+        reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), true, true));
+        reply(SHIPMENT_PATH, 200, shipmentPage(""));
+
+        assertThat(syntheticScan(new FulfillmentEvidenceQuery(FROM, CUTOFF, 1))).isEqualTo(new ScanReport(
+            List.of(new Candidate(FIRST, FROM, ShipmentStatus.NO_STORED_SHIPMENT, null)), List.of(), true, true));
+        onlyRequest(ORDER_PATH);
+        onlyRequest(SHIPMENT_PATH);
+    }
+
+    @Test
+    void syntheticScanReportsShipmentFailureSeparatelyAndReadsAgainOnTheNextExplicitRequest() {
+        reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), false, false));
+        reply(SHIPMENT_PATH, 200, shipmentPage(""));
+        var query = new FulfillmentEvidenceQuery(FROM, CUTOFF, 1);
+        var review = new Candidate(FIRST, FROM, ShipmentStatus.NO_STORED_SHIPMENT, null);
+
+        assertThat(syntheticScan(query)).isEqualTo(new ScanReport(List.of(review), List.of(), false, false));
+
+        reply(SHIPMENT_PATH, 503, "{\"dataHeader\":{\"success\":false,\"resultCode\":\"DELIVERY_040\"},\"dataBody\":null}");
+        assertThat(syntheticScan(query)).isEqualTo(new ScanFailure(Source.DELIVERY, Reason.UNAVAILABLE));
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
+
+        reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(FIRST, true)));
+        assertThat(syntheticScan(query)).isEqualTo(new ScanReport(List.of(), List.of(), false, false));
+        SERVER.verify(3, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        SERVER.verify(3, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
+    }
+
+    private static void replyToScanWindow(Instant cutoff, String body) {
+        SERVER.stubFor(get(urlPathEqualTo(ORDER_PATH)).withQueryParam("fromInclusive", equalTo(FROM.toString()))
+            .withQueryParam("cutoffExclusive", equalTo(cutoff.toString())).withQueryParam("limit", equalTo("4"))
+            .willReturn(aResponse().withHeader("Content-Type", "application/json").withBody(body)));
+    }
+
+    /** 명시적 입력 한 페이지의 보고 규칙을 연결하는 합성 소비자. */
+    private ScanOutcome syntheticScan(FulfillmentEvidenceQuery approvedWindow) {
+        try {
+            var evidence = useCase.compare(approvedWindow);
+            var reviewCandidates = evidence.candidates().stream().filter(row -> row.shipmentStatus() == ShipmentStatus.NO_STORED_SHIPMENT).toList();
+            var awaitingOrderSync = evidence.candidates().stream().filter(row -> row.shipmentStatus() == ShipmentStatus.ORDER_SYNC_UNCONFIRMED).toList();
+            return new ScanReport(reviewCandidates, awaitingOrderSync, evidence.truncated(), evidence.missingApprovalEvidence());
+        } catch (FulfillmentEvidenceSourceException exception) {
+            return new ScanFailure(exception.source(), exception.reason());
+        }
+    }
+
+    private sealed interface ScanOutcome permits ScanReport, ScanFailure {
+    }
+
+    private record ScanReport(
+        List<Candidate> reviewCandidates, List<Candidate> awaitingOrderSync, boolean truncated, boolean missingApprovalEvidence
+    ) implements ScanOutcome {
+
+        /** 호출자가 지정한 조회 범위의 검토 후보만 보고한다. */
+        boolean canReportEmptyReview() {
+            return reviewCandidates.isEmpty() && !truncated && !missingApprovalEvidence;
+        }
+    }
+
+    private record ScanFailure(Source source, Reason reason) implements ScanOutcome {
+    }
+
     private void assertFailure(Source source, Reason reason) {
         assertThatThrownBy(() -> useCase.compare(query())).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
             assertThat(failure.source()).isEqualTo(source);
