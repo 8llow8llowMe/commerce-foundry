@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
+import com.commercefoundry.domainlayer.conversation.adapter.in.internal.dto.response.ConversationMetricsInternalResponse;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationMetricsInternalPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationDailyMetricsRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
@@ -17,6 +19,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -260,6 +263,83 @@ class ConversationMetricsPostgresPersistenceTest {
     }
 
     @Test
+    void liveAndStoredDailyMetricsAgreeAcrossSeoulMonthEndWhileUnobservedOutcomesStayUnknown() {
+        LocalDate emptyDate = LocalDate.of(2026, 11, 29);
+        LocalDate novemberDate = emptyDate.plusDays(1);
+        LocalDate decemberDate = novemberDate.plusDays(1);
+        LocalDate missingDate = decemberDate.plusDays(1);
+        Instant novemberStart = Instant.parse("2026-11-29T15:00:00Z");
+        Instant decemberStart = Instant.parse("2026-11-30T15:00:00Z");
+        Instant decemberEnd = Instant.parse("2026-12-01T15:00:00Z");
+        Instant requestedCutoff = decemberEnd.plus(2, ChronoUnit.DAYS).plusNanos(100);
+        Instant storedCutoff = decemberEnd.plus(2, ChronoUnit.DAYS).plus(1, ChronoUnit.MICROS);
+
+        // 집계에 관여하는 원천 행만 넣는다. 전체 상태 전이 흐름은 이 테스트의 대상이 아니다.
+        conversations(2, 4, 5);
+        conversation(1, 2, "RESOLVED", null);
+        conversation(3, 3, "CLOSED", null);
+        conversation(6, 6, "RESOLVED", null);
+
+        // 같은 회원이 첫 종료 뒤 자정에 새 대화를 접수한다.
+        message(1, 1, "CUSTOMER", decemberStart.minusSeconds(60), 2);
+        message(1, 2, "AI", decemberStart.minusSeconds(30));
+        resolve(11, 1, decemberStart.minus(1, ChronoUnit.MICROS));
+        message(2, 1, "CUSTOMER", decemberStart);
+
+        // 자정의 이관은 기존 접수일에, 최초 종료는 새 날짜에 귀속된다.
+        message(3, 1, "CUSTOMER", novemberStart);
+        handoff(31, 3, decemberStart);
+        event(32, 3, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", decemberStart);
+
+        // AI 답변 뒤 종료 기록이 없는 상담과 AI 답변 없이 해결 종료된 상담이다.
+        message(4, 1, "CUSTOMER", decemberStart);
+        message(4, 2, "AI", decemberStart.plusSeconds(1));
+        message(6, 1, "CUSTOMER", novemberStart);
+        resolve(61, 6, decemberStart.minusSeconds(1));
+
+        // 새 날짜에 원천 사실은 있으나 스냅숏은 만들지 않는다.
+        message(5, 1, "CUSTOMER", decemberEnd);
+
+        var novemberCounts = new ConversationMetricsCounts(3, 1, 2, 0, 1);
+        var decemberCounts = new ConversationMetricsCounts(2, 0, 0, 1, 0);
+        var novemberRate = new BigDecimal("0.3333");
+        var decemberRate = new BigDecimal("0.0000");
+        var novemberSource = internalMetrics.read(novemberStart, decemberStart, requestedCutoff);
+        var decemberSource = internalMetrics.read(decemberStart, decemberEnd, requestedCutoff);
+
+        assertLiveCounts(novemberSource, novemberCounts, novemberRate, requestedCutoff);
+        assertLiveCounts(decemberSource, decemberCounts, decemberRate, requestedCutoff);
+        assertThat(internalMetrics.read(decemberEnd, decemberEnd.plus(1, ChronoUnit.DAYS), requestedCutoff).receivedCount()).isEqualTo(1);
+
+        assertThat(dailyMetrics.rebuild(novemberDate, requestedCutoff))
+            .isEqualTo(new ConversationDailyMetrics(novemberDate, storedCutoff, novemberCounts));
+        assertThat(dailyMetrics.rebuild(decemberDate, requestedCutoff))
+            .isEqualTo(new ConversationDailyMetrics(decemberDate, storedCutoff, decemberCounts));
+        dailyMetrics.rebuild(emptyDate, requestedCutoff);
+
+        var report = adminMetrics.readDaily(emptyDate, missingDate.plusDays(1));
+
+        assertThat(report.zone()).isEqualTo("Asia/Seoul");
+        assertThat(report.days()).containsExactly(
+            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null),
+            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null),
+            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null),
+            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null));
+    }
+
+    private static void assertLiveCounts(ConversationMetricsInternalResponse response, ConversationMetricsCounts counts,
+                                         BigDecimal handoffRate, Instant requestedCutoff) {
+        assertThat(new ConversationMetricsCounts(response.receivedCount(), response.handoffRequestedCount(),
+            response.resolvedCount(), response.closedCount(), response.unconfirmedAiClosureCandidateCount())).isEqualTo(counts);
+        assertThat(response.terminalCount()).isEqualTo(counts.terminalCount());
+        assertThat(response.handoffRate()).isEqualTo(handoffRate);
+        assertThat(response.asOf()).isEqualTo(requestedCutoff);
+        assertThat(response.unconfirmedClosureCount()).isNull();
+        assertThat(response.automaticResolutionRate()).isNull();
+        assertThat(response.recontactRate()).isNull();
+    }
+
+    @Test
     void rebuildCanReplaceSameCutoffWithLateFactsAndAnOlderCutoffCannotUndoIt() {
         var empty = dailyMetrics.rebuild(METRIC_DATE, FROM);
         assertThat(empty.counts().handoffRate()).isNull();
@@ -360,15 +440,23 @@ class ConversationMetricsPostgresPersistenceTest {
     private void conversations(long... ids) {
         // 현재 대화 상태를 AI_ACTIVE로 두어 집계가 이전 전이 기록을 읽는지 확인한다.
         for (long id : ids) {
-            jdbc.update("""
-                insert into support.support_conversation
-                    (id, created_at, updated_at, channel, last_seq, locale, member_id, open_member_id, status, version)
-                values (?, ?, ?, 'WEB', 0, 'KO', ?, ?, 'AI_ACTIVE', 0)
-                """, id, Timestamp.from(FROM), Timestamp.from(FROM), id, id);
+            conversation(id, id, "AI_ACTIVE", id);
         }
     }
 
+    private void conversation(long id, long memberId, String status, Long openMemberId) {
+        jdbc.update("""
+            insert into support.support_conversation
+                (id, created_at, updated_at, channel, last_seq, locale, member_id, open_member_id, status, version)
+            values (?, ?, ?, 'WEB', 0, 'KO', ?, ?, ?, 0)
+            """, id, Timestamp.from(FROM), Timestamp.from(FROM), memberId, openMemberId, status);
+    }
+
     private void message(long conversationId, long seq, String author, Instant createdAt) {
+        message(conversationId, seq, author, createdAt, conversationId);
+    }
+
+    private void message(long conversationId, long seq, String author, Instant createdAt, long memberId) {
         boolean isAi = "AI".equals(author);
         long id = conversationId * 100 + seq;
         jdbc.update("""
@@ -376,7 +464,7 @@ class ConversationMetricsPostgresPersistenceTest {
                 (id, conversation_id, seq, author_type, author_member_id, client_message_id,
                  source_customer_message_id, status, content, created_at, updated_at)
             values (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', 'fixture', ?, ?)
-            """, id, conversationId, seq, author, isAi ? null : conversationId, isAi ? null : UUID.randomUUID().toString(),
+            """, id, conversationId, seq, author, isAi ? null : memberId, isAi ? null : UUID.randomUUID().toString(),
             isAi ? conversationId * 100 + 1 : null, Timestamp.from(createdAt), Timestamp.from(createdAt));
     }
 
