@@ -136,6 +136,72 @@ describe('어드민 매출 리포트 조회', () => {
     ]);
   });
 
+  it('상세를 새로 고치면 나중에 도착한 AI 요약을 원문 순서의 평문으로 표시한다', async () => {
+    const detail = { ...META, jobId: null, result: result(), notices: ['저장 스냅숏 안내'] };
+    const lines = ['  첫 번째 요약  ', '<strong>두 번째 요약</strong>', '**세 번째 요약**'];
+    let respond!: (response: Response) => void;
+    const refreshed = new Promise<Response>((resolve) => {
+      respond = resolve;
+    });
+    fetchMock.mockResolvedValueOnce(ok(detail)).mockReturnValueOnce(refreshed);
+    await render(<SalesReportDetail reportId={ID} />);
+
+    const summaryHeading = () =>
+      [...node.querySelectorAll('h2')].find((heading) => heading.textContent === 'AI 요약');
+    const krw = () => node.querySelector('[aria-label="KRW 매출"]');
+    expect(summaryHeading()).toBeUndefined();
+    expect(krw()?.textContent).toContain('9,000원');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const refresh = [...node.querySelectorAll('button')].find(
+      (button) => button.textContent === '새로 고침',
+    );
+    expect(refresh?.disabled).toBe(false);
+    await act(async () => refresh!.click());
+    expect(refresh?.disabled).toBe(true);
+    await act(async () => respond(ok({ ...detail, aiSummary: { lines } })));
+
+    const heading = summaryHeading();
+    const summary = heading?.closest('section');
+    const notices = node.querySelector('[aria-label="리포트 안내"]');
+    expect(heading?.id).toBeTruthy();
+    expect(summary?.getAttribute('aria-labelledby')).toBe(heading?.id);
+    expect(notices?.compareDocumentPosition(summary!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(summary?.compareDocumentPosition(krw()!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect([...summary!.querySelectorAll('ul > li')].map((line) => line.textContent)).toEqual(
+      lines,
+    );
+    expect(summary?.querySelector('li *')).toBeNull();
+    expect(krw()?.textContent).toContain('9,000원');
+    expect(refresh?.disabled).toBe(false);
+    expect(
+      fetchMock.mock.calls.map(([path, init]) => [path, init?.method ?? 'GET', init?.cache]),
+    ).toEqual([
+      [API + '/' + ID, 'GET', 'no-store'],
+      [API + '/' + ID, 'GET', 'no-store'],
+    ]);
+  });
+
+  it.each([
+    { label: 'null', aiSummary: null },
+    { label: 'lines 누락', aiSummary: {} },
+    { label: '배열이 아닌 lines', aiSummary: { lines: '요약' } },
+    { label: '빈 배열', aiSummary: { lines: [] } },
+    { label: '빈 문자열', aiSummary: { lines: ['표시할 문장', ''] } },
+    { label: '공백 문자열', aiSummary: { lines: ['표시할 문장', ' \t\n'] } },
+    { label: '문자열이 아닌 항목', aiSummary: { lines: ['표시할 문장', 1] } },
+  ])('AI 요약이 $label 형식이면 요약만 숨기고 기존 지표를 표시한다', async ({ aiSummary }) => {
+    fetchMock.mockResolvedValue(
+      ok({ ...META, jobId: null, result: result(), notices: [], aiSummary }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    expect(node.textContent).not.toContain('AI 요약');
+    expect(node.textContent).not.toContain('표시할 문장');
+    expect(node.querySelector('[aria-label="KRW 매출"]')?.textContent).toContain('9,000원');
+    expect(node.textContent).toContain('매출 리포트 CSV 받기');
+  });
+
   it.each(['v1', 'v2'] as const)(
     '%s의 기존 CSV를 추가 요청 없이 저장한다',
     async (definitionVersion) => {
