@@ -1,7 +1,9 @@
 import concurrent.futures
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -83,16 +85,54 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.send("S1", self.worker, "S1", "배정", "#1")
 
-    def test_restart_keeps_unicode_and_states(self):
-        mid = self.send()
-        self.store.ack("S1", self.worker, mid, "received")
-        other = team.Team(self.path)
-        try:
-            row = other.inbox("S1", self.worker)[0]
-            self.assertEqual("한국어 인계", row["body"])
-            self.assertEqual("received", row["state"])
-        finally:
-            other.close()
+    def test_worker_cli_restart_preserves_assignment_and_ack_order(self):
+        task_key = "743/ack-restart"
+        mid = self.send(task_key=task_key)
+        generation = self.store.member("S1")["generation"]
+        self.store.join("S2", self.other, self.temp.name)
+        script = Path(team.__file__).resolve()
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in {"CODEX_TEAM_TOKEN", "CODEX_TEAM_ROLE"}}
+        environment["CODEX_TEAM_DB"] = str(self.path.resolve())
+
+        def worker_cli(*args, thread=None, error=None):
+            result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), *args],
+                                    cwd=self.path.parent, env={**environment, "CODEX_THREAD_ID": thread or self.worker},
+                                    capture_output=True, text=True, encoding="utf-8", timeout=25)
+            self.assertEqual(1 if error else 0, result.returncode, (result.stdout, result.stderr))
+            if error:
+                self.assertIn(error, result.stderr)
+            return result.stdout
+
+        def assert_state(state):
+            row, = json.loads(worker_cli("inbox", "S1", "--all"))
+            self.assertEqual((mid, task_key, "한국어 인계", "pending", state),
+                             (row["id"], row["task_key"], row["body"], row["transport"], row["state"]))
+
+        assert_state("pending")
+        # The inbox client exited before recording receipt; the next client sees the pending assignment.
+        worker_cli("ack", "S1", mid, "completed", error="순서로 확인하세요")
+        worker_cli("ack", "S1", mid, "received", thread=self.other, error="소유자가 아닙니다")
+        worker_cli("ack", "S2", mid, "received", thread=self.other, error="본인 수신 메시지가 아닙니다")
+        assert_state("pending")
+
+        worker_cli("ack", "S1", mid, "received")
+        worker_cli("join", "S1")
+        rejoined = self.store.member("S1")
+        self.assertEqual((self.worker, generation + 1), (rejoined["thread"], rejoined["generation"]))
+        assert_state("received")
+        worker_cli("ack", "S1", mid, "received")
+        worker_cli("ack", "S1", mid, "completed", error="순서로 확인하세요")
+        assert_state("received")
+        with self.assertRaisesRegex(ValueError, "같은 작업"):
+            self.store.send("supervisor", self.supervisor, "S2", "중복 배정", task_key)
+
+        worker_cli("ack", "S1", mid, "started")
+        worker_cli("ack", "S1", mid, "received", error="순서로 확인하세요")
+        assert_state("started")
+        worker_cli("ack", "S1", mid, "completed")
+        self.assertEqual([], json.loads(worker_cli("inbox", "S1")))
+        assert_state("completed")
 
     def test_live_foreground_cannot_be_overwritten(self):
         token, selected = self.store.reserve("S1", self.temp.name)

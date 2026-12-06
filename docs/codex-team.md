@@ -85,3 +85,5 @@ Git common-dir 기준 저장소 옆 `.commerce-foundry-codex-team/team.sqlite`�
 기존 `be_queue_supervisor.py`는 별도 작업/머지 감독 상태이며 이 팀 도구는 통신과 인계를 담당한다. 동일 작업을 양쪽에서 새로 배정하지 않는다. 특히 기존 `assign`·`codex_session_mail.py send`의 `--resume` 기반 경로는 백그라운드 재개일 수 있으므로 전경 모드 대체로 사용하지 않는다. 이 PR은 기존 BE 배정을 자동 이관하거나 오래된 세션을 깨우지 않는다.
 
 검증 명령: `python -B -X utf8 -m unittest discover -s scripts -p 'test_*.py'`. 실제 두 터미널에서 실행·한국어 메시지·ack 왕복 확인은 별도 수동 검증이다.
+
+독립 CLI 호출을 통한 ACK 재접속 회귀는 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_team.py' -k test_worker_cli_restart_preserves_assignment_and_ack_order`로 실행한다. 임시 팀 DB에서 수신함을 조회한 작업자 CLI가 수신 기록 없이 정상 종료하면 배정은 `pending`으로 남는다. `received` 뒤 같은 UUID를 다시 등록하면 같은 메시지 ID·원문·작업 키로 `started`, `completed`를 이어갈 수 있다. 같은 상태의 ACK는 기존 행에 기록되며, 다른 역할·UUID의 ACK와 중간 상태 생략·역행은 거절된다. `completed` 메시지는 `inbox --all`에 남는다.
