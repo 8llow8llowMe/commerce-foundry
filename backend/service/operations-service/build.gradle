@@ -129,3 +129,15 @@ def anomalySaturationTest = tasks.register('anomalySaturationTest', Test) {
 tasks.named('check') {
     dependsOn anomalySaturationTest
 }
+
+// #815 실제 HTTP 왕복 시험은 Product의 실행 JAR와 기존 합성 DDL만 테스트 입력으로 쓴다.
+def roundtripProduct = project(':service:product-service')
+def roundtripProductJar = roundtripProduct.tasks.named('bootJar').flatMap { it.archiveFile }
+def roundtripProductDdl = rootProject.file('service/product-service/src/test/resources/ddl/product-schema.sql')
+
+tasks.named('test') {
+    inputs.file(roundtripProductJar)
+    inputs.file(roundtripProductDdl)
+    systemProperty 'reorder.roundtrip.productJar', roundtripProductJar.get().asFile.absolutePath
+    systemProperty 'reorder.roundtrip.productDdl', roundtripProductDdl.absolutePath
+}
