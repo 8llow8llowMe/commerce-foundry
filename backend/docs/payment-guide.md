@@ -47,6 +47,18 @@
   - 결제위젯(`gsk`)과 API 개별 연동(`sk`) 중 무엇을 쓸지는 FE 연동에서 정한다 — 가드는 둘 다 받는다. 키 출처: <https://docs.tosspayments.com/reference/using-api/api-keys> (2026-10-21 확인).
 - 계약 주체(사업자)와 키 소유는 고객사(MOKOYURI) 계정이다. 개발자 계정은 테스트 키만 다룬다.
 
+### 배포 Compose에서 기동 가드까지의 합성 검증 (#32)
+
+`backend/`에서 Docker Compose v2 CLI로 아래 명령을 실행한다. 로컬에서 독립 CLI를 사용하면 `TEST_DOCKER_COMPOSE_BINARY`에 실행 파일을 지정한다. CLI가 없으면 로컬은 건너뛰며 CI는 실패한다.
+
+```bash
+./gradlew :service:payment-service:cleanTest :service:payment-service:test --tests '*PaymentDeploymentTossStartupGuardTest' --no-build-cache
+```
+
+합성 env 파일로 dev·prod의 `docker compose config`를 렌더링한 뒤 선택 서비스의 환경변수를 실제 Spring YAML과 최소 기동 컨텍스트에 전달한다. `TOSS_SECRET_KEY`가 누락되거나 비면 Compose에서 거절한다. dev의 테스트 키와 prod의 라이브 키는 기존 가드를 통과하고 반대 조합은 Spring 시작 단계에서 거절한다. 오류에는 합성 키 원문이 포함되지 않는지 확인한다.
+
+최소 컨텍스트는 결제 서비스의 기존 빈 팩터리 메서드로 Toss 기동 가드를 등록하고 설정 프로퍼티를 바인딩한다. Compose 컨테이너, 실제 Vault, DB, 결제사 클라이언트와 API는 실행하지 않는다.
+
 ## 3. 결제 승인 흐름 (필수)
 
 ```text
