@@ -208,6 +208,7 @@ PR 에서 파이프라인을 바꿔 그 잡이 닿는 credential(Vault AppRole �
 | `Jenkinsfile config 가 규칙과 다릅니다` | `Jenkinsfile-<module>` 값이 `deploy-guide.md` §2 와 다르다 |
 | `브랜치 이름이 허용 문자 ... 밖` | 브랜치 · PR 대상 이름에 셸에 넣을 수 없는 문자가 있다. 이름을 바꾼다 |
 | Testcontainers 테스트 실패(Docker 를 못 찾음) | 빌더에 Docker 가 없다. `CI=true` 라 건너뛰지 않는다 — 빌더에 Docker 를 붙인다 |
+| 상품 서비스 테스트 워커 종료 137 (#1148) | Gradle 실패 후 래퍼가 실행을 계속하면 로그에 빌드 전후 공유 빌더 cgroup의 `oom`·`oom_kill` 누적값이 기록된다. 동시 빌드도 이 카운터를 공유하므로, 증가 시 커널 로그의 워커 종료 시각과 대조한다. 계수를 읽을 수 없는 환경에서는 `unavailable`이 기록된다. |
 | `필수 키가 없거나 비어 있습니다: ...` | 그 환경 Vault secret 에 키를 넣는다(`deploy-guide.md` §4-3). 다시 실행한다 |
 | `작은따옴표 · 줄바꿈이 있어 ... 쓸 수 없는 키` | 그 값을 작은따옴표 없는 한 줄 값으로 다시 만든다(PEM 은 `security-guide.md` §6 의 한 줄 형식) |
 | `반대 환경 컨테이너 ... 가 붙어 있습니다` | dev · prod 가 같은 네트워크를 쓴다. 환경마다 `COMMERCE_DOCKER_NETWORK` 를 다르게 둔다 |
