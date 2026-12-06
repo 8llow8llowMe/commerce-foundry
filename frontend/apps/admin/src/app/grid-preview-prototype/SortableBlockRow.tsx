@@ -19,6 +19,7 @@ type SortableBlockRowProps = {
   item: EditorBlock;
   first: boolean;
   last: boolean;
+  disabled: boolean;
   onMove: (direction: Direction) => void;
   onSpanChange: (field: SpanField, value: number) => void;
 };
@@ -29,6 +30,7 @@ export function SortableBlockRow({
   item,
   first,
   last,
+  disabled,
   onMove,
   onSpanChange,
 }: SortableBlockRowProps) {
@@ -40,7 +42,11 @@ export function SortableBlockRow({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: item.key, attributes: { roleDescription: '순서 바꾸기 손잡이' } });
+  } = useSortable({
+    id: item.key,
+    disabled,
+    attributes: { roleDescription: '순서 바꾸기 손잡이' },
+  });
 
   return (
     <li
@@ -59,6 +65,7 @@ export function SortableBlockRow({
           {...attributes}
           {...listeners}
           aria-label={`${item.label} 순서 바꾸기`}
+          disabled={disabled}
           data-move-control="handle"
           className="size-11 cursor-grab touch-none bg-accent text-sm text-accent-fg hover:opacity-90 active:cursor-grabbing"
         >
@@ -69,7 +76,7 @@ export function SortableBlockRow({
           data-move-control="up"
           variant="secondary"
           className={MOVE_BUTTON}
-          disabled={first}
+          disabled={disabled || first}
           onClick={() => onMove('up')}
         >
           <span aria-hidden="true">↑</span>
@@ -79,7 +86,7 @@ export function SortableBlockRow({
           data-move-control="down"
           variant="secondary"
           className={MOVE_BUTTON}
-          disabled={last}
+          disabled={disabled || last}
           onClick={() => onMove('down')}
         >
           <span aria-hidden="true">↓</span>
@@ -94,6 +101,7 @@ export function SortableBlockRow({
               aria-label={`${item.label} ${label}`}
               className="h-11 border border-border bg-bg px-2"
               value={item.block[field]}
+              disabled={disabled}
               onChange={(event) => onSpanChange(field, Number(event.currentTarget.value))}
             >
               {SPANS.map((span) => (

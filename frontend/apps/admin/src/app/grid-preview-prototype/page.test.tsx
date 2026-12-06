@@ -16,14 +16,12 @@ describe('그리드 미리보기 경로', () => {
     expect(() => renderToStaticMarkup(<GridPreviewPrototypePage />)).toThrow('페이지 없음');
   });
 
-  it('개발 환경에서 합성 문서와 편집 조작을 표시한다', () => {
+  it('개발 환경에서 합성 초안 조회 상태를 표시한다', () => {
     vi.stubEnv('NODE_ENV', 'development');
     const markup = renderToStaticMarkup(<GridPreviewPrototypePage />);
     expect(markup).toContain('페이지 그리드 미리보기');
-    expect(markup).toContain('aria-label="샘플 상품 순서 바꾸기"');
-    expect(markup).toContain('aria-label="샘플 상품 PC 칸 수"');
-    expect(markup).toContain('aria-label="샘플 상품 모바일 칸 수"');
-    expect(markup.match(/data-testid="grid-preview-group-grid"/g)).toHaveLength(2);
-    expect(markup).toContain('9223372036854775807');
+    expect(markup).toContain('초안 조회 중…');
+    expect(markup).toContain('초안 저장');
+    expect(markup).toContain('최신 초안 조회');
   });
 });

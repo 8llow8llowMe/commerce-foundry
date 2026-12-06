@@ -1,44 +1,386 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
-import { GridPreviewPrototype } from '@/app/grid-preview-prototype/GridPreviewPrototype';
+import { apiFetch, errorEnvelope } from '@cf/api-client';
+import { act, StrictMode, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  GridDraftEditor,
+  GridPreviewPrototype,
+} from '@/app/grid-preview-prototype/GridPreviewPrototype';
+import { DRAFT_PATH } from '@/app/grid-preview-prototype/grid-preview-draft';
+import { sampleBlocks, toDocument } from '@/app/grid-preview-prototype/grid-preview-model';
+import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
-it('아래로 옮긴 첫 블록을 되돌릴 때 사용 가능한 이동 버튼에 포커스를 돌린다', async () => {
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const host = document.createElement('div');
+  host = document.createElement('div');
   document.body.append(host);
-  const root = createRoot(host);
+  root = createRoot(host);
+});
 
-  const moveButton = (direction: '위로' | '아래로') => {
-    const button = host.querySelector<HTMLButtonElement>(`[aria-label="소개 문구 ${direction}"]`);
-    if (!button) throw new Error(`소개 문구 ${direction} 버튼이 없습니다.`);
-    return button;
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+async function render(element: ReactNode) {
+  await act(async () => root.render(element));
+}
+
+function button(label: string) {
+  const result = [...host.querySelectorAll('button')].find(
+    (button) => (button.getAttribute('aria-label') ?? button.textContent)?.trim() === label,
+  );
+  if (!result) throw new Error(`${label} 버튼이 없습니다.`);
+  return result;
+}
+
+function spanControl(label = '샘플 상품 PC 칸 수') {
+  const result = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+  if (!result) throw new Error(`${label} 칸 수 조작이 없습니다.`);
+  return result;
+}
+
+async function changeSpan(value: string, label?: string) {
+  const select = spanControl(label);
+  await act(async () => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+async function click(label: string) {
+  await act(async () => button(label).click());
+}
+
+function methods(fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>) {
+  return fetchImpl.mock.calls.map(([, init]) => init?.method);
+}
+
+function deferRequest() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it('개발 경로의 합성 조작은 전역 fetch를 사용하지 않고 이동 포커스를 유지한다', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  vi.stubGlobal('fetch', fetchImpl);
+  await render(<GridPreviewPrototype />);
+  const list = host.querySelector('[aria-label="최상위 블록 순서"]');
+  const up = button('소개 문구 위로');
+  const down = button('소개 문구 아래로');
+
+  expect(up.disabled).toBe(true);
+  expect(host.querySelectorAll('[data-testid="grid-preview-group-grid"]')).toHaveLength(2);
+  down.focus();
+  await act(async () => down.click());
+  expect(list?.children[1]?.getAttribute('data-block-key')).toBe('intro');
+  expect(up.disabled).toBe(false);
+
+  up.focus();
+  await act(async () => up.click());
+  expect(list?.firstElementChild?.getAttribute('data-block-key')).toBe('intro');
+  expect(up.disabled).toBe(true);
+  expect(document.activeElement).toBe(down);
+  expect(host.querySelector('p[role="status"]')?.textContent).toBe(
+    '‘소개 문구’ 블록을 1번째로 옮겼습니다.',
+  );
+  expect(button('초안 저장').disabled).toBe(true);
+  await changeSpan('5');
+  await click('초안 저장');
+  await click('최신 초안 조회');
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(spanControl().value).toBe('5');
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 명시적으로 다시 조회한다', async () => {
+  const transport = createSyntheticDraftFetch();
+  const pendingRead = deferRequest();
+  const pendingWrite = deferRequest();
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    await (init?.method === 'GET' ? pendingRead.promise : pendingWrite.promise);
+    return transport(input, init);
+  });
+  await render(
+    <StrictMode>
+      <GridDraftEditor fetchImpl={fetchImpl} />
+    </StrictMode>,
+  );
+  expect(methods(fetchImpl)).toEqual(['GET']);
+  expect(button('최신 초안 조회').disabled).toBe(true);
+  expect(button('초안 저장').disabled).toBe(true);
+  await click('초안 저장');
+  await act(async () => pendingRead.resolve());
+  expect(host.textContent).toContain('초안 버전 1');
+  expect(button('초안 저장').disabled).toBe(true);
+
+  const existingProductSpan = spanControl();
+  await click('샘플 상품 아래로');
+  await changeSpan('5');
+  await changeSpan('3', '샘플 상품 모바일 칸 수');
+  await act(async () => {
+    button('초안 저장').click();
+    button('초안 저장').click();
+    button('최신 초안 조회').click();
+  });
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(spanControl().disabled).toBe(true);
+
+  const [path, write] = fetchImpl.mock.calls[1] ?? [];
+  const original = toDocument(sampleBlocks);
+  const doc = {
+    schemaVersion: 1,
+    blocks: [
+      original.blocks[0],
+      original.blocks[2],
+      { type: 'product', desktopSpan: 5, mobileSpan: 3, productId: '9007199254740993' },
+      original.blocks[3],
+    ],
   };
+  expect(path).toBe(DRAFT_PATH);
+  expect(write?.credentials).toBe('same-origin');
+  expect(JSON.parse(String(write?.body))).toEqual({
+    expectedVersion: 1,
+    title: '페이지 그리드 샘플',
+    documentJson: JSON.stringify(doc),
+  });
 
+  await act(async () => pendingWrite.resolve());
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(host.textContent).toContain('초안을 저장했습니다.');
+  expect(button('초안 저장').disabled).toBe(true);
+  await click('최신 초안 조회');
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(fetchImpl.mock.calls[2]).toEqual([
+    DRAFT_PATH,
+    expect.objectContaining({ cache: 'no-store' }),
+  ]);
+  expect(host.textContent).toContain('최신 초안을 확인했습니다.');
+  expect(spanControl()).toBe(existingProductSpan);
+  expect(spanControl().value).toBe('5');
+  expect(
+    JSON.parse(host.querySelector('[data-testid="grid-preview-document-json"]')?.textContent ?? ''),
+  ).toEqual(doc);
+  await changeSpan('7');
+  expect(host.textContent).not.toContain('초안을 저장했습니다.');
+  expect(host.textContent).toContain('저장되지 않은 편집이 있습니다.');
+});
+
+it('정확한 버전 충돌에서 최신 초안을 한 번 조회하고 적용 뒤 새 편집만 저장한다', async () => {
+  const transport = createSyntheticDraftFetch();
+  const fetchImpl = vi.fn(transport);
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await changeSpan('2');
+  await apiFetch(
+    DRAFT_PATH,
+    {
+      method: 'PUT',
+      json: {
+        expectedVersion: 1,
+        title: '다른 편집의 제목',
+        documentJson: JSON.stringify(toDocument(sampleBlocks)),
+      },
+    },
+    transport,
+  );
+
+  await click('초안 저장');
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(host.textContent).toContain('다른 저장 요청과 충돌했습니다.');
+  expect(host.textContent).toContain('최신 버전 2');
+  expect(host.textContent).toContain('페이지 그리드 샘플');
+  expect(spanControl().value).toBe('2');
+  expect(spanControl().disabled).toBe(true);
+  await click('초안 저장');
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+
+  await click('최신 초안 적용');
+  expect(document.activeElement).toBe(button('최신 초안 조회'));
+  expect(host.textContent).toContain('다른 편집의 제목');
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(spanControl().value).toBe('6');
+  expect(button('초안 저장').disabled).toBe(true);
+  await changeSpan('7');
+  await click('초안 저장');
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET', 'PUT']);
+  expect(JSON.parse(String(fetchImpl.mock.calls[3]?.[1]?.body))).toMatchObject({
+    expectedVersion: 2,
+    title: '다른 편집의 제목',
+  });
+  expect(host.textContent).toContain('초안 버전 3');
+});
+
+it.each([
+  { status: 200, error: '저장 결과를 확인하지 못했습니다.' },
+  { status: 401, error: '초안을 저장하려면 로그인해 주세요.' },
+  { status: 403, error: '초안을 저장할 권한이 없습니다.' },
+  { status: 409, error: '저장 결과를 확인하지 못했습니다.' },
+])(
+  '신뢰할 수 없는 저장 응답 $status 뒤 최신 버전을 확인할 때까지 다시 저장하지 않는다',
+  async ({ status, error }) => {
+    const transport = createSyntheticDraftFetch();
+    let writes = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      if (init?.method !== 'PUT' || ++writes > 1) return transport(input, init);
+      if (status === 200) {
+        // 요청이 반영된 뒤 응답 본문을 잃은 경우를 재현한다.
+        await transport(input, init);
+        return new Response('{}', { status });
+      }
+      return Response.json(errorEnvelope('PAGE_DOCUMENT_020', '오류'), { status });
+    });
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    await changeSpan('5');
+    await click('초안 저장');
+    expect(host.textContent).toContain(error);
+    expect(spanControl().value).toBe('5');
+    expect(button('초안 저장').disabled).toBe(true);
+    await click('초안 저장');
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
+
+    await click('최신 초안 조회');
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+    if (status === 200) {
+      expect(button('초안 저장').disabled).toBe(true);
+      await click('최신 초안 적용');
+      expect(host.textContent).toContain('초안 버전 2');
+      expect(spanControl().value).toBe('5');
+      expect(button('초안 저장').disabled).toBe(true);
+    } else {
+      expect(host.textContent).toContain('초안 버전 1');
+      expect(host.textContent).toContain('최신 초안을 확인했습니다.');
+      expect(spanControl().value).toBe('5');
+      expect(button('초안 저장').disabled).toBe(false);
+      await click('초안 저장');
+      expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET', 'PUT']);
+      expect(fetchImpl.mock.calls[3]?.[1]?.body).toBe(fetchImpl.mock.calls[1]?.[1]?.body);
+      expect(host.textContent).toContain('초안 버전 2');
+    }
+  },
+);
+
+it('저장 요청 제한 시간 동안 편집을 유지하고 다음 저장을 직접 눌러야 한다', async () => {
+  const transport = createSyntheticDraftFetch();
+  let writes = 0;
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    if (init?.method !== 'PUT' || ++writes > 1) return transport(input, init);
+    return Response.json(errorEnvelope('GATEWAY_006', '요청이 너무 많습니다.'), {
+      status: 429,
+      headers: { 'retry-after': '2' },
+    });
+  });
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await changeSpan('5');
+  vi.useFakeTimers();
   try {
-    await act(async () => root.render(<GridPreviewPrototype />));
-    const list = host.querySelector('[aria-label="최상위 블록 순서"]');
-    const up = moveButton('위로');
-    const down = moveButton('아래로');
-
-    expect(up.disabled).toBe(true);
-    down.focus();
-    await act(async () => down.click());
-    expect(list?.children[1]?.getAttribute('data-block-key')).toBe('intro');
-    expect(up.disabled).toBe(false);
-
-    up.focus();
-    await act(async () => up.click());
-    expect(list?.firstElementChild?.getAttribute('data-block-key')).toBe('intro');
-    expect(up.disabled).toBe(true);
-    expect(document.activeElement).toBe(down);
-    expect(host.querySelector('p[role="status"]')?.textContent).toBe(
-      '‘소개 문구’ 블록을 1번째로 옮겼습니다.',
-    );
+    await click('초안 저장');
+    expect(host.textContent).toContain('요청이 너무 많습니다.');
+    expect(spanControl().value).toBe('5');
+    expect(spanControl().disabled).toBe(false);
+    await act(async () => {
+      vi.advanceTimersByTime(1_999);
+    });
+    expect(button('초안 저장').disabled).toBe(true);
+    await click('초안 저장');
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(button('초안 저장').disabled).toBe(false);
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
+    await click('초안 저장');
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'PUT']);
+    expect(fetchImpl.mock.calls[2]?.[1]?.body).toBe(fetchImpl.mock.calls[1]?.[1]?.body);
+    expect(host.textContent).toContain('초안 버전 2');
   } finally {
-    await act(async () => root.unmount());
-    host.remove();
-    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });
+
+it.each([
+  ['공백', (raw: string) => `${raw}\n`],
+  [
+    '중복 키',
+    (raw: string) => raw.replace('"schemaVersion":1', '"schemaVersion":2,"schemaVersion":1'),
+  ],
+] as const)(
+  '저장 응답에 추가된 %s로 원문이 다르면 재조회와 적용을 요구한다',
+  async (_, changeRaw) => {
+    const transport = createSyntheticDraftFetch();
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const response = await transport(input, init);
+      if (init?.method !== 'PUT') return response;
+      const envelope = await response.json();
+      return Response.json({
+        ...envelope,
+        dataBody: { ...envelope.dataBody, documentJson: changeRaw(envelope.dataBody.documentJson) },
+      });
+    });
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    await changeSpan('5');
+    await click('초안 저장');
+    expect(host.textContent).toContain('저장 결과를 확인하지 못했습니다.');
+    expect(host.textContent).toContain('초안 버전 1');
+    expect(button('초안 저장').disabled).toBe(true);
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
+
+    await click('최신 초안 조회');
+    expect(host.textContent).toContain('최신 버전 2');
+    expect(button('초안 저장').disabled).toBe(true);
+    await click('최신 초안 적용');
+    expect(host.textContent).toContain('초안 버전 2');
+    expect(spanControl().value).toBe('5');
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  },
+);
+
+it('조회 원문의 공백을 편집으로 세지 않고 같은 버전에서 원문이 달라진 응답을 거부한다', async () => {
+  const transport = createSyntheticDraftFetch();
+  let reads = 0;
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const response = await transport(input, init);
+    const envelope = await response.json();
+    reads += 1;
+    return Response.json({
+      ...envelope,
+      dataBody: {
+        ...envelope.dataBody,
+        documentJson: `${envelope.dataBody.documentJson}\n${reads === 1 ? '' : ' '}`,
+      },
+    });
+  });
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  expect(host.textContent).toContain('초안 버전 1');
+  expect(button('초안 저장').disabled).toBe(true);
+  await changeSpan('5');
+  await click('최신 초안 조회');
+  expect(host.textContent).toContain('최신 초안을 조회하지 못했습니다.');
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(spanControl().value).toBe('5');
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET']);
+});
+
+it.each([undefined, 0, 1.5, '1', 2_147_483_648])(
+  '조회 버전 %s를 신뢰하지 않고 저장을 막는다',
+  async (version) => {
+    const transport = createSyntheticDraftFetch();
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const response = await transport(input, init);
+      const envelope = await response.json();
+      return Response.json({ ...envelope, dataBody: { ...envelope.dataBody, version } });
+    });
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    expect(host.textContent).toContain('최신 초안을 조회하지 못했습니다.');
+    expect(button('초안 저장').disabled).toBe(true);
+    await click('초안 저장');
+    expect(methods(fetchImpl)).toEqual(['GET']);
+  },
+);

@@ -20,12 +20,14 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
   reorderBlocks,
-  sampleBlocks,
   toDocument,
   updateBlockSpan,
+  type EditorBlock,
   type SpanField,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { SortableBlockRow, type MoveControl } from '@/app/grid-preview-prototype/SortableBlockRow';
+import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
+import { useGridPreviewDraft } from '@/app/grid-preview-prototype/use-grid-preview-draft';
 
 const PRESETS = [
   { label: '전체 폭', width: null },
@@ -39,12 +41,33 @@ const DRAG_INSTRUCTIONS =
 
 const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
 
+const EMPTY_ITEMS: EditorBlock[] = [];
+
 export function GridPreviewPrototype() {
+  const [fetchImpl] = useState(createSyntheticDraftFetch);
+  return <GridDraftEditor fetchImpl={fetchImpl} />;
+}
+
+export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
   const dndId = useId();
-  const [items, setItems] = useState(sampleBlocks);
+  const {
+    view,
+    operation,
+    dirty,
+    writeProblem,
+    cooldownMessage,
+    editItems,
+    reread,
+    save,
+    applyLatest,
+  } = useGridPreviewDraft(fetchImpl);
+  const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
+  const editLocked = operation !== null || view.kind !== 'ready';
+  const [isDragging, setIsDragging] = useState(false);
   const [width, setWidth] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const list = useRef<HTMLOListElement>(null);
+  const draftActions = useRef<HTMLDivElement>(null);
   const hasMovedOverAnotherBlock = useRef(false);
   const pendingFocus = useRef<{ key: string; control: MoveControl }>(null);
   const sensors = useSensors(
@@ -85,6 +108,7 @@ export function GridPreviewPrototype() {
   };
 
   function move(from: number, to: number, control: MoveControl) {
+    if (editLocked) return;
     const item = items[from];
     const next = reorderBlocks(items, from, to);
     if (!item || next === items) return;
@@ -94,11 +118,11 @@ export function GridPreviewPrototype() {
     if (control === 'down' && to === items.length - 1) focusControl = 'up';
     pendingFocus.current = { key: item.key, control: focusControl };
     if (control !== 'handle') setAnnouncement(`‘${item.label}’ 블록을 ${to + 1}번째로 옮겼습니다.`);
-    setItems(next);
+    editItems(() => next);
   }
 
   function changeSpan(key: string, field: SpanField, span: number) {
-    setItems((current) => updateBlockSpan(current, key, field, span));
+    editItems((current) => updateBlockSpan(current, key, field, span));
   }
 
   return (
@@ -106,24 +130,74 @@ export function GridPreviewPrototype() {
       <header className={PANEL}>
         <h1 className="text-2xl font-semibold">페이지 그리드 미리보기</h1>
         <p className="mt-2 text-sm text-muted-fg">
-          개발용 샘플입니다. 새로고침하면 편집 내용이 초기화됩니다.
+          개발용 합성 초안입니다. 새로고침하면 합성 초안의 초깃값으로 돌아갑니다.
         </p>
+        <div className="mt-3 space-y-2">
+          {view.kind !== 'unopened' && <p className="font-medium">{view.base.title}</p>}
+          <div role="status" className="space-y-1 text-sm">
+            {view.kind !== 'unopened' && <p>초안 버전 {view.base.version}</p>}
+            {(operation || view.message) && <p>{operation ?? view.message}</p>}
+            {dirty && <p>저장되지 않은 편집이 있습니다.</p>}
+            {view.kind === 'review' && view.latest && <p>최신 버전 {view.latest.version}</p>}
+            {!operation && writeProblem && <p>{writeProblem}</p>}
+            {!operation && cooldownMessage !== null && <p>{cooldownMessage}</p>}
+          </div>
+          <div ref={draftActions} className="flex flex-wrap gap-2">
+            <Button
+              disabled={
+                editLocked || isDragging || !dirty || !!writeProblem || cooldownMessage !== null
+              }
+              onClick={save}
+            >
+              초안 저장
+            </Button>
+            <Button
+              data-draft-reread
+              variant="secondary"
+              disabled={operation !== null || isDragging}
+              onClick={reread}
+            >
+              최신 초안 조회
+            </Button>
+            {view.kind === 'review' && view.latest && (
+              <Button
+                variant="secondary"
+                disabled={operation !== null}
+                onClick={() => {
+                  draftActions.current
+                    ?.querySelector<HTMLButtonElement>('[data-draft-reread]')
+                    ?.focus();
+                  applyLatest();
+                }}
+              >
+                최신 초안 적용
+              </Button>
+            )}
+          </div>
+        </div>
       </header>
 
-      <section className={cx(PANEL, 'space-y-3')}>
+      <section className={cx(PANEL, 'space-y-3')} hidden={view.kind === 'unopened'}>
         <h2 className="text-lg font-semibold">최상위 블록 편집</h2>
-        <p className="text-sm text-muted-fg">{DRAG_INSTRUCTIONS}</p>
+        {items.length > 0 ? (
+          <p className="text-sm text-muted-fg">{DRAG_INSTRUCTIONS}</p>
+        ) : (
+          <p className="text-sm text-muted-fg">초안에 블록이 없습니다.</p>
+        )}
         <DndContext
           id={dndId}
           sensors={sensors}
           collisionDetection={closestCenter}
           onDragStart={() => {
+            setIsDragging(true);
             hasMovedOverAnotherBlock.current = false;
             setAnnouncement('');
           }}
           onDragEnd={({ active, over }) => {
+            setIsDragging(false);
             if (over) move(indexOf(active.id), indexOf(over.id), 'handle');
           }}
+          onDragCancel={() => setIsDragging(false)}
           accessibility={{
             announcements,
             screenReaderInstructions: { draggable: DRAG_INSTRUCTIONS },
@@ -145,6 +219,7 @@ export function GridPreviewPrototype() {
                   item={item}
                   first={index === 0}
                   last={index === items.length - 1}
+                  disabled={editLocked}
                   onMove={(direction) =>
                     move(index, index + (direction === 'up' ? -1 : 1), direction)
                   }
@@ -159,7 +234,7 @@ export function GridPreviewPrototype() {
         </p>
       </section>
 
-      <section className="min-w-0 space-y-3">
+      <section className="min-w-0 space-y-3" hidden={view.kind === 'unopened'}>
         <div className={cx(PANEL, 'space-y-2')}>
           <h2 className="text-lg font-semibold">미리보기</h2>
           <div role="group" aria-label="미리보기 폭" className="flex flex-wrap gap-2">
@@ -182,7 +257,7 @@ export function GridPreviewPrototype() {
         <GridPreview items={items} width={width} />
       </section>
 
-      <div className={PANEL}>
+      <div className={PANEL} hidden={view.kind === 'unopened'}>
         <details>
           <summary className="cursor-pointer text-sm font-medium">documentJson</summary>
           <pre
