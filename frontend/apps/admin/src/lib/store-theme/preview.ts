@@ -224,6 +224,43 @@ export function sameThemeTokens(left: ThemeTokens, right: ThemeTokens): boolean 
   );
 }
 
+function isPublishedRevision(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && isRevision(value) && value > 0);
+}
+
+export function themePublicationStateKnown(detail: ThemePreviewDetail): boolean {
+  const version = themeDraftVersion(detail);
+  return version === null
+    ? detail.publishedRevision === null
+    : version !== undefined && isPublishedRevision(detail.publishedRevision);
+}
+
+export type ThemePublicationTarget = {
+  expectedVersion: number;
+  publishedRevision: number | null;
+  tokens: ThemeTokens;
+};
+
+export function themePublicationTarget(
+  detail: ThemePreviewDetail,
+  selection: unknown,
+): ThemePublicationTarget | null {
+  const { draft, publishedRevision } = detail;
+  const expectedVersion = themeDraftVersion(detail);
+  const tokens = readThemeTokens(selection);
+  if (
+    typeof expectedVersion !== 'number' ||
+    !isPublishedRevision(publishedRevision) ||
+    !draft ||
+    !tokens ||
+    !sameThemeTokens(tokens, draft) ||
+    themeContrastWarnings(tokens).length > 0
+  ) {
+    return null;
+  }
+  return { expectedVersion, publishedRevision, tokens };
+}
+
 export function themeDraftRequest(detail: ThemePreviewDetail, tokens: unknown): DraftRequestResult {
   const expectedVersion = themeDraftVersion(detail);
   if (expectedVersion === undefined) return { kind: 'version' };
@@ -282,6 +319,62 @@ export async function saveThemeDraft(
       kind: 'error',
       message:
         cause.fieldErrors.map(({ message }) => message).join(' ') || cause.message || SAVE_FAILED,
+    };
+  }
+}
+
+type PublicationResult =
+  | { kind: 'published' | 'unchanged'; detail: ThemePreviewDetail }
+  | { kind: 'conflict' | 'unknownOutcome' }
+  | { kind: 'error'; message: string };
+
+export async function publishThemeDraft(
+  { expectedVersion, publishedRevision, tokens }: ThemePublicationTarget,
+  signal: AbortSignal,
+): Promise<PublicationResult> {
+  try {
+    const body = await apiFetch<unknown>(`${STORE_THEME_PATH}/publication`, {
+      method: 'POST',
+      json: { expectedVersion },
+      signal,
+    });
+    const detail = readDetail(body);
+    if (!detail?.draft || !sameThemeTokens(tokens, detail.draft)) {
+      return { kind: 'unknownOutcome' };
+    }
+    if (
+      publishedRevision !== null &&
+      detail.version === expectedVersion &&
+      detail.publishedRevision === publishedRevision
+    ) {
+      return { kind: 'unchanged', detail };
+    }
+    if (
+      detail.version === expectedVersion + 1 &&
+      detail.publishedRevision === (publishedRevision ?? 0) + 1
+    ) {
+      return { kind: 'published', detail };
+    }
+    return { kind: 'unknownOutcome' };
+  } catch (cause) {
+    if (!(cause instanceof ApiError)) return { kind: 'unknownOutcome' };
+    if (cause.status === 401) {
+      return {
+        kind: 'error',
+        message: '로그인이 만료되어 게시하지 못했습니다. 새 탭에서 어드민에 다시 로그인해 주세요.',
+      };
+    }
+    if (cause.status === 403) return { kind: 'error', message: FORBIDDEN_TITLE };
+    if (cause.status === 409) return { kind: 'conflict' };
+    if (cause.status === null || cause.status < 300 || cause.status >= 500) {
+      return { kind: 'unknownOutcome' };
+    }
+    return {
+      kind: 'error',
+      message:
+        cause.fieldErrors.map(({ message }) => message).join(' ') ||
+        cause.message ||
+        '게시하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     };
   }
 }
