@@ -1,0 +1,283 @@
+// frontend/ 에서 pnpm build 뒤 실행한다. 테스트 도구는 워크스페이스 밖에 설치한다.
+// tools_dir=$(mktemp -d)
+// npm install --prefix "$tools_dir" --no-save playwright-core@1.65.2
+// NODE_PATH="$tools_dir/node_modules" CHROMIUM_PATH=/usr/bin/chromium node --test apps/storefront/src/components/support/support-widget-roundtrip.browser.mjs
+// 포트 3419를 이미 사용 중이면 CF_SUPPORT_BROWSER_PORT 로 다른 로컬 포트를 지정한다.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cp } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { after, before, test } from 'node:test';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+const loopback = '127.0.0.1';
+const storefrontPort = Number(process.env.CF_SUPPORT_BROWSER_PORT ?? 3419);
+assert.ok(
+  Number.isInteger(storefrontPort) && storefrontPort > 0 && storefrontPort <= 65535,
+  'CF_SUPPORT_BROWSER_PORT 는 1–65535 사이의 정수여야 합니다.',
+);
+const storefrontOrigin = 'http://localhost:' + storefrontPort;
+const conversations = '/api/v1/support/conversations';
+const detail = conversations + '/301';
+const messages = detail + '/messages';
+const memberToken = 'fixture-member';
+const cases = {
+  ko: {
+    path: '/customer-care',
+    guide: '합성 배송 안내',
+    entry: '상담으로 문의하기',
+    dialog: '고객 상담',
+    topic: '사이즈',
+    input: '메시지',
+    draft: '상품 사이즈를 문의하고 싶어요.',
+    send: '보내기',
+    receipt: '메시지가 접수되었습니다.',
+    refresh: '대화 새로고침',
+    history: '상담 대화',
+    customer: '나',
+    agent: '상담원',
+    reply: '합성 사이즈 답변입니다.',
+    followup: '추가 합성 답변입니다.',
+  },
+  en: {
+    path: '/en/customer-care',
+    guide: 'Synthetic delivery guide',
+    entry: 'Open customer support',
+    dialog: 'Customer support',
+    topic: 'Sizing',
+    input: 'Message',
+    draft: 'I have a question about product sizing.',
+    send: 'Send',
+    receipt: 'Your message was received.',
+    refresh: 'Refresh conversation',
+    history: 'Support conversation',
+    customer: 'You',
+    agent: 'Support agent',
+    reply: 'Synthetic sizing reply.',
+    followup: 'Synthetic follow-up reply.',
+  },
+};
+const profile = {
+  storeName: 'Synthetic store',
+  companyName: 'Synthetic company',
+  representativeName: 'Synthetic',
+  countryCode: 'KR',
+  businessRegistrationNumber: '000-00-00000',
+  address: 'Synthetic address',
+  customerServiceEmail: 'support@example.test',
+};
+
+function respond(res, dataBody, status = 200) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify({ dataHeader: { success: status < 400 }, dataBody }));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks));
+}
+
+let scenario;
+const gateway = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://' + loopback);
+    if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
+    if (url.pathname === '/api/v1/store/customer-care-guides') {
+      const locale = url.searchParams.get('locale');
+      return respond(res, {
+        locale,
+        publishedAt: '2026-12-01T00:00:00Z',
+        deliveryPeriodText: cases[locale].guide,
+        exchangeReturnText: null,
+      });
+    }
+    if (!url.pathname.startsWith(conversations)) return respond(res, null, 404);
+
+    assert.equal(req.headers.authorization, 'Bearer ' + memberToken);
+    const conversation = { id: '301', status: 'HUMAN_ACTIVE' };
+    switch (req.method + ' ' + url.pathname) {
+      case 'POST ' + conversations:
+        scenario.opens.push((await readBody(req)).locale);
+        return respond(res, conversation);
+      case 'GET ' + detail:
+        return respond(res, conversation);
+      case 'POST ' + messages: {
+        const { content } = await readBody(req);
+        scenario.writes.push({ content, key: req.headers['idempotency-key'] });
+        const customer = { seq: 1, authorType: 'CUSTOMER', content };
+        scenario.history = [customer, { seq: 2, authorType: 'AGENT', content: scenario.reply }];
+        return respond(res, customer);
+      }
+      case 'GET ' + messages: {
+        const cursor = Number(url.searchParams.get('cursor') ?? -1);
+        scenario.cursors.push(cursor);
+        const page = scenario.history.filter(({ seq }) => seq > cursor);
+        return respond(res, {
+          messages: page,
+          hasNext: false,
+          nextCursor: page.at(-1)?.seq ?? cursor,
+          lastSeq: scenario.history.at(-1)?.seq ?? 0,
+        });
+      }
+      default:
+        return respond(res, null, 404);
+    }
+  } catch (error) {
+    console.error('합성 게이트웨이:', error);
+    respond(res, null, 500);
+  }
+});
+
+let storefront;
+let browser;
+before(async () => {
+  gateway.listen(0, loopback);
+  await once(gateway, 'listening');
+  const app = resolve(import.meta.dirname, '../../..');
+  const standalone = resolve(app, '.next/standalone/apps/storefront');
+  await cp(resolve(app, '.next/static'), resolve(standalone, '.next/static'), { recursive: true });
+  storefront = spawn(process.execPath, ['server.js'], {
+    cwd: standalone,
+    env: {
+      ...process.env,
+      HOSTNAME: 'localhost',
+      PORT: String(storefrontPort),
+      GATEWAY_URL: 'http://' + loopback + ':' + gateway.address().port,
+      STOREFRONT_SUPPORT_WIDGET_ENABLED: 'true',
+      STOREFRONT_SUPPORT_REALTIME_ENABLED: 'false',
+      VISIT_ANALYTICS_ENABLED: 'false',
+      LOCALE_HOSTS: '',
+      NEXT_TELEMETRY_DISABLED: '1',
+    },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const output = createInterface({ input: storefront.stdout });
+  await new Promise((accept, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Next 서버 시작 시간 초과')), 30_000);
+    const ready = (error) => {
+      clearTimeout(timeout);
+      if (error) reject(error);
+      else accept();
+    };
+    storefront.once('error', ready);
+    storefront.once('exit', (code) => ready(new Error('Next 서버 종료: ' + code)));
+    output.on('line', (line) => {
+      if (/Ready in/.test(line)) ready();
+    });
+  });
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+  });
+});
+
+after(async () => {
+  await browser?.close();
+  if (storefront && storefront.exitCode === null && storefront.signalCode === null) {
+    const stopped = once(storefront, 'exit');
+    storefront.kill();
+    await stopped;
+  }
+  if (gateway.listening) await new Promise((done) => gateway.close(done));
+});
+
+for (const [locale, labels] of Object.entries(cases)) {
+  test(locale + ' 회원 위젯 문의 접수·복원', { timeout: 60_000 }, async () => {
+    scenario = { reply: labels.reply, opens: [], writes: [], history: [], cursors: [] };
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      serviceWorkers: 'block',
+    });
+    try {
+      await context.route('**/*', (route) =>
+        new URL(route.request().url()).origin === storefrontOrigin
+          ? route.continue()
+          : route.abort(),
+      );
+      await context.addCookies([
+        {
+          url: storefrontOrigin,
+          name: 'cf_at',
+          value: memberToken,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      const browserWrites = [];
+      page.on('request', (req) => {
+        if (req.method() === 'POST' && new URL(req.url()).pathname === messages) {
+          browserWrites.push(req.url());
+        }
+      });
+      const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+      const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+      const refresh = dialog.getByRole('button', { name: labels.refresh, exact: true });
+      const list = dialog.getByRole('list', { name: labels.history, exact: true });
+      const openWidget = async () => {
+        assert.equal(await page.locator('html').getAttribute('lang'), locale);
+        await page.getByText(labels.guide, { exact: true }).waitFor();
+        await page.getByRole('button', { name: labels.entry, exact: true }).click();
+        await input.waitFor();
+      };
+      const refreshHistory = async (cursor) => {
+        const response = page.waitForResponse(
+          (res) =>
+            res.request().method() === 'GET' &&
+            res.url() === storefrontOrigin + messages + '?cursor=' + cursor,
+        );
+        await refresh.click();
+        assert.equal((await response).status(), 200);
+        await refresh.and(dialog.locator('button:enabled')).waitFor();
+      };
+      const assertHistory = async (...replies) => {
+        const rows = list.getByRole('listitem');
+        const contents = [labels.draft, ...replies];
+        for (const [index, content] of contents.entries()) {
+          const row = rows.nth(index);
+          await row.getByText(content, { exact: true }).waitFor();
+          await row
+            .getByText(index === 0 ? labels.customer : labels.agent, { exact: true })
+            .waitFor();
+        }
+        assert.equal(await rows.count(), contents.length);
+      };
+
+      assert.equal((await page.goto(storefrontOrigin + labels.path)).status(), 200);
+      await openWidget();
+      await dialog.getByRole('button', { name: labels.topic, exact: true }).click();
+      assert.equal(await input.inputValue(), labels.draft);
+      await refreshHistory(0);
+      assert.equal(await input.inputValue(), labels.draft);
+      assert.deepEqual(browserWrites, []);
+      assert.deepEqual(scenario.writes, []);
+
+      await dialog.getByRole('button', { name: labels.send, exact: true }).click();
+      await dialog.getByText(labels.receipt, { exact: true }).waitFor();
+      await assertHistory(labels.reply);
+      assert.equal(await input.inputValue(), '');
+      scenario.history.push({ seq: 3, authorType: 'AGENT', content: labels.followup });
+      await refreshHistory(2);
+      await assertHistory(labels.reply, labels.followup);
+
+      assert.equal((await page.reload()).status(), 200);
+      await openWidget();
+      await assertHistory(labels.reply, labels.followup);
+      assert.equal(await input.inputValue(), '');
+      assert.deepEqual(browserWrites, [storefrontOrigin + messages]);
+      assert.equal(scenario.writes.length, 1);
+      assert.equal(scenario.writes[0].content, labels.draft);
+      assert.match(scenario.writes[0].key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+      assert.deepEqual(scenario.opens, [locale.toUpperCase(), locale.toUpperCase()]);
+      assert.deepEqual(scenario.cursors, [0, 0, 0, 2, 0]);
+    } finally {
+      await context.close();
+    }
+  });
+}
