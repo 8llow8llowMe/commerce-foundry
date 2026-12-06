@@ -56,6 +56,13 @@ dependencies {
 
 // CI 로그에서도 구 DB upgrade · 실제 저장소 계약 · cleanup 배선의 메서드별 실행 결과를 확인한다.
 tasks.named('test') {
+    // 배포 Compose에서 Spring 기동 가드까지의 합성 검증 입력 (#32).
+    inputs.file(rootProject.file('service/payment-service/docker-compose-payment-service.yml'))
+        .withPropertyName('deploymentCompose')
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('composeCli', providers.environmentVariable('TEST_DOCKER_COMPOSE_BINARY').orElse('docker compose'))
+    inputs.property('composeCliRequired', providers.environmentVariable('CI').orElse('false'))
+
     // CI 전체 결제 테스트가 기본 512m에서 힙 부족으로 중단되어 테스트 JVM 힙을 늘린다.
     if (System.getenv('CI') == 'true') {
         maxHeapSize = '1g'
