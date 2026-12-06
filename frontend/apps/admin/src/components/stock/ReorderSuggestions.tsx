@@ -3,7 +3,7 @@
 import { apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
@@ -41,12 +41,33 @@ export function ReorderSuggestions({
   canManage: boolean;
 }) {
   const path = reorderApiPath(query);
+  const [previousPath, setPreviousPath] = useState(path);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [tick, setTick] = useState(0);
+  const [{ tick, tabHidden }, setRequest] = useState({ tick: 0, tabHidden: false });
   const [open, setOpen] = useState<Pick<
     ReorderSuggestion,
     'skuId' | 'productName' | 'optionName'
   > | null>(null);
+
+  // 다른 조건을 거쳐 같은 주소로 돌아와도 이전 목록을 다시 보여 주지 않는다.
+  if (path !== previousPath) {
+    setPreviousPath(path);
+    setLoaded(null);
+  }
+
+  useEffect(() => {
+    function onVisibilityChange() {
+      const hidden = document.visibilityState === 'hidden';
+      // 탭에 돌아오는 순간 새 조회를 시작해 이전 운영자의 설명이 다시 보이지 않게 한다.
+      setRequest((request) => {
+        if (request.tabHidden === hidden) return request;
+        return { tabHidden: hidden, tick: hidden ? request.tick : request.tick + 1 };
+      });
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    onVisibilityChange();
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -68,7 +89,10 @@ export function ReorderSuggestions({
   const rows = current?.kind === 'ok' ? current.data.suggestions.contents : [];
 
   const settingRow = open && (rows.find((row) => row.skuId === open.skuId) ?? open);
-  const refresh = () => setTick((n) => n + 1);
+  const refresh = useCallback(
+    () => setRequest((request) => ({ ...request, tick: request.tick + 1 })),
+    [],
+  );
 
   const closeSetting = () => {
     const skuId = open?.skuId;
@@ -104,6 +128,7 @@ export function ReorderSuggestions({
           label={`${settingRow.productName} · ${reorderOptionLabel(settingRow.optionName)}`}
           canManage={canManage}
           onClose={closeSetting}
+          onReadAccessDenied={refresh}
         />
       )}
 
@@ -112,7 +137,7 @@ export function ReorderSuggestions({
       {current?.kind === 'failed' && (
         <div role="alert" className="flex items-center gap-4">
           <p className="text-sm text-danger">{LOAD_FAILED}</p>
-          <Button variant="secondary" onClick={() => setTick((n) => n + 1)}>
+          <Button variant="secondary" onClick={refresh}>
             다시 불러오기
           </Button>
         </div>
@@ -125,6 +150,7 @@ export function ReorderSuggestions({
           <p className="text-sm text-muted-fg">{current.data.suggestions.totalElements}건</p>
           <ReorderTable
             rows={rows}
+            showExplanations={!tabHidden && !refreshing}
             openSkuId={open?.skuId ?? null}
             onOpenSetting={(row) =>
               // 열린 행을 다시 누르면 닫는다

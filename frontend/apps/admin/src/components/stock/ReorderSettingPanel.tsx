@@ -39,12 +39,14 @@ export function ReorderSettingPanel({
   label,
   canManage,
   onClose,
+  onReadAccessDenied,
 }: {
   skuId: string;
   /** 상품명 · 옵션 이름 */
   label: string;
   canManage: boolean;
   onClose: () => void;
+  onReadAccessDenied?: () => void;
 }) {
   const id = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -77,15 +79,20 @@ export function ReorderSettingPanel({
         if (!alive) return;
         reloadAfterConflict.current = false;
         const denied = accessDeniedOf(cause);
-        if (denied) setLoaded({ kind: 'denied', denied });
-        else if (reorderSettingFailure(cause).kind === 'notFound') setLoaded({ kind: 'notFound' });
-        else setLoaded({ kind: 'failed' });
+        if (denied) {
+          setLoaded({ kind: 'denied', denied });
+          onReadAccessDenied?.();
+        } else if (reorderSettingFailure(cause).kind === 'notFound') {
+          setLoaded({ kind: 'notFound' });
+        } else {
+          setLoaded({ kind: 'failed' });
+        }
       },
     );
     return () => {
       alive = false;
     };
-  }, [skuId, tick]);
+  }, [skuId, tick, onReadAccessDenied]);
 
   const run = async (kind: 'save' | 'delete') => {
     if (busy) return;

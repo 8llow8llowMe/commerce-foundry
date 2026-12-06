@@ -70,6 +70,9 @@ export type ReorderSuggestion = {
   previousSoldQuantity: number;
   status: CodeName & { code: ReorderStatusCode };
   uncertainties: CodeName[];
+  /** 현재 추천 세대에서 본인이 요청한 성공 작업의 설명과 생성 시각(UTC ISO instant). */
+  explanation?: string | null;
+  explanationGeneratedAt?: string | null;
 };
 
 export type ReorderSuggestionList = {
@@ -150,6 +153,31 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 export function formatCalculatedAt(value: string): string | null {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : dateTime.format(date);
+}
+
+const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+
+/** 설명과 생성 시각이 모두 표시 가능한 경우만 그린다. */
+export function reorderExplanationOf({ explanation, explanationGeneratedAt }: ReorderSuggestion) {
+  if (
+    typeof explanation !== 'string' ||
+    explanation.trim() === '' ||
+    typeof explanationGeneratedAt !== 'string' ||
+    !UTC_INSTANT.test(explanationGeneratedAt)
+  ) {
+    return null;
+  }
+
+  const date = new Date(explanationGeneratedAt);
+  if (Number.isNaN(date.getTime())) return null;
+  const generatedAt = date.toISOString();
+  if (!generatedAt.startsWith(explanationGeneratedAt.slice(0, 19))) return null;
+
+  return {
+    text: explanation,
+    generatedAt,
+    timeLabel: dateTime.format(date),
+  };
 }
 
 /** 목록 응답의 옵션명을 표시하고 구버전 응답의 누락은 기본 SKU와 구분한다. */

@@ -58,6 +58,8 @@ const row = (patch: Partial<ReorderSuggestion> = {}): ReorderSuggestion => ({
 
 const table = (rows: ReorderSuggestion[]) =>
   renderToStaticMarkup(<ReorderTable rows={rows} openSkuId={null} onOpenSetting={() => {}} />);
+const explanation = '<strong>입고 예정 수량 확인</strong> (서버 추천 수량 999개)';
+const explanationGeneratedAt = '2026-11-29T18:20:00.123456Z';
 
 describe('계산 상태 안내', () => {
   it('계산 전 · 오래됨 · 최신 세 상태가 구분돼 보인다', () => {
@@ -119,6 +121,31 @@ describe('재주문 추천 표', () => {
   it('금액 · 원가 · 공급처 칸이 없다', () => {
     const html = table([row()]);
     for (const word of ['원가', '금액', '공급처', '₩']) expect(html).not.toContain(word);
+  });
+
+  it('확인할 점에 설명을 일반 텍스트와 한국 시각으로 표시하고 서버 수량을 유지한다', () => {
+    const html = table([row({ explanation, explanationGeneratedAt })]);
+
+    expect(html).toContain('AI 설명');
+    expect(html).toContain('&lt;strong&gt;입고 예정 수량 확인&lt;/strong&gt;');
+    expect(html).not.toContain('<strong>입고 예정 수량 확인</strong>');
+    expect(html).toMatch(
+      /<time[^>]* dateTime="2026-11-29T18:20:00\.123Z">2026\. 11\. 30\. 오전 3:20<\/time>/i,
+    );
+    expect(html).toContain('입고 예정 확인 필요');
+    expect(html).toContain('font-semibold tabular-nums">30개</span>');
+  });
+
+  it.each<Partial<ReorderSuggestion>>([
+    {},
+    { explanation: null, explanationGeneratedAt: null },
+    { explanation },
+    { explanationGeneratedAt },
+    { explanation: ' \n ', explanationGeneratedAt },
+    { explanation, explanationGeneratedAt: 'invalid' },
+    { explanation, explanationGeneratedAt: '2026-02-30T01:00:00Z' },
+  ])('설명이나 생성 시각을 표시할 수 없으면 기존 행을 유지한다 (%j)', (fields) => {
+    expect(table([row(fields)])).toBe(table([row()]));
   });
 });
 

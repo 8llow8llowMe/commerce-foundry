@@ -36,6 +36,7 @@ assert.ok(
 const origin = `http://${LOOPBACK}:${port}`;
 const pageUrl = origin + PAGE_PATH;
 const cookie = adminCookie(origin);
+const leadTimeMissingTarget = LIST_TARGET.replace('?', '?status=LEAD_TIME_MISSING&');
 const notifications = '/api/v1/admin/notifications';
 // 콘솔 공통 알림은 이 화면의 재주문 요청과 관계없이 시작된다.
 const notificationReads = new Set([
@@ -152,7 +153,7 @@ async function withScreen(steps, run) {
         if (method === 'GET' && notificationReads.has(target)) return route.abort();
         if (method === 'GET' && target === ONBOARDING_PATH) return route.continue();
         if (
-          (method === 'GET' && target === LIST_TARGET) ||
+          (method === 'GET' && [LIST_TARGET, leadTimeMissingTarget].includes(target)) ||
           (['GET', 'PUT'].includes(method) && target === SETTING_TARGET)
         ) {
           requests.push(request);
@@ -360,6 +361,79 @@ test(
         await main.getByRole('button', { name: '다시 불러오기', exact: true }).count(),
         0,
       );
+    });
+  },
+);
+
+test(
+  '저장된 설명은 해당 SKU의 확인할 점에만 표시하고 새 필터 응답과 권한 거절을 반영한다',
+  { timeout: 30_000 },
+  async () => {
+    const [pouch, bin] = snapshot().suggestions.contents;
+    const explanation = '<strong>입고 예정 확인</strong> · 999개';
+    const explanationGeneratedAt = '2026-12-02T05:30:00.123456Z';
+    const missingTime = '생성 시각이 없는 설명';
+    const filteredExplanation = '수납함의 납기를 입력해 주세요.';
+    const filteredGeneratedAt = '2026-12-02T05:45:00Z';
+    const read = listRead({
+      status: 200,
+      dataBody: snapshot([
+        { ...pouch, explanation, explanationGeneratedAt },
+        { ...bin, explanation: missingTime },
+      ]),
+    });
+    const filteredRead = listRead({
+      target: leadTimeMissingTarget,
+      status: 200,
+      dataBody: snapshot([
+        {
+          ...bin,
+          explanation: filteredExplanation,
+          explanationGeneratedAt: filteredGeneratedAt,
+        },
+      ]),
+    });
+    const denied = listRead({
+      target: leadTimeMissingTarget,
+      status: 403,
+      code: 'SECURITY_005',
+    });
+
+    await withScreen([read, filteredRead, denied], async (screen) => {
+      const { page, main } = screen;
+      await openRecommendations(screen, read);
+      const notes = pouchRow(main).getByRole('cell').nth(8);
+      await textIsVisible(notes, 'AI 설명');
+      await textIsVisible(notes, explanation);
+      assert.equal(await notes.locator('strong').count(), 0);
+      assert.equal(
+        await notes.locator('time').getAttribute('datetime'),
+        '2026-12-02T05:30:00.123Z',
+      );
+      assert.equal(await notes.locator('time').innerText(), '2026. 12. 2. 오후 2:30');
+      assert.equal(await pouchRow(main).getByRole('cell').nth(1).innerText(), '1,307개');
+      assert.equal(await main.getByText(missingTime, { exact: true }).count(), 0);
+      await textIsVisible(main, '2건');
+
+      const pendingFilter = pendingResponse(page, filteredRead);
+      await main.getByRole('link', { name: '납기 입력 필요', exact: true }).click();
+      await assertResponse(pendingFilter, filteredRead);
+      const binRow = recommendationsTable(main).getByRole('row').filter({ hasText: '합성 수납함' });
+      await textIsVisible(binRow.getByRole('cell').nth(8), filteredExplanation);
+      assert.equal(
+        await binRow.locator('time').getAttribute('datetime'),
+        '2026-12-02T05:45:00.000Z',
+      );
+      assert.equal(await pouchRow(main).count(), 0);
+      assert.equal(await main.getByText(explanation, { exact: true }).count(), 0);
+      await textIsVisible(main, '1건');
+
+      const pendingDenial = pendingResponse(page, denied);
+      await main.getByRole('button', { name: '새로 고침', exact: true }).click();
+      await assertResponse(pendingDenial, denied);
+      await textIsVisible(main.getByRole('status'), forbiddenLabel);
+      assert.equal(await main.getByText(filteredExplanation, { exact: true }).count(), 0);
+      assert.equal(await recommendationsTable(main).count(), 0);
     });
   },
 );
