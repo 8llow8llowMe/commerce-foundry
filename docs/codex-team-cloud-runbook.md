@@ -79,6 +79,18 @@ git -C <결과-워크트리> diff --cached
 | Cloud 결과가 오래됐거나 충돌 | 확인한 세션·배정 SHA·소유 경로를 대조한다. 결과는 해당 배정 기준에만 적용하며 충돌은 감독 검토에 남긴다. |
 | 자동화 비활성화 | 새 배정을 멈추고 예약 작업의 현재 실행을 확인한다. 기존 팀 DB와 요청·응답 불명 기록을 보존하면서 [롤백 절차](codex-team-cloud.md#권한과-운영-중지)를 따른다. |
 
+### 인계·차단·무응답 상태 대조
+
+`view --slot-status`에서 감독 장부와 GitHub 보고를 함께 읽는다. GitHub 댓글의 배정 키와 PR의 등록 브랜치·이슈·슬롯·배정 키를 각각 대조한다. 같은 이슈의 이전 배정에 CI 완료 PR이 있어도 새 배정의 검증 근거로 사용하지 않는다.
+
+| 관측 | 후속 확인 |
+| --- | --- |
+| `handoff` 보고, 일치하는 CI 완료 PR 없음 | 전체 inbox와 요약에서 인계를 확인한다. 열린 PR이 있으면 전용 브랜치·HEAD와 CI를 확인하고, PR이 없으면 확인 가능한 결과를 같은 Cloud 세션에서 대조한다. |
+| 외부 접근·권한 `blocked` 보고 | 감독 `--actions`에서 차단 근거를 확인한다. 기존 세션의 차단을 해소하거나, 종료가 확인된 뒤 승인된 새 Cloud 배정 또는 Local 전환을 기록한다. |
+| 발송 후 수신 확인 없음 | GitHub 보고가 없어도 장부의 `UNKNOWN`과 이슈·슬롯 점유를 유지한다. 기존 키의 세션 또는 제출 근거를 찾고, 실행 미생성이 확인된 예약에만 `release-unsubmitted`를 사용한다. |
+
+댓글 수집과 PR 관측은 장부 상태를 바꾸지 않는다. 감독이 확인한 종료를 기록하고 열린 PR과 다른 작업자의 브랜치 소유를 대조한다. Cloud 후속에는 새 배정 키와 전용 브랜치를 사용하고, 같은 Local 후속을 재처리할 때는 동일한 이벤트 키를 사용한다. 격리 회귀는 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_cloud_slot_recovery.py'`로 실행한다. 임시 SQLite와 고정 GitHub 응답으로 감독 인수, 같은 5분 구간의 중복 방지, 새 배정의 PR 후속을 확인한다.
+
 ## 단일 슬롯 로컬 리허설
 
 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_rehearsal.py'`로 격리 Git·SQLite에서 한 슬롯의 종단 흐름을 실행한다. 고정 GitHub 응답으로 같은 PR HEAD의 CI 실패 후 성공을 관측한다. 새 감독이 Cloud 세션 ID와 응답 불명 상태를 인수한 뒤 완료 기록을 확인하면, 검토한 diff를 별도 detached 워크트리에 스테이징하고 재실행을 확인한다. 소스 HEAD, 기존 Local 수신 기록, 중복 인계 차단 및 결과 검토를 위한 명시적 Local 배정을 함께 검증한다. 테스트에서 쓰는 저장소·장부·GitHub 응답은 fixture다.
