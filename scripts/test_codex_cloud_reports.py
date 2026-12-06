@@ -139,7 +139,7 @@ class CloudSummaryTest(unittest.TestCase):
     def test_changed_head_does_not_reuse_ci_result(self):
         pr = dict(self.pr, headRefOid="a" * 40)
         ci = {}
-        events = list(watch.events(pr, lambda *_: {"headRefOid": "b" * 40}, ci))
+        events = list(watch.events(pr, lambda *_: {"headRefOid": "b" * 40}, ci, report_interruption=True))
         self.assertEqual(["opened"], [kind for kind, *_ in events])
         record_cloud_summary(self.team, self.config, [pr], ci, self.at)
         self.assertIn("PR #42 열림 · CI 확인 불가", self.rows()[0]["body"])
@@ -163,3 +163,59 @@ class CloudSummaryTest(unittest.TestCase):
         self.assertEqual([first, second], candidates)
         record_cloud_summary(self.team, self.config, candidates, ci, self.at, pr_lookup_failed=True)
         self.assertIn("PR #43 열림 · CI 취소·만료 있음", self.rows()[0]["body"])
+        followup, = self.team.db.execute("SELECT body FROM messages WHERE action_required=1").fetchall()
+        self.assertIn("CI 취소·만료 감지", followup["body"])
+        self.assertIn(f"PR #43 · {second['headRefName']} · HEAD {second['headRefOid']}", followup["body"])
+
+    def test_cloud_interruption_waits_for_check_completion_and_deduplicates_per_head(self):
+        pr = dict(self.pr, headRefOid="a" * 40, isCrossRepository=False, isDraft=False,
+                  headRepositoryOwner={"login": REPO.split("/")[0]}, createdAt=SINCE)
+        checks = [
+            {"name": "test", "status": "COMPLETED", "conclusion": "CANCELLED"},
+            {"name": "label", "status": "IN_PROGRESS", "conclusion": None},
+        ]
+        ci = {}
+
+        def fetch(command, *_):
+            if command == "list":
+                return [pr]
+            return {"headRefOid": pr["headRefOid"], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                    "statusCheckRollup": checks}
+
+        self.assertEqual((1, 1), watch.record_prs(self.team, self.config, {}, fetch, ci=ci))
+        self.assertEqual("CI 취소·만료 있음", ci[42])
+        checks[1].update(status="COMPLETED", conclusion="STALE")
+        for registrations in ({}, {"job-A": {**CONFIG["cloud"]["job-A"], "role": "S4"}}):
+            other_config = {**self.config, "cloud": registrations}
+            self.assertEqual((1, 0), watch.record_prs(self.team, other_config, {}, fetch, ci=ci))
+        self.assertEqual((1, 1), watch.record_prs(self.team, self.config, {}, fetch, ci=ci))
+
+        with contextlib.closing(Team(self.path)) as reopened:
+            checks.reverse()
+            self.assertEqual((1, 0), watch.record_prs(reopened, self.config, {}, fetch, ci=ci))
+            pr["headRefOid"] = "b" * 40
+            self.assertEqual((1, 1), watch.record_prs(reopened, self.config, {}, fetch, ci=ci))
+            rows = reopened.db.execute("SELECT body FROM messages WHERE action_required=1").fetchall()
+        self.assertEqual(2, len(rows))
+        self.assertTrue(all("label (STALE), test (CANCELLED)" in row["body"] for row in rows))
+        for head in ("a" * 40, "b" * 40):
+            self.assertEqual(1, sum(f"HEAD {head}" in row["body"] for row in rows))
+
+    def test_interruption_ignores_superseded_or_ambiguous_retry(self):
+        pr = dict(self.pr, headRefOid="a" * 40)
+        cancelled = {"workflowName": "codex-team-check", "name": "test", "status": "COMPLETED",
+                     "conclusion": "CANCELLED", "startedAt": "2026-12-04T02:00:00Z"}
+        success = {**cancelled, "conclusion": "SUCCESS", "startedAt": "2026-12-04T02:05:00Z"}
+        cases = (
+            ("newer success", success, ["opened"]),
+            ("ambiguous start", {**success, "startedAt": None}, ["opened"]),
+            ("older success", {**success, "startedAt": "2026-12-04T01:55:00Z"}, ["opened", "interrupted"]),
+            ("different workflow", {**success, "workflowName": "other"}, ["opened", "interrupted"]),
+            ("failure takes priority", {**success, "name": "lint", "conclusion": "FAILURE"}, ["opened", "failed"]),
+        )
+        for label, other, kinds in cases:
+            with self.subTest(label=label):
+                details = {"headRefOid": pr["headRefOid"], "mergeable": "MERGEABLE",
+                           "mergeStateStatus": "CLEAN", "statusCheckRollup": [cancelled, other]}
+                observed = watch.events(pr, lambda *_: details, report_interruption=True)
+                self.assertEqual(kinds, [kind for kind, *_ in observed])
