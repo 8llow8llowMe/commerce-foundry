@@ -1,6 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { TODAY_BASIS, VISIT_BASIS, WEEKLY_VISIT_BASIS, type HomeMetric } from '@/lib/home/metrics';
+import {
+  TODAY_BASIS,
+  VISIT_BASIS,
+  WEEKLY_VISIT_BASIS,
+  WEEKLY_ORDER_BASIS,
+  type HomeMetric,
+} from '@/lib/home/metrics';
 import { HomeMetricList } from './HomeMetricList';
 
 vi.mock('@/components/product/RefreshButton', () => ({
@@ -83,6 +89,23 @@ describe('HomeMetricList', () => {
     expect(html).toContain('href="/reports/sales?periodType=WEEKLY"');
     expect(html).not.toContain('다시 불러오기');
     expect(html).not.toContain('다시 로그인');
+  });
+
+  it('이번 주 주문을 실제 0건과 같은 날짜의 주문 목록 링크로 표시한다', () => {
+    const weeklyOrders: HomeMetric = {
+      ...orders,
+      id: 'weeklyOrders',
+      label: '이번 주 주문',
+      basis: WEEKLY_ORDER_BASIS,
+      href: '/orders?from=2026-11-30&to=2026-12-02',
+      linkLabel: '목록 보기',
+    };
+    const html = renderToStaticMarkup(<HomeMetricList metrics={[weeklyOrders]} />);
+    expect(html).toContain('>이번 주 주문<');
+    expect(html).toContain('>0건<');
+    expect(html).toContain(WEEKLY_ORDER_BASIS);
+    expect(html).toContain('aria-label="이번 주 주문 목록 보기"');
+    expect(html).toContain('href="/orders?from=2026-11-30&amp;to=2026-12-02"');
   });
 
   it('주간 유입의 실제 0회와 페이지 조회를 표시하고 같은 기간 링크로 보낸다', () => {

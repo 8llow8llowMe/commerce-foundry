@@ -12,6 +12,8 @@ import type { HomeLoad } from './request';
 const NOW = new Date('2026-12-02T03:00:00Z');
 const ORDERS =
   '/api/v1/admin/orders?from=2026-12-01T15%3A00%3A00Z&to=2026-12-02T15%3A00%3A00Z&page=0&size=1';
+const WEEKLY_ORDERS =
+  '/api/v1/admin/orders?from=2026-11-29T15%3A00%3A00Z&to=2026-12-02T15%3A00%3A00Z&page=0&size=1';
 const VISITS = '/api/v1/admin/analytics/summary?from=2026-12-02&to=2026-12-02';
 const WEEKLY_VISITS = '/api/v1/admin/analytics/summary?from=2026-11-30&to=2026-12-02';
 const DAILY_LIST = '/api/v1/admin/reports/sales?periodType=DAILY&page=0&size=10';
@@ -72,6 +74,7 @@ function loader(routes: Routes) {
 
 const okRoutes = (): Routes => ({
   [ORDERS]: { totalElements: 12, contents: [{ orderName: '목록 내용' }] },
+  [WEEKLY_ORDERS]: { totalElements: 62, contents: [{ orderName: '주간 목록 내용' }] },
   [VISITS]: summary(1_200, 340),
   [WEEKLY_VISITS]: summary(3_600, 920),
   [DAILY_LIST]: listOf(dailyMeta),
@@ -84,18 +87,28 @@ const byId = (metrics: HomeMetric[], id: HomeMetric['id']) =>
   metrics.find((metric) => metric.id === id)!;
 
 describe('loadHomeMetrics', () => {
-  it('오늘 주문 · 오늘과 이번 주 방문(KST)과 최근 저장 리포트의 통화별 순매출을 캐시 없이 병렬로 읽는다', async () => {
+  it('오늘과 이번 주의 주문 · 방문(KST)과 최근 저장 리포트의 통화별 순매출을 캐시 없이 병렬로 읽는다', async () => {
     const load = loader(okRoutes());
     const metrics = await loadHomeMetrics('OWNER', load, NOW);
 
     const options = expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) });
     expect(load.mock.calls.map(([path]) => path).sort()).toEqual(
-      [ORDERS, VISITS, WEEKLY_VISITS, DAILY_LIST, DAILY_DETAIL, WEEKLY_LIST, WEEKLY_DETAIL].sort(),
+      [
+        ORDERS,
+        WEEKLY_ORDERS,
+        VISITS,
+        WEEKLY_VISITS,
+        DAILY_LIST,
+        DAILY_DETAIL,
+        WEEKLY_LIST,
+        WEEKLY_DETAIL,
+      ].sort(),
     );
     for (const [, init] of load.mock.calls) expect(init).toEqual(options);
 
     expect(metrics.map(({ id }) => id)).toEqual([
       'todayOrders',
+      'weeklyOrders',
       'visits',
       'weeklyVisits',
       'dailySales',
@@ -104,6 +117,11 @@ describe('loadHomeMetrics', () => {
     expect(byId(metrics, 'todayOrders')).toMatchObject({
       href: '/orders?from=2026-12-02&to=2026-12-02',
       state: { kind: 'orders', count: 12 },
+    });
+    expect(byId(metrics, 'weeklyOrders')).toMatchObject({
+      label: '이번 주 주문',
+      href: '/orders?from=2026-11-30&to=2026-12-02',
+      state: { kind: 'orders', count: 62 },
     });
     expect(byId(metrics, 'visits')).toMatchObject({
       href: '/analytics?from=2026-12-02&to=2026-12-02',
@@ -157,17 +175,15 @@ describe('loadHomeMetrics', () => {
   ])(
     '오늘은 서버 시각의 한국 날짜다 — UTC 15시가 날짜 경계 ($now)',
     async ({ now, today, from, to }) => {
-      const load = vi.fn(async () => ({ totalElements: 0 }));
-      await loadHomeMetrics('STAFF', load, new Date(now));
-      expect(load).toHaveBeenCalledTimes(1);
-      const [path] = load.mock.calls[0] as unknown as [string];
+      const load = vi.fn<HomeLoad>(async () => ({ totalElements: 0 }));
+      const metrics = await loadHomeMetrics('STAFF', load, new Date(now));
+      const [path] = load.mock.calls[0]!;
       const params = new URLSearchParams(path.split('?')[1]);
       expect(params.get('from')).toBe(`${from}:00:00Z`);
       expect(params.get('to')).toBe(`${to}:00:00Z`);
       expect(params.get('status')).toBeNull();
       expect(params.get('size')).toBe('1');
 
-      const metrics = await loadHomeMetrics('STAFF', load, new Date(now));
       expect(byId(metrics, 'todayOrders').href).toBe(`/orders?from=${today}&to=${today}`);
     },
   );
@@ -193,6 +209,68 @@ describe('loadHomeMetrics', () => {
     });
     expect(byId(metrics, 'visits').state).toEqual({ kind: 'visits', visits: 2, pageViews: 10 });
   });
+
+  it.each([
+    ['2026-12-06T14:59:59Z', '2026-11-30', '2026-12-06', '2026-11-29', '2026-12-06', 2],
+    ['2026-12-06T15:00:00Z', '2026-12-07', '2026-12-07', '2026-12-06', '2026-12-07', 1],
+    ['2027-01-01T03:00:00Z', '2026-12-28', '2027-01-01', '2026-12-27', '2027-01-01', 2],
+  ])(
+    '주간 주문의 한국 날짜와 서버의 UTC 경계가 일치한다 (%s)',
+    async (now, from, to, utcFrom, utcTo, callCount) => {
+      const load = vi.fn<HomeLoad>().mockResolvedValueOnce({ totalElements: 3 });
+      load.mockResolvedValue({ totalElements: 7 });
+      const metrics = await loadHomeMetrics('STAFF', load, new Date(now));
+      expect(load).toHaveBeenCalledTimes(callCount);
+      const [path] = load.mock.calls.at(-1)!;
+      const url = new URL(path, 'https://admin.example.test');
+      expect(url.pathname).toBe('/api/v1/admin/orders');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        from: `${utcFrom}T15:00:00Z`,
+        to: `${utcTo}T15:00:00Z`,
+        page: '0',
+        size: '1',
+      });
+      expect(byId(metrics, 'todayOrders').state).toEqual({ kind: 'orders', count: 3 });
+      expect(byId(metrics, 'weeklyOrders')).toMatchObject({
+        href: `/orders?from=${from}&to=${to}`,
+        state: { kind: 'orders', count: callCount === 1 ? 3 : 7 },
+      });
+    },
+  );
+
+  it.each([
+    { response: { totalElements: 0 }, state: { kind: 'orders', count: 0 }, link: true },
+    { response: { totalElements: '0' }, state: { kind: 'error' }, link: true },
+    {
+      response: new DOMException('timed out', 'TimeoutError'),
+      state: { kind: 'error' },
+      link: true,
+    },
+    {
+      response: new ApiError('forbidden', 403, null, null),
+      state: { kind: 'forbidden' },
+      link: false,
+    },
+    {
+      response: new ApiError('unauthorized', 401, null, null),
+      state: { kind: 'unauthorized' },
+      link: false,
+    },
+  ])(
+    '주간 주문 상태 $state.kind를 오늘 주문과 독립적으로 표시한다',
+    async ({ response, state, link }) => {
+      const metrics = await loadHomeMetrics(
+        'OWNER',
+        loader({ ...okRoutes(), [WEEKLY_ORDERS]: response }),
+        NOW,
+      );
+      expect(byId(metrics, 'todayOrders').state).toEqual({ kind: 'orders', count: 12 });
+      expect(byId(metrics, 'weeklyOrders')).toMatchObject({
+        state,
+        href: link ? '/orders?from=2026-11-30&to=2026-12-02' : null,
+      });
+    },
+  );
 
   it.each([
     { response: null, state: { kind: 'error' } },
@@ -239,7 +317,7 @@ describe('loadHomeMetrics', () => {
   it('권한이 없는 지표는 부르지 않고 링크 없이 권한 없음으로 둔다', async () => {
     const staff = loader(okRoutes());
     const staffMetrics = await loadHomeMetrics('STAFF', staff, NOW);
-    expect(staff.mock.calls.map(([path]) => path)).toEqual([ORDERS]);
+    expect(staff.mock.calls.map(([path]) => path)).toEqual([ORDERS, WEEKLY_ORDERS]);
     for (const id of ['visits', 'weeklyVisits', 'dailySales', 'weeklySales'] as const) {
       expect(byId(staffMetrics, id)).toMatchObject({ href: null, state: { kind: 'forbidden' } });
     }

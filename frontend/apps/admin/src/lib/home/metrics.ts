@@ -53,7 +53,7 @@ export type MetricState =
   | { kind: 'forbidden' | 'unauthorized' | 'error' };
 
 export type HomeMetric = {
-  id: 'todayOrders' | 'visits' | 'weeklyVisits' | 'dailySales' | 'weeklySales';
+  id: 'todayOrders' | 'weeklyOrders' | 'visits' | 'weeklyVisits' | 'dailySales' | 'weeklySales';
   label: string;
   /** 숫자가 무엇을 센 값인지 */
   basis: string;
@@ -64,6 +64,8 @@ export type HomeMetric = {
 
 export const TODAY_BASIS =
   '오늘 0시(한국 시간)부터 지금까지 들어온 주문, 주문 상태와 관계없이 셉니다.';
+export const WEEKLY_ORDER_BASIS =
+  '이번 주 월요일 0시(한국 시간)부터 지금까지 들어온 모든 상태의 주문을 셉니다.';
 export const VISIT_BASIS =
   '오늘 0시(한국 시간)부터, 탭을 연 뒤 처음 본 화면 수입니다. 고유 방문자 수가 아닙니다.';
 export const WEEKLY_VISIT_BASIS =
@@ -90,7 +92,7 @@ function deniedOrError(cause: unknown): MetricState {
   return { kind: accessDeniedOf(cause) ?? 'error' };
 }
 
-async function loadTodayOrders(query: OrderQuery, load: HomeLoad): Promise<MetricState> {
+async function loadOrderCount(query: OrderQuery, load: HomeLoad): Promise<MetricState> {
   try {
     const count = totalElementsOf(await load(sizeOnePath(ordersApiPath(query)), homeRequestInit()));
     return count === null ? { kind: 'error' } : { kind: 'orders', count };
@@ -219,14 +221,22 @@ export async function loadHomeMetrics(
   // 이미 한국 날짜로 고정했으므로 UTC 달력 연산으로 월요일을 구한다.
   const dayOfWeek = new Date(`${today}T00:00:00Z`).getUTCDay();
   const week = { from: addDays(today, -((dayOfWeek + 6) % 7)), to: today };
+  const weekQuery: OrderQuery = { ...todayQuery, ...week };
+  const canReadOrders = allowed('/orders');
+  const todayOrders = canReadOrders ? loadOrderCount(todayQuery, load) : forbidden;
+  // 월요일에는 조회 기간이 같으므로 주문 목록의 건수 응답을 공유한다.
+  const thisWeekOrders =
+    canReadOrders && week.from !== today ? loadOrderCount(weekQuery, load) : todayOrders;
+
   const canReadVisits = allowed(ANALYTICS_HREF);
   const todayVisits = canReadVisits ? loadVisits(todayPeriod, load) : forbidden;
   // 월요일에는 두 기간이 같아 성공이나 실패를 같은 조회에서 받는다.
   const thisWeekVisits =
     canReadVisits && week.from !== today ? loadVisits(week, load) : todayVisits;
 
-  const [orders, visits, weeklyVisits, daily, weekly] = await Promise.all([
-    allowed('/orders') ? loadTodayOrders(todayQuery, load) : forbidden,
+  const [orders, weeklyOrders, visits, weeklyVisits, daily, weekly] = await Promise.all([
+    todayOrders,
+    thisWeekOrders,
     todayVisits,
     thisWeekVisits,
     allowed(SALES_REPORTS_HREF) ? loadSales('DAILY', load) : forbidden,
@@ -241,6 +251,14 @@ export async function loadHomeMetrics(
       href: withoutDenied(ordersHref(todayQuery), orders),
       linkLabel: '오늘 주문 목록 보기',
       state: orders,
+    },
+    {
+      id: 'weeklyOrders',
+      label: '이번 주 주문',
+      basis: WEEKLY_ORDER_BASIS,
+      href: withoutDenied(ordersHref(weekQuery), weeklyOrders),
+      linkLabel: '목록 보기',
+      state: weeklyOrders,
     },
     {
       id: 'visits',
