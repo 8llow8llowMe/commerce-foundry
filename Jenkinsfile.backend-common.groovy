@@ -425,8 +425,9 @@ boolean isOwnScopePath(String fsPath, List<String> dependencyDirs, String path) 
 // 이 잡의 파이프라인 정의 파일인가. 다른 모듈 · 프론트의 Jenkinsfile 은 세지 않는다.
 @NonCPS
 boolean isPipelineScopePath(String serviceName, String path) {
-    return path == 'Jenkinsfile.backend-common.groovy' || path == 'Jenkinsfile-' + serviceName
-            || (serviceName == 'product-service' && path == 'scripts/jenkins-product-build.sh')
+    return path == 'Jenkinsfile.backend-common.groovy' ||
+           path == 'Jenkinsfile-' + serviceName ||
+           (serviceName == 'product-service' && path == 'scripts/jenkins-product-build.sh')
 }
 
 // 변경 파일이 이 모듈 잡에 주는 영향.
