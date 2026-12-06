@@ -22,6 +22,7 @@ import com.commercefoundry.domainlayer.campaign.application.port.out.query.Campa
 import com.commercefoundry.domainlayer.campaign.application.service.facade.MarketingTriggerFacade;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryProcessor;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
@@ -153,6 +154,7 @@ class MarketingDeliveryFlowTest {
     void runSendsToStubWhenStillAgreed() {
         deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
         consent(true);
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
 
         handler(true, NOON).execute(run(100L));
 

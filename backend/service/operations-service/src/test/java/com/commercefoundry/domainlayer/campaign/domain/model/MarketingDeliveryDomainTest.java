@@ -56,14 +56,14 @@ class MarketingDeliveryDomainTest {
         assertThat(scheduled.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
         assertThat(scheduled.finishedAt()).isNull();
 
-        MarketingDelivery accepted = scheduled.acceptByStub(NOW.plusSeconds(5));
+        MarketingDelivery accepted = scheduled.beginChannelAttempt(NOW).recordChannelResult(MarketingChannelResult.STUB_ACCEPTED, NOW.plusSeconds(5));
         assertThat(accepted.status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED);
         assertThat(accepted.finishedAt()).isEqualTo(NOW.plusSeconds(5));
         assertThatThrownBy(() -> accepted.skipWithoutConsent(NOW)).isInstanceOf(IllegalStateException.class);
 
         MarketingDelivery skipped = scheduled.skipWithoutConsent(NOW);
         assertThat(skipped.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
-        assertThatThrownBy(() -> skipped.acceptByStub(NOW)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> skipped.beginChannelAttempt(NOW)).isInstanceOf(IllegalStateException.class);
 
         assertThatThrownBy(() -> new MarketingDelivery(1L, MarketingScenario.RESTOCK, 7L, "sku:42", NOW, MarketingDeliveryStatus.STUB_ACCEPTED, null, 0L))
             .isInstanceOf(IllegalArgumentException.class);

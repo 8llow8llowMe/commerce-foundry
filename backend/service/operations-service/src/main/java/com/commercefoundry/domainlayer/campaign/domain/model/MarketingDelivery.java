@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
  *
  * @param subjectKey 시나리오 안에서 무엇에 대한 메시지인지 — 예: 재입고 SKU 아이디, 장바구니 판정 단위. 개인정보를 넣지 않는다({@code [A-Za-z0-9:_-]{1,100}})
  * @param scheduledAt 실행할 시각 — 야간 발송 제한 창 밖이다
- * @param finishedAt 끝 상태가 된 시각. 예약 중이면 null
+ * @param finishedAt 자동 실행을 닫은 시각 또는 확정 응답 기록 시각. 예약 중이면 null
  * @param version 낙관적 락 버전. 저장 전이면 null
  */
 public record MarketingDelivery(
@@ -44,16 +44,33 @@ public record MarketingDelivery(
         return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, MarketingDeliveryStatus.SCHEDULED, null, null);
     }
 
-    /** 스텁 발송 채널이 받았다 — 실제 발송이 아니다. */
-    public MarketingDelivery acceptByStub(Instant now) {
+    /** 채널 호출 전에 미확정 상태를 커밋해 다른 실행의 자동 재호출을 막는다. */
+    public MarketingDelivery beginChannelAttempt(Instant now) {
         requireScheduled();
-        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, MarketingDeliveryStatus.STUB_ACCEPTED, now, version);
+        return withOutcome(MarketingDeliveryStatus.OUTCOME_UNKNOWN, now);
+    }
+
+    /** 호출 권한을 확보한 실행이 자신이 저장한 버전으로 확정 응답을 기록한다. */
+    public MarketingDelivery recordChannelResult(MarketingChannelResult result, Instant now) {
+        if (status != MarketingDeliveryStatus.OUTCOME_UNKNOWN) {
+            throw new IllegalStateException("미확정 상태가 아닌 발송입니다: " + status);
+        }
+        return switch (result) {
+            case STUB_ACCEPTED -> withOutcome(MarketingDeliveryStatus.STUB_ACCEPTED, now);
+            case TEST_ACCEPTED -> withOutcome(MarketingDeliveryStatus.TEST_ACCEPTED, now);
+            case REJECTED -> withOutcome(MarketingDeliveryStatus.CHANNEL_REJECTED, now);
+            case UNKNOWN -> this;
+        };
     }
 
     /** 실행 직전 수신 동의가 없어 멈춘다. */
     public MarketingDelivery skipWithoutConsent(Instant now) {
         requireScheduled();
-        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, MarketingDeliveryStatus.SKIPPED_NO_CONSENT, now, version);
+        return withOutcome(MarketingDeliveryStatus.SKIPPED_NO_CONSENT, now);
+    }
+
+    private MarketingDelivery withOutcome(MarketingDeliveryStatus outcome, Instant now) {
+        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, outcome, now, version);
     }
 
     private void requireScheduled() {

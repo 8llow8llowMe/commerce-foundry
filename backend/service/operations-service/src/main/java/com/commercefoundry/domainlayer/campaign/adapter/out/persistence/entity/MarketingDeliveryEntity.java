@@ -49,10 +49,10 @@ public class MarketingDeliveryEntity extends BaseEntity {
     private Instant scheduledAt;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 32, comment = "상태 — STUB_ACCEPTED 는 스텁이 받았을 뿐 실제 발송이 아니다")
+    @Column(name = "status", nullable = false, length = 32, comment = "자동 실행 상태와 채널 응답 분류 — 고객 도달 상태는 없다")
     private MarketingDeliveryStatus status;
 
-    @Column(name = "finished_at", comment = "끝 상태가 된 시각. 예약 중이면 null")
+    @Column(name = "finished_at", comment = "자동 실행을 닫은 시각 또는 확정 응답 기록 시각. 예약 중이면 null")
     private Instant finishedAt;
 
     @Version
