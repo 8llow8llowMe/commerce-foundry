@@ -1,0 +1,397 @@
+// From frontend/ on POSIX with Node 24, Corepack, git and tar:
+//   corepack pnpm install --frozen-lockfile
+//   NODE_PATH=/path/to/external/node_modules node --test browser-tests/store-theme-publish-ssr.test.mjs
+// Use external Playwright 1.48+ with its Chromium, or set CHROMIUM_EXECUTABLE to a system Chromium.
+// The runner archives committed app source from HEAD and installs from the local pnpm store.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
+import {
+  ADMIN_TOKEN,
+  DRAFT_VERSION,
+  LOOPBACK,
+  PUBLICATION_PATH,
+  STORE_DRAFT,
+  startThemeGateway,
+} from './fixtures/store-theme-gateway.mjs';
+
+const loadExternal = createRequire(import.meta.url);
+const { chromium } = loadExternal('playwright');
+
+// Next normalizes loopback addresses to localhost when constructing proxy rewrite URLs.
+const APP_HOST = 'localhost';
+const ADMIN_PATH = '/store/theme/preview';
+const STOREFRONT_PATH = '/search';
+const TOKEN_NAMES = Object.keys(STORE_DRAFT);
+
+function loopbackOrigin(value) {
+  const url = new URL(value);
+  assert.ok(url.hostname === LOOPBACK || url.hostname === APP_HOST);
+  assert.equal(url.protocol, 'http:');
+  assert.equal(value, url.origin);
+  assert.ok(url.port);
+  return url.origin;
+}
+
+function installWorkspace(scratch) {
+  const archive = execFileSync('git', ['archive', 'HEAD', 'frontend'], {
+    cwd: join(import.meta.dirname, '../..'),
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 15_000,
+  });
+  execFileSync('tar', ['-xf', '-', '-C', scratch], { input: archive, timeout: 15_000 });
+  const frontend = join(scratch, 'frontend');
+  execFileSync('corepack', ['pnpm', 'install', '--offline', '--frozen-lockfile'], {
+    cwd: frontend,
+    env: { ...process.env, CI: '1', COREPACK_ENABLE_NETWORK: '0' },
+    stdio: 'inherit',
+    timeout: 90_000,
+  });
+  return frontend;
+}
+
+async function enableTestGates(frontend) {
+  for (const [file, off, on] of [
+    [
+      'apps/admin/src/app/(console)/store/theme/preview/page.tsx',
+      'const THEME_DRAFT_SAVE_ENABLED = false;',
+      'const THEME_DRAFT_SAVE_ENABLED = true;',
+    ],
+    [
+      'apps/storefront/src/app/[locale]/layout.tsx',
+      'loadStoreThemeStyle(false)',
+      'loadStoreThemeStyle(true)',
+    ],
+  ]) {
+    const path = join(frontend, file);
+    const source = await readFile(path, 'utf8');
+    assert.equal(source.split(off).length, 2, 'Expected the single default-off gate in ' + file);
+    await writeFile(path, source.replace(off, on));
+  }
+}
+
+function startNext(frontend, app, gatewayOrigin) {
+  const cwd = join(frontend, 'apps', app);
+  const child = spawn(
+    process.execPath,
+    [join(cwd, 'node_modules/next/dist/bin/next'), 'dev', '--hostname', APP_HOST, '--port', '0'],
+    {
+      cwd,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        PATH: process.env.PATH,
+        NODE_OPTIONS: '--dns-result-order=ipv4first',
+        NEXT_PUBLIC_SITE_URL: 'http://' + APP_HOST,
+        XDG_CACHE_HOME: join(frontend, '.browser-test-cache'),
+        GATEWAY_URL: loopbackOrigin(gatewayOrigin),
+        NEXT_TELEMETRY_DISABLED: '1',
+        FORCE_COLOR: '0',
+      },
+    },
+  );
+  let output = '';
+  const ready = new Promise((resolve, reject) => {
+    const append = (chunk) => {
+      output = (output + chunk).slice(-12_000);
+      const local = /Local:\s+(http:\/\/localhost:\d+)(?=\s)/.exec(output);
+      if (local) resolve(local[1]);
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error(app + ' exited: ' + (signal ?? code))));
+  });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+
+  function signalGroup(signal) {
+    if (!child.pid) return;
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  return {
+    async origin() {
+      const timer = new AbortController();
+      try {
+        const origin = await Promise.race([
+          ready,
+          delay(35_000, undefined, { signal: timer.signal }),
+        ]);
+        assert.ok(origin, app + ' did not start in 35 seconds');
+        return loopbackOrigin(origin);
+      } finally {
+        timer.abort();
+      }
+    },
+    async close() {
+      signalGroup('SIGTERM');
+      const timer = new AbortController();
+      try {
+        await Promise.race([closed, delay(5_000, undefined, { signal: timer.signal })]);
+      } finally {
+        timer.abort();
+        signalGroup('SIGKILL');
+        await closed;
+      }
+    },
+    logs: () => output,
+  };
+}
+
+async function withApps(t, frontend, gateway, exercise) {
+  const apps = [
+    startNext(frontend, 'admin', gateway.origin),
+    startNext(frontend, 'storefront', gateway.origin),
+  ];
+  try {
+    const [admin, storefront] = await Promise.all(apps.map((app) => app.origin()));
+    await exercise(admin, storefront);
+  } catch (error) {
+    t.diagnostic(stripVTControlCharacters(apps.map((app) => app.logs()).join('\n')));
+    throw error;
+  } finally {
+    await Promise.all(apps.map((app) => app.close()));
+  }
+}
+
+async function withPage(browser, gatewayOrigin, origin, options, exercise) {
+  const appHost = new URL(loopbackOrigin(origin)).host;
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    // Remove Chromium's implicit loopback bypass and allow this app's exact port.
+    proxy: { server: gatewayOrigin, bypass: '<-loopback>,' + appHost },
+    ...options,
+  });
+  try {
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      // The image optimizer can make its own outbound request.
+      if (url.origin !== origin || url.pathname === '/_next/image') return route.abort();
+      return route.continue();
+    });
+    await context.routeWebSocket('**/*', (route) => {
+      const url = new URL(route.url());
+      if (url.protocol === 'ws:' && url.host === appHost) route.connectToServer();
+      else return route.close();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    page.setDefaultNavigationTimeout(45_000);
+    return await exercise(page, context);
+  } finally {
+    await context.close();
+  }
+}
+
+function readTheme(html) {
+  return html.evaluate((root, keys) => {
+    const computed = getComputedStyle(root);
+    const body = getComputedStyle(root.ownerDocument.body);
+    return {
+      inline: root.getAttribute('style'),
+      tokens: Object.fromEntries(keys.map((key) => [key, computed.getPropertyValue(key).trim()])),
+      background: body.backgroundColor,
+      foreground: body.color,
+      font: body.fontFamily,
+    };
+  }, TOKEN_NAMES);
+}
+
+function exactText(page, text) {
+  return page.getByText(text, { exact: true });
+}
+
+function button(page, name) {
+  return page.getByRole('button', { name, exact: true });
+}
+
+async function assertVersions(page, version, revision) {
+  for (const [label, value] of [
+    ['초안 버전', version],
+    ['게시 번호', revision],
+  ]) {
+    await exactText(page, label).waitFor();
+    const term = page.locator('dt').and(exactText(page, label));
+    assert.equal(await term.locator('xpath=following-sibling::dd[1]').textContent(), String(value));
+  }
+}
+
+async function assertDraftFrame(page) {
+  const frame = page.frameLocator('iframe[title^="테마 샘플"]');
+  await exactText(frame, '샘플 스토어').waitFor();
+  const theme = await readTheme(frame.locator('html'));
+  assert.deepEqual(theme.tokens, STORE_DRAFT);
+}
+
+async function withAdmin(openPage, origin, exercise) {
+  return openPage(origin, {}, async (page, context) => {
+    await context.addCookies([
+      { name: 'cf_admin_at', value: ADMIN_TOKEN, url: origin, httpOnly: true },
+    ]);
+    const response = await page.goto(origin + ADMIN_PATH);
+    assert.equal(response.status(), 200);
+    assert.equal(page.url(), origin + ADMIN_PATH);
+    await assertVersions(page, DRAFT_VERSION, '미게시');
+    await assertDraftFrame(page);
+    return exercise(page);
+  });
+}
+
+async function readStorefront(openPage, origin, tokens) {
+  return openPage(origin, { javaScriptEnabled: false }, async (page, context) => {
+    assert.deepEqual(await context.cookies(), []);
+    const response = await page.goto(origin + STOREFRONT_PATH);
+    assert.equal(response.status(), 200);
+    assert.equal(response.request().resourceType(), 'document');
+    assert.equal(response.url(), origin + STOREFRONT_PATH);
+    await page.getByRole('search').waitFor();
+
+    // Inspect the response bytes before looking at the browser's computed styles.
+    const openingHtml = /<html\b[^>]*>/i.exec(await response.text())?.[0];
+    assert.ok(openingHtml, 'The storefront document has an opening <html> tag');
+    const inline = /\sstyle="([^"]*)"/i.exec(openingHtml);
+    if (tokens) {
+      assert.ok(inline, 'Published tokens must be on the original <html style> attribute');
+      const declarations = inline[1]
+        .split(';')
+        .filter(Boolean)
+        .map((declaration) => declaration.split(':').map((part) => part.trim()));
+      assert.deepEqual(Object.fromEntries(declarations), tokens);
+    } else {
+      assert.equal(inline, null, 'The storefront falls back to its bundled CSS');
+    }
+    const theme = await readTheme(page.locator('html'));
+    if (tokens) {
+      assert.deepEqual(theme.tokens, tokens);
+      assert.equal(theme.background, 'rgb(248, 250, 252)');
+      assert.equal(theme.foreground, 'rgb(24, 36, 56)');
+      assert.equal(theme.font, 'Arial, sans-serif');
+    }
+    return theme;
+  });
+}
+
+test(
+  'publishes a stored theme through Admin BFF and applies it in anonymous storefront SSR',
+  {
+    timeout: 240_000,
+  },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-ssr-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    const gateway = await startThemeGateway();
+    t.after(() => gateway.close());
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      // Route browser-level traffic through the fixture, which never forwards requests.
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+    const openPage = (origin, options, exercise) =>
+      withPage(browser, gateway.origin, origin, options, exercise);
+
+    let baseline;
+    let neutral;
+    await withApps(t, frontend, gateway, async (admin, storefront) => {
+      await withAdmin(openPage, admin, async (page) => {
+        assert.equal(await button(page, '테마 게시').count(), 0);
+        assert.equal(await button(page, '초안 저장').count(), 0);
+        neutral = await readTheme(page.locator('html'));
+        assert.equal(neutral.inline, null);
+        assert.match(neutral.tokens['--cf-color-bg'], /^#(?:fff|ffffff)$/);
+        assert.equal(neutral.tokens['--cf-color-fg'], '#111827');
+        assert.match(neutral.tokens['--cf-font-sans'], /^ui-sans-serif,\s*system-ui,/);
+        assert.equal(neutral.background, 'rgb(255, 255, 255)');
+        assert.equal(neutral.foreground, 'rgb(17, 24, 39)');
+        assert.match(neutral.font, /^ui-sans-serif,\s*system-ui,/);
+      });
+      baseline = await readStorefront(openPage, storefront);
+      assert.equal(baseline.tokens['--cf-color-bg'], '#f7f3ef');
+      assert.match(baseline.font, /Pretendard Variable/);
+      assert.ok(gateway.adminReads.length > 0, 'The stored draft was read through the Admin BFF');
+      assert.ok(gateway.adminReads.every(({ authorized }) => authorized));
+      assert.deepEqual(gateway.publicReads, []);
+      assert.deepEqual(gateway.publications, []);
+      t.diagnostic('Default gates: 0 public theme GETs and 0 publication POSTs.');
+    });
+
+    // Restart both actual Next apps after changing only the two gate arguments in the scratch copy.
+    await enableTestGates(frontend);
+    await withApps(t, frontend, gateway, async (admin, storefront) => {
+      assert.deepEqual(await readStorefront(openPage, storefront), baseline);
+      assert.ok(gateway.publicReads.length > 0);
+      assert.ok(
+        gateway.publicReads.every(
+          ({ anonymous, status, tokens }) =>
+            anonymous && status === 200 && Object.keys(tokens).length === 0,
+        ),
+        'The public theme starts empty and is read without credentials',
+      );
+
+      const emptyReads = gateway.publicReads.length;
+
+      await withAdmin(openPage, admin, async (page) => {
+        assert.deepEqual(await readTheme(page.locator('html')), neutral);
+        assert.equal(await button(page, '테마 게시').isEnabled(), true);
+        await button(page, '테마 게시').click();
+        await exactText(page, '초안 버전 ' + DRAFT_VERSION + ' 게시 확인').waitFor();
+        assert.deepEqual(gateway.publications, [], 'Opening confirmation does not publish');
+
+        const [publication] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.url() === admin + PUBLICATION_PATH && response.request().method() === 'POST',
+          ),
+          button(page, '게시 확인').click(),
+        ]);
+        assert.equal(publication.status(), 200);
+        assert.deepEqual(publication.request().postDataJSON(), { expectedVersion: DRAFT_VERSION });
+        assert.deepEqual(gateway.publications, [
+          { authorized: true, body: { expectedVersion: DRAFT_VERSION } },
+        ]);
+        await exactText(page, '테마를 게시했습니다.').waitFor();
+        await assertVersions(page, DRAFT_VERSION + 1, 1);
+        await assertDraftFrame(page);
+        assert.deepEqual(await readTheme(page.locator('html')), neutral);
+      });
+
+      const beforePublished = gateway.publicReads.length;
+      await readStorefront(openPage, storefront, STORE_DRAFT);
+      const published = gateway.publicReads.slice(beforePublished);
+      assert.ok(published.length > 0, 'The fresh storefront document read the publication');
+      for (const read of published) {
+        assert.deepEqual(read, { anonymous: true, status: 200, tokens: STORE_DRAFT });
+      }
+
+      gateway.failPublicReads();
+      const beforeFailure = gateway.publicReads.length;
+      assert.deepEqual(await readStorefront(openPage, storefront), baseline);
+      const failed = gateway.publicReads.slice(beforeFailure);
+      assert.ok(failed.length > 0, 'The fallback document attempted a public theme read');
+      for (const read of failed) {
+        assert.deepEqual(read, { anonymous: true, status: 503, tokens: null });
+      }
+      assert.equal(gateway.publications.length, 1);
+      t.diagnostic(
+        'Enabled gates: 1 authorized publication POST. Anonymous public theme GETs: ' +
+          emptyReads +
+          ' empty, ' +
+          published.length +
+          ' published, ' +
+          failed.length +
+          ' unavailable.',
+      );
+    });
+  },
+);
