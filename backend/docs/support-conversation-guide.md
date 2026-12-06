@@ -436,10 +436,12 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 | --- | --- |
 | 호출 식별과 범위 | `operations.ai_usage_call.id`가 예약·정산·회수 공통 호출 키다. 현재 CS 기능은 `feature = support-faq`다. 원격 호출의 인증된 서비스는 `owner_service = support-service`에 기록된다. 모델이나 대화 ID로 CS 기능을 역추정하지 않는다. |
 | 일·월 귀속과 모델 | 일별 키는 `called_at`을 예산 시간대로 변환한 날짜, 월별 키는 예약 때 고정한 `period`(`YYYY-MM`)다. 각각 `feature`, `provider`, `model`(`NULL`이면 `requested_model`), `cost_currency`로 묶는다. 과거 `provider = NULL`은 미기록으로 둔다. 지연 정산은 `settled_at` 일자가 아니라 최초 예약 일·월에 반영한다. |
-| 토큰과 비용 | 정산 시각이 `asOf` 미만인 호출의 `input_tokens`(캐시 제외), `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`를 각각 합산한다. 확정 비용은 `settled_at < asOf`인 행의 `cost_micros` 합이며 단위는 micro-USD다. `COMPLETED`·`UNUSABLE`은 실측 비용, `TIMEOUT`·`ABANDONED`는 예약 추정 비용으로 구성 내역을 구분한다. `FAILED`·`NOT_SENT`는 비용이 0이고, `PENDING`은 확정 비용에서 제외해 예약액으로 따로 본다. 현재 단가로 과거 호출을 다시 계산하지 않는다. |
+| 토큰과 비용 | `settled_at < asOf`인 실측 행(`COMPLETED`·`UNUSABLE`)의 `input_tokens`(캐시 제외), `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`를 합산한다. 정산액은 기준 시각 전에 닫힌 행의 `cost_micros` 합이며 단위는 micro-USD다. 실측 정산액과 `TIMEOUT`·`ABANDONED`의 추정 정산액을 따로 집계한다. `FAILED`·`NOT_SENT`는 정산액이 0이며 `PENDING`은 별도 예약액으로 집계한다. 원장에 저장된 금액을 사용한다. |
 | 월 전체 예산 소진율 | `operations.ai_usage_month.period`별 `settled_micros / limit_micros_snapshot`이다. `reserved_micros`는 확정 비용과 진행 중 예약액을 더한 한도 판정 기준이므로 별도로 표시한다. 이 카운터와 한도는 전체 AI 기능의 조회 시점 값이다. 과거 `asOf` 시점의 카운터와 한도는 당시 스냅숏 없이는 복원할 수 없다. |
 | 기능별 일 예산 | 후속 원장 확장의 기준 키는 `(예산 시간대의 예약 날짜, feature)`다. 호출 전에 월 전체 한도와 함께 확정 비용·진행 중 예약·새 요청 예상 비용을 검사한다. 기능별 한도 금액은 미확정이다. |
 
 `called_at < asOf`이고 `settled_at`이 없거나 `asOf` 이상인 호출은 집계 기준에서 `PENDING`이다. `requested_model`과 `estimate_cost_micros`를 사용하며, 이후 기록된 응답 모델·상태·실측 토큰은 다음 집계에서 반영한다.
+
+operations 내부의 `AiUsageDailyCostQueryPort.readSupportFaq(from, to, asOf)`는 현재 설정된 예산 시간대의 호출일 `[from, to)`를 읽는다. 현재 보존된 원장에 두 조건(`support-faq`, `support-service`)으로 일치하는 그룹을 반환한다. 빈 날짜에 합성 0행을 만들지 않는다. 저장된 정산액 합계와 그중 실측분·추정분, 미정산 예약액을 별도 값으로 제공한다. 해당 분류의 원천 행이 없으면 금액은 `null`이고, 비용 0으로 기록된 정산만 있으면 정산액은 0이다. 토큰은 정산된 실측 토큰의 합이며 실측을 기록한 행이 없으면 `null`로 표시한다.
 
 비용·실패율의 호출 수는 ai-core의 논리 호출 단위이며 SDK 내부 재시도를 개별 공급자 요청으로 펼치지 않는다. 원장 `caller_ref`는 선택적인 내부 참조다. 비용·실패율 집계는 대화나 메시지와의 조인 없이 호출 단위로 계산한다. 호출 행 보존 기간을 지난 기능·모델별 세부 내역은 월 전체 카운터에서 복원할 수 없다. 사용량 결과와 비용의 상세 분류는 [계량 계약](bootstrap-conventions.md#ai-claude-api-를-쓰는-서비스만)과 [Provider 원장 규칙](ai-provider-guide.md#운영-단가와-원장-provider-식별)을 따른다.
