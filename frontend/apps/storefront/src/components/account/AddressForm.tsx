@@ -1,7 +1,7 @@
 'use client';
 
 import { Button, Checkbox, FieldError, TextField, cx } from '@cf/ui';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useDictionary } from '@/components/i18n/LocaleProvider';
 import {
   DOMESTIC_COUNTRY,
@@ -49,6 +49,7 @@ export function AddressForm({
   const [errors, setErrors] = useState<AddressErrors>(NO_ADDRESS_ERRORS);
   const [saving, setSaving] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
+  const postcodeRequest = useRef(0);
   const countryId = useId();
   const countryErrorId = `${countryId}-error`;
   const phoneNoteId = useId();
@@ -63,6 +64,18 @@ export function AddressForm({
 
   const update = (patch: Partial<AddressDraft>) =>
     setDraft((current) => ({ ...current, ...patch }));
+  const changeCountry = (countryCode: string) => {
+    update({ countryCode });
+    setErrors((current) => ({
+      ...current,
+      countryCode: [],
+      recipientPhone: [],
+      postalCode: [],
+      city: [],
+    }));
+    postcodeRequest.current += 1;
+    setSearchFailed(false);
+  };
   const text = (field: keyof Omit<AddressDraft, 'isDefault'>) => ({
     name: field,
     value: draft[field],
@@ -71,12 +84,14 @@ export function AddressForm({
       update({ [field]: stripRejectedCharacters(event.currentTarget.value) }),
     errors: errors[field],
     required: required.has(field),
+    disabled: saving,
   });
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (saving) return;
     setSaving(true);
+    postcodeRequest.current += 1;
     setErrors(NO_ADDRESS_ERRORS);
     const result = await onSave(draft);
     // 성공하면 호출자가 이 폼을 내린다
@@ -87,10 +102,14 @@ export function AddressForm({
   };
 
   const search = () => {
+    const request = ++postcodeRequest.current;
     setSearchFailed(false);
-    openPostcode(({ postalCode, address }) => update({ postalCode, addressLine1: address })).catch(
-      () => setSearchFailed(true),
-    );
+    // 국가를 바꾸거나 다시 검색하면 이전 검색 결과를 현재 주소에 적용하지 않는다.
+    openPostcode(({ postalCode, address }) => {
+      if (request === postcodeRequest.current) update({ postalCode, addressLine1: address });
+    }).catch(() => {
+      if (request === postcodeRequest.current) setSearchFailed(true);
+    });
   };
 
   return (
@@ -135,7 +154,8 @@ export function AddressForm({
           name="countryCode"
           autoComplete="country"
           value={draft.countryCode}
-          onChange={(event) => update({ countryCode: event.currentTarget.value })}
+          onChange={(event) => changeCountry(event.currentTarget.value)}
+          disabled={saving}
           aria-invalid={countryInvalid || undefined}
           aria-describedby={countryInvalid ? countryErrorId : undefined}
           className={cx(
@@ -166,6 +186,7 @@ export function AddressForm({
           <Button
             variant="secondary"
             onClick={search}
+            disabled={saving}
             className={cx('h-10 shrink-0 px-4', errors.postalCode.length > 0 && 'mb-7')}
           >
             {t.search}
@@ -213,6 +234,7 @@ export function AddressForm({
           <Checkbox
             label={t.makeDefault}
             checked={draft.isDefault}
+            disabled={saving}
             onChange={(event) => update({ isDefault: event.currentTarget.checked })}
           />
         ))}

@@ -101,17 +101,17 @@ export function AddressBook({ shippableCountries }: { shippableCountries: readon
       return true;
     }
     if (isStaleAddress(cause)) {
+      await load();
       setEditing(null);
       setRemoving(null);
-      await load();
       setNotice(t.stale);
       return true;
     }
     // 결과를 모른다(502 · 504 · 연결 끊김) — 서버에 반영됐을 수 있다. 다시 저장하면 주소가 하나 더 생기므로(멱등 키 없음) 목록을 읽어 보인다
     if (isUnknownOutcome(cause)) {
+      await load();
       setEditing(null);
       setRemoving(null);
-      await load();
       setNotice(t.unknownOutcome);
       return true;
     }
@@ -133,8 +133,9 @@ export function AddressBook({ shippableCountries }: { shippableCountries: readon
     } catch (cause) {
       return (await handled(cause)) ? null : addressErrors(cause, dict);
     }
-    setEditing(null);
+    // 최신 목록이 준비되기 전에 이전 주소를 다시 편집할 수 없게 한다.
     await load();
+    setEditing(null);
     setNotice(target.kind === 'add' ? t.added : t.updated);
     return null;
   };
