@@ -103,6 +103,8 @@ git -C <결과-워크트리> diff --cached
 
 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_rehearsal.py'`로 격리 Git·SQLite에서 한 슬롯의 종단 흐름을 실행한다. 고정 GitHub 응답으로 같은 PR HEAD의 CI 실패 후 성공을 관측한다. 새 감독이 Cloud 세션 ID와 응답 불명 상태를 인수한 뒤 완료 기록을 확인하면, 검토한 diff를 별도 detached 워크트리에 스테이징하고 재실행을 확인한다. 소스 HEAD, 기존 Local 수신 기록, 중복 인계 차단 및 결과 검토를 위한 명시적 Local 배정을 함께 검증한다. 테스트에서 쓰는 저장소·장부·GitHub 응답은 fixture다.
 
+리허설은 `git diff --check`를 실제로 실행해 명령과 종료 코드를 얻는다. 같은 배정 키·기준 SHA·게시 HEAD·diff SHA-256을 담은 합성 Cloud 인계 보고를 감독 inbox에서 확인하고, Local 검토 배정에 원문과 Cloud 작업 식별자가 보존되는지 대조한다. 파일에서 증거 JSON과 diff를 읽는 가져오기 진입점은 다른 성공 배정 키, 다른 기준 SHA, 검토한 JSON의 해시와 다른 diff 바이트를 각각 거절하며 결과 워크트리와 장부를 보존한다. 일치하는 입력의 스테이징 트리는 합성 게시 HEAD의 트리와 같다. 실제 Cloud 검증 명령과 실행 결과의 근거는 감독이 같은 세션과 PR에서 확인하고 Local 검토에 전달한다.
+
 ## 운영 슬롯 확장 기준
 
 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_scale.py'`로 Cloud 슬롯 2·4·6개와 별도 Local 배정을 격리 장부에서 검증한다. 한 슬롯의 PR 상세·댓글 조회가 실패해도 나머지 슬롯의 CI와 인계가 남고, 감독 인수 후 누락한 관측만 수집하며 완료된 슬롯만 Local 검토로 전환하는지 확인한다. 이 리허설은 GitHub 응답을 고정한다.
