@@ -10,19 +10,28 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.Repository;
 
-public interface AiUsageDailyCostReadRepository extends Repository<AiUsageCallEntity, Long> {
+public interface AiUsageCostReadRepository extends Repository<AiUsageCallEntity, Long> {
 
-    @QueryHints(@QueryHint(name = HibernateHints.HINT_FETCH_SIZE, value = "512"))
-    @Query("""
+    String COST_ROWS = """
         select c.calledAt as calledAt, c.settledAt as settledAt, c.status as status, c.provider as provider,
                c.model as model, c.requestedModel as requestedModel, c.costCurrency as costCurrency,
                c.estimateCostMicros as estimateCostMicros, c.costMicros as costMicros,
                c.inputTokens as inputTokens, c.outputTokens as outputTokens,
                c.cacheCreationInputTokens as cacheCreationInputTokens, c.cacheReadInputTokens as cacheReadInputTokens
           from AiUsageCallEntity c
+        """;
+
+    @QueryHints(@QueryHint(name = HibernateHints.HINT_FETCH_SIZE, value = "512"))
+    @Query(COST_ROWS + """
          where c.calledAt >= :from and c.calledAt < :to and c.feature = :feature and c.ownerService = :ownerService
         """)
-    Stream<CostRow> streamCostRows(Instant from, Instant to, String feature, String ownerService);
+    Stream<CostRow> streamDailyCostRows(Instant from, Instant to, String feature, String ownerService);
+
+    @QueryHints(@QueryHint(name = HibernateHints.HINT_FETCH_SIZE, value = "512"))
+    @Query(COST_ROWS + """
+         where c.period = :period and c.calledAt < :cutoff and c.feature = :feature and c.ownerService = :ownerService
+        """)
+    Stream<CostRow> streamMonthlyCostRows(String period, Instant cutoff, String feature, String ownerService);
 
     interface CostRow {
         Instant getCalledAt();
