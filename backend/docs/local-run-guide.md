@@ -123,7 +123,12 @@ docker compose -f docker-compose-local.yml down -v        # 데이터까지 삭�
   - job 마다 `./gradlew <그룹 모듈>:check --continue --no-build-cache` 로 돌아 한 모듈의 실패가 같은 그룹의 다른 모듈 결과를 가리지 않는다.
   - CI 의 `product-service` 테스트만 JVM fork 2개로 실행한다. 그 외 모듈과 로컬은 기본값인 fork 1개를 쓴다. 테스트 결과는 기존처럼 모듈별 실행 건수로 확인한다.
   - 그룹 결과는 `check` job 이 모은다.
-  - Gradle 홈(의존성 · wrapper)은 캐시하지만 빌드 캐시(`caches/build-cache-1`)는 담지 않는다. 캐시는 develop push 실행만 쓰고 PR 은 읽기만 한다.
+  - Gradle 홈(의존성 · wrapper)은 캐시하지만 빌드 캐시(`caches/build-cache-1`)는 담지 않는다. 캐시는 develop push 실행만 쓰고 PR은 읽기만 한다.
+  - 설정 캐시는 GitHub Actions secret `GRADLE_ENCRYPTION_KEY`가 있는 실행에서 켠다. 저장소 관리자가 base64 AES 키를 등록하면
+    [setup-gradle v4](https://github.com/gradle/actions/blob/v4/docs/setup-gradle.md#saving-configuration-cache-data)가 설정 캐시를 암호화해 저장·복원한다.
+    키가 없는 실행과 외부 포크 PR은 기본 빌드 경로를 사용한다.
+  - 첫 develop 실행은 설정 캐시를 저장한다. 이후 같은 입력의 PR 그룹에서 `Reusing configuration cache`와 테스트 실행 건수 표를 확인한다.
+    전후 비교에는 같은 그룹과 비슷한 변경 범위를 사용한다. `--no-build-cache`와 테스트 집계·건너뜀 검증은 설정 캐시 사용 여부와 관계없이 적용한다.
 - **PR 은 바꾼 모듈과 그 모듈에 의존하는 모듈만 돌린다**(#179). develop push 는 전 모듈이다. plan job 요약에 고른 모듈과 이유가 남는다.
   - 문서(`backend/docs/**` · `backend/*.md`) · 로컬 인프라(`.env.example` · `docker-compose-local.yml` · `docker/**`)만 바꾼 PR 은 backend-ci 가 아예 뜨지 않는다(#194).
     예외로 `docs/api-design-guide.md` 는 api-gateway 테스트가 오류 코드 표를 대조하므로 바꾸면 rest 그룹(api-gateway)이 돈다.

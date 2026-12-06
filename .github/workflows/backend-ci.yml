@@ -120,6 +120,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/develop' }}
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
           gradle-home-cache-excludes: |
             caches/build-cache-1
           add-job-summary: on-failure
@@ -131,7 +132,12 @@ jobs:
         id: gradle
         env:
           GRADLE_TASKS: ${{ matrix.tasks }}
-        run: ./gradlew $GRADLE_TASKS --continue --no-build-cache --stacktrace
+        run: |
+          config_cache_args=()
+          if [[ -n "${GRADLE_ENCRYPTION_KEY:-}" ]]; then
+            config_cache_args+=(--configuration-cache)
+          fi
+          ./gradlew $GRADLE_TASKS --continue --no-build-cache --stacktrace "${config_cache_args[@]}"
 
       # **초록불이 거짓인지 확인한다.** 통과했는데 실행 건수가 0 이면 여기서 떨어뜨린다 — 그룹 합계뿐 아니라
       # 테스트가 있어야 하는 모듈(실행 모듈 전부 + src/test/java 가 있는 모듈)마다 센다. 로직은 스크립트에 있다(로컬에서도 돌릴 수 있게).
