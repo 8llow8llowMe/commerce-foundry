@@ -20,6 +20,7 @@ public class ProductAdminAuditProcessor {
     static final String PRODUCT = "product";
     static final String PRODUCT_IMAGE_UPLOAD = "product-image-upload";
     static final String DISPLAY_SECTION = "display-section";
+    static final String PAGE_DOCUMENT = "page-document";
     static final String LOOK = "look";
     /** 재고 알림 정책 감사({@code StockAlertAuditProcessor})와 같은 대상 이름이다. */
     static final String SKU = "sku";
@@ -227,6 +228,15 @@ public class ProductAdminAuditProcessor {
     /** 기존 상품 적용 (#797). 대상은 초안이다 — 대상 상품 아이디 · 검토 값 · 요청 hash 는 싣지 않는다(정본은 초안의 적용 기록) */
     public void productDraftAppliedToProduct(long actorMemberId, long draftId, boolean succeeded) {
         write(ProductAdminAuditAction.PRODUCT_DRAFT_APPLY_TO_PRODUCT, actorMemberId, AdminAuditLog.target(PRODUCT_DRAFT, draftId), succeeded);
+    }
+
+    public void pageDocumentCreated(long actorMemberId, Long pageId, boolean succeeded) {
+        write(ProductAdminAuditAction.PAGE_DOCUMENT_CREATE, actorMemberId,
+            pageId == null ? null : AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
+    }
+
+    public void pageDocumentSaved(long actorMemberId, long pageId, boolean succeeded) {
+        write(ProductAdminAuditAction.PAGE_DOCUMENT_SAVE, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
     }
 
     private static void write(ProductAdminAuditAction action, long actorMemberId, String target, boolean succeeded) {

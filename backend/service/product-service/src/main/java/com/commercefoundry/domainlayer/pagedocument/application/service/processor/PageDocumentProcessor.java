@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.pagedocument.application.service.processor;
 
+import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDocumentRepositoryPort;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
@@ -33,6 +34,25 @@ public class PageDocumentProcessor {
     public PageVersion append(PageSlug slug, int expectedVersion, PageDraft draft, long authoredBy) {
         Page page = repository.findBySlugForUpdate(slug)
             .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+        return append(page, expectedVersion, draft, authoredBy);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PageDocumentDraftInfo append(long pageId, int expectedVersion, PageDraft draft, long authoredBy) {
+        Page page = repository.findByIdForUpdate(pageId)
+            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+        return new PageDocumentDraftInfo(page.slug().value(), append(page, expectedVersion, draft, authoredBy));
+    }
+
+    public PageDocumentDraftInfo latest(long pageId) {
+        Page page = repository.findById(pageId)
+            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+        var version = repository.findVersion(page.id(), page.latestVersion())
+            .orElseThrow(() -> new IllegalStateException("최신 페이지 문서 버전이 없습니다."));
+        return new PageDocumentDraftInfo(page.slug().value(), version);
+    }
+
+    private PageVersion append(Page page, int expectedVersion, PageDraft draft, long authoredBy) {
         Page next = page.append(expectedVersion);
         repository.updateLatestVersion(next);
         return insertVersion(next, draft, authoredBy);

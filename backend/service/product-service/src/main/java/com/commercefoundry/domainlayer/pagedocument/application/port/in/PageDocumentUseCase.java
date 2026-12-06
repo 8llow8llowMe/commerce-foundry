@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.pagedocument.application.port.in;
 
+import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import java.util.Optional;
 
@@ -8,6 +9,10 @@ public interface PageDocumentUseCase {
     PageVersion create(String slug, String title, String documentJson, long authoredBy);
 
     PageVersion append(String slug, int expectedVersion, String title, String documentJson, long authoredBy);
+
+    PageDocumentDraftInfo append(long pageId, int expectedVersion, String title, String documentJson, long authoredBy);
+
+    PageDocumentDraftInfo latest(long pageId);
 
     Optional<PageVersion> findVersion(String slug, int version);
 }

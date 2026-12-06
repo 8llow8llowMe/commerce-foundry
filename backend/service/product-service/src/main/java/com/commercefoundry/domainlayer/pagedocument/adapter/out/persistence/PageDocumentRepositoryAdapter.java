@@ -13,6 +13,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceException;
 import java.util.Optional;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Repository;
@@ -38,15 +39,28 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
 
     @Override
     public Optional<Page> findBySlugForUpdate(PageSlug slug) {
-        Optional<PageDocumentEntity> locked;
+        return lock(() -> pages.findLockedBySlug(slug.value()));
+    }
+
+    @Override
+    public Optional<Page> findByIdForUpdate(long pageId) {
+        return lock(() -> pages.findLockedById(pageId));
+    }
+
+    @Override
+    public Optional<Page> findById(long pageId) {
+        return pages.findById(pageId).map(PageDocumentEntity::toDomain);
+    }
+
+    private Optional<Page> lock(Supplier<Optional<PageDocumentEntity>> query) {
         try {
-            locked = pages.findLockedBySlug(slug.value());
+            var locked = query.get();
+            // 이미 읽은 관리 엔티티도 잠금을 얻은 뒤 DB의 현재 버전으로 다시 읽는다.
+            locked.ifPresent(entity -> entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE));
+            return locked.map(PageDocumentEntity::toDomain);
         } catch (PessimisticLockingFailureException exception) {
             throw new PageDocumentException(PageDocumentException.Reason.VERSION_CONFLICT);
         }
-        // 이미 읽은 관리 엔티티도 잠금을 얻은 뒤 DB의 현재 버전으로 다시 읽는다.
-        locked.ifPresent(entity -> entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE));
-        return locked.map(PageDocumentEntity::toDomain);
     }
 
     @Override
@@ -65,7 +79,13 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
     @Override
     public Optional<PageVersion> findVersion(PageSlug slug, int version) {
         return pages.findBySlug(slug.value()).map(PageDocumentEntity::toDomain)
-            .map(page -> entityManager.find(PageDocumentVersionEntity.class, new PageDocumentVersionEntity.Key(page.id(), version)))
+            .flatMap(page -> findVersion(page.id(), version));
+    }
+
+    @Override
+    public Optional<PageVersion> findVersion(long pageId, int version) {
+        var key = new PageDocumentVersionEntity.Key(pageId, version);
+        return Optional.ofNullable(entityManager.find(PageDocumentVersionEntity.class, key))
             .map(PageDocumentVersionEntity::toDomain);
     }
 }

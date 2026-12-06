@@ -14,4 +14,8 @@ public interface PageDocumentRepository extends JpaRepository<PageDocumentEntity
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "0"))
     Optional<PageDocumentEntity> findLockedBySlug(String slug);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "0"))
+    Optional<PageDocumentEntity> findLockedById(long id);
 }

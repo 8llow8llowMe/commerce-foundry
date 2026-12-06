@@ -1,8 +1,24 @@
 # 페이지 빌더 문서 기반 (#74)
 
 product-service의 `pagedocument`가 페이지 slug와 불변 문서 버전을 소유한다. 메인 전시(#63)는 기존 섹션을 사용한다.
-이 기반 단계에서 페이지 문서는 서비스 내부 초안으로만 다룬다. 게시 상태·시각, 공개/어드민 HTTP, 인가·감사, 게시·복원은 후속이다.
+페이지 문서는 관리자 초안 조회·생성·저장으로 다룬다. 게시 상태·시각, 고객 API, 게시·복원은 후속이다.
 운영 피드백 후 빌더(#75)와 공개 경로·블록 추가를 함께 결정한다.
+
+## 관리자 초안 API
+
+product-service에서 아래 계약을 제공한다. 콘솔에서 사용하려면 Gateway의 `/api/v1/admin/pages/**` 경로 등록, 쓰기 호출 제한 및 본문 크기 상한 연결이 필요하다.
+
+| HTTP | 요청 | 응답 | 권한 |
+|---|---|---|---|
+| `POST /api/v1/admin/pages` | `slug`, `title`, `documentJson` | 201, 생성한 버전 1. `Location`은 단건 초안 경로 | `CATALOG_MANAGE` |
+| `GET /api/v1/admin/pages/{pageId}` | 양수 페이지 ID | 200, 최신 초안 버전 | `CATALOG_READ`와 `CATALOG_MANAGE` |
+| `PUT /api/v1/admin/pages/{pageId}` | `expectedVersion`, `title`, `documentJson` | 200, 새 버전 | `CATALOG_MANAGE` |
+
+- 공통 `Response` 봉투의 `dataBody`에 문자열 `pageId`·`authoredBy`, 고정 `slug`, `version`, `title`, `schemaVersion`, `documentJson`, UTC `createdAt`을 담는다. 성공 응답은 `no-store`다.
+- `documentJson`은 JSON 문서가 들어 있는 문자열이다. 원문을 그대로 검증해 UTF-8 바이트 수와 중복 키를 판정한다. `expectedVersion`은 직전 조회나 저장 응답의 양의 정수 `version`이다.
+- 익명은 401이고, 형식에 맞는 요청에서 필요한 권한이 없으면 403이다. 인증 후에는 MVC 바인딩 오류가 메서드 인가보다 먼저 400으로 반환될 수 있다. 미게시 문서의 조회·생성·저장은 이 권한을 가진 관리자와 소유자에게만 허용한다. 저장 작성자는 인증 토큰에서 가져온다.
+- 없는 페이지는 404 `PAGE_DOCUMENT_001`, 중복 slug는 409 `PAGE_DOCUMENT_020`, 버전 불일치와 잠금 경합은 409 `PAGE_DOCUMENT_021`이다. 충돌 시 최신 초안을 다시 조회한다.
+- 400 입력 오류는 `PAGE_DOCUMENT_101`~`110` 또는 형식 오류의 상품 서비스 공통 봉투 코드로 반환한다. 감사는 생성·저장 행위, 작업자와 페이지 ID, 결과를 기록한다.
 
 ## 초안과 버전
 
