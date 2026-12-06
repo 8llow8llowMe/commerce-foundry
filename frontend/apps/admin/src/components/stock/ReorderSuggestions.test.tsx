@@ -10,6 +10,11 @@ import {
   type ReorderSuggestion,
   type ReorderSuggestionList,
 } from '@/lib/stock/reorder';
+import {
+  REORDER_EXPLANATION_PATH,
+  REORDER_EXPLANATION_SESSION_CHANGED,
+  reorderExplanationOperator,
+} from '@/lib/stock/reorder-explanation';
 import { ReorderSuggestions } from './ReorderSuggestions';
 
 const { apiFetch, router } = vi.hoisted(() => ({
@@ -28,6 +33,7 @@ const baseQuery: ReorderQuery = { status: null, page: 0 };
 const optionName = '색상: 군청(은퇴) · 알 수 없는 옵션';
 const unavailable = '옵션 이름을 확인할 수 없습니다';
 const explanationGeneratedAt = '2026-11-29T10:05:00Z';
+const operatorId = '229101';
 
 function deferredList() {
   let resolve!: (list: ReorderSuggestionList) => void;
@@ -79,6 +85,10 @@ function list(contents: ReorderSuggestion[], page = 0): ReorderSuggestionList {
   };
 }
 
+function accepted(jobId: unknown = '9223372036854775807', status = 202) {
+  return Response.json({ dataHeader: { success: true }, dataBody: { jobId } }, { status });
+}
+
 describe('재주문 추천 목록 조회', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -97,12 +107,221 @@ describe('재주문 추천 목록 조회', () => {
     vi.unstubAllGlobals();
   });
 
-  const render = (query = baseQuery) =>
-    act(async () => root.render(<ReorderSuggestions query={query} canManage={false} />));
+  const render = (query = baseQuery, actor: string | null = null) =>
+    act(async () =>
+      root.render(
+        <ReorderSuggestions
+          key={actor}
+          query={query}
+          canManage={false}
+          explanationOperatorId={actor}
+        />,
+      ),
+    );
   const refresh = () =>
     act(async () => {
       [...container.querySelectorAll('button')].find((b) => b.textContent === '새로 고침')!.click();
     });
+
+  const actions = () =>
+    container.querySelectorAll<HTMLButtonElement>('button[aria-label$="AI 설명 요청"]');
+  const receipts = () => container.querySelectorAll<HTMLAnchorElement>('a[href^="/jobs/"]');
+  const click = (index = 0) => act(async () => actions()[index]!.click());
+  const listOnce = (...rows: ReorderSuggestion[]) => apiFetch.mockResolvedValueOnce(list(rows));
+  const postOnce = async (response: Response | Promise<Response>) => {
+    const { apiFetch: realApiFetch } =
+      await vi.importActual<typeof import('@cf/api-client')>('@cf/api-client');
+    const fetch = vi.fn<typeof globalThis.fetch>().mockReturnValue(Promise.resolve(response));
+    vi.stubGlobal('fetch', fetch);
+    apiFetch.mockImplementationOnce(realApiFetch);
+    return fetch;
+  };
+
+  it.each([
+    ['ADMIN', operatorId, operatorId],
+    ['OWNER', operatorId, operatorId],
+    ['MANAGER', operatorId, null],
+    ['STAFF', operatorId, null],
+    [null, operatorId, null],
+    ['ADMIN', null, null],
+  ] as const)(
+    '확인된 양쪽 재고 권한과 세션 ID로만 행 액션을 노출한다 (%s)',
+    async (role, actor, expected) => {
+      const authorized = reorderExplanationOperator(role, actor);
+      expect(authorized).toBe(expected);
+      listOnce(row('1', '2', '합성 상품'), row('oops', '3', '잘못된 SKU'));
+      await render(baseQuery, authorized);
+      expect(actions().length).toBe(expected ? 1 : 0);
+      expect(apiFetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    [200, '952'],
+    [202, 952],
+    [202, '/jobs/952'],
+    [202, '9223372036854775808'],
+  ] as const)(
+    '잘못된 영수증 %i %s로 작업 링크를 만들거나 다시 전송하지 않는다',
+    async (status, jobId) => {
+      listOnce(row('1', '2', '합성 상품'));
+      await render(baseQuery, operatorId);
+      const fetch = await postOnce(accepted(jobId, status));
+      await click();
+
+      expect(receipts().length).toBe(0);
+      expect(actions()[0]?.disabled).toBe(true);
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        '요청 접수 여부를 확인할 수 없습니다.',
+      );
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('다른 행도 동시 요청을 막고 같은 계산 시각의 409 재조회에서는 앞서 접수한 작업을 유지한다', async () => {
+    const suggestions = [row('1', '2', '접수할 상품'), row('2', '3', '충돌할 상품')];
+    listOnce(...suggestions);
+    await render(baseQuery, operatorId);
+    let accept!: (response: Response) => void;
+    const firstPost = await postOnce(
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+    );
+    await act(async () => {
+      const [first, second] = actions();
+      first!.click();
+      first!.click();
+      second!.click();
+    });
+    expect(firstPost).toHaveBeenCalledOnce();
+    expect([...actions()].map((button) => button.disabled)).toEqual([true, true]);
+    await act(async () => accept(accepted('952')));
+    expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
+    expect(actions()[0]?.disabled).toBe(false);
+
+    apiFetch.mockRejectedValueOnce(new ApiError('conflict', 409, 'STOCK_REORDER_006', null));
+    const pending = deferredList();
+    apiFetch.mockReturnValueOnce(pending.promise);
+    await click();
+    expect(actions().length).toBe(0);
+    expect(receipts().length).toBe(0);
+    await act(async () => pending.resolve(list(suggestions)));
+    expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
+    expect(actions().length).toBe(0);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('최신 추천을 확인');
+    expect(apiFetch.mock.calls.map(([path]) => path)).toEqual([
+      `${endpoint}?page=0&size=20`,
+      REORDER_EXPLANATION_PATH,
+      REORDER_EXPLANATION_PATH,
+      `${endpoint}?page=0&size=20`,
+    ]);
+  });
+
+  it('409가 난 SKU는 필터에서 같은 계산 시각이 돌아와도 막고 새 시각에서 다시 요청할 수 있다', async () => {
+    const suggestions = [row('1', '2', '충돌할 상품'), row('2', '3', '다른 상품')];
+    listOnce(...suggestions);
+    await render(baseQuery, operatorId);
+    apiFetch.mockRejectedValueOnce(new ApiError('conflict', 409, 'STOCK_REORDER_006', null));
+    listOnce(...suggestions);
+    await click();
+    const filtered: ReorderQuery = { status: 'REORDER_NOW', page: 0 };
+    listOnce(...suggestions);
+    await render(filtered, operatorId);
+    expect(actions().length).toBe(1);
+    expect(actions()[0]?.getAttribute('aria-label')).toContain('다른 상품');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('최신 추천을 확인');
+
+    apiFetch.mockResolvedValueOnce({ ...list(suggestions), calculatedAt: '2026-11-29T11:00:00Z' });
+    await refresh();
+    expect(actions().length).toBe(2);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it.each(['filter', 'refresh', 'tab', 'operator'] as const)(
+    '%s 범위가 바뀌면 늦게 받은 종전 작업 영수증을 보여 주지 않는다',
+    async (scope) => {
+      let visibility: DocumentVisibilityState = 'visible';
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+      const suggestions = [row('1', '2', '합성 상품'), row('2', '3', '다른 상품')];
+      listOnce(...suggestions);
+      await render(baseQuery, operatorId);
+      await postOnce(accepted('952'));
+      await click();
+      expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
+
+      let resolve!: (response: Response) => void;
+      const late = new Promise<Response>((settle) => {
+        resolve = settle;
+      });
+      const fetch = await postOnce(late);
+      await click();
+      expect(actions()[0]?.disabled).toBe(true);
+
+      listOnce(...suggestions);
+      switch (scope) {
+        case 'filter':
+          await render({ status: 'REORDER_NOW', page: 0 }, operatorId);
+          break;
+        case 'refresh':
+          await refresh();
+          break;
+        case 'tab':
+          await act(async () => {
+            visibility = 'hidden';
+            document.dispatchEvent(new Event('visibilitychange'));
+          });
+          expect(actions().length).toBe(0);
+          expect(receipts().length).toBe(0);
+          await act(async () => {
+            visibility = 'visible';
+            document.dispatchEvent(new Event('visibilitychange'));
+          });
+          break;
+        case 'operator':
+          await render(baseQuery, '229102');
+          break;
+      }
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      await act(async () => resolve(accepted()));
+      expect(receipts().length).toBe(0);
+      expect([...actions()].map((button) => button.disabled)).toEqual([false, false]);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('쓰기에서 세션 변경을 확인하면 기존 설명과 다른 행의 영수증을 즉시 가린다', async () => {
+    const explanation = '이전 운영자가 받은 AI 설명';
+    const rows = [
+      row('1', '2', '합성 상품', { explanation, explanationGeneratedAt }),
+      row('3', '4', '다른 상품'),
+    ];
+    listOnce(...rows);
+    await render(baseQuery, operatorId);
+    await postOnce(accepted());
+    await click();
+    expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/9223372036854775807');
+    expect(container.textContent).toContain(explanation);
+
+    await postOnce(
+      Response.json(
+        { dataHeader: { success: false, resultCode: REORDER_EXPLANATION_SESSION_CHANGED } },
+        { status: 401 },
+      ),
+    );
+    const next = deferredList();
+    apiFetch.mockReturnValueOnce(next.promise);
+    await click();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      '현재 로그인 계정을 확인',
+    );
+    expect(container.textContent).not.toContain(explanation);
+    expect(receipts().length).toBe(0);
+    expect(actions().length).toBe(0);
+    await act(async () => next.resolve(list(rows)));
+    expect(container.textContent).not.toContain(explanation);
+    expect(actions().length).toBe(0);
+  });
 
   it('상품 여러 개의 옵션명을 목록 조회 한 번으로 서버 순서대로 표시한다', async () => {
     apiFetch.mockResolvedValueOnce(

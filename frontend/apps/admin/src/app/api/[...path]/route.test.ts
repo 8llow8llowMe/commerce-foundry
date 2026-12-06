@@ -14,6 +14,11 @@ import {
   SALES_REPORT_SESSION_CHANGED,
 } from '@/lib/sales-report/query';
 import {
+  REORDER_EXPLANATION_OPERATOR_HEADER,
+  REORDER_EXPLANATION_PATH,
+  REORDER_EXPLANATION_SESSION_CHANGED,
+} from '@/lib/stock/reorder-explanation';
+import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
 } from '@/lib/support/conversations';
@@ -379,5 +384,93 @@ describe('상품 CSV 사전 검증의 세션 일치 확인', () => {
     );
     expect((await POST(crossOrigin)).status).toBe(403);
     expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
+describe('재주문 추천 설명 요청의 세션 일치 확인', () => {
+  const body = JSON.stringify({ skuId: '229201', calculatedAt: '2026-12-02T05:25:00.654321Z' });
+
+  function request({
+    method = 'POST',
+    path = REORDER_EXPLANATION_PATH,
+    actor,
+    cookieId = '200',
+    origin = BASE,
+  }: {
+    method?: string;
+    path?: string;
+    actor?: string;
+    cookieId?: string | null;
+    origin?: string;
+  } = {}) {
+    const headers = new Headers({ Origin: origin });
+    if (cookieId) headers.set('Cookie', `cf_admin_at=${cookie(cookieId)}`);
+    if (actor !== undefined) headers.set(REORDER_EXPLANATION_OPERATOR_HEADER, actor);
+    if (method === 'POST') headers.set('Content-Type', 'application/json');
+    return new Request(BASE + path, {
+      method,
+      headers,
+      body: method === 'POST' ? body : undefined,
+    });
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream.mockReset().mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { actor: '100' },
+    { actor: undefined },
+    { actor: '200', cookieId: null },
+    { actor: '100', path: REORDER_EXPLANATION_PATH + '/' },
+    {
+      actor: '100',
+      path: REORDER_EXPLANATION_PATH.replace('explanations', 'expl%61nations') + ';p=1',
+    },
+    { path: REORDER_EXPLANATION_PATH.replace('/explanations', '//explanations') },
+  ])('운영자 정보가 현재 쿠키와 일치하지 않으면 설명 POST를 막는다 %j', async (init) => {
+    const { POST } = await import('./route');
+    const rejected = await POST(request(init));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('Cache-Control')).toBe('no-store');
+    expect(await rejected.json()).toMatchObject({
+      dataHeader: { resultCode: REORDER_EXPLANATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('같은 출처와 세션이면 본문과 쿠키의 Bearer만 중계한다', async () => {
+    const { POST } = await import('./route');
+    const receipt = { dataHeader: { success: true }, dataBody: { jobId: '952' } };
+    upstream.mockResolvedValueOnce(Response.json(receipt, { status: 202 }));
+    const response = await POST(request({ actor: '200' }));
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual(receipt);
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toContain(REORDER_EXPLANATION_PATH);
+    const forwarded = new Headers(init?.headers);
+    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('200')}`);
+    expect(forwarded.get('Content-Type')).toBe('application/json');
+    expect(forwarded.has('Cookie')).toBe(false);
+    expect(forwarded.has(REORDER_EXPLANATION_OPERATOR_HEADER)).toBe(false);
+    expect(new TextDecoder().decode(init?.body as ArrayBuffer)).toBe(body);
+  });
+
+  it('다른 출처는 같은 세션이어도 차단하며 기존 목록·작업 GET에는 헤더를 요구하지 않는다', async () => {
+    const { POST, GET } = await import('./route');
+    expect((await POST(request({ actor: '200', origin: 'https://other.example' }))).status).toBe(
+      403,
+    );
+    expect(upstream).not.toHaveBeenCalled();
+    for (const path of [
+      '/api/v1/admin/stocks/reorder-suggestions?page=0',
+      '/api/v1/admin/jobs/952',
+    ]) {
+      expect((await GET(request({ method: 'GET', path }))).status).toBe(200);
+    }
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 });

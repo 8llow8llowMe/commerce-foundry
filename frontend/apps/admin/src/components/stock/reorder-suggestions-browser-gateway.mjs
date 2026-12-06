@@ -4,19 +4,30 @@ import { createServer } from 'node:http';
 export const LOOPBACK = '127.0.0.1';
 export const PAGE_PATH = '/stocks/reorder-suggestions';
 export const LIST_TARGET = '/api/v1/admin/stocks/reorder-suggestions?page=0&size=20';
+export const EXPLANATION_TARGET = '/api/v1/admin/stocks/reorder-suggestions/explanations';
+export const EXPLANATION_OPERATOR_HEADER = 'x-cf-reorder-explanation-operator';
+export const OWNER_ID = '229103';
 export const SKU_ID = '229201';
 export const SETTING_TARGET = `/api/v1/admin/stocks/${SKU_ID}/reorder-setting`;
 export const ONBOARDING_PATH = '/api/v1/admin/onboarding/me';
 
-const claims = Buffer.from(JSON.stringify({ sub: '229101', role: 'ADMIN' })).toString('base64url');
-const token = `synthetic.${claims}.unsigned-fixture`;
+const operatorIds = { ADMIN: '229101', MANAGER: '229102', OWNER: OWNER_ID };
 
-export function adminCookie(origin) {
-  return { url: origin, name: 'cf_admin_at', value: token, httpOnly: true, sameSite: 'Lax' };
+export function adminCookie(origin, role = 'ADMIN') {
+  const claims = Buffer.from(JSON.stringify({ sub: operatorIds[role], role })).toString(
+    'base64url',
+  );
+  return {
+    url: origin,
+    name: 'cf_admin_at',
+    value: `synthetic.${claims}.unsigned-fixture`,
+    httpOnly: true,
+    sameSite: 'Lax',
+  };
 }
 
 const metadata = (code, name, description) => ({ code, name, description });
-const calculatedAt = '2026-12-02T05:25:00Z';
+export const CALCULATED_AT = '2026-12-02T05:25:00.654321Z';
 const recommendation = {
   skuId: SKU_ID,
   productId: '229301',
@@ -85,7 +96,7 @@ const missingLeadTime = {
 
 export function snapshot(contents = [recommendation, missingLeadTime]) {
   return {
-    calculatedAt,
+    calculatedAt: CALCULATED_AT,
     stale: false,
     salesWindowDays: 28,
     defaultLeadTimeDays: null,
@@ -131,7 +142,7 @@ export async function startReorderGateway() {
   let scenario;
   const server = createServer(async (req, res) => {
     const { method, url: target, headers } = req;
-    const authorized = headers.authorization === `Bearer ${token}`;
+    const authorized = scenario && headers.authorization === `Bearer ${scenario.token}`;
     if (method === 'GET' && target === ONBOARDING_PATH && authorized && !headers.cookie) {
       return respond(res, {
         dataBody: {
@@ -141,7 +152,7 @@ export async function startReorderGateway() {
               guideVersion: 1,
               status: { code: 'COMPLETED', name: '완료' },
               currentStep: null,
-              finishedAt: calculatedAt,
+              finishedAt: CALCULATED_AT,
             },
           ],
           tasks: [],
@@ -155,6 +166,7 @@ export async function startReorderGateway() {
       target,
       authorized,
       cookie: headers.cookie ?? null,
+      operator: headers[EXPLANATION_OPERATOR_HEADER] ?? null,
       contentType: headers['content-type'] ?? null,
       body: null,
     };
@@ -165,7 +177,7 @@ export async function startReorderGateway() {
     if (!authorized || request.cookie !== null) {
       return respond(res, { status: 401, code: 'SECURITY_001' });
     }
-    if (method === 'PUT') {
+    if (method === 'PUT' || method === 'POST') {
       try {
         req.setEncoding('utf8');
         let json = '';
@@ -175,6 +187,7 @@ export async function startReorderGateway() {
         return respond(res, { status: 400, code: 'COMMON_004' });
       }
     }
+    await step.hold;
     respond(res, step);
   });
 
@@ -183,8 +196,8 @@ export async function startReorderGateway() {
   await listening;
   return {
     origin: `http://${LOOPBACK}:${server.address().port}`,
-    use(steps) {
-      scenario = { steps, requests: [] };
+    use(steps, token) {
+      scenario = { steps, requests: [], token };
       return scenario.requests;
     },
     async close() {

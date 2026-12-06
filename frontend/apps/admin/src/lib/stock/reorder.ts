@@ -157,25 +157,28 @@ export function formatCalculatedAt(value: string): string | null {
 
 const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 
+function utcInstantDate(value: unknown): Date | null {
+  if (typeof value !== 'string' || !UTC_INSTANT.test(value)) return null;
+  const date = new Date(value);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value.slice(0, 19))
+    ? date
+    : null;
+}
+
+/** 검증에만 Date를 쓰고 등록 요청에는 서버 원문을 유지한다. */
+export function isReorderCalculatedAt(value: unknown): value is string {
+  return utcInstantDate(value) !== null;
+}
+
 /** 설명과 생성 시각이 모두 표시 가능한 경우만 그린다. */
 export function reorderExplanationOf({ explanation, explanationGeneratedAt }: ReorderSuggestion) {
-  if (
-    typeof explanation !== 'string' ||
-    explanation.trim() === '' ||
-    typeof explanationGeneratedAt !== 'string' ||
-    !UTC_INSTANT.test(explanationGeneratedAt)
-  ) {
-    return null;
-  }
-
-  const date = new Date(explanationGeneratedAt);
-  if (Number.isNaN(date.getTime())) return null;
-  const generatedAt = date.toISOString();
-  if (!generatedAt.startsWith(explanationGeneratedAt.slice(0, 19))) return null;
+  if (typeof explanation !== 'string' || explanation.trim() === '') return null;
+  const date = utcInstantDate(explanationGeneratedAt);
+  if (!date) return null;
 
   return {
     text: explanation,
-    generatedAt,
+    generatedAt: date.toISOString(),
     timeLabel: dateTime.format(date),
   };
 }
