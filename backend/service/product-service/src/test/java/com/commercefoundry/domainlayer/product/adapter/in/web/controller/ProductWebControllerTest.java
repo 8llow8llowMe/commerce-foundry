@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
+import com.commercefoundry.common.web.servlet.FallbackErrorAutoConfiguration;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CategoryPathItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderFieldItem;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.CustomOrderItem;
@@ -38,6 +39,8 @@ import com.commercefoundry.domainlayer.product.application.service.processor.Pro
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.domainlayer.product.domain.model.Sku;
+import com.commercefoundry.domainlayer.product.domain.model.SkuOptionKey;
 import com.commercefoundry.domainlayer.product.domain.model.Stock;
 import com.commercefoundry.domainlayer.product.support.ProductFixtures;
 import com.commercefoundry.global.properties.PriceSourceProperties;
@@ -50,6 +53,7 @@ import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
@@ -57,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -73,6 +78,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
  */
 @WebMvcTest(ProductWebController.class)
 @Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class})
+@ImportAutoConfiguration(FallbackErrorAutoConfiguration.class)
 class ProductWebControllerTest {
 
     @Autowired
@@ -99,17 +105,24 @@ class ProductWebControllerTest {
         var store = new StoreProperties(null);
         var product = new Product(1, 11, "저고리", "한국어 요약", "<p>설명</p>", SaleStatus.ON_SALE, true,
             Money.of(39_000, CurrencyCode.KRW), null, null, false, null, null, false, null, 0L, null, null, "Jacket", null, null);
+        var usdProduct = new Product(2, 11, "번역 없는 상품", null, null, SaleStatus.ON_SALE, true,
+            Money.of(1_237, CurrencyCode.USD), null, null, false, null, null, false, null, 0L, null, null, null, null, null);
         given(products.findVisibleById(1L)).willReturn(Optional.of(product));
+        given(products.findVisibleById(2L)).willReturn(Optional.of(usdProduct));
         given(products.searchVisible(any())).willReturn(new SliceImpl<>(List.of(
             new ProductListQueryResult(1, "저고리", 39_000, CurrencyCode.KRW, null, null, SaleStatus.ON_SALE, false, false, "Jacket"),
-            new ProductListQueryResult(2, "번역 없는 상품", 39_000, CurrencyCode.KRW, null, null, SaleStatus.ON_SALE, false, false, null)
+            new ProductListQueryResult(2, "번역 없는 상품", 1_237, CurrencyCode.USD, null, null, SaleStatus.ON_SALE, false, false, null)
         ), PageRequest.of(0, 20), false));
         given(skus.aggregateByProductIds(anyCollection())).willReturn(List.of(
             new SkuAggregateQueryResult(1, true, true, 0L, 0L, 3), new SkuAggregateQueryResult(2, true, true, 0L, 0L, 1)));
         given(skus.findAllByProductId(1)).willReturn(List.of(
             ProductFixtures.sku(10, 1, "", 0, SaleStatus.ON_SALE), ProductFixtures.sku(11, 1, "", 0, SaleStatus.ON_SALE),
             ProductFixtures.sku(12, 1, "", 0, SaleStatus.STOP_SELLING)));
-        given(stocks.findAllBySkuIds(anyCollection())).willReturn(List.of(new Stock(10, true, 5), new Stock(11, true, 0), new Stock(12, true, 5)));
+        given(skus.findAllByProductId(2)).willReturn(List.of(
+            new Sku(20, 2, SkuOptionKey.fromStored(""), Money.of(0, CurrencyCode.USD), SaleStatus.ON_SALE, null, null)));
+        given(stocks.findAllBySkuIds(List.of(10L, 11L, 12L)))
+            .willReturn(List.of(new Stock(10, true, 5), new Stock(11, true, 0), new Stock(12, true, 5)));
+        given(stocks.findAllBySkuIds(List.of(20L))).willReturn(List.of(new Stock(20, true, 5)));
         var facade = new ProductWebFacade(mock(CategoryProcessor.class), new ProductListProcessor(products, skus, images, store),
             new ProductDetailProcessor(products, options, skus, stocks, images, fields, store,
                 mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null),
@@ -118,17 +131,21 @@ class ProductWebControllerTest {
         given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20))
             .willAnswer(invocation -> facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20));
         given(productWebUseCase.getProduct(1L)).willAnswer(invocation -> facade.getProduct(1));
+        given(productWebUseCase.getProduct(2L)).willAnswer(invocation -> facade.getProduct(2));
 
         for (String language : new String[]{"en-US", null, "en-GB", "fr", "ko", "", null}) {
             boolean english = language != null && language.startsWith("en");
             var listRequest = mvc.get().uri("/api/v1/products");
             var detailRequest = mvc.get().uri("/api/v1/products/1");
+            var usdDetailRequest = mvc.get().uri("/api/v1/products/2");
             if (language != null) {
                 listRequest.header("Accept-Language", language);
                 detailRequest.header("Accept-Language", language);
+                usdDetailRequest.header("Accept-Language", language);
             }
             var list = listRequest.exchange();
             var detail = detailRequest.exchange();
+            var usdDetail = usdDetailRequest.exchange();
             assertThat(list).hasStatusOk();
             assertThat(detail).hasStatusOk();
             assertThat(detail).bodyJson().extractingPath("$.dataBody.optionGroups[0].name").isEqualTo(english ? "Color" : "group-ko");
@@ -164,9 +181,22 @@ class ProductWebControllerTest {
             assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[2].saleStatus.description")
                 .isEqualTo(english ? "This item is no longer sold." : "판매가 종료된 상품입니다.");
             assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[1].saleStatus").asMap().containsOnlyKeys("code", "name", "description");
-            assertThat(list).bodyJson().extractingPath("$.dataBody.contents[0].salePrice.amount").isEqualTo(39_000);
-            assertThat(detail).bodyJson().extractingPath("$.dataBody.salePrice.amount").isEqualTo(39_000);
-            assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[1].salePrice.currency").isEqualTo("KRW");
+            var krw = Map.of("amount", 39_000, "currency", "KRW");
+            assertThat(list).bodyJson().extractingPath("$.dataBody.contents[0].salePrice").isEqualTo(krw);
+            assertThat(detail).bodyJson().extractingPath("$.dataBody.salePrice").isEqualTo(krw);
+            assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[1].salePrice").isEqualTo(krw);
+
+            var usd = Map.of("amount", 1_237, "currency", "USD");
+            assertThat(usdDetail).hasStatusOk();
+            assertThat(usdDetail.getResponse().getHeader("Vary")).contains("Accept-Language");
+            assertThat(usdDetail).bodyJson().extractingPath("$.dataBody.name").isEqualTo("번역 없는 상품");
+            assertThat(usdDetail).bodyJson().extractingPath("$.dataBody.saleStatus.name").isEqualTo(english ? "Available" : "판매중");
+            assertThat(list).bodyJson().extractingPath("$.dataBody.contents[1].productId").isEqualTo("2");
+            assertThat(list).bodyJson().extractingPath("$.dataBody.contents[1].salePrice").isEqualTo(usd);
+            assertThat(usdDetail).bodyJson().extractingPath("$.dataBody.productId").isEqualTo("2");
+            assertThat(usdDetail).bodyJson().extractingPath("$.dataBody.salePrice").isEqualTo(usd);
+            assertThat(usdDetail).bodyJson().extractingPath("$.dataBody.skus[0].skuId").isEqualTo("20");
+            assertThat(usdDetail).bodyJson().extractingPath("$.dataBody.skus[0].salePrice").isEqualTo(usd);
         }
     }
 
@@ -386,6 +416,23 @@ class ProductWebControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(false);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("PRODUCT_001");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo("존재하지 않는 상품입니다.");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors").isNull();
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+    }
+
+    @Test
+    @DisplayName("기준통화 가격행 누락으로 상세 유스케이스가 실패하면 공개 HTTP는 500 · COMMON_000 봉투를 반환한다")
+    void detailPriceSourceFailureUsesTheCommonErrorEnvelope() {
+        // 가격행 누락에서 예외가 발생하는 경로는 PriceSourceSnapshotIntegrationTest가 검증한다.
+        given(productWebUseCase.getProduct(7301L)).willThrow(new IllegalStateException("synthetic price source failure"));
+
+        MvcTestResult result = mvc.get().uri("/api/v1/products/7301").header("Accept-Language", "en-US").exchange();
+
+        assertThat(result).hasStatus(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(false);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("COMMON_000");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage")
+            .isEqualTo("일시적인 오류가 발생했습니다. 잠시 후 다시 시도해주세요.");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors").isNull();
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
     }
