@@ -1,10 +1,6 @@
 package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.mediaupload.adapter.out.storage.MediaStorageAdapter;
 import com.commercefoundry.domainlayer.mediaupload.domain.model.MediaFormat;
@@ -14,6 +10,7 @@ import com.commercefoundry.storage.client.ObjectStorageClient;
 import com.commercefoundry.storage.client.ObjectStorageClients;
 import com.commercefoundry.storage.properties.StorageProperties;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.LoopbackTcpRelay;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -32,6 +29,8 @@ import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
+import software.amazon.awssdk.services.s3.model.ObjectVersion;
 
 /** Actual signed PUT and anonymous products/media GET for image (#508) and MP4 (#796). Magic fixtures are not fully decodable media. */
 @Testcontainers
@@ -64,7 +63,12 @@ class MediaStorageRoundTripTest {
     }
 
     private static void roundTrip(String bucket, MediaUploadKey key, byte[] bytes) throws Exception {
-        String endpoint = "http://" + MINIO.getHost() + ":" + MINIO.getMappedPort(9000);
+        try (var relay = new LoopbackTcpRelay(MINIO.getHost(), MINIO.getMappedPort(9000))) {
+            roundTripAgainst(relay.endpoint(), bucket, key, bytes);
+        }
+    }
+
+    private static void roundTripAgainst(String endpoint, String bucket, MediaUploadKey key, byte[] bytes) throws Exception {
         String publicBase = endpoint + "/" + bucket;
         var properties = new StorageProperties(true, endpoint, "us-east-1", bucket, ACCESS, SECRET, publicBase, true,
             Duration.ofMinutes(5), Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofSeconds(60));
@@ -75,12 +79,13 @@ class MediaStorageRoundTripTest {
             .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED).build();
             HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             inspector.createBucket(request -> request.bucket(bucket));
+            inspector.putBucketVersioning(request -> request.bucket(bucket)
+                .versioningConfiguration(configuration -> configuration.status(BucketVersioningStatus.ENABLED)));
             inspector.putBucketPolicy(request -> request.bucket(bucket).policy("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},
                 "Action":["s3:GetObject"],"Resource":["arn:aws:s3:::%s/products/*"]}]}
                 """.formatted(bucket)));
-            ObjectStorageClient storage = spy(real);
-            var adapter = new MediaStorageAdapter(storage, MediaUrlPolicy.of(publicBase));
+            var adapter = new MediaStorageAdapter(real, MediaUrlPolicy.of(publicBase));
             var ticket = adapter.issue(7, key, bytes.length);
             var put = HttpRequest.newBuilder(URI.create(ticket.uploadUrl())).timeout(Duration.ofSeconds(30))
                 .method(ticket.method(), HttpRequest.BodyPublishers.ofByteArray(bytes));
@@ -99,8 +104,12 @@ class MediaStorageRoundTripTest {
             var sourceGet = HttpRequest.newBuilder(URI.create(publicBase + "/" + key.sourceKey(7)))
                 .timeout(Duration.ofSeconds(30)).GET().build();
             assertThat(http.send(sourceGet, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
-            assertThat(storage.head(key.sourceKey(7))).isPresent();
-            verify(storage, never()).delete(anyString());
+            String sourceKey = key.sourceKey(7);
+            assertThat(real.head(sourceKey)).isPresent();
+            // 객체의 삭제 마커와 버전 이력을 실제 MinIO에서 확인한다.
+            var sourceHistory = inspector.listObjectVersions(request -> request.bucket(bucket).prefix(sourceKey));
+            assertThat(sourceHistory.versions()).extracting(ObjectVersion::key).containsExactly(sourceKey);
+            assertThat(sourceHistory.deleteMarkers()).isEmpty();
         } finally {
             if (real instanceof AutoCloseable closeable) {
                 closeable.close();
