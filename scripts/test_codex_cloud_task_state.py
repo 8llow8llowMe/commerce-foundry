@@ -34,6 +34,34 @@ class CloudTaskLedgerTests(unittest.TestCase):
     def ledger(self):
         return CloudTaskLedger(self.team, self.supervisor)
 
+    def test_interactive_launch_reservation_survives_restart_and_binds_distinct_id(self):
+        ledger = self.ledger()
+        params = {"branch": "feature/infra/42-cloud", "environment": "env-one"}
+        launched = ledger.reserve("cloud-a", 42, "S1", BASE, **params)
+        self.assertEqual(("UNKNOWN", None, None), (launched["state"], launched["task_id"], launched["thread_id"]))
+        self.assertIsNone(launched["observed_at"])
+        thread_id = str(uuid4())
+        with closing(Team(self.db_path)) as reopened:
+            restored = CloudTaskLedger(reopened, self.supervisor)
+            self.assertEqual([launched], restored.list())
+            with self.assertRaisesRegex(ValueError, "이미 기록한 시도"):
+                restored.reserve("cloud-a", 42, "S1", BASE, **params)
+            with self.assertRaisesRegex(ValueError, "활성"):
+                restored.reserve("cloud-b", 42, "S2", BASE, **params)
+            with self.assertRaisesRegex(ValueError, "활성"):
+                restored.reserve("cloud-b", 43, "S1", BASE, **params)
+            with self.assertRaisesRegex(ValueError, "--thread-id"):
+                restored.observe("cloud-a", "ACCEPTED", "task_wrong")
+            row = restored.observe("cloud-a", "ACCEPTED", thread_id=thread_id)
+            self.assertEqual((thread_id, None), (row["thread_id"], row["task_id"]))
+            restored.observe("cloud-a", "UNKNOWN")
+            with self.assertRaisesRegex(ValueError, "미생성이 확인"):
+                restored.release_unsubmitted("cloud-a", "evidence")
+            restored.observe("cloud-a", "SUCCEEDED")
+            restored.reserve("cloud-b", 42, "S1", BASE, **params)
+            with self.assertRaisesRegex(ValueError, "다른 시도에 저장"):
+                restored.observe("cloud-b", "ACCEPTED", thread_id=thread_id)
+
     def test_release_requires_unsubmitted_attempt_and_keeps_audit(self):
         ledger = CloudTaskLedger(self.team, self.supervisor)
         ledger.reserve("release-1", 61, "S1", BASE)

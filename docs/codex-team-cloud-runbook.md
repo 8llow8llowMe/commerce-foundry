@@ -9,10 +9,27 @@ Windows·WSL·Herdr를 사용하는 운영자는 [실행 계약](codex-team-clou
 3. Local 작업은 [팀 등록·인계](codex-team.md) 절차를 쓴다. Cloud 작업은 승인된 환경과 GitHub 작성 권한을 확인하고 [작업자 배정 규칙](codex-cloud-worker.md)에 따라 저장소, 이슈, 기준 SHA, 전용 브랜치, 배정 키, 모델·추론 수준을 기록한다.
 4. 공개 로그에는 합성 데이터와 필요한 SHA·검증 결과만 남긴다. 토큰·PG 정보·고객정보·원본 세션 환경은 CLI 출력이나 GitHub 보고에 포함하지 않는다.
 
+## 대화형 Cloud 배정과 추적
+
+1. 등록된 감독 세션의 대화형 터미널에서 전용 브랜치 워크트리를 연다. 그 브랜치와 배정 SHA를 원격에 게시한다. 배정 전문에는 소유 경로·작업 상세·완료 기준을 적는다.
+2. 승인된 저장 Cloud 환경 ID로 `launch`를 실행한다. 승인 환경이 현재 프로젝트 기본값이면 `--env` 대신 `--project-default`를 명시한다. CLI는 로컬 브랜치·HEAD·원격 ref를 확인하고 배정 전문을 `codex --cloud` 초기 프롬프트로 전달한다. Cloud checkout의 실제 브랜치·SHA는 작업자가 구현 전에 확인한다.
+3. 첫 응답에서 배정 전문 끝 표식과 실제 checkout을 대조한다. Cloud TUI의 `/status`에서 서버·모델·추론 수준 및 Session 탭의 전체 ID를 확인한다. 창을 닫은 뒤에도 감독은 같은 팀 DB의 배정 키에 확인한 세션 ID를 연결할 수 있다.
+
+`launch`는 작업 전문을 첫 입력으로 바로 제출한다. 승인 환경의 기본 설정을 사용할 신규 작업에 적용한다. 복잡한 작업과 재배정은 [모델 확인 절차](codex-cloud-worker.md#감독이-배정할-때)에 따라 별도로 Cloud를 열고 `/model`과 `/status`에서 GPT-6.2 Sol high 적용을 확인한 뒤 배정 전문을 보낸다.
+
+```powershell
+python -B -X utf8 scripts/codex_cloud_task_state.py launch cf-123-a --issue 123 --slot S1 --base <SHA> --branch feature/infra/123-example --env <ENV_ID> --message-file <배정전문>
+python -B -X utf8 scripts/codex_cloud_task_state.py observe cf-123-a ACCEPTED --thread-id <SESSION_UUID>
+python -B -X utf8 scripts/codex_cloud_task_state.py list --attempt cf-123-a
+python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
+```
+
+`launch` 직전 배정을 `UNKNOWN`으로 기록한다. CLI 종료와 타임아웃은 작업 상태의 근거로 사용하지 않는다. 같은 키는 재실행할 수 없고 같은 이슈나 슬롯은 활성 기록이 있는 동안 점유된다. 확인된 작업 상태만 `observe`에 기록한다. `resume`은 저장한 전체 ID로 대화를 다시 연다. 세션 미생성을 확인할 수 있을 때만 `release-unsubmitted`로 슬롯을 해제한다.
+
 ## 감독 인수와 재개
 
 1. 새 감독은 기존 팀 DB, `status`, `inbox supervisor --all`에서 등록과 미완료 배정, 마지막 접수 및 후속 항목을 확인한다.
-2. 사용자가 지정한 채팅에서만 감독 역할을 인수한다. 명시적 인수 이후 보존된 배정 키와 기존 Local thread 또는 확인한 Cloud Task ID를 대조한다.
+2. 사용자가 지정한 채팅에서만 감독 역할을 인수한다. 명시적 인수 이후 보존된 배정 키와 기존 Local thread, 대화형 Cloud 세션 ID 또는 기존 Cloud Task ID를 대조한다.
 3. 열린 PR과 작업 소유권을 확인한다. 이전 실행의 응답이 불명확하면 현재 저장소를 먼저 조회하고 동일 배정의 추가 실행을 보류한다. Local 전환은 기존 Cloud 작업의 유효 상태와 범위를 확인한 뒤 명시적으로 선택한다.
 
 ## 결과와 장애 복구
