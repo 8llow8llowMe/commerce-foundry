@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.contributionmargin.application.service.processor;
 
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.Gap;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.OrderSource;
@@ -10,8 +11,12 @@ import com.commercefoundry.domainlayer.contributionmargin.application.port.out.C
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Cost;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.CostKey;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Costs;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.FeeAvailability;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.PaymentFee;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.Fee;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.FeeStatus;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -30,9 +35,21 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ContributionMarginSnapshotProcessor {
 
+    private static final PaymentFee OMITTED_FEE = new PaymentFee(FeeAvailability.PAYMENT_OMITTED, new Fee(FeeStatus.UNAVAILABLE, null, null));
+
     private final ContributionMarginSourcesPort sources;
 
+    /** 주문 소유 원자료로 확정 계산 입력을 조립하고, 차단된 주문도 원천과 사유를 함께 반환한다. */
+    public List<ContributionMarginSourceSnapshot> loadVerified(List<ContributionMarginOrderFacts> orders) {
+        List<OrderSource> orderSources = List.copyOf(orders).stream().map(ContributionMarginOrderFacts::toOrderSource).toList();
+        return load(orderSources, true);
+    }
+
     public List<ContributionMarginSourceSnapshot> load(List<OrderSource> orders) {
+        return load(orders, false);
+    }
+
+    private List<ContributionMarginSourceSnapshot> load(List<OrderSource> orders, boolean verifiedOnly) {
         Set<Long> orderIds = new HashSet<>();
         Set<Long> lineIds = new HashSet<>();
         Set<Long> paymentIds = new LinkedHashSet<>();
@@ -43,37 +60,84 @@ public class ContributionMarginSnapshotProcessor {
             if (!orderIds.add(order.orderId()) || !paymentIds.add(order.paymentId())) {
                 throw new IllegalArgumentException("스냅숏 주문 또는 승인 결제가 중복되었습니다");
             }
-            var input = prepare(order, lineIds, claimOrders);
+            var input = prepare(order, lineIds, claimOrders, verifiedOnly);
             costKeys.addAll(input.costKeys());
             prepared.add(input);
         }
 
         Map<CostKey, Costs> costs = fetchBatches(List.copyOf(costKeys), sources::findCosts);
         Map<Long, PaymentFee> fees = fetchBatches(List.copyOf(paymentIds), sources::findPaymentFees);
-        return prepared.stream().map(input -> assemble(input, costs, fees.get(input.order().paymentId()))).toList();
+        return prepared.stream().map(input -> assemble(input, costs, fees.getOrDefault(input.order().paymentId(), OMITTED_FEE), verifiedOnly)).toList();
     }
 
-    private static PreparedOrder prepare(OrderSource order, Set<Long> lineIds, Map<Long, Long> claimOrders) {
+    private static void verifySources(PreparedOrder input, Map<CostKey, Costs> orderCosts, PaymentFee paymentFee) {
+        Set<Gap> gaps = input.gaps();
+        OrderSource order = input.order();
+        var currency = order.currency();
+        var fee = paymentFee.fee();
+        if (fee.status() == FeeStatus.UNAVAILABLE || paymentFee.availability() != FeeAvailability.PROVIDED) {
+            gaps.add(Gap.FEE_UNAVAILABLE);
+        } else {
+            if (fee.status() == FeeStatus.PROVISIONAL) {
+                gaps.add(Gap.FEE_PROVISIONAL);
+            }
+            if (fee.currency() != currency) {
+                gaps.add(Gap.FEE_CURRENCY_MISMATCH);
+            }
+        }
+        for (SaleLine line : order.lines()) {
+            var quantities = input.refunds().getOrDefault(line.lineId(), new Quantities());
+            long uncanceled = line.quantity() - quantities.canceled;
+            if (uncanceled == 0) {
+                continue;
+            }
+            Costs match = findLineCosts(order, line, orderCosts);
+            if (match == null) {
+                gaps.add(line.skuId() == null ? Gap.SKU_MISSING : Gap.SKU_COST_SNAPSHOT_MISSING);
+            }
+            // 재입고 수량이 미확정이어도 그 수량 전부를 복원했을 때 확실히 필요한 원가는 확인할 수 있다.
+            long minimumGoodsQuantity = uncanceled - quantities.restocked - quantities.restockUnknown;
+            verifyCost(amount(match == null ? null : match.goods()), minimumGoodsQuantity, currency, gaps,
+                Gap.GOODS_COST_MISSING, Gap.GOODS_CURRENCY_MISMATCH);
+            verifyCost(amount(match == null ? null : match.packaging()), uncanceled, currency, gaps,
+                Gap.PACKAGING_COST_MISSING, Gap.PACKAGING_CURRENCY_MISMATCH);
+        }
+    }
+
+    private static void verifyCost(Money cost, long quantity, CurrencyCode currency, Set<Gap> gaps, Gap missing, Gap mismatch) {
+        if (quantity > 0) {
+            if (cost == null) {
+                gaps.add(missing);
+            } else if (cost.currency() != currency) {
+                gaps.add(mismatch);
+            }
+        }
+    }
+
+    private static PreparedOrder prepare(OrderSource order, Set<Long> lineIds, Map<Long, Long> claimOrders, boolean verifiedOnly) {
         Set<Gap> gaps = EnumSet.noneOf(Gap.class);
         if (order.lines().isEmpty()) {
             gaps.add(Gap.ORDER_LINES_MISSING);
         }
         Map<Long, SaleLine> lines = new HashMap<>();
-        Set<CostKey> costKeys = new LinkedHashSet<>();
         for (SaleLine line : order.lines()) {
             if (line.unitPrice().currency() != order.currency() || !lineIds.add(line.lineId())) {
                 throw new IllegalArgumentException("스냅숏 라인의 통화 또는 식별자가 올바르지 않습니다");
             }
             lines.put(line.lineId(), line);
-            if (line.skuId() != null) {
-                costKeys.add(new CostKey(line.skuId(), order.approvedAt()));
-            }
         }
         Map<Long, Quantities> refunds = new HashMap<>();
         if (order.refundFacts() == null) {
             gaps.add(Gap.REFUND_FACTS_MISSING);
         } else {
             prepareRefunds(order, lines, refunds, gaps, claimOrders);
+        }
+        Set<CostKey> costKeys = new LinkedHashSet<>();
+        for (SaleLine line : order.lines()) {
+            var quantities = refunds.get(line.lineId());
+            if (line.skuId() != null && (!verifiedOnly || quantities == null || quantities.canceled < line.quantity())) {
+                costKeys.add(new CostKey(line.skuId(), order.approvedAt()));
+            }
         }
         return new PreparedOrder(order, costKeys, refunds, gaps);
     }
@@ -114,7 +178,7 @@ public class ContributionMarginSnapshotProcessor {
         }
     }
 
-    private static ContributionMarginSourceSnapshot assemble(PreparedOrder input, Map<CostKey, Costs> costs, PaymentFee fee) {
+    private static ContributionMarginSourceSnapshot assemble(PreparedOrder input, Map<CostKey, Costs> costs, PaymentFee fee, boolean verifiedOnly) {
         Map<CostKey, Costs> orderCosts = new HashMap<>();
         input.costKeys().forEach(key -> {
             if (costs.containsKey(key)) {
@@ -123,6 +187,9 @@ public class ContributionMarginSnapshotProcessor {
         });
         OrderSource order = input.order();
         Optional<ContributionMarginOrder> calculation = Optional.empty();
+        if (verifiedOnly) {
+            verifySources(input, orderCosts, fee);
+        }
         if (input.gaps().isEmpty()) {
             var lines = order.lines().stream().map(line -> calculationLine(order, line, input.refunds().get(line.lineId()), orderCosts)).toList();
             calculation = Optional.of(new ContributionMarginOrder(order.orderId(), order.paymentId(), order.currency(), lines, fee.fee(),
@@ -132,11 +199,15 @@ public class ContributionMarginSnapshotProcessor {
     }
 
     private static ContributionMarginOrder.Line calculationLine(OrderSource order, SaleLine line, Quantities refund, Map<CostKey, Costs> costs) {
-        Costs match = line.skuId() == null ? null : costs.get(new CostKey(line.skuId(), order.approvedAt()));
+        Costs match = findLineCosts(order, line, costs);
         var quantities = refund == null ? new Quantities() : refund;
         return new ContributionMarginOrder.Line(line.lineId(), line.productId(), match == null ? null : line.skuId(), line.unitPrice(), line.quantity(),
             quantities.canceled, quantities.returned, quantities.restocked, amount(match == null ? null : match.goods()),
             amount(match == null ? null : match.packaging()));
+    }
+
+    private static Costs findLineCosts(OrderSource order, SaleLine line, Map<CostKey, Costs> costs) {
+        return line.skuId() == null ? null : costs.get(new CostKey(line.skuId(), order.approvedAt()));
     }
 
     private static Money amount(Cost cost) {
@@ -163,6 +234,7 @@ public class ContributionMarginSnapshotProcessor {
         private long canceled;
         private long returned;
         private long restocked;
+        private long restockUnknown;
 
         private void add(RefundLine line) {
             if (line.kind() == RefundKind.CANCELLATION) {
@@ -170,7 +242,9 @@ public class ContributionMarginSnapshotProcessor {
                 return;
             }
             returned = Math.addExact(returned, line.quantity());
-            if (line.restockedQuantity() != null) {
+            if (line.restockedQuantity() == null) {
+                restockUnknown = Math.addExact(restockUnknown, line.quantity());
+            } else {
                 restocked = Math.addExact(restocked, line.restockedQuantity());
             }
         }
