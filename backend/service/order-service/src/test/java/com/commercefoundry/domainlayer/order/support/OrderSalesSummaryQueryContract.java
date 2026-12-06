@@ -30,6 +30,7 @@ import com.commercefoundry.shared.commerce.ShippingScope;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -44,7 +45,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * H2 · PostgreSQL 에서 같게 확인하는 리포트용 주문 매출 집계 계약 (#220) — 실제 Processor(읽기 전용 REPEATABLE_READ 트랜잭션) · QueryDSL 집계 · DB 다.
  * 완료 기준 "집계 수치가 주문 · 결제 데이터와 맞는다"를 손으로 계산한 기대값과 맞춘다.
  *
- * <p>테스트 데이터는 커밋되고 지우지 않는다 — 시험마다 겹치지 않는 하루 구간({@link #window()})을 써 다른 시험의 행이 집계에 섞이지 않는다.
+ * <p>테스트 데이터는 커밋되고 지우지 않는다 — {@link #window()}가 배정하는 기준 시각은 40일씩 떨어져 있어 시험마다 집계 구간이 겹치지 않는다.
  * 국내 배송비는 3,000(무료배송 없음), 해외는 기본료 5,000 + 무게 요금 20,000 = 25,000 이다(통화 단위 그대로). 값은 모두 가짜다.
  */
 public abstract class OrderSalesSummaryQueryContract {
@@ -144,23 +145,27 @@ public abstract class OrderSalesSummaryQueryContract {
      * 승인 이후 반품(APPROVED · REFUNDED · COMPLETED · REFUND_FAILED · RESTORATION_FAILED)은 승인 칸을, 실패 상태는 실패 코드를 채운다.
      */
     protected void claim(long orderId, Claim.Type type, Claim.Status status, Long refundAmount, CurrencyCode refundCurrency) {
+        claim(orderId, type, status, refundAmount, refundCurrency, Instant.now());
+    }
+
+    private void claim(long orderId, Claim.Type type, Claim.Status status, Long refundAmount, CurrencyCode refundCurrency, Instant recordedAt) {
         boolean cancellation = type == Claim.Type.CANCELLATION;
         boolean approvedReturn = !cancellation && status != Claim.Status.REQUESTED && status != Claim.Status.REJECTED;
         boolean waiting = cancellation
             ? status == Claim.Status.REQUESTED || status == Claim.Status.REFUNDED
             : status == Claim.Status.APPROVED || status == Claim.Status.REFUNDED;
         boolean failed = status == Claim.Status.REFUND_FAILED || status == Claim.Status.RESTORATION_FAILED;
-        Timestamp now = Timestamp.from(Instant.now());
+        Timestamp recordedTimestamp = Timestamp.from(recordedAt);
         jdbc.update("""
             insert into orders.claim (id, created_at, updated_at, order_id, request_key, type, status, expected_refund_amount, expected_refund_currency,
                 payment_id, attempt_count, next_attempt_at, failure_code, approved_at, approved_by_member_id, restock, deduction_amount, return_fault, version)
             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0)
             """,
-            IDS.incrementAndGet(), now, now, orderId, UUID.randomUUID(), type.name(), status.name(), refundAmount,
+            IDS.incrementAndGet(), recordedTimestamp, recordedTimestamp, orderId, UUID.randomUUID(), type.name(), status.name(), refundAmount,
             refundAmount == null ? null : refundCurrency.name(),
             cancellation || approvedReturn ? Long.valueOf(IDS.incrementAndGet()) : null,
-            waiting ? now : null, failed ? "PAYMENT_017" : null,
-            approvedReturn ? now : null, approvedReturn ? Long.valueOf(9L) : null, approvedReturn ? Boolean.TRUE : null, approvedReturn ? Long.valueOf(0L) : null,
+            waiting ? recordedTimestamp : null, failed ? "PAYMENT_017" : null,
+            approvedReturn ? recordedTimestamp : null, approvedReturn ? Long.valueOf(9L) : null, approvedReturn ? Boolean.TRUE : null, approvedReturn ? Long.valueOf(0L) : null,
             approvedReturn ? "SELLER" : null);
     }
 
@@ -197,6 +202,55 @@ public abstract class OrderSalesSummaryQueryContract {
         assertThat(group.returnOrderCount()).isZero();
         assertThat(info.products()).extracting(OrderSalesSummaryInfo.Product::productId).containsExactly(7101L, 7102L);
         assertThat(info.productsTruncated()).isFalse();
+    }
+
+    @Test
+    void activeMonthApprovalCutoffRereadsRecordedRefunds() {
+        ZoneId seoul = ZoneId.of("Asia/Seoul");
+        Instant monthStart = window().from().atZone(seoul).toLocalDate().withDayOfMonth(1).atStartOfDay(seoul).toInstant();
+        Instant cutoff = monthStart.plus(Duration.ofDays(10));
+        Window activeMonth = new Window(monthStart, cutoff);
+
+        paidOrder(quote(KRW, DOMESTIC, line(601, 7601, "상품601", krw(8_000), 1)), monthStart.minusNanos(1_000), OrderStatus.PAID);
+        long refundedOrder = paidOrder(quote(KRW, DOMESTIC, line(602, 7602, "상품602", krw(10_000), 2)), monthStart, OrderStatus.CANCEL_REQUESTED);
+        paidOrder(quote(USD, INTERNATIONAL, line(603, 7603, "Product603", usd(4_250), 1)), cutoff, OrderStatus.PAID);
+
+        OrderSalesSummaryInfo beforeRefund = summarize(activeMonth);
+
+        assertThat(beforeRefund.from()).isEqualTo(monthStart);
+        assertThat(beforeRefund.to()).isEqualTo(cutoff);
+        assertThat(beforeRefund.groups()).singleElement().satisfies(group -> {
+            assertThat(group.shippingScope()).isEqualTo(DOMESTIC);
+            assertThat(group.paidOrderCount()).isEqualTo(1);
+            assertThat(group.grossAmount()).isEqualTo(krw(23_000));
+            assertThat(group.refundedAmount()).isEqualTo(krw(0));
+            assertThat(group.netAmount()).isEqualTo(krw(23_000));
+        });
+
+        // 상한(to)은 결제 승인 코호트에만 적용한다. 환불은 각 조회 시점에 커밋된 기록을 읽는다.
+        tx().executeWithoutResult(s -> claim(refundedOrder, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, 23_000L, KRW, cutoff.plusSeconds(1)));
+        OrderSalesSummaryInfo afterRefund = summarize(activeMonth);
+
+        assertThat(afterRefund.from()).isEqualTo(monthStart);
+        assertThat(afterRefund.to()).isEqualTo(cutoff);
+        assertThat(afterRefund.groups()).singleElement().satisfies(group -> {
+            assertThat(group.shippingScope()).isEqualTo(DOMESTIC);
+            assertThat(group.paidOrderCount()).isEqualTo(1);
+            assertThat(group.grossAmount()).isEqualTo(krw(23_000));
+            assertThat(group.refundedAmount()).isEqualTo(krw(23_000));
+            assertThat(group.netAmount()).isEqualTo(krw(0));
+        });
+
+        List<OrderSalesSummaryInfo.Group> extendedGroups = summarize(new Window(monthStart, cutoff.plusNanos(1_000))).groups();
+
+        assertThat(extendedGroups).hasSize(2);
+        assertThat(extendedGroups.getFirst()).isEqualTo(afterRefund.groups().getFirst());
+        OrderSalesSummaryInfo.Group usdGroup = extendedGroups.getLast();
+        assertThat(usdGroup.shippingScope()).isEqualTo(INTERNATIONAL);
+        assertThat(usdGroup.paidOrderCount()).isEqualTo(1);
+        assertThat(usdGroup.grossAmount()).isEqualTo(usd(29_250));
+        assertThat(usdGroup.refundedAmount()).isEqualTo(usd(0));
+        assertThat(usdGroup.netAmount()).isEqualTo(usd(29_250));
     }
 
     @Test
