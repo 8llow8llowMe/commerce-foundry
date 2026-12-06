@@ -48,6 +48,8 @@ GitHub (develop / main)
 
 ## 3. 포트 · 메모리
 
+개발·운영 호스트 포트 대역의 정본은 Infra의 배치 원칙에 있다. 각 모듈이 읽는 호스트 포트 키는 아래 표를 따른다. [Infra `README.md`의 포트 대역](https://github.com/8llow8llowMe/infra/blob/facc68e562d08aea14e519c46017a65d6752f4a8/README.md#L174-L182)
+
 컨테이너 안 포트는 `application.yml` 의 `server.port` 로 고정이고 dev · prod 가 같다(`service-inventory.md`). 호스트 포트만 env 로 다르다.
 
 | 모듈 | 컨테이너 포트 | 호스트 포트 키 (값은 #197) | 호스트 바인딩 | 메모리 상한 키 | 기본값 dev / prod |
