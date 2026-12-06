@@ -1,0 +1,268 @@
+"""Run the shared Jenkins deploy shell with synthetic Vault and local command stubs."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+TEST_FILE = Path(__file__).resolve()
+JENKINSFILE = TEST_FILE.parents[1] / "Jenkinsfile.backend-common.groovy"
+ROLE = "synthetic-role"
+APPROLE_SECRET = "synthetic-approle-secret"
+TOKEN = "synthetic-vault-token"
+VALUES = {
+    "APP_PASSWORD": "synthetic-overlap with #$literal",
+    "APP_TOKEN": "t9!",
+    "COMMERCE_DOCKER_NETWORK": "synthetic-net",
+    "DEV_PORT": 18421,
+    "PROD_PORT": 18422,
+    "UNUSED_CONFIG": "synthetic-overlap",
+    "UNUSED_PEM_KEY": "synthetic-pem-first\r\nsynthetic-pem-last",
+}
+RUNTIME_ENV = (
+    f"APP_PASSWORD='{VALUES['APP_PASSWORD']}'\n"
+    f"APP_TOKEN='{VALUES['APP_TOKEN']}'\n"
+    f"COMMERCE_DOCKER_NETWORK='{VALUES['COMMERCE_DOCKER_NETWORK']}'\n"
+    "DEV_PORT='18421'\n"
+    "PROD_PORT='0'\n"
+)
+LOG_LINES = {
+    "password": str(VALUES["APP_PASSWORD"]),
+    "short token": str(VALUES["APP_TOKEN"]),
+    "unused config": str(VALUES["UNUSED_CONFIG"]),
+    "unused key first line": "synthetic-pem-first",
+    "unused key last line": "synthetic-pem-last",
+}
+AFTER_VAULT = ["login", "read", "revoke"]
+AFTER_START = AFTER_VAULT + ["rsync", "config", "up", "health"]
+LOCAL_TOOLS = ("bash", "chmod", "find", "install", "mkdir", "rm", "sleep", "sort", "tr", "wc")
+
+
+def deploy_shell():
+    source = JENKINSFILE.read_text(encoding="utf-8")
+    literals = re.findall(
+        r"^String deployShellScript\(\)\s*\{\s*return ('''(?:(?!''').)*''')\s*^}",
+        source, re.MULTILINE | re.DOTALL,
+    )
+    if len(literals) != 1:
+        raise ValueError("Expected one deployShellScript method returning a shell literal")
+    if lib_dir := os.environ.get("GROOVY_LIB_DIR"):
+        groovy = ["java", "-cp", f"{lib_dir}/*", "groovy.ui.GroovyMain"]
+    else:
+        groovy = ["groovy"]
+    # Evaluate only the literal-producing method, never the Jenkins pipeline.
+    script = f"print({literals[0]})"
+    return subprocess.check_output([*groovy, "-e", script], encoding="utf-8", timeout=30)
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def record(root, event):
+    with (root / "calls").open("a", encoding="utf-8") as calls:
+        calls.write(event + "\n")
+
+
+def curl_stub(args, root, case):
+    endpoint = args[-1]
+    assert all(value not in arg for arg in args for value in (ROLE, APPROLE_SECRET, TOKEN))
+    if endpoint == "https://vault.invalid/v1/auth/approle/login":
+        assert args[args.index("--request") + 1] == "POST"
+        record(root, "login")
+        work = root / ".deploy-secrets"
+        assert not (root / "home/service/.env.runtime").exists()
+        assert mode(work) == 0o700 and not any(work.iterdir())
+        assert args[args.index("--data") + 1] == "@-"
+        assert json.load(sys.stdin) == {"role_id": ROLE, "secret_id": APPROLE_SECRET}
+        print(json.dumps({"auth": {"client_token": TOKEN}}))
+        return 0
+
+    assert args[args.index("--header") + 1] == "@-"
+    assert sys.stdin.read() == f"X-Vault-Token: {TOKEN}\n"
+    if endpoint == "https://vault.invalid/v1/auth/token/revoke-self":
+        assert args[args.index("--request") + 1] == "POST"
+        record(root, "revoke")
+        return 0
+
+    assert endpoint == "https://vault.invalid/v1/kv/data/synthetic/env"
+    record(root, "read")
+    if case == "read_failure":
+        return 22
+    data = {**VALUES, "APP_PASSWORD": "   "} if case == "missing_required" else VALUES
+    print(json.dumps({"data": {"data": data}}))
+    return 0
+
+
+def docker_stub(args, root, case):
+    if args[:2] == ["network", "inspect"]:
+        return 0
+    if args[0] == "inspect":
+        if ".State.Status" in args[2]:
+            record(root, "health")
+            health = "healthy" if case == "success" else "unhealthy"
+            print(f"synthetic-container-id 0 running {health}")
+        return 0
+    if args == ["logs", "--tail", "100", "synthetic-container"]:
+        record(root, "logs")
+        for label, value in LOG_LINES.items():
+            print(f"{label}: {value}", file=sys.stderr if label == "short token" else sys.stdout)
+        print("synthetic diagnostic marker")
+        return 0
+
+    assert args[:7] == [
+        "compose", "-p", "synthetic-project", "--env-file", ".env.runtime", "-f", "compose.yml",
+    ]
+    operation = args[7]
+    assert operation in ("config", "up", "ps")
+    record(root, operation)
+    if operation == "config":
+        assert args[8:] == ["-q"]
+        assert mode(Path(".env.runtime")) == 0o600
+        assert Path(".env.runtime").read_text(encoding="utf-8") == RUNTIME_ENV
+        work = root / ".deploy-secrets"
+        assert mode(work) == 0o700
+        assert mode(work / "values.json") == mode(work / "masks.json") == 0o600
+        if case == "config_failure":
+            return 19
+    return 0
+
+
+def run_stub(tool, root, case, jq, args):
+    if tool == "curl":
+        return curl_stub(args, root, case)
+    if tool == "docker":
+        return docker_stub(args, root, case)
+    if tool == "jq":
+        if case == "mask_failure" and args[0] == "-Rr":
+            record(root, "mask_failure")
+            return 3
+        return subprocess.run([jq, *args], check=False).returncode
+
+    assert tool == "rsync"
+    record(root, "rsync")
+    assert args == ["-a", "--delete", f"{root}/module/", f"{root}/home/service/"]
+    shutil.copytree(args[2], args[3], dirs_exist_ok=True)
+    return 0
+
+
+@unittest.skipUnless(sys.platform == "linux", "Requires Linux file permissions and Bash")
+class JenkinsVaultLogContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shell = deploy_shell()
+
+    def run_case(self, case, status):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            home = root / "home"
+            service = home / "service"
+            secrets_dir = root / ".deploy-secrets"
+            runtime = service / ".env.runtime"
+            service.mkdir(parents=True)
+            secrets_dir.mkdir()
+            (secrets_dir / "stale").touch()
+            runtime.touch()
+            module = root / "module"
+            (module / "build/libs").mkdir(parents=True)
+            (module / "build/libs/test.jar").write_bytes(b"synthetic jar")
+            (module / ".dockerignore").write_text("*\n!app.jar\n", encoding="utf-8")
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for tool in (*LOCAL_TOOLS, "jq"):
+                executable = shutil.which(tool)
+                self.assertIsNotNone(executable, f"Required local command missing: {tool}")
+                if tool == "jq":
+                    jq = executable
+                else:
+                    (bin_dir / tool).symlink_to(executable)
+            for tool in ("curl", "docker", "rsync", "jq"):
+                wrapper = bin_dir / tool
+                stub_command = shlex.join([sys.executable, str(TEST_FILE), tool, str(root), case, jq])
+                wrapper.write_text(f'#!/bin/bash\nexec {stub_command} "$@"\n', encoding="utf-8")
+                wrapper.chmod(0o700)
+
+            env = {
+                "PATH": str(bin_dir),
+                "HOME": str(home),
+                "LC_ALL": "C.UTF-8",
+                "DEPLOY_SUBDIR": "service",
+                "FS_PATH": str(module),
+                "VAULT_BASE": "https://vault.invalid",
+                "VAULT_AUTH_PATH": "approle",
+                "VAULT_API_PATH": "kv/data/synthetic/env",
+                "VAULT_SECRET_PATH": "kv/synthetic/env",
+                "VAULT_ROLE_ID": ROLE,
+                "VAULT_SECRET_ID": APPROLE_SECRET,
+                "KEEP_KEYS": "APP_PASSWORD APP_TOKEN COMMERCE_DOCKER_NETWORK DEV_PORT PROD_PORT",
+                "REQUIRED_KEYS": "APP_PASSWORD APP_TOKEN COMMERCE_DOCKER_NETWORK DEV_PORT",
+                "PLACEHOLDER_KEY": "PROD_PORT",
+                "OWN_PORT_KEY": "DEV_PORT",
+                "COMPOSE_PROJECT": "synthetic-project",
+                "COMPOSE_FILE": "compose.yml",
+                "COMPOSE_SERVICE": "synthetic-service",
+                "CONTAINER_NAME": "synthetic-container",
+                "DEPLOY_ENV": "dev",
+                "OPPOSITE_ENV": "prod",
+                "WAIT_TIMEOUT": "1",
+                "SETTLE_SECONDS": "0",
+            }
+            # Simulate a tracing shell and check both output streams without printing secret values.
+            run = subprocess.run(
+                [str(bin_dir / "bash"), "-x", "-c", self.shell],
+                cwd=root, env=env, umask=0o022, capture_output=True, encoding="utf-8", timeout=20, check=False,
+            )
+            output = run.stdout + run.stderr
+            hidden_values = [ROLE, APPROLE_SECRET, TOKEN, *LOG_LINES.values(), str(VALUES["COMMERCE_DOCKER_NETWORK"])]
+            self.assertFalse(any(value in output for value in hidden_values), "Synthetic Vault value appeared in shell output")
+            self.assertFalse(runtime.exists(), "Runtime env persisted after the shell exited")
+            self.assertFalse(secrets_dir.exists(), "Vault work directory persisted after the shell exited")
+            self.assertEqual(run.returncode, status, f"Unexpected deploy shell exit in {case}")
+            return output, (root / "calls").read_text(encoding="utf-8").splitlines()
+
+    def test_success_keeps_runtime_private_without_printing_logs(self):
+        output, calls = self.run_case("success", 0)
+        self.assertEqual(calls, AFTER_START + ["ps"])
+        self.assertIn(".env.runtime 키 5개", output)
+
+    def test_unhealthy_container_log_masks_vault_values_from_both_streams(self):
+        output, calls = self.run_case("unhealthy", 1)
+        self.assertEqual(calls, AFTER_START + ["logs"])
+        self.assertIn("synthetic diagnostic marker", output)
+        for label in LOG_LINES:
+            self.assertIn(f"{label}: ****", output.splitlines())
+
+    def test_masker_failure_suppresses_unfiltered_container_logs(self):
+        output, calls = self.run_case("mask_failure", 1)
+        self.assertEqual(calls[:len(AFTER_START)], AFTER_START)
+        self.assertCountEqual(calls[len(AFTER_START):], ["logs", "mask_failure"])
+        self.assertNotIn("synthetic diagnostic marker", output)
+        self.assertIn("로그를 가리지 못해 출력하지 않습니다", output)
+
+    def test_vault_read_failure_preserves_status_and_revokes_token_on_exit(self):
+        _, calls = self.run_case("read_failure", 22)
+        self.assertEqual(calls, AFTER_VAULT)
+
+    def test_blank_required_key_stops_before_rsync_and_reports_only_key(self):
+        output, calls = self.run_case("missing_required", 1)
+        self.assertEqual(calls, AFTER_VAULT)
+        self.assertIn("필수 키가 없거나 비어 있습니다(deploy-guide.md §4): APP_PASSWORD", output)
+
+    def test_compose_config_failure_removes_runtime_env_without_collecting_logs(self):
+        _, calls = self.run_case("config_failure", 19)
+        self.assertEqual(calls, AFTER_VAULT + ["rsync", "config"])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("curl", "docker", "rsync", "jq"):
+        tool, root, case, jq, *args = sys.argv[1:]
+        sys.exit(run_stub(tool, Path(root), case, jq, args))
+    unittest.main()
