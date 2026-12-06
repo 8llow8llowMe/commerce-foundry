@@ -163,6 +163,8 @@ export function CheckoutView({ shippableCountries }: { shippableCountries: strin
       ? quoteRequest(lines, quoteDestination(destinationSource))
       : null;
   const key = request ? JSON.stringify(request) : null;
+  // 같은 주소로 돌아와도 새 견적이 도착할 때까지 이전 금액을 다시 표시하지 않는다
+  if (quoted && quoted.key !== key) setQuoted(null);
   const shippingAddress = !destinationSource
     ? null
     : 'addressId' in destinationSource
@@ -171,7 +173,7 @@ export function CheckoutView({ shippableCountries }: { shippableCountries: strin
   // 주문 실패를 보일 범위 — 견적 key 는 국가 · 우편번호만 담아 배송지 전체로 다시 묶는다
   const orderScope = key && shippingAddress ? JSON.stringify([key, shippingAddress]) : null;
 
-  // 배송지 · 줄이 바뀔 때마다 견적한다. 늦게 온 이전 견적은 `quoted.key !== key` 로 버린다
+  // 배송지 · 줄이 바뀔 때마다 견적한다. 늦게 온 이전 응답은 effect 정리 후 무시한다
   // 본문은 key(직렬화한 본문)에서 다시 만든다 — 매 렌더 새 객체인 request 로는 부르지 않는다
   useEffect(() => {
     if (!key) return;
