@@ -17,17 +17,20 @@ import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterU
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMeterProcessor;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMonthlyBudgetReadProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiBudgetPeriod;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPrice;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPriceTable.AiPriceQuote;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPricedBy;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageMonthlyBudget;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -68,7 +71,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.jpa.hibernate.ddl-auto=validate",
     "spring.datasource.hikari.maximum-pool-size=30",
     "operations.jobs.worker.enabled=false",
-    "operations.ai.budget.monthly-usd=0.03"
+    "operations.ai.budget.monthly-usd=0.03",
+    "operations.ai.reservation-sweep.initial-delay=PT1H",
+    "operations.ai.retention.initial-delay=PT1H"
 })
 class AiUsageLedgerPostgresTest {
 
@@ -91,6 +96,9 @@ class AiUsageLedgerPostgresTest {
 
     @Autowired
     private AiUsageMaintenanceUseCase aiUsageMaintenanceUseCase;
+
+    @Autowired
+    private AiUsageMonthlyBudgetReadProcessor monthlyBudget;
 
     @Autowired
     private AiUsageCallRepositoryPort aiUsageCallRepositoryPort;
@@ -349,6 +357,75 @@ class AiUsageLedgerPostgresTest {
         assertThat(aiUsageMonthRepository.findByPeriod(period)).isPresent();
     }
 
+    @Test
+    void monthlyBudgetReadsOnlyTheRequestedMonthAndDistinguishesMissingFromZero() {
+        YearMonth period = YearMonth.of(2026, 9);
+        Instant now = Instant.parse("2026-09-10T01:00:00Z");
+        assertThat(monthlyBudget.read(period)).isEmpty();
+        assertThat(aiUsageMonthRepositoryPort.createIfAbsent(period.toString(), 12_000L, now)).isTrue();
+
+        AiUsageMonthlyBudget budget = monthlyBudget.read(period).orElseThrow();
+        assertThat(budget).isEqualTo(new AiUsageMonthlyBudget(period, 0L, 12_000L, 0L));
+        assertThat(budget.costCurrency()).isEqualTo("USD");
+        assertThat(budget.settledUsageRatio()).isEqualByComparingTo("0");
+        assertThat(monthlyBudget.read(period.plusMonths(1))).isEmpty();
+        assertThat(aiUsageMonthRepository.count()).isEqualTo(1L);
+    }
+
+    @Test
+    void monthlyBudgetShowsTheCurrentCounterAcrossFeaturesAndSeparatesPendingEstimates() {
+        YearMonth period = YearMonth.of(2025, 2);
+        Instant calledAt = Instant.parse("2025-02-28T12:00:00Z");
+        assertThat(aiUsageMonthRepositoryPort.createIfAbsent(period.toString(), LIMIT, calledAt)).isTrue();
+        AiUsageCall support = insertPending(101L, period.toString(), calledAt, "anthropic", "support-service", "support-faq");
+        AiUsageCall chart = insertPending(102L, period.toString(), calledAt, "anthropic", AiUsageCall.LOCAL_OWNER_SERVICE);
+
+        AiUsageMonthlyBudget before = monthlyBudget.read(period).orElseThrow();
+        assertThat(before).isEqualTo(new AiUsageMonthlyBudget(period, 0L, LIMIT, 12_000L));
+        assertThat(before.settledUsageRatio()).isEqualByComparingTo("0");
+
+        AiUsageSettleCommand supportOutcome = new AiUsageSettleCommand(
+            support.id(), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 20, 10, 100), "test-small", null, null, null, 1
+        );
+        assertThat(aiUsageMeterProcessor.settle(supportOutcome, "support-service").applied()).isTrue();
+        AiUsageMonthlyBudget partiallySettled = monthlyBudget.read(period).orElseThrow();
+        assertThat(partiallySettled).isEqualTo(new AiUsageMonthlyBudget(period, 223L, LIMIT, 6_223L));
+        assertThat(partiallySettled.settledUsageRatio()).isEqualByComparingTo("0.007433333333333333333333333333333333");
+
+        AiUsageSettleCommand chartOutcome = new AiUsageSettleCommand(
+            chart.id(), AiUsageStatus.COMPLETED, new AiTokenUsage(100, 0, 0, 0), "test-small", null, null, null, 1
+        );
+        assertThat(aiUsageMeterUseCase.settle(chartOutcome).applied()).isTrue();
+        assertThat(monthlyBudget.read(period)).contains(new AiUsageMonthlyBudget(period, 323L, LIMIT, 323L));
+    }
+
+    @Test
+    void monthlyBudgetLeavesTheRatioUndefinedWithAStoredZeroLimit() {
+        YearMonth period = YearMonth.of(2026, 9);
+        Instant now = Instant.parse("2026-09-10T01:00:00Z");
+        assertThat(aiUsageMonthRepositoryPort.createIfAbsent(period.toString(), 0L, now)).isTrue();
+
+        AiUsageMonthlyBudget budget = monthlyBudget.read(period).orElseThrow();
+        assertThat(budget).isEqualTo(new AiUsageMonthlyBudget(period, 0L, 0L, 0L));
+        assertThat(budget.settledUsageRatio()).isNull();
+    }
+
+    @Test
+    void monthlyBudgetPreservesLargeMicrosAndAnUncappedRatioAboveTheStoredLimit() {
+        YearMonth period = YearMonth.of(2026, 9);
+        Instant now = Instant.parse("2026-09-10T01:00:00Z");
+        long storedLimit = Long.MAX_VALUE - 1;
+        assertThat(aiUsageMonthRepositoryPort.createIfAbsent(period.toString(), LIMIT, now)).isTrue();
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThat(aiUsageMonthRepositoryPort.reserve(period.toString(), 1L, storedLimit, now)).isTrue();
+            aiUsageMonthRepositoryPort.settle(period.toString(), 1L, Long.MAX_VALUE, 1, now.plusSeconds(1));
+        });
+
+        AiUsageMonthlyBudget budget = monthlyBudget.read(period).orElseThrow();
+        assertThat(budget).isEqualTo(new AiUsageMonthlyBudget(period, Long.MAX_VALUE, storedLimit, Long.MAX_VALUE));
+        assertThat(budget.settledUsageRatio()).isEqualByComparingTo("1.000000000000000000108420217248550");
+    }
+
     private AiUsageCall insertPending(long id, String period, Instant calledAt) {
         return insertPending(id, period, calledAt, "anthropic");
     }
@@ -358,8 +435,12 @@ class AiUsageLedgerPostgresTest {
     }
 
     private AiUsageCall insertPending(long id, String period, Instant calledAt, String provider, String ownerService) {
+        return insertPending(id, period, calledAt, provider, ownerService, "size-chart");
+    }
+
+    private AiUsageCall insertPending(long id, String period, Instant calledAt, String provider, String ownerService, String feature) {
         AiUsageCall call = AiUsageCall.pending(
-            id, new AiBudgetPeriod(period), "size-chart", 1, "job:" + id, "test-small", false, 0, 2_000, ESTIMATE, QUOTE, calledAt, provider, ownerService
+            id, new AiBudgetPeriod(period), feature, 1, "job:" + id, "test-small", false, 0, 2_000, ESTIMATE, QUOTE, calledAt, provider, ownerService
         );
         transactionTemplate.executeWithoutResult(status -> {
             assertThat(aiUsageMonthRepositoryPort.reserve(period, ESTIMATE, LIMIT, calledAt)).isTrue();

@@ -446,4 +446,6 @@ operations 내부의 `AiUsageDailyCostQueryPort.readSupportFaq(from, to, asOf)`�
 
 operations 내부의 `AiUsageMonthlyCostQueryPort.readSupportFaq(period, asOf)`는 한 달의 예약 월 `period`(`YYYY-MM`)로 조회한다. 같은 호출 시각도 예약 당시 예산 시간대에 따라 다른 월에 속할 수 있다. 월은 원장에 저장된 값을 사용하므로 현재 예산 시간대 변경이나 다음 달 정산에도 유지된다. 관측 기준 `asOf`는 원장에서 표현할 수 있는 UTC 시각이며 호출과 정산의 제외 경계다. 일별·월별 조회는 위 그룹 차원과 비용 분류를 공유한다. 빈 목록은 해당 월에 보존된 대상 호출이 없어 비용이 미관측임을 뜻한다. 일부 호출이 삭제된 월에는 남은 원장을 집계한다. 그룹 정산액 0원은 관측한 정산액의 합이 0이었다는 뜻이다.
 
+operations 내부의 `AiUsageMonthlyBudgetReadProcessor.read(period)`는 예약 월 `period`의 전체 AI 기능 월 카운터 한 행을 읽는다. 금액은 micro-USD 정수다. `settledUsageRatio`는 조회 트랜잭션에서 읽은 확정 정산액을 저장된 한도로 나눈 값이며, 1은 100%다. 비율은 유효숫자 최대 34자리에서 절반 짝수 반올림(DECIMAL128)을 사용하며 1을 넘는 값도 반환한다. 월 행이 없으면 결과가 비어 있고, 한도 0이면 금액과 함께 비율 `null`을 반환한다. 양수 한도에 확정 정산액 0이면 비율은 0이다. 예약 포함 누계는 금액으로 별도 제공한다. 조회할 때마다 보이는 현재 카운터와 저장 한도를 반환하므로 이후에 반영된 정산이나 예약으로 같은 월의 값이 바뀔 수 있다.
+
 비용·실패율의 호출 수는 ai-core의 논리 호출 단위이며 SDK 내부 재시도를 개별 공급자 요청으로 펼치지 않는다. 원장 `caller_ref`는 선택적인 내부 참조다. 비용·실패율 집계는 대화나 메시지와의 조인 없이 호출 단위로 계산한다. 호출 행 보존 기간을 지난 기능·모델별 세부 내역은 월 전체 카운터에서 복원할 수 없다. 사용량 결과와 비용의 상세 분류는 [계량 계약](bootstrap-conventions.md#ai-claude-api-를-쓰는-서비스만)과 [Provider 원장 규칙](ai-provider-guide.md#운영-단가와-원장-provider-식별)을 따른다.
