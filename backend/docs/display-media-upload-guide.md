@@ -166,5 +166,6 @@ MediaVideoUploadFlowIntegrationTest는 영상 요청 검증 코드(107~110 · 10
 MediaStorageRoundTripTest는 Docker가 있을 때 실제 MinIO와 서명 PUT → 확정 COPY → 익명 공개 GET을 이미지(PNG)와 영상(MP4) 각각 왕복하고,
 기존 products/* 공개 정책으로 products/media/*는 200, uploads/display-media/*는 403인 것을 검증한다.
 서명 조건/바이트/MIME/cache와 원본 보존을 검증하는 magic-byte fixture이며 전체 이미지 · 영상 디코딩 · 치수 추출 검증은 아니다.
-Docker 없는 로컬은 건너뛰고 CI에서는 Docker가 필수다. 공개 factory의 HTTP loopback 제한을 따르므로
-Testcontainers가 비루프백 원격 Docker 호스트를 반환하는 환경에서는 별도의 HTTPS/네트워크 구성이 필요하다.
+Docker 없는 로컬은 건너뛰고 CI에서는 Docker가 필수다. 스토리지와 공개 URL은 테스트 JVM의 `127.0.0.1` 임시 포트를 사용한다.
+이 포트의 TCP 중계는 서명된 요청을 Testcontainers가 노출한 실제 MinIO 호스트와 포트에 바이트 그대로 전달한다.
+원본은 인증 HEAD와 MinIO의 객체 버전·삭제 마커로 확인한다.
