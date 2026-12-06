@@ -27,7 +27,7 @@ Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검
 | Multi Backend | EXPERIMENTAL | `features.tui_multi_backend`는 설치본에서 `under development`다. 12월 3일 플래그를 켜면 기존 공용 서버가 설정 불일치를 알렸다. 12월 4일 설정 목록은 이미 활성 상태를 표시했다. 별도 `--no-daemon` TUI를 실행했으나 Windows에서 Cloud 전환은 확인하지 못했다. 공식 안내는 적격 macOS·Linux 세션을 대상으로 한다. WSL2에서 Linux 실행을 확인했다. 확인한 Ubuntu의 PATH는 Windows npm의 Codex 실행 경로를 반환했고 Herdr는 찾지 못했다. 네이티브 Linux Codex·Herdr 조합의 Cloud 전환은 미검증이다. |
 | 제출과 결과 CLI | DOCUMENTED | 설치본 도움말에 `cloud exec --env`, `--branch`, `--attempts`와 `cloud status`, `cloud diff`, `cloud apply`가 있다. 실행 환경 선택 차단으로 Task ID, 실제 checkout, Cloud 빌드·테스트, diff 및 적용은 미검증이다. |
 | Local App Server | VERIFIED | 임시 stdio 프로세스의 `initialize`와 `thread/list`가 응답했다. 설치본 스키마의 `ThreadResume`, `TurnSteer`, `TurnInterrupt`를 확인했다. |
-| Cloud 세션 직접 제어 | 미검증 | 설치본의 공식 `codex cloud` 하위 명령에서 기존 Task의 직접 메시징·중단·재개 명령을 확인하지 못했다. `queue`와 App Server의 로컬 thread 실측을 Cloud Task에 일반화할 수 없다. Cloud UI 후속 작업은 공식 문서에 있다. |
+| 기존 Cloud Task 직접 제어 | 미검증 | 설치본의 공식 `codex cloud` 하위 명령에서 기존 Task의 직접 메시징·중단·재개 명령을 확인하지 못했다. `queue`와 App Server의 로컬 thread 실측을 Cloud Task에 일반화할 수 없다. Cloud UI 후속 작업은 공식 문서에 있다. |
 | Cloud 지속·동시성·사용량 | BLOCKED | 이 계정에서 CLI 종료 후 작업 지속, 감독 재시작 후 추적, 동시에 허용되는 작업 수, 구독 사용량 차감을 확인하려면 실제 Task가 필요하다. |
 
 ## 정식 CLI 0.174.0 후속 검증
@@ -85,7 +85,7 @@ Windows Herdr에서 Codex 0.174.0의 `codex --cloud`로 프로젝트 기본 환�
 | 확인 항목 | 관측 결과 |
 | --- | --- |
 | 합성 변경과 Cloud 테스트 | 이 문서에 표식 한 줄을 추가했다. `git diff --check`와 `python3 -B -X utf8 scripts/sync-agent-skills.py`가 통과했다. `TMPDIR=/tmp python3 -B -X utf8 -m unittest discover -s scripts -p 'test_codex*.py'`는 122건 중 121건 통과, Windows 전용 1건 건너뜀을 기록했다. |
-| 결과 회수와 격리 적용 | 같은 Cloud 세션에서 diff를 회수했다. SHA-256 `4e26f19c5c59b063985c76b8b2b5a2482da3961263f50557ec0f77f74e1e2f4d`와 대상 한 파일을 확인하고 같은 SHA의 별도 로컬 워크트리에 적용했다. 두 번째 적용은 거절됐고 역적용 뒤 HEAD와 작업 트리는 초기 상태로 돌아왔다. |
+| 결과 회수와 격리 적용 | 같은 Cloud 세션에서 diff를 회수했다. SHA-256 `4e26f19c5c59b063985c76b8b2b5a2482da3961263f50557ec0f77f74e1e2f4d`와 대상 한 파일을 확인하고 같은 SHA의 별도 로컬 워크트리에 `git apply`로 적용했다. 같은 패치의 두 번째 `git apply --check`는 실패했고 `git apply -R` 뒤 HEAD와 작업 트리는 초기 상태로 돌아왔다. |
 | 직접 후속과 GitHub 권한 | 기존 세션에 고유 표식을 담은 후속을 보냈다. Cloud 작업자가 같은 세션에서 응답하고 저장소 이슈에 댓글을 작성했다. 최초 CLI를 종료한 뒤 `codex resume --cloud`에서 같은 후속과 응답을 열었다. [Cloud가 작성한 댓글](https://github.com/8llow8llowMe/commerce-foundry/issues/1015#issuecomment-7459778909) |
 | 기존 Task CLI와 사용량 | `codex cloud list --limit 10 --json`은 0건을 반환했다. `codex cloud`의 환경 선택기에는 전역 항목만 표시됐다. 대화형 세션의 `/status`는 `Server: Cloud`와 `Limits: data not available yet`를 표시했다. 기존 Task 제출·상태·diff·적용과 계정 한도는 승인 환경 및 한도 확인 뒤 검증한다. |
 
