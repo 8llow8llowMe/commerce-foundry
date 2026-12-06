@@ -7,17 +7,17 @@ import argparse
 from contextlib import closing
 import json
 import os
-import re
 import sqlite3
 import sys
 import time
 
 from codex_team import SUPERVISOR, Team, state_path
+from codex_cloud_session import (
+    ASSIGNMENT_KEY as KEY, ENV_ID, PROJECT_DEFAULT, SESSION_ID, SHA, SLOT,
+    launch_args, resume_args, run_session,
+)
 
 
-KEY = re.compile(r"[A-Za-z0-9_-]{1,160}")
-SLOT = re.compile(r"S[1-9][0-9]*")
-SHA = re.compile(r"[0-9a-f]{40}")
 ACTIVE_SQL = "state IN ('RESERVED', 'UNKNOWN', 'ACCEPTED', 'RUNNING')"
 TASK_TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
 TERMINAL = (*TASK_TERMINAL, "NOT_CREATED")
@@ -39,6 +39,11 @@ class CloudTaskLedger:
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(cloud_task_attempts)")}
             if "release_evidence" not in columns:
                 self.db.execute("ALTER TABLE cloud_task_attempts ADD COLUMN release_evidence TEXT")
+            for name in ("branch", "environment", "thread_id"):
+                if name not in columns:
+                    self.db.execute(f"ALTER TABLE cloud_task_attempts ADD COLUMN {name} TEXT")
+            self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_thread
+                ON cloud_task_attempts(thread_id) WHERE thread_id IS NOT NULL""")
             self.db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_active_issue
                 ON cloud_task_attempts(issue) WHERE {ACTIVE_SQL}""")
             self.db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS cloud_task_active_slot
@@ -54,15 +59,19 @@ class CloudTaskLedger:
             "SELECT * FROM cloud_task_attempts WHERE attempt=?", (attempt,)
         ).fetchone()
 
-    def reserve(self, attempt, issue, slot, base_sha):
+    def reserve(self, attempt, issue, slot, base_sha, *, branch=None, environment=None):
         if not KEY.fullmatch(attempt) or not SLOT.fullmatch(slot) or not SHA.fullmatch(base_sha):
             raise ValueError("시도 키, S번호 슬롯과 소문자 40자리 기준 SHA를 확인하세요")
         if not 0 < issue < 2**63:
             raise ValueError("이슈 번호는 양의 정수여야 합니다")
+        if branch is not None and not (environment == PROJECT_DEFAULT or ENV_ID.fullmatch(environment or "")):
+            raise ValueError("승인된 Cloud 환경 ID가 필요합니다")
         with self.team.transaction():
             self._authorize()
             row = self._find(attempt)
             if row:
+                if branch is not None:
+                    raise ValueError("이미 기록한 시도입니다. 조회 또는 Cloud 세션 재개를 사용하세요")
                 if (row["issue"], row["slot"], row["base_sha"]) != (issue, slot, base_sha):
                     raise ValueError("같은 시도 키를 다른 배정에 사용할 수 없습니다")
                 return dict(row)
@@ -71,14 +80,14 @@ class CloudTaskLedger:
                 (issue, slot),
             ).fetchone():
                 raise ValueError("같은 이슈 또는 슬롯에 활성 Cloud 시도가 있습니다")
-            self.db.execute(
-                """INSERT INTO cloud_task_attempts(attempt, issue, slot, base_sha, state, reserved_at)
-                   VALUES (?, ?, ?, ?, 'RESERVED', ?)""",
-                (attempt, issue, slot, base_sha, time.time()),
-            )
+            initial = "UNKNOWN" if branch is not None else "RESERVED"
+            self.db.execute("""INSERT INTO cloud_task_attempts
+                (attempt, issue, slot, base_sha, state, reserved_at, branch, environment)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (attempt, issue, slot, base_sha, initial, time.time(), branch, environment))
             return dict(self._find(attempt))
 
-    def observe(self, attempt, state, task_id=None):
+    def observe(self, attempt, state, task_id=None, *, thread_id=None):
         if state not in OBSERVED or (task_id is not None and not KEY.fullmatch(task_id)):
             raise ValueError("관측 상태와 확인한 Cloud Task ID를 확인하세요")
         with self.team.transaction():
@@ -86,6 +95,14 @@ class CloudTaskLedger:
             row = self._find(attempt)
             if not row:
                 raise ValueError("먼저 시도 키를 예약하세요")
+            if thread_id is not None:
+                if not row["branch"] or not SESSION_ID.fullmatch(thread_id):
+                    raise ValueError("대화형 Cloud 배정과 /status의 전체 Cloud 세션 ID를 확인하세요")
+                thread_id = thread_id.lower()
+                if row["thread_id"] and row["thread_id"] != thread_id:
+                    raise ValueError("확인된 Cloud 세션 ID를 바꿀 수 없습니다")
+            if row["branch"] and task_id is not None:
+                raise ValueError("대화형 배정에는 --thread-id를 사용하세요")
             recorded_id = row["task_id"]
             if task_id is not None and recorded_id is not None and task_id != recorded_id:
                 raise ValueError("확인된 Cloud Task ID를 바꿀 수 없습니다")
@@ -96,18 +113,24 @@ class CloudTaskLedger:
             if row["last_confirmed_state"] == "RUNNING" and state == "ACCEPTED":
                 raise ValueError("실행 중인 시도를 접수 상태로 되돌릴 수 없습니다")
             task_id = task_id or recorded_id
-            if state != "UNKNOWN" and task_id is None:
-                raise ValueError("응답 불명 외의 상태는 확인한 Cloud Task ID가 필요합니다")
+            thread_id = thread_id or row["thread_id"]
+            if state != "UNKNOWN" and task_id is None and thread_id is None:
+                raise ValueError("응답 불명 외의 상태는 확인한 Cloud Task ID 또는 세션 ID가 필요합니다")
             if task_id is not None and self.db.execute(
                 "SELECT 1 FROM cloud_task_attempts WHERE task_id=? AND attempt<>?",
                 (task_id, attempt),
             ).fetchone():
                 raise ValueError("이미 다른 시도에 저장한 Cloud Task ID입니다")
+            if thread_id is not None and self.db.execute(
+                "SELECT 1 FROM cloud_task_attempts WHERE thread_id=? AND attempt<>?",
+                (thread_id, attempt),
+            ).fetchone():
+                raise ValueError("이미 다른 시도에 저장한 Cloud 세션 ID입니다")
             confirmed = row["last_confirmed_state"] if state == "UNKNOWN" else state
             self.db.execute(
-                """UPDATE cloud_task_attempts SET task_id=?, state=?, observed_at=?, last_confirmed_state=?
+                """UPDATE cloud_task_attempts SET task_id=?, thread_id=?, state=?, observed_at=?, last_confirmed_state=?
                    WHERE attempt=?""",
-                (task_id, state, time.time(), confirmed, attempt),
+                (task_id, thread_id, state, time.time(), confirmed, attempt),
             )
             return dict(self._find(attempt))
 
@@ -122,7 +145,7 @@ class CloudTaskLedger:
             if row["state"] == "NOT_CREATED" and row["release_evidence"] == evidence:
                 return dict(row)
             if (row["state"] not in ("RESERVED", "UNKNOWN") or row["task_id"] is not None
-                    or row["last_confirmed_state"] is not None):
+                    or row["thread_id"] is not None or row["last_confirmed_state"] is not None):
                 raise ValueError("Task 관측 없이 미생성이 확인된 예약만 해제할 수 있습니다")
             self.db.execute("""UPDATE cloud_task_attempts
                 SET state='NOT_CREATED',observed_at=?,release_evidence=? WHERE attempt=?""",
@@ -150,7 +173,22 @@ def main():
     observe = sub.add_parser("observe", help="확인한 원격 결과를 기록")
     observe.add_argument("attempt")
     observe.add_argument("state", choices=OBSERVED)
-    observe.add_argument("--task-id")
+    identifier = observe.add_mutually_exclusive_group()
+    identifier.add_argument("--task-id")
+    identifier.add_argument("--thread-id")
+    launch = sub.add_parser("launch", help="전용 브랜치의 작업을 대화형 Codex Cloud에 배정")
+    launch.add_argument("attempt")
+    launch.add_argument("--issue", required=True, type=int)
+    launch.add_argument("--slot", required=True)
+    launch.add_argument("--base", required=True)
+    launch.add_argument("--branch", required=True)
+    environment = launch.add_mutually_exclusive_group(required=True)
+    environment.add_argument("--env", help="승인된 Cloud 환경 ID")
+    environment.add_argument("--project-default", action="store_true",
+                             help="현재 프로젝트의 기본 Cloud 환경을 명시적으로 선택")
+    launch.add_argument("--message-file", required=True)
+    resume = sub.add_parser("resume", help="기록된 Cloud 세션을 전체 ID로 재개")
+    resume.add_argument("attempt")
     release = sub.add_parser("release-unsubmitted", help="공식 기록의 Task 미생성을 확인하고 예약 해제")
     release.add_argument("attempt")
     release.add_argument("--evidence", required=True, help="미생성을 확인한 근거의 요약 또는 참조")
@@ -163,15 +201,26 @@ def main():
 
     with closing(Team(state_path())) as team:
         ledger = CloudTaskLedger(team, thread)
-        if args.command == "reserve":
+        if args.command == "launch":
+            command = launch_args(args)
+            ledger.reserve(args.attempt, args.issue, args.slot, args.base,
+                           branch=args.branch, environment=args.env or PROJECT_DEFAULT)
+        elif args.command == "resume":
+            rows = ledger.list(args.attempt)
+            if not rows or not rows[0]["thread_id"]:
+                raise ValueError("먼저 확인한 Cloud 세션 ID를 관측 기록에 연결하세요")
+            command = resume_args(rows[0]["thread_id"])
+        elif args.command == "reserve":
             result = ledger.reserve(args.attempt, args.issue, args.slot, args.base)
         elif args.command == "observe":
-            result = ledger.observe(args.attempt, args.state, args.task_id)
+            result = ledger.observe(args.attempt, args.state, args.task_id, thread_id=args.thread_id)
         elif args.command == "release-unsubmitted":
             result = ledger.release_unsubmitted(args.attempt, args.evidence)
         else:
             result = ledger.list(args.attempt)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.command in ("launch", "resume"):
+        return run_session(command)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 

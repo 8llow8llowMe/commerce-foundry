@@ -46,7 +46,20 @@ codex app-server --help
 
 기존 공용 서버가 설정 불일치를 보고하면 그 세션에서 재시작을 취소한다. 독립 TUI 확인이 필요할 때 `codex --no-daemon -c features.tui_multi_backend=true`를 사용한다. 설치 확인과 사용자 세션의 실제 Cloud 전환을 각각 기록한다.
 
-## 승인된 환경에서 합성 변경과 결과 수집 검증
+## 2026-12-06 대화형 Cloud 한 슬롯 검증
+
+| 항목 | 관측 결과 |
+| --- | --- |
+| 시작과 브랜치 | Windows Herdr Core의 독립 시험 터미널에서 Codex 0.174.0 `--cloud`로 시작했다. Cloud Git은 올바른 origin과 SHA `73a730d00e2ec257686daa1489127a3523d6b681`를 반환했다. 초기 로컬 브랜치는 `work`였다. 두 번째 배정에서 원격의 이슈 전용 ref가 같은 SHA이고 Cloud checkout에는 그 로컬 ref가 없음을 확인했다. |
+| 접수와 전경 표시 | 한 시험에서 `hc send` 뒤 입력이 편집기에 남아 `hc keys … enter`로 제출했다. 같은 터미널을 Windows Herdr App 0.1.20의 독립 탭에 연결하고 앱이 표시한 전경 pane에서 응답과 `/status`의 Cloud 서버 및 GPT-6.2 Sol high 표시를 대조했다. 별도 `launch` 시험은 초기 프롬프트 전체와 끝 표식을 자동 전달했다. |
+| 추적과 재개 | 별도 시험 배정을 임시 팀 DB에 저장했다. `/status`의 Session 탭에서 확인한 전체 UUID를 배정에 연결하고 최초 CLI 종료 코드 0을 확인한 뒤 `resume`으로 같은 대화 및 완료 응답을 다시 열었다. |
+| Cloud 검증 | 최초 세션에 합성 문서 한 줄을 추가했다. `sync-agent-skills.py`의 스킬 10개·역할 11개·각 런타임 에이전트 11개 검사가 통과했다. 단위 테스트는 임시 디렉터리 쓰기 제약으로 첫 실행이 실패했다. `/tmp` 쓰기 범위에서 다시 실행해 101개 중 100개 통과, Windows 전용 1개 건너뜀을 확인했다. |
+| 격리 적용 | 같은 Cloud 대화에서 `git diff` 바이트와 SHA-256을 회수했다. SHA-256 `74f9a7acf5dbf170aa532a24765537b2e2ccd960385810ccea9154abaf82af33` 일치를 확인했다. 지정 파일과 기준 SHA로 사전검증한 뒤 별도 로컬 워크트리에 적용했다. 재적용이 거부되고 역적용 후 작업 트리가 clean임을 확인했다. |
+| 한계 | 기존 `cloud list --json`은 빈 목록을 반환했고 새 세션 UUID에 대한 `cloud status`와 `cloud diff`는 404를 반환했다. WSL Ubuntu PATH의 Windows npm 래퍼는 Node가 없어 시작하지 못했다. 계정 사용량, 동시 슬롯 한도와 원격 GitHub 쓰기는 미측정이다. |
+
+현재 운영은 [대화형 Cloud 배정 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)를 따른다. [정식 CLI의 Cloud 세션](https://github.com/openai/codex/pull/65063)은 기존 Cloud Task와 다른 식별자를 사용한다. [기존 명령 제거 변경](https://github.com/openai/codex/pull/65173)은 `codex cloud`와 `codex apply`를 제거한다.
+
+## 기존 Cloud Task CLI의 합성 변경 검증 절차
 
 1. 공식 Cloud UI에서 `8llow8llowMe/commerce-foundry`를 연결한 환경을 확인한다. 환경이 없으면 해당 작업공간에서 환경 생성·게시 또는 GitHub 연결 권한을 가진 사람이 승인한다. PoC에는 저장소의 공개 소스와 합성 파일만 사용하며 운영 VAULT, 실계정 자격증명, 사내 네트워크는 사용하지 않는다.
 2. 원격에 있는 PoC 기준 브랜치와 기대 시작 SHA를 기록한다. CLI 도움말에서 `--branch`를 확인한 버전에서 `codex cloud exec --env $environmentId --branch $branch $prompt`를 1회 실행한다. 프롬프트에는 아래 시험을 지정하고 PR·push는 감독에게 남긴다.
@@ -80,7 +93,7 @@ python -B -X utf8 scripts/codex_cloud_task_state.py list --attempt cf-1014-a
 
 `RESERVED`, `UNKNOWN`, `ACCEPTED`, `RUNNING`은 Cloud 장부에서 이슈와 슬롯을 점유한다. 응답을 잃으면 `UNKNOWN`을 기록하고, 확인한 Task ID로 상태를 대조한다. 재시작 뒤에도 조회 결과와 중복 제한이 유지된다. `UNKNOWN`에서도 마지막 확인 상태를 보존한다. 같은 시도 키를 다시 예약하면 저장된 행을 반환하므로 제출 여부는 공식 기록에서 별도로 대조한다. 공식 제출 기록에서 Task가 생성되지 않았음을 명시적으로 확인한 감독은 `release-unsubmitted <시도-키> --evidence <확인-근거>`로 예약을 해제한다. 빈 기본 목록이나 단순한 시간 초과를 미생성 근거로 사용하지 않는다. Task ID 또는 확인 상태가 있는 예약은 이 경로에서 해제할 수 없다. Task ID를 바꾸거나 확인한 종료 상태를 다시 열 수 없다. 확인된 Task에 대해 `SUCCEEDED`, `FAILED`, `CANCELLED`, `EXPIRED`를 기록하면 장부의 이슈와 슬롯이 해제된다. 종료 뒤 새 배정은 새 시도 키로 기록한다.
 
-이 명령은 감독이 확인한 사실을 저장하고 조회한다. Cloud CLI 호출, 실제 작업 제출과 상태 조회, 팀 inbox의 배정 상태 연결, 원격 작업 지속 검증은 별도 단계다.
+기존 `reserve`와 `observe --task-id`는 이전 Cloud Task 관측을 저장한다. 대화형 Cloud에서는 `launch`, `observe --thread-id`, `list`, `resume`을 사용한다.
 
 ## 출처
 
