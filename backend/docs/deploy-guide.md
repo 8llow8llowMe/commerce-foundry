@@ -76,6 +76,12 @@ GitHub (develop / main)
 `backend/.env.example` 이 키 이름의 정본이다. **Vault 키 이름 = 환경변수 이름 = compose 의 키 이름**이다(`secret-management.md`).
 compose 의 `environment` 에는 **그 모듈이 실제로 읽는 키만** 넘긴다. 아래 표는 각 모듈 `application.yml` · `application-dev.yml` 의 `${KEY}` 를 추출한 것이다.
 
+개발 상품 스토리지(#451)는 Jenkins 전역 환경변수 `COMMERCE_PRODUCT_DEV_STORAGE_ENABLED`로 선택한다.
+이 값이 `true`인 `develop`의 product-service 배포는 개발 전용 Compose 파일을 함께 사용한다.
+Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` 키를 검사하고, 오버레이가 컨테이너에 `STORAGE_ENABLED=true`를 전달한다.
+개발 버킷·서비스 계정·CORS·수명 규칙을 확인한 뒤 이 스위치를 켠다. 값은 다음 개발 배포에 반영되며, 미설정 또는 `false`면 기본 Compose로 배포한다.
+오버레이가 없는 이전 커밋으로 개발 배포를 되돌릴 때는 스위치를 먼저 끈다. 배포 방법은 [Jenkins CI/CD 가이드](jenkins-cicd-guide.md)를 따른다. [스토리지 준비 조건](bootstrap-conventions.md#storage-오브젝트-스토리지를-쓰는-서비스만)
+
 ### 4-1. 모듈별 키
 
 | 키 | 시크릿 | compose 보간 | discovery | gateway | auth | product | order | payment | delivery | support |
@@ -139,8 +145,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
   영문 · 숫자 · `. _ ~ -` 밖의 문자가 있거나 32자 미만이면 Eureka 가 뜨지 않는다(`security-guide.md` §12).
 - `GATEWAY_CORS_ALLOWED_ORIGINS` 는 비어도 뜨지만 어떤 origin 도 허용하지 않는다(닫힌 기본값). 배포 환경은 프론트 origin 을 채운다.
 - `STORE_FEATURES_*` 는 dev 프로파일 yml 이 `true` 로 덮어 dev 에서는 env 를 읽지 않는다.
-- 아직 어느 모듈의 yml 도 읽지 않는 `.env.example` 키(`TOSS_SECRET_KEY` 밖의 `TOSS_*` · `STORAGE_PUBLIC_BASE_URL` 밖의 `STORAGE_*` · `STORE_BUSINESS_*`)는 compose 에 넘기지 않는다.
-  `STORAGE_PUBLIC_BASE_URL` 은 product-service 가 메인 전시 미디어 주소 판정에 읽는다(#63, `:-` 빈 값 — 비면 미디어 쓰기만 503).
+- 기본 Compose는 `TOSS_SECRET_KEY` 외의 `TOSS_*` 및 `STORE_BUSINESS_*`를 전달하지 않는다. 기본 product-service Compose에서 읽는 스토리지 키는 `STORAGE_PUBLIC_BASE_URL`이다(#63, `:-` 빈 값이면 전시 미디어 쓰기만 503). 전체 스토리지 설정 주입은 위의 개발 전용 Compose 규칙을 따른다.
   §4-4의 Kafka 접속·인증 설정은 product-service · order-service · payment-service · support-service · auth-service Compose가 넘긴다.
   operations-service도 같은 메시징 코어 설정을 읽는다. 배포 Compose를 추가할 때 같은 키를 전달한다.
   order-service · payment-service 는 꺼져 있어도 `orders.outbox` · `payment.outbox` 에 쌓기만 하고 릴레이가 멈춘다 — 켜면 쌓인 것부터 나간다.
