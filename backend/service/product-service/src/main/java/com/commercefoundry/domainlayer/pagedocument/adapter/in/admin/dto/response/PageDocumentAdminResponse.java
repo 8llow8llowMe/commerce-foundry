@@ -8,7 +8,7 @@ public record PageDocumentAdminResponse(
     String pageId,
     @Schema(description = "고정 페이지 slug", example = "sample-page")
     String slug,
-    @Schema(description = "최신 초안 버전", example = "1")
+    @Schema(description = "저장 버전 번호", example = "1")
     int version,
     @Schema(description = "초안 제목")
     String title,

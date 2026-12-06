@@ -88,6 +88,8 @@ class GatewayRouteCoverageTest {
         new Sample(HttpMethod.POST, "/api/v1/admin/pages", "product-service"),
         new Sample(HttpMethod.GET, "/api/v1/admin/pages/1", "product-service"),
         new Sample(HttpMethod.PUT, "/api/v1/admin/pages/1", "product-service"),
+        new Sample("/api/v1/admin/pages/1/versions", "product-service"),
+        new Sample("/api/v1/admin/pages/1/versions/2", "product-service"),
         new Sample("/api/v1/carts/items", "order-service"),
         new Sample("/api/v1/orders/quotes", "order-service"),
         new Sample("/api/v1/admin/orders/1/status", "order-service"),

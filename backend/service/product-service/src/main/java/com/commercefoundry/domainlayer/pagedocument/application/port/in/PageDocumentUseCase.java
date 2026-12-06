@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.pagedocument.application.port.in;
 
 import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
 
 /** 페이지 초안 저장과 버전 조회의 서비스 내부 진입점. */
 public interface PageDocumentUseCase {
@@ -13,6 +15,10 @@ public interface PageDocumentUseCase {
     PageDocumentDraftInfo append(long pageId, int expectedVersion, String title, String documentJson, long authoredBy);
 
     PageDocumentDraftInfo latest(long pageId);
+
+    Page<PageVersionSummary> versionHistory(long pageId, int page, int size);
+
+    PageDocumentDraftInfo version(long pageId, int version);
 
     Optional<PageVersion> findVersion(String slug, int version);
 }

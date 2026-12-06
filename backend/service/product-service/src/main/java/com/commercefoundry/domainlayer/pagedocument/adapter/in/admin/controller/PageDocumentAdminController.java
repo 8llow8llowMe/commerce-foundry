@@ -4,8 +4,10 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.request.PageDocumentAdminRequests;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageDocumentAdminResponse;
+import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageVersionAdminSummary;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentValidationMessage;
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentAdminUseCase;
+import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.security.principal.AdminAuthority;
 import com.commercefoundry.security.principal.MemberPrincipal;
@@ -14,7 +16,10 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import java.net.URI;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
@@ -27,15 +32,17 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 페이지 문서", description = "페이지 문서 초안 생성·조회·저장")
+@Tag(name = "[어드민] 페이지 문서", description = "페이지 문서 초안 생성·조회·저장 및 버전 이력 조회")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
 @RequestMapping(PageDocumentAdminController.PATH)
 public class PageDocumentAdminController {
     static final String PATH = "/api/v1/admin/pages";
+    private static final int MAX_PAGE_SIZE = 100;
 
     private final PageDocumentAdminUseCase pages;
 
@@ -60,6 +67,34 @@ public class PageDocumentAdminController {
         @PathVariable @Positive(message = PageDocumentValidationMessage.PAGE_ID_POSITIVE) long pageId
     ) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(pages.latest(pageId)));
+    }
+
+    @Operation(summary = "페이지 버전 이력 조회", description = "문서 본문을 제외한 버전 정보를 최신 번호부터 조회합니다.")
+    @PreAuthorize(AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE)
+    @GetMapping("/{pageId}/versions")
+    public ResponseEntity<Response<PageResponse<PageVersionAdminSummary>>> versionHistory(
+        @Parameter(description = "페이지 아이디")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.PAGE_ID_POSITIVE) long pageId,
+        @Parameter(description = "페이지 번호 (0부터)")
+        @RequestParam(defaultValue = "0") @PositiveOrZero(message = PageDocumentValidationMessage.HISTORY_PAGE_MIN) int page,
+        @Parameter(description = "페이지 크기 (1~100)")
+        @RequestParam(defaultValue = "20")
+        @Min(value = 1, message = PageDocumentValidationMessage.HISTORY_SIZE_RANGE)
+        @Max(value = MAX_PAGE_SIZE, message = PageDocumentValidationMessage.HISTORY_SIZE_RANGE) int size
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(pages.versionHistory(pageId, page, size)));
+    }
+
+    @Operation(summary = "페이지의 저장 버전 조회", description = "지정한 페이지에 저장된 버전의 문서 원문을 조회합니다.")
+    @PreAuthorize(AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE)
+    @GetMapping("/{pageId}/versions/{version}")
+    public ResponseEntity<Response<PageDocumentAdminResponse>> version(
+        @Parameter(description = "페이지 아이디")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.PAGE_ID_POSITIVE) long pageId,
+        @Parameter(description = "페이지에 귀속된 버전 번호")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.HISTORY_VERSION_POSITIVE) int version
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(pages.version(pageId, version)));
     }
 
     @Operation(summary = "페이지 초안 저장", description = "제목과 문서를 새 버전으로 저장합니다. 버전 불일치 또는 잠금 경합은 409입니다.")

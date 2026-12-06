@@ -8,9 +8,11 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentExc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDraft;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductLookupProcessor;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +47,18 @@ public class PageDocumentFacade implements PageDocumentUseCase {
     @Transactional(readOnly = true)
     public PageDocumentDraftInfo latest(long pageId) {
         return pages.latest(pageId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<PageVersionSummary> versionHistory(long pageId, int page, int size) {
+        return pages.versionHistory(pageId, page, size);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageDocumentDraftInfo version(long pageId, int version) {
+        return pages.version(pageId, version);
     }
 
     @Override

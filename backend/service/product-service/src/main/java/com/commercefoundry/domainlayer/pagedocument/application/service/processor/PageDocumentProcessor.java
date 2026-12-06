@@ -7,11 +7,15 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentExc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDraft;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,11 +49,35 @@ public class PageDocumentProcessor {
     }
 
     public PageDocumentDraftInfo latest(long pageId) {
-        Page page = repository.findById(pageId)
-            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+        Page page = requirePage(pageId);
         var version = repository.findVersion(page.id(), page.latestVersion())
             .orElseThrow(() -> new IllegalStateException("최신 페이지 문서 버전이 없습니다."));
         return new PageDocumentDraftInfo(page.slug().value(), version);
+    }
+
+    public org.springframework.data.domain.Page<PageVersionSummary> versionHistory(long pageId, int index, int size) {
+        Page page = requirePage(pageId);
+        var pageable = PageRequest.of(index, size);
+        // 발급과 저장이 한 트랜잭션이므로 루트의 최신 번호로 건수와 읽을 범위를 함께 고정한다.
+        long lastVersion = page.latestVersion() - pageable.getOffset();
+        if (lastVersion < 1) {
+            return new PageImpl<>(List.of(), pageable, page.latestVersion());
+        }
+        int firstVersion = (int) Math.max(1, lastVersion - size + 1);
+        var summaries = repository.findVersionSummaries(page.id(), firstVersion, (int) lastVersion);
+        return new PageImpl<>(summaries, pageable, page.latestVersion());
+    }
+
+    public PageDocumentDraftInfo version(long pageId, int versionNumber) {
+        Page page = requirePage(pageId);
+        var version = repository.findVersion(page.id(), versionNumber)
+            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+        return new PageDocumentDraftInfo(page.slug().value(), version);
+    }
+
+    private Page requirePage(long pageId) {
+        return repository.findById(pageId)
+            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
     }
 
     private PageVersion append(Page page, int expectedVersion, PageDraft draft, long authoredBy) {

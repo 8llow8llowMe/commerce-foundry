@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.pagedocument.application.service;
 
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.ProductAdminAuditProcessor;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageDocumentAdminResponse;
+import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageVersionAdminSummary;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.presenter.PageDocumentAdminPresenter;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentAdminException;
 import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
@@ -9,6 +10,7 @@ import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocu
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentUseCase;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
+import com.commercefoundry.persistence.dto.PageResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -37,6 +39,24 @@ public class PageDocumentAdminFacade implements PageDocumentAdminUseCase {
     public PageDocumentAdminResponse latest(long pageId) {
         try {
             return presenter.toResponse(pages.latest(pageId));
+        } catch (PageDocumentException exception) {
+            throw new PageDocumentAdminException(exception);
+        }
+    }
+
+    @Override
+    public PageResponse<PageVersionAdminSummary> versionHistory(long pageId, int page, int size) {
+        try {
+            return presenter.toHistory(pages.versionHistory(pageId, page, size));
+        } catch (PageDocumentException exception) {
+            throw new PageDocumentAdminException(exception);
+        }
+    }
+
+    @Override
+    public PageDocumentAdminResponse version(long pageId, int version) {
+        try {
+            return presenter.toResponse(pages.version(pageId, version));
         } catch (PageDocumentException exception) {
             throw new PageDocumentAdminException(exception);
         }

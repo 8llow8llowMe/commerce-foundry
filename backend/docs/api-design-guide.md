@@ -30,7 +30,7 @@
 | 서비스 | 고객 | 어드민 |
 |--------|------|--------|
 | auth-service | `/api/v1/auth/**`, `/api/v1/members/**` | `/api/v1/admin/members/**`, `/api/v1/admin/audit-logs/**`, `/api/v1/admin/admins/**`, `/api/v1/admin/me/**` |
-| product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**`, `/api/v1/admin/pages`, `/api/v1/admin/pages/{pageId}` |
+| product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**`, `/api/v1/admin/pages`, `/api/v1/admin/pages/{pageId}`, `/api/v1/admin/pages/{pageId}/versions`, `/api/v1/admin/pages/{pageId}/versions/{version}` |
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
@@ -40,7 +40,8 @@
 스토어 테마의 `/api/v1/store/theme`와 `/api/v1/admin/store/theme/**`는
 operations-service의 기존 스토어 라우트를 사용한다. 계약은 [스토어 테마 (#72)](store-theme-guide.md)를 따른다.
 
-페이지 문서의 Gateway 경로는 `POST /api/v1/admin/pages`, `GET`·`PUT /api/v1/admin/pages/{pageId}`다.
+페이지 문서의 Gateway 경로는 `POST /api/v1/admin/pages`, `GET`·`PUT /api/v1/admin/pages/{pageId}`,
+`GET /api/v1/admin/pages/{pageId}/versions`, `GET /api/v1/admin/pages/{pageId}/versions/{version}`이다.
 응답과 권한은 [페이지 문서 계약 (#74)](page-document-guide.md)을 따른다.
 
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).

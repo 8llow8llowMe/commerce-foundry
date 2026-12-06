@@ -3,15 +3,18 @@ package com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentVersionEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentRepository;
+import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentVersionRepository;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDocumentRepositoryPort;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceException;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +25,7 @@ import org.springframework.stereotype.Repository;
 @RequiredArgsConstructor
 public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort {
     private final PageDocumentRepository pages;
+    private final PageDocumentVersionRepository versions;
     private final EntityManager entityManager;
 
     @Override
@@ -87,5 +91,10 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
         var key = new PageDocumentVersionEntity.Key(pageId, version);
         return Optional.ofNullable(entityManager.find(PageDocumentVersionEntity.class, key))
             .map(PageDocumentVersionEntity::toDomain);
+    }
+
+    @Override
+    public List<PageVersionSummary> findVersionSummaries(long pageId, int firstVersion, int lastVersion) {
+        return versions.findByPageIdAndVersionNumberBetweenOrderByVersionNumberDesc(pageId, firstVersion, lastVersion);
     }
 }
