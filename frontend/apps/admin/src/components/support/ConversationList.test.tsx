@@ -118,6 +118,13 @@ describe('상담 인박스 목록', () => {
     expect(renderToStaticMarkup(screen)).not.toContain('조회 기준');
   });
 
+  it('인박스 목록을 열면 지표 진입만 표시하고 지표 API는 미리 호출하지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(page([]));
+    await navigate();
+    expect(hrefFor('일별 지표')).toBe('/support/conversations/metrics');
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([WAITING_PATH]);
+  });
+
   it('이미 열린 대기 목록에서 새 이관 알림을 누르면 같은 서버 목록을 다시 조회한다', async () => {
     fetchMock.mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([summary('42', null)]));
 
