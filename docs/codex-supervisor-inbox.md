@@ -147,6 +147,7 @@ python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --cloud-summa
 
 ## 검증 기록
 
+- `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_supervisor_inbox.py'`는 임시 SQLite에 진행 중 CI, 실패·충돌, 기준 브랜치보다 뒤처진 PR과 머지를 포함한 합성 PR 10건을 기록한다. 같은 이슈에서 HEAD와 실패 체크를 공유하는 두 PR도 각각 보관한다. 재조회와 DB 재연결에서도 기존 ID·원문·확인 상태를 유지한다. 기준 갱신 등으로 HEAD가 바뀌면 목록과 상세의 HEAD가 일치한 뒤 새 HEAD의 실패·충돌·CI 완료를 기록한다. 이전 HEAD에서 완료 처리한 실패가 후속 목록에 되살아나지 않는지도 확인한다.
 - Windows Python 3.13.5에서 `python -B -X utf8 -m unittest discover -s scripts -p 'test_*.py'`로 77개 테스트를 실행했다. 이관·중복·PR 후속 신호는 격리 SQLite와 고정 GitHub 응답으로 검증했다.
 - Windows ConPTY에서 등록된 감독 UUID로 별도 뷰를 열고 숫자·Enter로 한국어 두 줄 원문을 펼쳤다. 같은 메시지의 읽음 기록과 `pending` ack 상태를 다시 조회했다.
 - Codex CLI 0.172.0의 별도 stdio App Server에 임시 세션 세 개를 로드했다. 로컬 모의 모델로 감독의 한 턴을 유지하며 두 작업자가 보고했고, 유휴 중 보고와 실행 중 보고 모두 새 턴과 추가 사용자 입력을 만들지 않았다. 격리 팀 DB에서 한국어 원문, 배정과 ack 왕복을 확인했다. 긴급 전달 접수와 중복 차단은 App Server 대역 테스트로 검증했다.
