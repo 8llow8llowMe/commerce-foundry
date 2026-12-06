@@ -6,7 +6,10 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
+from codex_cloud_reports import record_cloud_reports
+from codex_cloud_task_state import CloudTaskLedger, PROJECT_DEFAULT
 import codex_pr_rebase as rebase
 import codex_pr_watch as watch
 from codex_team import ROOT, Team
@@ -129,6 +132,93 @@ class AutoRebaseTest(unittest.TestCase):
         row = self.team.db.execute("SELECT body,action_required FROM messages").fetchone()
         self.assertIn(MERGED, row["body"])
         self.assertEqual(row["action_required"], 0)
+
+    def test_delayed_cloud_receipts_do_not_reconcile_or_repeat_a_rebase_request(self):
+        supervisor = str(uuid4())
+        self.team.join("supervisor", supervisor, self.temp.name)
+        unconfirmed = CloudTaskLedger(self.team, supervisor).reserve(
+            "cf-123", 123, "S1", BASE, branch=BRANCH, environment=PROJECT_DEFAULT)
+        self.assertEqual("UNKNOWN", unconfirmed["state"])
+        report = {"issue_url": f"https://api.github.com/repos/{REPO}/issues/123",
+                  "user": {"login": "Cloud-Owner"}, "created_at": "2026-12-04T03:05:00Z"}
+        receipt_note = f"PR #20 · HEAD {HEAD} 수신"
+        # PR thread markers copied into a registered issue are outside the issue-report format.
+        comments = [{**report, "id": 501, "body": f"<!-- cf-supervisor-20-{HEAD}-rebase -->\n기준 갱신 요청"}]
+        pr_receipt = {**report, "id": 502,
+                      "body": f"<!-- commerce-foundry-cloud-rebase v1 20 {HEAD} received -->\n{receipt_note}"}
+        issue_receipt = {**report, "id": 503,
+                         "body": f"<!-- commerce-foundry-cloud v1 cf-123 received -->\n{receipt_note}"}
+
+        def issue_comments(issue, since):
+            self.assertEqual((123, self.config["since"]), (issue, since))
+            return comments
+
+        def submit(number, head):
+            self.merge.assert_called_once_with(20, HEAD)
+            self.assertEqual((20, HEAD), (number, head))
+            with closing(Team(self.path)) as other_observer:
+                self.assertTrue(other_observer.auto_rebase_reserved(number))
+                self.assertFalse(self.tick(other_observer))
+            return 0
+
+        self.merge.side_effect = submit
+        self.assertEqual(0, record_cloud_reports(self.team, self.config, issue_comments))
+        self.assertTrue(self.tick())
+        request, = self.team.inbox("supervisor", supervisor, actions_only=True)
+        self.assertEqual(("auto-rebase:20", "pending", "held"),
+                         (request["event_key"], request["state"], request["transport"]))
+        self.assertIn("명령 응답 후 GitHub 머지 확인 대기", request["body"])
+        self.assertIn(f"HEAD {HEAD}", request["body"])
+
+        with (closing(Team(self.path)) as restarted,
+              patch("codex_team.time.time", return_value=request["created"] + 600)):
+            ledger = CloudTaskLedger(restarted, supervisor)
+            self.fetch.reset_mock()
+            self.assertFalse(self.tick(restarted))
+            self.assertEqual([request], restarted.inbox("supervisor", supervisor, actions_only=True))
+            comments.extend([pr_receipt, issue_receipt])
+            self.assertEqual(1, record_cloud_reports(restarted, self.config, issue_comments))
+            receipt, = [row for row in restarted.inbox("supervisor", supervisor) if row["sender"] == "Cloud 감시"]
+            self.assertEqual(("github-comment:503", "#123 / S1 / cf-123", "pending", "held", 0),
+                             (receipt["event_key"], receipt["work_key"], receipt["state"], receipt["transport"],
+                              receipt["action_required"]))
+            self.assertIn(receipt_note, receipt["body"])
+            self.assertFalse(self.tick(restarted))
+            self.assertEqual([unconfirmed], ledger.list())
+            with self.assertRaisesRegex(ValueError, "활성 Cloud 시도"):
+                ledger.reserve("cf-123-retry", 123, "S1", BASE, branch=BRANCH, environment=PROJECT_DEFAULT)
+            running = ledger.observe("cf-123", "RUNNING", thread_id=str(uuid4()))
+
+            new_head = "d" * 40
+            current = dict(self.listed, headRefOid=new_head, statusCheckRollup=[{
+                **self.listed["statusCheckRollup"][0], "detailsUrl": f"https://github.com/{REPO}/actions/runs/51/job/2",
+            }])
+
+            def fetch_current(command, *_):
+                return [current] if command == "list" else current
+
+            self.assertEqual((1, 2), watch.record_prs(restarted, self.config, {}, fetch_current))
+            comments.extend([
+                {**pr_receipt, "id": 504, "created_at": "2026-12-04T03:15:00Z"},
+                {**issue_receipt, "id": 505, "created_at": "2026-12-04T03:15:00Z"},
+            ])
+            self.assertEqual(1, record_cloud_reports(restarted, self.config, issue_comments))
+            self.assertEqual(0, record_cloud_reports(restarted, self.config, issue_comments))
+            self.assertFalse(self.tick(restarted, [current]))
+            self.fetch.assert_not_called()
+            self.assertEqual((1, 0), watch.record_prs(restarted, self.config, {}, fetch_current))
+            rows = restarted.inbox("supervisor", supervisor)
+            late, = [row for row in rows if row["event_key"] == "github-comment:505"]
+            self.assertIn(receipt_note, late["body"])
+            self.assertNotIn(new_head, late["body"])
+            ready, = [row for row in rows if row["body"].startswith("CI 완료 감지")]
+            self.assertIn(f"HEAD {new_head}", ready["body"])
+            self.assertEqual([request], restarted.inbox("supervisor", supervisor, actions_only=True))
+            self.assertIn(receipt, rows)
+            self.assertEqual([running], ledger.list())
+            with self.assertRaisesRegex(ValueError, "활성 Cloud 시도"):
+                ledger.reserve("cf-123-retry", 123, "S1", BASE, branch=BRANCH, environment=PROJECT_DEFAULT)
+        self.merge.assert_called_once_with(20, HEAD)
 
     def test_merge_cli_has_no_queue_admin_or_headless_merge_override(self):
         with patch.object(rebase.subprocess, "run", return_value=Mock(returncode=0)) as run:

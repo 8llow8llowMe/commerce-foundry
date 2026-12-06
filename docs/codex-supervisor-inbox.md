@@ -100,6 +100,14 @@ python -B -X utf8 scripts/codex_team.py ack supervisor <메시지-ID> received
 
 이 절차에서 확인하는 것은 GitHub 원문 조회, 감독 inbox 저장과 로컬 수신이다. 검증용 감시 인수에는 `--auto-rebase`를 넣지 않는다. 검증이 끝나면 검증 채팅의 임시 `CODEX_TEAM_DB` 경로를 해제한다. 기존 Cloud 대화에 후속 질문이 필요하면 장부에 기록된 세션을 [다시 열어서](codex-team-cloud-runbook.md#감독-인수와-재개) 보내고 작업자의 확인 응답을 확인한다.
 
+### Cloud 기준 갱신 요청의 발송·수신 증거
+
+- PR 스레드의 감독 요청 댓글과 작업자 `commerce-foundry-cloud-rebase v1 … received` 표식은 감독이 원문에서 대조한다. 요청 댓글의 게시를 발송 기록으로 남기고, 수신은 동일 PR 번호와 요청 HEAD가 적힌 작업자 응답으로 확인한다. HEAD가 바뀐 뒤 도착한 이전 HEAD의 수신은 그 요청의 기록으로 남긴다. 작업자가 이미 처리 중이거나 수신이 불명확하면 기존 세션과 PR을 확인할 때까지 새 발송을 보류한다. [기준 갱신 요청 예시](https://github.com/8llow8llowMe/commerce-foundry/pull/1186#issuecomment-7460356820) · [작업자 수신 예시](https://github.com/8llow8llowMe/commerce-foundry/pull/1186#issuecomment-7460369583)
+- 감독 inbox의 GitHub 수집기는 등록된 이슈의 `commerce-foundry-cloud v1` 배정 보고를 댓글 ID로 보관한다. PR 스레드 요청·수신의 대조는 수동 절차다. 이슈 보고 본문의 PR 번호와 HEAD는 원문 발췌에 포함될 수 있다. Cloud 배정 상태는 감독이 확인한 관측에 따라 기록하며, `UNKNOWN`이나 `RUNNING` 배정은 같은 이슈 또는 슬롯의 중복 배정을 막는다.
+- `--auto-rebase`로 승인한 자동 머지는 별도 경로다. GitHub 머지 요청의 명령 종료 코드가 0이어도 요청 HEAD의 머지가 관측될 때까지 결과 불명과 기존 예약을 유지한다. 같은 PR이 처리 중이거나 결과 불명인 동안, 이전 HEAD의 수신 또는 현재 HEAD의 새 CI가 관측돼도 새 자동 머지 요청을 예약하지 않는다.
+
+격리 시험은 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_pr_rebase.py' -k test_delayed_cloud_receipts_do_not_reconcile_or_repeat_a_rebase_request`로 실행한다. 합성 GitHub 이슈 보고와 자동 머지 명령 응답을 임시 SQLite에서 대조한다. 실제 Cloud 작업자 발송과 수신은 PR·세션 원문에서 확인한다.
+
 ## 5분 감시와 승인된 Cloud PR 자동 rebase
 
 감독은 검증된 저장소 버전에서 기존 PR 감시 작업을 5분 반복으로 전환한다. Windows 작업 스케줄러에서 현재 작업의 동작, 트리거, 계정, 작업 폴더와 설정 경로를 확인한다. 기존 작업을 비활성화하고 실행 중인 인스턴스가 끝난 뒤 같은 작업을 수정하거나 교체한다. 이미 같은 저장소를 감시하는 다른 작업이나 반복 프로세스가 있으면 먼저 종료한다. 한 PC와 한 작업만 사용하며 다중 인스턴스 정책은 `IgnoreNew`(새 인스턴스를 시작하지 않음)로 설정한다. 동일한 운영 팀 DB와 JSON을 사용하고 기존 상태를 이관할 때는 `--legacy-state`를 유지한다.
