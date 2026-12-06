@@ -89,6 +89,21 @@ Windows Herdr에서 Codex 0.174.0의 `codex --cloud`로 프로젝트 기본 환�
 | 직접 후속과 GitHub 권한 | 기존 세션에 고유 표식을 담은 후속을 보냈다. Cloud 작업자가 같은 세션에서 응답하고 저장소 이슈에 댓글을 작성했다. 최초 CLI를 종료한 뒤 `codex resume --cloud`에서 같은 후속과 응답을 열었다. [Cloud가 작성한 댓글](https://github.com/8llow8llowMe/commerce-foundry/issues/1015#issuecomment-7459778909) |
 | 기존 Task CLI와 사용량 | `codex cloud list --limit 10 --json`은 0건을 반환했다. `codex cloud`의 환경 선택기에는 전역 항목만 표시됐다. 대화형 세션의 `/status`는 `Server: Cloud`와 `Limits: data not available yet`를 표시했다. 기존 Task 제출·상태·diff·적용과 계정 한도는 승인 환경 및 한도 확인 뒤 검증한다. |
 
+## Cloud 작업자에 설치된 CLI의 읽기 경계
+
+#1008 작업자의 Linux 셸에서 PATH는 `/opt/codex/bin/codex`의 `0.172.0-alpha.2`를 선택했다. [#1177 실측](https://github.com/8llow8llowMe/commerce-foundry/pull/1177)의 Windows 정식 `0.174.0` 결과는 같은 비교표에 별도로 남긴다.
+
+| 확인 항목 | #1008 Linux에서 확인한 범위 | 기존 대화형 Cloud 근거 |
+| --- | --- | --- |
+| 버전·도움말 | `command -v codex`, `codex --version`, `codex --help`, `codex resume --help`가 정상 종료했다. 기본 도움말에 `--cloud`·`--env`, 재개 도움말에 `--cloud`가 없었다. | Windows `0.174.0`에서 해당 옵션을 확인했다. |
+| 로그인 상태 | `codex login status`가 `Logged in using ChatGPT`와 종료 코드 `0`을 반환했다. 대상 세션의 권한은 미확인이다. | 세션 열람은 대상 대화가 열린 결과로 확인한다. |
+| 세션 조회 | `codex agents --help`에서 세션 탐색 안내를 확인했다. `codex agents --cloud`는 `unexpected argument '--cloud' found`와 종료 코드 `2`를 반환했다. 원격 목록 조회에는 도달하지 않았다. | `codex agents --cloud`는 대화형 Cloud 백엔드를 선택하는 공식 구문이다. 이번 작업에서 목록의 내용과 범위는 미확인이다. [공식 CLI 변경](https://github.com/openai/codex/pull/65063) |
+| 기존 세션 재접속 | 프롬프트 없이 호출한 `codex resume --cloud`도 같은 오류와 종료 코드 `2`를 반환했다. 원격 연결에는 도달하지 않았다. | `codex resume --cloud`에서 같은 Cloud 대화의 후속과 응답을 확인했다. 이미 장부에 기록한 전체 UUID가 있으면 `codex resume --cloud <SESSION_UUID>`로 대상을 지정할 수 있다. 기본 선택기에 일부 작업이 보이지 않았던 기록은 위 정식 CLI 후속 검증에 남겼다. |
+| 현재 배정 | #1008 전용 워크트리에서 `git remote get-url origin`, `git branch --show-current`, `git rev-parse HEAD`로 checkout을 확인했다. 이전 Cloud 대화의 `/status`와 배정 전문은 열지 못했다. | 열린 대화의 `/status`에서 Cloud 서버 및 세션 UUID를 확인하고, 감독 장부의 배정 키·전용 브랜치·기준 SHA와 대조한다. |
+| diff | #1008 워크트리에서 `git diff --stat`와 `git diff --check`를 실행했다. 이전 Cloud 세션의 diff는 다시 회수하지 못했다. | #1177은 같은 대화에서 확인한 Git diff를 회수하고 해시를 대조했다. [결과 가져오기 절차](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기) |
+
+재검증에는 `codex --version`, `codex --help`, `codex resume --help`에서 대화형 Cloud 옵션을 확인한 설치본과 기존 세션 읽기 권한이 필요하다. 확인된 대화에서 새 프롬프트 없이 `/status`와 기존 배정 전문을 읽고, 남아 있는 Git 결과를 배정 기준 SHA와 대조한다. 이번 점검에서 신규 작업 제출·사용량 측정은 수행하지 않았다.
+
 ## 기존 Cloud Task CLI의 합성 변경 검증 절차
 
 아래는 구형 Task 표면을 확인하기 위한 PoC 계획 기록이다. 승인된 대화형 Cloud 작업의 운영에는 [Cloud 배정 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)와 [결과 가져오기](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)를 사용한다.

@@ -32,6 +32,8 @@ python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
 2. 배정 키를 슬롯 상태와 대조한다. 대화형 Cloud 배정에는 장부에 기록한 전체 세션 UUID로 같은 대화를 연다. 열린 PR의 전용 브랜치 및 HEAD를 대조한다.
 3. 세션 ID를 확인하지 못했거나 응답이 불명확하면 같은 배정의 추가 실행을 보류한다. GitHub에 열린 PR이 있으면 해당 작업의 소유와 결과부터 확인한다.
 
+재개에 사용하는 터미널의 `codex --version`과 `codex resume --help`를 먼저 대조한다. `--cloud`가 인식되지 않으면 설치 버전과 오류를 기록하고, 대화형 Cloud를 지원하는 설치본과 기록된 세션에 대한 읽기 권한을 확인한다. 로그인 상태 조회의 성공과 기존 Cloud 대화의 열람 성공을 각각 기록한다. [설치본에서 관측한 오류](codex-cloud-poc.md#cloud-작업자에-설치된-cli의-읽기-경계)
+
 ```powershell
 python -B -X utf8 scripts/codex_team.py join supervisor --takeover
 python -B -X utf8 scripts/codex_team.py status
