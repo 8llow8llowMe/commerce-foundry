@@ -4,6 +4,12 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
+import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.messaging.event.EventEnvelope;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
@@ -21,19 +27,29 @@ import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.kafka.test.utils.ContainerTestUtils;
@@ -55,7 +71,10 @@ import tools.jackson.databind.json.JsonMapper;
     "commerce.messaging.namespace=restock.test",
     "commerce.messaging.outbox.relay.interval=50ms",
     "operations.marketing-delivery.enabled=true",
-    "operations.marketing-delivery.zone=UTC"
+    "operations.marketing-delivery.zone=UTC",
+    "spring.cloud.openfeign.client.config.campaignConsentClient.read-timeout=40000",
+    "operations.jobs.worker.default-lease=45s",
+    "operations.jobs.worker.default-max-run-duration=45s"
 })
 @ActiveProfiles("test")
 @DirtiesContext
@@ -64,11 +83,12 @@ import tools.jackson.databind.json.JsonMapper;
 @EmbeddedKafka(partitions = 1, bootstrapServersProperty = "spring.kafka.bootstrap-servers", topics = {
     RestockDeliveryRoundtripPostgresTest.PRODUCT_TOPIC, RestockDeliveryRoundtripPostgresTest.PRODUCT_TOPIC + ".dlt",
     "restock.test.order.marketing-trigger", "restock.test.order.marketing-trigger.dlt",
-    "restock.test.operations.job-run", "restock.test.operations.job-run.dlt"
+    RestockDeliveryRoundtripPostgresTest.JOB_TOPIC, RestockDeliveryRoundtripPostgresTest.JOB_TOPIC + ".dlt"
 })
 class RestockDeliveryRoundtripPostgresTest {
 
     static final String PRODUCT_TOPIC = "restock.test.product.marketing-trigger";
+    static final String JOB_TOPIC = "restock.test.operations.job-run";
     private static final String TRIGGER_GROUP = "restock.test.operations.marketing-trigger";
     private static final TopicPartition PRODUCT_PARTITION = new TopicPartition(PRODUCT_TOPIC, 0);
     private static final TopicPartition PRODUCT_DLT = new TopicPartition(PRODUCT_TOPIC + ".dlt", 0);
@@ -76,8 +96,7 @@ class RestockDeliveryRoundtripPostgresTest {
     private static final String AGREED_MEMBER = "9007199254740993";
     private static final String DENIED_MEMBER = "9007199254740994";
     private static final String AGREED_SUBJECT = "sku:101:s:201";
-    private static final AtomicInteger AGREED_QUERIES = new AtomicInteger();
-    private static final AtomicInteger DENIED_QUERIES = new AtomicInteger();
+    private static final Map<String, ConsentStub> CONSENTS = new ConcurrentHashMap<>();
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final JwtDecoder AUTH_TOKENS = InternalTokenDecoderFactory.create(TestServiceTokens.properties("auth-service"), Clock.systemUTC());
     private static final HttpServer AUTH = startAuth();
@@ -93,6 +112,8 @@ class RestockDeliveryRoundtripPostgresTest {
     @Autowired private KafkaListenerEndpointRegistry listeners;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MeterRegistry metrics;
+    @Autowired private MarketingDeliveryRepositoryPort deliveries;
+    @Autowired private JobRepositoryPort jobs;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -108,40 +129,185 @@ class RestockDeliveryRoundtripPostgresTest {
         AUTH.stop(0);
     }
 
+    @AfterEach
+    void resumeWorker() {
+        worker().resume();
+    }
+
     @Test
     void restockRedeliveryKeepsOneReservationAndDeniedConsentCreatesNone() throws Exception {
         ContainerTestUtils.waitForAssignment(listeners.getListenerContainer("marketing-trigger"), 2);
+        ConsentStub agreed = consentFor(AGREED_MEMBER, ConsentReply.AGREED);
+        ConsentStub denied = consentFor(DENIED_MEMBER, ConsentReply.DENIED);
+        double stubCountBefore = stubAcceptances();
+        long jobCountBefore = marketingJobCount();
         String agreedEvent = restockEnvelope(AGREED_MEMBER, AGREED_SUBJECT);
 
         try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
             send(AGREED_MEMBER, agreedEvent);
-            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(marketingJobStatuses()).containsExactly("SUCCEEDED"));
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(marketingJobStatuses(AGREED_MEMBER, AGREED_SUBJECT)).containsExactly("SUCCEEDED"));
 
             // 완료된 예약에도 동일 Kafka 값(같은 eventId)을 재전달한다.
             send(AGREED_MEMBER, agreedEvent);
             send(AGREED_MEMBER, restockEnvelope(AGREED_MEMBER, AGREED_SUBJECT));
             long deniedOffset = send(DENIED_MEMBER, restockEnvelope(DENIED_MEMBER, "sku:101:s:202"));
-            await().atMost(TIMEOUT).untilAsserted(() -> {
-                var offsets = admin.listConsumerGroupOffsets(TRIGGER_GROUP).partitionsToOffsetAndMetadata().get(5, SECONDS);
-                assertThat(offsets).containsKey(PRODUCT_PARTITION);
-                assertThat(offsets.get(PRODUCT_PARTITION).offset()).isEqualTo(deniedOffset + 1);
-            });
+            awaitCommitted(admin, TRIGGER_GROUP, PRODUCT_PARTITION, deniedOffset);
             assertThat(admin.listOffsets(Map.of(PRODUCT_DLT, OffsetSpec.latest())).all().get(5, SECONDS).get(PRODUCT_DLT).offset()).isZero();
         }
 
-        assertThat(jdbc.queryForList("select id, member_id, scenario, subject_key, status from operations.marketing_delivery"))
+        assertThat(jdbc.queryForList("""
+            select member_id, scenario, subject_key, status from operations.marketing_delivery where member_id in (?, ?)
+            """, Long.valueOf(AGREED_MEMBER), Long.valueOf(DENIED_MEMBER)))
             .singleElement().satisfies(row -> {
                 assertThat(row).containsEntry("member_id", Long.valueOf(AGREED_MEMBER))
                     .containsEntry("scenario", "RESTOCK")
                     .containsEntry("subject_key", AGREED_SUBJECT)
                     .containsEntry("status", "STUB_ACCEPTED");
-                assertThat(jdbc.queryForList("select dedup_key from operations.job where type = 'MARKETING_DELIVERY'", String.class))
-                    .containsExactly("marketing-delivery:" + row.get("id"));
             });
-        assertThat(marketingJobStatuses()).containsExactly("SUCCEEDED");
-        assertThat(AGREED_QUERIES.get()).as("예약 전 및 실행 직전 동의 확인").isEqualTo(2);
-        assertThat(DENIED_QUERIES.get()).as("동의 거부 응답을 받은 트리거").isEqualTo(1);
-        assertThat(metrics.get("marketing.delivery.stub.accepted").tag("scenario", "RESTOCK").counter().count()).isEqualTo(1);
+        assertThat(marketingJobStatuses(AGREED_MEMBER, AGREED_SUBJECT)).containsExactly("SUCCEEDED");
+        assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
+        assertThat(agreed.requests.get()).as("예약 전 및 실행 직전 동의 확인").isEqualTo(2);
+        assertThat(denied.requests.get()).as("동의 거부 응답을 받은 트리거").isEqualTo(1);
+        assertThat(stubAcceptances()).isEqualTo(stubCountBefore + 1);
+    }
+
+    @Test
+    void revokedConsentAfterReservationSkipsDelivery() throws Exception {
+        String member = "9007199254740995";
+        String subject = "sku:101:s:203";
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        double stubCountBefore = stubAcceptances();
+        long jobCountBefore = marketingJobCount();
+
+        Reservation reservation = reserveWithPausedWorker(member, subject);
+        assertThat(consent.requests.get()).isEqualTo(1);
+        consent.respondWith(ConsentReply.DENIED);
+        worker().resume();
+
+        awaitCompletion(reservation, MarketingDeliveryStatus.SKIPPED_NO_CONSENT, 1);
+        assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
+        assertThat(consent.requests.get()).isEqualTo(2);
+        assertThat(stubAcceptances()).isEqualTo(stubCountBefore);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unavailableConsentRetriesSameJobAndUsesLatestDecision(boolean stillAgreed) throws Exception {
+        String member = stillAgreed ? "9007199254740996" : "9007199254740997";
+        String subject = stillAgreed ? "sku:101:s:204" : "sku:101:s:205";
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        double stubCountBefore = stubAcceptances();
+        long jobCountBefore = marketingJobCount();
+        Reservation reservation = reserveWithPausedWorker(member, subject);
+        assertThat(consent.requests.get()).isEqualTo(1);
+
+        CompletableFuture<ConsentReply> firstExecutionResponse = consent.holdResponse();
+        worker().resume();
+        try {
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(consent.requests.get()).isEqualTo(2));
+            // 첫 실행의 HTTP 응답을 보류한 사이 소비자를 멈춰 재시도의 QUEUED 상태를 관측한다.
+            pauseWorker();
+        } finally {
+            firstExecutionResponse.complete(ConsentReply.UNAVAILABLE);
+        }
+
+        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jobs.findById(reservation.jobId())).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.QUEUED);
+            assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.errorCode()).isEqualTo("MARKETING_CONSENT_UNAVAILABLE");
+        }));
+        assertThat(deliveries.findById(reservation.deliveryId())).hasValueSatisfying(delivery -> {
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
+            assertThat(delivery.finishedAt()).isNull();
+        });
+        assertThat(stubAcceptances()).isEqualTo(stubCountBefore);
+
+        List<String> signals = jobSignals(reservation.jobId());
+        assertThat(signals).map(signal -> codec.payload(codec.decode(signal), JobRunMessage.class).attempt()).containsExactly(0, 1);
+
+        consent.respondWith(stillAgreed ? ConsentReply.AGREED : ConsentReply.DENIED);
+        worker().resume();
+        MarketingDeliveryStatus finalStatus = stillAgreed ? MarketingDeliveryStatus.STUB_ACCEPTED : MarketingDeliveryStatus.SKIPPED_NO_CONSENT;
+        awaitCompletion(reservation, finalStatus, 2);
+
+        // 동의가 있어도 완료된 작업의 원본·재시도 신호는 예약을 다시 실행할 수 없다.
+        consent.respondWith(ConsentReply.AGREED);
+        replayJobSignals(reservation.jobId(), signals);
+        awaitCompletion(reservation, finalStatus, 2);
+        assertThat(jobSignals(reservation.jobId())).containsExactlyElementsOf(signals);
+        assertThat(marketingJobStatuses(member, subject)).containsExactly("SUCCEEDED");
+        assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
+        assertThat(consent.requests.get()).isEqualTo(3);
+        assertThat(stubAcceptances()).isEqualTo(stubCountBefore + (stillAgreed ? 1 : 0));
+    }
+
+    private Reservation reserveWithPausedWorker(String member, String subject) throws Exception {
+        ContainerTestUtils.waitForAssignment(listeners.getListenerContainer("marketing-trigger"), 2);
+        ContainerTestUtils.waitForAssignment(worker(), 1);
+        pauseWorker();
+        send(member, restockEnvelope(member, subject));
+
+        long memberId = Long.parseLong(member);
+        var delivery = await().atMost(TIMEOUT).until(
+            () -> deliveries.findByKey(MarketingScenario.RESTOCK, memberId, subject), Optional::isPresent).orElseThrow();
+        var job = jobs.findActiveByDedupKey("MARKETING_DELIVERY", "marketing-delivery:" + delivery.id()).orElseThrow();
+        assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
+        assertThat(delivery.finishedAt()).isNull();
+        assertThat(job.status()).isEqualTo(JobStatus.QUEUED);
+        assertThat(job.attempt()).isZero();
+        return new Reservation(delivery.id(), job.id());
+    }
+
+    private void awaitCompletion(Reservation reservation, MarketingDeliveryStatus status, int attempts) {
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            assertThat(jobs.findById(reservation.jobId())).hasValueSatisfying(job -> {
+                assertThat(job.status()).isEqualTo(JobStatus.SUCCEEDED);
+                assertThat(job.attempt()).isEqualTo(attempts);
+                assertThat(job.errorCode()).isNull();
+            });
+            assertThat(deliveries.findById(reservation.deliveryId())).hasValueSatisfying(delivery -> {
+                assertThat(delivery.status()).isEqualTo(status);
+                assertThat(delivery.finishedAt()).isNotNull();
+            });
+        });
+    }
+
+    private MessageListenerContainer worker() {
+        return listeners.getListenerContainer("job-runner");
+    }
+
+    private void pauseWorker() {
+        worker().pause();
+        await().atMost(TIMEOUT).until(worker()::isContainerPaused);
+    }
+
+    private double stubAcceptances() {
+        return metrics.counter("marketing.delivery.stub.accepted", "scenario", "RESTOCK").count();
+    }
+
+    private List<String> jobSignals(long jobId) {
+        return jdbc.queryForList("""
+            select payload from operations.outbox where event_type = 'job-run' and aggregate_id = ? order by id
+            """, String.class, Long.toString(jobId));
+    }
+
+    private void replayJobSignals(long jobId, List<String> signals) throws Exception {
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
+            for (String signal : signals) {
+                long offset = kafka.send(JOB_TOPIC, Long.toString(jobId), signal).get(10, SECONDS).getRecordMetadata().offset();
+                awaitCommitted(admin, worker().getGroupId(), new TopicPartition(JOB_TOPIC, 0), offset);
+            }
+            var jobDlt = new TopicPartition(JOB_TOPIC + ".dlt", 0);
+            assertThat(admin.listOffsets(Map.of(jobDlt, OffsetSpec.latest())).all().get(5, SECONDS).get(jobDlt).offset()).isZero();
+        }
+    }
+
+    private void awaitCommitted(Admin admin, String group, TopicPartition partition, long offset) {
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            var offsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get(5, SECONDS);
+            assertThat(offsets).containsKey(partition);
+            assertThat(offsets.get(partition).offset()).isGreaterThanOrEqualTo(offset + 1);
+        });
     }
 
     private String restockEnvelope(String memberId, String subjectKey) {
@@ -155,8 +321,57 @@ class RestockDeliveryRoundtripPostgresTest {
         return kafka.send(PRODUCT_TOPIC, memberId, message).get(10, SECONDS).getRecordMetadata().offset();
     }
 
-    private List<String> marketingJobStatuses() {
-        return jdbc.queryForList("select status from operations.job where type = 'MARKETING_DELIVERY'", String.class);
+    private long marketingJobCount() {
+        return jdbc.queryForObject("select count(*) from operations.job where type = 'MARKETING_DELIVERY'", Long.class);
+    }
+
+    private List<String> marketingJobStatuses(String member, String subject) {
+        return jdbc.queryForList("""
+            select j.status from operations.job j
+            join operations.marketing_delivery d on j.dedup_key = 'marketing-delivery:' || d.id
+            where j.type = 'MARKETING_DELIVERY' and d.member_id = ? and d.subject_key = ?
+            """, String.class, Long.valueOf(member), subject);
+    }
+
+    private static ConsentStub consentFor(String member, ConsentReply reply) {
+        ConsentStub consent = new ConsentStub();
+        consent.respondWith(reply);
+        CONSENTS.put(member, consent);
+        return consent;
+    }
+
+    private record Reservation(long deliveryId, long jobId) {}
+
+    private enum ConsentReply {
+        AGREED, DENIED, UNAVAILABLE
+    }
+
+    private static final class ConsentStub {
+        private final AtomicReference<CompletableFuture<ConsentReply>> response = new AtomicReference<>();
+        private final AtomicInteger requests = new AtomicInteger();
+
+        private void respondWith(ConsentReply reply) {
+            response.set(CompletableFuture.completedFuture(reply));
+        }
+
+        private CompletableFuture<ConsentReply> holdResponse() {
+            var pending = new CompletableFuture<ConsentReply>();
+            response.set(pending);
+            return pending;
+        }
+
+        private ConsentReply reply() {
+            var next = response.get();
+            requests.incrementAndGet();
+            try {
+                return next.get(35, SECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            } catch (ExecutionException | TimeoutException exception) {
+                throw new IllegalStateException(exception);
+            }
+        }
     }
 
     private static HttpServer startAuth() {
@@ -171,17 +386,20 @@ class RestockDeliveryRoundtripPostgresTest {
                     var members = JSON.readTree(exchange.getRequestBody()).path("memberIds");
                     var memberId = members.path(0);
                     String member = memberId.isIntegralNumber() ? memberId.asString() : "";
-                    boolean agreed = member.equals(AGREED_MEMBER);
-                    boolean denied = member.equals(DENIED_MEMBER);
+                    ConsentStub consent = CONSENTS.get(member);
                     if (!exchange.getRequestMethod().equals("POST") || !exchange.getRequestURI().getPath().equals("/internal/v1/marketing-consents/query")
-                        || !members.isArray() || members.size() != 1 || (!agreed && !denied)) {
+                        || !members.isArray() || members.size() != 1 || consent == null) {
                         exchange.sendResponseHeaders(400, -1);
                         return;
                     }
-                    (agreed ? AGREED_QUERIES : DENIED_QUERIES).incrementAndGet();
+                    ConsentReply reply = consent.reply();
+                    if (reply == ConsentReply.UNAVAILABLE) {
+                        exchange.sendResponseHeaders(503, -1);
+                        return;
+                    }
                     String response = """
                         {"dataHeader":{"success":true},"dataBody":{"members":[{"memberId":"%s","marketingAgreed":%s}]}}
-                        """.formatted(agreed ? AGREED_MEMBER : DENIED_MEMBER, agreed);
+                        """.formatted(member, reply == ConsentReply.AGREED);
                     byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(200, bytes.length);
