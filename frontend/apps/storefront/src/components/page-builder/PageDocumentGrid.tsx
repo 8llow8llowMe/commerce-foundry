@@ -3,7 +3,7 @@ import { Fragment, type CSSProperties, type ReactNode } from 'react';
 import { MediaFrame } from '@/components/home/MediaFrame';
 import { ProductCard } from '@/components/product/ProductCard';
 import type { ProductListItem } from '@/lib/catalog/types';
-import { readPageDocumentBlocks } from './page-document-grid';
+import { readPageDocumentBlocks, type PageDocumentBlock } from './page-document-grid';
 import styles from './page-document-grid.module.css';
 
 type ReferencePreviews = {
@@ -11,7 +11,6 @@ type ReferencePreviews = {
   looksById?: ReadonlyMap<string, HomeMediaSlot>;
 };
 
-type PageDocumentBlock = ReturnType<typeof readPageDocumentBlocks>[number];
 type TextRuns = Extract<PageDocumentBlock, { type: 'text' }>['runs'];
 
 /** 주입된 미리보기 자료로 페이지 문서를 서버에서 그린다. */
@@ -19,13 +18,20 @@ export function PageDocumentGrid({
   documentJson,
   ...previews
 }: ReferencePreviews & { documentJson: string }) {
-  const blocks = renderBlocks(readPageDocumentBlocks(documentJson), previews);
-  if (!blocks.length) return null;
+  return <PageDocumentBlocksGrid blocks={readPageDocumentBlocks(documentJson)} {...previews} />;
+}
+
+export function PageDocumentBlocksGrid({
+  blocks,
+  ...previews
+}: ReferencePreviews & { blocks: PageDocumentBlock[] }) {
+  const rendered = renderBlocks(blocks, previews);
+  if (!rendered.length) return null;
 
   return (
     <div className={`${styles.viewport} font-sans text-fg`} data-page-document-grid="">
       <div className={styles.grid} data-page-document-lanes="">
-        {blocks}
+        {rendered}
       </div>
     </div>
   );
