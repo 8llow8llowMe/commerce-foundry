@@ -311,6 +311,114 @@ class SupervisorInboxTests(unittest.TestCase):
         self.assertEqual((2, 1), watch.record_prs(self.team, config, baseline, fetch))
         self.assertTrue(self.team.inbox("supervisor", self.owner)[-1]["body"].startswith("CI 완료"))
 
+    def test_ten_prs_keep_followups_distinct_across_replay_and_head_changes(self):
+        since = "2026-11-27T00:00:00Z"
+        prs = {
+            number: {"number": number, "state": "OPEN", "headRefName": f"test/infra/{700 + number}-fixture",
+                     "headRefOid": f"{number:040x}", "headRepositoryOwner": {"login": watch.REPO.split("/")[0]},
+                     "isCrossRepository": False, "isDraft": False, "createdAt": since,
+                     "url": f"https://example.invalid/pr/{number}"}
+            for number in range(1, 11)
+        }
+        prs[9].update(headRefName="test/infra/703-alternate-fixture", headRefOid=prs[3]["headRefOid"])
+        branches = {pr["headRefName"]: {"issue": 700 + number, "role": f"S{number}"}
+                    for number, pr in prs.items()}
+        branches[prs[9]["headRefName"]] = branches[prs[3]["headRefName"]].copy()
+        config = {"since": since, "branches": branches}
+        pending = [{"name": "test", "status": "IN_PROGRESS", "conclusion": None}]
+        success = [{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+        failures = [{"name": name, "status": "COMPLETED", "conclusion": "FAILURE"} for name in ("test", "lint")]
+        for number in (6, 7):
+            prs[number].update(state="MERGED", mergeCommit={"oid": f"{100 + number:040x}"})
+        details = {number: {"headRefOid": pr["headRefOid"], "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                            "statusCheckRollup": pending} for number, pr in prs.items() if pr["state"] == "OPEN"}
+        details[1]["statusCheckRollup"] = success
+        details[3]["statusCheckRollup"] = failures
+        details[4].update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+        details[5].update(mergeStateStatus="BEHIND", statusCheckRollup=success)
+        details[9]["statusCheckRollup"] = failures
+        listed = list(prs.values())
+
+        def fetch(command, *args):
+            if command == "list":
+                self.assertIn("develop", args)
+                return listed
+            self.assertEqual("view", command)
+            return details[int(args[0])]
+
+        def inbox(team, **options):
+            return team.inbox("supervisor", self.owner, **options)
+
+        def event(row):
+            return row["work_key"], row["body"].split("\n", 1)[0].split(" · ", 1)[0]
+
+        self.assertEqual((10, 15), watch.record_prs(self.team, config, {}, fetch))
+        initial = inbox(self.team)
+        self.assertEqual(15, len(initial))
+        self.assertCountEqual([f"#{branches[pr['headRefName']]['issue']} / PR #{number}"
+                               for number, pr in prs.items() if pr["state"] == "OPEN"],
+                              [row["work_key"] for row in initial if event(row)[1] == "열린 PR 감지"])
+        actions = inbox(self.team, actions_only=True)
+        self.assertCountEqual([("#703 / PR #3", "CI 실패 감지"), ("#703 / PR #9", "CI 실패 감지"),
+                               ("#704 / PR #4", "머지 충돌 감지"), ("#706 / PR #6", "머지 감지"),
+                               ("#707 / PR #7", "머지 감지")], [event(row) for row in actions])
+        self.assertCountEqual(["#701 / PR #1", "#705 / PR #5"],
+                              [row["work_key"] for row in initial if event(row)[1] == "CI 완료 감지"])
+        old_failure, = [row for row in actions if row["work_key"] == "#703 / PR #3"]
+        for state in codex_team.STATES:
+            self.team.ack("supervisor", self.owner, old_failure["id"], state)
+
+        with closing(codex_team.Team(self.path)) as reopened:
+            original = inbox(reopened, include_completed=True)
+            original_by_id = {row["id"]: row for row in original}
+            completed_failure = original_by_id[old_failure["id"]]
+            self.assertEqual("completed", completed_failure["state"])
+            self.assertEqual(old_failure["body"], completed_failure["body"])
+            listed.reverse()
+            details[3]["statusCheckRollup"] = list(reversed(failures))
+            self.assertEqual((10, 0), watch.record_prs(reopened, config, {}, fetch))
+            self.assertEqual(original, inbox(reopened, include_completed=True))
+
+            for number in (3, 4, 5):
+                prs[number]["headRefOid"] = f"{200 + number:040x}"
+            self.assertEqual((10, 0), watch.record_prs(reopened, config, {}, fetch))
+            self.assertEqual(original, inbox(reopened, include_completed=True))
+
+            for number in (3, 4, 5):
+                details[number]["headRefOid"] = prs[number]["headRefOid"]
+            details[5].update(mergeStateStatus="CLEAN", statusCheckRollup=pending)
+            details[2]["statusCheckRollup"] = success
+            self.assertEqual((10, 3), watch.record_prs(reopened, config, {}, fetch))
+            new = [row for row in inbox(reopened, include_completed=True) if row["id"] not in original_by_id]
+            self.assertCountEqual([("#703 / PR #3", "CI 실패 감지"), ("#704 / PR #4", "머지 충돌 감지"),
+                                   ("#702 / PR #2", "CI 완료 감지")], [event(row) for row in new])
+            new_failure, = [row for row in new if row["work_key"] == "#703 / PR #3"]
+            new_conflict, = [row for row in new if row["work_key"] == "#704 / PR #4"]
+            self.assertIn(f"HEAD {prs[3]['headRefOid']}", new_failure["body"])
+            self.assertIn(f"HEAD {prs[4]['headRefOid']}", new_conflict["body"])
+            self.assertEqual(("pending", "held", 1),
+                             (new_failure["state"], new_failure["transport"], new_failure["action_required"]))
+            self.assertEqual((10, 0), watch.record_prs(reopened, config, {}, fetch))
+
+            for number in (3, 5):
+                details[number]["statusCheckRollup"] = success
+            self.assertEqual((10, 2), watch.record_prs(reopened, config, {}, fetch))
+            ready = [row for row in inbox(reopened) if event(row)[1] == "CI 완료 감지"]
+            for number in (3, 5):
+                work = f"#{700 + number} / PR #{number}"
+                head = prs[number]["headRefOid"]
+                self.assertEqual(1, sum(row["work_key"] == work and f"HEAD {head}" in row["body"] for row in ready))
+            prs[5].update(state="MERGED", mergeCommit={"oid": f"{105:040x}"})
+            self.assertEqual((10, 1), watch.record_prs(reopened, config, {}, fetch))
+            final = inbox(reopened, include_completed=True)
+            self.assertEqual((10, 0), watch.record_prs(reopened, config, {}, fetch))
+            self.assertEqual(final, inbox(reopened, include_completed=True))
+            self.assertEqual(original, [row for row in final if row["id"] in original_by_id])
+            current_actions = inbox(reopened, actions_only=True)
+            self.assertNotIn(old_failure["id"], [row["id"] for row in current_actions])
+            self.assertIn(new_failure, current_actions)
+            self.assertIn(("#705 / PR #5", "머지 감지"), [event(row) for row in current_actions])
+
     def test_legacy_schema_migrates_without_losing_original(self):
         path = self.path.with_name("legacy.sqlite")
         with closing(sqlite3.connect(path)) as connection:
