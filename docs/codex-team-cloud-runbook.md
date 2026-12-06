@@ -60,8 +60,12 @@ git -C <결과-워크트리> diff --cached
 
 ## 단일 슬롯 로컬 리허설
 
-`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_rehearsal.py'`로 격리 Git·SQLite에서 한 슬롯의 합성 시험을 실행한다. 고정 GitHub 응답으로 Cloud 인계·PR·CI를 관측하고, 새 감독의 역할 인수 후 보고 중복과 기존 Local ack 보존을 확인한다. 결과 patch를 임시 Git 인덱스로 검증하며 실제 파일·HEAD·자동 머지 요청은 변경하지 않는다. Cloud VM, 계정 한도, 공식 결과 다운로드 및 실제 적용은 승인 환경의 종단 실측에서 확인한다.
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_rehearsal.py'`로 격리 Git·SQLite에서 한 슬롯의 종단 흐름을 실행한다. 고정 GitHub 응답으로 같은 PR HEAD의 CI 실패 후 성공을 관측한다. 새 감독이 Cloud 세션 ID와 응답 불명 상태를 인수한 뒤 완료 기록을 확인하면, 검토한 diff를 별도 detached 워크트리에 스테이징하고 재실행을 확인한다. 소스 HEAD, 기존 Local 수신 기록, 중복 인계 차단 및 결과 검토를 위한 명시적 Local 배정을 함께 검증한다. 테스트에서 쓰는 저장소·장부·GitHub 응답은 fixture다.
 
-## 남은 승인 환경 검증
+## 운영 슬롯 확장 기준
 
-실제 한 슬롯의 합성 변경·빌드·테스트와 Cloud 결과 조회·격리 적용, 새 감독의 해당 Task 인수, 명시적 Local 전환과 Herdr 승인 pane은 [#1020](https://github.com/8llow8llowMe/commerce-foundry/issues/1020)에서 증거를 확보한다. 운영 문서의 각 항목을 결과와 맞춘 뒤 [#1021](https://github.com/8llow8llowMe/commerce-foundry/issues/1021)의 완료 여부를 판단한다.
+한 슬롯에서 실제 세션 ID·저장소·기준 SHA, Cloud에서 실행한 검증, 게시 PR의 HEAD와 해당 커밋의 CI, 감독 인수 뒤의 결과 회수·적용, 충돌이 없는 명시적 Local 전환을 기록한다. 계정의 실제 한도나 정책을 확인할 수 없으면 검증된 한 슬롯 범위로 운영한다. 확인한 가용 범위에서 2·4·6 슬롯을 순서대로 검증하고, 각 단계에서 중복 배정·재개·실패 후속·사용량을 대조한다.
+
+2026-12-06 단일 슬롯 실측에서 Cloud 작업자가 [PR #1115](https://github.com/8llow8llowMe/commerce-foundry/pull/1115)를 게시했고 문서 검증과 GitHub label 체크가 통과했다. 새 감독이 같은 세션을 재개해 게시한 커밋 `bbbce5b786132d5e00e12750a4c513726b4e1070`의 diff를 회수했다. 기준 SHA `322a6b958f30e771de6934d8908df327b53c06d2`의 격리 워크트리에 적용해 Git 트리가 게시 커밋과 같고 재실행이 `ALREADY_PRESENT`를 반환함을 확인했다. 감독 inbox에서 사용자 머지를 관측하고, 같은 시험 장부에서 명시적 Local 전환과 수신을 확인했다. 실제 계정 한도는 확인되지 않았다.
+
+Cloud 실측과 계정·확장 판단은 [#1020](https://github.com/8llow8llowMe/commerce-foundry/issues/1020)에 기록한다. 이 결과를 운영 절차와 대조하는 작업은 [#1021](https://github.com/8llow8llowMe/commerce-foundry/issues/1021)에서 추적한다.
