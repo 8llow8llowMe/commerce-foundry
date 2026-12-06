@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
+import { SUPPORT_METRICS_HREF } from '@/lib/support/daily-metrics';
 import {
   CONVERSATION_WAIT_PRESETS,
   conversationHref,
@@ -77,9 +78,14 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     <div className="flex max-w-6xl flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">상담 인박스</h1>
-        <Button variant="secondary" disabled={!current} onClick={refreshList}>
-          새로고침
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link href={SUPPORT_METRICS_HREF} className="text-sm underline underline-offset-4">
+            일별 지표
+          </Link>
+          <Button variant="secondary" disabled={!current} onClick={refreshList}>
+            새로고침
+          </Button>
+        </div>
       </div>
 
       <nav aria-label="상담 상태" className="flex flex-wrap gap-2">
