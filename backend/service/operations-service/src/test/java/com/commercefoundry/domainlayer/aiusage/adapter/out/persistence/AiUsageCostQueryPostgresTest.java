@@ -3,16 +3,23 @@ package com.commercefoundry.domainlayer.aiusage.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDailyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthlyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageDailyCostQueryResult;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthlyCostQueryResult;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageCostOverviewProcessor;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMonthlyBudgetReadProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiBudgetPeriod;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.DailyCost;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.ModelCost;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageMonthlyBudget;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.global.properties.AiUsageProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -29,13 +36,17 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -51,7 +62,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.sql.init.mode=never", "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false",
     "operations.ai.budget.zone=Asia/Seoul"
 })
-@Import({AiUsageCostQueryAdapter.class, AiUsageCostQueryPostgresTest.Config.class})
+@Import({
+    AiUsageCostQueryAdapter.class, AiUsageCostQueryPostgresTest.Config.class, AiUsageCostOverviewProcessor.class,
+    AiUsageMonthlyBudgetReadProcessor.class, AiUsageMonthRepositoryAdapter.class
+})
 class AiUsageCostQueryPostgresTest {
 
     @Container
@@ -72,17 +86,25 @@ class AiUsageCostQueryPostgresTest {
 
     @Autowired AiUsageDailyCostQueryPort query;
     @Autowired AiUsageMonthlyCostQueryPort monthlyQuery;
+    @Autowired AiUsageCostOverviewProcessor overview;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactions;
+    @MockitoSpyBean AiUsageCostQueryAdapter costAdapter;
     @MockitoSpyBean AiUsageProperties properties;
 
     @TestConfiguration
     @EnableConfigurationProperties(AiUsageProperties.class)
     static class Config {
+        @Bean
+        SnowflakeIdGenerator snowflakeIdGenerator() {
+            return new SnowflakeIdGenerator(0, 0);
+        }
     }
 
     @AfterEach
     void clearLedger() {
         jdbc.update("delete from operations.ai_usage_call");
+        jdbc.update("delete from operations.ai_usage_month");
     }
 
     @Test
@@ -238,6 +260,101 @@ class AiUsageCostQueryPostgresTest {
         jdbc.update("delete from operations.ai_usage_call where id in (1, 2)");
         assertThat(monthlyQuery.readSupportFaq(DECEMBER, AS_OF)).isEmpty();
         assertThatIllegalArgumentException().isThrownBy(() -> monthlyQuery.readSupportFaq(YearMonth.of(10000, 1), AS_OF));
+    }
+
+    @Test
+    void overviewKeepsTheCostCutoffSeparateFromCurrentOverallBudget() {
+        Instant closedAt = MONTH_START.plusSeconds(1);
+        var usage = new AiTokenUsage(8, 3, 2, 9);
+        insert(1, MONTH_START.minus(1, ChronoUnit.MICROS), closedAt, AiUsageStatus.COMPLETED, "openai", "requested", "previous", 9, 5L, usage);
+        insert(2, MONTH_START, closedAt, AiUsageStatus.COMPLETED, "openai", "requested", "answered", 80, 70L, usage);
+        insert(3, MONTH_START, closedAt, AiUsageStatus.TIMEOUT, "openai", "answered", "answered", 30, 30L, AiTokenUsage.ZERO);
+        insert(4, MONTH_START, AS_OF, AiUsageStatus.COMPLETED, null, "queued", "resolved-later", 90, 60L, usage);
+        insert(5, MONTH_START, closedAt, AiUsageStatus.FAILED, null, "zero", null, 12, 0L, AiTokenUsage.ZERO);
+        insert(6, MONTH_START, closedAt, AiUsageStatus.COMPLETED, "openai", "requested", "other-feature", 160, 140L, usage);
+        insert(7, MONTH_START, null, AiUsageStatus.PENDING, "openai", "other-feature", null, 100, null, AiTokenUsage.ZERO);
+        jdbc.update("update operations.ai_usage_call set feature = 'product-draft', owner_service = 'operations-service' where id in (6, 7)");
+        insertBudget(1, DECEMBER, 300L, 400L, 1_000L, 5);
+
+        var result = overview.readSupportFaq(NOVEMBER_30, DECEMBER_2, DECEMBER, AS_OF);
+        var costs = result.supportFaqCosts();
+        var queued = new ModelCost("support-faq", null, "queued", "USD", null, null, null, null, 90L);
+        var zero = new ModelCost("support-faq", null, "zero", "USD", null, 0L, null, null, null);
+        var answered = new ModelCost("support-faq", "openai", "answered", "USD", usage, 100L, 70L, 30L, null);
+        var previous = new ModelCost("support-faq", "openai", "previous", "USD", usage, 5L, 5L, null, null);
+
+        assertThat(costs.dailyFrom()).isEqualTo(NOVEMBER_30);
+        assertThat(costs.dailyTo()).isEqualTo(DECEMBER_2);
+        assertThat(costs.reservationMonth()).isEqualTo(DECEMBER);
+        assertThat(costs.asOf()).isEqualTo(AS_OF);
+        assertThat(costs.dailyCosts()).containsExactly(new DailyCost(NOVEMBER_30, previous), new DailyCost(DECEMBER_1, queued),
+            new DailyCost(DECEMBER_1, zero), new DailyCost(DECEMBER_1, answered));
+        assertThat(costs.monthlyCosts()).containsExactly(queued, zero, answered);
+        var budget = result.currentOverallMonthlyBudget().orElseThrow();
+        assertThat(budget).isEqualTo(new AiUsageMonthlyBudget(DECEMBER, 300L, 1_000L, 400L));
+        assertThat(budget.costCurrency()).isEqualTo("USD");
+        assertThat(budget.settledUsageRatio()).isEqualByComparingTo("0.3");
+    }
+
+    @Test
+    void overviewKeepsAnUnobservedLedgerAndMonthlyBudgetAbsenceIndependent() {
+        var empty = overview.readSupportFaq(DECEMBER_1, DECEMBER_2, DECEMBER, AS_OF);
+        assertThat(empty.supportFaqCosts().dailyCosts()).isEmpty();
+        assertThat(empty.supportFaqCosts().monthlyCosts()).isEmpty();
+        assertThat(empty.currentOverallMonthlyBudget()).isEmpty();
+
+        insertBudget(1, DECEMBER, 0L, 0L, 0L, 0);
+        var budgetOnly = overview.readSupportFaq(DECEMBER_1, DECEMBER_2, DECEMBER, AS_OF);
+        assertThat(budgetOnly.supportFaqCosts().dailyCosts()).isEmpty();
+        assertThat(budgetOnly.supportFaqCosts().monthlyCosts()).isEmpty();
+        assertThat(budgetOnly.currentOverallMonthlyBudget()).contains(new AiUsageMonthlyBudget(DECEMBER, 0L, 0L, 0L));
+        assertThat(budgetOnly.currentOverallMonthlyBudget().orElseThrow().settledUsageRatio()).isNull();
+
+        jdbc.update("delete from operations.ai_usage_month");
+        closed(1, AiUsageStatus.FAILED, "shared", 0, AiTokenUsage.ZERO);
+        var costOnly = overview.readSupportFaq(DECEMBER_1, DECEMBER_2, DECEMBER, AS_OF);
+        var zero = new ModelCost("support-faq", "openai", "shared", "USD", null, 0L, null, null, null);
+        assertThat(costOnly.supportFaqCosts().dailyCosts()).containsExactly(new DailyCost(DECEMBER_1, zero));
+        assertThat(costOnly.supportFaqCosts().monthlyCosts()).containsExactly(zero);
+        assertThat(costOnly.currentOverallMonthlyBudget()).isEmpty();
+    }
+
+    @Test
+    void overviewSharesOneSnapshotWithACommitBetweenDailyAndMonthlyReads() {
+        var usage = new AiTokenUsage(8, 3, 2, 9);
+        closed(1, AiUsageStatus.COMPLETED, "shared", 50, usage);
+        insertBudget(1, DECEMBER, 50L, 50L, 1_000L, 1);
+        var write = new TransactionTemplate(transactions);
+        write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        // 실제 일별 SELECT를 끝내고 보존 삭제와 예산 변경을 독립 트랜잭션에서 커밋한다.
+        doAnswer(invocation -> {
+            Object dailyCosts = invocation.callRealMethod();
+            write.executeWithoutResult(status -> {
+                jdbc.update("delete from operations.ai_usage_call where id = 1");
+                jdbc.update("update operations.ai_usage_month set settled_micros = 80, reserved_micros = 80 where id = 1");
+            });
+            return dailyCosts;
+        }).when(costAdapter).readSupportFaq(DECEMBER_1, DECEMBER_2, AS_OF);
+
+        var caller = new TransactionTemplate(transactions);
+        caller.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var observed = caller.execute(status -> overview.readSupportFaq(DECEMBER_1, DECEMBER_2, DECEMBER, AS_OF));
+        var cost = new ModelCost("support-faq", "openai", "shared", "USD", usage, 50L, 50L, null, null);
+        assertThat(observed.supportFaqCosts().dailyCosts()).containsExactly(new DailyCost(DECEMBER_1, cost));
+        assertThat(observed.supportFaqCosts().monthlyCosts()).containsExactly(cost);
+        assertThat(observed.currentOverallMonthlyBudget()).contains(new AiUsageMonthlyBudget(DECEMBER, 50L, 1_000L, 50L));
+
+        assertThat(monthlyQuery.readSupportFaq(DECEMBER, AS_OF)).isEmpty();
+        assertThat(jdbc.queryForObject("select settled_micros from operations.ai_usage_month where id = 1", Long.class)).isEqualTo(80L);
+    }
+
+    private void insertBudget(long id, YearMonth period, long settled, long reserved, long limit, int calls) {
+        jdbc.update("""
+            insert into operations.ai_usage_month
+                (id, created_at, updated_at, period, cost_currency, settled_micros, reserved_micros, limit_micros_snapshot, call_count, version)
+            values (?, ?, ?, ?, 'USD', ?, ?, ?, ?, 0)
+            """, id, Timestamp.from(MONTH_START), Timestamp.from(AS_OF.plusSeconds(1)), period.toString(), settled, reserved, limit, calls);
     }
 
     private static AiUsageMonthlyCostQueryResult monthlyResult(YearMonth period, String provider, String model, AiTokenUsage tokens,
