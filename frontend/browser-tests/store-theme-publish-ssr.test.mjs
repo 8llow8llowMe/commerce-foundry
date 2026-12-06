@@ -25,6 +25,8 @@ import {
 import {
   ADMIN_TOKEN,
   DRAFT_VERSION,
+  EARLIER_THEME,
+  HISTORY_PATH,
   LOOPBACK,
   PUBLICATION_PATH,
   STORE_DRAFT,
@@ -202,6 +204,18 @@ async function withPage(browser, gatewayOrigin, origin, options, exercise) {
   }
 }
 
+async function openThemeBrowser(t, gateway) {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE,
+    // Route browser-level traffic through the fixture, which never forwards requests.
+    proxy: { server: gateway.origin, bypass: '<-loopback>' },
+    timeout: 25_000,
+  });
+  t.after(() => browser.close());
+  return (origin, options, exercise) =>
+    withPage(browser, gateway.origin, origin, options, exercise);
+}
+
 function readTheme(html, tokens = TOKEN_NAMES) {
   return html.evaluate((root, keys) => {
     const computed = getComputedStyle(root);
@@ -261,6 +275,25 @@ async function withAdmin(openPage, origin, exercise) {
   });
 }
 
+async function confirmThemeWrite(page, url, label, expectedVersion) {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.url() === url && response.request().method() === 'POST',
+    ),
+    button(page, label).click(),
+  ]);
+  assert.equal(response.status(), 200);
+  assert.deepEqual(response.request().postDataJSON(), { expectedVersion });
+}
+
+function rgbFromHex(hex) {
+  const channels = hex
+    .slice(1)
+    .match(/.{2}/g)
+    .map((channel) => Number.parseInt(channel, 16));
+  return 'rgb(' + channels.join(', ') + ')';
+}
+
 async function readStorefront(openPage, origin, tokens) {
   return openPage(origin, { javaScriptEnabled: false }, async (page, context) => {
     assert.deepEqual(await context.cookies(), []);
@@ -280,12 +313,12 @@ async function readStorefront(openPage, origin, tokens) {
     } else {
       assert.equal(inline, null, 'The storefront falls back to its bundled CSS');
     }
-    const theme = await readTheme(page.locator('html'));
+    const theme = await readTheme(page.locator('html'), tokens && Object.keys(tokens));
     if (tokens) {
       assert.deepEqual(theme.tokens, tokens);
-      assert.equal(theme.background, 'rgb(248, 250, 252)');
-      assert.equal(theme.foreground, 'rgb(24, 36, 56)');
-      assert.equal(theme.font, 'Arial, sans-serif');
+      assert.equal(theme.background, rgbFromHex(tokens['--cf-color-bg']));
+      assert.equal(theme.foreground, rgbFromHex(tokens['--cf-color-fg']));
+      assert.equal(theme.font, tokens['--cf-font-sans']);
     }
     return theme;
   });
@@ -302,15 +335,7 @@ test(
     const frontend = installWorkspace(scratch);
     const gateway = await startThemeGateway();
     t.after(() => gateway.close());
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE,
-      // Route browser-level traffic through the fixture, which never forwards requests.
-      proxy: { server: gateway.origin, bypass: '<-loopback>' },
-      timeout: 25_000,
-    });
-    t.after(() => browser.close());
-    const openPage = (origin, options, exercise) =>
-      withPage(browser, gateway.origin, origin, options, exercise);
+    const openPage = await openThemeBrowser(t, gateway);
 
     let baseline;
     let neutral;
@@ -359,17 +384,14 @@ test(
         await exactText(page, '초안 버전 ' + DRAFT_VERSION + ' 게시 확인').waitFor();
         assert.deepEqual(gateway.publications, [], 'Opening confirmation does not publish');
 
-        const [publication] = await Promise.all([
-          page.waitForResponse(
-            (response) =>
-              response.url() === admin + PUBLICATION_PATH && response.request().method() === 'POST',
-          ),
-          button(page, '게시 확인').click(),
-        ]);
-        assert.equal(publication.status(), 200);
-        assert.deepEqual(publication.request().postDataJSON(), { expectedVersion: DRAFT_VERSION });
+        await confirmThemeWrite(page, admin + PUBLICATION_PATH, '게시 확인', DRAFT_VERSION);
         assert.deepEqual(gateway.publications, [
-          { authorized: true, body: { expectedVersion: DRAFT_VERSION } },
+          {
+            authorized: true,
+            method: 'POST',
+            path: PUBLICATION_PATH,
+            body: { expectedVersion: DRAFT_VERSION },
+          },
         ]);
         await exactText(page, '테마를 게시했습니다.').waitFor();
         await assertVersions(page, DRAFT_VERSION + 1, 1);
@@ -382,7 +404,12 @@ test(
       const published = gateway.publicReads.slice(beforePublished);
       assert.ok(published.length > 0, 'The fresh storefront document read the publication');
       for (const read of published) {
-        assert.deepEqual(read, { anonymous: true, status: 200, tokens: STORE_DRAFT });
+        assert.deepEqual(read, {
+          anonymous: true,
+          status: 200,
+          tokens: STORE_DRAFT,
+          etag: 'W/"store-theme-1"',
+        });
       }
 
       gateway.failPublicReads();
@@ -391,7 +418,7 @@ test(
       const failed = gateway.publicReads.slice(beforeFailure);
       assert.ok(failed.length > 0, 'The fallback document attempted a public theme read');
       for (const read of failed) {
-        assert.deepEqual(read, { anonymous: true, status: 503, tokens: null });
+        assert.deepEqual(read, { anonymous: true, status: 503, tokens: null, etag: null });
       }
       assert.equal(gateway.publications.length, 1);
       t.diagnostic(
@@ -403,6 +430,102 @@ test(
           failed.length +
           ' unavailable.',
       );
+    });
+  },
+);
+
+test(
+  'restores a published theme to the draft before explicitly republishing it in anonymous storefront SSR',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-restore-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend);
+    const gateway = await startThemeGateway({ publishedThemes: [EARLIER_THEME, STORE_DRAFT] });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(t, frontend, gateway, async (admin, storefront) => {
+      const assertPublishedTheme = async (revision, tokens) => {
+        const before = gateway.publicReads.length;
+        await readStorefront(openPage, storefront, tokens);
+        const reads = gateway.publicReads.slice(before);
+        assert.ok(reads.length > 0, 'The fresh storefront document read the publication');
+        for (const read of reads) {
+          assert.deepEqual(read, {
+            anonymous: true,
+            status: 200,
+            tokens,
+            etag: `W/"store-theme-${revision}"`,
+          });
+        }
+      };
+
+      await assertPublishedTheme(2, STORE_DRAFT);
+
+      const historyPath = HISTORY_PATH + '?page=0&size=20';
+      const restorationPath = HISTORY_PATH + '/1/restoration';
+      const restoredVersion = DRAFT_VERSION + 1;
+      await openPage(admin, {}, async (page, context) => {
+        await openAdminPreview(page, context, admin);
+        await assertVersions(page, DRAFT_VERSION, 2);
+        await assertDraftFrame(page, STORE_DRAFT);
+        assert.deepEqual(gateway.historyReads, []);
+
+        const [history] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.url() === admin + historyPath && response.request().method() === 'GET',
+          ),
+          button(page, '게시 이력 보기').click(),
+        ]);
+        assert.equal(history.status(), 200);
+        assert.deepEqual(gateway.historyReads, [
+          { authorized: true, method: 'GET', path: historyPath },
+        ]);
+        await exactText(page, '현재 게시 중').waitFor();
+
+        await button(page, '게시 번호 1 초안으로 복원').click();
+        await exactText(page, `게시 번호 1 → 초안 버전 ${DRAFT_VERSION} 복원 확인`).waitFor();
+        assert.deepEqual(gateway.restorations, [], 'Opening confirmation does not restore');
+        assert.deepEqual(gateway.publications, []);
+        assert.deepEqual(gateway.rejectedWrites, []);
+
+        await confirmThemeWrite(page, admin + restorationPath, '복원 확인', DRAFT_VERSION);
+        await exactText(page, '게시 번호 1의 테마를 초안으로 복원했습니다.').waitFor();
+        await assertVersions(page, restoredVersion, 2);
+        await assertDraftFrame(page, EARLIER_THEME);
+        assert.deepEqual(gateway.publications, [], 'Restoring the draft does not publish');
+        await assertPublishedTheme(2, STORE_DRAFT);
+
+        await button(page, '테마 게시').click();
+        await exactText(page, `초안 버전 ${restoredVersion} 게시 확인`).waitFor();
+        assert.deepEqual(gateway.publications, [], 'Opening confirmation does not publish');
+        await confirmThemeWrite(page, admin + PUBLICATION_PATH, '게시 확인', restoredVersion);
+        await exactText(page, '테마를 게시했습니다.').waitFor();
+        await assertVersions(page, restoredVersion + 1, 3);
+        await assertDraftFrame(page, EARLIER_THEME);
+      });
+
+      await assertPublishedTheme(3, EARLIER_THEME);
+      assert.deepEqual(gateway.restorations, [
+        {
+          authorized: true,
+          method: 'POST',
+          path: restorationPath,
+          body: { expectedVersion: DRAFT_VERSION },
+        },
+      ]);
+      assert.deepEqual(gateway.publications, [
+        {
+          authorized: true,
+          method: 'POST',
+          path: PUBLICATION_PATH,
+          body: { expectedVersion: restoredVersion },
+        },
+      ]);
+      assert.deepEqual(gateway.rejectedWrites, []);
     });
   },
 );
@@ -468,14 +591,7 @@ test(
       readOnlyTheme: { draft: () => adminDraft, publicTheme: () => scenario },
     });
     t.after(() => gateway.close());
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE,
-      proxy: { server: gateway.origin, bypass: '<-loopback>' },
-      timeout: 25_000,
-    });
-    t.after(() => browser.close());
-    const openPage = (origin, options, exercise) =>
-      withPage(browser, gateway.origin, origin, options, exercise);
+    const openPage = await openThemeBrowser(t, gateway);
 
     await withApps(t, frontend, gateway, async (admin, storefront) => {
       await openPage(admin, {}, async (page, context) => {
@@ -534,7 +650,12 @@ test(
           const reads = gateway.publicReads.slice(before);
           assert.ok(reads.length > 0, `${scenario.label}, ${locale}: anonymous theme GET`);
           for (const read of reads) {
-            assert.deepEqual(read, { anonymous: true, status: 200, tokens: scenario.tokens });
+            assert.deepEqual(read, {
+              anonymous: true,
+              status: 200,
+              tokens: scenario.tokens,
+              etag: `W/"store-theme-${scenario.revision ?? 'none'}"`,
+            });
           }
           t.diagnostic(`${scenario.label}, ${locale}: ${JSON.stringify(result)}`);
         }

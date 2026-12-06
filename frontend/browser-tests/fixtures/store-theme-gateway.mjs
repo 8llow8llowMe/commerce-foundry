@@ -4,6 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 
 const LOOPBACK = '127.0.0.1';
 const ADMIN_THEME_PATH = '/api/v1/admin/store/theme';
+const HISTORY_PATH = ADMIN_THEME_PATH + '/history';
+const RESTORATION_PATH_PATTERN = new RegExp('^' + HISTORY_PATH + '/(\\d+)/restoration$');
 const PUBLICATION_PATH = ADMIN_THEME_PATH + '/publication';
 const PUBLIC_THEME_PATH = '/api/v1/store/theme';
 const ADMIN_TOKEN =
@@ -12,7 +14,19 @@ const ADMIN_TOKEN =
   '.fixture';
 const DRAFT_VERSION = 7;
 
-// The backend's contrast-safe navy preset and allowed Arial stack.
+// The backend's contrast-safe color presets and approved font stacks.
+const neutral = {
+  '--cf-color-bg': '#ffffff',
+  '--cf-color-fg': '#1b1b1b',
+  '--cf-color-muted': '#f0f0f0',
+  '--cf-color-muted-fg': '#505050',
+  '--cf-color-border': '#767676',
+  '--cf-color-primary': '#252525',
+  '--cf-color-primary-fg': '#ffffff',
+  '--cf-color-danger': '#a02020',
+  '--cf-color-accent': '#e3e3e3',
+  '--cf-color-accent-fg': '#1b1b1b',
+};
 const navy = {
   '--cf-color-bg': '#f8fafc',
   '--cf-color-fg': '#182438',
@@ -34,6 +48,19 @@ const STORE_DRAFT = Object.freeze({
   ...navy,
   '--cf-font-sans': fontPresets['--cf-font-sans'].arial,
 });
+const EARLIER_THEME = Object.freeze({
+  ...neutral,
+  '--cf-font-sans': fontPresets['--cf-font-sans']['system-sans'],
+});
+
+function snapshot(revision, tokens) {
+  return {
+    revision,
+    tokens,
+    publishedBy: '42',
+    publishedAt: new Date(Date.UTC(2026, 0, revision)).toISOString(),
+  };
+}
 
 function send(res, status, dataBody = null, resultCode = null, headers = {}) {
   res.writeHead(status, {
@@ -53,56 +80,82 @@ function unauthorized(res) {
   return send(res, 401, null, 'SECURITY_001', { 'www-authenticate': 'Bearer' });
 }
 
-async function startThemeGateway({ readOnlyTheme } = {}) {
+async function startThemeGateway({ readOnlyTheme, publishedThemes = [] } = {}) {
+  const history = publishedThemes.map((tokens, index) => snapshot(index + 1, tokens)).reverse();
   let version = DRAFT_VERSION;
-  let publishedRevision = null;
-  let publishedTokens = {};
+  let draft = history[0]?.tokens ?? STORE_DRAFT;
   let publicReadFails = false;
   const adminReads = [];
+  const historyReads = [];
   const publicReads = [];
   const publications = [];
+  const restorations = [];
   const rejectedWrites = [];
   const detail = () => ({
     version,
-    draft: readOnlyTheme?.draft() ?? STORE_DRAFT,
-    publishedRevision,
-    colorPresets: { navy },
+    draft: readOnlyTheme?.draft() ?? draft,
+    publishedRevision: history[0]?.revision ?? null,
+    colorPresets: { neutral, navy },
     fontPresets,
   });
 
   const server = createServer(async (req, res) => {
+    const { method, url: path } = req;
     const authorized = req.headers.authorization === 'Bearer ' + ADMIN_TOKEN;
-    if (req.method === 'GET' && req.url === PUBLIC_THEME_PATH) {
+    if (method === 'GET' && path === PUBLIC_THEME_PATH) {
       const anonymous = req.headers.authorization === undefined && req.headers.cookie === undefined;
       const status = !anonymous ? 403 : publicReadFails ? 503 : 200;
-      const publicTheme = readOnlyTheme?.publicTheme() ?? {
-        revision: publishedRevision,
-        tokens: publishedTokens,
-      };
+      const publicTheme = readOnlyTheme?.publicTheme() ??
+        history[0] ?? { revision: null, tokens: {} };
       const tokens = status === 200 ? publicTheme.tokens : null;
-      publicReads.push({ anonymous, status, tokens });
+      const etag =
+        status === 200 ? 'W/"store-theme-' + (publicTheme.revision ?? 'none') + '"' : null;
+      publicReads.push({ anonymous, status, tokens, etag });
       return status === 200
         ? send(res, status, { tokens }, null, {
             'cache-control': 'public, max-age=60',
-            etag: 'W/"store-theme-' + (publicTheme.revision ?? 'none') + '"',
+            etag,
           })
         : send(res, status, null, 'FIXTURE_READ_FAILED');
     }
-    if (req.method === 'GET' && req.url === ADMIN_THEME_PATH) {
+    if (method === 'GET' && path === ADMIN_THEME_PATH) {
       adminReads.push({ authorized });
       return authorized ? send(res, 200, detail()) : unauthorized(res);
     }
-    if (req.method === 'GET' && req.url === '/api/v1/admin/onboarding/me') {
+    const [pathname, query] = path.split('?');
+    if (method === 'GET' && pathname === HISTORY_PATH) {
+      historyReads.push({ authorized, method, path });
+      if (!authorized) return unauthorized(res);
+      const params = new URLSearchParams(query);
+      const page = Number(params.get('page') ?? 0);
+      const size = Number(params.get('size') ?? 20);
+      const offset = page * size;
+      if (
+        !Number.isInteger(page) ||
+        page < 0 ||
+        !Number.isInteger(size) ||
+        size < 1 ||
+        size > 100 ||
+        offset > 2_147_483_647
+      ) {
+        return send(res, 400, null, 'STORE_THEME_102');
+      }
+      return send(res, 200, {
+        contents: history.slice(offset, offset + size),
+        page,
+        size,
+        totalElements: history.length,
+        totalPages: Math.ceil(history.length / size),
+      });
+    }
+    if (method === 'GET' && path === '/api/v1/admin/onboarding/me') {
       if (!authorized) return unauthorized(res);
       return send(res, 200, {
         tours: [{ guideKey: 'console', guideVersion: 1, status: { code: 'COMPLETED' } }],
       });
     }
-    if (readOnlyTheme && req.method !== 'GET' && req.url.startsWith(ADMIN_THEME_PATH)) {
-      rejectedWrites.push({ method: req.method, path: req.url });
-      return send(res, 405, null, 'FIXTURE_READ_ONLY');
-    }
-    if (req.method === 'POST' && req.url === PUBLICATION_PATH) {
+    const restoration = RESTORATION_PATH_PATTERN.exec(path);
+    if (!readOnlyTheme && method === 'POST' && (path === PUBLICATION_PATH || restoration)) {
       let body;
       try {
         const chunks = [];
@@ -111,17 +164,29 @@ async function startThemeGateway({ readOnlyTheme } = {}) {
       } catch {
         body = null;
       }
-      publications.push({ authorized, body });
+      const writes = restoration ? restorations : publications;
+      writes.push({ authorized, method, path, body });
       if (!authorized) return unauthorized(res);
       if (!isDeepStrictEqual(body, { expectedVersion: version })) {
         return send(res, 409, null, 'STORE_THEME_001');
       }
-      if (publishedRevision === null) {
-        publishedTokens = { ...STORE_DRAFT };
-        publishedRevision = 1;
+      if (restoration) {
+        const revision = Number(restoration[1]);
+        const previous = history.find((entry) => entry.revision === revision);
+        if (!previous) return send(res, 404, null, 'STORE_THEME_004');
+        if (!isDeepStrictEqual(draft, previous.tokens)) {
+          draft = previous.tokens;
+          version += 1;
+        }
+      } else if (!isDeepStrictEqual(draft, history[0]?.tokens)) {
+        history.unshift(snapshot((history[0]?.revision ?? 0) + 1, draft));
         version += 1;
       }
       return send(res, 200, detail());
+    }
+    if (method !== 'GET' && path.startsWith(ADMIN_THEME_PATH)) {
+      rejectedWrites.push({ method, path });
+      return send(res, 405, null, readOnlyTheme ? 'FIXTURE_READ_ONLY' : 'FIXTURE_ROUTE_NOT_FOUND');
     }
     return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
   });
@@ -131,8 +196,10 @@ async function startThemeGateway({ readOnlyTheme } = {}) {
   return {
     origin: 'http://' + LOOPBACK + ':' + server.address().port,
     adminReads,
+    historyReads,
     publicReads,
     publications,
+    restorations,
     rejectedWrites,
     failPublicReads() {
       publicReadFails = true;
@@ -146,4 +213,13 @@ async function startThemeGateway({ readOnlyTheme } = {}) {
   };
 }
 
-export { ADMIN_TOKEN, DRAFT_VERSION, LOOPBACK, PUBLICATION_PATH, STORE_DRAFT, startThemeGateway };
+export {
+  ADMIN_TOKEN,
+  DRAFT_VERSION,
+  EARLIER_THEME,
+  HISTORY_PATH,
+  LOOPBACK,
+  PUBLICATION_PATH,
+  STORE_DRAFT,
+  startThemeGateway,
+};
