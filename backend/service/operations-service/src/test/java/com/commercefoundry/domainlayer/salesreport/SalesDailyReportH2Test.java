@@ -2,7 +2,14 @@ package com.commercefoundry.domainlayer.salesreport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
+import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.SalesDailyReportRepositoryAdapter;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.entity.SalesDailyPaymentMethodEntity;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.entity.SalesDailyProductEntity;
@@ -12,14 +19,28 @@ import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repos
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repository.SalesDailySummaryRepository;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.SalesReportRepositoryAdapter;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repository.SalesReportRepository;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportContent;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportRemoteFailure;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportSourcePort;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.query.OrderSalesSummaryQueryResult;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.query.PaymentApprovalSummaryQueryResult;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.query.ProductCategoryQueryResult;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesDailyAggregateJobProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesDailyReportWriteProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -29,6 +50,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.annotation.DirtiesContext;
@@ -38,10 +63,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 일별 매출 요약 저장 — 스냅숏 DDL 을 적용한 H2 에 {@code validate} 로 엔티티를 대조하고, 날짜 교체가 그 날짜만 지우고 다시 넣는지 · uk 를 본다.
- * 기존 operations 영속 슬라이스(StoreFooterH2Test)와 같은 구성이다. 쓰기 Processor 의 트랜잭션은 {@link TransactionTemplate} 이 대신한다.
+ * 저장소 직접 검증은 TransactionTemplate 을 쓰고, 작업 재시도는 실제 쓰기·조회 Processor 의 트랜잭션으로 검증한다.
  */
 @DataJpaTest
 @EntityScan(basePackageClasses = SalesDailySummaryEntity.class)
@@ -53,6 +79,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     "spring.jpa.hibernate.ddl-auto=validate", "spring.sql.init.mode=always",
     "spring.sql.init.schema-locations=classpath:ddl/operations-schema.sql", "spring.jpa.defer-datasource-initialization=false"
 })
+@Import({SalesDailyReportRepositoryAdapter.class, SalesReportRepositoryAdapter.class, SalesDailyReportWriteProcessor.class,
+    SalesReportStoreProcessor.class, SalesDailyReportH2Test.TestBeans.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class SalesDailyReportH2Test {
@@ -68,14 +96,16 @@ class SalesDailyReportH2Test {
     @Autowired SalesReportRepository reports;
     @Autowired PlatformTransactionManager transactionManager;
 
-    private SalesDailyReportRepositoryAdapter adapter;
-    private SalesReportRepositoryAdapter reportAdapter;
+    @Autowired SalesDailyReportRepositoryAdapter adapter;
+    @Autowired SalesReportRepositoryAdapter reportAdapter;
+    @Autowired SalesDailyReportWriteProcessor writer;
+    @Autowired SalesReportStoreProcessor reportStore;
+    @Autowired SnowflakeIdGenerator ids;
+    @Autowired JsonMapper json;
     private TransactionTemplate transactions;
 
     @BeforeEach
     void setUp() {
-        adapter = new SalesDailyReportRepositoryAdapter(summaries, products, paymentMethods, new SnowflakeIdGenerator(1, 1));
-        reportAdapter = new SalesReportRepositoryAdapter(reports, summaries, products, paymentMethods);
         transactions = new TransactionTemplate(transactionManager);
         // deleteAll() 은 isNew() 가 true 인 엔티티를 건너뛴다 — 언제나 새 행으로 보는 엔티티라 bulk 삭제로 비운다
         paymentMethods.deleteAllInBatch();
@@ -198,6 +228,144 @@ class SalesDailyReportH2Test {
         assertThat(reportAdapter.findDailySummaries(OTHER_DAY, OTHER_DAY)).singleElement()
             .satisfies(row -> assertThat(row.grossAmount()).isEqualTo(20000));
         assertThat(reportAdapter.findDailySummaries(DAY.plusDays(1), DAY.plusDays(7))).isEmpty();
+    }
+
+    @Test
+    void explicitDateReplayAcrossSeoulMidnightKeepsItsRowsAndRecoversWithoutChangingTheSavedReport() {
+        ZoneId seoul = ZoneId.of("Asia/Seoul");
+        LocalDate nextDate = DAY.plusDays(1);
+        Instant beforeMidnight = Instant.parse("2026-11-29T14:59:59Z");
+        Instant afterMidnight = Instant.parse("2026-11-29T15:00:01Z");
+        Instant dayStart = Instant.parse("2026-11-27T15:00:00Z");
+        Instant nextStart = Instant.parse("2026-11-28T15:00:00Z");
+        Instant nextEnd = Instant.parse("2026-11-29T15:00:00Z");
+        var properties = new SalesReportProperties(true, seoul, 2, true);
+        var sources = mock(SalesReportSourcePort.class);
+        var originalOrders = replayOrders(50_000, 0);
+        var correctedOrders = replayOrders(50_000, 5_000);
+        when(sources.summarizeOrders(dayStart, nextStart)).thenReturn(originalOrders, correctedOrders, correctedOrders);
+        when(sources.summarizeOrders(nextStart, nextEnd)).thenReturn(replayOrders(60_000, 0));
+        var approvals = new PaymentApprovalSummaryQueryResult(List.of(
+            new PaymentApprovalSummaryQueryResult.Group("KRW", "CARD", 2, 70_000),
+            new PaymentApprovalSummaryQueryResult.Group("USD", "PAYPAL", 1, 4_000)
+        ));
+        when(sources.summarizeApprovals(dayStart, nextStart)).thenReturn(approvals)
+            .thenThrow(SalesReportRemoteFailure.unavailable()).thenReturn(approvals);
+        when(sources.summarizeApprovals(nextStart, nextEnd)).thenReturn(new PaymentApprovalSummaryQueryResult(List.of(
+            new PaymentApprovalSummaryQueryResult.Group("KRW", "CARD", 2, 80_000),
+            new PaymentApprovalSummaryQueryResult.Group("USD", "PAYPAL", 1, 4_000)
+        )));
+        when(sources.findProductCategories(List.of(7301L))).thenReturn(List.of(new ProductCategoryQueryResult(7301, 1011, "합성 분류", 1001, "합성 상위")));
+
+        var initial = new SalesDailyAggregateJobProcessor(properties, sources, writer, json, Clock.fixed(beforeMidnight, ZoneOffset.UTC));
+        var replay = new SalesDailyAggregateJobProcessor(properties, sources, writer, json, Clock.fixed(afterMidnight, ZoneOffset.UTC));
+        long aggregateJobId = 22001L;
+        String dayPayload = "{\"date\":\"%s\"}".formatted(DAY);
+        var first = initial.execute(attempt(aggregateJobId, dayPayload, 1, beforeMidnight));
+        assertThat(json.readTree(first.resultJson()).path("fromDate").asString()).isEqualTo(DAY.toString());
+        assertThat(json.readTree(first.resultJson()).path("toDate").asString()).isEqualTo(DAY.toString());
+        var initialContent = dailyContent(DAY, seoul);
+        assertGroups(initialContent, 50_000, 0);
+
+        var reportJob = new SalesReportJobProcessor(properties, reportStore, mock(ApplicationEventPublisher.class), ids, json,
+            Clock.fixed(beforeMidnight, ZoneOffset.UTC));
+        var outcome = reportJob.execute(attempt(22002L, "{\"period\":\"DAILY\",\"date\":\"%s\"}".formatted(DAY), 1, beforeMidnight));
+        long reportId = Long.parseLong(json.readTree(outcome.resultJson()).path("reportId").asString());
+        var saved = reportStore.get(reportId);
+        assertThat(saved.startDate()).isEqualTo(DAY);
+        assertThat(saved.result()).isEqualTo(json.readTree(json.writeValueAsString(initialContent)));
+
+        assertThatThrownBy(() -> replay.execute(attempt(aggregateJobId, dayPayload, 2, afterMidnight)))
+            .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+                assertThat(failure.getErrorCode()).isEqualTo("SALES_REPORT_SOURCE_UNAVAILABLE");
+                assertThat(failure.isRetryable()).isTrue();
+            });
+        assertThat(dailyContent(DAY, seoul)).isEqualTo(initialContent);
+        assertReplayRowCounts(1);
+
+        var recovered = replay.execute(attempt(aggregateJobId, dayPayload, 3, afterMidnight));
+        assertThat(recovered.resultJson()).isEqualTo(first.resultJson());
+        assertReplayRowCounts(1);
+        var correctedContent = dailyContent(DAY, seoul);
+        assertGroups(correctedContent, 50_000, 5_000);
+        assertThat(reportStore.get(reportId)).isEqualTo(saved);
+
+        var following = replay.execute(attempt(22003L, "{\"date\":\"%s\"}".formatted(nextDate), 1, afterMidnight));
+        assertThat(json.readTree(following.resultJson()).path("fromDate").asString()).isEqualTo(nextDate.toString());
+        assertThat(json.readTree(following.resultJson()).path("toDate").asString()).isEqualTo(nextDate.toString());
+        assertReplayRowCounts(2);
+        assertGroups(dailyContent(nextDate, seoul), 60_000, 0);
+        assertThat(dailyContent(DAY, seoul)).isEqualTo(correctedContent);
+        assertThat(reportStore.get(reportId)).isEqualTo(saved);
+        verify(sources, times(3)).summarizeOrders(dayStart, nextStart);
+        verify(sources, times(3)).summarizeApprovals(dayStart, nextStart);
+        verify(sources).summarizeOrders(nextStart, nextEnd);
+        verify(sources).summarizeApprovals(nextStart, nextEnd);
+    }
+
+    private static JobExecution attempt(long jobId, String payload, int attempt, Instant startedAt) {
+        var execution = mock(JobExecution.class);
+        when(execution.jobId()).thenReturn(jobId);
+        when(execution.payloadJson()).thenReturn(payload);
+        when(execution.attempt()).thenReturn(attempt);
+        when(execution.startedAt()).thenReturn(startedAt);
+        return execution;
+    }
+
+    private static OrderSalesSummaryQueryResult replayOrders(long domesticGross, long domesticRefund) {
+        return new OrderSalesSummaryQueryResult("v1", List.of(
+            new OrderSalesSummaryQueryResult.Group("KRW", "DOMESTIC", 1, domesticGross - 2_000, 2_000, domesticGross,
+                domesticRefund, domesticGross - domesticRefund, domesticRefund == 0 ? 0 : 1, 0),
+            new OrderSalesSummaryQueryResult.Group("KRW", "INTERNATIONAL", 1, 18_000, 2_000, 20_000, 0, 20_000, 0, 0),
+            new OrderSalesSummaryQueryResult.Group("USD", "INTERNATIONAL", 1, 3_500, 500, 4_000, 0, 4_000, 0, 0)
+        ), List.of(
+            new OrderSalesSummaryQueryResult.Product(7301, "KRW", "합성 상품", 2, domesticGross + 16_000, 2),
+            new OrderSalesSummaryQueryResult.Product(7301, "USD", "합성 상품", 1, 3_500, 1)
+        ), false);
+    }
+
+    private SalesReportContent dailyContent(LocalDate day, ZoneId zone) {
+        return SalesReportContent.assemble(SalesReportPeriod.containing(SalesReportPeriod.Type.DAILY, day), zone,
+            reportStore.readDailyRows(day, day), reportStore.findDailySummaries(day.minusDays(1), day.minusDays(1)), true);
+    }
+
+    private static void assertGroups(SalesReportContent content, long domesticGross, long domesticRefund) {
+        assertThat(content.missingDates()).isEmpty();
+        assertThat(content.currencies()).extracting(section -> section.currency(), section -> section.totals().netAmount())
+            .containsExactly(tuple("KRW", domesticGross - domesticRefund + 20_000), tuple("USD", 4_000L));
+        var krw = content.currencies().getFirst();
+        assertThat(krw.shippingScopes()).extracting(SalesReportContent.ShippingScopeTotal::shippingScope, SalesReportContent.ShippingScopeTotal::grossAmount,
+            SalesReportContent.ShippingScopeTotal::refundedAmount, SalesReportContent.ShippingScopeTotal::netAmount)
+            .containsExactly(tuple("DOMESTIC", domesticGross, domesticRefund, domesticGross - domesticRefund),
+                tuple("INTERNATIONAL", 20_000L, 0L, 20_000L));
+        assertThat(krw.totals().cancellationOrderCount()).isEqualTo(domesticRefund == 0 ? 0 : 1);
+        assertThat(krw.topProducts()).singleElement().satisfies(row -> assertThat(row.lineAmount()).isEqualTo(domesticGross + 16_000));
+        assertThat(krw.paymentMethods()).containsExactly(new SalesReportContent.PaymentMethodTotal("CARD", 2, domesticGross + 20_000));
+        var usd = content.currencies().getLast();
+        assertThat(usd.shippingScopes()).singleElement().satisfies(row -> assertThat(row.shippingScope()).isEqualTo("INTERNATIONAL"));
+        assertThat(usd.topProducts()).singleElement().satisfies(row -> assertThat(row.lineAmount()).isEqualTo(3_500));
+        assertThat(usd.paymentMethods()).containsExactly(new SalesReportContent.PaymentMethodTotal("PAYPAL", 1, 4_000));
+    }
+
+    private void assertReplayRowCounts(int days) {
+        assertThat(summaries.count()).isEqualTo(3L * days);
+        assertThat(products.count()).isEqualTo(2L * days);
+        assertThat(paymentMethods.count()).isEqualTo(2L * days);
+        assertThat(reports.count()).isOne();
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class TestBeans {
+
+        @Bean
+        SnowflakeIdGenerator salesReportSnowflake() {
+            return new SnowflakeIdGenerator(1, 1);
+        }
+
+        @Bean
+        JsonMapper salesReportJson() {
+            return JsonMapper.builder().build();
+        }
     }
 
     private static SalesReport salesReport(long id, SalesReportPeriod.Type periodType, LocalDate day, SalesReport.Source source, Long jobId) {
