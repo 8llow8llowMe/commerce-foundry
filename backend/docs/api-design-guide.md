@@ -937,8 +937,10 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 
 **전시 · 룩 · 사이즈표 표시 언어 (#20)** — 고객 메인 전시(`GET /api/v1/displays/main`), 룩 목록 · 상세 · 상품별 룩(`GET /api/v1/looks` · `/looks/{lookId}` · `/products/{productId}/looks`),
 상품 사이즈표(`GET /api/v1/products/{productId}/size-chart`)도 같은 `Accept-Language` 규칙을 따르고 `Vary: Accept-Language` 를 싣는다(공개 캐시가 언어를 섞지 않게).
-상품 카드의 이름 · `saleStatus` 는 상품 목록과 같은 값이고, 섹션 유형 `sectionType` · 사이즈표 `baseUnit` · `displayUnit` metadata 도 요청 언어다(code 는 그대로).
-운영자가 적은 문구(섹션 제목 · 본문 · 룩 제목 · 사이즈표 템플릿 이름 · 칸 이름 · 안내)는 영문 저장 칸이 없어 한국어 그대로다. 어드민 · internal · 어드민 전시 미리보기는 한국어 계약을 유지한다.
+상품 카드의 이름은 상품 목록과 같은 언어 선택과 필드별 한국어 폴백을 따른다. 전시 안에 포함된 룩의 상품 카드에도 이 규칙이 적용된다.
+상품 카드의 `saleStatus`, 전시의 `sectionType`, 사이즈표의 `baseUnit` · `displayUnit`은 요청 언어로 `name`과 `description`을 고른다. `code`는 고정이다.
+전시 섹션 제목 · 본문, 룩 제목 · 설명, 사이즈표 템플릿 이름 · 칸 이름 · 안내는 저장된 원문을 반환한다.
+어드민 · internal 응답과 어드민 전시 미리보기의 표시형 enum 메타데이터는 기존 한국어를 사용한다.
 
 | enum | code | 영어 name |
 |---|---|---|
@@ -951,8 +953,9 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 | `SOLD_OUT` | Sold out | This item is out of stock. |
 | `STOP_SELLING` | No longer sold | This item is no longer sold. |
 
-어드민 · internal · 전시/룩 응답은 기존 한국어 metadata를 유지한다. 가격 · 통화 · 재고는 바뀌지 않으며 옵션명, 다른 enum · 응답 컨텍스트의 번역과 USD 가격은 #20 후속이다.
-FE는 code로 분기하고 name/description을 표시한다(계약 검토자 `seonghoho`). 이번 판매 상태 표시 범위가 끝나도 #20 전체 완료는 아니다.
+공개 전시의 `itemType` · `mediaType`, 상품 상세의 `images[].mediaType` · `customOrder.fields[].inputType`은 화면 분기용 문자열 코드다.
+표시형 enum에서 FE는 `code`로 분기하고 `name`과 `description`을 표시한다(계약 검토자 `seonghoho`). [Enum 메타데이터 규약](coding-conventions.md#11-enum-metadata)
+가격 · 통화 · 재고는 바뀌지 않으며 USD 가격은 #20 후속이다.
 
 | 응답 | 필드 | 뜻 |
 |------|------|----|
@@ -1052,7 +1055,8 @@ JPEG · PNG · WebP, 1바이트~10MiB만 허용한다. 업로드 키는 canonica
 - **동시성**: 쓰기 4종은 전체 섹션 행 잠금(5초) 뒤 다시 읽어 판정하고 마지막 쓰기가 이긴다(§2-5 카테고리와 같다). 섹션이 0개일 때만 동시 생성이 직렬화되지 않아
   둘 다 순서 0 을 받는다 — 아이디 순으로 정렬되고 순서 변경으로 정리된다.
 - **캐시**: `public` 은 공개 · 사용자 무관 · 개인정보 없는 응답에만 쓴다. 고객 메인은 1분 늦어도 가격 · 재고를 상세 · 주문이 다시 계산하므로 결제 금액을 바꾸지 않는다.
-  어드민 미리보기는 `POST /api/v1/admin/displays/preview` 를 쓴다. 응답이 언어로 갈리므로 `Vary: Accept-Language` 를 싣는다(#20, 아래 "전시 · 룩 · 사이즈표 표시 언어"). 통화별 응답이 생기면 같은 방식으로 나눈다.
+  공개 메인 응답은 §2-7의 언어 규칙에 따라 `Vary: Accept-Language`를 싣는다. 통화별 응답이 생기면 같은 방식으로 나눈다.
+  어드민 미리보기(`POST /api/v1/admin/displays/preview`)는 `Cache-Control: no-store`와 한국어 enum 메타데이터를 사용한다.
 - 오류 코드: `PRODUCT_046`(섹션 없음 404) · `047`(유형이 받지 않는 아이템) · `048`(아이템 수 범위) · `049`(상품 중복) · `050`(없는 상품) · `051`(기간) ·
   `052`(링크 주소) · `053`(문구만 있는 링크) · `054`(미디어 주소) · `055`(공개 주소 미설정 503) · `056`(섹션 상한 409) · `057`(순서 변경 집합) · `058`(잠금 409).
   룩 참조 오류는 `DISPLAY_001`(없는 룩) · `DISPLAY_002`(중복), 요청 검증은 `DISPLAY_101`(양수 룩 ID) · `DISPLAY_102`(LOOK은 lookId만 필수)다.
