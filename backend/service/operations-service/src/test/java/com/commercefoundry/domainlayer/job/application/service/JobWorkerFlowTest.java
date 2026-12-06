@@ -14,8 +14,12 @@ import com.commercefoundry.domainlayer.job.application.info.JobRegistrationInfo;
 import com.commercefoundry.domainlayer.job.application.model.JobStatusFilter;
 import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
 import com.commercefoundry.domainlayer.job.application.port.in.JobRegisterUseCase;
+import com.commercefoundry.domainlayer.job.application.port.out.JobPlannerLockPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobSchedulePlannerProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
@@ -27,6 +31,8 @@ import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.global.messaging.OutboxEntity;
 import com.commercefoundry.global.messaging.OutboxRepository;
+import com.commercefoundry.global.properties.JobProperties;
+import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.messaging.publish.DomainEvent;
 import com.commercefoundry.messaging.publish.EventPublisher;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -35,6 +41,8 @@ import com.commercefoundry.security.principal.MemberRole;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +61,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -102,10 +111,28 @@ class JobWorkerFlowTest {
     private JobRunProcessor jobRunProcessor;
 
     @Autowired
+    private JobRegistrationProcessor jobRegistrationProcessor;
+
+    @Autowired
+    private JobHandlerProcessor jobHandlerProcessor;
+
+    @Autowired
+    private JobPlannerLockPort jobPlannerLockPort;
+
+    @Autowired
+    private JobProperties jobProperties;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
     private OutboxRepository outboxRepository;
 
     @Autowired
     private EventPublisher eventPublisher;
+
+    @Autowired
+    private EventEnvelopeCodec eventCodec;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -165,6 +192,42 @@ class JobWorkerFlowTest {
         assertThat(job.attempt()).isEqualTo(3);
         assertThat(finishedEvents.of(jobId)).hasSize(1);
         assertThat(signalsOf(jobId)).as("등록 1 + 재시도 2").hasSize(3);
+    }
+
+    @Test
+    @DisplayName("서울 월경계의 합성 슬롯은 같은 재집계 입력을 재시도에 보존하고 완료 뒤 다시 등록되지 않는다")
+    void plannerPreservesExplicitRebuildInputsThroughRetries() {
+        // 날짜와 관측 시각은 검증용 고정 입력이다. 실제 상담 스케줄에서 두 값을 정하는 규칙은 별도 계약이다.
+        String payload = "{\"metricDate\":\"2026-01-31\",\"asOf\":\"2026-01-31T15:00:00Z\"}";
+        var schedule = new JobProperties.Planner.Schedule(
+            FlowHandlers.FLAKY, JobProperties.Planner.Cadence.DAILY, LocalTime.of(0, 5), ZoneId.of("Asia/Seoul"), null, null, payload, 0
+        );
+        var defaults = jobProperties.planner();
+        var plan = new JobProperties.Planner(true, defaults.initialDelay(), defaults.fixedDelay(), defaults.lockAtMost(), Duration.ofDays(2), List.of(schedule));
+        var properties = new JobProperties(jobProperties.worker(), jobProperties.leaseSweep(), jobProperties.retry(), jobProperties.result(), plan);
+        var planner = new JobSchedulePlannerProcessor(properties, jobRepositoryPort, jobRegistrationProcessor, jobHandlerProcessor, jobPlannerLockPort);
+
+        Instant scan = Instant.parse("2026-02-01T15:02:00Z");
+        Instant slot = Instant.parse("2026-01-31T15:05:00Z");
+        String key = "planner:DAILY:Asia/Seoul:2026-02-01T00:05:00";
+        assertThat(planner.plan(scan)).isEqualTo(1);
+        long jobId = jdbc.queryForObject("select id from operations.job where type = ? and dedup_key = ?", Long.class, FlowHandlers.FLAKY, key);
+
+        Job job = awaitJob(jobId, finished -> finished.status() == JobStatus.SUCCEEDED);
+        assertThat(job.requestedByMemberId()).isNull();
+        assertThat(job.activeDedupKey()).isNull();
+        assertThat(job.scheduledAt()).isAfter(slot);
+        assertThat(job.attempt()).isEqualTo(3);
+        assertThat(executions.retryPayloads(jobId)).containsExactly(payload, payload, payload);
+        assertThat(signalsOf(jobId)).hasSize(3).first().satisfies(signal -> {
+            var initialRun = eventCodec.payload(eventCodec.decode(signal.getPayload()), JobRunMessage.class);
+            assertThat(initialRun).isEqualTo(new JobRunMessage(Long.toString(jobId), FlowHandlers.FLAKY, 0, slot));
+            assertThat(signal.getAvailableAt()).isAfter(slot);
+        });
+
+        assertThat(planner.plan(scan.plusSeconds(60))).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from operations.job where type = ? and dedup_key = ?", Long.class,
+            FlowHandlers.FLAKY, key)).isEqualTo(1L);
     }
 
     @Test
@@ -373,8 +436,9 @@ class JobWorkerFlowTest {
         }
 
         @Bean
-        JobHandler flakyHandler() {
+        JobHandler flakyHandler(Executions executions) {
             return handler(FLAKY, execution -> {
+                executions.recordRetryPayload(execution.jobId(), execution.payloadJson());
                 if (execution.attempt() < 3) {
                     throw new JobExecutionException("FLAKY", true);
                 }
@@ -488,6 +552,7 @@ class JobWorkerFlowTest {
         static class Executions implements ApplicationContextAware {
 
             private final Map<Long, AtomicInteger> counts = new ConcurrentHashMap<>();
+            private final Map<Long, List<String>> retryPayloads = new ConcurrentHashMap<>();
             private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
             private final Map<String, AtomicInteger> maxRunning = new ConcurrentHashMap<>();
             private final List<Run> runs = new CopyOnWriteArrayList<>();
@@ -552,6 +617,14 @@ class JobWorkerFlowTest {
                     return "jobId=" + jobId + " attempt=" + attempt + " thread=" + thread + " context=" + contextId
                         + " runningAtStart=" + runningAtStart + " start=" + startNanos + " end=" + (endNanos == 0 ? "-" : endNanos);
                 }
+            }
+
+            void recordRetryPayload(long jobId, String payload) {
+                retryPayloads.computeIfAbsent(jobId, key -> new CopyOnWriteArrayList<>()).add(payload);
+            }
+
+            List<String> retryPayloads(long jobId) {
+                return List.copyOf(retryPayloads.getOrDefault(jobId, List.of()));
             }
 
             int count(long jobId) {
