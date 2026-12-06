@@ -19,6 +19,7 @@ const report = {
   startDate: '2026-12-01',
   endDate: '2026-12-01',
   generatedAt: '2026-12-01T16:05:00Z',
+  zone: 'Asia/Seoul',
 };
 
 const orders: HomeMetric = {
@@ -49,21 +50,24 @@ const daily: HomeMetric = {
   id: 'dailySales',
   label: '어제 매출',
   basis: '저장된 일간 리포트의 순매출',
+  currentPeriod: { from: '2026-12-02', to: '2026-12-02' },
   href: `/reports/sales/${REPORT_ID}`,
   linkLabel: '리포트 상세 보기',
   state: {
     kind: 'sales',
     report,
-    amounts: [
-      { amount: 1_234_000, currency: 'KRW' },
-      { amount: 8_950, currency: 'USD' },
+    currencies: [
+      { amount: 1_234_000, currency: 'KRW', lastRecordedDate: '2026-12-01', missingDates: [] },
+      { amount: 8_950, currency: 'USD', lastRecordedDate: '2026-12-01', missingDates: [] },
     ],
+    missingDates: [],
   },
 };
 const weekly: HomeMetric = {
   id: 'weeklySales',
-  label: '지난주 매출',
+  label: '최근 주간 매출',
   basis: '저장된 주간 리포트의 순매출',
+  currentPeriod: { from: '2026-11-30', to: '2026-12-02' },
   href: '/reports/sales?periodType=WEEKLY',
   linkLabel: '매출 리포트 목록 보기',
   state: { kind: 'noReport' },
@@ -82,13 +86,95 @@ describe('HomeMetricList', () => {
     expect(html).toContain('href="/analytics?from=2026-12-02&amp;to=2026-12-02"');
     expect(html).toContain('1,234,000원');
     expect(html).toContain('$89.50');
-    expect(html).toContain('저장된 일간 리포트의 순매출 · 2026-12-01 · 2026. 12. 2.');
+    expect(html).toContain('<span>오늘 (한국 시간) · 2026-12-02 · 진행 중</span>');
+    expect(html).toContain(
+      '<span>이번 주 (한국 시간, 월요일~오늘) · 2026-11-30 ~ 2026-12-02 · 진행 중</span>',
+    );
+    expect(html).toContain('<span>저장 리포트 기간 (한국 시간) · 2026-12-01</span>');
+    expect(html).toContain('KRW 일별 순매출 마지막 기록일 · 2026-12-01');
+    expect(html).toContain(
+      '<span>리포트 생성 시각 (한국 시간) · <time dateTime="2026-12-01T16:05:00Z">2026. 12. 2.',
+    );
     expect(html).toContain(`href="/reports/sales/${REPORT_ID}"`);
     expect(html).toContain('aria-label="어제 매출 리포트 상세 보기"');
     expect(html).toContain('저장된 주간 리포트가 없습니다.');
     expect(html).toContain('href="/reports/sales?periodType=WEEKLY"');
     expect(html).not.toContain('다시 불러오기');
     expect(html).not.toContain('다시 로그인');
+  });
+
+  it('저장 기간, 통화별 마지막 기록일과 누락 날짜, 실제 0원을 표시한다', () => {
+    const html = renderToStaticMarkup(
+      <HomeMetricList
+        metrics={[
+          {
+            ...weekly,
+            href: `/reports/sales/${REPORT_ID}`,
+            linkLabel: '리포트 상세 보기',
+            state: {
+              kind: 'sales',
+              report: {
+                ...report,
+                startDate: '2026-11-23',
+                endDate: '2026-11-29',
+                zone: 'America/Los_Angeles',
+              },
+              currencies: [
+                {
+                  amount: 0,
+                  currency: 'KRW',
+                  lastRecordedDate: '2026-11-27',
+                  missingDates: ['2026-11-25', '2026-11-28', '2026-11-29'],
+                },
+                {
+                  amount: null,
+                  currency: 'USD',
+                  lastRecordedDate: null,
+                  missingDates: ['2026-11-29'],
+                },
+              ],
+              missingDates: ['2026-11-25'],
+            },
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('저장 리포트 기간 (America/Los_Angeles) · 2026-11-23 ~ 2026-11-29');
+    expect(html).toContain('KRW 일별 순매출 마지막 기록일 · 2026-11-27');
+    expect(html).toContain('일별 순매출 기록이 없는 날짜 · 2026-11-25, 2026-11-28, 2026-11-29');
+    expect(html).toContain('USD 이 기간에 일별 순매출 기록 없음');
+    expect(html).toContain('>0원<');
+    expect(html).not.toContain('$0.00');
+    expect(html).toContain(`href="/reports/sales/${REPORT_ID}"`);
+  });
+
+  it('일별 마지막 기록일을 확인할 수 없으면 저장된 합계와 리포트에 기록이 없는 날짜를 표시한다', () => {
+    const html = renderToStaticMarkup(
+      <HomeMetricList
+        metrics={[
+          {
+            ...weekly,
+            label: '지난주 매출',
+            state: {
+              kind: 'sales',
+              report: { ...report, startDate: '2026-11-23', endDate: '2026-11-29' },
+              currencies: [
+                { amount: 9000, currency: 'KRW', lastRecordedDate: null, missingDates: null },
+                { amount: null, currency: 'USD', lastRecordedDate: null, missingDates: null },
+              ],
+              missingDates: ['2026-11-25'],
+            },
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('>9,000원<');
+    expect(html).toContain('저장 리포트 기간 (한국 시간) · 2026-11-23 ~ 2026-11-29');
+    expect(html).toContain('리포트에 기록이 없는 날짜 · 2026-11-25');
+    expect(html).toContain('KRW 일별 순매출 마지막 기록일 · 확인 불가');
+    expect(html).toContain('USD 이 기간에 일별 순매출 기록 없음');
+    expect(html).not.toContain('$0.00');
+    expect(html).not.toContain('마지막 기록일 · 2026-11-29');
   });
 
   it('이번 주 주문을 실제 0건과 같은 날짜의 주문 목록 링크로 표시한다', () => {
@@ -136,6 +222,8 @@ describe('HomeMetricList', () => {
         metrics={[
           { ...orders, href: null, state: { kind: 'unauthorized' } },
           { ...visits, href: null, state: { kind: 'forbidden' } },
+          { ...daily, href: null, state: { kind: 'unauthorized' } },
+          { ...weekly, href: null, state: { kind: 'forbidden' } },
         ]}
       />,
     );
@@ -145,6 +233,8 @@ describe('HomeMetricList', () => {
     expect(html).not.toContain(TODAY_BASIS);
     expect(html).not.toContain('href="/orders');
     expect(html).not.toContain('href="/analytics');
+    expect(html).not.toContain('href="/reports');
+    expect(html).not.toContain('저장 리포트 기간');
     expect(html).toContain('href="/login"');
     expect(html).not.toContain('다시 불러오기');
   });
@@ -160,20 +250,55 @@ describe('HomeMetricList', () => {
   });
 
   it('방문 집계 없음 · 리포트 형식 불명 · 통화 없는 리포트를 각각 문장으로 보인다', () => {
+    const emptyReportId = '4611686018427387904';
     const html = renderToStaticMarkup(
       <HomeMetricList
         metrics={[
           { ...visits, state: { kind: 'noVisits' } },
-          { ...daily, state: { kind: 'unreadableReport', report } },
-          { ...weekly, state: { kind: 'sales', report, amounts: [] } },
+          {
+            ...daily,
+            label: '최근 일간 매출',
+            state: { kind: 'unreadableReport', report: { ...report, zone: null } },
+          },
+          {
+            ...weekly,
+            label: '지난주 매출',
+            href: `/reports/sales/${emptyReportId}`,
+            linkLabel: '리포트 상세 보기',
+            state: {
+              kind: 'sales',
+              report: {
+                reportId: emptyReportId,
+                startDate: '2026-11-23',
+                endDate: '2026-11-29',
+                generatedAt: '2026-11-29T22:30:00Z',
+                zone: 'Asia/Seoul',
+              },
+              currencies: [],
+              missingDates: [
+                '2026-11-23',
+                '2026-11-24',
+                '2026-11-25',
+                '2026-11-26',
+                '2026-11-27',
+                '2026-11-28',
+                '2026-11-29',
+              ],
+            },
+          },
         ]}
       />,
     );
     expect(html).toContain('이 기간에 기록된 페이지 조회가 없습니다.');
     expect(html).not.toContain('0회');
     expect(html).toContain('리포트 내용을 이 화면에서 읽을 수 없습니다.');
+    expect(html).toContain('저장 리포트 기간 (매장 시간대) · 2026-12-01');
     expect(html).toContain(`href="/reports/sales/${REPORT_ID}"`);
-    expect(html).toContain('이 기간 리포트에 기록된 매출이 없습니다.');
+    expect(html).toContain('저장 리포트에서 확인할 수 있는 순매출 기록이 없습니다.');
+    expect(html).toContain(
+      '리포트에 기록이 없는 날짜 · 2026-11-23, 2026-11-24, 2026-11-25, 2026-11-26, 2026-11-27, 2026-11-28, 2026-11-29',
+    );
+    expect(html).toContain(`href="/reports/sales/${emptyReportId}"`);
     expect(html).not.toContain('0원');
   });
 });
