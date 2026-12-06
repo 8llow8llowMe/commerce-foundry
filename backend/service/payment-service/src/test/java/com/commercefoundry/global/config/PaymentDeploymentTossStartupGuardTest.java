@@ -47,17 +47,16 @@ class PaymentDeploymentTossStartupGuardTest {
         String ci = System.getenv("CI");
         boolean required = explicit || (ci != null && !ci.isBlank() && !ci.equalsIgnoreCase("false") && !ci.equals("0"));
         try {
-            int exit = runCompose(probeDirectory, "version", "--short");
-            if (exit == 0) {
-                composeAvailable = Files.readString(probeDirectory.resolve("stdout")).strip().matches("v?2\\..*");
+            // Compose 릴리스 번호와 무관하게 실행 가능 여부만 확인한다. 기능 판정은 각 config 실행이 맡는다.
+            int exit = runCompose(probeDirectory, "version");
+            if (required) {
+                assertThat(exit).as("Docker Compose CLI version 종료 코드").isZero();
             }
+            composeAvailable = exit == 0;
         } catch (IOException unavailable) {
             if (required) {
-                throw new AssertionError("Docker Compose v2 CLI가 필요합니다", unavailable);
+                throw new AssertionError("Docker Compose CLI가 필요합니다", unavailable);
             }
-        }
-        if (required) {
-            assertThat(composeAvailable).as("Docker Compose v2 CLI 사용 가능").isTrue();
         }
     }
 
@@ -65,7 +64,7 @@ class PaymentDeploymentTossStartupGuardTest {
     @CsvSource({"dev, test_, true", "dev, live_, false", "prod, live_, true", "prod, test_, false"})
     void renderedKeyAndProfileReachTheSpringStartupGuard(String profile, String prefix, boolean accepted)
         throws IOException, InterruptedException {
-        assumeTrue(composeAvailable, "Docker Compose v2 CLI가 없습니다");
+        assumeTrue(composeAvailable, "Docker Compose CLI가 없습니다");
         String syntheticKey = prefix + "sk_synthetic_fixture_not_a_credential";
         assertThat(render(profile, syntheticKey)).as("Compose config 성공").isZero();
         Map<String, Object> rendered = renderedEnvironment(profile);
@@ -104,7 +103,7 @@ class PaymentDeploymentTossStartupGuardTest {
     @ParameterizedTest(name = "{0}: 빈 키 명시 {1}")
     @CsvSource({"dev, false", "dev, true", "prod, false", "prod, true"})
     void missingOrEmptyInputStopsBeforeSpring(String profile, boolean explicitEmpty) throws IOException, InterruptedException {
-        assumeTrue(composeAvailable, "Docker Compose v2 CLI가 없습니다");
+        assumeTrue(composeAvailable, "Docker Compose CLI가 없습니다");
         assertThat(render(profile, explicitEmpty ? "" : null)).isNotZero();
         assertThat(Files.readString(directory.resolve("stderr"))).contains("required variable " + SECRET_KEY);
         assertThat(Files.readString(directory.resolve("stdout"))).isBlank();

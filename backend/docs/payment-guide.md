@@ -49,7 +49,7 @@
 
 ### 배포 Compose에서 기동 가드까지의 합성 검증 (#32)
 
-`backend/`에서 Docker Compose v2 CLI로 아래 명령을 실행한다. 로컬에서 독립 CLI를 사용하면 `TEST_DOCKER_COMPOSE_BINARY`에 실행 파일을 지정한다. CLI가 없으면 로컬은 건너뛰며 CI는 실패한다.
+`backend/`에서 Docker Compose CLI로 아래 명령을 실행한다. `version` 명령으로 실행 가능 여부를 확인하고, 실제 `config --no-env-resolution --format json` 실행으로 렌더링을 검증한다. 로컬에서 독립 CLI를 사용하면 `TEST_DOCKER_COMPOSE_BINARY`에 실행 파일을 지정한다. CLI가 없으면 로컬은 건너뛰며 CI는 실패한다.
 
 ```bash
 ./gradlew :service:payment-service:cleanTest :service:payment-service:test --tests '*PaymentDeploymentTossStartupGuardTest' --no-build-cache
