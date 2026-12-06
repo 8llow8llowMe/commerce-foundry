@@ -53,7 +53,7 @@ function unauthorized(res) {
   return send(res, 401, null, 'SECURITY_001', { 'www-authenticate': 'Bearer' });
 }
 
-async function startThemeGateway() {
+async function startThemeGateway({ readOnlyTheme } = {}) {
   let version = DRAFT_VERSION;
   let publishedRevision = null;
   let publishedTokens = {};
@@ -61,9 +61,10 @@ async function startThemeGateway() {
   const adminReads = [];
   const publicReads = [];
   const publications = [];
+  const rejectedWrites = [];
   const detail = () => ({
     version,
-    draft: STORE_DRAFT,
+    draft: readOnlyTheme?.draft() ?? STORE_DRAFT,
     publishedRevision,
     colorPresets: { navy },
     fontPresets,
@@ -74,12 +75,16 @@ async function startThemeGateway() {
     if (req.method === 'GET' && req.url === PUBLIC_THEME_PATH) {
       const anonymous = req.headers.authorization === undefined && req.headers.cookie === undefined;
       const status = !anonymous ? 403 : publicReadFails ? 503 : 200;
-      const tokens = status === 200 ? publishedTokens : null;
+      const publicTheme = readOnlyTheme?.publicTheme() ?? {
+        revision: publishedRevision,
+        tokens: publishedTokens,
+      };
+      const tokens = status === 200 ? publicTheme.tokens : null;
       publicReads.push({ anonymous, status, tokens });
       return status === 200
         ? send(res, status, { tokens }, null, {
             'cache-control': 'public, max-age=60',
-            etag: 'W/"store-theme-' + (publishedRevision ?? 'none') + '"',
+            etag: 'W/"store-theme-' + (publicTheme.revision ?? 'none') + '"',
           })
         : send(res, status, null, 'FIXTURE_READ_FAILED');
     }
@@ -92,6 +97,10 @@ async function startThemeGateway() {
       return send(res, 200, {
         tours: [{ guideKey: 'console', guideVersion: 1, status: { code: 'COMPLETED' } }],
       });
+    }
+    if (readOnlyTheme && req.method !== 'GET' && req.url.startsWith(ADMIN_THEME_PATH)) {
+      rejectedWrites.push({ method: req.method, path: req.url });
+      return send(res, 405, null, 'FIXTURE_READ_ONLY');
     }
     if (req.method === 'POST' && req.url === PUBLICATION_PATH) {
       let body;
@@ -124,6 +133,7 @@ async function startThemeGateway() {
     adminReads,
     publicReads,
     publications,
+    rejectedWrites,
     failPublicReads() {
       publicReadFails = true;
     },

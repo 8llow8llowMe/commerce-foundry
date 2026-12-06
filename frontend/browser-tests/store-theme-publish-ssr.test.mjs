@@ -1,8 +1,11 @@
 // From frontend/ on POSIX with Node 24, Corepack, git and tar:
 //   corepack pnpm install --frozen-lockfile
 //   NODE_PATH=/path/to/external/node_modules node --test browser-tests/store-theme-publish-ssr.test.mjs
+//   For the font-only probe, pass --test-name-pattern='storefront theme font preset boundary'.
 // Use external Playwright 1.48+ with its Chromium, or set CHROMIUM_EXECUTABLE to a system Chromium.
 // The runner archives committed app source from HEAD and installs from the local pnpm store.
+// Select the font-only case with --test-name-pattern='storefront theme font preset boundary'.
+// The font-only case also uses Linux Fontconfig (fc-list) and installed Korean/Latin system fonts.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -12,6 +15,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
+import {
+  UNAPPROVED_FONT_URL,
+  installFontProbe,
+  observeFontTraffic,
+  parseInlineTheme,
+  readStorefrontFontProbe,
+} from './fixtures/store-theme-font-probe.mjs';
 import {
   ADMIN_TOKEN,
   DRAFT_VERSION,
@@ -192,7 +202,7 @@ async function withPage(browser, gatewayOrigin, origin, options, exercise) {
   }
 }
 
-function readTheme(html) {
+function readTheme(html, tokens = TOKEN_NAMES) {
   return html.evaluate((root, keys) => {
     const computed = getComputedStyle(root);
     const body = getComputedStyle(root.ownerDocument.body);
@@ -203,7 +213,7 @@ function readTheme(html) {
       foreground: body.color,
       font: body.fontFamily,
     };
-  }, TOKEN_NAMES);
+  }, tokens);
 }
 
 function exactText(page, text) {
@@ -225,23 +235,28 @@ async function assertVersions(page, version, revision) {
   }
 }
 
-async function assertDraftFrame(page) {
+async function assertDraftFrame(page, tokens) {
   const frame = page.frameLocator('iframe[title^="테마 샘플"]');
   await exactText(frame, '샘플 스토어').waitFor();
-  const theme = await readTheme(frame.locator('html'));
-  assert.deepEqual(theme.tokens, STORE_DRAFT);
+  const theme = await readTheme(frame.locator('html'), Object.keys(tokens));
+  assert.deepEqual(theme.tokens, tokens);
+}
+
+async function openAdminPreview(page, context, origin) {
+  await context.addCookies([
+    { name: 'cf_admin_at', value: ADMIN_TOKEN, url: origin, httpOnly: true },
+  ]);
+  const response = await page.goto(origin + ADMIN_PATH);
+  assert.equal(response.status(), 200);
+  assert.equal(page.url(), origin + ADMIN_PATH);
+  return response;
 }
 
 async function withAdmin(openPage, origin, exercise) {
   return openPage(origin, {}, async (page, context) => {
-    await context.addCookies([
-      { name: 'cf_admin_at', value: ADMIN_TOKEN, url: origin, httpOnly: true },
-    ]);
-    const response = await page.goto(origin + ADMIN_PATH);
-    assert.equal(response.status(), 200);
-    assert.equal(page.url(), origin + ADMIN_PATH);
+    await openAdminPreview(page, context, origin);
     await assertVersions(page, DRAFT_VERSION, '미게시');
-    await assertDraftFrame(page);
+    await assertDraftFrame(page, STORE_DRAFT);
     return exercise(page);
   });
 }
@@ -261,11 +276,7 @@ async function readStorefront(openPage, origin, tokens) {
     const inline = /\sstyle="([^"]*)"/i.exec(openingHtml);
     if (tokens) {
       assert.ok(inline, 'Published tokens must be on the original <html style> attribute');
-      const declarations = inline[1]
-        .split(';')
-        .filter(Boolean)
-        .map((declaration) => declaration.split(':').map((part) => part.trim()));
-      assert.deepEqual(Object.fromEntries(declarations), tokens);
+      assert.deepEqual(parseInlineTheme(inline[1]), tokens);
     } else {
       assert.equal(inline, null, 'The storefront falls back to its bundled CSS');
     }
@@ -362,7 +373,7 @@ test(
         ]);
         await exactText(page, '테마를 게시했습니다.').waitFor();
         await assertVersions(page, DRAFT_VERSION + 1, 1);
-        await assertDraftFrame(page);
+        await assertDraftFrame(page, STORE_DRAFT);
         assert.deepEqual(await readTheme(page.locator('html')), neutral);
       });
 
@@ -392,6 +403,145 @@ test(
           failed.length +
           ' unavailable.',
       );
+    });
+  },
+);
+
+test(
+  'storefront theme font preset boundary resolves rendered fonts in Chromium',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-font-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await installFontProbe(frontend);
+
+    const named = {
+      ...STORE_DRAFT,
+      '--cf-font-display': 'Georgia, serif',
+      '--cf-font-serif': 'serif',
+    };
+    const system = {
+      ...named,
+      '--cf-font-sans': 'system-ui, sans-serif',
+      '--cf-font-display': 'system-ui, sans-serif',
+      '--cf-font-serif': 'Georgia, serif',
+    };
+    const rejected = {
+      ...named,
+      '--cf-font-sans': `url(${UNAPPROVED_FONT_URL}), sans-serif`,
+    };
+    const scenarios = [
+      { label: 'unpublished defaults', revision: null, tokens: {}, applied: {} },
+      { label: 'Arial, Georgia and serif', revision: 1, tokens: named, applied: named },
+      { label: 'system sans and Georgia', revision: 2, tokens: system, applied: system },
+      {
+        label: 'omitted display and serif presets',
+        revision: 3,
+        tokens: STORE_DRAFT,
+        applied: STORE_DRAFT,
+      },
+      { label: 'unapproved font URL', revision: 4, tokens: rejected, applied: {} },
+      {
+        label: 'bundled fonts unavailable',
+        revision: null,
+        tokens: {},
+        applied: {},
+        failLocalFonts: true,
+      },
+    ];
+    let scenario = scenarios[0];
+    let adminDraft = named;
+    const adminWrites = [];
+    const watchAdminWrites = (page) => {
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (
+          pathname.startsWith('/api/v1/admin/store/theme') &&
+          !['GET', 'HEAD'].includes(request.method())
+        ) {
+          adminWrites.push({ method: request.method(), pathname });
+        }
+      });
+    };
+    const gateway = await startThemeGateway({
+      readOnlyTheme: { draft: () => adminDraft, publicTheme: () => scenario },
+    });
+    t.after(() => gateway.close());
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+    const openPage = (origin, options, exercise) =>
+      withPage(browser, gateway.origin, origin, options, exercise);
+
+    await withApps(t, frontend, gateway, async (admin, storefront) => {
+      await openPage(admin, {}, async (page, context) => {
+        watchAdminWrites(page);
+        const traffic = observeFontTraffic(page, (request) => request.frame() !== page.mainFrame());
+        await openAdminPreview(page, context, admin);
+        await assertVersions(page, DRAFT_VERSION, '미게시');
+        await assertDraftFrame(page, named);
+        const iframe = page.locator('iframe[title^="테마 샘플"]');
+        assert.equal(await iframe.getAttribute('sandbox'), '');
+        assert.ok(await iframe.getAttribute('srcdoc'));
+        const frame = iframe.contentFrame();
+        await frame.locator('html').evaluate(async (root) => {
+          await root.ownerDocument.fonts.ready;
+        });
+        for (const [locator, key] of [
+          [frame.locator('body'), '--cf-font-sans'],
+          [exactText(frame, 'Everyday Edit'), '--cf-font-display'],
+          [exactText(frame, '매일 손이 가는 아름다움'), '--cf-font-serif'],
+        ]) {
+          assert.equal(
+            await locator.evaluate((node) => getComputedStyle(node).fontFamily),
+            named[key],
+          );
+        }
+        assert.deepEqual(traffic.requests, [], 'The Admin preview iframe requests no fonts');
+        assert.equal(await button(page, '테마 게시').count(), 0);
+        assert.equal(await button(page, '초안 저장').count(), 0);
+        t.diagnostic('Admin sandbox: Arial body, Georgia title, serif quote, 0 font requests.');
+      });
+
+      adminDraft = rejected;
+      await openPage(admin, {}, async (page, context) => {
+        watchAdminWrites(page);
+        const traffic = observeFontTraffic(page, (request) => request.frame() !== page.mainFrame());
+        const response = await openAdminPreview(page, context, admin);
+        await exactText(page, '테마 응답 형식이 올바르지 않습니다.').waitFor();
+        assert.equal(await page.locator('iframe[title^="테마 샘플"]').count(), 0);
+        assert.ok(!(await response.text()).includes(UNAPPROVED_FONT_URL));
+        assert.deepEqual(traffic.requests, []);
+        t.diagnostic('Admin rejected draft: format error, 0 sample iframes and 0 font requests.');
+      });
+      assert.ok(gateway.adminReads.length > 0);
+      assert.ok(gateway.adminReads.every(({ authorized }) => authorized));
+      assert.deepEqual(gateway.publicReads, []);
+
+      for (const entry of scenarios) {
+        scenario = entry;
+        for (const locale of ['ko', 'en']) {
+          const before = gateway.publicReads.length;
+          const result = await openPage(storefront, { javaScriptEnabled: false }, (page, context) =>
+            readStorefrontFontProbe(page, context, storefront, locale, entry.applied, {
+              failLocalFonts: entry.failLocalFonts,
+            }),
+          );
+          const reads = gateway.publicReads.slice(before);
+          assert.ok(reads.length > 0, `${scenario.label}, ${locale}: anonymous theme GET`);
+          for (const read of reads) {
+            assert.deepEqual(read, { anonymous: true, status: 200, tokens: scenario.tokens });
+          }
+          t.diagnostic(`${scenario.label}, ${locale}: ${JSON.stringify(result)}`);
+        }
+      }
+      assert.deepEqual(adminWrites, []);
+      assert.deepEqual(gateway.rejectedWrites, []);
+      assert.deepEqual(gateway.publications, []);
     });
   },
 );
