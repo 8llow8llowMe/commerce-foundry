@@ -75,7 +75,7 @@ git -C <결과-워크트리> diff --cached
 | --- | --- |
 | 5분 보고 또는 PR 감시 복구 | 같은 팀 DB를 유지하고 하나의 예약 작업만 사용한다. `--cloud-summary`와 `--auto-rebase`는 [감독 inbox 운용 절차](codex-supervisor-inbox.md)에 따라 각각 적용한다. |
 | CLI 시간 초과 또는 Task ID 미확인 | 결과 불명을 기록하고 조회 근거를 먼저 찾는다. 빈 Cloud 목록만으로 다시 제출하지 않는다. |
-| 권한 또는 사용량 차단 | 실행 위치와 오류를 요약해 감독 inbox에 남긴다. 환경·권한이 확인되거나 승인된 Local 전환을 선택할 때까지 배정을 보류한다. |
+| 권한 또는 사용량 차단 | 실행 위치와 확인한 차단 사유를 감독 inbox에 남기고 [사용량 차단 관측과 재개](#사용량-차단-관측과-재개)를 따른다. |
 | Cloud 결과가 오래됐거나 충돌 | 확인한 세션·배정 SHA·소유 경로를 대조한다. 결과는 해당 배정 기준에만 적용하며 충돌은 감독 검토에 남긴다. |
 | 자동화 비활성화 | 새 배정을 멈추고 예약 작업의 현재 실행을 확인한다. 기존 팀 DB와 요청·응답 불명 기록을 보존하면서 [롤백 절차](codex-team-cloud.md#권한과-운영-중지)를 따른다. |
 
@@ -90,6 +90,14 @@ git -C <결과-워크트리> diff --cached
 | 발송 후 수신 확인 없음 | GitHub 보고가 없어도 장부의 `UNKNOWN`과 이슈·슬롯 점유를 유지한다. 기존 키의 세션 또는 제출 근거를 찾고, 실행 미생성이 확인된 예약에만 `release-unsubmitted`를 사용한다. |
 
 댓글 수집과 PR 관측은 장부 상태를 바꾸지 않는다. 감독이 확인한 종료를 기록하고 열린 PR과 다른 작업자의 브랜치 소유를 대조한다. Cloud 후속에는 새 배정 키와 전용 브랜치를 사용하고, 같은 Local 후속을 재처리할 때는 동일한 이벤트 키를 사용한다. 격리 회귀는 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_cloud_slot_recovery.py'`로 실행한다. 임시 SQLite와 고정 GitHub 응답으로 감독 인수, 같은 5분 구간의 중복 방지, 새 배정의 PR 후속을 확인한다.
+
+### 사용량 차단 관측과 재개
+
+- 기존 CLI 또는 Cloud 화면에 사용량 한도 도달이 명시되면 배정 키, 관측 시각, 화면에 표시된 재설정 시각과 차단 단계를 보고한다. 상세 사유가 없는 HTTP 429, 연결 실패, 인증 만료, 환경 접근 거부는 관측된 증상으로 남긴다. 종료 코드와 `/status`의 `Limits: data not available yet`만으로는 계정 사용량 한도를 확인할 수 없다. [OpenAI 사용량 한도 안내](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits) · [저장소 CLI 실측](codex-cloud-poc.md)
+- 감독이 CLI에서 직접 본 차단은 감독 기록에 남긴다. 등록된 작업자가 GitHub에 보고할 수 있으면 기존 `blocked` 표식과 본문으로 사유를 전달한다. 차단 해소 뒤 기존 배정 키와 장부에 확인한 전체 Cloud 세션 UUID로 감독이 `python -B -X utf8 scripts/codex_cloud_task_state.py resume <배정키>`를 실행한다. 재개 호출이나 `handoff` 보고의 수집과 원격 상태 관측을 구분한다. 같은 세션에서 확인한 상태만 `observe`에 기록한다.
+- 제출 결과가 불명이고 UUID가 없으면 기존 배정 키와 해당 이슈·슬롯의 점유를 유지한다. 한도 표시, 응답 없음, 기존 Task 목록의 빈 결과로는 미생성을 확인할 수 없다. 공식 기록에서 미생성이 확인됐을 때만 `release-unsubmitted`를 사용한다.
+
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_cloud_capacity_resume.py'`는 임시 장부에서 사용량·연결·권한 차단 보고와 기존 UUID 재개를 합성 검증한다. 실제 사용량, 재설정 시점, 계정 한도와 동시 슬롯 수는 별도 관측 항목으로 남는다.
 
 ## 단일 슬롯 로컬 리허설
 
