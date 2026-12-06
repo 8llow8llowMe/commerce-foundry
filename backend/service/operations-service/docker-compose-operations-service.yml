@@ -1,0 +1,156 @@
+# operations-service 배포 정의 (backend/docs/deploy-guide.md).
+#
+# 한 파일에 dev · prod 두 서비스를 두고, 배포 agent 는 환경마다 env 파일과 compose 프로젝트를 갈라 하나만 올린다.
+#   docker compose -p commerce-operations-service-dev --env-file .env.runtime -f docker-compose-operations-service.yml up -d --build --wait operations-service-dev
+# -p 를 빼지 않는다 — 빠지면 디렉터리 이름이 프로젝트가 돼 다른 compose 와 섞이고 --remove-orphans 가 남의 컨테이너를 지울 수 있다.
+# compose 는 파일 전체를 보간하므로 dev 배포에도 _PROD 키(포트)가 있어야 한다. 반대도 같다.
+#
+# 컨테이너 안 포트는 dev · prod 같다(8086, application.yml 의 server.port). 호스트 포트만 env 로 다르다.
+# 호스트 포트는 루프백에만 연다 — 서비스 · Eureka 는 사설망 전용이고 외부에는 게이트웨이만 연다(architecture-guide.md §6).
+# 게이트웨이 라우팅(ServiceRoute.OPERATIONS) · Eureka 등록 · 서비스 간 호출은 같은 docker 네트워크 안에서 닿으므로 호스트 포트는 점검용이다.
+#
+# 값은 저장소에 쓰지 않는다. 시크릿은 Vault, 이름은 backend/.env.example 과 같다(secret-management.md).
+# environment 에는 이 모듈이 실제로 읽는 키만 넘긴다. yml 에 키를 더하면 여기와 .env.example 을 같은 PR 에서 맞춘다.
+# 기능 플래그는 모두 yml 과 같은 꺼진 기본값을 둔다 — 켜는 순서(DDL · 토픽 · 다른 서비스 배포 선행)는 deploy-guide.md 의 각 항목을 따른다.
+
+x-operations-service-environment: &operations_service_environment
+  # JVM 시간대(로그 시각만 바뀐다). 비우면 UTC
+  TIME_ZONE: ${TIME_ZONE:-UTC}
+  # Eureka 서버 호스트(컨테이너 이름 commerce-service-discovery-<env>). 기본값을 두지 않는다 — yml 기본값(localhost)은 컨테이너 안에서 자기 자신이라 등록이 실패한다.
+  EUREKA_HOST: ${EUREKA_HOST:?deploy-guide.md 4절}
+  # 레지스트리 비밀번호(service-discovery 와 같은 값, #248). yml 이 defaultZone URL 에 싣는다
+  EUREKA_PASSWORD: ${EUREKA_PASSWORD:?deploy-guide.md 4절}
+  # 서비스 전부 같은 DB 다. 스키마는 yml(hibernate.default_schema=operations)이 정한다
+  DB_URL: ${DB_URL:?deploy-guide.md 4절}
+  DB_USERNAME: ${DB_USERNAME:?deploy-guide.md 4절}
+  DB_PASSWORD: ${DB_PASSWORD:?deploy-guide.md 4절}
+  # (datacenter, worker) 쌍이 인스턴스마다 달라야 한다. worker 는 서비스마다 고정한다(local 과 같은 번호 —
+  # auth 1 · product 2 · order 3 · payment 4 · delivery 5 · operations 6 · support 7)
+  SNOWFLAKE_DATACENTER_ID: ${SNOWFLAKE_DATACENTER_ID:?deploy-guide.md 4절}
+  SNOWFLAKE_WORKER_ID: "6"
+  # access 토큰 검증 공개키(PEM 본문 한 줄). 이전 키는 교체 중에만 채운다
+  JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?deploy-guide.md 4절}
+  JWT_PUBLIC_KEY_PREVIOUS: ${JWT_PUBLIC_KEY_PREVIOUS:-}
+  # 서비스 간 토큰 비밀(서비스 전부 같은 값, 게이트웨이 제외). 이전 비밀은 교체 중에만 채운다
+  INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:?deploy-guide.md 4절}
+  INTERNAL_JWT_SECRET_PREVIOUS: ${INTERNAL_JWT_SECRET_PREVIOUS:-}
+  # Kafka 메시징. 꺼져 있으면 리스너 · 릴레이가 뜨지 않는다. 주소 · 인증은 Vault 값이다(공유 Kafka 인증은 #979)
+  MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}
+  KAFKA_NAMESPACE: ${KAFKA_NAMESPACE:-}
+  KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+  KAFKA_SECURITY_PROTOCOL: ${KAFKA_SECURITY_PROTOCOL:-PLAINTEXT}
+  KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-}
+  KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-}
+  KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
+  KAFKA_SSL_CA_BASE64: ${KAFKA_SSL_CA_BASE64:-}
+  # 객체 저장소(작업 결과 파일 등). 끄면 저장소를 쓰는 기능만 멈춘다. 값은 product 와 같은 Vault 키다
+  STORAGE_ENABLED: ${STORAGE_ENABLED:-false}
+  STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-}
+  STORAGE_REGION: ${STORAGE_REGION:-}
+  STORAGE_BUCKET: ${STORAGE_BUCKET:-}
+  STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-}
+  STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-}
+  STORAGE_PUBLIC_BASE_URL: ${STORAGE_PUBLIC_BASE_URL:-}
+  # 작업 결과 파일 정리 주기(비밀 아님, #212 PR-E)
+  OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY: ${OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY:-1m}
+  OPERATIONS_JOBS_RESULTFILE_CLEANUPDELAY: ${OPERATIONS_JOBS_RESULTFILE_CLEANUPDELAY:-1m}
+  # AI(Claude API). 켜면 키와 월 한도가 함께 있어야 기동한다(AiMeteringReadinessConfig). 키는 Vault, 한도 · 알림 대상은 비밀 아님
+  AI_ENABLED: ${AI_ENABLED:-false}
+  AI_PROVIDER: ${AI_PROVIDER:-anthropic}
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_OPENAI_API_KEY: ${AI_OPENAI_API_KEY:-}
+  AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-}
+  AI_OPENAI_MODEL: ${AI_OPENAI_MODEL:-}
+  AI_MONTHLY_BUDGET_USD: ${AI_MONTHLY_BUDGET_USD:-}
+  AI_BUDGET_NOTIFY_MEMBER_IDS: ${AI_BUDGET_NOTIFY_MEMBER_IDS:-}
+  # AI 작업 등록(비밀 아님). AI_ENABLED · messaging 기동과 기능 검증 뒤에만 켠다
+  SIZE_CHART_GENERATION_ENABLED: ${SIZE_CHART_GENERATION_ENABLED:-false}
+  PRODUCT_DRAFT_GENERATION_ENABLED: ${PRODUCT_DRAFT_GENERATION_ENABLED:-false}
+  OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED: ${OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED:-false}
+  # 정기 작업 · 리포트(비밀 아님)
+  SETTLEMENT_RECONCILE_ENABLED: ${SETTLEMENT_RECONCILE_ENABLED:-false}
+  SALES_REPORT_ENABLED: ${SALES_REPORT_ENABLED:-false}
+  SALES_REPORT_DAILY_TREND_ENABLED: ${SALES_REPORT_DAILY_TREND_ENABLED:-false}
+  SALES_REPORT_ZONE: ${SALES_REPORT_ZONE:-Asia/Seoul}
+  SALES_REPORT_RECOMPUTE_DAYS: ${SALES_REPORT_RECOMPUTE_DAYS:-30}
+  MARKETING_DELIVERY_ENABLED: ${MARKETING_DELIVERY_ENABLED:-false}
+  MARKETING_DELIVERY_ZONE: ${MARKETING_DELIVERY_ZONE:-Asia/Seoul}
+  MARKETING_DELIVERY_QUIET_START: ${MARKETING_DELIVERY_QUIET_START:-21:00}
+  MARKETING_DELIVERY_QUIET_END: ${MARKETING_DELIVERY_QUIET_END:-08:00}
+  ONBOARDING_PRODUCT_REGISTRATION_ENABLED: ${ONBOARDING_PRODUCT_REGISTRATION_ENABLED:-false}
+  # 어드민 알림 센터 이상 알림(비밀 아님). 각 항목의 선행 DDL · 관측 API 배포 뒤 켠다(deploy-guide.md)
+  PAYMENT_ANOMALY_ALERT_ENABLED: ${PAYMENT_ANOMALY_ALERT_ENABLED:-false}
+  PAYMENT_OUTBOX_ALERT_ENABLED: ${PAYMENT_OUTBOX_ALERT_ENABLED:-false}
+  ORDER_RESTORATION_ALERT_ENABLED: ${ORDER_RESTORATION_ALERT_ENABLED:-false}
+  REFUND_RECORDING_ALERT_ENABLED: ${REFUND_RECORDING_ALERT_ENABLED:-false}
+  DLT_ALERT_ENABLED: ${DLT_ALERT_ENABLED:-false}
+  OPERATIONS_CS_HANDOFF_ALERT_ENABLED: ${OPERATIONS_CS_HANDOFF_ALERT_ENABLED:-false}
+  LOW_STOCK_ALERT_ENABLED: ${LOW_STOCK_ALERT_ENABLED:-false}
+  # 스토어 내비게이션 · 푸터 외부 링크 허용 호스트(쉼표 구분, 비밀 아님). 비면 외부 링크를 받지 않는다
+  STORE_NAVIGATION_ALLOWED_EXTERNAL_HOSTS: ${STORE_NAVIGATION_ALLOWED_EXTERNAL_HOSTS:-}
+  STORE_FOOTER_ALLOWED_EXTERNAL_HOSTS: ${STORE_FOOTER_ALLOWED_EXTERNAL_HOSTS:-}
+
+x-logging: &default_logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# dev · prod 공통. 서비스마다 다른 것(이미지 태그 · 컨테이너 이름 · 포트 · 프로파일 · 메모리)만 아래에서 덮는다
+x-operations-service-common: &operations_service_common
+  build:
+    context: .
+    dockerfile: operations-service.Dockerfile
+  # 컨테이너 안에서 헬스를 본다. /actuator/health 는 익명으로 열려 있고(deploy-guide.md §5) DOWN 이면 503 이라 curl -f 가 실패한다
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8086/actuator/health"]
+    interval: 15s
+    timeout: 5s
+    retries: 4
+    # JVM · Spring Cloud 기동 시간. 이 안의 실패는 retries 에 세지 않는다
+    start_period: 120s
+  # Spring Boot graceful shutdown(단계당 30초)이 끝나기 전에 SIGKILL 하지 않게 docker 기본 10초보다 길게 둔다
+  stop_grace_period: 40s
+  restart: unless-stopped
+  logging: *default_logging
+  networks:
+    - backend
+
+services:
+  operations-service-dev:
+    <<: *operations_service_common
+    # 이미지 이름은 dev · prod 가 같고 환경은 태그로 가른다 — 같은 호스트에서 dev 빌드가 prod 가 쓰는 이미지를 덮지 않게
+    image: commerce-operations-service:dev
+    container_name: commerce-operations-service-dev
+    ports:
+      - "127.0.0.1:${OPERATIONS_SERVICE_PORT_DEV:?deploy-guide.md 4절}:8086" # host:container
+    environment:
+      <<: *operations_service_environment
+      # 서비스 이름에 환경을 묶는다. env 파일 값에 맡기면 prod 컨테이너가 dev 프로파일(ddl-auto update · Swagger 열림)로 뜰 수 있다
+      SPRING_PROFILES_ACTIVE: dev
+    # 컨테이너 메모리 상한. JVM 힙은 Dockerfile 의 MaxRAMPercentage 가 이 값을 기준으로 정한다
+    deploy:
+      resources:
+        limits:
+          memory: ${OPERATIONS_SERVICE_MEM_LIMIT_DEV:-768m}
+
+  operations-service-prod:
+    <<: *operations_service_common
+    image: commerce-operations-service:prod
+    container_name: commerce-operations-service-prod
+    ports:
+      - "127.0.0.1:${OPERATIONS_SERVICE_PORT_PROD:?deploy-guide.md 4절}:8086" # host:container
+    environment:
+      <<: *operations_service_environment
+      # prod 프로파일 yml 은 없다 — 공통 application.yml 의 닫힌 기본값(ddl-auto none · Swagger 닫힘)으로 뜬다
+      SPRING_PROFILES_ACTIVE: prod
+    deploy:
+      resources:
+        limits:
+          memory: ${OPERATIONS_SERVICE_MEM_LIMIT_PROD:-1g}
+
+# 외부 네트워크 — 이름은 Infra 에서 정하고(#197) env 로 받는다. 배포 agent 가 없으면 만든다(deploy-guide.md §6)
+networks:
+  backend:
+    name: ${COMMERCE_DOCKER_NETWORK:?deploy-guide.md 4절}
+    external: true

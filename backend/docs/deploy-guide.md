@@ -1,6 +1,6 @@
 # Deploy Guide
 
-> 백엔드 8개 모듈(cloud 2 + service 6 — operations-service 는 compose 가 아직 없다)을 컨테이너로 배포하는 규칙이다. Dockerfile · compose 는 모듈 디렉터리에 있다.
+> 백엔드 9개 모듈(cloud 2 + service 7)을 컨테이너로 배포하는 규칙이다. Dockerfile · compose 는 모듈 디렉터리에 있다.
 > 파이프라인은 #198, Infra 등록(포트 값 · 네트워크 이름)은 #197, Vault 주입 방식·경로는 #32 에서 확정했다(`secret-management.md` §3). 실제 Vault 등록과 prod 권한 분리는 배포 전에 확인한다.
 > **공개 저장소다.** 서버 주소 · 호스트 이름 · 도메인 · 포트 실값 · 시크릿을 이 문서와 compose 에 쓰지 않는다. 값은 env 로만 받는다.
 
@@ -59,6 +59,7 @@ GitHub (develop / main)
 | order-service | 8083 | `ORDER_SERVICE_PORT_{DEV,PROD}` | 루프백 | `ORDER_SERVICE_MEM_LIMIT_{DEV,PROD}` | 768m / 1g |
 | payment-service | 8084 | `PAYMENT_SERVICE_PORT_{DEV,PROD}` | 루프백 | `PAYMENT_SERVICE_MEM_LIMIT_{DEV,PROD}` | 768m / 1g |
 | delivery-service | 8085 | `DELIVERY_SERVICE_PORT_{DEV,PROD}` | 루프백 | `DELIVERY_SERVICE_MEM_LIMIT_{DEV,PROD}` | 768m / 1g |
+| operations-service | 8086 | `OPERATIONS_SERVICE_PORT_{DEV,PROD}` | 루프백 | `OPERATIONS_SERVICE_MEM_LIMIT_{DEV,PROD}` | 768m / 1g |
 | support-service | 8087 | `SUPPORT_SERVICE_PORT_{DEV,PROD}` | 루프백 | `SUPPORT_SERVICE_MEM_LIMIT_{DEV,PROD}` | 768m / 1g |
 
 - **외부에는 게이트웨이만 연다**(`architecture-guide.md` §6). Eureka · 서비스는 호스트 루프백(`127.0.0.1`)에만 포트를 연다 — 게이트웨이 라우팅 ·
@@ -123,7 +124,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
 | 키 | 값 | 이유 |
 |----|----|------|
 | `SPRING_PROFILES_ACTIVE` | 서비스마다 `dev` / `prod` | §2 |
-| `SNOWFLAKE_WORKER_ID` | auth 1 · product 2 · order 3 · payment 4 · delivery 5 · support 7 (operations 6 은 compose 를 만드는 PR 에서) | (datacenter, worker) 쌍이 인스턴스마다 달라야 한다. env 하나로 넣으면 서비스 전부가 같은 값을 받는다. local 배정표(`bootstrap-conventions.md`)와 같은 번호이고, 서비스당 컨테이너가 하나(`container_name` 고정)라 겹치지 않는다. 인스턴스를 늘리면 다시 정한다 |
+| `SNOWFLAKE_WORKER_ID` | auth 1 · product 2 · order 3 · payment 4 · delivery 5 · operations 6 · support 7 | (datacenter, worker) 쌍이 인스턴스마다 달라야 한다. env 하나로 넣으면 서비스 전부가 같은 값을 받는다. local 배정표(`bootstrap-conventions.md`)와 같은 번호이고, 서비스당 컨테이너가 하나(`container_name` 고정)라 겹치지 않는다. 인스턴스를 늘리면 다시 정한다 |
 
 - Eureka 에 IP 로 등록하는 설정(`eureka.instance.prefer-ip-address: true`)은 env 가 아니라 **각 모듈 `application.yml`** 에 있다 (#249).
   기본은 컨테이너 호스트 이름(컨테이너 ID)으로 등록돼 게이트웨이 `lb://` · Feign 이 이름을 풀지 못할 수 있어서, dev · prod 모두 docker 네트워크 IP 로 등록한다.
@@ -146,8 +147,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
 - `GATEWAY_CORS_ALLOWED_ORIGINS` 는 비어도 뜨지만 어떤 origin 도 허용하지 않는다(닫힌 기본값). 배포 환경은 프론트 origin 을 채운다.
 - `STORE_FEATURES_*` 는 dev 프로파일 yml 이 `true` 로 덮어 dev 에서는 env 를 읽지 않는다.
 - 기본 Compose는 `TOSS_SECRET_KEY` 외의 `TOSS_*` 및 `STORE_BUSINESS_*`를 전달하지 않는다. 기본 product-service Compose에서 읽는 스토리지 키는 `STORAGE_PUBLIC_BASE_URL`이다(#63, `:-` 빈 값이면 전시 미디어 쓰기만 503). 전체 스토리지 설정 주입은 위의 개발 전용 Compose 규칙을 따른다.
-  §4-4의 Kafka 접속·인증 설정은 product-service · order-service · payment-service · support-service · auth-service Compose가 넘긴다.
-  operations-service도 같은 메시징 코어 설정을 읽는다. 배포 Compose를 추가할 때 같은 키를 전달한다.
+  §4-4의 Kafka 접속·인증 설정은 product-service · order-service · payment-service · support-service · auth-service · operations-service Compose가 넘긴다(#1160).
   order-service · payment-service 는 꺼져 있어도 `orders.outbox` · `payment.outbox` 에 쌓기만 하고 릴레이가 멈춘다 — 켜면 쌓인 것부터 나간다.
   꺼진 동안 미결제 만료 · 결제 승인마다 행이 계속 쌓여 `commerce.messaging.outbox.unpublished.count` · `…unpublished.oldest.age` 가 오른다 —
   메시징을 끈 환경은 이 두 지표를 알림에서 뺀다(켠 환경에서만 릴레이 정지 신호다).
@@ -182,7 +182,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
   NaN 을 정상 0(적체 없음/미래 예약)으로 처리하지 말고 관측 실패 카운터도 감시한다. 카운터 기록 자체가 실패해도 공급자는 NaN 을 유지한다(count 게이지는 기존 동작).
   인덱스는 PostgreSQL 17 0/1k/100k 미발행 실측 전에는 변경하지 않는다. #476의 현재 환경은 Docker 부재로 미측정이며
   `core/messaging-core/README.md`의 후속 계획대로 릴레이 · 정리 · 지표 쿼리 모두 측정한 뒤 운영 DDL 을 결정한다.
-  operations-service yml 도 같은 키를 읽지만 배포 compose 가 아직 없다 — compose 를 만드는 PR 에서 같이 넘긴다.
+  operations-service 는 `STORAGE_*` 전부를 `:-` 빈 기본값(`STORAGE_ENABLED` 는 false)으로 넘긴다(#1160).
   해당 기능이 yml(또는 `storage.*` 같은 relaxed binding)로 키를 읽기 시작하는 PR 에서 그 모듈 compose 의 `environment` 에 같이 더한다(§8).
   `KAFKA_PORT` 는 로컬 compose(`docker-compose-local.yml`) 전용이라 배포 compose 에 넘기지 않는다.
 
@@ -192,7 +192,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
 |----|--------|
 | `COMMERCE_DOCKER_NETWORK` · 자기 환경의 `<MODULE>_PORT_{DEV|PROD}` | compose 해석 실패로 배포 중단. 반대 환경 포트는 파이프라인이 `'0'` 자리값으로 채운다(§3) |
 | `EUREKA_HOST` | compose 해석 실패 |
-| `EUREKA_PASSWORD` | compose 해석 실패. 8개 모듈 같은 값, 형식이 틀리면 Eureka 가 기동하지 않는다: `security-guide.md` §12 |
+| `EUREKA_PASSWORD` | compose 해석 실패. 9개 모듈 같은 값, 형식이 틀리면 Eureka 가 기동하지 않는다: `security-guide.md` §12 |
 | `DB_URL` · `DB_USERNAME` · `DB_PASSWORD` | compose 해석 실패. dev 와 prod 는 다른 DB 서버라 값은 환경별 secret 에서 갈라 넣는다(키 이름은 같다). 서비스 전부은 한 DB 의 서비스별 스키마(`auth` · `product` · `orders` · `payment` · `delivery` · `support`, yml `hibernate.default_schema`)를 쓰므로 URL 은 환경당 하나다. 스키마는 미리 만들어 둔다 — JPA 는 스키마를 만들지 않는다. 정본은 [`docker/postgres/init/01-create-schemas.sql`](../docker/postgres/init/01-create-schemas.sql) 이다. 환경 분리 · 계정 원칙은 [`service-inventory.md`](service-inventory.md) §4-2 |
 | `REDIS_*` | compose 해석 실패. auth 와 gateway 는 같은 Redis 여야 한다. support 도 같은 Redis 를 쓰고 키 접두어(`support:`)로 가른다 |
 | `SNOWFLAKE_DATACENTER_ID` | compose 해석 실패. 0~31 |
@@ -251,7 +251,7 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 
 **헬스 체크** — compose `healthcheck` 가 컨테이너 안에서 `curl -fsS http://localhost:<컨테이너 포트>/actuator/health` 를 부른다.
 
-- 8개 모듈 모두 actuator 가 있고(`backend/build.gradle` 이 실행 모듈마다 넣는다) `management.endpoints.web.exposure.include: health` 다.
+- 9개 모듈 모두 actuator 가 있고(`backend/build.gradle` 이 실행 모듈마다 넣는다) `management.endpoints.web.exposure.include: health` 다.
 - 익명으로 열려 있다 — 서비스 전부은 security-core(`ResourceServerSecurityConfigurer`)가 `health` 만 `permitAll`, 게이트웨이는 `/api/v1/admin/**` 밖을 `permitAll`,
   Eureka 는 `health` 만 익명이고 나머지는 HTTP Basic 이다(#248). 응답은 상태만 낸다(`{"status":"UP"}`), DOWN 이면 503 이라 `curl -f` 가 실패한다.
 - 서비스 헬스에는 DB 가 들어 있다(DB 가 내려가면 unhealthy). Redis 는 auth · 게이트웨이 · support 모두 헬스에서 뺐다(`management.health.redis.enabled: false`) — Redis 장애로 컨테이너를 빼지 않는다.
@@ -307,7 +307,7 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 - **CI 와 같은 JVM** — GitHub Actions 가 `setup-java` temurin 21 로 테스트한다. 테스트한 HotSpot 과 같은 배포판으로 운영한다.
 - **curl 포함** — compose healthcheck 가 쓴다. 다른 베이스(distroless · alpine 계열)로 바꾸면 healthcheck 수단부터 다시 정한다.
 - **정확한 태그로 고정한다** — `latest` · `21-jre` 를 쓰지 않는다. 같은 태그도 OS 패치로 다시 빌드될 수 있다(재현성보다 보안 패치를 택했다).
-  올릴 때는 8개 Dockerfile 을 같이 올린다.
+  올릴 때는 9개 Dockerfile 을 같이 올린다.
 - 컨테이너는 root 가 아닌 `app` 사용자로 돈다. `exec java` 로 java 가 PID 1 이 돼 `docker stop` 의 SIGTERM 으로 graceful shutdown 하고,
   compose `stop_grace_period: 40s` 가 그동안 SIGKILL 을 미룬다.
 - JVM 시간대는 `TIME_ZONE`(기본 UTC)이다. 업무 시각은 `Clock.systemUTC()` · `Instant` 라 로그 시각만 바뀐다.
@@ -349,7 +349,7 @@ REDIS_HOST='redis'
 REDIS_PORT='6379'
 SNOWFLAKE_DATACENTER_ID='1'
 JWT_PUBLIC_KEY · JWT_PRIVATE_KEY · INTERNAL_JWT_SECRET — 로컬에서 만든 테스트 값(local-run-guide.md §2)
-<MODULE>_PORT_DEV / _PROD 8쌍 — 로컬에서 비어 있는 아무 포트
+<MODULE>_PORT_DEV / _PROD 9쌍 — 로컬에서 비어 있는 아무 포트
 ```
 
 ```bash
