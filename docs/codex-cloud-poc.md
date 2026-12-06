@@ -78,6 +78,17 @@ codex app-server --help
 
 Codex CLI 0.174.0의 대화형 Cloud 세션 한 개에서 `feature/infra/1016-cloud-result-import`와 기준 SHA `1d6237f90eaf9a0a3eb40e941e315856f0cb1038`를 대조했다. Cloud의 `git diff --check`가 통과했고, `docs/codex-cloud-poc.md` 한 줄 변경의 diff는 SHA-256 `e0be2986e36e9826f38c8bc3fb459b38868b2f44c83332f358e3002073f6f465`와 일치했다. 세션의 관측 UUID를 성공 기록에 연결하고, 깨끗한 detached 워크트리에서 가져오기 명령이 `APPLIED`와 재실행 시 `ALREADY_PRESENT`를 반환함을 확인했다. 실제 대상의 HEAD, 소유 경로, 장부 해시를 대조했다. 시험 종료 후 합성 결과를 역적용해 해당 워크트리를 clean 상태로 돌렸다.
 
+## 2026-12-07 대화형 Cloud 쓰기와 후속 검증
+
+Windows Herdr에서 Codex 0.174.0의 `codex --cloud`로 프로젝트 기본 환경의 한 슬롯을 열었다. Cloud Linux에서 저장소 origin, 작업 브랜치 `work`, 시작 SHA `4019edea7f18c8c0c39b00f2fe78300458d09351`를 확인했다.
+
+| 확인 항목 | 관측 결과 |
+| --- | --- |
+| 합성 변경과 Cloud 테스트 | 이 문서에 표식 한 줄을 추가했다. `git diff --check`와 `python3 -B -X utf8 scripts/sync-agent-skills.py`가 통과했다. `TMPDIR=/tmp python3 -B -X utf8 -m unittest discover -s scripts -p 'test_codex*.py'`는 122건 중 121건 통과, Windows 전용 1건 건너뜀을 기록했다. |
+| 결과 회수와 격리 적용 | 같은 Cloud 세션에서 diff를 회수했다. SHA-256 `4e26f19c5c59b063985c76b8b2b5a2482da3961263f50557ec0f77f74e1e2f4d`와 대상 한 파일을 확인하고 같은 SHA의 별도 로컬 워크트리에 적용했다. 두 번째 적용은 거절됐고 역적용 뒤 HEAD와 작업 트리는 초기 상태로 돌아왔다. |
+| 직접 후속과 GitHub 권한 | 기존 세션에 고유 표식을 담은 후속을 보냈다. Cloud 작업자가 같은 세션에서 응답하고 저장소 이슈에 댓글을 작성했다. 최초 CLI를 종료한 뒤 `codex resume --cloud`에서 같은 후속과 응답을 열었다. [Cloud가 작성한 댓글](https://github.com/8llow8llowMe/commerce-foundry/issues/1015#issuecomment-7459778909) |
+| 기존 Task CLI와 사용량 | `codex cloud list --limit 10 --json`은 0건을 반환했다. `codex cloud`의 환경 선택기에는 전역 항목만 표시됐다. 대화형 세션의 `/status`는 `Server: Cloud`와 `Limits: data not available yet`를 표시했다. 기존 Task 제출·상태·diff·적용과 계정 한도는 승인 환경 및 한도 확인 뒤 검증한다. |
+
 ## 기존 Cloud Task CLI의 합성 변경 검증 절차
 
 아래는 구형 Task 표면을 확인하기 위한 PoC 계획 기록이다. 승인된 대화형 Cloud 작업의 운영에는 [Cloud 배정 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)와 [결과 가져오기](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)를 사용한다.
