@@ -85,6 +85,8 @@ git -C <결과-워크트리> diff --cached
 
 ## 운영 슬롯 확장 기준
 
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_scale.py'`로 Cloud 슬롯 2·4·6개와 별도 Local 배정을 격리 장부에서 검증한다. 한 슬롯의 PR 상세·댓글 조회가 실패해도 나머지 슬롯의 CI와 인계가 남고, 감독 인수 후 누락한 관측만 수집하며 완료된 슬롯만 Local 검토로 전환하는지 확인한다. 이 리허설은 GitHub 응답을 고정한다.
+
 한 슬롯에서 실제 세션 ID·저장소·기준 SHA, Cloud에서 실행한 검증, 게시 PR의 HEAD와 해당 커밋의 CI, 감독 인수 뒤의 결과 회수·적용, 충돌이 없는 명시적 Local 전환을 기록한다. 계정의 실제 한도나 정책을 확인할 수 없으면 검증된 한 슬롯 범위로 운영한다. 확인한 가용 범위에서 2·4·6 슬롯을 순서대로 검증하고, 각 단계에서 중복 배정·재개·실패 후속·사용량을 대조한다.
 
 2026-12-06 단일 슬롯 실측에서 Cloud 작업자가 [PR #1115](https://github.com/8llow8llowMe/commerce-foundry/pull/1115)를 게시했고 문서 검증과 GitHub label 체크가 통과했다. 새 감독이 같은 세션을 재개해 게시한 커밋 `bbbce5b786132d5e00e12750a4c513726b4e1070`의 diff를 회수했다. 기준 SHA `322a6b958f30e771de6934d8908df327b53c06d2`의 격리 워크트리에 적용해 Git 트리가 게시 커밋과 같고 재실행이 `ALREADY_PRESENT`를 반환함을 확인했다. 감독 inbox에서 사용자 머지를 관측하고, 같은 시험 장부에서 명시적 Local 전환과 수신을 확인했다. 실제 계정 한도는 확인되지 않았다.
