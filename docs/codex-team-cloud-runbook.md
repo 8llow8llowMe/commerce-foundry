@@ -4,7 +4,7 @@ Windows·WSL·Herdr를 사용하는 운영자는 [실행 계약](codex-team-clou
 
 ## 환경 확인과 배정
 
-1. 실행 PC와 터미널 호스트, `codex --version`, `gh auth status`에서 확인한 인증 상태를 기록한다. Windows와 WSL의 `Get-Command` 또는 `command -v` 결과를 구분한다. WSL2 네이티브 실행을 검증할 때는 [공식 WSL 안내](https://learn.chatgpt.com/docs/windows/wsl)를 따라 Linux 실행 파일과 해당 환경의 `codex login status`를 확인한다.
+1. 실행 PC와 터미널 호스트, `codex --version`, `gh auth status`에서 확인한 인증 상태를 기록한다. Windows와 WSL의 `Get-Command` 또는 `command -v` 결과를 구분한다. WSL2 네이티브 실행을 검증할 때는 [공식 WSL 안내](https://learn.chatgpt.com/docs/windows/wsl)를 따라 Linux 실행 파일과 해당 환경의 `codex login status`를 확인한다. 상태 조회가 성공해도 실제 `codex --cloud` 연결에서 자격 증명 만료가 보고될 수 있다. 이 경우 WSL에서 다시 인증하고 실제 연결 결과를 확인한 뒤 배정한다.
 2. Herdr App/Core·`hc`와 별도 TUI의 설치 여부, 검증에 쓸 pane을 각각 확인한다. [전경 전달과 Herdr 범위](codex-live-routing.md)에서 해당 인터페이스의 명령과 권한을 확인한다.
 3. Local 작업은 [팀 등록·인계](codex-team.md) 절차를 쓴다. Cloud 작업은 승인된 환경과 GitHub 작성 권한을 확인하고 [작업자 배정 규칙](codex-cloud-worker.md)에 따라 저장소, 이슈, 기준 SHA, 전용 브랜치, 배정 키, 모델·추론 수준을 기록한다.
 4. 공개 로그에는 합성 데이터와 필요한 SHA·검증 결과만 남긴다. 토큰·PG 정보·고객정보·원본 세션 환경은 CLI 출력이나 GitHub 보고에 포함하지 않는다.
