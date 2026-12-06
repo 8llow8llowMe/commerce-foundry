@@ -294,6 +294,16 @@ prod 데이터를 복사해 쓰지 않는다(개인정보) — 필요하면 마�
   서비스별 계정은 키를 서비스별로 나누는 설정 변경(compose · `.env.example` · Vault)이 필요해 #258 에서 한다. 그 전까지 공용 계정에는 서비스 스키마 전부의 DML(dev 는 `CREATE` 포함)만 주고,
   스키마 소유자 · 슈퍼유저 권한은 주지 않는다.
 
+#### 개발 auth Compose 계정 선택 (#258)
+
+개발 auth의 Compose 입력 `AUTH_DB_USERNAME`과 `AUTH_DB_PASSWORD`가 모두 비어 있으면 기존 공용 `DB_USERNAME`·`DB_PASSWORD`를 사용한다.
+두 전용 값이 모두 있으면 개발 컨테이너에는 전용 값만 전달한다. 한쪽만 값이 있으면 시작 셸이 인증 정보 없이 오류를 기록하고 Java를 실행하기 전에 종료한다.
+애플리케이션은 선택된 쌍을 기존 `DB_USERNAME`·`DB_PASSWORD`로 읽는다. 운영 auth는 기존 공용 키를 사용한다. Compose가 전체 파일을 보간하므로 공용 두 키는 개발 배포에도 필요하다.
+
+값을 출력하지 않고 Compose 설정만 확인할 때는 `docker compose config -q`를 사용한다. 쌍 검사는 개발 컨테이너 시작 시 실행된다.
+저장소 루트에서 로컬 Docker를 사용해 `python3 backend/service/auth-service/verify-dev-db-credentials.py`로 합성 env와 네트워크가 없는 컨테이너에서 선택과 거절을 재현한다.
+전용 두 키는 개발 auth 배포 환경에만 함께 등록한다. 실제 개발 계정 생성, Vault 키 등록과 배포 확인은 #258의 후속 범위다.
+
 #### 개발 auth 계정 경계 합성 검증 (#258)
 
 저장소 루트에서 Docker를 실행할 수 있는 상태로 다음 명령을 실행한다.
