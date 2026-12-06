@@ -21,7 +21,7 @@
 | Cloud 대화형 실행과 후속 | 감독의 `launch`는 정식 `codex --cloud`로 배정 전문을 전달한다. 감독은 `/status`의 전체 ID와 관측 상태를 장부에 기록하고 `resume`으로 같은 세션을 연다. 전체 세션 열거·자동 상태 동기화는 지원 범위 밖이다. |
 | Cloud 비동기 인계 | 등록한 GitHub 이슈의 배정 키와 허용 작성자를 확인해 보고를 inbox에 저장한다. PR·CI와 같이 관측할 수 있다. 댓글은 권한이나 작업 명령으로 사용하지 않는다. |
 | Herdr pane 및 Cloud 직접 제어 | pane·agent·App Server는 각 실행 표면의 ID를 사용한다. Cloud Task를 해당 ID로 해석하기 전에 승인 pane에서 접수·전경 표시·모델 반영을 검증한다. |
-| Cloud 결과 적용 | 정식 CLI의 diff·Task와 저장소·기준 SHA 대응을 단일 슬롯에서 먼저 실증한다. 이후 승인된 결과만 clean 격리 워크트리에서 검토·적용한다. |
+| Cloud 결과 적용 | 감독이 실제 Cloud 대화에서 회수한 diff 증거와 성공 장부를 대조한다. 소유 경로와 SHA-256을 검증해 [격리된 detached 워크트리](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)에만 스테이징한다. |
 
 ## 작업·시도 식별과 복구
 

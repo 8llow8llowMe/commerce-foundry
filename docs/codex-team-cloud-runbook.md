@@ -32,6 +32,22 @@ python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
 2. 사용자가 지정한 채팅에서만 감독 역할을 인수한다. 명시적 인수 이후 보존된 배정 키와 기존 Local thread, 대화형 Cloud 세션 ID 또는 기존 Cloud Task ID를 대조한다.
 3. 열린 PR과 작업 소유권을 확인한다. 이전 실행의 응답이 불명확하면 현재 저장소를 먼저 조회하고 동일 배정의 추가 실행을 보류한다. Local 전환은 기존 Cloud 작업의 유효 상태와 범위를 확인한 뒤 명시적으로 선택한다.
 
+## 검토한 Cloud 결과 가져오기
+
+1. 장부에 저장한 전체 UUID를 대조해 `resume <배정키>`로 완료 응답을 확인한다. 같은 Cloud 대화에서 실제 Git origin·전용 브랜치·HEAD를 확인하고 diff와 SHA-256을 회수한다. 새 파일이 있다면 Cloud에서 결과로 인계할 파일을 모두 검토·스테이징하고 `git diff --cached --binary --full-index HEAD`로 한 번에 회수한다.
+2. 결과를 검토한 감독이 그 대화에서 확인한 값을 UTF-8 JSON 파일에 적는다. 필드는 `repo`(GitHub owner/repo), `branch`, `base_sha`, `session_id`, `patch_sha256`이다. diff는 바이트 그대로 저장한다. 장부에 해당 세션의 성공을 기록한다.
+3. 배정 SHA에 연결된 깨끗한 detached 워크트리를 만들고, 검토한 소유 파일을 하나씩 지정한다.
+
+```powershell
+git worktree add --detach <결과-워크트리> <배정-SHA>
+python -B -X utf8 scripts/codex_cloud_result_import.py --attempt <배정키> --worktree <결과-워크트리> --evidence <증거-JSON> --patch <검토한-diff> --owned-path <소유-파일>
+git -C <결과-워크트리> diff --cached
+```
+
+가져오기 도구는 팀 장부를 읽기 전용으로 연다. 장부와 증거 파일의 세션·브랜치·기준 SHA, 고정된 origin과 patch 해시를 대조한다. 허용 경로만 바뀌는지 임시 인덱스에서 검사하고 결과 워크트리에 스테이징한다. `APPLIED`는 적용 성공, `ALREADY_PRESENT`는 같은 변경이 이미 있음을 뜻한다. `CONFLICT`는 충돌 결과로 검토에 남긴다.
+
+같은 결과 워크트리에서 두 가져오기를 동시에 실행하면 한 실행만 잠금을 얻는다. 도구 실행이 끝난 뒤 결과 워크트리에서 수동 Git 작업을 시작한다. 실행이 끊긴 경우 같은 인자로 다시 실행해 대상의 정확히 일치하는 스테이징을 확인할 수 있다. 대상에 다른 변경이 있으면 별도 워크트리에서 검토한다. 결과의 출처는 감독이 실제 Cloud 대화에서 확인하며 도구는 그 증거와 장부·파일의 일치를 검사한다.
+
 ## 결과와 장애 복구
 
 | 상황 | 처리 |
@@ -39,7 +55,7 @@ python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
 | 5분 보고 또는 PR 감시 복구 | 같은 팀 DB를 유지하고 하나의 예약 작업만 사용한다. `--cloud-summary`와 `--auto-rebase`는 [감독 inbox 운용 절차](codex-supervisor-inbox.md)에 따라 각각 적용한다. |
 | CLI 시간 초과 또는 Task ID 미확인 | 결과 불명을 기록하고 조회 근거를 먼저 찾는다. 빈 Cloud 목록만으로 다시 제출하지 않는다. |
 | 권한 또는 사용량 차단 | 실행 위치와 오류를 요약해 감독 inbox에 남긴다. 환경·권한이 확인되거나 승인된 Local 전환을 선택할 때까지 배정을 보류한다. |
-| Cloud 결과가 오래됐거나 충돌 | 확인한 Task·배정 SHA·소유 경로를 대조한다. 다른 작업 트리나 기준에 결과를 적용하지 않고 감독에게 검토를 남긴다. |
+| Cloud 결과가 오래됐거나 충돌 | 확인한 세션·배정 SHA·소유 경로를 대조한다. 결과는 해당 배정 기준에만 적용하며 충돌은 감독 검토에 남긴다. |
 | 자동화 비활성화 | 새 배정을 멈추고 예약 작업의 현재 실행을 확인한다. 기존 팀 DB와 요청·응답 불명 기록을 보존하면서 [롤백 절차](codex-team-cloud.md#권한과-운영-중지)를 따른다. |
 
 ## 단일 슬롯 로컬 리허설
