@@ -1,5 +1,11 @@
 import { ApiError, apiFetch } from '@cf/api-client';
-import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
+import {
+  accessDeniedOf,
+  FORBIDDEN_TITLE,
+  SAVE_FAILED,
+  SESSION_EXPIRED_ON_SAVE,
+  type AccessDenied,
+} from '@/lib/api-errors';
 
 const STORE_THEME_PATH = '/api/v1/admin/store/theme';
 const COLOR_KEYS = [
@@ -193,4 +199,89 @@ export function themeContrastWarnings(palette: ThemePalette) {
     const ratio = (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
     return ratio < 4.5 ? [{ foreground, background, ratio }] : [];
   });
+}
+
+type ThemeDraftRequest = {
+  expectedVersion: number | null;
+  colors: ThemePalette;
+  fontPresets?: Partial<Record<FontKey, string>>;
+};
+
+type DraftRequestResult =
+  | { kind: 'ready'; request: ThemeDraftRequest }
+  | { kind: 'version' | 'tokens' | 'contrast' | 'font' };
+
+export function themeDraftVersion(detail: ThemePreviewDetail): number | null | undefined {
+  const { version, draft } = detail;
+  if (version === null) return draft === null ? null : undefined;
+  return draft && isRevision(version) ? version : undefined;
+}
+
+export function sameThemeTokens(left: ThemeTokens, right: ThemeTokens): boolean {
+  return (
+    COLOR_KEYS.every((key) => left[key] === right[key]) &&
+    FONT_KEYS.every((key) => left[key] === right[key])
+  );
+}
+
+export function themeDraftRequest(detail: ThemePreviewDetail, tokens: unknown): DraftRequestResult {
+  const expectedVersion = themeDraftVersion(detail);
+  if (expectedVersion === undefined) return { kind: 'version' };
+
+  const safeTokens = readThemeTokens(tokens);
+  if (!safeTokens) return { kind: 'tokens' };
+  if (themeContrastWarnings(safeTokens).length) return { kind: 'contrast' };
+
+  const colors = {} as ThemePalette;
+  for (const key of COLOR_KEYS) colors[key] = safeTokens[key];
+
+  const fontPresets: NonNullable<ThemeDraftRequest['fontPresets']> = {};
+  for (const key of FONT_KEYS) {
+    const stack = safeTokens[key];
+    if (stack === undefined) continue;
+    const preset = detail.fontPresets[key].find((item) => item.stack === stack);
+    if (!preset || !Object.hasOwn(ALLOWED_FONTS[key], preset.id)) return { kind: 'font' };
+    const allowed: Readonly<Record<string, string>> = ALLOWED_FONTS[key];
+    if (allowed[preset.id] !== stack) return { kind: 'font' };
+    fontPresets[key] = preset.id;
+  }
+
+  const request: ThemeDraftRequest = { expectedVersion, colors };
+  if (Object.keys(fontPresets).length) request.fontPresets = fontPresets;
+  return { kind: 'ready', request };
+}
+
+type SaveResult =
+  | { kind: 'saved'; detail: ThemePreviewDetail }
+  | { kind: 'conflict' | 'unknownOutcome' }
+  | { kind: 'error'; message: string };
+
+export async function saveThemeDraft(
+  request: ThemeDraftRequest,
+  signal: AbortSignal,
+): Promise<SaveResult> {
+  try {
+    const body = await apiFetch<unknown>(STORE_THEME_PATH, {
+      method: 'PUT',
+      json: request,
+      signal,
+    });
+    const detail = readDetail(body);
+    return detail && typeof detail.version === 'number' && detail.draft
+      ? { kind: 'saved', detail }
+      : { kind: 'unknownOutcome' };
+  } catch (cause) {
+    if (!(cause instanceof ApiError)) return { kind: 'unknownOutcome' };
+    if (cause.status === 401) return { kind: 'error', message: SESSION_EXPIRED_ON_SAVE };
+    if (cause.status === 403) return { kind: 'error', message: FORBIDDEN_TITLE };
+    if (cause.status === 409 || cause.code === 'STORE_THEME_001') return { kind: 'conflict' };
+    if (cause.status === null || cause.status < 300 || cause.status >= 500) {
+      return { kind: 'unknownOutcome' };
+    }
+    return {
+      kind: 'error',
+      message:
+        cause.fieldErrors.map(({ message }) => message).join(' ') || cause.message || SAVE_FAILED,
+    };
+  }
 }
