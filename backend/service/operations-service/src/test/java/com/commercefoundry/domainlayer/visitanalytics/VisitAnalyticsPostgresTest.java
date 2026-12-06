@@ -13,10 +13,13 @@ import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -40,6 +43,24 @@ class VisitAnalyticsPostgresTest {
 
     @Autowired private VisitAnalyticsStore adapter;
     @Autowired private JdbcTemplate jdbc;
+
+    @Test
+    void visitSchemaKeepsOnlyReceiptsAndTheExistingAggregateDimensions() {
+        var columns = jdbc.queryForList("""
+            select table_name, column_name
+            from information_schema.columns
+            where table_schema = 'operations' and left(table_name, 6) = 'visit_'
+            """).stream().collect(Collectors.groupingBy(row -> (String) row.get("table_name"),
+                Collectors.mapping(row -> (String) row.get("column_name"), Collectors.toSet())));
+
+        assertThat(columns).isEqualTo(Map.of(
+            "visit_event_receipt", Set.of("event_id", "visit_day"),
+            "visit_product_daily", Set.of("product_id", "visit_day", "view_count"),
+            "visit_page_daily", Set.of("page", "visit_day", "landing_count", "view_count"),
+            "visit_dwell_daily", Set.of("page", "visit_day", "dwell_seconds", "sample_count"),
+            "visit_referrer_daily", Set.of("referrer_host", "visit_day", "landing_count"),
+            "visit_utm_daily", Set.of("utm_source", "utm_medium", "utm_campaign", "visit_day", "landing_count")));
+    }
 
     @Test
     void concurrentDuplicatesAndDistinctEventsUpdateTheSameCounter() throws Exception {
