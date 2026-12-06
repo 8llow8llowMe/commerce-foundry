@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 도래한 정기 슬롯을 작업으로 등록한다. {@link JobRegistrationProcessor} 로 등록한다 — 다른 빈이라 프록시를 거쳐 슬롯마다 트랜잭션이 따로 열린다.
@@ -52,6 +54,26 @@ public class JobSchedulePlannerProcessor {
      */
     public int plan(Instant now) {
         return jobPlannerLockPort.runLocked(() -> registerDue(now)).orElse(0);
+    }
+
+    /**
+     * 시스템 트리거가 확정한 키로 종료된 작업까지 확인해 한 번만 등록한다.
+     * 등록 트랜잭션이 락 안에서 커밋되도록 호출자 트랜잭션을 허용하지 않는다.
+     *
+     * @return 신규 등록은 true, 이미 등록됐으면 false, 락을 잡지 못하면 empty
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    public Optional<Boolean> registerOnce(JobRequest request) {
+        String dedupKey = request.dedupKey();
+        if (request.requestedByMemberId() != null || dedupKey == null || dedupKey.isBlank()) {
+            throw new IllegalArgumentException("중복 방지 키를 가진 시스템 작업만 등록할 수 있습니다.");
+        }
+        return jobPlannerLockPort.runLocked(() -> {
+            if (jobRepositoryPort.existsByDedupKey(request.type(), dedupKey)) {
+                return false;
+            }
+            return jobRegistrationProcessor.register(request).created();
+        });
     }
 
     /** 락을 이미 쥔 등록. 테스트가 슬롯 판정만 본다. */
