@@ -39,6 +39,6 @@ Cloud 감시를 되돌릴 때는 현재 예약 작업의 실행 종료를 확인
 
 ## 검증 근거
 
-- [#1008](https://github.com/8llow8llowMe/commerce-foundry/issues/1008)의 대화형 결과와 비대화형 CLI·격리 적용의 잔여 시험은 [PoC 문서](codex-cloud-poc.md)에 기록한다.
-- [#1009](https://github.com/8llow8llowMe/commerce-foundry/issues/1009)의 승인 pane 실측과 [#1020](https://github.com/8llow8llowMe/commerce-foundry/issues/1020)의 단일 슬롯 종단 검증이 남아 있다. 확인 전에는 이 계약의 해당 동작을 자동 실행에 연결하지 않는다.
+- [PoC 문서](codex-cloud-poc.md)에 [#1008](https://github.com/8llow8llowMe/commerce-foundry/issues/1008)의 대화형 Cloud 실측과 기존 Task CLI 및 WSL의 관측 한계를 기록했다.
+- [#1009](https://github.com/8llow8llowMe/commerce-foundry/issues/1009)에서 Herdr 전경 pane의 Cloud 응답과 모델 표시를 검증했다. [#1020](https://github.com/8llow8llowMe/commerce-foundry/issues/1020)에서 한 슬롯의 실제 배정·게시·재개·결과 적용과 Local 인계를 검증했다. 실제 계정 한도와 추가 슬롯은 검증 항목으로 남아 있다.
 - [감독 inbox](codex-supervisor-inbox.md)와 [Cloud 작업자 배정](codex-cloud-worker.md)에서 현재 사용 가능한 운영 경로를 확인한다.
