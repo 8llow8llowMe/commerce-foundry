@@ -16,6 +16,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   LOOPBACK,
   ORDERS,
+  SALES_REPORT_IDS,
+  SALES_REPORTS,
   startHomeMetricsGateway,
   VISIT_SUMMARY,
 } from './home-metrics-browser-gateway.mjs';
@@ -114,13 +116,37 @@ function assertPath(url, pathname, params) {
   assert.deepEqual([...url.searchParams].sort(), Object.entries(params).sort());
 }
 
+async function openMetrics(page) {
+  assert.equal((await page.goto(origin)).status(), 200);
+  return page.getByRole('region', { name: '핵심 지표', exact: true });
+}
+
 async function openHome(page, gateway, status = 200) {
   const started = gateway.reads.length;
-  assert.equal((await page.goto(origin)).status(), 200);
-  const metrics = page.getByRole('region', { name: '핵심 지표', exact: true });
+  const metrics = await openMetrics(page);
   await metrics.getByRole('link', { name: `${weeklyOrders} 목록 보기`, exact: true }).waitFor();
   assertHomeReads(gateway.reads.slice(started), status);
   return metrics;
+}
+
+const dailyList = SALES_REPORTS + '?page=0&periodType=DAILY&size=10';
+const weeklyList = SALES_REPORTS + '?page=0&periodType=WEEKLY&size=10';
+const dailyDetail = SALES_REPORTS + '/' + SALES_REPORT_IDS.daily;
+const weeklyDetail = SALES_REPORTS + '/' + SALES_REPORT_IDS.weekly;
+const emptyDailyDetail = SALES_REPORTS + '/' + SALES_REPORT_IDS.emptyDaily;
+const reportHref = (id) => '/reports/sales/' + id;
+const isSalesApi = ({ pathname }) =>
+  pathname === SALES_REPORTS || pathname.startsWith(SALES_REPORTS + '/');
+
+async function expectSalesLink(row, name, href) {
+  const link = row.getByRole('link', { name, exact: true });
+  await link.waitFor({ state: 'visible' });
+  assert.equal(await link.getAttribute('href'), href);
+}
+
+async function expectReportGeneration(row, iso, local) {
+  await expectVisibleText(row, '리포트 생성 시각 (한국 시간) · ' + local);
+  assert.equal(await row.locator('time').getAttribute('datetime'), iso);
 }
 
 async function clickMetric(page, gateway, link, pathname, period, api, apiParams) {
@@ -293,6 +319,126 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
       await unavailable.getByRole('button', { name: retry, exact: true }).waitFor();
       await expectVisibleText(metricRow(unavailable, '오늘 주문'), '0건');
     }),
+  );
+
+  gateway.setMode('regular');
+
+  function withSalesReports(mode, expectedReads, run) {
+    return withPage(async (page) => {
+      gateway.setSalesMode(mode);
+      const started = gateway.reads.length;
+      const browserReads = [];
+      page.on('request', (request) => {
+        if (isSalesApi(new URL(request.url()))) browserReads.push(request.url());
+      });
+      await run(await openMetrics(page));
+
+      const salesReads = gateway.reads
+        .slice(started)
+        .filter(({ url }) => isSalesApi(url))
+        .map(({ url, status }) => {
+          const params = new URLSearchParams(url.search);
+          params.sort();
+          return status + ' ' + url.pathname + (params.size ? '?' + params : '');
+        });
+      assert.deepEqual(salesReads.sort(), expectedReads.sort(), 'Next server sales reads');
+      assert.deepEqual(browserReads, [], 'Browser sales API requests while displaying home');
+    });
+  }
+
+  await t.test('한국 달력의 진행 중 기간과 종료된 리포트의 기간·순매출 기록을 구분한다', () =>
+    withSalesReports(
+      'stored',
+      ['200 ' + dailyList, '200 ' + weeklyList, '200 ' + dailyDetail, '200 ' + weeklyDetail],
+      async (metrics) => {
+        const daily = metricRow(metrics, '어제 매출');
+        await expectVisibleText(daily, '오늘 (한국 시간) · 2026-12-03 · 진행 중');
+        await expectVisibleText(daily, '저장 리포트 기간 (한국 시간) · 2026-12-02');
+        await expectReportGeneration(daily, '2026-12-02T15:10:00Z', '2026. 12. 3. 오전 12:10');
+        await expectVisibleText(daily, '0원');
+        assert.deepEqual(
+          await daily.locator('dd').first().getByRole('listitem').allTextContents(),
+          ['0원'],
+        );
+        await expectVisibleText(daily, 'KRW 일별 순매출 마지막 기록일 · 2026-12-02');
+        await expectVisibleText(daily, 'USD 이 기간에 일별 순매출 기록 없음');
+        await expectSalesLink(
+          daily,
+          '어제 매출 리포트 상세 보기',
+          reportHref(SALES_REPORT_IDS.daily),
+        );
+
+        const weekly = metricRow(metrics, '지난주 매출');
+        await expectVisibleText(
+          weekly,
+          '이번 주 (한국 시간, 월요일~오늘) · 2026-11-30 ~ 2026-12-03 · 진행 중',
+        );
+        await expectVisibleText(weekly, '저장 리포트 기간 (한국 시간) · 2026-11-23 ~ 2026-11-29');
+        await expectReportGeneration(weekly, '2026-11-29T22:30:00Z', '2026. 11. 30. 오전 7:30');
+        await expectVisibleText(weekly, '9,000원');
+        const weeklyKrw = weekly.getByRole('listitem').filter({ hasText: /^KRW / });
+        await weeklyKrw.waitFor({ state: 'visible' });
+        assert.deepEqual((await weeklyKrw.innerText()).split('\n'), [
+          'KRW 일별 순매출 마지막 기록일 · 2026-11-26',
+          '일별 순매출 기록이 없는 날짜 · 2026-11-24, 2026-11-25, 2026-11-27, 2026-11-28, 2026-11-29',
+        ]);
+        await expectSalesLink(
+          weekly,
+          '지난주 매출 리포트 상세 보기',
+          reportHref(SALES_REPORT_IDS.weekly),
+        );
+      },
+    ),
+  );
+
+  await t.test('저장 리포트에 순매출 기록이 없는 경우와 저장 리포트가 없는 경우를 구분한다', () =>
+    withSalesReports(
+      'emptyDaily',
+      ['200 ' + dailyList, '200 ' + weeklyList, '200 ' + emptyDailyDetail],
+      async (metrics) => {
+        const daily = metricRow(metrics, '어제 매출');
+        await expectVisibleText(daily, '저장 리포트 기간 (한국 시간) · 2026-12-02');
+        assert.equal(
+          await daily.locator('dd').first().innerText(),
+          '저장 리포트에서 확인할 수 있는 순매출 기록이 없습니다.',
+        );
+        await expectVisibleText(daily, '리포트에 기록이 없는 날짜 · 2026-12-02');
+        await expectSalesLink(
+          daily,
+          '어제 매출 리포트 상세 보기',
+          reportHref(SALES_REPORT_IDS.emptyDaily),
+        );
+
+        const weekly = metricRow(metrics, '최근 주간 매출');
+        await expectSalesLink(
+          weekly,
+          '최근 주간 매출 매출 리포트 목록 보기',
+          '/reports/sales?periodType=WEEKLY',
+        );
+        assert.equal(
+          await weekly.locator('dd').first().innerText(),
+          '저장된 주간 리포트가 없습니다. 매출 리포트 화면에서 만들 수 있습니다.',
+        );
+        assert.equal(await weekly.locator('time').count(), 0);
+      },
+    ),
+  );
+
+  await t.test(
+    '게이트웨이에서 목록과 상세 조회를 거부하면 매출 금액·리포트 정보·링크를 숨긴다',
+    () =>
+      withSalesReports(
+        'forbidden',
+        ['403 ' + dailyList, '200 ' + weeklyList, '403 ' + weeklyDetail],
+        async (metrics) => {
+          for (const label of ['최근 일간 매출', '최근 주간 매출']) {
+            const row = metricRow(metrics, label);
+            await expectVisibleText(row, '조회 권한이 없습니다.');
+            assert.deepEqual(await row.locator('dd').allTextContents(), ['조회 권한이 없습니다.']);
+            assert.equal(await row.locator('a[href], time').count(), 0);
+          }
+        },
+      ),
   );
 
   assert.deepEqual(blocked, [], 'Requests outside the local read-only Admin origin');
