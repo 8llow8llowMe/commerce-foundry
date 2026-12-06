@@ -2,22 +2,184 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { SALES_REPORT_META, salesReportResult } from '../../lib/sales-report/test-fixtures.ts';
 
 export const LOOPBACK = '127.0.0.1';
 export const VISIT_SUMMARY = '/api/v1/admin/analytics/summary';
 export const ORDERS = '/api/v1/admin/orders';
+export const SALES_REPORTS = '/api/v1/admin/reports/sales';
+export const SALES_REPORT_IDS = {
+  daily: '4611686018427387910',
+  weekly: '4611686018427387908',
+  emptyDaily: '4611686018427387912',
+};
+
+const baseSnapshot = salesReportResult();
+const daily = {
+  ...SALES_REPORT_META,
+  reportId: SALES_REPORT_IDS.daily,
+  periodType: { code: 'DAILY', name: '일간', description: '' },
+  source: { code: 'REQUESTED', name: '요청 생성', description: '운영자가 요청해 만들었습니다.' },
+  jobId: '4611686018427387920',
+  startDate: '2026-12-02',
+  endDate: '2026-12-02',
+  generatedAt: '2026-12-02T15:10:00Z',
+  definitionVersion: 'v2',
+};
+// This older period was regenerated later, so it comes first in the server's ID order.
+const regenerated = {
+  ...daily,
+  reportId: '4611686018427387911',
+  jobId: '4611686018427387921',
+  startDate: '2026-12-01',
+  endDate: '2026-12-01',
+  generatedAt: '2026-12-02T15:20:00Z',
+};
+const weekly = {
+  ...SALES_REPORT_META,
+  reportId: SALES_REPORT_IDS.weekly,
+  startDate: '2026-11-23',
+  endDate: '2026-11-29',
+  generatedAt: '2026-11-29T22:30:00Z',
+  definitionVersion: 'v2',
+};
+const emptyDaily = {
+  ...daily,
+  reportId: SALES_REPORT_IDS.emptyDaily,
+  jobId: '4611686018427387922',
+};
+
+function salesCurrency(
+  currency,
+  dailyNetSales,
+  { grossAmount = 0, refundedAmount = 0, previousGrossAmount = 0, paymentMethods = [] } = {},
+) {
+  // One synthetic order per observed day. A previous-period-only currency still has a section.
+  const orderCount = dailyNetSales.length;
+  const previousOrderCount = previousGrossAmount > 0 ? 1 : 0;
+  const netAmount = grossAmount - refundedAmount;
+  const cancelled = refundedAmount > 0 ? 1 : 0;
+  const change = (value, previous) => ({
+    difference: value - previous,
+    rate: previous === 0 ? null : (value - previous) / previous,
+  });
+  return {
+    currency,
+    totals: {
+      orderCount,
+      grossAmount,
+      refundedAmount,
+      netAmount,
+      averageOrderAmount: orderCount === 0 ? null : grossAmount / orderCount,
+      cancellationOrderCount: cancelled,
+      returnOrderCount: 0,
+      cancellationRate: orderCount === 0 ? null : cancelled / orderCount,
+      returnRate: orderCount === 0 ? null : 0,
+    },
+    comparison: {
+      previousOrderCount,
+      previousGrossAmount,
+      previousNetAmount: previousGrossAmount,
+      orderCount: change(orderCount, previousOrderCount),
+      grossAmount: change(grossAmount, previousGrossAmount),
+      netAmount: change(netAmount, previousGrossAmount),
+    },
+    shippingScopes:
+      orderCount === 0
+        ? []
+        : [{ shippingScope: 'DOMESTIC', orderCount, grossAmount, refundedAmount, netAmount }],
+    topProducts: [],
+    categories: [],
+    paymentMethods,
+    dailyNetSales,
+  };
+}
+
+function salesDetail(meta, previousStartDate, previousEndDate, observations) {
+  return {
+    ...meta,
+    notices: baseSnapshot.notices,
+    result: {
+      ...baseSnapshot,
+      periodType: meta.periodType.code,
+      startDate: meta.startDate,
+      endDate: meta.endDate,
+      previousStartDate,
+      previousEndDate,
+      ...observations,
+    },
+  };
+}
+
+const salesLists = {
+  noReports: {},
+  stored: { DAILY: [regenerated, daily], WEEKLY: [weekly] },
+  emptyDaily: { DAILY: [emptyDaily] },
+  forbidden: { DAILY: 403, WEEKLY: [weekly] },
+};
+const salesDetails = new Map([
+  [
+    daily.reportId,
+    salesDetail(daily, '2026-12-01', '2026-12-01', {
+      missingDates: [],
+      currencies: [
+        salesCurrency('KRW', [{ date: '2026-12-02', netAmount: 0 }], {
+          grossAmount: 5_000,
+          refundedAmount: 5_000,
+        }),
+        salesCurrency('USD', [], { previousGrossAmount: 125 }),
+      ],
+    }),
+  ],
+  [
+    weekly.reportId,
+    salesDetail(weekly, '2026-11-16', '2026-11-22', {
+      previousMissingDateCount: 7,
+      // November 25 has a payment-method approval and no daily net sales summary.
+      missingDates: ['2026-11-24', '2026-11-27', '2026-11-28', '2026-11-29'],
+      currencies: [
+        salesCurrency(
+          'KRW',
+          [
+            { date: '2026-11-23', netAmount: 4_000 },
+            { date: '2026-11-26', netAmount: 5_000 },
+          ],
+          {
+            grossAmount: 9_000,
+            paymentMethods: [{ method: 'CARD', approvalCount: 1, grossApprovedAmount: 3_000 }],
+          },
+        ),
+      ],
+    }),
+  ],
+  [
+    emptyDaily.reportId,
+    salesDetail(emptyDaily, '2026-12-01', '2026-12-01', {
+      previousMissingDateCount: 1,
+      sourceDefinitionVersions: [],
+      missingDates: ['2026-12-02'],
+      currencies: [],
+    }),
+  ],
+]);
 
 function json(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   response.end(JSON.stringify(body));
 }
 
+const errors = {
+  403: { code: 'SECURITY_005', message: 'Synthetic report access denied' },
+  503: { code: 'GATEWAY_002', message: 'Synthetic service unavailable' },
+};
+
 function envelope(status, body) {
+  const error = errors[status];
   return {
     dataHeader: {
       success: status === 200,
-      resultCode: status === 200 ? null : 'GATEWAY_002',
-      resultMessage: status === 200 ? null : 'Synthetic service unavailable',
+      resultCode: error?.code ?? null,
+      resultMessage: error?.message ?? null,
       fieldErrors: null,
     },
     dataBody: body,
@@ -50,16 +212,16 @@ export async function startHomeMetricsGateway() {
   const reads = [];
   const problems = [];
   let mode = 'regular';
+  let salesMode = 'noReports';
 
   const server = createServer((request, response) => {
     const endpoint = `${request.method} ${request.url}`;
     const url = new URL(request.url, `http://${LOOPBACK}`);
     const { pathname, searchParams } = url;
     const ok = (body) => json(response, 200, envelope(200, body));
-    const metric = (body, fail) => {
-      const status = fail ? 503 : 200;
+    const read = (body, status) => {
       reads.push({ url, status });
-      json(response, status, envelope(status, fail ? null : body));
+      json(response, status, envelope(status, status === 200 ? body : null));
     };
 
     try {
@@ -71,14 +233,36 @@ export async function startHomeMetricsGateway() {
       if (pathname === VISIT_SUMMARY) {
         const today = searchParams.get('from') === '2026-12-03';
         const summary = today ? visitSummary(7, 0) : visitSummary(42, mode === 'zero' ? 0 : 5);
-        return metric(summary, mode === 'unavailable');
+        return read(summary, mode === 'unavailable' ? 503 : 200);
       }
       if (pathname === ORDERS) {
         const size = searchParams.get('size');
         // HomeTasks reads the same endpoint with a status filter.
         if (searchParams.has('status')) return ok(emptyPage(size));
         const weeklyCount = size === '1' && searchParams.get('from') === '2026-11-29T15:00:00Z';
-        return metric(emptyPage(size), mode === 'unavailable' && weeklyCount);
+        return read(emptyPage(size), mode === 'unavailable' && weeklyCount ? 503 : 200);
+      }
+
+      if (pathname === SALES_REPORTS) {
+        const periodType = searchParams.get('periodType');
+        assert.ok(periodType === 'DAILY' || periodType === 'WEEKLY', endpoint);
+        const contents = salesLists[salesMode][periodType] ?? [];
+        if (contents === 403) return read(null, 403);
+        return read(
+          {
+            ...emptyPage(searchParams.get('size')),
+            contents,
+            totalElements: contents.length,
+            totalPages: contents.length > 0 ? 1 : 0,
+          },
+          200,
+        );
+      }
+      if (pathname.startsWith(SALES_REPORTS + '/')) {
+        const reportId = pathname.slice(SALES_REPORTS.length + 1);
+        const detail = salesDetails.get(reportId);
+        assert.ok(detail, endpoint);
+        return read(detail, salesMode === 'forbidden' && reportId === weekly.reportId ? 403 : 200);
       }
 
       switch (pathname) {
@@ -87,7 +271,6 @@ export async function startHomeMetricsGateway() {
         case '/api/v1/admin/analytics/utm':
           return ok([]);
         case '/api/v1/admin/notifications':
-        case '/api/v1/admin/reports/sales':
         case '/api/v1/admin/stocks/low':
         case '/api/v1/admin/support/conversations':
           return ok(emptyPage(searchParams.get('size') ?? 20));
@@ -132,6 +315,9 @@ export async function startHomeMetricsGateway() {
     token,
     setMode(nextMode) {
       mode = nextMode;
+    },
+    setSalesMode(nextMode) {
+      salesMode = nextMode;
     },
     async close() {
       const closed = once(server, 'close');
