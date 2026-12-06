@@ -158,6 +158,7 @@ describe('스토어 테마 게시 접근과 확인', () => {
       await render(role, false);
       expect(cookies).not.toHaveBeenCalled();
       expect(findButton('테마 게시')).toBeUndefined();
+      expect(findButton('게시 이력 보기')).toBeUndefined();
       await click('네이비');
       expect(methods()).toEqual(['GET']);
     },
@@ -169,6 +170,7 @@ describe('스토어 테마 게시 접근과 확인', () => {
       await render(role);
       expect(text()).toContain('권한이 없습니다');
       expect(findButton('테마 게시')).toBeUndefined();
+      expect(findButton('게시 이력 보기')).toBeUndefined();
       expect(methods()).toEqual([]);
     },
   );
@@ -178,6 +180,7 @@ describe('스토어 테마 게시 접근과 확인', () => {
     await render(null);
     expect(frame()).toBeDefined();
     expect(findButton('테마 게시')).toBeUndefined();
+    expect(findButton('게시 이력 보기')).toBeUndefined();
     expect(methods()).toEqual(['GET']);
   });
 

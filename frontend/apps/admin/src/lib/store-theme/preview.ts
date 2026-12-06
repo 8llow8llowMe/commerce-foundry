@@ -1,4 +1,4 @@
-import { ApiError, apiFetch } from '@cf/api-client';
+import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
 import {
   accessDeniedOf,
   FORBIDDEN_TITLE,
@@ -8,6 +8,9 @@ import {
 } from '@/lib/api-errors';
 
 const STORE_THEME_PATH = '/api/v1/admin/store/theme';
+const HISTORY_PATH = `${STORE_THEME_PATH}/history`;
+const HISTORY_SIZE = 20;
+const MAX_HISTORY_PAGE = Math.floor(2_147_483_647 / HISTORY_SIZE);
 const COLOR_KEYS = [
   '--cf-color-bg',
   '--cf-color-fg',
@@ -165,6 +168,97 @@ export async function loadThemePreview(signal: AbortSignal): Promise<LoadResult>
   }
 }
 
+export type ThemeHistoryEntry = {
+  revision: number;
+  tokens: ThemeTokens;
+  publishedAt: string;
+};
+
+type HistoryResult =
+  | { kind: 'ready'; entries: ThemeHistoryEntry[]; page: number; totalPages: number }
+  | { kind: 'denied'; denied: AccessDenied }
+  | { kind: 'failed' | 'invalid' };
+
+function readPublishedAt(value: unknown): string | null {
+  if (
+    typeof value !== 'string' ||
+    value.length > 30 ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z(?![\s\S])/.test(value)
+  ) {
+    return null;
+  }
+  const seconds = `${value.slice(0, 19)}Z`;
+  const date = new Date(seconds);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
+    ? seconds
+    : null;
+}
+
+function readHistory(
+  input: unknown,
+  requestedPage: number,
+): PageResponse<ThemeHistoryEntry> | null {
+  if (!isRecord(input)) return null;
+  const { contents, page, size, totalElements, totalPages } = input;
+  if (
+    page !== requestedPage ||
+    size !== HISTORY_SIZE ||
+    typeof totalElements !== 'number' ||
+    !Number.isSafeInteger(totalElements) ||
+    totalElements < 0 ||
+    totalPages !== Math.ceil(totalElements / HISTORY_SIZE) ||
+    totalPages > MAX_HISTORY_PAGE + 1 ||
+    !Array.isArray(contents) ||
+    contents.length !== Math.max(0, Math.min(size, totalElements - page * size))
+  ) {
+    return null;
+  }
+  const entries: ThemeHistoryEntry[] = [];
+  let previousRevision = Infinity;
+  for (const entry of contents) {
+    if (!isRecord(entry)) return null;
+    const { revision } = entry;
+    if (
+      typeof revision !== 'number' ||
+      !isPublishedRevision(revision) ||
+      revision >= previousRevision
+    ) {
+      return null;
+    }
+    const tokens = readThemeTokens(entry.tokens);
+    const publishedAt = readPublishedAt(entry.publishedAt);
+    if (!tokens || !publishedAt) return null;
+    entries.push({ revision, tokens, publishedAt });
+    previousRevision = revision;
+  }
+  return { contents: entries, page, size, totalElements, totalPages };
+}
+
+export async function loadThemeHistory(page: number, signal: AbortSignal): Promise<HistoryResult> {
+  if (!Number.isSafeInteger(page) || page < 0 || page > MAX_HISTORY_PAGE)
+    return { kind: 'invalid' };
+  try {
+    const body = await apiFetch<unknown>(`${HISTORY_PATH}?page=${page}&size=${HISTORY_SIZE}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal,
+    });
+    const history = readHistory(body, page);
+    return history
+      ? { kind: 'ready', entries: history.contents, page, totalPages: history.totalPages }
+      : { kind: 'invalid' };
+  } catch (cause) {
+    if (cause instanceof ApiError) {
+      if (cause.status === 401) return { kind: 'denied', denied: 'unauthorized' };
+      if (cause.status === 403) return { kind: 'denied', denied: 'forbidden' };
+      if (cause.kind === 'invalidResponse' && cause.status !== null && cause.status < 300) {
+        return { kind: 'invalid' };
+      }
+    }
+    return { kind: 'failed' };
+  }
+}
+
 // BE StoreThemeTokens의 일반 텍스트 대비 조합. 4.5:1 판정은 반올림 전 값으로 한다.
 const CONTRAST_PAIRS = [
   ['fg', 'bg'],
@@ -259,6 +353,39 @@ export function themePublicationTarget(
     return null;
   }
   return { expectedVersion, publishedRevision, tokens };
+}
+
+export type ThemeRestorationTarget = {
+  expectedVersion: number;
+  publishedRevision: number;
+  revision: number;
+  tokens: ThemeTokens;
+  matchesDraft: boolean;
+};
+
+export function themeRestorationTarget(
+  detail: ThemePreviewDetail,
+  { revision, tokens }: ThemeHistoryEntry,
+): ThemeRestorationTarget | null {
+  const { draft, publishedRevision } = detail;
+  const expectedVersion = themeDraftVersion(detail);
+  if (
+    typeof expectedVersion !== 'number' ||
+    !draft ||
+    typeof publishedRevision !== 'number' ||
+    !isPublishedRevision(publishedRevision) ||
+    !isPublishedRevision(revision) ||
+    revision > publishedRevision
+  ) {
+    return null;
+  }
+  return {
+    expectedVersion,
+    publishedRevision,
+    revision,
+    tokens,
+    matchesDraft: sameThemeTokens(draft, tokens),
+  };
 }
 
 export function themeDraftRequest(detail: ThemePreviewDetail, tokens: unknown): DraftRequestResult {
@@ -376,5 +503,53 @@ export async function publishThemeDraft(
         cause.message ||
         '게시하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     };
+  }
+}
+
+type RestorationResult =
+  | { kind: 'restored'; detail: ThemePreviewDetail }
+  | { kind: 'conflict' | 'unknownOutcome' }
+  | { kind: 'error'; message: string };
+
+export async function restoreThemeDraft(
+  { expectedVersion, publishedRevision, revision, tokens, matchesDraft }: ThemeRestorationTarget,
+  signal: AbortSignal,
+): Promise<RestorationResult> {
+  try {
+    const body = await apiFetch<unknown>(`${HISTORY_PATH}/${revision}/restoration`, {
+      method: 'POST',
+      json: { expectedVersion },
+      signal,
+    });
+    const detail = readDetail(body);
+    if (
+      !detail?.draft ||
+      !sameThemeTokens(detail.draft, tokens) ||
+      detail.publishedRevision !== publishedRevision ||
+      detail.version !== expectedVersion + Number(!matchesDraft)
+    ) {
+      return { kind: 'unknownOutcome' };
+    }
+    return { kind: 'restored', detail };
+  } catch (cause) {
+    if (!(cause instanceof ApiError)) return { kind: 'unknownOutcome' };
+    if (cause.status === 401) {
+      return {
+        kind: 'error',
+        message: '로그인이 만료되어 복원하지 못했습니다. 새 탭에서 어드민에 다시 로그인해 주세요.',
+      };
+    }
+    if (cause.status === 403) return { kind: 'error', message: FORBIDDEN_TITLE };
+    if (cause.status === 404) {
+      return {
+        kind: 'error',
+        message: '해당 게시 이력이 없습니다. 게시 이력을 다시 불러와 주세요.',
+      };
+    }
+    if (cause.status === 409) return { kind: 'conflict' };
+    if (cause.status === null || cause.status < 300 || cause.status >= 500) {
+      return { kind: 'unknownOutcome' };
+    }
+    return { kind: 'error', message: '초안으로 복원하지 못했습니다. 잠시 후 다시 시도해 주세요.' };
   }
 }
