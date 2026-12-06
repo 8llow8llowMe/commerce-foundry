@@ -10,7 +10,7 @@
 # 게이트웨이 라우팅 · Eureka 등록 · 서비스 간 호출은 같은 docker 네트워크 안에서 닿으므로 호스트 포트가 필요 없다. 호스트 포트는 점검용이다.
 #
 # 값은 저장소에 쓰지 않는다. 시크릿은 Vault, 이름은 backend/.env.example 과 같다(secret-management.md).
-# environment 에는 이 모듈이 실제로 읽는 키만 넘긴다. yml 에 키를 더하면 여기와 .env.example 을 같은 PR 에서 맞춘다.
+# environment 에는 order 서비스가 읽는 키와 dev 시작 셸의 입력만 넘긴다.
 
 x-order-service-environment: &order_service_environment
   # JVM 시간대(로그 시각만 바뀐다). 비우면 UTC
@@ -22,8 +22,6 @@ x-order-service-environment: &order_service_environment
   EUREKA_PASSWORD: ${EUREKA_PASSWORD:?deploy-guide.md 4절}
   # 서비스 전부 같은 DB 다. 스키마는 서비스마다 다르고 yml(hibernate.default_schema)이 정한다
   DB_URL: ${DB_URL:?deploy-guide.md 4절}
-  DB_USERNAME: ${DB_USERNAME:?deploy-guide.md 4절}
-  DB_PASSWORD: ${DB_PASSWORD:?deploy-guide.md 4절}
   # (datacenter, worker) 쌍이 인스턴스마다 달라야 한다. datacenter 는 환경이 정하고, worker 는 서비스마다 고정한다(local 과 같은 번호 —
   # auth 1 · product 2 · order 3 · payment 4 · delivery 5). 서비스당 컨테이너가 하나(container_name 고정)라 겹치지 않는다
   SNOWFLAKE_DATACENTER_ID: ${SNOWFLAKE_DATACENTER_ID:?deploy-guide.md 4절}
@@ -82,8 +80,32 @@ services:
       - "127.0.0.1:${ORDER_SERVICE_PORT_DEV:?deploy-guide.md 4절}:8083" # host:container
     environment:
       <<: *order_service_environment
+      # 둘 중 하나만 전용 값이면 앱에 접속 환경을 내보내기 전에 종료한다.
+      ORDER_DB_USERNAME: ${ORDER_DB_USERNAME:-${DB_USERNAME}}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-${DB_PASSWORD}}
+      ORDER_DB_CREDENTIAL_STATE: "${ORDER_DB_USERNAME:+u}${ORDER_DB_PASSWORD:+p}"
       # 서비스 이름에 환경을 묶는다. env 파일 값에 맡기면 prod 컨테이너가 dev 프로파일(ddl-auto update · Swagger 열림)로 뜰 수 있다
       SPRING_PROFILES_ACTIVE: dev
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        case "$$ORDER_DB_CREDENTIAL_STATE" in
+          ""|up) ;;
+          *)
+            echo 'Set both ORDER_DB_USERNAME and ORDER_DB_PASSWORD, or leave both empty.' >&2
+            exit 1
+            ;;
+        esac
+        export DB_USERNAME="$$ORDER_DB_USERNAME" DB_PASSWORD="$$ORDER_DB_PASSWORD"
+        unset ORDER_DB_USERNAME ORDER_DB_PASSWORD ORDER_DB_CREDENTIAL_STATE
+        exec "$$@"
+      - order-db-credentials
+    # Dockerfile의 Java 실행 인자를 그대로 넘겨 java가 PID 1이 되게 한다.
+    command:
+      - sh
+      - -c
+      - exec java -Duser.timezone="$${TIME_ZONE:-UTC}" -XX:MaxRAMPercentage=70.0 -XX:InitialRAMPercentage=30.0 -XX:+ExitOnOutOfMemoryError -jar /app/order-service.jar
     # 컨테이너 메모리 상한. JVM 힙은 Dockerfile 의 MaxRAMPercentage 가 이 값을 기준으로 정한다
     deploy:
       resources:
@@ -98,6 +120,8 @@ services:
       - "127.0.0.1:${ORDER_SERVICE_PORT_PROD:?deploy-guide.md 4절}:8083" # host:container
     environment:
       <<: *order_service_environment
+      DB_USERNAME: ${DB_USERNAME:?deploy-guide.md 4절}
+      DB_PASSWORD: ${DB_PASSWORD:?deploy-guide.md 4절}
       # prod 프로파일 yml 은 없다 — 공통 application.yml 의 닫힌 기본값(ddl-auto none · Swagger 닫힘 · dev 라우트 꺼짐)으로 뜬다
       SPRING_PROFILES_ACTIVE: prod
     deploy:
