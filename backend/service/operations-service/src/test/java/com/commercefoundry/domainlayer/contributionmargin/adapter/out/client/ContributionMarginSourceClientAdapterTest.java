@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.contributionmargin.adapter.out.client;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.absent;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
@@ -15,20 +16,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.Gap;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.CostKey;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Costs;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.FeeAvailability;
+import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginOrderCohortProcessor;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.FeeStatus;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.MappingBuilder;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -46,18 +54,25 @@ import org.springframework.test.context.DynamicPropertySource;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ContributionMarginSourceClientAdapterTest {
 
+    private static final String ORDER_PATH = "/internal/v1/orders/sales-lines";
     private static final String COST_PATH = "/internal/v1/sku-costs/query";
     private static final String FEE_PATH = "/internal/v1/settlements/payment-fees";
     private static final Instant AT = Instant.parse("2026-12-01T00:00:00.123456Z");
+    private static final Instant FROM = Instant.parse("2026-12-01T00:00:00.123455Z");
+    private static final Instant TO = Instant.parse("2026-12-02T00:00:00.654321Z");
+    private static final Query USD_QUERY = new Query(FROM, TO, CurrencyCode.USD);
     private static final WireMockServer SERVER = start();
 
     @Autowired
     ContributionMarginSourcesPort source;
     @Autowired
+    ContributionMarginOrderCohortProcessor cohort;
+    @Autowired
     CircuitBreakerRegistry circuits;
 
     @DynamicPropertySource
     static void urls(DynamicPropertyRegistry registry) {
+        registry.add("spring.cloud.openfeign.client.config.contributionMarginOrderSourceClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginSkuCostClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginPaymentFeeClient.url", SERVER::baseUrl);
     }
@@ -65,6 +80,7 @@ class ContributionMarginSourceClientAdapterTest {
     @BeforeEach
     void reset() {
         SERVER.resetAll();
+        circuits.circuitBreaker("order-service").reset();
         circuits.circuitBreaker("product-service").reset();
         circuits.circuitBreaker("payment-service").reset();
     }
@@ -172,6 +188,279 @@ class ContributionMarginSourceClientAdapterTest {
         SERVER.resetAll();
         SERVER.stubFor(get(urlPathEqualTo(FEE_PATH)).willReturn(aResponse().withStatus(503).withBody("SYNTHETIC_PRIVATE_BODY")));
         assertFailure(() -> source.findPaymentFees(List.of(1L)), Kind.UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("동시각의 반영 ID로 계속 조회하고 마지막 페이지가 50건이어도 명시적 null에서 완료한다")
+    void loadsFullCohort() {
+        respondOrders(null, page(krwRows(1), cursor(501, AT)));
+        respondOrders("501", page(krwRows(51), cursor(551, AT)));
+        respondOrders("551", page(krwRows(101), "null"));
+        respondOrderCosts(CurrencyCode.KRW);
+        respondFees(success("""
+            {"settlementEnabled":true,"items":[{"paymentId":"1001","feeStatus":{"code":"CONFIRMED"},"feeAmount":{"amount":0,"currency":"KRW"}}]}
+            """));
+        SERVER.stubFor(get(urlPathEqualTo(FEE_PATH)).withQueryParam("ids", equalTo("1101"))
+            .willReturn(aResponse().withHeader("Content-Type", "application/json").withBody(success("""
+                {"settlementEnabled":true,"items":[]}
+                """))));
+
+        var result = cohort.load(new Query(FROM, TO, CurrencyCode.KRW));
+
+        assertThat(result).extracting(snapshot -> snapshot.order().orderId()).containsExactlyElementsOf(LongStream.rangeClosed(1, 150).boxed().toList());
+        assertThat(result.getFirst().calculationInput()).isPresent();
+        assertThat(result.getLast().gaps()).containsExactly(Gap.FEE_UNAVAILABLE);
+        var requests = SERVER.findAll(getRequestedFor(urlPathEqualTo(ORDER_PATH))
+            .withQueryParam("from", equalTo(FROM.toString())).withQueryParam("to", equalTo(TO.toString()))
+            .withQueryParam("currency", equalTo("KRW")).withQueryParam("size", equalTo("50")));
+        assertThat(requests).hasSize(3).allSatisfy(request -> assertToken(request.getHeader("Authorization"), "order-service"));
+        SERVER.verify(1, getRequestedFor(urlPathEqualTo(ORDER_PATH)).withQueryParam("afterApprovedAt", absent()).withQueryParam("afterApprovalId", absent()));
+        for (String after : List.of("501", "551")) {
+            SERVER.verify(1, getRequestedFor(urlPathEqualTo(ORDER_PATH))
+                .withQueryParam("afterApprovedAt", equalTo(AT.toString())).withQueryParam("afterApprovalId", equalTo(after)));
+        }
+        SERVER.verify(1, postRequestedFor(urlPathEqualTo(COST_PATH)).withRequestBody(equalToJson("""
+            {"items":[{"skuId":101,"at":"2026-12-01T00:00:00.123456Z"}]}
+            """)));
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(FEE_PATH)));
+    }
+
+    @Test
+    @DisplayName("첫 요청에 통화와 커서를 생략하고 승인 주문이 없으면 원가·수수료를 읽지 않는다")
+    void loadsEmptyCohortWithoutOtherSources() {
+        respondOrders(null, page("", "null"));
+
+        assertThat(cohort.load(new Query(FROM, TO, null))).isEmpty();
+
+        SERVER.verify(1, getRequestedFor(urlPathEqualTo(ORDER_PATH)).withQueryParam("currency", absent())
+            .withQueryParam("afterApprovedAt", absent()).withQueryParam("afterApprovalId", absent()));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("실제 재입고 미확인, SKU 없음, 잠정 또는 누락 수수료의 사유를 보존한다")
+    void preservesTypedGaps() {
+        String refund = """
+            {"claimId":"5501","kind":"RETURN","recordedRefund":{"amount":230,"currency":"USD"},"returnDeduction":{"amount":20,"currency":"USD"},
+            "restockState":"UNKNOWN","lines":[{"lineId":"2001","quantity":1,"restockedQuantity":null}]}
+            """;
+        String resultWithRefund = orderRow(1).replace("\"refunds\":[]", "\"refunds\":[" + refund + "]");
+        String resultWithoutSku = orderRow(2).replace("\"skuId\":\"101\"", "\"skuId\":null");
+        respondOrders(null, page(resultWithRefund + "," + resultWithoutSku, "null"));
+        respondOrderCosts(CurrencyCode.USD);
+        respondFees(success("""
+            {"settlementEnabled":true,"items":[{"paymentId":"1001","feeStatus":{"code":"PROVISIONAL"},"feeAmount":{"amount":4,"currency":"USD"}}]}
+            """));
+
+        var result = cohort.load(USD_QUERY);
+
+        assertThat(result).hasSize(2);
+        var refunded = result.getFirst();
+        assertThat(refunded.gaps()).containsExactlyInAnyOrder(Gap.RETURN_RESTOCK_UNKNOWN, Gap.FEE_PROVISIONAL);
+        assertThat(refunded.order().refundFacts().lines()).singleElement().satisfies(line -> assertThat(line.restockedQuantity()).isNull());
+        assertThat(refunded.order().refundFacts().netShippingRevenue()).isEqualTo(Money.of(100, CurrencyCode.USD));
+        assertThat(refunded.order().refundFacts().returnDeductionRevenue()).isEqualTo(Money.of(20, CurrencyCode.USD));
+        assertThat(refunded.paymentFee().fee().amount()).isEqualTo(4L);
+        assertThat(result.getLast().gaps()).contains(Gap.SKU_MISSING, Gap.FEE_UNAVAILABLE);
+        assertThat(result).allSatisfy(snapshot -> assertThat(snapshot.calculationInput()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("다음 페이지 조건과 응답 순서를 위반하면 원가·수수료 조회 전에 거절한다")
+    void rejectsInvalidFirstPage() {
+        for (String data : List.of(
+            "{\"orders\":[]}",
+            page(orderRow(1), cursor(501, AT)),
+            page(orderRows(1, 51), "null"),
+            page(orderRows(1, 50), cursor(1, AT)),
+            page(orderRows(1, 50), cursor(501, AT.plus(1, ChronoUnit.MICROS))),
+            page(orderRow(1).replace(AT.toString(), TO.toString()), "null"),
+            page(orderRow(1).replace(AT.toString(), "2026-12-01T00:00:00.123456001Z"), "null"),
+            page(orderRow(1) + "," + orderRow(2).replace(AT.toString(), FROM.toString()), "null")
+        )) {
+            reset();
+            respondOrders(null, data);
+            assertFailure(() -> cohort.load(USD_QUERY), Kind.REJECTED);
+            assertNoCostsOrFees();
+        }
+    }
+
+    @Test
+    @DisplayName("후속 빈 페이지, 중복 키, 승인 시각 역행과 같은 시각의 커서 역행을 거절한다")
+    void rejectsInvalidContinuation() {
+        Instant laterAt = AT.plus(1, ChronoUnit.MICROS);
+        for (String nextData : List.of(
+            page("", "null"),
+            page(orderRow(1), "null"),
+            page(orderRow(51).replace("\"1051\"", "\"1001\""), "null"),
+            page(orderRow(51).replace(AT.toString(), FROM.toString()), "null"),
+            page(orderRows(51, 50), cursor(501, AT)),
+            page(orderRows(51, 50), cursor(500, AT)),
+            page(orderRows(51, 50), cursor(550, AT)),
+            page(orderRows(51, 50).replace(AT.toString(), laterAt.toString()), cursor(501, laterAt))
+        )) {
+            reset();
+            respondOrders(null, page(orderRows(1, 50), cursor(501, AT)));
+            respondOrders("501", nextData);
+            assertFailure(() -> cohort.load(USD_QUERY), Kind.REJECTED);
+            SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+            assertNoCostsOrFees();
+        }
+    }
+
+    @Test
+    @DisplayName("최대 승인 반영 ID 뒤에 같은 시각의 종단 행이 있으면 거절한다")
+    void rejectsTerminalRowAtExhaustedApprovalId() {
+        respondOrders(null, page(orderRows(1, 50), cursor(Long.MAX_VALUE, AT)));
+        respondOrders(Long.toString(Long.MAX_VALUE), page(orderRow(51), "null"));
+
+        assertFailure(() -> cohort.load(USD_QUERY), Kind.REJECTED);
+
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("중복 next와 뒤따르는 JSON 또는 문자열 success를 포함한 성공 응답을 거절한다")
+    void rejectsAmbiguousSuccessEnvelope() {
+        String valid = success(page(orderRows(51, 50), "null"));
+        String duplicateNext = success(page(orderRows(51, 50), cursor(551, AT) + ",\"next\":null"));
+        assertLaterHttpFailure(200, duplicateNext, Kind.REJECTED);
+        assertLaterHttpFailure(200, valid + "{}", Kind.REJECTED);
+        assertLaterHttpFailure(200, valid.replace("\"success\":true", "\"success\":\"true\""), Kind.REJECTED);
+    }
+
+    @Test
+    @DisplayName("식별자, 통화, 금액 및 수량의 타입과 주문 금액 합계를 검증한다")
+    void rejectsInvalidOrderFacts() {
+        String row = orderRow(1);
+        for (String invalid : List.of(
+            row.replace("\"orderId\":\"1\"", "\"orderId\":1"),
+            row.replace("\"orderId\":\"1\"", "\"orderId\":\"01\""),
+            row.replace("\"skuId\":\"101\",", ""),
+            row.replace("\"USD\"", "\"usd\""),
+            row.replace("\"USD\"", "\"KRW\""),
+            row.replace("\"amount\":250,\"currency\":\"USD\"", "\"amount\":250,\"currency\":\"KRW\""),
+            row.replace("\"amount\":1000", "\"amount\":1000.0"),
+            row.replace("\"amount\":1000", "\"amount\":\"1000\""),
+            row.replace("\"amount\":1000", "\"amount\":9223372036854775808"),
+            row.replace("\"amount\":250", "\"amount\":9223372036854775807"),
+            row.replace("\"quantity\":4", "\"quantity\":\"4\""),
+            row.replace("\"quantity\":4", "\"quantity\":4.0"),
+            row.replace("\"quantity\":4", "\"quantity\":2147483648"),
+            row.replace("\"amount\":1100", "\"amount\":1099")
+        )) {
+            reset();
+            respondOrders(null, page(invalid, "null"));
+            assertFailure(() -> cohort.load(USD_QUERY), Kind.REJECTED);
+            assertNoCostsOrFees();
+        }
+    }
+
+    @Test
+    @DisplayName("후속 응답의 원자료 불일치, 거절과 디코드 실패를 조회 장애와 구분한다")
+    void laterHttpFailureStopsAssembly() {
+        String inconsistent = orderError("false", "ORDER_067");
+        assertLaterHttpFailure(500, inconsistent, Kind.REJECTED);
+        assertThat(circuits.circuitBreaker("order-service").getMetrics().getNumberOfFailedCalls()).isZero();
+        assertLaterHttpFailure(500, orderError("false", "ORDER_001"), Kind.UNAVAILABLE);
+        assertThat(circuits.circuitBreaker("order-service").getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        assertLaterHttpFailure(500, orderError("\"false\"", "ORDER_067"), Kind.UNAVAILABLE);
+        assertLaterHttpFailure(500, inconsistent + "{}", Kind.UNAVAILABLE);
+        assertLaterHttpFailure(500, "{SYNTHETIC_PRIVATE_BODY", Kind.UNAVAILABLE);
+        assertLaterHttpFailure(503, orderError("false", "ORDER_068"), Kind.UNAVAILABLE);
+        assertLaterHttpFailure(403, "{SYNTHETIC_PRIVATE_BODY", Kind.REJECTED);
+        assertLaterHttpFailure(200, "{SYNTHETIC_PRIVATE_BODY", Kind.REJECTED);
+    }
+
+    @Test
+    @DisplayName("열린 주문 서킷은 미가용으로 분류하고 네트워크 호출을 시작하지 않는다")
+    void openCircuit() {
+        circuits.circuitBreaker("order-service").transitionToOpenState();
+
+        assertFailure(() -> cohort.load(USD_QUERY), Kind.UNAVAILABLE);
+
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("조회 기간은 허용 시각과 마이크로초 정밀도, 최대 31일을 지킨다")
+    void validatesQueryBounds() {
+        Instant epoch = Instant.EPOCH;
+        Instant limit = Instant.parse("9999-12-31T23:59:59.999999Z");
+        Instant month = epoch.plus(31, ChronoUnit.DAYS);
+        assertThat(new Query(epoch, month, CurrencyCode.KRW).contains(epoch)).isTrue();
+        assertThat(new Query(limit.minus(1, ChronoUnit.MICROS), limit, null).contains(limit)).isFalse();
+        assertThatThrownBy(() -> new Query(epoch.minus(1, ChronoUnit.MICROS), month, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Query(epoch, epoch, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Query(month, epoch, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Query(epoch, month.plus(1, ChronoUnit.MICROS), null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Query(epoch.plusNanos(1), month, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Query(limit, limit.plus(1, ChronoUnit.MICROS), null)).isInstanceOf(IllegalArgumentException.class);
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+    }
+
+    private void assertLaterHttpFailure(int status, String body, Kind kind) {
+        reset();
+        respondOrders(null, page(orderRows(1, 50), cursor(501, AT)));
+        SERVER.stubFor(orderRequest("501").willReturn(aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body)));
+        assertFailure(() -> cohort.load(USD_QUERY), kind);
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    private static String orderError(String success, String code) {
+        return """
+            {"dataHeader":{"success":%s,"resultCode":"%s","resultMessage":"SYNTHETIC_PRIVATE_BODY"},"dataBody":null}
+            """.formatted(success, code);
+    }
+
+    private static void assertNoCostsOrFees() {
+        SERVER.verify(0, postRequestedFor(urlPathEqualTo(COST_PATH)));
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(FEE_PATH)));
+    }
+
+    private static MappingBuilder orderRequest(String afterId) {
+        return get(urlPathEqualTo(ORDER_PATH)).withQueryParam("afterApprovalId", afterId == null ? absent() : equalTo(afterId));
+    }
+
+    private static void respondOrders(String afterId, String body) {
+        SERVER.stubFor(orderRequest(afterId).willReturn(aResponse().withHeader("Content-Type", "application/json").withBody(success(body))));
+    }
+
+    private static void respondOrderCosts(CurrencyCode currency) {
+        SERVER.stubFor(post(urlPathEqualTo(COST_PATH)).willReturn(aResponse().withHeader("Content-Type", "application/json").withBody(success("""
+            {"items":[{"skuId":"101","at":"2026-12-01T00:00:00.123456Z","costs":[
+            {"costType":{"code":"GOODS"},"amount":{"amount":70,"currency":"%s"},"effectiveFrom":"2026-12-01T00:00:00Z","recordedAt":"2026-12-01T00:01:00Z"},
+            {"costType":{"code":"PACKAGING"},"amount":{"amount":10,"currency":"%s"},"effectiveFrom":"2026-12-01T00:00:00Z","recordedAt":"2026-12-01T00:01:00Z"}
+            ]}]}
+            """.formatted(currency, currency)))));
+    }
+
+    private static String krwRows(long firstId) {
+        return orderRows(firstId, 50).replace("\"USD\"", "\"KRW\"");
+    }
+
+    private static String page(String rows, String next) {
+        return "{\"orders\":[" + rows + "],\"next\":" + next + "}";
+    }
+
+    private static String cursor(long approvalId, Instant approvedAt) {
+        return "{\"approvedAt\":\"%s\",\"approvalId\":\"%d\"}".formatted(approvedAt, approvalId);
+    }
+
+    private static String orderRows(long firstId, int size) {
+        return LongStream.range(firstId, firstId + size).mapToObj(ContributionMarginSourceClientAdapterTest::orderRow).collect(Collectors.joining(","));
+    }
+
+    private static String orderRow(long id) {
+        return """
+            {"orderId":"%d","paymentId":"%d","approvedAt":"%s","currency":"USD","itemsAmount":{"amount":1000,"currency":"USD"},
+            "shippingFee":{"amount":100,"currency":"USD"},"totalAmount":{"amount":1100,"currency":"USD"},
+            "lines":[{"lineId":"%d","productId":"201","skuId":"101","quantity":4,"unitPrice":{"amount":250,"currency":"USD"},
+            "lineAmount":{"amount":1000,"currency":"USD"}}],"refunds":[]}
+            """.formatted(id, id + 1000, AT, id + 2000);
     }
 
     private static void assertFailure(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, Kind kind) {
