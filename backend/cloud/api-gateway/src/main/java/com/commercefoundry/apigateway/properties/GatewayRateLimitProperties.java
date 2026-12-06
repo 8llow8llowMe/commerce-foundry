@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
- * 고객 쓰기 API 의 회원 · 클라이언트 IP 단위 요청 제한 ({@code security-guide.md} §7-3). 정책과 대상 경로는 {@code RateLimitPolicy} 가 정하고, 한도만 여기서 바꾼다.
+ * 쓰기 API 의 회원 · 클라이언트 IP 단위 요청 제한 ({@code security-guide.md} §7-3). 정책과 대상 경로는 {@code RateLimitPolicy} 가 정하고, 한도만 여기서 바꾼다.
  *
  * @param enabled    기본 켬. 끄면 상담 POST(비회원 발급 포함)는 503이고 그 밖의 요청은 세지 않는다
  * @param supportWrite 비회원 발급을 뺀 상담 POST 전부(메시지 저장 등) — 필수 보호, 설정 부재·저장소 장애 시 503
@@ -15,6 +15,7 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  * @param paymentWrite 결제 쓰기 — 준비 · 승인은 같은 버킷이고 웹훅은 제외한다
  * @param orderQuote 주문서 미리보기 — 주문서에서 값을 바꿀 때마다 나가 주문 생성보다 잦으므로 따로 센다
  * @param supportGuestSession 비회원 상담 자격 발급(POST /api/v1/support/guest-sessions) — 필수 보호, 행을 만드는 익명 쓰기라 상담 POST 보다 엄격하다
+ * @param adminPageDraftWrite 어드민 페이지 초안 생성·편집 — 운영자별로 같은 버킷을 쓴다
  */
 @ConfigurationProperties(prefix = "gateway.rate-limit")
 public record GatewayRateLimitProperties(
@@ -25,7 +26,8 @@ public record GatewayRateLimitProperties(
     Limit orderQuote,
     Limit paymentWrite,
     Limit supportWrite,
-    Limit supportGuestSession
+    Limit supportGuestSession,
+    Limit adminPageDraftWrite
 ) {
 
     private static final int SECONDS_PER_MINUTE = 60;
@@ -38,9 +40,10 @@ public record GatewayRateLimitProperties(
     static final Limit DEFAULT_ORDER_WRITE = new Limit(12, 5);
     static final Limit DEFAULT_ORDER_QUOTE = new Limit(60, 20);
     static final Limit DEFAULT_PAYMENT_WRITE = new Limit(6, 3);
+    static final Limit DEFAULT_ADMIN_PAGE_DRAFT_WRITE = new Limit(12, 5);
 
     public GatewayRateLimitProperties(boolean enabled, Limit cartMerge, Limit cartWrite, Limit orderWrite, Limit orderQuote, Limit paymentWrite) {
-        this(enabled, cartMerge, cartWrite, orderWrite, orderQuote, paymentWrite, null, null);
+        this(enabled, cartMerge, cartWrite, orderWrite, orderQuote, paymentWrite, null, null, null);
     }
 
     @ConstructorBinding
@@ -52,6 +55,7 @@ public record GatewayRateLimitProperties(
         orderWrite = orderWrite == null ? DEFAULT_ORDER_WRITE : orderWrite;
         orderQuote = orderQuote == null ? DEFAULT_ORDER_QUOTE : orderQuote;
         paymentWrite = paymentWrite == null ? DEFAULT_PAYMENT_WRITE : paymentWrite;
+        adminPageDraftWrite = adminPageDraftWrite == null ? DEFAULT_ADMIN_PAGE_DRAFT_WRITE : adminPageDraftWrite;
         if (paymentWrite.requestsPerMinute() > orderWrite.requestsPerMinute() || paymentWrite.burst() > orderWrite.burst()) {
             throw new IllegalArgumentException("gateway.rate-limit.payment-write 의 분당 횟수 · 순간 횟수는 order-write 이하여야 합니다.");
         }

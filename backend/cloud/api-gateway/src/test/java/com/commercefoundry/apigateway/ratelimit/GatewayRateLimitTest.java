@@ -21,12 +21,15 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -52,6 +55,8 @@ class GatewayRateLimitTest {
     private static final String CART_ITEMS = "/api/v1/carts/me/items";
     private static final String ORDERS = "/api/v1/orders";
     private static final String ORDER_QUOTES = "/api/v1/orders/quotes";
+    private static final String ADMIN_PAGES = "/api/v1/admin/pages";
+    private static final String ADMIN_PAGE = ADMIN_PAGES + "/1";
     private static final Queue<String> UPSTREAM_PATHS = new ConcurrentLinkedQueue<>();
     private static final HttpServer UPSTREAM = startUpstream();
 
@@ -287,7 +292,115 @@ class GatewayRateLimitTest {
         assertThat(UPSTREAM_PATHS).isEmpty();
     }
 
+
+    @ParameterizedTest
+    @CsvSource({"POST, " + ADMIN_PAGES, "GET, " + ADMIN_PAGE, "PUT, " + ADMIN_PAGE})
+    @DisplayName("페이지 초안 생성·조회·편집은 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
+    void adminPageDraftsRejectAnonymousAndCustomer(String method, String path) {
+        adminPageRequest(HttpMethod.valueOf(method), path, null, "{}")
+            .expectStatus().isUnauthorized()
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("SECURITY_001");
+        adminPageRequest(HttpMethod.valueOf(method), path, token(), "{}")
+            .expectStatus().isForbidden()
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("SECURITY_005");
+
+        assertThat(UPSTREAM_PATHS).isEmpty();
+        assertThat(rateLimiter.calls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("관리자의 생성·편집은 같은 운영자 버킷을 쓰고 소유자의 단건 조회는 세지 않는다")
+    void adminPageDraftWritesShareOperatorBucket() {
+        String admin = operatorToken(MemberRole.ADMIN);
+        adminPageRequest(HttpMethod.POST, ADMIN_PAGES, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, admin, "{}").expectStatus().isOk();
+        long otherOperatorId = TestTokens.MEMBER_ID + 1;
+        String otherOperator = TestTokens.issuer(Instant.now()).issueAccessToken(otherOperatorId, MemberRole.OWNER).tokenValue();
+        adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, otherOperator, "{}").expectStatus().isOk();
+        rateLimiter.deny = true;
+        adminPageRequest(HttpMethod.GET, ADMIN_PAGE, operatorToken(MemberRole.OWNER), "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(ADMIN_PAGES, ADMIN_PAGE, ADMIN_PAGE, ADMIN_PAGE);
+        String bucket = "ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID;
+        assertThat(rateLimiter.calls).containsExactly(bucket, bucket, "ADMIN_PAGE_DRAFT_WRITE:member:" + otherOperatorId);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POST, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGE})
+    @DisplayName("페이지 초안 쓰기 한도 초과는 429와 Retry-After를 반환하고 하류에 닿지 않는다")
+    void adminPageDraftWriteLimitStopsUpstream(String method, String path) {
+        rateLimiter.deniedPolicy = RateLimitPolicy.ADMIN_PAGE_DRAFT_WRITE;
+
+        adminPageRequest(HttpMethod.valueOf(method), path, operatorToken(MemberRole.ADMIN), "{}")
+            .expectStatus().isEqualTo(429)
+            .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "5")
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_006");
+
+        assertThat(UPSTREAM_PATHS).isEmpty();
+        assertThat(rateLimiter.calls).containsExactly("ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("인증된 페이지 초안 쓰기는 제한 저장소 장애 시 기존 fail-open 정책을 따른다")
+    void adminPageDraftWriteLimiterFailureKeepsExistingFailOpenPolicy() {
+        rateLimiter.fail = true;
+
+        adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, operatorToken(MemberRole.ADMIN), "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(ADMIN_PAGE);
+        assertThat(rateLimiter.calls).containsExactly("ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "GET, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGES, "POST, " + ADMIN_PAGE,
+        "PATCH, " + ADMIN_PAGE, "DELETE, " + ADMIN_PAGE, "POST, " + ADMIN_PAGES + "/",
+        "PUT, " + ADMIN_PAGE + "/", "POST, " + ADMIN_PAGE + "/publication", "PUT, " + ADMIN_PAGE + "/restoration",
+        "GET, " + ADMIN_PAGE + "/versions", "GET, /api/v1/pages/1"
+    })
+    @DisplayName("명시된 메서드와 경로만 열린다")
+    void otherPageDraftOperationsDoNotRoute(String method, String path) {
+        adminPageRequest(HttpMethod.valueOf(method), path, operatorToken(MemberRole.ADMIN), "{}")
+            .expectStatus().isNotFound()
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_001");
+
+        assertThat(UPSTREAM_PATHS).isEmpty();
+        assertThat(rateLimiter.calls).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POST, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGE})
+    @DisplayName("초안 쓰기는 기존 2MB 요청 본문 상한을 적용한다")
+    void adminPageDraftWritesUseExistingRequestBodyLimit(String method, String path) {
+        String admin = operatorToken(MemberRole.ADMIN);
+        HttpMethod writeMethod = HttpMethod.valueOf(method);
+        String document = "x".repeat(2 * 1024 * 1024 - 2);
+
+        adminPageRequest(writeMethod, path, admin, "\"" + document + "\"").expectStatus().isOk();
+        adminPageRequest(writeMethod, path, admin, "\"" + document + "x\"")
+            .expectStatus().isEqualTo(413)
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_007");
+
+        assertThat(UPSTREAM_PATHS).containsExactly(path);
+        assertThat(rateLimiter.calls).containsExactly("ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID);
+    }
+
     private static final String BEARER = "Bearer ";
+
+    private WebTestClient.ResponseSpec adminPageRequest(HttpMethod method, String path, String token, String body) {
+        WebTestClient.RequestBodySpec request = webTestClient.method(method).uri(path);
+        if (token != null) {
+            request.header(HttpHeaders.AUTHORIZATION, BEARER + token);
+        }
+        if (HttpMethod.POST.equals(method) || HttpMethod.PUT.equals(method)) {
+            return request.contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
+        }
+        return request.exchange();
+    }
+
+    private static String operatorToken(MemberRole role) {
+        return TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
+    }
 
     private WebTestClient.ResponseSpec post(String path, String authorization) {
         return webTestClient.post().uri(path)

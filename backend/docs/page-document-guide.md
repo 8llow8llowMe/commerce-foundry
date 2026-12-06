@@ -6,7 +6,7 @@ product-service의 `pagedocument`가 페이지 slug와 불변 문서 버전을 �
 
 ## 관리자 초안 API
 
-product-service에서 아래 계약을 제공한다. 콘솔에서 사용하려면 Gateway의 `/api/v1/admin/pages/**` 경로 등록, 쓰기 호출 제한 및 본문 크기 상한 연결이 필요하다.
+Gateway는 아래 세 메서드·경로 조합을 product-service에 전달한다. 공통 어드민 JWT 체인이 운영자 역할을 확인하고, product-service가 기능 권한을 판정한다.
 
 | HTTP | 요청 | 응답 | 권한 |
 |---|---|---|---|
@@ -14,9 +14,11 @@ product-service에서 아래 계약을 제공한다. 콘솔에서 사용하려�
 | `GET /api/v1/admin/pages/{pageId}` | 양수 페이지 ID | 200, 최신 초안 버전 | `CATALOG_READ`와 `CATALOG_MANAGE` |
 | `PUT /api/v1/admin/pages/{pageId}` | `expectedVersion`, `title`, `documentJson` | 200, 새 버전 | `CATALOG_MANAGE` |
 
+- 생성·편집은 운영자별 `admin-page-draft-write` 버킷을 공유한다. 기본 분당 12회·순간 5회이며, 초과 시 429 `GATEWAY_006`과 `Retry-After`를 받는다. 조회는 세지 않는다.
+- Gateway의 기본 2MB 상한은 인코딩된 요청 본문 전체에 적용된다. 초과 시 413 `GATEWAY_007`이며, product-service는 별도로 `documentJson` 원문의 65,536바이트 상한을 검증한다.
 - 공통 `Response` 봉투의 `dataBody`에 문자열 `pageId`·`authoredBy`, 고정 `slug`, `version`, `title`, `schemaVersion`, `documentJson`, UTC `createdAt`을 담는다. 성공 응답은 `no-store`다.
 - `documentJson`은 JSON 문서가 들어 있는 문자열이다. 원문을 그대로 검증해 UTF-8 바이트 수와 중복 키를 판정한다. `expectedVersion`은 직전 조회나 저장 응답의 양의 정수 `version`이다.
-- 익명은 401이고, 형식에 맞는 요청에서 필요한 권한이 없으면 403이다. 인증 후에는 MVC 바인딩 오류가 메서드 인가보다 먼저 400으로 반환될 수 있다. 미게시 문서의 조회·생성·저장은 이 권한을 가진 관리자와 소유자에게만 허용한다. 저장 작성자는 인증 토큰에서 가져온다.
+- Gateway 본문 상한 검사 이후 익명은 401이며, 고객 토큰은 403이다. 형식에 맞는 요청에서 기능 권한이 없는 운영자도 403이다. 인증 후에는 MVC 바인딩 오류가 메서드 인가보다 먼저 400으로 반환될 수 있다. 미게시 문서의 조회·생성·저장은 이 권한을 가진 관리자와 소유자에게만 허용한다. 저장 작성자는 인증 토큰에서 가져온다.
 - 없는 페이지는 404 `PAGE_DOCUMENT_001`, 중복 slug는 409 `PAGE_DOCUMENT_020`, 버전 불일치와 잠금 경합은 409 `PAGE_DOCUMENT_021`이다. 충돌 시 최신 초안을 다시 조회한다.
 - 400 입력 오류는 `PAGE_DOCUMENT_101`~`110` 또는 형식 오류의 상품 서비스 공통 봉투 코드로 반환한다. 감사는 생성·저장 행위, 작업자와 페이지 ID, 결과를 기록한다.
 

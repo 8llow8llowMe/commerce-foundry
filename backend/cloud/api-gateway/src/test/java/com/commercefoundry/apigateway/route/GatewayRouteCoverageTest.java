@@ -85,6 +85,9 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/looks/order", "product-service"),
         new Sample("/api/v1/admin/skus/1/costs", "product-service"),
         new Sample("/api/v1/admin/product-drafts/1/reject", "product-service"),
+        new Sample(HttpMethod.POST, "/api/v1/admin/pages", "product-service"),
+        new Sample(HttpMethod.GET, "/api/v1/admin/pages/1", "product-service"),
+        new Sample(HttpMethod.PUT, "/api/v1/admin/pages/1", "product-service"),
         new Sample("/api/v1/carts/items", "order-service"),
         new Sample("/api/v1/orders/quotes", "order-service"),
         new Sample("/api/v1/admin/orders/1/status", "order-service"),
@@ -128,20 +131,24 @@ class GatewayRouteCoverageTest {
     @Autowired
     private ApplicationContext applicationContext;
 
-    private record Sample(String path, String serviceId) {
+    private record Sample(HttpMethod method, String path, String serviceId) {
+
+        Sample(String path, String serviceId) {
+            this(HttpMethod.GET, path, serviceId);
+        }
     }
 
     static Stream<Arguments> ownedSamples() {
-        return OWNED_SAMPLES.stream().map(sample -> arguments(sample.path(), sample.serviceId()));
+        return OWNED_SAMPLES.stream().map(sample -> arguments(sample.method(), sample.path(), sample.serviceId()));
     }
 
     // ── 경로 소유 ────────────────────────────────────────────────
 
-    @ParameterizedTest(name = "{0} → {1}")
+    @ParameterizedTest(name = "{0} {1} → {2}")
     @MethodSource("ownedSamples")
     @DisplayName("경로 소유 표의 접두어마다 소유 서비스의 라우트 하나에만 걸린다")
-    void routesOwnedPathToItsService(String path, String serviceId) {
-        assertThat(matchingRouteIds(path)).containsExactly(serviceId);
+    void routesOwnedPathToItsService(HttpMethod method, String path, String serviceId) {
+        assertThat(matchingRouteIds(method, path)).containsExactly(serviceId);
     }
 
     @Test
@@ -159,7 +166,7 @@ class GatewayRouteCoverageTest {
         PathPatternParser parser = PathPatternParser.defaultInstance;
 
         for (ServiceRoute route : ServiceRoute.values()) {
-            for (String pattern : route.getPathPatterns()) {
+            for (String pattern : route.getOwnedPathPatterns()) {
                 assertThat(OWNED_SAMPLES)
                     .as("샘플이 없는 경로 패턴: %s", pattern)
                     .anyMatch(sample -> parser.parse(pattern).matches(PathContainer.parsePath(sample.path())));
@@ -176,7 +183,7 @@ class GatewayRouteCoverageTest {
 
         Map<String, Set<String>> documented = parseOwnershipTable(Files.readAllLines(ROUTE_TABLE_DOC, StandardCharsets.UTF_8));
         Map<String, Set<String>> routed = Arrays.stream(ServiceRoute.values())
-            .collect(Collectors.toMap(ServiceRoute::getServiceId, route -> Set.copyOf(route.getPathPatterns())));
+            .collect(Collectors.toMap(ServiceRoute::getServiceId, route -> Set.copyOf(route.getOwnedPathPatterns())));
 
         assertThat(documented).isEqualTo(routed);
     }
@@ -230,8 +237,12 @@ class GatewayRouteCoverageTest {
     }
 
     private List<String> matchingRouteIds(String rawPath) {
+        return matchingRouteIds(HttpMethod.GET, rawPath);
+    }
+
+    private List<String> matchingRouteIds(HttpMethod method, String rawPath) {
         return routeLocator.getRoutes()
-            .filterWhen(route -> route.getPredicate().apply(exchange(rawPath)))
+            .filterWhen(route -> route.getPredicate().apply(exchange(method, rawPath)))
             .map(Route::getId)
             .collectList()
             .block(TIMEOUT);
@@ -239,7 +250,11 @@ class GatewayRouteCoverageTest {
 
     /** {@code URI.create} 로 원문을 그대로 쓴다. {@code MockServerHttpRequest.get(String)} 은 {@code %2e} 를 다시 인코딩한다. */
     private static MockServerWebExchange exchange(String rawPath) {
-        return MockServerWebExchange.from(MockServerHttpRequest.method(HttpMethod.GET, URI.create("http://localhost" + rawPath)));
+        return exchange(HttpMethod.GET, rawPath);
+    }
+
+    private static MockServerWebExchange exchange(HttpMethod method, String rawPath) {
+        return MockServerWebExchange.from(MockServerHttpRequest.method(method, URI.create("http://localhost" + rawPath)));
     }
 
     /** 표의 첫 칸이 서비스 id, 나머지 칸의 백틱 안이 경로 패턴이다. 머리글·구분선은 첫 칸이 서비스 id 가 아니라 건너뛴다. */

@@ -52,6 +52,7 @@ class GatewayRateLimitPropertiesTest {
         assertThat(properties.orderQuote()).isEqualTo(GatewayRateLimitProperties.DEFAULT_ORDER_QUOTE);
         assertThat(properties.supportWrite()).isEqualTo(new Limit(20, 5));
         assertThat(properties.supportGuestSession()).isEqualTo(new Limit(6, 3));
+        assertThat(properties.adminPageDraftWrite()).isEqualTo(new Limit(12, 5));
     }
 
     @Test
@@ -71,6 +72,16 @@ class GatewayRateLimitPropertiesTest {
     void paymentCannotExceedEitherOrderLimit(int perMinute, int burst) {
         assertThatThrownBy(() -> new GatewayRateLimitProperties(true, null, null, new Limit(6, 3), null, new Limit(perMinute, burst)))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("payment-write");
+    }
+
+    @Test
+    void bindsAdminPageDraftWriteLimits() {
+        new ApplicationContextRunner().withUserConfiguration(RateLimitConfig.class)
+            .withPropertyValues("gateway.rate-limit.admin-page-draft-write.requests-per-minute=20", "gateway.rate-limit.admin-page-draft-write.burst=8")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                assertThat(context.getBean(GatewayRateLimitProperties.class).adminPageDraftWrite()).isEqualTo(new Limit(20, 8));
+            });
     }
 
     @Test
