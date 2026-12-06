@@ -3,6 +3,8 @@ package com.commercefoundry.domainlayer.pagedocument.application.port.out;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
+import java.util.List;
 import java.util.Optional;
 
 public interface PageDocumentRepositoryPort {
@@ -21,4 +23,6 @@ public interface PageDocumentRepositoryPort {
     Optional<PageVersion> findVersion(PageSlug slug, int version);
 
     Optional<PageVersion> findVersion(long pageId, int version);
+
+    List<PageVersionSummary> findVersionSummaries(long pageId, int firstVersion, int lastVersion);
 }

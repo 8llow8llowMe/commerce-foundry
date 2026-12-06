@@ -57,6 +57,8 @@ class GatewayRateLimitTest {
     private static final String ORDER_QUOTES = "/api/v1/orders/quotes";
     private static final String ADMIN_PAGES = "/api/v1/admin/pages";
     private static final String ADMIN_PAGE = ADMIN_PAGES + "/1";
+    private static final String PAGE_VERSIONS = ADMIN_PAGE + "/versions";
+    private static final String PAGE_VERSION = PAGE_VERSIONS + "/2";
     private static final Queue<String> UPSTREAM_PATHS = new ConcurrentLinkedQueue<>();
     private static final HttpServer UPSTREAM = startUpstream();
 
@@ -294,8 +296,8 @@ class GatewayRateLimitTest {
 
 
     @ParameterizedTest
-    @CsvSource({"POST, " + ADMIN_PAGES, "GET, " + ADMIN_PAGE, "PUT, " + ADMIN_PAGE})
-    @DisplayName("페이지 초안 생성·조회·편집은 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
+    @CsvSource({"POST, " + ADMIN_PAGES, "GET, " + ADMIN_PAGE, "PUT, " + ADMIN_PAGE, "GET, " + PAGE_VERSIONS, "GET, " + PAGE_VERSION})
+    @DisplayName("페이지 초안과 버전 이력은 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
     void adminPageDraftsRejectAnonymousAndCustomer(String method, String path) {
         adminPageRequest(HttpMethod.valueOf(method), path, null, "{}")
             .expectStatus().isUnauthorized()
@@ -341,6 +343,18 @@ class GatewayRateLimitTest {
     }
 
     @Test
+    @DisplayName("페이지 이력 목록과 본문 조회는 기존 운영자 JWT로 전달하고 쓰기 버킷에서 세지 않는다")
+    void adminPageVersionReadsSkipWriteRateLimit() {
+        rateLimiter.deny = true;
+        String token = operatorToken(MemberRole.ADMIN);
+        adminPageRequest(HttpMethod.GET, PAGE_VERSIONS, token, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.GET, PAGE_VERSION, token, "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_VERSIONS, PAGE_VERSION);
+        assertThat(rateLimiter.calls).isEmpty();
+    }
+
+    @Test
     @DisplayName("인증된 페이지 초안 쓰기는 제한 저장소 장애 시 기존 fail-open 정책을 따른다")
     void adminPageDraftWriteLimiterFailureKeepsExistingFailOpenPolicy() {
         rateLimiter.fail = true;
@@ -356,7 +370,8 @@ class GatewayRateLimitTest {
         "GET, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGES, "POST, " + ADMIN_PAGE,
         "PATCH, " + ADMIN_PAGE, "DELETE, " + ADMIN_PAGE, "POST, " + ADMIN_PAGES + "/",
         "PUT, " + ADMIN_PAGE + "/", "POST, " + ADMIN_PAGE + "/publication", "PUT, " + ADMIN_PAGE + "/restoration",
-        "GET, " + ADMIN_PAGE + "/versions", "GET, /api/v1/pages/1"
+        "POST, " + PAGE_VERSIONS, "PUT, " + PAGE_VERSION, "DELETE, " + PAGE_VERSION,
+        "GET, " + PAGE_VERSION + "/restoration", "GET, /api/v1/pages/1"
     })
     @DisplayName("명시된 메서드와 경로만 열린다")
     void otherPageDraftOperationsDoNotRoute(String method, String path) {

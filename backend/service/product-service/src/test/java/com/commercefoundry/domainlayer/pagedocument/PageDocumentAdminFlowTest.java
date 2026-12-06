@@ -119,6 +119,118 @@ class PageDocumentAdminFlowTest {
     }
 
     @Test
+    void listsOnlyTheRequestedPageInVersionOrderAndKeepsPaginationTotals() throws Exception {
+        var page = versions.create("page-one", "첫 제목", DOCUMENT, 701L);
+        versions.append("page-one", 1, "둘째 제목", DOCUMENT, 702L);
+        versions.append("page-one", 2, "셋째 제목", DOCUMENT, 703L);
+        versions.create("page-two", "다른 페이지", DOCUMENT, 799L);
+        String pageId = Long.toString(page.pageId());
+        String url = PAGES + "/" + pageId + "/versions";
+
+        var all = data(send(get(url), null, MemberRole.ADMIN), 200);
+        assertThat(all.get("page").intValue()).isZero();
+        assertThat(all.get("size").intValue()).isEqualTo(20);
+        assertThat(all.get("totalElements").longValue()).isEqualTo(3);
+        assertThat(all.get("totalPages").intValue()).isOne();
+        assertThat(all.get("contents")).extracting(item -> item.get("version").intValue()).containsExactly(3, 2, 1);
+        assertThat(all.get("contents")).allSatisfy(item -> {
+            assertThat(item.get("pageId").stringValue()).isEqualTo(pageId);
+            assertThat(item.has("documentJson")).isFalse();
+            assertThat(item.get("schemaVersion").intValue()).isOne();
+        });
+        assertThat(all.at("/contents/0/authoredBy").stringValue()).isEqualTo("703");
+        assertThat(all.at("/contents/0/title").stringValue()).isEqualTo("셋째 제목");
+        assertThat(all.at("/contents/0/createdAt").stringValue()).isNotBlank();
+
+        var first = historyPage(url, 0, 2);
+        assertThat(first.get("contents")).extracting(item -> item.get("version").intValue()).containsExactly(3, 2);
+        var last = historyPage(url, 1, 2);
+        assertThat(last.at("/contents/0/version").intValue()).isOne();
+        assertThat(last.get("contents").size()).isOne();
+        assertThat(last.get("totalElements").longValue()).isEqualTo(3);
+        assertThat(last.get("totalPages").intValue()).isEqualTo(2);
+        var pastLast = historyPage(url, 2, 2);
+        assertThat(pastLast.get("contents").isEmpty()).isTrue();
+        assertThat(pastLast.get("totalElements").longValue()).isEqualTo(3);
+        assertThat(pastLast.get("totalPages").intValue()).isEqualTo(2);
+        var farPastLast = historyPage(url, Integer.MAX_VALUE, 100);
+        assertThat(farPastLast.get("contents").isEmpty()).isTrue();
+        assertThat(farPastLast.get("totalElements").longValue()).isEqualTo(3);
+        assertThat(farPastLast.get("page").intValue()).isEqualTo(Integer.MAX_VALUE);
+        assertThat(farPastLast.get("size").intValue()).isEqualTo(100);
+    }
+
+    @Test
+    void returnsAnImmutableSnapshotOnlyForItsPageAndVersionNumber() throws Exception {
+        String original = " " + DOCUMENT + "\n";
+        var first = versions.create("page-one", "내 페이지 원본", original, 711L);
+        var second = versions.create("page-two", "다른 페이지 원본", DOCUMENT, 712L);
+        versions.append("page-two", 1, "다른 페이지 새 버전", DOCUMENT, 713L);
+        String firstUrl = PAGES + "/" + first.pageId() + "/versions";
+        String secondUrl = PAGES + "/" + second.pageId() + "/versions";
+
+        error(send(get(firstUrl + "/2"), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        assertThat(data(send(get(secondUrl + "/2"), null, MemberRole.ADMIN), 200).get("title").stringValue())
+            .isEqualTo("다른 페이지 새 버전");
+        versions.append("page-one", 1, "내 페이지 새 버전", DOCUMENT, 714L);
+        var snapshot = data(send(get(firstUrl + "/1"), null, MemberRole.OWNER), 200);
+        assertThat(snapshot.get("pageId").stringValue()).isEqualTo(Long.toString(first.pageId()));
+        assertThat(snapshot.get("slug").stringValue()).isEqualTo("page-one");
+        assertThat(snapshot.get("version").intValue()).isOne();
+        assertThat(snapshot.get("title").stringValue()).isEqualTo(first.title());
+        assertThat(snapshot.get("documentJson").stringValue()).isEqualTo(original);
+        assertThat(snapshot.get("authoredBy").stringValue()).isEqualTo("711");
+        assertThat(Instant.parse(snapshot.get("createdAt").stringValue())).isEqualTo(first.createdAt());
+    }
+
+    @Test
+    void readsStoredLegacySchemaWithoutApplyingWriteValidation() throws Exception {
+        String stored = "{\"schemaVersion\":2,\"blocks\":[]}";
+        long pageId = 9007199254741011L;
+        jdbc.update("insert into product.page_document (id, slug, latest_version) values (?, ?, 1)", pageId, "legacy-page");
+        jdbc.update("""
+            insert into product.page_document_version (page_id, version_number, title, schema_version, document_json, authored_by, created_at)
+            values (?, 1, 'Legacy', 2, ?, 702, now())
+            """, pageId, stored);
+        String url = PAGES + "/" + pageId + "/versions";
+
+        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200).at("/contents/0/schemaVersion").intValue()).isEqualTo(2);
+        var snapshot = data(send(get(url + "/1"), null, MemberRole.ADMIN), 200);
+        assertThat(snapshot.get("schemaVersion").intValue()).isEqualTo(2);
+        assertThat(snapshot.get("documentJson").stringValue()).isEqualTo(stored);
+    }
+
+    @Test
+    void protectsVersionMetadataAndDocumentBodyWithTheExistingCatalogAccess() throws Exception {
+        String url = PAGES + "/" + create() + "/versions";
+        for (String path : List.of(url, url + "/1")) {
+            error(send(get(path), null, null), 401, "SECURITY_001");
+            for (MemberRole role : List.of(MemberRole.CUSTOMER, MemberRole.MANAGER, MemberRole.STAFF)) {
+                error(send(get(path), null, role), 403, "SECURITY_005");
+            }
+            for (MemberRole role : List.of(MemberRole.ADMIN, MemberRole.OWNER)) {
+                assertThat(data(send(get(path), null, role), 200)).isNotNull();
+            }
+        }
+    }
+
+    @Test
+    void rejectsInvalidVersionAndPageBoundariesUsingTheProductEnvelope() throws Exception {
+        String url = PAGES + "/" + create() + "/versions";
+        String missing = PAGES + "/9007199254741009/versions";
+        error(send(get(missing), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        error(send(get(missing + "/1"), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        error(send(get(PAGES + "/0/versions"), null, MemberRole.ADMIN), 400, "PAGE_DOCUMENT_109");
+        error(send(get(url + "/0"), null, MemberRole.ADMIN), 400, "PAGE_DOCUMENT_111");
+        error(send(get(url + "/2147483648"), null, MemberRole.ADMIN), 400, "PRODUCT_198");
+        error(send(get(url).param("page", "-1"), null, MemberRole.ADMIN), 400, "PRODUCT_101");
+        for (String size : List.of("0", "101")) {
+            error(send(get(url).param("size", size), null, MemberRole.ADMIN), 400, "PRODUCT_102");
+        }
+        error(send(get(url).param("page", "invalid"), null, MemberRole.ADMIN), 400, "PRODUCT_198");
+    }
+
+    @Test
     void rejectsInvalidDocumentsAndReferencesWithoutCreatingOrSaving() throws Exception {
         error(send(post(PAGES), createBody("Bad/Slug", DOCUMENT), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_101");
         error(send(post(PAGES), createBody("invalid", DOCUMENT.replace("1", "2")), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_105");
@@ -222,15 +334,28 @@ class PageDocumentAdminFlowTest {
             String url = PAGES + "/" + pageId;
             data(send(put(url), saveBody(1, "감사에 표시하지 않을 합성 제목"), MemberRole.ADMIN), 200);
             error(send(put(url), saveBody(1, "오래된 초안"), MemberRole.ADMIN), 409, "PAGE_DOCUMENT_021");
+            data(send(get(url + "/versions"), null, MemberRole.ADMIN), 200);
+            data(send(get(url + "/versions/1"), null, MemberRole.OWNER), 200);
+            error(send(get(url + "/versions/3"), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+            long deniedOperatorId = TestTokens.MEMBER_ID + 742L;
+            String deniedToken = TestTokens.issuer(Instant.now()).issueAccessToken(deniedOperatorId, MemberRole.STAFF).tokenValue();
+            error(send(get(url + "/versions/1").header(HttpHeaders.AUTHORIZATION, "Bearer " + deniedToken), null, null),
+                403, "SECURITY_005");
+            assertThat(versions.findVersion("sample", 3)).isEmpty();
             String target = " actorMemberId=" + TestTokens.MEMBER_ID + " target=page-document:" + pageId;
             assertThat(lines.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
                 "action=PAGE_DOCUMENT_CREATE" + target + " result=SUCCESS",
                 "action=PAGE_DOCUMENT_SAVE" + target + " result=SUCCESS",
-                "action=PAGE_DOCUMENT_SAVE" + target + " result=FAILURE");
+                "action=PAGE_DOCUMENT_SAVE" + target + " result=FAILURE",
+                "action=ADMIN_ACCESS_DENIED actorMemberId=" + deniedOperatorId + " target=admin-api?method=GET&resource=pages result=FAILURE");
         } finally {
             logger.detachAppender(lines);
             lines.stop();
         }
+    }
+
+    private JsonNode historyPage(String url, int page, int size) throws Exception {
+        return data(send(get(url).param("page", Integer.toString(page)).param("size", Integer.toString(size)), null, MemberRole.ADMIN), 200);
     }
 
     private MockHttpServletResponse competingSave(String url, String title, CountDownLatch ready, CountDownLatch start) throws Exception {

@@ -1,12 +1,12 @@
 # 페이지 빌더 문서 기반 (#74)
 
 product-service의 `pagedocument`가 페이지 slug와 불변 문서 버전을 소유한다. 메인 전시(#63)는 기존 섹션을 사용한다.
-페이지 문서는 관리자 초안 조회·생성·저장으로 다룬다. 게시 상태·시각, 고객 API, 게시·복원은 후속이다.
+페이지 문서는 관리자 초안 조회·생성·저장과 버전 이력 조회로 다룬다. 게시 상태·시각, 고객 API, 게시·복원은 후속이다.
 운영 피드백 후 빌더(#75)와 공개 경로·블록 추가를 함께 결정한다.
 
 ## 관리자 초안 API
 
-Gateway는 아래 세 메서드·경로 조합을 product-service에 전달한다. 공통 어드민 JWT 체인이 운영자 역할을 확인하고, product-service가 기능 권한을 판정한다.
+Gateway는 아래 메서드·경로 조합을 product-service에 전달한다. 공통 어드민 JWT 체인이 운영자 역할을 확인하고, product-service가 기능 권한을 판정한다.
 
 | HTTP | 요청 | 응답 | 권한 |
 |---|---|---|---|
@@ -21,6 +21,22 @@ Gateway는 아래 세 메서드·경로 조합을 product-service에 전달한�
 - Gateway 본문 상한 검사 이후 익명은 401이며, 고객 토큰은 403이다. 형식에 맞는 요청에서 기능 권한이 없는 운영자도 403이다. 인증 후에는 MVC 바인딩 오류가 메서드 인가보다 먼저 400으로 반환될 수 있다. 미게시 문서의 조회·생성·저장은 이 권한을 가진 관리자와 소유자에게만 허용한다. 저장 작성자는 인증 토큰에서 가져온다.
 - 없는 페이지는 404 `PAGE_DOCUMENT_001`, 중복 slug는 409 `PAGE_DOCUMENT_020`, 버전 불일치와 잠금 경합은 409 `PAGE_DOCUMENT_021`이다. 충돌 시 최신 초안을 다시 조회한다.
 - 400 입력 오류는 `PAGE_DOCUMENT_101`~`110` 또는 형식 오류의 상품 서비스 공통 봉투 코드로 반환한다. 감사는 생성·저장 행위, 작업자와 페이지 ID, 결과를 기록한다.
+
+## 관리자 버전 이력 API
+
+공통 어드민 JWT를 사용하며, 최신 초안 조회와 같은 `CATALOG_READ`와 `CATALOG_MANAGE` 권한을 모두 요구한다.
+
+| HTTP | 요청 | 응답 |
+|---|---|---|
+| `GET /api/v1/admin/pages/{pageId}/versions` | 양수 페이지 ID, `page` 기본 0, `size` 기본 20(1~100) | 200, 버전 번호 내림차순 `PageResponse` |
+| `GET /api/v1/admin/pages/{pageId}/versions/{version}` | 양수 페이지 ID와 버전 번호 | 200, 지정 버전의 저장 당시 문서와 메타데이터 |
+
+- 목록의 `contents`에는 문자열 `pageId`·`authoredBy`, `version`, `title`, `schemaVersion`, UTC `createdAt`을 담는다. 문서 본문은 단건 응답에서 볼 수 있다.
+- 마지막 페이지를 넘으면 빈 `contents`와 같은 전체 건수를 반환한다. 한 목록 요청의 범위와 전체 건수는 읽기 시작 시 페이지의 최신 버전에 맞춘다.
+- 단건 응답은 최신 초안과 같은 응답 구조이며, 저장 당시의 `documentJson` 문자열을 반환한다. 쓰기 시점의 검증 규칙은 다시 적용하지 않는다.
+- 페이지가 없거나 해당 페이지에 요청한 버전이 없으면 404 `PAGE_DOCUMENT_001`이다. 잘못된 페이지·버전 번호는 400 `PAGE_DOCUMENT_109`·`PAGE_DOCUMENT_111`, 페이지네이션 범위 오류는 400 `PRODUCT_101`·`PRODUCT_102`, 숫자 형식 오류는 400 `PRODUCT_198`이다.
+- 두 응답은 `no-store`다. 조회는 버전을 생성하거나 쓰기 감사(`PAGE_DOCUMENT_CREATE`·`PAGE_DOCUMENT_SAVE`)를 남기지 않는다.
+  권한이 없는 운영자의 403은 기존 `ADMIN_ACCESS_DENIED` 감사 정책을 따른다.
 
 ## 초안과 버전
 
