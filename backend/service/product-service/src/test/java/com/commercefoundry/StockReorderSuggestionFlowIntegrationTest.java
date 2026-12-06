@@ -1,7 +1,15 @@
 package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.product.adapter.out.client.feign.StockReorderExplanationListClient;
+import com.commercefoundry.domainlayer.product.adapter.out.client.feign.StockReorderExplanationListClient.Lookup;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockEntity;
@@ -9,13 +17,18 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.StockRepository;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderSnapshotUseCase;
+import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSuggestionProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.domainlayer.product.domain.model.StockReorderPolicy;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import feign.Request;
+import feign.Response;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,14 +39,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -60,6 +77,8 @@ class StockReorderSuggestionFlowIntegrationTest {
     @Autowired private StockRepository stocks;
     @Autowired private StockReorderSnapshotUseCase snapshotUseCase;
     @Autowired private JdbcTemplate jdbc;
+    @MockitoBean(enforceOverride = true) private StockReorderExplanationListClient explanations;
+    @MockitoSpyBean private StockReorderSuggestionProcessor suggestionProcessor;
 
     @BeforeEach
     void setUp() {
@@ -88,6 +107,7 @@ class StockReorderSuggestionFlowIntegrationTest {
         assertThat(body(result).at("/dataBody/calculatedAt").isNull()).isTrue();
         assertThat(body(result).at("/dataBody/stale").asBoolean()).isTrue();
         assertThat(body(result).at("/dataBody/suggestions/totalElements").asLong()).isZero();
+        verifyNoInteractions(explanations);
     }
 
     @Test
@@ -226,6 +246,102 @@ class StockReorderSuggestionFlowIntegrationTest {
         assertFailure(explanationInput(0L, calculatedAt, operations()), HttpStatus.BAD_REQUEST, "STOCK_REORDER_101");
         assertFailure(explanationInput(SKU_ID, null, operations()), HttpStatus.BAD_REQUEST, "PRODUCT_199");
         assertFailure(explanationInput(SKU_ID, "bad", operations()), HttpStatus.BAD_REQUEST, "PRODUCT_198");
+    }
+
+    @Test
+    void currentSavedExplanationIsMatchedToTheJwtRequesterAndKeepsTheRecommendation() {
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        long owner = 815203L;
+        long other = 815204L;
+        var saved = jdbc.queryForMap("select * from product.reorder_suggestion where sku_id = ?", SKU_ID);
+        when(explanations.findVisible(any())).thenAnswer(call -> {
+            Lookup lookup = call.getArgument(0);
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(lookup.skuIds()).contains(SKU_ID);
+            String items = lookup.requestedByMemberId() == owner
+                ? explanationItems(Instant.parse(lookup.calculatedAt()).plusSeconds(1)) : "[]";
+            return explanationsResponse(Instant.parse(lookup.calculatedAt()), items);
+        });
+
+        var response = adminList(owner);
+        assertThat(response).hasStatusOk();
+        assertThat(response.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        var body = body(response);
+        var generation = Instant.parse(body.at("/dataBody/calculatedAt").asString());
+        var visible = findSku(body);
+        assertThat(visible.at("/explanation").asString()).isEqualTo("최근 판매 추세를 확인하세요.");
+        assertThat(visible.at("/explanationGeneratedAt").asString()).isEqualTo(generation.plusSeconds(1).toString());
+
+        var otherItem = findSku(body(adminList(other)));
+        assertThat(otherItem.at("/explanation").isNull()).isTrue();
+        assertThat(otherItem.at("/explanationGeneratedAt").isNull()).isTrue();
+        assertThat(otherItem.at("/recommendedQuantity")).isEqualTo(visible.at("/recommendedQuantity"));
+        assertThat(jdbc.queryForMap("select * from product.reorder_suggestion where sku_id = ?", SKU_ID)).isEqualTo(saved);
+        assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).isEqualTo(5);
+        verify(explanations, times(2)).findVisible(any());
+    }
+
+    @Test
+    void skipsExplanationLookupWhenTheRecommendationHasExpired() {
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        jdbc.update("update product.reorder_snapshot_state set calculated_at = ?", Timestamp.from(Instant.now().minus(Duration.ofHours(4))));
+
+        var result = body(adminList(815205L));
+        assertThat(result.at("/dataBody/stale").asBoolean()).isTrue();
+        assertThat(findSku(result).at("/explanation").isNull()).isTrue();
+        verifyNoInteractions(explanations);
+    }
+
+    @Test
+    void hidesPreviouslyCurrentDescriptionWhenRecalculationOverlapsTheLookup() {
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        when(explanations.findVisible(any())).thenAnswer(call -> {
+            Lookup lookup = call.getArgument(0);
+            jdbc.update("update product.reorder_snapshot_state set calculated_at = ?", Timestamp.from(Instant.parse(lookup.calculatedAt()).plusSeconds(1)));
+            return explanationsResponse(Instant.parse(lookup.calculatedAt()), explanationItems(Instant.parse(lookup.calculatedAt()).plusSeconds(2)));
+        });
+
+        var response = adminList(815206L);
+        assertThat(response).hasStatusOk();
+        assertThat(findSku(body(response)).at("/explanation").isNull()).isTrue();
+        verify(explanations).findVisible(any());
+    }
+
+    @Test
+    void stillReturnsRecommendationsIfTheOptionalGenerationRecheckFails() {
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        doThrow(new DataAccessResourceFailureException("synthetic optional-query failure")).when(suggestionProcessor).isFreshGeneration(any());
+        when(explanations.findVisible(any())).thenAnswer(call -> {
+            Lookup lookup = call.getArgument(0);
+            var generation = Instant.parse(lookup.calculatedAt());
+            return explanationsResponse(generation, explanationItems(generation.plusSeconds(1)));
+        });
+
+        var response = adminList(815207L);
+        assertThat(response).hasStatusOk();
+        var row = findSku(body(response));
+        assertThat(row.at("/availableQuantity").asLong()).isEqualTo(5L);
+        assertThat(row.at("/explanation").isNull()).isTrue();
+        assertThat(row.at("/explanationGeneratedAt").isNull()).isTrue();
+    }
+
+    private MvcTestResult adminList(long memberId) {
+        String token = TestTokens.issuer(Instant.now()).issueAccessToken(memberId, MemberRole.ADMIN).tokenValue();
+        return mvc.get().uri(LIST + "?size=100").header(HttpHeaders.AUTHORIZATION, "Bearer " + token).exchange();
+    }
+
+    private static String explanationItems(Instant generatedAt) {
+        return """
+            [{"skuId":"%d","explanation":"최근 판매 추세를 확인하세요.","generatedAt":"%s"}]
+            """.formatted(SKU_ID, generatedAt);
+    }
+
+    private static Response explanationsResponse(Instant generation, String items) {
+        var request = Request.create(Request.HttpMethod.POST, "http://operations-service/internal/v1/reorder-explanations/results",
+            Map.of(), null, StandardCharsets.UTF_8, null);
+        return Response.builder().request(request).status(200).body("""
+            {"dataHeader":{"success":true},"dataBody":{"calculatedAt":"%s","items":%s}}
+            """.formatted(generation, items), StandardCharsets.UTF_8).build();
     }
 
     private MvcTestResult explanationInput(long skuId, String calculatedAt, String authorization) {

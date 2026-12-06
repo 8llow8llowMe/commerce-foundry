@@ -31,6 +31,10 @@ public final class StockReorderInfo {
     ) {
     }
 
+    /** 현재 추천 행에 붙일 수 있는 보관 설명과 생성 시각. */
+    public record SavedExplanation(String explanation, Instant generatedAt) {
+    }
+
     /** 설명 입력 전용 스냅숏 수치와 조회 시점 상품명. */
     public record ExplanationInput(
         long skuId, Instant calculatedAt, String productName, int salesWindowDays, int safetyDays, int coverDays,

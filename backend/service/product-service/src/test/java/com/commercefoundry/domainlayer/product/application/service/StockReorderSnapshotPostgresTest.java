@@ -29,6 +29,8 @@ import com.commercefoundry.domainlayer.product.application.info.StockReorderInfo
 import com.commercefoundry.domainlayer.product.application.mapper.ProductOptionMapperImpl;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderExplanationInternalUseCase;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderSuggestionAdminUseCase;
+import com.commercefoundry.domainlayer.product.application.port.out.StockReorderExplanationListPort;
+import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderExplanationListProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSnapshotProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSuggestionProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
@@ -65,6 +67,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -83,7 +86,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, StockReorderSourceAdapter.class, ReorderSnapshotAdapter.class,
     StockReorderSnapshotProcessor.class, StockReorderSnapshotFacade.class, StockReorderSuggestionProcessor.class,
     StockReorderExplanationInternalFacade.class, StockReorderExplanationInternalPresenter.class, StockReorderSnapshotPostgresTest.ClockConfig.class,
-    StockReorderSuggestionAdminFacade.class, StockReorderAdminPresenter.class, ProductOptionRepositoryAdapter.class, ProductOptionMapperImpl.class})
+    StockReorderSuggestionAdminFacade.class, StockReorderExplanationListProcessor.class,
+    StockReorderAdminPresenter.class, ProductOptionRepositoryAdapter.class, ProductOptionMapperImpl.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class StockReorderSnapshotPostgresTest {
 
@@ -113,6 +117,7 @@ class StockReorderSnapshotPostgresTest {
     @Autowired private StockReorderExplanationInternalUseCase explanationInput;
     @Autowired private TransactionTemplate transactions;
     @Autowired private DataSource dataSource;
+    @MockitoBean private StockReorderExplanationListPort explanations;
     @MockitoSpyBean private ReorderSnapshotAdapter snapshotAdapter;
 
     private JdbcTemplate jdbc;
@@ -226,10 +231,10 @@ class StockReorderSnapshotPostgresTest {
         stats.setStatisticsEnabled(true);
         try {
             stats.clear();
-            assertThat(suggestionList.getSuggestions(null, 0, 1).suggestions().contents()).hasSize(1);
+            assertThat(suggestionList.getSuggestions(null, 0, 1, 7L).suggestions().contents()).hasSize(1);
             assertThat(stats.getPrepareStatementCount()).as("상태 1 · 목록 1 · count 1 · 옵션 값 1 · 그룹 1").isEqualTo(5);
             stats.clear();
-            var before = suggestionList.getSuggestions(null, 0, 20);
+            var before = suggestionList.getSuggestions(null, 0, 20, 7L);
             assertThat(stats.getPrepareStatementCount()).as("20행에도 조회 수는 같다").isEqualTo(5);
             assertThat(before.suggestions().totalElements()).isEqualTo(20);
             var rows = before.suggestions().contents();
@@ -240,7 +245,7 @@ class StockReorderSnapshotPostgresTest {
 
             jdbc.update("update product.product_option_group set name = ?, display_order = 0 where id = 11", "색");
             jdbc.update("update product.product_option_value set name = ? where id = 21", "장미");
-            var after = suggestionList.getSuggestions(null, 0, 20);
+            var after = suggestionList.getSuggestions(null, 0, 20, 7L);
             var updatedRows = after.suggestions().contents();
             assertThat(updatedRows.getFirst().optionName()).isEqualTo("색: 장미 · 사이즈: 값 0 · 소재: 면");
             assertThat(updatedRows.getFirst()).usingRecursiveComparison().ignoringFields("optionName").isEqualTo(rows.getFirst());

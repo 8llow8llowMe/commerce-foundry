@@ -25,6 +25,8 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 저장된 추천 스냅숏과 조회 시점 표시명을 읽는다. 계산은 정기 재계산(R2 · R3)이 하고 조회는 집계를 다시 돌리지 않는다. */
 @Component
@@ -38,6 +40,8 @@ public class StockReorderSuggestionProcessor {
     private final StockReorderProperties properties;
     private final Clock clock;
 
+    /** 상태 행 · 목록 · count · 옵션을 같은 스냅숏에서 물질화한다. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public StockReorderInfo.SuggestionList getSuggestions(StockReorderPolicy.Status status, int page, int size) {
         Optional<StockReorderQueryResult.SnapshotState> state = snapshotPort.findState();
         Page<StockReorderInfo.SuggestionItem> items = withOptionNames(snapshotPort.findSuggestions(status, page, size));
@@ -45,9 +49,20 @@ public class StockReorderSuggestionProcessor {
             return new StockReorderInfo.SuggestionList(null, true, null, null, null, null, items);
         }
         StockReorderQueryResult.SnapshotState snapshot = state.get();
-        boolean stale = snapshot.calculatedAt().plus(properties.staleAfter()).isBefore(clock.instant());
+        boolean stale = isStale(snapshot.calculatedAt());
         return new StockReorderInfo.SuggestionList(snapshot.calculatedAt(), stale, snapshot.salesWindowDays(), snapshot.defaultLeadTimeDays(),
             snapshot.safetyDays(), snapshot.coverDays(), items);
+    }
+
+    /** 다른 서비스의 응답을 기다리는 사이 교체되거나 만료된 세대의 설명은 붙이지 않는다. */
+    @Transactional(readOnly = true)
+    public boolean isFreshGeneration(Instant calculatedAt) {
+        return snapshotPort.findState().filter(state -> state.calculatedAt().equals(calculatedAt))
+            .filter(state -> !isStale(state.calculatedAt())).isPresent();
+    }
+
+    private boolean isStale(Instant calculatedAt) {
+        return calculatedAt.plus(properties.staleAfter()).isBefore(clock.instant());
     }
 
     public StockReorderInfo.ExplanationInput getExplanationInput(long skuId, Instant calculatedAt) {
