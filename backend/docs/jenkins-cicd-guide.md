@@ -38,6 +38,10 @@ develop 에 Rebase and merge
 
 ## 3. 잡 · agent · 멀티브랜치 설정
 
+Infra `main`의 `facc68e562d08aea14e519c46017a65d6752f4a8`에서 프로젝트 슬러그와 Jenkins 폴더의 이름이 모두 `commerce-foundry`임을 확인했다. 멀티브랜치 잡의 Script Path는 저장소 루트의 `Jenkinsfile-<module>`이다. [Infra `README.md` 프로젝트 등록](https://github.com/8llow8llowMe/infra/blob/facc68e562d08aea14e519c46017a65d6752f4a8/README.md#L300-L302) · [Infra `jenkins/README.md` 폴더·Script Path](https://github.com/8llow8llowMe/infra/blob/facc68e562d08aea14e519c46017a65d6752f4a8/jenkins/README.md#L347-L353)
+
+Infra 문서는 잡·노드 생성과 노드 라벨 지정을 Jenkins UI 수작업으로 기록한다. 해당 리비전의 컨트롤러 구성에는 JCasC와 Job DSL 도입 근거가 없다. Git 대조 범위는 등록 문서와 파이프라인 정의이며 실제 잡·노드 등록 상태와 배포 동작은 Jenkins에서 별도로 확인해야 한다. [Infra `jenkins/README.md`의 IaC 범위](https://github.com/8llow8llowMe/infra/blob/facc68e562d08aea14e519c46017a65d6752f4a8/jenkins/README.md#L238-L254)
+
 | 모듈 | 잡 이름 | Script Path | 배포 라벨 |
 |------|---------|-------------|-----------|
 | service-discovery | `commerce-foundry-service-discovery` | `Jenkinsfile-service-discovery` | `backend-service-discovery` |
@@ -50,8 +54,7 @@ develop 에 Rebase and merge
 | operations-service | `commerce-foundry-operations-service` | `Jenkinsfile-operations-service` | `backend-operations-service` |
 | support-service | `commerce-foundry-support-service` | `Jenkinsfile-support-service` | `backend-support-service` |
 
-- **operations-service 는 자리만 있다.** #212 가 모듈 · Dockerfile · compose 를 추가하고 `.github/labeler.yml` 에 라벨을 더한 뒤 잡을 등록한다.
-  그 전에 돌리면 첫 단계가 "배포 단위 파일이 없습니다" 로 멈춘다(compose · Dockerfile · `.dockerignore` · `build.gradle` 중 하나라도 없으면 모든 잡이 그렇다).
+- Infra의 초기 잡 목록에는 `operations-service`와 `support-service`가 빠져 있다. 현재 애플리케이션 저장소에는 두 모듈의 배포 파일이 있다. 두 잡의 실제 등록 여부는 Jenkins에서 확인한다. 모든 잡은 배포 단위 파일(compose · Dockerfile · `.dockerignore` · `build.gradle`)이 빠지면 첫 단계에서 멈춘다.
 - 모듈을 추가하면 `Jenkinsfile-<module>` 을 복사해 이름만 바꾼다. config 값이 `deploy-guide.md` §2 이름 규칙과 다르면 첫 단계가 실패한다(`configErrors`).
 
 | 역할 | agent 라벨 | 필요한 것 |
@@ -59,6 +62,8 @@ develop 에 Rebase and merge
 | 빌드 | `builder-backend` | git, JDK 21(Gradle toolchain), **Docker**(Testcontainers — §4), curl |
 | 배포 dev | `deploy-backend-dev2` | docker, docker compose v2(`up --wait --wait-timeout` 지원), rsync, curl, **jq 1.6 이상**, bash 4 |
 | 배포 prod | `deploy-backend-prod` | 위와 같다 |
+
+표의 백엔드 빌드·dev 배포·prod 배포 라벨은 Infra의 노드 라벨 표 및 모듈별 Jenkinsfile과 일치한다. 개발·운영 호스트 포트의 기준 문서는 [배포 가이드 §3](deploy-guide.md#3-포트--메모리)에서 확인한다. [Infra `jenkins/README.md`의 노드 라벨 표](https://github.com/8llow8llowMe/infra/blob/facc68e562d08aea14e519c46017a65d6752f4a8/jenkins/README.md#L177-L189)
 
 멀티브랜치 GitHub 소스 설정(잡 공통):
 
@@ -257,7 +262,7 @@ Jenkins · Vault 에 등록할 것. 값은 저장소에 쓰지 않는다.
 - [ ] agent `builder-backend`(Docker 포함) · `deploy-backend-dev2` · `deploy-backend-prod`(jq 포함) — §3 도구
 - [ ] Vault secret `kv/commerce-foundry/backend/dev/env` · `.../prod/env` — `deploy-guide.md` §4-3 의 키, 환경마다 다른 `COMMERCE_DOCKER_NETWORK`.
       #248 부터 `EUREKA_HOST`(`commerce-service-discovery-<env>`) · `EUREKA_PASSWORD`(`openssl rand -hex 32`, 환경마다 다른 값)가 필요하고 `EUREKA_DEFAULT_ZONE` 은 쓰지 않는다
-- [ ] 멀티브랜치 잡 8개(§3, operations-service 는 #212 뒤) — 소스 설정은 §3 표, **Suppress automatic SCM triggering** 을 켠 채 등록
+- [ ] §3 표의 모듈별 멀티브랜치 잡 등록을 Jenkins에서 확인 — 소스 설정은 §3 표, **Suppress automatic SCM triggering**을 켠 채 등록
 - [ ] **첫 배포** — 잡을 등록한 뒤 각 잡의 `develop` 을 **FORCE_DEPLOY** 로 한 번씩, 순서대로 실행한다:
       service-discovery → api-gateway → auth → product · delivery → order · payment → support (`deploy-guide.md` §5).
       첫 빌드는 이전 성공 커밋이 없어 자동 배포하지 않으므로(§4) 이 절차가 유일한 첫 배포 경로다. 끝나면 트리거 억제를 풀어 webhook 빌드를 받는다
