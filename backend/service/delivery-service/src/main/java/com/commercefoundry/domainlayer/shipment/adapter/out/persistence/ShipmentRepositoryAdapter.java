@@ -4,11 +4,13 @@ import com.commercefoundry.domainlayer.shipment.adapter.out.persistence.entity.S
 import com.commercefoundry.domainlayer.shipment.adapter.out.persistence.repository.ShipmentRepository;
 import com.commercefoundry.domainlayer.shipment.adapter.out.persistence.repository.ShipmentStatusHistoryRepository;
 import com.commercefoundry.domainlayer.shipment.application.mapper.ShipmentMapper;
+import com.commercefoundry.domainlayer.shipment.application.port.out.ShipmentObservationQueryPort;
 import com.commercefoundry.domainlayer.shipment.application.port.out.ShipmentRepositoryPort;
 import com.commercefoundry.domainlayer.shipment.domain.model.Shipment;
 import com.commercefoundry.domainlayer.shipment.domain.model.ShipmentStatus;
 import com.commercefoundry.domainlayer.shipment.domain.model.ShipmentStatusHistory;
 import com.commercefoundry.persistence.util.ConstraintViolations;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -20,7 +22,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @RequiredArgsConstructor
-public class ShipmentRepositoryAdapter implements ShipmentRepositoryPort {
+public class ShipmentRepositoryAdapter implements ShipmentRepositoryPort, ShipmentObservationQueryPort {
 
     /** 같은 주문의 동시 등록이 부딪히는 제약 — 주문 유일 키와 PostgreSQL 기본 키({@code <테이블>_pkey}). 소문자 · 스키마 없는 이름이다. */
     private static final Set<String> DUPLICATE_SHIPMENT_CONSTRAINTS = Set.of("uk_shipment_order_id", "shipment_pkey");
@@ -28,6 +30,11 @@ public class ShipmentRepositoryAdapter implements ShipmentRepositoryPort {
     private final ShipmentRepository shipmentRepository;
     private final ShipmentStatusHistoryRepository shipmentStatusHistoryRepository;
     private final ShipmentMapper shipmentMapper;
+
+    @Override
+    public List<ShipmentObservationQueryResult> findByOrderIds(Collection<Long> orderIds) {
+        return shipmentRepository.findAllProjectedByOrderIdIn(orderIds);
+    }
 
     @Override
     public Optional<Shipment> findByOrderId(long orderId) {

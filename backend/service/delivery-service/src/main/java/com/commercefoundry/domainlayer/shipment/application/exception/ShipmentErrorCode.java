@@ -68,7 +68,8 @@ public enum ShipmentErrorCode {
     /** 타임아웃 · 5xx · 서킷 오픈 · 모르는 응답 — 주문에 배송 완료가 반영됐는지 모른다. 반영 대기로 남는다 — 같은 변경 재시도가 order 멱등으로 수렴한다. */
     ORDER_SERVICE_UNAVAILABLE_ON_COMPLETION("DELIVERY_030", "주문에 배송 완료를 반영하지 못했습니다. 잠시 후 배송 완료를 다시 눌러 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     /** 예상하지 못한 저장 오류(DB 장애 등) — 배송 상태 변경. 원인 메시지는 싣지 않는다. */
-    SHIPMENT_STATUS_CHANGE_FAILED("DELIVERY_031", "배송 상태를 바꾸지 못했습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.INTERNAL_SERVER_ERROR);
+    SHIPMENT_STATUS_CHANGE_FAILED("DELIVERY_031", "배송 상태를 바꾸지 못했습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.INTERNAL_SERVER_ERROR),
+    OBSERVATION_UNAVAILABLE("DELIVERY_040", "송장 근거를 조회하지 못했습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
 
     private final String code;
     private final String message;

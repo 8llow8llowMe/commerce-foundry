@@ -38,6 +38,7 @@ class DeliveryServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
         {"orderAmount": {"amount": 99000, "currency": "KRW"}, "countryCode": "KR", "postalCode": "63100"}
         """;
     private static final String ADMIN_DELIVERIES_PATH = "/api/v1/admin/deliveries";
+    private static final String SHIPMENT_OBSERVATIONS_PATH = "/internal/v1/shipment-observations?ids=4611686018427387904";
     private static final String SHIPPING_POLICY_FACT_PATH = "/internal/v1/onboarding-facts/shipping-policy?memberId=4611686018427387904";
 
     private MockHttpServletResponse shippingPolicyFactAs(String caller) throws Exception {
@@ -59,6 +60,23 @@ class DeliveryServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
         assertEnvelope(shippingPolicyFactAs("order-service"), SecurityErrorCode.FORBIDDEN);
         assertEnvelope(perform(get(SHIPPING_POLICY_FACT_PATH)), SecurityErrorCode.SERVICE_UNAUTHORIZED);
         assertEnvelope(perform(get(SHIPPING_POLICY_FACT_PATH).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+    }
+
+    @Test
+    @DisplayName("송장 관측은 operations-service 토큰으로만 조회할 수 있다")
+    void shipmentObservationAcceptsOnlyOperationsService() throws Exception {
+        MockHttpServletResponse accepted = perform(get(SHIPMENT_OBSERVATIONS_PATH)
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("operations-service", serviceId())));
+        assertThat(accepted.getStatus()).isEqualTo(200);
+        assertThat(accepted.getContentAsString()).contains("\"items\":[]");
+
+        assertEnvelope(perform(get(SHIPMENT_OBSERVATIONS_PATH)
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("order-service", serviceId()))), SecurityErrorCode.FORBIDDEN);
+        assertEnvelope(perform(get(SHIPMENT_OBSERVATIONS_PATH)
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("operations-service", "order-service"))), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+        assertEnvelope(perform(get(SHIPMENT_OBSERVATIONS_PATH)
+            .header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+        assertEnvelope(perform(get(SHIPMENT_OBSERVATIONS_PATH)), SecurityErrorCode.SERVICE_UNAUTHORIZED);
     }
 
     private MockHttpServletResponse quoteAs(String caller) throws Exception {
