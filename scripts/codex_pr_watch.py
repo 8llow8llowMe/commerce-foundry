@@ -23,12 +23,15 @@ LIST_FIELDS = ("number,state,headRefName,headRefOid,headRepositoryOwner,"
 DETAIL_FIELDS = "headRefOid,mergeable,mergeStateStatus,statusCheckRollup"
 FAILED = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSED = {"SUCCESS", "SKIPPED", "NEUTRAL"}
+INTERRUPTED = {"CANCELLED", "STALE"}
+FINISHED_CONTEXT = {"SUCCESS", "FAILURE", "ERROR"}
 LOOKUP_ERRORS = (RuntimeError, ValueError, OSError, subprocess.SubprocessError)
 FOLLOWUPS = {
     "merged": ("GitHub 머지를 감지했습니다. develop 통합, 정확한 PR HEAD, 검증과 소유 해제를 대조하세요. "
                "clean 상태와 반영을 확인한 워크트리·브랜치만 정리하고, 실제 완료 항목만 이슈에 반영하세요."),
     "conflict": "충돌 범위와 담당 슬롯을 확인하고 담당 세션에 충돌 해결과 재검증을 요청하세요.",
     "failed": "실패 로그를 확인하고 담당 세션에 최소 수정, 재검증과 같은 PR 갱신을 요청하세요.",
+    "interrupted": "최신 PR HEAD와 체크를 대조하고, 새 실행이 없으면 해당 CI의 재검증 필요 여부를 확인하세요.",
 }
 
 
@@ -49,7 +52,30 @@ def match_pr(pr, config, since):
     return None
 
 
-def events(pr, fetch, ci=None):
+def interruption_names(interruptions, checks):
+    passed = {}
+    for check in checks:
+        if check.get("name") and check.get("status") == "COMPLETED" and check.get("conclusion") in PASSED:
+            identity = check.get("workflowName"), check["name"]
+            passed.setdefault(identity, []).append(check)
+
+    names = set()
+    for check in interruptions:
+        identity = check.get("workflowName"), check.get("name")
+        matching = passed.get(identity)
+        if matching:
+            try:
+                started = datetime.fromisoformat(check["startedAt"])
+                if any(datetime.fromisoformat(other["startedAt"]) >= started for other in matching):
+                    continue
+            except (KeyError, TypeError, ValueError):
+                # The rollup may contain old cancelled runs beside a passed retry.
+                continue
+        names.add(f"{check.get('name') or 'check'} ({check['conclusion']})")
+    return ", ".join(sorted(names))
+
+
+def events(pr, fetch, ci=None, *, report_interruption=False):
     number, head = pr["number"], pr["headRefOid"]
     if pr["state"] == "MERGED":
         merged = (pr.get("mergeCommit") or {}).get("oid")
@@ -67,6 +93,7 @@ def events(pr, fetch, ci=None):
     checks = details.get("statusCheckRollup") or []
     failures = sorted({check.get("name") or check.get("context") or "check" for check in checks
                        if check.get("conclusion") in FAILED or check.get("state") in {"FAILURE", "ERROR"}})
+    interruptions = [check for check in checks if check.get("conclusion") in INTERRUPTED]
     complete = bool(checks) and all(
         (check.get("status") == "COMPLETED" and check.get("conclusion") in PASSED)
         or check.get("state") == "SUCCESS" for check in checks
@@ -74,7 +101,7 @@ def events(pr, fetch, ci=None):
     if ci is not None:
         if failures:
             ci[number] = "CI 실패"
-        elif any(check.get("conclusion") in {"CANCELLED", "STALE"} for check in checks):
+        elif interruptions:
             ci[number] = "CI 취소·만료 있음"
         elif complete:
             ci[number] = "CI 체크 완료"
@@ -85,6 +112,12 @@ def events(pr, fetch, ci=None):
         yield "failed", f"failed:{number}:{head}:{names}", f"CI 실패 감지 · {names}"
     elif complete:
         yield "ready", f"ready:{number}:{head}", "CI 완료 감지 · PR HEAD와 검증·리뷰 대조 필요"
+    elif report_interruption and interruptions and all(
+        check.get("status") == "COMPLETED" if "status" in check else check.get("state") in FINISHED_CONTEXT
+        for check in checks
+    ):
+        if names := interruption_names(interruptions, checks):
+            yield "interrupted", f"interrupted:{number}:{head}:{names}", f"CI 취소·만료 감지 · {names}"
 
 
 def event_key(key):
@@ -122,7 +155,11 @@ def record_prs(team, config, legacy_state, fetch=gh_json, *, candidates=None, ci
         if candidates is not None:
             candidates.append(pr)
         try:
-            for kind, key, summary in events(pr, fetch, ci):
+            cloud_key = job.get("cloud_key")
+            cloud = config.get("cloud", {}).get(cloud_key) if isinstance(cloud_key, str) else None
+            cloud_matches = (isinstance(cloud, dict) and cloud.get("issue") == job["issue"]
+                             and cloud.get("role") == job["role"])
+            for kind, key, summary in events(pr, fetch, ci, report_interruption=cloud_matches):
                 work = f"#{job['issue']} / PR #{pr['number']}"
                 body = (f"{summary}\n{job['role']} · {work} · {pr['headRefName']} · HEAD {pr['headRefOid']}\n"
                         f"{pr['url']}")
