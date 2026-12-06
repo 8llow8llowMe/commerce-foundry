@@ -1,0 +1,290 @@
+// From frontend/, build the production storefront with a loopback-only gateway:
+//   LOCALE_HOSTS='' GATEWAY_URL=http://127.0.0.1:1 \
+//     NEXT_PUBLIC_SITE_URL=https://order-history.test NEXT_TELEMETRY_DISABLED=1 \
+//     corepack pnpm --filter @cf/storefront build
+//   NODE_PATH=/path/to/external/node_modules CHROMIUM_EXECUTABLE=/path/to/chromium \
+//     node --test browser-tests/english-order-history-currency.test.mjs
+// Requires Playwright 1.48+ and Chromium. Runtime uses only the suite's loopback gateway.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
+import {
+  CUSTOMER_SESSION,
+  DELIVERIES_API,
+  FORBIDDEN_MESSAGE,
+  LIST_API,
+  ORDERS_API,
+  WRONG_ROLE_SESSION,
+  detailApi,
+  domesticOrder,
+  internationalOrder,
+  startOrderHistoryGateway,
+} from './fixtures/english-order-history-gateway.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const ORDERS_PAGE = '/en/mypage/orders';
+const FORMATTED_DOMESTIC_PHONE = '010-0000-0000';
+const detailPage = (orderId) => ORDERS_PAGE + '/' + orderId;
+const orderIds = [internationalOrder.orderId, domesticOrder.orderId];
+const readPaths = new Set([
+  ORDERS_PAGE,
+  ORDERS_API,
+  DELIVERIES_API,
+  ...orderIds.flatMap((id) => [detailPage(id), detailApi(id), detailApi(id) + '/claims']),
+]);
+
+async function withStorefront(t, scratch, gatewayOrigin, exercise) {
+  const next = join(import.meta.dirname, '../apps/storefront/.next');
+  const standalone = join(scratch, 'standalone');
+  const cwd = join(standalone, 'apps/storefront');
+  await cp(join(next, 'standalone'), standalone, {
+    recursive: true,
+    verbatimSymlinks: true,
+    // Next can copy build-time environment files into its standalone output.
+    filter: (source) => !/^\.env(?:\.|$)/.test(basename(source)),
+  });
+  await cp(join(next, 'static'), join(cwd, '.next/static'), { recursive: true });
+
+  // Next normalizes loopback rewrites to localhost, and its standalone entry point rejects PORT=0.
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  const released = once(probe, 'close');
+  probe.close();
+  await released;
+
+  const origin = 'http://localhost:' + port;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd,
+    env: {
+      PATH: process.env.PATH,
+      NODE_OPTIONS: '--dns-result-order=ipv4first',
+      NEXT_TELEMETRY_DISABLED: '1',
+      LOCALE_HOSTS: '',
+      GATEWAY_URL: gatewayOrigin,
+      HOSTNAME: 'localhost',
+      PORT: String(port),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  const timer = new AbortController();
+  let output = '';
+  const ready = new Promise((resolve, reject) => {
+    const append = (chunk) => {
+      output = (output + chunk).slice(-12_000);
+      if (output.includes('Ready in')) resolve(true);
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error('Next exited: ' + (signal ?? code))));
+  });
+  try {
+    assert.ok(
+      await Promise.race([ready, delay(30_000, false, { signal: timer.signal })]),
+      'Loopback storefront did not become ready',
+    );
+    await exercise(origin);
+  } catch (error) {
+    t.diagnostic(stripVTControlCharacters(output));
+    throw error;
+  } finally {
+    timer.abort();
+    child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+async function withSession(browser, origin, gatewayOrigin, session, exercise) {
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    proxy: { server: gatewayOrigin, bypass: '<-loopback>,' + new URL(origin).host },
+  });
+  try {
+    // Install an opaque fixture value in the normal httpOnly storefront cookie.
+    await context.addCookies([{ name: 'cf_at', value: session, url: origin, httpOnly: true }]);
+    await context.route('**/*', (route) => {
+      const request = route.request();
+      const target = new URL(request.url());
+      if (
+        request.method() === 'GET' &&
+        target.origin === origin &&
+        (readPaths.has(target.pathname) || target.pathname.startsWith('/_next/static/'))
+      ) {
+        return route.continue();
+      }
+      return route.abort();
+    });
+    await context.routeWebSocket('**/*', (route) => route.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    await exercise(page);
+  } finally {
+    await context.close();
+  }
+}
+
+const text = (scope, value) => scope.getByText(value, { exact: true });
+
+async function openPage(page, url, heading) {
+  const response = await page.goto(url);
+  assert.equal(response?.status(), 200);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  const main = page.getByRole('main');
+  await main.getByRole('heading', { name: heading, exact: true }).waitFor();
+  return main;
+}
+
+async function clickDetail(page, origin, main, orderId, expectedTotal) {
+  const name = 'View details (Order number ' + orderId + ')';
+  const detailsLink = page.getByRole('link', { name, exact: true });
+  const entry = main.getByRole('listitem').filter({ has: detailsLink });
+  const link = entry.getByRole('link', { name, exact: true });
+  await text(entry, expectedTotal).waitFor();
+  await text(entry, 'Preparing').waitFor();
+  assert.equal(await link.getAttribute('href'), detailPage(orderId));
+  await Promise.all([page.waitForURL(origin + detailPage(orderId)), link.click()]);
+  await main.getByRole('heading', { name: 'Order details', exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await text(main, 'Preparing').waitFor();
+}
+
+async function assertAmount(payment, label, expected) {
+  const value = text(payment, label).locator('..').locator('dd');
+  await value.waitFor();
+  assert.equal(await value.innerText(), expected);
+}
+
+async function checkCustomer(page, origin) {
+  const main = await openPage(page, origin + ORDERS_PAGE, 'Orders');
+  await clickDetail(page, origin, main, internationalOrder.orderId, '$47.26');
+
+  const items = main.getByRole('region', { name: 'Items', exact: true });
+  const [swatch, pouch] = internationalOrder.items;
+  for (const [item, amount] of [
+    [swatch, '$0.07'],
+    [pouch, '$47.19'],
+  ]) {
+    const row = items.getByRole('listitem').filter({ has: text(page, item.productName) });
+    await text(row, amount).waitFor();
+  }
+  const payment = main.getByRole('region', { name: 'Payment', exact: true });
+  await assertAmount(payment, 'Subtotal', '$47.26');
+  await assertAmount(payment, 'Shipping', '$0.00');
+  await assertAmount(payment, 'Total', '$47.26');
+  // The zero base and weight fees render. A missing free-shipping threshold adds no note.
+  assert.deepEqual(await payment.getByRole('listitem').allTextContents(), [
+    'Base fee $0.00',
+    'Weight fee $0.00 (Fixture zone)',
+  ]);
+
+  const back = main.getByRole('link', { name: '← Orders', exact: true });
+  await Promise.all([page.waitForURL(origin + ORDERS_PAGE), back.click()]);
+  await clickDetail(page, origin, main, domesticOrder.orderId, '₩13,000');
+  await assertAmount(payment, 'Shipping', '₩2,500');
+  // A domestic order's nullable weight fee adds no weight note or synthetic zero.
+  assert.deepEqual(await payment.getByRole('listitem').allTextContents(), ['Base fee ₩2,500']);
+}
+
+async function checkForbidden(page, origin) {
+  for (const [path, api, heading] of [
+    [ORDERS_PAGE, LIST_API, 'Orders'],
+    [
+      detailPage(internationalOrder.orderId),
+      detailApi(internationalOrder.orderId),
+      'Order details',
+    ],
+  ]) {
+    const [response, main] = await Promise.all([
+      page.waitForResponse(origin + api),
+      openPage(page, origin + path, heading),
+    ]);
+    assert.equal(response.request().method(), 'GET');
+    assert.equal(response.status(), 403);
+    const { dataHeader, dataBody } = await response.json();
+    assert.equal(dataHeader.success, false);
+    assert.equal(dataHeader.resultCode, 'SECURITY_005');
+    assert.equal(dataBody, null);
+
+    const alert = main.getByRole('alert');
+    await alert.waitFor();
+    assert.equal(
+      await alert.innerText(),
+      'We couldn’t load your orders. Please try again in a moment.',
+    );
+    await main.getByRole('button', { name: 'Reload', exact: true }).waitFor();
+    const body = page.locator('body');
+    const rendered = await body.innerText();
+    assert.doesNotMatch(rendered, /\$\d|₩\d|SECURITY_005/);
+    assert.ok(!rendered.includes(FORBIDDEN_MESSAGE));
+    const domText = await body.textContent();
+    assert.ok(!domText.includes(FORMATTED_DOMESTIC_PHONE));
+    for (const order of [internationalOrder, domesticOrder]) {
+      assert.ok(!rendered.includes(order.orderId));
+      assert.equal(await body.locator('a[href="' + detailPage(order.orderId) + '"]').count(), 0);
+      for (const value of [
+        order.shippingAddress.recipientName,
+        order.shippingAddress.recipientPhone,
+        order.shippingAddress.addressLine1,
+        ...order.items.map((item) => item.productName),
+      ]) {
+        assert.ok(!domText.includes(value), 'Unauthorized DOM exposed fixture text: ' + value);
+      }
+    }
+    assert.equal(await main.getByRole('link', { name: /^View details/ }).count(), 0);
+    assert.equal(
+      await main.getByRole('region', { name: /^(Items|Payment|Shipping address)$/ }).count(),
+      0,
+    );
+  }
+}
+
+test(
+  'English order history displays stored money and withholds orders on 403',
+  { timeout: 90_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-order-history-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const gateway = await startOrderHistoryGateway();
+    t.after(() => gateway.close());
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+
+    await withStorefront(t, scratch, gateway.origin, async (origin) => {
+      await withSession(browser, origin, gateway.origin, CUSTOMER_SESSION, (page) =>
+        checkCustomer(page, origin),
+      );
+      await withSession(browser, origin, gateway.origin, WRONG_ROLE_SESSION, (page) =>
+        checkForbidden(page, origin),
+      );
+    });
+
+    for (const [session, paths] of [
+      [CUSTOMER_SESSION, [LIST_API, ...orderIds.map(detailApi)]],
+      [WRONG_ROLE_SESSION, [LIST_API, detailApi(internationalOrder.orderId)]],
+    ]) {
+      for (const path of paths) {
+        assert.ok(
+          gateway.reads.some(
+            (read) =>
+              read.path === path && read.authorization === 'Bearer ' + session && !read.hasCookie,
+          ),
+          'Expected BFF Bearer-only GET ' + path + ' for ' + session,
+        );
+      }
+    }
+  },
+);
