@@ -282,7 +282,7 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 **네트워크 (필수)**
 
 - 백엔드 docker 네트워크는 **환경마다 따로 둔다** — dev · prod 가 한 네트워크를 공유하지 않는다.
-- 그 네트워크에는 **이 프로젝트의 백엔드 컨테이너만** 붙인다.
+- 그 네트워크는 같은 환경의 이 프로젝트 컨테이너로 제한한다. 백엔드 외에 같은 환경의 storefront·admin BFF가 게이트웨이에 접근하기 위해 연결된다. [프론트 네트워크 계약](../../frontend/docs/deploy.md#3-포트--네트워크--메모리)
 - 이유: 가짜 인스턴스가 Eureka 에 등록되면 게이트웨이가 요청(토큰 포함)을 그쪽으로 보낸다. 레지스트리는 HTTP Basic 으로 닫혀 있지만(#248, `security-guide.md` §12)
   평문 HTTP · 공유 비밀번호라, 같은 네트워크에 낯선 컨테이너를 두지 않는 것이 1차 방어다.
 - 백엔드 컨테이너는 외부 docker 네트워크 하나(`COMMERCE_DOCKER_NETWORK`, `external: true`)에 붙는다. 이름은 Infra 에서 정한다(#197).
@@ -296,6 +296,14 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
   다음 중 하나로 막는다 — 클라우드 보안그룹 · 네트워크 ACL, iptables `DOCKER-USER` 체인, 바인드 주소 env(`API_GATEWAY_BIND_*`, Eureka · 서비스는 루프백 고정).
 - **dev 게이트웨이는 IP 제한 뒤에 둔다.** dev 프로파일은 dev 라우트(`/health/**` · `/docs/**`)와 Swagger UI 가 인증 없이 열려 있다.
   dev 게이트웨이 앞단의 IP 제한은 #197 의 완료 기준이다.
+
+### 6-1. Compose 이름의 합성 검증 (#197)
+
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_deploy_compose_scope.py'`를 저장소 루트에서 실행한다. Docker Compose v2 CLI로 백엔드 9개와 프론트 2개의 기본 배포 파일을 임시 디렉터리에 복사해 `config --no-env-resolution --format json`으로 렌더링한다. 각 환경에는 합성 env 파일을 주고 그 환경의 서비스 하나를 선택한다. 격리된 Docker 설정에서 v2 CLI를 찾지 못하면 시험을 건너뛴다. 로컬 인프라 Compose와 상품 개발 스토리지 오버레이는 검증 범위에서 제외한다.
+
+- 프로젝트 이름은 배포 호출의 `-p commerce-<모듈 또는 앱>-<환경>`에서 주어진다. 별도 프로젝트 이름 설정 없이 `-p`를 생략하면 동일 파일의 dev/prod가 디렉터리 이름을 공유한다.
+- `COMMERCE_DOCKER_NETWORK`는 기본값이 없는 필수 외부 네트워크 이름이다. 미설정과 빈 값은 렌더링 오류다. 두 환경에 같은 값을 주면 프로젝트를 구분해도 같은 외부 네트워크가 렌더링되므로 환경별 최종 이름을 대조한다. 같은 환경의 백엔드와 BFF에는 공통 값을 사용한다.
+- 렌더링은 Compose의 프로젝트·네트워크 선언을 확인한다. 실제 환경별 값, 외부 네트워크 존재와 연결 컨테이너, 배포 호스트의 충돌 검사 및 앞단 접근 제어는 미검증이다. 운영 설정은 Infra에서 대조한다.
 
 ## 7. 베이스 이미지
 
