@@ -1,0 +1,361 @@
+// From frontend/ on POSIX with Node 24, Corepack, git and tar:
+//   corepack pnpm install --frozen-lockfile
+//   NODE_PATH=/path/to/external/node_modules CHROMIUM_EXECUTABLE=/path/to/chromium \
+//     node --test browser-tests/grid-draft-renderer-contract.test.mjs
+// Use external Playwright 1.48+ with its Chromium, or point CHROMIUM_EXECUTABLE at Chromium.
+// Only the temporary copy of HEAD receives the fixture routes and the saved draft.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const HOST = 'localhost';
+const ADMIN_PATH = '/grid-draft-contract';
+const STOREFRONT_PATH = '/grid-draft-contract.test';
+const DRAFT_PATH = '/api/v1/admin/pages/9007199254740993';
+const PRODUCT_ID = '9007199254740993';
+const LOOK_ID = '9223372036854775807';
+
+function installWorkspace(scratch) {
+  const archive = execFileSync('git', ['archive', 'HEAD', 'frontend'], {
+    cwd: join(import.meta.dirname, '../..'),
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 15_000,
+  });
+  execFileSync('tar', ['-xf', '-', '-C', scratch], { input: archive, timeout: 15_000 });
+  const frontend = join(scratch, 'frontend');
+  execFileSync('corepack', ['pnpm', 'install', '--offline', '--frozen-lockfile'], {
+    cwd: frontend,
+    env: { ...process.env, CI: '1', COREPACK_ENABLE_NETWORK: '0' },
+    stdio: 'inherit',
+    timeout: 90_000,
+  });
+  return frontend;
+}
+
+async function installRoute(frontend, app, path, files) {
+  const route = join(frontend, 'apps', app, 'src/app', path.slice(1));
+  await mkdir(route);
+  await Promise.all(
+    Object.entries(files).map(([fixture, target]) =>
+      cp(join(import.meta.dirname, 'fixtures', fixture), join(route, target)),
+    ),
+  );
+  return route;
+}
+
+async function withNext(t, frontend, app, denyOrigin, exercise) {
+  const cwd = join(frontend, 'apps', app);
+  const child = spawn(
+    process.execPath,
+    [join(cwd, 'node_modules/next/dist/bin/next'), 'dev', '--hostname', HOST, '--port', '0'],
+    {
+      cwd,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        PATH: process.env.PATH,
+        NODE_OPTIONS: '--dns-result-order=ipv4first',
+        NEXT_PUBLIC_SITE_URL: `http://${HOST}`,
+        GATEWAY_URL: denyOrigin,
+        NEXT_TELEMETRY_DISABLED: '1',
+        FORCE_COLOR: '0',
+      },
+    },
+  );
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  const timer = new AbortController();
+  let output = '';
+  const ready = new Promise((resolve, reject) => {
+    function append(chunk) {
+      output = (output + chunk).slice(-12_000);
+      const local = /Local:\s+(http:\/\/localhost:\d+)(?=\s)/.exec(output);
+      if (local && output.includes('Ready in')) resolve(local[1]);
+    }
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error(`${app} exited: ${signal ?? code}`)));
+  });
+  try {
+    const origin = await Promise.race([ready, delay(35_000, undefined, { signal: timer.signal })]);
+    assert.ok(origin, `${app} did not start in 35 seconds`);
+    return await exercise(origin);
+  } catch (error) {
+    t.diagnostic(stripVTControlCharacters(output));
+    throw error;
+  } finally {
+    timer.abort();
+    if (child.pid) {
+      // Stop the full Next dev process group, including its compiler workers.
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    }
+    await closed;
+  }
+}
+
+async function withPage(t, browser, denyOrigin, origin, path, exercise) {
+  const { host } = new URL(origin);
+  const context = await browser.newContext({
+    proxy: { server: denyOrigin, bypass: `<-loopback>,${host}` },
+    serviceWorkers: 'block',
+    viewport: { width: 1440, height: 900 },
+  });
+  const errors = [];
+  let page;
+  try {
+    await context.route('**/*', (route) => {
+      const { origin: requestOrigin, pathname } = new URL(route.request().url());
+      return requestOrigin === origin &&
+        (pathname === path || pathname.startsWith('/_next/static/'))
+        ? route.continue()
+        : route.abort();
+    });
+    await context.routeWebSocket('**/*', (route) => {
+      const url = new URL(route.url());
+      if (url.protocol === 'ws:' && url.host === host && url.pathname === '/_next/hmr') {
+        route.connectToServer();
+      } else {
+        route.close();
+      }
+    });
+    page = await context.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    page.on('requestfailed', (request) =>
+      errors.push(`${request.failure()?.errorText} ${request.url()}`),
+    );
+    page.setDefaultTimeout(12_000);
+    page.setDefaultNavigationTimeout(45_000);
+    return await exercise(page, context);
+  } catch (error) {
+    if (errors.length) t.diagnostic(errors.join('\n'));
+    const body = await page
+      ?.locator('body')
+      .innerText({ timeout: 1_000 })
+      .catch(() => '');
+    if (body) t.diagnostic(body.slice(0, 1_000));
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+async function saveAndRereadDraft(page, context, origin) {
+  await context.addCookies([
+    { name: 'cf_admin_at', value: 'synthetic-grid-draft-test', url: origin, httpOnly: true },
+  ]);
+  assert.equal((await page.goto(origin + ADMIN_PATH))?.status(), 200);
+  assert.equal(page.url(), origin + ADMIN_PATH);
+  const text = (value) => page.getByText(value, { exact: true });
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const select = (name) => page.getByRole('combobox', { name, exact: true });
+
+  await text('초안 버전 1').waitFor();
+  await button('샘플 상품 위로').click();
+  await select('샘플 상품 PC 칸 수').selectOption('7');
+  await select('샘플 상품 모바일 칸 수').selectOption('5');
+  await select('소개 문구 PC 칸 수').selectOption('5');
+  await select('소개 문구 모바일 칸 수').selectOption('7');
+  await button('초안 저장').click();
+  await text('초안을 저장했습니다.').waitFor();
+  await text('초안 버전 2').waitFor();
+  await button('최신 초안 조회').click();
+  await text('최신 초안을 확인했습니다.').waitFor();
+  assert.equal(await text('초안 버전 2').count(), 1);
+
+  await page.waitForFunction(() => window.gridDraftExchanges?.length === 3);
+  const exchanges = await page.evaluate(() => window.gridDraftExchanges);
+  assert.deepEqual(
+    exchanges.map(({ method, path, status }) => [method, path, status]),
+    ['GET', 'PUT', 'GET'].map((method) => [method, DRAFT_PATH, 200]),
+  );
+  const [initial, save, reread] = exchanges;
+  const before = initial.responseBody.dataBody;
+  const saved = save.responseBody.dataBody;
+  const after = reread.responseBody.dataBody;
+  assert.equal(after.version, before.version + 1);
+  assert.deepEqual(after, saved);
+  assert.deepEqual(JSON.parse(save.requestBody), {
+    expectedVersion: before.version,
+    title: before.title,
+    documentJson: after.documentJson,
+  });
+  assert.notEqual(after.documentJson, before.documentJson);
+
+  const [intro, product, look, group] = JSON.parse(before.documentJson).blocks;
+  assert.deepEqual(
+    [intro.type, product.type, look.type, group.type],
+    ['text', 'product', 'look', 'group'],
+  );
+  assert.equal(product.productId, PRODUCT_ID);
+  assert.equal(look.lookId, LOOK_ID);
+  // #74 v1 rejects unknown block types on write. The saved look is valid v1 data;
+  // omitting its synthetic preview exercises the renderer's reference skip.
+  assert.deepEqual(JSON.parse(after.documentJson), {
+    schemaVersion: 1,
+    blocks: [
+      { ...product, desktopSpan: 7, mobileSpan: 5 },
+      { ...intro, desktopSpan: 5, mobileSpan: 7 },
+      look,
+      group,
+    ],
+  });
+  return after.documentJson;
+}
+
+async function assertStorefrontGrid(page, origin) {
+  assert.equal((await page.goto(origin + STOREFRONT_PATH))?.status(), 200);
+  assert.equal(page.url(), origin + STOREFRONT_PATH);
+  const grid = page.locator('[data-page-document-grid]');
+  const blocks = grid.locator(':scope > [data-page-document-lanes] > [data-block-type]');
+  await blocks.first().waitFor();
+  assert.deepEqual(
+    await blocks.evaluateAll((nodes) => nodes.map((node) => node.dataset.blockType)),
+    ['product', 'text', 'group'],
+  );
+  assert.equal(await blocks.first().getAttribute('data-reference-id'), PRODUCT_ID);
+  assert.match(await blocks.nth(1).innerText(), /^봄 기획전/);
+  const groupBlock = blocks.nth(2);
+  assert.match(await groupBlock.innerText(), /좁은 칸의 줄바꿈 예시/);
+  assert.deepEqual(
+    await groupBlock
+      .locator('[data-block-type]')
+      .evaluateAll((nodes) =>
+        nodes.map((node) => [node.dataset.blockType, node.getAttribute('data-reference-id')]),
+      ),
+    [
+      ['text', null],
+      ['group', null],
+      ['product', PRODUCT_ID],
+    ],
+  );
+  assert.equal(
+    await grid.locator(`[data-block-type="look"], [data-reference-id="${LOOK_ID}"]`).count(),
+    0,
+  );
+
+  for (const [width, spans, nestedSpans] of [
+    [1440, [7, 5, 12], [[4, 8], [6]]],
+    [768, [7, 5, 12], [[4, 8], [6]]],
+    [390, [5, 7, 12], [[12, 12], [12]]],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    const measured = await grid.evaluate((viewport) => {
+      const lanes = viewport.firstElementChild;
+      const style = getComputedStyle(lanes);
+      const tracks = style.gridTemplateColumns.split(' ').map((track) => parseFloat(track));
+      const trackWidth = tracks.reduce((sum, track) => sum + track, 0);
+      return {
+        width: viewport.getBoundingClientRect().width,
+        overflow: viewport.scrollWidth - viewport.clientWidth,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        tracks,
+        // columnGap can retain a percentage in its computed value.
+        gap: (lanes.getBoundingClientRect().width - trackWidth) / (tracks.length - 1),
+        blocks: Array.from(lanes.children, (block) => {
+          const { x, y, width } = block.getBoundingClientRect();
+          return { span: getComputedStyle(block).gridColumnStart, x, y, width };
+        }),
+        groups: Array.from(lanes.querySelectorAll('[data-page-document-lanes]'), (group) => ({
+          tracks: getComputedStyle(group).gridTemplateColumns.split(' ').length,
+          spans: Array.from(group.children, (block) => getComputedStyle(block).gridColumnStart),
+        })),
+      };
+    });
+    assert.equal(measured.width, width, `grid width at ${width}px`);
+    assert.equal(measured.overflow, 0, `grid horizontal overflow at ${width}px`);
+    assert.equal(measured.pageOverflow, 0, `page horizontal overflow at ${width}px`);
+    assert.equal(measured.tracks.length, 12, `track count at ${width}px`);
+    assert.deepEqual(
+      measured.blocks.map(({ span }) => span),
+      spans.map((span) => `span ${span}`),
+    );
+    assert.deepEqual(
+      measured.groups,
+      nestedSpans.map((group) => ({ tracks: 12, spans: group.map((span) => `span ${span}`) })),
+      `nested grid at ${width}px`,
+    );
+    const [product, text, group] = measured.blocks;
+    const productWidth =
+      measured.tracks.slice(0, spans[0]).reduce((sum, track) => sum + track, 0) +
+      measured.gap * (spans[0] - 1);
+    const textWidth =
+      measured.tracks.slice(spans[0], spans[0] + spans[1]).reduce((sum, track) => sum + track, 0) +
+      measured.gap * (spans[1] - 1);
+    assert.ok(Math.abs(product.width - productWidth) < 1, `product width at ${width}px`);
+    assert.ok(Math.abs(text.width - textWidth) < 1, `text width at ${width}px`);
+    assert.ok(
+      Math.abs(text.x - product.x - product.width - measured.gap) < 1,
+      `row order at ${width}px`,
+    );
+    assert.equal(text.y, product.y, `first row alignment at ${width}px`);
+    assert.ok(group.y > product.y, `following row at ${width}px`);
+    assert.equal(group.width, width, `following group width at ${width}px`);
+  }
+}
+
+test(
+  'storefront grid renders the exact synthetic draft reread after admin save',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-grid-draft-renderer-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    const gatewayRequests = [];
+    const sink = createServer((request, response) => {
+      // App gateway calls use origin-form. Browser-level proxy traffic can use absolute URLs.
+      if (request.url.startsWith('/')) gatewayRequests.push(`${request.method} ${request.url}`);
+      response.writeHead(502).end();
+    });
+    sink.listen(0, '127.0.0.1');
+    await once(sink, 'listening');
+    const denyOrigin = `http://127.0.0.1:${sink.address().port}`;
+    try {
+      const browser = await chromium.launch({
+        executablePath: process.env.CHROMIUM_EXECUTABLE,
+        proxy: { server: denyOrigin, bypass: '<-loopback>' },
+        timeout: 25_000,
+      });
+      try {
+        await installRoute(frontend, 'admin', ADMIN_PATH, {
+          'GridDraftEditorPage.tsx': 'page.tsx',
+        });
+        const documentJson = await withNext(t, frontend, 'admin', denyOrigin, (origin) =>
+          withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>
+            saveAndRereadDraft(page, context, origin),
+          ),
+        );
+        const storeRoute = await installRoute(frontend, 'storefront', STOREFRONT_PATH, {
+          'GridDraftRendererLayout.tsx': 'layout.tsx',
+          'GridDraftRendererPage.tsx': 'page.tsx',
+        });
+        await writeFile(join(storeRoute, 'saved-draft.json'), documentJson, 'utf8');
+        await withNext(t, frontend, 'storefront', denyOrigin, (origin) =>
+          withPage(t, browser, denyOrigin, origin, STOREFRONT_PATH, (page) =>
+            assertStorefrontGrid(page, origin),
+          ),
+        );
+        assert.deepEqual(gatewayRequests, []);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await new Promise((resolve) => sink.close(resolve));
+    }
+  },
+);
