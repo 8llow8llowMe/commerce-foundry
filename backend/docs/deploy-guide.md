@@ -188,6 +188,20 @@ compose 가 env 파일과 무관하게 고정하는 값:
   해당 기능이 yml(또는 `storage.*` 같은 relaxed binding)로 키를 읽기 시작하는 PR 에서 그 모듈 compose 의 `environment` 에 같이 더한다(§8).
   `KAFKA_PORT` 는 로컬 compose(`docker-compose-local.yml`) 전용이라 배포 compose 에 넘기지 않는다.
 
+#### 주문 서비스 필수 입력 합성 검증 (#32)
+
+저장소 루트에서 Docker Compose v2 CLI로 실행한다.
+
+```bash
+python3 -B -X utf8 scripts/test_order_deploy_compose_inputs.py -v
+```
+
+임시 디렉터리에 주문 서비스 배포 Compose를 복사하고 합성 env 파일로 `config --no-env-resolution --format json`을 실행한다. dev와 prod에서 각각 선택한 서비스에 `JWT_PUBLIC_KEY`와 `INTERNAL_JWT_SECRET`, Eureka·DB·Snowflake 입력이 전달되는지 확인한다. 이전 키는 합성 값의 전달과 누락·빈 값이 허용되는 경우를 검사한다.
+
+각 필수 입력의 누락과 빈 값을 넣어 설정 단계의 실패와 오류에 표시된 키 이름을 확인한다. Compose는 서비스 하나를 선택해도 파일 전체를 보간하므로 dev에서 반대 환경 포트와 prod의 공용 DB 입력도 필요하다. 외부 네트워크 이름의 필수 여부는 [Compose 이름 합성 검증](#6-1-compose-이름의-합성-검증-197)에서 다룬다.
+
+격리된 환경에서 Compose v2 CLI를 찾지 못하면 시험을 건너뛴다. 배포 Compose 파일만 바뀌면 기존 Python 시험 워크플로가 실행되지 않는다. 검증 범위는 Compose 입력과 렌더링 결과다. 실제 Vault 주입, 토큰 검증, DB 연결과 애플리케이션 기동은 별도 검증 대상이다.
+
 ### 4-3. 배포 전 반드시 채울 것
 
 | 키 | 없으면 |
