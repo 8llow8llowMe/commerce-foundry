@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 from codex_cloud_reports import record_cloud_summary
+from codex_cloud_task_state import CloudTaskLedger
 import codex_pr_watch as watch
 import codex_team
 from codex_team_inbox import cells, preview, view_inbox
@@ -146,6 +147,45 @@ class SupervisorInboxTests(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             self.slot_status(path=missing)
         self.assertFalse(missing.exists())
+
+    def test_slot_status_reads_legacy_cloud_task_and_flags_stale_unknown(self):
+        self.team.db.executescript("""CREATE TABLE cloud_task_attempts (
+            attempt TEXT PRIMARY KEY, issue INTEGER NOT NULL, slot TEXT NOT NULL,
+            base_sha TEXT NOT NULL, task_id TEXT UNIQUE, state TEXT NOT NULL,
+            reserved_at REAL NOT NULL, observed_at REAL, last_confirmed_state TEXT,
+            release_evidence TEXT);
+            INSERT INTO cloud_task_attempts VALUES (
+                'legacy-cf', 1019, 'S1', 'unused', 'task_older', 'UNKNOWN', 1, 1, 'RUNNING', NULL);
+        """)
+        old_content = self.path.read_bytes()
+
+        display = self.slot_status()
+
+        self.assertIn("S1 | #1019 | 배정 legacy-cf | Cloud Task task_older | UNKNOWN", display)
+        self.assertIn("오래된 관측 · 이전 확인 RUNNING", display)
+        self.assertIn("등록된 Cloud 슬롯 요약 확인 불가", display)
+        self.assertEqual(old_content, self.path.read_bytes())
+
+    def test_slot_status_shows_latest_cloud_session_and_missing_observation(self):
+        ledger = CloudTaskLedger(self.team, self.owner)
+        ledger.reserve("older-cf", 1013, "S1", "a" * 40)
+        ledger.observe("older-cf", "SUCCEEDED", "task_superseded")
+        ledger.reserve("new-cf", 1019, "S1", "a" * 40)
+        ledger.reserve("pending-cf", 1020, "S2", "a" * 40)
+        session = str(uuid.uuid4())
+        columns = {row["name"] for row in self.team.db.execute("PRAGMA table_info(cloud_task_attempts)")}
+        if "thread_id" not in columns:
+            self.team.db.execute("ALTER TABLE cloud_task_attempts ADD COLUMN thread_id TEXT")
+        self.team.db.execute("""UPDATE cloud_task_attempts SET thread_id=?, state='RUNNING', observed_at=?
+            WHERE attempt='new-cf'""", (session, datetime.now(timezone.utc).timestamp()))
+
+        display = self.slot_status()
+
+        self.assertIn(f"S1 | #1019 | 배정 new-cf | Cloud 세션 {session} | RUNNING", display)
+        self.assertIn("S2 | #1020 | 배정 pending-cf | Cloud ID 확인 불가 | RESERVED | 관측 기록 없음", display)
+        self.assertNotIn("task_superseded", display)
+        self.assertNotIn("오래된 관측", display)
+        self.assertNotIn(self.worker, display)
 
     def test_preview_fits_an_80_column_terminal_with_wide_text(self):
         self.report("미리보기" * 70, work_key="#777/" + "업무" * 100)
