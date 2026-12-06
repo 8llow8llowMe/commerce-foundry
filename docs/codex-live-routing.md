@@ -28,6 +28,8 @@ python -B -X utf8 scripts/codex_team.py send S1 --from-role supervisor --live --
 
 `bind`는 감독만 실행하며, 같은 Git 저장소의 로드된 thread를 명시적으로 연결한다. 이미 다른 역할에 등록됐거나 다른 작업자가 소유한 역할이면 오류를 낸다. 역할 소유자가 달라지는 인수에는 `--takeover`가 필요하다. 현재 역할과 inbox를 보존하므로 기존 작업을 새로 배정하지 않는다. 새 작업자 창에서 수동 등록하거나 전경 launcher로 재시작하는 대신 이 경로를 사용할 수 있다.
 
+같은 표시 이름이 여러 번 보이거나 이름이 바뀌면 현재 창의 작업 경로와 전체 UUID를 확인해 `bind --thread`에 입력한다. 저장소 일치는 Git common-dir 기준이라 같은 저장소의 하위 경로와 연결된 워크트리를 포함한다. 배정별로 특정 워크트리가 요구되면 `peers`의 `cwd`를 배정 기록과 함께 대조한다.
+
 `--live`는 선택한 역할에 저장한 메시지를 공용 서버에 직접 전달한다. 미로드 대상은 자동 resume하지 않는다. idle은 `turn/start`, 실행 중인 대상은 현재 turn ID를 확인한 `turn/steer`를 사용한다. turn 시작 시 model/cwd/sandbox/approval 설정을 덮어쓰지 않는다. 응답을 잃거나 상태가 경합하면 메시지를 자동 재전송하지 않고 inbox에 남긴다. `live_accepted`도 수신 확인이 아니며 수신자가 기존 `ack received → started → completed`를 남겨야 한다.
 
 작업자의 일반 보고는 `send supervisor --from-role S1`으로 [별도 감독 inbox](codex-supervisor-inbox.md)에 보관한다. 작업을 막는 결정 요청만 `--live --event-key <안정된-이벤트-키>`를 명시한다. 감독 세션이 이미 일하고 있다면 긴급 입력은 현재 turn에 추가된다. 필요한 회신만 보내며 모든 메시지는 에이전트 입력으로 취급한다. 사용자 승인과 운영 권한은 별도로 확인한다.
@@ -41,6 +43,8 @@ python -B -X utf8 scripts/codex_team.py send S1 --from-role supervisor --live --
 - 전송 중 proxy 호출자가 강제 종료되어 `dispatching`이 남으면 해당 역할 인수·재실행은 보류된다. 복구는 관리자가 (1) 원 호출자/proxy 종료 확인, (2) 외부 팀 SQLite 백업, (3) 수신 inbox·ack·서버 turn 접수 결과 대조, (4) 해당 메시지의 transport만 `dispatching`에서 `unknown`으로 변경, (5) 기존 메시지를 inbox로 처리하는 순서로 한다. 원문·소유자·ack를 지우거나 메시지를 자동 재전송하지 않는다. 이는 프로젝트 소유 팀 DB의 수동 복구이며 Codex 내부 DB를 수정하지 않는다. 현재 전용 복구 CLI는 제공하지 않는다.
 - 현재 창이 정확히 어느 thread인지 모호하면 자동 선택하지 않는다. 표시 이름·프로젝트·사용자의 명시적 선택을 대조한다.
 - 바인딩·idle 전달은 메타데이터만 읽는다. 실행 중 turn은 `thread/turns/list`에서 최신 1개를 `itemsView: notLoaded`로 조회하여 전체 대화를 읽지 않는다. 이 API를 지원하지 않는 구버전 서버에서는 실패 처리하고 inbox로 확인한다. 응답 전체는 4MiB 제한이며 제한 없는 대화 조회나 재시작으로 우회하지 않는다.
+
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_live.py'`는 임시 Git 저장소·팀 DB와 합성 App Server 응답으로 같은 이름의 두 UUID, 이름 변경, 다른 저장소와 최근 활성 후보를 검증한다. 선택한 UUID가 미로드 상태이거나 다른 저장소로 바뀌었을 때 요청은 inbox에 남는다. 같은 발신 역할·수신 슬롯·이벤트 키로 CLI를 재호출해도 새 메시지나 턴은 생기지 않는다. 이 회귀는 App Server가 요청 UUID에 대응하는 메타데이터를 반환하는 경우를 재현한다. `thread/read` 응답의 `id`가 요청 UUID와 일치한다는 보장은 App Server에 의존한다.
 
 ## Herdr와 Codex Cloud 호환성
 

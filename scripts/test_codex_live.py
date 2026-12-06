@@ -1,9 +1,11 @@
+from contextlib import closing, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import queue
 import struct
+import subprocess
 import threading
 import time
 from tempfile import TemporaryDirectory
@@ -182,6 +184,105 @@ class RoutingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     team.main()
                 client.return_value.target.assert_not_called()
+
+    def test_peers_bind_and_live_send_follow_uuid_and_git_repository(self):
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, environment, clear=True):
+            fixture = Path(tmp).resolve()
+            project = fixture / "checkout" / "commerce-fixture"
+            external = fixture / "other" / project.name
+            for repo in (project, external):
+                repo.mkdir(parents=True)
+                subprocess.run(["git", "init", "--quiet", str(repo)], check=True, capture_output=True)
+            working = project / "work"
+            working.mkdir()
+            state = fixture / "team.sqlite"
+            owner, worker, recent, outsider = (str(uuid.uuid4()) for _ in range(4))
+            rows = {
+                thread: {"id": thread, "name": "shared name", "cwd": str(cwd), "source": "cli",
+                         "status": {"type": status}, "updatedAt": updated}
+                for thread, cwd, status, updated in (
+                    (worker, working, "idle", 1), (recent, project, "active", 9), (outsider, external, "active", 10),
+                )
+            }
+            loaded = [outsider, recent, worker]
+
+            def rpc(method, params):
+                if method == "thread/loaded/list":
+                    return {"data": list(loaded)}
+                if method == "thread/read":
+                    self.assertFalse(params["includeTurns"])
+                    return {"thread": rows[params["threadId"]]}
+                if method == "turn/start":
+                    return {"turn": {"id": "fixture-turn"}}
+                self.fail(f"Unexpected RPC {method}")
+
+            def invoke(*args):
+                output = io.StringIO()
+                with patch.object(team.sys, "argv", ["codex_team.py", *args]), redirect_stdout(output):
+                    team.main()
+                return output.getvalue()
+
+            self.client.call = Mock(side_effect=rpc)
+            self.client.close = Mock()
+            with (closing(team.Team(state)) as store,
+                  patch.object(live, "Client", return_value=self.client) as connect,
+                  patch.object(team, "ROOT", project), patch.object(team, "codex", return_value="fixture-codex"),
+                  patch.dict(os.environ, CODEX_THREAD_ID=owner, CODEX_TEAM_DB=str(state))):
+                store.join("supervisor", owner, project)
+                peers = json.loads(invoke("peers"))
+                self.assertCountEqual([(recent, "shared name", str(project)), (worker, "shared name", str(working))],
+                                      [(row["id"], row["name"], row["cwd"]) for row in peers])
+
+                invoke("bind", "S1", "--thread", worker)
+                binding = store.member("S1")
+                self.assertEqual((worker, str(working)), (binding["thread"], binding["cwd"]))
+                for selector, error, options in (
+                    ("shared name", "로드되지", ()), (worker[:8], "로드되지", ()),
+                    (outsider, "다른 저장소", ("--takeover",)), (recent, "명시적 --takeover", ()),
+                ):
+                    with self.subTest(selector=selector):
+                        with self.assertRaisesRegex((ValueError, live.LiveError), error):
+                            invoke("bind", "S1", "--thread", selector, *options)
+                        self.assertEqual(binding, store.member("S1"))
+                self.assertEqual([], store.inbox("S1", worker))
+                self.assertTrue(all(call.args[0].startswith("thread/") for call in self.client.call.call_args_list))
+
+                rows[worker]["name"] = "renamed worker"
+                self.assertCountEqual([(recent, "shared name"), (worker, "renamed worker")],
+                                      [(row["id"], row["name"]) for row in json.loads(invoke("peers"))])
+                send = ("send", "S1", "--from-role", "supervisor", "--backend", "local", "--live")
+                invoke(*send, "--message", "fixture delivery", "--event-key", "724/confirmed")
+                starts = [call.args[1] for call in self.client.call.call_args_list if call.args[0] == "turn/start"]
+                self.assertEqual([worker], [params["threadId"] for params in starts])
+                delivered, = store.inbox("S1", worker)
+                self.assertEqual(("pending", "live_accepted"), (delivered["state"], delivered["transport"]))
+
+                self.client.call.reset_mock()
+                loaded.remove(worker)
+                blocked = (*send, "--message", "fixture blocked", "--task-key", "724/blocked",
+                           "--event-key", "724/blocked")
+                with self.assertRaisesRegex(live.LiveError, "로드되지"):
+                    invoke(*blocked)
+                self.client.call.assert_called_once_with("thread/loaded/list", {})
+
+                loaded.append(worker)
+                rows[worker]["cwd"] = str(external)
+                pending, = [row for row in store.inbox("S1", worker) if row["task_key"] == "724/blocked"]
+                with self.assertRaisesRegex(live.LiveError, "다른 저장소"):
+                    store.deliver_live(pending["id"], self.client)
+                self.assertTrue(all(call.args[0].startswith("thread/") for call in self.client.call.call_args_list))
+
+                rows[worker]["cwd"] = str(working)
+                connect.reset_mock()
+                self.client.call.reset_mock()
+                repeated = invoke(*blocked)
+                self.assertIn(pending["id"], repeated)
+                connect.assert_not_called()
+                self.client.call.assert_not_called()
+                self.assertEqual(binding, store.member("S1"))
+                self.assertEqual([delivered, pending], store.inbox("S1", worker))
+                self.assertEqual(("pending", "pending"), (pending["state"], pending["transport"]))
 
     def test_delivery_acceptance_is_not_receipt_and_no_duplicate_dispatch(self):
         with TemporaryDirectory() as tmp:
