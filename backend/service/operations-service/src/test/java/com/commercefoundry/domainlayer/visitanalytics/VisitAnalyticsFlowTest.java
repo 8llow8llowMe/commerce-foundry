@@ -15,10 +15,14 @@ import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -26,6 +30,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest(properties = "visit-analytics.enabled=true")
 @ActiveProfiles("test")
@@ -88,6 +93,75 @@ class VisitAnalyticsFlowTest {
             mvc.perform(report("/top", today, today, role)).andExpect(status().isForbidden());
         }
         mvc.perform(report("/top", today.minusDays(31), today, MemberRole.OWNER)).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @Transactional
+    @ExtendWith(OutputCaptureExtension.class)
+    void transportAddressesAndCountryHintsDoNotBecomeVisitData(CapturedOutput output) throws Exception {
+        String forwardedIp = "192.0.2.41";
+        String peerIp = "198.51.100.42";
+        String realIp = "203.0.113.43";
+        String referrerHost = "referrer-privacy.example.kr";
+        String campaign = "geo-privacy-contract";
+        UUID acceptedId = UUID.randomUUID();
+        UUID rejectedId = UUID.randomUUID();
+        String event = """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"HOME","landing":true,"referrerHost":"%s",
+             "utmCampaign":"%s","consent":true}
+            """;
+        String rejectedEvent = event.formatted(rejectedId, referrerHost, campaign);
+
+        // 신뢰 헤더가 없으면 전달 주소나 소켓 주소로 헤더 검사를 대체하지 않는다.
+        mvc.perform(post(EVENTS).contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.USER_AGENT, "Mozilla/5.0")
+            .header("X-Forwarded-For", forwardedIp).header("X-Real-IP", realIp)
+            .with(request -> {
+                request.setRemoteAddr(peerIp);
+                return request;
+            }).content(rejectedEvent))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("VISIT_ANALYTICS_001"));
+
+        // X-Country-Code는 테스트가 보낸 비승인 힌트다. 운영 입력 계약에는 없다.
+        mvc.perform(eventRequest(event.formatted(acceptedId, referrerHost, campaign))
+            .header("X-Forwarded-For", forwardedIp).header("Forwarded", "for=" + forwardedIp)
+            .header("X-Real-IP", realIp).header("X-Country-Code", "KR")
+            .with(request -> {
+                request.setRemoteAddr(peerIp);
+                return request;
+            }))
+            .andExpect(status().isNoContent());
+
+        for (String extraField : List.of("\"countryCode\":\"KR\"", "\"countryCode\":null", "\"clientIp\":\"" + forwardedIp + "\"")) {
+            mvc.perform(eventRequest(rejectedEvent.stripTrailing().replace("}", "," + extraField + "}")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.dataHeader.resultCode").value("VISIT_ANALYTICS_100"));
+        }
+        mvc.perform(eventRequest(event.formatted(rejectedId, realIp, campaign)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("VISIT_ANALYTICS_100"));
+
+        assertThat(jdbc.queryForList("select event_id from operations.visit_event_receipt where event_id in (?, ?)",
+            UUID.class, acceptedId, rejectedId)).containsExactly(acceptedId);
+        LocalDate day = jdbc.queryForObject("select visit_day from operations.visit_event_receipt where event_id = ?", LocalDate.class, acceptedId);
+        assertThat(jdbc.queryForObject("select landing_count from operations.visit_referrer_daily where visit_day = ? and referrer_host = ?",
+            Long.class, day, referrerHost)).isEqualTo(1L);
+        assertThat(jdbc.queryForMap("""
+            select utm_source, utm_medium, landing_count from operations.visit_utm_daily
+            where visit_day = ? and utm_campaign = ?
+            """, day, campaign))
+            .containsEntry("utm_source", "")
+            .containsEntry("utm_medium", "")
+            .containsEntry("landing_count", 1L);
+        assertThat(jdbc.queryForList("""
+            select referrer_host from operations.visit_referrer_daily where visit_day = ?
+            union all select utm_source from operations.visit_utm_daily where visit_day = ?
+            union all select utm_medium from operations.visit_utm_daily where visit_day = ?
+            union all select utm_campaign from operations.visit_utm_daily where visit_day = ?
+            """, String.class, day, day, day, day)).allSatisfy(label ->
+                assertThat(label).doesNotContainIgnoringCase(forwardedIp, peerIp, realIp, SUBJECT));
+        mvc.perform(traffic("/countries", day, day, MemberRole.ADMIN)).andExpect(status().isNotFound());
+        assertThat(output.getAll()).doesNotContainIgnoringCase(forwardedIp, peerIp, realIp, SUBJECT);
     }
 
     @Test
