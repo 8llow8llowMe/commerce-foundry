@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.settlement.application.exception.Settleme
 import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementPaymentMethod;
 import com.commercefoundry.global.properties.TossPaymentsProperties;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import feign.FeignException;
 import feign.Request;
 import feign.Response;
@@ -206,6 +207,41 @@ class TossSettlementGatewayAdapterTest {
             assertThat(item.approvedAt()).isEqualTo(Instant.parse("2026-11-20T01:00:03Z"));
             assertThat(item.paidOutDate()).isEqualTo(LocalDate.parse("2026-11-23"));
             assertThat(item.pgOrderId()).isEqualTo("9000000001");
+        }
+
+        @Test
+        @DisplayName("합성 USD 응답의 거래 · 수수료 · 지급 금액을 각각 센트로 읽는다")
+        void normalizesSyntheticUsdAmounts() {
+            enqueueSyntheticUsd("12.34", "0.45", "11.80");
+
+            PgSettlementItem item = adapter.fetchSettlements(SOLD_DATE).getFirst();
+
+            assertThat(item.currency()).isEqualTo(CurrencyCode.USD);
+            assertThat(item.amount()).isEqualTo(1_234);
+            assertThat(item.feeAmount()).isEqualTo(45);
+            assertThat(item.payOutAmount()).isEqualTo(1_180);
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+            "12.345, 0.45, 11.80",
+            "12.34, 0.451, 11.80",
+            "12.34, 0.45, 11.801",
+            "100000000000000000.00, 0.45, 11.80"
+        })
+        @DisplayName("합성 USD 금액의 셋째 소수 자리와 큰 오버플로 예제를 거절한다")
+        void rejectsThirdDecimalOrOverflowInSyntheticUsdAmounts(String amount, String fee, String payOut) {
+            enqueueSyntheticUsd(amount, fee, payOut);
+
+            assertFailure(Failure.CONTRACT_VIOLATION);
+        }
+
+        /** 기존 토스 파서의 합성 입력. 실제 PayPal 거래가 이 API에 들어오는지는 별도 계약이다. */
+        private void enqueueSyntheticUsd(String amount, String fee, String payOut) {
+            client.enqueue(body("""
+                [{"transactionKey":"tx-synthetic-usd","paymentKey":"fixture-payment-usd","currency":"USD","soldDate":"%s",
+                  "amount":%s,"fees":[{"supplyAmount":%s}],"payOutAmount":%s}]
+                """.formatted(SOLD_DATE, amount, fee, payOut)));
         }
 
         @Test

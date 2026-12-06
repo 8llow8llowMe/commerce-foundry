@@ -1291,6 +1291,36 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
 `payment_cancel` 원장에는 PG 취소 거래키가 없어 기존 판정은 결제별 누계를 사용한다. 자료원 수집·정규화·판정은 payment 정산 컨텍스트가 소유한다.
 operations는 매출일로 내부 대사 작업을 요청하고 응답에서 매출일과 건수를 읽는다. 향후 통화별 작업이 필요하면 원천과 통화 식별을 포함한 서비스 간 계약을 먼저 합의한다.
 
+#### 공개 자료의 필드와 단위 (2026-12-06 확인)
+
+토스는 PayPal 연동의 정산 API 미지원을 안내한다. 공개 수수료 안내의 PayPal 항목은 결제 통화를 USD, 정산 통화를 KRW로 표기하고 USD 정산을 지원 예정으로 표기한다.
+토스 경유 정산금을 받기 위한 별도 PayPal 계정 가입은 필요 없다고 안내한다. 가맹점 계약의 거래별 자료 제공 범위, 지급 통화, 환불·수수료 필드와 토스 `paymentKey` 연결은 별도 확인이 필요하다. [토스 PayPal 연동](https://docs.tosspayments.com/guides/v2/payment-widget/integration-paypal) · [토스 PG 수수료 안내](https://www.tosspayments.com/about/fee) · [토스 출시 안내](https://www.tosspayments.com/notice/20169)
+
+| 후보 | 확인한 공식 계약 |
+|---|---|
+| PayPal Transaction Search | PayPal 계정의 거래 검색이다. `transaction_amount`와 선택적 `fee_amount`는 각각 `currency_code`와 주 단위 문자열 `value`를 가진다. 검색 조건 `transaction_amount` 범위는 최소 단위다. `transaction_initiation_date`는 처리 시작, `transaction_updated_date`는 마지막 변경 시각이며 계정 측 오프셋이 포함된다. 최대 조회 구간은 31일이고 반영까지 최대 3시간 걸릴 수 있다. 같은 `transaction_id`의 잔액 영향 행과 잔액 비영향 행이 함께 올 수 있다. [검색 API](https://developer.paypal.com/api/transaction-search/v1/search-get) · [응답 필드](https://developer.paypal.com/api/transaction-search/v1/definitions/transaction_detail_list/) |
+| PayPal Settlement SFTP | 승인받은 가맹점의 보고서다. 계정별 보고 구간 안의 잔액 변동 이벤트가 `SB`에 실린다. USD `gross_transaction_amount`는 소수점 없는 크기와 별도 `CR`/`DR`로 읽는다. 거래와 수수료에는 각각 통화와 방향 열이 있다. `transaction_initiation_date`와 `transaction_completion_date`는 GMT 오프셋이 붙은 시작·완료 시각이며, 보고 구간과 파일 생성 시각과 별개다. [Settlement 보고서 명세](https://developer.paypal.com/reports/settlement/) |
+| PayPal Balance Reconciliation | 거래·수수료·인출과 PayPal 잔액 대사에 쓰는 별도 보고서다. 금액은 주 단위이며 계정에서 빠져나간 환불은 음수로 표현한다. 은행 거래 명세가 있으면 보고서의 `Transfer ID`를 대조 키로 사용할 수 있다. 가맹점 은행 입금 확인에는 수취 계좌의 입금 증빙과 지급분 연결이 필요하다. [Balance 보고서 명세](https://developer.paypal.com/reports/balance) |
+
+공개 필드 정의는 PayPal 자체 계정 자료의 해석 근거다. 토스 경유 가맹점의 PayPal 계정·보고서 접근과 해당 결제 연결 키는 미확인이다.
+Settlement SFTP는 파일 순번과 각 파일의 `FF` 행 수를 대조한다. 다중 계정 보고서는 파일명의 `totalFiles`도 확인한다.
+`RC`와 `RF`가 있는 버전은 마지막 파일에서 보고서 전체 행 수와 푸터를 확인한다.
+단일 계정 v001은 파일명 총수와 `RC`/`RF`가 없으므로 공급자가 전체 파일 수신을 확인할 근거를 제공할 때까지 저장 자료 교체를 보류한다. [Settlement 보고서 명세](https://developer.paypal.com/reports/settlement/)
+PayPal의 거래 상태나 잔액 변동·인출 기록으로 은행 입금 상태를 산출할 근거는 없다. #219의 `soldDate`는 토스 매출일이다.
+PayPal의 보고 구간이나 거래 시각을 KST로 표시할 수 있어도, 어느 날짜를 매출일로 채택할지는 자료원 계약에서 확정한다.
+기존 원장 교체는 토스 매출일 전체에서 누락 거래키를 제거하므로, 별도 자료원은 가맹점·자료원·통화별 저장 및 교체 경계가 먼저 필요하다.
+
+| 합성 입력 | 검증할 결과 |
+|---|---|
+| Transaction Search `{"currency_code":"USD","value":"12.34"}`, Settlement SFTP `gross_transaction_amount=1234` · `gross_transaction_currency=USD` · `transaction_debit_or_credit=CR` | 둘 다 양의 `1234`센트로 읽는다. `DR`은 음의 방향이다. 별도 수수료 통화가 다르면 금액을 각 통화로 보존한다. 주 단위 `12.345`와 `long` 범위를 넘는 값은 반올림 없이 거절한다. |
+| `balance_affecting_records_only=N` 조회에서 같은 `transaction_id`의 두 행, 같은 원거래를 참조하는 서로 다른 부분환불, 별도 인출 행 | 행의 계정·이벤트·원거래 참조를 보존한다. 잔액 영향 분류에는 확인된 조회 조건과 이벤트 의미를 사용한다. 중복 ID나 음수 금액만으로 취소 판정을 내리지 않는다. 토스 원장 키와 연결할 근거가 없으면 미확인 상태로 남긴다. |
+| 시작 `2026/11/30 06:59:59 -0800`, 완료 `2026/11/30 07:00:00 -0800`, 후속 정정·분할 누락·지연 도착 | 시작은 KST 11월 30일, 완료는 12월 1일이다. 원본 오프셋·보고 구간·버전을 구분한다. 불완전 자료는 확정 빈 자료와 구분하고 다른 자료원이나 기존 성공분을 삭제하지 않는다. 입금 증빙이 없으면 은행 입금 상태는 미확인이다. |
+
+이 표는 후보 형식을 구분하기 위한 합성 명세다. 어댑터 채택과 실제 USD 대사는 기존 보류 조건을 따른다.
+별도 자료원의 검증에는 숫자 원문이 중간 표현에서 반올림되지 않는지 확인하는 사례도 포함한다.
+현재 토스 어댑터의 기본 Jackson 트리에서 합성 JSON 숫자 `90071992547409.91`은 `90071992547409.9`로,
+`12.340000000000000001`은 `12.34`로 바뀐 뒤 `BigDecimal` 필드에 전달된다. 소액 합성 회귀가 통과해도 전체 USD 입력의 정밀도 보장은 별도 검증이 필요하다.
+
 ## 11. 테스트
 
 - PG 는 adapter 단위에서 가짜 서버(WireMock 등)로 성공·거절·타임아웃·5xx 를 모두 재현한다.
