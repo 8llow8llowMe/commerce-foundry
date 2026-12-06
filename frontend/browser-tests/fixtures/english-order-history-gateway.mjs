@@ -1,0 +1,200 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
+export const CUSTOMER_SESSION = 'synthetic-order-history-customer';
+export const WRONG_ROLE_SESSION = 'synthetic-order-history-operator';
+export const FORBIDDEN_MESSAGE = '접근 권한이 없습니다.';
+export const ORDERS_API = '/api/v1/orders';
+export const LIST_API = ORDERS_API + '?page=0&size=20';
+export const DELIVERIES_API = '/api/v1/deliveries';
+export const detailApi = (orderId) => ORDERS_API + '/' + orderId;
+
+const status = { code: 'PREPARING', name: '상품 준비중', description: '상품을 준비하고 있습니다.' };
+const usd = (amount) => ({ amount, currency: 'USD' });
+const krw = (amount) => ({ amount, currency: 'KRW' });
+
+const order = {
+  status,
+  cancelable: false,
+  partialCancelable: false,
+  paymentDueAt: '2026-10-10T00:30:00Z',
+  createdAt: '2026-10-10T00:00:00Z',
+};
+
+const line = {
+  optionName: '',
+  canceledQuantity: 0,
+  customOrder: false,
+  customOptions: [],
+};
+
+const address = {
+  addressLine2: null,
+  deliveryMemo: null,
+};
+
+export const internationalOrder = {
+  ...order,
+  orderId: '310702',
+  currency: 'USD',
+  items: [
+    {
+      ...line,
+      orderItemId: '310712',
+      skuId: '310722',
+      productId: '310732',
+      productName: 'Fixture fabric swatch',
+      quantity: 1,
+      unitPrice: usd(7),
+      lineAmount: usd(7),
+    },
+    {
+      ...line,
+      orderItemId: '310713',
+      skuId: '310723',
+      productId: '310733',
+      productName: 'Fixture linen pouch',
+      quantity: 3,
+      unitPrice: usd(1573),
+      lineAmount: usd(4719),
+    },
+  ],
+  amounts: { itemsAmount: usd(4726), shippingFee: usd(0), totalAmount: usd(4726) },
+  // A zero-rate international policy still has a base and weight rate. Its free-shipping threshold
+  // may be unset. These are stored read fixtures, with no order creation or payment.
+  shipping: {
+    scope: 'INTERNATIONAL',
+    baseFee: usd(0),
+    freeShippingApplied: false,
+    remoteAreaSurcharge: usd(0),
+    remoteAreaName: null,
+    freeShippingThreshold: null,
+    weightFee: usd(0),
+    shippingZoneName: 'Fixture zone',
+  },
+  shippingAddress: {
+    ...address,
+    recipientName: 'Fixture recipient US',
+    recipientPhone: '+12025550101',
+    countryCode: 'US',
+    postalCode: '20001',
+    addressLine1: 'Fixture US address',
+    city: 'Washington',
+    stateProvince: 'DC',
+  },
+};
+
+export const domesticOrder = {
+  ...order,
+  orderId: '310701',
+  currency: 'KRW',
+  items: [
+    {
+      ...line,
+      orderItemId: '310711',
+      skuId: '310721',
+      productId: '310731',
+      productName: 'Fixture cotton ribbon',
+      quantity: 1,
+      unitPrice: krw(10500),
+      lineAmount: krw(10500),
+    },
+  ],
+  amounts: { itemsAmount: krw(10500), shippingFee: krw(2500), totalAmount: krw(13000) },
+  // The domestic policy has no weight rate or zone.
+  shipping: {
+    scope: 'DOMESTIC',
+    baseFee: krw(2500),
+    freeShippingApplied: false,
+    remoteAreaSurcharge: krw(0),
+    remoteAreaName: null,
+    freeShippingThreshold: null,
+    weightFee: null,
+    shippingZoneName: null,
+  },
+  shippingAddress: {
+    ...address,
+    recipientName: 'Fixture recipient KR',
+    recipientPhone: '01000000000',
+    countryCode: 'KR',
+    postalCode: '00000',
+    addressLine1: 'Fixture KR address',
+    city: null,
+    stateProvince: null,
+  },
+};
+
+const orders = [internationalOrder, domesticOrder];
+
+function summary({ orderId, status, items, amounts, cancelable, paymentDueAt, createdAt }) {
+  const orderName =
+    items[0].productName + (items.length > 1 ? ' 외 ' + (items.length - 1) + '건' : '');
+  return {
+    orderId,
+    status,
+    orderName,
+    itemCount: items.length,
+    totalAmount: amounts.totalAmount,
+    cancelable,
+    paymentDueAt,
+    createdAt,
+  };
+}
+
+function respond(res, status, dataBody, resultCode = null, resultMessage = null) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(
+    JSON.stringify({
+      dataHeader: { success: status < 400, resultCode, resultMessage, fieldErrors: null },
+      dataBody,
+    }),
+  );
+}
+
+export async function startOrderHistoryGateway() {
+  const reads = [];
+  const server = createServer((req, res) => {
+    // Also rejects absolute-form requests when Chromium uses the fixture as a non-forwarding proxy.
+    if (req.method !== 'GET' || !req.url?.startsWith('/api/v1/')) {
+      return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
+    }
+    const path = req.url;
+    const detail = orders.find(({ orderId }) => path === detailApi(orderId));
+    const claims = orders.some(({ orderId }) => path === detailApi(orderId) + '/claims');
+    const delivery = orders.some(({ orderId }) => path === DELIVERIES_API + '?orderId=' + orderId);
+    if (path !== LIST_API && !detail && !claims && !delivery) {
+      // Optional storefront layout reads can use the storefront's normal fallbacks.
+      return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
+    }
+
+    const authorization = req.headers.authorization;
+    const hasCookie = req.headers.cookie !== undefined;
+    reads.push({ path, authorization, hasCookie });
+    if (hasCookie) return respond(res, 400, null, 'FIXTURE_EXPECTED_BEARER_ONLY');
+    // Orders are CUSTOMER-only. This operator is authenticated but has the wrong role.
+    if (authorization === 'Bearer ' + WRONG_ROLE_SESSION) {
+      return respond(res, 403, null, 'SECURITY_005', FORBIDDEN_MESSAGE);
+    }
+    if (authorization !== 'Bearer ' + CUSTOMER_SESSION) {
+      return respond(res, 401, null, 'SECURITY_001', '인증이 필요합니다.');
+    }
+    if (path === LIST_API) {
+      return respond(res, 200, { contents: orders.map(summary), hasNext: false });
+    }
+    return respond(res, 200, detail ?? (claims ? [] : null));
+  });
+  server.on('connect', (_request, socket) => socket.destroy());
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    reads,
+    async close() {
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    },
+  };
+}
