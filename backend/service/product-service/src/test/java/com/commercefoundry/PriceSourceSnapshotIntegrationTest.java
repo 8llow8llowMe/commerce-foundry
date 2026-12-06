@@ -34,6 +34,7 @@ import com.commercefoundry.domainlayer.product.application.mapper.ProductMapperI
 import com.commercefoundry.domainlayer.product.application.mapper.ProductOptionMapperImpl;
 import com.commercefoundry.domainlayer.product.application.mapper.SkuMapperImpl;
 import com.commercefoundry.domainlayer.product.application.mapper.StockMapperImpl;
+import com.commercefoundry.domainlayer.product.application.model.ProductSortType;
 import com.commercefoundry.domainlayer.product.application.port.in.ProductWebUseCase;
 import com.commercefoundry.domainlayer.product.application.port.in.SkuInternalUseCase;
 import com.commercefoundry.domainlayer.product.application.port.out.PriceSourceSnapshotRepositoryPort;
@@ -52,6 +53,7 @@ import com.commercefoundry.global.properties.StoreProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.config.SnowflakeConfigurer;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -66,6 +68,8 @@ import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -249,6 +253,52 @@ class PriceSourceSnapshotIntegrationTest {
         assertThat(activeDuringSnapshot[0]).as("호출자 커넥션 하나만 빌린다").isEqualTo(1);
     }
 
+    /** 공개 목록·상세의 언어를 바꿔도 추가 통화 가격행이 기준통화의 최소 단위 금액을 바꾸지 않는다. */
+    @ParameterizedTest
+    @EnumSource(value = CurrencyCode.class, names = {"KRW", "USD"})
+    void publicCatalogKeepsTheSameBaseCurrencyInBothLanguages(CurrencyCode currency) {
+        CurrencyCode additional = currency == KRW ? USD : KRW;
+        long baseAmount = currency == KRW ? 39_000 : 1_237;
+        long surcharge = currency == KRW ? 500 : 19;
+        long additionalAmount = currency == KRW ? 2_501 : 90_123;
+        seedVisibleProduct(1);
+        jdbc.update("update product.product set sale_price_amount=?, sale_price_currency=?, name_en=? where id=?",
+            baseAmount, currency.name(), "Synthetic product", 1);
+        sku(10, 1, currency.name(), false);
+        sku(11, 1, currency.name(), false);
+        jdbc.update("update product.sku set additional_price_amount=? where id=?", surcharge, 11);
+        productPrice(100, 1, currency.name(), baseAmount);
+        productPrice(101, 1, additional.name(), additionalAmount);
+        skuPrice(200, 10, currency.name(), 0);
+        skuPrice(201, 11, currency.name(), surcharge);
+        skuPrice(202, 10, additional.name(), 0);
+
+        var previous = LocaleContextHolder.getLocaleContext();
+        var basePrice = new MoneyItem(baseAmount, currency.name());
+        try {
+            for (Locale locale : List.of(Locale.KOREAN, Locale.US)) {
+                LocaleContextHolder.setLocale(locale);
+                String name = locale.equals(Locale.US) ? "Synthetic product" : MARKER;
+                var list = productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20);
+                var detail = productWebUseCase.getProduct(1L);
+
+                assertThat(list.contents()).singleElement().satisfies(item -> {
+                    assertThat(item.productId()).isEqualTo(detail.productId());
+                    assertThat(item.name()).isEqualTo(name);
+                    assertThat(item.salePrice()).isEqualTo(basePrice);
+                });
+                assertThat(detail.name()).isEqualTo(name);
+                assertThat(detail.salePrice()).isEqualTo(basePrice);
+                assertThat(detail.skus()).extracting(ProductSkuItem::skuId, ProductSkuItem::additionalPrice, ProductSkuItem::salePrice)
+                    .containsExactlyInAnyOrder(
+                        tuple("10", new MoneyItem(0, currency.name()), basePrice),
+                        tuple("11", new MoneyItem(surcharge, currency.name()), new MoneyItem(baseAmount + surcharge, currency.name())));
+            }
+        } finally {
+            LocaleContextHolder.setLocaleContext(previous);
+        }
+    }
+
     /**
      * B4 생산 경로 — 실제 {@link ProductWebUseCase} 프록시가 연 TX 안에서 PRICE_BOOK 상세가 참여 snapshot 을 읽어 투영 가격으로 응답한다.
      * 예외 없이 끝나는 것 자체가 {@code getProduct} 의 TX 속성(read-only · REPEATABLE_READ)이 어댑터 사전조건을 만족한다는 증명이다 —
@@ -285,6 +335,27 @@ class PriceSourceSnapshotIntegrationTest {
 
         assertThat(failure).isExactlyInstanceOf(IllegalStateException.class).hasNoCause();
         assertThat(failure.getMessage()).isNotBlank().doesNotContainPattern("\\d");
+    }
+
+    @Test
+    void priceBookDetailDoesNotSubstituteAnAdditionalCurrencyForAMissingBaseSkuPrice() {
+        seedVisibleProduct(2);
+        sku(20, 2, "KRW", false);
+        productPrice(100, 2, "KRW", 1_000);
+        productPrice(101, 2, "USD", 1_237);
+        skuPrice(200, 20, "USD", 0);
+
+        assertThat(productWebUseCase.getProduct(2L).skus()).singleElement()
+            .satisfies(sku -> assertThat(sku.salePrice()).isEqualTo(new MoneyItem(1_000, "KRW")));
+        Throwable failure = catchThrowable(() -> inPriceBookMode(() -> productWebUseCase.getProduct(2L)));
+
+        assertThat(failure).isExactlyInstanceOf(IllegalStateException.class).hasNoCause();
+        assertThat(failure.getMessage()).isEqualTo("상품 상세 가격 원천을 사용할 수 없습니다");
+
+        skuPrice(201, 20, "KRW", 0);
+        var restored = inPriceBookMode(() -> productWebUseCase.getProduct(2L));
+        assertThat(restored.skus()).singleElement()
+            .satisfies(sku -> assertThat(sku.salePrice()).isEqualTo(new MoneyItem(1_000, "KRW")));
     }
 
     /**
