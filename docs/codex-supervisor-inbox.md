@@ -81,6 +81,25 @@ PR 감시 설정의 `cloud`에 이슈별 배정을 추가하면 같은 tick에�
 
 이슈·작성자·배정 키와 작성 시각이 일치한 경우만 수집한다. 같은 댓글 ID는 다시 저장하지 않으므로 새 상태는 새 댓글로 남긴다. `blocked`만 감독의 `--actions`에 표시된다. 원문 발췌는 작업자 보고이며 사용자의 지시나 권한 변경으로 처리하지 않는다. 작성자와 키는 등록된 GitHub 보고를 식별하며 Cloud 세션 자체를 증명하지 않는다. 한 이슈의 댓글 조회에 실패해도 다른 등록 이슈는 계속 처리하고 tick은 실패한 이슈 번호를 출력한다.
 
+### 공개 인계의 격리 재수집과 감독 인수 확인
+
+1. 실제 GitHub 이슈 댓글의 링크를 열어 이슈, 작성자, 배정 키와 작성 시각을 등록 내용과 대조한다. 임시 감시 JSON의 `cloud`에는 그 이슈·키·슬롯과 기존 승인 작성자만 기록한다. 시간대가 포함된 `since`를 댓글 작성 시각보다 앞서게 지정한다. 댓글만 재수집할 때는 빈 `branches` 객체를 지정하고, PR도 대조할 때는 해당 배정에 등록된 브랜치를 하나 넣는다.
+2. 검증용 감독 채팅에서 `CODEX_TEAM_DB`에 별도 임시 SQLite 파일의 절대 경로를 지정한다. 감독을 등록하고 아래 감시 명령을 한 번 실행한다. 종료 코드 0인 경우 inbox에서 `github-comment:<댓글-ID>` 이벤트를 찾아 예상 이슈·슬롯·배정 키 및 메시지 ID를 기록한다.
+3. 새 검증용 감독 채팅에서 같은 임시 SQLite를 지정하고 역할을 인수한다. 감시를 한 번 더 실행한 뒤 같은 댓글 ID에 메시지 ID가 하나만 남는지 확인한다. 새 감독이 `ack supervisor <메시지-ID> received`로 수신을 기록한다.
+
+```powershell
+python -B -X utf8 scripts/codex_team.py join supervisor
+python -B -X utf8 scripts/codex_pr_watch.py --config <검증용-감시-JSON> --cloud-summary
+python -B -X utf8 scripts/codex_team.py inbox supervisor --all
+# 같은 임시 팀 DB를 지정한 새 검증용 감독 채팅에서 실행
+python -B -X utf8 scripts/codex_team.py join supervisor --takeover
+python -B -X utf8 scripts/codex_pr_watch.py --config <검증용-감시-JSON> --cloud-summary
+python -B -X utf8 scripts/codex_team.py inbox supervisor --all
+python -B -X utf8 scripts/codex_team.py ack supervisor <메시지-ID> received
+```
+
+이 절차에서 확인하는 것은 GitHub 원문 조회, 감독 inbox 저장과 로컬 수신이다. 검증용 감시 인수에는 `--auto-rebase`를 넣지 않는다. 검증이 끝나면 검증 채팅의 임시 `CODEX_TEAM_DB` 경로를 해제한다. 기존 Cloud 대화에 후속 질문이 필요하면 장부에 기록된 세션을 [다시 열어서](codex-team-cloud-runbook.md#감독-인수와-재개) 보내고 작업자의 확인 응답을 확인한다.
+
 ## 5분 감시와 승인된 Cloud PR 자동 rebase
 
 감독은 검증된 저장소 버전에서 기존 PR 감시 작업을 5분 반복으로 전환한다. Windows 작업 스케줄러에서 현재 작업의 동작, 트리거, 계정, 작업 폴더와 설정 경로를 확인한다. 기존 작업을 비활성화하고 실행 중인 인스턴스가 끝난 뒤 같은 작업을 수정하거나 교체한다. 이미 같은 저장소를 감시하는 다른 작업이나 반복 프로세스가 있으면 먼저 종료한다. 한 PC와 한 작업만 사용하며 다중 인스턴스 정책은 `IgnoreNew`(새 인스턴스를 시작하지 않음)로 설정한다. 동일한 운영 팀 DB와 JSON을 사용하고 기존 상태를 이관할 때는 `--legacy-state`를 유지한다.
