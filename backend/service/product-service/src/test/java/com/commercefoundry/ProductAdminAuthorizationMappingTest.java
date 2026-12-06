@@ -80,6 +80,10 @@ class ProductAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/product-drafts/{draftId}/regenerate", AdminAuthority.CATALOG_MANAGE),
         Map.entry("POST /api/v1/admin/product-drafts/{draftId}/apply", AdminAuthority.CATALOG_MANAGE),
         Map.entry("POST /api/v1/admin/product-drafts/{draftId}/apply-to-product", AdminAuthority.CATALOG_MANAGE),
+        // 페이지 문서 초안
+        Map.entry("POST /api/v1/admin/pages", AdminAuthority.CATALOG_MANAGE),
+        Map.entry("GET /api/v1/admin/pages/{pageId}", AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE),
+        Map.entry("PUT /api/v1/admin/pages/{pageId}", AdminAuthority.CATALOG_MANAGE),
         // 전시 · 미리보기 · 이미지 업로드
         Map.entry("GET /api/v1/admin/displays/sections", AdminAuthority.CATALOG_READ),
         Map.entry("GET /api/v1/admin/displays/sections/{sectionId}", AdminAuthority.CATALOG_READ),

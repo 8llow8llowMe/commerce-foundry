@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.pagedocument.application.service;
 
 import com.commercefoundry.domainlayer.look.application.service.processor.LookProcessor;
+import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentUseCase;
 import com.commercefoundry.domainlayer.pagedocument.application.service.processor.PageDocumentProcessor;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
@@ -32,6 +33,18 @@ public class PageDocumentFacade implements PageDocumentUseCase {
     public PageVersion append(String slug, int expectedVersion, String title, String documentJson, long authoredBy) {
         PageSlug pageSlug = new PageSlug(slug);
         return pages.append(pageSlug, expectedVersion, validateDraft(title, documentJson, authoredBy), authoredBy);
+    }
+
+    @Override
+    @Transactional(timeout = 5)
+    public PageDocumentDraftInfo append(long pageId, int expectedVersion, String title, String documentJson, long authoredBy) {
+        return pages.append(pageId, expectedVersion, validateDraft(title, documentJson, authoredBy), authoredBy);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageDocumentDraftInfo latest(long pageId) {
+        return pages.latest(pageId);
     }
 
     @Override

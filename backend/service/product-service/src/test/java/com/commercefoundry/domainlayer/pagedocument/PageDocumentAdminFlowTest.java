@@ -1,0 +1,277 @@
+package com.commercefoundry.domainlayer.pagedocument;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentUseCase;
+import com.commercefoundry.security.audit.AdminAuditLog;
+import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
+@ActiveProfiles("test")
+@AutoConfigureMockMvc
+@Testcontainers
+@EnabledWithDockerOrOnCi
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class PageDocumentAdminFlowTest {
+    private static final String PAGES = "/api/v1/admin/pages";
+    private static final String DOCUMENT = "{\"schemaVersion\":1,\"blocks\":[]}";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine")
+        .withInitScript("ddl/product-schema.sql");
+
+    @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PageDocumentUseCase versions;
+    @Autowired PlatformTransactionManager transactions;
+
+    @BeforeEach
+    void clearDocuments() {
+        jdbc.update("delete from product.page_document_version");
+        jdbc.update("delete from product.page_document");
+    }
+
+    @Test
+    void createsLoadsAndSavesANewSnapshotUsingTheJwtActor() throws Exception {
+        String original = " " + DOCUMENT + "\n";
+        var response = send(post(PAGES), JSON.writeValueAsString(Map.of(
+            "slug", "sample", "title", "원본", "documentJson", original, "authoredBy", "99"
+        )), MemberRole.OWNER);
+        var created = data(response, 201);
+        assertThat(created.get("pageId").isString()).isTrue();
+        String pageId = created.get("pageId").stringValue();
+        assertThat(response.getHeader(HttpHeaders.LOCATION)).isEqualTo(PAGES + "/" + pageId);
+        assertThat(created.get("authoredBy").stringValue()).isEqualTo(Long.toString(TestTokens.MEMBER_ID));
+        assertThat(created.get("schemaVersion").intValue()).isOne();
+        assertThat(created.get("version").intValue()).isOne();
+        assertThat(created.get("documentJson").stringValue()).isEqualTo(original);
+        assertThat(Instant.parse(created.get("createdAt").stringValue())).isNotNull();
+        assertThat(data(send(get(PAGES + "/" + pageId), null, MemberRole.ADMIN), 200)).isEqualTo(created);
+
+        var updated = data(send(put(PAGES + "/" + pageId), saveBody(1, "편집본"), MemberRole.ADMIN), 200);
+        assertThat(updated.get("slug").stringValue()).isEqualTo("sample");
+        assertThat(updated.get("version").intValue()).isEqualTo(2);
+        assertThat(updated.get("title").stringValue()).isEqualTo("편집본");
+        assertThat(data(send(get(PAGES + "/" + pageId), null, MemberRole.ADMIN), 200)).isEqualTo(updated);
+
+        error(send(put(PAGES + "/" + pageId), saveBody(1, "오래된 입력"), MemberRole.ADMIN), 409, "PAGE_DOCUMENT_021");
+        assertThat(versions.findVersion("sample", 1)).hasValueSatisfying(version -> {
+            assertThat(version.title()).isEqualTo("원본");
+            assertThat(version.documentJson()).isEqualTo(original);
+        });
+        assertThat(versions.findVersion("sample", 3)).isEmpty();
+    }
+
+    @Test
+    void limitsUnpublishedDraftAccessToCatalogManagers() throws Exception {
+        String pageId = create();
+        String url = PAGES + "/" + pageId;
+        error(send(get(url), null, null), 401, "SECURITY_001");
+        error(send(post(PAGES), createBody("unauthorized", DOCUMENT), null), 401, "SECURITY_001");
+        error(send(put(url), saveBody(1, "익명"), null), 401, "SECURITY_001");
+        for (MemberRole role : List.of(MemberRole.CUSTOMER, MemberRole.MANAGER, MemberRole.STAFF)) {
+            error(send(get(url), null, role), 403, "SECURITY_005");
+            error(send(post(PAGES), createBody("forbidden", DOCUMENT), role), 403, "SECURITY_005");
+            error(send(put(url), saveBody(1, "권한 없음"), role), 403, "SECURITY_005");
+        }
+        for (MemberRole role : List.of(MemberRole.ADMIN, MemberRole.OWNER)) {
+            assertThat(data(send(get(url), null, role), 200).get("version").intValue()).isOne();
+        }
+        assertThat(versions.findVersion("forbidden", 1)).isEmpty();
+    }
+
+    @Test
+    void rejectsInvalidDocumentsAndReferencesWithoutCreatingOrSaving() throws Exception {
+        error(send(post(PAGES), createBody("Bad/Slug", DOCUMENT), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_101");
+        error(send(post(PAGES), createBody("invalid", DOCUMENT.replace("1", "2")), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_105");
+        error(send(post(PAGES), createBody("invalid", "{\"schemaVersion\":1,\"schemaVersion\":1,\"blocks\":[]}"), MemberRole.ADMIN),
+            400, "PAGE_DOCUMENT_104");
+        String markup = """
+            {"schemaVersion":1,"blocks":[{"type":"text","desktopSpan":12,"mobileSpan":12,"runs":[{"text":"<script>","marks":[]}]}]}
+            """;
+        error(send(post(PAGES), createBody("invalid", markup), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_104");
+        String missingProduct = """
+            {"schemaVersion":1,"blocks":[{"type":"product","desktopSpan":12,"mobileSpan":12,"productId":"9007199254741009"}]}
+            """;
+        error(send(post(PAGES), createBody("invalid", missingProduct), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_106");
+        assertThat(jdbc.queryForObject("select count(*) from product.page_document", Integer.class)).isZero();
+
+        String pageId = create();
+        String url = PAGES + "/" + pageId;
+        var conflicting = send(post(PAGES), createBody("sample", DOCUMENT), MemberRole.ADMIN);
+        error(conflicting, 409, "PAGE_DOCUMENT_020");
+        error(send(put(url), JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "유효 제목", "documentJson", markup)), MemberRole.ADMIN),
+            400, "PAGE_DOCUMENT_104");
+        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200).get("version").intValue()).isOne();
+    }
+
+    @Test
+    void validatesTransportAndRespondsToMissingPage() throws Exception {
+        String pageId = create();
+        String url = PAGES + "/" + pageId;
+        error(send(get(PAGES + "/0"), null, MemberRole.ADMIN), 400, "PAGE_DOCUMENT_109");
+        error(send(get(PAGES + "/invalid"), null, MemberRole.ADMIN), 400, "PRODUCT_198");
+        error(send(get(PAGES + "/9007199254741009"), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        error(send(put(PAGES + "/9007199254741009"), saveBody(1, "없는 페이지"), MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        error(send(put(url), saveBody(0, "새 제목"), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_108");
+        error(send(put(url), JSON.writeValueAsString(Map.of("title", "새 제목", "documentJson", DOCUMENT)), MemberRole.ADMIN),
+            400, "PAGE_DOCUMENT_108");
+        for (String invalid : List.of("1.5", "\"1\"", "2147483648")) {
+            String body = saveBody(1, "새 제목").replace("\"expectedVersion\":1", "\"expectedVersion\":" + invalid);
+            error(send(put(url), body, MemberRole.ADMIN), 400, "PRODUCT_100");
+        }
+        var objectDocument = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "새 제목",
+            "documentJson", JSON.readTree(DOCUMENT)));
+        error(send(put(url), objectDocument, MemberRole.ADMIN), 400, "PRODUCT_100");
+        assertThat(versions.findVersion("sample", 2)).isEmpty();
+    }
+
+    @Test
+    void competingSavesForTheSameVersionCommitOnlyOneSnapshot() throws Exception {
+        String url = PAGES + "/" + create();
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var alpha = workers.submit(() -> competingSave(url, "Alpha", ready, start));
+            var beta = workers.submit(() -> competingSave(url, "Beta", ready, start));
+            try {
+                assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                var first = alpha.get(15, TimeUnit.SECONDS);
+                var second = beta.get(15, TimeUnit.SECONDS);
+                assertThat(List.of(first.getStatus(), second.getStatus())).containsExactlyInAnyOrder(200, 409);
+                error(first.getStatus() == 409 ? first : second, 409, "PAGE_DOCUMENT_021");
+                var winner = data(first.getStatus() == 200 ? first : second, 200);
+                assertThat(winner.get("version").intValue()).isEqualTo(2);
+                assertThat(data(send(get(url), null, MemberRole.ADMIN), 200)).isEqualTo(winner);
+                assertThat(versions.findVersion("sample", 3)).isEmpty();
+            } finally {
+                start.countDown();
+            }
+        }
+    }
+
+    @Test
+    void returnsConflictWhileAnotherTransactionHoldsThePageLock() throws Exception {
+        String pageId = create();
+        String url = PAGES + "/" + pageId;
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var blocked = new TransactionTemplate(transactions).execute(status -> {
+                jdbc.queryForObject("select id from product.page_document where id = ? for update", Long.class, Long.parseLong(pageId));
+                try {
+                    return worker.submit(() -> send(put(url), saveBody(1, "잠금 경합"), MemberRole.ADMIN)).get(5, TimeUnit.SECONDS);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(exception);
+                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException exception) {
+                    throw new AssertionError(exception);
+                }
+            });
+            error(blocked, 409, "PAGE_DOCUMENT_021");
+        }
+        assertThat(versions.findVersion("sample", 2)).isEmpty();
+        assertThat(data(send(put(url), saveBody(1, "잠금 해제 뒤"), MemberRole.ADMIN), 200).get("version").intValue()).isEqualTo(2);
+    }
+
+    @Test
+    void auditsOnlyTheActorTargetAndOutcome() throws Exception {
+        var logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        var lines = new ListAppender<ILoggingEvent>();
+        lines.start();
+        logger.addAppender(lines);
+        try {
+            String pageId = create();
+            String url = PAGES + "/" + pageId;
+            data(send(put(url), saveBody(1, "감사에 표시하지 않을 합성 제목"), MemberRole.ADMIN), 200);
+            error(send(put(url), saveBody(1, "오래된 초안"), MemberRole.ADMIN), 409, "PAGE_DOCUMENT_021");
+            String target = " actorMemberId=" + TestTokens.MEMBER_ID + " target=page-document:" + pageId;
+            assertThat(lines.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
+                "action=PAGE_DOCUMENT_CREATE" + target + " result=SUCCESS",
+                "action=PAGE_DOCUMENT_SAVE" + target + " result=SUCCESS",
+                "action=PAGE_DOCUMENT_SAVE" + target + " result=FAILURE");
+        } finally {
+            logger.detachAppender(lines);
+            lines.stop();
+        }
+    }
+
+    private MockHttpServletResponse competingSave(String url, String title, CountDownLatch ready, CountDownLatch start) throws Exception {
+        ready.countDown();
+        assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+        return send(put(url), saveBody(1, title), MemberRole.ADMIN);
+    }
+
+    private String create() throws Exception {
+        return data(send(post(PAGES), createBody("sample", DOCUMENT), MemberRole.ADMIN), 201).get("pageId").stringValue();
+    }
+
+    private static String createBody(String slug, String documentJson) {
+        return JSON.writeValueAsString(Map.of("slug", slug, "title", "합성 제목", "documentJson", documentJson));
+    }
+
+    private static String saveBody(int version, String title) {
+        return JSON.writeValueAsString(Map.of("expectedVersion", version, "title", title, "documentJson", DOCUMENT));
+    }
+
+    private MockHttpServletResponse send(MockHttpServletRequestBuilder request, String body, MemberRole role) throws Exception {
+        if (role != null) {
+            String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
+            request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token);
+        }
+        if (body != null) {
+            request.contentType(MediaType.APPLICATION_JSON).content(body);
+        }
+        return mvc.perform(request).andReturn().getResponse();
+    }
+
+    private static JsonNode data(MockHttpServletResponse response, int status) throws Exception {
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(status);
+        assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        return JSON.readTree(response.getContentAsString()).get("dataBody");
+    }
+
+    private static void error(MockHttpServletResponse response, int status, String code) throws Exception {
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(status);
+        var envelope = JSON.readTree(response.getContentAsString());
+        assertThat(envelope.at("/dataHeader/resultCode").stringValue()).isEqualTo(code);
+        assertThat(envelope.get("dataBody").isNull()).isTrue();
+    }
+}

@@ -10,9 +10,15 @@ public interface PageDocumentRepositoryPort {
 
     Optional<Page> findBySlugForUpdate(PageSlug slug);
 
+    Optional<Page> findByIdForUpdate(long pageId);
+
+    Optional<Page> findById(long pageId);
+
     void updateLatestVersion(Page page);
 
     void insertVersion(PageVersion version);
 
     Optional<PageVersion> findVersion(PageSlug slug, int version);
+
+    Optional<PageVersion> findVersion(long pageId, int version);
 }

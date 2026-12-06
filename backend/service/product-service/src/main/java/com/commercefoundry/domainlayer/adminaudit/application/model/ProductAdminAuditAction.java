@@ -72,6 +72,10 @@ public enum ProductAdminAuditAction {
     DISPLAY_SECTION_DELETE,
     /** 메인 전시 섹션 순서 변경. 고정 대상 {@code display-section:order} — 아이디 목록은 싣지 않는다 */
     DISPLAY_SECTION_REORDER,
+    /** 페이지 문서 첫 초안 생성. 대상은 page-document:<id>, 생성 실패 시 '-' */
+    PAGE_DOCUMENT_CREATE,
+    /** 페이지 문서 새 초안 버전 저장. 대상은 page-document:<id> */
+    PAGE_DOCUMENT_SAVE,
     /** 룩 생성 (#163 PR-C). 대상 {@code look:<id>} — 만들지 못했으면 {@code -} */
     LOOK_CREATE,
     /** 룩 전체 교체. 대상 {@code look:<id>} */
