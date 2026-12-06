@@ -1,0 +1,394 @@
+// Chromium regression for #227. Requires Node 24, local Chromium and the frontend workspace install.
+// Use a separate worktree or stop the admin dev server in this worktree first.
+// From the repository root:
+//   driver_dir="$(mktemp -d)"
+//   npm install --prefix "$driver_dir" --no-audit --no-fund playwright-core@1.58.2
+//   NODE_PATH="$driver_dir/node_modules" CHROMIUM_PATH=/usr/bin/chromium \
+//     node --test frontend/apps/admin/src/components/analytics/VisitAnalytics.browser.mjs
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { BREAKDOWNS, startVisitGateway, VISIT_API } from './visit-analytics-browser-gateway.mjs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+const nextBin = require.resolve('next/dist/bin/next');
+const adminDir = resolve(import.meta.dirname, '../../..');
+const reportTimeout = 15_000;
+
+function deadline(promise, message, timeout = reportTimeout) {
+  return Promise.race([
+    promise,
+    delay(timeout, null, { ref: false }).then(() => assert.fail(message)),
+  ]);
+}
+
+function startAdmin(gatewayOrigin) {
+  const child = spawn(process.execPath, [nextBin, 'dev', '-H', '127.0.0.1', '-p', '0'], {
+    cwd: adminDir,
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      GATEWAY_URL: gatewayOrigin,
+      NEXT_TELEMETRY_DISABLED: '1',
+      FORCE_COLOR: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  const ready = Promise.withResolvers();
+  const closed = new Promise((done) => {
+    child.once('close', (code, signal) => {
+      done();
+      ready.reject(new Error('Next exited (' + (code ?? signal) + ')'));
+    });
+  });
+  child.once('error', ready.reject);
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on('data', (chunk) => {
+      logs = (logs + chunk).slice(-8_000);
+      const origin = logs.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+      if (origin && /Ready in/.test(logs)) ready.resolve(origin);
+    });
+  }
+  return {
+    logs: () => logs,
+    origin: () => deadline(ready.promise, 'Next did not become ready', 45_000),
+    async close() {
+      child.kill('SIGTERM');
+      await Promise.race([closed, delay(5_000, null, { ref: false })]);
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await closed;
+    },
+  };
+}
+
+function seoulToday() {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(new Date())
+      .map(({ type, value }) => [type, value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+function relativePeriod(today, start, end) {
+  const day = (offset) =>
+    new Date(Date.parse(today + 'T00:00:00Z') + offset * 86_400_000).toISOString().slice(0, 10);
+  return { from: day(start), to: day(end) };
+}
+
+function periodPath(path, { from, to }) {
+  return `${path}?from=${from}&to=${to}`;
+}
+
+function browserAnalyticsReads(page) {
+  const reads = new Map();
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith(VISIT_API + '/')) {
+      reads.set(request, {
+        request,
+        path: url.pathname + url.search,
+        finished: Promise.withResolvers(),
+      });
+    }
+  });
+  page.on('requestfinished', (request) => reads.get(request)?.finished.resolve('finished'));
+  page.on('requestfailed', (request) => reads.get(request)?.finished.resolve('failed'));
+  return reads;
+}
+
+function section(page, name) {
+  return page.getByRole('region', { name, exact: true });
+}
+
+async function expectPeriod(page, origin, period) {
+  await page.waitForURL(origin + periodPath('/analytics', period));
+  assert.equal(await page.getByLabel('시작일', { exact: true }).inputValue(), period.from);
+  assert.equal(await page.getByLabel('종료일', { exact: true }).inputValue(), period.to);
+}
+
+async function selectCustom(page, period) {
+  const form = page.getByRole('form', { name: '기간 직접 고르기' });
+  await form.getByLabel('시작일', { exact: true }).fill(period.from);
+  await form.getByLabel('종료일', { exact: true }).fill(period.to);
+  await form.getByRole('button', { name: '조회', exact: true }).click();
+}
+
+async function expectMetrics(page, values) {
+  const summary = section(page, '방문 요약과 체류 시간');
+  await summary.getByRole('term').filter({ hasText: '페이지 조회수' }).waitFor();
+  assert.deepEqual(await summary.locator('dd').allTextContents(), values);
+}
+
+async function expectRows(page, caption, expected) {
+  const table = page.getByRole('table', { name: caption, exact: true });
+  await table.waitFor();
+  const rows = await table.locator('tbody tr').all();
+  assert.deepEqual(
+    await Promise.all(rows.map((row) => row.locator('th, td').allTextContents())),
+    expected,
+    caption,
+  );
+}
+
+async function expectLatest(page, origin, period) {
+  await expectPeriod(page, origin, period);
+  await expectMetrics(page, ['345', '34', '24초']);
+  await expectRows(page, '페이지별 방문 분석', [['메인', '345', '34', '24초']]);
+  await expectRows(page, '유입 경로 집계', [['search.example.kr', '34']]);
+  await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '29']]);
+}
+
+test(
+  'Chromium keeps the visit report on its selected period through real BFF reads',
+  {
+    timeout: 120_000,
+  },
+  async (t) => {
+    const today = seoulToday();
+    const initial = relativePeriod(today, -18, -16);
+    const latest = relativePeriod(today, -11, -9);
+    const retry = relativePeriod(today, -24, -22);
+    const empty = relativePeriod(today, -29, -27);
+    const denied = relativePeriod(today, -35, -33);
+    const gateway = await startVisitGateway();
+    const admin = startAdmin(gateway.origin);
+    let browser;
+    t.after(async () => {
+      gateway.releaseHeld();
+      gateway.releaseRetry();
+      try {
+        await browser?.close();
+      } finally {
+        try {
+          await admin.close();
+        } finally {
+          await gateway.close();
+        }
+      }
+    });
+    for (const [scenario, period] of Object.entries({ initial, latest, retry, empty, denied })) {
+      gateway.register(scenario, period);
+    }
+
+    const unexpectedRequests = [];
+    try {
+      const origin = await admin.origin();
+      browser = await chromium.launch({
+        executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+        args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+      });
+      const context = await browser.newContext({
+        serviceWorkers: 'block',
+        timezoneId: 'America/Los_Angeles',
+      });
+      context.setDefaultTimeout(reportTimeout);
+      await context.route(/^https?:\/\//, (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin === origin && ['GET', 'HEAD'].includes(request.method()))
+          return route.continue();
+        unexpectedRequests.push(request.method() + ' ' + url.origin + url.pathname);
+        return route.abort();
+      });
+      await context.addCookies([
+        { name: 'cf_admin_at', value: gateway.token, url: origin, httpOnly: true, sameSite: 'Lax' },
+      ]);
+      const page = await context.newPage();
+      const browserReads = browserAnalyticsReads(page);
+      const readsFor = (endpoint, period) => {
+        const path = periodPath(`${VISIT_API}/${endpoint}`, period);
+        return [...browserReads.values()].filter((read) => read.path === path);
+      };
+
+      const documentResponse = await page.goto(origin + periodPath('/analytics', initial));
+      assert.equal(documentResponse?.status(), 200);
+      await page.getByRole('heading', { name: '방문 분석', exact: true }).waitFor();
+      await expectPeriod(page, origin, initial);
+      await expectMetrics(page, ['1,200', '87', '0초']);
+      await expectRows(page, '페이지별 방문 분석', [
+        ['상품 상세', '700', '61', '—'],
+        ['메인', '500', '26', '0초'],
+      ]);
+      await expectRows(page, '유입 경로 집계', [
+        ['search.example.kr', '61'],
+        ['직접 유입', '20'],
+        ['기타', '6'],
+      ]);
+      await expectRows(page, 'UTM 유입 집계', [['newsletter', '—', 'winter-sale', '12']]);
+      const initialSummary = await readsFor('summary', initial).at(-1)?.request.response();
+      assert.equal(initialSummary?.status(), 200);
+      assert.equal((await initialSummary.request().allHeaders()).authorization, undefined);
+      assert.doesNotMatch(await page.evaluate(() => document.cookie), /cf_admin_at/);
+
+      // The quick preset is based on the current document's server-supplied KST day.
+      const serverToday = await page.getByLabel('종료일', { exact: true }).getAttribute('max');
+      assert.ok([today, seoulToday()].includes(serverToday), 'Date input must use the KST day');
+      const held = relativePeriod(serverToday, -6, 0);
+      gateway.register('held', held);
+      const quick = page.getByRole('button', { name: '최근 7일', exact: true });
+      await quick.click();
+      await expectPeriod(page, origin, held);
+      assert.equal(await quick.getAttribute('aria-pressed'), 'true');
+      await deadline(gateway.heldArrived, 'All three older breakdown reads must reach the gateway');
+      for (const name of ['방문 요약과 체류 시간', '유입 경로', 'UTM 유입']) {
+        const region = section(page, name);
+        await region.getByRole('status').getByText('불러오는 중…', { exact: true }).waitFor();
+        assert.equal(await region.getByRole('term').count(), 0);
+        assert.equal(await region.getByRole('table').count(), 0);
+      }
+      const oldGatewayReads = gateway.reads.filter(
+        (read) => read.scenario === 'held' && BREAKDOWNS.includes(read.section),
+      );
+      const oldBrowserReads = BREAKDOWNS.flatMap((endpoint) => {
+        const reads = readsFor(endpoint, held);
+        assert.ok(reads.length > 0, 'Missing older browser read for ' + endpoint);
+        return reads;
+      });
+
+      await selectCustom(page, latest);
+      await expectLatest(page, origin, latest);
+      assert.ok(
+        oldGatewayReads.every((read) => read.sent === null),
+        'Older responses must still be held',
+      );
+      gateway.releaseHeld();
+      const upstream = await deadline(
+        Promise.all(oldGatewayReads.map((read) => read.finished)),
+        'Older gateway responses must finish or close',
+      );
+      const sentSections = new Set(
+        oldGatewayReads.filter(({ sent }) => sent === 200).map(({ section }) => section),
+      );
+      assert.deepEqual(sentSections, new Set(BREAKDOWNS), 'Each held section must send a late 200');
+      let aborted = 0;
+      for (const read of oldBrowserReads) {
+        const terminal = await deadline(
+          read.finished.promise,
+          'Older browser read must settle: ' + read.path,
+        );
+        if (terminal === 'failed') {
+          assert.equal(read.request.failure()?.errorText, 'net::ERR_ABORTED', read.path);
+          aborted += 1;
+        } else {
+          assert.equal((await read.request.response())?.status(), 200, read.path);
+        }
+      }
+      // Let Chromium process work queued by any completed fetch before checking the same view again.
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      await expectLatest(page, origin, latest);
+      assert.doesNotMatch(
+        await page.getByRole('main').innerText(),
+        /812|52초|summer-sale|국가|country|geoip/i,
+      );
+      t.diagnostic(
+        `Older gateway reads settled with ${upstream.join(', ')}. Chromium aborted ${aborted} of ${oldBrowserReads.length}.`,
+      );
+
+      await selectCustom(page, retry);
+      await expectPeriod(page, origin, retry);
+      const referrers = section(page, '유입 경로');
+      await referrers
+        .getByRole('alert')
+        .getByText('불러오지 못했습니다. 잠시 후 다시 시도해 주세요.')
+        .waitFor();
+      await expectMetrics(page, ['567', '56', '16초']);
+      await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
+      await page.getByText('이 기간에 집계된 상품 조회가 없습니다.', { exact: true }).waitFor();
+      const failed = await readsFor('referrers', retry).at(-1)?.request.response();
+      assert.equal(failed?.status(), 503);
+      const beforeRetry = { gateway: gateway.reads.length, browser: browserReads.size };
+      await referrers.getByRole('button', { name: '유입 경로 다시 불러오기' }).click();
+      await deadline(gateway.retryArrived, 'The referrer retry must reach the gateway');
+      await referrers.getByRole('status').getByText('불러오는 중…', { exact: true }).waitFor();
+      await expectPeriod(page, origin, retry);
+      await expectMetrics(page, ['567', '56', '16초']);
+      await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
+      gateway.releaseRetry();
+      await expectRows(page, '유입 경로 집계', [['search.example.kr', '56']]);
+      await expectPeriod(page, origin, retry);
+      await expectMetrics(page, ['567', '56', '16초']);
+      await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
+      const retryPath = periodPath(VISIT_API + '/referrers', retry);
+      assert.deepEqual(
+        gateway.reads.slice(beforeRetry.gateway).map((read) => [read.path, read.sent]),
+        [[retryPath, 200]],
+      );
+      assert.deepEqual(
+        [...browserReads.values()].slice(beforeRetry.browser).map((read) => read.path),
+        [retryPath],
+      );
+      assert.deepEqual(
+        gateway.reads.filter((read) => read.path === retryPath).map((read) => read.sent),
+        [503, 200],
+      );
+
+      await selectCustom(page, empty);
+      await expectPeriod(page, origin, empty);
+      await expectMetrics(page, ['0', '0', '—']);
+      for (const [name, message] of [
+        ['방문 요약과 체류 시간', '이 기간에 집계된 페이지 조회가 없습니다.'],
+        ['유입 경로', '이 기간에 집계된 유입 경로가 없습니다.'],
+        ['UTM 유입', '이 기간에 집계된 UTM 유입이 없습니다.'],
+      ]) {
+        const region = section(page, name);
+        await region.getByRole('status').getByText(message, { exact: true }).waitFor();
+        assert.equal(await region.getByRole('table').count(), 0);
+      }
+
+      await selectCustom(page, denied);
+      const deniedUrl = origin + periodPath('/analytics', denied);
+      await page.waitForURL(deniedUrl);
+      await page
+        .getByRole('status')
+        .getByText('이 기능을 사용할 권한이 없습니다.', { exact: true })
+        .waitFor();
+      const forbidden = await readsFor('summary', denied).at(-1)?.request.response();
+      assert.equal(forbidden?.status(), 403);
+      assert.equal((await forbidden.json()).dataHeader.resultCode, 'SECURITY_005');
+      assert.equal(page.url(), deniedUrl);
+      assert.equal(await section(page, '기간').count(), 0);
+      assert.equal(await section(page, '방문 요약과 체류 시간').count(), 0);
+      assert.equal(await section(page, '유입 경로').count(), 0);
+      assert.equal(await section(page, 'UTM 유입').count(), 0);
+
+      const allowedAnalytics = new Set(
+        [initial, held, latest, retry, empty, denied].flatMap((period) =>
+          ['products/top', ...BREAKDOWNS].map((endpoint) =>
+            periodPath(VISIT_API + '/' + endpoint, period),
+          ),
+        ),
+      );
+      for (const read of browserReads.values()) {
+        assert.equal(read.request.method(), 'GET');
+        assert.ok(
+          allowedAnalytics.has(read.path),
+          'Unexpected browser analytics read: ' + read.path,
+        );
+      }
+      assert.deepEqual(unexpectedRequests, [], 'Chromium must only read the local admin origin');
+    } catch (error) {
+      if (unexpectedRequests.length)
+        t.diagnostic('Unexpected browser reads: ' + unexpectedRequests.join(', '));
+      t.diagnostic(admin.logs());
+      t.diagnostic(
+        'Gateway analytics reads: ' +
+          JSON.stringify(gateway.reads.map(({ path, sent }) => [path, sent])),
+      );
+      throw error;
+    }
+  },
+);
