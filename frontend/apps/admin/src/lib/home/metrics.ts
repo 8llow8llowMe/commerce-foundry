@@ -1,6 +1,12 @@
 import type { Money } from '@cf/api-client';
 import { normalizeSummary } from '@/lib/analytics/breakdowns';
-import { addDays, ANALYTICS_HREF, analyticsHref, seoulToday } from '@/lib/analytics/period';
+import {
+  addDays,
+  ANALYTICS_HREF,
+  analyticsHref,
+  seoulToday,
+  type Period,
+} from '@/lib/analytics/period';
 import { accessDeniedOf } from '@/lib/api-errors';
 import { canAccessPath, permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
 import { ordersApiPath, ordersHref, type OrderQuery } from '@/lib/order/query';
@@ -22,7 +28,7 @@ import {
 } from './request';
 
 /**
- * 홈 핵심 지표(#225). 오늘 주문 · 오늘 방문은 지금까지의 값, 매출은 **저장된** 일간 · 주간 리포트의 값이다.
+ * 홈 핵심 지표(#225). 주문과 방문은 해당 기간의 현재 집계, 매출은 **저장된** 일간 · 주간 리포트의 값이다.
  * 금액은 서버가 리포트에 적은 통화별 순매출을 그대로 옮긴다 — 통화를 더하거나 바꾸지 않는다.
  */
 
@@ -40,14 +46,14 @@ export type MetricState =
   | { kind: 'sales'; report: ReportMeta; amounts: Money[] }
   /** 리포트는 있지만 저장 당시 형식을 읽을 수 없다 — 상세 화면으로 보낸다 */
   | { kind: 'unreadableReport'; report: ReportMeta }
-  /** 오늘 기록된 화면 조회가 하나도 없다(수집이 꺼져 있어도 같다) */
+  /** 조회한 기간에 기록된 화면 조회가 없다. 수집 설정은 응답에서 알 수 없다. */
   | { kind: 'noVisits' }
   /** 그 주기로 저장된 리포트가 없다 */
   | { kind: 'noReport' }
   | { kind: 'forbidden' | 'unauthorized' | 'error' };
 
 export type HomeMetric = {
-  id: 'todayOrders' | 'visits' | 'dailySales' | 'weeklySales';
+  id: 'todayOrders' | 'visits' | 'weeklyVisits' | 'dailySales' | 'weeklySales';
   label: string;
   /** 숫자가 무엇을 센 값인지 */
   basis: string;
@@ -60,6 +66,8 @@ export const TODAY_BASIS =
   '오늘 0시(한국 시간)부터 지금까지 들어온 주문, 주문 상태와 관계없이 셉니다.';
 export const VISIT_BASIS =
   '오늘 0시(한국 시간)부터, 탭을 연 뒤 처음 본 화면 수입니다. 고유 방문자 수가 아닙니다.';
+export const WEEKLY_VISIT_BASIS =
+  '이번 주 월요일 0시(한국 시간)부터 오늘까지, 탭을 연 뒤 처음 본 화면 수입니다.';
 
 const SALES = {
   DAILY: {
@@ -91,13 +99,13 @@ async function loadTodayOrders(query: OrderQuery, load: HomeLoad): Promise<Metri
   }
 }
 
-async function loadVisits(today: string, load: HomeLoad): Promise<MetricState> {
-  const params = new URLSearchParams({ from: today, to: today });
+async function loadVisits(period: Period, load: HomeLoad): Promise<MetricState> {
+  const params = new URLSearchParams(period);
   try {
     const summary = normalizeSummary(
       await load(`/api/v1/admin/analytics/summary?${params}`, homeRequestInit()),
     );
-    if (summary === null) return { kind: 'error' };
+    if (summary === null || summary.visits > summary.pageViews) return { kind: 'error' };
     if (summary.pageViews === 0) return { kind: 'noVisits' };
     return { kind: 'visits', visits: summary.visits, pageViews: summary.pageViews };
   } catch (cause) {
@@ -207,11 +215,20 @@ export async function loadHomeMetrics(
   const forbidden: MetricState = { kind: 'forbidden' };
   const today = seoulToday(now);
   const todayQuery: OrderQuery = { status: null, from: today, to: today, page: 0 };
-  const visitHref = analyticsHref({ from: today, to: today });
+  const todayPeriod = { from: today, to: today };
+  // 이미 한국 날짜로 고정했으므로 UTC 달력 연산으로 월요일을 구한다.
+  const dayOfWeek = new Date(`${today}T00:00:00Z`).getUTCDay();
+  const week = { from: addDays(today, -((dayOfWeek + 6) % 7)), to: today };
+  const canReadVisits = allowed(ANALYTICS_HREF);
+  const todayVisits = canReadVisits ? loadVisits(todayPeriod, load) : forbidden;
+  // 월요일에는 두 기간이 같아 성공이나 실패를 같은 조회에서 받는다.
+  const thisWeekVisits =
+    canReadVisits && week.from !== today ? loadVisits(week, load) : todayVisits;
 
-  const [orders, visits, daily, weekly] = await Promise.all([
+  const [orders, visits, weeklyVisits, daily, weekly] = await Promise.all([
     allowed('/orders') ? loadTodayOrders(todayQuery, load) : forbidden,
-    allowed(ANALYTICS_HREF) ? loadVisits(today, load) : forbidden,
+    todayVisits,
+    thisWeekVisits,
     allowed(SALES_REPORTS_HREF) ? loadSales('DAILY', load) : forbidden,
     allowed(SALES_REPORTS_HREF) ? loadSales('WEEKLY', load) : forbidden,
   ]);
@@ -229,9 +246,17 @@ export async function loadHomeMetrics(
       id: 'visits',
       label: '오늘 방문(유입)',
       basis: VISIT_BASIS,
-      href: withoutDenied(visitHref, visits),
+      href: withoutDenied(analyticsHref(todayPeriod), visits),
       linkLabel: '방문 분석 보기',
       state: visits,
+    },
+    {
+      id: 'weeklyVisits',
+      label: '이번 주 방문(유입)',
+      basis: WEEKLY_VISIT_BASIS,
+      href: withoutDenied(analyticsHref(week), weeklyVisits),
+      linkLabel: '방문 분석 보기',
+      state: weeklyVisits,
     },
     salesMetric('DAILY', daily, today),
     salesMetric('WEEKLY', weekly, today),

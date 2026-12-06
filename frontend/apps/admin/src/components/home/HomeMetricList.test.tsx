@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { TODAY_BASIS, VISIT_BASIS, type HomeMetric } from '@/lib/home/metrics';
+import { TODAY_BASIS, VISIT_BASIS, WEEKLY_VISIT_BASIS, type HomeMetric } from '@/lib/home/metrics';
 import { HomeMetricList } from './HomeMetricList';
 
 vi.mock('@/components/product/RefreshButton', () => ({
@@ -30,6 +30,14 @@ const visits: HomeMetric = {
   href: '/analytics?from=2026-12-02&to=2026-12-02',
   linkLabel: '방문 분석 보기',
   state: { kind: 'visits', visits: 1_340, pageViews: 5_200 },
+};
+const weeklyVisits: HomeMetric = {
+  ...visits,
+  id: 'weeklyVisits',
+  label: '이번 주 방문(유입)',
+  basis: WEEKLY_VISIT_BASIS,
+  href: '/analytics?from=2026-11-30&to=2026-12-02',
+  state: { kind: 'visits', visits: 0, pageViews: 5 },
 };
 const daily: HomeMetric = {
   id: 'dailySales',
@@ -77,6 +85,28 @@ describe('HomeMetricList', () => {
     expect(html).not.toContain('다시 로그인');
   });
 
+  it('주간 유입의 실제 0회와 페이지 조회를 표시하고 같은 기간 링크로 보낸다', () => {
+    const html = renderToStaticMarkup(<HomeMetricList metrics={[visits, weeklyVisits]} />);
+    expect(html).toContain('이번 주 방문(유입)');
+    expect(html).toContain('>0회<');
+    expect(html).toContain(WEEKLY_VISIT_BASIS);
+    expect(html).toContain('페이지 조회는 5회입니다.');
+    expect(html).toContain('aria-label="이번 주 방문(유입) 방문 분석 보기"');
+    expect(html).toContain('href="/analytics?from=2026-11-30&amp;to=2026-12-02"');
+  });
+
+  it.each([
+    ['noVisits', '이 기간에 기록된 페이지 조회가 없습니다. 수집 상태는 확인할 수 없습니다.'],
+    ['error', '불러오지 못했습니다. 아래 버튼으로 다시 불러와 주세요.'],
+  ] as const)('주간 상태 %s에 숫자 없이 안내와 분석 링크를 표시한다', (kind, message) => {
+    const html = renderToStaticMarkup(
+      <HomeMetricList metrics={[{ ...weeklyVisits, state: { kind } }]} />,
+    );
+    expect(html).toContain(message);
+    expect(html).not.toContain('>0회<');
+    expect(html).toContain('href="/analytics?from=2026-11-30&amp;to=2026-12-02"');
+  });
+
   it('권한 없음 · 로그인 만료는 숫자 대신 문장으로 두고 링크를 숨기며 다시 로그인 링크를 둔다', () => {
     const html = renderToStaticMarkup(
       <HomeMetricList
@@ -116,7 +146,7 @@ describe('HomeMetricList', () => {
         ]}
       />,
     );
-    expect(html).toContain('오늘 기록된 방문이 아직 없습니다.');
+    expect(html).toContain('이 기간에 기록된 페이지 조회가 없습니다.');
     expect(html).not.toContain('0회');
     expect(html).toContain('리포트 내용을 이 화면에서 읽을 수 없습니다.');
     expect(html).toContain(`href="/reports/sales/${REPORT_ID}"`);
