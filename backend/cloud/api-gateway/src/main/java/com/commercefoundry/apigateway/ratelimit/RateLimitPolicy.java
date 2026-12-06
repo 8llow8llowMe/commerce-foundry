@@ -1,9 +1,11 @@
 package com.commercefoundry.apigateway.ratelimit;
 
 import com.commercefoundry.apigateway.properties.GatewayRateLimitProperties;
+import com.commercefoundry.apigateway.route.AdminPageDraftRoutes;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -13,10 +15,10 @@ import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
- * 회원 · 클라이언트 IP 단위로 요청 수를 세는 고객 쓰기 API ({@code security-guide.md} §7-3). 요청 하나는 <b>선언 순서상 처음 맞는 정책 하나</b>에만 걸린다 —
+ * 회원 · 클라이언트 IP 단위로 요청 수를 세는 쓰기 API ({@code security-guide.md} §7-3). 요청 하나는 <b>선언 순서상 처음 맞는 정책 하나</b>에만 걸린다 —
  * 병합이 일반 장바구니 쓰기보다, 주문서 미리보기가 일반 주문 쓰기보다 앞이라 각자의 한도만 쓴다. 정책마다 버킷이 따로다.
  *
- * <p>조회(GET)는 세지 않는다. 어드민 경로({@code /api/v1/admin/**})는 대상이 아니다. 로그인 · 회원가입 시도 제한은 auth-service 가 맡는다(#66).
+ * <p>조회(GET)는 세지 않는다. 어드민 쓰기는 페이지 초안 생성·편집만 센다. 로그인 · 회원가입 시도 제한은 auth-service 가 맡는다(#66).
  *
  * <p>{@link #mandatory()} 정책(상담 · 방문 분석)은 보호 없이 하류로 보내지 않는다 — 설정 부재 · IP 해석 꺼짐 · 주체 불명 · 저장소 장애면 503 이다. 그 밖의 정책은 fail-open 이다.
  */
@@ -35,14 +37,14 @@ public enum RateLimitPolicy {
     // 주문서 미리보기는 수량 · 배송지를 바꿀 때마다 나간다 — 주문 생성과 한도를 나누지 않으면 몇 번 바꾼 뒤 "주문하기" 가 429 를 받는다 (#158)
     ORDER_QUOTE("order-quote", "/api/v1/orders/quotes", Set.of(HttpMethod.POST), false, GatewayRateLimitProperties::orderQuote),
     ORDER_WRITE("order-write", "/api/v1/orders/**", WriteMethods.ALL, false, GatewayRateLimitProperties::orderWrite),
-    PAYMENT_WRITE("payment-write", "/api/v1/payments/**", WriteMethods.ALL, false, GatewayRateLimitProperties::paymentWrite);
+    PAYMENT_WRITE("payment-write", "/api/v1/payments/**", WriteMethods.ALL, false, GatewayRateLimitProperties::paymentWrite),
+    ADMIN_PAGE_DRAFT_WRITE("admin-page-draft-write", AdminPageDraftRoutes::matchesWrite, false, GatewayRateLimitProperties::adminPageDraftWrite);
 
     private static final PathPattern PAYMENT_WEBHOOKS = PathPatternParser.defaultInstance.parse("/api/v1/payments/webhooks/**");
 
     /** Redis 키의 일부다 ({@code request_rate_limiter.{<id>.<id>:member:<memberId>}.tokens} · {@code ...{<id>.<id>:ip:<HMAC>}...}). 바꾸면 진행 중인 버킷이 새로 시작된다. */
     private final String id;
-    private final PathPattern pathPattern;
-    private final Set<HttpMethod> methods;
+    private final BiPredicate<HttpMethod, PathContainer> matchesRequest;
     @Getter(AccessLevel.NONE)
     private final boolean mandatory;
     private final Function<GatewayRateLimitProperties, GatewayRateLimitProperties.Limit> limitSelector;
@@ -51,9 +53,15 @@ public enum RateLimitPolicy {
         String id, String pathPattern, Set<HttpMethod> methods, boolean mandatory,
         Function<GatewayRateLimitProperties, GatewayRateLimitProperties.Limit> limitSelector
     ) {
+        this(id, pathAndMethods(pathPattern, methods), mandatory, limitSelector);
+    }
+
+    RateLimitPolicy(
+        String id, BiPredicate<HttpMethod, PathContainer> matchesRequest, boolean mandatory,
+        Function<GatewayRateLimitProperties, GatewayRateLimitProperties.Limit> limitSelector
+    ) {
         this.id = id;
-        this.pathPattern = PathPatternParser.defaultInstance.parse(pathPattern);
-        this.methods = methods;
+        this.matchesRequest = matchesRequest;
         this.mandatory = mandatory;
         this.limitSelector = limitSelector;
     }
@@ -70,9 +78,14 @@ public enum RateLimitPolicy {
     /** 경로는 라우트 매칭과 같은 {@code PathPattern} 으로 본다 — 비예약 문자 인코딩도 같은 경로다. */
     public static Optional<RateLimitPolicy> match(HttpMethod method, PathContainer path) {
         return Arrays.stream(values())
-            .filter(policy -> policy.methods.contains(method) && policy.pathPattern.matches(path)
+            .filter(policy -> policy.matchesRequest.test(method, path)
                 && (policy != PAYMENT_WRITE || !PAYMENT_WEBHOOKS.matches(path)))
             .findFirst();
+    }
+
+    private static BiPredicate<HttpMethod, PathContainer> pathAndMethods(String pathPattern, Set<HttpMethod> methods) {
+        PathPattern pattern = PathPatternParser.defaultInstance.parse(pathPattern);
+        return (method, path) -> methods.contains(method) && pattern.matches(path);
     }
 
     private static final class AnalyticsLimit {

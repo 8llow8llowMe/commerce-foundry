@@ -1,6 +1,7 @@
 package com.commercefoundry.apigateway.route;
 
 import java.util.List;
+import java.util.stream.Stream;
 import lombok.Getter;
 
 /**
@@ -45,6 +46,13 @@ public enum ServiceRoute {
 
     /** 이 서비스가 소유하는 경로 패턴 (Spring {@code PathPattern} 문법). */
     private final List<String> pathPatterns;
+
+    /** 일반 경로와 메서드가 지정된 경로를 포함한 서비스별 소유 표의 패턴. */
+    public List<String> getOwnedPathPatterns() {
+        return this == PRODUCT
+            ? Stream.concat(pathPatterns.stream(), AdminPageDraftRoutes.pathPatterns().stream()).toList()
+            : pathPatterns;
+    }
 
     ServiceRoute(String serviceId, String... pathPatterns) {
         this.serviceId = serviceId;

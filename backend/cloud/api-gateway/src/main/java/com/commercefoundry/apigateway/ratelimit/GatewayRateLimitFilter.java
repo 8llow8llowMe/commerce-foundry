@@ -22,7 +22,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 /**
- * 고객 쓰기 API 를 주체 단위로 센다 ({@code security-guide.md} §7-3, 정책 {@link RateLimitPolicy}). 한도를 넘으면 하류로 보내지 않고
+ * 쓰기 API 를 주체 단위로 센다 ({@code security-guide.md} §7-3, 정책 {@link RateLimitPolicy}). 한도를 넘으면 하류로 보내지 않고
  * 429 {@code GATEWAY_006} + {@code Retry-After} 로 끊는다. 필수 정책({@link RateLimitPolicy#mandatory()} — 상담 비회원 발급 · 상담 POST · 방문 분석 수집)은
  * 보호 부재 · 주체 불명 · 저장소 장애면 503 {@code GATEWAY_002} 이고, 그 밖의 정책은 아래 fail-open 이다.
  *
