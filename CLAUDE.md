@@ -49,7 +49,7 @@
 | `[DOCS]` | 문서만 변경 | `shindonggeun` |
 | `[INFRA]` | 빌드·CI·Claude 설정·저장소 공통 설정 | `shindonggeun` |
 
-형식: `[BE] feat: 상품 상세 조회 API 구현` — 타입은 `feat` / `fix` / `chore` / `refactor` / `style` / `docs` / `test`.
+형식은 `[BE] feat: 상품 상세 조회 API 구현`과 같다. 이슈 타입은 예정된 작업으로, PR 타입은 실제 변경으로 정한다. 타입별 기준은 [Git 협업 워크플로 §2](docs/git-workflow.md#2-이슈)를 따른다.
 
 ### Git 협업 워크플로 (필수)
 

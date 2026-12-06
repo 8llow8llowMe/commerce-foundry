@@ -27,7 +27,7 @@ commerce-foundry 이슈를 작성하고 **gh 로 바로 등록**한다.
 
 ## 2. 제목
 
-`[영역] type: 요약` — 영역은 `BE` / `FE` / `INFRA` / `DOCS`, 타입은 `feat` / `fix` / `chore` / `refactor` / `docs` / `test` / `style`.
+`[영역] type: 요약` 형식으로 쓴다. 예정된 작업 목적에 따라 [Git 협업 워크플로 §2](../../../docs/git-workflow.md#2-이슈)의 영역과 타입을 고른다. 기존 동작을 검증하는 테스트 추가·보강은 `test`로 분류하고, 기능 구현과 그 테스트를 함께 계획하면 `feat`로 분류한다.
 
 예: `[BE] feat: 상품 목록·상세 조회 API 구현`, `[FE] feat: 장바구니 화면 구현`, `[INFRA] chore: 백엔드 CI 워크플로 추가`
 

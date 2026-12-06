@@ -12,6 +12,9 @@ PR_FIELDS = ("number,url,state,isDraft,isCrossRepository,baseRefName,headRefName
              "author,body,title,mergeable,mergeStateStatus,mergeCommit,reviewDecision,"
              "reviewRequests,autoMergeRequest,statusCheckRollup")
 SHA = re.compile(r"[0-9a-f]{40}")
+WORK_TITLE = re.compile(
+    r"\[(?:BE|FE|DOCS|INFRA)\] (?:feat|fix|chore|refactor|docs|test|style): \S(?:[^\r\n]*\S)?"
+)
 WORKFLOWS = {
     "backend-ci": ("Gradle check", "실행된 테스트 건수 집계"),
     "frontend-ci": ("Test", "Test count"),
@@ -89,15 +92,20 @@ def filled_template(body, path, *, required_sections=None, filled=()):
     return fields
 
 
+def valid_work_title(title):
+    return isinstance(title, str) and WORK_TITLE.fullmatch(title) is not None
+
+
 def linked_issue(pr, number, api):
     fields = filled_template(pr.get("body") or "", ".github/PULL_REQUEST_TEMPLATE.md",
                              filled=("## 📝 작업 내용", "### 주요 변경 사항", "## 검증 내역"))
-    if fields is None or fields["## 연관된 이슈"] != [f"Issue Number: #{number}"]:
+    if (fields is None or fields["## 연관된 이슈"] != [f"Issue Number: #{number}"]
+            or not valid_work_title(pr.get("title"))):
         return False
     issue = api(f"repos/{REPO}/issues/{number}")
     if (issue.get("html_url") != f"https://github.com/{REPO}/issues/{number}"
             or "pull_request" in issue or issue.get("state") != "open"
-            or not issue.get("title") or issue["title"] != pr.get("title")):
+            or not valid_work_title(issue.get("title"))):
         return False
     for kind in ("feature", "bug"):
         path = f".github/ISSUE_TEMPLATE/{kind}-issue.md"

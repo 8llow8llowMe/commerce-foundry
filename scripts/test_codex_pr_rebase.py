@@ -158,6 +158,22 @@ class AutoRebaseTest(unittest.TestCase):
             self.assertFalse(self.tick())
         self.merge.assert_not_called()
 
+    def test_test_pr_can_link_to_feature_issue_with_different_summary(self):
+        with patch.dict(self.pr, title="[INFRA] test: 자동 감시 경계값 검증"):
+            self.assertTrue(self.tick())
+        self.merge.assert_called_once_with(20, HEAD)
+
+    def test_malformed_issue_or_pr_title_prevents_request(self):
+        for obj in (self.issue, self.pr):
+            for title in ("요약만", "[OPS] test: 감시 검증", "[INFRA] feature: 감시 검증",
+                          "[INFRA] test:   ", "[INFRA] test: 요약\n추가 문구", None):
+                with self.subTest(target="issue" if obj is self.issue else "pr", title=title), \
+                        patch.dict(obj, title=title):
+                    self.assertFalse(self.tick())
+        with patch.dict(self.issue, title="같은 잘못된 제목"), patch.dict(self.pr, title="같은 잘못된 제목"):
+            self.assertFalse(self.tick())
+        self.merge.assert_not_called()
+
     def test_test_steps_and_exact_current_run_are_required(self):
         for obj, flattened in (
             (self.run, {"head_sha": BASE}), (self.run, {"conclusion": "cancelled"}),
