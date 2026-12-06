@@ -255,6 +255,22 @@ C2는 조회 시각의 신선도와 성공 표본 사이의 세대 진전을 함
 집계의 응답 크기는 세 버킷으로 고정하고, 조회 트랜잭션은 2초로 제한한다. 조회에 필요한 행 수는 운영 중 보관된 관측의 규모에 따라 달라진다.
 C2를 활성화하기 전에 대표 규모의 PostgreSQL 실행 계획·최대 순회 시간·경보 신선도 기준을 함께 확인한다.
 
+### 1-5d. 지연 출고 판단용 주문 후보 조회 (order-service, #224)
+
+`GET /internal/v1/orders/overdue-fulfillment-candidates?fromInclusive=&cutoffExclusive=&limit=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). 세 인자는 필수다.
+승인 시각은 ISO-8601로 전달하며, 1970-01-01T00:00:00Z 이후의 마이크로초 정밀도로 시작 포함·컷오프 제외 구간을 지정한다.
+시작은 컷오프보다 앞서야 하고 기간은 최대 31일, 컷오프는 서버 현재 시각 이하, 반환 상한은 1~50이다.
+
+성공은 공통 봉투의 `{candidates: [{orderId(문자열), approvedAt}], truncated, missingApprovalEvidence}`다.
+현재 `PREPARING`이고 출고·배송 완료 시각과 출고 보류 취소가 없는 주문 중, 지정 범위에 확정 결제 원승인 시각이 있는 후보를 반환한다.
+승인 시각 오름차순과 동률 주문 ID 오름차순을 적용한다. `truncated`는 반환 상한 초과 여부다.
+`missingApprovalEvidence`는 현재 출고 대기 조건을 충족하는 주문 중 승인 시각을 확인할 수 없는 주문의 존재 여부다. 승인 시각을 알 수 없으므로 이 플래그에는 날짜 범위를 적용하지 않는다.
+송장 등록이나 택배사 인계 여부는 별도 근거로 확인한다.
+
+바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_069`를 구분한다.
+DB 조회·트랜잭션 실패는 503 `ORDER_070`이며 정상 빈 결과는 200의 `candidates: []`다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.

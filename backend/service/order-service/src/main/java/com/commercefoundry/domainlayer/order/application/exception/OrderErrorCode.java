@@ -222,6 +222,10 @@ public enum OrderErrorCode {
     CONTRIBUTION_SOURCE_INCONSISTENT("ORDER_067", "공헌이익 원천으로 제공할 수 없는 주문 기록이 있습니다.", HttpStatus.INTERNAL_SERVER_ERROR),
     CONTRIBUTION_SOURCE_UNAVAILABLE("ORDER_068", "공헌이익 주문 원천을 지금은 불러올 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
 
+    OVERDUE_FULFILLMENT_QUERY_INVALID("ORDER_069", "출고 후보의 승인 시각 범위 또는 반환 상한이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
+    OVERDUE_FULFILLMENT_QUERY_UNAVAILABLE("ORDER_070", "출고 후보를 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        HttpStatus.SERVICE_UNAVAILABLE),
+
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     /** 타입 불일치 — {@code Idempotency-Key} 가 UUID 가 아닌 경우도 여기다. */
