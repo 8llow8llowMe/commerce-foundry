@@ -710,6 +710,13 @@ String resolveVaultApiPath(String secretPath) {
     return parts[0] + '/data/' + parts.drop(1).join('/')
 }
 
+@NonCPS
+String resolveDevStorageComposeFile(Map config, String deployEnv, String storageEnabled) {
+    return deployEnv == 'dev' && storageEnabled?.trim() == 'true'
+        ? (config.devStorageComposeFile ?: '').toString()
+        : ''
+}
+
 // ── .env.runtime 에 쓸 키 (이름만) ───────────────────────────────────────
 // 값은 Groovy 를 지나지 않는다. 여기서는 compose 를 읽어 키 **이름**만 정하고, 값 읽기 · 검사 · 쓰기는 배포 agent 의 sh 하나가 한다(deployShellScript).
 
@@ -939,7 +946,13 @@ if [ -n "${existing_project}" ] && [ "${existing_project}" != "${COMPOSE_PROJECT
   exit 1
 fi
 
-compose() { docker compose -p "${COMPOSE_PROJECT}" --env-file .env.runtime -f "${COMPOSE_FILE}" "$@"; }
+compose_args=(-p "${COMPOSE_PROJECT}" --env-file .env.runtime -f "${COMPOSE_FILE}")
+if [ -n "${DEV_STORAGE_COMPOSE_FILE:-}" ]; then
+  # Compose 의 셸 환경변수 우선순위 대신 개발 Vault 에서 만든 .env.runtime 값을 사용한다
+  unset STORAGE_ENDPOINT STORAGE_REGION STORAGE_BUCKET STORAGE_ACCESS_KEY STORAGE_SECRET_KEY STORAGE_PUBLIC_BASE_URL
+  compose_args+=(-f "${DEV_STORAGE_COMPOSE_FILE}")
+fi
+compose() { docker compose "${compose_args[@]}" "$@"; }
 compose config -q
 
 # up 전 컨테이너(있으면)의 ID · 재시작 횟수. compose 가 다시 만들지 않았으면(이미지 · 설정이 같음) 그 횟수와 비교한다
@@ -1181,6 +1194,11 @@ void run(Map config) {
         return
     }
 
+    String devStorageComposeFile = shouldDeploy
+        ? resolveDevStorageComposeFile(config, ctx.deployEnv as String, env.COMMERCE_PRODUCT_DEV_STORAGE_ENABLED)
+        : ''
+    String devStorageComposePath = devStorageComposeFile ? "${config.fsPath}/${devStorageComposeFile}".toString() : ''
+
     if (shouldDeploy && forceDeploy && ctx.deployEnv == 'prod') {
         stage('운영 강제 배포 승인') {
             confirmProdForceDeploy(config, ctx)
@@ -1195,6 +1213,10 @@ void run(Map config) {
                 String built = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
                 if (ctx.isPullRequest != 'true' && built != ctx.commit) {
                     error "빌드 커밋(${built.take(12)})이 판단한 커밋(${ctx.commit.toString().take(12)})과 다릅니다."
+                }
+
+                if (devStorageComposePath && !fileExists(devStorageComposePath)) {
+                    error "개발 스토리지 Compose 파일이 배포 커밋에 없습니다: ${devStorageComposePath}"
                 }
 
                 boolean runTests = params.RUN_TESTS != false
@@ -1235,8 +1257,9 @@ chmod +x gradlew
                             "${config.fsPath}/build/libs/*.jar",
                             "${config.fsPath}/${config.dockerfile}",
                             "${config.fsPath}/${config.composeFile}",
-                            "${config.fsPath}/.dockerignore"
-                        ].join(',')
+                            "${config.fsPath}/.dockerignore",
+                            devStorageComposePath
+                        ].findAll { it }.join(',')
                     )
                 } else {
                     echo '배포하지 않는 빌드(CI)라 산출물을 넘기지 않습니다.'
@@ -1264,6 +1287,9 @@ chmod +x gradlew
 
                     // 키 이름만 Groovy 에서 정한다. 값은 deployShellScript 안에서만 다룬다
                     String composeText = readFile(file: "${config.fsPath}/${config.composeFile}".toString(), encoding: 'UTF-8')
+                    if (devStorageComposePath) {
+                        composeText += '\n' + readFile(file: devStorageComposePath, encoding: 'UTF-8')
+                    }
                     Map keys = planRuntimeKeys(config.serviceName as String, ctx.deployEnv as String, composeText)
                     if (keys.errors) {
                         error "배포 env 를 만들 수 없습니다:\n - ${(keys.errors as List<String>).join('\n - ')}"
@@ -1294,6 +1320,7 @@ chmod +x gradlew
                             "FS_PATH=${config.fsPath}",
                             "COMPOSE_PROJECT=${containerName}",
                             "COMPOSE_FILE=${config.composeFile}",
+                            "DEV_STORAGE_COMPOSE_FILE=${devStorageComposeFile}",
                             "COMPOSE_SERVICE=${config.composeServiceName}-${ctx.deployEnv}",
                             "CONTAINER_NAME=${containerName}",
                             "DEPLOY_ENV=${ctx.deployEnv}",

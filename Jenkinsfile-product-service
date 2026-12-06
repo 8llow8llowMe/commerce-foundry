@@ -18,6 +18,7 @@ backendPipeline.run([
     fsPath             : 'backend/service/product-service',
     dockerfile         : 'product-service.Dockerfile',
     composeFile        : 'docker-compose-product-service.yml',
+    devStorageComposeFile: 'docker-compose-product-service-dev-storage.yml',
     composeServiceName : 'product-service',
     containerNamePrefix: 'commerce-product-service',
     deploySubdir       : 'service/product-service',

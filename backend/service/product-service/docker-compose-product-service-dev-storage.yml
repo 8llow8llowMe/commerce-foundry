@@ -1,0 +1,11 @@
+# #451 개발 상품 스토리지: Jenkins 배포 설정으로 켠 경우 기본 Compose 뒤에 적용한다.
+services:
+  product-service-dev:
+    environment:
+      STORAGE_ENABLED: "true"
+      STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:?development product storage requires STORAGE_ENDPOINT}
+      STORAGE_REGION: ${STORAGE_REGION:?development product storage requires STORAGE_REGION}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:?development product storage requires STORAGE_BUCKET}
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:?development product storage requires STORAGE_ACCESS_KEY}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?development product storage requires STORAGE_SECRET_KEY}
+      STORAGE_PUBLIC_BASE_URL: ${STORAGE_PUBLIC_BASE_URL:?development product storage requires STORAGE_PUBLIC_BASE_URL}
