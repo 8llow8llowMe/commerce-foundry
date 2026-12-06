@@ -22,6 +22,23 @@ const ID = '1234567890123456789';
 const OPERATOR = '100';
 const PATH = `/api/v1/admin/support/conversations/${ID}`;
 const metadata = (code: string, name: string) => ({ code, name, description: '' });
+const OVERVIEW = '[aria-labelledby="conversation-overview"]';
+const guestHandoff = {
+  kind: metadata('HANDOFF_REQUESTED', '상담원 연결 요청'),
+  fromStatus: metadata('AI_ACTIVE', 'AI 상담 중'),
+  toStatus: metadata('WAITING_AGENT', '상담원 대기'),
+  actorType: metadata('GUEST', '비회원 고객'),
+  reason: metadata('CUSTOMER_REQUEST', '고객 요청'),
+  occurredAt: '2026-01-01T00:00:00Z',
+} satisfies ConversationDetail['events'][number];
+const cancelledHandoff = {
+  kind: metadata('HANDOFF_CANCELLED', '상담원 연결 취소'),
+  fromStatus: guestHandoff.toStatus,
+  toStatus: guestHandoff.fromStatus,
+  actorType: guestHandoff.actorType,
+  reason: null,
+  occurredAt: '2026-01-01T00:01:00Z',
+} satisfies ConversationDetail['events'][number];
 
 function detail(assigneeMemberId: string | null = null): ConversationDetail {
   return {
@@ -364,7 +381,31 @@ describe('상담 상세', () => {
     expect(fetchMock.mock.calls.filter(([input]) => input === PATH)).toHaveLength(2);
   });
 
-  it('동시 수락 409 뒤 상세를 다시 읽고 다른 운영자의 수락을 안내한다', async () => {
+  it('동시 수락 409 뒤 다른 운영자의 수락과 최신 이관 요청을 표시한다', async () => {
+    const initial = detail();
+    initial.events = [guestHandoff];
+    const newRequest = {
+      ...guestHandoff,
+      actorType: metadata('SYSTEM', '자동 처리'),
+      reason: metadata('AI_DECISION', 'AI 판단'),
+      occurredAt: '2026-01-01T00:02:00Z',
+    };
+    const latest = detail('200');
+    latest.conversation.handoffReason = newRequest.reason;
+    latest.conversation.handoffRequestedAt = newRequest.occurredAt;
+    latest.events = [
+      guestHandoff,
+      cancelledHandoff,
+      newRequest,
+      {
+        kind: metadata('ASSIGNED', '상담원 배정'),
+        fromStatus: newRequest.toStatus,
+        toStatus: latest.conversation.status,
+        actorType: metadata('ADMIN', '운영자'),
+        reason: null,
+        occurredAt: '2026-01-01T00:03:00Z',
+      },
+    ];
     let assignedElsewhere = false;
     fetchMock.mockImplementation(async (input) => {
       if (input === `${PATH}/assign`) {
@@ -374,11 +415,12 @@ describe('상담 상세', () => {
           { status: 409 },
         );
       }
-      return input === PATH ? ok(detail(assignedElsewhere ? '200' : null)) : page([], 0);
+      return input === PATH ? ok(assignedElsewhere ? latest : initial) : page([], 0);
     });
 
     await render();
     expect(button('내가 수락하기')).toBeDefined();
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('이관 요청 주체비회원 고객');
     await act(async () => button('내가 수락하기')?.click());
 
     expect(fetchMock.mock.calls.filter(([path]) => path === PATH)).toHaveLength(2);
@@ -387,18 +429,66 @@ describe('상담 상세', () => {
       '다른 운영자가 먼저 수락했습니다.',
     );
     expect(target.textContent).toContain('200');
+    const overview = target.querySelector(OVERVIEW);
+    expect(overview?.textContent).toContain('이관 요청 주체자동 처리');
+    expect(overview?.textContent).toContain('이관 사유AI 판단');
+    expect(overview?.textContent).not.toContain('비회원 고객');
     expect(button('내가 수락하기')).toBeUndefined();
   });
 
-  it('조회 권한만 있는 운영자는 이관 사유와 메시지를 읽고 수락 버튼은 보지 않는다', async () => {
+  it('조회 권한만 있는 운영자는 이관 요청 주체와 메시지를 읽고 수락 버튼은 보지 않는다', async () => {
+    const waiting = detail();
+    waiting.events = [guestHandoff];
     fetchMock.mockImplementation(async (input) =>
-      input === PATH ? ok(detail()) : page([message(1, '문의 내용')], 1),
+      input === PATH ? ok(waiting) : page([message(1, '문의 내용')], 1),
     );
 
     await render(false);
-    expect(target.textContent).toContain('고객 요청');
+    const overview = target.querySelector(OVERVIEW);
+    expect(overview?.textContent).toContain('이관 사유고객 요청');
+    expect(overview?.textContent).toContain('이관 요청 주체비회원 고객');
     expect(target.textContent).toContain('문의 내용');
     expect(button('내가 수락하기')).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    '현재 이관 요청의 빈 상태를 표시한다 (취소 이력 %s)',
+    async (cancelled) => {
+      const unrequested = detail();
+      unrequested.conversation.status = metadata('AI_ACTIVE', 'AI 상담 중');
+      unrequested.conversation.handoffReason = null;
+      unrequested.conversation.handoffRequestedAt = null;
+      unrequested.events = cancelled ? [guestHandoff, cancelledHandoff] : [];
+      fetchMock.mockImplementation(async (input) =>
+        input === PATH ? ok(unrequested) : page([], 0),
+      );
+
+      await render(false);
+      const overview = target.querySelector(OVERVIEW);
+      expect(overview?.textContent).toContain('현재 이관 요청이 없습니다.');
+      expect(overview?.textContent).not.toContain('고객 요청');
+      const history = target.querySelector('[aria-labelledby="conversation-events"]');
+      expect(history?.textContent).toContain(
+        cancelled ? '상담원 연결 취소' : '아직 처리 이력이 없습니다.',
+      );
+      expect(target.textContent).toContain('아직 메시지가 없습니다.');
+    },
+  );
+
+  it.each([
+    ['시각 불일치', [{ ...guestHandoff, occurredAt: '2025-12-31T23:59:00Z' }]],
+    ['사유 불일치', [{ ...guestHandoff, reason: metadata('AI_DECISION', 'AI 판단') }]],
+    ['최신 이력이 취소', [guestHandoff, cancelledHandoff]],
+  ] as const)('이관 요약과 이력이 맞지 않으면 주체를 추정하지 않는다 (%s)', async (_, events) => {
+    const waiting = detail();
+    waiting.events = [...events];
+    fetchMock.mockImplementation(async (input) => (input === PATH ? ok(waiting) : page([], 0)));
+
+    await render(false);
+    const overview = target.querySelector(OVERVIEW);
+    expect(overview?.textContent).toContain('이관 사유고객 요청');
+    expect(overview?.textContent).toContain('이관 요청 주체기록 없음');
+    expect(overview?.textContent).not.toContain('이관 요청 주체비회원 고객');
   });
 
   it('다음 커서의 메시지를 순번으로 병합하고 평문으로 표시한다', async () => {
@@ -761,15 +851,17 @@ describe('상담 상세', () => {
       const pendingRead = new Promise<Response>((resolve) => {
         denyMessages = resolve;
       });
-      fetchMock.mockImplementation(async (input) =>
-        input === PATH ? ok(detail(OPERATOR)) : pendingRead,
-      );
+      const active = detail(OPERATOR);
+      active.events = [guestHandoff];
+      fetchMock.mockImplementation(async (input) => (input === PATH ? ok(active) : pendingRead));
       await render();
+      expect(target.querySelector(OVERVIEW)?.textContent).toContain('이관 요청 주체비회원 고객');
       await enterReply('권한 확인 전에 쓴 초안');
       await act(async () =>
         denyMessages(apiFailure(status, status === 401 ? 'SECURITY_001' : 'SECURITY_005')),
       );
 
+      expect(target.querySelector(OVERVIEW)).toBeNull();
       expect(target.textContent).not.toContain('고객 요청');
       expect(button('답장 보내기')).toBeUndefined();
       expect(button('상담 종료')).toBeUndefined();

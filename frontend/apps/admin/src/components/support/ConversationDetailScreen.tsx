@@ -350,6 +350,16 @@ function ConversationOverview({
   operatorId: string | null;
 }) {
   const { conversation, events } = detail;
+  const { handoffReason, handoffRequestedAt } = conversation;
+  const latestHandoff = events.findLast(
+    (event) => event.kind.code === 'HANDOFF_REQUESTED' || event.kind.code === 'HANDOFF_CANCELLED',
+  );
+  const requestActor =
+    latestHandoff?.kind.code === 'HANDOFF_REQUESTED' &&
+    latestHandoff.occurredAt === handoffRequestedAt &&
+    latestHandoff.reason?.code === handoffReason?.code
+      ? latestHandoff.actorType.name
+      : '기록 없음';
   const fields = [
     ['상태', conversation.status.name],
     [
@@ -360,11 +370,13 @@ function ConversationOverview({
     ],
     ['고객 구분', conversation.customerType.name],
     ['상담 언어', conversation.locale.name],
-    ['이관 사유', conversation.handoffReason?.name ?? '—'],
-    [
-      '이관 요청 시각',
-      conversation.handoffRequestedAt ? formatDateTime(conversation.handoffRequestedAt) : '—',
-    ],
+    ...(handoffReason && handoffRequestedAt
+      ? [
+          ['이관 사유', handoffReason.name],
+          ['이관 요청 주체', requestActor],
+          ['이관 요청 시각', formatDateTime(handoffRequestedAt)],
+        ]
+      : [['이관 요청', '현재 이관 요청이 없습니다.']]),
   ];
 
   return (
