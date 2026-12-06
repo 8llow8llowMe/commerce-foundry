@@ -9,6 +9,7 @@ import {
   FONT_KEYS,
   loadThemePreview,
   publishThemeDraft,
+  restoreThemeDraft,
   sameThemeTokens,
   saveThemeDraft,
   themeContrastWarnings,
@@ -20,8 +21,10 @@ import {
   type FontKey,
   type ThemePalette,
   type ThemePreviewDetail,
+  type ThemeRestorationTarget,
   type ThemeTokens,
 } from '@/lib/store-theme/preview';
+import { StoreThemeHistory } from './StoreThemeHistory';
 import { StoreThemeSample } from './StoreThemeSample';
 
 const DEVICE_LABELS = {
@@ -117,15 +120,19 @@ function ContrastNotice({ palette }: { palette: ThemePalette }) {
 }
 
 type ReloadContext = {
-  action: 'save' | 'publish';
+  action: 'save' | 'publish' | 'restore';
   reason: 'conflict' | 'unknownOutcome';
 };
+type Confirmation =
+  | { kind: 'publication'; detail: ThemePreviewDetail }
+  | { kind: 'restoration'; detail: ThemePreviewDetail; target: ThemeRestorationTarget };
 type WriteFeedback =
   | { kind: 'saved' }
   | { kind: 'published' | 'unchanged' }
+  | { kind: 'restored'; revision: number }
   | ({ kind: 'updated' } & ReloadContext)
   | ({ kind: 'reload'; message: string } & ReloadContext)
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; action: ReloadContext['action']; message: string };
 
 const RELOAD_NOTICES = {
   save: {
@@ -135,6 +142,10 @@ const RELOAD_NOTICES = {
   publish: {
     conflict: '게시할 초안 상태가 변경되었습니다.',
     unknownOutcome: '테마 게시 결과를 확인하지 못했습니다.',
+  },
+  restore: {
+    conflict: '복원할 초안 상태가 변경되었습니다.',
+    unknownOutcome: '초안 복원 결과를 확인하지 못했습니다.',
   },
 };
 
@@ -156,11 +167,12 @@ function PreviewControls({
   const [device, setDevice] = useState<PreviewDevice>('mobile');
   const [feedback, setFeedback] = useState<WriteFeedback | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirmation, setConfirmation] = useState<ThemePreviewDetail | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [confirmedPublication, setConfirmedPublication] = useState<ThemePreviewDetail | null>(null);
   const confirmationId = useId();
   const activeRequest = useRef<AbortController | null>(null);
   const publicationPanel = useRef<HTMLElement>(null);
+  const historyPanel = useRef<HTMLElement>(null);
 
   useEffect(() => () => activeRequest.current?.abort(), []);
 
@@ -195,7 +207,15 @@ function PreviewControls({
     canSaveDraft && !needsReload && !alreadyPublished
       ? themePublicationTarget(detail, tokens)
       : null;
-  const awaitingConfirmation = publication !== null && confirmation === detail;
+  const awaitingConfirmation =
+    publication !== null && confirmation?.kind === 'publication' && confirmation.detail === detail;
+  const restoration =
+    !needsReload && confirmation?.kind === 'restoration' && confirmation.detail === detail
+      ? confirmation.target
+      : null;
+  const restoreFeedback =
+    feedback?.kind === 'restored' ||
+    (feedback && 'action' in feedback && feedback.action === 'restore');
 
   useEffect(() => {
     if (awaitingConfirmation) {
@@ -214,7 +234,7 @@ function PreviewControls({
 
   function previewLatestDraft() {
     if (activeRequest.current || !detail.draft) return;
-    publicationPanel.current?.focus();
+    (restoreFeedback ? historyPanel : publicationPanel).current?.focus();
     setSelectionDetail(detail);
     setColorId(null);
     setFonts({});
@@ -239,9 +259,9 @@ function PreviewControls({
     if (signal.aborted) return;
     if (
       result.kind === 'ready' &&
-      (action === 'publish'
-        ? themePublicationStateKnown(result.detail)
-        : themeDraftVersion(result.detail) !== undefined)
+      (action === 'save'
+        ? themeDraftVersion(result.detail) !== undefined
+        : themePublicationStateKnown(result.detail))
     ) {
       setDetail(result.detail);
       setFeedback({ kind: 'updated', action, reason });
@@ -279,7 +299,7 @@ function PreviewControls({
           message: '최신 초안을 불러와 현재 선택과 비교해 주세요.',
         });
       } else if (result.kind === 'error') {
-        setFeedback({ kind: 'error', message: result.message });
+        setFeedback({ kind: 'error', action: 'save', message: result.message });
       }
     });
   }
@@ -306,7 +326,7 @@ function PreviewControls({
           message: '최신 초안과 게시 번호를 다시 불러와 확인해 주세요.',
         });
       } else if (result.kind === 'error') {
-        setFeedback({ kind: 'error', message: result.message });
+        setFeedback({ kind: 'error', action: 'publish', message: result.message });
       }
     });
   }
@@ -318,9 +338,112 @@ function PreviewControls({
       ?.focus();
   }
 
+  function selectRestoration(target: ThemeRestorationTarget | null) {
+    if (activeRequest.current) return;
+    if (!target) {
+      setConfirmation((current) => (current?.kind === 'restoration' ? null : current));
+    } else if (!needsReload && !target.matchesDraft) {
+      setConfirmation({ kind: 'restoration', detail, target });
+    }
+  }
+
+  function confirmRestoration() {
+    if (!restoration || restoration.matchesDraft) return;
+    void runThemeAction(async (signal) => {
+      historyPanel.current?.focus();
+      setConfirmation(null);
+      setFeedback(null);
+      const result = await restoreThemeDraft(restoration, signal);
+      if (signal.aborted) return;
+      if (result.kind === 'restored') {
+        setDetail(result.detail);
+        setSelectionDetail(result.detail);
+        setColorId(null);
+        setFonts({});
+        setFeedback({ kind: 'restored', revision: restoration.revision });
+      } else if (result.kind === 'conflict') {
+        await loadLatestDraft({ action: 'restore', reason: 'conflict' }, signal);
+      } else if (result.kind === 'unknownOutcome') {
+        setFeedback({
+          kind: 'reload',
+          action: 'restore',
+          reason: 'unknownOutcome',
+          message: '최신 초안과 게시 번호를 다시 불러와 확인해 주세요.',
+        });
+      } else if (result.kind === 'error') {
+        setFeedback({ kind: 'error', action: 'restore', message: result.message });
+      }
+    });
+  }
+
+  const writeFeedback = (
+    <>
+      {feedback?.kind === 'saved' && (
+        <p role="status" className="text-sm text-muted-fg">
+          초안을 저장했습니다.
+        </p>
+      )}
+      {feedback?.kind === 'updated' && (
+        <div role="status" className="text-sm text-muted-fg">
+          <p>{RELOAD_NOTICES[feedback.action][feedback.reason]} 최신 상태를 불러왔습니다.</p>
+          <p>
+            {detail.draft === null
+              ? '서버에 저장된 초안이 없습니다.'
+              : currentDraftMatches
+                ? '현재 선택과 최신 초안이 같습니다.'
+                : feedback.action === 'save'
+                  ? '현재 선택과 최신 초안이 다릅니다. 확인 후 필요하면 다시 저장해 주세요.'
+                  : '현재 선택과 최신 초안이 다릅니다. 최신 초안으로 미리보기를 바꿔 확인해 주세요.'}
+          </p>
+        </div>
+      )}
+      {feedback?.kind === 'published' && (
+        <p role="status" className="text-sm text-muted-fg">
+          테마를 게시했습니다.
+        </p>
+      )}
+      {feedback?.kind === 'unchanged' && (
+        <p role="status" className="text-sm text-muted-fg">
+          저장된 초안이 현재 게시본과 같아 게시 상태가 유지되었습니다.
+        </p>
+      )}
+      {feedback?.kind === 'restored' && (
+        <p role="status" className="text-sm text-muted-fg">
+          게시 번호 {feedback.revision}의 테마를 초안으로 복원했습니다.
+        </p>
+      )}
+      {feedback?.kind === 'error' && (
+        <p role="alert" className="text-sm text-danger">
+          {feedback.message}
+        </p>
+      )}
+      {feedback?.kind === 'reload' && (
+        <>
+          <p role="alert" className="text-sm text-danger">
+            {RELOAD_NOTICES[feedback.action][feedback.reason]} {feedback.message}
+          </p>
+          <Button
+            variant="secondary"
+            className="justify-self-start"
+            disabled={busy}
+            onClick={() =>
+              void runThemeAction((signal) => {
+                if (feedback.action === 'publish') publicationPanel.current?.focus();
+                if (feedback.action === 'restore') historyPanel.current?.focus();
+                return loadLatestDraft(feedback, signal);
+              })
+            }
+          >
+            최신 초안 다시 불러오기
+          </Button>
+        </>
+      )}
+    </>
+  );
+
   return (
     <>
-      {needsReload && feedback.action === 'publish' && (
+      {needsReload && feedback.action !== 'save' && (
         <p className="text-sm text-muted-fg">
           아래 버전과 게시 번호는 마지막으로 확인한 상태입니다.
         </p>
@@ -417,61 +540,7 @@ function PreviewControls({
                     저장할 수 있는 색상과 글꼴을 다시 선택해 주세요.
                   </p>
                 )}
-                {feedback?.kind === 'saved' && (
-                  <p role="status" className="text-sm text-muted-fg">
-                    초안을 저장했습니다.
-                  </p>
-                )}
-                {feedback?.kind === 'updated' && (
-                  <div role="status" className="text-sm text-muted-fg">
-                    <p>
-                      {RELOAD_NOTICES[feedback.action][feedback.reason]} 최신 상태를 불러왔습니다.
-                    </p>
-                    <p>
-                      {detail.draft === null
-                        ? '서버에 저장된 초안이 없습니다.'
-                        : currentDraftMatches
-                          ? '현재 선택과 최신 초안이 같습니다.'
-                          : feedback.action === 'save'
-                            ? '현재 선택과 최신 초안이 다릅니다. 확인 후 필요하면 다시 저장해 주세요.'
-                            : '현재 선택과 최신 초안이 다릅니다. 최신 초안으로 미리보기를 바꿔 확인해 주세요.'}
-                    </p>
-                  </div>
-                )}
-                {feedback?.kind === 'published' && (
-                  <p role="status" className="text-sm text-muted-fg">
-                    테마를 게시했습니다.
-                  </p>
-                )}
-                {feedback?.kind === 'unchanged' && (
-                  <p role="status" className="text-sm text-muted-fg">
-                    저장된 초안이 현재 게시본과 같아 게시 상태가 유지되었습니다.
-                  </p>
-                )}
-                {feedback?.kind === 'error' && (
-                  <p role="alert" className="text-sm text-danger">
-                    {feedback.message}
-                  </p>
-                )}
-                {feedback?.kind === 'reload' && (
-                  <>
-                    <p role="alert" className="text-sm text-danger">
-                      {RELOAD_NOTICES[feedback.action][feedback.reason]} {feedback.message}
-                    </p>
-                    <Button
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() =>
-                        void runThemeAction((signal) => {
-                          if (feedback.action === 'publish') publicationPanel.current?.focus();
-                          return loadLatestDraft(feedback, signal);
-                        })
-                      }
-                    >
-                      최신 초안 다시 불러오기
-                    </Button>
-                  </>
-                )}
+                {!restoreFeedback && writeFeedback}
               </div>
             )}
             {canSaveDraft && (
@@ -501,7 +570,9 @@ function PreviewControls({
                   aria-expanded={awaitingConfirmation}
                   aria-controls={awaitingConfirmation ? confirmationId : undefined}
                   onClick={() => {
-                    if (publication && !activeRequest.current) setConfirmation(detail);
+                    if (publication && !activeRequest.current) {
+                      setConfirmation({ kind: 'publication', detail });
+                    }
                   }}
                 >
                   테마 게시
@@ -556,6 +627,25 @@ function PreviewControls({
         <p role="status" className="text-sm text-muted-fg">
           미리 볼 수 있는 색상 프리셋이 없습니다.
         </p>
+      )}
+      {canSaveDraft && (
+        <StoreThemeHistory
+          panel={historyPanel}
+          detail={detail}
+          busy={busy}
+          needsReload={needsReload}
+          confirmation={restoration}
+          replacesSelection={
+            !!restoration &&
+            !!tokens &&
+            !currentDraftMatches &&
+            !sameThemeTokens(tokens, restoration.tokens)
+          }
+          onSelect={selectRestoration}
+          onConfirm={confirmRestoration}
+        >
+          {restoreFeedback && writeFeedback}
+        </StoreThemeHistory>
       )}
     </>
   );
