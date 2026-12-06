@@ -1,6 +1,21 @@
 # Codex Cloud 실행 PoC
 
-Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검증 [#1008](https://github.com/8llow8llowMe/commerce-foundry/issues/1008). 실측일 2026-12-03~04 KST.
+Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검증 [#1008](https://github.com/8llow8llowMe/commerce-foundry/issues/1008). 최초 실측일은 2026-12-03~04 KST이며 아래에 후속 실측을 함께 기록한다.
+
+## 설치 버전별 확인 방법
+
+설치한 실행 파일에서 `codex --version`, `codex --help`, `codex resume --help`를 확인한다. 기본 도움말의 `--cloud`·`--env`와 재개 도움말의 `--cloud`는 대화형 Cloud 실행 표면을 확인하는 근거다. 도움말과 로그인 상태 조회는 실제 환경 선택이나 인증된 Cloud 실행 성공의 근거로 사용하지 않는다. [대화형 Cloud 지원 변경](https://github.com/openai/codex/pull/65063)
+
+대화형 배정은 [운영 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)를 따른다. `/status`의 세션 UUID는 `resume --cloud`에 사용한다. 검토할 결과 diff는 해당 대화에서 회수해 배정 기준 SHA와 대조한다. [검토한 Cloud 결과 가져오기](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)
+
+`codex cloud` 하위 명령과 `codex apply`는 구형 Task 표면이다. 이 표면의 도움말 검사 스크립트 `scripts/codex_cloud_cli.py`는 구형 CLI 기록을 확인할 때 사용한다. 현재 대화형 CLI에서 이 명령을 지원하는지는 설치 버전에 따라 다르다. [구형 Cloud 명령 제거 변경](https://github.com/openai/codex/pull/65173)
+
+| 검증한 실행 파일 | 대화형 도움말 | 구형 명령 도움말 |
+| --- | --- | --- |
+| Windows [정식 0.174.0](https://github.com/openai/codex/releases/tag/rust-v0.174.0) | 시작의 `--cloud`·`--env`, 재개의 `--cloud`를 확인했다. | `codex cloud --help`의 `exec`, `list`, `status`, `diff`, `apply`와 `codex apply --help`의 `TASK_ID`를 확인했다. |
+| WSL2 Linux [0.175.0-alpha.28](https://github.com/openai/codex/releases/tag/rust-v0.175.0-alpha.28) | 임시 실행 파일에서 공식 배포본 SHA-256을 대조했다. 시작의 `--cloud`·`--env`와 재개의 `--cloud`를 확인했다. | `codex cloud --help`와 `codex apply --help`가 각각 알 수 없는 하위 명령으로 종료됐다. 두 종료 코드는 2였다. |
+
+알파 실행 파일은 버전과 도움말만 검증했다. WSL2 정식 0.174.0의 실제 Cloud 시작에서는 자격 증명 만료를 관측했다. Windows 대화형 실행에서는 원격 작업 도중 로컬 CLI를 종료한 뒤 같은 세션에서 작업 완료를 확인했고, 회수한 결과를 격리 워크트리에 적용했다. 계정의 수치 한도는 확인되지 않았다. [원격 작업 지속 검증](https://github.com/8llow8llowMe/commerce-foundry/issues/1014) · [결과 회수·적용 검증](https://github.com/8llow8llowMe/commerce-foundry/pull/1123)
 
 ## 초기 실측 결과
 
@@ -25,7 +40,7 @@ Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검
 
 ## 읽기 전용 재현
 
-Windows PowerShell에서 아래 명령을 실행한다. 로그에 작업 제목·프롬프트·계정 정보가 포함될 수 있으므로 공개 이슈에는 버전·출구 상태·스키마 키 등 필요한 결과만 기록한다.
+아래 목록은 구형 Task 명령이 제공된 0.173.0·0.174.0의 실측 재현용이다. 현재 배정 전 점검에는 [설치 버전별 확인 방법](#설치-버전별-확인-방법)을 사용한다. 로그에 작업 제목·프롬프트·계정 정보가 포함될 수 있으므로 공개 이슈에는 버전·종료 상태·스키마 키 등 필요한 결과만 기록한다.
 
 ```powershell
 codex --version
@@ -64,6 +79,8 @@ codex app-server --help
 Codex CLI 0.174.0의 대화형 Cloud 세션 한 개에서 `feature/infra/1016-cloud-result-import`와 기준 SHA `1d6237f90eaf9a0a3eb40e941e315856f0cb1038`를 대조했다. Cloud의 `git diff --check`가 통과했고, `docs/codex-cloud-poc.md` 한 줄 변경의 diff는 SHA-256 `e0be2986e36e9826f38c8bc3fb459b38868b2f44c83332f358e3002073f6f465`와 일치했다. 세션의 관측 UUID를 성공 기록에 연결하고, 깨끗한 detached 워크트리에서 가져오기 명령이 `APPLIED`와 재실행 시 `ALREADY_PRESENT`를 반환함을 확인했다. 실제 대상의 HEAD, 소유 경로, 장부 해시를 대조했다. 시험 종료 후 합성 결과를 역적용해 해당 워크트리를 clean 상태로 돌렸다.
 
 ## 기존 Cloud Task CLI의 합성 변경 검증 절차
+
+아래는 구형 Task 표면을 확인하기 위한 PoC 계획 기록이다. 승인된 대화형 Cloud 작업의 운영에는 [Cloud 배정 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)와 [결과 가져오기](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)를 사용한다.
 
 1. 공식 Cloud UI에서 `8llow8llowMe/commerce-foundry`를 연결한 환경을 확인한다. 환경이 없으면 해당 작업공간에서 환경 생성·게시 또는 GitHub 연결 권한을 가진 사람이 승인한다. PoC에는 저장소의 공개 소스와 합성 파일만 사용하며 운영 VAULT, 실계정 자격증명, 사내 네트워크는 사용하지 않는다.
 2. 원격에 있는 PoC 기준 브랜치와 기대 시작 SHA를 기록한다. CLI 도움말에서 `--branch`를 확인한 버전에서 `codex cloud exec --env $environmentId --branch $branch $prompt`를 1회 실행한다. 프롬프트에는 아래 시험을 지정하고 PR·push는 감독에게 남긴다.
