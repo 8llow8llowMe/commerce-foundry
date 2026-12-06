@@ -11,7 +11,7 @@ import unittest
 from uuid import uuid4
 
 from codex_cloud_task_state import CloudTaskLedger
-from codex_team import Team
+from codex_team import STATES, Team
 
 
 BASE = "a" * 40
@@ -148,6 +148,58 @@ class CloudTaskLedgerTests(unittest.TestCase):
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     self.assertCountEqual([True, False], pool.map(reserve, range(2)))
+
+    def test_local_issue_and_slot_block_cloud_until_local_ack_completion(self):
+        assignment = ("supervisor", self.supervisor, "S1", "기존 작업", "42/restoration")
+        mid, created = self.team.enqueue(*assignment, event_key="local-42")
+        self.assertTrue(created)
+        ledger = self.ledger()
+        for issue, slot in ((42, "S2"), (43, "S1")):
+            with self.assertRaisesRegex(ValueError, "미완료 Local 배정"):
+                ledger.reserve("cloud", issue, slot, BASE)
+        self.assertEqual([], ledger.list())
+        for state in STATES:
+            self.team.ack("S1", self.worker, mid, state)
+        self.assertEqual("RESERVED", ledger.reserve("cloud", 42, "S1", BASE)["state"])
+        self.assertEqual((mid, False), self.team.enqueue(*assignment, event_key="local-42"))
+
+    def test_unknown_cloud_blocks_local_issue_and_slot_but_allows_other_messages(self):
+        self.team.join("S2", str(uuid4()), self.directory)
+        ledger = self.ledger()
+        ledger.reserve("cloud", 42, "S1", BASE)
+        ledger.observe("cloud", "UNKNOWN")
+        with closing(Team(self.db_path)) as reopened:
+            for task_key in ("", " \t"):
+                with self.assertRaisesRegex(ValueError, "배정 작업 키가 비어"):
+                    reopened.send("supervisor", self.supervisor, "S1", "빈 키 배정", task_key)
+            for task_key, slot in (("#42", "S2"), ("42/rollback", "S2"), ("opaque-key", "S1")):
+                with self.assertRaisesRegex(ValueError, "활성 Cloud 배정"):
+                    reopened.send("supervisor", self.supervisor, slot, "새 작업", task_key)
+            reopened.send("supervisor", self.supervisor, "S1", "배정 없는 일반 메시지")
+            reopened.send("supervisor", self.supervisor, "S2", "별개 이슈", "#43")
+            CloudTaskLedger(reopened, self.supervisor).release_unsubmitted("cloud", "원격 미생성 확인")
+            reopened.send("supervisor", self.supervisor, "S1", "확인 후 전환", "#42")
+
+    def test_local_and_cloud_racing_for_one_issue_have_one_winner(self):
+        barrier = Barrier(2)
+        self.ledger()
+
+        def assign(backend):
+            with closing(Team(self.db_path)) as connection:
+                ledger = CloudTaskLedger(connection, self.supervisor) if backend == "cloud" else None
+                barrier.wait(timeout=10)
+                try:
+                    if ledger:
+                        ledger.reserve("race", 42, "S2", BASE)
+                    else:
+                        connection.send("supervisor", self.supervisor, "S1", "경합", "#42/recovery")
+                except ValueError as exc:
+                    self.assertRegex(str(exc), "미완료 Local 배정|활성 Cloud 배정")
+                    return False
+                return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual([True, False], pool.map(assign, ("local", "cloud")))
 
     def test_existing_inbox_survives_supervisor_takeover(self):
         message, _ = self.team.enqueue("supervisor", self.supervisor, "S1", "작업 인계")
