@@ -4,12 +4,19 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RouteGate } from '@/components/RouteGate';
+import { StoreThemePreview } from '@/components/store/StoreThemePreview';
 import { StoreThemeSample } from '@/components/store/StoreThemeSample';
 import { permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
-import { themeContrastWarnings, type ThemeTokens } from '@/lib/store-theme/preview';
+import { themeDraftSaveAccess } from '@/lib/store-theme/draft-access';
+import {
+  themeContrastWarnings,
+  themeDraftRequest,
+  type ThemeTokens,
+} from '@/lib/store-theme/preview';
 import StoreThemePreviewPage from './page';
 
-const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
+const { cookies, replace } = vi.hoisted(() => ({ cookies: vi.fn(), replace: vi.fn() }));
+vi.mock('next/headers', () => ({ cookies }));
 vi.mock('next/navigation', () => ({
   usePathname: () => window.location.pathname,
   useRouter: () => ({ replace }),
@@ -80,6 +87,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverStub);
   fetchTheme.mockReset();
   replace.mockReset();
+  cookies.mockReset();
   window.history.replaceState(null, '', ROUTE);
   container = document.createElement('div');
   document.body.append(container);
@@ -92,17 +100,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const render = (role: OperatorRole | null) =>
-  act(async () => {
+function setCookieRole(role: unknown) {
+  const token = role === null ? undefined : `header.${btoa(JSON.stringify({ role }))}.signature`;
+  const get = vi.fn(() => (token === undefined ? undefined : { value: token }));
+  cookies.mockResolvedValue({ get });
+  return get;
+}
+
+async function render(role: OperatorRole | null, draftSaveEnabled = false) {
+  setCookieRole(role);
+  const page = draftSaveEnabled ? (
+    <StoreThemePreview canSaveDraft={await themeDraftSaveAccess(true)} />
+  ) : (
+    await StoreThemePreviewPage()
+  );
+  await act(async () => {
     root.render(
       <RouteGate permissions={permissionsOf(role)} role={role}>
-        <StoreThemePreviewPage />
+        {page}
       </RouteGate>,
     );
   });
+}
 
 const text = () => container.textContent ?? '';
 const frame = () => container.querySelector('iframe');
+const methods = () => fetchTheme.mock.calls.map(([, request]) => request?.method);
+const failure = (status: number, code: string, message: string) =>
+  Response.json(errorEnvelope(code, message), { status });
 const revision = (label: string) =>
   [...container.querySelectorAll('dt')].find((term) => term.textContent === label)
     ?.nextElementSibling?.textContent;
@@ -252,6 +277,364 @@ describe('스토어 테마 미리보기 주소', () => {
       root.render(<StoreThemeSample tokens={unsafe} device="mobile" label="모바일" />),
     );
     expect(frame()).toBeNull();
+  });
+});
+
+async function selectFont(key: number, id: string) {
+  const select = container.querySelectorAll('select')[key];
+  if (!select) throw new Error('글꼴 선택 목록이 없습니다.');
+  await act(async () => {
+    select.value = id;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+describe('테마 초안 저장 게이트와 권한', () => {
+  it('기본 페이지는 ADMIN과 쿼리 파라미터가 있어도 조회만 한다', async () => {
+    window.history.replaceState(null, '', `${ROUTE}?themeDraftSaveEnabled=true`);
+    fetchTheme.mockResolvedValueOnce(success(EMPTY));
+    await render('ADMIN');
+
+    expect(cookies).not.toHaveBeenCalled();
+    expect(text()).toContain('선택은 이 화면에서만 적용됩니다.');
+    expect(text()).not.toContain('초안 저장');
+    await act(async () => button('네이비').click());
+    await selectFont(0, 'arial');
+    expect(methods()).toEqual(['GET']);
+  });
+
+  it.each([
+    ['ADMIN', true],
+    ['OWNER', true],
+    ['MANAGER', false],
+    ['STAFF', false],
+    ['CUSTOMER', false],
+    [['OWNER'], false],
+    [null, false],
+  ])(
+    '활성화 시 서버 인증 쿠키의 %j 역할만으로 저장 버튼 권한을 판정한다',
+    async (role, allowed) => {
+      const get = setCookieRole(role);
+      await expect(themeDraftSaveAccess(true)).resolves.toBe(allowed);
+      expect(get).toHaveBeenCalledExactlyOnceWith('cf_admin_at');
+    },
+  );
+
+  it.each(['MANAGER', 'STAFF'] as const)('활성화 시 %s의 주소 직접 접근도 막힌다', async (role) => {
+    await render(role, true);
+    expect(text()).toContain('권한이 없습니다');
+    expect(text()).not.toContain('초안 저장');
+    expect(methods()).toEqual([]);
+  });
+
+  it('역할을 읽을 수 없고 조회 응답이 성공해도 저장 버튼을 숨긴다', async () => {
+    fetchTheme.mockResolvedValueOnce(success(EMPTY));
+    await render(null, true);
+    expect(frame()).not.toBeNull();
+    expect(text()).not.toContain('초안 저장');
+    expect(methods()).toEqual(['GET']);
+  });
+});
+
+describe('테마 초안 저장', () => {
+  it('초안이 처음이면 null과 검증된 색상·선택한 글꼴 ID를 보내며 새 버전을 적용한다', async () => {
+    fetchTheme
+      .mockResolvedValueOnce(success(EMPTY))
+      .mockResolvedValueOnce(
+        success({
+          ...EMPTY,
+          version: 0,
+          draft: { ...NAVY, '--cf-font-sans': 'Arial, sans-serif' },
+        }),
+      )
+      .mockResolvedValueOnce(success({ ...EMPTY, version: 1, draft: NAVY }));
+    await render('OWNER', true);
+    await act(async () => button('네이비').click());
+    await selectFont(0, 'arial');
+    await act(async () => button('초안 저장').click());
+
+    expect(fetchTheme).toHaveBeenNthCalledWith(
+      2,
+      API,
+      expect.objectContaining({
+        method: 'PUT',
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          expectedVersion: null,
+          colors: NAVY,
+          fontPresets: { '--cf-font-sans': 'arial' },
+        }),
+      }),
+    );
+    expect(text()).toContain('초안을 저장했습니다.');
+    expect(revision('초안 버전')).toBe('0');
+    expect(frame()?.srcdoc).toContain('--cf-font-sans:Arial, sans-serif;');
+    expect(button('저장된 초안').getAttribute('aria-pressed')).toBe('true');
+
+    await selectFont(0, 'default');
+    await act(async () => button('초안 저장').click());
+    expect(fetchTheme).toHaveBeenNthCalledWith(
+      3,
+      API,
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ expectedVersion: 0, colors: NAVY }),
+      }),
+    );
+    expect(revision('초안 버전')).toBe('1');
+    expect(frame()?.srcdoc).not.toContain('--cf-font-sans:Arial, sans-serif;');
+    expect(methods()).toEqual(['GET', 'PUT', 'PUT']);
+  });
+
+  it('응답 대기에 연속으로 저장을 눌러도 PUT은 한 번만 보낸다', async () => {
+    let resolveSave: (response: Response) => void = () => {};
+    fetchTheme.mockResolvedValueOnce(success(EMPTY)).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    await render('ADMIN', true);
+    await act(async () => {
+      const save = button('초안 저장');
+      save.click();
+      save.click();
+    });
+    expect(button('초안 저장').disabled).toBe(true);
+    expect(methods()).toEqual(['GET', 'PUT']);
+    await act(async () => resolveSave(success({ ...EMPTY, version: 0, draft: NEUTRAL })));
+    expect(button('초안 저장').disabled).toBe(false);
+  });
+
+  it.each([
+    { ...EMPTY, version: undefined },
+    { ...EMPTY, draft: NEUTRAL },
+    { ...EMPTY, version: 0 },
+  ])('서버의 초안 버전을 확인할 수 없으면 저장을 막는다 (%#)', async (payload) => {
+    fetchTheme.mockResolvedValueOnce(success(payload));
+    await render('ADMIN', true);
+    expect(text()).toContain('초안 버전을 확인할 수 없습니다.');
+    expect(button('초안 저장').disabled).toBe(true);
+    await act(async () => button('초안 저장').click());
+    expect(methods()).toEqual(['GET']);
+  });
+
+  it('4.50으로 반올림되는 미달 조합도 저장을 막는다', async () => {
+    fetchTheme.mockResolvedValueOnce(
+      success({
+        ...EMPTY,
+        version: 0,
+        draft: { ...NEUTRAL, '--cf-color-danger': '#77767C' },
+      }),
+    );
+    await render('ADMIN', true);
+    expect(text()).toContain('경고 글자 / 기본 배경 4.49:1');
+    expect(button('초안 저장').disabled).toBe(true);
+    await act(async () => button('초안 저장').click());
+    expect(methods()).toEqual(['GET']);
+    await act(async () => button('중립').click());
+    expect(button('초안 저장').disabled).toBe(false);
+  });
+
+  it('현재 카탈로그에 없는 저장 글꼴은 삭제하지 않고 명시적으로 선택할 때까지 막는다', async () => {
+    fetchTheme.mockResolvedValueOnce(
+      success({
+        ...EMPTY,
+        version: 0,
+        draft: { ...NEUTRAL, '--cf-font-sans': 'Arial, sans-serif' },
+        fontPresets: { ...PRESETS.fontPresets, '--cf-font-sans': {} },
+      }),
+    );
+    await render('ADMIN', true);
+    expect(text()).toContain('저장할 수 있는 색상과 글꼴을 다시 선택해 주세요.');
+    expect(button('초안 저장').disabled).toBe(true);
+    expect(frame()?.srcdoc).toContain('--cf-font-sans:Arial, sans-serif;');
+    expect(methods()).toEqual(['GET']);
+    await selectFont(0, 'default');
+    expect(button('초안 저장').disabled).toBe(false);
+  });
+
+  it('409 뒤에는 최신 버전을 표시하고 기존 팔레트와 물려받은 글꼴을 그대로 보존한다', async () => {
+    const previousDraft = {
+      ...NEUTRAL,
+      '--cf-color-border': '#dddddd',
+      '--cf-font-display': 'Georgia, serif',
+    };
+    const latest = {
+      ...EMPTY,
+      version: 3,
+      publishedRevision: 2,
+      draft: { ...NAVY, '--cf-font-display': 'system-ui, sans-serif' },
+    };
+    fetchTheme
+      .mockResolvedValueOnce(success({ ...EMPTY, version: 0, draft: previousDraft }))
+      .mockResolvedValueOnce(failure(409, 'OTHER_CONFLICT', '충돌'))
+      .mockResolvedValueOnce(success(latest))
+      .mockResolvedValueOnce(
+        success({
+          ...latest,
+          version: 4,
+          draft: { ...previousDraft, '--cf-font-sans': 'Arial, sans-serif' },
+        }),
+      );
+    await render('ADMIN', true);
+    await selectFont(0, 'arial');
+    const selection = frame()?.srcdoc;
+    await act(async () => button('초안 저장').click());
+
+    expect(text()).toContain('초안 버전이 달라졌습니다.');
+    expect(text()).toContain('현재 선택과 최신 초안이 다릅니다.');
+    expect(revision('초안 버전')).toBe('3');
+    expect(revision('게시 번호')).toBe('2');
+    expect(button('이전 초안').getAttribute('aria-pressed')).toBe('true');
+    expect(frame()?.srcdoc).toBe(selection);
+    expect(methods()).toEqual(['GET', 'PUT', 'GET']);
+
+    await act(async () => button('초안 저장').click());
+    expect(methods()).toEqual(['GET', 'PUT', 'GET', 'PUT']);
+    const [, request] = fetchTheme.mock.calls[3] ?? [];
+    expect(JSON.parse(String(request?.body))).toEqual({
+      expectedVersion: 3,
+      colors: { ...NEUTRAL, '--cf-color-border': '#dddddd' },
+      fontPresets: { '--cf-font-sans': 'arial', '--cf-font-display': 'georgia' },
+    });
+    expect(revision('초안 버전')).toBe('4');
+  });
+
+  it('충돌 뒤 조회 실패와 불명확한 버전은 저장을 막고 정상 재조회 뒤에만 풀린다', async () => {
+    fetchTheme
+      .mockResolvedValueOnce(success(EMPTY))
+      .mockResolvedValueOnce(failure(400, 'STORE_THEME_001', '버전 충돌'))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(success({ ...EMPTY, version: undefined }))
+      .mockResolvedValueOnce(success({ ...EMPTY, version: 0 }))
+      .mockResolvedValueOnce(success({ ...EMPTY, version: 0, draft: NEUTRAL }));
+    await render('OWNER', true);
+    await act(async () => button('네이비').click());
+    const selection = frame()?.srcdoc;
+    await act(async () => button('초안 저장').click());
+
+    expect(text()).toContain('최신 초안을 불러오지 못했습니다.');
+    expect(button('초안 저장').disabled).toBe(true);
+    expect(revision('초안 버전')).toBe('미등록');
+    expect(frame()?.srcdoc).toBe(selection);
+    await act(async () => button('초안 저장').click());
+    expect(methods()).toEqual(['GET', 'PUT', 'GET']);
+
+    await act(async () => button('최신 초안 다시 불러오기').click());
+    expect(button('초안 저장').disabled).toBe(true);
+    await act(async () => button('최신 초안 다시 불러오기').click());
+    expect(button('초안 저장').disabled).toBe(true);
+    await act(async () => button('최신 초안 다시 불러오기').click());
+    expect(button('초안 저장').disabled).toBe(false);
+    expect(revision('초안 버전')).toBe('0');
+    expect(frame()?.srcdoc).toBe(selection);
+    expect(methods()).toEqual(['GET', 'PUT', 'GET', 'GET', 'GET', 'GET']);
+  });
+
+  it.each([
+    [400, 'STORE_THEME_002', '기준을 충족하는 색상을 선택해 주세요.'],
+    [401, 'AUTH', '로그인이 만료되어 저장하지 못했습니다.'],
+    [403, 'AUTH', '이 기능을 사용할 권한이 없습니다.'],
+  ] as const)(
+    '%s 저장 오류 뒤 선택을 지키고 서버에 다시 요청하지 않는다',
+    async (status, code, notice) => {
+      fetchTheme
+        .mockResolvedValueOnce(success(EMPTY))
+        .mockResolvedValueOnce(failure(status, code, notice));
+      await render('ADMIN', true);
+      await act(async () => button('네이비').click());
+      const selection = frame()?.srcdoc;
+      await act(async () => button('초안 저장').click());
+      expect(text()).toContain(notice);
+      expect(text()).not.toContain('초안을 저장했습니다.');
+      expect(frame()?.srcdoc).toBe(selection);
+      expect(methods()).toEqual(['GET', 'PUT']);
+      expect(replace).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['게이트웨이 오류', () => Promise.resolve(failure(502, 'GATEWAY', '응답 없음'))],
+    ['유실된 응답', () => Promise.reject(new TypeError('offline'))],
+    ['버전이 없는 성공 응답', () => Promise.resolve(success({ ...EMPTY, draft: NEUTRAL }))],
+  ] as const)('%s 뒤 저장 결과를 확인할 때까지 PUT을 막는다', async (_, lostResponse) => {
+    fetchTheme
+      .mockResolvedValueOnce(success(EMPTY))
+      .mockImplementationOnce(lostResponse)
+      .mockResolvedValueOnce(success({ ...EMPTY, version: 0, draft: NEUTRAL }));
+    await render('ADMIN', true);
+    await act(async () => button('네이비').click());
+    const selection = frame()?.srcdoc;
+    await act(async () => button('초안 저장').click());
+
+    expect(text()).toContain('초안 저장 결과를 확인하지 못했습니다.');
+    expect(button('초안 저장').disabled).toBe(true);
+    expect(frame()?.srcdoc).toBe(selection);
+    expect(methods()).toEqual(['GET', 'PUT']);
+    await act(async () => button('최신 초안 다시 불러오기').click());
+    expect(revision('초안 버전')).toBe('0');
+    expect(frame()?.srcdoc).toBe(selection);
+    expect(methods()).toEqual(['GET', 'PUT', 'GET']);
+  });
+
+  it('응답 유실 뒤 최신 초안과 선택의 일치를 보여 주되 저장 성공으로 단정하지 않는다', async () => {
+    fetchTheme
+      .mockResolvedValueOnce(success(EMPTY))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(success({ ...EMPTY, version: 0, draft: NAVY }));
+    await render('ADMIN', true);
+    await act(async () => button('네이비').click());
+    const selection = frame()?.srcdoc;
+    await act(async () => button('초안 저장').click());
+    await act(async () => button('최신 초안 다시 불러오기').click());
+
+    expect(text()).toContain('현재 선택과 최신 초안이 같습니다.');
+    expect(text()).not.toContain('초안을 저장했습니다.');
+    expect(frame()?.srcdoc).toBe(selection);
+    expect(methods()).toEqual(['GET', 'PUT', 'GET']);
+  });
+});
+
+describe('테마 초안 요청 검증', () => {
+  const detail = {
+    version: null,
+    publishedRevision: null,
+    draft: null,
+    colorPresets: [],
+    fontPresets: {
+      '--cf-font-sans': [{ id: 'arial', stack: 'Arial, sans-serif' }],
+      '--cf-font-display': [],
+      '--cf-font-serif': [],
+    },
+  };
+
+  it.each([
+    { ...NEUTRAL, '--cf-color-bg': undefined },
+    { ...NEUTRAL, '--cf-color-bg': '#ffffff\n' },
+    { ...NEUTRAL, '--cf-color-unknown': '#ffffff' },
+    { ...NEUTRAL, '--cf-font-serif': 'Arial, sans-serif' },
+  ])('소스 값이 허용된 전체 팔레트·스택이 아니면 거절한다 (%#)', (tokens) => {
+    expect(themeDraftRequest(detail, tokens)).toEqual({ kind: 'tokens' });
+  });
+
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1, undefined])(
+    '버전 %s은 요청에 포함하지 않는다',
+    (version) => {
+      expect(themeDraftRequest({ ...detail, version }, NEUTRAL)).toEqual({ kind: 'version' });
+    },
+  );
+
+  it('정확한 안전 정수 버전과 소문자 색상을 보존한다', () => {
+    expect(
+      themeDraftRequest(
+        { ...detail, version: Number.MAX_SAFE_INTEGER, draft: NEUTRAL },
+        { ...NEUTRAL, '--cf-color-bg': '#FFFFFF' },
+      ),
+    ).toEqual({
+      kind: 'ready',
+      request: { expectedVersion: Number.MAX_SAFE_INTEGER, colors: NEUTRAL },
+    });
   });
 });
 

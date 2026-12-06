@@ -1,13 +1,18 @@
 'use client';
 
 import { Button, cx } from '@cf/ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { FORBIDDEN_TITLE } from '@/lib/api-errors';
 import { PREVIEW_WIDTHS, type PreviewDevice } from '@/lib/display/preview';
 import {
   FONT_KEYS,
   loadThemePreview,
+  sameThemeTokens,
+  saveThemeDraft,
   themeContrastWarnings,
+  themeDraftRequest,
+  themeDraftVersion,
   type ContrastColor,
   type FontKey,
   type ThemePalette,
@@ -108,13 +113,39 @@ function ContrastNotice({ palette }: { palette: ThemePalette }) {
   );
 }
 
-function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
-  const { draft, colorPresets, fontPresets } = detail;
+type ReloadReason = 'conflict' | 'unknownOutcome';
+type DraftFeedback =
+  | { kind: 'saved' }
+  | { kind: 'updated'; reason: ReloadReason }
+  | { kind: 'reload'; reason: ReloadReason; message: string }
+  | { kind: 'error'; message: string };
+
+const RELOAD_NOTICES: Record<ReloadReason, string> = {
+  conflict: '다른 변경으로 초안 버전이 달라졌습니다.',
+  unknownOutcome: '초안 저장 결과를 확인하지 못했습니다.',
+};
+
+function PreviewControls({
+  initialDetail,
+  canSaveDraft,
+}: {
+  initialDetail: ThemePreviewDetail;
+  canSaveDraft: boolean;
+}) {
+  const [detail, setDetail] = useState(initialDetail);
+  // 충돌 후 서버 버전만 갱신하고, 선택이 참조하던 팔레트와 글꼴은 그대로 둔다.
+  const [selectionDetail, setSelectionDetail] = useState(initialDetail);
+  const { draft, colorPresets, fontPresets } = selectionDetail;
   const [colorId, setColorId] = useState<string | null>(
     draft ? null : (colorPresets[0]?.id ?? null),
   );
   const [fonts, setFonts] = useState<Partial<Record<FontKey, string>>>({});
   const [device, setDevice] = useState<PreviewDevice>('mobile');
+  const [feedback, setFeedback] = useState<DraftFeedback | null>(null);
+  const [busy, setBusy] = useState(false);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   const active = colorId === null ? draft : colorPresets.find(({ id }) => id === colorId)?.colors;
   const tokens: ThemeTokens | null = active ? { ...active } : null;
@@ -129,6 +160,70 @@ function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
     }
   }
 
+  const candidate = canSaveDraft && tokens ? themeDraftRequest(detail, tokens) : null;
+
+  function selectPalette(id: string | null) {
+    if (id === colorId) return;
+    setColorId(id);
+    if (feedback?.kind === 'saved') setFeedback(null);
+  }
+
+  async function runDraftAction(action: (signal: AbortSignal) => Promise<void>) {
+    if (!canSaveDraft || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    setBusy(true);
+    try {
+      await action(controller.signal);
+    } finally {
+      activeRequest.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  async function loadLatestDraft(reason: ReloadReason, signal: AbortSignal) {
+    const result = await loadThemePreview(signal);
+    if (signal.aborted) return;
+    if (result.kind === 'ready' && themeDraftVersion(result.detail) !== undefined) {
+      setDetail(result.detail);
+      setFeedback({ kind: 'updated', reason });
+      return;
+    }
+    const message =
+      result.kind === 'denied'
+        ? result.denied === 'unauthorized'
+          ? '로그인이 만료되었습니다. 새 탭에서 어드민에 다시 로그인해 주세요.'
+          : FORBIDDEN_TITLE
+        : '최신 초안을 불러오지 못했습니다.';
+    setFeedback({ kind: 'reload', reason, message });
+  }
+
+  function saveSelection() {
+    if (candidate?.kind !== 'ready' || feedback?.kind === 'reload') return;
+    void runDraftAction(async (signal) => {
+      setFeedback(null);
+      const result = await saveThemeDraft(candidate.request, signal);
+      if (signal.aborted) return;
+      if (result.kind === 'saved') {
+        setDetail(result.detail);
+        setSelectionDetail(result.detail);
+        setColorId(null);
+        setFonts({});
+        setFeedback({ kind: 'saved' });
+      } else if (result.kind === 'conflict') {
+        await loadLatestDraft('conflict', signal);
+      } else if (result.kind === 'unknownOutcome') {
+        setFeedback({
+          kind: 'reload',
+          reason: 'unknownOutcome',
+          message: '최신 초안을 불러와 현재 선택과 비교해 주세요.',
+        });
+      } else if (result.kind === 'error') {
+        setFeedback({ kind: 'error', message: result.message });
+      }
+    });
+  }
+
   return (
     <>
       <dl className="flex flex-wrap gap-x-8 gap-y-2 border-y border-border py-3 text-sm">
@@ -141,19 +236,19 @@ function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
           <dd>{revisionText(detail.publishedRevision, '미게시')}</dd>
         </div>
       </dl>
-      {!draft && <p className="text-sm text-muted-fg">저장된 초안이 없습니다.</p>}
+      {!detail.draft && <p className="text-sm text-muted-fg">저장된 초안이 없습니다.</p>}
       {tokens ? (
         <div className="grid gap-6 xl:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-5">
-            <fieldset className="min-w-0">
+            <fieldset disabled={busy} className="min-w-0">
               <legend className="mb-2 font-medium">색상 프리셋</legend>
               <div className="grid grid-cols-2 gap-2">
                 {draft && (
                   <PaletteCard
-                    label="저장된 초안"
+                    label={detail === selectionDetail ? '저장된 초안' : '이전 초안'}
                     colors={draft}
                     selected={colorId === null}
-                    onSelect={() => setColorId(null)}
+                    onSelect={() => selectPalette(null)}
                   />
                 )}
                 {colorPresets.map(({ id, colors }) => (
@@ -162,12 +257,12 @@ function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
                     label={id === 'neutral' ? '중립' : id === 'navy' ? '네이비' : id}
                     colors={colors}
                     selected={id === colorId}
-                    onSelect={() => setColorId(id)}
+                    onSelect={() => selectPalette(id)}
                   />
                 ))}
               </div>
             </fieldset>
-            <fieldset className="grid min-w-0 gap-3">
+            <fieldset disabled={busy} className="grid min-w-0 gap-3">
               <legend className="mb-2 font-medium">글꼴 프리셋</legend>
               {FONT_KEYS.map((key) => (
                 <label key={key} className="grid gap-1 text-sm">
@@ -178,6 +273,7 @@ function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
                     onChange={(event) => {
                       const id = event.currentTarget.value;
                       setFonts((current) => ({ ...current, [key]: id }));
+                      if (feedback?.kind === 'saved') setFeedback(null);
                     }}
                   >
                     <option value="">
@@ -194,6 +290,64 @@ function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
               ))}
             </fieldset>
             <ContrastNotice palette={tokens} />
+            {canSaveDraft && (
+              <div className="flex flex-col items-start gap-2" aria-busy={busy}>
+                <Button
+                  disabled={busy || candidate?.kind !== 'ready' || feedback?.kind === 'reload'}
+                  onClick={saveSelection}
+                >
+                  초안 저장
+                </Button>
+                {candidate?.kind === 'version' && (
+                  <p role="alert" className="text-sm text-danger">
+                    초안 버전을 확인할 수 없습니다.
+                  </p>
+                )}
+                {(candidate?.kind === 'font' || candidate?.kind === 'tokens') && (
+                  <p role="alert" className="text-sm text-danger">
+                    저장할 수 있는 색상과 글꼴을 다시 선택해 주세요.
+                  </p>
+                )}
+                {feedback?.kind === 'saved' && (
+                  <p role="status" className="text-sm text-muted-fg">
+                    초안을 저장했습니다.
+                  </p>
+                )}
+                {feedback?.kind === 'updated' && (
+                  <div role="status" className="text-sm text-muted-fg">
+                    <p>{RELOAD_NOTICES[feedback.reason]} 최신 상태를 불러왔습니다.</p>
+                    <p>
+                      {detail.draft === null
+                        ? '서버에 저장된 초안이 없습니다.'
+                        : sameThemeTokens(tokens, detail.draft)
+                          ? '현재 선택과 최신 초안이 같습니다.'
+                          : '현재 선택과 최신 초안이 다릅니다. 확인 후 필요하면 다시 저장해 주세요.'}
+                    </p>
+                  </div>
+                )}
+                {feedback?.kind === 'error' && (
+                  <p role="alert" className="text-sm text-danger">
+                    {feedback.message}
+                  </p>
+                )}
+                {feedback?.kind === 'reload' && (
+                  <>
+                    <p role="alert" className="text-sm text-danger">
+                      {RELOAD_NOTICES[feedback.reason]} {feedback.message}
+                    </p>
+                    <Button
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runDraftAction((signal) => loadLatestDraft(feedback.reason, signal))
+                      }
+                    >
+                      최신 초안 다시 불러오기
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <section aria-labelledby="store-theme-sample" className="flex min-w-0 flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -227,7 +381,7 @@ function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
 
 type Loaded = Awaited<ReturnType<typeof loadThemePreview>>;
 
-export function StoreThemePreview() {
+export function StoreThemePreview({ canSaveDraft = false }: { canSaveDraft?: boolean }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -244,7 +398,9 @@ export function StoreThemePreview() {
       <div>
         <h1 className="text-xl font-semibold">스토어 테마 미리보기</h1>
         <p className="mt-1 text-sm text-muted-fg">
-          색상과 글꼴을 내부 샘플에서 확인합니다. 선택은 이 화면에서만 적용됩니다.
+          {canSaveDraft
+            ? '색상과 글꼴을 내부 샘플에서 확인하고 초안으로 저장할 수 있습니다.'
+            : '색상과 글꼴을 내부 샘플에서 확인합니다. 선택은 이 화면에서만 적용됩니다.'}
         </p>
       </div>
       {!loaded && (
@@ -271,7 +427,9 @@ export function StoreThemePreview() {
           </Button>
         </div>
       )}
-      {loaded?.kind === 'ready' && <PreviewControls detail={loaded.detail} />}
+      {loaded?.kind === 'ready' && (
+        <PreviewControls initialDetail={loaded.detail} canSaveDraft={canSaveDraft} />
+      )}
     </div>
   );
 }
