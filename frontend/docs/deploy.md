@@ -49,6 +49,12 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
 - 검증(2026-11-04): x86_64 빌더에서 storefront 를 위 플래그로 빌드한 standalone 을 backend-1 의 `node:24-bookworm-slim`(arm64)에서 띄워
   `require('sharp')` → libvips 8.18.7 로드 · webp 변환 성공. 빌드 메모리 피크 약 1.9GiB(빌더 상한 3Gi).
 
+### 어드민 호스트와 검색 차단 (#235)
+
+어드민과 스토어프론트는 별도 HTTPS origin으로 배포한다. 브라우저는 각 앱의 같은 출처 BFF를 호출하며, 어드민 쿠키 `cf_admin_at`은 `Domain`을 지정하지 않아 어드민 호스트에만 설정된다. 운영 이미지는 `Secure`를 사용하고 쿠키는 `HttpOnly` · `SameSite=Lax`다. [운영 게이트웨이 CORS 범위](architecture.md#2-요청-흐름-bff)
+
+어드민은 `apps/admin/public/robots.txt`를 그대로 배포한다. `GET /robots.txt`가 로그인 없이 HTTP 200으로 열리고 모든 사용자 에이전트에 `Disallow: /`를 안내하는지 확인한다. 어드민 페이지의 `noindex` 메타와 운영 프록시의 `X-Robots-Tag`도 확인한다. 접근 제어는 관리자 인증과 권한 검사에서 담당한다.
+
 ## 2. 환경변수 — 빌드 시점 vs 런타임
 
 키 이름은 `frontend/.env.example` 이 정본이다. 실값은 Vault `kv/commerce-foundry/frontend/{dev,prod}/env` 에 있다 — **환경당 secret 하나**,
