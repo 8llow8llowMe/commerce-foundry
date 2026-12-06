@@ -1,0 +1,277 @@
+'use client';
+
+import { Button, cx } from '@cf/ui';
+import { useEffect, useState } from 'react';
+import { AccessNotice } from '@/components/AccessNotice';
+import { PREVIEW_WIDTHS, type PreviewDevice } from '@/lib/display/preview';
+import {
+  FONT_KEYS,
+  loadThemePreview,
+  themeContrastWarnings,
+  type ContrastColor,
+  type FontKey,
+  type ThemePalette,
+  type ThemePreviewDetail,
+  type ThemeTokens,
+} from '@/lib/store-theme/preview';
+import { StoreThemeSample } from './StoreThemeSample';
+
+const DEVICE_LABELS = {
+  mobile: `모바일 ${PREVIEW_WIDTHS.mobile}px`,
+  desktop: `PC ${PREVIEW_WIDTHS.desktop}px`,
+} satisfies Record<PreviewDevice, string>;
+const FONT_LABELS: Record<FontKey, string> = {
+  '--cf-font-sans': '본문 글꼴',
+  '--cf-font-display': '영문 제목 글꼴',
+  '--cf-font-serif': '한글 문구 글꼴',
+};
+const COLOR_LABELS: Record<ContrastColor, string> = {
+  fg: '본문',
+  bg: '기본 배경',
+  'muted-fg': '보조 글자',
+  muted: '보조 배경',
+  'primary-fg': '주요 버튼 글자',
+  primary: '주요 색상',
+  'accent-fg': '강조 글자',
+  accent: '강조 배경',
+  danger: '경고 글자',
+};
+const SWATCHES = [
+  '--cf-color-bg',
+  '--cf-color-fg',
+  '--cf-color-muted',
+  '--cf-color-primary',
+  '--cf-color-accent',
+  '--cf-color-danger',
+] as const;
+
+function revisionText(value: ThemePreviewDetail['version'], empty: string) {
+  if (value === undefined) return '정보 없음';
+  return value ?? empty;
+}
+
+function PaletteCard({
+  label,
+  colors,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  colors: ThemePalette;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      className={cx(
+        'flex min-w-0 flex-col gap-2 rounded-md border px-3 py-2 text-left text-sm hover:bg-muted',
+        selected ? 'border-primary bg-muted font-semibold' : 'border-border',
+      )}
+      onClick={onSelect}
+    >
+      <span>{label}</span>
+      <span aria-hidden="true" className="flex">
+        {SWATCHES.map((key) => (
+          <span
+            key={key}
+            className="h-4 min-w-0 flex-1 border border-border"
+            style={{ backgroundColor: colors[key] }}
+          />
+        ))}
+      </span>
+    </button>
+  );
+}
+
+function ContrastNotice({ palette }: { palette: ThemePalette }) {
+  const warnings = themeContrastWarnings(palette);
+  return (
+    <div role="status" className="rounded-md bg-muted p-3 text-sm">
+      {warnings.length === 0 ? (
+        <p>일반 텍스트 대비 조합 11개가 WCAG AA 4.5:1 기준을 충족합니다.</p>
+      ) : (
+        <>
+          <p className="font-medium text-danger">WCAG AA 4.5:1에 미달하는 색상 조합이 있습니다.</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {warnings.map(({ foreground, background, ratio }) => (
+              <li key={`${foreground}/${background}`}>
+                {COLOR_LABELS[foreground]} / {COLOR_LABELS[background]}{' '}
+                {(Math.floor(ratio * 100) / 100).toFixed(2)}:1
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function PreviewControls({ detail }: { detail: ThemePreviewDetail }) {
+  const { draft, colorPresets, fontPresets } = detail;
+  const [colorId, setColorId] = useState<string | null>(
+    draft ? null : (colorPresets[0]?.id ?? null),
+  );
+  const [fonts, setFonts] = useState<Partial<Record<FontKey, string>>>({});
+  const [device, setDevice] = useState<PreviewDevice>('mobile');
+
+  const active = colorId === null ? draft : colorPresets.find(({ id }) => id === colorId)?.colors;
+  const tokens: ThemeTokens | null = active ? { ...active } : null;
+  if (tokens) {
+    for (const key of FONT_KEYS) {
+      const selectedId = fonts[key];
+      const stack = selectedId
+        ? fontPresets[key].find(({ id }) => id === selectedId)?.stack
+        : draft?.[key];
+      if (stack) tokens[key] = stack;
+      else delete tokens[key];
+    }
+  }
+
+  return (
+    <>
+      <dl className="flex flex-wrap gap-x-8 gap-y-2 border-y border-border py-3 text-sm">
+        <div className="flex items-baseline gap-2">
+          <dt className="text-muted-fg">초안 버전</dt>
+          <dd>{revisionText(detail.version, '미등록')}</dd>
+        </div>
+        <div className="flex items-baseline gap-2">
+          <dt className="text-muted-fg">게시 번호</dt>
+          <dd>{revisionText(detail.publishedRevision, '미게시')}</dd>
+        </div>
+      </dl>
+      {!draft && <p className="text-sm text-muted-fg">저장된 초안이 없습니다.</p>}
+      {tokens ? (
+        <div className="grid gap-6 xl:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
+          <div className="flex min-w-0 flex-col gap-5">
+            <fieldset className="min-w-0">
+              <legend className="mb-2 font-medium">색상 프리셋</legend>
+              <div className="grid grid-cols-2 gap-2">
+                {draft && (
+                  <PaletteCard
+                    label="저장된 초안"
+                    colors={draft}
+                    selected={colorId === null}
+                    onSelect={() => setColorId(null)}
+                  />
+                )}
+                {colorPresets.map(({ id, colors }) => (
+                  <PaletteCard
+                    key={id}
+                    label={id === 'neutral' ? '중립' : id === 'navy' ? '네이비' : id}
+                    colors={colors}
+                    selected={id === colorId}
+                    onSelect={() => setColorId(id)}
+                  />
+                ))}
+              </div>
+            </fieldset>
+            <fieldset className="grid min-w-0 gap-3">
+              <legend className="mb-2 font-medium">글꼴 프리셋</legend>
+              {FONT_KEYS.map((key) => (
+                <label key={key} className="grid gap-1 text-sm">
+                  {FONT_LABELS[key]}
+                  <select
+                    className="w-full rounded-md border border-border bg-bg px-2 py-2 text-fg"
+                    value={fonts[key] ?? ''}
+                    onChange={(event) => {
+                      const id = event.currentTarget.value;
+                      setFonts((current) => ({ ...current, [key]: id }));
+                    }}
+                  >
+                    <option value="">
+                      {draft?.[key] ? `초안 · ${draft[key]}` : '샘플 기본 글꼴'}
+                    </option>
+                    {draft?.[key] && <option value="default">샘플 기본 글꼴</option>}
+                    {fontPresets[key].map(({ id, stack }) => (
+                      <option key={id} value={id}>
+                        {stack}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </fieldset>
+            <ContrastNotice palette={tokens} />
+          </div>
+          <section aria-labelledby="store-theme-sample" className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="store-theme-sample" className="font-medium">
+                샘플 미리보기
+              </h2>
+              <div role="group" aria-label="미리보기 화면 폭" className="flex flex-wrap gap-1">
+                {(Object.keys(PREVIEW_WIDTHS) as PreviewDevice[]).map((key) => (
+                  <Button
+                    key={key}
+                    variant={device === key ? 'primary' : 'secondary'}
+                    aria-pressed={device === key}
+                    onClick={() => setDevice(key)}
+                  >
+                    {DEVICE_LABELS[key]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <StoreThemeSample tokens={tokens} device={device} label={DEVICE_LABELS[device]} />
+          </section>
+        </div>
+      ) : (
+        <p role="status" className="text-sm text-muted-fg">
+          미리 볼 수 있는 색상 프리셋이 없습니다.
+        </p>
+      )}
+    </>
+  );
+}
+
+type Loaded = Awaited<ReturnType<typeof loadThemePreview>>;
+
+export function StoreThemePreview() {
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadThemePreview(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setLoaded(result);
+    });
+    return () => controller.abort();
+  }, [attempt]);
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <h1 className="text-xl font-semibold">스토어 테마 미리보기</h1>
+        <p className="mt-1 text-sm text-muted-fg">
+          색상과 글꼴을 내부 샘플에서 확인합니다. 선택은 이 화면에서만 적용됩니다.
+        </p>
+      </div>
+      {!loaded && (
+        <p role="status" className="text-sm text-muted-fg">
+          테마를 불러오는 중입니다.
+        </p>
+      )}
+      {loaded?.kind === 'denied' && <AccessNotice denied={loaded.denied} />}
+      {(loaded?.kind === 'failed' || loaded?.kind === 'invalid') && (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="alert" className="text-sm text-danger">
+            {loaded.kind === 'invalid'
+              ? '테마 응답 형식이 올바르지 않습니다.'
+              : '테마를 불러오지 못했습니다.'}
+          </p>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setLoaded(null);
+              setAttempt((current) => current + 1);
+            }}
+          >
+            다시 시도
+          </Button>
+        </div>
+      )}
+      {loaded?.kind === 'ready' && <PreviewControls detail={loaded.detail} />}
+    </div>
+  );
+}

@@ -1,0 +1,196 @@
+import { ApiError, apiFetch } from '@cf/api-client';
+import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
+
+const STORE_THEME_PATH = '/api/v1/admin/store/theme';
+const COLOR_KEYS = [
+  '--cf-color-bg',
+  '--cf-color-fg',
+  '--cf-color-muted',
+  '--cf-color-muted-fg',
+  '--cf-color-border',
+  '--cf-color-primary',
+  '--cf-color-primary-fg',
+  '--cf-color-danger',
+  '--cf-color-accent',
+  '--cf-color-accent-fg',
+] as const;
+
+// BE StoreThemeTokens와 같은 글꼴 키별 프리셋 ID와 해석된 스택만 허용한다.
+const ALLOWED_FONTS = {
+  '--cf-font-sans': { 'system-sans': 'system-ui, sans-serif', arial: 'Arial, sans-serif' },
+  '--cf-font-display': { georgia: 'Georgia, serif', 'system-sans': 'system-ui, sans-serif' },
+  '--cf-font-serif': { 'system-serif': 'serif', georgia: 'Georgia, serif' },
+} as const;
+
+type ColorKey = (typeof COLOR_KEYS)[number];
+export type FontKey = keyof typeof ALLOWED_FONTS;
+export const FONT_KEYS = Object.keys(ALLOWED_FONTS) as FontKey[];
+export type ThemePalette = Record<ColorKey, string>;
+type FontPreset = { id: string; stack: string };
+type ColorPreset = { id: string; colors: ThemePalette };
+export type ThemeTokens = ThemePalette & Partial<Record<FontKey, string>>;
+
+export type ThemePreviewDetail = {
+  version: number | null | undefined;
+  publishedRevision: number | null | undefined;
+  draft: ThemeTokens | null;
+  colorPresets: ColorPreset[];
+  fontPresets: Record<FontKey, FontPreset[]>;
+};
+
+type LoadResult =
+  | { kind: 'ready'; detail: ThemePreviewDetail }
+  | { kind: 'denied'; denied: AccessDenied }
+  | { kind: 'failed' }
+  | { kind: 'invalid' };
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const PRESET_ID = /^[a-z][a-z0-9-]{0,39}(?![\s\S])/;
+const COLOR_KEY_SET: ReadonlySet<string> = new Set(COLOR_KEYS);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return (
+    (proto === Object.prototype || proto === null) &&
+    Object.keys(value).every((key) => !Object.hasOwn(Object.prototype, key) && key !== 'prototype')
+  );
+}
+
+function isFontKey(value: string): value is FontKey {
+  return Object.hasOwn(ALLOWED_FONTS, value);
+}
+
+/** CSS에 전달하는 값은 전체 색상 팔레트와 글꼴 키별 허용 스택으로 제한한다. */
+export function readThemeTokens(input: unknown, withFonts = true): ThemeTokens | null {
+  if (!isRecord(input)) return null;
+  const tokens: Partial<ThemeTokens> = {};
+  for (const key of COLOR_KEYS) {
+    const color = input[key];
+    if (!Object.hasOwn(input, key) || typeof color !== 'string' || color.length !== 7) return null;
+    if (!HEX_COLOR.test(color)) return null;
+    tokens[key] = color.toLowerCase();
+  }
+  for (const [key, stack] of Object.entries(input)) {
+    if (COLOR_KEY_SET.has(key)) continue;
+    if (!withFonts || !isFontKey(key) || typeof stack !== 'string') return null;
+    const allowedStacks: readonly string[] = Object.values(ALLOWED_FONTS[key]);
+    if (!allowedStacks.includes(stack)) return null;
+    tokens[key] = stack;
+  }
+  return tokens as ThemeTokens;
+}
+
+function readColorPresets(input: unknown): ColorPreset[] | null {
+  if (!isRecord(input)) return null;
+  const presets: ColorPreset[] = [];
+  for (const [id, value] of Object.entries(input)) {
+    if (!PRESET_ID.test(id)) return null;
+    const colors = readThemeTokens(value, false);
+    if (!colors) return null;
+    presets.push({ id, colors });
+  }
+  // Map 순서에 의존하지 않고 중립을 빈 초안의 첫 샘플로 표시한다.
+  return presets.sort(
+    (a, b) => Number(b.id === 'neutral') - Number(a.id === 'neutral') || a.id.localeCompare(b.id),
+  );
+}
+
+function readFontPresets(input: unknown): ThemePreviewDetail['fontPresets'] | null {
+  if (!isRecord(input)) return null;
+  const fonts: ThemePreviewDetail['fontPresets'] = {
+    '--cf-font-sans': [],
+    '--cf-font-display': [],
+    '--cf-font-serif': [],
+  };
+  for (const [key, presets] of Object.entries(input)) {
+    if (!isFontKey(key) || !isRecord(presets)) return null;
+    const allowed: Readonly<Record<string, string>> = ALLOWED_FONTS[key];
+    for (const [id, stack] of Object.entries(presets)) {
+      if (!Object.hasOwn(allowed, id) || typeof stack !== 'string' || stack !== allowed[id]) {
+        return null;
+      }
+      fonts[key].push({ id, stack });
+    }
+  }
+  return fonts;
+}
+
+function isRevision(value: unknown): value is number | null | undefined {
+  return (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+  );
+}
+
+function readDetail(input: unknown): ThemePreviewDetail | null {
+  if (!isRecord(input)) return null;
+  const { version, publishedRevision, draft, colorPresets, fontPresets } = input;
+  if (!isRevision(version) || !isRevision(publishedRevision)) return null;
+  const colors = readColorPresets(colorPresets);
+  const fonts = readFontPresets(fontPresets);
+  if (!colors || !fonts || !isRecord(draft)) return null;
+  const tokens = readThemeTokens(draft);
+  if (!tokens && Object.keys(draft).length > 0) return null;
+  return { version, publishedRevision, draft: tokens, colorPresets: colors, fontPresets: fonts };
+}
+
+export async function loadThemePreview(signal: AbortSignal): Promise<LoadResult> {
+  try {
+    const body = await apiFetch<unknown>(STORE_THEME_PATH, {
+      method: 'GET',
+      cache: 'no-store',
+      signal,
+    });
+    const detail = readDetail(body);
+    return detail ? { kind: 'ready', detail } : { kind: 'invalid' };
+  } catch (cause) {
+    const denied = accessDeniedOf(cause);
+    if (denied) return { kind: 'denied', denied };
+    if (cause instanceof ApiError) {
+      if (cause.status === 401) return { kind: 'denied', denied: 'unauthorized' };
+      if (cause.status === 403) return { kind: 'denied', denied: 'forbidden' };
+      if (cause.kind === 'invalidResponse' && cause.status !== null && cause.status < 300) {
+        return { kind: 'invalid' };
+      }
+    }
+    return { kind: 'failed' };
+  }
+}
+
+// BE StoreThemeTokens의 일반 텍스트 대비 조합. 4.5:1 판정은 반올림 전 값으로 한다.
+const CONTRAST_PAIRS = [
+  ['fg', 'bg'],
+  ['muted-fg', 'bg'],
+  ['fg', 'muted'],
+  ['muted-fg', 'muted'],
+  ['primary-fg', 'primary'],
+  ['accent-fg', 'accent'],
+  ['fg', 'accent'],
+  ['primary', 'bg'],
+  ['primary', 'muted'],
+  ['danger', 'bg'],
+  ['danger', 'muted'],
+] as const;
+export type ContrastColor = (typeof CONTRAST_PAIRS)[number][number];
+
+function luminance(hex: string): number {
+  const rgb = Number.parseInt(hex.slice(1), 16);
+  const linear = (channel: number) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return (
+    0.2126 * linear(rgb >> 16) + 0.7152 * linear((rgb >> 8) & 255) + 0.0722 * linear(rgb & 255)
+  );
+}
+
+export function themeContrastWarnings(palette: ThemePalette) {
+  return CONTRAST_PAIRS.flatMap(([foreground, background]) => {
+    const first = luminance(palette[`--cf-color-${foreground}`]);
+    const second = luminance(palette[`--cf-color-${background}`]);
+    const ratio = (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+    return ratio < 4.5 ? [{ foreground, background, ratio }] : [];
+  });
+}
