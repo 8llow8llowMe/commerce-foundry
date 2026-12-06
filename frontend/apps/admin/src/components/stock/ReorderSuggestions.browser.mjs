@@ -16,11 +16,16 @@ import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   adminCookie,
+  CALCULATED_AT,
+  EXPLANATION_OPERATOR_HEADER,
+  EXPLANATION_TARGET,
   LIST_TARGET,
   LOOPBACK,
   ONBOARDING_PATH,
+  OWNER_ID,
   PAGE_PATH,
   SETTING_TARGET,
+  SKU_ID,
   setting,
   snapshot,
   startReorderGateway,
@@ -35,7 +40,6 @@ assert.ok(
 );
 const origin = `http://${LOOPBACK}:${port}`;
 const pageUrl = origin + PAGE_PATH;
-const cookie = adminCookie(origin);
 const leadTimeMissingTarget = LIST_TARGET.replace('?', '?status=LEAD_TIME_MISSING&');
 const notifications = '/api/v1/admin/notifications';
 // 콘솔 공통 알림은 이 화면의 재주문 요청과 관계없이 시작된다.
@@ -50,6 +54,10 @@ const forbiddenLabel = '이 기능을 사용할 권한이 없습니다.';
 const savedLabel = '저장했습니다. 추천은 다음 정기 계산(최대 1시간) 뒤 반영됩니다.';
 const conflictLabel =
   '다른 운영자가 같은 설정을 고치는 중이었습니다. 최신 설정을 다시 불러왔으니 확인한 뒤 다시 저장해 주세요.';
+const explanationConflictLabel =
+  '이 추천으로 설명을 요청할 수 없습니다. 최신 추천을 확인한 뒤 다시 요청해 주세요.';
+const jobId = '9223372036854775701';
+const jobTarget = `/api/v1/admin/jobs/${jobId}`;
 const initialSetting = setting(9, null, '2026-12-02T04:00:00Z');
 const initialRead = {
   method: 'GET',
@@ -138,8 +146,9 @@ function listRead(response = { status: 200, dataBody: snapshot() }) {
   return { method: 'GET', target: LIST_TARGET, ...response };
 }
 
-async function withScreen(steps, run) {
-  const upstream = gateway.use(steps);
+async function withScreen(steps, run, role = 'ADMIN') {
+  const cookie = adminCookie(origin, role);
+  const upstream = gateway.use(steps, cookie.value);
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const blocked = [];
   const requests = [];
@@ -154,7 +163,9 @@ async function withScreen(steps, run) {
         if (method === 'GET' && target === ONBOARDING_PATH) return route.continue();
         if (
           (method === 'GET' && [LIST_TARGET, leadTimeMissingTarget].includes(target)) ||
-          (['GET', 'PUT'].includes(method) && target === SETTING_TARGET)
+          (['GET', 'PUT'].includes(method) && target === SETTING_TARGET) ||
+          (method === 'POST' && target === EXPLANATION_TARGET) ||
+          (method === 'GET' && target === jobTarget)
         ) {
           requests.push(request);
           return route.continue();
@@ -169,7 +180,7 @@ async function withScreen(steps, run) {
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     await page.clock.install();
-    const screen = { page, main: page.getByRole('main'), requests, upstream };
+    const screen = { page, main: page.getByRole('main'), requests, upstream, cookie };
     await run(screen);
     await assertTrace(screen, steps);
     assert.deepEqual(blocked, [], '허용 목록 밖으로 요청하지 않는다');
@@ -178,17 +189,18 @@ async function withScreen(steps, run) {
   }
 }
 
-async function assertTrace({ requests, upstream }, steps) {
+async function assertTrace({ requests, upstream, cookie }, steps) {
   assert.deepEqual(
     requests.map((request) => [request.method(), request.url()]),
     steps.map(({ method, target }) => [method, origin + target]),
     'Chromium → 어드민 BFF 요청 순서와 횟수',
   );
   for (const [index, request] of requests.entries()) {
-    const { method, body = null } = steps[index];
+    const { method, body = null, operator = null } = steps[index];
     assert.equal(await request.headerValue('authorization'), null);
     assert.equal(await request.headerValue('cookie'), `${cookie.name}=${cookie.value}`);
-    if (method === 'PUT')
+    assert.equal(await request.headerValue(EXPLANATION_OPERATOR_HEADER), operator);
+    if (method === 'PUT' || method === 'POST')
       assert.equal(await request.headerValue('content-type'), 'application/json');
     assert.deepEqual(request.postDataJSON(), body);
   }
@@ -199,7 +211,8 @@ async function assertTrace({ requests, upstream }, steps) {
       target,
       authorized: true,
       cookie: null,
-      contentType: method === 'PUT' ? 'application/json' : null,
+      operator: null,
+      contentType: method === 'PUT' || method === 'POST' ? 'application/json' : null,
       body,
     })),
     '어드민 BFF → 합성 게이트웨이 요청 순서와 횟수',
@@ -225,7 +238,7 @@ async function assertResponse(pending, { status, code = null, dataBody = null })
   });
 }
 
-async function openRecommendations({ page, main }, firstRead) {
+async function openRecommendations({ page, main, cookie }, firstRead) {
   const pending = pendingResponse(page, firstRead);
   assert.equal((await page.goto(pageUrl)).status(), 200);
   await assertResponse(pending, firstRead);
@@ -264,6 +277,38 @@ function pouchRow(main) {
   return recommendationsTable(main).getByRole('row').filter({ hasText: '합성 파우치' });
 }
 
+function explanationButton(main) {
+  return pouchRow(main).getByRole('button', { name: /AI 설명 요청$/ });
+}
+
+function explanationPost(response, calculatedAt = CALCULATED_AT) {
+  return {
+    method: 'POST',
+    target: EXPLANATION_TARGET,
+    operator: OWNER_ID,
+    body: { skuId: SKU_ID, calculatedAt },
+    ...response,
+  };
+}
+
+const jobRead = {
+  method: 'GET',
+  target: jobTarget,
+  status: 200,
+  dataBody: {
+    jobId,
+    type: 'REORDER_EXPLANATION',
+    typeName: '재주문 추천 설명',
+    status: { code: 'SUCCEEDED', name: '성공', description: '작업이 완료되었습니다.' },
+    progressPercent: 100,
+    progressMessage: null,
+    notice: null,
+    cancellable: false,
+    requestedAt: '2026-12-02T05:30:00Z',
+    finishedAt: '2026-12-02T05:31:00Z',
+  },
+};
+
 async function assertRecommendations(main) {
   await assertBasis(main);
   await textIsVisible(main, '2건');
@@ -301,7 +346,7 @@ async function assertRecommendations(main) {
     '납기를 입력하면 계산됩니다',
   );
   assert.equal(await unconfigured.getByRole('cell').nth(2).innerText(), '—');
-  assert.equal(await unconfigured.getByRole('cell').nth(8).innerText(), '—');
+  await textIsVisible(unconfigured.getByRole('cell').nth(8), '—');
   assert.equal(await unconfigured.getByRole('listitem').count(), 0);
 }
 
@@ -543,5 +588,143 @@ test(
       await screen.page.clock.fastForward(10_000);
       await assertRecommendations(screen.main);
     });
+  },
+);
+
+test(
+  '대표 운영자의 연속 클릭은 원래 계산 시각으로 한 번만 접수되고 기존 작업 상세를 연다',
+  { timeout: 30_000 },
+  async () => {
+    const read = listRead();
+    const held = Promise.withResolvers();
+    const post = explanationPost({ status: 202, dataBody: { jobId }, hold: held.promise });
+    await withScreen(
+      [read, post, jobRead],
+      async (screen) => {
+        const { page, main } = screen;
+        try {
+          await openRecommendations(screen, read);
+          const button = explanationButton(main);
+          const pending = pendingResponse(page, post);
+          await button.evaluate((element) => {
+            element.click();
+            element.click();
+          });
+          await textIsVisible(pouchRow(main), '요청 중…');
+          assert.ok(await button.isDisabled());
+          assert.equal(await main.getByRole('link', { name: /작업 상태 보기$/ }).count(), 0);
+          held.resolve();
+          await assertResponse(pending, post);
+
+          const receipt = pouchRow(main).getByRole('link', { name: /작업 상태 보기$/ });
+          assert.equal(await receipt.getAttribute('href'), `/jobs/${jobId}`);
+          await assertTrace(screen, [read, post]);
+          const pendingJob = pendingResponse(page, jobRead);
+          await receipt.click();
+          await assertResponse(pendingJob, jobRead);
+          assert.equal(page.url(), `${origin}/jobs/${jobId}`);
+          await main.getByRole('heading', { name: '재주문 추천 설명', exact: true }).waitFor();
+          await main.getByText('성공', { exact: true }).first().waitFor();
+        } finally {
+          held.resolve();
+        }
+      },
+      'OWNER',
+    );
+  },
+);
+
+test(
+  '설명 요청 409가 오면 목록만 새로 읽고 다음 클릭부터 새 계산 시각으로 요청한다',
+  { timeout: 30_000 },
+  async () => {
+    const read = listRead();
+    const conflict = explanationPost({ status: 409, code: 'STOCK_REORDER_006' });
+    const held = Promise.withResolvers();
+    const newCalculatedAt = '2026-12-02T06:25:00.123456Z';
+    const latest = listRead({
+      status: 200,
+      dataBody: { ...snapshot(), calculatedAt: newCalculatedAt },
+      hold: held.promise,
+    });
+    const retry = explanationPost({ status: 202, dataBody: { jobId } }, newCalculatedAt);
+    await withScreen(
+      [read, conflict, latest, retry],
+      async (screen) => {
+        const { page, main } = screen;
+        try {
+          await openRecommendations(screen, read);
+          const pendingPost = pendingResponse(page, conflict);
+          const pendingRead = pendingResponse(page, latest);
+          await explanationButton(main).click();
+          await assertResponse(pendingPost, conflict);
+          await textIsVisible(main.getByRole('alert'), explanationConflictLabel);
+          assert.equal(await explanationButton(main).count(), 0);
+          held.resolve();
+          await assertResponse(pendingRead, latest);
+          await explanationButton(main).waitFor();
+          await page.clock.fastForward(10_000);
+          await assertTrace(screen, [read, conflict, latest]);
+
+          const pendingRetry = pendingResponse(page, retry);
+          await explanationButton(main).click();
+          await assertResponse(pendingRetry, retry);
+          await pouchRow(main)
+            .getByRole('link', { name: /작업 상태 보기$/ })
+            .waitFor();
+        } finally {
+          held.resolve();
+        }
+      },
+      'OWNER',
+    );
+  },
+);
+
+for (const [status, code, notice] of [
+  [403, 'SECURITY_005', '권한이 없어 처리하지 못했습니다.'],
+  [503, 'STOCK_REORDER_007', '지금은 설명을 요청할 수 없습니다. 잠시 후 다시 시도해 주세요.'],
+]) {
+  test(
+    `설명 요청 ${status}는 일반 안내를 보여 주고 자동으로 요청하지 않는다`,
+    { timeout: 30_000 },
+    async () => {
+      const read = listRead();
+      const post = explanationPost({ status, code });
+      await withScreen(
+        [read, post],
+        async (screen) => {
+          const { page, main } = screen;
+          await openRecommendations(screen, read);
+          const pending = pendingResponse(page, post);
+          await explanationButton(main).click();
+          await assertResponse(pending, post);
+          await textIsVisible(main.getByRole('alert'), notice);
+          assert.equal(await main.getByText(code, { exact: true }).count(), 0);
+          assert.equal(await main.getByRole('link', { name: /작업 상태 보기$/ }).count(), 0);
+          assert.equal(await explanationButton(main).count(), status === 403 ? 0 : 1);
+          await page.clock.fastForward(10_000);
+        },
+        'OWNER',
+      );
+    },
+  );
+}
+
+test(
+  '매니저는 추천 목록을 읽을 수 있지만 AI 설명 요청 버튼이 없다',
+  { timeout: 30_000 },
+  async () => {
+    const read = listRead();
+    await withScreen(
+      [read],
+      async (screen) => {
+        await openRecommendations(screen, read);
+        await assertRecommendations(screen.main);
+        assert.equal(await screen.main.getByRole('button', { name: /AI 설명 요청$/ }).count(), 0);
+        await screen.page.clock.fastForward(10_000);
+      },
+      'MANAGER',
+    );
   },
 );

@@ -20,6 +20,11 @@ import {
   SALES_REPORT_SESSION_CHANGED,
 } from '@/lib/sales-report/query';
 import {
+  REORDER_EXPLANATION_OPERATOR_HEADER,
+  REORDER_EXPLANATION_PATH,
+  REORDER_EXPLANATION_SESSION_CHANGED,
+} from '@/lib/stock/reorder-explanation';
+import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
   isConversationAssignment,
@@ -73,23 +78,34 @@ function sessionGuard({ method, headers }: Request, pathname: string) {
   if (isSalesReportRegistration(method, pathname)) {
     return { header: SALES_REPORT_OPERATOR_HEADER, code: SALES_REPORT_SESSION_CHANGED };
   }
+  if (method === 'POST' && normalizedRequestPath(pathname) === REORDER_EXPLANATION_PATH) {
+    return {
+      header: REORDER_EXPLANATION_OPERATOR_HEADER,
+      code: REORDER_EXPLANATION_SESSION_CHANGED,
+    };
+  }
   return null;
 }
 
 function isLegalGenerationRequest(method: string, pathname: string): boolean {
   if (method !== 'GET' && method !== 'POST') return false;
+  const normalized = normalizedRequestPath(pathname);
+  return (
+    normalized !== null &&
+    ((method === 'POST' && normalized === LEGAL_GENERATION_PATH) ||
+      normalized.startsWith(LEGAL_GENERATION_PATH + '/'))
+  );
+}
+
+function normalizedRequestPath(pathname: string): string | null {
   try {
     // 상위 라우터가 같은 컬렉션으로 해석할 수 있는 표기만 함께 확인한다.
-    const normalized = decodeURIComponent(pathname)
+    return decodeURIComponent(pathname)
       .replace(/;[^/]*/g, '')
       .replace(/\/{2,}/g, '/')
       .replace(/\/+$/, '');
-    return (
-      (method === 'POST' && normalized === LEGAL_GENERATION_PATH) ||
-      normalized.startsWith(LEGAL_GENERATION_PATH + '/')
-    );
   } catch {
-    return false;
+    return null;
   }
 }
 

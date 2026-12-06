@@ -1,5 +1,6 @@
 import { cx } from '@cf/ui';
 import Link from 'next/link';
+import type { ReactNode } from 'react';
 import {
   daysText,
   NEEDS_LEAD_TIME,
@@ -20,11 +21,13 @@ export const settingButtonId = (skuId: string) => `reorder-setting-${skuId}`;
 export function ReorderTable({
   rows,
   showExplanations = true,
+  explanationAction,
   openSkuId,
   onOpenSetting,
 }: {
   rows: ReorderSuggestion[];
   showExplanations?: boolean;
+  explanationAction?: (row: ReorderSuggestion, target: string) => ReactNode;
   /** 지금 설정 패널이 열린 옵션 */
   openSkuId: string | null;
   onOpenSetting: (row: ReorderSuggestion) => void;
@@ -170,6 +173,7 @@ export function ReorderTable({
                       </time>
                     </div>
                   )}
+                  {explanationAction?.(row, target)}
                 </td>
                 <td className="py-3">
                   <button

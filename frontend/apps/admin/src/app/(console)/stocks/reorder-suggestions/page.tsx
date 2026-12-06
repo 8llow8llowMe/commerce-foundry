@@ -5,6 +5,7 @@ import { authCookies } from '@/lib/auth-cookies';
 import { canManageInventory } from '@/lib/auth/permissions';
 import { memberIdOfToken, operatorRoleOfToken } from '@/lib/auth/session-member';
 import { parseReorderQuery } from '@/lib/stock/reorder';
+import { reorderExplanationOperator } from '@/lib/stock/reorder-explanation';
 
 export const metadata: Metadata = { title: '재주문 추천' };
 
@@ -24,6 +25,7 @@ export default async function ReorderSuggestionsPage({
       key={`${operatorId ?? ''}:${role ?? ''}`}
       query={parseReorderQuery(await searchParams)}
       canManage={canManageInventory(role) ?? true}
+      explanationOperatorId={reorderExplanationOperator(role, operatorId)}
     />
   );
 }
