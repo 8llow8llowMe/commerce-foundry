@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.shipment.adapter.out.persistence.entity.ShipmentEntity;
 import com.commercefoundry.domainlayer.shipment.adapter.out.persistence.repository.ShipmentRepository;
+import com.commercefoundry.domainlayer.shipment.application.info.ShipmentObservationInfo;
 import com.commercefoundry.domainlayer.shipment.application.mapper.ShipmentMapperImpl;
 import com.commercefoundry.domainlayer.shipment.application.port.out.ShipmentRepositoryPort;
+import com.commercefoundry.domainlayer.shipment.application.service.processor.ShipmentObservationProcessor;
 import com.commercefoundry.domainlayer.shipment.domain.model.CarrierCode;
 import com.commercefoundry.domainlayer.shipment.domain.model.Shipment;
 import com.commercefoundry.domainlayer.shipment.domain.model.ShipmentStatus;
@@ -18,6 +20,9 @@ import com.commercefoundry.persistence.util.ConstraintViolations;
 import com.commercefoundry.shared.commerce.ShippingScope;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
+import java.util.List;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,10 +53,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
     "spring.jpa.properties.hibernate.default_schema=delivery",
+    "spring.jpa.properties.hibernate.generate_statistics=true",
     "spring.cloud.discovery.enabled=false",
     "eureka.client.enabled=false"
 })
-@Import({QuerydslConfigurer.class, DeliveryServiceFeaturesConfig.class, ShipmentRepositoryAdapter.class, ShipmentMapperImpl.class})
+@Import({QuerydslConfigurer.class, DeliveryServiceFeaturesConfig.class, ShipmentRepositoryAdapter.class, ShipmentMapperImpl.class,
+    ShipmentObservationProcessor.class})
 class ShipmentRepositoryAdapterTest {
 
     @Container
@@ -68,6 +75,9 @@ class ShipmentRepositoryAdapterTest {
 
     @Autowired
     private ShipmentRepository shipmentRepository;
+
+    @Autowired
+    private ShipmentObservationProcessor shipmentObservationProcessor;
 
     private static Shipment newShipment(long id, long orderId) {
         return Shipment.register(id, orderId, CarrierCode.CJ_LOGISTICS, "123456789012", SHIPPED_AT);
@@ -193,6 +203,27 @@ class ShipmentRepositoryAdapterTest {
 
     private Shipment synced(long id, long orderId) {
         return shipmentRepositoryPort.update(shipmentRepositoryPort.insert(newShipment(id, orderId)).markOrderSynced(500L, ShippingScope.DOMESTIC));
+    }
+
+    @Test
+    @DisplayName("송장 관측은 출고 반영 미확인 행을 포함하고 배송 완료 반영 대기와 출고 반영을 섞지 않는다")
+    void observesStoredEvidenceWithoutLoadingOrWritingEntities() {
+        shipmentRepositoryPort.insert(newShipment(1L, 100L));
+        shipmentRepositoryPort.update(synced(2L, 200L).deliver(DELIVERED_AT));
+        synced(3L, 300L);
+        entityManager.clear();
+        Statistics statistics = entityManager.getEntityManager().getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        statistics.clear();
+
+        assertThat(shipmentObservationProcessor.observe(List.of(200L, 999L, 100L, 200L))).containsExactly(
+            new ShipmentObservationInfo(200L, SHIPPED_AT, true),
+            new ShipmentObservationInfo(100L, SHIPPED_AT, false)
+        );
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
+        assertThat(statistics.getEntityLoadCount()).isZero();
+        assertThat(statistics.getEntityInsertCount()).isZero();
+        assertThat(statistics.getEntityUpdateCount()).isZero();
+        assertThat(statistics.getEntityDeleteCount()).isZero();
     }
 
     @Test
