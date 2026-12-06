@@ -1,0 +1,198 @@
+'use client';
+
+import { Button, cx } from '@cf/ui';
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type UniqueIdentifier,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
+import {
+  reorderBlocks,
+  sampleBlocks,
+  toDocument,
+  updateBlockSpan,
+  type SpanField,
+} from '@/app/grid-preview-prototype/grid-preview-model';
+import { SortableBlockRow, type MoveControl } from '@/app/grid-preview-prototype/SortableBlockRow';
+
+const PRESETS = [
+  { label: '전체 폭', width: null },
+  { label: '1440 px', width: 1440 },
+  { label: '768 px', width: 768 },
+  { label: '390 px', width: 390 },
+];
+
+const DRAG_INSTRUCTIONS =
+  '손잡이를 끌어 순서를 바꿀 수 있습니다. 키보드로는 스페이스바로 집고 위·아래 방향키로 이동한 뒤 스페이스바로 놓습니다. Esc를 누르면 취소합니다. 위로·아래로 버튼으로도 이동할 수 있습니다.';
+
+const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
+
+export function GridPreviewPrototype() {
+  const dndId = useId();
+  const [items, setItems] = useState(sampleBlocks);
+  const [width, setWidth] = useState<number | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const list = useRef<HTMLOListElement>(null);
+  const hasMovedOverAnotherBlock = useRef(false);
+  const pendingFocus = useRef<{ key: string; control: MoveControl }>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = null;
+    list.current
+      ?.querySelector<HTMLButtonElement>(
+        `[data-block-key="${target.key}"] [data-move-control="${target.control}"]`,
+      )
+      ?.focus();
+  }, [items]);
+
+  const indexOf = (id: UniqueIdentifier) => items.findIndex(({ key }) => key === id);
+  const nameOf = (id: UniqueIdentifier) => items[indexOf(id)]?.label ?? '블록';
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => `‘${nameOf(active.id)}’ 블록을 집었습니다.`,
+    onDragOver: ({ active, over }) => {
+      if (!over) return;
+      const position = indexOf(over.id) + 1;
+      if (over.id === active.id) {
+        if (!hasMovedOverAnotherBlock.current) return;
+        return `‘${nameOf(active.id)}’ 블록이 원래 위치인 ${position}번째로 돌아왔습니다.`;
+      }
+      hasMovedOverAnotherBlock.current = true;
+      return `‘${nameOf(active.id)}’ 블록을 ${position}번째 위치로 이동 중입니다.`;
+    },
+    onDragEnd: ({ active, over }) =>
+      over && active.id !== over.id
+        ? `‘${nameOf(active.id)}’ 블록을 ${indexOf(over.id) + 1}번째로 옮겼습니다.`
+        : `‘${nameOf(active.id)}’ 블록의 순서를 유지했습니다.`,
+    onDragCancel: ({ active }) => `‘${nameOf(active.id)}’ 블록 이동을 취소했습니다.`,
+  };
+
+  function move(from: number, to: number, control: MoveControl) {
+    const item = items[from];
+    const next = reorderBlocks(items, from, to);
+    if (!item || next === items) return;
+    // 목록 끝에서 같은 버튼을 쓸 수 없으면 옮긴 블록의 반대 버튼으로 돌아간다.
+    let focusControl = control;
+    if (control === 'up' && to === 0) focusControl = 'down';
+    if (control === 'down' && to === items.length - 1) focusControl = 'up';
+    pendingFocus.current = { key: item.key, control: focusControl };
+    if (control !== 'handle') setAnnouncement(`‘${item.label}’ 블록을 ${to + 1}번째로 옮겼습니다.`);
+    setItems(next);
+  }
+
+  function changeSpan(key: string, field: SpanField, span: number) {
+    setItems((current) => updateBlockSpan(current, key, field, span));
+  }
+
+  return (
+    <main className="min-w-0 space-y-8 py-8">
+      <header className={PANEL}>
+        <h1 className="text-2xl font-semibold">페이지 그리드 미리보기</h1>
+        <p className="mt-2 text-sm text-muted-fg">
+          개발용 샘플입니다. 새로고침하면 편집 내용이 초기화됩니다.
+        </p>
+      </header>
+
+      <section className={cx(PANEL, 'space-y-3')}>
+        <h2 className="text-lg font-semibold">최상위 블록 편집</h2>
+        <p className="text-sm text-muted-fg">{DRAG_INSTRUCTIONS}</p>
+        <DndContext
+          id={dndId}
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={() => {
+            hasMovedOverAnotherBlock.current = false;
+            setAnnouncement('');
+          }}
+          onDragEnd={({ active, over }) => {
+            if (over) move(indexOf(active.id), indexOf(over.id), 'handle');
+          }}
+          accessibility={{
+            announcements,
+            screenReaderInstructions: { draggable: DRAG_INSTRUCTIONS },
+          }}
+        >
+          <SortableContext
+            items={items.map(({ key }) => key)}
+            strategy={verticalListSortingStrategy}
+          >
+            <ol
+              ref={list}
+              role="list"
+              aria-label="최상위 블록 순서"
+              className="flex flex-col gap-2"
+            >
+              {items.map((item, index) => (
+                <SortableBlockRow
+                  key={item.key}
+                  item={item}
+                  first={index === 0}
+                  last={index === items.length - 1}
+                  onMove={(direction) =>
+                    move(index, index + (direction === 'up' ? -1 : 1), direction)
+                  }
+                  onSpanChange={(field, span) => changeSpan(item.key, field, span)}
+                />
+              ))}
+            </ol>
+          </SortableContext>
+        </DndContext>
+        <p role="status" className="sr-only">
+          {announcement}
+        </p>
+      </section>
+
+      <section className="min-w-0 space-y-3">
+        <div className={cx(PANEL, 'space-y-2')}>
+          <h2 className="text-lg font-semibold">미리보기</h2>
+          <div role="group" aria-label="미리보기 폭" className="flex flex-wrap gap-2">
+            {PRESETS.map((preset) => (
+              <Button
+                key={preset.label}
+                aria-pressed={width === preset.width}
+                variant={width === preset.width ? 'primary' : 'secondary'}
+                className="rounded-none"
+                onClick={() => setWidth(preset.width)}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </div>
+          <p className="text-sm text-muted-fg">
+            미리보기 폭이 768px 이상이면 PC, 그보다 좁으면 모바일 칸 수를 적용합니다.
+          </p>
+        </div>
+        <GridPreview items={items} width={width} />
+      </section>
+
+      <div className={PANEL}>
+        <details>
+          <summary className="cursor-pointer text-sm font-medium">documentJson</summary>
+          <pre
+            className="mt-2 bg-muted p-3 text-xs break-all whitespace-pre-wrap"
+            data-testid="grid-preview-document-json"
+          >
+            {JSON.stringify(toDocument(items), null, 2)}
+          </pre>
+        </details>
+      </div>
+    </main>
+  );
+}

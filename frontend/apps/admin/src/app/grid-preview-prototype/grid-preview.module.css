@@ -1,0 +1,27 @@
+.viewport {
+  container: grid-preview / inline-size;
+}
+
+.grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: row;
+  column-gap: min(1%, 0.5rem);
+  row-gap: 0.5rem;
+}
+
+.block {
+  grid-column: span var(--mobile-span);
+  min-width: 0;
+  padding-block: 0.625rem;
+  padding-inline: min(4%, 0.75rem);
+  overflow-wrap: anywhere;
+}
+
+/* 컨테이너 쿼리는 콘텐츠 폭을 쓰므로 그리드 여백은 컨테이너 안쪽에 둔다. */
+@container grid-preview (width >= 768px) {
+  .block {
+    grid-column: span var(--desktop-span);
+  }
+}
