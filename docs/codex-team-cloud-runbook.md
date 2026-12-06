@@ -4,7 +4,7 @@ Windows·WSL·Herdr를 사용하는 운영자는 [실행 계약](codex-team-clou
 
 ## 환경 확인과 배정
 
-1. 실행 PC와 터미널 호스트, `codex --version`, `gh auth status`에서 확인한 인증 상태를 기록한다. Windows와 WSL의 `Get-Command` 또는 `command -v` 결과를 구분하고, WSL이 Windows 실행 파일을 가리키면 Linux 네이티브 실행으로 기록하지 않는다.
+1. 실행 PC와 터미널 호스트, `codex --version`, `gh auth status`에서 확인한 인증 상태를 기록한다. Windows와 WSL의 `Get-Command` 또는 `command -v` 결과를 구분한다. WSL2 네이티브 실행을 검증할 때는 [공식 WSL 안내](https://learn.chatgpt.com/docs/windows/wsl)를 따라 Linux 실행 파일과 해당 환경의 `codex login status`를 확인한다.
 2. Herdr App/Core·`hc`와 별도 TUI의 설치 여부, 검증에 쓸 pane을 각각 확인한다. [전경 전달과 Herdr 범위](codex-live-routing.md)에서 해당 인터페이스의 명령과 권한을 확인한다.
 3. Local 작업은 [팀 등록·인계](codex-team.md) 절차를 쓴다. Cloud 작업은 승인된 환경과 GitHub 작성 권한을 확인하고 [작업자 배정 규칙](codex-cloud-worker.md)에 따라 저장소, 이슈, 기준 SHA, 전용 브랜치, 배정 키, 모델·추론 수준을 기록한다.
 4. 공개 로그에는 합성 데이터와 필요한 SHA·검증 결과만 남긴다. 토큰·PG 정보·고객정보·원본 세션 환경은 CLI 출력이나 GitHub 보고에 포함하지 않는다.
@@ -28,13 +28,34 @@ python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
 
 ## 감독 인수와 재개
 
-1. 새 감독은 기존 팀 DB, `status`, `inbox supervisor --all`에서 등록과 미완료 배정, 마지막 접수 및 후속 항목을 확인한다.
-2. 사용자가 지정한 채팅에서만 감독 역할을 인수한다. 명시적 인수 이후 보존된 배정 키와 기존 Local thread, 대화형 Cloud 세션 ID 또는 기존 Cloud Task ID를 대조한다.
-3. 열린 PR과 작업 소유권을 확인한다. 이전 실행의 응답이 불명확하면 현재 저장소를 먼저 조회하고 동일 배정의 추가 실행을 보류한다. Local 전환은 기존 Cloud 작업의 유효 상태와 범위를 확인한 뒤 명시적으로 선택한다.
+1. 사용자가 지정한 채팅에서 기존 팀 DB를 사용해 감독 역할을 인수한다. 등록과 미완료 배정, 마지막 접수와 후속 항목을 확인한다.
+2. 배정 키를 슬롯 상태와 대조한다. 대화형 Cloud 배정에는 장부에 기록한 전체 세션 UUID로 같은 대화를 연다. 열린 PR의 전용 브랜치 및 HEAD를 대조한다.
+3. 세션 ID를 확인하지 못했거나 응답이 불명확하면 같은 배정의 추가 실행을 보류한다. GitHub에 열린 PR이 있으면 해당 작업의 소유와 결과부터 확인한다.
+
+```powershell
+python -B -X utf8 scripts/codex_team.py join supervisor --takeover
+python -B -X utf8 scripts/codex_team.py status
+python -B -X utf8 scripts/codex_team.py inbox supervisor --all
+python -B -X utf8 scripts/codex_team.py view --slot-status
+python -B -X utf8 scripts/codex_cloud_task_state.py list --attempt cf-123-a
+python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
+```
+
+## Local 작업자 한 명에게 전환
+
+감독은 Cloud 실행의 종료 또는 미생성을 확인하고, 배정 이슈·슬롯과 결과/PR의 소유권을 대조한다. `UNKNOWN`이나 실행 중인 배정은 점유를 유지한다. 미생성이 확인되면 근거를 장부에 기록해 예약을 해제하고, 종료를 확인한 경우 관측 상태를 기록한다. 감독이 명시적으로 승인한 뒤 등록된 Local 역할 하나에 이슈 번호가 들어간 작업 키로 인계한다.
+
+```powershell
+python -B -X utf8 scripts/codex_team.py send S1 --from-role supervisor --backend cloud --fallback-local --task-key '123/review' --message-file <배정전문>
+python -B -X utf8 scripts/codex_team.py inbox S1
+python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> received
+```
+
+`send`는 감독 채팅에서 실행한다. 마지막 두 명령은 해당 Local 작업자의 등록 채팅에서 실행한다. 같은 이슈나 슬롯에 활성 Cloud 점유가 있으면 새 배정 메시지의 저장을 거부한다.
 
 ## 검토한 Cloud 결과 가져오기
 
-1. 장부에 저장한 전체 UUID를 대조해 `resume <배정키>`로 완료 응답을 확인한다. 같은 Cloud 대화에서 실제 Git origin·전용 브랜치·HEAD를 확인하고 diff와 SHA-256을 회수한다. 새 파일이 있다면 Cloud에서 결과로 인계할 파일을 모두 검토·스테이징하고 `git diff --cached --binary --full-index HEAD`로 한 번에 회수한다.
+1. 장부에 저장한 전체 UUID를 대조해 `resume <배정키>`로 완료 응답을 확인한다. 같은 Cloud 대화에서 실제 Git origin·전용 브랜치·HEAD를 확인하고 diff와 SHA-256을 회수한다. 이미 게시한 결과는 배정 SHA부터 PR과 대조한 게시 HEAD까지 `git diff --no-ext-diff --no-textconv --no-color --binary --full-index <배정-SHA> <게시-HEAD> -- <소유-파일>`로 회수한다. 게시 전 결과는 새 파일을 포함해 인계할 파일을 모두 검토·스테이징하고 `git diff --cached --binary --full-index HEAD`로 회수한다.
 2. 결과를 검토한 감독이 그 대화에서 확인한 값을 UTF-8 JSON 파일에 적는다. 필드는 `repo`(GitHub owner/repo), `branch`, `base_sha`, `session_id`, `patch_sha256`이다. diff는 바이트 그대로 저장한다. 장부에 해당 세션의 성공을 기록한다.
 3. 배정 SHA에 연결된 깨끗한 detached 워크트리를 만들고, 검토한 소유 파일을 하나씩 지정한다.
 
@@ -68,4 +89,4 @@ git -C <결과-워크트리> diff --cached
 
 2026-12-06 단일 슬롯 실측에서 Cloud 작업자가 [PR #1115](https://github.com/8llow8llowMe/commerce-foundry/pull/1115)를 게시했고 문서 검증과 GitHub label 체크가 통과했다. 새 감독이 같은 세션을 재개해 게시한 커밋 `bbbce5b786132d5e00e12750a4c513726b4e1070`의 diff를 회수했다. 기준 SHA `322a6b958f30e771de6934d8908df327b53c06d2`의 격리 워크트리에 적용해 Git 트리가 게시 커밋과 같고 재실행이 `ALREADY_PRESENT`를 반환함을 확인했다. 감독 inbox에서 사용자 머지를 관측하고, 같은 시험 장부에서 명시적 Local 전환과 수신을 확인했다. 실제 계정 한도는 확인되지 않았다.
 
-Cloud 실측과 계정·확장 판단은 [#1020](https://github.com/8llow8llowMe/commerce-foundry/issues/1020)에 기록한다. 이 결과를 운영 절차와 대조하는 작업은 [#1021](https://github.com/8llow8llowMe/commerce-foundry/issues/1021)에서 추적한다.
+새 감독의 재개, 게시된 결과 회수·적용, 명시적 Local 전환은 [#1020의 단일 슬롯 검증](https://github.com/8llow8llowMe/commerce-foundry/issues/1020) 및 [CI 리허설](https://github.com/8llow8llowMe/commerce-foundry/pull/1123)과 대조했다. 계정 한도와 추가 슬롯 검증은 같은 이슈에서 추적한다.
