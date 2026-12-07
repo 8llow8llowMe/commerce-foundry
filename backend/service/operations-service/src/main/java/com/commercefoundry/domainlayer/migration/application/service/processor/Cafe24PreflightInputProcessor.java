@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.migration.application.service.processor;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24PreflightSourcePort;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightJobPayload.Snapshot;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,11 +21,8 @@ public class Cafe24PreflightInputProcessor {
     private final Cafe24PreflightSourcePort source;
     private final Clock clock;
 
-    UUID validateForRegistration(String value) {
-        UUID sourceId = parseSourceId(value);
-        requireFresh(sourceId);
+    void requireConfigured() {
         source.requireConfigured();
-        return sourceId;
     }
 
     UUID parseSourceId(String value) {
@@ -50,29 +48,33 @@ public class Cafe24PreflightInputProcessor {
         }
     }
 
-    Cafe24PreflightSourcePort.Metadata inspect(long memberId, UUID sourceId) {
+    Snapshot inspect(long memberId, UUID sourceId) {
         var metadata = source.head(memberId, sourceId)
             .orElseThrow(() -> new MigrationException(MigrationErrorCode.SOURCE_NOT_FOUND));
-        requireSnapshot(metadata.contentLength(), metadata.eTag());
-        return metadata;
+        requireSnapshot(metadata.contentLength(), metadata.eTag(), MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
+        return new Snapshot(sourceId, metadata.contentLength(), metadata.eTag());
     }
 
-    byte[] load(Cafe24PreflightJobPayload payload) {
-        requireSnapshot(payload.contentLength(), payload.eTag());
-        byte[] bytes = source.read(payload.memberId(), payload.sourceId(), MAX_BYTES, payload.eTag());
-        if (bytes.length != payload.contentLength()) {
+    void requireReadable(Snapshot snapshot) {
+        requireFresh(parseSourceId(snapshot.sourceId().toString()));
+        requireSnapshot(snapshot.contentLength(), snapshot.eTag(), MigrationErrorCode.REGISTER_UNAVAILABLE);
+    }
+
+    byte[] load(long memberId, Snapshot snapshot) {
+        byte[] bytes = source.read(memberId, snapshot.sourceId(), MAX_BYTES, snapshot.eTag());
+        if (bytes.length != snapshot.contentLength()) {
             throw new MigrationException(MigrationErrorCode.SOURCE_CHANGED);
         }
         return bytes;
     }
 
-    private static void requireSnapshot(long length, String eTag) {
+    private static void requireSnapshot(long length, String eTag, MigrationErrorCode invalidTag) {
         if (length < 1 || length > MAX_BYTES) {
             throw new MigrationException(MigrationErrorCode.SOURCE_SIZE_INVALID);
         }
         if (eTag == null || eTag.length() < 3 || eTag.length() > 128 || !eTag.startsWith("\"") || !eTag.endsWith("\"")
             || eTag.substring(1, eTag.length() - 1).chars().anyMatch(value -> value <= 0x20 || value > 0x7e || value == '"')) {
-            throw new MigrationException(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
+            throw new MigrationException(invalidTag);
         }
     }
 }

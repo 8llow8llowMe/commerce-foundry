@@ -49,7 +49,9 @@ public class Cafe24PreflightAdminController {
         @Pattern(regexp = "[A-Za-z0-9][A-Za-z0-9_-]{15,79}", message = MigrationValidationMessage.REQUEST_KEY_PATTERN) String requestKey,
         @Valid @RequestBody Cafe24PreflightRegisterRequest request
     ) {
-        var accepted = useCase.register(new Cafe24PreflightRegisterCommand(member.memberId(), requestKey, request.sourceId(), request.encoding()));
+        var files = request.files() == null ? null
+            : new Cafe24PreflightRegisterCommand.Files(request.files().productSourceId(), request.files().skuSourceId());
+        var accepted = useCase.register(new Cafe24PreflightRegisterCommand(member.memberId(), requestKey, request.sourceId(), request.encoding(), files));
         return ResponseEntity.accepted().location(URI.create("/api/v1/admin/jobs/" + accepted.jobId()))
             .cacheControl(CacheControl.noStore()).body(Response.success(accepted));
     }

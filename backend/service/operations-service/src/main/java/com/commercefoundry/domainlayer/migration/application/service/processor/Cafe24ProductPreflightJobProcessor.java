@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.migration.domain.model.Cafe24ProductColum
 import com.commercefoundry.domainlayer.migration.domain.model.WeightUnit;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.io.ByteArrayInputStream;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -24,6 +25,7 @@ public class Cafe24ProductPreflightJobProcessor implements JobHandler {
 
     public static final String TYPE = JobRequesterAccess.CAFE24_PRODUCT_PREFLIGHT;
     private static final int MAX_ROWS = 1_000;
+    private static final List<String> SYNTHETIC_OPTION_GROUPS_V1 = List.of("색상", "크기");
     private static final Cafe24ProductColumns SYNTHETIC_V1 =
         new Cafe24ProductColumns("productCode", "name", "salePrice", "listPrice", "weight", WeightUnit.GRAM, "hsCode");
 
@@ -59,11 +61,24 @@ public class Cafe24ProductPreflightJobProcessor implements JobHandler {
     @Override
     public JobOutcome execute(JobExecution execution) {
         try {
-            Cafe24PreflightJobPayload payload = readPayload(execution.payloadJson());
+            var payload = Cafe24PreflightJobPayload.read(mapper, execution.payloadJson());
             execution.checkpoint(10, "비공개 입력 확인 중");
-            input.requireFresh(payload.sourceId());
-            byte[] bytes = input.load(payload);
-            var report = preflight.validate(new ByteArrayInputStream(bytes), payload.encoding().charset(), SYNTHETIC_V1, MAX_ROWS);
+            var product = payload.product();
+            var sku = payload.sku();
+            input.requireReadable(product);
+            if (sku != null) {
+                input.requireReadable(sku);
+            }
+            var productInput = new ByteArrayInputStream(input.load(payload.memberId(), product));
+            var charset = payload.encoding().charset();
+            Object report;
+            if (sku == null) {
+                report = preflight.validate(productInput, charset, SYNTHETIC_V1, MAX_ROWS);
+            } else {
+                execution.checkpoint(25, "비공개 품목 입력 확인 중");
+                var skuInput = new ByteArrayInputStream(input.load(payload.memberId(), sku));
+                report = preflight.validateWithOptions(productInput, skuInput, charset, SYNTHETIC_V1, SYNTHETIC_OPTION_GROUPS_V1, MAX_ROWS);
+            }
             execution.checkpoint(90, "검증 결과 만드는 중");
             byte[] json = mapper.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(report);
             return new JobOutcome(null, new JobResultContent("cafe24-product-preflight.json", "application/json", json, true));
@@ -74,14 +89,5 @@ public class Cafe24ProductPreflightJobProcessor implements JobHandler {
             MigrationErrorCode code = MigrationErrorCode.REGISTER_UNAVAILABLE;
             throw new JobExecutionException(code.getCode(), false, code.getMessage());
         }
-    }
-
-    private Cafe24PreflightJobPayload readPayload(String json) {
-        Cafe24PreflightJobPayload payload = mapper.readValue(json, Cafe24PreflightJobPayload.class);
-        if (payload == null || payload.memberId() < 1 || payload.sourceId() == null || payload.encoding() == null) {
-            throw new MigrationException(MigrationErrorCode.REGISTER_UNAVAILABLE);
-        }
-        input.parseSourceId(payload.sourceId().toString());
-        return payload;
     }
 }

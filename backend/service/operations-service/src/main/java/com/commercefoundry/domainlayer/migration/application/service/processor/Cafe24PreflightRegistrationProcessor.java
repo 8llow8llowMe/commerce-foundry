@@ -10,10 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
@@ -25,8 +25,22 @@ public class Cafe24PreflightRegistrationProcessor {
     private final Cafe24PreflightInputProcessor input;
     private final ObjectMapper mapper;
 
-    public UUID validateSource(Cafe24PreflightRegisterCommand command) {
-        return input.validateForRegistration(command.sourceId());
+    public SourceIds validateSources(Cafe24PreflightRegisterCommand command) {
+        var files = command.files();
+        if (command.memberId() < 1 || command.encoding() == null || files != null && command.sourceId() != null) {
+            throw new MigrationException(MigrationErrorCode.INVALID_REQUEST);
+        }
+        UUID product = input.parseSourceId(files == null ? command.sourceId() : files.productSourceId());
+        UUID sku = files == null ? null : input.parseSourceId(files.skuSourceId());
+        if (product.equals(sku)) {
+            throw new MigrationException(MigrationErrorCode.SOURCE_ID_INVALID);
+        }
+        input.requireFresh(product);
+        if (sku != null) {
+            input.requireFresh(sku);
+        }
+        input.requireConfigured();
+        return new SourceIds(product, sku);
     }
 
     public String deduplicationKey(long memberId, String requestKey) {
@@ -38,25 +52,36 @@ public class Cafe24PreflightRegistrationProcessor {
         }
     }
 
-    public JobRequest prepare(Cafe24PreflightRegisterCommand command, UUID sourceId, String deduplicationKey) {
-        var metadata = input.inspect(command.memberId(), sourceId);
-        var payload = new Cafe24PreflightJobPayload(command.memberId(), sourceId, command.encoding(), metadata.contentLength(), metadata.eTag());
+    public JobRequest prepare(Cafe24PreflightRegisterCommand command, SourceIds sources, String deduplicationKey) {
+        var product = input.inspect(command.memberId(), sources.product());
+        var payload = sources.sku() == null
+            ? new Cafe24PreflightJobPayload(command.memberId(), product.sourceId(), command.encoding(), product.contentLength(), product.eTag())
+            : Cafe24PreflightJobPayload.paired(command.memberId(), command.encoding(), product, input.inspect(command.memberId(), sources.sku()));
         return new JobRequest(Cafe24ProductPreflightJobProcessor.TYPE, mapper.writeValueAsString(payload),
             deduplicationKey, command.memberId(), 0, null);
     }
 
-    public void requireSameRequest(Job job, Cafe24PreflightRegisterCommand command, UUID sourceId) {
-        Cafe24PreflightJobPayload existing;
-        try {
-            existing = mapper.readValue(job.payloadJson(), Cafe24PreflightJobPayload.class);
-        } catch (JacksonException exception) {
-            throw new MigrationException(MigrationErrorCode.REGISTER_UNAVAILABLE);
-        }
-        if (existing == null) {
-            throw new MigrationException(MigrationErrorCode.REGISTER_UNAVAILABLE);
-        }
-        if (existing.memberId() != command.memberId() || !sourceId.equals(existing.sourceId()) || existing.encoding() != command.encoding()) {
+    public void requireSameRequest(Job job, Cafe24PreflightRegisterCommand command, SourceIds sources) {
+        var existing = Cafe24PreflightJobPayload.read(mapper, job.payloadJson());
+        UUID existingSku = existing.sku() == null ? null : existing.sku().sourceId();
+        if (existing.memberId() != command.memberId() || !sources.product().equals(existing.product().sourceId())
+            || !Objects.equals(sources.sku(), existingSku) || existing.encoding() != command.encoding()) {
             throw new MigrationException(MigrationErrorCode.REQUEST_KEY_CONFLICT);
+        }
+    }
+
+    public void requireSameSnapshot(Job job, JobRequest prepared) {
+        var existing = Cafe24PreflightJobPayload.read(mapper, job.payloadJson());
+        var expected = Cafe24PreflightJobPayload.read(mapper, prepared.payloadJson());
+        if (!expected.equals(existing)) {
+            throw new MigrationException(MigrationErrorCode.REQUEST_KEY_CONFLICT);
+        }
+    }
+
+    public record SourceIds(UUID product, UUID sku) {
+        @Override
+        public String toString() {
+            return "SourceIds[redacted]";
         }
     }
 
