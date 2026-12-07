@@ -12,8 +12,12 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.order.application.exception.StockReservationException;
 import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
@@ -32,9 +36,11 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -54,6 +61,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -347,6 +355,10 @@ class ClaimAdminDecisionWebIntegrationTest {
         return jdbc.queryForObject("select count(*) from orders.order_status_history where order_id = ?", Long.class, orderId);
     }
 
+    private long decisionCount(long claimId) {
+        return jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, claimId);
+    }
+
     private long orderVersion(long orderId) {
         return jdbc.queryForObject("select version from orders.orders where id = ?", Long.class, orderId);
     }
@@ -375,7 +387,7 @@ class ClaimAdminDecisionWebIntegrationTest {
             .containsEntry("decision_reason", null).containsEntry("decided_by_member_id", null).containsEntry("decision_failure_code", null);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         assertThat(orderVersion(order.id())).as("같은 트랜잭션에서 올린 버전도 롤백된다").isEqualTo(orderVersionBefore);
-        assertThat(jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, claimId)).isZero();
+        assertThat(decisionCount(claimId)).isZero();
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
         // payment 기록은 tx2 전에 끝났다 — order 만 확정하지 못한 채 037 을 그대로 낸다(같은 화면으로 다시 확정하면 payment 가 같은 기록으로 답한다, #693)
@@ -568,13 +580,18 @@ class ClaimAdminDecisionWebIntegrationTest {
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
     }
 
-    @ParameterizedTest(name = "{0} → {1}")
-    @CsvSource({"REFUNDED, 409, ORDER_052", "UNCONFIRMED, 409, ORDER_053", "UNAVAILABLE, 503, ORDER_054"})
-    @DisplayName("취소 거절 — 결제사가 환불 없음을 확정하지 않으면(이미 환불 052 · 확인 못 함 053 · 확인 불가 054) 클레임 · 주문 · 이력이 그대로다")
-    void unconfirmedNoRefundChangesNothing(PaymentCancelVoidQueryResult.Outcome outcome, int status, String code) {
+    @ParameterizedTest(name = "{0} · {1} → {3}")
+    @CsvSource({
+        "REFUNDED, CLAIM_REFUND_SUCCEEDED, 409, ORDER_052",
+        "UNCONFIRMED, PG_LEDGER_MISMATCH, 409, ORDER_053",
+        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, 409, ORDER_053",
+        "UNAVAILABLE, PG_UNAVAILABLE, 503, ORDER_054"
+    })
+    @DisplayName("기존 취소 거절의 첫 판정 — 이미 환불 · 원장 불일치 · 구조적 대조 불가 · 조회 장애는 클레임 · 주문 · 이력을 바꾸지 않는다")
+    void unconfirmedNoRefundChangesNothing(PaymentCancelVoidQueryResult.Outcome outcome, String reason, int status, String code) {
         Order order = paidOrder();
         long claimId = rejectedRefundClaim(order);
-        voidAnswers(outcome, "PG_ANSWER");
+        voidAnswers(outcome, reason);
         Map<String, Object> claimBefore = claim(order.id());
         long orderVersionBefore = orderVersion(order.id());
         long historyBefore = historyCount(order.id());
@@ -587,6 +604,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         assertThat(orderVersion(order.id())).isEqualTo(orderVersionBefore);
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
+        assertThat(decisionCount(claimId)).isZero();
         verify(paymentCancelPort, times(1)).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
     }
@@ -636,8 +654,112 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(claim(order.id())).isEqualTo(claimBefore).containsEntry("status", "REFUND_FAILED").containsEntry("decision_reason", null);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         assertThat(orderVersion(order.id())).as("같은 트랜잭션에서 올린 버전도 롤백된다").isEqualTo(orderVersionBefore);
-        assertThat(jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, claimId)).isZero();
+        assertThat(decisionCount(claimId)).isZero();
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
+    }
+
+    private static final PaymentCancelVoidQueryResult MANUAL_CONFIRMATION =
+        new PaymentCancelVoidQueryResult(PaymentCancelVoidQueryResult.Outcome.NO_REFUND_CONFIRMED, "MANUAL_CONFIRMATION");
+
+    @Test
+    @DisplayName("수동 무환불 확정 응답 뒤 주문 롤백 — 같은 버전에서 재확정되면 한 번만 복귀하고, 이전 버전의 재전송은 payment를 부르기 전에 막힌다")
+    void confirmedNoRefundRetryAfterOrderRollback() {
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            var retry = rollBackFirstManualConfirmation(MANUAL_CONFIRMATION);
+            long orderId = retry.order().id();
+
+            assertThat(rejectCancellation(retry.claimId(), retry.expectedVersion(), MemberRole.OWNER)).hasStatus(200);
+            assertRejectionConflict(rejectCancellation(retry.claimId(), retry.expectedVersion(), MemberRole.OWNER), "ORDER_037");
+
+            assertThat(claim(orderId)).containsEntry("status", "REJECTED").containsEntry("decision_reason", REJECTION_REASON);
+            assertThat(version(orderId)).isEqualTo(retry.expectedVersion() + 1);
+            assertThat(orderVersion(orderId)).isEqualTo(retry.orderVersionBefore() + 1);
+            assertThat(orderStatus(orderId)).isEqualTo("PREPARING");
+            assertThat(decisionCount(retry.claimId())).isEqualTo(1);
+            assertThat(historyCount(orderId)).isEqualTo(retry.historyBefore() + 1);
+            assertThat(jdbc.queryForMap("select to_status, changed_by_type, reason from orders.order_status_history "
+                + "where order_id = ? and from_status = 'CANCEL_REQUESTED'", orderId))
+                .containsEntry("to_status", "PREPARING").containsEntry("changed_by_type", "ADMIN").containsEntry("reason", REJECTION_REASON);
+            String auditPrefix = "action=CLAIM_CANCELLATION_REJECT actorMemberId=1 target=claim:" + retry.claimId() + " result=";
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).filteredOn(message -> message.startsWith(auditPrefix))
+                .containsExactly(auditPrefix + "FAILURE", auditPrefix + "SUCCESS", auditPrefix + "FAILURE");
+            verifyNoRefundRetryCalls(retry);
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+    }
+
+    @ParameterizedTest(name = "{1} → {2}")
+    @CsvSource({
+        "REFUNDED, CLAIM_REFUNDED_EXTERNALLY, ORDER_052",
+        "UNCONFIRMED, OTHER_CANCEL_PENDING, ORDER_053",
+        "UNCONFIRMED, OTHER_CANCEL_SETTLING, ORDER_053",
+        "UNCONFIRMED, LOCAL_LEDGER_MISMATCH, ORDER_053"
+    })
+    @DisplayName("수동 무환불 확정 응답 뒤 주문 롤백 — 같은 버전의 재처리는 이전 확정을 재사용하지 않고 현재 payment 판정을 따른다")
+    void changedNoRefundResultBlocksRetryAfterOrderRollback(PaymentCancelVoidQueryResult.Outcome outcome, String reason, String errorCode) {
+        var retry = rollBackFirstManualConfirmation(new PaymentCancelVoidQueryResult(outcome, reason));
+
+        assertRejectionConflict(rejectCancellation(retry.claimId(), retry.expectedVersion(), MemberRole.OWNER), errorCode);
+
+        assertRejectionRolledBack(retry);
+        verifyNoRefundRetryCalls(retry);
+    }
+
+    private CancellationRejectionRetry rollBackFirstManualConfirmation(PaymentCancelVoidQueryResult retryResult) {
+        Order order = paidOrder();
+        long orderId = order.id();
+        long claimId = rejectedRefundFrom(order, OrderStatus.PREPARING);
+        var retry = new CancellationRejectionRetry(order, claimId, version(orderId), claim(orderId), orderVersion(orderId), historyCount(orderId),
+            new ArrayList<>());
+        // A4 포트 대역으로 #1071 응답 결과를 흉내 낸다. 요청은 기존 어드민 취소 거절 경로로 보낸다.
+        doAnswer(invocation -> {
+            retry.paymentTransactions().add(TransactionSynchronizationManager.isActualTransactionActive());
+            return retry.paymentTransactions().size() == 1 ? MANUAL_CONFIRMATION : retryResult;
+        }).when(paymentCancelPort).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+        // 첫 클레임 저장 뒤 실제 주문 버전 비교를 실패시킨다. 같은 트랜잭션의 변경이 함께 롤백되고 두 번째 저장은 정상 경로를 쓴다.
+        doAnswer(invocation -> {
+            Object saved = invocation.callRealMethod();
+            jdbc.update("update orders.orders set version = version + 1 where id = ?", orderId);
+            return saved;
+        }).doCallRealMethod().when(AopTestUtils.<ClaimRepositoryPort>getUltimateTargetObject(claimRepository)).update(any());
+
+        assertRejectionConflict(rejectCancellation(claimId, retry.expectedVersion(), MemberRole.OWNER), "ORDER_037");
+        assertThat(retry.paymentTransactions()).containsExactly(false);
+        assertRejectionRolledBack(retry);
+        return retry;
+    }
+
+    private static void assertRejectionConflict(MvcTestResult result, String errorCode) {
+        assertThat(result).hasStatus(409);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(errorCode);
+    }
+
+    private void assertRejectionRolledBack(CancellationRejectionRetry retry) {
+        long orderId = retry.order().id();
+        assertThat(claim(orderId)).isEqualTo(retry.claimBefore());
+        assertThat(orderStatus(orderId)).isEqualTo("CANCEL_REQUESTED");
+        assertThat(orderVersion(orderId)).isEqualTo(retry.orderVersionBefore());
+        assertThat(historyCount(orderId)).isEqualTo(retry.historyBefore());
+        assertThat(decisionCount(retry.claimId())).isZero();
+    }
+
+    private void verifyNoRefundRetryCalls(CancellationRejectionRetry retry) {
+        Order order = retry.order();
+        assertThat(retry.paymentTransactions()).containsExactly(false, false);
+        verify(paymentCancelPort, times(2)).confirmNoRefund(paymentIdOf(order.id()), order.id(), retry.claimId(), order.quote().totalAmount());
+        verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any()); // 최초 환불 실패 픽스처에서만 호출된다.
+        neverRecordsExternalRefund();
+        verifyNoInteractions(stockRestorationPort);
+    }
+
+    private record CancellationRejectionRetry(Order order, long claimId, long expectedVersion, Map<String, Object> claimBefore,
+        long orderVersionBefore, long historyBefore, List<Boolean> paymentTransactions) {
     }
 
     @Test
