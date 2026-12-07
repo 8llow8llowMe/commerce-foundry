@@ -17,10 +17,15 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  CONFIRM_API,
+  CONFIRM_INPUT,
   CUSTOMER_SESSION,
   DELIVERIES_API,
+  EXPIRED_SESSION,
   FORBIDDEN_MESSAGE,
   LIST_API,
+  LOGIN_API,
+  LOGIN_INPUT,
   ORDERS_API,
   WRONG_ROLE_SESSION,
   detailApi,
@@ -31,6 +36,7 @@ import {
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const ORDERS_PAGE = '/en/mypage/orders';
+const PAYMENT_RETURN = '/checkout/payment/success';
 const FORMATTED_DOMESTIC_PHONE = '010-0000-0000';
 const detailPage = (orderId) => ORDERS_PAGE + '/' + orderId;
 const orderIds = [internationalOrder.orderId, domesticOrder.orderId];
@@ -104,21 +110,33 @@ async function withStorefront(t, scratch, gatewayOrigin, exercise) {
   }
 }
 
-async function withSession(browser, origin, gatewayOrigin, session, exercise) {
+async function withSession(
+  browser,
+  origin,
+  gatewayOrigin,
+  session,
+  exercise,
+  { pages = [], posts = [] } = {},
+) {
   const context = await browser.newContext({
     serviceWorkers: 'block',
     proxy: { server: gatewayOrigin, bypass: '<-loopback>,' + new URL(origin).host },
   });
   try {
     // Install an opaque fixture value in the normal httpOnly storefront cookie.
-    await context.addCookies([{ name: 'cf_at', value: session, url: origin, httpOnly: true }]);
+    if (session) {
+      await context.addCookies([{ name: 'cf_at', value: session, url: origin, httpOnly: true }]);
+    }
     await context.route('**/*', (route) => {
       const request = route.request();
       const target = new URL(request.url());
+      if (target.origin !== origin) return route.abort();
+      if (request.method() === 'POST' && posts.includes(target.pathname)) return route.continue();
       if (
         request.method() === 'GET' &&
-        target.origin === origin &&
-        (readPaths.has(target.pathname) || target.pathname.startsWith('/_next/static/'))
+        (readPaths.has(target.pathname) ||
+          pages.includes(target.pathname) ||
+          target.pathname.startsWith('/_next/static/'))
       ) {
         return route.continue();
       }
@@ -135,10 +153,10 @@ async function withSession(browser, origin, gatewayOrigin, session, exercise) {
 
 const text = (scope, value) => scope.getByText(value, { exact: true });
 
-async function openPage(page, url, heading) {
+async function openPage(page, url, heading, locale = 'en') {
   const response = await page.goto(url);
   assert.equal(response?.status(), 200);
-  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
   const main = page.getByRole('main');
   await main.getByRole('heading', { name: heading, exact: true }).waitFor();
   return main;
@@ -248,43 +266,188 @@ async function checkForbidden(page, origin) {
   }
 }
 
+async function withOrderHistory(t, exercise, options) {
+  const scratch = await mkdtemp(join(tmpdir(), 'cf-order-history-'));
+  t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+  const gateway = await startOrderHistoryGateway(options);
+  t.after(() => gateway.close());
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE,
+    proxy: { server: gateway.origin, bypass: '<-loopback>' },
+    timeout: 25_000,
+  });
+  t.after(() => browser.close());
+  await withStorefront(t, scratch, gateway.origin, (origin) => exercise(browser, origin, gateway));
+}
+
+async function signIn(page, origin, returnUrl) {
+  const main = page.getByRole('main');
+  await main.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await main.getByLabel('Email', { exact: true }).fill(LOGIN_INPUT.email);
+  await main.getByLabel('Password', { exact: true }).fill(LOGIN_INPUT.password);
+  const [login] = await Promise.all([
+    page.waitForResponse(origin + LOGIN_API),
+    page.waitForURL(returnUrl),
+    main.getByRole('button', { name: 'Sign in', exact: true }).click(),
+  ]);
+  assert.equal(login.status(), 200);
+  assert.equal((await login.json()).dataBody, null);
+  const access = (await page.context().cookies(origin)).find(({ name }) => name === 'cf_at');
+  assert.equal(access?.httpOnly, true);
+  assert.equal(access?.value, CUSTOMER_SESSION);
+}
+
+async function checkPaymentReturn(page, origin, labels) {
+  const query = new URLSearchParams({
+    paymentKey: CONFIRM_INPUT.paymentKey,
+    orderId: CONFIRM_INPUT.pgOrderId,
+    amount: String(CONFIRM_INPUT.amount.amount),
+    order: '310797', // An unrelated callback hint must not choose the detail link.
+  });
+  const resumePath = PAYMENT_RETURN + '?' + query;
+  const returnUrl = origin + labels.prefix + resumePath;
+  if (labels.locale === 'en') {
+    await page.goto(returnUrl);
+    const login = new URL(page.url());
+    assert.equal(login.pathname, '/en/login');
+    assert.equal(login.searchParams.get('next'), resumePath);
+    await signIn(page, origin, returnUrl);
+  } else {
+    await page.goto(returnUrl);
+  }
+
+  const main = page.getByRole('main');
+  await text(main.getByRole('status'), labels.done).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), labels.locale);
+  await assertAmount(main, labels.amount, labels.total);
+  const link = main.getByRole('link', { name: labels.details, exact: true });
+  const path = labels.prefix + '/mypage/orders/' + domesticOrder.orderId;
+  assert.equal(await link.getAttribute('href'), path);
+  await Promise.all([page.waitForURL(origin + path), link.click()]);
+  await main.getByRole('heading', { name: labels.details, exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), labels.locale);
+  await assertAmount(main.getByRole('region', { name: labels.payment }), labels.sum, labels.total);
+}
+
+async function checkExpiredUsdOrder(page, origin) {
+  const api = detailApi(internationalOrder.orderId);
+  const path = detailPage(internationalOrder.orderId);
+  const [rejected, main] = await Promise.all([
+    page.waitForResponse(origin + api),
+    openPage(page, origin + path, 'Order details'),
+  ]);
+  assert.equal(rejected.status(), 401);
+  assert.equal((await rejected.json()).dataBody, null);
+  await text(main.getByRole('alert'), 'Your session has expired. Please sign in again.').waitFor();
+  assert.equal(await text(main, '$47.26').count(), 0);
+  const signInLink = main.getByRole('link', { name: 'Sign in', exact: true });
+  const loginPath = '/en/login?next=' + encodeURIComponent(path.slice('/en'.length));
+  assert.equal(await signInLink.getAttribute('href'), loginPath);
+  await Promise.all([page.waitForURL(origin + loginPath), signInLink.click()]);
+  await signIn(page, origin, origin + path);
+  await main.getByRole('heading', { name: 'Order details', exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await assertAmount(main.getByRole('region', { name: 'Payment' }), 'Total', '$47.26');
+}
+
 test(
   'English order history displays stored money and withholds orders on 403',
   { timeout: 90_000 },
   async (t) => {
-    const scratch = await mkdtemp(join(tmpdir(), 'cf-order-history-'));
-    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
-    const gateway = await startOrderHistoryGateway();
-    t.after(() => gateway.close());
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_EXECUTABLE,
-      proxy: { server: gateway.origin, bypass: '<-loopback>' },
-      timeout: 25_000,
-    });
-    t.after(() => browser.close());
-
-    await withStorefront(t, scratch, gateway.origin, async (origin) => {
+    await withOrderHistory(t, async (browser, origin, gateway) => {
       await withSession(browser, origin, gateway.origin, CUSTOMER_SESSION, (page) =>
         checkCustomer(page, origin),
       );
       await withSession(browser, origin, gateway.origin, WRONG_ROLE_SESSION, (page) =>
         checkForbidden(page, origin),
       );
-    });
-
-    for (const [session, paths] of [
-      [CUSTOMER_SESSION, [LIST_API, ...orderIds.map(detailApi)]],
-      [WRONG_ROLE_SESSION, [LIST_API, detailApi(internationalOrder.orderId)]],
-    ]) {
-      for (const path of paths) {
-        assert.ok(
-          gateway.reads.some(
-            (read) =>
-              read.path === path && read.authorization === 'Bearer ' + session && !read.hasCookie,
-          ),
-          'Expected BFF Bearer-only GET ' + path + ' for ' + session,
-        );
+      for (const [session, paths] of [
+        [CUSTOMER_SESSION, [LIST_API, ...orderIds.map(detailApi)]],
+        [WRONG_ROLE_SESSION, [LIST_API, detailApi(internationalOrder.orderId)]],
+      ]) {
+        for (const path of paths) {
+          assert.ok(
+            gateway.reads.some(
+              (read) =>
+                read.path === path && read.authorization === 'Bearer ' + session && !read.hasCookie,
+            ),
+            'Expected BFF Bearer-only GET ' + path + ' for ' + session,
+          );
+        }
       }
-    }
+    });
+  },
+);
+
+test(
+  'payment return and order sign-in keep their locale and stored amount',
+  { timeout: 90_000 },
+  async (t) => {
+    await withOrderHistory(
+      t,
+      async (browser, origin, gateway) => {
+        await withSession(
+          browser,
+          origin,
+          gateway.origin,
+          null,
+          (page) =>
+            checkPaymentReturn(page, origin, {
+              locale: 'en',
+              prefix: '/en',
+              done: 'Payment complete',
+              details: 'Order details',
+              amount: 'Amount',
+              total: '₩13,000',
+              payment: 'Payment',
+              sum: 'Total',
+            }),
+          { pages: ['/en' + PAYMENT_RETURN, '/en/login'], posts: [CONFIRM_API, LOGIN_API] },
+        );
+        await withSession(
+          browser,
+          origin,
+          gateway.origin,
+          CUSTOMER_SESSION,
+          (page) =>
+            checkPaymentReturn(page, origin, {
+              locale: 'ko',
+              prefix: '',
+              done: '결제가 완료되었습니다',
+              details: '주문 상세',
+              amount: '결제 금액',
+              total: '13,000원',
+              payment: '결제 금액',
+              sum: '총 결제 금액',
+            }),
+          {
+            pages: [PAYMENT_RETURN, '/mypage/orders/' + domesticOrder.orderId],
+            posts: [CONFIRM_API],
+          },
+        );
+        await withSession(
+          browser,
+          origin,
+          gateway.origin,
+          EXPIRED_SESSION,
+          (page) => checkExpiredUsdOrder(page, origin),
+          { pages: ['/en/login'], posts: [LOGIN_API] },
+        );
+
+        assert.deepEqual(
+          gateway.writes.map(({ path }) => path),
+          [LOGIN_API, CONFIRM_API, CONFIRM_API, LOGIN_API],
+        );
+        assert.ok(gateway.writes.every(({ method, hasCookie }) => method === 'POST' && !hasCookie));
+        assert.deepEqual(
+          gateway.reads
+            .filter(({ path }) => path === detailApi(internationalOrder.orderId))
+            .map(({ authorization }) => authorization),
+          [EXPIRED_SESSION, CUSTOMER_SESSION].map((session) => 'Bearer ' + session),
+        );
+      },
+      { allowReturn: true },
+    );
   },
 );

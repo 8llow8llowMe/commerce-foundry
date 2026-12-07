@@ -1,7 +1,9 @@
 import { formatMoney } from '@cf/api-client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import type { PaymentPrepared, PaymentResponse } from '@/lib/checkout/payment';
+import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { PaymentFailed } from './PaymentFailed';
 import { PaymentResult, PaymentResultView, type ResultView } from './PaymentResult';
@@ -92,6 +94,27 @@ describe('PaymentResult', () => {
     expect(html).toContain('42');
     expect(html).toContain('39,000원');
     expect(html).toContain('간편결제 (카카오페이)');
+    expect(html).toContain('href="/mypage/orders/42"');
+  });
+
+  it.each(['/en', ''])('영문 완료 화면의 주문 상세 링크는 현재 접두어 %j를 쓴다', (prefix) => {
+    const usd: PaymentResponse['amount'] = { amount: 4726, currency: 'USD' };
+    const html = renderToStaticMarkup(
+      <LocaleProvider locale="en" prefix={prefix} dict={en}>
+        <PaymentResultView
+          view={{ kind: 'done', payment: { ...payment, amount: usd } }}
+          t={en.payment}
+          formatMoney={(money) => formatMoney(money, 'en')}
+          repayOrderId="84"
+          recheckBlocked={false}
+          onRecheck={() => {}}
+          onPollAgain={() => {}}
+        />
+      </LocaleProvider>,
+    );
+    expect(html).toContain(`href="${prefix}/mypage/orders/42"`);
+    expect(html).toContain(en.orders.detailTitle);
+    expect(html).toContain('$47.26');
   });
 
   it('실패(FAILED) — 서버 사유 대신 사전 문구 + 그 주문의 다시 결제', () => {
@@ -117,6 +140,7 @@ describe('PaymentResult', () => {
     expect(exhausted).toContain(t.pendingLong);
     expect(exhausted).toContain(t.checkAgain);
     expect(exhausted).not.toContain(t.payAgain);
+    expect(exhausted).not.toContain('/mypage/orders/');
   });
 
   it('승인 실패 묶음별 — 다시 확인 · 다시 결제 · 불일치 · 장바구니', () => {
