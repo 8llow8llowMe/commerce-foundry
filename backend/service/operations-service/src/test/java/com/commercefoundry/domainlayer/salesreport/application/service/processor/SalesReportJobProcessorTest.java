@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -20,7 +22,6 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
-import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportGeneratedEvent;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
@@ -48,7 +49,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
-import org.springframework.context.ApplicationEventPublisher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -68,7 +68,6 @@ class SalesReportJobProcessorTest {
 
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final SalesReportStoreProcessor store = mock(SalesReportStoreProcessor.class);
-    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final JobExecution execution = mock(JobExecution.class);
 
     private SalesReportJobProcessor handlerOf(boolean enabled) {
@@ -76,7 +75,7 @@ class SalesReportJobProcessorTest {
     }
 
     private SalesReportJobProcessor handlerOf(boolean enabled, boolean dailyTrendEnabled) {
-        return new SalesReportJobProcessor(new SalesReportProperties(enabled, SEOUL, 30, dailyTrendEnabled), store, events,
+        return new SalesReportJobProcessor(new SalesReportProperties(enabled, SEOUL, 30, dailyTrendEnabled), store,
             new SnowflakeIdGenerator(1, 1), mapper, CLOCK);
     }
 
@@ -91,14 +90,14 @@ class SalesReportJobProcessorTest {
     @BeforeEach
     void setUp() {
         when(execution.jobId()).thenReturn(42L);
-        when(store.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(store.save(any(), anyBoolean())).thenAnswer(invocation -> invocation.getArgument(0));
         when(store.readDailyRows(any(), any())).thenReturn(empty());
         when(store.findDailySummaries(any(), any())).thenReturn(List.of());
     }
 
     private SalesReport savedReport() {
         ArgumentCaptor<SalesReport> captor = ArgumentCaptor.forClass(SalesReport.class);
-        verify(store).save(captor.capture());
+        verify(store).save(captor.capture(), eq(false));
         return captor.getValue();
     }
 
@@ -183,7 +182,7 @@ class SalesReportJobProcessorTest {
     class Payload {
 
         @Test
-        @DisplayName("date 가 없으면 정기 생성이고 매장 시간대 지난주를 만든다 — 저장 · 이벤트 · 작은 작업 결과")
+        @DisplayName("date 가 없으면 정기 생성이고 매장 시간대 지난주를 만든다 — 저장과 작은 작업 결과")
         void scheduledWeekly() {
             when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
 
@@ -197,10 +196,6 @@ class SalesReportJobProcessorTest {
             assertThat(report.generatedAt()).isEqualTo(CLOCK.instant());
             verify(store).readDailyRows(WEEK_START, WEEK_END);
             verify(store).findDailySummaries(LocalDate.of(2026, 11, 16), LocalDate.of(2026, 11, 22));
-            ArgumentCaptor<SalesReportGeneratedEvent> event = ArgumentCaptor.forClass(SalesReportGeneratedEvent.class);
-            verify(events).publishEvent(event.capture());
-            assertThat(event.getValue().reportId()).isEqualTo(report.id());
-            assertThat(event.getValue().scheduled()).isTrue();
             JsonNode result = mapper.readTree(outcome.resultJson());
             assertThat(result.path("reportId").asString()).isEqualTo(Long.toString(report.id()));
             assertThat(result.path("startDate").asString()).isEqualTo("2026-11-23");
@@ -225,9 +220,6 @@ class SalesReportJobProcessorTest {
                 [{"date":"2026-02-01","netAmount":100},{"date":"2026-02-28","netAmount":200}]
                 """));
             assertThat(report.source()).isEqualTo(SalesReport.Source.REQUESTED);
-            ArgumentCaptor<SalesReportGeneratedEvent> event = ArgumentCaptor.forClass(SalesReportGeneratedEvent.class);
-            verify(events).publishEvent(event.capture());
-            assertThat(event.getValue().scheduled()).isFalse();
         }
 
         @Test
@@ -258,7 +250,7 @@ class SalesReportJobProcessorTest {
         @DisplayName("오늘 · 미래 · 끝나지 않은 기간은 재시도 없는 실패이고 저장하지 않는다")
         void unfinishedPeriodIsRejected(String payloadJson) {
             assertPayloadInvalid(payloadJson);
-            verifyNoInteractions(store, events);
+            verifyNoInteractions(store);
         }
 
         @ParameterizedTest
@@ -280,7 +272,7 @@ class SalesReportJobProcessorTest {
                 assertThat(exception.getErrorCode()).isEqualTo("SALES_REPORT_DISABLED");
                 assertThat(exception.isRetryable()).isFalse();
             });
-            verifyNoInteractions(store, events);
+            verifyNoInteractions(store);
         }
 
         @Test
@@ -432,7 +424,7 @@ class SalesReportJobProcessorTest {
             handlerOf(true, true).execute(execution);
 
             ArgumentCaptor<SalesReport> captor = ArgumentCaptor.forClass(SalesReport.class);
-            verify(store, times(2)).save(captor.capture());
+            verify(store, times(2)).save(captor.capture(), eq(false));
             SalesReport legacy = captor.getAllValues().get(0);
             SalesReport trend = captor.getAllValues().get(1);
             assertThat(legacy.definitionVersion()).isEqualTo("v1");
@@ -470,7 +462,7 @@ class SalesReportJobProcessorTest {
         }
 
         @Test
-        @DisplayName("가드가 켜졌고 일별 순매출 합이 long 범위를 넘으면 재시도 없이 실패하고 저장·통지하지 않는다")
+        @DisplayName("가드가 켜졌고 일별 순매출 합이 long 범위를 넘으면 재시도 없이 실패하고 저장하지 않는다")
         void dailyNetSalesOverflowFailsBeforeSaving() {
             prepareDailyNetSalesOverflow();
             SalesReportJobProcessor handler = handlerOf(true);
@@ -480,8 +472,7 @@ class SalesReportJobProcessorTest {
                 assertThat(exception.isRetryable()).isFalse();
                 assertThat(handler.failureNotice(exception.getErrorCode())).contains("일별 순매출", "금액 범위");
             });
-            verify(store, never()).save(any());
-            verifyNoInteractions(events);
+            verify(store, never()).save(any(), anyBoolean());
         }
 
         @Test

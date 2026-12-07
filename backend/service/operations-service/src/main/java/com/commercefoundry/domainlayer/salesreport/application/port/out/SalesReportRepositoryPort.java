@@ -15,8 +15,11 @@ import org.springframework.data.domain.Page;
  */
 public interface SalesReportRepositoryPort {
 
-    /** 새 리포트 한 행을 넣는다 — 같은 기간이 이미 있어도 새 행이다(이력). */
-    void insert(SalesReport report);
+    /** 기간이 확정된 정기 작업의 결과는 같은 작업에서 한 번만 확정한다. 다른 생성은 독립 이력이다. */
+    void insert(SalesReport report, boolean recoveryReceipt);
+
+    /** 같은 작업과 기간의 정기 결과를 읽는다. 기존 중복 이력은 가장 먼저 저장한 행을 사용한다. */
+    Optional<SalesReport> findScheduled(long jobId, SalesReportPeriod period);
 
     Optional<SalesReport> findById(long reportId);
 

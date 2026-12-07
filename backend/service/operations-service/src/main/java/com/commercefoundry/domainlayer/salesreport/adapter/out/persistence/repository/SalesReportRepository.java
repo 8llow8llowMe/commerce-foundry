@@ -2,7 +2,10 @@ package com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repo
 
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.entity.SalesReportEntity;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import java.time.LocalDate;
+import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -15,6 +18,10 @@ import org.springframework.data.jpa.repository.Query;
 public interface SalesReportRepository extends JpaRepository<SalesReportEntity, Long> {
 
     boolean existsByIdAndJobId(long id, long jobId);
+
+    Optional<SalesReportEntity> findFirstByJobIdAndGenerationSourceAndPeriodTypeAndStartDateAndEndDateOrderByIdAsc(
+        long jobId, SalesReport.Source source, SalesReportPeriod.Type periodType, LocalDate startDate, LocalDate endDate
+    );
 
     @Query(
         value = "select new com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult("

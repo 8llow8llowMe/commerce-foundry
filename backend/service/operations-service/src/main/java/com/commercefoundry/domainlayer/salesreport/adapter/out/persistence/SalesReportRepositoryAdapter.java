@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repos
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repository.SalesDailyProductRepository;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repository.SalesDailySummaryRepository;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.repository.SalesReportRepository;
+import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportRecoveryConflictException;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportRepositoryPort;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult;
@@ -16,6 +17,8 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
@@ -34,8 +37,28 @@ public class SalesReportRepositoryAdapter implements SalesReportRepositoryPort {
     private final SalesDailyPaymentMethodRepository paymentMethods;
 
     @Override
-    public void insert(SalesReport report) {
-        reports.save(SalesReportEntity.of(report));
+    public void insert(SalesReport report, boolean recoveryReceipt) {
+        SalesReportEntity entity = SalesReportEntity.of(report, recoveryReceipt);
+        if (!recoveryReceipt) {
+            reports.save(entity);
+            return;
+        }
+        try {
+            reports.saveAndFlush(entity);
+        } catch (DataIntegrityViolationException failure) {
+            if (failure.getCause() instanceof ConstraintViolationException constraint
+                && SalesReportEntity.RECOVERY_RECEIPT_CONSTRAINT.equalsIgnoreCase(constraint.getConstraintName())) {
+                throw new SalesReportRecoveryConflictException(failure);
+            }
+            throw failure;
+        }
+    }
+
+    @Override
+    public Optional<SalesReport> findScheduled(long jobId, SalesReportPeriod period) {
+        return reports.findFirstByJobIdAndGenerationSourceAndPeriodTypeAndStartDateAndEndDateOrderByIdAsc(
+            jobId, SalesReport.Source.SCHEDULED, period.type(), period.startDate(), period.endDate()
+        ).map(SalesReportEntity::toDomain);
     }
 
     @Override

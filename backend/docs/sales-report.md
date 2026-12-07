@@ -95,7 +95,7 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
 SALES_REPORT (작업 엔진, 트랜잭션 밖)
   payload → 기간 확정 → SalesReportStoreProcessor.readDailyRows (읽기 트랜잭션 하나: 요약 · 상품 합 · 결제수단 · 잘린 날짜, 테이블마다 질의 1번)
           → findDailySummaries(직전 기간) → SalesReportContent.assemble → save (@Transactional, 새 행)
-          → SalesReportGeneratedEvent → (정기 생성만) 리포트 준비 알림
+          → 작업 성공 커밋 → SalesReportGeneratedEvent → (정기 생성만) 리포트 준비 알림
 ```
 
 ### 7-1. 기간 규칙
@@ -141,10 +141,14 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
 ### 7-3. 저장 · 실패
 
 - `sales_report`: id(Snowflake) · period_type · start_date · end_date(포함) · result_json(varchar(262144) — 256KiB 상한. H2 validate 시험과 타입을 맞추려고 text 대신 상한 길이를 둔다) · definition_version · generated_at · job_id · generation_source(SCHEDULED / REQUESTED).
-  같은 기간을 다시 만들면 **새 행**이다(이력 — 지우지 않는다). 목록은 아이디 내림차순(만든 순서) — 전체는 PK, 단위별은 `idx_sales_report_period_type_id`.
-  운영 DDL 은 스냅숏 `operations-schema.sql` 의 `sales_report` 와 인덱스 하나, `notification.kind` check 에 `REPORT_READY` 추가다 (#220 PR3b 본문).
+  운영자 요청과 별도 생성 작업은 같은 기간이어도 독립 이력이다. 목록은 아이디 내림차순이며 전체는 PK, 단위별은 `idx_sales_report_period_type_id`를 사용한다.
+  날짜를 고정한 정기 작업의 신규 결과는 `recovery_receipt=true`로 저장한다. `uk_sales_report_job_id_recovery_receipt`가 같은 작업의 동시 저장을 한 행으로 제한한다.
+  기존 행의 표식은 null로 두고 같은 작업·기간의 정기 행이 여럿이면 가장 작은 리포트 ID를 재사용한다. 기존 행을 갱신하거나 삭제하지 않는다.
 - 작업 결과 JSON 은 `{"reportId":"…","periodType":"WEEKLY","startDate":"…","endDate":"…","missingDateCount":0}` 뿐이다.
-- 저장 뒤 시도가 실패해 다시 실행되면 리포트 행 · 정기 알림이 한 번 더 생길 수 있다(저장이 마지막 단계라 틈은 짧다).
+- 날짜를 고정한 정기 작업을 재개하면 집계 전에 저장 결과를 찾는다. 저장 이후 원천이 정정됐어도 기존 ID·기간·결측일 수로 작업 결과를 확정한다.
+  날짜가 없는 기존 플래너 입력은 실행 시점 기준 기간을 사용한다. 운영자 요청은 기존 생성 이력을 유지한다.
+- 배포할 때 스냅숏의 nullable 컬럼과 제약을 먼저 적용하고 구 버전 정기 워커 실행을 종료한 뒤 새 워커로 전환한다.
+  구 버전이 준비 알림을 보낸 뒤 성공 기록을 잃은 작업은 새 워커가 재개할 때 기존 알림과 중복될 수 있으므로 전환 전에 확인한다.
 
 | 코드 | 재시도 | 언제 |
 |------|--------|------|
@@ -173,11 +177,12 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
 
 ### 7-5. 알림
 
-- **정기 생성(요청자 없음)만** `REPORT_READY` 알림을 auth 활성 대표 관리자(ADMIN · OWNER)마다 하나씩 남긴다 — 정산 대사 불일치 알림과 같은 수신자 조회 · 일괄 저장 · 커밋 뒤 푸시다.
+- **정기 생성(요청자 없음)만** 작업 성공 커밋 뒤 확정 결과가 가리키는 정기 리포트 행을 읽어 `REPORT_READY` 알림을 보낸다.
+  auth 활성 대표 관리자(ADMIN · OWNER)마다 하나씩 남긴다. 수신자 조회 · 일괄 저장 · 커밋 뒤 푸시는 기존 알림 경로를 사용한다.
   제목 "주간 매출 리포트가 준비되었습니다 (2026-11-23 ~ 2026-11-29)", 링크 `/admin/reports/sales/{reportId}`, 심각도 INFO.
 - 운영자가 요청한 리포트는 요청자에게 기존 작업 완료 알림(`/admin/jobs/{jobId}`)만 간다 — 중복으로 보내지 않는다.
 - MANAGER 도 `REPORT_READ` 가 있지만 수신자 조회 API 가 대표 관리자만 돌려줘 알림을 받지 않는다(목록에서 본다). 역할별 수신자가 필요하면 auth internal API 를 넓힌다.
-- 알림 실패는 리포트 작업을 실패시키지 않는다(고정 사유 로그만).
+- 알림 실패는 리포트 작업을 실패시키지 않는다. 성공 커밋 직후 프로세스 종료나 알림 전달 실패를 복구하는 재전달 경로는 별도다.
 
 ### 7-6. 정기 생성
 
