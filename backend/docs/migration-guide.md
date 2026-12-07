@@ -123,18 +123,18 @@ product-service 쓰기 경로는 #9 가 만들고 있어 이 계약은 문서로
 
 ### 상품 기본 필드
 
-표의 머리글은 §8의 `SYNTHETIC_V1`이다. 실제 카페24 내보내기 컬럼명과 무게 단위는 D3 미확인이다. `Cafe24ProductColumns`는 파서 호출자가 넘기는 값이며, 현재 작업은 고정 합성 프로파일을 사용한다.
+표의 머리글은 §8의 `SYNTHETIC_V1`이다. 매니페스트 v1의 상품·SKU 파일은 공통 인코딩(`UTF_8` 또는 `MS949`)으로 읽는다. 실제 카페24 내보내기 컬럼명과 무게 단위는 D3 확인이 필요하다.
 
 | 합성 머리글 | `SourceProductRecord` | 현재 매핑과 후속 대상 |
 |---|---|---|
 | `productCode` (필수) | `sourceKey` | 앞뒤 공백 제거, 빈 값은 `SOURCE_KEY_REQUIRED`. 후속 업무 키는 `(sourceSystem, sourceKey)`. 중복 키 검사는 대조 단계에서 필요 |
-| `name` (필수) | `name` | §5 상품명 규칙을 적용해 상품명으로 전달 |
-| `salePrice` (필수) | `salePrice` | 장식을 제거한 1~15자리 숫자를 KRW 원 단위로 저장. 옵션 상품은 원본 SKU 최종가 계산의 기준 |
+| `name` (필수) | `name` | 앞뒤 공백 제거 후 1~100 코드 포인트. 빈 값은 `NAME_REQUIRED`, 제어·서식 문자나 길이 초과는 각각 `NAME_INVALID_CHARACTER`·`NAME_TOO_LONG` |
+| `salePrice` (필수) | `salePrice` | 쉼표·공백·`원`을 뺀 1~15자리 숫자를 KRW 원 단위로 해석한다. 남는 값이 없으면 `PRICE_REQUIRED`, 숫자 형식이 맞지 않으면 `PRICE_INVALID`. SKU 최종가 계산의 기준 |
 | `listPrice` (선택) | `listPrice` | 빈 값은 `null`, 입력값은 판매가와 같은 형식 검증. 낮은 정가를 비우는 단계는 `OptionPricing` |
 | `weight` (선택) | `weightGrams` | 합성 프로파일은 g. 반올림 뒤 양의 `int` 범위여야 하며 실패 시 `WEIGHT_INVALID` 경고. 대상 SKU 적용·상속 규칙은 미확인 |
 | `hsCode` (선택) | `hsCode` | 구분자 제거 뒤 6~10자리 문자열. 선행 0 유지. 규칙 밖은 `HS_CODE_INVALID` 경고. 대상 SKU 적용·상속 규칙은 미확인 |
 
-머리글은 정확히 일치해야 하며 빈 이름·중복 이름은 파일 오류다. 빈 줄은 건너뛰고, 인용된 쉼표와 줄바꿈은 셀에 남는다. 레코드 번호는 머리글을 제외한 1부터 시작한다. 짧은 행의 빠진 셀은 `null`이고 머리글보다 많은 셀은 읽기 결과에 남지 않는다. 추가 머리글은 읽을 수 있지만 상품 매퍼가 소비하는 값은 위 여섯 필드다. 카테고리·상세 HTML·이미지·공개/판매 상태·등록일은 기본 레코드 밖이며 각각 D8·D3/D5·D4·D7 확인 뒤 대상 필드와 연결한다.
+두 파일 모두 열 이름으로 매핑하므로 CSV 열 순서는 바꿀 수 있다. 머리글의 대소문자와 공백은 그대로 비교한다. 필수 열이 없으면 `MIGRATION_002`, 빈 이름·중복 이름은 `MIGRATION_001`로 파일을 거절한다. 빈 줄은 건너뛰고, 인용된 쉼표와 줄바꿈은 셀에 남는다. 레코드 번호는 머리글을 제외한 1부터 시작한다. 짧은 행의 빠진 셀은 `null`이고 머리글보다 많은 셀은 읽기 결과에 남지 않는다. 추가 머리글은 읽을 수 있지만 상품 매퍼가 소비하는 값은 위 여섯 필드다. 카테고리·상세 HTML·이미지·공개/판매 상태·등록일은 기본 레코드 밖이며 각각 D8·D3/D5·D4·D7 확인 뒤 대상 필드와 연결한다.
 
 ### 옵션 매핑 기준
 
@@ -153,11 +153,22 @@ product-service 쓰기 경로는 #9 가 만들고 있어 이 계약은 문서로
 
 `OptionPricing`은 정가가 기본가와 같으면 정가를 남긴다. 상품 쓰기의 `ProductPricing.violation`은 정가가 기본가보다 높아야 한다고 검증하므로, 같은 정가는 처리 정책을 확인할 때까지 보류로 집계한다.
 
-### 합성 옵션 정규화 입력
+### 합성 SKU 필드
 
-`Cafe24SyntheticOptionNormalizer`는 정규화된 상품 기본 레코드와 CSV 리더가 읽은 합성 품목 행을 받는다. 합성 머리글 `productCode,skuCode,색상,크기,priceDelta,saleStatus`에서 `색상,크기`는 호출자가 순서대로 지정한 그룹 열의 예다. 옵션 없는 파일 프로파일은 그룹 열을 지정하지 않으며 상품마다 품목 한 행을 명시한다. 상품·SKU 키와 옵션 값의 앞뒤 공백은 제거한다. 그룹 값은 품목 행에서 처음 등장한 순으로 보존하고 미기재 조합은 생성하지 않는다. 리더가 전달한 행에 미선언 열이 남아 있으면 해당 상품을 거절한다. 헤더보다 뒤에 붙어 리더가 버리는 셀은 이 단계에서 검사할 수 없다.
+매니페스트 v1의 SKU 파일에는 아래 여섯 머리글이 모두 필요하다. `productCode`로 유효한 고유 상품을 연결한 뒤 SKU 필드를 확인한다. 연결 뒤 필수값이 없으면 아래 코드로 기록한다.
 
-`priceDelta`에는 원 단위 부호 있는 정수를, `saleStatus`에는 대상 도메인 코드 `ON_SALE` 또는 `STOP_SELLING`을 명시한다. 실제 카페24 상태값 매핑과 재고는 미확인이다. 합성 가격은 `long` 범위를 대조하며, 어드민 요청의 개별 금액 상한 및 후속 저장 성공은 별도 검증 대상이다. 상품별 SKU 키·조합의 중복, 상품이나 SKU 키 누락, 고아 SKU와 상품에 품목 행이 없는 경우를 코드를 붙여 구분한다. 상품별 오류가 있으면 해당 상품의 일부 SKU만 출력하지 않는다. 낮은 정가를 제거하면 경고를 남기고, 정가 동률 또는 판매중 SKU보다 저렴한 판매 종료 SKU로 인해 쓰기 규칙을 만족할 수 없으면 보류 사유를 남긴다.
+| 합성 머리글 | 매핑과 빈 값·불일치 처리 |
+|---|---|
+| `productCode` | 앞뒤 공백을 제거하고 같은 규칙을 적용한 상품 `sourceKey`와 대소문자를 구분해 대조한다. 빈 값은 `SOURCE_KEY_REQUIRED` |
+| `skuCode` | 앞뒤 공백을 제거해 상품별 SKU 키로 사용한다. 빈 값은 `OPTION_SKU_KEY_REQUIRED`, 같은 상품에서 중복되면 `OPTION_SKU_KEY_DUPLICATE` |
+| `색상` | 조합의 첫 번째 옵션 값. 앞뒤 공백을 제거한 값이 비었거나 50 UTF-16 코드 단위를 넘거나 제어·서식·서로게이트·줄/문단 구분 문자를 포함하면 `OPTION_COMBINATION_INVALID` |
+| `크기` | 조합의 두 번째 옵션 값. 빈 값과 값 형식은 `색상`과 같은 규칙을 적용한다 |
+| `priceDelta` | 앞뒤 공백을 제거한 뒤 부호를 붙일 수 있는 원 단위 정수로 읽는다. 값이 비었거나 정수 형식이 아니거나 차액이 `long` 범위를 벗어나면 `OPTION_PRICE_INVALID`. 합산한 최종가가 음수거나 `long` 범위를 벗어나도 같은 코드 |
+| `saleStatus` | 앞뒤 공백을 제거한 뒤 `ON_SALE` 또는 `STOP_SELLING`과 정확히 일치해야 한다. 빈 값과 그 밖의 값은 `OPTION_STATUS_INVALID` |
+
+`색상`·`크기` 셀이 모두 비어도 매니페스트 v1에서는 `OPTION_COMBINATION_INVALID`다. 옵션 없는 합성 픽스처는 내부 정규화기에 빈 그룹 목록을 주고 `productCode,skuCode,priceDelta,saleStatus` 네 열과 상품당 한 행을 사용한다. 그룹 값은 SKU 행에서 처음 나온 순서대로 보존하며, 같은 상품의 동일 조합은 `OPTION_COMBINATION_DUPLICATE`로 보류한다. 상품에 연결된 SKU가 100행을 넘거나 한 그룹의 고유 값이 50개를 넘으면 `PRODUCT`의 `OPTION_COMBINATION_INVALID`로 보류한다. 연결된 SKU 행에 미선언 열의 셀이 읽히면 다른 필드를 확인하기 전에 `OPTION_COLUMN_UNDECLARED`로 기록한다. CSV 머리글 범위를 넘어 리더가 생략한 셀은 대조할 수 없다.
+
+합성 가격 검증 이후의 개별 금액 상한과 실제 저장은 별도 검증 대상이다. 입력된 정가가 새 기본가보다 낮아 비우면 `OPTION_LIST_PRICE_REMOVED` 경고로 기록한다. 정가 동률과 판매 중인 SKU의 최저가 조건을 만족할 수 없는 경우는 각각 `OPTION_LIST_PRICE_CONFLICT`·`OPTION_SALE_PRICE_CONFLICT`로 보류한다.
 
 ### 합성 상품·옵션 사전검증 대조
 
@@ -165,8 +176,15 @@ product-service 쓰기 경로는 #9 가 만들고 있어 이 계약은 문서로
 
 상품 보고서의 검사·통과·거절은 기본 필드 기준이다. 옵션 보고서에는 검사한 SKU 행 수, 정규화된 상품·SKU 수, 코드별 건수와 이슈 목록을 담는다. 옵션 실패로 보류된 상품은 그 상품의 SKU를 일부만 정규화해 세지 않는다. 이슈에는 `PRODUCT` 또는 `SKU`, 각 파일에 독립적인 레코드 번호, 필드와 코드만 남긴다. 상품 키·SKU 키·옵션 값은 보고서에 포함하지 않는다.
 
-- 같은 상품 키가 여러 행에 나오면 기본 필드 거절 여부와 관계없이 상품 중복 행에 `OPTION_PRODUCT_DUPLICATE`, 그 키를 참조한 SKU 행에 `OPTION_SKU_PRODUCT_AMBIGUOUS`를 표시하고 정규화를 보류한다. 고유 키의 상품이 기본 필드에서 거절되면 그 SKU는 `OPTION_PRODUCT_REJECTED`, SKU 행에 상품 키가 있으나 상품 파일에 일치하는 키가 없으면 `OPTION_PRODUCT_NOT_FOUND`다.
-- SKU 행이 하나도 연결되지 않은 유효 상품은 `OPTION_SKU_MISSING`, 유효한 고유 상품에 연결된 SKU에서 키 셀이 비었거나 같은 상품에서 키가 중복된 행은 각각 `OPTION_SKU_KEY_REQUIRED`, `OPTION_SKU_KEY_DUPLICATE`로 표시한다. 명시된 품목만 검증하며 일부 기대 조합의 누락은 별도 기준 목록을 확보해야 판단할 수 있다.
+| 상품·SKU 연결 불일치 | 보고되는 코드 |
+|---|---|
+| 상품 키의 두 번째 이후 행 | `PRODUCT`의 `OPTION_PRODUCT_DUPLICATE`. 기본 필드 거절 여부와 관계없이 해당 상품을 보류한다 |
+| SKU가 중복 상품 키를 참조 | `SKU`의 `OPTION_SKU_PRODUCT_AMBIGUOUS` |
+| SKU가 기본 필드에서 거절된 고유 상품을 참조 | `SKU`의 `OPTION_PRODUCT_REJECTED` |
+| SKU의 상품 키가 상품 파일에 없음 | `SKU`의 `OPTION_PRODUCT_NOT_FOUND` |
+| 유효하고 고유한 상품에 연결된 SKU 행이 없음 | `PRODUCT`의 `OPTION_SKU_MISSING` |
+
+일부 기대 조합이 빠졌는지는 별도의 기준 목록이 있어야 판단할 수 있다.
 
 어드민 작업은 §8의 두 파일 등록 형태에서 합성 매니페스트를 사용한다. 이 매니페스트는 선택한 파일의 버전을 고정한다. 실제 원본 스키마와 두 파일이 같은 내보내기에서 생성됐는지는 별도로 확인해야 한다.
 
