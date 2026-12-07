@@ -4,6 +4,11 @@ import { createServer } from 'node:http';
 export const VISIBLE_PRODUCT_ID = '21401';
 export const NOT_FOUND_PRODUCT_ID = '21402';
 export const UNAVAILABLE_PRODUCT_ID = '21403';
+export const PARTIALLY_TRANSLATED_PRODUCT = {
+  id: '21404',
+  names: { ko: '검증용 면 가방', en: 'Fixture cotton bag' },
+  summary: '영문 요약이 없을 때 사용하는 국문 상품 요약입니다.',
+};
 
 export const PRODUCT_COPY = {
   ko: {
@@ -16,10 +21,19 @@ export const PRODUCT_COPY = {
   },
 };
 
-function productFor(acceptLanguage) {
+function productFor(productId, acceptLanguage) {
+  const locale = acceptLanguage === 'en' ? 'en' : 'ko';
+  // The public catalog resolves missing translations per field before returning the DTO.
+  const copy =
+    productId === PARTIALLY_TRANSLATED_PRODUCT.id
+      ? {
+          name: PARTIALLY_TRANSLATED_PRODUCT.names[locale],
+          summary: PARTIALLY_TRANSLATED_PRODUCT.summary,
+        }
+      : PRODUCT_COPY[locale];
   return {
-    productId: VISIBLE_PRODUCT_ID,
-    ...PRODUCT_COPY[acceptLanguage === 'en' ? 'en' : 'ko'],
+    productId,
+    ...copy,
     categoryPath: [],
     thumbnail: null,
     images: [],
@@ -65,10 +79,11 @@ export async function startCatalogProductGateway() {
     const status =
       {
         [VISIBLE_PRODUCT_ID]: 200,
+        [PARTIALLY_TRANSLATED_PRODUCT.id]: 200,
         [UNAVAILABLE_PRODUCT_ID]: 503,
       }[productId] ?? 404;
     productReads.push({ productId, acceptLanguage, anonymous, status });
-    if (status === 200) return send(res, status, productFor(acceptLanguage));
+    if (status === 200) return send(res, status, productFor(productId, acceptLanguage));
     if (status === 503) return send(res, status, null, 'FIXTURE_PRODUCT_READ_FAILED');
     // The public API uses the same response for hidden and missing products.
     return send(res, status, null, 'PRODUCT_001');
