@@ -3,9 +3,12 @@ package com.commercefoundry.domainlayer.shipment.adapter.out.client;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.shipment.application.command.ShipmentRegisterCommand;
 import com.commercefoundry.domainlayer.shipment.application.exception.OrderShipmentException;
 import com.commercefoundry.domainlayer.shipment.application.exception.OrderShipmentException.Failure;
+import com.commercefoundry.domainlayer.shipment.application.port.in.ShipmentAdminUseCase;
 import com.commercefoundry.domainlayer.shipment.application.port.out.OrderShipmentCommandPort;
+import com.commercefoundry.domainlayer.shipment.domain.model.CarrierCode;
 import com.commercefoundry.domainlayer.shipment.domain.model.OrderShipmentConfirmation;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.support.TestServiceTokens;
@@ -22,6 +25,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,6 +34,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -58,6 +63,7 @@ class OrderShipmentClientAdapterTest {
     private static final HttpServer SERVER = startServer();
     private static final AtomicReference<String> RESPONSE_BODY = new AtomicReference<>("");
     private static final AtomicInteger RESPONSE_STATUS = new AtomicInteger(200);
+    private static final AtomicReference<Consumer<String>> BEFORE_RESPONSE = new AtomicReference<>();
     private static final List<String> REQUESTS = new CopyOnWriteArrayList<>();
     private static final List<String> REQUEST_BODIES = new CopyOnWriteArrayList<>();
     private static final List<List<String>> AUTHORIZATIONS = new CopyOnWriteArrayList<>();
@@ -69,6 +75,12 @@ class OrderShipmentClientAdapterTest {
     @Autowired
     private CircuitBreakerRegistry circuitBreakerRegistry;
 
+    @Autowired
+    private ShipmentAdminUseCase shipmentAdminUseCase;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @DynamicPropertySource
     static void orderServiceUrl(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.openfeign.client.config.orderShipmentClient.url", () -> "http://127.0.0.1:" + SERVER.getAddress().getPort());
@@ -79,8 +91,13 @@ class OrderShipmentClientAdapterTest {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/internal/v1/orders/", exchange -> {
                 REQUESTS.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getRawPath());
-                REQUEST_BODIES.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                REQUEST_BODIES.add(requestBody);
                 AUTHORIZATIONS.add(exchange.getRequestHeaders().getOrDefault("Authorization", List.of()));
+                Consumer<String> beforeResponse = BEFORE_RESPONSE.get();
+                if (beforeResponse != null) {
+                    beforeResponse.accept(requestBody);
+                }
                 byte[] body = RESPONSE_BODY.get().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(RESPONSE_STATUS.get(), body.length == 0 ? -1 : body.length);
@@ -108,6 +125,7 @@ class OrderShipmentClientAdapterTest {
         AUTHORIZATIONS.clear();
         RESPONSE_STATUS.set(200);
         RESPONSE_BODY.set("");
+        BEFORE_RESPONSE.set(null);
         circuitBreakerRegistry.circuitBreaker("order-service").reset();
     }
 
@@ -164,6 +182,44 @@ class OrderShipmentClientAdapterTest {
         assertThat(exception.getFailure()).isEqualTo(Failure.NOT_SHIPPABLE);
         assertThat(exception.getOrderStatusName()).isEqualTo("취소 요청");
         assertThat(exception.getFailure().discardsPending()).isTrue();
+    }
+
+    @Test
+    @DisplayName("환불 후 취소 정리 불가(#695) — order 409 ORDER_020을 받으면 송장 등록을 거절하고 대기 송장과 이력을 제거한다")
+    void refundHoldDiscardsPendingShipment() {
+        respond(409, failure("ORDER_020", "현재 주문 상태(환불 확인 필요)에서는 할 수 없는 요청입니다."));
+        var command = new ShipmentRegisterCommand(List.of(new ShipmentRegisterCommand.Item(ORDER_ID, CarrierCode.LOTTE, "695-TEST-1")), 9L);
+        AtomicReference<List<Integer>> pendingCounts = new AtomicReference<>();
+        BEFORE_RESPONSE.set(body -> {
+            long shipmentId = shipmentId(body);
+            int pendingShipments = jdbcTemplate.queryForObject(
+                "select count(*) from delivery.shipment where id = ? and order_id = ? and order_synced = false", Integer.class, shipmentId, ORDER_ID);
+            pendingCounts.set(List.of(pendingShipments, shipmentHistoryCount(shipmentId)));
+        });
+
+        var response = shipmentAdminUseCase.register(command);
+
+        assertThat(response.registeredCount()).isZero();
+        assertThat(response.failedCount()).isEqualTo(1);
+        assertThat(response.results()).singleElement().satisfies(result -> {
+            assertThat(result.orderId()).isEqualTo(String.valueOf(ORDER_ID));
+            assertThat(result.result()).isEqualTo("FAILED");
+            assertThat(result.errorCode()).isEqualTo("DELIVERY_015");
+            assertThat(result.message()).isEqualTo("환불 확인 필요 상태라 출고할 수 없습니다.");
+            assertThat(result.deliveryId()).isNull();
+        });
+        assertThat(REQUESTS).containsExactly("POST " + PATH);
+        assertThat(pendingCounts.get()).as("거절 응답 직전 커밋된 대기 송장과 이력").containsExactly(1, 1);
+        assertThat(jdbcTemplate.queryForObject("select count(*) from delivery.shipment where order_id = ?", Integer.class, ORDER_ID)).isZero();
+        assertThat(shipmentHistoryCount(shipmentId(REQUEST_BODIES.getFirst()))).isZero();
+    }
+
+    private static long shipmentId(String requestBody) {
+        return Long.parseLong(JSON.readTree(requestBody).path("deliveryId").asString());
+    }
+
+    private int shipmentHistoryCount(long shipmentId) {
+        return jdbcTemplate.queryForObject("select count(*) from delivery.shipment_status_history where shipment_id = ?", Integer.class, shipmentId);
     }
 
     @Test
