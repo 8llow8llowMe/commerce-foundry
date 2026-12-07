@@ -15,6 +15,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationTra
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
@@ -102,18 +103,18 @@ public class ConversationAdminProcessor {
         }
     }
 
-    /** RESOLVED(상담 중 → 해결) · CLOSED(대기 · 상담 중 → 종료). 같은 상태 재요청은 무변경, 표 밖은 409 SUPPORT_020. */
-    public ConversationAdminSummaryInfo changeStatus(long id, ConversationStatus target, long adminMemberId, Instant now) {
+    /** 실제 전이만 반환한다. 같은 상태 재요청은 무변경, 표 밖은 409 SUPPORT_020. */
+    public Optional<ConversationAdminSummaryInfo> changeStatus(long id, ConversationStatus target, long adminMemberId, Instant now) {
         Conversation conversation = find(id);
         if (conversation.status() == target) {
-            return ConversationAdminSummaryInfo.from(conversation);
+            return Optional.empty();
         }
         try {
-            return switch (target) {
+            return Optional.of(switch (target) {
                 case RESOLVED -> apply(conversation.resolve(adminMemberId, now));
                 case CLOSED -> apply(conversation.close(adminMemberId, now));
                 default -> throw new ConversationException(ConversationErrorCode.INVALID_REQUEST);
-            };
+            });
         } catch (ConversationTransitionException exception) {
             throw new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED);
         }

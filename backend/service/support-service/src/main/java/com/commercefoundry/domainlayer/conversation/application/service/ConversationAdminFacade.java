@@ -66,8 +66,8 @@ public class ConversationAdminFacade implements ConversationAdminUseCase {
 
     @Override
     public ConversationAdminResponses.Detail changeStatus(long conversationId, ConversationStatusChangeCommand command, long actor) {
-        statusChanged(audited(() -> retrying(() -> processor.changeStatus(conversationId, command.target(), actor, clock.instant())),
-            ok -> audit.statusChanged(actor, conversationId, ok)));
+        audited(() -> retrying(() -> processor.changeStatus(conversationId, command.target(), actor, clock.instant())),
+            ok -> audit.statusChanged(actor, conversationId, ok)).ifPresent(this::statusChanged);
         return get(conversationId);
     }
 

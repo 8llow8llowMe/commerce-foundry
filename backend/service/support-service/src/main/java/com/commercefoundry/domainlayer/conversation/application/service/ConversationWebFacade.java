@@ -99,10 +99,12 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     // 상태 이벤트는 이관 outbox 와 같은 트랜잭션 경계 — 커밋 뒤에만 나간다
     @Override
     public ConversationWebResponses.Detail requestHandoff(long conversationId, Long memberId, String guestToken) {
-        ConversationInfo conversation = memberId != null ? handoffs.requestForMember(conversationId, memberId)
+        var result = memberId != null ? handoffs.requestForMember(conversationId, memberId)
             : handoffs.requestForGuest(conversationId, guests.resolveForUpdate(guestToken));
-        streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(conversation));
-        return presenter.detail(conversation);
+        if (result.transitioned()) {
+            streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(result.conversation()));
+        }
+        return presenter.detail(result.conversation());
     }
 
     @Override

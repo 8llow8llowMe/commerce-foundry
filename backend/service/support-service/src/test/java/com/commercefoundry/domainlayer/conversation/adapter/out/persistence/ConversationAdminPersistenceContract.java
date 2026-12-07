@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.SupportAdminAuditProcessor;
@@ -44,6 +45,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAct
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
@@ -65,6 +67,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -98,6 +101,7 @@ abstract class ConversationAdminPersistenceContract {
     @Autowired PlatformTransactionManager manager;
     @Autowired Clock clock;
     @MockitoBean SupportAssignmentEligibilityPort eligibility;
+    @MockitoSpyBean ConversationEventLocalPublishAdapter streamEvents;
     protected TransactionTemplate tx;
 
     @TestConfiguration
@@ -335,6 +339,7 @@ abstract class ConversationAdminPersistenceContract {
         // 같은 상태 재요청은 무변경, 종료 뒤 해결은 표 밖
         assertThat(changeStatus(waitingToClose, ConversationStatus.CLOSED, ADMIN).events()).hasSize(1);
         failure(() -> changeStatus(waitingToClose, ConversationStatus.RESOLVED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        verify(streamEvents).publish(ConversationStreamEvent.statusChanged(waitingToClose, ConversationStatus.CLOSED, 0));
 
         long active = waiting(12, NOW.minusSeconds(30));
         admin.assign(active, ADMIN);
@@ -343,7 +348,11 @@ abstract class ConversationAdminPersistenceContract {
         assertThat(resolved.conversation().assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
         assertThat(resolved.events()).extracting(event -> event.kind().code()).containsExactly("ASSIGNED", "STATUS_CHANGED");
         assertThat(resolved.events().get(1).actorMemberId()).isEqualTo(Long.toString(OTHER_ADMIN));
+        var resolvedVersion = repository.findById(active).orElseThrow().getVersion();
+        assertThat(changeStatus(active, ConversationStatus.RESOLVED, OTHER_ADMIN).events()).isEqualTo(resolved.events());
+        assertThat(repository.findById(active).orElseThrow().getVersion()).isEqualTo(resolvedVersion);
         failure(() -> changeStatus(active, ConversationStatus.CLOSED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        verify(streamEvents).publish(ConversationStreamEvent.statusChanged(active, ConversationStatus.RESOLVED, 0));
 
         long ai = conversations.createForMember(13, ConversationLocale.KO).id();
         failure(() -> changeStatus(ai, ConversationStatus.RESOLVED, ADMIN), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
