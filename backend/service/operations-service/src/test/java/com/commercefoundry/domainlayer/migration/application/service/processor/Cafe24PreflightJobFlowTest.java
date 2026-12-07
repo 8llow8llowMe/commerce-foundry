@@ -36,6 +36,8 @@ import java.util.Arrays;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -274,6 +276,34 @@ class Cafe24PreflightJobFlowTest {
         assertJobError(execution, MigrationErrorCode.SOURCE_COLUMN_MISSING);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"색상", "크기"})
+    void manifestRequiresBothOptionHeaders(String onlyOptionHeader) {
+        var execution = pairedExecutionWithSku("""
+            productCode,skuCode,%s,priceDelta,saleStatus
+            SYNTHETIC_CODE,SYNTHETIC_SKU,합성옵션,100,ON_SALE
+            """.formatted(onlyOptionHeader));
+
+        assertJobError(execution, MigrationErrorCode.SOURCE_COLUMN_MISSING);
+    }
+
+    @Test
+    void manifestReportsBlankOptionValuesInsteadOfAcceptingAnOptionlessSku() {
+        var execution = pairedExecutionWithSku("""
+            productCode,skuCode,색상,크기,priceDelta,saleStatus
+            SYNTHETIC_CODE,SYNTHETIC_SKU, , ,100,ON_SALE
+            """);
+
+        var report = JSON.readTree(handler.execute(execution).file().bytes());
+
+        assertThat(report.at("/products/acceptedRows").asInt()).isEqualTo(1);
+        assertThat(report.at("/options/normalizedSkus").asInt()).isZero();
+        assertThat(report.at("/options/issues").size()).isEqualTo(1);
+        assertThat(report.at("/options/issues/0/sourceFile").asString()).isEqualTo("SKU");
+        assertThat(report.at("/options/issues/0/rowNumber").asInt()).isEqualTo(1);
+        assertThat(report.at("/options/issues/0/code").asString()).isEqualTo("OPTION_COMBINATION_INVALID");
+    }
+
     @Test
     void workerValidatesBothManifestEntriesBeforeAnyRead() {
         String payload = request(pairedPayload(ETAG, SKU_ETAG)).payloadJson();
@@ -327,6 +357,16 @@ class Cafe24PreflightJobFlowTest {
     private void givenPairHeads() {
         given(storage.head(MEMBER_ID, SOURCE_ID)).willReturn(Optional.of(new Cafe24PreflightSourcePort.Metadata(PRODUCT_CSV.length, ETAG)));
         given(storage.head(MEMBER_ID, SKU_ID)).willReturn(Optional.of(new Cafe24PreflightSourcePort.Metadata(SKU_CSV.length, SKU_ETAG)));
+    }
+
+    private JobExecution pairedExecutionWithSku(String skuCsv) {
+        byte[] skuBytes = skuCsv.getBytes(StandardCharsets.UTF_8);
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(PRODUCT_CSV);
+        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG)).willReturn(skuBytes);
+        var payload = Cafe24PreflightJobPayload.paired(MEMBER_ID, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightJobPayload.Snapshot(SOURCE_ID, (long) PRODUCT_CSV.length, ETAG),
+            new Cafe24PreflightJobPayload.Snapshot(SKU_ID, (long) skuBytes.length, SKU_ETAG));
+        return execution(request(payload).payloadJson());
     }
 
     private static Cafe24PreflightJobPayload pairedPayload(String productTag, String skuTag) {
