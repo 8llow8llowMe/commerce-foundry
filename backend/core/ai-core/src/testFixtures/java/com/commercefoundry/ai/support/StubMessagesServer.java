@@ -35,6 +35,7 @@ public final class StubMessagesServer implements AutoCloseable {
     private volatile Reply last;
     private final AtomicInteger abortedStreams = new AtomicInteger();
     private final AtomicInteger completedStreams = new AtomicInteger();
+    private final CountDownLatch firstCompletedStream = new CountDownLatch(1);
 
     public StubMessagesServer() {
         try {
@@ -195,6 +196,11 @@ public final class StubMessagesServer implements AutoCloseable {
         return completedStreams.get();
     }
 
+    /** HTTP 핸들러가 첫 스트림을 닫고 완료 횟수를 기록할 때까지 기다린다. */
+    public boolean awaitFirstCompletedStream(long timeout, TimeUnit unit) throws InterruptedException {
+        return firstCompletedStream.await(timeout, unit);
+    }
+
     /**
      * 쌓아 둘 응답 하나.
      *
@@ -278,6 +284,7 @@ public final class StubMessagesServer implements AutoCloseable {
             pause(reply.stallMillis());
             out.close();
             completedStreams.incrementAndGet();
+            firstCompletedStream.countDown();
         } catch (IOException e) {
             abortedStreams.incrementAndGet();
             exchange.close();

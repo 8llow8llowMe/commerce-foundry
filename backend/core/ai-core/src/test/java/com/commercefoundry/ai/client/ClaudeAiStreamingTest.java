@@ -80,6 +80,7 @@ class ClaudeAiStreamingTest {
         assertThat(outcome.usage()).isEqualTo(new AiUsage(25, 11, 0, 0));
         assertThat(outcome.messageId()).isEqualTo("msg_stream");
         assertThat(interceptor.contexts.getFirst().streaming()).isTrue();
+        assertThat(server.awaitFirstCompletedStream(5, TimeUnit.SECONDS)).as("SSE 스텁의 완료 기록").isTrue();
         assertThat(server.completedStreams()).isEqualTo(1);
         assertThat(output.getAll()).contains("streaming=true").doesNotContain("예정입니다");
     }
