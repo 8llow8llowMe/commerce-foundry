@@ -103,6 +103,10 @@ public class ConversationStreamProcessor {
             message.content());
     }
 
+    public static ConversationStreamEvent shipmentAnswerCreated(MessageInfo message) {
+        return ConversationStreamEvent.shipmentAnswerCreated(message.conversationId(), message.id(), message.seq(), message.status(), message.content());
+    }
+
     public static ConversationStreamEvent statusChanged(ConversationInfo conversation) {
         return ConversationStreamEvent.statusChanged(conversation.id(), conversation.status(), conversation.lastSeq());
     }

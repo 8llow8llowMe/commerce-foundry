@@ -11,7 +11,7 @@ public interface MessageRepositoryPort {
     Optional<Message> findByConversationIdAndSourceCustomerMessageId(long conversationId, long sourceCustomerMessageId);
     boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
 
-    /** #222 공개 전에는 고객과 상담원 메시지만 순번 범위에서 조회한다. */
-    List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, int limit);
+    /** 고객과 상담원 메시지에 더해 회원 이력에서만 전용 배송 답변을 읽을 수 있다. */
+    List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, boolean includeShipmentAnswers, int limit);
     Message insertAndFlush(Message message);
 }

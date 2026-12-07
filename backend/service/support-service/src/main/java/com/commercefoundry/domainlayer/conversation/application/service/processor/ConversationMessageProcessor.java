@@ -38,16 +38,16 @@ public class ConversationMessageProcessor {
         }
         long lastSeq = conversations.findLastSeqByIdAndMemberId(id, memberId)
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
-        return page(id, afterSeq, size, lastSeq);
+        return page(id, afterSeq, size, lastSeq, true);
     }
 
     public MessagePageInfo getForGuest(long id, GuestSessionIdentity guest, long afterSeq, int size) {
         long lastSeq = conversations.findLastSeqByIdAndGuestSessionId(id, guest.id())
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
-        return page(id, afterSeq, size, lastSeq);
+        return page(id, afterSeq, size, lastSeq, false);
     }
 
-    private MessagePageInfo page(long id, long afterSeq, int size, long lastSeq) {
+    private MessagePageInfo page(long id, long afterSeq, int size, long lastSeq, boolean includeShipmentAnswers) {
         if (afterSeq < 0 || afterSeq > lastSeq) {
             throw new ConversationException(ConversationErrorCode.INVALID_MESSAGE_CURSOR);
         }
@@ -57,7 +57,7 @@ public class ConversationMessageProcessor {
         if (afterSeq == lastSeq) {
             return new MessagePageInfo(java.util.List.of(), false, afterSeq, lastSeq);
         }
-        var found = messages.findByConversationIdAndSequenceRange(id, afterSeq, lastSeq, size + 1);
+        var found = messages.findByConversationIdAndSequenceRange(id, afterSeq, lastSeq, includeShipmentAnswers, size + 1);
         boolean hasNext = found.size() > size;
         var items = found.stream().limit(size).map(MessageInfo::from).toList();
         long nextCursor = items.isEmpty() ? afterSeq : items.getLast().seq();
@@ -138,6 +138,10 @@ public class ConversationMessageProcessor {
         return storeAi(conversation, sourceId, contentPolicy.canonicalize(publishedBody), documentId, revisionNumber);
     }
 
+    public MessageInfo storeShipmentAnswer(Conversation conversation, long sourceId, String fixedAnswer) {
+        return MessageInfo.from(storeAi(conversation, sourceId, contentPolicy.canonicalize(fixedAnswer), null, null, true));
+    }
+
     public boolean canStoreGroundedAi(String publishedBody) {
         try {
             contentPolicy.canonicalize(publishedBody);
@@ -148,16 +152,21 @@ public class ConversationMessageProcessor {
     }
 
     private Message storeAi(Conversation conversation, long sourceId, String canonicalContent, Long documentId, Integer revisionNumber) {
+        return storeAi(conversation, sourceId, canonicalContent, documentId, revisionNumber, false);
+    }
+
+    private Message storeAi(Conversation conversation, long sourceId, String canonicalContent, Long documentId, Integer revisionNumber,
+                            boolean shipmentAnswer) {
         Conversation advanced = advanceSequence(conversation);
         Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), MessageAuthorType.AI, null, null,
-            MessageStatus.COMPLETED, null, canonicalContent, sourceId, documentId, revisionNumber);
+            MessageStatus.COMPLETED, null, canonicalContent, sourceId, documentId, revisionNumber, shipmentAnswer);
         return messages.insertAndFlush(message);
     }
 
     /** 어드민 상담 메시지 읽기 — 소유자 제한 없이 고객 쪽과 같은 커서 규칙. 호출자(어드민 Processor)의 읽기 트랜잭션에 참여한다. */
     public MessagePageInfo getForAdmin(long id, long afterSeq, int size) {
         Conversation conversation = conversations.findById(id).orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
-        return page(id, afterSeq, size, conversation.lastSeq());
+        return page(id, afterSeq, size, conversation.lastSeq(), false);
     }
 
     /**

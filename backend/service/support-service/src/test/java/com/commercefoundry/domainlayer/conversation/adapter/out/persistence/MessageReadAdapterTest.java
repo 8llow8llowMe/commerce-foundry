@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -23,10 +24,10 @@ class MessageReadAdapterTest {
         var adapter = new MessageRepositoryAdapter(repository, mock(MessageMapper.class));
         var pageable = ArgumentCaptor.forClass(Pageable.class);
         when(repository.findByConversationIdAndSequenceRange(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(7L),
-            org.mockito.ArgumentMatchers.eq(20L), org.mockito.ArgumentMatchers.any(Pageable.class))).thenReturn(List.of());
-        assertThat(adapter.findByConversationIdAndSequenceRange(1, 7, 20, 101)).isEmpty();
+            org.mockito.ArgumentMatchers.eq(20L), eq(true), org.mockito.ArgumentMatchers.any(Pageable.class))).thenReturn(List.of());
+        assertThat(adapter.findByConversationIdAndSequenceRange(1, 7, 20, true, 101)).isEmpty();
         verify(repository).findByConversationIdAndSequenceRange(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(7L),
-            org.mockito.ArgumentMatchers.eq(20L), pageable.capture());
+            org.mockito.ArgumentMatchers.eq(20L), eq(true), pageable.capture());
         assertThat(pageable.getValue().getOffset()).isZero();
         assertThat(pageable.getValue().getPageSize()).isEqualTo(101);
         org.mockito.Mockito.verifyNoMoreInteractions(repository);

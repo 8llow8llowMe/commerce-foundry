@@ -16,6 +16,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.Immutable;
 import org.springframework.data.domain.Persistable;
 
@@ -36,7 +37,9 @@ import org.springframework.data.domain.Persistable;
     @CheckConstraint(name = "ck_support_message_agent_author", constraint = "author_type <> 'AGENT' or author_member_id is not null"),
     @CheckConstraint(name = "ck_support_message_faq_evidence", constraint = "(knowledge_document_id is null and knowledge_revision_number is null) or "
         + "(author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 "
-        + "and knowledge_revision_number is not null and knowledge_revision_number > 0)")
+        + "and knowledge_revision_number is not null and knowledge_revision_number > 0)"),
+    @CheckConstraint(name = "ck_support_message_shipment_answer", constraint = "shipment_answer = false or "
+        + "(author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null)")
 })
 @Getter
 @Builder
@@ -78,6 +81,10 @@ public class MessageEntity extends BaseEntity implements Persistable<Long> {
 
     @Column(comment = "FAQ 답변 근거 문서 리비전 번호")
     private Integer knowledgeRevisionNumber;
+
+    @ColumnDefault("false")
+    @Column(nullable = false, comment = "회원 대화에 공개하는 배송 상태 자동 답변 여부")
+    private boolean shipmentAnswer;
 
     @Column(nullable = false, length = 2000, comment = "NFKC 정규화 및 개인정보 마스킹된 본문")
     private String content;

@@ -182,7 +182,7 @@ FE #223은 재시도 시 같은 키와 본문을 유지하고 다음 조회에 n
 B2a의 locale/channel/status/authorType/message status는 coding-conventions §11의 제어 코드 예외다.
 FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처리, 입력·종료 동작, 말풍선 배치·완료 렌더링에만 사용한다.
 표시가 필요하면 FE의 코드별 ko/en 문구로 변환한다. wire 값은 locale=KO|EN, channel=WEB,
-대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER|AGENT(#471 A3),
+대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER|AGENT|AI(회원의 배송 상태 답변, #222),
 메시지 status=COMPLETED로 고정하며 각 응답 필드의 Swagger allowableValues에 명시한다.
 명칭 변경·삭제는 계약 변경이고, 새 작성자·상태는 후속 API 계약과 FE 처리를 함께 확장한다.
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
@@ -192,7 +192,7 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 
 - 기존 메시지 POST에 `includeFaqAnswer: true`를 넣으면 게시 FAQ 답변 또는 현재 언어의 고정 안내를 요청한다. `support.ai.enabled` 기본값은 false다.
   답변은 별도 `faqAnswer`에 id(String), seq, sourceCustomerMessageId(String), content, documentId(String), revisionNumber를 돌려준다.
-  고객 메시지 필드와 Cache-Control은 기존 계약을 따른다. GET·어드민·WebSocket은 CUSTOMER와 AGENT 메시지만 조회하고 전달한다.
+  고객 메시지 필드와 Cache-Control은 기존 계약을 따른다. FAQ 답변은 GET·어드민·WebSocket에 공개하지 않는다. 회원 배송 답변의 공개 기준은 [API 계약](api-design-guide.md#회원-주문-배송-자동-응답-222)을 따른다.
 - 회원·비회원 소유 확인과 고객 메시지 저장이 먼저 커밋된다. 새 저장만 원장 예약과 모델 선택을 시도한다.
   동일 키는 FAQ 근거가 있는 기존 답변만 현재 AI 상담과 원본 귀속 아래 재생한다. 최초 비옵트인·실패·기능 끔으로 저장된 같은 키는 재호출 없이 고객 메시지를 돌려준다.
 - 원본 고객 메시지의 마스킹된 본문과 대화 언어를 사용한다. 후보는 같은 언어에 게시되어 승인·유효 조건을 충족하는 사이즈 또는 소재 FAQ다.

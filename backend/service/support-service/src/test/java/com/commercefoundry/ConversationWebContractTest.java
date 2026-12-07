@@ -21,8 +21,9 @@ class ConversationWebContractTest {
         assertCodes(ConversationWebResponses.Detail.class, "locale", ConversationLocale.values());
         assertCodes(ConversationWebResponses.Detail.class, "channel", ConversationChannel.values());
         assertCodes(ConversationWebResponses.Detail.class, "status", ConversationStatus.values());
-        // 저장 전용 작성자는 공개 말풍선 제어 코드에 포함되지 않는다.
-        assertCodes(ConversationWebResponses.Message.class, "authorType", new MessageAuthorType[]{MessageAuthorType.CUSTOMER, MessageAuthorType.AGENT});
+        // 회원 이력에 공개되는 배송 상태 자동 답변은 기존 AI 작성자 코드를 쓴다.
+        assertCodes(ConversationWebResponses.Message.class, "authorType",
+            new MessageAuthorType[]{MessageAuthorType.CUSTOMER, MessageAuthorType.AGENT, MessageAuthorType.AI});
         assertCodes(ConversationWebResponses.Message.class, "status", MessageStatus.values());
     }
 

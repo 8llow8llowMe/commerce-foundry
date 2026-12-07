@@ -42,8 +42,9 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
     }
 
     @Override
-    public List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, int limit) {
-        return repository.findByConversationIdAndSequenceRange(conversationId, afterSeq, lastSeq, PageRequest.of(0, limit))
+    public List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq,
+                                                              boolean includeShipmentAnswers, int limit) {
+        return repository.findByConversationIdAndSequenceRange(conversationId, afterSeq, lastSeq, includeShipmentAnswers, PageRequest.of(0, limit))
             .stream().map(mapper::toDomain).toList();
     }
 

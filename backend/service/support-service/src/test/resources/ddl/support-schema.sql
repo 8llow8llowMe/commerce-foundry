@@ -451,6 +451,7 @@
         knowledge_document_id bigint,
         knowledge_revision_number integer,
         seq bigint not null,
+        shipment_answer boolean default false not null,
         source_customer_message_id bigint,
         status varchar(20) not null check ((status in ('COMPLETED'))),
         primary key (id),
@@ -459,7 +460,8 @@
         constraint uk_support_message_conversation_id_source_customer_message_id unique (conversation_id, source_customer_message_id),
         constraint ck_support_message_state check (id > 0 and conversation_id > 0 and seq > 0 and length(trim(content)) > 0 and ((author_type = 'AI' and author_member_id is null and author_guest_session_id is null and client_message_id is null and source_customer_message_id is not null and source_customer_message_id > 0) or (author_type in ('CUSTOMER', 'AGENT') and client_message_id is not null and source_customer_message_id is null and ((author_member_id is not null and author_member_id > 0 and author_guest_session_id is null) or (author_member_id is null and author_guest_session_id is not null and author_guest_session_id > 0))))),
         constraint ck_support_message_agent_author check (author_type <> 'AGENT' or author_member_id is not null),
-        constraint ck_support_message_faq_evidence check ((knowledge_document_id is null and knowledge_revision_number is null) or (author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 and knowledge_revision_number is not null and knowledge_revision_number > 0))
+        constraint ck_support_message_faq_evidence check ((knowledge_document_id is null and knowledge_revision_number is null) or (author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 and knowledge_revision_number is not null and knowledge_revision_number > 0)),
+        constraint ck_support_message_shipment_answer check (shipment_answer = false or (author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null))
     );
 
     comment on table support.support_message is
@@ -500,6 +502,9 @@
 
     comment on column support.support_message.seq is
         '대화별 단조 증가 순번';
+
+    comment on column support.support_message.shipment_answer is
+        '회원 대화에 공개하는 배송 상태 자동 답변 여부';
 
     comment on column support.support_message.source_customer_message_id is
         'AI 답변을 생성한 같은 대화의 고객 메시지 아이디';
