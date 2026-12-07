@@ -3,9 +3,10 @@
 import { apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { documentVisibility } from '@/lib/job/detail-controller';
 import { isLongId } from '@/lib/product/query';
 import {
   calculationState,
@@ -21,12 +22,13 @@ import {
   type ReorderSuggestion,
   type ReorderSuggestionList,
 } from '@/lib/stock/reorder';
+import type { ExplanationReceipt } from '@/lib/stock/reorder-explanation-observer';
 import { ReorderExplanationAction } from './ReorderExplanationAction';
 import { ReorderSettingPanel } from './ReorderSettingPanel';
 import { ReorderTable, settingButtonId } from './ReorderTable';
 
 type Loaded =
-  | { path: string; tick: number; kind: 'ok'; data: ReorderSuggestionList }
+  | { path: string; tick: number; kind: 'ok'; data: ReorderSuggestionList; refreshFailed?: true }
   | { path: string; tick: number; kind: 'failed' }
   | { path: string; tick: number; kind: 'denied'; denied: AccessDenied };
 
@@ -43,8 +45,15 @@ type ExplanationReceipts = {
   operatorId: string;
   path: string;
   calculatedAt: string;
-  jobs: Record<string, string>;
+  jobs: Record<string, ExplanationReceipt>;
 };
+
+function receiptsForList(prior: ExplanationReceipts | null, data: ReorderSuggestionList) {
+  if (!prior || prior.calculatedAt !== data.calculatedAt) return null;
+  const skuIds = new Set(data.suggestions.contents.map(({ skuId }) => skuId));
+  const visible = Object.entries(prior.jobs).filter(([skuId]) => skuIds.has(skuId));
+  return visible.length === 0 ? null : { ...prior, jobs: Object.fromEntries(visible) };
+}
 
 /**
  * 어드민 재주문 추천(#841). 백엔드가 1시간마다 계산해 둔 결과를 보여 주며, 자동으로 주문하지 않는다.
@@ -62,7 +71,7 @@ export function ReorderSuggestions({
   explanationOperatorId?: string | null;
 }) {
   const path = reorderApiPath(query);
-  const [previousPath, setPreviousPath] = useState(path);
+  const [previousScope, setPreviousScope] = useState({ path, operatorId: explanationOperatorId });
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [{ tick, tabHidden }, setRequest] = useState({ tick: 0, tabHidden: false });
   const [receipts, setReceipts] = useState<ExplanationReceipts | null>(null);
@@ -78,12 +87,17 @@ export function ReorderSuggestions({
   > | null>(null);
   const [pendingSkuId, setPendingSkuId] = useState<string | null>(null);
   const inFlight = useRef<AbortController | null>(null);
+  const reconciliation = useRef<{ enqueue: () => void; stop: () => void } | null>(null);
 
   // 다른 조건을 거쳐 같은 주소로 돌아와도 이전 목록을 다시 보여 주지 않는다.
-  if (path !== previousPath) {
-    setPreviousPath(path);
+  if (path !== previousScope.path || explanationOperatorId !== previousScope.operatorId) {
+    setPreviousScope({ path, operatorId: explanationOperatorId });
     setLoaded(null);
     setReceipts(null);
+    if (explanationOperatorId !== previousScope.operatorId) {
+      setConflict(null);
+      setDeniedRequest(null);
+    }
   }
 
   const releaseExplanationRequest = useCallback((attempt: AbortController) => {
@@ -103,6 +117,7 @@ export function ReorderSuggestions({
     function onVisibilityChange() {
       const hidden = document.visibilityState === 'hidden';
       if (hidden) {
+        reconciliation.current?.stop();
         abortExplanationRequest();
         setReceipts(null);
       }
@@ -117,13 +132,13 @@ export function ReorderSuggestions({
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [abortExplanationRequest]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let alive = true;
     apiFetch<ReorderSuggestionList>(path).then(
       (data) => {
         if (!alive) return;
         setLoaded({ path, tick, kind: 'ok', data });
-        setReceipts((prior) => (prior?.calculatedAt === data.calculatedAt ? prior : null));
+        setReceipts((prior) => receiptsForList(prior, data));
       },
       (cause: unknown) => {
         if (!alive) return;
@@ -135,7 +150,7 @@ export function ReorderSuggestions({
     return () => {
       alive = false;
     };
-  }, [path, tick]);
+  }, [path, tick, explanationOperatorId]);
 
   const current = loaded?.path === path ? loaded : null;
   const refreshing = current !== null && current.tick !== tick;
@@ -152,7 +167,10 @@ export function ReorderSuggestions({
       rows.some((row) => blockedSkuIds?.includes(row.skuId)))
       ? rejectedSnapshot.message
       : null;
-  const requestNotice = denied?.message ?? conflictNotice;
+  const requestNotice =
+    denied?.message ??
+    conflictNotice ??
+    (current?.kind === 'ok' && current.refreshFailed ? LOAD_FAILED : null);
   const showExplanations = !tabHidden && !refreshing && !denied?.sessionChanged;
   const receiptJobs =
     receipts?.operatorId === explanationOperatorId &&
@@ -161,8 +179,68 @@ export function ReorderSuggestions({
       ? receipts.jobs
       : null;
 
+  useLayoutEffect(() => {
+    if (!showExplanations || denied || !explanationOperatorId || !calculatedAt) return;
+    const scope = new AbortController();
+    const stop = () => scope.abort();
+    let queued = false;
+    let reading = false;
+
+    // 같은 시점의 결과를 한 번에 읽는다. 이미 시작한 GET 뒤의 결과가 있다면 후속 GET 하나로 합친다.
+    async function read() {
+      if (!queued || reading || scope.signal.aborted || documentVisibility.hidden()) {
+        return;
+      }
+      queued = false;
+      reading = true;
+      try {
+        const data = await apiFetch<ReorderSuggestionList>(path, { signal: scope.signal });
+        if (scope.signal.aborted || documentVisibility.hidden()) return;
+        if (data.calculatedAt !== calculatedAt) stop();
+        setLoaded({ path, tick, kind: 'ok', data });
+        setReceipts((prior) => receiptsForList(prior, data));
+      } catch (cause: unknown) {
+        if (scope.signal.aborted || documentVisibility.hidden()) return;
+        const accessDenied = accessDeniedOf(cause);
+        if (accessDenied) {
+          stop();
+          abortExplanationRequest();
+          setReceipts(null);
+          setLoaded({ path, tick, kind: 'denied', denied: accessDenied });
+        } else {
+          setLoaded((prior) => (prior?.kind === 'ok' ? { ...prior, refreshFailed: true } : prior));
+        }
+      } finally {
+        reading = false;
+        if (queued) queueMicrotask(read);
+      }
+    }
+
+    reconciliation.current = {
+      enqueue: () => {
+        if (queued || scope.signal.aborted) return;
+        queued = true;
+        queueMicrotask(read);
+      },
+      stop,
+    };
+    return () => {
+      stop();
+      reconciliation.current = null;
+    };
+  }, [
+    abortExplanationRequest,
+    calculatedAt,
+    denied,
+    explanationOperatorId,
+    path,
+    showExplanations,
+    tick,
+  ]);
+
   const settingRow = open && (rows.find((row) => row.skuId === open.skuId) ?? open);
   const refresh = useCallback(() => {
+    reconciliation.current?.stop();
     abortExplanationRequest();
     setReceipts(null);
     setRequest((request) => ({ ...request, tick: request.tick + 1 }));
@@ -203,7 +281,7 @@ export function ReorderSuggestions({
         calculatedAt={calculatedAt}
         operatorId={explanationOperatorId}
         target={target}
-        jobId={receiptJobs?.[row.skuId]}
+        receipt={receiptJobs?.[row.skuId]}
         pending={pendingSkuId === row.skuId}
         locked={pendingSkuId !== null}
         acquire={() => acquireExplanationRequest(row.skuId)}
@@ -219,11 +297,29 @@ export function ReorderSuggestions({
               prior.calculatedAt === calculatedAt
                 ? prior.jobs
                 : {}),
-              [row.skuId]: jobId,
+              [row.skuId]: { jobId },
             },
           }));
         }}
+        onObserved={(jobId, outcome) => {
+          const receipt = receiptJobs?.[row.skuId];
+          if (receipt?.jobId !== jobId || receipt.outcome) return;
+          if (outcome === 'unauthorized') {
+            reconciliation.current?.stop();
+            abortExplanationRequest();
+            setReceipts(null);
+            setLoaded({ path, tick, kind: 'denied', denied: 'unauthorized' });
+            return;
+          }
+          setReceipts((prior) =>
+            prior?.jobs[row.skuId] === receipt
+              ? { ...prior, jobs: { ...prior.jobs, [row.skuId]: { ...receipt, outcome } } }
+              : prior,
+          );
+          if (outcome !== 'unavailable') reconciliation.current?.enqueue();
+        }}
         onRefresh={(message) => {
+          reconciliation.current?.stop();
           const nextTick = tick + 1;
           setConflict((prior) => ({
             operatorId: explanationOperatorId,
@@ -242,6 +338,7 @@ export function ReorderSuggestions({
           );
         }}
         onDenied={(message, sessionChanged) => {
+          reconciliation.current?.stop();
           setReceipts(null);
           setDeniedRequest({ operatorId: explanationOperatorId, message, sessionChanged });
           if (sessionChanged) refresh();
