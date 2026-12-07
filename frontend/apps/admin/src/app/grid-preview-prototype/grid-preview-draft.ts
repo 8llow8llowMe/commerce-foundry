@@ -13,6 +13,8 @@ export const HISTORY_PAGE_SIZE = 20;
 export const DRAFT_CONFLICT = 'PAGE_DOCUMENT_021';
 const MAX_VERSION = 2_147_483_647;
 const MAX_DOCUMENT_BYTES = 65_536;
+const MAX_BLOCKS = 60;
+const MAX_RUN_TEXT_UNITS = 2048;
 
 export type DraftSnapshot = {
   slug: string;
@@ -135,7 +137,8 @@ export async function saveDraft(
     title: base.title,
     documentJson: JSON.stringify(toDocument(items)),
   };
-  const error = draftWriteProblem(json.expectedVersion, json.documentJson);
+  const error =
+    draftTextProblem(items) ?? draftWriteProblem(json.expectedVersion, json.documentJson);
   if (error) throw new Error(error);
 
   const saved = decodeSnapshot(
@@ -243,13 +246,29 @@ function isPositiveLong(value: unknown): value is string {
   );
 }
 
+function textProblem(text: string, limit: number): string | null {
+  if (text.length === 0) return '텍스트를 입력해 주세요.';
+  if (text.length > limit)
+    return `텍스트는 UTF-16 단위 ${limit.toLocaleString('ko-KR')}개 이하여야 합니다.`;
+  if (/[<>\p{Cc}\p{Cf}\p{Cs}]/u.test(text)) {
+    return '꺾쇠, 제어·서식 문자, 쌍이 없는 서로게이트는 사용할 수 없습니다.';
+  }
+  return null;
+}
+
 function isText(value: unknown, limit: number): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= limit &&
-    !/[<>\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
+  return typeof value === 'string' && textProblem(value, limit) === null;
+}
+
+export function textRunProblem(text: string): string | null {
+  return textProblem(text, MAX_RUN_TEXT_UNITS);
+}
+
+export function draftTextProblem(items: EditorBlock[]): string | null {
+  const invalid = items.some(
+    ({ block }) => block.type === 'text' && block.runs.some(({ text }) => textRunProblem(text)),
   );
+  return invalid ? '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.' : null;
 }
 
 function isTitle(value: unknown): value is string {
@@ -264,7 +283,11 @@ function decodeRuns(value: unknown): Extract<Block, { type: 'text' }>['runs'] | 
   if (!Array.isArray(value) || value.length < 1 || value.length > 32) return null;
   const runs: Extract<Block, { type: 'text' }>['runs'] = [];
   for (const run of value as unknown[]) {
-    if (!hasFields(run, 'text', 'marks') || !isText(run.text, 2048) || !Array.isArray(run.marks)) {
+    if (
+      !hasFields(run, 'text', 'marks') ||
+      !isText(run.text, MAX_RUN_TEXT_UNITS) ||
+      !Array.isArray(run.marks)
+    ) {
       return null;
     }
     const marks: ('bold' | 'italic')[] = [];
@@ -281,6 +304,17 @@ function fitsDocumentLimit(text: string): boolean {
   return (
     text.length <= MAX_DOCUMENT_BYTES && new TextEncoder().encode(text).length <= MAX_DOCUMENT_BYTES
   );
+}
+
+function countBlocks(blocks: Block[]): number {
+  return blocks.reduce(
+    (count, block) => count + 1 + (block.type === 'group' ? countBlocks(block.children) : 0),
+    0,
+  );
+}
+
+export function fitsDraftAddLimits(document: DocumentV1): boolean {
+  return countBlocks(document.blocks) <= MAX_BLOCKS && fitsDocumentLimit(JSON.stringify(document));
 }
 
 export function draftWriteProblem(version: number, documentJson: string): string | null {
@@ -301,7 +335,7 @@ export function decodeDocument(text: string): DocumentV1 | null {
     for (const block of value as unknown[]) {
       count += 1;
       if (
-        count > 60 ||
+        count > MAX_BLOCKS ||
         !isRecord(block) ||
         !isSpan(block.desktopSpan) ||
         !isSpan(block.mobileSpan)

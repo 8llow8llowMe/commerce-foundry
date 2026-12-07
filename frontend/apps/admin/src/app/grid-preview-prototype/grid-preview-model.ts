@@ -134,6 +134,24 @@ export function updateBlockSpan(
   );
 }
 
+export function updateTextRun(
+  items: EditorBlock[],
+  key: string,
+  index: number,
+  text: string,
+): EditorBlock[] {
+  const position = items.findIndex((item) => item.key === key);
+  const item = items[position];
+  if (!item || item.block.type !== 'text') return items;
+  const run = item.block.runs[index];
+  if (!run || run.text === text) return items;
+  const runs = [...item.block.runs];
+  runs[index] = { ...run, text };
+  const next = [...items];
+  next[position] = { ...item, block: { ...item.block, runs } };
+  return next;
+}
+
 export function toDocument(items: EditorBlock[]): DocumentV1 {
   return { schemaVersion: 1, blocks: items.map(({ block }) => block) };
 }

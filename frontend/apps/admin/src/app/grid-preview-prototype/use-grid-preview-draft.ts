@@ -1,6 +1,7 @@
 import { ApiError } from '@cf/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  draftTextProblem,
   draftWriteProblem,
   isDraftConflict,
   readDraft,
@@ -86,7 +87,9 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
   const documentJson = view.kind === 'unopened' ? '' : JSON.stringify(toDocument(view.items));
   const dirty = view.kind !== 'unopened' && documentJson !== JSON.stringify(view.base.document);
   const writeProblem =
-    view.kind === 'ready' ? draftWriteProblem(view.base.version, documentJson) : null;
+    view.kind === 'ready'
+      ? (draftTextProblem(view.items) ?? draftWriteProblem(view.base.version, documentJson))
+      : null;
 
   function start(request: Exclude<Operation, null>) {
     if (pending.current) return null;
