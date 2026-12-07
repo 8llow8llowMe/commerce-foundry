@@ -3,7 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 
-export const LOOPBACK = '127.0.0.1';
+import {
+  COMPLETED_ONBOARDING,
+  LOOPBACK,
+  NOTIFICATIONS,
+  NOTIFICATION_API,
+} from './low-stock-notification-browser-console.mjs';
+
 export const STOCKS_HREF = '/stocks';
 export const JOB_HREF = '/jobs/4611686018427387902';
 export const PRODUCT_ID = '4611686018427387903';
@@ -39,14 +45,10 @@ const UNSAFE_LINK = {
   linkPath: 'https://example.invalid/inventory',
 };
 
-const NOTIFICATIONS = '/api/v1/admin/notifications';
 export const API = {
-  list: NOTIFICATIONS + '?page=0&size=20',
-  unread: NOTIFICATIONS + '/unread-count',
-  stream: NOTIFICATIONS + '/stream',
+  ...NOTIFICATION_API,
   read: NOTIFICATIONS + '/' + LOW_STOCK.notificationId + '/read',
   products: '/api/v1/admin/products?sortType=NEWEST&page=0&size=20',
-  onboarding: '/api/v1/admin/onboarding/me',
 };
 
 const ACTIVE = { code: 'ON_SALE', name: '판매중', description: '판매 중인 상품입니다.' };
@@ -151,19 +153,7 @@ export async function startLowStockNotificationGateway(role) {
           return success(response, firstPage([PRODUCT]));
         case `GET ${API.onboarding}`:
           if (!operator) return forbidden(response);
-          return success(response, {
-            tours: [
-              ['console', 1],
-              ['stocks', 1],
-            ].map(([guideKey, guideVersion]) => ({
-              guideKey,
-              guideVersion,
-              status: { code: 'COMPLETED', name: '완료', description: '' },
-              currentStep: null,
-              finishedAt: CREATED_AT,
-            })),
-            tasks: [],
-          });
+          return success(response, COMPLETED_ONBOARDING);
         default:
           assert.fail(`Unexpected gateway request: ${endpoint}`);
       }
