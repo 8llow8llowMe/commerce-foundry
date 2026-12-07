@@ -51,7 +51,6 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -267,7 +266,7 @@ class SalesDailyReportH2Test {
         var initialContent = dailyContent(DAY, seoul);
         assertGroups(initialContent, 50_000, 0);
 
-        var reportJob = new SalesReportJobProcessor(properties, reportStore, mock(ApplicationEventPublisher.class), ids, json,
+        var reportJob = new SalesReportJobProcessor(properties, reportStore, ids, json,
             Clock.fixed(beforeMidnight, ZoneOffset.UTC));
         var outcome = reportJob.execute(attempt(22002L, "{\"period\":\"DAILY\",\"date\":\"%s\"}".formatted(DAY), 1, beforeMidnight));
         long reportId = Long.parseLong(json.readTree(outcome.resultJson()).path("reportId").asString());
@@ -377,9 +376,9 @@ class SalesDailyReportH2Test {
     void salesReportsAreStoredAsHistoryAndListedNewestFirstWithoutTheResult() {
         SalesReport first = salesReport(101L, SalesReportPeriod.Type.DAILY, DAY, SalesReport.Source.SCHEDULED, 9001L);
         transactions.executeWithoutResult(status -> {
-            reportAdapter.insert(first);
-            reportAdapter.insert(salesReport(102L, SalesReportPeriod.Type.WEEKLY, DAY, SalesReport.Source.SCHEDULED, 9002L));
-            reportAdapter.insert(salesReport(103L, SalesReportPeriod.Type.DAILY, DAY, SalesReport.Source.REQUESTED, null));
+            reportAdapter.insert(first, false);
+            reportAdapter.insert(salesReport(102L, SalesReportPeriod.Type.WEEKLY, DAY, SalesReport.Source.SCHEDULED, 9002L), false);
+            reportAdapter.insert(salesReport(103L, SalesReportPeriod.Type.DAILY, DAY, SalesReport.Source.REQUESTED, null), false);
         });
 
         Page<SalesReportSummaryQueryResult> all = transactions.execute(status -> reportAdapter.findSummaryPage(null, 0, 2));

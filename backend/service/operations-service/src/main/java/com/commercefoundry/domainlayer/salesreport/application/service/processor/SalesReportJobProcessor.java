@@ -5,10 +5,10 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
+import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportRecoveryConflictException;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportContent;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
-import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportGeneratedEvent;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -36,8 +35,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>payload {@code {"period":"DAILY|WEEKLY|MONTHLY","date":"yyyy-MM-dd"(선택),"source":"REQUESTED"(선택)}}. date 가 없으면 매장 시간대 오늘 바로 앞에 끝난 기간
  *       (어제 · 지난주 월 ~ 일 · 지난달), 있으면 그 날짜가 속한 기간이다. 끝나지 않은 기간(오늘 이후 포함)은 재시도 없는 실패다.</li>
  *   <li>{@code source} 는 어드민 요청 API 만 넣는다. 없으면 정기 생성(SCHEDULED)이다 — 정기 생성만 리포트 준비 알림 이벤트를 받은 알림 센터가 운영자 전원에게 알린다.</li>
- *   <li>결과는 {@code sales_report} 에 새 행으로 남기고(이력), 작업 결과 JSON 에는 리포트 아이디 · 기간만 싣는다.</li>
- *   <li>저장 뒤 시도가 실패해 다시 실행되면 리포트 행이 하나 더 생길 수 있다 — 이력이라 지우지 않는다. 저장은 마지막 단계라 그 틈은 짧다.</li>
+ *   <li>날짜가 확정된 정기 작업은 이전 시도의 저장 결과를 재사용한다. 별도로 등록된 생성은 독립 이력이다.</li>
+ *   <li>작업 결과 JSON 에는 저장된 리포트 아이디 · 기간 · 결측일 수만 싣고, 정기 알림은 작업의 성공 커밋 뒤 발행한다.</li>
  * </ul>
  */
 @Slf4j
@@ -57,7 +56,6 @@ public class SalesReportJobProcessor implements JobHandler {
 
     private final SalesReportProperties properties;
     private final SalesReportStoreProcessor store;
-    private final ApplicationEventPublisher eventPublisher;
     private final SnowflakeIdGenerator ids;
     private final ObjectMapper mapper;
     private final Clock clock;
@@ -79,7 +77,7 @@ public class SalesReportJobProcessor implements JobHandler {
 
     @Override
     public JobHandlerOptions options() {
-        // 시도 횟수 · lease · 동시 실행은 엔진 기본값이다. 읽기 위주라 같은 기간 두 실행이 겹쳐도 리포트가 두 행 생길 뿐이다
+        // 시도 횟수 · lease · 동시 실행은 엔진 기본값이다. 날짜가 확정된 정기 작업은 저장소에서 결과를 한 건으로 확정한다.
         return new JobHandlerOptions(null, null, MAX_RUN_DURATION, null);
     }
 
@@ -108,6 +106,12 @@ public class SalesReportJobProcessor implements JobHandler {
         SalesReportPeriod period = requested.period();
 
         execution.checkpoint(10, "매출 요약을 읽는 중");
+        if (requested.recoveryReceipt()) {
+            var saved = store.findScheduled(execution.jobId(), period);
+            if (saved.isPresent()) {
+                return outcome(saved.get());
+            }
+        }
         SalesDailyRowsQueryResult current = store.readDailyRows(period.startDate(), period.endDate());
         SalesReportPeriod previousPeriod = period.previous();
         List<SalesDailyRowsQueryResult.Summary> previousSummaries = store.findDailySummaries(previousPeriod.startDate(), previousPeriod.endDate());
@@ -125,18 +129,27 @@ public class SalesReportJobProcessor implements JobHandler {
 
         execution.checkpoint(80, "매출 리포트를 저장하는 중");
         String definitionVersion = dailyTrendEnabled ? SalesReport.DEFINITION_VERSION : SalesReport.LEGACY_DEFINITION_VERSION;
-        SalesReport report = store.save(new SalesReport(ids.generateId(), period, requested.source(), execution.jobId(), definitionVersion,
-            resultJson, clock.instant()));
-        eventPublisher.publishEvent(new SalesReportGeneratedEvent(report.id(), execution.jobId(), period, report.source()));
+        SalesReport candidate = new SalesReport(ids.generateId(), period, requested.source(), execution.jobId(), definitionVersion, resultJson, clock.instant());
+        SalesReport report;
+        try {
+            report = store.save(candidate, requested.recoveryReceipt());
+        } catch (SalesReportRecoveryConflictException conflict) {
+            // 저장 트랜잭션이 롤백된 뒤, 같은 작업 · 기간의 확정 결과가 있을 때만 경합을 회복한다.
+            return outcome(store.findScheduled(execution.jobId(), period).orElseThrow(() -> conflict));
+        }
         log.info("sales report generated. jobId={}, reportId={}, period={}, startDate={}, missingDates={}", execution.jobId(), report.id(), period.type(),
             period.startDate(), content.missingDates().size());
+        return outcome(report);
+    }
 
+    private JobOutcome outcome(SalesReport report) {
+        SalesReportPeriod period = report.period();
         ObjectNode result = mapper.createObjectNode();
         result.put("reportId", Long.toString(report.id()));
         result.put("periodType", period.type().name());
         result.put("startDate", period.startDate().toString());
         result.put("endDate", period.endDate().toString());
-        result.put("missingDateCount", content.missingDates().size());
+        result.put("missingDateCount", mapper.readTree(report.resultJson()).path("missingDates").size());
         return new JobOutcome(mapper.writeValueAsString(result));
     }
 
@@ -170,7 +183,8 @@ public class SalesReportJobProcessor implements JobHandler {
         if (!period.isFinishedBefore(today)) {
             throw new JobExecutionException(PAYLOAD_INVALID, false);
         }
-        return new RequestedReport(period, sourceNode == null ? SalesReport.Source.SCHEDULED : SalesReport.Source.REQUESTED);
+        return new RequestedReport(period, sourceNode == null ? SalesReport.Source.SCHEDULED : SalesReport.Source.REQUESTED,
+            sourceNode == null && dateNode != null);
     }
 
     private JsonNode readPayload(String payloadJson) {
@@ -190,6 +204,6 @@ public class SalesReportJobProcessor implements JobHandler {
     }
 
     /** payload 에서 정한 기간 · 생성 방식. */
-    record RequestedReport(SalesReportPeriod period, SalesReport.Source source) {
+    record RequestedReport(SalesReportPeriod period, SalesReport.Source source, boolean recoveryReceipt) {
     }
 }

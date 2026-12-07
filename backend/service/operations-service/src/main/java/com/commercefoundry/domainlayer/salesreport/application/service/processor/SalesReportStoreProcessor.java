@@ -43,9 +43,14 @@ public class SalesReportStoreProcessor {
     }
 
     @Transactional
-    public SalesReport save(SalesReport report) {
-        repository.insert(report);
+    public SalesReport save(SalesReport report, boolean recoveryReceipt) {
+        repository.insert(report, recoveryReceipt);
         return report;
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<SalesReport> findScheduled(long jobId, SalesReportPeriod period) {
+        return repository.findScheduled(jobId, period);
     }
 
     /** 확정 성공 결과가 가리키는 리포트가 이 작업에 속할 때만 식별자를 제공한다. */

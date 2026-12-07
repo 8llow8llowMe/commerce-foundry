@@ -1398,10 +1398,13 @@
         generation_source varchar(20) not null check ((generation_source in ('SCHEDULED','REQUESTED'))),
         job_id bigint,
         period_type varchar(20) not null check ((period_type in ('DAILY','WEEKLY','MONTHLY'))),
+        recovery_receipt boolean,
         result_json varchar(262144) not null,
         start_date date not null,
         primary key (id),
-        constraint ck_sales_report_period_range check (start_date <= end_date and (job_id is null or job_id > 0))
+        constraint uk_sales_report_job_id_recovery_receipt unique (job_id, recovery_receipt),
+        constraint ck_sales_report_period_range check (start_date <= end_date and (job_id is null or job_id > 0)),
+        constraint ck_sales_report_recovery_receipt check (recovery_receipt is null or (recovery_receipt = true and job_id is not null and generation_source = 'SCHEDULED'))
     );
 
     comment on table operations.sales_report is
@@ -1427,6 +1430,9 @@
 
     comment on column operations.sales_report.period_type is
         '기간 단위 (DAILY / WEEKLY / MONTHLY)';
+
+    comment on column operations.sales_report.recovery_receipt is
+        '기간이 확정된 정기 작업의 결과 확정 표식 — 같은 작업에 true 한 행, 이전 결과와 요청 생성은 null';
 
     comment on column operations.sales_report.result_json is
         '리포트 내용 JSON (256KiB 이하) — 통화별 합계 · 상위 상품 · 카테고리 · 결제수단 합만 있고 주문번호 · 고객 정보는 없다';
