@@ -207,27 +207,34 @@ function visitSummary(pageViews, visits) {
 }
 
 export async function startHomeMetricsGateway() {
-  const role = Buffer.from(JSON.stringify({ sub: '501', role: 'ADMIN' })).toString('base64url');
-  const token = ['e30', role, `fixture-${randomUUID()}`].join('.');
+  const tokens = new Map(
+    ['ADMIN', 'MANAGER', 'STAFF'].map((role) => {
+      const claims = Buffer.from(JSON.stringify({ sub: '501', role })).toString('base64url');
+      return [role, ['e30', claims, `fixture-${randomUUID()}`].join('.')];
+    }),
+  );
+  const roleByBearer = new Map([...tokens].map(([role, token]) => [`Bearer ${token}`, role]));
   const reads = [];
   const problems = [];
   let mode = 'regular';
   let salesMode = 'noReports';
+  let weeklyOrderResponse;
 
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const endpoint = `${request.method} ${request.url}`;
     const url = new URL(request.url, `http://${LOOPBACK}`);
     const { pathname, searchParams } = url;
+    const role = roleByBearer.get(request.headers.authorization);
     const ok = (body) => json(response, 200, envelope(200, body));
     const read = (body, status) => {
-      reads.push({ url, status });
+      reads.push({ url, status, role });
       json(response, status, envelope(status, status === 200 ? body : null));
     };
 
     try {
       assert.equal(request.method, 'GET', endpoint);
       if (pathname === '/actuator/health') return json(response, 200, { status: 'UP' });
-      assert.ok(request.headers.authorization === `Bearer ${token}`, `${endpoint} bearer`);
+      assert.ok(role, `${endpoint} bearer`);
       assert.equal(request.headers.cookie, undefined, `${endpoint} cookie`);
 
       if (pathname === VISIT_SUMMARY) {
@@ -240,6 +247,12 @@ export async function startHomeMetricsGateway() {
         // HomeTasks reads the same endpoint with a status filter.
         if (searchParams.has('status')) return ok(emptyPage(size));
         const weeklyCount = size === '1' && searchParams.get('from') === '2026-11-29T15:00:00Z';
+        if (weeklyCount && weeklyOrderResponse) {
+          const { arrived, release } = weeklyOrderResponse;
+          weeklyOrderResponse = undefined;
+          arrived.resolve();
+          return read(emptyPage(size), await release.promise);
+        }
         return read(emptyPage(size), mode === 'unavailable' && weeklyCount ? 503 : 200);
       }
 
@@ -265,6 +278,9 @@ export async function startHomeMetricsGateway() {
         return read(detail, salesMode === 'forbidden' && reportId === weekly.reportId ? 403 : 200);
       }
 
+      if (pathname === '/api/v1/admin/jobs/' + daily.jobId) {
+        return ok({ jobId: daily.jobId, status: { code: 'SUCCEEDED', name: '성공' } });
+      }
       switch (pathname) {
         case '/api/v1/admin/analytics/products/top':
         case '/api/v1/admin/analytics/referrers':
@@ -312,7 +328,24 @@ export async function startHomeMetricsGateway() {
   return {
     origin: `http://${LOOPBACK}:${server.address().port}`,
     reads,
-    token,
+    tokenFor(role) {
+      const token = tokens.get(role);
+      assert.ok(token, 'Unknown synthetic operator role');
+      return token;
+    },
+    holdWeeklyOrderCount() {
+      assert.equal(weeklyOrderResponse, undefined, 'A weekly order response is already held');
+      const arrived = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      weeklyOrderResponse = { arrived, release };
+      return {
+        arrived: arrived.promise,
+        release(status) {
+          if (weeklyOrderResponse?.release === release) weeklyOrderResponse = undefined;
+          release.resolve(status);
+        },
+      };
+    },
     setMode(nextMode) {
       mode = nextMode;
     },

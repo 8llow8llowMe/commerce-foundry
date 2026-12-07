@@ -96,7 +96,7 @@ async function expectVisibleText(container, name) {
   await container.getByText(name, { exact: true }).waitFor({ state: 'visible' });
 }
 
-function assertHomeReads(reads, status) {
+function assertHomeReads(reads, status, visitStatus = status) {
   function queries(pathname) {
     return reads
       .filter((read) => read.url.pathname === pathname)
@@ -104,7 +104,7 @@ function assertHomeReads(reads, status) {
       .map(({ url, status }) => ({ search: [...url.searchParams].sort(), status }));
   }
   const query = (params, status) => ({ search: Object.entries(params).sort(), status });
-  assert.deepEqual(queries(VISIT_SUMMARY), [query(week, status), query(today, status)]);
+  assert.deepEqual(queries(VISIT_SUMMARY), [query(week, visitStatus), query(today, visitStatus)]);
   assert.deepEqual(queries(ORDERS), [
     query({ ...weeklyOrderBounds, page: '0', size: '1' }, status),
     query({ ...todayOrderBounds, page: '0', size: '1' }, 200),
@@ -228,7 +228,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
   });
 
   const blocked = [];
-  async function withPage(run) {
+  async function withPage(run, role = 'ADMIN') {
     const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
     try {
       context.setDefaultTimeout(10_000);
@@ -241,7 +241,13 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         return route.abort();
       });
       await context.addCookies([
-        { name: 'cf_admin_at', value: gateway.token, url: origin, httpOnly: true, sameSite: 'Lax' },
+        {
+          name: 'cf_admin_at',
+          value: gateway.tokenFor(role),
+          url: origin,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
       ]);
       const page = await context.newPage();
       await page.clock.setFixedTime(new Date(now));
@@ -440,6 +446,134 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         },
       ),
   );
+
+  await t.test('주문 집계가 대기 중이면 로딩을 보이고 한 지표의 오류는 나머지 0값과 구분한다', () =>
+    withPage(async (page) => {
+      gateway.setMode('zero');
+      gateway.setSalesMode('stored');
+      const initial = gateway.reads.length;
+      const held = gateway.holdWeeklyOrderCount();
+      const metrics = page.getByRole('region', { name: '핵심 지표', exact: true });
+      const loading = metrics.getByRole('status').getByText('핵심 지표를 불러오는 중입니다.');
+      try {
+        assert.equal((await page.goto(origin, { waitUntil: 'commit' })).status(), 200);
+        await Promise.race([
+          held.arrived,
+          delay(4_000, null, { ref: false }).then(() =>
+            assert.fail('Weekly order read not received'),
+          ),
+        ]);
+        await loading.waitFor();
+        assert.equal(await metrics.locator('dl, a[href], button').count(), 0);
+      } finally {
+        held.release(503);
+      }
+
+      await loading.waitFor({ state: 'hidden' });
+      const orders = metricRow(metrics, weeklyOrders);
+      await expectVisibleText(orders, failedMetric);
+      assert.equal(await orders.getByText('0건', { exact: true }).count(), 0);
+      await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
+      for (const label of [todayVisits, weeklyVisits]) {
+        await expectVisibleText(metricRow(metrics, label), '0회');
+      }
+      await expectVisibleText(metricRow(metrics, '어제 매출'), '0원');
+      assertHomeReads(gateway.reads.slice(initial), 503, 200);
+
+      const started = gateway.reads.length;
+      const reload = metrics.getByRole('button', { name: retry, exact: true });
+      await reload.click();
+      await expectVisibleText(orders, '0건');
+      await reload.waitFor({ state: 'hidden' });
+      assertHomeReads(gateway.reads.slice(started), 200);
+    }),
+  );
+
+  for (const role of ['MANAGER', 'STAFF']) {
+    const allowedSales = role === 'MANAGER';
+    await t.test(`${role}에게 허용된 지표만 조회하고 탐색 링크를 표시한다`, () =>
+      withPage(async (page) => {
+        gateway.setMode('regular');
+        gateway.setSalesMode('stored');
+        const started = gateway.reads.length;
+        const browserMetricReads = [];
+        page.on('request', (request) => {
+          const url = new URL(request.url());
+          if (url.pathname === VISIT_SUMMARY || isSalesApi(url)) {
+            browserMetricReads.push(url.pathname);
+          }
+        });
+        const metrics = await openMetrics(page);
+        await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
+        await expectVisibleText(metricRow(metrics, weeklyOrders), '0건');
+        for (const label of [todayVisits, weeklyVisits]) {
+          const row = metricRow(metrics, label);
+          await expectVisibleText(row, '조회 권한이 없습니다.');
+          assert.equal(await row.locator('a[href]').count(), 0);
+        }
+
+        const daily = metricRow(metrics, allowedSales ? '어제 매출' : '최근 일간 매출');
+        if (allowedSales) {
+          await expectVisibleText(daily, '0원');
+        } else {
+          for (const row of [daily, metricRow(metrics, '최근 주간 매출')]) {
+            await expectVisibleText(row, '조회 권한이 없습니다.');
+            assert.equal(await row.locator('a[href], time').count(), 0);
+          }
+        }
+        const homeReads = gateway.reads.slice(started);
+        assert.deepEqual(
+          homeReads.filter(({ url }) => url.pathname === VISIT_SUMMARY),
+          [],
+        );
+        assert.deepEqual(browserMetricReads, []);
+        const orderReads = homeReads.filter(({ url }) => url.pathname === ORDERS);
+        assert.deepEqual(
+          orderReads.map((read) => read.role),
+          [role, role],
+        );
+        const salesReads = homeReads.filter(({ url }) => isSalesApi(url));
+        assert.deepEqual(
+          salesReads.map((read) => read.role),
+          allowedSales ? Array(4).fill(role) : [],
+        );
+
+        const clickStarted = gateway.reads.length;
+        const destination = allowedSales ? dailyDetail : ORDERS;
+        if (allowedSales) {
+          await clickMetric(
+            page,
+            gateway,
+            daily.getByRole('link', { name: '어제 매출 리포트 상세 보기', exact: true }),
+            reportHref(SALES_REPORT_IDS.daily),
+            {},
+            destination,
+            {},
+          );
+          await expectVisibleText(page.getByRole('main'), '2026-12-02 ~ 2026-12-02');
+        } else {
+          await clickMetric(
+            page,
+            gateway,
+            metricRow(metrics, '오늘 주문').getByRole('link'),
+            '/orders',
+            today,
+            destination,
+            { ...todayOrderBounds, page: '0', size: '20' },
+          );
+          const filters = page.getByRole('search', { name: '주문 조건', exact: true });
+          await expectDates(filters, '주문일 시작', '주문일 끝', today);
+        }
+        const detailReads = gateway.reads
+          .slice(clickStarted)
+          .filter(({ url }) => url.pathname === destination);
+        assert.deepEqual(
+          detailReads.map((read) => read.role),
+          [role],
+        );
+      }, role),
+    );
+  }
 
   assert.deepEqual(blocked, [], 'Requests outside the local read-only Admin origin');
 });
