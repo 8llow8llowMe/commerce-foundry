@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
@@ -14,14 +16,20 @@ import com.commercefoundry.domainlayer.conversation.application.mapper.Conversat
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationStreamFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
@@ -31,18 +39,23 @@ import com.commercefoundry.domainlayer.guestsession.application.exception.GuestS
 import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import com.commercefoundry.global.properties.SupportStreamProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.LongStream;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -62,13 +75,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationMapperImpl.class, ConversationProcessor.class,
     ConversationInternalFacade.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class,
     GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class, MessageContentPolicy.class,
-    ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, MessageReadPersistenceContract.Config.class})
+    ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, ConversationStreamFacade.class,
+    ConversationStreamProcessor.class, ConversationWebPresenter.class, MessageReadPersistenceContract.Config.class})
 abstract class MessageReadPersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final String NEXT_KEY = "12345678-1234-1234-1234-123456789abd";
     protected static final Instant NOW = Instant.parse("2026-11-03T00:00:00Z");
     @Autowired ConversationInternalUseCase conversations;
     @Autowired ConversationMessageInternalUseCase messages;
+    @Autowired ConversationStreamUseCase stream;
+    @Autowired ConversationStreamTicketPort streamTickets;
     @Autowired ConversationRepository repository;
     @Autowired MessageRepository messageRepository;
     @Autowired ConversationRepositoryPort conversationPort;
@@ -84,6 +100,9 @@ abstract class MessageReadPersistenceContract {
     static class Config {
         @Bean SnowflakeIdGenerator messageIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock messageClock() { return mock(Clock.class); }
+        @Bean ConversationStreamTicketPort streamTickets() { return mock(ConversationStreamTicketPort.class); }
+        @Bean ConversationEventPublishPort streamEvents() { return mock(ConversationEventPublishPort.class); }
+        @Bean SupportStreamProperties streamProperties() { return new SupportStreamProperties(null, null, null, null, null, null, null); }
     }
 
     @BeforeEach
@@ -95,7 +114,7 @@ abstract class MessageReadPersistenceContract {
             guestRepository.deleteAllInBatch();
         });
         when(clock.instant()).thenReturn(NOW);
-        reset(messageAdapter);
+        reset(messageAdapter, streamTickets);
     }
 
     @Test
@@ -207,6 +226,73 @@ abstract class MessageReadPersistenceContract {
         var next = messages.getForMember(parent.id(), 11, first.nextCursor(), 100);
         assertThat(next.lastSeq()).isEqualTo(2);
         assertThat(next.messages()).extracting(MessageInfo::seq).containsExactly(2L);
+    }
+
+    @Test
+    void streamReplayUsesOneUpperBoundAcrossPagesAndPicksUpLaterCommitFromTheCursor() {
+        long owner = 11L;
+        var parent = conversations.createForMember(owner, ConversationLocale.KO);
+        for (int seq = 1; seq <= 102; seq++) {
+            messages.appendForMember(parent.id(), owner, UUID.randomUUID().toString(), "message " + seq);
+        }
+        var grant = ConversationStreamGrant.member(parent.id(), owner);
+        var writer = independent();
+        doAnswer(invocation -> {
+            writer.executeWithoutResult(status -> messages.appendForMember(parent.id(), owner, NEXT_KEY, "later message"));
+            return invocation.callRealMethod();
+        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 1, 102, true, 101);
+
+        var replay = stream.snapshot(grant, 1);
+
+        assertThat(replay.conversation().lastSeq()).isEqualTo(102);
+        assertThat(replay.messages()).extracting(ConversationWebResponses.Message::seq)
+            .containsExactlyElementsOf(LongStream.rangeClosed(2, 102).boxed().toList());
+        assertThat(replay.truncated()).isFalse();
+        var next = stream.snapshot(grant, replay.messages().getLast().seq());
+        assertThat(next.conversation().lastSeq()).isEqualTo(103);
+        assertThat(next.messages()).extracting(ConversationWebResponses.Message::seq).containsExactly(103L);
+    }
+
+    @Test
+    void streamReplayReadsOnlyTheConversationOwnedByTheMemberOrGuestGrant() {
+        var member = conversations.createForMember(11L, ConversationLocale.KO);
+        var credential = guests.issue();
+        var another = guests.issue();
+        var guest = conversations.createForGuest(credential.token(), ConversationLocale.EN);
+        messages.appendForMember(member.id(), 11L, KEY, "member message");
+        messages.appendForGuest(guest.id(), credential.token(), KEY, "guest message");
+
+        assertThat(stream.snapshot(ConversationStreamGrant.member(member.id(), 11L), 0).messages())
+            .extracting(ConversationWebResponses.Message::content).containsExactly("member message");
+        assertThat(stream.snapshot(ConversationStreamGrant.guest(guest.id(), credential.id(), credential.expiresAt()), 0).messages())
+            .extracting(ConversationWebResponses.Message::content).containsExactly("guest message");
+        failure(() -> stream.snapshot(ConversationStreamGrant.member(member.id(), 12L), 0), ConversationErrorCode.NOT_FOUND);
+        failure(() -> stream.snapshot(ConversationStreamGrant.member(guest.id(), 11L), 0), ConversationErrorCode.NOT_FOUND);
+        failure(() -> stream.snapshot(ConversationStreamGrant.guest(member.id(), credential.id(), credential.expiresAt()), 0),
+            ConversationErrorCode.NOT_FOUND);
+        failure(() -> stream.snapshot(ConversationStreamGrant.guest(guest.id(), another.id(), another.expiresAt()), 0),
+            ConversationErrorCode.NOT_FOUND);
+    }
+
+    @Test
+    void guestReplayRechecksExpiryAndRevocationAfterTheTicketIsIssued() {
+        var credential = guests.issue();
+        var guest = conversations.createForGuest(credential.token(), ConversationLocale.EN);
+        messages.appendForGuest(guest.id(), credential.token(), KEY, "first");
+        messages.appendForGuest(guest.id(), credential.token(), NEXT_KEY, "second");
+        var issued = stream.issueTicket(guest.id(), null, credential.token());
+        var saved = ArgumentCaptor.forClass(ConversationStreamGrant.class);
+        verify(streamTickets).save(eq(issued.ticket()), saved.capture(), eq(Duration.ofSeconds(60)));
+        var grant = saved.getValue();
+
+        assertThat(stream.snapshot(grant, 1).messages()).extracting(ConversationWebResponses.Message::seq).containsExactly(2L);
+
+        when(clock.instant()).thenReturn(credential.expiresAt());
+        failure(() -> stream.snapshot(grant, 1), ConversationErrorCode.NOT_FOUND);
+
+        when(clock.instant()).thenReturn(NOW);
+        guests.revoke(credential.id());
+        failure(() -> stream.snapshot(grant, 1), ConversationErrorCode.NOT_FOUND);
     }
 
     @Test

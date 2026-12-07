@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionErrorCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -70,10 +72,45 @@ class MessageReadPostgresPersistenceTest extends MessageReadPersistenceContract 
     }
 
     @Test
-    void revokeHoldingGuestRowRejectsCursorThenCommittedRevokeRejectsCursor() throws Exception {
+    void streamReplayFencesGuestRevocationUntilTheSnapshotReadCompletes() throws Exception {
+        var guest = guests.issue();
+        var parent = conversations.createForGuest(guest.token(), ConversationLocale.KO);
+        messages.appendForGuest(parent.id(), guest.token(), KEY, "guest reply");
+        var grant = ConversationStreamGrant.guest(parent.id(), guest.id(), guest.expiresAt());
+        var reading = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var revoking = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            reading.countDown();
+            await(release);
+            return invocation.callRealMethod();
+        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 1, false, 101);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var replay = executor.submit(() -> stream.snapshot(grant, 0));
+            Future<?> revoke;
+            try {
+                ready(reading, replay);
+                revoke = executor.submit(() -> {
+                    revoking.countDown();
+                    guests.revoke(guest.id());
+                });
+                ready(revoking, revoke);
+                assertThatThrownBy(() -> revoke.get(200, TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+            } finally {
+                release.countDown();
+            }
+            assertThat(replay.get(10, TimeUnit.SECONDS).messages()).hasSize(1);
+            revoke.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void revokeHoldingGuestRowRejectsRestAndStreamReplayThenCommittedRevokeRejectsRestCursor() throws Exception {
         var guest = guests.issue();
         var parent = conversations.createForGuest(guest.token(), ConversationLocale.KO);
         messages.getForGuest(parent.id(), guest.token(), 0, 1);
+        var grant = ConversationStreamGrant.guest(parent.id(), guest.id(), guest.expiresAt());
         var locked = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -85,6 +122,9 @@ class MessageReadPostgresPersistenceTest extends MessageReadPersistenceContract 
             try {
                 ready(locked, holder);
                 executor.submit(() -> assertThatThrownBy(() -> messages.getForGuest(parent.id(), guest.token(), 0, 1))
+                    .isInstanceOfSatisfying(GuestSessionException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(GuestSessionErrorCode.LOCK_UNAVAILABLE))).get(5, TimeUnit.SECONDS);
+                executor.submit(() -> assertThatThrownBy(() -> stream.snapshot(grant, 0))
                     .isInstanceOfSatisfying(GuestSessionException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo(GuestSessionErrorCode.LOCK_UNAVAILABLE))).get(5, TimeUnit.SECONDS);
             } finally {

@@ -86,13 +86,14 @@ class ConversationStreamProcessorTest {
 
     @Test
     void snapshotWalksPagesFromCursorAndRechecksMemberOwnership() {
-        when(conversations.getForMember(CONVERSATION, MEMBER)).thenReturn(OPEN);
-        when(messages.getForMember(CONVERSATION, MEMBER, 2, 100)).thenReturn(page(3, 102, true, 102));
-        when(messages.getForMember(CONVERSATION, MEMBER, 102, 100)).thenReturn(page(103, 104, false, 0));
+        ConversationInfo upperBound = detail(104);
+        when(conversations.getForMember(CONVERSATION, MEMBER)).thenReturn(upperBound);
+        when(messages.readOwnedPage(upperBound, 2, 100, true)).thenReturn(page(3, 102, true, 102));
+        when(messages.readOwnedPage(upperBound, 102, 100, true)).thenReturn(page(103, 104, false, 104));
 
         var snapshot = processor.snapshot(ConversationStreamGrant.member(CONVERSATION, MEMBER), 2);
 
-        assertThat(snapshot.conversation()).isEqualTo(OPEN);
+        assertThat(snapshot.conversation()).isEqualTo(upperBound);
         assertThat(snapshot.messages()).extracting(MessageInfo::seq).containsExactlyElementsOf(LongStream.rangeClosed(3, 104).boxed().toList());
         assertThat(snapshot.truncated()).isFalse();
         verify(conversations, never()).getForGuest(anyLong(), any());
@@ -101,16 +102,17 @@ class ConversationStreamProcessorTest {
     @Test
     void snapshotStopsAtConfiguredCapAndMarksTruncated() {
         ConversationStreamProcessor capped = processor(new SupportStreamProperties(null, null, null, null, null, 150, null));
-        when(conversations.getForMember(CONVERSATION, MEMBER)).thenReturn(OPEN);
-        when(messages.getForMember(CONVERSATION, MEMBER, 0, 100)).thenReturn(page(1, 100, true, 100));
-        when(messages.getForMember(CONVERSATION, MEMBER, 100, 100)).thenReturn(page(101, 200, true, 200));
+        ConversationInfo upperBound = detail(210);
+        when(conversations.getForMember(CONVERSATION, MEMBER)).thenReturn(upperBound);
+        when(messages.readOwnedPage(upperBound, 0, 100, true)).thenReturn(page(1, 100, true, 100));
+        when(messages.readOwnedPage(upperBound, 100, 100, true)).thenReturn(page(101, 200, true, 200));
 
         var snapshot = capped.snapshot(ConversationStreamGrant.member(CONVERSATION, MEMBER), -5);
 
         assertThat(snapshot.messages()).hasSize(150);
         assertThat(snapshot.messages().getLast().seq()).isEqualTo(150);
         assertThat(snapshot.truncated()).isTrue();
-        verify(messages, never()).getForMember(CONVERSATION, MEMBER, 200, 100);
+        verify(messages, never()).readOwnedPage(upperBound, 200, 100, true);
     }
 
     @Test
@@ -118,7 +120,7 @@ class ConversationStreamProcessorTest {
         Instant expires = Instant.parse("2026-11-30T00:00:00Z");
         GuestSessionIdentity guest = new GuestSessionIdentity(55L, expires);
         when(conversations.getForGuest(CONVERSATION, guest)).thenReturn(OPEN);
-        when(messages.getForGuest(CONVERSATION, guest, 0, 100)).thenReturn(page(1, 3, false, 0));
+        when(messages.readOwnedPage(OPEN, 0, 100, false)).thenReturn(page(1, 3, false, 3));
 
         var snapshot = processor.snapshot(ConversationStreamGrant.guest(CONVERSATION, 55L, expires), 0);
 
@@ -161,6 +163,10 @@ class ConversationStreamProcessorTest {
 
     private ConversationStreamProcessor processor(SupportStreamProperties properties) {
         return new ConversationStreamProcessor(conversations, messages, tickets, events, properties);
+    }
+
+    private static ConversationInfo detail(long lastSeq) {
+        return new ConversationInfo(CONVERSATION, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.HUMAN_ACTIVE, lastSeq);
     }
 
     private static MessagePageInfo page(long fromSeq, long toSeq, boolean hasNext, long nextCursor) {

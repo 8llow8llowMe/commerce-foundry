@@ -67,6 +67,12 @@ public class GuestSessionProcessor {
         return new GuestSessionIdentity(session.id(), session.expiresAt());
     }
 
+    /** Rechecks the session bound to a trusted stream ticket while fencing concurrent revocation. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean isActiveForUpdate(long id) {
+        return store.findByIdForUpdate(id).filter(session -> session.isActive(now())).isPresent();
+    }
+
     /** Privileged internal operation; public authorization belongs to a future entry point. */
     public void revoke(long sessionId) {
         Instant now = now();
