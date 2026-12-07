@@ -309,6 +309,25 @@ const jobRead = {
   },
 };
 
+const runningJob = {
+  ...jobRead,
+  dataBody: {
+    ...jobRead.dataBody,
+    status: { code: 'RUNNING', name: '실행 중', description: '작업을 실행 중입니다.' },
+    progressPercent: 50,
+    finishedAt: null,
+  },
+};
+
+const failedJob = {
+  ...jobRead,
+  dataBody: {
+    ...jobRead.dataBody,
+    status: { code: 'FAILED', name: '실패', description: '작업이 실패했습니다.' },
+    notice: '합성 작업 실패 안내',
+  },
+};
+
 async function assertRecommendations(main) {
   await assertBasis(main);
   await textIsVisible(main, '2건');
@@ -597,9 +616,11 @@ test(
   async () => {
     const read = listRead();
     const held = Promise.withResolvers();
+    const heldObservation = Promise.withResolvers();
     const post = explanationPost({ status: 202, dataBody: { jobId }, hold: held.promise });
+    const observation = { ...jobRead, hold: heldObservation.promise };
     await withScreen(
-      [read, post, jobRead],
+      [read, post, observation, jobRead],
       async (screen) => {
         const { page, main } = screen;
         try {
@@ -613,26 +634,111 @@ test(
           await textIsVisible(pouchRow(main), '요청 중…');
           assert.ok(await button.isDisabled());
           assert.equal(await main.getByRole('link', { name: /작업 상태 보기$/ }).count(), 0);
+          const observing = page.waitForRequest(
+            (request) => request.url() === origin + jobTarget && request.method() === 'GET',
+          );
+          void observing.catch(() => {});
           held.resolve();
           await assertResponse(pending, post);
+          await observing;
 
           const receipt = pouchRow(main).getByRole('link', { name: /작업 상태 보기$/ });
           assert.equal(await receipt.getAttribute('href'), `/jobs/${jobId}`);
-          await assertTrace(screen, [read, post]);
           const pendingJob = pendingResponse(page, jobRead);
           await receipt.click();
           await assertResponse(pendingJob, jobRead);
           assert.equal(page.url(), `${origin}/jobs/${jobId}`);
           await main.getByRole('heading', { name: '재주문 추천 설명', exact: true }).waitFor();
           await main.getByText('성공', { exact: true }).first().waitFor();
+          const pendingOldJob = pendingResponse(page, observation);
+          heldObservation.resolve();
+          await assertResponse(pendingOldJob, observation);
+          await page.clock.fastForward(10_000);
         } finally {
           held.resolve();
+          heldObservation.resolve();
         }
       },
       'OWNER',
     );
   },
 );
+
+for (const terminal of [jobRead, failedJob]) {
+  const succeeded = terminal.dataBody.status.code === 'SUCCEEDED';
+  const outcomeLabel = succeeded
+    ? '설명 생성 작업이 완료되었습니다.'
+    : '설명 생성 작업이 실패했습니다.';
+  test(
+    `추천 화면에 머물면 설명 작업 ${terminal.dataBody.status.code} 뒤 저장 목록을 한 번 읽는다`,
+    { timeout: 30_000 },
+    async () => {
+      const read = listRead();
+      const post = explanationPost({ status: 202, dataBody: { jobId } });
+      const [pouch, bin] = snapshot().suggestions.contents;
+      const explanation = '입고 예정과 납기를 확인하세요. 합성 설명의 수량은 999개입니다.';
+      const explanationGeneratedAt = '2026-12-02T05:32:00Z';
+      const reloaded = succeeded
+        ? listRead({
+            status: 200,
+            dataBody: snapshot([{ ...pouch, explanation, explanationGeneratedAt }, bin]),
+          })
+        : listRead();
+      await withScreen(
+        [read, post, runningJob, terminal, reloaded],
+        async (screen) => {
+          const { page, main } = screen;
+          await openRecommendations(screen, read);
+          const pendingPost = pendingResponse(page, post);
+          const pendingRunning = pendingResponse(page, runningJob);
+          await explanationButton(main).click();
+          await assertResponse(pendingPost, post);
+          await assertResponse(pendingRunning, runningJob);
+          const pouch = pouchRow(main);
+          const notes = pouch.getByRole('cell').nth(8);
+          await notes
+            .getByRole('status')
+            .filter({ hasText: '설명 요청을 접수했습니다.' })
+            .waitFor();
+          assert.equal(await notes.getByText('AI 설명', { exact: true }).count(), 0);
+          assert.equal(await notes.locator('time').count(), 0);
+          assert.equal(await pouch.getByRole('cell').nth(1).innerText(), '1,307개');
+          await assertTrace(screen, [read, post, runningJob]);
+
+          const pendingTerminal = pendingResponse(page, terminal);
+          const pendingReload = pendingResponse(page, reloaded);
+          await page.clock.runFor(3_500);
+          await assertResponse(pendingTerminal, terminal);
+          await assertResponse(pendingReload, reloaded);
+          await notes.getByRole('status').filter({ hasText: outcomeLabel }).waitFor();
+          assert.equal(await page.url(), pageUrl);
+          assert.equal(await pouch.getByRole('cell').nth(1).innerText(), '1,307개');
+          assert.equal(await explanationButton(main).count(), 0);
+          assert.equal(
+            await notes.getByRole('link', { name: /작업 상태 보기$/ }).getAttribute('href'),
+            `/jobs/${jobId}`,
+          );
+          if (succeeded) {
+            await textIsVisible(notes, explanation);
+            assert.equal(
+              await notes.locator('time').getAttribute('datetime'),
+              '2026-12-02T05:32:00.000Z',
+            );
+          } else {
+            assert.equal(await notes.getByText('AI 설명', { exact: true }).count(), 0);
+            assert.equal(await notes.locator('time').count(), 0);
+            assert.equal(
+              await notes.getByText(terminal.dataBody.notice, { exact: true }).count(),
+              0,
+            );
+          }
+          await page.clock.fastForward(10_000);
+        },
+        'OWNER',
+      );
+    },
+  );
+}
 
 test(
   '설명 요청 409가 오면 목록만 새로 읽고 다음 클릭부터 새 계산 시각으로 요청한다',
@@ -649,7 +755,7 @@ test(
     });
     const retry = explanationPost({ status: 202, dataBody: { jobId } }, newCalculatedAt);
     await withScreen(
-      [read, conflict, latest, retry],
+      [read, conflict, latest, retry, runningJob],
       async (screen) => {
         const { page, main } = screen;
         try {
@@ -667,8 +773,10 @@ test(
           await assertTrace(screen, [read, conflict, latest]);
 
           const pendingRetry = pendingResponse(page, retry);
+          const pendingObservation = pendingResponse(page, runningJob);
           await explanationButton(main).click();
           await assertResponse(pendingRetry, retry);
+          await assertResponse(pendingObservation, runningJob);
           await pouchRow(main)
             .getByRole('link', { name: /작업 상태 보기$/ })
             .waitFor();

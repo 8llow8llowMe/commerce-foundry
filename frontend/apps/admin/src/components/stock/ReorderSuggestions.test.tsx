@@ -4,6 +4,7 @@ import { ApiError } from '@cf/api-client';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JOB_POLL_INTERVAL_MS, jobApiPath } from '@/lib/job/detail';
 import {
   emptyReorderSetting,
   type ReorderQuery,
@@ -35,10 +36,10 @@ const unavailable = '옵션 이름을 확인할 수 없습니다';
 const explanationGeneratedAt = '2026-11-29T10:05:00Z';
 const operatorId = '229101';
 
-function deferredList() {
-  let resolve!: (list: ReorderSuggestionList) => void;
+function deferred<T = ReorderSuggestionList>() {
+  let resolve!: (value: T) => void;
   let reject!: (cause: unknown) => void;
-  const promise = new Promise<ReorderSuggestionList>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
@@ -89,6 +90,10 @@ function accepted(jobId: unknown = '9223372036854775807', status = 202) {
   return Response.json({ dataHeader: { success: true }, dataBody: { jobId } }, { status });
 }
 
+function job(jobId: string, code: string, type = 'REORDER_EXPLANATION') {
+  return { jobId, type, status: { code }, notice: '작업 메타데이터 문구는 상품 설명이 아닙니다.' };
+}
+
 describe('재주문 추천 목록 조회', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -103,6 +108,7 @@ describe('재주문 추천 목록 조회', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -110,12 +116,7 @@ describe('재주문 추천 목록 조회', () => {
   const render = (query = baseQuery, actor: string | null = null) =>
     act(async () =>
       root.render(
-        <ReorderSuggestions
-          key={actor}
-          query={query}
-          canManage={false}
-          explanationOperatorId={actor}
-        />,
+        <ReorderSuggestions query={query} canManage={false} explanationOperatorId={actor} />,
       ),
     );
   const refresh = () =>
@@ -128,6 +129,9 @@ describe('재주문 추천 목록 조회', () => {
   const receipts = () => container.querySelectorAll<HTMLAnchorElement>('a[href^="/jobs/"]');
   const click = (index = 0) => act(async () => actions()[index]!.click());
   const listOnce = (...rows: ReorderSuggestion[]) => apiFetch.mockResolvedValueOnce(list(rows));
+  const paths = () => apiFetch.mock.calls.map(([path]) => path);
+  const listPath = `${endpoint}?page=0&size=20`;
+  const nextPoll = () => act(async () => vi.advanceTimersByTimeAsync(JOB_POLL_INTERVAL_MS));
   const postOnce = async (response: Response | Promise<Response>) => {
     const { apiFetch: realApiFetch } =
       await vi.importActual<typeof import('@cf/api-client')>('@cf/api-client');
@@ -178,6 +182,271 @@ describe('재주문 추천 목록 조회', () => {
     },
   );
 
+  it('현재 작업이 성공하면 같은 필터를 한 번 읽고 Product가 저장한 설명과 시각만 반영한다', async () => {
+    vi.useFakeTimers();
+    const suggestion = row('1', '2', '합성 상품');
+    const query = { status: 'REORDER_NOW', page: 1 } as const;
+    const filteredPath = `${endpoint}?status=REORDER_NOW&page=1&size=20`;
+    const explanation = '납기와 현재 재고를 함께 확인해 주세요.';
+    listOnce(suggestion);
+    await render(query, operatorId);
+    const post = await postOnce(accepted('952'));
+    apiFetch.mockResolvedValueOnce(job('952', 'QUEUED'));
+    await click();
+    expect(paths()).toEqual([filteredPath, REORDER_EXPLANATION_PATH, jobApiPath('952')]);
+    expect(container.querySelector('tbody time')).toBeNull();
+
+    apiFetch.mockResolvedValueOnce(job('952', 'RUNNING'));
+    await nextPoll();
+    expect(paths().at(-1)).toBe(jobApiPath('952'));
+    expect(container.textContent).toContain('설명 요청을 접수했습니다.');
+
+    const result = deferred();
+    apiFetch.mockResolvedValueOnce(job('952', 'SUCCEEDED')).mockReturnValueOnce(result.promise);
+    await nextPoll();
+    expect(container.textContent).toContain('설명 생성 작업이 완료되었습니다.');
+    expect(container.textContent).not.toContain(explanation);
+    expect(container.querySelector('tbody td:nth-of-type(2)')?.textContent).toBe('30개');
+    await act(async () =>
+      result.resolve(list([{ ...suggestion, explanation, explanationGeneratedAt }])),
+    );
+    expect(container.textContent).toContain(explanation);
+    expect(container.textContent).not.toContain('작업 메타데이터 문구');
+    expect(container.querySelector('tbody time')?.getAttribute('datetime')).toBe(
+      '2026-11-29T10:05:00.000Z',
+    );
+    expect(container.querySelector('tbody td:nth-of-type(2)')?.textContent).toBe('30개');
+    expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
+    await nextPoll();
+    expect(post).toHaveBeenCalledOnce();
+    expect(paths()).toEqual([
+      filteredPath,
+      REORDER_EXPLANATION_PATH,
+      jobApiPath('952'),
+      jobApiPath('952'),
+      jobApiPath('952'),
+      filteredPath,
+    ]);
+  });
+
+  it.each([
+    ['SUCCEEDED', '완료되었습니다.'],
+    ['FAILED', '실패했습니다.'],
+    ['CANCELLED', '취소되었습니다.'],
+  ])(
+    '%s 작업의 목록에 설명과 시각 쌍이 없으면 결과 안내와 추천 수량만 보인다',
+    async (status, notice) => {
+      vi.useFakeTimers();
+      const suggestion = row('1', '2', '합성 상품');
+      listOnce(suggestion);
+      await render(baseQuery, operatorId);
+      await postOnce(accepted('952'));
+      apiFetch.mockResolvedValueOnce(job('952', status));
+      listOnce({ ...suggestion, explanation: '생성 시각이 없는 설명' });
+      await click();
+      await nextPoll();
+
+      expect(container.textContent).toContain(`설명 생성 작업이 ${notice}`);
+      expect(container.textContent).not.toContain('생성 시각이 없는 설명');
+      expect(container.textContent).not.toContain('작업 메타데이터 문구');
+      expect(container.querySelector('tbody time')).toBeNull();
+      expect(container.querySelector('tbody td:nth-of-type(2)')?.textContent).toBe('30개');
+      expect(actions()).toHaveLength(0);
+      expect(receipts()).toHaveLength(1);
+      expect(paths()).toEqual([listPath, REORDER_EXPLANATION_PATH, jobApiPath('952'), listPath]);
+    },
+  );
+
+  it.each([
+    ['다른 ID', job('953', 'SUCCEEDED')],
+    ['다른 유형', job('952', 'RUNNING', 'SALES_REPORT_EXPORT')],
+    ['알 수 없는 상태', job('952', 'COMPLETED')],
+    ['잘못된 응답 모양', null],
+    ['403', new ApiError('forbidden', 403, null, null)],
+  ])(
+    '작업 조회에서 %s을 받으면 작업 실패로 표시하거나 목록을 다시 읽지 않는다',
+    async (_, response) => {
+      vi.useFakeTimers();
+      listOnce(row('1', '2', '합성 상품'));
+      await render(baseQuery, operatorId);
+      await postOnce(accepted('952'));
+      if (response instanceof ApiError) apiFetch.mockRejectedValueOnce(response);
+      else apiFetch.mockResolvedValueOnce(response);
+      await click();
+      await nextPoll();
+
+      expect(container.textContent).toContain('설명 생성 작업 상태를 확인할 수 없습니다.');
+      expect(container.textContent).not.toContain('설명 생성 작업이 실패했습니다.');
+      expect(container.querySelector('tbody td:nth-of-type(2)')?.textContent).toBe('30개');
+      expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
+      expect(paths()).toEqual([listPath, REORDER_EXPLANATION_PATH, jobApiPath('952')]);
+    },
+  );
+
+  it('작업 조회 401은 저장 설명과 영수증을 숨기고 진행 중 목록 재조회와 요청을 취소한다', async () => {
+    const explanation = '기존에 저장된 합성 설명';
+    const suggestions = [
+      row('1', '2', '첫째 상품', { explanation, explanationGeneratedAt }),
+      row('2', '3', '둘째 상품'),
+      row('3', '4', '셋째 상품'),
+    ];
+    listOnce(...suggestions);
+    await render(baseQuery, operatorId);
+
+    const first = deferred<ReturnType<typeof job>>();
+    await postOnce(accepted('951'));
+    apiFetch.mockReturnValueOnce(first.promise);
+    await click();
+    const denied = deferred<ReturnType<typeof job>>();
+    await postOnce(accepted('952'));
+    apiFetch.mockReturnValueOnce(denied.promise);
+    await click();
+    const pendingPost = deferred<Response>();
+    const fetch = await postOnce(pendingPost.promise);
+    await click();
+    expect(receipts()).toHaveLength(2);
+    expect(container.textContent).toContain(explanation);
+
+    const pendingList = deferred();
+    apiFetch.mockReturnValueOnce(pendingList.promise);
+    await act(async () => first.resolve(job('951', 'SUCCEEDED')));
+    const listSignal = apiFetch.mock.calls.at(-1)?.[1]?.signal;
+    expect(listSignal?.aborted).toBe(false);
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+
+    await act(async () => denied.reject(new ApiError('unauthorized', 401, null, null)));
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      '로그인이 만료되었습니다.',
+    );
+    expect(router.replace).toHaveBeenCalledOnce();
+    expect(container.querySelector('table')).toBeNull();
+    expect(receipts()).toHaveLength(0);
+    expect(actions()).toHaveLength(0);
+    expect(listSignal?.aborted).toBe(true);
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+
+    await act(async () => {
+      pendingList.resolve(list(suggestions));
+      pendingPost.resolve(accepted('953'));
+    });
+    expect(container.textContent).not.toContain(explanation);
+    expect(container.querySelector('table')).toBeNull();
+    expect(receipts()).toHaveLength(0);
+    expect(paths()).toEqual([
+      listPath,
+      REORDER_EXPLANATION_PATH,
+      jobApiPath('951'),
+      REORDER_EXPLANATION_PATH,
+      jobApiPath('952'),
+      REORDER_EXPLANATION_PATH,
+      listPath,
+    ]);
+  });
+
+  it('동시에 끝난 작업의 목록 재조회를 합치고 다른 SKU의 진행 중 요청과 영수증을 보존한다', async () => {
+    vi.useFakeTimers();
+    const suggestions = [
+      row('1', '2', '첫째 상품'),
+      row('2', '3', '둘째 상품'),
+      row('3', '4', '셋째 상품'),
+    ];
+    listOnce(...suggestions);
+    await render(baseQuery, operatorId);
+    for (const jobId of ['951', '952']) {
+      await postOnce(accepted(jobId));
+      apiFetch.mockResolvedValueOnce(job(jobId, 'RUNNING'));
+      await click();
+    }
+    const lastPost = deferred<Response>();
+    const fetch = await postOnce(lastPost.promise);
+    await click();
+
+    const first = deferred<ReturnType<typeof job>>();
+    const second = deferred<ReturnType<typeof job>>();
+    const read = deferred();
+    apiFetch
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(read.promise);
+    await nextPoll();
+    await act(async () => {
+      first.resolve(job('951', 'SUCCEEDED'));
+      second.resolve(job('952', 'FAILED'));
+    });
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    expect(paths().filter((path) => path === listPath)).toHaveLength(2);
+    expect(receipts()).toHaveLength(2);
+    expect(actions()[0]?.textContent).toBe('요청 중…');
+
+    // 앞선 GET보다 나중에 끝난 작업을 포함하려면 뒤이어 한 번 읽어야 한다.
+    apiFetch.mockResolvedValueOnce(job('953', 'SUCCEEDED'));
+    await act(async () => lastPost.resolve(accepted('953')));
+    expect(receipts()).toHaveLength(3);
+    expect(paths().filter((path) => path === listPath)).toHaveLength(2);
+
+    listOnce(...suggestions);
+    await act(async () => read.resolve(list(suggestions)));
+    expect(receipts()).toHaveLength(3);
+    expect(actions()).toHaveLength(0);
+    expect(paths().filter((path) => path === listPath)).toHaveLength(3);
+    expect(paths().filter((path) => path === REORDER_EXPLANATION_PATH)).toHaveLength(3);
+  });
+
+  it('자동 조회에서 새 계산이 오면 이전 계산 영수증과 늦은 작업 결과를 버린다', async () => {
+    vi.useFakeTimers();
+    const suggestions = [row('1', '2', '첫째 상품'), row('2', '3', '둘째 상품')];
+    listOnce(...suggestions);
+    await render(baseQuery, operatorId);
+    await postOnce(accepted('951'));
+    apiFetch.mockResolvedValueOnce(job('951', 'RUNNING'));
+    await click();
+    const late = deferred<ReturnType<typeof job>>();
+    await postOnce(accepted('952'));
+    apiFetch.mockReturnValueOnce(late.promise);
+    await click();
+    apiFetch
+      .mockResolvedValueOnce(job('951', 'SUCCEEDED'))
+      .mockResolvedValueOnce({ ...list(suggestions), calculatedAt: '2026-11-29T11:00:00Z' });
+    await nextPoll();
+    expect(receipts()).toHaveLength(0);
+    expect(actions()).toHaveLength(2);
+    await act(async () => late.resolve(job('952', 'FAILED')));
+    expect(receipts()).toHaveLength(0);
+    expect(container.textContent).not.toContain('설명 생성 작업이 실패했습니다.');
+    expect(paths().filter((path) => path === listPath)).toHaveLength(2);
+  });
+
+  it('자동 조회가 늦게 응답해도 새 운영자의 목록과 설명을 덮어쓰지 않는다', async () => {
+    const suggestion = row('1', '2', '합성 상품');
+    listOnce(suggestion);
+    await render(baseQuery, operatorId);
+    const late = deferred();
+    await postOnce(accepted('952'));
+    apiFetch.mockResolvedValueOnce(job('952', 'SUCCEEDED')).mockReturnValueOnce(late.promise);
+    await click();
+    const signal = apiFetch.mock.calls.at(-1)?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    listOnce({ ...suggestion, explanation: '새 운영자가 읽은 설명', explanationGeneratedAt });
+    await render(baseQuery, '229102');
+    expect(signal?.aborted).toBe(true);
+    expect(receipts()).toHaveLength(0);
+    expect(container.textContent).toContain('새 운영자가 읽은 설명');
+
+    await act(async () =>
+      late.resolve(list([{ ...suggestion, explanation: '이전 응답', explanationGeneratedAt }])),
+    );
+    expect(container.textContent).not.toContain('이전 응답');
+    expect(container.textContent).toContain('새 운영자가 읽은 설명');
+    expect(paths()).toEqual([
+      listPath,
+      REORDER_EXPLANATION_PATH,
+      jobApiPath('952'),
+      listPath,
+      listPath,
+    ]);
+  });
+
   it('다른 행도 동시 요청을 막고 같은 계산 시각의 409 재조회에서는 앞서 접수한 작업을 유지한다', async () => {
     const suggestions = [row('1', '2', '접수할 상품'), row('2', '3', '충돌할 상품')];
     listOnce(...suggestions);
@@ -196,25 +465,29 @@ describe('재주문 추천 목록 조회', () => {
     });
     expect(firstPost).toHaveBeenCalledOnce();
     expect([...actions()].map((button) => button.disabled)).toEqual([true, true]);
+    apiFetch.mockResolvedValueOnce(job('952', 'RUNNING'));
     await act(async () => accept(accepted('952')));
     expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
     expect(actions()[0]?.disabled).toBe(false);
 
     apiFetch.mockRejectedValueOnce(new ApiError('conflict', 409, 'STOCK_REORDER_006', null));
-    const pending = deferredList();
+    const pending = deferred();
     apiFetch.mockReturnValueOnce(pending.promise);
     await click();
     expect(actions().length).toBe(0);
     expect(receipts().length).toBe(0);
+    apiFetch.mockResolvedValueOnce(job('952', 'RUNNING'));
     await act(async () => pending.resolve(list(suggestions)));
     expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
     expect(actions().length).toBe(0);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('최신 추천을 확인');
-    expect(apiFetch.mock.calls.map(([path]) => path)).toEqual([
-      `${endpoint}?page=0&size=20`,
+    expect(paths()).toEqual([
+      listPath,
       REORDER_EXPLANATION_PATH,
+      jobApiPath('952'),
       REORDER_EXPLANATION_PATH,
-      `${endpoint}?page=0&size=20`,
+      listPath,
+      jobApiPath('952'),
     ]);
   });
 
@@ -247,6 +520,7 @@ describe('재주문 추천 목록 조회', () => {
       listOnce(...suggestions);
       await render(baseQuery, operatorId);
       await postOnce(accepted('952'));
+      apiFetch.mockResolvedValueOnce(job('952', 'RUNNING'));
       await click();
       expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/952');
 
@@ -299,6 +573,7 @@ describe('재주문 추천 목록 조회', () => {
     listOnce(...rows);
     await render(baseQuery, operatorId);
     await postOnce(accepted());
+    apiFetch.mockResolvedValueOnce(job('9223372036854775807', 'RUNNING'));
     await click();
     expect(receipts()[0]?.getAttribute('href')).toBe('/jobs/9223372036854775807');
     expect(container.textContent).toContain(explanation);
@@ -309,7 +584,7 @@ describe('재주문 추천 목록 조회', () => {
         { status: 401 },
       ),
     );
-    const next = deferredList();
+    const next = deferred();
     apiFetch.mockReturnValueOnce(next.promise);
     await click();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -393,7 +668,7 @@ describe('재주문 추천 목록 조회', () => {
     '새로 고침 대기 중과 권한 오류 %i 뒤에 이전 설명을 표시하지 않는다',
     async (status, kind, notice) => {
       const explanation = '이전 요청에서 받은 AI 설명 문장';
-      const pending = deferredList();
+      const pending = deferred();
       apiFetch
         .mockResolvedValueOnce(
           list([row('1', '2', '합성 상품', { explanation, explanationGeneratedAt })]),
@@ -428,8 +703,8 @@ describe('재주문 추천 목록 조회', () => {
       });
     const first = '탭과 함께 숨길 설명';
     const late = '탭이 숨겨진 뒤 도착한 설명';
-    const firstReturn = deferredList();
-    const latestReturn = deferredList();
+    const firstReturn = deferred();
+    const latestReturn = deferred();
     apiFetch
       .mockResolvedValueOnce(
         list([row('1', '2', '합성 상품', { explanation: first, explanationGeneratedAt })]),
@@ -468,7 +743,7 @@ describe('재주문 추천 목록 조회', () => {
   it('SKU 설정 조회가 권한 오류를 받으면 설명을 가리고 목록을 다시 읽는다', async () => {
     const suggestion = row('1', '2', '합성 상품');
     const explanation = '권한 변경 전 설명';
-    const pending = deferredList();
+    const pending = deferred();
     apiFetch
       .mockResolvedValueOnce(list([{ ...suggestion, explanation, explanationGeneratedAt }]))
       .mockRejectedValueOnce(new ApiError('forbidden', 403, null, null))
@@ -498,8 +773,8 @@ describe('재주문 추천 목록 조회', () => {
     const first = '처음 전체 설명';
     const filtered = '늦게 도착한 필터 설명';
     const latest = '새로 읽은 전체 설명';
-    const filterRead = deferredList();
-    const latestRead = deferredList();
+    const filterRead = deferred();
+    const latestRead = deferred();
     apiFetch
       .mockResolvedValueOnce(
         list([row('1', '2', '전체 상품', { explanation: first, explanationGeneratedAt })]),
