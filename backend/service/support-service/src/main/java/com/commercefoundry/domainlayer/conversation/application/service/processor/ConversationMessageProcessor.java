@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.AiMessageStoredInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
@@ -45,6 +46,11 @@ public class ConversationMessageProcessor {
         long lastSeq = conversations.findLastSeqByIdAndGuestSessionId(id, guest.id())
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
         return page(id, afterSeq, size, lastSeq, false);
+    }
+
+    // Streams reuse the customer filters with the upper bound from the owner-checked conversation.
+    MessagePageInfo readOwnedPage(ConversationInfo conversation, long afterSeq, int size, boolean includeShipmentAnswers) {
+        return page(conversation.id(), afterSeq, size, conversation.lastSeq(), includeShipmentAnswers);
     }
 
     private MessagePageInfo page(long id, long afterSeq, int size, long lastSeq, boolean includeShipmentAnswers) {

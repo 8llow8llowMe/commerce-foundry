@@ -2,6 +2,8 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
@@ -56,8 +58,13 @@ public class ConversationStreamFacade implements ConversationStreamUseCase {
 
     @Override
     public ConversationWebResponses.StreamSnapshot snapshot(ConversationStreamGrant grant, long afterSeq) {
-        TransactionTemplate read = new TransactionTemplate(transactionManager);
-        read.setReadOnly(true);
-        return presenter.snapshot(read.execute(status -> streams.snapshot(grant, afterSeq)));
+        TransactionTemplate replay = new TransactionTemplate(transactionManager);
+        replay.setReadOnly(!grant.guest());
+        return presenter.snapshot(replay.execute(status -> {
+            if (grant.guest() && !guests.isActiveForUpdate(grant.guestSessionId())) {
+                throw new ConversationException(ConversationErrorCode.NOT_FOUND);
+            }
+            return streams.snapshot(grant, afterSeq);
+        }));
     }
 }

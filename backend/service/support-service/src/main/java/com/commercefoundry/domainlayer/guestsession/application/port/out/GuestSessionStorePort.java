@@ -6,6 +6,7 @@ import java.util.Optional;
 public interface GuestSessionStorePort {
     Optional<GuestSession> findByTokenHash(String tokenHash);
     Optional<GuestSession> findByTokenHashForUpdate(String tokenHash);
+    Optional<GuestSession> findByIdForUpdate(long id);
     Optional<GuestSession> findById(long id);
     GuestSession saveAndFlush(GuestSession session);
 }

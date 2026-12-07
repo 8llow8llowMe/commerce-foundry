@@ -217,10 +217,14 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
    1013 으로 닫는다. 허용 Origin 은 `SUPPORT_STREAM_ALLOWED_ORIGINS` 다(비어 있으면 브라우저 연결을 받지 않는다).
    게이트웨이는 `/ws/v1/support/**` 만 support 로 넘기고 토큰 인증을 걸지 않는다 — 티켓 검증은 support 가 한다(`GatewayRouteCoverageTest` 가 범위를 고정).
 3. **받는 프레임** — `{"type":"subscribe","afterSeq":n}` · `{"type":"ping"}` 뿐이다. 그 밖의 형식은 1003 으로 닫고, `max-frame-bytes`(기본 4KB)를 넘는 프레임은
-   컨테이너가 1009 로 닫는다. 메시지 쓰기는 REST(멱등 키)로만 한다.
+   컨테이너가 1009 로 닫는다. #470 초안의 SSE `Last-Event-ID`에 해당하는 재접속 커서는 WebSocket의 `afterSeq`다. 메시지 쓰기는 REST(멱등 키)로만 한다.
 4. **보내는 프레임** — `snapshot{afterSeq, conversation, messages, truncated}`(afterSeq 다음 메시지, 최대 `snapshot-max-messages` 기본 500건. 넘으면 truncated=true 이고
    나머지는 커서 조회로 받는다) · `message.created{message}` · `conversation.status.changed{conversationId,status,lastSeq}` · `pong`.
-   구독(snapshot) 전에 온 이벤트는 쌓아 두었다가 snapshot 뒤에 보내고, 이미 보낸 순번 이하는 버린다. 재구독마다 소유를 다시 확인한다(잃었으면 1008).
+   같은 snapshot의 모든 페이지는 소유 확인 때의 `conversation.lastSeq`를 상한으로 읽는다. 조회 중 온 이벤트는 snapshot 뒤에 보내고,
+   이미 보낸 메시지 순번 이하는 버린다. 조회 중 버퍼가 가득 차 새 이벤트를 담을 수 없으면 4500으로 닫아 마지막 커서로 재접속하게 한다.
+   재구독·빈틈 복구 때 대화의 현재 소유를 확인한다. 비회원은 티켓에 묶인 세션을 잠가 만료·폐기도 다시 확인한다.
+   소유나 자격을 잃으면 1008, 비회원 세션 잠금 경합 등 임시 조회 실패는 재접속할 수 있는 4500으로 닫는다.
+   비회원 폐기는 재구독·빈틈 복구 때 적용되며, 순번이 이어지는 실시간 전송은 아래 연결 수명 정책을 따른다.
 5. **전달 시점** — 고객 메시지 저장 · 이관 요청 · 취소 · 상담원 수락 · 상태 변경 · 상담원 메시지는 **커밋 뒤** 이벤트를 낸다. 롤백되면 나가지 않는다.
    본문은 저장된(마스킹된) 값만 싣고, 로그에 본문 · 토큰 · 티켓을 남기지 않는다.
 6. **수명** — `max-connection-duration`(기본 30분, 비회원은 자격 만료가 더 이르면 그때)이 지나면 서버가 1001 로 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.

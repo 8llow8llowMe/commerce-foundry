@@ -60,7 +60,7 @@ public class ConversationStreamProcessor {
         return ticketPort.consume(ticket);
     }
 
-    /** 지금 대화 상태와 {@code afterSeq} 다음 메시지 — 소유자 확인을 다시 한다(없으면 SUPPORT 404). 호출한 쪽 트랜잭션에 참여한다. */
+    /** 소유 확인 시점의 대화 상태와 {@code afterSeq} 다음 메시지. 비회원 자격은 호출자가 같은 트랜잭션에서 검증한다. */
     @Transactional(propagation = Propagation.MANDATORY)
     public ConversationStreamSnapshotInfo snapshot(ConversationStreamGrant grant, long afterSeq) {
         GuestSessionIdentity guest = grant.guest() ? new GuestSessionIdentity(grant.guestSessionId(), grant.guestExpiresAt()) : null;
@@ -69,8 +69,7 @@ public class ConversationStreamProcessor {
         List<MessageInfo> messages = new ArrayList<>();
         long cursor = Math.max(0, afterSeq);
         while (true) {
-            MessagePageInfo page = guest == null ? conversationMessageProcessor.getForMember(grant.conversationId(), grant.memberId(), cursor, PAGE_SIZE)
-                : conversationMessageProcessor.getForGuest(grant.conversationId(), guest, cursor, PAGE_SIZE);
+            MessagePageInfo page = conversationMessageProcessor.readOwnedPage(conversation, cursor, PAGE_SIZE, !grant.guest());
             for (MessageInfo message : page.messages()) {
                 if (messages.size() == properties.snapshotMaxMessages()) {
                     return new ConversationStreamSnapshotInfo(conversation, messages, true);

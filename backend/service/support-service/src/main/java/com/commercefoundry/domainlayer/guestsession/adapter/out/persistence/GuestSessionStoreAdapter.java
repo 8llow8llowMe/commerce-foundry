@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.guestsession.application.port.out.GuestSe
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSession;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.Map;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityNotFoundException;
@@ -35,8 +36,17 @@ public class GuestSessionStoreAdapter implements GuestSessionStorePort {
 
     @Override
     public Optional<GuestSession> findByTokenHashForUpdate(String tokenHash) {
+        return lockAndRefresh(() -> repository.findIdByTokenHash(tokenHash));
+    }
+
+    @Override
+    public Optional<GuestSession> findByIdForUpdate(long id) {
+        return lockAndRefresh(() -> Optional.of(id));
+    }
+
+    private Optional<GuestSession> lockAndRefresh(Supplier<Optional<Long>> findId) {
         try {
-            return repository.findIdByTokenHash(tokenHash).map(id -> {
+            return findId.get().map(id -> {
                 // An entity query can reject an already-managed stale version before refresh; project only the ID.
                 GuestSessionEntity entity = entityManager.getReference(GuestSessionEntity.class, id);
                 entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE, Map.of("jakarta.persistence.lock.timeout", 0));

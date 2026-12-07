@@ -40,7 +40,7 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>받는 프레임 — {@code {"type":"subscribe","afterSeq":n}} · {@code {"type":"ping"}} 뿐이다(크기 상한 {@code support.stream.max-frame-bytes}).
  *       메시지 쓰기는 REST(멱등 키)다.</li>
  *   <li>보내는 프레임 — {@code snapshot}(지금 상태 + afterSeq 다음 메시지) · {@code message.created} · {@code conversation.status.changed} · {@code pong}.
- *       본문은 저장된 마스킹 본문이다. 구독 전에 온 이벤트는 snapshot 뒤에 순번으로 걸러 보낸다 — 같은 순번은 두 번 나가지 않는다.</li>
+ *       본문은 저장된 마스킹 본문이다. snapshot 조회 중 온 이벤트는 조회 뒤에 순번으로 걸러 보낸다.</li>
  *   <li>순번 빈틈 — 보낸 순번보다 2 이상 앞선 메시지, 또는 보낸 순번보다 앞선 lastSeq 의 상태 이벤트가 오면 보낸 순번 다음부터 DB 에서 다시 읽어
  *       {@code snapshot}(afterSeq 포함)으로 먼저 보낸다. 다른 인스턴스 이벤트가 늦게 오거나 pub/sub 에서 빠져도 순서가 지켜진다 (#470 PR-1b).</li>
  *   <li>수명 — {@code support.stream.max-connection-duration}(비회원은 세션 만료까지 중 이른 쪽)이 지나면 서버가 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.</li>
@@ -125,7 +125,7 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         }
     }
 
-    private void subscribe(String sessionId, Connection connection, JsonNode afterSeqNode) throws IOException {
+    private void subscribe(String sessionId, Connection connection, JsonNode afterSeqNode) {
         if (!afterSeqNode.isIntegralNumber() || afterSeqNode.asLong() < 0) {
             close(sessionId, CloseStatus.BAD_DATA);
             return;
@@ -133,27 +133,36 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         long afterSeq = afterSeqNode.asLong();
         synchronized (connection) {
             connection.subscribed = false;
-            connection.pending.clear();
+            connection.pending = new ArrayList<>();
         }
+
         ConversationWebResponses.StreamSnapshot snapshot;
         try {
             snapshot = useCase.snapshot(connection.grant, afterSeq);
-        } catch (ConversationException exception) {
-            close(sessionId, CloseStatus.POLICY_VIOLATION);
+        } catch (RuntimeException exception) {
+            closeAfterReplayFailure(sessionId, exception);
             return;
         }
+
         synchronized (connection) {
-            sendSnapshot(connection, afterSeq, snapshot);
-            connection.subscribed = true;
-            List<ConversationStreamEvent> pending = new ArrayList<>(connection.pending);
-            connection.pending.clear();
-            for (ConversationStreamEvent event : pending) {
-                deliver(connection, event);
+            if (connections.get(sessionId) != connection) {
+                return;
+            }
+            try {
+                sendSnapshot(connection, afterSeq, snapshot);
+                connection.subscribed = true;
+                List<ConversationStreamEvent> pending = connection.pending;
+                connection.pending = null;
+                for (ConversationStreamEvent event : pending) {
+                    deliver(connection, event);
+                }
+            } catch (IOException | RuntimeException exception) {
+                closeAfterReplayFailure(sessionId, exception);
             }
         }
     }
 
-    /** 커밋된 이벤트 — 그 대화를 구독한 연결에만 보낸다. 구독(snapshot) 전이면 쌓아 뒀다가 snapshot 뒤에 순번으로 걸러 보낸다. */
+    /** 커밋된 이벤트 — 그 대화를 구독한 연결에만 보낸다. snapshot 조회 중에 도착하면 조회 뒤에 순번으로 걸러 보낸다. */
     @EventListener
     public void onEvent(ConversationStreamEvent event) {
         if (event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED && event.authorType() == MessageAuthorType.AI) {
@@ -161,24 +170,35 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         }
         boolean shipment = event.type() == ConversationStreamEvent.Type.SHIPMENT_ANSWER_CREATED;
         for (Map.Entry<String, Connection> entry : connections.entrySet()) {
+            String sessionId = entry.getKey();
             Connection connection = entry.getValue();
             if (connection.grant.conversationId() != event.conversationId() || shipment && connection.grant.guest()) {
                 continue;
             }
-            try {
-                synchronized (connection) {
-                    if (!connection.subscribed) {
-                        if (connection.pending.size() < MAX_PENDING_EVENTS) {
+            synchronized (connection) {
+                if (connections.get(sessionId) != connection) {
+                    continue;
+                }
+                try {
+                    if (connection.subscribed) {
+                        deliver(connection, event);
+                    } else if (connection.pending != null) {
+                        if (connection.pending.size() == MAX_PENDING_EVENTS) {
+                            close(sessionId, CloseStatus.SESSION_NOT_RELIABLE);
+                        } else {
                             connection.pending.add(event);
                         }
-                        continue;
                     }
-                    deliver(connection, event);
+                } catch (IOException | RuntimeException exception) {
+                    closeAfterReplayFailure(sessionId, exception);
                 }
-            } catch (IOException | RuntimeException exception) {
-                close(entry.getKey(), CloseStatus.SESSION_NOT_RELIABLE);
             }
         }
+    }
+
+    private void closeAfterReplayFailure(String sessionId, Exception exception) {
+        CloseStatus status = exception instanceof ConversationException ? CloseStatus.POLICY_VIOLATION : CloseStatus.SESSION_NOT_RELIABLE;
+        close(sessionId, status);
     }
 
     private void sendSnapshot(Connection connection, long afterSeq, ConversationWebResponses.StreamSnapshot snapshot) throws IOException {
@@ -259,7 +279,7 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
     private static final class Connection {
         private final ConversationStreamGrant grant;
         private final WebSocketSession session;
-        private final List<ConversationStreamEvent> pending = new ArrayList<>();
+        private List<ConversationStreamEvent> pending;
         private boolean subscribed;
         private long lastSentSeq;
 

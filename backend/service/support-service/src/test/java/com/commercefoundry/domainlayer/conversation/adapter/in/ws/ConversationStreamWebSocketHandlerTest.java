@@ -85,15 +85,17 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
-    void eventsBeforeSubscribeAreBufferedThenDeduplicatedBySeqAfterSnapshot() throws Exception {
+    void eventsDuringSnapshotAreDeduplicatedAndLaterSequencesAreSentOnce() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
-        when(useCase.snapshot(GRANT, 3)).thenReturn(new ConversationWebResponses.StreamSnapshot(
-            new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", 5), List.of(message(4), message(5)), false));
+        when(useCase.snapshot(GRANT, 3)).thenAnswer(invocation -> {
+            handler.onEvent(created(5));
+            handler.onEvent(created(6));
+            handler.onEvent(created(99, 6));
+            return snapshot(message(4), message(5));
+        });
         WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
         handler.afterConnectionEstablished(session);
 
-        handler.onEvent(created(5));
-        handler.onEvent(created(99, 6));
         verify(session, never()).sendMessage(any());
 
         handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":3}"));
@@ -240,6 +242,38 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
+    void overflowingEventsDuringReplayClosesForReconnectInsteadOfSilentlyLosingTheTail() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenAnswer(invocation -> {
+            for (int delivery = 0; delivery < 1_000; delivery++) {
+                handler.onEvent(created(1));
+            }
+            handler.onEvent(created(2));
+            return snapshot(message(1));
+        }).thenReturn(snapshot(message(1), message(2)));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+
+        verify(session).close(CloseStatus.SESSION_NOT_RELIABLE);
+        verify(session, never()).sendMessage(any());
+        assertThat(handler.connectionCount()).isZero();
+
+        String freshTicket = "R".repeat(43);
+        when(useCase.open(freshTicket)).thenReturn(Optional.of(GRANT));
+        WebSocketSession reconnected = session("s2", "/ws/v1/support?ticket=" + freshTicket);
+        handler.afterConnectionEstablished(reconnected);
+        handler.handleMessage(reconnected, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+        handler.onEvent(created(1));
+        handler.onEvent(created(2));
+
+        List<JsonNode> frames = sent(reconnected);
+        assertThat(frames).hasSize(1);
+        assertThat(frames.getFirst().path("messages")).extracting(node -> node.path("seq").asLong()).containsExactly(1L, 2L);
+    }
+
+    @Test
     void ownershipLostAfterTicketClosesOnSubscribe() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenThrow(new ConversationException(ConversationErrorCode.NOT_FOUND));
@@ -250,6 +284,24 @@ class ConversationStreamWebSocketHandlerTest {
 
         verify(session).close(CloseStatus.POLICY_VIOLATION);
         verify(session, never()).sendMessage(any());
+        assertThat(handler.connectionCount()).isZero();
+    }
+
+    @Test
+    void deniedGuestCatchUpClosesTheConnectionBeforeAnyMoreMessagesAreSent() throws Exception {
+        ConversationStreamGrant guest = ConversationStreamGrant.guest(CONVERSATION, 55L, NOW.plusSeconds(120));
+        when(useCase.open(TICKET)).thenReturn(Optional.of(guest));
+        when(useCase.snapshot(guest, 1)).thenReturn(snapshot(message(2)));
+        when(useCase.snapshot(guest, 2)).thenThrow(new ConversationException(ConversationErrorCode.NOT_FOUND));
+        WebSocketSession session = session("guest", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":1}"));
+
+        handler.onEvent(created(4));
+        handler.onEvent(created(3));
+
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
+        assertThat(sent(session)).extracting(frame -> frame.path("type").asString()).containsExactly("snapshot");
         assertThat(handler.connectionCount()).isZero();
     }
 
