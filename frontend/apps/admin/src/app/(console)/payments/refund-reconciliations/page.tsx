@@ -1,6 +1,9 @@
 import type { Metadata } from 'next';
 import { RefundReconciliationList } from '@/components/payment/RefundReconciliationList';
-import { parseRefundReconciliationPage } from '@/lib/payment/refund-reconciliation';
+import {
+  parseRefundReconciliationPage,
+  parseRefundReconciliationView,
+} from '@/lib/payment/refund-reconciliation';
 
 export const metadata: Metadata = { title: '수동 환불 대사' };
 
@@ -8,5 +11,11 @@ export const metadata: Metadata = { title: '수동 환불 대사' };
 export default async function RefundReconciliationsPage({
   searchParams,
 }: PageProps<'/payments/refund-reconciliations'>) {
-  return <RefundReconciliationList page={parseRefundReconciliationPage(await searchParams)} />;
+  const params = await searchParams;
+  return (
+    <RefundReconciliationList
+      page={parseRefundReconciliationPage(params)}
+      view={parseRefundReconciliationView(params)}
+    />
+  );
 }
