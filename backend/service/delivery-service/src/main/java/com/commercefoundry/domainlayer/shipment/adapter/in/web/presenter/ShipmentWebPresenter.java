@@ -2,7 +2,6 @@ package com.commercefoundry.domainlayer.shipment.adapter.in.web.presenter;
 
 import com.commercefoundry.domainlayer.shipment.adapter.in.web.dto.response.ShipmentResponse;
 import com.commercefoundry.domainlayer.shipment.domain.model.Shipment;
-import com.commercefoundry.domainlayer.shipment.domain.model.ShipmentStatus;
 import org.springframework.stereotype.Component;
 
 /**
@@ -16,15 +15,14 @@ import org.springframework.stereotype.Component;
 public class ShipmentWebPresenter {
 
     public ShipmentResponse toResponse(Shipment shipment) {
-        boolean completionPending = shipment.completionPending();
         return ShipmentResponse.builder()
             .deliveryId(String.valueOf(shipment.id()))
             .orderId(String.valueOf(shipment.orderId()))
             .carrier(shipment.carrier().toMetadata())
             .trackingNumber(shipment.trackingNumber())
-            .status((completionPending ? ShipmentStatus.IN_TRANSIT : shipment.status()).toMetadata())
+            .status(shipment.customerVisibleStatus().toMetadata())
             .shippedAt(shipment.shippedAt())
-            .deliveredAt(completionPending ? null : shipment.deliveredAt())
+            .deliveredAt(shipment.completionPending() ? null : shipment.deliveredAt())
             .build();
     }
 }
