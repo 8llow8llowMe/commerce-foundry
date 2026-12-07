@@ -8,7 +8,9 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -23,6 +25,7 @@ import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliverySt
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
 import java.time.LocalTime;
@@ -30,6 +33,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -204,8 +208,48 @@ class MarketingChannelResultPostgresTest {
         verifyNoInteractions(sender);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void committedConsentSkipSurvivesLateConsentResponseAndRedelivery(boolean lateResponseAgreed) {
+        long id = lateResponseAgreed ? 61L : 62L;
+        JobExecution delayed = reserve(id);
+        JobExecution current = jobFor(id);
+        MarketingDelivery scheduled = deliveries.findById(id).orElseThrow();
+        CampaignConsentQueryResult denied = new CampaignConsentQueryResult(Set.of());
+        CampaignConsentQueryResult agreed = new CampaignConsentQueryResult(Set.of(MEMBER_ID));
+        AtomicReference<MarketingDelivery> committed = new AtomicReference<>();
+        given(consents.findConsents(MEMBER_IDS)).willAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            // 늦은 동의 조회가 돌아오기 전에 다른 실행이 최신 미동의를 읽고 같은 예약을 종료한다.
+            assertThat(deliveries.findById(id)).contains(scheduled);
+            assertThat(scheduled.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
+            assertThat(handler.execute(current)).isEqualTo(JobOutcome.empty());
+            MarketingDelivery skipped = deliveries.findById(id).orElseThrow();
+            assertThat(skipped.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
+            assertThat(skipped.finishedAt()).isNotNull();
+            assertThat(skipped.version()).isEqualTo(scheduled.version() + 1);
+            committed.set(skipped);
+            return lateResponseAgreed ? agreed : denied;
+        }).willReturn(denied);
+
+        assertThat(handler.execute(delayed)).isEqualTo(JobOutcome.empty());
+        assertThat(deliveries.findById(id)).contains(committed.get());
+        assertThat(handler.execute(delayed)).isEqualTo(JobOutcome.empty());
+        assertThat(deliveries.findById(id)).contains(committed.get());
+
+        doReturn(agreed).when(consents).findConsents(MEMBER_IDS);
+        assertThat(handler.execute(delayed)).isEqualTo(JobOutcome.empty());
+        assertThat(deliveries.findByKey(scheduled.scenario(), scheduled.memberId(), scheduled.subjectKey())).contains(committed.get());
+        verify(consents, times(2)).findConsents(MEMBER_IDS);
+        verifyNoInteractions(sender);
+    }
+
     private JobExecution reserve(long id) {
         deliveries.insert(MarketingDelivery.schedule(id, MarketingScenario.NEW_PRODUCT, MEMBER_ID, "product:" + id, Instant.now()));
+        return jobFor(id);
+    }
+
+    private JobExecution jobFor(long id) {
         JobExecution execution = mock(JobExecution.class);
         given(execution.payloadJson()).willReturn(MarketingDeliveryJobProcessor.payloadOf(id));
         return execution;
