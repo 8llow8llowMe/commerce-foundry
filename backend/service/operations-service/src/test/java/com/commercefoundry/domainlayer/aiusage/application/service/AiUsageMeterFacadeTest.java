@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.aiusage.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.presenter.AiUsageInternalPresenter;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageInternalReserveCommand;
@@ -12,6 +13,7 @@ import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErro
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageSettleResult;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDayRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthQueryResult;
@@ -379,7 +381,7 @@ class AiUsageMeterFacadeTest {
     }
 
     private AiUsageMeterProcessor processor(AiUsageProperties properties) {
-        return new AiUsageMeterProcessor(new AiBudgetProcessor(calls, months, new SnowflakeIdGenerator(1, 1), properties), clock, new NoOpTransactionManager());
+        return new AiUsageMeterProcessor(new AiBudgetProcessor(calls, months, mock(AiUsageDayRepositoryPort.class), new SnowflakeIdGenerator(1, 1), properties), clock, new NoOpTransactionManager());
     }
 
     private static AiUsageInternalFacade internal(AiUsageMeterProcessor processor, String... supportFeatures) {
@@ -410,7 +412,7 @@ class AiUsageMeterFacadeTest {
     }
 
     private AiUsageMaintenanceFacade maintenance(AiUsageProperties properties) {
-        return new AiUsageMaintenanceFacade(new AiUsageMaintenanceProcessor(calls, months, properties), properties, clock);
+        return new AiUsageMaintenanceFacade(new AiUsageMaintenanceProcessor(calls, months, mock(AiUsageDayRepositoryPort.class), properties), properties, clock);
     }
 
     private static AiUsageProperties properties(String monthlyUsd) {
@@ -549,6 +551,11 @@ class AiUsageMeterFacadeTest {
             month.reserved += estimateMicros;
             month.limit = limitMicros;
             return true;
+        }
+
+        @Override
+        public void openForDailyReservation(String period, long limitMicros, Instant now) {
+            throw new AssertionError("Monthly-only fixtures must keep the existing month initialization");
         }
 
         @Override

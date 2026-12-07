@@ -103,6 +103,7 @@ public class AiUsageCallRepositoryAdapter implements AiUsageCallRepositoryPort {
             .messageId(call.messageId())
             .elapsedMs(call.elapsedMs())
             .calledAt(call.calledAt())
+            .dailyBudgetDate(call.dailyBudgetDate())
             .settledAt(call.settledAt())
             .build();
     }
@@ -113,7 +114,8 @@ public class AiUsageCallRepositoryAdapter implements AiUsageCallRepositoryPort {
             entity.getRequestedModel(), entity.getModel(), entity.isStructured(), entity.getImageCount(), entity.getInputChars(), entity.getEstimateCostMicros(),
             new AiTokenUsage(entity.getInputTokens(), entity.getOutputTokens(), entity.getCacheCreationInputTokens(), entity.getCacheReadInputTokens()),
             entity.getCostMicros(), entity.getPricingVersion(), entity.getPricedBy(), entity.getStatus(), entity.getReason(), entity.getHttpStatus(),
-            entity.getMessageId(), entity.getElapsedMs(), entity.getCalledAt(), entity.getSettledAt(), entity.getProvider(), entity.getOwnerService()
+            entity.getMessageId(), entity.getElapsedMs(), entity.getCalledAt(), entity.getSettledAt(), entity.getProvider(), entity.getOwnerService(),
+            entity.getDailyBudgetDate()
         );
     }
 }

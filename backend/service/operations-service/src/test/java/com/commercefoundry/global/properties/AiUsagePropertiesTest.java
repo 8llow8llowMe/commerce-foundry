@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPricedBy;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,7 @@ class AiUsagePropertiesTest {
             assertThat(properties.budget().monthlyUsd()).isNull();
             assertThat(properties.budget().limitMicros()).isEmpty();
             assertThat(properties.budget().notifyMemberIds()).isEmpty();
+            assertThat(properties.budget().dailyLimits()).isEmpty();
             assertThat(properties.pricing().toTable().isEmpty()).isTrue();
         });
         runner.withPropertyValues("operations.ai.budget.monthly-usd=50", "operations.ai.budget.notify-member-ids=7, 9", "operations.ai.pricing.version=v1",
@@ -100,6 +102,14 @@ class AiUsagePropertiesTest {
         assertThatThrownBy(() -> new AiUsageProperties.Budget(usd, SEOUL, "0.8", List.of()))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("monthly-usd");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "0.0000001", "ten", "9223372036854.775808"})
+    void dailyUsdMustBeNonNegativeMicros(String usd) {
+        assertThatThrownBy(() -> new AiUsageProperties.DailyLimit(usd, LocalDate.of(2026, 11, 30)))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("daily-limits.usd");
     }
 
     @Test

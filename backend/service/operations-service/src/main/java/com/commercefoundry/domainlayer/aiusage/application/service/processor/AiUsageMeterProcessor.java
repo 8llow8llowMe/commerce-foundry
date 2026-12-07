@@ -44,7 +44,8 @@ public class AiUsageMeterProcessor {
      * 바깥 트랜잭션에 합류하지 않는다({@code NOT_SUPPORTED}) — 시도 하나({@link AiBudgetProcessor#tryReserve})가 트랜잭션 하나다. 그 달 첫 예약이면 월 행이 없어 시도가 비고,
      * 월 행을 새 트랜잭션으로 만든 뒤(경합에서 지면 남이 만든 행을 쓴다) 다시 시도한다. 바깥 트랜잭션 안에서 월 행을 만들면 커넥션 둘을 겹쳐 쥐고, PostgreSQL 은
      * 유니크 키 위반 뒤 그 트랜잭션을 중단시켜 같은 트랜잭션에서 다시 시도할 수 없다. 판정 사이에 다른 예약 · 정산과 엇갈리면({@code RETRY}) 그대로 다시 시도하고,
-     * 합쳐 {@value #MAX_RESERVE_ATTEMPTS}번을 넘으면 {@link AiUsageErrorCode#RESERVE_CONTENDED}(재시도 가능)다. 거절 표시가 커밋된 뒤에 초과 예외를 던진다.
+     * 합쳐 {@value #MAX_RESERVE_ATTEMPTS}번을 넘으면 {@link AiUsageErrorCode#RESERVE_CONTENDED}(재시도 가능)다. 월 거절 표시가 커밋된 뒤에 월 초과 예외를 던진다.
+     * 일 한도가 적용되는 경우 월 행 초기화도 예약 시도에 포함하고, 일 거절은 그 시도 전체를 롤백한다.
      *
      * @throws AiBudgetExceededException 예약하면 월 한도를 넘는다 — 호출 행을 남기지 않는다
      * @throws AiUsageException          {@code RESERVE_CONTENDED}
@@ -70,7 +71,7 @@ public class AiUsageMeterProcessor {
     }
 
     /**
-     * 호출 행 닫기 · 월 카운터 이동 · 임계 판정이 한 트랜잭션이다 — 셋 중 하나만 남지 않는다.
+     * 호출 행 닫기 · 적용된 카운터 이동 · 월 임계 판정을 한 트랜잭션에서 처리한다.
      * 없거나 다른 소유 서비스의 호출이거나 이미 닫혔으면 아무것도 바꾸지 않고 {@code applied=false} 다.
      *
      * <p>인터럽트 플래그는 보지 않는다 — 플래그가 켜진 채 불릴 수 있는 in-process 진입({@code AiUsageMeterFacade#settle})이 이 메서드를 부르기 전에 내리고 뒤에 되살린다.

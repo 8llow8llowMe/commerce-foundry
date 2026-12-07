@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.aiusage.domain.model;
 
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPriceTable.AiPriceQuote;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Objects;
 
 /**
@@ -18,6 +19,7 @@ import java.util.Objects;
  * @param pricedBy           비용 계산에 쓴 단가 출처 — PENDING 이면 예상치의 출처다
  * @param ownerService       예약한 서비스. 배포 전 생성된 null 행은 로컬 계량만 정산할 수 있다
  * @param provider           예약 시 선택한 Provider. 과거 행의 null은 미기록이며 정산·회수에서도 그대로 보존한다
+ * @param dailyBudgetDate    예약 시 일 한도를 적용한 서울 날짜. 월 한도만 적용했으면 null
  */
 public record AiUsageCall(
     long id,
@@ -43,7 +45,8 @@ public record AiUsageCall(
     Instant calledAt,
     Instant settledAt,
     String provider,
-    String ownerService
+    String ownerService,
+    LocalDate dailyBudgetDate
 ) {
 
     /** Legacy rows may have no recorded provider; never infer it from the model. */
@@ -52,7 +55,7 @@ public record AiUsageCall(
                        String pricingVersion, AiPricedBy pricedBy, AiUsageStatus status, String reason, Integer httpStatus, String messageId,
                        Integer elapsedMs, Instant calledAt, Instant settledAt) {
         this(id, period, feature, promptVersion, callerRef, requestedModel, model, structured, imageCount, inputChars, estimateCostMicros, usage, costMicros,
-            pricingVersion, pricedBy, status, reason, httpStatus, messageId, elapsedMs, calledAt, settledAt, null, null);
+            pricingVersion, pricedBy, status, reason, httpStatus, messageId, elapsedMs, calledAt, settledAt, null, null, null);
     }
 
     public static final String LOCAL_OWNER_SERVICE = "operations-service";
@@ -107,6 +110,15 @@ public record AiUsageCall(
         long id, AiBudgetPeriod period, String feature, Integer promptVersion, String callerRef, String requestedModel, boolean structured,
         int imageCount, long inputChars, long estimateCostMicros, AiPriceQuote estimateQuote, Instant calledAt, String provider, String ownerService
     ) {
+        return pending(id, period, feature, promptVersion, callerRef, requestedModel, structured, imageCount, inputChars, estimateCostMicros,
+            estimateQuote, calledAt, provider, ownerService, null);
+    }
+
+    public static AiUsageCall pending(
+        long id, AiBudgetPeriod period, String feature, Integer promptVersion, String callerRef, String requestedModel, boolean structured,
+        int imageCount, long inputChars, long estimateCostMicros, AiPriceQuote estimateQuote, Instant calledAt, String provider, String ownerService,
+        LocalDate dailyBudgetDate
+    ) {
         if (!java.util.Set.of("anthropic", "openai").contains(provider == null ? "" : provider)) {
             throw new IllegalArgumentException("provider must be anthropic or openai");
         }
@@ -114,7 +126,7 @@ public record AiUsageCall(
         requireText(ownerService, OWNER_SERVICE_MAX_LENGTH, "ownerService");
         return new AiUsageCall(
             id, period, feature, promptVersion, callerRef, requestedModel, null, structured, imageCount, Math.toIntExact(inputChars), estimateCostMicros,
-            AiTokenUsage.ZERO, null, estimateQuote.version(), estimateQuote.pricedBy(), AiUsageStatus.PENDING, null, null, null, null, calledAt, null, provider, ownerService
+            AiTokenUsage.ZERO, null, estimateQuote.version(), estimateQuote.pricedBy(), AiUsageStatus.PENDING, null, null, null, null, calledAt, null, provider, ownerService, dailyBudgetDate
         );
     }
 
@@ -159,7 +171,7 @@ public record AiUsageCall(
             id, period, feature, promptVersion, callerRef, requestedModel, model == null ? requestedModel : truncate(model, MODEL_MAX_LENGTH), structured,
             imageCount, inputChars, estimateCostMicros, settledUsage, outcome.settledCostMicros(actualMicros, estimateCostMicros), settledPricingVersion,
             settledPricedBy, outcome, truncate(reason, REASON_MAX_LENGTH), httpStatus, truncate(messageId, MESSAGE_ID_MAX_LENGTH),
-            (int) Math.min(Math.max(elapsedMs, 0L), Integer.MAX_VALUE), calledAt, now, provider, ownerService
+            (int) Math.min(Math.max(elapsedMs, 0L), Integer.MAX_VALUE), calledAt, now, provider, ownerService, dailyBudgetDate
         );
     }
 
@@ -170,7 +182,7 @@ public record AiUsageCall(
         return new AiUsageCall(
             id, period, feature, promptVersion, callerRef, requestedModel, model, structured, imageCount, inputChars, estimateCostMicros, usage,
             AiUsageStatus.ABANDONED.settledCostMicros(0, estimateCostMicros), pricingVersion, pricedBy, AiUsageStatus.ABANDONED, null, null, null, null,
-            calledAt, now, provider, ownerService
+            calledAt, now, provider, ownerService, dailyBudgetDate
         );
     }
 

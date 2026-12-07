@@ -13,6 +13,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.time.LocalDate;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -145,6 +146,9 @@ public class AiUsageCallEntity extends BaseEntity implements Persistable<Long> {
 
     @Column(name = "called_at", nullable = false, comment = "예약 시각 — 호출 직전")
     private Instant calledAt;
+
+    @Column(name = "daily_budget_date", comment = "일 한도를 적용한 최초 서울 예약일. 월 한도만 적용했으면 null")
+    private LocalDate dailyBudgetDate;
 
     @Column(name = "settled_at", comment = "닫은 시각 (정산 · 회수). PENDING 이면 null")
     private Instant settledAt;

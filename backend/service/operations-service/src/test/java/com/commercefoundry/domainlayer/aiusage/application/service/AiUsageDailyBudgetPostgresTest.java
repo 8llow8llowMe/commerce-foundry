@@ -1,0 +1,409 @@
+package com.commercefoundry.domainlayer.aiusage.application.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageInternalReserveCommand;
+import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageReserveCommand;
+import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettleCommand;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiBudgetExceededException;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiDailyBudgetExceededException;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageInternalUseCase;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMaintenanceUseCase;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterUseCase;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiBudgetProcessor;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** 소유 서비스나 공급자에 요청을 보내지 않고 PostgreSQL의 예약·정산 트랜잭션을 검증한다. */
+@SpringBootTest
+@ActiveProfiles("test")
+@Testcontainers
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@EnabledWithDockerOrOnCi
+@TestPropertySource(properties = {
+    "spring.jpa.hibernate.ddl-auto=validate",
+    "operations.jobs.worker.enabled=false",
+    "operations.jobs.lease-sweep.initial-delay=PT1H",
+    "operations.ai.budget.monthly-usd=0.03",
+    "operations.ai.budget.zone=UTC",
+    "operations.ai.budget.daily-limits.support-faq.usd=0.012",
+    "operations.ai.budget.daily-limits.support-faq.effective-from=2026-11-30",
+    "operations.ai.budget.daily-limits.support-summary.usd=0.006",
+    "operations.ai.budget.daily-limits.support-summary.effective-from=2026-11-30",
+    "operations.ai.budget.daily-limits.support-zero.usd=0",
+    "operations.ai.budget.daily-limits.support-zero.effective-from=2026-11-30",
+    "operations.ai.internal.allowed-features.support-service[0]=support-zero",
+    "operations.ai.pricing.models.test-free.input=0",
+    "operations.ai.pricing.models.test-free.output=0",
+    "operations.ai.pricing.models.test-free.cache-write=0",
+    "operations.ai.pricing.models.test-free.cache-read=0",
+    "operations.ai.reservation-sweep.initial-delay=PT1H",
+    "operations.ai.retention.initial-delay=PT1H"
+})
+class AiUsageDailyBudgetPostgresTest {
+
+    private static final String FAQ = "support-faq";
+    private static final String SUMMARY = "support-summary";
+    private static final String ZERO = "support-zero";
+    private static final String MONTHLY_ONLY = "monthly-only";
+    private static final long ESTIMATE = 6_000L;
+    private static final LocalDate NOVEMBER_30 = LocalDate.parse("2026-11-30");
+    private static final LocalDate DECEMBER_1 = LocalDate.parse("2026-12-01");
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine")
+        .withInitScript("ddl/operations-schema.sql");
+
+    @Autowired
+    private AiUsageMeterUseCase meter;
+
+    @Autowired
+    private AiBudgetProcessor budget;
+
+    @Autowired
+    private AiUsageInternalUseCase internal;
+
+    @Autowired
+    private AiUsageMaintenanceUseCase maintenance;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private TestClock clock;
+
+    @BeforeEach
+    void setUp() {
+        jdbc.update("delete from operations.ai_usage_call");
+        jdbc.update("delete from operations.ai_usage_day");
+        jdbc.update("delete from operations.ai_usage_month");
+        clock.set("2026-11-30T14:59:59Z");
+    }
+
+    @Test
+    void settlesAndSweepsOnOriginalSeoulDateAcrossUtcMonthBoundary() {
+        clock.set("2026-11-29T14:59:59Z");
+        long beforePolicy = meter.reserve(command(FAQ)).callId();
+        assertThat(dailyDate(beforePolicy)).isNull();
+
+        clock.set("2026-11-30T14:59:59Z");
+        long november = meter.reserve(command(FAQ)).callId();
+        assertThat(dailyDate(november)).isEqualTo(NOVEMBER_30);
+
+        clock.set("2026-11-30T15:00:00Z");
+        var firstDecember = meter.reserve(command(FAQ));
+        assertThat(firstDecember.period()).isEqualTo("2026-11");
+        assertThat(dailyDate(firstDecember.callId())).isEqualTo(DECEMBER_1);
+
+        clock.set("2026-12-01T00:00:00Z");
+        var secondDecember = meter.reserve(command(FAQ));
+        assertThat(secondDecember.period()).isEqualTo("2026-12");
+        assertThat(dailyDate(secondDecember.callId())).isEqualTo(DECEMBER_1);
+        assertThatThrownBy(() -> meter.reserve(command(FAQ))).isInstanceOf(AiDailyBudgetExceededException.class);
+        assertThat(day(DECEMBER_1, FAQ)).isEqualTo(new Totals(2 * ESTIMATE, 0));
+        assertThat(month("2026-12")).isEqualTo(new Totals(ESTIMATE, 0));
+
+        clock.set("2026-12-02T01:00:00Z");
+        assertThat(meter.settle(completed(november)).applied()).isTrue();
+        assertThat(meter.settle(completed(november)).applied()).isFalse();
+        assertThat(meter.settle(notSent(beforePolicy)).applied()).isTrue();
+
+        assertThat(maintenance.abandonStale()).isEqualTo(2);
+        assertThat(maintenance.abandonStale()).isZero();
+        assertThat(meter.settle(completed(firstDecember.callId())).applied()).isFalse();
+        assertThat(status(secondDecember.callId())).isEqualTo("ABANDONED");
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(7_000, 7_000));
+        assertThat(day(DECEMBER_1, FAQ)).isEqualTo(new Totals(2 * ESTIMATE, 2 * ESTIMATE));
+        assertThat(month("2026-11")).isEqualTo(new Totals(13_000, 13_000));
+        assertThat(month("2026-12")).isEqualTo(new Totals(ESTIMATE, ESTIMATE));
+        assertThat(count("ai_usage_day")).isEqualTo(2);
+    }
+
+    @Test
+    void concurrentDailyReservationsHaveNoPartialRowsAndKeepOtherFeatureAvailable() throws Exception {
+        assertThat(concurrently(() -> attempt(FAQ))).containsExactlyInAnyOrder(
+            Result.ACCEPTED, Result.ACCEPTED, Result.DAY, Result.DAY, Result.DAY, Result.DAY);
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(2 * ESTIMATE, 0));
+        assertThat(month("2026-11")).isEqualTo(new Totals(2 * ESTIMATE, 0));
+        assertThat(count("ai_usage_call")).isEqualTo(2);
+        assertThat(count("ai_usage_month")).isEqualTo(1);
+        assertThat(count("ai_usage_day")).isEqualTo(1);
+
+        var before = jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'");
+        clock.set("2026-11-30T14:59:59.500Z");
+        assertThat(attempt(FAQ)).isEqualTo(Result.DAY);
+        assertThat(jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'")).isEqualTo(before);
+        assertThat(attempt(SUMMARY)).isEqualTo(Result.ACCEPTED);
+        assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(new Totals(ESTIMATE, 0));
+    }
+
+    @Test
+    void differentUtcMonthsCompeteForTheSameSeoulDailyRow() throws Exception {
+        Instant beforeUtcMidnight = Instant.parse("2026-11-30T23:59:59Z");
+        Instant afterUtcMidnight = Instant.parse("2026-12-01T00:00:00Z");
+        List<Callable<Result>> requests = List.of(
+            () -> attempt(() -> budget.tryReserve(command(SUMMARY), AiUsageCall.LOCAL_OWNER_SERVICE, beforeUtcMidnight)),
+            () -> attempt(() -> budget.tryReserve(command(SUMMARY), AiUsageCall.LOCAL_OWNER_SERVICE, afterUtcMidnight)));
+
+        assertThat(concurrently(requests)).containsExactlyInAnyOrder(Result.ACCEPTED, Result.DAY);
+        assertThat(day(DECEMBER_1, SUMMARY)).isEqualTo(new Totals(ESTIMATE, 0));
+        assertThat(count("ai_usage_month")).isOne();
+        assertThat(count("ai_usage_call")).isOne();
+        assertThat(count("ai_usage_day")).isOne();
+    }
+
+    @Test
+    void concurrentRequestsThatExceedBothLimitsKeepExistingMonthlyDecision() throws Exception {
+        for (int index = 0; index < 3; index++) {
+            assertThat(dailyDate(meter.reserve(command(MONTHLY_ONLY)).callId())).isNull();
+        }
+        assertThat(concurrently(() -> attempt(FAQ))).containsExactlyInAnyOrder(
+            Result.ACCEPTED, Result.ACCEPTED, Result.MONTH, Result.MONTH, Result.MONTH, Result.MONTH);
+        assertThat(month("2026-11")).isEqualTo(new Totals(30_000, 0));
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(2 * ESTIMATE, 0));
+        assertThat(count("ai_usage_call")).isEqualTo(5);
+    }
+
+    @Test
+    void zeroLimitRejectsZeroEstimateWithoutCreatingRowsOrChangingCallerError() {
+        var freeWithoutDaily = new AiUsageReserveCommand(MONTHLY_ONLY, null, null, "test-free", 1, 2, 0, false);
+        var freeWithZeroLimit = new AiUsageReserveCommand(ZERO, null, null, "test-free", 1, 2, 0, false);
+        assertThatThrownBy(() -> meter.reserve(freeWithZeroLimit)).isInstanceOf(AiDailyBudgetExceededException.class);
+        assertThatThrownBy(() -> internal.reserve(new AiUsageInternalReserveCommand("support-service", freeWithZeroLimit)))
+            .isInstanceOfSatisfying(AiUsageException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(AiUsageErrorCode.LEDGER_UNAVAILABLE));
+        assertLedgerEmpty();
+        assertThat(meter.reserve(freeWithoutDaily).estimateCostMicros()).isZero();
+        assertThat(count("ai_usage_day")).isZero();
+    }
+
+    @Test
+    void failureToInsertCallRollsBackNewMonthAndDayRows() {
+        jdbc.execute("alter table operations.ai_usage_call add constraint synthetic_save_failure check (caller_ref <> 'test:reject')");
+        try {
+            var rejected = new AiUsageReserveCommand(FAQ, null, "test:reject", "test-small", 1_000, 2_000, 0, false);
+            assertThatThrownBy(() -> meter.reserve(rejected)).isInstanceOf(DataIntegrityViolationException.class);
+            assertLedgerEmpty();
+        } finally {
+            jdbc.execute("alter table operations.ai_usage_call drop constraint synthetic_save_failure");
+        }
+        assertThat(attempt(FAQ)).isEqualTo(Result.ACCEPTED);
+    }
+
+    @Test
+    void dailyUpdateFailureKeepsCallPendingAndBothCountersConsistent() {
+        long callId = meter.reserve(command(FAQ)).callId();
+        jdbc.execute("alter table operations.ai_usage_day add constraint synthetic_settle_failure check (settled_micros = 0)");
+        clock.set("2026-12-02T01:00:00Z");
+        try {
+            assertThatThrownBy(() -> meter.settle(completed(callId))).isInstanceOf(DataIntegrityViolationException.class);
+            assertThatThrownBy(() -> maintenance.abandonStale()).isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(status(callId)).isEqualTo("PENDING");
+            assertThat(month("2026-11")).isEqualTo(new Totals(ESTIMATE, 0));
+            assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(ESTIMATE, 0));
+        } finally {
+            jdbc.execute("alter table operations.ai_usage_day drop constraint synthetic_settle_failure");
+        }
+        assertThat(maintenance.abandonStale()).isOne();
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(ESTIMATE, ESTIMATE));
+        assertThat(status(callId)).isEqualTo("ABANDONED");
+    }
+
+    @Test
+    void settlementRacingSweepChargesOriginalDayExactlyOnce() throws Exception {
+        long callId = meter.reserve(command(FAQ)).callId();
+        clock.set("2026-12-02T01:00:00Z");
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var start = new CountDownLatch(1);
+            Future<Boolean> settlement = executor.submit(() -> {
+                start.await();
+                return meter.settle(notSent(callId)).applied();
+            });
+            Future<Integer> sweep = executor.submit(() -> {
+                start.await();
+                return maintenance.abandonStale();
+            });
+            start.countDown();
+            boolean settled = settlement.get(20, TimeUnit.SECONDS);
+            assertThat(sweep.get(20, TimeUnit.SECONDS)).isEqualTo(settled ? 0 : 1);
+            long charge = settled ? 0 : ESTIMATE;
+            assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(charge, charge));
+            assertThat(month("2026-11")).isEqualTo(new Totals(charge, charge));
+            assertThat(count("ai_usage_day")).isOne();
+        }
+    }
+
+    private void assertLedgerEmpty() {
+        assertThat(count("ai_usage_month")).isZero();
+        assertThat(count("ai_usage_day")).isZero();
+        assertThat(count("ai_usage_call")).isZero();
+    }
+
+    private Result attempt(String feature) {
+        return attempt(() -> meter.reserve(command(feature)));
+    }
+
+    private static Result attempt(Runnable reserve) {
+        try {
+            reserve.run();
+            return Result.ACCEPTED;
+        } catch (AiDailyBudgetExceededException ignored) {
+            return Result.DAY;
+        } catch (AiBudgetExceededException ignored) {
+            return Result.MONTH;
+        }
+    }
+
+    private static <T> List<T> concurrently(Callable<T> action) throws Exception {
+        return concurrently(Collections.nCopies(6, action));
+    }
+
+    private static <T> List<T> concurrently(List<Callable<T>> requests) throws Exception {
+        try (var executor = Executors.newFixedThreadPool(requests.size())) {
+            var ready = new CountDownLatch(requests.size());
+            var start = new CountDownLatch(1);
+            var tasks = new ArrayList<Future<T>>();
+            for (Callable<T> action : requests) {
+                tasks.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return action.call();
+                }));
+            }
+            boolean allReady = ready.await(10, TimeUnit.SECONDS);
+            start.countDown();
+            assertThat(allReady).isTrue();
+            var results = new ArrayList<T>();
+            for (Future<T> task : tasks) {
+                results.add(task.get(20, TimeUnit.SECONDS));
+            }
+            return results;
+        }
+    }
+
+    private LocalDate dailyDate(long callId) {
+        return jdbc.queryForObject("select daily_budget_date from operations.ai_usage_call where id = ?", LocalDate.class, callId);
+    }
+
+    private String status(long callId) {
+        return jdbc.queryForObject("select status from operations.ai_usage_call where id = ?", String.class, callId);
+    }
+
+    private Totals day(LocalDate date, String feature) {
+        return jdbc.queryForObject("""
+            select reserved_micros, settled_micros from operations.ai_usage_day where budget_date = ? and feature = ?
+            """, (row, ignored) -> new Totals(row.getLong("reserved_micros"), row.getLong("settled_micros")), date, feature);
+    }
+
+    private Totals month(String period) {
+        return jdbc.queryForObject("""
+            select reserved_micros, settled_micros from operations.ai_usage_month where period = ?
+            """, (row, ignored) -> new Totals(row.getLong("reserved_micros"), row.getLong("settled_micros")), period);
+    }
+
+    private long count(String table) {
+        return jdbc.queryForObject("select count(*) from operations." + table, Long.class);
+    }
+
+    private static AiUsageReserveCommand command(String feature) {
+        return new AiUsageReserveCommand(feature, null, null, "test-small", 1_000, 2_000, 0, false);
+    }
+
+    private static AiUsageSettleCommand completed(long callId) {
+        return new AiUsageSettleCommand(callId, AiUsageStatus.COMPLETED, new AiTokenUsage(2_000, 1_000, 0, 0),
+            "test-small", null, null, null, 1);
+    }
+
+    private static AiUsageSettleCommand notSent(long callId) {
+        return new AiUsageSettleCommand(callId, AiUsageStatus.NOT_SENT, null, null, null, null, null, 1);
+    }
+
+    private enum Result {
+        ACCEPTED,
+        MONTH,
+        DAY
+    }
+
+    private record Totals(long reserved, long settled) {
+    }
+
+    @TestConfiguration
+    static class ClockConfiguration {
+
+        @Bean
+        @Primary
+        TestClock dailyBudgetClock() {
+            return new TestClock();
+        }
+    }
+
+    static final class TestClock extends Clock {
+
+        private final AtomicReference<Instant> time;
+        private final ZoneId zone;
+
+        TestClock() {
+            this(new AtomicReference<>(Instant.parse("2026-11-30T14:59:59Z")), ZoneOffset.UTC);
+        }
+
+        private TestClock(AtomicReference<Instant> time, ZoneId zone) {
+            this.time = time;
+            this.zone = zone;
+        }
+
+        void set(String value) {
+            time.set(Instant.parse(value));
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return new TestClock(time, zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return time.get();
+        }
+    }
+}
