@@ -36,6 +36,9 @@ const URGENT_REASONS: ReadonlySet<string> = new Set<RefundReconciliationReasonCo
   'CORRELATION_ERROR',
 ]);
 
+export const isPermanentDivergence = (reason: CodeName): boolean =>
+  reason.code === 'PERMANENT_DIVERGENCE';
+
 export const isUrgentReason = (reason: CodeName): boolean => URGENT_REASONS.has(reason.code);
 
 /** `ManualRefundReconciliationAdminItem`. 아이디는 문자열이고 시각은 UTC ISO 다 */
@@ -51,6 +54,8 @@ export type RefundReconciliationItem = {
   lastObservedAt: string;
 };
 
+export type RefundReconciliationView = 'all' | 'permanent';
+
 type SearchParams = Record<string, string | string[] | undefined>;
 
 const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
@@ -61,9 +66,20 @@ export function parseRefundReconciliationPage(params: SearchParams): number {
   return page && /^\d{1,6}$/.test(page) ? Number(page) : 0;
 }
 
-/** 화면 주소. 첫 페이지면 파라미터를 뺀다 */
-export function refundReconciliationsHref(page: number): string {
-  return page > 0 ? `${REFUND_RECONCILIATIONS_ROUTE}?page=${page}` : REFUND_RECONCILIATIONS_ROUTE;
+export function parseRefundReconciliationView(params: SearchParams): RefundReconciliationView {
+  return first(params.view) === 'permanent' ? 'permanent' : 'all';
+}
+
+/** 화면 주소. 분류는 화면에서 받은 페이지에만 적용한다. */
+export function refundReconciliationsHref(
+  page: number,
+  view: RefundReconciliationView = 'all',
+): string {
+  const params = new URLSearchParams();
+  if (page > 0) params.set('page', String(page));
+  if (view === 'permanent') params.set('view', view);
+  const query = params.toString();
+  return query ? `${REFUND_RECONCILIATIONS_ROUTE}?${query}` : REFUND_RECONCILIATIONS_ROUTE;
 }
 
 /** BFF 경로. 페이지 · 크기는 늘 보낸다 */
