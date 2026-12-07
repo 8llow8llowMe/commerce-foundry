@@ -17,7 +17,11 @@ import {
   type SupportConversation,
   type SupportMessage,
 } from '@/lib/support';
-import { isSupportAccessError, startSupportRealtime } from '@/lib/support-realtime';
+import {
+  isSupportAccessError,
+  startSupportRealtime,
+  type SupportResumeState,
+} from '@/lib/support-realtime';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { SUPPORT_OPEN_EVENT } from './SupportEntry';
 import { SupportMessages, SupportStatus } from './SupportMessages';
@@ -67,6 +71,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const labels = useDictionary().support;
   const dialogId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const resumeRetry = useRef<HTMLButtonElement>(null);
+  const threadActions = useRef<HTMLDivElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const operation = useRef<AbortController | null>(null);
@@ -77,7 +84,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const readCooldown = useRetryCooldown();
   const attempt = useRef<SendAttempt | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
-  const [suspended, setSuspended] = useState(false);
+  const [resume, setResume] = useState<SupportResumeState | null>(null);
   const [connection, setConnection] = useState<'connecting' | 'live' | 'fallback'>('connecting');
   const [draft, setDraft] = useState('');
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
@@ -88,7 +95,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
 
   useEffect(() => () => operation.current?.abort(), []);
 
-  const visibleThread = suspended ? null : thread;
+  const visibleThread = resume === null || resume === 'restored' ? thread : null;
   const messageCount = visibleThread?.messages.length ?? 0;
   useEffect(() => {
     const scroll = messageScroll.current;
@@ -117,11 +124,15 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     setBusy(false);
   }
 
+  function preserveDialogFocus(removed: HTMLElement | null) {
+    if (removed?.contains(document.activeElement)) closeButton.current?.focus();
+  }
+
   function showAccessError(error: ApiError) {
     live.current?.stop();
     abortOperation();
     clearThread();
-    setSuspended(false);
+    setResume(null);
     setError(error.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
   }
 
@@ -154,6 +165,14 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
 
   const onAccessLost = useEffectEvent(showAccessError);
   const syncLive = useEffectEvent(syncThread);
+  const onResume = useEffectEvent((next: SupportResumeState) => {
+    if (next === 'paused') {
+      preserveDialogFocus(threadActions.current);
+      abortOperation();
+    }
+    if (next !== 'failed') preserveDialogFocus(resumeRetry.current);
+    setResume(next);
+  });
   const id = thread?.conversation.id;
   useEffect(() => {
     if (!realtime || !id) return;
@@ -162,14 +181,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       cursor: () => threadRef.current?.cursor ?? 0,
       sync: (signal) => syncLive(id, signal),
       onAccessLost: (error) => onAccessLost(error),
-      onSuspended: (next) => {
-        if (next) {
-          operation.current?.abort();
-          operation.current = null;
-          setBusy(false);
-        }
-        setSuspended(next);
-      },
+      onResume: (next) => onResume(next),
       onConnection: setConnection,
     });
     live.current = controller;
@@ -231,7 +243,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     node.showModal();
     // 보관된 상세를 먼저 그리지 않고 현재 세션으로 소유 검사를 다시 거친다.
     updateThread(null);
-    setSuspended(false);
+    setResume(null);
     setConnection('connecting');
     open();
   }
@@ -253,7 +265,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     abortOperation();
     updateThread(null);
     setDraft('');
-    setSuspended(false);
+    setResume(null);
     setError(null);
   }
 
@@ -354,7 +366,12 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
             <h2 id={`${dialogId}-title`} className="font-medium">
               {labels.title}
             </h2>
-            <button type="button" className={actionClass} onClick={() => dialog.current?.close()}>
+            <button
+              ref={closeButton}
+              type="button"
+              className={actionClass}
+              onClick={() => dialog.current?.close()}
+            >
               {labels.close}
             </button>
           </header>
@@ -364,13 +381,21 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
               <span key={latestReply}>{labels.newAgentReply}</span>
             )}
           </p>
-          {realtime && thread && connection !== 'live' && (
+          <p role="status" className={resume ? 'px-4 py-2 text-sm text-muted-fg' : 'sr-only'}>
+            {resume && labels.resume[resume]}
+          </p>
+          {realtime && visibleThread && connection !== 'live' && (
             <p role="status" className="px-4 py-2 text-sm text-muted-fg">
               {connection === 'connecting' ? labels.reconnecting : labels.realtimeUnavailable}
             </p>
           )}
-          {suspended && connection === 'fallback' && (
-            <button type="button" className={actionClass} onClick={refresh}>
+          {resume === 'failed' && (
+            <button
+              ref={resumeRetry}
+              type="button"
+              className={actionClass}
+              onClick={() => live.current?.retryResume()}
+            >
               {labels.retry}
             </button>
           )}
@@ -399,14 +424,17 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                 type="button"
                 className={`mx-4 mb-4 ${actionClass}`}
                 disabled={writesDisabled}
-                onClick={open}
+                onClick={(event) => {
+                  preserveDialogFocus(event.currentTarget);
+                  open();
+                }}
               >
                 {labels.retry}
               </button>
             )}
           </div>
           {visibleThread && (
-            <div className="border-t border-border px-4 py-3">
+            <div ref={threadActions} className="border-t border-border px-4 py-3">
               <div className="flex flex-wrap items-center gap-x-2">
                 <button
                   type="button"

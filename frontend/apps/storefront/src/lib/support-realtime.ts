@@ -8,12 +8,14 @@ const readCoalesceMs = 100;
 const maxRetryMs = 30_000;
 const maxFailures = 5;
 
+export type SupportResumeState = 'paused' | 'checking' | 'failed' | 'restored';
+
 type Options = {
   conversationId: string;
   cursor: () => number;
   sync: (signal: AbortSignal) => Promise<void>;
   onAccessLost: (error: ApiError) => void;
-  onSuspended: (suspended: boolean) => void;
+  onResume: (state: SupportResumeState) => void;
   onConnection: (state: 'connecting' | 'live' | 'fallback') => void;
 };
 
@@ -68,14 +70,14 @@ export function startSupportRealtime(options: Options) {
   let readNotBefore = 0;
   let recoverOnOnline: (() => void) | undefined;
   let accessLost = false;
-  let manualSync: (() => void) | undefined;
+  let requestSync: ((queueFollowUp: boolean) => void) | undefined;
 
   function suspend() {
     end?.();
     end = undefined;
-    manualSync = undefined;
+    requestSync = undefined;
     recoverOnOnline = undefined;
-    options.onSuspended(true);
+    options.onResume('paused');
   }
 
   function activate(recheck: boolean) {
@@ -90,6 +92,7 @@ export function startSupportRealtime(options: Options) {
     let failures = 0;
     let policyFailures = 0;
     let readFailures = 0;
+    let readFailed = false;
     let retryExhausted = false;
     let reading = false;
     let dirty = false;
@@ -133,20 +136,25 @@ export function startSupportRealtime(options: Options) {
       dirty = false;
       let delay = readCoalesceMs;
       reading = true;
+      const subscription = subscribed ? socket : undefined;
+      if (recheck) options.onResume('checking');
       try {
         await withSupportRequest(signal, options.sync, handshakeTimeout);
         signal.throwIfAborted();
         readFailures = 0;
+        readFailed = false;
         readNotBefore = 0;
-        if (subscribed) options.onConnection('live');
         if (recheck) {
           recheck = false;
-          options.onSuspended(false);
+          options.onResume('restored');
           void connect();
         } else if (retryExhausted) {
           retryExhausted = false;
           failures = 0;
           void connect();
+        } else if (subscription && socket === subscription) {
+          // 교체된 소켓의 스냅숏은 해당 구독에서 시작한 REST 읽기로 확인한다.
+          options.onConnection('live');
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -154,8 +162,10 @@ export function startSupportRealtime(options: Options) {
           reportAccessLost(error);
           return;
         }
-        options.onConnection('fallback');
+        if (recheck) options.onResume('failed');
+        else options.onConnection('fallback');
         readFailures += 1;
+        readFailed = true;
         delay = Math.max(readRetryDelay(error), 1000 * 2 ** readFailures);
         readNotBefore = Date.now() + delay;
         dirty = readFailures < maxFailures;
@@ -172,7 +182,7 @@ export function startSupportRealtime(options: Options) {
         options.onConnection('fallback');
         return;
       }
-      options.onConnection('connecting');
+      if (!readFailed) options.onConnection('connecting');
       const backoff = Math.min(maxRetryMs, 1000 * 2 ** (failures - 1) * (1 + Math.random() / 2));
       retryTimer = setTimeout(() => void connect(), Math.max(delay, backoff));
     }
@@ -198,7 +208,7 @@ export function startSupportRealtime(options: Options) {
 
     async function connect() {
       if (signal.aborted) return;
-      options.onConnection('connecting');
+      if (!readFailed) options.onConnection('connecting');
       const remaining = ticketNotBefore - Date.now();
       if (remaining > 0) {
         retryTimer = setTimeout(() => void connect(), remaining);
@@ -224,7 +234,6 @@ export function startSupportRealtime(options: Options) {
           if (type === 'snapshot' && !subscribed) {
             subscribed = true;
             failures = 0;
-            options.onConnection('live');
             ping(connection);
           }
           if (!subscribed) return;
@@ -259,15 +268,16 @@ export function startSupportRealtime(options: Options) {
       }
     }
 
-    manualSync = () => {
+    requestSync = (queueFollowUp) => {
+      if (!queueFollowUp && (!recheck || reading)) return;
       if (readFailures >= maxFailures) readFailures = 0;
       queueRead(0);
     };
     recoverOnOnline = () => {
-      if (retryExhausted || readFailures >= maxFailures) manualSync?.();
+      if (retryExhausted || readFailures >= maxFailures) requestSync?.(true);
     };
     if (recheck) {
-      options.onConnection('connecting');
+      options.onResume('checking');
       queueRead(0);
     } else void connect();
   }
@@ -297,7 +307,8 @@ export function startSupportRealtime(options: Options) {
   else activate(false);
 
   return {
-    sync: () => manualSync?.(),
+    retryResume: () => requestSync?.(false),
+    sync: () => requestSync?.(true),
     stop() {
       end?.();
       document.removeEventListener('visibilitychange', onVisibility);

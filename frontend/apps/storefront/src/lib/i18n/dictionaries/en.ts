@@ -29,6 +29,12 @@ export const en: Dictionary = {
     send: 'Send',
     refresh: 'Refresh conversation',
     reconnecting: 'Connecting to live updates.',
+    resume: {
+      paused: 'Your conversation is paused until you return to this tab.',
+      checking: 'Checking your conversation.',
+      failed: 'We could not restore your conversation. Try again shortly.',
+      restored: 'Your conversation has been restored.',
+    },
     newAgentReply: 'A new reply from support is available.',
     realtimeUnavailable:
       'Live updates are unavailable. Refresh the conversation to check for replies.',

@@ -351,6 +351,27 @@ describe('SupportWidget', () => {
     },
   );
 
+  it('처음 이력 읽기에 실패한 뒤 다시 시도하면 닫기 버튼으로 초점을 옮긴다', async () => {
+    const history = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockReturnValueOnce(history.promise);
+    render();
+    await click(labels.title);
+    const retry = button(labels.retry);
+    retry.focus();
+    await act(async () => retry.click());
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(button(labels.close));
+    expect(container.textContent).toContain(labels.loading);
+
+    await act(async () => history.resolve(page(1, [message(1, 'CUSTOMER', 'Old')])));
+    expect(textInOrder()).toEqual(['YouOld']);
+    expect(document.activeElement).toBe(button(labels.close));
+  });
+
   it('접수 직후 상태 조회가 실패해도 저장된 메시지를 유지하고 다시 읽기만 한다', async () => {
     const stored = message(1, 'CUSTOMER', 'My question');
     request
@@ -567,6 +588,14 @@ function page(nextCursor: number, messages: ReturnType<typeof message>[] = []) {
   return envelope({ messages, hasNext: false, nextCursor, lastSeq: nextCursor });
 }
 
+function pendingResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((resolveResponse) => {
+    resolve = resolveResponse;
+  });
+  return { promise, resolve };
+}
+
 function setDraft(value: string) {
   const input = container.querySelector('textarea')!;
   act(() => {
@@ -703,6 +732,157 @@ describe('SupportWidget live updates', () => {
     expect(textInOrder()).toEqual([]);
   });
 
+  it('탭 복귀의 일시 실패와 자동·수동 재시도 진행을 같은 상태 영역에 알린다', async () => {
+    const socket = await open();
+    container.querySelector('textarea')?.focus();
+    act(() => window.dispatchEvent(new Event('blur')));
+    const status = [...container.querySelectorAll('[role="status"]')].find(
+      (node) => node.textContent === labels.resume.paused,
+    );
+    expect(status).toBeDefined();
+    expect(document.activeElement).toBe(button(labels.close));
+
+    const firstRead = pendingResponse();
+    request.mockReturnValueOnce(firstRead.promise).mockResolvedValueOnce(page(1));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance(0);
+    act(() => socket.frame('snapshot'));
+    expect(status?.textContent).toBe(labels.resume.checking);
+    expect(container.textContent).not.toContain(labels.reconnecting);
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(textInOrder()).toEqual([]);
+    expect(ticketUrls()).toHaveLength(1);
+
+    await act(async () => firstRead.resolve(envelope(null, 503)));
+    expect(status?.textContent).toBe(labels.resume.failed);
+    expect(button(labels.retry).disabled).toBe(false);
+
+    const automaticRead = pendingResponse();
+    const limited = envelope(null, 429, 'TOO_MANY_REQUESTS');
+    limited.headers.set('Retry-After', '5');
+    request.mockReturnValueOnce(automaticRead.promise).mockResolvedValueOnce(page(1));
+    await advance(2000);
+    expect(status?.textContent).toBe(labels.resume.checking);
+    await act(async () => automaticRead.resolve(limited));
+    expect(status?.textContent).toBe(labels.resume.failed);
+
+    const retry = button(labels.retry);
+    retry.focus();
+    await act(async () => {
+      retry.click();
+      retry.click();
+    });
+    await advance(4999);
+    expect(request).toHaveBeenCalledTimes(7);
+    expect(textInOrder()).toEqual([]);
+    expect(ticketUrls()).toHaveLength(1);
+
+    const retryRead = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockReturnValueOnce(retryRead.promise)
+      .mockResolvedValueOnce(envelope(streamTicket));
+    await advance(1);
+    expect(status?.textContent).toBe(labels.resume.checking);
+    expect(document.activeElement).toBe(button(labels.close));
+    expect(retry.isConnected).toBe(false);
+    expect(textInOrder()).toEqual([]);
+
+    await act(async () => retryRead.resolve(page(2, [message(2, 'AGENT', 'Restored reply')])));
+    expect(status?.textContent).toBe(labels.resume.restored);
+    expect(textInOrder()).toEqual(['YouOld', 'Support agentRestored reply']);
+    expect(document.activeElement).toBe(button(labels.close));
+    expect(container.textContent).toContain(labels.reconnecting);
+    expect(ticketUrls()).toHaveLength(2);
+    await advance(1000);
+    expect(request).toHaveBeenCalledTimes(10);
+
+    const snapshotRead = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockReturnValueOnce(snapshotRead.promise);
+    act(() => sockets[1]?.frame('snapshot'));
+    await advance(100);
+    expect(container.textContent).toContain(labels.reconnecting);
+    await act(async () => snapshotRead.resolve(page(2)));
+    expect(container.textContent).not.toContain(labels.reconnecting);
+    expect(status?.textContent).toBe(labels.resume.restored);
+  });
+
+  it('일반 새로고침은 진행 중 클릭을 후속 조회 한 번으로 합치고 새 소켓의 스냅숏을 확인한다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const socket = await open();
+    const inFlight = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockReturnValueOnce(inFlight.promise);
+    await click(labels.refresh);
+    await advance(0);
+    await click(labels.refresh);
+    await click(labels.refresh);
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(2, [message(2, 'AGENT', 'Reply after the first refresh')]));
+    await act(async () => inFlight.resolve(page(1)));
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(7);
+    expect(textInOrder().at(-1)).toBe('Support agentReply after the first refresh');
+
+    const oldRead = pendingResponse();
+    const newRead = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockReturnValueOnce(oldRead.promise)
+      .mockResolvedValueOnce(envelope(streamTicket))
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockReturnValueOnce(newRead.promise);
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    act(() => socket.onclose?.({ code: 1006 }));
+    await advance(1000);
+    act(() => sockets[1]?.frame('snapshot'));
+    await act(async () => oldRead.resolve(page(2)));
+    expect(container.textContent).toContain(labels.reconnecting);
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(12);
+    expect(container.textContent).toContain(labels.reconnecting);
+    await act(async () => newRead.resolve(page(2)));
+    expect(container.textContent).not.toContain(labels.reconnecting);
+  });
+
+  it('자동 재시도가 끝난 뒤 다시 시도로 소유권 검증을 시작할 수 있다', async () => {
+    await open();
+    act(() => window.dispatchEvent(new Event('blur')));
+    act(() => window.dispatchEvent(new Event('focus')));
+    for (const delay of [0, 2000, 4000, 8000, 16_000]) {
+      request.mockResolvedValueOnce(envelope(null, 503)).mockResolvedValueOnce(page(1));
+      await advance(delay);
+    }
+    await advance(32_000);
+    expect(request).toHaveBeenCalledTimes(13);
+    expect(textInOrder()).toEqual([]);
+
+    const read = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValueOnce(envelope(streamTicket));
+    const retry = button(labels.retry);
+    await act(async () => {
+      retry.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request).toHaveBeenCalledTimes(15);
+      expect(retry.isConnected).toBe(true);
+      retry.click();
+    });
+    expect(container.textContent).toContain(labels.resume.checking);
+    await act(async () => read.resolve(page(1)));
+    expect(container.textContent).toContain(labels.resume.restored);
+    expect(textInOrder()).toEqual(['YouOld']);
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(16);
+  });
+
   it('티켓 발급 제한은 Retry-After를 지키고 정책이 반복 거절하면 수동 조회만 남긴다', async () => {
     const limited = envelope(null, 429, 'TOO_MANY_REQUESTS');
     limited.headers.set('Retry-After', '5');
@@ -786,6 +966,7 @@ describe('SupportWidget live updates', () => {
   });
 
   it('조회 중 한 요청이 제한되면 나머지를 중단하고 알림 폭주에도 Retry-After를 지킨다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     const socket = await open();
     const limited = envelope(null, 429, 'TOO_MANY_REQUESTS');
     limited.headers.set('Retry-After', '5');
@@ -801,14 +982,57 @@ describe('SupportWidget live updates', () => {
     await advance(100);
     const sibling = request.mock.calls.at(-1)?.[1]?.signal;
     expect(sibling?.aborted).toBe(true);
-    act(() => socket.frame('message.created'));
-    await advance(4999);
-    expect(request).toHaveBeenCalledTimes(5);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+    request.mockResolvedValueOnce(envelope(streamTicket));
+    act(() => socket.onclose?.({ code: 1006 }));
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+    await advance(1000);
+    act(() => {
+      sockets[1]?.frame('snapshot');
+      sockets[1]?.frame('message.created');
+      sockets[1]?.frame('conversation.status.changed');
+    });
+    await advance(3999);
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
     request
       .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
       .mockResolvedValueOnce(page(1));
     await advance(1);
-    expect(request).toHaveBeenCalledTimes(7);
+    expect(request).toHaveBeenCalledTimes(8);
+    expect(container.textContent).not.toContain(labels.realtimeUnavailable);
+  });
+
+  it('조회 재시도 소진 뒤 소켓이 돌아와도 수동 조회 성공까지 실패를 표시한다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const socket = await open();
+    act(() => socket.frame('snapshot'));
+    for (const delay of [100, 2000, 4000, 8000, 16_000]) {
+      request.mockResolvedValueOnce(envelope(null, 503)).mockResolvedValueOnce(page(1));
+      await advance(delay);
+    }
+    expect(request).toHaveBeenCalledTimes(13);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+
+    request.mockResolvedValueOnce(envelope(streamTicket));
+    act(() => socket.onclose?.({ code: 1006 }));
+    await advance(1000);
+    act(() => sockets[1]?.frame('snapshot'));
+    await advance(31_000);
+    expect(request).toHaveBeenCalledTimes(14);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+
+    const read = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockReturnValueOnce(read.promise);
+    await click(labels.refresh);
+    await advance(0);
+    expect(request).toHaveBeenCalledTimes(16);
+    expect(container.textContent).toContain(labels.realtimeUnavailable);
+    await act(async () => read.resolve(page(2, [message(2, 'AGENT', 'Manual recovery')])));
+    expect(container.textContent).not.toContain(labels.realtimeUnavailable);
+    expect(textInOrder()).toEqual(['YouOld', 'Support agentManual recovery']);
   });
 
   it('다른 창의 계정 변경 시작으로 이전 상담을 닫고 완료 신호가 유실돼도 새 진입을 허용한다', async () => {
