@@ -3,7 +3,12 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
@@ -19,14 +24,21 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Group;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Observation;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Tokens;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -48,6 +60,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -75,6 +88,8 @@ class ConversationMetricsPostgresPersistenceTest {
     private static final Instant FROM = Instant.parse("2026-11-29T00:00:00Z");
     private static final Instant TO = FROM.plusSeconds(3600);
     private static final Instant AS_OF = TO.plusSeconds(60);
+    private static final Instant CAPTURED_AT = Instant.parse("2026-12-07T00:00:00.123456Z");
+    private static final Group ZERO_COST = new Group("support-faq", null, "fixture-model", "USD", new Tokens(4, 0, 0, 0), 0L, 0L, null, null);
 
     private static final LocalDate METRIC_DATE = LocalDate.of(2026, 11, 29);
     private static final Instant SEOUL_MIDNIGHT = Instant.parse("2026-11-28T15:00:00Z");
@@ -88,6 +103,7 @@ class ConversationMetricsPostgresPersistenceTest {
     @Autowired ConversationMetricsInternalFacade internalMetrics;
     @Autowired ConversationMetricsAdminFacade adminMetrics;
     @MockitoBean ConversationAiUsagePort ledger;
+    @MockitoBean Clock clock;
 
     @AfterEach
     void clearFixtures() {
@@ -327,10 +343,10 @@ class ConversationMetricsPostgresPersistenceTest {
 
         assertThat(report.zone()).isEqualTo("Asia/Seoul");
         assertThat(report.days()).containsExactly(
-            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null)),
-            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null)),
-            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null)),
-            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null, new AiUsage(AiUsage.Status.NOT_AGGREGATED, null)));
+            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
+            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
+            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
+            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null, new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null)));
     }
 
     private static void assertLiveCounts(ConversationMetricsInternalResponse response, ConversationMetricsCounts counts,
@@ -343,6 +359,68 @@ class ConversationMetricsPostgresPersistenceTest {
         assertThat(response.unconfirmedClosureCount()).isNull();
         assertThat(response.automaticResolutionRate()).isNull();
         assertThat(response.recontactRate()).isNull();
+    }
+
+    @Test
+    void replaysFirstObservationAfterLedgerCleanupAndRefreshesCountsAtTheSameCutoff() {
+        var date = LocalDate.of(2026, 11, 30);
+        Instant boundary = Instant.parse("2026-11-30T15:00:00Z");
+        Instant cutoff = boundary.plus(1, ChronoUnit.MICROS);
+        var key = Map.of(date, cutoff);
+        when(clock.instant()).thenReturn(CAPTURED_AT, CAPTURED_AT.plusSeconds(3));
+        when(ledger.read(key)).thenAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return Optional.of(Map.of(date, List.of(ZERO_COST)));
+        }).thenReturn(Optional.of(Map.of(date, List.of())));
+        assertThat(dailyMetrics.rebuild(date, boundary.plusNanos(100)).aiUsageObservation())
+            .isEqualTo(new Observation(CAPTURED_AT, List.of(ZERO_COST)));
+
+        conversations(1);
+        message(1, 1, "CUSTOMER", boundary.minusSeconds(1));
+        var rebuilt = dailyMetrics.rebuild(date, cutoff);
+        assertThat(rebuilt.counts().receivedCount()).isEqualTo(1);
+        assertThat(rebuilt.aiUsageObservation()).isEqualTo(new Observation(CAPTURED_AT, List.of(ZERO_COST)));
+        verify(ledger, times(2)).read(key);
+        clearInvocations(ledger);
+
+        var day = adminMetrics.readDaily(date, date.plusDays(1)).days().getFirst();
+        assertThat(day.asOf()).isEqualTo(cutoff);
+        assertThat(day.aiUsage().status()).isEqualTo(AiUsage.Status.OBSERVED);
+        assertThat(day.aiUsage().capturedAt()).isEqualTo(CAPTURED_AT);
+        var group = day.aiUsage().groups().getFirst();
+        assertThat(group.settledCostMicros()).isZero();
+        assertThat(group.measuredTokens().inputTokens()).isEqualTo(4);
+        assertThat(group.provider()).isNull();
+        assertThat(group.estimatedSettledCostMicros()).isNull();
+        verifyNoInteractions(ledger);
+    }
+
+    @Test
+    void retriesUncapturedCostAndReplaysEmptyObservationWithoutReusingAnOlderCutoff() {
+        var current = Map.of(METRIC_DATE, TO);
+        when(clock.instant()).thenReturn(CAPTURED_AT);
+        when(ledger.read(current)).thenReturn(Optional.empty())
+            .thenReturn(Optional.of(Map.of(METRIC_DATE, List.of())))
+            .thenReturn(Optional.of(Map.of(METRIC_DATE, List.of(ZERO_COST))));
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, TO).aiUsageObservation()).isNull();
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, TO).aiUsageObservation()).isEqualTo(new Observation(CAPTURED_AT, List.of()));
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, TO).aiUsageObservation()).isEqualTo(new Observation(CAPTURED_AT, List.of()));
+        clearInvocations(ledger);
+
+        var empty = adminMetrics.readDaily(METRIC_DATE, METRIC_DATE.plusDays(1)).days().getFirst().aiUsage();
+        assertThat(empty).isEqualTo(new AiUsage(AiUsage.Status.UNOBSERVED, List.of(), CAPTURED_AT));
+        verifyNoInteractions(ledger);
+
+        var newer = Map.of(METRIC_DATE, AS_OF);
+        when(ledger.read(newer)).thenReturn(Optional.empty()).thenReturn(Optional.empty())
+            .thenReturn(Optional.of(Map.of(METRIC_DATE, List.of(ZERO_COST))));
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, AS_OF).aiUsageObservation()).isNull();
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, TO).asOf()).isEqualTo(AS_OF);
+
+        var unavailable = adminMetrics.readDaily(METRIC_DATE, METRIC_DATE.plusDays(1)).days().getFirst();
+        assertThat(unavailable.asOf()).isEqualTo(AS_OF);
+        assertThat(unavailable.aiUsage()).isEqualTo(new AiUsage(AiUsage.Status.UNAVAILABLE, null, null));
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, AS_OF).aiUsageObservation()).isEqualTo(new Observation(CAPTURED_AT, List.of(ZERO_COST)));
     }
 
     @Test
@@ -404,6 +482,10 @@ class ConversationMetricsPostgresPersistenceTest {
 
     @Test
     void equalCutoffCannotOverwriteFactsThatAnotherWorkerAlreadyCommitted() throws Exception {
+        var key = Map.of(METRIC_DATE, AS_OF);
+        when(clock.instant()).thenReturn(CAPTURED_AT, CAPTURED_AT.plusSeconds(1));
+        when(ledger.read(key)).thenReturn(Optional.of(Map.of(METRIC_DATE, List.of(ZERO_COST))))
+            .thenReturn(Optional.of(Map.of(METRIC_DATE, List.of())));
         conversations(1);
         message(1, 1, "CUSTOMER", FROM);
 
@@ -427,6 +509,7 @@ class ConversationMetricsPostgresPersistenceTest {
                 handoff(11, 1, TO);
                 second = dailyMetrics.rebuild(METRIC_DATE, AS_OF);
                 assertThat(second.counts().handoffRequestedCount()).isEqualTo(1);
+                assertThat(second.aiUsageObservation()).isEqualTo(new Observation(CAPTURED_AT.plusSeconds(1), List.of()));
             } finally {
                 releaseFirst.countDown();
             }
@@ -435,6 +518,7 @@ class ConversationMetricsPostgresPersistenceTest {
         }
 
         assertThat(reads.get()).isEqualTo(3);
+        verify(ledger, times(2)).read(key);
         assertThat(dailyMetricsRepository.findById(METRIC_DATE).orElseThrow().getHandoffRequestedCount()).isEqualTo(1);
         assertSingleRollup();
     }

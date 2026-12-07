@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationDailyMetricsEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationDailyMetricsRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationDailyMetricsStorePort;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Observation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import java.time.LocalDate;
@@ -28,18 +29,24 @@ public class ConversationDailyMetricsStoreAdapter implements ConversationDailyMe
     @Transactional(propagation = Propagation.MANDATORY)
     public ConversationDailyMetrics replaceUnlessNewer(ConversationDailyMetrics snapshot) {
         var counts = snapshot.counts();
-        int changed = repository.replaceUnlessNewer(snapshot.metricDate(), snapshot.asOf(),
+        repository.replaceUnlessNewer(snapshot.metricDate(), snapshot.asOf(),
             counts.receivedCount(), counts.handoffRequestedCount(), counts.resolvedCount(), counts.closedCount(),
             counts.unconfirmedAiClosureCandidateCount());
-        if (changed == 1) {
-            return snapshot;
+
+        // The upsert holds the daily row lock until commit. Persist JSON through the managed entity in the same transaction.
+        var stored = repository.findById(snapshot.metricDate()).orElseThrow();
+        var observation = snapshot.aiUsageObservation();
+        if (observation != null && stored.getAsOf().equals(snapshot.asOf()) && stored.getAiUsageCapturedAt() == null) {
+            stored.captureAiUsage(observation);
         }
-        return toDomain(repository.findById(snapshot.metricDate()).orElseThrow());
+        return toDomain(stored);
     }
 
     private static ConversationDailyMetrics toDomain(ConversationDailyMetricsEntity stored) {
+        Observation observation = stored.getAiUsageCapturedAt() == null ? null
+            : new Observation(stored.getAiUsageCapturedAt(), stored.getAiUsageGroups());
         return new ConversationDailyMetrics(stored.getMetricDate(), stored.getAsOf(),
             new ConversationMetricsCounts(stored.getReceivedCount(), stored.getHandoffRequestedCount(),
-                stored.getResolvedCount(), stored.getClosedCount(), stored.getUnconfirmedAiClosureCandidateCount()));
+                stored.getResolvedCount(), stored.getClosedCount(), stored.getUnconfirmedAiClosureCandidateCount()), observation);
     }
 }

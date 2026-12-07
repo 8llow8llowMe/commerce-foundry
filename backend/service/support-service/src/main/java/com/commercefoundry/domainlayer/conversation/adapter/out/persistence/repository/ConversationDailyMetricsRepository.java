@@ -26,9 +26,11 @@ public interface ConversationDailyMetricsRepository extends Repository<Conversat
             handoffRequestedCount = excluded.handoffRequestedCount,
             resolvedCount = excluded.resolvedCount,
             closedCount = excluded.closedCount,
-            unconfirmedAiClosureCandidateCount = excluded.unconfirmedAiClosureCandidateCount
+            unconfirmedAiClosureCandidateCount = excluded.unconfirmedAiClosureCandidateCount,
+            aiUsageCapturedAt = case when asOf = excluded.asOf then aiUsageCapturedAt else null end,
+            aiUsageGroups = case when asOf = excluded.asOf then aiUsageGroups else null end
         where asOf <= excluded.asOf
         """)
-    int replaceUnlessNewer(LocalDate date, Instant asOf, long receivedCount, long handoffRequestedCount,
-                           long resolvedCount, long closedCount, long candidateCount);
+    void replaceUnlessNewer(LocalDate date, Instant asOf, long receivedCount, long handoffRequestedCount,
+                            long resolvedCount, long closedCount, long candidateCount);
 }

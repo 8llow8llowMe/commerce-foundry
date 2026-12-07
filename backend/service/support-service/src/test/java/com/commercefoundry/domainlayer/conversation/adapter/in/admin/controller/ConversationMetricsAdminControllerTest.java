@@ -5,6 +5,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
@@ -19,6 +20,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -122,6 +124,43 @@ class ConversationMetricsAdminControllerTest {
         verify(ledger).read(new Query(days));
         verify(store).findByDateRange(FROM, TO);
         verifyNoInteractions(sourceMetrics);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void replaysCapturedDaysEvenIfTheUncapturedDayCannotReadTheLedger(boolean ledgerAvailable) {
+        var storedAt = Instant.parse("2026-12-04T09:00:00.123456Z");
+        var counts = new ConversationMetricsCounts(0, 0, 0, 0, 0);
+        var group = new ConversationAiUsage.Group("support-faq", null, "stored-model", "USD", null, 0L, null, null, null);
+        given(store.findByDateRange(FROM, TO)).willReturn(List.of(
+            new ConversationDailyMetrics(FROM, EARLIER_CUTOFF, counts, new ConversationAiUsage.Observation(storedAt, List.of(group))),
+            new ConversationDailyMetrics(FROM.plusDays(1), EARLIER_CUTOFF, counts, new ConversationAiUsage.Observation(storedAt, List.of())),
+            new ConversationDailyMetrics(FROM.plusDays(2), LATER_CUTOFF, counts)
+        ));
+        var legacy = new Day(FROM.plusDays(2), LATER_CUTOFF);
+        var query = new Query(List.of(legacy));
+        if (ledgerAvailable) {
+            given(ledger.read(query)).willReturn(Response.success(new Batch("Asia/Seoul", List.of(legacy), List.of())));
+        } else {
+            given(ledger.read(query)).willThrow(mock(FeignException.class));
+        }
+
+        var result = get(bearer(MemberRole.STAFF), FROM.toString(), TO.toString(), "DAY");
+
+        assertThat(result).hasStatusOk();
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataBody.days[0].aiUsage").asMap()
+            .containsEntry("status", "OBSERVED").containsEntry("capturedAt", storedAt.toString());
+        body.extractingPath("$.dataBody.days[0].aiUsage.groups[0]").asMap()
+            .containsEntry("settledCostMicros", 0).containsEntry("provider", null);
+        body.extractingPath("$.dataBody.days[1].aiUsage").asMap()
+            .containsEntry("status", "UNOBSERVED").containsEntry("capturedAt", storedAt.toString());
+        body.extractingPath("$.dataBody.days[2].aiUsage").asMap()
+            .containsEntry("status", ledgerAvailable ? "UNOBSERVED" : "UNAVAILABLE").containsEntry("capturedAt", null);
+        body.extractingPath("$.dataBody.days[3].aiUsage").asMap()
+            .containsEntry("status", "NOT_AGGREGATED").containsEntry("capturedAt", null);
+        verify(ledger).read(query);
+        verifyNoMoreInteractions(ledger);
     }
 
     @ParameterizedTest

@@ -326,6 +326,8 @@
 
     create table support.support_cs_daily_metrics (
         metric_date date not null,
+        ai_usage_captured_at timestamp(6) with time zone,
+        ai_usage_groups jsonb,
         as_of timestamp(6) with time zone not null,
         closed_count bigint not null,
         handoff_requested_count bigint not null,
@@ -333,7 +335,8 @@
         resolved_count bigint not null,
         unconfirmed_ai_closure_candidate_count bigint not null,
         primary key (metric_date),
-        constraint ck_support_cs_daily_metrics_counts check (received_count >= 0 and handoff_requested_count between 0 and received_count and resolved_count >= 0 and closed_count >= 0 and unconfirmed_ai_closure_candidate_count between 0 and resolved_count)
+        constraint ck_support_cs_daily_metrics_counts check (received_count >= 0 and handoff_requested_count between 0 and received_count and resolved_count >= 0 and closed_count >= 0 and unconfirmed_ai_closure_candidate_count between 0 and resolved_count),
+        constraint ck_support_cs_daily_metrics_ai_usage_observation check ((ai_usage_captured_at is null) = (ai_usage_groups is null))
     );
 
     comment on table support.support_cs_daily_metrics is
@@ -341,6 +344,12 @@
 
     comment on column support.support_cs_daily_metrics.metric_date is
         '일별 집계 기준일 (Asia/Seoul)';
+
+    comment on column support.support_cs_daily_metrics.ai_usage_captured_at is
+        '같은 집계 컷오프로 보존된 AI 사용량 원장을 실제 확인한 UTC 시각';
+
+    comment on column support.support_cs_daily_metrics.ai_usage_groups is
+        '확인한 기능 공급자 모델 통화별 AI 토큰과 비용 그룹, 빈 배열은 미관측';
 
     comment on column support.support_cs_daily_metrics.as_of is
         '제외 경계인 관측 기준 시각 (UTC, 마이크로초)';

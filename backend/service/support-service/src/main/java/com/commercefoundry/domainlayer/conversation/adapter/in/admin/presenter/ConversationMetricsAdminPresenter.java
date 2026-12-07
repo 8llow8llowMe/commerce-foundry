@@ -29,7 +29,7 @@ public class ConversationMetricsAdminPresenter {
     private Day toDay(LocalDate date, ConversationDailyMetrics snapshot, ConversationAiUsage aiUsage) {
         if (snapshot == null) {
             return new Day(date, null, null, null, null, null, null, null, null, null, null, null, null,
-                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null));
+                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null));
         }
 
         var counts = snapshot.counts();
@@ -40,7 +40,7 @@ public class ConversationMetricsAdminPresenter {
 
     private AiUsage toAiUsage(ConversationAiUsage usage) {
         var groups = usage.groups() == null ? null : usage.groups().stream().map(this::toCostGroup).toList();
-        return new AiUsage(AiUsage.Status.valueOf(usage.status().name()), groups);
+        return new AiUsage(AiUsage.Status.valueOf(usage.status().name()), groups, usage.capturedAt());
     }
 
     private CostGroup toCostGroup(ConversationAiUsage.Group group) {
