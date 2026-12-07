@@ -155,17 +155,148 @@ async function withPage(t, browser, denyOrigin, origin, path, exercise) {
   }
 }
 
-async function saveAndRereadDraft(page, context, origin) {
+async function openSyntheticEditor(page, context, origin) {
   await context.addCookies([
     { name: 'cf_admin_at', value: 'synthetic-grid-draft-test', url: origin, httpOnly: true },
   ]);
   assert.equal((await page.goto(origin + ADMIN_PATH))?.status(), 200);
   assert.equal(page.url(), origin + ADMIN_PATH);
+  await page.getByText('초안 버전 1', { exact: true }).waitFor();
+}
+
+async function tabTo(page, target, key = 'Tab') {
+  const focused = target.and(page.locator(':focus'));
+  for (let step = 0; step < 30 && !(await focused.count()); step += 1) {
+    await page.keyboard.press(key);
+  }
+  assert.equal(await focused.count(), 1);
+}
+
+async function assertKeyboardEditing(page, context, origin) {
+  await openSyntheticEditor(page, context, origin);
+  const text = (value) => page.getByText(value, { exact: true });
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const shownDocument = async () =>
+    JSON.parse(await page.getByTestId('grid-preview-document-json').textContent());
+  const assertFocused = (locator) => locator.and(page.locator(':focus')).waitFor();
+  const status = (label) => text(label).waitFor({ state: 'attached' });
+  const add = button('블록 추가');
+  const textOption = button('텍스트 추가');
+  const intro = button('소개 문구 순서 바꾸기');
+  const save = button('초안 저장');
+  const initial = await shownDocument();
+
+  await tabTo(page, add);
+  await page.keyboard.press('Enter');
+  await assertFocused(textOption);
+  await page.keyboard.press('Tab');
+  await assertFocused(button('샘플 상품 추가'));
+  await page.keyboard.press('Escape');
+  await assertFocused(add);
+  assert.equal(await add.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await shownDocument(), initial);
+
+  await page.keyboard.press('Tab');
+  await assertFocused(intro);
+  await page.keyboard.press('Space');
+  await status('‘소개 문구’ 블록을 집었습니다.');
+  await page.keyboard.press('ArrowDown');
+  await status('‘소개 문구’ 블록을 2번째 위치로 이동 중입니다.');
+  await page.keyboard.press('Escape');
+  await status('‘소개 문구’ 블록 이동을 취소했습니다.');
+  await assertFocused(intro);
+  assert.deepEqual(await shownDocument(), initial);
+  assert.equal(await save.isDisabled(), true);
+  assert.deepEqual(
+    await page.evaluate(() => window.gridDraftExchanges.map(({ method }) => method)),
+    ['GET'],
+  );
+
+  await page.keyboard.press('Shift+Tab');
+  await assertFocused(add);
+  await page.keyboard.press('Enter');
+  const start = await intro.boundingBox();
+  const target = await button('샘플 상품 순서 바꾸기').boundingBox();
+  assert.ok(start && target);
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
+  await status('‘소개 문구’ 블록을 2번째 위치로 이동 중입니다.');
+  await page.keyboard.press('Shift+Tab');
+  await assertFocused(button('추가 취소'));
+  await page.keyboard.press('Escape');
+  await status('‘소개 문구’ 블록 이동을 취소했습니다.');
+  await page.mouse.up();
+  assert.deepEqual(await shownDocument(), initial);
+  assert.equal(await add.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Escape');
+  await assertFocused(add);
+
+  await page.keyboard.press('Space');
+  await assertFocused(textOption);
+  await page.keyboard.press('Enter');
+  const added = button('소개 문구 2 순서 바꾸기');
+  await assertFocused(added);
+  await status('‘소개 문구 2’ 블록을 5번째에 추가했습니다.');
+  const description = () =>
+    added.evaluate((element) =>
+      element
+        .getAttribute('aria-describedby')
+        .split(' ')
+        .map((id) => element.ownerDocument.getElementById(id)?.textContent.trim())
+        .join(' '),
+    );
+  assert.match(await description(), /Esc로 취소합니다/);
+  assert.match(await description(), /5번째 블록, 전체 5개/);
+  const appended = await shownDocument();
+  assert.deepEqual(appended.blocks.slice(0, -1), initial.blocks);
+  const newBlock = {
+    type: 'text',
+    desktopSpan: 12,
+    mobileSpan: 12,
+    runs: [{ text: '새 소개 문구', marks: [] }],
+  };
+  assert.deepEqual(appended.blocks.at(-1), newBlock);
+
+  await page.keyboard.press('Space');
+  await status('‘소개 문구 2’ 블록을 집었습니다.');
+  assert.equal(await add.getAttribute('aria-disabled'), 'true');
+  await page.keyboard.press('ArrowUp');
+  await status('‘소개 문구 2’ 블록을 4번째 위치로 이동 중입니다.');
+  await page.keyboard.press('Space');
+  await status('‘소개 문구 2’ 블록을 4번째로 옮겼습니다.');
+  await assertFocused(added);
+  assert.match(await description(), /4번째 블록, 전체 5개/);
+  const reordered = {
+    schemaVersion: 1,
+    blocks: [...initial.blocks.slice(0, 3), newBlock, initial.blocks[3]],
+  };
+  assert.deepEqual(await shownDocument(), reordered);
+
+  await tabTo(page, save, 'Shift+Tab');
+  await page.keyboard.press('Enter');
+  await text('초안 버전 2').waitFor();
+  await tabTo(page, button('최신 초안 조회'));
+  await page.keyboard.press('Enter');
+  await text('최신 초안을 확인했습니다.').waitFor();
+  await page.waitForFunction(() => window.gridDraftExchanges?.length === 3);
+  const [read, write, reread] = await page.evaluate(() => window.gridDraftExchanges);
+  assert.deepEqual([read.method, write.method, reread.method], ['GET', 'PUT', 'GET']);
+  assert.deepEqual(reread.responseBody.dataBody, write.responseBody.dataBody);
+  assert.deepEqual(await shownDocument(), reordered);
+  assert.deepEqual(JSON.parse(write.requestBody), {
+    expectedVersion: 1,
+    title: read.responseBody.dataBody.title,
+    documentJson: JSON.stringify(reordered),
+  });
+}
+
+async function saveAndRereadDraft(page, context, origin) {
+  await openSyntheticEditor(page, context, origin);
   const text = (value) => page.getByText(value, { exact: true });
   const button = (name) => page.getByRole('button', { name, exact: true });
   const select = (name) => page.getByRole('combobox', { name, exact: true });
 
-  await text('초안 버전 1').waitFor();
   await button('샘플 상품 위로').click();
   await select('샘플 상품 PC 칸 수').selectOption('7');
   await select('샘플 상품 모바일 칸 수').selectOption('5');
@@ -310,7 +441,7 @@ async function assertStorefrontGrid(page, origin) {
 }
 
 test(
-  'storefront grid renders the exact synthetic draft reread after admin save',
+  'admin edits with the keyboard and storefront renders the exact synthetic draft reread after save',
   { timeout: 240_000 },
   async (t) => {
     const scratch = await mkdtemp(join(tmpdir(), 'cf-grid-draft-renderer-'));
@@ -335,11 +466,14 @@ test(
         await installRoute(frontend, 'admin', ADMIN_PATH, {
           'GridDraftEditorPage.tsx': 'page.tsx',
         });
-        const documentJson = await withNext(t, frontend, 'admin', denyOrigin, (origin) =>
-          withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>
+        const documentJson = await withNext(t, frontend, 'admin', denyOrigin, async (origin) => {
+          await withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>
+            assertKeyboardEditing(page, context, origin),
+          );
+          return withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>
             saveAndRereadDraft(page, context, origin),
-          ),
-        );
+          );
+        });
         const storeRoute = await installRoute(frontend, 'storefront', STOREFRONT_PATH, {
           'GridDraftRendererLayout.tsx': 'layout.tsx',
           'GridDraftRendererPage.tsx': 'page.tsx',

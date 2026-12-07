@@ -8,7 +8,12 @@ import {
   GridPreviewPrototype,
 } from '@/app/grid-preview-prototype/GridPreviewPrototype';
 import { DRAFT_PATH } from '@/app/grid-preview-prototype/grid-preview-draft';
-import { sampleBlocks, toDocument } from '@/app/grid-preview-prototype/grid-preview-model';
+import {
+  sampleBlocks,
+  toDocument,
+  type Block,
+  type DocumentV1,
+} from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
 let host: HTMLDivElement;
@@ -101,6 +106,120 @@ it('개발 경로의 합성 조작은 전역 fetch를 사용하지 않고 이동
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
+function renderedDocument() {
+  return JSON.parse(
+    host.querySelector('[data-testid="grid-preview-document-json"]')?.textContent ?? '',
+  );
+}
+
+function withDraft(document: DocumentV1) {
+  const transport = createSyntheticDraftFetch();
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const response = await transport(input, init);
+    const envelope = await response.json();
+    return Response.json({
+      ...envelope,
+      dataBody: { ...envelope.dataBody, documentJson: JSON.stringify(document) },
+    });
+  });
+}
+
+it('빈 초안에 지원 유형을 추가하고 같은 유형의 기존 행을 보존한다', async () => {
+  const fetchImpl = withDraft({ schemaVersion: 1, blocks: [] });
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  expect(host.textContent).toContain('초안에 블록이 없습니다.');
+
+  await click('블록 추가');
+  expect(document.activeElement).toBe(button('텍스트 추가'));
+  await click('텍스트 추가');
+  const first = button('소개 문구 순서 바꾸기');
+  expect(document.activeElement).toBe(first);
+  expect(button('소개 문구 위로').disabled).toBe(true);
+  expect(button('소개 문구 아래로').disabled).toBe(true);
+
+  for (const [option, handle] of [
+    ['샘플 상품 추가', '샘플 상품 순서 바꾸기'],
+    ['샘플 룩 추가', '샘플 룩 순서 바꾸기'],
+    ['샘플 그룹 추가', '샘플 그룹 순서 바꾸기'],
+    ['텍스트 추가', '소개 문구 2 순서 바꾸기'],
+  ] as const) {
+    await click('블록 추가');
+    await click(option);
+    expect(document.activeElement).toBe(button(handle));
+  }
+
+  expect(button('소개 문구 순서 바꾸기')).toBe(first);
+  const newText = {
+    type: 'text',
+    desktopSpan: 12,
+    mobileSpan: 12,
+    runs: [{ text: '새 소개 문구', marks: [] }],
+  };
+  expect(renderedDocument()).toEqual({
+    schemaVersion: 1,
+    blocks: [
+      newText,
+      sampleBlocks[1]?.block,
+      sampleBlocks[2]?.block,
+      { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [newText] },
+      newText,
+    ],
+  });
+  expect(methods(fetchImpl)).toEqual(['GET']);
+  expect(button('초안 저장').disabled).toBe(false);
+});
+
+function nearByteLimit(): DocumentV1 {
+  const runs = Array.from({ length: 11 }, (_, index) => ({
+    text: (index === 10 ? 'a' : '가').repeat(2048),
+    marks: [],
+  }));
+  const draft: DocumentV1 = {
+    schemaVersion: 1,
+    blocks: [{ type: 'text', desktopSpan: 12, mobileSpan: 12, runs }],
+  };
+  const encoder = new TextEncoder();
+  runs.push({ text: 'a', marks: [] });
+  const remaining = 65_536 - encoder.encode(JSON.stringify(draft)).length;
+  runs[runs.length - 1] = { text: 'a'.repeat(remaining + 1), marks: [] };
+  expect(encoder.encode(JSON.stringify(draft))).toHaveLength(65_536);
+  return draft;
+}
+
+it.each([
+  [
+    '중첩 포함 60개',
+    () => {
+      const children = Array.from({ length: 59 }, (): Block => ({
+        type: 'look',
+        desktopSpan: 6,
+        mobileSpan: 12,
+        lookId: '1',
+      }));
+      return {
+        schemaVersion: 1,
+        blocks: [{ type: 'group', desktopSpan: 12, mobileSpan: 12, children }],
+      } satisfies DocumentV1;
+    },
+  ],
+  ['UTF-8 64 KiB', nearByteLimit],
+])('%s 한도에서는 추가를 거절하고 기존 문서를 유지한다', async (_, initial) => {
+  const draft = initial();
+  const fetchImpl = withDraft(draft);
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  expect(renderedDocument()).toEqual(draft);
+  await click('블록 추가');
+  await click('텍스트 추가');
+
+  expect(host.textContent).toContain('초안의 블록 수 또는 문서 크기 제한에 도달했습니다.');
+  expect(document.activeElement).toBe(button('텍스트 추가'));
+  expect(renderedDocument()).toEqual(draft);
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(methods(fetchImpl)).toEqual(['GET']);
+  await click('추가 취소');
+  expect(document.activeElement).toBe(button('블록 추가'));
+});
+
 it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 명시적으로 다시 조회한다', async () => {
   const transport = createSyntheticDraftFetch();
   const pendingRead = deferRequest();
@@ -134,6 +253,7 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
   expect(button('초안 저장').disabled).toBe(true);
   expect(spanControl().disabled).toBe(true);
+  expect(button('블록 추가').getAttribute('aria-disabled')).toBe('true');
 
   const [path, write] = fetchImpl.mock.calls[1] ?? [];
   const original = toDocument(sampleBlocks);

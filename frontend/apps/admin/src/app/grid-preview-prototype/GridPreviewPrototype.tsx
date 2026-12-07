@@ -17,11 +17,15 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
+import { decodeDocument } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
+  createTopLevelBlock,
   reorderBlocks,
   toDocument,
   updateBlockSpan,
+  type Block,
   type EditorBlock,
   type SpanField,
 } from '@/app/grid-preview-prototype/grid-preview-model';
@@ -37,7 +41,7 @@ const PRESETS = [
 ];
 
 const DRAG_INSTRUCTIONS =
-  '손잡이를 끌어 순서를 바꿀 수 있습니다. 키보드로는 스페이스바로 집고 위·아래 방향키로 이동한 뒤 스페이스바로 놓습니다. Esc를 누르면 취소합니다. 위로·아래로 버튼으로도 이동할 수 있습니다.';
+  '손잡이를 끌어 순서를 바꿀 수 있습니다. 키보드로는 스페이스바나 Enter로 집고 위·아래 방향키로 이동한 뒤 스페이스바나 Enter로 놓습니다. 이동 중 Tab으로도 놓을 수 있으며 Esc로 취소합니다. 위로·아래로 버튼으로도 이동할 수 있습니다.';
 
 const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
 
@@ -106,6 +110,19 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         : `‘${nameOf(active.id)}’ 블록의 순서를 유지했습니다.`,
     onDragCancel: ({ active }) => `‘${nameOf(active.id)}’ 블록 이동을 취소했습니다.`,
   };
+
+  function addBlock(type: Block['type']) {
+    if (editLocked || isDragging) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+    const item = createTopLevelBlock(items, type);
+    const next = [...items, item];
+    if (!decodeDocument(JSON.stringify(toDocument(next)))) {
+      return '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
+    }
+    pendingFocus.current = { key: item.key, control: 'handle' };
+    editItems(() => next);
+    setAnnouncement(`‘${item.label}’ 블록을 ${next.length}번째에 추가했습니다.`);
+    return null;
+  }
 
   function move(from: number, to: number, control: MoveControl) {
     if (editLocked) return;
@@ -184,6 +201,7 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         ) : (
           <p className="text-sm text-muted-fg">초안에 블록이 없습니다.</p>
         )}
+        <AddBlockControls editLocked={editLocked} isDragging={isDragging} onAdd={addBlock} />
         <DndContext
           id={dndId}
           sensors={sensors}
@@ -217,8 +235,8 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
                 <SortableBlockRow
                   key={item.key}
                   item={item}
-                  first={index === 0}
-                  last={index === items.length - 1}
+                  position={index + 1}
+                  total={items.length}
                   disabled={editLocked}
                   onMove={(direction) =>
                     move(index, index + (direction === 'up' ? -1 : 1), direction)

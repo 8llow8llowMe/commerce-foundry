@@ -86,15 +86,35 @@ const BLOCK_NAMES = {
   group: { key: 'group', label: '샘플 그룹' },
 };
 
+const NEW_TEXT: Block = {
+  type: 'text',
+  desktopSpan: 12,
+  mobileSpan: 12,
+  runs: [{ text: '새 소개 문구', marks: [] }],
+};
+
+const NEW_BLOCKS = {
+  text: NEW_TEXT,
+  product: { type: 'product', desktopSpan: 6, mobileSpan: 12, productId },
+  look: { type: 'look', desktopSpan: 6, mobileSpan: 12, lookId },
+  group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
+} satisfies Record<Block['type'], Block>;
+
+function toEditorBlock(block: Block, count: number): EditorBlock {
+  const { key, label } = BLOCK_NAMES[block.type];
+  return count === 1
+    ? { key, label, block }
+    : { key: `${key}-${count}`, label: `${label} ${count}`, block };
+}
+
 export function toEditorBlocks({ blocks }: DocumentV1): EditorBlock[] {
   const counts = { text: 0, product: 0, look: 0, group: 0 };
-  return blocks.map((block) => {
-    const { key, label } = BLOCK_NAMES[block.type];
-    const count = ++counts[block.type];
-    return count === 1
-      ? { key, label, block }
-      : { key: `${key}-${count}`, label: `${label} ${count}`, block };
-  });
+  return blocks.map((block) => toEditorBlock(block, ++counts[block.type]));
+}
+
+export function createTopLevelBlock(items: EditorBlock[], type: Block['type']): EditorBlock {
+  const count = items.filter(({ block }) => block.type === type).length;
+  return toEditorBlock(NEW_BLOCKS[type], count + 1);
 }
 
 export function reorderBlocks(items: EditorBlock[], from: number, to: number): EditorBlock[] {
