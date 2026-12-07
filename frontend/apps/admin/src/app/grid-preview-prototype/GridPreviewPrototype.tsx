@@ -20,12 +20,16 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import { GridDraftHistory } from '@/app/grid-preview-prototype/GridDraftHistory';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
-import { decodeDocument } from '@/app/grid-preview-prototype/grid-preview-draft';
+import {
+  fitsDraftAddLimits,
+  textRunProblem,
+} from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   createTopLevelBlock,
   reorderBlocks,
   toDocument,
   updateBlockSpan,
+  updateTextRun,
   type Block,
   type EditorBlock,
   type SpanField,
@@ -116,7 +120,7 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
     if (editLocked || isDragging) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
     const item = createTopLevelBlock(items, type);
     const next = [...items, item];
-    if (!decodeDocument(JSON.stringify(toDocument(next)))) {
+    if (!fitsDraftAddLimits(toDocument(next))) {
       return '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
     }
     pendingFocus.current = { key: item.key, control: 'handle' };
@@ -141,6 +145,11 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
 
   function changeSpan(key: string, field: SpanField, span: number) {
     editItems((current) => updateBlockSpan(current, key, field, span));
+  }
+
+  function changeText(key: string, index: number, text: string) {
+    if (isDragging) return;
+    editItems((current) => updateTextRun(current, key, index, text));
   }
 
   return (
@@ -251,6 +260,17 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         <p role="status" className="sr-only">
           {announcement}
         </p>
+        {items.map(({ key, label, block }) =>
+          block.type === 'text' ? (
+            <TextRunFields
+              key={key}
+              label={label}
+              runs={block.runs}
+              readOnly={editLocked || isDragging}
+              onTextChange={(index, text) => changeText(key, index, text)}
+            />
+          ) : null,
+        )}
       </section>
 
       <section className="min-w-0 space-y-3" hidden={view.kind === 'unopened'}>
@@ -294,5 +314,52 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         </details>
       </div>
     </main>
+  );
+}
+
+function TextRunFields({
+  label,
+  runs,
+  readOnly,
+  onTextChange,
+}: {
+  label: string;
+  runs: Extract<Block, { type: 'text' }>['runs'];
+  readOnly: boolean;
+  onTextChange: (index: number, text: string) => void;
+}) {
+  const idPrefix = useId();
+  return (
+    <fieldset aria-label={`${label} 편집`} className="grid min-w-0 gap-2 bg-muted p-3">
+      {runs.map(({ text }, index) => {
+        const id = `${idPrefix}-text-${index}`;
+        const error = textRunProblem(text);
+        return (
+          <div key={id} className="grid min-w-0 gap-1">
+            <label htmlFor={id} className="text-sm font-medium">
+              {label} 텍스트 {index + 1}
+            </label>
+            <textarea
+              id={id}
+              rows={2}
+              value={text}
+              readOnly={readOnly}
+              aria-invalid={!!error || undefined}
+              aria-describedby={error ? `${id}-error` : undefined}
+              className={cx(
+                'w-full resize-y border bg-bg px-2 py-1 text-sm',
+                error ? 'border-danger' : 'border-border',
+              )}
+              onChange={(event) => onTextChange(index, event.currentTarget.value)}
+            />
+            {error && (
+              <p id={`${id}-error`} className="text-sm text-danger">
+                {error}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </fieldset>
   );
 }

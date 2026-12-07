@@ -62,6 +62,25 @@ async function changeSpan(value: string, label?: string) {
   });
 }
 
+function textField(label = '소개 문구 텍스트 1') {
+  const result = [...host.querySelectorAll('textarea')].find(
+    (field) => field.labels?.[0]?.textContent?.trim() === label,
+  );
+  if (!result) throw new Error('입력이 없습니다. ' + label);
+  return result;
+}
+
+async function changeText(value: string, label?: string) {
+  const field = textField(label);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      field,
+      value,
+    );
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 async function click(label: string) {
   await act(async () => button(label).click());
 }
@@ -224,6 +243,63 @@ it.each([
   expect(document.activeElement).toBe(button('블록 추가'));
 });
 
+it.each([
+  ['', '텍스트를 입력'],
+  ['😀'.repeat(1024) + 'a', '2,048개 이하'],
+  ['<문구>', '꺾쇠'],
+  ['두\n줄', '제어·서식 문자'],
+  ['문\u200D구', '제어·서식 문자'],
+  ['문\uD800구', '서로게이트'],
+])('텍스트 입력 오류(%#)를 표시하고 입력 및 기존 서식을 보존한다', async (value, message) => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+
+  await changeText(value);
+  const field = textField();
+  expect(field.value).toBe(value);
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  const errorId = field.getAttribute('aria-describedby') ?? '';
+  expect(document.getElementById(errorId)?.textContent).toContain(message);
+  expect(renderedDocument().blocks[0].runs[0]).toEqual({ text: value, marks: ['bold'] });
+  expect(button('초안 저장').disabled).toBe(true);
+  await click('초안 저장');
+  expect(methods(fetchImpl)).toEqual(['GET']);
+
+  await changeText('😀'.repeat(1024));
+  expect(textField()).toBe(field);
+  expect(field.hasAttribute('aria-invalid')).toBe(false);
+  expect(document.getElementById(errorId)).toBeNull();
+  expect(button('초안 저장').disabled).toBe(false);
+});
+
+it('잘못된 문구가 있어도 한도 안에서 블록을 추가하고 재조회 후 입력을 유지한다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  expect(host.querySelectorAll('textarea')).toHaveLength(2);
+  await changeText('<문구>');
+  await click('블록 추가');
+  await click('텍스트 추가');
+  expect(document.activeElement).toBe(button('소개 문구 2 순서 바꾸기'));
+  expect(textField('소개 문구 2 텍스트 1').value).toBe('새 소개 문구');
+
+  await click('최신 초안 조회');
+  expect(textField().value).toBe('<문구>');
+  expect(textField().getAttribute('aria-invalid')).toBe('true');
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET']);
+});
+
+it('유효한 문구 편집으로 UTF-8 문서 상한을 넘으면 저장을 막는다', async () => {
+  const fetchImpl = withDraft(nearByteLimit());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await changeText('가' + 'a'.repeat(2047), '소개 문구 텍스트 11');
+
+  expect(textField('소개 문구 텍스트 11').hasAttribute('aria-invalid')).toBe(false);
+  expect(host.textContent).toContain('초안 문서는 UTF-8 기준 64 KiB 이하여야 합니다.');
+  await click('초안 저장');
+  expect(methods(fetchImpl)).toEqual(['GET']);
+});
+
 it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 명시적으로 다시 조회한다', async () => {
   const transport = createSyntheticDraftFetch();
   const pendingRead = deferRequest();
@@ -246,6 +322,16 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   expect(button('초안 저장').disabled).toBe(true);
 
   const existingProductSpan = spanControl();
+  const existingTextField = textField();
+  const introText = '  새 기획전 e\u0301 😀  ';
+  const detailText = '   ';
+  await changeText(introText);
+  await changeText(detailText, '소개 문구 텍스트 2');
+  const introPreview = host.querySelector(
+    '[data-testid="grid-preview-grid"] [data-block-key="intro"]',
+  );
+  expect(introPreview?.querySelector('strong')?.textContent).toBe(introText);
+  expect(introPreview?.textContent).toBe(introText + detailText);
   await click('샘플 상품 아래로');
   await changeSpan('5');
   await changeSpan('3', '샘플 상품 모바일 칸 수');
@@ -257,6 +343,7 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
   expect(button('초안 저장').disabled).toBe(true);
   expect(spanControl().disabled).toBe(true);
+  expect(existingTextField.readOnly).toBe(true);
   expect(button('블록 추가').getAttribute('aria-disabled')).toBe('true');
 
   const [path, write] = fetchImpl.mock.calls[1] ?? [];
@@ -264,7 +351,15 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   const doc = {
     schemaVersion: 1,
     blocks: [
-      original.blocks[0],
+      {
+        type: 'text',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        runs: [
+          { text: introText, marks: ['bold'] },
+          { text: detailText, marks: [] },
+        ],
+      },
       original.blocks[2],
       { type: 'product', desktopSpan: 5, mobileSpan: 3, productId: '9007199254740993' },
       original.blocks[3],
@@ -291,6 +386,10 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   expect(host.textContent).toContain('최신 초안을 확인했습니다.');
   expect(spanControl()).toBe(existingProductSpan);
   expect(spanControl().value).toBe('5');
+  expect(textField()).toBe(existingTextField);
+  expect(textField().value).toBe(introText);
+  expect(textField('소개 문구 텍스트 2').value).toBe(detailText);
+  expect(textField().readOnly).toBe(false);
   expect(
     JSON.parse(host.querySelector('[data-testid="grid-preview-document-json"]')?.textContent ?? ''),
   ).toEqual(doc);
@@ -303,6 +402,7 @@ it('정확한 버전 충돌에서 최신 초안을 한 번 조회하고 적용 �
   const transport = createSyntheticDraftFetch();
   const fetchImpl = vi.fn(transport);
   await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await changeText('  편집 중인 문구  ');
   await changeSpan('2');
   await apiFetch(
     DRAFT_PATH,
@@ -324,6 +424,8 @@ it('정확한 버전 충돌에서 최신 초안을 한 번 조회하고 적용 �
   expect(host.textContent).toContain('페이지 그리드 샘플');
   expect(spanControl().value).toBe('2');
   expect(spanControl().disabled).toBe(true);
+  expect(textField().value).toBe('  편집 중인 문구  ');
+  expect(textField().readOnly).toBe(true);
   await click('초안 저장');
   expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
 
@@ -332,6 +434,8 @@ it('정확한 버전 충돌에서 최신 초안을 한 번 조회하고 적용 �
   expect(host.textContent).toContain('다른 편집의 제목');
   expect(host.textContent).toContain('초안 버전 2');
   expect(spanControl().value).toBe('6');
+  expect(textField().value).toBe('봄 기획전');
+  expect(textField().readOnly).toBe(false);
   expect(button('초안 저장').disabled).toBe(true);
   await changeSpan('7');
   await click('초안 저장');

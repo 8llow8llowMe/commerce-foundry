@@ -222,16 +222,21 @@ async function assertKeyboardEditing(page, context, origin) {
   await page.mouse.down();
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
   await status('‘소개 문구’ 블록을 2번째 위치로 이동 중입니다.');
+  const introText = page.getByRole('textbox', { name: '소개 문구 텍스트 1', exact: true });
+  assert.equal(await introText.isEditable(), false);
   await page.keyboard.press('Shift+Tab');
   await assertFocused(button('추가 취소'));
   await page.keyboard.press('Escape');
   await status('‘소개 문구’ 블록 이동을 취소했습니다.');
   await page.mouse.up();
+  assert.equal(await introText.isEditable(), true);
   assert.deepEqual(await shownDocument(), initial);
   assert.equal(await add.getAttribute('aria-expanded'), 'true');
   await page.keyboard.press('Escape');
   await assertFocused(add);
 
+  // dnd-kit defers removing pointer-drag click suppression for 50 ms after cancellation.
+  await delay(50);
   await page.keyboard.press('Space');
   await assertFocused(textOption);
   await page.keyboard.press('Enter');
@@ -273,6 +278,31 @@ async function assertKeyboardEditing(page, context, origin) {
   };
   assert.deepEqual(await shownDocument(), reordered);
 
+  const field = page.getByRole('textbox', { name: '소개 문구 2 텍스트 1', exact: true });
+  await tabTo(page, field);
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText('<문구>');
+  assert.equal(await field.inputValue(), '<문구>');
+  assert.equal(await field.getAttribute('aria-invalid'), 'true');
+  assert.equal(await save.isDisabled(), true);
+
+  const editedText = '  키보드로 편집한 문구  ';
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText(editedText);
+  assert.equal(await field.getAttribute('aria-invalid'), null);
+  assert.equal(
+    await page.getByTestId('grid-preview-grid').locator('[data-block-key="intro-2"]').textContent(),
+    editedText,
+  );
+  const edited = {
+    ...reordered,
+    blocks: [
+      ...initial.blocks.slice(0, 3),
+      { ...newBlock, runs: [{ text: editedText, marks: [] }] },
+      initial.blocks[3],
+    ],
+  };
+
   await tabTo(page, save, 'Shift+Tab');
   await page.keyboard.press('Enter');
   await text('초안 버전 2').waitFor();
@@ -283,11 +313,12 @@ async function assertKeyboardEditing(page, context, origin) {
   const [read, write, reread] = await page.evaluate(() => window.gridDraftExchanges);
   assert.deepEqual([read.method, write.method, reread.method], ['GET', 'PUT', 'GET']);
   assert.deepEqual(reread.responseBody.dataBody, write.responseBody.dataBody);
-  assert.deepEqual(await shownDocument(), reordered);
+  assert.deepEqual(await shownDocument(), edited);
+  assert.equal(await field.inputValue(), editedText);
   assert.deepEqual(JSON.parse(write.requestBody), {
     expectedVersion: 1,
     title: read.responseBody.dataBody.title,
-    documentJson: JSON.stringify(reordered),
+    documentJson: JSON.stringify(edited),
   });
 
   await tabTo(page, button('버전 이력 조회'), 'Shift+Tab');
@@ -299,7 +330,7 @@ async function assertKeyboardEditing(page, context, origin) {
   await history.getByText('1번 버전 문서 · 페이지 그리드 샘플', { exact: true }).waitFor();
   await history.getByText('저장된 문서 원문', { exact: true }).click();
   assert.equal(await history.locator('pre').textContent(), read.responseBody.dataBody.documentJson);
-  assert.deepEqual(await shownDocument(), reordered);
+  assert.deepEqual(await shownDocument(), edited);
   await page.waitForFunction(() => window.gridDraftExchanges?.length === 5);
   const historyRequests = await page.evaluate(() => window.gridDraftExchanges.slice(3));
   assert.deepEqual(
