@@ -239,6 +239,14 @@ public class ProductAdminAuditProcessor {
         write(ProductAdminAuditAction.PAGE_DOCUMENT_SAVE, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
     }
 
+    public void pageDocumentPublished(long actorMemberId, long pageId, boolean succeeded) {
+        write(ProductAdminAuditAction.PAGE_DOCUMENT_PUBLISH, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
+    }
+
+    public void pageDocumentRestored(long actorMemberId, long pageId, boolean succeeded) {
+        write(ProductAdminAuditAction.PAGE_DOCUMENT_RESTORE, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
+    }
+
     private static void write(ProductAdminAuditAction action, long actorMemberId, String target, boolean succeeded) {
         AdminAuditLog.write(action.name(), actorMemberId, target, succeeded);
     }

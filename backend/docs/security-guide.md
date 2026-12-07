@@ -730,7 +730,7 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
 | `order-quote` | `POST /api/v1/orders/quotes` (주문서 미리보기) | 분당 60회 · 순간 20회 |
 | `order-write` | 그 밖의 `/api/v1/orders/**` 쓰기 (POST · PUT · PATCH · DELETE) | 분당 12회 · 순간 5회 |
 | `payment-write` | `/api/v1/payments/**` 쓰기 (POST · PUT · PATCH · DELETE), 아래 웹훅 제외 | 분당 6회 · 순간 3회 |
-| `admin-page-draft-write` | `POST /api/v1/admin/pages`, `PUT /api/v1/admin/pages/{pageId}` (#74) | 분당 12회 · 순간 5회 |
+| `admin-page-draft-write` | `POST /api/v1/admin/pages`, `PUT /api/v1/admin/pages/{pageId}`, 페이지 `POST …/publication`·`POST …/publications/{version}/restoration` (#74) | 분당 12회 · 순간 5회 |
 
 - **(필수) 정책은 fail-open 이 아니다** — `RateLimitPolicy.mandatory()` 가 참인 상담 두 정책과 방문 분석(`analytics-events`, #226)은 세지 못하면 하류로 보내지 않고 503 `GATEWAY_002` 다(§15).
   아래 fail-open 항목은 그 밖의 정책(장바구니 · 주문 · 결제 · 어드민 페이지 초안)에만 해당한다.
@@ -750,7 +750,7 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
   **토큰 없는 요청은 `gateway.client-ip.enabled` 를 켰을 때만 센다 — 기본은 꺼짐이다**(바로 아래 항목).
   키는 `request_rate_limiter.{<정책>.<정책>:member:<memberId>}` · `request_rate_limiter.{<정책>.<정책>:ip:<HMAC>}` 의 `.tokens` · `.timestamp`(Spring Cloud Gateway `RedisRateLimiter` 의 토큰 버킷 —
   프레임워크 키 `{<routeId>.<id>}` 의 routeId 자리에 정책 id 를 넘긴다, `coding-conventions.md` §9-7). 내부 Snowflake id 또는 IP 의 HMAC 만 들어가고 **이메일 · IP 원문 같은 개인정보는 넣지 않는다.** 요청 하나는 처음 맞는 정책 하나에만 걸린다.
-  조회(GET) · preflight는 세지 않는다. 어드민 경로에서는 페이지 초안의 생성·편집만 검증된 운영자 ID의 같은 버킷으로 센다.
+  조회(GET) · preflight는 세지 않는다. 어드민 경로에서는 페이지 초안 생성·편집과 게시·복원은 검증된 운영자 ID의 같은 버킷으로 센다.
   `gateway.rate-limit.admin-page-draft-write`로 한도를 조정하며, IP 계수 설정과 무관하다. 기능 권한은 product-service가 판정한다.
 - **비로그인 IP 계수는 `gateway.client-ip.enabled` 로 켜고, 기본은 꺼짐이다.** 끄면 토큰 없는 요청은 세지 않는다(IP 해석 · 해시도 하지 않는다 — #89 이전과 같다).
   - **꺼 둔 이유는 BFF 송신 주소를 신뢰 프록시로 등록하기 전에는 공용 버킷이 생기기 때문이다.** 브라우저는 게이트웨이를 직접 부르지 않고 Next BFF 를 거친다.

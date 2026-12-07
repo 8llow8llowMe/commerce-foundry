@@ -2,11 +2,14 @@ package com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentVersionEntity;
+import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PagePublicationEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentRepository;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentVersionRepository;
+import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PagePublicationRepository;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDocumentRepositoryPort;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
@@ -19,6 +22,8 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -26,6 +31,7 @@ import org.springframework.stereotype.Repository;
 public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort {
     private final PageDocumentRepository pages;
     private final PageDocumentVersionRepository versions;
+    private final PagePublicationRepository publications;
     private final EntityManager entityManager;
 
     @Override
@@ -78,6 +84,34 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
     public void insertVersion(PageVersion version) {
         entityManager.persist(PageDocumentVersionEntity.create(version));
         entityManager.flush();
+    }
+
+    @Override
+    public void insertPublication(PagePublication publication) {
+        entityManager.persist(PagePublicationEntity.create(publication));
+        entityManager.flush();
+    }
+
+    @Override
+    public Optional<PagePublication> findPublication(long pageId, int version) {
+        var key = new PagePublicationEntity.Key(pageId, version);
+        return Optional.ofNullable(entityManager.find(PagePublicationEntity.class, key))
+            .map(PagePublicationEntity::toDomain);
+    }
+
+    @Override
+    public Optional<PagePublication> findLatestPublication(long pageId) {
+        return publications.findFirstByPageIdOrderByVersionNumberDesc(pageId).map(PagePublicationEntity::toDomain);
+    }
+
+    @Override
+    public org.springframework.data.domain.Page<PagePublication> findPublications(long pageId, int latestVersion, Pageable pageable) {
+        if (pageable.getOffset() >= latestVersion) {
+            // 게시 건수는 문서 번호를 넘지 않는다. JPA의 정수 offset 한도를 넘는 요청에도 총계를 보존한다.
+            return new PageImpl<>(List.of(), pageable, publications.countByPageIdAndVersionNumberLessThanEqual(pageId, latestVersion));
+        }
+        return publications.findByPageIdAndVersionNumberLessThanEqualOrderByVersionNumberDesc(pageId, latestVersion, pageable)
+            .map(PagePublicationEntity::toDomain);
     }
 
     @Override

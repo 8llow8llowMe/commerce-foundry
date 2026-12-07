@@ -59,6 +59,9 @@ class GatewayRateLimitTest {
     private static final String ADMIN_PAGE = ADMIN_PAGES + "/1";
     private static final String PAGE_VERSIONS = ADMIN_PAGE + "/versions";
     private static final String PAGE_VERSION = PAGE_VERSIONS + "/2";
+    private static final String PAGE_PUBLICATION = ADMIN_PAGE + "/publication";
+    private static final String PAGE_PUBLICATIONS = ADMIN_PAGE + "/publications";
+    private static final String PAGE_RESTORATION = PAGE_PUBLICATIONS + "/2/restoration";
     private static final Queue<String> UPSTREAM_PATHS = new ConcurrentLinkedQueue<>();
     private static final HttpServer UPSTREAM = startUpstream();
 
@@ -296,8 +299,12 @@ class GatewayRateLimitTest {
 
 
     @ParameterizedTest
-    @CsvSource({"POST, " + ADMIN_PAGES, "GET, " + ADMIN_PAGE, "PUT, " + ADMIN_PAGE, "GET, " + PAGE_VERSIONS, "GET, " + PAGE_VERSION})
-    @DisplayName("페이지 초안과 버전 이력은 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
+    @CsvSource({
+        "POST, " + ADMIN_PAGES, "GET, " + ADMIN_PAGE, "PUT, " + ADMIN_PAGE,
+        "GET, " + PAGE_VERSIONS, "GET, " + PAGE_VERSION, "GET, " + PAGE_PUBLICATIONS,
+        "POST, " + PAGE_PUBLICATION, "POST, " + PAGE_RESTORATION
+    })
+    @DisplayName("페이지 초안·이력·게시·복원은 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
     void adminPageDraftsRejectAnonymousAndCustomer(String method, String path) {
         adminPageRequest(HttpMethod.valueOf(method), path, null, "{}")
             .expectStatus().isUnauthorized()
@@ -311,24 +318,26 @@ class GatewayRateLimitTest {
     }
 
     @Test
-    @DisplayName("관리자의 생성·편집은 같은 운영자 버킷을 쓰고 소유자의 단건 조회는 세지 않는다")
+    @DisplayName("관리자의 생성·편집·게시·복원은 같은 운영자 버킷을 쓰고 조회는 세지 않는다")
     void adminPageDraftWritesShareOperatorBucket() {
         String admin = operatorToken(MemberRole.ADMIN);
         adminPageRequest(HttpMethod.POST, ADMIN_PAGES, admin, "{}").expectStatus().isOk();
         adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.POST, PAGE_PUBLICATION, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.POST, PAGE_RESTORATION, admin, "{}").expectStatus().isOk();
         long otherOperatorId = TestTokens.MEMBER_ID + 1;
         String otherOperator = TestTokens.issuer(Instant.now()).issueAccessToken(otherOperatorId, MemberRole.OWNER).tokenValue();
         adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, otherOperator, "{}").expectStatus().isOk();
         rateLimiter.deny = true;
         adminPageRequest(HttpMethod.GET, ADMIN_PAGE, operatorToken(MemberRole.OWNER), "{}").expectStatus().isOk();
 
-        assertThat(UPSTREAM_PATHS).containsExactly(ADMIN_PAGES, ADMIN_PAGE, ADMIN_PAGE, ADMIN_PAGE);
+        assertThat(UPSTREAM_PATHS).containsExactly(ADMIN_PAGES, ADMIN_PAGE, PAGE_PUBLICATION, PAGE_RESTORATION, ADMIN_PAGE, ADMIN_PAGE);
         String bucket = "ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID;
-        assertThat(rateLimiter.calls).containsExactly(bucket, bucket, "ADMIN_PAGE_DRAFT_WRITE:member:" + otherOperatorId);
+        assertThat(rateLimiter.calls).containsExactly(bucket, bucket, bucket, bucket, "ADMIN_PAGE_DRAFT_WRITE:member:" + otherOperatorId);
     }
 
     @ParameterizedTest
-    @CsvSource({"POST, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGE})
+    @CsvSource({"POST, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGE, "POST, " + PAGE_PUBLICATION, "POST, " + PAGE_RESTORATION})
     @DisplayName("페이지 초안 쓰기 한도 초과는 429와 Retry-After를 반환하고 하류에 닿지 않는다")
     void adminPageDraftWriteLimitStopsUpstream(String method, String path) {
         rateLimiter.deniedPolicy = RateLimitPolicy.ADMIN_PAGE_DRAFT_WRITE;
@@ -350,7 +359,9 @@ class GatewayRateLimitTest {
         adminPageRequest(HttpMethod.GET, PAGE_VERSIONS, token, "{}").expectStatus().isOk();
         adminPageRequest(HttpMethod.GET, PAGE_VERSION, token, "{}").expectStatus().isOk();
 
-        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_VERSIONS, PAGE_VERSION);
+        adminPageRequest(HttpMethod.GET, PAGE_PUBLICATIONS, token, "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_VERSIONS, PAGE_VERSION, PAGE_PUBLICATIONS);
         assertThat(rateLimiter.calls).isEmpty();
     }
 
@@ -369,7 +380,8 @@ class GatewayRateLimitTest {
     @CsvSource({
         "GET, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGES, "POST, " + ADMIN_PAGE,
         "PATCH, " + ADMIN_PAGE, "DELETE, " + ADMIN_PAGE, "POST, " + ADMIN_PAGES + "/",
-        "PUT, " + ADMIN_PAGE + "/", "POST, " + ADMIN_PAGE + "/publication", "PUT, " + ADMIN_PAGE + "/restoration",
+        "PUT, " + ADMIN_PAGE + "/", "GET, " + PAGE_PUBLICATION, "PUT, " + PAGE_PUBLICATION,
+        "PUT, " + ADMIN_PAGE + "/restoration", "POST, " + PAGE_PUBLICATIONS, "GET, " + PAGE_RESTORATION,
         "POST, " + PAGE_VERSIONS, "PUT, " + PAGE_VERSION, "DELETE, " + PAGE_VERSION,
         "GET, " + PAGE_VERSION + "/restoration", "GET, /api/v1/pages/1"
     })
@@ -384,7 +396,7 @@ class GatewayRateLimitTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"POST, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGE})
+    @CsvSource({"POST, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGE, "POST, " + PAGE_PUBLICATION, "POST, " + PAGE_RESTORATION})
     @DisplayName("초안 쓰기는 기존 2MB 요청 본문 상한을 적용한다")
     void adminPageDraftWritesUseExistingRequestBodyLimit(String method, String path) {
         String admin = operatorToken(MemberRole.ADMIN);

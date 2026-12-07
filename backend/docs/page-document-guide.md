@@ -1,7 +1,7 @@
 # 페이지 빌더 문서 기반 (#74)
 
 product-service의 `pagedocument`가 페이지 slug와 불변 문서 버전을 소유한다. 메인 전시(#63)는 기존 섹션을 사용한다.
-페이지 문서는 관리자 초안 조회·생성·저장과 버전 이력 조회로 다룬다. 게시 상태·시각, 고객 API, 게시·복원은 후속이다.
+페이지 문서는 관리자 초안과 불변 문서 버전, 별도의 게시 이력으로 다룬다. 고객 API와 공개 렌더링은 후속이다.
 운영 피드백 후 빌더(#75)와 공개 경로·블록 추가를 함께 결정한다.
 
 ## 관리자 초안 API
@@ -14,7 +14,7 @@ Gateway는 아래 메서드·경로 조합을 product-service에 전달한다. �
 | `GET /api/v1/admin/pages/{pageId}` | 양수 페이지 ID | 200, 최신 초안 버전 | `CATALOG_READ`와 `CATALOG_MANAGE` |
 | `PUT /api/v1/admin/pages/{pageId}` | `expectedVersion`, `title`, `documentJson` | 200, 새 버전 | `CATALOG_MANAGE` |
 
-- 생성·편집은 운영자별 `admin-page-draft-write` 버킷을 공유한다. 기본 분당 12회·순간 5회이며, 초과 시 429 `GATEWAY_006`과 `Retry-After`를 받는다. 조회는 세지 않는다.
+- 생성·편집·게시·복원은 운영자별 `admin-page-draft-write` 버킷을 공유한다. 기본 분당 12회·순간 5회이며, 초과 시 429 `GATEWAY_006`과 `Retry-After`를 받는다. 조회는 세지 않는다.
 - Gateway의 기본 2MB 상한은 인코딩된 요청 본문 전체에 적용된다. 초과 시 413 `GATEWAY_007`이며, product-service는 별도로 `documentJson` 원문의 65,536바이트 상한을 검증한다.
 - 공통 `Response` 봉투의 `dataBody`에 문자열 `pageId`·`authoredBy`, 고정 `slug`, `version`, `title`, `schemaVersion`, `documentJson`, UTC `createdAt`을 담는다. 성공 응답은 `no-store`다.
 - `documentJson`은 JSON 문서가 들어 있는 문자열이다. 원문을 그대로 검증해 UTF-8 바이트 수와 중복 키를 판정한다. `expectedVersion`은 직전 조회나 저장 응답의 양의 정수 `version`이다.
@@ -38,6 +38,30 @@ Gateway는 아래 메서드·경로 조합을 product-service에 전달한다. �
 - 두 응답은 `no-store`다. 조회는 버전을 생성하거나 쓰기 감사(`PAGE_DOCUMENT_CREATE`·`PAGE_DOCUMENT_SAVE`)를 남기지 않는다.
   권한이 없는 운영자의 403은 기존 `ADMIN_ACCESS_DENIED` 감사 정책을 따른다.
 
+## 관리자 게시 이력과 초안 복원
+
+동일한 어드민 JWT와 Gateway 본문 상한을 적용한다. 세 응답 모두 기존 성공 봉투와 `no-store`를 쓴다.
+
+| HTTP | 요청 | 응답 | 권한 |
+|---|---|---|---|
+| `POST /api/v1/admin/pages/{pageId}/publication` | `expectedVersion`에 사용자가 확인한 최신 초안 버전 | 200, 게시 기록 | `CATALOG_MANAGE` |
+| `GET /api/v1/admin/pages/{pageId}/publications` | `page` 기본 0, `size` 기본 20(1~100) | 200, 문서 버전 번호 내림차순 게시 기록 `PageResponse` | `CATALOG_READ`와 `CATALOG_MANAGE` |
+| `POST /api/v1/admin/pages/{pageId}/publications/{version}/restoration` | 경로에 복원할 게시 문서 버전, 본문 `expectedVersion`에 확인한 최신 초안 버전 | 200, 복원 요청 뒤 최신 초안 | `CATALOG_MANAGE` |
+
+- 게시 기록은 문자열 `pageId`·`publishedBy`, 정수 `version`, UTC `publishedAt`을 담는다. 게시 이력이 비어 있으면 미게시다.
+  가장 큰 게시 버전 번호가 현재 게시본이며, 원문은 기존 문서 단건 조회로 확인한다. 이력은 해당 요청이 읽은 최대 게시 번호를 범위의 상한으로 사용한다.
+- 최초·후속 게시 모두 기존 페이지 행 잠금 후 `expectedVersion`과 최신 초안 버전의 일치를 확인한다.
+  같은 최신 버전을 다시 게시하면 최초 게시자·시각을 유지하고 이력을 추가하지 않는다. 새 게시에서는 저장 당시 문서에 기존 쓰기 입력·상품·룩 참조 검사를 적용한다.
+- 복원은 같은 페이지에 실제 게시된 버전의 제목·원문을 기존 쓰기 규칙으로 확인하고 새 초안 버전으로 저장한다.
+  대상 게시 버전이 이미 최신 초안이면 해당 초안을 반환한다. 현재 게시본은 명시적으로 새 초안을 게시할 때 갱신된다.
+  복원으로 새로 저장한 버전의 작성자는 호출한 운영자다.
+- 기대 버전 불일치 또는 행 잠금 경합은 409 `PAGE_DOCUMENT_021`이다. 최신 초안을 다시 조회한 뒤 재시도한다.
+  페이지나 그 페이지의 게시 기록이 없으면 404 `PAGE_DOCUMENT_001`이다.
+  400 입력 오류는 기대 버전 `PAGE_DOCUMENT_108`, 페이지 ID `PAGE_DOCUMENT_109`, 복원 대상 `PAGE_DOCUMENT_111`,
+  페이지 범위 `PRODUCT_101`·`PRODUCT_102`, JSON 본문 형식 `PRODUCT_100`을 사용한다.
+- 인증 토큰이 제공하는 작업자와 페이지 ID·성공 여부를 `PAGE_DOCUMENT_PUBLISH`·`PAGE_DOCUMENT_RESTORE` 감사에 남긴다.
+  게시 이력 조회에는 쓰기 감사가 없다.
+
 ## 초안과 버전
 
 - slug는 1~80자의 영문 소문자·숫자와 단일 하이픈 구분을 쓴다. DB에서 유일하며 생성 뒤 고정된다. 같은 slug의 재생성은 충돌로 처리한다.
@@ -45,7 +69,7 @@ Gateway는 아래 메서드·경로 조합을 product-service에 전달한다. �
 - 생성과 첫 버전 INSERT, 이후 root 갱신과 새 버전 INSERT는 각각 하나의 트랜잭션이다. 같은 페이지의 편집은 행 잠금으로 직렬화한다.
   잠금 경합과 호출자가 제출한 최신 버전 번호 불일치는 버전 충돌로 처리한다. 읽고 잠근 행은 현재 값으로 새로 읽는다. 기존 버전 읽기는 저장값을 반환하며 현재 쓰기 검증으로 다시 판정하지 않는다.
 - 상품과 룩 참조는 각 담당 컨텍스트에서 조회한다. 숨김은 존재 판정에 포함하고 삭제된 상품과 없는 ID는 거부한다.
-  검증은 초안 저장 시점의 조회 결과에 기반한다. 이후 삭제에 대한 공개 동작과 게시 직전 재검증은 게시 단계에서 결정한다.
+  검증은 초안 저장 시점의 조회 결과에 기반한다. 변경을 만드는 게시·복원에서도 검증 시점에 같은 규칙을 적용한다. 이후 삭제에 대한 공개 동작은 고객 API에서 결정한다.
 
 ## 문서 스키마 1
 

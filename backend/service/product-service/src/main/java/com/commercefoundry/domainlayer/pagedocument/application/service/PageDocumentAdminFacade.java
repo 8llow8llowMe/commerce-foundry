@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.pagedocument.application.service;
 
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.ProductAdminAuditProcessor;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageDocumentAdminResponse;
+import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PagePublicationAdminResponse;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageVersionAdminSummary;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.presenter.PageDocumentAdminPresenter;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentAdminException;
@@ -9,6 +10,7 @@ import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumen
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentAdminUseCase;
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentUseCase;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import com.commercefoundry.persistence.dto.PageResponse;
 import lombok.RequiredArgsConstructor;
@@ -73,6 +75,41 @@ public class PageDocumentAdminFacade implements PageDocumentAdminUseCase {
         }
         audit.pageDocumentSaved(actorMemberId, pageId, true);
         return presenter.toResponse(saved);
+    }
+
+    @Override
+    public PagePublicationAdminResponse publish(long pageId, int expectedVersion, long actorMemberId) {
+        PagePublication publication;
+        try {
+            publication = pages.publish(pageId, expectedVersion, actorMemberId);
+        } catch (RuntimeException exception) {
+            audit.pageDocumentPublished(actorMemberId, pageId, false);
+            throw translate(exception);
+        }
+        audit.pageDocumentPublished(actorMemberId, pageId, true);
+        return presenter.toPublicationResponse(publication);
+    }
+
+    @Override
+    public PageResponse<PagePublicationAdminResponse> publicationHistory(long pageId, int page, int size) {
+        try {
+            return presenter.toPublicationHistory(pages.publicationHistory(pageId, page, size));
+        } catch (PageDocumentException exception) {
+            throw new PageDocumentAdminException(exception);
+        }
+    }
+
+    @Override
+    public PageDocumentAdminResponse restorePublication(long pageId, int sourceVersion, int expectedVersion, long actorMemberId) {
+        PageDocumentDraftInfo restored;
+        try {
+            restored = pages.restorePublication(pageId, sourceVersion, expectedVersion, actorMemberId);
+        } catch (RuntimeException exception) {
+            audit.pageDocumentRestored(actorMemberId, pageId, false);
+            throw translate(exception);
+        }
+        audit.pageDocumentRestored(actorMemberId, pageId, true);
+        return presenter.toResponse(restored);
     }
 
     private static RuntimeException translate(RuntimeException exception) {

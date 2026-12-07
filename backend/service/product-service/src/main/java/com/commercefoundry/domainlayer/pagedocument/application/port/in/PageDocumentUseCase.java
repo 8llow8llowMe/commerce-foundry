@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.pagedocument.application.port.in;
 
 import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
 import java.util.Optional;
@@ -19,6 +20,12 @@ public interface PageDocumentUseCase {
     Page<PageVersionSummary> versionHistory(long pageId, int page, int size);
 
     PageDocumentDraftInfo version(long pageId, int version);
+
+    PagePublication publish(long pageId, int expectedVersion, long actorMemberId);
+
+    Page<PagePublication> publicationHistory(long pageId, int page, int size);
+
+    PageDocumentDraftInfo restorePublication(long pageId, int sourceVersion, int expectedVersion, long actorMemberId);
 
     Optional<PageVersion> findVersion(String slug, int version);
 }

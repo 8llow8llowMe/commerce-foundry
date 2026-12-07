@@ -46,6 +46,14 @@ public final class PageDocumentAdminRequests {
     ) {
     }
 
+    public record VersionCondition(
+        @Schema(description = "마지막으로 확인한 최신 초안 버전", example = "2")
+        @NotNull(message = PageDocumentValidationMessage.VERSION_POSITIVE)
+        @Positive(message = PageDocumentValidationMessage.VERSION_POSITIVE)
+        @JsonDeserialize(using = IntegerOnly.class) Integer expectedVersion
+    ) {
+    }
+
     public static final class TextOnly extends ValueDeserializer<String> {
         @Override
         public String deserialize(JsonParser parser, DeserializationContext context) {

@@ -76,6 +76,10 @@ public enum ProductAdminAuditAction {
     PAGE_DOCUMENT_CREATE,
     /** 페이지 문서 새 초안 버전 저장. 대상은 page-document:<id> */
     PAGE_DOCUMENT_SAVE,
+    /** 페이지 문서 게시. 대상은 page-document:<id> */
+    PAGE_DOCUMENT_PUBLISH,
+    /** 게시본을 새 초안으로 복원. 대상은 page-document:<id> */
+    PAGE_DOCUMENT_RESTORE,
     /** 룩 생성 (#163 PR-C). 대상 {@code look:<id>} — 만들지 못했으면 {@code -} */
     LOOK_CREATE,
     /** 룩 전체 교체. 대상 {@code look:<id>} */

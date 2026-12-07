@@ -6,8 +6,15 @@ public record Page(long id, PageSlug slug, int latestVersion) {
         return new Page(id, slug, 1);
     }
 
+    public void requireLatestVersion(int expectedVersion) {
+        if (latestVersion != expectedVersion) {
+            throw new PageDocumentException(PageDocumentException.Reason.VERSION_CONFLICT);
+        }
+    }
+
     public Page append(int expectedVersion) {
-        if (latestVersion != expectedVersion || latestVersion == Integer.MAX_VALUE) {
+        requireLatestVersion(expectedVersion);
+        if (latestVersion == Integer.MAX_VALUE) {
             throw new PageDocumentException(PageDocumentException.Reason.VERSION_CONFLICT);
         }
         return new Page(id, slug, latestVersion + 1);
