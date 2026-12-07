@@ -131,16 +131,18 @@ describe('PaymentResult', () => {
     expect(html).toContain('href="/checkout/payment?orderId=42"');
   });
 
-  it('미확정 — 조회 중에는 안내만, 다 돌면 다시 확인 버튼(다시 결제 없음)', () => {
+  it('미확정 — 조회 중에는 안내, 소진 뒤에는 다시 확인과 주문 상세를 표시한다', () => {
     const pending = { ...payment, status: { code: 'UNKNOWN', name: '', description: '' } };
     const polling = view({ kind: 'pending', payment: pending, exhausted: false });
     expect(polling).toContain(t.pending);
     expect(polling).not.toContain('<button');
+    expect(polling).not.toContain('/mypage/orders/');
     const exhausted = view({ kind: 'pending', payment: pending, exhausted: true });
     expect(exhausted).toContain(t.pendingLong);
     expect(exhausted).toContain(t.checkAgain);
     expect(exhausted).not.toContain(t.payAgain);
-    expect(exhausted).not.toContain('/mypage/orders/');
+    expect(exhausted).toContain('href="/mypage/orders/42"');
+    expect(exhausted).not.toContain('/checkout/payment?');
   });
 
   it('승인 실패 묶음별 — 다시 확인 · 다시 결제 · 불일치 · 장바구니', () => {

@@ -33,15 +33,15 @@ export type ResultView =
   /** 승인 중 · 결과 미확정 — 상태 조회 중. exhausted 면 조회 간격을 다 돌았다 */
   | { kind: 'pending'; payment: PaymentResponse; exhausted: boolean }
   | { kind: 'error'; failure: Exclude<ConfirmFailure, { kind: 'signedOut' }> }
-  | { kind: 'signedOut' };
+  | { kind: 'signedOut'; returnPath: string };
 
-type Poll = { paymentId: string; step: number };
+type Poll = { payment: PaymentResponse; step: number };
 
 /**
  * 결제 성공 복귀 화면(#27) — 토스가 `?paymentKey&orderId(=pgOrderId)&amount` 를 붙여 보낸다. 서버가 쿼리를 걸러 `result` 로 넘긴다(어긋나면 null).
  * 승인(`POST /api/v1/payments/confirm`)은 결제 시도마다 이 탭에 둔 같은 `Idempotency-Key` 로 보낸다 — 새로 고치거나 다시 확인해도
  * 서버가 처음 결과(현재 상태)를 돌려준다. StrictMode effect 이중 실행은 ref 로 막아 한 번만 보낸다. 자동으로 다시 보내지 않는다.
- * 결과 미확정(UNKNOWN · IN_PROGRESS)이면 상태 조회(GET)를 몇 번 하고, 그래도 모르면 "다시 확인" 만 둔다 — 다시 결제는 이중 결제 위험이라 두지 않는다.
+ * 결과 미확정(UNKNOWN · IN_PROGRESS)이면 상태 조회(GET)를 몇 번 하고, 그래도 모르면 다시 확인과 주문 상세를 제공한다.
  * 결제 완료 뒤 장바구니는 비우지 않는다(결제 완료 → 주문 반영은 BE #308 전이다).
  */
 export function PaymentResult({
@@ -74,7 +74,7 @@ export function PaymentResult({
       setPoll(null);
       setView({ kind: 'failed', payment });
     } else if (outcome === 'pending') {
-      setPoll({ paymentId: payment.paymentId, step: nextStep });
+      setPoll({ payment, step: nextStep });
       setView({ kind: 'pending', payment, exhausted: nextStep >= POLL_DELAYS_SEC.length });
     } else {
       setPoll(null);
@@ -104,7 +104,7 @@ export function PaymentResult({
       (cause: unknown) => {
         const failure = confirmFailure(cause, t);
         if (failure.kind === 'signedOut') {
-          setView(failure);
+          setView({ ...failure, returnPath });
           return;
         }
         if (
@@ -116,7 +116,7 @@ export function PaymentResult({
         setView({ kind: 'error', failure });
       },
     );
-  }, [body, confirmRun, t]);
+  }, [body, confirmRun, returnPath, t]);
 
   // 미확정 결제 상태 조회(GET — 부수 효과 없음). 간격을 다 돌면 멈춘다
   useEffect(() => {
@@ -124,17 +124,20 @@ export function PaymentResult({
     const delay = POLL_DELAYS_SEC[poll.step];
     if (delay === undefined) return;
     const timer = setTimeout(() => {
-      apiFetch<PaymentResponse>(`${PAYMENTS_PATH}/${encodeURIComponent(poll.paymentId)}`).then(
+      apiFetch<PaymentResponse>(
+        `${PAYMENTS_PATH}/${encodeURIComponent(poll.payment.paymentId)}`,
+      ).then(
         (payment) => showRef.current(payment, poll.step + 1),
         (cause: unknown) => {
           if (cause instanceof ApiError && cause.kind === 'unauthorized') {
             setPoll(null);
-            setView({ kind: 'signedOut' });
+            // 승인을 이미 보냈으므로 로그인 뒤 결제 콜백으로 되돌아가지 않는다.
+            setView({ kind: 'signedOut', returnPath: orderPageHref(poll.payment.orderId) });
             return;
           }
           // 일시 장애는 다음 간격에 다시 본다
           const next = poll.step + 1;
-          setPoll({ paymentId: poll.paymentId, step: next });
+          setPoll({ ...poll, step: next });
           setView((current) =>
             current.kind === 'pending'
               ? { ...current, exhausted: next >= POLL_DELAYS_SEC.length }
@@ -153,7 +156,7 @@ export function PaymentResult({
     return () => clearTimeout(timer);
   }, [blocked]);
 
-  if (view.kind === 'signedOut') return <SignedOutNotice returnPath={returnPath} />;
+  if (view.kind === 'signedOut') return <SignedOutNotice returnPath={view.returnPath} />;
   return (
     <PaymentResultView
       view={view}
@@ -165,11 +168,11 @@ export function PaymentResult({
         setView({ kind: 'confirming' });
         setConfirmRun((n) => n + 1);
       }}
-      onPollAgain={(paymentId) => {
+      onPollAgain={(payment) => {
         setView((current) =>
           current.kind === 'pending' ? { ...current, exhausted: false } : current,
         );
-        setPoll({ paymentId, step: 0 });
+        setPoll({ payment, step: 0 });
       }}
     />
   );
@@ -194,7 +197,7 @@ export function PaymentResultView({
   repayOrderId: string | null;
   recheckBlocked: boolean;
   onRecheck: () => void;
-  onPollAgain: (paymentId: string) => void;
+  onPollAgain: (payment: PaymentResponse) => void;
 }) {
   const dict = useDictionary();
   const box = 'flex flex-col items-center gap-4 py-16 text-center';
@@ -251,9 +254,14 @@ export function PaymentResultView({
             {view.exhausted ? t.pendingLong : t.pending}
           </p>
           {view.exhausted && (
-            <Button variant="secondary" onClick={() => onPollAgain(view.payment.paymentId)}>
-              {t.checkAgain}
-            </Button>
+            <>
+              <Button variant="secondary" onClick={() => onPollAgain(view.payment)}>
+                {t.checkAgain}
+              </Button>
+              <Link href={orderPageHref(view.payment.orderId)} className={link}>
+                {dict.orders.detailTitle}
+              </Link>
+            </>
           )}
         </div>
       );
