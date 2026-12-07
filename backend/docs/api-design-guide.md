@@ -2666,7 +2666,7 @@ commit;
 
 ## 어드민 상담 일별 지표 (#472)
 
-`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 날짜별 관측 시각과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
+`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 저장된 AI 비용 관측의 확인 시각인 `aiUsage.capturedAt`과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
 
 ## 소셜 로그인 계약 (#5)
 

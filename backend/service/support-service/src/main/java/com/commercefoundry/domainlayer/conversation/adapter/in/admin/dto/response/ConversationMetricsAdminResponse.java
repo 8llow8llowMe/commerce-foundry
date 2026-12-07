@@ -65,13 +65,18 @@ public record ConversationMetricsAdminResponse(
         @Schema(description = "재문의율. 현재 미산출", nullable = true)
         BigDecimal recontactRate,
 
-        @Schema(description = "같은 관측 시각의 보존 원장 비용과 토큰")
+        @Schema(description = "같은 컷오프에서 관측한 원장 비용과 토큰")
         AiUsage aiUsage
     ) {
     }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    public record AiUsage(Status status, List<CostGroup> groups) {
+    public record AiUsage(
+        Status status,
+        List<CostGroup> groups,
+        @Schema(description = "저장된 비용 관측을 확인한 UTC 시각. 미집계, 조회 실패 또는 원장 실시간 조회면 null", nullable = true)
+        Instant capturedAt
+    ) {
         public enum Status { NOT_AGGREGATED, UNAVAILABLE, UNOBSERVED, OBSERVED }
     }
 
