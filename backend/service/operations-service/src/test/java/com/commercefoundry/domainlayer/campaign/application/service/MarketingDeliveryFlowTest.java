@@ -3,10 +3,14 @@ package com.commercefoundry.domainlayer.campaign.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -42,8 +46,12 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
@@ -61,6 +69,8 @@ class MarketingDeliveryFlowTest {
     private static final Instant NOON = Instant.parse("2026-11-29T03:00:00Z");
     /** 22:30 KST — 야간 창 안. */
     private static final Instant NIGHT = Instant.parse("2026-11-29T13:30:00Z");
+    private static final Instant QUIET_START = Instant.parse("2026-11-29T12:00:00Z");
+    private static final Instant QUIET_END = Instant.parse("2026-11-29T23:00:00Z");
     private static final MarketingTriggerCommand TRIGGER = new MarketingTriggerCommand(MarketingScenario.RESTOCK, MEMBER, "sku:42");
 
     private final InMemoryDeliveries deliveries = new InMemoryDeliveries();
@@ -131,12 +141,88 @@ class MarketingDeliveryFlowTest {
         verifyNoInteractions(jobs);
     }
 
-    @Test
-    @DisplayName("야간(22:30 KST)에 들어온 트리거는 다음 날 08:00 KST 로 예약한다")
-    void nightTriggerIsPostponedToMorning() {
+    @ParameterizedTest
+    @CsvSource({
+        "2026-11-29T11:59:59Z, 2026-11-29T11:59:59Z",
+        "2026-11-29T12:00:00Z, 2026-11-29T23:00:00Z",
+        "2026-11-29T13:30:00Z, 2026-11-29T23:00:00Z",
+        "2026-11-29T22:59:59Z, 2026-11-29T23:00:00Z",
+        "2026-11-29T23:00:00Z, 2026-11-29T23:00:00Z",
+        "2026-11-29T23:00:01Z, 2026-11-29T23:00:01Z"
+    })
+    @DisplayName("21:00 포함·08:00 제외 — 같은 실행 시각으로 예약과 작업을 함께 기록한다")
+    void triggerScheduleRespectsQuietHoursBoundary(Instant now, Instant scheduledAt) {
         consent(true);
-        facade(true, NIGHT).receive(TRIGGER);
-        assertThat(deliveries.findById(100L).orElseThrow().scheduledAt()).isEqualTo(Instant.parse("2026-11-29T23:00:00Z"));
+        assertThat(facade(true, now).receive(TRIGGER)).isEqualTo(Outcome.SCHEDULED);
+
+        assertThat(deliveries.findById(100L).orElseThrow().scheduledAt()).isEqualTo(scheduledAt);
+        ArgumentCaptor<JobRequest> job = ArgumentCaptor.forClass(JobRequest.class);
+        verify(jobs).register(job.capture());
+        assertThat(job.getValue().scheduledAt()).isEqualTo(scheduledAt);
+        verifyNoInteractions(sender);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("동의 조회 중 21:00이 되면 예약을 보존하고 08:00 실행에서 최신 동의를 다시 확인한다")
+    void consentLookupCrossingQuietHoursStartWaitsForFreshConsent(boolean stillAgreed) {
+        MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        AtomicReference<Instant> now = new AtomicReference<>(QUIET_START.minusSeconds(1));
+        Clock clock = mock(Clock.class);
+        given(clock.instant()).willAnswer(invocation -> now.get());
+        given(consents.findConsents(java.util.List.of(MEMBER))).willAnswer(invocation -> {
+            now.set(QUIET_START);
+            return new CampaignConsentQueryResult(Set.of(MEMBER));
+        }).willReturn(new CampaignConsentQueryResult(stillAgreed ? Set.of(MEMBER) : Set.of()));
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+        MarketingDeliveryJobProcessor handler = new MarketingDeliveryJobProcessor(processor(), sender, properties(true), clock);
+        JobExecution job = run(scheduled.id());
+
+        assertQuietHoursRetry(handler, job);
+        now.set(QUIET_END.minusSeconds(1));
+        assertQuietHoursRetry(handler, job);
+        assertThat(deliveries.findById(scheduled.id())).contains(scheduled);
+        verify(consents).findConsents(java.util.List.of(MEMBER));
+        verifyNoInteractions(sender);
+
+        now.set(QUIET_END);
+        handler.execute(job);
+        handler.execute(job);
+
+        assertThat(deliveries.findById(scheduled.id())).hasValueSatisfying(delivery -> {
+            assertThat(delivery.status()).isEqualTo(stillAgreed ? MarketingDeliveryStatus.STUB_ACCEPTED : MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
+            assertThat(delivery.scheduledAt()).isEqualTo(scheduled.scheduledAt());
+            assertThat(delivery.finishedAt()).isEqualTo(QUIET_END);
+        });
+        verify(consents, times(2)).findConsents(java.util.List.of(MEMBER));
+        verify(sender, times(stillAgreed ? 1 : 0)).send(any());
+    }
+
+    @Test
+    @DisplayName("작업 진행 상태를 저장하는 동안 21:00이 되면 발송을 선점하지 않는다")
+    void checkpointCrossingQuietHoursStartDoesNotClaimDelivery() {
+        MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        AtomicReference<Instant> now = new AtomicReference<>(QUIET_START.minusSeconds(1));
+        Clock clock = mock(Clock.class);
+        given(clock.instant()).willAnswer(invocation -> now.get());
+        consent(true);
+        JobExecution job = run(scheduled.id());
+        doAnswer(invocation -> {
+            now.set(QUIET_START);
+            return null;
+        }).when(job).checkpoint(anyInt(), anyString());
+
+        assertQuietHoursRetry(new MarketingDeliveryJobProcessor(processor(), sender, properties(true), clock), job);
+
+        assertThat(deliveries.findById(scheduled.id())).contains(scheduled);
+        verifyNoInteractions(sender);
+    }
+
+    private static void assertQuietHoursRetry(MarketingDeliveryJobProcessor handler, JobExecution job) {
+        assertThatThrownBy(() -> handler.execute(job)).isInstanceOfSatisfying(JobExecutionException.class, exception -> {
+            assertThat(exception.getErrorCode()).isEqualTo("MARKETING_DELIVERY_QUIET_HOURS");
+            assertThat(exception.isRetryable()).isTrue();
+        });
     }
 
     @Test
