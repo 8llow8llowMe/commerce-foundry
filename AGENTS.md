@@ -35,6 +35,7 @@ Claude Code용 대응 엔트리는 `CLAUDE.md`, `backend/CLAUDE.md`, `frontend/C
 - 모든 작업 PR의 base는 `develop`이다. `develop`·`main`에 직접 커밋하지 않는다. 동기화는 `rebase`다.
   작업 PR은 Rebase and merge, 릴리스 `develop → main`만 merge commit이다.
 - 제목은 `[BE|FE|DOCS|INFRA] feat|fix|chore|refactor|style|docs|test: 요약` 형식이다. 이슈 타입은 예정 작업, PR 타입은 실제 변경을 기준으로 고른다. 커밋 제목 끝에는 `(#번호)`를 붙인다.
+- 커밋 본문에는 실제 변경과 중요한 동작·권한·계약을 한국어 기능 목록으로 적고, 실제 작성 도구의 `Co-Authored-By`를 남긴다. [커밋 규칙](docs/git-workflow.md#4-커밋)을 따른다.
 - 기본 담당자는 BE·INFRA·DOCS `shindonggeun`, FE·프론트 전용 문서/설정 `seonghoho`다. BE API 계약이 바뀌면 FE 리뷰를 요청한다.
 - PR은 30파일 / 1,000줄 이내를 목표로 한다. 초과하면 분리 여부를 검토하고 필요한 이유를 본문에 적는다.
 - 같은 작업 트리를 다른 세션·사람과 공유한다. `git add -A`, `git add .`, `git stash`를 쓰지 않는다.
