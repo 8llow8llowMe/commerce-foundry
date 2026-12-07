@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.sizechart.application.service.processor;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.ProductImage;
+import com.commercefoundry.domainlayer.product.domain.model.ProductImageFormat;
 import com.commercefoundry.domainlayer.sizechart.application.command.SizeChartDraftCreateCommand;
 import com.commercefoundry.domainlayer.sizechart.application.info.SizeChartImageInspectionInfo;
 import com.commercefoundry.domainlayer.sizechart.application.info.SizeChartImageSourceInfo;
@@ -47,7 +48,7 @@ public class SizeChartImageSourceProcessor {
     private static final Pattern PRODUCT_KEY = Pattern.compile("products/([1-9][0-9]{0,18})/[1-9][0-9]{0,18}\\.(?:jpg|png|webp)");
     private static final Pattern MEDIA_KEY = Pattern.compile(
         "products/media/[1-9][0-9]{0,18}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{64}\\.(?:jpg|png|webp)");
-    private static final Pattern MIGRATED_KEY = Pattern.compile("products/migrated/[0-9a-f]{64}\\.(?:jpg|png|webp)");
+    private static final Pattern MIGRATED_KEY = Pattern.compile("products/migrated/([0-9a-f]{64})\\.(jpg|png|webp)");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
     private final SizeChartImageStoragePort storage;
@@ -62,7 +63,8 @@ public class SizeChartImageSourceProcessor {
     public SizeChartImageInspectionInfo inspect(long productId, Product product, List<ProductImage> images, String sourceId) {
         Candidate candidate = eligible(productId, product, images, sourceId);
         var found = found(storage.read(candidate.key(), MAX_IMAGE_BYTES), SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
-        return new SizeChartImageInspectionInfo(sourceId, sha256(found.bytes()), found.contentType(), found.bytes().length);
+        String hash = verifiedHash(candidate.key(), found, SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE);
+        return new SizeChartImageInspectionInfo(sourceId, hash, found.contentType(), found.bytes().length);
     }
 
     /** 생성 직전 재검증. 지금 바이트의 SHA-256 이 승인 값과 같아야 초안 입력이 된다. 요청 순서를 지킨다. */
@@ -77,10 +79,13 @@ public class SizeChartImageSourceProcessor {
         if (new HashSet<>(selected.stream().map(Candidate::key).toList()).size() != selected.size()) {
             throw failure(SizeChartDraftTransportErrorCode.UNSAFE_INPUT); // 다른 아이디로 같은 키를 두 번 보낼 수 없다
         }
+        if (approvals.stream().map(SizeChartDraftCreateCommand.Image::approvedContentHash).distinct().count() != approvals.size()) {
+            throw failure(SizeChartDraftTransportErrorCode.UNSAFE_INPUT); // 같은 바이트를 다른 키로 선택해도 생성 작업은 받을 수 없다
+        }
         List<SizeChartDraftImage> approved = new ArrayList<>();
         for (int i = 0; i < selected.size(); i++) {
             var found = found(storage.read(selected.get(i).key(), MAX_IMAGE_BYTES), SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
-            String hash = sha256(found.bytes());
+            String hash = verifiedHash(selected.get(i).key(), found, SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
             if (!MessageDigest.isEqual(hash.getBytes(StandardCharsets.US_ASCII), approvals.get(i).approvedContentHash().getBytes(StandardCharsets.US_ASCII))) {
                 throw failure(SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
             }
@@ -128,13 +133,9 @@ public class SizeChartImageSourceProcessor {
             result.add(new Candidate(IMAGE_PREFIX + image.id(), preview(image.url()), managed ? key : null,
                 managed ? null : SizeChartImageSourceRejection.LEGACY_IMAGE));
         }
-        Set<String> descriptionUrls = new HashSet<>();
         for (String url : descriptionImageUrls(product)) {
             if (result.size() >= MAX_CANDIDATES) {
                 break;
-            }
-            if (!descriptionUrls.add(url)) {
-                continue;
             }
             Optional<String> key = storage.managedKeyOf(url);
             boolean migrated = key.filter(value -> MIGRATED_KEY.matcher(value).matches()).isPresent();
@@ -171,6 +172,7 @@ public class SizeChartImageSourceProcessor {
             .flatMap(html -> Jsoup.parseBodyFragment(html).selectStream("img[src]"))
             .map(image -> image.attr("src").strip())
             .filter(src -> !src.isEmpty() && src.length() <= 2048)
+            .distinct()
             .limit(MAX_CANDIDATES)
             .toList();
     }
@@ -187,6 +189,18 @@ public class SizeChartImageSourceProcessor {
             case SizeChartImageObjectQueryResult.Invalid ignored -> throw failure(invalid);
             case SizeChartImageObjectQueryResult.Changed ignored -> throw failure(changed);
         };
+    }
+
+    /** D5 키는 적재할 때의 바이트 해시와 검출 형식을 주소로 사용한다. */
+    private static String verifiedHash(String key, SizeChartImageObjectQueryResult.Found found, SizeChartDraftTransportErrorCode mismatch) {
+        String hash = sha256(found.bytes());
+        Matcher migrated = MIGRATED_KEY.matcher(key);
+        if (migrated.matches() && (!hash.equals(migrated.group(1))
+            || ProductImageFormat.ofExtension(migrated.group(2)).map(ProductImageFormat::getContentType)
+                .filter(type -> type.equals(found.contentType())).isEmpty())) {
+            throw failure(mismatch);
+        }
+        return hash;
     }
 
     static String sha256(byte[] bytes) {

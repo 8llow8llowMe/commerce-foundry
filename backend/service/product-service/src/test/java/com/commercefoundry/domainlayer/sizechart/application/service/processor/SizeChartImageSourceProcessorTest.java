@@ -2,7 +2,6 @@ package com.commercefoundry.domainlayer.sizechart.application.service.processor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -35,11 +34,13 @@ class SizeChartImageSourceProcessorTest {
     private static final String BASE = "https://cdn.example.com/";
     private static final String GALLERY_KEY = "products/700/4611686018427387905.png";
     private static final String MEDIA_KEY = "products/media/40/11111111-1111-4111-8111-111111111111/" + "d".repeat(64) + ".jpg";
-    private static final String MIGRATED_KEY = "products/migrated/" + "a".repeat(64) + ".png";
     private static final String OTHER_KEY = "products/701/4611686018427387906.png";
     private static final String EXTERNAL = "https://shop.example.org/size.jpg";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
+    private static final byte[] OTHER_PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 4, 3, 2, 1};
     private static final String PNG_HASH = SizeChartImageSourceProcessor.sha256(PNG);
+    private static final String OTHER_PNG_HASH = SizeChartImageSourceProcessor.sha256(OTHER_PNG);
+    private static final String MIGRATED_KEY = "products/migrated/" + PNG_HASH + ".png";
 
     private final SizeChartImageStoragePort storage = mock(SizeChartImageStoragePort.class);
     private final SizeChartImageSourceProcessor processor = new SizeChartImageSourceProcessor(storage);
@@ -94,6 +95,19 @@ class SizeChartImageSourceProcessorTest {
     }
 
     @Test
+    void repeatedBodyReferencesDoNotUseUpTheCandidateLimit() {
+        String first = "<img src='" + BASE + MIGRATED_KEY + "'>";
+        String secondUrl = BASE + "products/migrated/" + OTHER_PNG_HASH + ".png";
+        var imported = product(first.repeat(40), first + "<img src='" + secondUrl + "'>");
+
+        var sources = processor.sources(PRODUCT_ID, imported, List.of());
+
+        assertThat(sources).extracting(SizeChartImageSourceInfo::previewUrl).containsExactly(BASE + MIGRATED_KEY, secondUrl);
+        assertThat(sources).allMatch(SizeChartImageSourceInfo::eligible);
+        verify(storage, never()).read(anyString(), anyInt());
+    }
+
+    @Test
     void onlyActualBodySrcAndExactManagedMigrationKeyCanBeEligible() {
         String migratedUrl = BASE + MIGRATED_KEY;
         String externalCopy = "https://shop.example.org/" + MIGRATED_KEY;
@@ -110,6 +124,42 @@ class SizeChartImageSourceProcessorTest {
         assertThat(sources.getFirst().previewUrl()).isNull();
         failure(() -> processor.inspect(PRODUCT_ID, imported, List.of(), sources.getFirst().sourceId()),
             SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE);
+        verify(storage, never()).read(anyString(), anyInt());
+    }
+
+    @Test
+    void migratedImageMustMatchTheKeyDigestEvenWhenTheCurrentBytesAreApproved() {
+        var imported = product("<img src='" + BASE + MIGRATED_KEY + "'>");
+        String sourceId = processor.sources(PRODUCT_ID, imported, List.of()).getFirst().sourceId();
+        when(storage.read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES))
+            .thenReturn(new SizeChartImageObjectQueryResult.Found(OTHER_PNG, "image/png"));
+        var approval = new SizeChartDraftCreateCommand.Image(sourceId, OTHER_PNG_HASH);
+
+        failure(() -> processor.inspect(PRODUCT_ID, imported, List.of(), sourceId), SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE);
+        failure(() -> processor.approve(PRODUCT_ID, imported, List.of(), List.of(approval)), SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
+    }
+
+    @Test
+    void migratedImageMustMatchTheKeyExtensionEvenWhenTheDigestMatches() {
+        String wrongExtension = MIGRATED_KEY.replace(".png", ".jpg");
+        var imported = product("<img src='" + BASE + wrongExtension + "'>");
+        String sourceId = processor.sources(PRODUCT_ID, imported, List.of()).getFirst().sourceId();
+        when(storage.read(wrongExtension, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES))
+            .thenReturn(new SizeChartImageObjectQueryResult.Found(PNG, "image/png"));
+        var approval = new SizeChartDraftCreateCommand.Image(sourceId, PNG_HASH);
+
+        failure(() -> processor.inspect(PRODUCT_ID, imported, List.of(), sourceId), SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE);
+        failure(() -> processor.approve(PRODUCT_ID, imported, List.of(), List.of(approval)), SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
+    }
+
+    @Test
+    void duplicateBytesAcrossGalleryAndMigratedKeysAreRejectedBeforeStorage() {
+        var imported = product("<img src='" + BASE + MIGRATED_KEY + "'>");
+        var sources = processor.sources(PRODUCT_ID, imported, List.of(images.getFirst()));
+        assertThat(sources).allMatch(SizeChartImageSourceInfo::eligible).hasSize(2);
+        var approvals = sources.stream().map(s -> new SizeChartDraftCreateCommand.Image(s.sourceId(), PNG_HASH)).toList();
+
+        failure(() -> processor.approve(PRODUCT_ID, imported, List.of(images.getFirst()), approvals), SizeChartDraftTransportErrorCode.UNSAFE_INPUT);
         verify(storage, never()).read(anyString(), anyInt());
     }
 
@@ -150,14 +200,15 @@ class SizeChartImageSourceProcessorTest {
 
     @Test
     void approvalRereadsBytesAndRequiresTheApprovedHash() {
-        when(storage.read(any(), anyInt())).thenReturn(new SizeChartImageObjectQueryResult.Found(PNG, "image/png"));
+        when(storage.read(GALLERY_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES)).thenReturn(new SizeChartImageObjectQueryResult.Found(PNG, "image/png"));
+        when(storage.read(MEDIA_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES)).thenReturn(new SizeChartImageObjectQueryResult.Found(OTHER_PNG, "image/png"));
         String mediaId = processor.sources(PRODUCT_ID, product, images).get(2).sourceId();
 
         var approved = processor.approve(PRODUCT_ID, product, images, List.of(
-            new SizeChartDraftCreateCommand.Image("IMG-4611686018427387905", PNG_HASH), new SizeChartDraftCreateCommand.Image(mediaId, PNG_HASH)));
+            new SizeChartDraftCreateCommand.Image("IMG-4611686018427387905", PNG_HASH), new SizeChartDraftCreateCommand.Image(mediaId, OTHER_PNG_HASH)));
 
         assertThat(approved).containsExactly(new SizeChartDraftImage(GALLERY_KEY, PNG_HASH, "image/png", PNG.length),
-            new SizeChartDraftImage(MEDIA_KEY, PNG_HASH, "image/png", PNG.length));
+            new SizeChartDraftImage(MEDIA_KEY, OTHER_PNG_HASH, "image/png", OTHER_PNG.length));
         failure(() -> processor.approve(PRODUCT_ID, product, images, List.of(new SizeChartDraftCreateCommand.Image("IMG-4611686018427387905", "e".repeat(64)))),
             SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH);
         failure(() -> processor.approve(PRODUCT_ID, product, images, List.of()), SizeChartDraftTransportErrorCode.UNSAFE_INPUT);
