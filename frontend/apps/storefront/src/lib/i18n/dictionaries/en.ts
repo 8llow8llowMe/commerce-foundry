@@ -7,6 +7,8 @@ export const en: Dictionary = {
     quickTopics: 'Quick questions',
     delivery: 'Delivery',
     deliveryGuide: 'Select an order in your order history to see tracking details when available.',
+    deliveryInquiry:
+      'If automated delivery lookup is available, enter “Track order” followed by your 13–19 digit order number.',
     viewOrders: 'View order history',
     size: { label: 'Sizing', draft: 'I have a question about product sizing.' },
     exchange: { label: 'Exchanges and refunds', draft: 'How do I request an exchange or refund?' },
@@ -21,6 +23,7 @@ export const en: Dictionary = {
     history: 'Support conversation',
     customer: 'You',
     agent: 'Support agent',
+    ai: 'Automated reply',
     other: 'Other participant',
     waiting: 'Waiting for a support agent.',
     connected: 'A support agent has joined.',
@@ -36,6 +39,7 @@ export const en: Dictionary = {
       restored: 'Your conversation has been restored.',
     },
     newAgentReply: 'A new reply from support is available.',
+    newAiReply: 'A new automated reply is available.',
     realtimeUnavailable:
       'Live updates are unavailable. Refresh the conversation to check for replies.',
     requestAgent: 'Request an agent',

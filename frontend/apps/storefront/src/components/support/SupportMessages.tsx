@@ -3,7 +3,7 @@ import type { SupportMessage } from '@/lib/support';
 
 type Labels = Dictionary['support'];
 
-export function SupportStatus({ status, labels }: { status: string; labels: Labels }) {
+export function SupportStatus({ status, labels }: { status: string | undefined; labels: Labels }) {
   const state = (() => {
     switch (status) {
       case 'WAITING_AGENT':
@@ -18,11 +18,16 @@ export function SupportStatus({ status, labels }: { status: string; labels: Labe
     }
   })();
 
-  return state ? (
-    <p role="status" className="shrink-0 border-b border-border px-4 py-3 text-sm text-muted-fg">
+  return (
+    <p
+      role="status"
+      className={
+        state ? 'shrink-0 border-b border-border px-4 py-3 text-sm text-muted-fg' : 'sr-only'
+      }
+    >
       {state}
     </p>
-  ) : null;
+  );
 }
 
 export function SupportMessages({
@@ -44,7 +49,9 @@ export function SupportMessages({
           ? labels.customer
           : message.authorType === 'AGENT'
             ? labels.agent
-            : labels.other;
+            : message.authorType === 'AI'
+              ? labels.ai
+              : labels.other;
         return (
           <li
             key={message.seq}

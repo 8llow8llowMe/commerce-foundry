@@ -89,7 +89,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const [draft, setDraft] = useState('');
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
   const [receipt, setReceipt] = useState(false);
-  const [latestReply, setLatestReply] = useState<number | null>(null);
+  const [latestReply, setLatestReply] = useState<Pick<SupportMessage, 'seq' | 'authorType'> | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorLabel | null>(null);
 
@@ -153,9 +155,11 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     const latest = threadRef.current;
     if (latest?.conversation.id !== id) return;
     const newReply = history.messages.findLast(
-      (message) => message.seq > latest.cursor && message.authorType === 'AGENT',
+      (message) =>
+        message.seq > latest.cursor &&
+        (message.authorType === 'AGENT' || message.authorType === 'AI'),
     );
-    if (newReply) setLatestReply(newReply.seq);
+    if (newReply) setLatestReply({ seq: newReply.seq, authorType: newReply.authorType });
     updateThread({
       conversation: revision === statusRevision.current ? conversation : latest.conversation,
       messages: mergeSupportMessages(latest.messages, history.messages),
@@ -169,6 +173,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     if (next === 'paused') {
       preserveDialogFocus(threadActions.current);
       abortOperation();
+      setLatestReply(null);
     }
     if (next !== 'failed') preserveDialogFocus(resumeRetry.current);
     setResume(next);
@@ -342,6 +347,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   }
 
   const status = visibleThread?.conversation.status;
+  const showDeliveryInquiry = showDeliveryGuide && status === 'AI_ACTIVE';
   const writesDisabled = busy || cooldown.coolingDown;
   return (
     <>
@@ -375,10 +381,12 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
               {labels.close}
             </button>
           </header>
-          {status && <SupportStatus status={status} labels={labels} />}
+          <SupportStatus status={status} labels={labels} />
           <p role="status" className="sr-only">
             {visibleThread && latestReply !== null && (
-              <span key={latestReply}>{labels.newAgentReply}</span>
+              <span key={latestReply.seq}>
+                {latestReply.authorType === 'AI' ? labels.newAiReply : labels.newAgentReply}
+              </span>
             )}
           </p>
           <p role="status" className={resume ? 'px-4 py-2 text-sm text-muted-fg' : 'sr-only'}>
@@ -500,6 +508,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                     {showDeliveryGuide && (
                       <>
                         <p>{labels.deliveryGuide}</p>
+                        {showDeliveryInquiry && (
+                          <p id={`${dialogId}-delivery-inquiry`}>{labels.deliveryInquiry}</p>
+                        )}
                         <Link
                           href="/mypage/orders"
                           prefetch={false}
@@ -516,6 +527,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                       {labels.message}
                       <textarea
                         ref={messageInput}
+                        aria-describedby={
+                          showDeliveryInquiry ? `${dialogId}-delivery-inquiry` : undefined
+                        }
                         className="mt-1 block w-full resize-none border border-border bg-bg p-2 text-base"
                         maxLength={2000}
                         rows={2}

@@ -291,7 +291,17 @@ describe('SupportWidget', () => {
       await click(copy.delivery);
       expect(button(copy.delivery).getAttribute('aria-expanded')).toBe('true');
       expect(container.textContent).toContain(copy.deliveryGuide);
-      expect(container.querySelector('textarea')?.value).toBe('Existing draft');
+      const input = container.querySelector('textarea')!;
+      expect(input.value).toBe('Existing draft');
+      const hint = document.getElementById(
+        input.getAttribute('aria-describedby') ?? '',
+      )?.textContent;
+      expect(hint).toContain(locale === 'en' ? 'Track order' : '배송 조회 주문번호');
+      expect(hint).toContain(
+        locale === 'en'
+          ? 'If automated delivery lookup is available'
+          : '자동 배송 조회가 제공되는 경우',
+      );
 
       const link = container.querySelector<HTMLAnchorElement>('a')!;
       expect(link.textContent).toBe(copy.viewOrders);
@@ -307,6 +317,27 @@ describe('SupportWidget', () => {
       expect(container.querySelector('dialog')?.open).toBe(false);
     },
   );
+
+  it('새 자동 답변은 작성자와 라이브 알림으로 구분하고 이력을 다시 읽어도 중복하지 않는다', async () => {
+    const answer = message(1, 'AI', 'The confirmed shipment status is in transit.');
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(0))
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [answer]))
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [answer]));
+
+    render();
+    await click(labels.title);
+    await click(labels.refresh);
+    await click(labels.refresh);
+
+    expect(textInOrder()).toEqual([`Automated reply${answer.content}`]);
+    expect(
+      [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent),
+    ).toContain('A new automated reply is available.');
+  });
 
   it.each(['ko', 'en'] as const)(
     '%s 명시적 전송 뒤 접수와 서버 자동 이관을 보여주고 갱신 시 상담원 답장을 확인한다',
@@ -730,6 +761,32 @@ describe('SupportWidget live updates', () => {
     expect(ticketUrls()).toHaveLength(1);
     expect(container.textContent).toContain(labels.noAccess);
     expect(textInOrder()).toEqual([]);
+  });
+
+  it('탭 복귀 뒤 이전 자동 답변은 다시 알리지 않고 배송 조회 장애로 바뀐 상담 대기를 알린다', async () => {
+    const socket = await open();
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(2, [message(2, 'AI', 'Delivery reply')]));
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    expect(container.textContent).toContain(labels.newAiReply);
+    const conversationStatus = container.querySelector('[role="status"]');
+    expect(conversationStatus?.textContent).toBe('');
+
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(container.querySelector('[role="status"]')).toBe(conversationStatus);
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(2))
+      .mockResolvedValueOnce(envelope(streamTicket));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance(0);
+
+    expect(container.querySelector('[role="status"]')).toBe(conversationStatus);
+    expect(conversationStatus?.textContent).toBe(labels.waiting);
+    expect(textInOrder()).toEqual(['YouOld', 'Automated replyDelivery reply']);
+    expect(container.textContent).not.toContain(labels.newAiReply);
   });
 
   it('탭 복귀의 일시 실패와 자동·수동 재시도 진행을 같은 상태 영역에 알린다', async () => {
