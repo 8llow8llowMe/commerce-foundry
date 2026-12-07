@@ -27,7 +27,7 @@ const BUNDLED_FONTS = {
 
 const platformCoverage = new Map();
 
-function platformFontsFor(text) {
+export function platformFontsFor(text) {
   if (!platformCoverage.has(text)) {
     // CDP counts .notdef glyphs too. Fontconfig proves the selected Linux face covers the sample.
     const charset = Array.from(text, (character) => character.codePointAt(0).toString(16)).join(
@@ -120,15 +120,28 @@ export function observeFontTraffic(page, include = () => true) {
   return { requests, responses, failures };
 }
 
-async function readRenderedProbeFonts(page, context, locale, tokens, failLocalFonts) {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-  });
+export async function withFontInspection(page, context, inspect) {
   const cdp = await context.newCDPSession(page);
   try {
     await cdp.send('DOM.enable');
     await cdp.send('CSS.enable');
     const { root } = await cdp.send('DOM.getDocument');
+    return await inspect(async (selector) => {
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      assert.ok(nodeId, 'No DOM node for ' + selector);
+      const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+      return fonts.filter(({ glyphCount }) => glyphCount > 0);
+    });
+  } finally {
+    await cdp.detach();
+  }
+}
+
+async function readRenderedProbeFonts(page, context, locale, tokens, failLocalFonts) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  return withFontInspection(page, context, async (fontsFor) => {
     const actual = {};
     for (const [role, bundled] of Object.entries(BUNDLED_FONTS)) {
       const selector = '#font-' + role;
@@ -141,9 +154,7 @@ async function readRenderedProbeFonts(page, context, locale, tokens, failLocalFo
       if (preset) assert.equal(stack, preset);
       else assert.equal(stack.split(',')[0].replaceAll('"', ''), bundled.family);
 
-      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
-      const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
-      const rendered = fonts.filter(({ glyphCount }) => glyphCount > 0);
+      const rendered = await fontsFor(selector);
       assert.equal(
         rendered.reduce((count, font) => count + font.glyphCount, 0),
         text.length,
@@ -168,9 +179,7 @@ async function readRenderedProbeFonts(page, context, locale, tokens, failLocalFo
       actual[role] = { stack, rendered };
     }
     return actual;
-  } finally {
-    await cdp.detach();
-  }
+  });
 }
 
 export async function readStorefrontFontProbe(
