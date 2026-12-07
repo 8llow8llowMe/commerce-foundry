@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.payment;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
@@ -11,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
@@ -123,23 +125,39 @@ class PaymentConfirmWebIntegrationTest {
 
     /** 결제 대기 주문 하나를 order-service 스텁에 올리고 아이디를 돌려준다. */
     private static long pendingOrder() {
+        return pendingOrder(AMOUNT, CurrencyCode.KRW);
+    }
+
+    private static long pendingOrder(long amount, CurrencyCode currency) {
         long orderId = ORDER_IDS.incrementAndGet();
+        stubPendingOrder(orderId, amount, currency, futurePaymentDue());
+        return orderId;
+    }
+
+    private static Instant futurePaymentDue() {
+        return Instant.now().plus(30, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS);
+    }
+
+    private static void stubPendingOrder(long orderId, long amount, CurrencyCode currency, Instant dueAt) {
         String body = """
             {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null,"fieldErrors":null},
-             "dataBody":{"orderId":"%d","memberId":"%d","status":"PENDING_PAYMENT","totalAmount":{"amount":%d,"currency":"KRW"},
+             "dataBody":{"orderId":"%d","memberId":"%d","status":"PENDING_PAYMENT","totalAmount":{"amount":%d,"currency":"%s"},
                "orderName":"테스트 저고리 외 1건","paymentDueAt":"%s"}}
-            """.formatted(orderId, TestTokens.MEMBER_ID, AMOUNT, Instant.now().plus(30, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS));
+            """.formatted(orderId, TestTokens.MEMBER_ID, amount, currency, dueAt);
         order.stubFor(get(urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary"))
             .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody(body)));
-        return orderId;
     }
 
     /** 결제 준비 → 201. pgOrderId 를 돌려준다. */
     private String prepare(long orderId) {
-        MvcTestResult result = mvc.post().uri("/api/v1/payments").header(HttpHeaders.AUTHORIZATION, bearer())
-            .contentType(MediaType.APPLICATION_JSON).content("{\"orderId\":\"" + orderId + "\"}").exchange();
+        MvcTestResult result = requestPrepare(orderId);
         assertThat(result).hasStatus(201);
         return body(result).path("dataBody").path("pgOrderId").asString();
+    }
+
+    private MvcTestResult requestPrepare(long orderId) {
+        return mvc.post().uri("/api/v1/payments").header(HttpHeaders.AUTHORIZATION, bearer())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"orderId\":\"" + orderId + "\"}").exchange();
     }
 
     private MvcTestResult confirm(UUID key, String pgOrderId, String paymentKey) {
@@ -193,6 +211,42 @@ class PaymentConfirmWebIntegrationTest {
 
     private static ResponseDefinitionBuilder tossJson(int status, String body) {
         return aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body);
+    }
+
+    @Test
+    @DisplayName("USD 결제 대기 주문은 준비 API에서 409 PAYMENT_005로 거절되며 결제와 결제 이벤트를 저장하지 않는다")
+    void rejectsUsdOrderBeforeCreatingPayment() {
+        long orderId = pendingOrder(8_950, CurrencyCode.USD);
+
+        MvcTestResult result = requestPrepare(orderId);
+
+        assertThat(result).hasStatus(409);
+        assertThat(codeOf(result)).isEqualTo("PAYMENT_005");
+        assertThat(jdbcTemplate.queryForObject("select count(*) from payment.payment where order_id = ?", Long.class, orderId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("select count(*) from payment.outbox where aggregate_id = ?", Long.class, Long.toString(orderId))).isZero();
+        order.verify(1, getRequestedFor(urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary")));
+        assertThat(toss.getAllServeEvents()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("준비 뒤 주문 요약의 통화만 USD로 바뀌면 409 PAYMENT_012이며 READY 기록을 그대로 둔다")
+    void rejectsCurrencyMismatchWhenRecheckingOrder() {
+        long orderId = ORDER_IDS.incrementAndGet();
+        Instant dueAt = futurePaymentDue();
+        stubPendingOrder(orderId, AMOUNT, CurrencyCode.KRW, dueAt);
+        String pgOrderId = prepare(orderId);
+        long version = versionOf(pgOrderId);
+        stubPendingOrder(orderId, AMOUNT, CurrencyCode.USD, dueAt);
+
+        MvcTestResult result = confirm(UUID.randomUUID(), pgOrderId, paymentKey(pgOrderId));
+
+        assertThat(result).hasStatus(409);
+        assertThat(codeOf(result)).isEqualTo("PAYMENT_012");
+        assertThat(dbStatusOf(pgOrderId)).isEqualTo("READY");
+        assertThat(versionOf(pgOrderId)).isEqualTo(version);
+        assertThat(approvedEventsOf(pgOrderId)).isZero();
+        order.verify(2, getRequestedFor(urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary")));
+        assertThat(toss.getAllServeEvents()).isEmpty();
     }
 
     @Test
