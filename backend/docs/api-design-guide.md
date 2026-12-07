@@ -30,7 +30,7 @@
 | 서비스 | 고객 | 어드민 |
 |--------|------|--------|
 | auth-service | `/api/v1/auth/**`, `/api/v1/members/**` | `/api/v1/admin/members/**`, `/api/v1/admin/audit-logs/**`, `/api/v1/admin/admins/**`, `/api/v1/admin/me/**` |
-| product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**`, `/api/v1/admin/pages`, `/api/v1/admin/pages/{pageId}`, `/api/v1/admin/pages/{pageId}/versions`, `/api/v1/admin/pages/{pageId}/versions/{version}`, `/api/v1/admin/pages/{pageId}/publication`, `/api/v1/admin/pages/{pageId}/publications`, `/api/v1/admin/pages/{pageId}/publications/{version}/restoration` |
+| product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**`, `/api/v1/pages/{slug}` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**`, `/api/v1/admin/pages`, `/api/v1/admin/pages/{pageId}`, `/api/v1/admin/pages/{pageId}/versions`, `/api/v1/admin/pages/{pageId}/versions/{version}`, `/api/v1/admin/pages/{pageId}/publication`, `/api/v1/admin/pages/{pageId}/publications`, `/api/v1/admin/pages/{pageId}/publications/{version}/restoration` |
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
@@ -40,7 +40,7 @@
 스토어 테마의 `/api/v1/store/theme`와 `/api/v1/admin/store/theme/**`는
 operations-service의 기존 스토어 라우트를 사용한다. 계약은 [스토어 테마 (#72)](store-theme-guide.md)를 따른다.
 
-페이지 문서의 Gateway 경로는 `POST /api/v1/admin/pages`, `GET`·`PUT /api/v1/admin/pages/{pageId}`,
+고객 게시 문서의 Gateway 경로는 `GET /api/v1/pages/{slug}`다. 관리자 경로는 `POST /api/v1/admin/pages`, `GET`·`PUT /api/v1/admin/pages/{pageId}`,
 `GET /api/v1/admin/pages/{pageId}/versions`, `GET /api/v1/admin/pages/{pageId}/versions/{version}`,
 `POST /api/v1/admin/pages/{pageId}/publication`, `GET /api/v1/admin/pages/{pageId}/publications`,
 `POST /api/v1/admin/pages/{pageId}/publications/{version}/restoration`이다.

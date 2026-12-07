@@ -131,4 +131,9 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
     public List<PageVersionSummary> findVersionSummaries(long pageId, int firstVersion, int lastVersion) {
         return versions.findByPageIdAndVersionNumberBetweenOrderByVersionNumberDesc(pageId, firstVersion, lastVersion);
     }
+
+    @Override
+    public Optional<String> findPublishedDocumentJson(PageSlug slug) {
+        return versions.findPublishedDocumentJson(slug.value());
+    }
 }

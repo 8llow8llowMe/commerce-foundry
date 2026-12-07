@@ -71,6 +71,7 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/looks", "product-service"),
         new Sample("/api/v1/looks/1", "product-service"),
         new Sample("/api/v1/products/1/looks", "product-service"),
+        new Sample("/api/v1/pages/sample", "product-service"),
         new Sample("/api/v1/admin/categories/1", "product-service"),
         new Sample("/api/v1/admin/products", "product-service"),
         new Sample("/api/v1/admin/stocks/1", "product-service"),

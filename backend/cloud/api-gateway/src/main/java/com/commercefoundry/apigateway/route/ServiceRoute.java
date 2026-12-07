@@ -50,7 +50,8 @@ public enum ServiceRoute {
     /** 일반 경로와 메서드가 지정된 경로를 포함한 서비스별 소유 표의 패턴. */
     public List<String> getOwnedPathPatterns() {
         return this == PRODUCT
-            ? Stream.concat(pathPatterns.stream(), AdminPageDraftRoutes.pathPatterns().stream()).toList()
+            ? Stream.concat(pathPatterns.stream(),
+                Stream.concat(Stream.of(PublicPageRoutes.PAGE), AdminPageDraftRoutes.pathPatterns().stream())).toList()
             : pathPatterns;
     }
 

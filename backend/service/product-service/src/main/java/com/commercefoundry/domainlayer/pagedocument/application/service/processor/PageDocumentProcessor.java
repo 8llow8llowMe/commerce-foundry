@@ -130,4 +130,8 @@ public class PageDocumentProcessor {
         repository.insertVersion(version);
         return version;
     }
+
+    public Optional<String> findPublishedDocumentJson(PageSlug slug) {
+        return repository.findPublishedDocumentJson(slug);
+    }
 }
