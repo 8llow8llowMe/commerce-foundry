@@ -43,6 +43,11 @@ class Cafe24PreflightJobFlowTest {
 
     private static final Instant NOW = Instant.parse("2026-12-03T03:00:00Z");
     private static final UUID SOURCE_ID = sourceIdAt(NOW.minus(1, ChronoUnit.HOURS));
+    private static final UUID SKU_ID = sourceIdAt(NOW.minus(2, ChronoUnit.HOURS));
+    private static final String SKU_ETAG = "\"synthetic-sku-version\"";
+    private static final byte[] PRODUCT_CSV = "productCode,name,salePrice\nSYNTHETIC_CODE,합성상품,42000\n".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] SKU_CSV = ("productCode,skuCode,색상,크기,priceDelta,saleStatus\n"
+        + "SYNTHETIC_CODE,SYNTHETIC_SKU,합성색상,합성크기,100,ON_SALE\n").getBytes(StandardCharsets.UTF_8);
     private static final long MEMBER_ID = 12L;
     private static final String KEY = "repeat-migration-request";
     private static final String ETAG = "\"immutable-etag\"";
@@ -73,6 +78,67 @@ class Cafe24PreflightJobFlowTest {
         assertThat(JSON.readValue(request.payloadJson(), Cafe24PreflightJobPayload.class))
             .isEqualTo(new Cafe24PreflightJobPayload(MEMBER_ID, SOURCE_ID, Cafe24PreflightEncoding.MS949, MAX_BYTES, ETAG));
         verify(storage).head(MEMBER_ID, SOURCE_ID);
+    }
+
+    @Test
+    void snapshotsBothRolesWithoutReadingCsvOrLeavingALegacySourceId() {
+        givenPairHeads();
+        given(jobs.register(any(JobRequest.class))).willAnswer(call -> new JobRegistration(job(call.getArgument(0)), true));
+
+        assertThat(facade.register(pairedCommand(SOURCE_ID, SKU_ID)).jobId()).isEqualTo("42");
+
+        var captured = ArgumentCaptor.forClass(JobRequest.class);
+        verify(jobs).register(captured.capture());
+        var request = captured.getValue();
+        var payload = Cafe24PreflightJobPayload.read(JSON, request.payloadJson());
+        assertThat(request.requestedByMemberId()).isEqualTo(MEMBER_ID);
+        assertThat(JSON.readTree(request.payloadJson()).has("sourceId")).isFalse();
+        assertThat(payload.manifest().version()).isEqualTo(1);
+        assertThat(payload.product()).isEqualTo(new Cafe24PreflightJobPayload.Snapshot(SOURCE_ID, (long) PRODUCT_CSV.length, ETAG));
+        assertThat(payload.sku()).isEqualTo(new Cafe24PreflightJobPayload.Snapshot(SKU_ID, (long) SKU_CSV.length, SKU_ETAG));
+        verify(storage).requireConfigured();
+        verify(storage).head(MEMBER_ID, SOURCE_ID);
+        verify(storage).head(MEMBER_ID, SKU_ID);
+        verifyNoMoreInteractions(storage);
+    }
+
+    @Test
+    void activeReplayMatchesBothRolesAndInputShapeWithoutResolvingNewVersions() {
+        given(jobs.findActiveByDedupKey(eq(TYPE), anyString())).willReturn(Optional.of(job(request(pairedPayload(ETAG, SKU_ETAG)))));
+
+        assertThat(facade.register(pairedCommand(SOURCE_ID, SKU_ID)).jobId()).isEqualTo("42");
+        assertRegistrationError(pairedCommand(SOURCE_ID, sourceIdAt(NOW.minusMillis(2))), MigrationErrorCode.REQUEST_KEY_CONFLICT);
+        assertRegistrationError(pairedCommand(SKU_ID, SOURCE_ID), MigrationErrorCode.REQUEST_KEY_CONFLICT);
+        assertRegistrationError(command(SOURCE_ID, Cafe24PreflightEncoding.UTF_8), MigrationErrorCode.REQUEST_KEY_CONFLICT);
+        assertRegistrationError(new Cafe24PreflightRegisterCommand(MEMBER_ID, KEY, null, Cafe24PreflightEncoding.MS949,
+            new Cafe24PreflightRegisterCommand.Files(SOURCE_ID.toString(), SKU_ID.toString())), MigrationErrorCode.REQUEST_KEY_CONFLICT);
+        verify(storage, times(5)).requireConfigured();
+        verifyNoMoreInteractions(storage);
+    }
+
+    @Test
+    void successorOfARegistrationRaceCannotSubstituteAChangedSkuVersion() {
+        givenPairHeads();
+        given(jobs.register(any(JobRequest.class))).willReturn(new JobRegistration(job(request(pairedPayload(ETAG, "\"other-etag\""))), false));
+
+        assertRegistrationError(pairedCommand(SOURCE_ID, SKU_ID), MigrationErrorCode.REQUEST_KEY_CONFLICT);
+    }
+
+    @Test
+    void invalidSecondSourceCannotRegisterOrReadBodies() {
+        assertRegistrationError(pairedCommand(SOURCE_ID, SOURCE_ID), MigrationErrorCode.SOURCE_ID_INVALID);
+        assertRegistrationError(pairedCommand(SOURCE_ID, sourceIdAt(NOW.minus(24, ChronoUnit.HOURS))), MigrationErrorCode.SOURCE_EXPIRED);
+        assertRegistrationError(pairedCommand(SOURCE_ID, sourceIdAt(NOW.plusMillis(1))), MigrationErrorCode.SOURCE_ID_INVALID);
+        verifyNoInteractions(storage, jobs);
+
+        given(storage.head(MEMBER_ID, SOURCE_ID)).willReturn(Optional.of(new Cafe24PreflightSourcePort.Metadata(PRODUCT_CSV.length, ETAG)));
+        assertRegistrationError(pairedCommand(SOURCE_ID, SKU_ID), MigrationErrorCode.SOURCE_NOT_FOUND);
+        verify(storage).requireConfigured();
+        verify(storage).head(MEMBER_ID, SOURCE_ID);
+        verify(storage).head(MEMBER_ID, SKU_ID);
+        verifyNoMoreInteractions(storage);
+        verify(jobs).findActiveByDedupKey(eq(TYPE), anyString());
+        verifyNoMoreInteractions(jobs);
     }
 
     @Test
@@ -175,6 +241,52 @@ class Cafe24PreflightJobFlowTest {
     }
 
     @Test
+    void workerRereadsBothPinnedVersionsOnRetryAndReturnsAStablePrivateReport() {
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(PRODUCT_CSV);
+        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG))
+            .willThrow(new MigrationException(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE)).willReturn(SKU_CSV);
+        var execution = execution(request(pairedPayload(ETAG, SKU_ETAG)).payloadJson());
+
+        assertJobError(execution, MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
+        var result = handler.execute(execution);
+        assertThat(result.file().sensitive()).isTrue();
+        assertThat(result.file().fileName()).isEqualTo("cafe24-product-preflight.json");
+        var output = new String(result.file().bytes(), StandardCharsets.UTF_8);
+        assertThat(output).contains("\"inspectedRows\":1", "\"inspectedSkuRows\":1", "\"normalizedSkus\":1")
+            .doesNotContain(SOURCE_ID.toString(), SKU_ID.toString(), "synthetic-sku-version", "SYNTHETIC_CODE", "SYNTHETIC_SKU", "합성색상");
+        assertThat(handler.execute(execution).file().bytes()).isEqualTo(result.file().bytes());
+        verify(storage, times(3)).read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG);
+        verify(storage, times(3)).read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG);
+        verifyNoMoreInteractions(storage);
+    }
+
+    @Test
+    void workerRejectsChangedOrMalformedSecondFileWithoutAResult() {
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(PRODUCT_CSV);
+        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG))
+            .willThrow(new MigrationException(MigrationErrorCode.SOURCE_CHANGED), new MigrationException(MigrationErrorCode.SOURCE_STORAGE_REJECTED))
+            .willReturn(new byte[SKU_CSV.length - 1], "x".repeat(SKU_CSV.length).getBytes(StandardCharsets.UTF_8));
+        var execution = execution(request(pairedPayload(ETAG, SKU_ETAG)).payloadJson());
+
+        assertJobError(execution, MigrationErrorCode.SOURCE_CHANGED);
+        assertJobError(execution, MigrationErrorCode.SOURCE_STORAGE_REJECTED);
+        assertJobError(execution, MigrationErrorCode.SOURCE_CHANGED);
+        assertJobError(execution, MigrationErrorCode.SOURCE_COLUMN_MISSING);
+    }
+
+    @Test
+    void workerValidatesBothManifestEntriesBeforeAnyRead() {
+        String payload = request(pairedPayload(ETAG, SKU_ETAG)).payloadJson();
+        assertJobError(execution(payload.replace("\"version\":1", "\"version\":2")), MigrationErrorCode.REGISTER_UNAVAILABLE);
+        assertJobError(execution(payload.replace("\"version\":1", "\"version\":1.5")), MigrationErrorCode.REGISTER_UNAVAILABLE);
+        assertJobError(execution(payload.replace("\"sku\":{", "\"unexpectedSku\":{")), MigrationErrorCode.REGISTER_UNAVAILABLE);
+        assertJobError(execution(payload.replace(SKU_ID.toString(), sourceIdAt(NOW.minus(24, ChronoUnit.HOURS)).toString())),
+            MigrationErrorCode.SOURCE_EXPIRED);
+        assertJobError(execution(payload.replace("synthetic-sku-version", "")), MigrationErrorCode.REGISTER_UNAVAILABLE);
+        verifyNoInteractions(storage);
+    }
+
+    @Test
     void workerRejectsMalformedEncodingWithoutPreservingTheCause() {
         byte[] validPrefix = "productCode,name,salePrice\nSYNTHETIC_KEY,".getBytes(StandardCharsets.UTF_8);
         byte[] csv = Arrays.copyOf(validPrefix, validPrefix.length + 1);
@@ -185,7 +297,11 @@ class Cafe24PreflightJobFlowTest {
     }
 
     private void assertInvalidSource(UUID sourceId, MigrationErrorCode code) {
-        assertThatThrownBy(() -> facade.register(command(sourceId, Cafe24PreflightEncoding.UTF_8)))
+        assertRegistrationError(command(sourceId, Cafe24PreflightEncoding.UTF_8), code);
+    }
+
+    private void assertRegistrationError(Cafe24PreflightRegisterCommand command, MigrationErrorCode code) {
+        assertThatThrownBy(() -> facade.register(command))
             .isInstanceOfSatisfying(MigrationException.class, error -> assertThat(error.getErrorCode()).isEqualTo(code));
     }
 
@@ -194,12 +310,33 @@ class Cafe24PreflightJobFlowTest {
             .isInstanceOfSatisfying(JobExecutionException.class, error -> {
                 assertThat(error.getErrorCode()).isEqualTo(code.getCode());
                 assertThat(error.getMessage()).isEqualTo(code.getMessage());
+                assertThat(error.isRetryable()).isEqualTo(code == MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
                 assertThat(error.getCause()).isNull();
             });
     }
 
     private static Cafe24PreflightRegisterCommand command(UUID sourceId, Cafe24PreflightEncoding encoding) {
         return new Cafe24PreflightRegisterCommand(MEMBER_ID, KEY, sourceId.toString(), encoding);
+    }
+
+    private static Cafe24PreflightRegisterCommand pairedCommand(UUID product, UUID sku) {
+        return new Cafe24PreflightRegisterCommand(MEMBER_ID, KEY, null, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightRegisterCommand.Files(product.toString(), sku.toString()));
+    }
+
+    private void givenPairHeads() {
+        given(storage.head(MEMBER_ID, SOURCE_ID)).willReturn(Optional.of(new Cafe24PreflightSourcePort.Metadata(PRODUCT_CSV.length, ETAG)));
+        given(storage.head(MEMBER_ID, SKU_ID)).willReturn(Optional.of(new Cafe24PreflightSourcePort.Metadata(SKU_CSV.length, SKU_ETAG)));
+    }
+
+    private static Cafe24PreflightJobPayload pairedPayload(String productTag, String skuTag) {
+        return Cafe24PreflightJobPayload.paired(MEMBER_ID, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightJobPayload.Snapshot(SOURCE_ID, (long) PRODUCT_CSV.length, productTag),
+            new Cafe24PreflightJobPayload.Snapshot(SKU_ID, (long) SKU_CSV.length, skuTag));
+    }
+
+    private JobRequest request(Cafe24PreflightJobPayload payload) {
+        return new JobRequest(TYPE, JSON.writeValueAsString(payload), registration.deduplicationKey(MEMBER_ID, KEY), MEMBER_ID, 0, null);
     }
 
     private Job activeJob(Cafe24PreflightEncoding encoding) {
@@ -212,9 +349,14 @@ class Cafe24PreflightJobFlowTest {
     }
 
     private static JobExecution execution(UUID sourceId, long bytes) {
+        return execution("""
+            {"memberId":%d,"sourceId":"%s","encoding":"UTF_8","contentLength":%d,"eTag":"\\\"immutable-etag\\\""}
+            """.formatted(MEMBER_ID, sourceId, bytes));
+    }
+
+    private static JobExecution execution(String payload) {
         JobExecution execution = mock(JobExecution.class);
-        given(execution.payloadJson()).willReturn(JSON.writeValueAsString(
-            new Cafe24PreflightJobPayload(MEMBER_ID, sourceId, Cafe24PreflightEncoding.UTF_8, bytes, ETAG)));
+        given(execution.payloadJson()).willReturn(payload);
         return execution;
     }
 

@@ -2657,7 +2657,7 @@ commit;
 
 ### 7-5. 어드민 카페24 상품 사전 검증 (operations-service, #19)
 
-`POST /api/v1/admin/jobs/cafe24-product-preflights`는 비공개 경로에 사전 배치한 상품 CSV를 선택하고 `202 + jobId`를 반환한다. 등록에는 카탈로그 관리 권한과 공통 작업의 보고 조회 권한이 필요하다. 작업 목록에는 보고 조회·카탈로그 조회 권한을 모두 가진 호출자 본인의 사전 검증만 표시한다. 상세 및 결과 다운로드에도 동일한 권한과 최초 요청자 조건을 적용한다. 입력과 오류, 만료의 세부 계약은 [이관 가이드](migration-guide.md#8-어드민-상품-csv-사전-검증-작업)를 따른다.
+`POST /api/v1/admin/jobs/cafe24-product-preflights`는 비공개 경로의 상품 CSV 한 개(`sourceId`) 또는 합성 상품·SKU CSV 두 개(`files.productSourceId`, `files.skuSourceId`)를 선택하고 `202 + jobId`를 반환한다. 두 형식 모두 `encoding`을 받는다. 등록에는 카탈로그 관리 권한과 공통 작업의 보고 조회 권한이 필요하다. 작업 목록에는 보고 조회·카탈로그 조회 권한을 모두 가진 호출자 본인의 사전 검증만 표시한다. 상세 및 결과 다운로드에도 동일한 권한과 최초 요청자 조건을 적용한다. 입력과 오류, 만료의 세부 계약은 [이관 가이드](migration-guide.md#8-어드민-상품-csv-사전-검증-작업)를 따른다.
 
 ## 8. Swagger
 

@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class Cafe24PreflightSourceStorageAdapterTest {
@@ -33,7 +34,22 @@ class Cafe24PreflightSourceStorageAdapterTest {
         var adapter = new Cafe24PreflightSourceStorageAdapter(storage, prefix);
         assertThatThrownBy(() -> adapter.head(12, ID))
             .isInstanceOfSatisfying(MigrationException.class, error -> assertThat(error.getErrorCode()).isEqualTo(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE));
+        assertThatThrownBy(() -> adapter.read(12, ID, 10, ETAG))
+            .isInstanceOfSatisfying(MigrationException.class, error -> assertThat(error.getErrorCode()).isEqualTo(MigrationErrorCode.SOURCE_STORAGE_REJECTED));
         verifyNoInteractions(storage);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"UNAVAILABLE,SOURCE_STORAGE_UNAVAILABLE", "ACCESS_DENIED,SOURCE_STORAGE_REJECTED",
+        "DISABLED,SOURCE_STORAGE_REJECTED", "REJECTED,SOURCE_STORAGE_REJECTED"})
+    void distinguishesTransientAndPermanentReadFailures(StorageException.Reason reason, MigrationErrorCode expected) {
+        var adapter = new Cafe24PreflightSourceStorageAdapter(storage, PREFIX);
+        given(storage.read(KEY, 10, ETAG)).willThrow(new StorageException(reason, StorageException.Operation.READ_RANGE));
+
+        assertThatThrownBy(() -> adapter.read(12, ID, 10, ETAG)).isInstanceOfSatisfying(MigrationException.class, error -> {
+            assertThat(error.getErrorCode()).isEqualTo(expected);
+            assertThat(error.getCause()).isNull();
+        });
     }
 
     @Test

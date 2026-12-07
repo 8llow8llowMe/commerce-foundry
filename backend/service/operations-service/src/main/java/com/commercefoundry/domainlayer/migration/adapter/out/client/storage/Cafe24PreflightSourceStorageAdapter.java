@@ -30,7 +30,7 @@ public class Cafe24PreflightSourceStorageAdapter implements Cafe24PreflightSourc
 
     @Override
     public Optional<Metadata> head(long memberId, UUID sourceId) {
-        String key = key(memberId, sourceId);
+        String key = key(memberId, sourceId, MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
         try {
             return storage.head(key).map(value -> new Metadata(value.contentLength(), value.eTag()));
         } catch (StorageException exception) {
@@ -40,7 +40,7 @@ public class Cafe24PreflightSourceStorageAdapter implements Cafe24PreflightSourc
 
     @Override
     public byte[] read(long memberId, UUID sourceId, int maxBytes, String expectedETag) {
-        String key = key(memberId, sourceId);
+        String key = key(memberId, sourceId, MigrationErrorCode.SOURCE_STORAGE_REJECTED);
         try {
             return storage.read(key, maxBytes, expectedETag);
         } catch (StorageException exception) {
@@ -50,13 +50,17 @@ public class Cafe24PreflightSourceStorageAdapter implements Cafe24PreflightSourc
 
     @Override
     public void requireConfigured() {
+        requireConfigured(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
+    }
+
+    private void requireConfigured(MigrationErrorCode invalidPrefix) {
         if (prefix.length() > 128 || !PREFIX.matcher(prefix).matches()) {
-            throw new MigrationException(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
+            throw new MigrationException(invalidPrefix);
         }
     }
 
-    private String key(long memberId, UUID sourceId) {
-        requireConfigured();
+    private String key(long memberId, UUID sourceId, MigrationErrorCode invalidPrefix) {
+        requireConfigured(invalidPrefix);
         return prefix + "/" + memberId + "/" + sourceId + ".csv";
     }
 
@@ -65,7 +69,8 @@ public class Cafe24PreflightSourceStorageAdapter implements Cafe24PreflightSourc
             case NOT_FOUND -> MigrationErrorCode.SOURCE_NOT_FOUND;
             case CHANGED -> MigrationErrorCode.SOURCE_CHANGED;
             case TOO_LARGE -> MigrationErrorCode.SOURCE_SIZE_INVALID;
-            default -> MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE;
+            case UNAVAILABLE -> MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE;
+            case DISABLED, ACCESS_DENIED, REJECTED -> MigrationErrorCode.SOURCE_STORAGE_REJECTED;
         };
         // SDK 원인에 객체 경로나 자격 증명이 들어갈 수 있다.
         return new MigrationException(errorCode);

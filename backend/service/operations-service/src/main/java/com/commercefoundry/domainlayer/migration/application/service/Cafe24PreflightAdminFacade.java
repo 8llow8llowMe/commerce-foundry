@@ -28,11 +28,18 @@ public class Cafe24PreflightAdminFacade implements Cafe24PreflightAdminUseCase {
     public Cafe24PreflightRegisteredResponse register(Cafe24PreflightRegisterCommand command) {
         Long jobId = null;
         try {
-            var sourceId = registration.validateSource(command);
+            var sources = registration.validateSources(command);
             String key = registration.deduplicationKey(command.memberId(), command.requestKey());
-            Job job = findActive(Cafe24ProductPreflightJobProcessor.TYPE, key)
-                .orElseGet(() -> registerJob(registration.prepare(command, sourceId, key)));
-            registration.requireSameRequest(job, command, sourceId);
+            var active = findActive(Cafe24ProductPreflightJobProcessor.TYPE, key);
+            Job job;
+            if (active.isPresent()) {
+                job = active.get();
+                registration.requireSameRequest(job, command, sources);
+            } else {
+                var prepared = registration.prepare(command, sources, key);
+                job = registerJob(prepared);
+                registration.requireSameSnapshot(job, prepared);
+            }
             jobId = job.id();
             return presenter.registered(jobId);
         } finally {

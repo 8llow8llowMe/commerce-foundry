@@ -40,6 +40,11 @@ class Cafe24PreflightAdminControllerTest {
         {"sourceId":"018f02ec-2f00-7000-8000-000000000001","encoding":"UTF_8"}
         """;
 
+    private static final String SKU_ID = "018f02ec-2f01-7000-8000-000000000001";
+    private static final String FILE_INPUT = """
+        {"files":{"productSourceId":"%s","skuSourceId":"%s"},"encoding":"UTF_8"}
+        """.formatted(SOURCE_ID, SKU_ID);
+
     @Autowired
     private MockMvcTester mvc;
 
@@ -60,10 +65,31 @@ class Cafe24PreflightAdminControllerTest {
         verify(useCase).register(new Cafe24PreflightRegisterCommand(TestTokens.MEMBER_ID, KEY, SOURCE_ID, Cafe24PreflightEncoding.UTF_8));
     }
 
+    @Test
+    void acceptsTwoSourcesWithTheExistingAuthorityAndResponseContract() {
+        given(useCase.register(any())).willReturn(new Cafe24PreflightRegisteredResponse("42"));
+
+        var result = post(MemberRole.ADMIN, KEY, FILE_INPUT);
+
+        assertThat(result).hasStatus(HttpStatus.ACCEPTED);
+        assertThat(result.getResponse().getHeader(HttpHeaders.LOCATION)).isEqualTo("/api/v1/admin/jobs/42");
+        verify(useCase).register(new Cafe24PreflightRegisterCommand(TestTokens.MEMBER_ID, KEY, null, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightRegisterCommand.Files(SOURCE_ID, SKU_ID)));
+    }
+
+    @Test
+    void rejectsMixedOrIncompleteInputBeforeTheUseCase() {
+        assertThat(post(MemberRole.ADMIN, KEY, FILE_INPUT.replace("{\"files\"", "{\"sourceId\":\"" + SOURCE_ID + "\",\"files\"")))
+            .hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(post(MemberRole.ADMIN, KEY, FILE_INPUT.replace(SKU_ID, ""))).hasStatus(HttpStatus.BAD_REQUEST);
+        verifyNoInteractions(useCase);
+    }
+
     @ParameterizedTest
     @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF", "CUSTOMER"})
     void rejectsActorsWithoutBothRequiredAuthorities(MemberRole role) {
         assertThat(post(role, KEY, INPUT)).hasStatus(HttpStatus.FORBIDDEN);
+        assertThat(post(role, KEY, FILE_INPUT)).hasStatus(HttpStatus.FORBIDDEN);
         verifyNoInteractions(useCase);
     }
 
