@@ -1,10 +1,19 @@
 package com.commercefoundry.domainlayer.notification.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.notification.adapter.in.admin.dto.item.NotificationAdminItem;
+import com.commercefoundry.domainlayer.notification.adapter.in.admin.presenter.NotificationAdminPresenter;
 import com.commercefoundry.domainlayer.notification.adapter.in.scheduler.LowStockAlertScheduler;
 import com.commercefoundry.domainlayer.notification.adapter.out.lock.LowStockAlertLockAdapter;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.NotificationRepositoryAdapter;
+import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
+import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
+import com.commercefoundry.domainlayer.notification.application.port.in.NotificationAdminUseCase;
+import com.commercefoundry.domainlayer.notification.application.service.processor.NotificationAdminProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
+import com.commercefoundry.global.properties.LowStockAlertProperties;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -38,9 +47,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * 품절 임박 정기 점검(#229) PostgreSQL 흐름 — 생성 DDL 스냅숏을 validate 하고, 실제 JDBC ShedLock({@code operations-low-stock-alert})과
- * PostgreSQL 커밋 · 호출자 트랜잭션 중단을 확인한다. 판정 · 저장 계약 자체는 LowStockAlertPersistencePostgresTest 가 본다.
+ * PostgreSQL 커밋 · 호출자 트랜잭션 중단 · 어드민 알림 조회와 읽음을 확인한다.
  */
-@SpringJUnitConfig({LowStockAlertFlowConfig.class, LowStockAlertPostgresTest.JdbcLock.class})
+@SpringJUnitConfig({LowStockAlertFlowConfig.class, LowStockAlertPostgresTest.PostgresConfig.class})
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @TestPropertySource(properties = {
@@ -53,6 +62,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class LowStockAlertPostgresTest {
     private static final String LOCK_NAME = "operations-low-stock-alert";
+    private static final long SKU_ID = 11L;
+    private static final long RECIPIENT = 7L;
+    private static final long OTHER_RECIPIENT = 8L;
+    private static final long NON_RECIPIENT = 9L;
 
     @Container
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
@@ -65,6 +78,8 @@ class LowStockAlertPostgresTest {
     }
 
     @Autowired LowStockAlertScheduler scheduler;
+    @Autowired LowStockAlertProperties properties;
+    @Autowired NotificationAdminUseCase inbox;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactions;
     @Autowired LowStockAlertFlowConfig.SampleClock clock;
@@ -86,7 +101,7 @@ class LowStockAlertPostgresTest {
         source.reset();
         streams.reset();
         recipients.calls.set(0);
-        recipients.ids = () -> List.of(7L, 8L);
+        recipients.ids = () -> List.of(RECIPIENT, OTHER_RECIPIENT);
         delivery.batches.set(0);
     }
 
@@ -102,20 +117,73 @@ class LowStockAlertPostgresTest {
         assertThat(streams.await()).as("committed SSE delivery").isTrue();
         assertThat(source.calledInTransaction).containsOnly(false);
         assertThat(streams.pushedInTransaction).containsOnly(false);
-        assertThat(streams.pushed).extracting(Notification::recipientMemberId).containsExactlyInAnyOrder(7L, 8L);
+        assertThat(streams.pushed).extracting(Notification::recipientMemberId).containsExactlyInAnyOrder(RECIPIENT, OTHER_RECIPIENT);
         assertThat(jdbc.queryForList("select recipient_member_id from operations.notification order by recipient_member_id", Long.class))
-            .containsExactly(7L, 8L);
+            .containsExactly(RECIPIENT, OTHER_RECIPIENT);
         assertThat(trackedIds()).containsExactly(11L, 12L);
         assertThat(jdbc.queryForObject("select count(*) from operations.shedlock where name = ?", Long.class, LOCK_NAME)).isEqualTo(1L);
+    }
 
-        // 다음 주기 — 그대로 임박이면 새 알림 0건.
-        clock.now = clock.now.plus(Duration.ofMinutes(10));
-        source.serve(clock.now, List.of(11L, 12L));
-        run();
-        assertThat(jdbc.queryForObject("select count(*) from operations.notification", Long.class)).isEqualTo(2L);
+    @Test
+    void inboxPreservesReadAlertsAndAddsOneWarningPerRecipientWhenResolvedSkuReturns() throws Exception {
+        Instant firstObservedAt = clock.now;
+        Duration period = Duration.ofMinutes(10);
+        List<Long> lowStock = List.of(SKU_ID);
+        streams.expect(4);
+        observeAt(firstObservedAt, lowStock);
+
+        var originalItems = inboxItems(RECIPIENT);
+        var otherOriginalItems = inboxItems(OTHER_RECIPIENT);
+        assertThat(originalItems).hasSize(1);
+        assertThat(otherOriginalItems).hasSize(1);
+        var original = originalItems.getFirst();
+        var otherOriginal = otherOriginalItems.getFirst();
+        assertThat(original.read()).isFalse();
+        assertThat(otherOriginal.read()).isFalse();
+        assertThat(inbox.unreadCount(RECIPIENT).count()).isOne();
+        long originalId = Long.parseLong(original.notificationId());
+        Instant readAt = firstObservedAt.plusSeconds(1);
+        assertThatThrownBy(() -> inbox.markRead(originalId, OTHER_RECIPIENT, readAt))
+            .isInstanceOfSatisfying(NotificationException.class, exception ->
+                assertThat(exception.getErrorCode()).isEqualTo(NotificationErrorCode.NOT_FOUND));
+        var marked = inbox.markRead(originalId, RECIPIENT, readAt);
+        assertThat(marked.notificationId()).isEqualTo(original.notificationId());
+        assertThat(marked.read()).isTrue();
+
+        observeAt(firstObservedAt.plus(period), lowStock);
+        assertOriginalInbox(marked, otherOriginal);
+
+        Instant firstMissingAt = firstObservedAt.plus(period.multipliedBy(2));
+        observeAt(firstMissingAt, List.of());
+        assertThat(jdbc.queryForObject("select missing_since from operations.low_stock_alert_sku where sku_id = ?", Timestamp.class, SKU_ID).toInstant())
+            .isEqualTo(firstMissingAt);
+        assertOriginalInbox(marked, otherOriginal);
+
+        Instant resolvedAt = firstMissingAt.plus(properties.resolveAfter());
+        observeAt(resolvedAt.minus(1, ChronoUnit.MICROS), List.of());
+        assertThat(trackedIds()).containsExactly(SKU_ID);
+        observeAt(resolvedAt, List.of());
+        assertThat(trackedIds()).isEmpty();
+        assertOriginalInbox(marked, otherOriginal);
         assertThat(delivery.batches).hasValue(1);
-        // 거부가 아니라 수락돼 워터마크가 이 주기 관측 시각으로 전진했다.
-        assertThat(jdbc.queryForObject("select last_observed_at from operations.low_stock_alert_state", Timestamp.class).toInstant()).isEqualTo(clock.now);
+
+        Instant returnedAt = resolvedAt.plus(period);
+        observeAt(returnedAt, lowStock);
+        assertThat(trackedIds()).containsExactly(SKU_ID);
+        var newWarning = assertNewWarning(RECIPIENT, marked);
+        var otherNewWarning = assertNewWarning(OTHER_RECIPIENT, otherOriginal);
+        assertThat(List.of(newWarning.notificationId(), otherNewWarning.notificationId(), marked.notificationId(), otherOriginal.notificationId()))
+            .doesNotHaveDuplicates();
+
+        observeAt(returnedAt.plus(period), lowStock);
+        assertThat(inboxItems(RECIPIENT)).containsExactly(newWarning, marked);
+        assertThat(inboxItems(OTHER_RECIPIENT)).containsExactly(otherNewWarning, otherOriginal);
+        assertThat(inbox.unreadCount(RECIPIENT).count()).isOne();
+        assertThat(inbox.unreadCount(OTHER_RECIPIENT).count()).isEqualTo(2);
+        assertThat(inboxItems(NON_RECIPIENT)).isEmpty();
+        assertThat(inbox.unreadCount(NON_RECIPIENT).count()).isZero();
+        assertThat(streams.await()).isTrue();
+        assertThat(delivery.batches).hasValue(2);
     }
 
     @Test
@@ -134,6 +202,36 @@ class LowStockAlertPostgresTest {
         assertThat(recipients.calls).hasValue(1);
         assertThat(trackedIds()).containsExactly(11L);
         assertThat(jdbc.queryForObject("select count(*) from operations.notification", Long.class)).isEqualTo(2L);
+    }
+
+    private void observeAt(Instant observedAt, List<Long> skuIds) {
+        clock.now = observedAt;
+        source.serve(observedAt, skuIds);
+        run();
+        assertThat(jdbc.queryForObject("select last_observed_at from operations.low_stock_alert_state", Timestamp.class).toInstant())
+            .as("accepted observation at %s", observedAt).isEqualTo(observedAt);
+    }
+
+    private List<NotificationAdminItem> inboxItems(long recipient) {
+        return inbox.list(recipient, 0, 10).contents();
+    }
+
+    private void assertOriginalInbox(NotificationAdminItem marked, NotificationAdminItem otherOriginal) {
+        assertThat(inboxItems(RECIPIENT)).containsExactly(marked);
+        assertThat(inbox.unreadCount(RECIPIENT).count()).isZero();
+        assertThat(inboxItems(OTHER_RECIPIENT)).containsExactly(otherOriginal);
+        assertThat(inbox.unreadCount(OTHER_RECIPIENT).count()).isOne();
+    }
+
+    private NotificationAdminItem assertNewWarning(long recipient, NotificationAdminItem original) {
+        var items = inboxItems(recipient);
+        assertThat(items).hasSize(2);
+        var warning = items.getFirst();
+        assertThat(items.getLast()).isEqualTo(original);
+        assertThat(warning.kind().code()).isEqualTo("LOW_STOCK");
+        assertThat(warning.severity().code()).isEqualTo("WARNING");
+        assertThat(warning.read()).isFalse();
+        return warning;
     }
 
     /** 시험 시계를 앞으로 민 점검은 lease 를 그 시각까지 남기므로, 다음 점검 전에 실제 lease 를 지난 시각으로 돌린다. */
@@ -157,10 +255,11 @@ class LowStockAlertPostgresTest {
         return jdbc.queryForList("select sku_id from operations.low_stock_alert_sku order by sku_id", Long.class);
     }
 
-    /** 운영과 같은 ShedLock 테이블({@code commerce.messaging.outbox.relay.lock-table})과 실제 락 Adapter. */
+    /** 실제 어드민 알림 조회 구현과 운영과 같은 ShedLock 테이블을 사용한다. */
     @TestConfiguration(proxyBeanMethods = false)
-    @Import(LowStockAlertLockAdapter.class)
-    static class JdbcLock {
+    @Import({LowStockAlertLockAdapter.class, NotificationAdminFacade.class, NotificationAdminProcessor.class,
+        NotificationAdminPresenter.class, NotificationRepositoryAdapter.class})
+    static class PostgresConfig {
         @Bean
         LockProvider lowStockLockProvider(DataSource dataSource) {
             return new JdbcLockProvider(dataSource, "operations.shedlock");
