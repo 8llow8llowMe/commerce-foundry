@@ -663,6 +663,12 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
   operations의 `operations.ai.internal.allowed-features.support-service` 내 `support-faq` 허용, 월 한도·모델 단가·서비스 간 인증을 확인한다.
   모델 설정이 꺼져 있거나 선택한 공급자가 단일 전송을 지원하지 않으면 안전 안내로 끝난다.
 
+### 회원 주문 배송 상태 자동 답변 (#222)
+
+- 기존 환경은 `service/support-service/src/test/resources/ddl/support-message-shipment-answer.sql`을 UTF-8로 적용한 뒤 support-service를 배포한다. 선행은 #999의 AI 원본 DDL과 게시 FAQ 근거 DDL이다. 신규 환경은 `ddl/support-schema.sql`을 사용한다. 기존 메시지는 `shipment_answer=false`를 유지한다.
+- order-service와 delivery-service의 상담 전용 읽기 경로 및 모든 support-service 인스턴스를 배포한 뒤 `SUPPORT_SHIPMENT_ANSWER_ENABLED`를 승인된 환경에서 적용한다. 기본값은 `false`이며 운영 AI 설정은 사용하지 않는다. 설정을 끄면 새 조회는 정지하고 저장된 배송 답변은 회원 이력에 남는다.
+- 이전 support-service로 되돌릴 때는 배송 설정을 끄고 추가 DDL은 유지한다. 이전 버전에서는 배송 답변이 회원 이력에 표시되지 않는다.
+
 ### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)
 
 - **DDL 없음.** Redis 키 `support:ws-ticket:*`(60초) · 채널 `support:events:conversation` 만 쓴다.

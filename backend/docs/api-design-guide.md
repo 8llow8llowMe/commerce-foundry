@@ -3018,11 +3018,18 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 B2a의 locale/channel/status/authorType/message status는 coding-conventions §11의 제어 코드 예외다.
 FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처리, 입력·종료 동작, 말풍선 배치·완료 렌더링에만 사용한다.
 표시가 필요하면 FE의 코드별 ko/en 문구로 변환한다. wire 값은 locale=KO|EN, channel=WEB,
-대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER|AGENT(#471 A3 상담원 답장),
+대화 status=AI_ACTIVE|WAITING_AGENT|HUMAN_ACTIVE|RESOLVED|CLOSED, authorType=CUSTOMER|AGENT|AI(상담원 답장과 자동 답변 포함),
 메시지 status=COMPLETED로 고정하며 각 응답 필드의 Swagger allowableValues에 명시한다.
 명칭 변경·삭제는 계약 변경이고, 새 작성자·상태는 후속 API 계약과 FE 처리를 함께 확장한다.
 게이트웨이의 /api/v1/support/** 응답도 초기 WebFilter와 커밋 직전 헤더 적용으로 no-store를 보장한다.
 서비스에 닿지 않은 401·429·503에도 같은 계약을 적용하며 다른 서비스 경로의 캐시 정책은 바꾸지 않는다.
+
+### 회원 주문 배송 자동 응답 (#222)
+
+- 기존 메시지의 `content`에 `배송 조회 주문번호 4611686018427387904` 또는 `Track order 4611686018427387904` 형태로 13~19자리 주문번호 하나를 명시한다. 인증한 회원의 본인 대화가 AI 상담 중일 때 신규 메시지만 조회한다. 비회원과 멱등 키 재생은 조회하지 않는다. 주문번호에는 기존 개인정보 마스킹을 적용한다.
+- 상담 서비스는 인증 회원으로 대화 소유를 확인하고, 대화 행의 회원 아이디로 주문과 송장을 조회한다. 두 내부 경로는 `SERVICE_support-service`만 허용하고 소유를 따로 검증한다. 응답은 `private, no-store`이며 상태 코드 하나 또는 `null`이다. 기존 고객 주문·배송 API의 계약은 유지한다.
+- 확인된 상태나 고정 안내는 별도 AI 메시지로 대화 언어에 맞춰 기록한다. 타인 주문과 없는 주문은 같은 안내를 주고, 주문·송장 번호, 도착 예정일, 택배사 추적 정보는 답변에 포함하지 않는다. 의존 서비스 장애 시 최신 고객 메시지가 여전히 AI 상담의 현재 턴이면 `AI_FAILURE`로 이관한다.
+- FE는 기존 회원 메시지 조회와 실시간 전달에서 작성자 코드 `AI`로 배송 답변을 받는다. POST 응답 형식과 다른 AI 메시지의 공개 범위는 그대로다. `SUPPORT_SHIPMENT_ANSWER_ENABLED`는 기본 `false`이며 기존 FAQ·모델 설정과 독립이다.
 
 ## 비회원 상담 자격 발급 (#470 PR-B2b-1)
 

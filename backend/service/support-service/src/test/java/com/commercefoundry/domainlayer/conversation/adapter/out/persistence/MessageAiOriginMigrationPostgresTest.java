@@ -87,6 +87,16 @@ class MessageAiOriginMigrationPostgresTest {
             .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_faq_evidence");
         assertThatThrownBy(() -> insertFaqEvidence(jdbc, 34, "CUSTOMER", 101L, null, "00000000-0000-0000-0000-000000000004", null, 91L, 1))
             .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_faq_evidence");
+
+        new ResourceDatabasePopulator(new ClassPathResource("ddl/support-message-shipment-answer.sql")).execute(database);
+        assertThat(jdbc.queryForList("select shipment_answer from support.support_message order by id", Boolean.class))
+            .hasSize(6).allMatch(value -> !value);
+        assertThat(jdbc.update("update support.support_message set shipment_answer = true where id = 20")).isOne();
+        assertThat(jdbc.queryForObject("select shipment_answer from support.support_message where id = 20", Boolean.class)).isTrue();
+        assertThatThrownBy(() -> jdbc.update("update support.support_message set shipment_answer = true where id = 11"))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_shipment_answer");
+        assertThatThrownBy(() -> jdbc.update("update support.support_message set shipment_answer = true where id = 30"))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_shipment_answer");
     }
 
     private static void insertFaqEvidence(

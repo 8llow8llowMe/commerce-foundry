@@ -12,11 +12,13 @@ public interface MessageRepository extends JpaRepository<MessageEntity, Long> {
     @Query("""
         select m from MessageEntity m
         where m.conversationId = :conversationId and m.seq > :afterSeq and m.seq <= :lastSeq
-          and m.authorType in (com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.CUSTOMER,
-                               com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.AGENT)
+          and (m.authorType in (com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.CUSTOMER,
+                                com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.AGENT)
+               or (:includeShipmentAnswers = true and m.shipmentAnswer = true))
         order by m.seq asc
         """)
-    List<MessageEntity> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, Pageable pageable);
+    List<MessageEntity> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq,
+                                                            boolean includeShipmentAnswers, Pageable pageable);
     Optional<MessageEntity> findByConversationIdAndClientMessageId(long conversationId, String clientMessageId);
     Optional<MessageEntity> findByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
     Optional<MessageEntity> findByConversationIdAndSourceCustomerMessageId(long conversationId, long sourceCustomerMessageId);

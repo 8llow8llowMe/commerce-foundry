@@ -142,6 +142,34 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
+    void shipmentAnswerIsDeliveredToMemberAndSkippedForGuestWithoutOpeningOtherAiMessages() throws Exception {
+        String guestTicket = "G".repeat(43);
+        var guestGrant = ConversationStreamGrant.guest(CONVERSATION, 8, NOW.plusSeconds(120));
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.open(guestTicket)).thenReturn(Optional.of(guestGrant));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(snapshot(message(1)));
+        when(useCase.snapshot(guestGrant, 0)).thenReturn(snapshot(message(1)));
+        WebSocketSession member = session("member", "/ws/v1/support?ticket=" + TICKET);
+        WebSocketSession guest = session("guest", "/ws/v1/support?ticket=" + guestTicket);
+        String subscribe = "{\"type\":\"subscribe\",\"afterSeq\":0}";
+        handler.afterConnectionEstablished(member);
+        handler.afterConnectionEstablished(guest);
+        handler.handleMessage(member, new TextMessage(subscribe));
+        handler.handleMessage(guest, new TextMessage(subscribe));
+
+        var shipment = ConversationStreamEvent.shipmentAnswerCreated(CONVERSATION, 1002, 2, MessageStatus.COMPLETED, "Shipment in transit.");
+        handler.onEvent(shipment);
+        handler.onEvent(shipment);
+        handler.onEvent(ConversationStreamEvent.messageCreated(CONVERSATION, 1003, 3, MessageAuthorType.AI, MessageStatus.COMPLETED, "internal AI"));
+
+        List<JsonNode> frames = sent(member);
+        assertThat(frames).extracting(frame -> frame.path("type").asString()).containsExactly("snapshot", "message.created");
+        assertThat(frames.getLast().path("message").path("authorType").asString()).isEqualTo("AI");
+        assertThat(frames.getLast().path("message").path("content").asString()).isEqualTo("Shipment in transit.");
+        assertThat(sent(guest)).singleElement().satisfies(frame -> assertThat(frame.path("type").asString()).isEqualTo("snapshot"));
+    }
+
+    @Test
     void resubscribeReplacesCursorAndPingAnswersPong() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenReturn(new ConversationWebResponses.StreamSnapshot(

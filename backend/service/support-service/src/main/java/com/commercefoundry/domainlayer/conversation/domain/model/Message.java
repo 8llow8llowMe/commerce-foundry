@@ -4,7 +4,14 @@ import java.util.Objects;
 
 public record Message(long id, long conversationId, long seq, MessageAuthorType authorType, Long authorMemberId, Long authorGuestSessionId,
                       MessageStatus status, String clientMessageId, String content, Long sourceCustomerMessageId,
-                      Long knowledgeDocumentId, Integer knowledgeRevisionNumber) {
+                      Long knowledgeDocumentId, Integer knowledgeRevisionNumber, boolean shipmentAnswer) {
+    public Message(long id, long conversationId, long seq, MessageAuthorType authorType, Long authorMemberId, Long authorGuestSessionId,
+                   MessageStatus status, String clientMessageId, String content, Long sourceCustomerMessageId,
+                   Long knowledgeDocumentId, Integer knowledgeRevisionNumber) {
+        this(id, conversationId, seq, authorType, authorMemberId, authorGuestSessionId, status, clientMessageId, content, sourceCustomerMessageId,
+            knowledgeDocumentId, knowledgeRevisionNumber, false);
+    }
+
     public Message(long id, long conversationId, long seq, MessageAuthorType authorType, Long authorMemberId, Long authorGuestSessionId,
                    MessageStatus status, String clientMessageId, String content) {
         this(id, conversationId, seq, authorType, authorMemberId, authorGuestSessionId, status, clientMessageId, content, null, null, null);
@@ -34,7 +41,8 @@ public record Message(long id, long conversationId, long seq, MessageAuthorType 
         boolean validEvidence = knowledgeDocumentId == null && knowledgeRevisionNumber == null
             || authorType == MessageAuthorType.AI && knowledgeDocumentId != null && knowledgeDocumentId > 0
             && knowledgeRevisionNumber != null && knowledgeRevisionNumber > 0;
-        if (!validKey || !validEvidence || content == null || content.isBlank() || content.length() > 2000) {
+        boolean validShipmentAnswer = !shipmentAnswer || authorType == MessageAuthorType.AI && knowledgeDocumentId == null;
+        if (!validKey || !validEvidence || !validShipmentAnswer || content == null || content.isBlank() || content.length() > 2000) {
             throw new IllegalArgumentException("Invalid message content or key");
         }
     }

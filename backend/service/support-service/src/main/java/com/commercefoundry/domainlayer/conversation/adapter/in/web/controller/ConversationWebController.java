@@ -72,7 +72,9 @@ public class ConversationWebController {
 
     @Operation(summary = "고객 메시지 저장 또는 재생",
         description = "소문자 canonical UUID 멱등 키를 사용한다. 신규와 재생은 모두 200이다. "
-            + "게시 FAQ 응답을 요청하면 가능한 경우에만 FAQ 답변 또는 안내를 같이 반환한다.")
+            + "게시 FAQ 응답을 요청하면 가능한 경우에만 FAQ 답변 또는 안내를 같이 반환한다. "
+            + "회원 배송 자동 안내가 켜져 있으면 '배송 조회 주문번호 4611686018427387904' 또는 'Track order 4611686018427387904' 형식으로 배송 상태를 "
+            + "요청할 수 있다. 안내는 대화 이력에 저장되며, 의존 서비스 장애 시 상담원 대기로 전환할 수 있다.")
     @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
     @PostMapping("/{conversationId}/messages")
     public ResponseEntity<Response<ConversationWebResponses.AppendedMessage>> append(

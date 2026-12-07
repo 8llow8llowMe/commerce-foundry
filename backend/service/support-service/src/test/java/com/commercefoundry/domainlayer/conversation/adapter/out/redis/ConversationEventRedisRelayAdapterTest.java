@@ -33,6 +33,8 @@ class ConversationEventRedisRelayAdapterTest {
     private static final ConversationStreamEvent CREATED = ConversationStreamEvent.messageCreated(11L, 500L, 4, MessageAuthorType.AGENT,
         MessageStatus.COMPLETED, "전화 010-****-****");
     private static final ConversationStreamEvent STATUS = ConversationStreamEvent.statusChanged(11L, ConversationStatus.RESOLVED, 4);
+    private static final ConversationStreamEvent SHIPMENT_ANSWER = ConversationStreamEvent.shipmentAnswerCreated(11L, 501L, 5,
+        MessageStatus.COMPLETED, "배송 중입니다.");
 
     private final ApplicationEventPublisher local = mock(ApplicationEventPublisher.class);
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
@@ -64,12 +66,14 @@ class ConversationEventRedisRelayAdapterTest {
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         other.publish(CREATED);
         other.publish(STATUS);
-        verify(redis, org.mockito.Mockito.times(2)).convertAndSend(eq(ConversationEventRedisRelayAdapter.CHANNEL), payload.capture());
+        other.publish(SHIPMENT_ANSWER);
+        verify(redis, org.mockito.Mockito.times(3)).convertAndSend(eq(ConversationEventRedisRelayAdapter.CHANNEL), payload.capture());
 
         payload.getAllValues().forEach(value -> relay.onMessage(message(value), null));
 
         verify(local).publishEvent(CREATED);
         verify(local).publishEvent(STATUS);
+        verify(local).publishEvent(SHIPMENT_ANSWER);
     }
 
     @Test

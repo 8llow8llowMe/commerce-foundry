@@ -24,6 +24,10 @@ public record ConversationStreamEvent(Type type, long conversationId, long seq, 
         return new ConversationStreamEvent(Type.MESSAGE_CREATED, conversationId, seq, messageId, authorType, status, maskedContent, null);
     }
 
+    public static ConversationStreamEvent shipmentAnswerCreated(long conversationId, long messageId, long seq, MessageStatus status, String content) {
+        return new ConversationStreamEvent(Type.SHIPMENT_ANSWER_CREATED, conversationId, seq, messageId, MessageAuthorType.AI, status, content, null);
+    }
+
     public static ConversationStreamEvent statusChanged(long conversationId, ConversationStatus status, long lastSeq) {
         return new ConversationStreamEvent(Type.CONVERSATION_STATUS_CHANGED, conversationId, lastSeq, null, null, null, null, status);
     }
@@ -37,6 +41,8 @@ public record ConversationStreamEvent(Type type, long conversationId, long seq, 
     public enum Type {
         /** 프레임 {@code message.created} */
         MESSAGE_CREATED,
+        /** 회원의 배송 답변 전용 내부 이벤트. 외부 프레임은 {@code message.created}와 같다. */
+        SHIPMENT_ANSWER_CREATED,
         /** 프레임 {@code conversation.status.changed} */
         CONVERSATION_STATUS_CHANGED
     }

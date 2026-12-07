@@ -11,6 +11,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ShipmentInquiry;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +34,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     private final ConversationStreamProcessor streams;
     private final PlatformTransactionManager transactions;
     private final ObjectProvider<ConversationFaqTurnFacade> faqTurns;
+    private final ObjectProvider<ConversationShipmentTurnFacade> shipmentTurns;
 
     // 비회원은 자격 행을 잠그고 열린 대화를 찾으므로 같은 세션의 동시 요청은 줄을 선다. 회원은 잠글 행이 없어 유니크가 패자를 409 SUPPORT_016 으로 막는다
     @Override
@@ -60,7 +62,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
         return presenter.message(writeCustomerMessage(conversationId, memberId, guestToken, key, content).message());
     }
 
-    /** 고객 메시지와 기존 WS 이벤트부터 커밋하고, 그 밖에서 선택 요청에만 FAQ를 시도한다. */
+    /** 고객 메시지와 기존 WS 이벤트를 먼저 커밋하고, 자동 답변의 외부 조회는 커밋 뒤에 시도한다. */
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ConversationWebResponses.AppendedMessage appendWithFaq(
@@ -68,6 +70,14 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     ) {
         MessageAppendInfo write = new TransactionTemplate(transactions)
             .execute(status -> writeCustomerMessage(conversationId, memberId, guestToken, key, content));
+        if (memberId != null && write.inserted()) {
+            var orderId = ShipmentInquiry.orderId(content);
+            ConversationShipmentTurnFacade shipment = orderId.isPresent() ? shipmentTurns.getIfAvailable() : null;
+            if (shipment != null) {
+                shipment.answer(memberId, write, orderId.getAsLong());
+                return presenter.appendedMessage(write.message(), FaqTurnResult.NONE);
+            }
+        }
         ConversationFaqTurnFacade faq = includeFaqAnswer ? faqTurns.getIfAvailable() : null;
         FaqTurnResult result = faq == null ? FaqTurnResult.NONE : faq.answer(conversationId, memberId, guestToken, write);
         return presenter.appendedMessage(write.message(), result);

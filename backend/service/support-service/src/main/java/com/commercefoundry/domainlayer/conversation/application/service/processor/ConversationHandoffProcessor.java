@@ -48,6 +48,11 @@ public class ConversationHandoffProcessor {
         return request(lockForGuest(id, guest), ConversationActorType.GUEST);
     }
 
+    /** 호출자가 잠근 회원 대화에서 자동 답변을 마칠 수 없을 때의 시스템 이관. */
+    public ConversationInfo requestForAutomationFailure(Conversation conversation) {
+        return apply(conversation, current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, clock.instant()));
+    }
+
     /** 새 고객 메시지를 저장한 트랜잭션에서만 판정한다. 이관과 알림도 같은 트랜잭션에 기록한다. */
     public Optional<ConversationInfo> requestForInquiry(Long memberId, GuestSessionIdentity guest, MessageInfo source) {
         if ((guest != null && !store.guestHandoff()) || !InquiryClassifier.classify(source.content()).requiresHuman()) {
