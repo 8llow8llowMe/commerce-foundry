@@ -238,6 +238,25 @@ support-service(#470)도 `REDIS_HOST` · `REDIS_PORT` · `REDIS_PASSWORD` 가 �
   운영의 헬스 체크는 게이트웨이를 거치지 않고 내부망에서 서비스에 직접 붙는다.
 - Vault 주입 방식은 #32 에서 정한다.
 
+### 5-1. Gateway 라우트와 Eureka 등록 점검 (#1243)
+
+```bash
+./gradlew :cloud:api-gateway:cleanTest :cloud:api-gateway:test --tests '*RegistrationSmokeTest' --no-build-cache
+```
+
+합성 테스트에서 Gateway 라우트의 `lb://` 대상과 auth · product · order · payment · delivery · operations · support 서비스의
+`spring.application.name`을 대조한다. 대표 GET은 루프백 하류로 전달하고, 서비스별 응답 표식으로 실제로 선택된 대상을 확인한다.
+Eureka 등록 판정에는 UP만 남기기 전의 합성 인스턴스 목록을 사용해 등록 누락, UP 인스턴스 없음, 이름 불일치를 구분한다.
+실패 진단에는 코드에서 확정한 서비스 이름과 고정 사유만 남긴다.
+기대 그룹이 없고 다른 그룹에 기대 이름의 인스턴스가 있으면 이름 불일치로 판정한다.
+그룹과 인스턴스 이름이 모두 기대와 달라 어느 서비스인지 확인할 근거가 없으면 등록 누락으로 판정한다.
+
+개발 배포 후에는 승인된 환경에서 일곱 서비스의 실제 등록 이름과 UP 인스턴스를 확인하고 Gateway를 경유한 대표 GET 결과를 기록한다.
+특히 `operations-service`가 UP일 때 `ADMIN_SETTINGS_READ`가 있는 개발 어드민(ADMIN 또는 OWNER)으로
+`GET /api/v1/admin/store/profile`과 `GET /api/v1/admin/notifications/unread-count`가 HTTP 200을 반환하는지 확인하고,
+상품·주문 대표 조회와 비교한다. 쇼핑몰 공개 정보가 미등록이면 프로필 조회는 기존 계약에 따라 404를 반환한다.
+실패 기록에는 서비스 이름과 판정 사유만 남긴다.
+
 ## 6. 문제 해결
 
 | 증상 | 원인 · 조치 |
