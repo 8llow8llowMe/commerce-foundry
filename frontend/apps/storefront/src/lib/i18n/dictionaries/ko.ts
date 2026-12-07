@@ -30,6 +30,12 @@ export const ko = {
     send: '보내기',
     refresh: '대화 새로고침',
     reconnecting: '실시간 연결을 시도하고 있습니다.',
+    resume: {
+      paused: '이 탭으로 돌아올 때까지 상담이 일시 중지됩니다.',
+      checking: '상담 정보를 확인하고 있습니다.',
+      failed: '상담을 복원하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+      restored: '상담을 복원했습니다.',
+    },
     newAgentReply: '새 상담원 답장이 도착했습니다.',
     realtimeUnavailable: '실시간 연결을 사용할 수 없습니다. 대화를 새로고침해 주세요.',
     requestAgent: '상담원 연결 요청',
