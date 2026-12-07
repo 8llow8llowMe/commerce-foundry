@@ -1,5 +1,7 @@
 package com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.presenter;
 
+import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Countries;
+import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Country;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Day;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.PageSummary;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Product;
@@ -27,6 +29,11 @@ public class VisitAnalyticsAdminPresenter {
 
     public Referrer referrer(VisitAnalyticsInfos.Referrer info) {
         return new Referrer(info.host(), info.visits());
+    }
+
+    public Countries countries(VisitAnalyticsInfos.Countries info) {
+        return new Countries(info.totalVisits(), info.rows().stream()
+            .map(row -> new Country(row.countryCode(), row.visits())).toList());
     }
 
     public Utm utm(VisitAnalyticsInfos.UtmInfo info) {

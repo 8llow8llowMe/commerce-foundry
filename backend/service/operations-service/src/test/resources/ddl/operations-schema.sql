@@ -1867,6 +1867,27 @@
     comment on column operations.store_theme_publication.tokens is
         '게시 당시 검증된 CSS 토큰';
 
+    create table operations.visit_country_daily (
+        country_code varchar(2) not null,
+        visit_day date not null,
+        landing_count bigint not null,
+        primary key (country_code, visit_day),
+        constraint ck_visit_country_daily_code check (country_code = '' or (char_length(country_code) = 2 and ltrim(country_code, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') = '')),
+        constraint ck_visit_country_daily_count check (landing_count >= 0)
+    );
+
+    comment on table operations.visit_country_daily is
+        '국가별 일간 유입 수';
+
+    comment on column operations.visit_country_daily.country_code is
+        'ISO 3166-1 alpha-2 국가 코드, 미확인은 빈 문자열';
+
+    comment on column operations.visit_country_daily.visit_day is
+        '한국 시간 기준 유입일';
+
+    comment on column operations.visit_country_daily.landing_count is
+        '탭 세션의 첫 페이지 조회 수';
+
     create table operations.visit_dwell_daily (
         page varchar(20) not null check ((page in ('HOME','CATEGORY','PRODUCT_LIST','PRODUCT_DETAIL','SEARCH','CART','CHECKOUT','ORDER','MYPAGE','CONTENT','OTHER'))),
         visit_day date not null,
@@ -2036,6 +2057,9 @@
 
     create index idx_store_navigation_item_revision_id
        on operations.store_navigation_item (revision_id);
+
+    create index idx_visit_country_daily_visit_day
+       on operations.visit_country_daily (visit_day);
 
     create index idx_visit_dwell_daily_visit_day
        on operations.visit_dwell_daily (visit_day);

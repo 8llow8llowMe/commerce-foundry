@@ -22,6 +22,12 @@ public final class VisitAnalyticsInfos {
     public record PageSummary(VisitPage page, long views, long visits, Long averageDwellSeconds) {
     }
 
+    public record Countries(long totalVisits, List<Country> rows) {
+    }
+
+    public record Country(String countryCode, long visits) {
+    }
+
     /** 직접 유입은 host null. */
     public record Referrer(String host, long visits) {
     }

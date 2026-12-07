@@ -45,7 +45,7 @@ class VisitAnalyticsPostgresTest {
     @Autowired private JdbcTemplate jdbc;
 
     @Test
-    void visitSchemaKeepsOnlyReceiptsAndTheExistingAggregateDimensions() {
+    void visitSchemaKeepsOnlyReceiptsAndAggregateDimensions() {
         var columns = jdbc.queryForList("""
             select table_name, column_name
             from information_schema.columns
@@ -57,6 +57,7 @@ class VisitAnalyticsPostgresTest {
             "visit_event_receipt", Set.of("event_id", "visit_day"),
             "visit_product_daily", Set.of("product_id", "visit_day", "view_count"),
             "visit_page_daily", Set.of("page", "visit_day", "landing_count", "view_count"),
+            "visit_country_daily", Set.of("country_code", "visit_day", "landing_count"),
             "visit_dwell_daily", Set.of("page", "visit_day", "dwell_seconds", "sample_count"),
             "visit_referrer_daily", Set.of("referrer_host", "visit_day", "landing_count"),
             "visit_utm_daily", Set.of("utm_source", "utm_medium", "utm_campaign", "visit_day", "landing_count")));

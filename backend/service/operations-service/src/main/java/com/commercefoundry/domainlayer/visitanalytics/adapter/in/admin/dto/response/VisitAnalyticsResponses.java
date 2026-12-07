@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response;
 
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.util.List;
@@ -14,6 +15,20 @@ public final class VisitAnalyticsResponses {
     }
 
     public record Day(LocalDate day, long views) {
+    }
+
+    @Schema(description = "한국 날짜 기간의 국가별 유입 집계")
+    public record Countries(
+        @Schema(description = "국가별 집계의 전체 유입 수(미확인 포함)", example = "70") long totalVisits,
+        @Schema(description = "유입 수 내림차순, 동률은 국가 코드 오름차순, 미확인은 마지막") List<Country> rows
+    ) {
+    }
+
+    public record Country(
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        @Schema(description = "ISO 3166-1 alpha-2 국가 코드, 미확인은 null", example = "KR", nullable = true) String countryCode,
+        @Schema(description = "유입 수", example = "50") long visits
+    ) {
     }
 
     @Schema(description = "기간 방문 요약 — 방문은 유입 수(탭을 연 뒤 첫 화면 조회 수)이며 고유 방문자 수가 아닙니다.")

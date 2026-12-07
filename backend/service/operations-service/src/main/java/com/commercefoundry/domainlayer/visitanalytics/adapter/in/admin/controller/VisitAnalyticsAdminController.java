@@ -34,7 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/admin/analytics")
 public class VisitAnalyticsAdminController {
 
-    private static final String ANALYTICS_READ = AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')";
+    static final String ANALYTICS_READ = AdminAuthority.REPORT_READ + " and hasAnyRole('ADMIN','OWNER')";
 
     private final VisitAnalyticsAdminUseCase useCase;
 
@@ -92,7 +92,7 @@ public class VisitAnalyticsAdminController {
             .body(Response.success(useCase.dailyProduct(productId(productId), date(from), date(to))));
     }
 
-    private static LocalDate date(String value) {
+    static LocalDate date(String value) {
         if (value != null && value.length() == 10) {
             try {
                 return LocalDate.parse(value);
