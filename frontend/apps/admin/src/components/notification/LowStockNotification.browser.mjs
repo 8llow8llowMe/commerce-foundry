@@ -6,19 +6,24 @@
 // 포트 3230을 사용 중이면 CF_LOW_STOCK_NOTIFICATION_PORT로 다른 로컬 포트를 지정한다.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { basename, resolve } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import {
+  LOOPBACK,
+  PRACTICE_HREF,
+  adminPort,
+  apiResponse,
+  envelope,
+  launchAdminBrowser,
+  notificationRow,
+  notificationUi,
+  openPractice,
+  startAdmin,
+} from './low-stock-notification-browser-console.mjs';
 import {
   API,
   COMPLETED_JOB,
   INVALID_EVENT_TITLE,
   JOB_HREF,
-  LOOPBACK,
   LOW_STOCK,
   PRODUCT_ID,
   PRODUCT_NAME,
@@ -27,73 +32,9 @@ import {
   startLowStockNotificationGateway,
 } from './low-stock-notification-browser-gateway.mjs';
 
-const require = createRequire(import.meta.url);
-const { chromium } = require('playwright-core');
-const port = Number(process.env.CF_LOW_STOCK_NOTIFICATION_PORT ?? 3230);
-assert.ok(
-  Number.isInteger(port) && port > 0 && port <= 65535,
-  'Invalid CF_LOW_STOCK_NOTIFICATION_PORT',
-);
+const port = adminPort(3230);
 const origin = `http://${LOOPBACK}:${port}`;
-const PRACTICE_HREF = '/practice';
 const READ_PATHS = new Set([API.list, API.unread, API.stream, API.products, API.onboarding]);
-
-function startAdmin(standalone, gatewayOrigin) {
-  const ready = Promise.withResolvers();
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: standalone,
-    env: {
-      HOSTNAME: LOOPBACK,
-      PORT: String(port),
-      GATEWAY_URL: gatewayOrigin,
-      NEXT_TELEMETRY_DISABLED: '1',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let logs = '';
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.on('data', (chunk) => {
-      logs = (logs + chunk).slice(-8_000);
-      if (logs.includes('Ready in')) ready.resolve();
-    });
-  }
-  child.once('error', ready.reject);
-  const closed = new Promise((done) => {
-    child.once('close', (code, signal) => {
-      ready.reject(new Error(`Next exited (${code ?? signal})\n${logs}`));
-      done();
-    });
-  });
-  return {
-    logs: () => logs,
-    ready: () =>
-      Promise.race([
-        ready.promise,
-        delay(30_000, null, { ref: false }).then(() =>
-          assert.fail(`Next startup timed out\n${logs}`),
-        ),
-      ]),
-    async close() {
-      child.kill('SIGTERM');
-      await Promise.race([closed, delay(5_000, null, { ref: false })]);
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      await closed;
-    },
-  };
-}
-
-function apiResponse(page, path, method = 'GET') {
-  return page.waitForResponse(
-    (response) => response.url() === origin + path && response.request().method() === method,
-  );
-}
-
-async function envelope(response) {
-  assert.equal(response.status(), 200, response.url());
-  const { dataHeader, dataBody } = await response.json();
-  assert.equal(dataHeader.success, true, response.url());
-  return dataBody;
-}
 
 async function withConsole(t, standalone, browser, role, expectedWrites, run) {
   const gateway = await startLowStockNotificationGateway(role);
@@ -124,7 +65,7 @@ async function withConsole(t, standalone, browser, role, expectedWrites, run) {
   });
 
   try {
-    admin = startAdmin(standalone, gateway.origin);
+    admin = startAdmin(standalone, port, gateway.origin);
     await admin.ready();
     context = await browser.newContext({ serviceWorkers: 'block' });
     context.setDefaultTimeout(10_000);
@@ -169,32 +110,12 @@ async function withConsole(t, standalone, browser, role, expectedWrites, run) {
   }
 }
 
-function notificationUi(page) {
-  return {
-    bell: page.getByRole('button', { name: '알림', exact: true }),
-    oneUnread: page.getByRole('button', { name: '알림, 읽지 않은 알림 1건', exact: true }),
-    panel: page.getByRole('region', { name: '알림', exact: true }),
-  };
-}
-
-async function openPractice(page) {
-  const doc = await page.goto(origin + PRACTICE_HREF, { waitUntil: 'domcontentloaded' });
-  assert.equal(doc.status(), 200);
-  const main = page.getByRole('main');
-  await main.getByRole('heading', { name: '샘플 주문으로 업무 연습', exact: true }).waitFor();
-  assert.doesNotMatch(await page.evaluate(() => document.cookie), /cf_admin_at/);
-}
-
-function notificationRow(page, panel, title) {
-  return panel.getByRole('listitem').filter({ has: page.getByText(title, { exact: true }) });
-}
-
 async function openActivePanel(page) {
   const [stream, initialList, initialCount] = await Promise.all([
-    apiResponse(page, API.stream),
-    apiResponse(page, API.list),
-    apiResponse(page, API.unread),
-    openPractice(page),
+    apiResponse(page, origin, API.stream),
+    apiResponse(page, origin, API.list),
+    apiResponse(page, origin, API.unread),
+    openPractice(page, origin),
   ]);
   assert.deepEqual((await envelope(initialList)).contents, [COMPLETED_JOB]);
   assert.equal((await envelope(initialCount)).count, 0);
@@ -204,8 +125,8 @@ async function openActivePanel(page) {
 
   const { bell, panel } = notificationUi(page);
   const [list, count] = await Promise.all([
-    apiResponse(page, API.list),
-    apiResponse(page, API.unread),
+    apiResponse(page, origin, API.list),
+    apiResponse(page, origin, API.unread),
     bell.click(),
   ]);
   assert.deepEqual((await envelope(list)).contents, [COMPLETED_JOB]);
@@ -240,7 +161,7 @@ async function verifyLowStock(page, gateway) {
   assert.equal(await completed.getByRole('button').count(), 0);
 
   const noticeLists = gateway.traffic.filter((call) => call === `GET ${API.list}`).length;
-  const count = apiResponse(page, API.unread);
+  const count = apiResponse(page, origin, API.unread);
   gateway.emitLowStock();
   const [countAfterEvent] = await Promise.all([count, verifyWarningToast(page)]);
 
@@ -261,9 +182,9 @@ async function verifyLowStock(page, gateway) {
   assert.ok(!gateway.traffic.includes(`POST ${API.read}`), 'Notice was read before opening it');
 
   const [read, products, countAfterRead] = await Promise.all([
-    apiResponse(page, API.read, 'POST'),
-    apiResponse(page, API.products),
-    apiResponse(page, API.unread),
+    apiResponse(page, origin, API.read, 'POST'),
+    apiResponse(page, origin, API.products),
+    apiResponse(page, origin, API.unread),
     link.click(),
   ]);
   assert.deepEqual(await envelope(read), { ...LOW_STOCK, read: true });
@@ -295,8 +216,8 @@ async function verifyLowStock(page, gateway) {
 async function verifyMalformed(page, gateway) {
   await openActivePanel(page);
   const { oneUnread, panel } = notificationUi(page);
-  const listResponse = apiResponse(page, API.list);
-  const countResponse = apiResponse(page, API.unread);
+  const listResponse = apiResponse(page, origin, API.list);
+  const countResponse = apiResponse(page, origin, API.unread);
   gateway.emitMalformed();
   const [list, count] = await Promise.all([listResponse, countResponse]);
   assert.equal((await envelope(list)).contents[0].title, UNSAFE_LINK_TITLE);
@@ -314,7 +235,7 @@ async function verifyMalformed(page, gateway) {
 async function verifyForbidden(page, gateway) {
   await Promise.all([
     page.waitForRequest((request) => request.url() === origin + API.stream),
-    openPractice(page),
+    openPractice(page, origin),
   ]);
   const navigations = [];
   page.on('framenavigated', (frame) => {
@@ -331,7 +252,10 @@ async function verifyForbidden(page, gateway) {
 
   const { bell, panel } = notificationUi(page);
   await bell.click();
-  const [denied] = await Promise.all([apiResponse(page, API.stream), gateway.rejectStream()]);
+  const [denied] = await Promise.all([
+    apiResponse(page, origin, API.stream),
+    gateway.rejectStream(),
+  ]);
   assert.equal(denied.status(), 403);
   assert.equal((await denied.json()).dataHeader.resultCode, 'SECURITY_005');
   const message = '운영자 권한이 없어 알림을 받지 못합니다.';
@@ -340,8 +264,8 @@ async function verifyForbidden(page, gateway) {
   assert.equal((await notice.textContent()).trim(), message);
   // Allow the other forbidden reads to finish after the stream's failure reaches the panel.
   const [list, count] = await Promise.all([
-    apiResponse(page, API.list),
-    apiResponse(page, API.unread),
+    apiResponse(page, origin, API.list),
+    apiResponse(page, origin, API.unread),
     Promise.resolve().then(() => gateway.releaseDeniedReads()),
   ]);
   for (const response of [list, count]) {
@@ -358,33 +282,7 @@ async function verifyForbidden(page, gateway) {
 }
 
 test('품절 임박 어드민 알림 브라우저 흐름 (#229)', { timeout: 180_000 }, async (t) => {
-  const app = resolve(import.meta.dirname, '../../..');
-  const runtime = await mkdtemp(resolve(tmpdir(), 'cf-low-stock-notification-'));
-  let browser;
-  t.after(async () => {
-    try {
-      await browser?.close();
-    } finally {
-      await rm(runtime, { recursive: true, force: true });
-    }
-  });
-
-  const standalone = resolve(runtime, 'apps/admin');
-  await cp(resolve(app, '.next/standalone'), runtime, {
-    recursive: true,
-    verbatimSymlinks: true,
-    filter: (source) => !basename(source).startsWith('.env'),
-  });
-  await cp(resolve(app, '.next/static'), resolve(standalone, '.next/static'), { recursive: true });
-  await cp(resolve(app, 'public'), resolve(standalone, 'public'), { recursive: true });
-  browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
-    args: [
-      '--proxy-server=http://127.0.0.1:9',
-      `--proxy-bypass-list=<-loopback>;${LOOPBACK}:${port}`,
-      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-    ],
-  });
+  const { standalone, browser } = await launchAdminBrowser(t, port);
 
   for (const role of ['OWNER', 'ADMIN']) {
     await t.test(`${role}가 실시간 알림을 읽고 재고 상품 선택 화면을 연다`, async (t) => {
