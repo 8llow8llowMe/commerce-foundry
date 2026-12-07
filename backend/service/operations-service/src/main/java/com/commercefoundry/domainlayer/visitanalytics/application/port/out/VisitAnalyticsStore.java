@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.visitanalytics.application.port.out;
 
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitCountryVisitsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitDailyViewsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.UUID;
 
 public interface VisitAnalyticsStore {
+
+    List<VisitCountryVisitsQueryResult> countryVisits(LocalDate from, LocalDate to);
 
     void recordProductView(UUID eventId, long productId, LocalDate day);
 

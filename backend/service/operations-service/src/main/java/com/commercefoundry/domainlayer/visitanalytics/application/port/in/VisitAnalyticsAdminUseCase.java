@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.visitanalytics.application.port.in;
 
+import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Countries;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Day;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Product;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Referrer;
@@ -15,6 +16,8 @@ public interface VisitAnalyticsAdminUseCase {
     List<Day> dailyProduct(long productId, LocalDate from, LocalDate to);
 
     Summary summary(LocalDate from, LocalDate to);
+
+    Countries countries(LocalDate from, LocalDate to);
 
     List<Referrer> topReferrers(LocalDate from, LocalDate to);
 

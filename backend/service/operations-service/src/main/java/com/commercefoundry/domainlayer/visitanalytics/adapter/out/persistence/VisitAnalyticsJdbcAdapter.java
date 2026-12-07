@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.visitanalytics.adapter.out.persistence;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitCountryVisitsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitDailyViewsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
@@ -173,6 +174,22 @@ public class VisitAnalyticsJdbcAdapter implements VisitAnalyticsStore {
              where counter.visitDay between :from and :to
              group by counter.page
             """, VisitPageViewsQueryResult.class).setParameter("from", from).setParameter("to", to).getResultList();
+    }
+
+    @Override
+    @Transactional(readOnly = true, timeout = 5)
+    public List<VisitCountryVisitsQueryResult> countryVisits(LocalDate from, LocalDate to) {
+        return entityManager.createQuery("""
+            select counter.countryCode, sum(counter.landingCount)
+              from VisitCountryDailyEntity counter
+             where counter.visitDay between :from and :to
+             group by counter.countryCode
+            having sum(counter.landingCount) > 0
+             order by case when counter.countryCode = '' then 1 else 0 end,
+                      sum(counter.landingCount) desc, counter.countryCode asc
+            """, VisitCountryVisitsQueryResult.class)
+            .setParameter("from", from).setParameter("to", to).getResultList()
+            .stream().map(row -> new VisitCountryVisitsQueryResult(orNull(row.countryCode()), row.visits())).toList();
     }
 
     @Override

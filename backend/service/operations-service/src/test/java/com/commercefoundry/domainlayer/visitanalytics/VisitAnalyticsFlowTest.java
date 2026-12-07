@@ -1,9 +1,11 @@
 package com.commercefoundry.domainlayer.visitanalytics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -160,7 +162,8 @@ class VisitAnalyticsFlowTest {
             union all select utm_campaign from operations.visit_utm_daily where visit_day = ?
             """, String.class, day, day, day, day)).allSatisfy(label ->
                 assertThat(label).doesNotContainIgnoringCase(forwardedIp, peerIp, realIp, SUBJECT));
-        mvc.perform(traffic("/countries", day, day, MemberRole.ADMIN)).andExpect(status().isNotFound());
+        mvc.perform(traffic("/countries", day, day, MemberRole.ADMIN)).andExpect(status().isNotFound())
+            .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")));
         assertThat(output.getAll()).doesNotContainIgnoringCase(forwardedIp, peerIp, realIp, SUBJECT);
     }
 

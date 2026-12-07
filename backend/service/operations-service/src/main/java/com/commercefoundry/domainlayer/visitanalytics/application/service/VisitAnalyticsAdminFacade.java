@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.visitanalytics.application.service;
 
+import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Countries;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Day;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Product;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.admin.dto.response.VisitAnalyticsResponses.Referrer;
@@ -33,6 +34,11 @@ public class VisitAnalyticsAdminFacade implements VisitAnalyticsAdminUseCase {
     @Override
     public Summary summary(LocalDate from, LocalDate to) {
         return presenter.summary(processor.summary(from, to));
+    }
+
+    @Override
+    public Countries countries(LocalDate from, LocalDate to) {
+        return presenter.countries(processor.countries(from, to));
     }
 
     @Override
