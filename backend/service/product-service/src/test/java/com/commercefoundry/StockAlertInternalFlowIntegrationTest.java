@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockAlertPolicyEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuRepository;
@@ -11,9 +12,8 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.StockRepository;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.security.principal.MemberRole;
-import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.support.TestServiceTokens;
-import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockAlertPolicyEntity;
+import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Instant;
 import java.util.Map;
@@ -24,7 +24,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -46,6 +49,7 @@ class StockAlertInternalFlowIntegrationTest {
     @Autowired private SkuRepository skus;
     @Autowired private StockRepository stocks;
     @Autowired private StockAlertPolicyRepository policies;
+    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {
@@ -58,10 +62,32 @@ class StockAlertInternalFlowIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        jdbc.update("delete from product.stock_adjustment_history where sku_id = ?", SKU_ID);
         policies.deleteById(SKU_ID);
         stocks.deleteById(SKU_ID);
         skus.deleteById(SKU_ID);
         products.deleteById(PRODUCT_ID);
+    }
+
+    @Test
+    void observationsFollowTheSameSkuAcrossThresholdCrossings() {
+        adjustQuantity(2, 3);
+        policies.saveAndFlush(StockAlertPolicyEntity.builder().skuId(SKU_ID).thresholdQuantity(2).build());
+
+        assertThat(completeLowStockPage().at("/contents").size()).as("above threshold").isZero();
+        adjustQuantity(3, 2);
+        JsonNode first = completeLowStockPage().at("/contents");
+        assertThat(first.size()).isOne();
+        assertThat(first.at("/0/skuId").asString()).isEqualTo(String.valueOf(SKU_ID));
+        assertThat(first.at("/0/availableQuantity").asLong()).isEqualTo(2);
+        assertThat(first.at("/0/thresholdQuantity").asLong()).isEqualTo(2);
+        assertThat(completeLowStockPage().at("/contents")).as("unchanged quantity").isEqualTo(first);
+
+        adjustQuantity(2, 3);
+        assertThat(completeLowStockPage().at("/contents").size()).as("recovered quantity").isZero();
+
+        adjustQuantity(3, 2);
+        assertThat(completeLowStockPage().at("/contents")).as("same SKU at threshold again").isEqualTo(first);
     }
 
     @Test
@@ -136,6 +162,29 @@ class StockAlertInternalFlowIntegrationTest {
         var request = mvc.get().uri("/internal/v1/stocks/low" + query);
         if (authorization != null) { request = request.header(HttpHeaders.AUTHORIZATION, authorization); }
         return request.exchange();
+    }
+
+    private void adjustQuantity(long expectedQuantity, long quantity) {
+        String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.ADMIN).tokenValue();
+        var result = mvc.method(HttpMethod.PATCH).uri("/api/v1/admin/stocks/" + SKU_ID)
+            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"quantity":%d,"expectedQuantity":%d,"reason":"RECOUNT"}
+                """.formatted(quantity, expectedQuantity))
+            .exchange();
+        assertThat(result).hasStatusOk();
+    }
+
+    private JsonNode completeLowStockPage() {
+        var result = internal("", operations());
+        assertThat(result).hasStatusOk();
+        var page = body(result).at("/dataBody");
+        assertThat(page.at("/contents").isArray()).isTrue();
+        assertThat(page.at("/hasNext").isBoolean()).isTrue();
+        assertThat(page.at("/hasNext").asBoolean()).isFalse();
+        assertThat(page.at("/nextAfterSkuId").isNull()).isTrue();
+        return page;
     }
 
     private static String operations() { return TestServiceTokens.bearer("operations-service", "product-service"); }
