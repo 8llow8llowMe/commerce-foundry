@@ -388,6 +388,19 @@ class PaymentCancelClientAdapterTest {
         assertThat(REQUESTS).hasSize(1);
     }
 
+    @ParameterizedTest(name = "{0} · {1}")
+    @CsvSource({"NO_REFUND_CONFIRMED, MANUAL_CONFIRMATION", "UNCONFIRMED, PG_CHECK_UNSUPPORTED"})
+    @DisplayName("공통 판정 봉투 — sealed=true여도 outcome이 무환불 확정일 때만 취소 거절을 허용한다")
+    void sharedNoRefundEnvelopeRequiresConfirmedOutcome(PaymentCancelVoidQueryResult.Outcome outcome, String reason) {
+        // #1071의 별도 수동 봉인 명령도 이 판정 봉투를 사용한다. HTTP 대역으로 공통 파싱만 검증하며 일반 /void의 MANUAL_CONFIRMATION 반환을 전제하지 않는다.
+        RESPONSE_BODY.set(voidBody(outcome.name(), reason, "true"));
+
+        PaymentCancelVoidQueryResult result = confirmNoRefund();
+
+        assertThat(result).isEqualTo(new PaymentCancelVoidQueryResult(outcome, reason));
+        assertThat(result.isNoRefundConfirmed()).isEqualTo(outcome == NO_REFUND_CONFIRMED);
+    }
+
     @ParameterizedTest(name = "{0} {1} → UNCONFIRMED")
     @CsvSource({"404, PAYMENT_001", "409, PAYMENT_019", "409, PAYMENT_017", "409, PAYMENT_012", "400, PAYMENT_101", "400, PAYMENT_123"})
     @DisplayName("void 의 PAYMENT_* 4xx 는 UNCONFIRMED(확인하지 못함)이고 사유는 그 코드다 — 서킷 실패로 세지 않는다")
