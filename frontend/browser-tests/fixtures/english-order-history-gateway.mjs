@@ -3,11 +3,15 @@ import { createServer } from 'node:http';
 
 export const CUSTOMER_SESSION = 'synthetic-order-history-customer';
 export const WRONG_ROLE_SESSION = 'synthetic-order-history-operator';
+export const EXPIRED_SESSION = 'synthetic-order-history-expired';
 export const FORBIDDEN_MESSAGE = '접근 권한이 없습니다.';
 export const ORDERS_API = '/api/v1/orders';
 export const LIST_API = ORDERS_API + '?page=0&size=20';
 export const DELIVERIES_API = '/api/v1/deliveries';
+export const LOGIN_API = '/api/v1/auth/login';
+export const CONFIRM_API = '/api/v1/payments/confirm';
 export const detailApi = (orderId) => ORDERS_API + '/' + orderId;
+export const LOGIN_INPUT = { email: 'fixture@example.test', password: 'synthetic-login-input' };
 
 const status = { code: 'PREPARING', name: '상품 준비중', description: '상품을 준비하고 있습니다.' };
 const usd = (amount) => ({ amount, currency: 'USD' });
@@ -125,6 +129,11 @@ export const domesticOrder = {
 };
 
 const orders = [internationalOrder, domesticOrder];
+export const CONFIRM_INPUT = {
+  paymentKey: 'synthetic-payment-return',
+  pgOrderId: '310799',
+  amount: domesticOrder.amounts.totalAmount,
+};
 
 function summary({ orderId, status, items, amounts, cancelable, paymentDueAt, createdAt }) {
   const orderName =
@@ -151,14 +160,64 @@ function respond(res, status, dataBody, resultCode = null, resultMessage = null)
   );
 }
 
-export async function startOrderHistoryGateway() {
+export async function startOrderHistoryGateway({ allowReturn = false } = {}) {
   const reads = [];
-  const server = createServer((req, res) => {
+  const writes = [];
+  const server = createServer(async (req, res) => {
     // Also rejects absolute-form requests when Chromium uses the fixture as a non-forwarding proxy.
-    if (req.method !== 'GET' || !req.url?.startsWith('/api/v1/')) {
+    if (!req.url?.startsWith('/api/v1/')) {
       return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     }
     const path = req.url;
+    const authorization = req.headers.authorization;
+    const hasCookie = req.headers.cookie !== undefined;
+    if (req.method !== 'GET') {
+      writes.push({ method: req.method, path, authorization, hasCookie });
+      if (!allowReturn || req.method !== 'POST' || ![LOGIN_API, CONFIRM_API].includes(path)) {
+        return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
+      }
+      if (hasCookie) return respond(res, 400, null, 'FIXTURE_EXPECTED_BEARER_ONLY');
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const input = JSON.parse(Buffer.concat(chunks).toString());
+        if (
+          path === LOGIN_API &&
+          input.email === LOGIN_INPUT.email &&
+          input.password === LOGIN_INPUT.password
+        ) {
+          return respond(res, 200, {
+            accessToken: CUSTOMER_SESSION,
+            refreshToken: 'synthetic-order-history-refresh',
+          });
+        }
+        if (
+          path === CONFIRM_API &&
+          authorization === 'Bearer ' + CUSTOMER_SESSION &&
+          req.headers['idempotency-key'] &&
+          input.paymentKey === CONFIRM_INPUT.paymentKey &&
+          input.pgOrderId === CONFIRM_INPUT.pgOrderId &&
+          input.amount?.currency === 'KRW' &&
+          input.amount.amount === CONFIRM_INPUT.amount.amount
+        ) {
+          return respond(res, 200, {
+            paymentId: '310798',
+            orderId: domesticOrder.orderId,
+            pgOrderId: CONFIRM_INPUT.pgOrderId,
+            status: { code: 'DONE', name: '결제 완료', description: '' },
+            amount: CONFIRM_INPUT.amount,
+            orderName: domesticOrder.items[0].productName,
+            method: null,
+            easyPayProvider: null,
+            approvedAt: '2026-10-10T00:01:00Z',
+            failure: null,
+          });
+        }
+        return respond(res, 400, null, 'FIXTURE_UNEXPECTED_INPUT');
+      } catch {
+        return respond(res, 400, null, 'FIXTURE_INVALID_JSON');
+      }
+    }
     const detail = orders.find(({ orderId }) => path === detailApi(orderId));
     const claims = orders.some(({ orderId }) => path === detailApi(orderId) + '/claims');
     const delivery = orders.some(({ orderId }) => path === DELIVERIES_API + '?orderId=' + orderId);
@@ -167,8 +226,6 @@ export async function startOrderHistoryGateway() {
       return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     }
 
-    const authorization = req.headers.authorization;
-    const hasCookie = req.headers.cookie !== undefined;
     reads.push({ path, authorization, hasCookie });
     if (hasCookie) return respond(res, 400, null, 'FIXTURE_EXPECTED_BEARER_ONLY');
     // Orders are CUSTOMER-only. This operator is authenticated but has the wrong role.
@@ -190,6 +247,7 @@ export async function startOrderHistoryGateway() {
   return {
     origin: 'http://127.0.0.1:' + server.address().port,
     reads,
+    writes,
     async close() {
       const closed = once(server, 'close');
       server.close();

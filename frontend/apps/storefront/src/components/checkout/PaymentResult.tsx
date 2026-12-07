@@ -22,6 +22,7 @@ import {
   type SuccessReturn,
 } from '@/lib/checkout/payment';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
+import { orderPageHref } from '@/lib/orders/history';
 import { cooldownMsForSec } from '@/lib/retry-cooldown';
 
 export type ResultView =
@@ -195,11 +196,12 @@ export function PaymentResultView({
   onRecheck: () => void;
   onPollAgain: (paymentId: string) => void;
 }) {
+  const dict = useDictionary();
   const box = 'flex flex-col items-center gap-4 py-16 text-center';
   const link = 'text-sm underline underline-offset-4';
   const cartLink = (
     <Link href="/cart" className={link}>
-      {useDictionary().checkout.backToCart}
+      {dict.checkout.backToCart}
     </Link>
   );
 
@@ -226,6 +228,9 @@ export function PaymentResultView({
             {t.done}
           </h2>
           <PaymentDetails payment={view.payment} t={t} formatMoney={formatMoney} />
+          <Link href={orderPageHref(view.payment.orderId)} className={link}>
+            {dict.orders.detailTitle}
+          </Link>
         </section>
       );
     case 'failed':
