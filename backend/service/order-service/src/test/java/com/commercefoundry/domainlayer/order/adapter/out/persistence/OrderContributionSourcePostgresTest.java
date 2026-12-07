@@ -5,6 +5,7 @@ import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domest
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 
 import com.commercefoundry.domainlayer.order.application.command.OrderContributionSourceQuery;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
@@ -13,6 +14,7 @@ import com.commercefoundry.domainlayer.order.application.info.OrderContributionS
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.Cursor;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.OrderRow;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RecordedRefund;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RefundItem;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.RestockState;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
@@ -44,7 +46,9 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -82,6 +86,8 @@ class OrderContributionSourcePostgresTest {
     private JdbcTemplate jdbc;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @MockitoSpyBean
+    private OrderContributionSourceQueryAdapter queryAdapter;
 
     @Test
     void pagesPaidOrdersAtEqualApprovalTimeAndExcludesUpperBoundaryAndRejected() {
@@ -197,6 +203,42 @@ class OrderContributionSourcePostgresTest {
             commit.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void readsRefundsFromTheApprovalSnapshotEvenWhenAnotherTransactionCommitsWithinThePage() {
+        Instant from = window();
+        Order order = paid(from, OrderStatus.PAID);
+        long firstLine = order.itemIds().getFirst();
+        long secondLine = order.itemIds().getLast();
+        long recordedClaim = claim(order, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, false);
+        refundLine(recordedClaim, firstLine, 1);
+        var query = new OrderContributionSourceQuery(from, from.plus(1, ChronoUnit.DAYS), KRW, 50, null, null);
+        var writer = new TransactionTemplate(transactionManager);
+        writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        doAnswer(invocation -> {
+            var approvals = invocation.callRealMethod();
+            // 첫 승인 SELECT가 읽기 스냅숏을 잡은 뒤, 원래 조회를 재개하기 전에 환불 헤더와 항목을 함께 커밋한다.
+            writer.executeWithoutResult(status -> {
+                long newClaim = claim(order, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, false);
+                refundLine(newClaim, secondLine, 1);
+            });
+            return approvals;
+        }).doCallRealMethod().when(queryAdapter).findApprovals(query, query.size() + 1);
+
+        assertThat(processor.read(query).orders()).singleElement().satisfies(row -> {
+            assertThat(row.orderId()).isEqualTo(order.id());
+            assertThat(row.refunds()).extracting(RecordedRefund::claimId).containsExactly(recordedClaim);
+            assertThat(row.refunds().getFirst().lines()).extracting(RefundItem::lineId).containsExactly(firstLine);
+        });
+
+        assertThat(processor.read(query).orders()).singleElement().satisfies(row -> {
+            assertThat(row.orderId()).isEqualTo(order.id());
+            assertThat(row.refunds()).hasSize(2);
+            assertThat(row.refunds().getFirst().claimId()).isEqualTo(recordedClaim);
+            assertThat(row.refunds().getLast().lines()).extracting(RefundItem::lineId).containsExactly(secondLine);
+        });
     }
 
     @Test
