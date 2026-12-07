@@ -86,6 +86,9 @@ class ProductAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/pages/{pageId}/versions", AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE),
         Map.entry("GET /api/v1/admin/pages/{pageId}/versions/{version}", AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE),
         Map.entry("PUT /api/v1/admin/pages/{pageId}", AdminAuthority.CATALOG_MANAGE),
+        Map.entry("POST /api/v1/admin/pages/{pageId}/publication", AdminAuthority.CATALOG_MANAGE),
+        Map.entry("GET /api/v1/admin/pages/{pageId}/publications", AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE),
+        Map.entry("POST /api/v1/admin/pages/{pageId}/publications/{version}/restoration", AdminAuthority.CATALOG_MANAGE),
         // 전시 · 미리보기 · 이미지 업로드
         Map.entry("GET /api/v1/admin/displays/sections", AdminAuthority.CATALOG_READ),
         Map.entry("GET /api/v1/admin/displays/sections/{sectionId}", AdminAuthority.CATALOG_READ),

@@ -6,8 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.commercefoundry.domainlayer.look.adapter.out.persistence.entity.LookEntity;
 import com.commercefoundry.domainlayer.look.adapter.out.persistence.repository.LookRepository;
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentUseCase;
-import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException.Reason;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductRepository;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
@@ -27,10 +27,10 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -61,6 +61,7 @@ class PageDocumentPostgresTest {
 
     @BeforeEach
     void clearPages() {
+        jdbc.update("delete from product.page_document_publication");
         jdbc.update("delete from product.page_document_version");
         jdbc.update("delete from product.page_document");
     }
@@ -160,6 +161,54 @@ class PageDocumentPostgresTest {
         assertThat(pages.findVersion(SLUG, 1)).contains(first);
         assertThat(pages.findVersion(SLUG, 2)).isEmpty();
         assertThat(pages.append(SLUG, 1, "재시도", EMPTY, AUTHOR).version()).isEqualTo(2);
+    }
+
+    @Test
+    void publicationAndRestorationRejectTheSamePageLockAndKeepThePreviousRecord() {
+        var first = pages.create(SLUG, "원본", EMPTY, AUTHOR);
+        var publication = pages.publish(first.pageId(), 1, AUTHOR);
+        pages.append(SLUG, 1, "새 초안", EMPTY, AUTHOR);
+        var outer = new TransactionTemplate(transactionManager);
+        var independent = new TransactionTemplate(transactionManager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        outer.executeWithoutResult(status -> {
+            jdbc.queryForObject("select id from product.page_document where id = ? for update", Long.class, first.pageId());
+            failsWith(() -> independent.execute(inner -> pages.publish(first.pageId(), 2, AUTHOR)), Reason.VERSION_CONFLICT);
+            failsWith(() -> independent.execute(inner -> pages.restorePublication(first.pageId(), 1, 2, AUTHOR)), Reason.VERSION_CONFLICT);
+        });
+        assertThat(pages.latest(first.pageId()).version().version()).isEqualTo(2);
+        assertThat(pages.publicationHistory(first.pageId(), 0, 20).getContent()).containsExactly(publication);
+    }
+
+    @Test
+    void newPublicationAndRestorationRevalidateTheStoredReferences() {
+        long disappearingProduct = PRODUCT + 10;
+        products.saveAndFlush(product(disappearingProduct, null));
+        var first = pages.create(SLUG, "원본", reference("product", disappearingProduct), AUTHOR);
+        var publication = pages.publish(first.pageId(), 1, AUTHOR);
+        pages.append(SLUG, 1, "새 초안", reference("product", disappearingProduct), AUTHOR);
+        jdbc.update("update product.product set deleted_at = current_timestamp where id = ?", disappearingProduct);
+        failsWith(() -> pages.publish(first.pageId(), 2, AUTHOR), Reason.PRODUCT_REFERENCE);
+        failsWith(() -> pages.restorePublication(first.pageId(), 1, 2, AUTHOR), Reason.PRODUCT_REFERENCE);
+        assertThat(pages.latest(first.pageId()).version().version()).isEqualTo(2);
+        assertThat(pages.publicationHistory(first.pageId(), 0, 20).getContent()).containsExactly(publication);
+    }
+
+    @Test
+    void failedRestoreVersionInsertKeepsLatestDraftAndPublication() {
+        var first = pages.create(SLUG, "원본", EMPTY, AUTHOR);
+        var publication = pages.publish(first.pageId(), 1, AUTHOR);
+        var second = pages.append(SLUG, 1, "새 초안", EMPTY, AUTHOR);
+        jdbc.execute("alter table product.page_document_version add constraint reject_restore_author check (authored_by <> 99)");
+        try {
+            assertThatThrownBy(() -> pages.restorePublication(first.pageId(), 1, 2, 99))
+                .isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(pages.latest(first.pageId()).version()).isEqualTo(second);
+            assertThat(pages.findVersion(SLUG, 3)).isEmpty();
+            assertThat(pages.publicationHistory(first.pageId(), 0, 20).getContent()).containsExactly(publication);
+        } finally {
+            jdbc.execute("alter table product.page_document_version drop constraint reject_restore_author");
+        }
     }
 
     @Test

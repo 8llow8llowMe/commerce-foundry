@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDoc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDraft;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
@@ -43,9 +44,39 @@ public class PageDocumentProcessor {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public PageDocumentDraftInfo append(long pageId, int expectedVersion, PageDraft draft, long authoredBy) {
-        Page page = repository.findByIdForUpdate(pageId)
+        return appendToLockedPage(lockForWrite(pageId), expectedVersion, draft, authoredBy);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Page lockForWrite(long pageId) {
+        return repository.findByIdForUpdate(pageId)
             .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PageDocumentDraftInfo appendToLockedPage(Page page, int expectedVersion, PageDraft draft, long authoredBy) {
         return new PageDocumentDraftInfo(page.slug().value(), append(page, expectedVersion, draft, authoredBy));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PagePublication recordPublication(PageVersion version, long publishedBy) {
+        var publication = new PagePublication(version.pageId(), version.version(), publishedBy,
+            clock.instant().truncatedTo(ChronoUnit.MICROS));
+        repository.insertPublication(publication);
+        return publication;
+    }
+
+    public Optional<PagePublication> findPublication(long pageId, int version) {
+        return repository.findPublication(pageId, version);
+    }
+
+    public org.springframework.data.domain.Page<PagePublication> publicationHistory(long pageId, int index, int size) {
+        requirePage(pageId);
+        var pageable = PageRequest.of(index, size);
+        // 새 게시가 더 큰 버전을 추가해도 이 요청의 목록과 전체 건수 범위는 고정한다.
+        return repository.findLatestPublication(pageId)
+            .map(latest -> repository.findPublications(pageId, latest.version(), pageable))
+            .orElseGet(() -> org.springframework.data.domain.Page.empty(pageable));
     }
 
     public PageDocumentDraftInfo latest(long pageId) {
@@ -70,9 +101,12 @@ public class PageDocumentProcessor {
 
     public PageDocumentDraftInfo version(long pageId, int versionNumber) {
         Page page = requirePage(pageId);
-        var version = repository.findVersion(page.id(), versionNumber)
+        return new PageDocumentDraftInfo(page.slug().value(), requireVersion(page.id(), versionNumber));
+    }
+
+    public PageVersion requireVersion(long pageId, int versionNumber) {
+        return repository.findVersion(pageId, versionNumber)
             .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
-        return new PageDocumentDraftInfo(page.slug().value(), version);
     }
 
     private Page requirePage(long pageId) {

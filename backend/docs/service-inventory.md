@@ -48,7 +48,7 @@ PR-2b-2 에서 product 전용 등록 · 결과 조회 internal(`/internal/v1/pro
 (`operations.product_draft_generation_receipt`), 플래그 `operations.product-draft-generation.enabled`(기본 닫힘)를 더했다. product 연결은 PR-3 이다.
 계약은 `api-design-guide.md` §2-14(product) · §7-3(operations)이다.
 
-product-service의 `pagedocument`는 #74의 페이지 slug와 검증된 불변 문서 버전 기반을 소유한다.
+product-service의 `pagedocument`는 #74의 페이지 slug, 검증된 불변 문서 버전과 게시 이력을 소유한다.
 메인 전시 데이터와 분리하며 상품·룩 참조는 각 담당 컨텍스트에서 확인한다. [페이지 문서 가이드](page-document-guide.md)를 따른다.
 
 product-service는 전시 · 룩 공용 이미지 업로드(#508)와 메인 전시 영상 업로드(#796, MP4 · 100MiB) 발급/확정도 맡는다(`domainlayer/mediaupload`).

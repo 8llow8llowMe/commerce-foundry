@@ -338,6 +338,30 @@
     comment on column product.page_document.slug is
         '생성 뒤 고정되는 페이지 slug';
 
+    create table product.page_document_publication (
+        page_id bigint not null,
+        version_number integer not null,
+        published_at timestamp(6) with time zone not null,
+        published_by bigint not null,
+        primary key (page_id, version_number),
+        constraint ck_page_document_publication_positive check (version_number > 0 and published_by > 0)
+    );
+
+    comment on table product.page_document_publication is
+        '페이지 문서 버전별 최초 게시 이력';
+
+    comment on column product.page_document_publication.page_id is
+        '페이지 아이디 (FK: page_document_version.page_id, version_number와 복합)';
+
+    comment on column product.page_document_publication.version_number is
+        '게시한 문서 버전 (FK: page_document_version.version_number, page_id와 복합)';
+
+    comment on column product.page_document_publication.published_at is
+        '최초 게시 시각 (UTC)';
+
+    comment on column product.page_document_publication.published_by is
+        '최초 게시 관리자 아이디 (외부 FK: auth.member.id)';
+
     create table product.page_document_version (
         page_id bigint not null,
         version_number integer not null,

@@ -4,6 +4,7 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.request.PageDocumentAdminRequests;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageDocumentAdminResponse;
+import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PagePublicationAdminResponse;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.response.PageVersionAdminSummary;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentValidationMessage;
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentAdminUseCase;
@@ -35,7 +36,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 페이지 문서", description = "페이지 문서 초안 생성·조회·저장 및 버전 이력 조회")
+@Tag(name = "[어드민] 페이지 문서", description = "페이지 문서 초안·버전 이력·게시와 초안 복원")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -95,6 +96,52 @@ public class PageDocumentAdminController {
         @PathVariable @Positive(message = PageDocumentValidationMessage.HISTORY_VERSION_POSITIVE) int version
     ) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(pages.version(pageId, version)));
+    }
+
+    @Operation(summary = "페이지 최신 초안 게시", description = "확인한 최신 문서 버전을 게시합니다. 기존 게시의 반복은 최초 기록을 반환합니다.")
+    @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
+    @AdminAudited(action = "PAGE_DOCUMENT_PUBLISH")
+    @PostMapping("/{pageId}/publication")
+    public ResponseEntity<Response<PagePublicationAdminResponse>> publish(
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "페이지 아이디")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.PAGE_ID_POSITIVE) long pageId,
+        @Valid @RequestBody PageDocumentAdminRequests.VersionCondition request
+    ) {
+        var publication = pages.publish(pageId, request.expectedVersion(), member.memberId());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(publication));
+    }
+
+    @Operation(summary = "페이지 게시 이력 조회", description = "게시한 문서 버전의 메타데이터를 최신 번호부터 조회합니다.")
+    @PreAuthorize(AdminAuthority.CATALOG_READ + " and " + AdminAuthority.CATALOG_MANAGE)
+    @GetMapping("/{pageId}/publications")
+    public ResponseEntity<Response<PageResponse<PagePublicationAdminResponse>>> publications(
+        @Parameter(description = "페이지 아이디")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.PAGE_ID_POSITIVE) long pageId,
+        @Parameter(description = "페이지 번호 (0부터)")
+        @RequestParam(defaultValue = "0") @PositiveOrZero(message = PageDocumentValidationMessage.HISTORY_PAGE_MIN) int page,
+        @Parameter(description = "페이지 크기 (1~100)")
+        @RequestParam(defaultValue = "20")
+        @Min(value = 1, message = PageDocumentValidationMessage.HISTORY_SIZE_RANGE)
+        @Max(value = MAX_PAGE_SIZE, message = PageDocumentValidationMessage.HISTORY_SIZE_RANGE) int size
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(pages.publicationHistory(pageId, page, size)));
+    }
+
+    @Operation(summary = "게시본을 새 초안으로 복원", description = "동일 페이지의 게시본을 최신 초안으로 복원합니다. 이미 최신 초안이면 기존 버전을 반환합니다.")
+    @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
+    @AdminAudited(action = "PAGE_DOCUMENT_RESTORE")
+    @PostMapping("/{pageId}/publications/{version}/restoration")
+    public ResponseEntity<Response<PageDocumentAdminResponse>> restorePublication(
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "페이지 아이디")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.PAGE_ID_POSITIVE) long pageId,
+        @Parameter(description = "복원할 게시 문서 버전")
+        @PathVariable @Positive(message = PageDocumentValidationMessage.HISTORY_VERSION_POSITIVE) int version,
+        @Valid @RequestBody PageDocumentAdminRequests.VersionCondition request
+    ) {
+        var draft = pages.restorePublication(pageId, version, request.expectedVersion(), member.memberId());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(draft));
     }
 
     @Operation(summary = "페이지 초안 저장", description = "제목과 문서를 새 버전으로 저장합니다. 버전 불일치 또는 잠금 경합은 409입니다.")
