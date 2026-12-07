@@ -3,12 +3,25 @@ package com.commercefoundry.domainlayer.sizechart.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductDescriptionSanitizer;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailImageReferenceRewriter;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductImageLookupProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductLookupProcessor;
+import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
+import com.commercefoundry.domainlayer.product.domain.model.ProductImage;
+import com.commercefoundry.domainlayer.sizechart.adapter.in.internal.presenter.SizeChartDraftInternalPresenter;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.ProductSizeChartRepositoryAdapter;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.SizeChartDraftRepositoryAdapter;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.SizeChartTemplateRepositoryAdapter;
@@ -18,6 +31,7 @@ import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.reposit
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.repository.SizeChartDraftRepository;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.repository.SizeChartTemplateColumnRepository;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.repository.SizeChartTemplateRepository;
+import com.commercefoundry.domainlayer.sizechart.adapter.out.storage.SizeChartImageStorageAdapter;
 import com.commercefoundry.domainlayer.sizechart.application.command.ProductSizeChartUpsertCommand;
 import com.commercefoundry.domainlayer.sizechart.application.command.SizeChartDraftCreateCommand;
 import com.commercefoundry.domainlayer.sizechart.application.model.SizeChartDraftImage;
@@ -27,11 +41,9 @@ import com.commercefoundry.domainlayer.sizechart.application.model.SizeChartGene
 import com.commercefoundry.domainlayer.sizechart.application.port.out.ProductSizeChartRepositoryPort;
 import com.commercefoundry.domainlayer.sizechart.application.port.out.SizeChartDraftRepositoryPort;
 import com.commercefoundry.domainlayer.sizechart.application.port.out.SizeChartGenerationPort;
-import com.commercefoundry.domainlayer.sizechart.application.port.out.SizeChartImageStoragePort;
 import com.commercefoundry.domainlayer.sizechart.application.port.out.SizeChartTemplateRepositoryPort;
 import com.commercefoundry.domainlayer.sizechart.application.port.out.query.SizeChartGenerationRegistrationQueryResult;
 import com.commercefoundry.domainlayer.sizechart.application.port.out.query.SizeChartGenerationResultQueryResult;
-import com.commercefoundry.domainlayer.sizechart.application.port.out.query.SizeChartImageObjectQueryResult;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.ProductSizeChartProcessor;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.SizeChartDraftApplyProcessor;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.SizeChartDraftBatchProcessor;
@@ -49,8 +61,11 @@ import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartTemplateC
 import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartUnit;
 import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.global.config.SizeChartDraftProperties;
+import com.commercefoundry.global.media.MediaUrlPolicy;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.storage.client.ObjectStorageClient;
+import com.commercefoundry.storage.client.StoredObject;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -98,12 +113,15 @@ import org.springframework.transaction.support.TransactionTemplate;
     SizeChartDraftProcessor.class, SizeChartDraftApplyProcessor.class, SizeChartDraftValidationProcessor.class,
     SizeChartDraftRemoteProcessor.class, SizeChartDraftInputProcessor.class, SizeChartDraftFacade.class,
     SizeChartDraftProperties.class, SizeChartTextSourceProcessor.class, SizeChartDraftBatchProcessor.class, SizeChartImageSourceProcessor.class,
-    SizeChartDraftCompletionTest.TimeConfig.class})
+    SizeChartDraftInternalFacade.class, SizeChartDraftInternalPresenter.class, SizeChartImageStorageAdapter.class,
+    ProductDetailImageReferenceRewriter.class, ProductDescriptionSanitizer.class, SizeChartDraftCompletionTest.FixtureConfig.class})
 class SizeChartDraftCompletionTest {
     private static final Instant NOW = Instant.parse("2026-11-17T00:00:00Z");
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
     private static final String HASH = "4353a1de7e0dcc4e87350e22d5c9ee9f3e70e8ce9c31533ec991bee8870c4814";
     private static final String MIGRATED_KEY = "products/migrated/" + HASH + ".png";
+    private static final String MEDIA_BASE = "https://cdn.example.com";
+    private static final String ETAG = "\"synthetic-etag\"";
     private static final long PRODUCT = 10;
     private static final long TEMPLATE = 20;
     private static final long CHEST = 30;
@@ -124,8 +142,10 @@ class SizeChartDraftCompletionTest {
     @Autowired private SizeChartTemplateRepository templateRepository;
     @MockitoBean private ProductLookupProcessor products;
     @MockitoBean private ProductImageLookupProcessor productImages;
-    @Autowired private SizeChartImageSourceProcessor imageSources;
-    @MockitoBean private SizeChartImageStoragePort storage;
+    @Autowired private SizeChartDraftInternalFacade internal;
+    @Autowired private ProductDetailImageReferenceRewriter rewriter;
+    @Autowired private ProductDescriptionSanitizer sanitizer;
+    @MockitoBean private ObjectStorageClient storage;
     @MockitoBean private SizeChartGenerationPort generation;
     @MockitoBean private SnowflakeIdGenerator ids;
     @MockitoBean private Clock clock;
@@ -171,34 +191,65 @@ class SizeChartDraftCompletionTest {
 
     @Test
     void approvedImageBecomesADraftAndUncertainCellsMustBeConfirmedBeforeTheChartChanges() {
-        String url = "https://cdn.example.com/" + MIGRATED_KEY;
+        String original = "https://old.example.test/approved.png";
+        String external = "https://old.example.test/unresolved.png";
+        String url = MEDIA_BASE + "/" + MIGRATED_KEY;
+        var rewritten = rewriter.rewrite("<img src='" + original + "'><img src='" + external + "'>",
+            Map.of(original, new ProductDetailImageReferenceRewriter.ApprovedImage(MIGRATED_KEY, url)));
+        assertThat(rewritten.replacedReferences()).isEqualTo(1);
         Product imported = mock(Product.class);
         when(imported.id()).thenReturn(PRODUCT);
-        when(imported.descriptionHtml()).thenReturn("<img src='" + url + "'>");
+        when(imported.descriptionHtml()).thenReturn(sanitizer.sanitize(rewritten.html()).html());
+        when(imported.descriptionHtmlEn()).thenReturn("<img src='" + url + "'>");
         when(products.findAllIncludingHidden(List.of(PRODUCT))).thenReturn(Map.of(PRODUCT, imported));
-        when(storage.managedKeyOf(url)).thenReturn(Optional.of(MIGRATED_KEY));
-        when(storage.read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES))
-            .thenReturn(new SizeChartImageObjectQueryResult.Found(PNG, "image/png"));
-        var candidate = imageSources.sources(PRODUCT, imported, List.of()).getFirst();
+        when(productImages.findStillImagesIncludingHidden(PRODUCT)).thenReturn(List.of(
+            new ProductImage(50, PRODUCT, ImageType.GALLERY, url, null, null, null, 0, null)));
+        when(storage.publicUrlOf(MIGRATED_KEY)).thenReturn(url);
+        when(storage.head(MIGRATED_KEY)).thenReturn(Optional.of(new StoredObject(PNG.length, "application/octet-stream", ETAG)));
+        when(storage.read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG)).thenReturn(PNG);
+
+        var sources = facade.imageSourcesAdmin(PRODUCT);
+        assertThat(sources).hasSize(3);
+        assertThat(sources.getFirst().reason().code()).isEqualTo("LEGACY_IMAGE");
+        var candidate = sources.get(1);
         assertThat(candidate.eligible()).isTrue();
-        var inspected = imageSources.inspect(PRODUCT, imported, List.of(), candidate.sourceId());
+        assertThat(candidate.previewUrl()).isEqualTo(url);
+        var unapproved = sources.getLast();
+        assertThat(unapproved.reason().code()).isEqualTo("EXTERNAL_IMAGE");
+        assertThat(unapproved.previewUrl()).isNull();
+        assertThatThrownBy(() -> facade.createAdmin(new SizeChartDraftCreateCommand(PRODUCT, TEMPLATE, ACTOR, UUID.randomUUID(), "IMAGE", null,
+            List.of(new SizeChartDraftCreateCommand.Image(unapproved.sourceId(), HASH)), true)))
+            .isInstanceOfSatisfying(SizeChartDraftTransportException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE));
+        assertThat(draftRepository.count()).isZero();
+        verifyNoInteractions(generation);
+        verify(storage, never()).head(anyString());
+        verify(storage, never()).read(anyString(), anyInt(), anyString());
+
+        var inspected = facade.inspectImageAdmin(PRODUCT, candidate.sourceId());
         assertThat(inspected.contentHash()).isEqualTo(HASH);
-        var created = facade.create(new SizeChartDraftCreateCommand(PRODUCT, TEMPLATE, ACTOR, UUID.randomUUID(), "IMAGE", null,
+        assertThat(inspected.contentType()).isEqualTo("image/png");
+        var created = facade.createAdmin(new SizeChartDraftCreateCommand(PRODUCT, TEMPLATE, ACTOR, UUID.randomUUID(), "IMAGE", null,
             List.of(new SizeChartDraftCreateCommand.Image(candidate.sourceId(), inspected.contentHash())), true));
-        SizeChartDraft requested = drafts.findById(created.draftId()).orElseThrow();
+        SizeChartDraft requested = drafts.findById(Long.parseLong(created.draftId())).orElseThrow();
         assertThat(requested.status()).isEqualTo(SizeChartDraftStatus.REQUESTED);
 
         // operations 가 읽는 생성 입력 — IMAGE 메타데이터는 있고 스토리지 키는 없다
-        var input = inputs.generationInput(requested.id());
+        var input = internal.generationInput(requested.id());
         assertThat(input.mode()).isEqualTo("IMAGE");
         assertThat(input.images()).singleElement().satisfies(image -> {
+            assertThat(image.index()).isZero();
             assertThat(image.sha256()).isEqualTo(HASH);
             assertThat(image.contentType()).isEqualTo("image/png");
         });
         assertThat(input.sourceJson()).contains(HASH).doesNotContain(MIGRATED_KEY, url);
         SizeChartDraftImage savedImage = inputs.generationImage(requested.id(), 0);
         assertThat(savedImage).isEqualTo(new SizeChartDraftImage(MIGRATED_KEY, HASH, "image/png", PNG.length));
-        assertThat(imageSources.generationBytes(savedImage)).isEqualTo(PNG);
+        assertThat(internal.generationImage(requested.id(), 0)).isEqualTo(PNG);
+        verify(storage, atLeastOnce()).publicUrlOf(MIGRATED_KEY);
+        verify(storage, times(3)).head(MIGRATED_KEY);
+        verify(storage, times(3)).read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG);
+        verifyNoMoreInteractions(storage);
 
         // AI 가 S 의 총장을 확실히 읽지 못했고(UNCERTAIN_CELL), M 의 총장은 읽지 못했다(null + MISSING_CELL)
         succeed(requested, "{\"unit\":\"CM\",\"rows\":["
@@ -257,7 +308,9 @@ class SizeChartDraftCompletionTest {
     }
 
     @TestConfiguration
-    static class TimeConfig {
+    static class FixtureConfig {
         @Bean Clock clock() { return Clock.fixed(NOW, ZoneOffset.UTC); }
+
+        @Bean MediaUrlPolicy mediaUrlPolicy() { return MediaUrlPolicy.of(MEDIA_BASE); }
     }
 }
