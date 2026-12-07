@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>동의가 있으면 {@code OUTCOME_UNKNOWN}을 먼저 저장한 실행만 채널을 호출한다. 정상 응답으로 확인된 결과만 같은 예약에 기록한다.</li>
  * </ol>
  * 조회 · 발송은 DB 트랜잭션 밖이다. 호출 전 미확정 상태와 버전이 커밋되므로 응답 기록이 실패하거나 실행이 중단돼도 자동 재호출은 없다.
+ * 채널 호출 전 저장 경합에서 미동의로 이미 끝난 예약을 확인하면 완료 기록을 보존하고 성공으로 끝낸다.
  * 작업 상태는 실행 시점의 관측이다. 임대를 잃은 동안 늦게 도착한 확정 응답은 예약 행에 남을 수 있다.
  * 작업 payload 는 발송 예약 아이디뿐이다.
  */
@@ -100,22 +102,36 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         if (!properties.enabled()) {
             throw new JobExecutionException("MARKETING_DELIVERY_DISABLED", false);
         }
-        Instant now = clock.instant();
-        if (properties.quietHours().contains(now)) {
+        if (properties.quietHours().contains(clock.instant())) {
             throw new JobExecutionException("MARKETING_DELIVERY_QUIET_HOURS", true);
         }
-        if (!agreed(delivery.memberId())) {
-            marketingDeliveryProcessor.finish(delivery.skipWithoutConsent(now));
+        boolean hasConsent = agreed(delivery.memberId());
+        if (hasConsent) {
+            execution.checkpoint(50, "메시지를 넘기는 중");
+        }
+        Instant decisionAt = clock.instant();
+        MarketingDelivery decision = hasConsent ? delivery.beginChannelAttempt(decisionAt) : delivery.skipWithoutConsent(decisionAt);
+        MarketingDelivery prepared = saveConsentDecision(decision);
+        if (prepared.status() == MarketingDeliveryStatus.SKIPPED_NO_CONSENT) {
             return JobOutcome.empty();
         }
-        execution.checkpoint(50, "메시지를 넘기는 중");
-        MarketingDelivery attempted = marketingDeliveryProcessor.finish(delivery.beginChannelAttempt(clock.instant()));
-        MarketingChannelResult result = send(attempted);
+        MarketingChannelResult result = send(prepared);
         if (result == MarketingChannelResult.UNKNOWN) {
-            return jobOutcome(attempted.status());
+            return jobOutcome(prepared.status());
         }
-        MarketingDelivery recorded = marketingDeliveryProcessor.finish(attempted.recordChannelResult(result, clock.instant()));
+        MarketingDelivery recorded = marketingDeliveryProcessor.finish(prepared.recordChannelResult(result, clock.instant()));
         return jobOutcome(recorded.status());
+    }
+
+    private MarketingDelivery saveConsentDecision(MarketingDelivery decision) {
+        try {
+            return marketingDeliveryProcessor.finish(decision);
+        } catch (OptimisticLockingFailureException exception) {
+            // 실패한 저장 트랜잭션이 종료된 뒤 같은 예약의 미동의 종료를 확인한다.
+            return marketingDeliveryProcessor.find(decision.id())
+                .filter(current -> current.status() == MarketingDeliveryStatus.SKIPPED_NO_CONSENT)
+                .orElseThrow(() -> exception);
+        }
     }
 
     private MarketingChannelResult send(MarketingDelivery delivery) {
