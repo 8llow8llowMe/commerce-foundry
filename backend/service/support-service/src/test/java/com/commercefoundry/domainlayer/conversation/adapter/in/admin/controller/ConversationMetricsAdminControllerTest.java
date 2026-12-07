@@ -2,12 +2,21 @@ package com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.ConversationAiUsageClientAdapter;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Batch;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Day;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Group;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Query;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationDailyMetricsStorePort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
@@ -19,6 +28,8 @@ import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
+import feign.FeignException;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -26,8 +37,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
@@ -38,7 +52,8 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
 @WebMvcTest(ConversationMetricsAdminController.class)
 @Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class,
-    ConversationMetricsAdminFacade.class, ConversationDailyMetricsProcessor.class, ConversationMetricsAdminPresenter.class})
+    ConversationMetricsAdminFacade.class, ConversationDailyMetricsProcessor.class, ConversationMetricsAdminPresenter.class,
+    ConversationAiUsageProcessor.class, ConversationAiUsageClientAdapter.class, ConversationMetricsAdminControllerTest.Config.class})
 class ConversationMetricsAdminControllerTest {
     private static final String PATH = "/api/v1/admin/support/metrics";
     private static final LocalDate FROM = LocalDate.parse("2026-11-28");
@@ -47,8 +62,18 @@ class ConversationMetricsAdminControllerTest {
     private static final Instant LATER_CUTOFF = Instant.parse("2026-12-02T00:00:00Z");
 
     @Autowired MockMvcTester mvc;
+    @Autowired CircuitBreakerRegistry circuits;
     @MockitoBean ConversationDailyMetricsStorePort store;
     @MockitoBean ConversationMetricsProcessor sourceMetrics;
+    @MockitoBean SupportAiUsageMetricsClient ledger;
+
+    @TestConfiguration
+    static class Config {
+        @Bean
+        CircuitBreakerRegistry ledgerCircuits() {
+            return CircuitBreakerRegistry.ofDefaults();
+        }
+    }
 
     @Test
     void distinguishesMissingSnapshotsZeroReceiptsAndZeroHandoffs() {
@@ -57,6 +82,11 @@ class ConversationMetricsAdminControllerTest {
             new ConversationDailyMetrics(FROM.plusDays(2), LATER_CUTOFF, new ConversationMetricsCounts(0, 0, 0, 0, 0)),
             new ConversationDailyMetrics(FROM, EARLIER_CUTOFF, new ConversationMetricsCounts(3, 2, 4, 1, 3))
         ));
+
+        var days = List.of(new Day(FROM, EARLIER_CUTOFF), new Day(FROM.plusDays(2), LATER_CUTOFF), new Day(FROM.plusDays(3), LATER_CUTOFF));
+        given(ledger.read(new Query(days))).willReturn(Response.success(new Batch("Asia/Seoul", days, List.of(
+            new Group(FROM, "support-faq", null, "synthetic-model", "USD", null, 0L, null, null, null),
+            new Group(FROM.plusDays(3), "support-faq", "openai", "requested", "USD", null, null, null, null, 12L)))));
 
         var result = get(bearer(MemberRole.STAFF), FROM.toString(), TO.toString(), "DAY");
 
@@ -72,15 +102,24 @@ class ConversationMetricsAdminControllerTest {
             .containsEntry("abandonedCount", null).containsEntry("automaticResolutionRate", null).containsEntry("recontactRate", null);
         body.extractingPath("$.dataBody.days[1]").asMap().containsOnlyKeys("metricDate", "asOf", "receivedCount", "handoffRequestedCount",
             "handoffRate", "terminalCount", "resolvedCount", "closedCount", "unconfirmedAiClosureCandidateCount",
-            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate")
+            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage")
             .allSatisfy((key, value) -> {
-                if (!key.equals("metricDate")) {
+                if (!key.equals("metricDate") && !key.equals("aiUsage")) {
                     assertThat(value).as(key).isNull();
                 }
             });
         body.extractingPath("$.dataBody.days[2]").asMap().containsEntry("asOf", LATER_CUTOFF.toString())
             .containsEntry("receivedCount", 0).containsEntry("handoffRequestedCount", 0).containsEntry("handoffRate", null);
         body.extractingPath("$.dataBody.days[3].handoffRate").asNumber().isEqualTo(0.0);
+        body.extractingPath("$.dataBody.days[*].aiUsage.status").asArray().containsExactly("OBSERVED", "NOT_AGGREGATED", "UNOBSERVED", "OBSERVED");
+        body.extractingPath("$.dataBody.days[0].aiUsage.groups[0]").asMap()
+            .containsEntry("feature", "support-faq").containsEntry("model", "synthetic-model")
+            .containsEntry("provider", null).containsEntry("settledCostMicros", 0).containsEntry("measuredTokens", null);
+        body.extractingPath("$.dataBody.days[1].aiUsage.groups").isNull();
+        body.extractingPath("$.dataBody.days[2].aiUsage.groups").asArray().isEmpty();
+        body.extractingPath("$.dataBody.days[3].aiUsage.groups[0]").asMap()
+            .containsEntry("pendingEstimateMicros", 12).containsEntry("settledCostMicros", null);
+        verify(ledger).read(new Query(days));
         verify(store).findByDateRange(FROM, TO);
         verifyNoInteractions(sourceMetrics);
     }
@@ -93,6 +132,7 @@ class ConversationMetricsAdminControllerTest {
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody.days").asArray().hasSize(31);
         verify(store).findByDateRange(FROM, to);
+        verifyNoInteractions(ledger);
     }
 
     @Test
@@ -135,6 +175,40 @@ class ConversationMetricsAdminControllerTest {
         assertError(result, HttpStatus.BAD_REQUEST, code);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo(field);
         verifyNoInteractions(store);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"zone", "cutoff", "missing-day", "duplicate-group", "no-amount", "http", "token"})
+    void keepsStoredMetricsWhenCostObservationIsUnavailable(String failure) {
+        var day = new Day(FROM, EARLIER_CUTOFF);
+        var query = new Query(List.of(day));
+        given(store.findByDateRange(FROM, TO)).willReturn(List.of(
+            new ConversationDailyMetrics(FROM, EARLIER_CUTOFF, new ConversationMetricsCounts(3, 2, 0, 0, 0))));
+        var group = new Group(FROM, "support-faq", null, "model", "USD", null, 0L, null, null, null);
+        switch (failure) {
+            case "zone" -> given(ledger.read(query)).willReturn(Response.success(new Batch("UTC", List.of(day), List.of())));
+            case "cutoff" -> given(ledger.read(query)).willReturn(
+                Response.success(new Batch("Asia/Seoul", List.of(new Day(FROM, LATER_CUTOFF)), List.of())));
+            case "missing-day" -> given(ledger.read(query)).willReturn(Response.success(new Batch("Asia/Seoul", List.of(), List.of())));
+            case "duplicate-group" -> given(ledger.read(query)).willReturn(
+                Response.success(new Batch("Asia/Seoul", List.of(day), List.of(group, group))));
+            case "no-amount" -> given(ledger.read(query)).willReturn(Response.success(new Batch("Asia/Seoul", List.of(day), List.of(
+                new Group(FROM, "support-faq", null, "model", "USD", null, null, null, null, null)))));
+            case "http" -> given(ledger.read(query)).willThrow(mock(FeignException.class));
+            case "token" -> given(ledger.read(query)).willThrow(new IllegalStateException("synthetic token issuer error"));
+            default -> throw new AssertionError(failure);
+        }
+
+        var circuit = circuits.circuitBreaker("operations-ai-usage-read");
+        int previousFailures = circuit.getMetrics().getNumberOfFailedCalls();
+        var result = get(bearer(MemberRole.STAFF), FROM.toString(), TO.toString(), "DAY");
+
+        assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        assertThat(circuit.getMetrics().getNumberOfFailedCalls()).isEqualTo(previousFailures + 1);
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataBody.days[0].receivedCount").asNumber().isEqualTo(3);
+        body.extractingPath("$.dataBody.days[0].aiUsage").asMap().containsEntry("status", "UNAVAILABLE").containsEntry("groups", null);
+        body.extractingPath("$.dataBody.days[1].aiUsage.status").isEqualTo("NOT_AGGREGATED");
     }
 
     @Test

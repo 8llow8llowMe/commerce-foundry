@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient.ReserveRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient.SettleRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
@@ -98,6 +99,7 @@ class ConversationFaqFailureWebTest {
     @Autowired MessageRepository messages;
     @Autowired KnowledgeProcessor knowledge;
     @MockitoBean SupportAiUsageClient ledger;
+    @MockitoBean SupportAiUsageMetricsClient metricsLedger;
     @MockitoBean SupportAssignmentEligibilityClient assignments;
 
     /** 외부 서비스의 Feign 등록은 제외하고 각 클라이언트를 합성 응답으로 대체한다. */
