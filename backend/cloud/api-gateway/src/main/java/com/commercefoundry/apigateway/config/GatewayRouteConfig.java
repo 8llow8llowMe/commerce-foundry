@@ -1,6 +1,7 @@
 package com.commercefoundry.apigateway.config;
 
 import com.commercefoundry.apigateway.route.AdminPageDraftRoutes;
+import com.commercefoundry.apigateway.route.PublicPageRoutes;
 import com.commercefoundry.apigateway.route.ServiceRoute;
 import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.cloud.gateway.route.builder.BooleanSpec;
@@ -21,8 +22,12 @@ public class GatewayRouteConfig {
             routes.route(route.getServiceId(), spec -> {
                 BooleanSpec predicate = spec.path(route.getPathPatterns().toArray(String[]::new));
                 if (route == ServiceRoute.PRODUCT) {
-                    predicate = predicate.or().predicate(exchange -> AdminPageDraftRoutes.matches(
-                        exchange.getRequest().getMethod(), exchange.getRequest().getPath().pathWithinApplication()));
+                    predicate = predicate.or().predicate(exchange -> {
+                        var request = exchange.getRequest();
+                        var method = request.getMethod();
+                        var path = request.getPath().pathWithinApplication();
+                        return PublicPageRoutes.matches(method, path) || AdminPageDraftRoutes.matches(method, path);
+                    });
                 }
                 return predicate.uri(LOAD_BALANCED_SCHEME + route.getServiceId());
             });

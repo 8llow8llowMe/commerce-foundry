@@ -50,6 +50,7 @@ import tools.jackson.databind.json.JsonMapper;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PageDocumentAdminFlowTest {
     private static final String PAGES = "/api/v1/admin/pages";
+    private static final String PUBLIC_PAGE = "/api/v1/pages/sample";
     private static final String DOCUMENT = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -369,6 +370,48 @@ class PageDocumentAdminFlowTest {
     }
 
     @Test
+    void anonymousReadFollowsPublicationAcrossDraftSaveAndRestore() throws Exception {
+        String firstDocument = " " + DOCUMENT + "\n";
+        String secondDocument = """
+            {"schemaVersion":1,"blocks":[{"type":"text","desktopSpan":12,"mobileSpan":12,
+              "runs":[{"text":"합성 게시 내용","marks":["bold"]}]}]}
+            """;
+        var otherPage = versions.create("another-page", "다른 페이지", DOCUMENT, TestTokens.MEMBER_ID);
+        versions.publish(otherPage.pageId(), 1, TestTokens.MEMBER_ID);
+
+        assertPublicDocumentNotFound();
+        var created = data(send(post(PAGES), createBody("sample", firstDocument), MemberRole.ADMIN), 201);
+        String adminPage = PAGES + "/" + created.get("pageId").stringValue();
+        assertPublicDocumentNotFound();
+        data(send(post(adminPage + "/publication"), condition(1), MemberRole.ADMIN), 200);
+        assertPublishedDocument(firstDocument);
+
+        String editBody = JSON.writeValueAsString(Map.of(
+            "expectedVersion", 1, "title", "두 번째 합성 제목", "documentJson", secondDocument
+        ));
+        data(send(put(adminPage), editBody, MemberRole.ADMIN), 200);
+        assertPublishedDocument(firstDocument);
+        data(send(post(adminPage + "/publication"), condition(2), MemberRole.ADMIN), 200);
+        assertPublishedDocument(secondDocument);
+
+        data(send(post(adminPage + "/publications/1/restoration"), condition(2), MemberRole.ADMIN), 200);
+        assertPublishedDocument(secondDocument);
+        data(send(post(adminPage + "/publication"), condition(3), MemberRole.ADMIN), 200);
+        assertPublishedDocument(firstDocument);
+        assertThat(data(send(get("/api/v1/pages/another-page"), null, null), 200))
+            .isEqualTo(JSON.valueToTree(Map.of("documentJson", DOCUMENT)));
+    }
+
+    @Test
+    void rejectsInvalidPublicSlugsWithThePageEnvelope() throws Exception {
+        for (String slug : List.of("UPPER", "two--parts", "a".repeat(81))) {
+            var response = send(get("/api/v1/pages/{slug}", slug), null, null);
+            error(response, 400, "PAGE_DOCUMENT_101");
+            assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+        }
+    }
+
+    @Test
     void checksPublicationRightsIdentifiersAndVersionInput() throws Exception {
         String url = PAGES + "/" + create();
         String publication = url + "/publication";
@@ -478,6 +521,17 @@ class PageDocumentAdminFlowTest {
             logger.detachAppender(lines);
             lines.stop();
         }
+    }
+
+    private void assertPublicDocumentNotFound() throws Exception {
+        var response = send(get(PUBLIC_PAGE), null, null);
+        error(response, 404, "PAGE_DOCUMENT_001");
+        assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+    }
+
+    private void assertPublishedDocument(String expectedDocument) throws Exception {
+        assertThat(data(send(get(PUBLIC_PAGE), null, null), 200))
+            .isEqualTo(JSON.valueToTree(Map.of("documentJson", expectedDocument)));
     }
 
     private JsonNode historyPage(String url, int page, int size) throws Exception {

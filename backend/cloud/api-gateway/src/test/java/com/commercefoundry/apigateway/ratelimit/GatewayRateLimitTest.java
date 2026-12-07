@@ -55,6 +55,8 @@ class GatewayRateLimitTest {
     private static final String CART_ITEMS = "/api/v1/carts/me/items";
     private static final String ORDERS = "/api/v1/orders";
     private static final String ORDER_QUOTES = "/api/v1/orders/quotes";
+    private static final String PUBLIC_PAGES = "/api/v1/pages";
+    private static final String PUBLIC_PAGE = PUBLIC_PAGES + "/1";
     private static final String ADMIN_PAGES = "/api/v1/admin/pages";
     private static final String ADMIN_PAGE = ADMIN_PAGES + "/1";
     private static final String PAGE_VERSIONS = ADMIN_PAGE + "/versions";
@@ -376,6 +378,33 @@ class GatewayRateLimitTest {
         assertThat(rateLimiter.calls).containsExactly("ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID);
     }
 
+    @Test
+    @DisplayName("익명 페이지 게시본 GET은 원래 경로로 하류에 전달되고 어드민 쓰기로 계수하지 않는다")
+    void anonymousPublicPageReadRoutesToUpstream() {
+        webTestClient.get().uri(PUBLIC_PAGE).exchange().expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PUBLIC_PAGE);
+        assertThat(rateLimiter.calls).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "GET, " + PUBLIC_PAGES, "GET, " + PUBLIC_PAGE + "/", "GET, " + PUBLIC_PAGE + "/versions/1",
+        "POST, " + PUBLIC_PAGE, "PUT, " + PUBLIC_PAGE, "PATCH, " + PUBLIC_PAGE, "DELETE, " + PUBLIC_PAGE,
+        "HEAD, " + PUBLIC_PAGE
+    })
+    @DisplayName("공개 페이지는 단건 GET만 하류로 전달한다")
+    void otherPublicPageOperationsDoNotRoute(String method, String path) {
+        var response = webTestClient.method(HttpMethod.valueOf(method)).uri(path).exchange()
+            .expectStatus().isNotFound();
+        if (!HttpMethod.HEAD.matches(method)) {
+            response.expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_001");
+        }
+
+        assertThat(UPSTREAM_PATHS).isEmpty();
+        assertThat(rateLimiter.calls).isEmpty();
+    }
+
     @ParameterizedTest
     @CsvSource({
         "GET, " + ADMIN_PAGES, "PUT, " + ADMIN_PAGES, "POST, " + ADMIN_PAGE,
@@ -383,7 +412,7 @@ class GatewayRateLimitTest {
         "PUT, " + ADMIN_PAGE + "/", "GET, " + PAGE_PUBLICATION, "PUT, " + PAGE_PUBLICATION,
         "PUT, " + ADMIN_PAGE + "/restoration", "POST, " + PAGE_PUBLICATIONS, "GET, " + PAGE_RESTORATION,
         "POST, " + PAGE_VERSIONS, "PUT, " + PAGE_VERSION, "DELETE, " + PAGE_VERSION,
-        "GET, " + PAGE_VERSION + "/restoration", "GET, /api/v1/pages/1"
+        "GET, " + PAGE_VERSION + "/restoration"
     })
     @DisplayName("명시된 메서드와 경로만 열린다")
     void otherPageDraftOperationsDoNotRoute(String method, String path) {

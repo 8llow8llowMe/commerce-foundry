@@ -35,4 +35,6 @@ public interface PageDocumentRepositoryPort {
     Optional<PageVersion> findVersion(long pageId, int version);
 
     List<PageVersionSummary> findVersionSummaries(long pageId, int firstVersion, int lastVersion);
+    Optional<String> findPublishedDocumentJson(PageSlug slug);
+
 }
