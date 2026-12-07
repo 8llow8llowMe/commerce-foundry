@@ -143,6 +143,15 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
       if (isDraftConflict(cause)) {
         setOperation(READING);
         const latest = await fetchLatest(fetchImpl, controller.signal, view.base);
+        if (latest?.version === view.base.version) {
+          complete(controller, {
+            ...view,
+            base: latest,
+            message:
+              '다른 저장 요청과 충돌했습니다. 최신 버전은 그대로입니다. 현재 편집을 다시 저장할 수 있습니다.',
+          });
+          return;
+        }
         const message = `다른 저장 요청과 충돌했습니다. ${latest ? REVIEW : READ_ERROR}`;
         complete(controller, { ...view, kind: 'review', latest, message });
         return;

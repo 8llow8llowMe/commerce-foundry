@@ -1,4 +1,4 @@
-import { ApiError, apiFetch } from '@cf/api-client';
+import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
 import {
   toDocument,
   type Block,
@@ -8,6 +8,8 @@ import {
 
 export const DRAFT_PAGE_ID = '9007199254740993';
 export const DRAFT_PATH = `/api/v1/admin/pages/${DRAFT_PAGE_ID}`;
+export const DRAFT_VERSIONS_PATH = `${DRAFT_PATH}/versions`;
+export const HISTORY_PAGE_SIZE = 20;
 export const DRAFT_CONFLICT = 'PAGE_DOCUMENT_021';
 const MAX_VERSION = 2_147_483_647;
 const MAX_DOCUMENT_BYTES = 65_536;
@@ -20,11 +22,105 @@ export type DraftSnapshot = {
   document: DocumentV1;
 };
 
+export type DraftVersionSummary = {
+  pageId: string;
+  version: number;
+  title: string;
+  schemaVersion: number;
+  authoredBy: string;
+  createdAt: string;
+};
+
+export type DraftVersion = DraftVersionSummary & { documentJson: string };
+
 type DraftWrite = { expectedVersion: number; title: string; documentJson: string };
 
 export async function readDraft(fetchImpl: typeof fetch, signal: AbortSignal) {
   return decodeSnapshot(
     await apiFetch<unknown>(DRAFT_PATH, { method: 'GET', cache: 'no-store', signal }, fetchImpl),
+  );
+}
+
+export async function readDraftVersions(
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  page: number,
+): Promise<PageResponse<DraftVersionSummary>> {
+  const value = await apiFetch<unknown>(
+    `${DRAFT_VERSIONS_PATH}?page=${page}&size=${HISTORY_PAGE_SIZE}`,
+    { method: 'GET', cache: 'no-store', signal },
+    fetchImpl,
+  );
+  if (
+    !isRecord(value) ||
+    value.page !== page ||
+    value.size !== HISTORY_PAGE_SIZE ||
+    !isCount(value.totalElements) ||
+    !isCount(value.totalPages) ||
+    value.totalPages !== Math.ceil(value.totalElements / HISTORY_PAGE_SIZE) ||
+    !Array.isArray(value.contents) ||
+    value.contents.length > HISTORY_PAGE_SIZE
+  ) {
+    throw new ApiError('invalidResponse', null, null, null);
+  }
+  const contents: DraftVersionSummary[] = [];
+  for (const row of value.contents as unknown[]) {
+    const previous = contents.at(-1);
+    if (!isVersionSummary(row) || (previous && previous.version <= row.version)) {
+      throw new ApiError('invalidResponse', null, null, null);
+    }
+    contents.push(row);
+  }
+  const expectedLength = Math.max(
+    0,
+    Math.min(HISTORY_PAGE_SIZE, value.totalElements - page * HISTORY_PAGE_SIZE),
+  );
+  if (contents.length !== expectedLength) throw new ApiError('invalidResponse', null, null, null);
+  return {
+    contents,
+    page,
+    size: HISTORY_PAGE_SIZE,
+    totalElements: value.totalElements,
+    totalPages: value.totalPages,
+  };
+}
+
+export async function readDraftVersion(
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  slug: string,
+  version: number,
+): Promise<DraftVersion> {
+  const value = await apiFetch<unknown>(
+    `${DRAFT_VERSIONS_PATH}/${version}`,
+    { method: 'GET', cache: 'no-store', signal },
+    fetchImpl,
+  );
+  if (isRecord(value) && value.slug === slug && value.version === version) {
+    const { documentJson } = value;
+    if (typeof documentJson === 'string' && isVersionSummary(value)) {
+      // The history API exposes stored JSON even if it no longer meets the current write rules.
+      return { ...value, documentJson };
+    }
+  }
+  throw new ApiError('invalidResponse', null, null, null);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isVersionSummary(value: unknown): value is DraftVersionSummary {
+  return (
+    isRecord(value) &&
+    value.pageId === DRAFT_PAGE_ID &&
+    isVersion(value.version) &&
+    typeof value.title === 'string' &&
+    isVersion(value.schemaVersion) &&
+    isPositiveLong(value.authoredBy) &&
+    typeof value.createdAt === 'string' &&
+    value.createdAt.endsWith('Z') &&
+    Number.isFinite(Date.parse(value.createdAt))
   );
 }
 
