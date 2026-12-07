@@ -3,6 +3,9 @@ package com.commercefoundry;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.security.principal.AdminAuthority;
+import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestTokens;
+import java.time.Instant;
 import java.util.Map;
 import java.util.TreeMap;
 import org.junit.jupiter.api.DisplayName;
@@ -12,8 +15,11 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.http.HttpHeaders;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
@@ -59,6 +65,7 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/jobs/{jobId}/result-download", AdminAuthority.REPORT_READ),
         // 매출 리포트 — 만들기 요청은 REPORT_MANAGE, 목록 · 상세는 REPORT_READ (#220 PR3b)
         Map.entry("POST /api/v1/admin/reports/sales", AdminAuthority.REPORT_MANAGE),
+        Map.entry("POST /api/v1/admin/reports/contribution-margins", AdminAuthority.REPORT_MANAGE + " and " + AdminAuthority.COST_READ),
         Map.entry("GET /api/v1/admin/reports/sales", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/reports/sales/{reportId}", AdminAuthority.REPORT_READ),
         // 법적 문서
@@ -117,6 +124,29 @@ class OperationsAdminAuthorizationMappingTest {
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
     private RequestMappingHandlerMapping handlerMapping;
+
+    @Autowired
+    private MockMvcTester mvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Test
+    @DisplayName("공헌이익 실행기가 등록되지 않은 기본 설정은 작업과 실행 신호를 만들지 않는다")
+    void contributionMarginWaitsForAnExecutionHandler() {
+        String bearer = "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(3625L, MemberRole.OWNER).tokenValue();
+        int beforeSignals = jdbc.queryForObject("select count(*) from operations.outbox", Integer.class);
+        var response = mvc.post().uri("/api/v1/admin/reports/contribution-margins")
+            .header(HttpHeaders.AUTHORIZATION, bearer)
+            .header("Idempotency-Key", "30aaeb2c-02a7-4fd2-8a22-6231b1d53f78")
+            .param("from", "2026-05-01T00:00:00Z").param("to", "2026-05-31T00:00:00Z")
+            .exchange();
+
+        assertThat(response).hasStatus(503).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("CONTRIBUTION_MARGIN_501");
+        assertThat(response).bodyJson().extractingPath("$.dataBody").isNull();
+        assertThat(jdbc.queryForObject("select count(*) from operations.job where type = 'CONTRIBUTION_MARGIN_REPORT'", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from operations.outbox", Integer.class)).isEqualTo(beforeSignals);
+    }
 
     @Test
     @DisplayName("모든 /api/v1/admin 핸들러의 @PreAuthorize 가 기능 권한 표와 같다 — 표에 없는 핸들러 · 사라진 핸들러 · 바뀐 식이 모두 실패다")
