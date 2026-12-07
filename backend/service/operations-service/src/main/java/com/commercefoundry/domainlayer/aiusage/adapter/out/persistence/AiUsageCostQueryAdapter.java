@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,11 +48,29 @@ public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsa
             throw new IllegalArgumentException("비용 조회 시작일은 종료일보다 앞서야 합니다.");
         }
 
+        return readDaily(from, to, asOf, ignored -> asOf);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AiUsageDailyCostQueryResult> readSupportFaqByDay(Map<LocalDate, Instant> cutoffs) {
+        if (cutoffs.isEmpty()) {
+            return List.of();
+        }
+        LocalDate from = cutoffs.keySet().stream().min(Comparator.naturalOrder()).orElseThrow();
+        LocalDate to = cutoffs.keySet().stream().max(Comparator.naturalOrder()).orElseThrow().plusDays(1);
+        Instant latestCutoff = cutoffs.values().stream().max(Comparator.naturalOrder()).orElseThrow();
+        return readDaily(from, to, latestCutoff, cutoffs::get);
+    }
+
+    private List<AiUsageDailyCostQueryResult> readDaily(
+        LocalDate from, LocalDate to, Instant latestCutoff, Function<LocalDate, Instant> cutoffByDate
+    ) {
         ZoneId zone = properties.budget().zone();
         Instant lower = from.atStartOfDay(zone).toInstant();
         Instant upper = to.atStartOfDay(zone).toInstant();
-        if (asOf.isBefore(upper)) {
-            upper = ceilToMicros(asOf);
+        if (latestCutoff.isBefore(upper)) {
+            upper = ceilToMicros(latestCutoff);
         }
         if (!lower.isBefore(upper)) {
             return List.of();
@@ -61,7 +80,10 @@ public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsa
         try (var rows = repository.streamDailyCostRows(lower, upper, SUPPORT_FAQ, SUPPORT_SERVICE)) {
             rows.forEach(row -> {
                 LocalDate date = row.getCalledAt().atZone(zone).toLocalDate();
-                collect(days.computeIfAbsent(date, ignored -> new TreeMap<>(GROUP_ORDER)), row, asOf);
+                Instant cutoff = cutoffByDate.apply(date);
+                if (cutoff != null && row.getCalledAt().isBefore(cutoff)) {
+                    collect(days.computeIfAbsent(date, ignored -> new TreeMap<>(GROUP_ORDER)), row, cutoff);
+                }
             });
         }
         return days.entrySet().stream()

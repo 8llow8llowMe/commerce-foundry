@@ -434,7 +434,18 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 - `receivedCount`는 이관률 분모, `handoffRequestedCount`는 분자다. `handoffRate`는 0~1이며 소수 넷째 자리로 반올림한다. 집계 행이 있으면 접수 0건일 때 비율은 `null`이며, 접수는 있고 이관이 0건이면 비율은 0이다.
 - `terminalCount`는 최초 종료 상태별 `resolvedCount + closedCount`다. `unconfirmedAiClosureCandidateCount`는 후보 건수다. `unconfirmedClosureCount`, `abandonedCount`, `automaticResolutionRate`, `recontactRate`는 미산출이므로 명시적으로 `null`이다.
-- 요청 기간의 모든 날짜를 담는다. 스냅숏이 없는 날은 `asOf`와 모든 지표가 `null`이다. 집계가 저장된 빈 날은 `asOf`와 건수 0으로 나타낸다. 조회는 저장된 스냅숏만 읽는다.
+- 요청 기간의 모든 날짜를 담는다. 스냅숏이 없는 날은 `asOf`와 모든 지표가 `null`이다. 집계가 저장된 빈 날은 `asOf`와 건수 0으로 나타낸다. 상담 건수와 비율은 저장된 스냅숏에서만 읽는다.
+
+각 날짜의 `aiUsage`에는 비용 상태와 모델별 `groups`가 붙는다. support의 서울 기준 스냅숏이 있는 날짜만 해당 행의 `asOf`로 operations에 한 번에 요청한다. 상담 DB 조회 트랜잭션은 서비스 호출 전에 끝난다. 같은 컷오프라도 조회 시점에 보존된 원장 행만 반영한다.
+
+| `aiUsage.status` | `groups` | 의미 |
+| --- | --- | --- |
+| `NOT_AGGREGATED` | `null` | 저장된 상담 스냅숏이 없어 해당 날짜는 원장 조회에서 제외한다. |
+| `UNAVAILABLE` | `null` | 원장 의존성 장애 또는 응답의 날짜·컷오프·시간대 등 계약 불일치다. 상담 지표는 그대로 반환한다. |
+| `UNOBSERVED` | `[]` | 같은 관측 경계에 보존되어 있는 대상 호출 행을 찾지 못했다. |
+| `OBSERVED` | 관측 그룹 | 기능·공급자·모델·통화별 원장 정산액, 실측분, 추정분, 미정산 예약액과 실측 토큰을 반환한다. |
+
+날짜는 상위 `metricDate`를 사용한다. 비용 단위는 micro-USD이며, 원장에서 관측된 0은 0, 미기록 공급자와 미관측 비용 분류 및 토큰은 `null`이다. 상담 어드민 기존 경로와 `CS_READ` 권한으로 함께 조회한다.
 
 잘못된 기간은 400 `SUPPORT_124`, 날짜 형식·지원하지 않는 그룹은 400 `SUPPORT_198`, 필수 파라미터 누락은 400 `SUPPORT_199`다. 인증 실패는 401, 권한 부족은 403, 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
 
@@ -468,6 +479,8 @@ operations의 `GET /internal/v1/ai-usage/support-faq/daily-costs?from=&to=&asOf=
 
 응답은 공통 봉투와 `Cache-Control: no-store`를 사용한다. `dataBody`는 `from`, `to`, `zone`, `asOf`와 관측한 `groups`를 담는다. 그룹 키는 `calledDate`, `feature`, `provider`, `model`, `costCurrency`다. 실측 토큰과 정산액·실측분·추정분·미정산 예약액을 원장 조회 결과대로 제공한다. 금액은 micro-USD 정수다. 관측 행이 없는 기간의 `groups`는 빈 목록이며, 미기록 공급자와 미관측 분류는 `null`, 원장에 기록된 0은 0이다. 호출·대화 식별자와 전체 월 예산은 응답에 담지 않는다.
 
-support 이벤트 스냅숏의 날짜는 서울 기준이므로 두 원천을 날짜로 대조할 때는 `zone`이 `Asia/Seoul`이고 관측 시각이 같은지 확인한다. 예산 시간대가 다르면 같은 날짜 문자열이 다른 구간을 나타낸다. 이 조회는 보존된 원장의 비용 입력을 제공한다. 이 입력을 support 스냅숏이나 어드민 응답에 조립하고 정기 재집계에 연결하는 작업은 후속이다.
+support 이벤트 스냅숏의 날짜는 서울 기준이므로 두 원천을 날짜로 대조할 때는 `zone`이 `Asia/Seoul`이고 관측 시각이 같은지 확인한다. 예산 시간대가 다르면 같은 날짜 문자열이 다른 구간을 나타낸다. 이 조회는 보존된 원장의 비용 입력을 제공한다. 어드민 일별 응답은 아래 벌크 조회를 소비한다. 비용 스냅숏 저장과 정기 재집계는 후속이다.
 
 기간과 시각 범위 오류는 400 `AI_USAGE_120`, 형식 오류는 400 `AI_USAGE_198`, 필수 파라미터 누락은 400 `AI_USAGE_199`다. 유효한 서비스 토큰이 없으면 401이다. 파라미터 형식이 유효한 요청에서 허용 서비스가 아니면 403이다. 원장 조회 실패는 503 `AI_USAGE_501`이며 빈 목록으로 반환하지 않는다.
+
+날짜별 컷오프를 한 번에 조회하려면 `POST /internal/v1/ai-usage/support-faq/daily-costs/query`에 `{"days":[{"calledDate":"2026-11-30","asOf":"2026-12-01T00:00:00Z"}]}`를 보낸다. 최대 31일의 범위 안에서 중복 없는 날짜 1~31개를 받는다. 각 날짜는 기존 GET 기간에 포함할 수 있는 날짜다. 원장 호출과 정산에 각 날짜의 배타적 컷오프를 적용한다. 응답의 `days`는 날짜 오름차순으로 요청 컷오프를 되돌려 주고, `zone`과 `groups`는 기존 GET과 같은 의미다. 기존 서비스 토큰 권한과 `no-store`를 유지하며, 빈 입력과 잘못된 JSON은 400 `AI_USAGE_100`, 중복 날짜 및 범위 위반은 400 `AI_USAGE_120`으로 반환한다.

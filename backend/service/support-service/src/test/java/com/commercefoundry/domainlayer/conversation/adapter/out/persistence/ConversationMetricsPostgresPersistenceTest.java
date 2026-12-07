@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.dto.response.ConversationMetricsInternalResponse;
@@ -14,6 +15,8 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
@@ -41,6 +44,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -60,7 +64,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class,
     ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
-    ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class})
+    ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
+    ConversationAiUsageProcessor.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @Container
@@ -82,6 +87,7 @@ class ConversationMetricsPostgresPersistenceTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ConversationMetricsInternalFacade internalMetrics;
     @Autowired ConversationMetricsAdminFacade adminMetrics;
+    @MockitoBean ConversationAiUsagePort ledger;
 
     @AfterEach
     void clearFixtures() {
@@ -321,10 +327,10 @@ class ConversationMetricsPostgresPersistenceTest {
 
         assertThat(report.zone()).isEqualTo("Asia/Seoul");
         assertThat(report.days()).containsExactly(
-            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null),
-            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null),
-            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null),
-            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null));
+            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null)),
+            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null)),
+            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null)),
+            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null, new AiUsage(AiUsage.Status.NOT_AGGREGATED, null)));
     }
 
     private static void assertLiveCounts(ConversationMetricsInternalResponse response, ConversationMetricsCounts counts,

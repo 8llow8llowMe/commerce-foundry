@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -27,6 +28,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
@@ -145,6 +147,53 @@ class SupportFaqDailyUsageInternalControllerTest {
             .willThrow(new DataAccessResourceFailureException("synthetic outage"));
 
         assertError(request(supportToken(), FROM, TO, AS_OF), 503, "AI_USAGE_501");
+    }
+
+    @Test
+    void onlySupportCanReadTheBatchAndTheResponseEchoesEachCutoff() throws Exception {
+        var from = LocalDate.parse(FROM);
+        var to = LocalDate.parse(TO);
+        var first = Instant.parse(AS_OF);
+        var second = Instant.parse("2026-12-03T00:00:00Z");
+        var query = """
+            {"days":[{"calledDate":"2026-12-02","asOf":"2026-12-03T00:00:00Z"},
+                     {"calledDate":"2026-11-30","asOf":"%s"}]}
+            """.formatted(AS_OF);
+        assertDenied(batch(null, query), 401);
+        assertDenied(batch(TestServiceTokens.bearer("product-service", "operations-service"), query), 403);
+        verifyNoInteractions(dailyCost);
+
+        budgetZone("Asia/Seoul");
+        given(dailyCost.readSupportFaqByDay(Map.of(from, first, to, second))).willReturn(List.of());
+        var response = batch(supportToken(), query);
+
+        assertThat(response).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        var body = json.readTree(response.getResponse().getContentAsString()).path("dataBody");
+        assertThat(body.path("zone").asString()).isEqualTo("Asia/Seoul");
+        assertThat(body.path("groups").size()).isZero();
+        assertThat(body.path("days").get(0).path("calledDate").asString()).isEqualTo(FROM);
+        assertThat(Instant.parse(body.path("days").get(0).path("asOf").asString())).isEqualTo(first);
+        assertThat(Instant.parse(body.path("days").get(1).path("asOf").asString())).isEqualTo(second);
+    }
+
+    @Test
+    void rejectsEmptyDuplicateAndOutOfWindowBatchesBeforeReadingTheLedger() {
+        String day = """
+            {"calledDate":"2026-11-30","asOf":"2026-12-01T00:00:00Z"}
+            """;
+        assertError(batch(supportToken(), "{\"days\":[]}"), 400, "AI_USAGE_100");
+        assertError(batch(supportToken(), "{\"days\":[" + day + "," + day + "]}"), 400, "AI_USAGE_120");
+        assertError(batch(supportToken(), "{\"days\":[" + day + "," + day.replace("2026-11-30", "2026-12-31") + "]}"),
+            400, "AI_USAGE_120");
+        verifyNoInteractions(dailyCost);
+    }
+
+    private MvcTestResult batch(String token, String content) {
+        var request = mvc.post().uri(PATH + "/query").contentType(MediaType.APPLICATION_JSON).content(content);
+        if (token != null) {
+            request.header(HttpHeaders.AUTHORIZATION, token);
+        }
+        return request.exchange();
     }
 
     private static void assertDenied(MvcTestResult response, int status) {

@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doReturn;
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.dto.response.SupportFaqDailyUsageResponse.Group;
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.dto.response.SupportFaqDailyUsageResponse.Tokens;
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.presenter.SupportFaqDailyUsagePresenter;
+import com.commercefoundry.domainlayer.aiusage.application.command.SupportFaqDailyCostDay;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.SupportFaqDailyUsageUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDailyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthlyCostQueryPort;
@@ -167,6 +168,39 @@ class AiUsageCostQueryPostgresTest {
             new Group(NOVEMBER_30, "support-faq", "openai", "answered", "USD", new Tokens(8, 3, 2, 9), 17L, 17L, null, null),
             new Group(DECEMBER_1, "support-faq", null, "failed", "USD", null, 0L, null, null, null));
         assertThat(dailyInput.read(DECEMBER_2, DECEMBER_2.plusDays(1), AS_OF).groups()).isEmpty();
+    }
+
+    @Test
+    void batchReadsDistinctCutoffsAndIgnoresUnrequestedDaysAndCallsAtTheCutoff() {
+        Instant settlement = MONTH_START.plusSeconds(12);
+        var measured = new AiTokenUsage(8, 3, 2, 9);
+        insert(1, MONTH_START.minus(1, ChronoUnit.MICROS), settlement, AiUsageStatus.COMPLETED,
+            "openai", "requested", "answered", 30, 17L, measured);
+        insert(2, MONTH_START, settlement, AiUsageStatus.COMPLETED, "openai", "requested", "answered", 20, 0L, measured);
+        insert(3, MONTH_START.minus(2, ChronoUnit.MICROS), null, AiUsageStatus.PENDING,
+            "openai", "late", null, 50, null, AiTokenUsage.ZERO);
+        insert(4, PREVIOUS_DAY_START.minus(1, ChronoUnit.MICROS), null, AiUsageStatus.PENDING,
+            "openai", "unrequested", null, 60, null, AiTokenUsage.ZERO);
+        insert(5, settlement.plus(1, ChronoUnit.MICROS), null, AiUsageStatus.PENDING,
+            "openai", "outside-cutoff", null, 100, null, AiTokenUsage.ZERO);
+        Instant novemberCutoff = MONTH_START.minus(2, ChronoUnit.MICROS);
+        Instant decemberCutoff = settlement.plusNanos(100);
+        LocalDate sparseDay = NOVEMBER_30.minusDays(2);
+
+        var observed = dailyInput.readByDay(List.of(
+            new SupportFaqDailyCostDay(DECEMBER_1, decemberCutoff),
+            new SupportFaqDailyCostDay(sparseDay, AS_OF),
+            new SupportFaqDailyCostDay(NOVEMBER_30, settlement)));
+
+        assertThat(observed.zone()).isEqualTo(SEOUL.getId());
+        assertThat(observed.days()).extracting(day -> day.calledDate()).containsExactly(sparseDay, NOVEMBER_30, DECEMBER_1);
+        assertThat(observed.groups()).containsExactly(
+            new Group(NOVEMBER_30, "support-faq", "openai", "late", "USD", null, null, null, null, 50L),
+            new Group(NOVEMBER_30, "support-faq", "openai", "requested", "USD", null, null, null, null, 30L),
+            new Group(DECEMBER_1, "support-faq", "openai", "answered", "USD", new Tokens(8, 3, 2, 9), 0L, 0L, null, null));
+        var exact = dailyInput.readByDay(List.of(new SupportFaqDailyCostDay(NOVEMBER_30, novemberCutoff),
+            new SupportFaqDailyCostDay(DECEMBER_1, decemberCutoff)));
+        assertThat(exact.groups()).extracting(Group::calledDate).containsExactly(DECEMBER_1);
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.C
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMetricsAdminUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import java.time.LocalDate;
@@ -23,6 +24,7 @@ public class ConversationMetricsAdminFacade implements ConversationMetricsAdminU
     private static final int MAX_DAYS = 31;
 
     private final ConversationDailyMetricsProcessor processor;
+    private final ConversationAiUsageProcessor aiUsage;
     private final ConversationMetricsAdminPresenter presenter;
 
     @Override
@@ -39,6 +41,6 @@ public class ConversationMetricsAdminFacade implements ConversationMetricsAdminU
             throw new ConversationMetricsException(ConversationMetricsErrorCode.UNAVAILABLE);
         }
 
-        return presenter.toResponse(from, to, ConversationMetricsTime.DAILY_ZONE, snapshots);
+        return presenter.toResponse(from, to, ConversationMetricsTime.DAILY_ZONE, snapshots, aiUsage.read(snapshots));
     }
 }

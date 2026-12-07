@@ -23,7 +23,7 @@ public record ConversationMetricsAdminResponse(
     List<Day> days
 ) {
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @Schema(description = "한 날짜의 상담 지표. 집계가 없는 날은 기준일 외 모든 값이 null")
+    @Schema(description = "한 날짜의 상담 지표. 집계가 없는 날은 상담 시각·건수·비율이 null")
     public record Day(
 
         @Schema(description = "서울 달력의 집계 기준일")
@@ -63,7 +63,28 @@ public record ConversationMetricsAdminResponse(
         BigDecimal automaticResolutionRate,
 
         @Schema(description = "재문의율. 현재 미산출", nullable = true)
-        BigDecimal recontactRate
+        BigDecimal recontactRate,
+
+        @Schema(description = "같은 관측 시각의 보존 원장 비용과 토큰")
+        AiUsage aiUsage
     ) {
+    }
+
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record AiUsage(Status status, List<CostGroup> groups) {
+        public enum Status { NOT_AGGREGATED, UNAVAILABLE, UNOBSERVED, OBSERVED }
+    }
+
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record CostGroup(
+        String feature, String provider, String model, String costCurrency, Tokens measuredTokens,
+        @Schema(description = "원장 정산액 합. micro-USD 정수", nullable = true) Long settledCostMicros,
+        @Schema(description = "실측 정산액. micro-USD 정수", nullable = true) Long measuredCostMicros,
+        @Schema(description = "추정 정산액. micro-USD 정수", nullable = true) Long estimatedSettledCostMicros,
+        @Schema(description = "미정산 예약액. micro-USD 정수", nullable = true) Long pendingEstimateMicros
+    ) {
+    }
+
+    public record Tokens(long inputTokens, long outputTokens, long cacheCreationInputTokens, long cacheReadInputTokens) {
     }
 }
