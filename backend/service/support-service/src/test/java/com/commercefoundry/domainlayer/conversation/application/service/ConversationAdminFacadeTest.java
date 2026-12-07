@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Logger;
@@ -41,6 +42,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -154,7 +156,7 @@ class ConversationAdminFacadeTest {
 
     @Test
     void statusChangeUsesServerClockAndAuthenticatedActor() {
-        when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenReturn(TAKEN);
+        when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenReturn(Optional.of(TAKEN));
         facade.changeStatus(ID, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), ACTOR);
         verify(processor).changeStatus(ID, ConversationStatus.RESOLVED, ACTOR, NOW);
         assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "SUCCESS");
@@ -163,6 +165,20 @@ class ConversationAdminFacadeTest {
         when(processor.changeStatus(anyLong(), any(), anyLong(), any())).thenThrow(new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED));
         assertThatThrownBy(() -> facade.changeStatus(ID, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), ACTOR)).isInstanceOf(ConversationException.class);
         assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "FAILURE");
+    }
+
+    @Test
+    void statusRetryAfterAnotherTransactionResolvedDoesNotPublishAgain() {
+        var target = ConversationStatus.RESOLVED;
+        var current = new ConversationAdminSummaryInfo(ID, target, ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
+        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(current, List.of()));
+        when(processor.changeStatus(ID, target, ACTOR, NOW)).thenThrow(conflict()).thenReturn(Optional.empty());
+
+        assertThat(facade.changeStatus(ID, new ConversationStatusChangeCommand(target), ACTOR).conversation().status().code())
+            .isEqualTo("RESOLVED");
+        verify(processor, times(2)).changeStatus(ID, target, ACTOR, NOW);
+        verifyNoInteractions(streams);
+        assertAudit(SupportAdminAuditAction.CONVERSATION_STATUS_CHANGE, "SUCCESS");
     }
 
     @Test

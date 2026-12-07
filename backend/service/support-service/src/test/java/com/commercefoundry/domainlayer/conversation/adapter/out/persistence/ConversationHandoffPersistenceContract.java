@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
@@ -15,6 +16,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationOpenCommand;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationAdminSummaryInfo;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
@@ -39,6 +41,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAct
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
@@ -59,6 +62,8 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -97,6 +102,7 @@ abstract class ConversationHandoffPersistenceContract {
     @Autowired MessageRepository messageRepository;
     @Autowired OutboxRepository outboxRepository;
     @MockitoSpyBean ConversationHandoffEventAdapter handoffEventAdapter;
+    @MockitoSpyBean ConversationEventLocalPublishAdapter streamEvents;
     @Autowired GuestSessionRepository guestRepository;
     @Autowired GuestSessionProcessor guests;
     @Autowired SupportStoreProperties store;
@@ -242,6 +248,71 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(web.requestHandoff(guest.id(), null, credential.token()).status()).isEqualTo("WAITING_AGENT");
         assertThat(web.cancelHandoff(guest.id(), null, credential.token()).status()).isEqualTo("AI_ACTIVE");
         assertThat(eventRepository.count()).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"RESOLVED,false", "CLOSED,false", "RESOLVED,true", "CLOSED,true"})
+    void followUpCreatesASeparateConversationAndRequestsHandoffOnlyOnce(ConversationStatus terminal, boolean guestOwner) {
+        Long memberId = guestOwner ? null : MEMBER;
+        String guestToken = guestOwner ? guests.issue().token() : null;
+        when(store.guestHandoff()).thenReturn(guestOwner);
+        var original = web.open(memberId, guestToken, new ConversationOpenCommand(ConversationLocale.KO));
+        long originalId = Long.parseLong(original.id());
+        var originalMessage = web.appendWithFaq(originalId, memberId, guestToken, KEY, "Original question.", false);
+        web.requestHandoff(originalId, memberId, guestToken);
+        ConversationStatus beforeTerminal = ConversationStatus.WAITING_AGENT;
+        if (terminal == ConversationStatus.RESOLVED) {
+            admin.assign(originalId, ADMIN, NOW);
+            beforeTerminal = ConversationStatus.HUMAN_ACTIVE;
+        }
+        admin.changeStatus(originalId, terminal, ADMIN, NOW);
+
+        var terminalRow = repository.findById(originalId).orElseThrow();
+        assertThat(terminalRow.getOpenMemberId()).isNull();
+        assertThat(terminalRow.getOpenGuestSessionId()).isNull();
+        var originalEvents = eventRepository.findByConversationIdOrderByIdAsc(originalId);
+        var terminalEvent = originalEvents.getLast();
+        assertThat(terminalEvent.getKind()).isEqualTo(ConversationEventKind.STATUS_CHANGED);
+        assertThat(terminalEvent.getFromStatus()).isEqualTo(beforeTerminal);
+        assertThat(terminalEvent.getToStatus()).isEqualTo(terminal);
+        failure(() -> web.requestHandoff(originalId, memberId, guestToken), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
+        failure(() -> web.appendWithFaq(originalId, memberId, guestToken, "12345678-1234-1234-1234-123456789abd",
+            "Late question.", false), ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+        assertThat(web.appendWithFaq(originalId, memberId, guestToken, KEY, "Original question.", false)).isEqualTo(originalMessage);
+
+        var next = web.open(memberId, guestToken, new ConversationOpenCommand(ConversationLocale.EN));
+        long nextId = Long.parseLong(next.id());
+        assertThat(next.id()).isNotEqualTo(original.id());
+        assertThat(next.locale()).isEqualTo("EN");
+        assertThat(next.status()).isEqualTo("AI_ACTIVE");
+        assertThat(next.lastSeq()).isZero();
+        assertThat(web.open(memberId, guestToken, new ConversationOpenCommand(ConversationLocale.KO))).isEqualTo(next);
+        assertThat(repository.count()).isEqualTo(2);
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(nextId)).isEmpty();
+
+        var followUp = web.appendWithFaq(nextId, memberId, guestToken, KEY, "Follow-up question.", false);
+        assertThat(followUp.seq()).isOne();
+        assertThat(followUp.id()).isNotEqualTo(originalMessage.id());
+        when(clock.instant()).thenReturn(NOW.plusSeconds(60));
+        var waiting = web.requestHandoff(nextId, memberId, guestToken);
+        assertThat(waiting.status()).isEqualTo("WAITING_AGENT");
+        var waitingVersion = repository.findById(nextId).orElseThrow().getVersion();
+        assertThat(web.requestHandoff(nextId, memberId, guestToken)).isEqualTo(waiting);
+        assertThat(repository.findById(nextId).orElseThrow().getVersion()).isEqualTo(waitingVersion);
+        verify(streamEvents).publish(ConversationStreamEvent.statusChanged(nextId, ConversationStatus.WAITING_AGENT, 1));
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(nextId)).singleElement().satisfies(event -> {
+            assertThat(event.getKind()).isEqualTo(ConversationEventKind.HANDOFF_REQUESTED);
+            assertThat(event.getOccurredAt()).isEqualTo(NOW.plusSeconds(60));
+            assertThat(event.getActorType()).isEqualTo(guestOwner ? ConversationActorType.GUEST : ConversationActorType.CUSTOMER);
+        });
+        assertThat(outboxRepository.findAll()).extracting(row -> row.getAggregateId())
+            .containsExactlyInAnyOrder(original.id(), next.id());
+        assertThat(repository.findById(originalId).orElseThrow().getVersion()).isEqualTo(terminalRow.getVersion());
+        assertThat(web.get(originalId, memberId, guestToken).status()).isEqualTo(terminal.name());
+        assertThat(web.messages(originalId, memberId, guestToken, 0, 20).messages())
+            .extracting(message -> message.content()).containsExactly("Original question.");
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(originalId))
+            .extracting(ConversationEventEntity::getId).containsExactlyElementsOf(originalEvents.stream().map(ConversationEventEntity::getId).toList());
     }
 
     @Test

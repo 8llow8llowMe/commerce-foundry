@@ -40,11 +40,11 @@ public class ConversationHandoffProcessor {
     private final SnowflakeIdGenerator ids;
     private final Clock clock;
 
-    public ConversationInfo requestForMember(long id, long memberId) {
+    public HandoffRequestResult requestForMember(long id, long memberId) {
         return request(lockForMember(id, memberId), ConversationActorType.CUSTOMER);
     }
 
-    public ConversationInfo requestForGuest(long id, GuestSessionIdentity guest) {
+    public HandoffRequestResult requestForGuest(long id, GuestSessionIdentity guest) {
         return request(lockForGuest(id, guest), ConversationActorType.GUEST);
     }
 
@@ -75,10 +75,10 @@ public class ConversationHandoffProcessor {
         return cancel(lockForGuest(id, guest), ConversationActorType.GUEST);
     }
 
-    private ConversationInfo request(Conversation conversation, ConversationActorType actor) {
+    private HandoffRequestResult request(Conversation conversation, ConversationActorType actor) {
         ConversationStatus status = conversation.status();
         if (status == ConversationStatus.WAITING_AGENT || status == ConversationStatus.HUMAN_ACTIVE) {
-            return ConversationInfo.from(conversation);
+            return new HandoffRequestResult(ConversationInfo.from(conversation), false);
         }
         if (status != ConversationStatus.AI_ACTIVE) {
             throw new ConversationException(ConversationErrorCode.TRANSITION_NOT_ALLOWED);
@@ -86,7 +86,11 @@ public class ConversationHandoffProcessor {
         if (actor == ConversationActorType.GUEST && !store.guestHandoff()) {
             throw new ConversationException(ConversationErrorCode.GUEST_HANDOFF_DISABLED);
         }
-        return apply(conversation, current -> current.requestHandoff(actor, HandoffReason.CUSTOMER_REQUEST, clock.instant()));
+        var waiting = apply(conversation, current -> current.requestHandoff(actor, HandoffReason.CUSTOMER_REQUEST, clock.instant()));
+        return new HandoffRequestResult(waiting, true);
+    }
+
+    public record HandoffRequestResult(ConversationInfo conversation, boolean transitioned) {
     }
 
     private ConversationInfo cancel(Conversation conversation, ConversationActorType actor) {
