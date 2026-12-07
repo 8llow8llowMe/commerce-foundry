@@ -23,6 +23,7 @@ public final class ShipmentValidationMessage {
 
     public static final String OBSERVATION_IDS_REQUIRED = "DELIVERY_161:ids 는 비워 둘 수 없습니다.";
     public static final String OBSERVATION_IDS_SIZE_MAX = "DELIVERY_162:ids 는 100개까지 보낼 수 있습니다.";
+    public static final String MEMBER_ID_FORMAT = "DELIVERY_163:memberId 는 1 이상의 숫자여야 합니다.";
 
     private ShipmentValidationMessage() {
     }

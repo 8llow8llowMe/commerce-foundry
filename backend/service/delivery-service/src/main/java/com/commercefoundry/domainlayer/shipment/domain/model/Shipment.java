@@ -85,6 +85,11 @@ public record Shipment(
         );
     }
 
+    /** 주문에 배송 완료가 반영되기 전까지 고객에게는 배송 중으로 표시한다. */
+    public ShipmentStatus customerVisibleStatus() {
+        return completionPending ? ShipmentStatus.IN_TRANSIT : status;
+    }
+
     /** 같은 택배사 · 같은 송장 번호인가 — 반영된 송장의 재등록을 "이미 등록됨" 으로 볼지 가른다. 송장 번호는 대소문자까지 같아야 한다. */
     public boolean hasTracking(CarrierCode otherCarrier, String otherTrackingNumber) {
         return carrier == otherCarrier && trackingNumber.equals(otherTrackingNumber);
