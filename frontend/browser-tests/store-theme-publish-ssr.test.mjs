@@ -1,11 +1,10 @@
 // From frontend/ on POSIX with Node 24, Corepack, git and tar:
 //   corepack pnpm install --frozen-lockfile
 //   NODE_PATH=/path/to/external/node_modules node --test browser-tests/store-theme-publish-ssr.test.mjs
-//   For the font-only probe, pass --test-name-pattern='storefront theme font preset boundary'.
 // Use external Playwright 1.48+ with its Chromium, or set CHROMIUM_EXECUTABLE to a system Chromium.
 // The runner archives committed app source from HEAD and installs from the local pnpm store.
-// Select the font-only case with --test-name-pattern='storefront theme font preset boundary'.
-// The font-only case also uses Linux Fontconfig (fc-list) and installed Korean/Latin system fonts.
+// The font cases also use Linux Fontconfig (fc-list) and installed Korean/Latin system fonts.
+// Select the home font case with --test-name-pattern='localized storefront home'.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -20,7 +19,9 @@ import {
   installFontProbe,
   observeFontTraffic,
   parseInlineTheme,
+  platformFontsFor,
   readStorefrontFontProbe,
+  withFontInspection,
 } from './fixtures/store-theme-font-probe.mjs';
 import {
   ADMIN_THEME_PATH,
@@ -805,5 +806,222 @@ test(
       assert.deepEqual(gateway.rejectedWrites, []);
       assert.deepEqual(gateway.publications, []);
     });
+  },
+);
+
+const HOME_HERO = 'main section[aria-labelledby="main-visual-title"]';
+const HERO_CTA = HOME_HERO + ' a:first-child';
+const HERO_TITLE = HOME_HERO + ' h1';
+const HERO_SUBTITLE = HOME_HERO + ' p';
+const HOME_DISPLAY_ASSET =
+  /^\/_next\/static\/media\/cormorant-garamond-latin-(?:300-normal|400-(?:normal|italic))\.[\w-]+\.woff2?$/;
+const HOME_TITLE_ASSET = /\/cormorant-garamond-latin-300-normal\./;
+const HOME_SERIF_ASSET =
+  /^\/_next\/static\/media\/noto-serif-kr-(?:\d+|latin)-400-normal\.[\w-]+\.woff2?$/;
+
+async function assertHomeHeroFonts(page, fontsFor, tokens, useBundledFonts) {
+  for (const [selector, role, family] of [
+    [HERO_CTA, 'sans', null],
+    [HERO_TITLE + ' span:nth-child(1)', 'display', 'Cormorant Garamond'],
+    [HERO_TITLE + ' span:nth-child(2)', 'display', 'Cormorant Garamond'],
+    [HERO_SUBTITLE, 'serif', 'Noto Serif KR'],
+  ]) {
+    const element = page.locator(selector);
+    const { text, stack, weight } = await element.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { text: node.textContent, stack: style.fontFamily, weight: style.fontWeight };
+    });
+    const preset = tokens['--cf-font-' + role];
+    if (preset) assert.equal(stack, preset);
+    else assert.equal(stack.split(',')[0].replaceAll('"', ''), family);
+    if (role === 'display') assert.equal(weight, '300', `${selector} uses weight 300`);
+
+    const fonts = await fontsFor(selector);
+    assert.ok(fonts.length, `${role} has rendered glyphs`);
+    if (useBundledFonts && !preset) {
+      assert.ok(
+        fonts.every(
+          (font) =>
+            font.isCustomFont &&
+            (font.familyName === family || font.familyName.startsWith(family + ' ')),
+        ),
+        `${role} uses ${family}: ${JSON.stringify(fonts)}`,
+      );
+    } else {
+      assert.ok(
+        fonts.every((font) => !font.isCustomFont),
+        `${role} uses system glyphs`,
+      );
+      // A Korean CTA can mix Hangul and Latin digits across multiple installed faces.
+      for (const character of new Set(text.match(/[\p{L}\p{N}]/gu))) {
+        assert.ok(
+          fonts.some((font) => platformFontsFor(character).has(font.familyName)),
+          `${role} has system font coverage for ${character}: ${JSON.stringify(fonts)}`,
+        );
+      }
+    }
+  }
+}
+
+async function readHomeFonts(page, context, origin, locale, tokens, partial) {
+  assert.deepEqual(await context.cookies(), []);
+  const path = locale === 'ko' ? '/' : '/en';
+  const traffic = observeFontTraffic(page);
+  const releaseFonts = Promise.withResolvers();
+  if (partial) {
+    await page.route(origin + '/_next/static/media/**', async (route) => {
+      if (/\.woff2?$/.test(new URL(route.request().url()).pathname)) await releaseFonts.promise;
+      await route.fallback();
+    });
+  }
+
+  try {
+    const response = await page.goto(origin + path, { waitUntil: 'domcontentloaded' });
+    assert.equal(response.status(), 200);
+    assert.equal(response.url(), origin + path);
+    assert.equal(response.request().resourceType(), 'document');
+    const html = await response.text();
+    const openingHtml = /<html\b[^>]*>/i.exec(html)?.[0];
+    assert.ok(openingHtml, 'The original home response contains an opening <html> tag');
+    assert.equal(/\slang="([^"]*)"/i.exec(openingHtml)?.[1], locale);
+    assert.deepEqual(parseInlineTheme(/\sstyle="([^"]*)"/i.exec(openingHtml)?.[1]), tokens);
+    assert.match(html, /<h1\b[^>]*\bid="main-visual-title"/);
+
+    const cta = page.locator(HERO_CTA);
+    const title = page.locator(HERO_TITLE);
+    const subtitle = page.locator(HERO_SUBTITLE);
+    assert.equal(await cta.getAttribute('href'), locale === 'ko' ? '/shop' : '/en/shop');
+    for (const element of [cta, subtitle]) {
+      const text = await element.textContent();
+      assert.equal(/\p{Script=Hangul}/u.test(text), locale === 'ko', text);
+      assert.match(text, /\p{L}/u);
+    }
+    await withFontInspection(page, context, async (fontsFor) => {
+      if (partial) {
+        await page.waitForFunction(
+          (faces) =>
+            faces.every(([family, weight]) =>
+              [...document.fonts].some(
+                (face) =>
+                  face.family.includes(family) &&
+                  face.weight === weight &&
+                  face.status === 'loading' &&
+                  face.display === 'swap',
+              ),
+            ),
+          [
+            ['Cormorant Garamond', '300'],
+            ['Noto Serif KR', '400'],
+          ],
+        );
+        await assertHomeHeroFonts(page, fontsFor, tokens, false);
+        const { height } = page.viewportSize();
+        for (const element of [title, subtitle, cta]) {
+          const bounds = await element.boundingBox();
+          assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height, String(element));
+        }
+        await cta.click({ trial: true });
+        assert.deepEqual(traffic.responses, [], 'Hero CTA is actionable while the fonts are held');
+        releaseFonts.resolve();
+      }
+      await page.waitForLoadState('load');
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      await assertHomeHeroFonts(page, fontsFor, tokens, partial);
+    });
+  } finally {
+    releaseFonts.resolve();
+  }
+
+  const paths = traffic.requests.map((request) => {
+    const url = new URL(request);
+    assert.equal(url.origin, origin);
+    assert.ok(
+      HOME_DISPLAY_ASSET.test(url.pathname) || HOME_SERIF_ASSET.test(url.pathname),
+      request,
+    );
+    return url.pathname;
+  });
+  if (partial) {
+    assert.ok(
+      paths.some((path) => HOME_TITLE_ASSET.test(path)),
+      'Home title requests the Latin 300 face',
+    );
+    const subset =
+      locale === 'ko' ? /\/noto-serif-kr-\d+-400-normal\./ : /\/noto-serif-kr-latin-400-normal\./;
+    assert.ok(
+      paths.some((path) => subset.test(path)),
+      `${locale} home subtitle requests its serif subset`,
+    );
+  } else {
+    assert.deepEqual(paths, [], 'An all-system home requests no fonts');
+  }
+  assert.deepEqual(traffic.failures, []);
+  for (const { url, status } of traffic.responses) assert.equal(status, 200, url);
+  assert.deepEqual(traffic.responses.map(({ url }) => url).sort(), [...traffic.requests].sort());
+  return paths;
+}
+
+test(
+  'localized storefront home uses published system presets and swaps omitted fonts',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-home-font-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend, ['storefront']);
+
+    const publications = [
+      {
+        revision: 1,
+        tokens: {
+          ...EARLIER_THEME,
+          '--cf-font-display': 'system-ui, sans-serif',
+          '--cf-font-serif': 'serif',
+        },
+        partial: false,
+      },
+      { revision: 2, tokens: STORE_DRAFT, partial: true },
+    ];
+    let publication = publications[0];
+    const gateway = await startThemeGateway({
+      readOnlyTheme: { draft: () => STORE_DRAFT, publicTheme: () => publication },
+    });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (storefront) => {
+        for (publication of publications) {
+          const { revision, tokens, partial } = publication;
+          for (const locale of ['ko', 'en']) {
+            const before = gateway.publicReads.length;
+            const paths = await openPage(
+              storefront,
+              { javaScriptEnabled: false, viewport: { width: 1440, height: 900 } },
+              (page, context) => readHomeFonts(page, context, storefront, locale, tokens, partial),
+            );
+            const reads = gateway.publicReads.slice(before);
+            assert.ok(reads.length > 0, `${locale} home reads the public theme`);
+            for (const read of reads) {
+              assert.deepEqual(read, {
+                anonymous: true,
+                status: 200,
+                tokens,
+                etag: `W/"store-theme-${revision}"`,
+              });
+            }
+            t.diagnostic(
+              `${locale} home, ${partial ? 'partial' : 'all-system'}: ${paths.length} font requests`,
+            );
+          }
+        }
+      },
+      ['storefront'],
+    );
   },
 );
