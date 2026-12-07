@@ -17,6 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import {
   NOT_FOUND_PRODUCT_ID,
+  PARTIALLY_TRANSLATED_PRODUCT,
   PRODUCT_COPY,
   UNAVAILABLE_PRODUCT_ID,
   VISIBLE_PRODUCT_ID,
@@ -28,6 +29,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const SITE_ORIGIN = 'https://catalog-seo.test';
 const APP_HOST = 'localhost';
 const QUERY = '?utm_source=locale-seo&probe=product-detail';
+const DEDICATED_HOSTS = { ko: 'ko.catalog-seo.test', en: 'en.catalog-seo.test' };
+const TWITTERBOT = 'Twitterbot/1.0';
 const LOCALES = {
   ko: {
     prefix: '',
@@ -43,7 +46,7 @@ const LOCALES = {
   },
 };
 
-async function buildStorefront(scratch, gatewayOrigin) {
+async function buildStorefront(scratch, gatewayOrigin, localeHosts) {
   const gateway = new URL(gatewayOrigin);
   assert.equal(gateway.hostname, '127.0.0.1');
   assert.equal(gateway.protocol, 'http:');
@@ -70,7 +73,7 @@ async function buildStorefront(scratch, gatewayOrigin) {
     PATH: process.env.PATH,
     NODE_OPTIONS: '--dns-result-order=ipv4first',
     NEXT_PUBLIC_SITE_URL: SITE_ORIGIN,
-    LOCALE_HOSTS: '',
+    LOCALE_HOSTS: localeHosts,
     GATEWAY_URL: gatewayOrigin,
     NEXT_TELEMETRY_DISABLED: '1',
     FORCE_COLOR: '0',
@@ -168,10 +171,22 @@ function productPath(locale, productId) {
   return LOCALES[locale].prefix + '/products/' + productId;
 }
 
-async function openProduct(page, origin, gateway, locale, productId, upstreamStatus, query = '') {
-  const url = origin + productPath(locale, productId) + query;
-  // The path selects the locale even when the browser prefers the other language.
-  await page.setExtraHTTPHeaders({ 'Accept-Language': LOCALES[locale].browserLanguage });
+async function openProduct(
+  page,
+  origin,
+  gateway,
+  locale,
+  productId,
+  upstreamStatus,
+  { query = '', forwardedHost } = {},
+) {
+  const path = forwardedHost ? '/products/' + productId : productPath(locale, productId);
+  const url = origin + path + query;
+  // The storefront route selects the locale even when the browser prefers the other language.
+  await page.setExtraHTTPHeaders({
+    'Accept-Language': LOCALES[locale].browserLanguage,
+    ...(forwardedHost && { 'x-forwarded-host': forwardedHost }),
+  });
   const start = gateway.productReads.length;
   const response = await page.goto(url);
   assert.ok(response, 'Expected a document response');
@@ -226,10 +241,7 @@ async function readResponseSeo(page, response) {
   );
 }
 
-function assertProductSeo(seo, locale) {
-  const { name, summary } = PRODUCT_COPY[locale];
-  const ko = SITE_ORIGIN + '/products/' + VISIBLE_PRODUCT_ID;
-  const en = SITE_ORIGIN + '/en/products/' + VISIBLE_PRODUCT_ID;
+function assertProductSeo(seo, locale, { name, summary }, { ko, en }) {
   assert.deepEqual(seo.canonical, [locale === 'ko' ? ko : en]);
   assert.deepEqual(seo.alternates, [
     ['en', en],
@@ -263,14 +275,20 @@ function hasNoindex(robots) {
 }
 
 async function checkProductPages(page, origin, gateway, locale, crawler) {
-  const visible = await openProduct(page, origin, gateway, locale, VISIBLE_PRODUCT_ID, 200, QUERY);
+  const visible = await openProduct(page, origin, gateway, locale, VISIBLE_PRODUCT_ID, 200, {
+    query: QUERY,
+  });
   assert.equal(visible.status(), 200);
   const visibleSeo = await readResponseSeo(page, visible);
+  const urls = {
+    ko: SITE_ORIGIN + '/products/' + VISIBLE_PRODUCT_ID,
+    en: SITE_ORIGIN + '/en/products/' + VISIBLE_PRODUCT_ID,
+  };
   assert.equal(visibleSeo.document.lang, locale);
-  assertProductSeo(visibleSeo.document, locale);
+  assertProductSeo(visibleSeo.document, locale, PRODUCT_COPY[locale], urls);
   assert.equal(hasNoindex(visibleSeo.document.robots), false, 'Expected an indexable product');
   // Next serves blocking metadata to HTML-limited bots, including Twitterbot by default.
-  if (crawler) assertProductSeo(visibleSeo.head, locale);
+  if (crawler) assertProductSeo(visibleSeo.head, locale, PRODUCT_COPY[locale], urls);
 
   const main = page.locator('main');
   const { name, summary } = PRODUCT_COPY[locale];
@@ -300,44 +318,82 @@ async function checkProductPages(page, origin, gateway, locale, crawler) {
   assert.equal(await reload.getAttribute('href'), productPath(locale, UNAVAILABLE_PRODUCT_ID));
 }
 
+async function withProductBrowser(t, localeHosts, exercise) {
+  const scratch = await mkdtemp(join(tmpdir(), 'cf-catalog-seo-'));
+  try {
+    const gateway = await startCatalogProductGateway();
+    t.after(() => gateway.close());
+    const storefront = await buildStorefront(scratch, gateway.origin, localeHosts);
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      // Browser-level traffic also goes through the non-forwarding fixture.
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+    await withStorefront(t, storefront, (origin, logs) =>
+      exercise({ browser, origin, gateway, logs }),
+    );
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 test(
   'product detail sends locale-specific SEO markup in the initial HTML',
   { timeout: 240_000 },
   async (t) => {
-    const scratch = await mkdtemp(join(tmpdir(), 'cf-catalog-seo-'));
-    try {
-      const gateway = await startCatalogProductGateway();
-      t.after(() => gateway.close());
-      const storefront = await buildStorefront(scratch, gateway.origin);
-      const browser = await chromium.launch({
-        executablePath: process.env.CHROMIUM_EXECUTABLE,
-        // Browser-level traffic also goes through the non-forwarding fixture.
-        proxy: { server: gateway.origin, bypass: '<-loopback>' },
-        timeout: 25_000,
-      });
-      t.after(() => browser.close());
+    await withProductBrowser(t, '', async ({ browser, origin, gateway, logs }) => {
+      for (const [client, userAgent] of [
+        ['Chromium', undefined],
+        ['Twitterbot', TWITTERBOT],
+      ]) {
+        await withPage(browser, gateway.origin, origin, userAgent, async (page) => {
+          for (const locale of Object.keys(LOCALES)) {
+            await t.test(client + ' ' + locale, async (caseTest) => {
+              try {
+                await checkProductPages(page, origin, gateway, locale, Boolean(userAgent));
+              } catch (error) {
+                caseTest.diagnostic(logs());
+                throw error;
+              }
+            });
+          }
+        });
+      }
+    });
+  },
+);
 
-      await withStorefront(t, storefront, async (origin, logs) => {
-        for (const [client, userAgent] of [
-          ['Chromium', undefined],
-          ['Twitterbot', 'Twitterbot/1.0'],
-        ]) {
-          await withPage(browser, gateway.origin, origin, userAgent, async (page) => {
-            for (const locale of Object.keys(LOCALES)) {
-              await t.test(client + ' ' + locale, async (caseTest) => {
-                try {
-                  await checkProductPages(page, origin, gateway, locale, Boolean(userAgent));
-                } catch (error) {
-                  caseTest.diagnostic(logs());
-                  throw error;
-                }
-              });
-            }
+test(
+  'product detail keeps dedicated-host SEO URLs when an English summary falls back to Korean',
+  { timeout: 240_000 },
+  async (t) => {
+    const { id, names, summary } = PARTIALLY_TRANSLATED_PRODUCT;
+    const urls = {
+      ko: 'https://' + DEDICATED_HOSTS.ko + '/products/' + id,
+      en: 'https://' + DEDICATED_HOSTS.en + '/products/' + id,
+    };
+    const localeHosts = 'ko=' + DEDICATED_HOSTS.ko + ',en=' + DEDICATED_HOSTS.en;
+    await withProductBrowser(t, localeHosts, async ({ browser, origin, gateway }) => {
+      await withPage(browser, gateway.origin, origin, TWITTERBOT, async (page) => {
+        for (const locale of Object.keys(DEDICATED_HOSTS)) {
+          await t.test('Twitterbot ' + locale, async () => {
+            // Preserve the synthetic host via the same header as the edge, on loopback HTTP.
+            const response = await openProduct(page, origin, gateway, locale, id, 200, {
+              query: QUERY,
+              forwardedHost: DEDICATED_HOSTS[locale],
+            });
+            assert.equal(response.status(), 200);
+            const seo = await readResponseSeo(page, response);
+            const copy = { name: names[locale], summary };
+            assert.equal(seo.document.lang, locale);
+            assertProductSeo(seo.document, locale, copy, urls);
+            assertProductSeo(seo.head, locale, copy, urls);
+            assert.equal(hasNoindex(seo.document.robots), false);
           });
         }
       });
-    } finally {
-      await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
-    }
+    });
   },
 );
