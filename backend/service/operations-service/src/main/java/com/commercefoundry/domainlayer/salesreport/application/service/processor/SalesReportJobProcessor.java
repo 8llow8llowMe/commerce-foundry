@@ -50,6 +50,7 @@ public class SalesReportJobProcessor implements JobHandler {
     static final String PAYLOAD_INVALID = "SALES_REPORT_PAYLOAD_INVALID";
     static final String RESULT_TOO_LARGE = "SALES_REPORT_RESULT_TOO_LARGE";
     static final String DAILY_NET_AMOUNT_OVERFLOW = "SALES_REPORT_DAILY_NET_AMOUNT_OVERFLOW";
+    static final String PAYMENT_METHOD_TOTAL_OVERFLOW = "SALES_REPORT_PAYMENT_METHOD_TOTAL_OVERFLOW";
     /** 한 시도의 시간 상한. DB 읽기 네 번(월간도 일별 요약 31일치) · 계산 · 쓰기 한 번이라 보통 1초 안팎이다. */
     static final Duration MAX_RUN_DURATION = Duration.ofMinutes(5);
     private static final Set<String> PAYLOAD_FIELDS = Set.of("period", "date", "source");
@@ -91,6 +92,7 @@ public class SalesReportJobProcessor implements JobHandler {
             case PAYLOAD_INVALID -> "리포트 기간을 확인해 주세요. 아직 끝나지 않은 기간은 만들 수 없습니다.";
             case RESULT_TOO_LARGE -> "리포트 내용이 너무 커서 저장하지 못했습니다. 담당자에게 문의해 주세요.";
             case DAILY_NET_AMOUNT_OVERFLOW -> "일별 순매출 합계가 저장할 수 있는 금액 범위를 넘었습니다. 담당자에게 문의해 주세요.";
+            case PAYMENT_METHOD_TOTAL_OVERFLOW -> "결제수단별 승인 건수 또는 승인 원금 합계가 저장 범위를 넘었습니다. 담당자에게 문의해 주세요.";
             default -> null;
         };
     }
@@ -121,6 +123,8 @@ public class SalesReportJobProcessor implements JobHandler {
             content = SalesReportContent.assemble(period, zone, current, previousSummaries, dailyTrendEnabled);
         } catch (SalesReportContent.DailyNetSalesOverflowException exception) {
             throw new JobExecutionException(DAILY_NET_AMOUNT_OVERFLOW, false);
+        } catch (SalesReportContent.PaymentMethodTotalOverflowException exception) {
+            throw new JobExecutionException(PAYMENT_METHOD_TOTAL_OVERFLOW, false);
         }
         String resultJson = mapper.writeValueAsString(content);
         if (SalesReport.resultBytes(resultJson) > SalesReport.MAX_RESULT_JSON_BYTES) {

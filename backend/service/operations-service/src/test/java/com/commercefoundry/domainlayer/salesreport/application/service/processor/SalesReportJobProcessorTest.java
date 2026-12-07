@@ -476,6 +476,58 @@ class SalesReportJobProcessorTest {
         }
 
         @Test
+        @DisplayName("같은 통화·결제수단의 기간 승인 건수가 long 범위를 넘으면 재시도 없이 실패하고 저장하지 않는다")
+        void paymentMethodApprovalCountOverflowFailsBeforeSaving() {
+            assertPaymentMethodTotalOverflow(Long.MAX_VALUE, 1);
+        }
+
+        @Test
+        @DisplayName("같은 통화·결제수단의 기간 승인 원금이 long 범위를 넘으면 재시도 없이 실패하고 저장하지 않는다")
+        void paymentMethodGrossApprovedAmountOverflowFailsBeforeSaving() {
+            assertPaymentMethodTotalOverflow(1, Long.MAX_VALUE);
+        }
+
+        private void assertPaymentMethodTotalOverflow(long approvalCount, long grossApprovedAmount) {
+            when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
+            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(new SalesDailyRowsQueryResult(List.of(), List.of(), List.of(
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_START, "KRW", "CARD", approvalCount, grossApprovedAmount),
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_END, "KRW", "CARD", 1, 1)), List.of()));
+
+            assertThatThrownBy(() -> handlerOf(true).execute(execution)).isInstanceOfSatisfying(JobExecutionException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo("SALES_REPORT_PAYMENT_METHOD_TOTAL_OVERFLOW");
+                assertThat(exception.isRetryable()).isFalse();
+            });
+            verify(store, never()).save(any(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("결제수단 승인 합계는 long 최댓값을 저장하고 다른 통화 또는 수단의 값과 섞지 않는다")
+        void paymentMethodTotalsAllowLongMaxValuePerCurrencyAndMethod() {
+            var rows = new SalesDailyRowsQueryResult(List.of(), List.of(), List.of(
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_START, "KRW", "CARD", Long.MAX_VALUE - 1, Long.MAX_VALUE - 1),
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_END, "KRW", "CARD", 1, 1),
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_END, "KRW", "EASY_PAY", 2, 200),
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_END, "USD", "CARD", 3, 300)), List.of());
+
+            JsonNode currencies = generateWeek(rows, List.of()).path("currencies");
+
+            assertThat(currencies).hasSize(2);
+            JsonNode krw = currencies.get(0);
+            assertThat(krw.path("currency").asString()).isEqualTo("KRW");
+            assertThat(krw.path("paymentMethods")).isEqualTo(mapper.readTree("""
+                [
+                  {"method":"CARD","approvalCount":9223372036854775807,"grossApprovedAmount":9223372036854775807},
+                  {"method":"EASY_PAY","approvalCount":2,"grossApprovedAmount":200}
+                ]
+                """));
+            JsonNode usd = currencies.get(1);
+            assertThat(usd.path("currency").asString()).isEqualTo("USD");
+            assertThat(usd.path("paymentMethods")).isEqualTo(mapper.readTree("""
+                [{"method":"CARD","approvalCount":3,"grossApprovedAmount":300}]
+                """));
+        }
+
+        @Test
         @DisplayName("직전 같은 단위 기간 대비 증감 — 직전 값이 0 이면 증감률은 null")
         void comparisonWithPreviousPeriod() {
             JsonNode result = generateWeek(weekRows(), List.of(summary(LocalDate.of(2026, 11, 20), "KRW", "DOMESTIC", 2, 100000, 0, 0, 0)));
