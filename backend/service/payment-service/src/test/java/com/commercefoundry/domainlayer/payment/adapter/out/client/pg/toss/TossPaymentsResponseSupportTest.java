@@ -7,6 +7,8 @@ import com.commercefoundry.domainlayer.payment.application.port.out.query.PgAppr
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PgInquiryQueryResult;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownReason;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import feign.Request;
 import feign.RetryableException;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -124,6 +127,36 @@ class TossPaymentsResponseSupportTest {
         assertThat(TossPaymentsResponseSupport.loggableCode("BAD\r\nINJECTED")).isEqualTo(TossPaymentsResponseSupport.UNRECOGNIZED_CODE);
         assertThat(TossPaymentsResponseSupport.loggableCode("A".repeat(61))).isEqualTo(TossPaymentsResponseSupport.UNRECOGNIZED_CODE);
         assertThat(TossPaymentsResponseSupport.loggableCode(null)).isNull();
+    }
+
+    @Nested
+    @DisplayName("합성 조회 응답의 USD 금액 해석")
+    class UsdInquiryAmount {
+
+        @ParameterizedTest
+        @CsvSource({"0.01, 1", "92233720368547758.07, 9223372036854775807"})
+        @DisplayName("소수 응답의 1센트와 long 최대값을 정수 센트로 정확히 읽는다")
+        void readsDecimalAmountAsMinorUnits(String majorAmount, long minorAmount) {
+            assertThat(support.inquire(PG_ORDER_ID, null, syntheticUsdBody(majorAmount)))
+                .isInstanceOfSatisfying(PgInquiryQueryResult.Approved.class,
+                    result -> assertThat(result.approval().amount()).isEqualTo(Money.of(minorAmount, CurrencyCode.USD)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"0.001", "12.340000000000000001", "92233720368547758.08"})
+        @DisplayName("센트 미만 또는 long 범위 초과 금액은 반올림하거나 잘라내지 않고 UNKNOWN으로 분류한다")
+        void rejectsInexactOrOutOfRangeAmount(String majorAmount) {
+            assertThat(support.inquire(PG_ORDER_ID, null, syntheticUsdBody(majorAmount)))
+                .isEqualTo(new PgInquiryQueryResult.Unknown(PaymentUnknownReason.CONTRACT));
+        }
+
+        private Supplier<byte[]> syntheticUsdBody(String majorAmount) {
+            byte[] body = """
+                {"paymentKey":"synthetic-usd-inquiry","orderId":"%s","currency":"USD","status":"DONE",
+                 "approvedAt":"2026-10-21T10:00:03+09:00","totalAmount":%s}
+                """.formatted(PG_ORDER_ID, majorAmount).getBytes(StandardCharsets.UTF_8);
+            return () -> body;
+        }
     }
 
     @Nested
