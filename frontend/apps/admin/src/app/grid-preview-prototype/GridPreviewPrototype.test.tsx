@@ -7,7 +7,11 @@ import {
   GridDraftEditor,
   GridPreviewPrototype,
 } from '@/app/grid-preview-prototype/GridPreviewPrototype';
-import { DRAFT_PATH } from '@/app/grid-preview-prototype/grid-preview-draft';
+import {
+  DRAFT_CONFLICT,
+  DRAFT_PATH,
+  DRAFT_VERSIONS_PATH,
+} from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   sampleBlocks,
   toDocument,
@@ -504,3 +508,128 @@ it.each([undefined, 0, 1.5, '1', 2_147_483_648])(
     expect(methods(fetchImpl)).toEqual(['GET']);
   },
 );
+
+it('합성 문서 이력을 페이지별로 보고 과거 원문을 열어도 현재 편집을 바꾸지 않는다', async () => {
+  const transport = createSyntheticDraftFetch();
+  const original = JSON.stringify(toDocument(sampleBlocks));
+  for (let version = 1; version <= 20; version += 1) {
+    await apiFetch(
+      DRAFT_PATH,
+      {
+        method: 'PUT',
+        json: {
+          expectedVersion: version,
+          title: `합성 문서 ${version + 1}`,
+          documentJson: original,
+        },
+      },
+      transport,
+    );
+  }
+  const fetchImpl = vi.fn(transport);
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await changeSpan('7');
+  const edited = renderedDocument();
+  await click('버전 이력 조회');
+  expect(host.querySelector('[aria-label="저장된 문서 버전"]')?.children).toHaveLength(20);
+  expect(host.textContent).toContain('21번 버전 · 합성 문서 21');
+  expect(host.textContent).not.toContain('1번 버전 · 페이지 그리드 샘플');
+  expect(button('이전 페이지').getAttribute('aria-disabled')).toBe('true');
+  const next = button('다음 페이지');
+  next.focus();
+  await click('다음 페이지');
+  expect(next.getAttribute('aria-disabled')).toBe('true');
+  expect(document.activeElement).toBe(next);
+  await click('다음 페이지');
+  expect(host.textContent).toContain('1번 버전 · 페이지 그리드 샘플');
+  await click('1번 버전 문서 보기');
+  expect([...host.querySelectorAll('pre')].some((pre) => pre.textContent === original)).toBe(true);
+  expect(renderedDocument()).toEqual(edited);
+  expect(host.textContent).toContain('초안 버전 21');
+  expect(button('초안 저장').disabled).toBe(false);
+  expect(fetchImpl.mock.calls.map(([path, init]) => [path, init?.method, init?.cache])).toEqual([
+    [DRAFT_PATH, 'GET', 'no-store'],
+    [`${DRAFT_VERSIONS_PATH}?page=0&size=20`, 'GET', 'no-store'],
+    [`${DRAFT_VERSIONS_PATH}?page=1&size=20`, 'GET', 'no-store'],
+    [`${DRAFT_VERSIONS_PATH}/1`, 'GET', 'no-store'],
+  ]);
+});
+
+it.each([
+  [401, '문서 버전 이력을 조회하려면 로그인해 주세요.'],
+  [403, '문서 버전 이력을 조회할 권한이 없습니다.'],
+  [404, '페이지 또는 요청한 문서 버전을 찾을 수 없습니다.'],
+] as const)('이력 조회 %d를 표시하고 초안 편집은 유지한다', async (status, message) => {
+  const transport = createSyntheticDraftFetch();
+  const fetchImpl = vi.fn<typeof fetch>((path, init) =>
+    String(path).startsWith(DRAFT_VERSIONS_PATH)
+      ? Promise.resolve(Response.json(errorEnvelope('SYNTHETIC_ERROR', '합성 오류'), { status }))
+      : transport(path, init),
+  );
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await changeSpan('7');
+  await click('버전 이력 조회');
+  expect(host.textContent).toContain(message);
+  expect(spanControl().value).toBe('7');
+  expect(button('초안 저장').disabled).toBe(false);
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET']);
+});
+
+it.each([
+  [{ pageId: '5' }, false],
+  [{ slug: 'other-page' }, false],
+  [{ version: 2 }, false],
+  [{ schemaVersion: 2 }, true],
+] as const)('상세 응답 %j의 식별자와 읽기 계약을 확인한다', async (overrides, acceptsStoredRaw) => {
+  const raw = '{"schemaVersion":2,"blocks":[{"type":"legacy","raw":"<script>synthetic</script>"}]}';
+  const transport = createSyntheticDraftFetch();
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    const response = await transport(path, init);
+    if (path !== `${DRAFT_VERSIONS_PATH}/1`) return response;
+    const envelope = await response.json();
+    return Response.json({
+      ...envelope,
+      dataBody: { ...envelope.dataBody, documentJson: raw, ...overrides },
+    });
+  });
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await click('버전 이력 조회');
+  await click('1번 버전 문서 보기');
+  expect([...host.querySelectorAll('pre')].some((pre) => pre.textContent === raw)).toBe(
+    acceptsStoredRaw,
+  );
+  expect(host.querySelector('script')).toBeNull();
+  expect(host.textContent?.includes('문서 버전 이력을 조회하지 못했습니다.')).toBe(
+    !acceptsStoredRaw,
+  );
+});
+
+it('이력을 열어 둔 채 같은 버전의 409 잠금 경합을 받으면 편집을 보존하고 수동 재시도만 허용한다', async () => {
+  const transport = createSyntheticDraftFetch();
+  let attempted = false;
+  const fetchImpl = vi.fn<typeof fetch>((path, init) => {
+    if (init?.method === 'PUT' && !attempted) {
+      attempted = true;
+      return Promise.resolve(
+        Response.json(errorEnvelope(DRAFT_CONFLICT, '합성 경합'), { status: 409 }),
+      );
+    }
+    return transport(path, init);
+  });
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await click('버전 이력 조회');
+  await click('1번 버전 문서 보기');
+  await changeSpan('7');
+  await click('초안 저장');
+  expect(host.textContent).toContain('최신 버전은 그대로입니다.');
+  expect(host.textContent).toContain('1번 버전 문서 · 페이지 그리드 샘플');
+  expect(host.textContent).not.toContain('최신 초안 적용');
+  expect(spanControl().value).toBe('7');
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET', 'GET', 'PUT', 'GET']);
+  expect(button('초안 저장').disabled).toBe(false);
+  await click('초안 저장');
+  expect(host.textContent).toContain('초안 버전 2');
+  const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === 'PUT');
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.[1]?.body).toBe(writes[1]?.[1]?.body);
+});

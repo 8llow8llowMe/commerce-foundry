@@ -18,6 +18,7 @@ import {
 } from '@dnd-kit/sortable';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
+import { GridDraftHistory } from '@/app/grid-preview-prototype/GridDraftHistory';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import { decodeDocument } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -274,6 +275,12 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         </div>
         <GridPreview items={items} width={width} />
       </section>
+
+      {view.kind !== 'unopened' && (
+        <div className={PANEL}>
+          <GridDraftHistory fetchImpl={fetchImpl} slug={view.base.slug} />
+        </div>
+      )}
 
       <div className={PANEL} hidden={view.kind === 'unopened'}>
         <details>

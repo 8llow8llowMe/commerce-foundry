@@ -289,6 +289,26 @@ async function assertKeyboardEditing(page, context, origin) {
     title: read.responseBody.dataBody.title,
     documentJson: JSON.stringify(reordered),
   });
+
+  await tabTo(page, button('버전 이력 조회'), 'Shift+Tab');
+  await page.keyboard.press('Enter');
+  const history = page.getByRole('region', { name: '문서 버전 이력' });
+  const previous = history.getByRole('button', { name: '1번 버전 문서 보기' });
+  await previous.waitFor();
+  await previous.press('Enter');
+  await history.getByText('1번 버전 문서 · 페이지 그리드 샘플', { exact: true }).waitFor();
+  await history.getByText('저장된 문서 원문', { exact: true }).click();
+  assert.equal(await history.locator('pre').textContent(), read.responseBody.dataBody.documentJson);
+  assert.deepEqual(await shownDocument(), reordered);
+  await page.waitForFunction(() => window.gridDraftExchanges?.length === 5);
+  const historyRequests = await page.evaluate(() => window.gridDraftExchanges.slice(3));
+  assert.deepEqual(
+    historyRequests.map(({ method, path }) => [method, path]),
+    [
+      ['GET', DRAFT_PATH + '/versions?page=0&size=20'],
+      ['GET', DRAFT_PATH + '/versions/1'],
+    ],
+  );
 }
 
 async function saveAndRereadDraft(page, context, origin) {

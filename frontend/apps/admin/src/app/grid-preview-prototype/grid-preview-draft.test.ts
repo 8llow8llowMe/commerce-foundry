@@ -2,9 +2,12 @@ import { apiFetch } from '@cf/api-client';
 import { expect, it } from 'vitest';
 import {
   DRAFT_PATH,
+  DRAFT_VERSIONS_PATH,
   decodeDocument,
   draftWriteProblem,
   readDraft,
+  readDraftVersion,
+  readDraftVersions,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import { toEditorBlocks } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
@@ -47,7 +50,7 @@ it('최대 버전과 UTF-8 문서 상한을 넘긴 편집의 저장을 막는다
   expect(draftWriteProblem(1, fitting + 'a')).toContain('64 KiB');
 });
 
-it('합성 전송기는 단일 경로에만 응답하고 인스턴스마다 초안을 따로 보관한다', async () => {
+it('합성 전송기는 초안과 이력을 인스턴스별로 보관하고 게시·복원 경로를 지원하지 않는다', async () => {
   const first = createSyntheticDraftFetch();
   const second = createSyntheticDraftFetch();
   const signal = new AbortController().signal;
@@ -64,9 +67,75 @@ it('합성 전송기는 단일 경로에만 응답하고 인스턴스마다 초�
     code: 'PAGE_DOCUMENT_021',
     status: 409,
   });
-  await expect(first(`${DRAFT_PATH}/versions`, { method: 'GET' })).resolves.toHaveProperty(
-    'status',
-    404,
-  );
+  const history = await readDraftVersions(first, signal, 0);
+  expect(history.contents.map(({ version }) => version)).toEqual([2, 1]);
+  expect(history.contents[0]).not.toHaveProperty('documentJson');
+  await expect(readDraftVersions(first, signal, 1)).resolves.toMatchObject({
+    page: 1,
+    totalElements: 2,
+    contents: [],
+  });
+  await expect(readDraftVersions(second, signal, 0)).resolves.toMatchObject({ totalElements: 1 });
+  await expect(readDraftVersion(first, signal, original.slug, 1)).resolves.toMatchObject({
+    documentJson: original.documentJson,
+  });
+  await expect(readDraftVersion(second, signal, original.slug, 2)).rejects.toMatchObject({
+    code: 'PAGE_DOCUMENT_001',
+    status: 404,
+  });
+  for (const path of [
+    `${DRAFT_PATH}/publication`,
+    `${DRAFT_PATH}/restoration`,
+    `${DRAFT_PATH}/versions/1/restoration`,
+  ]) {
+    await expect(first(path, { method: 'POST' })).resolves.toHaveProperty('status', 404);
+  }
+  for (const [query, code] of [
+    ['page=-1', 'PRODUCT_101'],
+    ['size=0', 'PRODUCT_102'],
+    ['page=1.5', 'PRODUCT_198'],
+  ]) {
+    await expect(
+      apiFetch(`${DRAFT_VERSIONS_PATH}?${query}`, { method: 'GET' }, first),
+    ).rejects.toMatchObject({
+      status: 400,
+      code,
+    });
+  }
+  await expect(
+    apiFetch(`${DRAFT_VERSIONS_PATH}/0`, { method: 'GET' }, first),
+  ).rejects.toMatchObject({
+    status: 400,
+    code: 'PAGE_DOCUMENT_111',
+  });
   await expect(first(DRAFT_PATH, { method: 'POST' })).resolves.toHaveProperty('status', 405);
 });
+
+it.each(['wrongPage', 'wrongOwner', 'duplicatedVersion'] as const)(
+  '이력 목록의 잘못된 %s 응답을 거부한다',
+  async (mode) => {
+    const transport = createSyntheticDraftFetch();
+    const signal = new AbortController().signal;
+    const invalid: typeof fetch = async (input, init) => {
+      const response = await transport(input, init);
+      const envelope = await response.json();
+      const body = envelope.dataBody;
+      switch (mode) {
+        case 'wrongPage':
+          body.page = 1;
+          break;
+        case 'wrongOwner':
+          body.contents[0].pageId = '5';
+          break;
+        case 'duplicatedVersion':
+          body.contents.push(body.contents[0]);
+          body.totalElements = 2;
+          break;
+      }
+      return Response.json(envelope);
+    };
+    await expect(readDraftVersions(invalid, signal, 0)).rejects.toMatchObject({
+      kind: 'invalidResponse',
+    });
+  },
+);
