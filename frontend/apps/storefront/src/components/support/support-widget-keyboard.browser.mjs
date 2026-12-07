@@ -10,7 +10,7 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 
@@ -55,7 +55,7 @@ const cases = {
     rows: [
       ['CUSTOMER', '나', '합성 문의입니다.'],
       ['AGENT', '상담원', '합성 답변입니다.'],
-      ['AI', '상대방', '합성 안내입니다.'],
+      ['AI', '자동 답변', '합성 안내입니다.'],
     ],
   },
   en: {
@@ -75,8 +75,36 @@ const cases = {
     rows: [
       ['CUSTOMER', 'You', 'Synthetic inquiry.'],
       ['AGENT', 'Support agent', 'Synthetic reply.'],
-      ['AI', 'Other participant', 'Synthetic guidance.'],
+      ['AI', 'Automated reply', 'Synthetic guidance.'],
     ],
+  },
+};
+
+const orderNumber = '4611686018427387904';
+const shipmentLabels = {
+  ko: {
+    topic: '배송',
+    historyLink: '주문 내역 보기',
+    prefix: '배송 조회 주문번호',
+    author: '자동 답변',
+    announcement: '새 자동 답변이 도착했습니다.',
+    confirmed: '확인된 배송 상태는 배송 중입니다.',
+    unavailable: '배송 상태를 확인할 수 없습니다. 마이페이지의 주문 내역을 확인해 주세요.',
+    waiting: '상담원 연결을 기다리고 있습니다.',
+    requestAgent: '상담원 연결 요청',
+    continuation: '이 문의를 계속하고 싶습니다.',
+  },
+  en: {
+    topic: 'Delivery',
+    historyLink: 'View order history',
+    prefix: 'Track order',
+    author: 'Automated reply',
+    announcement: 'A new automated reply is available.',
+    confirmed: 'The confirmed shipment status is in transit.',
+    unavailable: 'We could not confirm the shipment status. Please check your order history.',
+    waiting: 'Waiting for a support agent.',
+    requestAgent: 'Request an agent',
+    continuation: 'I would like to continue this conversation.',
   },
 };
 
@@ -98,19 +126,75 @@ async function readBody(req) {
 }
 
 const members = new Map();
+
+function shipmentMessage(seq, authorType, content) {
+  return {
+    id: String(100 + seq),
+    conversationId: conversation.id,
+    seq,
+    authorType,
+    status: 'COMPLETED',
+    content,
+  };
+}
+
+function acceptShipmentMessage(member, content, key) {
+  const { labels, outcome } = member.shipment;
+  assert.match(key ?? '', /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i);
+  member.keys.push(key);
+  if (member.writes.length === 2) {
+    assert.equal(member.status, 'WAITING_AGENT');
+    assert.equal(content, labels.continuation);
+    const message = shipmentMessage(member.history.at(-1).seq + 1, 'CUSTOMER', content);
+    member.history.push(message);
+    return message;
+  }
+
+  assert.deepEqual(member.writes, [labels.prefix + ' ' + orderNumber]);
+  const message = shipmentMessage(1, 'CUSTOMER', labels.prefix + ' [CARD]');
+  member.history.push(message);
+  if (outcome === 'dependencyFailure') {
+    // #1226 keeps the customer POST successful and exposes only the conversation status.
+    member.status = 'WAITING_AGENT';
+  } else {
+    member.history.push(shipmentMessage(2, 'AI', labels[outcome]));
+  }
+  return message;
+}
+
 const gateway = createServer(async (req, res) => {
   try {
+    if (!req.url?.startsWith('/api/v1/')) return respond(res, null, 404);
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
     if (!url.pathname.startsWith(conversations)) return respond(res, null, 404);
 
     const member = members.get(req.headers.authorization);
     if (!member) return respond(res, null, 401);
+    assert.equal(req.headers.cookie, undefined);
+    const current = () => ({
+      ...conversation,
+      ...(member.shipment && {
+        locale: member.shipment.locale.toUpperCase(),
+        channel: 'WEB',
+        lastSeq: member.history.at(-1)?.seq ?? 0,
+      }),
+      status: member.status ?? conversation.status,
+    });
     switch (`${req.method} ${url.pathname}`) {
       case `POST ${conversations}`:
-        return respond(res, conversation);
+        if (member.shipment) {
+          assert.deepEqual(await readBody(req), { locale: member.shipment.locale.toUpperCase() });
+        }
+        return respond(res, current());
       case `GET ${detail}`:
-        return respond(res, conversation);
+        return respond(res, current());
+      case `POST ${detail}/handoff`:
+        assert.equal(member.shipment?.outcome, 'unavailable');
+        assert.equal(member.status, 'AI_ACTIVE');
+        member.handoffs += 1;
+        member.status = 'WAITING_AGENT';
+        return respond(res, current());
       case `GET ${messages}`: {
         const cursor = Number(url.searchParams.get('cursor'));
         const page = member.history.filter(({ seq }) => seq > cursor);
@@ -118,12 +202,18 @@ const gateway = createServer(async (req, res) => {
           messages: page,
           hasNext: false,
           nextCursor: page.at(-1)?.seq ?? cursor,
-          lastSeq: member.history.at(-1).seq,
+          lastSeq: member.history.at(-1)?.seq ?? 0,
         });
       }
       case `POST ${messages}`: {
         const { content } = await readBody(req);
         member.writes.push(content);
+        if (member.shipment) {
+          return respond(
+            res,
+            acceptShipmentMessage(member, content, req.headers['idempotency-key']),
+          );
+        }
         if (member.writes.length === 1) return respond(res, null, 503);
 
         const message = { seq: member.history.at(-1).seq + 1, authorType: 'CUSTOMER', content };
@@ -138,6 +228,7 @@ const gateway = createServer(async (req, res) => {
     respond(res, null, 500);
   }
 });
+gateway.on('connect', (_request, socket) => socket.destroy());
 
 let runtime;
 let storefront;
@@ -148,7 +239,11 @@ before(async () => {
   const app = resolve(import.meta.dirname, '../../..');
   runtime = await mkdtemp(resolve(tmpdir(), 'cf-support-keyboard-'));
   // 실행에 필요한 정적 자산을 테스트 전용 복사본에 배치한다.
-  await cp(resolve(app, '.next/standalone'), runtime, { recursive: true, verbatimSymlinks: true });
+  await cp(resolve(app, '.next/standalone'), runtime, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (source) => !/^\.env(?:\.|$)/.test(basename(source)),
+  });
   const standalone = resolve(runtime, 'apps/storefront');
   await cp(resolve(app, '.next/static'), resolve(standalone, '.next/static'), { recursive: true });
   storefront = spawn(process.execPath, ['server.js'], {
@@ -339,4 +434,173 @@ for (const [locale, labels] of Object.entries(cases)) {
       members.delete(`Bearer ${token}`);
     }
   });
+}
+
+for (const [locale, labels] of Object.entries(cases)) {
+  const shipment = shipmentLabels[locale];
+  for (const outcome of ['confirmed', 'unavailable', 'dependencyFailure']) {
+    test(`${locale} 배송 문의 ${outcome}와 기존 상담 이어가기`, { timeout: 60_000 }, async () => {
+      const token = `synthetic-shipment-${locale}-${outcome}`;
+      const member = {
+        status: 'AI_ACTIVE',
+        history: [],
+        writes: [],
+        keys: [],
+        handoffs: 0,
+        shipment: { locale, labels: shipment, outcome },
+      };
+      members.set('Bearer ' + token, member);
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        serviceWorkers: 'block',
+        proxy: {
+          server: `http://${loopback}:${gateway.address().port}`,
+          bypass: '<-loopback>,' + new URL(origin).host,
+        },
+      });
+      try {
+        const carePath = labels.prefix + '/customer-care';
+        const allowedReads = [carePath, detail, messages];
+        const allowedWrites = [conversations, messages, detail + '/handoff'];
+        const browserRequests = [];
+        await context.route('**/*', (route) => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.origin !== origin) return route.abort();
+          if (url.pathname.startsWith('/api/')) {
+            browserRequests.push(request.method() + ' ' + url.pathname);
+          }
+          if (
+            request.method() === 'GET' &&
+            (allowedReads.includes(url.pathname) || url.pathname.startsWith('/_next/static/'))
+          )
+            return route.continue();
+          if (request.method() === 'POST' && allowedWrites.includes(url.pathname)) {
+            return route.continue();
+          }
+          return route.abort();
+        });
+        await context.routeWebSocket('**/*', (route) => route.close());
+        await context.addCookies([
+          { url: origin, name: 'cf_at', value: token, httpOnly: true, sameSite: 'Lax' },
+        ]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(10_000);
+        const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+        const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+        const send = dialog.getByRole('button', { name: labels.send, exact: true });
+        const entry = page.getByRole('button', { name: labels.entry, exact: true });
+        const close = dialog.getByRole('button', { name: labels.close, exact: true });
+        const topic = dialog.getByRole('button', { name: shipment.topic, exact: true });
+        const history = dialog.getByRole('list', { name: labels.history, exact: true });
+        const rows = history.getByRole('listitem');
+        const status = dialog.getByRole('status');
+        const notice = status.getByText(shipment.announcement, { exact: true });
+
+        async function openWidget() {
+          await tabTo(page, entry, 'Tab');
+          await page.keyboard.press('Enter');
+          await input.waitFor();
+          assert.ok(await isFocused(close));
+        }
+
+        async function submit(content) {
+          await tabTo(page, input, 'Tab', dialog);
+          await input.fill(content);
+          await page.keyboard.press('Tab');
+          assert.ok(await isFocused(send));
+          const [response] = await Promise.all([
+            page.waitForResponse(
+              (reply) => reply.url() === origin + messages && reply.request().method() === 'POST',
+            ),
+            page.keyboard.press('Enter'),
+          ]);
+          assert.equal(response.status(), 200);
+          return (await response.json()).dataBody;
+        }
+
+        assert.equal((await page.goto(origin + carePath)).status(), 200);
+        assert.equal(await page.locator('html').getAttribute('lang'), locale);
+        await openWidget();
+        await tabTo(page, topic, 'Tab', dialog);
+        await page.keyboard.press('Enter');
+        assert.equal(await topic.getAttribute('aria-expanded'), 'true');
+        assert.equal(await input.inputValue(), '');
+        const hint = await input.getAttribute('aria-describedby');
+        assert.ok(hint);
+        assert.ok((await page.locator(`[id="${hint}"]`).innerText()).includes(shipment.prefix));
+        const orderLink = dialog.getByRole('link', { name: shipment.historyLink, exact: true });
+        assert.equal(await orderLink.getAttribute('href'), labels.prefix + '/mypage/orders');
+        assert.deepEqual(member.writes, []);
+        const masked = shipment.prefix + ' [CARD]';
+        assert.deepEqual(await submit(shipment.prefix + ' ' + orderNumber), {
+          id: '101',
+          conversationId: '223',
+          seq: 1,
+          authorType: 'CUSTOMER',
+          status: 'COMPLETED',
+          content: masked,
+        });
+        await rows.first().getByText(masked, { exact: true }).waitFor();
+        await status.getByText(labels.receipt, { exact: true }).waitFor();
+
+        if (outcome === 'dependencyFailure') {
+          await status.getByText(shipment.waiting, { exact: true }).waitFor();
+          assert.equal(await rows.count(), 1);
+          assert.equal(await notice.count(), 0);
+          assert.equal(await input.getAttribute('aria-describedby'), null);
+        } else {
+          await rows.nth(1).getByText(shipment.author, { exact: true }).waitFor();
+          await rows.nth(1).getByText(shipment[outcome], { exact: true }).waitFor();
+          await notice.waitFor();
+          assert.equal(await rows.count(), 2);
+        }
+        assert.ok(!(await history.textContent()).includes(orderNumber));
+        assert.ok(!(await history.textContent()).includes('AI_FAILURE'));
+
+        if (outcome === 'unavailable') {
+          const requestAgent = dialog.getByRole('button', {
+            name: shipment.requestAgent,
+            exact: true,
+          });
+          await tabTo(page, requestAgent, 'Tab', dialog);
+          await page.keyboard.press('Enter');
+          await status.getByText(shipment.waiting, { exact: true }).waitFor();
+        }
+        if (outcome !== 'confirmed') {
+          assert.equal(
+            await dialog.getByRole('button', { name: shipment.requestAgent, exact: true }).count(),
+            0,
+          );
+          await submit(shipment.continuation);
+          await rows.last().getByText(shipment.continuation, { exact: true }).waitFor();
+          assert.equal(new Set(member.keys).size, 2);
+        }
+
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+        assert.ok(await isFocused(entry));
+        await openWidget();
+        assert.equal(await rows.count(), outcome === 'unavailable' ? 3 : 2);
+        await rows.first().getByText(masked, { exact: true }).waitFor();
+        assert.equal(await notice.count(), 0, '이전 답변을 새 답변으로 다시 알리지 않습니다.');
+        assert.equal(member.handoffs, outcome === 'unavailable' ? 1 : 0);
+        assert.equal(member.keys.length, outcome === 'confirmed' ? 1 : 2);
+        assert.ok(
+          browserRequests.every(
+            (request) =>
+              allowedWrites.map((path) => 'POST ' + path).includes(request) ||
+              [detail, messages].map((path) => 'GET ' + path).includes(request),
+          ),
+        );
+        assert.equal(
+          browserRequests.filter((request) => request === 'POST ' + messages).length,
+          member.keys.length,
+        );
+      } finally {
+        await context.close();
+        members.delete('Bearer ' + token);
+      }
+    });
+  }
 }
