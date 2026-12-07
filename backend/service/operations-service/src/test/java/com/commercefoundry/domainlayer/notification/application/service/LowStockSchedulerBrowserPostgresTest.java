@@ -12,6 +12,7 @@ import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,6 +30,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.context.support.StandardServletEnvironment;
 import org.testcontainers.junit.jupiter.Container;
@@ -51,6 +53,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  */
 @EnabledIfEnvironmentVariable(named = "CF_LOW_STOCK_SCHEDULER_BROWSER", matches = "1")
 @Testcontainers
+@EnabledWithDockerOrOnCi
 class LowStockSchedulerBrowserPostgresTest {
 
     private static final String LOOPBACK = "127.0.0.1";
@@ -81,10 +84,16 @@ class LowStockSchedulerBrowserPostgresTest {
                 try {
                     result = runBrowser(loopback(port), upstream);
                 } catch (AssertionError failure) {
-                    long savedCount = jdbc.queryForObject("""
-                        select count(*) from operations.notification
-                        where recipient_member_id = ? and source_type = 'LOW_STOCK_ALERT'
-                        """, Long.class, MEMBER_ID);
+                    long savedCount;
+                    try {
+                        savedCount = jdbc.queryForObject("""
+                            select count(*) from operations.notification
+                            where recipient_member_id = ? and source_type = 'LOW_STOCK_ALERT'
+                            """, Long.class, MEMBER_ID);
+                    } catch (DataAccessException diagnosticFailure) {
+                        failure.addSuppressed(diagnosticFailure);
+                        throw failure;
+                    }
                     throw new AssertionError("Stored low-stock notices after browser failure: " + savedCount, failure);
                 }
                 assertThat(upstream.getAllServeEvents()).hasSize(2);
