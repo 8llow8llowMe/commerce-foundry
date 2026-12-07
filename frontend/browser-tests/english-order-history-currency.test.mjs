@@ -27,6 +27,7 @@ import {
   LOGIN_API,
   LOGIN_INPUT,
   ORDERS_API,
+  PAYMENT_STATUS_API,
   WRONG_ROLE_SESSION,
   detailApi,
   domesticOrder,
@@ -122,6 +123,7 @@ async function withSession(
     serviceWorkers: 'block',
     proxy: { server: gatewayOrigin, bypass: '<-loopback>,' + new URL(origin).host },
   });
+  const blockedWrites = [];
   try {
     // Install an opaque fixture value in the normal httpOnly storefront cookie.
     if (session) {
@@ -140,12 +142,19 @@ async function withSession(
       ) {
         return route.continue();
       }
+      if (
+        request.method() !== 'GET' &&
+        /^\/api\/v1\/(orders|payments)(\/|$)/.test(target.pathname)
+      ) {
+        blockedWrites.push(request.method() + ' ' + target.pathname);
+      }
       return route.abort();
     });
     await context.routeWebSocket('**/*', (route) => route.close());
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     await exercise(page);
+    assert.deepEqual(blockedWrites, []);
   } finally {
     await context.close();
   }
@@ -280,16 +289,20 @@ async function withOrderHistory(t, exercise, options) {
   await withStorefront(t, scratch, gateway.origin, (origin) => exercise(browser, origin, gateway));
 }
 
-async function signIn(page, origin, returnUrl) {
+async function signIn(page, origin, returnUrl, locale = 'en') {
+  const labels =
+    locale === 'ko'
+      ? { signIn: '로그인', email: '이메일', password: '비밀번호' }
+      : { signIn: 'Sign in', email: 'Email', password: 'Password' };
   const main = page.getByRole('main');
-  await main.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
-  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
-  await main.getByLabel('Email', { exact: true }).fill(LOGIN_INPUT.email);
-  await main.getByLabel('Password', { exact: true }).fill(LOGIN_INPUT.password);
+  await main.getByRole('heading', { name: labels.signIn, exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
+  await main.getByLabel(labels.email, { exact: true }).fill(LOGIN_INPUT.email);
+  await main.getByLabel(labels.password, { exact: true }).fill(LOGIN_INPUT.password);
   const [login] = await Promise.all([
     page.waitForResponse(origin + LOGIN_API),
     page.waitForURL(returnUrl),
-    main.getByRole('button', { name: 'Sign in', exact: true }).click(),
+    main.getByRole('button', { name: labels.signIn, exact: true }).click(),
   ]);
   assert.equal(login.status(), 200);
   assert.equal((await login.json()).dataBody, null);
@@ -298,14 +311,18 @@ async function signIn(page, origin, returnUrl) {
   assert.equal(access?.value, CUSTOMER_SESSION);
 }
 
-async function checkPaymentReturn(page, origin, labels) {
+function paymentCallbackPath() {
   const query = new URLSearchParams({
     paymentKey: CONFIRM_INPUT.paymentKey,
     orderId: CONFIRM_INPUT.pgOrderId,
     amount: String(CONFIRM_INPUT.amount.amount),
     order: '310797', // An unrelated callback hint must not choose the detail link.
   });
-  const resumePath = PAYMENT_RETURN + '?' + query;
+  return PAYMENT_RETURN + '?' + query;
+}
+
+async function checkPaymentReturn(page, origin, labels) {
+  const resumePath = paymentCallbackPath();
   const returnUrl = origin + labels.prefix + resumePath;
   if (labels.locale === 'en') {
     await page.goto(returnUrl);
@@ -328,6 +345,86 @@ async function checkPaymentReturn(page, origin, labels) {
   await main.getByRole('heading', { name: labels.details, exact: true }).waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), labels.locale);
   await assertAmount(main.getByRole('region', { name: labels.payment }), labels.sum, labels.total);
+}
+
+// If React registers the next timer after the jump, let the longest delay still elapse.
+async function pollPayment(page, origin) {
+  const [response] = await Promise.all([
+    page.waitForResponse(origin + PAYMENT_STATUS_API, { timeout: 30_000 }),
+    page.clock.fastForward(22_000),
+  ]);
+  assert.equal(response.request().method(), 'GET');
+  assert.equal(response.request().headers()['idempotency-key'], undefined);
+  return response;
+}
+
+const delayedPaymentStatuses = ['IN_PROGRESS', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN'];
+const recoveryLocales = [
+  {
+    locale: 'en',
+    prefix: '/en',
+    details: 'Order details',
+    pending: 'Checking the payment result. Please wait a moment.',
+    exhausted: /please don’t pay again/i,
+    checkAgain: 'Check again',
+    payAgain: 'Pay again',
+    signIn: 'Sign in',
+    expired: 'Your session has expired. Please sign in again.',
+    payment: 'Payment',
+    sum: 'Total',
+    total: '₩13,000',
+  },
+  {
+    locale: 'ko',
+    prefix: '',
+    details: '주문 상세',
+    pending: '결제 결과를 확인하고 있습니다. 잠시만 기다려 주세요.',
+    exhausted: /다시 결제하지 말고/,
+    checkAgain: '다시 확인',
+    payAgain: '다시 결제하기',
+    signIn: '로그인',
+    expired: '로그인이 만료되었습니다. 다시 로그인해 주세요.',
+    payment: '결제 금액',
+    sum: '총 결제 금액',
+    total: '13,000원',
+  },
+];
+
+async function checkPendingRecovery(page, origin, labels, needsSignIn) {
+  await page.clock.install();
+  await page.goto(origin + labels.prefix + paymentCallbackPath());
+  const main = page.getByRole('main');
+  await text(main, labels.pending).waitFor();
+  for (const status of delayedPaymentStatuses) {
+    const reply = await pollPayment(page, origin);
+    assert.equal(reply.status(), 200);
+    assert.equal((await reply.json()).dataBody.status.code, status);
+  }
+  const alert = main.getByRole('alert');
+  assert.match(await alert.innerText(), labels.exhausted);
+  assert.equal(await main.getByRole('link', { name: labels.payAgain, exact: true }).count(), 0);
+
+  const orderPath = '/mypage/orders/' + domesticOrder.orderId;
+  const orderUrl = origin + labels.prefix + orderPath;
+  if (needsSignIn) {
+    await main.getByRole('button', { name: labels.checkAgain, exact: true }).click();
+    const reply = await pollPayment(page, origin);
+    assert.equal(reply.status(), 401);
+    assert.equal(await alert.innerText(), labels.expired);
+    const login = main.getByRole('link', { name: labels.signIn, exact: true });
+    const loginPath = labels.prefix + '/login?next=' + encodeURIComponent(orderPath);
+    assert.equal(await login.getAttribute('href'), loginPath);
+    await Promise.all([page.waitForURL(origin + loginPath), login.click()]);
+    await signIn(page, origin, orderUrl, labels.locale);
+  } else {
+    const details = main.getByRole('link', { name: labels.details, exact: true });
+    assert.equal(await details.getAttribute('href'), labels.prefix + orderPath);
+    await Promise.all([page.waitForURL(orderUrl), details.click()]);
+  }
+  await main.getByRole('heading', { name: labels.details, exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), labels.locale);
+  await assertAmount(main.getByRole('region', { name: labels.payment }), labels.sum, labels.total);
+  await page.clock.fastForward(60_000);
 }
 
 async function checkExpiredUsdOrder(page, origin) {
@@ -448,6 +545,55 @@ test(
         );
       },
       { allowReturn: true },
+    );
+  },
+);
+
+test(
+  'delayed payment recovery opens the order without repeating the approval',
+  { timeout: 120_000 },
+  async (t) => {
+    const paymentPolls = recoveryLocales.flatMap(() => [
+      ...delayedPaymentStatuses,
+      ...delayedPaymentStatuses,
+      401,
+    ]);
+    await withOrderHistory(
+      t,
+      async (browser, origin, gateway) => {
+        for (const labels of recoveryLocales) {
+          const pages = [
+            labels.prefix + PAYMENT_RETURN,
+            labels.prefix + '/login',
+            labels.prefix + '/mypage/orders/' + domesticOrder.orderId,
+            PAYMENT_STATUS_API,
+          ];
+          for (const needsSignIn of [false, true]) {
+            await withSession(
+              browser,
+              origin,
+              gateway.origin,
+              CUSTOMER_SESSION,
+              (page) => checkPendingRecovery(page, origin, labels, needsSignIn),
+              { pages, posts: [CONFIRM_API, LOGIN_API] },
+            );
+          }
+        }
+        assert.deepEqual(
+          gateway.writes.map(({ path }) => path),
+          recoveryLocales.flatMap(() => [CONFIRM_API, CONFIRM_API, LOGIN_API]),
+        );
+        assert.ok(gateway.writes.every(({ method, hasCookie }) => method === 'POST' && !hasCookie));
+        const polls = gateway.reads.filter(({ path }) => path === PAYMENT_STATUS_API);
+        assert.equal(polls.length, paymentPolls.length);
+        assert.ok(
+          polls.every(
+            ({ authorization, hasCookie }) =>
+              authorization === 'Bearer ' + CUSTOMER_SESSION && !hasCookie,
+          ),
+        );
+      },
+      { allowReturn: true, paymentPolls },
     );
   },
 );

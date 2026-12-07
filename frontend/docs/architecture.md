@@ -347,8 +347,9 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   `PAYMENT_012` · `011` · 5xx · 연결 실패 · 429 는 다시 시도(429 는 `useRetryCooldown`). 결제 준비는 주문당 활성 시도 하나라 멱등 키가 없다.
 - **승인 멱등 키** — 결제 시도(pgOrderId)마다 UUID 하나를 이 탭 sessionStorage `cf.pay.confirm.<pgOrderId>` 에 둔다(값은 키뿐, 결제키는 담지 않는다. 저장소를 못 쓰면 메모리).
   새로 고침 · 다시 확인 · 로그인 뒤 같은 주소로 돌아와도 같은 키라 서버가 처음 결과(현재 상태)를 돌려준다. StrictMode 이중 실행은 ref 로 막는다. 성공 뒤 주소는 그대로 둔다.
-- **승인 결과** — DONE: 주문 번호 · 주문명 · 결제수단 · 금액(서버 값). FAILED: 사전 문구(서버 `failure.message` 를 보이지 않는다) + 그 주문의 다시 결제(새 준비 → 새 pgOrderId).
-  UNKNOWN · IN_PROGRESS: `GET /api/v1/payments/{paymentId}` 를 3 · 5 · 8 · 13 · 21초 뒤 조회(GET 이라 자동 조회 허용), 그래도 모르면 "다시 결제하지 말고 잠시 후 확인" + 다시 확인(조회를 처음부터). **다시 결제 버튼을 두지 않는다.**
+- **승인 결과** — DONE: 주문 번호 · 주문명 · 결제수단 · 금액(서버 값)과 주문 상세. FAILED: 사전 문구(서버 `failure.message` 를 보이지 않는다) + 그 주문의 다시 결제(새 준비 → 새 pgOrderId).
+  UNKNOWN · IN_PROGRESS: `GET /api/v1/payments/{paymentId}` 를 3 · 5 · 8 · 13 · 21초 뒤 조회(GET 이라 자동 조회 허용)한다. 그래도 모르면 다시 확인(조회를 처음부터)과 서버 주문번호로 주문 상세 링크를 제공한다. **다시 결제 버튼을 두지 않는다.**
+  상태 조회에서 401을 받으면 로그인 뒤 같은 언어의 주문 상세로 이동한다. 최초 승인 요청의 401은 같은 결제 복귀 주소로 돌아간다.
 - **승인 실패**(`confirmFailure`) — 자동으로 다시 보내지 않는다(`api-client.md` §3).
 
   | 묶음 | 코드 | 화면 |

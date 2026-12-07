@@ -10,6 +10,8 @@ export const LIST_API = ORDERS_API + '?page=0&size=20';
 export const DELIVERIES_API = '/api/v1/deliveries';
 export const LOGIN_API = '/api/v1/auth/login';
 export const CONFIRM_API = '/api/v1/payments/confirm';
+const FIXTURE_PAYMENT_ID = '310798';
+export const PAYMENT_STATUS_API = '/api/v1/payments/' + FIXTURE_PAYMENT_ID;
 export const detailApi = (orderId) => ORDERS_API + '/' + orderId;
 export const LOGIN_INPUT = { email: 'fixture@example.test', password: 'synthetic-login-input' };
 
@@ -150,6 +152,21 @@ function summary({ orderId, status, items, amounts, cancelable, paymentDueAt, cr
   };
 }
 
+function paymentResponse(code) {
+  return {
+    paymentId: FIXTURE_PAYMENT_ID,
+    orderId: domesticOrder.orderId,
+    pgOrderId: CONFIRM_INPUT.pgOrderId,
+    status: { code, name: code === 'DONE' ? '결제 완료' : '결제 확인 중', description: '' },
+    amount: CONFIRM_INPUT.amount,
+    orderName: domesticOrder.items[0].productName,
+    method: null,
+    easyPayProvider: null,
+    approvedAt: code === 'DONE' ? '2026-10-10T00:01:00Z' : null,
+    failure: null,
+  };
+}
+
 function respond(res, status, dataBody, resultCode = null, resultMessage = null) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(
@@ -160,9 +177,10 @@ function respond(res, status, dataBody, resultCode = null, resultMessage = null)
   );
 }
 
-export async function startOrderHistoryGateway({ allowReturn = false } = {}) {
+export async function startOrderHistoryGateway({ allowReturn = false, paymentPolls = null } = {}) {
   const reads = [];
   const writes = [];
+  const remainingPolls = paymentPolls?.slice();
   const server = createServer(async (req, res) => {
     // Also rejects absolute-form requests when Chromium uses the fixture as a non-forwarding proxy.
     if (!req.url?.startsWith('/api/v1/')) {
@@ -200,18 +218,7 @@ export async function startOrderHistoryGateway({ allowReturn = false } = {}) {
           input.amount?.currency === 'KRW' &&
           input.amount.amount === CONFIRM_INPUT.amount.amount
         ) {
-          return respond(res, 200, {
-            paymentId: '310798',
-            orderId: domesticOrder.orderId,
-            pgOrderId: CONFIRM_INPUT.pgOrderId,
-            status: { code: 'DONE', name: '결제 완료', description: '' },
-            amount: CONFIRM_INPUT.amount,
-            orderName: domesticOrder.items[0].productName,
-            method: null,
-            easyPayProvider: null,
-            approvedAt: '2026-10-10T00:01:00Z',
-            failure: null,
-          });
+          return respond(res, 200, paymentResponse(remainingPolls ? 'UNKNOWN' : 'DONE'));
         }
         return respond(res, 400, null, 'FIXTURE_UNEXPECTED_INPUT');
       } catch {
@@ -221,7 +228,8 @@ export async function startOrderHistoryGateway({ allowReturn = false } = {}) {
     const detail = orders.find(({ orderId }) => path === detailApi(orderId));
     const claims = orders.some(({ orderId }) => path === detailApi(orderId) + '/claims');
     const delivery = orders.some(({ orderId }) => path === DELIVERIES_API + '?orderId=' + orderId);
-    if (path !== LIST_API && !detail && !claims && !delivery) {
+    const paymentStatus = remainingPolls && path === PAYMENT_STATUS_API;
+    if (path !== LIST_API && !detail && !claims && !delivery && !paymentStatus) {
       // Optional storefront layout reads can use the storefront's normal fallbacks.
       return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     }
@@ -235,8 +243,21 @@ export async function startOrderHistoryGateway({ allowReturn = false } = {}) {
     if (authorization !== 'Bearer ' + CUSTOMER_SESSION) {
       return respond(res, 401, null, 'SECURITY_001', '인증이 필요합니다.');
     }
+    if (paymentStatus) {
+      const outcome = remainingPolls.shift();
+      if (outcome === 401) return respond(res, 401, null, 'SECURITY_001', '인증이 필요합니다.');
+      if (outcome) return respond(res, 200, paymentResponse(outcome));
+      return respond(res, 500, null, 'FIXTURE_UNEXPECTED_STATUS_LOOKUP');
+    }
     if (path === LIST_API) {
       return respond(res, 200, { contents: orders.map(summary), hasNext: false });
+    }
+    if (remainingPolls && detail === domesticOrder) {
+      return respond(res, 200, {
+        ...detail,
+        status: { code: 'PENDING_PAYMENT', name: '결제 대기', description: '' },
+        paymentDueAt: '2099-01-01T00:00:00Z',
+      });
     }
     return respond(res, 200, detail ?? (claims ? [] : null));
   });

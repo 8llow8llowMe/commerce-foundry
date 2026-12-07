@@ -320,6 +320,7 @@ describe('domestic payment synthetic component audit', () => {
     }
     expect(container.textContent).toContain(t.pendingLong);
     expect(container.textContent).not.toContain(t.payAgain);
+    expect(container.querySelector('a[href="/mypage/orders/42"]')).not.toBeNull();
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(result.confirm);
     expect(fetchMock.mock.calls.map(([path, init]) => [path, requestMethod(init)])).toEqual([
       [PAYMENT_CONFIRM_PATH, 'POST'],
@@ -354,6 +355,23 @@ describe('domestic payment synthetic component audit', () => {
     expect(hrefs).toContain('/login?next=' + encodeURIComponent(returnPath));
     expect(container.textContent).not.toContain(t.payAgain);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to the server order after a status lookup 401 without confirming again', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(reply(paymentResponse('UNKNOWN')))
+      .mockResolvedValueOnce(reply(null, 401, 'SECURITY_001'));
+    await render(<PaymentResult result={{ ...result, orderId: '84' }} returnPath={returnPath} />);
+    await act(async () => vi.advanceTimersByTimeAsync(POLL_DELAYS_SEC[0] * 1000));
+    const login = container.querySelector('a')?.getAttribute('href');
+    expect(login).toBe('/login?next=' + encodeURIComponent('/mypage/orders/42'));
+
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, requestMethod(init)])).toEqual([
+      [PAYMENT_CONFIRM_PATH, 'POST'],
+      [`${PAYMENTS_PATH}/${prepared.paymentId}`, 'GET'],
+    ]);
   });
 
   it('waits for a manual confirmation after a connection failure and reuses the attempt key', async () => {
