@@ -33,7 +33,9 @@ public enum MigrationIssueCode {
     OPTION_PRICE_INVALID(Severity.REJECT),
     OPTION_SALE_PRICE_CONFLICT(Severity.REJECT),
     OPTION_LIST_PRICE_CONFLICT(Severity.REJECT),
-    OPTION_LIST_PRICE_REMOVED(Severity.WARN);
+    OPTION_LIST_PRICE_REMOVED(Severity.WARN),
+    OPTION_PRODUCT_REJECTED(Severity.REJECT),
+    OPTION_SKU_PRODUCT_AMBIGUOUS(Severity.REJECT);
 
     private final Severity severity;
 
