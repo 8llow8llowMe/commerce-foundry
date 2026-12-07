@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { HomeAlert } from '@/lib/home/alerts';
+import { loadHomeAlerts, type HomeAlert } from '@/lib/home/alerts';
 import { HomeAlertList } from './HomeAlertList';
 
 vi.mock('@/components/product/RefreshButton', () => ({
@@ -27,7 +27,9 @@ const plain: HomeAlert = {
 describe('HomeAlertList', () => {
   it('시스템 이상 알림을 한 번 표시하고 현재 콘솔에 없는 화면은 제목만 보여 준다', () => {
     const html = renderToStaticMarkup(
-      <HomeAlertList snapshot={{ kind: 'ready', alerts: [anomaly, plain] }} />,
+      <HomeAlertList
+        snapshot={{ kind: 'ready', alerts: [anomaly, plain], canViewAnomalies: true }}
+      />,
     );
     expect(html).toContain('시스템 이상 알림');
     expect(html).toContain('위험');
@@ -39,9 +41,57 @@ describe('HomeAlertList', () => {
     expect(html).not.toContain('읽음');
   });
 
+  it('대사 알림은 기존 확인 화면으로 연결하고 목적지가 없는 이상 알림은 안내한다', () => {
+    const html = renderToStaticMarkup(
+      <HomeAlertList
+        snapshot={{
+          kind: 'ready',
+          canViewAnomalies: true,
+          alerts: [
+            { ...anomaly, href: '/payments/refund-reconciliations' },
+            { ...anomaly, id: '22', href: null, title: '합성 메시징 이상' },
+            plain,
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain('href="/payments/refund-reconciliations"');
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html.match(/연결된 확인 화면이 없습니다/g)).toHaveLength(1);
+    expect(html).toContain('합성 메시징 이상');
+    expect(html).not.toContain('대표 관리자만 확인');
+  });
+
+  it('대표 권한이 없으면 시스템 이상 알림의 제목이나 링크를 노출하지 않고 권한을 안내한다', async () => {
+    const snapshot = await loadHomeAlerts('MANAGER', async () => ({
+      contents: [
+        {
+          notificationId: '42',
+          kind: { code: 'ANOMALY', name: '이상 징후', description: '' },
+          severity: { code: 'CRITICAL', name: '위험', description: '' },
+          title: '이전 대표 알림',
+          linkPath: '/admin/payments/refund-reconciliations',
+          read: false,
+          createdAt: '2026-12-02T10:00:00Z',
+        },
+      ],
+      page: 0,
+      size: 10,
+      totalElements: 1,
+      totalPages: 1,
+    }));
+    const html = renderToStaticMarkup(<HomeAlertList snapshot={snapshot} />);
+    expect(html).toContain('홈의 시스템 이상 알림은 대표 관리자만 확인할 수 있습니다.');
+    expect(html).toContain('표시할 최근 알림이 없습니다.');
+    expect(html).not.toContain('이전 대표 알림');
+    expect(html).not.toContain('href=');
+  });
+
   it('빈 알림, 권한 부족, 로그인 만료, 조회 실패를 각각 안내한다', () => {
     expect(
-      renderToStaticMarkup(<HomeAlertList snapshot={{ kind: 'ready', alerts: [] }} />),
+      renderToStaticMarkup(
+        <HomeAlertList snapshot={{ kind: 'ready', alerts: [], canViewAnomalies: true }} />,
+      ),
     ).toContain('표시할 최근 알림이 없습니다.');
     expect(renderToStaticMarkup(<HomeAlertList snapshot={{ kind: 'forbidden' }} />)).toContain(
       '알림을 조회할 권한이 없습니다.',

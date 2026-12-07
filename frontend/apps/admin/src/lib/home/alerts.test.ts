@@ -36,7 +36,11 @@ describe('loadHomeAlerts', () => {
 
   it('운영자 본인 알림 첫 페이지를 캐시 없이 읽고 성공한 빈 목록을 표시한다', async () => {
     const load = vi.fn().mockResolvedValue(page([]));
-    await expect(loadHomeAlerts('STAFF', load)).resolves.toEqual({ kind: 'ready', alerts: [] });
+    await expect(loadHomeAlerts('STAFF', load)).resolves.toEqual({
+      kind: 'ready',
+      alerts: [],
+      canViewAnomalies: false,
+    });
     expect(load).toHaveBeenCalledExactlyOnceWith(
       PATH,
       expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
@@ -90,6 +94,7 @@ describe('loadHomeAlerts', () => {
       const snapshot = await loadHomeAlerts(role, vi.fn().mockResolvedValue(page(alerts)));
       expect(snapshot.kind).toBe('ready');
       if (snapshot.kind !== 'ready') throw new Error('알림 조회 실패');
+      expect(snapshot.canViewAnomalies).toBe(true);
       expect(snapshot.alerts.map(({ id, href }) => [id, href])).toEqual([
         ['25', '/payments'],
         ['24', '/jobs/42'],
@@ -111,8 +116,39 @@ describe('loadHomeAlerts', () => {
     },
   );
 
+  it.each(['ADMIN', 'OWNER'] as const)(
+    '%s의 결제·메시징 이상은 서버가 보낸 확인 화면으로만 연결한다',
+    async (role) => {
+      const kind = meta('ANOMALY', '이상 징후');
+      const alerts = [
+        item('47', { kind, linkPath: '/admin/payments/refund-reconciliations' }),
+        item('46', { kind, linkPath: '/admin/payments' }),
+        item('45', { kind, linkPath: '/admin/jobs' }),
+        item('44', { kind, linkPath: '/admin/support/conversations' }),
+        item('43', { kind, linkPath: '/admin/claims' }),
+        item('42', { kind, linkPath: null, title: '주문 만료 이벤트를 점검하세요.' }),
+        item('41', { kind, linkPath: '/admin/payments/42' }),
+      ];
+      const snapshot = await loadHomeAlerts(role, vi.fn().mockResolvedValue(page(alerts)));
+      expect(snapshot).toMatchObject({
+        kind: 'ready',
+        canViewAnomalies: true,
+        alerts: [
+          { href: '/payments/refund-reconciliations' },
+          { href: '/payments' },
+          { href: '/jobs' },
+          { href: '/support/conversations' },
+          { href: '/claims' },
+          { href: null },
+          { href: null },
+        ],
+      });
+    },
+  );
+
   it('대표 관리자에서 바뀐 역할은 시스템 알림과 조회 권한 없는 목적지의 알림을 볼 수 없다', async () => {
     const alerts = [
+      item('30', { kind: meta('ANOMALY'), linkPath: '/admin/payments/refund-reconciliations' }),
       item('29', { kind: meta('ANOMALY') }),
       item('28', { kind: meta('LOW_STOCK'), linkPath: '/admin/stocks' }),
       item('27', { kind: meta('CS_HANDOFF'), linkPath: '/admin/support/conversations/5' }),
@@ -126,6 +162,8 @@ describe('loadHomeAlerts', () => {
     const load = vi.fn().mockResolvedValue(page(alerts));
     const manager = await loadHomeAlerts('MANAGER', load);
     const staff = await loadHomeAlerts('STAFF', load);
+    expect(manager).toMatchObject({ kind: 'ready', canViewAnomalies: false });
+    expect(staff).toMatchObject({ kind: 'ready', canViewAnomalies: false });
     expect(manager.kind === 'ready' && manager.alerts.map(({ id, href }) => [id, href])).toEqual([
       ['24', '/jobs'],
       ['23', '/claims'],
@@ -143,6 +181,7 @@ describe('loadHomeAlerts', () => {
     '//example.test/admin/jobs/42',
     '/admin/../api/jobs/42',
     '/admin/jobs/42/cancel',
+    '/admin/payments/refund-reconciliations/42',
     '/admin/jobs/01',
     '/admin/jobs/9223372036854775808',
     '/admin/support/conversations/9223372036854775808',
