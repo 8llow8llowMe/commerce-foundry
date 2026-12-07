@@ -15,6 +15,7 @@ import org.springframework.validation.ObjectError;
 import org.springframework.validation.method.ParameterErrors;
 import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
@@ -63,6 +64,12 @@ public class AiUsageExceptionHandler {
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<Response<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException exception) {
         return noStore(ValidationErrorSupport.toResponse(exception, AiUsageErrorCode.PARAMETER_TYPE_INVALID.getCode()));
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<Response<Void>> handleMissingParameter(MissingServletRequestParameterException exception) {
+        return noStore(ValidationErrorSupport.toMissingParameterResponse(
+            exception.getParameterName(), AiUsageErrorCode.PARAMETER_REQUIRED.getCode()));
     }
 
     private static MethodArgumentNotValidException asBodyValidationException(HandlerMethodValidationException exception) {

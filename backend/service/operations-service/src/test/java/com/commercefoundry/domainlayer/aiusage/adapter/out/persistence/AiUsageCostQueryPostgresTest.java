@@ -6,12 +6,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 
+import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.dto.response.SupportFaqDailyUsageResponse.Group;
+import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.dto.response.SupportFaqDailyUsageResponse.Tokens;
+import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.presenter.SupportFaqDailyUsagePresenter;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.SupportFaqDailyUsageUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDailyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthlyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageDailyCostQueryResult;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthlyCostQueryResult;
+import com.commercefoundry.domainlayer.aiusage.application.service.SupportFaqDailyUsageFacade;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageCostOverviewProcessor;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMonthlyBudgetReadProcessor;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.SupportFaqDailyUsageProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiBudgetPeriod;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.DailyCost;
@@ -64,7 +70,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 @Import({
     AiUsageCostQueryAdapter.class, AiUsageCostQueryPostgresTest.Config.class, AiUsageCostOverviewProcessor.class,
-    AiUsageMonthlyBudgetReadProcessor.class, AiUsageMonthRepositoryAdapter.class
+    AiUsageMonthlyBudgetReadProcessor.class, AiUsageMonthRepositoryAdapter.class,
+    SupportFaqDailyUsageFacade.class, SupportFaqDailyUsageProcessor.class, SupportFaqDailyUsagePresenter.class
 })
 class AiUsageCostQueryPostgresTest {
 
@@ -84,6 +91,7 @@ class AiUsageCostQueryPostgresTest {
     private static final Instant NEXT_DAY_START = Instant.parse("2026-12-01T15:00:00Z");
     private static final Instant AS_OF = MONTH_START.plusSeconds(50);
 
+    @Autowired SupportFaqDailyUsageUseCase dailyInput;
     @Autowired AiUsageDailyCostQueryPort query;
     @Autowired AiUsageMonthlyCostQueryPort monthlyQuery;
     @Autowired AiUsageCostOverviewProcessor overview;
@@ -131,6 +139,34 @@ class AiUsageCostQueryPostgresTest {
 
         assertThat(query.readSupportFaq(NOVEMBER_30, DECEMBER_2, NEXT_DAY_START.plusSeconds(1)))
             .extracting(AiUsageDailyCostQueryResult::model).containsExactly("answered", "answered", "new-call");
+    }
+
+    @Test
+    void dailyInputKeepsTheSeoulCallDateAndDoesNotInventZeroRows() {
+        Instant recorded = MONTH_START.plusSeconds(12);
+        var measured = new AiTokenUsage(8, 3, 2, 9);
+        insert(1, MONTH_START.minus(1, ChronoUnit.MICROS), recorded, AiUsageStatus.COMPLETED,
+            "openai", "requested", "answered", 30, 17L, measured);
+        insert(2, MONTH_START, recorded, AiUsageStatus.FAILED, null, "failed", null, 20, 0L, AiTokenUsage.ZERO);
+        insert(3, MONTH_START, recorded, AiUsageStatus.COMPLETED, "openai", "different", null, 50, 50L, measured);
+        jdbc.update("update operations.ai_usage_call set owner_service = 'operations-service' where id = 3");
+        insert(4, MONTH_START, recorded, AiUsageStatus.COMPLETED, "openai", "different-feature", null, 60, 60L, measured);
+        jdbc.update("update operations.ai_usage_call set feature = 'product-draft' where id = 4");
+
+        var beforeSettlement = dailyInput.read(NOVEMBER_30, DECEMBER_2, recorded);
+        assertThat(beforeSettlement.from()).isEqualTo(NOVEMBER_30);
+        assertThat(beforeSettlement.to()).isEqualTo(DECEMBER_2);
+        assertThat(beforeSettlement.zone()).isEqualTo(SEOUL.getId());
+        assertThat(beforeSettlement.asOf()).isEqualTo(recorded);
+        assertThat(beforeSettlement.groups()).containsExactly(
+            new Group(NOVEMBER_30, "support-faq", "openai", "requested", "USD", null, null, null, null, 30L),
+            new Group(DECEMBER_1, "support-faq", null, "failed", "USD", null, null, null, null, 20L));
+
+        var afterSettlement = dailyInput.read(NOVEMBER_30, DECEMBER_2, recorded.plusNanos(100));
+        assertThat(afterSettlement.groups()).containsExactly(
+            new Group(NOVEMBER_30, "support-faq", "openai", "answered", "USD", new Tokens(8, 3, 2, 9), 17L, 17L, null, null),
+            new Group(DECEMBER_1, "support-faq", null, "failed", "USD", null, 0L, null, null, null));
+        assertThat(dailyInput.read(DECEMBER_2, DECEMBER_2.plusDays(1), AS_OF).groups()).isEmpty();
     }
 
     @Test
