@@ -10,12 +10,16 @@ import {
   useSyncExternalStore,
   type MouseEvent,
 } from 'react';
+import { DisplayImageUploadButton } from '@/components/upload/DisplayImageUploadButton';
+import { FORBIDDEN_INLINE } from '@/lib/api-errors';
 import { DESCRIPTION_MAX } from '@/lib/product/create';
 import {
+  confirmedDescriptionImageUrl,
   descriptionEditorHtml,
   descriptionResourceUrl,
   type ResourceKind,
 } from '@/lib/product/description-editor';
+import { formatBytes, IMAGE_MAX_BYTES } from '@/lib/upload/image-upload';
 
 const FORMAT_BUTTONS: { label: string; command: string; argument?: string }[] = [
   { label: '문단', command: 'formatBlock', argument: 'p' },
@@ -26,6 +30,8 @@ const FORMAT_BUTTONS: { label: string; command: string; argument?: string }[] = 
   { label: '번호 목록', command: 'insertOrderedList' },
   { label: '줄바꿈', command: 'insertLineBreak' },
 ];
+
+const IMAGE_UPLOAD_HINT = `JPG · PNG · WebP, ${formatBytes(IMAGE_MAX_BYTES)} 이하. 확정된 파일은 상품 저장과 별개로 공개됩니다. 주소를 확인하고 삽입을 눌러 주세요.`;
 
 const subscribeNothing = () => () => {};
 const clientReady = () => true;
@@ -52,6 +58,7 @@ export function ProductDescriptionEditor({
   initialHtml = '',
   value,
   onChange,
+  onImageUploadingChange,
   errors,
   disabled = false,
 }: {
@@ -59,6 +66,7 @@ export function ProductDescriptionEditor({
   initialHtml?: string;
   value: string;
   onChange: (html: string) => void;
+  onImageUploadingChange?: (uploading: boolean) => void;
   errors: readonly string[];
   disabled?: boolean;
 }) {
@@ -77,6 +85,8 @@ export function ProductDescriptionEditor({
   const [initialContent] = useState(() => ({ __html: initialHtml }));
   const [draft, setDraft] = useState<ResourceDraft | null>(null);
   const [commandError, setCommandError] = useState('');
+  const [uploadError, setUploadError] = useState('');
+  const [imageUploading, setImageUploading] = useState(false);
   const hydrated = useSyncExternalStore(subscribeNothing, clientReady, serverReady);
   const invalid = errors.length > 0;
   const resourceKind = draft?.kind;
@@ -128,11 +138,13 @@ export function ProductDescriptionEditor({
   }
 
   function openResource(kind: ResourceKind) {
+    if (resourceKind === kind) return;
     const node = editor.current;
     const range = node && editorRange(node);
     if (range) selection.current = range.cloneRange();
     setDraft({ kind, url: '', alt: '' });
     setCommandError('');
+    setUploadError('');
   }
 
   function closeResource() {
@@ -140,9 +152,26 @@ export function ProductDescriptionEditor({
     if (editor.current) focusEditor(editor.current);
   }
 
+  function imageUploadChanged(uploading: boolean) {
+    setImageUploading(uploading);
+    onImageUploadingChange?.(uploading);
+    if (uploading) setUploadError('');
+  }
+
+  function imageUploaded(publicUrl: string) {
+    const url = confirmedDescriptionImageUrl(publicUrl);
+    if (!url) {
+      setUploadError('확정된 이미지 주소를 확인하지 못했습니다.');
+      return;
+    }
+    setDraft((previous) =>
+      previous?.kind === 'image' ? { ...previous, url, error: undefined } : previous,
+    );
+  }
+
   function insertResource() {
     const node = editor.current;
-    if (!node || !draft || disabled) return;
+    if (!node || !draft || disabled || (draft.kind === 'image' && imageUploading)) return;
     const url = descriptionResourceUrl(draft.url, draft.kind);
     if (!url) {
       setDraft({
@@ -232,8 +261,9 @@ export function ProductDescriptionEditor({
               event.target instanceof HTMLInputElement &&
               !event.nativeEvent.isComposing
             ) {
-              event.preventDefault();
               event.stopPropagation();
+              if (event.target.type === 'file') return;
+              event.preventDefault();
               insertResource();
             }
           }}
@@ -243,22 +273,37 @@ export function ProductDescriptionEditor({
             value={draft.url}
             inputMode="url"
             autoComplete="off"
-            disabled={disabled}
+            disabled={disabled || (draft.kind === 'image' && imageUploading)}
             onChange={(event) =>
               setDraft({ ...draft, url: event.currentTarget.value, error: undefined })
             }
             errors={draft.error ? [draft.error] : []}
           />
           {draft.kind === 'image' && (
-            <TextField
-              label="이미지 대체 텍스트 (장식용은 비워 두기)"
-              value={draft.alt}
-              disabled={disabled}
-              onChange={(event) => setDraft({ ...draft, alt: event.currentTarget.value })}
-            />
+            <>
+              <DisplayImageUploadButton
+                label="설명 이미지 파일 올리기"
+                disabled={disabled}
+                onUploaded={imageUploaded}
+                onUploadingChange={imageUploadChanged}
+                onAccessDenied={() => setUploadError(FORBIDDEN_INLINE)}
+                hint={IMAGE_UPLOAD_HINT}
+              />
+              <FieldError messages={uploadError ? [uploadError] : []} />
+              <TextField
+                label="이미지 대체 텍스트 (장식용은 비워 두기)"
+                value={draft.alt}
+                disabled={disabled}
+                onChange={(event) => setDraft({ ...draft, alt: event.currentTarget.value })}
+              />
+            </>
           )}
           <div className="flex gap-2">
-            <Button type="button" disabled={disabled} onClick={insertResource}>
+            <Button
+              type="button"
+              disabled={disabled || (draft.kind === 'image' && imageUploading)}
+              onClick={insertResource}
+            >
               삽입
             </Button>
             <Button type="button" variant="secondary" disabled={disabled} onClick={closeResource}>

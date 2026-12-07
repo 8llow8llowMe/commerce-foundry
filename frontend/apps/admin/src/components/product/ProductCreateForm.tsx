@@ -341,6 +341,9 @@ export function ProductCreateForm({
             <ProductDescriptionEditor
               value={form.descriptionHtml}
               onChange={(descriptionHtml) => set({ descriptionHtml })}
+              onImageUploadingChange={(uploading) =>
+                changeUploading('description-image', uploading)
+              }
               errors={errorsOf('descriptionHtml')}
               disabled={saving}
             />

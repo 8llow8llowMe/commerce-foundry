@@ -58,6 +58,7 @@ export function ProductHeaderEditForm({
   const [reload, setReload] = useState(false);
   const [busy, setBusy] = useState<'saving' | 'reloading' | null>(null);
   const [forbidden, setForbidden] = useState(false);
+  const [descriptionUploading, setDescriptionUploading] = useState(false);
   const submitting = useRef(false);
   const summaryRef = useRef<HTMLDivElement>(null);
 
@@ -73,7 +74,7 @@ export function ProductHeaderEditForm({
   };
 
   const submit = async () => {
-    if (submitting.current) return;
+    if (submitting.current || descriptionUploading) return;
     if (base.version === null) {
       showErrors({ form: [VERSION_MISSING] });
       return;
@@ -172,7 +173,7 @@ export function ProductHeaderEditForm({
             {reload && (
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={busy !== null || descriptionUploading}
                 onClick={() => void reloadLatest()}
                 className="mt-2 text-fg underline underline-offset-4 disabled:opacity-50"
               >
@@ -203,6 +204,7 @@ export function ProductHeaderEditForm({
             initialHtml={descriptionSource.html}
             value={form.descriptionHtml}
             onChange={(descriptionHtml) => set({ descriptionHtml })}
+            onImageUploadingChange={setDescriptionUploading}
             errors={errorsOf('descriptionHtml')}
             disabled={busy !== null}
           />
@@ -236,8 +238,8 @@ export function ProductHeaderEditForm({
       </fieldset>
 
       <div className="flex items-center gap-3" data-tour="product-edit-save">
-        <Button type="submit" disabled={busy !== null || unchanged}>
-          {busy === 'saving' ? '저장 중…' : '저장'}
+        <Button type="submit" disabled={busy !== null || descriptionUploading || unchanged}>
+          {busy === 'saving' ? '저장 중…' : descriptionUploading ? '이미지 올리는 중…' : '저장'}
         </Button>
         <Link
           href={detailHref}
