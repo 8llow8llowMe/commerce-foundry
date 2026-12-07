@@ -459,3 +459,13 @@ operations 내부의 `AiUsageCostOverviewProcessor.readSupportFaq(dailyFrom, dai
 `currentOverallMonthlyBudget`에는 같은 예약 월의 전체 AI 기능 카운터를 별도로 담는다. 월 행 부재는 빈 값이다. 세 조회는 조립 경계가 새로 연 읽기 전용 반복 읽기 트랜잭션의 DB 스냅숏을 공유한다. 카운터는 그 스냅숏에 보이는 현재 값이므로 비용 관측 기준 이후 정산과 다른 AI 기능의 비용도 포함할 수 있다.
 
 비용·실패율의 호출 수는 ai-core의 논리 호출 단위이며 SDK 내부 재시도를 개별 공급자 요청으로 펼치지 않는다. 원장 `caller_ref`는 선택적인 내부 참조다. 비용·실패율 집계는 대화나 메시지와의 조인 없이 호출 단위로 계산한다. 호출 행 보존 기간을 지난 기능·모델별 세부 내역은 월 전체 카운터에서 복원할 수 없다. 사용량 결과와 비용의 상세 분류는 [계량 계약](bootstrap-conventions.md#ai-claude-api-를-쓰는-서비스만)과 [Provider 원장 규칙](ai-provider-guide.md#운영-단가와-원장-provider-식별)을 따른다.
+
+#### 상담 일별 집계용 원장 입력
+
+operations의 `GET /internal/v1/ai-usage/support-faq/daily-costs?from=&to=&asOf=`는 operations 대상 서비스 토큰을 가진 support-service만 읽을 수 있다. `from`과 `to`는 예산 시간대 기준 날짜(0001~9999년)이며 `[from, to)` 동안 1~31일을 받는다. `asOf`는 필수 ISO-8601 시각이다. UTC 기준 `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지 받고, 호출과 정산 모두 이 시각을 제외 경계로 사용한다.
+
+응답은 공통 봉투와 `Cache-Control: no-store`를 사용한다. `dataBody`는 `from`, `to`, `zone`, `asOf`와 관측한 `groups`를 담는다. 그룹 키는 `calledDate`, `feature`, `provider`, `model`, `costCurrency`다. 실측 토큰과 정산액·실측분·추정분·미정산 예약액을 원장 조회 결과대로 제공한다. 금액은 micro-USD 정수다. 관측 행이 없는 기간의 `groups`는 빈 목록이며, 미기록 공급자와 미관측 분류는 `null`, 원장에 기록된 0은 0이다. 호출·대화 식별자와 전체 월 예산은 응답에 담지 않는다.
+
+support 이벤트 스냅숏의 날짜는 서울 기준이므로 두 원천을 날짜로 대조할 때는 `zone`이 `Asia/Seoul`이고 관측 시각이 같은지 확인한다. 예산 시간대가 다르면 같은 날짜 문자열이 다른 구간을 나타낸다. 이 조회는 보존된 원장의 비용 입력을 제공한다. 이 입력을 support 스냅숏이나 어드민 응답에 조립하고 정기 재집계에 연결하는 작업은 후속이다.
+
+기간과 시각 범위 오류는 400 `AI_USAGE_120`, 형식 오류는 400 `AI_USAGE_198`, 필수 파라미터 누락은 400 `AI_USAGE_199`다. 유효한 서비스 토큰이 없으면 401이다. 파라미터 형식이 유효한 요청에서 허용 서비스가 아니면 403이다. 원장 조회 실패는 503 `AI_USAGE_501`이며 빈 목록으로 반환하지 않는다.

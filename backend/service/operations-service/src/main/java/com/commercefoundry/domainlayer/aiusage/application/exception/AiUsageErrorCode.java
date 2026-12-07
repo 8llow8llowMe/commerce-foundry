@@ -29,10 +29,12 @@ public enum AiUsageErrorCode {
     RESERVE_CONTENDED("AI_USAGE_020", "AI 사용량 예약이 다른 요청과 겹쳤습니다. 다시 시도해 주세요.", HttpStatus.CONFLICT),
     /** 접두어 없는 검증 메시지 · 깨진 JSON 의 폴백 (§8-2). 필드별 코드는 {@code AiUsageValidationMessage}. */
     INVALID_REQUEST("AI_USAGE_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
-    /** 경로 변수가 숫자가 아니다. */
+    INVALID_DAILY_WINDOW("AI_USAGE_120", "AI 사용량 일별 조회 기간 또는 관측 시각이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
+    /** 경로 변수 또는 조회 파라미터 형식을 읽을 수 없다. */
     PARAMETER_TYPE_INVALID("AI_USAGE_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
+    PARAMETER_REQUIRED("AI_USAGE_199", "필수 요청 파라미터가 누락되었습니다.", HttpStatus.BAD_REQUEST),
     /**
-     * 원장을 지금 쓸 수 없다 — DB · 트랜잭션 실패, 월 한도 · 단가 설정 누락. internal 은 503 이고 다시 시도할 수 있다(설정 누락은 설정을 고칠 때까지 같다).
+     * 원장을 지금 사용할 수 없다 — DB · 트랜잭션 실패, 월 한도 · 단가 설정 누락. internal 은 503 이고 다시 시도할 수 있다(설정 누락은 설정을 고칠 때까지 같다).
      * in-process 경로는 같은 실패를 ai-core {@code METERING_FAILED} 로 번역한다.
      */
     LEDGER_UNAVAILABLE("AI_USAGE_501", "AI 사용량 원장을 지금 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);

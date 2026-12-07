@@ -2,6 +2,7 @@ package com.commercefoundry;
 
 import static com.commercefoundry.security.support.SecurityEnvelopeAssertions.assertEnvelope;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -60,6 +61,23 @@ class OperationsServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport 
         assertThat(forbidden.getStatus()).isEqualTo(403);
         assertThat(forbidden.getHeader("Cache-Control")).isEqualTo("no-store");
         assertThat(forbidden.getContentAsString()).contains("AI_USAGE_010").doesNotContain("support-chat");
+    }
+
+    @Test
+    void dailySupportUsageRequiresTheAllowedServiceTokenInTheOperationsApplication() throws Exception {
+        String path = "/internal/v1/ai-usage/support-faq/daily-costs";
+        String from = "1980-01-01";
+        String to = "1980-01-02";
+        String asOf = "1980-01-02T00:00:00Z";
+        assertEnvelope(perform(get(path).param("from", from).param("to", to).param("asOf", asOf)),
+            SecurityErrorCode.SERVICE_UNAUTHORIZED);
+        assertEnvelope(perform(get(path).param("from", from).param("to", to).param("asOf", asOf)
+            .header("Authorization", TestServiceTokens.bearer("product-service", "operations-service"))),
+            SecurityErrorCode.FORBIDDEN);
+        var allowed = perform(get(path).param("from", from).param("to", to).param("asOf", asOf)
+            .header("Authorization", TestServiceTokens.bearer("support-service", "operations-service")));
+        assertThat(allowed.getStatus()).isEqualTo(200);
+        assertThat(allowed.getHeader("Cache-Control")).isEqualTo("no-store");
     }
 
     private MockHttpServletResponse postAiUsage(String path, String token, String body) throws Exception {
