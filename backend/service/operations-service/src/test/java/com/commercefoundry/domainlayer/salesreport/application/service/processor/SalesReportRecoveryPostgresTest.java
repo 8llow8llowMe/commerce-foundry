@@ -4,10 +4,14 @@ import static com.commercefoundry.domainlayer.salesreport.application.port.in.Sa
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobLeaseProcessor;
@@ -18,6 +22,13 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.OrderSalesSummaryClient;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.PaymentApprovalSummaryClient;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.ProductCategoryClient;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse.Money;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.PaymentApprovalSummaryInternalResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.ProductCategoryInternalResponse;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
@@ -57,6 +68,7 @@ import tools.jackson.databind.ObjectMapper;
     "commerce.messaging.enabled=false",
     "operations.sales-report.enabled=true",
     "operations.sales-report.ai-summary-enabled=false",
+    "operations.sales-report.recompute-days=1",
     "operations.sales-report.zone=Asia/Seoul"
 })
 @ActiveProfiles("test")
@@ -75,6 +87,7 @@ class SalesReportRecoveryPostgresTest {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
 
     @Autowired private SalesReportTriggerUseCase trigger;
+    @Autowired private SalesDailyAggregateJobProcessor aggregateWorker;
     @Autowired private SalesReportJobProcessor worker;
     @Autowired private SalesReportStoreProcessor store;
     @Autowired private JobRepositoryPort jobs;
@@ -87,11 +100,82 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private MutableClock clock;
     @Autowired private TransactionTemplate transactions;
     @MockitoBean private NotificationRecipientPort recipients;
+    @MockitoBean private OrderSalesSummaryClient orders;
+    @MockitoBean private PaymentApprovalSummaryClient payments;
+    @MockitoBean private ProductCategoryClient categories;
 
     @BeforeEach
     void resetClock() {
         clock.now = BEFORE_MIDNIGHT;
         when(recipients.findAllActiveAdminIds()).thenReturn(List.of(7L));
+    }
+
+    @Test
+    void scheduledReportConnectsSeoulSourceWindowToTheSavedReportAndReadyAlert() {
+        // UTC 11월 4일 22시는 서울 11월 5일 07시다. 두 정기 작업 모두 완료된 11월 4일을 고른다.
+        clock.now = Instant.parse("2026-11-04T22:00:00Z");
+        LocalDate reportDate = LocalDate.of(2026, 11, 4);
+        Instant from = Instant.parse("2026-11-03T15:00:00Z");
+        Instant to = Instant.parse("2026-11-04T15:00:00Z");
+        stubDailySources(from, to);
+
+        var aggregateRequest = new JobRequest(SalesDailyAggregateJobProcessor.TYPE, "{}", "test:scheduled-sales-source", null, 0, null);
+        Job aggregate = claim(registration.register(aggregateRequest).job(), "aggregate");
+        var aggregated = aggregateWorker.execute(execution(aggregate));
+        assertThat(results.succeed(aggregate.id(), aggregate.workerId(), aggregate.attempt(), aggregated.resultJson())).isTrue();
+        var aggregateResult = mapper.readTree(aggregated.resultJson());
+        assertThat(aggregateResult.path("fromDate").asString()).isEqualTo(reportDate.toString());
+        assertThat(aggregateResult.path("toDate").asString()).isEqualTo(reportDate.toString());
+        int previousAlerts = readyAlertCount();
+        Job scheduled = claim(registerScheduled(clock.instant(), reportDate), "report");
+        var outcome = worker.execute(execution(scheduled));
+        long reportId = reportId(outcome.resultJson());
+        var saved = store.get(reportId);
+        assertThat(saved.jobId()).isEqualTo(scheduled.id());
+        assertThat(saved.source()).isEqualTo(SalesReport.Source.SCHEDULED);
+        assertThat(saved.periodType()).isEqualTo(DAILY);
+        assertThat(saved.startDate()).isEqualTo(reportDate);
+        assertThat(saved.endDate()).isEqualTo(reportDate);
+        assertThat(saved.result().path("zone").asString()).isEqualTo("Asia/Seoul");
+        assertThat(saved.result().path("missingDates")).isEqualTo(mapper.readTree("[]"));
+        assertThat(saved.result().path("currencies")).satisfiesExactly(
+            krw -> {
+                assertThat(krw.path("currency").asString()).isEqualTo("KRW");
+                assertThat(krw.path("totals").path("orderCount").asLong()).isEqualTo(2);
+                assertThat(krw.path("totals").path("grossAmount").asLong()).isEqualTo(100_000);
+                assertThat(krw.path("totals").path("refundedAmount").asLong()).isEqualTo(20_000);
+                assertThat(krw.path("totals").path("netAmount").asLong()).isEqualTo(80_000);
+                assertThat(krw.path("paymentMethods")).isEqualTo(mapper.readTree("""
+                    [{"method":"CARD","approvalCount":2,"grossApprovedAmount":90000},
+                     {"method":"EASY_PAY","approvalCount":1,"grossApprovedAmount":30000}]
+                    """));
+            },
+            usd -> {
+                assertThat(usd.path("currency").asString()).isEqualTo("USD");
+                assertThat(usd.path("totals").path("orderCount").asLong()).isOne();
+                assertThat(usd.path("totals").path("grossAmount").asLong()).isEqualTo(4_500);
+                assertThat(usd.path("totals").path("refundedAmount").asLong()).isEqualTo(500);
+                assertThat(usd.path("totals").path("netAmount").asLong()).isEqualTo(4_000);
+                assertThat(usd.path("paymentMethods")).isEqualTo(mapper.readTree("""
+                    [{"method":"CARD","approvalCount":1,"grossApprovedAmount":4500}]
+                    """));
+            }
+        );
+        assertThat(readyAlertCount()).isEqualTo(previousAlerts);
+
+        assertThat(results.succeed(scheduled.id(), scheduled.workerId(), scheduled.attempt(), outcome.resultJson())).isTrue();
+
+        verify(orders).summarize(from.toString(), to.toString());
+        verify(payments).summarize(from.toString(), to.toString());
+        verifyNoMoreInteractions(orders, payments);
+        assertThat(jobs.findSucceededResultJson(scheduled.id(), TYPE).map(this::reportId)).contains(reportId);
+        assertThat(readyAlertCount()).isEqualTo(previousAlerts + 1);
+        assertThat(jdbc.query("""
+            select recipient_member_id, title from operations.notification
+            where kind = 'REPORT_READY' and link_path = ?
+            """, (row, index) -> tuple(row.getLong("recipient_member_id"), row.getString("title")),
+            "/admin/reports/sales/" + reportId))
+            .containsExactly(tuple(7L, "일간 매출 리포트가 준비되었습니다 (2026-11-04)"));
     }
 
     @Test
@@ -181,13 +265,37 @@ class SalesReportRecoveryPostgresTest {
         assertThat(alertCount(firstReportId) + alertCount(secondReportId)).isZero();
     }
 
+    private void stubDailySources(Instant from, Instant to) {
+        var domestic = new OrderSalesSummaryInternalResponse.Group("DOMESTIC", 2L, new Money(95_000L, "KRW"), new Money(5_000L, "KRW"),
+            new Money(100_000L, "KRW"), new Money(20_000L, "KRW"), new Money(80_000L, "KRW"), 1L, 0L);
+        var international = new OrderSalesSummaryInternalResponse.Group("INTERNATIONAL", 1L, new Money(4_000L, "USD"), new Money(500L, "USD"),
+            new Money(4_500L, "USD"), new Money(500L, "USD"), new Money(4_000L, "USD"), 0L, 1L);
+        var products = List.of(
+            new OrderSalesSummaryInternalResponse.Product("22001", "합성 상품", 2L, new Money(95_000L, "KRW"), 2L),
+            new OrderSalesSummaryInternalResponse.Product("22001", "합성 상품", 1L, new Money(4_000L, "USD"), 1L)
+        );
+        when(orders.summarize(from.toString(), to.toString())).thenReturn(Response.success(
+            new OrderSalesSummaryInternalResponse(from, to, "v1", List.of(domestic, international), products, false)));
+        when(payments.summarize(from.toString(), to.toString())).thenReturn(Response.success(
+            new PaymentApprovalSummaryInternalResponse(from, to, List.of(
+                approval("CARD", "카드", "KRW", 2L, 90_000L), approval("EASY_PAY", "간편결제", "KRW", 1L, 30_000L),
+                approval("CARD", "카드", "USD", 1L, 4_500L)
+            ))));
+        when(categories.getCategories(List.of(22001L))).thenReturn(Response.success(new ProductCategoryInternalResponse(List.of())));
+    }
+
+    private static PaymentApprovalSummaryInternalResponse.Group approval(String method, String displayName, String currency, long count, long gross) {
+        return new PaymentApprovalSummaryInternalResponse.Group(new PaymentApprovalSummaryInternalResponse.Method(method, displayName, displayName), count,
+            new PaymentApprovalSummaryInternalResponse.Money(gross, currency));
+    }
+
     private Job registerScheduled(Instant reference, LocalDate date) {
         assertThat(trigger.trigger(reference, DAILY)).isEqualTo(REGISTERED);
         return jobs.findActiveByDedupKey(TYPE, "sales-report:scheduled:DAILY:" + date).orElseThrow();
     }
 
     private Job claim(Job job, String workerId) {
-        var claim = claims.claim(job.id(), job.attempt(), TYPE, workerId, LEASE);
+        var claim = claims.claim(job.id(), job.attempt(), job.type(), workerId, LEASE);
         assertThat(claim.outcome()).isEqualTo(JobClaimProcessor.ClaimResult.Outcome.CLAIMED);
         return claim.job();
     }
@@ -214,6 +322,10 @@ class SalesReportRecoveryPostgresTest {
 
     private int reportCount(long jobId) {
         return jdbc.queryForObject("select count(*) from operations.sales_report where job_id = ?", Integer.class, jobId);
+    }
+
+    private int readyAlertCount() {
+        return jdbc.queryForObject("select count(*) from operations.notification where kind = 'REPORT_READY'", Integer.class);
     }
 
     private int alertCount(long reportId) {
