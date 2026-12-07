@@ -40,6 +40,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 class Cafe24PreflightJobFlowTest {
 
@@ -302,6 +303,74 @@ class Cafe24PreflightJobFlowTest {
         assertThat(report.at("/options/issues/0/sourceFile").asString()).isEqualTo("SKU");
         assertThat(report.at("/options/issues/0/rowNumber").asInt()).isEqualTo(1);
         assertThat(report.at("/options/issues/0/code").asString()).isEqualTo("OPTION_COMBINATION_INVALID");
+    }
+
+    @Test
+    void workerDoesNotTreatExtraProductColumnsAsCategoryMappings() {
+        byte[] productCsv = """
+            productCode,name,salePrice,categoryCode,categoryId
+            SYN-P1,합성 상품 A,42000,SYN-D8-REPEATED,990000000001
+            SYN-P2,합성 상품 B,42000,SYN-D8-UNMAPPED
+            SYN-P3,합성 상품 C,42000,SYN-D8-REPEATED,990000000002
+            SYN-P4,합성 상품 D,42000,SYN-D8-BLANK," "
+            SYN-P5,합성 상품 E,합성 가격 오류,SYN-D8-BAD-PRICE,990000000003
+            """.getBytes(StandardCharsets.UTF_8);
+        byte[] skuCsv = """
+            productCode,skuCode,색상,크기,priceDelta,saleStatus
+            SYN-P1,SYN-S1,합성색상,합성크기,0,ON_SALE
+            SYN-P2,SYN-S2,합성색상,합성크기,0,ON_SALE
+            SYN-P3,SYN-S3,합성색상,합성크기,0,ON_SALE
+            SYN-P4,SYN-S4,합성색상,합성크기,0,ON_SALE
+            """.getBytes(StandardCharsets.UTF_8);
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(productCsv);
+        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG)).willReturn(skuCsv);
+        var payload = Cafe24PreflightJobPayload.paired(MEMBER_ID, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightJobPayload.Snapshot(SOURCE_ID, (long) productCsv.length, ETAG),
+            new Cafe24PreflightJobPayload.Snapshot(SKU_ID, (long) skuCsv.length, SKU_ETAG));
+
+        var outcome = handler.execute(execution(request(payload).payloadJson()));
+
+        assertThat(outcome.resultJson()).isNull();
+        assertThat(outcome.file().sensitive()).isTrue();
+        var output = new String(outcome.file().bytes(), StandardCharsets.UTF_8);
+        var report = JSON.readTree(output);
+        assertThat(report.at("/products/inspectedRows").asInt()).isEqualTo(5);
+        assertThat(report.at("/products/acceptedRows").asInt()).isEqualTo(4);
+        assertThat(report.at("/products/rejectedRows").asInt()).isEqualTo(1);
+        assertThat(report.at("/products/issues").size()).isEqualTo(1);
+        assertThat(report.at("/products/issues/0/rowNumber").asInt()).isEqualTo(5);
+        assertThat(report.at("/products/issues/0/field").asString()).isEqualTo("salePrice");
+        assertThat(report.at("/products/issues/0/code").asString()).isEqualTo("PRICE_INVALID");
+        assertThat(report.at("/options/normalizedProducts").asInt()).isEqualTo(4);
+        assertThat(report.at("/options/normalizedSkus").asInt()).isEqualTo(4);
+        assertThat(report.at("/options/issues").size()).isZero();
+        assertThat(output).doesNotContain("categoryCode", "categoryId", "SYN-D8-", "990000000001", "990000000002", "990000000003",
+            "SYN-P", "SYN-S", "합성 상품", "합성 가격 오류");
+    }
+
+    @Test
+    void workerRejectsDuplicateExtraCategoryHeadersAsAnUnreadableCsv() {
+        byte[] csv = """
+            productCode,name,salePrice,categoryCode,categoryCode
+            SYN-P1,합성 상품,42000,SYN-D8-FIRST,SYN-D8-SECOND
+            """.getBytes(StandardCharsets.UTF_8);
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(csv);
+
+        assertJobError(execution(SOURCE_ID, csv.length), MigrationErrorCode.SOURCE_UNREADABLE);
+    }
+
+    @Test
+    void workerRejectsAnExtraCategoryMappingRoleBeforeStorageOrReport() {
+        var payload = JSON.readTree(request(pairedPayload(ETAG, SKU_ETAG)).payloadJson());
+        var manifest = (ObjectNode) payload.get("manifest");
+        var categorySnapshot = new Cafe24PreflightJobPayload.Snapshot(sourceIdAt(NOW.minus(3, ChronoUnit.HOURS)),
+            128L, "\"synthetic-category-version\"");
+        manifest.set("categoryMapping", JSON.valueToTree(categorySnapshot));
+        var execution = execution(JSON.writeValueAsString(payload));
+
+        assertJobError(execution, MigrationErrorCode.REGISTER_UNAVAILABLE);
+
+        verifyNoInteractions(storage);
     }
 
     @Test
