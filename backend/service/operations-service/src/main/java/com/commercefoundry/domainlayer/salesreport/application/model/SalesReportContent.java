@@ -80,6 +80,14 @@ public record SalesReportContent(String periodType, String startDate, String end
         }
     }
 
+    /** 결제수단별 승인 건수 또는 최초 승인 원금의 기간 합계가 long 범위를 넘었다. */
+    public static final class PaymentMethodTotalOverflowException extends RuntimeException {
+
+        private PaymentMethodTotalOverflowException(ArithmeticException cause) {
+            super(cause);
+        }
+    }
+
     /**
      * @param averageOrderAmount 객단가 (최소 화폐 단위 정수). 주문이 없으면 null
      * @param cancellationRate 취소율 (0 ~ 1, 소수 넷째 자리). 주문이 없으면 null
@@ -296,8 +304,12 @@ public record SalesReportContent(String periodType, String startDate, String end
         Map<String, long[]> sums = new LinkedHashMap<>();
         for (SalesDailyRowsQueryResult.PaymentMethod row : rows) {
             long[] sum = sums.computeIfAbsent(row.method(), key -> new long[2]);
-            sum[0] += row.approvalCount();
-            sum[1] += row.grossApprovedAmount();
+            try {
+                sum[0] = Math.addExact(sum[0], row.approvalCount());
+                sum[1] = Math.addExact(sum[1], row.grossApprovedAmount());
+            } catch (ArithmeticException exception) {
+                throw new PaymentMethodTotalOverflowException(exception);
+            }
         }
         List<PaymentMethodTotal> methods = new ArrayList<>();
         sums.forEach((method, sum) -> methods.add(new PaymentMethodTotal(method, sum[0], sum[1])));

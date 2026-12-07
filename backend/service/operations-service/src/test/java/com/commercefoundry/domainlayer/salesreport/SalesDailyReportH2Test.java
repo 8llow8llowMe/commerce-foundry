@@ -230,6 +230,58 @@ class SalesDailyReportH2Test {
     }
 
     @Test
+    void monthlyReportSumsApprovalsByCurrencyAndMethodAcrossTheInclusivePeriod() {
+        LocalDate firstDay = LocalDate.of(2026, 10, 1);
+        LocalDate lastDay = LocalDate.of(2026, 10, 31);
+        writer.replace(new SalesDailyReport(firstDay, "v1", false, FIRST_RUN, List.of(
+            new SalesDailyReport.Summary("KRW", "DOMESTIC", 3, 100_000, 0, 100_000, 20_000, 80_000, 1, 0),
+            new SalesDailyReport.Summary("USD", "INTERNATIONAL", 2, 4_400, 0, 4_400, 300, 4_100, 0, 1)), List.of(), List.of(
+            new SalesDailyReport.PaymentMethod("KRW", "CARD", 2, 70_000),
+            new SalesDailyReport.PaymentMethod("KRW", "EASY_PAY", 1, 35_000),
+            new SalesDailyReport.PaymentMethod("USD", "CARD", 3, 6_500))));
+        writer.replace(new SalesDailyReport(lastDay, "v1", false, FIRST_RUN, List.of(
+            new SalesDailyReport.Summary("KRW", "DOMESTIC", 3, 60_000, 0, 60_000, 10_000, 50_000, 0, 1),
+            new SalesDailyReport.Summary("USD", "INTERNATIONAL", 1, 1_600, 0, 1_600, 0, 1_600, 0, 0)), List.of(), List.of(
+            new SalesDailyReport.PaymentMethod("KRW", "CARD", 1, 40_000),
+            new SalesDailyReport.PaymentMethod("KRW", "EASY_PAY", 2, 25_000),
+            new SalesDailyReport.PaymentMethod("USD", "CARD", 1, 2_500))));
+        var outsideMonth = List.of(new SalesDailyReport.PaymentMethod("KRW", "CARD", 7, 420_000));
+        writer.replace(new SalesDailyReport(firstDay.minusDays(1), "v1", false, FIRST_RUN, List.of(), List.of(), outsideMonth));
+        writer.replace(new SalesDailyReport(lastDay.plusDays(1), "v1", false, FIRST_RUN, List.of(), List.of(), outsideMonth));
+
+        var properties = new SalesReportProperties(true, ZoneId.of("Asia/Seoul"), 2, false);
+        var reportJob = new SalesReportJobProcessor(properties, reportStore, ids, json, Clock.fixed(FIRST_RUN, ZoneOffset.UTC));
+        var outcome = reportJob.execute(attempt(22004L, "{\"period\":\"MONTHLY\",\"date\":\"2026-10-15\",\"source\":\"REQUESTED\"}", 1, FIRST_RUN));
+        long reportId = Long.parseLong(json.readTree(outcome.resultJson()).path("reportId").asString());
+        var saved = reportStore.get(reportId);
+
+        assertThat(saved.periodType()).isEqualTo(SalesReportPeriod.Type.MONTHLY);
+        assertThat(saved.startDate()).isEqualTo(firstDay);
+        assertThat(saved.endDate()).isEqualTo(lastDay);
+        var currencies = saved.result().path("currencies");
+        assertThat(currencies).hasSize(2);
+        var krw = currencies.get(0);
+        assertThat(krw.path("currency").asString()).isEqualTo("KRW");
+        assertThat(krw.path("totals").path("grossAmount").asLong()).isEqualTo(160_000);
+        assertThat(krw.path("totals").path("refundedAmount").asLong()).isEqualTo(30_000);
+        assertThat(krw.path("totals").path("netAmount").asLong()).isEqualTo(130_000);
+        assertThat(krw.path("paymentMethods")).isEqualTo(json.readTree("""
+            [
+              {"method":"CARD","approvalCount":3,"grossApprovedAmount":110000},
+              {"method":"EASY_PAY","approvalCount":3,"grossApprovedAmount":60000}
+            ]
+            """));
+        var usd = currencies.get(1);
+        assertThat(usd.path("currency").asString()).isEqualTo("USD");
+        assertThat(usd.path("totals").path("grossAmount").asLong()).isEqualTo(6_000);
+        assertThat(usd.path("totals").path("refundedAmount").asLong()).isEqualTo(300);
+        assertThat(usd.path("totals").path("netAmount").asLong()).isEqualTo(5_700);
+        assertThat(usd.path("paymentMethods")).isEqualTo(json.readTree("""
+            [{"method":"CARD","approvalCount":4,"grossApprovedAmount":9000}]
+            """));
+    }
+
+    @Test
     void explicitDateReplayAcrossSeoulMidnightKeepsItsRowsAndRecoversWithoutChangingTheSavedReport() {
         ZoneId seoul = ZoneId.of("Asia/Seoul");
         LocalDate nextDate = DAY.plusDays(1);
