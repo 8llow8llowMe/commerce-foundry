@@ -8,13 +8,21 @@ import {
   isNotificationItem,
   type NotificationItem,
 } from '@/lib/notification/types';
+import { REFUND_RECONCILIATIONS_ROUTE } from '@/lib/payment/refund-reconciliation';
 import { isLongId } from '@/lib/product/query';
 
 const PAGE_SIZE = 10;
 const TIMEOUT_MS = 5_000;
-// 각 생산자가 활성 대표 관리자에게 발행하는 시스템 알림이다.
+// 홈에서는 이 종류의 시스템 알림을 대표 관리자에게 표시한다.
 const REPRESENTATIVE_KINDS = new Set(['ANOMALY', 'LOW_STOCK', 'CS_HANDOFF', 'REPORT_READY']);
-const LIST_ROUTES = new Set(['/payments', '/claims', '/jobs', '/stocks', '/support/conversations']);
+const LIST_ROUTES = new Set([
+  '/payments',
+  REFUND_RECONCILIATIONS_ROUTE,
+  '/claims',
+  '/jobs',
+  '/stocks',
+  '/support/conversations',
+]);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 type Label = { code: string; name: string };
@@ -29,7 +37,7 @@ export type HomeAlert = {
 };
 
 export type HomeAlertsSnapshot =
-  | { kind: 'ready'; alerts: HomeAlert[] }
+  | { kind: 'ready'; alerts: HomeAlert[]; canViewAnomalies: boolean }
   | { kind: 'unknownRole' }
   | { kind: 'unauthorized' }
   | { kind: 'forbidden' }
@@ -108,7 +116,7 @@ export async function loadHomeAlerts(
         href: visibleHref(pathname, representative),
       });
     }
-    return { kind: 'ready', alerts };
+    return { kind: 'ready', alerts, canViewAnomalies: representative };
   } catch (cause) {
     return { kind: accessDeniedOf(cause) ?? 'error' };
   }
