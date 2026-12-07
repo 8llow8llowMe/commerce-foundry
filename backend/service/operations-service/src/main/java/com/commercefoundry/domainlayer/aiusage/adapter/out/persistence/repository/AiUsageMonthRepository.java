@@ -16,12 +16,21 @@ public interface AiUsageMonthRepository extends JpaRepository<AiUsageMonthEntity
 
     Optional<AiUsageMonthEntity> findByPeriod(String period);
 
+    @Modifying
+    @Query("""
+        insert into AiUsageMonthEntity
+            (id, period, reservedMicros, settledMicros, callCount, limitMicrosSnapshot, costCurrency, createdAt, updatedAt, version)
+        values (:id, :period, 0L, 0L, 0L, :limitMicros, :currency, :now, :now, 0L)
+        on conflict (period) do nothing
+        """)
+    void openIfAbsent(long id, String period, long limitMicros, String currency, Instant now);
+
     /** 누계 + 예상치가 한도 이하일 때만 예약한다. 한도 스냅숏도 이번 한도로 바꾼다. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
         update AiUsageMonthEntity m
            set m.reservedMicros = m.reservedMicros + :estimateMicros, m.limitMicrosSnapshot = :limitMicros, m.updatedAt = :now, m.version = m.version + 1
-         where m.period = :period and m.reservedMicros + :estimateMicros <= :limitMicros
+         where m.period = :period and m.reservedMicros <= :limitMicros - :estimateMicros
         """)
     int reserve(String period, long estimateMicros, long limitMicros, Instant now);
 
@@ -58,7 +67,7 @@ public interface AiUsageMonthRepository extends JpaRepository<AiUsageMonthEntity
     @Query("""
         update AiUsageMonthEntity m
            set m.exceededAt = :now, m.updatedAt = :now, m.version = m.version + 1
-         where m.period = :period and m.exceededAt is null and m.reservedMicros + :estimateMicros > :limitMicros
+         where m.period = :period and m.exceededAt is null and m.reservedMicros > :limitMicros - :estimateMicros
         """)
     int markExceededByReserve(String period, long estimateMicros, long limitMicros, Instant now);
 }

@@ -13,6 +13,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
@@ -61,6 +63,12 @@ public class AiUsageMonthRepositoryAdapter implements AiUsageMonthRepositoryPort
             }
             throw conflict;
         }
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void openForDailyReservation(String period, long limitMicros, Instant now) {
+        aiUsageMonthRepository.openIfAbsent(snowflakeIdGenerator.generateId(), period, limitMicros, AiCost.CURRENCY, now);
     }
 
     @Override

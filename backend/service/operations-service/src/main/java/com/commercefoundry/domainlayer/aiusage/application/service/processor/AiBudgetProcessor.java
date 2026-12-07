@@ -2,10 +2,12 @@ package com.commercefoundry.domainlayer.aiusage.application.service.processor;
 
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettleCommand;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiDailyBudgetExceededException;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiBudgetAlert;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageSettleResult;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallRepositoryPort;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDayRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthQueryResult;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiBudgetPeriod;
@@ -17,6 +19,8 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import com.commercefoundry.global.properties.AiUsageProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Optional;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -31,19 +35,23 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class AiBudgetProcessor {
 
+    private static final ZoneId DAILY_ZONE = ZoneId.of("Asia/Seoul");
+
     private final AiUsageCallRepositoryPort aiUsageCallRepositoryPort;
     private final AiUsageMonthRepositoryPort aiUsageMonthRepositoryPort;
+    private final AiUsageDayRepositoryPort days;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final AiUsageProperties.Budget budget;
     private final AiPriceTable priceTable;
     private final AiEstimatePolicy estimatePolicy;
 
     public AiBudgetProcessor(
-        AiUsageCallRepositoryPort aiUsageCallRepositoryPort, AiUsageMonthRepositoryPort aiUsageMonthRepositoryPort, SnowflakeIdGenerator snowflakeIdGenerator,
-        AiUsageProperties aiUsageProperties
+        AiUsageCallRepositoryPort aiUsageCallRepositoryPort, AiUsageMonthRepositoryPort aiUsageMonthRepositoryPort, AiUsageDayRepositoryPort days,
+        SnowflakeIdGenerator snowflakeIdGenerator, AiUsageProperties aiUsageProperties
     ) {
         this.aiUsageCallRepositoryPort = aiUsageCallRepositoryPort;
         this.aiUsageMonthRepositoryPort = aiUsageMonthRepositoryPort;
+        this.days = days;
         this.snowflakeIdGenerator = snowflakeIdGenerator;
         this.budget = aiUsageProperties.budget();
         this.priceTable = aiUsageProperties.pricing().toTable();
@@ -51,7 +59,7 @@ public class AiBudgetProcessor {
     }
 
     /**
-     * 예약을 한 번 시도한다. 월 카운터 UPDATE → 호출 행 INSERT 순서다 — 한도를 넘으면 호출 행을 남기지 않는다.
+     * 예약을 한 번 시도한다. 월 한도, 적용되는 일 한도, 호출 행 순서다. 일 한도 거절은 월 변경도 롤백한다.
      *
      * <ul>
      *   <li>예상치 하나가 월 한도보다 크면 DB 를 건드리지 않고 거절한다 — 누계와 관계없이 영원히 들어가지 않는 호출이라 이 달의 초과 표시를 세우지 않는다.</li>
@@ -77,10 +85,19 @@ public class AiBudgetProcessor {
             );
             return ReserveAttempt.exceeded(alert, estimateMicros, true);
         }
+        LocalDate budgetDate = now.atZone(DAILY_ZONE).toLocalDate();
+        var dailyLimit = budget.dailyLimitMicros(command.feature(), budgetDate);
+        if (dailyLimit.isPresent()) {
+            aiUsageMonthRepositoryPort.openForDailyReservation(period, limitMicros, now);
+        }
         if (aiUsageMonthRepositoryPort.reserve(period, estimateMicros, limitMicros, now)) {
+            if (dailyLimit.isPresent() && !days.reserve(budgetDate, command.feature(), estimateMicros, dailyLimit.getAsLong(), now)) {
+                throw new AiDailyBudgetExceededException();
+            }
             AiUsageCall call = AiUsageCall.pending(
                 snowflakeIdGenerator.generateId(), new AiBudgetPeriod(period), command.feature(), command.promptVersion(), command.callerRef(),
-                command.requestedModel(), command.structured(), command.imageCount(), command.inputChars(), estimateMicros, quote, now, command.provider(), ownerService
+                command.requestedModel(), command.structured(), command.imageCount(), command.inputChars(), estimateMicros, quote, now, command.provider(),
+                ownerService, dailyLimit.isPresent() ? budgetDate : null
             );
             aiUsageCallRepositoryPort.insert(call);
             return ReserveAttempt.reserved(new AiUsageReservation(call.id(), period, estimateMicros));
@@ -92,7 +109,7 @@ public class AiBudgetProcessor {
         if (month.isEmpty()) {
             return ReserveAttempt.monthMissing(period, estimateMicros);
         }
-        if (month.get().reservedMicros() + estimateMicros > limitMicros) {
+        if (month.get().reservedMicros() > limitMicros - estimateMicros) {
             // 이미 이 달 초과를 표시했고 지금도 넘는다
             return ReserveAttempt.exceeded(toAlert(month.get(), false, false, limitMicros), estimateMicros, false);
         }
@@ -127,6 +144,9 @@ public class AiBudgetProcessor {
         }
         String period = closed.period().value();
         aiUsageMonthRepositoryPort.settle(period, closed.estimateCostMicros(), closed.costMicros(), closed.status().countsAsCall() ? 1 : 0, now);
+        if (closed.dailyBudgetDate() != null) {
+            days.settle(closed.dailyBudgetDate(), closed.feature(), closed.estimateCostMicros(), closed.costMicros(), now);
+        }
         return new AiUsageSettleResult(true, closed.status(), closed.costMicros(), crossedThresholds(period, now));
     }
 

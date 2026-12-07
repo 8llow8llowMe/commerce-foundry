@@ -11,6 +11,7 @@
         caller_ref varchar(100),
         cost_currency varchar(3) not null,
         cost_micros bigint,
+        daily_budget_date date,
         elapsed_ms integer,
         estimate_cost_micros bigint not null,
         feature varchar(63) not null,
@@ -67,6 +68,9 @@
 
     comment on column operations.ai_usage_call.cost_micros is
         '확정 비용 (micro-USD, cost_currency, 합계 올림). PENDING 이면 null';
+
+    comment on column operations.ai_usage_call.daily_budget_date is
+        '일 한도를 적용한 최초 서울 예약일. 월 한도만 적용했으면 null';
 
     comment on column operations.ai_usage_call.elapsed_ms is
         '자리를 잡은 뒤 응답 · 실패까지 걸린 시간 (ms, SDK 재시도 포함). PENDING · ABANDONED 면 null';
@@ -130,6 +134,51 @@
 
     comment on column operations.ai_usage_call.structured is
         '구조화 출력 호출이다';
+
+    create table operations.ai_usage_day (
+        budget_date date not null,
+        feature varchar(63) not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        cost_currency varchar(3) not null,
+        limit_micros bigint not null,
+        reserved_micros bigint not null,
+        settled_micros bigint not null,
+        version bigint not null,
+        primary key (budget_date, feature),
+        constraint ck_ai_usage_day_amounts check (limit_micros >= 0 and settled_micros >= 0 and reserved_micros >= settled_micros),
+        constraint ck_ai_usage_day_currency check (cost_currency = 'USD')
+    );
+
+    comment on table operations.ai_usage_day is
+        '서울 날짜와 기능별 AI 예산 카운터 (micro-USD)';
+
+    comment on column operations.ai_usage_day.budget_date is
+        '서울 기준 예약일';
+
+    comment on column operations.ai_usage_day.feature is
+        'AI 호출 기능';
+
+    comment on column operations.ai_usage_day.created_at is
+        '생성 시각';
+
+    comment on column operations.ai_usage_day.updated_at is
+        '수정 시각';
+
+    comment on column operations.ai_usage_day.cost_currency is
+        '금액 칸의 통화 — 언제나 USD';
+
+    comment on column operations.ai_usage_day.limit_micros is
+        '해당 일자 첫 승인에 적용한 한도 (micro-USD)';
+
+    comment on column operations.ai_usage_day.reserved_micros is
+        '확정 비용과 진행 중 예약의 합계 (micro-USD)';
+
+    comment on column operations.ai_usage_day.settled_micros is
+        '확정 비용 합계 (micro-USD)';
+
+    comment on column operations.ai_usage_day.version is
+        '조건부 갱신 버전';
 
     create table operations.ai_usage_month (
         id bigint not null,

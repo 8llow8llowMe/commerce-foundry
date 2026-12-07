@@ -1,5 +1,6 @@
 package com.commercefoundry.global.properties;
 
+import com.commercefoundry.ai.client.AiRequest;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiCost;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiEstimatePolicy;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiPrice;
@@ -7,6 +8,7 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiPriceTable;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,9 +48,15 @@ public record AiUsageProperties(Budget budget, Estimate estimate, Pricing pricin
      * @param zone            월 경계를 자르는 시간대
      * @param warnRatio       경고 임계 비율 (0 초과 1 미만) — 예약 누계가 한도 × 이 비율 이상이 되면 기간당 한 번 경고한다
      * @param notifyMemberIds 경고 · 초과 알림을 받을 어드민 (외부 FK: auth-service member.id). 비면 로그 · 지표만 남긴다
+     * @param dailyLimits     기능별 서울 일 한도. 비면 월 한도만 적용한다
      */
-    public record Budget(String monthlyUsd, ZoneId zone, String warnRatio, List<Long> notifyMemberIds) {
+    public record Budget(String monthlyUsd, ZoneId zone, String warnRatio, List<Long> notifyMemberIds, Map<String, DailyLimit> dailyLimits) {
 
+        public Budget(String monthlyUsd, ZoneId zone, String warnRatio, List<Long> notifyMemberIds) {
+            this(monthlyUsd, zone, warnRatio, notifyMemberIds, Map.of());
+        }
+
+        @ConstructorBinding
         public Budget {
             Objects.requireNonNull(zone, "operations.ai.budget.zone 설정이 없습니다.");
             if (monthlyUsd != null && monthlyUsd.isBlank()) {
@@ -65,6 +73,12 @@ public record AiUsageProperties(Budget budget, Estimate estimate, Pricing pricin
             if (ratio.signum() <= 0 || ratio.compareTo(BigDecimal.ONE) >= 0) {
                 throw new IllegalArgumentException("operations.ai.budget.warn-ratio 는 0 초과 1 미만이어야 합니다: " + warnRatio);
             }
+            dailyLimits = dailyLimits == null ? Map.of() : Map.copyOf(dailyLimits);
+            for (String feature : dailyLimits.keySet()) {
+                if (!AiRequest.FEATURE_NAME.matcher(feature).matches()) {
+                    throw new IllegalArgumentException("operations.ai.budget.daily-limits 기능 키가 올바르지 않습니다.");
+                }
+            }
             notifyMemberIds = notifyMemberIds == null ? List.of() : List.copyOf(notifyMemberIds);
             for (Long memberId : notifyMemberIds) {
                 if (memberId == null || memberId <= 0) {
@@ -78,6 +92,14 @@ public record AiUsageProperties(Budget budget, Estimate estimate, Pricing pricin
             return monthlyUsd == null ? OptionalLong.empty() : OptionalLong.of(micros(new BigDecimal(monthlyUsd.trim()), "operations.ai.budget.monthly-usd"));
         }
 
+        public OptionalLong dailyLimitMicros(String feature, LocalDate budgetDate) {
+            DailyLimit rule = dailyLimits.get(feature);
+            if (rule == null || budgetDate.isBefore(rule.effectiveFrom())) {
+                return OptionalLong.empty();
+            }
+            return OptionalLong.of(rule.limitMicros());
+        }
+
         /** 경고 임계 (micro-USD) — 한도 × 비율을 올림한다. 한도가 아주 작아도 0 이 되지 않는다. */
         public long warnThresholdMicros(long limitMicros) {
             return new BigDecimal(warnRatio.trim()).multiply(BigDecimal.valueOf(limitMicros)).setScale(0, RoundingMode.CEILING).longValueExact();
@@ -89,6 +111,29 @@ public record AiUsageProperties(Budget budget, Estimate estimate, Pricing pricin
             } catch (ArithmeticException exception) {
                 throw new IllegalArgumentException(key + " 는 소수 6자리 이하 · long 범위여야 합니다: " + usd, exception);
             }
+        }
+    }
+
+    /** 기능별 서울 일 한도. 명시적 0은 예상액이 0인 예약까지 차단한다. */
+    public record DailyLimit(String usd, LocalDate effectiveFrom) {
+
+        public DailyLimit {
+            Objects.requireNonNull(effectiveFrom, "operations.ai.budget.daily-limits.effective-from 설정이 없습니다.");
+            if (effectiveFrom.getYear() < 1 || effectiveFrom.getYear() > 9999) {
+                throw new IllegalArgumentException("operations.ai.budget.daily-limits.effective-from 년도가 올바르지 않습니다.");
+            }
+            if (parseMicros(usd) < 0) {
+                throw new IllegalArgumentException("operations.ai.budget.daily-limits.usd 는 0 이상이어야 합니다.");
+            }
+        }
+
+        private long limitMicros() {
+            return parseMicros(usd);
+        }
+
+        private static long parseMicros(String usd) {
+            String key = "operations.ai.budget.daily-limits.usd";
+            return Budget.micros(decimal(usd, key), key);
         }
     }
 
