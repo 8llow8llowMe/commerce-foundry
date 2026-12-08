@@ -29,14 +29,18 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongSupplier;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -55,7 +59,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-class OrderOutboxAlertStoragePreflightPostgresTest {
+class OrderOutboxAlertSchemaCompatibilityPostgresTest {
 
     @Container
     @ServiceConnection
@@ -65,8 +69,8 @@ class OrderOutboxAlertStoragePreflightPostgresTest {
     private static final Instant EARLIEST = START.minusSeconds(300);
     private static final String PAYMENT = OutboxAlertStatePort.PAYMENT;
     private static final String PAYMENT_ALERT = "PAYMENT_OUTBOX_ALERT";
-    // Candidate keys for this isolated experiment. Production has no order state key or delivery route.
-    private static final String ORDER_CANDIDATE = "ORDER";
+    private static final String ORDER = OutboxAlertStatePort.ORDER;
+    // The alert type remains a test fixture; the ORDER notification producer is a later step.
     private static final String ORDER_ALERT_CANDIDATE = "ORDER_OUTBOX_ALERT";
 
     @Autowired private OutboxAlertStatePort statePort;
@@ -75,6 +79,7 @@ class OrderOutboxAlertStoragePreflightPostgresTest {
     @Autowired private NotificationRepositoryPort notificationPort;
     @Autowired private PaymentOutboxAlertStateProcessor paymentProcessor;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private DataSource dataSource;
     @Autowired private PlatformTransactionManager transactionManager;
     @MockitoBean private PaymentOutboxAlertPushPort paymentPush;
     @MockitoBean private Clock clock;
@@ -88,6 +93,7 @@ class OrderOutboxAlertStoragePreflightPostgresTest {
         when(paymentTicker.getAsLong()).thenReturn(0L);
         notifications.deleteAll();
         states.deleteAll();
+        installLegacyCheck();
 
         paymentProcessor.accept(new PaymentOutboxObservationInfo(START, 1, EARLIEST), List.of(7L), START, START, 0);
         assertThat(paymentState().status()).isEqualTo(OutboxAlertState.Status.ACTIVE);
@@ -98,97 +104,127 @@ class OrderOutboxAlertStoragePreflightPostgresTest {
     }
 
     @Test
-    void existingAllowlistAndCheckRejectAnOrderStateAndRollBackItsNotification() {
+    void legacyCheckRejectsAnOrderStateAndTheSameInsertSucceedsAfterMigration() {
         var payment = paymentState();
-        assertThatThrownBy(() -> statePort.findLocked(ORDER_CANDIDATE)).isInstanceOf(IllegalArgumentException.class);
 
         assertConstraint("23514", "ck_outbox_alert_state_source", () -> transaction().executeWithoutResult(status -> {
             var notice = new Notice(11L, 31L, 7L);
             registerCommitProbe(List.of(notice));
             insert(notice, NotificationSeverity.CRITICAL);
-            states.saveAndFlush(new OutboxAlertStateEntity(ORDER_CANDIDATE, payment));
+            statePort.save(ORDER, payment, true);
         }));
 
-        assertThat(states.findById(ORDER_CANDIDATE)).isEmpty();
+        assertThat(states.findById(ORDER)).isEmpty();
         assertThat(orderAlerts()).isEmpty();
         assertThat(visibleAfterCommit).isEmpty();
         assertThat(paymentState()).isEqualTo(payment);
         verify(paymentPush).enqueue(anyList());
+
+        var otherSources = List.of(OutboxAlertStatePort.RESTORE_AGING, OutboxAlertStatePort.RESTORE_HELD, OutboxAlertStatePort.REFUND_RECORDING);
+        transaction().executeWithoutResult(status -> otherSources.forEach(source -> statePort.save(source, payment, true)));
+
+        applyMigration();
+        for (String source : otherSources) {
+            var unchanged = states.findById(source).orElseThrow();
+            assertThat(unchanged.toDomain()).isEqualTo(payment);
+            assertThat(unchanged.getVersion()).isZero();
+        }
+        transaction().executeWithoutResult(status -> statePort.save(ORDER, payment, true));
+        assertThat(states.findById(ORDER).orElseThrow().toDomain()).isEqualTo(payment);
+        assertThat(paymentState()).isEqualTo(payment);
     }
 
     @Test
-    void isolatedCheckCandidateSupportsSeparateWatermarksAndCommittedRetry() {
-        // Only this disposable PostgreSQL instance uses the proposed CHECK. The mapped adapter still rejects ORDER.
-        replaceSourceCheck(true);
-        try {
-            var payment = paymentState();
-            long paymentVersion = states.findById(PAYMENT).orElseThrow().getVersion();
-            long paymentSourceId = notifications.findAll().getFirst().getSourceId();
-            var opening = new Notice(11L, paymentSourceId, 7L);
-            assertThat(recordCandidate(START, START, 1, EARLIEST, List.of(opening))).isEqualTo(OutboxAlertState.Signal.STALLED);
-            assertThat(visibleAfterCommit).containsExactly(11L);
-            assertThat(notifications.findAll()).extracting(NotificationEntity::getSourceId).containsExactly(paymentSourceId, paymentSourceId);
+    void migratedOrderStateRollsBackAndRetriesIndependentlyOfTheExistingPaymentProcessor() {
+        applyMigration();
+        var payment = paymentState();
+        long paymentVersion = states.findById(PAYMENT).orElseThrow().getVersion();
+        long paymentSourceId = notifications.findAll().getFirst().getSourceId();
+        var opening = new Notice(11L, paymentSourceId, 7L);
+        assertThat(recordCandidate(START, START, 1, EARLIEST, List.of(opening))).isEqualTo(OutboxAlertState.Signal.STALLED);
+        assertThat(visibleAfterCommit).containsExactly(11L);
+        assertThat(notifications.findAll()).extracting(NotificationEntity::getSourceId).containsExactly(paymentSourceId, paymentSourceId);
 
-            var active = states.findById(ORDER_CANDIDATE).orElseThrow();
-            long openVersion = active.getVersion();
-            Instant now = START.plusSeconds(90);
-            for (Instant replayed : List.of(START.minusSeconds(1), START)) {
-                assertThat(recordCandidate(replayed, START.plusSeconds(1), 0, null, List.of())).isEqualTo(OutboxAlertState.Signal.NONE);
-            }
-            // The timestamp is newer than the source watermark but is too old at the final decision.
-            assertThat(recordCandidate(START.plusSeconds(1), now, 0, null, List.of())).isEqualTo(OutboxAlertState.Signal.NONE);
-            assertThat(states.findById(ORDER_CANDIDATE).orElseThrow().getVersion()).isEqualTo(openVersion);
-            assertThat(orderAlerts()).hasSize(1);
-
-            var recovery = List.of(new Notice(12L, 32L, 7L), new Notice(13L, 33L, 8L));
-            // Force a real failure on the second recipient after state and first recipient have been flushed.
-            var conflict = new Notice(14L, 33L, 9L);
-            insert(conflict, NotificationSeverity.CRITICAL);
-            assertConstraint("23505", "uk_notification_source_type_source_id_kind", () -> recordCandidate(now, now, 0, null, recovery));
-            assertThat(states.findById(ORDER_CANDIDATE).orElseThrow().getVersion()).isEqualTo(openVersion);
-            assertThat(orderAlerts()).extracting(NotificationEntity::getId).containsExactlyInAnyOrder(11L, 14L);
-            assertThat(visibleAfterCommit).containsExactly(11L);
-
-            notifications.deleteById(conflict.id());
-            assertThat(recordCandidate(now, now, 0, null, recovery)).isEqualTo(OutboxAlertState.Signal.RECOVERED);
-            assertThat(recordCandidate(now, now, 0, null, List.of())).isEqualTo(OutboxAlertState.Signal.NONE);
-            assertThat(recordCandidate(now.plusSeconds(1), now.plusSeconds(1), 0, null, List.of()))
-                .isEqualTo(OutboxAlertState.Signal.NONE);
-            assertThat(states.findById(ORDER_CANDIDATE).orElseThrow().toDomain().status()).isEqualTo(OutboxAlertState.Status.NORMAL);
-            assertThat(orderAlerts()).filteredOn(row -> row.getSeverity() == NotificationSeverity.INFO)
-                .extracting(NotificationEntity::getRecipientMemberId).containsExactlyInAnyOrder(7L, 8L);
-            assertThat(visibleAfterCommit).containsExactly(11L, 12L, 13L);
-            assertThat(paymentState()).isEqualTo(payment);
-            assertThat(states.findById(PAYMENT).orElseThrow().getVersion()).isEqualTo(paymentVersion);
-            assertThat(notifications.findAll()).filteredOn(row -> PAYMENT_ALERT.equals(row.getSourceType())).hasSize(1);
-
-            when(clock.instant()).thenReturn(now);
-            var paymentRecovery = new PaymentOutboxObservationInfo(now, 0, null);
-            paymentProcessor.accept(paymentRecovery, List.of(7L), now, now, 0);
-            paymentProcessor.accept(paymentRecovery, List.of(7L), now, now, 0);
-            assertThat(paymentState().status()).isEqualTo(OutboxAlertState.Status.NORMAL);
-            assertThat(orderAlerts()).hasSize(3);
-            verify(paymentPush, times(2)).enqueue(anyList());
-        } finally {
-            states.deleteById(ORDER_CANDIDATE);
-            replaceSourceCheck(false);
+        var active = states.findById(ORDER).orElseThrow();
+        long openVersion = active.getVersion();
+        Instant now = START.plusSeconds(90);
+        for (Instant replayed : List.of(START.minusSeconds(1), START)) {
+            assertThat(recordCandidate(replayed, START.plusSeconds(1), 0, null, List.of())).isEqualTo(OutboxAlertState.Signal.NONE);
         }
+        // The timestamp is newer than the source watermark but is too old at the final decision.
+        assertThat(recordCandidate(START.plusSeconds(1), now, 0, null, List.of())).isEqualTo(OutboxAlertState.Signal.NONE);
+        assertThat(states.findById(ORDER).orElseThrow().getVersion()).isEqualTo(openVersion);
+        assertThat(orderAlerts()).hasSize(1);
+
+        var recovery = List.of(new Notice(12L, 32L, 7L), new Notice(13L, 33L, 8L));
+        // Force a real failure on the second recipient after state and first recipient have been flushed.
+        var conflict = new Notice(14L, 33L, 9L);
+        insert(conflict, NotificationSeverity.CRITICAL);
+        assertConstraint("23505", "uk_notification_source_type_source_id_kind", () -> recordCandidate(now, now, 0, null, recovery));
+        assertThat(states.findById(ORDER).orElseThrow().getVersion()).isEqualTo(openVersion);
+        assertThat(orderAlerts()).extracting(NotificationEntity::getId).containsExactlyInAnyOrder(11L, 14L);
+        assertThat(visibleAfterCommit).containsExactly(11L);
+
+        notifications.deleteById(conflict.id());
+        assertThat(recordCandidate(now, now, 0, null, recovery)).isEqualTo(OutboxAlertState.Signal.RECOVERED);
+        assertThat(recordCandidate(now, now, 0, null, List.of())).isEqualTo(OutboxAlertState.Signal.NONE);
+        assertThat(recordCandidate(now.plusSeconds(1), now.plusSeconds(1), 0, null, List.of()))
+            .isEqualTo(OutboxAlertState.Signal.NONE);
+        assertThat(states.findById(ORDER).orElseThrow().toDomain().status()).isEqualTo(OutboxAlertState.Status.NORMAL);
+        assertThat(orderAlerts()).filteredOn(row -> row.getSeverity() == NotificationSeverity.INFO)
+            .extracting(NotificationEntity::getRecipientMemberId).containsExactlyInAnyOrder(7L, 8L);
+        assertThat(visibleAfterCommit).containsExactly(11L, 12L, 13L);
+        assertThat(paymentState()).isEqualTo(payment);
+        assertThat(states.findById(PAYMENT).orElseThrow().getVersion()).isEqualTo(paymentVersion);
+        assertThat(notifications.findAll()).filteredOn(row -> PAYMENT_ALERT.equals(row.getSourceType())).hasSize(1);
+
+        when(clock.instant()).thenReturn(now);
+        var paymentRecovery = new PaymentOutboxObservationInfo(now, 0, null);
+        paymentProcessor.accept(paymentRecovery, List.of(7L), now, now, 0);
+        paymentProcessor.accept(paymentRecovery, List.of(7L), now, now, 0);
+        assertThat(paymentState().status()).isEqualTo(OutboxAlertState.Status.NORMAL);
+        assertThat(orderAlerts()).hasSize(3);
+        verify(paymentPush, times(2)).enqueue(anyList());
+        var orderAfterRecovery = states.findById(ORDER).orElseThrow();
+        applyMigration();
+        assertThat(states.findById(ORDER).orElseThrow().getVersion()).isEqualTo(orderAfterRecovery.getVersion());
+        assertThat(states.findById(ORDER).orElseThrow().toDomain()).isEqualTo(orderAfterRecovery.toDomain());
+    }
+
+    @Test
+    void firstInsertConflictRollsBackAndOrderLockDoesNotBlockPayment() {
+        applyMigration();
+        var first = new OutboxAlertState(OutboxAlertState.Status.NORMAL, START, START, null, null);
+        var stale = new OutboxAlertState(OutboxAlertState.Status.NORMAL, START.minusSeconds(1), START, null, null);
+
+        assertConstraint("23505", "outbox_alert_state_pkey", () -> transaction().executeWithoutResult(loser -> {
+            assertThat(statePort.findLocked(ORDER)).isEmpty();
+            independentTransaction().executeWithoutResult(winner -> statePort.save(ORDER, first, true));
+            statePort.save(ORDER, stale, true);
+        }));
+
+        transaction().executeWithoutResult(holder -> {
+            assertThat(statePort.findLocked(ORDER)).contains(first);
+            independentTransaction().executeWithoutResult(reader -> assertThat(statePort.findLocked()).contains(paymentState()));
+            assertThatThrownBy(() -> independentTransaction().executeWithoutResult(reader -> statePort.findLocked(ORDER)))
+                .isInstanceOfSatisfying(DataAccessException.class, failure ->
+                    assertThat(NestedExceptionUtils.getMostSpecificCause(failure)).isInstanceOfSatisfying(SQLException.class,
+                        cause -> assertThat(cause.getSQLState()).isEqualTo("55P03")));
+        });
+        assertThat(states.findById(ORDER).orElseThrow().toDomain()).isEqualTo(first);
+        assertThatThrownBy(() -> statePort.findLocked("OTHER")).isInstanceOf(IllegalArgumentException.class);
+        assertConstraint("23514", "ck_outbox_alert_state_source",
+            () -> states.saveAndFlush(new OutboxAlertStateEntity("OTHER", first)));
     }
 
     private OutboxAlertState.Signal recordCandidate(Instant observed, Instant now, long count, Instant oldest, List<Notice> notices) {
         return transaction().execute(status -> {
-            // A test fixture exercises the existing domain decision and repositories. It is not a production collector.
-            var stored = states.findLocked(ORDER_CANDIDATE).orElse(null);
-            var previous = stored == null ? null : stored.toDomain();
+            // This test combines the production storage port and decision with synthetic alerts.
+            var previous = statePort.findLocked(ORDER).orElse(null);
             var decision = OutboxAlertState.accept(previous, observed, count, oldest, now,
                 Duration.ofMinutes(5), Duration.ofHours(1), Duration.ofSeconds(30));
             if (decision.state() != previous) {
-                if (stored == null) {
-                    states.saveAndFlush(new OutboxAlertStateEntity(ORDER_CANDIDATE, decision.state()));
-                } else {
-                    stored.accept(decision.state());
-                    states.flush();
-                }
+                statePort.save(ORDER, decision.state(), previous == null);
             }
             assertThat(notices.isEmpty()).isEqualTo(decision.signal() == OutboxAlertState.Signal.NONE);
             if (!notices.isEmpty()) {
@@ -218,9 +254,14 @@ class OrderOutboxAlertStoragePreflightPostgresTest {
         return new TransactionTemplate(transactionManager);
     }
 
+    private TransactionTemplate independentTransaction() {
+        var independent = transaction();
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return independent;
+    }
+
     private TransactionTemplate committedRead() {
-        var read = transaction();
-        read.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        var read = independentTransaction();
         read.setReadOnly(true);
         return read;
     }
@@ -238,10 +279,16 @@ class OrderOutboxAlertStoragePreflightPostgresTest {
         return notifications.findAll().stream().filter(row -> ORDER_ALERT_CANDIDATE.equals(row.getSourceType())).toList();
     }
 
-    private void replaceSourceCheck(boolean allowCandidate) {
-        var sources = "'PAYMENT','RESTORE_AGING','RESTORE_HELD','REFUND_RECORDING'" + (allowCandidate ? ",'ORDER'" : "");
-        jdbc.execute("alter table operations.outbox_alert_state drop constraint ck_outbox_alert_state_source, "
-            + "add constraint ck_outbox_alert_state_source check (source in (" + sources + "))");
+    private void installLegacyCheck() {
+        jdbc.execute("""
+            alter table operations.outbox_alert_state
+                drop constraint ck_outbox_alert_state_source,
+                add constraint ck_outbox_alert_state_source check (source in ('PAYMENT','RESTORE_AGING','RESTORE_HELD','REFUND_RECORDING'))
+            """);
+    }
+
+    private void applyMigration() {
+        new ResourceDatabasePopulator(new ClassPathResource("ddl/operations-order-outbox-alert-source.sql")).execute(dataSource);
     }
 
     private static void assertConstraint(String sqlState, String constraint, Runnable write) {

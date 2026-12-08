@@ -5,10 +5,11 @@ import java.util.Optional;
 
 /**
  * 관측 사고 워터마크 ({@code operations.outbox_alert_state}) — 관측 원천마다 한 행이다. 원천 이름은 허용 목록뿐이다
- * ({@link #PAYMENT} #477 A3b, {@link #RESTORE_AGING} · {@link #RESTORE_HELD} #808, {@link #REFUND_RECORDING} #727). 인자 없는 메서드는 결제 outbox 원천이다.
+ * ({@link #PAYMENT} · {@link #ORDER} #477, {@link #RESTORE_AGING} · {@link #RESTORE_HELD} #808, {@link #REFUND_RECORDING} #727). 인자 없는 메서드는 결제 outbox 원천이다.
  */
 public interface OutboxAlertStatePort {
     String PAYMENT = "PAYMENT";
+    String ORDER = "ORDER";
     String RESTORE_AGING = "RESTORE_AGING";
     String RESTORE_HELD = "RESTORE_HELD";
     String REFUND_RECORDING = "REFUND_RECORDING";

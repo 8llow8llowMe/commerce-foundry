@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.domainlayer.job.adapter.in.event.JobRunEventListener;
 import com.commercefoundry.domainlayer.job.adapter.in.scheduler.JobLeaseExpiryScheduler;
+import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -58,6 +59,13 @@ class OperationsServiceApplicationTests {
 
     @Autowired
     private ApplicationContext applicationContext;
+
+    @Test
+    void orderOutboxObservationIsOffByDefault() {
+        assertThat(applicationContext.getEnvironment().getProperty("operations.notifications.order-outbox-alert.enabled", Boolean.class)).isFalse();
+        assertThat(applicationContext.getBeansOfType(OrderOutboxObservationPort.class)).isEmpty();
+    }
+
 
     @Autowired
     private MockMvcTester mockMvc;

@@ -1,7 +1,7 @@
 package com.commercefoundry.domainlayer.notification.application.port.out;
 
-import com.commercefoundry.domainlayer.notification.application.port.out.query.PaymentOutboxObservationQueryResult;
+import com.commercefoundry.domainlayer.notification.application.port.out.query.OutboxObservationQueryResult;
 
 public interface PaymentOutboxObservationPort {
-    PaymentOutboxObservationQueryResult observe();
+    OutboxObservationQueryResult observe();
 }

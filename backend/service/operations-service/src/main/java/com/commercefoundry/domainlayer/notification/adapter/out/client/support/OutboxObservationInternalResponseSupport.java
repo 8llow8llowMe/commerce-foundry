@@ -1,28 +1,28 @@
 package com.commercefoundry.domainlayer.notification.adapter.out.client.support;
 
-import com.commercefoundry.domainlayer.notification.adapter.out.client.feign.PaymentOutboxObservationClient;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
-import com.commercefoundry.domainlayer.notification.application.port.out.query.PaymentOutboxObservationQueryResult;
+import com.commercefoundry.domainlayer.notification.application.port.out.query.OutboxObservationQueryResult;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Instant;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 
 @Component
 @RequiredArgsConstructor
-public class PaymentOutboxObservationInternalResponseSupport {
+public class OutboxObservationInternalResponseSupport {
     private final CircuitBreakerRegistry registry;
 
-    public PaymentOutboxObservationQueryResult observe(PaymentOutboxObservationClient client) {
+    public OutboxObservationQueryResult observe(String circuit, NotificationErrorCode unavailable, Supplier<JsonNode> read) {
         try {
-            return registry.circuitBreaker("payment-service").executeSupplier(() -> normalize(client.ready()));
+            return registry.circuitBreaker(circuit).executeSupplier(() -> normalize(read.get()));
         } catch (RuntimeException ignored) {
-            throw new NotificationException(NotificationErrorCode.OUTBOX_OBSERVATION_UNAVAILABLE);
+            throw new NotificationException(unavailable);
         }
     }
-    private PaymentOutboxObservationQueryResult normalize(JsonNode root) {
+    private OutboxObservationQueryResult normalize(JsonNode root) {
         if (root == null || !root.path("dataHeader").path("success").isBoolean() || !root.path("dataHeader").path("success").booleanValue()) {
             throw new IllegalArgumentException("Invalid observation envelope");
         }
@@ -32,7 +32,7 @@ public class PaymentOutboxObservationInternalResponseSupport {
         if (!count.isIntegralNumber() || !count.canConvertToLong() || oldest.isMissingNode()) {
             throw new IllegalArgumentException("Invalid observation body");
         }
-        return new PaymentOutboxObservationQueryResult(instant(body.path("observedAt")), count.longValue(), oldest.isNull() ? null : instant(oldest));
+        return new OutboxObservationQueryResult(instant(body.path("observedAt")), count.longValue(), oldest.isNull() ? null : instant(oldest));
     }
     private Instant instant(JsonNode node) {
         if (!node.isString()) {

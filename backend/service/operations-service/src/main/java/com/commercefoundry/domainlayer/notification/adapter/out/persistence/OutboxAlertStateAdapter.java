@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class OutboxAlertStateAdapter implements OutboxAlertStatePort {
-    private static final Set<String> SOURCES = Set.of(PAYMENT, RESTORE_AGING, RESTORE_HELD, REFUND_RECORDING);
+    private static final Set<String> SOURCES = Set.of(PAYMENT, RESTORE_AGING, RESTORE_HELD, REFUND_RECORDING, ORDER);
     private final OutboxAlertStateRepository repository;
 
     @Override

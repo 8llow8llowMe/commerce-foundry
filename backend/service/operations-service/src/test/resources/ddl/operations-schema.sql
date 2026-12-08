@@ -1097,7 +1097,7 @@
         status varchar(16) not null check ((status in ('NORMAL','ACTIVE'))),
         version bigint not null,
         primary key (source),
-        constraint ck_outbox_alert_state_source check (source in ('PAYMENT','RESTORE_AGING','RESTORE_HELD','REFUND_RECORDING')),
+        constraint ck_outbox_alert_state_source check (source in ('PAYMENT','RESTORE_AGING','RESTORE_HELD','REFUND_RECORDING','ORDER')),
         constraint ck_outbox_alert_state_incident check ((status = 'NORMAL' and first_detected_at is null and last_alert_at is null) or (status = 'ACTIVE' and first_detected_at is not null and last_alert_at is not null))
     );
 

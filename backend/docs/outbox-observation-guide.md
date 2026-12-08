@@ -2,7 +2,7 @@
 
 ## 책임과 범위
 
-payment-service(A3a)와 order-service는 각자의 outbox에서 발행 가능한 미발행 행을 집계한다. operations는 원천 서비스의 API에서 이 값을 읽는다. 주문 원천은 장바구니 등 order-service 릴레이가 맡는 `orders.outbox` 전체를 집계한다. 주문 원천의 operations 호출·주기 수집·임계값·알림·해소 판정은 후속이다.
+payment-service(A3a)와 order-service는 각자의 outbox에서 발행 가능한 미발행 행을 집계한다. operations는 원천 서비스의 API에서 이 값을 읽는다. 주문 원천은 장바구니 등 order-service 릴레이가 맡는 `orders.outbox` 전체를 집계한다. operations는 기본 OFF의 명시적 주문 조회 포트와 독립 저장 키를 갖는다. 주기 수집·임계값·알림·해소 판정은 후속이다.
 
 기존 DLT 알림은 [이상 징후 알림](anomaly-notifications.md)을 따른다. outbox가 정체하면 같은 outbox로 발행하는 이상 이벤트도 갇힐 수 있어, 원천 사실을 별도 읽기 API로 확인하는 방식을 선택했다. 새 브로커·토픽·운영 프로세스는 없다.
 
@@ -48,4 +48,4 @@ Processor는 읽기 전용 트랜잭션과 2초 제한을 사용하고 집계 �
 
 A3b의 기본 비활성 플래그·신선도·시계 방어·억제·0건 해소 의미·신규 operations 상태 테이블 배포는 [이상 징후 알림](anomaly-notifications.md)의 결제 outbox 절을 따른다. 수집 불가·비정상·오래된 응답은 기존 사고를 유지하며 해소로 판단하지 않는다.
 
-order-service 원천도 기존 스키마와 인덱스를 그대로 쓰며 새 DDL·Vault 키·Gateway 경로 없이 배포할 수 있다. 합성 PostgreSQL 17 시험은 빈 결과와 미래 예약, 마이크로초 경계, 발행 완료 제외, 단일 SELECT, 릴레이 미커밋·커밋 가시성, 테이블 잠금으로 인한 읽기 실패와 복구를 검증한다. 컨트롤러 시험은 서명된 토큰 인가와 세 필드·명시적 null·no-store, 안전한 503을 확인한다. 운영 규모에서의 조회 비용과 order-service 원천을 사용하는 operations 수집·알림 정책은 후속이다.
+order-service 원천도 기존 스키마와 인덱스를 그대로 쓰며 새 DDL·Vault 키·Gateway 경로 없이 배포할 수 있다. 합성 PostgreSQL 17 시험은 빈 결과와 미래 예약, 마이크로초 경계, 발행 완료 제외, 단일 SELECT, 릴레이 미커밋·커밋 가시성, 테이블 잠금으로 인한 읽기 실패와 복구를 검증한다. 컨트롤러 시험은 서명된 토큰 인가와 세 필드·명시적 null·no-store, 안전한 503을 확인한다. operations의 [독립 읽기·저장 호환 계약](anomaly-notifications.md#주문-outbox-상태원천-조회-호환-477)을 함께 따른다. 운영 규모의 조회 비용과 주기 수집·알림 정책은 후속이다.

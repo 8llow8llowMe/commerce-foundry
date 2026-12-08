@@ -6,7 +6,7 @@ import com.commercefoundry.domainlayer.notification.adapter.in.scheduler.Payment
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.OutboxAlertStateRepository;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.NotificationRepository;
 import com.commercefoundry.domainlayer.notification.application.port.out.*;
-import com.commercefoundry.domainlayer.notification.application.port.out.query.PaymentOutboxObservationQueryResult;
+import com.commercefoundry.domainlayer.notification.application.port.out.query.OutboxObservationQueryResult;
 import com.commercefoundry.domainlayer.notification.application.service.processor.PaymentOutboxAlertStateProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.*;
 import com.commercefoundry.domainlayer.notification.application.info.PaymentOutboxObservationInfo;
@@ -55,7 +55,7 @@ class PaymentOutboxAlertFlowTest {
     }
     private void sample(Instant at, long count) {
         when(clock.instant()).thenReturn(at);
-        doReturn(new PaymentOutboxObservationQueryResult(at, count, count == 0 ? null : start.minusSeconds(300))).when(observations).observe();
+        doReturn(new OutboxObservationQueryResult(at, count, count == 0 ? null : start.minusSeconds(300))).when(observations).observe();
         scheduler.observe();
     }
     @Test
