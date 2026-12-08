@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.contributionmargin.application.service.processor;
 
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.Gap;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.OrderSource;
@@ -36,20 +38,28 @@ import org.springframework.stereotype.Component;
 public class ContributionMarginSnapshotProcessor {
 
     private static final PaymentFee OMITTED_FEE = new PaymentFee(FeeAvailability.PAYMENT_OMITTED, new Fee(FeeStatus.UNAVAILABLE, null, null));
+    private static final Runnable NO_CHECKPOINT = () -> {};
 
     private final ContributionMarginSourcesPort sources;
 
     /** 주문 소유 원자료로 확정 계산 입력을 조립하고, 차단된 주문도 원천과 사유를 함께 반환한다. */
     public List<ContributionMarginSourceSnapshot> loadVerified(List<ContributionMarginOrderFacts> orders) {
         List<OrderSource> orderSources = List.copyOf(orders).stream().map(ContributionMarginOrderFacts::toOrderSource).toList();
-        return load(orderSources, true);
+        return load(orderSources, LoadMode.VERIFIED, NO_CHECKPOINT);
     }
 
     public List<ContributionMarginSourceSnapshot> load(List<OrderSource> orders) {
-        return load(orders, false);
+        return load(orders, LoadMode.PREPARED, NO_CHECKPOINT);
     }
 
-    private List<ContributionMarginSourceSnapshot> load(List<OrderSource> orders, boolean verifiedOnly) {
+    /** 주문·환불 근거가 완전한 코호트의 비용 결측·잠정은 기존 계산기의 상태로 표현한다. */
+    List<ContributionMarginOrder> loadForReport(List<ContributionMarginOrderFacts> orders, Runnable checkpoint) {
+        List<OrderSource> orderSources = List.copyOf(orders).stream().map(ContributionMarginOrderFacts::toOrderSource).toList();
+        return load(orderSources, LoadMode.REPORT, checkpoint).stream()
+            .map(snapshot -> snapshot.calculationInput().orElseThrow(() -> new ContributionMarginSourceFailure(Kind.REJECTED))).toList();
+    }
+
+    private List<ContributionMarginSourceSnapshot> load(List<OrderSource> orders, LoadMode mode, Runnable checkpoint) {
         Set<Long> orderIds = new HashSet<>();
         Set<Long> lineIds = new HashSet<>();
         Set<Long> paymentIds = new LinkedHashSet<>();
@@ -60,14 +70,17 @@ public class ContributionMarginSnapshotProcessor {
             if (!orderIds.add(order.orderId()) || !paymentIds.add(order.paymentId())) {
                 throw new IllegalArgumentException("스냅숏 주문 또는 승인 결제가 중복되었습니다");
             }
-            var input = prepare(order, lineIds, claimOrders, verifiedOnly);
+            var input = prepare(order, lineIds, claimOrders, mode != LoadMode.PREPARED);
+            if (mode == LoadMode.REPORT && !input.gaps().isEmpty()) {
+                throw new ContributionMarginSourceFailure(Kind.REJECTED);
+            }
             costKeys.addAll(input.costKeys());
             prepared.add(input);
         }
 
-        Map<CostKey, Costs> costs = fetchBatches(List.copyOf(costKeys), sources::findCosts);
-        Map<Long, PaymentFee> fees = fetchBatches(List.copyOf(paymentIds), sources::findPaymentFees);
-        return prepared.stream().map(input -> assemble(input, costs, fees.getOrDefault(input.order().paymentId(), OMITTED_FEE), verifiedOnly)).toList();
+        Map<CostKey, Costs> costs = fetchBatches(List.copyOf(costKeys), sources::findCosts, checkpoint);
+        Map<Long, PaymentFee> fees = fetchBatches(List.copyOf(paymentIds), sources::findPaymentFees, checkpoint);
+        return prepared.stream().map(input -> assemble(input, costs, fees.getOrDefault(input.order().paymentId(), OMITTED_FEE), mode)).toList();
     }
 
     private static void verifySources(PreparedOrder input, Map<CostKey, Costs> orderCosts, PaymentFee paymentFee) {
@@ -114,7 +127,7 @@ public class ContributionMarginSnapshotProcessor {
         }
     }
 
-    private static PreparedOrder prepare(OrderSource order, Set<Long> lineIds, Map<Long, Long> claimOrders, boolean verifiedOnly) {
+    private static PreparedOrder prepare(OrderSource order, Set<Long> lineIds, Map<Long, Long> claimOrders, boolean skipFullyCanceledCosts) {
         Set<Gap> gaps = EnumSet.noneOf(Gap.class);
         if (order.lines().isEmpty()) {
             gaps.add(Gap.ORDER_LINES_MISSING);
@@ -135,7 +148,7 @@ public class ContributionMarginSnapshotProcessor {
         Set<CostKey> costKeys = new LinkedHashSet<>();
         for (SaleLine line : order.lines()) {
             var quantities = refunds.get(line.lineId());
-            if (line.skuId() != null && (!verifiedOnly || quantities == null || quantities.canceled < line.quantity())) {
+            if (line.skuId() != null && (!skipFullyCanceledCosts || quantities == null || quantities.canceled < line.quantity())) {
                 costKeys.add(new CostKey(line.skuId(), order.approvedAt()));
             }
         }
@@ -178,7 +191,7 @@ public class ContributionMarginSnapshotProcessor {
         }
     }
 
-    private static ContributionMarginSourceSnapshot assemble(PreparedOrder input, Map<CostKey, Costs> costs, PaymentFee fee, boolean verifiedOnly) {
+    private static ContributionMarginSourceSnapshot assemble(PreparedOrder input, Map<CostKey, Costs> costs, PaymentFee fee, LoadMode mode) {
         Map<CostKey, Costs> orderCosts = new HashMap<>();
         input.costKeys().forEach(key -> {
             if (costs.containsKey(key)) {
@@ -187,21 +200,24 @@ public class ContributionMarginSnapshotProcessor {
         });
         OrderSource order = input.order();
         Optional<ContributionMarginOrder> calculation = Optional.empty();
-        if (verifiedOnly) {
+        if (mode == LoadMode.VERIFIED) {
             verifySources(input, orderCosts, fee);
         }
         if (input.gaps().isEmpty()) {
-            var lines = order.lines().stream().map(line -> calculationLine(order, line, input.refunds().get(line.lineId()), orderCosts)).toList();
+            var lines = order.lines().stream()
+                .map(line -> calculationLine(order, line, input.refunds().get(line.lineId()), orderCosts, mode == LoadMode.REPORT)).toList();
             calculation = Optional.of(new ContributionMarginOrder(order.orderId(), order.paymentId(), order.currency(), lines, fee.fee(),
                 order.refundFacts().netShippingRevenue(), order.refundFacts().returnDeductionRevenue()));
         }
         return new ContributionMarginSourceSnapshot(order, orderCosts, fee, input.gaps(), calculation);
     }
 
-    private static ContributionMarginOrder.Line calculationLine(OrderSource order, SaleLine line, Quantities refund, Map<CostKey, Costs> costs) {
+    private static ContributionMarginOrder.Line calculationLine(OrderSource order, SaleLine line, Quantities refund, Map<CostKey, Costs> costs,
+        boolean retainKnownSku) {
         Costs match = findLineCosts(order, line, costs);
         var quantities = refund == null ? new Quantities() : refund;
-        return new ContributionMarginOrder.Line(line.lineId(), line.productId(), match == null ? null : line.skuId(), line.unitPrice(), line.quantity(),
+        Long skuId = match == null && !retainKnownSku ? null : line.skuId();
+        return new ContributionMarginOrder.Line(line.lineId(), line.productId(), skuId, line.unitPrice(), line.quantity(),
             quantities.canceled, quantities.returned, quantities.restocked, amount(match == null ? null : match.goods()),
             amount(match == null ? null : match.packaging()));
     }
@@ -214,13 +230,18 @@ public class ContributionMarginSnapshotProcessor {
         return cost == null ? null : cost.amount();
     }
 
-    private static <K, V> Map<K, V> fetchBatches(List<K> keys, Function<List<K>, Map<K, V>> fetch) {
+    private static <K, V> Map<K, V> fetchBatches(List<K> keys, Function<List<K>, Map<K, V>> fetch, Runnable checkpoint) {
         Map<K, V> result = new HashMap<>();
         for (int from = 0; from < keys.size(); from += ContributionMarginSourcesPort.BATCH_SIZE) {
+            checkpoint.run();
             int to = Math.min(from + ContributionMarginSourcesPort.BATCH_SIZE, keys.size());
             result.putAll(fetch.apply(keys.subList(from, to)));
         }
         return result;
+    }
+
+    private enum LoadMode {
+        PREPARED, VERIFIED, REPORT
     }
 
     private record PreparedOrder(OrderSource order, Set<CostKey> costKeys, Map<Long, Quantities> refunds, Set<Gap> gaps) {

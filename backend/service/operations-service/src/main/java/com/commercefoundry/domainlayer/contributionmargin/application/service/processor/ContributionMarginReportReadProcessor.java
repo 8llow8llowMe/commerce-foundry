@@ -60,7 +60,7 @@ public class ContributionMarginReportReadProcessor {
         }
     }
 
-    private Query readRequest(String payloadJson) {
+    Query readRequest(String payloadJson) {
         JsonNode payload = reader.readTree(payloadJson);
         if (payload == null || !payload.isObject() || !payload.path("version").isInt() || payload.path("version").intValue() != 1) {
             throw new ContributionMarginReportException(REPORT_NOT_FOUND);
