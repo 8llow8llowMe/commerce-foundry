@@ -177,7 +177,29 @@ final class Cafe24ManagedImageFetchValidator {
         RawResponse get(PinnedRequest request) throws IOException;
     }
 
-    record PinnedRequest(String host, InetAddress address, String requestTarget) {
+    static final class PinnedRequest {
+
+        private final String host;
+        private final InetAddress address;
+        private final String requestTarget;
+
+        private PinnedRequest(String host, InetAddress address, String requestTarget) {
+            this.host = host;
+            this.address = address;
+            this.requestTarget = requestTarget;
+        }
+
+        String host() {
+            return host;
+        }
+
+        InetAddress address() {
+            return address;
+        }
+
+        String requestTarget() {
+            return requestTarget;
+        }
 
         @Override
         public String toString() {
