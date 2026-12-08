@@ -1,6 +1,7 @@
 package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.entity.AiUsageMonthEntity;
 import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.repository.AiUsageMonthRepository;
@@ -13,9 +14,15 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.domainlayer.job.adapter.in.event.JobRunEventListener;
 import com.commercefoundry.domainlayer.job.adapter.in.scheduler.JobLeaseExpiryScheduler;
+import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
+import com.commercefoundry.domainlayer.job.application.exception.JobException;
+import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
+import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -94,8 +101,21 @@ class OperationsServiceApplicationTests {
     }
 
     @Test
-    void assistantQuestionExecutorIsNotRegisteredForSubmission() {
-        assertThat(applicationContext.getBean(JobHandlerProcessor.class).find(AssistantSalesQuestionFacade.JOB_TYPE)).isEmpty();
+    void defaultWorkerRejectsAnUnregisteredAssistantQuestion() {
+        var request = new JobRequest(AssistantSalesQuestionFacade.JOB_TYPE, """
+            {"metric":"NET_SALES","periodType":"DAILY","startDate":"2020-01-12","endDate":"2020-01-12","zone":"Asia/Seoul",
+             "currency":"KRW","sourceSalesReportJobId":"502"}
+            """, "assistant-sales-question:71:00000000-0000-0000-0000-000000000501", 71L, 0, null);
+        var registration = applicationContext.getBean(JobRegistrationProcessor.class);
+        var worker = applicationContext.getBean(JobWorkerUseCase.class);
+
+        assertThat(applicationContext.getBean(JobProperties.class).worker().enabled()).isTrue();
+        assertThat(applicationContext.getBean(JobHandlerProcessor.class).find(request.type())).isEmpty();
+        assertThatThrownBy(() -> registration.register(request)).isInstanceOfSatisfying(JobException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+        assertThatThrownBy(() -> worker.dispatch(501L, 0, request.type())).isInstanceOfSatisfying(JobException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+        assertThat(registration.findActiveByDedupKey(request.type(), request.dedupKey())).isEmpty();
     }
 
     @Test
