@@ -14,21 +14,34 @@ import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckSubmissi
 import com.commercefoundry.domainlayer.picking.domain.model.PickingExclusion;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSelection;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSnapshot;
+import com.commercefoundry.domainlayer.shipment.adapter.out.persistence.ShipmentRepositoryAdapter;
+import com.commercefoundry.domainlayer.shipment.application.mapper.ShipmentMapperImpl;
+import com.commercefoundry.domainlayer.shipment.application.port.out.ShipmentRepositoryPort;
+import com.commercefoundry.domainlayer.shipment.domain.model.CarrierCode;
+import com.commercefoundry.domainlayer.shipment.domain.model.Shipment;
+import com.commercefoundry.domainlayer.shipment.domain.model.ShipmentStatusHistory;
 import com.commercefoundry.global.config.DeliveryServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.shared.commerce.ShippingScope;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -50,7 +63,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false",
     "eureka.client.enabled=false"
 })
-@Import({QuerydslConfigurer.class, DeliveryServiceFeaturesConfig.class})
+@Import({QuerydslConfigurer.class, DeliveryServiceFeaturesConfig.class, ShipmentRepositoryAdapter.class, ShipmentMapperImpl.class})
 class PickingBatchRepositoryAdapterTest {
 
     @Container
@@ -71,6 +84,12 @@ class PickingBatchRepositoryAdapterTest {
 
     @Autowired
     private TestEntityManager entityManager;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private ShipmentRepositoryPort shipments;
 
     private PickingBatchRepositoryAdapter adapter;
 
@@ -143,6 +162,93 @@ class PickingBatchRepositoryAdapterTest {
         });
         assertThat(loaded.checked(100)).isFalse();
         assertThat(loaded.checkSubmission(100, submission)).isSameAs(loaded);
+    }
+
+    @ParameterizedTest(name = "송장 ID={0}, 주문 반영={1}")
+    @CsvSource(value = {"NULL, NULL", "74251, false", "74251, true"}, nullValues = "NULL")
+    @DisplayName("기존 대상 중복은 묶음별 검수와 주문 단위 송장 근거를 함께 읽어도 행을 합치지 않는다")
+    void observesLegacyDuplicatesWithIndependentInspectionAndShipmentEvidence(Long shipmentId, Boolean orderSynced) {
+        long duplicateOrderId = 74201;
+        long neighboringOrderId = 74202;
+        long inspectedBatchId = 74211;
+        long otherBatchId = 74212;
+        long exclusionBatchId = 74213;
+        var duplicate = new PickingSnapshot(duplicateOrderId, "PREPARING", "KR",
+            List.of(new PickingSnapshot.Line(10, 2, false), new PickingSnapshot.Line(20, 3, false)));
+        var neighboring = new PickingSnapshot(neighboringOrderId, "PREPARING", "KR", List.of(new PickingSnapshot.Line(30, 1, false)));
+        var another = new PickingSnapshot(74203, "PREPARING", "KR", List.of(new PickingSnapshot.Line(30, 1, false)));
+
+        PickingBatch inspected = adapter.insert(PickingBatch.create(inspectedBatchId, new PickingSelection(List.of(duplicate), List.of())));
+        inspected = adapter.addCheck(inspected.check(duplicateOrderId, Map.of(10L, 1L, 20L, 3L)));
+        inspected = adapter.addCheck(inspected.check(duplicateOrderId, Map.of(10L, 2L, 20L, 3L)));
+        adapter.addCheck(inspected.check(duplicateOrderId, Map.of(10L, 3L, 20L, 3L)));
+
+        PickingBatch other = adapter.insert(PickingBatch.create(otherBatchId, new PickingSelection(List.of(duplicate, neighboring), List.of())));
+        other = adapter.addCheck(other.check(duplicateOrderId, Map.of(10L, 2L)));
+        adapter.addCheck(other.check(neighboringOrderId, Map.of(30L, 1L)));
+
+        List<PickingExclusion> exclusions = List.of(new PickingExclusion(duplicateOrderId, PickingExclusion.Reason.ALREADY_SHIPPED),
+            new PickingExclusion(neighboringOrderId, PickingExclusion.Reason.CANCELED_OR_EXPIRED));
+        adapter.insert(PickingBatch.create(exclusionBatchId, new PickingSelection(List.of(another), exclusions)));
+
+        if (shipmentId != null) {
+            Shipment saved = shipments.insert(Shipment.register(shipmentId, duplicateOrderId, CarrierCode.LOTTE, "SYNTH-742-LEGACY",
+                Instant.parse("2026-11-02T00:00:00Z")));
+            shipments.insertHistory(ShipmentStatusHistory.registered(74261, saved.id(), 9L));
+            if (Boolean.TRUE.equals(orderSynced)) {
+                shipments.update(saved.markOrderSynced(7L, ShippingScope.DOMESTIC));
+            }
+        }
+        entityManager.clear();
+
+        String shipmentStatus = shipmentId == null ? null : "SHIPPED";
+        long shipmentHistoryCount = shipmentId == null ? 0 : 1;
+        assertThat(observeDuplicateTargets()).containsExactly(
+            new DuplicateTarget(duplicateOrderId, inspectedBatchId, "PREPARING", BigDecimal.valueOf(5), 3, true, shipmentId, shipmentStatus, orderSynced, shipmentHistoryCount),
+            new DuplicateTarget(duplicateOrderId, otherBatchId, "PREPARING", BigDecimal.valueOf(5), 1, false, shipmentId, shipmentStatus, orderSynced, shipmentHistoryCount));
+
+        PickingBatch completed = adapter.findById(inspectedBatchId).orElseThrow();
+        assertThat(completed.inspectionComplete()).isTrue();
+        assertThat(completed.checks()).extracting(PickingCheck::failure)
+            .containsExactly(PickingCheck.Failure.SHORTAGE, PickingCheck.Failure.NONE, PickingCheck.Failure.ALREADY_CHECKED);
+        PickingBatch incomplete = adapter.findById(otherBatchId).orElseThrow();
+        assertThat(incomplete.inspectionComplete()).isFalse();
+        assertThat(incomplete.checked(neighboringOrderId)).isTrue();
+        assertThat(adapter.findById(exclusionBatchId).orElseThrow().exclusions()).containsExactlyElementsOf(exclusions);
+        assertThat(shipments.findByOrderId(duplicateOrderId).map(Shipment::id)).isEqualTo(Optional.ofNullable(shipmentId));
+    }
+
+    // 운영 기능과 분리된 합성 PostgreSQL 조회다. 송장은 주문 단위의 근거이며 묶음에 귀속하지 않는다.
+    private List<DuplicateTarget> observeDuplicateTargets() {
+        return jdbc.query("""
+            with duplicate_orders as (
+                select order_id
+                  from delivery.picking_order
+                 where exclusion_reason is null
+                 group by order_id
+                having count(*) > 1
+            )
+            select po.order_id, po.batch_id, po.order_status,
+                   (select sum(pi.quantity) from delivery.picking_item pi
+                     where pi.batch_id = po.batch_id and pi.order_id = po.order_id) as item_quantity,
+                   (select count(*) from delivery.picking_check pc
+                     where pc.batch_id = po.batch_id and pc.order_id = po.order_id) as attempts,
+                   exists (select 1 from delivery.picking_check pc
+                     where pc.batch_id = po.batch_id and pc.order_id = po.order_id and pc.failure = 'NONE') as inspected,
+                   s.id as shipment_id, s.status as shipment_status, s.order_synced,
+                   (select count(*) from delivery.shipment_status_history h where h.shipment_id = s.id) as shipment_history_count
+              from delivery.picking_order po
+              join duplicate_orders d on d.order_id = po.order_id
+              left join delivery.shipment s on s.order_id = po.order_id
+             where po.exclusion_reason is null
+             order by po.order_id, po.batch_id
+            """, (rs, rowNum) -> new DuplicateTarget(rs.getLong("order_id"), rs.getLong("batch_id"), rs.getString("order_status"),
+            rs.getBigDecimal("item_quantity"), rs.getLong("attempts"), rs.getBoolean("inspected"), rs.getObject("shipment_id", Long.class),
+            rs.getString("shipment_status"), rs.getObject("order_synced", Boolean.class), rs.getLong("shipment_history_count")));
+    }
+
+    private record DuplicateTarget(long orderId, long batchId, String orderSnapshotStatus, BigDecimal itemQuantity, long attempts, boolean inspected,
+        Long shipmentId, String shipmentStatus, Boolean orderSynced, long shipmentHistoryCount) {
     }
 
     @Test
