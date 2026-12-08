@@ -50,8 +50,6 @@ public class OrderContributionSourceProcessor {
     private static final Duration MAX_PERIOD = Duration.ofDays(31);
     private static final Instant MAX_AT = Instant.parse("9999-12-31T23:59:59.999999Z");
 
-    private static final int MAX_OBSERVATION_APPROVALS = 100;
-
     private final OrderContributionSourceQueryPort queryPort;
     private final Clock clock;
 
@@ -73,8 +71,8 @@ public class OrderContributionSourceProcessor {
         var paymentIds = validateReferences(query, readStartedAt);
 
         // 전체 PAID 범위를 먼저 관측해 기대 목록 밖에서 발견된 행도 보존한다.
-        var approvals = queryPort.findApprovals(scope, MAX_OBSERVATION_APPROVALS + 1);
-        if (approvals.size() > MAX_OBSERVATION_APPROVALS) {
+        var approvals = queryPort.findApprovals(scope, OrderContributionObservationQuery.MAX_APPROVALS + 1);
+        if (approvals.size() > OrderContributionObservationQuery.MAX_APPROVALS) {
             throw invalidQuery();
         }
         var paidOrders = assembleOrders(approvals);
@@ -87,7 +85,7 @@ public class OrderContributionSourceProcessor {
 
     private static List<Long> validateReferences(OrderContributionObservationQuery query, Instant readStartedAt) {
         var references = query.expectedApprovals();
-        if (query.to().isAfter(readStartedAt) || references.size() > MAX_OBSERVATION_APPROVALS) {
+        if (query.to().isAfter(readStartedAt) || references.size() > OrderContributionObservationQuery.MAX_APPROVALS) {
             throw invalidQuery();
         }
         Set<Long> unique = new HashSet<>();
