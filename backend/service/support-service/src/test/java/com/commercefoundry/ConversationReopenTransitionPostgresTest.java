@@ -1,0 +1,212 @@
+package com.commercefoundry;
+
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType.ADMIN;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.ASSIGNED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.HANDOFF_REQUESTED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.STATUS_CHANGED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.CLOSED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.HUMAN_ACTIVE;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.RESOLVED;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.groups.Tuple.tuple;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEventEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.global.messaging.OutboxRepository;
+import com.commercefoundry.security.audit.AdminAuditLog;
+import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Instant;
+import java.util.List;
+import org.assertj.core.groups.Tuple;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(properties = {
+    "spring.jpa.hibernate.ddl-auto=validate", "support.ai.enabled=false", "ai.enabled=false", "support.stream.relay.enabled=false"
+})
+@ActiveProfiles("test")
+@AutoConfigureMockMvc
+@DirtiesContext
+@Testcontainers
+@EnabledWithDockerOrOnCi
+class ConversationReopenTransitionPostgresTest {
+
+    private static final long OPERATOR_ID = 471_540_001L;
+    private static final long STAFF_ID = 471_540_002L;
+    private static final String CUSTOMER_PATH = "/api/v1/support/conversations";
+    private static final String ADMIN_PATH = "/api/v1/admin/support/conversations/{id}";
+    private static final String MESSAGE_KEY = "00000000-0000-4000-8000-000000047154";
+    private static final String LATE_KEY = "00000000-0000-4000-8000-000000047155";
+    private static final String ORIGINAL_QUESTION = "Synthetic original question.";
+    private static final String FOLLOW_UP_QUESTION = "Synthetic follow-up question.";
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/support-schema.sql");
+
+    @Autowired private MockMvc mvc;
+    @Autowired private JsonMapper json;
+    @Autowired private ConversationRepository conversations;
+    @Autowired private ConversationEventRepository events;
+    @Autowired private OutboxRepository outbox;
+
+    @ParameterizedTest
+    @EnumSource(value = ConversationStatus.class, names = {"RESOLVED", "CLOSED"})
+    void terminalConversationStaysReadableAndTheCustomerOpensASeparateFollowUp(ConversationStatus terminal) throws Exception {
+        long ownerId = 471_540_010L + terminal.ordinal();
+        String owner = bearer(ownerId, MemberRole.CUSTOMER);
+        String operator = bearer(OPERATOR_ID, MemberRole.MANAGER);
+        long originalId = id(open(owner, "KO"));
+        var originalMessage = body(append(originalId, owner, MESSAGE_KEY, ORIGINAL_QUESTION).andExpect(status().isOk()));
+        requestHandoff(originalId, owner).andExpect(status().isOk());
+        mvc.perform(post(ADMIN_PATH + "/assign", originalId).header("Authorization", operator)).andExpect(status().isOk());
+        var active = conversations.findById(originalId).orElseThrow();
+        var originalNotice = outboxSnapshot(originalId);
+        assertThat(originalNotice).hasSize(1);
+        long noticesBeforeFollowUp = outbox.count();
+
+        changeStatus(originalId, bearer(STAFF_ID, MemberRole.STAFF), terminal).andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("SECURITY_005"));
+        assertThat(conversations.findById(originalId).orElseThrow().getVersion()).isEqualTo(active.getVersion());
+        finishWithRetries(originalId, operator, terminal);
+
+        var ended = conversations.findById(originalId).orElseThrow();
+        assertThat(ended.getStatus()).isEqualTo(terminal);
+        assertThat(ended.getAssigneeMemberId()).isEqualTo(OPERATOR_ID);
+        assertThat(ended.getOpenMemberId()).isNull();
+        assertThat(ended.getVersion()).isEqualTo(active.getVersion() + 1);
+        var originalEvents = events.findByConversationIdOrderByIdAsc(originalId);
+        assertThat(originalEvents).extracting(ConversationEventEntity::getKind).containsExactly(HANDOFF_REQUESTED, ASSIGNED, STATUS_CHANGED);
+        var endEvent = originalEvents.getLast();
+        assertThat(endEvent.getFromStatus()).isEqualTo(HUMAN_ACTIVE);
+        assertThat(endEvent.getToStatus()).isEqualTo(terminal);
+        assertThat(endEvent.getActorType()).isEqualTo(ADMIN);
+        assertThat(endEvent.getActorMemberId()).isEqualTo(OPERATOR_ID);
+
+        requestHandoff(originalId, owner).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_020"));
+        append(originalId, owner, LATE_KEY, FOLLOW_UP_QUESTION).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_011"));
+        assertThat(body(append(originalId, owner, MESSAGE_KEY, ORIGINAL_QUESTION).andExpect(status().isOk()))).isEqualTo(originalMessage);
+
+        var next = open(owner, "EN");
+        long nextId = id(next);
+        assertThat(nextId).isNotEqualTo(originalId);
+        assertThat(next.path("status").asString()).isEqualTo("AI_ACTIVE");
+        assertThat(next.path("lastSeq").asLong()).isZero();
+        assertThat(open(owner, "KO")).isEqualTo(next);
+        assertThat(conversations.findAll()).filteredOn(row -> Long.valueOf(ownerId).equals(row.getMemberId()))
+            .extracting(ConversationEntity::getId).containsExactlyInAnyOrder(originalId, nextId);
+        var nextMessage = body(append(nextId, owner, MESSAGE_KEY, FOLLOW_UP_QUESTION).andExpect(status().isOk()));
+        assertThat(id(nextMessage)).isNotEqualTo(id(originalMessage));
+        assertThat(nextMessage.path("seq").asLong()).isEqualTo(1);
+        var firstHandoff = body(requestHandoff(nextId, owner).andExpect(status().isOk()));
+        assertThat(firstHandoff.path("status").asString()).isEqualTo("WAITING_AGENT");
+        var firstNotice = outboxSnapshot(nextId);
+        assertThat(firstNotice).hasSize(1);
+        var waitingVersion = conversations.findById(nextId).orElseThrow().getVersion();
+        assertThat(body(requestHandoff(nextId, owner).andExpect(status().isOk()))).isEqualTo(firstHandoff);
+        assertThat(conversations.findById(nextId).orElseThrow().getVersion()).isEqualTo(waitingVersion);
+        assertThat(events.findByConversationIdOrderByIdAsc(nextId)).extracting(ConversationEventEntity::getKind).containsExactly(HANDOFF_REQUESTED);
+        assertThat(outboxSnapshot(nextId)).isEqualTo(firstNotice);
+
+        mvc.perform(get(CUSTOMER_PATH + "/{id}", originalId).header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.status").value(terminal.name()));
+        mvc.perform(get(CUSTOMER_PATH + "/{id}/messages", originalId).header("Authorization", owner)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.messages.length()").value(1))
+            .andExpect(jsonPath("$.dataBody.messages[0].content").value(ORIGINAL_QUESTION));
+        assertThat(conversations.findById(originalId).orElseThrow().getVersion()).isEqualTo(ended.getVersion());
+        assertThat(events.findByConversationIdOrderByIdAsc(originalId)).extracting(ConversationEventEntity::getId)
+            .containsExactlyElementsOf(originalEvents.stream().map(ConversationEventEntity::getId).toList());
+        assertThat(outboxSnapshot(originalId)).isEqualTo(originalNotice);
+        assertThat(outbox.count()).isEqualTo(noticesBeforeFollowUp + 1);
+    }
+
+    private void finishWithRetries(long id, String operator, ConversationStatus terminal) throws Exception {
+        var auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        var audit = new ListAppender<ILoggingEvent>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            var first = body(changeStatus(id, operator, terminal).andExpect(status().isOk())
+                .andExpect(jsonPath("$.dataBody.conversation.status.code").value(terminal.name()))
+                .andExpect(jsonPath("$.dataBody.events[2].kind.code").value("STATUS_CHANGED")));
+            assertThat(body(changeStatus(id, operator, terminal).andExpect(status().isOk()))).isEqualTo(first);
+            changeStatus(id, operator, terminal == RESOLVED ? CLOSED : RESOLVED).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_020"));
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+        assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage)
+            .containsExactly(auditLine(id, "SUCCESS"), auditLine(id, "SUCCESS"), auditLine(id, "FAILURE"));
+    }
+
+    private List<Tuple> outboxSnapshot(long id) {
+        return outbox.findAll().stream().filter(row -> row.getAggregateId().equals(Long.toString(id)))
+            .map(row -> tuple(row.getId(), row.getEventType(), row.getPayload(), row.getVersion(), row.getPublishedAt())).toList();
+    }
+
+    private JsonNode open(String owner, String locale) throws Exception {
+        return body(mvc.perform(post(CUSTOMER_PATH).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+            .content(json.createObjectNode().put("locale", locale).toString())).andExpect(status().isOk()));
+    }
+
+    private ResultActions requestHandoff(long id, String owner) throws Exception {
+        return mvc.perform(post(CUSTOMER_PATH + "/{id}/handoff", id).header("Authorization", owner));
+    }
+
+    private ResultActions append(long id, String owner, String key, String content) throws Exception {
+        return mvc.perform(post(CUSTOMER_PATH + "/{id}/messages", id).header("Authorization", owner).header("Idempotency-Key", key)
+            .contentType(MediaType.APPLICATION_JSON).content(json.createObjectNode().put("content", content).toString()));
+    }
+
+    private ResultActions changeStatus(long id, String operator, ConversationStatus terminal) throws Exception {
+        return mvc.perform(patch(ADMIN_PATH + "/status", id).header("Authorization", operator)
+            .contentType(MediaType.APPLICATION_JSON).content(json.createObjectNode().put("status", terminal.name()).toString()));
+    }
+
+    private JsonNode body(ResultActions actions) throws Exception {
+        return json.readTree(actions.andReturn().getResponse().getContentAsByteArray()).path("dataBody");
+    }
+
+    private static long id(JsonNode body) {
+        return Long.parseLong(body.path("id").asString());
+    }
+
+    private static String bearer(long id, MemberRole role) {
+        return "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(id, role).tokenValue();
+    }
+
+    private static String auditLine(long id, String result) {
+        return "action=CONVERSATION_STATUS_CHANGE actorMemberId=" + OPERATOR_ID + " target=conversation:" + id + " result=" + result;
+    }
+}
