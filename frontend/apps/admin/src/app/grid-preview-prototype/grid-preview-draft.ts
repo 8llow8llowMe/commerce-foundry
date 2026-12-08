@@ -7,7 +7,7 @@ import {
 } from '@/app/grid-preview-prototype/grid-preview-model';
 
 export const DRAFT_PAGE_ID = '9007199254740993';
-export const DRAFT_PATH = `/api/v1/admin/pages/${DRAFT_PAGE_ID}`;
+export const DRAFT_PATH = draftPath(DRAFT_PAGE_ID);
 export const DRAFT_VERSIONS_PATH = `${DRAFT_PATH}/versions`;
 export const HISTORY_PAGE_SIZE = 20;
 export const DRAFT_CONFLICT = 'PAGE_DOCUMENT_021';
@@ -37,9 +37,23 @@ export type DraftVersion = DraftVersionSummary & { documentJson: string };
 
 type DraftWrite = { expectedVersion: number; title: string; documentJson: string };
 
-export async function readDraft(fetchImpl: typeof fetch, signal: AbortSignal) {
+export function draftPath(pageId: string): string {
+  if (!isPositiveLong(pageId)) throw new ApiError('validation', null, null, null);
+  return `/api/v1/admin/pages/${pageId}`;
+}
+
+export async function readDraft(
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  pageId = DRAFT_PAGE_ID,
+) {
   return decodeSnapshot(
-    await apiFetch<unknown>(DRAFT_PATH, { method: 'GET', cache: 'no-store', signal }, fetchImpl),
+    await apiFetch<unknown>(
+      draftPath(pageId),
+      { method: 'GET', cache: 'no-store', signal },
+      fetchImpl,
+    ),
+    pageId,
   );
 }
 
@@ -47,9 +61,22 @@ export async function readDraftVersions(
   fetchImpl: typeof fetch,
   signal: AbortSignal,
   page: number,
+  pageId = DRAFT_PAGE_ID,
 ): Promise<PageResponse<DraftVersionSummary>> {
+  return readHistoryPage(fetchImpl, signal, `${draftPath(pageId)}/versions`, page, (row) =>
+    isVersionSummary(row, pageId) ? row : null,
+  );
+}
+
+export async function readHistoryPage<T extends { version: number }>(
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  path: string,
+  page: number,
+  decode: (value: unknown) => T | null,
+): Promise<PageResponse<T>> {
   const value = await apiFetch<unknown>(
-    `${DRAFT_VERSIONS_PATH}?page=${page}&size=${HISTORY_PAGE_SIZE}`,
+    `${path}?page=${page}&size=${HISTORY_PAGE_SIZE}`,
     { method: 'GET', cache: 'no-store', signal },
     fetchImpl,
   );
@@ -65,10 +92,11 @@ export async function readDraftVersions(
   ) {
     throw new ApiError('invalidResponse', null, null, null);
   }
-  const contents: DraftVersionSummary[] = [];
-  for (const row of value.contents as unknown[]) {
+  const contents: T[] = [];
+  for (const valueRow of value.contents as unknown[]) {
+    const row = decode(valueRow);
     const previous = contents.at(-1);
-    if (!isVersionSummary(row) || (previous && previous.version <= row.version)) {
+    if (!row || (previous && previous.version <= row.version)) {
       throw new ApiError('invalidResponse', null, null, null);
     }
     contents.push(row);
@@ -92,15 +120,16 @@ export async function readDraftVersion(
   signal: AbortSignal,
   slug: string,
   version: number,
+  pageId = DRAFT_PAGE_ID,
 ): Promise<DraftVersion> {
   const value = await apiFetch<unknown>(
-    `${DRAFT_VERSIONS_PATH}/${version}`,
+    `${draftPath(pageId)}/versions/${version}`,
     { method: 'GET', cache: 'no-store', signal },
     fetchImpl,
   );
   if (isRecord(value) && value.slug === slug && value.version === version) {
     const { documentJson } = value;
-    if (typeof documentJson === 'string' && isVersionSummary(value)) {
+    if (typeof documentJson === 'string' && isVersionSummary(value, pageId)) {
       // The history API exposes stored JSON even if it no longer meets the current write rules.
       return { ...value, documentJson };
     }
@@ -112,10 +141,10 @@ function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isVersionSummary(value: unknown): value is DraftVersionSummary {
+function isVersionSummary(value: unknown, pageId: string): value is DraftVersionSummary {
   return (
     isRecord(value) &&
-    value.pageId === DRAFT_PAGE_ID &&
+    value.pageId === pageId &&
     isVersion(value.version) &&
     typeof value.title === 'string' &&
     isVersion(value.schemaVersion) &&
@@ -131,6 +160,7 @@ export async function saveDraft(
   signal: AbortSignal,
   base: DraftSnapshot,
   items: EditorBlock[],
+  pageId = DRAFT_PAGE_ID,
 ): Promise<DraftSnapshot> {
   const json: DraftWrite = {
     expectedVersion: base.version,
@@ -142,7 +172,8 @@ export async function saveDraft(
   if (error) throw new Error(error);
 
   const saved = decodeSnapshot(
-    await apiFetch<unknown>(DRAFT_PATH, { method: 'PUT', json, signal }, fetchImpl),
+    await apiFetch<unknown>(draftPath(pageId), { method: 'PUT', json, signal }, fetchImpl),
+    pageId,
   );
   if (
     saved.version !== base.version + 1 ||
@@ -178,10 +209,10 @@ export function decodeDraftWrite(body: unknown): DraftWrite | null {
   };
 }
 
-function decodeSnapshot(value: unknown): DraftSnapshot {
+export function decodeSnapshot(value: unknown, pageId: string): DraftSnapshot {
   if (
     isRecord(value) &&
-    value.pageId === DRAFT_PAGE_ID &&
+    value.pageId === pageId &&
     typeof value.slug === 'string' &&
     value.slug.length <= 80 &&
     /^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\s\S])/.test(value.slug) &&
@@ -216,7 +247,7 @@ function parseJson(text: string): unknown {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -228,7 +259,7 @@ function hasFields<T extends string>(value: unknown, ...fields: T[]): value is R
   );
 }
 
-function isVersion(value: unknown): value is number {
+export function isVersion(value: unknown): value is number {
   return (
     typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= MAX_VERSION
   );
@@ -238,7 +269,7 @@ function isSpan(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 12;
 }
 
-function isPositiveLong(value: unknown): value is string {
+export function isPositiveLong(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /^[1-9][0-9]{0,18}$(?![\s\S])/.test(value) &&

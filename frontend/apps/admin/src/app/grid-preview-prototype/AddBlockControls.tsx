@@ -12,11 +12,20 @@ const OPTIONS = [
 type AddBlockControlsProps = {
   editLocked: boolean;
   isDragging: boolean;
+  allowSampleReferences: boolean;
   onAdd: (type: Block['type']) => string | null;
 };
 
-export function AddBlockControls({ editLocked, isDragging, onAdd }: AddBlockControlsProps) {
+export function AddBlockControls({
+  editLocked,
+  isDragging,
+  allowSampleReferences,
+  onAdd,
+}: AddBlockControlsProps) {
   const disabled = editLocked || isDragging;
+  const available = OPTIONS.filter(
+    ({ type }) => allowSampleReferences || type === 'text' || type === 'group',
+  );
   const id = useId();
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState('');
@@ -67,7 +76,7 @@ export function AddBlockControls({ editLocked, isDragging, onAdd }: AddBlockCont
       </Button>
       <div ref={options} id={id} hidden={!open} role="group" aria-label="추가할 블록 유형">
         <div className="flex flex-wrap gap-2">
-          {OPTIONS.map(({ type, label }) => (
+          {available.map(({ type, label }) => (
             <Button
               key={type}
               variant="secondary"
@@ -75,7 +84,7 @@ export function AddBlockControls({ editLocked, isDragging, onAdd }: AddBlockCont
               disabled={disabled}
               onClick={() => add(type)}
             >
-              {label}
+              {type === 'group' && !allowSampleReferences ? '그룹 추가' : label}
             </Button>
           ))}
           <Button variant="secondary" className="h-11! rounded-none!" onClick={cancel}>

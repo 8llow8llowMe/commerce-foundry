@@ -20,6 +20,9 @@ import {
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
+const replace = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -736,4 +739,250 @@ it('이력을 열어 둔 채 같은 버전의 409 잠금 경합을 받으면 편
   const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === 'PUT');
   expect(writes).toHaveLength(2);
   expect(writes[0]?.[1]?.body).toBe(writes[1]?.[1]?.body);
+});
+
+const LIVE_PAGE_ID = '9223372036854775806';
+const LIVE_PATH = `/api/v1/admin/pages/${LIVE_PAGE_ID}`;
+const RECORD_TIME = '2026-01-01T00:00:00.123456Z';
+const SOURCE_DOCUMENT = JSON.stringify(toDocument(sampleBlocks));
+
+function liveDraft(version: number, documentJson = SOURCE_DOCUMENT) {
+  return {
+    pageId: LIVE_PAGE_ID,
+    slug: 'existing-grid-page',
+    version,
+    title: '저장된 합성 페이지',
+    schemaVersion: 1,
+    authoredBy: '9007199254740995',
+    createdAt: RECORD_TIME,
+    documentJson,
+  };
+}
+
+function publication(version: number) {
+  return {
+    pageId: LIVE_PAGE_ID,
+    version,
+    publishedBy: '9007199254740995',
+    publishedAt: RECORD_TIME,
+  };
+}
+
+function ok(dataBody: unknown) {
+  return Response.json({
+    dataHeader: { success: true, resultCode: null, resultMessage: null, fieldErrors: null },
+    dataBody,
+  });
+}
+
+function historyPage(contents: unknown[]) {
+  return ok({
+    contents,
+    page: 0,
+    size: 20,
+    totalElements: contents.length,
+    totalPages: contents.length ? 1 : 0,
+  });
+}
+
+function liveEditor(fetchImpl: typeof fetch) {
+  return <GridDraftEditor fetchImpl={fetchImpl} publicationPageId={LIVE_PAGE_ID} />;
+}
+
+it('실제 페이지 ID로 게시한 뒤 과거 게시본을 새 초안으로 복원하고 다시 게시한다', async () => {
+  const original = toDocument(sampleBlocks);
+  const second = {
+    ...original,
+    blocks: original.blocks.map((block, index) =>
+      index === 0 ? { ...block, desktopSpan: 3 } : block,
+    ),
+  };
+  let draft = liveDraft(2, JSON.stringify(second));
+  const records = [publication(1)];
+  const mutations: [path: string, body: unknown][] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    if (path === LIVE_PATH && init?.method === 'GET') return ok(draft);
+    if (path === `${LIVE_PATH}/publications?page=0&size=20` && init?.method === 'GET') {
+      expect(init.cache).toBe('no-store');
+      return historyPage(records);
+    }
+    if (init?.method === 'POST' && typeof path === 'string') {
+      mutations.push([path, JSON.parse(String(init.body))]);
+      if (path === `${LIVE_PATH}/publication`) {
+        const record = publication(draft.version);
+        records.unshift(record);
+        return ok(record);
+      }
+      if (path === `${LIVE_PATH}/publications/1/restoration`) {
+        draft = liveDraft(3);
+        return ok(draft);
+      }
+    }
+    throw new Error(`예상 밖 요청: ${init?.method} ${String(path)}`);
+  });
+  await render(liveEditor(fetchImpl));
+  expect(host.querySelector('main')).toBeNull();
+  await click('블록 추가');
+  expect(host.textContent).not.toContain('샘플 상품 추가');
+  expect(host.textContent).not.toContain('샘플 룩 추가');
+  expect(button('그룹 추가').disabled).toBe(false);
+  await click('추가 취소');
+  await click('게시 이력 조회');
+  expect(host.textContent).toContain('최근 확인한 게시본 1번');
+  await changeSpan('5', '소개 문구 PC 칸 수');
+  expect(button('초안 2번 게시').disabled).toBe(true);
+  expect(button('1번 게시본을 초안으로 복원').disabled).toBe(true);
+  expect(mutations).toHaveLength(0);
+  await changeSpan('3', '소개 문구 PC 칸 수');
+
+  await click('초안 2번 게시');
+  expect(host.textContent).toContain('최근 확인한 게시본 2번');
+  expect(renderedDocument()).toEqual(second);
+  await click('게시 이력 조회');
+  await click('1번 게시본을 초안으로 복원');
+  expect(host.textContent).toContain('초안 버전 3');
+  expect(host.textContent).toContain('최근 확인한 게시본 2번');
+  expect(renderedDocument()).toEqual(original);
+  expect(button('초안 저장').disabled).toBe(true);
+  await click('초안 3번 게시');
+  expect(host.textContent).toContain('최근 확인한 게시본 3번');
+  expect(mutations).toEqual([
+    [`${LIVE_PATH}/publication`, { expectedVersion: 2 }],
+    [`${LIVE_PATH}/publications/1/restoration`, { expectedVersion: 2 }],
+    [`${LIVE_PATH}/publication`, { expectedVersion: 3 }],
+  ]);
+});
+
+it('복원 POST의 409는 최신 GET만 실행하고 새 버전을 적용할 때까지 복원을 막는다', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  fetchImpl
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(historyPage([publication(1)]))
+    .mockResolvedValueOnce(
+      Response.json(errorEnvelope(DRAFT_CONFLICT, '합성 경합'), { status: 409 }),
+    )
+    .mockResolvedValueOnce(ok(liveDraft(3)))
+    .mockResolvedValueOnce(historyPage([publication(1)]))
+    .mockResolvedValueOnce(ok(liveDraft(4)));
+  await render(liveEditor(fetchImpl));
+  await click('게시 이력 조회');
+  await click('1번 게시본을 초안으로 복원');
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET', 'POST', 'GET']);
+  expect(host.textContent).toContain('다른 복원 요청과 충돌했습니다.');
+  expect(host.textContent).toContain('최신 버전 3');
+  expect(button('1번 게시본을 초안으로 복원').disabled).toBe(true);
+  expect(button('초안 2번 게시').disabled).toBe(true);
+  await click('게시 이력 조회');
+  expect(host.textContent).toContain('다른 복원 요청과 충돌했습니다.');
+  await click('최신 초안 적용');
+  await click('1번 게시본을 초안으로 복원');
+  expect(fetchImpl.mock.calls.at(-1)).toEqual([
+    `${LIVE_PATH}/publications/1/restoration`,
+    expect.objectContaining({ method: 'POST', body: '{"expectedVersion":3}' }),
+  ]);
+  expect(host.textContent).toContain('초안 버전 4');
+});
+
+it.each([
+  [401, '로그인이 만료되었습니다.'],
+  [403, '이 기능을 사용할 권한이 없습니다.'],
+])('초안 조회가 %i면 게시 조작을 표시하지 않는다', async (status, message) => {
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json(errorEnvelope('SECURITY', '원본 메시지'), { status }));
+  await render(liveEditor(fetchImpl));
+  expect(host.textContent).toContain(message);
+  expect(host.textContent).not.toContain('게시 및 복원');
+  expect(methods(fetchImpl)).toEqual(['GET']);
+});
+
+it.each([
+  [401, '로그인이 만료되어 게시하지 못했습니다.'],
+  [403, '게시할 권한이 없습니다.'],
+])(
+  '게시 요청이 %i면 편집 데이터를 보존하고 재조회 전 다시 쓰지 않는다',
+  async (status, message) => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(ok(liveDraft(2)))
+      .mockResolvedValueOnce(Response.json(errorEnvelope('SECURITY', '원본 메시지'), { status }));
+    await render(liveEditor(fetchImpl));
+    await click('초안 2번 게시');
+    expect(host.textContent).toContain(message);
+    expect(host.textContent).not.toContain('최근 확인한 게시본');
+    expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+    expect(button('초안 2번 게시').disabled).toBe(true);
+    expect(methods(fetchImpl)).toEqual(['GET', 'POST']);
+  },
+);
+
+it('이미 최신인 게시본의 복원 응답은 초안 버전을 올리지 않는다', async () => {
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(historyPage([publication(2)]))
+    .mockResolvedValueOnce(ok(liveDraft(2)));
+  await render(liveEditor(fetchImpl));
+  await click('게시 이력 조회');
+  await click('2번 게시본을 초안으로 복원');
+  expect(host.textContent).toContain('선택한 게시본이 이미 최신 초안입니다.');
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(host.textContent).toContain('최근 확인한 게시본 2번');
+});
+
+it('다른 페이지의 복원 응답은 편집 초안에 적용하지 않는다', async () => {
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(historyPage([publication(1)]))
+    .mockResolvedValueOnce(ok({ ...liveDraft(3), pageId: '1' }));
+  await render(liveEditor(fetchImpl));
+  await click('게시 이력 조회');
+  await click('1번 게시본을 초안으로 복원');
+  expect(host.textContent).toContain('복원 결과를 확인하지 못했습니다.');
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(button('초안 2번 게시').disabled).toBe(true);
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET', 'POST']);
+});
+
+it('열린 초안의 재조회 권한이 사라지면 편집을 보존하고 게시 조작을 막는다', async () => {
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(
+      Response.json(errorEnvelope('SECURITY_005', '원본 메시지'), { status: 403 }),
+    );
+  await render(liveEditor(fetchImpl));
+  await changeSpan('5');
+  const edited = renderedDocument();
+  await click('최신 초안 조회');
+  expect(host.textContent).toContain('최신 초안을 조회할 권한이 없습니다.');
+  expect(renderedDocument()).toEqual(edited);
+  expect(button('초안 2번 게시').disabled).toBe(true);
+});
+
+it('실제 페이지의 문서 버전 이력과 게시 이력을 다른 경로에서 조회한다', async () => {
+  const current = liveDraft(2);
+  const previous = liveDraft(1);
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(current))
+    .mockResolvedValueOnce(historyPage([current, previous]))
+    .mockResolvedValueOnce(ok(previous))
+    .mockResolvedValueOnce(historyPage([publication(1)]));
+  await render(liveEditor(fetchImpl));
+  await click('버전 이력 조회');
+  await click('1번 버전 문서 보기');
+  expect(host.textContent).toContain('1번 버전 문서 · 저장된 합성 페이지');
+  await click('게시 이력 조회');
+  expect(host.textContent).toContain('최근 확인한 게시본 1번');
+  expect(fetchImpl.mock.calls.map(([path]) => path)).toEqual([
+    LIVE_PATH,
+    `${LIVE_PATH}/versions?page=0&size=20`,
+    `${LIVE_PATH}/versions/1`,
+    `${LIVE_PATH}/publications?page=0&size=20`,
+  ]);
+  expect(
+    fetchImpl.mock.calls.every(([, init]) => init?.method === 'GET' && init.cache === 'no-store'),
+  ).toBe(true);
 });

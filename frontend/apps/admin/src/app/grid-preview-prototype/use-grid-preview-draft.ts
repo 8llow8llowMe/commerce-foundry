@@ -1,6 +1,7 @@
-import { ApiError } from '@cf/api-client';
+import { ApiError, type PageResponse } from '@cf/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  DRAFT_PAGE_ID,
   draftTextProblem,
   draftWriteProblem,
   isDraftConflict,
@@ -13,18 +14,38 @@ import {
   toEditorBlocks,
   type EditorBlock,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
 import { previewCooldownSec } from '@/lib/display/errors';
+import {
+  publishDraft,
+  readPublications,
+  restoreDraft,
+  type PublicationRecord,
+} from './grid-publication';
 
 type DraftView =
-  | { kind: 'unopened'; message: string }
+  | { kind: 'unopened'; message: string; denied?: AccessDenied | null }
   | (OpenDraft & ({ kind: 'ready' } | { kind: 'review'; latest: DraftSnapshot | null }));
 
 type OpenDraft = { base: DraftSnapshot; items: EditorBlock[]; message: string };
-type Operation = '초안 조회 중…' | '초안 저장 중…' | null;
+type Operation =
+  | '초안 조회 중…'
+  | '초안 저장 중…'
+  | '게시 이력 조회 중…'
+  | '초안 게시 중…'
+  | '게시본 복원 중…'
+  | null;
 
 const READING = '초안 조회 중…';
 const READ_ERROR = '최신 초안을 조회하지 못했습니다. 다시 조회해 주세요.';
 const REVIEW = '최신 초안을 적용하면 현재 편집 내용이 바뀝니다.';
+
+function draftReadError(denied: AccessDenied | null) {
+  if (denied === 'unauthorized') {
+    return '로그인이 만료되었습니다. 다시 로그인한 뒤 최신 초안을 조회해 주세요.';
+  }
+  return denied === 'forbidden' ? '최신 초안을 조회할 권한이 없습니다.' : READ_ERROR;
+}
 
 function openDraft(base: DraftSnapshot, message = ''): DraftView {
   return { kind: 'ready', base, items: toEditorBlocks(base.document), message };
@@ -33,10 +54,11 @@ function openDraft(base: DraftSnapshot, message = ''): DraftView {
 async function fetchLatest(
   fetchImpl: typeof fetch,
   signal: AbortSignal,
+  pageId: string,
   base?: DraftSnapshot,
-): Promise<DraftSnapshot | null> {
+): Promise<{ snapshot: DraftSnapshot | null; denied: AccessDenied | null }> {
   try {
-    const latest = await readDraft(fetchImpl, signal);
+    const latest = await readDraft(fetchImpl, signal, pageId);
     if (
       base &&
       (latest.slug !== base.slug ||
@@ -44,18 +66,22 @@ async function fetchLatest(
         (latest.version === base.version &&
           (latest.title !== base.title || latest.documentJson !== base.documentJson)))
     ) {
-      return null;
+      return { snapshot: null, denied: null };
     }
-    return latest;
-  } catch {
-    return null;
+    return { snapshot: latest, denied: null };
+  } catch (cause) {
+    return { snapshot: null, denied: accessDeniedOf(cause) };
   }
 }
 
-export function useGridPreviewDraft(fetchImpl: typeof fetch) {
+export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE_ID) {
   const [view, setView] = useState<DraftView>({ kind: 'unopened', message: '' });
   const [operation, setOperation] = useState<Operation>(READING);
   const [cooldownMessage, setCooldownMessage] = useState<string | null>(null);
+  const [publications, setPublications] = useState<PageResponse<PublicationRecord> | null>(null);
+  const [latestPublication, setLatestPublication] = useState<
+    PublicationRecord | null | undefined
+  >();
   const pending = useRef<AbortController | null>(null);
   const cooldownTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const complete = useCallback((controller: AbortController, next: DraftView) => {
@@ -71,10 +97,10 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
     // Run the read after the development effect replay has canceled the first setup.
     queueMicrotask(async () => {
       if (controller.signal.aborted) return;
-      const initial = await fetchLatest(fetchImpl, controller.signal);
+      const { snapshot: initial, denied } = await fetchLatest(fetchImpl, controller.signal, pageId);
       complete(
         controller,
-        initial ? openDraft(initial) : { kind: 'unopened', message: READ_ERROR },
+        initial ? openDraft(initial) : { kind: 'unopened', message: READ_ERROR, denied },
       );
     });
     return () => {
@@ -82,7 +108,7 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
       pending.current = null;
       if (cooldownTimer.current !== null) clearTimeout(cooldownTimer.current);
     };
-  }, [fetchImpl, complete]);
+  }, [fetchImpl, pageId, complete]);
 
   const documentJson = view.kind === 'unopened' ? '' : JSON.stringify(toDocument(view.items));
   const dirty = view.kind !== 'unopened' && documentJson !== JSON.stringify(view.base.document);
@@ -111,15 +137,19 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
   async function reread() {
     const controller = start(READING);
     if (!controller) return;
-    const latest = await fetchLatest(
+    const { snapshot: latest, denied } = await fetchLatest(
       fetchImpl,
       controller.signal,
+      pageId,
       view.kind === 'unopened' ? undefined : view.base,
     );
     if (view.kind === 'unopened') {
-      complete(controller, latest ? openDraft(latest) : { kind: 'unopened', message: READ_ERROR });
+      complete(
+        controller,
+        latest ? openDraft(latest) : { kind: 'unopened', message: READ_ERROR, denied },
+      );
     } else if (!latest) {
-      complete(controller, { ...view, kind: 'review', latest, message: READ_ERROR });
+      complete(controller, { ...view, kind: 'review', latest, message: draftReadError(denied) });
     } else if (latest.version === view.base.version) {
       complete(controller, {
         kind: 'ready',
@@ -139,35 +169,16 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
     const controller = start('초안 저장 중…');
     if (!controller) return;
     try {
-      const base = await saveDraft(fetchImpl, controller.signal, view.base, view.items);
+      const base = await saveDraft(fetchImpl, controller.signal, view.base, view.items, pageId);
       complete(controller, { ...view, base, message: '초안을 저장했습니다.' });
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (isDraftConflict(cause)) {
-        setOperation(READING);
-        const latest = await fetchLatest(fetchImpl, controller.signal, view.base);
-        if (latest?.version === view.base.version) {
-          complete(controller, {
-            ...view,
-            base: latest,
-            message:
-              '다른 저장 요청과 충돌했습니다. 최신 버전은 그대로입니다. 현재 편집을 다시 저장할 수 있습니다.',
-          });
-          return;
-        }
-        const message = `다른 저장 요청과 충돌했습니다. ${latest ? REVIEW : READ_ERROR}`;
-        complete(controller, { ...view, kind: 'review', latest, message });
+        await recoverConflict(controller, view, '저장');
         return;
       }
       if (cause instanceof ApiError && cause.kind === 'rateLimited') {
-        setCooldownMessage(cause.message);
-        cooldownTimer.current = setTimeout(
-          () => {
-            cooldownTimer.current = null;
-            setCooldownMessage(null);
-          },
-          previewCooldownSec(cause.retryAfterSec) * 1000,
-        );
+        limitWrites(cause);
         complete(controller, { ...view, message: '' });
         return;
       }
@@ -177,6 +188,138 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
       } else if (cause instanceof ApiError && cause.status === 403) {
         message = '초안을 저장할 권한이 없습니다. 권한 확인 후 최신 초안을 조회해 주세요.';
       }
+      complete(controller, { ...view, kind: 'review', latest: null, message });
+    }
+  }
+
+  function limitWrites(cause: ApiError) {
+    setCooldownMessage(cause.message);
+    cooldownTimer.current = setTimeout(
+      () => {
+        cooldownTimer.current = null;
+        setCooldownMessage(null);
+      },
+      previewCooldownSec(cause.retryAfterSec) * 1000,
+    );
+  }
+
+  async function recoverConflict(controller: AbortController, draft: OpenDraft, action: string) {
+    setOperation(READING);
+    const { snapshot: latest, denied } = await fetchLatest(
+      fetchImpl,
+      controller.signal,
+      pageId,
+      draft.base,
+    );
+    if (latest?.version === draft.base.version) {
+      const retry =
+        action === '저장' ? '현재 편집을 다시 저장할 수 있습니다.' : '다시 시도할 수 있습니다.';
+      complete(controller, {
+        ...draft,
+        kind: 'ready',
+        base: latest,
+        message: `다른 ${action} 요청과 충돌했습니다. 최신 버전은 그대로입니다. ${retry}`,
+      });
+      return;
+    }
+    complete(controller, {
+      ...draft,
+      kind: 'review',
+      latest,
+      message: `다른 ${action} 요청과 충돌했습니다. ${latest ? REVIEW : draftReadError(denied)}`,
+    });
+  }
+
+  async function loadPublications(page: number) {
+    if (view.kind === 'unopened') return;
+    const controller = start('게시 이력 조회 중…');
+    if (!controller) return;
+    try {
+      const result = await readPublications(fetchImpl, controller.signal, pageId, page);
+      if (pending.current !== controller) return;
+      setPublications(result);
+      if (page === 0) setLatestPublication(result.contents[0] ?? null);
+      complete(controller, view);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      const denied = accessDeniedOf(cause);
+      if (denied) {
+        setPublications(null);
+        setLatestPublication(undefined);
+        complete(controller, {
+          ...view,
+          kind: 'review',
+          latest: null,
+          message:
+            denied === 'unauthorized'
+              ? '로그인이 만료되었습니다. 다시 로그인한 뒤 최신 초안을 조회해 주세요.'
+              : '게시 이력을 조회할 권한이 없습니다.',
+        });
+        return;
+      }
+      complete(controller, {
+        ...view,
+        message: '게시 이력을 조회하지 못했습니다. 다시 시도해 주세요.',
+      });
+    }
+  }
+
+  async function changePublication(sourceVersion?: number) {
+    if (view.kind !== 'ready' || dirty || cooldownTimer.current !== null) return;
+    const restoring = sourceVersion !== undefined;
+    if (restoring && !publications?.contents.some(({ version }) => version === sourceVersion))
+      return;
+    const controller = start(restoring ? '게시본 복원 중…' : '초안 게시 중…');
+    if (!controller) return;
+    const action = restoring ? '복원' : '게시';
+    try {
+      if (restoring) {
+        const draft = await restoreDraft(
+          fetchImpl,
+          controller.signal,
+          pageId,
+          view.base,
+          sourceVersion,
+        );
+        const message =
+          draft.version === view.base.version
+            ? '선택한 게시본이 이미 최신 초안입니다.'
+            : `${sourceVersion}번 게시본을 초안 ${draft.version}번으로 복원했습니다. 게시하면 공개본이 바뀝니다.`;
+        complete(controller, openDraft(draft, message));
+      } else {
+        const published = await publishDraft(
+          fetchImpl,
+          controller.signal,
+          pageId,
+          view.base.version,
+        );
+        if (pending.current !== controller) return;
+        setLatestPublication(published);
+        setPublications(null);
+        complete(controller, { ...view, message: `초안 ${published.version}번을 게시했습니다.` });
+      }
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if (isDraftConflict(cause)) {
+        await recoverConflict(controller, view, action);
+        return;
+      }
+      if (cause instanceof ApiError && cause.kind === 'rateLimited') {
+        limitWrites(cause);
+        complete(controller, { ...view, message: '' });
+        return;
+      }
+      const denied = accessDeniedOf(cause);
+      if (!restoring || denied || (cause instanceof ApiError && cause.status === 404)) {
+        setPublications(null);
+        setLatestPublication(undefined);
+      }
+      const message =
+        denied === 'unauthorized'
+          ? `로그인이 만료되어 ${action}하지 못했습니다. 다시 로그인한 뒤 최신 초안을 조회해 주세요.`
+          : denied === 'forbidden'
+            ? `${action}할 권한이 없습니다.`
+            : `${action} 결과를 확인하지 못했습니다. 최신 초안과 게시 이력을 다시 조회해 주세요.`;
       complete(controller, { ...view, kind: 'review', latest: null, message });
     }
   }
@@ -196,5 +339,9 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch) {
     reread,
     save,
     applyLatest,
+    publications,
+    latestPublication,
+    loadPublications,
+    changePublication,
   };
 }

@@ -3,6 +3,7 @@ import { Button } from '@cf/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
+  DRAFT_PAGE_ID,
   decodeDocument,
   readDraftVersion,
   readDraftVersions,
@@ -11,7 +12,7 @@ import {
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import { toEditorBlocks } from '@/app/grid-preview-prototype/grid-preview-model';
 
-type GridDraftHistoryProps = { fetchImpl: typeof fetch; slug: string };
+type GridDraftHistoryProps = { fetchImpl: typeof fetch; slug: string; pageId?: string };
 
 function historyError(cause: unknown) {
   if (cause instanceof ApiError) {
@@ -22,7 +23,11 @@ function historyError(cause: unknown) {
   return '문서 버전 이력을 조회하지 못했습니다. 다시 시도해 주세요.';
 }
 
-export function GridDraftHistory({ fetchImpl, slug }: GridDraftHistoryProps) {
+export function GridDraftHistory({
+  fetchImpl,
+  slug,
+  pageId = DRAFT_PAGE_ID,
+}: GridDraftHistoryProps) {
   const titleId = useId();
   const pending = useRef<AbortController>(null);
   const [history, setHistory] = useState<PageResponse<DraftVersionSummary> | null>(null);
@@ -58,7 +63,7 @@ export function GridDraftHistory({ fetchImpl, slug }: GridDraftHistoryProps) {
 
   function loadPage(page: number) {
     return read(async (signal) => {
-      const result = await readDraftVersions(fetchImpl, signal, page);
+      const result = await readDraftVersions(fetchImpl, signal, page, pageId);
       if (signal.aborted) return;
       setHistory(result);
       setMessage(
@@ -71,7 +76,7 @@ export function GridDraftHistory({ fetchImpl, slug }: GridDraftHistoryProps) {
 
   function loadVersion(version: number) {
     return read(async (signal) => {
-      const result = await readDraftVersion(fetchImpl, signal, slug, version);
+      const result = await readDraftVersion(fetchImpl, signal, slug, version, pageId);
       if (signal.aborted) return;
       setDetail(result);
       setMessage(`${version}번 문서 버전을 조회했습니다.`);
