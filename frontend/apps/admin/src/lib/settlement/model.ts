@@ -13,7 +13,14 @@ export type SettlementDay = {
   mismatchCount: number;
   collectedAt: string | null;
   reconciledAt: string | null;
+  payoutSchedule?: unknown;
 };
+
+type PayoutScheduleEvidence =
+  | { kind: 'uncollected' }
+  | { kind: 'countMismatch' }
+  | { kind: 'unavailable' }
+  | { kind: 'observed'; dates: string[]; undatedItemCount: number };
 
 export type SettlementMismatch = {
   mismatchId: string;
@@ -102,6 +109,49 @@ export function isSettlementMismatch(value: unknown): value is SettlementMismatc
 
 export function isSettlementDays(value: unknown): value is SettlementDay[] {
   return Array.isArray(value) && value.every(day);
+}
+
+function isOrderedDateList(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  let previous = '';
+  for (const date of value) {
+    if (!isDateOnly(date) || date <= previous) return false;
+    previous = date;
+  }
+  return true;
+}
+
+const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?Z$/;
+
+/** 예정일 근거만 좁힌다. 이전 응답이나 손상된 근거가 있어도 일별 요약은 표시한다. */
+export function readPayoutSchedule({
+  collectedAt,
+  itemCount,
+  payoutSchedule,
+}: SettlementDay): PayoutScheduleEvidence {
+  if (collectedAt === null) return { kind: 'uncollected' };
+  if (!UTC_INSTANT.test(collectedAt) || !isDateOnly(collectedAt.slice(0, 10))) {
+    return { kind: 'unavailable' };
+  }
+  if (payoutSchedule === null) return { kind: 'countMismatch' };
+  if (!record(payoutSchedule)) return { kind: 'unavailable' };
+
+  const { dates, undatedItemCount, source, observedAt } = payoutSchedule;
+  if (
+    source !== 'TOSS_SETTLEMENT' ||
+    observedAt !== collectedAt ||
+    !count(undatedItemCount) ||
+    undatedItemCount > itemCount ||
+    !isOrderedDateList(dates)
+  ) {
+    return { kind: 'unavailable' };
+  }
+
+  const datedItemCount = itemCount - undatedItemCount;
+  if (dates.length > datedItemCount || (dates.length === 0 && datedItemCount > 0)) {
+    return { kind: 'unavailable' };
+  }
+  return { kind: 'observed', dates, undatedItemCount };
 }
 
 export function isMismatchPage(value: unknown): value is PageResponse<SettlementMismatch> {
