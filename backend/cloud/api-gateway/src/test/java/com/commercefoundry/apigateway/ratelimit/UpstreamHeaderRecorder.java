@@ -53,10 +53,14 @@ final class UpstreamHeaderRecorder {
 
     /** {@code SERVICE_IDS} 의 서비스 인스턴스를 이 서버로 돌린다. */
     void register(DynamicPropertyRegistry registry) {
-        String uri = "http://127.0.0.1:" + server.getAddress().getPort();
         for (String serviceId : SERVICE_IDS) {
-            registry.add("spring.cloud.discovery.client.simple.instances." + serviceId + "[0].uri", () -> uri);
+            registerService(registry, serviceId);
         }
+    }
+
+    void registerService(DynamicPropertyRegistry registry, String serviceId) {
+        String uri = "http://127.0.0.1:" + server.getAddress().getPort();
+        registry.add("spring.cloud.discovery.client.simple.instances." + serviceId + "[0].uri", () -> uri);
     }
 
     void clear() {

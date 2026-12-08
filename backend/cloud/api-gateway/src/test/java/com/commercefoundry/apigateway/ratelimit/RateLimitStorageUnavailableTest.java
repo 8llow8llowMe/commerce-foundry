@@ -1,5 +1,6 @@
 package com.commercefoundry.apigateway.ratelimit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.apigateway.GatewayIntegrationTest;
@@ -7,11 +8,14 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Duration;
 import java.time.Instant;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
@@ -23,10 +27,26 @@ import org.springframework.test.web.reactive.server.WebTestClient;
  * 명령이 성공해 테스트가 흔들린다.
  */
 @GatewayIntegrationTest
-@TestPropertySource(properties = "spring.data.redis.port=1")
+@TestPropertySource(properties = {
+    "spring.data.redis.port=1",
+    GatewayIntegrationTest.CLIENT_IP_ENABLED,
+    GatewayIntegrationTest.CLIENT_IP_HASH_KEY
+})
 class RateLimitStorageUnavailableTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final String CONVERSATION = "/api/v1/support/conversations/123";
+    private static final UpstreamHeaderRecorder SUPPORT_UPSTREAM = new UpstreamHeaderRecorder();
+
+    @DynamicPropertySource
+    static void registerSupportUpstream(DynamicPropertyRegistry registry) {
+        SUPPORT_UPSTREAM.registerService(registry, "support-service");
+    }
+
+    @AfterAll
+    static void stopSupportUpstream() {
+        SUPPORT_UPSTREAM.stop();
+    }
 
     @Autowired
     private RedisBucketRateLimiter rateLimiter;
@@ -52,5 +72,24 @@ class RateLimitStorageUnavailableTest {
             .exchange()
             .expectStatus().isEqualTo(503)
             .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_002");
+    }
+
+    @Test
+    @DisplayName("Redis 연결 장애에서는 회원 상담 티켓이 하류에 닿지 않고 503을 반환한다")
+    void supportTicketFailsClosedDuringStorageFailure() {
+        String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.CUSTOMER).tokenValue();
+
+        // 하류가 실제로 응답하는지 확인해, 라우팅 실패로 인한 같은 오류 코드를 구분한다.
+        webTestClient.get().uri(CONVERSATION).header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+            .exchange().expectStatus().isOk();
+        assertThat(SUPPORT_UPSTREAM.requestCount()).isEqualTo(1);
+
+        webTestClient.post().uri(CONVERSATION + "/stream-tickets").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+            .exchange()
+            .expectStatus().isEqualTo(503)
+            .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+            .expectHeader().doesNotExist(HttpHeaders.RETRY_AFTER)
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_002");
+        assertThat(SUPPORT_UPSTREAM.requestCount()).isEqualTo(1);
     }
 }
