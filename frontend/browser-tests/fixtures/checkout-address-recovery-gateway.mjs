@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 
@@ -5,6 +6,10 @@ export const SESSION = 'synthetic-checkout-customer';
 export const CART = '/api/v1/carts/me';
 export const ADDRESSES = '/api/v1/members/me/shipping-addresses';
 export const QUOTES = '/api/v1/orders/quotes';
+export const ORDERS = '/api/v1/orders';
+export const PAYMENTS = '/api/v1/payments';
+// Existing synthetic checkout order for the independent preparation guard case.
+export const STORED_USD_ORDER_ID = '9007199254740995';
 const INTERNATIONAL_POLICY = '/api/v1/shipping-fees/international-policy';
 
 export const INVALID_POSTAL_CODE = '12?34';
@@ -72,6 +77,8 @@ function respond(res, status, dataBody, resultCode = null, fieldErrors = null) {
 
 export async function startCheckoutGateway() {
   const quotes = [];
+  const orderAttempts = [];
+  const paymentPreparations = [];
   const unexpected = [];
   const server = createServer(async (req, res) => {
     // Also reject proxy requests. Optional storefront layout reads use their normal fallback.
@@ -91,7 +98,7 @@ export async function startCheckoutGateway() {
     if (req.method === 'GET' && pathname === ADDRESSES) {
       return respond(res, 200, { addresses: [], maxCount: 20 });
     }
-    if (req.method !== 'POST' || pathname !== QUOTES) {
+    if (req.method !== 'POST' || ![QUOTES, ORDERS, PAYMENTS].includes(pathname)) {
       unexpected.push(req.method + ' ' + pathname);
       return respond(res, 404, null, 'FIXTURE_NOT_FOUND');
     }
@@ -100,6 +107,15 @@ export async function startCheckoutGateway() {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const request = JSON.parse(Buffer.concat(chunks).toString());
+      if (pathname === ORDERS) {
+        orderAttempts.push({ body: request, idempotencyKey: req.headers['idempotency-key'] });
+        return respond(res, 409, null, 'ORDER_065');
+      }
+      if (pathname === PAYMENTS) {
+        assert.deepEqual(request, { orderId: STORED_USD_ORDER_ID });
+        paymentPreparations.push(request);
+        return respond(res, 409, null, 'PAYMENT_005');
+      }
       const postalCode = request.destination?.postalCode;
       quotes.push(request);
       if (postalCode === INVALID_POSTAL_CODE) {
@@ -130,6 +146,8 @@ export async function startCheckoutGateway() {
   return {
     origin: 'http://127.0.0.1:' + server.address().port,
     quotes,
+    orderAttempts,
+    paymentPreparations,
     unexpected,
     waitForCorrectedQuote: () =>
       once(server, 'correctedQuote', { signal: AbortSignal.timeout(10_000) }),

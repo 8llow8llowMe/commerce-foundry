@@ -17,10 +17,13 @@ import {
   ADDRESSES,
   CART,
   INVALID_POSTAL_CODE,
+  ORDERS,
+  PAYMENTS,
   PRODUCT,
   QUOTES,
   SESSION,
   SKU,
+  STORED_USD_ORDER_ID,
   VALID_POSTAL_CODE,
   startCheckoutGateway,
 } from './fixtures/checkout-address-recovery-gateway.mjs';
@@ -200,11 +203,168 @@ async function checkRecovery(page, origin, gateway, labels) {
   assert.equal(page.url(), origin + checkoutPath);
 }
 
+async function withCheckoutPage(browser, origin, gateway, { reads, writes }, exercise) {
+  const context = await browser.newContext({
+    serviceWorkers: 'block',
+    proxy: { server: gateway.origin, bypass: '<-loopback>,' + new URL(origin).host },
+  });
+  const blockedBusinessCalls = [];
+  try {
+    await context.addCookies([{ name: 'cf_at', value: SESSION, url: origin, httpOnly: true }]);
+    await context.route('**/*', (route) => {
+      const request = route.request();
+      const target = new URL(request.url());
+      const method = request.method();
+      if (target.origin === origin) {
+        if (method === 'POST' && writes.includes(target.pathname)) return route.continue();
+        if (
+          method === 'GET' &&
+          (reads.includes(target.pathname) || target.pathname.startsWith('/_next/static/'))
+        ) {
+          return route.continue();
+        }
+        if (
+          method !== 'GET' ||
+          target.pathname.includes('/checkout/payment') ||
+          target.pathname.startsWith(ORDERS) ||
+          target.pathname.startsWith(PAYMENTS)
+        ) {
+          blockedBusinessCalls.push(method + ' ' + target.pathname);
+        }
+      } else if (/toss|paypal/i.test(target.hostname) || method !== 'GET') {
+        blockedBusinessCalls.push(method + ' ' + target.origin);
+      }
+      return route.abort();
+    });
+    await context.routeWebSocket('**/*', (route) => route.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    await exercise(page);
+    assert.deepEqual(blockedBusinessCalls, []);
+  } finally {
+    await context.close();
+  }
+}
+
+async function restoreUsdQuote(page, origin, gateway, action) {
+  const response = page.waitForResponse(origin + QUOTES);
+  const [[release]] = await Promise.all([gateway.waitForCorrectedQuote(), action()]);
+  release();
+  assert.equal((await response).status(), 200);
+  await exact(page.getByRole('complementary', { name: 'Order total' }), '$37.25').waitFor();
+}
+
+async function checkUsdCheckoutGuard(page, origin, gateway) {
+  const checkout = origin + '/en/checkout';
+  assert.equal((await page.goto(checkout))?.status(), 200);
+
+  const shippingAddress = {
+    recipientName: 'Synthetic recipient',
+    recipientPhone: '+12025550123',
+    countryCode: 'US',
+    postalCode: VALID_POSTAL_CODE,
+    addressLine1: 'Synthetic main street',
+    addressLine2: 'Synthetic suite',
+    city: 'Synthetic city',
+    stateProvince: 'Synthetic state',
+  };
+  const main = page.getByRole('main');
+  const form = main.locator('form');
+  await form.waitFor();
+  assert.equal(await input(form, 'countryCode').inputValue(), shippingAddress.countryCode);
+  for (const [name, value] of Object.entries(shippingAddress)) {
+    if (name !== 'countryCode') await input(form, name).fill(value);
+  }
+
+  await restoreUsdQuote(page, origin, gateway, () => button(form, 'Use this address').click());
+  const preparationCount = gateway.paymentPreparations.length;
+  const [rejected] = await Promise.all([
+    page.waitForResponse(origin + ORDERS),
+    button(main, 'Place order').click(),
+  ]);
+  assert.equal(rejected.status(), 409);
+  assert.equal((await rejected.json()).dataHeader.resultCode, 'ORDER_065');
+  assert.equal(await rejected.request().headerValue('authorization'), null);
+  assert.equal(gateway.orderAttempts.length, 1);
+  const [attempt] = gateway.orderAttempts;
+  assert.match(attempt.idempotencyKey, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+  assert.deepEqual(attempt.body, {
+    items: [{ skuId: SKU, quantity: 1 }],
+    shippingAddress,
+    expectedTotalAmount: { amount: 3725, currency: 'USD' },
+  });
+  const alert = main.getByRole('alert').filter({ hasText: 'USD orders aren’t available yet.' });
+  await alert.waitFor();
+  assert.equal(await alert.innerText(), 'USD orders aren’t available yet.');
+  await exact(main.locator('aside'), '$37.25').waitFor();
+
+  await button(main, 'Edit').click();
+  await form.waitFor();
+  for (const [name, value] of Object.entries(shippingAddress)) {
+    assert.equal(await input(form, name).inputValue(), value, name);
+  }
+  await input(form, 'addressLine1').fill('Discarded edit');
+  await restoreUsdQuote(page, origin, gateway, () => button(form, 'Cancel').click());
+  await button(main, 'Edit').click();
+  assert.equal(await input(form, 'addressLine1').inputValue(), shippingAddress.addressLine1);
+  assert.equal(page.url(), checkout);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  assert.equal(gateway.orderAttempts.length, 1);
+  assert.equal(gateway.paymentPreparations.length, preparationCount);
+  const storage = await page.evaluate(() =>
+    JSON.stringify([...Object.entries(localStorage), ...Object.entries(sessionStorage)]),
+  );
+  assert.ok(!storage.includes(shippingAddress.recipientPhone));
+  assert.ok(!storage.includes(shippingAddress.addressLine1));
+}
+
+const failurePath = '/en/checkout/payment/fail';
+const retryPath = '/en/checkout/payment';
+const untrustedMessage = 'Synthetic arbitrary gateway instructions';
+
+async function checkFailureReturn(page, origin, gateway, code, message) {
+  const url = new URL(failurePath, origin);
+  url.search = new URLSearchParams({
+    order: STORED_USD_ORDER_ID,
+    orderId: 'synthetic-pg-order-not-our-id',
+    code,
+    message: untrustedMessage,
+  });
+  const preparationsBefore = gateway.paymentPreparations.length;
+  assert.equal((await page.goto(url.href))?.status(), 200);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  const main = page.getByRole('main');
+  await main.getByRole('heading', { name: 'Payment failed', exact: true }).waitFor();
+  assert.equal(await main.getByRole('alert').innerText(), message);
+  assert.equal(await exact(main, untrustedMessage).count(), 0);
+  assert.equal(gateway.paymentPreparations.length, preparationsBefore);
+
+  const payAgain = main.getByRole('link', { name: 'Pay again', exact: true });
+  const destination = retryPath + '?orderId=' + STORED_USD_ORDER_ID;
+  assert.equal(await payAgain.getAttribute('href'), destination);
+  const [rejected] = await Promise.all([page.waitForResponse(origin + PAYMENTS), payAgain.click()]);
+  assert.equal(rejected.status(), 409);
+  assert.equal((await rejected.json()).dataHeader.resultCode, 'PAYMENT_005');
+  assert.deepEqual(gateway.paymentPreparations.slice(preparationsBefore), [
+    { orderId: STORED_USD_ORDER_ID },
+  ]);
+  assert.equal(page.url(), origin + destination);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  const unavailable = main.getByRole('alert').filter({ hasText: 'Payments in this currency' });
+  await unavailable.waitFor();
+  assert.equal(await unavailable.innerText(), 'Payments in this currency aren’t available yet.');
+  assert.equal(
+    await main.getByRole('link', { name: 'Back to bag', exact: true }).getAttribute('href'),
+    '/en/cart',
+  );
+  assert.equal(await button(main, 'Pay').count(), 0);
+  assert.equal(await main.getByRole('button', { name: /PayPal|Pay now/i }).count(), 0);
+  assert.equal(await main.locator('[id*="-payment-methods-"]').count(), 0);
+}
+
 test(
-  'a fresh overseas address recovers its USD quote after postal validation in both languages',
-  {
-    timeout: 90_000,
-  },
+  'overseas checkout recovery and the English USD order and payment guards',
+  { timeout: 100_000 },
   async (t) => {
     const gateway = await startCheckoutGateway();
     t.after(() => gateway.close());
@@ -216,54 +376,50 @@ test(
 
     await withStorefront(t, gateway.origin, async (origin) => {
       for (const labels of languages) {
-        await t.test(labels.locale, async () => {
-          const context = await browser.newContext({
-            serviceWorkers: 'block',
-            proxy: { server: gateway.origin, bypass: '<-loopback>,' + new URL(origin).host },
-          });
-          const blockedBusinessCalls = [];
-          try {
-            await context.addCookies([
-              { name: 'cf_at', value: SESSION, url: origin, httpOnly: true },
-            ]);
-            const pages = new Set([labels.prefix + '/cart', labels.prefix + '/checkout']);
-            await context.route('**/*', (route) => {
-              const request = route.request();
-              const target = new URL(request.url());
-              const method = request.method();
-              if (target.origin === origin) {
-                if (method === 'POST' && target.pathname === QUOTES) return route.continue();
-                if (
-                  method === 'GET' &&
-                  (pages.has(target.pathname) ||
-                    [CART, ADDRESSES].includes(target.pathname) ||
-                    target.pathname.startsWith('/_next/static/'))
-                ) {
-                  return route.continue();
-                }
-                if (
-                  method !== 'GET' ||
-                  target.pathname.startsWith(labels.prefix + '/checkout/payment') ||
-                  target.pathname.startsWith('/api/v1/orders') ||
-                  target.pathname.startsWith('/api/v1/payments')
-                ) {
-                  blockedBusinessCalls.push(method + ' ' + target.pathname);
-                }
-              }
-              return route.abort();
-            });
-            await context.routeWebSocket('**/*', (route) => route.close());
-            const page = await context.newPage();
-            page.setDefaultTimeout(10_000);
-            await checkRecovery(page, origin, gateway, labels);
-            assert.deepEqual(blockedBusinessCalls, []);
-          } finally {
-            await context.close();
-          }
-        });
+        await t.test(labels.locale + ' postal validation and USD quote recovery', () =>
+          withCheckoutPage(
+            browser,
+            origin,
+            gateway,
+            {
+              reads: [labels.prefix + '/cart', labels.prefix + '/checkout', CART, ADDRESSES],
+              writes: [QUOTES],
+            },
+            (page) => checkRecovery(page, origin, gateway, labels),
+          ),
+        );
+      }
+      await t.test(
+        'the order guard leaves the overseas address and USD quote in English checkout',
+        () =>
+          withCheckoutPage(
+            browser,
+            origin,
+            gateway,
+            { reads: ['/en/checkout', CART, ADDRESSES], writes: [QUOTES, ORDERS] },
+            (page) => checkUsdCheckoutGuard(page, origin, gateway),
+          ),
+      );
+
+      // These returns refer to a separately seeded USD order. No provider or successful prepare.
+      for (const [code, message] of [
+        ['PAY_PROCESS_CANCELED', 'You canceled the payment.'],
+        ['PAY_PROCESS_ABORTED', 'The payment could not be completed.'],
+      ]) {
+        await t.test('English payment return keeps the same order for ' + code, () =>
+          withCheckoutPage(
+            browser,
+            origin,
+            gateway,
+            { reads: [failurePath, retryPath], writes: [PAYMENTS] },
+            (page) => checkFailureReturn(page, origin, gateway, code, message),
+          ),
+        );
       }
     });
     assert.deepEqual(gateway.unexpected, []);
-    assert.equal(gateway.quotes.length, 4);
+    assert.equal(gateway.orderAttempts.length, 1);
+    assert.equal(gateway.paymentPreparations.length, 2);
+    assert.equal(gateway.quotes.length, 6);
   },
 );
