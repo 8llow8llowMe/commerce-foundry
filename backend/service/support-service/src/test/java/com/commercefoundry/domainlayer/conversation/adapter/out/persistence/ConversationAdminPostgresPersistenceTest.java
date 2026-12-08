@@ -1,13 +1,22 @@
 package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationAdminResponses;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +30,7 @@ import java.util.function.Supplier;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -54,8 +64,8 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
         long next = waiting(12, NOW.minusSeconds(60));
         var query = new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 1, new HandoffRequestedWindow(null, NOW));
 
-        var page = readDuringAssignment(sql -> sql.startsWith("select count(") && sql.contains(" from support.support_conversation "),
-            oldest, () -> admin.list(query, ADMIN));
+        var page = interleaveBeforeStatement(sql -> sql.startsWith("select count(") && sql.contains(" from support.support_conversation "),
+            () -> admin.assign(oldest, ADMIN), () -> admin.list(query, ADMIN));
 
         assertThat(page.contents()).extracting(ConversationAdminResponses.Summary::id).containsExactly(Long.toString(oldest));
         assertThat(page.totalElements()).isEqualTo(2);
@@ -71,8 +81,8 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
     void detailSummaryAndEventsUseTheSameSnapshotAcrossAnAssignment() {
         long id = waiting(11, NOW.minusSeconds(60));
 
-        var detail = readDuringAssignment(sql -> sql.startsWith("select ") && sql.contains(" from support.support_conversation_event "),
-            id, () -> admin.get(id));
+        var detail = interleaveBeforeStatement(sql -> sql.startsWith("select ") && sql.contains(" from support.support_conversation_event "),
+            () -> admin.assign(id, ADMIN), () -> admin.get(id));
 
         assertThat(detail.conversation().status().code()).isEqualTo("WAITING_AGENT");
         assertThat(detail.conversation().assigneeMemberId()).isNull();
@@ -119,18 +129,96 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
         }
     }
 
-    private <T> T readDuringAssignment(Predicate<String> secondSelect, long conversationId, Supplier<T> read) {
+    @Test
+    void resolutionRejectsAnOverlappingReassignmentWithoutCommittingItsHistory() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        admin.assign(id, ADMIN);
+        long target = 79L;
+        when(eligibility.isEligible(target)).thenReturn(true);
+        var resolve = new ConversationStatusChangeCommand(ConversationStatus.RESOLVED);
+
+        var audit = auditLines(() -> failure(() -> interleaveBeforeStatement(
+            ConversationAdminPostgresPersistenceTest::updatesConversation,
+            () -> admin.changeStatus(id, resolve, ADMIN), () -> admin.assignTo(id, target, OTHER_ADMIN)),
+            ConversationErrorCode.ALREADY_TAKEN));
+
+        var detail = admin.get(id);
+        assertThat(detail.conversation().status().code()).isEqualTo("RESOLVED");
+        assertThat(detail.conversation().assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
+        assertThat(detail.events()).extracting(event -> event.kind().code(), event -> event.fromStatus().code(),
+                event -> event.toStatus().code(), ConversationAdminResponses.Event::actorMemberId, ConversationAdminResponses.Event::assigneeMemberId)
+            .containsExactly(tuple("ASSIGNED", "WAITING_AGENT", "HUMAN_ACTIVE", Long.toString(ADMIN), Long.toString(ADMIN)),
+                tuple("STATUS_CHANGED", "HUMAN_ACTIVE", "RESOLVED", Long.toString(ADMIN), null));
+        verify(eligibility).isEligible(target);
+        assertThat(audit).containsExactly(
+            auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "SUCCESS"),
+            auditLine("CONVERSATION_ASSIGN", OTHER_ADMIN, id, "FAILURE"));
+    }
+
+    @Test
+    void resolutionRetriesAfterAnOverlappingReassignmentAndRetainsTheNewAssignee() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        admin.assign(id, ADMIN);
+        long target = 79L;
+        when(eligibility.isEligible(target)).thenReturn(true);
+        var resolve = new ConversationStatusChangeCommand(ConversationStatus.RESOLVED);
+
+        var audit = auditLines(() -> {
+            var resolved = interleaveBeforeStatement(ConversationAdminPostgresPersistenceTest::updatesConversation,
+                () -> admin.assignTo(id, target, OTHER_ADMIN), () -> admin.changeStatus(id, resolve, ADMIN));
+            assertThat(resolved.conversation().status().code()).isEqualTo("RESOLVED");
+            assertThat(resolved.conversation().assigneeMemberId()).isEqualTo(Long.toString(target));
+            assertThat(resolved.events()).extracting(event -> event.kind().code(), event -> event.fromStatus().code(),
+                    event -> event.toStatus().code(), ConversationAdminResponses.Event::actorMemberId,
+                    ConversationAdminResponses.Event::assigneeMemberId)
+                .containsExactly(tuple("ASSIGNED", "WAITING_AGENT", "HUMAN_ACTIVE", Long.toString(ADMIN), Long.toString(ADMIN)),
+                    tuple("ASSIGNED", "HUMAN_ACTIVE", "HUMAN_ACTIVE", Long.toString(OTHER_ADMIN), Long.toString(target)),
+                    tuple("STATUS_CHANGED", "HUMAN_ACTIVE", "RESOLVED", Long.toString(ADMIN), null));
+        });
+
+        assertThat(repository.findById(id).orElseThrow().getAssigneeMemberId()).isEqualTo(target);
+        verify(eligibility).isEligible(target);
+        assertThat(audit).containsExactly(
+            auditLine("CONVERSATION_ASSIGN", OTHER_ADMIN, id, "SUCCESS"),
+            auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "SUCCESS"));
+    }
+
+    private static boolean updatesConversation(String sql) {
+        return sql.startsWith("update support.support_conversation set ") && sql.contains(" and version=?");
+    }
+
+    private static String auditLine(String action, long actor, long conversationId, String result) {
+        return "action=" + action + " actorMemberId=" + actor + " target=conversation:" + conversationId + " result=" + result;
+    }
+
+    private static List<String> auditLines(Runnable action) {
+        var logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+            return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private <T> T interleaveBeforeStatement(Predicate<String> statement, Runnable competingRequest, Supplier<T> request) {
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             SqlProbe.BEFORE_STATEMENT.set(sql -> {
-                if (secondSelect.test(sql)) {
+                if (statement.test(sql)) {
                     SqlProbe.BEFORE_STATEMENT.remove();
-                    // 첫 SELECT 이후 별도 스레드에서 실제 배정을 커밋하고 두 번째 SELECT를 실행한다.
-                    assertThat(executor.submit(() -> admin.assign(conversationId, ADMIN))).succeedsWithin(10, TimeUnit.SECONDS);
+                    // 중단된 SQL을 실행하기 전에 별도 연결에서 경쟁 요청을 커밋한다.
+                    assertThat(executor.submit(competingRequest)).succeedsWithin(10, TimeUnit.SECONDS);
                 }
             });
-            T result = read.get();
-            assertThat(SqlProbe.BEFORE_STATEMENT.get()).as("second SELECT intercepted").isNull();
-            return result;
+            try {
+                return request.get();
+            } finally {
+                assertThat(SqlProbe.BEFORE_STATEMENT.get()).as("expected SQL statement intercepted").isNull();
+            }
         } finally {
             SqlProbe.BEFORE_STATEMENT.remove();
         }
