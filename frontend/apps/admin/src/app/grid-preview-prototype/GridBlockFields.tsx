@@ -1,0 +1,191 @@
+import { Button, cx } from '@cf/ui';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { textRunProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
+import {
+  SPANS,
+  type Block,
+  type EditorBlock,
+  type SpanField,
+} from '@/app/grid-preview-prototype/grid-preview-model';
+
+const SPAN_CONTROLS = [
+  { field: 'desktopSpan', label: 'PC 칸 수' },
+  { field: 'mobileSpan', label: '모바일 칸 수' },
+] as const;
+
+const BLOCK_TYPES = {
+  text: '텍스트',
+  product: '상품 참조',
+  look: '룩 참조',
+  group: '그룹',
+} satisfies Record<Block['type'], string>;
+
+export function BlockSpanFields({
+  block,
+  label,
+  descriptionId,
+  disabled,
+  onSpanChange,
+}: {
+  block: Block;
+  label: string;
+  descriptionId: string;
+  disabled: boolean;
+  onSpanChange: (field: SpanField, value: number) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      {SPAN_CONTROLS.map(({ field, label: fieldLabel }) => (
+        <label key={field} className="flex items-center gap-2 text-sm">
+          {fieldLabel}
+          <select
+            aria-label={`${label} ${fieldLabel}`}
+            aria-describedby={descriptionId}
+            className="h-11 border border-border bg-bg px-2"
+            value={block[field]}
+            disabled={disabled}
+            onChange={(event) => onSpanChange(field, Number(event.currentTarget.value))}
+          >
+            {SPANS.map((span) => (
+              <option key={span} value={span}>
+                {span}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export function GroupLayoutFields({
+  label,
+  blocks,
+  draftItems,
+  disabled,
+  onAddText,
+  onSpanChange,
+  onTextChange,
+}: {
+  label: string;
+  blocks: Block[];
+  draftItems: readonly EditorBlock[];
+  disabled: boolean;
+  onAddText: () => string | null;
+  onSpanChange: (child: number, field: SpanField, span: number) => void;
+  onTextChange: (child: number, index: number, text: string) => void;
+}) {
+  const [rejectedAdd, setRejectedAdd] = useState<{
+    items: readonly EditorBlock[];
+    message: string;
+  } | null>(null);
+  const problem = rejectedAdd?.items === draftItems ? rejectedAdd.message : null;
+  const id = useId();
+  const errorId = `${id}-error`;
+  const list = useRef<HTMLOListElement>(null);
+  const focusNewText = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!focusNewText.current) return;
+    focusNewText.current = false;
+    list.current?.lastElementChild?.querySelector('textarea')?.focus();
+  }, [blocks.length]);
+
+  return (
+    <fieldset className="min-w-0 space-y-3 border border-border p-3">
+      <legend className="px-1 text-sm font-semibold">{label} 레이아웃</legend>
+      <ol ref={list} role="list" className="space-y-2">
+        {blocks.map((block, index) => {
+          const childLabel = `${label} 하위 블록 ${index + 1}`;
+          const childId = `${id}-child-${index}`;
+          return (
+            <li key={index} className="min-w-0 space-y-2 bg-muted p-3">
+              <p id={childId} className="text-sm font-medium">
+                {index + 1}. {BLOCK_TYPES[block.type]}
+              </p>
+              <BlockSpanFields
+                block={block}
+                label={childLabel}
+                descriptionId={childId}
+                disabled={disabled}
+                onSpanChange={(field, span) => onSpanChange(index, field, span)}
+              />
+              {block.type === 'text' && (
+                <TextRunFields
+                  label={childLabel}
+                  runs={block.runs}
+                  readOnly={disabled}
+                  onTextChange={(run, text) => onTextChange(index, run, text)}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ol>
+      <Button
+        aria-label={`${label}에 하위 텍스트 추가`}
+        aria-describedby={problem ? errorId : undefined}
+        variant="secondary"
+        className="h-11! rounded-none!"
+        disabled={disabled}
+        onClick={() => {
+          const error = onAddText();
+          focusNewText.current = !error;
+          setRejectedAdd(error ? { items: draftItems, message: error } : null);
+        }}
+      >
+        하위 텍스트 추가
+      </Button>
+      <p id={errorId} role="status" className="text-sm text-danger">
+        {problem}
+      </p>
+    </fieldset>
+  );
+}
+
+export function TextRunFields({
+  label,
+  runs,
+  readOnly,
+  onTextChange,
+}: {
+  label: string;
+  runs: Extract<Block, { type: 'text' }>['runs'];
+  readOnly: boolean;
+  onTextChange: (index: number, text: string) => void;
+}) {
+  const idPrefix = useId();
+  return (
+    <fieldset aria-label={`${label} 편집`} className="grid min-w-0 gap-2 bg-muted p-3">
+      {runs.map(({ text }, index) => {
+        const id = `${idPrefix}-text-${index}`;
+        const error = textRunProblem(text);
+        return (
+          <div key={id} className="grid min-w-0 gap-1">
+            <label htmlFor={id} className="text-sm font-medium">
+              {label} 텍스트 {index + 1}
+            </label>
+            <textarea
+              id={id}
+              rows={2}
+              value={text}
+              readOnly={readOnly}
+              aria-invalid={!!error || undefined}
+              aria-describedby={error ? `${id}-error` : undefined}
+              className={cx(
+                'w-full resize-y border bg-bg px-2 py-1 text-sm',
+                error ? 'border-danger' : 'border-border',
+              )}
+              onChange={(event) => onTextChange(index, event.currentTarget.value)}
+            />
+            {error && (
+              <p id={`${id}-error`} className="text-sm text-danger">
+                {error}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </fieldset>
+  );
+}

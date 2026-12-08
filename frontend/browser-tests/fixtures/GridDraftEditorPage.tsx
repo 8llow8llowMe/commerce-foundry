@@ -1,8 +1,9 @@
 'use client';
 
+import { errorEnvelope } from '@cf/api-client';
 import { useState } from 'react';
 import { GridDraftEditor } from '@/app/grid-preview-prototype/GridPreviewPrototype';
-import { DRAFT_PAGE_ID } from '@/app/grid-preview-prototype/grid-preview-draft';
+import { DRAFT_PAGE_ID, DRAFT_PATH } from '@/app/grid-preview-prototype/grid-preview-draft';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 import { LOOKS_PATH } from '@/lib/look/types';
 import { ADMIN_PRODUCTS_PATH } from '@/lib/product/query';
@@ -10,6 +11,7 @@ import { ADMIN_PRODUCTS_PATH } from '@/lib/product/query';
 declare global {
   interface Window {
     gridCatalogRequests?: string[];
+    gridRejectNextDraftWrite?: boolean;
     gridDraftExchanges?: {
       path: string;
       method: string | undefined;
@@ -73,7 +75,12 @@ export default function GridDraftEditorPage({
           dataBody: result,
         });
       }
-      const response = await syntheticFetch(input, init);
+      const rejected =
+        path === DRAFT_PATH && init?.method === 'PUT' && window.gridRejectNextDraftWrite;
+      if (rejected) window.gridRejectNextDraftWrite = false;
+      const response = rejected
+        ? Response.json(errorEnvelope('SECURITY_005', '합성 권한 오류'), { status: 403 })
+        : await syntheticFetch(input, init);
       void response
         .clone()
         .json()

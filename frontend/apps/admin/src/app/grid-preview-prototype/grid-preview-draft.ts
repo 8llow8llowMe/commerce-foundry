@@ -302,10 +302,16 @@ export function referenceProblem(type: ReferenceType, referenceId: string): stri
     : `유효한 ${REFERENCE_NAMES[type]} ID를 숫자로 입력해 주세요.`;
 }
 
+function hasTextRunProblem(block: Block): boolean {
+  return block.type === 'text' && block.runs.some(({ text }) => textRunProblem(text) !== null);
+}
+
 export function draftContentProblem(items: EditorBlock[]): string | null {
   if (
     items.some(
-      ({ block }) => block.type === 'text' && block.runs.some(({ text }) => textRunProblem(text)),
+      ({ block }) =>
+        hasTextRunProblem(block) ||
+        (block.type === 'group' && block.children.some(hasTextRunProblem)),
     )
   ) {
     return '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.';

@@ -195,15 +195,16 @@ it('빈 초안에 지원 유형을 추가하고 같은 유형의 기존 행을 �
   expect(button('초안 저장').disabled).toBe(false);
 });
 
-function nearByteLimit(): DocumentV1 {
+function nearByteLimit(grouped = false): DocumentV1 {
   const runs = Array.from({ length: 11 }, (_, index) => ({
     text: (index === 10 ? 'a' : '가').repeat(2048),
     marks: [],
   }));
-  const draft: DocumentV1 = {
-    schemaVersion: 1,
-    blocks: [{ type: 'text', desktopSpan: 12, mobileSpan: 12, runs }],
-  };
+  const text: Block = { type: 'text', desktopSpan: 12, mobileSpan: 12, runs };
+  const block: Block = grouped
+    ? { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [text] }
+    : text;
+  const draft: DocumentV1 = { schemaVersion: 1, blocks: [block] };
   const encoder = new TextEncoder();
   runs.push({ text: 'a', marks: [] });
   const remaining = 65_536 - encoder.encode(JSON.stringify(draft)).length;
@@ -227,9 +228,10 @@ it.each([
         blocks: [{ type: 'group', desktopSpan: 12, mobileSpan: 12, children }],
       } satisfies DocumentV1;
     },
+    null,
   ],
-  ['UTF-8 64 KiB', nearByteLimit],
-])('%s 한도에서는 추가를 거절하고 기존 문서를 유지한다', async (_, initial) => {
+  ['UTF-8 64 KiB', () => nearByteLimit(true), '샘플 그룹 하위 블록 1 텍스트 11'],
+])('%s 한도에서는 추가를 거절하고 기존 문서를 유지한다', async (_, initial, shortenField) => {
   const draft = initial();
   const fetchImpl = withDraft(draft);
   await render(<GridDraftEditor fetchImpl={fetchImpl} />);
@@ -244,6 +246,138 @@ it.each([
   expect(methods(fetchImpl)).toEqual(['GET']);
   await click('추가 취소');
   expect(document.activeElement).toBe(button('블록 추가'));
+
+  const addChild = button('샘플 그룹에 하위 텍스트 추가');
+  addChild.focus();
+  await click('샘플 그룹에 하위 텍스트 추가');
+  expect(
+    document.getElementById(addChild.getAttribute('aria-describedby') ?? '')?.textContent,
+  ).toBe('초안의 블록 수 또는 문서 크기 제한에 도달했습니다.');
+  expect(document.activeElement).toBe(addChild);
+  expect(renderedDocument()).toEqual(draft);
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(methods(fetchImpl)).toEqual(['GET']);
+
+  if (shortenField) {
+    await changeText('짧은 문구', shortenField);
+    expect(addChild.hasAttribute('aria-describedby')).toBe(false);
+    expect(host.textContent).not.toContain('초안의 블록 수 또는 문서 크기 제한에 도달했습니다.');
+    await click('샘플 그룹에 하위 텍스트 추가');
+    const added = textField('샘플 그룹 하위 블록 2 텍스트 1');
+    expect(added.value).toBe('새 소개 문구');
+    expect(document.activeElement).toBe(added);
+    expect(methods(fetchImpl)).toEqual(['GET']);
+  }
+});
+
+it('그룹 바로 아래 블록의 칸 수와 텍스트를 저장하고 기존 중첩 구조를 재조회한다', async () => {
+  const [intro, product, look, group] = sampleBlocks;
+  if (!intro || !product || !look || group?.block.type !== 'group') {
+    throw new Error('합성 문서에 필요한 블록이 없습니다.');
+  }
+  const existingGroup = {
+    ...group.block,
+    children: [...group.block.children, product.block, look.block],
+  };
+  const fetchImpl = vi.fn(createSyntheticDraftFetch([intro, { ...group, block: existingGroup }]));
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+
+  await click('샘플 그룹에 하위 텍스트 추가');
+  const addedField = textField('샘플 그룹 하위 블록 5 텍스트 1');
+  expect(document.activeElement).toBe(addedField);
+  expect(addedField.value).toBe('새 소개 문구');
+  await changeText('기존 서식이 있는 문구', '샘플 그룹 하위 블록 1 텍스트 1');
+  await changeText('추가한 문구', '샘플 그룹 하위 블록 5 텍스트 1');
+  const spans = [
+    [5, 9],
+    [7, 3],
+    [12, 1],
+    [1, 4],
+    [6, 8],
+  ] as const;
+  for (const [index, [pc, mobile]] of spans.entries()) {
+    await changeSpan(String(pc), `샘플 그룹 하위 블록 ${index + 1} PC 칸 수`);
+    await changeSpan(String(mobile), `샘플 그룹 하위 블록 ${index + 1} 모바일 칸 수`);
+  }
+  const [text, nestedGroup] = existingGroup.children;
+  if (text?.type !== 'text') throw new Error('합성 그룹에 텍스트가 없습니다.');
+  const expected = {
+    schemaVersion: 1,
+    blocks: [
+      intro.block,
+      {
+        ...existingGroup,
+        children: [
+          {
+            ...text,
+            desktopSpan: 5,
+            mobileSpan: 9,
+            runs: [{ text: '기존 서식이 있는 문구', marks: ['italic'] }, ...text.runs.slice(1)],
+          },
+          { ...nestedGroup, desktopSpan: 7, mobileSpan: 3 },
+          { ...product.block, desktopSpan: 12, mobileSpan: 1 },
+          { ...look.block, desktopSpan: 1, mobileSpan: 4 },
+          {
+            type: 'text',
+            desktopSpan: 6,
+            mobileSpan: 8,
+            runs: [{ text: '추가한 문구', marks: [] }],
+          },
+        ],
+      },
+    ],
+  };
+  expect(renderedDocument()).toEqual(expected);
+  await click('초안 저장');
+  await click('최신 초안 조회');
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+    expectedVersion: 1,
+    title: '페이지 그리드 샘플',
+    documentJson: JSON.stringify(expected),
+  });
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(host.textContent).toContain('최신 초안을 확인했습니다.');
+  expect(renderedDocument()).toEqual(expected);
+  expect(textField('샘플 그룹 하위 블록 5 텍스트 1')).toBe(addedField);
+  expect(button('초안 저장').disabled).toBe(true);
+});
+
+it('그룹 텍스트 오류를 저장 전에 막고 대기 중인 재조회 전후에 입력과 안내를 유지한다', async () => {
+  const gate = deferRequest();
+  const transport = createSyntheticDraftFetch();
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    if (fetchImpl.mock.calls.length === 2) await gate.promise;
+    return transport(input, init);
+  });
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  const label = '샘플 그룹 하위 블록 1 텍스트 1';
+  await changeText('<문구>', label);
+  const field = textField(label);
+  const errorId = field.getAttribute('aria-describedby') ?? '';
+  const select = spanControl('샘플 그룹 하위 블록 1 PC 칸 수');
+  const add = button('샘플 그룹에 하위 텍스트 추가');
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(document.getElementById(errorId)?.textContent).toContain('꺾쇠');
+  expect(host.textContent).toContain('텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.');
+  expect(button('초안 저장').disabled).toBe(true);
+  await click('초안 저장');
+  expect(methods(fetchImpl)).toEqual(['GET']);
+
+  await click('최신 초안 조회');
+  expect(field.readOnly).toBe(true);
+  expect(select.disabled).toBe(true);
+  expect(add.disabled).toBe(true);
+  await act(async () => gate.resolve());
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET']);
+  expect(field.value).toBe('<문구>');
+  expect(field.getAttribute('aria-describedby')).toBe(errorId);
+  expect(field.readOnly).toBe(false);
+  expect(select.disabled).toBe(false);
+  expect(add.disabled).toBe(false);
+  await changeText('수정한 문구', label);
+  expect(document.getElementById(errorId)).toBeNull();
+  expect(button('초안 저장').disabled).toBe(false);
 });
 
 it.each([
@@ -278,7 +412,7 @@ it.each([
 it('잘못된 문구가 있어도 한도 안에서 블록을 추가하고 재조회 후 입력을 유지한다', async () => {
   const fetchImpl = vi.fn(createSyntheticDraftFetch());
   await render(<GridDraftEditor fetchImpl={fetchImpl} />);
-  expect(host.querySelectorAll('textarea')).toHaveLength(2);
+  expect(host.querySelectorAll('fieldset[aria-label="소개 문구 편집"] textarea')).toHaveLength(2);
   await changeText('<문구>');
   await click('블록 추가');
   await click('텍스트 추가');

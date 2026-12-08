@@ -2,25 +2,18 @@ import { Button, cx } from '@cf/ui';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useId } from 'react';
-import {
-  SPANS,
-  type EditorBlock,
-  type SpanField,
-} from '@/app/grid-preview-prototype/grid-preview-model';
+import { BlockSpanFields } from '@/app/grid-preview-prototype/GridBlockFields';
+import type { EditorBlock, SpanField } from '@/app/grid-preview-prototype/grid-preview-model';
 
 type Direction = 'up' | 'down';
 export type MoveControl = Direction | 'handle';
-
-const SPAN_CONTROLS = [
-  { field: 'desktopSpan', label: 'PC 칸 수' },
-  { field: 'mobileSpan', label: '모바일 칸 수' },
-] as const;
 
 type SortableBlockRowProps = {
   item: EditorBlock;
   position: number;
   total: number;
   disabled: boolean;
+  spanLocked: boolean;
   onMove: (direction: Direction) => void;
   onSpanChange: (field: SpanField, value: number) => void;
 };
@@ -32,6 +25,7 @@ export function SortableBlockRow({
   position,
   total,
   disabled,
+  spanLocked,
   onMove,
   onSpanChange,
 }: SortableBlockRowProps) {
@@ -101,27 +95,13 @@ export function SortableBlockRow({
       <span id={positionId} className="sr-only">
         {position}번째 블록, 전체 {total}개
       </span>
-      <div className="flex flex-wrap items-center gap-3">
-        {SPAN_CONTROLS.map(({ field, label }) => (
-          <label key={field} className="flex items-center gap-2 text-sm">
-            {label}
-            <select
-              aria-label={`${item.label} ${label}`}
-              aria-describedby={positionId}
-              className="h-11 border border-border bg-bg px-2"
-              value={item.block[field]}
-              disabled={disabled}
-              onChange={(event) => onSpanChange(field, Number(event.currentTarget.value))}
-            >
-              {SPANS.map((span) => (
-                <option key={span} value={span}>
-                  {span}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
-      </div>
+      <BlockSpanFields
+        block={item.block}
+        label={item.label}
+        descriptionId={positionId}
+        disabled={spanLocked}
+        onSpanChange={onSpanChange}
+      />
     </li>
   );
 }

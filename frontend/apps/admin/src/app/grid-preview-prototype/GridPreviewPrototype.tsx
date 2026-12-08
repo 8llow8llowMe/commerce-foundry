@@ -19,6 +19,7 @@ import {
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
+import { GroupLayoutFields, TextRunFields } from '@/app/grid-preview-prototype/GridBlockFields';
 import { GridDraftHistory } from '@/app/grid-preview-prototype/GridDraftHistory';
 import { GridPublications } from '@/app/grid-preview-prototype/GridPublications';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
@@ -26,9 +27,9 @@ import {
   DRAFT_PAGE_ID,
   fitsDraftAddLimits,
   referenceProblem,
-  textRunProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
+  appendGroupText,
   createTopLevelBlock,
   isReferenceType,
   referenceIdOf,
@@ -59,6 +60,7 @@ const DRAG_INSTRUCTIONS =
 const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
 
 const EMPTY_ITEMS: EditorBlock[] = [];
+const ADD_LIMIT = '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
 
 export function GridPreviewPrototype() {
   const [fetchImpl] = useState(createSyntheticDraftFetch);
@@ -95,6 +97,7 @@ export function GridDraftEditor({
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
   const editLocked = operation !== null || view.kind !== 'ready';
   const [isDragging, setIsDragging] = useState(false);
+  const fieldsLocked = editLocked || isDragging;
   const [width, setWidth] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const list = useRef<HTMLOListElement>(null);
@@ -139,15 +142,15 @@ export function GridDraftEditor({
   };
 
   function addBlock(type: Block['type'], referenceId?: string) {
-    if (editLocked || isDragging) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+    if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
     if (publicationPageId && isReferenceType(type)) {
       const error = referenceProblem(type, referenceId ?? '');
       if (error) return error;
     }
-    const item = createTopLevelBlock(items, type, referenceId);
+    const item = createTopLevelBlock(items, type, referenceId, !publicationPageId);
     const next = [...items, item];
     if (!fitsDraftAddLimits(toDocument(next))) {
-      return '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
+      return ADD_LIMIT;
     }
     pendingFocus.current = { key: item.key, control: 'handle' };
     editItems(() => next);
@@ -169,13 +172,22 @@ export function GridDraftEditor({
     editItems(() => next);
   }
 
-  function changeSpan(key: string, field: SpanField, span: number) {
-    editItems((current) => updateBlockSpan(current, key, field, span));
+  function addGroupText(key: string) {
+    if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+    const next = appendGroupText(items, key);
+    if (!fitsDraftAddLimits(toDocument(next))) return ADD_LIMIT;
+    editItems(() => next);
+    return null;
   }
 
-  function changeText(key: string, index: number, text: string) {
-    if (isDragging) return;
-    editItems((current) => updateTextRun(current, key, index, text));
+  function changeSpan(key: string, field: SpanField, span: number, childIndex?: number) {
+    if (fieldsLocked) return;
+    editItems((current) => updateBlockSpan(current, key, field, span, childIndex));
+  }
+
+  function changeText(key: string, index: number, text: string, childIndex?: number) {
+    if (fieldsLocked) return;
+    editItems((current) => updateTextRun(current, key, index, text, childIndex));
   }
 
   if (publicationPageId && view.kind === 'unopened' && view.denied) {
@@ -304,6 +316,7 @@ export function GridDraftEditor({
                   position={index + 1}
                   total={items.length}
                   disabled={editLocked}
+                  spanLocked={fieldsLocked}
                   onMove={(direction) =>
                     move(index, index + (direction === 'up' ? -1 : 1), direction)
                   }
@@ -322,8 +335,19 @@ export function GridDraftEditor({
               key={key}
               label={label}
               runs={block.runs}
-              readOnly={editLocked || isDragging}
+              readOnly={fieldsLocked}
               onTextChange={(index, text) => changeText(key, index, text)}
+            />
+          ) : block.type === 'group' ? (
+            <GroupLayoutFields
+              key={key}
+              label={label}
+              blocks={block.children}
+              draftItems={items}
+              disabled={fieldsLocked}
+              onAddText={() => addGroupText(key)}
+              onSpanChange={(child, field, span) => changeSpan(key, field, span, child)}
+              onTextChange={(child, index, text) => changeText(key, index, text, child)}
             />
           ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
             <div key={key} className="min-w-0 bg-muted p-3">
@@ -331,7 +355,7 @@ export function GridDraftEditor({
                 label={`${label} ID`}
                 referenceType={block.type}
                 referenceId={referenceIdOf(block)}
-                readOnly={editLocked || isDragging}
+                readOnly={fieldsLocked}
                 onChange={(referenceId) => {
                   if (!isDragging)
                     editItems((current) => updateReference(current, key, referenceId));
@@ -387,52 +411,5 @@ export function GridDraftEditor({
         </details>
       </div>
     </Content>
-  );
-}
-
-function TextRunFields({
-  label,
-  runs,
-  readOnly,
-  onTextChange,
-}: {
-  label: string;
-  runs: Extract<Block, { type: 'text' }>['runs'];
-  readOnly: boolean;
-  onTextChange: (index: number, text: string) => void;
-}) {
-  const idPrefix = useId();
-  return (
-    <fieldset aria-label={`${label} 편집`} className="grid min-w-0 gap-2 bg-muted p-3">
-      {runs.map(({ text }, index) => {
-        const id = `${idPrefix}-text-${index}`;
-        const error = textRunProblem(text);
-        return (
-          <div key={id} className="grid min-w-0 gap-1">
-            <label htmlFor={id} className="text-sm font-medium">
-              {label} 텍스트 {index + 1}
-            </label>
-            <textarea
-              id={id}
-              rows={2}
-              value={text}
-              readOnly={readOnly}
-              aria-invalid={!!error || undefined}
-              aria-describedby={error ? `${id}-error` : undefined}
-              className={cx(
-                'w-full resize-y border bg-bg px-2 py-1 text-sm',
-                error ? 'border-danger' : 'border-border',
-              )}
-              onChange={(event) => onTextChange(index, event.currentTarget.value)}
-            />
-            {error && (
-              <p id={`${id}-error`} className="text-sm text-danger">
-                {error}
-              </p>
-            )}
-          </div>
-        );
-      })}
-    </fieldset>
   );
 }
