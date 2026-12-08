@@ -3,7 +3,9 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationMetricsRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
 import java.time.Instant;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -15,6 +17,15 @@ public class ConversationMetricsReadAdapter implements ConversationMetricsReadPo
     public ReceiptQueryResult countReceipts(Instant from, Instant to, Instant asOf) {
         var counts = metricsRepository.countReceipts(from, to, asOf);
         return new ReceiptQueryResult(counts.getReceivedCount(), counts.getHandoffRequestedCount());
+    }
+
+    @Override
+    public List<RecontactCandidateQueryResult> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
+                                                                     long windowSeconds, long afterTerminalId, int limit) {
+        return metricsRepository.findRecontactCandidates(from, to, asOf, latestMatureTerminal, windowSeconds, afterTerminalId, Limit.of(limit))
+            .stream()
+            .map(row -> new RecontactCandidateQueryResult(row.getTerminalId(), row.getGuestSessionId(), row.getTerminalAt(), row.getRecontacted()))
+            .toList();
     }
 
     @Override

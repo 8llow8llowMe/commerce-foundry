@@ -2,10 +2,39 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence.rep
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEventEntity;
 import java.time.Instant;
+import java.util.List;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 public interface ConversationMetricsRepository extends Repository<ConversationEventEntity, Long> {
+
+    String FIRST_OBSERVED_CUSTOMER_RECEIPT = """
+        receipt.authorType = CUSTOMER and receipt.createdAt < :asOf
+        and not exists (
+            select 1 from MessageEntity earlier
+            where earlier.conversationId = receipt.conversationId and earlier.authorType = CUSTOMER
+              and earlier.seq < receipt.seq and earlier.createdAt < :asOf
+        )
+        """;
+
+    String TERMINAL_COHORT = """
+        terminal.kind = STATUS_CHANGED and terminal.toStatus in (RESOLVED, CLOSED)
+        and terminal.fromStatus not in (RESOLVED, CLOSED)
+        and terminal.occurredAt >= :from and terminal.occurredAt < :to and terminal.occurredAt < :asOf
+        and exists (
+            select 1 from MessageEntity customer
+            where customer.conversationId = terminal.conversationId and customer.authorType = CUSTOMER
+              and customer.createdAt < :asOf
+        )
+        and not exists (
+            select 1 from ConversationEventEntity earlier
+            where earlier.conversationId = terminal.conversationId and earlier.kind = STATUS_CHANGED
+              and earlier.toStatus in (RESOLVED, CLOSED) and earlier.fromStatus not in (RESOLVED, CLOSED)
+              and (earlier.occurredAt < terminal.occurredAt
+                   or (earlier.occurredAt = terminal.occurredAt and earlier.id < terminal.id))
+        )
+        """;
 
     @Query("""
         select count(receipt.id) as receivedCount,
@@ -15,15 +44,10 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
                   and handoff.kind = HANDOFF_REQUESTED and handoff.occurredAt < :asOf
             ) then 1 else 0 end), 0) as handoffRequestedCount
         from MessageEntity receipt
-        where receipt.authorType = CUSTOMER
-          and exists (select 1 from ConversationEntity conversation where conversation.id = receipt.conversationId)
-          and receipt.createdAt >= :from and receipt.createdAt < :to and receipt.createdAt < :asOf
-          and not exists (
-              select 1 from MessageEntity earlier
-              where earlier.conversationId = receipt.conversationId and earlier.authorType = CUSTOMER
-                and earlier.seq < receipt.seq and earlier.createdAt < :asOf
-          )
-        """)
+        where exists (select 1 from ConversationEntity conversation where conversation.id = receipt.conversationId)
+          and receipt.createdAt >= :from and receipt.createdAt < :to
+          and
+        """ + FIRST_OBSERVED_CUSTOMER_RECEIPT)
     ReceiptCounts countReceipts(Instant from, Instant to, Instant asOf);
 
     @Query("""
@@ -42,24 +66,43 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
                 )
             then 1 else 0 end), 0) as unconfirmedAiClosureCandidateCount
         from ConversationEventEntity terminal
-        where terminal.kind = STATUS_CHANGED and terminal.toStatus in (RESOLVED, CLOSED)
-          and terminal.fromStatus not in (RESOLVED, CLOSED)
-          and terminal.occurredAt >= :from and terminal.occurredAt < :to and terminal.occurredAt < :asOf
-          and exists (select 1 from ConversationEntity conversation where conversation.id = terminal.conversationId)
-          and exists (
-              select 1 from MessageEntity customer
-              where customer.conversationId = terminal.conversationId and customer.authorType = CUSTOMER
-                and customer.createdAt < :asOf
-          )
-          and not exists (
-              select 1 from ConversationEventEntity earlier
-              where earlier.conversationId = terminal.conversationId and earlier.kind = STATUS_CHANGED
-                and earlier.toStatus in (RESOLVED, CLOSED) and earlier.fromStatus not in (RESOLVED, CLOSED)
-                and (earlier.occurredAt < terminal.occurredAt
-                     or (earlier.occurredAt = terminal.occurredAt and earlier.id < terminal.id))
-          )
-        """)
+        where exists (select 1 from ConversationEntity conversation where conversation.id = terminal.conversationId)
+          and
+        """ + TERMINAL_COHORT)
     TerminalCounts countTerminals(Instant from, Instant to, Instant asOf);
+
+    // PostgreSQL의 Instant 차이는 달력과 시간대 전환의 영향을 받지 않는 경과 초다.
+    @Query("""
+        select terminal.id as terminalId, original.guestSessionId as guestSessionId,
+            terminal.occurredAt as terminalAt, case when exists (
+                select 1 from ConversationEntity nextConversation
+                join MessageEntity receipt on receipt.conversationId = nextConversation.id
+                where nextConversation.id <> original.id
+                  and (nextConversation.memberId = original.memberId or nextConversation.guestSessionId = original.guestSessionId)
+                  and receipt.createdAt > terminal.occurredAt
+                  and timestampdiff(second, terminal.occurredAt, receipt.createdAt) < cast(:windowSeconds as Long)
+                  and
+        """ + FIRST_OBSERVED_CUSTOMER_RECEIPT + """
+            ) then true else false end as recontacted
+        from ConversationEventEntity terminal
+        join ConversationEntity original on original.id = terminal.conversationId
+        where terminal.id > :afterTerminalId and terminal.occurredAt <= :latestMatureTerminal
+          and
+        """ + TERMINAL_COHORT + """
+        order by terminal.id
+        """)
+    List<RecontactCandidate> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
+                                                    long windowSeconds, long afterTerminalId, Limit limit);
+
+    interface RecontactCandidate {
+        long getTerminalId();
+
+        Long getGuestSessionId();
+
+        Instant getTerminalAt();
+
+        boolean getRecontacted();
+    }
 
     interface ReceiptCounts {
         long getReceivedCount();

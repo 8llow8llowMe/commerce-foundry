@@ -8,7 +8,9 @@ import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSess
 import com.commercefoundry.domainlayer.guestsession.application.port.out.GuestSessionStorePort;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSession;
 import com.commercefoundry.persistence.util.ConstraintViolations;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.Map;
 import jakarta.persistence.EntityManager;
@@ -64,6 +66,13 @@ public class GuestSessionStoreAdapter implements GuestSessionStorePort {
     @Override
     public Optional<GuestSession> findById(long id) {
         return repository.findById(id).map(mapper::toDomain);
+    }
+
+    @Override
+    public List<ObservationWindowQueryResult> findObservationWindows(Set<Long> sessionIds) {
+        return repository.findObservationWindows(sessionIds).stream()
+            .map(row -> new ObservationWindowQueryResult(row.getSessionId(), row.getExpiresAt(), row.getRevokedAt()))
+            .toList();
     }
 
     @Override

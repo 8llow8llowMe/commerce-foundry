@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -26,6 +27,17 @@ public class ConversationMetricsProcessor {
         }
 
         return countInSnapshot(from, to, asOf);
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public List<RecontactCandidate> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
+                                                           long windowSeconds, long afterTerminalId, int limit) {
+        return metricsPort.findRecontactCandidates(from, to, asOf, latestMatureTerminal, windowSeconds, afterTerminalId, limit).stream()
+            .map(row -> new RecontactCandidate(row.terminalId(), row.guestSessionId(), row.terminalAt(), row.recontacted()))
+            .toList();
+    }
+
+    public record RecontactCandidate(long terminalId, Long guestSessionId, Instant terminalAt, boolean recontacted) {
     }
 
     // 일별 집계는 원천 조회와 스냅숏 저장을 같은 트랜잭션에서 수행한다.
