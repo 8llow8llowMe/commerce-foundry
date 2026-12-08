@@ -71,6 +71,21 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         """ + TERMINAL_COHORT)
     TerminalCounts countTerminals(Instant from, Instant to, Instant asOf);
 
+    @Query("""
+        select count(terminal.id) as terminalCount,
+            coalesce(sum(case when terminal.fromStatus = HUMAN_ACTIVE and terminal.toStatus = RESOLVED
+                and terminal.actorType = ADMIN then 1 else 0 end), 0) as operatorResolvedCount,
+            coalesce(sum(case when exists (
+                select 1 from MessageEntity reply
+                where reply.conversationId = terminal.conversationId and reply.authorType = AGENT
+                  and reply.createdAt < :asOf
+            ) then 1 else 0 end), 0) as terminalWithAgentMessageCount
+        from ConversationEventEntity terminal
+        where exists (select 1 from ConversationEntity conversation where conversation.id = terminal.conversationId)
+          and
+        """ + TERMINAL_COHORT)
+    ResolutionEvidenceCounts countResolutionEvidence(Instant from, Instant to, Instant asOf);
+
     // PostgreSQL의 Instant 차이는 달력과 시간대 전환의 영향을 받지 않는 경과 초다.
     @Query("""
         select terminal.id as terminalId, original.guestSessionId as guestSessionId,
@@ -108,6 +123,14 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         long getReceivedCount();
 
         long getHandoffRequestedCount();
+    }
+
+    interface ResolutionEvidenceCounts {
+        long getTerminalCount();
+
+        long getOperatorResolvedCount();
+
+        long getTerminalWithAgentMessageCount();
     }
 
     interface TerminalCounts {

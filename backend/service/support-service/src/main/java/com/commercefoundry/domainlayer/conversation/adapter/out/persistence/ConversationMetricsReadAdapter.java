@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationMetricsRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import java.time.Instant;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,13 @@ public class ConversationMetricsReadAdapter implements ConversationMetricsReadPo
             .stream()
             .map(row -> new RecontactCandidateQueryResult(row.getTerminalId(), row.getGuestSessionId(), row.getTerminalAt(), row.getRecontacted()))
             .toList();
+    }
+
+    @Override
+    public ConversationResolutionEvidence countResolutionEvidence(Instant from, Instant to, Instant asOf) {
+        var counts = metricsRepository.countResolutionEvidence(from, to, asOf);
+        return new ConversationResolutionEvidence(counts.getTerminalCount(), counts.getOperatorResolvedCount(),
+            counts.getTerminalWithAgentMessageCount());
     }
 
     @Override

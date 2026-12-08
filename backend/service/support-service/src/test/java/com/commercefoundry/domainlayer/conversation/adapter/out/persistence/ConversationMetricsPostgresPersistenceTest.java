@@ -24,6 +24,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationResolutionEvidenceFacade;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
@@ -33,6 +34,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiU
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Tokens;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -83,7 +85,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
-    ConversationAiUsageProcessor.class})
+    ConversationAiUsageProcessor.class, ConversationResolutionEvidenceFacade.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @Container
@@ -101,6 +103,7 @@ class ConversationMetricsPostgresPersistenceTest {
     private static final Instant NEXT_SEOUL_MIDNIGHT = Instant.parse("2026-11-29T15:00:00Z");
 
     @Autowired ConversationMetricsProcessor metrics;
+    @Autowired ConversationResolutionEvidenceFacade resolutionEvidence;
     @Autowired ConversationDailyMetricsUseCase dailyMetrics;
     @Autowired ConversationDailyMetricsRepository dailyMetricsRepository;
     @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
@@ -190,6 +193,83 @@ class ConversationMetricsPostgresPersistenceTest {
 
         assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(4, 0, 3, 1, 1));
         assertThat(metrics.read(FROM, TO, terminalAt.plusSeconds(1))).isEqualTo(new ConversationMetricsCounts(4, 0, 3, 1, 2));
+    }
+
+    @Test
+    void separatesOperatorResolutionFromAgentRepliesAndTerminalsWithoutResolutionEvidence() {
+        conversations(1, 2, 3, 4, 5, 6, 7);
+        Instant terminalAt = FROM.plusSeconds(10);
+        for (long conversationId : new long[] {1, 2, 3, 4, 6, 7}) {
+            message(conversationId, 1, "CUSTOMER", FROM);
+        }
+
+        // 고객 확인 기록이 없어도 운영자의 해결 전이와 기존 AI 후보가 같이 관측된다.
+        message(1, 2, "AI", FROM.plusSeconds(1));
+        resolve(11, 1, terminalAt);
+
+        message(2, 2, "AGENT", FROM.plusSeconds(1));
+        message(2, 3, "AGENT", FROM.plusSeconds(2));
+        event(21, 2, "STATUS_CHANGED", "HUMAN_ACTIVE", "CLOSED", terminalAt);
+
+        message(3, 2, "AI", FROM.plusSeconds(1));
+        event(31, 3, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", terminalAt);
+        message(4, 2, "AI", FROM.plusSeconds(1)); // 종료가 기록되지 않은 무응답 대화
+        event(51, 5, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", terminalAt); // 고객 접수 없음
+        // 현재 도메인이 쓰지 않는 전이도 해결 상태만으로 운영자 해결로 분류하지 않는다.
+        event(61, 6, "STATUS_CHANGED", "HUMAN_ACTIVE", "RESOLVED", terminalAt, "SYSTEM");
+        event(71, 7, "STATUS_CHANGED", "AI_ACTIVE", "RESOLVED", terminalAt);
+
+        var result = resolutionEvidence.read(FROM, TO, AS_OF);
+        assertThat(result).isEqualTo(new ConversationResolutionEvidence(5, 1, 1));
+        assertThat(result.terminalWithoutRecordedResolutionCount()).isEqualTo(4);
+        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(6, 0, 3, 2, 1));
+    }
+
+    @Test
+    void usesFirstTerminalAndExclusiveBoundsForResolutionEvidence() {
+        conversations(1, 2, 3, 4);
+        for (long conversationId = 1; conversationId <= 4; conversationId++) {
+            message(conversationId, 1, "CUSTOMER", FROM.minusSeconds(60));
+        }
+
+        resolve(11, 1, FROM);
+        event(12, 1, "STATUS_CHANGED", "RESOLVED", "CLOSED", FROM.plusSeconds(1), "SYSTEM");
+        message(1, 2, "AGENT", AS_OF); // 종료 시각보다 늦어도 컷오프 이후에 관측할 수 있다.
+        resolve(21, 2, FROM.minus(1, ChronoUnit.MICROS));
+        event(22, 2, "STATUS_CHANGED", "RESOLVED", "CLOSED", FROM.plusSeconds(1), "SYSTEM");
+        // 합성 재진입 행은 조회 기간 이전의 첫 종료가 있으면 집계하지 않는다.
+        event(23, 2, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", FROM.plusSeconds(2));
+        event(31, 3, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", TO);
+        event(41, 4, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", FROM);
+        resolve(42, 4, FROM); // 같은 발생 시각이면 더 작은 id의 첫 종료를 사용한다.
+
+        assertThat(resolutionEvidence.read(FROM, TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0));
+        assertThat(resolutionEvidence.read(FROM, TO, AS_OF.plusNanos(100))).isEqualTo(new ConversationResolutionEvidence(2, 1, 1));
+        assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0));
+        assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO.plusNanos(100)))
+            .isEqualTo(new ConversationResolutionEvidence(3, 1, 0));
+        assertThat(resolutionEvidence.read(FROM.plusNanos(100), TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
+        assertThat(resolutionEvidence.read(FROM.plusNanos(100), FROM.plusNanos(900), AS_OF))
+            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
+        assertThat(resolutionEvidence.read(FROM, TO, FROM)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
+    }
+
+    @Test
+    void rejectsInvalidResolutionEvidenceWindows() {
+        assertThatExceptionOfType(ConversationMetricsException.class)
+            .isThrownBy(() -> resolutionEvidence.read(FROM, FROM, AS_OF))
+            .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
+        assertThatExceptionOfType(ConversationMetricsException.class)
+            .isThrownBy(() -> resolutionEvidence.read(FROM, FROM.plus(32, ChronoUnit.DAYS), AS_OF))
+            .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
+        assertThatExceptionOfType(ConversationMetricsException.class)
+            .isThrownBy(() -> resolutionEvidence.read(null, TO, AS_OF))
+            .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
+        assertThatExceptionOfType(ConversationMetricsException.class)
+            .isThrownBy(() -> resolutionEvidence.read(FROM, TO, Instant.parse("0000-12-31T23:59:59Z")))
+            .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
+        assertThat(resolutionEvidence.read(FROM, FROM.plus(31, ChronoUnit.DAYS), AS_OF))
+            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
     }
 
     @Test
@@ -665,7 +745,10 @@ class ConversationMetricsPostgresPersistenceTest {
     }
 
     private void event(long id, long conversationId, String kind, String fromStatus, String toStatus, Instant occurredAt) {
-        boolean isStatusChange = "STATUS_CHANGED".equals(kind);
+        event(id, conversationId, kind, fromStatus, toStatus, occurredAt, "STATUS_CHANGED".equals(kind) ? "ADMIN" : "CUSTOMER");
+    }
+
+    private void event(long id, long conversationId, String kind, String fromStatus, String toStatus, Instant occurredAt, String actorType) {
         String reason = "HANDOFF_REQUESTED".equals(kind) ? "CUSTOMER_REQUEST" : null;
         Timestamp storedAt = Timestamp.from(occurredAt.plusSeconds(1));
         jdbc.update("""
@@ -673,7 +756,7 @@ class ConversationMetricsPostgresPersistenceTest {
                 (id, conversation_id, kind, from_status, to_status, actor_type,
                  actor_member_id, reason, occurred_at, created_at, updated_at)
             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, id, conversationId, kind, fromStatus, toStatus, isStatusChange ? "ADMIN" : "CUSTOMER",
-            conversationId, reason, Timestamp.from(occurredAt), storedAt, storedAt);
+            """, id, conversationId, kind, fromStatus, toStatus, actorType,
+            "SYSTEM".equals(actorType) ? null : conversationId, reason, Timestamp.from(occurredAt), storedAt, storedAt);
     }
 }
