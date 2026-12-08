@@ -11,6 +11,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.payment.adapter.out.persistence.*;
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.repository.PaymentRepository;
 import com.commercefoundry.domainlayer.payment.application.command.OrderPaymentReplyCommand;
 import com.commercefoundry.domainlayer.payment.application.exception.OrderPaymentReplyException;
 import com.commercefoundry.domainlayer.payment.application.mapper.PaymentMapperImpl;
@@ -21,15 +22,20 @@ import com.commercefoundry.domainlayer.payment.application.port.out.query.OrderP
 import com.commercefoundry.domainlayer.payment.application.service.*;
 import com.commercefoundry.domainlayer.payment.application.service.processor.*;
 import com.commercefoundry.domainlayer.payment.domain.model.Payment;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentAnomalyObservation;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
 import com.commercefoundry.global.config.PaymentServiceFeaturesConfig;
 import com.commercefoundry.global.messaging.JpaProcessedEventStore;
 import com.commercefoundry.messaging.event.TopicNames;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.persistence.EntityManager;
+import java.lang.ref.Reference;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.ZoneOffset;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,12 +62,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, PaymentMapperImpl.class, PaymentRepositoryAdapter.class,
     PaymentCancelPersistenceAdapter.class, JpaProcessedEventStore.class, OrderPaymentReplyProcessor.class, PaymentCancelProcessor.class,
-    OrderPaymentReplyEventFacade.class, OrderPaymentReplyFailureAdapter.class, OrderPaymentReplyObservation.class, OrderPaymentReplyContract.Beans.class})
+    OrderPaymentReplyEventFacade.class, OrderPaymentReplyFailureAdapter.class, OrderPaymentReplyObservation.class, PaymentAnomalyObservationAdapter.class, OrderPaymentReplyContract.Beans.class})
 @TestPropertySource(properties = {"spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "commerce.messaging.enabled=false"})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 abstract class OrderPaymentReplyContract {
     static final String GROUP = "test.payment.order-payment-result";
     @Autowired OrderPaymentReplyEventFacade facade;
+    @Autowired PaymentRepository repository;
+    @Autowired PaymentAnomalyObservationAdapter anomalies;
     @Autowired OrderPaymentReplyProcessor processor;
     @Autowired PaymentCancelProcessor cancelProcessor;
     @Autowired PlatformTransactionManager manager;
@@ -135,6 +143,40 @@ abstract class OrderPaymentReplyContract {
         }).when(policy).onRejected(PAYMENT_ID);
         assertThat(facade.handle(command(Result.REJECTED_ORDER_CANCELED)).cancelCandidate()).isTrue();
         verify(policy).onRejected(PAYMENT_ID);
+    }
+    @ParameterizedTest
+    @EnumSource(value = Result.class, names = {"PAID", "REJECTED_ORDER_CANCELED"})
+    void committedOrderReplySeparatesLagAndRejectionButKeepsRejectedDoneAnomaly(Result reply) {
+        var observedAt = APPROVED_AT.plusSeconds(600);
+        var metrics = new PaymentOrderSyncMetrics(repository, Clock.fixed(observedAt, ZoneOffset.UTC), Duration.ofMinutes(5));
+        var unsyncedDone = new PaymentAnomalyObservation.Bucket(1, APPROVED_AT);
+        var registry = new SimpleMeterRegistry();
+        try {
+            metrics.bindTo(registry);
+            assertThat(registry.get(PaymentOrderSyncMetrics.PENDING).gauge().value()).isEqualTo(1);
+            assertThat(registry.get(PaymentOrderSyncMetrics.OLDEST_AGE).gauge().value()).isEqualTo(600);
+            assertThat(registry.get(PaymentOrderSyncMetrics.REJECTED).gauge().value()).isZero();
+            assertThat(anomalies.observeAnomalies(observedAt).doneOrderUnsynced()).isEqualTo(unsyncedDone);
+
+            result(reply);
+            assertThat(facade.handle(command(reply)).changed()).isTrue();
+            boolean paid = reply == Result.PAID;
+            var committed = fresh();
+            assertThat(committed.status()).isEqualTo(PaymentStatus.DONE);
+            assertThat(committed.orderSynced()).isEqualTo(paid);
+            assertThat(committed.orderSyncFailureCode()).isEqualTo(paid ? null : "ORDER_CANCELED");
+
+            assertThat(registry.get(PaymentOrderSyncMetrics.PENDING).gauge().value()).isZero();
+            assertThat(registry.get(PaymentOrderSyncMetrics.OLDEST_AGE).gauge().value()).isZero();
+            assertThat(registry.get(PaymentOrderSyncMetrics.REJECTED).gauge().value()).isEqualTo(paid ? 0 : 1);
+            assertThat(registry.get(PaymentOrderSyncMetrics.OBSERVATION_FAILURES).counter().count()).isZero();
+            assertThat(anomalies.observeAnomalies(observedAt).doneOrderUnsynced())
+                .isEqualTo(paid ? new PaymentAnomalyObservation.Bucket(0, null) : unsyncedDone);
+        } finally {
+            // Gauge의 약한 참조와 별개로 마지막 측정까지 테스트 바인더를 유지한다.
+            Reference.reachabilityFence(metrics);
+            registry.close();
+        }
     }
     @ParameterizedTest @EnumSource(Result.class)
     void sameDifferentEventsAndCleanupReplayAreBusinessIdempotent(Result result) {
