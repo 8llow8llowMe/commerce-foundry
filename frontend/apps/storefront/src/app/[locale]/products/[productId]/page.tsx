@@ -9,6 +9,7 @@ import { ProductContentBlocks } from '@/components/product/detail/ProductContent
 import { ProductGallery } from '@/components/product/detail/ProductGallery';
 import { ProductInfoAccordion } from '@/components/product/detail/ProductInfoAccordion';
 import { PurchasePanel, type PurchaseProduct } from '@/components/product/detail/PurchasePanel';
+import { RestockAlerts } from '@/components/product/detail/RestockAlerts';
 import { ProductLooks } from '@/components/product/look/ProductLooks';
 import { deliveryNote } from '@/lib/catalog/delivery-note';
 import { loadShippingNotice } from '@/lib/catalog/load-shipping-notice';
@@ -135,6 +136,7 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
             <p className="hidden text-sm text-muted-fg lg:block">{product.summary}</p>
           )}
           <PurchasePanel product={purchaseProduct} delivery={delivery} />
+          <RestockAlerts product={purchaseProduct} />
           {product.summary && <p className="text-sm text-muted-fg lg:hidden">{product.summary}</p>}
           <ProductInfoAccordion
             info={content.productInfo}
