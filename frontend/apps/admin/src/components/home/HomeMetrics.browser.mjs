@@ -19,6 +19,7 @@ import {
   SALES_REPORT_IDS,
   SALES_REPORTS,
   startHomeMetricsGateway,
+  VISIT_COUNTRIES,
   VISIT_SUMMARY,
 } from './home-metrics-browser-gateway.mjs';
 
@@ -38,6 +39,7 @@ const todayVisits = '오늘 방문(유입)';
 const weeklyVisits = '이번 주 방문(유입)';
 const weeklyOrders = '이번 주 주문';
 const retry = '핵심 지표 다시 불러오기';
+const loadingMetric = '집계를 불러오는 중입니다.';
 const failedMetric = '불러오지 못했습니다. 아래 버튼으로 다시 불러와 주세요.';
 
 function startAdmin(standalone, gatewayOrigin) {
@@ -96,7 +98,19 @@ async function expectVisibleText(container, name) {
   await container.getByText(name, { exact: true }).waitFor({ state: 'visible' });
 }
 
-function assertHomeReads(reads, status, visitStatus = status) {
+function expectOrderRead(arrived) {
+  return Promise.race([
+    arrived,
+    delay(4_000, null, { ref: false }).then(() => assert.fail('Weekly order read not received')),
+  ]);
+}
+
+function assertHomeReads(
+  reads,
+  status,
+  weeklyVisitStatus = status,
+  todayVisitStatus = weeklyVisitStatus,
+) {
   function queries(pathname) {
     return reads
       .filter((read) => read.url.pathname === pathname)
@@ -104,7 +118,11 @@ function assertHomeReads(reads, status, visitStatus = status) {
       .map(({ url, status }) => ({ search: [...url.searchParams].sort(), status }));
   }
   const query = (params, status) => ({ search: Object.entries(params).sort(), status });
-  assert.deepEqual(queries(VISIT_SUMMARY), [query(week, visitStatus), query(today, visitStatus)]);
+  assert.deepEqual(queries(VISIT_COUNTRIES), [], 'Home does not read countries');
+  assert.deepEqual(queries(VISIT_SUMMARY), [
+    query(week, weeklyVisitStatus),
+    query(today, todayVisitStatus),
+  ]);
   assert.deepEqual(queries(ORDERS), [
     query({ ...weeklyOrderBounds, page: '0', size: '1' }, status),
     query({ ...todayOrderBounds, page: '0', size: '1' }, 200),
@@ -322,7 +340,9 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         await expectVisibleText(row, failedMetric);
         assert.equal(await row.getByText(zero, { exact: true }).count(), 0, label);
       }
-      await unavailable.getByRole('button', { name: retry, exact: true }).waitFor();
+      const reload = unavailable.getByRole('button', { name: retry, exact: true });
+      await reload.waitFor();
+      assert.equal(await reload.count(), 1);
       await expectVisibleText(metricRow(unavailable, '오늘 주문'), '0건');
     }),
   );
@@ -447,14 +467,31 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
       ),
   );
 
-  await t.test('주문 집계가 대기 중이면 로딩을 보이고 한 지표의 오류는 나머지 0값과 구분한다', () =>
+  await t.test('매출 조회 한 건의 로그인 만료는 공통 로그인 안내와 다른 지표를 유지한다', () =>
+    withSalesReports(
+      'expiredDaily',
+      ['401 ' + dailyList, '200 ' + weeklyList, '200 ' + weeklyDetail],
+      async (metrics) => {
+        const daily = metricRow(metrics, '최근 일간 매출');
+        await expectVisibleText(daily, '로그인이 만료되었습니다. 다시 로그인해 주세요.');
+        assert.equal(await daily.locator('a[href], time').count(), 0);
+        await expectSalesLink(metrics, '다시 로그인', '/login');
+        await expectVisibleText(metricRow(metrics, '지난주 매출'), '9,000원');
+        await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
+      },
+    ),
+  );
+
+  await t.test('한 지표를 기다리는 동안 정상·빈 결과와 다른 지표의 오류를 먼저 표시한다', () =>
     withPage(async (page) => {
-      gateway.setMode('zero');
-      gateway.setSalesMode('stored');
+      gateway.setMode('weeklyVisitsUnavailable');
+      gateway.setSalesMode('dailyOnly');
       const initial = gateway.reads.length;
       const held = gateway.holdWeeklyOrderCount();
       const metrics = page.getByRole('region', { name: '핵심 지표', exact: true });
-      const loading = metrics.getByRole('status').getByText('핵심 지표를 불러오는 중입니다.');
+      const orders = metricRow(metrics, weeklyOrders);
+      const visitsError = metricRow(metrics, weeklyVisits);
+      const loading = orders.getByRole('status').getByText(loadingMetric);
       try {
         assert.equal((await page.goto(origin, { waitUntil: 'commit' })).status(), 200);
         await Promise.race([
@@ -464,26 +501,34 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
           ),
         ]);
         await loading.waitFor();
-        assert.equal(await metrics.locator('dl, a[href], button').count(), 0);
+        await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
+        await expectVisibleText(metricRow(metrics, todayVisits), '0회');
+        await expectVisibleText(metricRow(metrics, '어제 매출'), '0원');
+        await expectVisibleText(
+          metricRow(metrics, '최근 주간 매출'),
+          '저장된 주간 리포트가 없습니다. 매출 리포트 화면에서 만들 수 있습니다.',
+        );
+        await expectVisibleText(visitsError, failedMetric);
+        await metrics.getByRole('button', { name: retry, exact: true }).waitFor();
+        assert.equal(await visitsError.getByText('0회', { exact: true }).count(), 0);
+        assert.equal(await orders.locator('a[href], button').count(), 0);
+        await loading.waitFor({ state: 'visible' });
       } finally {
         held.release(503);
       }
 
       await loading.waitFor({ state: 'hidden' });
-      const orders = metricRow(metrics, weeklyOrders);
       await expectVisibleText(orders, failedMetric);
       assert.equal(await orders.getByText('0건', { exact: true }).count(), 0);
-      await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
-      for (const label of [todayVisits, weeklyVisits]) {
-        await expectVisibleText(metricRow(metrics, label), '0회');
-      }
-      await expectVisibleText(metricRow(metrics, '어제 매출'), '0원');
-      assertHomeReads(gateway.reads.slice(initial), 503, 200);
+      assertHomeReads(gateway.reads.slice(initial), 503, 503, 200);
 
+      gateway.setMode('zero');
       const started = gateway.reads.length;
       const reload = metrics.getByRole('button', { name: retry, exact: true });
+      assert.equal(await reload.count(), 1);
       await reload.click();
       await expectVisibleText(orders, '0건');
+      await expectVisibleText(visitsError, '0회');
       await reload.waitFor({ state: 'hidden' });
       assertHomeReads(gateway.reads.slice(started), 200);
     }),
@@ -499,31 +544,46 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         const browserMetricReads = [];
         page.on('request', (request) => {
           const url = new URL(request.url());
-          if (url.pathname === VISIT_SUMMARY || isSalesApi(url)) {
+          if (
+            url.pathname === VISIT_SUMMARY ||
+            url.pathname === VISIT_COUNTRIES ||
+            isSalesApi(url)
+          ) {
             browserMetricReads.push(url.pathname);
           }
         });
-        const metrics = await openMetrics(page);
-        await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
-        await expectVisibleText(metricRow(metrics, weeklyOrders), '0건');
-        for (const label of [todayVisits, weeklyVisits]) {
-          const row = metricRow(metrics, label);
-          await expectVisibleText(row, '조회 권한이 없습니다.');
-          assert.equal(await row.locator('a[href]').count(), 0);
-        }
-
+        const held = gateway.holdWeeklyOrderCount();
+        const metrics = page.getByRole('region', { name: '핵심 지표', exact: true });
+        const weekly = metricRow(metrics, weeklyOrders);
         const daily = metricRow(metrics, allowedSales ? '어제 매출' : '최근 일간 매출');
-        if (allowedSales) {
-          await expectVisibleText(daily, '0원');
-        } else {
-          for (const row of [daily, metricRow(metrics, '최근 주간 매출')]) {
+        try {
+          assert.equal((await page.goto(origin, { waitUntil: 'commit' })).status(), 200);
+          await expectOrderRead(held.arrived);
+          await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
+          for (const label of [todayVisits, weeklyVisits]) {
+            const row = metricRow(metrics, label);
             await expectVisibleText(row, '조회 권한이 없습니다.');
-            assert.equal(await row.locator('a[href], time').count(), 0);
+            assert.equal(await row.locator('a[href]').count(), 0);
           }
+          if (allowedSales) {
+            await expectVisibleText(daily, '0원');
+            await expectVisibleText(metricRow(metrics, '지난주 매출'), '9,000원');
+          } else {
+            for (const row of [daily, metricRow(metrics, '최근 주간 매출')]) {
+              await expectVisibleText(row, '조회 권한이 없습니다.');
+              assert.equal(await row.locator('a[href], time').count(), 0);
+            }
+          }
+          await expectVisibleText(weekly.getByRole('status'), loadingMetric);
+        } finally {
+          held.release(200);
         }
+        await expectVisibleText(weekly, '0건');
         const homeReads = gateway.reads.slice(started);
         assert.deepEqual(
-          homeReads.filter(({ url }) => url.pathname === VISIT_SUMMARY),
+          homeReads.filter(
+            ({ url }) => url.pathname === VISIT_SUMMARY || url.pathname === VISIT_COUNTRIES,
+          ),
           [],
         );
         assert.deepEqual(browserMetricReads, []);
