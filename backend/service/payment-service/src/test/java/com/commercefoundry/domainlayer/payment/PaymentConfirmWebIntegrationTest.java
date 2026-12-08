@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.payment;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -39,6 +40,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -153,12 +156,16 @@ class PaymentConfirmWebIntegrationTest {
     }
 
     private static void stubPendingOrder(long orderId, long amount, CurrencyCode currency, Instant dueAt) {
+        stubPendingOrder(orderId, orderId, amount, currency, dueAt);
+    }
+
+    private static void stubPendingOrder(long requestedOrderId, long responseOrderId, long amount, CurrencyCode currency, Instant dueAt) {
         String body = """
             {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null,"fieldErrors":null},
              "dataBody":{"orderId":"%d","memberId":"%d","status":"PENDING_PAYMENT","totalAmount":{"amount":%d,"currency":"%s"},
                "orderName":"테스트 저고리 외 1건","paymentDueAt":"%s"}}
-            """.formatted(orderId, TestTokens.MEMBER_ID, amount, currency, dueAt);
-        order.stubFor(get(urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary"))
+            """.formatted(responseOrderId, TestTokens.MEMBER_ID, amount, currency, dueAt);
+        order.stubFor(get(urlPathEqualTo("/internal/v1/orders/" + requestedOrderId + "/payment-summary"))
             .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody(body)));
     }
 
@@ -175,7 +182,13 @@ class PaymentConfirmWebIntegrationTest {
     }
 
     private MvcTestResult confirm(UUID key, String pgOrderId, String paymentKey) {
-        String body = "{\"paymentKey\":\"%s\",\"pgOrderId\":\"%s\",\"amount\":{\"amount\":%d,\"currency\":\"KRW\"}}".formatted(paymentKey, pgOrderId, AMOUNT);
+        return confirm(key, pgOrderId, paymentKey, AMOUNT, CurrencyCode.KRW);
+    }
+
+    private MvcTestResult confirm(UUID key, String pgOrderId, String paymentKey, long amount, CurrencyCode currency) {
+        String body = """
+            {"paymentKey":"%s","pgOrderId":"%s","amount":{"amount":%d,"currency":"%s"}}
+            """.formatted(paymentKey, pgOrderId, amount, currency);
         return mvc.post().uri("/api/v1/payments/confirm").header(HttpHeaders.AUTHORIZATION, bearer())
             .header("Idempotency-Key", key.toString()).contentType(MediaType.APPLICATION_JSON).content(body).exchange();
     }
@@ -330,25 +343,87 @@ class PaymentConfirmWebIntegrationTest {
         assertThat(toss.getAllServeEvents()).isEmpty();
     }
 
-    @Test
-    @DisplayName("준비 뒤 주문 요약의 통화만 USD로 바뀌면 409 PAYMENT_012이며 READY 기록을 그대로 둔다")
-    void rejectsCurrencyMismatchWhenRecheckingOrder() {
+    @ParameterizedTest(name = "응답 주문 ID 불일치={0}, 금액={1}, 통화={2}")
+    @CsvSource({
+        "false, 129000, USD, 409, PAYMENT_012",
+        "false, 129001, KRW, 409, PAYMENT_012",
+        "true, 129000, KRW, 503, PAYMENT_011"
+    })
+    @DisplayName("승인 직전 주문 원본의 금액·통화·주문 ID가 다르면 결제사 호출 없이 READY를 보존한다")
+    void rejectsMismatchedOrderOnRecheck(boolean wrongOrderId, long orderAmount, CurrencyCode orderCurrency, int status, String code) {
         long orderId = ORDER_IDS.incrementAndGet();
         Instant dueAt = futurePaymentDue();
         stubPendingOrder(orderId, AMOUNT, CurrencyCode.KRW, dueAt);
         String pgOrderId = prepare(orderId);
         long version = versionOf(pgOrderId);
-        stubPendingOrder(orderId, AMOUNT, CurrencyCode.USD, dueAt);
+        stubPendingOrder(orderId, wrongOrderId ? orderId + 1 : orderId, orderAmount, orderCurrency, dueAt);
 
         MvcTestResult result = confirm(UUID.randomUUID(), pgOrderId, paymentKey(pgOrderId));
 
-        assertThat(result).hasStatus(409);
-        assertThat(codeOf(result)).isEqualTo("PAYMENT_012");
+        assertThat(result).hasStatus(status);
+        assertThat(codeOf(result)).isEqualTo(code);
         assertThat(dbStatusOf(pgOrderId)).isEqualTo("READY");
         assertThat(versionOf(pgOrderId)).isEqualTo(version);
         assertThat(approvedEventsOf(pgOrderId)).isZero();
         order.verify(2, getRequestedFor(urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary")));
         assertThat(toss.getAllServeEvents()).isEmpty();
+    }
+
+    @ParameterizedTest(name = "잘못된 승인 금액={0} {1}, 정정 승인 간편결제={2}")
+    @CsvSource({"129001, KRW, 카카오페이", "129000, USD, 네이버페이"})
+    @DisplayName("승인 본문 금액·통화가 다르면 원격 호출 없이 거절하고 같은 키로 정정한 KRW 간편결제를 승인한다")
+    void rejectsMismatchedConfirmAmountAndAllowsKrwCorrection(long inputAmount, CurrencyCode inputCurrency, String provider) {
+        long orderId = pendingOrder();
+        String pgOrderId = prepare(orderId);
+        String paymentKey = paymentKey(pgOrderId);
+        UUID key = UUID.randomUUID();
+        long version = versionOf(pgOrderId);
+        var orderSummary = urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary");
+
+        MvcTestResult rejected = confirm(key, pgOrderId, paymentKey, inputAmount, inputCurrency);
+
+        assertThat(rejected).hasStatus(400);
+        assertThat(codeOf(rejected)).isEqualTo("PAYMENT_008");
+        order.verify(1, getRequestedFor(orderSummary));
+        assertThat(order.getAllServeEvents()).hasSize(1);
+        assertThat(toss.getAllServeEvents()).isEmpty();
+        assertThat(dbStatusOf(pgOrderId)).isEqualTo("READY");
+        assertThat(versionOf(pgOrderId)).isEqualTo(version);
+        assertThat(jdbcTemplate.queryForMap("select payment_key, approval_idempotency_key from payment.payment where pg_order_id = ?", pgOrderId))
+            .containsEntry("payment_key", null).containsEntry("approval_idempotency_key", null);
+        assertThat(approvedEventsOf(pgOrderId)).isZero();
+
+        toss.stubFor(post(urlEqualTo(CONFIRM_PATH)).willReturn(tossJson(200, """
+            {"paymentKey":"%s","orderId":"%s","currency":"KRW","method":"간편결제","totalAmount":%d,"balanceAmount":%d,
+             "status":"DONE","approvedAt":"2026-10-21T10:00:03+09:00","easyPay":{"provider":"%s"}}
+            """.formatted(paymentKey, pgOrderId, AMOUNT, AMOUNT, provider))));
+
+        MvcTestResult approved = confirm(key, pgOrderId, paymentKey);
+
+        assertThat(approved).hasStatusOk();
+        assertThat(approved).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("DONE");
+        assertThat(approved).bodyJson().extractingPath("$.dataBody.method.code").isEqualTo("EASY_PAY");
+        assertThat(approved).bodyJson().extractingPath("$.dataBody.easyPayProvider").isEqualTo(provider);
+        assertThat(approved).bodyJson().extractingPath("$.dataBody.amount.currency").isEqualTo("KRW");
+        order.verify(2, getRequestedFor(orderSummary));
+        assertThat(order.getAllServeEvents()).hasSize(2);
+        assertThat(toss.getAllServeEvents()).hasSize(1);
+        toss.verify(1, postRequestedFor(urlEqualTo(CONFIRM_PATH)).withRequestBody(equalToJson("""
+            {"paymentKey":"%s","orderId":"%s","amount":%d}
+            """.formatted(paymentKey, pgOrderId, AMOUNT))));
+        assertThat(jdbcTemplate.queryForMap("""
+            select status, gateway, method, easy_pay_provider, total_currency, approval_idempotency_key
+              from payment.payment where pg_order_id = ?
+            """, pgOrderId)).containsEntry("status", "DONE").containsEntry("gateway", "TOSS").containsEntry("method", "EASY_PAY")
+            .containsEntry("easy_pay_provider", provider).containsEntry("total_currency", "KRW").containsEntry("approval_idempotency_key", key.toString());
+        assertThat(approvedEventsOf(pgOrderId)).isEqualTo(1);
+        String event = jdbcTemplate.queryForObject("""
+            select payload from payment.outbox where aggregate_id = ? and event_type = 'payment-approved'
+            """, String.class, Long.toString(orderId));
+        JsonNode payload = JSON.readTree(event).path("payload");
+        assertThat(payload.path("currency").asString()).isEqualTo("KRW");
+        assertThat(payload.path("amount").asLong()).isEqualTo(AMOUNT);
+        assertThat(payload.path("method").asString()).isEqualTo("EASY_PAY");
     }
 
     @Test
