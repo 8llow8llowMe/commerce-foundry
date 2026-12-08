@@ -5,13 +5,27 @@ import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettle
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiBudgetExceededException;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageOperationConflictException;
+import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageOperationReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageSettleResult;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageBudgetSavepointPort;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageReservationOperationPort;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageReservationOperationPort.StoredDecision;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiBudgetProcessor.ReserveAttempt;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageOperationDecision;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HexFormat;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -30,14 +44,26 @@ public class AiUsageMeterProcessor {
     /** 예약 시도 상한 — 월 행 생성 뒤 재시도 · 경합 재시도를 합친 횟수. */
     public static final int MAX_RESERVE_ATTEMPTS = 3;
 
+    private static final Pattern OPERATION_KEY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}");
+
     private final AiBudgetProcessor aiBudgetProcessor;
     private final Clock clock;
     private final TransactionTemplate settleTransaction;
+    private final TransactionTemplate operationTransaction;
+    private final AiUsageReservationOperationPort operations;
+    private final AiUsageBudgetSavepointPort savepoints;
 
-    public AiUsageMeterProcessor(AiBudgetProcessor aiBudgetProcessor, Clock clock, PlatformTransactionManager transactionManager) {
+    public AiUsageMeterProcessor(
+        AiBudgetProcessor aiBudgetProcessor, Clock clock, PlatformTransactionManager transactionManager,
+        AiUsageReservationOperationPort operations, AiUsageBudgetSavepointPort savepoints
+    ) {
         this.aiBudgetProcessor = aiBudgetProcessor;
         this.clock = clock;
         this.settleTransaction = new TransactionTemplate(transactionManager);
+        this.operationTransaction = new TransactionTemplate(transactionManager);
+        this.operationTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.operations = operations;
+        this.savepoints = savepoints;
     }
 
     /**
@@ -68,6 +94,91 @@ public class AiUsageMeterProcessor {
             }
         }
         throw new AiUsageException(AiUsageErrorCode.RESERVE_CONTENDED);
+    }
+
+    /** 작업 키 선점과 예약 또는 거절 판정의 확정이 한 트랜잭션이다. */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public AiUsageOperationReservation reserveOperation(AiUsageReserveCommand command, String ownerService, String operationKey) {
+        if (operationKey == null || !OPERATION_KEY.matcher(operationKey).matches()) {
+            throw new IllegalArgumentException("AI 예약 작업 키 형식이 올바르지 않습니다.");
+        }
+        String operationHash = sha256(operationKey);
+        String inputHash = fingerprint(command);
+        Instant now = clock.instant();
+        for (int retry = 0; retry < MAX_RESERVE_ATTEMPTS; retry++) {
+            AiUsageOperationReservation result = operationTransaction.execute(status -> {
+                if (!operations.claim(ownerService, operationHash, inputHash, now)) {
+                    var stored = operations.findDecision(ownerService, operationHash);
+                    if (!stored.inputHash().equals(inputHash)) {
+                        throw new AiUsageOperationConflictException();
+                    }
+                    return operationResult(stored, true);
+                }
+
+                var attempt = savepoints.attempt(() -> aiBudgetProcessor.tryReserveOperation(command, ownerService, now));
+                StoredDecision decision = attempt.isEmpty() ? rejected(inputHash, AiUsageOperationDecision.DAY_LIMIT)
+                    : operationDecision(inputHash, attempt.get());
+                if (decision == null) {
+                    status.setRollbackOnly();
+                    return null;
+                }
+                operations.complete(ownerService, operationHash, decision);
+                return operationResult(decision, false);
+            });
+            if (result != null) {
+                return result;
+            }
+        }
+        throw new AiUsageException(AiUsageErrorCode.RESERVE_CONTENDED);
+    }
+
+    private static StoredDecision operationDecision(String inputHash, ReserveAttempt attempt) {
+        return switch (attempt.outcome()) {
+            case RESERVED -> {
+                AiUsageReservation receipt = attempt.reservation();
+                yield new StoredDecision(inputHash, AiUsageOperationDecision.APPROVED, receipt.callId(), receipt.period(),
+                    attempt.dailyBudgetDate(), receipt.estimateCostMicros());
+            }
+            case EXCEEDED -> rejected(inputHash, AiUsageOperationDecision.MONTH_LIMIT);
+            case MONTH_MISSING, RETRY -> null;
+        };
+    }
+
+    private static StoredDecision rejected(String inputHash, AiUsageOperationDecision decision) {
+        return new StoredDecision(inputHash, decision, null, null, null, null);
+    }
+
+    private static AiUsageOperationReservation operationResult(StoredDecision stored, boolean replay) {
+        AiUsageReservation receipt = stored.callId() == null ? null : new AiUsageReservation(stored.callId(), stored.period(), stored.estimateMicros());
+        return new AiUsageOperationReservation(stored.decision(), replay, receipt, stored.dailyBudgetDate());
+    }
+
+    private static String fingerprint(AiUsageReserveCommand command) {
+        // 버전 1은 시간·가격 정책을 제외한 예약 입력만 사용한다. 길이 접두어가 null, 빈 문자열과 구분자를 구별한다.
+        return "v1:" + sha256(field(command.feature()) + field(command.promptVersion()) + field(command.callerRef())
+            + field(command.requestedModel()) + field(command.maxTokens()) + field(command.inputChars()) + field(command.imageCount())
+            + field(command.structured()) + field(command.provider()));
+    }
+
+    private static String field(Object value) {
+        if (value == null) {
+            return "-1:";
+        }
+        String text = value.toString();
+        return text.length() + ":" + text;
+    }
+
+    private static String sha256(String value) {
+        try {
+            var bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(value));
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(bytes);
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (CharacterCodingException failure) {
+            throw new IllegalArgumentException("AI 예약 입력을 UTF-8로 인코딩할 수 없습니다.", failure);
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("SHA-256을 사용할 수 없습니다.", failure);
+        }
     }
 
     /**

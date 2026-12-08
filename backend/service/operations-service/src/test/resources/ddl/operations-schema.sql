@@ -239,6 +239,55 @@
     comment on column operations.ai_usage_month.warned_at is
         '경고 임계(한도 × warn-ratio)를 처음 넘은 시각. 기간당 한 번. 아직이면 null';
 
+    create table operations.ai_usage_reservation_operation (
+        owner_service varchar(63) not null,
+        operation_hash varchar(64) not null,
+        call_id bigint,
+        cost_currency varchar(3) not null,
+        created_at timestamp(6) with time zone not null,
+        daily_budget_date date,
+        decision varchar(16) check ((decision in ('APPROVED','MONTH_LIMIT','DAY_LIMIT'))),
+        estimate_micros bigint,
+        input_hash varchar(67) not null,
+        period varchar(7),
+        primary key (owner_service, operation_hash),
+        constraint ck_ai_usage_reservation_operation_receipt check ((decision is not null and decision = 'APPROVED' and call_id is not null and period is not null and estimate_micros is not null and estimate_micros >= 0) or ((decision is null or decision in ('MONTH_LIMIT','DAY_LIMIT'))     and call_id is null and period is null and estimate_micros is null and daily_budget_date is null) ),
+        constraint ck_ai_usage_reservation_operation_currency check (cost_currency = 'USD')
+    );
+
+    comment on table operations.ai_usage_reservation_operation is
+        '호출 소유자와 작업 키로 식별하는 최초 AI 예약 판정';
+
+    comment on column operations.ai_usage_reservation_operation.owner_service is
+        '인증 또는 내부 진입으로 결정된 호출 소유 서비스';
+
+    comment on column operations.ai_usage_reservation_operation.operation_hash is
+        '작업 키 SHA-256, 원문 미저장';
+
+    comment on column operations.ai_usage_reservation_operation.call_id is
+        '최초 승인 호출 아이디, 호출 원장 정리 뒤에도 판정에 보존';
+
+    comment on column operations.ai_usage_reservation_operation.cost_currency is
+        '예약액의 통화, USD';
+
+    comment on column operations.ai_usage_reservation_operation.created_at is
+        '최초 예약 판정 시각';
+
+    comment on column operations.ai_usage_reservation_operation.daily_budget_date is
+        '일 한도를 적용한 최초 서울 예약일';
+
+    comment on column operations.ai_usage_reservation_operation.decision is
+        '최초 예약 승인 또는 월·일 한도 거절';
+
+    comment on column operations.ai_usage_reservation_operation.estimate_micros is
+        '최초 승인 예상 예약액, micro-USD';
+
+    comment on column operations.ai_usage_reservation_operation.input_hash is
+        '최초 예약 입력 SHA-256과 인코딩 버전';
+
+    comment on column operations.ai_usage_reservation_operation.period is
+        '최초 승인 예약 월';
+
     create table operations.cs_handoff_alert (
         handoff_id bigint not null,
         created_at timestamp(6) with time zone not null,

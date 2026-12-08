@@ -13,9 +13,11 @@ import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErro
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageSettleResult;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageBudgetSavepointPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDayRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthRepositoryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageCallRepositoryPort;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageReservationOperationPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthQueryResult;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiBudgetProcessor;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMaintenanceProcessor;
@@ -381,7 +383,9 @@ class AiUsageMeterFacadeTest {
     }
 
     private AiUsageMeterProcessor processor(AiUsageProperties properties) {
-        return new AiUsageMeterProcessor(new AiBudgetProcessor(calls, months, mock(AiUsageDayRepositoryPort.class), new SnowflakeIdGenerator(1, 1), properties), clock, new NoOpTransactionManager());
+        var budget = new AiBudgetProcessor(calls, months, mock(AiUsageDayRepositoryPort.class), new SnowflakeIdGenerator(1, 1), properties);
+        return new AiUsageMeterProcessor(budget, clock, new NoOpTransactionManager(), mock(AiUsageReservationOperationPort.class),
+            mock(AiUsageBudgetSavepointPort.class));
     }
 
     private static AiUsageInternalFacade internal(AiUsageMeterProcessor processor, String... supportFeatures) {
@@ -554,7 +558,7 @@ class AiUsageMeterFacadeTest {
         }
 
         @Override
-        public void openForDailyReservation(String period, long limitMicros, Instant now) {
+        public void openInReservation(String period, long limitMicros, Instant now) {
             throw new AssertionError("Monthly-only fixtures must keep the existing month initialization");
         }
 

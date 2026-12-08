@@ -24,8 +24,8 @@ public interface AiUsageMonthRepositoryPort {
      */
     boolean createIfAbsent(String period, long limitMicros, Instant now);
 
-    /** 일 한도 예약의 호출자 트랜잭션 안에서 월 행을 연다. 일 거절 시 새 월 행도 롤백된다. */
-    void openForDailyReservation(String period, long limitMicros, Instant now);
+    /** 일 한도 또는 작업 키 예약 트랜잭션에서 월 행을 연다. 일 거절 시 새 월 행도 롤백된다. */
+    void openInReservation(String period, long limitMicros, Instant now);
 
     /**
      * 진행 중 예상치를 확정 비용으로 옮긴다 — 예약 누계 −{@code estimateMicros} +{@code actualMicros}, 확정 누계 +{@code actualMicros}, 호출 수 +{@code calls}.

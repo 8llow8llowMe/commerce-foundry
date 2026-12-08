@@ -72,6 +72,16 @@ public class AiBudgetProcessor {
      */
     @Transactional
     public ReserveAttempt tryReserve(AiUsageReserveCommand command, String ownerService, Instant now) {
+        return tryReserve(command, ownerService, now, false);
+    }
+
+    /** 작업 키 트랜잭션이 일 거절만 저장점까지 롤백하고, 최초 거절 판정은 커밋한다. */
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = AiDailyBudgetExceededException.class)
+    public ReserveAttempt tryReserveOperation(AiUsageReserveCommand command, String ownerService, Instant now) {
+        return tryReserve(command, ownerService, now, true);
+    }
+
+    private ReserveAttempt tryReserve(AiUsageReserveCommand command, String ownerService, Instant now, boolean initializeMonthHere) {
         long limitMicros = limitMicros();
         String period = AiBudgetPeriod.of(now, budget.zone()).value();
         AiPriceQuote quote = priceTable.quote(command.provider(), command.requestedModel());
@@ -87,8 +97,8 @@ public class AiBudgetProcessor {
         }
         LocalDate budgetDate = now.atZone(DAILY_ZONE).toLocalDate();
         var dailyLimit = budget.dailyLimitMicros(command.feature(), budgetDate);
-        if (dailyLimit.isPresent()) {
-            aiUsageMonthRepositoryPort.openForDailyReservation(period, limitMicros, now);
+        if (initializeMonthHere || dailyLimit.isPresent()) {
+            aiUsageMonthRepositoryPort.openInReservation(period, limitMicros, now);
         }
         if (aiUsageMonthRepositoryPort.reserve(period, estimateMicros, limitMicros, now)) {
             if (dailyLimit.isPresent() && !days.reserve(budgetDate, command.feature(), estimateMicros, dailyLimit.getAsLong(), now)) {
@@ -100,7 +110,7 @@ public class AiBudgetProcessor {
                 ownerService, dailyLimit.isPresent() ? budgetDate : null
             );
             aiUsageCallRepositoryPort.insert(call);
-            return ReserveAttempt.reserved(new AiUsageReservation(call.id(), period, estimateMicros));
+            return ReserveAttempt.reserved(new AiUsageReservation(call.id(), period, estimateMicros), call.dailyBudgetDate());
         }
         if (aiUsageMonthRepositoryPort.markExceededByReserve(period, estimateMicros, limitMicros, now)) {
             return ReserveAttempt.exceeded(alert(period, false, true, limitMicros), estimateMicros, false);
@@ -183,13 +193,15 @@ public class AiBudgetProcessor {
      * 예약 한 번의 결과.
      *
      * @param reservation         예약했을 때만
+     * @param dailyBudgetDate     일 한도를 적용한 최초 예약일
      * @param period              월
      * @param estimateCostMicros  예상 비용
      * @param alert               한도 초과일 때만 — 지금 누계와 이 달 첫 거절인지
      * @param singleCallOverLimit 한도 초과 중에서도 예상치 하나가 월 한도보다 커서 영원히 들어가지 않는다
      */
     public record ReserveAttempt(
-        Outcome outcome, AiUsageReservation reservation, String period, long estimateCostMicros, AiBudgetAlert alert, boolean singleCallOverLimit
+        Outcome outcome, AiUsageReservation reservation, LocalDate dailyBudgetDate, String period, long estimateCostMicros,
+        AiBudgetAlert alert, boolean singleCallOverLimit
     ) {
 
         /** {@code MONTH_MISSING} 은 월 행을 만든 뒤, {@code RETRY} 는 그대로 다시 시도한다. */
@@ -197,20 +209,20 @@ public class AiBudgetProcessor {
             RESERVED, MONTH_MISSING, RETRY, EXCEEDED
         }
 
-        static ReserveAttempt reserved(AiUsageReservation reservation) {
-            return new ReserveAttempt(Outcome.RESERVED, reservation, reservation.period(), reservation.estimateCostMicros(), null, false);
+        static ReserveAttempt reserved(AiUsageReservation reservation, LocalDate dailyBudgetDate) {
+            return new ReserveAttempt(Outcome.RESERVED, reservation, dailyBudgetDate, reservation.period(), reservation.estimateCostMicros(), null, false);
         }
 
         static ReserveAttempt monthMissing(String period, long estimateCostMicros) {
-            return new ReserveAttempt(Outcome.MONTH_MISSING, null, period, estimateCostMicros, null, false);
+            return new ReserveAttempt(Outcome.MONTH_MISSING, null, null, period, estimateCostMicros, null, false);
         }
 
         static ReserveAttempt retry(String period, long estimateCostMicros) {
-            return new ReserveAttempt(Outcome.RETRY, null, period, estimateCostMicros, null, false);
+            return new ReserveAttempt(Outcome.RETRY, null, null, period, estimateCostMicros, null, false);
         }
 
         static ReserveAttempt exceeded(AiBudgetAlert alert, long estimateCostMicros, boolean singleCallOverLimit) {
-            return new ReserveAttempt(Outcome.EXCEEDED, null, alert.period(), estimateCostMicros, alert, singleCallOverLimit);
+            return new ReserveAttempt(Outcome.EXCEEDED, null, null, alert.period(), estimateCostMicros, alert, singleCallOverLimit);
         }
     }
 }

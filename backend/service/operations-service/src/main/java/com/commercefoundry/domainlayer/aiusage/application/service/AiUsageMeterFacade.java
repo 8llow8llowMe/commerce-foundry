@@ -2,9 +2,11 @@ package com.commercefoundry.domainlayer.aiusage.application.service;
 
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettleCommand;
+import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageOperationReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageReservation;
 import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageSettleResult;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterUseCase;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageReservationOperationUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMeterProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 @RequiredArgsConstructor
-public class AiUsageMeterFacade implements AiUsageMeterUseCase {
+public class AiUsageMeterFacade implements AiUsageMeterUseCase, AiUsageReservationOperationUseCase {
 
     private final AiUsageMeterProcessor aiUsageMeterProcessor;
 
@@ -30,6 +32,11 @@ public class AiUsageMeterFacade implements AiUsageMeterUseCase {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AiUsageReservation reserve(AiUsageReserveCommand command) {
         return aiUsageMeterProcessor.reserve(command, AiUsageCall.LOCAL_OWNER_SERVICE);
+    }
+
+    @Override
+    public AiUsageOperationReservation reserveOperation(AiUsageReserveCommand command, String operationKey) {
+        return aiUsageMeterProcessor.reserveOperation(command, AiUsageCall.LOCAL_OWNER_SERVICE, operationKey);
     }
 
     /**
