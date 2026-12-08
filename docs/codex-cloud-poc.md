@@ -104,6 +104,19 @@ Windows Herdr에서 Codex 0.174.0의 `codex --cloud`로 프로젝트 기본 환�
 
 재검증에는 `codex --version`, `codex --help`, `codex resume --help`에서 대화형 Cloud 옵션을 확인한 설치본과 기존 세션 읽기 권한이 필요하다. 확인된 대화에서 새 프롬프트 없이 `/status`와 기존 배정 전문을 읽고, 남아 있는 Git 결과를 배정 기준 SHA와 대조한다. 이번 점검에서 신규 작업 제출·사용량 측정은 수행하지 않았다.
 
+## 2026-12-08 계정 사용량의 읽기 검증
+
+Windows 정식 Codex CLI 0.174.0에서 별도 `codex app-server --listen stdio://` 프로세스를 시작했다. `initialize` 응답을 받은 뒤 `initialized` 알림과 `account/rateLimits/read` 요청을 보냈다. 이 조회는 새 Cloud 작업을 제출하지 않고, 현재 인증된 계정의 사용량을 조회했다. [공식 App Server 계정 사용량 문서](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#provider-spend-in-account-usage-reads)
+
+| 확인 항목 | 관측 결과 |
+| --- | --- |
+| 계정 사용량 | `rateLimitsByLimitId`의 `codex` 버킷에서 10,080분 창과 `usedPercent`를 받았다. `ordinaryUsageAllowed`는 조회 시점에 `true`였다. 계정 ID와 사용 비율 원문은 공개 저장소에 기록하지 않는다. |
+| Cloud 동시 실행 한도 | 응답에는 Cloud 전용 버킷이나 동시 슬롯 상한이 표시되지 않았다. 계정 사용률은 명시된 창의 사용량으로만 해석한다. #1020의 2·4·6 슬롯 확장 기준은 미확인 상태다. |
+| 기존 Task CLI | `codex cloud list --limit 10 --json`은 `tasks` 0건을 반환했다. `codex cloud`의 `o` 환경 선택에는 `All Environments (Global)`만 표시됐다. `cloud exec`가 요구하는 저장소 연결 환경 ID는 확인되지 않아 제출과 해당 Task의 상태·diff·적용은 보류한다. |
+| WSL 정식 CLI | Linux용 0.174.0 공식 릴리스 아카이브의 SHA-256을 확인하고 WSL2에서 실행했다. `login status`는 로그인됨으로 표시했지만, `cloud list --limit 1 --json`의 서버 요청은 인증 토큰 파싱 오류로 HTTP 401을 반환했다. |
+
+Cloud에 실제로 남는 작업 수와 동시 실행 상한을 확인하려면 저장소에 연결된 승인 Cloud 환경과 그 작업공간에 적용되는 한도 근거가 필요하다. 조회한 계정 사용률과 기존 단일 슬롯 검증 증거를 별도로 기록한다.
+
 ## 기존 Cloud Task CLI의 합성 변경 검증 절차
 
 아래는 구형 Task 표면을 확인하기 위한 PoC 계획 기록이다. 승인된 대화형 Cloud 작업의 운영에는 [Cloud 배정 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)와 [결과 가져오기](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)를 사용한다.
