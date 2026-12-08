@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.contributionmargin.adapter.out.client;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.currency;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.id;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.instant;
+import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.outOfBounds;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.rejected;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.required;
 
@@ -15,6 +16,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -25,13 +27,14 @@ import tools.jackson.databind.JsonNode;
 public class ContributionMarginPaymentApprovalSourceClientAdapter implements ContributionMarginPaymentApprovalSourcePort {
 
     private static final String INCONSISTENT_PAYMENT = "PAYMENT_023";
+    private static final Map<Integer, String> BOUNDS_CODES = Map.of(400, "PAYMENT_131", 409, "PAYMENT_022");
 
     private final ContributionMarginPaymentApprovalSourceClient client;
     private final ContributionMarginSourceInternalResponseSupport support;
 
     @Override
     public List<Reference> findApprovals(Query query) {
-        var body = support.jsonBody("payment-service", INCONSISTENT_PAYMENT, () -> client.findApprovals(query.from().toString(), query.to().toString(),
+        var body = support.jsonBody("payment-service", INCONSISTENT_PAYMENT, BOUNDS_CODES, () -> client.findApprovals(query.from().toString(), query.to().toString(),
             query.currency() == null ? null : query.currency().name()));
         try {
             var echoedCurrency = required(body, "currency");
@@ -47,8 +50,11 @@ public class ContributionMarginPaymentApprovalSourceClientAdapter implements Con
     }
 
     private static List<Reference> references(Query query, JsonNode rows) {
-        if (!rows.isArray() || rows.size() > MAX_REFERENCES) {
+        if (!rows.isArray()) {
             throw rejected();
+        }
+        if (rows.size() > MAX_REFERENCES) {
+            throw outOfBounds();
         }
         List<Reference> references = new ArrayList<>(rows.size());
         Set<Long> orderIds = new HashSet<>();
