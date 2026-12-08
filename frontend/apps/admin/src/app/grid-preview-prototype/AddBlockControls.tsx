@@ -7,6 +7,7 @@ import {
   type Block,
   type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { ReferenceCatalogPicker } from '@/app/grid-preview-prototype/ReferenceCatalogPicker';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 
 const OPTIONS = [
@@ -20,6 +21,7 @@ type AddBlockControlsProps = {
   editLocked: boolean;
   isDragging: boolean;
   allowSampleReferences: boolean;
+  fetchImpl: typeof fetch;
   onAdd: (type: Block['type'], referenceId?: string) => string | null;
 };
 
@@ -27,6 +29,7 @@ export function AddBlockControls({
   editLocked,
   isDragging,
   allowSampleReferences,
+  fetchImpl,
   onAdd,
 }: AddBlockControlsProps) {
   const disabled = editLocked || isDragging;
@@ -36,6 +39,7 @@ export function AddBlockControls({
   const [reference, setReference] = useState<{ type: ReferenceType; id: string } | null>(null);
   const controls = useRef<HTMLDivElement>(null);
   const options = useRef<HTMLDivElement>(null);
+  const referenceForm = useRef<HTMLFormElement>(null);
 
   const addingReference = reference !== null;
   useLayoutEffect(() => {
@@ -44,6 +48,10 @@ export function AddBlockControls({
 
   const referenceError = reference && referenceProblem(reference.type, reference.id);
   const referenceName = reference && REFERENCE_NAMES[reference.type];
+
+  function focusReferenceInput() {
+    referenceForm.current?.querySelector('input')?.focus();
+  }
 
   function cancel() {
     setOpen(false);
@@ -114,39 +122,50 @@ export function AddBlockControls({
             </Button>
           </div>
         ) : (
-          <form
-            className="grid max-w-sm gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!disabled && !referenceError) add(reference.type, reference.id);
-            }}
-          >
-            <ReferenceField
-              label={`추가할 ${referenceName} ID`}
-              referenceType={reference.type}
-              referenceId={reference.id}
-              readOnly={disabled}
-              showEmptyError={false}
-              onChange={(id) => setReference({ ...reference, id })}
-            />
-            <p className="text-sm text-muted-fg">
-              {reference.type === 'look'
-                ? '룩 기능이 켜져 있을 때 공개 상태인 룩이 공개 페이지에 표시됩니다.'
-                : '공개 페이지에는 공개 상태인 상품이 표시됩니다.'}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="submit"
-                className="h-11! rounded-none!"
-                disabled={disabled || !!referenceError}
-              >
-                {referenceName} 블록 추가
-              </Button>
-              <Button variant="secondary" className="h-11! rounded-none!" onClick={cancel}>
-                추가 취소
-              </Button>
-            </div>
-          </form>
+          <div className="grid max-w-sm gap-2">
+            <form
+              ref={referenceForm}
+              className="grid gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!disabled && !referenceError) add(reference.type, reference.id);
+              }}
+            >
+              <ReferenceField
+                label={`추가할 ${referenceName} ID`}
+                referenceType={reference.type}
+                referenceId={reference.id}
+                readOnly={disabled}
+                showEmptyError={false}
+                onChange={(id) => setReference({ ...reference, id })}
+              />
+              <p className="text-sm text-muted-fg">
+                {reference.type === 'look'
+                  ? '룩 기능이 켜져 있을 때 공개 상태인 룩이 공개 페이지에 표시됩니다.'
+                  : '공개 페이지에는 공개 상태인 상품이 표시됩니다.'}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  className="h-11! rounded-none!"
+                  disabled={disabled || !!referenceError}
+                >
+                  {referenceName} 블록 추가
+                </Button>
+                <Button variant="secondary" className="h-11! rounded-none!" onClick={cancel}>
+                  추가 취소
+                </Button>
+              </div>
+            </form>
+            {!disabled && (
+              <ReferenceCatalogPicker
+                type={reference.type}
+                fetchImpl={fetchImpl}
+                onClose={focusReferenceInput}
+                onSelect={(id) => setReference({ ...reference, id })}
+              />
+            )}
+          </div>
         )}
         <div role="status" className="text-sm text-muted-fg">
           {problem}

@@ -265,6 +265,7 @@ export function GridDraftEditor({
           editLocked={editLocked}
           isDragging={isDragging}
           allowSampleReferences={!publicationPageId}
+          fetchImpl={fetchImpl}
           onAdd={addBlock}
         />
         <DndContext
