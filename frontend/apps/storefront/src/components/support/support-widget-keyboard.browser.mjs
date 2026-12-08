@@ -24,7 +24,10 @@ assert.ok(
   'CF_SUPPORT_KEYBOARD_PORT 는 1–65535 사이의 정수여야 합니다.',
 );
 const origin = `http://${storefrontHost}:${port}`;
-const conversations = '/api/v1/support/conversations';
+const supportPrefix = '/api/v1/support/';
+const conversations = supportPrefix + 'conversations';
+const loginPath = '/api/v1/auth/login';
+const logoutPath = '/api/v1/auth/logout';
 const detail = conversations + '/223';
 const messages = detail + '/messages';
 const conversation = { id: '223', status: 'HUMAN_ACTIVE' };
@@ -126,6 +129,7 @@ async function readBody(req) {
 }
 
 const members = new Map();
+let sessionIsolation;
 
 function shipmentMessage(seq, authorType, content) {
   return {
@@ -167,13 +171,43 @@ const gateway = createServer(async (req, res) => {
     if (!req.url?.startsWith('/api/v1/')) return respond(res, null, 404);
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
-    if (!url.pathname.startsWith(conversations)) return respond(res, null, 404);
+    if (sessionIsolation && req.method === 'POST' && url.pathname === loginPath) {
+      const { email, password } = await readBody(req);
+      const account = sessionIsolation.accounts.find((candidate) => candidate.email === email);
+      assert.ok(account, 'A synthetic account must perform the login.');
+      assert.equal(password, sessionIsolation.password);
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers.cookie, undefined);
+      sessionIsolation.authCalls.push(['login', account.id]);
+      members.set('Bearer ' + account.accessToken, account);
+      return respond(res, { accessToken: account.accessToken, refreshToken: account.refreshToken });
+    }
+    if (sessionIsolation && req.method === 'POST' && url.pathname === logoutPath) {
+      const { first, logout, authCalls } = sessionIsolation;
+      assert.equal(req.headers.authorization, 'Bearer ' + first.accessToken);
+      assert.equal(req.headers.cookie, undefined);
+      assert.deepEqual(await readBody(req), { refreshToken: first.refreshToken });
+      authCalls.push(['logout', first.id]);
+      logout.arrived.resolve();
+      await logout.release.promise;
+      members.delete('Bearer ' + first.accessToken);
+      return respond(res, null);
+    }
+    if (!url.pathname.startsWith(supportPrefix)) return respond(res, null, 404);
 
     const member = members.get(req.headers.authorization);
+    sessionIsolation?.supportCalls.push([
+      member?.id ?? null,
+      req.method,
+      url.pathname + url.search,
+    ]);
     if (!member) return respond(res, null, 401);
     assert.equal(req.headers.cookie, undefined);
+    assert.equal(req.headers['x-support-guest-token'], undefined);
+    const memberDetail = conversations + '/' + (member.id ?? conversation.id);
+    const memberMessages = memberDetail + '/messages';
     const current = () => ({
-      ...conversation,
+      id: member.id ?? conversation.id,
       ...(member.shipment && {
         locale: member.shipment.locale.toUpperCase(),
         channel: 'WEB',
@@ -187,17 +221,24 @@ const gateway = createServer(async (req, res) => {
           assert.deepEqual(await readBody(req), { locale: member.shipment.locale.toUpperCase() });
         }
         return respond(res, current());
-      case `GET ${detail}`:
+      case `GET ${memberDetail}`:
         return respond(res, current());
-      case `POST ${detail}/handoff`:
+      case `POST ${memberDetail}/handoff`:
         assert.equal(member.shipment?.outcome, 'unavailable');
         assert.equal(member.status, 'AI_ACTIVE');
         member.handoffs += 1;
         member.status = 'WAITING_AGENT';
         return respond(res, current());
-      case `GET ${messages}`: {
+      case `GET ${memberMessages}`: {
         const cursor = Number(url.searchParams.get('cursor'));
         const page = member.history.filter(({ seq }) => seq > cursor);
+        if (sessionIsolation && member === sessionIsolation.first && cursor === 1) {
+          const { historyRead } = sessionIsolation;
+          historyRead.arrived.resolve();
+          await historyRead.release.promise;
+          historyRead.finished.resolve();
+          if (res.destroyed) return;
+        }
         return respond(res, {
           messages: page,
           hasNext: false,
@@ -205,7 +246,7 @@ const gateway = createServer(async (req, res) => {
           lastSeq: member.history.at(-1)?.seq ?? 0,
         });
       }
-      case `POST ${messages}`: {
+      case `POST ${memberMessages}`: {
         const { content } = await readBody(req);
         member.writes.push(content);
         if (member.shipment) {
@@ -604,3 +645,232 @@ for (const [locale, labels] of Object.entries(cases)) {
     });
   }
 }
+
+test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async (t) => {
+  const labels = cases.en;
+  const careUrl = origin + '/en/customer-care';
+  const loginUrl = origin + '/en/login?next=%2Fcustomer-care';
+  const guestLoginText = 'Sign in to chat with support';
+  const draft = 'Synthetic draft for the first member.';
+  const lateReply = 'Synthetic late reply for the first member.';
+  const makeAccount = (id, name, status, content) => ({
+    id,
+    email: name + '@example.test',
+    accessToken: 'synthetic-access-' + name,
+    refreshToken: 'synthetic-refresh-' + name,
+    status,
+    history: [{ seq: 1, authorType: 'CUSTOMER', content }],
+  });
+  const first = makeAccount('224', 'first-member', 'WAITING_AGENT', 'First member inquiry.');
+  const second = makeAccount('225', 'second-member', 'AI_ACTIVE', 'Second member inquiry.');
+  const authCalls = [];
+  const supportCalls = [];
+  const browserSupportCalls = [];
+  const latch = () => ({ arrived: Promise.withResolvers(), release: Promise.withResolvers() });
+  const logout = latch();
+  const historyRead = { ...latch(), finished: Promise.withResolvers() };
+  async function waitForFixture(pending, description) {
+    let timeout;
+    try {
+      await Promise.race([
+        pending.promise,
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error(description)), 10_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const password = 'fixture-only-password';
+  sessionIsolation = {
+    first,
+    accounts: [first, second],
+    password,
+    authCalls,
+    supportCalls,
+    logout,
+    historyRead,
+  };
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+
+  try {
+    await context.route('**/*', (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname.startsWith(supportPrefix)) {
+        browserSupportCalls.push([request.method(), url.pathname + url.search]);
+      }
+      return route.continue();
+    });
+    await context.routeWebSocket('**/*', (route) => route.close());
+    // BE 계약의 쿠키 이름을 합성 대조용으로만 쓴다. 현재 FE에는 비회원 발급/이력 구현이 없다.
+    await context.addCookies([
+      {
+        url: origin,
+        name: 'cf_gs',
+        value: 'synthetic-unused-guest',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ]);
+    const page = await context.newPage();
+    const authPage = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    authPage.setDefaultTimeout(10_000);
+
+    async function assertSessionCookies(openPage, account) {
+      const actual = (await context.cookies(origin)).filter(({ name }) =>
+        ['cf_at', 'cf_rt'].includes(name),
+      );
+      if (account) {
+        assert.deepEqual(
+          actual
+            .sort((left, right) => left.name.localeCompare(right.name))
+            .map(({ name, value, httpOnly, sameSite }) => [name, value, httpOnly, sameSite]),
+          [
+            ['cf_at', account.accessToken, true, 'Lax'],
+            ['cf_rt', account.refreshToken, true, 'Lax'],
+          ],
+        );
+      } else {
+        assert.deepEqual(actual, []);
+      }
+      assert.doesNotMatch(
+        await openPage.evaluate(() => document.cookie),
+        /(?:^|;\s*)(?:cf_at|cf_rt|cf_gs)=/,
+      );
+    }
+
+    async function signIn(openPage, account) {
+      await openPage.getByRole('link', { name: guestLoginText, exact: true }).click();
+      await openPage.waitForURL(loginUrl);
+      await openPage.getByRole('textbox', { name: 'Email', exact: true }).fill(account.email);
+      await openPage.getByLabel('Password', { exact: true }).fill(password);
+      const [response] = await Promise.all([
+        openPage.waitForResponse(
+          (reply) => reply.url() === origin + loginPath && reply.request().method() === 'POST',
+        ),
+        openPage.getByRole('button', { name: 'Sign in', exact: true }).click(),
+      ]);
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).dataBody, null);
+      await openPage.waitForURL(careUrl);
+      await openPage.getByRole('button', { name: labels.entry, exact: true }).waitFor();
+      await assertSessionCookies(openPage, account);
+    }
+
+    const entry = page.getByRole('button', { name: labels.entry, exact: true });
+    const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+    const dialogInDom = page.getByRole('dialog', {
+      name: labels.dialog,
+      exact: true,
+      includeHidden: true,
+    });
+    const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+    const refresh = dialog.getByRole('button', { name: 'Refresh conversation', exact: true });
+    const history = dialog.getByRole('list', { name: labels.history, exact: true });
+    const waiting = dialog.getByText(shipmentLabels.en.waiting, { exact: true });
+    const firstText = first.history[0].content;
+    const secondText = second.history[0].content;
+
+    assert.equal((await page.goto(careUrl)).status(), 200);
+    await page.getByRole('heading', { name: labels.care, exact: true }).waitFor();
+    assert.equal(await entry.count(), 0);
+    assert.equal(await dialogInDom.count(), 0);
+    await assertSessionCookies(page);
+    assert.deepEqual(browserSupportCalls, []);
+    assert.deepEqual(supportCalls, []);
+
+    await signIn(page, first);
+    await entry.click();
+    await waiting.waitFor();
+    await history.getByText(firstText, { exact: true }).waitFor();
+    await input.fill(draft);
+
+    // Gate the old member's REST response and the real logout independently.
+    first.history.push({ seq: 2, authorType: 'AGENT', content: lateReply });
+    const oldReadUrl = origin + conversations + '/' + first.id + '/messages?cursor=1';
+    await refresh.click();
+    await waitForFixture(
+      historyRead.arrived,
+      '이전 회원의 보류 대상 이력 요청이 도착하지 않았습니다.',
+    );
+    assert.equal((await authPage.goto(careUrl)).status(), 200);
+    await authPage.getByRole('button', { name: 'Open menu', exact: true }).click();
+    const [canceled] = await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: (request) => request.url() === oldReadUrl }),
+      waitForFixture(logout.arrived, '실제 로그아웃 요청이 도착하지 않았습니다.'),
+      authPage.getByRole('button', { name: 'Sign out', exact: true }).click(),
+    ]);
+    await dialogInDom.waitFor({ state: 'detached' });
+    assert.equal(canceled.failure()?.errorText, 'net::ERR_ABORTED');
+    assert.equal(await page.getByText(firstText, { exact: true }).count(), 0);
+    assert.equal(await page.getByText(shipmentLabels.en.waiting, { exact: true }).count(), 0);
+    await assertSessionCookies(authPage, first);
+
+    const logoutResponse = authPage.waitForResponse(
+      (reply) => reply.url() === origin + logoutPath && reply.request().method() === 'POST',
+    );
+    logout.release.resolve();
+    const reply = await logoutResponse;
+    assert.equal(reply.status(), 200);
+    assert.equal((await reply.json()).dataBody, null);
+    const loggedOutSupportCount = browserSupportCalls.length;
+    await authPage.waitForURL(origin + '/en');
+    await assertSessionCookies(authPage);
+    assert.equal((await authPage.goto(careUrl)).status(), 200);
+    await authPage.getByRole('link', { name: guestLoginText, exact: true }).waitFor();
+    assert.equal(
+      await authPage.getByRole('button', { name: labels.entry, exact: true }).count(),
+      0,
+    );
+    assert.equal(await authPage.getByText(firstText, { exact: true }).count(), 0);
+    if (await page.getByRole('button', { name: labels.dialog, exact: true }).isVisible()) {
+      t.diagnostic('로그아웃한 탭의 쿠키는 제거됐으나 이전 탭의 회원 상담 진입점은 남아 있음.');
+    }
+
+    assert.equal(browserSupportCalls.length, loggedOutSupportCount);
+    await signIn(authPage, second);
+    assert.equal(browserSupportCalls.length, loggedOutSupportCount);
+    await entry.click();
+    await history.getByText(secondText, { exact: true }).waitFor();
+    historyRead.release.resolve();
+    await waitForFixture(historyRead.finished, '보류한 이전 회원 이력 응답이 끝나지 않았습니다.');
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+    assert.equal(await history.getByRole('listitem').count(), 1);
+    await history.getByText(secondText, { exact: true }).waitFor();
+    assert.equal(await waiting.count(), 0);
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await page.getByText(lateReply, { exact: true }).count(), 0);
+
+    assert.deepEqual(authCalls, [
+      ['login', first.id],
+      ['logout', first.id],
+      ['login', second.id],
+    ]);
+    assert.deepEqual(
+      supportCalls.filter(([id]) => id === second.id),
+      [
+        [second.id, 'POST', conversations],
+        [second.id, 'GET', conversations + '/' + second.id + '/messages?cursor=0'],
+      ],
+    );
+    assert.ok(
+      supportCalls.every(([id, , path]) => {
+        if (id !== first.id && id !== second.id) return false;
+        const owned = conversations + '/' + id;
+        return path === conversations || path === owned || path.startsWith(owned + '/messages?');
+      }),
+      'Only authenticated support requests for the corresponding member may reach the gateway.',
+    );
+  } finally {
+    logout.release.resolve();
+    historyRead.release.resolve();
+    await context.close();
+    members.delete('Bearer ' + first.accessToken);
+    members.delete('Bearer ' + second.accessToken);
+    sessionIsolation = undefined;
+  }
+});
