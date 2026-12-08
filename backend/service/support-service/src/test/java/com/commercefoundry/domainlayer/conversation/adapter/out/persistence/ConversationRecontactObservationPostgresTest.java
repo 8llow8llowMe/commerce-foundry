@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade.Counts;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactRate;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
 import com.commercefoundry.domainlayer.guestsession.application.port.out.GuestSessionCryptoPort;
@@ -116,8 +117,13 @@ class ConversationRecontactObservationPostgresTest {
         received(106, Owner.member(6), FROM.minusSeconds(1));
         message(106, Owner.member(6), 2, FROM.plusSeconds(1));
 
-        assertThat(observations.read(FROM, TO, WINDOW_END.minusNanos(1), 1)).isEqualTo(new Counts(0, 0));
-        assertThat(observations.read(FROM, TO, WINDOW_END, 1)).isEqualTo(new Counts(6, 1));
+        var pending = observations.read(FROM, TO, WINDOW_END.minusNanos(1), 1);
+        assertThat(pending).isEqualTo(new Counts(0, 0));
+        assertThat(pending.recontactRate()).isEmpty();
+
+        var complete = observations.read(FROM, TO, WINDOW_END, 1);
+        assertThat(complete).isEqualTo(new Counts(6, 1));
+        assertThat(complete.recontactRate()).contains(new ConversationRecontactRate(1, 6));
         assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new Counts(6, 1));
         assertThat(observations.read(FROM, TO, AS_OF, 2)).isEqualTo(new Counts(6, 3));
     }
