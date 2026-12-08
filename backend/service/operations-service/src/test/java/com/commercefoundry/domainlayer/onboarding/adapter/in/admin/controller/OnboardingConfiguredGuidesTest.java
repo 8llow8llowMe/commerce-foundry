@@ -46,7 +46,7 @@ class OnboardingConfiguredGuidesTest {
         new Guide("size-chart-editor", 2), new Guide("size-chart-templates", 1), new Guide("shipping-domestic", 1),
         new Guide("product-new", 2), new Guide("product-edit", 1), new Guide("payments", 1), new Guide("orders", 2), new Guide("order-detail", 2),
         new Guide("products", 1), new Guide("product-detail", 1), new Guide("claims", 1), new Guide("claim-detail", 2),
-        new Guide("jobs", 1), new Guide("picking", 1)
+        new Guide("jobs", 1), new Guide("picking", 1), new Guide("store-navigation", 1)
     );
 
     @Autowired
@@ -89,7 +89,7 @@ class OnboardingConfiguredGuidesTest {
     @ParameterizedTest
     @CsvSource({
         "product-new,2", "product-edit,1", "payments,1", "orders,2", "order-detail,2",
-        "size-chart-editor,2", "products,1", "product-detail,1", "claims,1", "claim-detail,2", "jobs,1", "picking,1"
+        "size-chart-editor,2", "products,1", "product-detail,1", "claims,1", "claim-detail,2", "jobs,1", "picking,1", "store-navigation,1"
     })
     @DisplayName("배포된 투어는 PATCH 200이고 재요청 뒤에도 한 행으로 저장돼 GET에서 진행을 조회한다")
     void deployedTourProgressIsStoredAndReturned(String key, int version) throws Exception {

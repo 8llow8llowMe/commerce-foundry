@@ -2791,7 +2791,7 @@ FE 영향: 로그인 시작/콜백과 sessionStorage verifier 처리를 추가�
 본문은 `application/json`이고 `guideVersion`·`status`는 필수다. JSON Merge Patch 형식이 아니다.
 같은 버전에서 `currentStep` 생략/null은 기존 단계를 지우지 않으며 단계 최댓값과 완료 상태를 보존한다.
 새 버전 교체와 `NOT_STARTED` 재실행 초기화 규칙은 그대로다.
-FE는 BE 배포 뒤 `lib/tour/onboarding-api.ts`의 메서드를 PUT에서 PATCH로 전환할 수 있다.
+현재 FE의 `lib/tour/onboarding-api.ts`는 PATCH를 사용한다.
 전체 PUT 점검과 유지·보류 근거는 [PUT · PATCH 계약 점검](put-patch-review.md)을 따른다.
 
 - tour 항목은 `{guideKey, guideVersion, status{code,name,description}, currentStep, finishedAt}` 다. `guideVersion` 은 지금 배포된 버전, `finishedAt` 은 UTC ISO 다.
@@ -2846,6 +2846,29 @@ FE는 BE 배포 뒤 `lib/tour/onboarding-api.ts`의 메서드를 PUT에서 PATCH
 | ONBOARDING_105 | 400 | currentStep 0 ~ 200 |
 | ONBOARDING_198 | 400 | 파라미터 타입 불일치 |
 | ONBOARDING_199 | 400 | 필수 파라미터 없음 |
+
+### 가이드 출시 검증 (#1412)
+
+`store-navigation-v1`은 기존 메뉴 투어 ID를 그대로 사용하며, 서버에는 `store-navigation` 버전 1을 기존 목록 뒤에 등록한다.
+공통 도움말이나 다시 보기에서 같은 투어를 가리킬 때도 같은 키를 사용한다. 새 기록 대상의 ID·버전은 #1411·#1412에 먼저 맞춘 뒤 등록한다.
+[FE 키·버전 공유](https://github.com/8llow8llowMe/commerce-foundry/issues/1411#issuecomment-7511569334) · [BE 키·버전 공유](https://github.com/8llow8llowMe/commerce-foundry/issues/1412#issuecomment-7511569939)
+
+1. 출시할 FE 체크아웃에서 아래 테스트로 실제 `ALL_TOURS.map(({ id }) => guideOf(id))`와 테스트의 기대 목록이 일치하는지 확인한다.
+   기대 목록의 `(key, version)`마다 같은 릴리스의 `operations.onboarding.guides`에 정확히 일치하는 항목이 하나 있어야 한다.
+   동일 키의 중복도 확인한다.
+2. 같은 환경에서 operations-service(`backend-operations-service` 배포 라벨)를 먼저 배포한다. 트래픽을 받는 인스턴스의 실제 설정이 모두 갱신됐는지 확인하고,
+   인가된 운영자의 `GET /api/v1/admin/onboarding/me` 응답으로 출시 목록을 다시 대조한다. BE에 선등록한 다른 가이드가 함께 응답되는 것은 허용한다.
+3. 격리된 검증 환경에서 운영자 A의 `store-navigation` v1 PATCH가 200이고 GET에 단계가 남는지 확인한다. 운영자 B의 같은 키는 미시작으로 남아야 한다.
+   A의 기존 키 진행과 `tasks`의 실제 업무 상태를 대조한다. 확인 뒤 같은 환경의 어드민 프런트엔드(`frontend-admin` 배포 라벨)를 배포한다.
+
+```bash
+# 의존성을 설치한 FE 체크아웃의 저장소 루트
+(cd frontend && pnpm test apps/admin/src/lib/tour/onboarding-api.test.ts)
+# ONBOARDING_ME_RESPONSE는 해당 환경의 인증된 GET 응답을 담은 로컬 파일
+jq -er '.dataBody.tours[] | "\(.guideKey)-v\(.guideVersion)"' "$ONBOARDING_ME_RESPONSE"
+```
+
+FE는 GET에 일치 키·버전이 없으면 해당 기록을 서버에 쓰지 않을 수 있다. 출시 검증에서는 오류 코드의 부재뿐 아니라 GET 목록과 PATCH 후 서버 재조회를 확인한다.
 
 ### 업무 사실 internal — 배송 (#357 PR-B1)
 
