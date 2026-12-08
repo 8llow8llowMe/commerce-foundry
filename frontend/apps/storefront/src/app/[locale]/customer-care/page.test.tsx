@@ -14,6 +14,10 @@ const { getI18n, loadStoreProfile, localeAlternates, serverFetch } = vi.hoisted(
 }));
 vi.mock('@/lib/i18n/server', () => ({ getI18n, localeAlternates }));
 vi.mock('@/lib/store-profile', () => ({ loadStoreProfile }));
+vi.mock('@/lib/env', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/env')>()),
+  supportWidgetEnabled: false,
+}));
 vi.mock('@/lib/server-api', () => ({ serverFetch }));
 
 const registered = {
@@ -281,6 +285,7 @@ describe('고객센터 게시 안내', () => {
       expect(html).toContain(`>${returnsHeading}</h3>`);
       expect(html).toContain('href="#delivery-period"');
       expect(html).toContain('href="#exchange-return"');
+      expect(html).not.toContain('next=%2Fcustomer-care%23');
       expect(html).toContain('id="delivery-period"');
       expect(html).toContain('id="exchange-return"');
       expect(html).toContain('whitespace-pre-wrap');
