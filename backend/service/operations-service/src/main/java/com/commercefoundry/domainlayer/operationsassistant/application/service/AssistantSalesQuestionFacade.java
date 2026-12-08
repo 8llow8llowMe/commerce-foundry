@@ -5,12 +5,15 @@ import static com.commercefoundry.domainlayer.operationsassistant.application.in
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_REPORT_UNVERIFIED;
 
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
@@ -45,6 +48,7 @@ public class AssistantSalesQuestionFacade {
     private final Clock clock;
     private final ObjectMapper mapper;
     private final JobContextReadProcessor jobs;
+    private final JobRegistrationProcessor registration;
     private final SalesReportStoreProcessor reports;
     private final AssistantSalesSnapshotProcessor snapshots;
 
@@ -77,6 +81,26 @@ public class AssistantSalesQuestionFacade {
             .put("sourceSalesReportJobId", Long.toString(prepared.sourceSalesReportJobId));
         return new JobRequest(JOB_TYPE, mapper.writeValueAsString(payload), DEDUP_PREFIX + prepared.memberId + ":" + prepared.requestKey,
             prepared.memberId, 0, null);
+    }
+
+    /** 요청자 범위에서 이미 커밋된 활성 작업만 대조한다. 종료 뒤에는 활성 키가 해제된다. */
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public AssistantSalesSubmissionView reviewSubmission(MemberPrincipal principal, Prepared prepared) {
+        var request = toJobRequest(principal, prepared);
+        var observed = registration.findActiveByDedupKey(request.type(), request.dedupKey());
+        if (observed.isEmpty()) {
+            return new AssistantSalesSubmissionView(Status.AWAITING_REGISTRATION_POLICY, null);
+        }
+
+        var active = observed.get();
+        if (active.id() <= 0 || !request.type().equals(active.type()) || !request.dedupKey().equals(active.activeDedupKey())
+            || !request.requestedByMemberId().equals(active.requestedByMemberId())) {
+            throw new AccessDeniedException("순매출 질문의 활성 작업을 조회할 수 없습니다.");
+        }
+        if (!request.payloadJson().equals(active.payloadJson())) {
+            return new AssistantSalesSubmissionView(Status.REQUEST_CONFLICT, null);
+        }
+        return new AssistantSalesSubmissionView(Status.SAME_ACTIVE_REQUEST, active.id());
     }
 
     /** 두 원천 Processor가 각자의 읽기 트랜잭션을 열고 확정 작업의 결과와 변경하지 않는 리포트를 제공한다. */
