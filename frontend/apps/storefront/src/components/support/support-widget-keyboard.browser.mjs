@@ -28,6 +28,8 @@ const supportPrefix = '/api/v1/support/';
 const conversations = supportPrefix + 'conversations';
 const loginPath = '/api/v1/auth/login';
 const logoutPath = '/api/v1/auth/logout';
+const guidePath = '/api/v1/store/customer-care-guides';
+const ordersPath = '/api/v1/orders';
 const detail = conversations + '/223';
 const messages = detail + '/messages';
 const conversation = { id: '223', status: 'HUMAN_ACTIVE' };
@@ -83,11 +85,38 @@ const cases = {
   },
 };
 
+const quickActionLabels = {
+  ko: {
+    guide: '교환·반품 안내 보기',
+    published: '합성 교환·반품 안내입니다.',
+    guideRegion: '교환 및 반품',
+    ready: '교환·반품 안내를 불러왔습니다.',
+    exchange: '교환/환불',
+    exchangeDraft: '교환이나 환불 신청 방법을 알려 주세요.',
+    order: '주문',
+    orderDraft: '주문에 대해 문의하고 싶어요.',
+    ordersEmpty: '아직 주문한 내역이 없습니다.',
+    guestEntry: '로그인하고 상담하기',
+  },
+  en: {
+    guide: 'View exchange and return guide',
+    published: 'Synthetic exchange and return guide.',
+    guideRegion: 'Exchanges and returns',
+    ready: 'The exchange and return guide is ready.',
+    exchange: 'Exchanges and refunds',
+    exchangeDraft: 'How do I request an exchange or refund?',
+    order: 'Orders',
+    orderDraft: 'I have a question about my order.',
+    ordersEmpty: 'You haven’t placed any orders yet.',
+    guestEntry: 'Sign in to chat with support',
+  },
+};
+
 const orderNumber = '4611686018427387904';
 const shipmentLabels = {
   ko: {
     topic: '배송',
-    historyLink: '주문 내역 보기',
+    historyLink: '주문 내역 보기 (새 탭에서 열림)',
     prefix: '배송 조회 주문번호',
     author: '자동 답변',
     announcement: '새 자동 답변이 도착했습니다.',
@@ -99,7 +128,7 @@ const shipmentLabels = {
   },
   en: {
     topic: 'Delivery',
-    historyLink: 'View order history',
+    historyLink: 'View order history (opens in a new tab)',
     prefix: 'Track order',
     author: 'Automated reply',
     announcement: 'A new automated reply is available.',
@@ -130,6 +159,7 @@ async function readBody(req) {
 
 const members = new Map();
 let sessionIsolation;
+let quickActions;
 
 function shipmentMessage(seq, authorType, content) {
   return {
@@ -171,6 +201,23 @@ const gateway = createServer(async (req, res) => {
     if (!req.url?.startsWith('/api/v1/')) return respond(res, null, 404);
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
+    if (quickActions && req.method === 'GET' && url.pathname === guidePath) {
+      const locale = url.searchParams.get('locale');
+      const copy = quickActionLabels[locale];
+      if (!copy) return respond(res, null, 404);
+      return respond(res, {
+        locale,
+        publishedAt: '2026-12-01T00:00:00Z',
+        exchangeReturnText: (copy.published + '\n').repeat(
+          Math.floor(3900 / (copy.published.length + 1)),
+        ),
+      });
+    }
+    if (quickActions && req.method === 'GET' && url.pathname === ordersPath) {
+      const member = req.headers.authorization === quickActions.authorization;
+      quickActions.orderReads.push(member);
+      return member ? respond(res, { contents: [], hasNext: false }) : respond(res, null, 401);
+    }
     if (sessionIsolation && req.method === 'POST' && url.pathname === loginPath) {
       const { email, password } = await readBody(req);
       const account = sessionIsolation.accounts.find((candidate) => candidate.email === email);
@@ -644,6 +691,151 @@ for (const [locale, labels] of Object.entries(cases)) {
       }
     });
   }
+}
+
+for (const [locale, labels] of Object.entries(cases)) {
+  test(`${locale} 빠른 문의에서 공개 안내와 보호된 주문 내역을 열고 상담을 유지한다`, async () => {
+    const copy = quickActionLabels[locale];
+    const shipment = shipmentLabels[locale];
+    const token = `synthetic-quick-actions-${locale}`;
+    const authorization = `Bearer ${token}`;
+    const inquiry = 'Synthetic existing inquiry';
+    const member = {
+      status: 'WAITING_AGENT',
+      history: [shipmentMessage(1, 'CUSTOMER', inquiry)],
+      writes: [],
+    };
+    quickActions = { authorization, orderReads: [] };
+    members.set(authorization, member);
+
+    const context = await browser.newContext({
+      serviceWorkers: 'block',
+      viewport: { width: 390, height: 640 },
+    });
+    context.setDefaultTimeout(10_000);
+    const careHref = `${origin}${labels.prefix}/customer-care`;
+    const ordersHref = `${origin}${labels.prefix}/mypage/orders`;
+    const loginHref = `${origin}${labels.prefix}/login?next=%2Fmypage%2Forders`;
+    const browserGuideReads = [];
+    const browserOrdersReads = [];
+    const browserSupportCalls = [];
+    try {
+      await context.route('**/*', (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === guidePath) browserGuideReads.push(url.search);
+        if (url.pathname === ordersPath) browserOrdersReads.push(url.search);
+        if (url.pathname.startsWith(supportPrefix)) browserSupportCalls.push(url.pathname);
+        return route.continue();
+      });
+      await context.routeWebSocket('**/*', (route) => route.close());
+
+      const page = await context.newPage();
+      const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+      const orderLink = dialog.getByRole('link', { name: shipment.historyLink, exact: true });
+      const entry = page.getByRole('button', { name: labels.entry, exact: true });
+      assert.equal((await page.goto(careHref)).status(), 200);
+      await page.getByRole('link', { name: copy.guestEntry, exact: true }).waitFor();
+      assert.equal(await entry.count(), 0);
+      assert.equal(await dialog.count(), 0);
+      assert.equal(
+        await page.getByRole('link', { name: shipment.historyLink, exact: true }).count(),
+        0,
+      );
+      await page.goto(ordersHref);
+      await page.waitForURL(loginHref);
+      assert.equal(browserOrdersReads.length, 0);
+      assert.equal(browserSupportCalls.length, 0);
+      assert.deepEqual(quickActions.orderReads, []);
+
+      await context.addCookies([
+        { url: origin, name: 'cf_at', value: token, httpOnly: true, sameSite: 'Lax' },
+      ]);
+      assert.equal((await page.goto(careHref)).status(), 200);
+      await tabTo(page, entry, 'Tab');
+      await page.keyboard.press('Enter');
+      const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+      const history = dialog.getByRole('list', { name: labels.history, exact: true });
+      const waiting = dialog.getByText(shipment.waiting, { exact: true });
+      await input.waitFor();
+      await history.getByText(inquiry, { exact: true }).waitFor();
+      await waiting.waitFor();
+      assert.equal(
+        await dialog
+          .getByRole('button', { name: shipment.topic, exact: true })
+          .getAttribute('aria-expanded'),
+        'false',
+      );
+      assert.equal(await orderLink.getAttribute('href'), labels.prefix + '/mypage/orders');
+      assert.equal(await orderLink.getAttribute('target'), '_blank');
+      assert.ok((await orderLink.getAttribute('rel')).split(' ').includes('noopener'));
+      assert.deepEqual(browserGuideReads, []);
+      assert.deepEqual(browserOrdersReads, []);
+
+      const exchange = dialog.getByRole('button', { name: copy.exchange, exact: true });
+      await tabTo(page, exchange, 'Tab', dialog);
+      await page.keyboard.press('Enter');
+      assert.equal(await input.inputValue(), copy.exchangeDraft);
+      assert.ok(await isFocused(input));
+      await input.fill('');
+      const order = dialog.getByRole('button', { name: copy.order, exact: true });
+      await tabTo(page, order, 'Shift+Tab', dialog);
+      await page.keyboard.press('Enter');
+      assert.equal(await input.inputValue(), copy.orderDraft);
+      assert.ok(await isFocused(input));
+      const draft = copy.orderDraft + ' Existing synthetic draft.';
+      await input.fill(draft);
+
+      const guide = dialog.getByRole('button', { name: copy.guide, exact: true });
+      await tabTo(page, guide, 'Shift+Tab', dialog);
+      await page.keyboard.press('Enter');
+      assert.equal(await guide.getAttribute('aria-expanded'), 'true');
+      await dialog.getByRole('status').getByText(copy.ready, { exact: true }).waitFor();
+      const region = dialog.getByRole('region', { name: copy.guideRegion, exact: true });
+      await region.getByText(copy.published).waitFor();
+      assert.ok(await region.evaluate((element) => element.scrollHeight > element.clientHeight));
+      assert.ok((await region.textContent()).length >= 3800);
+      await tabTo(page, region, 'Tab', dialog);
+      await page.keyboard.press('End');
+      await page.waitForFunction(() => document.activeElement.scrollTop > 0);
+      for (const control of [input, orderLink]) {
+        assert.ok(
+          await control.evaluate((element) => {
+            const { top, bottom } = element.getBoundingClientRect();
+            const dialog = element.closest('dialog').getBoundingClientRect();
+            return top >= dialog.top && bottom <= Math.min(dialog.bottom, innerHeight);
+          }),
+        );
+      }
+      assert.deepEqual(browserGuideReads, [`?locale=${locale}`]);
+      assert.deepEqual(browserOrdersReads, []);
+      assert.equal(await input.inputValue(), draft);
+
+      await tabTo(page, orderLink, 'Shift+Tab', dialog);
+      const [popup] = await Promise.all([
+        context.waitForEvent('page'),
+        page.keyboard.press('Enter'),
+      ]);
+      await popup.waitForURL(ordersHref);
+      await popup.getByText(copy.ordersEmpty, { exact: true }).waitFor();
+      assert.deepEqual(quickActions.orderReads, [true]);
+      assert.equal(browserOrdersReads.length, 1);
+      await popup.close();
+
+      assert.equal(page.url(), careHref);
+      assert.ok(await dialog.evaluate((element) => element.matches(':modal')));
+      assert.equal(await input.inputValue(), draft);
+      await history.getByText(inquiry, { exact: true }).waitFor();
+      await waiting.waitFor();
+      assert.deepEqual(member.writes, []);
+      assert.deepEqual(browserSupportCalls, [conversations, messages]);
+    } finally {
+      await context.close();
+      members.delete(authorization);
+      quickActions = undefined;
+    }
+  });
 }
 
 test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { timeout: 60_000 }, async () => {

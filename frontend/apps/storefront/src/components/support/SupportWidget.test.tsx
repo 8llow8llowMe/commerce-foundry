@@ -18,16 +18,22 @@ vi.mock('next/link', () => ({
     href,
     children,
     prefetch,
+    target,
+    rel,
     onNavigate,
   }: {
     href: string;
     children: ReactNode;
     prefetch?: boolean;
+    target?: string;
+    rel?: string;
     onNavigate?: () => void;
   }) => (
     <a
       href={href}
       data-prefetch={prefetch}
+      target={target}
+      rel={rel}
       onClick={(event) => {
         event.preventDefault();
         onNavigate?.();
@@ -284,6 +290,14 @@ describe('SupportWidget', () => {
         copy.quickTopics,
       );
       expect(button(copy.delivery).getAttribute('aria-expanded')).toBe('false');
+      const ordersLink = container.querySelector<HTMLAnchorElement>('a')!;
+      expect(ordersLink.textContent).toBe(`${copy.viewOrders} (${copy.viewOrdersNewTab})`);
+      expect(ordersLink.getAttribute('href')).toBe(
+        locale === 'en' ? '/en/mypage/orders' : '/mypage/orders',
+      );
+      expect(ordersLink.getAttribute('data-prefetch')).toBe('false');
+      expect(ordersLink.target).toBe('_blank');
+      expect(ordersLink.rel).toContain('noopener');
       for (const topic of [copy.size, copy.exchange, copy.order]) {
         await click(topic.label);
         expect(container.querySelector('textarea')?.value).toBe(topic.draft);
@@ -307,20 +321,104 @@ describe('SupportWidget', () => {
           : '자동 배송 조회가 제공되는 경우',
       );
 
-      const link = container.querySelector<HTMLAnchorElement>('a')!;
-      expect(link.textContent).toBe(copy.viewOrders);
-      expect(link.getAttribute('href')).toBe(
-        locale === 'en' ? '/en/mypage/orders' : '/mypage/orders',
-      );
-      expect(link.getAttribute('data-prefetch')).toBe('false');
+      await act(async () => ordersLink.click());
+      expect(container.querySelector('dialog')?.open).toBe(true);
+      expect(input.value).toBe('Existing draft');
+      expect(container.querySelectorAll('a')).toHaveLength(1);
       expect(request.mock.calls.map(([url]) => url)).toEqual([
         path,
         `${path}/123/messages?cursor=0`,
       ]);
-      await act(async () => link.click());
-      expect(container.querySelector('dialog')?.open).toBe(false);
     },
   );
+
+  it.each(['ko', 'en'] as const)(
+    '%s 게시된 교환·반품 안내를 열 때만 읽고 상담 상태와 기존 초안을 보존한다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const guide = pendingResponse();
+      const publishedText = '<b>Synthetic guide</b>';
+      request
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'Previous inquiry')]))
+        .mockReturnValueOnce(guide.promise);
+      render(true, locale);
+      await click(copy.title);
+      setDraft('Existing draft');
+      expect(request).toHaveBeenCalledTimes(2);
+
+      const trigger = button(copy.exchangeGuide);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      await click(copy.exchangeGuide);
+      const panel = document.getElementById(trigger.getAttribute('aria-controls')!);
+      const status = panel?.querySelector('[role="status"]');
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(status?.textContent).toBe(copy.exchangeGuideLoading);
+      expect(request.mock.calls.at(-1)).toEqual([
+        `/api/v1/store/customer-care-guides?locale=${locale}`,
+        expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' }),
+      ]);
+
+      await act(async () => {
+        guide.resolve(
+          envelope({
+            locale,
+            publishedAt: '2026-12-01T00:00:00Z',
+            exchangeReturnText: publishedText,
+          }),
+        );
+      });
+      expect(status?.textContent).toBe(copy.exchangeGuideReady);
+      expect(panel?.textContent).toContain(publishedText);
+      expect(panel?.querySelector('b')).toBeNull();
+      expect(container.querySelector('textarea')?.value).toBe('Existing draft');
+      expect(container.textContent).toContain(copy.waiting);
+      expect(textInOrder()).toEqual([`${copy.customer}Previous inquiry`]);
+      expect(request).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('교환·반품 안내를 닫으면 이전 조회를 취소하고 빈 안내와 조회 실패를 구분한다', async () => {
+    const copy = getDictionary('en');
+    const old = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(0))
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(envelope(null, 404, 'CUSTOMER_CARE_GUIDE_001'))
+      .mockResolvedValueOnce(
+        envelope({
+          locale: 'ko',
+          publishedAt: '2026-12-01T00:00:00Z',
+          exchangeReturnText: 'Other locale',
+        }),
+      );
+
+    render();
+    await click(copy.support.title);
+    await click(copy.support.exchangeGuide);
+    const signal = request.mock.calls.at(-1)?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await click(copy.support.exchangeGuide);
+    expect(signal?.aborted).toBe(true);
+    await click(copy.support.exchangeGuide);
+    expect(container.textContent).toContain(copy.customerCare.guideEmpty);
+    await act(async () => {
+      old.resolve(
+        envelope({
+          locale: 'en',
+          publishedAt: '2026-12-01T00:00:00Z',
+          exchangeReturnText: 'Old guide',
+        }),
+      );
+    });
+    expect(container.textContent).not.toContain('Old guide');
+    await click(copy.support.exchangeGuide);
+    await click(copy.support.exchangeGuide);
+    expect(container.textContent).toContain(copy.customerCare.guideUnavailable);
+    expect(container.textContent).not.toContain('Other locale');
+    expect(container.querySelector('dialog')?.open).toBe(true);
+  });
 
   it('새 자동 답변은 작성자와 라이브 알림으로 구분하고 이력을 다시 읽어도 중복하지 않는다', async () => {
     const answer = message(1, 'AI', 'The confirmed shipment status is in transit.');

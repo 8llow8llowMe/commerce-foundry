@@ -12,6 +12,10 @@ export const ko = {
     deliveryInquiry:
       '자동 배송 조회가 제공되는 경우, 메시지에 ‘배송 조회 주문번호’와 본인 주문번호 13~19자리를 차례로 입력해 주세요.',
     viewOrders: '주문 내역 보기',
+    exchangeGuide: '교환·반품 안내 보기',
+    exchangeGuideLoading: '교환·반품 안내를 불러오는 중입니다.',
+    exchangeGuideReady: '교환·반품 안내를 불러왔습니다.',
+    viewOrdersNewTab: '새 탭에서 열림',
     size: { label: '사이즈', draft: '상품 사이즈를 문의하고 싶어요.' },
     exchange: { label: '교환/환불', draft: '교환이나 환불 신청 방법을 알려 주세요.' },
     order: { label: '주문', draft: '주문에 대해 문의하고 싶어요.' },
