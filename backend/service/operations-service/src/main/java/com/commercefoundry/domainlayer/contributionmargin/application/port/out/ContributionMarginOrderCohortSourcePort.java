@@ -23,6 +23,24 @@ public interface ContributionMarginOrderCohortSourcePort {
 
     record Decision(Reference reference, Status status, Long orderPaymentId, RecordedResult recordedResult,
                     boolean reservationRestorationClaimRecorded, Instant reservationRestoredAt) {
+
+        /** 같은 결제 ID로 읽은 PAID 자료와 승인별 원장 판정이 양립하는지 검사한다. */
+        public boolean isConsistentWith(Reference paid) {
+            if (reference == null || status == null || (orderPaymentId != null && orderPaymentId <= 0)) {
+                return false;
+            }
+            boolean exactPaid = reference.equals(paid);
+            boolean claim = reservationRestorationClaimRecorded;
+            boolean hasEvidence = orderPaymentId != null || recordedResult != null || claim || reservationRestoredAt != null;
+            return switch (status) {
+                case APPLIED -> exactPaid && orderPaymentId != null && recordedResult == RecordedResult.PAID && !claim && reservationRestoredAt == null;
+                case REJECTION_RECORDED -> paid == null && orderPaymentId != null && recordedResult != null && recordedResult != RecordedResult.PAID
+                    && (!claim || recordedResult == RecordedResult.REJECTED_ORDER_CANCELED || recordedResult == RecordedResult.REJECTED_PAYMENT_NOT_DONE)
+                    && (reservationRestoredAt == null || claim);
+                case REFERENCE_MISMATCH -> !exactPaid && !hasEvidence;
+                case UNOBSERVED -> paid == null && !hasEvidence;
+            };
+        }
     }
 
     enum Status {

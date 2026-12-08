@@ -15,6 +15,6 @@ public final class ContributionMarginSourceFailure extends RuntimeException {
     }
 
     public enum Kind {
-        REJECTED, UNAVAILABLE
+        REJECTED, UNAVAILABLE, OUT_OF_BOUNDS
     }
 }

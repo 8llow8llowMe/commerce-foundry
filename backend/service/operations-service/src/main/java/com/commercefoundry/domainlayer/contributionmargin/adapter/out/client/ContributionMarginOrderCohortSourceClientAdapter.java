@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.contributionmargin.adapter.out.client;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.currency;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.id;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.instant;
+import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.outOfBounds;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.rejected;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.required;
 import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.string;
@@ -39,12 +40,15 @@ public class ContributionMarginOrderCohortSourceClientAdapter implements Contrib
 
     @Override
     public Observation observe(Query query, List<Reference> expectedApprovals) {
-        if (query == null || expectedApprovals == null || expectedApprovals.size() > MAX_APPROVALS) {
+        if (query == null || expectedApprovals == null) {
             throw rejected();
+        }
+        if (expectedApprovals.size() > MAX_APPROVALS) {
+            throw outOfBounds();
         }
         var expected = new ArrayList<>(expectedApprovals);
         var request = ObservationRequest.of(query, requestReferences(query, expected));
-        var body = support.jsonBody("order-service", "ORDER_067", () -> client.observe(request));
+        var body = support.jsonBody("order-service", "ORDER_067", Map.of(400, "ORDER_066"), () -> client.observe(request));
         try {
             return observation(query, expected, body);
         } catch (IllegalArgumentException | DateTimeParseException invalid) {
@@ -72,7 +76,13 @@ public class ContributionMarginOrderCohortSourceClientAdapter implements Contrib
         var decisionNodes = body.path("expectedDecisions");
         if (!query.from().equals(instant(body.path("from"))) || !query.to().equals(instant(body.path("to")))
             || query.currency() != (echoedCurrency.isNull() ? null : currency(echoedCurrency)) || started.isBefore(query.to())
-            || !paidNodes.isArray() || paidNodes.size() > MAX_APPROVALS || !decisionNodes.isArray() || decisionNodes.size() != expected.size()) {
+            || !paidNodes.isArray() || !decisionNodes.isArray()) {
+            throw rejected();
+        }
+        if (paidNodes.size() > MAX_APPROVALS || decisionNodes.size() > MAX_APPROVALS) {
+            throw outOfBounds();
+        }
+        if (decisionNodes.size() != expected.size()) {
             throw rejected();
         }
 
@@ -118,21 +128,11 @@ public class ContributionMarginOrderCohortSourceClientAdapter implements Contrib
         Long orderPaymentId = idNode.isNull() ? null : id(idNode);
         var result = resultNode.isNull() ? null : RecordedResult.valueOf(string(resultNode));
         var restoredAt = restoredNode.isNull() ? null : instant(restoredNode);
-        boolean claim = claimNode.booleanValue();
-        boolean exactPaid = expected.equals(paid);
-        boolean hasEvidence = orderPaymentId != null || result != null || claim || restoredAt != null;
-        boolean valid = switch (status) {
-            case APPLIED -> exactPaid && orderPaymentId != null && result == RecordedResult.PAID && !claim && restoredAt == null;
-            case REJECTION_RECORDED -> paid == null && orderPaymentId != null && result != null && result != RecordedResult.PAID
-                && (!claim || result == RecordedResult.REJECTED_ORDER_CANCELED || result == RecordedResult.REJECTED_PAYMENT_NOT_DONE)
-                && (restoredAt == null || claim);
-            case REFERENCE_MISMATCH -> !exactPaid && !hasEvidence;
-            case UNOBSERVED -> paid == null && !hasEvidence;
-        };
-        if (!valid) {
+        var decision = new Decision(expected, status, orderPaymentId, result, claimNode.booleanValue(), restoredAt);
+        if (!decision.isConsistentWith(paid)) {
             throw rejected();
         }
-        return new Decision(expected, status, orderPaymentId, result, claim, restoredAt);
+        return decision;
     }
 
     /** 주문 원천이 보장하는 합계와 연결만 확인하고 공헌이익 계산 적격성은 판정하지 않는다. */
