@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.job.adapter.in.event.JobRunEventListener;
@@ -42,6 +43,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -59,6 +62,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.kafka.test.utils.ContainerTestUtils;
@@ -94,6 +98,7 @@ class JobKafkaPostgresContractTest {
     private static final String TYPE = "R64_SYNTHETIC";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final TopicPartition SOURCE_PARTITION = new TopicPartition(TOPIC, 0);
+    private static final TopicPartition DLT_PARTITION = new TopicPartition(DLT, 0);
 
     @Container @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
@@ -179,18 +184,10 @@ class JobKafkaPostgresContractTest {
             return call.callRealMethod();
         }).when(claims).claim(eq(jobId), eq(0), eq(TYPE), anyString(), any(Duration.class));
 
-        var dltPartition = new TopicPartition(DLT, 0);
-        try (var admin = openAdmin(); var dlt = new KafkaConsumer<>(Map.of(
-            "bootstrap.servers", KAFKA.getBootstrapServers(), "enable.auto.commit", false), new StringDeserializer(), new StringDeserializer())) {
-            dlt.assign(List.of(dltPartition));
-            dlt.seekToBeginning(List.of(dltPartition));
+        try (var admin = openAdmin(); var dlt = openDeadLetterConsumer()) {
+            seekToDeadLetterEnd(dlt);
             long failedOffset = send(jobId, signal);
-            var deadLetter = KafkaTestUtils.getSingleRecord(dlt, DLT, TIMEOUT);
-            assertThat(deadLetter.key()).isEqualTo(Long.toString(jobId));
-            assertThat(deadLetter.value()).isEqualTo(signal);
-            assertThat(new String(deadLetter.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_TOPIC).value(), StandardCharsets.UTF_8)).isEqualTo(TOPIC);
-            assertThat(ByteBuffer.wrap(deadLetter.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_PARTITION).value()).getInt()).isZero();
-            assertThat(ByteBuffer.wrap(deadLetter.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_OFFSET).value()).getLong()).isEqualTo(failedOffset);
+            var deadLetter = readDeadLetter(dlt, jobId, signal, failedOffset);
 
             // 같은 파티션의 다음 신호가 처리된 뒤 대기 상태를 확인해, 실패 원본의 재소비와 수동 재전송을 구분한다.
             long nextJobId = register();
@@ -206,7 +203,68 @@ class JobKafkaPostgresContractTest {
             awaitAcknowledged(admin, send(jobId, deadLetter.value()));
             assertSucceededOnce(jobId);
             assertThat(failedClaims).hasValue(3);
-            assertThat(dlt.endOffsets(List.of(dltPartition))).containsEntry(dltPartition, deadLetter.offset() + 1);
+            assertThat(dlt.endOffsets(List.of(DLT_PARTITION))).containsEntry(DLT_PARTITION, deadLetter.offset() + 1);
+        }
+    }
+
+    @Test
+    void unacknowledgedSourceRecordCanDeadLetterAgainAfterConsumerReplacementAndRecoverAfterRestart() throws Exception {
+        var primary = listeners.getListenerContainer("job-runner");
+        var secondary = listeners.getListenerContainer(SECOND_LISTENER);
+        var unavailable = new AtomicBoolean(true);
+        long jobId = register();
+        String signal = signalOf(jobId);
+        Job queued = job(jobId);
+        doAnswer(call -> {
+            if (unavailable.get()) {
+                throw new TransientDataAccessResourceException("synthetic claim outage across consumer replacement");
+            }
+            return call.callRealMethod();
+        }).when(claims).claim(eq(jobId), eq(0), eq(TYPE), anyString(), any(Duration.class));
+
+        try (var admin = openAdmin(); var dlt = openDeadLetterConsumer()) {
+            seekToDeadLetterEnd(dlt);
+            // 이전 정상 신호로 시작 오프셋을 확정한다. 여기부터 실패 원본 한 건만 발행한다.
+            long previousJobId = register();
+            long previousOffset = send(previousJobId, signalOf(previousJobId));
+            awaitAcknowledged(admin, previousOffset);
+            assertSucceededOnce(previousJobId);
+
+            long failedOffset = send(jobId, signal);
+            assertThat(failedOffset).isEqualTo(previousOffset + 1);
+            var firstDeadLetter = readDeadLetter(dlt, jobId, signal, failedOffset);
+            verify(claims, times(3)).claim(eq(jobId), eq(0), eq(TYPE), eq(primaryWorker.id()), any(Duration.class));
+            assertSourceOffset(admin, failedOffset);
+            assertThat(job(jobId)).isEqualTo(queued);
+            assertThat(effectCount(jobId)).isZero();
+
+            stopAndWait(primary);
+            assertSourceOffset(admin, failedOffset);
+            secondary.start();
+            ContainerTestUtils.waitForAssignment(secondary, 1);
+            assertThat(secondary.getAssignedPartitions()).containsExactly(SOURCE_PARTITION);
+            var secondDeadLetter = readDeadLetter(dlt, jobId, signal, failedOffset);
+            assertThat(secondDeadLetter.offset()).isEqualTo(firstDeadLetter.offset() + 1);
+            verify(claims, times(3)).claim(eq(jobId), eq(0), eq(TYPE), eq(SECOND_WORKER_ID), any(Duration.class));
+            assertThat(secondConsumer.submissions()).hasValue(0);
+            assertThat(job(jobId)).isEqualTo(queued);
+            assertThat(effectCount(jobId)).isZero();
+
+            // 장애가 해소된 후에도 같은 원본 위치에서 받는다. 다음 정상 신호나 DLT 재발행은 필요 없다.
+            stopAndWait(secondary);
+            assertSourceOffset(admin, failedOffset);
+            unavailable.set(false);
+            primary.start();
+            awaitAcknowledged(admin, failedOffset);
+            assertSucceededOnce(jobId);
+            verify(claims, times(4)).claim(eq(jobId), eq(0), eq(TYPE), eq(primaryWorker.id()), any(Duration.class));
+            assertThat(job(jobId).workerId()).isEqualTo(primaryWorker.id());
+            assertThat(admin.listOffsets(Map.of(SOURCE_PARTITION, OffsetSpec.latest())).partitionResult(SOURCE_PARTITION).get(5, SECONDS).offset())
+                .as("source log end after consuming the original record").isEqualTo(failedOffset + 1);
+            assertThat(dlt.endOffsets(List.of(DLT_PARTITION))).containsEntry(DLT_PARTITION, secondDeadLetter.offset() + 1);
+        } finally {
+            secondary.stop();
+            primary.start();
         }
     }
 
@@ -241,12 +299,41 @@ class JobKafkaPostgresContractTest {
         return Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()));
     }
 
+    private static KafkaConsumer<String, String> openDeadLetterConsumer() {
+        return new KafkaConsumer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers(), "enable.auto.commit", false),
+            new StringDeserializer(), new StringDeserializer());
+    }
+
+    private static void seekToDeadLetterEnd(KafkaConsumer<String, String> dlt) {
+        // 같은 브로커에 남은 다른 시험의 DLT를 건너뛴다. 새 신호를 보내기 전에 위치를 확정한다.
+        dlt.assign(List.of(DLT_PARTITION));
+        dlt.seek(DLT_PARTITION, dlt.endOffsets(List.of(DLT_PARTITION)).get(DLT_PARTITION));
+    }
+
+    private static ConsumerRecord<String, String> readDeadLetter(KafkaConsumer<String, String> dlt, long jobId, String signal, long sourceOffset) {
+        var deadLetter = KafkaTestUtils.getSingleRecord(dlt, DLT, TIMEOUT);
+        assertThat(deadLetter.key()).isEqualTo(Long.toString(jobId));
+        assertThat(deadLetter.value()).isEqualTo(signal);
+        assertThat(new String(deadLetter.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_TOPIC).value(), StandardCharsets.UTF_8)).isEqualTo(TOPIC);
+        assertThat(ByteBuffer.wrap(deadLetter.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_PARTITION).value()).getInt()).isZero();
+        assertThat(ByteBuffer.wrap(deadLetter.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_OFFSET).value()).getLong()).isEqualTo(sourceOffset);
+        return deadLetter;
+    }
+
+    private static void stopAndWait(MessageListenerContainer container) throws InterruptedException {
+        var stopped = new CountDownLatch(1);
+        container.stop(stopped::countDown);
+        assertThat(stopped.await(TIMEOUT.toSeconds(), SECONDS)).as("consumer container stopped").isTrue();
+    }
+
     private static void awaitAcknowledged(Admin admin, long offset) {
-        await().atMost(TIMEOUT).untilAsserted(() -> {
-            var offsets = admin.listConsumerGroupOffsets(GROUP).partitionsToOffsetAndMetadata().get(5, SECONDS);
-            assertThat(offsets.get(SOURCE_PARTITION)).isNotNull();
-            assertThat(offsets.get(SOURCE_PARTITION).offset()).isEqualTo(offset + 1);
-        });
+        await().atMost(TIMEOUT).untilAsserted(() -> assertSourceOffset(admin, offset + 1));
+    }
+
+    private static void assertSourceOffset(Admin admin, long expected) throws Exception {
+        var offsets = admin.listConsumerGroupOffsets(GROUP).partitionsToOffsetAndMetadata().get(5, SECONDS);
+        assertThat(offsets.get(SOURCE_PARTITION)).isNotNull();
+        assertThat(offsets.get(SOURCE_PARTITION).offset()).as("committed next offset for %s", SOURCE_PARTITION).isEqualTo(expected);
     }
 
     @TestConfiguration
