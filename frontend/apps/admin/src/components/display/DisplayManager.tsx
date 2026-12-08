@@ -57,6 +57,7 @@ import {
   type SectionTypeCode,
 } from '@/lib/display/types';
 import { MediaRuleNotice } from './MediaRuleNotice';
+import { MainDisplayGuide } from './MainDisplayGuide';
 import { PreviewPanel } from './PreviewPanel';
 import { SectionEditor } from './SectionEditor';
 import { SectionRow } from './SectionRow';
@@ -393,6 +394,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
               {CREATABLE_TYPES.map((type) => (
                 <Button
                   key={type}
+                  data-tour={type === 'PRODUCT_PICK' ? 'main-display-guide-add' : undefined}
                   data-focus={`create:${type}`}
                   disabled={actionsLocked || atLimit}
                   onClick={() => open({ mode: 'create', type }, `create:${type}`)}
@@ -405,6 +407,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
               </Button>
               {previewOrigin && (
                 <Button
+                  data-tour="main-display-guide-preview"
                   variant="secondary"
                   aria-expanded={previewOpen}
                   aria-controls={previewOpen ? 'display-preview' : undefined}
@@ -413,6 +416,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
                   {previewOpen ? '미리보기 닫기' : '미리보기'}
                 </Button>
               )}
+              <MainDisplayGuide />
             </div>
           )}
         </div>
@@ -477,7 +481,7 @@ export function DisplayManager({ previewOrigin }: { previewOrigin: string | null
         )}
         {loaded?.kind === 'ok' && sections.length > 0 && (
           <div className="flex flex-col gap-3">
-            <p className="text-xs text-muted-fg">
+            <p data-tour="main-display-guide-order" className="text-xs text-muted-fg">
               손잡이를 끌거나 위 · 아래 버튼으로 순서를 바꾼 뒤 “순서 저장” 을 누르세요. 키보드로는{' '}
               {DRAG_INSTRUCTIONS}
             </p>
