@@ -14,6 +14,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 import com.commercefoundry.domainlayer.order.application.model.StockConfirmation;
 import com.commercefoundry.domainlayer.order.application.model.VerifiedPayment;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.StockConfirmationQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
@@ -66,6 +67,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.kafka.KafkaContainer;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -805,6 +807,85 @@ class OrderPaymentConsumerPostgresTest extends OrderPaymentConsumerContract {
         } finally {
             releaseLock.countDown();
             committed.countDown();
+            if (container != null) {
+                container.stop();
+            }
+            producerFactory.destroy();
+        }
+    }
+
+    @Test
+    void queuedApprovalsForPaidOrderPreserveWinningPaymentAndRejectLaterPaymentAfterRestart() throws Exception {
+        PaymentApprovalCommand winner = arrange(OrderStatus.PENDING_PAYMENT);
+        PaymentApprovalCommand newEnvelope = new PaymentApprovalCommand(UUID.randomUUID(), winner.paymentId(), winner.orderId(), winner.memberId(),
+            winner.amount(), winner.approvedAt(), winner.method());
+        PaymentApprovalCommand laterPayment = new PaymentApprovalCommand(UUID.randomUUID(), IDS.incrementAndGet(), winner.orderId(), winner.memberId(),
+            winner.amount(), winner.approvedAt(), winner.method());
+        when(remotePayment.findPayment(laterPayment.paymentId())).thenReturn(Optional.of(new PaymentQueryResult(laterPayment.paymentId(), laterPayment.orderId(),
+            laterPayment.memberId(), "DONE", laterPayment.amount(), laterPayment.approvedAt(), laterPayment.method())));
+        long reservation = originalReservation(winner);
+        String orderKey = Long.toString(winner.orderId());
+        String topic = "commerce-foundry.test.payment.payment-approved-same-order-" + UUID.randomUUID();
+        String group = "commerce-foundry.test.order.payment-approved-same-order-" + UUID.randomUUID();
+        var codec = new EventEnvelopeCodec(65536);
+        var producerFactory = new DefaultKafkaProducerFactory<String, String>(Map.of("bootstrap.servers", bootstrapServers()),
+            new StringSerializer(), new StringSerializer());
+        var kafka = new KafkaTemplate<>(producerFactory);
+        var consumers = new DefaultKafkaConsumerFactory<String, String>(Map.of("bootstrap.servers", bootstrapServers(), "group.id", group,
+            "auto.offset.reset", "earliest", "enable.auto.commit", false, "max.poll.records", 1), new StringDeserializer(), new StringDeserializer());
+        AtomicInteger deliveries = new AtomicInteger();
+        ConcurrentMessageListenerContainer<String, String> container = null;
+        try (var admin = AdminClient.create(Map.of("bootstrap.servers", bootstrapServers()))) {
+            admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1), new NewTopic(topic + ".dlt", 1, (short) 1))).all().get(10, TimeUnit.SECONDS);
+            container = startConsumer(topic, consumers, kafka, deliveries);
+            send(kafka, topic, codec, winner);
+            awaitCommittedOffset(admin, group, topic, 1);
+            assertSingleReflection(winner, codec);
+            OrderPayment originalPayment = payments.findByPaymentId(winner.paymentId()).orElseThrow();
+            String originalReply = jdbc.queryForObject("select payload from orders.outbox where aggregate_id = ?", String.class, orderKey);
+            container.stop();
+            container = null;
+
+            send(kafka, topic, codec, winner);
+            send(kafka, topic, codec, laterPayment);
+            send(kafka, topic, codec, newEnvelope);
+            assertThat(payments.findByPaymentId(laterPayment.paymentId())).isEmpty();
+            assertThat(deliveries).hasValue(1);
+
+            container = startConsumer(topic, consumers, kafka, deliveries);
+            awaitCommittedOffset(admin, group, topic, 4);
+
+            assertThat(deliveries).hasValue(4);
+            assertThat(payments.findPaidByOrderId(winner.orderId())).contains(originalPayment);
+            OrderPayment rejected = payments.findByPaymentId(laterPayment.paymentId()).orElseThrow();
+            assertThat(rejected.result()).isEqualTo(OrderPayment.Result.REJECTED_ALREADY_PAID);
+            assertThat(rejected.stockReservationId()).isNull();
+            assertThat(rejected.restorationClaimId()).isNull();
+            assertThat(jdbc.queryForObject("select count(*) from orders.order_payment where order_id = ?", Long.class, winner.orderId())).isEqualTo(2);
+            assertThat(jdbc.queryForObject("select status from orders.orders where id = ?", String.class, winner.orderId())).isEqualTo("PAID");
+            assertThat(originalReservation(winner)).isEqualTo(reservation);
+            assertThat(jdbc.queryForObject("select count(*) from orders.order_status_history where order_id = ? and to_status = 'PAID'",
+                Long.class, winner.orderId())).isEqualTo(1);
+            assertThat(jdbc.queryForList("select event_id from orders.processed_event where consumer_group = ? and event_id in (?, ?, ?)",
+                UUID.class, "commerce-foundry.test.order.payment-approved", winner.eventId(), laterPayment.eventId(), newEnvelope.eventId()))
+                .containsExactlyInAnyOrder(winner.eventId(), laterPayment.eventId(), newEnvelope.eventId());
+            assertThat(jdbc.queryForList("select payload from orders.outbox where aggregate_id = ? order by id", String.class, orderKey))
+                .satisfiesExactly(payload -> assertThat(payload).isEqualTo(originalReply), payload -> {
+                    EventEnvelope reply = codec.decode(payload);
+                    assertThat(reply.eventType()).isEqualTo("order-payment-rejected");
+                    assertThat(reply.aggregateId()).isEqualTo(orderKey);
+                    assertThat(reply.payload().path("orderId").asString()).isEqualTo(orderKey);
+                    assertThat(reply.payload().path("paymentId").asString()).isEqualTo(Long.toString(laterPayment.paymentId()));
+                    assertThat(reply.payload().path("reason").asString()).isEqualTo("ALREADY_PAID");
+                });
+            assertNoWork(winner.paymentId());
+            assertNoWork(laterPayment.paymentId());
+            verify(remotePayment, times(2)).findPayment(winner.paymentId());
+            verify(remotePayment).findPayment(laterPayment.paymentId());
+            verify(stock).confirm(reservation);
+            verifyNoMoreInteractions(stock);
+            verifyNoInteractions(restorations);
+        } finally {
             if (container != null) {
                 container.stop();
             }
