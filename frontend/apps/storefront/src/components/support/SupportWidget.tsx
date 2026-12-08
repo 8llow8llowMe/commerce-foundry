@@ -1,6 +1,6 @@
 'use client';
 
-import { createIdempotencyKey, type ApiError } from '@cf/api-client';
+import { ApiError, createIdempotencyKey } from '@cf/api-client';
 import { useRouter } from 'next/navigation';
 import {
   useEffect,
@@ -15,6 +15,7 @@ import { useSignedIn } from '@/components/auth/SessionProvider';
 import { Link } from '@/components/i18n/Link';
 import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
 import { watchSessionChanges } from '@/lib/auth/session-change';
+import { DEFAULT_COOLDOWN_SEC } from '@/lib/retry-cooldown';
 import {
   changeSupportHandoff,
   getSupportConversation,
@@ -46,7 +47,7 @@ type SendAttempt = { id: string; content: string; key: string };
 type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited' | 'statusUnavailable';
 
 const draftTopics = ['size', 'exchange', 'order'] as const;
-const postSendReadTimeout = 15_000;
+const statusReadTimeout = 15_000;
 
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
 const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disabled:opacity-50';
@@ -92,14 +93,17 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const resumeRetry = useRef<HTMLButtonElement>(null);
   const threadActions = useRef<HTMLDivElement>(null);
+  const handoffAction = useRef<HTMLButtonElement>(null);
+  const refreshAction = useRef<HTMLButtonElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const operation = useRef<AbortController | null>(null);
   const live = useRef<ReturnType<typeof startSupportRealtime> | null>(null);
   const threadRef = useRef<Thread | null>(null);
   const statusRevision = useRef(0);
+  const readNotBefore = useRef(0);
   const cooldown = useRetryCooldown();
-  const readCooldown = useRetryCooldown();
   const attempt = useRef<SendAttempt | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [resume, setResume] = useState<SupportResumeState | null>(null);
@@ -112,32 +116,52 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     null,
   );
   const [busy, setBusy] = useState(false);
+  const [readRetryAt, setReadRetryAt] = useState(0);
+  const [handoffRecovery, setHandoffRecovery] = useState<'checking' | 'unavailable' | null>(null);
   const [error, setError] = useState<ErrorLabel | null>(null);
 
   useEffect(() => () => operation.current?.abort(), []);
+  useEffect(() => {
+    if (!readRetryAt) return;
+    const timer = setTimeout(
+      () => {
+        setReadRetryAt((current) => (current <= Date.now() ? 0 : current));
+      },
+      Math.max(0, readRetryAt - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [readRetryAt]);
 
   const visibleThread = resume === null || resume === 'restored' ? thread : null;
   const messageCount = visibleThread?.messages.length ?? 0;
+  const visibleId = visibleThread?.conversation.id;
   useEffect(() => {
     const scroll = messageScroll.current;
     if (messageCount > 0 && scroll) scroll.scrollTop = scroll.scrollHeight;
-  }, [messageCount]);
+  }, [messageCount, visibleId]);
 
   function updateThread(next: Thread | null) {
-    threadRef.current = next;
-    setThread(next);
-    if (next === null) {
+    const previous = threadRef.current?.conversation;
+    const conversation = next?.conversation;
+    if (!conversation || previous?.id !== conversation.id) {
+      preserveDialogFocus(threadActions.current);
       setLatestReply(null);
       setReceipt(false);
       setShowDeliveryGuide(false);
       setShowExchangeGuide(false);
+      setHandoffRecovery(null);
+    } else if (previous.status !== conversation.status) {
+      preserveDialogFocus(handoffAction.current);
+      if (!canSend(conversation.status)) preserveDialogFocus(composer.current);
     }
-  }
-
-  function clearThread() {
-    updateThread(null);
-    setDraft('');
-    attempt.current = null;
+    if (conversation && isEnded(conversation.status)) {
+      setDraft('');
+      attempt.current = null;
+      setShowDeliveryGuide(false);
+      setShowExchangeGuide(false);
+    }
+    threadRef.current = next;
+    setThread(next);
   }
 
   function abortOperation() {
@@ -151,29 +175,70 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   }
 
   function showAccessError(error: ApiError) {
+    if (dialog.current?.open) closeButton.current?.focus();
     live.current?.stop();
     abortOperation();
-    clearThread();
+    updateThread(null);
+    setDraft('');
+    attempt.current = null;
     setResume(null);
     setError(error.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
   }
 
-  async function syncThread(id: string, signal: AbortSignal, timeoutMs?: number) {
+  async function syncThread(
+    id: string,
+    signal: AbortSignal,
+    verifyAccess = handoffRecovery !== null,
+  ) {
     const current = threadRef.current;
     if (current?.conversation.id !== id) return;
+    const wait = readNotBefore.current - Date.now();
+    if (wait > 0) throw new ApiError('rateLimited', 429, null, null, [], Math.ceil(wait / 1000));
     const revision = statusRevision.current;
+
+    async function read<T>(request: Promise<T>) {
+      try {
+        return await request;
+      } catch (cause) {
+        if (!signal.aborted && cause instanceof ApiError && cause.kind === 'rateLimited') {
+          preserveDialogFocus(refreshAction.current);
+          const seconds = Math.max(cause.retryAfterSec ?? DEFAULT_COOLDOWN_SEC, 1);
+          const delay = Math.min(seconds * 1000, 2_147_483_647);
+          readNotBefore.current = Math.max(readNotBefore.current, Date.now() + delay);
+          setReadRetryAt(readNotBefore.current);
+        }
+        throw cause;
+      }
+    }
+
     const [conversation, history] = await withSupportRequest(
       signal,
-      (batchSignal) =>
-        Promise.all([
-          getSupportConversation(id, batchSignal),
-          getSupportMessages(id, current.cursor, batchSignal),
-        ]),
-      timeoutMs,
+      async (batchSignal) => {
+        const detail = read(getSupportConversation(id, batchSignal));
+        const messages = read(getSupportMessages(id, current.cursor, batchSignal));
+        if (!verifyAccess) return Promise.all([detail, messages]);
+        const [detailResult, messagesResult] = await Promise.all([
+          captureReadFailure(detail),
+          captureReadFailure(messages),
+        ]);
+        if (!detailResult.ok) throw detailResult.error;
+        if (!messagesResult.ok) throw messagesResult.error;
+        return [detailResult.value, messagesResult.value] as const;
+      },
+      statusReadTimeout,
     );
     signal.throwIfAborted();
     const latest = threadRef.current;
     if (latest?.conversation.id !== id) return;
+    const latestStatus = latest.conversation.status;
+    const statusIsCurrent = revision === statusRevision.current;
+    const nextStatus = conversation.status;
+    const wouldRegress =
+      latestStatus === 'CLOSED' ||
+      (latestStatus === 'RESOLVED' && !isEnded(nextStatus)) ||
+      (latestStatus === 'HUMAN_ACTIVE' &&
+        (nextStatus === 'AI_ACTIVE' || nextStatus === 'WAITING_AGENT'));
+    if (statusIsCurrent) setHandoffRecovery(null);
     const newReply = history.messages.findLast(
       (message) =>
         message.seq > latest.cursor &&
@@ -181,7 +246,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     );
     if (newReply) setLatestReply({ seq: newReply.seq, authorType: newReply.authorType });
     updateThread({
-      conversation: revision === statusRevision.current ? conversation : latest.conversation,
+      conversation: statusIsCurrent && !wouldRegress ? conversation : latest.conversation,
       messages: mergeSupportMessages(latest.messages, history.messages),
       cursor: Math.max(latest.cursor, history.cursor),
     });
@@ -217,7 +282,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     };
   }, [id, realtime]);
 
-  async function run(work: (signal: AbortSignal) => Promise<void>, requestCooldown = cooldown) {
+  async function run(work: (signal: AbortSignal) => Promise<void>, readOnly = false) {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -230,7 +295,10 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       if (isSupportAccessError(cause)) {
         showAccessError(cause);
       } else {
-        setError(requestCooldown.startFrom(cause) ? 'rateLimited' : 'tryAgain');
+        const limited = readOnly
+          ? cause instanceof ApiError && cause.kind === 'rateLimited'
+          : cooldown.startFrom(cause);
+        setError(limited ? 'rateLimited' : 'tryAgain');
       }
     } finally {
       if (operation.current === controller) {
@@ -241,19 +309,22 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     }
   }
 
-  function open() {
+  function open(previousId?: string) {
     if (cooldown.coolingDown) {
       setError('rateLimited');
       return;
     }
     void run(async (signal) => {
       const conversation = await openSupportConversation(locale, signal);
+      if (conversation.id === previousId) throw new ApiError('invalidResponse', null, null, null);
       const history = await getSupportMessages(conversation.id, 0, signal);
       signal.throwIfAborted();
-      if (attempt.current && attempt.current.id !== conversation.id) {
-        attempt.current = null;
-        setDraft('');
+      if (previousId) {
+        live.current?.stop();
+        setResume(null);
+        setConnection('connecting');
       }
+      if (attempt.current && attempt.current.id !== conversation.id) attempt.current = null;
       setDraft(attempt.current?.content ?? '');
       updateThread({
         conversation,
@@ -296,13 +367,13 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   }
 
   function refresh() {
+    if (!id || readNotBefore.current > Date.now()) return;
     if (live.current) {
       live.current.sync();
       return;
     }
-    if (id && !readCooldown.coolingDown) {
-      void run((signal) => syncThread(id, signal), readCooldown);
-    }
+    preserveDialogFocus(refreshAction.current);
+    void run((signal) => syncThread(id, signal), true);
   }
 
   function send(event: FormEvent<HTMLFormElement>) {
@@ -335,41 +406,66 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
         live.current.sync();
         return;
       }
-      if (readCooldown.coolingDown) {
+      if (readNotBefore.current > Date.now()) {
         setError('statusUnavailable');
         return;
       }
       try {
-        await syncThread(id, signal, postSendReadTimeout);
+        await syncThread(id, signal);
       } catch (cause) {
         signal.throwIfAborted();
         if (isSupportAccessError(cause)) throw cause;
-        readCooldown.startFrom(cause);
         setError('statusUnavailable');
       }
     });
   }
 
   function handoff(cancel: boolean) {
-    if (!visibleThread || writesDisabled) return;
+    const previous = visibleThread?.conversation;
+    if (!previous || writesDisabled) return;
+    const id = previous.id;
+    preserveDialogFocus(handoffAction.current);
     void run(async (signal) => {
-      const conversation = await changeSupportHandoff(
-        visibleThread.conversation.id,
-        cancel,
-        signal,
-      );
+      // 쓰기보다 먼저 시작한 읽기는 상태 변경의 결과로 간주할 수 없다.
+      statusRevision.current += 1;
+      let conversation;
+      try {
+        conversation = await changeSupportHandoff(id, cancel, signal);
+      } catch (cause) {
+        signal.throwIfAborted();
+        if (!(cause instanceof ApiError) || cause.status !== 409 || cause.code !== 'SUPPORT_020') {
+          throw cause;
+        }
+        // 이미 상태가 바뀐 상담은 같은 요청을 반복하지 않고 현재 상태와 이력을 읽는다.
+        statusRevision.current += 1;
+        setHandoffRecovery('checking');
+        try {
+          await syncThread(id, signal, true);
+        } catch (readError) {
+          signal.throwIfAborted();
+          if (isSupportAccessError(readError)) throw readError;
+          setHandoffRecovery((current) => (current === 'checking' ? 'unavailable' : current));
+        }
+        return;
+      }
       signal.throwIfAborted();
       const latest = threadRef.current;
       if (latest?.conversation.id !== conversation.id) return;
-      statusRevision.current += 1;
-      updateThread({ ...latest, conversation });
+      // POST 응답을 기다리는 동안 REST로 확인한 상태가 있으면 그 관측을 보존한다.
+      if (latest.conversation === previous) {
+        statusRevision.current += 1;
+        updateThread({ ...latest, conversation });
+      }
       live.current?.sync();
     });
   }
 
   const status = visibleThread?.conversation.status;
   const showDeliveryInquiry = showDeliveryGuide && status === 'AI_ACTIVE';
-  const writesDisabled = busy || cooldown.coolingDown;
+  const writesDisabled = busy || cooldown.coolingDown || handoffRecovery !== null;
+  const readCoolingDown = readRetryAt !== 0;
+  const recoveryNotice = readCoolingDown ? 'statusRateLimited' : 'statusUnavailable';
+  const alert = handoffRecovery === 'unavailable' ? recoveryNotice : error;
   return (
     <>
       <button
@@ -438,9 +534,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                 {labels.loading}
               </p>
             )}
-            {error && (
+            {alert && (
               <p role="alert" className="px-4 py-3 text-sm">
-                {labels[error]}
+                {labels[alert]}
               </p>
             )}
             {error === 'signInAgain' && (
@@ -467,8 +563,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
               <div className="flex flex-wrap items-center gap-x-2">
                 <button
                   type="button"
+                  ref={refreshAction}
                   className={actionClass}
-                  disabled={busy || (!realtime && readCooldown.coolingDown)}
+                  disabled={busy || readCoolingDown}
                   onClick={refresh}
                 >
                   {labels.refresh}
@@ -476,6 +573,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                 {status === 'AI_ACTIVE' && (
                   <button
                     type="button"
+                    ref={handoffAction}
                     className={actionClass}
                     disabled={writesDisabled}
                     onClick={() => handoff(false)}
@@ -486,6 +584,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                 {status === 'WAITING_AGENT' && (
                   <button
                     type="button"
+                    ref={handoffAction}
                     className={actionClass}
                     disabled={writesDisabled}
                     onClick={() => handoff(true)}
@@ -493,9 +592,22 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                     {labels.cancelRequest}
                   </button>
                 )}
+                {status && isEnded(status) && (
+                  <button
+                    type="button"
+                    className={actionClass}
+                    disabled={writesDisabled}
+                    onClick={(event) => {
+                      preserveDialogFocus(event.currentTarget);
+                      open(visibleThread.conversation.id);
+                    }}
+                  >
+                    {labels.startNew}
+                  </button>
+                )}
               </div>
               {status && canSend(status) && (
-                <>
+                <div ref={composer}>
                   <div
                     role="group"
                     aria-label={labels.quickTopics}
@@ -580,7 +692,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                       {labels.send}
                     </button>
                   </form>
-                </>
+                </div>
               )}
             </div>
           )}
@@ -590,6 +702,20 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   );
 }
 
+// 이관 상태를 확인하는 동안 일시 오류보다 다른 응답의 권한 상실을 먼저 처리한다.
+async function captureReadFailure<T>(request: Promise<T>) {
+  try {
+    return { ok: true as const, value: await request };
+  } catch (error) {
+    if (isSupportAccessError(error)) throw error;
+    return { ok: false as const, error };
+  }
+}
+
 function canSend(status: string) {
   return status === 'AI_ACTIVE' || status === 'WAITING_AGENT' || status === 'HUMAN_ACTIVE';
+}
+
+function isEnded(status: string) {
+  return status === 'RESOLVED' || status === 'CLOSED';
 }

@@ -20,6 +20,7 @@ export const en: Dictionary = {
     messageReceived: 'Your message was received.',
     statusUnavailable:
       'We could not check the latest conversation status. Please refresh the conversation.',
+    statusRateLimited: 'Too many requests. Wait a moment, then refresh the conversation.',
     title: 'Customer support',
     close: 'Close',
     loading: 'Loading your conversation.',
@@ -32,6 +33,7 @@ export const en: Dictionary = {
     waiting: 'Waiting for a support agent.',
     connected: 'A support agent has joined.',
     ended: 'This conversation has ended.',
+    startNew: 'Start a new conversation',
     message: 'Message',
     send: 'Send',
     refresh: 'Refresh conversation',

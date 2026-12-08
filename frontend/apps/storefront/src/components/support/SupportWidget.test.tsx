@@ -276,6 +276,178 @@ describe('SupportWidget', () => {
     expect(textInOrder()).toEqual([`${ko.agent}무엇을 도와드릴까요?`]);
   });
 
+  it.each([
+    { locale: 'ko', start: 'AI_ACTIVE', current: 'RESOLVED', cancel: false },
+    { locale: 'en', start: 'WAITING_AGENT', current: 'HUMAN_ACTIVE', cancel: true },
+  ] as const)(
+    '$locale 이관 충돌은 같은 요청을 반복하지 않고 서버 상태와 다음 메시지를 반영한다',
+    async ({ locale, start, current, cancel }) => {
+      const copy = getDictionary(locale).support;
+      const action = cancel ? copy.cancelRequest : copy.requestAgent;
+      request
+        .mockResolvedValueOnce(envelope(conversation(start)))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'First')]))
+        .mockResolvedValueOnce(envelope(null, 409, 'SUPPORT_020'))
+        .mockResolvedValueOnce(envelope(conversation(current)))
+        .mockResolvedValueOnce(page(2, [message(2, 'AGENT', 'Next')]));
+
+      render(true, locale);
+      await click(copy.title);
+      setDraft('Current draft');
+      button(action).focus();
+      await click(action);
+
+      expect(request.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+        [path, 'POST'],
+        [path + '/123/messages?cursor=0', 'GET'],
+        [path + '/123/handoff' + (cancel ? '/cancel' : ''), 'POST'],
+        [path + '/123', 'GET'],
+        [path + '/123/messages?cursor=1', 'GET'],
+      ]);
+      expect(textInOrder()).toEqual([copy.customer + 'First', copy.agent + 'Next']);
+      expect(container.textContent).toContain(cancel ? copy.connected : copy.ended);
+      expect(container.textContent).not.toContain(action);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(document.activeElement).toBe(button(copy.close));
+      if (cancel) {
+        expect(container.querySelector('textarea')?.value).toBe('Current draft');
+        expect(button(copy.send).disabled).toBe(false);
+      } else {
+        expect(container.querySelector('textarea')).toBeNull();
+        expect(button(copy.startNew).disabled).toBe(false);
+      }
+    },
+  );
+
+  it.each([503, 429])(
+    '이관 충돌 후 상태 조회가 %s이면 다시 읽을 때까지 쓰기가 잠긴다',
+    async (status) => {
+      vi.useFakeTimers();
+      const failedRead = envelope(null, status);
+      if (status === 429) failedRead.headers.set('Retry-After', '65');
+      const detail = pendingResponse();
+      request
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'First')]))
+        .mockResolvedValueOnce(envelope(null, 409, 'SUPPORT_020'))
+        .mockReturnValueOnce(detail.promise)
+        .mockResolvedValueOnce(page(1))
+        .mockResolvedValueOnce(envelope(conversation('CLOSED')))
+        .mockResolvedValueOnce(page(1));
+
+      render();
+      await click(labels.title);
+      setDraft('Current draft');
+      await click(labels.cancelRequest);
+      expect(button(labels.refresh).disabled).toBe(true);
+      expect(button(labels.cancelRequest).disabled).toBe(true);
+      expect(button(labels.send).disabled).toBe(true);
+
+      await act(async () => detail.resolve(failedRead));
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        status === 429 ? labels.statusRateLimited : labels.statusUnavailable,
+      );
+      expect(textInOrder()).toEqual(['YouFirst']);
+      expect(button(labels.cancelRequest).disabled).toBe(true);
+      expect(button(labels.send).disabled).toBe(true);
+      const refresh = button(labels.refresh);
+      if (status === 429) {
+        await advance(64_999);
+        expect(refresh.disabled).toBe(true);
+        await click(labels.refresh);
+        expect(request).toHaveBeenCalledTimes(5);
+        await advance(1);
+      }
+      expect(refresh.disabled).toBe(false);
+      await click(labels.refresh);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.textContent).toContain(labels.ended);
+      expect(container.querySelector('textarea')).toBeNull();
+      expect(button(labels.startNew).disabled).toBe(false);
+      expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2);
+    },
+  );
+
+  it('이관 재조회에서 일시 오류가 먼저 와도 다른 응답이 401이면 기존 이력과 초안을 비운다', async () => {
+    const history = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'First')]))
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(envelope(null, 409, 'SUPPORT_020'))
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockReturnValueOnce(history.promise)
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(0));
+
+    render();
+    await click(labels.title);
+    setDraft('Undelivered draft');
+    await click(labels.send);
+    button(labels.cancelRequest).focus();
+    await click(labels.cancelRequest);
+    expect(textInOrder()).toEqual(['YouFirst']);
+    await act(async () => history.resolve(envelope(null, 401, 'AUTH_001')));
+    expect(textInOrder()).toEqual([]);
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(labels.signInAgain);
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('/en/login');
+    expect(document.activeElement).toBe(button(labels.close));
+
+    await click(labels.close);
+    await click(labels.title);
+    expect(container.querySelector('textarea')?.value).toBe('');
+  });
+
+  it('종료 이력은 별도 대화의 첫 메시지 페이지를 읽을 때까지 그대로 둔다', async () => {
+    const ko = getDictionary('ko').support;
+    const fresh = { id: '456', status: 'AI_ACTIVE' };
+    const newHistory = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', '기존 문의')]))
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
+      .mockResolvedValueOnce(page(2, [message(2, 'AGENT', '이전 답변')]))
+      .mockResolvedValueOnce(envelope(fresh))
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(envelope(fresh))
+      .mockReturnValueOnce(newHistory.promise)
+      .mockResolvedValueOnce(envelope(fresh))
+      .mockResolvedValueOnce(page(1));
+
+    render(true, 'ko');
+    await click(ko.title);
+    setDraft('전송 실패한 초안');
+    await click(ko.send);
+    await click(ko.refresh);
+    expect(container.textContent).toContain(ko.ended);
+    expect(container.querySelector('textarea')).toBeNull();
+
+    button(ko.startNew).focus();
+    await click(ko.startNew);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(ko.tryAgain);
+    expect(textInOrder()).toEqual([ko.customer + '기존 문의', ko.agent + '이전 답변']);
+    expect(document.activeElement).toBe(button(ko.close));
+
+    await click(ko.startNew);
+    expect(button(ko.startNew).disabled).toBe(true);
+    expect(container.textContent).toContain(ko.ended);
+    expect(request.mock.calls[7]).toEqual([
+      path,
+      expect.objectContaining({ method: 'POST', body: '{"locale":"KO"}' }),
+    ]);
+    expect(request.mock.calls[8]?.[0]).toBe(path + '/456/messages?cursor=0');
+    await act(async () => newHistory.resolve(page(1, [message(1, 'AI', '새 대화')])));
+    expect(textInOrder()).toEqual([ko.ai + '새 대화']);
+    expect(container.textContent).not.toContain(ko.startNew);
+    expect(container.textContent).not.toContain(ko.newAgentReply);
+    expect(container.querySelector('textarea')?.value).toBe('');
+    expect(document.activeElement).toBe(button(ko.close));
+    await click(ko.refresh);
+    expect(request.mock.calls[10]?.[0]).toBe(path + '/456/messages?cursor=1');
+  });
+
   it.each(['ko', 'en'] as const)(
     '%s 빠른 문의는 초안을 채우거나 배송 확인을 안내한다',
     async (locale) => {
@@ -848,6 +1020,56 @@ describe('SupportWidget live updates', () => {
     expect(textInOrder().at(-1)).toBe('Support agentReply after retry');
   });
 
+  it.each([
+    ['HUMAN_ACTIVE', labels.connected],
+    ['WAITING_AGENT', labels.waiting],
+  ])('REST가 %s를 확인한 뒤 늦게 온 취소 응답이 상태를 되돌리지 않는다', async (status, notice) => {
+    const socket = await open();
+    const cancel = pendingResponse();
+    request
+      .mockReturnValueOnce(cancel.promise)
+      .mockResolvedValueOnce(envelope(conversation(status)))
+      .mockResolvedValueOnce(page(1));
+    await click(labels.cancelRequest);
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    expect(container.textContent).toContain(notice);
+
+    request.mockResolvedValueOnce(envelope(null, 503)).mockResolvedValueOnce(page(1));
+    await act(async () => cancel.resolve(envelope(conversation('AI_ACTIVE'))));
+    await advance(0);
+    expect(container.textContent).toContain(notice);
+    expect(container.textContent).not.toContain(labels.requestAgent);
+    expect(
+      request.mock.calls.filter(([url]) => String(url).endsWith('/handoff/cancel')),
+    ).toHaveLength(1);
+  });
+
+  it('취소 전에 시작한 조회가 늦게 끝나도 취소 성공 상태로 전환한다', async () => {
+    const socket = await open();
+    const history = pendingResponse();
+    const cancel = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockReturnValueOnce(history.promise)
+      .mockReturnValueOnce(cancel.promise)
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(page(1));
+
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    await click(labels.cancelRequest);
+    await act(async () => history.resolve(page(1)));
+    await act(async () => cancel.resolve(envelope(conversation('AI_ACTIVE'))));
+    await advance(0);
+
+    expect(container.textContent).not.toContain(labels.waiting);
+    expect(button(labels.requestAgent).disabled).toBe(false);
+    expect(
+      request.mock.calls.filter(([url]) => String(url).endsWith('/handoff/cancel')),
+    ).toHaveLength(1);
+  });
+
   it('탭이 돌아오면 이전 이력을 숨긴 상태로 소유권을 확인하고 잃었으면 새 티켓을 받지 않는다', async () => {
     const socket = await open();
     act(() => window.dispatchEvent(new Event('blur')));
@@ -1137,8 +1359,11 @@ describe('SupportWidget live updates', () => {
           });
         }),
     );
+    button(labels.refresh).focus();
     act(() => socket.frame('snapshot'));
     await advance(100);
+    expect(button(labels.refresh).disabled).toBe(true);
+    expect(document.activeElement).toBe(button(labels.close));
     const sibling = request.mock.calls.at(-1)?.[1]?.signal;
     expect(sibling?.aborted).toBe(true);
     expect(container.textContent).toContain(labels.realtimeUnavailable);
