@@ -41,6 +41,18 @@ Map<String, String> vaultCredentialIds(String deployEnv) {
 String githubAppCredentialId() { return 'github-app-followfollowme-jenkins' }
 // 프론트 잡끼리만 공유한다. 프론트는 네트워크를 만들지 않고 백엔드 컨테이너를 건드리지 않으므로 백엔드 lock 을 기다리지 않는다
 String deployLockName() { return 'commerce-foundry-frontend-deploy' }
+
+// 백엔드와 같은 공유 빌더를 쓴다. 전용 빌더는 자기 executor로 진행한다.
+void withBuilderMemorySlot(String agentLabel, Closure build) {
+    if (!(agentLabel in ['builder-backend', 'builder-frontend'])) {
+        node(agentLabel) { build() }
+        return
+    }
+    lock(resource: 'commerce-foundry-shared-builder-memory') {
+        node(agentLabel) { build() }
+    }
+}
+
 String deployLabelPrefix() { return 'frontend-' }
 // 배포 agent 의 $HOME 아래 경로. 앱은 <이 경로>/frontend/<app> 에 놓인다(frontend/ 와 같은 배치 — compose 의 빌드 컨텍스트 ../..)
 String deployBaseDir() { return 'deploy/commerce-foundry' }
@@ -1296,7 +1308,7 @@ void run(Map config) {
     }
 
     stage('검사 · 빌드') {
-        node(resolveBuildAgentLabel(config, ctx, shouldDeploy)) {
+        withBuilderMemorySlot(resolveBuildAgentLabel(config, ctx, shouldDeploy)) {
             try {
                 deleteDir()
                 checkoutSource()
