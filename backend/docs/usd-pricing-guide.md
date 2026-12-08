@@ -385,6 +385,15 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
 4. 사용자 승인. backfill APPLY 와 운영 모드 전환은 각각 승인받는다.
 5. 롤백은 §4-1 을 따른다 — 전환 뒤 `LEGACY` 단순 원복이나 legacy 투영을 원천으로 한 자동 backfill 복구는 하지 않는다.
 
+B7 에서 기존 가드를 해제할 때는 `PRICE_BOOK` 과 backfill `DRY_RUN` · `APPLY` 의 조합을 컨텍스트 초기화에서 거절한다. 기본 설정은 `LEGACY/OFF` 이며
+전환 전에는 `LEGACY` 에서 기존 backfill 모드를 사용할 수 있다. 기존 가드를 해제하기 전에는 backfill 이 `OFF` 여도 `PRICE_BOOK` 은 거절된다.
+
+원장 준비는 전환 작업에서 기존 사전 점검 결과의 판정과 drift · 누락 네 건수를 함께 대조한다. `READY` 는 BLOCKING 0 만 뜻하므로
+`READY` 여도 기준통화 상품행 또는 SKU 행이 하나라도 빠지면 점검을 마칠 수 없다. 판매중지 SKU 의 기준통화 행도 포함된다.
+합성 PostgreSQL 의 JPA 통합 시험은 완비 · 상품행 누락 · 판매중지 SKU 행 누락 · SKU drift 에서 사전 점검, backfill `DRY_RUN`, 상세 · internal 조회를
+대조한다. `PRICE_BOOK` 은 시험에서 reader 분기만 선택한다.
+사전 점검은 페이지별 관측 결과다. 기동 중 DB 스캔이나 전환 가능 판정을 추가하는 기준으로 사용하지 않는다.
+
 B 후속은 모든 고객·internal·admin reader, 목록 정렬·페이지/count·SKU 집계·display/look과 다섯 가격 writer,
 전체 Product 저장 경로를 같은 단일 정본으로 연결하는 작업이다. 동시 읽기 일관성·양방향 writer 경합·실패 rollback·혼합 배포와
 원복 검증을 마친 뒤 운영 전환을 별도로 승인한다. A 완료는 PR-2b·B1·#20 전체 완료나 USD 구매 개방을 뜻하지 않는다.

@@ -14,9 +14,23 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.product.adapter.in.internal.dto.item.SkuInternalItem;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.PriceBookRepositoryAdapter;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.PriceMigrationReadAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
+import com.commercefoundry.domainlayer.product.application.model.PriceBackfillModel.Mode;
+import com.commercefoundry.domainlayer.product.application.model.PriceBackfillModel.Outcome;
+import com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Finding;
+import com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Verdict;
+import com.commercefoundry.domainlayer.product.application.port.in.PriceBackfillUseCase;
+import com.commercefoundry.domainlayer.product.application.port.in.PriceMigrationPreflightUseCase;
 import com.commercefoundry.domainlayer.product.application.model.ProductSortType;
 import com.commercefoundry.domainlayer.product.application.port.out.query.PriceSourceSnapshotQueryResult;
+import com.commercefoundry.domainlayer.product.application.service.PriceBackfillFacade;
+import com.commercefoundry.domainlayer.product.application.service.PriceMigrationPreflightFacade;
+import com.commercefoundry.domainlayer.product.application.service.processor.LegacyPriceWriteProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.PriceBackfillProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.PriceBackfillProductProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.PriceMigrationPreflightProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.PriceSourceSnapshotResolver;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -26,8 +40,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -38,10 +56,109 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @TestPropertySource(properties = "spring.jpa.hibernate.ddl-auto=validate")
+@Import({PriceMigrationPreflightFacade.class, PriceMigrationPreflightProcessor.class, PriceMigrationReadAdapter.class,
+    PriceBackfillFacade.class, PriceBackfillProcessor.class, PriceBackfillProductProcessor.class, LegacyPriceWriteProcessor.class,
+    PriceBookRepositoryAdapter.class})
 class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotIntegrationTest {
     @Container
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+
+    @Autowired PriceMigrationPreflightUseCase preflight;
+    @Autowired PriceBackfillUseCase backfill;
+
+    /** B7 점검 건수와 실제 가격 확정 reader를 같은 원장 상태에서 대조한다. */
+    @ParameterizedTest
+    @EnumSource(BasePriceRows.class)
+    void preflightAndDryRunDistinguishCompleteMissingAndDriftedPriceSources(BasePriceRows rows) {
+        seedUsdProduct(1, 1_237);
+        seedUsdProduct(2, 2_501);
+        jdbc.update("insert into product.product_option_group (id,product_id,name,display_order,created_at,updated_at)"
+            + " values (2,2,'Size',0,current_timestamp,current_timestamp)");
+        jdbc.update("insert into product.product_option_value (id,product_id,option_group_id,name,display_order,created_at,updated_at)"
+            + " values (12,2,2,'Large',0,current_timestamp,current_timestamp),(20,2,2,'Small',1,current_timestamp,current_timestamp)");
+        jdbc.update("update product.sku set option_value_key='12' where id=12");
+        sku(20, 2, "USD", true);
+        jdbc.update("update product.sku set additional_price_amount=17 where id=20");
+        skuPrice(220, 20, "USD", 17);
+        // 추가 통화 가격행은 판매중지 형제의 USD 기준통화 가격행을 대신할 수 없다.
+        productPrice(302, 2, "KRW", 30_000);
+        skuPrice(320, 20, "KRW", 500);
+        switch (rows) {
+            case COMPLETE -> { }
+            case PRODUCT_MISSING -> jdbc.update("delete from product.product_price where id=102");
+            case STOPPED_SKU_MISSING -> jdbc.update("delete from product.sku_price where id=220");
+            case STOPPED_SKU_DRIFT -> jdbc.update("update product.sku_price set additional_price_amount=18 where id=220");
+        }
+        var storedBefore = storedRows();
+        double missingBefore = excludedProducts("INVALID_PRICE_BOOK");
+        double driftBefore = excludedProducts("LEGACY_DRIFT");
+        var requestedSkus = List.of(12L, 11L);
+        var healthySku = tuple("11", new MoneyItem(1_237, "USD"));
+        var candidateSku = tuple("12", new MoneyItem(2_501, "USD"));
+
+        measure();
+        var report = preflight.run();
+        assertThat(report.verdict()).isEqualTo(rows.verdict);
+        assertThat(report.counts().entrySet()).allSatisfy(finding ->
+            assertThat(finding.getValue()).as(finding.getKey().name()).isEqualTo(finding.getKey() == rows.finding ? 1L : 0L));
+
+        var plan = backfill.run(Mode.DRY_RUN);
+        assertThat(plan.before()).isEqualTo(rows.verdict);
+        assertThat(plan.after()).isNull();
+        if (rows.verdict == Verdict.BLOCKED) {
+            assertThat(plan.tally()).isNull();
+        } else {
+            assertThat(plan.tally().count(Outcome.COMPLETE)).isEqualTo(rows == BasePriceRows.COMPLETE ? 2 : 1);
+            assertThat(plan.tally().count(Outcome.WOULD_FILL)).isEqualTo(rows == BasePriceRows.COMPLETE ? 0 : 1);
+            assertThat(plan.tally().productPrices()).isEqualTo(rows == BasePriceRows.PRODUCT_MISSING ? 1 : 0);
+            assertThat(plan.tally().skuPrices()).isEqualTo(rows == BasePriceRows.STOPPED_SKU_MISSING ? 1 : 0);
+        }
+
+        assertThat(productWebUseCase.getProduct(2L).salePrice()).isEqualTo(new MoneyItem(2_501, "USD"));
+        assertThat(skuInternalUseCase.getSkus(requestedSkus).skus()).extracting(SkuInternalItem::skuId, SkuInternalItem::salePrice)
+            .containsExactly(candidateSku, healthySku);
+
+        if (rows == BasePriceRows.COMPLETE) {
+            assertThat(inPriceBookMode(() -> productWebUseCase.getProduct(2L)).salePrice()).isEqualTo(new MoneyItem(2_501, "USD"));
+        } else {
+            assertThatThrownBy(() -> inPriceBookMode(() -> productWebUseCase.getProduct(2L)))
+                .isExactlyInstanceOf(IllegalStateException.class).hasMessage("상품 상세 가격 원천을 사용할 수 없습니다").hasNoCause();
+        }
+        var authoritative = inPriceBookMode(skuInternalProcessor, () -> skuInternalUseCase.getSkus(requestedSkus));
+        assertThat(authoritative.skus()).extracting(SkuInternalItem::skuId, SkuInternalItem::salePrice)
+            .containsExactlyElementsOf(rows == BasePriceRows.COMPLETE ? List.of(candidateSku, healthySku) : List.of(healthySku));
+        assertThat(excludedProducts("INVALID_PRICE_BOOK") - missingBefore)
+            .isEqualTo(rows == BasePriceRows.PRODUCT_MISSING || rows == BasePriceRows.STOPPED_SKU_MISSING ? 1.0 : 0.0);
+        assertThat(excludedProducts("LEGACY_DRIFT") - driftBefore).isEqualTo(rows == BasePriceRows.STOPPED_SKU_DRIFT ? 1.0 : 0.0);
+        assertThat(SqlProbe.SQL.get()).isNotEmpty().allMatch(sql -> sql.startsWith("select"));
+        assertThat(storedRows()).isEqualTo(storedBefore);
+    }
+
+    private void seedUsdProduct(long id, long salePrice) {
+        seedVisibleProduct(id);
+        jdbc.update("update product.product set sale_price_amount=?, sale_price_currency='USD' where id=?", salePrice, id);
+        long skuId = 10 + id;
+        sku(skuId, id, "USD", false);
+        jdbc.update("update product.sku set option_value_key='' where id=?", skuId);
+        productPrice(100 + id, id, "USD", salePrice);
+        skuPrice(200 + skuId, skuId, "USD", 0);
+    }
+
+    private enum BasePriceRows {
+        COMPLETE(Verdict.READY, null),
+        PRODUCT_MISSING(Verdict.READY, Finding.PRODUCT_PRICE_BASE_MISSING),
+        STOPPED_SKU_MISSING(Verdict.READY, Finding.SKU_PRICE_BASE_MISSING),
+        STOPPED_SKU_DRIFT(Verdict.BLOCKED, Finding.SKU_PRICE_BASE_DRIFT);
+
+        private final Verdict verdict;
+        private final Finding finding;
+
+        BasePriceRows(Verdict verdict, Finding finding) {
+            this.verdict = verdict;
+            this.finding = finding;
+        }
+    }
 
     /**
      * 상세 경로(D3) — 호출자가 상품·SKU 를 먼저 읽은 뒤 다른 TX 가 legacy 컬럼과 가격행을 같이 바꿔 커밋해도, 같은 TX 의 참여 snapshot 은 처음 시점 값을 돌려주고
