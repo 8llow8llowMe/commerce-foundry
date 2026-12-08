@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.notification.application.port.out.OutboxAlertStatePort;
 import com.commercefoundry.domainlayer.notification.application.info.PaymentOutboxObservationInfo;
 import com.commercefoundry.domainlayer.notification.application.service.processor.PaymentOutboxAlertStateProcessor;
+import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.domainlayer.notification.domain.model.OutboxAlertState;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.*;
@@ -13,8 +14,11 @@ import java.util.concurrent.*;
 import java.util.function.LongSupplier;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,6 +31,7 @@ import static org.mockito.Mockito.*;
 @ActiveProfiles("test")
 @Testcontainers
 @EnabledWithDockerOrOnCi
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PaymentOutboxAlertPostgresTest {
     @Container @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
@@ -34,6 +39,7 @@ class PaymentOutboxAlertPostgresTest {
     @Autowired OutboxAlertStateRepository states;
     @Autowired OutboxAlertStatePort port;
     @Autowired NotificationRepository notifications;
+    @Autowired @Qualifier("paymentOutboxAlertPushExecutor") ThreadPoolTaskExecutor deliveryExecutor;
     @Autowired PlatformTransactionManager transactions;
     @Autowired net.javacrumbs.shedlock.core.LockProvider locks;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
@@ -44,7 +50,8 @@ class PaymentOutboxAlertPostgresTest {
     @MockitoBean(name = "paymentOutboxAlertTicker") LongSupplier ticker;
     private final Instant start = Instant.parse("2026-10-01T00:00:00Z");
     @BeforeEach
-    void resetData() {
+    void resetData() throws Exception {
+        awaitDeliveries();
         reset(notificationPort, push);
         states.deleteAll(); notifications.deleteAll();
         when(clock.instant()).thenReturn(start);
@@ -94,17 +101,54 @@ class PaymentOutboxAlertPostgresTest {
         assertThat(notifications.count()).isEqualTo(2);
     }
     @Test
-    void replayOutOfOrderAndStaleCannotResolveIncident() {
+    void replayOutOfOrderAndStaleCannotResolveIncidentThenFreshZeroResolvesOnce() throws Exception {
         record(start);
-        record(start);
-        record(start.minusSeconds(1));
-        when(clock.instant()).thenReturn(start.plusSeconds(100));
-        processor.accept(new PaymentOutboxObservationInfo(start.plusSeconds(1), 0, null), List.of(7L),
-            start.plusSeconds(100), start.plusSeconds(100), 0);
-        assertThat(states.findById("PAYMENT").orElseThrow().getStatus()).isEqualTo(OutboxAlertState.Status.ACTIVE);
-        assertThat(states.findById("PAYMENT").orElseThrow().getLastObservedAt()).isEqualTo(start);
+        var opened = states.findById("PAYMENT").orElseThrow();
+        // Both observations pass the age check but fail the source watermark check.
+        for (Instant rejected : List.of(start, start.minusSeconds(1))) {
+            processor.accept(new PaymentOutboxObservationInfo(rejected, 0, null), List.of(7L, 8L), start, start, 0);
+            assertThat(states.findById("PAYMENT").orElseThrow().getVersion()).isEqualTo(opened.getVersion());
+            assertThat(notifications.count()).isEqualTo(2);
+        }
+
+        Instant recovery = start.plusSeconds(100);
+        when(clock.instant()).thenReturn(recovery);
+        // A newer but stale observation would pass the watermark check.
+        processor.accept(new PaymentOutboxObservationInfo(start.plusSeconds(1), 0, null),
+            List.of(7L, 8L), recovery, recovery, 0);
+        var unchanged = states.findById("PAYMENT").orElseThrow();
+        assertThat(unchanged.getStatus()).isEqualTo(OutboxAlertState.Status.ACTIVE);
+        assertThat(unchanged.getLastObservedAt()).isEqualTo(start);
+        assertThat(unchanged.getVersion()).isEqualTo(opened.getVersion());
         assertThat(notifications.count()).isEqualTo(2);
+
+        var cleared = new PaymentOutboxObservationInfo(recovery, 0, null);
+        processor.accept(cleared, List.of(7L, 8L), recovery, recovery, 0);
+        var resolved = states.findById("PAYMENT").orElseThrow();
+        assertThat(resolved.getStatus()).isEqualTo(OutboxAlertState.Status.NORMAL);
+        assertThat(resolved.getLastObservedAt()).isEqualTo(recovery);
+        Instant replayedAt = recovery.plusMillis(1);
+        when(clock.instant()).thenReturn(replayedAt);
+        processor.accept(cleared, List.of(7L, 8L), replayedAt, replayedAt, 0);
+        assertThat(states.findById("PAYMENT").orElseThrow().getVersion()).isEqualTo(resolved.getVersion());
+
+        Instant next = recovery.plusSeconds(1);
+        when(clock.instant()).thenReturn(next);
+        processor.accept(new PaymentOutboxObservationInfo(next, 0, null), List.of(7L, 8L), next, next, 0);
+        assertThat(states.findById("PAYMENT").orElseThrow().getLastObservedAt()).isEqualTo(next);
+        var saved = notifications.findAll();
+        assertThat(saved).hasSize(4).allSatisfy(row -> assertThat(row.getSourceType()).isEqualTo("PAYMENT_OUTBOX_ALERT"));
+        assertThat(saved).filteredOn(row -> row.getSeverity() == NotificationSeverity.INFO)
+            .extracting(row -> row.getRecipientMemberId()).containsExactlyInAnyOrder(7L, 8L);
+        awaitDeliveries();
+        verify(push, times(4)).push(any());
     }
+
+    private void awaitDeliveries() throws Exception {
+        // The single delivery thread completes prior batches before this task.
+        deliveryExecutor.submit(() -> { }).get(5, TimeUnit.SECONDS);
+    }
+
     @Test
     void realPostgresFanoutFailureRollsBackExistingWatermarksAndRetrySucceeds() {
         processor.accept(new PaymentOutboxObservationInfo(start, 0, null), List.of(7L), start, start, 0);
