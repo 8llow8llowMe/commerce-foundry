@@ -4,7 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FORBIDDEN_TITLE, LOAD_FAILED } from '@/lib/api-errors';
 import { PERIOD_REJECTED_TEXT, type Period } from '@/lib/analytics/period';
+import { driveSteps, tourSelector } from '@/lib/tour/steps';
 import { VisitAnalytics } from './VisitAnalytics';
+import { VISIT_GUIDE_STEPS, VISIT_GUIDE_TARGETS } from './VisitAnalyticsGuide';
 
 const replace = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace }) }));
@@ -110,6 +112,50 @@ afterEach(() => {
 });
 
 describe('방문 분석 요약과 유입 연결', () => {
+  it('조회 가이드는 동의·기간·표본 해석을 안내하고 기존 driver 단계 대상을 모두 찾는다', async () => {
+    await render();
+    const guide = container.querySelector('details')!;
+    expect(guide.querySelector('summary')?.textContent).toBe('방문 분석 조회 가이드');
+    expect(guide.textContent).toContain('최근 400일');
+    expect(guide.textContent).toContain('최대 31일');
+    expect(guide.textContent).toContain('동의한 고객의 활동');
+    expect(guide.textContent).toContain('별도 선택 동의');
+    expect(guide.textContent).toContain('—는 표본이 없다는 뜻');
+    expect(guide.textContent).toContain('미분류');
+
+    const exists = (target: string) => container.querySelector(tourSelector(target)) !== null;
+    const tour = { id: 'fixture-v1', steps: VISIT_GUIDE_STEPS };
+    expect(driveSteps(tour, exists)).toHaveLength(5);
+    expect(
+      driveSteps(tour, (target) => target !== VISIT_GUIDE_TARGETS.ranking && exists(target)),
+    ).toHaveLength(4);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('요약이 실패하면 투어를 시작하지 않고, 국가 조회가 불가하면 해당 단계만 생략한다', async () => {
+    const exists = (target: string) => container.querySelector(tourSelector(target)) !== null;
+    const tour = { id: 'fixture-v1', steps: VISIT_GUIDE_STEPS };
+    fetchMock.mockImplementation(async (url) => {
+      const endpoint = endpointOf(url);
+      if (endpoint === 'summary') return respond(null, 503);
+      if (endpoint === 'countries') return respond(null, 404, 'COMMON_001');
+      return respond(emptyByEndpoint[endpoint]);
+    });
+    await render(A);
+    expect(driveSteps(tour, exists)).toBeNull();
+    expect(container.querySelector('.driver-popover')).toBeNull();
+
+    fetchMock.mockImplementation(async (url) => {
+      const endpoint = endpointOf(url);
+      return endpoint === 'countries'
+        ? respond(null, 404, 'COMMON_001')
+        : respond(emptyByEndpoint[endpoint]);
+    });
+    await render(B);
+    expect(driveSteps(tour, exists)).toHaveLength(4);
+    expect(exists(VISIT_GUIDE_TARGETS.countries)).toBe(false);
+  });
+
   it('같은 기간의 GET 네 경로로 실제 봉투를 읽고 허용된 종류와 안전한 집계만 표시한다', async () => {
     const values: Record<string, unknown> = {
       summary: {
@@ -397,6 +443,13 @@ describe('방문 분석 요약과 유입 연결', () => {
     });
     await render(A);
     expect(text()).toContain(FORBIDDEN_TITLE);
+    expect(text()).not.toContain('방문 분석 조회 가이드');
+    expect(
+      driveSteps(
+        { id: 'fixture-v1', steps: VISIT_GUIDE_STEPS },
+        (target) => container.querySelector(tourSelector(target)) !== null,
+      ),
+    ).toBeNull();
     fetchMock.mockImplementation(async (url) => respond(emptyByEndpoint[endpointOf(url)]));
     await render(B);
     expect(text()).toContain(SUMMARY);

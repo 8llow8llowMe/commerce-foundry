@@ -15,6 +15,7 @@ import {
 } from '@/lib/sales-report/query';
 import { isReportsPage, type ReportsPage } from '@/lib/sales-report/report';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
+import { SALES_GUIDE_TARGETS, SalesReportGuide } from './SalesReportGuide';
 import { SalesReportRequest } from './SalesReportRequest';
 
 const PERIODS: { type: PeriodType | null; label: string }[] = [
@@ -32,6 +33,7 @@ export function SalesReportList({
   requestOperatorId?: string | null;
 }) {
   const { state, reload } = useReportRead(reportsApiPath(query));
+  const page = state?.kind === 'ready' && isReportsPage(state.data) ? state.data : null;
 
   return (
     <div className="flex max-w-6xl flex-col gap-6">
@@ -41,6 +43,13 @@ export function SalesReportList({
           새로 고침
         </Button>
       </div>
+      {state?.kind !== 'denied' && (
+        <SalesReportGuide
+          key={reportsApiPath(query)}
+          mode="list"
+          canRequest={Boolean(requestOperatorId)}
+        />
+      )}
       {requestOperatorId && (
         <SalesReportRequest
           key={requestOperatorId}
@@ -49,7 +58,12 @@ export function SalesReportList({
           onUnauthorized={reload}
         />
       )}
-      <nav id="saved-sales-reports" aria-label="기간 유형" className="flex flex-wrap gap-2">
+      <nav
+        id="saved-sales-reports"
+        aria-label="기간 유형"
+        data-tour={page ? SALES_GUIDE_TARGETS.period : undefined}
+        className="flex flex-wrap gap-2"
+      >
         {PERIODS.map(({ type, label }) => (
           <Link
             key={label}
@@ -70,8 +84,8 @@ export function SalesReportList({
         </p>
       )}
       {state?.kind === 'denied' && <AccessNotice denied={state.denied} />}
-      {state?.kind === 'ready' && isReportsPage(state.data) ? (
-        <ReportRows page={state.data} query={query} />
+      {page ? (
+        <ReportRows page={page} query={query} />
       ) : state && state.kind !== 'denied' ? (
         <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
           <p className="text-danger">{LOAD_FAILED}</p>
@@ -106,7 +120,7 @@ function ReportRows({ page, query }: { page: ReportsPage; query: ReportQuery }) 
   }
   return (
     <>
-      <div className="relative overflow-x-auto">
+      <div data-tour={SALES_GUIDE_TARGETS.rows} className="relative overflow-x-auto">
         <table className="w-full min-w-[43rem] text-left text-sm">
           <caption className="sr-only">저장된 매출 리포트</caption>
           <thead className="text-muted-fg">

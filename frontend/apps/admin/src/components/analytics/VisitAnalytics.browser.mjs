@@ -277,6 +277,7 @@ test(
       const context = await browser.newContext({
         serviceWorkers: 'block',
         timezoneId: 'America/Los_Angeles',
+        reducedMotion: 'reduce',
       });
       context.setDefaultTimeout(reportTimeout);
       await context.route(/^https?:\/\//, (route) => {
@@ -291,6 +292,15 @@ test(
         { name: 'cf_admin_at', value: gateway.token, url: origin, httpOnly: true, sameSite: 'Lax' },
       ]);
       const page = await context.newPage();
+      const onboarding = Promise.withResolvers();
+      t.after(() => onboarding.resolve());
+      await context.route('**/api/v1/admin/onboarding/me', async (route) => {
+        await onboarding.promise;
+        await route.fulfill({
+          status: 503,
+          json: { dataHeader: { success: false }, dataBody: null },
+        });
+      });
       const browserReads = browserAnalyticsReads(page);
       const readsFor = (endpoint, period) => {
         const path = periodPath(`${VISIT_API}/${endpoint}`, period);
@@ -302,6 +312,37 @@ test(
       await page.getByRole('heading', { name: '방문 분석', exact: true }).waitFor();
       await expectPeriod(page, origin, initial);
       await expectMetrics(page, ['1,200', '87', '0초']);
+      const guide = page.locator('summary').filter({ hasText: '방문 분석 조회 가이드' });
+      const guideContents = guide.locator('..');
+      assert.equal(await guideContents.getAttribute('open'), null);
+      await guide.press('Enter');
+      await guideContents.getByText(/동의한 고객의 활동을 집계합니다/).waitFor();
+      const startGuide = guideContents.getByRole('button', { name: '단계별 안내 시작' });
+      const popover = page.locator('.driver-popover');
+      assert.equal(await startGuide.isDisabled(), true);
+      assert.equal(await popover.count(), 0);
+      onboarding.resolve();
+      await startGuide.click({ trial: true });
+      await startGuide.press('Enter');
+      await popover.getByText('기간 고르기', { exact: true }).waitFor();
+      assert.equal(
+        await page.locator('.driver-active-element').getAttribute('data-tour'),
+        'analytics-guide-period',
+      );
+      await popover.getByRole('button', { name: '다음', exact: true }).press('Enter');
+      await popover.getByText('방문 요약과 체류 시간', { exact: true }).waitFor();
+      assert.equal(
+        await page.locator('.driver-active-element').getAttribute('data-tour'),
+        'analytics-guide-summary',
+      );
+      await page.keyboard.press('Escape');
+      await popover.waitFor({ state: 'detached' });
+      assert.equal(
+        await startGuide.evaluate((element) => document.activeElement === element),
+        true,
+      );
+      await guide.press('Enter');
+      assert.equal(await guideContents.getAttribute('open'), null);
       await expectRows(page, '페이지별 방문 분석', [
         ['상품 상세', '700', '61', '—'],
         ['메인', '500', '26', '0초'],

@@ -309,7 +309,11 @@ test(
         executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
         args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
       });
-      const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: true });
+      const context = await browser.newContext({
+        serviceWorkers: 'block',
+        acceptDownloads: true,
+        reducedMotion: 'reduce',
+      });
       const browserReportReads = [];
       const isAdminRead = (request) =>
         new URL(request.url()).origin === origin && ['GET', 'HEAD'].includes(request.method());
@@ -349,6 +353,36 @@ test(
           await page.getByRole('heading', { name: '매출 리포트 상세' }).waitFor();
           const downloadButton = page.getByRole('button', { name: '매출 리포트 CSV 받기' });
           await downloadButton.waitFor();
+          const guide = page.locator('summary').filter({ hasText: '매출 리포트 조회 가이드' });
+          const guideContents = guide.locator('..');
+          assert.equal(await guideContents.getAttribute('open'), null);
+          await guide.press('Enter');
+          await guideContents.getByText(/KRW는 원, USD는 센트/).waitFor();
+          const startGuide = guideContents.getByRole('button', { name: '단계별 안내 시작' });
+          await startGuide.click({ trial: true });
+          await startGuide.press('Enter');
+          const popover = page.locator('.driver-popover');
+          await popover.getByText('보고 기간 확인하기', { exact: true }).waitFor();
+          assert.equal(
+            await page.locator('.driver-active-element').getAttribute('data-tour'),
+            'sales-guide-metadata',
+          );
+          await popover.getByRole('button', { name: '다음', exact: true }).press('Enter');
+          await popover.getByText('통화별 매출과 직전 기간 비교', { exact: true }).waitFor();
+          await popover.getByRole('button', { name: '다음', exact: true }).press('Enter');
+          await popover.getByText('CSV 받기', { exact: true }).waitFor();
+          assert.equal(
+            await page.locator('.driver-active-element').getAttribute('data-tour'),
+            'sales-guide-csv',
+          );
+          await popover.getByRole('button', { name: '마치기', exact: true }).press('Enter');
+          await popover.waitFor({ state: 'detached' });
+          assert.equal(
+            await startGuide.evaluate((element) => document.activeElement === element),
+            true,
+          );
+          await guide.press('Enter');
+          assert.equal(await guideContents.getAttribute('open'), null);
 
           await expectStoredBreakdown(page, version);
           await expectDailyTrend(page, version);

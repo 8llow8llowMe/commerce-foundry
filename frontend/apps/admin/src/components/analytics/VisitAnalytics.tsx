@@ -17,6 +17,7 @@ import type { DailyViews, TopProduct } from '@/lib/analytics/types';
 import { DailyViewsChart } from './DailyViewsChart';
 import { PeriodPicker } from './PeriodPicker';
 import { ProductRanking } from './ProductRanking';
+import { VISIT_GUIDE_TARGETS, VisitAnalyticsGuide } from './VisitAnalyticsGuide';
 import { VisitBreakdowns } from './VisitBreakdowns';
 
 /** 응답 + 어느 요청의 응답인지. 지금 요청과 다르면(늦게 온 이전 응답) 쓰지 않는다 */
@@ -183,6 +184,7 @@ export function VisitAnalytics({
               {ADJUSTED_TEXT}
             </p>
           )}
+          <VisitAnalyticsGuide key={`guide:${periodKey}`} />
           <PeriodPicker period={period} today={today} />
 
           {!currentRanking && <p className="text-sm text-muted-fg">불러오는 중…</p>}
@@ -202,7 +204,11 @@ export function VisitAnalytics({
           )}
           {rows.length > 0 && selectedId !== null && selectedLabel && (
             <div className="grid gap-10 lg:grid-cols-5 lg:gap-8">
-              <section aria-labelledby={rankingHeading} className="min-w-0 lg:col-span-3">
+              <section
+                aria-labelledby={rankingHeading}
+                data-tour={VISIT_GUIDE_TARGETS.ranking}
+                className="min-w-0 lg:col-span-3"
+              >
                 <SectionHeading
                   id={rankingHeading}
                   note="막대를 누르면 그 상품의 일별 추이를 봅니다."

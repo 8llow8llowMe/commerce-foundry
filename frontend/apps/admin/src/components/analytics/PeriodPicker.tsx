@@ -16,6 +16,7 @@ import {
   type Period,
   type PeriodError,
 } from '@/lib/analytics/period';
+import { VISIT_GUIDE_TARGETS } from './VisitAnalyticsGuide';
 
 /**
  * 방문 분석 기간 — 빠른 선택(최근 7일 · 최근 30일 · 이번 달 · 지난 달)과 직접 고르기(시작일 · 종료일).
@@ -63,7 +64,11 @@ export function PeriodPicker({ period, today }: { period: Period; today: string 
   });
 
   return (
-    <section aria-label="기간" className="flex flex-col gap-4 rounded-md bg-muted/50 p-4">
+    <section
+      aria-label="기간"
+      data-tour={VISIT_GUIDE_TARGETS.period}
+      className="flex flex-col gap-4 rounded-md bg-muted/50 p-4"
+    >
       <div role="group" aria-label="빠른 선택" className="flex flex-wrap gap-2">
         {QUICK_RANGES.map((kind) => (
           <button

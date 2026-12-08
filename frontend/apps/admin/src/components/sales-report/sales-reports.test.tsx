@@ -6,6 +6,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SalesReportDetail } from './SalesReportDetail';
 import { SalesReportList } from './SalesReportList';
+import { SALES_DETAIL_GUIDE_STEPS, SALES_LIST_GUIDE_STEPS } from './SalesReportGuide';
+import { driveSteps, tourSelector } from '@/lib/tour/steps';
 import { parseReportQuery } from '@/lib/sales-report/query';
 import {
   SALES_REPORT_ID,
@@ -77,6 +79,51 @@ describe('어드민 매출 리포트 조회', () => {
   const render = (content: React.ReactNode) => act(async () => root.render(content));
   const links = () => [...node.querySelectorAll('a')];
 
+  const guide = () => node.querySelector('details');
+  const findSteps = (steps: typeof SALES_LIST_GUIDE_STEPS) =>
+    driveSteps(
+      { id: 'fixture-v1', steps },
+      (target) => node.querySelector(tourSelector(target)) !== null,
+    );
+
+  it('목록 가이드에서 기간을 찾고 빈 결과는 행 단계만 생략하며 실패와 권한 없음은 시작 대상을 비운다', async () => {
+    const query = parseReportQuery({ periodType: 'WEEKLY' });
+    fetchMock.mockResolvedValueOnce(
+      ok({ contents: [], page: 0, size: 20, totalPages: 0, totalElements: 0 }),
+    );
+    await render(<SalesReportList query={query} />);
+    expect(guide()?.textContent).toContain('전체·일간·주간·월간');
+    expect(guide()?.textContent).not.toContain('생성 요청을 접수했다면');
+    expect(findSteps(SALES_LIST_GUIDE_STEPS)).toHaveLength(1);
+
+    fetchMock.mockResolvedValueOnce(fail(503));
+    await act(async () => node.querySelector('button')?.click());
+    expect(guide()?.textContent).toContain('조회에 실패하면 다시 불러오세요');
+    expect(findSteps(SALES_LIST_GUIDE_STEPS)).toBeNull();
+
+    fetchMock.mockResolvedValueOnce(fail(403));
+    await act(async () => node.querySelector('button')?.click());
+    expect(guide()).toBeNull();
+    expect(findSteps(SALES_LIST_GUIDE_STEPS)).toBeNull();
+    expect(fetchMock.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
+  });
+
+  it('리포트 본문을 읽는 경우에만 통화와 CSV 안내 및 대상이 표시된다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok({ ...META, result: result(), jobId: null, notices: [] }))
+      .mockResolvedValueOnce(ok({ ...META, result: null, jobId: null, notices: [] }));
+    await render(<SalesReportDetail reportId={ID} />);
+    expect(guide()?.textContent).toContain('KRW는 원, USD는 센트');
+    expect(guide()?.textContent).toContain('확인된 0');
+    expect(findSteps(SALES_DETAIL_GUIDE_STEPS)).toHaveLength(3);
+
+    await act(async () => node.querySelector('button')?.click());
+    expect(guide()?.textContent).toContain('CSV도 받을 수 없습니다');
+    expect(findSteps(SALES_DETAIL_GUIDE_STEPS)).toHaveLength(1);
+    expect(node.textContent).not.toContain('매출 리포트 CSV 받기');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('기간 필터와 0부터 시작하는 페이지를 보내고 기간을 바꾸면 첫 페이지로 이동한다', async () => {
     fetchMock.mockResolvedValue(
       ok({ contents: [META], page: 1, size: 20, totalPages: 3, totalElements: 45 }),
@@ -84,6 +131,7 @@ describe('어드민 매출 리포트 조회', () => {
     await render(<SalesReportList query={parseReportQuery({ periodType: 'WEEKLY', page: '1' })} />);
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe(API + '?periodType=WEEKLY&page=1&size=20');
+    expect(findSteps(SALES_LIST_GUIDE_STEPS)).toHaveLength(2);
     expect(
       links()
         .find((link) => link.textContent === '주간')
@@ -120,6 +168,7 @@ describe('어드민 매출 리포트 조회', () => {
     expect(node.textContent).toContain('저장된 리포트가 없습니다.');
     expect([...node.querySelectorAll('button')].map((button) => button.textContent)).toEqual([
       '새로 고침',
+      '단계별 안내 시작',
     ]);
     expect(fetchMock.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
   });
@@ -214,7 +263,9 @@ describe('어드민 매출 리포트 조회', () => {
     );
     await render(<SalesReportDetail reportId={ID} />);
 
-    expect(node.textContent).not.toContain('AI 요약');
+    expect([...node.querySelectorAll('h2')].map((heading) => heading.textContent)).not.toContain(
+      'AI 요약',
+    );
     expect(node.textContent).not.toContain('표시할 문장');
     expect(node.querySelector('[aria-label="KRW 매출"]')?.textContent).toContain('9,000원');
     expect(node.textContent).toContain('매출 리포트 CSV 받기');
@@ -444,6 +495,9 @@ describe('어드민 매출 리포트 조회', () => {
     await render(<SalesReportDetail reportId={ID} />);
 
     expect(node.textContent).toContain('저장된 매출 수치가 없습니다.');
+    expect(guide()?.textContent).not.toContain('통화별 매출과 직전 기간 비교');
+    expect(guide()?.textContent).toContain('CSV 받기');
+    expect(findSteps(SALES_DETAIL_GUIDE_STEPS)).toHaveLength(2);
     expect(node.textContent).toContain('매출 리포트 CSV 받기');
     expect(node.querySelector('table')).toBeNull();
     expect(node.querySelector('[aria-label="KRW 매출"], [aria-label="USD 매출"]')).toBeNull();
