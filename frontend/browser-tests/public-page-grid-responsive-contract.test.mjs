@@ -584,6 +584,47 @@ async function assertClientNavigation(page, origin) {
   ]);
 }
 
+async function assertPublishedLanguageSwitch(page, origin, gateway) {
+  const query = '?utm_source=locale-switch';
+  const response = await openPage(page, origin, 'ko', PUBLISHED_SLUG, query);
+  assert.equal(response.status(), 200);
+  const grid = page.locator('main [data-page-document-grid]');
+  await grid.waitFor();
+
+  for (const [target, menu, navigation, language] of [
+    ['en', '전체 메뉴 열기', '언어 선택', 'English'],
+    ['ko', 'Open menu', 'Language', '한국어'],
+  ]) {
+    await page.getByRole('banner').getByRole('button', { name: menu, exact: true }).click();
+    const switcher = page
+      .getByRole('dialog')
+      .getByRole('navigation', { name: navigation, exact: true });
+    const option = switcher.getByRole('link', { name: language, exact: true });
+    await option.hover();
+    const url = origin + LOCALES[target].prefix + '/pages/' + PUBLISHED_SLUG + query;
+    assert.equal(new URL(await option.getAttribute('href'), origin).href, url);
+    const before = gateway.reads.length;
+    const [switched] = await Promise.all([
+      page.waitForResponse(
+        (result) => result.url() === url && result.request().isNavigationRequest(),
+      ),
+      option.click(),
+    ]);
+    assert.equal(switched.status(), 200);
+    assert.equal(switched.request().redirectedFrom(), null);
+    await page.waitForURL(url);
+    assert.equal(await page.locator('html').getAttribute('lang'), target);
+    await grid.waitFor();
+    assert.equal(
+      await grid.getByRole('link').getAttribute('href'),
+      LOCALES[target].prefix + '/products/' + PRODUCT_ID,
+    );
+    const seo = await readResponseSeo(page, await switched.text());
+    assertPublishedSeo(seo.document, target, PUBLISHED_SLUG);
+    assertReads(gateway, before, target, [PAGE_PATH + PUBLISHED_SLUG, PRODUCT_PATH]);
+  }
+}
+
 async function assertCrawlerPages(page, origin, gateway) {
   const descriptions = [];
   for (const locale of Object.keys(LOCALES)) {
@@ -677,6 +718,9 @@ test(
           await assertFailure(t, page, origin, gateway, 'en', slug, { missing: false });
         }
       });
+      await withPage(browser, gateway, origin, true, (page) =>
+        assertPublishedLanguageSwitch(page, origin, gateway),
+      );
       await withPage(
         browser,
         gateway,
