@@ -3,6 +3,10 @@ package com.commercefoundry.apigateway.route;
 import java.util.List;
 import java.util.stream.Stream;
 import lombok.Getter;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * 게이트웨이 라우트의 정본. {@code api-design-guide.md} §1-2 "서비스별 경로 소유" 표를 그대로 옮긴다 (고객 → 어드민 순).
@@ -47,12 +51,21 @@ public enum ServiceRoute {
     /** 이 서비스가 소유하는 경로 패턴 (Spring {@code PathPattern} 문법). */
     private final List<String> pathPatterns;
 
+    private static final PathPattern ASSISTANT_QUESTION =
+        PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/questions/{questionId}");
+
     /** 일반 경로와 메서드가 지정된 경로를 포함한 서비스별 소유 표의 패턴. */
     public List<String> getOwnedPathPatterns() {
-        return this == PRODUCT
-            ? Stream.concat(pathPatterns.stream(),
-                Stream.concat(Stream.of(PublicPageRoutes.PAGE), AdminPageDraftRoutes.pathPatterns().stream())).toList()
-            : pathPatterns;
+        return switch (this) {
+            case PRODUCT -> Stream.concat(pathPatterns.stream(),
+                Stream.concat(Stream.of(PublicPageRoutes.PAGE), AdminPageDraftRoutes.pathPatterns().stream())).toList();
+            case OPERATIONS -> Stream.concat(pathPatterns.stream(), Stream.of(ASSISTANT_QUESTION.getPatternString())).toList();
+            default -> pathPatterns;
+        };
+    }
+
+    public static boolean matchesAssistantQuestionRead(HttpMethod method, PathContainer path) {
+        return HttpMethod.GET.equals(method) && ASSISTANT_QUESTION.matches(path);
     }
 
     ServiceRoute(String serviceId, String... pathPatterns) {

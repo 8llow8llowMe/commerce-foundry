@@ -34,7 +34,7 @@
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
-| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220) |
+| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220), `/api/v1/admin/assistant/questions/{questionId}`(#224, GET) |
 | support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
 
 스토어 테마의 `/api/v1/store/theme`와 `/api/v1/admin/store/theme/**`는
@@ -47,6 +47,8 @@ operations-service의 기존 스토어 라우트를 사용한다. 계약은 [스
 응답과 권한은 [페이지 문서 계약 (#74)](page-document-guide.md)을 따른다.
 
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).
+
+어드민 운영 비서의 순매출 질문 결과는 [운영 비서 순매출 질문](operations-assistant.md)의 단건 GET으로 읽는다 (#224).
 
 게이트웨이 라우트는 이 표를 그대로 옮긴다. 새 경로 접두어를 만들면 이 표와 게이트웨이를 함께 고친다.
 상품 사이즈표(#216)의 고객 · 어드민 조회는 새 접두어가 아니다 — `GET /api/v1/products/{productId}/size-chart`,

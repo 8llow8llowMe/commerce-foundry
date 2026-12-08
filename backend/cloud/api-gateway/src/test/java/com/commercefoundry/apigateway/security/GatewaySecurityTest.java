@@ -74,6 +74,7 @@ class GatewaySecurityTest {
     private static final String ADMIN_MEMBERS_PATH = "/api/v1/admin/members";
     private static final String ADMIN_LOGIN_PATH = "/api/v1/auth/admin/login";
     private static final String ADMIN_JOBS_PATH = "/api/v1/admin/jobs/1";
+    private static final String ADMIN_ASSISTANT_QUESTION_PATH = "/api/v1/admin/assistant/questions/1";
     private static final String ADMIN_NOTIFICATIONS_PATH = "/api/v1/admin/notifications/1";
     private static final String SUPPORT_PATH = "/api/v1/support/conversations";
     private static final String ADMIN_SUPPORT_PATH = "/api/v1/admin/support/conversations/1";
@@ -325,6 +326,16 @@ class GatewaySecurityTest {
     }
 
     @Test
+    void assistantQuestionReadUsesTheAdminGateAndPreservesTheRequestPath() {
+        assertRejected(webTestClient.get().uri(ADMIN_ASSISTANT_QUESTION_PATH).exchange(), SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(get(ADMIN_ASSISTANT_QUESTION_PATH, token(MemberRole.CUSTOMER)), SecurityErrorCode.FORBIDDEN, null);
+
+        get(ADMIN_ASSISTANT_QUESTION_PATH, token(MemberRole.MANAGER)).expectStatus().isOk();
+
+        assertThat(UPSTREAM_REQUESTS).singleElement().satisfies(request -> assertThat(request.path()).isEqualTo(ADMIN_ASSISTANT_QUESTION_PATH));
+    }
+
+    @Test
     @DisplayName("어드민 알림(/api/v1/admin/notifications/**)은 무토큰 401(001) · CUSTOMER 403(005)이고, ADMIN 은 operations-service 라우트로 그대로 간다")
     void adminNotificationsIsProtectedAndRoutedForAdmin() {
         assertRejected(webTestClient.get().uri(ADMIN_NOTIFICATIONS_PATH).exchange(), SecurityErrorCode.UNAUTHORIZED, "Bearer");
@@ -404,7 +415,7 @@ class GatewaySecurityTest {
     // ── 로그아웃 차단 목록 ─────────────────────────────────────────
 
     @ParameterizedTest
-    @ValueSource(strings = {PUBLIC_PATH, ADMIN_PATH})
+    @ValueSource(strings = {PUBLIC_PATH, ADMIN_PATH, ADMIN_ASSISTANT_QUESTION_PATH})
     @DisplayName("차단 목록에 있는 jti 는 공개 · 어드민 경로 모두 401 + SECURITY_004 이다")
     void revokedTokenIsRejected(String path) {
         String jti = UUID.randomUUID().toString();
