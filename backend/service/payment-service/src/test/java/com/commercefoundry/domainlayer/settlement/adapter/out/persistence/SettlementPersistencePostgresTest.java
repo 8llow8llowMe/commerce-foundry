@@ -3,18 +3,43 @@ package com.commercefoundry.domainlayer.settlement.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.payment.domain.model.Payment;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentApproval;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancelLedger;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentLedgerEntry;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
+import com.commercefoundry.domainlayer.settlement.application.command.SettlementDaySearchCommand;
+import com.commercefoundry.domainlayer.settlement.application.command.SettlementMismatchSearchCommand;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementErrorCode;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementException;
+import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementGatewayPort;
+import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementAdminQueryProcessor;
+import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementCollectProcessor;
+import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementReconcileProcessor;
+import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementCalendar;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDay;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDayStatus;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDetection;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatch;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchResolution;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchStatus;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchType;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementPaymentMethod;
+import com.commercefoundry.global.properties.PaymentSettlementProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Connection;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,6 +73,105 @@ class SettlementPersistencePostgresTest extends SettlementPersistenceContract {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/payment-schema.sql");
 
     @Autowired PlatformTransactionManager transactionManager;
+    @Autowired SnowflakeIdGenerator ids;
+
+    @Test
+    @DisplayName("합성 USD 센트는 저장하되 KRW 요약과 부분취소 불일치 금액에서 제외한다")
+    void keepsUsdCentsOutOfKrwSummaryAndCancellationMismatch() {
+        Instant recordedAt = NOW.plus(Duration.ofDays(5));
+        LocalDate cancelDate = SOLD_DATE.plusDays(1);
+        String paymentKey = "fixture-mixed-payment";
+        var krwApproval = settlementItem("fixture-krw-approval", paymentKey, SOLD_DATE, 129_000, 3_000, 125_700, CurrencyCode.KRW);
+        var usdApproval = settlementItem("fixture-usd-approval", "fixture-usd-payment", SOLD_DATE, 8_950, 45, 8_905, CurrencyCode.USD);
+        // 같은 결제키로 조회된 다른 통화의 취소가 KRW 누계에 들어가지 않는지 확인한다.
+        var usdCancel = settlementItem("fixture-usd-cancel", paymentKey, SOLD_DATE, -45, -1, -44, CurrencyCode.USD);
+        var krwFirstCancel = settlementItem("fixture-krw-cancel-1", paymentKey, cancelDate, -10_000, 0, -10_000, CurrencyCode.KRW);
+        var krwSecondCancel = settlementItem("fixture-krw-cancel-2", paymentKey, cancelDate, -20_001, 0, -20_001, CurrencyCode.KRW);
+        var krwCorrectedCancel = settlementItem("fixture-krw-cancel-2", paymentKey, cancelDate, -20_000, 0, -20_000, CurrencyCode.KRW);
+        var gateway = mock(SettlementGatewayPort.class);
+        when(gateway.fetchSettlements(SOLD_DATE)).thenReturn(List.of(krwApproval, usdApproval, usdCancel));
+        when(gateway.fetchSettlements(cancelDate)).thenReturn(List.of(krwFirstCancel, krwSecondCancel), List.of(krwFirstCancel, krwCorrectedCancel));
+        var collect = new SettlementCollectProcessor(gateway, itemPort, dayPort, ids, new PaymentSettlementProperties(true));
+        var reconcile = new SettlementReconcileProcessor(dayPort, itemPort, mismatchPort, ids);
+        var admin = new SettlementAdminQueryProcessor(adminQueryPort, Clock.fixed(recordedAt, ZoneOffset.UTC));
+        var ledger = List.of(krwPartialCancelLedger(paymentKey));
+        var daySearch = new SettlementDaySearchCommand(SOLD_DATE, SOLD_DATE);
+        var mismatchSearch = new SettlementMismatchSearchCommand(null, null, SOLD_DATE, SOLD_DATE, 0, 20);
+
+        long runId = collectDay(collect, SOLD_DATE, recordedAt);
+        collectDay(collect, cancelDate, recordedAt);
+        var result = reconcile.reconcile(reconcile.prepare(SOLD_DATE, runId), ledger, SettlementCalendar.today(recordedAt), recordedAt);
+        em.flush();
+        em.clear();
+
+        assertThat(itemPort.findByPaymentKeys(List.of(paymentKey, usdApproval.paymentKey()))).filteredOn(item -> item.currency() == CurrencyCode.USD)
+            .containsExactlyInAnyOrder(usdApproval, usdCancel);
+        assertThat(dayPort.findBySoldDates(List.of(SOLD_DATE, cancelDate), CurrencyCode.USD)).isEmpty();
+        assertThat(admin.searchDays(daySearch)).singleElement().satisfies(summary -> {
+            assertThat(summary.currency()).isEqualTo(CurrencyCode.KRW);
+            assertThat(summary.status()).isEqualTo(SettlementDayStatus.RECONCILED);
+            assertThat(summary.itemCount()).isEqualTo(1);
+            assertThat(summary.pgAmountTotal()).isEqualTo(129_000);
+            assertThat(summary.feeTotal()).isEqualTo(3_000);
+            assertThat(summary.payOutTotal()).isEqualTo(125_700);
+            assertThat(summary.mismatchCount()).isEqualTo(1);
+        });
+        assertThat(result.newMismatchCount()).isEqualTo(1);
+        var mismatches = admin.searchMismatches(mismatchSearch).getContent();
+        assertThat(mismatches).singleElement().satisfies(mismatch -> {
+            assertThat(mismatch.type()).isEqualTo(SettlementMismatchType.CANCEL_TOTAL);
+            assertThat(mismatch.status()).isEqualTo(SettlementMismatchStatus.OPEN);
+            assertThat(mismatch.currency()).isEqualTo(CurrencyCode.KRW);
+            assertThat(mismatch.expectedAmount()).isEqualTo(30_000);
+            assertThat(mismatch.actualAmount()).isEqualTo(30_001);
+            assertThat(mismatch.soldDate()).isEqualTo(SOLD_DATE);
+        });
+        long mismatchId = mismatches.getFirst().mismatchId();
+
+        Instant retriedAt = recordedAt.plusSeconds(1);
+        collectDay(collect, cancelDate, retriedAt);
+        long retryRunId = collectDay(collect, SOLD_DATE, retriedAt);
+        var retried = reconcile.reconcile(reconcile.prepare(SOLD_DATE, retryRunId), ledger, SettlementCalendar.today(retriedAt), retriedAt);
+        em.flush();
+        em.clear();
+
+        assertThat(retried.newMismatchCount()).isZero();
+        assertThat(retried.autoClearedCount()).isEqualTo(1);
+        assertThat(itemPort.findByPaymentKeys(List.of(paymentKey, usdApproval.paymentKey()))).contains(usdApproval, usdCancel);
+        assertThat(admin.searchDays(daySearch)).singleElement().satisfies(summary -> {
+            assertThat(summary.itemCount()).isEqualTo(1);
+            assertThat(summary.pgAmountTotal()).isEqualTo(129_000);
+            assertThat(summary.feeTotal()).isEqualTo(3_000);
+            assertThat(summary.payOutTotal()).isEqualTo(125_700);
+            assertThat(summary.mismatchCount()).isZero();
+        });
+        assertThat(admin.searchMismatches(mismatchSearch).getContent()).singleElement().satisfies(mismatch -> {
+            assertThat(mismatch.mismatchId()).isEqualTo(mismatchId);
+            assertThat(mismatch.status()).isEqualTo(SettlementMismatchStatus.RESOLVED);
+            assertThat(mismatch.resolution()).isEqualTo(SettlementMismatchResolution.AUTO_CLEARED);
+        });
+    }
+
+    private static long collectDay(SettlementCollectProcessor collect, LocalDate soldDate, Instant at) {
+        long runId = collect.claim(soldDate, at).runId();
+        collect.recordCollection(soldDate, runId, collect.fetch(soldDate), at);
+        return runId;
+    }
+
+    private static PgSettlementItem settlementItem(String transactionKey, String paymentKey, LocalDate date, long amount, long fee, long payout, CurrencyCode currency) {
+        return new PgSettlementItem(transactionKey, paymentKey, null, date, null, SettlementPaymentMethod.CARD, amount, fee, payout, currency, amount < 0, null);
+    }
+
+    private static PaymentLedgerEntry krwPartialCancelLedger(String paymentKey) {
+        Money amount = Money.of(129_000, CurrencyCode.KRW);
+        Money canceled = Money.of(30_000, CurrencyCode.KRW);
+        Instant approvedAt = SettlementCalendar.startOf(SOLD_DATE).plusSeconds(1);
+        Payment payment = Payment.ready(9_000_000_001L, 9_000_000_002L, 7_000_000_001L, amount, "합성 결제")
+            .startApproval(paymentKey, "3f2b8c1e-6a4d-4e2f-9b1a-7c5d2e8f0a11", approvedAt.minusSeconds(1))
+            .approve(new PaymentApproval(paymentKey, PaymentMethod.CARD, null, approvedAt, "DONE", amount, null))
+            .recordCancellation(canceled);
+        return new PaymentLedgerEntry(payment, new PaymentCancelLedger(canceled, canceled), SettlementCalendar.startOf(SOLD_DATE.plusDays(1)));
+    }
 
     @Test
     @DisplayName("같은 매출일 · 통화를 다른 실행이 먼저 만들었으면((매출일, 통화) 유니크 키) 409 SETTLEMENT_002")
