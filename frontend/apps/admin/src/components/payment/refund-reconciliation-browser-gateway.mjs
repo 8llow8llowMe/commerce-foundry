@@ -91,16 +91,24 @@ export async function startReconciliationGateway() {
             ['page', page],
             ['size', '20'],
           ]);
-          const status = session.mayRead ? 200 : 403;
           const pageNumber = Number(page);
+          const snapshot = session.snapshots?.[session.reads.length];
+          if (session.snapshots) {
+            assert.equal(pageNumber, 0);
+            assert.ok(snapshot, `${target}: 준비한 관측 응답을 모두 사용했습니다.`);
+          }
+          const status = session.mayRead ? (snapshot?.status ?? 200) : 403;
           session.reads.push({ method: req.method, page: pageNumber, status });
-          if (!session.mayRead) return respond(res, status, null, 'SECURITY_005');
-          return respond(res, status, {
-            contents: observations.slice(pageNumber * 20, (pageNumber + 1) * 20),
+          if (status === 403) return respond(res, status, null, 'SECURITY_005');
+          if (status === 503) return respond(res, status, null, 'ORDER_064');
+
+          const visible = snapshot?.items ?? observations;
+          return respond(res, 200, {
+            contents: visible.slice(pageNumber * 20, (pageNumber + 1) * 20),
             page: pageNumber,
             size: 20,
-            totalElements: observations.length,
-            totalPages: 2,
+            totalElements: visible.length,
+            totalPages: Math.ceil(visible.length / 20),
           });
         }
         case '/api/v1/admin/onboarding/me':
@@ -147,10 +155,10 @@ export async function startReconciliationGateway() {
   return {
     origin: `http://${LOOPBACK}:${server.address().port}`,
     unexpected,
-    createSession(role, mayRead = role === 'OWNER') {
+    createSession(role, mayRead = role === 'OWNER', snapshots) {
       const claims = Buffer.from(JSON.stringify({ sub: String(91001 + sessions.size), role }));
       const token = `synthetic.${claims.toString('base64url')}.unsigned-fixture`;
-      const session = { token, mayRead, reads: [] };
+      const session = { token, mayRead, snapshots, reads: [] };
       sessions.set(`Bearer ${token}`, session);
       return session;
     },
