@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.settlement.adapter.out.client.pg.toss;
 import static com.commercefoundry.domainlayer.settlement.adapter.out.client.pg.toss.TossSettlementGatewayAdapter.COLLECTION_DEADLINE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementCollectionException;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementCollectionException.Failure;
@@ -220,6 +221,24 @@ class TossSettlementGatewayAdapterTest {
             assertThat(item.amount()).isEqualTo(1_234);
             assertThat(item.feeAmount()).isEqualTo(45);
             assertThat(item.payOutAmount()).isEqualTo(1_180);
+        }
+
+        @Test
+        @DisplayName("합성 USD 부분취소는 양수와 음수 표기 모두 음수 센트로 읽고 같은 결제의 두 거래를 보존한다")
+        void normalizesSyntheticUsdPartialCancellations() {
+            client.enqueue(body("""
+                [{"transactionKey":"tx-usd-cancel-1","paymentKey":"fixture-payment-usd","currency":"USD","soldDate":"%s",
+                  "amount":3.21,"fees":[{"supplyAmount":-0.04}],"payOutAmount":-3.17,"cancel":{}},
+                 {"transactionKey":"tx-usd-cancel-2","paymentKey":"fixture-payment-usd","currency":"USD","soldDate":"%s",
+                  "amount":-0.45,"fees":[{"supplyAmount":-0.01}],"payOutAmount":-0.44}]
+                """.formatted(SOLD_DATE, SOLD_DATE)));
+
+            List<PgSettlementItem> items = adapter.fetchSettlements(SOLD_DATE);
+
+            assertThat(items).extracting(PgSettlementItem::transactionKey, PgSettlementItem::paymentKey, PgSettlementItem::currency,
+                    PgSettlementItem::canceled, PgSettlementItem::amount, PgSettlementItem::feeAmount, PgSettlementItem::payOutAmount)
+                .containsExactly(tuple("tx-usd-cancel-1", "fixture-payment-usd", CurrencyCode.USD, true, -321L, -4L, -317L),
+                    tuple("tx-usd-cancel-2", "fixture-payment-usd", CurrencyCode.USD, true, -45L, -1L, -44L));
         }
 
         @ParameterizedTest
