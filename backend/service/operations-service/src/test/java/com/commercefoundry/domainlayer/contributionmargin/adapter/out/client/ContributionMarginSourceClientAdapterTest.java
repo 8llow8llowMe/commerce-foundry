@@ -17,7 +17,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.Gap;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort.Decision;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort.RecordedResult;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort.Status;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginPaymentApprovalSourcePort.Reference;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.CostKey;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Costs;
@@ -32,6 +37,7 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.MappingBuilder;
+import com.github.tomakehurst.wiremock.http.Fault;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Clock;
 import java.time.Instant;
@@ -57,6 +63,7 @@ import org.springframework.test.context.DynamicPropertySource;
 class ContributionMarginSourceClientAdapterTest {
 
     private static final String APPROVAL_PATH = "/internal/v1/payments/approved-cohort";
+    private static final String OBSERVATION_PATH = "/internal/v1/orders/contribution-cohort-observations/query";
     private static final String ORDER_PATH = "/internal/v1/orders/sales-lines";
     private static final String COST_PATH = "/internal/v1/sku-costs/query";
     private static final String FEE_PATH = "/internal/v1/settlements/payment-fees";
@@ -69,6 +76,8 @@ class ContributionMarginSourceClientAdapterTest {
     @Autowired
     ContributionMarginSourcesPort source;
     @Autowired
+    ContributionMarginOrderCohortSourcePort orderCohort;
+    @Autowired
     ContributionMarginOrderCohortProcessor cohort;
     @Autowired
     ContributionMarginCohortObservationProcessor observations;
@@ -78,6 +87,7 @@ class ContributionMarginSourceClientAdapterTest {
     @DynamicPropertySource
     static void urls(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.openfeign.client.config.contributionMarginOrderSourceClient.url", SERVER::baseUrl);
+        registry.add("spring.cloud.openfeign.client.config.contributionMarginOrderCohortSourceClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginPaymentApprovalSourceClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginSkuCostClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginPaymentFeeClient.url", SERVER::baseUrl);
@@ -582,6 +592,235 @@ class ContributionMarginSourceClientAdapterTest {
         return """
             {"orderId":"%d","paymentId":"%d","approvedAt":"%s","currency":"USD"}
             """.formatted(id, id + 1000, AT);
+    }
+
+    @Test
+    @DisplayName("단일 주문 관측이 64비트 ID와 USD 최소 단위, 승인별 관측 상태를 보존한다")
+    void readsFixedOrderObservationWithSignedRequest() {
+        long orderId = 9_007_199_254_740_993L;
+        var applied = reference(orderId, Long.MAX_VALUE);
+        var rejected = reference(9003, 9010);
+        var alreadyPaid = reference(orderId, 9011);
+        var mismatch = reference(9001, 1002);
+        var missing = reference(9002, 9012);
+        var expected = List.of(applied, rejected, alreadyPaid, mismatch, missing);
+        String order = orderRow(1).replace("\"orderId\":\"1\"", "\"orderId\":\"" + orderId + "\"")
+            .replace("\"paymentId\":\"1001\"", "\"paymentId\":\"" + Long.MAX_VALUE + "\"")
+            .replace("\"refunds\":[]", """
+                "refunds":[{"claimId":"9007199254740997","kind":"RETURN","recordedRefund":{"amount":250,"currency":"USD"},
+                "returnDeduction":{"amount":0,"currency":"USD"},"restockState":"UNKNOWN",
+                "lines":[{"lineId":"2001","quantity":1,"restockedQuantity":null}]}]
+                """);
+        String decisions = String.join(",",
+            decision(applied, "APPLIED", "\"9007199254740995\"", "\"PAID\"", false, "null"),
+            decision(rejected, "REJECTION_RECORDED", "\"9007199254740996\"", "\"REJECTED_ORDER_CANCELED\"", true, "\"" + TO.plusSeconds(1) + "\""),
+            decision(alreadyPaid, "REJECTION_RECORDED", "\"9004\"", "\"REJECTED_ALREADY_PAID\"", false, "null"),
+            noEvidence(mismatch, "REFERENCE_MISMATCH"), noEvidence(missing, "UNOBSERVED"));
+        respondCohort(200, success(observation(USD_QUERY, order + "," + orderRow(2), decisions)));
+
+        var result = orderCohort.observe(USD_QUERY, expected);
+
+        assertThat(result.query()).isEqualTo(USD_QUERY);
+        assertThat(result.readStartedAt()).isEqualTo(TO.plusNanos(1));
+        assertThat(result.paidOrders()).extracting(row -> row.orderId()).containsExactly(orderId, 2L);
+        assertThat(result.paidOrders().getFirst().paymentId()).isEqualTo(Long.MAX_VALUE);
+        assertThat(result.paidOrders().getFirst().itemsAmount()).isEqualTo(Money.of(1000, CurrencyCode.USD));
+        assertThat(result.paidOrders().getFirst().lines().getFirst().sale().unitPrice()).isEqualTo(Money.of(250, CurrencyCode.USD));
+        var refund = result.paidOrders().getFirst().refunds().getFirst();
+        assertThat(refund.claimId()).isEqualTo(9_007_199_254_740_997L);
+        assertThat(refund.returnDeduction()).isEqualTo(Money.zero(CurrencyCode.USD));
+        assertThat(refund.restockState().name()).isEqualTo("UNKNOWN");
+        assertThat(refund.lines().getFirst().restockedQuantity()).isNull();
+        assertThat(result.expectedDecisions()).extracting(Decision::status)
+            .containsExactly(Status.APPLIED, Status.REJECTION_RECORDED, Status.REJECTION_RECORDED, Status.REFERENCE_MISMATCH, Status.UNOBSERVED);
+        assertThat(result.expectedDecisions().get(1)).isEqualTo(new Decision(rejected, Status.REJECTION_RECORDED, 9_007_199_254_740_996L,
+            RecordedResult.REJECTED_ORDER_CANCELED, true, TO.plusSeconds(1)));
+        assertThat(result.expectedDecisions().get(2).recordedResult()).isEqualTo(RecordedResult.REJECTED_ALREADY_PAID);
+        assertThat(result.expectedDecisions().getLast()).isEqualTo(new Decision(missing, Status.UNOBSERVED, null, null, false, null));
+        var requests = SERVER.findAll(postRequestedFor(urlEqualTo(OBSERVATION_PATH)).withRequestBody(equalToJson("""
+            {"from":"%s","to":"%s","currency":"USD","expectedApprovals":[%s]}
+            """.formatted(FROM, TO, expected.stream().map(ContributionMarginSourceClientAdapterTest::wireReference).collect(Collectors.joining(","))))));
+        assertThat(requests).singleElement().satisfies(request -> assertToken(request.getHeader("Authorization"), "order-service"));
+        assertOnlyCohortPosts(1);
+    }
+
+    @Test
+    @DisplayName("빈 관측과 요청에 없던 PAID 주문을 각각 보존한다")
+    void preservesEmptyObservationAndUnexpectedOrders() {
+        var all = new Query(FROM, TO, null);
+        respondCohort(200, success(observation(all, "", "")));
+        var empty = orderCohort.observe(all, List.of());
+        assertThat(empty.paidOrders()).isEmpty();
+        assertThat(empty.expectedDecisions()).isEmpty();
+
+        respondCohort(200, success(observation(all, orderRow(1), "")));
+        var unexpected = orderCohort.observe(all, List.of());
+        assertThat(unexpected.paidOrders()).hasSize(1);
+        assertThat(unexpected.expectedDecisions()).isEmpty();
+        assertOnlyCohortPosts(2);
+    }
+
+    @Test
+    @DisplayName("100건까지 한 요청으로 받고 요청 또는 응답 101건은 잘라 쓰지 않는다")
+    void enforcesReferenceAndOrderBudgets() {
+        var expected = LongStream.rangeClosed(1, 100).mapToObj(row -> reference(row, row + 1000)).toList();
+        String decisions = expected.stream().map(ref -> decision(ref, "APPLIED", "\"" + (5000 + ref.paymentId()) + "\"", "\"PAID\"", false, "null"))
+            .collect(Collectors.joining(","));
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 100), decisions)));
+        assertThat(orderCohort.observe(USD_QUERY, expected).paidOrders()).hasSize(100);
+
+        var tooMany = LongStream.rangeClosed(1, 101).mapToObj(row -> reference(row, row + 1000)).toList();
+        assertFailure(() -> orderCohort.observe(USD_QUERY, tooMany), Kind.REJECTED);
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of(expected.getFirst(), expected.getFirst())), Kind.REJECTED);
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of(new Reference(1, 2, TO, CurrencyCode.USD))), Kind.REJECTED);
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of(new Reference(1, 2, AT, CurrencyCode.KRW))), Kind.REJECTED);
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 101), decisions)));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, expected), Kind.REJECTED);
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 100), decisions + "," + noEvidence(tooMany.getLast(), "UNOBSERVED"))));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, expected), Kind.REJECTED);
+        assertOnlyCohortPosts(3);
+    }
+
+    @Test
+    @DisplayName("모순된 판정, 누락·치환·재정렬된 참조를 원천 위반으로 거절한다")
+    void rejectsInvalidDecisionEvidence() {
+        var applied = reference(1, 1001);
+        var other = reference(1, 9000);
+        var expected = List.of(applied, other);
+        String first = decision(applied, "APPLIED", "\"3001\"", "\"PAID\"", false, "null");
+        String last = noEvidence(other, "UNOBSERVED");
+        var invalid = List.of(
+            first.replace("\"3001\"", "3001") + "," + last,
+            first.replace("\"PAID\"", "\"REJECTED_ALREADY_PAID\"") + "," + last,
+            first.replace("\"APPLIED\"", "\"UNOBSERVED\"") + "," + last,
+            noEvidence(applied, "REFERENCE_MISMATCH") + "," + last,
+            noEvidence(applied, "UNOBSERVED") + "," + last,
+            decision(applied, "REJECTION_RECORDED", "\"3001\"", "\"REJECTED_ORDER_CANCELED\"", false, "null") + "," + last,
+            first + "," + decision(other, "APPLIED", "\"3002\"", "\"PAID\"", false, "null"),
+            first + "," + decision(other, "REJECTION_RECORDED", "\"3001\"", "\"REJECTED_ALREADY_PAID\"", false, "null"),
+            first + "," + decision(other, "REJECTION_RECORDED", "\"3002\"", "\"REJECTED_ALREADY_PAID\"", true, "null"),
+            first + "," + decision(other, "REJECTION_RECORDED", "\"3002\"", "\"REJECTED_ORDER_CANCELED\"", false, "\"" + TO + "\""),
+            first + "," + decision(other, "UNOBSERVED", "null", "null", true, "null"),
+            first + "," + decision(other, "REFERENCE_MISMATCH", "\"3002\"", "null", false, "null"),
+            first + "," + last.replace("\"orderPaymentId\":null,", ""),
+            first + "," + noEvidence(reference(2, 9000), "UNOBSERVED"),
+            last + "," + first, first
+        );
+        for (String decisions : invalid) {
+            respondCohort(200, success(observation(USD_QUERY, orderRow(1), decisions)));
+            assertFailure(() -> orderCohort.observe(USD_QUERY, expected), Kind.REJECTED);
+        }
+        respondCohort(200, success(observation(USD_QUERY, "", first + "," + last)));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, expected), Kind.REJECTED);
+        assertOnlyCohortPosts(invalid.size() + 1);
+    }
+
+    @Test
+    @DisplayName("응답 범위·봉투·PAID 고유 키와 Money의 정수 범위·통화를 검증한다")
+    void rejectsMalformedScopeAndMoney() {
+        String order = orderRow(1);
+        String valid = observation(USD_QUERY, order, "");
+        String zeroPaid = order.replace("\"amount\":1000", "\"amount\":0").replace("\"amount\":100", "\"amount\":0")
+            .replace("\"amount\":1100", "\"amount\":0").replace("\"amount\":250", "\"amount\":0");
+        String refunded = valid.replace("\"refunds\":[]", """
+            "refunds":[{"claimId":"3001","kind":"RETURN","recordedRefund":{"amount":250,"currency":"USD"},
+            "returnDeduction":{"amount":0,"currency":"USD"},"restockState":"UNKNOWN",
+            "lines":[{"lineId":"2001","quantity":1,"restockedQuantity":null}]}]
+            """);
+        var invalid = List.of(
+            observation(USD_QUERY, zeroPaid, ""),
+            valid.replace("\"totalAmount\":{\"amount\":1100", "\"totalAmount\":{\"amount\":1099"),
+            valid.replace("\"lineAmount\":{\"amount\":1000", "\"lineAmount\":{\"amount\":999"),
+            refunded.replace("\"quantity\":1,\"restockedQuantity\"", "\"quantity\":0,\"restockedQuantity\""),
+            refunded.replace("\"quantity\":1,\"restockedQuantity\"", "\"quantity\":5,\"restockedQuantity\""),
+            refunded.replace("\"restockedQuantity\":null", "\"restockedQuantity\":1"),
+            refunded.replace("\"lineId\":\"2001\",\"quantity\":1", "\"lineId\":\"2010\",\"quantity\":1"),
+            refunded.replace("\"recordedRefund\":{\"amount\":250", "\"recordedRefund\":{\"amount\":1101"),
+            valid.replace(FROM.toString(), AT.toString()),
+            valid.replace(TO.plusNanos(1).toString(), AT.toString()),
+            valid.replace("\"currency\":\"USD\",\"readStartedAt\"", "\"currency\":null,\"readStartedAt\""),
+            valid.replace("\"paidOrders\":[", "\"paidOrders\":[],\"paidOrders\":["),
+            valid.replace("\"expectedDecisions\":[]", "\"expectedDecisions\":null"),
+            valid.replace("\"amount\":250", "\"amount\":250.0"),
+            valid.replace("\"amount\":250", "\"amount\":\"250\""),
+            valid.replace("\"amount\":250", "\"amount\":9223372036854775808"),
+            valid.replace("\"unitPrice\":{\"amount\":250,\"currency\":\"USD\"}", "\"unitPrice\":{\"amount\":250,\"currency\":\"KRW\"}"),
+            valid.replace("\"paymentId\":\"1001\"", "\"paymentId\":\"01001\""),
+            valid.replace(AT.toString(), TO.toString()),
+            observation(USD_QUERY, order + "," + orderRow(2).replace("\"paymentId\":\"1002\"", "\"paymentId\":\"1001\""), ""),
+            observation(USD_QUERY, order + "," + orderRow(2).replace("\"orderId\":\"2\"", "\"orderId\":\"1\""), "")
+        );
+        for (String body : invalid) {
+            respondCohort(200, success(body));
+            assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.REJECTED);
+        }
+        respondCohort(200, success(valid) + " {}");
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.REJECTED);
+        respondCohort(206, success(valid));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.REJECTED);
+        assertOnlyCohortPosts(invalid.size() + 2);
+    }
+
+    @Test
+    @DisplayName("정형 모순과 권한 오류를 저장소·전송 장애 및 열린 회로와 구분한다")
+    void rejectsAndClassifiesFailuresWithoutFallback() {
+        respondCohort(400, orderError("false", "ORDER_066"));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.REJECTED);
+        respondCohort(403, orderError("false", "SECURITY_005"));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.REJECTED);
+        respondCohort(500, orderError("false", "ORDER_067"));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.REJECTED);
+        respondCohort(500, orderError("false", "SYNTHETIC_OTHER_ERROR"));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.UNAVAILABLE);
+        respondCohort(503, orderError("false", "ORDER_068"));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.UNAVAILABLE);
+        SERVER.verify(5, postRequestedFor(urlEqualTo(OBSERVATION_PATH)));
+        SERVER.stubFor(post(urlEqualTo(OBSERVATION_PATH)).willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.UNAVAILABLE);
+        int postsAfterReset = SERVER.findAll(postRequestedFor(urlEqualTo(OBSERVATION_PATH))).size();
+        assertThat(postsAfterReset).isBetween(6, 7);
+        circuits.circuitBreaker("order-service").transitionToForcedOpenState();
+        assertFailure(() -> orderCohort.observe(USD_QUERY, List.of()), Kind.UNAVAILABLE);
+        assertOnlyCohortPosts(postsAfterReset);
+    }
+
+    private static void assertOnlyCohortPosts(int count) {
+        SERVER.verify(count, postRequestedFor(urlEqualTo(OBSERVATION_PATH)));
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    private static void respondCohort(int status, String body) {
+        SERVER.stubFor(post(urlEqualTo(OBSERVATION_PATH)).willReturn(aResponse().withStatus(status).withHeader("Content-Type", "application/json")
+            .withBody(body)));
+    }
+
+    private static String observation(Query query, String paid, String decisions) {
+        String currency = query.currency() == null ? "null" : "\"" + query.currency().name() + "\"";
+        return """
+            {"from":"%s","to":"%s","currency":%s,"readStartedAt":"%s","paidOrders":[%s],"expectedDecisions":[%s]}
+            """.formatted(query.from(), query.to(), currency, query.to().plusNanos(1), paid, decisions);
+    }
+
+    private static Reference reference(long orderId, long paymentId) {
+        return new Reference(orderId, paymentId, AT, CurrencyCode.USD);
+    }
+
+    private static String wireReference(Reference reference) {
+        return """
+            {"orderId":"%d","paymentId":"%d","approvedAt":"%s","currency":"%s"}
+            """.formatted(reference.orderId(), reference.paymentId(), reference.approvedAt(), reference.currency());
+    }
+
+    private static String noEvidence(Reference reference, String status) {
+        return decision(reference, status, "null", "null", false, "null");
+    }
+
+    private static String decision(Reference reference, String status, String rowId, String result, boolean claim, String restoredAt) {
+        return """
+            {"reference":%s,"status":"%s","orderPaymentId":%s,"recordedResult":%s,"reservationRestorationClaimRecorded":%s,"reservationRestoredAt":%s}
+            """.formatted(wireReference(reference), status, rowId, result, claim, restoredAt);
     }
 
     private static String orderError(String success, String code) {
