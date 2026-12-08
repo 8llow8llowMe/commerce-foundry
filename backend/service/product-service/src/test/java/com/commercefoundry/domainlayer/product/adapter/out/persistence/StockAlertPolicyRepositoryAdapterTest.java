@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.product.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.StockAlertAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.presenter.StockAlertAdminPresenter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuEntity;
@@ -14,6 +15,7 @@ import com.commercefoundry.domainlayer.product.application.mapper.ProductMapperI
 import com.commercefoundry.domainlayer.product.application.mapper.SkuMapperImpl;
 import com.commercefoundry.domainlayer.product.application.mapper.StockAlertPolicyMapperImpl;
 import com.commercefoundry.domainlayer.product.application.port.out.StockAlertPolicyRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.query.StockAlertQueryResult;
 import com.commercefoundry.domainlayer.product.application.service.StockAlertAdminFacade;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockAlertAuditProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockAlertProcessor;
@@ -134,6 +136,23 @@ class StockAlertPolicyRepositoryAdapterTest {
         assertThat(port.findLowStocksAfter(5, 2)).isEmpty();
         assertThat(port.findLowStocksAfter(Long.MAX_VALUE, 101)).isEmpty();
         assertThat(port.findLowStocksAfter(0, 101)).extracting(row -> row.skuId()).containsExactly(1L, 2L, 5L);
+    }
+
+    @Test
+    void tighteningOneSkuPolicyUpdatesBothListsWithoutChangingItsSiblingOrStock() {
+        // SKU 1과 2는 같은 상품이다. SKU 2의 가용 수량은 2, SKU 1은 재고 행이 없어 0이다.
+        facade.setPolicy(2, 1, 7);
+
+        assertThat(port.findBySkuId(2)).get().extracting(StockAlertPolicy::thresholdQuantity).isEqualTo(1L);
+        assertThat(port.findBySkuId(1)).get().extracting(StockAlertPolicy::thresholdQuantity).isEqualTo(0L);
+        var page = facade.getLowStocks(0, 10);
+        assertThat(page.totalElements()).isEqualTo(2);
+        assertThat(page.contents()).extracting(StockAlertAdminItem::skuId).containsExactly("1", "5");
+        assertThat(port.findLowStocksAfter(0, 10)).extracting(StockAlertQueryResult::skuId).containsExactly(1L, 5L);
+        var stock = stocks.findById(2L).orElseThrow();
+        assertThat(stock.getAvailableQuantity()).isEqualTo(2);
+        assertThat(stock.isStockManaged()).isTrue();
+        assertThat(stocks.findById(1L)).isEmpty();
     }
 
     @Test
