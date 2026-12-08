@@ -11,7 +11,6 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import feign.FeignException;
 import feign.RetryableException;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Duration;
@@ -29,7 +28,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -69,6 +70,7 @@ public class TossSettlementGatewayAdapter implements SettlementGatewayPort {
     private final TossSettlementsClient client;
     private final TossPaymentsProperties properties;
     private final JsonMapper jsonMapper;
+    private final ObjectReader settlementReader;
     private final Clock clock;
     private final Sleeper sleeper;
 
@@ -82,6 +84,8 @@ public class TossSettlementGatewayAdapter implements SettlementGatewayPort {
         this.client = client;
         this.properties = properties;
         this.jsonMapper = jsonMapper;
+        // 최소 단위 검증에 사용할 JSON 숫자의 값을 응답 트리부터 정확히 보존한다.
+        this.settlementReader = jsonMapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         this.clock = clock;
         this.sleeper = sleeper;
     }
@@ -146,7 +150,7 @@ public class TossSettlementGatewayAdapter implements SettlementGatewayPort {
     List<PgSettlementItem> parsePage(byte[] body, LocalDate soldDate, int page) {
         JsonNode root;
         try {
-            root = body == null ? null : jsonMapper.readTree(body);
+            root = body == null ? null : settlementReader.readTree(body);
         } catch (JacksonException exception) {
             throw contractViolation(soldDate, "Json");
         }
@@ -225,7 +229,7 @@ public class TossSettlementGatewayAdapter implements SettlementGatewayPort {
 
     /** 통화의 주 단위 숫자 → 최소 단위 정수. 음수를 받는다(취소 · 환급). 자릿수가 넘치면 반올림하지 않고 실패한다 — 조용히 깎으면 대사가 어긋난다. */
     private static long minorUnits(BigDecimal value, CurrencyCode currency) {
-        return value.setScale(currency.getFractionDigits(), RoundingMode.UNNECESSARY).movePointRight(currency.getFractionDigits()).longValueExact();
+        return value.scaleByPowerOfTen(currency.getFractionDigits()).longValueExact();
     }
 
     /** 토스 결제수단 표시명 → 정산 결제수단. 모르는 값은 OTHER, 없으면 null. */
