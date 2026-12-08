@@ -3,7 +3,9 @@ package com.commercefoundry.domainlayer.campaign;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
@@ -21,13 +23,27 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc
 class MarketingDeliveryHistorySecurityTest {
 
+    private static final String ADMIN_HISTORY_PATH = "/api/v1/admin/campaigns/230/deliveries";
+
     @Autowired private MockMvc mvc;
+
+    @Test
+    void anonymousRequestIsRejectedByAdminBoundary() throws Exception {
+        SecurityEnvelopeAssertions.assertEnvelope(mvc.perform(get(ADMIN_HISTORY_PATH)).andReturn().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+    }
+
+    @Test
+    void customerTokenIsRejectedByAdminBoundary() throws Exception {
+        String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.CUSTOMER).tokenValue();
+        var result = mvc.perform(get(ADMIN_HISTORY_PATH).header("Authorization", "Bearer " + token)).andReturn();
+        SecurityEnvelopeAssertions.assertEnvelope(result.getResponse(), SecurityErrorCode.FORBIDDEN);
+    }
 
     @ParameterizedTest
     @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
     void existingAdminRolesHaveNoHttpHistoryHandler(MemberRole role) throws Exception {
         String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
-        mvc.perform(get("/api/v1/admin/campaigns/230/deliveries").header("Authorization", "Bearer " + token))
+        mvc.perform(get(ADMIN_HISTORY_PATH).header("Authorization", "Bearer " + token))
             .andExpect(status().isNotFound());
     }
 

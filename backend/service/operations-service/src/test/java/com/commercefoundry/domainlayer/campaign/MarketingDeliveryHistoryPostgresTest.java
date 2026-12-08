@@ -61,6 +61,8 @@ class MarketingDeliveryHistoryPostgresTest {
     private static final Instant FROM = Instant.parse("2026-11-01T00:00:00Z");
     private static final Instant TO = FROM.plus(31, ChronoUnit.DAYS);
     private static final Instant TIE = FROM.plusSeconds(1);
+    private static final long FIXTURE_MEMBER_ID = 230;
+    private static final long OTHER_FIXTURE_MEMBER_ID = 231;
 
     @Container
     @ServiceConnection
@@ -73,7 +75,7 @@ class MarketingDeliveryHistoryPostgresTest {
 
     @AfterEach
     void removeFixtures() {
-        jdbc.update("delete from operations.marketing_delivery where member_id = 230");
+        jdbc.update("delete from operations.marketing_delivery where member_id in (?, ?)", FIXTURE_MEMBER_ID, OTHER_FIXTURE_MEMBER_ID);
     }
 
     @Test
@@ -111,6 +113,27 @@ class MarketingDeliveryHistoryPostgresTest {
         var empty = read(MarketingDeliveryStatus.TEST_ACCEPTED, new Cursor(TIE, 3L), 1);
         assertThat(empty.items()).isEmpty();
         assertThat(empty.next()).isNull();
+    }
+
+    @Test
+    void maximumPageReadsAcrossScenariosAndTargetsWithoutCampaignScope() {
+        var status = MarketingDeliveryStatus.SCHEDULED;
+        insert(21, TIE, status, FIXTURE_MEMBER_ID, MarketingScenario.RESTOCK, "synthetic:shared-target");
+        insert(22, TIE, status, OTHER_FIXTURE_MEMBER_ID, MarketingScenario.RESTOCK, "synthetic:other-target");
+        insert(23, TIE, status, FIXTURE_MEMBER_ID, MarketingScenario.ABANDONED_CART, "synthetic:shared-target");
+        for (long id = 24; id <= 121; id++) {
+            insert(id, TIE, status);
+        }
+
+        var first = read(status, null, 100);
+        assertThat(first.items()).hasSize(100).endsWith(
+            new Item(23L, MarketingScenario.ABANDONED_CART, TIE, TIE.plusSeconds(30), status, null),
+            new Item(22L, MarketingScenario.RESTOCK, TIE, TIE.plusSeconds(30), status, null));
+        assertThat(first.next()).isEqualTo(new Cursor(TIE, 22L));
+
+        var last = read(status, first.next(), 100);
+        assertThat(last.items()).containsExactly(new Item(21L, MarketingScenario.RESTOCK, TIE, TIE.plusSeconds(30), status, null));
+        assertThat(last.next()).isNull();
     }
 
     @Test
@@ -172,12 +195,16 @@ class MarketingDeliveryHistoryPostgresTest {
     }
 
     private void insert(long id, Instant createdAt, MarketingDeliveryStatus status) {
+        insert(id, createdAt, status, FIXTURE_MEMBER_ID, MarketingScenario.RESTOCK, "synthetic:" + id);
+    }
+
+    private void insert(long id, Instant createdAt, MarketingDeliveryStatus status, long memberId, MarketingScenario scenario, String subjectKey) {
         Instant scheduledAt = createdAt.plusSeconds(30);
         jdbc.update("""
             insert into operations.marketing_delivery
                 (id, created_at, updated_at, member_id, scenario, subject_key, scheduled_at, status, finished_at, version)
-                values (?, ?, ?, 230, 'RESTOCK', ?, ?, ?, ?, 0)
-            """, id, Timestamp.from(createdAt), Timestamp.from(createdAt), "synthetic:" + id, Timestamp.from(scheduledAt),
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            """, id, Timestamp.from(createdAt), Timestamp.from(createdAt), memberId, scenario.name(), subjectKey, Timestamp.from(scheduledAt),
             status.name(), status.finished() ? Timestamp.from(scheduledAt.plusSeconds(1)) : null);
     }
 
