@@ -24,6 +24,7 @@ const stream = '/ws/v1/support';
 const timeout = 12_000;
 const a = { id: '401', token: 'synthetic-member-a', history: [] };
 const b = { id: '402', token: 'synthetic-member-b', history: [] };
+const followup = { id: '403', history: [] };
 const profile = {
   storeName: 'Synthetic store',
   companyName: 'Synthetic company',
@@ -67,6 +68,7 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
   const events = new EventEmitter();
   const tickets = new Map();
   const subscriptions = [];
+  const statuses = new Map([[followup.id, 'AI_ACTIVE']]);
   const reads = [];
   const pending = new Set();
   const websocket = new WebSocketServer({ noServer: true });
@@ -87,21 +89,31 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     return { started, release: () => latch.resolve() };
   }
 
+  const summary = (member) => ({
+    id: member.id,
+    status: statuses.get(member.id) ?? 'HUMAN_ACTIVE',
+  });
+
   const gateway = createServer(async (req, res) => {
     const url = relative(req);
     if (url.pathname === '/api/v1/store/profile') return reply(res, profile);
     if (!url.pathname.startsWith(api)) return reply(res, null, 404);
-    const member = [a, b].find((item) => req.headers.authorization === 'Bearer ' + item.token);
-    if (!member) return reply(res, null, 401);
+    const owner = [a, b].find((item) => req.headers.authorization === 'Bearer ' + item.token);
+    if (!owner) return reply(res, null, 401);
+    if (req.method === 'POST' && url.pathname === api) {
+      const active = owner === b && statuses.get(b.id) === 'CLOSED' ? followup : owner;
+      return reply(res, summary(active));
+    }
+    const id = url.pathname.slice(api.length + 1).split('/')[0];
+    const member = (owner === b ? [b, followup] : [a]).find((item) => item.id === id);
+    if (!member) return reply(res, null, 404);
     const detail = api + '/' + member.id;
-    const summary = { id: member.id, status: 'HUMAN_ACTIVE' };
-    if (req.method === 'POST' && url.pathname === api) return reply(res, summary);
     if (req.method === 'POST' && url.pathname === detail + '/stream-tickets') {
       const ticket = randomBytes(32).toString('base64url');
       tickets.set(ticket, member);
       return reply(res, { ticket, path: stream, expiresInSeconds: 60 });
     }
-    if (req.method === 'GET' && url.pathname === detail) return reply(res, summary);
+    if (req.method === 'GET' && url.pathname === detail) return reply(res, summary(member));
     if (req.method === 'GET' && url.pathname === detail + '/messages') {
       const cursor = Number(url.searchParams.get('cursor') ?? -1);
       const lastSeq = member.history.at(-1)?.seq ?? 0;
@@ -164,8 +176,7 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
             messages: available.slice(0, 1),
             truncated: available.length > 1,
             conversation: {
-              id: member.id,
-              status: 'HUMAN_ACTIVE',
+              ...summary(member),
               lastSeq: member.history.length,
             },
           }),
@@ -390,6 +401,27 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     await liveNotice.waitFor();
     assert.equal(await page.getByText(lateMessage.content, { exact: true }).count(), 0);
     assert.equal(reads.filter(([id]) => id === a.id).length, oldReads);
+
+    await input.fill('Unsaved synthetic draft');
+    assert.ok(await focused(input));
+    const endedRead = readResponse(page, b, 2);
+    statuses.set(b.id, 'CLOSED');
+    current.send(JSON.stringify({ type: 'conversation.status.changed' }));
+    assert.equal((await endedRead).status(), 200);
+    await resumeStatus('This conversation has ended.').waitFor();
+    await assertHistory(b.history);
+    assert.equal(await input.count(), 0);
+    assert.ok(await focused(close));
+
+    addMessage(followup, 'New synthetic conversation', 'CUSTOMER');
+    const startNew = dialog.getByRole('button', { name: 'Start a new conversation', exact: true });
+    const initialRead = readResponse(page, followup, 0);
+    await startNew.press('Enter');
+    assert.equal((await initialRead).status(), 200);
+    await assertHistory(followup.history);
+    assert.equal(await startNew.count(), 0);
+    assert.equal(await input.inputValue(), '');
+    assert.ok(await focused(close));
   } finally {
     for (const latch of pending) latch.resolve();
     await browser?.close();
