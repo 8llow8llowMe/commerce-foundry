@@ -207,6 +207,19 @@ NORMAL의 첫 정상 관측도 워터마크를 저장한다. 양수이고 `obser
 
 로컬 테스트는 정확한 억제 경계, 중복·억제 워터마크, 0명, 비정상·다중 페이지·상한 수신자, 메타데이터 전용 리스너, ACK/NACK, EmbeddedKafka → H2 → 실제 알림 스트림, 실패 재전달과 sentinel 원문 로그 미노출을 확인한다. PostgreSQL 17 테스트는 실제 JPQL NOWAIT, 동시 첫 INSERT·여러 파티션, 수신자 중간 실패 롤백·재시도를 확인한다. Testcontainers Kafka+PostgreSQL은 커밋 후 SSE 스트림 전달을 확인한다. Docker 테스트는 EnabledWithDockerOrOnCi로 로컬 Docker 부재 시 건너뛰고 CI는 Docker를 요구한다. DDL은 OperationsSchemaSnapshotTest로 대조하며 마지막에 operations cleanTest/check를 실행한다.
 
+### 주문 outbox 원천 저장 사전검증 (#477)
+
+[#1344](https://github.com/8llow8llowMe/commerce-foundry/pull/1344)의 주문 원천은 읽기 API까지 제공한다. 현재 operations 상태 어댑터와 PostgreSQL `ck_outbox_alert_state_source`는
+`PAYMENT`, `RESTORE_AGING`, `RESTORE_HELD`, `REFUND_RECORDING`만 허용한다. 주문과 결제가 같은 행을 쓰면 두 원천의 워터마크·억제·해소가 섞인다.
+저장된 알림은 신호가 없을 때의 관측 워터마크를 담지 않으므로 영속 상태를 대신할 수 없다.
+
+`OrderOutboxAlertStoragePreflightPostgresTest`는 합성 PostgreSQL 17에 기존 DDL을 올려 후보 주문 키의 CHECK 거부와 같은 트랜잭션에서 쓴 알림의 롤백을 검증한다.
+같은 격리 컨테이너에만 후보 `ORDER`를 허용해 별도 워터마크와 `ORDER_OUTBOX_ALERT` 알림 출처를 시험한다. 결제와 동일한 원천 시각과 알림 출처 ID를 쓸 수 있는지,
+지연·중복 관측이 해소를 만들지 않는지, 수신자 저장 실패 뒤 재시도 시 커밋된 알림만 보이는지 확인한다. 주문 쪽에는 시험 전용 흐름을 사용하며
+결제 쪽은 실제 A3b 상태 처리기로 기존 동작을 검증한다.
+
+주문 키의 영속 저장 방식과 알림 신호·임계값·연결 정책을 확정한 뒤 실제 Feign 수집기와 기본 OFF 스케줄러를 연결한다. 이번 시험은 운영 DDL, 설정, 스케줄러, 주문 알림 전달을 변경하지 않는다.
+
 ## 결제 반영 재고 복원 이상 알림 (#808)
 
 order 의 결제 반영 재고 복원 작업(#582, `order-flow-guide.md` §3-6)이 밀리거나 사람 확인(HELD)으로 멈추면 활성 관리자에게 `ANOMALY` 알림을 저장한다.
