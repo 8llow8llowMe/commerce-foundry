@@ -196,7 +196,7 @@ export function decodeDraftWrite(body: unknown): DraftWrite | null {
   if (
     !hasFields(value, 'expectedVersion', 'title', 'documentJson') ||
     !isVersion(value.expectedVersion) ||
-    !isTitle(value.title) ||
+    !isDraftTitle(value.title) ||
     typeof value.documentJson !== 'string' ||
     !decodeDocument(value.documentJson)
   ) {
@@ -213,11 +213,9 @@ export function decodeSnapshot(value: unknown, pageId: string): DraftSnapshot {
   if (
     isRecord(value) &&
     value.pageId === pageId &&
-    typeof value.slug === 'string' &&
-    value.slug.length <= 80 &&
-    /^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\s\S])/.test(value.slug) &&
+    isDraftSlug(value.slug) &&
     isVersion(value.version) &&
-    isTitle(value.title) &&
+    isDraftTitle(value.title) &&
     value.schemaVersion === 1 &&
     isPositiveLong(value.authoredBy) &&
     typeof value.createdAt === 'string' &&
@@ -302,7 +300,15 @@ export function draftTextProblem(items: EditorBlock[]): string | null {
   return invalid ? '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.' : null;
 }
 
-function isTitle(value: unknown): value is string {
+export function isDraftSlug(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 80 &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$(?![\s\S])/.test(value)
+  );
+}
+
+export function isDraftTitle(value: unknown): value is string {
   // Java String.isBlank() excludes the three no-break space characters.
   return (
     isText(value, 100) &&
