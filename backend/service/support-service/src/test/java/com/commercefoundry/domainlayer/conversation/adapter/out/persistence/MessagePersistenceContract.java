@@ -217,6 +217,58 @@ abstract class MessagePersistenceContract {
         verifyNoInteractions(model, handoffEvents);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "KO, 상품이 파손됐어요, 자동 답변을 확인하지 못했습니다. 상담 안내를 확인해 주세요.",
+        "EN, I have a complaint about the size., We could not verify an automatic answer. Please check the support guidance."
+    })
+    void guestHumanReviewInquiryWithHandoffDisabledSkipsFaqDispatch(ConversationLocale locale, String question, String notice) {
+        var guest = guests.issue();
+        long id = conversations.createForGuest(guest.token(), locale).id();
+        var knowledgeLocale = KnowledgeLocale.valueOf(locale.name());
+        var published = publishFaq(knowledgeLocale, question, "Synthetic material guide.");
+        assertThat(knowledge.exactFaq(question, knowledgeLocale, NOW).orElseThrow().documentId()).isEqualTo(published.documentId());
+        when(model.permitsAnswer(eq(id), anyLong(), eq(question))).thenReturn(true);
+
+        var result = web.appendWithFaq(id, null, guest.token(), KEY, question, true);
+        var replay = web.appendWithFaq(id, null, guest.token(), KEY, question, true);
+
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).isEqualTo(notice);
+        assertThat(replay.id()).isEqualTo(result.id());
+        assertThat(replay.faqAnswer()).isNull();
+        assertThat(replay.faqNotice()).isNull();
+        assertThat(messageRepository.findAll()).singleElement()
+            .satisfies(message -> assertThat(message.getAuthorType()).isEqualTo(MessageAuthorType.CUSTOMER));
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(model, handoffEvents);
+    }
+
+    @Test
+    void guestHumanReviewInquiryCannotReplayAPreviouslyStoredGroundedAnswer() {
+        var guest = guests.issue();
+        long id = conversations.createForGuest(guest.token(), ConversationLocale.EN).id();
+        String question = "I have a complaint about the size.";
+        String body = "Synthetic material guide.";
+        var published = publishFaq(KnowledgeLocale.EN, question, body);
+        var source = web.appendWithFaq(id, null, guest.token(), KEY, question, false);
+        long sourceId = Long.parseLong(source.id());
+        tx.executeWithoutResult(status -> {
+            var conversation = messageProcessor.lockForGuest(id, guests.resolveForUpdate(guest.token()));
+            messageProcessor.storeGroundedAi(conversation, sourceId, body, published.documentId(), published.revisionNumber());
+        });
+
+        var replay = web.appendWithFaq(id, null, guest.token(), KEY, question, true);
+
+        assertThat(replay.id()).isEqualTo(source.id());
+        assertThat(replay.faqAnswer()).isNull();
+        assertThat(replay.faqNotice()).isNull();
+        assertThat(messageRepository.findByConversationIdAndSourceCustomerMessageId(id, sourceId)).isPresent();
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(model, handoffEvents);
+    }
+
     @Test
     void keepsRoutineExchangeGuidanceInAiWithTheExistingNotice() {
         long id = conversations.createForMember(11, ConversationLocale.KO).id();

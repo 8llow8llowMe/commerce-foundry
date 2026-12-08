@@ -32,16 +32,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ConversationFaqTurnFacade {
 
     private final ConversationMessageProcessor messages;
-    private final FaqDecisionProcessor model;
+    private final FaqDecisionProcessor decisions;
     private final GuestSessionProcessor guests;
     private final KnowledgeProcessor knowledge;
     private final Clock clock;
     private final TransactionTemplate transactions;
 
-    public ConversationFaqTurnFacade(ConversationMessageProcessor messages, FaqDecisionProcessor model, GuestSessionProcessor guests,
+    public ConversationFaqTurnFacade(ConversationMessageProcessor messages, FaqDecisionProcessor decisions, GuestSessionProcessor guests,
                                      KnowledgeProcessor knowledge, Clock clock, PlatformTransactionManager transactionManager) {
         this.messages = messages;
-        this.model = model;
+        this.decisions = decisions;
         this.guests = guests;
         this.knowledge = knowledge;
         this.clock = clock;
@@ -66,7 +66,7 @@ public class ConversationFaqTurnFacade {
         }
         if (prepared.candidate() != null) {
             try {
-                if (model.permitsAnswer(id, write.message().id(), prepared.candidate().title())) {
+                if (decisions.permitsAnswer(id, write.message().id(), prepared.candidate().title())) {
                     FaqAnswerInfo saved = transactions.execute(tx -> save(lock(id, memberId, guestToken), write, prepared.candidate()));
                     if (saved != null) {
                         return new FaqTurnResult(saved, null);
@@ -93,6 +93,9 @@ public class ConversationFaqTurnFacade {
         Optional<Message> source = messages.findSource(conversation, sourceId);
         if (source.isEmpty()) {
             return null;
+        }
+        if (decisions.requiresHumanReview(source.get().content())) {
+            return receivesNewAnswer(conversation, write) ? new Preparation(null, null) : null;
         }
 
         KnowledgeLocale locale = knowledgeLocale(conversation);
