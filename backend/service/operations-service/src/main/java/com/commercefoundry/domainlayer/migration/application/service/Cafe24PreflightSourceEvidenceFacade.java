@@ -8,7 +8,11 @@ import com.commercefoundry.domainlayer.migration.application.exception.Migration
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.Evidence;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.Snapshot;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor.CategoryFact;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor.TargetReferences;
 import com.commercefoundry.security.principal.AdminPermission;
+import java.util.List;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -24,13 +28,16 @@ public class Cafe24PreflightSourceEvidenceFacade {
     private final JobContextReadProcessor jobs;
     private final JobResultFileProcessor files;
     private final Cafe24PreflightSourceEvidenceProcessor evidence;
+    private final Cafe24TargetCategoryProcessor targetCategories;
     private final TransactionTemplate read;
 
     public Cafe24PreflightSourceEvidenceFacade(JobContextReadProcessor jobs, JobResultFileProcessor files,
-                                                Cafe24PreflightSourceEvidenceProcessor evidence, PlatformTransactionManager transactions) {
+                                                Cafe24PreflightSourceEvidenceProcessor evidence,
+                                                Cafe24TargetCategoryProcessor targetCategories, PlatformTransactionManager transactions) {
         this.jobs = jobs;
         this.files = files;
         this.evidence = evidence;
+        this.targetCategories = targetCategories;
         read = new TransactionTemplate(transactions);
         read.setReadOnly(true);
         read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -49,10 +56,23 @@ public class Cafe24PreflightSourceEvidenceFacade {
         readAndCheck(jobId, requesterId, previous);
     }
 
+    /** 내부 호출자가 별도로 확보한 현재 계획의 카테고리 연결을 원본과 대조한 뒤 존재 여부를 읽는다. */
+    public List<CategoryFact> inspectTargetCategories(long jobId, long requesterId, Set<AdminPermission> permissions,
+                                                       Evidence previous, TargetReferences planned, TargetReferences current) {
+        requireAccess(jobId, requesterId, permissions);
+        evidence.requireScope(previous, jobId, requesterId);
+        // 작업 스냅숏의 읽기 트랜잭션을 닫은 뒤 원본과 Product를 차례로 조회한다.
+        var fresh = readAndCheck(jobId, requesterId, previous);
+        var facts = targetCategories.inspect(fresh, planned, current);
+        // Product를 기다리는 동안 작업 · 결과가 바뀌거나 유효 시간이 지나면 조회 결과를 반환하지 않는다.
+        evidence.requireUnchanged(fresh, snapshot(jobId, requesterId));
+        return facts;
+    }
+
     private Evidence readAndCheck(long jobId, long requesterId, Evidence previous) {
         var before = snapshot(jobId, requesterId);
         var current = evidence.read(before, previous);
-        evidence.requireUnchanged(before, snapshot(jobId, requesterId));
+        evidence.requireUnchanged(current, snapshot(jobId, requesterId));
         return current;
     }
 

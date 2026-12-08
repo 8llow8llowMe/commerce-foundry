@@ -29,10 +29,13 @@ public enum MigrationErrorCode {
     IMPORT_PLAN_REJECTED("MIGRATION_012", "이관할 상품이 없거나 사전 검증에서 거절된 행이 있습니다.", HttpStatus.CONFLICT),
     IMPORT_PLAN_MAPPING_INVALID("MIGRATION_013", "승인된 카테고리 또는 이미지 매핑을 확인할 수 없습니다.", HttpStatus.CONFLICT),
     PREFLIGHT_NOT_FOUND("MIGRATION_014", "사전 검증 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
+    TARGET_CATEGORY_PLAN_MISMATCH("MIGRATION_015", "이관 계획의 원본 또는 대상 카테고리 연결이 변경되었습니다.", HttpStatus.CONFLICT),
     INVALID_REQUEST("MIGRATION_100", "사전 검증 요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     SOURCE_STORAGE_UNAVAILABLE("MIGRATION_501", "비공개 입력 파일을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     REGISTER_UNAVAILABLE("MIGRATION_502", "사전 검증 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
-    SOURCE_STORAGE_REJECTED("MIGRATION_503", "비공개 입력 파일의 저장소 설정과 접근 권한을 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
+    SOURCE_STORAGE_REJECTED("MIGRATION_503", "비공개 입력 파일의 저장소 설정과 접근 권한을 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    TARGET_CATEGORY_LOOKUP_UNAVAILABLE("MIGRATION_504", "대상 카테고리 존재 여부를 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.",
+        HttpStatus.SERVICE_UNAVAILABLE);
 
     private final String code;
     private final String message;

@@ -58,8 +58,8 @@ public class Cafe24PreflightSourceEvidenceProcessor {
         return new Evidence(stored, revision);
     }
 
-    public void requireUnchanged(Snapshot before, Snapshot after) {
-        if (!before.stored.equals(after.stored)) {
+    public void requireUnchanged(Evidence checked, Snapshot after) {
+        if (!checked.snapshot.equals(after.stored)) {
             throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
         }
         requireReadable(after.stored.payload());
@@ -98,6 +98,10 @@ public class Cafe24PreflightSourceEvidenceProcessor {
         private Evidence(StoredRevision snapshot, SourceRevision revision) {
             this.snapshot = snapshot;
             this.revision = revision;
+        }
+
+        boolean matchesSource(SourceRevision candidate) {
+            return revision.equals(candidate);
         }
 
         @Override
