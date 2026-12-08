@@ -329,6 +329,9 @@ STAFF 는 CS_READ 만 있어 큐를 볼 수 있다. 수락 · 지정 배정 · �
 대상이 없거나 자격이 없으면 400 SUPPORT_024, 조회 장애나 응답 계약 위반은 503 SUPPORT_503 이다. 쓰기 시도마다 처음 읽은 배정 상태와 비교하고 달라졌으면 409 SUPPORT_021 로 끝낸다.
 배정할 수 없는 상태나 본인 수락 중 다른 담당자가 생겼을 때도 같은 409 다.
 
+`ConversationConcurrentHandoffAcceptancePostgresTest`는 서로 다른 운영자 JWT로 같은 대화의 본인 수락을 요청한다. 두 번째 요청이 첫 요청의 버전 UPDATE보다 먼저 커밋하면 두 번째 요청만 200을 받고 첫 요청은 409 `SUPPORT_021`을 받는다.
+PostgreSQL에는 승자의 담당자와 `WAITING_AGENT → HUMAN_ACTIVE` 배정 이력 한 건이 남는다. 앞선 이관 요청의 outbox 행은 그대로이며, 감사에는 두 요청의 최종 성공·실패가 각각 한 줄 남는다.
+
 고객 글이 쓰일 때마다 version 이 오르므로 어드민이 기대 버전을 보내는 방식은 쓰지 않는다 — 재시도가 그 경합을 흡수한다. 고객 쪽 NOWAIT 잠금과 겹치면 어드민 UPDATE 가 잠깐 기다린다.
 
 감사는 Facade 가 최종 결과(성공 · 실패) 한 줄을 남긴다. 대상은 `conversation:<id>` 다.
