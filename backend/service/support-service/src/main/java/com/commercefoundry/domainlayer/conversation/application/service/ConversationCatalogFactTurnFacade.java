@@ -4,7 +4,6 @@ import com.commercefoundry.ai.client.AiContent.ToolResult;
 import com.commercefoundry.ai.client.AiToolCall;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationCatalogFactTurnProcessor;
-import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import java.util.Optional;
@@ -21,15 +20,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class ConversationCatalogFactTurnFacade {
 
-    private final ConversationMessageProcessor messages;
     private final GuestSessionProcessor guests;
     private final ConversationCatalogFactTurnProcessor turns;
     private final TransactionTemplate checks;
 
-    public ConversationCatalogFactTurnFacade(ConversationMessageProcessor messages, GuestSessionProcessor guests,
-                                            ConversationCatalogFactTurnProcessor turns,
+    public ConversationCatalogFactTurnFacade(GuestSessionProcessor guests, ConversationCatalogFactTurnProcessor turns,
                                             PlatformTransactionManager transactionManager) {
-        this.messages = messages;
         this.guests = guests;
         this.turns = turns;
         this.checks = new TransactionTemplate(transactionManager);
@@ -39,6 +35,12 @@ public class ConversationCatalogFactTurnFacade {
     /** 신뢰된 호출자가 고른 승인 상품과 신규 저장 영수증을 받는다. 공개 원천을 읽는 동안 DB 잠금을 보유하지 않는다. */
     @Transactional(propagation = Propagation.NEVER)
     public Optional<ToolResult> read(Long memberId, String guestToken, MessageAppendInfo write, ApprovedProduct approval, AiToolCall call) {
+        return prepareProposal(memberId, guestToken, write, approval, call).map(Proposal::evidence);
+    }
+
+    /** 이 턴에서 확인한 근거를 내부 제안에 묶는다. */
+    @Transactional(propagation = Propagation.NEVER)
+    public Optional<Proposal> prepareProposal(Long memberId, String guestToken, MessageAppendInfo write, ApprovedProduct approval, AiToolCall call) {
         if (!write.inserted() || approval == null || !approval.matches(write)) {
             return Optional.empty();
         }
@@ -57,20 +59,70 @@ public class ConversationCatalogFactTurnFacade {
             if (!first.equals(confirmed) || !prepared.equals(current(memberId, guestToken, write))) {
                 return Optional.empty();
             }
-            return Optional.of(confirmed);
+            return Optional.of(new Proposal(write, approval, call, confirmed));
         } catch (RuntimeException failure) {
             log.warn("Support catalog fact turn could not be verified. type={}", failure.getClass().getSimpleName());
             return Optional.empty();
         }
     }
 
+    /**
+     * 초안 저장 전 사용할 수 있는 판정 경계를 검증한다. 반환값은 검증 시점만 나타내며
+     * 바깥에서 이어지는 별도 쓰기를 인가하지 않는다.
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    public boolean validateProposal(Long memberId, String guestToken, Proposal proposal) {
+        if (proposal == null) {
+            return false;
+        }
+        try {
+            var prepared = current(memberId, guestToken, proposal.write);
+            if (prepared == null) {
+                return false;
+            }
+            var registered = turns.register(proposal.approval.productId(), prepared.locale());
+            if (!proposal.evidence.equals(registered.execute(proposal.call))) {
+                return false;
+            }
+            return Boolean.TRUE.equals(checks.execute(tx -> prepared.equals(lockProposalTurn(memberId, guestToken, proposal))));
+        } catch (RuntimeException failure) {
+            log.warn("Support catalog fact proposal could not be verified. type={}", failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** 공개 재조회 직후 호출할 로컬 판정이다. 소유권과 비회원 자격을 같은 호출자 트랜잭션에서 잠근다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Conversation lockProposalTurn(Long memberId, String guestToken, Proposal proposal) {
+        return lockTurn(memberId, guestToken, proposal.write);
+    }
+
     private Conversation current(Long memberId, String guestToken, MessageAppendInfo write) {
-        long id = write.message().conversationId();
-        return checks.execute(tx -> {
-            Conversation conversation = memberId != null ? messages.lockForMember(id, memberId)
-                : messages.lockForGuest(id, guests.resolveForUpdate(guestToken));
-            return turns.canReadFacts(conversation, write) ? conversation : null;
-        });
+        return checks.execute(tx -> lockTurn(memberId, guestToken, write));
+    }
+
+    private Conversation lockTurn(Long memberId, String guestToken, MessageAppendInfo write) {
+        return turns.lockCurrent(write, memberId, memberId == null ? guests.resolveForUpdate(guestToken) : null);
+    }
+
+    /** 승인된 턴과 도구 실행으로만 만들 수 있는 내부 근거 제안. */
+    public static final class Proposal {
+
+        private final MessageAppendInfo write;
+        private final ApprovedProduct approval;
+        private final AiToolCall call;
+        private final ToolResult evidence;
+
+        private Proposal(MessageAppendInfo write, ApprovedProduct approval, AiToolCall call, ToolResult evidence) {
+            this.write = write;
+            this.approval = approval;
+            this.call = call;
+            this.evidence = evidence;
+        }
+
+        public ToolResult evidence() {
+            return evidence;
+        }
     }
 
     /** 서버가 이 턴에 부여한 공개 상품 선택. 웹 요청이나 도구 인수에서 만들지 않는다. */

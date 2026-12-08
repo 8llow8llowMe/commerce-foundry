@@ -5,9 +5,12 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.PublicC
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 소유권 잠금이 잡힌 대화에서 공개 근거를 읽어도 되는 원본 턴만 통과시킨다. */
 @Component
@@ -24,7 +27,18 @@ public class ConversationCatalogFactTurnProcessor {
         });
     }
 
-    public boolean canReadFacts(Conversation conversation, MessageAppendInfo write) {
+    /** Facade가 같은 트랜잭션에서 확인한 자격으로 대화를 잠근다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Conversation lockCurrent(MessageAppendInfo write, Long memberId, GuestSessionIdentity guest) {
+        if (!write.inserted()) {
+            return null;
+        }
+        long id = write.message().conversationId();
+        Conversation conversation = memberId != null ? messages.lockForMember(id, memberId) : messages.lockForGuest(id, guest);
+        return canReadFacts(conversation, write) ? conversation : null;
+    }
+
+    private boolean canReadFacts(Conversation conversation, MessageAppendInfo write) {
         var expected = write.message();
         if (conversation.id() != expected.conversationId() || conversation.status() != ConversationStatus.AI_ACTIVE
             || write.conversationVersion() == null || !Objects.equals(conversation.version(), write.conversationVersion())
