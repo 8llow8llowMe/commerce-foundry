@@ -12,9 +12,12 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.ai.client.AiToolCall;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.command.ConversationOpenCommand;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAiMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort;
@@ -27,8 +30,11 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.P
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.SaleStatus;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.ApprovedProduct;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.Proposal;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationCatalogFactTurnProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -85,6 +91,8 @@ class ConversationCatalogFactTurnPostgresTest {
     @Autowired private ConversationCatalogFactTurnFacade facts;
     @Autowired private ConversationWebUseCase web;
     @Autowired private ConversationAdminUseCase admin;
+    @Autowired private ConversationAiMessageInternalUseCase aiMessages;
+    @Autowired private ConversationCatalogFactTurnProcessor turns;
     @Autowired private ConversationMessageProcessor messages;
     @Autowired private MessageRepository storedMessages;
     @Autowired private GuestSessionInternalUseCase guestSessions;
@@ -267,6 +275,179 @@ class ConversationCatalogFactTurnPostgresTest {
         });
         assertThat(facts.read(null, guest.token(), write, approve(write), CALL)).isEmpty();
         verify(catalog).read(PRODUCT_QUERY);
+    }
+
+    @Test
+    void currentProposalCanBeVerifiedWithoutChangingHistoryOrTheExistingCustomerRetry() {
+        long id = open(member, null);
+        String key = UUID.randomUUID().toString();
+        var write = append(id, member, null, key, QUESTION);
+        var proposal = prepare(write);
+        var customerHistory = web.messages(id, member, null, 0L, 10);
+        var staffHistory = admin.messages(id, 0L, 10);
+
+        assertThat(facts.validateProposal(member, null, proposal)).isTrue();
+        var replay = append(id, member, null, key, QUESTION);
+        assertThat(replay.inserted()).isFalse();
+        assertThat(replay.message()).isEqualTo(write.message());
+        assertThat(replay.conversationVersion()).isEqualTo(write.conversationVersion());
+        assertThat(facts.prepareProposal(member, null, replay, approve(replay), CALL)).isEmpty();
+        var replayAtWriteBoundary = new TransactionTemplate(transactions).execute(tx -> turns.lockCurrent(replay, member, null));
+        assertThat(replayAtWriteBoundary).isNull();
+        assertThat(web.messages(id, member, null, 0L, 10)).isEqualTo(customerHistory);
+        assertThat(admin.messages(id, 0L, 10)).isEqualTo(staffHistory);
+        assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
+            .extracting(message -> message.getId()).containsExactly(write.message().id());
+        verify(catalog).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void proposalVerificationRequiresTheOriginalOwnerAndRejectsRevokedGuestCredentials() {
+        var guest = guestSessions.issue();
+        long id = open(null, guest.token());
+        var write = append(id, null, guest.token(), UUID.randomUUID().toString(), QUESTION);
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(product("stable"));
+        var proposal = facts.prepareProposal(null, guest.token(), write, approve(write), CALL).orElseThrow();
+
+        assertThat(facts.validateProposal(null, guest.token(), proposal)).isTrue();
+        clearInvocations(catalog);
+        assertThat(facts.validateProposal(member, guest.token(), proposal)).isFalse();
+        guestSessions.revoke(guest.id());
+        assertThat(facts.validateProposal(null, guest.token(), proposal)).isFalse();
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(tx -> facts.lockProposalTurn(null, guest.token(), proposal)))
+            .isInstanceOf(GuestSessionException.class);
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void newMessageOrVersionOnlyHandoffChangeMakesTheProposalStaleBeforeLookup(boolean newMessage) {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var proposal = prepare(write);
+        if (newMessage) {
+            append(id, member, null, UUID.randomUUID().toString(), "Another question");
+        } else {
+            web.requestHandoff(id, member, null);
+            assertThat(web.cancelHandoff(id, member, null).status()).isEqualTo("AI_ACTIVE");
+        }
+
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        verifyNoInteractions(catalog);
+    }
+
+    @Test
+    void changedFactsWithTheSameSourceIdAndUnavailableFactsBothDeclineTheProposal() {
+        long id = open(member, null);
+        var proposal = prepare(append(id, member, null, UUID.randomUUID().toString(), QUESTION));
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(product("changed"), Missing.NOT_PUBLIC_OR_MISSING, Missing.UNAVAILABLE);
+
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        verify(catalog, times(3)).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void anExistingAiWriteDuringConfirmationWinsWithoutChangingItsReplay() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var proposal = prepare(write);
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            aiMessages.appendAiForMember(id, member, write.message().id(), "Synthetic existing answer");
+            return product("stable");
+        });
+
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        var replay = aiMessages.appendAiForMember(id, member, write.message().id(), "Synthetic existing answer");
+        assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
+            .extracting(message -> message.getId()).containsExactlyInAnyOrder(write.message().id(), replay.id());
+        verify(catalog).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void finalCheckDeclinesWhileAgentAcceptanceHoldsTheDatabaseLockAndAfterItCommits() throws Exception {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var proposal = prepare(write);
+        var reading = new CountDownLatch(1);
+        var releaseSource = new CountDownLatch(1);
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            reading.countDown();
+            assertThat(releaseSource.await(10, SECONDS)).isTrue();
+            return product("stable");
+        });
+
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            var validation = worker.submit(() -> facts.validateProposal(member, null, proposal));
+            try {
+                assertThat(reading.await(10, SECONDS)).isTrue();
+                new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                    web.requestHandoff(id, member, null);
+                    assertThat(admin.assign(id, ADMIN).conversation().status().code()).isEqualTo("HUMAN_ACTIVE");
+                    releaseSource.countDown();
+                    // 트랜잭션을 커밋하기 전에 결과가 나와야 NOWAIT 경합을 검증한다.
+                    assertThat(validation).succeedsWithin(5, SECONDS).isEqualTo(false);
+                });
+            } finally {
+                releaseSource.countDown();
+            }
+        }
+
+        assertThat(admin.get(id).conversation().status().code()).isEqualTo("HUMAN_ACTIVE");
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        verify(catalog).read(PRODUCT_QUERY);
+        assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
+            .extracting(message -> message.getId()).containsExactly(write.message().id());
+    }
+
+    @Test
+    void localCheckRequiresTheCallerTransactionAndExternalValidationRejectsIt() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var proposal = prepare(write);
+        var transaction = new TransactionTemplate(transactions);
+
+        assertThatThrownBy(() -> facts.lockProposalTurn(member, null, proposal)).isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> transaction.execute(tx -> facts.validateProposal(member, null, proposal)))
+            .isInstanceOf(IllegalTransactionStateException.class);
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void finalLocalCheckRetainsTheConversationLockThroughItsCallerTransaction() {
+        long id = open(member, null);
+        var proposal = prepare(append(id, member, null, UUID.randomUUID().toString(), QUESTION));
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            new TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                assertThat(facts.lockProposalTurn(member, null, proposal)).isNotNull();
+                var competing = worker.submit(() -> {
+                    try {
+                        web.requestHandoff(id, member, null);
+                        return null;
+                    } catch (ConversationException failure) {
+                        return failure.getErrorCode();
+                    }
+                });
+                assertThat(competing).succeedsWithin(5, SECONDS).isEqualTo(ConversationErrorCode.LOCK_UNAVAILABLE);
+            });
+        }
+        assertThat(web.requestHandoff(id, member, null).status()).isEqualTo("WAITING_AGENT");
+    }
+
+    private Proposal prepare(MessageAppendInfo write) {
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return product("stable");
+        });
+        var proposal = facts.prepareProposal(member, null, write, approve(write), CALL).orElseThrow();
+        verify(catalog, times(2)).read(PRODUCT_QUERY);
+        clearInvocations(catalog);
+        return proposal;
     }
 
     private long open(Long memberId, String token) {
