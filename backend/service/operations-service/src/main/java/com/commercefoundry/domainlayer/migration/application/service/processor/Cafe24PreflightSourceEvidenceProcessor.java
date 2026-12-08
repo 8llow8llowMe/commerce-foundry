@@ -5,6 +5,10 @@ import com.commercefoundry.domainlayer.job.domain.model.JobResultFile;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.Reconciliation;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Approval;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Mappings;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Plan;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.SourceRevision;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +46,20 @@ public class Cafe24PreflightSourceEvidenceProcessor {
     }
 
     public Evidence read(Snapshot snapshot, Evidence previous) {
+        return verifySource(snapshot, previous, null).evidence();
+    }
+
+    public RecheckedPlan rebuildPlan(Snapshot snapshot, Evidence previous, PlanRecheck request) {
+        if (request == null) {
+            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_UNAPPROVED);
+        }
+        Cafe24ValidatedImportPlanProcessor.requireApprovedInputs(request.approval, snapshot.stored.payload(), request.currentMappings);
+        var checked = verifySource(snapshot, previous, request.approval.source());
+        var plan = Cafe24ValidatedImportPlanProcessor.build(checked.evidence().revision, checked.reconciled(), request.currentMappings);
+        return new RecheckedPlan(checked.evidence(), plan);
+    }
+
+    private VerifiedSource verifySource(Snapshot snapshot, Evidence previous, SourceRevision approvedSource) {
         var stored = snapshot.stored;
         if (previous != null && !previous.snapshot.equals(stored)) {
             throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
@@ -51,11 +69,14 @@ public class Cafe24PreflightSourceEvidenceProcessor {
         byte[] products = input.load(payload.memberId(), payload.product());
         byte[] skus = input.load(payload.memberId(), payload.sku());
         var revision = plans.sourceRevision(payload, products, skus);
-        if (previous != null && !previous.revision.equals(revision)) {
-            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
+        if (previous != null) {
+            Cafe24ValidatedImportPlanProcessor.requireSameSource(previous.revision, revision);
         }
-        preflight.reconcileImportable(payload.encoding().charset(), products, skus);
-        return new Evidence(stored, revision);
+        if (approvedSource != null) {
+            Cafe24ValidatedImportPlanProcessor.requireSameSource(approvedSource, revision);
+        }
+        var reconciled = preflight.reconcileImportable(payload.encoding().charset(), products, skus);
+        return new VerifiedSource(new Evidence(stored, revision), reconciled);
     }
 
     public void requireUnchanged(Evidence checked, Snapshot after) {
@@ -68,6 +89,9 @@ public class Cafe24PreflightSourceEvidenceProcessor {
     private void requireReadable(Cafe24PreflightJobPayload payload) {
         input.requireReadable(payload.product());
         input.requireReadable(payload.sku());
+    }
+
+    private record VerifiedSource(Evidence evidence, Reconciliation reconciled) {
     }
 
     private record StoredRevision(long jobId, int attempt, long version, Cafe24PreflightJobPayload payload, ResultRevision result) {
@@ -107,6 +131,44 @@ public class Cafe24PreflightSourceEvidenceProcessor {
         @Override
         public String toString() {
             return "Evidence[redacted]";
+        }
+    }
+
+    /** 이전 계획과 승인, 독립적으로 확보한 현재 매핑을 신뢰된 내부 호출자가 제공한다. */
+    public static final class PlanRecheck {
+
+        private final Plan previousPlan;
+        private final Approval approval;
+        private final Mappings currentMappings;
+
+        PlanRecheck(Plan previousPlan, Approval approval, Mappings currentMappings) {
+            this.previousPlan = previousPlan;
+            this.approval = approval;
+            this.currentMappings = currentMappings;
+        }
+
+        Plan previousPlan() {
+            return previousPlan;
+        }
+    }
+
+    /** 합성 계획을 다시 계산한 읽기 전용 결과다. 대상 선택 자격은 별도다. */
+    public static final class RecheckedPlan {
+
+        private final Evidence evidence;
+        private final Plan plan;
+
+        private RecheckedPlan(Evidence evidence, Plan plan) {
+            this.evidence = evidence;
+            this.plan = plan;
+        }
+
+        public Evidence evidence() {
+            return evidence;
+        }
+
+        Plan plan() {
+            return plan;
         }
     }
 }

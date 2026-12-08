@@ -4,6 +4,7 @@ import static com.commercefoundry.domainlayer.migration.application.service.proc
 
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.Reconciliation;
 import com.commercefoundry.domainlayer.migration.domain.model.Cafe24ProductRowMapper.Mapped;
 import com.commercefoundry.domainlayer.migration.domain.model.Cafe24SyntheticOptionNormalizer.ProductOptions;
 import com.commercefoundry.domainlayer.migration.domain.model.SourceProductRecord;
@@ -46,22 +47,35 @@ class Cafe24ValidatedImportPlanProcessor {
     }
 
     Plan assemble(Approval approval, Cafe24PreflightJobPayload currentSource, byte[] productCsv, byte[] skuCsv, Mappings currentMappings) {
-        if (approval == null || approval.source() == null || !approval.source().complete() || approval.mappings() == null) {
-            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_UNAPPROVED);
-        }
-        if (!approval.source().payload().equals(currentSource) || !approval.mappings().equals(currentMappings)
-            || productCsv == null || skuCsv == null || productCsv.length > MAX_BYTES || skuCsv.length > MAX_BYTES) {
+        requireApprovedInputs(approval, currentSource, currentMappings);
+        if (productCsv == null || skuCsv == null || productCsv.length > MAX_BYTES || skuCsv.length > MAX_BYTES) {
             throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
         }
         // 해시 대조와 CSV 검사가 동일한 본문을 읽도록 호출자의 배열과 분리한다.
         byte[] products = productCsv.clone();
         byte[] skus = skuCsv.clone();
         SourceRevision source = sourceRevision(currentSource, products, skus);
-        if (!approval.source().equals(source)) {
+        requireSameSource(approval.source(), source);
+        var reconciled = preflight.reconcileImportable(currentSource.encoding().charset(), products, skus);
+        return build(source, reconciled, currentMappings);
+    }
+
+    static void requireApprovedInputs(Approval approval, Cafe24PreflightJobPayload currentSource, Mappings currentMappings) {
+        if (approval == null || approval.source() == null || !approval.source().complete() || approval.mappings() == null) {
+            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_UNAPPROVED);
+        }
+        if (!approval.source().payload().equals(currentSource) || !approval.mappings().equals(currentMappings)) {
             throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
         }
-        var reconciled = preflight.reconcileImportable(currentSource.encoding().charset(), products, skus);
+    }
 
+    static void requireSameSource(SourceRevision expected, SourceRevision current) {
+        if (!expected.equals(current)) {
+            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
+        }
+    }
+
+    static Plan build(SourceRevision source, Reconciliation reconciled, Mappings currentMappings) {
         Map<String, SourceProductRecord> byKey = reconciled.products().stream().map(Mapped::record)
             .collect(Collectors.toMap(SourceProductRecord::sourceKey, Function.identity()));
         if (currentMappings.categoryVersion() < 1 || currentMappings.imageVersion() < 1
