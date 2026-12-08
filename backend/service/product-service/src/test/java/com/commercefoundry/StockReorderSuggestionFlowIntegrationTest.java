@@ -37,6 +37,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -203,6 +205,63 @@ class StockReorderSuggestionFlowIntegrationTest {
         assertThat(updated.at("/recommendedQuantity").isIntegralNumber()).isTrue();
         assertThat(updated.at("/recommendedQuantity").asLong()).isZero();
         assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).isEqualTo(5);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4, false", "5, true"})
+    @DisplayName("같은 SKU의 판매 집계가 바뀌어도 두 품절 임박 목록은 고정 기준을 따른다")
+    void salesWindowChangesTheRecommendationAndKeepsFixedAlertMembership(long threshold, boolean expectedLowStock) {
+        Instant now = Instant.now();
+        jdbc.update("update product.sku set created_at = ? where id = ?", Timestamp.from(now.minus(Duration.ofDays(40))), SKU_ID);
+        moveFixtureSaleTo(now.minus(Duration.ofDays(29)));
+        setIncomingQuantity(0);
+        assertThat(mvc.put().uri("/api/v1/admin/stocks/{skuId}/low-stock-policy", SKU_ID)
+            .header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(JSON.writeValueAsString(Map.of("thresholdQuantity", threshold))).exchange()).hasStatusOk();
+
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        var withoutSales = exchange(LIST + "?status=NO_RECENT_SALES&size=100", MemberRole.MANAGER);
+        assertThat(withoutSales).hasStatusOk();
+        JsonNode before = findSku(body(withoutSales));
+        assertThat(before).isNotNull();
+        assertThat(before.at("/netSoldQuantity").isIntegralNumber()).isTrue();
+        assertThat(before.at("/netSoldQuantity").asLong()).isZero();
+        assertThat(before.at("/status/code").asString()).isEqualTo("NO_RECENT_SALES");
+        assertFixedLowStockMembership(expectedLowStock);
+
+        moveFixtureSaleTo(now.minus(Duration.ofHours(1)));
+        assertThat(snapshotUseCase.recalculate(SETTINGS).replaced()).isTrue();
+        var withSales = exchange(LIST + "?status=REORDER_NOW&size=100", MemberRole.MANAGER);
+        assertThat(withSales).hasStatusOk();
+        JsonNode after = findSku(body(withSales));
+        assertThat(after).isNotNull();
+        assertThat(after.at("/netSoldQuantity").asLong()).isEqualTo(10);
+        assertThat(after.at("/recommendedQuantity").asLong()).isEqualTo(5);
+        assertThat(after.at("/status/code").asString()).isEqualTo("REORDER_NOW");
+        assertFixedLowStockMembership(expectedLowStock);
+        assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).isEqualTo(5);
+    }
+
+    private void moveFixtureSaleTo(Instant confirmedAt) {
+        var createdAt = Timestamp.from(confirmedAt.minusSeconds(60));
+        var updatedAt = Timestamp.from(confirmedAt);
+        var expiresAt = Timestamp.from(confirmedAt.plusSeconds(60));
+        jdbc.update("update product.stock_reservation set created_at = ?, updated_at = ?, confirmed_at = ?, expires_at = ? where id = ?",
+            createdAt, updatedAt, updatedAt, expiresAt, RESERVATION_ID);
+        jdbc.update("update product.stock_reservation_item set created_at = ?, updated_at = ? where reservation_id = ?",
+            createdAt, createdAt, RESERVATION_ID);
+    }
+
+    private void assertFixedLowStockMembership(boolean expectedLowStock) {
+        var admin = exchange("/api/v1/admin/stocks/low?size=100", MemberRole.MANAGER);
+        assertThat(admin).hasStatusOk();
+        assertThat(findSkuIn(body(admin).at("/dataBody/contents")) != null).as("어드민 품절 임박 목록").isEqualTo(expectedLowStock);
+
+        var internal = mvc.get().uri("/internal/v1/stocks/low?afterSkuId={afterSkuId}&size=1", SKU_ID - 1)
+            .header(HttpHeaders.AUTHORIZATION, operations()).exchange();
+        assertThat(internal).hasStatusOk();
+        assertThat(findSkuIn(body(internal).at("/dataBody/contents")) != null).as("정기 점검 원천 목록").isEqualTo(expectedLowStock);
     }
 
     private void setIncomingQuantity(long quantity) {
@@ -427,6 +486,7 @@ class StockReorderSuggestionFlowIntegrationTest {
         jdbc.update("delete from product.stock_reservation_item where reservation_id = ?", RESERVATION_ID);
         jdbc.update("delete from product.stock_reservation where id = ?", RESERVATION_ID);
         jdbc.update("delete from product.sku_reorder_setting where sku_id = ?", SKU_ID);
+        jdbc.update("delete from product.stock_alert_policy where sku_id = ?", SKU_ID);
         stocks.deleteById(SKU_ID);
         skus.deleteById(SKU_ID);
         jdbc.update("delete from product.product_option_value where product_id = ?", PRODUCT_ID);
@@ -435,7 +495,11 @@ class StockReorderSuggestionFlowIntegrationTest {
     }
 
     private static JsonNode findSku(JsonNode list) {
-        for (JsonNode row : list.at("/dataBody/suggestions/contents")) {
+        return findSkuIn(list.at("/dataBody/suggestions/contents"));
+    }
+
+    private static JsonNode findSkuIn(JsonNode contents) {
+        for (JsonNode row : contents) {
             if (row.at("/skuId").asString().equals(String.valueOf(SKU_ID))) {
                 return row;
             }
