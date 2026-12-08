@@ -21,6 +21,13 @@ public class ConversationMetricsReadAdapter implements ConversationMetricsReadPo
     }
 
     @Override
+    public List<AgentResponseSampleQueryResult> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, int limit) {
+        return metricsRepository.findAgentResponseSamples(from, to, asOf, afterReceiptId, Limit.of(limit)).stream()
+            .map(row -> new AgentResponseSampleQueryResult(row.getReceiptId(), row.getReceivedAt(), row.getFirstAgentAt()))
+            .toList();
+    }
+
+    @Override
     public List<RecontactCandidateQueryResult> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
                                                                      long windowSeconds, long afterTerminalId, int limit) {
         return metricsRepository.findRecontactCandidates(from, to, asOf, latestMatureTerminal, windowSeconds, afterTerminalId, Limit.of(limit))

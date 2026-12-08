@@ -431,7 +431,7 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 - 고객 무응답·중도 이탈로 끝났거나 AI 단독 해결 후보의 종료 근거를 확인할 수 없으면 **미확인 종료**로 따로 센다. 열린 채 무응답인 대화는 종료 이벤트가 있을 때 집계한다. 미확인 종료는 관측이 끝나면 자동 해결률 분모에 남고 분자에서는 빠진다. 80~90%는 장기 목표다.
 - 실패율은 모델 호출 단위다. `NOT_SENT`는 전송 전 종료, `PENDING`은 정산 대기, `ABANDONED`는 응답 결과를 확인하지 못한 예약 회수로 따로 센다. 세 상태는 실패율 분자·분모에서 제외한다. 예산 거절, 예약 실패, 모델 호출 없이 돌려준 고정 안내는 원장 결과 분류로 셀 수 없으므로 호출 실패율에 넣지 않는다.
 
-**support 원천.** `support_conversation.id`와 소유자 키, `support_message.conversation_id`·`author_type`·`created_at`, `support_conversation_event.conversation_id`·`kind`·`from_status`·`to_status`·`actor_type`·`occurred_at`를 읽는다. 비회원 관측에는 `support_guest_session.id`·`expires_at`·`revoked_at`를 사용한다. 상태 전이 기록은 상태 저장과 같은 트랜잭션에 추가된다. #470의 실시간 알림은 커밋 뒤 전달되고 #471의 Kafka 알림은 이관 요청만 전달하므로, 전달 건수로 상담 생명주기를 복원하지 않는다. 상담 사실은 support 경계에서 읽고, operations는 상담 DB를 직접 조회하지 않는다.
+**support 원천.** `support_conversation.id`와 소유자 키, `support_message.conversation_id`·`author_type`·`seq`·`created_at`, `support_conversation_event.conversation_id`·`kind`·`from_status`·`to_status`·`actor_type`·`occurred_at`를 읽는다. 비회원 관측에는 `support_guest_session.id`·`expires_at`·`revoked_at`를 사용한다. 상태 전이 기록은 상태 저장과 같은 트랜잭션에 추가된다. #470의 실시간 알림은 커밋 뒤 전달되고 #471의 Kafka 알림은 이관 요청만 전달하므로, 전달 건수로 상담 생명주기를 복원하지 않는다. 상담 사실은 support 경계에서 읽고, operations는 상담 DB를 직접 조회하지 않는다.
 
 **미확정.** 재문의 기간은 설정값이며 `N`의 기본값은 정해지지 않았다. 현재 전이 기록에는 고객의 해결 확인이나 정상 종료와 이탈을 가르는 근거가 없고, 현행 전이에서 AI 상담을 바로 `RESOLVED`로 끝낼 수 없다. 해당 근거의 기록 경로가 생기기 전에는 AI 단독 해결률을 0으로 보고하지 않고 미산출로 표시한다. 종료 사실 자체가 기록되지 않은 이탈을 언제 종료로 처리할지도 미확정이다.
 
@@ -448,6 +448,14 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 성공은 `Cache-Control: no-store`와 공통 응답 봉투를 사용한다. 본문은 UTC `from` · `to` · `asOf`, `receivedCount` · `handoffRequestedCount`, `terminalCount` · `resolvedCount` · `closedCount`, `unconfirmedAiClosureCandidateCount`를 제공한다. `handoffRate`는 이관 수를 접수 수로 나눈 0~1 사이의 비율이며 소수 넷째 자리로 반올림한다. 접수 수가 0이면 `handoffRate`는 `null`이다. `automaticResolutionRate` · `recontactRate` · `unconfirmedClosureCount`는 미산출이므로 명시적으로 `null`이다.
 
 시각 범위 또는 기간 위반은 400 `SUPPORT_123`, 형식 오류와 누락은 각각 400 `SUPPORT_198` · `SUPPORT_199`다. 지원 서비스용 토큰이 없거나 유효하지 않으면 401 `SECURITY_007`, 시각 형식이 유효한 요청을 보낸 허용 목록 밖 서비스면 403 `SECURITY_005`다. 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
+
+### support 첫 상담원 답변 관측 읽기
+
+`ConversationAgentFirstResponseFacade.read(from, to, asOf)`는 접수 코호트의 내부 Java 조회다. 기존 접수 집계와 같이 `asOf` 전 관측된 `CUSTOMER` 중 가장 작은 대화 내 순번을 사용하고, 그 메시지의 저장 시각으로 `[from, to)`에 귀속한다. UTC 입력 범위와 최대 31 × 24시간, 저장 마이크로초의 반열린 경계는 위 조회와 같다. 배치 전체를 하나의 독립 읽기 스냅숏에서 읽는다. 같은 컷오프로 새로 조회하면 나중에 커밋됐더라도 저장 시각이 컷오프 전인 행을 관측할 수 있다.
+
+답변은 같은 대화에서 고객 메시지보다 순번이 크고 `asOf` 전에 저장된 첫 `AGENT` 메시지다. 답변은 접수 기간이 끝난 뒤에도 관측할 수 있다. AI 메시지·이관 요청·수락·종료·전달 이벤트는 답변을 고르는 근거에서 제외한다. 같은 요청 키로 재생하면 기존 메시지 행이 유지되므로 관측을 추가하지 않는다.
+
+`measuredCount`는 접수와 답변의 저장 시각 순서가 일치해 경과를 잴 수 있는 대화 수다. 두 시각이 같으면 측정된 0이며, 답변 시각이 접수보다 이르면 `inconsistentTimestampCount`로 분리한다. 답변이 관측되지 않은 `unansweredCount`는 컷오프 기준의 상태다. `totalResponseMicros`는 측정 가능한 실제 경과의 합계이며, 관측 결과에는 메시지·고객 식별자나 본문을 반환하지 않는다. `observedReplyCount`는 `measuredCount + inconsistentTimestampCount`다. `receivedCount`는 여기에 `unansweredCount`를 더한 값이다. 메시지의 저장 시각은 고객의 답변 수신 확인이나 커밋 시각과 구분한다. 영업시간 보정과 평균의 공개 계약은 후속이다.
 
 ### support 해결 증거 읽기
 

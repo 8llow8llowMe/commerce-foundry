@@ -21,6 +21,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
@@ -29,6 +30,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Group;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Observation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Tokens;
@@ -37,6 +39,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMet
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -85,7 +88,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
-    ConversationAiUsageProcessor.class, ConversationResolutionEvidenceFacade.class})
+    ConversationAiUsageProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @Container
@@ -104,6 +107,7 @@ class ConversationMetricsPostgresPersistenceTest {
 
     @Autowired ConversationMetricsProcessor metrics;
     @Autowired ConversationResolutionEvidenceFacade resolutionEvidence;
+    @Autowired ConversationAgentFirstResponseFacade firstResponse;
     @Autowired ConversationDailyMetricsUseCase dailyMetrics;
     @Autowired ConversationDailyMetricsRepository dailyMetricsRepository;
     @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
@@ -119,6 +123,86 @@ class ConversationMetricsPostgresPersistenceTest {
         jdbc.update("delete from support.support_conversation_event");
         jdbc.update("delete from support.support_message");
         jdbc.update("delete from support.support_conversation");
+    }
+
+    @Test
+    void observesFirstAgentBySequenceAndSeparatesUnansweredFromZeroAndClockSkew() {
+        conversations(1, 2, 3, 4, 5, 6, 7);
+        // 접수 전 상담원 메시지는 답변이 아니다. 이후 두 답변의 저장 시각과 순번도 다를 수 있다.
+        message(1, 1, "AGENT", FROM);
+        message(1, 2, "CUSTOMER", FROM);
+        message(1, 3, "AI", FROM.plusSeconds(1));
+        message(1, 4, "AGENT", TO.plus(7, ChronoUnit.MICROS));
+        message(1, 5, "AGENT", FROM.plusSeconds(2));
+
+        message(2, 1, "CUSTOMER", FROM);
+        message(2, 2, "AI", FROM.plusSeconds(1));
+        handoff(21, 2, FROM.plusSeconds(2));
+        resolve(22, 2, FROM.plusSeconds(3));
+        message(3, 1, "CUSTOMER", FROM);
+        message(3, 2, "AGENT", FROM);
+        message(4, 1, "CUSTOMER", FROM);
+        message(4, 2, "AGENT", FROM.minus(1, ChronoUnit.MICROS));
+        message(4, 3, "AGENT", FROM.plusSeconds(1));
+
+        message(5, 1, "AGENT", FROM); // 고객 접수가 곁들여지지 않은 상담
+        message(6, 1, "CUSTOMER", FROM.minusSeconds(1));
+        message(6, 2, "CUSTOMER", FROM);
+        message(6, 3, "AGENT", FROM.plusSeconds(1));
+        message(7, 1, "CUSTOMER", TO);
+        message(8, 1, "CUSTOMER", FROM); // 대화 행이 없는 메시지
+
+        var observation = firstResponse.read(FROM, TO, AS_OF);
+        assertThat(observation).isEqualTo(new ConversationAgentFirstResponse(2, 1, 1, BigInteger.valueOf(3_600_000_007L)));
+        assertThat(observation.receivedCount()).isEqualTo(metrics.read(FROM, TO, AS_OF).receivedCount());
+        assertThat(observation.observedReplyCount()).isEqualTo(3);
+    }
+
+    @Test
+    void appliesTheCutoffBeforeSelectingTheFirstAgentSequence() {
+        conversations(1, 2);
+        message(1, 1, "CUSTOMER", FROM);
+        message(1, 2, "AGENT", TO);
+        message(1, 3, "AGENT", FROM.plus(1, ChronoUnit.MICROS));
+        message(2, 1, "CUSTOMER", FROM);
+        message(2, 2, "AGENT", TO);
+
+        assertThat(firstResponse.read(FROM, TO, TO))
+            .isEqualTo(new ConversationAgentFirstResponse(1, 1, 0, BigInteger.ONE));
+        assertThat(firstResponse.read(FROM, TO, TO.plusNanos(100)))
+            .isEqualTo(new ConversationAgentFirstResponse(2, 0, 0, BigInteger.valueOf(7_200_000_000L)));
+        assertThat(firstResponse.read(FROM, TO, FROM))
+            .isEqualTo(new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO));
+        assertThat(firstResponse.read(FROM.plusNanos(100), FROM.plusNanos(900), AS_OF))
+            .isEqualTo(new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO));
+    }
+
+    @Test
+    void keepsOneSnapshotAcrossBatchesAndObservesLateCommitsOnTheNextRead() {
+        jdbc.update("""
+            insert into support.support_conversation
+                (id, created_at, updated_at, channel, last_seq, locale, member_id, open_member_id, status, version)
+            select id, ?, ?, 'WEB', 1, 'KO', id, id, 'AI_ACTIVE', 0
+            from generate_series(1, 501) id
+            """, Timestamp.from(FROM), Timestamp.from(FROM));
+        jdbc.update("""
+            insert into support.support_message
+                (id, conversation_id, seq, author_type, author_member_id, client_message_id, status, content, created_at, updated_at)
+            select id * 100 + 1, id, 1, 'CUSTOMER', id, gen_random_uuid()::text, 'COMPLETED', 'fixture', ?, ?
+            from generate_series(1, 501) id
+            """, Timestamp.from(FROM), Timestamp.from(FROM));
+        doAnswer(invocation -> {
+            Object firstBatch = invocation.callRealMethod();
+            try (var writer = Executors.newSingleThreadExecutor()) {
+                writer.submit(() -> message(501, 2, "AGENT", FROM.plusSeconds(1))).get(10, TimeUnit.SECONDS);
+            }
+            return firstBatch;
+        }).doCallRealMethod().when(metricsReadAdapter).findAgentResponseSamples(FROM, TO, AS_OF, 0L, 500);
+
+        assertThat(firstResponse.read(FROM, TO, AS_OF))
+            .isEqualTo(new ConversationAgentFirstResponse(0, 501, 0, BigInteger.ZERO));
+        assertThat(firstResponse.read(FROM, TO, AS_OF))
+            .isEqualTo(new ConversationAgentFirstResponse(1, 500, 0, BigInteger.valueOf(1_000_000L)));
     }
 
     @Test

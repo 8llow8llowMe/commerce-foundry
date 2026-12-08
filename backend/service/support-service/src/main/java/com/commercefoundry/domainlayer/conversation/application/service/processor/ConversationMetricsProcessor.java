@@ -31,6 +31,13 @@ public class ConversationMetricsProcessor {
     }
 
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public List<AgentResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, int limit) {
+        return metricsPort.findAgentResponseSamples(from, to, asOf, afterReceiptId, limit).stream()
+            .map(row -> new AgentResponseSample(row.receiptId(), row.receivedAt(), row.firstAgentAt()))
+            .toList();
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public List<RecontactCandidate> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
                                                            long windowSeconds, long afterTerminalId, int limit) {
         return metricsPort.findRecontactCandidates(from, to, asOf, latestMatureTerminal, windowSeconds, afterTerminalId, limit).stream()
@@ -41,6 +48,9 @@ public class ConversationMetricsProcessor {
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public ConversationResolutionEvidence readResolutionEvidence(Instant from, Instant to, Instant asOf) {
         return metricsPort.countResolutionEvidence(from, to, asOf);
+    }
+
+    public record AgentResponseSample(long receiptId, Instant receivedAt, Instant firstAgentAt) {
     }
 
     public record RecontactCandidate(long terminalId, Long guestSessionId, Instant terminalAt, boolean recontacted) {
