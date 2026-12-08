@@ -67,7 +67,7 @@ public class AiUsageMonthRepositoryAdapter implements AiUsageMonthRepositoryPort
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void openForDailyReservation(String period, long limitMicros, Instant now) {
+    public void openInReservation(String period, long limitMicros, Instant now) {
         aiUsageMonthRepository.openIfAbsent(snowflakeIdGenerator.generateId(), period, limitMicros, AiCost.CURRENCY, now);
     }
 

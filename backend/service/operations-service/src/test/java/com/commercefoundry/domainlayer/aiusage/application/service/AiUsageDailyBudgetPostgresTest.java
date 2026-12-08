@@ -10,11 +10,16 @@ import com.commercefoundry.domainlayer.aiusage.application.exception.AiBudgetExc
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiDailyBudgetExceededException;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageOperationConflictException;
+import com.commercefoundry.domainlayer.aiusage.application.info.AiUsageOperationReservation;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageInternalUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMaintenanceUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageMeterUseCase;
+import com.commercefoundry.domainlayer.aiusage.application.port.in.AiUsageReservationOperationUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiBudgetProcessor;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMeterProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
+import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageOperationDecision;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCall;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -45,6 +50,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -94,6 +101,12 @@ class AiUsageDailyBudgetPostgresTest {
     private AiUsageMeterUseCase meter;
 
     @Autowired
+    private AiUsageReservationOperationUseCase keyedMeter;
+
+    @Autowired
+    private AiUsageMeterProcessor meterProcessor;
+
+    @Autowired
     private AiBudgetProcessor budget;
 
     @Autowired
@@ -106,10 +119,14 @@ class AiUsageDailyBudgetPostgresTest {
     private JdbcTemplate jdbc;
 
     @Autowired
+    private PlatformTransactionManager transactions;
+
+    @Autowired
     private TestClock clock;
 
     @BeforeEach
     void setUp() {
+        jdbc.update("delete from operations.ai_usage_reservation_operation");
         jdbc.update("delete from operations.ai_usage_call");
         jdbc.update("delete from operations.ai_usage_day");
         jdbc.update("delete from operations.ai_usage_month");
@@ -267,6 +284,186 @@ class AiUsageDailyBudgetPostgresTest {
             assertThat(month("2026-11")).isEqualTo(new Totals(charge, charge));
             assertThat(count("ai_usage_day")).isOne();
         }
+    }
+
+    @Test
+    void sameOperationAllowsOnlyOneDispatchEvenAcrossMonthAndDay() throws Exception {
+        var input = command(FAQ);
+        var results = concurrently(() -> keyedMeter.reserveOperation(input, "faq:job-1"));
+        var first = results.stream().filter(AiUsageOperationReservation::permitsDispatch).findFirst().orElseThrow();
+
+        assertThat(results).filteredOn(AiUsageOperationReservation::permitsDispatch).containsExactly(first);
+        assertThat(results).filteredOn(AiUsageOperationReservation::replay).hasSize(5)
+            .allSatisfy(replay -> {
+                assertThat(replay.reservation()).isEqualTo(first.reservation());
+                assertThat(replay.dailyBudgetDate()).isEqualTo(NOVEMBER_30);
+            });
+        assertThat(first.reservation().period()).isEqualTo("2026-11");
+        assertThat(first.reservation().estimateCostMicros()).isEqualTo(ESTIMATE);
+        assertThat(count("ai_usage_call")).isOne();
+        assertThat(count("ai_usage_reservation_operation")).isOne();
+        assertThat(month("2026-11")).isEqualTo(new Totals(ESTIMATE, 0));
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(ESTIMATE, 0));
+
+        clock.set("2026-12-01T00:00:00Z");
+        var nextMonth = keyedMeter.reserveOperation(input, "faq:job-1");
+        assertThat(nextMonth.replay()).isTrue();
+        assertThat(nextMonth.permitsDispatch()).isFalse();
+        assertThat(nextMonth.reservation()).isEqualTo(first.reservation());
+        assertThat(nextMonth.dailyBudgetDate()).isEqualTo(NOVEMBER_30);
+        assertThat(count("ai_usage_month")).isOne();
+        assertThat(count("ai_usage_day")).isOne();
+    }
+
+    @Test
+    void changedInputConflictsButSameKeyInAnotherOwnerIsIndependent() {
+        var first = meterProcessor.reserveOperation(command(MONTHLY_ONLY), "synthetic-one", "logical:operation");
+        // Same estimated cost despite a different input/output split.
+        var changed = new AiUsageReserveCommand(MONTHLY_ONLY, null, null, "test-small", 999, 2_010, 0, false);
+        assertThatThrownBy(() -> meterProcessor.reserveOperation(changed, "synthetic-one", "logical:operation"))
+            .isInstanceOf(AiUsageOperationConflictException.class);
+        var second = meterProcessor.reserveOperation(command(MONTHLY_ONLY), "synthetic-two", "logical:operation");
+
+        assertThat(first.permitsDispatch()).isTrue();
+        assertThat(second.permitsDispatch()).isTrue();
+        assertThat(second.reservation().callId()).isNotEqualTo(first.reservation().callId());
+        assertThat(second.dailyBudgetDate()).isNull();
+        assertThat(count("ai_usage_call")).isEqualTo(2);
+        assertThat(count("ai_usage_reservation_operation")).isEqualTo(2);
+        assertThat(count("ai_usage_day")).isZero();
+        assertThat(month("2026-11")).isEqualTo(new Totals(2 * ESTIMATE, 0));
+        assertThat(meterProcessor.settle(notSent(first.reservation().callId()), "synthetic-two").applied()).isFalse();
+        assertThat(meterProcessor.settle(notSent(first.reservation().callId()), "synthetic-one").applied()).isTrue();
+        assertThat(month("2026-11")).isEqualTo(new Totals(ESTIMATE, 0));
+    }
+
+    @Test
+    void malformedInputCannotReplayAValidReceipt() {
+        var valid = new AiUsageReserveCommand(FAQ, null, "?", "test-small", 1_000, 2_000, 0, false);
+        var invalid = new AiUsageReserveCommand(FAQ, null, "\uD800", "test-small", 1_000, 2_000, 0, false);
+
+        assertThat(keyedMeter.reserveOperation(valid, "faq:fingerprint").permitsDispatch()).isTrue();
+        assertThatThrownBy(() -> keyedMeter.reserveOperation(invalid, "faq:fingerprint"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(count("ai_usage_call")).isOne();
+        assertThat(count("ai_usage_reservation_operation")).isOne();
+    }
+
+    @Test
+    void approvalIsDurableEvenWhenCallingTransactionRollsBack() {
+        var input = command(FAQ);
+        var first = new TransactionTemplate(transactions).execute(outer -> {
+            var result = keyedMeter.reserveOperation(input, "faq:outer-transaction");
+            outer.setRollbackOnly();
+            return result;
+        });
+
+        assertThat(first.permitsDispatch()).isTrue();
+        var replay = keyedMeter.reserveOperation(input, "faq:outer-transaction");
+        assertThat(replay.replay()).isTrue();
+        assertThat(replay.reservation()).isEqualTo(first.reservation());
+        assertThat(month("2026-11")).isEqualTo(new Totals(ESTIMATE, 0));
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(ESTIMATE, 0));
+    }
+
+    @Test
+    void simultaneousZeroLimitReplaysOneDecisionAndLeavesNoLedgerRows() throws Exception {
+        var free = new AiUsageReserveCommand(ZERO, null, null, "test-free", 1, 2, 0, false);
+        var decisions = concurrently(() -> keyedMeter.reserveOperation(free, "zero:job-1"));
+
+        assertThat(decisions).allSatisfy(result -> {
+            assertThat(result.decision()).isEqualTo(AiUsageOperationDecision.DAY_LIMIT);
+            assertThat(result.reservation()).isNull();
+            assertThat(result.permitsDispatch()).isFalse();
+        });
+        assertThat(decisions).filteredOn(result -> !result.replay()).hasSize(1);
+        assertLedgerEmpty();
+        assertThat(count("ai_usage_reservation_operation")).isOne();
+    }
+
+    @Test
+    void dailyDenialRollsBackExistingMonthChangesAndRemainsAfterCapacityReturns() {
+        long previous = meter.reserve(command(SUMMARY)).callId();
+        var monthBefore = jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'");
+        clock.set("2026-11-30T14:59:59.500Z");
+        var denial = keyedMeter.reserveOperation(command(SUMMARY), "summary:job-1");
+
+        assertThat(denial.decision()).isEqualTo(AiUsageOperationDecision.DAY_LIMIT);
+        assertThat(denial.replay()).isFalse();
+        assertThat(jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'")).isEqualTo(monthBefore);
+        assertThat(count("ai_usage_call")).isOne();
+        assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(new Totals(ESTIMATE, 0));
+
+        assertThat(meter.settle(notSent(previous)).applied()).isTrue();
+        clock.set("2026-11-30T15:00:00Z");
+        var replay = keyedMeter.reserveOperation(command(SUMMARY), "summary:job-1");
+        assertThat(replay.replay()).isTrue();
+        assertThat(replay.decision()).isEqualTo(AiUsageOperationDecision.DAY_LIMIT);
+        assertThat(replay.permitsDispatch()).isFalse();
+        assertThat(keyedMeter.reserveOperation(command(SUMMARY), "summary:job-2").permitsDispatch()).isTrue();
+        assertThat(day(DECEMBER_1, SUMMARY)).isEqualTo(new Totals(ESTIMATE, 0));
+    }
+
+    @Test
+    void monthlyDenialTakesPriorityAndReplaysWithoutUpdatingMonthlyCounters() {
+        for (int index = 0; index < 4; index++) {
+            meter.reserve(command(MONTHLY_ONLY));
+        }
+        long last = meter.reserve(command(SUMMARY)).callId();
+        var denial = keyedMeter.reserveOperation(command(SUMMARY), "summary:month-limit");
+        assertThat(denial.decision()).isEqualTo(AiUsageOperationDecision.MONTH_LIMIT);
+        assertThat(denial.replay()).isFalse();
+        assertThat(jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'").get("exceeded_at")).isNotNull();
+        assertThat(meter.settle(notSent(last)).applied()).isTrue();
+        var monthBefore = jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'");
+
+        var replay = keyedMeter.reserveOperation(command(SUMMARY), "summary:month-limit");
+        assertThat(replay.replay()).isTrue();
+        assertThat(replay.decision()).isEqualTo(AiUsageOperationDecision.MONTH_LIMIT);
+        assertThat(replay.permitsDispatch()).isFalse();
+        assertThat(jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'")).isEqualTo(monthBefore);
+        assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(new Totals(0, 0));
+    }
+
+    @Test
+    void failureToCompleteDecisionRollsBackClaimAndReservation() {
+        jdbc.execute("alter table operations.ai_usage_reservation_operation add constraint synthetic_decision_failure check (decision is null)");
+        try {
+            assertThatThrownBy(() -> keyedMeter.reserveOperation(command(FAQ), "faq:retryable-save"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+            assertLedgerEmpty();
+            assertThat(count("ai_usage_reservation_operation")).isZero();
+        } finally {
+            jdbc.execute("alter table operations.ai_usage_reservation_operation drop constraint synthetic_decision_failure");
+        }
+        assertThat(keyedMeter.reserveOperation(command(FAQ), "faq:retryable-save").permitsDispatch()).isTrue();
+    }
+
+    @Test
+    void replayAfterSweepAndCallRetentionNeverNewlyReservesOrSettles() {
+        var input = command(FAQ);
+        var first = keyedMeter.reserveOperation(input, "faq:response-lost");
+        long call = first.reservation().callId();
+
+        clock.set("2026-12-02T01:00:00Z");
+        assertThat(maintenance.abandonStale()).isOne();
+        assertThat(status(call)).isEqualTo("ABANDONED");
+        var recovered = keyedMeter.reserveOperation(input, "faq:response-lost");
+        assertThat(recovered.replay()).isTrue();
+        assertThat(recovered.permitsDispatch()).isFalse();
+        assertThat(recovered.reservation()).isEqualTo(first.reservation());
+        assertThat(recovered.dailyBudgetDate()).isEqualTo(NOVEMBER_30);
+        assertThat(meter.settle(completed(call)).applied()).isFalse();
+
+        clock.set("2028-01-10T00:00:00Z");
+        assertThat(maintenance.deleteExpired()).isOne();
+        assertThat(keyedMeter.reserveOperation(input, "faq:response-lost")).isEqualTo(recovered);
+        assertThat(count("ai_usage_call")).isZero();
+        assertThat(count("ai_usage_reservation_operation")).isOne();
+        assertThat(count("ai_usage_month")).isOne();
+        assertThat(count("ai_usage_day")).isOne();
+        assertThat(month("2026-11")).isEqualTo(new Totals(ESTIMATE, ESTIMATE));
+        assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(ESTIMATE, ESTIMATE));
     }
 
     private void assertLedgerEmpty() {
