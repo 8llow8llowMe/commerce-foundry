@@ -1,0 +1,302 @@
+// @vitest-environment jsdom
+
+import { act, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AssistantQuestionResult } from './AssistantQuestionResult';
+
+const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
+vi.mock('next/link', () => ({ default: (props: ComponentProps<'a'>) => <a {...props} /> }));
+
+const ID = '9223372036854775807';
+const OTHER_ID = '9250000000000001';
+const API = '/api/v1/admin/assistant/questions/';
+const INSTANT = '2026-11-23T00:05:00.123456Z';
+const DATE = '2026-11-21';
+const status = (code: string) => ({
+  code,
+  name: '응답의 설명 원문',
+  description: '내부 설명 원문',
+});
+
+function result(
+  source: unknown = null,
+  code = 'SUCCEEDED',
+  retryScheduledAt: string | null = null,
+) {
+  return { questionId: ID, status: status(code), retryScheduledAt, source };
+}
+
+function source(evidence: unknown, code = 'SUCCEEDED', retryScheduledAt: string | null = null) {
+  return {
+    jobId: '9250000000000002',
+    periodType: status('WEEKLY'),
+    startDate: '2026-11-16',
+    endDate: '2026-11-22',
+    zone: 'Asia/Seoul',
+    currency: 'USD',
+    status: status(code),
+    retryScheduledAt,
+    evidence,
+  };
+}
+
+const dollars = (amount: number) => ({ currency: 'USD', amount });
+function evidence(code = 'PARTIAL') {
+  return {
+    status: status(code),
+    reportId: '9250000000000003',
+    generatedAt: INSTANT,
+    dailyNetSales: [
+      { date: '2026-11-19', netSales: dollars(125) },
+      { date: DATE, netSales: dollars(0) },
+    ],
+    periodNetSales: null,
+  };
+}
+
+function availableZero() {
+  return {
+    ...source({
+      ...evidence('AVAILABLE'),
+      dailyNetSales: [{ date: DATE, netSales: dollars(0) }],
+      periodNetSales: dollars(0),
+    }),
+    periodType: status('DAILY'),
+    startDate: DATE,
+    endDate: DATE,
+  };
+}
+
+const ok = (dataBody: unknown) => Response.json({ dataHeader: { success: true }, dataBody });
+const fail = (status: number, resultCode: string) =>
+  Response.json(
+    { dataHeader: { success: false, resultCode, resultMessage: '내부 오류 원문' }, dataBody: null },
+    { status },
+  );
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe('운영 비서 질문 결과', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  let node: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    replace.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    node = document.createElement('div');
+    document.body.append(node);
+    root = createRoot(node);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.unstubAllGlobals();
+  });
+
+  const render = (questionId = ID) =>
+    act(async () => root.render(<AssistantQuestionResult questionId={questionId} />));
+  const reload = () => act(async () => node.querySelector('button')?.click());
+
+  it('정규 문자열 ID로 보낸 단건 GET의 확정된 0 합계와 일별 0을 표시한다', async () => {
+    fetchMock.mockResolvedValueOnce(ok(result(availableZero())));
+    await render();
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      API + ID,
+      expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' }),
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method ?? 'GET').toBe('GET');
+    expect(node.textContent).toContain('기간 순매출$0.00');
+    expect(node.querySelector('tbody')?.textContent).toBe(DATE + '$0.00');
+    expect(node.textContent).not.toContain('응답의 설명 원문');
+  });
+
+  it('부분 근거에서 확인된 날짜, 실제 0 및 센트를 유지하고 기간 합계를 확인 불가로 표시한다', async () => {
+    fetchMock.mockResolvedValueOnce(ok(result(source(evidence()))));
+    await render();
+
+    expect(node.textContent).toContain('2026-11-16 ~ 2026-11-22 (Asia/Seoul)');
+    expect(node.textContent).toContain('기간 순매출확인 불가');
+    expect(node.textContent).toContain('근거가 확인된 날짜만 표시합니다.');
+    expect([...node.querySelectorAll('tbody tr')].map((row) => row.textContent)).toEqual([
+      '2026-11-19$1.25',
+      DATE + '$0.00',
+    ]);
+  });
+
+  it.each([
+    [result(null, 'QUEUED'), '질문 상태대기'],
+    [result(null, 'RUNNING'), '질문 상태실행 중'],
+    [result(null, 'FAILED'), '질문 상태실패'],
+    [result(null, 'CANCELLED'), '질문 상태취소'],
+    [result(null, 'LEASE_EXPIRED'), '질문 상태실행 시간 만료'],
+    [result(), '질문의 매출 리포트 원천을 확인할 수 없습니다.'],
+    [result(source(null, 'UNAVAILABLE')), '원천 상태확인 불가'],
+    [
+      result(
+        source({
+          ...evidence('UNVERIFIED'),
+          reportId: null,
+          generatedAt: null,
+          dailyNetSales: [],
+        }),
+      ),
+      '표시할 수 있는 저장 근거를 확인하지 못했습니다.',
+    ],
+  ])('확인된 금액이 없는 상태를 표시한다 (%#)', async (data, expected) => {
+    fetchMock.mockResolvedValueOnce(ok(data));
+    await render();
+
+    expect(node.textContent).toContain(expected);
+    expect(node.textContent).not.toContain('기간 순매출');
+    expect(node.querySelector('table')).toBeNull();
+  });
+
+  it('질문과 매출 원천의 재시도 시각을 해당 단계에 표시한다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok(result(null, 'RETRY_WAITING', INSTANT)))
+      .mockResolvedValueOnce(ok(result(source(null, 'RETRY_WAITING', INSTANT))));
+    await render();
+
+    expect(node.textContent).toContain('질문 상태재시도 대기');
+    expect(node.querySelector('section')).toBeNull();
+    expect(node.querySelector('time')?.getAttribute('datetime')).toBe(INSTANT);
+    await reload();
+
+    expect(node.textContent).toContain('질문 상태완료');
+    const sourceSection = node.querySelector('section');
+    expect(sourceSection?.textContent).toContain('원천 상태재시도 대기');
+    expect(sourceSection?.querySelector('time')?.getAttribute('datetime')).toBe(INSTANT);
+    expect(sourceSection?.querySelector('table')).toBeNull();
+  });
+
+  it.each([
+    { ...result(availableZero()), questionId: OTHER_ID },
+    result({ ...availableZero(), currency: 'KRW' }),
+    result(source({ ...evidence(), periodNetSales: dollars(0) })),
+    result(source({ ...evidence('AVAILABLE'), periodNetSales: dollars(125) })),
+    result(
+      source({
+        ...evidence(),
+        dailyNetSales: [{ date: DATE, netSales: dollars(Number.MAX_SAFE_INTEGER + 1) }],
+      }),
+    ),
+    result(
+      source({
+        ...evidence(),
+        dailyNetSales: [evidence().dailyNetSales[0], evidence().dailyNetSales[0]],
+      }),
+    ),
+    result(source(evidence(), 'RUNNING')),
+  ])('응답 계약이 어긋나면 금액을 노출하지 않고 재조회할 수 있다 (%#)', async (data) => {
+    fetchMock.mockResolvedValueOnce(ok(data));
+    await render();
+    expect(node.querySelector('[role="alert"]')?.textContent).toContain('다시 조회해 주세요.');
+    expect(node.querySelector('table')).toBeNull();
+    expect(node.querySelector('button')?.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('성공 뒤 재조회 중 이전 근거를 지우고 서버 권한 철회 시 계속 숨긴다', async () => {
+    const response = deferredResponse();
+    fetchMock
+      .mockResolvedValueOnce(ok(result(availableZero())))
+      .mockReturnValueOnce(response.promise);
+    await render();
+    expect(node.querySelector('table')).not.toBeNull();
+    node.querySelector('button')?.focus();
+
+    await reload();
+    expect(node.querySelector('table')).toBeNull();
+    expect(node.textContent).toContain('불러오는 중');
+    expect(node.querySelector('button')?.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(node.querySelector('button'));
+    await reload();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(async () => response.resolve(fail(403, 'SECURITY_005')));
+
+    expect(node.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
+    expect(node.textContent).not.toContain('내부 오류 원문');
+    expect(node.querySelector('table')).toBeNull();
+    expect(replace).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + ID, API + ID]);
+  });
+
+  it('404와 503을 구분하고 수동으로 같은 질문을 다시 조회한다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(fail(404, 'OPERATIONS_ASSISTANT_001'))
+      .mockResolvedValueOnce(fail(503, 'OPERATIONS_ASSISTANT_501'))
+      .mockResolvedValueOnce(ok(result(availableZero())));
+    await render();
+    expect(node.querySelector('[role="status"]')?.textContent).toBe(
+      '질문 결과를 찾을 수 없습니다.',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await reload();
+    expect(node.querySelector('[role="alert"]')?.textContent).toContain('불러오지 못했습니다.');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await reload();
+    expect(node.textContent).toContain('기간 순매출$0.00');
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + ID, API + ID, API + ID]);
+  });
+
+  it('세션 만료는 로그인 안내를 사용한다', async () => {
+    fetchMock.mockResolvedValueOnce(fail(401, 'SECURITY_001'));
+    await render();
+    expect(node.textContent).toContain('로그인이 만료되었습니다.');
+    expect(replace).toHaveBeenCalledOnce();
+    expect(node.querySelector('table')).toBeNull();
+  });
+
+  it('탭에서 나갈 때 이전 요청을 취소하고 복귀 후 새 세션의 조회 결과만 표시한다', async () => {
+    const previous = deferredResponse();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const changeVisibility = (state: DocumentVisibilityState) =>
+      act(async () => {
+        visibility.mockReturnValue(state);
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    try {
+      fetchMock
+        .mockReturnValueOnce(previous.promise)
+        .mockResolvedValueOnce(fail(404, 'OPERATIONS_ASSISTANT_001'));
+      await render();
+      await changeVisibility('hidden');
+      expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await changeVisibility('visible');
+      await act(async () => previous.resolve(ok(result(availableZero()))));
+
+      expect(node.textContent).toContain('질문 결과를 찾을 수 없습니다.');
+      expect(node.querySelector('table')).toBeNull();
+      expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + ID, API + ID]);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('이전 질문의 지연 응답이 현재 질문 화면으로 들어오지 않는다', async () => {
+    const first = deferredResponse();
+    fetchMock
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(ok({ ...result(null, 'QUEUED'), questionId: OTHER_ID }));
+    await render();
+    await render(OTHER_ID);
+    await act(async () => first.resolve(ok(result(availableZero()))));
+
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(node.textContent).toContain('질문 상태대기');
+    expect(node.querySelector('table')).toBeNull();
+  });
+});
