@@ -66,8 +66,8 @@ export type TourProgressStore = {
   request: (tourId: string) => void;
   /** 요청만 지운다(시작하지 못했거나 화면을 옮겼다). 저장소는 건드리지 않는다 */
   clearRequest: () => void;
-  /** 모든 투어를 처음처럼 — 들어가는 화면마다 다시 뜬다 */
-  reset: () => void;
+  /** 현재 FE가 지원하는 안내를 다시 켠다. */
+  reset: (tourIds: readonly string[]) => void;
 };
 
 type Scheduler = (run: () => void, ms: number) => () => void;
@@ -221,13 +221,10 @@ export function createTourProgressStore(
     return { mode: 'ready', tours };
   };
 
-  /** 서버에 보낼 안내(키 · 버전). 서버가 모르는 투어 · 버전이거나 서버 API 가 없으면 null — 이 브라우저 기록만 남긴다 */
+  /** 조회로 서버의 정확한 키·버전을 확인했을 때만 쓰거나 해당 기록을 초기화한다. */
   const writableGuide = (tourId: string) => {
-    const guide = guideOf(tourId);
-    const { server } = current();
-    if (!guide || server.mode === 'local') return null;
-    if (server.mode === 'ready' && !serverTourOf(tourId, server)) return null;
-    return guide;
+    const recorded = serverTourOf(tourId, current().server);
+    return recorded ? { key: recorded.key, version: recorded.tour.version } : null;
   };
 
   const untrack = (key: string) => {
@@ -406,15 +403,18 @@ export function createTourProgressStore(
       const now = current();
       if (now.requested !== null) set({ ...now, requested: null }, false);
     },
-    reset: () => {
+    reset: (tourIds) => {
       const now = current();
       let { server } = now;
-      if (server.mode === 'ready') {
-        // 일괄 API 가 없어 투어마다 재실행을 보낸다. 재실행은 멱등이라 실패한 것만 다시 보내도 된다
-        for (const [key, tour] of server.tours) {
-          enqueue(key, { guideVersion: tour.version, status: 'NOT_STARTED', currentStep: null });
-          server = withTour(server, key, 'NOT_STARTED');
-        }
+      for (const tourId of tourIds) {
+        const guide = writableGuide(tourId);
+        if (!guide) continue;
+        enqueue(guide.key, {
+          guideVersion: guide.version,
+          status: 'NOT_STARTED',
+          currentStep: null,
+        });
+        server = withTour(server, guide.key, 'NOT_STARTED');
       }
       set({ ...now, seen: new Set(), requested: null, server }, true);
     },
@@ -435,11 +435,11 @@ export const serverTourState = (): TourState => EMPTY;
  * 요청은 투어가 끝날 때(`finish`) 지운다 — 도는 동안 고른 투어가 바뀌어 스스로 닫히지 않게.
  * 이 화면에 없는 투어 요청은 무시한다.
  */
-export function nextTour<T extends { id: string }>(
+export function nextTour<T extends { id: string; manualOnly?: boolean }>(
   tours: readonly T[],
   state: TourState,
 ): T | null {
   const requested = tours.find((tour) => tour.id === state.requested);
   if (requested) return requested;
-  return tours.find((tour) => isTourDone(tour.id, state) === false) ?? null;
+  return tours.find((tour) => !tour.manualOnly && isTourDone(tour.id, state) === false) ?? null;
 }
