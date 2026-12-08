@@ -14,8 +14,8 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageFetchValidator.RawResponse;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageFetchValidator.ValidatedImage;
-import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageStageProcessor.ObjectVersion;
-import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageStageProcessor.OwnedStorage;
+import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24ManagedImageStoragePort;
+import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24ManagedImageStoragePort.ObjectVersion;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageStageProcessor.Reason;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageStageProcessor.Rejected;
 import java.io.ByteArrayInputStream;
@@ -128,7 +128,7 @@ class Cafe24ManagedImageStageProcessorTest {
 
     @Test
     void existingObjectWithDifferentBytesIsRejectedWithoutAWrite() {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
         when(storage.head(PNG_KEY)).thenReturn(Optional.of(PNG_VERSION));
         when(storage.read(PNG_KEY, bytes(PNG_HEX).length, ETAG)).thenReturn(bytes("89504e470d0a1a0a02"));
 
@@ -139,7 +139,7 @@ class Cafe24ManagedImageStageProcessorTest {
 
     @Test
     void missingObjectAfterPutDoesNotProduceAManagedUrl() {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
         when(storage.head(PNG_KEY)).thenReturn(Optional.empty());
 
         rejected(() -> processor(storage).stage(image(PNG_HEX, "missing")), Reason.STORAGE_UNCONFIRMED);
@@ -150,7 +150,7 @@ class Cafe24ManagedImageStageProcessorTest {
 
     @Test
     void mismatchedStoredMimeFailsBeforeReading() {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
         when(storage.head(PNG_KEY)).thenReturn(Optional.of(new ObjectVersion(PNG_VERSION.contentLength(), "text/plain", ETAG)));
 
         rejected(() -> processor(storage).stage(image(PNG_HEX, "mime")), Reason.CONTENT_MISMATCH);
@@ -162,7 +162,7 @@ class Cafe24ManagedImageStageProcessorTest {
     @NullSource
     @ValueSource(strings = {"", "*", "W/\"weak\"", "\"first\", \"second\"", "\"invalid space\""})
     void refusesAnEtagThatDoesNotSelectASingleVersion(String eTag) {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
         when(storage.head(PNG_KEY)).thenReturn(Optional.of(new ObjectVersion(PNG_VERSION.contentLength(), PNG_TYPE, eTag)));
 
         rejected(() -> processor(storage).stage(image(PNG_HEX, "etag")), Reason.STORAGE_UNCONFIRMED);
@@ -173,7 +173,7 @@ class Cafe24ManagedImageStageProcessorTest {
 
     @Test
     void versionChangedAfterReadingDoesNotProduceAManagedUrl() {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
         var changed = new ObjectVersion(PNG_VERSION.contentLength(), PNG_TYPE, "\"new-version\"");
         when(storage.head(PNG_KEY)).thenReturn(Optional.of(PNG_VERSION)).thenReturn(Optional.of(changed));
         when(storage.read(PNG_KEY, bytes(PNG_HEX).length, ETAG)).thenReturn(bytes(PNG_HEX));
@@ -206,7 +206,7 @@ class Cafe24ManagedImageStageProcessorTest {
 
     @Test
     void failedHeadDoesNotAllowCreation() {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
         when(storage.head(PNG_KEY)).thenThrow(new IllegalStateException("synthetic storage authorization detail"));
 
         rejected(() -> processor(storage).stage(image(PNG_HEX, "denied")), Reason.STORAGE_UNCONFIRMED);
@@ -220,7 +220,7 @@ class Cafe24ManagedImageStageProcessorTest {
         "https://media.test/%73tore", "https://media.test/../store", "https://media.test:65536/store",
         "https://media.test:0/store", "https://media.test:/store"})
     void rejectsAnIncompatibleTargetMediaBase(String base) {
-        var storage = mock(OwnedStorage.class);
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
 
         assertThatIllegalArgumentException().isThrownBy(() -> new Cafe24ManagedImageStageProcessor(storage, URI.create(base)))
             .withMessage("D5 미디어 기준 주소는 정규 HTTPS 주소여야 합니다.");
@@ -236,7 +236,7 @@ class Cafe24ManagedImageStageProcessorTest {
         });
     }
 
-    private static Cafe24ManagedImageStageProcessor processor(OwnedStorage storage) {
+    private static Cafe24ManagedImageStageProcessor processor(Cafe24ManagedImageStoragePort storage) {
         return new Cafe24ManagedImageStageProcessor(storage, MEDIA_BASE);
     }
 
@@ -253,7 +253,7 @@ class Cafe24ManagedImageStageProcessorTest {
         return HexFormat.of().parseHex(hex);
     }
 
-    private static class MemoryStorage implements OwnedStorage {
+    private static class MemoryStorage implements Cafe24ManagedImageStoragePort {
 
         final ConcurrentHashMap<String, Entry> rows = new ConcurrentHashMap<>();
         final AtomicInteger attempts = new AtomicInteger();
