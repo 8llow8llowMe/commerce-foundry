@@ -164,6 +164,62 @@ class CancellationRefundRecoveryPostgresTest {
     }
 
     @Test
+    void orderChangeBeforeConfirmedRefundIsAppliedKeepsRefundAndBlocksFurtherRecovery() throws Exception {
+        Claim source = seed();
+        Order before = orders.findById(source.orderId()).orElseThrow();
+        var originalHistory = jdbc.queryForList("select * from orders.order_status_history where order_id = ? order by id", before.id());
+        entered = new CountDownLatch(1);
+        release = new CountDownLatch(1);
+
+        Future<Claim> work = THREADS.submit(() -> pipeline.progress(source));
+        Claim result;
+        try {
+            await(entered);
+            assertThat(SUCCEEDED).containsOnlyKeys(Long.toString(source.id()));
+            assertThat(read(source)).isEqualTo(source);
+            // 독립 커밋으로 이전 데이터의 불일치를 재현한다. 정상 주문 상태 전이로는 허용되지 않는다.
+            tx().executeWithoutResult(status ->
+                assertThat(jdbc.update("update orders.orders set status = 'PREPARING', version = version + 1 where id = ?", before.id())).isEqualTo(1));
+        } finally {
+            release.countDown();
+            result = work.get(15, TimeUnit.SECONDS);
+        }
+
+        Claim recorded = read(source);
+        assertThat(recorded).isEqualTo(result);
+        assertThat(recorded.version()).isGreaterThan(source.version());
+        assertThat(recorded.status()).isEqualTo(Claim.Status.RESTORATION_FAILED);
+        assertThat(recorded.failureCode()).isEqualTo(Claim.ORDER_STATUS_UNEXPECTED);
+        assertThat(recorded.hasRecordedRefund()).isTrue();
+        assertThat(recorded.paymentId()).isEqualTo(source.paymentId());
+        assertThat(recorded.expectedRefund()).isEqualTo(source.expectedRefund());
+        assertThat(recorded.nextAttemptAt()).isNull();
+        assertThat(claims.existsFulfillmentHoldingCancellation(before.id())).isTrue();
+
+        assertThat(pipeline.progress(recorded)).isEqualTo(recorded);
+        assertThatThrownBy(() -> recovery.prepareRetry(recorded.id(), source.version()))
+            .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED));
+        assertThatThrownBy(() -> recovery.prepareRetry(recorded.id(), recorded.version()))
+            .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_RETRY_NOT_ALLOWED));
+        String reason = "합성 환불·주문 불일치 확인";
+        assertThatThrownBy(() -> recovery.prepareRefundConfirmation(recorded.id(), recorded.version(), reason, 9))
+            .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED));
+        assertThatThrownBy(() -> recovery.complete(recorded.id(), recorded.version(), reason, 9))
+            .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED));
+
+        assertThat(read(source)).isEqualTo(recorded);
+        Order after = orders.findById(before.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(OrderStatus.PREPARING);
+        assertThat(after.version()).isEqualTo(before.version() + 1);
+        assertThat(jdbc.queryForList("select * from orders.order_status_history where order_id = ? order by id", before.id()))
+            .isEqualTo(originalHistory);
+        assertThat(jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, recorded.id())).isZero();
+        assertThat(REQUESTS).containsExactly(SUCCEEDED.get(Long.toString(source.id())));
+        assertThat(EXTERNAL_RECORDED).isEmpty();
+        assertThat(RESTORES).hasValue(0);
+    }
+
+    @Test
     void failureThenSuccessKeepsSuccessAndOldFailureCannotChangeNewPhase() throws Exception {
         Claim source = seed(); entered = new CountDownLatch(1); release = new CountDownLatch(1);
         Future<Claim> work = THREADS.submit(() -> pipeline.progress(source));
