@@ -107,3 +107,6 @@
   텍스트 입력과 오류, 요청 중복 방지, 충돌·저장 결과 미확인 뒤 복구를 검증한다.
 - `node --test browser-tests/grid-draft-renderer-contract.test.mjs`의 관리자 Chromium 검증에서 실제 키로 추가
   및 취소, 손잡이 이동 및 취소, 문구 편집과 저장·재조회를 확인한다. 실행 환경은 테스트 파일 상단을 참고한다.
+
+페이지 전용 이미지·영상의 편집과 게시 전이는
+[관리형 미디어 계약 제안](page-builder-managed-media-contract.md#참조와-편집저장)에서 검토한다.

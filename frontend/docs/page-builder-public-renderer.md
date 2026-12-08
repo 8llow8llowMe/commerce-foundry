@@ -17,3 +17,6 @@
 서버 런타임에서 `STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED=true`인 경우에만 경로를 연다.
 기본값과 나머지 값에서는 게시 API를 호출하기 전에 404를 반환한다. 공개 목록·메뉴·사이트맵 연결 및
 운영 활성화는 후속 범위다.
+
+페이지 전용 미디어의 게시·회수와 레거시 호환은
+[관리형 미디어 계약 제안](page-builder-managed-media-contract.md#게시교체회수의-공개-조건)에서 검토한다.
