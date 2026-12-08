@@ -42,6 +42,17 @@ public class OrderContributionSourceQueryAdapter implements OrderContributionSou
     }
 
     @Override
+    public List<DecisionRow> findDecisions(List<Long> paymentIds) {
+        // 승인 시각이 없는 거절도 조회한다. 기간 필터를 적용하면 원천 부재와 구분할 수 없다.
+        return queryFactory.select(Projections.constructor(DecisionRow.class, orderPaymentEntity.id, orderPaymentEntity.orderId,
+                orderPaymentEntity.paymentId, orderPaymentEntity.approvedAt, orderPaymentEntity.totalCurrency, orderPaymentEntity.result,
+                orderPaymentEntity.restorationClaimId, orderPaymentEntity.restoredAt))
+            .from(orderPaymentEntity)
+            .where(orderPaymentEntity.paymentId.in(paymentIds))
+            .fetch();
+    }
+
+    @Override
     public List<OrderAmounts> findOrders(List<Long> orderIds) {
         return queryFactory.select(Projections.constructor(OrderAmounts.class, orderEntity.id, orderEntity.itemsAmount, orderEntity.itemsCurrency,
                 orderEntity.shippingFeeAmount, orderEntity.shippingFeeCurrency, orderEntity.totalAmount, orderEntity.totalCurrency))
