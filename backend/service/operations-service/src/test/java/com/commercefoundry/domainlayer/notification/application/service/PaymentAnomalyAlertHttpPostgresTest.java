@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -68,6 +69,7 @@ class PaymentAnomalyAlertHttpPostgresTest {
     private static final String PATH = "/internal/v1/payment-observations/anomalies";
     private static final String LOCK_NAME = "operations-payment-anomaly-alert";
     private static final String DONE_FAMILY = "DONE_ORDER_UNSYNCED";
+    private static final String MANUAL_REVIEW_FAMILY = "AUTO_CANCEL_MANUAL_REVIEW";
     private static final WireMockServer SERVER = start();
 
     @Container @ServiceConnection
@@ -81,6 +83,7 @@ class PaymentAnomalyAlertHttpPostgresTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired CircuitBreakerRegistry circuits;
     @MockitoBean NotificationRecipientClient recipients;
+    @MockitoBean Clock clock;
 
     private final ConcurrentLinkedQueue<NotificationPush> received = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<Throwable> failures = new ConcurrentLinkedQueue<>();
@@ -112,6 +115,7 @@ class PaymentAnomalyAlertHttpPostgresTest {
         // Preserve the row because JdbcLockProvider caches previously inserted lock names.
         expireLease();
         observedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
+        when(clock.instant()).thenReturn(observedAt.plusSeconds(1));
         when(recipients.page(null, 100, null)).thenReturn(Response.success(new NotificationRecipientClient.RecipientPage(List.of("7", "8"))));
         firstStream = stream(7);
         secondStream = stream(8);
@@ -233,6 +237,106 @@ class PaymentAnomalyAlertHttpPostgresTest {
         assertServiceTokens(3);
     }
 
+    @Test
+    void failedAndStaleSnapshotsPreserveIncidentsUntilEachFamilyHasAConfirmedRecovery() throws Exception {
+        var messages = new LinkedBlockingQueue<NotificationPush>();
+        streams.unregister(7, firstStream);
+        streams.unregister(8, secondStream);
+        firstStream = messages::add;
+        secondStream = messages::add;
+        streams.register(7, firstStream);
+        streams.register(8, secondStream);
+        Instant oldestUnknown = observedAt.minusSeconds(600);
+        String emptyManualReview = bucket(null);
+
+        respond(observedAt, oldestUnknown, null);
+        scheduler.observe();
+        assertAlertPair(messages, NotificationSeverity.WARNING, "결제 결과 미확정", 2);
+        var originalState = stateSnapshot();
+        var originalNotifications = notificationSnapshot();
+
+        Instant manualOpenedAt = observedAt.plusSeconds(60);
+        when(clock.instant()).thenReturn(manualOpenedAt.plusSeconds(1));
+        SERVER.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(503)));
+        observeAgain();
+        assertThat(stateSnapshot()).isEqualTo(originalState);
+        assertThat(notificationSnapshot()).isEqualTo(originalNotifications);
+
+        // This zero snapshot advances the source time but is past the freshness window.
+        respond(observedAt.plusSeconds(1), null, null, emptyManualReview);
+        observeAgain();
+        assertThat(stateSnapshot()).isEqualTo(originalState);
+        assertThat(notificationSnapshot()).isEqualTo(originalNotifications);
+
+        // A new family can open while the existing UNKNOWN alert is suppressed.
+        respond(manualOpenedAt, oldestUnknown, null, bucket(manualOpenedAt));
+        observeAgain();
+        assertAlertPair(messages, NotificationSeverity.CRITICAL, "결제 자동 취소 수동 확인", 4);
+        var manual = states.findById(MANUAL_REVIEW_FAMILY).orElseThrow();
+        assertThat(manual.getStatus()).isEqualTo(PaymentAnomalyPolicy.Status.ACTIVE);
+        assertThat(manual.getFirstDetectedAt()).isEqualTo(manualOpenedAt);
+
+        var manualOpenNotifications = notificationSnapshot();
+        Instant omittedAt = manualOpenedAt.plus(1, ChronoUnit.MICROS);
+        respond(omittedAt, oldestUnknown, null);
+        observeAgain();
+        var afterOmission = states.findById(MANUAL_REVIEW_FAMILY).orElseThrow();
+        assertThat(afterOmission.incident()).isEqualTo(manual.incident());
+        assertThat(afterOmission.getLastObservedAt()).isEqualTo(omittedAt);
+        assertThat(notificationSnapshot()).isEqualTo(manualOpenNotifications);
+
+        Instant unknownClearedAt = manualOpenedAt.plus(2, ChronoUnit.MICROS);
+        respond(unknownClearedAt, null, null, "null");
+        observeAgain();
+        assertAlertPair(messages, NotificationSeverity.INFO, "결제 결과 미확정", 6);
+        assertThat(states.findById("UNKNOWN").orElseThrow().getStatus()).isEqualTo(PaymentAnomalyPolicy.Status.NORMAL);
+        assertThat(states.findById(MANUAL_REVIEW_FAMILY).orElseThrow().incident()).isEqualTo(manual.incident());
+        assertThat(states.findAll()).hasSize(6)
+            .allSatisfy(row -> assertThat(row.getLastObservedAt()).isEqualTo(unknownClearedAt));
+
+        Instant manualClearedAt = manualOpenedAt.plus(3, ChronoUnit.MICROS);
+        respond(manualClearedAt, null, null, emptyManualReview);
+        observeAgain();
+        assertAlertPair(messages, NotificationSeverity.INFO, "결제 자동 취소 수동 확인", 8);
+        var recoveredState = stateSnapshot();
+        var recoveredNotifications = notificationSnapshot();
+
+        // A replay must not advance even the local watermark when the current time moves.
+        when(clock.instant()).thenReturn(manualOpenedAt.plusSeconds(2));
+        observeAgain();
+        assertThat(stateSnapshot()).isEqualTo(recoveredState);
+        Instant next = manualOpenedAt.plus(4, ChronoUnit.MICROS);
+        respond(next, null, null, emptyManualReview);
+        observeAgain();
+        assertThat(states.findAll()).hasSize(6).allSatisfy(row -> {
+            assertThat(row.getStatus()).isEqualTo(PaymentAnomalyPolicy.Status.NORMAL);
+            assertThat(row.getLastObservedAt()).isEqualTo(next);
+        });
+        assertThat(notificationSnapshot()).isEqualTo(recoveredNotifications);
+        assertThat(messages.poll(300, TimeUnit.MILLISECONDS)).isNull();
+        assertServiceTokens(9);
+    }
+
+    private void observeAgain() {
+        assertThat(expireLease()).isEqualTo(1);
+        scheduler.observe();
+    }
+
+    private void assertAlertPair(LinkedBlockingQueue<NotificationPush> messages, NotificationSeverity severity,
+                                 String titlePrefix, long expectedRows) throws InterruptedException {
+        var first = messages.poll(10, TimeUnit.SECONDS);
+        var second = messages.poll(10, TimeUnit.SECONDS);
+        assertThat(first).isNotNull();
+        assertThat(second).isNotNull();
+        var pair = List.of(first, second);
+        assertThat(pair).allSatisfy(message -> {
+            assertThat(message.severity()).isEqualTo(severity.toMetadata());
+            assertThat(message.title()).startsWith(titlePrefix);
+        });
+        assertOneNotificationPerRecipient(pair);
+        assertThat(notifications.count()).isEqualTo(expectedRows);
+    }
+
     private void assertOneNotificationPerRecipient(List<NotificationPush> messages) {
         var ids = messages.stream().map(message -> Long.valueOf(message.notificationId())).toList();
         assertThat(notifications.findAllById(ids)).extracting(row -> row.getRecipientMemberId())
@@ -325,12 +429,17 @@ class PaymentAnomalyAlertHttpPostgresTest {
     }
 
     private void respond(Instant at, Instant oldestUnknown, Instant oldestDone) {
+        respond(at, oldestUnknown, oldestDone, null);
+    }
+
+    private void respond(Instant at, Instant oldestUnknown, Instant oldestDone, String manualReview) {
+        String optionalBucket = manualReview == null ? "" : ",\"autoCancelManualReview\":" + manualReview;
         SERVER.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withHeader("Content-Type", "application/json").withBody("""
             {"dataHeader":{"success":true},"dataBody":{"observedAt":"%s",
             "unknown":%s,"manualReviewUnknown":{"count":0,"oldestAt":null},
             "inProgress":{"count":0,"oldestAt":null},"returnedReady":{"count":0,"oldestAt":null},
-            "lateApproved":{"count":0,"oldestAt":null},"doneOrderUnsynced":%s}}
-            """.formatted(at, bucket(oldestUnknown), bucket(oldestDone)))));
+            "lateApproved":{"count":0,"oldestAt":null},"doneOrderUnsynced":%s%s}}
+            """.formatted(at, bucket(oldestUnknown), bucket(oldestDone), optionalBucket))));
     }
 
     private static String bucket(Instant oldestAt) {
