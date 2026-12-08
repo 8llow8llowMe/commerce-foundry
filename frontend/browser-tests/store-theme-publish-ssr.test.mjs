@@ -323,14 +323,14 @@ async function withAdmin(openPage, origin, exercise) {
   });
 }
 
-async function confirmThemeWrite(page, url, label, expectedVersion) {
+async function confirmThemeWrite(page, url, label, expectedVersion, status = 200) {
   const [response] = await Promise.all([
     page.waitForResponse(
       (response) => response.url() === url && response.request().method() === 'POST',
     ),
     button(page, label).click(),
   ]);
-  assert.equal(response.status(), 200);
+  assert.equal(response.status(), status);
   assert.deepEqual(response.request().postDataJSON(), { expectedVersion });
 }
 
@@ -581,6 +581,202 @@ test(
       ]);
       assert.deepEqual(gateway.rejectedWrites, []);
     });
+  },
+);
+
+test(
+  'Admin console saves its first theme, reconciles a lost publication response, and restores the earlier draft',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-console-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend, ['admin']);
+    const gateway = await startThemeGateway({ startWithoutDraft: true });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    const { ['--cf-font-sans']: neutralFont, ...neutralColors } = EARLIER_THEME;
+    const { ['--cf-font-sans']: navyFont, ...navyColors } = STORE_DRAFT;
+    const firstFonts = {
+      '--cf-font-sans': 'system-sans',
+      '--cf-font-display': 'georgia',
+      '--cf-font-serif': 'system-serif',
+    };
+    const nextFonts = { '--cf-font-sans': 'arial', '--cf-font-serif': 'system-serif' };
+    const firstDraft = {
+      ...neutralColors,
+      '--cf-font-sans': neutralFont,
+      '--cf-font-display': 'Georgia, serif',
+      '--cf-font-serif': 'serif',
+    };
+    const nextDraft = {
+      ...navyColors,
+      '--cf-font-sans': navyFont,
+      '--cf-font-serif': 'serif',
+    };
+    const nextPreview = { ...nextDraft, '--cf-font-display': '' };
+    const restorationPath = HISTORY_PATH + '/1/restoration';
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (admin) => {
+        await openPage(admin, {}, async (page, context) => {
+          const save = button(page, '초안 저장');
+          const publish = button(page, '테마 게시');
+          const restore = button(page, '게시 번호 1 초안으로 복원');
+          const reload = button(page, '최신 초안 다시 불러오기');
+          const bodyFont = page.getByRole('combobox', { name: '본문 글꼴', exact: true });
+          const titleFont = page.getByRole('combobox', { name: '영문 제목 글꼴', exact: true });
+          const serifFont = page.getByRole('combobox', { name: '한글 문구 글꼴', exact: true });
+          const readConsole = async () => ({
+            root: await readTheme(page.locator('html'), Object.keys(firstDraft)),
+            fontControl: await bodyFont.evaluate((element) => {
+              const { backgroundColor, color, borderColor, fontFamily } = getComputedStyle(element);
+              return { backgroundColor, color, borderColor, fontFamily };
+            }),
+          });
+          const expectOptions = async (control, ids) => {
+            const values = await control
+              .locator('option')
+              .evaluateAll((options) => options.map((option) => option.value));
+            assert.deepEqual(values.sort(), ['', ...ids].sort());
+          };
+          const saveDraft = async (body) => {
+            const [response] = await Promise.all([
+              page.waitForResponse(
+                (response) =>
+                  response.url() === admin + ADMIN_THEME_PATH &&
+                  response.request().method() === 'PUT',
+              ),
+              save.click(),
+            ]);
+            assert.equal(response.status(), 200);
+            assert.deepEqual(response.request().postDataJSON(), body);
+            await exactText(page, '초안을 저장했습니다.').waitFor();
+          };
+
+          await openAdminPreview(page, context, admin);
+          await assertVersions(page, '미등록', '미게시');
+          await exactText(page, '저장된 초안이 없습니다.').waitFor();
+          assert.equal(await button(page, '중립').getAttribute('aria-pressed'), 'true');
+          assert.equal(await publish.isDisabled(), true);
+          await expectOptions(bodyFont, ['system-sans', 'arial']);
+          await expectOptions(titleFont, ['georgia', 'system-sans']);
+          await expectOptions(serifFont, ['system-serif', 'georgia']);
+          await button(page, '게시 이력 보기').click();
+          await exactText(page, '게시 이력이 없습니다.').waitFor();
+          const neutralConsole = await readConsole();
+          assert.equal(neutralConsole.root.inline, null);
+          assert.equal(neutralConsole.root.tokens['--cf-color-primary'], '#111827');
+
+          await bodyFont.selectOption(firstFonts['--cf-font-sans']);
+          await titleFont.selectOption(firstFonts['--cf-font-display']);
+          await serifFont.selectOption(firstFonts['--cf-font-serif']);
+          assert.equal(await publish.isDisabled(), true);
+          await saveDraft({
+            expectedVersion: null,
+            colors: neutralColors,
+            fontPresets: firstFonts,
+          });
+          await assertVersions(page, 0, '미게시');
+          await assertDraftFrame(page, firstDraft);
+
+          await publish.click();
+          await confirmThemeWrite(page, admin + PUBLICATION_PATH, '게시 확인', 0);
+          await exactText(page, '테마를 게시했습니다.').waitFor();
+          await assertVersions(page, 1, 1);
+          assert.deepEqual(await readConsole(), neutralConsole);
+
+          await button(page, '네이비').click();
+          await bodyFont.selectOption(nextFonts['--cf-font-sans']);
+          await titleFont.selectOption('default');
+          assert.equal(await publish.isDisabled(), true);
+          await saveDraft({ expectedVersion: 1, colors: navyColors, fontPresets: nextFonts });
+          await assertVersions(page, 2, 1);
+          await assertDraftFrame(page, nextPreview);
+          await button(page, '게시 이력 다시 불러오기').click();
+          await restore.waitFor();
+          assert.equal(await restore.isEnabled(), true);
+
+          const readsBeforePublication = gateway.adminReads.length;
+          gateway.failNextPublicationResponse();
+          await publish.click();
+          await confirmThemeWrite(page, admin + PUBLICATION_PATH, '게시 확인', 2, 504);
+          await page
+            .getByRole('alert')
+            .filter({ hasText: '테마 게시 결과를 확인하지 못했습니다.' })
+            .waitFor();
+          await assertVersions(page, 2, 1);
+          assert.equal(await save.isDisabled(), true);
+          assert.equal(await publish.isDisabled(), true);
+          assert.equal(await restore.isDisabled(), true);
+          assert.equal(await button(page, '게시 확인').count(), 0);
+          assert.equal(await exactText(page, '테마를 게시했습니다.').count(), 0);
+          await assertDraftFrame(page, nextPreview);
+          assert.deepEqual(await readConsole(), neutralConsole);
+          assert.equal(gateway.adminReads.length, readsBeforePublication);
+          assert.equal(gateway.publications.length, 2);
+
+          const [latest] = await Promise.all([
+            page.waitForResponse(
+              (response) =>
+                response.url() === admin + ADMIN_THEME_PATH &&
+                response.request().method() === 'GET',
+            ),
+            reload.click(),
+          ]);
+          assert.equal(latest.status(), 200);
+          assert.equal(latest.headers()['cache-control'], 'no-store');
+          assert.deepEqual((await latest.json()).dataBody.draft, nextDraft);
+          await exactText(page, '현재 선택과 최신 초안이 같습니다.').waitFor();
+          await assertVersions(page, 3, 2);
+          assert.equal(gateway.adminReads.length, readsBeforePublication + 1);
+          assert.equal(gateway.publications.length, 2);
+          assert.deepEqual(await readConsole(), neutralConsole);
+
+          await button(page, '게시 이력 다시 불러오기').click();
+          await restore.click();
+          await confirmThemeWrite(page, admin + restorationPath, '복원 확인', 3);
+          await exactText(page, '게시 번호 1의 테마를 초안으로 복원했습니다.').waitFor();
+          await assertVersions(page, 4, 2);
+          await assertDraftFrame(page, firstDraft);
+          assert.deepEqual(await readConsole(), neutralConsole);
+        });
+      },
+      ['admin'],
+    );
+    assert.ok(gateway.adminReads.every(({ authorized }) => authorized));
+    assert.deepEqual(gateway.draftSaves, [
+      {
+        authorized: true,
+        method: 'PUT',
+        path: ADMIN_THEME_PATH,
+        body: { expectedVersion: null, colors: neutralColors, fontPresets: firstFonts },
+      },
+      {
+        authorized: true,
+        method: 'PUT',
+        path: ADMIN_THEME_PATH,
+        body: { expectedVersion: 1, colors: navyColors, fontPresets: nextFonts },
+      },
+    ]);
+    assert.deepEqual(
+      gateway.publications,
+      [0, 2].map((expectedVersion) => ({
+        authorized: true,
+        method: 'POST',
+        path: PUBLICATION_PATH,
+        body: { expectedVersion },
+      })),
+    );
+    assert.deepEqual(gateway.restorations, [
+      { authorized: true, method: 'POST', path: restorationPath, body: { expectedVersion: 3 } },
+    ]);
+    assert.deepEqual(gateway.publicReads, []);
+    assert.deepEqual(gateway.rejectedWrites, []);
   },
 );
 
