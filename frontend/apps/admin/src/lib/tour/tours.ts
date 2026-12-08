@@ -1,3 +1,5 @@
+import { isLongId } from '@/lib/product/query';
+
 /**
  * 어드민 온보딩 투어 · 도움말 내용(#228). 화면 요소는 `data-tour="<target>"` 속성으로 가리킨다 —
  * 클래스 · 문구가 바뀌어도 투어가 깨지지 않게, 투어가 가리키는 요소에만 단다.
@@ -22,6 +24,8 @@ export type TourStep = {
 export type Tour = {
   /** 진행 상태 저장 키. 내용이 크게 바뀌면 뒤에 버전을 올려 다시 보이게 한다 */
   id: string;
+  /** 새 업무 안내는 운영자가 도움말에서 직접 선택한다. */
+  manualOnly?: true;
   steps: TourStep[];
 };
 
@@ -572,6 +576,7 @@ const CLAIM_DETAIL_TOUR: Tour = {
  */
 export const STORE_NAVIGATION_TOUR: Tour = {
   id: 'store-navigation-v1',
+  manualOnly: true,
   steps: [
     {
       target: 'nav-tree',
@@ -615,7 +620,7 @@ const COMMON_FAQ = [
   },
 ];
 
-type Route = { pattern: RegExp; topic: HelpTopic };
+type Route = { pattern: RegExp; topic: HelpTopic; validId?: (id: string) => boolean };
 
 /** 경로 → 도움말. 위에서부터 먼저 맞는 것이다 */
 const ROUTES: Route[] = [
@@ -662,7 +667,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/products\/[^/]+\/edit$/,
+    pattern: /^\/products\/([^/]+)\/edit$/,
+    validId: isLongId,
     topic: {
       title: '상품 기본 정보 수정',
       summary:
@@ -679,7 +685,9 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/products\/[^/]+\/edit\/[^/]+$/,
+    pattern:
+      /^\/products\/([^/]+)\/edit\/(categories|content-blocks|custom-order|images|options|pricing)$/,
+    validId: isLongId,
     topic: {
       title: '상품 구역 수정',
       summary:
@@ -701,7 +709,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/products\/[^/]+$/,
+    pattern: /^\/products\/([^/]+)$/,
+    validId: isLongId,
     topic: {
       title: '상품 상세',
       summary:
@@ -750,7 +759,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/orders\/[^/]+$/,
+    pattern: /^\/orders\/([^/]+)$/,
+    validId: isLongId,
     topic: {
       title: '주문 상세',
       summary:
@@ -772,7 +782,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/picking\/[^/]+$/,
+    pattern: /^\/picking\/([^/]+)$/,
+    validId: isLongId,
     topic: {
       title: '출고 작업대',
       summary:
@@ -816,7 +827,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/claims\/[^/]+$/,
+    pattern: /^\/claims\/([^/]+)$/,
+    validId: isLongId,
     topic: {
       title: '클레임 상세',
       summary:
@@ -925,7 +937,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/stocks\/[^/]+$/,
+    pattern: /^\/stocks\/([^/]+)$/,
+    validId: isLongId,
     topic: {
       title: '옵션별 재고',
       summary:
@@ -978,7 +991,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/size-charts\/[^/]+$/,
+    pattern: /^\/size-charts\/([^/]+)$/,
+    validId: isLongId,
     topic: {
       title: '사이즈표 입력',
       summary:
@@ -1130,7 +1144,8 @@ const ROUTES: Route[] = [
     },
   },
   {
-    pattern: /^\/jobs(\/[^/]+)?$/,
+    pattern: /^\/jobs(?:\/([^/]+))?$/,
+    validId: isLongId,
     topic: {
       title: '백그라운드 작업',
       summary:
@@ -1213,8 +1228,17 @@ const FALLBACK: HelpTopic = {
   tour: null,
 };
 
+export function findHelpTopic(pathname: string): HelpTopic | undefined {
+  return ROUTES.find(({ pattern, validId }) => {
+    const match = pattern.exec(pathname);
+    if (!match) return false;
+    const id = match[1];
+    return id === undefined || validId === undefined || validId(id);
+  })?.topic;
+}
+
 export function helpTopicFor(pathname: string): HelpTopic {
-  return ROUTES.find((route) => route.pattern.test(pathname))?.topic ?? FALLBACK;
+  return findHelpTopic(pathname) ?? FALLBACK;
 }
 
 /** 이 화면에서 처음이면 자동으로 볼 투어 순서 — 콘솔 투어가 먼저, 그다음 화면 투어 */

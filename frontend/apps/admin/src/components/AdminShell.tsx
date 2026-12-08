@@ -2,6 +2,7 @@ import { brand } from '@cf/brand';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { permissionsOf, visibleNav, type OperatorRole } from '@/lib/auth/permissions';
+import { legalDraftGenerationEnabled } from '@/lib/env';
 import { AccountMenu } from './AccountMenu';
 import { JobTray } from './job/JobTray';
 import { NavLinks, type NavGroup } from './NavLinks';
@@ -97,6 +98,10 @@ const NAV: NavGroup[] = [
  */
 export function AdminShell({ role, children }: { role: OperatorRole | null; children: ReactNode }) {
   const permissions = permissionsOf(role);
+  const navigation = visibleNav(NAV, permissions, role);
+  const helpMenuItems = navigation.flatMap(({ items }) =>
+    items.flatMap(({ href, label }) => (href ? [{ href, label }] : [])),
+  );
   return (
     <div className="flex min-h-dvh flex-col">
       <SkipLink />
@@ -110,14 +115,18 @@ export function AdminShell({ role, children }: { role: OperatorRole | null; chil
             <NotificationCenter />
           </div>
           <div data-tour="help">
-            <HelpMenu />
+            <HelpMenu
+              menu={helpMenuItems}
+              role={role}
+              features={{ legalDraftGeneration: legalDraftGenerationEnabled }}
+            />
           </div>
           <AccountMenu />
         </div>
       </header>
       <div className="flex flex-1 flex-col md:flex-row">
         <aside data-tour="nav" className="bg-muted px-3 print:hidden py-6 md:w-56 md:shrink-0">
-          <NavLinks groups={visibleNav(NAV, permissions, role)} />
+          <NavLinks groups={navigation} />
         </aside>
         {/* tabIndex 를 두지 않는다 — 브라우저가 #main 을 다음 Tab 의 시작점으로 삼는다. tabIndex -1 이면 본문 빈 곳을 누를 때마다
             main 이 포커스를 받아 투어가 끝난 뒤 그리로 돌아간다 */}
@@ -127,7 +136,7 @@ export function AdminShell({ role, children }: { role: OperatorRole | null; chil
           </RouteGate>
         </main>
       </div>
-      <TourRunner />
+      <TourRunner role={role} />
     </div>
   );
 }

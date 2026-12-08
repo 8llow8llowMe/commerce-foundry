@@ -2,107 +2,225 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { useId, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { HeaderMenu } from '@/components/HeaderMenu';
-import { hasNewerGuide, serverTourState, tourProgress } from '@/lib/tour/progress';
-import { ALL_TOURS, CONSOLE_TOUR, helpTopicFor } from '@/lib/tour/tours';
+import type { OperatorRole } from '@/lib/auth/permissions';
+import {
+  guideIndexOf,
+  screenHelpFor,
+  searchGuides,
+  type GuideFeatures,
+  type GuideMenuItem,
+  type ScreenHelp,
+} from '@/lib/tour/guide-index';
+import { hasNewerGuide, isTourDone, serverTourState, tourProgress } from '@/lib/tour/progress';
+import { ALL_TOURS, CONSOLE_TOUR } from '@/lib/tour/tours';
 
 const TOUR_IDS = ALL_TOURS.map((tour) => tour.id);
-/** 샘플 주문 업무 연습(#365) — 실제 주문에 영향 없이 주문 준비 · 송장 · 취소 흐름을 눌러 본다 */
 const PRACTICE_PATH = '/practice';
+const linkClass =
+  'rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary';
 
-/**
- * 상단 바 도움말(#228) — 지금 화면의 짧은 설명 · 자주 묻는 질문, 그리고 안내(투어) 다시 보기.
- * 다시 보기는 진행 상태에 요청만 남기고 패널을 닫는다 — 투어는 `TourRunner` 가 시작한다.
- * 본 안내는 운영자별로 서버에 기록한다(BE #357). 서버가 이 화면보다 새 안내를 내면 새로 고침을 안내한다.
- * 샘플 주문 업무 연습(#365)으로 가는 입구도 여기 하나다.
- */
-export function HelpMenu() {
+function focusOnMount(node: HTMLElement | null) {
+  node?.focus();
+}
+
+type HelpMenuProps = {
+  menu: readonly GuideMenuItem[];
+  role: OperatorRole | null;
+  features: GuideFeatures;
+};
+
+export function HelpMenu(props: HelpMenuProps) {
   const pathname = usePathname();
-  const topic = helpTopicFor(pathname);
-  const screenTour = topic.tour;
+  return <HelpMenuPanel key={pathname} pathname={pathname} {...props} />;
+}
+
+function HelpMenuPanel({ pathname, menu, role, features }: HelpMenuProps & { pathname: string }) {
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState(false);
+  const [query, setQuery] = useState('');
+  const searchId = useId();
   const helpIcon = useRef<SVGSVGElement>(null);
   const state = useSyncExternalStore(tourProgress.subscribe, tourProgress.get, serverTourState);
-  const newerGuide = hasNewerGuide(TOUR_IDS, state);
+  const topic = screenHelpFor(pathname, menu, role);
+  const screenTour = topic?.tour;
 
-  const closeForTour = () => {
-    // 투어 종료 시 돌아갈 초점을 보이는 도움말 버튼에 둔다.
-    helpIcon.current?.closest('button')?.focus();
-    setOpen(false);
+  const onOpenChange = (next: boolean) => {
+    setOpen(next);
+    setSearch(false);
+    setQuery('');
   };
-
+  const closeToTrigger = () => {
+    helpIcon.current?.closest('button')?.focus();
+    onOpenChange(false);
+  };
   const replay = (tourId: string) => {
-    closeForTour();
+    closeToTrigger();
     tourProgress.request(tourId);
   };
+  const matches = search ? searchGuides(guideIndexOf(menu, role, features), query) : [];
 
   return (
-    <HeaderMenu
-      title="도움말"
-      buttonLabel="도움말"
-      open={open}
-      onOpenChange={setOpen}
-      label={<HelpIcon iconRef={helpIcon} />}
+    <div
+      onBlur={(event) => {
+        if (
+          event.relatedTarget instanceof Node &&
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          onOpenChange(false);
+        }
+      }}
     >
-      {() => (
-        <div className="flex max-h-[70dvh] flex-col gap-4 overflow-y-auto p-4 text-sm">
-          <div>
-            <p className="font-semibold">{topic.title}</p>
-            <p className="mt-1 text-muted-fg">{topic.summary}</p>
-          </div>
-
-          {topic.faq.length > 0 && (
-            <div>
-              <p className="text-xs font-medium text-muted-fg">자주 묻는 질문</p>
-              <ul className="mt-1 flex flex-col">
-                {topic.faq.map((item) => (
-                  <li key={item.question}>
-                    <details className="group">
-                      <summary className="cursor-pointer py-1.5 font-medium">
-                        {item.question}
-                      </summary>
-                      <p className="pb-2 text-muted-fg">{item.answer}</p>
-                    </details>
-                  </li>
-                ))}
-              </ul>
+      <HeaderMenu
+        title="도움말"
+        buttonLabel="도움말"
+        open={open}
+        onOpenChange={onOpenChange}
+        label={<HelpIcon iconRef={helpIcon} />}
+      >
+        {() =>
+          open && (
+            <div className="flex max-h-[min(70dvh,calc(100dvh-5rem))] flex-col gap-4 overflow-y-auto p-4 text-sm">
+              {search ? (
+                <div className="flex flex-col gap-3">
+                  <MenuButton onClick={() => setSearch(false)}>
+                    현재 화면 도움말로 돌아가기
+                  </MenuButton>
+                  <div>
+                    <label htmlFor={searchId} className="font-semibold">
+                      업무별 가이드 검색
+                    </label>
+                    <input
+                      id={searchId}
+                      ref={focusOnMount}
+                      type="search"
+                      maxLength={100}
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      className="mt-1 block w-full rounded-md border border-border bg-bg px-3 py-2 focus-visible:outline-2 focus-visible:outline-primary"
+                    />
+                  </div>
+                  <p role="status" className="text-xs text-muted-fg">
+                    {matches.length > 0 ? `${matches.length}개 가이드` : '찾은 가이드가 없습니다.'}
+                  </p>
+                  <ul className="flex flex-col gap-1">
+                    {matches.map(({ key, href, label }) => (
+                      <li key={key}>
+                        <Link
+                          href={href}
+                          prefetch={false}
+                          onNavigate={closeToTrigger}
+                          className={`block ${linkClass}`}
+                        >
+                          {label}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <h2 ref={focusOnMount} tabIndex={-1} className="font-semibold">
+                      {topic?.title ?? '현재 화면 도움말'}
+                    </h2>
+                    {topic ? (
+                      <CurrentScreenHelp topic={topic} />
+                    ) : (
+                      <p className="mt-1 text-muted-fg">이 화면에서 제공하는 도움말이 없습니다.</p>
+                    )}
+                  </div>
+                  {screenTour && (
+                    <MenuButton onClick={() => replay(screenTour.id)}>
+                      {isTourDone(screenTour.id, state)
+                        ? '이 화면 안내 다시 보기'
+                        : '이 화면 안내 시작'}
+                    </MenuButton>
+                  )}
+                  <MenuButton onClick={() => setSearch(true)}>업무별 가이드 찾기</MenuButton>
+                  <div className="flex flex-col gap-1 border-t border-border pt-3">
+                    <h3 className="font-semibold">첫 사용 안내</h3>
+                    <Link
+                      href="/#start-checklist"
+                      onNavigate={closeToTrigger}
+                      className={linkClass}
+                    >
+                      홈의 시작 체크리스트로 이동
+                    </Link>
+                    <MenuButton onClick={() => replay(CONSOLE_TOUR.id)}>
+                      처음 안내 다시 보기
+                    </MenuButton>
+                    <MenuButton
+                      onClick={() => {
+                        closeToTrigger();
+                        tourProgress.reset(TOUR_IDS);
+                      }}
+                    >
+                      모든 화면 안내 다시 켜기
+                    </MenuButton>
+                    <PracticeEntry pathname={pathname} onNavigate={closeToTrigger} />
+                    {hasNewerGuide(TOUR_IDS, state) && (
+                      <p className="text-xs text-muted-fg">
+                        안내가 새로 바뀌었습니다. 페이지를 새로 고치면 바뀐 안내를 볼 수 있습니다.
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
-          )}
-
-          <div className="flex flex-col gap-1 border-t border-border pt-3">
-            {screenTour && (
-              <MenuButton onClick={() => replay(screenTour.id)}>이 화면 안내 다시 보기</MenuButton>
-            )}
-            <MenuButton onClick={() => replay(CONSOLE_TOUR.id)}>처음 안내 다시 보기</MenuButton>
-            <MenuButton
-              onClick={() => {
-                // 지금 화면부터 처음처럼 — 패널을 닫으면 처음 안내가 바로 시작된다
-                closeForTour();
-                tourProgress.reset();
-              }}
-            >
-              모든 화면 안내 다시 켜기
-            </MenuButton>
-            <PracticeEntry pathname={pathname} onNavigate={() => setOpen(false)} />
-            <p className="text-xs text-muted-fg">
-              {state.server.mode === 'local'
-                ? '본 안내는 이 브라우저에 기억합니다. 다른 컴퓨터에서는 처음처럼 다시 보입니다.'
-                : '본 안내는 내 계정에 기억합니다. 다른 컴퓨터에서 로그인해도 다시 뜨지 않습니다.'}
-            </p>
-            {newerGuide && (
-              <p className="text-xs text-muted-fg">
-                안내가 새로 바뀌었습니다. 페이지를 새로 고치면 바뀐 안내를 볼 수 있습니다.
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-    </HeaderMenu>
+          )
+        }
+      </HeaderMenu>
+    </div>
   );
 }
 
-/** 샘플 주문 업무 연습(#365) 입구. 연습 화면 안에서는 숨긴다 */
+function CurrentScreenHelp({ topic }: { topic: ScreenHelp }) {
+  return (
+    <div className="mt-2 flex flex-col gap-3">
+      {topic.summary && (
+        <div>
+          <h3 className="font-medium">화면의 용도</h3>
+          <p className="mt-1 text-muted-fg">{topic.summary}</p>
+        </div>
+      )}
+      {topic.actions.length > 0 && (
+        <div>
+          <h3 className="font-medium">해야 할 일</h3>
+          <ol className="mt-1 list-decimal ps-4 text-muted-fg">
+            {topic.actions.map((action) => (
+              <li key={action}>{action}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {topic.result && (
+        <div>
+          <h3 className="font-medium">결과 확인 위치</h3>
+          <p className="mt-1 text-muted-fg">{topic.result}</p>
+        </div>
+      )}
+      {topic.faq.length > 0 && (
+        <div>
+          <h3 className="font-medium">자주 막히는 상황</h3>
+          <ul className="mt-1 flex flex-col">
+            {topic.faq.map(({ question, answer }) => (
+              <li key={question}>
+                <details>
+                  <summary className="cursor-pointer py-1.5 font-medium">{question}</summary>
+                  <p className="pb-2 text-muted-fg">{answer}</p>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 샘플 주문 업무 연습(#365) 입구. 연습 화면 안에서는 숨긴다. */
 export function PracticeEntry({
   pathname,
   onNavigate,
@@ -112,11 +230,7 @@ export function PracticeEntry({
 }) {
   if (pathname === PRACTICE_PATH) return null;
   return (
-    <Link
-      href={PRACTICE_PATH}
-      onClick={onNavigate}
-      className="rounded-md px-2 py-1.5 hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary"
-    >
+    <Link href={PRACTICE_PATH} onNavigate={onNavigate} className={linkClass}>
       샘플 주문으로 연습하기
     </Link>
   );
@@ -124,11 +238,7 @@ export function PracticeEntry({
 
 function MenuButton({ onClick, children }: { onClick: () => void; children: string }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary"
-    >
+    <button type="button" onClick={onClick} className={linkClass}>
       {children}
     </button>
   );

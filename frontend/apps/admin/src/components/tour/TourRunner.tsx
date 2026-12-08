@@ -4,6 +4,8 @@ import 'driver.js/dist/driver.css';
 import { driver } from 'driver.js';
 import { usePathname } from 'next/navigation';
 import { useEffect, useSyncExternalStore } from 'react';
+import type { OperatorRole } from '@/lib/auth/permissions';
+import { canShowScreenGuide } from '@/lib/tour/guide-index';
 import { nextTour, serverTourState, tourProgress } from '@/lib/tour/progress';
 import {
   driveSteps,
@@ -12,7 +14,7 @@ import {
   tourMotion,
   tourSelector,
 } from '@/lib/tour/steps';
-import { toursFor } from '@/lib/tour/tours';
+import { CONSOLE_TOUR, toursFor } from '@/lib/tour/tours';
 
 /** 화면 요소가 그려지기를 기다리는 최대 시간. 목록 · 표는 API 응답 뒤에 그려진다 */
 const WAIT_MS = 4000;
@@ -31,7 +33,7 @@ const typing = () => {
 /**
  * 온보딩 투어 실행기(#228) — 콘솔 레이아웃에 하나 붙어 화면이 바뀔 때마다 이 화면에서 볼 투어를 고른다.
  * - 붙을 때(로그인 직후) 운영자별 서버 기록(BE #357)을 불러온다. 불러오기 전 · 불러오지 못하면 자동 시작하지 않는다.
- * - 처음이면 콘솔 투어 → 화면 투어 순서로 한 번씩 자동 시작한다. 시작하면 진행 중, 마지막 단계에서 마치면 완료,
+ * - 처음이면 콘솔과 기존 자동 안내를 순서대로 시작한다. 신규 업무 안내는 명시적 요청으로 시작한다. 시작하면 진행 중, 마지막 단계에서 마치면 완료,
  *   닫으면(×, Esc, 바깥 누르기) 건너뜀으로 남긴다.
  * - 도움말의 "다시 보기" 는 진행 상태에 요청을 남기고(`requestSeq` 가 오른다), 여기가 그 요청을 받아 시작한다.
  * - 가리킬 요소는 API 응답 뒤에 그려지므로 모두 나타날 때까지(최대 4초) 기다린다. 그때 필수 요소가 없으면 시작하지 않는다.
@@ -40,10 +42,11 @@ const typing = () => {
  * - 화면을 옮기면 진행 중인 투어를 닫되 본 것으로 남기지 않는다(옮긴 화면에서 다시 고른다).
  * - 끝나면 투어를 시작하기 전의 포커스로 돌린다(그 요소가 아직 있으면).
  */
-export function TourRunner() {
+export function TourRunner({ role }: { role: OperatorRole | null }) {
   const pathname = usePathname();
   const state = useSyncExternalStore(tourProgress.subscribe, tourProgress.get, serverTourState);
-  const tour = nextTour(toursFor(pathname), state);
+  const tours = canShowScreenGuide(role, pathname) ? toursFor(pathname) : [CONSOLE_TOUR];
+  const tour = nextTour(tours, state);
   const requestSeq = state.requestSeq;
 
   useEffect(() => {

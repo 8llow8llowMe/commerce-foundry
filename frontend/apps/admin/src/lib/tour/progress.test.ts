@@ -144,7 +144,7 @@ describe('createTourProgressStore — 이 브라우저 기록(서버 API 가 없
     store.request('a');
     expect([...store.get().seen]).toEqual(['b']);
     expect(store.get().requestSeq).toBe(2);
-    store.reset();
+    store.reset(['console-v1', 'stocks-v1']);
     expect(store.get()).toMatchObject({ seen: new Set(), requested: null, requestSeq: 2 });
   });
 
@@ -178,6 +178,68 @@ describe('createTourProgressStore — 운영자별 서버 기록', () => {
     // 다시 보기는 된다
     store.request('console-v1');
     expect(nextTour([{ id: 'console-v1' }], store.get())).toEqual({ id: 'console-v1' });
+  });
+
+  it('신규 수동 투어는 등록됐어도 직접 선택해야 시작한다', async () => {
+    const { api, sent } = fakeApi([
+      { tours: [tour('console', 'COMPLETED'), tour('store-navigation', 'NOT_STARTED')] },
+    ]);
+    const store = createTourProgressStore(() => memoryStorage(), api);
+    const guides = [{ id: 'console-v1' }, { id: 'store-navigation-v1', manualOnly: true }];
+    await store.refresh();
+    expect(nextTour(guides, store.get())).toBeNull();
+    store.request('store-navigation-v1');
+    expect(nextTour(guides, store.get())?.id).toBe('store-navigation-v1');
+    expect(sent[0]).toMatchObject({ key: 'store-navigation', body: { guideVersion: 1 } });
+  });
+
+  it('미확인·미등록·버전 불일치 투어의 시작, 종료, 다시 보기는 PATCH하지 않는다', async () => {
+    const { api, sent } = fakeApi([
+      new ApiError('unavailable', 503, null, null),
+      { tours: [tour('store-navigation', 'COMPLETED', 2)] },
+    ]);
+    const store = createTourProgressStore(() => memoryStorage(), api);
+    const replay = (id: string) => {
+      store.request(id);
+      store.start(id);
+      store.finish(id, 'COMPLETED', 1);
+    };
+    replay('store-navigation-v1');
+    await store.refresh();
+    replay('store-navigation-v1');
+    await store.refresh();
+    replay('store-navigation-v1');
+    replay('not-registered-v1');
+    expect(sent).toEqual([]);
+    expect(store.get().seen.has('store-navigation-v1')).toBe(true);
+    expect(hasNewerGuide(['store-navigation-v1'], store.get())).toBe(true);
+  });
+
+  it('모든 안내 다시 켜기는 이 번들이 아는 정확한 버전만 초기화한다', async () => {
+    const { api, sent } = fakeApi([
+      {
+        tours: [
+          tour('console', 'COMPLETED'),
+          tour('store-navigation', 'COMPLETED', 2),
+          tour('future-guide', 'COMPLETED'),
+        ],
+      },
+    ]);
+    const store = createTourProgressStore(() => memoryStorage(), api);
+    await store.refresh();
+    store.reset(['console-v1', 'store-navigation-v1']);
+    await settle();
+    expect(sent).toEqual([
+      { key: 'console', body: { guideVersion: 1, status: 'NOT_STARTED', currentStep: null } },
+    ]);
+    expect(store.get().server).toMatchObject({
+      mode: 'ready',
+      tours: new Map([
+        ['console', { version: 1, status: 'NOT_STARTED' }],
+        ['store-navigation', { version: 2, status: 'COMPLETED' }],
+        ['future-guide', { version: 1, status: 'COMPLETED' }],
+      ]),
+    });
   });
 
   it('서버 기록이 정본이다 — 이 브라우저의 로컬 기록은 서버가 아는 투어에 쓰지 않고, 서버로 올리지도 않는다', async () => {
@@ -252,13 +314,13 @@ describe('createTourProgressStore — 운영자별 서버 기록', () => {
     ]);
   });
 
-  it('전체 초기화는 서버가 아는 투어마다 재실행을 보낸다', async () => {
+  it('전체 초기화는 번들과 서버 버전이 일치하는 투어마다 재실행을 보낸다', async () => {
     const { api, sent } = fakeApi([
       { tours: [tour('console', 'COMPLETED'), tour('stocks', 'SKIPPED', 2)] },
     ]);
     const store = createTourProgressStore(() => memoryStorage(), api);
     await store.refresh();
-    store.reset();
+    store.reset(['console-v1', 'stocks-v2']);
     expect(isTourDone('console-v1', store.get())).toBe(false);
     await settle();
     expect(sent).toEqual([

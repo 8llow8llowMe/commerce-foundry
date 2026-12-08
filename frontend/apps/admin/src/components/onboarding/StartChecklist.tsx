@@ -138,6 +138,7 @@ export function StartChecklistView({
     return (
       <button
         ref={showRef}
+        id="start-checklist"
         type="button"
         onClick={() => swap('open')}
         className="inline-flex min-h-10 items-center self-start rounded-md px-2 text-sm text-muted-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-primary"
@@ -165,6 +166,7 @@ export function StartChecklistView({
 
   return (
     <section
+      id="start-checklist"
       aria-labelledby={titleId}
       className="flex flex-col gap-4 rounded-md border border-border bg-bg p-4 sm:p-5"
     >
