@@ -98,8 +98,8 @@ export const sampleBlocks: EditorBlock[] = [
 const BLOCK_NAMES = {
   text: { key: 'intro', label: '소개 문구' },
   product: { key: 'product', label: '상품 참조' },
-  look: { key: 'look', label: '룩 참조' },
-  group: { key: 'group', label: '샘플 그룹' },
+  look: { key: 'look', label: '룩 참조', sampleLabel: '샘플 룩' },
+  group: { key: 'group', label: '그룹', sampleLabel: '샘플 그룹' },
 };
 
 const NEW_TEXT: Block = {
@@ -116,23 +116,25 @@ const NEW_BLOCKS = {
   group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
 } satisfies Record<Block['type'], Block>;
 
-function toEditorBlock(block: Block, count: number, sampleReferences: boolean): EditorBlock {
-  const { key, label: name } = BLOCK_NAMES[block.type];
-  const label = sampleReferences && block.type === 'look' ? '샘플 룩' : name;
+function toEditorBlock(block: Block, count: number, sampleLabels: boolean): EditorBlock {
+  const name = BLOCK_NAMES[block.type];
+  const { key } = name;
+  const label = sampleLabels && 'sampleLabel' in name ? name.sampleLabel : name.label;
   return count === 1
     ? { key, label, block }
     : { key: `${key}-${count}`, label: `${label} ${count}`, block };
 }
 
-export function toEditorBlocks({ blocks }: DocumentV1, sampleReferences = false): EditorBlock[] {
+export function toEditorBlocks({ blocks }: DocumentV1, sampleLabels = false): EditorBlock[] {
   const counts = { text: 0, product: 0, look: 0, group: 0 };
-  return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleReferences));
+  return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleLabels));
 }
 
 export function createTopLevelBlock(
   items: EditorBlock[],
   type: Block['type'],
-  referenceId?: string,
+  referenceId: string | undefined,
+  sampleLabels: boolean,
 ): EditorBlock {
   const count = items.filter(({ block }) => block.type === type).length;
   let block: Block = NEW_BLOCKS[type];
@@ -140,7 +142,7 @@ export function createTopLevelBlock(
     if (type === 'product') block = { ...NEW_BLOCKS.product, productId: referenceId };
     if (type === 'look') block = { ...NEW_BLOCKS.look, lookId: referenceId };
   }
-  return toEditorBlock(block, count + 1, referenceId === undefined);
+  return toEditorBlock(block, count + 1, sampleLabels);
 }
 
 export function reorderBlocks(items: EditorBlock[], from: number, to: number): EditorBlock[] {
@@ -153,10 +155,14 @@ export function updateBlockSpan(
   key: string,
   field: SpanField,
   span: number,
+  childIndex?: number,
 ): EditorBlock[] {
   if (!Number.isInteger(span) || span < 1 || span > 12) return items;
-  return items.map((item) =>
-    item.key === key ? { ...item, block: { ...item.block, [field]: span } } : item,
+  return updateBlock(
+    items,
+    key,
+    (block) => (block[field] === span ? block : { ...block, [field]: span }),
+    childIndex,
   );
 }
 
@@ -165,16 +171,54 @@ export function updateTextRun(
   key: string,
   index: number,
   text: string,
+  childIndex?: number,
+): EditorBlock[] {
+  return updateBlock(
+    items,
+    key,
+    (block) => {
+      if (block.type !== 'text') return block;
+      const run = block.runs[index];
+      if (!run || run.text === text) return block;
+      const runs = [...block.runs];
+      runs[index] = { ...run, text };
+      return { ...block, runs };
+    },
+    childIndex,
+  );
+}
+
+export function appendGroupText(items: EditorBlock[], key: string): EditorBlock[] {
+  return updateBlock(items, key, (block) =>
+    block.type === 'group' ? { ...block, children: [...block.children, NEW_TEXT] } : block,
+  );
+}
+
+function updateBlock(
+  items: EditorBlock[],
+  key: string,
+  edit: (block: Block) => Block,
+  childIndex?: number,
 ): EditorBlock[] {
   const position = items.findIndex((item) => item.key === key);
   const item = items[position];
-  if (!item || item.block.type !== 'text') return items;
-  const run = item.block.runs[index];
-  if (!run || run.text === text) return items;
-  const runs = [...item.block.runs];
-  runs[index] = { ...run, text };
+  if (!item) return items;
+  let block = item.block;
+  if (childIndex === undefined) {
+    block = edit(block);
+  } else if (block.type === 'group') {
+    const child = block.children[childIndex];
+    if (!child) return items;
+    const updated = edit(child);
+    if (updated !== child) {
+      const children = [...block.children];
+      children[childIndex] = updated;
+      block = { ...block, children };
+    }
+  }
+  if (block === item.block) return items;
   const next = [...items];
-  next[position] = { ...item, block: { ...item.block, runs } };
+  next[position] = { ...item, block };
   return next;
 }
 

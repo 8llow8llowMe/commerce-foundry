@@ -24,6 +24,14 @@ const STOREFRONT_PATH = '/grid-draft-contract.test';
 const DRAFT_PATH = '/api/v1/admin/pages/9007199254740993';
 const PRODUCT_ID = '9007199254740993';
 const LOOK_ID = '9223372036854775807';
+const GROUP_CHILDREN = [
+  { text: '기존 하위 문구', desktopSpan: 5, mobileSpan: 9 },
+  { text: '추가한 하위 문구', desktopSpan: 7, mobileSpan: 3 },
+];
+const GROUP_VIEWPORTS = [
+  { width: 1440, device: 'PC', field: 'desktopSpan' },
+  { width: 390, device: '모바일', field: 'mobileSpan' },
+];
 
 function installWorkspace(scratch) {
   const archive = execFileSync('git', ['archive', 'HEAD', 'frontend'], {
@@ -224,13 +232,28 @@ async function assertKeyboardEditing(page, context, origin) {
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
   await status('‘소개 문구’ 블록을 2번째 위치로 이동 중입니다.');
   const introText = page.getByRole('textbox', { name: '소개 문구 텍스트 1', exact: true });
+  const childText = page.getByRole('textbox', {
+    name: '샘플 그룹 하위 블록 1 텍스트 1',
+    exact: true,
+  });
+  const childSpan = page.getByRole('combobox', {
+    name: '샘플 그룹 하위 블록 1 PC 칸 수',
+    exact: true,
+  });
+  const childAdd = button('샘플 그룹에 하위 텍스트 추가');
   assert.equal(await introText.isEditable(), false);
+  assert.equal(await childText.isEditable(), false);
+  assert.equal(await childSpan.isDisabled(), true);
+  assert.equal(await childAdd.isDisabled(), true);
   await page.keyboard.press('Shift+Tab');
   await assertFocused(button('추가 취소'));
   await page.keyboard.press('Escape');
   await status('‘소개 문구’ 블록 이동을 취소했습니다.');
   await page.mouse.up();
   assert.equal(await introText.isEditable(), true);
+  assert.equal(await childText.isEditable(), true);
+  assert.equal(await childSpan.isEnabled(), true);
+  assert.equal(await childAdd.isEnabled(), true);
   assert.deepEqual(await shownDocument(), initial);
   assert.equal(await add.getAttribute('aria-expanded'), 'true');
   await page.keyboard.press('Escape');
@@ -456,6 +479,134 @@ async function assertReferenceEditing(
   return reread.responseBody.dataBody.documentJson;
 }
 
+async function assertGroupLayoutEditing(page, context, origin) {
+  await openSyntheticEditor(page, context, origin, ADMIN_PUBLICATION_PATH);
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const text = (value) => page.getByText(value, { exact: true });
+  const save = button('초안 저장');
+  const reread = button('최신 초안 조회');
+  await button('블록 추가').click();
+  await button('그룹 추가').click();
+
+  const layout = page.getByRole('group', { name: '그룹 레이아웃', exact: true });
+  const add = layout.getByRole('button', { name: '그룹에 하위 텍스트 추가', exact: true });
+  await add.press('Enter');
+  const field = (index) =>
+    layout.getByRole('textbox', { name: `그룹 하위 블록 ${index} 텍스트 1`, exact: true });
+  await field(2).and(page.locator(':focus')).waitFor();
+  assert.equal(await field(2).inputValue(), '새 소개 문구');
+  const span = (index, device) =>
+    layout.getByRole('combobox', { name: `그룹 하위 블록 ${index} ${device} 칸 수`, exact: true });
+  for (const [index, child] of GROUP_CHILDREN.entries()) {
+    await field(index + 1).fill(child.text);
+  }
+
+  const viewport = page.getByTestId('grid-preview-viewport');
+  const children = viewport
+    .getByTestId('grid-preview-group-grid')
+    .locator(':scope > [data-block-type]');
+  for (const { width, device, field: spanField } of GROUP_VIEWPORTS) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [index, child] of GROUP_CHILDREN.entries()) {
+      await span(index + 1, device).selectOption(String(child[spanField]));
+    }
+    await button(`${width} px`).click();
+    assert.equal(await viewport.evaluate((node) => node.clientWidth), width);
+    await assertGroupChildSpans(children, spanField);
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+      0,
+    );
+  }
+
+  await page.evaluate(() => {
+    window.gridRejectNextDraftWrite = true;
+  });
+  await save.click();
+  await text('초안을 저장할 권한이 없습니다. 권한 확인 후 최신 초안을 조회해 주세요.').waitFor();
+  assert.equal(await field(2).inputValue(), GROUP_CHILDREN[1].text);
+  assert.equal(await field(2).isEditable(), false);
+  assert.equal(await span(2, '모바일').inputValue(), '3');
+  assert.equal(await span(2, '모바일').isDisabled(), true);
+  assert.equal(await add.isDisabled(), true);
+  assert.equal(await save.isDisabled(), true);
+  await reread.click();
+  await text('최신 초안을 확인했습니다.').waitFor();
+  assert.equal(await field(2).inputValue(), GROUP_CHILDREN[1].text);
+  assert.equal(await field(2).isEditable(), true);
+  assert.equal(await span(2, '모바일').inputValue(), '3');
+  assert.equal(await add.isEnabled(), true);
+  await save.click();
+  await text('초안 버전 2').waitFor();
+  await reread.click();
+  await text('최신 초안을 확인했습니다.').waitFor();
+
+  await page.waitForFunction(() => window.gridDraftExchanges?.length === 5);
+  const exchanges = await page.evaluate(() => window.gridDraftExchanges);
+  assert.deepEqual(
+    exchanges.map(({ method, path, status }) => [method, path, status]),
+    [
+      ['GET', DRAFT_PATH, 200],
+      ['PUT', DRAFT_PATH, 403],
+      ['GET', DRAFT_PATH, 200],
+      ['PUT', DRAFT_PATH, 200],
+      ['GET', DRAFT_PATH, 200],
+    ],
+  );
+  const [initial, failed, recovered, saved, after] = exchanges;
+  const expected = {
+    schemaVersion: 1,
+    blocks: [
+      {
+        type: 'group',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        children: GROUP_CHILDREN.map(({ text, desktopSpan, mobileSpan }) => ({
+          type: 'text',
+          desktopSpan,
+          mobileSpan,
+          runs: [{ text, marks: [] }],
+        })),
+      },
+    ],
+  };
+  assert.deepEqual(initial.responseBody.dataBody, recovered.responseBody.dataBody);
+  assert.equal(failed.requestBody, saved.requestBody);
+  assert.deepEqual(JSON.parse(saved.requestBody), {
+    expectedVersion: 1,
+    title: initial.responseBody.dataBody.title,
+    documentJson: JSON.stringify(expected),
+  });
+  assert.deepEqual(saved.responseBody.dataBody, after.responseBody.dataBody);
+  assert.equal(await field(2).inputValue(), GROUP_CHILDREN[1].text);
+  assert.equal(await span(2, '모바일').inputValue(), '3');
+  assert.equal(await save.isDisabled(), true);
+  return after.responseBody.dataBody.documentJson;
+}
+
+async function assertGroupChildSpans(children, field) {
+  assert.deepEqual(
+    await children.evaluateAll((nodes) =>
+      nodes.map((node) => [node.textContent, getComputedStyle(node).gridColumnStart]),
+    ),
+    GROUP_CHILDREN.map((child) => [child.text, `span ${child[field]}`]),
+  );
+}
+
+async function assertStorefrontGroup(page, origin) {
+  assert.equal((await page.goto(origin + STOREFRONT_PATH))?.status(), 200);
+  const children = page.locator(
+    '[data-page-document-grid] > [data-page-document-lanes] > [data-block-type="group"] > [data-page-document-lanes] > [data-block-type="text"]',
+  );
+  await children.first().waitFor();
+  for (const { width, field } of GROUP_VIEWPORTS) {
+    await page.setViewportSize({ width, height: 900 });
+    await assertGroupChildSpans(children, field);
+  }
+}
+
 async function saveAndRereadDraft(page, context, origin) {
   await openSyntheticEditor(page, context, origin);
   const text = (value) => page.getByText(value, { exact: true });
@@ -642,6 +793,7 @@ export default function Page() { return <GridDraftEditorPage publicationMode />;
           'utf8',
         );
         let productDocumentJson;
+        let groupDocumentJson;
         const documentJson = await withNext(t, frontend, 'admin', denyOrigin, async (origin) => {
           await t.test(
             'admin selects, saves and rereads a product reference at desktop and mobile widths',
@@ -676,6 +828,20 @@ export default function Page() { return <GridDraftEditorPage publicationMode />;
                 }),
               ),
           );
+          await t.test(
+            'admin edits group children at desktop and mobile widths and retains input after a rejected save',
+            () =>
+              withPage(
+                t,
+                browser,
+                denyOrigin,
+                origin,
+                ADMIN_PUBLICATION_PATH,
+                async (page, context) => {
+                  groupDocumentJson = await assertGroupLayoutEditing(page, context, origin);
+                },
+              ),
+          );
           await withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>
             assertKeyboardEditing(page, context, origin),
           );
@@ -706,6 +872,12 @@ export default function Page() { return <GridDraftEditorPage publicationMode />;
                 1,
               );
             });
+          }
+          if (groupDocumentJson) {
+            await writeFile(draftFile, groupDocumentJson, 'utf8');
+            await withPage(t, browser, denyOrigin, origin, STOREFRONT_PATH, (page) =>
+              assertStorefrontGroup(page, origin),
+            );
           }
         });
         assert.deepEqual(gatewayRequests, []);
