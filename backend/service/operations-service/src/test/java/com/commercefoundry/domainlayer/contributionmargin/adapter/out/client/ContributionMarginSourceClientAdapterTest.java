@@ -22,6 +22,8 @@ import com.commercefoundry.domainlayer.contributionmargin.application.port.out.C
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.CostKey;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Costs;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.FeeAvailability;
+import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginCohortObservationProcessor;
+import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginCohortObservationProcessor.Rejection;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginOrderCohortProcessor;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.FeeStatus;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
@@ -54,6 +56,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ContributionMarginSourceClientAdapterTest {
 
+    private static final String APPROVAL_PATH = "/internal/v1/payments/approved-cohort";
     private static final String ORDER_PATH = "/internal/v1/orders/sales-lines";
     private static final String COST_PATH = "/internal/v1/sku-costs/query";
     private static final String FEE_PATH = "/internal/v1/settlements/payment-fees";
@@ -68,11 +71,14 @@ class ContributionMarginSourceClientAdapterTest {
     @Autowired
     ContributionMarginOrderCohortProcessor cohort;
     @Autowired
+    ContributionMarginCohortObservationProcessor observations;
+    @Autowired
     CircuitBreakerRegistry circuits;
 
     @DynamicPropertySource
     static void urls(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.openfeign.client.config.contributionMarginOrderSourceClient.url", SERVER::baseUrl);
+        registry.add("spring.cloud.openfeign.client.config.contributionMarginPaymentApprovalSourceClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginSkuCostClient.url", SERVER::baseUrl);
         registry.add("spring.cloud.openfeign.client.config.contributionMarginPaymentFeeClient.url", SERVER::baseUrl);
     }
@@ -408,6 +414,174 @@ class ContributionMarginSourceClientAdapterTest {
         assertFailure(() -> cohort.load(USD_QUERY), kind);
         SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
         assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("결제 100건을 주문 2페이지와 대조하고 일치해도 동일 관측 근거가 없음을 반환한다")
+    void comparesExactReferencesWithoutCertifyingSnapshot() {
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(100))));
+        respondOrders(null, page(orderRows(1, 50), cursor(501, AT)));
+        respondOrders("501", page(orderRows(51, 50), "null"));
+
+        assertThat(observations.compare(USD_QUERY)).isEqualTo(Rejection.SNAPSHOT_UNVERIFIED);
+
+        var request = SERVER.findAll(getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("from", equalTo(FROM.toString()))
+            .withQueryParam("to", equalTo(TO.toString())).withQueryParam("currency", equalTo("USD"))).getFirst();
+        assertToken(request.getHeader("Authorization"), "payment-service");
+        var orderRequests = SERVER.findAll(getRequestedFor(urlPathEqualTo(ORDER_PATH)).withQueryParam("from", equalTo(FROM.toString()))
+            .withQueryParam("to", equalTo(TO.toString())).withQueryParam("currency", equalTo("USD")).withQueryParam("size", equalTo("50")));
+        assertThat(orderRequests).hasSize(2).allSatisfy(order -> assertToken(order.getHeader("Authorization"), "order-service"));
+        SERVER.verify(1, getRequestedFor(urlPathEqualTo(ORDER_PATH)).withQueryParam("afterApprovedAt", equalTo(AT.toString()))
+            .withQueryParam("afterApprovalId", equalTo("501")));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("같은 건수의 식별자 교환, 승인 시각·통화 변경, 어느 한쪽의 누락도 집합 불일치다")
+    void comparesPairsInsteadOfCountsOrIndependentIds() {
+        Query all = new Query(FROM, TO, null);
+        respondApprovals(200, success(approvals(all, approvalRows(2))));
+        String first = orderRow(1);
+        String second = orderRow(2);
+        List<String> mismatches = List.of(
+            first.replace("\"1001\"", "\"1002\"") + "," + second.replace("\"1002\"", "\"1001\""),
+            first.replace(AT.toString(), FROM.toString()) + "," + second,
+            first + "," + second.replace("\"USD\"", "\"KRW\""),
+            first,
+            first + "," + second + "," + orderRow(3)
+        );
+        for (String rows : mismatches) {
+            respondOrders(null, page(rows, "null"));
+            assertThat(observations.compare(all)).isEqualTo(Rejection.APPROVALS_MISMATCH);
+        }
+        respondOrders(null, page(second + "," + first, "null"));
+        assertThat(observations.compare(all)).isEqualTo(Rejection.SNAPSHOT_UNVERIFIED);
+        SERVER.verify(6, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("currency", absent()));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("커서 이전 지연 반영으로 빠진 승인 참조를 마지막 페이지 소진으로 인정하지 않는다")
+    void rejectsReferenceSkippedBeforeCursor() {
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(52))));
+        respondOrders(null, page(orderRows(2, 50), cursor(501, AT)));
+        // 첫 페이지가 읽힌 뒤 더 작은 승인 반영 ID로 기록된 1번은 커서 뒤에서 찾을 수 없다.
+        respondOrders("501", page(orderRow(52), "null"));
+
+        assertThat(observations.compare(USD_QUERY)).isEqualTo(Rejection.APPROVALS_MISMATCH);
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("두 원천이 같이 놓친 승인도 있을 수 있으므로 빈 관측을 확정하지 않는다")
+    void leavesEmptyCohortUnverified() {
+        respondApprovals(200, success(approvals(USD_QUERY, "")));
+        respondOrders(null, page("", "null"));
+        assertThat(observations.compare(USD_QUERY)).isEqualTo(Rejection.SNAPSHOT_UNVERIFIED);
+
+        // 지연 승인과 주문 반영 뒤 똑같은 요청에서 다른 관측이 나온다.
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1))));
+        respondOrders(null, page(orderRow(1), "null"));
+        assertThat(observations.compare(USD_QUERY)).isEqualTo(Rejection.SNAPSHOT_UNVERIFIED);
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("주문 100건에 후속 커서가 있으면 3페이지나 비용 원천을 조회하지 않는다")
+    void capsOrderPageBudget() {
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(100))));
+        respondOrders(null, page(orderRows(1, 50), cursor(501, AT)));
+        respondOrders("501", page(orderRows(51, 50), cursor(551, AT)));
+
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("결제 봉투의 범위, 통화, 관측 시각, 순서, 식별자와 상한을 검증한다")
+    void rejectsInvalidPaymentObservationBeforeFetchingOrders() {
+        String valid = approvals(USD_QUERY, approvalRows(1));
+        List<String> invalidBodies = List.of(
+            valid.replace(FROM.toString(), FROM.minusNanos(1000).toString()),
+            valid.replace("\"currency\":\"USD\",\"observedAt\"", "\"currency\":null,\"observedAt\""),
+            valid.replace("\"currency\":\"USD\",\"observedAt\"", "\"observedAt\""),
+            valid.replace(TO.plusNanos(1).toString(), FROM.toString()),
+            valid.replace(AT.toString(), TO.toString()),
+            valid.replace(AT.toString(), AT.plusNanos(1).toString()),
+            valid.replace("\"1001\"", "\"01001\""),
+            valid.replace("\"1001\"", "1001"),
+            valid.replace("\"references\":[", "\"references\":[],\"references\":["),
+            valid.replace("\"references\"", "\"unknown\""),
+            approvals(USD_QUERY, approvalRow(2) + "," + approvalRow(1)),
+            approvals(USD_QUERY, approvalRow(1) + "," + approvalRow(2).replace("\"orderId\":\"2\"", "\"orderId\":\"1\"")),
+            approvals(USD_QUERY, approvalRows(101))
+        );
+        for (String body : invalidBodies) {
+            respondApprovals(200, success(body));
+            assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        }
+        respondApprovals(200, success(valid) + " {}");
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("부분 응답과 성공·오류가 모순된 HTTP 봉투는 원천 계약 위반으로 거절한다")
+    void rejectsPartialAndContradictoryHttpResponses() {
+        String payment = success(approvals(USD_QUERY, ""));
+        respondApprovals(206, payment);
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        respondApprovals(200, payment.replace("\"success\":true", "\"success\":true,\"resultCode\":\"PAYMENT_023\""));
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+
+        respondApprovals(200, payment);
+        SERVER.stubFor(orderRequest(null).willReturn(aResponse().withStatus(206).withHeader("Content-Type", "application/json")
+            .withBody(success(page("", "null")))));
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertNoCostsOrFees();
+    }
+
+    @Test
+    @DisplayName("권한·결제 상한·원천 모순은 거절하고 조회 장애는 별도로 전파한다")
+    void classifiesPaymentFailuresWithoutFallback() {
+        respondApprovals(403, orderError("false", "SYNTHETIC_FORBIDDEN"));
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        respondApprovals(409, orderError("false", "PAYMENT_022"));
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        respondApprovals(500, orderError("false", "PAYMENT_023"));
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        respondApprovals(503, orderError("false", "PAYMENT_024"));
+        assertFailure(() -> observations.compare(USD_QUERY), Kind.UNAVAILABLE);
+        SERVER.verify(4, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)));
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
+        assertNoCostsOrFees();
+    }
+
+    private static void respondApprovals(int status, String body) {
+        SERVER.stubFor(get(urlPathEqualTo(APPROVAL_PATH)).willReturn(aResponse().withStatus(status).withHeader("Content-Type", "application/json")
+            .withBody(body)));
+    }
+
+    private static String approvals(Query query, String references) {
+        String currency = query.currency() == null ? "null" : "\"" + query.currency().name() + "\"";
+        return """
+            {"from":"%s","to":"%s","currency":%s,"observedAt":"%s","references":[%s]}
+            """.formatted(query.from(), query.to(), currency, query.to().plusNanos(1), references);
+    }
+
+    private static String approvalRows(int size) {
+        return LongStream.rangeClosed(1, size).mapToObj(ContributionMarginSourceClientAdapterTest::approvalRow).collect(Collectors.joining(","));
+    }
+
+    private static String approvalRow(long id) {
+        return """
+            {"orderId":"%d","paymentId":"%d","approvedAt":"%s","currency":"USD"}
+            """.formatted(id, id + 1000, AT);
     }
 
     private static String orderError(String success, String code) {

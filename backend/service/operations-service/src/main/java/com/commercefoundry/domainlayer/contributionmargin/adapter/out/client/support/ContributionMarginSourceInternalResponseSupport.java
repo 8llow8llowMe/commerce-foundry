@@ -3,19 +3,35 @@ package com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.su
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import feign.FeignException;
 import feign.codec.DecodeException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
 import java.util.function.Supplier;
-import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 @Component
-@RequiredArgsConstructor
 public class ContributionMarginSourceInternalResponseSupport {
 
     private final CircuitBreakerRegistry registry;
+    private final ObjectReader responseReader;
+
+    public ContributionMarginSourceInternalResponseSupport(CircuitBreakerRegistry registry, JsonMapper mapper) {
+        this.registry = registry;
+        this.responseReader = mapper.readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+    }
 
     /** 조회 장애와 원천 응답 계약 위반을 구분하며 원격 본문·원인은 버린다. */
     public <T> T body(String service, Supplier<Response<T>> call) {
@@ -31,5 +47,103 @@ public class ContributionMarginSourceInternalResponseSupport {
             throw new ContributionMarginSourceFailure(Kind.REJECTED);
         }
         return response.dataBody();
+    }
+
+    /** 원문으로 중복 필드와 후행 토큰을 거절하고, 소유 원천의 정형 모순은 가용성 장애와 구분한다. */
+    public JsonNode jsonBody(String service, String inconsistentCode, Supplier<ResponseEntity<String>> call) {
+        var response = body(service, () -> {
+            try {
+                return Response.success(call.get());
+            } catch (FeignException.InternalServerError exception) {
+                if (isInconsistent(exception, inconsistentCode)) {
+                    return Response.fail(inconsistentCode, null);
+                }
+                throw exception;
+            }
+        });
+
+        try {
+            if (response.getStatusCode().value() != 200 || response.getBody() == null) {
+                throw rejected();
+            }
+            return successfulBody(response.getBody());
+        } catch (JacksonException exception) {
+            throw rejected();
+        }
+    }
+
+    private boolean isInconsistent(FeignException.InternalServerError exception, String inconsistentCode) {
+        try {
+            JsonNode envelope = responseReader.readValue(exception.contentUTF8());
+            if (envelope == null) {
+                return false;
+            }
+            var header = envelope.path("dataHeader");
+            var success = header.path("success");
+            var code = header.path("resultCode");
+            return success.isBoolean() && !success.booleanValue() && code.isString() && inconsistentCode.equals(code.stringValue());
+        } catch (JacksonException invalidBody) {
+            return false;
+        }
+    }
+
+    private JsonNode successfulBody(String response) {
+        JsonNode envelope = responseReader.readValue(response);
+        if (envelope == null) {
+            throw rejected();
+        }
+        var header = envelope.path("dataHeader");
+        var success = header.path("success");
+        var body = envelope.path("dataBody");
+        if (!success.isBoolean() || !success.booleanValue() || !body.isObject()
+            || header.hasNonNull("resultCode") || header.hasNonNull("resultMessage") || header.hasNonNull("fieldErrors")) {
+            throw rejected();
+        }
+        return body;
+    }
+
+    public static CurrencyCode currency(JsonNode node) {
+        return CurrencyCode.valueOf(string(node));
+    }
+
+    public static Instant instant(JsonNode node) {
+        return Instant.parse(string(node));
+    }
+
+    public static long id(JsonNode node) {
+        String text = string(node);
+        long id = Long.parseLong(text);
+        if (id <= 0 || !Long.toString(id).equals(text)) {
+            throw rejected();
+        }
+        return id;
+    }
+
+    public static String string(JsonNode node) {
+        if (!node.isString()) {
+            throw rejected();
+        }
+        return node.stringValue();
+    }
+
+    public static JsonNode required(JsonNode object, String name) {
+        var node = object.path(name);
+        if (node.isMissingNode()) {
+            throw rejected();
+        }
+        return node;
+    }
+
+    public static <T> List<T> array(JsonNode node, Function<JsonNode, T> map) {
+        if (!node.isArray()) {
+            throw rejected();
+        }
+        List<T> items = new ArrayList<>();
+        node.forEach(item -> items.add(map.apply(item)));
+        return items;
+    }
+
+    public static ContributionMarginSourceFailure rejected() {
+        return new ContributionMarginSourceFailure(Kind.REJECTED);
     }
 }
