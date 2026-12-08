@@ -4,11 +4,36 @@ import static com.commercefoundry.domainlayer.contributionmargin.application.ser
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RecordedRefund;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RefundItem;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RestockState;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.RefundKind;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.SaleLine;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Cost;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.CostKey;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Costs;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.FeeAvailability;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.PaymentFee;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.VerifiedContributionMarginCohortPort;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.VerifiedContributionMarginCohortPort.Approval;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.VerifiedContributionMarginCohortPort.Cohort;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginCalculator;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.Fee;
@@ -19,14 +44,9 @@ import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
-import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
-import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
-import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
-import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
-import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -38,11 +58,14 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -55,6 +78,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -69,6 +93,8 @@ import tools.jackson.databind.node.ObjectNode;
     "spring.jpa.hibernate.ddl-auto=validate",
     "commerce.messaging.enabled=false",
     "operations.jobs.worker.enabled=true",
+    "operations.jobs.retry.base-delay=100ms",
+    "operations.jobs.retry.jitter-ratio=0",
     "operations.jobs.planner.enabled=false",
     "ai.enabled=false"
 })
@@ -96,9 +122,15 @@ class ContributionMarginReportRequestPostgresTest {
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobWorkerUseCase worker;
     @Autowired private EventEnvelopeCodec envelopes;
-    @Autowired private SyntheticHandler execution;
+    @Autowired private VerifiedContributionMarginCohortPort verifiedCohorts;
     @Autowired private TransactionTemplate transactions;
+    @MockitoBean private ContributionMarginSourcesPort costsAndFees;
     @MockitoSpyBean private JobDispatchEventAdapter dispatch;
+
+    @BeforeEach
+    void resetCohorts() {
+        reset(verifiedCohorts);
+    }
 
     @Test
     void normalizesTheExact31DayWindowAndReusesOnlyTheSameActiveRequest() {
@@ -155,21 +187,32 @@ class ContributionMarginReportRequestPostgresTest {
     }
 
     @Test
-    void exposesWorkerStatesWithoutLeakingTheStoredResultAndPermitsNewWorkAfterCompletion() {
+    void exposesWorkerStatesWithoutLeakingTheStoredResultAndPermitsNewWorkAfterCompletion() throws InterruptedException {
         String key = UUID.randomUUID().toString();
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var all = new Query(Instant.parse(FROM), Instant.parse(TO), null);
+        when(verifiedCohorts.load(Long.parseLong(jobId), all)).thenAnswer(call -> {
+            entered.countDown();
+            assertThat(release.await(15, TimeUnit.SECONDS)).isTrue();
+            return new Cohort(all, Set.of(), List.of());
+        });
         assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "QUEUED");
         try {
             deliver(signal(jobId));
-            await().atMost(Duration.ofSeconds(10)).until(() -> execution.entered.getCount() == 0);
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "RUNNING");
             assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
             assertThat(acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null))).isEqualTo(jobId);
         } finally {
-            execution.release.countDown();
+            release.countDown();
         }
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
-        assertThat(jobs.findSucceededResultJson(Long.parseLong(jobId), TYPE)).contains("{\"synthetic\":true}");
+        assertThat(jobs.findSucceededResultJson(Long.parseLong(jobId), TYPE)).hasValueSatisfying(result ->
+            assertThat(json.readTree(result).path("currencies").size()).isZero());
+        assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk();
+        verifyNoInteractions(costsAndFees);
         var visible = getJob(jobId, OWNER, MemberRole.OWNER);
         assertThat(visible).bodyJson().doesNotHavePath("$.dataBody.resultJson");
         assertThat(visible).bodyJson().doesNotHavePath("$.dataBody.reportId");
@@ -179,15 +222,21 @@ class ContributionMarginReportRequestPostgresTest {
 
         String failed = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, "USD"));
         assertThat(failed).isNotEqualTo(jobId);
+        var usd = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.USD);
+        // 기간·통화·건수가 같아도 기대 결제와 다른 결제로 바꿔 보고할 수 없다.
+        var unexpected = orderFacts(91, CurrencyCode.USD, 500, 1, List.of());
+        var expected = new Approval(unexpected.orderId(), 92, unexpected.approvedAt(), CurrencyCode.USD);
+        when(verifiedCohorts.load(Long.parseLong(failed), usd)).thenReturn(new Cohort(usd, Set.of(expected), List.of(unexpected)));
         deliver(signal(failed));
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(failed, OWNER, MemberRole.OWNER), "FAILED"));
         assertThat(getJob(failed, OWNER, MemberRole.OWNER)).bodyJson().extractingPath("$.dataBody.notice")
-            .isEqualTo("승인 원천을 확인할 수 없습니다.");
+            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다.");
         assertThat(jobs.findById(Long.parseLong(failed))).hasValueSatisfying(job -> {
             assertThat(job.status()).isEqualTo(JobStatus.FAILED);
             assertThat(job.resultJson()).isNull();
         });
         assertOneNotice(OWNER, failed, "JOB_FAILED");
+        verifyNoInteractions(costsAndFees);
         assertError(getReport(failed, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
 
         String canceled = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null));
@@ -196,6 +245,110 @@ class ContributionMarginReportRequestPostgresTest {
             .header(HttpHeaders.AUTHORIZATION, bearer(OWNER, MemberRole.OWNER)).exchange(), "CANCELLED");
         assertStatus(getJob(canceled, OWNER, MemberRole.OWNER), "CANCELLED");
         assertError(getReport(canceled, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+    }
+
+    @Test
+    void retriesTheSameJobAndOnlyPublishesTheVerifiedCurrencySnapshotOnce() {
+        var krw = CurrencyCode.KRW;
+        var usd = CurrencyCode.USD;
+        var approvedAt = Instant.parse(FROM);
+        var query = new Query(approvedAt, Instant.parse(TO), null);
+        var partial = new RecordedRefund(901, RefundKind.CANCELLATION, Money.of(400, krw), null, RestockState.NOT_APPLICABLE,
+            List.of(new RefundItem(102, 1, null)));
+        var orders = List.of(orderFacts(1, krw, 1_200, 1, List.of()), orderFacts(2, krw, 400, 2, List.of(partial, partial)),
+            orderFacts(3, usd, 500, 1, List.of()));
+        var cohort = new Cohort(query, Set.of(Approval.of(orders.get(0)), Approval.of(orders.get(1)), Approval.of(orders.get(2))), orders);
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, null));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenReturn(cohort);
+        when(costsAndFees.findCosts(anyList())).thenReturn(Map.of(
+            new CostKey(202, approvedAt), new Costs(cost(100, krw, approvedAt), cost(10, krw, approvedAt)),
+            new CostKey(203, approvedAt), new Costs(cost(100, usd, approvedAt), cost(0, usd, approvedAt))));
+        when(costsAndFees.findPaymentFees(anyList())).thenThrow(new ContributionMarginSourceFailure(Kind.UNAVAILABLE)).thenReturn(Map.of(
+            1_001L, fee(FeeStatus.CONFIRMED, 20, krw), 1_002L, fee(FeeStatus.CONFIRMED, 10, krw), 1_003L, fee(FeeStatus.PROVISIONAL, 15, usd)));
+
+        JobRunMessage first = signal(jobId);
+        deliver(first);
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.QUEUED);
+            assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.resultJson()).isNull();
+            assertThat(job.scheduledAt()).isBeforeOrEqualTo(Instant.now());
+        }));
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertOneNotice(OWNER, jobId, "JOB_FAILED", 0);
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
+        var retry = signals(jobId);
+        assertThat(retry).extracting(JobRunMessage::attempt).containsExactlyInAnyOrder(0, 1);
+        deliver(retry.stream().filter(message -> message.attempt() == 1).findFirst().orElseThrow());
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
+        assertThat(jobs.findById(id)).hasValueSatisfying(job -> assertThat(job.attempt()).isEqualTo(2));
+        assertThat(worker.dispatch(id, first.attempt(), first.type())).isEqualTo(JobDispatchResult.SKIPPED);
+        verify(verifiedCohorts, times(2)).load(id, query);
+        verify(costsAndFees, times(2)).findCosts(eq(List.of(new CostKey(201, approvedAt), new CostKey(202, approvedAt), new CostKey(203, approvedAt))));
+        verify(costsAndFees, times(2)).findPaymentFees(eq(List.of(1_001L, 1_002L, 1_003L)));
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED");
+        assertOneNotice(OTHER_ADMIN, jobId, "JOB_SUCCEEDED", 0);
+
+        var detail = getReport(jobId, OTHER_ADMIN, MemberRole.ADMIN);
+        assertThat(detail).hasStatusOk().bodyJson().extractingPath("$.dataBody.reportId").isEqualTo(jobId);
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.from").isEqualTo(FROM);
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.to").isEqualTo(TO);
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.currencies[*].currency").asArray().containsExactly("KRW", "USD");
+        String won = "$.dataBody.currencies[0]";
+        String dollar = "$.dataBody.currencies[1]";
+        assertThat(detail).bodyJson().extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(1_600);
+        assertThat(detail).bodyJson().extractingPath(won + ".totals.status.code").isEqualTo("INCOMPLETE");
+        assertThat(detail).bodyJson().extractingPath(won + ".totals.reasons[*].code").asArray()
+            .containsExactlyInAnyOrder("GOODS_COST_MISSING", "PACKAGING_COST_MISSING");
+        assertThat(detail).bodyJson().extractingPath(won + ".totals.contributionMargin").isNull();
+        assertThat(detail).bodyJson().extractingPath(won + ".salesRanking[*].productId").asArray().containsExactly("301", "302");
+        assertThat(detail).bodyJson().extractingPath(won + ".marginRanking[*].productId").asArray().containsExactly("302");
+        assertThat(detail).bodyJson().extractingPath(won + ".marginRanking[0].totals.contributionMargin.amount").isEqualTo(280);
+        assertThat(detail).bodyJson().extractingPath(dollar + ".totals.status.code").isEqualTo("ESTIMATED");
+        assertThat(detail).bodyJson().extractingPath(dollar + ".totals.contributionMargin.amount").isEqualTo(385);
+        assertThat(detail).bodyJson().extractingPath(dollar + ".totals.contributionMargin.currency").isEqualTo("USD");
+        assertThat(detail).bodyJson().extractingPath(dollar + ".marginRanking").asArray().isEmpty();
+    }
+
+    @Test
+    void blocksAnUnverifiedReturnEvenWhenItsApprovalIsInTheCohort() {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        var pendingRestock = new RecordedRefund(901, RefundKind.RETURN, Money.of(400, krw), Money.zero(krw), RestockState.UNKNOWN,
+            List.of(new RefundItem(102, 1, null)));
+        var order = orderFacts(2, krw, 400, 2, List.of(pendingRestock));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query, Set.of(Approval.of(order)), List.of(order)));
+
+        deliver(signal(jobId));
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "FAILED"));
+        assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.resultJson()).isNull();
+        });
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertOneNotice(OWNER, jobId, "JOB_FAILED");
+        verifyNoInteractions(costsAndFees);
+    }
+
+    private static ContributionMarginOrderFacts orderFacts(long id, CurrencyCode currency, long price, int quantity, List<RecordedRefund> refunds) {
+        Money unitPrice = Money.of(price, currency);
+        Money items = unitPrice.times(quantity);
+        var line = new SaleLine(id + 100, id + 300, id + 200, unitPrice, quantity);
+        return new ContributionMarginOrderFacts(id, id + 1_000, Instant.parse(FROM), currency, items, Money.zero(currency), items,
+            List.of(new ContributionMarginOrderFacts.Line(line, items)), refunds);
+    }
+
+    private static Cost cost(long amount, CurrencyCode currency, Instant at) {
+        return new Cost(Money.of(amount, currency), at, at);
+    }
+
+    private static PaymentFee fee(FeeStatus status, long amount, CurrencyCode currency) {
+        return new PaymentFee(FeeAvailability.PROVIDED, new Fee(status, amount, currency));
     }
 
     @Test
@@ -420,12 +573,17 @@ class ContributionMarginReportRequestPostgresTest {
     }
 
     private JobRunMessage signal(String jobId) {
+        var messages = signals(jobId);
+        assertThat(messages).hasSize(1);
+        return messages.getFirst();
+    }
+
+    private List<JobRunMessage> signals(String jobId) {
         var payloads = jdbc.queryForList("select payload from operations.outbox where event_type = ? and aggregate_id = ?",
             String.class, JobRunMessage.EVENT_TYPE, jobId);
-        assertThat(payloads).hasSize(1);
-        JobRunMessage signal = envelopes.payload(envelopes.decode(payloads.getFirst()), JobRunMessage.class);
-        assertThat(signal.jobId()).isEqualTo(jobId);
-        return signal;
+        List<JobRunMessage> messages = payloads.stream().map(payload -> envelopes.payload(envelopes.decode(payload), JobRunMessage.class)).toList();
+        assertThat(messages).extracting(JobRunMessage::jobId).containsOnly(jobId);
+        return messages;
     }
 
     private void deliver(JobRunMessage signal) {
@@ -445,46 +603,8 @@ class ContributionMarginReportRequestPostgresTest {
     static class Config {
 
         @Bean
-        SyntheticHandler contributionMarginSyntheticHandler(ObjectMapper json) {
-            return new SyntheticHandler(json);
-        }
-    }
-
-    static final class SyntheticHandler implements JobHandler {
-
-        private final ObjectMapper json;
-        private final CountDownLatch entered = new CountDownLatch(1);
-        private final CountDownLatch release = new CountDownLatch(1);
-
-        SyntheticHandler(ObjectMapper json) {
-            this.json = json;
-        }
-
-        @Override public String type() { return TYPE; }
-        @Override public AdminPermission permission() { return AdminPermission.COST_READ; }
-        @Override public String displayName() { return "공헌이익 리포트"; }
-
-        @Override
-        public String failureNotice(String errorCode) {
-            return "SYNTHETIC_COHORT_INCOMPLETE".equals(errorCode) ? "승인 원천을 확인할 수 없습니다." : null;
-        }
-
-        @Override
-        public JobOutcome execute(JobExecution job) {
-            if ("USD".equals(json.readTree(job.payloadJson()).path("currency").asString())) {
-                throw new JobExecutionException("SYNTHETIC_COHORT_INCOMPLETE", false);
-            }
-            entered.countDown();
-            try {
-                if (!release.await(15, TimeUnit.SECONDS)) {
-                    throw new AssertionError("합성 실행 신호가 오지 않았습니다.");
-                }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(interrupted);
-            }
-            job.checkpoint(90, "합성 실행을 완료했습니다.");
-            return new JobOutcome("{\"synthetic\":true}");
+        VerifiedContributionMarginCohortPort verifiedContributionMarginCohortPort() {
+            return mock(VerifiedContributionMarginCohortPort.class);
         }
     }
 }
