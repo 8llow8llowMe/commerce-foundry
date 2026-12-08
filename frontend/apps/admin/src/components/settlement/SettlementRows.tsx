@@ -7,7 +7,11 @@ import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type Ref 
 import { formatAdminMoney } from '@/lib/admin-money';
 import { periodDays } from '@/lib/analytics/period';
 import { formatJobTime } from '@/lib/job/format';
-import type { SettlementDay, SettlementMismatch } from '@/lib/settlement/model';
+import {
+  readPayoutSchedule,
+  type SettlementDay,
+  type SettlementMismatch,
+} from '@/lib/settlement/model';
 import { MAX_MISMATCH_PAGE, settlementHref, type SettlementQuery } from '@/lib/settlement/query';
 import { isOpenMismatch } from '@/lib/settlement/resolve';
 import { MismatchResolvePanel } from './MismatchResolvePanel';
@@ -19,6 +23,7 @@ const dayHeaders = [
   'PG 금액',
   '수수료',
   'PG 지급 금액',
+  'PG 지급 예정일',
   '미해결 불일치',
   '마지막 PG 수집 성공 (KST)',
   '마지막 대사 완료 (KST)',
@@ -54,7 +59,7 @@ export function SettlementDayRows({
     );
   const byDate = new Map(days.map((row) => [row.soldDate, row]));
   return (
-    <Table caption="일별 정산 요약" headers={dayHeaders}>
+    <Table caption="일별 정산 요약" headers={dayHeaders} scrollLabel="일별 정산 표">
       {periodDays(query)
         .reverse()
         .map((date) => {
@@ -82,6 +87,9 @@ export function SettlementDayRows({
                       <span className="text-muted-fg">수집 성공 기록 없음</span>
                     )}
                   </td>
+                  <td className={cell}>
+                    <PayoutSchedule row={row} />
+                  </td>
                   <td className={cell}>{row.reconciledAt ? row.mismatchCount : '—'}</td>
                   <td className={cell}>
                     <Time value={row.collectedAt} />
@@ -100,6 +108,37 @@ export function SettlementDayRows({
         })}
     </Table>
   );
+}
+
+function PayoutSchedule({ row }: { row: SettlementDay }) {
+  const evidence = readPayoutSchedule(row);
+  switch (evidence.kind) {
+    case 'uncollected':
+      return <span className="text-muted-fg">예정일 미수집</span>;
+    case 'countMismatch':
+      return (
+        <span className="text-muted-fg">
+          지급 예정일 표시 불가
+          <span className="block text-xs">수집 거래 수 불일치</span>
+        </span>
+      );
+    case 'unavailable':
+      return <span className="text-muted-fg">지급 예정일 표시 불가</span>;
+    case 'observed':
+      return (
+        <>
+          {evidence.dates.map((date) => (
+            <time key={date} dateTime={date} className="block whitespace-nowrap">
+              {date}
+            </time>
+          ))}
+          {row.itemCount === 0 && <span className="text-muted-fg">수집 거래 0건</span>}
+          {evidence.undatedItemCount > 0 && (
+            <span className="text-muted-fg">예정일 없는 거래 {evidence.undatedItemCount}건</span>
+          )}
+        </>
+      );
+  }
 }
 
 /**
@@ -256,15 +295,27 @@ function Table({
   caption,
   headers,
   containerRef,
+  scrollLabel,
   children,
 }: {
   caption: string;
   headers: string[];
   containerRef?: Ref<HTMLDivElement>;
+  scrollLabel?: string;
   children: ReactNode;
 }) {
   return (
-    <div ref={containerRef} className="mt-3 overflow-x-auto">
+    <div
+      ref={containerRef}
+      role={scrollLabel ? 'region' : undefined}
+      aria-label={scrollLabel}
+      tabIndex={scrollLabel ? 0 : undefined}
+      className={
+        scrollLabel
+          ? 'mt-3 overflow-x-auto focus-visible:outline-2 focus-visible:outline-primary'
+          : 'mt-3 overflow-x-auto'
+      }
+    >
       <table className="w-full min-w-max text-left text-sm">
         <caption className="sr-only">{caption}</caption>
         <thead className="text-muted-fg">

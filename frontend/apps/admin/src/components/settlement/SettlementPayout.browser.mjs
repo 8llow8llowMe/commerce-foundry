@@ -25,6 +25,8 @@ const FOLLOW_UP = '미해결 대사 불일치 보기';
 const SUMMARY_ERROR = 'PG 지급 관측 정보를 조회하지 못했습니다.';
 const FORBIDDEN = '이 기능을 사용할 권한이 없습니다.';
 const CAPTURED_AT = '2026-11-29T16:30:00Z';
+const SCHEDULE_DATES = ['2026-12-01', '2026-12-03'];
+const NEW_SCHEDULE_DATE = '2026-11-30';
 const MIXED_HREF = '/settlements?' + new URLSearchParams(RANGE);
 const OPEN_QUERY = { ...RANGE, status: 'OPEN', page: '0' };
 const OPEN_HREF = '/settlements?' + new URLSearchParams(OPEN_QUERY) + '#settlement-mismatches';
@@ -32,6 +34,12 @@ const money = (amount) => ({ amount, currency: 'KRW' });
 const metadata = (code, name) => ({ code, name, description: '' });
 const collected = metadata('COLLECTED', '수집 완료');
 const failed = metadata('FAILED', '실행 실패');
+const schedule = (observedAt, dates, undatedItemCount) => ({
+  dates,
+  undatedItemCount,
+  source: 'TOSS_SETTLEMENT',
+  observedAt,
+});
 
 const observedDay = {
   soldDate: RANGE.to,
@@ -43,6 +51,7 @@ const observedDay = {
   mismatchCount: 0,
   collectedAt: CAPTURED_AT,
   reconciledAt: null,
+  payoutSchedule: schedule(CAPTURED_AT, SCHEDULE_DATES, 1),
 };
 const zeroDay = {
   ...observedDay,
@@ -51,6 +60,7 @@ const zeroDay = {
   feeTotal: money(0),
   payOutTotal: money(0),
   itemCount: 0,
+  payoutSchedule: schedule(CAPTURED_AT, [], 0),
 };
 const mixedDays = [
   observedDay,
@@ -65,8 +75,9 @@ const mixedDays = [
     mismatchCount: 2,
     collectedAt: '2026-11-29T01:00:00Z',
     reconciledAt: '2026-11-29T01:10:00Z',
+    payoutSchedule: schedule('2026-11-29T01:00:00Z', ['2026-12-02'], 0),
   },
-  { ...zeroDay, soldDate: '2026-11-27', status: failed, collectedAt: null },
+  { ...zeroDay, soldDate: '2026-11-27', status: failed, collectedAt: null, payoutSchedule: null },
   zeroDay,
 ];
 const openMismatch = {
@@ -89,6 +100,8 @@ const resolvedMismatch = {
   paymentKey: 'fixture3***',
   type: metadata('CANCEL_TOTAL', '취소 금액 불일치'),
   status: metadata('RESOLVED', '해결'),
+  expected: { amount: 125, currency: 'USD' },
+  actual: { amount: -150, currency: 'USD' },
   resolvedAt: '2026-11-29T02:10:00Z',
   resolution: metadata('MANUAL', '직접 확인 후 해소'),
   resolutionNote: '합성 정산 자료 확인',
@@ -156,8 +169,15 @@ async function startGateway(t) {
           return ok(
             response,
             isNew
-              ? [{ ...observedDay, soldDate: NEW_RANGE.from, payOutTotal: money(789) }]
-              : mixedDays,
+              ? [
+                  {
+                    ...observedDay,
+                    soldDate: NEW_RANGE.from,
+                    payOutTotal: money(789),
+                    payoutSchedule: schedule(CAPTURED_AT, [NEW_SCHEDULE_DATE], 0),
+                  },
+                ]
+              : (session.days ?? mixedDays),
           );
         }
         await session.mismatchesGate?.promise;
@@ -274,6 +294,21 @@ const rowFor = (table, date) =>
     .getByRole('row')
     .filter({ has: table.page().getByRole('rowheader', { name: date, exact: true }) });
 
+async function cellsByRowAndColumn(table) {
+  const headers = await table.getByRole('columnheader').allTextContents();
+  return (date, label) => {
+    const index = headers.indexOf(label);
+    assert.notEqual(index, -1, label);
+    return rowFor(table, date).locator('th, td').nth(index);
+  };
+}
+
+function dateTimes(cell) {
+  return cell
+    .locator('time')
+    .evaluateAll((elements) => elements.map((time) => [time.dateTime, time.textContent]));
+}
+
 async function visit(page, origin, href = MIXED_HREF) {
   const response = await page.goto(origin + href, { waitUntil: 'domcontentloaded' });
   assert.equal(response?.status(), 200);
@@ -300,7 +335,10 @@ test(
 
     async function scenario(run, options = {}, role = 'OWNER') {
       const session = gateway.session(role, options);
-      const context = await browser.newContext({ serviceWorkers: 'block' });
+      const context = await browser.newContext({
+        serviceWorkers: 'block',
+        timezoneId: 'America/Los_Angeles',
+      });
       const requests = [];
       const blocked = [];
       try {
@@ -335,7 +373,7 @@ test(
     }
 
     await t.test(
-      'renders each payout evidence state with KST and opens the selected OPEN scope',
+      'renders PG schedules and KST observations and opens the selected OPEN scope',
       async () => {
         const mismatchesGate = Promise.withResolvers();
         await scenario(
@@ -344,13 +382,9 @@ test(
             const table = summaryTable(page);
             await table.waitFor();
             assert.equal(await followUp(page).count(), 0);
-            const headers = await table.getByRole('columnheader').allTextContents();
-            const cell = (date, label) => {
-              const index = headers.indexOf(label);
-              assert.notEqual(index, -1, label);
-              return rowFor(table, date).locator('th, td').nth(index);
-            };
+            const cell = await cellsByRowAndColumn(table);
             const payout = (date) => cell(date, 'PG 지급 금액');
+            const payoutDates = (date) => cell(date, 'PG 지급 예정일');
 
             assert.deepEqual(await table.getByRole('rowheader').allTextContents(), [
               RANGE.to,
@@ -366,6 +400,11 @@ test(
             const collectedTime = cell(RANGE.to, '마지막 PG 수집 성공 (KST)').locator('time');
             assert.equal(await collectedTime.getAttribute('datetime'), CAPTURED_AT);
             assert.match(await collectedTime.textContent(), /26\. 11\. 30\. 오전 1:30:00/);
+            assert.deepEqual(
+              await dateTimes(payoutDates(RANGE.to)),
+              SCHEDULE_DATES.map((date) => [date, date]),
+            );
+            await exact(payoutDates(RANGE.to), '예정일 없는 거래 1건').waitFor();
 
             await exact(payout('2026-11-28'), '-420원').waitFor();
             await exact(payout('2026-11-28'), '마지막 수집 성공분').waitFor();
@@ -374,12 +413,17 @@ test(
               '실행 실패',
             );
             assert.equal(await cell('2026-11-28', '미해결 불일치').textContent(), '2');
+            assert.deepEqual(await dateTimes(payoutDates('2026-11-28')), [
+              ['2026-12-02', '2026-12-02'],
+            ]);
+            assert.equal(await payoutDates('2026-11-28').textContent(), '2026-12-02');
 
             assert.equal(
               await cell('2026-11-27', '수집·대사 실행 상태').textContent(),
               '실행 실패',
             );
             assert.equal(await payout('2026-11-27').textContent(), '수집 성공 기록 없음');
+            assert.equal(await payoutDates('2026-11-27').textContent(), '예정일 미수집');
             assert.equal(await cell('2026-11-27', '마지막 PG 수집 성공 (KST)').textContent(), '—');
             assert.equal(
               await rowFor(table, '2026-11-26').getByRole('cell').textContent(),
@@ -388,21 +432,29 @@ test(
             await exact(payout(RANGE.from), '0원').waitFor();
             await exact(payout(RANGE.from), '마지막 수집 성공분').waitFor();
             assert.equal(await cell(RANGE.from, '거래 수').textContent(), '0');
+            assert.equal(await payoutDates(RANGE.from).textContent(), '수집 거래 0건');
 
             const explanation = await summary(page).locator('#settlement-days-source').innerText();
             assert.match(explanation, /매출일별 마지막 수집 성공분의 합계/);
+            assert.match(explanation, /마지막 수집 성공분의 토스페이먼츠 정산 자료/);
+            assert.match(explanation, /매출일 조회 기간 밖의 날짜도 표시합니다/);
             assert.match(
               explanation,
-              /이 화면에서는 지급 예정일과 실제 은행 입금 여부·시각·금액을 확인할 수 없습니다/,
+              /실제 입금 여부·시각·금액은 수취 계좌 거래 내역에서 확인합니다/,
             );
-            assert.match(
-              explanation,
-              /지급 예정일은 PG 정산 자료에서, 실제 입금은 수취 계좌 거래 내역에서 별도로 확인합니다/,
+            assert.equal(await table.getByRole('columnheader', { name: /은행 입금/ }).count(), 0);
+            assert.equal(
+              await page.evaluate((dates) => {
+                const stored = [JSON.stringify(localStorage), JSON.stringify(sessionStorage)];
+                return stored.some((storage) => dates.some((date) => storage.includes(date)));
+              }, SCHEDULE_DATES),
+              false,
             );
-            assert.ok(headers.every((label) => !/지급 예정일|은행 입금/.test(label)));
 
             mismatchesGate.resolve();
             await exact(mismatchTable(page), 'fixture3***').waitFor();
+            await exact(mismatchTable(page), '$1.25').waitFor();
+            await exact(mismatchTable(page), '-$1.50').waitFor();
             const link = followUp(page);
             assert.equal(await link.getAttribute('href'), OPEN_HREF);
             await link.hover();
@@ -442,6 +494,7 @@ test(
             );
             await exact(mismatchTable(page), 'fixture2***').waitFor();
             await exact(mismatchTable(page), '미해결').waitFor();
+            await exact(mismatchTable(page), '12,000원').waitFor();
             assert.equal(await exact(mismatchTable(page), 'fixture3***').count(), 0);
             const target = page.getByRole('heading', { name: '대사 불일치', exact: true });
             assert.equal(await target.getAttribute('id'), new URL(page.url()).hash.slice(1));
@@ -451,6 +504,58 @@ test(
             assert.equal(await filters.locator('select[name="type"]').inputValue(), '');
           },
           { mismatchesGate },
+        );
+      },
+    );
+
+    await t.test(
+      'isolates unavailable schedule evidence from successful collection totals',
+      async () => {
+        const missingDate = '2026-11-28';
+        const countMismatch = '2026-11-27';
+        const malformed = '2026-11-26';
+        const { payoutSchedule: malformedSchedule, ...legacyDay } = observedDay;
+        await scenario(
+          async (page) => {
+            await visit(page, origin);
+            const table = summaryTable(page);
+            await table.waitFor();
+            const cell = await cellsByRowAndColumn(table);
+            const payoutDates = (date) => cell(date, 'PG 지급 예정일');
+
+            assert.equal(await cell(RANGE.to, '수집·대사 실행 상태').textContent(), '수집 중');
+            assert.deepEqual(
+              await dateTimes(payoutDates(RANGE.to)),
+              SCHEDULE_DATES.map((date) => [date, date]),
+            );
+            assert.equal(await payoutDates(missingDate).textContent(), '예정일 없는 거래 1건');
+            assert.match(
+              await payoutDates(countMismatch).innerText(),
+              /^지급 예정일 표시 불가\s+수집 거래 수 불일치$/,
+            );
+            for (const date of [countMismatch, malformed, RANGE.from]) {
+              assert.deepEqual(await dateTimes(payoutDates(date)), []);
+              await exact(cell(date, 'PG 지급 금액'), '29,100원').waitFor();
+            }
+            for (const date of [malformed, RANGE.from]) {
+              assert.equal(await payoutDates(date).textContent(), '지급 예정일 표시 불가');
+            }
+            assert.equal(await summary(page).getByRole('alert').count(), 0);
+            await exact(mismatchTable(page), 'fixture2***').waitFor();
+          },
+          {
+            days: [
+              { ...observedDay, status: metadata('COLLECTING', '수집 중') },
+              { ...mixedDays[1], payoutSchedule: schedule(mixedDays[1].collectedAt, [], 1) },
+              { ...observedDay, soldDate: countMismatch, payoutSchedule: null },
+              {
+                ...observedDay,
+                soldDate: malformed,
+                payoutSchedule: { ...malformedSchedule, dates: ['2026-12-05', '2026-12-05'] },
+              },
+              { ...legacyDay, soldDate: RANGE.from },
+            ],
+          },
         );
       },
     );
@@ -472,6 +577,7 @@ test(
           ]);
           assert.equal(retry.status(), 200);
           await exact(summaryTable(page), '29,100원').waitFor();
+          await exact(summaryTable(page), SCHEDULE_DATES[0]).waitFor();
           assert.equal(await summary(page).getByRole('alert').count(), 0);
           assert.equal(await exact(mismatchTable(page), 'fixture2***').count(), 1);
           assert.deepEqual(
@@ -541,7 +647,9 @@ test(
 
           newPeriod.resolve();
           await exact(summaryTable(page), '789원').waitFor();
+          await exact(summaryTable(page), NEW_SCHEDULE_DATE).waitFor();
           assert.equal(await exact(summaryTable(page), '29,100원').count(), 0);
+          assert.equal(await exact(summaryTable(page), SCHEDULE_DATES[0]).count(), 0);
           assert.equal(await exact(summaryTable(page), '0원').count(), 0);
           assert.deepEqual(await summaryTable(page).getByRole('rowheader').allTextContents(), [
             NEW_RANGE.from,

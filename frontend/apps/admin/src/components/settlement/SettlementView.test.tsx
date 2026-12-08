@@ -129,15 +129,19 @@ describe('정산 조회 화면', () => {
     expect(fetchMock.mock.calls.every(([, init]) => init?.cache === 'no-store')).toBe(true);
     const summary = node.querySelector('section[aria-labelledby="settlement-days"]')!;
     expect(summary.getAttribute('aria-describedby')).toBe('settlement-days-source');
+    expect(
+      summary.querySelector('[role="region"][aria-label="일별 정산 표"]')?.getAttribute('tabindex'),
+    ).toBe('0');
     const source = summary.querySelector('#settlement-days-source')?.textContent;
     expect(source).toContain('매출일별 마지막 수집 성공분의 합계');
     expect(source).toContain('매출일(거래 집계 기준일)');
     expect(source).toContain('마지막 PG 수집 성공 시각(자료를 가져온 시각)');
-    expect(source).toMatch(/지급\s+예정일과 실제 은행 입금 여부·시각·금액을 확인할 수 없습니다/);
     expect(source).toMatch(
-      /지급 예정일은 PG 정산 자료에서,\s+실제 입금은 수취 계좌 거래 내역에서 별도로 확인합니다/,
+      /PG 지급 예정일은\s+마지막 수집 성공분의 토스페이먼츠 정산 자료에서 가져오며/,
     );
-    expect(source).toMatch(/나머지 수집·대사 항목은 기록이 없으면\s+—로 표시합니다./);
+    expect(source).toMatch(/매출일 조회 기간 밖의 날짜도\s+표시합니다/);
+    expect(source).toContain('실제 입금 여부·시각·금액은 수취 계좌 거래 내역에서 확인합니다.');
+    expect(source).toMatch(/나머지\s+수집·대사 항목은 기록이 없으면 —로 표시합니다./);
     const payout = summary.querySelector('tbody tr td:nth-child(6)');
     expect([...payout!.children].map((child) => child.textContent)).toEqual([
       '-12,225원',
@@ -150,6 +154,7 @@ describe('정산 조회 화면', () => {
         '매출일 (KST)',
         '수집·대사 실행 상태',
         'PG 지급 금액',
+        'PG 지급 예정일',
         '마지막 PG 수집 성공 (KST)',
       ]),
     );
@@ -178,7 +183,10 @@ describe('정산 조회 화면', () => {
     ]) {
       expect(node.textContent).toContain(value);
     }
-    expect(node.querySelector('td[colspan="8"]')?.textContent).toBe('미수집');
+    expect(node.querySelector('td[colspan="9"]')?.textContent).toBe('미수집');
+    expect(summary.querySelector('tbody tr td:nth-child(7)')?.textContent).toBe(
+      '지급 예정일 표시 불가',
+    );
     expect(node.querySelector('time[datetime="2026-12-01T02:00:00Z"]')).not.toBeNull();
     expect(node.querySelector('time[datetime="2026-12-01T03:00:00Z"]')).not.toBeNull();
     expect(node.querySelector('a[href$="&page=1"]')?.textContent).toBe('다음');
@@ -194,6 +202,7 @@ describe('정산 조회 화면', () => {
       itemCount: 0,
       mismatchCount: 0,
       collectedAt: null,
+      payoutSchedule: null,
     };
     const collected = {
       ...initialized,
@@ -201,6 +210,12 @@ describe('정산 조회 화면', () => {
       status: status('RECONCILED', '대사 완료'),
       collectedAt: day.collectedAt,
       reconciledAt: day.collectedAt,
+      payoutSchedule: {
+        dates: [],
+        undatedItemCount: 0,
+        source: 'TOSS_SETTLEMENT',
+        observedAt: day.collectedAt,
+      },
     };
     fetchMock.mockImplementation(async (path) =>
       String(path).includes('/mismatches') ? mismatchPage([]) : ok([initialized, collected]),
@@ -208,14 +223,44 @@ describe('정산 조회 화면', () => {
     await show();
     const [failed, reconciled, missing] = [...node.querySelectorAll('tbody tr')];
     expect(failed?.textContent).toContain('실행 실패');
-    expect([...failed!.querySelectorAll('td')].slice(1, 6).map((cell) => cell.textContent)).toEqual(
-      ['—', '—', '—', '수집 성공 기록 없음', '—'],
+    expect([...failed!.querySelectorAll('td')].slice(1, 7).map((cell) => cell.textContent)).toEqual(
+      ['—', '—', '—', '수집 성공 기록 없음', '예정일 미수집', '—'],
     );
     expect(
-      [...reconciled!.querySelectorAll('td')].slice(1, 6).map((cell) => cell.textContent),
-    ).toEqual(['0', '0원', '0원', '0원마지막 수집 성공분', '0']);
+      [...reconciled!.querySelectorAll('td')].slice(1, 7).map((cell) => cell.textContent),
+    ).toEqual(['0', '0원', '0원', '0원마지막 수집 성공분', '수집 거래 0건', '0']);
     expect(reconciled?.querySelector('td')?.textContent).toBe('대사 완료');
     expect(missing?.querySelector('td')?.textContent).toBe('미수집');
+  });
+
+  it('거래 수가 맞지 않아 비어 있는 근거와 잘못된 예정일 근거를 구분한다', async () => {
+    const malformed = {
+      ...day,
+      soldDate: '2026-11-30',
+      payoutSchedule: {
+        dates: ['2026-12-04'],
+        undatedItemCount: 0,
+        source: 'TOSS_SETTLEMENT',
+        observedAt: '2026-12-01T01:01:00Z',
+      },
+    };
+    fetchMock.mockResolvedValueOnce(ok([{ ...day, payoutSchedule: null }, malformed]));
+    fetchMock.mockResolvedValueOnce(mismatchPage([discrepancy]));
+    await show();
+
+    const summary = node.querySelector('section[aria-labelledby="settlement-days"]')!;
+    expect(
+      [...summary.querySelectorAll('tbody tr td:nth-child(7)')].map((cell) => cell.textContent),
+    ).toEqual(['지급 예정일 표시 불가수집 거래 수 불일치', '지급 예정일 표시 불가']);
+    expect(
+      [...summary.querySelectorAll('tbody time')].map((time) => time.getAttribute('datetime')),
+    ).toEqual([day.collectedAt, day.collectedAt]);
+    expect(summary.querySelectorAll('td:nth-child(6) span:first-child')).toHaveLength(2);
+    expect(summary.querySelector('td:nth-child(6) span:first-child')?.textContent).toBe(
+      '-12,225원',
+    );
+    expect(node.textContent).toContain('$1.25');
+    expect(summary.querySelector('[role="alert"]')).toBeNull();
   });
 
   it.each([
