@@ -1,8 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_JOB_MISSING;
-import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_MISMATCH;
-import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_REPORT_UNVERIFIED;
+import static com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade.supported;
 
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
@@ -13,24 +12,20 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.pres
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
-import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
-import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantSalesQuestionAdminUseCase;
-import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade.EvidenceScope;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
-import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Clock;
-import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -41,9 +36,6 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** 검증된 관리자 주체로 내부 순매출 질문을 준비하고, 확정 생성 작업에 연결된 저장 근거를 읽는다. */
@@ -53,16 +45,13 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
 
     public static final String JOB_TYPE = "ASSISTANT_SALES_QUESTION";
     private static final String DEDUP_PREFIX = "assistant-sales-question:";
-    private static final LocalDate FIRST_DATE = LocalDate.of(1, 1, 1);
-    private static final LocalDate LAST_DATE = LocalDate.of(9999, 12, 31);
 
     private final SalesReportProperties properties;
     private final Clock clock;
     private final ObjectMapper mapper;
     private final JobContextReadProcessor jobs;
     private final JobRegistrationProcessor registration;
-    private final SalesReportStoreProcessor reports;
-    private final AssistantSalesSnapshotProcessor snapshots;
+    private final AssistantSalesQuestionSourceFacade sourceReads;
     private final AssistantSalesQuestionAdminPresenter presenter;
 
     public Prepared prepare(MemberPrincipal principal, Question question) {
@@ -87,12 +76,12 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
         var scope = prepared.scope;
         var payload = mapper.createObjectNode()
             .put("metric", "NET_SALES")
-            .put("periodType", scope.period.type().name())
-            .put("startDate", scope.period.startDate().toString())
-            .put("endDate", scope.period.endDate().toString())
-            .put("zone", scope.zone.getId())
-            .put("currency", scope.currency.name())
-            .put("sourceSalesReportJobId", Long.toString(scope.jobId));
+            .put("periodType", scope.period().type().name())
+            .put("startDate", scope.period().startDate().toString())
+            .put("endDate", scope.period().endDate().toString())
+            .put("zone", scope.zone().getId())
+            .put("currency", scope.currency().name())
+            .put("sourceSalesReportJobId", Long.toString(scope.jobId()));
         return new JobRequest(JOB_TYPE, mapper.writeValueAsString(payload), DEDUP_PREFIX + prepared.memberId + ":" + prepared.requestKey,
             prepared.memberId, 0, null);
     }
@@ -163,7 +152,7 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
             case SUCCEEDED -> Status.SUCCEEDED;
         };
         Instant retryScheduledAt = status == Status.RETRY_WAITING ? job.scheduledAt() : null;
-        var source = status == Status.SUCCEEDED ? readStoredScope(job.payloadJson(), job.finishedAt()).map(this::readSourceAnswer).orElse(null) : null;
+        var source = status == Status.SUCCEEDED ? sourceReads.readStoredScope(job.payloadJson(), job.finishedAt()).map(sourceReads::readSourceAnswer).orElse(null) : null;
         return new AssistantSalesQuestionResultView(status, retryScheduledAt, source);
     }
 
@@ -172,96 +161,19 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
     public AssistantSalesQuestionEvidence read(MemberPrincipal principal, Prepared prepared) {
         requireOwner(principal, prepared);
         var scope = prepared.scope;
-        long jobId = scope.jobId;
+        long jobId = scope.jobId();
         var result = jobs.findSucceededResult(jobId, SalesReportJobProcessor.TYPE);
         if (result.isEmpty()) {
-            return AssistantSalesQuestionEvidence.unavailable(SOURCE_JOB_MISSING, scope.currency, Source.job(jobId));
+            return AssistantSalesQuestionEvidence.unavailable(SOURCE_JOB_MISSING, scope.currency(), Source.job(jobId));
         }
-        return readEvidence(scope, result.get().resultJson());
+        return sourceReads.readEvidence(scope, result.get().resultJson());
     }
 
     /** 요청자의 질문 범위에서 원천 작업 상태와 성공한 저장 근거를 한 읽기 경계에서 관측한다. */
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
     public AssistantSalesAnswerView readAnswer(MemberPrincipal principal, Prepared prepared) {
         requireOwner(principal, prepared);
-        return readSourceAnswer(prepared.scope);
-    }
-
-    private AssistantSalesAnswerView readSourceAnswer(EvidenceScope input) {
-        long jobId = input.jobId;
-        var scope = new Scope(input.period.type().name(), input.period.startDate(), input.period.endDate(), input.zone.getId(), input.currency, jobId);
-        var observed = jobs.findById(jobId).filter(job -> job.id() == jobId && SalesReportJobProcessor.TYPE.equals(job.type()));
-        if (observed.isEmpty()) {
-            return new AssistantSalesAnswerView(scope, SourceJobStatus.UNAVAILABLE, null, null);
-        }
-
-        var job = observed.get();
-        var status = switch (job.status()) {
-            case QUEUED -> job.errorCode() == null ? SourceJobStatus.QUEUED : SourceJobStatus.RETRY_WAITING;
-            case RUNNING -> SourceJobStatus.RUNNING;
-            case FAILED -> Job.LEASE_EXPIRED.equals(job.errorCode()) ? SourceJobStatus.LEASE_EXPIRED : SourceJobStatus.FAILED;
-            case CANCELLED -> SourceJobStatus.CANCELLED;
-            case SUCCEEDED -> SourceJobStatus.SUCCEEDED;
-        };
-        Instant retryScheduledAt = status == SourceJobStatus.RETRY_WAITING ? job.scheduledAt() : null;
-        if (status != SourceJobStatus.SUCCEEDED) {
-            return new AssistantSalesAnswerView(scope, status, retryScheduledAt, null);
-        }
-
-        var evidence = readEvidence(input, job.resultJson());
-        if (evidence.status() == SOURCE_MISMATCH) {
-            evidence = AssistantSalesQuestionEvidence.unavailable(SOURCE_MISMATCH, input.currency, Source.job(jobId));
-        }
-        return new AssistantSalesAnswerView(scope, status, null, evidence);
-    }
-
-    private AssistantSalesQuestionEvidence readEvidence(EvidenceScope input, String resultJson) {
-        long jobId = input.jobId;
-        if (resultJson == null) {
-            return AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, input.currency, Source.job(jobId));
-        }
-        return reports.findForJobResult(jobId, resultJson)
-            .map(report -> snapshots.read(report, jobId, input.period, input.zone, input.currency))
-            .orElseGet(() -> AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, input.currency, Source.job(jobId)));
-    }
-
-    private Optional<EvidenceScope> readStoredScope(String payloadJson, Instant finishedAt) {
-        try {
-            JsonNode payload = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
-                DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(payloadJson);
-            if (payload == null || !payload.isObject() || payload.size() != 7 || !"NET_SALES".equals(requiredString(payload, "metric"))) {
-                return Optional.empty();
-            }
-            var type = SalesReportPeriod.Type.valueOf(requiredString(payload, "periodType"));
-            String startDate = requiredString(payload, "startDate");
-            String endDate = requiredString(payload, "endDate");
-            String zoneId = requiredString(payload, "zone");
-            var start = LocalDate.parse(startDate);
-            var end = LocalDate.parse(endDate);
-            var zone = ZoneId.of(zoneId);
-            var currency = CurrencyCode.valueOf(requiredString(payload, "currency"));
-            String sourceJobId = requiredString(payload, "sourceSalesReportJobId");
-            if (!supported(start) || !supported(end) || !start.toString().equals(startDate) || !end.toString().equals(endDate)
-                || !zone.getId().equals(zoneId) || !sourceJobId.matches("[1-9][0-9]{0,18}")
-                || (currency != CurrencyCode.KRW && currency != CurrencyCode.USD)) {
-                return Optional.empty();
-            }
-            var period = SalesReportPeriod.containing(type, start);
-            if (!period.startDate().equals(start) || !period.endDate().equals(end) || !period.isFinishedBefore(LocalDate.ofInstant(finishedAt, zone))) {
-                return Optional.empty();
-            }
-            return Optional.of(new EvidenceScope(period, zone, currency, Long.parseLong(sourceJobId)));
-        } catch (JacksonException | IllegalArgumentException | DateTimeException exception) {
-            return Optional.empty();
-        }
-    }
-
-    private static String requiredString(JsonNode payload, String field) {
-        JsonNode value = payload.path(field);
-        if (!value.isString()) {
-            throw new IllegalArgumentException("순매출 질문의 저장 입력이 올바르지 않습니다.");
-        }
-        return value.stringValue();
+        return sourceReads.readSourceAnswer(prepared.scope);
     }
 
     private static void requireOwner(MemberPrincipal principal, Prepared prepared) {
@@ -277,13 +189,6 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
             throw new AccessDeniedException("순매출 리포트 조회 권한이 없습니다.");
         }
         return principal.memberId();
-    }
-
-    private static boolean supported(LocalDate date) {
-        return !date.isBefore(FIRST_DATE) && !date.isAfter(LAST_DATE);
-    }
-
-    private record EvidenceScope(SalesReportPeriod period, ZoneId zone, CurrencyCode currency, long jobId) {
     }
 
     public record Question(SalesReportPeriod.Type periodType, LocalDate date, CurrencyCode currency, long sourceSalesReportJobId, UUID requestKey) {
@@ -310,11 +215,11 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
         }
 
         public SalesReportPeriod period() {
-            return scope.period;
+            return scope.period();
         }
 
         public ZoneId zone() {
-            return scope.zone;
+            return scope.zone();
         }
     }
 }

@@ -13,7 +13,9 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.domainlayer.job.adapter.in.event.JobRunEventListener;
 import com.commercefoundry.domainlayer.job.adapter.in.scheduler.JobLeaseExpiryScheduler;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -89,6 +91,11 @@ class OperationsServiceApplicationTests {
         assertThat(applicationContext.getBeansOfType(GroupedOpenApi.class).values())
             .extracting(GroupedOpenApi::getGroup)
             .containsExactlyInAnyOrder("customer", "admin");
+    }
+
+    @Test
+    void assistantQuestionExecutorIsNotRegisteredForSubmission() {
+        assertThat(applicationContext.getBean(JobHandlerProcessor.class).find(AssistantSalesQuestionFacade.JOB_TYPE)).isEmpty();
     }
 
     @Test
