@@ -21,6 +21,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor.GenerationRows;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.JobProperties;
@@ -65,6 +66,7 @@ class SalesReportJobProcessorTest {
     private static final LocalDate TODAY = LocalDate.of(2026, 11, 30);
     private static final LocalDate WEEK_START = LocalDate.of(2026, 11, 23);
     private static final LocalDate WEEK_END = LocalDate.of(2026, 11, 29);
+    private static final SalesReportPeriod WEEK = new SalesReportPeriod(SalesReportPeriod.Type.WEEKLY, WEEK_START, WEEK_END);
 
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final SalesReportStoreProcessor store = mock(SalesReportStoreProcessor.class);
@@ -91,8 +93,7 @@ class SalesReportJobProcessorTest {
     void setUp() {
         when(execution.jobId()).thenReturn(42L);
         when(store.save(any(), anyBoolean())).thenAnswer(invocation -> invocation.getArgument(0));
-        when(store.readDailyRows(any(), any())).thenReturn(empty());
-        when(store.findDailySummaries(any(), any())).thenReturn(List.of());
+        when(store.readGenerationRows(any())).thenReturn(new GenerationRows(empty(), List.of()));
     }
 
     private SalesReport savedReport() {
@@ -194,8 +195,7 @@ class SalesReportJobProcessorTest {
             assertThat(report.jobId()).isEqualTo(42L);
             assertThat(report.definitionVersion()).isEqualTo("v2");
             assertThat(report.generatedAt()).isEqualTo(CLOCK.instant());
-            verify(store).readDailyRows(WEEK_START, WEEK_END);
-            verify(store).findDailySummaries(LocalDate.of(2026, 11, 16), LocalDate.of(2026, 11, 22));
+            verify(store).readGenerationRows(WEEK);
             JsonNode result = mapper.readTree(outcome.resultJson());
             assertThat(result.path("reportId").asString()).isEqualTo(Long.toString(report.id()));
             assertThat(result.path("startDate").asString()).isEqualTo("2026-11-23");
@@ -209,8 +209,10 @@ class SalesReportJobProcessorTest {
             LocalDate first = LocalDate.of(2026, 2, 1);
             LocalDate last = LocalDate.of(2026, 2, 28);
             when(execution.payloadJson()).thenReturn("{\"period\":\"MONTHLY\",\"date\":\"2026-02-01\",\"source\":\"REQUESTED\"}");
-            when(store.readDailyRows(first, last)).thenReturn(new SalesDailyRowsQueryResult(
-                List.of(storedNetSummary(last, 200), storedNetSummary(first, 100)), List.of(), List.of(), List.of()));
+            var current = new SalesDailyRowsQueryResult(
+                List.of(storedNetSummary(last, 200), storedNetSummary(first, 100)), List.of(), List.of(), List.of());
+            when(store.readGenerationRows(new SalesReportPeriod(SalesReportPeriod.Type.MONTHLY, first, last)))
+                .thenReturn(new GenerationRows(current, List.of()));
 
             handlerOf(true).execute(execution);
 
@@ -226,8 +228,9 @@ class SalesReportJobProcessorTest {
         @DisplayName("일간 기본값은 매장 시간대 어제다 (UTC 날짜로는 하루 어긋난다)")
         void scheduledDailyIsYesterdayInStoreZone() {
             when(execution.payloadJson()).thenReturn("{\"period\":\"DAILY\"}");
-            when(store.readDailyRows(WEEK_END, WEEK_END)).thenReturn(new SalesDailyRowsQueryResult(
-                List.of(storedNetSummary(WEEK_END, 200)), List.of(), List.of(), List.of()));
+            var current = new SalesDailyRowsQueryResult(List.of(storedNetSummary(WEEK_END, 200)), List.of(), List.of(), List.of());
+            when(store.readGenerationRows(SalesReportPeriod.containing(SalesReportPeriod.Type.DAILY, WEEK_END)))
+                .thenReturn(new GenerationRows(current, List.of()));
 
             handlerOf(true).execute(execution);
 
@@ -344,8 +347,7 @@ class SalesReportJobProcessorTest {
 
         private JsonNode generateWeek(SalesDailyRowsQueryResult current, List<SalesDailyRowsQueryResult.Summary> previous) {
             when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
-            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(current);
-            when(store.findDailySummaries(LocalDate.of(2026, 11, 16), LocalDate.of(2026, 11, 22))).thenReturn(previous);
+            when(store.readGenerationRows(WEEK)).thenReturn(new GenerationRows(current, previous));
             handlerOf(true).execute(execution);
             return savedResult();
         }
@@ -409,16 +411,15 @@ class SalesReportJobProcessorTest {
                 ["2026-11-25","2026-11-26","2026-11-27","2026-11-28"]
                 """));
             assertThat(result.path("truncatedDates")).isEqualTo(mapper.readTree("[\"2026-11-23\"]"));
-            verify(store).readDailyRows(WEEK_START, WEEK_END);
+            verify(store).readGenerationRows(WEEK);
         }
 
         @Test
         @DisplayName("가드를 켜면 v2에 일별 순매출만 추가하고 가드를 끄면 기존 v1 JSON을 저장한다")
         void dailyTrendFlagSelectsVersionAndLeavesExistingFieldsUnchanged() {
             when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
-            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(weekRows());
-            when(store.findDailySummaries(WEEK_START.minusWeeks(1), WEEK_END.minusWeeks(1)))
-                .thenReturn(List.of(summary(WEEK_START.minusWeeks(1), "KRW", "DOMESTIC", 2, 100000, 0, 0, 0)));
+            var previous = List.of(summary(WEEK_START.minusWeeks(1), "KRW", "DOMESTIC", 2, 100000, 0, 0, 0));
+            when(store.readGenerationRows(WEEK)).thenReturn(new GenerationRows(weekRows(), previous));
 
             handlerOf(true, false).execute(execution);
             handlerOf(true, true).execute(execution);
@@ -443,10 +444,11 @@ class SalesReportJobProcessorTest {
 
         private void prepareDailyNetSalesOverflow() {
             when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
-            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(new SalesDailyRowsQueryResult(
+            var current = new SalesDailyRowsQueryResult(
                 List.of(summary(WEEK_START, "KRW", "DOMESTIC", 1, Long.MAX_VALUE, 0, 0, 0),
                     summary(WEEK_START, "KRW", "INTERNATIONAL", 1, 1, 0, 0, 0)),
-                List.of(), List.of(), List.of()));
+                List.of(), List.of(), List.of());
+            when(store.readGenerationRows(WEEK)).thenReturn(new GenerationRows(current, List.of()));
         }
 
         @Test
@@ -489,9 +491,10 @@ class SalesReportJobProcessorTest {
 
         private void assertPaymentMethodTotalOverflow(long approvalCount, long grossApprovedAmount) {
             when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
-            when(store.readDailyRows(WEEK_START, WEEK_END)).thenReturn(new SalesDailyRowsQueryResult(List.of(), List.of(), List.of(
+            var current = new SalesDailyRowsQueryResult(List.of(), List.of(), List.of(
                 new SalesDailyRowsQueryResult.PaymentMethod(WEEK_START, "KRW", "CARD", approvalCount, grossApprovedAmount),
-                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_END, "KRW", "CARD", 1, 1)), List.of()));
+                new SalesDailyRowsQueryResult.PaymentMethod(WEEK_END, "KRW", "CARD", 1, 1)), List.of());
+            when(store.readGenerationRows(WEEK)).thenReturn(new GenerationRows(current, List.of()));
 
             assertThatThrownBy(() -> handlerOf(true).execute(execution)).isInstanceOfSatisfying(JobExecutionException.class, exception -> {
                 assertThat(exception.getErrorCode()).isEqualTo("SALES_REPORT_PAYMENT_METHOD_TOTAL_OVERFLOW");

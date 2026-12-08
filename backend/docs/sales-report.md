@@ -93,10 +93,13 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
 
 ```text
 SALES_REPORT (작업 엔진, 트랜잭션 밖)
-  payload → 기간 확정 → SalesReportStoreProcessor.readDailyRows (읽기 트랜잭션 하나: 요약 · 상품 합 · 결제수단 · 잘린 날짜, 테이블마다 질의 1번)
-          → findDailySummaries(직전 기간) → SalesReportContent.assemble → save (@Transactional, 새 행)
+  payload → 기간 확정 → SalesReportStoreProcessor.readGenerationRows (당기 요약 · 상품 합 · 결제수단 · 잘린 날짜 · 직전 요약)
+          → SalesReportContent.assemble → save (@Transactional, 새 행)
           → 작업 성공 커밋 → SalesReportGeneratedEvent → (정기 생성만) 리포트 준비 알림
 ```
+
+당기와 직전 기간의 생성 근거는 짧은 읽기 전용 `REPEATABLE READ` 트랜잭션 하나에서 같은 커밋 시점으로 읽는다. 합산과 저장은 이 읽기 트랜잭션이 끝난 뒤 수행한다.
+일별 재집계는 날짜마다 독립적으로 커밋되므로, 같은 읽기 스냅숏에 날짜별로 다른 집계 실행의 결과가 들어갈 수 있다.
 
 ### 7-1. 기간 규칙
 
@@ -146,7 +149,7 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
   날짜를 고정한 정기 작업의 신규 결과는 `recovery_receipt=true`로 저장한다. `uk_sales_report_job_id_recovery_receipt`가 같은 작업의 동시 저장을 한 행으로 제한한다.
   기존 행의 표식은 null로 두고 같은 작업·기간의 정기 행이 여럿이면 가장 작은 리포트 ID를 재사용한다. 기존 행을 갱신하거나 삭제하지 않는다.
 - 작업 결과 JSON 은 `{"reportId":"…","periodType":"WEEKLY","startDate":"…","endDate":"…","missingDateCount":0}` 뿐이다.
-- 날짜를 고정한 정기 작업을 재개하면 집계 전에 저장 결과를 찾는다. 저장 이후 원천이 정정됐어도 기존 ID·기간·결측일 수로 작업 결과를 확정한다.
+- 날짜를 고정한 정기 작업을 재개하면 집계 전에 저장 결과를 찾는다. 같은 작업·기간의 저장 스냅숏을 그대로 사용하고 기존 ID·기간·결측일 수로 작업 결과를 확정한다.
   날짜가 없는 기존 플래너 입력은 실행 시점 기준 기간을 사용한다. 운영자 요청은 기존 생성 이력을 유지한다.
 - 배포할 때 스냅숏의 nullable 컬럼과 제약을 먼저 적용하고 구 버전 정기 워커 실행을 종료한 뒤 새 워커로 전환한다.
   구 버전이 준비 알림을 보낸 뒤 성공 기록을 잃은 작업은 새 워커가 재개할 때 기존 알림과 중복될 수 있으므로 전환 전에 확인한다.

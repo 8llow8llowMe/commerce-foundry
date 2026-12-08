@@ -376,8 +376,9 @@ class SalesDailyReportH2Test {
     }
 
     private SalesReportContent dailyContent(LocalDate day, ZoneId zone) {
-        return SalesReportContent.assemble(SalesReportPeriod.containing(SalesReportPeriod.Type.DAILY, day), zone,
-            reportStore.readDailyRows(day, day), reportStore.findDailySummaries(day.minusDays(1), day.minusDays(1)), true);
+        var period = SalesReportPeriod.containing(SalesReportPeriod.Type.DAILY, day);
+        var rows = reportStore.readGenerationRows(period);
+        return SalesReportContent.assemble(period, zone, rows.current(), rows.previousSummaries(), true);
     }
 
     private static void assertGroups(SalesReportContent content, long domesticGross, long domesticRefund) {

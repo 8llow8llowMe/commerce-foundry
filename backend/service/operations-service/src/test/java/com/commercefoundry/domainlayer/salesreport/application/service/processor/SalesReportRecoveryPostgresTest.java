@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.salesreport.application.service.processo
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.ALREADY_REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
+import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.WEEKLY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
@@ -23,6 +24,7 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobRunP
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
@@ -37,6 +39,7 @@ import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportObservationAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -49,12 +52,22 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.sql.DataSource;
+import net.ttddyy.dsproxy.ExecutionInfo;
+import net.ttddyy.dsproxy.QueryInfo;
+import net.ttddyy.dsproxy.listener.QueryExecutionListener;
+import net.ttddyy.dsproxy.support.ProxyDataSource;
+import net.ttddyy.dsproxy.support.ProxyDataSourceBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -64,6 +77,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -76,6 +91,7 @@ import tools.jackson.databind.ObjectMapper;
     "operations.jobs.planner.enabled=false",
     "commerce.messaging.enabled=false",
     "operations.sales-report.enabled=true",
+    "operations.sales-report.daily-trend-enabled=true",
     "operations.sales-report.ai-summary-enabled=false",
     "operations.sales-report.recompute-days=1",
     "operations.sales-report.zone=Asia/Seoul"
@@ -100,6 +116,7 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private SalesReportTriggerUseCase trigger;
     @Autowired private SalesReportObservationAdminUseCase observation;
     @Autowired private SalesDailyAggregateJobProcessor aggregateWorker;
+    @Autowired private SalesDailyReportWriteProcessor dailyWriter;
     @Autowired private SalesReportJobProcessor worker;
     @Autowired private SalesReportStoreProcessor store;
     @Autowired private JobRepositoryPort jobs;
@@ -111,6 +128,8 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private ObjectMapper mapper;
     @Autowired private MutableClock clock;
     @Autowired private TransactionTemplate transactions;
+    @Autowired private PlatformTransactionManager transactionManager;
+    @Autowired private ProductReadInterleave productRead;
     @MockitoBean private NotificationRecipientPort recipients;
     @MockitoBean private OrderSalesSummaryClient orders;
     @MockitoBean private PaymentApprovalSummaryClient payments;
@@ -188,6 +207,107 @@ class SalesReportRecoveryPostgresTest {
             """, (row, index) -> tuple(row.getLong("recipient_member_id"), row.getString("title")),
             "/admin/reports/sales/" + reportId))
             .containsExactly(tuple(7L, "일간 매출 리포트가 준비되었습니다 (2026-11-04)"));
+    }
+
+    @Test
+    void keepsCurrentAndPreviousSalesFromOneSnapshotAcrossACommittedRecompute() {
+        clock.now = Instant.parse("2026-12-13T15:00:01Z"); // 서울 12월 14일 월요일, UTC는 아직 일요일이다.
+        LocalDate start = LocalDate.of(2026, 12, 7);
+        LocalDate previousStart = start.minusWeeks(1);
+        var period = SalesReportPeriod.containing(WEEKLY, start);
+        dailyWriter.replace(new SalesDailyReport(start, "v1", true, clock.instant(), List.of(summary(100, 100)),
+            List.of(product(100)), List.of(new SalesDailyReport.PaymentMethod("KRW", "CARD", 1, 120))));
+        dailyWriter.replace(summaryDay(previousStart, 50));
+        dailyWriter.replace(summaryDay(period.endDate().plusDays(1), 990));
+
+        assertThat(trigger.trigger(clock.instant(), WEEKLY)).isEqualTo(REGISTERED);
+        Job running = claim(jobs.findActiveByDedupKey(TYPE, "sales-report:scheduled:WEEKLY:" + start).orElseThrow(), "weekly-snapshot");
+        var write = new TransactionTemplate(transactionManager);
+        write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        var recomputed = new AtomicBoolean();
+        productRead.afterNextSelect(() -> {
+            write.executeWithoutResult(status -> {
+                dailyWriter.replace(new SalesDailyReport(start, "v1", false, clock.instant(), List.of(summary(300, 0)),
+                    List.of(product(250)), List.of(new SalesDailyReport.PaymentMethod("KRW", "EASY_PAY", 1, 350))));
+                dailyWriter.replace(summaryDay(start.plusDays(1), 40));
+                dailyWriter.replace(summaryDay(previousStart, 75));
+            });
+            recomputed.set(true);
+        });
+
+        JobOutcome original;
+        try {
+            original = worker.execute(execution(running));
+        } finally {
+            productRead.clear();
+        }
+        assertThat(recomputed).isTrue();
+        long firstReportId = reportId(original.resultJson());
+        var originalSnapshot = store.findForJobResult(running.id(), original.resultJson()).orElseThrow();
+        var first = store.get(firstReportId);
+        assertThat(first.definitionVersion()).isEqualTo(SalesReport.DEFINITION_VERSION);
+        assertThat(first.periodType()).isEqualTo(WEEKLY);
+        assertThat(first.startDate()).isEqualTo(start);
+        assertThat(first.endDate()).isEqualTo(period.endDate());
+        assertThat(first.result().path("zone").asString()).isEqualTo("Asia/Seoul");
+        assertThat(first.result().path("missingDates")).isEqualTo(mapper.valueToTree(period.dates().stream().skip(1).map(LocalDate::toString).toList()));
+        assertThat(first.result().path("truncatedDates")).isEqualTo(mapper.readTree("[\"2026-12-07\"]"));
+        var before = first.result().path("currencies").get(0);
+        assertThat(before.path("currency").asString()).isEqualTo("KRW");
+        assertThat(before.path("dailyNetSales")).isEqualTo(mapper.readTree("[{\"date\":\"2026-12-07\",\"netAmount\":0}]"));
+        assertThat(before.path("totals").path("netAmount").asLong()).isZero();
+        assertThat(before.path("topProducts").get(0).path("lineAmount").asLong()).isEqualTo(100);
+        assertThat(before.path("paymentMethods")).isEqualTo(mapper.readTree("[{\"method\":\"CARD\",\"approvalCount\":1,\"grossApprovedAmount\":120}]"));
+        assertThat(before.path("comparison").path("previousNetAmount").asLong()).isEqualTo(50);
+
+        var requestedJob = registration.register(new JobRequest(TYPE, """
+            {"period":"WEEKLY","date":"2026-12-07","source":"REQUESTED"}
+            """, "test:weekly-snapshot-independent", 7L, 0, null)).job();
+        var fresh = worker.execute(execution(claim(requestedJob, "weekly-recomputed")));
+        long freshReportId = reportId(fresh.resultJson());
+        assertThat(freshReportId).isNotEqualTo(firstReportId);
+        var latest = store.get(freshReportId);
+        assertThat(latest.result().path("missingDates")).isEqualTo(mapper.valueToTree(period.dates().stream().skip(2).map(LocalDate::toString).toList()));
+        assertThat(latest.result().path("truncatedDates")).isEqualTo(mapper.readTree("[]"));
+        var after = latest.result().path("currencies").get(0);
+        assertThat(after.path("dailyNetSales")).isEqualTo(mapper.readTree("""
+            [{"date":"2026-12-07","netAmount":300},{"date":"2026-12-08","netAmount":40}]
+            """));
+        assertThat(after.path("totals").path("netAmount").asLong()).isEqualTo(340);
+        assertThat(after.path("topProducts").get(0).path("lineAmount").asLong()).isEqualTo(250);
+        assertThat(after.path("paymentMethods")).isEqualTo(mapper.readTree("[{\"method\":\"EASY_PAY\",\"approvalCount\":1,\"grossApprovedAmount\":350}]"));
+        assertThat(after.path("comparison").path("previousNetAmount").asLong()).isEqualTo(75);
+        assertThat(store.get(firstReportId)).isEqualTo(first);
+
+        transactions.executeWithoutResult(status -> {
+            assertThat(results.succeed(running.id(), running.workerId(), running.attempt(), original.resultJson())).isTrue();
+            status.setRollbackOnly();
+        });
+        assertThat(jobs.findSucceededResultJson(running.id(), TYPE)).isEmpty();
+        clock.now = clock.instant().plus(LEASE).plusSeconds(1);
+        assertThat(leases.expire(running.id())).isTrue();
+        Job resumed = claim(jobs.findById(running.id()).orElseThrow(), "weekly-snapshot-retry");
+        assertThat(resumed.attempt()).isEqualTo(2);
+        var recovered = worker.execute(execution(resumed));
+        assertThat(recovered).isEqualTo(original);
+        assertThat(results.succeed(resumed.id(), resumed.workerId(), resumed.attempt(), recovered.resultJson())).isTrue();
+
+        var committedResult = jobs.findSucceededResultJson(resumed.id(), TYPE);
+        assertThat(committedResult).contains(original.resultJson());
+        assertThat(committedResult.flatMap(json -> store.findForJobResult(resumed.id(), json))).contains(originalSnapshot);
+        assertThat(reportCount(running.id())).isOne();
+    }
+
+    private SalesDailyReport summaryDay(LocalDate date, long amount) {
+        return new SalesDailyReport(date, "v1", false, clock.instant(), List.of(summary(amount, 0)), List.of(), List.of());
+    }
+
+    private static SalesDailyReport.Summary summary(long gross, long refund) {
+        return new SalesDailyReport.Summary("KRW", "DOMESTIC", 1, gross, 0, gross, refund, gross - refund, 0, 0);
+    }
+
+    private static SalesDailyReport.Product product(long amount) {
+        return new SalesDailyReport.Product(404L, "KRW", "합성 상품", 1, amount, 1, null, null, null, null);
     }
 
     @Test
@@ -513,8 +633,57 @@ class SalesReportRecoveryPostgresTest {
             """, date);
     }
 
+    static class ProductReadInterleave implements QueryExecutionListener {
+
+        private final ThreadLocal<Runnable> afterSelect = new ThreadLocal<>();
+
+        void afterNextSelect(Runnable action) {
+            afterSelect.set(action);
+        }
+
+        void clear() {
+            afterSelect.remove();
+        }
+
+        @Override
+        public void beforeQuery(ExecutionInfo execution, List<QueryInfo> queries) {
+        }
+
+        @Override
+        public void afterQuery(ExecutionInfo execution, List<QueryInfo> queries) {
+            Runnable action = afterSelect.get();
+            if (action != null && execution.isSuccess() && queries.stream().anyMatch(ProductReadInterleave::isProductSum)) {
+                clear();
+                action.run();
+            }
+        }
+
+        private static boolean isProductSum(QueryInfo query) {
+            String sql = query.getQuery().stripLeading().toLowerCase(Locale.ROOT);
+            return sql.startsWith("select ") && sql.contains("sales_daily_product ") && sql.contains(" group by ");
+        }
+    }
+
     @TestConfiguration
     static class Config {
+
+        @Bean
+        ProductReadInterleave productReadInterleave() {
+            return new ProductReadInterleave();
+        }
+
+        @Bean
+        static BeanPostProcessor observeProductRead(ObjectProvider<ProductReadInterleave> observers) {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String name) {
+                    if (bean instanceof DataSource source && !(bean instanceof ProxyDataSource)) {
+                        return ProxyDataSourceBuilder.create(source).listener(observers.getObject()).build();
+                    }
+                    return bean;
+                }
+            };
+        }
 
         @Bean
         @Primary
