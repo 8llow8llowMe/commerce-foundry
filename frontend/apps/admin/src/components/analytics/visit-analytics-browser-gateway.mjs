@@ -100,6 +100,7 @@ const reports = {
     { totalVisits: 42, rows: [{ countryCode: 'US', visits: 42 }] },
   ),
   empty: report(0, 0, null, null, { totalVisits: 0, rows: [] }),
+  countryEmpty: report(220, 33, null, null, { totalVisits: 0, rows: [] }),
 };
 
 function json(response, status, envelope) {
@@ -181,7 +182,10 @@ export async function startVisitGateway() {
         }
 
         let [status, code] = (section === 'products/top' && rankingErrors[scenario]) || [200, null];
-        if (scenario === 'denied' && section === 'summary') {
+        if (
+          (scenario === 'denied' && section === 'summary') ||
+          (scenario === 'countryDenied' && section === 'countries')
+        ) {
           status = 403;
           code = 'SECURITY_005';
         }
