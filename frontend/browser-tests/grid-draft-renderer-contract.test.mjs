@@ -521,6 +521,28 @@ async function assertGroupLayoutEditing(page, context, origin) {
     );
   }
 
+  // Keep the console narrow while switching layouts. The selected PC spans must still apply.
+  await page.setViewportSize({ width: 390, height: 900 });
+  await button('전체 폭').click();
+  await assertGroupChildSpans(children, 'mobileSpan');
+  for (const [preset, spanField] of [
+    ['1440 px', 'desktopSpan'],
+    ['390 px', 'mobileSpan'],
+    ['768 px', 'desktopSpan'],
+  ]) {
+    await button(preset).click();
+    await assertGroupChildSpans(children, spanField);
+    assert.ok((await viewport.evaluate((node) => node.clientWidth)) <= 390);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      await page.evaluate(() => document.documentElement.clientWidth),
+    );
+  }
+  assert.deepEqual(
+    await page.evaluate(() => window.gridDraftExchanges?.map(({ method }) => method)),
+    ['GET'],
+  );
+
   await page.evaluate(() => {
     window.gridRejectNextDraftWrite = true;
   });
@@ -583,6 +605,8 @@ async function assertGroupLayoutEditing(page, context, origin) {
   assert.equal(await field(2).inputValue(), GROUP_CHILDREN[1].text);
   assert.equal(await span(2, '모바일').inputValue(), '3');
   assert.equal(await save.isDisabled(), true);
+  assert.equal(await button('768 px').getAttribute('aria-pressed'), 'true');
+  await assertGroupChildSpans(children, 'desktopSpan');
   return after.responseBody.dataBody.documentJson;
 }
 

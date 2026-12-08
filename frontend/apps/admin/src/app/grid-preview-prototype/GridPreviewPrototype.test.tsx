@@ -150,6 +150,36 @@ function withDraft(document: DocumentV1) {
   });
 }
 
+it('배치 프리셋 전환은 편집한 PC·모바일 칸과 초안 원문을 보존한다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  const viewport = host.querySelector<HTMLElement>('[data-testid="grid-preview-viewport"]')!;
+
+  await click('1440 px');
+  expect(viewport.dataset.previewLayout).toBe('desktop');
+  expect(button('초안 저장').disabled).toBe(true);
+  await changeSpan('1');
+  await click('390 px');
+  expect(viewport.dataset.previewLayout).toBe('mobile');
+  await changeSpan('12', '상품 참조 모바일 칸 수');
+  const edited = renderedDocument();
+  expect(edited.blocks.find((block: Block) => block.type === 'product')).toMatchObject({
+    desktopSpan: 1,
+    mobileSpan: 12,
+  });
+
+  await click('768 px');
+  expect(viewport.dataset.previewLayout).toBe('desktop');
+  expect(button('768 px').getAttribute('aria-pressed')).toBe('true');
+  await click('전체 폭');
+  expect(viewport.dataset.previewLayout).toBeUndefined();
+  expect(spanControl().value).toBe('1');
+  expect(spanControl('상품 참조 모바일 칸 수').value).toBe('12');
+  expect(renderedDocument()).toEqual(edited);
+  expect(button('초안 저장').disabled).toBe(false);
+  expect(methods(fetchImpl)).toEqual(['GET']);
+});
+
 it('빈 초안에 지원 유형을 추가하고 같은 유형의 기존 행을 보존한다', async () => {
   const fetchImpl = withDraft({ schemaVersion: 1, blocks: [] });
   await render(<GridDraftEditor fetchImpl={fetchImpl} />);
@@ -1429,19 +1459,28 @@ it('실제 페이지 ID로 게시한 뒤 과거 게시본을 새 초안으로 �
   await click('초안 2번 게시');
   expect(host.textContent).toContain('최근 확인한 게시본 2번');
   expect(renderedDocument()).toEqual(second);
+  await click('768 px');
+  const draftPreview = host.querySelector<HTMLElement>(
+    'section:has([aria-label="미리보기 폭"]) [data-testid="grid-preview-viewport"]',
+  );
+  expect(draftPreview?.dataset.previewLayout).toBe('desktop');
   await click('게시 이력 조회');
   await click('1번 게시본 복원 검토');
   expect(mutations).toHaveLength(1);
-  expect(host.querySelector('[data-preview-layout="desktop"]')).not.toBeNull();
   await click('모바일');
-  expect(host.querySelector<HTMLElement>('[data-preview-layout="mobile"]')?.style.width).toBe(
-    '390px',
+  const restorationPreview = host.querySelector<HTMLElement>(
+    'section:has([aria-label="복원 미리보기 배치"]) [data-testid="grid-preview-viewport"]',
   );
+  expect(restorationPreview?.dataset.previewLayout).toBe('mobile');
+  expect(restorationPreview?.style.width).toBe('390px');
+  expect(draftPreview?.dataset.previewLayout).toBe('desktop');
   expect(renderedDocument()).toEqual(second);
   await click('1번 게시본을 초안으로 복원');
   expect(host.textContent).toContain('초안 버전 3');
   expect(host.textContent).toContain('최근 확인한 게시본 2번');
   expect(renderedDocument()).toEqual(original);
+  expect(draftPreview?.dataset.previewLayout).toBe('desktop');
+  expect(button('768 px').getAttribute('aria-pressed')).toBe('true');
   expect(button('초안 저장').disabled).toBe(true);
   await click('초안 3번 게시');
   expect(host.textContent).toContain('최근 확인한 게시본 3번');
