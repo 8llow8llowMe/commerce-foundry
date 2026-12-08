@@ -1,0 +1,35 @@
+package com.commercefoundry.domainlayer.job.adapter.out.persistence;
+
+import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobSystemObservationRepository;
+import com.commercefoundry.domainlayer.job.application.port.out.JobSystemObservationRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
+import org.springframework.stereotype.Component;
+
+@Component
+@RequiredArgsConstructor
+public class JobSystemObservationRepositoryAdapter implements JobSystemObservationRepositoryPort {
+
+    private static final Limit LATEST_ONLY = Limit.of(1);
+    private static final Limit RECENT_OUTCOME_LIMIT = Limit.of(128);
+    private static final Set<JobStatus> FAILURE_STATES = Set.of(JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.FAILED);
+
+    private final JobSystemObservationRepository repository;
+
+    @Override
+    public List<JobSystemObservation> findRecentOutcomes(String type, String failureCode) {
+        return repository.findRecentOutcomes(type, JobStatus.SUCCEEDED, FAILURE_STATES, failureCode, RECENT_OUTCOME_LIMIT);
+    }
+
+    @Override
+    public Optional<JobSystemObservation> findLatestByDedupKey(String type, String dedupKey) {
+        return repository.findLatestByDedupKey(type, dedupKey, LATEST_ONLY).stream()
+            .findFirst()
+            .map(row -> new JobSystemObservation(row.getJobId(), row.getStatus(), null, null, null));
+    }
+}

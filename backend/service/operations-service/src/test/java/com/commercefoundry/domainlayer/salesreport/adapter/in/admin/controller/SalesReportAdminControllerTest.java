@@ -14,10 +14,13 @@ import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportAdminResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportObservationResponse;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportErrorCode;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportException;
+import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportObservationInfo.Status;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportObservationAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.persistence.dto.PageResponse;
@@ -36,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -56,6 +60,7 @@ class SalesReportAdminControllerTest {
 
     private static final String PATH = "/api/v1/admin/reports/sales";
     private static final String REPORT_PATH = PATH + "/4611686018427387904";
+    private static final String OBSERVATION_PATH = PATH + "/scheduled-observation";
     private static final String KEY = "report-request-0001";
 
     @Autowired
@@ -63,6 +68,9 @@ class SalesReportAdminControllerTest {
 
     @MockitoBean
     private SalesReportAdminUseCase salesReportAdminUseCase;
+
+    @MockitoBean
+    private SalesReportObservationAdminUseCase salesReportObservationAdminUseCase;
 
     private static SalesReportAdminResponse.Accepted accepted() {
         return new SalesReportAdminResponse.Accepted("4611686018427387905", SalesReportPeriod.Type.WEEKLY.toMetadata(), LocalDate.of(2026, 11, 23),
@@ -120,6 +128,70 @@ class SalesReportAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(false);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+    }
+
+    @Nested
+    class ScheduledObservation {
+
+        @ParameterizedTest
+        @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER"})
+        void reportReadersReceiveStatusMetadataAndStringJobIdWithoutCaching(MemberRole role) {
+            LocalDate day = LocalDate.of(2026, 11, 24);
+            given(salesReportObservationAdminUseCase.observe(SalesReportPeriodUnit.DAILY, day))
+                .willReturn(new SalesReportObservationResponse(SalesReportPeriod.Type.DAILY.toMetadata(), day, day,
+                    Status.SOURCE_UNAVAILABLE.toMetadata(), null, "4611686018427387905", day));
+
+            MvcTestResult result = get(OBSERVATION_PATH + "?period=DAILY&date=2026-11-24", role);
+
+            assertThat(result).hasStatusOk();
+            assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.periodType.code").isEqualTo("DAILY");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.startDate").isEqualTo("2026-11-24");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.endDate").isEqualTo("2026-11-24");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("SOURCE_UNAVAILABLE");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.status.name").isEqualTo(Status.SOURCE_UNAVAILABLE.getDisplayName());
+            assertThat(result).bodyJson().extractingPath("$.dataBody.status.description").isEqualTo(Status.SOURCE_UNAVAILABLE.getDescription());
+            assertThat(result).bodyJson().extractingPath("$.dataBody.reportId").isNull();
+            assertThat(result).bodyJson().extractingPath("$.dataBody.jobId").isEqualTo("4611686018427387905");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.sourceFailureDate").isEqualTo("2026-11-24");
+            assertThat(result).bodyJson().doesNotHavePath("$.dataBody.errorMessage");
+            verifyNoInteractions(salesReportAdminUseCase);
+        }
+
+        @Test
+        void requiresAnAuthenticatedReportReader() {
+            String path = OBSERVATION_PATH + "?period=DAILY";
+            for (MemberRole role : List.of(MemberRole.STAFF, MemberRole.CUSTOMER)) {
+                SecurityEnvelopeAssertions.assertEnvelope(get(path, role).getResponse(), SecurityErrorCode.FORBIDDEN);
+            }
+            SecurityEnvelopeAssertions.assertEnvelope(mvc.get().uri(path).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+            verifyNoInteractions(salesReportObservationAdminUseCase);
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {"?date=2026-11-24 | 199", "?period=YEARLY | 198", "?period=DAILY&date=2026/11/24 | 198"})
+        void validatesRequiredPeriodAndDateFormat(String query, String errorSuffix) {
+            assertFail(get(OBSERVATION_PATH + query, MemberRole.MANAGER), HttpStatus.BAD_REQUEST, "SALES_REPORT_" + errorSuffix);
+            verifyNoInteractions(salesReportObservationAdminUseCase);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"2026-11-24Z", "2026-11-24+09:00", "+10000-11-24", "-0001-11-24", "0000-11-24", "2026-02-30", "2026-11-2"})
+        void acceptsOnlyTenCharacterCalendarDates(String date) {
+            MvcTestResult result = mvc.get().uri(OBSERVATION_PATH).param("period", "DAILY").param("date", date)
+                .header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.MANAGER)).exchange();
+
+            assertFail(result, HttpStatus.BAD_REQUEST, "SALES_REPORT_198");
+            verifyNoInteractions(salesReportObservationAdminUseCase);
+        }
+
+        @Test
+        void passesOmittedDateAndReturnsTheExistingPeriodError() {
+            given(salesReportObservationAdminUseCase.observe(SalesReportPeriodUnit.WEEKLY, null))
+                .willThrow(new SalesReportException(SalesReportErrorCode.PERIOD_NOT_FINISHED));
+
+            assertFail(get(OBSERVATION_PATH + "?period=WEEKLY", MemberRole.MANAGER), HttpStatus.BAD_REQUEST, "SALES_REPORT_002");
+        }
     }
 
     @Nested

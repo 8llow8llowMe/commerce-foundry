@@ -3,16 +3,20 @@ package com.commercefoundry.domainlayer.salesreport.adapter.in.admin.controller;
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
+import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.request.SalesReportObservationDate;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportAdminResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportObservationResponse;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportValidationMessage;
-import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportObservationAdminUseCase;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.audit.AdminAudited;
 import com.commercefoundry.security.principal.AdminAuthority;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
@@ -41,7 +45,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>파라미터 검증은 Spring MVC 의 메서드 검증이 한다 — 클래스에 {@code @Validated} 를 달지 않는다 ({@code coding-conventions.md} §8-2).
  */
-@Tag(name = "[어드민] 매출 리포트", description = "일간 · 주간 · 월간 매출 리포트 만들기 · 목록 · 상세")
+@Tag(name = "[어드민] 매출 리포트", description = "일간 · 주간 · 월간 매출 리포트 만들기 · 목록 · 상세 · 정기 리포트 관측")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -49,6 +53,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class SalesReportAdminController {
 
     private final SalesReportAdminUseCase salesReportAdminUseCase;
+    private final SalesReportObservationAdminUseCase salesReportObservationAdminUseCase;
 
     @Operation(
         summary = "매출 리포트 만들기 요청",
@@ -85,6 +90,23 @@ public class SalesReportAdminController {
         @Min(value = 1, message = SalesReportValidationMessage.SIZE_RANGE) @Max(value = 100, message = SalesReportValidationMessage.SIZE_RANGE) int size
     ) {
         return ResponseEntity.ok().body(Response.success(salesReportAdminUseCase.getReports(periodType, page, size)));
+    }
+
+    @Operation(
+        summary = "완료 기간의 정기 매출 리포트 관측",
+        description = "저장한 정기 리포트와 작업 기록에서 해당 기간의 상태를 읽는다. 집계·리포트 기능이 꺼져 있어도 조회할 수 있다. "
+            + "SOURCE_UNAVAILABLE은 해당 기간의 저장된 일별 집계 원천 실패를 뜻한다."
+    )
+    @PreAuthorize(AdminAuthority.REPORT_READ)
+    @GetMapping("/scheduled-observation")
+    public ResponseEntity<Response<SalesReportObservationResponse>> observeScheduledReport(
+        @Parameter(description = "기간 단위", example = "WEEKLY") @RequestParam SalesReportPeriodUnit period,
+        @Parameter(description = "이 날짜가 속한 완료 기간 (yyyy-MM-dd, 매장 시간대). 없으면 바로 앞에 끝난 기간", example = "2026-11-18",
+            schema = @Schema(type = "string", format = "date"))
+        @RequestParam(required = false) SalesReportObservationDate date
+    ) {
+        var observation = salesReportObservationAdminUseCase.observe(period, date == null ? null : date.value());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(observation));
     }
 
     @Operation(

@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobSche
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportErrorCode;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportException;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSchedule;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
@@ -18,8 +19,6 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 @RequiredArgsConstructor
 public class SalesReportTriggerFacade implements SalesReportTriggerUseCase {
-
-    private static final String DEDUP_KEY_PREFIX = "sales-report:scheduled:";
 
     private final SalesReportProperties properties;
     private final Clock clock;
@@ -41,7 +40,7 @@ public class SalesReportTriggerFacade implements SalesReportTriggerUseCase {
         var payload = mapper.createObjectNode();
         payload.put("period", period.type().name());
         payload.put("date", period.startDate().toString());
-        String dedupKey = DEDUP_KEY_PREFIX + period.type().name() + ":" + period.startDate();
+        String dedupKey = SalesReportSchedule.dedupKey(period);
         JobRequest request = new JobRequest(SalesReportJobProcessor.TYPE, mapper.writeValueAsString(payload), dedupKey, null, 0, null);
         return jobPlanner.registerOnce(request)
             .map(created -> created ? Registration.REGISTERED : Registration.ALREADY_REGISTERED)

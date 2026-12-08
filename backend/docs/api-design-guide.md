@@ -2637,7 +2637,7 @@ commit;
 
 ### 7-4. 어드민 매출 리포트 (operations-service, #220 PR3b)
 
-만들기 요청은 `AdminAuthority.REPORT_MANAGE`(ADMIN · OWNER), 목록 · 상세는 `REPORT_READ`(ADMIN · OWNER · MANAGER)다. 만들기는 작업 엔진(`SALES_REPORT`)에 맡기고 202 로 답한다 —
+만들기 요청은 `AdminAuthority.REPORT_MANAGE`(ADMIN · OWNER), 목록 · 상세 · 정기 리포트 관측은 `REPORT_READ`(ADMIN · OWNER · MANAGER)다. 만들기는 작업 엔진(`SALES_REPORT`)에 맡기고 202 로 답한다 —
 진행은 7-1 작업 API 로 본다. 정의 · 기간 규칙 · 계산 · 알림은 [sales-report.md](sales-report.md) §7. 게이트웨이 라우트 `/api/v1/admin/reports/**` 는 `ServiceRoute.OPERATIONS` 로 연결한다.
 
 | API | 응답 | 오류 |
@@ -2645,6 +2645,7 @@ commit;
 | `POST /api/v1/admin/reports/sales?period=&date=` (헤더 `Idempotency-Key` 16~80자) | 202 `{jobId, periodType, startDate, endDate}`, `Cache-Control: no-store` — date 가 없으면 어제 · 지난주(월~일) · 지난달, 있으면 그 날짜가 속한 기간. 같은 키의 진행 중 작업이 있으면 그 작업 | 400 `SALES_REPORT_002`(끝나지 않은 기간) · `103`(키 형식) · `198`(없는 period · 날짜 형식) · `199`(period · 키 없음), 409 `003`(같은 키 다른 기간) · `004`(동시 등록 경합 — 다시 시도), 503 `501`(기능 꺼짐) · `502` |
 | `GET /api/v1/admin/reports/sales?periodType=&page=&size=` | `PageResponse<{reportId, periodType, startDate, endDate, source, jobId, definitionVersion, generatedAt}>` — 아이디 내림차순(만든 순서), 리포트 내용 없음 | 400 `SALES_REPORT_101`(page) · `102`(size 1~100) · `198`(없는 periodType) |
 | `GET /api/v1/admin/reports/sales/{reportId}` | 목록 항목 칸 + `notices`(안내 문구) + `result`(만들 때 저장한 리포트 JSON 그대로) | 404 `SALES_REPORT_001`, 400 `SALES_REPORT_104`(양수) · `198` |
+| `GET /api/v1/admin/reports/sales/scheduled-observation?period=&date=` | 200 `{periodType, startDate, endDate, status, reportId, jobId, sourceFailureDate}`, `Cache-Control: no-store`. 기간과 상태 근거는 [정기 리포트 관측](sales-report.md#정기-리포트-관측-220)을 따른다. | 400 `SALES_REPORT_002`(끝나지 않은 기간) · `198`(기간 · 날짜 형식) · `199`(period 없음) |
 
 - `periodType` · `source` 는 `{code, name, description}` 다. 아이디는 문자열, 날짜는 매장 시간대 `yyyy-MM-dd`, 시각은 UTC ISO 다.
 - `result` 금액은 최소 화폐 단위 정수(KRW 원 · USD 센트)이고 통화를 섞지 않는다. 비율 · 증감률은 소수 넷째 자리 숫자(0.1234 = 12.34%)이고 분모가 0 이면 null 이다.
