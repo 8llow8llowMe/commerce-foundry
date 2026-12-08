@@ -646,7 +646,7 @@ for (const [locale, labels] of Object.entries(cases)) {
   }
 }
 
-test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async (t) => {
+test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { timeout: 60_000 }, async () => {
   const labels = cases.en;
   const careUrl = origin + '/en/customer-care';
   const loginUrl = origin + '/en/login?next=%2Fcustomer-care';
@@ -668,6 +668,7 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
   const browserSupportCalls = [];
   const latch = () => ({ arrived: Promise.withResolvers(), release: Promise.withResolvers() });
   const logout = latch();
+  const observerRefresh = latch();
   const historyRead = { ...latch(), finished: Promise.withResolvers() };
   async function waitForFixture(pending, description) {
     let timeout;
@@ -762,6 +763,12 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
     }
 
     const entry = page.getByRole('button', { name: labels.entry, exact: true });
+    const floatingLauncher = page.getByRole('button', {
+      name: labels.dialog,
+      exact: true,
+      includeHidden: true,
+    });
+    const observerGuestLink = page.getByRole('link', { name: guestLoginText, exact: true });
     const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
     const dialogInDom = page.getByRole('dialog', {
       name: labels.dialog,
@@ -784,6 +791,13 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
     assert.deepEqual(supportCalls, []);
 
     await signIn(page, first);
+    await floatingLauncher.waitFor();
+    let observerDocumentRequests = 0;
+    page.on('request', (request) => {
+      if (request.resourceType() === 'document' && request.frame() === page.mainFrame()) {
+        observerDocumentRequests += 1;
+      }
+    });
     await entry.click();
     await waiting.waitFor();
     await history.getByText(firstText, { exact: true }).waitFor();
@@ -810,6 +824,13 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
     assert.equal(await page.getByText(shipmentLabels.en.waiting, { exact: true }).count(), 0);
     await assertSessionCookies(authPage, first);
 
+    await page.route(careUrl + '**', async (route) => {
+      if (route.request().headers().rsc === '1') {
+        observerRefresh.arrived.resolve();
+        await observerRefresh.release.promise;
+      }
+      return route.fallback();
+    });
     const logoutResponse = authPage.waitForResponse(
       (reply) => reply.url() === origin + logoutPath && reply.request().method() === 'POST',
     );
@@ -817,6 +838,17 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
     const reply = await logoutResponse;
     assert.equal(reply.status(), 200);
     assert.equal((await reply.json()).dataBody, null);
+    await waitForFixture(
+      observerRefresh.arrived,
+      '다른 탭의 서버 세션 갱신이 시작되지 않았습니다.',
+    );
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    assert.equal(await floatingLauncher.count(), 0);
+    assert.equal(await dialogInDom.count(), 0);
+    observerRefresh.release.resolve();
+
     const loggedOutSupportCount = browserSupportCalls.length;
     await authPage.waitForURL(origin + '/en');
     await assertSessionCookies(authPage);
@@ -827,12 +859,16 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
       0,
     );
     assert.equal(await authPage.getByText(firstText, { exact: true }).count(), 0);
-    if (await page.getByRole('button', { name: labels.dialog, exact: true }).isVisible()) {
-      t.diagnostic('로그아웃한 탭의 쿠키는 제거됐으나 이전 탭의 회원 상담 진입점은 남아 있음.');
-    }
+    await observerGuestLink.waitFor();
+    await floatingLauncher.waitFor({ state: 'detached' });
+    assert.equal(await entry.count(), 0);
 
     assert.equal(browserSupportCalls.length, loggedOutSupportCount);
     await signIn(authPage, second);
+    await observerGuestLink.waitFor({ state: 'detached' });
+    await entry.waitFor();
+    await floatingLauncher.waitFor();
+    assert.equal(observerDocumentRequests, 0);
     assert.equal(browserSupportCalls.length, loggedOutSupportCount);
     await entry.click();
     await history.getByText(secondText, { exact: true }).waitFor();
@@ -867,6 +903,7 @@ test('로그인 전후 상담 대기·이력 격리', { timeout: 60_000 }, async
     );
   } finally {
     logout.release.resolve();
+    observerRefresh.release.resolve();
     historyRead.release.resolve();
     await context.close();
     members.delete('Bearer ' + first.accessToken);

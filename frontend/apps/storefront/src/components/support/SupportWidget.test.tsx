@@ -10,6 +10,9 @@ import { getDictionary } from '@/lib/i18n/dictionaries';
 import { SupportEntry } from './SupportEntry';
 import { SupportWidget } from './SupportWidget';
 
+const router = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
+
 vi.mock('next/link', () => ({
   default: ({
     href,
@@ -117,6 +120,7 @@ function textInOrder() {
 }
 
 beforeEach(() => {
+  router.refresh.mockReset();
   request.mockReset();
   vi.stubGlobal('fetch', request);
   container = document.createElement('div');
@@ -1113,7 +1117,9 @@ describe('SupportWidget live updates', () => {
     await advance(29_999);
     expect(container.querySelector('dialog')).toBeNull();
     expect(ticketUrls()).toHaveLength(1);
+    expect(router.refresh).not.toHaveBeenCalled();
     await advance(1);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
     expect(container.querySelector('dialog')?.open).toBe(false);
     request
       .mockResolvedValueOnce(envelope({ ...conversation('HUMAN_ACTIVE'), id: '456' }))
@@ -1128,6 +1134,7 @@ describe('SupportWidget live updates', () => {
   it('로그인 상태가 유지된 계정 교체와 로그아웃에서 늦은 티켓·소켓을 폐기한다', async () => {
     const socket = await open();
     act(() => announceSessionChange());
+    expect(router.refresh).toHaveBeenCalledTimes(1);
     expect(socket.close).toHaveBeenCalledTimes(1);
     expect(textInOrder()).toEqual([]);
 
