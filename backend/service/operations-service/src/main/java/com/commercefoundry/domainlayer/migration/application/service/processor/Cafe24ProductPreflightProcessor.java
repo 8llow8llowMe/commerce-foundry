@@ -16,6 +16,7 @@ import com.commercefoundry.domainlayer.migration.domain.model.Cafe24SyntheticOpt
 import com.commercefoundry.domainlayer.migration.domain.model.MigrationIssue;
 import com.commercefoundry.domainlayer.migration.domain.model.MigrationIssueCode;
 import com.commercefoundry.domainlayer.migration.domain.model.SourceRow;
+import com.commercefoundry.domainlayer.migration.domain.model.WeightUnit;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -29,6 +30,11 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class Cafe24ProductPreflightProcessor {
+
+    static final int SYNTHETIC_MAX_ROWS = 1_000;
+    static final List<String> SYNTHETIC_OPTION_GROUPS_V1 = List.of("색상", "크기");
+    static final Cafe24ProductColumns SYNTHETIC_COLUMNS_V1 =
+        new Cafe24ProductColumns("productCode", "name", "salePrice", "listPrice", "weight", WeightUnit.GRAM, "hsCode");
 
     private final MigrationSourceReaderPort sourceReader;
 
@@ -47,13 +53,17 @@ public class Cafe24ProductPreflightProcessor {
     public Cafe24ProductOptionPreflightInfo validateWithOptions(
         InputStream productInput, InputStream skuInput, Charset charset, Cafe24ProductColumns columns, List<String> groupColumns, int maxRows
     ) {
+        return reconcile(productInput, skuInput, charset, columns, groupColumns, maxRows).report();
+    }
+
+    Reconciliation reconcile(
+        InputStream productInput, InputStream skuInput, Charset charset, Cafe24ProductColumns columns, List<String> groupColumns, int maxRows
+    ) {
         Cafe24SyntheticOptionNormalizer normalizer = new Cafe24SyntheticOptionNormalizer(groupColumns);
         List<SourceRow> productRows = readForReconciliation(productInput, charset, requiredColumns(columns), maxRows);
         List<SourceRow> skuRows = readForReconciliation(skuInput, charset, normalizer.requiredColumns(), maxRows);
         List<Mapped> products = mapProducts(productRows, columns);
-        return new Cafe24ProductOptionPreflightInfo(
-            productReport(products), optionReport(normalizer.normalizeMappedProducts(products, skuRows), skuRows.size())
-        );
+        return new Reconciliation(products, normalizer.normalizeMappedProducts(products, skuRows), skuRows.size());
     }
 
     private List<SourceRow> readForReconciliation(InputStream input, Charset charset, List<String> required, int maxRows) {
@@ -102,5 +112,21 @@ public class Cafe24ProductPreflightProcessor {
         }
         int normalizedSkus = options.products().stream().mapToInt(product -> product.skus().size()).sum();
         return new OptionReport(inspectedSkuRows, options.products().size(), normalizedSkus, issueCounts, issues);
+    }
+    record Reconciliation(List<Mapped> products, Result options, int inspectedSkuRows) {
+
+        Cafe24ProductOptionPreflightInfo report() {
+            return new Cafe24ProductOptionPreflightInfo(productReport(products), optionReport(options, inspectedSkuRows));
+        }
+
+        boolean hasRejection() {
+            return products.stream().flatMap(product -> product.issues().stream()).anyMatch(issue -> issue.code().rejects())
+                || options.locatedIssues().stream().anyMatch(issue -> issue.issue().code().rejects());
+        }
+
+        @Override
+        public String toString() {
+            return "Reconciliation[redacted]";
+        }
     }
 }
