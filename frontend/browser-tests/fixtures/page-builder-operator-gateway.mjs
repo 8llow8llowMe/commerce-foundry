@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
+export const ADMIN_PAGES = '/api/v1/admin/pages';
+export const PAGE_ID = '9007199254740993';
+export const ADMIN_PAGE = ADMIN_PAGES + '/' + PAGE_ID;
+export const SLUG = 'synthetic-operator-campaign';
+export const TITLE = '합성 기획전';
+export const PUBLIC_PAGE = '/api/v1/pages/' + SLUG;
+export const PRODUCT_ID = '9007199254740995';
+export const LOOK_ID = '9007199254740997';
+export const PRODUCT_NAME = '합성 승인 상품';
+export const LOOK_TITLE = '합성 승인 룩';
+export const EMPTY_DOCUMENT = '{"schemaVersion":1,"blocks":[]}';
+
+const STAMP = '2026-01-01T00:00:00Z';
+
+export function operatorToken(role) {
+  const claims = Buffer.from(JSON.stringify({ sub: '9007199254740992', role })).toString(
+    'base64url',
+  );
+  return 'synthetic.' + claims + '.local';
+}
+
+function json(response, status, body, code = null, extraHeaders = {}) {
+  response.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    ...extraHeaders,
+  });
+  response.end(
+    JSON.stringify({
+      dataHeader: {
+        success: status < 400,
+        resultCode: code,
+        resultMessage: null,
+        fieldErrors: null,
+      },
+      dataBody: body,
+    }),
+  );
+}
+
+async function readJson(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+export async function startOperatorCampaignGateway() {
+  const mutations = [];
+  const adminReads = [];
+  const publicReads = [];
+  const errors = [];
+  let draft = null;
+  let publication = null;
+
+  const server = createServer((request, response) => {
+    void route(request, response).catch((error) => {
+      errors.push(error);
+      if (response.headersSent) response.end();
+      else json(response, 500, null, 'FIXTURE_ERROR');
+    });
+  });
+
+  async function route(request, response) {
+    const { pathname: path } = new URL(request.url, 'http://localhost');
+    const { method } = request;
+    const authorization = request.headers.authorization;
+    const role = ['ADMIN', 'STAFF'].find(
+      (candidate) => authorization === 'Bearer ' + operatorToken(candidate),
+    );
+
+    if (method === 'GET' && path === '/api/v1/admin/onboarding/me' && role) {
+      return json(response, 200, {
+        tours: [
+          { guideKey: 'console', guideVersion: 1, status: { code: 'COMPLETED', label: '완료' } },
+        ],
+        tasks: [],
+      });
+    }
+    if (method === 'GET' && path === '/api/v1/admin/notifications/unread-count' && role) {
+      return json(response, 200, { count: 0 });
+    }
+    if (method === 'GET' && path === '/api/v1/admin/notifications/stream' && role) {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      response.write(': synthetic\n\n');
+      return;
+    }
+
+    if (method === 'GET' && path === PUBLIC_PAGE) {
+      assert.equal(authorization, undefined);
+      assert.equal(request.headers.cookie, undefined);
+      const locale = request.headers['accept-language'];
+      assert.ok(locale === 'ko' || locale === 'en');
+      const documentJson = publication?.documentJson ?? null;
+      publicReads.push({ locale, version: publication?.version ?? null, documentJson });
+      return documentJson === null
+        ? json(response, 404, null, 'PAGE_DOCUMENT_001')
+        : json(response, 200, { documentJson });
+    }
+
+    if (method === 'GET' && path === '/api/v1/products/' + PRODUCT_ID) {
+      assert.equal(authorization, undefined);
+      const english = request.headers['accept-language'] === 'en';
+      const currency = english ? 'USD' : 'KRW';
+      return json(response, 200, {
+        productId: PRODUCT_ID,
+        name: PRODUCT_NAME,
+        salePrice: { amount: english ? 1200 : 15000, currency },
+        saleStatus: { code: 'ON_SALE', name: '판매중', description: '' },
+        listPrice: null,
+        discountRate: null,
+        thumbnail: null,
+      });
+    }
+    if (method === 'GET' && path === '/api/v1/looks/' + LOOK_ID) {
+      assert.equal(authorization, undefined);
+      return json(response, 200, {
+        lookId: LOOK_ID,
+        title: LOOK_TITLE,
+        image: { url: '/favicon.ico', altText: LOOK_TITLE },
+      });
+    }
+
+    if (method === 'GET' && path === '/api/v1/admin/products' && role === 'ADMIN') {
+      return json(response, 200, {
+        contents: [{ productId: PRODUCT_ID, name: PRODUCT_NAME, visible: true }],
+        page: 0,
+        size: 20,
+        totalElements: 1,
+        totalPages: 1,
+      });
+    }
+    if (method === 'GET' && path === '/api/v1/admin/looks' && role === 'ADMIN') {
+      return json(response, 200, {
+        looks: [{ lookId: LOOK_ID, title: LOOK_TITLE, visible: true }],
+      });
+    }
+
+    if (path === ADMIN_PAGES || path === ADMIN_PAGE || path === ADMIN_PAGE + '/publication') {
+      assert.equal(request.headers.cookie, undefined);
+      if (!role) return json(response, 401, null, 'SECURITY_001');
+      if (method === 'GET' && path === ADMIN_PAGE) {
+        adminReads.push({ role, version: draft?.version ?? null });
+        if (role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
+        return draft ? json(response, 200, draft) : json(response, 404, null, 'PAGE_DOCUMENT_001');
+      }
+      if (!['POST', 'PUT'].includes(method)) return json(response, 405, null, 'COMMON_002');
+      const body = await readJson(request);
+      mutations.push({ method, path, role, body });
+      if (role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
+
+      if (method === 'POST' && path === ADMIN_PAGES && !draft) {
+        assert.deepEqual(body, { slug: SLUG, title: TITLE, documentJson: EMPTY_DOCUMENT });
+        draft = {
+          ...body,
+          pageId: PAGE_ID,
+          version: 1,
+          schemaVersion: 1,
+          authoredBy: '9007199254740992',
+          createdAt: STAMP,
+        };
+        return json(response, 201, draft, null, { location: ADMIN_PAGE });
+      }
+      if (method === 'PUT' && path === ADMIN_PAGE && body.expectedVersion === draft?.version) {
+        draft = {
+          ...draft,
+          title: body.title,
+          documentJson: body.documentJson,
+          version: draft.version + 1,
+        };
+        return json(response, 200, draft);
+      }
+      if (
+        method === 'POST' &&
+        path === ADMIN_PAGE + '/publication' &&
+        body.expectedVersion === draft?.version
+      ) {
+        publication = draft;
+        return json(response, 200, {
+          pageId: PAGE_ID,
+          version: publication.version,
+          publishedBy: '9007199254740992',
+          publishedAt: STAMP,
+        });
+      }
+      return json(response, 409, null, 'PAGE_DOCUMENT_021');
+    }
+
+    // Shared layout reads fall back outside the page document boundary.
+    return json(response, 404, null, 'COMMON_001');
+  }
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    adminReads,
+    mutations,
+    publicReads,
+    readPublished: () => publication,
+    async close() {
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await closed;
+      assert.deepEqual(errors, []);
+    },
+  };
+}
