@@ -19,6 +19,7 @@ import { stripVTControlCharacters } from 'node:util';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const HOST = 'localhost';
 const ADMIN_PATH = '/grid-draft-contract';
+const ADMIN_PUBLICATION_PATH = '/grid-product-reference-contract';
 const STOREFRONT_PATH = '/grid-draft-contract.test';
 const DRAFT_PATH = '/api/v1/admin/pages/9007199254740993';
 const PRODUCT_ID = '9007199254740993';
@@ -155,12 +156,12 @@ async function withPage(t, browser, denyOrigin, origin, path, exercise) {
   }
 }
 
-async function openSyntheticEditor(page, context, origin) {
+async function openSyntheticEditor(page, context, origin, path = ADMIN_PATH) {
   await context.addCookies([
     { name: 'cf_admin_at', value: 'synthetic-grid-draft-test', url: origin, httpOnly: true },
   ]);
-  assert.equal((await page.goto(origin + ADMIN_PATH))?.status(), 200);
-  assert.equal(page.url(), origin + ADMIN_PATH);
+  assert.equal((await page.goto(origin + path))?.status(), 200);
+  assert.equal(page.url(), origin + path);
   await page.getByText('초안 버전 1', { exact: true }).waitFor();
 }
 
@@ -216,7 +217,7 @@ async function assertKeyboardEditing(page, context, origin) {
   await assertFocused(add);
   await page.keyboard.press('Enter');
   const start = await intro.boundingBox();
-  const target = await button('샘플 상품 순서 바꾸기').boundingBox();
+  const target = await button('상품 참조 순서 바꾸기').boundingBox();
   assert.ok(start && target);
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
   await page.mouse.down();
@@ -342,15 +343,92 @@ async function assertKeyboardEditing(page, context, origin) {
   );
 }
 
+async function assertProductReferenceEditing(page, context, origin) {
+  await openSyntheticEditor(page, context, origin, ADMIN_PUBLICATION_PATH);
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const add = button('블록 추가');
+  const save = button('초안 저장');
+  const initialId = '9007199254740994';
+  const productId = PRODUCT_ID;
+  const reference = page.getByRole('textbox', { name: '상품 참조 ID', exact: true });
+  const added = page.getByRole('textbox', { name: '추가할 상품 ID', exact: true });
+
+  await page.getByText('초안에 블록이 없습니다.', { exact: true }).waitFor();
+  await add.click();
+  await button('상품 참조 추가').click();
+  await added.and(page.locator(':focus')).waitFor();
+  assert.equal(await button('상품 블록 추가').isDisabled(), true);
+  await added.fill('https://example.invalid/image');
+  assert.equal(await added.getAttribute('aria-invalid'), 'true');
+  assert.equal(await button('상품 블록 추가').isDisabled(), true);
+  await added.press('Escape');
+  await add.and(page.locator(':focus')).waitFor();
+  await page.getByText('초안에 블록이 없습니다.', { exact: true }).waitFor();
+
+  await add.click();
+  await button('상품 참조 추가').click();
+  await added.fill(initialId);
+  await added.press('Enter');
+  await button('상품 참조 순서 바꾸기').and(page.locator(':focus')).waitFor();
+  assert.equal(await reference.inputValue(), initialId);
+  await reference.fill('');
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await button('초안 1번 게시').isDisabled(), true);
+  await reference.fill(productId);
+  const span = (label) =>
+    page.getByRole('combobox', { name: `상품 참조 ${label} 칸 수`, exact: true });
+  await span('PC').selectOption('7');
+  await span('모바일').selectOption('10');
+
+  const block = page.getByTestId('grid-preview-grid').locator('[data-block-type="product"]');
+  assert.match(await block.innerText(), new RegExp(productId));
+  for (const [width, expectedSpan] of [
+    [1440, 7],
+    [390, 10],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await button(`${width} px`).click();
+    const measured = await block.evaluate((node) => ({
+      span: getComputedStyle(node).gridColumnStart,
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      previewWidth: node.parentElement.parentElement.clientWidth,
+    }));
+    assert.equal(measured.previewWidth, width);
+    assert.equal(measured.span, `span ${expectedSpan}`);
+    assert.equal(measured.pageOverflow, 0);
+  }
+  assert.equal(await block.locator('a, img').count(), 0);
+  await save.click();
+  await page.getByText('초안 버전 2', { exact: true }).waitFor();
+  await button('최신 초안 조회').click();
+  await page.getByText('최신 초안을 확인했습니다.', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.gridDraftExchanges?.length === 3);
+  const [read, write, reread] = await page.evaluate(() => window.gridDraftExchanges);
+  const expected = {
+    schemaVersion: 1,
+    blocks: [{ type: 'product', desktopSpan: 7, mobileSpan: 10, productId }],
+  };
+  assert.deepEqual([read.method, write.method, reread.method], ['GET', 'PUT', 'GET']);
+  assert.deepEqual(JSON.parse(write.requestBody), {
+    expectedVersion: 1,
+    title: read.responseBody.dataBody.title,
+    documentJson: JSON.stringify(expected),
+  });
+  assert.deepEqual(write.responseBody.dataBody, reread.responseBody.dataBody);
+  assert.equal(await reference.inputValue(), productId);
+  assert.equal(await save.isDisabled(), true);
+  return reread.responseBody.dataBody.documentJson;
+}
+
 async function saveAndRereadDraft(page, context, origin) {
   await openSyntheticEditor(page, context, origin);
   const text = (value) => page.getByText(value, { exact: true });
   const button = (name) => page.getByRole('button', { name, exact: true });
   const select = (name) => page.getByRole('combobox', { name, exact: true });
 
-  await button('샘플 상품 위로').click();
-  await select('샘플 상품 PC 칸 수').selectOption('7');
-  await select('샘플 상품 모바일 칸 수').selectOption('5');
+  await button('상품 참조 위로').click();
+  await select('상품 참조 PC 칸 수').selectOption('7');
+  await select('상품 참조 모바일 칸 수').selectOption('5');
   await select('소개 문구 PC 칸 수').selectOption('5');
   await select('소개 문구 모바일 칸 수').selectOption('7');
   await button('초안 저장').click();
@@ -517,7 +595,32 @@ test(
         await installRoute(frontend, 'admin', ADMIN_PATH, {
           'GridDraftEditorPage.tsx': 'page.tsx',
         });
+        const publicationRoute = await installRoute(frontend, 'admin', ADMIN_PUBLICATION_PATH, {
+          'GridDraftEditorPage.tsx': 'GridDraftEditorPage.tsx',
+        });
+        await writeFile(
+          join(publicationRoute, 'page.tsx'),
+          `import GridDraftEditorPage from './GridDraftEditorPage';
+export default function Page() { return <GridDraftEditorPage publicationMode />; }
+`,
+          'utf8',
+        );
+        let productDocumentJson;
         const documentJson = await withNext(t, frontend, 'admin', denyOrigin, async (origin) => {
+          await t.test(
+            'admin saves and rereads a product reference at desktop and mobile widths',
+            () =>
+              withPage(
+                t,
+                browser,
+                denyOrigin,
+                origin,
+                ADMIN_PUBLICATION_PATH,
+                async (page, context) => {
+                  productDocumentJson = await assertProductReferenceEditing(page, context, origin);
+                },
+              ),
+          );
           await withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>
             assertKeyboardEditing(page, context, origin),
           );
@@ -529,12 +632,27 @@ test(
           'GridDraftRendererLayout.tsx': 'layout.tsx',
           'GridDraftRendererPage.tsx': 'page.tsx',
         });
-        await writeFile(join(storeRoute, 'saved-draft.json'), documentJson, 'utf8');
-        await withNext(t, frontend, 'storefront', denyOrigin, (origin) =>
-          withPage(t, browser, denyOrigin, origin, STOREFRONT_PATH, (page) =>
+        const draftFile = join(storeRoute, 'saved-draft.json');
+        await writeFile(draftFile, documentJson, 'utf8');
+        await withNext(t, frontend, 'storefront', denyOrigin, async (origin) => {
+          await withPage(t, browser, denyOrigin, origin, STOREFRONT_PATH, (page) =>
             assertStorefrontGrid(page, origin),
-          ),
-        );
+          );
+          if (productDocumentJson) {
+            await writeFile(draftFile, productDocumentJson, 'utf8');
+            await withPage(t, browser, denyOrigin, origin, STOREFRONT_PATH, async (page) => {
+              assert.equal((await page.goto(origin + STOREFRONT_PATH))?.status(), 200);
+              const product = page.locator(
+                `[data-block-type="product"][data-reference-id="${PRODUCT_ID}"]`,
+              );
+              await product.locator(`a[href$="/products/${PRODUCT_ID}"]`).first().waitFor();
+              assert.equal(
+                await page.locator('[data-page-document-lanes] > [data-block-type]').count(),
+                1,
+              );
+            });
+          }
+        });
         assert.deepEqual(gatewayRequests, []);
       } finally {
         await browser.close();

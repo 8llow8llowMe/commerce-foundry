@@ -12,14 +12,14 @@ import { sampleBlocks, toDocument } from '@/app/grid-preview-prototype/grid-prev
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-export function createSyntheticDraftFetch(): typeof fetch {
+export function createSyntheticDraftFetch(initialBlocks = sampleBlocks): typeof fetch {
   let draft = {
     pageId: DRAFT_PAGE_ID,
     slug: 'grid-preview-sample',
     version: 1,
     title: '페이지 그리드 샘플',
     schemaVersion: 1,
-    documentJson: JSON.stringify(toDocument(sampleBlocks)),
+    documentJson: JSON.stringify(toDocument(initialBlocks)),
     authoredBy: '9007199254740995',
     createdAt: '2026-01-01T00:00:00Z',
   };

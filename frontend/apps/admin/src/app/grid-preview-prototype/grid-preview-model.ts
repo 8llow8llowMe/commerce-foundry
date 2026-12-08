@@ -40,7 +40,7 @@ export const sampleBlocks: EditorBlock[] = [
   },
   {
     key: 'product',
-    label: '샘플 상품',
+    label: '상품 참조',
     block: { type: 'product', desktopSpan: 6, mobileSpan: 12, productId },
   },
   {
@@ -81,7 +81,7 @@ export const sampleBlocks: EditorBlock[] = [
 
 const BLOCK_NAMES = {
   text: { key: 'intro', label: '소개 문구' },
-  product: { key: 'product', label: '샘플 상품' },
+  product: { key: 'product', label: '상품 참조' },
   look: { key: 'look', label: '샘플 룩' },
   group: { key: 'group', label: '샘플 그룹' },
 };
@@ -112,9 +112,17 @@ export function toEditorBlocks({ blocks }: DocumentV1): EditorBlock[] {
   return blocks.map((block) => toEditorBlock(block, ++counts[block.type]));
 }
 
-export function createTopLevelBlock(items: EditorBlock[], type: Block['type']): EditorBlock {
+export function createTopLevelBlock(
+  items: EditorBlock[],
+  type: Block['type'],
+  referenceId?: string,
+): EditorBlock {
   const count = items.filter(({ block }) => block.type === type).length;
-  return toEditorBlock(NEW_BLOCKS[type], count + 1);
+  const block =
+    type === 'product' && referenceId !== undefined
+      ? { ...NEW_BLOCKS.product, productId: referenceId }
+      : NEW_BLOCKS[type];
+  return toEditorBlock(block, count + 1);
 }
 
 export function reorderBlocks(items: EditorBlock[], from: number, to: number): EditorBlock[] {
@@ -150,6 +158,18 @@ export function updateTextRun(
   const next = [...items];
   next[position] = { ...item, block: { ...item.block, runs } };
   return next;
+}
+
+export function updateProductReference(
+  items: EditorBlock[],
+  key: string,
+  productId: string,
+): EditorBlock[] {
+  return items.map((item) =>
+    item.key === key && item.block.type === 'product' && item.block.productId !== productId
+      ? { ...item, block: { ...item.block, productId } }
+      : item,
+  );
 }
 
 export function toDocument(items: EditorBlock[]): DocumentV1 {

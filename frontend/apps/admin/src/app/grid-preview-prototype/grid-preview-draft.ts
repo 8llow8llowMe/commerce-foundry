@@ -168,7 +168,7 @@ export async function saveDraft(
     documentJson: JSON.stringify(toDocument(items)),
   };
   const error =
-    draftTextProblem(items) ?? draftWriteProblem(json.expectedVersion, json.documentJson);
+    draftContentProblem(items) ?? draftWriteProblem(json.expectedVersion, json.documentJson);
   if (error) throw new Error(error);
 
   const saved = decodeSnapshot(
@@ -293,11 +293,23 @@ export function textRunProblem(text: string): string | null {
   return textProblem(text, MAX_RUN_TEXT_UNITS);
 }
 
-export function draftTextProblem(items: EditorBlock[]): string | null {
-  const invalid = items.some(
-    ({ block }) => block.type === 'text' && block.runs.some(({ text }) => textRunProblem(text)),
-  );
-  return invalid ? '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.' : null;
+export function productReferenceProblem(productId: string): string | null {
+  return isPositiveLong(productId) ? null : '유효한 상품 ID를 숫자로 입력해 주세요.';
+}
+
+export function draftContentProblem(items: EditorBlock[]): string | null {
+  if (
+    items.some(
+      ({ block }) => block.type === 'text' && block.runs.some(({ text }) => textRunProblem(text)),
+    )
+  ) {
+    return '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
+  }
+  return items.some(
+    ({ block }) => block.type === 'product' && productReferenceProblem(block.productId),
+  )
+    ? '상품 ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.'
+    : null;
 }
 
 export function isDraftSlug(value: unknown): value is string {

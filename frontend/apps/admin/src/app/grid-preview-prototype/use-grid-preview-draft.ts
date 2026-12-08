@@ -2,7 +2,7 @@ import { ApiError, type PageResponse } from '@cf/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DRAFT_PAGE_ID,
-  draftTextProblem,
+  draftContentProblem,
   draftWriteProblem,
   isDraftConflict,
   readDraft,
@@ -45,6 +45,10 @@ function draftReadError(denied: AccessDenied | null) {
     return '로그인이 만료되었습니다. 다시 로그인한 뒤 최신 초안을 조회해 주세요.';
   }
   return denied === 'forbidden' ? '최신 초안을 조회할 권한이 없습니다.' : READ_ERROR;
+}
+
+function isMissingProductReference(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.status === 400 && cause.code === 'PAGE_DOCUMENT_106';
 }
 
 function openDraft(base: DraftSnapshot, message = ''): DraftView {
@@ -114,7 +118,7 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
   const dirty = view.kind !== 'unopened' && documentJson !== JSON.stringify(view.base.document);
   const writeProblem =
     view.kind === 'ready'
-      ? (draftTextProblem(view.items) ?? draftWriteProblem(view.base.version, documentJson))
+      ? (draftContentProblem(view.items) ?? draftWriteProblem(view.base.version, documentJson))
       : null;
 
   function start(request: Exclude<Operation, null>) {
@@ -180,6 +184,13 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
       if (cause instanceof ApiError && cause.kind === 'rateLimited') {
         limitWrites(cause);
         complete(controller, { ...view, message: '' });
+        return;
+      }
+      if (isMissingProductReference(cause)) {
+        complete(controller, {
+          ...view,
+          message: '참조한 상품을 찾을 수 없습니다. 상품 ID를 확인한 뒤 다시 저장해 주세요.',
+        });
         return;
       }
       let message = '저장 결과를 확인하지 못했습니다. 최신 초안을 조회해 주세요.';
@@ -307,6 +318,14 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
       if (cause instanceof ApiError && cause.kind === 'rateLimited') {
         limitWrites(cause);
         complete(controller, { ...view, message: '' });
+        return;
+      }
+      if (!restoring && isMissingProductReference(cause)) {
+        complete(controller, {
+          ...view,
+          message:
+            '참조한 상품을 찾을 수 없어 게시하지 못했습니다. 상품 ID를 확인한 뒤 초안을 다시 저장해 주세요.',
+        });
         return;
       }
       const denied = accessDeniedOf(cause);
