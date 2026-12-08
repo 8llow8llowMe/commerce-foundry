@@ -7,10 +7,18 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginCalculator;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.Fee;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.FeeStatus;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.Line;
 import com.commercefoundry.domainlayer.job.adapter.out.event.JobDispatchEventAdapter;
 import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
@@ -21,6 +29,8 @@ import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -32,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -52,6 +63,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @SpringBootTest(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
@@ -151,6 +163,7 @@ class ContributionMarginReportRequestPostgresTest {
             deliver(signal(jobId));
             await().atMost(Duration.ofSeconds(10)).until(() -> execution.entered.getCount() == 0);
             assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "RUNNING");
+            assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
             assertThat(acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null))).isEqualTo(jobId);
         } finally {
             execution.release.countDown();
@@ -175,12 +188,14 @@ class ContributionMarginReportRequestPostgresTest {
             assertThat(job.resultJson()).isNull();
         });
         assertOneNotice(OWNER, failed, "JOB_FAILED");
+        assertError(getReport(failed, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
 
         String canceled = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null));
         assertThat(canceled).isNotEqualTo(failed);
         assertStatus(mvc.post().uri(JOBS + "/" + canceled + "/cancel")
             .header(HttpHeaders.AUTHORIZATION, bearer(OWNER, MemberRole.OWNER)).exchange(), "CANCELLED");
         assertStatus(getJob(canceled, OWNER, MemberRole.OWNER), "CANCELLED");
+        assertError(getReport(canceled, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
     }
 
     @Test
@@ -226,6 +241,138 @@ class ContributionMarginReportRequestPostgresTest {
         assertThat(jobCount()).isEqualTo(beforeJobs);
         assertThat(jdbc.queryForObject("select count(*) from operations.outbox where event_type = ?",
             Integer.class, JobRunMessage.EVENT_TYPE)).isEqualTo(beforeSignals);
+    }
+
+    @Test
+    void readsCurrencyRankingsAndCostEvidenceOnlyWithBothPermissions() {
+        CurrencyCode krw = CurrencyCode.KRW;
+        CurrencyCode usd = CurrencyCode.USD;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), null);
+        var calculated = new ContributionMarginCalculator().calculate(List.of(
+            costOrder(1, 14, krw, 1_000, 100L, 0, FeeStatus.CONFIRMED),
+            costOrder(2, 12, krw, 1_200, null, 0, FeeStatus.CONFIRMED),
+            costOrder(3, 13, krw, 1_150, 10L, 20, FeeStatus.PROVISIONAL),
+            costOrder(4, 15, krw, 1_100, 900L, -15, FeeStatus.CONFIRMED),
+            costOrder(5, 11, krw, 1_000, 100L, 0, FeeStatus.CONFIRMED),
+            costOrder(6, 11, usd, 500, 800L, 0, FeeStatus.CONFIRMED)));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, null));
+        var snapshot = ContributionMarginReportSnapshot.capture(Long.parseLong(jobId), query, calculated);
+        finishWithResult(jobId, json.writeValueAsString(snapshot));
+
+        var result = getReport(jobId, OTHER_ADMIN, MemberRole.ADMIN);
+        assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.reportId").isEqualTo(jobId);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.definitionVersion").isEqualTo(1);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.from").isEqualTo(FROM);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.to").isEqualTo(TO);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[*].currency").asArray().containsExactly("KRW", "USD");
+
+        String won = "$.dataBody.currencies[0]";
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[*].productId").asArray().containsExactly("12", "13", "15", "11", "14");
+        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[*].productId").asArray().containsExactly("11", "14", "15");
+        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[*].rank").asArray().containsExactly(1, 2, 3);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.status.code").isEqualTo("INCOMPLETE");
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[0].totals.reasons[0].code").isEqualTo("GOODS_COST_MISSING");
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[0].totals.contributionMargin").isNull();
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[1].totals.status.code").isEqualTo("ESTIMATED");
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[1].totals.contributionMargin.amount").isEqualTo(1_120);
+        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[0].totals.knownPackagingCost.amount").isEqualTo(0);
+        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[2].totals.knownNetPaymentFee.amount").isEqualTo(-15);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[1].marginRanking[0].totals.contributionMargin.amount").isEqualTo(-300);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[1].marginRanking[0].totals.contributionMargin.currency").isEqualTo("USD");
+        assertThat(result).bodyJson().doesNotHavePath("$.dataBody.resultJson");
+
+        assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk();
+        assertError(getReport(jobId, 3623L, MemberRole.MANAGER), 403, "SECURITY_005");
+        assertError(getReport(jobId, 3623L, MemberRole.STAFF), 403, "SECURITY_005");
+        assertThat(mvc.get().uri(PATH + "/" + jobId).exchange()).hasStatus(401);
+        assertThat(getJob(jobId, OWNER, MemberRole.OWNER)).bodyJson().doesNotHavePath("$.dataBody.currencies");
+    }
+
+    @Test
+    void hidesUnpublishedWrongKindAndIncompatibleResults() {
+        String queued = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
+        assertError(getReport(queued, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertError(getReport("1", OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertError(getReport("not-a-report", OWNER, MemberRole.OWNER), 400, "CONTRIBUTION_MARGIN_198");
+        assertThat(getReport("0", OWNER, MemberRole.OWNER)).hasStatus(400);
+
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.KRW);
+        var calculatedEmpty = new ContributionMarginCalculator().calculate(List.of());
+        String validJson = json.writeValueAsString(ContributionMarginReportSnapshot.capture(Long.parseLong(queued), query, calculatedEmpty));
+        for (String defect : List.of("version", "currency", "reportId", "trailing")) {
+            String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
+            var valid = (ObjectNode) json.valueToTree(ContributionMarginReportSnapshot.capture(Long.parseLong(jobId), query, calculatedEmpty));
+            String invalid = switch (defect) {
+                case "version" -> valid.put("version", 2).toString();
+                case "currency" -> {
+                    ((ObjectNode) valid.get("query")).put("currency", "USD");
+                    yield valid.toString();
+                }
+                case "reportId" -> valid.put("reportId", Long.parseLong(queued)).toString();
+                default -> valid + "{}";
+            };
+            finishWithResult(jobId, invalid);
+            assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        }
+        var unrelated = jobs.insert(Job.register(12436201L, "SYNTHETIC_OTHER_REPORT", jobs.findById(Long.parseLong(queued)).orElseThrow().payloadJson(),
+            UUID.randomUUID().toString(), OWNER, 0, Instant.now(), 1));
+        var unrelatedSnapshot = ContributionMarginReportSnapshot.capture(unrelated.id(), query, calculatedEmpty);
+        finishWithResult(Long.toString(unrelated.id()), json.writeValueAsString(unrelatedSnapshot));
+        assertError(getReport(Long.toString(unrelated.id()), OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+
+        finishWithResult(queued, validJson);
+        var successfulEmpty = getReport(queued, OWNER, MemberRole.OWNER);
+        assertThat(successfulEmpty).hasStatusOk().bodyJson().extractingPath("$.dataBody.currency").isEqualTo("KRW");
+        assertThat(successfulEmpty).bodyJson().extractingPath("$.dataBody.currencies").asArray().isEmpty();
+    }
+
+    @Test
+    void capturesBothTopTwentySetsFromTheEntireResult() {
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.KRW);
+        var orders = IntStream.rangeClosed(1, 40).mapToObj(id ->
+            costOrder(id, id, CurrencyCode.KRW, 100 + id, 2L * id, 0, FeeStatus.CONFIRMED)).toList();
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
+        var snapshot = ContributionMarginReportSnapshot.capture(Long.parseLong(jobId), query, new ContributionMarginCalculator().calculate(orders));
+        finishWithResult(jobId, json.writeValueAsString(snapshot));
+
+        var result = getReport(jobId, OWNER, MemberRole.OWNER);
+        assertThat(result).hasStatusOk().bodyJson().extractingPath("$.dataBody.currencies[0].salesRanking").asArray().hasSize(20);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[0].marginRanking").asArray().hasSize(20);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[0].salesRanking[0].productId").isEqualTo("40");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[0].marginRanking[0].productId").isEqualTo("1");
+    }
+
+    @Test
+    void rejectsAStoredRankedSubtotalAboveTheCurrencyTotal() {
+        CurrencyCode krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        var calculation = new ContributionMarginCalculator().calculate(List.of(costOrder(1, 11, krw, 100, 50L, 0, FeeStatus.CONFIRMED)));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
+        var result = ContributionMarginReportSnapshot.capture(Long.parseLong(jobId), query, calculation);
+        var stored = (ObjectNode) json.valueToTree(result);
+        ((ObjectNode) stored.at("/currencies/0/totals")).put("merchandiseNetSales", 99);
+        finishWithResult(jobId, stored.toString());
+
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+    }
+
+    private static ContributionMarginOrder costOrder(long id, long productId, CurrencyCode currency, long sales, Long goods, long fee, FeeStatus status) {
+        var line = new Line(id, productId, 100L + productId, Money.of(sales, currency), 1, 0, 0, 0,
+            goods == null ? null : Money.of(goods, currency), Money.of(0, currency));
+        return new ContributionMarginOrder(id, id + 1000, currency, List.of(line), new Fee(status, fee, currency), Money.of(0, currency), Money.of(0, currency));
+    }
+
+    private void finishWithResult(String jobId, String result) {
+        transactions.executeWithoutResult(status -> {
+            Instant now = Instant.now();
+            Job job = jobs.findById(Long.parseLong(jobId)).orElseThrow();
+            jobs.update(job.claim("synthetic-report", now, Duration.ofSeconds(30)).succeed(result, now));
+        });
+    }
+
+    private MvcTestResult getReport(String reportId, long memberId, MemberRole role) {
+        return mvc.get().uri(PATH + "/" + reportId).header(HttpHeaders.AUTHORIZATION, bearer(memberId, role)).exchange();
     }
 
     private MvcTestResult post(long memberId, MemberRole role, String key, String from, String to, String currency) {

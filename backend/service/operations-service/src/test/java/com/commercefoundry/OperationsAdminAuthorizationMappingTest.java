@@ -66,6 +66,7 @@ class OperationsAdminAuthorizationMappingTest {
         // 매출 리포트 — 만들기 요청은 REPORT_MANAGE, 목록 · 상세는 REPORT_READ (#220 PR3b)
         Map.entry("POST /api/v1/admin/reports/sales", AdminAuthority.REPORT_MANAGE),
         Map.entry("POST /api/v1/admin/reports/contribution-margins", AdminAuthority.REPORT_MANAGE + " and " + AdminAuthority.COST_READ),
+        Map.entry("GET /api/v1/admin/reports/contribution-margins/{reportId}", AdminAuthority.REPORT_READ + " and " + AdminAuthority.COST_READ),
         Map.entry("GET /api/v1/admin/reports/sales", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/reports/sales/{reportId}", AdminAuthority.REPORT_READ),
         // 법적 문서
