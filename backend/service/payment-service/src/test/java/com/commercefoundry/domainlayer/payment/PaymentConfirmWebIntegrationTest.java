@@ -15,6 +15,7 @@ import com.commercefoundry.domainlayer.payment.application.service.processor.Pay
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
 import com.commercefoundry.global.properties.PaymentRecoveryProperties;
 import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -224,6 +225,94 @@ class PaymentConfirmWebIntegrationTest {
 
     private static ResponseDefinitionBuilder tossJson(int status, String body) {
         return aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body);
+    }
+
+    @Test
+    @DisplayName("수동 무환불 봉인 응답 유실 뒤 같은 키를 재확인하되 현재 다른 환불 대기는 봉인을 다시 확정하지 않는다")
+    void manualNoRefundRecoveryPreservesCommittedSealAndRechecksCurrentLedger() {
+        long paymentId = ORDER_IDS.incrementAndGet();
+        long orderId = ORDER_IDS.incrementAndGet();
+        long claimId = ORDER_IDS.incrementAndGet();
+        long otherClaimId = ORDER_IDS.incrementAndGet();
+        jdbcTemplate.update("""
+            insert into payment.payment (id, created_at, updated_at, active_order_id, approved_at, gateway, member_id, method,
+                order_id, order_name, order_synced, payment_key, pg_order_id, status, total_amount, total_currency, version)
+            values (?, now(), now(), ?, now(), 'TOSS', ?, 'VIRTUAL_ACCOUNT', ?, '합성 주문', true, ?, ?, 'DONE', ?, 'KRW', 0)
+            """, paymentId, orderId, TestTokens.MEMBER_ID, orderId, "synthetic-vbank-" + paymentId, "seal-order-" + orderId, AMOUNT);
+        var originalPayment = jdbcTemplate.queryForMap("select * from payment.payment where id = ?", paymentId);
+        String path = "/internal/v1/payments/" + paymentId + "/cancellations/" + claimId;
+        String decision = """
+            {"orderId":"%d","amount":10000,"currency":"KRW"}
+            """.formatted(orderId);
+        String manual = """
+            {"orderId":"%d","amount":10000,"currency":"KRW","actorId":"71","source":"PG_CONSOLE","memo":"합성 확인 메모"}
+            """.formatted(orderId);
+        String token = TestServiceTokens.bearer("order-service", "payment-service");
+
+        // 수신하지 못한 첫 응답을 흉내 낸다. 실제 MVC 요청은 끝까지 실행해 DB 커밋을 관측한다.
+        noRefundRequest(path + "/manual-no-refund", token, manual);
+        String sealRow = "select * from payment.payment_cancel where claim_id = ?";
+        String evidenceRow = "select * from payment.payment_manual_no_refund_evidence where claim_id = ?";
+        var originalSeal = jdbcTemplate.queryForMap(sealRow, claimId);
+        var originalEvidence = jdbcTemplate.queryForMap(evidenceRow, claimId);
+        assertThat(originalSeal).containsEntry("status", "VOIDED").containsEntry("payment_id", paymentId).containsEntry("amount", 10_000L);
+        assertThat(originalEvidence).containsEntry("actor_id", 71L).containsEntry("source", "PG_CONSOLE")
+            .containsEntry("memo", "합성 확인 메모");
+
+        assertNoRefundDecision(noRefundRequest(path + "/void", token, decision), paymentId, claimId, "UNCONFIRMED", "PG_CHECK_UNSUPPORTED");
+        assertNoRefundDecision(noRefundRequest(path + "/manual-no-refund", token, manual), paymentId, claimId, "NO_REFUND_CONFIRMED", "MANUAL_CONFIRMATION");
+        assertThat(jdbcTemplate.queryForMap(sealRow, claimId)).isEqualTo(originalSeal);
+        assertThat(jdbcTemplate.queryForMap(evidenceRow, claimId)).isEqualTo(originalEvidence);
+
+        var cancellation = mvc.post().uri("/internal/v1/payments/{paymentId}/cancellations", paymentId)
+            .header(HttpHeaders.AUTHORIZATION, token).header("Idempotency-Key", Long.toString(claimId))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"claimId":"%d","amount":10000,"currency":"KRW"}
+                """.formatted(claimId)).exchange();
+        assertThat(cancellation).hasStatus(409);
+        assertThat(codeOf(cancellation)).isEqualTo("PAYMENT_016");
+
+        // 별도 클레임의 환불 준비가 커밋된 경우를 픽스처로 재현한다.
+        jdbcTemplate.update("""
+            insert into payment.payment_cancel (claim_id, payment_id, amount, currency, status, created_at, updated_at, version)
+            values (?, ?, 10000, 'KRW', 'PENDING', now(), now(), 0)
+            """, otherClaimId, paymentId);
+        var pendingBefore = jdbcTemplate.queryForMap(sealRow, otherClaimId);
+        assertNoRefundDecision(noRefundRequest(path + "/manual-no-refund", token, manual), paymentId, claimId, "UNCONFIRMED", "OTHER_CANCEL_PENDING");
+        assertNoRefundDecision(noRefundRequest(path + "/void", token, decision), paymentId, claimId, "UNCONFIRMED", "OTHER_CANCEL_PENDING");
+
+        assertThat(jdbcTemplate.queryForMap(sealRow, claimId)).isEqualTo(originalSeal);
+        assertThat(jdbcTemplate.queryForMap(evidenceRow, claimId)).isEqualTo(originalEvidence);
+        assertThat(jdbcTemplate.queryForMap(sealRow, otherClaimId)).isEqualTo(pendingBefore);
+        assertThat(jdbcTemplate.queryForList("select claim_id from payment.payment_cancel where payment_id = ?", Long.class, paymentId))
+            .containsExactlyInAnyOrder(claimId, otherClaimId);
+        assertThat(jdbcTemplate.queryForList("select claim_id from payment.payment_manual_no_refund_evidence where payment_id = ?",
+            Long.class, paymentId)).containsExactly(claimId);
+        assertThat(jdbcTemplate.queryForMap("select * from payment.payment where id = ?", paymentId)).isEqualTo(originalPayment);
+        assertThat(toss.getAllServeEvents()).isEmpty();
+        assertThat(order.getAllServeEvents()).isEmpty();
+    }
+
+    private MvcTestResult noRefundRequest(String path, String token, String content) {
+        return mvc.post().uri(path).header(HttpHeaders.AUTHORIZATION, token).contentType(MediaType.APPLICATION_JSON).content(content).exchange();
+    }
+
+    private static void assertNoRefundDecision(MvcTestResult result, long paymentId, long claimId, String outcome, String reason) {
+        assertThat(result).hasStatusOk();
+        var envelope = body(result);
+        var data = envelope.path("dataBody");
+        assertThat(envelope.at("/dataHeader/success").asBoolean()).isTrue();
+        assertThat(data.path("paymentId").stringValue()).isEqualTo(Long.toString(paymentId));
+        assertThat(data.path("claimId").stringValue()).isEqualTo(Long.toString(claimId));
+        assertThat(data.path("outcome").stringValue()).isEqualTo(outcome);
+        assertThat(data.path("reason").stringValue()).isEqualTo(reason);
+        assertThat(data.path("sealed").asBoolean()).isTrue();
+        assertThat(data.at("/retainedAmount/amount").asLong()).isEqualTo(AMOUNT);
+        assertThat(data.at("/retainedAmount/currency").stringValue()).isEqualTo("KRW");
+        assertThat(data.has("actorId")).isFalse();
+        assertThat(data.has("source")).isFalse();
+        assertThat(data.has("memo")).isFalse();
     }
 
     @Test
