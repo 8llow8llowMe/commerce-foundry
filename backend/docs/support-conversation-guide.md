@@ -170,6 +170,13 @@ bearer가 없으면 기존 X-Support-Guest-Token이 필요하며 누락·형식 
 서비스의 no-store는 `global/web/SupportCacheControlFilter`가 보안 필터보다 먼저 `/api/v1/support/**` 전체(컬렉션 POST·비회원 발급 포함)에 건다.
 퍼센트 인코딩·매트릭스 변수도 MVC와 같은 PathPattern으로 판정한다(#470 PR-B2b-1 — 이전에는 `/conversations/` 하위만이었다).
 
+고객 조회의 대화 상세는 표의 다섯 필드를 반환한다. 메시지 목록은 표의 페이지 필드와 메시지별 `id`, `conversationId`, `seq`, `authorType`, `status`, `content`만 반환한다.
+대화·메시지 ID는 문자열이다. 회원·비회원 세션·작성자·담당자 식별자, 요청 멱등 키, 자격 증명과 내부 작성 근거는 이 조회에서 응답에 싣지 않는다. 본문은 저장된 마스킹 결과다. 마스킹 후 남을 수 있는 개인정보도 소유자 인가로 보호한다.
+
+`ConversationPublicPrivacyPostgresTest`는 합성 PostgreSQL과 공개 HTTP에서 다른 소유자와 미존재의 동일한 404 봉투, 잘못된 문법에 대한 원문 없는 400, 고객과 상담원이 작성한 메시지의 공개 필드·본문을 확인한다.
+비회원은 다음 페이지의 커서가 있어도 만료 시각에 도달하거나 세션 폐기가 커밋되면 401 `GUEST_SESSION_001`을 받는다. 실패 봉투에는 대화 데이터가 없으며, 조회와 실패 응답 모두 `Cache-Control: no-store`다.
+비회원 자격 만료·폐기는 조회 자격을 닫는 경계다. 운영 보존 기간과 삭제 정책은 별도 결정 사항이다.
+
 POST 메시지는 게이트웨이 support-write 필수 정책을 통과해야 한다. B2b-1부터 support-write는 비회원 발급(`support-guest-session`)을 뺀
 `/api/v1/support/**` POST 전부를 센다 — 앞으로 생기는 상담 POST도 보호 없이 열리지 않는다(id는 그대로라 진행 중인 버킷이 이어진다). 제한기/IP 해석 비활성·주체 부재·Redis 장애/타임아웃은
 503 GATEWAY_002, 실제 한도 초과만 429 GATEWAY_006 + Retry-After다. 조회는 이 쓰기 정책으로 세지 않는다.
