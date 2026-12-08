@@ -8,13 +8,14 @@ import com.commercefoundry.domainlayer.salesreport.application.port.out.query.Sa
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -23,7 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * 매출 리포트 저장소 경계 — 메서드마다 짧은 트랜잭션이다. 작업 핸들러({@link SalesReportJobProcessor})는 트랜잭션 밖에서 불려 이것으로 읽고 쓴다
- * (같은 빈 안의 {@code @Transactional} 자기 호출은 프록시를 거치지 않아서다). 일별 요약 읽기는 한 트랜잭션이라 세 테이블이 같은 시점이다.
+ * 생성에 쓰는 당기·직전 기간의 요약은 같은 읽기 스냅숏을 사용한다.
  */
 @Component
 @RequiredArgsConstructor
@@ -32,14 +33,19 @@ public class SalesReportStoreProcessor {
     private final SalesReportRepositoryPort repository;
     private final ObjectMapper mapper;
 
-    @Transactional(readOnly = true)
-    public SalesDailyRowsQueryResult readDailyRows(LocalDate from, LocalDate to) {
-        return repository.readDailyRows(from, to);
+    /** 여러 SELECT가 같은 커밋 시점을 보도록 생성에 필요한 행만 짧게 읽는다. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public GenerationRows readGenerationRows(SalesReportPeriod period) {
+        SalesReportPeriod previous = period.previous();
+        return new GenerationRows(repository.readDailyRows(period.startDate(), period.endDate()),
+            repository.findDailySummaries(previous.startDate(), previous.endDate()));
     }
 
-    @Transactional(readOnly = true)
-    public List<SalesDailyRowsQueryResult.Summary> findDailySummaries(LocalDate from, LocalDate to) {
-        return repository.findDailySummaries(from, to);
+    public record GenerationRows(SalesDailyRowsQueryResult current, List<SalesDailyRowsQueryResult.Summary> previousSummaries) {
+
+        public GenerationRows {
+            previousSummaries = List.copyOf(previousSummaries);
+        }
     }
 
     @Transactional

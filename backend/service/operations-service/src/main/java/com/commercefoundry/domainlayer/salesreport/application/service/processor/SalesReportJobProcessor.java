@@ -7,7 +7,6 @@ import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportRecoveryConflictException;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportContent;
-import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.SalesReportProperties;
@@ -18,7 +17,6 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
-import java.util.List;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -51,7 +49,7 @@ public class SalesReportJobProcessor implements JobHandler {
     static final String RESULT_TOO_LARGE = "SALES_REPORT_RESULT_TOO_LARGE";
     static final String DAILY_NET_AMOUNT_OVERFLOW = "SALES_REPORT_DAILY_NET_AMOUNT_OVERFLOW";
     static final String PAYMENT_METHOD_TOTAL_OVERFLOW = "SALES_REPORT_PAYMENT_METHOD_TOTAL_OVERFLOW";
-    /** 한 시도의 시간 상한. DB 읽기 네 번(월간도 일별 요약 31일치) · 계산 · 쓰기 한 번이라 보통 1초 안팎이다. */
+    /** 한 시도의 시간 상한. 당기·직전 요약 읽기와 계산 · 저장을 포함한다. */
     static final Duration MAX_RUN_DURATION = Duration.ofMinutes(5);
     private static final Set<String> PAYLOAD_FIELDS = Set.of("period", "date", "source");
 
@@ -114,13 +112,11 @@ public class SalesReportJobProcessor implements JobHandler {
                 return outcome(saved.get());
             }
         }
-        SalesDailyRowsQueryResult current = store.readDailyRows(period.startDate(), period.endDate());
-        SalesReportPeriod previousPeriod = period.previous();
-        List<SalesDailyRowsQueryResult.Summary> previousSummaries = store.findDailySummaries(previousPeriod.startDate(), previousPeriod.endDate());
+        var rows = store.readGenerationRows(period);
 
         SalesReportContent content;
         try {
-            content = SalesReportContent.assemble(period, zone, current, previousSummaries, dailyTrendEnabled);
+            content = SalesReportContent.assemble(period, zone, rows.current(), rows.previousSummaries(), dailyTrendEnabled);
         } catch (SalesReportContent.DailyNetSalesOverflowException exception) {
             throw new JobExecutionException(DAILY_NET_AMOUNT_OVERFLOW, false);
         } catch (SalesReportContent.PaymentMethodTotalOverflowException exception) {
