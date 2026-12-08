@@ -51,12 +51,14 @@ class SettlementAdminQueryProcessorTest {
     @DisplayName("요약은 KRW 로 조회하고 칸을 그대로 옮긴다 — 어제까지의 기간은 통과한다")
     void daysAreReadForKrwAndMapped() {
         LocalDate from = YESTERDAY.minusDays(9);
+        List<LocalDate> payoutDates = List.of(YESTERDAY.plusDays(1), YESTERDAY.plusDays(2));
         when(port.findDays(from, YESTERDAY, CurrencyCode.KRW)).thenReturn(List.of(new SettlementDayAdminQueryResult(YESTERDAY, SettlementDayStatus.COLLECTED, 3,
-            -1_000, 40, -1_040, CurrencyCode.KRW, 2, AT, null)));
+            -1_000, 40, -1_040, CurrencyCode.KRW, 2, AT, null, new SettlementDayAdminQueryResult.PayoutSchedule(payoutDates, 1))));
 
         List<SettlementDayAdminInfo> infos = processor.searchDays(new SettlementDaySearchCommand(from, YESTERDAY));
 
-        assertThat(infos).containsExactly(new SettlementDayAdminInfo(YESTERDAY, SettlementDayStatus.COLLECTED, 3, -1_000, 40, -1_040, CurrencyCode.KRW, 2, AT, null));
+        assertThat(infos).containsExactly(new SettlementDayAdminInfo(YESTERDAY, SettlementDayStatus.COLLECTED, 3, -1_000, 40, -1_040, CurrencyCode.KRW, 2,
+            AT, null, new SettlementDayAdminInfo.PayoutSchedule(payoutDates, 1)));
     }
 
     @Test

@@ -34,7 +34,7 @@ class SettlementAdminPresenterTest {
     @DisplayName("요약은 음수 합도 {amount, currency} 로 싣고 상태는 운영자 언어 메타데이터로, 시각 칸은 null 을 그대로 둔다")
     void dayItemKeepsNegativeAmountsAndNullTimes() {
         List<SettlementDayAdminItem> items = presenter.toDayItems(List.of(
-            new SettlementDayAdminInfo(SOLD_DATE, SettlementDayStatus.FAILED, 4, -9_000, 300, -9_300, CurrencyCode.KRW, 1, null, null)));
+            new SettlementDayAdminInfo(SOLD_DATE, SettlementDayStatus.FAILED, 4, -9_000, 300, -9_300, CurrencyCode.KRW, 1, null, null, null)));
 
         assertThat(items).singleElement().satisfies(item -> {
             assertThat(item.soldDate()).isEqualTo(SOLD_DATE);
@@ -46,7 +46,18 @@ class SettlementAdminPresenterTest {
             assertThat(item.mismatchCount()).isEqualTo(1);
             assertThat(item.collectedAt()).isNull();
             assertThat(item.reconciledAt()).isNull();
+            assertThat(item.payoutSchedule()).isNull();
         });
+    }
+
+    @Test
+    @DisplayName("수집 성공 0건의 지급 예정일은 빈 날짜 배열과 출처, 마지막 수집 시각을 싣는다")
+    void payoutScheduleUsesLastSuccessfulCollectionTime() {
+        SettlementDayAdminInfo info = new SettlementDayAdminInfo(SOLD_DATE, SettlementDayStatus.COLLECTED, 0, 0, 0, 0, CurrencyCode.KRW, 0, AT, null,
+            new SettlementDayAdminInfo.PayoutSchedule(List.of(), 0));
+
+        assertThat(presenter.toDayItems(List.of(info))).singleElement().satisfies(item -> assertThat(item.payoutSchedule())
+            .isEqualTo(new SettlementDayAdminItem.PayoutSchedule(List.of(), 0, "TOSS_SETTLEMENT", AT)));
     }
 
     @Test

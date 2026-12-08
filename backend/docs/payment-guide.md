@@ -1238,6 +1238,10 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
   요약은 행이 있는 날짜만 내리고(기간 92일 이하 · 어제까지) 빈 날짜는 FE 가 "아직 수집하지 않음"으로 표시한다. 불일치 응답에는 주문번호 · 고객 정보가 없고 결제키는 앞 8자만 남긴다
   (`PgSettlementItem.maskPaymentKey` 재사용, Processor 가 가려 Info 로 넘긴다). 실행 아이디 같은 내부 실행 정보는 내리지 않는다. 직접 해소로 닫은 건은 운영자 메모 `resolutionNote` 를
   함께 내린다(해소한 관리자 아이디는 내리지 않는다 — 이름은 auth 소관이라 감사 로그로 추적한다). 재대사 진입은 PR3c 다.
+  - **지급 예정일 관측 (#221)** — 요약과 거래를 같은 읽기 스냅숏에서 본다. 수집 성공 매출일(최대 92일)·통화에 대해 `pg_settlement_item` 을 매출일·`paid_out_date` 로 묶어
+    건수를 센다. 거래의 `collected_at` 은 내용이 그대로면 재수집해도 보존되므로 조회 조건에 쓰지 않는다. 표시 시각은 매출일 요약의 마지막 성공 시각이다.
+    유일한 거래키가 다른 매출일로 옮겨 가면 기존 매출일 요약과 거래 수가 어긋날 수 있다. 집계 건수가 요약의 `itemCount` 와 다를 때는 그날의 지급 예정일 관측을 null로 둔다.
+    금액과 시각은 기존 요약을 제공한다. 지급 예정일은 수집 당시 PG가 알려 준 값이며 실제 입금 확인은 별도다.
 - **불일치 직접 해소 (#219 PR3b)** — `POST /api/v1/admin/settlements/mismatches/{mismatchId}/resolve` `{reason}`, 권한 `SETTLEMENT_MANAGE`(ADMIN · OWNER — 대표만, `security-guide.md` §3-1),
   감사 `SETTLEMENT_MISMATCH_RESOLVE`(§11-4). 계약은 `api-design-guide.md` §2-15 다. 운영자가 PG 정산서 · 어드민 결제 목록으로 직접 확인한 불일치를 OPEN → RESOLVED(`MANUAL`)로 닫는다.
   - **전이** — `SettlementMismatch#resolveManually` 만(OPEN 만 허용, 이미 닫힌 건은 409 `SETTLEMENT_006`). 금액 · 발견 시각은 그대로 두고 해소한 관리자(`resolvedBy`) · 사유(`resolutionNote`) ·
