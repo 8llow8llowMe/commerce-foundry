@@ -488,6 +488,66 @@ describe('국가별 유입 연결', () => {
     }
   });
 
+  it('지도는 ISO 경계를 비중 구간에 연결하고 미분류와 경계 누락을 따로 표시한다', async () => {
+    const countries = {
+      totalVisits: 100,
+      rows: [
+        { countryCode: 'KR', visits: 25 },
+        { countryCode: 'AU', visits: 10 },
+        { countryCode: 'TW', visits: 9 },
+        { countryCode: 'VA', visits: 6 },
+        { countryCode: 'FR', visits: 5 },
+        { countryCode: null, visits: 45 },
+      ],
+    };
+    fetchMock.mockImplementation(async (url) =>
+      respond(endpointOf(url) === 'countries' ? countries : emptyByEndpoint[endpointOf(url)]),
+    );
+
+    await render();
+    const map = countrySection().querySelector('figure')!;
+    const svg = map.querySelector('svg')!;
+    expect(svg.getAttribute('aria-hidden')).toBe('true');
+    const path = (code: string) => svg.querySelector(`[data-country-code="${code}"]`);
+    expect(path('KR')?.getAttribute('data-band')).toBe('high');
+    expect(path('AU')?.getAttribute('data-band')).toBe('middle');
+    expect(path('TW')?.getAttribute('data-band')).toBe('low');
+    expect(path('FR')?.getAttribute('data-band')).toBe('low');
+    expect(path('US')?.getAttribute('data-band')).toBe('none');
+    expect(path('VA')).toBeNull();
+    expect(map.textContent).toContain('미분류 45건은 국가 경계에 표시할 수 없습니다.');
+    expect(map.textContent).toContain('지도에 경계가 없는 국가 코드 VA · 6건');
+    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe(
+      'KR25AU10TW9VA6FR5미분류45',
+    );
+    expect(countryBarWidths()).toHaveLength(6);
+    expect(countrySection().querySelector('dd')?.textContent).toBe('100');
+  });
+
+  it('지도에 해당하는 경계가 없는 성공 응답도 표와 범주별 안내를 유지한다', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      respond(
+        endpointOf(url) === 'countries'
+          ? {
+              totalVisits: 9,
+              rows: [
+                { countryCode: 'VA', visits: 7 },
+                { countryCode: null, visits: 2 },
+              ],
+            }
+          : emptyByEndpoint[endpointOf(url)],
+      ),
+    );
+
+    await render();
+    const map = countrySection().querySelector('figure')!;
+    expect(map.querySelector('svg')).toBeNull();
+    expect(map.textContent).toContain('이 기간에 지도에 표시할 수 있는 국가 경계가 없습니다.');
+    expect(map.textContent).toContain('미분류 2건은 국가 경계에 표시할 수 없습니다.');
+    expect(map.textContent).toContain('지도에 경계가 없는 국가 코드 VA · 7건');
+    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('VA7미분류2');
+  });
+
   it('로딩, 기본 미제공, 실제 빈 집계를 구분하며 기존 유입 수를 유지한다', async () => {
     const countryResponse = deferredResponse();
     fetchMock.mockImplementation(async (url) => {

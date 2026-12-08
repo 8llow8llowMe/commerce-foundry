@@ -20,6 +20,7 @@ const nextBin = require.resolve('next/dist/bin/next');
 const adminDir = resolve(import.meta.dirname, '../../..');
 const reportTimeout = 15_000;
 const countryTitle = '국가별 유입';
+const countryMapTitle = '국가별 유입 지도';
 const countryBarNote = '막대는 미분류를 포함한 국가별 유입 합계 대비 각 항목의 비중을 나타냅니다.';
 
 function deadline(promise, message, timeout = reportTimeout) {
@@ -174,6 +175,45 @@ async function expectCountryBars(page, shares) {
   );
 }
 
+async function expectCountryMap(page, expected) {
+  const map = page.getByRole('figure', { name: countryMapTitle, exact: true });
+  await map.waitFor();
+  const svg = map.locator('svg');
+  assert.equal(await svg.getAttribute('aria-hidden'), 'true');
+  assert.equal(await map.locator('a, button, [tabindex]').count(), 0);
+  const shades = [];
+  for (const [code, band] of Object.entries(expected)) {
+    const path = svg.locator(`[data-country-code="${code}"]`);
+    assert.equal(await path.getAttribute('data-band'), band);
+    shades.push(await path.evaluate((element) => getComputedStyle(element).fill));
+  }
+  assert.equal(new Set(shades).size, shades.length, 'Map bands must remain visibly distinct');
+  const geometry = await svg.evaluate((element) => {
+    const bounds = element.getBBox();
+    const { width, height } = element.viewBox.baseVal;
+    const layout = element.getBoundingClientRect();
+    const figure = element.closest('figure');
+    const viewport = document.documentElement;
+    return {
+      projectedWidth: bounds.width / width,
+      projectedHeight: bounds.height / height,
+      displayedWidth: layout.width,
+      left: layout.left,
+      right: layout.right,
+      viewportWidth: viewport.clientWidth,
+      viewportScrollWidth: viewport.scrollWidth,
+      figureWidth: figure.clientWidth,
+      figureScrollWidth: figure.scrollWidth,
+    };
+  });
+  assert.ok(geometry.projectedWidth > 0.98 && geometry.projectedHeight > 0.9);
+  assert.ok(geometry.displayedWidth > 0);
+  assert.ok(geometry.left >= 0 && geometry.right <= geometry.viewportWidth + 1);
+  assert.ok(geometry.figureScrollWidth <= geometry.figureWidth + 1);
+  assert.ok(geometry.viewportScrollWidth <= geometry.viewportWidth + 1);
+  return map;
+}
+
 async function expectLatest(page, origin, period) {
   await expectPeriod(page, origin, period);
   await expectMetrics(page, ['345', '34', '24초']);
@@ -183,10 +223,15 @@ async function expectLatest(page, origin, period) {
   await expectRows(page, '국가별 유입 집계', [
     ['KR', '13'],
     ['AU', '5'],
-    ['미분류', '12'],
+    ['VA', '2'],
+    ['미분류', '10'],
   ]);
   assert.deepEqual(await section(page, countryTitle).locator('dd').allTextContents(), ['30']);
-  await expectCountryBars(page, [13 / 30, 5 / 30, 12 / 30]);
+  await expectCountryBars(page, [13 / 30, 5 / 30, 2 / 30, 10 / 30]);
+  const map = await expectCountryMap(page, { KR: 'high', AU: 'middle', JP: 'none' });
+  assert.equal(await map.locator('[data-country-code="VA"]').count(), 0);
+  await map.getByText('미분류 10건은 국가 경계에 표시할 수 없습니다.', { exact: true }).waitFor();
+  await map.getByText('지도에 경계가 없는 국가 코드 VA · 2건', { exact: true }).waitFor();
 }
 
 test(
@@ -276,7 +321,7 @@ test(
         .getByRole('status')
         .getByText('국가별 유입 집계를 사용할 수 없습니다.', { exact: true })
         .waitFor();
-      assert.equal(await countries.locator('table, dd, button').count(), 0);
+      assert.equal(await countries.locator('figure, table, dd, button').count(), 0);
       assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
       const missingCountries = await readsFor('countries', initial).at(-1)?.request.response();
       assert.equal(missingCountries?.status(), 404);
@@ -343,7 +388,8 @@ test(
       assert.doesNotMatch(await page.getByRole('main').innerText(), /812|52초|summer-sale|\bJP\b/);
       const desktop = page.viewportSize();
       await page.setViewportSize({ width: 390, height: 844 });
-      await expectCountryBars(page, [13 / 30, 5 / 30, 12 / 30]);
+      await expectCountryBars(page, [13 / 30, 5 / 30, 2 / 30, 10 / 30]);
+      await expectCountryMap(page, { KR: 'high', AU: 'middle', JP: 'none' });
       await page.setViewportSize(desktop);
       t.diagnostic(
         `Older gateway reads settled with ${upstream.join(', ')}. Chromium aborted ${aborted} of ${oldBrowserReads.length}.`,
@@ -364,7 +410,7 @@ test(
         assert.equal(failed?.status(), 503);
         if (endpoint === 'countries') {
           assert.equal((await failed.json()).dataHeader.resultCode, 'VISIT_ANALYTICS_004');
-          assert.equal(await countries.locator('table, dd').count(), 0);
+          assert.equal(await countries.locator('figure, table, dd').count(), 0);
           assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
         }
       }
@@ -402,6 +448,7 @@ test(
       }
       assert.deepEqual(await countries.locator('dd').allTextContents(), ['42']);
       await expectCountryBars(page, [1]);
+      await expectCountryMap(page, { US: 'high', KR: 'none' });
       await expectRows(page, '유입 경로 집계', [['search.example.kr', '56']]);
 
       await selectCustom(page, empty);
@@ -418,7 +465,7 @@ test(
         assert.equal(await region.getByRole('table').count(), 0);
       }
 
-      assert.equal(await countries.locator('dd, button').count(), 0);
+      assert.equal(await countries.locator('figure, dd, button').count(), 0);
       assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
 
       await selectCustom(page, denied);

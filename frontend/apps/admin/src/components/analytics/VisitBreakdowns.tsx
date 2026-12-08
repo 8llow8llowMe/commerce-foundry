@@ -17,6 +17,7 @@ import {
 } from '@/lib/analytics/breakdowns';
 import { PERIOD_REJECTED_TEXT, type Period } from '@/lib/analytics/period';
 import { formatCount } from '@/lib/analytics/series';
+import { CountryVisitMap } from './CountryVisitMap';
 
 function useBreakdown<T>(
   { from, to }: Period,
@@ -332,6 +333,7 @@ function Countries({ data }: { data: CountryBreakdown }) {
           </p>
         </div>
       )}
+      <CountryVisitMap data={data} />
       <BreakdownTable
         caption="국가별 유입 집계"
         headings={['국가 코드', '유입 수']}

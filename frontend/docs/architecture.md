@@ -1600,6 +1600,21 @@ operations-service `/api/v1/admin/store/brand-assets`(계약 정본 `backend/doc
   코드 형식, 중복, 행별 양수 건수와 전체 합의 일치를 확인한다. 국가 코드는 백엔드가 허용 목록으로 확인한다. 요약 유입 수와 국가 집계 합계는 서로 다를 수 있다.
   `200`의 `{totalVisits: 0, rows: []}`는 기간에 집계된 국가별 유입이 없다는 안내만 보인다. 국가 조회의 `404 COMMON_001`은 국가별 집계를 사용할 수 없다는 안내를 보인다.
   응답 형식 오류·`503` 등의 실패는 해당 절만 다시 조회할 수 있다. 인증·권한, 기간 검증, 요청 제한은 기존 방문 분석 처리를 따른다.
+- **국가 경계 지도(#227)** — 같은 국가별 집계의 `totalVisits`(미분류 포함) 대비 비중을 고정 구간(10% 미만, 10% 이상 25% 미만, 25% 이상)으로 표시한다.
+  집계 행이 없는 나라와 ISO에 연결되지 않는 원본 도형은 중립으로 둔다. `null` 행은 미분류, 유효 국가 코드지만 해당 축척에 경계가 없는 행(예 `VA`, `SG`)은 지도 미표시로 안내한다.
+  두 경우 모두 표와 유입 합계에 그대로 둔다. 지도에 칠할 국가가 없으면 그 이유를 표시하고 정확한 건수와 막대는 기존 접근 가능한 표에서 계속 제공한다.
+  지도는 비상호작용 SVG이고 런타임 외부 지도 요청은 없다.
+- **경계 자산** — Natural Earth 1:110m Admin 0 Countries 레이어 **5.1.1**. 전체 저장소 릴리스는 `v5.1.2`, 커밋은 `f1890d9f152c896d250a77557a5751a93d494776`이다.
+  공개 약관 URL이 Cloud에서 403을 반환해 같은 공식 리비전의 퍼블릭 도메인 라이선스 원문을 확인했다. 수정·배포가 허용되며 지도에 출처를 표시한다.
+  [공식 약관](https://www.naturalearthdata.com/about/terms-of-use/) · [원문 사본](https://github.com/nvkelso/natural-earth-vector/blob/f1890d9f152c896d250a77557a5751a93d494776/LICENSE.md) ·
+  [레이어 버전](https://github.com/nvkelso/natural-earth-vector/blob/f1890d9f152c896d250a77557a5751a93d494776/110m_cultural/ne_110m_admin_0_countries.VERSION.txt) ·
+  [공식 레이어 설명](https://github.com/nvkelso/natural-earth-vector/blob/f1890d9f152c896d250a77557a5751a93d494776/110m_cultural/ne_110m_admin_0_countries.README.html).
+  원본의 `ISO_A2_EH`는 `FR`·`NO`·`TW`를 포함한 할당 ISO 코드 174개에 연결한다. `XK`와 `-99` 도형은 중립으로 유지하고 주변 국가에 합치지 않는다.
+  지도는 1:110m로 일반화한 사실상 지배 경계를 등거리 원통 투영으로 그린 참고 시각화다. 프랑스·노르웨이 도형에는 원본이 묶어 둔 해외 영역이 포함되며 이 화면에서 별도 영토 경계를 추정하지 않는다.
+  [공식 GeoJSON](https://github.com/nvkelso/natural-earth-vector/blob/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_110m_admin_0_countries.geojson)의
+  SHA-256은 `6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f`이다. 다운로드 후 `frontend/`에서
+  `node apps/admin/scripts/generate-country-boundaries.mjs <원본 GeoJSON 파일>`을 실행하면 체크섬을 확인해 코드와 0.05° 단위 SVG 경로만 생성하고, 반올림 후 면적이 0인 링은 생략한다.
+  번들에 포함한 JSON은 101,958바이트다.
 - **시험** — 계산은 `lib/analytics/*.test.ts`, 정적 렌더는 `ProductRanking` · `DailyViewsChart` 테스트, 요청 순서 · 선택 · 이름 캐시 · 기간 검사 · 키보드 · 터치는
   jsdom 연결부 시험 `components/analytics/analytics-wiring.test.tsx` 다.
 - **도움말** — `lib/tour/tours.ts` 에서 기간 선택, 상품 순위와 일별 추이, 체류 시간, 유입 경로와 UTM 해석을 안내한다.
