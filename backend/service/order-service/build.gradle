@@ -51,13 +51,14 @@ dependencies {
 }
 
 // 긴 클래스패스는 파일에 두고 테스트 JVM 명령줄에는 파일 경로만 전달한다.
+def testRuntimeClasspathDirectory = layout.buildDirectory.get().asFile
 def testRuntimeClasspathFile = layout.buildDirectory.file('test-runtime-classpath.txt').get().asFile
 tasks.named('test') {
     def testRuntimeClasspath = classpath
     systemProperty 'order.test.runtimeClasspathFile', testRuntimeClasspathFile.absolutePath
     outputs.file(testRuntimeClasspathFile)
     doFirst {
-        testRuntimeClasspathFile.parentFile.mkdirs()
+        testRuntimeClasspathDirectory.mkdirs()
         testRuntimeClasspathFile.setText(testRuntimeClasspath.asPath, 'UTF-8')
     }
     afterTest { descriptor, result ->
