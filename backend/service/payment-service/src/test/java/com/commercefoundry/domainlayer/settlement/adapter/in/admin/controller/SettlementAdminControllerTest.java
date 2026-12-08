@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
+import com.commercefoundry.common.web.servlet.FallbackErrorAutoConfiguration;
 import com.commercefoundry.domainlayer.settlement.adapter.in.admin.dto.item.SettlementDayAdminItem;
 import com.commercefoundry.domainlayer.settlement.adapter.in.admin.dto.item.SettlementMismatchAdminItem;
 import com.commercefoundry.domainlayer.settlement.application.command.SettlementDaySearchCommand;
@@ -46,8 +47,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -58,6 +61,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 /** 어드민 정산 조회 진입 (#219 PR3a) — 권한 · 검증 오류 코드 · 응답 칸 · 노출 금지 칸. UseCase 는 가짜다(기간 · 필터 판정은 Processor 시험). */
 @WebMvcTest(SettlementAdminController.class)
 @Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class})
+@ImportAutoConfiguration(FallbackErrorAutoConfiguration.class)
 class SettlementAdminControllerTest {
 
     private static final String DAYS_PATH = "/api/v1/admin/settlements";
@@ -74,7 +78,8 @@ class SettlementAdminControllerTest {
     @DisplayName("매출일 요약 — 운영자 칸만 싣고(실행 아이디 · 내부 아이디 없음) 금액은 {amount, currency}, 시각은 UTC, 응답은 no-store 다")
     void adminReceivesDaySummaryWithSafeContract() {
         SettlementDayAdminItem item = new SettlementDayAdminItem(TO, SettlementDayStatus.RECONCILED.toMetadata(), 3, MoneyItem.of(-12_000, "KRW"),
-            MoneyItem.of(300, "KRW"), MoneyItem.of(-12_300, "KRW"), 2, AT, AT.plusSeconds(60));
+            MoneyItem.of(300, "KRW"), MoneyItem.of(-12_300, "KRW"), 2, AT, AT.plusSeconds(60),
+            new SettlementDayAdminItem.PayoutSchedule(List.of(TO.plusDays(2), TO.plusDays(4)), 1, "TOSS_SETTLEMENT", AT));
         given(dayUseCase.search(any())).willReturn(List.of(item));
 
         MvcTestResult result = get(DAYS_PATH + "?from=2026-11-01&to=2026-11-20", MemberRole.ADMIN);
@@ -82,7 +87,7 @@ class SettlementAdminControllerTest {
         assertThat(result).hasStatusOk();
         assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
         assertThat(result).bodyJson().extractingPath("$.dataBody[0]").asMap().containsOnlyKeys("soldDate", "status", "itemCount", "pgAmountTotal",
-            "feeTotal", "payOutTotal", "mismatchCount", "collectedAt", "reconciledAt");
+            "feeTotal", "payOutTotal", "mismatchCount", "collectedAt", "reconciledAt", "payoutSchedule");
         assertThat(result).bodyJson().extractingPath("$.dataBody[0].soldDate").isEqualTo("2026-11-20");
         assertThat(result).bodyJson().extractingPath("$.dataBody[0].status.code").isEqualTo("RECONCILED");
         assertThat(result).bodyJson().extractingPath("$.dataBody[0].status.name").isEqualTo("대사 완료");
@@ -90,6 +95,12 @@ class SettlementAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody[0].pgAmountTotal.currency").isEqualTo("KRW");
         assertThat(result).bodyJson().extractingPath("$.dataBody[0].mismatchCount").asNumber().isEqualTo(2);
         assertThat(result).bodyJson().extractingPath("$.dataBody[0].collectedAt").isEqualTo("2026-11-21T00:00:00Z");
+        assertThat(result).bodyJson().extractingPath("$.dataBody[0].payoutSchedule").asMap()
+            .containsOnlyKeys("dates", "undatedItemCount", "source", "observedAt");
+        assertThat(result).bodyJson().extractingPath("$.dataBody[0].payoutSchedule.dates").asList().containsExactly("2026-11-22", "2026-11-24");
+        assertThat(result).bodyJson().extractingPath("$.dataBody[0].payoutSchedule.undatedItemCount").asNumber().isEqualTo(1);
+        assertThat(result).bodyJson().extractingPath("$.dataBody[0].payoutSchedule.source").isEqualTo("TOSS_SETTLEMENT");
+        assertThat(result).bodyJson().extractingPath("$.dataBody[0].payoutSchedule.observedAt").isEqualTo("2026-11-21T00:00:00Z");
         verify(dayUseCase).search(new SettlementDaySearchCommand(FROM, TO));
     }
 
@@ -105,10 +116,35 @@ class SettlementAdminControllerTest {
     }
 
     @Test
+    @DisplayName("매출일 요약 — 지급 예정일을 관측할 수 없는 행은 payoutSchedule이 null이다")
+    void unavailablePayoutScheduleIsNull() {
+        MoneyItem zero = MoneyItem.of(0, "KRW");
+        given(dayUseCase.search(any())).willReturn(List.of(
+            new SettlementDayAdminItem(TO, SettlementDayStatus.FAILED.toMetadata(), 0, zero, zero, zero, 0, null, null, null)));
+
+        MvcTestResult result = get(DAYS_PATH + "?from=2026-11-01&to=2026-11-20", MemberRole.ADMIN);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody[0]").asMap().containsEntry("payoutSchedule", null);
+    }
+
+    @Test
+    @DisplayName("매출일 요약 — 저장소 장애는 기존 서버 오류 응답으로 나간다")
+    void repositoryFailureIsServerError() {
+        given(dayUseCase.search(any())).willThrow(new DataAccessResourceFailureException("synthetic repository failure"));
+
+        MvcTestResult result = get(DAYS_PATH + "?from=2026-11-01&to=2026-11-20", MemberRole.ADMIN);
+
+        assertThat(result).hasStatus(500);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("COMMON_000");
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+    }
+
+    @Test
     @DisplayName("매출일 요약 항목 칸은 계약 순서 그대로이고 실행 아이디 · 내부 아이디 칸이 없다")
     void dayItemComponentsAreContract() {
         assertThat(Arrays.stream(SettlementDayAdminItem.class.getRecordComponents()).map(RecordComponent::getName)).containsExactly(
-            "soldDate", "status", "itemCount", "pgAmountTotal", "feeTotal", "payOutTotal", "mismatchCount", "collectedAt", "reconciledAt");
+            "soldDate", "status", "itemCount", "pgAmountTotal", "feeTotal", "payOutTotal", "mismatchCount", "collectedAt", "reconciledAt", "payoutSchedule");
     }
 
     @ParameterizedTest

@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.settlement.application.info.SettlementDay
 import com.commercefoundry.domainlayer.settlement.application.info.SettlementMismatchAdminInfo;
 import com.commercefoundry.domainlayer.settlement.application.model.SettlementMismatchSearchCriteria;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementAdminQueryPort;
+import com.commercefoundry.domainlayer.settlement.application.port.out.query.SettlementDayAdminQueryResult;
 import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementCalendar;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatchStatus;
@@ -35,8 +36,7 @@ public class SettlementAdminQueryProcessor {
     public List<SettlementDayAdminInfo> searchDays(SettlementDaySearchCommand command) {
         requireQueryPeriod(command.from(), command.to());
         return queryPort.findDays(command.from(), command.to(), SettlementReconciliation.CURRENCY).stream()
-            .map(row -> new SettlementDayAdminInfo(row.soldDate(), row.status(), row.itemCount(), row.pgAmountTotal(), row.feeTotal(), row.payOutTotal(),
-                row.currency(), row.mismatchCount(), row.collectedAt(), row.reconciledAt()))
+            .map(SettlementAdminQueryProcessor::toDayInfo)
             .toList();
     }
 
@@ -56,6 +56,13 @@ public class SettlementAdminQueryProcessor {
             .map(row -> new SettlementMismatchAdminInfo(row.id(), row.soldDate(), PgSettlementItem.maskPaymentKey(row.paymentKey()), row.paymentId(), row.type(),
                 row.status(), row.resolution(), row.expectedAmount(), row.actualAmount(), row.currency(), row.detectedAt(), row.resolvedAt(),
                 row.resolutionNote()));
+    }
+
+    private static SettlementDayAdminInfo toDayInfo(SettlementDayAdminQueryResult row) {
+        SettlementDayAdminQueryResult.PayoutSchedule schedule = row.payoutSchedule();
+        return new SettlementDayAdminInfo(row.soldDate(), row.status(), row.itemCount(), row.pgAmountTotal(), row.feeTotal(), row.payOutTotal(),
+            row.currency(), row.mismatchCount(), row.collectedAt(), row.reconciledAt(),
+            schedule == null ? null : new SettlementDayAdminInfo.PayoutSchedule(schedule.dates(), schedule.undatedItemCount()));
     }
 
     private void requireQueryPeriod(LocalDate from, LocalDate to) {

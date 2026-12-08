@@ -33,9 +33,9 @@ public class SettlementAdminFacade implements SettlementDayAdminUseCase, Settlem
     private final SettlementAdminAuditProcessor auditProcessor;
     private final SettlementAdminPresenter presenter;
 
-    /** 질의 한 번(최대 92행)이라 기본 격리면 충분하다. */
+    /** 수집이 요약과 지급 예정일 집계 사이에 커밋되어도 두 질의는 같은 스냅숏을 읽는다. */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<SettlementDayAdminItem> search(SettlementDaySearchCommand command) {
         return presenter.toDayItems(queryProcessor.searchDays(command));
     }

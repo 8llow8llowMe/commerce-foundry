@@ -52,7 +52,7 @@ public class SettlementAdminController {
     private final SettlementMismatchAdminUseCase mismatchUseCase;
 
     @Operation(summary = "정산 매출일 요약 조회", description = "기간 안의 PG 매출일별 원화 정산 요약을 매출일 내림차순으로 조회한다. 기간은 시작 · 끝을 포함해 92일 이하이고 "
-        + "어제(한국 시간)까지만 받는다. 아직 수집하지 않은 날은 행이 없으며 채우지 않는다 — 화면이 \"아직 수집 안 됨\"으로 표시한다.")
+        + "어제(한국 시간)까지만 받는다. 행이 없는 날짜는 생략한다. 마지막 수집 성공의 지급 예정일 관측을 함께 조회한다.")
     @PreAuthorize(AdminAuthority.SETTLEMENT_READ)
     @GetMapping
     public ResponseEntity<Response<List<SettlementDayAdminItem>>> searchDays(

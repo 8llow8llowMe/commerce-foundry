@@ -1696,7 +1696,15 @@ payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`
 - 항목: `soldDate`(`yyyy-MM-dd`), `status`(metadata — `COLLECTING` 수집 중 · `COLLECTED` 수집 완료 · `RECONCILED` 대사 완료 · `FAILED` 실행 실패), `itemCount`,
   `pgAmountTotal` · `feeTotal` · `payOutTotal`(금액 `{amount, currency}`, 마지막 수집의 값 — 승인 +, 취소 − 라 **음수일 수 있다**), `mismatchCount`(마지막 대사가 본 결제들의 미해결 수),
   `collectedAt` · `reconciledAt`(UTC ISO, 한 번도 수집 · 대사하지 않았으면 null). 실행 아이디 · 실행 시작 시각 · 내부 아이디는 내리지 않는다.
-- `settlement_day` 의 `uk_settlement_day_sold_date_currency`(앞 칸 `sold_date`)가 범위 조회를 덮으므로 인덱스를 더하지 않는다. 질의 한 번(`Facade` 읽기 전용 트랜잭션)이다.
+- **지급 예정일 관측 (#221)** — 각 행에 nullable `payoutSchedule` 을 추가한다. `dates` 는 토스 정산 거래에 저장된 지급 예정일(`yyyy-MM-dd`)의 중복 없는 오름차순 배열이다.
+  기간 조건은 매출일에만 적용하므로 지급 예정일은 기간 밖일 수 있다. `undatedItemCount` 는 지급 예정일 값이 없는 거래 수, `source` 는 `TOSS_SETTLEMENT`,
+  `observedAt` 은 해당 행의 마지막 수집 성공 시각(`collectedAt`, UTC ISO)이다. 날짜는 PG가 알려 준 예정이며 실제 입금 확인과 별개다.
+- 한 번도 수집에 성공하지 않은 행(`collectedAt=null`)의 `payoutSchedule` 은 null이다. 성공 거래가 0건이면 `dates=[]` · `undatedItemCount=0` 이고, 날짜가 없는 거래만 있으면
+  `dates=[]` · `undatedItemCount>0` 이다. 최신 실행이 `FAILED` · `COLLECTING` 이어도 마지막 수집에 성공한 값은 제공한다. 저장 거래 수가 요약의 `itemCount` 와 다르면 지급 예정일
+  관측만 null이고 기존 행과 금액·시각은 제공한다. DB 조회 실패는 기존 서버 오류 응답으로 처리한다.
+- `settlement_day` 의 `uk_settlement_day_sold_date_currency` 로 범위를 조회하고, 수집 성공일이 있을 때만 그 매출일과 통화에 해당하는 거래를 지급 예정일별로 한 번 집계한다.
+  두 질의는 `Facade` 의 `REPEATABLE_READ` 읽기 전용 트랜잭션에서 같은 스냅숏을 본다. 추가 인덱스는 없다.
+- FE 영향 — 기존 목록에 선택적으로 사용할 중첩 필드가 추가된다. `payoutSchedule=null`, 날짜 없는 거래, 수집에 성공한 0건을 구분한다. FE 계약 리뷰어는 `seonghoho` 다.
 
 `GET /api/v1/admin/settlements/mismatches?status=&type=&from=&to=&page=&size=` — 결제 기록과 PG 정산 내역이 어긋난 건. `Response<PageResponse<SettlementMismatchAdminItem>>`.
 

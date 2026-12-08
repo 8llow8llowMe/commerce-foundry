@@ -27,9 +27,12 @@ public class SettlementAdminPresenter {
 
     private static SettlementDayAdminItem toDayItem(SettlementDayAdminInfo info) {
         String currency = info.currency().name();
+        SettlementDayAdminInfo.PayoutSchedule schedule = info.payoutSchedule();
+        SettlementDayAdminItem.PayoutSchedule payoutSchedule = schedule == null ? null
+            : new SettlementDayAdminItem.PayoutSchedule(schedule.dates(), schedule.undatedItemCount(), "TOSS_SETTLEMENT", info.collectedAt());
         return new SettlementDayAdminItem(info.soldDate(), info.status().toMetadata(), info.itemCount(), MoneyItem.of(info.pgAmountTotal(), currency),
             MoneyItem.of(info.feeTotal(), currency), MoneyItem.of(info.payOutTotal(), currency), info.mismatchCount(), info.collectedAt(),
-            info.reconciledAt());
+            info.reconciledAt(), payoutSchedule);
     }
 
     /** 불일치 한 건 — 목록 항목과 직접 해소 응답이 같은 모양이다. 해소한 관리자 아이디는 싣지 않는다(Info 에도 없다). */

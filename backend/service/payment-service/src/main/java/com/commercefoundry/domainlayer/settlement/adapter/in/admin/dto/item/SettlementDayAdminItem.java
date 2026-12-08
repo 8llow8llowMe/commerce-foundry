@@ -5,6 +5,7 @@ import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 
 @Schema(description = "어드민 정산 매출일 요약 항목 — 결제대행사(PG) 매출일 하루의 원화 정산 요약")
 public record SettlementDayAdminItem(
@@ -33,6 +34,24 @@ public record SettlementDayAdminItem(
     Instant collectedAt,
 
     @Schema(description = "마지막 대사 시각(UTC). 한 번도 대사하지 않았으면 null", nullable = true)
-    Instant reconciledAt
+    Instant reconciledAt,
+
+    @Schema(description = "마지막 수집의 지급 예정일 관측. 수집 이력 없음 또는 요약과 거래 수가 다르면 null", nullable = true)
+    PayoutSchedule payoutSchedule
 ) {
+    @Schema(description = "토스 정산 거래에서 관측한 지급 예정일")
+    public record PayoutSchedule(
+        @Schema(description = "중복 없는 지급 예정일 목록 (yyyy-MM-dd, 오름차순). 매출일 조회 기간 밖의 날짜도 포함")
+        List<LocalDate> dates,
+
+        @Schema(description = "지급 예정일 값이 없는 거래 수", example = "2")
+        int undatedItemCount,
+
+        @Schema(description = "지급 예정일의 자료원", allowableValues = "TOSS_SETTLEMENT", example = "TOSS_SETTLEMENT")
+        String source,
+
+        @Schema(description = "해당 매출일의 마지막 수집 성공 시각(UTC)", example = "2026-11-21T00:00:00Z")
+        Instant observedAt
+    ) {
+    }
 }
