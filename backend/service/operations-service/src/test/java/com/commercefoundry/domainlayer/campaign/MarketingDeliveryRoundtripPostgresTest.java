@@ -9,6 +9,9 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.campaign.adapter.out.sender.StubMarketingMessageSenderAdapter;
+import com.commercefoundry.domainlayer.campaign.application.command.MarketingDeliveryHistoryQuery;
+import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryPage.Item;
+import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingDeliveryHistoryUseCase;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
@@ -36,6 +39,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -132,6 +136,7 @@ class MarketingDeliveryRoundtripPostgresTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MeterRegistry metrics;
     @Autowired private MarketingDeliveryRepositoryPort deliveries;
+    @Autowired private MarketingDeliveryHistoryUseCase history;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobAdminUseCase jobAdmin;
     @MockitoSpyBean private StubMarketingMessageSenderAdapter sender;
@@ -364,7 +369,10 @@ class MarketingDeliveryRoundtripPostgresTest {
     void resultWriteFailureRetriesSameJobWithoutDispatchingAgain() throws Exception {
         String member = "9007199254740999";
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
         Reservation reservation = reserveWithPausedWorker(member, "sku:101:s:outcome-save-failure");
+        var historyQuery = new MarketingDeliveryHistoryQuery(from, from.plus(Duration.ofMinutes(10)), null, null, 100);
+        assertThat(historyItem(historyQuery, reservation).status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
         var attempted = new CompletableFuture<MarketingDelivery>();
         var reply = new CompletableFuture<MarketingChannelResult>();
         doAnswer(invocation -> {
@@ -378,12 +386,16 @@ class MarketingDeliveryRoundtripPostgresTest {
             check (id <> %d or status <> 'TEST_ACCEPTED') not valid
             """.formatted(reservation.deliveryId()));
         MarketingDelivery receipt;
+        Item observed;
         List<String> signals;
         try {
             worker().resume();
             receipt = attempted.get(TIMEOUT.toSeconds(), SECONDS);
             assertThat(receipt.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
             assertThat(receipt.finishedAt()).isNotNull();
+            observed = historyItem(historyQuery, reservation);
+            assertThat(observed.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+            assertThat(observed.finishedAt()).isEqualTo(receipt.finishedAt());
             pauseWorker();
             reply.complete(MarketingChannelResult.TEST_ACCEPTED);
 
@@ -391,6 +403,7 @@ class MarketingDeliveryRoundtripPostgresTest {
             assertThat(queued.finishedAt()).isNull();
             assertAdminOutcome(queued, "일시적인 오류로 잠시 뒤 다시 시도합니다.");
             assertThat(deliveries.findById(reservation.deliveryId())).contains(receipt);
+            assertThat(historyItem(historyQuery, reservation)).isEqualTo(observed);
             signals = jobSignals(reservation.jobId());
             assertJobSignalAttempts(reservation, signals, 0, 1);
         } finally {
@@ -402,6 +415,11 @@ class MarketingDeliveryRoundtripPostgresTest {
         Job finishedJob = awaitJob(reservation, JobStatus.FAILED, 2, UNKNOWN_ERROR);
         assertAdminOutcome(finishedJob, UNKNOWN_NOTICE);
         assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
+        assertThat(historyItem(historyQuery, reservation)).isEqualTo(observed);
+    }
+
+    private Item historyItem(MarketingDeliveryHistoryQuery query, Reservation reservation) {
+        return history.read(query).items().stream().filter(item -> item.deliveryId() == reservation.deliveryId()).findFirst().orElseThrow();
     }
 
     private Job awaitJob(Reservation reservation, JobStatus status, int attempt, String errorCode) {
