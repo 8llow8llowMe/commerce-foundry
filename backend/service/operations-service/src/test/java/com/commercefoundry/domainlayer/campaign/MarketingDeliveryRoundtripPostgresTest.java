@@ -3,16 +3,27 @@ package com.commercefoundry.domainlayer.campaign;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.verify;
 
+import com.commercefoundry.domainlayer.campaign.adapter.out.sender.StubMarketingMessageSenderAdapter;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
+import com.commercefoundry.domainlayer.job.adapter.in.admin.dto.response.JobAdminResponse;
+import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.messaging.event.EventEnvelope;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
+import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.sun.net.httpserver.HttpServer;
@@ -28,6 +39,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +54,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -59,6 +72,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -98,6 +112,8 @@ class MarketingDeliveryRoundtripPostgresTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final String AGREED_MEMBER = "9007199254740993";
     private static final String DENIED_MEMBER = "9007199254740994";
+    private static final String UNKNOWN_ERROR = "MARKETING_CHANNEL_OUTCOME_UNKNOWN";
+    private static final String UNKNOWN_NOTICE = "작업 실행에서 마케팅 채널의 처리 결과를 확인하지 못했습니다.";
     private static final String AGREED_SUBJECT = "sku:101:s:201";
     private static final Map<String, ConsentStub> CONSENTS = new ConcurrentHashMap<>();
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -117,6 +133,8 @@ class MarketingDeliveryRoundtripPostgresTest {
     @Autowired private MeterRegistry metrics;
     @Autowired private MarketingDeliveryRepositoryPort deliveries;
     @Autowired private JobRepositoryPort jobs;
+    @Autowired private JobAdminUseCase jobAdmin;
+    @MockitoSpyBean private StubMarketingMessageSenderAdapter sender;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -307,6 +325,124 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
         assertThat(consent.requests.get()).isEqualTo(3);
         assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + (stillAgreed ? 1 : 0));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "TEST_ACCEPTED, TEST_ACCEPTED, SUCCEEDED,",
+        "REJECTED, CHANNEL_REJECTED, FAILED, MARKETING_CHANNEL_REJECTED",
+        "UNKNOWN, OUTCOME_UNKNOWN, FAILED, " + UNKNOWN_ERROR,
+        ", OUTCOME_UNKNOWN, FAILED, " + UNKNOWN_ERROR
+    })
+    void channelResultFinishesInOneAttemptAndJobReplayDoesNotDispatchAgain(
+        MarketingChannelResult channelResult, MarketingDeliveryStatus deliveryStatus, JobStatus jobStatus, String errorCode
+    ) throws Exception {
+        String member = "9007199254740998";
+        String subject = "sku:101:s:outcome-" + (channelResult == null ? "no-reply" : channelResult.name());
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        Reservation reservation = reserveWithPausedWorker(member, subject);
+        doReturn(channelResult).when(sender).send(argThat(delivery -> belongsTo(delivery, reservation)));
+        worker().resume();
+
+        Job finishedJob = awaitJob(reservation, jobStatus, 1, errorCode);
+        MarketingDelivery receipt = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        assertThat(receipt.status()).isEqualTo(deliveryStatus);
+        assertThat(receipt.finishedAt()).isNotNull();
+        String notice = switch (deliveryStatus) {
+            case CHANNEL_REJECTED -> "마케팅 채널이 메시지 요청을 거절했습니다.";
+            case OUTCOME_UNKNOWN -> UNKNOWN_NOTICE;
+            default -> null;
+        };
+        assertAdminOutcome(finishedJob, notice);
+        List<String> signals = jobSignals(reservation.jobId());
+        assertJobSignalAttempts(reservation, signals, 0);
+
+        assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
+    }
+
+    @Test
+    void resultWriteFailureRetriesSameJobWithoutDispatchingAgain() throws Exception {
+        String member = "9007199254740999";
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        Reservation reservation = reserveWithPausedWorker(member, "sku:101:s:outcome-save-failure");
+        var attempted = new CompletableFuture<MarketingDelivery>();
+        var reply = new CompletableFuture<MarketingChannelResult>();
+        doAnswer(invocation -> {
+            attempted.complete(deliveries.findById(reservation.deliveryId()).orElseThrow());
+            return reply.get(TIMEOUT.toSeconds(), SECONDS);
+        }).when(sender).send(argThat(delivery -> belongsTo(delivery, reservation)));
+
+        // 이 테스트 DB에서 합성 수락 결과 기록만 거절해, 호출 전 기록은 커밋된 상태로 남긴다.
+        jdbc.execute("""
+            alter table operations.marketing_delivery add constraint ck_test_marketing_outcome_write
+            check (id <> %d or status <> 'TEST_ACCEPTED') not valid
+            """.formatted(reservation.deliveryId()));
+        MarketingDelivery receipt;
+        List<String> signals;
+        try {
+            worker().resume();
+            receipt = attempted.get(TIMEOUT.toSeconds(), SECONDS);
+            assertThat(receipt.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+            assertThat(receipt.finishedAt()).isNotNull();
+            pauseWorker();
+            reply.complete(MarketingChannelResult.TEST_ACCEPTED);
+
+            Job queued = awaitJob(reservation, JobStatus.QUEUED, 1, Job.HANDLER_ERROR);
+            assertThat(queued.finishedAt()).isNull();
+            assertAdminOutcome(queued, "일시적인 오류로 잠시 뒤 다시 시도합니다.");
+            assertThat(deliveries.findById(reservation.deliveryId())).contains(receipt);
+            signals = jobSignals(reservation.jobId());
+            assertJobSignalAttempts(reservation, signals, 0, 1);
+        } finally {
+            reply.complete(MarketingChannelResult.TEST_ACCEPTED);
+            jdbc.execute("alter table operations.marketing_delivery drop constraint ck_test_marketing_outcome_write");
+        }
+
+        worker().resume();
+        Job finishedJob = awaitJob(reservation, JobStatus.FAILED, 2, UNKNOWN_ERROR);
+        assertAdminOutcome(finishedJob, UNKNOWN_NOTICE);
+        assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
+    }
+
+    private Job awaitJob(Reservation reservation, JobStatus status, int attempt, String errorCode) {
+        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jobs.findById(reservation.jobId())).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(status);
+            assertThat(job.attempt()).isEqualTo(attempt);
+            assertThat(job.errorCode()).isEqualTo(errorCode);
+            assertThat(job.dedupKey()).isEqualTo("marketing-delivery:" + reservation.deliveryId());
+        }));
+        return jobs.findById(reservation.jobId()).orElseThrow();
+    }
+
+    private void assertAdminOutcome(Job job, String notice) {
+        JobAdminResponse response = jobAdmin.getJob(job.id(), 230L, Set.of(AdminPermission.REPORT_READ, AdminPermission.CS_READ));
+        assertThat(response.jobId()).isEqualTo(Long.toString(job.id()));
+        assertThat(response.status().code()).isEqualTo(job.status().name());
+        assertThat(response.notice()).isEqualTo(notice);
+        assertThat(response.cancellable()).isEqualTo(job.status().isActive());
+        assertThat(response.finishedAt()).isEqualTo(job.finishedAt());
+    }
+
+    private void assertJobSignalAttempts(Reservation reservation, List<String> signals, Integer... attempts) {
+        List<JobRunMessage> messages = signals.stream().map(signal -> codec.payload(codec.decode(signal), JobRunMessage.class)).toList();
+        assertThat(messages).allSatisfy(message -> assertThat(message.jobId()).isEqualTo(Long.toString(reservation.jobId())));
+        assertThat(messages).map(JobRunMessage::attempt).containsExactly(attempts);
+    }
+
+    private void assertReplayPreservesOutcome(
+        Reservation reservation, Job job, MarketingDelivery receipt, List<String> signals, ConsentStub consent
+    ) throws Exception {
+        assertThat(job.finishedAt()).isNotNull();
+        replayJobSignals(reservation.jobId(), signals);
+        assertThat(jobs.findById(reservation.jobId())).contains(job);
+        assertThat(deliveries.findById(reservation.deliveryId())).contains(receipt);
+        assertThat(jobSignals(reservation.jobId())).containsExactlyElementsOf(signals);
+        assertThat(consent.requests.get()).isEqualTo(2);
+        verify(sender).send(argThat(delivery -> belongsTo(delivery, reservation)));
+    }
+
+    private static boolean belongsTo(MarketingDelivery delivery, Reservation reservation) {
+        return delivery != null && delivery.id() == reservation.deliveryId();
     }
 
     private Reservation reserveWithPausedWorker(String member, String subject) throws Exception {
