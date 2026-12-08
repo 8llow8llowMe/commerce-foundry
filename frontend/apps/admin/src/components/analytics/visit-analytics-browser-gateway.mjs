@@ -87,7 +87,8 @@ const reports = {
       rows: [
         { countryCode: 'KR', visits: 13 },
         { countryCode: 'AU', visits: 5 },
-        { countryCode: null, visits: 12 },
+        { countryCode: 'VA', visits: 2 },
+        { countryCode: null, visits: 10 },
       ],
     },
   ),
