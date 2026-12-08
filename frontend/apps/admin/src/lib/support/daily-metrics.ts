@@ -51,13 +51,32 @@ export const METRIC_COUNTS = [
 ] as const;
 
 type CountKey = (typeof METRIC_COUNTS)[number][0];
+export const AI_COST_AMOUNTS = [
+  ['settledCostMicros', '정산액'],
+  ['measuredCostMicros', '실측 정산액'],
+  ['estimatedSettledCostMicros', '추정 정산액'],
+  ['pendingEstimateMicros', '미정산 예약액'],
+] as const;
+
+type CostKey = (typeof AI_COST_AMOUNTS)[number][0];
+type AiCostGroup = Record<CostKey, number | null> & {
+  model: string;
+  provider: string | null;
+};
+
+type AiUsage =
+  | { status: 'NOT_AGGREGATED' | 'UNAVAILABLE' }
+  | { status: 'UNOBSERVED'; capturedAt: string | null }
+  | { status: 'OBSERVED'; capturedAt: string | null; groups: AiCostGroup[] };
+
 type StoredDay = Record<CountKey, number> & {
   metricDate: string;
   asOf: string;
   handoffRate: number | null;
+  partial: boolean;
 };
 
-export type MetricsDay = StoredDay | { metricDate: string; asOf: null };
+export type MetricsDay = (StoredDay | { metricDate: string; asOf: null }) & { aiUsage: AiUsage };
 
 const uncomputed = [
   'unconfirmedClosureCount',
@@ -72,6 +91,52 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function utcInstant(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?Z$/.test(value) &&
+    isDateOnly(value.slice(0, 10))
+  );
+}
+
+function parseAiUsage(value: unknown, hasSnapshot: boolean): AiUsage {
+  const unavailable = { status: 'UNAVAILABLE' } as const;
+  if (!record(value)) return unavailable;
+  const { status, capturedAt, groups } = value;
+  if (!hasSnapshot) {
+    return status === 'NOT_AGGREGATED' && capturedAt === null && groups === null
+      ? { status }
+      : unavailable;
+  }
+  if ((capturedAt !== null && !utcInstant(capturedAt)) || !Array.isArray(groups)) {
+    return unavailable;
+  }
+  if (status === 'UNOBSERVED' && groups.length === 0) return { status, capturedAt };
+  if (status !== 'OBSERVED' || groups.length === 0) return unavailable;
+
+  const parsed: AiCostGroup[] = [];
+  const keys = new Set<string>();
+  for (const group of groups as unknown[]) {
+    if (
+      !record(group) ||
+      group.feature !== 'support-faq' ||
+      group.costCurrency !== 'USD' ||
+      typeof group.model !== 'string' ||
+      group.model.trim() === '' ||
+      (group.provider !== null && typeof group.provider !== 'string') ||
+      AI_COST_AMOUNTS.some(([key]) => group[key] !== null && !count(group[key])) ||
+      (group.settledCostMicros === null && group.pendingEstimateMicros === null)
+    ) {
+      return unavailable;
+    }
+    const key = JSON.stringify([group.provider, group.model]);
+    if (keys.has(key)) return unavailable;
+    keys.add(key);
+    parsed.push(group as AiCostGroup);
+  }
+  return { status, capturedAt, groups: parsed };
 }
 
 /** 서버가 제공한 날짜만 쓴다. 빠진 행·집계 값을 0이나 미집계로 추정하지 않는다. */
@@ -101,13 +166,11 @@ export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | 
       if (day.handoffRate !== null || METRIC_COUNTS.some(([key]) => day[key] !== null)) {
         return null;
       }
-      days.push({ metricDate, asOf: null });
+      days.push({ metricDate, asOf: null, aiUsage: parseAiUsage(day.aiUsage, false) });
       continue;
     }
     if (
-      typeof day.asOf !== 'string' ||
-      !day.asOf.endsWith('Z') ||
-      !Number.isFinite(Date.parse(day.asOf)) ||
+      !utcInstant(day.asOf) ||
       METRIC_COUNTS.some(([key]) => !count(day[key])) ||
       (day.receivedCount === 0
         ? day.handoffRate !== null
@@ -118,7 +181,12 @@ export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | 
     ) {
       return null;
     }
-    days.push(day as StoredDay);
+    const asOfInSeoul = seoulToday(new Date(day.asOf));
+    days.push({
+      ...(day as Omit<StoredDay, 'partial'>),
+      partial: Number(asOfInSeoul.replaceAll('-', '')) <= Number(metricDate.replaceAll('-', '')),
+      aiUsage: parseAiUsage(day.aiUsage, true),
+    });
   }
   return days;
 }
