@@ -3,6 +3,7 @@ import { brand } from '@cf/brand';
 import { Suspense } from 'react';
 import { HomeAlerts } from '@/components/home/HomeAlerts';
 import { HomeMetrics } from '@/components/home/HomeMetrics';
+import { HomeOperationsAssistant } from '@/components/home/HomeOperationsAssistant';
 import { HomeTasks } from '@/components/home/HomeTasks';
 import { StartChecklist } from '@/components/onboarding/StartChecklist';
 import { gatewayUrl } from '@/lib/env';
@@ -53,6 +54,23 @@ export default async function AdminHomePage() {
           }
         >
           <HomeMetrics />
+        </Suspense>
+      </section>
+      <section aria-labelledby="home-assistant-title" className="flex flex-col gap-3">
+        <div>
+          <h2 id="home-assistant-title" className="text-lg font-semibold">
+            AI 운영 비서
+          </h2>
+          <p className="mt-1 text-sm text-muted-fg">질문 기능은 준비 중입니다.</p>
+        </div>
+        <Suspense
+          fallback={
+            <p role="status" className="text-sm text-muted-fg">
+              정기 매출 리포트 상태를 불러오는 중입니다.
+            </p>
+          }
+        >
+          <HomeOperationsAssistant />
         </Suspense>
       </section>
       <section aria-labelledby="home-alerts-title" className="flex flex-col gap-3">

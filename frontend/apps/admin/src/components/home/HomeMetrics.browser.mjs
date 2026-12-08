@@ -17,6 +17,7 @@ import {
   LOOPBACK,
   ORDERS,
   SALES_REPORT_IDS,
+  SALES_REPORT_OBSERVATION,
   SALES_REPORTS,
   startHomeMetricsGateway,
   VISIT_COUNTRIES,
@@ -154,7 +155,8 @@ const weeklyDetail = SALES_REPORTS + '/' + SALES_REPORT_IDS.weekly;
 const emptyDailyDetail = SALES_REPORTS + '/' + SALES_REPORT_IDS.emptyDaily;
 const reportHref = (id) => '/reports/sales/' + id;
 const isSalesApi = ({ pathname }) =>
-  pathname === SALES_REPORTS || pathname.startsWith(SALES_REPORTS + '/');
+  pathname !== SALES_REPORT_OBSERVATION &&
+  (pathname === SALES_REPORTS || pathname.startsWith(SALES_REPORTS + '/'));
 
 async function expectSalesLink(row, name, href) {
   const link = row.getByRole('link', { name, exact: true });
@@ -348,6 +350,63 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
   );
 
   gateway.setMode('regular');
+
+  await t.test('운영 비서는 과거 일자의 정기 리포트 관측을 다시 읽어 조회 장애에서 복구한다', () =>
+    withPage(async (page) => {
+      gateway.setObservationMode(503);
+      const started = gateway.reads.length;
+      const browserReads = [];
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname === SALES_REPORT_OBSERVATION || pathname.startsWith('/api/v1/admin/assistant'))
+          browserReads.push(pathname);
+      });
+
+      try {
+        assert.equal((await page.goto(origin)).status(), 200);
+        const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+        const refresh = assistant.getByRole('button', { name: '리포트 상태 다시 불러오기' });
+        await expectVisibleText(assistant, '질문 기능은 준비 중입니다.');
+        await expectVisibleText(assistant, '정기 매출 리포트 상태를 불러오지 못했습니다.');
+
+        gateway.setObservationMode('IN_PROGRESS');
+        await refresh.click();
+        await expectVisibleText(
+          assistant.getByRole('status'),
+          '정기 리포트 생성 작업이 대기 또는 실행 중입니다.',
+        );
+        assert.equal(await assistant.getByRole('link').count(), 0);
+
+        gateway.setObservationMode('GENERATED');
+        await refresh.click();
+        const detail = reportHref(SALES_REPORT_IDS.scheduledDaily);
+        await expectSalesLink(assistant, '저장된 리포트 보기', detail);
+        assert.equal(await assistant.locator('time').getAttribute('datetime'), '2026-12-02');
+        assert.equal(await assistant.getByRole('textbox').count(), 0);
+        assert.deepEqual(
+          gateway.reads
+            .slice(started)
+            .filter(({ url }) => url.pathname === SALES_REPORT_OBSERVATION)
+            .map(({ status }) => status),
+          [503, 200, 200],
+        );
+        assert.deepEqual(browserReads, []);
+        await clickMetric(
+          page,
+          gateway,
+          assistant.getByRole('link', { name: '저장된 리포트 보기' }),
+          detail,
+          {},
+          SALES_REPORTS + '/' + SALES_REPORT_IDS.scheduledDaily,
+          {},
+        );
+        await expectVisibleText(page.getByRole('main'), '2026-12-02 ~ 2026-12-02');
+        await expectVisibleText(page.getByRole('main'), '성공');
+      } finally {
+        gateway.setObservationMode('NOT_RUN');
+      }
+    }),
+  );
 
   function withSalesReports(mode, expectedReads, run) {
     return withPage(async (page) => {
@@ -587,6 +646,20 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
           [],
         );
         assert.deepEqual(browserMetricReads, []);
+        const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+        await expectVisibleText(
+          assistant,
+          allowedSales
+            ? '이 날짜의 정기 리포트와 날짜 지정 생성 작업 기록이 없습니다.'
+            : '매출 리포트 조회 권한이 없습니다.',
+        );
+        assert.deepEqual(
+          gateway.reads
+            .slice(started)
+            .filter(({ url }) => url.pathname === SALES_REPORT_OBSERVATION)
+            .map((read) => read.role),
+          allowedSales ? [role] : [],
+        );
         const orderReads = homeReads.filter(({ url }) => url.pathname === ORDERS);
         assert.deepEqual(
           orderReads.map((read) => read.role),
