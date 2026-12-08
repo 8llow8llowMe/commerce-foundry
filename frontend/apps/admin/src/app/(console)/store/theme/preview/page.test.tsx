@@ -213,6 +213,22 @@ describe('스토어 테마 미리보기 주소', () => {
     expect(frame()?.hasAttribute('src')).toBe(false);
     expect(frame()?.srcdoc).toContain("default-src 'none'");
     expect(frame()?.srcdoc).not.toMatch(/<script|<link|<img|https?:/);
+
+    const originalSize = button('원본 크기');
+    const document = frame()?.srcdoc;
+    expect(originalSize.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => originalSize.click());
+    expect(originalSize.getAttribute('aria-pressed')).toBe('true');
+    const viewport = container.querySelector('[aria-label="원본 크기 미리보기 스크롤 영역"]');
+    expect(viewport?.id).toBe(originalSize.getAttribute('aria-controls'));
+    expect(viewport?.getAttribute('tabindex')).toBe('0');
+    expect(frame()?.width).toBe('1440');
+    expect(frame()?.style.transform).toBe('');
+    expect(frame()?.srcdoc).toBe(document);
+    await act(async () => originalSize.click());
+    expect(originalSize.getAttribute('aria-pressed')).toBe('false');
+    expect(viewport?.hasAttribute('tabindex')).toBe(false);
+    expect(frame()?.style.transform).toBe('scale(0.5)');
     expect(fetchTheme).toHaveBeenCalledTimes(1);
   });
 
