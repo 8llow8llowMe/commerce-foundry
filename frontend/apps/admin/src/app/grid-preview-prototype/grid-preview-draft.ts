@@ -1,9 +1,12 @@
 import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
 import {
+  REFERENCE_NAMES,
+  referenceIdOf,
   toDocument,
   type Block,
   type DocumentV1,
   type EditorBlock,
+  type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 
 export const DRAFT_PAGE_ID = '9007199254740993';
@@ -293,8 +296,10 @@ export function textRunProblem(text: string): string | null {
   return textProblem(text, MAX_RUN_TEXT_UNITS);
 }
 
-export function productReferenceProblem(productId: string): string | null {
-  return isPositiveLong(productId) ? null : '유효한 상품 ID를 숫자로 입력해 주세요.';
+export function referenceProblem(type: ReferenceType, referenceId: string): string | null {
+  return isPositiveLong(referenceId)
+    ? null
+    : `유효한 ${REFERENCE_NAMES[type]} ID를 숫자로 입력해 주세요.`;
 }
 
 export function draftContentProblem(items: EditorBlock[]): string | null {
@@ -305,11 +310,15 @@ export function draftContentProblem(items: EditorBlock[]): string | null {
   ) {
     return '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
   }
-  return items.some(
-    ({ block }) => block.type === 'product' && productReferenceProblem(block.productId),
-  )
-    ? '상품 ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.'
-    : null;
+  for (const { block } of items) {
+    if (
+      (block.type === 'product' || block.type === 'look') &&
+      referenceProblem(block.type, referenceIdOf(block))
+    ) {
+      return `${REFERENCE_NAMES[block.type]} ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.`;
+    }
+  }
+  return null;
 }
 
 export function isDraftSlug(value: unknown): value is string {

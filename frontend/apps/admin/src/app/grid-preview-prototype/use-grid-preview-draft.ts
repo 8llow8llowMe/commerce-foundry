@@ -10,9 +10,11 @@ import {
   type DraftSnapshot,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
+  REFERENCE_NAMES,
   toDocument,
   toEditorBlocks,
   type EditorBlock,
+  type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
 import { previewCooldownSec } from '@/lib/display/errors';
@@ -47,12 +49,15 @@ function draftReadError(denied: AccessDenied | null) {
   return denied === 'forbidden' ? '최신 초안을 조회할 권한이 없습니다.' : READ_ERROR;
 }
 
-function isMissingProductReference(cause: unknown): boolean {
-  return cause instanceof ApiError && cause.status === 400 && cause.code === 'PAGE_DOCUMENT_106';
+function missingReferenceType(cause: unknown): ReferenceType | null {
+  if (!(cause instanceof ApiError) || cause.status !== 400) return null;
+  if (cause.code === 'PAGE_DOCUMENT_106') return 'product';
+  if (cause.code === 'PAGE_DOCUMENT_107') return 'look';
+  return null;
 }
 
-function openDraft(base: DraftSnapshot, message = ''): DraftView {
-  return { kind: 'ready', base, items: toEditorBlocks(base.document), message };
+function openDraft(base: DraftSnapshot, sampleReferences: boolean, message = ''): DraftView {
+  return { kind: 'ready', base, items: toEditorBlocks(base.document, sampleReferences), message };
 }
 
 async function fetchLatest(
@@ -78,7 +83,11 @@ async function fetchLatest(
   }
 }
 
-export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE_ID) {
+export function useGridPreviewDraft(
+  fetchImpl: typeof fetch,
+  pageId = DRAFT_PAGE_ID,
+  sampleReferences = false,
+) {
   const [view, setView] = useState<DraftView>({ kind: 'unopened', message: '' });
   const [operation, setOperation] = useState<Operation>(READING);
   const [cooldownMessage, setCooldownMessage] = useState<string | null>(null);
@@ -104,7 +113,9 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
       const { snapshot: initial, denied } = await fetchLatest(fetchImpl, controller.signal, pageId);
       complete(
         controller,
-        initial ? openDraft(initial) : { kind: 'unopened', message: READ_ERROR, denied },
+        initial
+          ? openDraft(initial, sampleReferences)
+          : { kind: 'unopened', message: READ_ERROR, denied },
       );
     });
     return () => {
@@ -112,7 +123,7 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
       pending.current = null;
       if (cooldownTimer.current !== null) clearTimeout(cooldownTimer.current);
     };
-  }, [fetchImpl, pageId, complete]);
+  }, [fetchImpl, pageId, sampleReferences, complete]);
 
   const documentJson = view.kind === 'unopened' ? '' : JSON.stringify(toDocument(view.items));
   const dirty = view.kind !== 'unopened' && documentJson !== JSON.stringify(view.base.document);
@@ -150,7 +161,9 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
     if (view.kind === 'unopened') {
       complete(
         controller,
-        latest ? openDraft(latest) : { kind: 'unopened', message: READ_ERROR, denied },
+        latest
+          ? openDraft(latest, sampleReferences)
+          : { kind: 'unopened', message: READ_ERROR, denied },
       );
     } else if (!latest) {
       complete(controller, { ...view, kind: 'review', latest, message: draftReadError(denied) });
@@ -162,7 +175,7 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
         message: '최신 초안을 확인했습니다.',
       });
     } else if (view.kind === 'ready' && !dirty) {
-      complete(controller, openDraft(latest, '최신 초안을 불러왔습니다.'));
+      complete(controller, openDraft(latest, sampleReferences, '최신 초안을 불러왔습니다.'));
     } else {
       complete(controller, { ...view, kind: 'review', latest, message: REVIEW });
     }
@@ -186,10 +199,12 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
         complete(controller, { ...view, message: '' });
         return;
       }
-      if (isMissingProductReference(cause)) {
+      const missingReference = missingReferenceType(cause);
+      if (missingReference) {
+        const name = REFERENCE_NAMES[missingReference];
         complete(controller, {
           ...view,
-          message: '참조한 상품을 찾을 수 없습니다. 상품 ID를 확인한 뒤 다시 저장해 주세요.',
+          message: `참조한 ${name}을 찾을 수 없습니다. ${name} ID를 확인한 뒤 다시 저장해 주세요.`,
         });
         return;
       }
@@ -296,7 +311,7 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
           draft.version === view.base.version
             ? '선택한 게시본이 이미 최신 초안입니다.'
             : `${sourceVersion}번 게시본을 초안 ${draft.version}번으로 복원했습니다. 게시하면 공개본이 바뀝니다.`;
-        complete(controller, openDraft(draft, message));
+        complete(controller, openDraft(draft, sampleReferences, message));
       } else {
         const published = await publishDraft(
           fetchImpl,
@@ -320,11 +335,12 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
         complete(controller, { ...view, message: '' });
         return;
       }
-      if (!restoring && isMissingProductReference(cause)) {
+      const missingReference = missingReferenceType(cause);
+      if (!restoring && missingReference) {
+        const name = REFERENCE_NAMES[missingReference];
         complete(controller, {
           ...view,
-          message:
-            '참조한 상품을 찾을 수 없어 게시하지 못했습니다. 상품 ID를 확인한 뒤 초안을 다시 저장해 주세요.',
+          message: `참조한 ${name}을 찾을 수 없어 게시하지 못했습니다. ${name} ID를 확인한 뒤 초안을 다시 저장해 주세요.`,
         });
         return;
       }
@@ -345,7 +361,7 @@ export function useGridPreviewDraft(fetchImpl: typeof fetch, pageId = DRAFT_PAGE
 
   function applyLatest() {
     if (pending.current || view.kind !== 'review' || !view.latest) return;
-    setView(openDraft(view.latest, '최신 초안을 적용했습니다.'));
+    setView(openDraft(view.latest, sampleReferences, '최신 초안을 적용했습니다.'));
   }
 
   return {

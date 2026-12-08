@@ -343,48 +343,54 @@ async function assertKeyboardEditing(page, context, origin) {
   );
 }
 
-async function assertProductReferenceEditing(page, context, origin) {
+async function assertReferenceEditing(
+  page,
+  context,
+  origin,
+  { type, name, referenceId, desktopSpan, mobileSpan },
+) {
   await openSyntheticEditor(page, context, origin, ADMIN_PUBLICATION_PATH);
   const button = (name) => page.getByRole('button', { name, exact: true });
   const add = button('블록 추가');
   const save = button('초안 저장');
   const initialId = '9007199254740994';
-  const productId = PRODUCT_ID;
-  const reference = page.getByRole('textbox', { name: '상품 참조 ID', exact: true });
-  const added = page.getByRole('textbox', { name: '추가할 상품 ID', exact: true });
+  const reference = page.getByRole('textbox', { name: `${name} 참조 ID`, exact: true });
+  const added = page.getByRole('textbox', { name: `추가할 ${name} ID`, exact: true });
 
   await page.getByText('초안에 블록이 없습니다.', { exact: true }).waitFor();
   await add.click();
-  await button('상품 참조 추가').click();
+  await button(`${name} 참조 추가`).click();
   await added.and(page.locator(':focus')).waitFor();
-  assert.equal(await button('상품 블록 추가').isDisabled(), true);
+  assert.equal(await button(`${name} 블록 추가`).isDisabled(), true);
   await added.fill('https://example.invalid/image');
   assert.equal(await added.getAttribute('aria-invalid'), 'true');
-  assert.equal(await button('상품 블록 추가').isDisabled(), true);
+  assert.equal(await button(`${name} 블록 추가`).isDisabled(), true);
   await added.press('Escape');
   await add.and(page.locator(':focus')).waitFor();
   await page.getByText('초안에 블록이 없습니다.', { exact: true }).waitFor();
 
   await add.click();
-  await button('상품 참조 추가').click();
+  await button(`${name} 참조 추가`).click();
+  assert.equal(await added.inputValue(), '');
+  assert.equal(await added.getAttribute('aria-invalid'), null);
   await added.fill(initialId);
   await added.press('Enter');
-  await button('상품 참조 순서 바꾸기').and(page.locator(':focus')).waitFor();
+  await button(`${name} 참조 순서 바꾸기`).and(page.locator(':focus')).waitFor();
   assert.equal(await reference.inputValue(), initialId);
   await reference.fill('');
   assert.equal(await save.isDisabled(), true);
   assert.equal(await button('초안 1번 게시').isDisabled(), true);
-  await reference.fill(productId);
+  await reference.fill(referenceId);
   const span = (label) =>
-    page.getByRole('combobox', { name: `상품 참조 ${label} 칸 수`, exact: true });
-  await span('PC').selectOption('7');
-  await span('모바일').selectOption('10');
+    page.getByRole('combobox', { name: `${name} 참조 ${label} 칸 수`, exact: true });
+  await span('PC').selectOption(String(desktopSpan));
+  await span('모바일').selectOption(String(mobileSpan));
 
-  const block = page.getByTestId('grid-preview-grid').locator('[data-block-type="product"]');
-  assert.match(await block.innerText(), new RegExp(productId));
+  const block = page.getByTestId('grid-preview-grid').locator(`[data-block-type="${type}"]`);
+  assert.match(await block.innerText(), new RegExp(referenceId));
   for (const [width, expectedSpan] of [
-    [1440, 7],
-    [390, 10],
+    [1440, desktopSpan],
+    [390, mobileSpan],
   ]) {
     await page.setViewportSize({ width, height: 900 });
     await button(`${width} px`).click();
@@ -406,7 +412,7 @@ async function assertProductReferenceEditing(page, context, origin) {
   const [read, write, reread] = await page.evaluate(() => window.gridDraftExchanges);
   const expected = {
     schemaVersion: 1,
-    blocks: [{ type: 'product', desktopSpan: 7, mobileSpan: 10, productId }],
+    blocks: [{ type, desktopSpan, mobileSpan, [`${type}Id`]: referenceId }],
   };
   assert.deepEqual([read.method, write.method, reread.method], ['GET', 'PUT', 'GET']);
   assert.deepEqual(JSON.parse(write.requestBody), {
@@ -415,7 +421,7 @@ async function assertProductReferenceEditing(page, context, origin) {
     documentJson: JSON.stringify(expected),
   });
   assert.deepEqual(write.responseBody.dataBody, reread.responseBody.dataBody);
-  assert.equal(await reference.inputValue(), productId);
+  assert.equal(await reference.inputValue(), referenceId);
   assert.equal(await save.isDisabled(), true);
   return reread.responseBody.dataBody.documentJson;
 }
@@ -617,8 +623,27 @@ export default function Page() { return <GridDraftEditorPage publicationMode />;
                 origin,
                 ADMIN_PUBLICATION_PATH,
                 async (page, context) => {
-                  productDocumentJson = await assertProductReferenceEditing(page, context, origin);
+                  productDocumentJson = await assertReferenceEditing(page, context, origin, {
+                    type: 'product',
+                    name: '상품',
+                    referenceId: PRODUCT_ID,
+                    desktopSpan: 7,
+                    mobileSpan: 10,
+                  });
                 },
+              ),
+          );
+          await t.test(
+            'admin saves and rereads a look reference at desktop and mobile widths',
+            () =>
+              withPage(t, browser, denyOrigin, origin, ADMIN_PUBLICATION_PATH, (page, context) =>
+                assertReferenceEditing(page, context, origin, {
+                  type: 'look',
+                  name: '룩',
+                  referenceId: LOOK_ID,
+                  desktopSpan: 4,
+                  mobileSpan: 9,
+                }),
               ),
           );
           await withPage(t, browser, denyOrigin, origin, ADMIN_PATH, (page, context) =>

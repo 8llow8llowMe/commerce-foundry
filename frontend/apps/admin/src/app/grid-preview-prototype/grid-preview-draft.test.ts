@@ -8,11 +8,37 @@ import {
   readDraft,
   readDraftVersion,
   readDraftVersions,
+  referenceProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import { toEditorBlocks } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
 const product = { type: 'product', desktopSpan: 6, mobileSpan: 12, productId: '9007199254740993' };
+const look = { type: 'look', desktopSpan: 4, mobileSpan: 9, lookId: '9223372036854775807' };
+
+it('룩 ID는 양수 Java Long의 십진 문자열로만 받는다', () => {
+  for (const id of ['1', '9007199254740993', look.lookId]) {
+    expect(referenceProblem('look', id)).toBeNull();
+  }
+  for (const id of [
+    '',
+    '-1',
+    '+1',
+    '01',
+    '0',
+    '1.0',
+    '1e2',
+    ' 1',
+    '1 ',
+    '1\n',
+    '１',
+    '9223372036854775808',
+  ]) {
+    expect(referenceProblem('look', id)).toBe('유효한 룩 ID를 숫자로 입력해 주세요.');
+  }
+  const document = { schemaVersion: 1, blocks: [look] };
+  expect(decodeDocument(JSON.stringify(document))).toEqual(document);
+});
 
 it('빈 루트를 읽고 같은 유형의 최상위 블록에 고유한 편집 키를 부여한다', () => {
   const empty = { schemaVersion: 1, blocks: [] };
@@ -31,6 +57,10 @@ it.each([
   { ...product, productId: '9223372036854775808' },
   { ...product, productId: '1\n' },
   { ...product, label: '편집기 메타데이터' },
+  { ...look, lookId: 1 },
+  { ...look, lookId: '01' },
+  { ...look, html: '<p>룩</p>' },
+  { ...look, url: 'https://example.invalid/look' },
   { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [] },
   { type: 'text', desktopSpan: 12, mobileSpan: 12, runs: [{ text: '<p>', marks: [] }] },
   {
