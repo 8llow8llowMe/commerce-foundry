@@ -4,6 +4,8 @@ import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
@@ -26,21 +28,27 @@ import com.commercefoundry.domainlayer.product.application.model.ProductAdminSor
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductAdminDetailProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductAdminQueryProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDescriptionSanitizer;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailImageReferenceRewriter;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailImageReferenceRewriter.ApprovedImage;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductWriteProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.global.media.MediaUrlPolicy;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.domainlayer.productdraft.application.exception.ProductDraftErrorCode;
 import com.commercefoundry.domainlayer.productdraft.application.exception.ProductDraftException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -253,6 +261,60 @@ class ProductAdminFacadeTest {
         order.verify(productWriteProcessor).create(command, "<p>본문</p>", List.of(12L), 7L);
         assertThat(response.descriptionHtmlSanitized()).isTrue();
         assertThat(response.product().productId()).isEqualTo("7");
+    }
+
+    @Test
+    @DisplayName("이관 본문 — 승인된 img src만 치환한 뒤 허용된 본문 구조로 정제해 상품 쓰기에 전달한다")
+    void createPassesRewrittenMigrationHtmlThroughTheExistingAllowlist() {
+        String mediaBase = "https://media.example.test";
+        String imageKey = "products/migrated/" + "a".repeat(64) + ".png";
+        String alternateKey = "products/migrated/" + "b".repeat(64) + ".webp";
+        String imageUrl = mediaBase + "/" + imageKey;
+        String alternateUrl = mediaBase + "/" + alternateKey;
+        String approved = "https://source.example.test/chart.png";
+        String alternate = "https://source.example.test/chart-wide.webp";
+        String unresolved = "https://source.example.test/detail.png";
+        String html = """
+            <figure>
+              <picture>
+                <source srcset="%2$s">
+                <img src="%1$s" srcset="%2$s 2x" data-src="%2$s" alt="합성 치수표" width="320" onload="example()">
+              </picture>
+              <figcaption>치수 안내</figcaption>
+            </figure>
+            <table><tbody><tr><td>합성 치수</td></tr></tbody></table>
+            <img src="%3$s" alt="기존 상세 이미지">
+            """.formatted(approved, alternate, unresolved);
+        var rewriter = new ProductDetailImageReferenceRewriter(MediaUrlPolicy.of(mediaBase));
+        var rewritten = rewriter.rewrite(html, Map.of(
+            approved, new ApprovedImage(imageKey, imageUrl),
+            alternate, new ApprovedImage(alternateKey, alternateUrl)
+        ));
+        assertThat(rewritten.replacedReferences()).isOne();
+        assertThat(rewritten.unresolvedReferences()).isOne();
+        ProductCreateCommand command = createCommand(rewritten.html());
+        given(productWriteProcessor.displayCategoryIdsOf(command)).willReturn(List.of(12L));
+        given(categoryProcessor.getTreeForUpdate()).willReturn(CategoryTree.of(List.of()));
+        given(productWriteProcessor.create(eq(command), anyString(), eq(List.of(12L)), eq(7L))).willReturn(7L);
+        given(productAdminDetailProcessor.getProduct(7L)).willReturn(detailInfo(7L));
+
+        ProductCreateAdminResponse response = facade.create(command);
+
+        var savedHtml = ArgumentCaptor.forClass(String.class);
+        verify(productWriteProcessor).create(eq(command), savedHtml.capture(), eq(List.of(12L)), eq(7L));
+        var body = Jsoup.parseBodyFragment(savedHtml.getValue()).body();
+        assertThat(body.select("img[src]").eachAttr("src")).containsExactly(imageUrl, unresolved);
+        assertThat(body.select("figure > img")).singleElement().satisfies(image -> {
+            assertThat(image.attr("alt")).isEqualTo("합성 치수표");
+            assertThat(image.attr("width")).isEqualTo("320");
+            assertThat(image.attr("loading")).isEqualTo("lazy");
+            assertThat(image.attr("decoding")).isEqualTo("async");
+        });
+        assertThat(body.select("figure > figcaption").text()).isEqualTo("치수 안내");
+        assertThat(body.select("table td").text()).isEqualTo("합성 치수");
+        assertThat(body.select("picture, source, [srcset], [data-src], [onload]")).isEmpty();
+        assertThat(savedHtml.getValue()).doesNotContain(approved, alternate, alternateUrl);
+        assertThat(response.descriptionHtmlSanitized()).isTrue();
     }
 
     @Test

@@ -219,6 +219,8 @@ Jsoup이 읽은 실제 `img[src]` 값의 앞뒤 공백을 제거한 결과를 �
 
 호출자가 미해결 참조를 검토하고 기존 상품 쓰기의 `ProductDescriptionSanitizer`로 정제한다. 정제기는 허용된 외부 HTTP(S) 이미지 주소도 남기므로, 치환 결과만으로 원본 이관이나 저장 가능 여부를 판정하지 않는다. #1043은 정제된 본문의 관리 주소를 기존 사이즈표 원본 후보로 읽는다. IMAGE 확인과 초안 생성에서는 관리 키가 가리키는 바이트의 SHA-256 및 검출 형식을 D5 키의 해시·확장자와 대조한다. 이 대조의 근거는 현재 상품의 본문과 관리 객체다. 카페24 원본 취득·검증·적재 기록과 이 단위를 호출하는 상품 import writer는 후속 의존성이다.
 
+`ProductAdminFacadeTest`의 합성 회귀는 치환 결과가 기존 등록 파이프라인을 거쳐 상품 쓰기에 전달되기 직전의 HTML을 캡처한다. 승인된 `img[src]`와 허용한 표·캡션·이미지 속성은 보존하고 `picture`·`source` 및 `srcset`·`data-src`는 제거한다. 승인 매핑에 있어도 실제 `img[src]` 없이 `srcset`·`data-src`에 등장하는 주소는 관리 이미지 `src`가 되지 않는다. 승인 매핑이 없는 합성 외부 HTTPS 이미지 주소도 기존 규칙에 따라 그대로 전달한다.
+
 ### D9 상품 상세 301 매핑과 FE 인계
 
 합성 상품 CSV의 `productCode`는 앞뒤 공백을 제거한 뒤 대소문자를 유지한 `sourceKey`가 된다([#1260](https://github.com/8llow8llowMe/commerce-foundry/pull/1260)). 구 URL 목록의 상품 키를 `(sourceSystem, sourceKey)`로 대조하고, 같은 키의 승인된 이관 결과에서 새 `productId`를 얻는다(§7). 사전 검증 통과는 새 ID가 발급됐다는 근거가 아니다. SKU 키·상품명·행 번호·구 URL의 숫자로 새 ID를 추정하지 않는다. 실제 구 URL 목록의 형식과 키 연결 근거는 미확인이다.
