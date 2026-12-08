@@ -162,6 +162,36 @@ class MarketingDeliveryFlowTest {
         verifyNoInteractions(sender);
     }
 
+    @Test
+    @DisplayName("카트 이탈 예약은 기능 OFF에서 만들지 않고, 야간에 만든 예약은 아침 실행에서 철회를 다시 확인한다")
+    void abandonedCartQuietHoursWaitsAndChecksConsentAgain() {
+        var trigger = new MarketingTriggerCommand(MarketingScenario.ABANDONED_CART, MEMBER, "cart:68287c14-05ee-4292-9511-8205782e62ab");
+        assertThat(facade(false, NIGHT).receive(trigger)).isEqualTo(Outcome.DISABLED);
+        assertThat(deliveries.findById(100L)).isEmpty();
+        verifyNoInteractions(consents, jobs, sender);
+
+        consent(true);
+        assertThat(facade(true, NIGHT).receive(trigger)).isEqualTo(Outcome.SCHEDULED);
+        var reservation = deliveries.findById(100L).orElseThrow();
+        assertThat(reservation.scheduledAt()).isEqualTo(QUIET_END);
+        ArgumentCaptor<JobRequest> job = ArgumentCaptor.forClass(JobRequest.class);
+        verify(jobs).register(job.capture());
+        assertThat(job.getValue().scheduledAt()).isEqualTo(QUIET_END);
+
+        assertQuietHoursRetry(handler(true, QUIET_END.minusSeconds(1)), run(reservation.id()));
+        assertThat(deliveries.findById(reservation.id())).contains(reservation);
+        verify(consents).findConsents(java.util.List.of(MEMBER));
+
+        consent(false);
+        handler(true, QUIET_END).execute(run(reservation.id()));
+        assertThat(deliveries.findById(reservation.id())).hasValueSatisfying(delivery -> {
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
+            assertThat(delivery.finishedAt()).isEqualTo(QUIET_END);
+        });
+        verify(consents, times(2)).findConsents(java.util.List.of(MEMBER));
+        verifyNoInteractions(sender);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     @DisplayName("동의 조회 중 21:00이 되면 예약을 보존하고 08:00 실행에서 최신 동의를 다시 확인한다")
