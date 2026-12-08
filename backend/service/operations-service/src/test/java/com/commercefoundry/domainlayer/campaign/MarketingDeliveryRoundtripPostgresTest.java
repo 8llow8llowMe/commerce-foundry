@@ -68,7 +68,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
     "commerce.messaging.enabled=true",
-    "commerce.messaging.namespace=restock.test",
+    "commerce.messaging.namespace=" + MarketingDeliveryRoundtripPostgresTest.NAMESPACE,
     "commerce.messaging.outbox.relay.interval=50ms",
     "operations.marketing-delivery.enabled=true",
     "operations.marketing-delivery.zone=UTC",
@@ -81,15 +81,18 @@ import tools.jackson.databind.json.JsonMapper;
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @EmbeddedKafka(partitions = 1, bootstrapServersProperty = "spring.kafka.bootstrap-servers", topics = {
-    RestockDeliveryRoundtripPostgresTest.PRODUCT_TOPIC, RestockDeliveryRoundtripPostgresTest.PRODUCT_TOPIC + ".dlt",
-    "restock.test.order.marketing-trigger", "restock.test.order.marketing-trigger.dlt",
-    RestockDeliveryRoundtripPostgresTest.JOB_TOPIC, RestockDeliveryRoundtripPostgresTest.JOB_TOPIC + ".dlt"
+    MarketingDeliveryRoundtripPostgresTest.PRODUCT_TOPIC, MarketingDeliveryRoundtripPostgresTest.PRODUCT_TOPIC + ".dlt",
+    MarketingDeliveryRoundtripPostgresTest.ORDER_TOPIC, MarketingDeliveryRoundtripPostgresTest.ORDER_TOPIC + ".dlt",
+    MarketingDeliveryRoundtripPostgresTest.JOB_TOPIC, MarketingDeliveryRoundtripPostgresTest.JOB_TOPIC + ".dlt"
 })
-class RestockDeliveryRoundtripPostgresTest {
+class MarketingDeliveryRoundtripPostgresTest {
 
-    static final String PRODUCT_TOPIC = "restock.test.product.marketing-trigger";
-    static final String JOB_TOPIC = "restock.test.operations.job-run";
-    private static final String TRIGGER_GROUP = "restock.test.operations.marketing-trigger";
+    static final String NAMESPACE = "marketing-roundtrip.test";
+    static final String ORDER_TOPIC = NAMESPACE + ".order.marketing-trigger";
+    static final String PRODUCT_TOPIC = NAMESPACE + ".product.marketing-trigger";
+    static final String JOB_TOPIC = NAMESPACE + ".operations.job-run";
+    private static final String TRIGGER_GROUP = NAMESPACE + ".operations.marketing-trigger";
+    private static final TopicPartition ORDER_PARTITION = new TopicPartition(ORDER_TOPIC, 0);
     private static final TopicPartition PRODUCT_PARTITION = new TopicPartition(PRODUCT_TOPIC, 0);
     private static final TopicPartition PRODUCT_DLT = new TopicPartition(PRODUCT_TOPIC + ".dlt", 0);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
@@ -139,18 +142,18 @@ class RestockDeliveryRoundtripPostgresTest {
         ContainerTestUtils.waitForAssignment(listeners.getListenerContainer("marketing-trigger"), 2);
         ConsentStub agreed = consentFor(AGREED_MEMBER, ConsentReply.AGREED);
         ConsentStub denied = consentFor(DENIED_MEMBER, ConsentReply.DENIED);
-        double stubCountBefore = stubAcceptances();
+        double stubCountBefore = stubAcceptances(MarketingScenario.RESTOCK);
         long jobCountBefore = marketingJobCount();
         String agreedEvent = restockEnvelope(AGREED_MEMBER, AGREED_SUBJECT);
 
         try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
-            send(AGREED_MEMBER, agreedEvent);
+            send(PRODUCT_TOPIC, AGREED_MEMBER, agreedEvent);
             await().atMost(TIMEOUT).untilAsserted(() -> assertThat(marketingJobStatuses(AGREED_MEMBER, AGREED_SUBJECT)).containsExactly("SUCCEEDED"));
 
             // 완료된 예약에도 동일 Kafka 값(같은 eventId)을 재전달한다.
-            send(AGREED_MEMBER, agreedEvent);
-            send(AGREED_MEMBER, restockEnvelope(AGREED_MEMBER, AGREED_SUBJECT));
-            long deniedOffset = send(DENIED_MEMBER, restockEnvelope(DENIED_MEMBER, "sku:101:s:202"));
+            send(PRODUCT_TOPIC, AGREED_MEMBER, agreedEvent);
+            send(PRODUCT_TOPIC, AGREED_MEMBER, restockEnvelope(AGREED_MEMBER, AGREED_SUBJECT));
+            long deniedOffset = send(PRODUCT_TOPIC, DENIED_MEMBER, restockEnvelope(DENIED_MEMBER, "sku:101:s:202"));
             awaitCommitted(admin, TRIGGER_GROUP, PRODUCT_PARTITION, deniedOffset);
             assertThat(admin.listOffsets(Map.of(PRODUCT_DLT, OffsetSpec.latest())).all().get(5, SECONDS).get(PRODUCT_DLT).offset()).isZero();
         }
@@ -168,7 +171,72 @@ class RestockDeliveryRoundtripPostgresTest {
         assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
         assertThat(agreed.requests.get()).as("예약 전 및 실행 직전 동의 확인").isEqualTo(2);
         assertThat(denied.requests.get()).as("동의 거부 응답을 받은 트리거").isEqualTo(1);
-        assertThat(stubAcceptances()).isEqualTo(stubCountBefore + 1);
+        assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + 1);
+    }
+
+    @Test
+    void abandonedCartIntakeDeduplicatesAnEpisodeAndDoesNotReopenAWithdrawnReservation() throws Exception {
+        String member = "9007199254741001";
+        String deniedMember = "9007199254741002";
+        String firstEpisode = "cart:77704287-1c4a-4915-8937-f08600ba883f";
+        String secondEpisode = "cart:03b21600-2305-4706-a885-dcabd853e89a";
+        var scenario = MarketingScenario.ABANDONED_CART;
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        ConsentStub denied = consentFor(deniedMember, ConsentReply.DENIED);
+        double stubCountBefore = stubAcceptances(scenario);
+        long jobCountBefore = marketingJobCount();
+        String original = abandonedCartEnvelope(member, firstEpisode);
+
+        ContainerTestUtils.waitForAssignment(listeners.getListenerContainer("marketing-trigger"), 2);
+        ContainerTestUtils.waitForAssignment(worker(), 1);
+        pauseWorker();
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
+            send(ORDER_TOPIC, member, original);
+            send(ORDER_TOPIC, member, original);
+            send(ORDER_TOPIC, member, abandonedCartEnvelope(member, firstEpisode));
+            long deniedOffset = send(ORDER_TOPIC, deniedMember, abandonedCartEnvelope(deniedMember, firstEpisode));
+            awaitCommitted(admin, TRIGGER_GROUP, ORDER_PARTITION, deniedOffset);
+
+            Reservation first = awaitReservation(scenario, member, firstEpisode);
+            assertThat(deliveries.findByKey(scenario, Long.parseLong(deniedMember), firstEpisode)).isEmpty();
+            assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
+            assertThat(jobSignals(first.jobId())).singleElement().satisfies(signal ->
+                assertThat(codec.payload(codec.decode(signal), JobRunMessage.class).attempt()).isZero());
+            assertThat(consent.requests.get()).isEqualTo(1);
+            assertThat(denied.requests.get()).isEqualTo(1);
+            assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore);
+
+            consent.respondWith(ConsentReply.DENIED);
+            worker().resume();
+            awaitCompletion(first, MarketingDeliveryStatus.SKIPPED_NO_CONSENT, 1);
+            var withdrawn = deliveries.findById(first.deliveryId()).orElseThrow();
+            assertThat(consent.requests.get()).isEqualTo(2);
+            assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore);
+
+            consent.respondWith(ConsentReply.AGREED);
+            long replayOffset = send(ORDER_TOPIC, member, original);
+            awaitCommitted(admin, TRIGGER_GROUP, ORDER_PARTITION, replayOffset);
+            replayJobSignals(first.jobId(), jobSignals(first.jobId()));
+            assertThat(deliveries.findById(first.deliveryId())).contains(withdrawn);
+            assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
+            assertThat(consent.requests.get()).isEqualTo(2);
+            assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore);
+
+            // 같은 회원의 새 회차는 별도의 예약이 된다.
+            long secondOffset = send(ORDER_TOPIC, member, abandonedCartEnvelope(member, secondEpisode));
+            awaitCommitted(admin, TRIGGER_GROUP, ORDER_PARTITION, secondOffset);
+            await().atMost(TIMEOUT).untilAsserted(() ->
+                assertThat(marketingJobStatuses(member, secondEpisode)).containsExactly("SUCCEEDED"));
+            assertThat(deliveries.findByKey(scenario, Long.parseLong(member), secondEpisode)).hasValueSatisfying(delivery -> {
+                assertThat(delivery.id()).isNotEqualTo(first.deliveryId());
+                assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED);
+            });
+            assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 2);
+            assertThat(consent.requests.get()).isEqualTo(4);
+            assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore + 1);
+            var orderDlt = new TopicPartition(ORDER_TOPIC + ".dlt", 0);
+            assertThat(admin.listOffsets(Map.of(orderDlt, OffsetSpec.latest())).all().get(5, SECONDS).get(orderDlt).offset()).isZero();
+        }
     }
 
     @Test
@@ -176,7 +244,7 @@ class RestockDeliveryRoundtripPostgresTest {
         String member = "9007199254740995";
         String subject = "sku:101:s:203";
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
-        double stubCountBefore = stubAcceptances();
+        double stubCountBefore = stubAcceptances(MarketingScenario.RESTOCK);
         long jobCountBefore = marketingJobCount();
 
         Reservation reservation = reserveWithPausedWorker(member, subject);
@@ -187,7 +255,7 @@ class RestockDeliveryRoundtripPostgresTest {
         awaitCompletion(reservation, MarketingDeliveryStatus.SKIPPED_NO_CONSENT, 1);
         assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
         assertThat(consent.requests.get()).isEqualTo(2);
-        assertThat(stubAcceptances()).isEqualTo(stubCountBefore);
+        assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore);
     }
 
     @ParameterizedTest
@@ -196,7 +264,7 @@ class RestockDeliveryRoundtripPostgresTest {
         String member = stillAgreed ? "9007199254740996" : "9007199254740997";
         String subject = stillAgreed ? "sku:101:s:204" : "sku:101:s:205";
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
-        double stubCountBefore = stubAcceptances();
+        double stubCountBefore = stubAcceptances(MarketingScenario.RESTOCK);
         long jobCountBefore = marketingJobCount();
         Reservation reservation = reserveWithPausedWorker(member, subject);
         assertThat(consent.requests.get()).isEqualTo(1);
@@ -220,7 +288,7 @@ class RestockDeliveryRoundtripPostgresTest {
             assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
             assertThat(delivery.finishedAt()).isNull();
         });
-        assertThat(stubAcceptances()).isEqualTo(stubCountBefore);
+        assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore);
 
         List<String> signals = jobSignals(reservation.jobId());
         assertThat(signals).map(signal -> codec.payload(codec.decode(signal), JobRunMessage.class).attempt()).containsExactly(0, 1);
@@ -238,18 +306,21 @@ class RestockDeliveryRoundtripPostgresTest {
         assertThat(marketingJobStatuses(member, subject)).containsExactly("SUCCEEDED");
         assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
         assertThat(consent.requests.get()).isEqualTo(3);
-        assertThat(stubAcceptances()).isEqualTo(stubCountBefore + (stillAgreed ? 1 : 0));
+        assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + (stillAgreed ? 1 : 0));
     }
 
     private Reservation reserveWithPausedWorker(String member, String subject) throws Exception {
         ContainerTestUtils.waitForAssignment(listeners.getListenerContainer("marketing-trigger"), 2);
         ContainerTestUtils.waitForAssignment(worker(), 1);
         pauseWorker();
-        send(member, restockEnvelope(member, subject));
+        send(PRODUCT_TOPIC, member, restockEnvelope(member, subject));
+        return awaitReservation(MarketingScenario.RESTOCK, member, subject);
+    }
 
+    private Reservation awaitReservation(MarketingScenario scenario, String member, String subject) {
         long memberId = Long.parseLong(member);
         var delivery = await().atMost(TIMEOUT).until(
-            () -> deliveries.findByKey(MarketingScenario.RESTOCK, memberId, subject), Optional::isPresent).orElseThrow();
+            () -> deliveries.findByKey(scenario, memberId, subject), Optional::isPresent).orElseThrow();
         var job = jobs.findActiveByDedupKey("MARKETING_DELIVERY", "marketing-delivery:" + delivery.id()).orElseThrow();
         assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
         assertThat(delivery.finishedAt()).isNull();
@@ -281,8 +352,8 @@ class RestockDeliveryRoundtripPostgresTest {
         await().atMost(TIMEOUT).until(worker()::isContainerPaused);
     }
 
-    private double stubAcceptances() {
-        return metrics.counter("marketing.delivery.stub.accepted", "scenario", "RESTOCK").count();
+    private double stubAcceptances(MarketingScenario scenario) {
+        return metrics.counter("marketing.delivery.stub.accepted", "scenario", scenario.name()).count();
     }
 
     private List<String> jobSignals(long jobId) {
@@ -317,8 +388,15 @@ class RestockDeliveryRoundtripPostgresTest {
             codec.toTree(Map.of("scenario", "RESTOCK", "memberId", memberId, "subjectKey", subjectKey, "occurredAt", occurredAt))));
     }
 
-    private long send(String memberId, String message) throws Exception {
-        return kafka.send(PRODUCT_TOPIC, memberId, message).get(10, SECONDS).getRecordMetadata().offset();
+    private String abandonedCartEnvelope(String memberId, String subjectKey) {
+        // #839의 CartAbandonmentTriggerAdapter와 CartAbandonmentPostgresTest가 고정한 order outbox v1 계약이다.
+        Instant occurredAt = Instant.now();
+        return codec.encode(new EventEnvelope(UUID.randomUUID(), "marketing-trigger", 1, occurredAt, "order", "cart-abandonment", memberId,
+            codec.toTree(Map.of("scenario", "ABANDONED_CART", "memberId", memberId, "subjectKey", subjectKey, "occurredAt", occurredAt))));
+    }
+
+    private long send(String topic, String memberId, String message) throws Exception {
+        return kafka.send(topic, memberId, message).get(10, SECONDS).getRecordMetadata().offset();
     }
 
     private long marketingJobCount() {
