@@ -3,6 +3,7 @@
 import { Button, FieldError, TextField } from '@cf/ui';
 import type { ReactNode } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { StoreSettingsHelp } from '@/components/store/StoreSettingsHelp';
 import { LOAD_FAILED } from '@/lib/api-errors';
 import type { StoreProfileForm } from '@/lib/store-profile/form';
 import { FIELDS, type StoreProfileField } from '@/lib/store-profile/types';
@@ -65,6 +66,8 @@ export function StoreProfileEditor() {
           </p>
         )}
       </div>
+
+      {status.kind === 'ready' && <StoreSettingsHelp screen="profile" />}
 
       {status.kind === 'loading' && <p className="text-sm text-muted-fg">불러오는 중…</p>}
       {status.kind === 'denied' && <AccessNotice denied={status.denied} />}

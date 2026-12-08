@@ -4,6 +4,7 @@ import { apiFetch, type PageResponse } from '@cf/api-client';
 import { Button, cx, FieldError } from '@cf/ui';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { StoreSettingsHelp } from '@/components/store/StoreSettingsHelp';
 import {
   accessDeniedOf,
   FORBIDDEN_INLINE,
@@ -498,6 +499,8 @@ export function BrandAssetsEditor() {
           바뀝니다.
         </p>
       </div>
+
+      <StoreSettingsHelp screen="brand" />
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <p role="status" className="text-sm" data-state={state}>

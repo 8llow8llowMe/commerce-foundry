@@ -12,6 +12,7 @@ import {
   type FormEvent,
 } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { StoreSettingsHelp } from '@/components/store/StoreSettingsHelp';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
 import { writeFailure } from '@/lib/legal/errors';
 import {
@@ -356,6 +357,8 @@ export function LegalDocumentScreen({
           페이지가 바뀝니다. 언어마다 따로 게시하며 다른 언어로 대신 보이지 않습니다.
         </p>
       </div>
+
+      <StoreSettingsHelp screen="legal" />
 
       <LegalPicker
         current={query}

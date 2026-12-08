@@ -20,6 +20,7 @@ import {
 } from '@dnd-kit/sortable';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { StoreSettingsHelp } from '@/components/store/StoreSettingsHelp';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
 import { moveItem } from '@/lib/display/order';
 import {
@@ -333,6 +334,8 @@ export function StoreFooterEditor() {
           관리합니다.
         </p>
       </div>
+
+      <StoreSettingsHelp screen="footer" />
 
       <p role="status" className="text-sm">
         {publicStateText(base)}

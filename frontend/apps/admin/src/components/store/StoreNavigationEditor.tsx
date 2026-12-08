@@ -4,6 +4,7 @@ import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, cx, FieldError } from '@cf/ui';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { StoreSettingsHelp } from '@/components/store/StoreSettingsHelp';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
 import { flattenTree } from '@/lib/category/tree';
 import { CATEGORIES_PATH, type CategoryTree } from '@/lib/category/types';
@@ -436,6 +437,8 @@ export function StoreNavigationEditor() {
           포함해 {LIMITS.items}개까지 둘 수 있습니다.
         </p>
       </div>
+
+      <StoreSettingsHelp screen="navigation" />
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <p role="status" className="text-sm">
