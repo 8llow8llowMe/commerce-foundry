@@ -1,10 +1,12 @@
 package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -16,6 +18,8 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.C
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.dto.response.ConversationMetricsInternalResponse;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationMetricsInternalPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationDailyMetricsRepository;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
@@ -54,6 +58,7 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -347,6 +352,99 @@ class ConversationMetricsPostgresPersistenceTest {
             new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
             new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
             new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null, new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null)));
+    }
+
+    @Test
+    void rebuildReflectsNewlyObservedAgentEvidenceOnTheFirstTerminalDay() {
+        conversation(1, 1, "CLOSED", null);
+        conversation(3, 1, "AI_ACTIVE", 1L);
+        conversations(2, 4);
+        message(1, 1, "CUSTOMER", SEOUL_MIDNIGHT.minus(1, ChronoUnit.MICROS));
+        message(1, 2, "AI", FROM);
+        handoff(11, 1, FROM);
+        // 종료 요청 시각 뒤에 저장된 상담원 답변도 관측 시점에 보이면 후보에서 제외한다.
+        resolve(12, 1, NEXT_SEOUL_MIDNIGHT.minus(1, ChronoUnit.MICROS));
+        message(1, 3, "AGENT", NEXT_SEOUL_MIDNIGHT);
+        event(13, 1, "STATUS_CHANGED", "RESOLVED", "CLOSED", NEXT_SEOUL_MIDNIGHT.plusSeconds(1));
+        message(3, 1, "CUSTOMER", NEXT_SEOUL_MIDNIGHT, 1);
+
+        // AI 답변 뒤 종료가 기록되지 않은 상담과 답변 없이 이관한 상담은 접수에만 포함한다.
+        message(2, 1, "CUSTOMER", SEOUL_MIDNIGHT);
+        message(2, 2, "AI", FROM);
+        message(4, 1, "CUSTOMER", FROM);
+        handoff(41, 4, FROM.plusSeconds(1));
+
+        var beforeAgent = dailyMetrics.rebuild(METRIC_DATE, NEXT_SEOUL_MIDNIGHT);
+        assertThat(beforeAgent.counts()).isEqualTo(new ConversationMetricsCounts(2, 1, 1, 0, 1));
+
+        var requestedCutoff = NEXT_SEOUL_MIDNIGHT.plusNanos(100);
+        var storedCutoff = NEXT_SEOUL_MIDNIGHT.plus(1, ChronoUnit.MICROS);
+        var afterAgent = new ConversationMetricsCounts(2, 1, 1, 0, 0);
+        var source = internalMetrics.read(SEOUL_MIDNIGHT, NEXT_SEOUL_MIDNIGHT, requestedCutoff);
+        assertLiveCounts(source, afterAgent, new BigDecimal("0.5000"), requestedCutoff);
+        assertThat(adminMetrics.readDaily(METRIC_DATE, METRIC_DATE.plusDays(1)).days().getFirst().unconfirmedAiClosureCandidateCount())
+            .isEqualTo(1L);
+
+        var rebuilt = new ConversationDailyMetrics(METRIC_DATE, storedCutoff, afterAgent);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, requestedCutoff)).isEqualTo(rebuilt);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, storedCutoff)).isEqualTo(rebuilt);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, NEXT_SEOUL_MIDNIGHT)).isEqualTo(rebuilt);
+        assertSingleRollup();
+
+        var nextDate = METRIC_DATE.plusDays(1);
+        var nextDay = dailyMetrics.rebuild(nextDate, NEXT_SEOUL_MIDNIGHT.plusSeconds(2));
+        assertThat(nextDay.counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 0, 0, 0));
+        var stored = adminMetrics.readDaily(METRIC_DATE, nextDate.plusDays(1)).days();
+        assertThat(stored).hasSize(2).allSatisfy(day -> {
+            assertThat(day.automaticResolutionRate()).isNull();
+            assertThat(day.recontactRate()).isNull();
+            assertThat(day.unconfirmedClosureCount()).isNull();
+            assertThat(day.abandonedCount()).isNull();
+        });
+        assertThat(stored.getFirst().unconfirmedAiClosureCandidateCount()).isZero();
+        assertThat(stored.getFirst().terminalCount()).isEqualTo(1L);
+    }
+
+    @Test
+    void terminalSourceFailureLeavesThePreviousSnapshotAndSuccessfulRetryReplacesIt() {
+        conversation(1, 1, "RESOLVED", null);
+        conversations(2);
+        message(1, 1, "CUSTOMER", FROM);
+        handoff(11, 1, FROM.plusSeconds(1));
+        resolve(12, 1, TO);
+        message(2, 1, "CUSTOMER", TO);
+        var previous = dailyMetrics.rebuild(METRIC_DATE, TO);
+        assertThat(previous.counts()).isEqualTo(new ConversationMetricsCounts(1, 1, 0, 0, 0));
+        var previousDay = adminMetrics.readDaily(METRIC_DATE, METRIC_DATE.plusDays(1)).days().getFirst();
+
+        // 접수를 읽은 뒤 같은 PostgreSQL 트랜잭션의 종료 원천 조회에 실패를 주입한다.
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            jdbc.queryForObject("select 1 / 0", Integer.class);
+            return invocation.callRealMethod();
+        }).when(metricsReadAdapter).countTerminals(SEOUL_MIDNIGHT, NEXT_SEOUL_MIDNIGHT, AS_OF);
+
+        assertThatExceptionOfType(DataAccessException.class).isThrownBy(() -> dailyMetrics.rebuild(METRIC_DATE, AS_OF));
+        verify(metricsReadAdapter).countReceipts(SEOUL_MIDNIGHT, NEXT_SEOUL_MIDNIGHT, AS_OF);
+        assertThatExceptionOfType(ConversationMetricsException.class)
+            .isThrownBy(() -> internalMetrics.read(SEOUL_MIDNIGHT, NEXT_SEOUL_MIDNIGHT, AS_OF))
+            .satisfies(failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.UNAVAILABLE));
+
+        var stored = adminMetrics.readDaily(METRIC_DATE, METRIC_DATE.plusDays(1)).days().getFirst();
+        assertThat(stored).isEqualTo(previousDay);
+        assertSingleRollup();
+
+        doCallRealMethod().when(metricsReadAdapter).countTerminals(SEOUL_MIDNIGHT, NEXT_SEOUL_MIDNIGHT, AS_OF);
+        var recovered = new ConversationDailyMetrics(METRIC_DATE, AS_OF, new ConversationMetricsCounts(2, 1, 1, 0, 0));
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, AS_OF)).isEqualTo(recovered);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, AS_OF)).isEqualTo(recovered);
+        assertThat(dailyMetrics.rebuild(METRIC_DATE, TO)).isEqualTo(recovered);
+        var recoveredDay = adminMetrics.readDaily(METRIC_DATE, METRIC_DATE.plusDays(1)).days().getFirst();
+        assertThat(recoveredDay.asOf()).isEqualTo(AS_OF);
+        assertThat(recoveredDay.receivedCount()).isEqualTo(2L);
+        assertThat(recoveredDay.handoffRate()).isEqualByComparingTo("0.5000");
+        assertThat(recoveredDay.terminalCount()).isEqualTo(1L);
+        assertSingleRollup();
     }
 
     private static void assertLiveCounts(ConversationMetricsInternalResponse response, ConversationMetricsCounts counts,
