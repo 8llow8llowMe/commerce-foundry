@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.jsoup.Jsoup;
@@ -22,6 +23,10 @@ public class ProductDetailImageReferenceRewriter {
     private final MediaUrlPolicy mediaUrlPolicy;
 
     public Result rewrite(String html, Map<String, ApprovedImage> approvedImages) {
+        return rewriteUsing(html, source -> approvedImages.get(source));
+    }
+
+    Result rewriteUsing(String html, Function<String, ApprovedImage> approvedImageFor) {
         if (html == null || html.isBlank()) {
             return new Result(html, 0, 0);
         }
@@ -33,7 +38,7 @@ public class ProductDetailImageReferenceRewriter {
             if (source.isEmpty() || mediaUrlPolicy.keyOf(source).filter(key -> MIGRATED_KEY.matcher(key).matches()).isPresent()) {
                 continue;
             }
-            ApprovedImage approved = approvedImages.get(source);
+            ApprovedImage approved = approvedImageFor.apply(source);
             if (approved == null) {
                 unresolvedReferences++;
                 continue;
