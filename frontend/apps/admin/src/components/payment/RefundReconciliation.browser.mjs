@@ -298,5 +298,64 @@ test('#910 수동 환불 대사의 실제 어드민 읽기 경계', { timeout: 1
     assert.deepEqual(session.reads, [{ method: 'GET', page: 0, status: 403 }]);
   });
 
+  await t.test('빈 목록과 조회 실패, 영구 불일치를 구분하고 최신 응답을 표시한다', async () => {
+    // 마지막 빈 응답에는 이 관측이 사라진 이유나 주문의 최종 상태가 없다.
+    const session = gateway.createSession('OWNER', true, [
+      { status: 200, items: [] },
+      { status: 200, items: [PERMANENT] },
+      { status: 503 },
+      { status: 200, items: [PERMANENT] },
+      { status: 200, items: [] },
+    ]);
+    await withSession(session, async (page) => {
+      const main = page.getByRole('main');
+      const empty = main.getByText(
+        '저장된 미해결 관측이 없습니다. 수집이 시작되지 않았거나 중단된 경우에도 비어 있을 수 있습니다.',
+        { exact: true },
+      );
+      const alert = main.getByRole('alert');
+      const reload = () => page.reload({ waitUntil: 'domcontentloaded' });
+      const row = main.getByRole('row').filter({
+        hasText: PERMANENT.paymentId,
+        has: page.getByRole('link', { name: PERMANENT.claimId, exact: true }),
+      });
+
+      await Promise.all([expectRead(page, origin, 0), expectDocument(page, origin, PAGE_PATH)]);
+      await empty.waitFor();
+      await assertNoObservations(main);
+      assert.equal(await alert.count(), 0);
+
+      await Promise.all([expectRead(page, origin, 0), reload()]);
+      await row.getByText(permanentView, { exact: true }).waitFor();
+
+      const [unavailable] = await Promise.all([expectRead(page, origin, 0, 503), reload()]);
+      const { dataHeader, dataBody } = await unavailable.json();
+      assert.equal(dataHeader.resultCode, 'ORDER_064');
+      assert.equal(dataBody, null);
+      await alert.getByText('불러오지 못했습니다. 잠시 후 다시 시도해 주세요.').waitFor();
+      assert.equal(await empty.count(), 0);
+      await assertNoObservations(main);
+
+      const retry = alert.getByRole('button', { name: '다시 불러오기', exact: true });
+      await Promise.all([expectRead(page, origin, 0), retry.click()]);
+      await row.getByText(PERMANENT.reason.name, { exact: true }).waitFor();
+      await row.getByText(PERMANENT.reason.description, { exact: true }).waitFor();
+      assert.equal(await row.getByText(permanentView, { exact: true }).count(), 1);
+      assert.equal(await alert.count(), 0);
+      assert.equal(await empty.count(), 0);
+      assert.equal(await main.getByRole('button').count(), 0);
+
+      await Promise.all([expectRead(page, origin, 0), reload()]);
+      await empty.waitFor();
+      await assertNoObservations(main);
+      assert.equal(await alert.count(), 0);
+      assert.equal(await main.getByRole('button').count(), 0);
+    });
+    assert.deepEqual(
+      session.reads,
+      [200, 200, 503, 200, 200].map((status) => ({ method: 'GET', page: 0, status })),
+    );
+  });
+
   assert.deepEqual(gateway.unexpected, [], '합성 게이트웨이의 요청 허용 목록을 벗어났습니다.');
 });
