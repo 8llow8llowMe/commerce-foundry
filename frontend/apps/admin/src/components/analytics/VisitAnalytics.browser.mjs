@@ -246,6 +246,8 @@ test(
     const retry = relativePeriod(today, -24, -22);
     const empty = relativePeriod(today, -29, -27);
     const denied = relativePeriod(today, -35, -33);
+    const countryEmpty = relativePeriod(today, -38, -36);
+    const countryDenied = relativePeriod(today, -41, -39);
     const gateway = await startVisitGateway();
     const admin = startAdmin(gateway.origin);
     let browser;
@@ -263,7 +265,8 @@ test(
         }
       }
     });
-    for (const [scenario, period] of Object.entries({ initial, latest, retry, empty, denied })) {
+    const fixturePeriods = { initial, latest, retry, empty, denied, countryEmpty, countryDenied };
+    for (const [scenario, period] of Object.entries(fixturePeriods)) {
       gateway.register(scenario, period);
     }
 
@@ -367,6 +370,7 @@ test(
       const missingCountries = await readsFor('countries', initial).at(-1)?.request.response();
       assert.equal(missingCountries?.status(), 404);
       assert.equal((await missingCountries.json()).dataHeader.resultCode, 'COMMON_001');
+      assert.match((await missingCountries.headerValue('cache-control')) ?? '', /\bno-store\b/);
 
       // The quick preset is based on the current document's server-supplied KST day.
       const serverToday = await page.getByLabel('종료일', { exact: true }).getAttribute('max');
@@ -509,25 +513,46 @@ test(
       assert.equal(await countries.locator('figure, dd, button').count(), 0);
       assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
 
-      await selectCustom(page, denied);
-      const deniedUrl = origin + periodPath('/analytics', denied);
-      await page.waitForURL(deniedUrl);
-      await page
+      await selectCustom(page, countryEmpty);
+      await expectPeriod(page, origin, countryEmpty);
+      await expectMetrics(page, ['220', '33', '—']);
+      await countries
         .getByRole('status')
-        .getByText('이 기능을 사용할 권한이 없습니다.', { exact: true })
+        .getByText('이 기간에 집계된 국가별 유입이 없습니다.', { exact: true })
         .waitFor();
-      const forbidden = await readsFor('summary', denied).at(-1)?.request.response();
-      assert.equal(forbidden?.status(), 403);
-      assert.equal((await forbidden.json()).dataHeader.resultCode, 'SECURITY_005');
-      assert.equal(page.url(), deniedUrl);
-      assert.equal(await section(page, '기간').count(), 0);
-      assert.equal(await section(page, '방문 요약과 체류 시간').count(), 0);
-      assert.equal(await section(page, '유입 경로').count(), 0);
-      assert.equal(await section(page, 'UTM 유입').count(), 0);
-      assert.equal(await countries.count(), 0);
+      const emptyCountries = await readsFor('countries', countryEmpty).at(-1)?.request.response();
+      assert.equal(emptyCountries?.status(), 200);
+      assert.deepEqual((await emptyCountries.json()).dataBody, { totalVisits: 0, rows: [] });
+      assert.match((await emptyCountries.headerValue('cache-control')) ?? '', /\bno-store\b/);
+      assert.equal(await countries.locator('figure, table, dd, button').count(), 0);
+
+      async function expectReportDenied(endpoint, period) {
+        const deniedUrl = origin + periodPath('/analytics', period);
+        await page.waitForURL(deniedUrl);
+        await page
+          .getByRole('status')
+          .getByText('이 기능을 사용할 권한이 없습니다.', { exact: true })
+          .waitFor();
+        const forbidden = await readsFor(endpoint, period).at(-1)?.request.response();
+        assert.equal(forbidden?.status(), 403);
+        assert.equal((await forbidden.json()).dataHeader.resultCode, 'SECURITY_005');
+        assert.match((await forbidden.headerValue('cache-control')) ?? '', /\bno-store\b/);
+        assert.equal(page.url(), deniedUrl);
+        assert.equal(await section(page, '기간').count(), 0);
+        assert.equal(await section(page, '방문 요약과 체류 시간').count(), 0);
+        assert.equal(await section(page, '유입 경로').count(), 0);
+        assert.equal(await section(page, 'UTM 유입').count(), 0);
+        assert.equal(await countries.count(), 0);
+      }
+
+      await selectCustom(page, countryDenied);
+      await expectReportDenied('countries', countryDenied);
+      const deniedDocument = await page.goto(origin + periodPath('/analytics', denied));
+      assert.equal(deniedDocument?.status(), 200);
+      await expectReportDenied('summary', denied);
 
       const allowedAnalytics = new Set(
-        [initial, held, latest, retry, empty, denied].flatMap((period) =>
+        [...Object.values(fixturePeriods), held].flatMap((period) =>
           ['products/top', ...BREAKDOWNS].map((endpoint) =>
             periodPath(VISIT_API + '/' + endpoint, period),
           ),
