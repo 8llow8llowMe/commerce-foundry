@@ -9,6 +9,7 @@ import type { Period } from '@/lib/analytics/period';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { CONVERSATIONS_HREF } from '@/lib/support/conversations';
 import {
+  AI_COST_AMOUNTS,
   METRIC_COUNTS,
   METRICS_PERIOD_ERROR,
   metricsApiPath,
@@ -141,7 +142,12 @@ export function ConversationDailyMetrics({ initialPeriod }: { initialPeriod: Per
               </Button>
             </div>
           )}
-          {current?.kind === 'ready' && !empty && <DailyMetricsTable days={current.days} />}
+          {current?.kind === 'ready' && !empty && (
+            <>
+              <DailyMetricsTable days={current.days} />
+              <DailyAiUsageTable days={current.days} />
+            </>
+          )}
         </div>
       )}
     </div>
@@ -160,8 +166,12 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
   return (
     <>
       <p className="text-sm text-muted-fg">
-        이관률은 이관 요청을 접수로 나눈 값입니다. 접수가 0건이면 미산출입니다. 관측 기준 시각
-        전까지 반영된 저장 집계입니다.
+        관측 기준 시각 직전까지 반영된 저장 집계입니다. 서울 날짜가 끝나기 전의 관측이면 부분 집계로
+        표시합니다.
+      </p>
+      <p className="text-sm text-muted-fg">
+        이관률은 이관 요청을 접수로 나눈 값입니다. 접수가 0건이면 미산출입니다. 최초 종료는 상담이
+        처음 해결 종료 또는 일반 종료된 건수입니다.
       </p>
       <p className="text-sm text-muted-fg">
         자동 해결률, 재문의율, 미확인 종료 전체 및 이탈은 미산출입니다.
@@ -195,7 +205,12 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
                   </td>
                 ) : (
                   <>
-                    <td className="px-3 py-2 tabular-nums">{day.asOf}</td>
+                    <td className="px-3 py-2 tabular-nums">
+                      <time dateTime={day.asOf}>{day.asOf}</time>
+                      {day.partial && (
+                        <span className="block text-xs font-medium text-muted-fg">부분 집계</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 tabular-nums">{number.format(day.receivedCount)}</td>
                     <td className="px-3 py-2 tabular-nums">
                       {number.format(day.handoffRequestedCount)}
@@ -216,5 +231,115 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
         </table>
       </div>
     </>
+  );
+}
+
+const costStatuses = {
+  NOT_AGGREGATED: '미집계',
+  UNAVAILABLE: '비용 조회 불가',
+  UNOBSERVED: '비용 미관측 · 보존된 호출 기록 없음',
+  OBSERVED: '비용 관측',
+};
+const costHeadings = [
+  '기준일 (서울)',
+  '비용 관측 상태',
+  '모델',
+  '공급자',
+  ...AI_COST_AMOUNTS.map(([, label]) => label),
+];
+
+function formatCost(micros: number | null): string {
+  if (micros === null) return '미관측';
+  const amount = BigInt(micros);
+  const whole = number.format(amount / 1_000_000n);
+  const fraction = (amount % 1_000_000n).toString().padStart(6, '0');
+  return `${whole}.${fraction} USD`;
+}
+
+function DailyAiUsageTable({ days }: { days: MetricsDay[] }) {
+  return (
+    <section className="flex flex-col gap-3 pt-3">
+      <h2 className="text-lg font-semibold">일별 AI 비용</h2>
+      <p className="text-sm text-muted-fg">
+        비용은 같은 날의 관측 기준 시각으로 조회한 원장 기록입니다. 정산액에는 실측분과 추정분이
+        포함되며, 미정산 예약액은 별도로 표시합니다. 보존 기간이 지난 호출은 원장에서 빠질 수
+        있습니다.
+      </p>
+      <div
+        role="region"
+        aria-label="일별 AI 비용 표"
+        tabIndex={0}
+        className="overflow-x-auto rounded-md border border-border focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <table className="w-full min-w-[54rem] text-left text-sm">
+          <caption className="sr-only">서울 날짜별 AI 모델 비용 (USD)</caption>
+          <thead className="border-b border-border bg-muted text-muted-fg">
+            <tr>
+              {costHeadings.map((heading) => (
+                <th key={heading} scope="col" className="px-3 py-2 font-medium">
+                  {heading}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          {days.map(({ metricDate, aiUsage }) => {
+            const rowSpan = aiUsage.status === 'OBSERVED' ? aiUsage.groups.length : 1;
+            const identity = (
+              <>
+                <th
+                  scope="rowgroup"
+                  rowSpan={rowSpan}
+                  className="px-3 py-2 font-medium tabular-nums"
+                >
+                  {metricDate}
+                </th>
+                <td rowSpan={rowSpan} className="px-3 py-2">
+                  {costStatuses[aiUsage.status]}
+                  {(aiUsage.status === 'OBSERVED' || aiUsage.status === 'UNOBSERVED') && (
+                    <div className="text-xs text-muted-fg">
+                      {aiUsage.capturedAt === null ? (
+                        '조회 시점에 보존된 원장 확인'
+                      ) : (
+                        <>
+                          저장 관측 시각 (UTC){' '}
+                          <time dateTime={aiUsage.capturedAt}>{aiUsage.capturedAt}</time>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </td>
+              </>
+            );
+            return (
+              <tbody key={metricDate} className="border-t border-border">
+                {aiUsage.status === 'OBSERVED' ? (
+                  aiUsage.groups.map((group, index) => (
+                    <tr key={JSON.stringify([group.provider, group.model])}>
+                      {index === 0 && identity}
+                      <th scope="row" className="px-3 py-2 font-medium">
+                        {group.model}
+                      </th>
+                      <th scope="row" className="px-3 py-2 font-normal">
+                        {group.provider ?? '미기록'}
+                      </th>
+                      {AI_COST_AMOUNTS.map(([key]) => (
+                        <td key={key} className="px-3 py-2 whitespace-nowrap tabular-nums">
+                          {formatCost(group[key])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    {identity}
+                    <td colSpan={costHeadings.length - 2} />
+                  </tr>
+                )}
+              </tbody>
+            );
+          })}
+        </table>
+      </div>
+    </section>
   );
 }

@@ -13,7 +13,8 @@ vi.mock('next/link', () => ({ default: (props: ComponentProps<'a'>) => <a {...pr
 
 const initialPeriod = { from: '2026-12-01', to: '2026-12-04' };
 const path = '/api/v1/admin/support/metrics?from=2026-12-01&to=2026-12-04&groupBy=DAY';
-const asOf = '2026-12-04T00:00:00.123456Z';
+const asOf = '2026-12-02T15:00:00Z';
+const partialAsOf = '2026-12-03T14:59:59.999999Z';
 const unavailable = {
   unconfirmedClosureCount: null,
   abandonedCount: null,
@@ -29,6 +30,7 @@ const empty = {
   resolvedCount: null,
   closedCount: null,
   unconfirmedAiClosureCandidateCount: null,
+  aiUsage: { status: 'NOT_AGGREGATED', groups: null, capturedAt: null },
   ...unavailable,
 };
 const stored = {
@@ -40,19 +42,50 @@ const stored = {
   resolvedCount: 0,
   closedCount: 0,
   unconfirmedAiClosureCandidateCount: 0,
+  aiUsage: { status: 'UNAVAILABLE', groups: null, capturedAt: null },
   ...unavailable,
 };
+const group = {
+  feature: 'support-faq',
+  model: '합성 모델',
+  provider: null,
+  costCurrency: 'USD',
+  measuredTokens: null,
+  settledCostMicros: 0,
+  measuredCostMicros: null,
+  estimatedSettledCostMicros: null,
+  pendingEstimateMicros: 1,
+};
+const capturedAt = '2026-12-02T16:00:00.123456Z';
 const days = [
   { metricDate: '2026-12-01', ...empty },
-  { metricDate: '2026-12-02', ...stored },
-  { metricDate: '2026-12-03', ...stored, receivedCount: 5, handoffRate: 0 },
+  {
+    metricDate: '2026-12-02',
+    ...stored,
+    aiUsage: {
+      status: 'OBSERVED',
+      capturedAt,
+      groups: [
+        group,
+        { ...group, model: '다른 합성 모델', provider: '합성 공급자', pendingEstimateMicros: 0 },
+      ],
+    },
+  },
+  {
+    metricDate: '2026-12-03',
+    ...stored,
+    asOf: partialAsOf,
+    receivedCount: 5,
+    handoffRate: 0,
+    aiUsage: { status: 'UNOBSERVED', capturedAt: null, groups: [] },
+  },
 ];
 
 const fetchMock = vi.fn<typeof fetch>();
 let host: HTMLDivElement;
 let root: Root;
 
-function success(data = days, period = initialPeriod) {
+function success(data: unknown[] = days, period = initialPeriod) {
   return Response.json({
     dataHeader: { success: true },
     dataBody: { ...period, zone: 'Asia/Seoul', days: data },
@@ -64,6 +97,8 @@ const button = (label: string) =>
   [...host.querySelectorAll('button')].find((el) => el.textContent === label)!;
 const click = (label: string) => act(async () => button(label).click());
 const text = () => host.textContent ?? '';
+const metrics = () => host.querySelector('[aria-label="일별 지표 표"]')!;
+const costs = () => host.querySelector('[aria-label="일별 AI 비용 표"]')!;
 const dates = () => [...host.querySelectorAll<HTMLInputElement>('input[type="date"]')];
 const change = (input: HTMLInputElement, value: string) =>
   act(async () => {
@@ -98,7 +133,7 @@ describe('상담 일별 지표', () => {
         credentials: 'same-origin',
       }),
     );
-    const rows = [...host.querySelectorAll('tbody tr')];
+    const rows = [...metrics().querySelectorAll('tbody tr')];
     expect(rows.map((row) => row.querySelector('th')?.textContent)).toEqual(
       days.map(({ metricDate }) => metricDate),
     );
@@ -106,8 +141,48 @@ describe('상담 일별 지표', () => {
     const cells = (index: number) =>
       [...rows[index]!.querySelectorAll('td')].map((td) => td.textContent);
     expect(cells(1)).toEqual([asOf, '0', '0', '미산출', '0', '0', '0', '0']);
+    expect(cells(2)[0]).toBe(`${partialAsOf}부분 집계`);
     expect(cells(2).slice(1, 4)).toEqual(['5', '0', '0%']);
     expect(host.querySelector('a')?.getAttribute('href')).toBe('/support/conversations');
+  });
+
+  it('비용의 미집계, 관측된 0, 미관측 분류와 저장 시각을 구분한다', async () => {
+    fetchMock.mockResolvedValueOnce(success());
+    await render();
+    const [missing, observed, unobserved] = costs().querySelectorAll('tbody');
+    expect(missing?.textContent).toBe('2026-12-01미집계');
+    expect(observed?.querySelector('time')?.dateTime).toBe(capturedAt);
+    expect(observed?.querySelector('th')?.rowSpan).toBe(2);
+    expect(observed?.textContent).toContain('합성 모델미기록0.000000 USD미관측미관측0.000001 USD');
+    expect(observed?.textContent).toContain('다른 합성 모델합성 공급자');
+    expect(unobserved?.textContent).toContain('비용 미관측 · 보존된 호출 기록 없음');
+    expect(unobserved?.textContent).toContain('조회 시점에 보존된 원장 확인');
+    expect(unobserved?.textContent).not.toContain('0.000000 USD');
+  });
+
+  it('비용 조회 실패나 일부 손상은 상담 수치를 가리지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(
+      success([
+        days[0],
+        {
+          ...days[1],
+          aiUsage: {
+            status: 'OBSERVED',
+            capturedAt,
+            groups: [group, { ...group, model: '손상 그룹', measuredCostMicros: undefined }],
+          },
+        },
+        { ...days[2], aiUsage: stored.aiUsage },
+      ]),
+    );
+    await render();
+    expect(
+      [...metrics().querySelectorAll('tbody tr:last-child td')].map((cell) => cell.textContent),
+    ).toContain('0%');
+    const [, malformed, unavailableCost] = costs().querySelectorAll('tbody');
+    expect(malformed?.textContent).toBe('2026-12-02비용 조회 불가');
+    expect(unavailableCost?.textContent).toBe('2026-12-03비용 조회 불가');
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('모든 날짜가 미집계인 경우 저장 집계 없음으로 표시한다', async () => {
