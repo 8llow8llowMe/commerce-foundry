@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.migration.application.service.processor;
 
+import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.info.Cafe24ProductOptionPreflightInfo;
 import com.commercefoundry.domainlayer.migration.application.info.Cafe24ProductOptionPreflightInfo.OptionIssue;
@@ -17,6 +18,7 @@ import com.commercefoundry.domainlayer.migration.domain.model.MigrationIssue;
 import com.commercefoundry.domainlayer.migration.domain.model.MigrationIssueCode;
 import com.commercefoundry.domainlayer.migration.domain.model.SourceRow;
 import com.commercefoundry.domainlayer.migration.domain.model.WeightUnit;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -54,6 +56,15 @@ public class Cafe24ProductPreflightProcessor {
         InputStream productInput, InputStream skuInput, Charset charset, Cafe24ProductColumns columns, List<String> groupColumns, int maxRows
     ) {
         return reconcile(productInput, skuInput, charset, columns, groupColumns, maxRows).report();
+    }
+
+    Reconciliation reconcileImportable(Charset charset, byte[] products, byte[] skus) {
+        var reconciled = reconcile(new ByteArrayInputStream(products), new ByteArrayInputStream(skus),
+            charset, SYNTHETIC_COLUMNS_V1, SYNTHETIC_OPTION_GROUPS_V1, SYNTHETIC_MAX_ROWS);
+        if (reconciled.products().isEmpty() || reconciled.hasRejection()) {
+            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_REJECTED);
+        }
+        return reconciled;
     }
 
     Reconciliation reconcile(

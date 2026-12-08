@@ -1,16 +1,12 @@
 package com.commercefoundry.domainlayer.migration.application.service.processor;
 
 import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightInputProcessor.MAX_BYTES;
-import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.SYNTHETIC_COLUMNS_V1;
-import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.SYNTHETIC_MAX_ROWS;
-import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.SYNTHETIC_OPTION_GROUPS_V1;
 
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.domain.model.Cafe24ProductRowMapper.Mapped;
 import com.commercefoundry.domainlayer.migration.domain.model.Cafe24SyntheticOptionNormalizer.ProductOptions;
 import com.commercefoundry.domainlayer.migration.domain.model.SourceProductRecord;
-import java.io.ByteArrayInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -64,11 +60,7 @@ class Cafe24ValidatedImportPlanProcessor {
         if (!approval.source().equals(source)) {
             throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
         }
-        var reconciled = preflight.reconcile(new ByteArrayInputStream(products), new ByteArrayInputStream(skus),
-            currentSource.encoding().charset(), SYNTHETIC_COLUMNS_V1, SYNTHETIC_OPTION_GROUPS_V1, SYNTHETIC_MAX_ROWS);
-        if (reconciled.products().isEmpty() || reconciled.hasRejection()) {
-            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_REJECTED);
-        }
+        var reconciled = preflight.reconcileImportable(currentSource.encoding().charset(), products, skus);
 
         Map<String, SourceProductRecord> byKey = reconciled.products().stream().map(Mapped::record)
             .collect(Collectors.toMap(SourceProductRecord::sourceKey, Function.identity()));
