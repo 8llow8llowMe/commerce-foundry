@@ -58,8 +58,65 @@ export function SalesReportResult({ content }: { content: ReportContent }) {
   );
 }
 
+type Observation =
+  | { observed: true; coverage: 'complete' | 'partial' | 'unknown' }
+  | { observed: false; coverage: 'none' | 'unknown' };
+
+function observationLabel(observation: Observation): string {
+  switch (observation.coverage) {
+    case 'complete':
+      return '전체 날짜 관측';
+    case 'partial':
+      return '부분 관측';
+    case 'none':
+      return '미관측';
+    case 'unknown':
+      return observation.observed
+        ? '날짜별 관측 범위 확인 불가'
+        : '해당 통화의 관측 여부 확인 불가';
+  }
+}
+
+function currentObservation(section: ReportCurrency, content: ReportContent): Observation {
+  const observedDays = section.dailyNetSales?.length ?? 0;
+  if (observedDays > 0) {
+    return {
+      observed: true,
+      coverage: observedDays === content.dailyNetSalesDates?.length ? 'complete' : 'partial',
+    };
+  }
+
+  // 구버전의 배송 범위는 현재 통화의 일별 요약 행에서만 만들어진다.
+  if (section.shippingScopes.length > 0) {
+    return { observed: true, coverage: content.missingDates.length > 0 ? 'partial' : 'unknown' };
+  }
+  return { observed: false, coverage: 'none' };
+}
+
+function previousObservation(section: ReportCurrency, content: ReportContent): Observation {
+  const previousDays =
+    (Date.parse(content.previousEndDate) - Date.parse(content.previousStartDate)) / 86_400_000 + 1;
+  const missingDays = content.previousMissingDateCount;
+  if (missingDays === previousDays) return { observed: false, coverage: 'none' };
+
+  // 직전 결측일 수는 통화 공통이며, 복수 통화의 기본 0은 실제 0과 구별할 수 없다.
+  const singleCurrency = content.currencies.length === 1;
+  const { previousOrderCount, previousGrossAmount, previousNetAmount } = section.comparison;
+  const hasStoredAmount = [previousOrderCount, previousGrossAmount, previousNetAmount].some(
+    (value) => value !== 0,
+  );
+  if (missingDays > previousDays || (!singleCurrency && !hasStoredAmount)) {
+    return { observed: false, coverage: 'unknown' };
+  }
+  if (missingDays > 0) return { observed: true, coverage: 'partial' };
+  return { observed: true, coverage: singleCurrency ? 'complete' : 'unknown' };
+}
+
 function CurrencyResult({ section, content }: { section: ReportCurrency; content: ReportContent }) {
   const { currency, totals, comparison } = section;
+  const current = currentObservation(section, content);
+  const previous = previousObservation(section, content);
+  const comparable = current.observed && previous.observed;
   const money = (amount: number | null) =>
     amount === null ? '—' : formatAdminMoney({ amount, currency });
   const metrics = [
@@ -113,24 +170,41 @@ function CurrencyResult({ section, content }: { section: ReportCurrency; content
       aria-label={`${currency} 매출`}
       className="space-y-5 rounded-lg border border-border p-4"
     >
-      <h2 className="text-lg font-semibold">{currency} 매출</h2>
-      <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {metrics.map(([label, value]) => (
-          <div key={label} className="rounded-md bg-muted p-3">
-            <dt className="text-sm text-muted-fg">{label}</dt>
-            <dd className="mt-1 break-all font-semibold tabular-nums">{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <div>
+        <h2 className="text-lg font-semibold">{currency} 매출</h2>
+        {current.coverage === 'partial' && (
+          <p className="mt-1 text-sm text-muted-fg">이번 기간 부분 관측</p>
+        )}
+      </div>
+      {current.observed ? (
+        <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {metrics.map(([label, value]) => (
+            <div key={label} className="rounded-md bg-muted p-3">
+              <dt className="text-sm text-muted-fg">{label}</dt>
+              <dd className="mt-1 break-all font-semibold tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="text-sm text-muted-fg">이번 기간에 이 통화의 매출 요약 기록이 없습니다.</p>
+      )}
       <ReportTable
         title="직전 기간 대비"
         note={
           <>
-            막대 중앙이 0이며 왼쪽은 음수, 오른쪽은 양수입니다. 같은 지표 안에서 두 기간의 막대를
-            비교합니다.
-            {(content.missingDates.length > 0 || content.previousMissingDateCount > 0) && (
-              <> 기록이 없는 날짜가 있어 저장된 수치만 표시합니다.</>
-            )}
+            <span className="block">
+              {currency} · 이번 기간 {observationLabel(current)} · 직전 기간{' '}
+              {observationLabel(previous)}
+            </span>
+            <span className="block">
+              막대 중앙이 0이며 왼쪽은 음수, 오른쪽은 양수입니다.
+              {(content.missingDates.length > 0 || content.previousMissingDateCount > 0) &&
+                ' 기록이 없는 날짜가 있어 저장된 수치만 표시합니다.'}
+              {comparable &&
+                (current.coverage !== 'complete' || previous.coverage !== 'complete') &&
+                ' 차이와 증감률은 관측된 값 기준입니다.'}
+              {!comparable && ' 두 기간에 모두 관측 근거가 있을 때만 차이와 증감률을 표시합니다.'}
+            </span>
           </>
         }
         columns={[
@@ -140,16 +214,41 @@ function CurrencyResult({ section, content }: { section: ReportCurrency; content
           '차이',
           '증감률',
         ]}
-        rows={comparisons.map(({ label, current, previous, difference, rate, format }) => {
-          const scale = Math.max(Math.abs(current), Math.abs(previous));
-          return [
-            label,
-            <BarValue key="current" value={current} scale={scale} formatted={format(current)} />,
-            <BarValue key="previous" value={previous} scale={scale} formatted={format(previous)} />,
-            difference,
-            rate,
-          ];
-        })}
+        rows={comparisons.map(
+          ({ label, current: currentValue, previous: previousValue, difference, rate, format }) => {
+            const scale = Math.max(
+              current.observed ? Math.abs(currentValue) : 0,
+              previous.observed ? Math.abs(previousValue) : 0,
+            );
+            return [
+              label,
+              current.observed ? (
+                <BarValue
+                  key="current"
+                  value={currentValue}
+                  scale={scale}
+                  formatted={format(currentValue)}
+                />
+              ) : (
+                '기록 없음'
+              ),
+              previous.observed ? (
+                <BarValue
+                  key="previous"
+                  value={previousValue}
+                  scale={scale}
+                  formatted={format(previousValue)}
+                />
+              ) : previous.coverage === 'none' ? (
+                '기록 없음'
+              ) : (
+                '확인 불가'
+              ),
+              comparable ? difference : '—',
+              comparable ? rate : '—',
+            ];
+          },
+        )}
       />
       {content.definitionVersion === 'v2' && <DailyNetSales section={section} content={content} />}
       <ReportTable
@@ -223,6 +322,13 @@ function DailyNetSales({ section, content }: { section: ReportCurrency; content:
     return <p className="text-sm text-muted-fg">일별 순매출을 표시할 수 없습니다.</p>;
   }
 
+  const coverage: Observation =
+    dailyNetSales.length === 0
+      ? { observed: false, coverage: 'none' }
+      : {
+          observed: true,
+          coverage: dailyNetSales.length === dates.length ? 'complete' : 'partial',
+        };
   const amounts = new Map(dailyNetSales.map(({ date, netAmount }) => [date, netAmount]));
   const scale = dailyNetSales.reduce(
     (largest, { netAmount }) => Math.max(largest, Math.abs(netAmount)),
@@ -233,8 +339,18 @@ function DailyNetSales({ section, content }: { section: ReportCurrency; content:
       title="일별 순매출 추이"
       columns={['매출일', '순매출']}
       note={
-        dailyNetSales.length > 0 &&
-        '막대 중앙이 0이며 왼쪽은 음수, 오른쪽은 양수입니다. 그날의 통화별 집계가 없으면 기록 없음으로 표시합니다.'
+        <>
+          <span className="block">
+            {currency} · {observationLabel(coverage)} · {number.format(dates.length)}일 중{' '}
+            {number.format(dailyNetSales.length)}일 기록
+          </span>
+          {dailyNetSales.length > 0 && (
+            <span className="block">
+              막대 중앙이 0이며 왼쪽은 음수, 오른쪽은 양수입니다. 통화별 집계가 없는 날은 기록
+              없음으로 표시합니다.
+            </span>
+          )}
+        </>
       }
       emptyMessage="이 기간에 저장된 일별 순매출 기록이 없습니다."
       rows={
