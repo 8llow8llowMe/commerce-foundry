@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   TODAY_BASIS,
   VISIT_BASIS,
@@ -7,11 +7,11 @@ import {
   WEEKLY_ORDER_BASIS,
   type HomeMetric,
 } from '@/lib/home/metrics';
-import { HomeMetricList } from './HomeMetricList';
-
-vi.mock('@/components/product/RefreshButton', () => ({
-  RefreshButton: ({ children }: { children: string }) => <button type="button">{children}</button>,
-}));
+import {
+  HomeMetricList as MetricList,
+  HomeMetricLoadingRow,
+  HomeMetricRow,
+} from './HomeMetricList';
 
 const REPORT_ID = '4611686018427387910';
 const report = {
@@ -73,7 +73,27 @@ const weekly: HomeMetric = {
   state: { kind: 'noReport' },
 };
 
+function HomeMetricList({ metrics }: { metrics: HomeMetric[] }) {
+  return (
+    <MetricList>
+      {metrics.map((metric) => (
+        <HomeMetricRow key={metric.id} metric={metric} />
+      ))}
+    </MetricList>
+  );
+}
+
 describe('HomeMetricList', () => {
+  it('아직 읽는 지표는 이름과 로딩 상태만 표시한다', () => {
+    const html = renderToStaticMarkup(<HomeMetricLoadingRow label="이번 주 주문" />);
+    expect(html).toContain('>이번 주 주문<');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('<span class="sr-only">이번 주 주문 · </span>');
+    expect(html).toContain('집계를 불러오는 중입니다.');
+    expect(html).not.toContain('0건');
+    expect(html).not.toContain('href=');
+  });
+
   it('한 패널의 정의 목록에 숫자 · 기준 · 처리 화면 링크를 보이고 실제 0 은 숫자로 둔다', () => {
     const html = renderToStaticMarkup(<HomeMetricList metrics={[orders, visits, daily, weekly]} />);
     expect(html.match(/<dl /g)).toHaveLength(1);
@@ -216,7 +236,7 @@ describe('HomeMetricList', () => {
     expect(html).toContain('href="/analytics?from=2026-11-30&amp;to=2026-12-02"');
   });
 
-  it('권한 없음 · 로그인 만료는 숫자 대신 문장으로 두고 링크를 숨기며 다시 로그인 링크를 둔다', () => {
+  it('권한 없음 · 로그인 만료는 숫자 대신 문장으로 두고 지표 링크를 숨긴다', () => {
     const html = renderToStaticMarkup(
       <HomeMetricList
         metrics={[
@@ -235,18 +255,16 @@ describe('HomeMetricList', () => {
     expect(html).not.toContain('href="/analytics');
     expect(html).not.toContain('href="/reports');
     expect(html).not.toContain('저장 리포트 기간');
-    expect(html).toContain('href="/login"');
     expect(html).not.toContain('다시 불러오기');
   });
 
-  it('조회 실패는 0 과 섞지 않고 다시 불러오기를 두며, 나머지 지표는 그대로 보인다', () => {
+  it('조회 실패는 0 과 섞지 않고, 나머지 지표는 그대로 보인다', () => {
     const html = renderToStaticMarkup(
       <HomeMetricList metrics={[{ ...orders, state: { kind: 'error' } }, visits]} />,
     );
     expect(html).toContain('불러오지 못했습니다. 아래 버튼으로 다시 불러와 주세요.');
     expect(html).not.toContain('0건');
     expect(html).toContain('>1,340회<');
-    expect(html).toContain('>핵심 지표 다시 불러오기</button>');
   });
 
   it('방문 집계 없음 · 리포트 형식 불명 · 통화 없는 리포트를 각각 문장으로 보인다', () => {

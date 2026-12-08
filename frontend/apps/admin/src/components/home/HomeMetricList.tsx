@@ -1,7 +1,6 @@
 import Link from 'next/link';
-import { RefreshButton } from '@/components/product/RefreshButton';
+import type { ReactNode } from 'react';
 import { formatAdminMoney } from '@/lib/admin-money';
-import { loginHref } from '@/lib/auth/return-path';
 import {
   dateRangeText,
   formatKstDateTime,
@@ -133,19 +132,23 @@ function MetricBasis({ metric }: { metric: HomeMetric }) {
   );
 }
 
-function MetricRow({ metric }: { metric: HomeMetric }) {
+const rowClass =
+  'flex flex-col gap-1 px-4 py-3 sm:grid sm:grid-cols-[8rem_11rem_minmax(0,1fr)] sm:items-baseline sm:gap-x-4';
+
+export function HomeMetricRow({ metric }: { metric: HomeMetric }) {
   const { label, href, linkLabel, state } = metric;
   const denied = state.kind === 'forbidden' || state.kind === 'unauthorized';
   const numeric = hasNumericValue(state);
+
   return (
-    <div className="flex flex-col gap-1 px-4 py-3 sm:grid sm:grid-cols-[8rem_11rem_minmax(0,1fr)] sm:items-baseline sm:gap-x-4">
+    <div className={rowClass}>
       <dt className="text-sm font-medium">{label}</dt>
       <Value metric={metric} />
-      {(!denied || href) && (
+      {!denied && (
         <dd
           className={`flex min-w-0 flex-col items-start text-xs text-muted-fg ${numeric ? '' : 'sm:col-span-2 sm:col-start-2'}`}
         >
-          {!denied && <MetricBasis metric={metric} />}
+          <MetricBasis metric={metric} />
           {href && (
             <Link
               href={href}
@@ -162,30 +165,22 @@ function MetricRow({ metric }: { metric: HomeMetric }) {
   );
 }
 
-export function HomeMetricList({ metrics }: { metrics: readonly HomeMetric[] }) {
-  const needsSignIn = metrics.some(({ state }) => state.kind === 'unauthorized');
-  const needsRetry = metrics.some(({ state }) => state.kind === 'error');
+export function HomeMetricLoadingRow({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-3">
-      <dl className="divide-y divide-border rounded-md border border-border bg-bg">
-        {metrics.map((metric) => (
-          <MetricRow key={metric.id} metric={metric} />
-        ))}
-      </dl>
-      {(needsRetry || needsSignIn) && (
-        <div className="flex flex-wrap items-center gap-3">
-          {needsRetry && <RefreshButton>핵심 지표 다시 불러오기</RefreshButton>}
-          {needsSignIn && (
-            <Link
-              href={loginHref('/')}
-              prefetch={false}
-              className="inline-flex min-h-10 items-center text-sm text-fg underline underline-offset-4"
-            >
-              다시 로그인
-            </Link>
-          )}
-        </div>
-      )}
+    <div className={rowClass}>
+      <dt className="text-sm font-medium">{label}</dt>
+      <dd className={statusClass}>
+        <span role="status">
+          <span className="sr-only">{label} · </span>
+          <span>집계를 불러오는 중입니다.</span>
+        </span>
+      </dd>
     </div>
+  );
+}
+
+export function HomeMetricList({ children }: { children: ReactNode }) {
+  return (
+    <dl className="divide-y divide-border rounded-md border border-border bg-bg">{children}</dl>
   );
 }

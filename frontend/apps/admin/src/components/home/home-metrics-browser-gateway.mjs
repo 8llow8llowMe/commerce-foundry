@@ -6,6 +6,7 @@ import { SALES_REPORT_META, salesReportResult } from '../../lib/sales-report/tes
 
 export const LOOPBACK = '127.0.0.1';
 export const VISIT_SUMMARY = '/api/v1/admin/analytics/summary';
+export const VISIT_COUNTRIES = '/api/v1/admin/analytics/countries';
 export const ORDERS = '/api/v1/admin/orders';
 export const SALES_REPORTS = '/api/v1/admin/reports/sales';
 export const SALES_REPORT_IDS = {
@@ -114,8 +115,10 @@ function salesDetail(meta, previousStartDate, previousEndDate, observations) {
 const salesLists = {
   noReports: {},
   stored: { DAILY: [regenerated, daily], WEEKLY: [weekly] },
+  dailyOnly: { DAILY: [regenerated, daily] },
   emptyDaily: { DAILY: [emptyDaily] },
   forbidden: { DAILY: 403, WEEKLY: [weekly] },
+  expiredDaily: { DAILY: 401, WEEKLY: [weekly] },
 };
 const salesDetails = new Map([
   [
@@ -169,6 +172,7 @@ function json(response, status, body) {
 }
 
 const errors = {
+  401: { code: 'SECURITY_001', message: 'Synthetic session expired' },
   403: { code: 'SECURITY_005', message: 'Synthetic report access denied' },
   503: { code: 'GATEWAY_002', message: 'Synthetic service unavailable' },
 };
@@ -240,7 +244,9 @@ export async function startHomeMetricsGateway() {
       if (pathname === VISIT_SUMMARY) {
         const today = searchParams.get('from') === '2026-12-03';
         const summary = today ? visitSummary(7, 0) : visitSummary(42, mode === 'zero' ? 0 : 5);
-        return read(summary, mode === 'unavailable' ? 503 : 200);
+        const unavailable =
+          mode === 'unavailable' || (!today && mode === 'weeklyVisitsUnavailable');
+        return read(summary, unavailable ? 503 : 200);
       }
       if (pathname === ORDERS) {
         const size = searchParams.get('size');
@@ -260,7 +266,7 @@ export async function startHomeMetricsGateway() {
         const periodType = searchParams.get('periodType');
         assert.ok(periodType === 'DAILY' || periodType === 'WEEKLY', endpoint);
         const contents = salesLists[salesMode][periodType] ?? [];
-        if (contents === 403) return read(null, 403);
+        if (typeof contents === 'number') return read(null, contents);
         return read(
           {
             ...emptyPage(searchParams.get('size')),
@@ -282,6 +288,9 @@ export async function startHomeMetricsGateway() {
         return ok({ jobId: daily.jobId, status: { code: 'SUCCEEDED', name: '성공' } });
       }
       switch (pathname) {
+        case VISIT_COUNTRIES:
+          // The linked analytics page still opens when its separate country read is disabled.
+          return read(null, 404);
         case '/api/v1/admin/analytics/products/top':
         case '/api/v1/admin/analytics/referrers':
         case '/api/v1/admin/analytics/utm':

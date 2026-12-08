@@ -5,7 +5,7 @@ import {
   SALES_REPORT_META,
   salesReportResult,
 } from '@/lib/sales-report/test-fixtures';
-import { loadHomeMetrics, type HomeMetric } from './metrics';
+import { startHomeMetrics, type HomeMetric } from './metrics';
 import type { HomeLoad } from './request';
 
 // 2026-12-02 12:00 KST
@@ -115,7 +115,45 @@ const okRoutes = (): Routes => ({
 const byId = (metrics: HomeMetric[], id: HomeMetric['id']) =>
   metrics.find((metric) => metric.id === id)!;
 
-describe('loadHomeMetrics', () => {
+function loadHomeMetrics(...args: Parameters<typeof startHomeMetrics>) {
+  return Promise.all(startHomeMetrics(...args).map(({ result }) => result));
+}
+
+describe('startHomeMetrics', () => {
+  it('주간 주문 응답이 보류되어도 정상값·빈 결과·거부 상태가 개별적으로 도착한다', async () => {
+    let releaseOrders!: (value: unknown) => void;
+    const held = new Promise<unknown>((resolve) => {
+      releaseOrders = resolve;
+    });
+    const load = loader({
+      ...okRoutes(),
+      [WEEKLY_ORDERS]: held,
+      [VISITS]: summary(0, 0),
+      [WEEKLY_VISITS]: new ApiError('forbidden', 403, null, null),
+      [WEEKLY_LIST]: listOf(),
+    });
+    const requests = startHomeMetrics('OWNER', load, NOW);
+    const request = (id: HomeMetric['id']) => requests.find((item) => item.id === id)!.result;
+    const weeklyCompleted = vi.fn();
+    void request('weeklyOrders').then(weeklyCompleted);
+    try {
+      await expect(request('todayOrders')).resolves.toMatchObject({
+        state: { kind: 'orders', count: 12 },
+      });
+      await expect(request('visits')).resolves.toMatchObject({ state: { kind: 'noVisits' } });
+      await expect(request('weeklyVisits')).resolves.toMatchObject({
+        state: { kind: 'forbidden' },
+        href: null,
+      });
+      await expect(request('weeklySales')).resolves.toMatchObject({ state: { kind: 'noReport' } });
+      expect(weeklyCompleted).not.toHaveBeenCalled();
+    } finally {
+      releaseOrders({ totalElements: 0 });
+    }
+    await expect(request('weeklyOrders')).resolves.toMatchObject({
+      state: { kind: 'orders', count: 0 },
+    });
+  });
   it('오늘과 이번 주의 주문 · 방문(KST)과 최근 저장 리포트의 통화별 순매출을 캐시 없이 병렬로 읽는다', async () => {
     const load = loader(okRoutes());
     const metrics = await loadHomeMetrics('OWNER', load, NOW);

@@ -77,6 +77,8 @@ export type HomeMetric = {
   | { id: 'dailySales' | 'weeklySales'; currentPeriod: Period }
 );
 
+export type HomeMetricRequest = Pick<HomeMetric, 'id' | 'label'> & { result: Promise<HomeMetric> };
+
 export const TODAY_BASIS =
   '오늘 0시(한국 시간)부터 지금까지 들어온 주문, 주문 상태와 관계없이 셉니다.';
 export const WEEKLY_ORDER_BASIS =
@@ -255,18 +257,48 @@ function salesMetric(
   }
 }
 
-const withoutDenied = (href: string, state: MetricState) =>
-  state.kind === 'forbidden' || state.kind === 'unauthorized' ? null : href;
+type CountMetric = Extract<
+  HomeMetric,
+  { id: 'todayOrders' | 'weeklyOrders' | 'visits' | 'weeklyVisits' }
+>;
+
+function countRequest(
+  metric: Omit<CountMetric, 'state'>,
+  load: MetricState | Promise<MetricState>,
+): HomeMetricRequest {
+  return {
+    id: metric.id,
+    label: metric.label,
+    result: Promise.resolve(load).then((state) => ({
+      ...metric,
+      href: state.kind === 'forbidden' || state.kind === 'unauthorized' ? null : metric.href,
+      state,
+    })),
+  };
+}
+
+function salesRequest(
+  periodType: SalesPeriod,
+  currentPeriod: Period,
+  load: MetricState | Promise<MetricState>,
+): HomeMetricRequest {
+  const { id, olderLabel } = SALES[periodType];
+  return {
+    id,
+    label: olderLabel,
+    result: Promise.resolve(load).then((state) => salesMetric(periodType, state, currentPeriod)),
+  };
+}
 
 /**
- * 권한이 있는 지표만 병렬로 읽는다. 권한이 없으면 부르지 않고 `forbidden` 이다.
- * "오늘" 은 서버 시각의 한국 날짜다 — 테스트는 `now` 를 넣는다.
+ * 허용된 지표를 병렬로 시작하고 각 결과를 별도로 렌더링할 수 있게 반환한다.
+ * "오늘"은 서버 시각의 한국 날짜다 — 모든 지표가 같은 날짜를 사용한다.
  */
-export async function loadHomeMetrics(
+export function startHomeMetrics(
   role: OperatorRole | null,
   load: HomeLoad,
   now: Date = new Date(),
-): Promise<HomeMetric[]> {
+): HomeMetricRequest[] {
   const permissions = permissionsOf(role);
   const allowed = (pathname: string) => canAccessPath(permissions, pathname, role);
   const forbidden: MetricState = { kind: 'forbidden' };
@@ -289,50 +321,50 @@ export async function loadHomeMetrics(
   const thisWeekVisits =
     canReadVisits && week.from !== today ? loadVisits(week, load) : todayVisits;
 
-  const [orders, weeklyOrders, visits, weeklyVisits, daily, weekly] = await Promise.all([
-    todayOrders,
-    thisWeekOrders,
-    todayVisits,
-    thisWeekVisits,
-    allowed(SALES_REPORTS_HREF) ? loadSales('DAILY', load) : forbidden,
-    allowed(SALES_REPORTS_HREF) ? loadSales('WEEKLY', load) : forbidden,
-  ]);
-
+  const canReadSales = allowed(SALES_REPORTS_HREF);
   return [
-    {
-      id: 'todayOrders',
-      label: '오늘 주문',
-      basis: TODAY_BASIS,
-      href: withoutDenied(ordersHref(todayQuery), orders),
-      linkLabel: '오늘 주문 목록 보기',
-      state: orders,
-    },
-    {
-      id: 'weeklyOrders',
-      label: '이번 주 주문',
-      basis: WEEKLY_ORDER_BASIS,
-      href: withoutDenied(ordersHref(weekQuery), weeklyOrders),
-      linkLabel: '목록 보기',
-      state: weeklyOrders,
-    },
-    {
-      id: 'visits',
-      label: '오늘 방문(유입)',
-      basis: VISIT_BASIS,
-      href: withoutDenied(analyticsHref(todayPeriod), visits),
-      linkLabel: '방문 분석 보기',
-      state: visits,
-    },
-    {
-      id: 'weeklyVisits',
-      label: '이번 주 방문(유입)',
-      basis: WEEKLY_VISIT_BASIS,
-      href: withoutDenied(analyticsHref(week), weeklyVisits),
-      linkLabel: '방문 분석 보기',
-      state: weeklyVisits,
-    },
-    salesMetric('DAILY', daily, todayPeriod),
-    salesMetric('WEEKLY', weekly, week),
+    countRequest(
+      {
+        id: 'todayOrders',
+        label: '오늘 주문',
+        basis: TODAY_BASIS,
+        href: ordersHref(todayQuery),
+        linkLabel: '오늘 주문 목록 보기',
+      },
+      todayOrders,
+    ),
+    countRequest(
+      {
+        id: 'weeklyOrders',
+        label: '이번 주 주문',
+        basis: WEEKLY_ORDER_BASIS,
+        href: ordersHref(weekQuery),
+        linkLabel: '목록 보기',
+      },
+      thisWeekOrders,
+    ),
+    countRequest(
+      {
+        id: 'visits',
+        label: '오늘 방문(유입)',
+        basis: VISIT_BASIS,
+        href: analyticsHref(todayPeriod),
+        linkLabel: '방문 분석 보기',
+      },
+      todayVisits,
+    ),
+    countRequest(
+      {
+        id: 'weeklyVisits',
+        label: '이번 주 방문(유입)',
+        basis: WEEKLY_VISIT_BASIS,
+        href: analyticsHref(week),
+        linkLabel: '방문 분석 보기',
+      },
+      thisWeekVisits,
+    ),
+    salesRequest('DAILY', todayPeriod, canReadSales ? loadSales('DAILY', load) : forbidden),
+    salesRequest('WEEKLY', week, canReadSales ? loadSales('WEEKLY', load) : forbidden),
   ];
 }
 
