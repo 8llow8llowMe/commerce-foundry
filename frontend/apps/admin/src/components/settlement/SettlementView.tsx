@@ -138,6 +138,24 @@ function SettlementResults({
 
   return (
     <>
+      <details className="rounded-md border border-border p-4 text-sm">
+        <summary className="cursor-pointer font-medium">정산 조회 가이드</summary>
+        <ul className="mt-3 list-disc space-y-2 pl-5 text-muted-fg">
+          <li>
+            위의 매출일 기간을 두 결과에 적용합니다. 처리 상태와 종류는 “대사 불일치” 목록만
+            거릅니다. 불일치는 처음 발견한 대사의 매출일로 찾으세요.
+          </li>
+          <li>
+            “일별 정산 요약”의 PG 지급 금액은 마지막 수집 성공분입니다. 실제 입금은 수취 계좌 거래
+            내역과 대조하세요.
+          </li>
+          <li>
+            대표 관리자의 “직접 해소”는 미해결 불일치 기록을 변경합니다. 조회 중이거나 근거가
+            불확실하면 확인에서 멈추세요. 직접 확인한 사유를 저장했다면 “대사 불일치”의 “해결”
+            상태에서 결과를 확인하세요.
+          </li>
+        </ul>
+      </details>
       <section aria-labelledby="settlement-days" aria-describedby="settlement-days-source">
         <h2 id="settlement-days" className="text-lg font-semibold">
           일별 정산 요약

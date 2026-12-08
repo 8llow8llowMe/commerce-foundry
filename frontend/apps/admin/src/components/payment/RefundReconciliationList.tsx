@@ -78,7 +78,28 @@ export function RefundReconciliationList({
           </Button>
         </div>
       )}
-      {current?.kind === 'ok' && <QueueResults data={current.data} page={page} view={view} />}
+      {current?.kind === 'ok' && (
+        <>
+          <details className="rounded-md border border-border p-4 text-sm">
+            <summary className="cursor-pointer font-medium">수동 환불 대사 확인 가이드</summary>
+            <ul className="mt-3 list-disc space-y-2 pl-5 text-muted-fg">
+              <li>
+                “전체 미해결” 건수는 전체 목록 기준입니다. “영구 불일치”는 현재 페이지에만
+                적용되므로 다른 페이지는 “이전”과 “다음”으로 확인하세요.
+              </li>
+              <li>
+                행의 사유와 “처음 · 마지막 확인” 시각을 보고, 결제 아이디와 연결이 확인된 클레임 ·
+                주문을 대조하세요. “영구 불일치”와 “먼저 확인” 표시가 붙은 건부터 살펴보세요.
+              </li>
+              <li>
+                빈 목록만으로 기록이 일치한다고 판단할 수 없습니다. 이 화면은 관측을 확인하는 읽기
+                전용 목록입니다.
+              </li>
+            </ul>
+          </details>
+          <QueueResults data={current.data} page={page} view={view} />
+        </>
+      )}
     </div>
   );
 }
