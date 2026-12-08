@@ -73,6 +73,8 @@ export type ProductCreateFormProps = {
   onValid?: (request: ProductCreateRequest) => void;
   /** 머리(제목 · 안내)를 바꾼다 */
   header?: ReactNode;
+  /** 일반 상품 등록 화면의 업무 안내 */
+  guide?: ReactNode;
   /** 이미지 섹션을 바꾼다 */
   imagesSection?: ReactNode;
   /** 상품명 · 상세 설명 칸 아래에 덧붙인다(현재 값과 쓰기 함수를 받는다) */
@@ -95,6 +97,7 @@ export function ProductCreateForm({
   onFormChange,
   onValid,
   header,
+  guide,
   imagesSection,
   fieldExtras,
   submitLabel,
@@ -284,6 +287,8 @@ export function ProductCreateForm({
           </p>
         </div>
       )}
+
+      {guide}
 
       <div ref={summaryRef} tabIndex={-1} className="outline-none">
         {summary.length > 0 && (

@@ -5,6 +5,7 @@ import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { CatalogWorkflowGuide } from '@/components/product/CatalogWorkflowGuide';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { loadProductDetail } from '@/lib/product/detail';
 import { skuLabel } from '@/lib/stock/adjustment';
@@ -124,6 +125,7 @@ export function ProductStocks({ productId }: { productId: string }) {
 
       {status.kind === 'ready' && (
         <>
+          <CatalogWorkflowGuide screen="stock" />
           {/* relative — 표 머리의 sr-only(absolute)가 스크롤 상자 밖으로 나가 화면을 가로로 넓히지 않게 */}
           <div data-tour="stock-table" className="relative overflow-x-auto">
             <table className="w-full min-w-[50rem] text-left text-sm">

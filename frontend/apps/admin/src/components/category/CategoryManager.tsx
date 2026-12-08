@@ -4,6 +4,7 @@ import { apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import { useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { CatalogWorkflowGuide } from '@/components/product/CatalogWorkflowGuide';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { categoryDeleteFailure, createForm, editForm } from '@/lib/category/form';
 import {
@@ -155,6 +156,8 @@ export function CategoryManager() {
           </Button>
         )}
       </div>
+
+      {loaded?.kind === 'ok' && <CatalogWorkflowGuide screen="categories" />}
 
       {/* 결과 안내는 늘 있는 live region 에 쓴다(비어도 렌더 트리에 남긴다) — 안내가 새로 생길 때도 읽힌다 */}
       <p role="status" className="min-h-5 text-sm">
