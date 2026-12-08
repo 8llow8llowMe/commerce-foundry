@@ -1509,6 +1509,13 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
     스케줄링 스레드는 3개다(`spring.task.scheduling.pool.size`) — 긴 재시도 배치가 미결제 만료 · 자동 구매 확정을 막지 않는다.
 - 교환은 v1 에서 "반품 + 재주문" 으로 운영하고, 전용 흐름은 필요해질 때 만든다.
 
+**반품 미처리 검토 원천 (#224)** — `UnresolvedReturnReviewUseCase`는 접수 시각(`claim.created_at`)의 `[fromInclusive, cutoffExclusive)`에 속한 반품을 현재 상태로 조회한다.
+범위는 1970년 이후의 마이크로초 정밀도로 최대 31일, 상한은 조회 시각 이하다. 접수(`REQUESTED`), 환불 대기(`APPROVED`), 복원 대기(`REFUNDED`),
+운영 검토가 필요한 종결 실패(`REFUND_FAILED` · `RESTORATION_FAILED`)만 조회한다. 반환값은 클레임·주문 ID, 현재 상태, 접수·승인 시각과 원장의 `attemptCount` · `nextAttemptAt`이다.
+`nextAttemptAt`에는 예약·선점 기한·백오프가 반영된다. 종결 실패의 원격 결과와 다음 조치는 별도 근거로 확인한다.
+접수 시각·클레임 ID 오름차순으로 최대 50건과 잘림 여부를 제공한다. 운영 데이터의 검색 성능은 별도 검증 범위다.
+v1 교환에서 반품과 재주문을 연결할 근거는 이 조회에 없으므로 각각의 기록을 독립적으로 다룬다.
+
 ### 반품 환불 · 복원 엔진 (#17 B2a)
 
 승인된 반품(`APPROVED`)의 환불 → 기록 · 주문 정리 → 재고 복원을 **결제 후 취소와 같은 파이프라인**(`OrderCancellationPipelineProcessor` · `OrderCancellationProcessor` ·
