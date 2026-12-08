@@ -1,0 +1,88 @@
+# 회원 탈퇴 전 주문·클레임·환불 관측 설계 (#884)
+
+[이슈의 설계 댓글][design]은 Order 내부 조회를 BE-2로 두고, Auth 호출 연결과 공개 미리보기(BE-3a), 실행(BE-3b)을 분리한다.
+[PR #983][state]은 `withdrawnAt`을 저장해 인증과 어드민 조회에 반영했고, [#990][admin]과 [#1343][auth-test]은 각각 운영자 표시와
+저장된 탈퇴 상태의 로그인·재발급·간편 로그인 경계를 검증했다. 기준 develop `b3da37dc`에서 Auth가 호출할 수 있는 회원별
+주문·클레임·환불 조회는 확인되지 않았다. 아래는 해당 조회를 승인하기 위한 제안이다.
+
+## 관측의 소유권과 정본
+
+| 관측 | 소유 서비스와 출처 | 제안하는 관측 사실 |
+|------|-------------------|------------------|
+| 회원 | Auth의 [Member][member] | 현재 회원 행의 `CUSTOMER` 역할과 `withdrawnAt`. `isActiveCustomer()`를 재사용한다. 운영자 정지 시각 `deactivatedAt`은 별개다. |
+| 주문 | Order의 [OrderRepository][orders]와 [OrderStatus][order-status] | `orders.member_id`로 한 회원의 주문을 한정하고, 저장된 주문 상태별 주문 수를 반환한다. `PENDING_PAYMENT`·`DELIVERED` 등의 탈퇴 정책은 이후 결정한다. `EXPIRED → PAID` 전이가 가능하다. |
+| 클레임 | Order의 [ClaimEntity][claim-row]와 [Claim][claim] | `claim.order_id → orders.id`로 연결한 뒤 주문의 회원 소유권으로 거른다. 취소·반품과 저장 상태별 **클레임 수**를 센다. 기존 열린 취소는 `REQUESTED`·`REFUND_FAILED`, 열린 반품은 `REQUESTED`·`APPROVED`·`REFUND_FAILED`다. 이 집합은 현재 클레임 흐름의 의미를 설명하며 탈퇴 조건은 후속이다. |
+| 금전 환불 | Payment의 [PaymentEntity][payment-row], [PaymentCancelEntity][refund-row], [PaymentCancel.Status][refund-status] | `payment_cancel.payment_id → payment.id`와 `payment.member_id`로 회원을 한정한다. `PENDING`은 원장에서 관측된 미확정 결과다. `SUCCEEDED`·`EXTERNAL_PG_REFUNDED`·`OFF_PG_REFUNDED`는 서로 다른 확정 경로다. `REJECTED`·`VOIDED`도 보존된 상태 그대로 구별한다. |
+
+- 주문 상태와 클레임 상태는 따로 읽는다. 같은 주문의 여러 부분 취소·반품은 클레임별로 세고 주문 수에 중복 반영하지 않는다.
+  Order의 `REFUND_FAILED`는 결과 미확인(`REFUND_UNCONFIRMED`), 다른 환불에 막혔을 수 있음(`Claim#isRefundWaiting()`), 그 밖으로
+  건수를 구분한다. 저장된 실패 코드 원문은 반환하지 않는다.
+  `REFUNDED`·`RESTORATION_FAILED`·`COMPLETED`는 Order에 환불이 기록된 상태이며, 재고 복원이나 결제 원장의 상태는 각각 확인한다.
+- 자동 취소의 claim ID는 Payment에서 발급할 수 있다. Order 클레임과 일치하는 원장 행만 세면 자동 취소가 빠진다.
+  현행 `payment.status`로는 개별 취소의 `PENDING` 또는 PG 밖 환불을 모두 볼 수 없다.
+  자동 취소가 원장 준비 전이면 실행 의도만 저장돼 있을 수 있다. 주문 만료 뒤에도 `IN_PROGRESS`·`UNKNOWN`이나 결제키가 있는 `READY`가 남을 수 있다.
+  승인 시도와 자동 취소 의도까지 관측할지는 별도 계약으로 정한다.
+  [결제 자동 취소와 만료 이후 승인](payment-guide.md)
+- 응답 후보는 원천별 상태 집계와 관측 시각이다. 주문·클레임·결제 키, 금액, 고객 정보, PG 응답 원문은 내부 조회 응답에서 제외한다.
+  Order의 주문·클레임은 한 DB 읽기 스냅숏으로 묶는다. Payment는 자기 DB에서만 관측하며
+  서로 다른 서비스의 관측 시각은 교차 서비스 스냅숏이나 이후 상태의 보장이 아니다.
+
+## 기존 내부 조회와 선행 승인
+
+| 기존 조회 | 현재 호출자와 범위 |
+|----------|-------------------|
+| [Order 배송 상태][shipment] | `SERVICE_support-service`. 주문 ID와 회원 ID가 모두 필요한 단건 조회다. |
+| [Order 결제용 요약][order-payment] | `SERVICE_payment-service`. 주문 ID와 회원 ID로 결제용 주문 한 건을 읽는다. |
+| [Order 환불 기록 실패 관측][refund-recording] | `SERVICE_operations-service`. 회원과 무관한 연속 실패 경보용 건수·시각이다. |
+| [Payment 결제 단건][payment-api] | `SERVICE_order-service`. 결제 ID를 알고 호출하며 응답은 결제 시도 상태다. 회원별 환불 원장을 조회하지 않는다. |
+| [Payment 수동 환불 대사 후보][reconciliation] | `SERVICE_order-service`. 커서로 [외부 확인 환불 두 상태][reconciliation-source]를 순회한다. 회원 스코프·`PENDING` 관측이 없다. |
+
+BE-2의 회원 범위 Order 읽기는 주문·클레임 사실을 먼저 제공하는 후속 승인 대상이다. Auth 연결 단계에서 현재 인증된 고객의
+저장 회원 상태를 확인한 뒤 양수 회원 ID를 전달한다. Order는 해당 회원의 행만 집계한다. 후속 Payment 읽기도 별도 승인한 회원 범위 계약으로, Order가 Payment의 저장 경계를 통해
+금전 사실을 모으는 방안을 검토한다. 조회는 독립된 서비스 토큰과 대상 audience를 사용한다. 첫 경로의 호출자는 `SERVICE_auth-service`,
+둘째 경로를 채택할 경우에는 `SERVICE_order-service`로 좁힌다. 새 응답은 `Cache-Control: no-store`를 사용한다.
+호출자 요청에서 회원 ID를 받는 공개 경로를 가정하지 않는다. DB 읽기는 짧은 읽기 전용 트랜잭션에서 닫고 그 밖에서 원격 호출을 한다. 조회의 부수 효과로 PG 호출이나 환불 실행을 일으키지 않는다.
+[서비스 간 인증](security-guide.md#9-서비스-간-인증-internal-api-1단계) · [Facade 트랜잭션 경계](architecture-guide.md#facade)
+
+## 결과의 완결성과 조회 실패
+
+| 관측 결과 | 후속 소비자가 보존할 의미 |
+|-----------|------------------------|
+| 조회를 끝냈고 대상 상태가 없음 | 그 원천과 관측 범위에서 0건이다. 다른 원천 결과는 독립적으로 기록한다. |
+| 조회를 끝냈고 진행·미확정 상태가 있음 | 저장된 상태별 수를 전달한다. 예를 들어 Payment `PENDING` 1건은 성공적으로 관측한 결과다. |
+| 아직 연결하지 않은 원천 | 미조회로 남긴다. Order만 읽었으면 Payment의 수는 비워 둔다. |
+| 시간 초과·연결 실패·서킷 오픈·일시 5xx | 해당 원천은 일시 조회 불가다. 호출자가 받은 완결된 다른 원천의 사실은 유지한다. 누락한 집계는 0으로 채우지 않는다. |
+| 오류 봉투·필드 누락·집계 불완전, 내부 401·403 | 해당 원천은 조회 불가이며 수치를 만들지 않는다. 인증·권한 오류와 계약 불일치는 일시적인 전송 실패와 구별해 운영에서 진단한다. |
+
+Auth에서 Order의 묶음 응답을 받지 못하면, 그 하위의 Payment 조회 실행 여부도 판단할 수 없다.
+서로 다른 원천이 같은 요청에서 일치하지 않을 수 있다. 예를 들어 Payment에 확정된 환불이 있어도 Order의 기록 반영은 지연될 수 있다.
+반대로 금전 원장에서 아직 확정되지 않은 행이 있어도 Order에는 별도의 복구 상태가 표시될 수 있다.
+정책 후속 단계에서 재관측과 동시 상태 변경 위험을 다룬다. 이 단계의 소비자는 집계나 부재를 탈퇴 허가·거절로 변환하지 않는다.
+
+## 후속 합성 검증
+
+- 다른 회원의 주문과 클레임을 섞은 상태에서 대상 회원만 집계하고, 주문 한 건에 부분 클레임이 여럿 있어도 주문 수는 한 건으로 센다.
+- `PENDING_PAYMENT`·`DELIVERED`·`EXPIRED`의 저장 상태를 각각 볼 수 있게 한다. Order 클레임 연결이 없는 Payment 자동 취소 원장 행, 부분 환불,
+  PG 밖 환불, `REFUND_UNCONFIRMED`·`PAYMENT_016` 및 기록 지연도 포함한다.
+- 완전한 빈 결과, 관측된 원장 `PENDING`, 아직 연결되지 않은 원천, 호출 시간 초과·5xx·401/403·잘못된 응답을 각각 대조한다.
+  Auth에서 활성 고객이 아님을 확인했으면 원격 호출을 생략한다. 승인된 서비스와 사용자 토큰·다른 서비스 토큰의 권한을 대조한다.
+  각 조회 후 주문·클레임·결제 및 환불 기록의 쓰기가 없었는지 확인한다.
+
+[design]: https://github.com/8llow8llowMe/commerce-foundry/issues/884#issuecomment-7304517861
+[state]: https://github.com/8llow8llowMe/commerce-foundry/pull/983
+[admin]: https://github.com/8llow8llowMe/commerce-foundry/pull/990
+[auth-test]: https://github.com/8llow8llowMe/commerce-foundry/pull/1343
+[member]: ../service/auth-service/src/main/java/com/commercefoundry/domainlayer/member/domain/model/Member.java
+[orders]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/out/persistence/repository/OrderRepository.java
+[order-status]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/domain/model/OrderStatus.java
+[claim-row]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/out/persistence/entity/ClaimEntity.java
+[claim]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/domain/model/Claim.java
+[payment-row]: ../service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/adapter/out/persistence/entity/PaymentEntity.java
+[refund-row]: ../service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/adapter/out/persistence/entity/PaymentCancelEntity.java
+[refund-status]: ../service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/domain/model/PaymentCancel.java
+[shipment]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/in/internal/controller/OrderSupportShipmentStatusInternalController.java
+[order-payment]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/in/internal/controller/OrderPaymentSummaryInternalController.java
+[refund-recording]: ../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/in/internal/controller/ClaimRefundRecordingObservationInternalController.java
+[payment-api]: ../service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/adapter/in/internal/controller/PaymentInternalController.java
+[reconciliation]: ../service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/adapter/in/internal/controller/ManualRefundReconciliationInternalController.java
+[reconciliation-source]: ../service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/adapter/out/persistence/ManualRefundCandidateQueryAdapter.java
