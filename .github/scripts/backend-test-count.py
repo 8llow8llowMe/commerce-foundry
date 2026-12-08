@@ -9,6 +9,7 @@
 - --modules 를 주면 그 모듈만 센다. CI 는 모듈 그룹별 병렬 job(backend-ci-matrix.py)이라 job 마다 자기 그룹만 본다.
   없는 모듈 이름이면 실패시킨다 — 그룹 표 오타로 검사가 빈 채 통과하지 않게. 주지 않으면 전체 모듈이다(로컬 사용법).
   그룹 job 은 settings.gradle 에 include 를 잊은 모듈을 볼 수 없다 — 그건 plan 의 backend-ci-matrix.py 가 디렉터리와 대조해 잡는다.
+- 한 모듈과 `--required-test-task 이름` 을 넘기면 추가 태스크도 별도로 세고 0건이면 실패시킨다.
 - GITHUB_STEP_SUMMARY 가 있으면 요약 표를 거기에 쓴다(--group 이 제목에 붙는다). 로컬에서도 그대로 돌려 볼 수 있다.
 """
 import argparse
@@ -21,9 +22,9 @@ from pathlib import Path
 LIBRARY_GROUP = 'core'
 
 
-def count_tests(backend: Path, modules):
+def count_tests(backend: Path, modules, task='test'):
     counts, totals = {}, {'failures': 0, 'errors': 0, 'skipped': 0}
-    for path in backend.glob('**/build/test-results/test/*.xml'):
+    for path in backend.glob('**/build/test-results/%s/*.xml' % task):
         module = path.relative_to(backend).as_posix().split('/build/test-results')[0]
         if modules is not None and module not in modules:
             continue
@@ -52,9 +53,12 @@ def main():
     parser.add_argument('backend', nargs='?', default='.')
     parser.add_argument('--modules', help='공백으로 구분한 모듈 경로 (backend 기준, 예: service/auth-service)')
     parser.add_argument('--group', help='요약 제목에 붙일 CI 그룹 이름')
+    parser.add_argument('--required-test-task', help='한 모듈에서 test 와 별도로 실행 건수를 확인할 태스크')
     args = parser.parse_args()
     backend = Path(args.backend).resolve()
     modules = set(args.modules.split()) if args.modules is not None else None
+    if args.required_test_task and (modules is None or len(modules) != 1):
+        parser.error('--required-test-task 에는 --modules 로 모듈 하나를 지정해야 한다.')
     if modules is not None:
         unknown = sorted(module for module in modules if not (backend / module / 'build.gradle').is_file())
         if unknown or not modules:
@@ -66,10 +70,20 @@ def main():
     empty = sorted(module for module in required if counts.get(module, 0) == 0)
     total = sum(counts.values())
 
-    lines = ['| 모듈 | 실행 건수 (건너뜀 제외) |', '|------|----------:|']
+    lines = ['| 모듈 또는 태스크 | 실행 건수 (건너뜀 제외) |', '|------|----------:|']
     for module in sorted(set(counts) | required):
         mark = ' <- 0건' if module in empty else ''
         lines.append('| `%s` | %d%s |' % (module, counts.get(module, 0), mark))
+    missing_required_task = False
+    if args.required_test_task:
+        task_counts, task_totals = count_tests(backend, modules, args.required_test_task)
+        executed = sum(task_counts.values())
+        missing_required_task = executed == 0
+        mark = ' <- 0건' if missing_required_task else ''
+        lines.append('| `%s` | %d%s |' % (args.required_test_task, executed, mark))
+        total += executed
+        for key in totals:
+            totals[key] += task_totals[key]
     lines.append('| **합계** | **%d** |' % total)
     lines.append('')
     lines.append('실패 %d · 오류 %d · 건너뜀 %d' % (totals['failures'], totals['errors'], totals['skipped']))
@@ -91,6 +105,9 @@ def main():
         return 1
     if empty:
         print('테스트가 있어야 하는데 0건인 모듈: %s — 캐시로 건너뛰었거나 테스트가 빠졌다.' % ', '.join(empty), file=sys.stderr)
+        return 1
+    if missing_required_task:
+        print('테스트가 있어야 하는데 0건인 태스크: %s' % args.required_test_task, file=sys.stderr)
         return 1
     return 0
 

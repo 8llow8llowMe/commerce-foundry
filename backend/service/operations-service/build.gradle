@@ -65,16 +65,37 @@ dependencies {
 // 테스트 JVM 힙 (#870). 로컬은 작게 둔다 — 같은 PC 에서 여러 세션이 빌드하면 가상 메모리(commit)가 바닥나 테스트 JVM 이 뜨지 못한다(#212 작업 중 실제로 났다).
 // CI 는 Testcontainers(PostgreSQL) 통합 시험까지 돌아, 빈 구성이 서로 다른 컨텍스트 시험 65개(그중 @DirtiesContext 없는 43개가 캐시에 남는다)가
 // 기본 캐시 상한(32)까지 쌓여 768m 중 745m 를 쓰고 컨텍스트 로딩 중 OOM 이 났다(#846 · #849). order-service(#731)와 같이 CI 만 1536m 로 올린다 —
-// rest 그룹 러너(ubuntu-latest 4 vCPU · 16GB)에서 Gradle 데몬 2g + 병렬 테스트 JVM(이 1.5g · support 768m · 나머지 기본 512m)을 더해도 한도 안이다.
+// develop 의 rest 그룹 러너(ubuntu-latest 4 vCPU · 16GB)에서 Gradle 데몬 2g + 병렬 테스트 JVM(이 1.5g · support 768m · 나머지 기본 512m)을 더해도 한도 안이다.
 //
 // 결제 이상 포화 실험(PaymentAnomalySaturationPostgresTest)은 "768m 시험 JVM 에서 85,000건이 전송 큐를 채운 채로도 커밋이 살아남는다"를
 // 재는 실험이라 힙을 올리면 실험 자체가 바뀐다(시험이 MaxHeapSize=768m 을 단언한다). 그래서 이 한 클래스만 768m 고정 전용 태스크로 떼어
 // check 에 묶는다. 다른 컨텍스트 캐시와 같은 JVM 을 쓰지 않으므로 실험 조건도 실행 순서와 무관하게 같아진다.
 def saturationProbe = 'com.commercefoundry.domainlayer.notification.application.service.PaymentAnomalySaturationPostgresTest'
 
+// PR CI 의 두 job 이 같은 패키지 패턴으로 일반 test 를 나눈다 (#1371). 로컬과 develop push 에서는 전체를 실행한다.
+def operationsCiTestPartition = providers.environmentVariable('OPERATIONS_CI_TEST_PARTITION').getOrElse('')
+def notificationAndAiUsageTests = [
+    'com.commercefoundry.domainlayer.notification.*',
+    'com.commercefoundry.domainlayer.aiusage.*',
+]
+
 tasks.named('test') {
     maxHeapSize = System.getenv('CI') == 'true' ? '1536m' : '768m'
-    filter { excludeTestsMatching saturationProbe }
+    filter {
+        excludeTestsMatching saturationProbe
+        switch (operationsCiTestPartition) {
+            case 'notification-aiusage':
+                notificationAndAiUsageTests.each { includeTestsMatching it }
+                break
+            case 'remaining':
+                notificationAndAiUsageTests.each { excludeTestsMatching it }
+                break
+            case '':
+                break
+            default:
+                throw new GradleException("알 수 없는 OPERATIONS_CI_TEST_PARTITION: ${operationsCiTestPartition}")
+        }
+    }
     // 캐시에 남는 컨텍스트 수의 상한 — 넘치면 가장 오래 쓰지 않은 것부터 닫는다(LRU). 로컬 768m 에서도 쌓이는 양이 정해진다.
     // 시험끼리 컨텍스트 상태를 기대지 않으므로(공유 상태는 @DirtiesContext · 시험마다 정리) 닫히면 다음 시험이 다시 띄울 뿐이다.
     systemProperty 'spring.test.context.cache.maxSize', '16'
