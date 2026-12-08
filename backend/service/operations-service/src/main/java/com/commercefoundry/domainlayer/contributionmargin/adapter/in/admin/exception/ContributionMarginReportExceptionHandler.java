@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.exce
 import static com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode.INVALID_REQUEST;
 import static com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode.PARAMETER_REQUIRED;
 import static com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode.PARAMETER_TYPE_INVALID;
+import static com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode.READ_UNAVAILABLE;
 import static com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode.REGISTER_CONFLICT;
 import static com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode.REGISTER_UNAVAILABLE;
 
@@ -12,7 +13,9 @@ import com.commercefoundry.domainlayer.contributionmargin.application.exception.
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
 import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.MissingRequestHeaderException;
@@ -36,8 +39,8 @@ public class ContributionMarginReportExceptionHandler {
     }
 
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
-    public ResponseEntity<Response<Void>> handleRegistrationStorageFailure() {
-        return failure(REGISTER_UNAVAILABLE);
+    public ResponseEntity<Response<Void>> handleStorageFailure(HttpServletRequest request) {
+        return failure(HttpMethod.POST.matches(request.getMethod()) ? REGISTER_UNAVAILABLE : READ_UNAVAILABLE);
     }
 
     @ExceptionHandler(HandlerMethodValidationException.class)

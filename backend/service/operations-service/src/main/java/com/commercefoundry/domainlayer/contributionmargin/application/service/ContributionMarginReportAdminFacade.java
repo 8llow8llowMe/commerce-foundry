@@ -1,21 +1,27 @@
 package com.commercefoundry.domainlayer.contributionmargin.application.service;
 
 import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.dto.response.ContributionMarginReportAcceptedResponse;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.dto.response.ContributionMarginReportDetailResponse;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.presenter.ContributionMarginReportAdminPresenter;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.presenter.ContributionMarginReportDetailPresenter;
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode;
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.in.ContributionMarginReportAdminUseCase;
+import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportReadProcessor;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportRequestProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Instant;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
@@ -25,6 +31,18 @@ public class ContributionMarginReportAdminFacade implements ContributionMarginRe
     private final JobRegistrationProcessor registration;
     private final JobHandlerProcessor handlers;
     private final ContributionMarginReportAdminPresenter presenter;
+    private final JobContextReadProcessor jobReads;
+    private final ContributionMarginReportReadProcessor reportReads;
+    private final ContributionMarginReportDetailPresenter details;
+
+    @Override
+    @Transactional(readOnly = true)
+    public ContributionMarginReportDetailResponse get(long reportId) {
+        Job job = jobReads.findById(reportId)
+            .filter(candidate -> ContributionMarginReportRequestProcessor.TYPE.equals(candidate.type()) && candidate.status() == JobStatus.SUCCEEDED)
+            .orElseThrow(() -> new ContributionMarginReportException(ContributionMarginReportErrorCode.REPORT_NOT_FOUND));
+        return details.toResponse(reportReads.read(job.id(), job.finishedAt(), job.payloadJson(), job.resultJson()));
+    }
 
     @Override
     public ContributionMarginReportAcceptedResponse register(long memberId, String requestKey, Instant from, Instant to, CurrencyCode currency) {

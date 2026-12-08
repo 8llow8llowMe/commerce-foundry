@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.cont
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.dto.response.ContributionMarginReportAcceptedResponse;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.dto.response.ContributionMarginReportDetailResponse;
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportValidationMessage;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.in.ContributionMarginReportAdminUseCase;
 import com.commercefoundry.security.audit.AdminAudited;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import java.net.URI;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
@@ -21,13 +23,15 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 공헌이익 리포트", description = "결제 승인 기간의 공헌이익 리포트 생성 요청")
+@Tag(name = "[어드민] 공헌이익 리포트", description = "결제 승인 기간의 공헌이익 리포트 생성 요청과 상세 조회")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -35,6 +39,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class ContributionMarginReportAdminController {
 
     private final ContributionMarginReportAdminUseCase useCase;
+
+    @Operation(summary = "공헌이익 리포트 상세 조회",
+        description = "확정 성공 결과의 통화별 비용 근거와 상위 상품을 반환합니다. 미완성·잠정 상품은 확정 공헌이익 순위에서 제외합니다.")
+    @PreAuthorize(AdminAuthority.REPORT_READ + " and " + AdminAuthority.COST_READ)
+    @GetMapping("/{reportId}")
+    public ResponseEntity<Response<ContributionMarginReportDetailResponse>> get(
+        @Parameter(description = "생성 요청이 반환한 작업 식별자", example = "9250000000000001")
+        @PathVariable @Positive(message = ContributionMarginReportValidationMessage.REPORT_ID) long reportId
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.get(reportId)));
+    }
 
     @Operation(
         summary = "공헌이익 리포트 생성 요청",
