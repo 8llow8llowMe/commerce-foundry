@@ -1,7 +1,7 @@
 'use client';
 
 import { Button, FieldError, TextField } from '@cf/ui';
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { onboardingTasks } from '@/lib/onboarding/tasks-store';
 import {
   domesticForm,
@@ -21,7 +21,7 @@ import { CurrencyField, errorsOf, MoneyField, PolicyEditorFrame, Section } from 
  * 저장하면 시작 체크리스트(#358)의 업무 상태를 서버에서 다시 읽게 한다.
  * 폼 아래에 변경 이력(#319)을 둔다 — 저장 뒤 서버 값이 바뀌었을 수 있으면(`revision`) 첫 페이지부터 다시 읽는다.
  */
-export function DomesticPolicyEditor() {
+export function DomesticPolicyEditor({ help }: { help: ReactNode }) {
   const editor = usePolicyEditor({
     path: DOMESTIC_POLICY_PATH,
     toForm: domesticForm,
@@ -39,6 +39,7 @@ export function DomesticPolicyEditor() {
       title="국내 배송비 정책"
       missingPolicyMessage="정책을 저장하기 전에는 고객이 국내 배송지로 주문할 수 없습니다."
       editor={editor}
+      help={help}
       after={<DomesticPolicyHistory key={editor.revision} />}
     >
       {(form) => {
