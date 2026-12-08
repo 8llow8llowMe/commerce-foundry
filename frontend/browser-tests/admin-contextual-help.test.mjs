@@ -1,6 +1,7 @@
 // frontend/에서 빌드한 어드민을 GATEWAY_URL=http://127.0.0.1:1로 실행한다.
 // ADMIN_HELP_TEST_ORIGIN=http://127.0.0.1:3211 node --test browser-tests/admin-contextual-help.test.mjs
 // NODE_PATH에서 playwright-core를 읽고 CHROMIUM_PATH의 로컬 브라우저를 사용한다.
+// 플래그 ON 시험은 서버와 테스트에 모두 ADMIN_LEGAL_DRAFT_GENERATION_ENABLED=true를 설정한다.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
@@ -164,6 +165,72 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411)', { timeou
     await byHeading(panel(page), '상담 인박스').waitFor();
     assert.deepEqual(patches, []);
     assert.deepEqual(blocked, []);
+  });
+
+  const catalogLinks = (scope) =>
+    scope
+      .getByRole('link')
+      .evaluateAll((links) =>
+        links.map((link) => ({ label: link.textContent.trim(), href: link.getAttribute('href') })),
+      );
+
+  for (const role of ['OWNER', 'MANAGER', 'STAFF']) {
+    await t.test(`${role}의 도움말 카탈로그가 실제 메뉴와 일치한다`, async (subtest) => {
+      const { page, patches, blocked } = await syntheticOperator(subtest, role, 'COMPLETED');
+      await page.goto(new URL('/practice', origin).href);
+      const menu = page.getByRole('navigation', { name: '어드민 메뉴' });
+      const menuLinks = await catalogLinks(menu);
+      const menuPaths = menuLinks.map(({ href }) => href);
+      assert.ok(menuPaths.includes('/orders'));
+      assert.equal(menuPaths.includes('/analytics'), role === 'OWNER');
+      assert.equal(menuPaths.includes('/reports/sales'), role !== 'STAFF');
+      assert.equal(menuPaths.includes('/store/legal-documents'), role === 'OWNER');
+
+      await openByKeyboard(page);
+      const input = await search(page, '');
+      const expected = [...menuLinks];
+      if (role === 'OWNER' && process.env.ADMIN_LEGAL_DRAFT_GENERATION_ENABLED === 'true') {
+        expected.push({ label: '약관 AI 초안 생성', href: '/store/legal-documents' });
+      }
+      assert.deepEqual(await catalogLinks(panel(page)), expected);
+
+      await input.fill('약관');
+      const expectedLegal = expected.filter(({ href }) => href === '/store/legal-documents');
+      assert.deepEqual(await catalogLinks(panel(page)), expectedLegal);
+      assert.deepEqual(patches, []);
+      assert.deepEqual(blocked, []);
+    });
+  }
+
+  await t.test('같은 리포트 상세 주소에서 역할에 맞춰 현재 화면 도움말을 연다', async (subtest) => {
+    const detail = new URL('/reports/sales/42', origin).href;
+    for (const role of ['MANAGER', 'STAFF']) {
+      const { page, patches, blocked } = await syntheticOperator(subtest, role, 'COMPLETED');
+      await page.goto(detail);
+      await openByKeyboard(page);
+      assert.equal(page.url(), detail);
+      if (role === 'MANAGER') {
+        await byHeading(panel(page), '매출 리포트 상세').waitFor();
+        await search(page, '매출 리포트');
+        assert.deepEqual(await catalogLinks(panel(page)), [
+          { label: '매출 리포트', href: '/reports/sales' },
+        ]);
+        await byLink(panel(page), '매출 리포트').click();
+        await page.waitForURL('**/reports/sales');
+        await panel(page).waitFor({ state: 'hidden' });
+        await openByKeyboard(page);
+        await byHeading(panel(page), '매출 리포트').waitFor();
+      } else {
+        await page.getByRole('main').getByText('이 기능을 사용할 권한이 없습니다.').waitFor();
+        await byHeading(panel(page), '현재 화면 도움말').waitFor();
+        await panel(page).getByText('이 화면에서 제공하는 도움말이 없습니다.').waitFor();
+        await search(page, '매출 리포트');
+        await panel(page).getByText('찾은 가이드가 없습니다.').waitFor();
+        assert.deepEqual(await catalogLinks(panel(page)), []);
+      }
+      assert.deepEqual(patches, []);
+      assert.deepEqual(blocked, []);
+    }
   });
 
   await t.test(
