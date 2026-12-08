@@ -19,6 +19,7 @@ const { chromium } = require('playwright-core');
 const nextBin = require.resolve('next/dist/bin/next');
 const adminDir = resolve(import.meta.dirname, '../../..');
 const reportTimeout = 15_000;
+const countryTitle = '국가별 유입';
 
 function deadline(promise, message, timeout = reportTimeout) {
   return Promise.race([
@@ -148,6 +149,12 @@ async function expectLatest(page, origin, period) {
   await expectRows(page, '페이지별 방문 분석', [['메인', '345', '34', '24초']]);
   await expectRows(page, '유입 경로 집계', [['search.example.kr', '34']]);
   await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '29']]);
+  await expectRows(page, '국가별 유입 집계', [
+    ['KR', '13'],
+    ['AU', '5'],
+    ['미분류', '12'],
+  ]);
+  assert.deepEqual(await section(page, countryTitle).locator('dd').allTextContents(), ['30']);
 }
 
 test(
@@ -167,7 +174,8 @@ test(
     let browser;
     t.after(async () => {
       gateway.releaseHeld();
-      gateway.releaseRetry();
+      gateway.releaseRetry('referrers');
+      gateway.releaseRetry('countries');
       try {
         await browser?.close();
       } finally {
@@ -231,6 +239,15 @@ test(
       assert.equal(initialSummary?.status(), 200);
       assert.equal((await initialSummary.request().allHeaders()).authorization, undefined);
       assert.doesNotMatch(await page.evaluate(() => document.cookie), /cf_admin_at/);
+      const countries = section(page, countryTitle);
+      await countries
+        .getByRole('status')
+        .getByText('국가별 유입 집계를 사용할 수 없습니다.', { exact: true })
+        .waitFor();
+      assert.equal(await countries.locator('table, dd, button').count(), 0);
+      const missingCountries = await readsFor('countries', initial).at(-1)?.request.response();
+      assert.equal(missingCountries?.status(), 404);
+      assert.equal((await missingCountries.json()).dataHeader.resultCode, 'COMMON_001');
 
       // The quick preset is based on the current document's server-supplied KST day.
       const serverToday = await page.getByLabel('종료일', { exact: true }).getAttribute('max');
@@ -241,8 +258,8 @@ test(
       await quick.click();
       await expectPeriod(page, origin, held);
       assert.equal(await quick.getAttribute('aria-pressed'), 'true');
-      await deadline(gateway.heldArrived, 'All three older breakdown reads must reach the gateway');
-      for (const name of ['방문 요약과 체류 시간', '유입 경로', 'UTM 유입']) {
+      await deadline(gateway.heldArrived, 'All older breakdown reads must reach the gateway');
+      for (const name of ['방문 요약과 체류 시간', '유입 경로', 'UTM 유입', countryTitle]) {
         const region = section(page, name);
         await region.getByRole('status').getByText('불러오는 중…', { exact: true }).waitFor();
         assert.equal(await region.getByRole('term').count(), 0);
@@ -290,51 +307,63 @@ test(
         () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
       );
       await expectLatest(page, origin, latest);
-      assert.doesNotMatch(
-        await page.getByRole('main').innerText(),
-        /812|52초|summer-sale|국가|country|geoip/i,
-      );
+      assert.doesNotMatch(await page.getByRole('main').innerText(), /812|52초|summer-sale|\bJP\b/);
       t.diagnostic(
         `Older gateway reads settled with ${upstream.join(', ')}. Chromium aborted ${aborted} of ${oldBrowserReads.length}.`,
       );
 
       await selectCustom(page, retry);
       await expectPeriod(page, origin, retry);
-      const referrers = section(page, '유입 경로');
-      await referrers
-        .getByRole('alert')
-        .getByText('불러오지 못했습니다. 잠시 후 다시 시도해 주세요.')
-        .waitFor();
+      const retryCases = [
+        ['referrers', '유입 경로', '유입 경로 집계', [['search.example.kr', '56']]],
+        ['countries', countryTitle, '국가별 유입 집계', [['US', '42']]],
+      ];
+      for (const [endpoint, title] of retryCases) {
+        await section(page, title)
+          .getByRole('alert')
+          .getByText('불러오지 못했습니다. 잠시 후 다시 시도해 주세요.')
+          .waitFor();
+        const failed = await readsFor(endpoint, retry).at(-1)?.request.response();
+        assert.equal(failed?.status(), 503);
+        if (endpoint === 'countries') {
+          assert.equal((await failed.json()).dataHeader.resultCode, 'VISIT_ANALYTICS_004');
+          assert.equal(await countries.locator('table, dd').count(), 0);
+        }
+      }
       await expectMetrics(page, ['567', '56', '16초']);
       await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
       await page.getByText('이 기간에 집계된 상품 조회가 없습니다.', { exact: true }).waitFor();
-      const failed = await readsFor('referrers', retry).at(-1)?.request.response();
-      assert.equal(failed?.status(), 503);
-      const beforeRetry = { gateway: gateway.reads.length, browser: browserReads.size };
-      await referrers.getByRole('button', { name: '유입 경로 다시 불러오기' }).click();
-      await deadline(gateway.retryArrived, 'The referrer retry must reach the gateway');
-      await referrers.getByRole('status').getByText('불러오는 중…', { exact: true }).waitFor();
-      await expectPeriod(page, origin, retry);
-      await expectMetrics(page, ['567', '56', '16초']);
-      await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
-      gateway.releaseRetry();
+
+      for (const [endpoint, title, caption, rows] of retryCases) {
+        const region = section(page, title);
+        const beforeRetry = { gateway: gateway.reads.length, browser: browserReads.size };
+        await region.getByRole('button', { name: title + ' 다시 불러오기' }).click();
+        await deadline(gateway.retryArrived(endpoint), endpoint + ' retry must reach the gateway');
+        await region.getByRole('status').getByText('불러오는 중…', { exact: true }).waitFor();
+        await expectPeriod(page, origin, retry);
+        await expectMetrics(page, ['567', '56', '16초']);
+        await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
+        gateway.releaseRetry(endpoint);
+        await expectRows(page, caption, rows);
+        await expectPeriod(page, origin, retry);
+        await expectMetrics(page, ['567', '56', '16초']);
+        await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
+        const retryPath = periodPath(VISIT_API + '/' + endpoint, retry);
+        assert.deepEqual(
+          gateway.reads.slice(beforeRetry.gateway).map((read) => [read.path, read.sent]),
+          [[retryPath, 200]],
+        );
+        assert.deepEqual(
+          [...browserReads.values()].slice(beforeRetry.browser).map((read) => read.path),
+          [retryPath],
+        );
+        assert.deepEqual(
+          gateway.reads.filter((read) => read.path === retryPath).map((read) => read.sent),
+          [503, 200],
+        );
+      }
+      assert.deepEqual(await countries.locator('dd').allTextContents(), ['42']);
       await expectRows(page, '유입 경로 집계', [['search.example.kr', '56']]);
-      await expectPeriod(page, origin, retry);
-      await expectMetrics(page, ['567', '56', '16초']);
-      await expectRows(page, 'UTM 유입 집계', [['newsletter', 'email', 'winter-sale', '39']]);
-      const retryPath = periodPath(VISIT_API + '/referrers', retry);
-      assert.deepEqual(
-        gateway.reads.slice(beforeRetry.gateway).map((read) => [read.path, read.sent]),
-        [[retryPath, 200]],
-      );
-      assert.deepEqual(
-        [...browserReads.values()].slice(beforeRetry.browser).map((read) => read.path),
-        [retryPath],
-      );
-      assert.deepEqual(
-        gateway.reads.filter((read) => read.path === retryPath).map((read) => read.sent),
-        [503, 200],
-      );
 
       await selectCustom(page, empty);
       await expectPeriod(page, origin, empty);
@@ -343,11 +372,14 @@ test(
         ['방문 요약과 체류 시간', '이 기간에 집계된 페이지 조회가 없습니다.'],
         ['유입 경로', '이 기간에 집계된 유입 경로가 없습니다.'],
         ['UTM 유입', '이 기간에 집계된 UTM 유입이 없습니다.'],
+        [countryTitle, '이 기간에 집계된 국가별 유입이 없습니다.'],
       ]) {
         const region = section(page, name);
         await region.getByRole('status').getByText(message, { exact: true }).waitFor();
         assert.equal(await region.getByRole('table').count(), 0);
       }
+
+      assert.equal(await countries.locator('dd, button').count(), 0);
 
       await selectCustom(page, denied);
       const deniedUrl = origin + periodPath('/analytics', denied);
@@ -364,6 +396,7 @@ test(
       assert.equal(await section(page, '방문 요약과 체류 시간').count(), 0);
       assert.equal(await section(page, '유입 경로').count(), 0);
       assert.equal(await section(page, 'UTM 유입').count(), 0);
+      assert.equal(await countries.count(), 0);
 
       const allowedAnalytics = new Set(
         [initial, held, latest, retry, empty, denied].flatMap((period) =>

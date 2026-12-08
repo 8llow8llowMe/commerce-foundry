@@ -43,11 +43,15 @@ export type UtmRow = {
   visits: number;
 };
 
+type CountryRow = { countryCode: string | null; visits: number };
+export type CountryBreakdown = { totalVisits: number; rows: CountryRow[] };
+
 export type BreakdownLoad<T> =
   | { kind: 'ok'; data: T }
   | { kind: 'denied'; denied: AccessDenied }
   | { kind: 'invalidPeriod' }
   | { kind: 'rateLimited'; retryAfterSec: number }
+  | { kind: 'unavailable' }
   | { kind: 'failed' };
 
 const MASKED = '가려진 값';
@@ -123,8 +127,36 @@ function normalizeRows<T>(
   return rows;
 }
 
+function normalizeCountries(value: unknown): CountryBreakdown | null {
+  if (!record(value)) return null;
+  const { totalVisits, rows: rawRows } = value;
+  if (!count(totalVisits) || !Array.isArray(rawRows)) return null;
+
+  const codes = new Set<string | null>();
+  const rows: CountryRow[] = [];
+  let remainingVisits = totalVisits;
+  for (const item of rawRows as unknown[]) {
+    if (!record(item)) return null;
+    const { countryCode, visits } = item;
+    if (
+      countryCode !== null &&
+      (typeof countryCode !== 'string' ||
+        countryCode.length !== 2 ||
+        !/^[A-Z]{2}$/.test(countryCode))
+    )
+      return null;
+    if (!count(visits) || visits === 0 || visits > remainingVisits || codes.has(countryCode))
+      return null;
+
+    codes.add(countryCode);
+    remainingVisits -= visits;
+    rows.push({ countryCode, visits });
+  }
+  return remainingVisits === 0 ? { totalVisits, rows } : null;
+}
+
 async function load<T>(
-  endpoint: 'summary' | 'referrers' | 'utm',
+  endpoint: 'summary' | 'referrers' | 'utm' | 'countries',
   period: Period,
   normalize: (value: unknown) => T | null,
   signal: AbortSignal,
@@ -143,8 +175,18 @@ async function load<T>(
     if (signal.aborted) throw cause;
     const denied = accessDeniedOf(cause);
     if (denied) return { kind: 'denied', denied };
-    if (cause instanceof ApiError && cause.code === INVALID_PERIOD_CODE) {
-      return { kind: 'invalidPeriod' };
+    if (cause instanceof ApiError) {
+      if (endpoint === 'countries' && cause.status === 404) {
+        return cause.kind === 'notFound' && cause.code === 'COMMON_001'
+          ? { kind: 'unavailable' }
+          : { kind: 'failed' };
+      }
+      if (
+        cause.code === INVALID_PERIOD_CODE &&
+        (endpoint !== 'countries' || cause.status === 400)
+      ) {
+        return { kind: 'invalidPeriod' };
+      }
     }
     const retryAfterSec = loginCooldownSec(cause);
     return retryAfterSec > 0 ? { kind: 'rateLimited', retryAfterSec } : { kind: 'failed' };
@@ -187,4 +229,11 @@ export function loadUtm(period: Period, signal: AbortSignal): Promise<BreakdownL
       })),
     signal,
   );
+}
+
+export function loadCountries(
+  period: Period,
+  signal: AbortSignal,
+): Promise<BreakdownLoad<CountryBreakdown>> {
+  return load('countries', period, normalizeCountries, signal);
 }

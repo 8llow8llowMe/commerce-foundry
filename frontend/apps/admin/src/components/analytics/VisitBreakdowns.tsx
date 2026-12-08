@@ -4,11 +4,13 @@ import { Button, TextField } from '@cf/ui';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
+  loadCountries,
   loadReferrers,
   loadUtm,
   loadVisitSummary,
   PAGE_LABELS,
   type BreakdownLoad,
+  type CountryBreakdown,
   type ReferrerRow,
   type UtmRow,
   type VisitSummary,
@@ -77,6 +79,7 @@ export function VisitBreakdowns({
   const summary = useBreakdown(period, loadVisitSummary, onDenied);
   const referrers = useBreakdown(period, loadReferrers, onDenied);
   const utm = useBreakdown(period, loadUtm, onDenied);
+  const countries = useBreakdown(period, loadCountries, onDenied);
 
   return (
     <div className="flex flex-col gap-6">
@@ -111,6 +114,13 @@ export function VisitBreakdowns({
           </TrafficFilter>
         )}
       </BreakdownSection>
+      <BreakdownSection
+        title="국가별 유입"
+        unavailableMessage="국가별 유입 집계를 사용할 수 없습니다."
+        {...countries}
+      >
+        {(data) => <Countries data={data} />}
+      </BreakdownSection>
     </div>
   );
 }
@@ -118,6 +128,7 @@ export function VisitBreakdowns({
 function BreakdownSection<T>({
   title,
   note,
+  unavailableMessage,
   result,
   retry,
   retryLocked,
@@ -125,6 +136,7 @@ function BreakdownSection<T>({
 }: {
   title: string;
   note?: string;
+  unavailableMessage?: string;
   result: BreakdownLoad<T> | null;
   retry: () => void;
   retryLocked: boolean;
@@ -147,6 +159,11 @@ function BreakdownSection<T>({
           </p>
         )}
         {result?.kind === 'ok' && children(result.data)}
+        {result?.kind === 'unavailable' && (
+          <p role="status" className="text-sm text-muted-fg">
+            {unavailableMessage}
+          </p>
+        )}
         {result?.kind === 'invalidPeriod' && (
           <p role="alert" className="text-sm text-danger">
             {PERIOD_REJECTED_TEXT}
@@ -298,6 +315,34 @@ function Utm({ rows }: { rows: UtmRow[] }) {
         </tr>
       ))}
     </BreakdownTable>
+  );
+}
+
+function Countries({ data }: { data: CountryBreakdown }) {
+  return (
+    <>
+      {data.rows.length > 0 && (
+        <dl className="mb-4">
+          <dt className="text-sm text-muted-fg">국가별 유입 합계</dt>
+          <dd className="font-semibold tabular-nums">{formatCount(data.totalVisits)}</dd>
+        </dl>
+      )}
+      <BreakdownTable
+        caption="국가별 유입 집계"
+        headings={['국가 코드', '유입 수']}
+        numericFrom={1}
+        empty="이 기간에 집계된 국가별 유입이 없습니다."
+      >
+        {data.rows.map((row) => (
+          <tr key={row.countryCode ?? 'unclassified'} className="border-b border-border">
+            <th scope="row" className={`${labelCell} text-left font-medium`}>
+              {row.countryCode ?? '미분류'}
+            </th>
+            <td className={numberCell}>{formatCount(row.visits)}</td>
+          </tr>
+        ))}
+      </BreakdownTable>
+    </>
   );
 }
 
