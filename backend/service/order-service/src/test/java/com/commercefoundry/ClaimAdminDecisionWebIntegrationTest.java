@@ -122,7 +122,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         }).when(paymentCancelPort).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
     }
 
-    private Order paidOrder() {
+    Order paidOrder() {
         Order order = Order.place(ids.generateId(), TestTokens.MEMBER_ID, domesticQuote(quoteLine(101, 10_000, 2)), ids::generateId, address("KR"),
             ids.generateId(), Instant.now().plusSeconds(600));
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
@@ -144,7 +144,7 @@ class ClaimAdminDecisionWebIntegrationTest {
             MemberRole.CUSTOMER)).contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"ORDER_MISTAKE\"}").exchange()).hasStatus(200);
     }
 
-    private Map<String, Object> claim(long orderId) {
+    Map<String, Object> claim(long orderId) {
         return jdbc.queryForMap("select id, status, failure_code, decision_reason, decided_by_member_id, decision_failure_code, version from orders.claim "
             + "where order_id = ? and type = 'CANCELLATION'", orderId);
     }
@@ -153,11 +153,11 @@ class ClaimAdminDecisionWebIntegrationTest {
         return ((Number) claim(orderId).get("id")).longValue();
     }
 
-    private long version(long orderId) {
+    long version(long orderId) {
         return ((Number) claim(orderId).get("version")).longValue();
     }
 
-    private String orderStatus(long orderId) {
+    String orderStatus(long orderId) {
         return jdbc.queryForObject("select status from orders.orders where id = ?", String.class, orderId);
     }
 
@@ -180,7 +180,7 @@ class ClaimAdminDecisionWebIntegrationTest {
             .content("{\"expectedVersion\":" + expectedVersion + ",\"reason\":\"" + REASON + "\",\"channel\":\"" + channel.name() + "\"}").exchange();
     }
 
-    private void neverRecordsExternalRefund() {
+    void neverRecordsExternalRefund() {
         verify(paymentCancelPort, never()).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
     }
 
@@ -351,15 +351,15 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(version(order.id())).isEqualTo(before);
     }
 
-    private long historyCount(long orderId) {
+    long historyCount(long orderId) {
         return jdbc.queryForObject("select count(*) from orders.order_status_history where order_id = ?", Long.class, orderId);
     }
 
-    private long decisionCount(long claimId) {
+    long decisionCount(long claimId) {
         return jdbc.queryForObject("select count(*) from orders.claim_decision where claim_id = ?", Long.class, claimId);
     }
 
-    private long orderVersion(long orderId) {
+    long orderVersion(long orderId) {
         return jdbc.queryForObject("select version from orders.orders where id = ?", Long.class, orderId);
     }
 
@@ -516,18 +516,18 @@ class ClaimAdminDecisionWebIntegrationTest {
 
     // ---- 결제 후 취소 거절 (#17 A4) ----
 
-    private static final String REJECTION_REASON = "결제사 화면에서 환불 없음 확인, 고객과 통화해 출고 진행";
+    static final String REJECTION_REASON = "결제사 화면에서 환불 없음 확인, 고객과 통화해 출고 진행";
 
     private void voidAnswers(PaymentCancelVoidQueryResult.Outcome outcome, String reasonCode) {
         when(paymentCancelPort.confirmNoRefund(anyLong(), anyLong(), anyLong(), any())).thenReturn(new PaymentCancelVoidQueryResult(outcome, reasonCode));
     }
 
-    private MvcTestResult rejectCancellation(long claimId, long expectedVersion, MemberRole role) {
+    MvcTestResult rejectCancellation(long claimId, long expectedVersion, MemberRole role) {
         return mvc.post().uri("/api/v1/admin/claims/{claimId}/cancellation-rejection", claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, role))
             .contentType(MediaType.APPLICATION_JSON).content("{\"expectedVersion\":" + expectedVersion + ",\"reason\":\"" + REJECTION_REASON + "\"}").exchange();
     }
 
-    private long paymentIdOf(long orderId) {
+    long paymentIdOf(long orderId) {
         return jdbc.queryForObject("select payment_id from orders.order_payment where order_id = ? and result = 'PAID'", Long.class, orderId);
     }
 
@@ -535,7 +535,7 @@ class ClaimAdminDecisionWebIntegrationTest {
      * 취소 요청 전 상태({@code before})에서 결제사가 거절한 취소를 만든다. 결제 완료 · 상품 준비중은 그 상태에서 고객이 취소하고, 제작 중은 이 컨텍스트가
      * 제작 중 취소를 열지 않아(설정 기본값) 결제 완료에서 취소한 뒤 이력의 직전 상태만 제작 중으로 바꾼다 — 거절은 주문이 아니라 이력 최신 행으로 되돌릴 상태를 정한다.
      */
-    private long rejectedRefundFrom(Order order, OrderStatus before) {
+    long rejectedRefundFrom(Order order, OrderStatus before) {
         if (before == OrderStatus.PREPARING) {
             jdbc.update("update orders.orders set status = 'PREPARING', version = version + 1 where id = ?", order.id());
         }
@@ -735,7 +735,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         return retry;
     }
 
-    private static void assertRejectionConflict(MvcTestResult result, String errorCode) {
+    static void assertRejectionConflict(MvcTestResult result, String errorCode) {
         assertThat(result).hasStatus(409);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(errorCode);
     }
