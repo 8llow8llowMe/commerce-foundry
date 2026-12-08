@@ -1,6 +1,7 @@
 'use client';
 
 import { Button } from '@cf/ui';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { LOAD_FAILED } from '@/lib/api-errors';
@@ -11,6 +12,7 @@ import {
   MISMATCH_TYPES,
   SETTLEMENT_HREF,
   settlementDaysPath,
+  settlementHref,
   settlementMismatchesPath,
   settlementPeriodError,
   type SettlementQuery,
@@ -123,6 +125,10 @@ function SettlementResults({
 
   const denied = [days.state, mismatches.state].find((state) => state?.kind === 'denied');
   if (denied?.kind === 'denied') return <AccessNotice denied={denied.denied} />;
+  const mismatchPage =
+    mismatches.state?.kind === 'ready' && isMismatchPage(mismatches.state.data)
+      ? mismatches.state.data
+      : null;
 
   // 해소 · 어긋남 뒤에는 불일치 목록과 매출일 요약(미해결 불일치 건수)을 함께 다시 읽는다
   const reloadBoth = () => {
@@ -137,15 +143,29 @@ function SettlementResults({
           일별 정산 요약
         </h2>
         <p id="settlement-days-source" className="mt-1 text-sm text-muted-fg">
-          PG 지급 금액은 매출일별 마지막 수집 성공분의 합계입니다. 은행 입금 여부는 별도 증빙으로
-          확인합니다. 수집·대사 기록이 없는 항목은 —로 표시합니다.
+          PG 지급 금액은 매출일별 마지막 수집 성공분의 합계입니다. 매출일(거래 집계 기준일)과 마지막
+          PG 수집 성공 시각(자료를 가져온 시각)은 한국 시간(KST)으로 표시합니다. 이 화면에서는 지급
+          예정일과 실제 은행 입금 여부·시각·금액을 확인할 수 없습니다. 지급 예정일은 PG 정산
+          자료에서, 실제 입금은 수취 계좌 거래 내역에서 별도로 확인합니다. 나머지 수집·대사 항목은
+          기록이 없으면 —로 표시합니다.
         </p>
         {!days.state ? (
           <Loading />
         ) : days.state.kind === 'ready' && isSettlementDays(days.state.data) ? (
           <SettlementDayRows days={days.state.data} query={query} />
         ) : (
-          <Failed retry={days.reload} />
+          <Failed retry={days.reload} message="PG 지급 관측 정보를 조회하지 못했습니다." />
+        )}
+        {mismatchPage && (
+          <p className="mt-3 text-sm">
+            <Link
+              href={`${settlementHref({ ...query, status: 'OPEN', type: '', page: 0 })}#settlement-mismatches`}
+              prefetch={false}
+              className="underline underline-offset-4"
+            >
+              미해결 대사 불일치 보기
+            </Link>
+          </p>
         )}
       </section>
       <section aria-labelledby="settlement-mismatches">
@@ -165,9 +185,9 @@ function SettlementResults({
         )}
         {!mismatches.state ? (
           <Loading />
-        ) : mismatches.state.kind === 'ready' && isMismatchPage(mismatches.state.data) ? (
+        ) : mismatchPage ? (
           <MismatchRows
-            page={mismatches.state.data}
+            page={mismatchPage}
             query={query}
             canManage={canManage}
             onOpen={() => setNotice(null)}
@@ -197,10 +217,10 @@ function Loading() {
   );
 }
 
-function Failed({ retry }: { retry: () => void }) {
+function Failed({ retry, message = LOAD_FAILED }: { retry: () => void; message?: string }) {
   return (
     <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-sm">
-      <p className="text-danger">{LOAD_FAILED}</p>
+      <p className="text-danger">{message}</p>
       <Button variant="secondary" onClick={retry}>
         다시 조회
       </Button>

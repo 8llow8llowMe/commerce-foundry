@@ -11,7 +11,11 @@ import {
 import { SettlementView } from './SettlementView';
 
 const replace = vi.hoisted(() => vi.fn());
-vi.mock('next/link', () => ({ default: (props: ComponentProps<'a'>) => <a {...props} /> }));
+vi.mock('next/link', () => ({
+  default: ({ prefetch, ...props }: ComponentProps<'a'> & { prefetch?: boolean }) => (
+    <a {...props} data-prefetch={prefetch?.toString()} />
+  ),
+}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
 
 const now = new Date('2026-12-01T15:00:00Z');
@@ -126,11 +130,35 @@ describe('정산 조회 화면', () => {
     const summary = node.querySelector('section[aria-labelledby="settlement-days"]')!;
     expect(summary.getAttribute('aria-describedby')).toBe('settlement-days-source');
     const source = summary.querySelector('#settlement-days-source')?.textContent;
-    expect(source).toContain('마지막 수집 성공분의 합계');
-    expect(source).toContain('은행 입금 여부는 별도 증빙으로 확인합니다.');
+    expect(source).toContain('매출일별 마지막 수집 성공분의 합계');
+    expect(source).toContain('매출일(거래 집계 기준일)');
+    expect(source).toContain('마지막 PG 수집 성공 시각(자료를 가져온 시각)');
+    expect(source).toMatch(/지급\s+예정일과 실제 은행 입금 여부·시각·금액을 확인할 수 없습니다/);
+    expect(source).toMatch(
+      /지급 예정일은 PG 정산 자료에서,\s+실제 입금은 수취 계좌 거래 내역에서 별도로 확인합니다/,
+    );
+    expect(source).toMatch(/나머지 수집·대사 항목은 기록이 없으면\s+—로 표시합니다./);
+    const payout = summary.querySelector('tbody tr td:nth-child(6)');
+    expect([...payout!.children].map((child) => child.textContent)).toEqual([
+      '-12,225원',
+      '마지막 수집 성공분',
+    ]);
     expect(
       [...summary.querySelectorAll('th[scope="col"]')].map((header) => header.textContent),
-    ).toEqual(expect.arrayContaining(['수집·대사 실행 상태', 'PG 지급 금액']));
+    ).toEqual(
+      expect.arrayContaining([
+        '매출일 (KST)',
+        '수집·대사 실행 상태',
+        'PG 지급 금액',
+        '마지막 PG 수집 성공 (KST)',
+      ]),
+    );
+    const followUp = summary.querySelector('a');
+    expect(followUp?.textContent).toBe('미해결 대사 불일치 보기');
+    expect(followUp?.getAttribute('href')).toBe(
+      '/settlements?from=2026-11-29&to=2026-12-01&status=OPEN&page=0#settlement-mismatches',
+    );
+    expect(followUp?.getAttribute('data-prefetch')).toBe('false');
     expect(node.querySelector('select[name="status"]')?.closest('label')?.textContent).toContain(
       '불일치 처리 상태',
     );
@@ -181,11 +209,11 @@ describe('정산 조회 화면', () => {
     const [failed, reconciled, missing] = [...node.querySelectorAll('tbody tr')];
     expect(failed?.textContent).toContain('실행 실패');
     expect([...failed!.querySelectorAll('td')].slice(1, 6).map((cell) => cell.textContent)).toEqual(
-      ['—', '—', '—', '—', '—'],
+      ['—', '—', '—', '수집 성공 기록 없음', '—'],
     );
     expect(
       [...reconciled!.querySelectorAll('td')].slice(1, 6).map((cell) => cell.textContent),
-    ).toEqual(['0', '0원', '0원', '0원', '0']);
+    ).toEqual(['0', '0원', '0원', '0원마지막 수집 성공분', '0']);
     expect(reconciled?.querySelector('td')?.textContent).toBe('대사 완료');
     expect(missing?.querySelector('td')?.textContent).toBe('미수집');
   });
@@ -223,8 +251,11 @@ describe('정산 조회 화면', () => {
       .mockResolvedValueOnce(ok([day]));
     await show();
     const summary = node.querySelector('section[aria-labelledby="settlement-days"]');
-    expect(summary?.querySelector('[role="alert"]')?.textContent).toContain('불러오지 못했습니다');
+    expect(summary?.querySelector('[role="alert"]')?.textContent).toContain(
+      'PG 지급 관측 정보를 조회하지 못했습니다.',
+    );
     expect(summary?.querySelector('table')).toBeNull();
+    expect(summary?.querySelector('a')?.textContent).toBe('미해결 대사 불일치 보기');
     expect(node.textContent).toContain('조회 조건에 맞는 불일치가 없습니다.');
     await act(async () => node.querySelector<HTMLButtonElement>('button[type="button"]')?.click());
     expect(node.textContent).toContain('실행 실패');
@@ -245,11 +276,13 @@ describe('정산 조회 화면', () => {
     );
     await show();
     expect(node.textContent).toContain('-12,345원');
+    expect(node.querySelector('section[aria-labelledby="settlement-days"] a')).toBeNull();
 
     await act(async () => deny());
 
     expect(node.querySelector('table')).toBeNull();
     expect(node.textContent).not.toContain('-12,345원');
+    expect(node.querySelector('section[aria-labelledby="settlement-days"]')).toBeNull();
     if (status === 401) expect(replace).toHaveBeenCalledOnce();
     if (status === 403) expect(node.textContent).toContain('권한이 없습니다');
   });
@@ -284,6 +317,7 @@ describe('정산 조회 화면', () => {
     await show();
     expect(node.textContent).toContain('불러오지 못했습니다');
     expect(node.textContent).toContain('-12,345원');
+    expect(node.querySelector('section[aria-labelledby="settlement-days"] a')).toBeNull();
     expect(node.textContent).not.toContain('fixture-invalid-unmasked');
     expect(node.textContent).not.toContain('fixture1***');
   });
