@@ -16,6 +16,7 @@ import {
   type ReportDetail,
 } from '@/lib/sales-report/report';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
+import { SALES_GUIDE_TARGETS, SalesReportGuide } from './SalesReportGuide';
 import { SalesReportResult } from './SalesReportResult';
 
 export function SalesReportDetail({ reportId }: { reportId: string }) {
@@ -102,7 +103,15 @@ function StoredReport({ report }: { report: ReportDetail }) {
 
   return (
     <>
-      <dl className="grid gap-4 rounded-lg border border-border p-4 sm:grid-cols-2 lg:grid-cols-3">
+      <SalesReportGuide
+        mode="detail"
+        hasContent={content !== null}
+        hasAmounts={Boolean(content?.currencies.length)}
+      />
+      <dl
+        data-tour={SALES_GUIDE_TARGETS.metadata}
+        className="grid gap-4 rounded-lg border border-border p-4 sm:grid-cols-2 lg:grid-cols-3"
+      >
         {rows.map(({ label, value }) => (
           <div key={label}>
             <dt className="text-sm text-muted-fg">{label}</dt>
@@ -140,7 +149,7 @@ function StoredReport({ report }: { report: ReportDetail }) {
       {content ? (
         <>
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="secondary" onClick={download}>
+            <Button variant="secondary" onClick={download} data-tour={SALES_GUIDE_TARGETS.csv}>
               매출 리포트 CSV 받기
             </Button>
             {downloadFailed && (

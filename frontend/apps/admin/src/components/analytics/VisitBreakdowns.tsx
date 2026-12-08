@@ -18,6 +18,7 @@ import {
 import { PERIOD_REJECTED_TEXT, type Period } from '@/lib/analytics/period';
 import { formatCount } from '@/lib/analytics/series';
 import { CountryVisitMap } from './CountryVisitMap';
+import { VISIT_GUIDE_TARGETS } from './VisitAnalyticsGuide';
 
 function useBreakdown<T>(
   { from, to }: Period,
@@ -86,12 +87,13 @@ export function VisitBreakdowns({
     <div className="flex flex-col gap-6">
       <BreakdownSection
         title="방문 요약과 체류 시간"
+        guideTarget={VISIT_GUIDE_TARGETS.summary}
         note="유입 수는 첫 페이지 조회의 집계입니다. —는 체류 시간 표본이 없음을 나타냅니다."
         {...summary}
       >
         {(data) => <Summary data={data} />}
       </BreakdownSection>
-      <BreakdownSection title="유입 경로" {...referrers}>
+      <BreakdownSection title="유입 경로" guideTarget={VISIT_GUIDE_TARGETS.traffic} {...referrers}>
         {(rows) => (
           <TrafficFilter
             label="유입 경로 검색"
@@ -117,6 +119,7 @@ export function VisitBreakdowns({
       </BreakdownSection>
       <BreakdownSection
         title="국가별 유입"
+        guideTarget={VISIT_GUIDE_TARGETS.countries}
         unavailableMessage="국가별 유입 집계를 사용할 수 없습니다."
         {...countries}
       >
@@ -129,6 +132,7 @@ export function VisitBreakdowns({
 function BreakdownSection<T>({
   title,
   note,
+  guideTarget,
   unavailableMessage,
   result,
   retry,
@@ -137,6 +141,7 @@ function BreakdownSection<T>({
 }: {
   title: string;
   note?: string;
+  guideTarget?: string;
   unavailableMessage?: string;
   result: BreakdownLoad<T> | null;
   retry: () => void;
@@ -147,6 +152,7 @@ function BreakdownSection<T>({
   return (
     <section
       aria-labelledby={heading}
+      data-tour={result?.kind === 'ok' ? guideTarget : undefined}
       className="min-w-0 rounded-md border border-border p-4 sm:p-5"
     >
       <h2 id={heading} className="text-base font-semibold">

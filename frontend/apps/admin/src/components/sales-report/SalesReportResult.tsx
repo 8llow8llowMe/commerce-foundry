@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { formatAdminMoney } from '@/lib/admin-money';
 import type { ReportContent, ReportCurrency } from '@/lib/sales-report/report';
+import { SALES_GUIDE_TARGETS } from './SalesReportGuide';
 
 const number = new Intl.NumberFormat('ko-KR');
 const percent = new Intl.NumberFormat('ko-KR', { style: 'percent', maximumFractionDigits: 2 });
@@ -8,7 +9,10 @@ const ratio = (value: number | null) => (value === null ? '—' : percent.format
 
 export function SalesReportResult({ content }: { content: ReportContent }) {
   return (
-    <div className="space-y-6">
+    <div
+      data-tour={content.currencies.length ? SALES_GUIDE_TARGETS.amounts : undefined}
+      className="space-y-6"
+    >
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-muted-fg">매장 시간대</dt>
