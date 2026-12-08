@@ -2,8 +2,12 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
+import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionErrorCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -12,8 +16,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.TransactionDefinition;
@@ -43,6 +50,28 @@ class MessagePostgresPersistenceTest extends MessagePersistenceContract {
     @Container
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/support-schema.sql");
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void messageCheckViolationLogsConstraintWithoutContentOrClientKey(CapturedOutput output) {
+        var parent = conversations.createForMember(11, ConversationLocale.KO);
+        String contentMarker = "DbBodyProbe";
+        String clientKey = "726090d5-f138-406f-a3a0-a81373c803e0";
+        // 잘못된 순번으로 CHECK를 위반하면 PostgreSQL DETAIL에 메시지 행 전체가 들어갈 수 있다.
+        var invalidMessage = MessageEntity.builder()
+            .id(9001L).conversationId(parent.id()).seq(0).authorType(MessageAuthorType.CUSTOMER)
+            .authorMemberId(11L).status(MessageStatus.COMPLETED).clientMessageId(clientKey).content(contentMarker + " synthetic support message")
+            .build();
+
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> messageRepository.saveAndFlush(invalidMessage)))
+            .rootCause().message()
+            .contains("ck_support_message_state")
+            .doesNotContain("Failing row contains", contentMarker, clientKey);
+        assertThat(output.getAll())
+            .contains("23514", "ck_support_message_state")
+            .doesNotContain("Failing row contains", contentMarker, clientKey);
+        assertThat(messageRepository.findById(9001L)).isEmpty();
+    }
 
     @Test
     void sameParentNowaitAndRetryProducesOneReplayOrNextSequenceWhileOtherParentsProceed() throws Exception {
