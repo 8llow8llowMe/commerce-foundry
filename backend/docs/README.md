@@ -18,6 +18,7 @@
 | [ai-size-chart-guide.md](ai-size-chart-guide.md) | #217 AI 사이즈표 초안·작업 등록·검토 적용의 계약과 이미지 개인정보 개방 경계 |
 | `order-flow-guide.md` | 주문·재고·배송·클레임 상태 전이와 동시성 |
 | `concurrency-control-review.md` | BE 락 사용처 점검, Redis·조건부 갱신·DB 락 선택 근거와 재검토 조건 (#510) |
+| [member-withdrawal-evidence.md](member-withdrawal-evidence.md) | #884 회원 탈퇴 전 주문·클레임·환불 관측의 정본과 조회 실패 경계 설계 |
 | `security-guide.md` | JWT 토큰 사양(RS256 · claim · refresh 불투명 토큰), 인증·인가 오류 코드, Resource Server 정책, 키 생성·교체, 서비스 간 인증(서비스 토큰 · 허용 호출자) |
 | `bootstrap-conventions.md` | Application 클래스, Global Config 템플릿 |
 | `local-run-guide.md` | 로컬 빌드·테스트, PostgreSQL·Redis compose, 서비스 실행·게이트웨이 경유 헬스 체크·Swagger UI, 문제 해결 |
