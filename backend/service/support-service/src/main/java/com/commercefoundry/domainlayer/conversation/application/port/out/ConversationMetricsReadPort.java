@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.application.port.out;
 
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import java.time.Instant;
 import java.util.List;
 
@@ -9,6 +10,8 @@ public interface ConversationMetricsReadPort {
 
     /** 최초 종료 전이 시각이 [from, to)인 대화 집계. asOf는 제외한다. */
     TerminalQueryResult countTerminals(Instant from, Instant to, Instant asOf);
+
+    ConversationResolutionEvidence countResolutionEvidence(Instant from, Instant to, Instant asOf);
 
     List<RecontactCandidateQueryResult> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
                                                               long windowSeconds, long afterTerminalId, int limit);

@@ -431,7 +431,7 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 - 고객 무응답·중도 이탈로 끝났거나 AI 단독 해결 후보의 종료 근거를 확인할 수 없으면 **미확인 종료**로 따로 센다. 열린 채 무응답인 대화는 종료 이벤트가 있을 때 집계한다. 미확인 종료는 관측이 끝나면 자동 해결률 분모에 남고 분자에서는 빠진다. 80~90%는 장기 목표다.
 - 실패율은 모델 호출 단위다. `NOT_SENT`는 전송 전 종료, `PENDING`은 정산 대기, `ABANDONED`는 응답 결과를 확인하지 못한 예약 회수로 따로 센다. 세 상태는 실패율 분자·분모에서 제외한다. 예산 거절, 예약 실패, 모델 호출 없이 돌려준 고정 안내는 원장 결과 분류로 셀 수 없으므로 호출 실패율에 넣지 않는다.
 
-**support 원천.** `support_conversation.id`와 소유자 키, `support_message.conversation_id`·`author_type`·`created_at`, `support_conversation_event.conversation_id`·`kind`·`from_status`·`to_status`·`occurred_at`를 읽는다. 비회원 관측에는 `support_guest_session.id`·`expires_at`·`revoked_at`를 사용한다. 상태 전이 기록은 상태 저장과 같은 트랜잭션에 추가된다. #470의 실시간 알림은 커밋 뒤 전달되고 #471의 Kafka 알림은 이관 요청만 전달하므로, 전달 건수로 상담 생명주기를 복원하지 않는다. 상담 사실은 support 경계에서 읽고, operations는 상담 DB를 직접 조회하지 않는다.
+**support 원천.** `support_conversation.id`와 소유자 키, `support_message.conversation_id`·`author_type`·`created_at`, `support_conversation_event.conversation_id`·`kind`·`from_status`·`to_status`·`actor_type`·`occurred_at`를 읽는다. 비회원 관측에는 `support_guest_session.id`·`expires_at`·`revoked_at`를 사용한다. 상태 전이 기록은 상태 저장과 같은 트랜잭션에 추가된다. #470의 실시간 알림은 커밋 뒤 전달되고 #471의 Kafka 알림은 이관 요청만 전달하므로, 전달 건수로 상담 생명주기를 복원하지 않는다. 상담 사실은 support 경계에서 읽고, operations는 상담 DB를 직접 조회하지 않는다.
 
 **미확정.** 재문의 기간은 설정값이며 `N`의 기본값은 정해지지 않았다. 현재 전이 기록에는 고객의 해결 확인이나 정상 종료와 이탈을 가르는 근거가 없고, 현행 전이에서 AI 상담을 바로 `RESOLVED`로 끝낼 수 없다. 해당 근거의 기록 경로가 생기기 전에는 AI 단독 해결률을 0으로 보고하지 않고 미산출로 표시한다. 종료 사실 자체가 기록되지 않은 이탈을 언제 종료로 처리할지도 미확정이다.
 
@@ -448,6 +448,14 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 성공은 `Cache-Control: no-store`와 공통 응답 봉투를 사용한다. 본문은 UTC `from` · `to` · `asOf`, `receivedCount` · `handoffRequestedCount`, `terminalCount` · `resolvedCount` · `closedCount`, `unconfirmedAiClosureCandidateCount`를 제공한다. `handoffRate`는 이관 수를 접수 수로 나눈 0~1 사이의 비율이며 소수 넷째 자리로 반올림한다. 접수 수가 0이면 `handoffRate`는 `null`이다. `automaticResolutionRate` · `recontactRate` · `unconfirmedClosureCount`는 미산출이므로 명시적으로 `null`이다.
 
 시각 범위 또는 기간 위반은 400 `SUPPORT_123`, 형식 오류와 누락은 각각 400 `SUPPORT_198` · `SUPPORT_199`다. 지원 서비스용 토큰이 없거나 유효하지 않으면 401 `SECURITY_007`, 시각 형식이 유효한 요청을 보낸 허용 목록 밖 서비스면 403 `SECURITY_005`다. 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
+
+### support 해결 증거 읽기
+
+`ConversationResolutionEvidenceFacade.read(from, to, asOf)`는 기존 최초 종료 코호트의 저장 근거를 조회하는 support 내부 Java 계약이다. 시간 입력은 위 UTC 범위와 최대 31 × 24시간을 따르며, 하나의 독립 읽기 트랜잭션에서 최초 종료 전이와 관측된 상담원 메시지를 센다.
+
+`operatorResolvedCount`는 최초 종료가 운영자(`ADMIN`)의 `HUMAN_ACTIVE → RESOLVED` 전이인 건수다. `terminalWithAgentMessageCount`는 최초 종료 코호트에서 `asOf` 전에 저장된 `AGENT` 메시지가 한 건 이상 있는 대화 수다. 종료 전이 시각 뒤에 저장됐어도 관측 컷오프 전이면 포함한다. 두 건수는 겹칠 수 있고, 운영자가 기록한 해결은 고객의 확인과 구분한다.
+
+`terminalWithoutRecordedResolutionCount`는 위 운영자 해결 전이가 없는 최초 종료 건수다. 상담원 답변이 있어도 `CLOSED`에는 해결 확인을 귀속하지 않는다. 종료 이벤트가 없는 무응답은 이 건수에 들어가지 않는다. 고객 해결 확인·정상 종료 사유·실제 이탈을 기록하는 원천은 미지원이다. 기존 AI 미확인 종료 후보와 별도로 읽으며 공개 지표와 일별 스냅숏에는 이 건수를 연결하지 않는다.
 
 ### support 재문의 관측 읽기
 

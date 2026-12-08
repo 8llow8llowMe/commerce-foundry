@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -35,6 +36,11 @@ public class ConversationMetricsProcessor {
         return metricsPort.findRecontactCandidates(from, to, asOf, latestMatureTerminal, windowSeconds, afterTerminalId, limit).stream()
             .map(row -> new RecontactCandidate(row.terminalId(), row.guestSessionId(), row.terminalAt(), row.recontacted()))
             .toList();
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public ConversationResolutionEvidence readResolutionEvidence(Instant from, Instant to, Instant asOf) {
+        return metricsPort.countResolutionEvidence(from, to, asOf);
     }
 
     public record RecontactCandidate(long terminalId, Long guestSessionId, Instant terminalAt, boolean recontacted) {
