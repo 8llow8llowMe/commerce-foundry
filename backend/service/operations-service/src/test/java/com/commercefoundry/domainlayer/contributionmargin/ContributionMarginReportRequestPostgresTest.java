@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -43,6 +44,8 @@ import com.commercefoundry.domainlayer.job.adapter.out.event.JobDispatchEventAda
 import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.global.messaging.JobRunMessage;
@@ -61,9 +64,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -121,6 +126,8 @@ class ContributionMarginReportRequestPostgresTest {
     @Autowired private ObjectMapper json;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobWorkerUseCase worker;
+    @Autowired private JobContextReadProcessor jobReads;
+    @Autowired private JobRunProcessor jobRuns;
     @Autowired private EventEnvelopeCodec envelopes;
     @Autowired private VerifiedContributionMarginCohortPort verifiedCohorts;
     @Autowired private TransactionTemplate transactions;
@@ -258,9 +265,15 @@ class ContributionMarginReportRequestPostgresTest {
         var orders = List.of(orderFacts(1, krw, 1_200, 1, List.of()), orderFacts(2, krw, 400, 2, List.of(partial, partial)),
             orderFacts(3, usd, 500, 1, List.of()));
         var cohort = new Cohort(query, Set.of(Approval.of(orders.get(0)), Approval.of(orders.get(1)), Approval.of(orders.get(2))), orders);
-        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, null));
+        // 테스트 안에서만 최초 관측을 고정하고, 이후 원천 읽기가 달라지는 경우를 재현한다.
+        var latestCohort = new AtomicReference<>(cohort);
+        var heldByJob = new ConcurrentHashMap<Long, Cohort>();
+        when(verifiedCohorts.load(anyLong(), eq(query))).thenAnswer(call ->
+            heldByJob.computeIfAbsent(call.getArgument(0), ignored -> latestCohort.get()));
+        String key = UUID.randomUUID().toString();
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenReturn(cohort);
+        long registeredVersion = jobs.findById(id).orElseThrow().version();
         when(costsAndFees.findCosts(anyList())).thenReturn(Map.of(
             new CostKey(202, approvedAt), new Costs(cost(100, krw, approvedAt), cost(10, krw, approvedAt)),
             new CostKey(203, approvedAt), new Costs(cost(100, usd, approvedAt), cost(0, usd, approvedAt))));
@@ -272,12 +285,21 @@ class ContributionMarginReportRequestPostgresTest {
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
             assertThat(job.status()).isEqualTo(JobStatus.QUEUED);
             assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.version()).isGreaterThan(registeredVersion);
             assertThat(job.resultJson()).isNull();
             assertThat(job.scheduledAt()).isBeforeOrEqualTo(Instant.now());
         }));
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).isEmpty();
+        assertThat(heldByJob).containsEntry(id, cohort);
         assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
         assertOneNotice(OWNER, jobId, "JOB_FAILED", 0);
         assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
+        // 승인 참조가 같아도 이후의 주문 관측에는 추가 환불이 보일 수 있다.
+        var laterRefund = new RecordedRefund(902, RefundKind.CANCELLATION, Money.of(1_200, krw), null, RestockState.NOT_APPLICABLE,
+            List.of(new RefundItem(101, 1, null)));
+        var laterCohort = new Cohort(query, cohort.includedApprovals(),
+            List.of(orderFacts(1, krw, 1_200, 1, List.of(laterRefund)), orders.get(1), orders.get(2)));
+        latestCohort.set(laterCohort);
         var retry = signals(jobId);
         assertThat(retry).extracting(JobRunMessage::attempt).containsExactlyInAnyOrder(0, 1);
         deliver(retry.stream().filter(message -> message.attempt() == 1).findFirst().orElseThrow());
@@ -310,6 +332,49 @@ class ContributionMarginReportRequestPostgresTest {
         assertThat(detail).bodyJson().extractingPath(dollar + ".totals.contributionMargin.amount").isEqualTo(385);
         assertThat(detail).bodyJson().extractingPath(dollar + ".totals.contributionMargin.currency").isEqualTo("USD");
         assertThat(detail).bodyJson().extractingPath(dollar + ".marginRanking").asArray().isEmpty();
+
+        String nextJobId = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null));
+        assertThat(nextJobId).isNotEqualTo(jobId);
+        deliver(signal(nextJobId));
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(nextJobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
+        assertThat(heldByJob).hasSize(2).containsEntry(id, cohort).containsEntry(Long.parseLong(nextJobId), laterCohort);
+        assertThat(getReport(nextJobId, OWNER, MemberRole.OWNER)).hasStatusOk().bodyJson()
+            .extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(400);
+        assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk().bodyJson()
+            .extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(1_600);
+    }
+
+    @Test
+    void rollsBackTheJobSuccessResultAndCanPublishItOnlyAfterCommit() {
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.KRW);
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
+        long id = Long.parseLong(jobId);
+        String workerId = "synthetic-roll-back";
+        Job running = transactions.execute(status -> jobs.update(jobs.findById(id).orElseThrow()
+            .claim(workerId, Instant.now(), Duration.ofSeconds(30))));
+        var calculated = new ContributionMarginCalculator().calculate(List.of());
+        String result = json.writeValueAsString(ContributionMarginReportSnapshot.capture(id, query, calculated));
+
+        transactions.executeWithoutResult(status -> {
+            assertThat(jobRuns.succeed(id, workerId, running.attempt(), result)).isTrue();
+            assertThat(jobs.findSucceededResultJson(id, TYPE)).hasValue(result);
+            assertThat(jobReads.findSucceededResult(id, TYPE)).isEmpty();
+            assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED");
+            status.setRollbackOnly();
+        });
+
+        assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.RUNNING);
+            assertThat(job.version()).isEqualTo(running.version());
+            assertThat(job.resultJson()).isNull();
+        });
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).isEmpty();
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
+
+        assertThat(jobRuns.succeed(id, workerId, running.attempt(), result)).isTrue();
+        assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk();
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED");
     }
 
     @Test
