@@ -1,12 +1,15 @@
 package com.commercefoundry.domainlayer.operationsassistant;
 
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.AVAILABLE;
+import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.PARTIAL;
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_JOB_MISSING;
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_REPORT_UNVERIFIED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
+import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.WEEKLY;
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
@@ -27,6 +30,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
@@ -61,6 +65,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.event.ApplicationEvents;
@@ -105,6 +110,9 @@ class AssistantSalesQuestionStoragePostgresTest {
     private static final long QUEUED_JOB = 504L;
     private static final long SUBMISSION_SOURCE_JOB = 505L;
     private static final long SUBMISSION_JOB = 701L;
+    private static final long RESULT_QUESTION_JOB = 702L;
+    private static final long RESULT_SOURCE_JOB = 506L;
+    private static final long PARTIAL_REPORT = 603L;
     private static final long REPORT = 601L;
     private static final long NEWER_REPORT = 602L;
     private static final String REPORT_TYPE = "SALES_REPORT";
@@ -215,6 +223,70 @@ class AssistantSalesQuestionStoragePostgresTest {
             verifyNoInteractions(dispatch, handlers, ids);
         } finally {
             jobRows.deleteAllById(List.of(SUBMISSION_JOB, SUBMISSION_SOURCE_JOB));
+        }
+    }
+
+    @Test
+    void readsCommittedQuestionAndSourceResultsAsTheCurrentRequesterAfterTheActiveKeyIsReleased() {
+        long jobsBefore = jobRows.count();
+        long reportsBefore = reportRows.count();
+        LocalDate sunday = DAY.minusDays(1);
+        var prepared = assistant.prepare(REQUESTER, new Question(WEEKLY, sunday, KRW, RESULT_SOURCE_JOB, new UUID(0L, RESULT_QUESTION_JOB)));
+        var request = assistant.toJobRequest(REQUESTER, prepared);
+        var queued = new AssistantSalesQuestionResultView(AssistantSalesQuestionResultView.Status.QUEUED, null, null);
+        var running = new AssistantSalesQuestionResultView(AssistantSalesQuestionResultView.Status.RUNNING, null, null);
+        var formerRequester = new MemberPrincipal(REQUESTER.memberId(), MemberRole.STAFF, "synthetic-demoted-token", NOW);
+        var otherRequester = new MemberPrincipal(99L, MemberRole.OWNER, "synthetic-other-token", NOW);
+        var expectedScope = new Scope("WEEKLY", sunday.minusDays(6), sunday, ZONE.getId(), KRW, RESULT_SOURCE_JOB);
+
+        try {
+            transactions.executeWithoutResult(status -> {
+                jobs.insert(Job.register(RESULT_QUESTION_JOB, request.type(), request.payloadJson(), request.dedupKey(),
+                    request.requestedByMemberId(), 0, NOW, 2));
+                jobs.insert(queued(RESULT_SOURCE_JOB, REPORT_TYPE));
+                assertThat(assistant.readResult(REQUESTER, RESULT_QUESTION_JOB)).isEmpty();
+            });
+            assertThat(assistant.readResult(REQUESTER, RESULT_QUESTION_JOB)).contains(queued);
+            var question = jobRows.findById(RESULT_QUESTION_JOB).orElseThrow();
+            assertThat(question.getStatus()).isEqualTo(JobStatus.QUEUED);
+
+            transactions.executeWithoutResult(status -> jobs.update(jobs.findById(RESULT_QUESTION_JOB).orElseThrow().claim(WORKER, NOW, LEASE)));
+            assertThat(assistant.readResult(REQUESTER, RESULT_QUESTION_JOB)).contains(running);
+            assertThatThrownBy(() -> assistant.readResult(formerRequester, RESULT_QUESTION_JOB)).isInstanceOf(AccessDeniedException.class);
+
+            transactions.executeWithoutResult(status -> {
+                jobs.update(jobs.findById(RESULT_QUESTION_JOB).orElseThrow().succeed(null, NOW));
+                assertThat(assistant.readResult(REQUESTER, RESULT_QUESTION_JOB)).contains(running);
+            });
+            assertThat(jobRows.findByTypeAndActiveDedupKey(request.type(), request.dedupKey())).isEmpty();
+            assertThat(assistant.readResult(otherRequester, RESULT_QUESTION_JOB)).isEmpty();
+            assertThat(assistant.readResult(REQUESTER, RESULT_QUESTION_JOB)).contains(new AssistantSalesQuestionResultView(
+                AssistantSalesQuestionResultView.Status.SUCCEEDED, null, new AssistantSalesAnswerView(expectedScope, SourceJobStatus.QUEUED, null, null)));
+
+            transactions.executeWithoutResult(status -> {
+                reports.save(new SalesReport(PARTIAL_REPORT, prepared.period(), SalesReport.Source.REQUESTED, RESULT_SOURCE_JOB, "v2", """
+                    {"periodType":"WEEKLY","startDate":"2026-11-23","endDate":"2026-11-29","zone":"Asia/Seoul","currencies":[
+                      {"currency":"KRW","totals":{"netAmount":0},"dailyNetSales":[{"date":"2026-11-29","netAmount":0}]}]}
+                    """, NOW), false);
+                var source = jobs.update(jobs.findById(RESULT_SOURCE_JOB).orElseThrow().claim(WORKER, NOW, LEASE));
+                jobs.update(source.succeed("{\"reportId\":\"603\"}", NOW));
+                assertThat(assistant.readResult(REQUESTER, RESULT_QUESTION_JOB).orElseThrow().source())
+                    .isEqualTo(new AssistantSalesAnswerView(expectedScope, SourceJobStatus.QUEUED, null, null));
+            });
+            var answer = assistant.readResult(REQUESTER, RESULT_QUESTION_JOB).orElseThrow().source();
+            assertThat(answer.sourceJobStatus()).isEqualTo(SourceJobStatus.SUCCEEDED);
+            assertThat(answer.scope()).isEqualTo(expectedScope);
+            assertThat(answer.evidence().status()).isEqualTo(PARTIAL);
+            assertThat(answer.evidence().source()).isEqualTo(new Source(RESULT_SOURCE_JOB, PARTIAL_REPORT, NOW, "v2"));
+            assertThat(answer.evidence().dailyNetSales()).containsExactly(new Day(sunday, 0L));
+            assertThat(answer.evidence().periodNetSales()).isNull();
+            assertThat(jobRows.count()).isEqualTo(jobsBefore + 2);
+            assertThat(reportRows.count()).isEqualTo(reportsBefore + 1);
+            assertThat(events.stream(JobFinishedEvent.class)).isEmpty();
+            verifyNoInteractions(dispatch, handlers, ids);
+        } finally {
+            reportRows.deleteAllByIdInBatch(List.of(PARTIAL_REPORT));
+            jobRows.deleteAllById(List.of(RESULT_QUESTION_JOB, RESULT_SOURCE_JOB));
         }
     }
 
