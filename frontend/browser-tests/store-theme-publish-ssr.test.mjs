@@ -211,8 +211,13 @@ async function withApps(
   appNames = ['admin', 'storefront'],
   start = startNext,
 ) {
-  const apps = await Promise.all(appNames.map((app) => start(frontend, app, gateway.origin)));
+  const started = await Promise.allSettled(
+    appNames.map((app) => start(frontend, app, gateway.origin)),
+  );
+  const apps = started.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
   try {
+    const failed = started.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
     const origins = await Promise.all(apps.map((app) => app.origin()));
     await exercise(...origins);
   } catch (error) {
@@ -1517,6 +1522,305 @@ test(
       startStandalone,
     );
     assert.deepEqual(gateway.adminReads, []);
+    assert.deepEqual(gateway.rejectedWrites, []);
+  },
+);
+
+function observeFirstHomePaint({ title, subtitle, action }) {
+  const frames = [];
+  let firstContentfulPaint;
+  let nextFrame;
+  function sample(at) {
+    if (document.body) {
+      const body = getComputedStyle(document.body);
+      const heading = document.querySelector(title);
+      const lead = document.querySelector(subtitle);
+      const cta = document.querySelector(action);
+      const heroSection = heading?.closest('section');
+      const frame = {
+        background: body.backgroundColor,
+        foreground: body.color,
+        sans: body.fontFamily,
+        hero:
+          heroSection && lead && cta
+            ? {
+                background: getComputedStyle(heroSection).backgroundColor,
+                foreground: getComputedStyle(heroSection).color,
+                display: getComputedStyle(heading).fontFamily,
+                serif: getComputedStyle(lead).fontFamily,
+                actionBackground: getComputedStyle(cta).backgroundColor,
+                actionForeground: getComputedStyle(cta).color,
+              }
+            : null,
+      };
+      if (JSON.stringify(frames.at(-1)?.frame) !== JSON.stringify(frame)) {
+        frames.push({ at, frame });
+      }
+    }
+    nextFrame = requestAnimationFrame(sample);
+  }
+  const observer = new PerformanceObserver((list) => {
+    const entry = list.getEntriesByName('first-contentful-paint')[0];
+    if (!entry) return;
+    firstContentfulPaint = entry.startTime;
+    observer.disconnect();
+  });
+  observer.observe({ type: 'paint', buffered: true });
+  // Sample before Chromium reports paint, which can arrive after a late style change.
+  nextFrame = requestAnimationFrame(sample);
+  window.homeThemePaint = {
+    get firstContentfulPaint() {
+      return firstContentfulPaint;
+    },
+    frames,
+    finish() {
+      cancelAnimationFrame(nextFrame);
+      return frames;
+    },
+  };
+}
+
+async function checkHomePaint(page, context, origin, locale, navigate, tokens) {
+  await page.bringToFront();
+  const url = origin + (locale === 'ko' ? '/' : '/en');
+  const menuLabel = locale === 'ko' ? '전체 메뉴 열기' : 'Open menu';
+  const menu = button(page, menuLabel);
+  const fontRequests = [];
+  const externalStylesheets = [];
+  const recordThemeAsset = (request) => {
+    const resource = new URL(request.url());
+    if (request.resourceType() === 'font' || /\.woff2?$/.test(resource.pathname)) {
+      fontRequests.push(request.url());
+    }
+    if (request.resourceType() === 'stylesheet' && resource.origin !== origin) {
+      externalStylesheets.push(request.url());
+    }
+  };
+  page.on('request', recordThemeAsset);
+  const releaseScripts = Promise.withResolvers();
+  let heldScripts = 0;
+  const scriptChunk = (url) =>
+    url.origin === origin &&
+    url.pathname.startsWith('/_next/static/') &&
+    url.pathname.endsWith('.js');
+  const holdScript = async (route) => {
+    if (route.request().resourceType() === 'script') {
+      heldScripts++;
+      await releaseScripts.promise;
+    }
+    await route.fallback();
+  };
+  await page.route(scriptChunk, holdScript);
+  try {
+    const response = await navigate(url);
+    await page.locator(HERO_TITLE).waitFor();
+    await page.waitForFunction(() => {
+      const paint = window.homeThemePaint;
+      return (
+        paint?.firstContentfulPaint !== undefined && paint.frames.some(({ frame }) => frame.hero)
+      );
+    });
+    const firstPaintFrame = await page.evaluate(() => {
+      const { firstContentfulPaint, frames } = window.homeThemePaint;
+      return frames.findLastIndex(({ at }) => at <= firstContentfulPaint);
+    });
+    assert.notEqual(firstPaintFrame, -1, 'A style sample precedes first contentful paint');
+    await page.waitForFunction(
+      (first) => window.homeThemePaint.frames.slice(first).some(({ frame }) => frame.hero),
+      firstPaintFrame,
+    );
+    assert.ok(heldScripts > 0, 'Next client scripts are held at first contentful paint');
+    assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await assertStorefrontDocumentTheme(page, response, url, tokens);
+    assert.equal(await page.locator('html').getAttribute('lang'), locale);
+    await withFontInspection(page, context, (fontsFor) =>
+      assertHomeHeroFonts(page, fontsFor, tokens, false),
+    );
+
+    releaseScripts.resolve();
+    await page.waitForLoadState('load');
+    // showModal and the ARIA state require the real React menu handler.
+    await page.waitForFunction((label) => {
+      const control = [...document.querySelectorAll('button[aria-haspopup="dialog"]')].find(
+        (button) => button.getAttribute('aria-label') === label,
+      );
+      if (control?.getAttribute('aria-expanded') === 'true') return true;
+      control?.click();
+      return false;
+    }, menuLabel);
+    await page.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await page.waitForFunction((label) => {
+      const control = [...document.querySelectorAll('button[aria-haspopup="dialog"]')].find(
+        (button) => button.getAttribute('aria-label') === label,
+      );
+      return control?.getAttribute('aria-expanded') === 'false';
+    }, menuLabel);
+    await withFontInspection(page, context, (fontsFor) =>
+      assertHomeHeroFonts(page, fontsFor, tokens, false),
+    );
+    await assertStorefrontDocumentTheme(page, response, url, tokens);
+    const frames = await page.evaluate(() => window.homeThemePaint.finish());
+    const hero = {
+      background: rgbFromHex(tokens['--cf-color-accent']),
+      foreground: rgbFromHex(tokens['--cf-color-accent-fg']),
+      display: tokens['--cf-font-display'],
+      serif: tokens['--cf-font-serif'],
+      actionBackground: rgbFromHex(tokens['--cf-color-primary']),
+      actionForeground: rgbFromHex(tokens['--cf-color-primary-fg']),
+    };
+    for (const { frame } of frames.slice(firstPaintFrame)) {
+      assert.deepEqual(
+        frame,
+        {
+          background: rgbFromHex(tokens['--cf-color-bg']),
+          foreground: rgbFromHex(tokens['--cf-color-fg']),
+          sans: tokens['--cf-font-sans'],
+          hero: frame.hero === null ? null : hero,
+        },
+        locale + ' styles from first contentful paint through the hydrated menu',
+      );
+    }
+    assert.equal(await page.locator('link[rel~="preload" i][as="font" i]').count(), 0);
+    assert.deepEqual(fontRequests, [], 'Published system presets need no webfont requests');
+    assert.deepEqual(externalStylesheets, [], 'No external stylesheet is requested');
+    assert.deepEqual(await context.cookies(), [], 'The storefront reader stays anonymous');
+  } finally {
+    releaseScripts.resolve();
+    await page.unroute(scriptChunk, holdScript);
+    page.removeListener('request', recordThemeAsset);
+  }
+}
+
+test(
+  'keeps the published storefront theme from first paint through hydration on anonymous reload',
+  { timeout: 300_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-first-paint-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend);
+    const gateway = await startThemeGateway({ startWithoutDraft: true });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+    const first = {
+      ...EARLIER_THEME,
+      '--cf-font-display': 'Georgia, serif',
+      '--cf-font-serif': 'serif',
+    };
+    const next = {
+      ...STORE_DRAFT,
+      '--cf-font-display': 'system-ui, sans-serif',
+      '--cf-font-serif': 'Georgia, serif',
+    };
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (admin, storefront) => {
+        await openPage(admin, {}, async (adminPage, context) => {
+          await openAdminPreview(adminPage, context, admin);
+          await assertVersions(adminPage, '미등록', '미게시');
+          const save = async (palette, tokens, [body, display, serif], expectedVersion) => {
+            await button(adminPage, palette).click();
+            await adminPage
+              .getByRole('combobox', { name: '본문 글꼴', exact: true })
+              .selectOption(body);
+            await adminPage
+              .getByRole('combobox', { name: '영문 제목 글꼴', exact: true })
+              .selectOption(display);
+            await adminPage
+              .getByRole('combobox', { name: '한글 문구 글꼴', exact: true })
+              .selectOption(serif);
+            const [response] = await Promise.all([
+              adminPage.waitForResponse(
+                (response) =>
+                  response.url() === admin + ADMIN_THEME_PATH &&
+                  response.request().method() === 'PUT',
+              ),
+              button(adminPage, '초안 저장').click(),
+            ]);
+            assert.equal(response.status(), 200);
+            assert.equal(response.request().postDataJSON().expectedVersion, expectedVersion);
+            assert.deepEqual((await response.json()).dataBody.draft, tokens);
+            await exactText(adminPage, '초안을 저장했습니다.').waitFor();
+          };
+          const publish = async (version, revision) => {
+            await button(adminPage, '테마 게시').click();
+            await confirmThemeWrite(adminPage, admin + PUBLICATION_PATH, '게시 확인', version);
+            await exactText(adminPage, '테마를 게시했습니다.').waitFor();
+            await assertVersions(adminPage, version + 1, revision);
+          };
+
+          await save('중립', first, ['system-sans', 'georgia', 'system-serif'], null);
+          await publish(0, 1);
+          await save('네이비', next, ['arial', 'system-sans', 'georgia'], 1);
+          await assertVersions(adminPage, 2, 1);
+          await assertDraftFrame(adminPage, next);
+          assert.equal(gateway.publications.length, 1);
+
+          await openPage(storefront, {}, async (ko, koContext) => {
+            await openPage(storefront, {}, async (en, enContext) => {
+              const readers = [
+                [ko, koContext, 'ko'],
+                [en, enContext, 'en'],
+              ];
+              const check = async (tokens, revision, reload) => {
+                for (const [page, context, locale] of readers) {
+                  if (!reload) {
+                    await page.addInitScript(observeFirstHomePaint, {
+                      title: HERO_TITLE + ' span:nth-child(1)',
+                      subtitle: HERO_SUBTITLE,
+                      action: HERO_CTA,
+                    });
+                  }
+                  const before = gateway.publicReads.length;
+                  await checkHomePaint(
+                    page,
+                    context,
+                    storefront,
+                    locale,
+                    (url) =>
+                      reload
+                        ? page.reload({ waitUntil: 'commit' })
+                        : page.goto(url, { waitUntil: 'commit' }),
+                    tokens,
+                  );
+                  const reads = gateway.publicReads.slice(before);
+                  assert.ok(reads.length > 0, locale + ' read the public theme');
+                  for (const read of reads) {
+                    assert.deepEqual(read, {
+                      anonymous: true,
+                      status: 200,
+                      tokens,
+                      etag: 'W/"store-theme-' + revision + '"',
+                    });
+                  }
+                }
+              };
+              await check(first, 1, false);
+              await check(first, 1, true);
+              await publish(2, 2);
+              await check(next, 2, true);
+            });
+          });
+        });
+      },
+      ['admin', 'storefront'],
+      startStandalone,
+    );
+
+    assert.equal(gateway.draftSaves.length, 2);
+    assert.deepEqual(
+      gateway.publications.map(({ authorized, body }) => [authorized, body.expectedVersion]),
+      [
+        [true, 0],
+        [true, 2],
+      ],
+    );
     assert.deepEqual(gateway.rejectedWrites, []);
   },
 );
