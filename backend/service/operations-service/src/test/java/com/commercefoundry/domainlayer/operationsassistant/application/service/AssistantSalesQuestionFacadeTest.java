@@ -32,6 +32,7 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobRegi
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.presenter.AssistantSalesQuestionAdminPresenter;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
@@ -84,7 +85,8 @@ class AssistantSalesQuestionFacadeTest {
     private final JobRegistrationProcessor registration = mock(JobRegistrationProcessor.class);
     private final SalesReportStoreProcessor reports = mock(SalesReportStoreProcessor.class);
     private final AssistantSalesQuestionFacade facade = new AssistantSalesQuestionFacade(
-        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration, reports, new AssistantSalesSnapshotProcessor(mapper));
+        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration, reports, new AssistantSalesSnapshotProcessor(mapper),
+        new AssistantSalesQuestionAdminPresenter());
 
     @BeforeEach
     void setStoreTime() {

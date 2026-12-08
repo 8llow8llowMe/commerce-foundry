@@ -8,6 +8,10 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobCont
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.presenter.AssistantSalesQuestionAdminPresenter;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
@@ -16,6 +20,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantSalesQuestionAdminUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
@@ -44,7 +49,7 @@ import tools.jackson.databind.ObjectMapper;
 /** 검증된 관리자 주체로 내부 순매출 질문을 준비하고, 확정 생성 작업에 연결된 저장 근거를 읽는다. */
 @Service
 @RequiredArgsConstructor
-public class AssistantSalesQuestionFacade {
+public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdminUseCase {
 
     public static final String JOB_TYPE = "ASSISTANT_SALES_QUESTION";
     private static final String DEDUP_PREFIX = "assistant-sales-question:";
@@ -58,6 +63,7 @@ public class AssistantSalesQuestionFacade {
     private final JobRegistrationProcessor registration;
     private final SalesReportStoreProcessor reports;
     private final AssistantSalesSnapshotProcessor snapshots;
+    private final AssistantSalesQuestionAdminPresenter presenter;
 
     public Prepared prepare(MemberPrincipal principal, Question question) {
         long memberId = requireReportRead(principal);
@@ -114,13 +120,38 @@ public class AssistantSalesQuestionFacade {
     /** 질문 행으로 현재 권한과 요청자를 확인하고, 확정된 질문의 저장 입력만 사용한다. */
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
     public Optional<AssistantSalesQuestionResultView> readResult(MemberPrincipal principal, long questionJobId) {
+        return findResult(requireReportRead(principal), questionJobId);
+    }
+
+    @Override
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public AssistantSalesQuestionResponse get(MemberPrincipal principal, String questionId) {
         long memberId = requireReportRead(principal);
+        long id = parseQuestionId(questionId);
+        var view = findResult(memberId, id)
+            .orElseThrow(() -> new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.NOT_FOUND));
+        return presenter.toResponse(id, view);
+    }
+
+    private Optional<AssistantSalesQuestionResultView> findResult(long memberId, long questionJobId) {
         if (questionJobId <= 0) {
             return Optional.empty();
         }
         return jobs.findById(questionJobId)
             .filter(job -> job.id() == questionJobId && JOB_TYPE.equals(job.type()) && Long.valueOf(memberId).equals(job.requestedByMemberId()))
             .map(this::readQuestionResult);
+    }
+
+    private static long parseQuestionId(String questionId) {
+        try {
+            long id = Long.parseLong(questionId);
+            if (id > 0 && Long.toString(id).equals(questionId)) {
+                return id;
+            }
+        } catch (NumberFormatException exception) {
+            throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_ID);
+        }
+        throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_ID);
     }
 
     private AssistantSalesQuestionResultView readQuestionResult(Job job) {

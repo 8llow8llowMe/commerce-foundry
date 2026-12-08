@@ -119,6 +119,7 @@ class GatewayRouteCoverageTest {
         // 정산 재대사 등록(#219 PR3c) — payment 의 /api/v1/admin/settlements/** 와 다른 접두어라 operations 에만 걸린다. 정확 경로도 /** 가 덮는다
         new Sample("/api/v1/admin/settlement-reconcile-jobs", "operations-service"),
         new Sample("/api/v1/admin/reports/sales/1", "operations-service"),
+        new Sample("/api/v1/admin/assistant/questions/1", "operations-service"),
         new Sample("/api/v1/admin/notifications/1", "operations-service"),
         new Sample("/api/v1/admin/onboarding/me/tours/console", "operations-service"),
         new Sample("/api/v1/support/conversations", "support-service"),
@@ -206,6 +207,16 @@ class GatewayRouteCoverageTest {
     @DisplayName("서비스 간 API · discovery locator 꼴 경로 · 다른 버전 경로 · 꺼진 dev 라우트 경로는 어떤 라우트에도 걸리지 않는다")
     void unownedPathMatchesNoRoute(String path) {
         assertThat(matchingRouteIds(path)).isEmpty();
+    }
+
+    @Test
+    void routesOnlyTheAssistantQuestionRead() {
+        String questions = "/api/v1/admin/assistant/questions";
+        assertThat(matchingRouteIds(HttpMethod.POST, questions)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, questions + "/1")).isEmpty();
+        assertThat(matchingRouteIds(questions)).isEmpty();
+        assertThat(matchingRouteIds(questions + "/1/result-download")).isEmpty();
+        assertThat(matchingRouteIds("/api/v1/admin/assistant/findings")).isEmpty();
     }
 
     /**

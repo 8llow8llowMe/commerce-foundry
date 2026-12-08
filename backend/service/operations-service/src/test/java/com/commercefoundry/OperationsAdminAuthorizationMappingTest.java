@@ -70,6 +70,8 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("GET /api/v1/admin/reports/sales", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/reports/sales/{reportId}", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/reports/sales/scheduled-observation", AdminAuthority.REPORT_READ),
+        // 운영 비서 질문 — 현재 리포트 권한과 저장된 요청자가 모두 필요하다
+        Map.entry("GET /api/v1/admin/assistant/questions/{questionId}", AdminAuthority.REPORT_READ),
         // 법적 문서
         Map.entry("GET /api/v1/admin/store/customer-care-guides/{locale}", AdminAuthority.SETTINGS_READ),
         Map.entry("PUT /api/v1/admin/store/customer-care-guides/{locale}/draft", AdminAuthority.SETTINGS_MANAGE),

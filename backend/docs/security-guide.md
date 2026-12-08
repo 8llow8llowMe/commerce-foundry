@@ -322,6 +322,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `PUT /api/v1/admin/shipping-policies/domestic` · `PUT .../international` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `POST /api/v1/admin/campaigns/recipient-previews` | `CS_READ` | 200 | 200 | 200 |
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
+| `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
 | `GET /api/v1/admin/analytics/products/top` · `GET /api/v1/admin/analytics/products/{productId}/daily` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `GET /api/v1/admin/analytics/summary` · `GET /api/v1/admin/analytics/referrers` · `GET /api/v1/admin/analytics/utm` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `POST /api/v1/admin/jobs/{jobId}/cancel` | `REPORT_MANAGE` | 200 | 403 | 403 |
