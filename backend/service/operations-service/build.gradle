@@ -171,6 +171,30 @@ tasks.named('test') {
     systemProperty 'reorder.roundtrip.productDdl', roundtripProductDdl.absolutePath
 }
 
+// #678 두 서비스의 D5 구현은 전용 테스트 JVM에서 직접 부른다. 일반 테스트와 서비스 런타임의 클래스패스는 그대로 둔다.
+def operationsMain = sourceSets.main.output
+def productClasses = roundtripProduct.extensions.getByType(SourceSetContainer).named('main').map { it.output.classesDirs }
+def managedRewriteSources = sourceSets.create('managedRewriteTest') {
+    compileClasspath += operationsMain + files(productClasses)
+    runtimeClasspath += operationsMain + files(productClasses)
+}
+configurations {
+    managedRewriteTestImplementation.extendsFrom testImplementation, implementation
+    managedRewriteTestRuntimeOnly.extendsFrom testRuntimeOnly, runtimeOnly
+}
+dependencies {
+    managedRewriteTestImplementation "org.jsoup:jsoup:${rootProject.ext.jsoupVersion}"
+}
+def managedRewriteTest = tasks.register('managedRewriteTest', Test) {
+    description = '카페24 관리 이미지 저장과 초안 교체의 합성 왕복을 검증한다 (#678).'
+    group = 'verification'
+    testClassesDirs = managedRewriteSources.output.classesDirs
+    classpath = managedRewriteSources.runtimeClasspath
+    mustRunAfter tasks.named('test'), anomalySaturationTest
+    testLogging.events 'passed'
+}
+tasks.named('check') { dependsOn managedRewriteTest }
+
 // #910 대사 왕복의 서비스별 실행 JAR와 합성 DDL을 테스트 입력으로 선언한다.
 def roundtripOrder = project(':service:order-service')
 def roundtripPayment = project(':service:payment-service')
