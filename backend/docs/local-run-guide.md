@@ -113,14 +113,21 @@ docker compose -f docker-compose-local.yml down -v        # 데이터까지 삭�
   - `python ../.github/scripts/backend-ci-matrix.py .` — plan 단계. settings.gradle 의 include 가 `*/*/build.gradle` 디렉터리와 같은지 본다.
     include 를 잊은 모듈은 어느 그룹 job 에도 들어가지 않으므로 여기서만 잡힌다.
     PR 이 고를 모듈을 미리 보려면 바뀐 파일 목록을 넘긴다(CI 와 같은 git 옵션):
-    `git -c core.quotePath=false diff --name-only --no-renames origin/develop...HEAD | python ../.github/scripts/backend-ci-matrix.py . --changed-files -`
+    `git -c core.quotePath=false diff --name-only --no-renames origin/develop...HEAD | python ../.github/scripts/backend-ci-matrix.py . --changed-files - --split-operations`
     — `-c core.quotePath=false` 를 빼면 git 이 한글 경로를 `"..."` 로 감싸 내보내고, 스크립트는 그 경로를 판단하지 못해 전 모듈로 판정한다.
   - `python ../.github/scripts/backend-test-count.py .` — 모듈별 실행 건수. CI 의 그룹 job 은 `--modules "<그룹 모듈>"` 로 자기 그룹만 센다.
 - CI 는 모듈을 **그룹별 병렬 job** 으로 돌린다(`.github/scripts/backend-ci-matrix.py`).
-  - 서비스를 묶어 그룹을 만들고(`product-delivery` · `auth-order`), 나머지 core · cloud · 새 모듈은 전부 `rest` 그룹이다.
+  - 서비스를 묶어 그룹을 만들고(`product-delivery` · `auth-order`), 나머지 모듈은 기본적으로 `rest` 그룹이다.
     그룹 = job 하나다. 무료 Organization 의 동시 실행 job 한도(20) 때문에 그룹을 늘리면 PR 이 몰릴 때 Queued 대기가 길어진다(#194) —
     그룹을 쪼개기보다 job 안 병렬(`org.gradle.parallel`)에 맡긴다.
-  - job 마다 `./gradlew <그룹 모듈>:check --continue --no-build-cache` 로 돌아 한 모듈의 실패가 같은 그룹의 다른 모듈 결과를 가리지 않는다.
+  - 일반 그룹은 `./gradlew <그룹 모듈>:check --continue --no-build-cache` 로 돌아 한 모듈의 실패가 같은 그룹의 다른 모듈 결과를 가리지 않는다.
+  - PR 에서 operations-service 가 선택되면 이 모듈만 `rest` 에서 빼고 두 `ubuntu-latest` job 으로 나눈다(#1371).
+    `operations-notification-aiusage` 는 `:service:operations-service:test` 로 `notification` · `aiusage` 를 실행한다.
+    `operations-remaining` 은 두 패키지를 일반 `test` 에서 제외한 `:service:operations-service:check` 를 실행하고,
+    이 job 에서 768m 전용 `anomalySaturationTest` 도 실행한다. 일반 `test` 와 전용 태스크가 각각 0건인지 확인한다.
+    develop push 의 `rest` 와 로컬 `check` 는 전체 operations-service 테스트를 실행한다.
+  - job 요약에 Gradle 실행 시간과 실제 실행 건수가 나온다. Operations 의 PR 전체 건수는 두 job 합계를 더한다.
+    분할 전 `rest` 의 일반 `test` 건수와 비교할 때는 별도 행으로 집계한 `anomalySaturationTest` 를 제외한다.
   - CI 의 `product-service` 테스트만 JVM fork 2개로 실행한다. 그 외 모듈과 로컬은 기본값인 fork 1개를 쓴다. 테스트 결과는 기존처럼 모듈별 실행 건수로 확인한다.
   - 그룹 결과는 `check` job 이 모은다.
   - Gradle 홈(의존성 · wrapper)은 캐시하지만 빌드 캐시(`caches/build-cache-1`)는 담지 않는다. 캐시는 develop push 실행만 쓰고 PR은 읽기만 한다.

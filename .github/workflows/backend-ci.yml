@@ -57,7 +57,8 @@ permissions:
   contents: read
 
 jobs:
-  # settings.gradle 의 모듈을 그룹으로 나눈다. 그룹 표에 없는 모듈(core · cloud · 새 모듈)은 전부 rest 그룹이다.
+  # settings.gradle 의 모듈을 그룹으로 나눈다. 그룹 표에 없는 모듈(core · cloud · 새 모듈)은 rest 그룹이다.
+  # PR 에서 operations-service 가 선택되면 rest 에서 떼어 별도 두 job 으로 실행한다(#1371).
   # include 집합이 `*/*/build.gradle` 디렉터리와 다르면(include 누락 · 못 읽은 형식) 여기서 실패한다 — 그룹 job 은 그런 모듈을 볼 수 없다.
   plan:
     runs-on: ubuntu-latest
@@ -89,7 +90,7 @@ jobs:
         id: matrix
         env:
           CHANGED_FILES: ${{ github.event_name == 'pull_request' && format('{0}/changed-files.txt', runner.temp) || '' }}
-        run: python3 .github/scripts/backend-ci-matrix.py backend ${CHANGED_FILES:+--changed-files "$CHANGED_FILES"}
+        run: python3 .github/scripts/backend-ci-matrix.py backend ${CHANGED_FILES:+--changed-files "$CHANGED_FILES" --split-operations}
 
   test:
     name: test (${{ matrix.group }})
@@ -116,7 +117,7 @@ jobs:
       # Gradle 홈(의존성 · wrapper · 컴파일된 빌드 스크립트)을 캐시한다. **빌드 캐시(`caches/build-cache-1`)는 담지 않는다** —
       # 담기면 다음 실행에서 test 태스크가 FROM-CACHE 로 건너뛰어진다. `setup-java` 의 `cache: gradle` 을 쓰지 않는 이유도 같다.
       # 캐시 쓰기는 develop push 에서만 한다. 기본값(기본 브랜치에서만 쓰기)이면 기본 브랜치가 main 이라 아무도 캐시를 못 만든다.
-      # job 요약에는 테스트 건수 표만 남긴다 — Gradle 빌드 표는 실패했을 때만 붙인다.
+      # job 요약에는 Gradle 실행 시간과 테스트 건수를 남긴다 — Gradle 빌드 표는 실패했을 때만 붙인다.
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/develop' }}
@@ -132,12 +133,17 @@ jobs:
         id: gradle
         env:
           GRADLE_TASKS: ${{ matrix.tasks }}
+          OPERATIONS_CI_TEST_PARTITION: ${{ matrix.operations_partition }}
         run: |
           config_cache_args=()
           if [[ -n "${GRADLE_ENCRYPTION_KEY:-}" ]]; then
             config_cache_args+=(--configuration-cache)
           fi
-          ./gradlew $GRADLE_TASKS --continue --no-build-cache --stacktrace "${config_cache_args[@]}"
+          started=$SECONDS
+          gradle_exit=0
+          ./gradlew $GRADLE_TASKS --continue --no-build-cache --stacktrace "${config_cache_args[@]}" || gradle_exit=$?
+          printf 'Gradle 실행 시간 **%d초**\n\n' "$((SECONDS - started))" >> "$GITHUB_STEP_SUMMARY"
+          exit "$gradle_exit"
 
       # **초록불이 거짓인지 확인한다.** 통과했는데 실행 건수가 0 이면 여기서 떨어뜨린다 — 그룹 합계뿐 아니라
       # 테스트가 있어야 하는 모듈(실행 모듈 전부 + src/test/java 가 있는 모듈)마다 센다. 로직은 스크립트에 있다(로컬에서도 돌릴 수 있게).
@@ -147,7 +153,10 @@ jobs:
           GRADLE_OUTCOME: ${{ steps.gradle.outcome }}
           CI_GROUP: ${{ matrix.group }}
           CI_MODULES: ${{ matrix.modules }}
-        run: python3 ../.github/scripts/backend-test-count.py . --group "$CI_GROUP" --modules "$CI_MODULES"
+          REQUIRED_TEST_TASK: ${{ matrix.required_test_task }}
+        run: |
+          python3 ../.github/scripts/backend-test-count.py . --group "$CI_GROUP" --modules "$CI_MODULES" \
+            ${REQUIRED_TEST_TASK:+--required-test-task "$REQUIRED_TEST_TASK"}
 
       # `working-directory` 는 액션 입력에 적용되지 않는다 — 경로에 backend/ 를 붙인다.
       - name: Upload test reports
@@ -158,6 +167,8 @@ jobs:
           path: |
             backend/**/build/reports/tests/test/
             backend/**/build/test-results/test/
+            backend/service/operations-service/build/reports/tests/anomalySaturationTest/
+            backend/service/operations-service/build/test-results/anomalySaturationTest/
           retention-days: 7
 
   # 그룹 결과를 하나로 모은다. PR 화면에서 보던 `check` 이름을 유지하고, plan · test 가 모두 성공해야 통과한다.

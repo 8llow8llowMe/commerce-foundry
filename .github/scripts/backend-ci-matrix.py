@@ -1,6 +1,6 @@
 """backend-ci: settings.gradle 의 모듈을 병렬 job 그룹으로 나눈 matrix 를 만든다.
 
-사용: python .github/scripts/backend-ci-matrix.py <backend 디렉터리> [--changed-files <목록 파일 | ->]
+사용: python .github/scripts/backend-ci-matrix.py <backend 디렉터리> [--changed-files <목록 파일 | ->] [--split-operations]
 
 - job 하나에서 `./gradlew check` 를 돌리면 러너 한 대(4 vCPU)의 워커 4개가 모든 모듈의 컴파일 · 테스트를 나눠 써서
   벽시계 시간이 테스트 총량에 비례해 늘어난다. 테스트가 오래 걸리는 서비스만 이름으로 떼어 따로 job 을 준다.
@@ -30,6 +30,7 @@
   `findProject(` 등) 수와 읽어 낸 의존 수가 다를 때, 루트 · 그룹 `build.gradle` 에 project 참조가 있을 때, `apply from` 으로 다른 스크립트를
   읽을 때, `rootDir` · `layout.` · `'../'` · 변수 인자 `rootProject.file(x)` 처럼 이 스크립트가 경로를 풀 수 없게 파일을 읽을 때,
   주석 · 문자열이 닫히지 않았을 때.
+- `--split-operations` 를 쓰는 PR 에서 operations-service 가 선택되면 rest 에서 떼어 두 job 으로 나눈다(#1371).
 - 결과는 GITHUB_OUTPUT 에 `matrix=` · `run_tests=` 로 쓰고, 고른 이유를 stdout 과 GITHUB_STEP_SUMMARY 에 남긴다.
   고를 모듈이 없으면(문서만 바꾼 PR) `run_tests=false` 이고 test job 을 건너뛴다. 로컬에서도 그대로 돌려 볼 수 있다.
 """
@@ -53,6 +54,7 @@ GROUPS = {
     'auth-order': ['service/auth-service', 'service/order-service', 'service/payment-service'],
 }
 REST_GROUP = 'rest'
+OPERATIONS_MODULE = 'service/operations-service'
 
 ALL_MARKER = '__ALL__'
 # 바뀌면 전 모듈을 돌리는 경로. `{backend}` 는 저장소 루트 기준 backend 디렉터리다. fnmatch 의 `*` 는 `/` 도 넘는다
@@ -332,7 +334,7 @@ def select_modules(changed, backend_rel, modules, graph):
     return False, None, dependents_closure(seeds, graph.dependencies), decisions
 
 
-def build_matrix(modules, selected=None):
+def build_matrix(modules, selected=None, split_operations=False):
     known = set(modules)
     errors, owner = [], {}
     for group, members in GROUPS.items():
@@ -346,17 +348,37 @@ def build_matrix(modules, selected=None):
         raise ValueError('\n'.join(errors))
 
     rest = [module for module in modules if module not in owner]
+    split_operations = split_operations and OPERATIONS_MODULE in rest and (selected is None or OPERATIONS_MODULE in selected)
+    if split_operations:
+        rest.remove(OPERATIONS_MODULE)
     groups = [(REST_GROUP, rest)] + list(GROUPS.items())
     if selected is not None:
         groups = [(group, [module for module in members if module in selected]) for group, members in groups]
-    return {'include': [
+    entries = [
         {
             'group': group,
             'modules': ' '.join(members),
             'tasks': ' '.join(':%s:check' % module.replace('/', ':') for module in members),
         }
         for group, members in groups if members
-    ]}
+    ]
+    if split_operations:
+        entries.extend([
+            {
+                'group': 'operations-notification-aiusage',
+                'modules': OPERATIONS_MODULE,
+                'tasks': ':service:operations-service:test',
+                'operations_partition': 'notification-aiusage',
+            },
+            {
+                'group': 'operations-remaining',
+                'modules': OPERATIONS_MODULE,
+                'tasks': ':service:operations-service:check',
+                'operations_partition': 'remaining',
+                'required_test_task': 'anomalySaturationTest',
+            },
+        ])
+    return {'include': entries}
 
 
 def read_changed_files(source):
@@ -408,11 +430,11 @@ def report(full, full_reason, selected, decisions, matrix):
     added = sorted((module, via) for module, via in selected.items() if via)
     if added:
         lines += ['', '의존으로 더한 모듈: ' + ' · '.join('`%s` ← `%s`' % (module, via) for module, via in added)]
-    lines += ['', '| 그룹 | 모듈 |', '|------|------|']
+    lines += ['', '| 그룹 | 모듈 | Gradle 태스크 |', '|------|------|------|']
     for entry in matrix['include']:
-        lines.append('| %s | %s |' % (entry['group'], entry['modules']))
+        lines.append('| %s | %s | `%s` |' % (entry['group'], entry['modules'], entry['tasks']))
     if not matrix['include']:
-        lines.append('| - | - |')
+        lines.append('| - | - | - |')
     return '\n'.join(lines)
 
 
@@ -423,6 +445,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('backend', nargs='?', default='.')
     parser.add_argument('--changed-files', help='저장소 루트 기준 바뀐 파일 목록(한 줄에 하나, - 면 stdin). 없으면 전체')
+    parser.add_argument('--split-operations', action='store_true', help='선택된 operations-service 를 두 PR job 으로 분할')
     args = parser.parse_args()
 
     backend = Path(args.backend).resolve()
@@ -438,7 +461,7 @@ def main():
         graph = read_build_graph(backend, backend_rel, modules)
         full, full_reason, selected, decisions = select_modules(
             read_changed_files(args.changed_files), backend_rel, modules, graph)
-        matrix = build_matrix(modules, None if full else set(selected))
+        matrix = build_matrix(modules, None if full else set(selected), split_operations=args.split_operations)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
