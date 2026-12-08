@@ -5,6 +5,7 @@ export const LOOPBACK = '127.0.0.1';
 export const CONVERSATION_ID = '473';
 export const CONVERSATIONS_PATH = '/api/v1/admin/support/conversations';
 export const DETAIL_PATH = `${CONVERSATIONS_PATH}/${CONVERSATION_ID}`;
+export const INBOX_TARGET = `${CONVERSATIONS_PATH}?status=WAITING_AGENT&page=0&size=20`;
 export const OPERATOR_ID = '101';
 export const OPERATOR_HEADER = 'x-cf-support-operator';
 
@@ -17,8 +18,8 @@ export function operatorCookie(origin) {
   return { url: origin, name: 'cf_admin_at', value: token, httpOnly: true, sameSite: 'Lax' };
 }
 
-export function messagesTarget(cursor) {
-  return `${DETAIL_PATH}/messages?cursor=${cursor}&size=20`;
+export function messagesTarget(cursor, conversationId = CONVERSATION_ID) {
+  return `${CONVERSATIONS_PATH}/${conversationId}/messages?cursor=${cursor}&size=20`;
 }
 
 const metadata = (code, name) => ({ code, name, description: name });
@@ -37,14 +38,53 @@ const detail = {
   events: [],
 };
 
+export function handoffDetail(id, { reason, actorType, requestedAt, assigneeMemberId = null }) {
+  const waiting = metadata('WAITING_AGENT', '상담원 대기');
+  const status = assigneeMemberId ? detail.conversation.status : waiting;
+  const handoff = {
+    kind: metadata('HANDOFF_REQUESTED', '상담원 연결 요청'),
+    fromStatus: metadata('AI_ACTIVE', 'AI 상담 중'),
+    toStatus: waiting,
+    actorType: metadata(...actorType),
+    assigneeMemberId: null,
+    reason: metadata(...reason),
+    occurredAt: requestedAt,
+  };
+  return {
+    conversation: {
+      ...detail.conversation,
+      id,
+      assigneeMemberId,
+      status,
+      handoffReason: handoff.reason,
+      handoffRequestedAt: requestedAt,
+      messageCount: 2,
+    },
+    events: assigneeMemberId
+      ? [
+          handoff,
+          {
+            kind: metadata('ASSIGNED', '상담원 배정'),
+            fromStatus: waiting,
+            toStatus: status,
+            actorType: metadata('ADMIN', '운영자'),
+            assigneeMemberId,
+            reason: null,
+            occurredAt: '2026-01-01T00:00:10Z',
+          },
+        ]
+      : [handoff],
+  };
+}
+
 export function messagePage(cursor, entries, nextCursor, lastSeq = nextCursor) {
   return {
     cursor,
     dataBody: {
-      messages: entries.map(([seq, content]) => ({
+      messages: entries.map(([seq, content, author = ['CUSTOMER', '고객']]) => ({
         id: String(500 + seq),
         seq,
-        authorType: metadata('CUSTOMER', '고객'),
+        authorType: metadata(...author),
         content,
       })),
       hasNext: nextCursor < lastSeq,
@@ -121,10 +161,23 @@ export async function startRefreshGateway() {
     });
     if (!operator) return respond(res, { status: 401, code: 'SECURITY_001' });
     if (method !== 'GET') return respond(res, { status: 405, code: 'SUPPORT_FIXTURE_GET_ONLY' });
-    if (target === DETAIL_PATH) return respond(res, { dataBody: detail });
+    if (target === INBOX_TARGET && scenario.inbox) {
+      return respond(res, {
+        dataBody: {
+          contents: scenario.inbox,
+          page: 0,
+          size: 20,
+          totalElements: scenario.inbox.length,
+          totalPages: 1,
+        },
+      });
+    }
+
+    const requestedDetail = scenario.details.get(target);
+    if (requestedDetail) return respond(res, { dataBody: requestedDetail });
 
     const plan = scenario.pages.shift();
-    if (!plan || target !== messagesTarget(plan.cursor)) {
+    if (!plan || target !== messagesTarget(plan.cursor, plan.conversationId)) {
       return respond(res, { status: 500, code: 'SUPPORT_FIXTURE_UNEXPECTED_READ' });
     }
     if (plan.send) {
@@ -139,8 +192,11 @@ export async function startRefreshGateway() {
   await listening;
   return {
     origin: `http://${LOOPBACK}:${server.address().port}`,
-    use(pages) {
-      scenario = { pages: [...pages], requests: [] };
+    use(pages, { conversations = [detail], inbox } = {}) {
+      const details = new Map(
+        conversations.map((entry) => [`${CONVERSATIONS_PATH}/${entry.conversation.id}`, entry]),
+      );
+      scenario = { pages: [...pages], details, inbox, requests: [] };
       return scenario;
     },
     async close() {
