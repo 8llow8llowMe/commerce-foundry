@@ -176,6 +176,7 @@ bearer가 없으면 기존 X-Support-Guest-Token이 필요하며 누락·형식 
 `ConversationPublicPrivacyPostgresTest`는 합성 PostgreSQL과 공개 HTTP에서 다른 소유자와 미존재의 동일한 404 봉투, 잘못된 문법에 대한 원문 없는 400, 고객과 상담원이 작성한 메시지의 공개 필드·본문을 확인한다.
 비회원은 다음 페이지의 커서가 있어도 만료 시각에 도달하거나 세션 폐기가 커밋되면 401 `GUEST_SESSION_001`을 받는다. 실패 봉투에는 대화 데이터가 없으며, 조회와 실패 응답 모두 `Cache-Control: no-store`다.
 비회원 자격 만료·폐기는 조회 자격을 닫는 경계다. 운영 보존 기간과 삭제 정책은 별도 결정 사항이다.
+정리 보류·증거 보존과 운영 승인 검토는 [상담 자료 정리의 승인 경계](support-retention-review-boundary.md)를 참고한다.
 
 POST 메시지는 게이트웨이 support-write 필수 정책을 통과해야 한다. B2b-1부터 support-write는 비회원 발급(`support-guest-session`)을 뺀
 `/api/v1/support/**` POST 전부를 센다 — 앞으로 생기는 상담 POST도 보호 없이 열리지 않는다(id는 그대로라 진행 중인 버킷이 이어진다). 제한기/IP 해석 비활성·주체 부재·Redis 장애/타임아웃은
