@@ -21,8 +21,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
@@ -36,6 +38,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
@@ -66,6 +69,7 @@ class AssistantSalesQuestionFacadeTest {
     private static final Instant AFTER_MIDNIGHT = BEFORE_MIDNIGHT.plusSeconds(1);
     private static final LocalDate SUN = LocalDate.of(2026, 11, 29);
     private static final long JOB_ID = 81001L;
+    private static final long QUESTION_ID = 81002L;
     private static final long REPORT_ID = 91001L;
     private static final String POINTER = "{\"reportId\":\"91001\"}";
     private static final RetryPolicy RETRY_POLICY = new RetryPolicy(Duration.ofSeconds(30), 2, Duration.ofMinutes(1), 0);
@@ -347,8 +351,99 @@ class AssistantSalesQuestionFacadeTest {
         verify(registration, never()).register(any());
     }
 
+    @Test
+    void deniesLostPermissionBeforeLookingUpTheQuestion() {
+        assertThatThrownBy(() -> facade.readResult(FORMER_REQUESTER, QUESTION_ID)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.readResult(null, QUESTION_ID)).isInstanceOf(AccessDeniedException.class);
+        assertThat(facade.readResult(REQUESTER, 0)).isEmpty();
+        verifyNoInteractions(jobs, reports, registration);
+    }
+
+    @Test
+    void neverReadsASourceForAMissingForeignOrWrongKindQuestion() {
+        var request = facade.toJobRequest(REQUESTER, facade.prepare(REQUESTER, question(DAILY, SUN)));
+        var owned = running(activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), REQUESTER.memberId()))
+            .succeed(null, BEFORE_MIDNIGHT);
+        var system = activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), null);
+        var wrongType = activeSubmission("SALES_REPORT", request.dedupKey(), request.payloadJson(), REQUESTER.memberId());
+        when(jobs.findById(QUESTION_ID)).thenReturn(Optional.of(owned), Optional.of(system), Optional.of(wrongType), Optional.empty());
+
+        assertThat(facade.readResult(OTHER, QUESTION_ID)).isEmpty();
+        assertThat(facade.readResult(REQUESTER, QUESTION_ID)).isEmpty();
+        assertThat(facade.readResult(REQUESTER, QUESTION_ID)).isEmpty();
+        assertThat(facade.readResult(REQUESTER, QUESTION_ID)).isEmpty();
+        verify(jobs, never()).findById(JOB_ID);
+        verifyNoInteractions(reports, registration);
+    }
+
+    @Test
+    void doesNotReadAnUnverifiedStoredScope() {
+        var request = facade.toJobRequest(REQUESTER, facade.prepare(REQUESTER, question(WEEKLY, SUN)));
+        String payload = request.payloadJson();
+        var invalidPayloads = List.of(
+            payload + "{}",
+            payload.replace("\"metric\":\"NET_SALES\"", "\"metric\":\"OTHER\",\"metric\":\"NET_SALES\""),
+            payload.replace("\"81001\"", "81001"),
+            payload.replace("\"81001\"", "\"9999999999999999999\""),
+            payload.replace("2026-11-23", "2026-11-24"),
+            payload.replace("2026-11-23", "+02026-11-23"),
+            payload.replace("2026-11-29", "9999-12-31"),
+            payload.replace("2026-11-23", "2026-11-30").replace("2026-11-29", "2026-12-06"),
+            payload.replace("Asia/Seoul", "UNKNOWN_ZONE"),
+            payload.replace("Asia/Seoul", "GMT+0"),
+            payload.replace("KRW", "UNKNOWN_CURRENCY")
+        );
+        for (String invalid : invalidPayloads) {
+            var invalidQuestion = running(activeSubmission(request.type(), request.dedupKey(), invalid, REQUESTER.memberId())).succeed(null, BEFORE_MIDNIGHT);
+            when(jobs.findById(QUESTION_ID)).thenReturn(Optional.of(invalidQuestion));
+            assertThat(facade.readResult(REQUESTER, QUESTION_ID)).contains(new AssistantSalesQuestionResultView(
+                AssistantSalesQuestionResultView.Status.SUCCEEDED, null, null));
+        }
+        verify(jobs, times(invalidPayloads.size())).findById(QUESTION_ID);
+        verifyNoMoreInteractions(jobs);
+        verifyNoInteractions(reports, registration);
+    }
+
+    @Test
+    void distinguishesConfirmedLeaseExpiryFromRunningOrRetrying() {
+        var request = facade.toJobRequest(REQUESTER, facade.prepare(REQUESTER, question(DAILY, SUN)));
+        var question = running(activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), REQUESTER.memberId()));
+        Instant leaseElapsed = question.leaseExpiresAt().plusSeconds(1);
+        var retriableQuestion = running(Job.register(QUESTION_ID, request.type(), request.payloadJson(), request.dedupKey(),
+            REQUESTER.memberId(), 0, BEFORE_MIDNIGHT, 2));
+        var questionRetry = retriableQuestion.expireLease(leaseElapsed);
+        var failed = question.fail("SYNTHETIC_FAILURE", "synthetic-private-error", false, BEFORE_MIDNIGHT, RETRY_POLICY);
+        var cancelled = question.cancel(BEFORE_MIDNIGHT);
+        var expired = question.expireLease(leaseElapsed);
+        var succeeded = question.succeed(null, BEFORE_MIDNIGHT);
+        when(jobs.findById(QUESTION_ID)).thenReturn(Optional.of(questionRetry), Optional.of(failed), Optional.of(cancelled), Optional.of(expired),
+            Optional.of(succeeded));
+        assertThat(facade.readResult(REQUESTER, QUESTION_ID)).contains(new AssistantSalesQuestionResultView(
+            AssistantSalesQuestionResultView.Status.RETRY_WAITING, leaseElapsed, null));
+        for (var status : List.of(AssistantSalesQuestionResultView.Status.FAILED, AssistantSalesQuestionResultView.Status.CANCELLED,
+            AssistantSalesQuestionResultView.Status.LEASE_EXPIRED)) {
+            assertThat(facade.readResult(REQUESTER, QUESTION_ID)).contains(new AssistantSalesQuestionResultView(status, null, null));
+        }
+        verify(jobs, never()).findById(JOB_ID);
+
+        var source = running(queued(JOB_ID, "SALES_REPORT"));
+        var retry = source.expireLease(leaseElapsed);
+        var sourceExpired = retry.claim("second-synthetic-worker", leaseElapsed, Duration.ofMinutes(1))
+            .expireLease(leaseElapsed.plusSeconds(61));
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(source), Optional.of(retry), Optional.of(sourceExpired));
+
+        assertThat(facade.readResult(REQUESTER, QUESTION_ID).orElseThrow().source().sourceJobStatus()).isEqualTo(SourceJobStatus.RUNNING);
+        var retryAnswer = facade.readResult(REQUESTER, QUESTION_ID).orElseThrow().source();
+        assertThat(retryAnswer.sourceJobStatus()).isEqualTo(SourceJobStatus.RETRY_WAITING);
+        assertThat(retryAnswer.retryScheduledAt()).isEqualTo(leaseElapsed);
+        var expiredAnswer = facade.readResult(REQUESTER, QUESTION_ID).orElseThrow().source();
+        assertThat(expiredAnswer.sourceJobStatus()).isEqualTo(SourceJobStatus.LEASE_EXPIRED);
+        assertThat(expiredAnswer.evidence()).isNull();
+        verifyNoInteractions(reports, registration);
+    }
+
     private static Job activeSubmission(String type, String key, String payload, Long owner) {
-        return Job.register(81002L, type, payload, key, owner, 0, BEFORE_MIDNIGHT, 1);
+        return Job.register(QUESTION_ID, type, payload, key, owner, 0, BEFORE_MIDNIGHT, 1);
     }
 
     private static Question question(SalesReportPeriod.Type type, LocalDate date) {

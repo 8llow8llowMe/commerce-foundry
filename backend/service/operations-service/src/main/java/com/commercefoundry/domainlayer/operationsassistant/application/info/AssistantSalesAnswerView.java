@@ -19,6 +19,7 @@ public record AssistantSalesAnswerView(Scope scope, SourceJobStatus sourceJobSta
         SUCCEEDED,
         FAILED,
         CANCELLED,
+        LEASE_EXPIRED,
         UNAVAILABLE
     }
 }
