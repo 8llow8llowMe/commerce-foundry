@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.dto.response.SupportFaqDailyUsageResponse.Group;
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.dto.response.SupportFaqDailyUsageResponse.Tokens;
 import com.commercefoundry.domainlayer.aiusage.adapter.in.internal.presenter.SupportFaqDailyUsagePresenter;
 import com.commercefoundry.domainlayer.aiusage.application.command.SupportFaqDailyCostDay;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
 import com.commercefoundry.domainlayer.aiusage.application.port.in.SupportFaqDailyUsageUseCase;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDailyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthlyCostQueryPort;
@@ -19,12 +22,15 @@ import com.commercefoundry.domainlayer.aiusage.application.service.SupportFaqDai
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageCostOverviewProcessor;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.AiUsageMonthlyBudgetReadProcessor;
 import com.commercefoundry.domainlayer.aiusage.application.service.processor.SupportFaqDailyUsageProcessor;
+import com.commercefoundry.domainlayer.aiusage.application.service.processor.SupportFaqFailureObservationProcessor;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiBudgetPeriod;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.DailyCost;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.ModelCost;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageMonthlyBudget;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
+import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation.FailureCounts;
 import com.commercefoundry.global.properties.AiUsageProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -45,6 +51,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
@@ -72,7 +79,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({
     AiUsageCostQueryAdapter.class, AiUsageCostQueryPostgresTest.Config.class, AiUsageCostOverviewProcessor.class,
     AiUsageMonthlyBudgetReadProcessor.class, AiUsageMonthRepositoryAdapter.class,
-    SupportFaqDailyUsageFacade.class, SupportFaqDailyUsageProcessor.class, SupportFaqDailyUsagePresenter.class
+    SupportFaqDailyUsageFacade.class, SupportFaqDailyUsageProcessor.class, SupportFaqDailyUsagePresenter.class,
+    SupportFaqFailureObservationProcessor.class
 })
 class AiUsageCostQueryPostgresTest {
 
@@ -93,6 +101,7 @@ class AiUsageCostQueryPostgresTest {
     private static final Instant AS_OF = MONTH_START.plusSeconds(50);
 
     @Autowired SupportFaqDailyUsageUseCase dailyInput;
+    @Autowired SupportFaqFailureObservationProcessor failureObservation;
     @Autowired AiUsageDailyCostQueryPort query;
     @Autowired AiUsageMonthlyCostQueryPort monthlyQuery;
     @Autowired AiUsageCostOverviewProcessor overview;
@@ -114,6 +123,92 @@ class AiUsageCostQueryPostgresTest {
     void clearLedger() {
         jdbc.update("delete from operations.ai_usage_call");
         jdbc.update("delete from operations.ai_usage_month");
+    }
+
+    @Test
+    void observesOnlySettledSupportFaqOutcomesFromTheCompletedOriginalCallDay() {
+        Instant earlySettlement = PREVIOUS_DAY_START.plusSeconds(30);
+        insert(1, PREVIOUS_DAY_START, earlySettlement, AiUsageStatus.COMPLETED, "openai", "shared", "shared", 0, 0L, AiTokenUsage.ZERO);
+        insert(2, PREVIOUS_DAY_START, earlySettlement, AiUsageStatus.UNUSABLE, "openai", "shared", "shared", 0, 0L, AiTokenUsage.ZERO);
+        Instant lastCall = MONTH_START.minus(1, ChronoUnit.MICROS);
+        insert(3, lastCall, lastCall, AiUsageStatus.FAILED, "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        insert(4, PREVIOUS_DAY_START, MONTH_START, AiUsageStatus.TIMEOUT, "openai", "shared", null, 13, 13L, AiTokenUsage.ZERO);
+        insert(5, PREVIOUS_DAY_START, earlySettlement, AiUsageStatus.NOT_SENT, "openai", "shared", null, 3, 0L, AiTokenUsage.ZERO);
+        insert(6, PREVIOUS_DAY_START, earlySettlement, AiUsageStatus.ABANDONED, "openai", "shared", null, 18, 18L, AiTokenUsage.ZERO);
+        insert(7, PREVIOUS_DAY_START, null, AiUsageStatus.PENDING, "openai", "shared", null, 20, null, AiTokenUsage.ZERO);
+        insert(8, PREVIOUS_DAY_START.minus(1, ChronoUnit.MICROS), earlySettlement, AiUsageStatus.FAILED,
+            "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        insert(9, MONTH_START, MONTH_START, AiUsageStatus.FAILED, "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        for (long id : new long[] {10, 11, 12}) {
+            insert(id, PREVIOUS_DAY_START, earlySettlement, AiUsageStatus.FAILED, "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        }
+        jdbc.update("update operations.ai_usage_call set feature = 'product-draft' where id = 10");
+        jdbc.update("update operations.ai_usage_call set owner_service = 'operations-service' where id = 11");
+        jdbc.update("update operations.ai_usage_call set owner_service = null where id = 12");
+
+        var atCutoff = failureObservation.read(NOVEMBER_30, DECEMBER_1, MONTH_START);
+        assertThat(atCutoff).isEqualTo(new SupportFaqFailureObservation(1, 1, 1, 0, 1, 2, 1));
+        assertThat(atCutoff.failureCounts()).contains(new FailureCounts(2, 3));
+
+        var afterCutoff = failureObservation.read(NOVEMBER_30, DECEMBER_1, MONTH_START.plusNanos(100));
+        assertThat(afterCutoff).isEqualTo(new SupportFaqFailureObservation(1, 1, 1, 1, 1, 1, 1));
+        assertThat(afterCutoff.failureCounts()).contains(new FailureCounts(3, 4));
+    }
+
+    @Test
+    void distinguishesUnobservedDenominatorsFromObservedZeroFailures() {
+        var empty = failureObservation.read(DECEMBER_1, DECEMBER_2, NEXT_DAY_START);
+        assertThat(empty).isEqualTo(new SupportFaqFailureObservation(0, 0, 0, 0, 0, 0, 0));
+        assertThat(empty.failureCounts()).isEmpty();
+
+        closed(1, AiUsageStatus.NOT_SENT, null, 0, AiTokenUsage.ZERO);
+        closed(2, AiUsageStatus.ABANDONED, null, 18, AiTokenUsage.ZERO);
+        insert(3, MONTH_START, null, AiUsageStatus.PENDING, "openai", "shared", null, 20, null, AiTokenUsage.ZERO);
+        var excluded = failureObservation.read(DECEMBER_1, DECEMBER_2, NEXT_DAY_START);
+        assertThat(excluded).isEqualTo(new SupportFaqFailureObservation(0, 0, 0, 0, 1, 1, 1));
+        assertThat(excluded.failureCounts()).isEmpty();
+
+        closed(4, AiUsageStatus.COMPLETED, "shared", 0, AiTokenUsage.ZERO);
+        assertThat(failureObservation.read(DECEMBER_1, DECEMBER_2, NEXT_DAY_START).failureCounts()).contains(new FailureCounts(0, 1));
+    }
+
+    @Test
+    void validatesPeriodCompletionInTheConfiguredBudgetZone() {
+        ZoneId zone = ZoneId.of("America/New_York");
+        doReturn(new AiUsageProperties.Budget(null, zone, "0.8", List.of())).when(properties).budget();
+        LocalDate march8 = LocalDate.of(2026, 3, 8);
+        Instant startsAt = Instant.parse("2026-03-08T05:00:00Z");
+        Instant endsAt = Instant.parse("2026-03-09T04:00:00Z");
+        insert(1, startsAt.minus(1, ChronoUnit.MICROS), startsAt, AiUsageStatus.FAILED, null, "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        insert(2, startsAt, startsAt, AiUsageStatus.COMPLETED, "openai", "shared", "shared", 0, 0L, AiTokenUsage.ZERO);
+
+        assertThatThrownBy(() -> failureObservation.read(march8, march8.plusDays(1), endsAt.minusNanos(100)))
+            .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.INVALID_DAILY_WINDOW));
+        assertThat(failureObservation.read(march8, march8.plusDays(1), endsAt).failureCounts()).contains(new FailureCounts(0, 1));
+    }
+
+    @Test
+    void acceptsAtMostThirtyOneNonEmptyCallDays() {
+        var end = DECEMBER_1.plusDays(31);
+        var cutoff = end.atStartOfDay(SEOUL).toInstant();
+        assertThat(failureObservation.read(DECEMBER_1, end, cutoff).failureCounts()).isEmpty();
+        assertInvalidFailureWindow(DECEMBER_1, end.plusDays(1), cutoff.plus(1, ChronoUnit.DAYS));
+        assertInvalidFailureWindow(DECEMBER_1, DECEMBER_1, cutoff);
+        assertInvalidFailureWindow(DECEMBER_2, DECEMBER_1, cutoff);
+        assertInvalidFailureWindow(null, end, cutoff);
+    }
+
+    private void assertInvalidFailureWindow(LocalDate from, LocalDate to, Instant asOf) {
+        assertThatThrownBy(() -> failureObservation.read(from, to, asOf))
+            .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.INVALID_DAILY_WINDOW));
+    }
+
+    @Test
+    void distinguishesLedgerFailureFromAnEmptyObservation() {
+        doThrow(new DataAccessResourceFailureException("synthetic failure"))
+            .when(costAdapter).readSupportFaqFailures(MONTH_START, NEXT_DAY_START, NEXT_DAY_START);
+        assertThatThrownBy(() -> failureObservation.read(DECEMBER_1, DECEMBER_2, NEXT_DAY_START))
+            .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.LEDGER_UNAVAILABLE));
     }
 
     @Test

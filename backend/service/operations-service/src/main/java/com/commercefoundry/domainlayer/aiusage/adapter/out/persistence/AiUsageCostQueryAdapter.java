@@ -4,10 +4,12 @@ import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.repository.AiUsageCostReadRepository.CostRow;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageDailyCostQueryPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.AiUsageMonthlyCostQueryPort;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.SupportFaqFailureObservationPort;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageDailyCostQueryResult;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthlyCostQueryResult;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
 import com.commercefoundry.global.properties.AiUsageProperties;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -15,6 +17,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,7 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @RequiredArgsConstructor
-public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsageMonthlyCostQueryPort {
+public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsageMonthlyCostQueryPort, SupportFaqFailureObservationPort {
 
     private static final String SUPPORT_FAQ = "support-faq";
     private static final String SUPPORT_SERVICE = "support-service";
@@ -108,6 +111,21 @@ public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsa
         return groups.entrySet().stream()
             .map(group -> group.getValue().toMonthlyResult(period, group.getKey()))
             .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SupportFaqFailureObservation readSupportFaqFailures(Instant from, Instant to, Instant asOf) {
+        var settled = new EnumMap<AiUsageStatus, Long>(AiUsageStatus.class);
+        long pending = 0;
+        for (var counts : repository.countByStatus(from, to, ceilToMicros(asOf), SUPPORT_FAQ, SUPPORT_SERVICE)) {
+            settled.put(counts.getStatus(), counts.getSettledCount());
+            pending += counts.getRecordedCount() - counts.getSettledCount();
+        }
+        return new SupportFaqFailureObservation(
+            settled.getOrDefault(AiUsageStatus.COMPLETED, 0L), settled.getOrDefault(AiUsageStatus.UNUSABLE, 0L),
+            settled.getOrDefault(AiUsageStatus.FAILED, 0L), settled.getOrDefault(AiUsageStatus.TIMEOUT, 0L),
+            settled.getOrDefault(AiUsageStatus.NOT_SENT, 0L), pending, settled.getOrDefault(AiUsageStatus.ABANDONED, 0L));
     }
 
     private static Instant ceilToMicros(Instant cutoff) {

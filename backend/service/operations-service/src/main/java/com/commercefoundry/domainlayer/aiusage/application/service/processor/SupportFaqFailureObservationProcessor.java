@@ -1,0 +1,50 @@
+package com.commercefoundry.domainlayer.aiusage.application.service.processor;
+
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
+import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
+import com.commercefoundry.domainlayer.aiusage.application.port.out.SupportFaqFailureObservationPort;
+import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
+import com.commercefoundry.global.properties.AiUsageProperties;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SupportFaqFailureObservationProcessor {
+    private static final LocalDate FIRST_DATE = LocalDate.of(1, 1, 1);
+    private static final LocalDate LAST_DATE = LocalDate.of(9999, 12, 31);
+    private static final Instant LAST_AS_OF = Instant.parse("9999-12-31T23:59:59.999999Z");
+    private static final int MAX_DAYS = 31;
+
+    private final SupportFaqFailureObservationPort observation;
+    private final AiUsageProperties properties;
+
+    /** 예산 시간대 기준으로 관측 컷오프까지 끝난 호출일만 읽는다. */
+    public SupportFaqFailureObservation read(LocalDate from, LocalDate to, Instant asOf) {
+        if (from == null || to == null || asOf == null || from.isBefore(FIRST_DATE) || to.isAfter(LAST_DATE)
+            || !from.isBefore(to) || ChronoUnit.DAYS.between(from, to) > MAX_DAYS || asOf.isAfter(LAST_AS_OF)) {
+            throw new AiUsageException(AiUsageErrorCode.INVALID_DAILY_WINDOW);
+        }
+
+        var zone = properties.budget().zone();
+        Instant start = from.atStartOfDay(zone).toInstant();
+        Instant end = to.atStartOfDay(zone).toInstant();
+        if (asOf.isBefore(end)) {
+            throw new AiUsageException(AiUsageErrorCode.INVALID_DAILY_WINDOW);
+        }
+
+        try {
+            return observation.readSupportFaqFailures(start, end, asOf);
+        } catch (DataAccessException | TransactionException exception) {
+            log.warn("Support FAQ failure observation failed. causeType={}", exception.getClass().getSimpleName());
+            throw new AiUsageException(AiUsageErrorCode.LEDGER_UNAVAILABLE);
+        }
+    }
+}

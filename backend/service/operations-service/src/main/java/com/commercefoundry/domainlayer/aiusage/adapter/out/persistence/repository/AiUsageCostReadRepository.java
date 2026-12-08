@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.aiusage.adapter.out.persistence.entity.Ai
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import jakarta.persistence.QueryHint;
 import java.time.Instant;
+import java.util.List;
 import java.util.stream.Stream;
 import org.hibernate.jpa.HibernateHints;
 import org.springframework.data.jpa.repository.Query;
@@ -32,6 +33,24 @@ public interface AiUsageCostReadRepository extends Repository<AiUsageCallEntity,
          where c.period = :period and c.calledAt < :cutoff and c.feature = :feature and c.ownerService = :ownerService
         """)
     Stream<CostRow> streamMonthlyCostRows(String period, Instant cutoff, String feature, String ownerService);
+
+    @Query("""
+        select c.status as status, count(c.id) as recordedCount,
+               count(case when c.settledAt < :asOf then 1 else null end) as settledCount
+          from AiUsageCallEntity c
+         where c.calledAt >= :from and c.calledAt < :to and c.calledAt < :asOf
+           and c.feature = :feature and c.ownerService = :ownerService
+         group by c.status
+        """)
+    List<StatusCounts> countByStatus(Instant from, Instant to, Instant asOf, String feature, String ownerService);
+
+    interface StatusCounts {
+        AiUsageStatus getStatus();
+
+        long getRecordedCount();
+
+        long getSettledCount();
+    }
 
     interface CostRow {
         Instant getCalledAt();
