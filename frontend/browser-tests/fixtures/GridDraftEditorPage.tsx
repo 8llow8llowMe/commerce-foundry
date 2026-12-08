@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { GridDraftEditor } from '@/app/grid-preview-prototype/GridPreviewPrototype';
+import { DRAFT_PAGE_ID } from '@/app/grid-preview-prototype/grid-preview-draft';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
 declare global {
@@ -16,9 +17,13 @@ declare global {
   }
 }
 
-export default function GridDraftEditorPage() {
+export default function GridDraftEditorPage({
+  publicationMode = false,
+}: {
+  publicationMode?: boolean;
+}) {
   const [fetchImpl] = useState(() => {
-    const syntheticFetch = createSyntheticDraftFetch();
+    const syntheticFetch = createSyntheticDraftFetch(publicationMode ? [] : undefined);
     const observeDraftExchange: typeof fetch = async (input, init) => {
       const response = await syntheticFetch(input, init);
       void response
@@ -38,5 +43,10 @@ export default function GridDraftEditorPage() {
     return observeDraftExchange;
   });
 
-  return <GridDraftEditor fetchImpl={fetchImpl} />;
+  return (
+    <GridDraftEditor
+      fetchImpl={fetchImpl}
+      publicationPageId={publicationMode ? DRAFT_PAGE_ID : undefined}
+    />
+  );
 }

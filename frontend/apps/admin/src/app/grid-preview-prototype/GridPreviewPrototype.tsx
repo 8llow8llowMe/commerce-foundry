@@ -25,6 +25,7 @@ import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
   DRAFT_PAGE_ID,
   fitsDraftAddLimits,
+  productReferenceProblem,
   textRunProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -32,11 +33,13 @@ import {
   reorderBlocks,
   toDocument,
   updateBlockSpan,
+  updateProductReference,
   updateTextRun,
   type Block,
   type EditorBlock,
   type SpanField,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { ProductReferenceField } from '@/app/grid-preview-prototype/ProductReferenceField';
 import { SortableBlockRow, type MoveControl } from '@/app/grid-preview-prototype/SortableBlockRow';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 import { useGridPreviewDraft } from '@/app/grid-preview-prototype/use-grid-preview-draft';
@@ -133,12 +136,14 @@ export function GridDraftEditor({
     onDragCancel: ({ active }) => `‘${nameOf(active.id)}’ 블록 이동을 취소했습니다.`,
   };
 
-  function addBlock(type: Block['type']) {
+  function addBlock(type: Block['type'], productId?: string) {
     if (editLocked || isDragging) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
-    if (publicationPageId && (type === 'product' || type === 'look')) {
-      return '이 화면에서는 기존 문서의 상품·룩 참조를 편집할 수 있습니다.';
+    if (publicationPageId && type === 'look') return '이 화면에서는 룩을 추가할 수 없습니다.';
+    if (publicationPageId && type === 'product') {
+      const error = productReferenceProblem(productId ?? '');
+      if (error) return error;
     }
-    const item = createTopLevelBlock(items, type);
+    const item = createTopLevelBlock(items, type, productId);
     const next = [...items, item];
     if (!fitsDraftAddLimits(toDocument(next))) {
       return '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
@@ -318,6 +323,18 @@ export function GridDraftEditor({
               readOnly={editLocked || isDragging}
               onTextChange={(index, text) => changeText(key, index, text)}
             />
+          ) : block.type === 'product' ? (
+            <div key={key} className="min-w-0 bg-muted p-3">
+              <ProductReferenceField
+                label={`${label} ID`}
+                productId={block.productId}
+                readOnly={editLocked || isDragging}
+                onChange={(productId) => {
+                  if (!isDragging)
+                    editItems((current) => updateProductReference(current, key, productId));
+                }}
+              />
+            </div>
           ) : null,
         )}
       </section>
