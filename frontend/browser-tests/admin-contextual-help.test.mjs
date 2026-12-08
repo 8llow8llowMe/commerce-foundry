@@ -21,6 +21,8 @@ assert.equal(origin.hostname, '127.0.0.1');
 
 const ONBOARDING = '/api/v1/admin/onboarding/me';
 const CONSOLE = `${ONBOARDING}/tours/console`;
+const MENU = `${ONBOARDING}/tours/store-navigation`;
+const STORE = '/api/v1/admin/store';
 const MISSING_PAGE_ID = '42';
 const MAIN_SECTION = {
   sectionId: '11',
@@ -76,6 +78,15 @@ async function search(page, term) {
   return input;
 }
 
+async function readSettingsHelp(page) {
+  const summary = page.getByText('저장과 공개 확인 도움말', { exact: true });
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  const guide = page.locator('details[open]').filter({ has: summary });
+  await guide.waitFor();
+  return guide;
+}
+
 async function until(predicate) {
   for (let attempt = 0; attempt < 60; attempt++) {
     if (predicate()) return;
@@ -84,7 +95,7 @@ async function until(predicate) {
   assert.fail('Expected fixture observation did not arrive');
 }
 
-test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', { timeout: 60_000 }, async (t) => {
+test('어드민 도움말 (#1411·#1415·#1418)', { timeout: 60_000 }, async (t) => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
     args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
@@ -109,10 +120,26 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', {
     ]);
 
     const patches = [];
+    const menuPatches = [];
+    const storeRequests = [];
+    let menuStatus = 'NOT_STARTED';
+    let footer = null;
+    const revision = {
+      revisionNumber: 1,
+      createdBy: '42',
+      createdAt: '2026-01-01T00:00:00Z',
+      publishedBy: null,
+      publishedAt: null,
+    };
     const blocked = [];
     const draftReads = [];
     const envelope = (route, dataBody) =>
       route.fulfill({ json: { dataHeader: { success: true }, dataBody } });
+    const missing = (route, resultCode) =>
+      route.fulfill({
+        status: 404,
+        json: { dataHeader: { success: false, resultCode }, dataBody: null },
+      });
     await context.route(/^https?:\/\//, async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -123,11 +150,78 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', {
         status = update.status;
         return envelope(route, null);
       }
+      if (url.origin === origin.origin && url.pathname === MENU && method === 'PATCH') {
+        const update = request.postDataJSON();
+        menuPatches.push(update);
+        menuStatus = update.status;
+        return envelope(route, null);
+      }
+      if (url.origin === origin.origin && url.pathname.startsWith(STORE + '/')) {
+        const path = url.pathname;
+        const body = request.postDataJSON();
+        storeRequests.push({ method, path, ...(body === null ? {} : { body }) });
+        if (method === 'GET') {
+          if (path === STORE + '/profile') return missing(route, 'STORE_PROFILE_001');
+          if (path === STORE + '/footer')
+            return footer ? envelope(route, footer) : missing(route, 'STORE_FOOTER_001');
+          if (path === STORE + '/navigation')
+            return envelope(route, {
+              version: 1,
+              latestRevision: 1,
+              publishedRevision: null,
+              revision: { ...revision, items: [] },
+            });
+          if (path === STORE + '/legal-documents') return envelope(route, []);
+          if (path === STORE + '/legal-documents/TERMS/ko')
+            return missing(route, 'LEGAL_DOCUMENT_001');
+          if (path === STORE + '/brand-assets')
+            return envelope(route, {
+              version: '0',
+              draft: { logo: null, darkLogo: null, icon: null },
+              publication: null,
+            });
+          if (path === STORE + '/brand-assets/publications')
+            return envelope(route, {
+              contents: [],
+              page: 0,
+              size: 10,
+              totalElements: 0,
+              totalPages: 0,
+            });
+        }
+        if (path === STORE + '/footer' && method === 'PUT') {
+          footer = {
+            version: 1,
+            latestRevision: 1,
+            publishedRevision: null,
+            revision: { ...revision, copyrightText: body.copyrightText, links: body.links },
+          };
+          return envelope(route, footer);
+        }
+        if (path === STORE + '/footer/publication' && method === 'POST' && footer) {
+          footer = {
+            ...footer,
+            version: 2,
+            publishedRevision: 1,
+            revision: {
+              ...footer.revision,
+              publishedBy: '42',
+              publishedAt: '2026-01-01T00:01:00Z',
+            },
+          };
+          return envelope(route, footer);
+        }
+        blocked.push(`${method} ${path}`);
+        return route.abort();
+      }
       if (url.origin === origin.origin && method === 'GET') {
         if (url.pathname === ONBOARDING) {
           await onboardingReady;
           return envelope(route, {
-            tours: [{ guideKey: 'console', guideVersion: 1, status: { code: status } }],
+            tours: [
+              { guideKey: 'console', guideVersion: 1, status: { code: status } },
+              { guideKey: 'store-navigation', guideVersion: 1, status: { code: menuStatus } },
+            ],
             tasks: [
               {
                 taskKey: 'SHIPPING_POLICY_SAVED',
@@ -137,6 +231,7 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', {
             ],
           });
         }
+        if (url.pathname === '/api/v1/admin/categories') return envelope(route, { categories: [] });
         if (url.pathname === '/api/v1/admin/support/conversations') {
           return envelope(route, {
             contents: [],
@@ -183,7 +278,7 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
-    return { page, patches, blocked, draftReads };
+    return { page, patches, menuPatches, storeRequests, blocked, draftReads };
   }
 
   await t.test(
@@ -469,6 +564,153 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', {
       await page.waitForURL('**/#start-checklist');
       await page.locator('#start-checklist').getByText('1개 중 0개 완료').waitFor();
       assert.equal(patches.length, finished);
+      assert.deepEqual(blocked, []);
+    },
+  );
+
+  await t.test('대표 관리자는 다섯 화면에서 저장과 고객 확인 위치를 찾는다', async (subtest) => {
+    const { page, storeRequests, blocked } = await syntheticOperator(subtest, 'OWNER', 'COMPLETED');
+    for (const [path, action, result] of [
+      ['profile', /공개 정보 저장.*저장과 함께/, /푸터의 사업자·고객센터 정보와 브라우저 탭 제목/],
+      [
+        'legal-documents',
+        /초안 저장 \(공개 안 됨\).*언어마다 별도로 게시/,
+        /푸터에서 이용약관 또는 개인정보처리방침/,
+      ],
+      [
+        'footer',
+        /초안 저장 \(공개 안 됨\).*첫 게시 전에는 기본 푸터/,
+        /페이지 하단.*채널·링크와 저작권 문구/,
+      ],
+      [
+        'navigation',
+        /초안 저장 \(공개 안 됨\).*첫 게시 전에는 기본 메뉴/,
+        /PC 상단 메뉴, 모바일 바로가기와 전체 메뉴/,
+      ],
+      [
+        'brand-assets',
+        /초안 저장 \(공개 안 됨\).*저장한 초안 게시하기/,
+        /헤더의 메인 로고와 브라우저 탭 아이콘/,
+      ],
+    ]) {
+      await page.goto(new URL(`/store/${path}`, origin).href);
+      const guide = await readSettingsHelp(page);
+      await guide.getByText(/대표 관리자의 설정 관리 권한/).waitFor();
+      await guide.getByText(action).waitFor();
+      await guide.getByText(result).waitFor();
+      if (path === 'profile') {
+        await byButton(page, '공개 정보 저장').waitFor();
+        assert.equal(await byLink(guide, '관리자 계정').getAttribute('href'), '/admins');
+        assert.equal(await byLink(guide, '관리자 감사 로그').getAttribute('href'), '/audit-logs');
+      }
+    }
+    assert.ok(storeRequests.every(({ method }) => method === 'GET'));
+    assert.deepEqual(blocked, []);
+  });
+
+  await t.test(
+    '설정 권한이 없는 직원은 직접 접근해도 도움말과 편집 화면을 보지 못한다',
+    async (subtest) => {
+      const { page, storeRequests, blocked } = await syntheticOperator(
+        subtest,
+        'STAFF',
+        'COMPLETED',
+      );
+      for (const path of ['profile', 'legal-documents', 'footer', 'navigation', 'brand-assets']) {
+        await page.goto(new URL(`/store/${path}`, origin).href);
+        const main = page.getByRole('main');
+        await main.getByText('이 기능을 사용할 권한이 없습니다.').waitFor();
+        assert.equal(await main.getByText('저장과 공개 확인 도움말').count(), 0);
+        assert.equal(await main.locator('form').count(), 0);
+      }
+      assert.deepEqual(storeRequests, []);
+      assert.deepEqual(blocked, []);
+    },
+  );
+
+  await t.test('푸터는 필수값을 확인한 뒤 초안 저장과 게시를 구분한다', async (subtest) => {
+    const { page, storeRequests, blocked } = await syntheticOperator(subtest, 'OWNER', 'COMPLETED');
+    await page.goto(new URL('/store/footer', origin).href);
+    await readSettingsHelp(page);
+    await page.getByText(/아직 저장한 푸터 설정이 없습니다/).waitFor();
+    await byButton(page, '링크 추가').click();
+    await byButton(page, '초안 저장 (공개 안 됨)').click();
+    await page
+      .getByText(/표시명을 공백이 아닌 80자 이내/)
+      .first()
+      .waitFor();
+    assert.equal(storeRequests.filter(({ method }) => method === 'PUT').length, 0);
+    await page.getByRole('button', { name: /삭제$/ }).click();
+    await page.getByRole('textbox', { name: '국문', exact: true }).fill('합성 푸터 문구');
+    await page.getByRole('textbox', { name: '영문', exact: true }).fill('Synthetic footer');
+    await page.getByRole('heading', { name: '미리보기 (저장 전 입력)' }).waitFor();
+    await byButton(page, '초안 저장 (공개 안 됨)').click();
+    await page
+      .getByText('1번 초안까지 저장했습니다. 아직 게시하지 않아 고객에게 보이지 않습니다.')
+      .waitFor();
+    assert.equal(storeRequests.filter(({ method }) => method === 'POST').length, 0);
+    await byButton(page, '1번 게시하기…').click();
+    const confirmation = page.getByRole('alertdialog');
+    await confirmation.getByText(/1번 초안을 게시할까요/).waitFor();
+    await byButton(confirmation, '게시').click();
+    await page.getByText('1번이 공개 중입니다(최신 리비전).').waitFor();
+    assert.deepEqual(
+      storeRequests.filter(({ method }) => method !== 'GET'),
+      [
+        {
+          method: 'PUT',
+          path: STORE + '/footer',
+          body: {
+            expectedVersion: null,
+            copyrightText: { ko: '합성 푸터 문구', en: 'Synthetic footer' },
+            links: [],
+          },
+        },
+        {
+          method: 'POST',
+          path: STORE + '/footer/publication',
+          body: {
+            expectedVersion: 1,
+            revisionNumber: 1,
+          },
+        },
+      ],
+    );
+    assert.deepEqual(blocked, []);
+  });
+
+  await t.test(
+    '메뉴 투어는 초안·미리보기·게시를 안내하고 운영자 진행만 기록한다',
+    async (subtest) => {
+      const { page, menuPatches, storeRequests, blocked } = await syntheticOperator(
+        subtest,
+        'OWNER',
+        'COMPLETED',
+      );
+      await page.goto(new URL('/store/navigation', origin).href);
+      await page.getByText(/아직 게시하지 않아 고객에게는 기본 메뉴가 보입니다/).waitFor();
+      await openByKeyboard(page);
+      await byButton(panel(page), '이 화면 안내 시작').click();
+      await waitForTourStep(page, '메뉴 구조');
+      for (const step of ['선택한 항목', '초안 저장', '미리보기', '게시']) {
+        await page.keyboard.press('ArrowRight');
+        await waitForTourStep(page, step);
+      }
+      await byButton(page.getByRole('dialog', { name: '게시', exact: true }), '마치기').click();
+      await until(() => menuPatches.some(({ status }) => status === 'COMPLETED'));
+      assert.ok(menuPatches.some(({ status }) => status === 'IN_PROGRESS'));
+      assert.ok(menuPatches.every(({ guideVersion }) => guideVersion === 1));
+      assert.deepEqual(menuPatches.at(-1), {
+        guideVersion: 1,
+        status: 'COMPLETED',
+        currentStep: 4,
+      });
+      await page.evaluate(() => window.localStorage.removeItem('cf_admin_tour_seen'));
+      await page.reload();
+      await openByKeyboard(page);
+      await byButton(panel(page), '이 화면 안내 다시 보기').waitFor();
+      await page.getByText(/아직 게시하지 않아 고객에게는 기본 메뉴가 보입니다/).waitFor();
+      assert.ok(storeRequests.every(({ method }) => method === 'GET'));
       assert.deepEqual(blocked, []);
     },
   );
