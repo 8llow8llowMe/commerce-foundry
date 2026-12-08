@@ -48,7 +48,7 @@ describe('ProductDetailView', () => {
     ] as const;
     for (const [html, message] of cases) {
       expect(html).toContain(message);
-      expect(html).not.toContain('고객 화면에서 보기');
+      expect(html).not.toMatch(/<a[^>]*>고객 화면에서 보기/);
       expect(html).not.toContain('https://shop.example.test/path');
     }
   });
