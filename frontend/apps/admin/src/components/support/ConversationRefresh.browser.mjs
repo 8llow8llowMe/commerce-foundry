@@ -18,9 +18,11 @@ import {
   CONVERSATION_ID,
   CONVERSATIONS_PATH,
   DETAIL_PATH,
+  INBOX_TARGET,
   LOOPBACK,
   OPERATOR_HEADER,
   OPERATOR_ID,
+  handoffDetail,
   holdResponse,
   messagePage,
   messagesTarget,
@@ -38,6 +40,9 @@ const initial = '처음 저장된 합성 메시지';
 const initialPage = messagePage(0, [[1, initial]], 1);
 const forbiddenLabel = '이 기능을 사용할 권한이 없습니다.';
 const refreshLabel = '새 메시지 확인';
+const resumeLabel = '메시지 자동 갱신 다시 시작';
+const previousMessagesLabel = '이전에 확인한 메시지입니다.';
+const emptyMessagesLabel = '조회된 고객·상담원 메시지가 없습니다.';
 const pollMs = 10_000;
 const catchUpMs = 1_000;
 
@@ -133,7 +138,7 @@ async function assertSupportResponse(pending, status) {
   return response;
 }
 
-async function openConversation(context) {
+async function openConversation(context, expected = [initial]) {
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
@@ -150,7 +155,7 @@ async function openConversation(context) {
   const overview = page.getByRole('region', { name: '상담 정보' });
   const history = page.getByRole('region', { name: '대화 이력' });
   await overview.getByText('내 담당', { exact: true }).waitFor();
-  await assertHistory(history, [initial]);
+  await assertHistory(history, expected);
   await history.getByRole('button', { name: refreshLabel, exact: true }).waitFor();
   return { page, overview, history, requests };
 }
@@ -164,7 +169,7 @@ async function assertHistory(history, expected) {
 }
 
 async function assertTrace(screen, scenario, cursors) {
-  const targets = [DETAIL_PATH, ...cursors.map(messagesTarget)];
+  const targets = [DETAIL_PATH, ...cursors.map((cursor) => messagesTarget(cursor))];
   assert.deepEqual(
     screen.requests.map((request) => [request.method(), request.url()]),
     targets.map((target) => ['GET', origin + target]),
@@ -242,7 +247,7 @@ test(
 );
 
 test(
-  '자동 GET이 429이면 Retry-After 이후에도 멈추고 같은 커서의 수동 GET이 성공하면 자동 조회를 재개한다',
+  '자동 GET이 429이면 수동 재개가 실패한 뒤에도 멈추고 같은 커서의 수동 GET이 성공하면 재개한다',
   { timeout: 45_000 },
   async () => {
     const recovered = '수동 재시도로 합류한 메시지';
@@ -250,6 +255,7 @@ test(
     const scenario = gateway.use([
       initialPage,
       { cursor: 1, status: 429, code: 'GATEWAY_006', headers: { 'retry-after': '2' } },
+      { cursor: 1, status: 503, code: 'SUPPORT_FIXTURE_UNAVAILABLE' },
       messagePage(1, [[2, recovered]], 2),
       messagePage(2, [[3, subsequent]], 3),
     ]);
@@ -262,10 +268,12 @@ test(
       assert.equal((await limited.json()).dataHeader.resultCode, 'GATEWAY_006');
       const notice = history
         .getByRole('alert')
-        .getByText('요청이 많습니다. 잠시 후 다시 시도해 주세요.');
+        .getByText('요청이 많아 메시지 자동 갱신을 일시 중지했습니다. 잠시 후 다시 시작해 주세요.');
       await notice.waitFor();
       await assertHistory(history, [initial]);
-      const retry = history.getByRole('button', { name: '다시 불러오기', exact: true });
+      const previous = history.getByText(previousMessagesLabel, { exact: true });
+      await previous.waitFor();
+      const retry = history.getByRole('button', { name: resumeLabel, exact: true });
       assert.ok(await retry.isDisabled());
 
       await page.clock.runFor(1_999);
@@ -276,15 +284,32 @@ test(
       await notice.waitFor();
       await assertTrace(screen, scenario, [0, 1]);
 
+      const failed = supportResponse(page, messagesTarget(1));
+      await retry.click();
+      await assertSupportResponse(failed, 503);
+      await history
+        .getByRole('alert')
+        .getByText('메시지를 불러오지 못했습니다. 자동 갱신이 일시 중지된 상태입니다.')
+        .waitFor();
+      await previous.waitFor();
+      await assertHistory(history, [initial]);
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('online'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await page.clock.runFor(3 * pollMs);
+      await assertTrace(screen, scenario, [0, 1, 1]);
+
       const manual = supportResponse(page, messagesTarget(1));
       await retry.click();
       await assertSupportResponse(manual, 200);
       await assertHistory(history, [initial, recovered]);
       assert.equal(await notice.count(), 0);
+      assert.equal(await previous.count(), 0);
 
-      await assertAutomaticRead(screen, scenario, [0, 1, 1], 2, pollMs);
+      await assertAutomaticRead(screen, scenario, [0, 1, 1, 1], 2, pollMs);
       await assertHistory(history, [initial, recovered, subsequent]);
-      await assertTrace(screen, scenario, [0, 1, 1, 2]);
+      await assertTrace(screen, scenario, [0, 1, 1, 1, 2]);
     } finally {
       await context.close();
     }
@@ -309,6 +334,9 @@ test(
       await page.clock.runFor(pollMs);
       await withDeadline(held.arrived, 8, '자동 GET이 합성 게이트웨이에 도착하지 않았습니다.');
       await assertTrace(screen, scenario, [0, 1]);
+      await history.getByRole('status').getByText('메시지를 갱신하는 중…').waitFor();
+      await history.getByText(previousMessagesLabel, { exact: true }).waitFor();
+      await assertHistory(history, [initial]);
       const automatic = screen.requests.at(-1);
       const canceled = page.waitForEvent('requestfailed', (request) => request === automatic);
       void canceled.catch(() => {});
@@ -342,6 +370,145 @@ test(
       await assertTrace(screen, scenario, [0, 1, 1]);
     } finally {
       held.release();
+      await context.close();
+    }
+  },
+);
+
+test(
+  '상담 인박스로 다른 상담을 열면 늦은 메시지 응답이 취소되고 해당 상담의 근거만 보인다',
+  { timeout: 45_000 },
+  async () => {
+    const nextId = '474';
+    const nextDetailPath = `${CONVERSATIONS_PATH}/${nextId}`;
+    const first = handoffDetail(CONVERSATION_ID, {
+      reason: ['AI_FAILURE', 'AI 응답 실패'],
+      actorType: ['SYSTEM', '자동 처리'],
+      requestedAt: '2026-01-01T00:00:01Z',
+      assigneeMemberId: OPERATOR_ID,
+    });
+    const second = handoffDetail(nextId, {
+      reason: ['CUSTOMER_REQUEST', '고객 요청'],
+      actorType: ['CUSTOMER', '회원 고객'],
+      requestedAt: '2026-01-01T00:00:05Z',
+    });
+    const agentReply = '첫 상담의 합성 답장';
+    const lateMessage = '이전 상담에서 늦게 반환한 합성 메시지';
+    const late = holdResponse(messagePage(2, [[3, lateMessage]], 3));
+    const emptyPage = messagePage(0, [], 0, second.conversation.messageCount);
+    const nextInitial = holdResponse({
+      ...emptyPage,
+      conversationId: nextId,
+      dataBody: { ...emptyPage.dataBody, hasNext: false },
+    });
+    const firstMessages = [initial, agentReply];
+    const scenario = gateway.use(
+      [
+        messagePage(
+          0,
+          [
+            [1, initial],
+            [2, agentReply, ['AGENT', '상담원']],
+          ],
+          2,
+        ),
+        late,
+        nextInitial,
+      ],
+      { conversations: [first, second], inbox: [second.conversation] },
+    );
+    const context = await staffContext();
+    try {
+      const { page, overview, history, requests } = await openConversation(context, firstMessages);
+      const events = page.getByRole('region', { name: '처리 이력' });
+      await overview.getByText('AI 응답 실패', { exact: true }).waitFor();
+      await overview.getByText('자동 처리', { exact: true }).waitFor();
+      assert.equal(
+        await overview.locator('time').getAttribute('datetime'),
+        first.conversation.handoffRequestedAt,
+      );
+      await events.getByText(`배정된 담당자 ID ${OPERATOR_ID}`, { exact: true }).waitFor();
+      assert.deepEqual(
+        await events.getByRole('listitem').locator('p:first-child').allTextContents(),
+        ['상담원 연결 요청', '상담원 배정'],
+      );
+      assert.deepEqual(
+        await history.getByRole('listitem').locator('p:first-child').allTextContents(),
+        ['고객', '상담원'],
+      );
+
+      await page.evaluate(() => {
+        window.__supportNavigationFixture = true;
+      });
+      await page.clock.runFor(pollMs);
+      await withDeadline(late.arrived, 8, '이전 상담의 자동 GET이 도착하지 않았습니다.');
+      await history.getByRole('status').getByText('메시지를 갱신하는 중…').waitFor();
+      await history.getByText(previousMessagesLabel, { exact: true }).waitFor();
+      const oldRequest = requests.at(-1);
+      const canceled = page.waitForEvent('requestfailed', (request) => request === oldRequest);
+      void canceled.catch(() => {});
+
+      await page.getByRole('main').getByRole('link', { name: '상담 인박스', exact: true }).click();
+      await page.getByRole('heading', { name: '상담 인박스', exact: true }).waitFor();
+      const nextRead = supportResponse(page, nextDetailPath);
+      const nextMessagesRead = supportResponse(page, messagesTarget(0, nextId));
+      await page.getByRole('link', { name: `#${nextId}`, exact: true }).click();
+      await page.getByRole('heading', { name: `상담 상세 #${nextId}` }).waitFor();
+      assert.equal(await page.evaluate(() => window.__supportNavigationFixture), true);
+      assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+      await assertSupportResponse(nextRead, 200);
+      await withDeadline(nextInitial.arrived, 8, '새 상담의 메시지 GET이 도착하지 않았습니다.');
+      await history.getByRole('status').getByText('메시지를 불러오는 중…').waitFor();
+      assert.equal(await history.getByText(emptyMessagesLabel, { exact: true }).count(), 0);
+      assert.equal(await history.getByRole('listitem').count(), 0);
+
+      late.release();
+      assert.equal(
+        await withDeadline(late.finished, 8, '이전 상담의 지연 응답 전송 시간 초과'),
+        200,
+      );
+      assert.equal(await oldRequest.response(), null);
+      nextInitial.release();
+      await assertSupportResponse(nextMessagesRead, 200);
+      await history.getByText(emptyMessagesLabel, { exact: true }).waitFor();
+      await overview.getByText('미지정', { exact: true }).waitFor();
+      await overview.getByText('고객 요청', { exact: true }).waitFor();
+      await overview.getByText('회원 고객', { exact: true }).waitFor();
+      assert.equal(
+        await overview.locator('time').getAttribute('datetime'),
+        second.conversation.handoffRequestedAt,
+      );
+      assert.equal(await events.getByRole('listitem').count(), 1);
+      assert.match(await events.getByRole('listitem').innerText(), /회원 고객 · 고객 요청/);
+      for (const stale of [
+        initial,
+        agentReply,
+        lateMessage,
+        '자동 처리',
+        'AI 응답 실패',
+        previousMessagesLabel,
+      ]) {
+        assert.equal(await page.getByText(stale, { exact: true }).count(), 0);
+      }
+      const targets = [
+        DETAIL_PATH,
+        messagesTarget(0),
+        messagesTarget(2),
+        INBOX_TARGET,
+        nextDetailPath,
+        messagesTarget(0, nextId),
+      ];
+      assert.deepEqual(
+        scenario.requests.map(({ target, method }) => [method, target]),
+        targets.map((target) => ['GET', target]),
+      );
+      assert.deepEqual(
+        requests.map((request) => request.url()),
+        targets.map((target) => origin + target),
+      );
+    } finally {
+      late.release();
+      nextInitial.release();
       await context.close();
     }
   },

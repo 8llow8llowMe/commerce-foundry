@@ -3,9 +3,9 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
-import { accessDeniedOf, FORBIDDEN_INLINE, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { accessDeniedOf, FORBIDDEN_INLINE, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import {
   CONVERSATIONS_HREF,
@@ -274,7 +274,7 @@ export function ConversationDetailScreen({
           <p role="alert" className="text-sm text-danger">
             {current.saveSessionExpired
               ? '로그인이 만료되어 상담을 불러올 수 없습니다. 새 탭에서 어드민에 다시 로그인한 뒤 다시 불러와 주세요.'
-              : LOAD_FAILED}
+              : '상담 상세를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'}
           </p>
           <Button
             variant="secondary"
@@ -350,7 +350,7 @@ function ConversationOverview({
   operatorId: string | null;
 }) {
   const { conversation, events } = detail;
-  const { handoffReason, handoffRequestedAt } = conversation;
+  const { assigneeMemberId, handoffReason, handoffRequestedAt } = conversation;
   const latestHandoff = events.findLast(
     (event) => event.kind.code === 'HANDOFF_REQUESTED' || event.kind.code === 'HANDOFF_CANCELLED',
   );
@@ -360,24 +360,39 @@ function ConversationOverview({
     latestHandoff.reason?.code === handoffReason?.code
       ? latestHandoff.actorType.name
       : '기록 없음';
-  const fields = [
+  const assignment = assigneeMemberId
+    ? assigneeMemberId === operatorId
+      ? '내 담당'
+      : operatorId
+        ? '다른 운영자 담당'
+        : '배정됨'
+    : '미지정';
+  const fields: [string, ReactNode][] = [
     ['상태', conversation.status.name],
-    [
-      '담당자',
-      conversation.assigneeMemberId === operatorId && operatorId
-        ? '내 담당'
-        : (conversation.assigneeMemberId ?? '미지정'),
-    ],
+    ['담당자', assignment],
     ['고객 구분', conversation.customerType.name],
     ['상담 언어', conversation.locale.name],
-    ...(handoffReason && handoffRequestedAt
-      ? [
-          ['이관 사유', handoffReason.name],
-          ['이관 요청 주체', requestActor],
-          ['이관 요청 시각', formatDateTime(handoffRequestedAt)],
-        ]
-      : [['이관 요청', '현재 이관 요청이 없습니다.']]),
   ];
+  if (assigneeMemberId) fields.push(['담당 운영자 ID', assigneeMemberId]);
+  if (handoffReason && handoffRequestedAt) {
+    fields.push(
+      ['이관 사유', handoffReason.name],
+      ['이관 요청 주체', requestActor],
+      [
+        '이관 요청 시각',
+        <time key="handoffRequestedAt" dateTime={handoffRequestedAt}>
+          {formatDateTime(handoffRequestedAt)}
+        </time>,
+      ],
+    );
+  } else {
+    fields.push([
+      '이관 요청',
+      latestHandoff?.kind.code === 'HANDOFF_CANCELLED'
+        ? '현재 이관 요청이 없습니다. 마지막 요청이 취소되었습니다.'
+        : '현재 이관 요청이 없습니다.',
+    ]);
+  }
 
   return (
     <>
@@ -424,6 +439,9 @@ function ConversationOverview({
                     {event.fromStatus.name} → {event.toStatus.name} · {event.actorType.name}
                     {event.reason && ` · ${event.reason.name}`}
                   </p>
+                  {event.kind.code === 'ASSIGNED' && event.assigneeMemberId && (
+                    <p className="text-muted-fg">배정된 담당자 ID {event.assigneeMemberId}</p>
+                  )}
                 </div>
                 <time dateTime={event.occurredAt} className="text-muted-fg">
                   {formatDateTime(event.occurredAt)}

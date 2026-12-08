@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatDateTime } from '@/lib/display/text';
 import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
@@ -10,6 +11,7 @@ import {
   type ConversationMessage,
 } from '@/lib/support/conversations';
 import { ConversationDetailScreen } from './ConversationDetailScreen';
+import { ConversationMessages } from './ConversationMessages';
 
 vi.mock('next/link', () => ({
   default: (props: ComponentProps<'a'>) => <a {...props} />,
@@ -23,11 +25,16 @@ const OPERATOR = '100';
 const PATH = `/api/v1/admin/support/conversations/${ID}`;
 const metadata = (code: string, name: string) => ({ code, name, description: '' });
 const OVERVIEW = '[aria-labelledby="conversation-overview"]';
+const EVENTS = '[aria-labelledby="conversation-events"]';
+const MESSAGES = '[aria-labelledby="conversation-messages"]';
+const EMPTY_MESSAGES = '조회된 고객·상담원 메시지가 없습니다.';
+const RESUME_MESSAGES = '메시지 자동 갱신 다시 시작';
 const guestHandoff = {
   kind: metadata('HANDOFF_REQUESTED', '상담원 연결 요청'),
   fromStatus: metadata('AI_ACTIVE', 'AI 상담 중'),
   toStatus: metadata('WAITING_AGENT', '상담원 대기'),
   actorType: metadata('GUEST', '비회원 고객'),
+  assigneeMemberId: null,
   reason: metadata('CUSTOMER_REQUEST', '고객 요청'),
   occurredAt: '2026-01-01T00:00:00Z',
 } satisfies ConversationDetail['events'][number];
@@ -36,6 +43,7 @@ const cancelledHandoff = {
   fromStatus: guestHandoff.toStatus,
   toStatus: guestHandoff.fromStatus,
   actorType: guestHandoff.actorType,
+  assigneeMemberId: null,
   reason: null,
   occurredAt: '2026-01-01T00:01:00Z',
 } satisfies ConversationDetail['events'][number];
@@ -98,12 +106,16 @@ describe('상담 상세', () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(canAssign = true, canManage = canAssign) {
+  async function render(
+    canAssign = true,
+    canManage = canAssign,
+    operatorId: string | null = OPERATOR,
+  ) {
     await act(async () => {
       root.render(
         <ConversationDetailScreen
           conversationId={ID}
-          operatorId={OPERATOR}
+          operatorId={operatorId}
           canAssign={canAssign}
           canManage={canManage}
         />,
@@ -114,6 +126,56 @@ describe('상담 상세', () => {
   function button(label: string) {
     return [...target.querySelectorAll('button')].find((node) => node.textContent === label);
   }
+
+  it('상담 상세 실패와 메시지 조회 실패를 각 조회 영역에서 구분한다', async () => {
+    let finishMessages!: (response: Response) => void;
+    const pendingMessages = new Promise<Response>((resolve) => {
+      finishMessages = resolve;
+    });
+    fetchMock
+      .mockResolvedValueOnce(apiFailure(503, 'FIXTURE'))
+      .mockResolvedValueOnce(ok(detail(OPERATOR)))
+      .mockReturnValueOnce(pendingMessages);
+
+    await render(false);
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+      '상담 상세를 불러오지 못했습니다.',
+    );
+    expect(target.querySelector(MESSAGES)).toBeNull();
+
+    await act(async () => button('다시 불러오기')?.click());
+    expect(target.querySelector(OVERVIEW)).not.toBeNull();
+    const messages = target.querySelector(MESSAGES);
+    expect(messages?.querySelector('[role="status"]')?.textContent).toBe('메시지를 불러오는 중…');
+    expect(messages?.textContent).not.toContain(EMPTY_MESSAGES);
+
+    await act(async () => finishMessages(apiFailure(503, 'FIXTURE')));
+    expect(messages?.querySelector('[role="alert"]')?.textContent).toContain(
+      '메시지를 불러오지 못했습니다.',
+    );
+    expect(messages?.textContent).not.toContain(EMPTY_MESSAGES);
+    expect(button('메시지를 다시 불러오기')).toBeDefined();
+    expect(target.querySelector(OVERVIEW)).not.toBeNull();
+  });
+
+  it('메시지 건수나 지원하지 않는 작성자 대신 조회된 고객·상담원 메시지로 빈 상태를 판정한다', async () => {
+    const summary = detail();
+    summary.conversation.messageCount = 19;
+    fetchMock
+      .mockResolvedValueOnce(ok(summary))
+      .mockResolvedValueOnce(
+        page(
+          [{ ...message(1, '노출 범위 밖 자동 메시지'), authorType: metadata('AI', '자동 답변') }],
+          1,
+        ),
+      );
+
+    await render(false);
+    const messages = target.querySelector(MESSAGES);
+    expect(messages?.textContent).toContain(EMPTY_MESSAGES);
+    expect(messages?.textContent).not.toContain('노출 범위 밖 자동 메시지');
+    expect(messages?.querySelector('ol')).toBeNull();
+  });
 
   it('재연결 후 마지막 조회 커서부터 여러 페이지를 따라잡고 중복 메시지를 제거한다', async () => {
     vi.useFakeTimers();
@@ -209,17 +271,20 @@ describe('상담 상세', () => {
 
       await render();
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(target.textContent).toContain('요청이 많습니다.');
+      expect(target.querySelector(MESSAGES)?.textContent).toContain(
+        '메시지 자동 갱신을 일시 중지했습니다.',
+      );
       expect(target.textContent).toContain('기존 대화');
-      expect(button('다시 불러오기')?.disabled).toBe(true);
+      expect(target.querySelector(MESSAGES)?.textContent).toContain('이전에 확인한 메시지입니다.');
+      expect(button(RESUME_MESSAGES)?.disabled).toBe(true);
       await act(async () => {
         window.dispatchEvent(new Event('online'));
         document.dispatchEvent(new Event('visibilitychange'));
         await vi.advanceTimersByTimeAsync(wait - 1);
       });
-      expect(button('다시 불러오기')?.disabled).toBe(true);
+      expect(button(RESUME_MESSAGES)?.disabled).toBe(true);
       await act(async () => vi.advanceTimersByTimeAsync(1));
-      expect(button('다시 불러오기')?.disabled).toBe(false);
+      expect(button(RESUME_MESSAGES)?.disabled).toBe(false);
       await act(async () => {
         window.dispatchEvent(new Event('online'));
         document.dispatchEvent(new Event('visibilitychange'));
@@ -227,7 +292,7 @@ describe('상담 상세', () => {
       });
       expect(fetchMock).toHaveBeenCalledTimes(3);
 
-      await act(async () => button('다시 불러오기')?.click());
+      await act(async () => button(RESUME_MESSAGES)?.click());
       expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
         PATH,
         `${PATH}/messages?cursor=0&size=20`,
@@ -235,8 +300,63 @@ describe('상담 상세', () => {
         `${PATH}/messages?cursor=1&size=20`,
       ]);
       expect(target.textContent).toContain('다시 읽은 대화');
+      expect(target.querySelector(MESSAGES)?.textContent).not.toContain(
+        '이전에 확인한 메시지입니다.',
+      );
     },
   );
+
+  it('429 수동 재개를 기다리는 중에는 답장 후 갱신도 진행 중인 조회를 대체하지 않는다', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    const rateLimited = apiFailure(429, 'GATEWAY_006');
+    rateLimited.headers.set('Retry-After', '2');
+    let finishManual!: (response: Response) => void;
+    const manual = new Promise<Response>((resolve) => {
+      finishManual = resolve;
+    });
+    fetchMock
+      .mockResolvedValueOnce(page([message(1, '기존 대화')], 1))
+      .mockResolvedValueOnce(rateLimited)
+      .mockReturnValueOnce(manual)
+      .mockResolvedValueOnce(page([], 2));
+
+    const onReadDenied = vi.fn();
+    const onReadMissing = vi.fn();
+    async function renderMessages(refresh: number) {
+      await act(async () => {
+        root.render(
+          <ConversationMessages
+            conversationId={ID}
+            operatorId={OPERATOR}
+            refresh={refresh}
+            sentReplies={[]}
+            onReadDenied={onReadDenied}
+            onReadMissing={onReadMissing}
+          />,
+        );
+      });
+    }
+
+    await renderMessages(0);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    await act(async () => button(RESUME_MESSAGES)?.click());
+    const manualSignal = fetchMock.mock.calls[2]?.[1]?.signal;
+    expect(manualSignal?.aborted).toBe(false);
+    expect(target.textContent).toContain('메시지를 갱신하는 중…');
+
+    await renderMessages(1);
+    expect(manualSignal?.aborted).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await act(async () => finishManual(page([message(2, '다시 읽은 대화')], 2)));
+
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(
+      [0, 1, 1, 2].map((cursor) => `${PATH}/messages?cursor=${cursor}&size=20`),
+    );
+    expect(target.textContent).toContain('다시 읽은 대화');
+  });
 
   it.each(['자동 조회', '답장 전송'])(
     '%s 중 계정 전환을 확인하면 이전 대화와 초안을 제거한다',
@@ -273,6 +393,8 @@ describe('상담 상세', () => {
     });
 
     await render();
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('담당자미지정');
+    expect(target.querySelector(OVERVIEW)?.textContent).not.toContain('담당 운영자 ID');
     const accept = button('내가 수락하기');
     expect(accept).toBeDefined();
     await act(async () => {
@@ -287,6 +409,7 @@ describe('상담 상세', () => {
     expect(new Headers(writes[0]?.[1]?.headers).get(CONVERSATION_OPERATOR_HEADER)).toBe(OPERATOR);
     expect(target.textContent).toContain('상담을 수락했습니다.');
     expect(target.textContent).toContain('내 담당');
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain(`담당 운영자 ID${OPERATOR}`);
     expect(target.textContent).toContain('AI 자동 답변은 중지되었습니다.');
     expect(button('내가 수락하기')).toBeUndefined();
   });
@@ -402,6 +525,7 @@ describe('상담 상세', () => {
         fromStatus: newRequest.toStatus,
         toStatus: latest.conversation.status,
         actorType: metadata('ADMIN', '운영자'),
+        assigneeMemberId: '200',
         reason: null,
         occurredAt: '2026-01-01T00:03:00Z',
       },
@@ -428,12 +552,55 @@ describe('상담 상세', () => {
     expect(target.querySelector('[role="alert"]')?.textContent).toBe(
       '다른 운영자가 먼저 수락했습니다.',
     );
-    expect(target.textContent).toContain('200');
     const overview = target.querySelector(OVERVIEW);
+    expect(overview?.textContent).toContain('담당자다른 운영자 담당');
+    expect(overview?.textContent).toContain('담당 운영자 ID200');
     expect(overview?.textContent).toContain('이관 요청 주체자동 처리');
     expect(overview?.textContent).toContain('이관 사유AI 판단');
+    const requestedAt = overview?.querySelector('time');
+    expect(requestedAt?.dateTime).toBe(newRequest.occurredAt);
+    expect(requestedAt?.textContent).toBe(formatDateTime(newRequest.occurredAt));
     expect(overview?.textContent).not.toContain('비회원 고객');
     expect(button('내가 수락하기')).toBeUndefined();
+  });
+
+  it('배정 이력의 대상 ID를 현재 담당자와 별도로 실제 배정 시점 순서에 표시한다', async () => {
+    const latest = detail('400');
+    const firstAssignment = {
+      kind: metadata('ASSIGNED', '상담원 배정'),
+      fromStatus: guestHandoff.toStatus,
+      toStatus: latest.conversation.status,
+      actorType: metadata('ADMIN', '운영자'),
+      assigneeMemberId: '200',
+      reason: null,
+      occurredAt: '2026-01-01T00:02:00Z',
+    } satisfies ConversationDetail['events'][number];
+    latest.events = [
+      firstAssignment,
+      {
+        ...firstAssignment,
+        fromStatus: firstAssignment.toStatus,
+        assigneeMemberId: '400',
+        occurredAt: '2026-01-01T00:03:00Z',
+      },
+      { ...firstAssignment, assigneeMemberId: null, occurredAt: '2026-01-01T00:04:00Z' },
+    ];
+    fetchMock.mockResolvedValueOnce(ok(latest)).mockResolvedValueOnce(page([], 0));
+
+    await render(false, false, null);
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('담당자배정됨');
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('담당 운영자 ID400');
+    const history = target.querySelector(EVENTS);
+    expect(
+      Array.from(history?.querySelectorAll('li') ?? [], (row) => ({
+        target: row.querySelector('p:nth-child(3)')?.textContent,
+        dateTime: row.querySelector('time')?.dateTime,
+      })),
+    ).toEqual([
+      { target: '배정된 담당자 ID 200', dateTime: latest.events[0]?.occurredAt },
+      { target: '배정된 담당자 ID 400', dateTime: latest.events[1]?.occurredAt },
+      { target: undefined, dateTime: latest.events[2]?.occurredAt },
+    ]);
   });
 
   it('조회 권한만 있는 운영자는 이관 요청 주체와 메시지를 읽고 수락 버튼은 보지 않는다', async () => {
@@ -466,12 +633,13 @@ describe('상담 상세', () => {
       await render(false);
       const overview = target.querySelector(OVERVIEW);
       expect(overview?.textContent).toContain('현재 이관 요청이 없습니다.');
+      expect(overview?.textContent?.includes('마지막 요청이 취소되었습니다.')).toBe(cancelled);
       expect(overview?.textContent).not.toContain('고객 요청');
-      const history = target.querySelector('[aria-labelledby="conversation-events"]');
+      const history = target.querySelector(EVENTS);
       expect(history?.textContent).toContain(
         cancelled ? '상담원 연결 취소' : '아직 처리 이력이 없습니다.',
       );
-      expect(target.textContent).toContain('아직 메시지가 없습니다.');
+      expect(target.querySelector(MESSAGES)?.textContent).toContain(EMPTY_MESSAGES);
     },
   );
 
@@ -555,6 +723,7 @@ describe('상담 상세', () => {
         fromStatus: previousStatus,
         toStatus: latest.conversation.status,
         actorType: metadata('ADMIN', '운영자'),
+        assigneeMemberId: null,
         reason: null,
         occurredAt: '2026-01-02T00:00:00Z',
       },

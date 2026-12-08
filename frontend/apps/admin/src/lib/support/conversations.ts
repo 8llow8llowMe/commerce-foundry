@@ -50,6 +50,7 @@ export type ConversationDetail = {
     fromStatus: CodeMetadata;
     toStatus: CodeMetadata;
     actorType: CodeMetadata;
+    assigneeMemberId: string | null;
     reason: CodeMetadata | null;
     occurredAt: string;
   }[];

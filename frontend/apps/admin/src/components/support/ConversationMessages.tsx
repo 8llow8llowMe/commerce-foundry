@@ -3,7 +3,7 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import { useEffect, useRef, useState } from 'react';
-import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
 import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
@@ -16,7 +16,7 @@ type ReadRequest = { cursor: number };
 type ReadResult =
   | { kind: 'ready'; cursor: number; hasNext: boolean }
   | { kind: 'rateLimited'; retryAt: number }
-  | { kind: 'failed' };
+  | { kind: 'failed'; paused: boolean };
 
 const MESSAGE_POLL_INTERVAL = 10_000;
 const MESSAGE_CATCH_UP_INTERVAL = 1_000;
@@ -38,6 +38,8 @@ export function ConversationMessages({
 }) {
   const [request, setRequest] = useState<ReadRequest>({ cursor: 0 });
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [hasReadPage, setHasReadPage] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [response, setResponse] = useState<{
     request: ReadRequest;
     refresh: number;
@@ -47,6 +49,10 @@ export function ConversationMessages({
   const followingTail = useRef(false);
   const limitedRequest = useRef<ReadRequest>(null);
   const [retryReadyAt, setRetryReadyAt] = useState(0);
+  const previous = response?.result;
+  const paused =
+    previous?.kind === 'rateLimited' || (previous?.kind === 'failed' && previous.paused);
+  const readRefresh = paused && response ? response.refresh : refresh;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -56,7 +62,7 @@ export function ConversationMessages({
     const canPoll = () =>
       operatorId &&
       followingTail.current &&
-      limitedRequest.current !== request &&
+      limitedRequest.current === null &&
       !document.hidden &&
       navigator.onLine;
 
@@ -64,7 +70,9 @@ export function ConversationMessages({
       clearTimeout(timer);
       if (canPoll()) {
         timer = setTimeout(() => {
-          if (canPoll()) void read();
+          if (!canPoll()) return;
+          setRefreshing(true);
+          void read();
         }, delay);
       }
     }
@@ -84,8 +92,18 @@ export function ConversationMessages({
         if (controller.signal.aborted) return;
         const cursor = Math.max(page.nextCursor, readCursor);
         lastReadCursor.current = cursor;
-        if (page.messages.length) setMessages((previous) => mergeMessages(previous, page.messages));
-        setResponse({ request, refresh, result: { kind: 'ready', cursor, hasNext: page.hasNext } });
+        const visibleMessages = page.messages.filter(
+          ({ authorType }) => authorType.code === 'CUSTOMER' || authorType.code === 'AGENT',
+        );
+        if (visibleMessages.length)
+          setMessages((previous) => mergeMessages(previous, visibleMessages));
+        setHasReadPage(true);
+        setResponse({
+          request,
+          refresh: readRefresh,
+          result: { kind: 'ready', cursor, hasNext: page.hasNext },
+        });
+        limitedRequest.current = null;
         followingTail.current ||= !page.hasNext;
         schedule(
           page.hasNext && cursor > readCursor ? MESSAGE_CATCH_UP_INTERVAL : MESSAGE_POLL_INTERVAL,
@@ -110,17 +128,16 @@ export function ConversationMessages({
           limitedRequest.current = request;
           const wait = Math.min(3_600, Math.max(1, cause.retryAfterSec ?? 3));
           const retryAt = Date.now() + wait * 1_000;
-          setResponse({ request, refresh, result: { kind: 'rateLimited', retryAt } });
+          setResponse({ request, refresh: readRefresh, result: { kind: 'rateLimited', retryAt } });
           return;
         }
-        setResponse({
-          request,
-          refresh,
-          result: { kind: 'failed' },
-        });
+        const paused = limitedRequest.current !== null;
+        if (paused) limitedRequest.current = request;
+        setResponse({ request, refresh: readRefresh, result: { kind: 'failed', paused } });
         schedule(MESSAGE_POLL_INTERVAL);
       } finally {
         reading = false;
+        if (!controller.signal.aborted) setRefreshing(false);
       }
     }
 
@@ -143,14 +160,11 @@ export function ConversationMessages({
       window.removeEventListener('online', resume);
       window.removeEventListener('offline', pause);
     };
-  }, [conversationId, operatorId, request, refresh, onReadDenied, onReadMissing]);
+  }, [conversationId, operatorId, request, readRefresh, onReadDenied, onReadMissing]);
 
-  const previous = response?.result;
   const current =
-    response?.request === request &&
-    (response.refresh === refresh || previous?.kind === 'rateLimited')
-      ? previous
-      : null;
+    response?.request === request && response.refresh === readRefresh ? previous : null;
+  const loading = !current || refreshing;
   const retryAt = current?.kind === 'rateLimited' ? current.retryAt : 0;
   const coolingDown = retryAt > retryReadyAt;
   useEffect(() => {
@@ -170,6 +184,29 @@ export function ConversationMessages({
         대화 이력
       </h2>
 
+      {loading && (
+        <p role="status" className="mt-3 text-sm text-muted-fg">
+          {hasReadPage ? '메시지를 갱신하는 중…' : '메시지를 불러오는 중…'}
+        </p>
+      )}
+      {!loading && current.kind === 'ready' && history.length === 0 && (
+        <p className="mt-3 text-sm text-muted-fg">조회된 고객·상담원 메시지가 없습니다.</p>
+      )}
+      {!loading && current.kind === 'failed' && (
+        <p role="alert" className="mt-3 text-sm text-danger">
+          {current.paused
+            ? '메시지를 불러오지 못했습니다. 자동 갱신이 일시 중지된 상태입니다.'
+            : '메시지를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'}
+        </p>
+      )}
+      {!loading && current.kind === 'rateLimited' && (
+        <p role="alert" className="mt-3 text-sm text-danger">
+          요청이 많아 메시지 자동 갱신을 일시 중지했습니다. 잠시 후 다시 시작해 주세요.
+        </p>
+      )}
+      {(loading || current?.kind !== 'ready') && history.length > 0 && (
+        <p className="mt-3 text-sm text-muted-fg">이전에 확인한 메시지입니다.</p>
+      )}
       {history.length > 0 && (
         <ol className="mt-4 space-y-3">
           {history.map((message) => (
@@ -188,24 +225,6 @@ export function ConversationMessages({
           ))}
         </ol>
       )}
-      {!current && (
-        <p role="status" className="mt-3 text-sm text-muted-fg">
-          메시지를 불러오는 중…
-        </p>
-      )}
-      {current?.kind === 'ready' && history.length === 0 && (
-        <p className="mt-3 text-sm text-muted-fg">아직 메시지가 없습니다.</p>
-      )}
-      {current?.kind === 'failed' && (
-        <p role="alert" className="mt-3 text-sm text-danger">
-          {LOAD_FAILED}
-        </p>
-      )}
-      {current?.kind === 'rateLimited' && (
-        <p role="alert" className="mt-3 text-sm text-danger">
-          요청이 많습니다. 잠시 후 다시 시도해 주세요.
-        </p>
-      )}
       {previous && (
         <Button
           className="mt-4"
@@ -217,11 +236,13 @@ export function ConversationMessages({
             setRequest({ cursor: current.kind === 'ready' ? current.cursor : request.cursor });
           }}
         >
-          {previous.kind !== 'ready'
-            ? '다시 불러오기'
-            : previous.hasNext
-              ? '다음 메시지 보기'
-              : '새 메시지 확인'}
+          {paused
+            ? '메시지 자동 갱신 다시 시작'
+            : previous.kind === 'failed'
+              ? '메시지를 다시 불러오기'
+              : previous.kind === 'ready' && previous.hasNext
+                ? '다음 메시지 보기'
+                : '새 메시지 확인'}
         </Button>
       )}
     </section>
