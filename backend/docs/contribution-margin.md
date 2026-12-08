@@ -44,6 +44,25 @@ operations의 조회 경계는 호출자가 준비한 결제 승인 주문 참�
 
 잘못된 기간·페이지·커서는 400 `ORDER_066`(필수 누락 `ORDER_199`, 형식 오류 `ORDER_198`), 원자료 불일치는 500 `ORDER_067`, 저장소 조회 장애는 503 `ORDER_068`이다. #220과 마찬가지로 기존 승인 시각 인덱스가 없으므로 운영 배선 전에 테이블 규모와 실행계획을 확인한다.
 
+### 단일 요청의 주문 관측 (#362)
+
+`POST /internal/v1/orders/contribution-cohort-observations/query`는 `SERVICE_operations-service` 전용 읽기 경로이며 `Cache-Control: no-store`로 응답한다. JSON 본문은 `from`·`to`, 선택 `currency`와 필수 `expectedApprovals` 배열을 받는다. 기간은 마이크로초 정밀도의 종료된 UTC `[from,to)`이며 최대 31일이다. 통화는 KRW·USD 또는 생략·null로 전체를 선택한다. 배열은 0~100건이고 각 참조는 `orderId`·`paymentId`·`approvedAt`·`currency`를 갖는다. 결제 ID는 중복할 수 없다. ID는 양의 64비트 정수의 10진 문자열, 시각은 ISO-8601 문자열이다. 중복·알 수 없는 JSON 필드와 본문 뒤 추가 값은 거절한다.
+
+응답의 `from`·`to`·`currency`는 조회 범위이며 `readStartedAt`은 주문 서비스에서 조회를 시작한 시각이다. 한 읽기 전용 `REPEATABLE READ`에서 범위 전체의 `paidOrders`와 요청 순서의 `expectedDecisions`를 읽는다. `paidOrders`는 기존 주문·라인·기록 환불 필드를 사용한다. 기대 목록을 비워도 PAID 범위를 조회하며, PAID가 100건을 넘으면 응답 전체를 거절한다.
+
+각 결정은 요청 `reference`와 `status`를 반환한다.
+
+| 상태 | 해당 관측에서 확인한 사실 |
+|---|---|
+| `APPLIED` | 참조 전체가 일치하는 PAID 주문 반영 |
+| `REJECTION_RECORDED` | 참조 전체가 일치하는 최초 주문 거절 |
+| `REFERENCE_MISMATCH` | 해당 결제 행의 주문·승인 시각·통화 불일치 또는 승인 시각 부재 |
+| `UNOBSERVED` | 해당 결제의 주문 반영 행이 조회 시점에 보이지 않음 |
+
+참조가 일치하면 문자열 `orderPaymentId`, `recordedResult`, `reservationRestorationClaimRecorded` 및 기록된 경우 `reservationRestoredAt`을 반환한다. 미관측·불일치에서는 원장 ID·판정·복원 시각을 null, 복원 클레임 기록 여부를 false로 반환한다. 회원·주소·결제키·선점 ID·복원 클레임 ID는 응답에 없다. 잘못된 범위·참조·상한은 400 `ORDER_066`, JSON 역직렬화 오류는 400 `ORDER_100`, 원자료 모순은 500 `ORDER_067`, 저장소 장애는 503 `ORDER_068`이다.
+
+각 요청은 독립 관측을 만든다. 조회 시작 시각이나 저장된 최초 거절은 승인 마감·확정 제외·실제 재입고·동일 Job의 관측 재사용을 증명하지 않는다. 기존 페이지 조회와 운영 공헌이익 실행 조건은 그대로다.
+
 ### 승인 코호트의 완결성 경계
 
 - 한 페이지는 첫 승인 조회에서 정해진 PostgreSQL 스냅숏으로 주문·라인·확정 환불을 읽는다. 첫 승인 조회 뒤 커밋된 환불 헤더와 항목은 현재 페이지에 섞이지 않으며, 새 요청의 읽기 시점부터 보인다. `OrderContributionSourcePostgresTest`가 실제 PostgreSQL에서 이 경계를 검증한다.
