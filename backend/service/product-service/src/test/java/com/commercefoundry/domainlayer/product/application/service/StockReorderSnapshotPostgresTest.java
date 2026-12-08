@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.product.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.doAnswer;
 
 import com.commercefoundry.domainlayer.product.adapter.in.admin.presenter.StockReorderAdminPresenter;
@@ -15,6 +16,7 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.Pr
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ReorderSnapshotStateEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ReorderSuggestionEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockAlertPolicyEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.StockEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductOptionGroupRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductOptionValueRepository;
@@ -22,6 +24,7 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSnapshotStateRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ReorderSuggestionRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuRepository;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.StockAlertPolicyRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.StockRepository;
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.StockReorderException;
@@ -30,6 +33,7 @@ import com.commercefoundry.domainlayer.product.application.mapper.ProductOptionM
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderExplanationInternalUseCase;
 import com.commercefoundry.domainlayer.product.application.port.in.StockReorderSuggestionAdminUseCase;
 import com.commercefoundry.domainlayer.product.application.port.out.StockReorderExplanationListPort;
+import com.commercefoundry.domainlayer.product.application.port.out.query.StockAlertQueryResult;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderExplanationListProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSnapshotProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.StockReorderSuggestionProcessor;
@@ -54,6 +58,7 @@ import javax.sql.DataSource;
 import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -111,6 +116,7 @@ class StockReorderSnapshotPostgresTest {
     @Autowired private StockReorderSuggestionAdminUseCase suggestionList;
     @Autowired private SkuRepository skus;
     @Autowired private StockRepository stocks;
+    @Autowired private StockAlertPolicyRepository alertPolicies;
     @Autowired private ReorderSuggestionRepository suggestions;
     @Autowired private ReorderSnapshotStateRepository states;
     @Autowired private StockReorderSnapshotFacade facade;
@@ -155,8 +161,8 @@ class StockReorderSnapshotPostgresTest {
     @AfterEach
     void tearDown() {
         for (String table : List.of("reorder_suggestion", "reorder_snapshot_state", "stock_restoration_item", "stock_restoration", "stock_reservation_item",
-            "stock_reservation", "stock_adjustment_history", "sku_reorder_setting", "stock", "sku", "product_option_value", "product_option_group",
-            "product")) {
+            "stock_reservation", "stock_adjustment_history", "sku_reorder_setting", "stock_alert_policy", "stock", "sku",
+            "product_option_value", "product_option_group", "product")) {
             jdbc.update("delete from product." + table);
         }
     }
@@ -191,6 +197,48 @@ class StockReorderSnapshotPostgresTest {
         assertThat(state.getCalculatedAt()).isEqualTo(NOW);
         assertThat(state.getSkuCount()).isEqualTo(2);
         assertThat(jdbc.queryForObject("select available_quantity from product.stock where sku_id = 1", Long.class)).as("재고는 그대로").isEqualTo(30);
+    }
+
+    @Test
+    @DisplayName("같은 SKU의 28일 순판매 스냅숏과 현재 가용 재고를 대조하고 순판매 0과 관측 행 부재를 구분한다")
+    void reconcilesSalesWindowAndLiveAvailabilityBySkuWithoutTreatingMissingSalesAsZero() {
+        alertPolicies.saveAllAndFlush(List.of(
+            StockAlertPolicyEntity.builder().skuId(1L).thresholdQuantity(10).build(),
+            StockAlertPolicyEntity.builder().skuId(4L).thresholdQuantity(10).build(),
+            StockAlertPolicyEntity.builder().skuId(5L).thresholdQuantity(10).build()));
+        stocks.saveAndFlush(stock(4, true, 2));
+        confirmed(107, 1, 11, Duration.ofDays(28).plusNanos(1_000));
+        confirmed(108, 1, 7, Duration.ofDays(28));
+        confirmed(109, 1, 13, Duration.ZERO);
+        confirmed(110, 4, 3, Duration.ofDays(1));
+        restored(203, 110, 4, 3);
+
+        var generation = facade.recalculate(SETTINGS);
+        assertThat(generation.replaced()).isTrue();
+        assertThat(generation.calculatedAt()).isEqualTo(NOW);
+        assertThat(alertPolicies.findLowStocksAfter(0, 10)).extracting(StockAlertQueryResult::skuId)
+            .containsExactly(4L, 5L);
+
+        jdbc.update("update product.stock set available_quantity = 3 where sku_id = 1");
+
+        var live = alertPolicies.findLowStocksAfter(0, 10);
+        assertThat(live).extracting(StockAlertQueryResult::skuId, StockAlertQueryResult::availableQuantity,
+                StockAlertQueryResult::thresholdQuantity)
+            .containsExactly(tuple(1L, 3L, 10L), tuple(4L, 2L, 10L), tuple(5L, 9L, 10L));
+
+        var observedSales = explanationInput.getExplanationInput(live.getFirst().skuId(), generation.calculatedAt());
+        assertThat(observedSales.skuId()).isEqualTo("1");
+        assertThat(observedSales.calculatedAt()).isEqualTo(NOW);
+        assertThat(observedSales.salesWindowDays()).isEqualTo(28);
+        assertThat(observedSales.netSoldQuantity()).as("기존 순판매 56개와 창 시작에 확정된 7개만 포함").isEqualTo(63);
+        assertThat(observedSales.availableQuantity()).as("스냅숏 계산 시점의 가용 재고").isEqualTo(30);
+
+        var observedZero = explanationInput.getExplanationInput(4L, generation.calculatedAt());
+        assertThat(observedZero.skuId()).isEqualTo("4");
+        assertThat(observedZero.netSoldQuantity()).as("확정 판매 3개가 모두 복원된 SKU").isZero();
+        assertThatThrownBy(() -> explanationInput.getExplanationInput(5L, generation.calculatedAt()))
+            .isInstanceOfSatisfying(StockReorderException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(StockReorderErrorCode.EXPLANATION_INPUT_NOT_FOUND));
     }
 
     @Test
