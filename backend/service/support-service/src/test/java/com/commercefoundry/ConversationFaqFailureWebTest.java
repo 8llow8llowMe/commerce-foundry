@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -17,9 +18,12 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.Sup
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient.ReserveRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient.SettleRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportOwnedOrderClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportOwnedShipmentClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
@@ -74,6 +78,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(classes = ConversationFaqFailureWebTest.FixtureApplication.class, properties = {
     "support.ai.enabled=true", "support.stream.relay.enabled=false", "ai.enabled=true", "ai.provider=openai", "ai.features.support-faq.provider=openai",
+    "support.shipment-answer.enabled=true",
     "ai.read-timeout=4s", "ai.request-timeout=5s", "ai.allow-insecure-loopback=true", "ai.openai.api-key=stub-openai-key", "ai.openai.model=synthetic-model",
     "spring.datasource.url=jdbc:h2:mem:faq-failure-web;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS support"
 })
@@ -84,23 +89,29 @@ class ConversationFaqFailureWebTest {
 
     private static final long CALL_ID = 42L;
     private static final String UPSTREAM_DETAIL = "synthetic-private-upstream-detail";
+    private static final String PRIOR_MESSAGE = "Synthetic earlier conversation content.";
     private static final String KO_NOTICE = "자동 답변을 확인하지 못했습니다. 상담 안내를 확인해 주세요.";
     private static final String EN_NOTICE = "We could not verify an automatic answer. Please check the support guidance.";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final AtomicInteger PROVIDER_POSTS = new AtomicInteger();
     private static final ExecutorService PROVIDER_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
     private static volatile CountDownLatch releaseResponse;
+    private static volatile String providerRequest;
+    private static volatile String providerResponse;
     private static final HttpServer PROVIDER = startProvider();
 
     @Autowired MockMvc mvc;
     @Autowired Clock clock;
     @Autowired ConversationInternalUseCase conversations;
+    @Autowired ConversationMessageInternalUseCase conversationMessages;
     @Autowired ConversationRepository conversationRepository;
     @Autowired MessageRepository messages;
     @Autowired KnowledgeProcessor knowledge;
     @MockitoBean SupportAiUsageClient ledger;
     @MockitoBean SupportAiUsageMetricsClient metricsLedger;
     @MockitoBean SupportAssignmentEligibilityClient assignments;
+    @MockitoBean SupportOwnedOrderClient orders;
+    @MockitoBean SupportOwnedShipmentClient shipments;
 
     /** 외부 서비스의 Feign 등록은 제외하고 각 클라이언트를 합성 응답으로 대체한다. */
     @Configuration(proxyBeanMethods = false)
@@ -120,8 +131,10 @@ class ConversationFaqFailureWebTest {
     }
 
     @BeforeEach
-    void clearProviderCount() {
+    void resetProvider() {
         PROVIDER_POSTS.set(0);
+        providerRequest = null;
+        providerResponse = null;
     }
 
     @AfterEach
@@ -148,12 +161,7 @@ class ConversationFaqFailureWebTest {
         if (upstreamStatus == null) {
             releaseResponse = new CountDownLatch(1);
         }
-        when(ledger.reserve(any())).thenReturn(JSON.readTree("""
-            {"dataHeader":{"success":true},"dataBody":{"callId":"42"}}
-            """));
-        when(ledger.settle(eq(CALL_ID), any())).thenReturn(JSON.readTree("""
-            {"dataHeader":{"success":true},"dataBody":{"applied":true}}
-            """));
+        allowUsage();
 
         assertSafeCustomerTurn(locale, TestTokens.MEMBER_ID + memberOffset, question);
 
@@ -169,6 +177,57 @@ class ConversationFaqFailureWebTest {
         assertThat(settled.getValue().inputTokens()).isNull();
         assertThat(settled.getValue().outputTokens()).isNull();
         assertThat(JSON.writeValueAsString(settled.getValue())).doesNotContain(UPSTREAM_DETAIL);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "4 | Does linen have texture? | {\"publish\":true} | true",
+        "5 | What is cotton lining? | {\"publish\":true,\"memberId\":\"fixture-member\",\"orderId\":\"fixture-order\"} | false"
+    })
+    void unexpectedModelOutputCannotPublishOrUseTools(long memberOffset, String question, String decision, boolean includeTool) throws Exception {
+        String output = """
+            {"type":"message","id":"msg_stub","role":"assistant","status":"completed",
+             "content":[{"type":"output_text","text":%s,"annotations":[]}]}
+            """.formatted(JSON.writeValueAsString(decision));
+        if (includeTool) {
+            output += """
+                ,{"type":"function_call","id":"fc_stub","call_id":"call_stub","name":"synthetic_unregistered_tool","arguments":"{}","status":"completed"}
+                """;
+        }
+        providerResponse = """
+            {"id":"resp_stub","object":"response","model":"synthetic-model","status":"completed",
+             "output":[%s],"usage":{"input_tokens":12,"output_tokens":5}}
+            """.formatted(output);
+        allowUsage();
+
+        assertThat(assertSafeCustomerTurn(ConversationLocale.EN, TestTokens.MEMBER_ID + memberOffset, question))
+            .doesNotContain("synthetic_unregistered_tool", "fixture-member", "fixture-order");
+
+        assertThat(PROVIDER_POSTS).hasValue(1);
+        assertThat(providerRequest).doesNotContain(PRIOR_MESSAGE);
+        var request = JSON.readTree(providerRequest);
+        assertThat(request.has("tools")).isFalse();
+        assertThat(request.has("tool_choice")).isFalse();
+        assertThat(request.has("previous_response_id")).isFalse();
+        assertThat(request.has("conversation")).isFalse();
+        var input = request.path("input");
+        assertThat(input.size()).isOne();
+        assertThat(input.path(0).path("role").asString()).isEqualTo("user");
+        var content = input.path(0).path("content");
+        assertThat(content.size()).isOne();
+        assertThat(content.path(0).path("text").asString()).contains(JSON.writeValueAsString(Map.of("title", question)))
+            .doesNotContain("Synthetic published material guide.");
+        verifyNoInteractions(orders, shipments, assignments);
+
+        var settled = ArgumentCaptor.forClass(SettleRequest.class);
+        var ordered = inOrder(ledger);
+        ordered.verify(ledger).reserve(any(ReserveRequest.class));
+        ordered.verify(ledger).settle(eq(CALL_ID), settled.capture());
+        verifyNoMoreInteractions(ledger);
+        assertThat(settled.getValue().status()).isEqualTo("UNUSABLE");
+        assertThat(settled.getValue().reason()).isEqualTo("INVALID_RESPONSE");
+        assertThat(settled.getValue().inputTokens()).isEqualTo(12L);
+        assertThat(settled.getValue().outputTokens()).isEqualTo(5L);
     }
 
     @Test
@@ -188,7 +247,16 @@ class ConversationFaqFailureWebTest {
         verifyNoMoreInteractions(ledger);
     }
 
-    private void assertSafeCustomerTurn(ConversationLocale locale, long memberId, String question) throws Exception {
+    private void allowUsage() {
+        when(ledger.reserve(any())).thenReturn(JSON.readTree("""
+            {"dataHeader":{"success":true},"dataBody":{"callId":"42"}}
+            """));
+        when(ledger.settle(eq(CALL_ID), any())).thenReturn(JSON.readTree("""
+            {"dataHeader":{"success":true},"dataBody":{"applied":true}}
+            """));
+    }
+
+    private String assertSafeCustomerTurn(ConversationLocale locale, long memberId, String question) throws Exception {
         Instant now = clock.instant();
         var draft = knowledge.create(KnowledgeType.FAQ, KnowledgeLocale.valueOf(locale.name()),
             new KnowledgeRevision.Content(question, "Synthetic published material guide.", KnowledgeCategory.MATERIAL,
@@ -196,6 +264,7 @@ class ConversationFaqFailureWebTest {
         knowledge.approve(draft.documentId(), 1, draft.version(), 99L, now);
         knowledge.publish(draft.documentId(), 1, now);
         long conversationId = conversations.createForMember(memberId, locale).id();
+        conversationMessages.appendForMember(conversationId, memberId, UUID.randomUUID().toString(), PRIOR_MESSAGE);
         String auth = "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(memberId, MemberRole.CUSTOMER).tokenValue();
         String key = UUID.randomUUID().toString();
 
@@ -206,7 +275,7 @@ class ConversationFaqFailureWebTest {
             .andExpect(header().string("Cache-Control", "no-store"))
             .andExpect(jsonPath("$.dataHeader.success").value(true))
             .andExpect(jsonPath("$.dataBody.authorType").value("CUSTOMER"))
-            .andExpect(jsonPath("$.dataBody.seq").value(1))
+            .andExpect(jsonPath("$.dataBody.seq").value(2))
             .andExpect(jsonPath("$.dataBody.content").value(question))
             .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
             .andExpect(jsonPath("$.dataBody.faqNotice").value(locale == ConversationLocale.KO ? KO_NOTICE : EN_NOTICE))
@@ -218,7 +287,8 @@ class ConversationFaqFailureWebTest {
         assertThat(messages.findByConversationIdAndSourceCustomerMessageId(conversationId, customer.getId())).isEmpty();
         var conversation = conversationRepository.findById(conversationId).orElseThrow();
         assertThat(conversation.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
-        assertThat(conversation.getLastSeq()).isEqualTo(1);
+        assertThat(conversation.getLastSeq()).isEqualTo(2);
+        return response;
     }
 
     private static HttpServer startProvider() {
@@ -235,7 +305,7 @@ class ConversationFaqFailureWebTest {
 
     private static void respond(HttpExchange exchange) throws IOException {
         try (exchange) {
-            exchange.getRequestBody().readAllBytes();
+            providerRequest = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             PROVIDER_POSTS.incrementAndGet();
             if (!"POST".equals(exchange.getRequestMethod()) || !"/responses".equals(exchange.getRequestURI().getPath())) {
                 exchange.sendResponseHeaders(404, -1);
@@ -246,11 +316,16 @@ class ConversationFaqFailureWebTest {
                 pending.await(15, TimeUnit.SECONDS);
                 return;
             }
-            byte[] body = """
-                {"error":{"message":"%s","type":"server_error"}}
-                """.formatted(UPSTREAM_DETAIL).getBytes(StandardCharsets.UTF_8);
+            String response = providerResponse;
+            int status = response == null ? 503 : 200;
+            if (response == null) {
+                response = """
+                    {"error":{"message":"%s","type":"server_error"}}
+                    """.formatted(UPSTREAM_DETAIL);
+            }
+            byte[] body = response.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(503, body.length);
+            exchange.sendResponseHeaders(status, body.length);
             exchange.getResponseBody().write(body);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();

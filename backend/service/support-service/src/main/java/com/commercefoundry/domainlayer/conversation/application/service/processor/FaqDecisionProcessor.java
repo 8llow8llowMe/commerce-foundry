@@ -12,6 +12,10 @@ public class FaqDecisionProcessor {
 
     private final FaqDecisionPort model;
 
+    public boolean requiresHumanReview(String customerContent) {
+        return InquiryClassifier.classify(customerContent).requiresHuman();
+    }
+
     public boolean permitsAnswer(long conversationId, long sourceCustomerMessageId, String publishedTitle) {
         return model.permitsAnswer(conversationId, sourceCustomerMessageId, publishedTitle);
     }
