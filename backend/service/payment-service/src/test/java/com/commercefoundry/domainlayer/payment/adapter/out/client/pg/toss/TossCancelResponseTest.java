@@ -32,6 +32,21 @@ class TossCancelResponseTest {
     }
 
     @Test
+    void acceptsExactUsdCentBalanceButRejectsFractionalCent() {
+        Money original = Money.of(8_950, CurrencyCode.USD);
+        Money canceled = Money.of(1, CurrencyCode.USD);
+        String response = """
+            {"paymentKey":"pk-test","orderId":"9000000001","status":"PARTIAL_CANCELED",
+             "currency":"USD","totalAmount":89.50,"balanceAmount":%s}
+            """;
+
+        assertThat(support.cancel("9000000001", "pk-test", original, canceled,
+            () -> response.formatted("89.49").getBytes(StandardCharsets.UTF_8))).isInstanceOf(PgCancelResult.Succeeded.class);
+        assertThat(support.cancel("9000000001", "pk-test", original, canceled,
+            () -> response.formatted("89.4901").getBytes(StandardCharsets.UTF_8))).isInstanceOf(PgCancelResult.Unknown.class);
+    }
+
+    @Test
     void permanentCancelRejectionIsTerminalButProcessingConflictRemainsUnknown() {
         Money original = Money.of(129_000, CurrencyCode.KRW);
         Money canceled = Money.of(10_000, CurrencyCode.KRW);

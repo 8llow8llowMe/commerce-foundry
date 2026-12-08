@@ -10,6 +10,10 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.domainlayer.payment.application.port.out.PaymentGatewayPort;
+import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentRecoveryProcessor;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
+import com.commercefoundry.global.properties.PaymentRecoveryProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -89,6 +93,15 @@ class PaymentConfirmWebIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PaymentGatewayPort gateway;
+
+    @Autowired
+    private PaymentRecoveryProcessor recoveryProcessor;
+
+    @Autowired
+    private PaymentRecoveryProperties recoveryProperties;
 
     @BeforeAll
     static void startServers() {
@@ -286,6 +299,49 @@ class PaymentConfirmWebIntegrationTest {
             .isEqualTo("결제를 완료하지 못했습니다. 다른 결제 수단으로 다시 시도해 주세요.");
         assertThat(jdbcTemplate.queryForObject("select failure_message from payment.payment where pg_order_id = ?", String.class, pgOrderId))
             .isEqualTo("카드사 거절");
+    }
+
+    @Test
+    @DisplayName("승인 응답의 최소단위 금액이 같아도 USD면 보류하며 같은 결제키로 만료를 재확인한다")
+    void holdsApprovalWithDifferentCurrencyUntilInquiryConfirmsFailure() {
+        String pgOrderId = prepare(pendingOrder());
+        String paymentKey = paymentKey(pgOrderId);
+        String inquiryPath = "/v1/payments/" + paymentKey;
+        // 1290.00 USD도 최소단위 숫자는 129000이다. 통화만 달라도 승인하면 안 된다.
+        toss.stubFor(post(urlEqualTo(CONFIRM_PATH)).willReturn(tossJson(200, """
+            {"paymentKey":"%s","orderId":"%s","currency":"USD","method":"카드","totalAmount":1290.00,
+             "status":"DONE","approvedAt":"2026-10-21T10:00:03+09:00"}
+            """.formatted(paymentKey, pgOrderId))));
+        toss.stubFor(get(urlEqualTo(inquiryPath)).willReturn(tossJson(200, """
+            {"paymentKey":"%s","orderId":"%s","status":"EXPIRED"}
+            """.formatted(paymentKey, pgOrderId))));
+
+        MvcTestResult confirmed = confirm(UUID.randomUUID(), pgOrderId, paymentKey);
+
+        assertThat(confirmed).hasStatusOk();
+        assertThat(statusOf(confirmed)).isEqualTo("UNKNOWN");
+        var stored = jdbcTemplate.queryForMap("""
+            select id, status, unknown_reason, total_amount, total_currency from payment.payment where pg_order_id = ?
+            """, pgOrderId);
+        assertThat(stored).containsEntry("status", "UNKNOWN").containsEntry("unknown_reason", "APPROVAL_MISMATCH")
+            .containsEntry("total_amount", AMOUNT).containsEntry("total_currency", "KRW");
+        assertThat(approvedEventsOf(pgOrderId)).isZero();
+
+        // 공유 픽스처의 다른 행과 무관하게 이 결제 건만 복구한다.
+        Instant tickNow = Instant.now().plus(recoveryProperties.unknownInquiryAfter());
+        var snapshot = recoveryProcessor.prepare((Long) stored.get("id"), PaymentStatus.UNKNOWN, tickNow).orElseThrow();
+        var inquiry = gateway.inquireByPaymentKey(snapshot.paymentKey(), snapshot.pgOrderId());
+        recoveryProcessor.finish(snapshot, inquiry, tickNow);
+
+        MvcTestResult queried = mvc.get().uri("/api/v1/payments/" + pgOrderId).header(HttpHeaders.AUTHORIZATION, bearer()).exchange();
+
+        assertThat(queried).hasStatusOk();
+        assertThat(statusOf(queried)).isEqualTo("FAILED");
+        assertThat(body(queried).path("dataBody").path("failure").path("code").asString()).isEqualTo("EXPIRED");
+        assertThat(dbStatusOf(pgOrderId)).isEqualTo("FAILED");
+        assertThat(approvedEventsOf(pgOrderId)).isZero();
+        toss.verify(1, postRequestedFor(urlEqualTo(CONFIRM_PATH)));
+        toss.verify(1, getRequestedFor(urlEqualTo(inquiryPath)));
     }
 
     @Test
