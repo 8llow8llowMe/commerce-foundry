@@ -19,8 +19,11 @@ import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorTy
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.connection.Message;
@@ -53,11 +56,21 @@ class ConversationEventRedisRelayAdapterTest {
     }
 
     @Test
-    void redisFailureKeepsLocalDeliveryAndDoesNotFailTheCommittedRequest() {
-        doThrow(new RedisConnectionFailureException("down")).when(redis).convertAndSend(anyString(), anyString());
+    @ExtendWith(OutputCaptureExtension.class)
+    void redisFailureKeepsLocalMessageDeliveryAndLogsNoContent(CapturedOutput output) {
+        String contentMarker = "RelayBodyProbe";
+        String failureDetailMarker = "RelayFailureProbe";
+        var event = ConversationStreamEvent.messageCreated(11L, 500L, 4, MessageAuthorType.CUSTOMER,
+            MessageStatus.COMPLETED, contentMarker + " synthetic support message [EMAIL]");
+        doThrow(new RedisConnectionFailureException(failureDetailMarker + " relay-probe@example.test"))
+            .when(redis).convertAndSend(anyString(), anyString());
 
-        assertThatCode(() -> relay.publish(STATUS)).doesNotThrowAnyException();
-        verify(local).publishEvent(STATUS);
+        assertThatCode(() -> relay.publish(event)).doesNotThrowAnyException();
+
+        verify(local).publishEvent(event);
+        assertThat(output.getAll())
+            .contains("SUPPORT_STREAM_RELAY_PUBLISH_FAILED type=MESSAGE_CREATED conversationId=11 error=RedisConnectionFailureException")
+            .doesNotContain(contentMarker, failureDetailMarker, "relay-probe@example.test");
     }
 
     @Test
