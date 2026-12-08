@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -67,6 +68,7 @@ class StockReorderSuggestionFlowIntegrationTest {
     private static final long SKU_ID = 229202L;
     private static final long RESERVATION_ID = 229203L;
     private static final String LIST = "/api/v1/admin/stocks/reorder-suggestions";
+    private static final String SETTING = "/api/v1/admin/stocks/" + SKU_ID + "/reorder-setting";
     private static final String EXPLANATION_INPUT = "/internal/v1/stocks/reorder-suggestions/{skuId}/explanation-input";
     private static final StockReorderPolicy.Settings SETTINGS = new StockReorderPolicy.Settings(28, null, 7, 14, 5);
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -152,6 +154,60 @@ class StockReorderSuggestionFlowIntegrationTest {
 
         assertThat(findSku(body(exchange(LIST + "?status=SUFFICIENT&size=100", MemberRole.ADMIN)))).as("다른 상태로 거르면 빠진다").isNull();
         assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).as("재고는 그대로").isEqualTo(5);
+    }
+
+    @Test
+    @DisplayName("저장한 입고 예정 수량은 다음 스냅숏부터 추천 수량과 어드민 상태에 반영된다")
+    void incomingQuantityChangesOnlyTheNextPersistedRecommendation() {
+        jdbc.update("update product.sku set created_at = ? where id = ?", Timestamp.from(Instant.now().minus(Duration.ofDays(40))), SKU_ID);
+        setIncomingQuantity(0);
+
+        var firstCalculation = snapshotUseCase.recalculate(SETTINGS);
+        assertThat(firstCalculation.replaced()).isTrue();
+        var firstList = exchange(LIST + "?status=REORDER_NOW&size=100", MemberRole.MANAGER);
+        assertThat(firstList).hasStatusOk();
+        JsonNode firstBody = body(firstList);
+        assertThat(Instant.parse(firstBody.at("/dataBody/calculatedAt").asString())).isEqualTo(firstCalculation.calculatedAt());
+        JsonNode first = findSku(firstBody);
+        assertThat(first).isNotNull();
+        // 28일 순판매 10개, 납기 7일이면 재주문점은 5개, 목표는 10개다.
+        assertThat(first.at("/status/code").asString()).isEqualTo("REORDER_NOW");
+        assertThat(first.at("/reorderPointQuantity").asLong()).isEqualTo(5);
+        assertThat(first.at("/incomingQuantity").isIntegralNumber()).isTrue();
+        assertThat(first.at("/incomingQuantity").asLong()).isZero();
+        assertThat(first.at("/recommendedQuantity").asLong()).isEqualTo(5);
+
+        setIncomingQuantity(5);
+
+        var configured = exchange(SETTING, MemberRole.MANAGER);
+        assertThat(configured).hasStatusOk();
+        assertThat(body(configured).at("/dataBody/incomingQuantity").asLong()).isEqualTo(5);
+        var beforeRecalculation = exchange(LIST + "?status=REORDER_NOW&size=100", MemberRole.MANAGER);
+        assertThat(beforeRecalculation).hasStatusOk();
+        JsonNode beforeBody = body(beforeRecalculation);
+        assertThat(beforeBody.at("/dataBody/calculatedAt")).isEqualTo(firstBody.at("/dataBody/calculatedAt"));
+        assertThat(findSku(beforeBody)).isEqualTo(first);
+
+        var nextCalculation = snapshotUseCase.recalculate(SETTINGS);
+        assertThat(nextCalculation.replaced()).isTrue();
+        assertThat(nextCalculation.calculatedAt()).isAfter(firstCalculation.calculatedAt());
+        var updatedList = exchange(LIST + "?status=SUFFICIENT&size=100", MemberRole.MANAGER);
+        assertThat(updatedList).hasStatusOk();
+        JsonNode updatedBody = body(updatedList);
+        assertThat(Instant.parse(updatedBody.at("/dataBody/calculatedAt").asString())).isEqualTo(nextCalculation.calculatedAt());
+        JsonNode updated = findSku(updatedBody);
+        assertThat(updated).isNotNull();
+        assertThat(updated.at("/status/code").asString()).isEqualTo("SUFFICIENT");
+        assertThat(updated.at("/incomingQuantity").asLong()).isEqualTo(5);
+        assertThat(updated.at("/netSoldQuantity").asLong()).isEqualTo(10);
+        assertThat(updated.at("/recommendedQuantity").isIntegralNumber()).isTrue();
+        assertThat(updated.at("/recommendedQuantity").asLong()).isZero();
+        assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).isEqualTo(5);
+    }
+
+    private void setIncomingQuantity(long quantity) {
+        assertThat(mvc.put().uri(SETTING).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"leadTimeDays\":7,\"incomingQuantity\":" + quantity + "}").exchange()).hasStatusOk();
     }
 
     @Test
