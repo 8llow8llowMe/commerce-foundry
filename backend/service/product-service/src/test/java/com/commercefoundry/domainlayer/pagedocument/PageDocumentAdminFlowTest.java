@@ -186,20 +186,40 @@ class PageDocumentAdminFlowTest {
     }
 
     @Test
-    void readsStoredLegacySchemaWithoutApplyingWriteValidation() throws Exception {
-        String stored = "{\"schemaVersion\":2,\"blocks\":[]}";
+    void readsStoredLegacyPublicationEvenWhenRestorationRejectsItsSchema() throws Exception {
+        String stored = " {\"schemaVersion\":2,\"blocks\":[]}\n";
         long pageId = 9007199254741011L;
-        jdbc.update("insert into product.page_document (id, slug, latest_version) values (?, ?, 1)", pageId, "legacy-page");
+        // 현행 초안 쓰기 규칙으로 만들 수 없는 저장 버전과 게시 기록을 재현한다.
+        jdbc.update("insert into product.page_document (id, slug, latest_version) values (?, ?, 1)", pageId, "sample");
         jdbc.update("""
             insert into product.page_document_version (page_id, version_number, title, schema_version, document_json, authored_by, created_at)
             values (?, 1, 'Legacy', 2, ?, 702, now())
             """, pageId, stored);
-        String url = PAGES + "/" + pageId + "/versions";
-
-        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200).at("/contents/0/schemaVersion").intValue()).isEqualTo(2);
-        var snapshot = data(send(get(url + "/1"), null, MemberRole.ADMIN), 200);
+        jdbc.update("""
+            insert into product.page_document_publication (page_id, version_number, published_by, published_at)
+            values (?, 1, 702, now())
+            """, pageId);
+        String url = PAGES + "/" + pageId;
+        String history = url + "/publications";
+        var draft = data(send(put(url), saveBody(1, "현재 스키마 초안"), MemberRole.ADMIN), 200);
+        assertThat(draft.get("version").intValue()).isEqualTo(2);
+        assertThat(data(send(get(url + "/versions"), null, MemberRole.ADMIN), 200).at("/contents/1/schemaVersion").intValue())
+            .isEqualTo(2);
+        var snapshot = data(send(get(url + "/versions/1"), null, MemberRole.ADMIN), 200);
         assertThat(snapshot.get("schemaVersion").intValue()).isEqualTo(2);
         assertThat(snapshot.get("documentJson").stringValue()).isEqualTo(stored);
+        assertPublishedDocument(stored);
+        var publications = historyPage(history, 0, 20);
+        assertThat(publications.get("totalElements").intValue()).isOne();
+        assertThat(publications.at("/contents/0/version").intValue()).isOne();
+
+        error(send(post(history + "/1/restoration"), condition(2), MemberRole.ADMIN), 400, "PAGE_DOCUMENT_105");
+
+        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200)).isEqualTo(draft);
+        assertThat(data(send(get(url + "/versions/1"), null, MemberRole.ADMIN), 200)).isEqualTo(snapshot);
+        error(send(get(url + "/versions/3"), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        assertThat(historyPage(history, 0, 20)).isEqualTo(publications);
+        assertPublishedDocument(stored);
     }
 
     @Test
@@ -436,6 +456,27 @@ class PageDocumentAdminFlowTest {
         versions.publish(other.pageId(), 1, 77L);
         error(send(post(restore), condition(1), MemberRole.OWNER), 404, "PAGE_DOCUMENT_001");
         assertThat(versions.findVersion("sample", 2)).isEmpty();
+    }
+
+    @Test
+    void catalogReadOnlyOperatorCannotPublishOrRestoreAnExistingSnapshot() throws Exception {
+        String publishedDocument = " " + DOCUMENT + "\n";
+        var created = data(send(post(PAGES), createBody("sample", publishedDocument), MemberRole.ADMIN), 201);
+        String url = PAGES + "/" + created.get("pageId").stringValue();
+        String history = url + "/publications";
+        var firstPublication = data(send(post(url + "/publication"), condition(1), MemberRole.ADMIN), 200);
+        var draft = data(send(put(url), saveBody(1, "미게시 초안"), MemberRole.ADMIN), 200);
+        assertThat(draft.get("version").intValue()).isEqualTo(2);
+
+        error(send(post(url + "/publication"), condition(2), MemberRole.MANAGER), 403, "SECURITY_005");
+        error(send(post(history + "/1/restoration"), condition(2), MemberRole.MANAGER), 403, "SECURITY_005");
+
+        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200)).isEqualTo(draft);
+        error(send(get(url + "/versions/3"), null, MemberRole.ADMIN), 404, "PAGE_DOCUMENT_001");
+        var publications = historyPage(history, 0, 20);
+        assertThat(publications.get("totalElements").intValue()).isOne();
+        assertThat(publications.at("/contents/0")).isEqualTo(firstPublication);
+        assertPublishedDocument(publishedDocument);
     }
 
     @Test
