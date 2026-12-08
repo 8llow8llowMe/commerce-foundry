@@ -48,11 +48,11 @@ import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/syntheti
 import { useGridPreviewDraft } from '@/app/grid-preview-prototype/use-grid-preview-draft';
 
 const PRESETS = [
-  { label: '전체 폭', width: null },
-  { label: '1440 px', width: 1440 },
-  { label: '768 px', width: 768 },
-  { label: '390 px', width: 390 },
-];
+  { label: '전체 폭', width: null, layout: undefined },
+  { label: '1440 px', width: 1440, layout: 'desktop' },
+  { label: '768 px', width: 768, layout: 'desktop' },
+  { label: '390 px', width: 390, layout: 'mobile' },
+] as const;
 
 const DRAG_INSTRUCTIONS =
   '손잡이를 끌어 순서를 바꿀 수 있습니다. 키보드로는 스페이스바나 Enter로 집고 위·아래 방향키로 이동한 뒤 스페이스바나 Enter로 놓습니다. 이동 중 Tab으로도 놓을 수 있으며 Esc로 취소합니다. 위로·아래로 버튼으로도 이동할 수 있습니다.';
@@ -101,7 +101,7 @@ export function GridDraftEditor({
   const editLocked = operation !== null || view.kind !== 'ready';
   const [isDragging, setIsDragging] = useState(false);
   const fieldsLocked = editLocked || isDragging;
-  const [width, setWidth] = useState<number | null>(null);
+  const [preview, setPreview] = useState<(typeof PRESETS)[number]>(PRESETS[0]);
   const [announcement, setAnnouncement] = useState('');
   const list = useRef<HTMLOListElement>(null);
   const draftActions = useRef<HTMLDivElement>(null);
@@ -380,20 +380,21 @@ export function GridDraftEditor({
             {PRESETS.map((preset) => (
               <Button
                 key={preset.label}
-                aria-pressed={width === preset.width}
-                variant={width === preset.width ? 'primary' : 'secondary'}
+                aria-pressed={preview === preset}
+                variant={preview === preset ? 'primary' : 'secondary'}
                 className="rounded-none"
-                onClick={() => setWidth(preset.width)}
+                onClick={() => setPreview(preset)}
               >
                 {preset.label}
               </Button>
             ))}
           </div>
           <p className="text-sm text-muted-fg">
-            미리보기 폭이 768px 이상이면 PC, 그보다 좁으면 모바일 칸 수를 적용합니다.
+            전체 폭은 768px부터 PC 칸 수를 적용합니다. 1440px·768px는 PC, 390px는 모바일 칸 수로
+            보여주며 미리보기는 화면 너비에 맞게 줄어듭니다.
           </p>
         </div>
-        <GridPreview items={items} width={width} />
+        <GridPreview items={items} width={preview.width} layout={preview.layout} />
       </section>
 
       {view.kind !== 'unopened' && (
