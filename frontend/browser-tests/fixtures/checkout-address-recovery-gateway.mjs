@@ -10,6 +10,11 @@ export const ORDERS = '/api/v1/orders';
 export const PAYMENTS = '/api/v1/payments';
 // Existing synthetic checkout order for the independent preparation guard case.
 export const STORED_USD_ORDER_ID = '9007199254740995';
+export const STORED_USD_ORDER_API = ORDERS + '/' + STORED_USD_ORDER_ID;
+export const DELIVERIES = '/api/v1/deliveries';
+const ORDER_LIST = ORDERS + '?page=0&size=20';
+const STORED_ORDER_CLAIMS = STORED_USD_ORDER_API + '/claims';
+const STORED_ORDER_DELIVERY = DELIVERIES + '?orderId=' + STORED_USD_ORDER_ID;
 const INTERNATIONAL_POLICY = '/api/v1/shipping-fees/international-policy';
 
 export const INVALID_POSTAL_CODE = '12?34';
@@ -60,6 +65,59 @@ const quote = {
   },
 };
 
+// This existing order has a distinct stored amount from the checkout quote above.
+const storedUsdOrder = {
+  orderId: STORED_USD_ORDER_ID,
+  currency: 'USD',
+  status: { code: 'PENDING_PAYMENT', name: '결제 대기', description: '' },
+  cancelable: true,
+  createdAt: '2026-10-10T00:00:00Z',
+  paymentDueAt: '2099-01-01T00:00:00Z',
+  items: [
+    {
+      ...item,
+      orderItemId: '310712',
+      unitPrice: usd(2307),
+      lineAmount: usd(2307),
+    },
+  ],
+  amounts: { itemsAmount: usd(2307), shippingFee: usd(505), totalAmount: usd(2812) },
+  shipping: { ...quote.shipping, baseFee: usd(505), weightFee: usd(0) },
+  shippingAddress: {
+    recipientName: 'Fixture recipient',
+    recipientPhone: '+12025550101',
+    countryCode: 'US',
+    postalCode: '20001',
+    addressLine1: 'Fixture US address',
+    addressLine2: null,
+    city: 'Washington',
+    stateProvince: 'DC',
+    deliveryMemo: null,
+  },
+};
+const { orderId, status, cancelable, createdAt, paymentDueAt, amounts } = storedUsdOrder;
+const storedOrderList = {
+  contents: [
+    {
+      orderId,
+      status,
+      cancelable,
+      createdAt,
+      paymentDueAt,
+      orderName: PRODUCT,
+      itemCount: 1,
+      totalAmount: amounts.totalAmount,
+    },
+  ],
+  hasNext: false,
+};
+const orderReadBodies = new Map([
+  [ORDER_LIST, storedOrderList],
+  [STORED_USD_ORDER_API, storedUsdOrder],
+  [STORED_ORDER_CLAIMS, []],
+  [STORED_ORDER_DELIVERY, null],
+]);
+
 function respond(res, status, dataBody, resultCode = null, fieldErrors = null) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(
@@ -79,6 +137,7 @@ export async function startCheckoutGateway() {
   const quotes = [];
   const orderAttempts = [];
   const paymentPreparations = [];
+  const orderReads = [];
   const unexpected = [];
   const server = createServer(async (req, res) => {
     // Also reject proxy requests. Optional storefront layout reads use their normal fallback.
@@ -87,7 +146,16 @@ export async function startCheckoutGateway() {
     if (req.method === 'GET' && pathname === INTERNATIONAL_POLICY) {
       return respond(res, 200, { zones: [{ countryCodes: ['US'] }] });
     }
-    if (req.method === 'GET' && ![CART, ADDRESSES, QUOTES].includes(pathname)) {
+    if (
+      req.method === 'GET' &&
+      ![CART, ADDRESSES, QUOTES].includes(pathname) &&
+      !orderReadBodies.has(req.url)
+    ) {
+      if (
+        [ORDERS, DELIVERIES].some((path) => pathname === path || pathname.startsWith(path + '/'))
+      ) {
+        unexpected.push('Unexpected order read: ' + req.url);
+      }
       return respond(res, 404, null, 'FIXTURE_NOT_FOUND');
     }
     if (req.headers.authorization !== 'Bearer ' + SESSION || req.headers.cookie !== undefined) {
@@ -97,6 +165,10 @@ export async function startCheckoutGateway() {
     if (req.method === 'GET' && pathname === CART) return respond(res, 200, cart);
     if (req.method === 'GET' && pathname === ADDRESSES) {
       return respond(res, 200, { addresses: [], maxCount: 20 });
+    }
+    if (req.method === 'GET' && orderReadBodies.has(req.url)) {
+      orderReads.push(req.url);
+      return respond(res, 200, orderReadBodies.get(req.url));
     }
     if (req.method !== 'POST' || ![QUOTES, ORDERS, PAYMENTS].includes(pathname)) {
       unexpected.push(req.method + ' ' + pathname);
@@ -148,6 +220,7 @@ export async function startCheckoutGateway() {
     quotes,
     orderAttempts,
     paymentPreparations,
+    orderReads,
     unexpected,
     waitForCorrectedQuote: () =>
       once(server, 'correctedQuote', { signal: AbortSignal.timeout(10_000) }),

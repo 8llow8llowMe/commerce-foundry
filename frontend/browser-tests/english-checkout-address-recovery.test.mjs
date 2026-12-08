@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   ADDRESSES,
   CART,
+  DELIVERIES,
   INVALID_POSTAL_CODE,
   ORDERS,
   PAYMENTS,
@@ -23,6 +24,7 @@ import {
   QUOTES,
   SESSION,
   SKU,
+  STORED_USD_ORDER_API,
   STORED_USD_ORDER_ID,
   VALID_POSTAL_CODE,
   startCheckoutGateway,
@@ -227,6 +229,7 @@ async function withCheckoutPage(browser, origin, gateway, { reads, writes }, exe
           method !== 'GET' ||
           target.pathname.includes('/checkout/payment') ||
           target.pathname.startsWith(ORDERS) ||
+          target.pathname === DELIVERIES ||
           target.pathname.startsWith(PAYMENTS)
         ) {
           blockedBusinessCalls.push(method + ' ' + target.pathname);
@@ -320,7 +323,65 @@ async function checkUsdCheckoutGuard(page, origin, gateway) {
 
 const failurePath = '/en/checkout/payment/fail';
 const retryPath = '/en/checkout/payment';
+const accountPath = '/en/mypage';
+const historyPath = accountPath + '/orders';
+const orderPath = historyPath + '/' + STORED_USD_ORDER_ID;
 const untrustedMessage = 'Synthetic arbitrary gateway instructions';
+
+async function assertPrivateMetadata(page) {
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('meta[name="robots"]')].some((tag) =>
+      tag.content.split(/[\s,]+/).includes('noindex'),
+    ),
+  );
+  assert.equal(await page.locator('link[rel~="canonical"], link[hreflang]').count(), 0);
+}
+
+async function checkStoredOrder(page, origin, gateway, destination) {
+  const main = page.getByRole('main');
+  const before = gateway.orderReads.length;
+  await page.getByRole('banner').getByRole('link', { name: 'My account', exact: true }).click();
+  await page.waitForURL(origin + accountPath);
+  await main
+    .getByRole('link', { name: 'Orders Check order and payment status.', exact: true })
+    .click();
+  await page.waitForURL(origin + historyPath);
+
+  const detail = page.getByRole('link', {
+    name: 'View details (Order number ' + STORED_USD_ORDER_ID + ')',
+    exact: true,
+  });
+  const entry = main.getByRole('listitem').filter({ has: detail });
+  await exact(entry, '$28.12').waitFor();
+  assert.equal(await detail.getAttribute('href'), orderPath);
+  await detail.click();
+  await page.waitForURL(origin + orderPath);
+  await main.getByRole('heading', { name: 'Order details', exact: true }).waitFor();
+  await exact(main, STORED_USD_ORDER_ID).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await exact(main, 'Awaiting payment').waitFor();
+  await exact(main.getByRole('region', { name: 'Items', exact: true }), PRODUCT).waitFor();
+
+  const amounts = main.getByRole('region', { name: 'Payment', exact: true });
+  for (const [label, value] of [
+    ['Subtotal', '$23.07'],
+    ['Shipping', '$5.05'],
+    ['Total', '$28.12'],
+  ]) {
+    assert.equal(await exact(amounts, label).locator('..').locator('dd').innerText(), value);
+  }
+  assert.equal(
+    await main.getByRole('link', { name: 'Continue to payment', exact: true }).getAttribute('href'),
+    destination,
+  );
+  await assertPrivateMetadata(page);
+  assert.deepEqual(
+    gateway.orderReads
+      .slice(before)
+      .filter((path) => path === STORED_USD_ORDER_API || path.startsWith(ORDERS + '?')),
+    [ORDERS + '?page=0&size=20', STORED_USD_ORDER_API],
+  );
+}
 
 async function checkFailureReturn(page, origin, gateway, code, message) {
   const url = new URL(failurePath, origin);
@@ -337,6 +398,7 @@ async function checkFailureReturn(page, origin, gateway, code, message) {
   await main.getByRole('heading', { name: 'Payment failed', exact: true }).waitFor();
   assert.equal(await main.getByRole('alert').innerText(), message);
   assert.equal(await exact(main, untrustedMessage).count(), 0);
+  await assertPrivateMetadata(page);
   assert.equal(gateway.paymentPreparations.length, preparationsBefore);
 
   const payAgain = main.getByRole('link', { name: 'Pay again', exact: true });
@@ -360,6 +422,10 @@ async function checkFailureReturn(page, origin, gateway, code, message) {
   assert.equal(await button(main, 'Pay').count(), 0);
   assert.equal(await main.getByRole('button', { name: /PayPal|Pay now/i }).count(), 0);
   assert.equal(await main.locator('[id*="-payment-methods-"]').count(), 0);
+  await assertPrivateMetadata(page);
+  // The failure screen retries the payment; the existing account menu leads back to order details.
+  await checkStoredOrder(page, origin, gateway, destination);
+  assert.equal(gateway.paymentPreparations.length, preparationsBefore + 1);
 }
 
 test(
@@ -411,7 +477,20 @@ test(
             browser,
             origin,
             gateway,
-            { reads: [failurePath, retryPath], writes: [PAYMENTS] },
+            {
+              reads: [
+                failurePath,
+                retryPath,
+                accountPath,
+                historyPath,
+                orderPath,
+                ORDERS,
+                STORED_USD_ORDER_API,
+                STORED_USD_ORDER_API + '/claims',
+                DELIVERIES,
+              ],
+              writes: [PAYMENTS],
+            },
             (page) => checkFailureReturn(page, origin, gateway, code, message),
           ),
         );
