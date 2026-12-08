@@ -1403,6 +1403,125 @@ test(
 );
 
 test(
+  'standalone storefront initial HTML keeps the published font allowlist across locales',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-font-allowlist-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend, ['storefront']);
+
+    const systemPresets = [
+      {
+        ...EARLIER_THEME,
+        '--cf-font-display': 'system-ui, sans-serif',
+        '--cf-font-serif': 'Georgia, serif',
+      },
+      {
+        ...STORE_DRAFT,
+        '--cf-font-display': 'Georgia, serif',
+        '--cf-font-serif': 'serif',
+      },
+    ];
+    const rejectedFonts = [
+      'pretendard',
+      'url(' + UNAPPROVED_FONT_URL + '), sans-serif',
+      'url(/fonts/unapproved-theme-font.woff2), sans-serif',
+    ];
+    let publication = { revision: null, tokens: {} };
+    const gateway = await startThemeGateway({
+      readOnlyTheme: { draft: () => STORE_DRAFT, publicTheme: () => publication },
+    });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (storefront) => {
+        for (const locale of ['ko', 'en']) {
+          const url = storefront + (locale === 'en' ? '/en' : '/');
+          async function readHome(revision, tokens, applied) {
+            publication = { revision, tokens };
+            const before = gateway.publicReads.length;
+            const result = await openPage(
+              storefront,
+              { javaScriptEnabled: false },
+              async (page) => {
+                const traffic = observeFontTraffic(page);
+                const response = await page.goto(url);
+                const theme = await assertStorefrontDocumentTheme(page, response, url, applied);
+                assert.equal(await page.locator('html').getAttribute('lang'), locale);
+                assert.doesNotMatch(
+                  await response.text(),
+                  /<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="font")[^>]*>/i,
+                );
+                assert.equal(await page.locator('link[rel~="preload" i][as="font" i]').count(), 0);
+                const links = (response.headers().link ?? '').split(/,\s*(?=<)/);
+                for (const link of links.filter((value) =>
+                  /;\s*rel\s*=\s*"?preload"?(?:\s*;|\s*$)/i.test(value),
+                )) {
+                  assert.doesNotMatch(link, /;\s*as\s*=\s*"?font"?(?:\s*;|\s*$)/i);
+                }
+                await page.evaluate(async () => {
+                  await document.fonts.ready;
+                });
+                assert.deepEqual(traffic.failures, []);
+                const assets = traffic.requests.map((request) => {
+                  const asset = new URL(request);
+                  assert.equal(asset.origin, storefront);
+                  assert.match(asset.pathname, /^\/_next\/static\/media\/[^/]+\.woff2?$/);
+                  return asset.pathname;
+                });
+                for (const { status, url } of traffic.responses) assert.equal(status, 200, url);
+                assert.deepEqual(
+                  traffic.responses.map(({ url }) => url).sort(),
+                  [...traffic.requests].sort(),
+                );
+                return { theme, assets: assets.sort() };
+              },
+            );
+            const reads = gateway.publicReads.slice(before);
+            assert.ok(reads.length > 0, locale + ' home reads the selected publication');
+            for (const read of reads) {
+              assert.deepEqual(read, {
+                anonymous: true,
+                status: 200,
+                tokens,
+                etag: 'W/"store-theme-' + (revision ?? 'none') + '"',
+              });
+            }
+            return result;
+          }
+
+          const fallback = await readHome(null, {});
+          assert.ok(fallback.assets.some((asset) => /PretendardVariable\.subset\./.test(asset)));
+          assert.ok(fallback.assets.some((asset) => HOME_DISPLAY_ASSET.test(asset)));
+          assert.ok(fallback.assets.some((asset) => HOME_SERIF_ASSET.test(asset)));
+          for (const [index, tokens] of systemPresets.entries()) {
+            const { assets } = await readHome(index + 1, tokens, tokens);
+            assert.deepEqual(assets, [], locale + ' requests no assets for approved system fonts');
+          }
+          for (const [index, value] of rejectedFonts.entries()) {
+            const tokens = { ...systemPresets[0], '--cf-font-sans': value };
+            assert.deepEqual(
+              await readHome(index + 3, tokens),
+              fallback,
+              locale + ' falls back to the same local assets for ' + value,
+            );
+          }
+        }
+      },
+      ['storefront'],
+      startStandalone,
+    );
+    assert.deepEqual(gateway.adminReads, []);
+    assert.deepEqual(gateway.rejectedWrites, []);
+  },
+);
+
+test(
   'localized storefront home reloads the latest theme and falls back on failure or empty publication',
   { timeout: 240_000 },
   async (t) => {

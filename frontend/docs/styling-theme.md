@@ -62,6 +62,29 @@
 복원 성공 시 미리보기에 복원된 초안을 반영하며 같은 초안의 복원 버튼은 비활성화한다. 스토어에 반영하려면 복원한 초안을 별도로 게시한다.
 충돌과 응답을 확인할 수 없는 경우의 초안 재조회는 게시와 같은 흐름을 따른다.
 
+### 2-3. 게시 테마 글꼴과 첫 HTML (#73)
+
+[스토어 테마 API](../../backend/docs/store-theme-guide.md)는 어드민 저장에서 슬롯별 프리셋 ID를 받고, 공개 `GET /api/v1/store/theme`의
+`tokens`에는 그 ID를 해석한 CSS 스택을 넣는다.
+
+| 슬롯 | 저장 ID와 공개 스택 |
+|------|---------------------|
+| `--cf-font-sans` | `system-sans` → `system-ui, sans-serif` · `arial` → `Arial, sans-serif` |
+| `--cf-font-display` | `georgia` → `Georgia, serif` · `system-sans` → `system-ui, sans-serif` |
+| `--cf-font-serif` | `system-serif` → `serif` · `georgia` → `Georgia, serif` |
+
+현재 ID는 모두 방문자 기기에 설치된 글꼴 또는 시스템 대체 글꼴로 해석된다. 국문·영문 첫 HTML에는 유효한 공개 스택을
+`<html style>`에 적용한다. 홈에서 세 슬롯에 시스템 스택을 선택하면 웹폰트 요청과 글꼴 preload가 모두 0건이다.
+슬롯을 생략하면 해당 브랜드 기본 CSS가 적용된다. 현재 브랜드의 Pretendard·Cormorant Garamond·Noto Serif KR은
+이 경로에서 번들에 포함된 같은 출처 자산을 CSS와 사용 글리프에 따라 읽으며 `font-display: swap`으로 대체 글꼴을 먼저 표시한다.
+
+공개 응답에 프리셋 ID, 해당 슬롯에서 허용하지 않는 스택이나 브랜드 글꼴명, 임의 URL이 들어오면 응답 전체를 버리고
+브랜드 기본 CSS로 표시한다. 공개 스택 검사는 출시 게이트를 켠 경로에서 수행하며 출시 전 기본값은 꺼짐이다.
+
+`next/font/local`로 첫 HTML에 선택 글꼴을 미리 읽히려면 파일을 가리키는 별도의 게시 프리셋이 먼저 승인되어야 한다.
+승인 시 저장 ID와 공개 스택의 대응, 빌드에 포함할 파일·라이선스·언어별 서브셋을 함께 정하고, 실제로 표시할 같은 출처 글꼴만
+preload하는지 원본 HTML과 Chromium으로 확인한다.
+
 ## 3. 메뉴 (navigation)
 
 헤더 메뉴는 컴포넌트가 아니라 브랜드 설정 `brand.content[locale].navigation`(`NavItem[]`, 타입은 `@cf/ui`)이 갖는다. 사업자마다 메뉴가 다르기 때문이다.
