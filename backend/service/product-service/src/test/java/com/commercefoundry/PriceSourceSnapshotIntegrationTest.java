@@ -61,6 +61,7 @@ import jakarta.persistence.EntityManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.LongStream;
 import javax.sql.DataSource;
@@ -119,18 +120,28 @@ class PriceSourceSnapshotIntegrationTest {
     JdbcTemplate jdbc;
     static final String MARKER = "snapshot-fixture-marker";
     static final long CATEGORY_ID = 999;
-    static final List<String> TABLES = List.of("sku_price", "product_price", "sku", "product_option_value", "product", "category");
+    static final List<String> TABLES = List.of("sku_price", "product_price", "sku", "product_option_value", "product_option_group", "product", "category");
 
     public static class SqlProbe implements StatementInspector {
         static final ThreadLocal<List<String>> SQL = new ThreadLocal<>();
-        static final ThreadLocal<Runnable> BEFORE_SECOND = new ThreadLocal<>();
+        static final ThreadLocal<Consumer<String>> BEFORE_EXECUTION = new ThreadLocal<>();
+
+        static void beforeSecond(Runnable action) {
+            BEFORE_EXECUTION.set(sql -> {
+                if (SQL.get().size() == 2) {
+                    action.run();
+                }
+            });
+        }
 
         @Override public String inspect(String sql) {
             var seen = SQL.get();
             if (seen != null) {
-                seen.add(sql.stripLeading().toLowerCase(Locale.ROOT));
-                if (seen.size() == 2 && BEFORE_SECOND.get() != null) {
-                    BEFORE_SECOND.get().run();
+                String statement = sql.stripLeading().toLowerCase(Locale.ROOT);
+                seen.add(statement);
+                var action = BEFORE_EXECUTION.get();
+                if (action != null) {
+                    action.accept(statement);
                 }
             }
             return sql;
@@ -145,7 +156,7 @@ class PriceSourceSnapshotIntegrationTest {
     @AfterEach
     void clean() {
         SqlProbe.SQL.remove();
-        SqlProbe.BEFORE_SECOND.remove();
+        SqlProbe.BEFORE_EXECUTION.remove();
         TABLES.forEach(table -> jdbc.update("delete from product." + table));
     }
 
@@ -239,7 +250,7 @@ class PriceSourceSnapshotIntegrationTest {
         callerTemplate().executeWithoutResult(status -> {
             var caller = em.find(ProductEntity.class, 1L);
             measure();
-            SqlProbe.BEFORE_SECOND.set(() -> activeDuringSnapshot[0] = pool.getActiveConnections());
+            SqlProbe.beforeSecond(() -> activeDuringSnapshot[0] = pool.getActiveConnections());
             try {
                 var projection = PriceSourceSnapshotResolver.resolve(port.readByProductIdsInCurrentTransaction(List.of(1L))).getFirst();
                 assertSelects(4);
@@ -247,7 +258,7 @@ class PriceSourceSnapshotIntegrationTest {
                 assertThat(projection.skus()).singleElement().satisfies(sku -> assertThat(sku.additionalPrice()).isEqualTo(Money.zero(KRW)));
                 assertThat(em.contains(caller)).isTrue();
             } finally {
-                SqlProbe.BEFORE_SECOND.remove();
+                SqlProbe.BEFORE_EXECUTION.remove();
             }
         });
         assertThat(activeDuringSnapshot[0]).as("호출자 커넥션 하나만 빌린다").isEqualTo(1);
