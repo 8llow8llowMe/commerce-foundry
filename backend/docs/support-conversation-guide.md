@@ -540,6 +540,14 @@ operations 내부의 `AiUsageCostOverviewProcessor.readSupportFaq(dailyFrom, dai
 
 비용·실패율의 호출 수는 ai-core의 논리 호출 단위이며 SDK 내부 재시도를 개별 공급자 요청으로 펼치지 않는다. 원장 `caller_ref`는 선택적인 내부 참조다. 비용·실패율 집계는 대화나 메시지와의 조인 없이 호출 단위로 계산한다. 호출 행 보존 기간을 지난 기능·모델별 세부 내역은 월 전체 카운터에서 복원할 수 없다. 사용량 결과와 비용의 상세 분류는 [계량 계약](bootstrap-conventions.md#ai-claude-api-를-쓰는-서비스만)과 [Provider 원장 규칙](ai-provider-guide.md#운영-단가와-원장-provider-식별)을 따른다.
 
+#### 상담 AI 실패 관측의 내부 읽기
+
+operations 내부 Java의 `SupportFaqFailureObservationProcessor.read(from, to, asOf)`는 예산 시간대의 완료된 호출일 `[from, to)` 1~31일을 읽는다. 종료 경계가 `asOf`보다 늦으면 기간 오류다. 조회는 `feature = support-faq`와 `owner_service = support-service`가 모두 맞는 보존 원장 행만 대상으로 한다. 호출과 정산에 `asOf` 제외 경계를 사용하고, 저장 단위의 마이크로초로 비교한다.
+
+`asOf` 전 정산된 `UNUSABLE`·`FAILED`·`TIMEOUT`이 실패 분자이며, 여기에 `COMPLETED`를 더한 값이 분모다. 정산이 아직 관측되지 않은 행은 `PENDING`으로 세고, `NOT_SENT`·`ABANDONED`도 별도 건수다. 분모가 없으면 `failureCounts()`는 미산출이며, 양수 분모에서 실패가 없으면 분자는 0이다. 저장소 실패는 원장 조회 불가로 처리한다. 기간의 완료는 원장의 완전성을 보장하지 않는다. 이전 원장 정리로 제거된 행은 복원하지 않는다.
+
+이 조회가 반환하는 값은 호출 분류별 건수와 정확한 분자·분모다. #1305가 조회하는 비용·일별 스냅숏, 서비스 토큰 권한 및 기존 응답 계약과는 별개 내부 조회다. 비율 표시 정밀도와 공개·배치 연결은 후속이다.
+
 #### 상담 일별 집계용 원장 입력
 
 operations의 `GET /internal/v1/ai-usage/support-faq/daily-costs?from=&to=&asOf=`는 operations 대상 서비스 토큰을 가진 support-service만 읽을 수 있다. `from`과 `to`는 예산 시간대 기준 날짜(0001~9999년)이며 `[from, to)` 동안 1~31일을 받는다. `asOf`는 필수 ISO-8601 시각이다. UTC 기준 `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지 받고, 호출과 정산 모두 이 시각을 제외 경계로 사용한다.
