@@ -116,7 +116,8 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
         var plans = new Cafe24ValidatedImportPlanProcessor(input, preflight);
         var results = new JobResultFileProcessor(jobs, files, null, null, clock);
         facade = new Cafe24PreflightSourceEvidenceFacade(new JobContextReadProcessor(jobs), results,
-            new Cafe24PreflightSourceEvidenceProcessor(input, plans, preflight, mapper), transactions);
+            new Cafe24PreflightSourceEvidenceProcessor(input, plans, preflight, mapper),
+            mock(Cafe24TargetCategoryProcessor.class), transactions);
         job.set(succeeded(payload(REQUESTER, PRODUCTS, SKUS)));
         attachment.set(result(RESULT_ID, ATTEMPT, RESULT_VERSION, RESULT_TAG, JobResultFile.State.AVAILABLE));
         source(PRODUCT_ID, PRODUCT_TAG, PRODUCTS);
