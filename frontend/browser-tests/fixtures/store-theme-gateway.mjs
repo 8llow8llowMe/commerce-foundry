@@ -91,11 +91,14 @@ async function startThemeGateway({
   readOnlyTheme,
   publishedThemes = [],
   contrastGuard = false,
+  startWithoutDraft = false,
 } = {}) {
   const history = publishedThemes.map((tokens, index) => snapshot(index + 1, tokens)).reverse();
-  let version = DRAFT_VERSION;
-  let draft = contrastGuard ? LOW_CONTRAST_DRAFT : (history[0]?.tokens ?? STORE_DRAFT);
+  const initialDraft = contrastGuard ? LOW_CONTRAST_DRAFT : (history[0]?.tokens ?? STORE_DRAFT);
+  let version = startWithoutDraft ? null : DRAFT_VERSION;
+  let draft = startWithoutDraft ? {} : initialDraft;
   let publicReadFails = false;
+  let failPublicationResponse = false;
   const adminReads = [];
   const historyReads = [];
   const publicReads = [];
@@ -181,7 +184,8 @@ async function startThemeGateway({
       });
     }
     const restoration = RESTORATION_PATH_PATTERN.exec(path);
-    const savingDraft = contrastGuard && method === 'PUT' && path === ADMIN_THEME_PATH;
+    const savingDraft =
+      (contrastGuard || startWithoutDraft) && method === 'PUT' && path === ADMIN_THEME_PATH;
     if (
       !readOnlyTheme &&
       (savingDraft || (method === 'POST' && (path === PUBLICATION_PATH || restoration)))
@@ -198,22 +202,27 @@ async function startThemeGateway({
       writes.push({ authorized, method, path, body });
       if (!authorized) return unauthorized(res);
       if (savingDraft) {
-        if (body?.expectedVersion !== version) return send(res, 409, null, 'STORE_THEME_001');
-        if (
-          !isDeepStrictEqual(body, {
-            expectedVersion: version,
-            colors: navy,
-            fontPresets: { '--cf-font-sans': 'arial' },
-          })
-        ) {
-          return send(res, 400, null, 'FIXTURE_UNEXPECTED_DRAFT_SAVE');
+        if (!body || (body.expectedVersion ?? null) !== version) {
+          return send(res, 409, null, 'STORE_THEME_001');
         }
-        if (!isDeepStrictEqual(draft, STORE_DRAFT)) {
-          draft = STORE_DRAFT;
-          version += 1;
+        const colors = [neutral, navy].find((palette) => isDeepStrictEqual(palette, body.colors));
+        if (!colors) return send(res, 400, null, 'FIXTURE_UNEXPECTED_DRAFT_SAVE');
+        const selectedFonts = Object.entries(body.fontPresets ?? {});
+        const resolvedFonts = {};
+        for (const [key, id] of selectedFonts) {
+          if (!Object.hasOwn(fontPresets, key) || !Object.hasOwn(fontPresets[key], id)) {
+            return send(res, 400, null, 'STORE_THEME_003');
+          }
+          resolvedFonts[key] = fontPresets[key][id];
+        }
+        const nextDraft = { ...colors, ...resolvedFonts };
+        if (!isDeepStrictEqual(draft, nextDraft)) {
+          draft = nextDraft;
+          version = version === null ? 0 : version + 1;
         }
         return send(res, 200, detail());
       }
+      if (version === null) return send(res, 409, null, 'STORE_THEME_005');
       if (!isDeepStrictEqual(body, { expectedVersion: version })) {
         return send(res, 409, null, 'STORE_THEME_001');
       }
@@ -228,6 +237,11 @@ async function startThemeGateway({
       } else if (!isDeepStrictEqual(draft, history[0]?.tokens)) {
         history.unshift(snapshot((history[0]?.revision ?? 0) + 1, draft));
         version += 1;
+        if (failPublicationResponse) {
+          // The write committed, but the operator receives a gateway timeout.
+          failPublicationResponse = false;
+          return send(res, 504, null, 'FIXTURE_PUBLICATION_RESPONSE_LOST');
+        }
       }
       return send(res, 200, detail());
     }
@@ -249,6 +263,9 @@ async function startThemeGateway({
     publications,
     restorations,
     rejectedWrites,
+    failNextPublicationResponse() {
+      failPublicationResponse = true;
+    },
     failPublicReads(failing = true) {
       publicReadFails = failing;
     },
