@@ -123,7 +123,14 @@ class ReorderExplanationVisibilityRoundtripPostgresTest {
 
                     String operationsUrl = operationsUrl(operations);
                     String jobId = requestExplanation(http, productUrl, SKU, generation);
-                    assertReceipt(operations, new Key(SKU, generation, CURRENT_RECIPE_VERSION), jobId);
+                    var key = new Key(SKU, generation, CURRENT_RECIPE_VERSION);
+                    assertReceipt(operations, key, jobId);
+                    assertOtherAdminCannotReuseReceipt(http, productUrl, proxy, generation, jobId);
+                    assertReceipt(operations, key, jobId);
+                    JsonNode otherJobs = send(http, operationsUrl, OTHER_ADMIN, JOBS + "?type=" + REORDER_EXPLANATION, null, 200);
+                    assertThat(otherJobs.path("totalElements").isIntegralNumber()).isTrue();
+                    assertThat(otherJobs.path("totalElements").longValue()).isZero();
+                    assertThat(otherJobs.path("contents")).isEqualTo(JSON.createArrayNode());
                     JsonNode saved = finishJob(operations, jobId);
                     assertJob(http, operationsUrl, jobId, "SUCCEEDED");
                     assertNotifications(http, operationsUrl, OWNER, tuple("JOB_SUCCEEDED", "/admin/jobs/" + jobId));
@@ -328,15 +335,40 @@ class ReorderExplanationVisibilityRoundtripPostgresTest {
         verifyNoMoreInteractions(ai);
     }
 
+    private static void assertOtherAdminCannotReuseReceipt(HttpClient http, String productUrl, WireMockServer proxy, Instant generation, String jobId)
+        throws Exception {
+        var response = exchange(http, productUrl, OTHER_ADMIN, LIST + "/explanations", explanationRequest(SKU, generation), 409);
+        assertThat(response.headers().firstValue("Location")).isEmpty();
+        JsonNode rejected = JSON.readTree(response.body());
+        assertThat(rejected.at("/dataHeader/success")).isEqualTo(JSON.getNodeFactory().booleanNode(false));
+        assertThat(rejected.at("/dataHeader/resultCode").stringValue()).isEqualTo("STOCK_REORDER_006");
+        assertThat(rejected.path("dataBody").isNull()).isTrue();
+        assertThat(rejected.toString()).doesNotContain(jobId, Long.toString(OWNER), "REORDER_EXPLANATION_", "requestedByMemberId");
+
+        var conflicts = proxy.getAllServeEvents().stream()
+            .filter(event -> REGISTER.equals(event.getRequest().getUrl()) && event.getResponse().getStatus() == 409)
+            .toList();
+        assertThat(conflicts).singleElement().satisfies(event -> {
+            JsonNode internalRequest = JSON.readTree(event.getRequest().getBodyAsString());
+            assertThat(internalRequest.path("requestedByMemberId").longValue()).isEqualTo(OTHER_ADMIN);
+            JsonNode internalFailure = JSON.readTree(event.getResponse().getBodyAsString());
+            assertThat(internalFailure.at("/dataHeader/resultCode").stringValue()).isEqualTo("REORDER_EXPLANATION_022");
+        });
+    }
+
     private static String requestExplanation(HttpClient http, String productUrl, long sku, Instant generation) throws Exception {
-        JsonNode accepted = send(http, productUrl, OWNER, LIST + "/explanations", """
-            {"skuId":"%d","calculatedAt":"%s"}
-            """.formatted(sku, generation), 202);
+        JsonNode accepted = send(http, productUrl, OWNER, LIST + "/explanations", explanationRequest(sku, generation), 202);
         assertThat(accepted.size()).isOne();
         assertThat(accepted.path("jobId").isString()).isTrue();
         String jobId = accepted.path("jobId").stringValue();
         assertThat(jobId).matches("[1-9][0-9]+");
         return jobId;
+    }
+
+    private static String explanationRequest(long sku, Instant generation) {
+        return """
+            {"skuId":"%d","calculatedAt":"%s"}
+            """.formatted(sku, generation);
     }
 
     private static void assertReceipt(ConfigurableApplicationContext operations, Key key, String jobId) {
@@ -410,6 +442,10 @@ class ReorderExplanationVisibilityRoundtripPostgresTest {
     }
 
     private static JsonNode send(HttpClient http, String url, long memberId, String path, String content, int status) throws Exception {
+        return JSON.readTree(exchange(http, url, memberId, path, content, status).body()).path("dataBody");
+    }
+
+    private static HttpResponse<String> exchange(HttpClient http, String url, long memberId, String path, String content, int status) throws Exception {
         String token = TestTokens.issuer(Instant.now()).issueAccessToken(memberId, MemberRole.ADMIN).tokenValue();
         var request = HttpRequest.newBuilder(URI.create(url + path)).timeout(Duration.ofSeconds(15))
             .header("Authorization", "Bearer " + token);
@@ -418,7 +454,7 @@ class ReorderExplanationVisibilityRoundtripPostgresTest {
         }
         var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).as("%s 응답: %s", path, response.body()).isEqualTo(status);
-        return JSON.readTree(response.body()).path("dataBody");
+        return response;
     }
 
     private static JsonNode item(JsonNode list, long sku) {

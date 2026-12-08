@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.reorderexplanation;
 
 import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.REORDER_EXPLANATION;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -37,15 +38,21 @@ import feign.Response;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -95,6 +102,7 @@ class ReorderExplanationRequestFlowPostgresTest {
 
     @Autowired private MockMvcTester mvc;
     @Autowired private JobWorkerUseCase worker;
+    @Autowired @Qualifier("jobWorkerTaskExecutor") private ThreadPoolTaskExecutor workerExecutor;
     @Autowired private EventEnvelopeCodec envelopes;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobRepository jobRows;
@@ -186,6 +194,71 @@ class ReorderExplanationRequestFlowPostgresTest {
     }
 
     @Test
+    void savedCandidateRemainsHiddenUntilTheSameJobRetriesItsFinalSnapshotCheck() throws Exception {
+        long owner = 825;
+        var key = key(34);
+        var snapshotAvailable = new AtomicBoolean(true);
+        when(snapshots.get(key.skuId(), CALCULATED_AT)).thenAnswer(call -> snapshotAvailable.get() ? currentSnapshot(key)
+            : snapshotResponse(503, """
+                {"dataHeader":{"success":false,"resultCode":"STOCK_REORDER_007"},"dataBody":null}
+                """));
+        when(ai.completeSingleDispatch(any(), any(), any(), any())).thenAnswer(call -> {
+            Class<?> outputType = call.getArgument(1);
+            var output = JSON.readValue("{\"explanation\":\"" + EXPLANATION + "\"}", outputType);
+            // 전송 성공 뒤 최종 세대 확인이 실패해도 이미 생성한 후보는 PostgreSQL에 남긴다.
+            snapshotAvailable.set(false);
+            return new AiStructuredResult<>(output, "test-small", AiUsage.ZERO, "completed", "synthetic-retry-response");
+        });
+
+        String jobId = accept(key, owner);
+        long id = Long.parseLong(jobId);
+        deliver(dispatchSignal(jobId));
+        var queued = await().atMost(Duration.ofSeconds(20)).until(() -> jobs.findById(id).orElseThrow(),
+            job -> job.status() == JobStatus.QUEUED && job.attempt() == 1);
+        assertThat(queued.errorCode()).isEqualTo("REORDER_EXPLANATION_SNAPSHOT_UNAVAILABLE");
+        assertThat(jobs.findSucceededResultJson(id, REORDER_EXPLANATION)).isEmpty();
+        var candidate = executions.find(key).orElseThrow();
+        assertThat(candidate.jobId()).isEqualTo(id);
+        assertThat(candidate.result().explanation()).startsWith(EXPLANATION);
+        assertJob(owner, jobId, "QUEUED");
+        assertNotificationCount(owner, 0);
+        assertThat(visibleResults(key, owner)).isEmpty();
+        assertThat(accept(key, owner)).isEqualTo(jobId);
+
+        var entries = dispatchEntries(jobId);
+        assertThat(entries).extracting(this::dispatchMessage).extracting(JobRunMessage::attempt).containsExactlyInAnyOrder(0, 1);
+        var retry = entries.stream().filter(entry -> dispatchMessage(entry).attempt() == 1).findFirst().orElseThrow();
+        var message = dispatchMessage(retry);
+        assertThat(message.jobId()).isEqualTo(jobId);
+        assertThat(message.type()).isEqualTo(REORDER_EXPLANATION);
+        assertThat(message.scheduledAt()).isCloseTo(queued.scheduledAt(), within(1, ChronoUnit.MICROS));
+        snapshotAvailable.set(true);
+        // 재시도 상태가 먼저 커밋되므로, 첫 워커가 슬롯을 해제한 뒤 실제 신호를 전달한다.
+        await().atMost(Duration.ofSeconds(5)).until(() -> workerExecutor.getActiveCount() == 0 && !queued.scheduledAt().isAfter(Instant.now()));
+        deliver(retry.getPayload());
+
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertNotification(owner, jobId, "JOB_SUCCEEDED"));
+        assertJob(owner, jobId, "SUCCEEDED");
+        assertThat(jobs.findById(id)).hasValueSatisfying(job -> assertThat(job.attempt()).isEqualTo(2));
+        assertThat(executions.find(key)).contains(candidate);
+        assertThat(jobs.findSucceededResultJson(id, REORDER_EXPLANATION)).hasValueSatisfying(payload -> {
+            JsonNode saved = JSON.readTree(payload);
+            assertThat(saved.path("explanation").stringValue()).isEqualTo(candidate.result().explanation());
+            assertThat(Instant.parse(saved.path("generatedAt").stringValue())).isEqualTo(candidate.result().generatedAt());
+        });
+        assertThat(visibleResults(key, owner)).singleElement().satisfies(item -> {
+            assertThat(item.path("skuId").stringValue()).isEqualTo(Long.toString(key.skuId()));
+            assertThat(item.path("explanation").stringValue()).isEqualTo(candidate.result().explanation());
+            assertThat(Instant.parse(item.path("generatedAt").stringValue())).isEqualTo(candidate.result().generatedAt());
+        });
+        assertThat(visibleResults(key, OTHER_OWNER)).isEmpty();
+        assertNotificationCount(OTHER_OWNER, 0);
+        assertThat(dispatchEntries(jobId)).hasSize(2);
+        verify(ai).completeSingleDispatch(any(), any(), any(), any());
+        verifyNoMoreInteractions(ai);
+    }
+
+    @Test
     void staleRecommendationRejectsRegistrationWithoutAnOutboxSignalOrNotification() {
         long owner = 823;
         var key = key(33);
@@ -213,12 +286,16 @@ class ReorderExplanationRequestFlowPostgresTest {
     }
 
     private void stubCurrentSnapshot(Key key) {
-        when(snapshots.get(key.skuId(), CALCULATED_AT)).thenAnswer(call -> snapshotResponse(200, """
+        when(snapshots.get(key.skuId(), CALCULATED_AT)).thenAnswer(call -> currentSnapshot(key));
+    }
+
+    private static Response currentSnapshot(Key key) {
+        return snapshotResponse(200, """
             {"dataHeader":{"success":true},"dataBody":{"skuId":"%d","calculatedAt":"%s","productName":"합성 상품",
              "salesWindowDays":28,"effectiveDays":21,"netSoldQuantity":10,"recentSoldQuantity":6,"previousSoldQuantity":3,
              "availableQuantity":4,"leadTimeDays":null,"incomingQuantity":2,"uncertainties":["SHORT_HISTORY"],
              "recommendedQuantity":25,"daysOfCover":3}}
-            """.formatted(key.skuId(), CALCULATED_AT)));
+            """.formatted(key.skuId(), CALCULATED_AT));
     }
 
     private static Response snapshotResponse(int status, String body) {
@@ -246,18 +323,37 @@ class ReorderExplanationRequestFlowPostgresTest {
     }
 
     private String dispatchSignal(String jobId) {
-        var entries = outbox.findAll().stream()
-            .filter(entry -> JobRunMessage.EVENT_TYPE.equals(entry.getEventType()) && jobId.equals(entry.getAggregateId()))
-            .toList();
+        var entries = dispatchEntries(jobId);
         assertThat(entries).hasSize(1);
         OutboxEntity entry = entries.getFirst();
-        var envelope = envelopes.decode(entry.getPayload());
-        assertThat(envelopes.payload(envelope, JobRunMessage.class)).satisfies(signal -> {
+        assertThat(dispatchMessage(entry)).satisfies(signal -> {
             assertThat(signal.jobId()).isEqualTo(jobId);
             assertThat(signal.type()).isEqualTo(REORDER_EXPLANATION);
             assertThat(signal.attempt()).isZero();
         });
         return entry.getPayload();
+    }
+
+    private List<OutboxEntity> dispatchEntries(String jobId) {
+        return outbox.findAll().stream()
+            .filter(entry -> JobRunMessage.EVENT_TYPE.equals(entry.getEventType()) && jobId.equals(entry.getAggregateId()))
+            .toList();
+    }
+
+    private JobRunMessage dispatchMessage(OutboxEntity entry) {
+        return envelopes.payload(envelopes.decode(entry.getPayload()), JobRunMessage.class);
+    }
+
+    private Collection<JsonNode> visibleResults(Key key, long owner) {
+        var response = mvc.post().uri(REGISTER + "/results")
+            .header(HttpHeaders.AUTHORIZATION, TestServiceTokens.bearer("product-service", "operations-service"))
+            .contentType(MediaType.APPLICATION_JSON).content("""
+                {"skuIds":[%d],"calculatedAt":"%s","requestedByMemberId":%d}
+                """.formatted(key.skuId(), key.calculatedAt(), owner)).exchange();
+        assertThat(response).hasStatusOk();
+        JsonNode items = JSON.readTree(response.getResponse().getContentAsByteArray()).at("/dataBody/items");
+        assertThat(items.isArray()).isTrue();
+        return items.values();
     }
 
     private void deliver(String signal) {
