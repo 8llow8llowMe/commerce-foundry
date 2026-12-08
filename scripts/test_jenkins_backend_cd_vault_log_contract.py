@@ -1,5 +1,6 @@
 """Run the shared Jenkins deploy shell with synthetic Vault and local command stubs."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ TOKEN = "synthetic-vault-token"
 VALUES = {
     "APP_PASSWORD": "synthetic-overlap with #$literal",
     "APP_TOKEN": "t9!",
+    "EUREKA_PASSWORD": "synthetic-registry-pass",
     "COMMERCE_DOCKER_NETWORK": "synthetic-net",
     "DEV_PORT": 18421,
     "PROD_PORT": 18422,
@@ -42,7 +44,7 @@ LOG_LINES = {
 }
 AFTER_VAULT = ["login", "read", "revoke"]
 AFTER_START = AFTER_VAULT + ["rsync", "config", "up", "health"]
-LOCAL_TOOLS = ("bash", "chmod", "find", "install", "mkdir", "rm", "sleep", "sort", "tr", "wc")
+LOCAL_TOOLS = ("bash", "chmod", "find", "install", "mkdir", "rm", "sed", "sort", "tail", "tr", "wc")
 
 
 def deploy_shell():
@@ -102,12 +104,40 @@ def curl_stub(args, root, case):
 
 
 def docker_stub(args, root, case):
+    if args[:2] == ["exec", "-i"] and args[3] == "curl":
+        client = "commerce-api-gateway-dev" if case.startswith("registry_gateway_") else "commerce-service-discovery-dev"
+        assert args[2] == client
+        assert args[args.index("--noproxy") + 1] == "*"
+        record(root, "registry")
+        assert args[-1] == "http://commerce-service-discovery-dev:8761/eureka/apps"
+        assert args[args.index("--header") + 1] == "@-"
+        assert sys.stdin.read() == registry_header() + "\n"
+        assert all(VALUES["EUREKA_PASSWORD"] not in arg and registry_header() not in arg for arg in args)
+        if case == "registry_forbidden":
+            print('{"message": "untrusted diagnostic"}\n403')
+        else:
+            app = "WRONG-SERVICE" if case == "registry_missing" else "OPERATIONS-SERVICE"
+            ip = "172.20.0.3" if case == "registry_stale" else "172.20.0.2"
+            instance = {"status": "UP", "ipAddr": ip}
+            names = [app]
+            if case.startswith("registry_gateway_"):
+                names = ["AUTH-SERVICE", "PRODUCT-SERVICE", "ORDER-SERVICE", "PAYMENT-SERVICE", "DELIVERY-SERVICE",
+                         "OPERATIONS-SERVICE", "SUPPORT-SERVICE"]
+                if case == "registry_gateway_missing":
+                    names.remove("SUPPORT-SERVICE")
+            apps = [{"name": name, "instance": [instance]} for name in names]
+            print(json.dumps({"applications": {"application": apps}}))
+            print(200)
+        return 0
     if args[:2] == ["network", "inspect"]:
         return 0
     if args[0] == "inspect":
+        if ".NetworkSettings.Networks" in args[2]:
+            print("172.20.0.2")
+            return 0
         if ".State.Status" in args[2]:
             record(root, "health")
-            health = "healthy" if case == "success" else "unhealthy"
+            health = "healthy" if case == "success" or case.startswith("registry_") else "unhealthy"
             print(f"synthetic-container-id 0 running {health}")
         return 0
     if args == ["logs", "--tail", "100", "synthetic-container"]:
@@ -135,7 +165,14 @@ def docker_stub(args, root, case):
     return 0
 
 
+def registry_header():
+    value = base64.b64encode(f"eureka:{VALUES['EUREKA_PASSWORD']}".encode()).decode()
+    return f"Authorization: Basic {value}"
+
+
 def run_stub(tool, root, case, jq, args):
+    if tool == "sleep":
+        return 0
     if tool == "curl":
         return curl_stub(args, root, case)
     if tool == "docker":
@@ -184,7 +221,7 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
                     jq = executable
                 else:
                     (bin_dir / tool).symlink_to(executable)
-            for tool in ("curl", "docker", "rsync", "jq"):
+            for tool in ("curl", "docker", "rsync", "jq", "sleep"):
                 wrapper = bin_dir / tool
                 stub_command = shlex.join([sys.executable, str(TEST_FILE), tool, str(root), case, jq])
                 wrapper.write_text(f'#!/bin/bash\nexec {stub_command} "$@"\n', encoding="utf-8")
@@ -208,7 +245,9 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
                 "OWN_PORT_KEY": "DEV_PORT",
                 "COMPOSE_PROJECT": "synthetic-project",
                 "COMPOSE_FILE": "compose.yml",
-                "COMPOSE_SERVICE": "synthetic-service",
+                "COMPOSE_SERVICE": ("api-gateway-dev" if case.startswith("registry_gateway_")
+                                    else "operations-service-dev" if case.startswith("registry_")
+                                    else "synthetic-service-dev"),
                 "CONTAINER_NAME": "synthetic-container",
                 "DEPLOY_ENV": "dev",
                 "OPPOSITE_ENV": "prod",
@@ -221,7 +260,8 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
                 cwd=root, env=env, umask=0o022, capture_output=True, encoding="utf-8", timeout=20, check=False,
             )
             output = run.stdout + run.stderr
-            hidden_values = [ROLE, APPROLE_SECRET, TOKEN, *LOG_LINES.values(), str(VALUES["COMMERCE_DOCKER_NETWORK"])]
+            hidden_values = [ROLE, APPROLE_SECRET, TOKEN, *LOG_LINES.values(), str(VALUES["COMMERCE_DOCKER_NETWORK"]),
+                             VALUES["EUREKA_PASSWORD"], registry_header()]
             self.assertFalse(any(value in output for value in hidden_values), "Synthetic Vault value appeared in shell output")
             self.assertFalse(runtime.exists(), "Runtime env persisted after the shell exited")
             self.assertFalse(secrets_dir.exists(), "Vault work directory persisted after the shell exited")
@@ -232,6 +272,37 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
         output, calls = self.run_case("success", 0)
         self.assertEqual(calls, AFTER_START + ["ps"])
         self.assertIn(".env.runtime 키 5개", output)
+
+    def test_dev_service_accepts_up_registration(self):
+        output, calls = self.run_case("registry_up", 0)
+        self.assertEqual(calls, AFTER_START + ["registry", "ps"])
+        self.assertIn("OPERATIONS-SERVICE UP", output)
+
+    def test_dev_service_rejects_registration_under_a_different_name(self):
+        output, calls = self.run_case("registry_missing", 1)
+        self.assertEqual(calls, AFTER_START + ["registry"] * 6 + ["logs"])
+        self.assertIn("미확인: OPERATIONS-SERVICE", output)
+
+    def test_dev_service_rejects_up_registration_for_an_old_ip(self):
+        output, calls = self.run_case("registry_stale", 1)
+        self.assertIn("미확인: OPERATIONS-SERVICE", output)
+        self.assertEqual(calls.count("registry"), 6)
+
+    def test_dev_gateway_accepts_all_seven_up_registrations(self):
+        output, calls = self.run_case("registry_gateway_up", 0)
+        self.assertIn("SUPPORT-SERVICE UP", output)
+        self.assertEqual(calls.count("registry"), 1)
+
+    def test_dev_gateway_rejects_a_missing_required_service(self):
+        output, calls = self.run_case("registry_gateway_missing", 1)
+        self.assertIn("미확인: SUPPORT-SERVICE", output)
+        self.assertEqual(calls.count("registry"), 6)
+
+    def test_dev_service_does_not_retry_registry_auth_failure(self):
+        output, calls = self.run_case("registry_forbidden", 1)
+        self.assertEqual(calls, AFTER_START + ["registry", "logs"])
+        self.assertIn("HTTP 403", output)
+        self.assertNotIn("untrusted diagnostic", output)
 
     def test_unhealthy_container_log_masks_vault_values_from_both_streams(self):
         output, calls = self.run_case("unhealthy", 1)
@@ -262,7 +333,7 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] in ("curl", "docker", "rsync", "jq"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("curl", "docker", "rsync", "jq", "sleep"):
         tool, root, case, jq, *args = sys.argv[1:]
         sys.exit(run_stub(tool, Path(root), case, jq, args))
     unittest.main()

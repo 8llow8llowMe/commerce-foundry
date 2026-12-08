@@ -987,6 +987,64 @@ if [ "${after_status:-}" != running ] || [ "${after_health:-}" != healthy ] || [
   echo "컨테이너가 기동 뒤 안정되지 않았습니다 (status=${after_status:-<none>} health=${after_health:-<none>} restartCount=${after_restarts:-<none>}, 기대 ${expected_restarts})."
   exit 1
 fi
+# 컨테이너 health와 별도로 실제 dev 레지스트리에서 게이트웨이 하류 서비스의 UP 등록을 확인한다.
+verifyDevRegistry() {
+  [ "${DEPLOY_ENV}" = dev ] || return 0
+  local -a expected
+  local service_name="${COMPOSE_SERVICE%-dev}" registry_client=commerce-api-gateway-dev expected_ip=''
+  case "${service_name}" in
+    api-gateway) expected=(AUTH-SERVICE PRODUCT-SERVICE ORDER-SERVICE PAYMENT-SERVICE DELIVERY-SERVICE OPERATIONS-SERVICE SUPPORT-SERVICE) ;;
+    auth-service|product-service|order-service|payment-service|delivery-service|operations-service|support-service)
+      expected=("${service_name^^}")
+      registry_client=commerce-service-discovery-dev
+      if ! expected_ip="$(docker inspect -f '{{with index .NetworkSettings.Networks "'"${DOCKER_NETWORK}"'"}}{{.IPAddress}}{{end}}' "${CONTAINER_NAME}")" || [ -z "${expected_ip}" ]; then
+        echo "개발 컨테이너의 배포 네트워크 IP를 확인하지 못했습니다 (${expected[*]})."
+        return 1
+      fi
+      ;;
+    *) return 0 ;;
+  esac
+
+  local header response status missing attempt app
+  if ! header="$(jq -er '.EUREKA_PASSWORD | select(type == "string" and length > 0) | "Authorization: Basic " + (("eureka:" + .) | @base64)' "${VALUES_JSON}")"; then
+    echo "개발 Eureka 확인에 필요한 키가 없습니다 (EUREKA_PASSWORD)."
+    return 1
+  fi
+  missing="${expected[*]}"
+  status=unreachable
+  for attempt in 1 2 3 4 5 6; do
+    # 배포 대상과 같은 Docker 네트워크에서 조회한다. 인증 헤더는 프로세스 인자와 로그에 남기지 않는다.
+    if response="$(printf '%s\\n' "${header}" | docker exec -i "${registry_client}" curl -q --noproxy '*' --silent --max-time 5 \
+        --header @- --header 'Accept: application/json' --write-out '\\n%{http_code}' \
+        'http://commerce-service-discovery-dev:8761/eureka/apps' 2>/dev/null)"; then
+      status="$(tail -n 1 <<< "${response}")"
+      case "${status}" in
+        401|403) echo "개발 Eureka 인증 실패 (HTTP ${status}, 대상 ${expected[*]})."; return 1 ;;
+        200)
+          if ! missing="$(printf '%s\\n' "${response}" | sed '$d' | jq -er --arg expectedIp "${expected_ip}" --args '
+            (.applications.application | arrays) as $apps |
+            [$ARGS.positional[] as $name |
+             select(any($apps[]; .name == $name and any(.instance[]?; .status == "UP" and ($expectedIp == "" or .ipAddr == $expectedIp))) | not) |
+             $name] | join(", ")' "${expected[@]}" 2>/dev/null)"; then
+            missing="${expected[*]}"
+            status=invalid-response
+          fi
+          if [ -z "${missing}" ] && [ "${status}" = 200 ]; then
+            for app in "${expected[@]}"; do echo "개발 Eureka 등록 확인 — ${app} UP"; done
+            return 0
+          fi
+          ;;
+      esac
+    else
+      status=unreachable
+    fi
+    if [ "${attempt}" != 6 ]; then sleep 3; fi
+  done
+  echo "개발 Eureka UP 등록 확인 실패 (상태 ${status}, 미확인: ${missing:-${expected[*]}})."
+  return 1
+}
+
+verifyDevRegistry
 compose ps "${COMPOSE_SERVICE}"
 '''
 }
