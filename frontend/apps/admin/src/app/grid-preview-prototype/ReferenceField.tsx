@@ -1,22 +1,25 @@
 import { cx } from '@cf/ui';
 import { useId } from 'react';
-import { productReferenceProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
+import { referenceProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
+import type { ReferenceType } from '@/app/grid-preview-prototype/grid-preview-model';
 
-export function ProductReferenceField({
+export function ReferenceField({
   label,
-  productId,
+  referenceType,
+  referenceId,
   readOnly,
   showEmptyError = true,
   onChange,
 }: {
   label: string;
-  productId: string;
+  referenceType: ReferenceType;
+  referenceId: string;
   readOnly: boolean;
   showEmptyError?: boolean;
-  onChange: (productId: string) => void;
+  onChange: (referenceId: string) => void;
 }) {
   const id = useId();
-  const error = productId || showEmptyError ? productReferenceProblem(productId) : null;
+  const error = referenceId || showEmptyError ? referenceProblem(referenceType, referenceId) : null;
   return (
     <div className="grid min-w-0 gap-1">
       <label htmlFor={id} className="text-sm font-medium">
@@ -26,7 +29,7 @@ export function ProductReferenceField({
         id={id}
         type="text"
         inputMode="numeric"
-        value={productId}
+        value={referenceId}
         readOnly={readOnly}
         aria-invalid={!!error || undefined}
         aria-describedby={error ? `${id}-error` : undefined}

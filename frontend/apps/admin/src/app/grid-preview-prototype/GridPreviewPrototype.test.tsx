@@ -789,155 +789,227 @@ function liveEditor(fetchImpl: typeof fetch) {
   return <GridDraftEditor fetchImpl={fetchImpl} publicationPageId={LIVE_PAGE_ID} />;
 }
 
-it('실제 편집기에서 상품 참조를 추가하고 거부된 ID를 수정해 저장한 버전만 게시한다', async () => {
-  const missingId = '9007199254740996';
-  const productId = '9223372036854775807';
-  const source = { schemaVersion: 1, blocks: [sampleBlocks[0]!.block] };
-  let draft = liveDraft(1, JSON.stringify(source));
-  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
-    if (path === LIVE_PATH && init?.method === 'GET') return ok(draft);
-    if (path === LIVE_PATH && init?.method === 'PUT') {
-      const request = JSON.parse(String(init.body));
-      if (JSON.parse(request.documentJson).blocks[1].productId === missingId) {
-        return Response.json(errorEnvelope('PAGE_DOCUMENT_106', '합성 참조 없음'), { status: 400 });
-      }
-      draft = liveDraft(2, request.documentJson);
-      return ok(draft);
-    }
-    if (path === `${LIVE_PATH}/publication` && init?.method === 'POST') {
-      return ok(publication(draft.version));
-    }
-    throw new Error(`예상 밖 요청: ${init?.method} ${String(path)}`);
-  });
-  await render(liveEditor(fetchImpl));
-
-  function productField(label: string) {
-    const field = [...host.querySelectorAll('input')].find(
-      (input) => input.labels?.[0]?.textContent?.trim() === label,
-    );
-    if (!field) throw new Error(`${label} 입력란이 없습니다.`);
-    return field;
-  }
-
-  async function fillProduct(label: string, productId: string) {
-    const field = productField(label);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
-        field,
-        productId,
-      );
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  }
-
-  await click('블록 추가');
-  await click('상품 참조 추가');
-  expect(document.activeElement).toBe(productField('추가할 상품 ID'));
-  expect(button('상품 블록 추가').disabled).toBe(true);
-  await fillProduct('추가할 상품 ID', 'https://example.invalid/image');
-  expect(productField('추가할 상품 ID').getAttribute('aria-invalid')).toBe('true');
-  expect(button('상품 블록 추가').disabled).toBe(true);
-  expect(renderedDocument()).toEqual(source);
-  expect(methods(fetchImpl)).toEqual(['GET']);
-
-  await fillProduct('추가할 상품 ID', missingId);
-  await click('상품 블록 추가');
-  expect(document.activeElement).toBe(button('상품 참조 순서 바꾸기'));
-  expect(button('초안 1번 게시').disabled).toBe(true);
-  await fillProduct('상품 참조 ID', '9223372036854775808');
-  expect(productField('상품 참조 ID').getAttribute('aria-invalid')).toBe('true');
-  expect(button('초안 저장').disabled).toBe(true);
-  expect(methods(fetchImpl)).toEqual(['GET']);
-
-  await fillProduct('상품 참조 ID', missingId);
-  await click('초안 저장');
-  expect(host.textContent).toContain(
-    '참조한 상품을 찾을 수 없습니다. 상품 ID를 확인한 뒤 다시 저장해 주세요.',
+function referenceField(label: string) {
+  const field = [...host.querySelectorAll('input')].find(
+    (input) => input.labels?.[0]?.textContent?.trim() === label,
   );
-  expect(productField('상품 참조 ID').value).toBe(missingId);
-  expect(productField('상품 참조 ID').readOnly).toBe(false);
-  expect(button('초안 1번 게시').disabled).toBe(true);
+  if (!field) throw new Error(`${label} 입력란이 없습니다.`);
+  return field;
+}
 
-  await fillProduct('상품 참조 ID', productId);
-  await click('초안 저장');
-  await click('최신 초안 조회');
-  const saved = {
-    schemaVersion: 1,
-    blocks: [...source.blocks, { type: 'product', desktopSpan: 6, mobileSpan: 12, productId }],
-  };
-  expect(renderedDocument()).toEqual(saved);
-  expect(productField('상품 참조 ID').value).toBe(productId);
-  expect(JSON.parse(String(fetchImpl.mock.calls[2]?.[1]?.body))).toEqual({
-    expectedVersion: 1,
-    title: draft.title,
-    documentJson: JSON.stringify(saved),
-  });
-  await click('초안 2번 게시');
-  expect(fetchImpl.mock.calls.at(-1)).toEqual([
-    `${LIVE_PATH}/publication`,
-    expect.objectContaining({ method: 'POST', body: '{"expectedVersion":2}' }),
-  ]);
-  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'PUT', 'GET', 'POST']);
-});
-
-it('저장 다음에 상품 참조가 사라져 게시가 거절되면 ID를 고쳐 다시 게시할 수 있다', async () => {
-  const replacementId = '9223372036854775807';
-  const document = toDocument(sampleBlocks.slice(0, 2));
-  const updated = {
-    ...document,
-    blocks: document.blocks.map((block) =>
-      block.type === 'product' ? { ...block, productId: replacementId } : block,
-    ),
-  };
-  const fetchImpl = vi.fn<typeof fetch>();
-  fetchImpl
-    .mockResolvedValueOnce(ok(liveDraft(2, JSON.stringify(document))))
-    .mockResolvedValueOnce(
-      Response.json(errorEnvelope('PAGE_DOCUMENT_106', '합성 참조 없음'), { status: 400 }),
-    )
-    .mockResolvedValueOnce(ok(liveDraft(3, JSON.stringify(updated))))
-    .mockResolvedValueOnce(ok(publication(3)));
-  await render(liveEditor(fetchImpl));
-
-  await click('초안 2번 게시');
-  expect(host.textContent).toContain('참조한 상품을 찾을 수 없어 게시하지 못했습니다.');
-  const field = host.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
-  expect(field.readOnly).toBe(false);
-  expect(renderedDocument()).toEqual(document);
+async function fillReference(label: string, referenceId: string) {
+  const field = referenceField(label);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
       field,
-      replacementId,
+      referenceId,
     );
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  expect(button('초안 2번 게시').disabled).toBe(true);
-  await click('초안 저장');
-  await click('초안 3번 게시');
-  expect(renderedDocument()).toEqual(updated);
-  expect(host.textContent).toContain('초안 3번을 게시했습니다.');
-  expect(fetchImpl.mock.calls).toEqual([
-    [LIVE_PATH, expect.objectContaining({ method: 'GET' })],
-    [
+}
+
+const REFERENCES = [
+  { type: 'product', name: '상품', idField: 'productId', missingCode: 'PAGE_DOCUMENT_106' },
+  { type: 'look', name: '룩', idField: 'lookId', missingCode: 'PAGE_DOCUMENT_107' },
+] as const;
+
+it.each(REFERENCES)(
+  '실제 편집기에서 $name 참조를 추가하고 거부된 ID를 수정해 저장한 버전만 게시한다',
+  async ({ type, name, idField, missingCode }) => {
+    const missingId = '9007199254740996';
+    const referenceId = '9223372036854775807';
+    const addLabel = `추가할 ${name} ID`;
+    const editLabel = `${name} 참조 ID`;
+    const addButton = `${name} 블록 추가`;
+    const source = { schemaVersion: 1, blocks: [sampleBlocks[0]!.block] };
+    let draft = liveDraft(1, JSON.stringify(source));
+    const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+      if (path === LIVE_PATH && init?.method === 'GET') return ok(draft);
+      if (path === LIVE_PATH && init?.method === 'PUT') {
+        const request = JSON.parse(String(init.body));
+        if (JSON.parse(request.documentJson).blocks[1][idField] === missingId) {
+          return Response.json(errorEnvelope(missingCode, '합성 참조 없음'), { status: 400 });
+        }
+        draft = liveDraft(2, request.documentJson);
+        return ok(draft);
+      }
+      if (path === `${LIVE_PATH}/publication` && init?.method === 'POST') {
+        return ok(publication(draft.version));
+      }
+      throw new Error(`예상 밖 요청: ${init?.method} ${String(path)}`);
+    });
+    await render(liveEditor(fetchImpl));
+
+    await click('블록 추가');
+    await click(`${name} 참조 추가`);
+    expect(host.textContent).toContain(
+      type === 'look'
+        ? '룩 기능이 켜져 있을 때 공개 상태인 룩이 공개 페이지에 표시됩니다.'
+        : '공개 페이지에는 공개 상태인 상품이 표시됩니다.',
+    );
+    expect(document.activeElement).toBe(referenceField(addLabel));
+    expect(button(addButton).disabled).toBe(true);
+    await fillReference(addLabel, 'https://example.invalid/image');
+    expect(referenceField(addLabel).getAttribute('aria-invalid')).toBe('true');
+    expect(button(addButton).disabled).toBe(true);
+    expect(renderedDocument()).toEqual(source);
+    expect(methods(fetchImpl)).toEqual(['GET']);
+
+    await fillReference(addLabel, missingId);
+    await click(addButton);
+    expect(document.activeElement).toBe(button(`${name} 참조 순서 바꾸기`));
+    expect(button('초안 1번 게시').disabled).toBe(true);
+    for (const invalidId of ['', '0', '-1', '01', ' 1', '1 ', '1e2', '9223372036854775808']) {
+      await fillReference(editLabel, invalidId);
+      expect(referenceField(editLabel).getAttribute('aria-invalid')).toBe('true');
+      expect(button('초안 저장').disabled).toBe(true);
+    }
+    expect(methods(fetchImpl)).toEqual(['GET']);
+
+    await changeSpan('7', `${name} 참조 PC 칸 수`);
+    expect(spanControl(`${name} 참조 모바일 칸 수`).value).toBe('12');
+    await changeSpan('5', `${name} 참조 모바일 칸 수`);
+    await changeText('저장 중인 소개 문구');
+    await fillReference(editLabel, missingId);
+    await click('초안 저장');
+    expect(host.textContent).toContain(
+      `참조한 ${name}을 찾을 수 없습니다. ${name} ID를 확인한 뒤 다시 저장해 주세요.`,
+    );
+    expect(referenceField(editLabel).value).toBe(missingId);
+    expect(referenceField(editLabel).readOnly).toBe(false);
+    expect(textField().value).toBe('저장 중인 소개 문구');
+    expect(host.textContent).toContain('초안 버전 1');
+    expect(button('초안 1번 게시').disabled).toBe(true);
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
+
+    await fillReference(editLabel, referenceId);
+    await click('초안 저장');
+    await click('최신 초안 조회');
+    const saved = {
+      schemaVersion: 1,
+      blocks: [
+        {
+          ...source.blocks[0],
+          runs: [
+            { text: '저장 중인 소개 문구', marks: ['bold'] },
+            { text: ' · 상품과 룩을 한 페이지에서 소개합니다.', marks: [] },
+          ],
+        },
+        { type, desktopSpan: 7, mobileSpan: 5, [idField]: referenceId },
+      ],
+    };
+    expect(renderedDocument()).toEqual(saved);
+    expect(referenceField(editLabel).value).toBe(referenceId);
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]?.[1]?.body))).toEqual({
+      expectedVersion: 1,
+      title: draft.title,
+      documentJson: JSON.stringify(saved),
+    });
+    await click('초안 2번 게시');
+    expect(fetchImpl.mock.calls.at(-1)).toEqual([
       `${LIVE_PATH}/publication`,
       expect.objectContaining({ method: 'POST', body: '{"expectedVersion":2}' }),
-    ],
-    [
-      LIVE_PATH,
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({
-          expectedVersion: 2,
-          title: liveDraft(2).title,
-          documentJson: JSON.stringify(updated),
+    ]);
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'PUT', 'GET', 'POST']);
+  },
+);
+
+it.each(REFERENCES)(
+  '저장 다음에 $name 참조가 사라져 게시가 거절되면 ID를 고쳐 다시 게시할 수 있다',
+  async ({ type, name, idField, missingCode }) => {
+    const replacementId = '9223372036854775806';
+    const document = toDocument(
+      sampleBlocks.filter(({ block }) => block.type === 'text' || block.type === type),
+    );
+    const updated = {
+      ...document,
+      blocks: document.blocks.map((block) =>
+        block.type === type ? { ...block, [idField]: replacementId } : block,
+      ),
+    };
+    const fetchImpl = vi.fn<typeof fetch>();
+    fetchImpl
+      .mockResolvedValueOnce(ok(liveDraft(2, JSON.stringify(document))))
+      .mockResolvedValueOnce(
+        Response.json(errorEnvelope(missingCode, '합성 참조 없음'), { status: 400 }),
+      )
+      .mockResolvedValueOnce(ok(liveDraft(3, JSON.stringify(updated))))
+      .mockResolvedValueOnce(ok(publication(3)));
+    await render(liveEditor(fetchImpl));
+
+    await click('초안 2번 게시');
+    expect(host.textContent).toContain(`참조한 ${name}을 찾을 수 없어 게시하지 못했습니다.`);
+    const editLabel = `${name} 참조 ID`;
+    expect(referenceField(editLabel).readOnly).toBe(false);
+    expect(renderedDocument()).toEqual(document);
+    expect(host.textContent).toContain('초안 버전 2');
+    await fillReference(editLabel, replacementId);
+    expect(button('초안 2번 게시').disabled).toBe(true);
+    await click('초안 저장');
+    await click('초안 3번 게시');
+    expect(renderedDocument()).toEqual(updated);
+    expect(host.textContent).toContain('초안 3번을 게시했습니다.');
+    expect(fetchImpl.mock.calls).toEqual([
+      [LIVE_PATH, expect.objectContaining({ method: 'GET' })],
+      [
+        `${LIVE_PATH}/publication`,
+        expect.objectContaining({ method: 'POST', body: '{"expectedVersion":2}' }),
+      ],
+      [
+        LIVE_PATH,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            expectedVersion: 2,
+            title: liveDraft(2).title,
+            documentJson: JSON.stringify(updated),
+          }),
         }),
-      }),
-    ],
-    [
-      `${LIVE_PATH}/publication`,
-      expect.objectContaining({ method: 'POST', body: '{"expectedVersion":3}' }),
-    ],
-  ]);
+      ],
+      [
+        `${LIVE_PATH}/publication`,
+        expect.objectContaining({ method: 'POST', body: '{"expectedVersion":3}' }),
+      ],
+    ]);
+  },
+);
+
+it.each([
+  { status: 409, code: DRAFT_CONFLICT, message: '다른 저장 요청과 충돌했습니다.' },
+  { status: 503, code: 'BFF_002', message: '저장 결과를 확인하지 못했습니다.' },
+])('룩 편집에서 저장 $status 후 입력과 초안 버전을 보존한다', async ({ status, code, message }) => {
+  const initialDocument = JSON.stringify(toDocument(sampleBlocks));
+  const draft = liveDraft(1, initialDocument);
+  const fetchImpl = vi.fn<typeof fetch>();
+  fetchImpl
+    .mockResolvedValueOnce(ok(draft))
+    .mockResolvedValueOnce(Response.json(errorEnvelope(code, '합성 저장 실패'), { status }))
+    .mockResolvedValueOnce(ok(draft));
+  await render(liveEditor(fetchImpl));
+
+  const editLabel = '룩 참조 ID';
+  const editedId = '9007199254740993';
+  await fillReference(editLabel, editedId);
+  await changeSpan('8', '룩 참조 PC 칸 수');
+  await changeSpan('3', '룩 참조 모바일 칸 수');
+  await click('초안 저장');
+
+  expect(host.textContent).toContain(message);
+  expect(host.textContent).toContain('초안 버전 1');
+  expect(referenceField(editLabel).value).toBe(editedId);
+  expect(spanControl('룩 참조 PC 칸 수').value).toBe('8');
+  expect(spanControl('룩 참조 모바일 칸 수').value).toBe('3');
+  if (status === 503) {
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT']);
+    expect(referenceField(editLabel).readOnly).toBe(true);
+    expect(button('초안 저장').disabled).toBe(true);
+    await click('최신 초안 조회');
+  }
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(host.textContent).toContain('초안 버전 1');
+  expect(referenceField(editLabel).value).toBe(editedId);
+  expect(referenceField(editLabel).readOnly).toBe(false);
+  expect(button('초안 저장').disabled).toBe(false);
 });
 
 it('실제 페이지 ID로 게시한 뒤 과거 게시본을 새 초안으로 복원하고 다시 게시한다', async () => {

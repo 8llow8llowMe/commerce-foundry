@@ -13,6 +13,22 @@ export type Block = Record<SpanField, number> &
     | { type: 'look'; lookId: string }
   );
 
+type ReferenceBlock = Extract<Block, { type: 'product' | 'look' }>;
+export type ReferenceType = ReferenceBlock['type'];
+
+export const REFERENCE_NAMES = { product: '상품', look: '룩' } satisfies Record<
+  ReferenceType,
+  string
+>;
+
+export function isReferenceType(type: Block['type']): type is ReferenceType {
+  return type === 'product' || type === 'look';
+}
+
+export function referenceIdOf(block: ReferenceBlock): string {
+  return block.type === 'product' ? block.productId : block.lookId;
+}
+
 export type DocumentV1 = { schemaVersion: 1; blocks: Block[] };
 
 export type EditorBlock = {
@@ -82,7 +98,7 @@ export const sampleBlocks: EditorBlock[] = [
 const BLOCK_NAMES = {
   text: { key: 'intro', label: '소개 문구' },
   product: { key: 'product', label: '상품 참조' },
-  look: { key: 'look', label: '샘플 룩' },
+  look: { key: 'look', label: '룩 참조' },
   group: { key: 'group', label: '샘플 그룹' },
 };
 
@@ -100,16 +116,17 @@ const NEW_BLOCKS = {
   group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
 } satisfies Record<Block['type'], Block>;
 
-function toEditorBlock(block: Block, count: number): EditorBlock {
-  const { key, label } = BLOCK_NAMES[block.type];
+function toEditorBlock(block: Block, count: number, sampleReferences: boolean): EditorBlock {
+  const { key, label: name } = BLOCK_NAMES[block.type];
+  const label = sampleReferences && block.type === 'look' ? '샘플 룩' : name;
   return count === 1
     ? { key, label, block }
     : { key: `${key}-${count}`, label: `${label} ${count}`, block };
 }
 
-export function toEditorBlocks({ blocks }: DocumentV1): EditorBlock[] {
+export function toEditorBlocks({ blocks }: DocumentV1, sampleReferences = false): EditorBlock[] {
   const counts = { text: 0, product: 0, look: 0, group: 0 };
-  return blocks.map((block) => toEditorBlock(block, ++counts[block.type]));
+  return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleReferences));
 }
 
 export function createTopLevelBlock(
@@ -118,11 +135,12 @@ export function createTopLevelBlock(
   referenceId?: string,
 ): EditorBlock {
   const count = items.filter(({ block }) => block.type === type).length;
-  const block =
-    type === 'product' && referenceId !== undefined
-      ? { ...NEW_BLOCKS.product, productId: referenceId }
-      : NEW_BLOCKS[type];
-  return toEditorBlock(block, count + 1);
+  let block: Block = NEW_BLOCKS[type];
+  if (referenceId !== undefined) {
+    if (type === 'product') block = { ...NEW_BLOCKS.product, productId: referenceId };
+    if (type === 'look') block = { ...NEW_BLOCKS.look, lookId: referenceId };
+  }
+  return toEditorBlock(block, count + 1, referenceId === undefined);
 }
 
 export function reorderBlocks(items: EditorBlock[], from: number, to: number): EditorBlock[] {
@@ -160,16 +178,25 @@ export function updateTextRun(
   return next;
 }
 
-export function updateProductReference(
+export function updateReference(
   items: EditorBlock[],
   key: string,
-  productId: string,
+  referenceId: string,
 ): EditorBlock[] {
-  return items.map((item) =>
-    item.key === key && item.block.type === 'product' && item.block.productId !== productId
-      ? { ...item, block: { ...item.block, productId } }
-      : item,
-  );
+  const position = items.findIndex((item) => item.key === key);
+  const item = items[position];
+  if (!item) return items;
+  const { block } = item;
+  if ((block.type !== 'product' && block.type !== 'look') || referenceIdOf(block) === referenceId) {
+    return items;
+  }
+  const updated =
+    block.type === 'product'
+      ? { ...block, productId: referenceId }
+      : { ...block, lookId: referenceId };
+  const next = [...items];
+  next[position] = { ...item, block: updated };
+  return next;
 }
 
 export function toDocument(items: EditorBlock[]): DocumentV1 {
