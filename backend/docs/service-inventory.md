@@ -166,7 +166,7 @@ operations 전용으로 제공한다. 상품별 대표 카테고리(`product.cat
 
 operations-service의 outbox 원천 관측 권한(#477): payment-service와 order-service의
 `GET /internal/v1/outbox-observations/ready`는 `SERVICE_operations-service`만 허용한다. 각 서비스가 미래 예약을 제외한 발행 가능 미발행 건수·최소시각을
-단일 집계로 제공한다. order-service 원천은 operations의 기본 OFF 조회 포트와 독립 상태 키를 제공하며 주기 수집·알림·해소 연결은 후속이다. [관측 계약](outbox-observation-guide.md)을 따른다.
+단일 집계로 제공한다. order-service 원천은 기본 OFF인 operations 조회·수집 게이트, 독립 ORDER 상태 키와 커밋 후 지연·해소 알림을 사용한다. [관측 계약](outbox-observation-guide.md)을 따른다.
 
 `GET /internal/v1/payment-observations/anomalies`는 operations 전용 결제 이상 후보 여섯 버킷을 단일 집계로 제공하고,
 자동 취소 게이트 ON이면 같은 트랜잭션의 두 번째 집계로 7번째 `autoCancelManualReview`를 더한다(게이트 OFF면 null).

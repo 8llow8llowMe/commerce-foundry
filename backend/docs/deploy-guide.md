@@ -751,7 +751,22 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
    `ACCESS EXCLUSIVE` 잠금 대기 한도는 2초, 문장 한도는 30초다. 실패하면 트랜잭션을 롤백하고 원인을 확인한 뒤 같은 파일로 다시 시도할 수 있다.
 3. 기존 operations는 저장 키를 문자열로 매핑하고 기존 키만 조회한다. 확장한 CHECK에서 구버전 PAYMENT 처리와 새 앱이 공존할 수 있다.
    앱을 롤백할 때는 확장 CHECK와 상태 행을 유지한다. `ORDER` 행이 있으면 이전 CHECK로 좁히는 작업은 검증에 실패하므로 자동 역이관이나 행 삭제를 하지 않는다.
-4. 이번 배포 단계의 기능은 명시적 주문 원천 읽기 포트까지다. 실제 운영에서 플래그 전환, 주문 알림 정책 및 주기 수집·SSE 연결은 후속 승인에서 다룬다.
+4. 현재 운영의 읽기·수집 게이트는 모두 OFF로 유지한다. 새 loop를 별도 승인해 사용할 때는 #1344 order 원천과 auth 수신자 조회, #1362 ORDER CHECK가 선행된다.
+   `ORDER_OUTBOX_ALERT_ENABLED`와 `ORDER_OUTBOX_ALERT_COLLECTION_ENABLED`는 각각 원천 읽기와 주기 수집을 제어한다. 읽기만 켜면 주기 수집과 SSE 실행기는 등록되지 않는다.
+5. 두 게이트를 켤 환경은 아래 값을 명시해야 한다. 범위는 기존 결제 outbox 수집에서 사용하던 입력 제한이다. 결제 운영값을 주문에 상속하지 않는다.
+
+   | 환경 변수 | 입력 |
+   | --- | --- |
+   | `ORDER_OUTBOX_ALERT_THRESHOLD` | 정체 기준, 1s~1d |
+   | `ORDER_OUTBOX_ALERT_SUPPRESSION` | 재알림 억제, 1s~7d |
+   | `ORDER_OUTBOX_ALERT_MAX_OBSERVATION_AGE` | 최대 표본 나이, 1s~5m |
+   | `ORDER_OUTBOX_ALERT_INITIAL_DELAY` | 최초 실행 지연, 1s~1d |
+   | `ORDER_OUTBOX_ALERT_FIXED_DELAY` | 실행 종료 뒤 간격, 1s~1h |
+   | `ORDER_OUTBOX_ALERT_LOCK_AT_MOST` | 수집 락 리스, 1s~10m |
+   | `ORDER_OUTBOX_ALERT_STALLED_SEVERITY` | 정체 심각도, `WARNING` 또는 `CRITICAL` |
+
+   락 리스는 최대 11페이지 수신자 조회, 원천 HTTP, DB 트랜잭션을 포함한 전체 수집 시간을 고려해 정한다. 리스 만료 뒤에는 수집이 겹칠 수 있다.
+   누락·잘못된 값이 있으면 두 게이트가 켜진 애플리케이션의 설정 바인딩이 실패한다. 주기 수집만 끄거나 앱을 롤백할 때 기존 `ORDER` 행과 CHECK는 유지한다.
 
 ### 결제 반영 재고 복원 이상 알림 활성화 (#808)
 

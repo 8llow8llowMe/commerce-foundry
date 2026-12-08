@@ -70,7 +70,7 @@ class OrderOutboxAlertSchemaCompatibilityPostgresTest {
     private static final String PAYMENT = OutboxAlertStatePort.PAYMENT;
     private static final String PAYMENT_ALERT = "PAYMENT_OUTBOX_ALERT";
     private static final String ORDER = OutboxAlertStatePort.ORDER;
-    // The alert type remains a test fixture; the ORDER notification producer is a later step.
+    // The migration test uses synthetic notification rows independent of the delivery loop.
     private static final String ORDER_ALERT_CANDIDATE = "ORDER_OUTBOX_ALERT";
 
     @Autowired private OutboxAlertStatePort statePort;

@@ -15,9 +15,9 @@ import org.springframework.stereotype.Component;
 public class NotificationRecipientInternalResponseSupport {
     private final CircuitBreakerRegistry registry;
 
-    public List<Long> page(NotificationRecipientClient client, Long afterId, String authority) {
+    public List<Long> page(NotificationRecipientClient client, Long afterId, String authority, String circuit) {
         try {
-            return registry.circuitBreaker("auth-service").executeSupplier(() -> normalize(client.page(afterId, 100, authority), afterId));
+            return registry.circuitBreaker(circuit).executeSupplier(() -> normalize(client.page(afterId, 100, authority), afterId));
         } catch (RuntimeException exception) {
             // DLT alert metadata only; see anomaly-notifications.md.
             throw new NotificationException(NotificationErrorCode.RECIPIENTS_UNAVAILABLE);
