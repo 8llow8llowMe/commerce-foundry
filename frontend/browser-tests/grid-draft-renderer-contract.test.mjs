@@ -353,7 +353,6 @@ async function assertReferenceEditing(
   const button = (name) => page.getByRole('button', { name, exact: true });
   const add = button('블록 추가');
   const save = button('초안 저장');
-  const initialId = '9007199254740994';
   const reference = page.getByRole('textbox', { name: `${name} 참조 ID`, exact: true });
   const added = page.getByRole('textbox', { name: `추가할 ${name} ID`, exact: true });
 
@@ -373,10 +372,41 @@ async function assertReferenceEditing(
   await button(`${name} 참조 추가`).click();
   assert.equal(await added.inputValue(), '');
   assert.equal(await added.getAttribute('aria-invalid'), null);
-  await added.fill(initialId);
+  const picker = button(`${name} 목록에서 찾기`);
+  assert.equal(await picker.getAttribute('aria-expanded'), 'false');
+  await picker.press('Enter');
+  const catalog = page.getByRole('region', { name: `${name} 카탈로그`, exact: true });
+  const search = catalog.getByRole('searchbox', {
+    name: type === 'product' ? '상품명 검색' : '룩 제목 필터',
+  });
+  await search.and(page.locator(':focus')).waitFor();
+  await search.fill(`합성 ${name}`);
+  if (type === 'product') await search.press('Enter');
+  else assert.equal(await catalog.getByText('여름 룩', { exact: true }).count(), 0);
+  const result = catalog.getByRole('button', {
+    name: `합성 ${name} ID ${referenceId} · ${type === 'product' ? '숨김' : '공개'}`,
+    exact: true,
+  });
+  await result.waitFor();
+  assert.equal(await catalog.locator('a, img').count(), 0);
+  await result.press('Enter');
+  await catalog.waitFor({ state: 'detached' });
+  await added.and(page.locator(':focus')).waitFor();
+  assert.equal(await added.inputValue(), referenceId);
+  assert.equal(await save.isDisabled(), true);
+  await page.getByText('초안에 블록이 없습니다.', { exact: true }).waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => window.gridCatalogRequests),
+    type === 'product'
+      ? [
+          '/api/v1/admin/products?sortType=NEWEST&page=0&size=20',
+          '/api/v1/admin/products?keyword=%ED%95%A9%EC%84%B1+%EC%83%81%ED%92%88&sortType=NEWEST&page=0&size=20',
+        ]
+      : ['/api/v1/admin/looks'],
+  );
   await added.press('Enter');
   await button(`${name} 참조 순서 바꾸기`).and(page.locator(':focus')).waitFor();
-  assert.equal(await reference.inputValue(), initialId);
+  assert.equal(await reference.inputValue(), referenceId);
   await reference.fill('');
   assert.equal(await save.isDisabled(), true);
   assert.equal(await button('초안 1번 게시').isDisabled(), true);
@@ -614,7 +644,7 @@ export default function Page() { return <GridDraftEditorPage publicationMode />;
         let productDocumentJson;
         const documentJson = await withNext(t, frontend, 'admin', denyOrigin, async (origin) => {
           await t.test(
-            'admin saves and rereads a product reference at desktop and mobile widths',
+            'admin selects, saves and rereads a product reference at desktop and mobile widths',
             () =>
               withPage(
                 t,
@@ -634,7 +664,7 @@ export default function Page() { return <GridDraftEditorPage publicationMode />;
               ),
           );
           await t.test(
-            'admin saves and rereads a look reference at desktop and mobile widths',
+            'admin selects, saves and rereads a look reference at desktop and mobile widths',
             () =>
               withPage(t, browser, denyOrigin, origin, ADMIN_PUBLICATION_PATH, (page, context) =>
                 assertReferenceEditing(page, context, origin, {

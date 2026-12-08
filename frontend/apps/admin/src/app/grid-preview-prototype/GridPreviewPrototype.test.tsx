@@ -813,6 +813,232 @@ const REFERENCES = [
   { type: 'look', name: '룩', idField: 'lookId', missingCode: 'PAGE_DOCUMENT_107' },
 ] as const;
 
+const PRODUCT_CATALOG = '/api/v1/admin/products';
+const LOOK_CATALOG = '/api/v1/admin/looks';
+const CATALOG_ID = '9223372036854775807';
+
+function productCatalog(contents: unknown[], totalPages = 1) {
+  return ok({ contents, totalPages });
+}
+
+function catalogOptions(type: '상품' | '룩') {
+  return [...host.querySelectorAll<HTMLButtonElement>(`[aria-label="${type} 카탈로그"] li button`)];
+}
+
+async function openReferenceCatalog(name: '상품' | '룩') {
+  await click('블록 추가');
+  await click(`${name} 참조 추가`);
+  await click(`${name} 목록에서 찾기`);
+}
+
+it('상품 검색과 페이지 이동은 어드민 목록 계약을 사용하고 선택한 ID만 입력한다', async () => {
+  const row = { productId: CATALOG_ID, name: '<b>합성 상품</b>', visible: false };
+  const fetchImpl = vi.fn<typeof fetch>(async (path) => {
+    if (path === LIVE_PATH) return ok(liveDraft(1));
+    const { pathname, searchParams } = new URL(String(path), 'https://admin.example');
+    expect(pathname).toBe(PRODUCT_CATALOG);
+    if (searchParams.get('page') === '1') return productCatalog([], 1);
+    return productCatalog([row, { ...row, productId: '7', visible: true }], 2);
+  });
+  await render(<StrictMode>{liveEditor(fetchImpl)}</StrictMode>);
+  await openReferenceCatalog('상품');
+
+  expect(document.activeElement).toBe(referenceField('상품명 검색'));
+  expect(referenceField('상품명 검색').maxLength).toBe(100);
+  expect(fetchImpl.mock.calls[1]?.[0]).toBe(`${PRODUCT_CATALOG}?sortType=NEWEST&page=0&size=20`);
+  expect(fetchImpl.mock.calls[1]?.[1]).toMatchObject({ method: 'GET', cache: 'no-store' });
+  await fillReference('상품명 검색', '  셔츠 & %  ');
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  await click('검색');
+  await click('다음 상품 페이지');
+  expect(document.activeElement).toBe(referenceField('상품명 검색'));
+  const queryParams = ([path]: [RequestInfo | URL, RequestInit?]) =>
+    Object.fromEntries(new URL(String(path), 'https://admin.example').searchParams);
+  const search = { keyword: '셔츠 & %', sortType: 'NEWEST', size: '20' };
+  expect(fetchImpl.mock.calls.slice(2).map(queryParams)).toEqual(
+    ['0', '1'].map((page) => ({ ...search, page })),
+  );
+  expect(host.textContent).toContain('검색 결과가 없습니다.');
+  expect(button('다음 상품 페이지').disabled).toBe(true);
+  await click('이전 상품 페이지');
+  expect(fetchImpl.mock.calls.slice(4).map(queryParams)).toEqual([{ ...search, page: '0' }]);
+  const [hidden, visible] = catalogOptions('상품');
+  expect(hidden?.textContent).toContain(`ID ${CATALOG_ID} · 숨김`);
+  expect(visible?.textContent).toContain('ID 7 · 공개');
+  expect(hidden?.textContent).toContain('<b>합성 상품</b>');
+  expect(hidden?.querySelector('b, a, img')).toBeNull();
+  expect(hidden?.closest('form')).toBeNull();
+  await act(async () => hidden?.click());
+
+  const field = referenceField('추가할 상품 ID');
+  expect(field.value).toBe(CATALOG_ID);
+  expect(document.activeElement).toBe(field);
+  expect(catalogOptions('상품')).toEqual([]);
+  expect(renderedDocument()).toEqual(JSON.parse(SOURCE_DOCUMENT));
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+
+  await fillReference('추가할 상품 ID', '9007199254740996');
+  await click('상품 블록 추가');
+  expect(renderedDocument().blocks.at(-1)).toMatchObject({
+    type: 'product',
+    productId: '9007199254740996',
+  });
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+});
+
+it('룩 제목은 받아 온 목록에서 필터링하고 서버 순서와 숨김 상태를 유지한다', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async (path) =>
+    path === LOOK_CATALOG
+      ? ok({
+          looks: [
+            { lookId: CATALOG_ID, title: '봄 LOOK', visible: false },
+            { lookId: '10', title: '여름', visible: true },
+            { lookId: '51', title: '가을 Look', visible: true },
+          ],
+        })
+      : ok(liveDraft(1)),
+  );
+  await render(liveEditor(fetchImpl));
+  await openReferenceCatalog('룩');
+  expect(fetchImpl.mock.calls.map(([path]) => path)).toEqual([LIVE_PATH, LOOK_CATALOG]);
+  expect(document.activeElement).toBe(referenceField('룩 제목 필터'));
+  await fillReference('룩 제목 필터', '없음');
+  expect(host.textContent).toContain('검색 결과가 없습니다.');
+  await fillReference('룩 제목 필터', '  look  ');
+  const rows = catalogOptions('룩');
+  expect(rows.map((row) => row.textContent)).toEqual([
+    `봄 LOOKID ${CATALOG_ID} · 숨김`,
+    '가을 LookID 51 · 공개',
+  ]);
+  await act(async () => rows[0]?.click());
+  expect(referenceField('추가할 룩 ID').value).toBe(CATALOG_ID);
+  expect(document.activeElement).toBe(referenceField('추가할 룩 ID'));
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(renderedDocument()).toEqual(JSON.parse(SOURCE_DOCUMENT));
+});
+
+it.each([
+  {
+    failure: () => Response.json(errorEnvelope('AUTH_001', '합성 인증'), { status: 401 }),
+    message: '새 탭에서 어드민에 다시 로그인',
+  },
+  {
+    failure: () => Response.json(errorEnvelope('SECURITY_005', '합성 권한'), { status: 403 }),
+    message: '권한이 없어 처리하지 못했습니다.',
+  },
+  {
+    failure: () => Response.json(errorEnvelope('BFF_002', '합성 장애'), { status: 503 }),
+    message: '불러오지 못했습니다.',
+  },
+  {
+    failure: () =>
+      productCatalog([{ productId: '9223372036854775808', name: '잘못된 ID', visible: true }]),
+    message: '불러오지 못했습니다.',
+  },
+])('목록 오류 $message 뒤 수동 ID와 초안을 유지한 채 재시도한다', async ({ failure, message }) => {
+  const row = { productId: CATALOG_ID, name: '합성 상품', visible: true };
+  let catalogReads = 0;
+  const fetchImpl = vi.fn<typeof fetch>(async (path) => {
+    if (path === LIVE_PATH) return ok(liveDraft(1));
+    return catalogReads++ === 0 ? failure() : productCatalog([row]);
+  });
+  await render(liveEditor(fetchImpl));
+  await changeText('편집 중인 문구');
+  await openReferenceCatalog('상품');
+  await fillReference('추가할 상품 ID', '33');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(message);
+  expect(catalogOptions('상품')).toEqual([]);
+  await click('다시 시도');
+  expect(document.activeElement).toBe(referenceField('상품명 검색'));
+  expect(catalogOptions('상품')).toHaveLength(1);
+  expect(fetchImpl.mock.calls[1]?.[0]).toBe(fetchImpl.mock.calls[2]?.[0]);
+  expect(referenceField('추가할 상품 ID').value).toBe('33');
+  expect(textField().value).toBe('편집 중인 문구');
+  expect(button('초안 저장').disabled).toBe(false);
+  expect(replace).not.toHaveBeenCalled();
+});
+
+it('검색 교체, 목록 닫기와 추가 취소는 늦은 카탈로그 응답을 무시한다', async () => {
+  const gates = [deferRequest(), deferRequest(), deferRequest()];
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    if (path === LIVE_PATH) return ok(liveDraft(1));
+    const gate = gates[signals.length];
+    signals.push(init?.signal);
+    if (gate) await gate.promise;
+    return productCatalog([
+      { productId: CATALOG_ID, name: gate ? '오래된 요청' : '현재 요청', visible: true },
+    ]);
+  });
+  await render(liveEditor(fetchImpl));
+  await openReferenceCatalog('상품');
+  await fillReference('추가할 상품 ID', '3');
+  await fillReference('상품명 검색', '새 검색');
+  await click('검색');
+  expect(signals[0]?.aborted).toBe(true);
+  const field = referenceField('상품명 검색');
+  await act(async () =>
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+  );
+  expect(signals[1]?.aborted).toBe(true);
+  expect(referenceField('추가할 상품 ID').value).toBe('3');
+  expect(document.activeElement).toBe(referenceField('추가할 상품 ID'));
+  await click('상품 목록에서 찾기');
+  await click('추가 취소');
+  expect(signals[2]?.aborted).toBe(true);
+  expect(document.activeElement).toBe(button('블록 추가'));
+  await openReferenceCatalog('상품');
+  expect(referenceField('추가할 상품 ID').value).toBe('');
+  expect(referenceField('상품명 검색').value).toBe('');
+  await act(async () => gates.forEach((gate) => gate.resolve()));
+  expect(catalogOptions('상품').map((row) => row.textContent)).toEqual([
+    `현재 요청ID ${CATALOG_ID} · 공개`,
+  ]);
+});
+
+it('실제 편집기에서 409를 검토할 때 목록을 닫고 최신 초안을 적용할 때까지 변경을 유지한다', async () => {
+  const pendingCatalog = deferRequest();
+  let catalogReads = 0;
+  let version = 1;
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    if (path === LIVE_PATH) {
+      if (init?.method === 'PUT') {
+        version = 2;
+        return Response.json(errorEnvelope(DRAFT_CONFLICT, '합성 버전 충돌'), { status: 409 });
+      }
+      return ok(liveDraft(version));
+    }
+    expect(path).toBe(LOOK_CATALOG);
+    const first = catalogReads++ === 0;
+    if (first) await pendingCatalog.promise;
+    return ok({
+      looks: [{ lookId: CATALOG_ID, title: first ? '오래된 룩' : '현재 룩', visible: true }],
+    });
+  });
+  await render(liveEditor(fetchImpl));
+  await changeText('저장할 초안 변경');
+  await openReferenceCatalog('룩');
+  await fillReference('추가할 룩 ID', '5');
+  await click('초안 저장');
+  expect(fetchImpl.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+  expect(host.textContent).toContain('다른 저장 요청과 충돌했습니다.');
+  expect(host.textContent).toContain('최신 버전 2');
+  expect(textField().value).toBe('저장할 초안 변경');
+  expect(referenceField('추가할 룩 ID').value).toBe('5');
+  expect(referenceField('추가할 룩 ID').readOnly).toBe(true);
+  expect(catalogOptions('룩')).toEqual([]);
+  await act(async () => pendingCatalog.resolve());
+  await click('최신 초안 적용');
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(textField().value).toBe('봄 기획전');
+  expect(referenceField('추가할 룩 ID').readOnly).toBe(false);
+  expect(button('룩 목록에서 찾기').getAttribute('aria-expanded')).toBe('false');
+  await click('룩 목록에서 찾기');
+  expect(catalogOptions('룩')[0]?.textContent).toContain('현재 룩');
+  expect(methods(fetchImpl)).toEqual(['GET', 'GET', 'PUT', 'GET', 'GET']);
+});
+
 it.each(REFERENCES)(
   '실제 편집기에서 $name 참조를 추가하고 거부된 ID를 수정해 저장한 버전만 게시한다',
   async ({ type, name, idField, missingCode }) => {
