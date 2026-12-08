@@ -210,10 +210,11 @@ class TossSettlementGatewayAdapterTest {
             assertThat(item.pgOrderId()).isEqualTo("9000000001");
         }
 
-        @Test
-        @DisplayName("합성 USD 응답의 거래 · 수수료 · 지급 금액을 각각 센트로 읽는다")
-        void normalizesSyntheticUsdAmounts() {
-            enqueueSyntheticUsd("12.34", "0.45", "11.80");
+        @ParameterizedTest
+        @CsvSource({"12.34, 0.45, 11.80", "1.234e1, 45e-2, 118e-1"})
+        @DisplayName("합성 USD 응답의 거래 · 수수료 · 지급 금액을 십진수와 지수 표기에서 각각 센트로 읽는다")
+        void normalizesSyntheticUsdAmounts(String amount, String fee, String payOut) {
+            enqueueSyntheticUsd(amount, fee, payOut);
 
             PgSettlementItem item = adapter.fetchSettlements(SOLD_DATE).getFirst();
 
@@ -221,6 +222,20 @@ class TossSettlementGatewayAdapterTest {
             assertThat(item.amount()).isEqualTo(1_234);
             assertThat(item.feeAmount()).isEqualTo(45);
             assertThat(item.payOutAmount()).isEqualTo(1_180);
+        }
+
+        @ParameterizedTest
+        @CsvSource({
+            "90071992547409.91, 90071992547409.89, 90071992547409.87, 9007199254740991, 9007199254740989, 9007199254740987",
+            "92233720368547758.07, 0.00, 0.00, 9223372036854775807, 0, 0"
+        })
+        @DisplayName("합성 USD JSON 숫자의 센트를 거래 · 수수료 · 지급 금액 모두 정확히 보존한다")
+        void preservesLargeSyntheticUsdAmounts(String amount, String fee, String payOut, long amountCents, long feeCents, long payOutCents) {
+            enqueueSyntheticUsd(amount, fee, payOut);
+
+            assertThat(adapter.fetchSettlements(SOLD_DATE)).extracting(
+                PgSettlementItem::amount, PgSettlementItem::feeAmount, PgSettlementItem::payOutAmount)
+                .containsExactly(tuple(amountCents, feeCents, payOutCents));
         }
 
         @Test
@@ -246,10 +261,16 @@ class TossSettlementGatewayAdapterTest {
             "12.345, 0.45, 11.80",
             "12.34, 0.451, 11.80",
             "12.34, 0.45, 11.801",
-            "100000000000000000.00, 0.45, 11.80"
+            "12.340000000000000001, 0.45, 11.80",
+            "12.34, 0.450000000000000001, 11.80",
+            "12.34, 0.45, 11.800000000000000001",
+            "92233720368547758.08, 0.45, 11.80",
+            "100000000000000000.00, 0.45, 11.80",
+            "1e25, 0.45, 11.80",
+            "1e-30, 0.45, 11.80"
         })
-        @DisplayName("합성 USD 금액의 셋째 소수 자리와 큰 오버플로 예제를 거절한다")
-        void rejectsThirdDecimalOrOverflowInSyntheticUsdAmounts(String amount, String fee, String payOut) {
+        @DisplayName("합성 USD 수치의 센트 미만 정밀도와 long 범위 초과를 거절한다")
+        void rejectsSubCentPrecisionOrOverflowInSyntheticUsdAmounts(String amount, String fee, String payOut) {
             enqueueSyntheticUsd(amount, fee, payOut);
 
             assertFailure(Failure.CONTRACT_VIOLATION);
