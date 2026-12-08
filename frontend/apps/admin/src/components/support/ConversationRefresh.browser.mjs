@@ -108,8 +108,8 @@ after(async () => {
   }
 });
 
-async function staffContext() {
-  const context = await browser.newContext({ serviceWorkers: 'block' });
+async function operatorContext(role = 'STAFF', viewport) {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport });
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
     // 콘솔 셸의 알림 스트림은 상담 조회 테스트에서 연결하지 않는다.
@@ -117,7 +117,7 @@ async function staffContext() {
       ? route.abort()
       : route.continue();
   });
-  await context.addCookies([operatorCookie(origin)]);
+  await context.addCookies([operatorCookie(origin, role)]);
   return context;
 }
 
@@ -229,7 +229,7 @@ test(
         5,
       ),
     ]);
-    const context = await staffContext();
+    const context = await operatorContext();
     try {
       const screen = await openConversation(context);
       await assertAutomaticRead(screen, scenario, [0], 1, pollMs);
@@ -259,7 +259,7 @@ test(
       messagePage(1, [[2, recovered]], 2),
       messagePage(2, [[3, subsequent]], 3),
     ]);
-    const context = await staffContext();
+    const context = await operatorContext();
     try {
       const screen = await openConversation(context);
       const { page, history } = screen;
@@ -327,7 +327,7 @@ test(
       held,
       { cursor: 1, status: 403, code: 'SECURITY_005' },
     ]);
-    const context = await staffContext();
+    const context = await operatorContext();
     try {
       const screen = await openConversation(context);
       const { page, overview, history } = screen;
@@ -417,7 +417,7 @@ test(
       ],
       { conversations: [first, second], inbox: [second.conversation] },
     );
-    const context = await staffContext();
+    const context = await operatorContext();
     try {
       const { page, overview, history, requests } = await openConversation(context, firstMessages);
       const events = page.getByRole('region', { name: '처리 이력' });
@@ -513,3 +513,174 @@ test(
     }
   },
 );
+
+async function openAreaHelp(page) {
+  const summary = page.getByRole('main').getByText('화면 도움말', { exact: true });
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  const start = page.getByRole('button', { name: '투어 시작', exact: true });
+  await start.waitFor();
+  return start;
+}
+
+function captureGuideWrites(page) {
+  const requests = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/v1/admin/') && request.method() !== 'GET') {
+      requests.push([request.method(), url.pathname]);
+    }
+  });
+  return requests;
+}
+
+test(
+  '빈 회원과 상담 목록에서 키보드로 안내를 닫고 다시 시작한다',
+  { timeout: 45_000 },
+  async () => {
+    gateway.use([], { guideLists: true, inbox: [] });
+    const context = await operatorContext('STAFF', { width: 390, height: 844 });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const writes = captureGuideWrites(page);
+      const loaded = supportResponse(page, '/api/v1/admin/onboarding/me');
+      await page.goto(origin + '/members');
+      await (await loaded).finished();
+      await page.getByText('아직 회원이 없습니다.', { exact: true }).waitFor();
+      const tour = page.getByRole('dialog');
+      assert.equal(await tour.count(), 0);
+      const start = await openAreaHelp(page);
+      await start.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: '역할로 회원 찾기', exact: true }).waitFor();
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('dialog', { name: '회원 정보와 상태 확인', exact: true }).waitFor();
+      await page.keyboard.press('ArrowLeft');
+      await page.getByRole('dialog', { name: '역할로 회원 찾기', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await tour.waitFor({ state: 'detached' });
+      const replay = page.getByRole('button', { name: '처음부터 다시 보기', exact: true });
+      assert.equal(await replay.evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: '역할로 회원 찾기', exact: true }).waitFor();
+      await tour.getByRole('button', { name: '안내 닫기' }).click();
+
+      await page.getByRole('link', { name: '상담 인박스로 이동', exact: true }).click();
+      await page.getByText('조건에 맞는 상담이 없습니다.', { exact: true }).waitFor();
+      await (await openAreaHelp(page)).click();
+      await page.getByRole('dialog', { name: '상태와 담당자로 문의 찾기', exact: true }).waitFor();
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('dialog', { name: '상담 상세 열기', exact: true }).waitFor();
+      await tour.getByRole('button', { name: '마치기' }).click();
+      await tour.waitFor({ state: 'detached' });
+      await replay.click();
+      await page.getByRole('dialog', { name: '상태와 담당자로 문의 찾기', exact: true }).waitFor();
+      await page.goBack();
+      await page.getByRole('heading', { name: '회원', exact: true }).waitFor();
+      await tour.waitFor({ state: 'detached' });
+
+      await page.goto(origin + '/support/knowledge');
+      await page.getByText('아직 문서가 없습니다.', { exact: true }).waitFor();
+      await openAreaHelp(page);
+      assert.equal(await page.getByText('문서 작성과 수정', { exact: true }).count(), 0);
+      assert.deepEqual(writes, []);
+    } finally {
+      await context.close();
+    }
+  },
+);
+
+test(
+  '본인 담당의 답장·종료와 지식 편집 안내는 관리 역할에서만 읽으며 쓰기 요청을 하지 않는다',
+  { timeout: 45_000 },
+  async () => {
+    const scenario = gateway.use([initialPage], { guideLists: true });
+    const context = await operatorContext('MANAGER');
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const writes = captureGuideWrites(page);
+      const loaded = supportResponse(page, '/api/v1/admin/onboarding/me');
+      await page.goto(pageUrl);
+      await (await loaded).finished();
+      const draft = page.getByRole('textbox', { name: '답장 내용' });
+      await draft.fill('보내지 않을 합성 초안');
+      const tour = page.getByRole('dialog');
+      await (await openAreaHelp(page)).click();
+      await page.getByRole('dialog', { name: '상담 상태와 담당자 확인', exact: true }).waitFor();
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('dialog', { name: '고객과 상담원 대화 확인', exact: true }).waitFor();
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('dialog', { name: '답장 보내기 전 확인', exact: true }).waitFor();
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('dialog', { name: '상담 종료 확인', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await tour.waitFor({ state: 'detached' });
+      assert.equal(await draft.inputValue(), '보내지 않을 합성 초안');
+
+      await page.goto(origin + '/support/knowledge');
+      await openAreaHelp(page);
+      await page.getByText('문서 작성과 수정', { exact: true }).waitFor();
+      await page.getByText(/대표 관리자에게 넘기세요/).waitFor();
+      assert.equal(await page.getByText('초안 승인과 게시', { exact: true }).count(), 0);
+      assert.deepEqual(writes, []);
+      assert.ok(scenario.requests.length >= 2);
+      assert.ok(scenario.requests.every(({ method }) => method === 'GET'));
+    } finally {
+      await context.close();
+    }
+  },
+);
+
+test('대표 관리자 지식 안내에 승인·게시를 표시한다', { timeout: 30_000 }, async () => {
+  gateway.use([], { guideLists: true });
+  const context = await operatorContext('OWNER');
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await page.goto(origin + '/support/knowledge');
+    await openAreaHelp(page);
+    await page.getByText('초안 승인과 게시', { exact: true }).waitFor();
+  } finally {
+    await context.close();
+  }
+});
+
+test('최초 콘솔 안내와 화면 투어가 겹치지 않는다', { timeout: 30_000 }, async () => {
+  gateway.use([], { guideLists: true });
+  const context = await operatorContext();
+  const onboarding = Promise.withResolvers();
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.route('**/api/v1/admin/onboarding/me', async (route) => {
+      await onboarding.promise;
+      await route.fulfill({
+        json: { dataHeader: { success: true }, dataBody: { tours: [], tasks: [] } },
+      });
+    });
+    await page.goto(origin + '/members');
+    const start = await openAreaHelp(page);
+    await start.click();
+    await page.getByText('콘솔 안내를 확인 중입니다. 잠시 후 다시 시작해 주세요.').waitFor();
+    const dialogs = page.getByRole('dialog');
+    assert.equal(await dialogs.count(), 0);
+
+    onboarding.resolve();
+    await page.getByRole('dialog', { name: '어드민에 오신 것을 환영합니다' }).waitFor();
+    assert.equal(await dialogs.count(), 1);
+    await page.keyboard.press('Escape');
+    await dialogs.waitFor({ state: 'detached' });
+    await start.click();
+    await page.getByRole('dialog', { name: '역할로 회원 찾기' }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialogs.waitFor({ state: 'detached' });
+  } finally {
+    onboarding.resolve();
+    await context.close();
+  }
+});

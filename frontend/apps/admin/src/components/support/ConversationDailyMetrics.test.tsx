@@ -192,6 +192,7 @@ describe('상담 일별 지표', () => {
     await render();
     expect(host.querySelector('[role="status"]')?.textContent).toContain('저장된 집계가 없습니다.');
     expect(host.querySelector('table')).toBeNull();
+    expect(host.querySelector('details')?.textContent).toContain('0건과 집계 없음 구분');
   });
 
   it.each([401, 403])(
@@ -202,7 +203,7 @@ describe('상담 일별 지표', () => {
       );
       await render();
       expect(text()).toContain(status === 401 ? '로그인이 만료되었습니다.' : FORBIDDEN_TITLE);
-      expect(host.querySelector('table, form')).toBeNull();
+      expect(host.querySelector('table, form, details')).toBeNull();
       expect(replace).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
     },
   );

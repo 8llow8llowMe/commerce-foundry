@@ -5,6 +5,8 @@ import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
+import { MEMBER_DIRECTORY_TOUR } from '@/components/member-support-guide/guides';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
   MEMBER_ROLES,
@@ -70,7 +72,7 @@ export function MemberList({ query }: { query: MemberQuery }) {
       </div>
 
       {/* 조건이 역할 하나라 고르면 바로 주소로 간다(페이지는 처음으로) */}
-      <nav aria-label="역할" className="flex flex-wrap gap-2">
+      <nav data-tour="member-role-filter" aria-label="역할" className="flex flex-wrap gap-2">
         {ROLE_FILTERS.map(({ role, label }) => {
           const active = query.role === role;
           return (
@@ -89,6 +91,17 @@ export function MemberList({ query }: { query: MemberQuery }) {
           );
         })}
       </nav>
+
+      {current?.kind === 'ok' && (
+        <AreaGuide tour={MEMBER_DIRECTORY_TOUR}>
+          <Link
+            href="/support/conversations"
+            className="mt-3 block w-fit underline underline-offset-4"
+          >
+            상담 인박스로 이동
+          </Link>
+        </AreaGuide>
+      )}
 
       {!current && <p className="text-sm text-muted-fg">불러오는 중…</p>}
       {current?.kind === 'denied' && <AccessNotice denied={current.denied} />}

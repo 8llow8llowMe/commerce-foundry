@@ -5,6 +5,8 @@ import { Button, TextField } from '@cf/ui';
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
+import { SUPPORT_DAILY_METRICS_TOUR } from '@/components/member-support-guide/guides';
 import type { Period } from '@/lib/analytics/period';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { CONVERSATIONS_HREF } from '@/lib/support/conversations';
@@ -96,11 +98,17 @@ export function ConversationDailyMetrics({ initialPeriod }: { initialPeriod: Per
         </Link>
       </header>
 
+      {current?.kind === 'ready' && <AreaGuide tour={SUPPORT_DAILY_METRICS_TOUR} />}
+
       {current?.kind === 'denied' ? (
         <AccessNotice denied={current.denied} />
       ) : (
         <div className="flex flex-col gap-3">
-          <p id={`${id}-rules`} className="text-sm text-muted-fg">
+          <p
+            id={`${id}-rules`}
+            className="text-sm text-muted-fg"
+            data-tour="support-metrics-period"
+          >
             서울 날짜로 조회합니다. 시작일은 포함하고 종료일은 제외합니다(최대 31일).
           </p>
           <form

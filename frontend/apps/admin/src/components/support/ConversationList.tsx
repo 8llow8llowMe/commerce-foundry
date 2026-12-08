@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
+import { SUPPORT_INBOX_TOUR } from '@/components/member-support-guide/guides';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import { SUPPORT_METRICS_HREF } from '@/lib/support/daily-metrics';
@@ -88,7 +90,9 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         </div>
       </div>
 
-      <nav aria-label="상담 상태" className="flex flex-wrap gap-2">
+      {current?.kind === 'ready' && <AreaGuide tour={SUPPORT_INBOX_TOUR} />}
+
+      <nav data-tour="support-inbox-status" aria-label="상담 상태" className="flex flex-wrap gap-2">
         <FilterLink
           selected={!active}
           query={{ status: 'WAITING_AGENT', mine: false, page: 0, wait }}

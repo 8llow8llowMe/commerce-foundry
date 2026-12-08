@@ -42,6 +42,8 @@ export function ConversationActions({
   operatorId,
   detail,
   knownClosed,
+  forbidden,
+  onWriteForbidden,
   isMutationLocked,
   acquireMutation,
   releaseMutation,
@@ -52,6 +54,8 @@ export function ConversationActions({
   operatorId: string;
   detail: ConversationDetail | null;
   knownClosed: boolean;
+  forbidden: boolean;
+  onWriteForbidden: () => void;
   isMutationLocked: () => boolean;
   acquireMutation: () => boolean;
   releaseMutation: () => void;
@@ -61,7 +65,6 @@ export function ConversationActions({
   const [draft, setDraft] = useState('');
   const [attempt, setAttempt] = useState<ReplyAttempt | null>(null);
   const [busy, setBusy] = useState(false);
-  const [forbidden, setForbidden] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [replyCoolingDown, coolDownReply] = useActionCooldown();
@@ -110,7 +113,7 @@ export function ConversationActions({
     }
     const denied = accessDeniedOf(cause);
     if (!denied) return false;
-    if (denied === 'forbidden') setForbidden(true);
+    if (denied === 'forbidden') onWriteForbidden();
     setNotice({ text: denied === 'forbidden' ? FORBIDDEN_INLINE : SESSION_EXPIRED_ON_SAVE });
     return true;
   }
@@ -356,7 +359,7 @@ function useActionCooldown() {
   ] as const;
 }
 
-function ownsActiveConversation(
+export function ownsActiveConversation(
   detail: ConversationDetail | null,
   conversationId: string,
   operatorId: string,

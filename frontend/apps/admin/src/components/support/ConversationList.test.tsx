@@ -122,6 +122,7 @@ describe('상담 인박스 목록', () => {
     fetchMock.mockResolvedValueOnce(page([]));
     await navigate();
     expect(hrefFor('일별 지표')).toBe('/support/conversations/metrics');
+    expect(target.querySelector('details')?.textContent).toContain('상담 상세 열기');
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([WAITING_PATH]);
   });
 
