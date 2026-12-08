@@ -9,6 +9,7 @@ import {
   preflightAccess,
   PREFLIGHT_JOBS_HREF,
   PREFLIGHT_OPERATOR_HEADER,
+  PREFLIGHT_REGISTRATION_HREF,
   PREFLIGHT_REGISTRATION_PATH,
   PREFLIGHT_SESSION_CHANGED,
   PREFLIGHT_TYPE,
@@ -22,6 +23,7 @@ vi.mock('next/link', () => ({ default: (props: ComponentProps<'a'>) => <a {...pr
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 
 const SOURCE = '01970000-0000-7000-8000-000000000001';
+const SKU_SOURCE = '01970000-0000-7000-8000-000000000002';
 const OPERATOR = '4611686018427387930';
 const JOB = '4611686018427387931';
 const RESULT_PATH = `/api/v1/admin/jobs/${JOB}/result-download`;
@@ -82,12 +84,20 @@ describe('상품 CSV 사전 검증', () => {
   const render = (content: ReactNode) => act(async () => root.render(content));
   const renderForm = (operator = OPERATOR) =>
     render(<PreflightRegistration key={operator} operatorId={operator} />);
-  const setSource = (value: string) =>
+  const setSource = (value: string, id = 'preflight-source-id') =>
     act(async () => {
-      const input = host.querySelector<HTMLInputElement>('#preflight-source-id')!;
+      const input = host.querySelector<HTMLInputElement>(`#${id}`)!;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+  const selectOption = (id: string, value: string) =>
+    act(async () => {
+      const select = host.querySelector<HTMLSelectElement>(`#${id}`)!;
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  const choosePair = () => selectOption('preflight-mode', 'pair');
+  const setSkuSource = (value: string) => setSource(value, 'preflight-sku-source-id');
   const dispatchSubmit = () =>
     host
       .querySelector('form')!
@@ -132,6 +142,8 @@ describe('상품 CSV 사전 검증', () => {
     const track = vi.spyOn(trackedJobs, 'track');
 
     await renderForm();
+    expect(host.querySelector<HTMLSelectElement>('#preflight-mode')?.value).toBe('single');
+    expect(host.querySelector('#preflight-sku-source-id')).toBeNull();
     await setSource(SOURCE);
     await act(async () => {
       dispatchSubmit();
@@ -139,6 +151,7 @@ describe('상품 CSV 사전 검증', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledOnce();
+    expect(host.querySelector<HTMLSelectElement>('#preflight-mode')?.disabled).toBe(true);
     const [path, init] = fetchMock.mock.calls[0]!;
     const headers = new Headers(init?.headers);
     expect(path).toBe(PREFLIGHT_REGISTRATION_PATH);
@@ -151,6 +164,27 @@ describe('상품 CSV 사전 검증', () => {
     expect(host.querySelector(`a[href="/jobs/${JOB}"]`)).not.toBeNull();
     expect(JSON.parse(sessionStorage.getItem(TRACKED_JOBS_KEY)!)).toEqual([JOB]);
     expect(sessionStorage.length).toBe(1);
+  });
+
+  it.each([
+    ['019ABCDE-0000-7000-8000-000000000001', SKU_SOURCE, 'preflight-source-id'],
+    [SOURCE, '01970000-0000-4000-8000-000000000002', 'preflight-sku-source-id'],
+    [SOURCE, '', 'preflight-sku-source-id'],
+    [SOURCE, SOURCE, 'preflight-sku-source-id'],
+  ])('두 파일 입력이 유효한 서로 다른 UUIDv7일 때만 제출한다', async (product, sku, invalidId) => {
+    await renderForm();
+    await choosePair();
+    await setSource(product);
+    await setSkuSource(sku);
+    await submit();
+
+    const invalid = host.querySelector(`#${invalidId}`);
+    expect(invalid?.getAttribute('aria-invalid')).toBe('true');
+    expect(host.querySelector(`#${invalidId}-error`)?.textContent).toContain(
+      product === sku ? '입력 ID는 서로 달라야 합니다.' : '입력 ID의 형식을 확인해 주세요.',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
   });
 
   it.each([
@@ -171,34 +205,51 @@ describe('상품 CSV 사전 검증', () => {
     expect(host.textContent).not.toContain('internal fixture');
   });
 
-  it('429 대기 후 같은 입력·인코딩·멱등 키만 재전송한다', async () => {
-    vi.useFakeTimers();
-    fetchMock
-      .mockResolvedValueOnce(reply(null, 429, 'RATE_LIMITED', { 'Retry-After': '5' }))
-      .mockResolvedValueOnce(reply({ jobId: JOB }, 202));
-    await renderForm();
-    await setSource(SOURCE);
-    await act(async () => {
-      const select = host.querySelector('select')!;
-      select.value = 'MS949';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    await submit();
-    expect(host.querySelector<HTMLInputElement>('input')?.disabled).toBe(true);
-    expect(host.querySelector('button')?.disabled).toBe(true);
-    await submit();
-    expect(fetchMock).toHaveBeenCalledOnce();
+  it.each(['single', 'pair'] as const)(
+    '%s 등록은 429 대기 후 같은 요청 본문과 멱등 키를 재전송한다',
+    async (mode) => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(reply(null, 429, 'RATE_LIMITED', { 'Retry-After': '5' }))
+        .mockResolvedValueOnce(reply({ jobId: JOB }, 202));
+      await renderForm();
+      if (mode === 'pair') {
+        await choosePair();
+        expect(host.textContent).toContain('합성 상품·SKU CSV 규격');
+        await setSkuSource(SKU_SOURCE);
+      }
+      await setSource(SOURCE);
+      await selectOption('preflight-encoding', 'MS949');
+      await submit();
+      const fields = Array.from(
+        host.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select'),
+      );
+      expect(fields).toHaveLength(mode === 'pair' ? 4 : 3);
+      expect(fields.every((field) => field.disabled)).toBe(true);
+      expect(host.querySelector('button')?.disabled).toBe(true);
+      expect(sessionStorage.length).toBe(1);
+      expect(sessionStorage.getItem(sessionStorage.key(0)!)).toBe('1');
+      await submit();
+      expect(fetchMock).toHaveBeenCalledOnce();
 
-    await act(async () => vi.advanceTimersByTimeAsync(5_000));
-    expect(host.querySelector('button')?.disabled).toBe(false);
-    await submit();
-    const requests = fetchMock.mock.calls.map(([, init]) => ({
-      body: JSON.parse(String(init?.body)),
-      key: new Headers(init?.headers).get('Idempotency-Key'),
-    }));
-    expect(requests[1]).toEqual(requests[0]);
-    expect(requests[0]?.body.encoding).toBe('MS949');
-  });
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(host.querySelector('button')?.disabled).toBe(false);
+      expect(fields.every((field) => field.disabled)).toBe(true);
+      await submit();
+      const requests = fetchMock.mock.calls.map(([, init]) => ({
+        body: String(init?.body),
+        key: new Headers(init?.headers).get('Idempotency-Key'),
+      }));
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toEqual(requests[0]);
+      expect(JSON.parse(requests[0]!.body)).toEqual(
+        mode === 'pair'
+          ? { files: { productSourceId: SOURCE, skuSourceId: SKU_SOURCE }, encoding: 'MS949' }
+          : { sourceId: SOURCE, encoding: 'MS949' },
+      );
+      expect(requests[0]?.key).toMatch(/^[a-z0-9][a-z0-9_-]{15,79}$/i);
+    },
+  );
 
   it.each(['network', 'invalid receipt'])(
     '접수 불명(%s)은 계정별 표시를 남기고 새 요청을 잠근다',
@@ -229,17 +280,31 @@ describe('상품 CSV 사전 검증', () => {
   );
 
   it.each([
-    [job, OPERATOR, true],
-    [{ ...job, type: 'SALES_REPORT' }, OPERATOR, false],
-    [{ ...job, status: { ...job.status, code: 'FAILED' } }, OPERATOR, false],
-    [{ ...job, jobId: '200' }, OPERATOR, false],
-    [job, null, false],
+    [job, 'ADMIN', true, true],
+    [job, 'OWNER', true, true],
+    [job, 'MANAGER', true, false],
+    [{ ...job, type: 'SALES_REPORT' }, 'ADMIN', false, false],
+    [{ ...job, status: { ...job.status, code: 'FAILED' } }, 'ADMIN', false, false],
+    [{ ...job, jobId: '200' }, 'ADMIN', false, false],
+    [job, 'STAFF', false, false],
   ] as const)(
-    '현재 사전 검증 성공 작업과 조회 권한이 있을 때만 결과를 보여 준다',
-    async (item, actor, visible) => {
+    '현재 성공 작업은 조회 권한에 따라 결과를, 등록 권한에 따라 빈 등록 화면 링크를 보여 준다',
+    async (item, role, visible, canOpenNewForm) => {
+      const { reader, registrar } = preflightAccess(role, OPERATOR);
       fetchMock.mockResolvedValueOnce(reply(item));
-      await render(<JobDetailView jobId={JOB} preflightReader={actor} />);
+      await render(
+        <JobDetailView jobId={JOB} preflightReader={reader} canRegister={Boolean(registrar)} />,
+      );
       expect(host.textContent?.includes('검증 결과 다운로드')).toBe(visible);
+      const newRegistration = Array.from(host.querySelectorAll('a')).find(
+        (link) => link.textContent === '새 사전 검증 등록',
+      );
+      expect(newRegistration?.getAttribute('href')).toBe(
+        canOpenNewForm ? PREFLIGHT_REGISTRATION_HREF : undefined,
+      );
+      expect(host.textContent?.includes('발급받은 입력 ID로 새 사전 검증을 등록하세요.')).toBe(
+        canOpenNewForm,
+      );
       expect(fetchMock.mock.calls.some(([path]) => path === RESULT_PATH)).toBe(false);
     },
   );
@@ -256,6 +321,17 @@ describe('상품 CSV 사전 검증', () => {
       expect(this.hasAttribute('target')).toBe(false);
     });
     await render(<PreflightJobResult jobId={JOB} operatorId={OPERATOR} />);
+    expect(host.textContent).toContain('사전 검증 보고서가 생성되었습니다.');
+    expect(host.textContent).toContain('이관 승인에는 별도 판단이 필요합니다.');
+    expect(host.textContent).toContain('검사·통과·거절과 코드별 집계');
+    expect(host.textContent).toContain('레코드 번호');
+    expect(host.textContent).toContain('PRODUCT의 OPTION_SKU_MISSING');
+    expect(host.textContent).toContain('SKU의 OPTION_PRODUCT_NOT_FOUND');
+    const button = host.querySelector('button')!;
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      button.focus();
+    });
     expect(fetchMock).not.toHaveBeenCalled();
 
     await clickResult();
@@ -271,19 +347,30 @@ describe('상품 CSV 사전 검증', () => {
   });
 
   it.each([
-    [403, 'SECURITY_005', '권한이 없어 처리하지 못했습니다.'],
-    [404, 'JOB_004', '다운로드할 사전 검증 결과를 찾을 수 없습니다.'],
-    [410, 'JOB_023', '사전 검증 결과의 보관 기간이 지났습니다.'],
-    [503, 'JOB_501', '결과를 다운로드하지 못했습니다.'],
-  ])('결과 HTTP %s를 원문 없이 안내한다', async (status, code, message) => {
-    fetchMock.mockResolvedValueOnce(reply(null, status, code));
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
-    await render(<PreflightJobResult jobId={JOB} operatorId={OPERATOR} />);
-    await clickResult();
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain(message);
-    expect(host.textContent).not.toContain('internal fixture');
-    expect(click).not.toHaveBeenCalled();
-  });
+    [403, 'SECURITY_005', '권한이 없어 처리하지 못했습니다.', true],
+    [404, 'JOB_004', '다운로드할 사전 검증 결과를 찾을 수 없습니다.', false],
+    [404, 'JOB_023', '다운로드할 사전 검증 결과를 찾을 수 없습니다.', false],
+    [410, 'JOB_023', '사전 검증 결과의 보관 기간이 지났습니다.', true],
+    [410, 'OTHER', '결과를 다운로드하지 못했습니다.', false],
+    [503, 'JOB_501', '결과를 다운로드하지 못했습니다.', false],
+  ])(
+    '결과 HTTP %s (%s)를 정제해 안내하고 재발급 가능 여부를 반영한다',
+    async (status, code, message, blocked) => {
+      fetchMock
+        .mockResolvedValueOnce(reply(null, status, code))
+        .mockResolvedValueOnce(reply(downloadResult()));
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      await render(<PreflightJobResult jobId={JOB} operatorId={OPERATOR} />);
+      await clickResult();
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain(message);
+      expect(host.textContent).not.toContain('internal fixture');
+      expect(click).not.toHaveBeenCalled();
+      expect(host.querySelector('button')?.disabled).toBe(blocked);
+      await clickResult();
+      expect(fetchMock).toHaveBeenCalledTimes(blocked ? 1 : 2);
+      expect(click).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    },
+  );
 
   it('결과 발급이 429이면 Retry-After가 지나기 전에는 다시 발급하지 않는다', async () => {
     vi.useFakeTimers();

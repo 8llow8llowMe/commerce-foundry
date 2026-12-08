@@ -10,6 +10,13 @@ export const metadata: Metadata = { title: '백그라운드 작업' };
  */
 export default async function JobPage({ params }: PageProps<'/jobs/[jobId]'>) {
   const { jobId } = await params;
-  const { reader } = await getPreflightAccess();
-  return <JobDetailView key={jobId} jobId={jobId} preflightReader={reader} />;
+  const { reader, registrar } = await getPreflightAccess();
+  return (
+    <JobDetailView
+      key={jobId}
+      jobId={jobId}
+      preflightReader={reader}
+      canRegister={Boolean(registrar)}
+    />
+  );
 }
