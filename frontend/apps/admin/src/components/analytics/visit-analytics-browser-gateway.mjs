@@ -6,6 +6,31 @@ import { createServer } from 'node:http';
 export const VISIT_API = '/api/v1/admin/analytics';
 export const BREAKDOWNS = ['summary', 'referrers', 'utm', 'countries'];
 
+const rankingProducts = new Map([
+  ['9007199254740993', '합성 상품 가'],
+  ['9007199254740994', '합성 상품 나'],
+  ['9007199254740995', '합성 상품 다'],
+  ['9007199254740996', '합성 이전 상품'],
+  ['9007199254740997', '합성 최신 상품'],
+]);
+
+const rankings = {
+  'ranking-month': [
+    { productId: '9007199254740993', views: 1200 },
+    { productId: '9007199254740994', views: 1200 },
+    { productId: '9007199254740995', views: 24 },
+  ],
+  'ranking-held': [{ productId: '9007199254740996', views: 81 }],
+  'ranking-latest': [{ productId: '9007199254740997', views: 230 }],
+  'ranking-retry': [{ productId: '9007199254740997', views: 410 }],
+};
+
+const rankingErrors = {
+  'ranking-invalid': [400, 'VISIT_ANALYTICS_101'],
+  'ranking-expired': [401, 'SECURITY_001'],
+  'ranking-denied': [403, 'SECURITY_005'],
+};
+
 function pageRow(code, views, visits, averageDwellSeconds) {
   return {
     page: { code, name: code, description: '' },
@@ -105,7 +130,7 @@ export async function startVisitGateway() {
   const heldArrived = Promise.withResolvers();
   const heldReleased = Promise.withResolvers();
   const retries = new Map(
-    ['referrers', 'countries'].map((section) => [
+    ['referrers', 'countries', 'products/top'].map((section) => [
       section,
       { arrived: Promise.withResolvers(), released: Promise.withResolvers() },
     ]),
@@ -125,8 +150,11 @@ export async function startVisitGateway() {
         const section = url.pathname.slice(VISIT_API.length + 1);
         const scenario = scenarios.get(url.search);
         assert.ok(scenario, 'Unexpected analytics period: ' + endpoint);
+        const dailyProduct = /^products\/([1-9]\d*)\/daily$/.exec(section)?.[1];
         assert.ok(
-          section === 'products/top' || BREAKDOWNS.includes(section),
+          section === 'products/top' ||
+            BREAKDOWNS.includes(section) ||
+            rankings[scenario]?.some(({ productId }) => productId === dailyProduct),
           'Unexpected analytics endpoint: ' + endpoint,
         );
 
@@ -146,8 +174,12 @@ export async function startVisitGateway() {
           await heldReleased.promise;
         }
 
-        let status = 200;
-        let code = null;
+        if (scenario === 'ranking-held' && section === 'products/top') {
+          heldArrived.resolve();
+          await heldReleased.promise;
+        }
+
+        let [status, code] = (section === 'products/top' && rankingErrors[scenario]) || [200, null];
         if (scenario === 'denied' && section === 'summary') {
           status = 403;
           code = 'SECURITY_005';
@@ -157,7 +189,8 @@ export async function startVisitGateway() {
           code = 'COMMON_001';
         }
         const retry = retries.get(section);
-        if (scenario === 'retry' && retry) {
+        const retryScenario = section === 'products/top' ? 'ranking-retry' : 'retry';
+        if (scenario === retryScenario && retry) {
           if (reads.filter((other) => other.path === read.path).length === 1) {
             status = 503;
             code = section === 'countries' ? 'VISIT_ANALYTICS_004' : 'FIXTURE_UNAVAILABLE';
@@ -172,9 +205,22 @@ export async function startVisitGateway() {
           finished.resolve(status);
         });
         if (response.destroyed) return;
-        const body =
-          section === 'products/top' ? [] : (reports[scenario] ?? reports.empty)[section];
-        return json(response, status, envelope(status, body, code));
+        if (section === 'products/top') {
+          return json(response, status, envelope(status, rankings[scenario] ?? [], code));
+        }
+        if (dailyProduct) return ok([{ day: url.searchParams.get('from'), views: 7 }]);
+        return json(
+          response,
+          status,
+          envelope(status, (reports[scenario] ?? reports.empty)[section], code),
+        );
+      }
+
+      const product = /^\/api\/v1\/admin\/products\/([1-9]\d*)$/.exec(url.pathname)?.[1];
+      if (product) {
+        assert.equal(url.search, '', endpoint);
+        assert.ok(rankingProducts.has(product), endpoint);
+        return ok({ name: rankingProducts.get(product) });
       }
 
       // Background console requests also stay on the loopback fixture.
