@@ -5,6 +5,7 @@ import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesRepo
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -33,6 +34,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
+import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
@@ -69,6 +71,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -106,7 +109,8 @@ import tools.jackson.databind.json.JsonMapper;
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
     "spring.jpa.properties.hibernate.default_schema=operations",
-    "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '500ms'"
+    "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '500ms'",
+    "operations.jobs.retry.max-attempts=3"
 })
 @Import({
     OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class,
@@ -124,6 +128,7 @@ class AssistantSalesQuestionExecutionPostgresTest {
     private static final long QUESTION = 501L;
     private static final long SOURCE = 502L;
     private static final long REPORT = 503L;
+    private static final int SYNTHETIC_ATTEMPT_LIMIT = 2;
     private static final UUID KEY = new UUID(0L, QUESTION);
     private static final MemberPrincipal OWNER = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-owner", NOW);
     private static final MemberPrincipal OTHER = new MemberPrincipal(99L, MemberRole.OWNER, "synthetic-other", NOW);
@@ -296,6 +301,44 @@ class AssistantSalesQuestionExecutionPostgresTest {
         verify(dispatch, times(2)).dispatch(any(Job.class));
     }
 
+    @Test
+    void stopsAtTheSyntheticHandlersAttemptLimitWhenTheReportStoreReadKeepsFailing() throws Exception {
+        Job source = readySource();
+        Job accepted = register(assistant.toJobRequest(OWNER, prepared()));
+        assertThat(properties.retry().maxAttempts()).isEqualTo(3);
+        assertThat(accepted.maxAttempts()).isEqualTo(SYNTHETIC_ATTEMPT_LIMIT);
+
+        try (var lock = dataSource.getConnection()) {
+            lock.setAutoCommit(false);
+            try (var statement = lock.createStatement()) {
+                statement.execute("lock table operations.sales_report in access exclusive mode");
+                assertThat(worker.dispatch(QUESTION, 0, JOB_TYPE)).isEqualTo(JobDispatchResult.STARTED);
+                Job retry = jobs.findById(QUESTION).orElseThrow();
+                assertThat(retry.status()).isEqualTo(JobStatus.QUEUED);
+                assertThat(retry.errorCode()).isEqualTo(Job.HANDLER_ERROR);
+                assertThat(events.stream(JobFinishedEvent.class)).isEmpty();
+
+                when(clock.instant()).thenReturn(retry.scheduledAt());
+                assertThat(worker.dispatch(QUESTION, 1, JOB_TYPE)).isEqualTo(JobDispatchResult.STARTED);
+            } finally {
+                lock.rollback();
+            }
+        }
+        Job exhausted = jobs.findById(QUESTION).orElseThrow();
+        assertThat(exhausted.status()).isEqualTo(JobStatus.FAILED);
+        assertThat(exhausted.attempt()).isEqualTo(SYNTHETIC_ATTEMPT_LIMIT);
+        assertThat(exhausted.errorCode()).isEqualTo(Job.HANDLER_ERROR);
+        assertThat(worker.dispatch(QUESTION, exhausted.attempt(), JOB_TYPE)).isEqualTo(JobDispatchResult.SKIPPED);
+        assertThat(jobs.findById(QUESTION)).contains(exhausted);
+        assertThat(jobs.findById(SOURCE)).contains(source);
+        assertThat(assistant.get(OWNER, Long.toString(QUESTION)).source()).isNull();
+        assertThat(events.stream(JobFinishedEvent.class)).containsExactly(JobFinishedEvent.of(exhausted));
+        var signals = ArgumentCaptor.forClass(Job.class);
+        verify(dispatch, times(2)).dispatch(signals.capture());
+        assertThat(signals.getAllValues()).extracting(Job::id, Job::attempt).containsExactly(tuple(QUESTION, 0), tuple(QUESTION, 1));
+        verifyNoInteractions(files, uploads);
+    }
+
     private AssistantSalesQuestionFacade.Prepared prepared() {
         return assistant.prepare(OWNER, new Question(DAILY, DAY, KRW, SOURCE, KEY));
     }
@@ -352,6 +395,11 @@ class AssistantSalesQuestionExecutionPostgresTest {
                 @Override
                 public AdminPermission permission() {
                     return AdminPermission.REPORT_READ;
+                }
+
+                @Override
+                public JobHandlerOptions options() {
+                    return new JobHandlerOptions(null, SYNTHETIC_ATTEMPT_LIMIT, null, null);
                 }
 
                 @Override

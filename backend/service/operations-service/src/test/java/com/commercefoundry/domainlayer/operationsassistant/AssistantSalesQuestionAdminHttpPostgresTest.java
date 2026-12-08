@@ -204,6 +204,29 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
         assertThat(read(QUESTION, MemberRole.MANAGER, MEMBER).at("/dataBody/source/evidence/status/code").asString()).isEqualTo("AVAILABLE");
     }
 
+    @Test
+    void omitsTheSavedReportWhenItsSourceExhaustsTheLastLease() throws Exception {
+        var period = SalesReportPeriod.containing(DAILY, FINAL_DAY);
+        insert(completed(question(period), null));
+        insert(Job.register(SOURCE, "SALES_REPORT", "{}", null, OTHER, 0, NOW, 1).claim(WORKER, NOW, LEASE));
+        recordSnapshot(period);
+
+        JsonNode running = read(QUESTION, MemberRole.MANAGER, MEMBER).get("dataBody");
+        assertThat(running.at("/status/code").asString()).isEqualTo("SUCCEEDED");
+        assertThat(running.at("/source/status/code").asString()).isEqualTo("RUNNING");
+        assertThat(running.at("/source/evidence").isNull()).isTrue();
+
+        transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SOURCE).orElseThrow().expireLease(NOW.plus(LEASE).plusSeconds(1))));
+
+        JsonNode expired = read(QUESTION, MemberRole.MANAGER, MEMBER).get("dataBody");
+        assertThat(expired.at("/status/code").asString()).isEqualTo("SUCCEEDED");
+        assertThat(expired.at("/source/status/code").asString()).isEqualTo("LEASE_EXPIRED");
+        assertThat(expired.at("/source/retryScheduledAt").isNull()).isTrue();
+        assertThat(expired.at("/source/evidence").isNull()).isTrue();
+        assertError(get(Long.toString(QUESTION), MemberRole.STAFF, MEMBER), 403, "SECURITY_005");
+        assertError(get(Long.toString(QUESTION), MemberRole.OWNER, OTHER), 404, "OPERATIONS_ASSISTANT_001");
+    }
+
     private void insert(Job job) {
         transactions.executeWithoutResult(status -> jobs.insert(job));
     }
