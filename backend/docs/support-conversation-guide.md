@@ -398,6 +398,14 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 - AI 스트림 취소 · 부재 · 영업시간 · 타임아웃 재알림은 범위 밖이다.
 
+### 상담 영업시간 관측의 선행 계약 (#471)
+
+[쇼핑몰 공개 정보 계약](api-design-guide.md#쇼핑몰-공개-정보-566)의 `operations.store_profile.customer_service_hours`는 고객센터에 표시할 선택형 자유 문구다. 공개 `GET /api/v1/store/profile`에서 읽을 수 있다. 프로필 미등록은 404 `STORE_PROFILE_001`이며, 등록된 프로필의 `customerServiceHours`는 `null`일 수 있다. 두 경우 모두 상담 운영 여부를 판정할 값이 없다.
+
+현재 support-service의 대기 관측은 조회 시점의 PostgreSQL 스냅숏에 보이는 `WAITING_AGENT` 대화를 `waitAsOf` 기준 이관 경과로 필터링한다(#1120·#1276). 지정 배정 자격 조회는 운영자의 활성 상태와 `CS_MANAGE`를 확인한다. 어느 조회에도 매장 시간대, 날짜별 영업시간, 휴일·임시 휴무 일정이 포함되지 않으며, support-service가 소비할 상담 일정 읽기 계약은 아직 없다.
+
+내부 분류를 연결하기 전에 일정의 소유 서비스와 조회 계약, 매장 시간대, 자정을 넘는 구간의 날짜 귀속, 휴일·임시 휴무와 요일별 일정의 우선순위를 결정해야 한다. 일정 미등록·조회 실패와 명시된 휴무를 어떻게 구별할지도 남아 있다. 부재 안내, 이관 상태 변경, 미수락 타임아웃·재알림은 별도 운영 정책에서 결정한다.
+
 ## 상담 품질·AI 비용 지표 (#472)
 
 ### 집계 기간과 기준 시각
