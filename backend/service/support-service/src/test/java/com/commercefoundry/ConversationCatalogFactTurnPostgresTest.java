@@ -7,6 +7,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.ai.client.AiToolCall;
@@ -25,9 +26,14 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.PublicC
 import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Query;
 import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Resource;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Cell;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Column;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Missing;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Product;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Row;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.SaleStatus;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.SizeChart;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Unit;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.ApprovedProduct;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.Proposal;
@@ -38,6 +44,7 @@ import com.commercefoundry.domainlayer.guestsession.application.exception.GuestS
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -318,6 +325,84 @@ class ConversationCatalogFactTurnPostgresTest {
         assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(tx -> facts.lockProposalTurn(null, guest.token(), proposal)))
             .isInstanceOf(GuestSessionException.class);
         verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void anotherAuthenticatedMemberCannotValidateOrLockTheOwnersProposal() {
+        long id = open(member, null);
+        var proposal = prepare(append(id, member, null, UUID.randomUUID().toString(), QUESTION));
+        long otherMember = NEXT_MEMBER.getAndIncrement();
+        assertThat(open(otherMember, null)).isNotEqualTo(id);
+
+        assertThat(facts.validateProposal(otherMember, null, proposal)).isFalse();
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(tx -> facts.lockProposalTurn(otherMember, null, proposal)))
+            .isInstanceOfSatisfying(ConversationException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.NOT_FOUND));
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void guestRevocationDuringFinalEvidenceReadDisqualifiesTheProposalEvenWhenFactsRemainStable() {
+        var guest = guestSessions.issue();
+        long id = open(null, guest.token());
+        var write = append(id, null, guest.token(), UUID.randomUUID().toString(), QUESTION);
+        var stableFacts = product("stable");
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(stableFacts);
+        var proposal = facts.prepareProposal(null, guest.token(), write, approve(write), CALL).orElseThrow();
+        clearInvocations(catalog);
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            guestSessions.revoke(guest.id());
+            return stableFacts;
+        });
+
+        assertThat(facts.validateProposal(null, guest.token(), proposal)).isFalse();
+        assertThatThrownBy(() -> web.get(id, null, guest.token())).isInstanceOf(GuestSessionException.class);
+        verify(catalog).read(PRODUCT_QUERY);
+        assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
+            .extracting(message -> message.getId()).containsExactly(write.message().id());
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void newCustomerTurnDuringFinalEvidenceReadDisqualifiesThePreviousMemberProposal() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var proposal = prepare(write);
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            var next = append(id, member, null, UUID.randomUUID().toString(), "Another question");
+            assertThat(next.inserted()).isTrue();
+            assertThat(next.message().seq()).isEqualTo(write.message().seq() + 1);
+            return product("stable");
+        });
+
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        verify(catalog).read(PRODUCT_QUERY);
+        assertThat(web.get(id, member, null).status()).isEqualTo("AI_ACTIVE");
+        var history = web.messages(id, member, null, 0L, 10);
+        assertThat(history.lastSeq()).isEqualTo(write.message().seq() + 1);
+        assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
+            .extracting(message -> message.getContent()).containsExactlyInAnyOrder(QUESTION, "Another question");
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void removedSizeChartDisqualifiesTheProposalWithoutUsingProductDetailAsFallback() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var chartQuery = new Query(PRODUCT, Language.EN, Resource.SIZE_CHART);
+        var chartCall = new AiToolCall(CALL.id(), "read_public_size_chart", CALL.argumentsJson());
+        var chart = new SizeChart("public-size-chart:" + PRODUCT, Unit.CM, List.of(new Column("1", "Shoulder")),
+            List.of(new Row("M", List.of(new Cell("1", new BigDecimal("42"))))));
+        when(catalog.read(chartQuery)).thenReturn(chart, chart, Missing.NO_SIZE_CHART);
+        var proposal = facts.prepareProposal(member, null, write, approve(write), chartCall).orElseThrow();
+
+        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        verify(catalog, times(3)).read(chartQuery);
+        verifyNoMoreInteractions(catalog);
+        assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
+            .extracting(message -> message.getId()).containsExactly(write.message().id());
+        verifyNoInteractions(publisher);
     }
 
     @ParameterizedTest
