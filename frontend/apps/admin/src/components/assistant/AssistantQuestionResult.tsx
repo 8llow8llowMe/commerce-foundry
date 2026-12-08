@@ -1,0 +1,168 @@
+'use client';
+
+import { Button } from '@cf/ui';
+import { useSyncExternalStore } from 'react';
+import { AccessNotice } from '@/components/AccessNotice';
+import { formatAdminMoney } from '@/lib/admin-money';
+import {
+  JOB_STATUS_LABELS,
+  questionResultApiPath,
+  readQuestionResult,
+} from '@/lib/assistant/question-result';
+import { formatDateTime } from '@/lib/display/text';
+import { PERIOD_LABELS } from '@/lib/sales-report/query';
+import { useReportRead } from '@/lib/sales-report/use-report-read';
+
+export function AssistantQuestionResult({ questionId }: { questionId: string }) {
+  // Discard the current read when leaving this tab. On return, the same-origin
+  // BFF uses the current cookie and the service checks ownership again.
+  const visible = useSyncExternalStore(subscribeVisibility, isTabVisible, () => true);
+  return visible ? <VisibleQuestionResult questionId={questionId} /> : null;
+}
+
+function subscribeVisibility(onChange: () => void) {
+  document.addEventListener('visibilitychange', onChange);
+  return () => document.removeEventListener('visibilitychange', onChange);
+}
+
+function isTabVisible() {
+  return document.visibilityState === 'visible';
+}
+
+function VisibleQuestionResult({ questionId }: { questionId: string }) {
+  const { state, reload } = useReportRead(questionResultApiPath(questionId));
+  const result = state?.kind === 'ready' ? readQuestionResult(state.data, questionId) : null;
+  const source = result?.source;
+  const evidence = source?.evidence;
+
+  return (
+    <>
+      <div>
+        <Button variant="secondary" onClick={state ? reload : undefined} aria-disabled={!state}>
+          다시 조회
+        </Button>
+      </div>
+      <p
+        role="status"
+        className={!state || state.kind === 'notFound' ? 'text-sm text-muted-fg' : 'sr-only'}
+      >
+        {!state && '질문 결과를 불러오는 중…'}
+        {state?.kind === 'notFound' && '질문 결과를 찾을 수 없습니다.'}
+        {result && `질문 상태 ${JOB_STATUS_LABELS[result.status.code]}.`}
+        {source && ` 원천 상태 ${JOB_STATUS_LABELS[source.status.code]}.`}
+      </p>
+      {state?.kind === 'denied' && <AccessNotice denied={state.denied} />}
+      {(state?.kind === 'failed' || (state?.kind === 'ready' && !result)) && (
+        <p role="alert" className="text-sm text-danger">
+          질문 결과를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.
+        </p>
+      )}
+      {result && (
+        <div className="space-y-4">
+          <dl className="space-y-3 rounded-md border border-border p-4 text-sm">
+            <div>
+              <dt className="text-muted-fg">질문 상태</dt>
+              <dd>{JOB_STATUS_LABELS[result.status.code]}</dd>
+            </div>
+            {result.retryScheduledAt && <RetryTime instant={result.retryScheduledAt} />}
+          </dl>
+          {result.status.code === 'SUCCEEDED' && !source && (
+            <p className="text-sm text-muted-fg">질문의 매출 리포트 원천을 확인할 수 없습니다.</p>
+          )}
+          {source && (
+            <section
+              aria-labelledby="assistant-source-heading"
+              className="space-y-3 rounded-md border border-border p-4 text-sm"
+            >
+              <h2 id="assistant-source-heading" className="text-base font-semibold">
+                매출 리포트 근거
+              </h2>
+              <dl className="space-y-2">
+                <div>
+                  <dt className="text-muted-fg">원천 상태</dt>
+                  <dd>{JOB_STATUS_LABELS[source.status.code]}</dd>
+                </div>
+                {source.retryScheduledAt && <RetryTime instant={source.retryScheduledAt} />}
+                <div>
+                  <dt className="text-muted-fg">조회 기간</dt>
+                  <dd>
+                    {PERIOD_LABELS[source.periodType.code]} · {source.startDate} ~ {source.endDate}{' '}
+                    ({source.zone})
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-fg">통화</dt>
+                  <dd>{source.currency}</dd>
+                </div>
+              </dl>
+              {evidence?.status.code === 'UNVERIFIED' && (
+                <p className="text-muted-fg">표시할 수 있는 저장 근거를 확인하지 못했습니다.</p>
+              )}
+              {evidence && evidence.generatedAt !== null && (
+                <>
+                  <dl className="space-y-2">
+                    <div>
+                      <dt className="text-muted-fg">리포트 생성 시각 (이 기기 기준)</dt>
+                      <dd>
+                        <time dateTime={evidence.generatedAt}>
+                          {formatDateTime(evidence.generatedAt)}
+                        </time>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-fg">기간 순매출</dt>
+                      <dd>
+                        {evidence.periodNetSales === null
+                          ? '확인 불가'
+                          : formatAdminMoney(evidence.periodNetSales)}
+                      </dd>
+                    </div>
+                  </dl>
+                  {evidence.status.code === 'PARTIAL' && (
+                    <p className="text-muted-fg">근거가 확인된 날짜만 표시합니다.</p>
+                  )}
+                  <table className="w-full text-left">
+                    <caption className="sr-only">확인된 일별 순매출</caption>
+                    <thead className="border-b border-border">
+                      <tr>
+                        <th scope="col" className="py-2">
+                          기준일
+                        </th>
+                        <th scope="col" className="py-2 text-right">
+                          순매출
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {evidence.dailyNetSales.map(({ date, netSales }) => (
+                        <tr key={date} className="border-b border-border">
+                          <th scope="row" className="py-2 font-normal">
+                            {date}
+                          </th>
+                          <td className="py-2 text-right tabular-nums">
+                            {formatAdminMoney(netSales)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function RetryTime({ instant }: { instant: string }) {
+  return (
+    <div>
+      <dt className="text-muted-fg">재시도 예약 시각 (이 기기 기준)</dt>
+      <dd>
+        <time dateTime={instant}>{formatDateTime(instant)}</time>
+      </dd>
+    </div>
+  );
+}

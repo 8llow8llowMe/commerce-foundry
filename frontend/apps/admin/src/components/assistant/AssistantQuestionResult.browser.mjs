@@ -1,0 +1,242 @@
+// Node 24, 프런트엔드 pnpm 설치, Chromium과 NODE_PATH로 제공하는 playwright-core가 필요하다.
+// 저장소 루트에서 CHROMIUM_PATH=/usr/bin/chromium node --test frontend/apps/admin/src/components/assistant/AssistantQuestionResult.browser.mjs
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+const LOOPBACK = '127.0.0.1';
+const ID = '9250000000000001';
+const PAGE = '/assistant/questions/' + ID;
+const API = '/api/v1/admin' + PAGE;
+const heading = '운영 비서 질문 결과';
+const forbidden = '이 기능을 사용할 권한이 없습니다.';
+const unavailable = '질문 결과를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.';
+const notFound = '질문 결과를 찾을 수 없습니다.';
+const meta = (code) => ({ code, name: '', description: '' });
+const token = (role, sub = '501') =>
+  'eyJhbGciOiJIUzI1NiJ9.' +
+  Buffer.from(JSON.stringify({ sub, role })).toString('base64url') +
+  '.synthetic';
+const zero = { amount: 0, currency: 'KRW' };
+const result = {
+  questionId: ID,
+  status: meta('SUCCEEDED'),
+  retryScheduledAt: null,
+  source: {
+    jobId: '9250000000000002',
+    periodType: meta('DAILY'),
+    startDate: '2026-11-29',
+    endDate: '2026-11-29',
+    zone: 'Asia/Seoul',
+    currency: 'KRW',
+    status: meta('SUCCEEDED'),
+    retryScheduledAt: null,
+    evidence: {
+      status: meta('AVAILABLE'),
+      reportId: '9250000000000003',
+      generatedAt: '2026-11-30T00:00:00Z',
+      dailyNetSales: [{ date: '2026-11-29', netSales: zero }],
+      periodNetSales: zero,
+    },
+  },
+};
+const errorCodes = {
+  403: 'SECURITY_005',
+  404: 'OPERATIONS_ASSISTANT_001',
+  503: 'OPERATIONS_ASSISTANT_501',
+};
+
+async function startAdmin(t, gatewayUrl) {
+  const child = spawn(
+    process.execPath,
+    [require.resolve('next/dist/bin/next'), 'dev', '-H', LOOPBACK, '-p', '0'],
+    {
+      cwd: resolve(import.meta.dirname, '../../..'),
+      env: {
+        ...process.env,
+        GATEWAY_URL: gatewayUrl,
+        NEXT_TELEMETRY_DISABLED: '1',
+        FORCE_COLOR: '0',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  const ready = Promise.withResolvers();
+  const closed = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await closed;
+  });
+  let logs = '';
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on('data', (chunk) => {
+      logs = (logs + chunk).slice(-8000);
+      const origin = /Local:\s+(http:\/\/127\.0\.0\.1:\d+)/.exec(logs)?.[1];
+      if (origin && logs.includes('Ready in')) ready.resolve(origin);
+    });
+  }
+  closed.then(() => ready.reject(new Error(logs)), ready.reject);
+  return Promise.race([
+    ready.promise,
+    delay(30_000, null, { ref: false }).then(() => assert.fail(logs)),
+  ]);
+}
+
+test(
+  '질문 단건 결과의 어드민 진입 보호와 실제 Next/BFF 재조회',
+  { timeout: 120_000 },
+  async (t) => {
+    const requests = [];
+    let nextStatus = 200;
+    const server = createServer((request, response) => {
+      let status = 404;
+      if (request.url?.startsWith('/api/v1/admin/assistant')) {
+        const cookieBearer = request.headers.authorization;
+        const operator = ['501', '502'].find(
+          (id) => cookieBearer === 'Bearer ' + token('MANAGER', id),
+        );
+        requests.push({ path: request.url, method: request.method, operator });
+        if (request.url === API && request.method === 'GET' && operator === '501')
+          status = nextStatus;
+      }
+      response.writeHead(status, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+      });
+      response.end(
+        JSON.stringify({
+          dataHeader: { success: status === 200, resultCode: errorCodes[status] },
+          dataBody: status === 200 ? result : null,
+        }),
+      );
+    });
+    server.listen(0, LOOPBACK);
+    await once(server, 'listening');
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const origin = await startAdmin(t, `http://${LOOPBACK}:${server.address().port}`);
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+      args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+    });
+    t.after(() => browser.close());
+
+    async function withPage(role, run) {
+      const context = await browser.newContext({ serviceWorkers: 'block' });
+      try {
+        context.setDefaultTimeout(20_000);
+        // Keep the console's first-use overlay out of the tested route.
+        await context.addInitScript(() =>
+          localStorage.setItem('cf_admin_tour_seen', '["console-v1"]'),
+        );
+        await context.route(/^https?:\/\//, (route) =>
+          new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+        );
+        if (role)
+          await context.addCookies([
+            { name: 'cf_admin_at', value: token(role), url: origin, httpOnly: true },
+          ]);
+        await run(await context.newPage());
+      } finally {
+        await context.close();
+      }
+    }
+
+    await t.test('비로그인과 권한 없는 역할, 잘못된 ID는 질문 조회에 도달하지 않는다', async () => {
+      await withPage(null, async (page) => {
+        await page.goto(origin + PAGE);
+        const url = new URL(page.url());
+        assert.equal(url.pathname, '/login');
+        assert.equal(url.searchParams.get('next'), PAGE);
+        assert.equal(await page.getByRole('heading', { name: heading }).count(), 0);
+      });
+      await withPage('STAFF', async (page) => {
+        await page.goto(origin + PAGE);
+        await page.getByText(forbidden, { exact: true }).waitFor();
+        assert.equal(await page.getByRole('heading', { name: heading }).count(), 0);
+      });
+      await withPage('MANAGER', async (page) => {
+        await page.goto(origin + '/assistant/questions/0925');
+        await page.getByText(notFound, { exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: '다시 조회', exact: true }).count(), 0);
+      });
+      assert.deepEqual(requests, []);
+    });
+
+    await t.test(
+      '403·404·503에서 근거를 숨기고 같은 발급 ID를 재조회하며 운영자 전환을 격리한다',
+      async () => {
+        await withPage('MANAGER', async (page) => {
+          const main = page.getByRole('main');
+          const table = main.getByRole('table', { name: '확인된 일별 순매출' });
+          const reload = main.getByRole('button', { name: '다시 조회', exact: true });
+          async function request(status, action) {
+            nextStatus = status;
+            const [response] = await Promise.all([
+              page.waitForResponse((response) => response.url() === origin + API),
+              action(),
+            ]);
+            assert.equal(response.status(), status);
+            assert.match(response.headers()['cache-control'], /no-store/);
+          }
+
+          await request(200, () => page.goto(origin + PAGE));
+          await table.getByRole('cell', { name: '0원', exact: true }).waitFor();
+          await reload.focus();
+          for (const [status, notice] of [
+            [403, forbidden],
+            [404, notFound],
+            [503, unavailable],
+          ]) {
+            await request(status, () => reload.press('Enter'));
+            assert.equal(
+              await reload.evaluate((button) => button === document.activeElement),
+              true,
+            );
+            await main.getByText(notice, { exact: true }).waitFor();
+            assert.equal(await table.count(), 0);
+            assert.equal(page.url(), origin + PAGE);
+          }
+          await request(200, () => reload.press('Enter'));
+          await table.getByRole('cell', { name: '0원', exact: true }).waitFor();
+
+          // Drive the visibility boundary deterministically in headless Chromium.
+          const setVisibility = (state) =>
+            page.evaluate((value) => {
+              Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+              document.dispatchEvent(new Event('visibilitychange'));
+            }, state);
+          await setVisibility('hidden');
+          await table.waitFor({ state: 'detached' });
+          const otherTab = await page.context().newPage();
+          await otherTab
+            .context()
+            .addCookies([
+              { name: 'cf_admin_at', value: token('MANAGER', '502'), url: origin, httpOnly: true },
+            ]);
+          await request(404, () => setVisibility('visible'));
+          await main.getByText(notFound, { exact: true }).waitFor();
+          assert.equal(await table.count(), 0);
+        });
+        assert.deepEqual(
+          requests,
+          ['501', '501', '501', '501', '501', '502'].map((operator) => ({
+            path: API,
+            method: 'GET',
+            operator,
+          })),
+        );
+      },
+    );
+  },
+);
