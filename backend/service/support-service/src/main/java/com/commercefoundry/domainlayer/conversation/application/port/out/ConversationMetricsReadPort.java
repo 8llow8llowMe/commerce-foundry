@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.conversation.application.port.out;
 
 import java.time.Instant;
+import java.util.List;
 
 public interface ConversationMetricsReadPort {
     /** 최초 고객 메시지의 저장 시각이 [from, to)인 접수 및 이관 집계. asOf는 제외한다. */
@@ -8,6 +9,12 @@ public interface ConversationMetricsReadPort {
 
     /** 최초 종료 전이 시각이 [from, to)인 대화 집계. asOf는 제외한다. */
     TerminalQueryResult countTerminals(Instant from, Instant to, Instant asOf);
+
+    List<RecontactCandidateQueryResult> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
+                                                              long windowSeconds, long afterTerminalId, int limit);
+
+    record RecontactCandidateQueryResult(long terminalId, Long guestSessionId, Instant terminalAt, boolean recontacted) {
+    }
 
     record ReceiptQueryResult(long receivedCount, long handoffRequestedCount) {
     }

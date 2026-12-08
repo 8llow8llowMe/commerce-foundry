@@ -15,6 +15,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -71,6 +74,18 @@ public class GuestSessionProcessor {
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean isActiveForUpdate(long id) {
         return store.findByIdForUpdate(id).filter(session -> session.isActive(now())).isPresent();
+    }
+
+    /** 재문의 관측에 사용할 세션별 만료 또는 폐기 시각 중 이른 값을 읽는다. */
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Map<Long, Instant> observationUntil(Set<Long> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        return store.findObservationWindows(sessionIds).stream().collect(Collectors.toMap(
+            row -> row.sessionId(),
+            row -> row.revokedAt() != null && row.revokedAt().isBefore(row.expiresAt()) ? row.revokedAt() : row.expiresAt()
+        ));
     }
 
     /** Privileged internal operation; public authorization belongs to a future entry point. */

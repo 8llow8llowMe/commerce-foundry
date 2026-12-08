@@ -1,0 +1,260 @@
+package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade.Counts;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
+import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
+import com.commercefoundry.domainlayer.guestsession.application.port.out.GuestSessionCryptoPort;
+import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@DataJpaTest(showSql = false)
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Testcontainers
+@EnabledWithDockerOrOnCi
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@TestPropertySource(properties = {
+    "spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=support",
+    "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false",
+    "spring.datasource.hikari.connection-init-sql=SET TIME ZONE 'America/New_York'"
+})
+@Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationRecontactObservationFacade.class,
+    GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionProcessor.class})
+class ConversationRecontactObservationPostgresTest {
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine")
+        .withInitScript("ddl/support-schema.sql");
+
+    // 서머타임이 시작되므로 실제 24시간 후 뉴욕의 현지 시각은 25시간 전진한다.
+    private static final Instant FROM = Instant.parse("2026-03-07T17:00:00Z");
+    private static final Instant TO = FROM.plus(Duration.ofHours(1));
+    private static final Instant WINDOW_END = FROM.plus(Duration.ofDays(1));
+    private static final Instant AS_OF = FROM.plus(Duration.ofDays(2));
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ConversationRecontactObservationFacade observations;
+    @Autowired ConversationMetricsProcessor metrics;
+    @MockitoBean GuestSessionCryptoPort crypto;
+    @MockitoBean SnowflakeIdGenerator ids;
+    @MockitoBean Clock clock;
+
+    @AfterEach
+    void clearFixtures() {
+        jdbc.update("delete from support.support_conversation_event");
+        jdbc.update("delete from support.support_message");
+        jdbc.update("delete from support.support_conversation");
+        jdbc.update("delete from support.support_guest_session");
+    }
+
+    @Test
+    void countsTheFirstTerminalInTheHalfOpenCohortAndOneRecontactBeyondTo() {
+        Owner returning = Owner.member(1);
+        origin(1, returning, FROM);
+        terminal(11, 1, "HUMAN_ACTIVE", "CLOSED", FROM);
+        terminal(12, 1, "RESOLVED", "CLOSED", FROM.plusSeconds(10));
+        received(101, returning, TO.plusSeconds(1));
+        received(102, returning, TO.plusSeconds(2));
+
+        origin(2, Owner.member(2), TO);
+        origin(3, Owner.member(3), FROM.minus(1, ChronoUnit.MICROS));
+        terminal(31, 3, "RESOLVED", "CLOSED", FROM.plusSeconds(1));
+        Owner notYetObserved = Owner.member(4);
+        conversation(4, notYetObserved);
+        terminal(40, 4, "HUMAN_ACTIVE", "RESOLVED", FROM);
+        message(4, notYetObserved, 1, AS_OF);
+
+        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new Counts(1, 1));
+        assertThat(observations.read(FROM.plusNanos(1), TO, AS_OF, 1)).isEqualTo(new Counts(0, 0));
+        assertThat(observations.read(FROM, TO.plusNanos(1), AS_OF, 1)).isEqualTo(new Counts(2, 1));
+        assertThat(observations.read(FROM, TO, AS_OF.plusNanos(1), 1)).isEqualTo(new Counts(2, 1));
+
+        var existingCounts = metrics.read(FROM, TO, AS_OF);
+        assertThat(existingCounts.resolvedCount()).isEqualTo(1);
+        assertThat(existingCounts.closedCount()).isZero();
+    }
+
+    @Test
+    void requiresElapsedWindowMaturityAndKeepsStrictEndpointsAcrossDst() {
+        assertThat(jdbc.queryForObject("show timezone", String.class)).isEqualTo("America/New_York");
+        for (int id = 1; id <= 6; id++) {
+            origin(id, Owner.member(id), FROM);
+        }
+        received(101, Owner.member(1), FROM);
+        received(102, Owner.member(2), WINDOW_END);
+        received(103, Owner.member(3), WINDOW_END.minus(1, ChronoUnit.MICROS));
+        received(104, Owner.member(4), WINDOW_END.plus(1, ChronoUnit.MICROS));
+        message(5, Owner.member(5), 2, FROM.plusSeconds(1));
+        received(106, Owner.member(6), FROM.minusSeconds(1));
+        message(106, Owner.member(6), 2, FROM.plusSeconds(1));
+
+        assertThat(observations.read(FROM, TO, WINDOW_END.minusNanos(1), 1)).isEqualTo(new Counts(0, 0));
+        assertThat(observations.read(FROM, TO, WINDOW_END, 1)).isEqualTo(new Counts(6, 1));
+        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new Counts(6, 1));
+        assertThat(observations.read(FROM, TO, AS_OF, 2)).isEqualTo(new Counts(6, 3));
+    }
+
+    @Test
+    void usesTheLowestObservedCustomerSequenceRatherThanTheEarliestTimestamp() {
+        Owner owner = Owner.member(1);
+        origin(1, owner, FROM);
+        received(101, owner, AS_OF);
+        message(101, owner, 2, FROM.plusSeconds(1));
+
+        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new Counts(1, 1));
+        assertThat(observations.read(FROM, TO, AS_OF.plusNanos(1), 1)).isEqualTo(new Counts(1, 0));
+    }
+
+    @Test
+    void requiresWholeWindowGuestEligibilityAndMatchesOwnersWithinTheirType() {
+        Instant beforeEnd = WINDOW_END.minus(1, ChronoUnit.MICROS);
+        Instant afterEnd = WINDOW_END.plus(1, ChronoUnit.MICROS);
+        session(11, beforeEnd, afterEnd);
+        session(12, WINDOW_END, afterEnd);
+        session(13, afterEnd, beforeEnd);
+        session(14, afterEnd, WINDOW_END);
+        session(16, afterEnd, null);
+        session(17, afterEnd, null);
+        session(18, afterEnd, null);
+        for (int id = 11; id <= 15; id++) {
+            Owner guest = Owner.guest(id);
+            origin(id, guest, FROM);
+            received(100 + id, guest, FROM.plusSeconds(1));
+        }
+
+        origin(16, Owner.guest(16), FROM);
+        received(116, Owner.member(16), FROM.plusSeconds(1));
+        received(117, Owner.guest(17), FROM.plusSeconds(1));
+        origin(18, Owner.member(18), FROM);
+        received(118, Owner.guest(18), FROM.plusSeconds(1));
+
+        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new Counts(4, 2));
+    }
+
+    @Test
+    void countsEveryTerminalOnceAcrossKeysetPages() {
+        jdbc.update("""
+            insert into support.support_conversation
+                (id, created_at, updated_at, channel, last_seq, locale, member_id, status, version)
+            select id, ?, ?, 'WEB', 1, 'KO', id, 'RESOLVED', 0
+            from generate_series(1, 501) as ids(id)
+            """, Timestamp.from(FROM), Timestamp.from(FROM));
+        jdbc.update("""
+            insert into support.support_message
+                (id, conversation_id, seq, author_type, author_member_id, client_message_id, status, content, created_at, updated_at)
+            select id * 100 + 1, id, 1, 'CUSTOMER', id, '00000000-0000-0000-0000-' || lpad(id::text, 12, '0'), 'COMPLETED', 'fixture', ?, ?
+            from generate_series(1, 501) as ids(id)
+            """, Timestamp.from(FROM.minusSeconds(1)), Timestamp.from(FROM.minusSeconds(1)));
+        jdbc.update("""
+            insert into support.support_conversation_event
+                (id, conversation_id, kind, from_status, to_status, actor_type, actor_member_id, occurred_at, created_at, updated_at)
+            select id, id, 'STATUS_CHANGED', 'HUMAN_ACTIVE', 'RESOLVED', 'ADMIN', 1, ?, ?, ?
+            from generate_series(1, 501) as ids(id)
+            """, Timestamp.from(FROM), Timestamp.from(FROM), Timestamp.from(FROM));
+        received(601, Owner.member(500), FROM.plusSeconds(1));
+        received(602, Owner.member(501), FROM.plusSeconds(1));
+
+        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new Counts(501, 2));
+    }
+
+    @Test
+    void validatesInputsAndReturnsZeroForAnEmptyStoredCohort() {
+        assertInvalid(FROM, TO, AS_OF, 0);
+        assertInvalid(FROM, TO, AS_OF, -1);
+        assertInvalid(TO, FROM, AS_OF, 1);
+        assertInvalid(FROM, FROM.plus(Duration.ofDays(31)).plusNanos(1), AS_OF, 1);
+        assertInvalid(FROM, TO, Instant.parse("+10000-01-01T00:00:00Z"), 1);
+
+        origin(1, Owner.member(1), FROM);
+        assertThat(observations.read(FROM, TO, AS_OF, Integer.MAX_VALUE)).isEqualTo(new Counts(0, 0));
+        assertThat(observations.read(FROM.plusNanos(1), FROM.plusNanos(2), AS_OF, 1)).isEqualTo(new Counts(0, 0));
+    }
+
+    private void assertInvalid(Instant from, Instant to, Instant asOf, int days) {
+        assertThatExceptionOfType(ConversationMetricsException.class)
+            .isThrownBy(() -> observations.read(from, to, asOf, days))
+            .satisfies(exception -> assertThat(exception.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
+    }
+
+    private void origin(long id, Owner owner, Instant terminalAt) {
+        received(id, owner, terminalAt.minusSeconds(1));
+        terminal(id * 10, id, "HUMAN_ACTIVE", "RESOLVED", terminalAt);
+    }
+
+    private void received(long id, Owner owner, Instant createdAt) {
+        conversation(id, owner);
+        message(id, owner, 1, createdAt);
+    }
+
+    private void conversation(long id, Owner owner) {
+        jdbc.update("""
+            insert into support.support_conversation
+                (id, created_at, updated_at, channel, last_seq, locale, member_id, guest_session_id, status, version)
+            values (?, ?, ?, 'WEB', 0, 'KO', ?, ?, 'RESOLVED', 0)
+            """, id, Timestamp.from(FROM), Timestamp.from(FROM), owner.memberId(), owner.guestSessionId());
+    }
+
+    private void message(long id, Owner owner, long seq, Instant createdAt) {
+        jdbc.update("""
+            insert into support.support_message
+                (id, conversation_id, seq, author_type, author_member_id, author_guest_session_id,
+                 client_message_id, status, content, created_at, updated_at)
+            values (?, ?, ?, 'CUSTOMER', ?, ?, ?, 'COMPLETED', 'fixture', ?, ?)
+            """, id * 100 + seq, id, seq, owner.memberId(), owner.guestSessionId(), new UUID(id, seq).toString(),
+            Timestamp.from(createdAt), Timestamp.from(createdAt));
+    }
+
+    private void terminal(long id, long conversationId, String fromStatus, String toStatus, Instant occurredAt) {
+        jdbc.update("""
+            insert into support.support_conversation_event
+                (id, conversation_id, kind, from_status, to_status, actor_type, actor_member_id, occurred_at, created_at, updated_at)
+            values (?, ?, 'STATUS_CHANGED', ?, ?, 'ADMIN', 1, ?, ?, ?)
+            """, id, conversationId, fromStatus, toStatus, Timestamp.from(occurredAt), Timestamp.from(occurredAt), Timestamp.from(occurredAt));
+    }
+
+    private void session(long id, Instant expiresAt, Instant revokedAt) {
+        jdbc.update("""
+            insert into support.support_guest_session (id, created_at, updated_at, expires_at, revoked_at, token_hash, version)
+            values (?, ?, ?, ?, ?, ?, 0)
+            """, id, Timestamp.from(FROM), Timestamp.from(FROM), Timestamp.from(expiresAt),
+            revokedAt == null ? null : Timestamp.from(revokedAt), "%043d".formatted(id));
+    }
+
+    private record Owner(Long memberId, Long guestSessionId) {
+        static Owner member(long id) {
+            return new Owner(id, null);
+        }
+
+        static Owner guest(long id) {
+            return new Owner(null, id);
+        }
+    }
+}
