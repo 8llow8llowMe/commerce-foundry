@@ -22,6 +22,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const GATEWAY_HOST = '127.0.0.1';
 // Match the standalone origin that Next uses for internal locale rewrites.
 const APP_HOST = 'localhost';
+const SITE_ORIGIN = 'http://localhost';
+const HTML_ONLY_BOT = 'Twitterbot/1.0';
 const PAGE_PATH = '/api/v1/pages/';
 const PRODUCT_ID = '9007199254740993';
 const PRODUCT_PATH = '/api/v1/products/' + PRODUCT_ID;
@@ -34,6 +36,8 @@ const ITALIC_TEXT = 'fixture editorial phrase';
 const LAST_TEXT = 'Fixture closing copy';
 const UNKNOWN_TEXT = 'fixture-unknown-block-content';
 const DRAFT_TEXT = 'fixture-private-draft';
+const SEO_TITLE = 'fixture-uncontracted-page-title';
+const SEO_DESCRIPTION = 'fixture-uncontracted-page-description';
 const ERROR_TEXT = 'fixture-private-gateway-detail';
 const CUSTOMER_COOKIE = 'fixture-customer-session';
 
@@ -52,6 +56,7 @@ const PAGE_FAILURES = {
   'upstream-missing': { status: 404, code: 'GATEWAY_001' },
   'upstream-unauthorized': { status: 401, code: 'SECURITY_001' },
   'upstream-forbidden': { status: 403, code: 'SECURITY_005' },
+  'upstream-unavailable': { status: 503, code: 'COMMON_000' },
 };
 
 const PUBLISHED_BLOCKS = [
@@ -87,6 +92,16 @@ const COMPATIBILITY_BLOCKS = [
   { ...PUBLISHED_BLOCKS[1], style: UNSUPPORTED_STYLE, href: '/fixture-unsupported-link' },
   PUBLISHED_BLOCKS[2],
 ];
+
+const EMPTY_DOCUMENTS = {
+  'empty-grid': JSON.stringify({ schemaVersion: 1, blocks: [] }),
+  'unsupported-grid': JSON.stringify({ schemaVersion: 1, blocks: [COMPATIBILITY_BLOCKS[1]] }),
+  'malformed-grid': '{',
+  'unresolved-grid': JSON.stringify({
+    schemaVersion: 1,
+    blocks: [{ type: 'product', desktopSpan: 12, mobileSpan: 12, productId: '7' }],
+  }),
+};
 
 function productFor(locale) {
   const salePrice = { amount: 1200, currency: locale === 'en' ? 'USD' : 'KRW' };
@@ -171,10 +186,24 @@ async function startGateway(t) {
       const slug = path.slice(PAGE_PATH.length);
       if (slug === PUBLISHED_SLUG || slug === COMPATIBILITY_SLUG) {
         const blocks = slug === PUBLISHED_SLUG ? PUBLISHED_BLOCKS : COMPATIBILITY_BLOCKS;
-        const documentJson = JSON.stringify({ schemaVersion: 1, blocks });
-        return send(response, 200, {
-          body: { documentJson, ...(slug === COMPATIBILITY_SLUG && { draft: DRAFT_TEXT }) },
-        });
+        const extra =
+          slug === COMPATIBILITY_SLUG
+            ? {
+                draft: DRAFT_TEXT,
+                title: SEO_TITLE,
+                description: SEO_DESCRIPTION,
+                locales: ['ko', 'en'],
+              }
+            : {};
+        const documentJson = JSON.stringify({ schemaVersion: 1, blocks, ...extra });
+        return send(response, 200, { body: { documentJson, ...extra } });
+      }
+      if (Object.hasOwn(EMPTY_DOCUMENTS, slug)) {
+        return send(response, 200, { body: { documentJson: EMPTY_DOCUMENTS[slug] } });
+      }
+      if (slug === 'invalid-envelope') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        return response.end(JSON.stringify({ documentJson: ERROR_TEXT }));
       }
       if (Object.hasOwn(PAGE_FAILURES, slug)) {
         const { status, code } = PAGE_FAILURES[slug];
@@ -254,9 +283,17 @@ async function withStorefront(t, app, gateway, flag, exercise) {
   }
 }
 
-async function withPage(browser, gateway, origin, javaScriptEnabled, exercise) {
+async function withPage(
+  browser,
+  gateway,
+  origin,
+  javaScriptEnabled,
+  exercise,
+  { allowRsc = false, userAgent } = {},
+) {
   const context = await browser.newContext({
     javaScriptEnabled,
+    userAgent,
     serviceWorkers: 'block',
     proxy: { server: gateway.origin, bypass: '<-loopback>,' + new URL(origin).host },
   });
@@ -264,7 +301,9 @@ async function withPage(browser, gateway, origin, javaScriptEnabled, exercise) {
     await context.route('**/*', (route) => {
       const { origin: requestOrigin, pathname } = new URL(route.request().url());
       return requestOrigin === origin &&
-        (route.request().isNavigationRequest() || pathname.startsWith('/_next/static/'))
+        (route.request().isNavigationRequest() ||
+          pathname.startsWith('/_next/static/') ||
+          (allowRsc && route.request().headers().rsc === '1'))
         ? route.continue()
         : route.abort();
     });
@@ -276,8 +315,8 @@ async function withPage(browser, gateway, origin, javaScriptEnabled, exercise) {
   }
 }
 
-async function openPage(page, origin, locale, slug) {
-  const url = origin + LOCALES[locale].prefix + '/pages/' + slug;
+async function openPage(page, origin, locale, slug, query = '') {
+  const url = origin + LOCALES[locale].prefix + '/pages/' + slug + query;
   const response = await page.goto(url);
   assert.ok(response, url);
   assert.equal(response.request().resourceType(), 'document', url);
@@ -293,6 +332,63 @@ function assertReads(gateway, start, locale, paths) {
     gateway.reads.slice(start),
     paths.map((path) => ({ method: 'GET', path, locale, anonymous: true })),
   );
+}
+
+async function readResponseSeo(page, source) {
+  const head = /<head\b[^>]*>[\s\S]*?<\/head>/i.exec(source)?.[0];
+  assert.ok(head, 'Expected a head in the original response');
+  // Parse the served HTML without running its scripts or using the live DOM.
+  return page.evaluate(
+    ({ source, head }) => {
+      const read = (html) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const attrs = (selector, attribute) =>
+          [...doc.querySelectorAll(selector)].map((element) => element.getAttribute(attribute));
+        return {
+          title: doc.title,
+          description: attrs('meta[name="description"]', 'content'),
+          canonical: attrs('link[rel~="canonical"]', 'href'),
+          alternates: attrs('link[hreflang]', 'hreflang'),
+          openGraphCopy: attrs(
+            'meta[property="og:title"], meta[property="og:description"]',
+            'content',
+          ),
+          robots: attrs('meta[name="robots"]', 'content').flatMap((value) =>
+            value.toLowerCase().split(/[\s,]+/),
+          ),
+        };
+      };
+      return { document: read(source), head: read(head) };
+    },
+    { source, head },
+  );
+}
+
+function assertPublishedSeo(seo, locale, slug) {
+  assert.deepEqual(seo.canonical, [SITE_ORIGIN + LOCALES[locale].prefix + '/pages/' + slug]);
+  assert.deepEqual(seo.alternates, []);
+  assert.deepEqual(seo.openGraphCopy, []);
+  assert.ok(seo.title);
+  assert.equal(seo.description.length, 1);
+  assert.ok(seo.description[0]);
+  for (const marker of [
+    slug,
+    BOLD_TEXT,
+    LONG_PRODUCT_NAME,
+    DRAFT_TEXT,
+    SEO_TITLE,
+    SEO_DESCRIPTION,
+  ]) {
+    assert.ok(!seo.title.includes(marker) && !seo.description[0].includes(marker), marker);
+  }
+  assert.ok(!seo.robots.includes('noindex'));
+}
+
+function assertNoPageSeo(seo) {
+  assert.deepEqual(seo.canonical, []);
+  assert.deepEqual(seo.alternates, []);
+  assert.deepEqual(seo.openGraphCopy, []);
+  assert.ok(!seo.robots.includes('index'));
 }
 
 async function assertLayout(grid, width) {
@@ -404,7 +500,16 @@ async function assertPublished(t, page, origin, gateway, locale, slug, width) {
   );
   assert.equal(await grid.locator('.fixture-unsupported-class').count(), 0);
   const source = await response.text();
-  for (const marker of [UNKNOWN_TEXT, DRAFT_TEXT, '/fixture-unsupported-link', CUSTOMER_COOKIE]) {
+  const seo = await readResponseSeo(page, source);
+  assertPublishedSeo(seo.document, locale, slug);
+  for (const marker of [
+    UNKNOWN_TEXT,
+    DRAFT_TEXT,
+    SEO_TITLE,
+    SEO_DESCRIPTION,
+    '/fixture-unsupported-link',
+    CUSTOMER_COOKIE,
+  ]) {
     assert.ok(!source.includes(marker), 'Published HTML exposed ' + marker);
   }
   const contentWidth = await assertLayout(grid, width);
@@ -435,12 +540,85 @@ async function assertFailure(t, page, origin, gateway, locale, slug, { closed = 
   for (const marker of [LONG_PRODUCT_NAME, BOLD_TEXT, DRAFT_TEXT, ERROR_TEXT, CUSTOMER_COOKIE]) {
     assert.ok(!source.includes(marker), slug + ' HTML exposed ' + marker);
   }
+  const seo = await readResponseSeo(page, source);
+  assertNoPageSeo(seo.document);
+  assertNoPageSeo(seo.head);
+  if (missing) assert.ok(seo.head.robots.includes('noindex'), slug + ' 404 head must be noindex');
   assertReads(gateway, start, locale, closed ? [] : [PAGE_PATH + slug]);
   t.diagnostic(locale + ' ' + slug + ': HTTP ' + response.status());
 }
 
+async function assertClientNavigation(page, origin) {
+  const response = await openPage(page, origin, 'en', PUBLISHED_SLUG);
+  assert.equal(response.status(), 200);
+  const grid = page.locator('main [data-page-document-grid]');
+  await grid.waitFor();
+  const canonical = page.locator('head link[rel~="canonical"]');
+  const pageCanonical = SITE_ORIGIN + '/en/pages/' + PUBLISHED_SLUG;
+  const productPath = '/en/products/' + PRODUCT_ID;
+  const productCanonical = SITE_ORIGIN + productPath;
+  assert.deepEqual(await canonical.evaluateAll((links) => links.map((link) => link.href)), [
+    pageCanonical,
+  ]);
+  await page.evaluate(() => {
+    window.fixtureDocumentIdentity = true;
+  });
+  await grid.getByRole('link').click();
+  await page.waitForURL(origin + productPath);
+  await page
+    .locator(`head link[rel~="canonical"][href="${productCanonical}"]`)
+    .waitFor({ state: 'attached' });
+  assert.equal(await page.evaluate(() => window.fixtureDocumentIdentity), true);
+  assert.deepEqual(await canonical.evaluateAll((links) => links.map((link) => link.href)), [
+    productCanonical,
+  ]);
+
+  await page.goBack();
+  await grid.waitFor();
+  await page
+    .locator(`head link[rel~="canonical"][href="${pageCanonical}"]`)
+    .waitFor({ state: 'attached' });
+  assert.equal(await page.evaluate(() => window.fixtureDocumentIdentity), true);
+  assert.deepEqual(await canonical.evaluateAll((links) => links.map((link) => link.href)), [
+    pageCanonical,
+  ]);
+}
+
+async function assertCrawlerPages(page, origin, gateway) {
+  const descriptions = [];
+  for (const locale of Object.keys(LOCALES)) {
+    const start = gateway.reads.length;
+    const response = await openPage(
+      page,
+      origin,
+      locale,
+      COMPATIBILITY_SLUG,
+      '?utm_source=page-seo',
+    );
+    assert.equal(response.status(), 200);
+    const seo = await readResponseSeo(page, await response.text());
+    assertPublishedSeo(seo.head, locale, COMPATIBILITY_SLUG);
+    descriptions.push(seo.head.description[0]);
+    assertReads(gateway, start, locale, [PAGE_PATH + COMPATIBILITY_SLUG, PRODUCT_PATH]);
+  }
+  assert.notEqual(descriptions[0], descriptions[1]);
+
+  for (const slug of Object.keys(EMPTY_DOCUMENTS)) {
+    const start = gateway.reads.length;
+    const response = await openPage(page, origin, 'en', slug);
+    assert.equal(response.status(), 200, slug);
+    assert.equal(await page.locator('main [data-page-document-grid]').count(), 0, slug);
+    const seo = await readResponseSeo(page, await response.text());
+    assertNoPageSeo(seo.document);
+    assert.ok(seo.head.robots.includes('noindex'), slug + ' initial HTML head must be noindex');
+    const paths = [PAGE_PATH + slug];
+    if (slug === 'unresolved-grid') paths.push('/api/v1/products/7');
+    assertReads(gateway, start, 'en', paths);
+  }
+}
+
 test(
-  'public page renders the published grid and handles upstream failures',
+  'public page renders the published grid with locale metadata and handles upstream failures',
   { timeout: 120_000 },
   async (t) => {
     const build = join(import.meta.dirname, '../apps/storefront/.next');
@@ -473,14 +651,42 @@ test(
         ]);
         await assertPublished(t, page, origin, gateway, 'en', COMPATIBILITY_SLUG, 390);
       });
+      await withPage(
+        browser,
+        gateway,
+        origin,
+        false,
+        (page) => assertCrawlerPages(page, origin, gateway),
+        { userAgent: HTML_ONLY_BOT },
+      );
       // Next reveals the streamed not-found UI and generic error boundary in the browser.
       await withPage(browser, gateway, origin, true, async (page) => {
         await assertFailure(t, page, origin, gateway, 'ko', 'unpublished-grid', { missing: true });
         await assertFailure(t, page, origin, gateway, 'en', 'absent-grid', { missing: true });
-        for (const slug of ['upstream-missing', 'upstream-unauthorized', 'upstream-forbidden']) {
+        await assertFailure(t, page, origin, gateway, 'en', 'Invalid-Grid', {
+          closed: true,
+          missing: true,
+        });
+        for (const slug of [
+          'upstream-missing',
+          'upstream-unauthorized',
+          'upstream-forbidden',
+          'upstream-unavailable',
+          'invalid-envelope',
+        ]) {
           await assertFailure(t, page, origin, gateway, 'en', slug, { missing: false });
         }
       });
+      await withPage(
+        browser,
+        gateway,
+        origin,
+        true,
+        (page) => assertClientNavigation(page, origin),
+        {
+          allowRsc: true,
+        },
+      );
     });
 
     await withStorefront(t, app, gateway, 'false', (origin) =>
