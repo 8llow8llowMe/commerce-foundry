@@ -74,12 +74,29 @@ describe('어드민 회원 목록의 탈퇴 표시', () => {
     expect(container.textContent).toContain(customer.email);
   });
 
+  it('빈 회원 목록에서도 조회 안내와 상담 인박스 링크를 제공한다', async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      contents: [],
+      page: 0,
+      size: 20,
+      totalElements: 0,
+      totalPages: 0,
+    } satisfies PageResponse<MemberListItem>);
+
+    await act(async () => root.render(<MemberList query={DEFAULT_QUERY} />));
+
+    const help = container.querySelector('details');
+    expect(help?.textContent).toContain('역할로 회원 찾기');
+    expect(help?.querySelector('a')?.getAttribute('href')).toBe('/support/conversations');
+    expect(container.querySelector('table')).toBeNull();
+  });
+
   it('조회 권한이 없으면 기존 안내를 표시하고 회원 행을 숨긴다', async () => {
     vi.mocked(apiFetch).mockRejectedValue(new ApiError('forbidden', 403, 'SECURITY_005', null));
 
     await act(async () => root.render(<MemberList query={DEFAULT_QUERY} />));
 
     expect(container.querySelector('[role="status"]')?.textContent).toContain(FORBIDDEN_TITLE);
-    expect(container.querySelector('table')).toBeNull();
+    expect(container.querySelector('table, details')).toBeNull();
   });
 });

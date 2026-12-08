@@ -5,6 +5,8 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
+import { supportConversationTour } from '@/components/member-support-guide/guides';
 import { accessDeniedOf, FORBIDDEN_INLINE, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
 import {
@@ -15,7 +17,7 @@ import {
   type ConversationDetail,
   type ConversationMessage,
 } from '@/lib/support/conversations';
-import { ConversationActions } from './ConversationActions';
+import { ConversationActions, ownsActiveConversation } from './ConversationActions';
 import { ConversationMessages } from './ConversationMessages';
 
 type LoadResult =
@@ -49,6 +51,7 @@ export function ConversationDetailScreen({
   const [confirmedClosed, setConfirmedClosed] = useState<ConversationDetail | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
+  const [writeForbidden, setWriteForbidden] = useState(false);
   const mutationLock = useRef(false);
   const detailRead = useRef<{ request: AbortController; refresh: Refresh }>(null);
   const readsBlocked = useRef(false);
@@ -163,6 +166,15 @@ export function ConversationDetailScreen({
         ? freshDetail
         : (confirmedClosed ?? freshDetail);
   const waiting = detail?.conversation.status.code === 'WAITING_AGENT';
+  const canAccept = Boolean(canAssign && operatorId && waiting && notice !== 'forbidden');
+  const seeAcceptGuide = canAccept && canManage && !writeForbidden;
+  const canReply = Boolean(
+    canManage &&
+    !writeForbidden &&
+    operatorId &&
+    freshDetail &&
+    ownsActiveConversation(detail, conversationId, operatorId),
+  );
 
   function acquireMutation() {
     if (mutationLock.current) return false;
@@ -199,6 +211,7 @@ export function ConversationDetailScreen({
         );
       } else if (denied === 'forbidden') {
         setNotice('forbidden');
+        setWriteForbidden(true);
       } else {
         setNotice(
           cause instanceof ApiError && cause.status === 409 && cause.code === 'SUPPORT_021'
@@ -238,12 +251,19 @@ export function ConversationDetailScreen({
         <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold">
           상담 상세 #{conversationId}
         </h1>
-        {canAssign && operatorId && waiting && notice !== 'forbidden' && (
+        {canAccept && (
           <Button onClick={() => void accept()} disabled={pending}>
             {pending ? '수락 중…' : '내가 수락하기'}
           </Button>
         )}
       </div>
+
+      {freshDetail && !sessionChanged && (
+        <AreaGuide
+          key={String(seeAcceptGuide) + ':' + String(canReply)}
+          tour={supportConversationTour(seeAcceptGuide, canReply)}
+        />
+      )}
 
       {message && (
         <p
@@ -302,6 +322,8 @@ export function ConversationDetailScreen({
           operatorId={operatorId}
           detail={freshDetail ? detail : null}
           knownClosed={detail?.conversation.status.code === 'CLOSED'}
+          forbidden={writeForbidden}
+          onWriteForbidden={() => setWriteForbidden(true)}
           isMutationLocked={() => mutationLock.current}
           acquireMutation={acquireMutation}
           releaseMutation={releaseMutation}
@@ -400,7 +422,11 @@ function ConversationOverview({
         aria-labelledby="conversation-overview"
         className="rounded-md border border-border p-4"
       >
-        <h2 id="conversation-overview" className="font-semibold">
+        <h2
+          id="conversation-overview"
+          className="font-semibold"
+          data-tour="support-conversation-overview"
+        >
           상담 정보
         </h2>
         <dl className="mt-3 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
@@ -421,7 +447,11 @@ function ConversationOverview({
         aria-labelledby="conversation-events"
         className="rounded-md border border-border p-4"
       >
-        <h2 id="conversation-events" className="font-semibold">
+        <h2
+          id="conversation-events"
+          className="font-semibold"
+          data-tour="support-conversation-events"
+        >
           처리 이력
         </h2>
         {events.length === 0 ? (

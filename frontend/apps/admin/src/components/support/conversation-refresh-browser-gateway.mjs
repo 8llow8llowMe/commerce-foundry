@@ -9,13 +9,19 @@ export const INBOX_TARGET = `${CONVERSATIONS_PATH}?status=WAITING_AGENT&page=0&s
 export const OPERATOR_ID = '101';
 export const OPERATOR_HEADER = 'x-cf-support-operator';
 
-const claims = Buffer.from(JSON.stringify({ sub: OPERATOR_ID, role: 'STAFF' })).toString(
-  'base64url',
-);
-const token = `synthetic.${claims}.unsigned-fixture`;
+function operatorToken(role) {
+  const claims = Buffer.from(JSON.stringify({ sub: OPERATOR_ID, role })).toString('base64url');
+  return `synthetic.${claims}.unsigned-fixture`;
+}
 
-export function operatorCookie(origin) {
-  return { url: origin, name: 'cf_admin_at', value: token, httpOnly: true, sameSite: 'Lax' };
+export function operatorCookie(origin, role = 'STAFF') {
+  return {
+    url: origin,
+    name: 'cf_admin_at',
+    value: operatorToken(role),
+    httpOnly: true,
+    sameSite: 'Lax',
+  };
 }
 
 export function messagesTarget(cursor, conversationId = CONVERSATION_ID) {
@@ -127,6 +133,8 @@ export function holdResponse(plan) {
   };
 }
 
+const EMPTY_LIST = { contents: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
+
 export async function startRefreshGateway() {
   let scenario;
   const server = createServer((req, res) => {
@@ -147,11 +155,22 @@ export async function startRefreshGateway() {
         },
       });
     }
+    const validRole = ['STAFF', 'MANAGER', 'OWNER'].find(
+      (role) => headers.authorization === `Bearer ${operatorToken(role)}`,
+    );
+    if (
+      scenario?.guideLists &&
+      method === 'GET' &&
+      validRole &&
+      ['/api/v1/admin/members', '/api/v1/admin/support/knowledge'].includes(target?.split('?')[0])
+    ) {
+      return respond(res, { dataBody: EMPTY_LIST });
+    }
     if (!scenario || !target?.startsWith(CONVERSATIONS_PATH)) {
       return respond(res, { status: 404, code: 'SUPPORT_FIXTURE_NOT_FOUND' });
     }
 
-    const operator = headers.authorization === `Bearer ${token}` ? OPERATOR_ID : null;
+    const operator = validRole ? OPERATOR_ID : null;
     scenario.requests.push({
       method,
       target,
@@ -192,11 +211,11 @@ export async function startRefreshGateway() {
   await listening;
   return {
     origin: `http://${LOOPBACK}:${server.address().port}`,
-    use(pages, { conversations = [detail], inbox } = {}) {
+    use(pages, { conversations = [detail], inbox, guideLists = false } = {}) {
       const details = new Map(
         conversations.map((entry) => [`${CONVERSATIONS_PATH}/${entry.conversation.id}`, entry]),
       );
-      scenario = { pages: [...pages], details, inbox, requests: [] };
+      scenario = { pages: [...pages], details, inbox, guideLists, requests: [] };
       return scenario;
     },
     async close() {

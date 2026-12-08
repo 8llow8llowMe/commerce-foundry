@@ -42,6 +42,7 @@ export function KnowledgeFilters({ query }: { query: KnowledgeQuery }) {
     <form
       role="search"
       aria-label="지식 조건"
+      data-tour="support-knowledge-filters"
       noValidate
       onSubmit={submit}
       className="flex flex-col gap-4 rounded-md bg-muted/50 p-4 sm:flex-row sm:items-end"

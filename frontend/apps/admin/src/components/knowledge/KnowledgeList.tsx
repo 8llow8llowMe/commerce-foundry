@@ -5,6 +5,11 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
+import {
+  supportKnowledgeTour,
+  type KnowledgeGuideAccess,
+} from '@/components/member-support-guide/guides';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
   hasFilter,
@@ -27,7 +32,13 @@ type Loaded =
  * 상담 지식 목록(#473) — `GET /api/v1/admin/support/knowledge`. 조건은 주소(`query`)가 정본이다. 문서 아이디 내림차순(최신 등록 먼저)이다.
  * 줄은 최신 리비전 요약이다(본문 없음). 제목을 누르면 상세에서 승인 · 게시 · 보관한다.
  */
-export function KnowledgeList({ query }: { query: KnowledgeQuery }) {
+export function KnowledgeList({
+  query,
+  guideAccess,
+}: {
+  query: KnowledgeQuery;
+  guideAccess: KnowledgeGuideAccess;
+}) {
   const path = knowledgeApiPath(query);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [reload, setReload] = useState(0);
@@ -57,8 +68,7 @@ export function KnowledgeList({ query }: { query: KnowledgeQuery }) {
         <div>
           <h1 className="text-xl font-semibold">지식 관리</h1>
           <p className="mt-1 text-sm text-muted-fg">
-            상담에 쓰는 FAQ · 정책 · 응답 템플릿을 작성하고, 승인한 뒤 게시합니다. 게시한 내용을
-            고치려면 새 초안을 만들어 다시 승인 · 게시합니다.
+            상담에 쓰는 FAQ · 정책 · 응답 템플릿의 최신 리비전과 게시 상태를 확인합니다.
           </p>
         </div>
         <Link
@@ -68,6 +78,10 @@ export function KnowledgeList({ query }: { query: KnowledgeQuery }) {
           새 문서
         </Link>
       </div>
+
+      {current?.kind === 'ok' && (
+        <AreaGuide key={guideAccess} tour={supportKnowledgeTour(guideAccess)} />
+      )}
 
       <KnowledgeFilters key={knowledgeListHref(query)} query={query} />
 

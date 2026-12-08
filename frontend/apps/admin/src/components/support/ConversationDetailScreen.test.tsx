@@ -616,6 +616,8 @@ describe('상담 상세', () => {
     expect(overview?.textContent).toContain('이관 요청 주체비회원 고객');
     expect(target.textContent).toContain('문의 내용');
     expect(button('내가 수락하기')).toBeUndefined();
+    expect(target.querySelector('details')?.textContent).toContain('상담 상태와 담당자 확인');
+    expect(target.querySelector('details')?.textContent).not.toContain('대기 중인 상담 수락');
   });
 
   it.each([false, true])(
@@ -863,6 +865,10 @@ describe('상담 상세', () => {
       await render(true, canManage);
       expect(target.querySelector('textarea')).toBeNull();
       expect(button('상담 종료')).toBeUndefined();
+      const help = target.querySelector('details');
+      expect(help?.textContent).toContain('처리 이력 확인');
+      expect(help?.textContent).not.toContain('답장 보내기 전 확인');
+      expect(help?.textContent).not.toContain('상담 종료 확인');
     },
   );
 
@@ -986,6 +992,9 @@ describe('상담 상세', () => {
     expect(textarea().value).toBe('아직 보내지 않은 답장');
     expect(textarea().readOnly).toBe(failure.blocked);
     expect(!!button('상담 종료')).toBe(!failure.blocked);
+    const help = target.querySelector('details');
+    expect(help?.textContent).toContain('상담 상태와 담당자 확인');
+    expect(help?.textContent?.includes('답장 보내기 전 확인')).toBe(!failure.blocked);
   });
 
   it('종료 요청이 409로 거절되면 최신 상태를 읽고 종료를 자동으로 반복하지 않는다', async () => {
