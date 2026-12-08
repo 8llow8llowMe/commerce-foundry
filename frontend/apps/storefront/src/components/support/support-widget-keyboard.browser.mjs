@@ -160,6 +160,7 @@ async function readBody(req) {
 const members = new Map();
 let sessionIsolation;
 let quickActions;
+let assistanceEntry;
 
 function shipmentMessage(seq, authorType, content) {
   return {
@@ -201,6 +202,12 @@ const gateway = createServer(async (req, res) => {
     if (!req.url?.startsWith('/api/v1/')) return respond(res, null, 404);
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
+    if (assistanceEntry && req.method === 'GET' && url.pathname === guidePath) {
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers.cookie, undefined);
+      assert.equal(url.search, '?locale=' + assistanceEntry.guide.locale);
+      return respond(res, assistanceEntry.guide);
+    }
     if (quickActions && req.method === 'GET' && url.pathname === guidePath) {
       const locale = url.searchParams.get('locale');
       const copy = quickActionLabels[locale];
@@ -264,9 +271,8 @@ const gateway = createServer(async (req, res) => {
     });
     switch (`${req.method} ${url.pathname}`) {
       case `POST ${conversations}`:
-        if (member.shipment) {
-          assert.deepEqual(await readBody(req), { locale: member.shipment.locale.toUpperCase() });
-        }
+        const locale = member.shipment?.locale ?? assistanceEntry?.guide.locale;
+        if (locale) assert.deepEqual(await readBody(req), { locale: locale.toUpperCase() });
         return respond(res, current());
       case `GET ${memberDetail}`:
         return respond(res, current());
@@ -834,6 +840,157 @@ for (const [locale, labels] of Object.entries(cases)) {
       await context.close();
       members.delete(authorization);
       quickActions = undefined;
+    }
+  });
+}
+
+const assistanceLabels = {
+  ko: {
+    id: 'delivery-period',
+    heading: '배송 기간',
+    search: '고객 안내 검색',
+    query: '합성 배송 기간',
+    guest: '로그인하고 배송 기간 문의하기',
+    member: '배송 기간 문의하기',
+    otherHeading: '교환 및 반품',
+    email: '이메일',
+    password: '비밀번호',
+    signIn: '로그인',
+  },
+  en: {
+    id: 'exchange-return',
+    heading: 'Exchanges and returns',
+    search: 'Search customer guides',
+    query: 'Synthetic exchanges',
+    guest: 'Sign in to ask about Exchanges and returns',
+    member: 'Chat with support about Exchanges and returns',
+    otherHeading: 'Delivery times',
+    email: 'Email',
+    password: 'Password',
+    signIn: 'Sign in',
+  },
+};
+
+for (const [locale, copy] of Object.entries(assistanceLabels)) {
+  test(`${locale} 게시 안내에서 로그인하고 같은 안내로 돌아와 키보드로 상담한다`, async () => {
+    const labels = cases[locale];
+    const account = {
+      id: '226',
+      email: `${locale}-guide-reader@example.test`,
+      accessToken: `synthetic-assistance-reader-${locale}`,
+      refreshToken: `synthetic-assistance-refresh-${locale}`,
+      status: 'WAITING_AGENT',
+      history: [{ seq: 1, authorType: 'CUSTOMER', content: 'Synthetic existing inquiry.' }],
+      writes: [],
+    };
+    const password = 'fixture-only-password';
+    const authCalls = [];
+    const supportCalls = [];
+    sessionIsolation = { accounts: [account], password, authCalls, supportCalls };
+    assistanceEntry = {
+      guide: {
+        locale,
+        publishedAt: '2026-12-01T00:00:00Z',
+        deliveryPeriodText: locale === 'ko' ? '합성 배송 기간' : 'Synthetic delivery times',
+        exchangeReturnText: locale === 'ko' ? '합성 교환 안내' : 'Synthetic exchanges',
+      },
+    };
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 740 },
+      serviceWorkers: 'block',
+    });
+    context.setDefaultTimeout(10_000);
+    const careUrl = origin + labels.prefix + '/customer-care';
+    const returnPath = '/customer-care#' + copy.id;
+    const loginUrl = origin + labels.prefix + '/login?next=' + encodeURIComponent(returnPath);
+    const browserPrivateCalls = [];
+    try {
+      await context.route('**/*', (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname.startsWith(supportPrefix) || url.pathname === ordersPath) {
+          browserPrivateCalls.push([request.method(), url.pathname + url.search]);
+        }
+        return route.continue();
+      });
+      await context.routeWebSocket('**/*', (route) => route.close());
+      const page = await context.newPage();
+      const search = page.getByRole('searchbox', { name: copy.search, exact: true });
+      const guide = page.getByRole('region', { name: copy.heading, exact: true });
+      const heading = guide.getByRole('heading', { name: copy.heading, exact: true });
+      const other = page.getByRole('region', { name: copy.otherHeading, exact: true });
+      const guest = guide.getByRole('link', { name: copy.guest, exact: true });
+      const entry = guide.getByRole('button', { name: copy.member, exact: true });
+      const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+      const history = dialog.getByRole('list', { name: labels.history, exact: true });
+
+      assert.equal((await page.goto(careUrl)).status(), 200);
+      await other.waitFor();
+      await search.fill(copy.query);
+      await other.waitFor({ state: 'hidden' });
+      await guest.waitFor();
+      assert.equal(await guest.getAttribute('href'), loginUrl.slice(origin.length));
+      assert.equal(await dialog.count(), 0);
+      assert.deepEqual(browserPrivateCalls, []);
+      await tabTo(page, guest, 'Tab');
+      await page.keyboard.press('Enter');
+      await page.waitForURL(loginUrl);
+
+      await page.getByRole('textbox', { name: copy.email, exact: true }).fill(account.email);
+      await page.getByLabel(copy.password, { exact: true }).fill(password);
+      await page.getByRole('button', { name: copy.signIn, exact: true }).click();
+      await page.waitForURL(careUrl + '#' + copy.id);
+      await entry.waitFor();
+      await page.waitForFunction((id) => {
+        const target = document.activeElement;
+        if (target?.id !== id) return false;
+        const { top, bottom } = target.getBoundingClientRect();
+        return top >= 0 && bottom <= window.innerHeight;
+      }, copy.id);
+      assert.equal(await search.inputValue(), '');
+      assert.equal(await dialog.count(), 0);
+      assert.deepEqual(authCalls, [['login', account.id]]);
+      assert.deepEqual(browserPrivateCalls, []);
+      assert.deepEqual(supportCalls, []);
+      await page.keyboard.press('Tab');
+      assert.ok(await isFocused(entry));
+
+      await search.fill(copy.query);
+      await tabTo(page, entry, 'Tab');
+      await page.keyboard.press('Enter');
+      await history.getByText(account.history[0].content, { exact: true }).waitFor();
+      await dialog.getByText(shipmentLabels[locale].waiting, { exact: true }).waitFor();
+      assert.ok(await isFocused(dialog.getByRole('button', { name: labels.close, exact: true })));
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await isFocused(entry));
+      assert.equal(await search.inputValue(), copy.query);
+      assert.equal(page.url(), careUrl + '#' + copy.id);
+      await heading.waitFor();
+
+      await search.fill('nonmatching synthetic search');
+      await entry.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: labels.entry, exact: true }).waitFor();
+      // A guide can be removed while a customer is using the page. The general entry stays available.
+      Object.assign(assistanceEntry.guide, { deliveryPeriodText: null, exchangeReturnText: null });
+      assert.equal((await page.reload()).status(), 200);
+      assert.equal(await guide.count(), 0);
+      await page.getByRole('button', { name: labels.entry, exact: true }).waitFor();
+      assert.deepEqual(browserPrivateCalls, [
+        ['POST', conversations],
+        ['GET', conversations + '/' + account.id + '/messages?cursor=0'],
+      ]);
+      assert.deepEqual(
+        supportCalls,
+        browserPrivateCalls.map((call) => [account.id, ...call]),
+      );
+      assert.deepEqual(account.writes, []);
+    } finally {
+      await context.close();
+      members.delete('Bearer ' + account.accessToken);
+      sessionIsolation = undefined;
+      assistanceEntry = undefined;
     }
   });
 }

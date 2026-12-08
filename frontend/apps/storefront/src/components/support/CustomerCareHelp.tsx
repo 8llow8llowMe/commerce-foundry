@@ -1,34 +1,48 @@
 'use client';
 
 import { TextField } from '@cf/ui';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { CustomerCareGuideLoad } from '@/lib/customer-care-guide';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
+import { SupportEntry } from './SupportEntry';
 
+const deliveryPeriodId = 'delivery-period';
+const exchangeReturnId = 'exchange-return';
 const searchable = (value: string) => value.normalize('NFC').toLowerCase();
 
 export function CustomerCareHelp({
   guide,
   labels,
+  support,
   children,
 }: {
   guide: CustomerCareGuideLoad;
   labels: Dictionary['customerCare'];
+  support?: { returnPath: string; contactId: string };
   children: ReactNode;
 }) {
   const headingId = useId();
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    // Next scrolls to the fragment after sign-in. Put keyboard focus at the same published guide.
+    const id = window.location.hash.slice(1);
+    if (id === deliveryPeriodId || id === exchangeReturnId) {
+      document.getElementById(id)?.focus({ preventScroll: true });
+    }
+  }, []);
+
   const term = searchable(query.trim());
   const items =
     guide.kind === 'published'
       ? [
           {
-            id: 'delivery-period',
+            id: deliveryPeriodId,
             heading: labels.deliveryPeriodHeading,
             text: guide.deliveryPeriodText,
           },
           {
-            id: 'exchange-return',
+            id: exchangeReturnId,
             heading: labels.exchangeReturnHeading,
             text: guide.exchangeReturnText,
           },
@@ -79,12 +93,21 @@ export function CustomerCareHelp({
           )}
           {matches.map(({ id, heading, text }) => (
             <section key={id} className="mt-6" aria-labelledby={id}>
-              <h3 id={id} className="scroll-mt-28 font-display text-xl">
+              <h3 id={id} tabIndex={-1} className="scroll-mt-28 font-display text-xl">
                 {heading}
               </h3>
               <p className="mt-3 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
                 {text}
               </p>
+              {support && (
+                <div className="mt-2 text-sm">
+                  <SupportEntry
+                    returnPath={support.returnPath + '#' + id}
+                    contactId={support.contactId}
+                    guide={heading}
+                  />
+                </div>
+              )}
             </section>
           ))}
         </>

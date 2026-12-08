@@ -26,6 +26,7 @@ export default async function CustomerCarePage() {
     loadCustomerCareGuide(locale),
   ]);
   const contactId = 'customer-care-contact';
+  const support = supportWidgetEnabled ? { returnPath: CUSTOMER_CARE_PATH, contactId } : undefined;
 
   return (
     <main className="mx-auto max-w-screen-md px-4 pt-12 pb-20 sm:px-6 lg:pt-20">
@@ -66,13 +67,11 @@ export default async function CustomerCarePage() {
           </ul>
         </section>
       )}
-      <CustomerCareHelp key={locale} guide={guide} labels={labels}>
+      <CustomerCareHelp key={locale} guide={guide} labels={labels} support={support}>
         <a href={`#${contactId}`} className="underline underline-offset-4">
           {labels.viewContact}
         </a>
-        {supportWidgetEnabled && (
-          <SupportEntry returnPath={CUSTOMER_CARE_PATH} contactId={contactId} />
-        )}
+        {support && <SupportEntry {...support} />}
       </CustomerCareHelp>
     </main>
   );

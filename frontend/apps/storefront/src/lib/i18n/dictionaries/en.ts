@@ -230,6 +230,8 @@ export const en: Dictionary = {
     viewContact: 'View contact details',
     openSupport: 'Open customer support',
     signInForSupport: 'Sign in to chat with support',
+    askAboutGuide: 'Chat with support about {guide}',
+    signInToAskAboutGuide: 'Sign in to ask about {guide}',
     title: 'Customer care',
     email: 'Email',
     phone: 'Phone',

@@ -247,6 +247,8 @@ export const ko = {
     viewContact: '연락처 보기',
     openSupport: '상담으로 문의하기',
     signInForSupport: '로그인하고 상담하기',
+    askAboutGuide: '{guide} 문의하기',
+    signInToAskAboutGuide: '로그인하고 {guide} 문의하기',
     title: '고객센터',
     email: '이메일',
     phone: '전화',
