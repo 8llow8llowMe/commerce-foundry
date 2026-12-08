@@ -265,6 +265,14 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 
 ## 5. 헬스 체크 · 기동 순서
 
+개발 배포에서는 컨테이너가 안정화된 뒤 Eureka의 등록 상태를 확인합니다. 개별 서비스 배포는 Eureka 컨테이너에서 조회해
+새 컨테이너의 배포 네트워크 IP가 해당 서비스명으로 UP 등록됐는지 확인합니다. Gateway 배포는 Gateway 컨테이너에서
+조회해 auth·product·order·payment·delivery·operations·support 각각에 UP 인스턴스가 있는지 확인합니다.
+등록 전파를 기다리는 재시도에는 상한이 있고, 인증 오류는 즉시 실패합니다. 배포 로그에는 대상 서비스와 실패 상태만 기록합니다.
+
+운영 API의 성공도 확인해야 할 때는 개발 어드민으로 로그인한 뒤 대표 조회를 실행합니다.
+쇼핑몰 설정이 없는 개발 환경의 STORE_PROFILE_001 같은 도메인 404는 인스턴스 누락의 503과 구분합니다.
+
 **헬스 체크** — compose `healthcheck` 가 컨테이너 안에서 `curl -fsS http://localhost:<컨테이너 포트>/actuator/health` 를 부른다.
 
 - 9개 모듈 모두 actuator 가 있고(`backend/build.gradle` 이 실행 모듈마다 넣는다) `management.endpoints.web.exposure.include: health` 다.
@@ -273,7 +281,8 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 - 서비스 헬스에는 DB 가 들어 있다(DB 가 내려가면 unhealthy). Redis 는 auth · 게이트웨이 · support 모두 헬스에서 뺐다(`management.health.redis.enabled: false`) — Redis 장애로 컨테이너를 빼지 않는다.
 - `curl` 은 베이스 이미지(§7)에 들어 있다. 간격 15초 · 제한 5초 · 4회, 기동 유예 120초.
 
-**기동 순서** — Eureka → 게이트웨이 → 서비스 전부.
+**기동 순서** — dev는 Eureka → 하류 서비스 7개 → Gateway 순서로 배포한다.
+아래는 prod 기동 순서다. dev에서 하류 서비스를 처음 올릴 때도 아래의 하류 서비스 순서를 따르고 operations-service를 Gateway 전에 올린다.
 
 ```text
 1. service-discovery    등록 대상
