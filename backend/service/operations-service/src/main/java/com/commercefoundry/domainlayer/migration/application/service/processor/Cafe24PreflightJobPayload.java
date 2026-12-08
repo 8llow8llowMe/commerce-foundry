@@ -45,7 +45,11 @@ record Cafe24PreflightJobPayload(long memberId, UUID sourceId, Cafe24PreflightEn
         if (manifest == null) {
             return sourceId != null && contentLength != null && eTag != null;
         }
-        return sourceId == null && contentLength == null && eTag == null && manifest.version == SYNTHETIC_OPTIONS_V1
+        return hasPairedV1();
+    }
+
+    boolean hasPairedV1() {
+        return manifest != null && sourceId == null && contentLength == null && eTag == null && manifest.version == SYNTHETIC_OPTIONS_V1
             && manifest.product != null && manifest.sku != null && manifest.product.complete() && manifest.sku.complete()
             && !manifest.product.sourceId.equals(manifest.sku.sourceId);
     }

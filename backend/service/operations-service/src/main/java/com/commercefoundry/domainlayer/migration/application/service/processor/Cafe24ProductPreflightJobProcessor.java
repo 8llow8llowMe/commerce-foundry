@@ -1,5 +1,9 @@
 package com.commercefoundry.domainlayer.migration.application.service.processor;
 
+import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.SYNTHETIC_COLUMNS_V1;
+import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.SYNTHETIC_MAX_ROWS;
+import static com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ProductPreflightProcessor.SYNTHETIC_OPTION_GROUPS_V1;
+
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
@@ -8,11 +12,8 @@ import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.job.domain.model.JobResultContent;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
-import com.commercefoundry.domainlayer.migration.domain.model.Cafe24ProductColumns;
-import com.commercefoundry.domainlayer.migration.domain.model.WeightUnit;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.io.ByteArrayInputStream;
-import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -24,10 +25,6 @@ import tools.jackson.databind.SerializationFeature;
 public class Cafe24ProductPreflightJobProcessor implements JobHandler {
 
     public static final String TYPE = JobRequesterAccess.CAFE24_PRODUCT_PREFLIGHT;
-    private static final int MAX_ROWS = 1_000;
-    private static final List<String> SYNTHETIC_OPTION_GROUPS_V1 = List.of("색상", "크기");
-    private static final Cafe24ProductColumns SYNTHETIC_V1 =
-        new Cafe24ProductColumns("productCode", "name", "salePrice", "listPrice", "weight", WeightUnit.GRAM, "hsCode");
 
     private final Cafe24PreflightInputProcessor input;
     private final Cafe24ProductPreflightProcessor preflight;
@@ -73,11 +70,11 @@ public class Cafe24ProductPreflightJobProcessor implements JobHandler {
             var charset = payload.encoding().charset();
             Object report;
             if (sku == null) {
-                report = preflight.validate(productInput, charset, SYNTHETIC_V1, MAX_ROWS);
+                report = preflight.validate(productInput, charset, SYNTHETIC_COLUMNS_V1, SYNTHETIC_MAX_ROWS);
             } else {
                 execution.checkpoint(25, "비공개 품목 입력 확인 중");
                 var skuInput = new ByteArrayInputStream(input.load(payload.memberId(), sku));
-                report = preflight.validateWithOptions(productInput, skuInput, charset, SYNTHETIC_V1, SYNTHETIC_OPTION_GROUPS_V1, MAX_ROWS);
+                report = preflight.validateWithOptions(productInput, skuInput, charset, SYNTHETIC_COLUMNS_V1, SYNTHETIC_OPTION_GROUPS_V1, SYNTHETIC_MAX_ROWS);
             }
             execution.checkpoint(90, "검증 결과 만드는 중");
             byte[] json = mapper.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(report);
