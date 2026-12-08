@@ -22,6 +22,7 @@ import com.commercefoundry.global.properties.ManualRefundReconciliationPropertie
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -32,10 +33,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.LongStream;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -63,6 +69,7 @@ class ManualRefundReconciliationPostgresTest extends ManualRefundReconciliationP
     private static final Set<Long> FINISHED_CLAIMS = Set.of(990L, 1_020L, 9_990L);
 
     @Autowired private ManualRefundScanCursorRepository cursors;
+    @Autowired private DataSource dataSource;
 
     @Container
     @ServiceConnection
@@ -147,6 +154,114 @@ class ManualRefundReconciliationPostgresTest extends ManualRefundReconciliationP
         });
         assertThat(jdbc.queryForList("select * from orders.orders order by id")).isEqualTo(originalOrders);
         assertThat(jdbc.queryForList("select * from orders.claim order by id")).isEqualTo(originalClaims);
+    }
+
+    @Test
+    @Timeout(20)
+    @ExtendWith(OutputCaptureExtension.class)
+    void retriesTheSamePageAfterPostgresCancelsTheClaimLookup(CapturedOutput output) {
+        seedPaginationFacts();
+        var candidates = new TreeSet<>(LongStream.rangeClosed(1, 1_000).map(index -> index * 10).boxed().toList());
+        var requests = new ArrayList<CandidateRequest>();
+        when(payment.candidates(anyLong(), nullable(Long.class), anyInt())).thenAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            var request = new CandidateRequest(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2));
+            requests.add(request);
+            return candidateResponse(candidates, request);
+        });
+        var originalOrders = jdbc.queryForList("select * from orders.orders order by id");
+        var originalClaims = jdbc.queryForList("select * from orders.claim order by id");
+
+        collectorContext().run(context -> {
+            assertThat(context).hasNotFailed();
+            var scheduler = context.getBean(ManualRefundReconciliationScheduler.class);
+            scheduler.scan();
+            var firstPage = new ManualRefundScanCursor(1, 1_000, INITIAL_UPPER);
+            assertThat(processor.cursor()).isEqualTo(firstPage);
+            var firstObservations = observationRows();
+            var firstAlert = alertObservation.observe();
+            assertThat(firstObservations).hasSize(99);
+            assertThat(visibleIds()).containsExactly(1_000L);
+
+            when(clock.instant()).thenReturn(NOW.plusSeconds(1));
+            cancelClaimLookup(scheduler);
+            assertThat(output.getAll()).contains("SQLState: 57014", "manual refund reconciliation page failed");
+            assertThat(processor.cursor()).isEqualTo(firstPage);
+            assertThat(observationRows()).isEqualTo(firstObservations);
+            var failedAlert = alertObservation.observe();
+            assertThat(failedAlert.scanGeneration()).isEqualTo(firstAlert.scanGeneration());
+            assertThat(failedAlert.permanentDivergence()).isEqualTo(firstAlert.permanentDivergence());
+
+            var resumedAt = NOW.plusSeconds(2);
+            when(clock.instant()).thenReturn(resumedAt);
+            int beforeResumedTick = output.getOut().length();
+            measureTick(scheduler, "resumed");
+            var resumedSql = output.getOut().substring(beforeResumedTick).lines()
+                .filter(line -> line.startsWith("Hibernate: select ") && line.contains(" in ("))
+                .map(line -> line.substring("Hibernate: ".length())).toList();
+            assertThat(resumedSql).hasSize(3);
+            assertThat(processor.cursor()).isEqualTo(new ManualRefundScanCursor(2, 2_000, INITIAL_UPPER));
+            assertThat(alertObservation.observe().scanGeneration()).isEqualTo(firstAlert.scanGeneration() + 1);
+            assertThat(visibleIds()).containsExactly(1_000L, 1_010L);
+            assertThat(observedIds()).containsExactlyElementsOf(unresolvedIds(candidates.headSet(2_000L, true)));
+            assertThat(observationRows()).filteredOn(row -> row.claimId() > 1_000).hasSize(99)
+                .allSatisfy(row -> {
+                    assertThat(row.firstObservedAt()).isEqualTo(resumedAt);
+                    assertThat(row.lastObservedAt()).isEqualTo(resumedAt);
+                });
+            var claimIds = List.copyOf(candidates.subSet(1_000L, false, 2_000L, true));
+            var orderIds = claimIds.stream().map(id -> id + 20_000).toList();
+            jdbc.execute("analyze orders.claim, orders.orders, orders.manual_refund_observation");
+            explainResumedLookup(resumedSql, "claim", claimIds, 100);
+            explainResumedLookup(resumedSql, "orders", orderIds, 100);
+            explainResumedLookup(resumedSql, "manual_refund_observation", claimIds, 99);
+        });
+
+        assertThat(requests).containsExactly(new CandidateRequest(0, null, 100),
+            new CandidateRequest(1_000, INITIAL_UPPER, 100), new CandidateRequest(1_000, INITIAL_UPPER, 100));
+        assertThat(jdbc.queryForList("select * from orders.orders order by id")).isEqualTo(originalOrders);
+        assertThat(jdbc.queryForList("select * from orders.claim order by id")).isEqualTo(originalClaims);
+    }
+
+    private void explainResumedLookup(List<String> statements, String table, List<Long> ids, int rows) {
+        var lookups = statements.stream().filter(sql -> sql.contains(" from orders." + table + " ")).toList();
+        assertThat(lookups).hasSize(1);
+        var sql = lookups.getFirst();
+        int parameterCount = (int) sql.chars().filter(character -> character == '?').count();
+        assertThat(ids).hasSize(100);
+        assertThat(parameterCount).isBetween(100, 128);
+        // IN 패딩은 같은 값을 반복한다. 합성 키 집합을 유지하고 빈 슬롯만 채워 커밋된 페이지를 재조회한다.
+        var bindings = new ArrayList<>(ids);
+        while (bindings.size() < parameterCount) {
+            bindings.add(ids.getLast());
+        }
+        var plan = JSON.readTree(jdbc.queryForObject("explain (analyze, buffers, format json) " + sql,
+            String.class, bindings.toArray())).get(0);
+        assertThat(plan.path("Plan").path("Actual Rows").asInt()).isEqualTo(rows);
+        assertThat(plan.path("Plan").has("Shared Hit Blocks")).isTrue();
+        assertThat(plan.has("Execution Time")).isTrue();
+        System.out.println("refund reconciliation resumed " + table + " SQL=" + sql
+            + " keys=" + ids.size() + " parameters=" + parameterCount);
+        System.out.println(plan.toPrettyString());
+    }
+
+    private void cancelClaimLookup(ManualRefundReconciliationScheduler scheduler) throws Exception {
+        try (var executor = Executors.newSingleThreadExecutor(); var blocker = dataSource.getConnection()) {
+            blocker.setAutoCommit(false);
+            try (var statement = blocker.createStatement()) {
+                statement.execute("lock table orders.claim in access exclusive mode");
+                // 페이지 트랜잭션의 JDBC 제한이 깨져도 시험이 락을 해제한다.
+                executor.submit(() -> measureTick(scheduler, "locked")).get(12, TimeUnit.SECONDS);
+            } finally {
+                blocker.rollback();
+            }
+        }
+    }
+
+    private static void measureTick(ManualRefundReconciliationScheduler scheduler, String sample) {
+        long started = System.nanoTime();
+        scheduler.scan();
+        System.out.println("refund reconciliation " + sample + " tick ms=" + Duration.ofNanos(System.nanoTime() - started).toMillis());
     }
 
     private ApplicationContextRunner collectorContext() {
