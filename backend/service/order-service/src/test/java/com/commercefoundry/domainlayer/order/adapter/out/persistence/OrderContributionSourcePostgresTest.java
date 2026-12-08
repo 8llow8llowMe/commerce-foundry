@@ -7,9 +7,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 
+import com.commercefoundry.domainlayer.order.application.command.OrderContributionObservationQuery;
+import com.commercefoundry.domainlayer.order.application.command.OrderContributionObservationQuery.Reference;
 import com.commercefoundry.domainlayer.order.application.command.OrderContributionSourceQuery;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionObservation.Decision;
+import com.commercefoundry.domainlayer.order.application.info.OrderContributionObservation.Status;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.Cursor;
 import com.commercefoundry.domainlayer.order.application.info.OrderContributionSourceInfo.OrderRow;
@@ -38,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -135,6 +140,7 @@ class OrderContributionSourcePostgresTest {
             assertThat(firstPage.next().approvedAt()).isEqualTo(firstAt);
             assertThat(firstPage.next().approvalId()).isLessThan(lateApprovalId);
 
+            var fixed = processor.observe(observation(from, List.of()));
             var continuation = after(query, firstPage.next());
             var beforeCommit = processor.read(continuation);
             assertThat(beforeCommit.orders()).extracting(OrderRow::orderId).containsExactly(second.id());
@@ -148,6 +154,9 @@ class OrderContributionSourcePostgresTest {
             var restarted = processor.read(new OrderContributionSourceQuery(query.from(), query.to(), query.currency(), 3, null, null));
             assertThat(restarted.orders()).extracting(OrderRow::orderId).containsExactly(late.id(), first.id(), second.id());
             assertThat(restarted.next()).isNull();
+            assertThat(fixed.paidOrders()).extracting(OrderRow::orderId).containsExactly(first.id(), second.id());
+            assertThat(processor.observe(observation(from, List.of())).paidOrders()).extracting(OrderRow::orderId)
+                .containsExactly(late.id(), first.id(), second.id());
         } finally {
             commit.countDown();
             executor.shutdownNow();
@@ -315,6 +324,141 @@ class OrderContributionSourcePostgresTest {
         assertInconsistent(refundWindow);
     }
 
+    @Test
+    void observesExactStoredDecisionsAndIndependentPaidScope() {
+        Instant from = window();
+        Order canceled = paid(from, OrderStatus.CANCELED);
+        Order canceledBeforePayment = canceledWithoutApproval(from);
+        Order unexpectedPaid = paid(from, OrderStatus.PAID);
+        Reference applied = paidReference(canceled, from);
+        Reference rejected = new Reference(canceledBeforePayment.id(), id(), from, KRW);
+        Reference withoutApprovalTime = new Reference(canceled.id(), id(), from, KRW);
+        Reference mismatchedCurrency = new Reference(canceled.id(), id(), from, KRW);
+        Reference mismatchedTime = new Reference(canceled.id(), id(), from, KRW);
+        Reference differentOrder = new Reference(id(), id(), from, KRW);
+        Reference absent = new Reference(id(), id(), from, KRW);
+        long rejectedRow = id();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            payments.insert(OrderPayment.canceledAfterConfirmation(rejectedRow, canceledBeforePayment.id(), rejected.paymentId(), canceledBeforePayment.memberId(),
+                canceledBeforePayment.quote().totalAmount(), from, canceledBeforePayment.stockReservationId(), UUID.randomUUID(), id()));
+            payments.insert(OrderPayment.rejected(id(), canceled.id(), withoutApprovalTime.paymentId(), canceled.memberId(),
+                canceled.quote().totalAmount(), null, OrderPayment.Result.REJECTED_PAYMENT_NOT_DONE, UUID.randomUUID()));
+            payments.insert(OrderPayment.rejected(id(), canceled.id(), mismatchedCurrency.paymentId(), canceled.memberId(),
+                Money.of(100, CurrencyCode.USD), from, OrderPayment.Result.REJECTED_PAYMENT_MISMATCH, UUID.randomUUID()));
+            payments.insert(OrderPayment.rejected(id(), canceled.id(), mismatchedTime.paymentId(), canceled.memberId(),
+                canceled.quote().totalAmount(), from.minus(1, ChronoUnit.MICROS), OrderPayment.Result.REJECTED_ALREADY_PAID, UUID.randomUUID()));
+            payments.insert(OrderPayment.rejected(id(), canceled.id(), differentOrder.paymentId(), canceled.memberId(),
+                canceled.quote().totalAmount(), from, OrderPayment.Result.REJECTED_ALREADY_PAID, UUID.randomUUID()));
+        });
+        var query = observation(from, List.of(applied, rejected, withoutApprovalTime, mismatchedCurrency, mismatchedTime, differentOrder, absent));
+
+        var observed = processor.observe(query);
+
+        assertThat(observed.from()).isEqualTo(query.from());
+        assertThat(observed.to()).isEqualTo(query.to());
+        assertThat(observed.currency()).isEqualTo(KRW);
+        assertThat(observed.readStartedAt()).isAfterOrEqualTo(query.to());
+        assertThat(observed.paidOrders()).extracting(OrderRow::orderId).containsExactly(canceled.id(), unexpectedPaid.id());
+        assertThat(observed.expectedDecisions()).extracting(Decision::status).containsExactly(Status.APPLIED, Status.REJECTION_RECORDED,
+            Status.REFERENCE_MISMATCH, Status.REFERENCE_MISMATCH, Status.REFERENCE_MISMATCH, Status.REFERENCE_MISMATCH, Status.UNOBSERVED);
+        assertThat(observed.expectedDecisions().getFirst().recordedResult()).isEqualTo(OrderPayment.Result.PAID);
+        assertThat(observed.expectedDecisions().get(1)).isEqualTo(new Decision(rejected, Status.REJECTION_RECORDED, rejectedRow,
+            OrderPayment.Result.REJECTED_ORDER_CANCELED, true, null));
+        assertThat(observed.expectedDecisions().subList(2, 7)).allSatisfy(decision -> {
+            assertThat(decision.orderPaymentId()).isNull();
+            assertThat(decision.recordedResult()).isNull();
+        });
+
+        var usd = new Reference(canceled.id(), mismatchedCurrency.paymentId(), from, CurrencyCode.USD);
+        var usdObservation = processor.observe(new OrderContributionObservationQuery(query.from(), query.to(), CurrencyCode.USD, List.of(usd)));
+        assertThat(usdObservation.paidOrders()).isEmpty();
+        assertThat(usdObservation.expectedDecisions()).singleElement().satisfies(decision -> {
+            assertThat(decision.status()).isEqualTo(Status.REJECTION_RECORDED);
+            assertThat(decision.recordedResult()).isEqualTo(OrderPayment.Result.REJECTED_PAYMENT_MISMATCH);
+        });
+    }
+
+    @Test
+    void materializedObservationKeepsBothPagesAndDecisionsAcrossAConcurrentCommit() {
+        Instant from = window();
+        Order first = paid(from, OrderStatus.PAID);
+        Order second = paid(from.plusSeconds(1), OrderStatus.PAID);
+        Order canceled = canceledWithoutApproval(from);
+        Reference rejection = new Reference(canceled.id(), id(), from, KRW);
+        long rejectedRow = id();
+        var tx = new TransactionTemplate(transactionManager);
+        tx.executeWithoutResult(status -> payments.insert(OrderPayment.canceledAfterConfirmation(rejectedRow, canceled.id(), rejection.paymentId(),
+            canceled.memberId(), canceled.quote().totalAmount(), from, canceled.stockReservationId(), UUID.randomUUID(), id())));
+        var query = observation(from, List.of(paidReference(first, from), rejection));
+        var scope = new OrderContributionSourceQuery(query.from(), query.to(), KRW, 50, null, null);
+        var writer = new TransactionTemplate(transactionManager);
+        writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        Instant restorationTime = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+        doAnswer(invocation -> {
+            var approvals = invocation.callRealMethod();
+            // 승인 SELECT 이후 두 주문의 확정 취소와 선점 복원 표시가 하나의 커밋으로 바뀐다.
+            writer.executeWithoutResult(status -> {
+                for (var order : List.of(first, second)) {
+                    long refund = claim(order, Claim.Type.CANCELLATION, Claim.Status.REFUNDED, false);
+                    refundLine(refund, order.itemIds().getFirst(), 1);
+                }
+                assertThat(payments.markRestored(rejectedRow, restorationTime)).isTrue();
+            });
+            return approvals;
+        }).doCallRealMethod().when(queryAdapter).findApprovals(scope, 101);
+
+        // 외부 트랜잭션이 기본 격리여도 고정 관측이 그 격리를 상속하지 않는다.
+        var before = tx.execute(status -> processor.observe(query));
+        var after = processor.observe(query);
+
+        assertThat(before.paidOrders()).extracting(OrderRow::orderId).containsExactly(first.id(), second.id());
+        assertThat(after.paidOrders()).extracting(OrderRow::orderId).containsExactly(first.id(), second.id());
+        assertThat(before.paidOrders()).allSatisfy(row -> assertThat(row.refunds()).isEmpty());
+        assertThat(after.paidOrders()).allSatisfy(row -> assertThat(row.refunds()).hasSize(1));
+        assertThat(before.expectedDecisions().getLast()).isEqualTo(new Decision(rejection, Status.REJECTION_RECORDED, rejectedRow,
+            OrderPayment.Result.REJECTED_ORDER_CANCELED, true, null));
+        assertThat(after.expectedDecisions().getLast()).isEqualTo(new Decision(rejection, Status.REJECTION_RECORDED, rejectedRow,
+            OrderPayment.Result.REJECTED_ORDER_CANCELED, true, restorationTime));
+
+        // 고정 목록의 두 번째 행을 새 조회 이후에도 읽으면 원래 시점의 값이 유지된다.
+        assertThat(before.paidOrders().subList(1, 2)).singleElement().satisfies(row -> assertThat(row.refunds()).isEmpty());
+    }
+
+    @Test
+    void rejectsInvalidOrOversizedObservationWithoutReturningPartialData() {
+        Instant from = window();
+        Reference valid = new Reference(id(), id(), from, KRW);
+        var tooMany = IntStream.range(0, 101).mapToObj(i -> new Reference(id(), id(), from, KRW)).toList();
+        for (var query : List.of(observation(from, tooMany), observation(from, List.of(valid, valid)),
+            observation(from, List.of(new Reference(id(), id(), from.plus(1, ChronoUnit.DAYS), KRW))),
+            observation(from, List.of(new Reference(id(), id(), from, CurrencyCode.USD))))) {
+            assertObservationRejected(query);
+        }
+
+        var tx = new TransactionTemplate(transactionManager);
+        tx.executeWithoutResult(status -> IntStream.range(0, 100).forEach(i -> paid(from, OrderStatus.PAID)));
+        var query = observation(from, List.of());
+        assertThat(processor.observe(query).paidOrders()).hasSize(100);
+
+        paid(from, OrderStatus.PAID);
+        assertObservationRejected(query);
+    }
+
+    private void assertObservationRejected(OrderContributionObservationQuery query) {
+        assertThatThrownBy(() -> processor.observe(query)).isInstanceOfSatisfying(OrderException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.CONTRIBUTION_SOURCE_QUERY_INVALID));
+    }
+
+    private Reference paidReference(Order order, Instant approvedAt) {
+        long paymentId = payments.findPaidByOrderId(order.id()).orElseThrow().paymentId();
+        return new Reference(order.id(), paymentId, approvedAt, order.quote().totalAmount().currency());
+    }
+
+    private static OrderContributionObservationQuery observation(Instant from, List<Reference> expected) {
+        return new OrderContributionObservationQuery(from, from.plus(1, ChronoUnit.DAYS), KRW, expected);
+    }
+
     private OrderContributionSourceInfo read(Instant from) {
         return processor.read(new OrderContributionSourceQuery(from, from.plus(1, ChronoUnit.DAYS), null, 50, null, null));
     }
@@ -335,6 +479,16 @@ class OrderContributionSourcePostgresTest {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(exception);
         }
+    }
+
+    private Order canceledWithoutApproval(Instant at) {
+        var quote = domesticQuote(quoteLine(101, 1_000, 3));
+        var order = Order.place(id(), 7L, quote, OrderContributionSourcePostgresTest::id, address("KR"), id(), at.plusSeconds(600));
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            orders.insert(order, OrderStatusHistory.created(id(), order));
+            jdbc.update("update orders.orders set status = 'CANCELED' where id = ?", order.id());
+        });
+        return order;
     }
 
     private Order paid(Instant at, OrderStatus current) {

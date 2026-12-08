@@ -24,6 +24,7 @@ import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -55,6 +56,8 @@ class OrderContributionSourceInternalControllerTest {
     private MockMvcTester mvc;
     @MockitoBean
     private OrderContributionSourceQueryPort queryPort;
+    @MockitoBean
+    private Clock clock;
 
     @Test
     void returnsOnlyOriginalFactsWithStringIdsAndExplicitRestockEvidence() {
@@ -82,6 +85,7 @@ class OrderContributionSourceInternalControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.orders[0].refunds[0].lines[0].restockedQuantity").isNull();
         assertThat(result).bodyJson().extractingPath("$.dataBody.orders[0].refunds[1].lines[0].restockedQuantity").asNumber().isEqualTo(0);
         assertThat(result).bodyJson().extractingPath("$.dataBody.next.approvalId").isEqualTo("21");
+        verifyNoInteractions(clock);
     }
 
     @Test
