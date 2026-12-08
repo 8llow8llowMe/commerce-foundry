@@ -1,0 +1,289 @@
+package com.commercefoundry;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.commercefoundry.ai.client.AiToolCall;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
+import com.commercefoundry.domainlayer.conversation.application.command.ConversationOpenCommand;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Language;
+import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Query;
+import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Resource;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Missing;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Product;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.SaleStatus;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.ApprovedProduct;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
+import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(properties = {
+    "spring.jpa.hibernate.ddl-auto=validate", "support.ai.enabled=false", "ai.enabled=false",
+    "support.shipment-answer.enabled=false", "support.stream.relay.enabled=false"
+})
+@ActiveProfiles("test")
+@DirtiesContext
+@Testcontainers
+@EnabledWithDockerOrOnCi
+class ConversationCatalogFactTurnPostgresTest {
+
+    private static final AtomicLong NEXT_MEMBER = new AtomicLong(41L);
+    private static final long PRODUCT = 9007199254740993L;
+    private static final long ADMIN = 99L;
+    private static final Query PRODUCT_QUERY = new Query(PRODUCT, Language.EN, Resource.PRODUCT);
+    private static final String SOURCE_ID = "public-product:" + PRODUCT;
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String QUESTION = "What size is this?";
+    private static final AiToolCall CALL = new AiToolCall("synthetic-call", "read_public_product", "{\"productId\":\"" + PRODUCT + "\"}");
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/support-schema.sql");
+
+    private final long member = NEXT_MEMBER.getAndIncrement();
+
+    @Autowired private ConversationCatalogFactTurnFacade facts;
+    @Autowired private ConversationWebUseCase web;
+    @Autowired private ConversationAdminUseCase admin;
+    @Autowired private ConversationMessageProcessor messages;
+    @Autowired private MessageRepository storedMessages;
+    @Autowired private GuestSessionInternalUseCase guestSessions;
+    @Autowired private GuestSessionProcessor guests;
+    @Autowired private PlatformTransactionManager transactions;
+    @MockitoBean private PublicCatalogEvidencePort catalog;
+    @MockitoBean private ConversationEventPublishPort publisher;
+
+    @Test
+    void sameMemberTurnAndStableFactsReturnEvidenceWithoutWritingAndReplayDoesNotReadAgain() {
+        long id = open(member, null);
+        String key = UUID.randomUUID().toString();
+        var write = append(id, member, null, key, QUESTION);
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return product("Synthetic name");
+        });
+
+        var read = facts.read(member, null, write, approve(write), CALL).orElseThrow();
+        assertThat(read.callId()).isEqualTo(CALL.id());
+        assertThat(read.error()).isFalse();
+        assertThat(JSON.readTree(read.content()).path("sourceId").stringValue()).isEqualTo(SOURCE_ID);
+
+        var replay = append(id, member, null, key, QUESTION);
+        assertThat(replay.inserted()).isFalse();
+        assertThat(facts.read(member, null, replay, approve(replay), CALL)).isEmpty();
+        assertThat(storedMessages.findAll()).filteredOn(m -> m.getConversationId() == id)
+            .extracting(m -> m.getId()).containsExactly(write.message().id());
+        verifyNoInteractions(publisher);
+        verify(catalog, times(2)).read(PRODUCT_QUERY);
+    }
+
+    @Test
+    void wrongOwnerWrongApprovalUnregisteredToolAndFalseProductNeverReachCatalog() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var approved = approve(write);
+        assertThat(facts.read(member + 1, null, write, approved, CALL)).isEmpty();
+        assertThat(facts.read(member, null, write, null, CALL)).isEmpty();
+        assertThat(facts.read(member, null, write, new ApprovedProduct(id + 1, write.message().id(), PRODUCT), CALL)).isEmpty();
+        assertThat(facts.read(member, null, write, new ApprovedProduct(id, write.message().id() + 1, PRODUCT), CALL)).isEmpty();
+        assertThat(facts.read(member, null, write, approved, new AiToolCall("fake", "read_order", CALL.argumentsJson()))).isEmpty();
+        assertThat(facts.read(member, null, write, approved, new AiToolCall("fake", CALL.name(), "{\"productId\":\"3\"}"))).isEmpty();
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void sourceMessageIdAndSequenceMustReferToTheSamePersistedTurn() {
+        long id = open(member, null);
+        String key = UUID.randomUUID().toString();
+        var old = append(id, member, null, key, QUESTION);
+        var active = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var source = active.message();
+        var forged = new MessageAppendInfo(new MessageInfo(old.message().id(), id, source.seq(),
+            source.authorType(), source.status(), source.content()), true, active.conversationVersion());
+
+        assertThat(facts.read(member, null, old, approve(old), CALL)).isEmpty();
+        assertThat(facts.read(member, null, forged, approve(forged), CALL)).isEmpty();
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void humanReviewClassificationBlocksReadBeforeAnyExternalCall() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), "Please refund my order.");
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void returnedAiActiveStateDoesNotReviveAnEarlierTurnVersion() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        web.requestHandoff(id, member, null);
+        assertThat(web.cancelHandoff(id, member, null).status()).isEqualTo("AI_ACTIVE");
+        clearInvocations(publisher);
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @Test
+    void openCallerTransactionIsRejectedBeforeReadingThePublicSource() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(tx -> facts.read(member, null, write, approve(write), CALL)))
+            .isInstanceOf(IllegalTransactionStateException.class);
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Missing.class)
+    void missingOrUnavailableEvidenceNeverProducesAnAcceptedResult(Missing missing) {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(missing);
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verify(catalog).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void sourceWithWrongProductIsRejectedBeforeRevalidation() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(new Product("public-product:22", "Wrong product", SaleStatus.ON_SALE, List.of(), List.of()));
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verify(catalog).read(PRODUCT_QUERY);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void changedFactsOrLostPublicVisibilityOnSecondReadSuppressesTheFirstResult(boolean remainsPublic) {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        PublicCatalogEvidence changed = remainsPublic ? product("new name") : Missing.NOT_PUBLIC_OR_MISSING;
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(product("old name"), changed);
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verify(catalog, times(2)).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void agentAcceptanceDuringEitherReadDiscardsEvidence(int pausedRead) throws Exception {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var reads = new AtomicInteger();
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            if (reads.incrementAndGet() == pausedRead) {
+                entered.countDown();
+                assertThat(release.await(10, SECONDS)).isTrue();
+            }
+            return product("stable evidence");
+        });
+
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            var result = worker.submit(() -> facts.read(member, null, write, approve(write), CALL));
+            try {
+                assertThat(entered.await(10, SECONDS)).isTrue();
+                web.requestHandoff(id, member, null);
+                assertThat(admin.assign(id, ADMIN).conversation().status().code()).isEqualTo("HUMAN_ACTIVE");
+                clearInvocations(publisher);
+            } finally {
+                release.countDown();
+            }
+            assertThat(result.get(10, SECONDS)).isEmpty();
+        }
+        verify(catalog, times(pausedRead)).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+        assertThat(storedMessages.findAll()).filteredOn(m -> m.getConversationId() == id)
+            .extracting(m -> m.getId()).containsExactly(write.message().id());
+    }
+
+    @Test
+    void nextCustomerMessageDuringRevalidationSuppressesEvidence() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
+        when(catalog.read(PRODUCT_QUERY)).thenReturn(product("stable")).thenAnswer(ignored -> {
+            append(id, member, null, UUID.randomUUID().toString(), "Another question");
+            return product("stable");
+        });
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verify(catalog, times(2)).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void guestTokenIsRecheckedAndMemberIdDoesNotFallBackToGuest() {
+        var guest = guestSessions.issue();
+        long id = open(null, guest.token());
+        var write = append(id, null, guest.token(), UUID.randomUUID().toString(), QUESTION);
+        assertThat(facts.read(member, guest.token(), write, approve(write), CALL)).isEmpty();
+        verifyNoInteractions(catalog);
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            guestSessions.revoke(guest.id());
+            return product("stable");
+        });
+        assertThat(facts.read(null, guest.token(), write, approve(write), CALL)).isEmpty();
+        verify(catalog).read(PRODUCT_QUERY);
+    }
+
+    private long open(Long memberId, String token) {
+        return Long.parseLong(web.open(memberId, token, new ConversationOpenCommand(ConversationLocale.EN)).id());
+    }
+
+    private MessageAppendInfo append(long id, Long memberId, String token, String key, String content) {
+        return new TransactionTemplate(transactions).execute(tx -> memberId != null
+            ? messages.appendTrackedForMember(id, memberId, key, content)
+            : messages.appendTrackedForGuest(id, guests.resolveForUpdate(token), key, content));
+    }
+
+    private static ApprovedProduct approve(MessageAppendInfo write) {
+        return new ApprovedProduct(write.message().conversationId(), write.message().id(), PRODUCT);
+    }
+
+    private static Product product(String name) {
+        return new Product(SOURCE_ID, name, SaleStatus.ON_SALE, List.of(), List.of());
+    }
+}
