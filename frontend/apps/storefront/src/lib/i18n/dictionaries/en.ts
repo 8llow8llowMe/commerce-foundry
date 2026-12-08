@@ -10,6 +10,10 @@ export const en: Dictionary = {
     deliveryInquiry:
       'If automated delivery lookup is available, enter “Track order” followed by your 13–19 digit order number.',
     viewOrders: 'View order history',
+    exchangeGuide: 'View exchange and return guide',
+    exchangeGuideLoading: 'Loading the exchange and return guide.',
+    exchangeGuideReady: 'The exchange and return guide is ready.',
+    viewOrdersNewTab: 'opens in a new tab',
     size: { label: 'Sizing', draft: 'I have a question about product sizing.' },
     exchange: { label: 'Exchanges and refunds', draft: 'How do I request an exchange or refund?' },
     order: { label: 'Orders', draft: 'I have a question about my order.' },

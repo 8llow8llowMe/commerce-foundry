@@ -33,6 +33,7 @@ import {
 } from '@/lib/support-realtime';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { SUPPORT_OPEN_EVENT } from './SupportEntry';
+import { SupportExchangeGuide } from './SupportExchangeGuide';
 import { SupportMessages, SupportStatus } from './SupportMessages';
 
 type Thread = {
@@ -105,6 +106,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const [connection, setConnection] = useState<'connecting' | 'live' | 'fallback'>('connecting');
   const [draft, setDraft] = useState('');
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
+  const [showExchangeGuide, setShowExchangeGuide] = useState(false);
   const [receipt, setReceipt] = useState(false);
   const [latestReply, setLatestReply] = useState<Pick<SupportMessage, 'seq' | 'authorType'> | null>(
     null,
@@ -128,6 +130,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       setLatestReply(null);
       setReceipt(false);
       setShowDeliveryGuide(false);
+      setShowExchangeGuide(false);
     }
   }
 
@@ -191,6 +194,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       preserveDialogFocus(threadActions.current);
       abortOperation();
       setLatestReply(null);
+      setShowExchangeGuide(false);
     }
     if (next !== 'failed') preserveDialogFocus(resumeRetry.current);
     setResume(next);
@@ -520,6 +524,24 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                         {labels[topic].label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className={actionClass}
+                      aria-expanded={showExchangeGuide}
+                      aria-controls={`${dialogId}-exchange`}
+                      onClick={() => setShowExchangeGuide((open) => !open)}
+                    >
+                      {labels.exchangeGuide}
+                    </button>
+                    <Link
+                      href="/mypage/orders"
+                      prefetch={false}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center ${actionClass}`}
+                    >
+                      {labels.viewOrders} ({labels.viewOrdersNewTab})
+                    </Link>
                   </div>
                   <div id={`${dialogId}-delivery`} hidden={!showDeliveryGuide} className="text-sm">
                     {showDeliveryGuide && (
@@ -528,16 +550,11 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                         {showDeliveryInquiry && (
                           <p id={`${dialogId}-delivery-inquiry`}>{labels.deliveryInquiry}</p>
                         )}
-                        <Link
-                          href="/mypage/orders"
-                          prefetch={false}
-                          onNavigate={() => dialog.current?.close()}
-                          className={`inline-flex items-center ${actionClass}`}
-                        >
-                          {labels.viewOrders}
-                        </Link>
                       </>
                     )}
+                  </div>
+                  <div id={`${dialogId}-exchange`} hidden={!showExchangeGuide} className="text-sm">
+                    {showExchangeGuide && <SupportExchangeGuide key={locale} locale={locale} />}
                   </div>
                   <form onSubmit={send} className="mt-2 flex items-end gap-2">
                     <label className="min-w-0 flex-1 text-sm">
