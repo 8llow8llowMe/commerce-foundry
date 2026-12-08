@@ -207,22 +207,33 @@ NORMAL의 첫 정상 관측도 워터마크를 저장한다. 양수이고 `obser
 
 로컬 테스트는 정확한 억제 경계, 중복·억제 워터마크, 0명, 비정상·다중 페이지·상한 수신자, 메타데이터 전용 리스너, ACK/NACK, EmbeddedKafka → H2 → 실제 알림 스트림, 실패 재전달과 sentinel 원문 로그 미노출을 확인한다. PostgreSQL 17 테스트는 실제 JPQL NOWAIT, 동시 첫 INSERT·여러 파티션, 수신자 중간 실패 롤백·재시도를 확인한다. Testcontainers Kafka+PostgreSQL은 커밋 후 SSE 스트림 전달을 확인한다. Docker 테스트는 EnabledWithDockerOrOnCi로 로컬 Docker 부재 시 건너뛰고 CI는 Docker를 요구한다. DDL은 OperationsSchemaSnapshotTest로 대조하며 마지막에 operations cleanTest/check를 실행한다.
 
-### 주문 outbox 상태·원천 조회 호환 (#477)
+### 주문 outbox 지연·해소 관측 (#477)
 
-[#1344](https://github.com/8llow8llowMe/commerce-foundry/pull/1344)의 order-service 읽기 원천과
-[#1352](https://github.com/8llow8llowMe/commerce-foundry/pull/1352)의 저장 사전검증을 이어, operations는 기존 상태 테이블에 `ORDER`를 별도 키로 허용한다.
-`PAYMENT`, `RESTORE_AGING`, `RESTORE_HELD`, `REFUND_RECORDING`과 기존 행은 유지한다. 결제의 인자 없는 포트는 계속 `PAYMENT`만 잠그고 갱신한다.
-신규 원천을 읽는 코드와 저장 코드는 각자의 경계로 두며, `ORDER` 행을 잠가도 `PAYMENT` 행은 다른 트랜잭션에서 잠글 수 있다.
-첫 ORDER INSERT가 겹치면 PK 충돌이 전체 트랜잭션을 롤백한다. 다음 시도는 다시 관측한 뒤 별도 트랜잭션을 열어야 한다.
+[#1344](https://github.com/8llow8llowMe/commerce-foundry/pull/1344)의 order-service 읽기 원천, [#1352](https://github.com/8llow8llowMe/commerce-foundry/pull/1352)의
+PostgreSQL 사전검증과 [#1362](https://github.com/8llow8llowMe/commerce-foundry/pull/1362)의 독립 `ORDER` 저장·조회 계약을 사용한다.
+`ORDER_OUTBOX_ALERT_ENABLED`는 명시적 원천 읽기, `ORDER_OUTBOX_ALERT_COLLECTION_ENABLED`는 주기 수집 게이트다. 둘 다 기본 false이며,
+둘 다 true일 때 전용 단일 스레드 스케줄러·푸시 실행기가 등록된다. ShedLock은 `operations-order-outbox-alert` 한 이름을 쓰고,
+발행 대기 상태는 `operations.outbox_alert_state`의 `ORDER` 행만 NOWAIT로 잠근다. 결제와 서킷·상태·스케줄러·알림 출처를 공유하지 않는다. 리스 만료로 수집이 겹치면 DB의 행 잠금과 워터마크가 알림 중복을 막는다.
 
-`ORDER_OUTBOX_ALERT_ENABLED`는 기본 false다. true에서만 주문 원천 조회 포트가 등록되고, 호출하면 `aud=order-service` 서비스 토큰으로
-`GET /internal/v1/outbox-observations/ready`를 조회한다. 결제 및 일반 주문 조회와 다른 `order-outbox-observation` 서킷과 기존 connect 2초/read 3초를 사용한다.
-주문 조회는 HTTP 200과 정확히 세 필드인 본문을 요구한다. 결제 원천과 같은 성공 봉투·정수 long·마이크로초·시각 관계를 검증하고 실패는 `NOTIFICATION_056`으로 돌려준다.
-조회에는 상태 저장이나 알림 발송이 없다. 주기 수집, 임계값·신선도, 수신자 저장과 SSE는 후속이다.
+수집은 auth의 활성 대표 관리자(ADMIN·OWNER) 집합에서 주문 조회 권한 `ORDER_READ`를 가진 수신자 전체(페이지 100명, 최대 1,000명)를 먼저 조회한다.
+0명·상한 초과·실패일 때 빈 알림이나 더 넓은 수신자로 대체하지 않는다. auth와 order HTTP는 DB 트랜잭션 밖에서 읽고 요청 안에서 재시도하지 않는다.
+주문 수신자는 `order-outbox-recipients` 서킷, 원천은 audience가 `order-service`인 서명 토큰과 `order-outbox-observation` 서킷을 사용한다. 실패한 수집은 이전 상태를 유지하며 다음 주기에 다시 읽는다.
 
-격리 PostgreSQL 17에서 구버전 CHECK 거부와 롤백, 배포 DDL 전후의 기존 결제 처리, 독립 행 잠금, 첫 INSERT 충돌, 실패 뒤 재시도를 검증한다.
-루프백 합성 응답을 사용한 Feign 시험은 두 서비스의 서명 토큰 audience, 주문 응답이 지연되는 동안 결제 조회 완료, 주문 실패·서킷이 결제에 미치는 영향을 확인한다.
-운영 적용과 앱 롤백은 [배포 가이드](deploy-guide.md#주문-outbox-상태-스키마-호환-477)를 따른다.
+판정은 결제 A3b와 같은 `OutboxAlertState` 규칙을 사용한다. HTTP 전후와 잠금 뒤 로컬 Clock이 역행하거나, 원천 요청 시작부터 판정까지
+단조 시계의 경과가 설정 한도를 넘으면 아무것도 저장하지 않는다. 원천 표본이 현재보다 미래이거나 너무 오래됐거나 기존 워터마크 이하이면 거부한다.
+정체는 `observedAt - oldestReadyAvailableAt >= threshold`, 재알림은 마지막 실제 알림에서 억제 시간 이상일 때다.
+열린 사건은 신선한 `0/null`에서 한 번 해소한다. 이 값은 발행 가능한 미발행 행이 없다는 뜻이다. downstream 반영·업무 완료는 별도 확인이 필요하다.
+
+신호는 `ANOMALY`이고, 정체 심각도는 명시한 `WARNING` 또는 `CRITICAL`, 해소는 기존 INFO 계약을 사용한다.
+고정 한국어 문구에는 링크·건수·원본 식별자를 싣지 않는다. `ORDER_OUTBOX_ALERT`와 수신자별 Snowflake ID를 사용한다.
+`ORDER` 상태와 전체 수신자 알림을 15초 상한 트랜잭션에서 함께 저장한다. 잠금 경합·첫 INSERT 충돌·알림 저장 또는 커밋 실패면 전체 롤백한다.
+커밋 성공으로 저장 경계가 반환된 배치만 주문 전용 최대 16개 대기열에 전달한다. SSE는 현재 인스턴스에서 최선 전달하며 실패해도 저장 목록은 남는다.
+
+주문 운영 임계·억제·최대 신선도·초기/반복 간격·락 기간·정체 심각도에는 기본값이 없다. 두 게이트를 켠 환경에서 모두 지정해야 한다.
+[배포 가이드](deploy-guide.md#주문-outbox-상태-스키마-호환-477)에 설정 이름과 선행 조건을 기록했다.
+
+합성 PostgreSQL 17과 루프백 auth/order HTTP에서 서명 토큰·수신자 권한·정확한 경계·동일/역순·오래된 관측·HTTP 실패 뒤 재수집,
+실제 커밋 실패의 전체 롤백·새 트랜잭션 재시도·커밋 후 SSE와 PAYMENT 불변성을 검증한다.
 
 ## 결제 반영 재고 복원 이상 알림 (#808)
 

@@ -120,6 +120,8 @@ resilience4j:
       # 주문 outbox 조회 장애가 결제·다른 주문 조회에 전파되지 않게 한다 (#477).
       order-outbox-observation:
         base-config: default
+      order-outbox-recipients:
+        base-config: default
 
 eureka:
   client:
@@ -281,9 +283,17 @@ operations:
       initial-delay: 1m
       fixed-delay: 1m
       lock-at-most: 2m
-    # 주문 outbox의 명시적 원천 조회만 허용한다. 수집 스케줄러는 후속이다 (#477).
+    # 주문 outbox 읽기와 주기 수집은 별도 게이트다. 수집에는 주문 정책값을 명시한다 (#477).
     order-outbox-alert:
       enabled: ${ORDER_OUTBOX_ALERT_ENABLED:false}
+      collection-enabled: ${ORDER_OUTBOX_ALERT_COLLECTION_ENABLED:false}
+      threshold: ${ORDER_OUTBOX_ALERT_THRESHOLD:}
+      suppression: ${ORDER_OUTBOX_ALERT_SUPPRESSION:}
+      max-observation-age: ${ORDER_OUTBOX_ALERT_MAX_OBSERVATION_AGE:}
+      initial-delay: ${ORDER_OUTBOX_ALERT_INITIAL_DELAY:}
+      fixed-delay: ${ORDER_OUTBOX_ALERT_FIXED_DELAY:}
+      lock-at-most: ${ORDER_OUTBOX_ALERT_LOCK_AT_MOST:}
+      stalled-severity: ${ORDER_OUTBOX_ALERT_STALLED_SEVERITY:}
     payment-outbox-alert:
       enabled: ${PAYMENT_OUTBOX_ALERT_ENABLED:false}
       threshold: 5m
