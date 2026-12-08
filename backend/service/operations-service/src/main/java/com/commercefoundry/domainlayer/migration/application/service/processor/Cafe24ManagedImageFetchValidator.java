@@ -1,5 +1,7 @@
 package com.commercefoundry.domainlayer.migration.application.service.processor;
 
+import static com.commercefoundry.domainlayer.migration.application.port.out.Cafe24ManagedImageStoragePort.MAX_IMAGE_BYTES;
+
 import com.commercefoundry.storage.image.ImageFormat;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +19,7 @@ import java.util.stream.Collectors;
 /** #678의 이미지 취득 검증 경계. 호스트와 원본 URL의 승인 목록은 신뢰된 호출자가 제공한다. */
 final class Cafe24ManagedImageFetchValidator {
 
-    static final int MAX_BODY_BYTES = 10 * 1024 * 1024;
+    static final int MAX_BODY_BYTES = MAX_IMAGE_BYTES;
 
     private static final String DNS_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     private static final Pattern DNS_HOST = Pattern.compile(DNS_LABEL + "(?:\\." + DNS_LABEL + ")+");

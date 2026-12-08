@@ -3,6 +3,11 @@ dependencies {
     implementation project(':core:shared-commerce')
     implementation project(':core:persistence-core')
     implementation project(':core:storage-core')
+    // #678 D5 전용 조건부 쓰기와 버전 고정 읽기. 공용 스토리지 클라이언트나 빈은 변경하지 않는다.
+    implementation("software.amazon.awssdk:s3:${rootProject.ext.awsSdkVersion}") {
+        exclude group: 'software.amazon.awssdk', module: 'apache5-client'
+        exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
+    }
     implementation project(':core:security-core')
     // 작업 실행 신호 — outbox · 릴레이 · 컨슈머 재시도 · DLT (#307, architecture-guide.md §10)
     implementation project(':core:messaging-core')
@@ -39,6 +44,7 @@ dependencies {
     runtimeOnly 'org.postgresql:postgresql'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+    testImplementation "software.amazon.awssdk:url-connection-client:${rootProject.ext.awsSdkVersion}"
     testImplementation "org.wiremock:wiremock-standalone:${rootProject.ext.wiremockVersion}"
     // 테스트 키 · 토큰 · 인가 스모크(ResourceServerSmokeTestSupport). 테스트 클래스패스에만 들어간다
     testImplementation testFixtures(project(':core:security-core'))
