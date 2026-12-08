@@ -36,6 +36,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.SalesReportRepositoryAdapter;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.entity.SalesReportEntity;
@@ -92,7 +93,7 @@ import tools.jackson.databind.json.JsonMapper;
     "eureka.client.enabled=false"
 })
 @Import({OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class, JobRegistrationProcessor.class,
-    SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesQuestionFacade.class, AssistantSalesSnapshotProcessor.class,
+    SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesQuestionFacade.class, AssistantSalesQuestionSourceFacade.class, AssistantSalesSnapshotProcessor.class,
     AssistantSalesQuestionAdminPresenter.class, AssistantSalesQuestionStoragePostgresTest.Fixtures.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @RecordApplicationEvents

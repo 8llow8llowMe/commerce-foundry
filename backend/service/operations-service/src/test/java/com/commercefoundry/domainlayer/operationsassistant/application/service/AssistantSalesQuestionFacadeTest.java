@@ -85,7 +85,8 @@ class AssistantSalesQuestionFacadeTest {
     private final JobRegistrationProcessor registration = mock(JobRegistrationProcessor.class);
     private final SalesReportStoreProcessor reports = mock(SalesReportStoreProcessor.class);
     private final AssistantSalesQuestionFacade facade = new AssistantSalesQuestionFacade(
-        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration, reports, new AssistantSalesSnapshotProcessor(mapper),
+        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration,
+        new AssistantSalesQuestionSourceFacade(clock, mapper, jobs, reports, new AssistantSalesSnapshotProcessor(mapper)),
         new AssistantSalesQuestionAdminPresenter());
 
     @BeforeEach
