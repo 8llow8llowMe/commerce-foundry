@@ -13,6 +13,9 @@ import org.springframework.http.HttpStatus;
 @RequiredArgsConstructor
 public enum NotificationErrorCode {
 
+    /** 주문 outbox 원천을 읽을 수 없다. */
+    ORDER_OUTBOX_OBSERVATION_UNAVAILABLE("NOTIFICATION_056", "주문 이벤트 발행 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
+
     /** 환불 기록 연속 실패 관측(#727, order internal) 실패 — 관측 불가이지 정상 · 해소가 아니다. */
     REFUND_RECORDING_OBSERVATION_UNAVAILABLE("NOTIFICATION_055", "환불 반영 지연 상태를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
 

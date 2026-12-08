@@ -742,6 +742,17 @@ compose는 기본 false를 유지한다. 끄면 기존 로그인은 유지되지
 
 auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포하고 기존 internal 서비스 토큰으로 operations의 호출 권한을 확인한다. Hibernate 생성 operations DDL 스냅숏의 `operations.outbox_alert_state` 신규 테이블과 제약을 사람이 먼저 적용한다(`ddl-auto=none`). 실제 operations 배포 프로세스에 `PAYMENT_OUTBOX_ALERT_ENABLED=true`를 주입한다. 저장소에 operations compose 서비스 정의는 없으며 새 Vault 비밀도 없다. messaging 플래그와 독립적으로 켤 수 있다. 초기 1분/간격 1분·임계 5분·반복 억제 1시간·신선도 30초·락 2분과 실패/해소 의미는 [anomaly-notifications.md](anomaly-notifications.md)를 따른다.
 
+### 주문 outbox 상태 스키마 호환 (#477)
+
+1. `ORDER_OUTBOX_ALERT_ENABLED=false`를 유지한다. 새 operations 배포 전에 기존 PostgreSQL 17의
+   `operations.outbox_alert_state`에 [ORDER 허용 DDL](../service/operations-service/src/test/resources/ddl/operations-order-outbox-alert-source.sql)을
+   권한 있는 운영자가 `psql -v ON_ERROR_STOP=1 -f`로 적용한다. 운영 `ddl-auto=none`을 유지한다. dev/local의 기존 테이블도 같은 문안으로 바꾼다.
+2. DDL은 이름 있는 CHECK를 기존 네 키와 `ORDER` 허용으로 원자적으로 교체한다. 테이블에는 행을 추가하거나 갱신하지 않는다.
+   `ACCESS EXCLUSIVE` 잠금 대기 한도는 2초, 문장 한도는 30초다. 실패하면 트랜잭션을 롤백하고 원인을 확인한 뒤 같은 파일로 다시 시도할 수 있다.
+3. 기존 operations는 저장 키를 문자열로 매핑하고 기존 키만 조회한다. 확장한 CHECK에서 구버전 PAYMENT 처리와 새 앱이 공존할 수 있다.
+   앱을 롤백할 때는 확장 CHECK와 상태 행을 유지한다. `ORDER` 행이 있으면 이전 CHECK로 좁히는 작업은 검증에 실패하므로 자동 역이관이나 행 삭제를 하지 않는다.
+4. 이번 배포 단계의 기능은 명시적 주문 원천 읽기 포트까지다. 실제 운영에서 플래그 전환, 주문 알림 정책 및 주기 수집·SSE 연결은 후속 승인에서 다룬다.
+
 ### 결제 반영 재고 복원 이상 알림 활성화 (#808)
 
 1. order 관측 API(`GET /internal/v1/payment-restorations/observation`, PR #814)가 배포돼 있고 operations 서비스 토큰으로 200 인지 확인한다.

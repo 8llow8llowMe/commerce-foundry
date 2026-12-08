@@ -207,18 +207,22 @@ NORMAL의 첫 정상 관측도 워터마크를 저장한다. 양수이고 `obser
 
 로컬 테스트는 정확한 억제 경계, 중복·억제 워터마크, 0명, 비정상·다중 페이지·상한 수신자, 메타데이터 전용 리스너, ACK/NACK, EmbeddedKafka → H2 → 실제 알림 스트림, 실패 재전달과 sentinel 원문 로그 미노출을 확인한다. PostgreSQL 17 테스트는 실제 JPQL NOWAIT, 동시 첫 INSERT·여러 파티션, 수신자 중간 실패 롤백·재시도를 확인한다. Testcontainers Kafka+PostgreSQL은 커밋 후 SSE 스트림 전달을 확인한다. Docker 테스트는 EnabledWithDockerOrOnCi로 로컬 Docker 부재 시 건너뛰고 CI는 Docker를 요구한다. DDL은 OperationsSchemaSnapshotTest로 대조하며 마지막에 operations cleanTest/check를 실행한다.
 
-### 주문 outbox 원천 저장 사전검증 (#477)
+### 주문 outbox 상태·원천 조회 호환 (#477)
 
-[#1344](https://github.com/8llow8llowMe/commerce-foundry/pull/1344)의 주문 원천은 읽기 API까지 제공한다. 현재 operations 상태 어댑터와 PostgreSQL `ck_outbox_alert_state_source`는
-`PAYMENT`, `RESTORE_AGING`, `RESTORE_HELD`, `REFUND_RECORDING`만 허용한다. 주문과 결제가 같은 행을 쓰면 두 원천의 워터마크·억제·해소가 섞인다.
-저장된 알림은 신호가 없을 때의 관측 워터마크를 담지 않으므로 영속 상태를 대신할 수 없다.
+[#1344](https://github.com/8llow8llowMe/commerce-foundry/pull/1344)의 order-service 읽기 원천과
+[#1352](https://github.com/8llow8llowMe/commerce-foundry/pull/1352)의 저장 사전검증을 이어, operations는 기존 상태 테이블에 `ORDER`를 별도 키로 허용한다.
+`PAYMENT`, `RESTORE_AGING`, `RESTORE_HELD`, `REFUND_RECORDING`과 기존 행은 유지한다. 결제의 인자 없는 포트는 계속 `PAYMENT`만 잠그고 갱신한다.
+신규 원천을 읽는 코드와 저장 코드는 각자의 경계로 두며, `ORDER` 행을 잠가도 `PAYMENT` 행은 다른 트랜잭션에서 잠글 수 있다.
+첫 ORDER INSERT가 겹치면 PK 충돌이 전체 트랜잭션을 롤백한다. 다음 시도는 다시 관측한 뒤 별도 트랜잭션을 열어야 한다.
 
-`OrderOutboxAlertStoragePreflightPostgresTest`는 합성 PostgreSQL 17에 기존 DDL을 올려 후보 주문 키의 CHECK 거부와 같은 트랜잭션에서 쓴 알림의 롤백을 검증한다.
-같은 격리 컨테이너에만 후보 `ORDER`를 허용해 별도 워터마크와 `ORDER_OUTBOX_ALERT` 알림 출처를 시험한다. 결제와 동일한 원천 시각과 알림 출처 ID를 쓸 수 있는지,
-지연·중복 관측이 해소를 만들지 않는지, 수신자 저장 실패 뒤 재시도 시 커밋된 알림만 보이는지 확인한다. 주문 쪽에는 시험 전용 흐름을 사용하며
-결제 쪽은 실제 A3b 상태 처리기로 기존 동작을 검증한다.
+`ORDER_OUTBOX_ALERT_ENABLED`는 기본 false다. true에서만 주문 원천 조회 포트가 등록되고, 호출하면 `aud=order-service` 서비스 토큰으로
+`GET /internal/v1/outbox-observations/ready`를 조회한다. 결제 및 일반 주문 조회와 다른 `order-outbox-observation` 서킷과 기존 connect 2초/read 3초를 사용한다.
+주문 조회는 HTTP 200과 정확히 세 필드인 본문을 요구한다. 결제 원천과 같은 성공 봉투·정수 long·마이크로초·시각 관계를 검증하고 실패는 `NOTIFICATION_056`으로 돌려준다.
+조회에는 상태 저장이나 알림 발송이 없다. 주기 수집, 임계값·신선도, 수신자 저장과 SSE는 후속이다.
 
-주문 키의 영속 저장 방식과 알림 신호·임계값·연결 정책을 확정한 뒤 실제 Feign 수집기와 기본 OFF 스케줄러를 연결한다. 이번 시험은 운영 DDL, 설정, 스케줄러, 주문 알림 전달을 변경하지 않는다.
+격리 PostgreSQL 17에서 구버전 CHECK 거부와 롤백, 배포 DDL 전후의 기존 결제 처리, 독립 행 잠금, 첫 INSERT 충돌, 실패 뒤 재시도를 검증한다.
+루프백 합성 응답을 사용한 Feign 시험은 두 서비스의 서명 토큰 audience, 주문 응답이 지연되는 동안 결제 조회 완료, 주문 실패·서킷이 결제에 미치는 영향을 확인한다.
+운영 적용과 앱 롤백은 [배포 가이드](deploy-guide.md#주문-outbox-상태-스키마-호환-477)를 따른다.
 
 ## 결제 반영 재고 복원 이상 알림 (#808)
 
