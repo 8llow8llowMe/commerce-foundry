@@ -1,7 +1,16 @@
 'use client';
 
 import { createIdempotencyKey, type ApiError } from '@cf/api-client';
-import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  useTransition,
+  type FormEvent,
+} from 'react';
 import { useSignedIn } from '@/components/auth/SessionProvider';
 import { Link } from '@/components/i18n/Link';
 import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
@@ -43,25 +52,33 @@ const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disa
 
 export function SupportWidget({ realtime = false }: { realtime?: boolean }) {
   const signedIn = useSignedIn();
+  const { refresh } = useRouter();
+  const [refreshing, startRefresh] = useTransition();
   const [session, setSession] = useState({ version: 0, changing: false });
   useEffect(() => {
     let release: ReturnType<typeof setTimeout> | undefined;
+    function refreshSession() {
+      // 이전 탭의 쿠키 스냅샷을 다시 읽을 때까지 상담을 다시 열지 않는다.
+      startRefresh(() => refresh());
+      setSession(({ version }) => ({ version: version + 1, changing: false }));
+    }
+
     const stop = watchSessionChanges((change) => {
       clearTimeout(release);
-      setSession(({ version }) => ({ version: version + 1, changing: change === 'changing' }));
-      if (change === 'changing') {
-        // 전환 탭이 닫혀 완료 알림이 사라져도, 다음 열기는 소유 확인부터 시작한다.
-        release = setTimeout(() => {
-          setSession(({ version }) => ({ version, changing: false }));
-        }, 30_000);
+      if (change === 'changed') {
+        refreshSession();
+      } else {
+        setSession(({ version }) => ({ version: version + 1, changing: true }));
+        // 전환 탭이 닫혀 완료 알림이 사라져도 서버의 현재 세션을 확인한다.
+        release = setTimeout(refreshSession, 30_000);
       }
     });
     return () => {
       clearTimeout(release);
       stop();
     };
-  }, []);
-  return signedIn && !session.changing ? (
+  }, [refresh, startRefresh]);
+  return signedIn && !session.changing && !refreshing ? (
     <MemberSupportWidget key={session.version} realtime={realtime} />
   ) : null;
 }
