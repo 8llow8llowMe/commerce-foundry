@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 export const VISIT_API = '/api/v1/admin/analytics';
-export const BREAKDOWNS = ['summary', 'referrers', 'utm'];
+export const BREAKDOWNS = ['summary', 'referrers', 'utm', 'countries'];
 
 function pageRow(code, views, visits, averageDwellSeconds) {
   return {
@@ -15,7 +15,7 @@ function pageRow(code, views, visits, averageDwellSeconds) {
   };
 }
 
-function report(pageViews, visits, averageDwellSeconds, campaign) {
+function report(pageViews, visits, averageDwellSeconds, campaign, countries) {
   return {
     summary: {
       pageViews,
@@ -25,6 +25,7 @@ function report(pageViews, visits, averageDwellSeconds, campaign) {
     },
     referrers: visits ? [{ host: 'search.example.kr', visits }] : [],
     utm: campaign ? [campaign] : [],
+    countries,
   };
 }
 
@@ -44,25 +45,35 @@ const reports = {
     ],
     utm: [{ source: 'newsletter', medium: null, campaign: 'winter-sale', visits: 12 }],
   },
-  held: report(812, 27, 52, {
-    source: 'paid',
-    medium: 'social',
-    campaign: 'summer-sale',
-    visits: 19,
-  }),
-  latest: report(345, 34, 24, {
-    source: 'newsletter',
-    medium: 'email',
-    campaign: 'winter-sale',
-    visits: 29,
-  }),
-  retry: report(567, 56, 16, {
-    source: 'newsletter',
-    medium: 'email',
-    campaign: 'winter-sale',
-    visits: 39,
-  }),
-  empty: report(0, 0, null, null),
+  held: report(
+    812,
+    27,
+    52,
+    { source: 'paid', medium: 'social', campaign: 'summer-sale', visits: 19 },
+    { totalVisits: 23, rows: [{ countryCode: 'JP', visits: 23 }] },
+  ),
+  latest: report(
+    345,
+    34,
+    24,
+    { source: 'newsletter', medium: 'email', campaign: 'winter-sale', visits: 29 },
+    {
+      totalVisits: 30,
+      rows: [
+        { countryCode: 'KR', visits: 13 },
+        { countryCode: 'AU', visits: 5 },
+        { countryCode: null, visits: 12 },
+      ],
+    },
+  ),
+  retry: report(
+    567,
+    56,
+    16,
+    { source: 'newsletter', medium: 'email', campaign: 'winter-sale', visits: 39 },
+    { totalVisits: 42, rows: [{ countryCode: 'US', visits: 42 }] },
+  ),
+  empty: report(0, 0, null, null, { totalVisits: 0, rows: [] }),
 };
 
 function json(response, status, envelope) {
@@ -70,12 +81,12 @@ function json(response, status, envelope) {
   response.end(JSON.stringify(envelope));
 }
 
-function envelope(status, dataBody) {
+function envelope(status, dataBody, code = null) {
   const success = status === 200;
   return {
     dataHeader: {
       success,
-      resultCode: success ? null : status === 403 ? 'SECURITY_005' : 'FIXTURE_UNAVAILABLE',
+      resultCode: code,
       resultMessage: success ? null : 'Synthetic gateway failure',
       fieldErrors: null,
     },
@@ -93,8 +104,12 @@ export async function startVisitGateway() {
   const heldEndpoints = new Set();
   const heldArrived = Promise.withResolvers();
   const heldReleased = Promise.withResolvers();
-  const retryArrived = Promise.withResolvers();
-  const retryReleased = Promise.withResolvers();
+  const retries = new Map(
+    ['referrers', 'countries'].map((section) => [
+      section,
+      { arrived: Promise.withResolvers(), released: Promise.withResolvers() },
+    ]),
+  );
 
   const server = createServer(async (request, response) => {
     const endpoint = request.method + ' ' + request.url;
@@ -132,13 +147,23 @@ export async function startVisitGateway() {
         }
 
         let status = 200;
-        if (scenario === 'denied' && section === 'summary') status = 403;
-        if (scenario === 'retry' && section === 'referrers') {
+        let code = null;
+        if (scenario === 'denied' && section === 'summary') {
+          status = 403;
+          code = 'SECURITY_005';
+        }
+        if (scenario === 'initial' && section === 'countries') {
+          status = 404;
+          code = 'COMMON_001';
+        }
+        const retry = retries.get(section);
+        if (scenario === 'retry' && retry) {
           if (reads.filter((other) => other.path === read.path).length === 1) {
             status = 503;
+            code = section === 'countries' ? 'VISIT_ANALYTICS_004' : 'FIXTURE_UNAVAILABLE';
           } else {
-            retryArrived.resolve();
-            await retryReleased.promise;
+            retry.arrived.resolve();
+            await retry.released.promise;
           }
         }
 
@@ -149,7 +174,7 @@ export async function startVisitGateway() {
         if (response.destroyed) return;
         const body =
           section === 'products/top' ? [] : (reports[scenario] ?? reports.empty)[section];
-        return json(response, status, envelope(status, body));
+        return json(response, status, envelope(status, body, code));
       }
 
       // Background console requests also stay on the loopback fixture.
@@ -200,11 +225,11 @@ export async function startVisitGateway() {
     },
     heldArrived: heldArrived.promise,
     releaseHeld: heldReleased.resolve,
-    retryArrived: retryArrived.promise,
-    releaseRetry: retryReleased.resolve,
+    retryArrived: (section) => retries.get(section).arrived.promise,
+    releaseRetry: (section) => retries.get(section).released.resolve(),
     async close() {
       heldReleased.resolve();
-      retryReleased.resolve();
+      for (const retry of retries.values()) retry.released.resolve();
       const closed = once(server, 'close');
       server.close();
       server.closeAllConnections();
