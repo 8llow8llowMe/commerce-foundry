@@ -5,14 +5,19 @@ import static com.commercefoundry.domainlayer.operationsassistant.application.in
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_REPORT_UNVERIFIED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobRepository;
 import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
+import com.commercefoundry.domainlayer.job.application.port.out.JobDispatchPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
@@ -22,6 +27,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
@@ -33,6 +40,7 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.global.properties.SalesReportProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -41,6 +49,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,6 +62,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.transaction.annotation.Propagation;
@@ -75,7 +85,7 @@ import tools.jackson.databind.json.JsonMapper;
     "spring.cloud.discovery.enabled=false",
     "eureka.client.enabled=false"
 })
-@Import({OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class,
+@Import({OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class, JobRegistrationProcessor.class,
     SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesQuestionFacade.class, AssistantSalesSnapshotProcessor.class,
     AssistantSalesQuestionStoragePostgresTest.Fixtures.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -93,6 +103,8 @@ class AssistantSalesQuestionStoragePostgresTest {
     private static final long OTHER_TYPE_JOB = 502L;
     private static final long WRONG_LINK_JOB = 503L;
     private static final long QUEUED_JOB = 504L;
+    private static final long SUBMISSION_SOURCE_JOB = 505L;
+    private static final long SUBMISSION_JOB = 701L;
     private static final long REPORT = 601L;
     private static final long NEWER_REPORT = 602L;
     private static final String REPORT_TYPE = "SALES_REPORT";
@@ -109,6 +121,9 @@ class AssistantSalesQuestionStoragePostgresTest {
     @Autowired private SalesReportStoreProcessor reports;
     @Autowired private TransactionTemplate transactions;
     @Autowired private ApplicationEvents events;
+    @MockitoBean private JobDispatchPort dispatch;
+    @MockitoBean private JobHandlerProcessor handlers;
+    @MockitoBean private SnowflakeIdGenerator ids;
 
     @Test
     void readsTheCommittedSalesReportPointerAndOwnershipWithoutCreatingOrPublishingJobs() {
@@ -162,6 +177,45 @@ class AssistantSalesQuestionStoragePostgresTest {
         assertThat(reportRows.count()).isEqualTo(2);
         assertThat(jobRows.findByTypeAndActiveDedupKey(request.type(), request.dedupKey())).isEmpty();
         assertThat(events.stream(JobFinishedEvent.class)).isEmpty();
+    }
+
+    @Test
+    void reviewsOnlyCommittedActiveRowsWithoutCreatingOrDispatchingAJob() {
+        long rowsBefore = jobRows.count();
+        var prepared = assistant.prepare(REQUESTER, question(SUBMISSION_SOURCE_JOB));
+        var request = assistant.toJobRequest(REQUESTER, prepared);
+        var awaitingPolicy = new AssistantSalesSubmissionView(Status.AWAITING_REGISTRATION_POLICY, null);
+        var sourceScope = new Scope("DAILY", DAY, DAY, ZONE.getId(), KRW, SUBMISSION_SOURCE_JOB);
+        var queuedSource = new AssistantSalesAnswerView(sourceScope, SourceJobStatus.QUEUED, null, null);
+
+        try {
+            transactions.executeWithoutResult(status -> jobs.insert(queued(SUBMISSION_SOURCE_JOB, REPORT_TYPE)));
+            assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(queuedSource);
+            assertThat(assistant.reviewSubmission(REQUESTER, prepared)).isEqualTo(awaitingPolicy);
+
+            transactions.executeWithoutResult(status -> {
+                jobs.insert(Job.register(SUBMISSION_JOB, request.type(), request.payloadJson(), request.dedupKey(), request.requestedByMemberId(), 0, NOW, 1));
+                assertThat(assistant.reviewSubmission(REQUESTER, prepared)).isEqualTo(awaitingPolicy);
+            });
+            var same = new AssistantSalesSubmissionView(Status.SAME_ACTIVE_REQUEST, SUBMISSION_JOB);
+            assertThat(assistant.reviewSubmission(REQUESTER, prepared)).isEqualTo(same);
+            assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(queuedSource);
+
+            var changed = assistant.prepare(REQUESTER, new Question(DAILY, DAY, USD, SUBMISSION_SOURCE_JOB, new UUID(0L, SUBMISSION_SOURCE_JOB)));
+            assertThat(assistant.reviewSubmission(REQUESTER, changed)).isEqualTo(new AssistantSalesSubmissionView(Status.REQUEST_CONFLICT, null));
+
+            transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SUBMISSION_JOB).orElseThrow().claim(WORKER, NOW, LEASE)));
+            assertThat(assistant.reviewSubmission(REQUESTER, prepared)).isEqualTo(same);
+            transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SUBMISSION_JOB).orElseThrow().cancel(NOW)));
+
+            assertThat(assistant.reviewSubmission(REQUESTER, prepared)).isEqualTo(awaitingPolicy);
+            assertThat(jobRows.findById(SUBMISSION_JOB)).hasValueSatisfying(row -> assertThat(row.getStatus()).isEqualTo(JobStatus.CANCELLED));
+            assertThat(jobRows.count()).isEqualTo(rowsBefore + 2);
+            assertThat(events.stream(JobFinishedEvent.class)).isEmpty();
+            verifyNoInteractions(dispatch, handlers, ids);
+        } finally {
+            jobRows.deleteAllById(List.of(SUBMISSION_JOB, SUBMISSION_SOURCE_JOB));
+        }
     }
 
     private static SalesReport report(long id, long netAmount, Instant generatedAt) {

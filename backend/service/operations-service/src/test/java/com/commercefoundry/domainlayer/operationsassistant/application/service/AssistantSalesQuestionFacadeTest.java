@@ -18,6 +18,7 @@ import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -25,6 +26,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
@@ -34,6 +36,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
@@ -73,9 +77,10 @@ class AssistantSalesQuestionFacadeTest {
     private final JsonMapper mapper = JsonMapper.builder().build();
     private final Clock clock = mock(Clock.class);
     private final JobContextReadProcessor jobs = mock(JobContextReadProcessor.class);
+    private final JobRegistrationProcessor registration = mock(JobRegistrationProcessor.class);
     private final SalesReportStoreProcessor reports = mock(SalesReportStoreProcessor.class);
     private final AssistantSalesQuestionFacade facade = new AssistantSalesQuestionFacade(
-        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, reports, new AssistantSalesSnapshotProcessor(mapper));
+        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration, reports, new AssistantSalesSnapshotProcessor(mapper));
 
     @BeforeEach
     void setStoreTime() {
@@ -141,7 +146,9 @@ class AssistantSalesQuestionFacadeTest {
         assertThatThrownBy(() -> facade.toJobRequest(OTHER, prepared)).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.readAnswer(FORMER_REQUESTER, prepared)).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.readAnswer(OTHER, prepared)).isInstanceOf(AccessDeniedException.class);
-        verifyNoInteractions(jobs, reports);
+        assertThatThrownBy(() -> facade.reviewSubmission(FORMER_REQUESTER, prepared)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.reviewSubmission(OTHER, prepared)).isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(jobs, reports, registration);
     }
 
     @Test
@@ -272,6 +279,76 @@ class AssistantSalesQuestionFacadeTest {
 
     private static Job running(Job job) {
         return job.claim("synthetic-report-worker", BEFORE_MIDNIGHT, Duration.ofMinutes(1));
+    }
+
+    @Test
+    void reviewsTheFrozenRequestByExactCanonicalPayloadWithoutRegistration() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, null));
+        var request = facade.toJobRequest(REQUESTER, prepared);
+        var active = activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), REQUESTER.memberId());
+        when(registration.findActiveByDedupKey(request.type(), request.dedupKey())).thenReturn(Optional.empty(), Optional.of(active));
+
+        assertThat(facade.reviewSubmission(REQUESTER, prepared))
+            .isEqualTo(new AssistantSalesSubmissionView(Status.AWAITING_REGISTRATION_POLICY, null));
+        when(clock.withZone(STORE_ZONE)).thenReturn(Clock.fixed(AFTER_MIDNIGHT, STORE_ZONE));
+        assertThat(facade.reviewSubmission(REQUESTER, prepared))
+            .isEqualTo(new AssistantSalesSubmissionView(Status.SAME_ACTIVE_REQUEST, active.id()));
+
+        for (var changed : List.of(
+            new Question(DAILY, SUN.minusDays(1), KRW, JOB_ID, REQUEST_KEY),
+            new Question(WEEKLY, SUN, KRW, JOB_ID, REQUEST_KEY),
+            new Question(DAILY, SUN, USD, JOB_ID, REQUEST_KEY),
+            new Question(DAILY, SUN, KRW, JOB_ID + 1, REQUEST_KEY))) {
+            var alternative = facade.prepare(REQUESTER, changed);
+            assertThat(facade.reviewSubmission(REQUESTER, alternative)).isEqualTo(new AssistantSalesSubmissionView(Status.REQUEST_CONFLICT, null));
+        }
+
+        var spacedPayload = activeSubmission(request.type(), request.dedupKey(), " " + request.payloadJson(), REQUESTER.memberId());
+        when(registration.findActiveByDedupKey(request.type(), request.dedupKey())).thenReturn(Optional.of(spacedPayload));
+        assertThat(facade.reviewSubmission(REQUESTER, prepared)).isEqualTo(new AssistantSalesSubmissionView(Status.REQUEST_CONFLICT, null));
+        verify(registration, never()).register(any());
+        verifyNoInteractions(jobs, reports);
+    }
+
+    @Test
+    void rejectsUnexpectedActiveRowsWithoutRevealingAnIdOrPayloadMatch() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, SUN));
+        var request = facade.toJobRequest(REQUESTER, prepared);
+        var invalidId = mock(Job.class);
+        when(invalidId.type()).thenReturn(request.type());
+        when(invalidId.activeDedupKey()).thenReturn(request.dedupKey());
+        when(invalidId.requestedByMemberId()).thenReturn(request.requestedByMemberId());
+        when(invalidId.payloadJson()).thenReturn(request.payloadJson());
+
+        for (var unexpected : List.of(
+            activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), OTHER.memberId()),
+            activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), null),
+            activeSubmission("OTHER_TYPE", request.dedupKey(), request.payloadJson(), REQUESTER.memberId()),
+            activeSubmission(request.type(), "another-key", request.payloadJson(), REQUESTER.memberId()),
+            activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), REQUESTER.memberId()).cancel(BEFORE_MIDNIGHT),
+            invalidId)) {
+            when(registration.findActiveByDedupKey(request.type(), request.dedupKey())).thenReturn(Optional.of(unexpected));
+            assertThatThrownBy(() -> facade.reviewSubmission(REQUESTER, prepared))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("순매출 질문의 활성 작업을 조회할 수 없습니다.");
+        }
+        verify(registration, never()).register(any());
+        verifyNoInteractions(jobs, reports);
+    }
+
+    @Test
+    void doesNotTreatARegistrationLookupFailureAsAnEmptyResult() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, SUN));
+        var request = facade.toJobRequest(REQUESTER, prepared);
+        var failure = new IllegalStateException("synthetic active-job lookup failure");
+        when(registration.findActiveByDedupKey(request.type(), request.dedupKey())).thenThrow(failure);
+
+        assertThatThrownBy(() -> facade.reviewSubmission(REQUESTER, prepared)).isSameAs(failure);
+        verify(registration, never()).register(any());
+    }
+
+    private static Job activeSubmission(String type, String key, String payload, Long owner) {
+        return Job.register(81002L, type, payload, key, owner, 0, BEFORE_MIDNIGHT, 1);
     }
 
     private static Question question(SalesReportPeriod.Type type, LocalDate date) {
