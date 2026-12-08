@@ -7,9 +7,12 @@ import com.commercefoundry.domainlayer.migration.application.exception.Migration
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.Evidence;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.PlanRecheck;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.RecheckedPlan;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.Snapshot;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor.CategoryFact;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor.CategoryStatus;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24TargetCategoryProcessor.TargetReferences;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.util.List;
@@ -67,6 +70,21 @@ public class Cafe24PreflightSourceEvidenceFacade {
         // Product를 기다리는 동안 작업 · 결과가 바뀌거나 유효 시간이 지나면 조회 결과를 반환하지 않는다.
         evidence.requireUnchanged(fresh, snapshot(jobId, requesterId));
         return facts;
+    }
+
+    /** 이전 계획을 읽기 전용으로 재검증한다. Product 조회는 카테고리 존재 여부만 확인한다. */
+    public RecheckedPlan recheckPlan(long jobId, long requesterId, Set<AdminPermission> permissions, Evidence previous, PlanRecheck request) {
+        requireAccess(jobId, requesterId, permissions);
+        evidence.requireScope(previous, jobId, requesterId);
+        // 작업 · 결과의 짧은 읽기 트랜잭션은 원본 GET, 계획 계산, Product 조회를 기다리지 않는다.
+        var rechecked = evidence.rebuildPlan(snapshot(jobId, requesterId), previous, request);
+        evidence.requireUnchanged(rechecked.evidence(), snapshot(jobId, requesterId));
+        var facts = targetCategories.inspect(request, rechecked);
+        evidence.requireUnchanged(rechecked.evidence(), snapshot(jobId, requesterId));
+        if (facts.stream().anyMatch(fact -> fact.status() == CategoryStatus.MISSING)) {
+            throw new MigrationException(MigrationErrorCode.TARGET_CATEGORY_MISSING);
+        }
+        return rechecked;
     }
 
     private Evidence readAndCheck(long jobId, long requesterId, Evidence previous) {

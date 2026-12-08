@@ -30,6 +30,7 @@ public enum MigrationErrorCode {
     IMPORT_PLAN_MAPPING_INVALID("MIGRATION_013", "승인된 카테고리 또는 이미지 매핑을 확인할 수 없습니다.", HttpStatus.CONFLICT),
     PREFLIGHT_NOT_FOUND("MIGRATION_014", "사전 검증 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     TARGET_CATEGORY_PLAN_MISMATCH("MIGRATION_015", "이관 계획의 원본 또는 대상 카테고리 연결이 변경되었습니다.", HttpStatus.CONFLICT),
+    TARGET_CATEGORY_MISSING("MIGRATION_016", "이관 계획의 대상 카테고리가 존재하지 않습니다.", HttpStatus.CONFLICT),
     INVALID_REQUEST("MIGRATION_100", "사전 검증 요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     SOURCE_STORAGE_UNAVAILABLE("MIGRATION_501", "비공개 입력 파일을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     REGISTER_UNAVAILABLE("MIGRATION_502", "사전 검증 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),

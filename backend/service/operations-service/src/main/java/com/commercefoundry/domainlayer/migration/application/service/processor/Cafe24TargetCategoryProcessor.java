@@ -4,6 +4,8 @@ import com.commercefoundry.domainlayer.migration.application.exception.Migration
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24TargetCategoryQueryPort;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.Evidence;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.PlanRecheck;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.RecheckedPlan;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Plan;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.SourceRevision;
 import java.util.HashMap;
@@ -20,12 +22,31 @@ public class Cafe24TargetCategoryProcessor {
     private final Cafe24TargetCategoryQueryPort categories;
 
     public List<CategoryFact> inspect(Evidence fresh, TargetReferences planned, TargetReferences current) {
+        requireMatch(fresh, planned, current);
+        return lookup(current);
+    }
+
+    public List<CategoryFact> inspect(PlanRecheck request, RecheckedPlan rechecked) {
+        var prior = request.previousPlan();
+        var fresh = rechecked.plan();
+        var planned = TargetReferences.from(prior);
+        var current = TargetReferences.from(fresh);
+        requireMatch(rechecked.evidence(), planned, current);
+        if (!fresh.equals(prior)) {
+            throw new MigrationException(MigrationErrorCode.IMPORT_PLAN_STALE);
+        }
+        return lookup(current);
+    }
+
+    private static void requireMatch(Evidence fresh, TargetReferences planned, TargetReferences current) {
         if (fresh == null || planned == null || current == null || !fresh.matchesSource(planned.source)
             || !fresh.matchesSource(current.source) || planned.categoryVersion != current.categoryVersion
             || !planned.byProduct.equals(current.byProduct)) {
             throw new MigrationException(MigrationErrorCode.TARGET_CATEGORY_PLAN_MISMATCH);
         }
+    }
 
+    private List<CategoryFact> lookup(TargetReferences current) {
         var ids = current.byProduct.values().stream().distinct().sorted().toList();
         var existing = categories.findExistingCategoryIds(ids);
         return ids.stream().map(id -> new CategoryFact(id,
