@@ -15,9 +15,14 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.math.BigInteger;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -31,9 +36,11 @@ import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,6 +53,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationAgentFirstResponseFacade.class})
 @TestPropertySource(properties = {
     "spring.datasource.type=com.zaxxer.hikari.HikariDataSource",
     "spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=support",
@@ -57,6 +65,32 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
     @Container
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/support-schema.sql");
+
+    @Autowired ConversationAgentFirstResponseFacade firstResponse;
+
+    @Test
+    void observesOneFirstAgentReplyAcrossSameKeyRetryAfterResolution() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        customerMessages.appendForMember(id, 11, KEY, "합성 문의");
+        var receiptAt = messageRepository.findByConversationIdAndClientMessageId(id, KEY).orElseThrow().getCreatedAt();
+        var to = receiptAt.plusSeconds(1);
+        admin.assign(id, ADMIN);
+        assertThat(firstResponse.read(receiptAt, to, receiptAt.plus(1, ChronoUnit.MICROS)))
+            .isEqualTo(new ConversationAgentFirstResponse(0, 1, 0, BigInteger.ZERO));
+
+        var first = admin.sendMessage(id, NEXT_KEY, "합성 답변", ADMIN);
+        var firstAgentAt = messageRepository.findByConversationIdAndClientMessageId(id, NEXT_KEY).orElseThrow().getCreatedAt();
+        var asOf = firstAgentAt.plus(1, ChronoUnit.MICROS);
+        var expected = new ConversationAgentFirstResponse(1, 0, 0, BigInteger.valueOf(ChronoUnit.MICROS.between(receiptAt, firstAgentAt)));
+        assertThat(firstResponse.read(receiptAt, to, asOf)).isEqualTo(expected);
+
+        admin.changeStatus(id, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), ADMIN);
+        assertThat(admin.sendMessage(id, NEXT_KEY, "합성 답변", ADMIN)).isEqualTo(first);
+        assertThat(messageRepository.findByConversationIdAndClientMessageId(id, NEXT_KEY).orElseThrow().getCreatedAt())
+            .isEqualTo(firstAgentAt);
+        assertThat(messageRepository.count()).isEqualTo(2);
+        assertThat(firstResponse.read(receiptAt, to, asOf.plusSeconds(60))).isEqualTo(expected);
+    }
 
     @Test
     void waitWindowPageAndCountUseTheSameSnapshotAcrossAnAssignment() {

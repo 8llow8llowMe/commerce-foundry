@@ -51,6 +51,23 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
     ReceiptCounts countReceipts(Instant from, Instant to, Instant asOf);
 
     @Query("""
+        select receipt.id as receiptId, receipt.createdAt as receivedAt, reply.createdAt as firstAgentAt
+        from MessageEntity receipt
+        left join MessageEntity reply on reply.conversationId = receipt.conversationId
+            and reply.seq = (
+                select min(candidate.seq) from MessageEntity candidate
+                where candidate.conversationId = receipt.conversationId and candidate.authorType = AGENT
+                  and candidate.seq > receipt.seq and candidate.createdAt < :asOf
+            )
+        where exists (select 1 from ConversationEntity conversation where conversation.id = receipt.conversationId)
+          and receipt.id > :afterReceiptId and receipt.createdAt >= :from and receipt.createdAt < :to
+          and
+        """ + FIRST_OBSERVED_CUSTOMER_RECEIPT + """
+        order by receipt.id
+        """)
+    List<AgentResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, Limit limit);
+
+    @Query("""
         select coalesce(sum(case when terminal.toStatus = RESOLVED then 1 else 0 end), 0) as resolvedCount,
             coalesce(sum(case when terminal.toStatus = CLOSED then 1 else 0 end), 0) as closedCount,
             coalesce(sum(case when terminal.toStatus = RESOLVED
@@ -117,6 +134,14 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         Instant getTerminalAt();
 
         boolean getRecontacted();
+    }
+
+    interface AgentResponseSample {
+        long getReceiptId();
+
+        Instant getReceivedAt();
+
+        Instant getFirstAgentAt();
     }
 
     interface ReceiptCounts {
