@@ -15,6 +15,11 @@ import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPor
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
@@ -91,6 +96,9 @@ class AssistantSalesQuestionStoragePostgresTest {
     private static final long REPORT = 601L;
     private static final long NEWER_REPORT = 602L;
     private static final String REPORT_TYPE = "SALES_REPORT";
+    private static final String WORKER = "synthetic-report-worker";
+    private static final Duration LEASE = Duration.ofMinutes(1);
+    private static final RetryPolicy RETRY_POLICY = new RetryPolicy(Duration.ofSeconds(30), 2, LEASE, 0);
     private static final String POINTER = "{\"reportId\":\"601\"}";
     private static final MemberPrincipal REQUESTER = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-token-id", NOW);
 
@@ -107,7 +115,7 @@ class AssistantSalesQuestionStoragePostgresTest {
         transactions.executeWithoutResult(status -> {
             reports.save(report(REPORT, 0L, NOW), false);
             reports.save(report(NEWER_REPORT, 191L, NOW.plusSeconds(1)), false);
-            jobs.insert(succeeded(SOURCE_JOB, REPORT_TYPE));
+            jobs.insert(queued(SOURCE_JOB, REPORT_TYPE));
             jobs.insert(succeeded(OTHER_TYPE_JOB, "OTHER_TYPE"));
             jobs.insert(succeeded(WRONG_LINK_JOB, REPORT_TYPE));
             jobs.insert(queued(QUEUED_JOB, REPORT_TYPE));
@@ -115,12 +123,38 @@ class AssistantSalesQuestionStoragePostgresTest {
 
         var prepared = assistant.prepare(REQUESTER, question(SOURCE_JOB));
         var request = assistant.toJobRequest(REQUESTER, prepared);
+        var scope = new Scope("DAILY", DAY, DAY, ZONE.getId(), KRW, SOURCE_JOB);
+        var committedQueued = new AssistantSalesAnswerView(scope, SourceJobStatus.QUEUED, null, null);
+        assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(committedQueued);
+
+        transactions.executeWithoutResult(status -> {
+            Job uncommitted = jobs.update(jobs.findById(SOURCE_JOB).orElseThrow().claim(WORKER, NOW, LEASE));
+            assertThat(uncommitted.status()).isEqualTo(JobStatus.RUNNING);
+            assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(committedQueued);
+            status.setRollbackOnly();
+        });
+
+        transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SOURCE_JOB).orElseThrow().claim(WORKER, NOW, LEASE)));
+        assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(new AssistantSalesAnswerView(scope, SourceJobStatus.RUNNING, null, null));
+
+        Instant failedAt = NOW.plusSeconds(2);
+        transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SOURCE_JOB).orElseThrow()
+            .fail("SYNTHETIC_RETRY", "synthetic-private-error", true, failedAt, RETRY_POLICY)));
+        Instant retryAt = failedAt.plusSeconds(30);
+        assertThat(assistant.readAnswer(REQUESTER, prepared))
+            .isEqualTo(new AssistantSalesAnswerView(scope, SourceJobStatus.RETRY_WAITING, retryAt, null));
+
+        transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SOURCE_JOB).orElseThrow().claim(WORKER, retryAt, LEASE)));
+        assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(new AssistantSalesAnswerView(scope, SourceJobStatus.RUNNING, null, null));
+
+        transactions.executeWithoutResult(status -> jobs.update(jobs.findById(SOURCE_JOB).orElseThrow().succeed(POINTER, retryAt)));
         var evidence = assistant.read(REQUESTER, prepared);
 
         assertThat(evidence.status()).isEqualTo(AVAILABLE);
         assertThat(evidence.source()).isEqualTo(new Source(SOURCE_JOB, REPORT, NOW, "v2"));
         assertThat(evidence.dailyNetSales()).containsExactly(new Day(DAY, 0L));
         assertThat(evidence.periodNetSales()).isZero();
+        assertThat(assistant.readAnswer(REQUESTER, prepared)).isEqualTo(new AssistantSalesAnswerView(scope, SourceJobStatus.SUCCEEDED, null, evidence));
         assertThat(assistant.read(REQUESTER, assistant.prepare(REQUESTER, question(OTHER_TYPE_JOB))).status()).isEqualTo(SOURCE_JOB_MISSING);
         assertThat(assistant.read(REQUESTER, assistant.prepare(REQUESTER, question(QUEUED_JOB))).status()).isEqualTo(SOURCE_JOB_MISSING);
         assertThat(assistant.read(REQUESTER, assistant.prepare(REQUESTER, question(WRONG_LINK_JOB))).status()).isEqualTo(SOURCE_REPORT_UNVERIFIED);
@@ -138,11 +172,11 @@ class AssistantSalesQuestionStoragePostgresTest {
     }
 
     private static Job queued(long id, String type) {
-        return Job.register(id, type, "{}", null, 99L, 0, NOW, 1);
+        return Job.register(id, type, "{}", null, 99L, 0, NOW, 2);
     }
 
     private static Job succeeded(long id, String type) {
-        return queued(id, type).claim("synthetic-report-worker", NOW, Duration.ofMinutes(1)).succeed(POINTER, NOW);
+        return queued(id, type).claim(WORKER, NOW, LEASE).succeed(POINTER, NOW);
     }
 
     private static Question question(long sourceJobId) {

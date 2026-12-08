@@ -1,10 +1,14 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_JOB_MISSING;
+import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_MISMATCH;
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_REPORT_UNVERIFIED;
 
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
@@ -16,6 +20,7 @@ import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.UUID;
@@ -79,14 +84,53 @@ public class AssistantSalesQuestionFacade {
     public AssistantSalesQuestionEvidence read(MemberPrincipal principal, Prepared prepared) {
         requireOwner(principal, prepared);
         long jobId = prepared.sourceSalesReportJobId;
-        var sourceJob = Source.job(jobId);
         var result = jobs.findSucceededResult(jobId, SalesReportJobProcessor.TYPE);
         if (result.isEmpty()) {
-            return AssistantSalesQuestionEvidence.unavailable(SOURCE_JOB_MISSING, prepared.currency, sourceJob);
+            return AssistantSalesQuestionEvidence.unavailable(SOURCE_JOB_MISSING, prepared.currency, Source.job(jobId));
         }
-        return reports.findForJobResult(jobId, result.get().resultJson())
+        return readEvidence(prepared, result.get().resultJson());
+    }
+
+    /** 요청자의 질문 범위에서 원천 작업 상태와 성공한 저장 근거를 한 읽기 경계에서 관측한다. */
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public AssistantSalesAnswerView readAnswer(MemberPrincipal principal, Prepared prepared) {
+        requireOwner(principal, prepared);
+        long jobId = prepared.sourceSalesReportJobId;
+        var scope = new Scope(prepared.period.type().name(), prepared.period.startDate(), prepared.period.endDate(), prepared.zone.getId(),
+            prepared.currency, jobId);
+        var observed = jobs.findById(jobId).filter(job -> job.id() == jobId && SalesReportJobProcessor.TYPE.equals(job.type()));
+        if (observed.isEmpty()) {
+            return new AssistantSalesAnswerView(scope, SourceJobStatus.UNAVAILABLE, null, null);
+        }
+
+        var job = observed.get();
+        var status = switch (job.status()) {
+            case QUEUED -> job.errorCode() == null ? SourceJobStatus.QUEUED : SourceJobStatus.RETRY_WAITING;
+            case RUNNING -> SourceJobStatus.RUNNING;
+            case FAILED -> SourceJobStatus.FAILED;
+            case CANCELLED -> SourceJobStatus.CANCELLED;
+            case SUCCEEDED -> SourceJobStatus.SUCCEEDED;
+        };
+        Instant retryScheduledAt = status == SourceJobStatus.RETRY_WAITING ? job.scheduledAt() : null;
+        if (status != SourceJobStatus.SUCCEEDED) {
+            return new AssistantSalesAnswerView(scope, status, retryScheduledAt, null);
+        }
+
+        var evidence = readEvidence(prepared, job.resultJson());
+        if (evidence.status() == SOURCE_MISMATCH) {
+            evidence = AssistantSalesQuestionEvidence.unavailable(SOURCE_MISMATCH, prepared.currency, Source.job(jobId));
+        }
+        return new AssistantSalesAnswerView(scope, status, null, evidence);
+    }
+
+    private AssistantSalesQuestionEvidence readEvidence(Prepared prepared, String resultJson) {
+        long jobId = prepared.sourceSalesReportJobId;
+        if (resultJson == null) {
+            return AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, prepared.currency, Source.job(jobId));
+        }
+        return reports.findForJobResult(jobId, resultJson)
             .map(report -> snapshots.read(report, jobId, prepared.period, prepared.zone, prepared.currency))
-            .orElseGet(() -> AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, prepared.currency, sourceJob));
+            .orElseGet(() -> AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, prepared.currency, Source.job(jobId)));
     }
 
     private static void requireOwner(MemberPrincipal principal, Prepared prepared) {

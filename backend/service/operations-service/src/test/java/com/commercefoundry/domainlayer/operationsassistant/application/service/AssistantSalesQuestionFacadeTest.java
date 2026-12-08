@@ -1,7 +1,11 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.AVAILABLE;
+import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.LEGACY_DEFINITION;
+import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.MALFORMED_SNAPSHOT;
+import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.PARTIAL;
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_JOB_MISSING;
+import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_MISMATCH;
 import static com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Status.SOURCE_REPORT_UNVERIFIED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.MONTHLY;
@@ -15,11 +19,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
+import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
+import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
@@ -31,9 +43,11 @@ import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +63,8 @@ class AssistantSalesQuestionFacadeTest {
     private static final LocalDate SUN = LocalDate.of(2026, 11, 29);
     private static final long JOB_ID = 81001L;
     private static final long REPORT_ID = 91001L;
+    private static final String POINTER = "{\"reportId\":\"91001\"}";
+    private static final RetryPolicy RETRY_POLICY = new RetryPolicy(Duration.ofSeconds(30), 2, Duration.ofMinutes(1), 0);
     private static final UUID REQUEST_KEY = UUID.fromString("11f0a000-0000-4000-8000-000000000001");
     private static final MemberPrincipal REQUESTER = principal(7L, MANAGER);
     private static final MemberPrincipal OTHER = principal(8L, OWNER);
@@ -123,6 +139,8 @@ class AssistantSalesQuestionFacadeTest {
         assertThatThrownBy(() -> facade.toJobRequest(FORMER_REQUESTER, prepared)).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.read(OTHER, prepared)).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.toJobRequest(OTHER, prepared)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.readAnswer(FORMER_REQUESTER, prepared)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.readAnswer(OTHER, prepared)).isInstanceOf(AccessDeniedException.class);
         verifyNoInteractions(jobs, reports);
     }
 
@@ -142,6 +160,12 @@ class AssistantSalesQuestionFacadeTest {
         var unavailable = new IllegalStateException("synthetic store failure");
         when(reports.findForJobResult(JOB_ID, pointer)).thenThrow(unavailable);
         assertThatThrownBy(() -> facade.read(REQUESTER, prepared)).isSameAs(unavailable);
+
+        var jobFailure = new IllegalStateException("synthetic job read failure");
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(running(queued(JOB_ID, "SALES_REPORT")).succeed(pointer, BEFORE_MIDNIGHT)))
+            .thenThrow(jobFailure);
+        assertThatThrownBy(() -> facade.readAnswer(REQUESTER, prepared)).isSameAs(unavailable);
+        assertThatThrownBy(() -> facade.readAnswer(REQUESTER, prepared)).isSameAs(jobFailure);
     }
 
     @Test
@@ -166,6 +190,88 @@ class AssistantSalesQuestionFacadeTest {
         assertThat(evidence.dailyNetSales()).containsExactly(new Day(SUN, 0L));
         assertThat(evidence.periodNetSales()).isZero();
         assertThat(evidence.toString()).doesNotContain("10000", "synthetic-unused");
+
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(running(queued(JOB_ID, "SALES_REPORT")).succeed(pointer, BEFORE_MIDNIGHT)));
+        assertThat(facade.readAnswer(REQUESTER, prepared)).isEqualTo(new AssistantSalesAnswerView(
+            new Scope("DAILY", SUN, SUN, STORE_ZONE.getId(), USD, JOB_ID), SourceJobStatus.SUCCEEDED, null, evidence));
+    }
+
+    @Test
+    void readsOnlyAnIdentifiedSourceJobAndNeverLoadsReportsForNonSuccess() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, SUN));
+        var queued = queued(JOB_ID, "SALES_REPORT");
+        var running = running(queued);
+        var failed = running.fail("SYNTHETIC_FAILURE", "synthetic-private-error", false, BEFORE_MIDNIGHT, RETRY_POLICY);
+        var cancelled = queued.cancel(BEFORE_MIDNIGHT);
+        var otherType = running(queued(JOB_ID, "OTHER_TYPE")).succeed(POINTER, BEFORE_MIDNIGHT);
+        var otherId = running(queued(JOB_ID + 1, "SALES_REPORT")).succeed(POINTER, BEFORE_MIDNIGHT);
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(queued), Optional.of(running), Optional.of(failed), Optional.of(cancelled), Optional.of(otherType),
+            Optional.of(otherId), Optional.empty());
+
+        var scope = new Scope("DAILY", SUN, SUN, STORE_ZONE.getId(), KRW, JOB_ID);
+        for (var expected : List.of(SourceJobStatus.QUEUED, SourceJobStatus.RUNNING, SourceJobStatus.FAILED, SourceJobStatus.CANCELLED,
+            SourceJobStatus.UNAVAILABLE, SourceJobStatus.UNAVAILABLE, SourceJobStatus.UNAVAILABLE)) {
+            assertThat(facade.readAnswer(REQUESTER, prepared)).isEqualTo(new AssistantSalesAnswerView(scope, expected, null, null));
+        }
+        verifyNoInteractions(reports);
+        verify(jobs, never()).findSucceededResult(JOB_ID, "SALES_REPORT");
+    }
+
+    @Test
+    void preservesPartialAndUnavailableEvidenceAndOmitsMismatchedReportMetadata() {
+        var prepared = facade.prepare(REQUESTER, question(WEEKLY, SUN));
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(running(queued(JOB_ID, "SALES_REPORT")).succeed(POINTER, BEFORE_MIDNIGHT)));
+        String partial = """
+            {"periodType":"WEEKLY","startDate":"2026-11-23","endDate":"2026-11-29","zone":"Asia/Seoul","currencies":[
+              {"currency":"KRW","totals":{"netAmount":0},"dailyNetSales":[{"date":"2026-11-29","netAmount":0}]}]}
+            """;
+        when(reports.findForJobResult(JOB_ID, POINTER)).thenReturn(
+            Optional.of(report(prepared.period(), "v2", partial)),
+            Optional.of(report(prepared.period(), "v2", partial.replace("Asia/Seoul", "UTC"))),
+            Optional.of(report(prepared.period(), "v1", partial)),
+            Optional.of(report(prepared.period(), "v2", "{")),
+            Optional.empty());
+
+        var partialAnswer = facade.readAnswer(REQUESTER, prepared);
+        assertThat(partialAnswer.sourceJobStatus()).isEqualTo(SourceJobStatus.SUCCEEDED);
+        assertThat(partialAnswer.retryScheduledAt()).isNull();
+        assertThat(partialAnswer.evidence()).isEqualTo(new AssistantSalesQuestionEvidence(PARTIAL, KRW,
+            new Source(JOB_ID, REPORT_ID, BEFORE_MIDNIGHT, "v2"), List.of(new Day(SUN, 0L)), null));
+
+        var mismatch = facade.readAnswer(REQUESTER, prepared).evidence();
+        assertThat(mismatch).isEqualTo(AssistantSalesQuestionEvidence.unavailable(SOURCE_MISMATCH, KRW, Source.job(JOB_ID)));
+        assertThat(facade.readAnswer(REQUESTER, prepared).evidence()).isEqualTo(AssistantSalesQuestionEvidence.unavailable(LEGACY_DEFINITION, KRW,
+            new Source(JOB_ID, REPORT_ID, BEFORE_MIDNIGHT, "v1")));
+        assertThat(facade.readAnswer(REQUESTER, prepared).evidence()).isEqualTo(AssistantSalesQuestionEvidence.unavailable(MALFORMED_SNAPSHOT, KRW,
+            new Source(JOB_ID, REPORT_ID, BEFORE_MIDNIGHT, "v2")));
+        assertThat(facade.readAnswer(REQUESTER, prepared).evidence())
+            .isEqualTo(AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, KRW, Source.job(JOB_ID)));
+        verify(jobs, never()).findSucceededResult(JOB_ID, "SALES_REPORT");
+    }
+
+    @Test
+    void leavesTheSourceSucceededWithoutInventingEvidenceForANullResult() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, SUN));
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(running(queued(JOB_ID, "SALES_REPORT")).succeed(null, BEFORE_MIDNIGHT)));
+
+        var answer = facade.readAnswer(REQUESTER, prepared);
+
+        assertThat(answer.sourceJobStatus()).isEqualTo(SourceJobStatus.SUCCEEDED);
+        assertThat(answer.retryScheduledAt()).isNull();
+        assertThat(answer.evidence()).isEqualTo(AssistantSalesQuestionEvidence.unavailable(SOURCE_REPORT_UNVERIFIED, KRW, Source.job(JOB_ID)));
+        verifyNoInteractions(reports);
+    }
+
+    private static SalesReport report(SalesReportPeriod period, String version, String json) {
+        return new SalesReport(REPORT_ID, period, SalesReport.Source.SCHEDULED, JOB_ID, version, json, BEFORE_MIDNIGHT);
+    }
+
+    private static Job queued(long jobId, String type) {
+        return Job.register(jobId, type, "{\"synthetic\":true}", "synthetic-dedup", 99L, 0, BEFORE_MIDNIGHT, 2);
+    }
+
+    private static Job running(Job job) {
+        return job.claim("synthetic-report-worker", BEFORE_MIDNIGHT, Duration.ofMinutes(1));
     }
 
     private static Question question(SalesReportPeriod.Type type, LocalDate date) {
