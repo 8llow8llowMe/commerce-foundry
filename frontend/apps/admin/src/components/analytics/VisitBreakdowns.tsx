@@ -322,10 +322,15 @@ function Countries({ data }: { data: CountryBreakdown }) {
   return (
     <>
       {data.rows.length > 0 && (
-        <dl className="mb-4">
-          <dt className="text-sm text-muted-fg">국가별 유입 합계</dt>
-          <dd className="font-semibold tabular-nums">{formatCount(data.totalVisits)}</dd>
-        </dl>
+        <div className="mb-4">
+          <dl>
+            <dt className="text-sm text-muted-fg">국가별 유입 합계</dt>
+            <dd className="font-semibold tabular-nums">{formatCount(data.totalVisits)}</dd>
+          </dl>
+          <p className="mt-1 text-sm text-muted-fg">
+            막대는 미분류를 포함한 국가별 유입 합계 대비 각 항목의 비중을 나타냅니다.
+          </p>
+        </div>
       )}
       <BreakdownTable
         caption="국가별 유입 집계"
@@ -338,7 +343,18 @@ function Countries({ data }: { data: CountryBreakdown }) {
             <th scope="row" className={`${labelCell} text-left font-medium`}>
               {row.countryCode ?? '미분류'}
             </th>
-            <td className={numberCell}>{formatCount(row.visits)}</td>
+            <td className={numberCell}>
+              {formatCount(row.visits)}
+              <span
+                aria-hidden="true"
+                className="mt-1 ml-auto block h-1.5 w-full max-w-32 overflow-hidden rounded-full bg-muted"
+              >
+                <span
+                  className="block h-full rounded-full bg-primary"
+                  style={{ width: `${(row.visits / data.totalVisits) * 100}%` }}
+                />
+              </span>
+            </td>
           </tr>
         ))}
       </BreakdownTable>

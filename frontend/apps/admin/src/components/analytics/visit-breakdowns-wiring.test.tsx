@@ -33,6 +33,8 @@ const SUMMARY = '방문 요약과 체류 시간';
 const COUNTRY = '국가별 유입';
 const COUNTRY_EMPTY = '이 기간에 집계된 국가별 유입이 없습니다.';
 const COUNTRY_UNAVAILABLE = '국가별 유입 집계를 사용할 수 없습니다.';
+const COUNTRY_BAR_NOTE =
+  '막대는 미분류를 포함한 국가별 유입 합계 대비 각 항목의 비중을 나타냅니다.';
 const BASE = '/api/v1/admin/analytics';
 const endpoints = ['summary', 'referrers', 'utm', 'countries'];
 const emptyCountries = { totalVisits: 0, rows: [] };
@@ -57,6 +59,9 @@ const countryRetry = () =>
   countrySection().querySelector<HTMLButtonElement>(
     'button[aria-label="국가별 유입 다시 불러오기"]',
   );
+const countryTracks = () => [...countrySection().querySelectorAll('td > [aria-hidden="true"]')];
+const countryBarWidths = () =>
+  countryTracks().map((track) => track.querySelector('span')?.style.width);
 const table = (label: string) =>
   [...container.querySelectorAll('table')].find(
     (elem) => elem.querySelector('caption')?.textContent === label,
@@ -174,6 +179,17 @@ describe('방문 분석 요약과 유입 연결', () => {
     );
     expect(countrySection().querySelector('dd')?.textContent).toBe('70');
     expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('KR41US17미분류12');
+    expect(countrySection().textContent).toContain(COUNTRY_BAR_NOTE);
+    const widths = countryBarWidths();
+    expect(widths).toHaveLength(3);
+    for (const [index, visits] of [41, 17, 12].entries()) {
+      expect(widths[index]).toMatch(/%$/);
+      expect(Number.parseFloat(widths[index]!)).toBeCloseTo((visits * 100) / 70);
+    }
+    for (const track of countryTracks()) {
+      expect(track.matches('[tabindex]')).toBe(false);
+      expect(track.querySelector('[tabindex], a, button, input')).toBeNull();
+    }
     expect(table('유입 경로 집계').querySelector('a')).toBeNull();
     expect(table('UTM 유입 집계').querySelector('a')).toBeNull();
     expect(text()).not.toMatch(
@@ -407,7 +423,13 @@ describe('방문 분석 요약과 유입 연결', () => {
       if (endpoint === 'countries')
         return old
           ? previousCountries.promise
-          : respond({ totalVisits: 12, rows: [{ countryCode: 'KR', visits: 12 }] });
+          : respond({
+              totalVisits: 12,
+              rows: [
+                { countryCode: 'KR', visits: 9 },
+                { countryCode: null, visits: 3 },
+              ],
+            });
       return respond(emptyByEndpoint[endpoint]);
     });
     await render(A);
@@ -420,7 +442,8 @@ describe('방문 분석 요약과 유입 연결', () => {
     expect(oldSignals.map((signal) => signal?.aborted)).toEqual([true, true]);
     expect(text()).not.toContain('prior.example');
     expect(text()).toContain('current.example');
-    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('KR12');
+    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('KR9미분류3');
+    expect(countryBarWidths()).toEqual(['75%', '25%']);
     await act(async () => current.resolve(respond({ ...emptySummary, pageViews: 88 })));
     await act(async () => {
       previous.resolve(respond({ ...emptySummary, pageViews: 999 }));
@@ -430,7 +453,8 @@ describe('방문 분석 요약과 유입 연결', () => {
     });
     expect(text()).toContain('88');
     expect(text()).not.toContain('999');
-    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('KR12');
+    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('KR9미분류3');
+    expect(countryBarWidths()).toEqual(['75%', '25%']);
   });
 });
 
@@ -440,7 +464,7 @@ describe('국가별 유입 연결', () => {
   it.each([
     { name: '미분류 행만 있는 결과', codes: [null], labels: ['미분류'] },
     { name: '국가 코드가 20개를 넘는 결과', codes: countryCodes, labels: countryCodes },
-  ])('$name의 전체 행과 합계를 표시한다', async ({ codes, labels }) => {
+  ])('$name의 전체 행, 합계와 비중 막대를 표시한다', async ({ codes, labels }) => {
     fetchMock.mockImplementation(async (url) => {
       const endpoint = endpointOf(url);
       return respond(
@@ -458,6 +482,10 @@ describe('국가별 유입 연결', () => {
     expect(
       [...table('국가별 유입 집계').querySelectorAll('tbody th')].map((cell) => cell.textContent),
     ).toEqual(labels);
+    expect(countryBarWidths()).toHaveLength(labels.length);
+    for (const width of countryBarWidths()) {
+      expect(Number.parseFloat(width!)).toBeCloseTo(100 / labels.length);
+    }
   });
 
   it('로딩, 기본 미제공, 실제 빈 집계를 구분하며 기존 유입 수를 유지한다', async () => {
@@ -477,11 +505,13 @@ describe('국가별 유입 연결', () => {
 
     expect(countrySection().querySelector('[role="status"]')?.textContent).toBe('불러오는 중…');
     expect(countrySection().querySelector('table, dd')).toBeNull();
+    expect(countrySection().textContent).not.toContain(COUNTRY_BAR_NOTE);
     await act(async () => countryResponse.resolve(respond(null, 404, 'COMMON_001')));
     expect(countrySection().querySelector('[role="status"]')?.textContent).toBe(
       COUNTRY_UNAVAILABLE,
     );
     expect(countrySection().querySelector('table, dd')).toBeNull();
+    expect(countrySection().textContent).not.toContain(COUNTRY_BAR_NOTE);
     expect(countryRetry()).toBeNull();
     expect(text()).toContain('유입 수87');
     expect(table('유입 경로 집계').textContent).toContain('search.example.kr87');
@@ -489,6 +519,7 @@ describe('국가별 유입 연결', () => {
     await render(B);
     expect(countrySection().querySelector('[role="status"]')?.textContent).toBe(COUNTRY_EMPTY);
     expect(countrySection().querySelector('table, dd')).toBeNull();
+    expect(countrySection().textContent).not.toContain(COUNTRY_BAR_NOTE);
     expect(countryRetry()).toBeNull();
     expect(text()).toContain('유입 수87');
   });
@@ -539,6 +570,7 @@ describe('국가별 유입 연결', () => {
     expect(countrySection().querySelector('[role="alert"]')?.textContent).toContain(LOAD_FAILED);
     expect(countryRetry()?.disabled).toBe(false);
     expect(countrySection().querySelector('table, dd')).toBeNull();
+    expect(countrySection().textContent).not.toContain(COUNTRY_BAR_NOTE);
     expect(text()).toContain('이 기간에 집계된 페이지 조회가 없습니다.');
   });
 
@@ -559,6 +591,45 @@ describe('국가별 유입 연결', () => {
     expect(countrySection().querySelector('[role="alert"]')?.textContent).toContain(LOAD_FAILED);
     expect(countryRetry()?.disabled).toBe(false);
     expect(countrySection().textContent).not.toContain(COUNTRY_UNAVAILABLE);
+  });
+
+  it('국가 조회의 503 이후 재시도가 성공하면 비중 막대를 표시한다', async () => {
+    const recovery = deferredResponse();
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(respond(null, 503, 'VISIT_ANALYTICS_004'))
+      .mockReturnValueOnce(recovery.promise);
+    fetchMock.mockImplementation(async (url) => {
+      const endpoint = endpointOf(url);
+      return endpoint === 'countries' ? load() : respond(emptyByEndpoint[endpoint]);
+    });
+
+    await render();
+    expect(countrySection().querySelector('[role="alert"]')?.textContent).toContain(LOAD_FAILED);
+    expect(countryBarWidths()).toEqual([]);
+    expect(countrySection().textContent).not.toContain(COUNTRY_BAR_NOTE);
+
+    await act(async () => countryRetry()?.click());
+    expect(countrySection().querySelector('[role="status"]')?.textContent).toBe('불러오는 중…');
+    expect(countryBarWidths()).toEqual([]);
+
+    await act(async () =>
+      recovery.resolve(
+        respond({
+          totalVisits: 40,
+          rows: [
+            { countryCode: 'US', visits: 30 },
+            { countryCode: null, visits: 10 },
+          ],
+        }),
+      ),
+    );
+    expect(countrySection().querySelector('[role="alert"]')).toBeNull();
+    expect(table('국가별 유입 집계').querySelector('tbody')?.textContent).toBe('US30미분류10');
+    expect(countryBarWidths()).toEqual(['75%', '25%']);
+    expect(fetchMock.mock.calls.slice(endpoints.length).map(([url]) => endpointOf(url))).toEqual([
+      'countries',
+    ]);
   });
 
   it('다른 조회의 같은 404는 기존 재시도를 표시한다', async () => {
