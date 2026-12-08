@@ -425,3 +425,216 @@ test(
     }
   },
 );
+
+test(
+  'Chromium verifies product view ranking periods, empty data, retry and access',
+  { timeout: 120_000 },
+  async (t) => {
+    const gateway = await startVisitGateway();
+    const admin = startAdmin(gateway.origin);
+    let browser;
+    t.after(async () => {
+      gateway.releaseHeld();
+      gateway.releaseRetry('products/top');
+      try {
+        await browser?.close();
+      } finally {
+        try {
+          await admin.close();
+        } finally {
+          await gateway.close();
+        }
+      }
+    });
+
+    const today = seoulToday();
+    // Allow the server to cross KST midnight while Next starts.
+    for (const day of [today, relativePeriod(today, 1, 1).to]) {
+      gateway.register('ranking-month', { from: day.slice(0, 8) + '01', to: day });
+    }
+    const periods = {
+      held: relativePeriod(today, -52, -50),
+      latest: relativePeriod(today, -45, -42),
+      empty: relativePeriod(today, -39, -37),
+      retry: relativePeriod(today, -32, -30),
+      invalid: relativePeriod(today, -24, -22),
+      denied: relativePeriod(today, -17, -15),
+      expired: relativePeriod(today, -10, -8),
+    };
+    for (const [scenario, period] of Object.entries(periods)) {
+      gateway.register('ranking-' + scenario, period);
+    }
+
+    const top = VISIT_API + '/products/top';
+    const caption = '상품 조회수 순위. 막대를 누르면 그 상품의 일별 추이를 봅니다.';
+    const empty = '이 기간에 집계된 상품 조회가 없습니다.';
+    const unexpectedRequests = [];
+    try {
+      const origin = await admin.origin();
+      browser = await chromium.launch({
+        executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+        args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+      });
+      const context = await browser.newContext({
+        serviceWorkers: 'block',
+        timezoneId: 'America/Los_Angeles',
+      });
+      context.setDefaultTimeout(reportTimeout);
+      await context.route(/^https?:\/\//, (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin === origin && ['GET', 'HEAD'].includes(request.method()))
+          return route.continue();
+        unexpectedRequests.push(request.method() + ' ' + url.origin + url.pathname);
+        return route.abort();
+      });
+      await context.addCookies([
+        { name: 'cf_admin_at', value: gateway.token, url: origin, httpOnly: true, sameSite: 'Lax' },
+      ]);
+      const page = await context.newPage();
+      const browserReads = browserAnalyticsReads(page);
+      const waitAndApply = async (period, status, code = null) => {
+        const path = periodPath(top, period);
+        const [response] = await Promise.all([
+          page.waitForResponse(
+            (response) => response.url() === origin + path && response.status() === status,
+          ),
+          selectCustom(page, period),
+        ]);
+        assert.equal((await response.json()).dataHeader.resultCode, code);
+        const reads = gateway.reads.filter((read) => read.path === path);
+        assert.ok(
+          reads.some((read) => read.sent === status),
+          path,
+        );
+      };
+
+      assert.equal((await page.goto(origin + '/analytics'))?.status(), 200);
+      const table = page.getByRole('table', { name: caption, exact: true });
+      await table.getByRole('link', { name: '합성 상품 다', exact: true }).waitFor();
+      await table.getByRole('link', { name: '합성 상품 가', exact: true }).waitFor();
+      await table.getByRole('link', { name: '합성 상품 나', exact: true }).waitFor();
+      await expectRows(page, caption, [
+        ['1', '합성 상품 가', '1,200', ''],
+        ['1', '합성 상품 나', '1,200', ''],
+        ['3', '합성 상품 다', '24', ''],
+      ]);
+      const monthEnd = await page.getByLabel('종료일', { exact: true }).getAttribute('max');
+      const month = { from: monthEnd.slice(0, 8) + '01', to: monthEnd };
+      assert.equal(await page.getByLabel('시작일', { exact: true }).inputValue(), month.from);
+      assert.equal(await page.getByLabel('종료일', { exact: true }).inputValue(), month.to);
+      assert.equal(page.url(), origin + '/analytics');
+      assert.ok(
+        gateway.reads.some((read) => read.path === periodPath(top, month) && read.sent === 200),
+      );
+      const monthlyDailyPath = periodPath(VISIT_API + '/products/9007199254740993/daily', month);
+      await page.getByRole('button', { name: '표로 보기' }).waitFor();
+      assert.ok(gateway.reads.some((read) => read.path === monthlyDailyPath && read.sent === 200));
+      assert.equal(
+        await table.getByRole('link', { name: '합성 상품 가', exact: true }).getAttribute('href'),
+        '/products/9007199254740993',
+      );
+      assert.equal(
+        await table
+          .getByRole('button', { name: '합성 상품 가 일별 추이 보기' })
+          .getAttribute('aria-pressed'),
+        'true',
+      );
+
+      await selectCustom(page, periods.held);
+      await expectPeriod(page, origin, periods.held);
+      await deadline(gateway.heldArrived, 'Older top-products read must reach the gateway');
+      assert.equal(await table.count(), 0);
+      const heldReads = gateway.reads.filter(
+        ({ scenario, section }) => scenario === 'ranking-held' && section === 'products/top',
+      );
+      const heldPath = periodPath(top, periods.held);
+      const heldBrowserReads = [...browserReads.values()].filter(({ path }) => path === heldPath);
+      assert.ok(heldBrowserReads.length > 0);
+      await waitAndApply(periods.latest, 200);
+      await expectPeriod(page, origin, periods.latest);
+      await table.getByRole('link', { name: '합성 최신 상품' }).waitFor();
+      assert.ok(heldReads.every(({ sent }) => sent === null));
+      gateway.releaseHeld();
+      await deadline(
+        Promise.all(heldReads.map(({ finished }) => finished)),
+        'Older top-products response must settle',
+      );
+      assert.ok(heldReads.some(({ sent }) => sent === 200));
+      for (const { finished } of heldBrowserReads) {
+        await deadline(finished.promise, 'Older browser ranking request must settle');
+      }
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      await expectRows(page, caption, [['1', '합성 최신 상품', '230', '']]);
+
+      await waitAndApply(periods.empty, 200);
+      await page.getByRole('status').getByText(empty, { exact: true }).waitFor();
+      await expectPeriod(page, origin, periods.empty);
+      assert.equal(await table.count(), 0);
+      assert.ok(
+        gateway.reads.every(
+          ({ scenario, section }) => scenario !== 'ranking-empty' || !section.endsWith('/daily'),
+        ),
+      );
+
+      await waitAndApply(periods.retry, 503, 'FIXTURE_UNAVAILABLE');
+      const retry = page.getByRole('button', { name: '다시 불러오기', exact: true });
+      await retry.waitFor();
+      assert.equal(await table.count(), 0);
+      assert.equal(await page.getByText(empty, { exact: true }).count(), 0);
+      const path = periodPath(top, periods.retry);
+      const retryResponse = page.waitForResponse(
+        (response) => response.url() === origin + path && response.status() === 200,
+      );
+      await retry.click();
+      await deadline(gateway.retryArrived('products/top'), 'Rank retry must use the same period');
+      gateway.releaseRetry('products/top');
+      await retryResponse;
+      await table.getByRole('link', { name: '합성 최신 상품' }).waitFor();
+      await expectRows(page, caption, [['1', '합성 최신 상품', '410', '']]);
+      await expectPeriod(page, origin, periods.retry);
+      assert.deepEqual(
+        gateway.reads.filter((read) => read.path === path).map(({ sent }) => sent),
+        [503, 200],
+      );
+
+      await waitAndApply(periods.invalid, 400, 'VISIT_ANALYTICS_101');
+      await page
+        .getByRole('alert')
+        .getByText(
+          '볼 수 없는 기간입니다. 오늘까지, 최근 400일 안에서 최대 31일로 다시 골라 주세요.',
+          { exact: true },
+        )
+        .waitFor();
+      assert.equal(await table.count(), 0);
+      assert.equal(await retry.count(), 0);
+
+      await waitAndApply(periods.denied, 403, 'SECURITY_005');
+      await page
+        .getByRole('status')
+        .getByText('이 기능을 사용할 권한이 없습니다.', { exact: true })
+        .waitFor();
+      assert.equal(page.url(), origin + periodPath('/analytics', periods.denied));
+      assert.equal(await section(page, '기간').count(), 0);
+      assert.equal(await table.count(), 0);
+      assert.equal(await section(page, '방문 요약과 체류 시간').count(), 0);
+
+      const expiredReport = periodPath('/analytics', periods.expired);
+      const expiredResponse = page.waitForResponse(
+        (response) =>
+          response.url() === origin + periodPath(top, periods.expired) && response.status() === 401,
+      );
+      await page.goto(origin + expiredReport);
+      assert.equal((await (await expiredResponse).json()).dataHeader.resultCode, 'SECURITY_001');
+      await page.waitForURL(origin + '/login?next=' + encodeURIComponent(expiredReport));
+      assert.equal(await table.count(), 0);
+      assert.deepEqual(unexpectedRequests, [], 'Chromium must only read the local admin origin');
+    } catch (error) {
+      t.diagnostic(admin.logs());
+      t.diagnostic(JSON.stringify(gateway.reads.map(({ path, sent }) => [path, sent])));
+      throw error;
+    }
+  },
+);
