@@ -1,7 +1,7 @@
 'use client';
 
 import { Button, FieldError, TextField } from '@cf/ui';
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import {
   emptyRate,
   emptyZone,
@@ -22,7 +22,7 @@ const CUSTOMS_NOTICE_MAX = 1000;
  * 기본료 · 무료배송 기준(선택) · 관세 안내 · 국가 그룹별 무게 구간 요금. 국내(KR)는 넣을 수 없다(DELIVERY_009).
  * 해외 배송을 켜고 끄는 것은 서버 기능 플래그다 — 이 화면은 정책 값만 고친다.
  */
-export function InternationalPolicyEditor() {
+export function InternationalPolicyEditor({ help }: { help: ReactNode }) {
   const noticeId = useId();
   const editor = usePolicyEditor({
     path: INTERNATIONAL_POLICY_PATH,
@@ -33,8 +33,9 @@ export function InternationalPolicyEditor() {
   return (
     <PolicyEditorFrame
       title="해외 배송비 정책"
-      missingPolicyMessage="해외 판매를 시작하려면 배송비 정책을 저장하세요. 정책을 저장하기 전에는 고객이 해외 배송지로 주문할 수 없습니다."
+      missingPolicyMessage="해외 배송비 정책이 설정되기 전에는 고객이 해외 배송지로 주문할 수 없습니다."
       editor={editor}
+      help={help}
     >
       {(form) => {
         const { errors } = editor;

@@ -123,12 +123,14 @@ export function PolicyEditorFrame<
   missingPolicyMessage,
   editor,
   children,
+  help,
   after,
 }: {
   title: string;
   missingPolicyMessage: string;
   editor: PolicyEditor<Form>;
   children: (form: Form) => ReactNode;
+  help?: ReactNode;
   after?: ReactNode;
 }) {
   const { status, form } = editor;
@@ -166,6 +168,7 @@ export function PolicyEditorFrame<
         </div>
       )}
 
+      {status.kind === 'ready' && form && help}
       {status.kind === 'ready' && form && (
         <form
           noValidate
