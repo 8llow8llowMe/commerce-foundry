@@ -19,10 +19,13 @@ import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 어드민 상담 큐 · 상세 · 본인 수락 · 상태 변경(#471 A2). 메서드마다 자기 트랜잭션을 연다 — Facade 가 낙관 충돌 재시도를 새 트랜잭션으로 하도록.
+ *
+ * <p>목록의 페이지와 전체 건수, 상세의 요약과 처리 이력은 각 요청에서 같은 스냅샷으로 읽는다.
  *
  * <p>대화 행을 잠그지 않는다. 조회 → 도메인 전이 → @Version 저장으로 동시 수락의 승패를 가르고, 전이 기록은 같은 트랜잭션에 쓴다.
  * 고객 글이 쓰일 때마다 version 이 오르므로 어드민이 기대 버전을 보내지 않는다.
@@ -36,7 +39,7 @@ public class ConversationAdminProcessor {
     private final SnowflakeIdGenerator ids;
     private final ConversationMessageProcessor messages;
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<ConversationAdminSummaryInfo> list(ConversationStatus status, Long assigneeMemberId, int page, int size,
                                                   HandoffRequestedWindow handoffWindow) {
         Objects.requireNonNull(status);
@@ -46,7 +49,7 @@ public class ConversationAdminProcessor {
         return conversations.findAdminPage(status, assigneeMemberId, page, size, handoffWindow).map(ConversationAdminSummaryInfo::from);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ConversationAdminDetailInfo get(long id) {
         Conversation conversation = find(id);
         return new ConversationAdminDetailInfo(ConversationAdminSummaryInfo.from(conversation),
