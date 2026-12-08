@@ -2,10 +2,12 @@ import { ApiError, type PageResponse } from '@cf/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DRAFT_PAGE_ID,
+  decodeDocument,
   draftContentProblem,
   draftWriteProblem,
   isDraftConflict,
   readDraft,
+  readDraftVersion,
   saveDraft,
   type DraftSnapshot,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
@@ -13,6 +15,7 @@ import {
   REFERENCE_NAMES,
   toDocument,
   toEditorBlocks,
+  type DocumentV1,
   type EditorBlock,
   type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
@@ -34,9 +37,18 @@ type Operation =
   | '초안 조회 중…'
   | '초안 저장 중…'
   | '게시 이력 조회 중…'
+  | '게시본 미리보기 조회 중…'
   | '초안 게시 중…'
   | '게시본 복원 중…'
   | null;
+
+export type RestorationPreview = {
+  version: number;
+  title: string;
+  document: DocumentV1;
+  documentJson: string;
+  baseVersion: number;
+};
 
 const READING = '초안 조회 중…';
 const READ_ERROR = '최신 초안을 조회하지 못했습니다. 다시 조회해 주세요.';
@@ -95,6 +107,7 @@ export function useGridPreviewDraft(
   const [latestPublication, setLatestPublication] = useState<
     PublicationRecord | null | undefined
   >();
+  const [restorationPreview, setRestorationPreview] = useState<RestorationPreview | null>(null);
   const pending = useRef<AbortController | null>(null);
   const cooldownTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const complete = useCallback((controller: AbortController, next: DraftView) => {
@@ -152,6 +165,7 @@ export function useGridPreviewDraft(
   async function reread() {
     const controller = start(READING);
     if (!controller) return;
+    setRestorationPreview(null);
     const { snapshot: latest, denied } = await fetchLatest(
       fetchImpl,
       controller.signal,
@@ -260,6 +274,7 @@ export function useGridPreviewDraft(
     if (view.kind === 'unopened') return;
     const controller = start('게시 이력 조회 중…');
     if (!controller) return;
+    setRestorationPreview(null);
     try {
       const result = await readPublications(fetchImpl, controller.signal, pageId, page);
       if (pending.current !== controller) return;
@@ -267,50 +282,112 @@ export function useGridPreviewDraft(
       if (page === 0) setLatestPublication(result.contents[0] ?? null);
       complete(controller, view);
     } catch (cause) {
-      if (controller.signal.aborted) return;
-      const denied = accessDeniedOf(cause);
-      if (denied) {
-        setPublications(null);
-        setLatestPublication(undefined);
-        complete(controller, {
-          ...view,
-          kind: 'review',
-          latest: null,
-          message:
-            denied === 'unauthorized'
-              ? '로그인이 만료되었습니다. 다시 로그인한 뒤 최신 초안을 조회해 주세요.'
-              : '게시 이력을 조회할 권한이 없습니다.',
-        });
-        return;
-      }
+      publicationReadFailed(controller, cause, view, '게시 이력');
+    }
+  }
+
+  function publicationReadFailed(
+    controller: AbortController,
+    cause: unknown,
+    draft: Exclude<DraftView, { kind: 'unopened' }>,
+    subject: '게시 이력' | '게시본 문서',
+  ) {
+    if (pending.current !== controller) return;
+    const denied = accessDeniedOf(cause);
+    if (denied) {
+      setPublications(null);
+      setLatestPublication(undefined);
+      setRestorationPreview(null);
       complete(controller, {
-        ...view,
-        message: '게시 이력을 조회하지 못했습니다. 다시 시도해 주세요.',
+        ...draft,
+        kind: 'review',
+        latest: null,
+        message:
+          denied === 'unauthorized'
+            ? '로그인이 만료되었습니다. 다시 로그인한 뒤 최신 초안을 조회해 주세요.'
+            : subject === '게시 이력'
+              ? '게시 이력을 조회할 권한이 없습니다.'
+              : '게시본 문서를 조회할 권한이 없습니다.',
+      });
+    } else {
+      complete(controller, {
+        ...draft,
+        message:
+          subject === '게시 이력'
+            ? '게시 이력을 조회하지 못했습니다. 다시 시도해 주세요.'
+            : '게시본 문서를 조회하지 못했습니다. 다시 시도해 주세요.',
       });
     }
   }
 
+  async function reviewRestoration(version: number) {
+    if (view.kind !== 'ready' || !publications?.contents.some((row) => row.version === version))
+      return;
+    const controller = start('게시본 미리보기 조회 중…');
+    if (!controller) return;
+    setRestorationPreview(null);
+    try {
+      const detail = await readDraftVersion(
+        fetchImpl,
+        controller.signal,
+        view.base.slug,
+        version,
+        pageId,
+      );
+      if (pending.current !== controller) return;
+      const document = detail.schemaVersion === 1 ? decodeDocument(detail.documentJson) : null;
+      if (!document) {
+        complete(controller, { ...view, message: '이 게시본은 현재 빌더에서 미리볼 수 없습니다.' });
+        return;
+      }
+      setRestorationPreview({
+        version,
+        title: detail.title,
+        document,
+        documentJson: detail.documentJson,
+        baseVersion: view.base.version,
+      });
+      complete(controller, { ...view, message: '' });
+    } catch (cause) {
+      publicationReadFailed(controller, cause, view, '게시본 문서');
+    }
+  }
+
+  function cancelRestoration() {
+    setRestorationPreview(null);
+  }
+
   async function changePublication(sourceVersion?: number) {
     if (view.kind !== 'ready' || dirty || cooldownTimer.current !== null) return;
-    const restoring = sourceVersion !== undefined;
-    if (restoring && !publications?.contents.some(({ version }) => version === sourceVersion))
+    const preview = sourceVersion === undefined ? null : restorationPreview;
+    if (
+      sourceVersion !== undefined &&
+      (!preview ||
+        preview.version !== sourceVersion ||
+        preview.baseVersion !== view.base.version ||
+        !publications?.contents.some(({ version }) => version === sourceVersion))
+    )
       return;
-    const controller = start(restoring ? '게시본 복원 중…' : '초안 게시 중…');
+    const controller = start(preview ? '게시본 복원 중…' : '초안 게시 중…');
     if (!controller) return;
-    const action = restoring ? '복원' : '게시';
+    setRestorationPreview(null);
+    const action = preview ? '복원' : '게시';
     try {
-      if (restoring) {
+      if (preview) {
         const draft = await restoreDraft(
           fetchImpl,
           controller.signal,
           pageId,
           view.base,
-          sourceVersion,
+          preview.version,
         );
+        if (draft.title !== preview.title || draft.documentJson !== preview.documentJson) {
+          throw new ApiError('invalidResponse', null, null, null);
+        }
         const message =
           draft.version === view.base.version
             ? '선택한 게시본이 이미 최신 초안입니다.'
-            : `${sourceVersion}번 게시본을 초안 ${draft.version}번으로 복원했습니다. 게시하면 공개본이 바뀝니다.`;
+            : `${preview.version}번 게시본을 초안 ${draft.version}번으로 복원했습니다. 게시하면 공개본이 바뀝니다.`;
         complete(controller, openDraft(draft, sampleReferences, message));
       } else {
         const published = await publishDraft(
@@ -336,7 +413,7 @@ export function useGridPreviewDraft(
         return;
       }
       const missingReference = missingReferenceType(cause);
-      if (!restoring && missingReference) {
+      if (!preview && missingReference) {
         const name = REFERENCE_NAMES[missingReference];
         complete(controller, {
           ...view,
@@ -345,7 +422,7 @@ export function useGridPreviewDraft(
         return;
       }
       const denied = accessDeniedOf(cause);
-      if (!restoring || denied || (cause instanceof ApiError && cause.status === 404)) {
+      if (!preview || denied || (cause instanceof ApiError && cause.status === 404)) {
         setPublications(null);
         setLatestPublication(undefined);
       }
@@ -377,6 +454,12 @@ export function useGridPreviewDraft(
     publications,
     latestPublication,
     loadPublications,
+    restorationPreview:
+      view.kind === 'ready' && restorationPreview?.baseVersion === view.base.version
+        ? restorationPreview
+        : null,
+    reviewRestoration,
+    cancelRestoration,
     changePublication,
   };
 }

@@ -21,7 +21,11 @@
 
 /* 컨테이너 쿼리는 콘텐츠 폭을 쓰므로 그리드 여백은 컨테이너 안쪽에 둔다. */
 @container grid-preview (width >= 768px) {
-  .block {
+  .viewport:not([data-preview-layout='mobile']) .block {
     grid-column: span var(--desktop-span);
   }
+}
+
+.viewport[data-preview-layout='desktop'] .block {
+  grid-column: span var(--desktop-span);
 }

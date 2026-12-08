@@ -92,6 +92,9 @@ export function GridDraftEditor({
     publications,
     latestPublication,
     loadPublications,
+    restorationPreview,
+    reviewRestoration,
+    cancelRestoration,
     changePublication,
   } = useGridPreviewDraft(fetchImpl, publicationPageId ?? DRAFT_PAGE_ID, !publicationPageId);
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
@@ -255,12 +258,16 @@ export function GridDraftEditor({
         <div className={PANEL}>
           <GridPublications
             draftVersion={view.base.version}
+            preview={restorationPreview}
             history={publications}
             latest={latestPublication}
             loading={operation !== null || isDragging}
+            reviewBlocked={editLocked || isDragging}
             writeBlocked={editLocked || isDragging || dirty || cooldownMessage !== null}
             onRead={loadPublications}
             onPublish={() => changePublication()}
+            onReview={reviewRestoration}
+            onCancel={cancelRestoration}
             onRestore={changePublication}
           />
         </div>

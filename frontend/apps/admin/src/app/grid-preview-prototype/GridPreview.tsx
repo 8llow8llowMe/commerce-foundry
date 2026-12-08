@@ -3,11 +3,20 @@ import { Fragment, type CSSProperties, type ReactNode } from 'react';
 import type { Block, EditorBlock } from '@/app/grid-preview-prototype/grid-preview-model';
 import styles from './grid-preview.module.css';
 
-export function GridPreview({ items, width }: { items: EditorBlock[]; width: number | null }) {
+export function GridPreview({
+  items,
+  width,
+  layout,
+}: {
+  items: EditorBlock[];
+  width: number | null;
+  layout?: 'desktop' | 'mobile';
+}) {
   return (
     <div
       className={cx(styles.viewport, 'mx-auto w-full max-w-full bg-muted')}
       style={{ width: width ?? undefined }}
+      data-preview-layout={layout}
       data-testid="grid-preview-viewport"
     >
       <div className={cx(styles.grid, 'p-3 sm:p-4')} data-testid="grid-preview-grid">
