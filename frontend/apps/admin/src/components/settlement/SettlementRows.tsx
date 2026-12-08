@@ -20,7 +20,7 @@ const dayHeaders = [
   '수수료',
   'PG 지급 금액',
   '미해결 불일치',
-  '마지막 수집 성공 (KST)',
+  '마지막 PG 수집 성공 (KST)',
   '마지막 대사 완료 (KST)',
 ];
 const mismatchHeaders = [
@@ -73,7 +73,14 @@ export function SettlementDayRows({
                   </td>
                   <td className={cell}>{row.collectedAt ? formatAdminMoney(row.feeTotal) : '—'}</td>
                   <td className={cell}>
-                    {row.collectedAt ? formatAdminMoney(row.payOutTotal) : '—'}
+                    {row.collectedAt ? (
+                      <>
+                        <span>{formatAdminMoney(row.payOutTotal)}</span>
+                        <span className="block text-xs text-muted-fg">마지막 수집 성공분</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-fg">수집 성공 기록 없음</span>
+                    )}
                   </td>
                   <td className={cell}>{row.reconciledAt ? row.mismatchCount : '—'}</td>
                   <td className={cell}>
