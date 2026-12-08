@@ -17,10 +17,13 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { AccessNotice } from '@/components/AccessNotice';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import { GridDraftHistory } from '@/app/grid-preview-prototype/GridDraftHistory';
+import { GridPublications } from '@/app/grid-preview-prototype/GridPublications';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
+  DRAFT_PAGE_ID,
   fitsDraftAddLimits,
   textRunProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
@@ -57,7 +60,17 @@ export function GridPreviewPrototype() {
   return <GridDraftEditor fetchImpl={fetchImpl} />;
 }
 
-export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
+export function GridPublicationEditor({ pageId }: { pageId: string }) {
+  return <GridDraftEditor fetchImpl={fetch} publicationPageId={pageId} />;
+}
+
+export function GridDraftEditor({
+  fetchImpl,
+  publicationPageId,
+}: {
+  fetchImpl: typeof fetch;
+  publicationPageId?: string;
+}) {
   const dndId = useId();
   const {
     view,
@@ -69,7 +82,11 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
     reread,
     save,
     applyLatest,
-  } = useGridPreviewDraft(fetchImpl);
+    publications,
+    latestPublication,
+    loadPublications,
+    changePublication,
+  } = useGridPreviewDraft(fetchImpl, publicationPageId ?? DRAFT_PAGE_ID);
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
   const editLocked = operation !== null || view.kind !== 'ready';
   const [isDragging, setIsDragging] = useState(false);
@@ -118,6 +135,9 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
 
   function addBlock(type: Block['type']) {
     if (editLocked || isDragging) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+    if (publicationPageId && (type === 'product' || type === 'look')) {
+      return '이 화면에서는 기존 문서의 상품·룩 참조를 편집할 수 있습니다.';
+    }
     const item = createTopLevelBlock(items, type);
     const next = [...items, item];
     if (!fitsDraftAddLimits(toDocument(next))) {
@@ -152,13 +172,22 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
     editItems((current) => updateTextRun(current, key, index, text));
   }
 
+  if (publicationPageId && view.kind === 'unopened' && view.denied) {
+    return <AccessNotice denied={view.denied} />;
+  }
+
+  const Content = publicationPageId ? 'div' : 'main';
   return (
-    <main className="min-w-0 space-y-8 py-8">
+    <Content className="min-w-0 space-y-8 py-8">
       <header className={PANEL}>
-        <h1 className="text-2xl font-semibold">페이지 그리드 미리보기</h1>
-        <p className="mt-2 text-sm text-muted-fg">
-          개발용 합성 초안입니다. 새로고침하면 합성 초안의 초깃값으로 돌아갑니다.
-        </p>
+        <h1 className="text-2xl font-semibold">
+          {publicationPageId ? '페이지 그리드 편집' : '페이지 그리드 미리보기'}
+        </h1>
+        {!publicationPageId && (
+          <p className="mt-2 text-sm text-muted-fg">
+            개발용 합성 초안입니다. 새로고침하면 합성 초안의 초깃값으로 돌아갑니다.
+          </p>
+        )}
         <div className="mt-3 space-y-2">
           {view.kind !== 'unopened' && <p className="font-medium">{view.base.title}</p>}
           <div role="status" className="space-y-1 text-sm">
@@ -204,6 +233,21 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         </div>
       </header>
 
+      {publicationPageId && view.kind !== 'unopened' && (
+        <div className={PANEL}>
+          <GridPublications
+            draftVersion={view.base.version}
+            history={publications}
+            latest={latestPublication}
+            loading={operation !== null || isDragging}
+            writeBlocked={editLocked || isDragging || dirty || cooldownMessage !== null}
+            onRead={loadPublications}
+            onPublish={() => changePublication()}
+            onRestore={changePublication}
+          />
+        </div>
+      )}
+
       <section className={cx(PANEL, 'space-y-3')} hidden={view.kind === 'unopened'}>
         <h2 className="text-lg font-semibold">최상위 블록 편집</h2>
         {items.length > 0 ? (
@@ -211,7 +255,12 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
         ) : (
           <p className="text-sm text-muted-fg">초안에 블록이 없습니다.</p>
         )}
-        <AddBlockControls editLocked={editLocked} isDragging={isDragging} onAdd={addBlock} />
+        <AddBlockControls
+          editLocked={editLocked}
+          isDragging={isDragging}
+          allowSampleReferences={!publicationPageId}
+          onAdd={addBlock}
+        />
         <DndContext
           id={dndId}
           sensors={sensors}
@@ -298,7 +347,11 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
 
       {view.kind !== 'unopened' && (
         <div className={PANEL}>
-          <GridDraftHistory fetchImpl={fetchImpl} slug={view.base.slug} />
+          <GridDraftHistory
+            fetchImpl={fetchImpl}
+            slug={view.base.slug}
+            pageId={publicationPageId}
+          />
         </div>
       )}
 
@@ -313,7 +366,7 @@ export function GridDraftEditor({ fetchImpl }: { fetchImpl: typeof fetch }) {
           </pre>
         </details>
       </div>
-    </main>
+    </Content>
   );
 }
 
