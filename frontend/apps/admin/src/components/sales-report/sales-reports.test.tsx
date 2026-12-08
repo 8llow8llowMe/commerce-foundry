@@ -28,7 +28,25 @@ const API = '/api/v1/admin/reports/sales';
 const PATH = '/reports/sales';
 const META = SALES_REPORT_META;
 const totals = SALES_REPORT_TOTALS;
-const result = salesReportResult;
+const noCurrent = {
+  orderCount: 0,
+  grossAmount: 0,
+  refundedAmount: 0,
+  netAmount: 0,
+  averageOrderAmount: null,
+  cancellationOrderCount: 0,
+  returnOrderCount: 0,
+  cancellationRate: null,
+  returnRate: null,
+};
+
+function result() {
+  const snapshot = salesReportResult();
+  const usd = snapshot.currencies[1]!;
+  // The detail fixture has a current USD total, which comes with a shipping summary in storage.
+  usd.shippingScopes = [{ shippingScope: 'INTERNATIONAL', ...usd.totals }];
+  return snapshot;
+}
 
 function ok(dataBody: unknown) {
   return Response.json({ dataHeader: { success: true }, dataBody });
@@ -302,10 +320,11 @@ describe('어드민 매출 리포트 조회', () => {
     expect(node.textContent).not.toContain('매출 리포트 CSV 받기');
   });
 
-  const trendTable = (currency: string) =>
+  const reportTable = (currency: string, title: string) =>
     [...node.querySelectorAll<HTMLTableElement>(`[aria-label="${currency} 매출"] table`)].find(
-      (table) => table.caption?.textContent?.startsWith('일별 순매출 추이'),
+      (table) => table.caption?.textContent?.startsWith(title),
     );
+  const trendTable = (currency: string) => reportTable(currency, '일별 순매출 추이');
 
   it('v1의 기존 합계와 CSV를 표시하며 일별 값은 읽지 않는다', async () => {
     const content = result();
@@ -375,6 +394,10 @@ describe('어드민 매출 리포트 조회', () => {
     );
     await render(<SalesReportDetail reportId={ID} />);
 
+    const krwHeader = node.querySelector('[aria-label="KRW 매출"] > div:first-child');
+    expect(krwHeader?.textContent).toContain('이번 기간 부분 관측');
+    expect(trendTable('KRW')?.caption?.textContent).toContain('KRW · 부분 관측 · 7일 중 3일 기록');
+    expect(trendTable('USD')?.caption?.textContent).toContain('USD · 부분 관측 · 7일 중 1일 기록');
     const krwRows = trendTable('KRW')!.tBodies[0]!.rows;
     const usdRows = trendTable('USD')!.tBodies[0]!.rows;
     const fill = (cell: HTMLTableCellElement) =>
@@ -399,6 +422,130 @@ describe('어드민 매출 리포트 조회', () => {
     expect(node.textContent).toContain('직전 기간 대비');
     expect(node.textContent).toContain('매출 리포트 CSV 받기');
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + '/' + ID]);
+  });
+
+  it('통화 섹션이 없는 저장 리포트에는 빈 안내와 CSV만 남긴다', async () => {
+    const content = result();
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        definitionVersion: 'v2',
+        result: {
+          ...content,
+          currencies: [],
+          missingDates: Array.from({ length: 7 }, (_, index) => `2026-11-${16 + index}`),
+          previousMissingDateCount: 7,
+          sourceDefinitionVersions: [],
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    expect(node.textContent).toContain('저장된 매출 수치가 없습니다.');
+    expect(node.textContent).toContain('매출 리포트 CSV 받기');
+    expect(node.querySelector('table')).toBeNull();
+    expect(node.querySelector('[aria-label="KRW 매출"], [aria-label="USD 매출"]')).toBeNull();
+  });
+
+  it('전역 누락일이 없어도 완전 관측과 결제수단만 존재하는 통화를 구분한다', async () => {
+    const content = result();
+    const [krw, usd] = content.currencies;
+    const dates = Array.from({ length: 7 }, (_, index) => `2026-11-${16 + index}`);
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        definitionVersion: 'v2',
+        result: {
+          ...content,
+          missingDates: [],
+          truncatedDates: [META.startDate],
+          currencies: [
+            {
+              ...krw,
+              dailyNetSales: dates.map((date, index) => ({ date, netAmount: index ? 1500 : 0 })),
+            },
+            {
+              ...usd,
+              totals: noCurrent,
+              shippingScopes: [],
+              paymentMethods: [{ method: 'PAYPAL', approvalCount: 1, grossApprovedAmount: 125 }],
+              dailyNetSales: [],
+            },
+          ],
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+
+    const krwTrend = trendTable('KRW')!;
+    const usdTrend = trendTable('USD')!;
+    expect(krwTrend.caption?.textContent).toContain('KRW · 전체 날짜 관측 · 7일 중 7일 기록');
+    expect(krwTrend.tBodies[0]?.rows[0]?.cells[1]?.textContent).toBe('0원');
+    expect(usdTrend.caption?.textContent).toContain('USD · 미관측 · 7일 중 0일 기록');
+    expect(usdTrend.textContent).toContain('이 기간에 저장된 일별 순매출 기록이 없습니다.');
+    expect(usdTrend.querySelector('[aria-hidden]')).toBeNull();
+    const usdSection = node.querySelector('[aria-label="USD 매출"]');
+    expect(usdSection?.textContent).toContain('이번 기간에 이 통화의 매출 요약 기록이 없습니다.');
+    expect(usdSection?.textContent).toContain('$1.25');
+    expect(usdSection?.textContent).not.toContain('$0.00');
+    const usdComparison = reportTable('USD', '직전 기간 대비')!;
+    expect(usdComparison.caption?.textContent).toContain('직전 기간 날짜별 관측 범위 확인 불가');
+    const usdNet = usdComparison.tBodies[0]!.rows[2]!.cells;
+    expect([...usdNet].map((cell) => cell.textContent)).toEqual([
+      '순매출',
+      '기록 없음',
+      '$10.00',
+      '—',
+      '—',
+    ]);
+    expect(usdNet[1]?.querySelector('[aria-hidden]')).toBeNull();
+  });
+
+  it.each([
+    { missing: 0, label: '전체 날짜 관측', previous: '0원' },
+    { missing: 6, label: '부분 관측', previous: '0원' },
+    { missing: 7, label: '미관측', previous: '기록 없음' },
+  ])('단일 통화에서 직전 요약일이 $missing일 비어 있을 때의 비교', async (testCase) => {
+    const content = result();
+    const [krw] = content.currencies;
+    const previousOrders = 7 - testCase.missing;
+    const previousGross = previousOrders * 1000;
+    fetchMock.mockResolvedValue(
+      ok({
+        ...META,
+        jobId: null,
+        result: {
+          ...content,
+          missingDates: [],
+          previousMissingDateCount: testCase.missing,
+          currencies: [
+            {
+              ...krw,
+              comparison: {
+                previousOrderCount: previousOrders,
+                previousGrossAmount: previousGross,
+                previousNetAmount: 0,
+                orderCount: { difference: 2 - previousOrders, rate: null },
+                grossAmount: { difference: 12000 - previousGross, rate: null },
+                netAmount: { difference: 9000, rate: null },
+              },
+            },
+          ],
+        },
+        notices: [],
+      }),
+    );
+    await render(<SalesReportDetail reportId={ID} />);
+    const comparison = reportTable('KRW', '직전 기간 대비')!;
+    expect(comparison.caption?.textContent).toContain('이번 기간 날짜별 관측 범위 확인 불가');
+    expect(comparison.caption?.textContent).toContain('직전 기간 ' + testCase.label);
+    const net = comparison.tBodies[0]!.rows[2]!.cells;
+    expect(net[2]?.textContent).toBe(testCase.previous);
+    expect(net[3]?.textContent).toBe(testCase.missing === 7 ? '—' : '9,000원');
   });
 
   it.each([
@@ -443,7 +590,12 @@ describe('어드민 매출 리포트 조회', () => {
             missingDates: [],
             currencies: [
               { ...content.currencies[0], dailyNetSales: [{ date: endDate, netAmount: 100 }] },
-              { ...content.currencies[1], dailyNetSales: [] },
+              {
+                ...content.currencies[1],
+                totals: noCurrent,
+                shippingScopes: [],
+                dailyNetSales: [],
+              },
             ],
           },
           notices: [],
@@ -579,14 +731,10 @@ describe('어드민 매출 리포트 조회', () => {
     );
     await render(<SalesReportDetail reportId={ID} />);
 
-    const findTable = (currency: string, caption: string) =>
-      [...node.querySelectorAll<HTMLTableElement>(`[aria-label="${currency} 매출"] table`)].find(
-        (table) => table.caption?.textContent?.startsWith(caption),
-      )!;
     const fill = (cell: HTMLTableCellElement) =>
       cell.querySelector<HTMLElement>('[aria-hidden="true"] [style]');
-    const krwComparison = findTable('KRW', '직전 기간 대비');
-    const usdComparison = findTable('USD', '직전 기간 대비');
+    const krwComparison = reportTable('KRW', '직전 기간 대비')!;
+    const usdComparison = reportTable('USD', '직전 기간 대비')!;
     expect(krwComparison.tHead?.textContent).toContain('이번 기간 (2026-11-16 ~ 2026-11-22)');
     expect(krwComparison.tHead?.textContent).toContain('직전 기간 (2026-11-09 ~ 2026-11-15)');
     expect(krwComparison.caption?.textContent).toContain('기록이 없는 날짜');
@@ -604,7 +752,7 @@ describe('어드민 매출 리포트 조회', () => {
     expect(fill(usdNet[1]!)?.classList.contains('right-1/2')).toBe(true);
     expect(fill(usdNet[2]!)).toBeNull();
 
-    const categories = findTable('KRW', '카테고리별 매출');
+    const categories = reportTable('KRW', '카테고리별 매출')!;
     expect(categories.caption?.textContent).toContain('상품 집계가 일부인 날짜');
     const [positive, negative, zero] = [...categories.tBodies[0]!.rows];
     expect(positive!.cells[0]!.getAttribute('scope')).toBe('row');
@@ -615,7 +763,7 @@ describe('어드민 매출 리포트 조회', () => {
     expect(fill(negative!.cells[2]!)?.classList.contains('right-1/2')).toBe(true);
     expect(zero!.cells[2]!.textContent).toBe('0원');
     expect(fill(zero!.cells[2]!)).toBeNull();
-    expect(findTable('USD', '카테고리별 매출').textContent).toContain(
+    expect(reportTable('USD', '카테고리별 매출')?.textContent).toContain(
       '저장된 카테고리 금액이 없습니다.',
     );
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + '/' + ID]);

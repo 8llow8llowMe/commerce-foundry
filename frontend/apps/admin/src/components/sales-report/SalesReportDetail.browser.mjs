@@ -36,7 +36,7 @@ const expectedCurrencies = {
       ['국내', 1, ['7,000원', '2,000원', '5,000원'], [7_000, 2_000, 5_000]],
       ['해외', 1, ['5,000원', '1,000원', '4,000원'], [5_000, 1_000, 4_000]],
     ],
-    netComparison: ['순매출', '9,000원', '0원', '9,000원', '—'],
+    netComparison: ['순매출', '9,000원', '확인 불가', '—', '—'],
     previousNet: [0, 9_000, null],
   },
   USD: {
@@ -145,6 +145,18 @@ async function expectStoredBreakdown(page, version) {
       has: page.getByRole('rowheader', { name: '순매출', exact: true }),
     });
     assert.deepEqual(await netSale.locator('th, td').allTextContents(), expected.netComparison);
+    if (currency === 'KRW') {
+      assert.match(
+        await comparison.locator('caption').textContent(),
+        /직전 기간 해당 통화의 관측 여부 확인 불가/,
+      );
+      assert.equal(
+        await netSale.getByRole('cell', { name: '확인 불가' }).locator('[aria-hidden]').count(),
+        0,
+      );
+    } else {
+      assert.match(await comparison.locator('caption').textContent(), /직전 기간 부분 관측/);
+    }
 
     const table = section.getByRole('table', { name: '배송 범위별 매출' });
     assert.deepEqual(await table.getByRole('columnheader').allTextContents(), [
@@ -173,11 +185,15 @@ async function expectDailyTrend(page, version) {
   }
 
   assert.equal(await legacy.count(), 0);
-  for (const [currency, firstDay, lastDay] of [
-    ['KRW', '4,000원', '5,000원'],
-    ['USD', '$0.00', '기록 없음'],
+  for (const [currency, firstDay, lastDay, observedDays] of [
+    ['KRW', '4,000원', '5,000원', 2],
+    ['USD', '$0.00', '기록 없음', 1],
   ]) {
     const table = currencySection(page, currency).getByRole('table', dailyTable);
+    assert.match(
+      await table.locator('caption').textContent(),
+      new RegExp(currency + ' · 부분 관측 · 7일 중 ' + observedDays + '일 기록'),
+    );
     assert.deepEqual(await table.getByRole('rowheader').allTextContents(), [
       '2026-11-16',
       ...missingDates,
