@@ -9,10 +9,12 @@ export const VISIT_SUMMARY = '/api/v1/admin/analytics/summary';
 export const VISIT_COUNTRIES = '/api/v1/admin/analytics/countries';
 export const ORDERS = '/api/v1/admin/orders';
 export const SALES_REPORTS = '/api/v1/admin/reports/sales';
+export const SALES_REPORT_OBSERVATION = SALES_REPORTS + '/scheduled-observation';
 export const SALES_REPORT_IDS = {
   daily: '4611686018427387910',
   weekly: '4611686018427387908',
   emptyDaily: '4611686018427387912',
+  scheduledDaily: '4611686018427387913',
 };
 
 const baseSnapshot = salesReportResult();
@@ -166,6 +168,14 @@ const salesDetails = new Map([
   ],
 ]);
 
+const scheduledDaily = {
+  ...salesDetails.get(daily.reportId),
+  reportId: SALES_REPORT_IDS.scheduledDaily,
+  source: { code: 'SCHEDULED', name: '정기 생성', description: '정기 작업에서 만들었습니다.' },
+  jobId: '4611686018427387923',
+};
+salesDetails.set(scheduledDaily.reportId, scheduledDaily);
+
 function json(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   response.end(JSON.stringify(body));
@@ -222,6 +232,7 @@ export async function startHomeMetricsGateway() {
   const problems = [];
   let mode = 'regular';
   let salesMode = 'noReports';
+  let observationMode = 'NOT_RUN';
   let weeklyOrderResponse;
 
   const server = createServer(async (request, response) => {
@@ -262,6 +273,23 @@ export async function startHomeMetricsGateway() {
         return read(emptyPage(size), mode === 'unavailable' && weeklyCount ? 503 : 200);
       }
 
+      if (pathname === SALES_REPORT_OBSERVATION) {
+        assert.notEqual(role, 'STAFF', endpoint);
+        assert.deepEqual([...searchParams], [['period', 'DAILY']], endpoint);
+        if (typeof observationMode === 'number') return read(null, observationMode);
+        return read(
+          {
+            periodType: scheduledDaily.periodType,
+            startDate: scheduledDaily.startDate,
+            endDate: scheduledDaily.endDate,
+            status: { code: observationMode, name: '', description: '' },
+            reportId: observationMode === 'GENERATED' ? scheduledDaily.reportId : null,
+            jobId: observationMode === 'NOT_RUN' ? null : scheduledDaily.jobId,
+            sourceFailureDate: null,
+          },
+          200,
+        );
+      }
       if (pathname === SALES_REPORTS) {
         const periodType = searchParams.get('periodType');
         assert.ok(periodType === 'DAILY' || periodType === 'WEEKLY', endpoint);
@@ -284,8 +312,12 @@ export async function startHomeMetricsGateway() {
         return read(detail, salesMode === 'forbidden' && reportId === weekly.reportId ? 403 : 200);
       }
 
-      if (pathname === '/api/v1/admin/jobs/' + daily.jobId) {
-        return ok({ jobId: daily.jobId, status: { code: 'SUCCEEDED', name: '성공' } });
+      const jobId = pathname.slice('/api/v1/admin/jobs/'.length);
+      if (
+        pathname.startsWith('/api/v1/admin/jobs/') &&
+        [daily.jobId, scheduledDaily.jobId].includes(jobId)
+      ) {
+        return ok({ jobId, status: { code: 'SUCCEEDED', name: '성공' } });
       }
       switch (pathname) {
         case VISIT_COUNTRIES:
@@ -357,6 +389,9 @@ export async function startHomeMetricsGateway() {
     },
     setMode(nextMode) {
       mode = nextMode;
+    },
+    setObservationMode(nextMode) {
+      observationMode = nextMode;
     },
     setSalesMode(nextMode) {
       salesMode = nextMode;
