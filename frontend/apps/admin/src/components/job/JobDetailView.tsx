@@ -24,9 +24,11 @@ import { JobFields } from './JobFields';
 export function JobDetailView({
   jobId,
   preflightReader,
+  canRegister = false,
 }: {
   jobId: string;
   preflightReader?: string | null;
+  canRegister?: boolean;
 }) {
   const [controller] = useState(() => createJobDetailController(jobId));
   const { view, pollFailed, cancelling, cancelError } = useSyncExternalStore(
@@ -101,6 +103,7 @@ export function JobDetailView({
                 key={preflightReader}
                 jobId={jobId}
                 operatorId={preflightReader}
+                canRegister={canRegister}
               />
             )}
         </>

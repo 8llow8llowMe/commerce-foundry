@@ -8,10 +8,15 @@ import {
   type PreflightEncoding,
 } from './contract';
 
-export type PreflightAttempt = { sourceId: string; encoding: PreflightEncoding; key: string };
+type PreflightInput = (
+  | { sourceId: string; files?: never }
+  | { sourceId?: never; files: { productSourceId: string; skuSourceId: string } }
+) & { encoding: PreflightEncoding };
+
+export type PreflightAttempt = { input: PreflightInput; key: string };
 
 export async function registerPreflight(
-  { sourceId, encoding, key }: PreflightAttempt,
+  { input, key }: PreflightAttempt,
   operatorId: string,
 ): Promise<string> {
   let status = 0;
@@ -19,7 +24,7 @@ export async function registerPreflight(
     PREFLIGHT_REGISTRATION_PATH,
     {
       method: 'POST',
-      json: { sourceId, encoding },
+      json: input,
       idempotencyKey: key,
       headers: { [PREFLIGHT_OPERATOR_HEADER]: operatorId },
     },
@@ -95,15 +100,17 @@ export function registrationIssue(cause: unknown): RegistrationIssue {
   return { kind: 'unknown', message: UNKNOWN_REGISTRATION };
 }
 
-export function downloadIssue(cause: unknown): { kind: 'error'; message: string } | LimitedRequest {
+export function downloadIssue(
+  cause: unknown,
+): { kind: 'error' | 'expired'; message: string } | LimitedRequest {
   if (isServiceError(cause)) {
     const access = accessIssue(cause);
     if (access) return { kind: 'blocked', message: access };
     if (cause.status === 404) {
       return { kind: 'error', message: '다운로드할 사전 검증 결과를 찾을 수 없습니다.' };
     }
-    if (cause.status === 410) {
-      return { kind: 'error', message: '사전 검증 결과의 보관 기간이 지났습니다.' };
+    if (cause.status === 410 && cause.code === 'JOB_023') {
+      return { kind: 'expired', message: '사전 검증 결과의 보관 기간이 지났습니다.' };
     }
     if (cause.status === 429) return retryAfter(cause);
   }

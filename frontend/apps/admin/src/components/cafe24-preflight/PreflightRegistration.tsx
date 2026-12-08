@@ -24,7 +24,7 @@ type State =
   | { kind: 'limited'; attempt: PreflightAttempt; waitMs: number; waiting: boolean }
   | { kind: 'accepted'; jobId: string };
 
-const sourceHelp = '준비된 파일을 가리키는 소문자 UUIDv7 입력 ID를 입력해 주세요.';
+const INVALID_SOURCE = '입력 ID의 형식을 확인해 주세요.';
 const noSubscription = () => () => {};
 const noUnresolvedRegistration = () => false;
 const storageKey = (operatorId: string) => `cf.admin.cafe24-preflight.unresolved.${operatorId}`;
@@ -47,11 +47,57 @@ function saveUnresolved(operatorId: string, unresolved: boolean): void {
   }
 }
 
+function SourceIdField({
+  id,
+  label,
+  value,
+  error,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  error: string | undefined;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className="text-sm font-medium">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="text"
+        required
+        maxLength={36}
+        value={value}
+        disabled={disabled}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? `${id}-error` : 'preflight-source-help'}
+        className="rounded-md border border-border bg-bg px-3 py-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-primary"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {error && (
+        <p id={`${id}-error`} role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function PreflightRegistration({ operatorId }: { operatorId: string }) {
-  const [sourceId, setSourceId] = useState('');
+  const [paired, setPaired] = useState(false);
+  const [productSourceId, setProductSourceId] = useState('');
+  const [skuSourceId, setSkuSourceId] = useState('');
   const [encoding, setEncoding] = useState<PreflightEncoding>('UTF_8');
   const [state, setState] = useState<State | null>(null);
-  const [sourceInvalid, setSourceInvalid] = useState(false);
+  const [showInputErrors, setShowInputErrors] = useState(false);
   const [openedList, setOpenedList] = useState(false);
   const inFlight = useRef(false);
   const unresolved = useSyncExternalStore(
@@ -64,6 +110,15 @@ export function PreflightRegistration({ operatorId }: { operatorId: string }) {
   const busy = view?.kind === 'submitting';
   const limited = view?.kind === 'limited';
   const blocked = view?.kind === 'blocked';
+  const inputsLocked = busy || limited || blocked;
+  const productError = isSourceId(productSourceId) ? undefined : INVALID_SOURCE;
+  const skuError = !paired
+    ? undefined
+    : !isSourceId(skuSourceId)
+      ? INVALID_SOURCE
+      : skuSourceId === productSourceId
+        ? '상품 CSV와 SKU CSV의 입력 ID는 서로 달라야 합니다.'
+        : undefined;
 
   useEffect(() => {
     if (state?.kind !== 'limited' || !state.waiting) return;
@@ -84,14 +139,21 @@ export function PreflightRegistration({ operatorId }: { operatorId: string }) {
     ) {
       return;
     }
-    if (!isSourceId(sourceId)) {
-      setSourceInvalid(true);
+    if (view?.kind !== 'limited' && (productError || skuError)) {
+      setShowInputErrors(true);
       return;
     }
     const attempt =
-      view?.kind === 'limited' ? view.attempt : { sourceId, encoding, key: createIdempotencyKey() };
+      view?.kind === 'limited'
+        ? view.attempt
+        : {
+            input: paired
+              ? { files: { productSourceId, skuSourceId }, encoding }
+              : { sourceId: productSourceId, encoding },
+            key: createIdempotencyKey(),
+          };
     inFlight.current = true;
-    setSourceInvalid(false);
+    setShowInputErrors(false);
     setState({ kind: 'submitting' });
     saveUnresolved(operatorId, true);
     try {
@@ -152,7 +214,9 @@ export function PreflightRegistration({ operatorId }: { operatorId: string }) {
           disabled={!openedList}
           onClick={() => {
             saveUnresolved(operatorId, false);
-            setSourceId('');
+            setPaired(false);
+            setProductSourceId('');
+            setSkuSourceId('');
             setEncoding('UTF_8');
             setOpenedList(false);
             setState(null);
@@ -167,48 +231,57 @@ export function PreflightRegistration({ operatorId }: { operatorId: string }) {
   return (
     <form noValidate onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
       <p className="text-sm text-muted-fg">
-        미리 준비된 상품 CSV의 형식과 데이터를 검사합니다. 등록한 계정에서 검증 결과를 내려받을 수
+        미리 준비된 CSV의 형식과 데이터를 검사합니다. 등록한 계정에서 검증 결과를 내려받을 수
         있습니다.
       </p>
       <div className="flex flex-col gap-1">
-        <label htmlFor="preflight-source-id" className="text-sm font-medium">
-          입력 ID
+        <label htmlFor="preflight-mode" className="text-sm font-medium">
+          검증할 CSV
         </label>
-        <input
-          id="preflight-source-id"
-          type="text"
-          required
-          maxLength={36}
-          value={sourceId}
-          disabled={busy || limited || blocked}
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          aria-invalid={sourceInvalid}
-          aria-describedby={sourceInvalid ? 'preflight-source-error' : 'preflight-source-help'}
-          className="rounded-md border border-border bg-bg px-3 py-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-primary"
+        <select
+          id="preflight-mode"
+          value={paired ? 'pair' : 'single'}
+          disabled={inputsLocked}
           onChange={(event) => {
-            setSourceId(event.target.value);
-            setSourceInvalid(false);
+            setPaired(event.target.value === 'pair');
+            setShowInputErrors(false);
           }}
-        />
-        <p id="preflight-source-help" className="text-sm text-muted-fg">
-          {sourceHelp}
-        </p>
-        {sourceInvalid && (
-          <p id="preflight-source-error" role="alert" className="text-sm text-danger">
-            입력 ID의 형식을 확인해 주세요.
-          </p>
-        )}
+          className="rounded-md border border-border bg-bg px-3 py-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <option value="single">상품 CSV 1개</option>
+          <option value="pair">상품 CSV + SKU CSV 2개</option>
+        </select>
       </div>
+      <p id="preflight-source-help" className="text-sm text-muted-fg">
+        준비된 파일을 가리키는 소문자 UUIDv7 입력 ID를 입력해 주세요.
+        {paired && ' 두 파일은 합성 상품·SKU CSV 규격으로 준비된 입력을 사용하세요.'}
+      </p>
+      <SourceIdField
+        id="preflight-source-id"
+        label={paired ? '상품 CSV 입력 ID' : '입력 ID'}
+        value={productSourceId}
+        error={showInputErrors ? productError : undefined}
+        disabled={inputsLocked}
+        onChange={setProductSourceId}
+      />
+      {paired && (
+        <SourceIdField
+          id="preflight-sku-source-id"
+          label="SKU CSV 입력 ID"
+          value={skuSourceId}
+          error={showInputErrors ? skuError : undefined}
+          disabled={inputsLocked}
+          onChange={setSkuSourceId}
+        />
+      )}
       <div className="flex flex-col gap-1">
         <label htmlFor="preflight-encoding" className="text-sm font-medium">
-          CSV 인코딩
+          {paired ? '두 CSV의 공통 인코딩' : 'CSV 인코딩'}
         </label>
         <select
           id="preflight-encoding"
           value={encoding}
-          disabled={busy || limited || blocked}
+          disabled={inputsLocked}
           onChange={(event) => setEncoding(event.target.value === 'MS949' ? 'MS949' : 'UTF_8')}
           className="rounded-md border border-border bg-bg px-3 py-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-primary"
         >
