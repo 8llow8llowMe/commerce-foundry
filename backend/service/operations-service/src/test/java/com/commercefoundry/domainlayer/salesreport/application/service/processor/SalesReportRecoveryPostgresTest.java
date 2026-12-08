@@ -4,9 +4,12 @@ import static com.commercefoundry.domainlayer.salesreport.application.port.in.Sa
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -19,9 +22,11 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobRegi
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
+import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportObservationResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.OrderSalesSummaryClient;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.PaymentApprovalSummaryClient;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.ProductCategoryClient;
@@ -29,10 +34,14 @@ import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse.Money;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.PaymentApprovalSummaryInternalResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.ProductCategoryInternalResponse;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportObservationAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -78,6 +87,8 @@ import tools.jackson.databind.ObjectMapper;
 class SalesReportRecoveryPostgresTest {
 
     private static final String TYPE = SalesReportJobProcessor.TYPE;
+    private static final String AGGREGATE = SalesDailyAggregateJobProcessor.TYPE;
+    private static final String SOURCE_UNAVAILABLE = "SALES_REPORT_SOURCE_UNAVAILABLE";
     private static final Instant BEFORE_MIDNIGHT = Instant.parse("2026-11-01T14:59:50Z");
     private static final LocalDate OCTOBER_END = LocalDate.of(2026, 10, 31);
     private static final Duration LEASE = Duration.ofSeconds(5);
@@ -87,6 +98,7 @@ class SalesReportRecoveryPostgresTest {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
 
     @Autowired private SalesReportTriggerUseCase trigger;
+    @Autowired private SalesReportObservationAdminUseCase observation;
     @Autowired private SalesDailyAggregateJobProcessor aggregateWorker;
     @Autowired private SalesReportJobProcessor worker;
     @Autowired private SalesReportStoreProcessor store;
@@ -176,6 +188,135 @@ class SalesReportRecoveryPostgresTest {
             """, (row, index) -> tuple(row.getLong("recipient_member_id"), row.getString("title")),
             "/admin/reports/sales/" + reportId))
             .containsExactly(tuple(7L, "일간 매출 리포트가 준비되었습니다 (2026-11-04)"));
+    }
+
+    @Test
+    void observesSameDateSourceFailureEmptyRecoveryAndOneSavedScheduledReport() {
+        clock.now = Instant.parse("2026-11-10T16:00:00Z");
+        LocalDate date = LocalDate.of(2026, 11, 10);
+        Instant from = Instant.parse("2026-11-09T15:00:00Z");
+        Instant to = Instant.parse("2026-11-10T15:00:00Z");
+        assertThat(observe(date).status().code()).isEqualTo("NOT_RUN");
+
+        var sourceUnavailable = CallNotPermittedException.createCallNotPermittedException(CircuitBreaker.ofDefaults("synthetic-source"));
+        doThrow(sourceUnavailable)
+            .doReturn(Response.success(new OrderSalesSummaryInternalResponse(from, to, "v1", List.of(), List.of(), false)))
+            .when(orders).summarize(from.toString(), to.toString());
+        when(payments.summarize(from.toString(), to.toString()))
+            .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(from, to, List.of())));
+
+        var request = new JobRequest(AGGREGATE, "{\"date\":\"2026-11-10\"}", "test:observation:same-date", null, 0, null);
+        Job aggregate = claim(registration.register(request).job(), "aggregate-first");
+        JobExecutionException failure = catchThrowableOfType(() -> aggregateWorker.execute(execution(aggregate)), JobExecutionException.class);
+        assertThat(failure).isNotNull();
+        assertThat(failure.getErrorCode()).isEqualTo(SOURCE_UNAVAILABLE);
+        assertThat(failure.getMessage()).isEqualTo("salesDate=2026-11-10");
+        assertThat(failure.isRetryable()).isTrue();
+        assertThat(results.fail(aggregate.id(), aggregate.workerId(), aggregate.attempt(), failure.getErrorCode(), failure.getMessage(), failure.isRetryable()))
+            .isTrue();
+
+        Job scheduled = registerScheduled(clock.instant(), date);
+        var failed = observe(date);
+        assertThat(failed.status().code()).isEqualTo("SOURCE_UNAVAILABLE");
+        assertThat(failed.jobId()).isEqualTo(Long.toString(aggregate.id()));
+        assertThat(failed.sourceFailureDate()).isEqualTo(date);
+        assertThat(failed.reportId()).isNull();
+        assertThat(observe(date.minusDays(1)).status().code()).isEqualTo("NOT_RUN");
+
+        Job retry = jobs.findById(aggregate.id()).orElseThrow();
+        assertThat(retry.status()).isEqualTo(JobStatus.QUEUED);
+        clock.now = retry.scheduledAt();
+        Job recovered = claim(retry, "aggregate-recovery");
+        var aggregated = aggregateWorker.execute(execution(recovered));
+        assertThat(results.succeed(recovered.id(), recovered.workerId(), recovered.attempt(), aggregated.resultJson())).isTrue();
+        assertThat(jobs.findById(recovered.id()).orElseThrow().errorCode()).isNull();
+        var aggregateResult = mapper.readTree(aggregated.resultJson());
+        assertThat(aggregateResult.path("fromDate").asString()).isEqualTo(date.toString());
+        assertThat(aggregateResult.path("toDate").asString()).isEqualTo(date.toString());
+        assertThat(observe(date).status().code()).isEqualTo("IN_PROGRESS");
+        assertThat(observe(date).sourceFailureDate()).isNull();
+
+        Job running = claim(scheduled, "observation-report");
+        assertThat(observe(date).status().code()).isEqualTo("IN_PROGRESS");
+        var report = worker.execute(execution(running));
+        long reportId = reportId(report.resultJson());
+        assertThat(store.get(reportId).result().path("missingDates")).isEqualTo(mapper.readTree("[\"2026-11-10\"]"));
+        var generated = observe(date);
+        assertThat(generated.status().code()).isEqualTo("GENERATED");
+        assertThat(generated.startDate()).isEqualTo(date);
+        assertThat(generated.endDate()).isEqualTo(date);
+        assertThat(generated.reportId()).isEqualTo(Long.toString(reportId));
+        assertThat(generated.jobId()).isEqualTo(Long.toString(running.id()));
+        assertThat(jobs.findById(running.id()).orElseThrow().status()).isEqualTo(JobStatus.RUNNING);
+        assertThat(worker.execute(execution(running))).isEqualTo(report);
+        assertThat(results.succeed(running.id(), running.workerId(), running.attempt(), report.resultJson())).isTrue();
+        assertThat(trigger.trigger(clock.instant(), DAILY)).isEqualTo(ALREADY_REGISTERED);
+        assertThat(reportCount(running.id())).isOne();
+        verify(orders, times(2)).summarize(from.toString(), to.toString());
+        verify(payments).summarize(from.toString(), to.toString());
+        verifyNoMoreInteractions(orders, payments, categories);
+    }
+
+    @Test
+    void readsOnlyExactSystemJobsAndScheduledSnapshotsUsingNewestApplicableIds() {
+        LocalDate date = LocalDate.of(2026, 10, 15);
+        var daily = SalesReportPeriod.containing(DAILY, date);
+        String fixedKey = "sales-report:scheduled:DAILY:" + date;
+        store.save(new SalesReport(721L, daily, SalesReport.Source.REQUESTED, null, "v1", "{}", clock.instant()), false);
+        store.save(new SalesReport(722L, SalesReportPeriod.containing(SalesReportPeriod.Type.WEEKLY, date), SalesReport.Source.SCHEDULED,
+            null, "v1", "{}", clock.instant()), false);
+        store.save(new SalesReport(723L, new SalesReportPeriod(DAILY, date, date.plusDays(1)), SalesReport.Source.SCHEDULED,
+            null, "v1", "{}", clock.instant()), false);
+        registerJob(TYPE, "planner:DAILY:Asia/Seoul:2026-10-16T07:00", null);
+        // 같은 날짜 고정 키를 가진 타 유형과 운영자 작업도 시스템 매출 리포트의 근거에서 제외한다.
+        transactions.executeWithoutResult(status ->
+            jobs.insert(Job.register(726L, "CONTRIBUTION_MARGIN_REPORT", "{}", fixedKey, null, 0, clock.instant(), 1)));
+        Job manual = registerJob(TYPE, fixedKey, 7L);
+        assertThat(observe(date).status().code()).isEqualTo("NOT_RUN");
+        finishWithFailure(manual, "SYNTHETIC_TERMINAL", null);
+
+        Job older = registerJob(TYPE, fixedKey, null);
+        finishWithFailure(older, "SYNTHETIC_TERMINAL", null);
+        var terminal = observe(date);
+        assertThat(terminal.status().code()).isEqualTo("FINISHED_WITHOUT_REPORT");
+        assertThat(terminal.jobId()).isEqualTo(Long.toString(older.id()));
+        Job latest = registerJob(TYPE, fixedKey, null);
+        assertThat(observe(date).status().code()).isEqualTo("IN_PROGRESS");
+        assertThat(observe(date).jobId()).isEqualTo(Long.toString(latest.id()));
+
+        Job failed = registerJob(AGGREGATE, "test:observation:older-system", null);
+        finishWithFailure(failed, SOURCE_UNAVAILABLE, "salesDate=" + date);
+        Job requested = registerJob(AGGREGATE, "test:observation:newer-manual", 7L);
+        finishWithFailure(requested, SOURCE_UNAVAILABLE, "salesDate=" + date);
+        assertThat(observe(date).status().code()).isEqualTo("SOURCE_UNAVAILABLE");
+        assertThat(observe(date).jobId()).isEqualTo(Long.toString(failed.id()));
+
+        LocalDate otherDate = date.plusDays(1);
+        Job unrelated = registerAggregateFor(otherDate, "test:observation:other-date-failure");
+        assertThat(observe(date).jobId()).isEqualTo(Long.toString(failed.id()));
+        finishWithFailure(unrelated, SOURCE_UNAVAILABLE, "salesDate=" + otherDate);
+        assertThat(observe(date).jobId()).isEqualTo(Long.toString(failed.id()));
+        assertThat(observe(otherDate).jobId()).isEqualTo(Long.toString(unrelated.id()));
+
+        succeedEmptyAggregate(otherDate, "test:observation:other-date-success");
+        assertThat(observe(date).status().code()).isEqualTo("SOURCE_UNAVAILABLE");
+        assertThat(observe(date).jobId()).isEqualTo(Long.toString(failed.id()));
+        assertThat(observe(otherDate).status().code()).isEqualTo("NOT_RUN");
+
+        succeedEmptyAggregate(date, "test:observation:target-date-success");
+        assertThat(observe(date).status().code()).isEqualTo("IN_PROGRESS");
+        assertThat(observe(date).jobId()).isEqualTo(Long.toString(latest.id()));
+        Job latestFailure = registerJob(AGGREGATE, "test:observation:latest-system", null);
+        finishWithFailure(latestFailure, SOURCE_UNAVAILABLE, "salesDate=" + date);
+        assertThat(observe(date).status().code()).isEqualTo("SOURCE_UNAVAILABLE");
+
+        store.save(new SalesReport(724L, daily, SalesReport.Source.SCHEDULED, older.id(), "v1", "{}", clock.instant()), false);
+        store.save(new SalesReport(725L, daily, SalesReport.Source.SCHEDULED, null, "v1", "{}", clock.instant()), false);
+        var saved = observe(date);
+        assertThat(saved.status().code()).isEqualTo("GENERATED");
+        assertThat(saved.reportId()).isEqualTo("725");
+        assertThat(saved.jobId()).isNull();
+        assertThat(saved.sourceFailureDate()).isNull();
     }
 
     @Test
@@ -292,6 +433,37 @@ class SalesReportRecoveryPostgresTest {
     private Job registerScheduled(Instant reference, LocalDate date) {
         assertThat(trigger.trigger(reference, DAILY)).isEqualTo(REGISTERED);
         return jobs.findActiveByDedupKey(TYPE, "sales-report:scheduled:DAILY:" + date).orElseThrow();
+    }
+
+    private Job registerJob(String type, String key, Long memberId) {
+        return registration.register(new JobRequest(type, "{}", key, memberId, 0, null)).job();
+    }
+
+    private Job registerAggregateFor(LocalDate date, String key) {
+        var payload = mapper.createObjectNode().put("date", date.toString());
+        return registration.register(new JobRequest(AGGREGATE, mapper.writeValueAsString(payload), key, null, 0, null)).job();
+    }
+
+    private void succeedEmptyAggregate(LocalDate date, String key) {
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        Instant from = date.atStartOfDay(zone).toInstant();
+        Instant to = date.plusDays(1).atStartOfDay(zone).toInstant();
+        when(orders.summarize(from.toString(), to.toString()))
+            .thenReturn(Response.success(new OrderSalesSummaryInternalResponse(from, to, "v1", List.of(), List.of(), false)));
+        when(payments.summarize(from.toString(), to.toString()))
+            .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(from, to, List.of())));
+        Job running = claim(registerAggregateFor(date, key), "observation-replay");
+        var outcome = aggregateWorker.execute(execution(running));
+        assertThat(results.succeed(running.id(), running.workerId(), running.attempt(), outcome.resultJson())).isTrue();
+    }
+
+    private void finishWithFailure(Job job, String code, String message) {
+        Job running = claim(job, "observation-fixture");
+        assertThat(results.fail(running.id(), running.workerId(), running.attempt(), code, message, false)).isTrue();
+    }
+
+    private SalesReportObservationResponse observe(LocalDate date) {
+        return observation.observe(SalesReportPeriodUnit.DAILY, date);
     }
 
     private Job claim(Job job, String workerId) {

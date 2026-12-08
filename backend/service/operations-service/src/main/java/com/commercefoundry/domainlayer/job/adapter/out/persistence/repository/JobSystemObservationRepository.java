@@ -1,0 +1,38 @@
+package com.commercefoundry.domainlayer.job.adapter.out.persistence.repository;
+
+import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
+import java.util.List;
+import java.util.Set;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
+
+public interface JobSystemObservationRepository extends Repository<JobEntity, Long> {
+
+    /** 성공 결과와 요청한 유형의 실패 근거만 읽는다. 입력 JSON은 조회하지 않는다. */
+    @Query("""
+        select new com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation(j.id, j.status, j.errorCode, j.errorMessage, j.resultJson)
+        from JobEntity j
+        where j.type = :type and j.requestedByMemberId is null
+          and ((j.status = :succeeded and j.resultJson is not null) or (j.status in :failureStates and j.errorCode = :failureCode))
+        order by j.id desc
+        """)
+    List<JobSystemObservation> findRecentOutcomes(String type, JobStatus succeeded, Set<JobStatus> failureStates, String failureCode, Limit limit);
+
+    @Query("""
+        select j.id as jobId, j.status as status
+        from JobEntity j
+        where j.type = :type and j.dedupKey = :dedupKey and j.requestedByMemberId is null
+        order by j.id desc
+        """)
+    List<SystemJobProjection> findLatestByDedupKey(String type, String dedupKey, Limit limit);
+
+    interface SystemJobProjection {
+
+        long getJobId();
+
+        JobStatus getStatus();
+    }
+}

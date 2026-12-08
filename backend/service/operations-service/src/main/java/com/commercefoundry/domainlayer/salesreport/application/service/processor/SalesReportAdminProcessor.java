@@ -41,9 +41,17 @@ public class SalesReportAdminProcessor {
         if (!properties.enabled()) {
             throw new SalesReportException(SalesReportErrorCode.DISABLED);
         }
+        return resolveCompletedPeriod(periodType, date);
+    }
+
+    /** 조회에도 쓰는 완료 기간 규칙. 생성 기능 플래그는 생성 요청에서 확인한다. */
+    public SalesReportPeriod resolveCompletedPeriod(SalesReportPeriod.Type periodType, LocalDate date) {
         LocalDate today = LocalDate.now(clock.withZone(properties.zone()));
         if (date == null) {
             return SalesReportPeriod.latestFinished(periodType, today);
+        }
+        if (!date.isBefore(today)) {
+            throw new SalesReportException(SalesReportErrorCode.PERIOD_NOT_FINISHED);
         }
         SalesReportPeriod period = SalesReportPeriod.containing(periodType, date);
         if (!period.isFinishedBefore(today)) {

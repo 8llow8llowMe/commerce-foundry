@@ -166,6 +166,7 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
 | `POST /api/v1/admin/reports/sales?period=&date=` + `Idempotency-Key` | `REPORT_MANAGE`, `@AdminAudited(SALES_REPORT_REGISTER)` | 202 `{jobId, periodType, startDate, endDate}`, no-store | 400 `SALES_REPORT_002` · `103` · `198` · `199`, 409 `003` · `004`, 503 `501` · `502` |
 | `GET /api/v1/admin/reports/sales?periodType=&page=&size=` | `REPORT_READ` | `PageResponse<{reportId, periodType, startDate, endDate, source, jobId, definitionVersion, generatedAt}>` 최신순, 결과 JSON 없음 | 400 `101` · `102` · `198` |
 | `GET /api/v1/admin/reports/sales/{reportId}` | `REPORT_READ` | 목록 칸 + `notices` + `result`(저장한 JSON 그대로) | 404 `SALES_REPORT_001`, 400 `104` · `198` |
+| `GET /api/v1/admin/reports/sales/scheduled-observation?period=&date=` | `REPORT_READ` | 200 `{periodType, startDate, endDate, status, reportId, jobId, sourceFailureDate}`, no-store | 400 `SALES_REPORT_002` · `198` · `199` |
 
 - `operations.sales-report.daily-trend-enabled`(`SALES_REPORT_DAILY_TREND_ENABLED`, 기본 false)가 꺼져 있으면 신규 리포트도 v1으로 저장하며 일별 순매출 계산과 필드를 생략한다.
   이 기본값에서 어드민과 operations-service를 함께 배포할 수 있다. 환경별 모든 어드민에서 v1·v2 상세와 CSV를 읽는 것을 확인한 뒤 운영자가 가드를 켠다.
@@ -176,6 +177,36 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
 - 진행 · 실패 안내는 어드민 작업 API(`/api/v1/admin/jobs/{jobId}`)로 본다. 게이트웨이 라우트는 `ServiceRoute.OPERATIONS` 의 `/api/v1/admin/reports/**` 다.
 - 작업 상세 GET은 기존 `REPORT_READ`와 작업 가시성을 확인한다. 성공한 매출 리포트 작업은 확정된 시도의 결과가 가리키는 리포트 행의 `jobId`가 맞을 때만
   `salesReportId`(문자열)를 제공한다. 같은 작업의 이전 시도가 저장한 행이 있어도 선택 기준은 성공 결과다. 값이 생략되면 FE에서 저장 목록을 안내한다.
+
+#### 정기 리포트 관측 (#220)
+
+`period`는 `DAILY` · `WEEKLY` · `MONTHLY` 중 하나다. `date`에는 매장 시간대의 날짜를 `yyyy-MM-dd` 10자로 넣는다. 연도 범위는 `0001`~`9999`다.
+생략하면 매장 시간대의 어제 · 지난주(월~일) · 지난달, 지정하면 그 날짜를 포함하는 완료 기간을 조회한다. 시작일과 종료일은 모두 포함한다.
+기간이 끝나지 않았으면 400 `SALES_REPORT_002`다. 집계·리포트 기능이 꺼져 있어도 조회할 수 있다.
+
+`periodType`과 `status`는 `{code, name, description}` 메타데이터다. 아래 표를 위에서부터 적용해 처음 해당하는 상태를 반환한다.
+ID의 JSON 타입은 문자열이며, 상태에 해당하는 기록이 없는 칸에는 `null`을 반환한다.
+
+| 상태 | 저장 근거 | 응답의 ID · 실패일 |
+|------|----------|--------------------|
+| `GENERATED` | 기간 단위·시작일·종료일이 모두 같은 `SCHEDULED` 리포트가 저장됐다. 여러 행이면 ID가 가장 큰 행을 반환한다. 작업 성공 커밋 전에도 저장 행을 관측할 수 있다. | `reportId`, 저장 행의 `jobId`(예전 행은 `null` 가능) |
+| `SOURCE_UNAVAILABLE` | 조회 기간 안의 `salesDate=yyyy-MM-dd`와 `SALES_REPORT_SOURCE_UNAVAILABLE`를 보유한 시스템 `SALES_DAILY_AGGREGATE` 작업 중, 해당 날짜에 대한 이후 성공 기록이 없는 가장 최근 작업이다. 실패 근거는 대기·실행·실패 상태에서 읽는다. | 집계 `jobId`, `sourceFailureDate` |
+| `IN_PROGRESS` | 해당 기간의 날짜 고정 시스템 `SALES_REPORT` 작업이 대기 또는 실행 중이다. | 리포트 작업 `jobId` |
+| `FINISHED_WITHOUT_REPORT` | 해당 기간의 날짜 고정 시스템 `SALES_REPORT` 작업이 끝났고 일치하는 정기 리포트 저장 행이 없다. | 리포트 작업 `jobId` |
+| `NOT_RUN` | 일치하는 정기 리포트와 날짜 고정 작업 기록이 없고 위 집계 실패 조건도 충족하지 않는다. | 없음 |
+
+작업의 최신 순서는 ID 내림차순이다. 날짜 고정 작업은 종류와 `sales-report:scheduled:{기간 단위}:{시작일}` 키가 정확히 일치해야 한다.
+과거 날짜 없는 플래너 작업의 실행 여부는 `NOT_RUN`으로 판단할 수 없다. 그 작업이 남긴 정확한 기간의 정기 리포트는 관측할 수 있다.
+운영자 요청으로 만든 리포트와 공헌이익 작업 기록은 집계와 리포트 상태 판정에 포함하지 않는다.
+
+원천 실패 판정은 최근 시스템 집계 기록에 한정한다. 성공 결과를 보유한 행과 위 원천 실패 코드를 보유한 대기·실행·실패 행을 ID 내림차순으로 최대 128개 읽는다.
+실패일을 포함하는 더 최신 집계의 유효한 성공 결과가 있으면 해당 날짜의 이전 실패는 해소된 것으로 본다. 성공 결과의 시작일·종료일과 처리 일수가 일치해야 하며,
+지원하는 1~62일 범위를 사용한다. 빈 집계 성공도 해당 날짜를 해소한다. 다른 날짜의 실행이나 새 작업 등록은 해당 실패를 해소하지 않는다.
+같은 작업의 재시도가 성공하면 그 행의 실패 기록이 지워진다. 이미 덮어쓴 기록과 조회 상한 밖의 이력은 판정에 사용할 수 없다.
+일별 요약 행이 없어도 매출이 없었거나 아직 집계되지 않았을 수 있다. 현재 원천 가용 여부는 별도로 확인한다.
+관측은 하나의 읽기 전용 DB 스냅숏에서 수행하며 원천을 호출하거나 작업을 등록하지 않는다.
+합성 PostgreSQL 복구 시험은 기존 날짜 지정 집계와 날짜 고정 리포트 트리거로 실패·재시도·저장·재사용을 검증한다.
+어드민에서 관측 상태를 표시할 때는 위 상태의 의미와 각 ID의 대상을 따른다. FE 계약 검토자는 `seonghoho`다.
 
 ### 7-5. 알림
 

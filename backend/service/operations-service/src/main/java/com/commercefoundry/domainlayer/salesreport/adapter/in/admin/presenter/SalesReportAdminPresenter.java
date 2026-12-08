@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.salesreport.adapter.in.admin.presenter;
 
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportAdminResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportObservationResponse;
 import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
+import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportObservationInfo;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.persistence.dto.PageResponse;
 import java.util.List;
@@ -15,6 +17,12 @@ public class SalesReportAdminPresenter {
 
     public SalesReportAdminResponse.Accepted accepted(long jobId, SalesReportPeriod period) {
         return new SalesReportAdminResponse.Accepted(Long.toString(jobId), period.type().toMetadata(), period.startDate(), period.endDate());
+    }
+
+    public SalesReportObservationResponse toObservationResponse(SalesReportObservationInfo info) {
+        var period = info.period();
+        return new SalesReportObservationResponse(period.type().toMetadata(), period.startDate(), period.endDate(), info.status().toMetadata(),
+            asId(info.reportId()), asId(info.jobId()), info.sourceFailureDate());
     }
 
     /** 페이지 정보(전체 건수 포함)는 그대로 두고 항목만 바꾼다. */
@@ -34,6 +42,10 @@ public class SalesReportAdminPresenter {
     }
 
     private static String jobIdOf(SalesReportInfo report) {
-        return report.jobId() == null ? null : Long.toString(report.jobId());
+        return asId(report.jobId());
+    }
+
+    private static String asId(Long id) {
+        return id == null ? null : Long.toString(id);
     }
 }
