@@ -20,6 +20,7 @@ const nextBin = require.resolve('next/dist/bin/next');
 const adminDir = resolve(import.meta.dirname, '../../..');
 const reportTimeout = 15_000;
 const countryTitle = '국가별 유입';
+const countryBarNote = '막대는 미분류를 포함한 국가별 유입 합계 대비 각 항목의 비중을 나타냅니다.';
 
 function deadline(promise, message, timeout = reportTimeout) {
   return Promise.race([
@@ -143,6 +144,36 @@ async function expectRows(page, caption, expected) {
   );
 }
 
+async function expectCountryBars(page, shares) {
+  const countries = section(page, countryTitle);
+  await countries.getByText(countryBarNote, { exact: true }).waitFor();
+  const table = countries.getByRole('table', { name: '국가별 유입 집계', exact: true });
+  const tracks = await table.locator('td > [aria-hidden="true"]').evaluateAll((elements) =>
+    elements.map((track) => {
+      const { left, width, height } = track.getBoundingClientRect();
+      const fill = track.firstElementChild.getBoundingClientRect();
+      return { left, width, height, fillLeft: fill.left, fillWidth: fill.width };
+    }),
+  );
+  assert.equal(tracks.length, shares.length);
+  for (const [index, track] of tracks.entries()) {
+    assert.ok(track.width > 0 && track.height > 0, 'Country bar must have a visible track');
+    assert.equal(track.width, tracks[0].width, 'All country tracks must share one scale');
+    assert.equal(track.left, tracks[0].left, 'All country tracks must share one starting edge');
+    assert.equal(track.fillLeft, track.left, 'Country bar must start at the track edge');
+    assert.ok(
+      Math.abs(track.fillWidth - track.width * shares[index]) < 1,
+      'Country bar width must use the country subtotal',
+    );
+  }
+  assert.ok(
+    await table.evaluate(
+      ({ parentElement }) => parentElement.scrollWidth === parentElement.clientWidth,
+    ),
+    'Country table must fit without horizontal scrolling',
+  );
+}
+
 async function expectLatest(page, origin, period) {
   await expectPeriod(page, origin, period);
   await expectMetrics(page, ['345', '34', '24초']);
@@ -155,6 +186,7 @@ async function expectLatest(page, origin, period) {
     ['미분류', '12'],
   ]);
   assert.deepEqual(await section(page, countryTitle).locator('dd').allTextContents(), ['30']);
+  await expectCountryBars(page, [13 / 30, 5 / 30, 12 / 30]);
 }
 
 test(
@@ -245,6 +277,7 @@ test(
         .getByText('국가별 유입 집계를 사용할 수 없습니다.', { exact: true })
         .waitFor();
       assert.equal(await countries.locator('table, dd, button').count(), 0);
+      assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
       const missingCountries = await readsFor('countries', initial).at(-1)?.request.response();
       assert.equal(missingCountries?.status(), 404);
       assert.equal((await missingCountries.json()).dataHeader.resultCode, 'COMMON_001');
@@ -308,6 +341,10 @@ test(
       );
       await expectLatest(page, origin, latest);
       assert.doesNotMatch(await page.getByRole('main').innerText(), /812|52초|summer-sale|\bJP\b/);
+      const desktop = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expectCountryBars(page, [13 / 30, 5 / 30, 12 / 30]);
+      await page.setViewportSize(desktop);
       t.diagnostic(
         `Older gateway reads settled with ${upstream.join(', ')}. Chromium aborted ${aborted} of ${oldBrowserReads.length}.`,
       );
@@ -328,6 +365,7 @@ test(
         if (endpoint === 'countries') {
           assert.equal((await failed.json()).dataHeader.resultCode, 'VISIT_ANALYTICS_004');
           assert.equal(await countries.locator('table, dd').count(), 0);
+          assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
         }
       }
       await expectMetrics(page, ['567', '56', '16초']);
@@ -363,6 +401,7 @@ test(
         );
       }
       assert.deepEqual(await countries.locator('dd').allTextContents(), ['42']);
+      await expectCountryBars(page, [1]);
       await expectRows(page, '유입 경로 집계', [['search.example.kr', '56']]);
 
       await selectCustom(page, empty);
@@ -380,6 +419,7 @@ test(
       }
 
       assert.equal(await countries.locator('dd, button').count(), 0);
+      assert.equal(await countries.getByText(countryBarNote, { exact: true }).count(), 0);
 
       await selectCustom(page, denied);
       const deniedUrl = origin + periodPath('/analytics', denied);
