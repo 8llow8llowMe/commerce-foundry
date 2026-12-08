@@ -1,6 +1,8 @@
 package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -11,10 +13,14 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
+import com.jayway.jsonpath.JsonPath;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,9 +30,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest
+@SpringBootTest(properties =
+    "spring.datasource.url=jdbc:h2:mem:conversation-web;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS support"
+)
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
 class ConversationWebTest {
@@ -36,8 +45,9 @@ class ConversationWebTest {
     @Autowired MessageRepository messageRepository;
     @Autowired ConversationEventRepository eventRepository;
     @Autowired ConversationRepository conversationRepository;
+    @MockitoBean ConversationStreamTicketPort streamTickets;
 
-    /** 회원당 열린 대화는 하나라(#470 B2b-2) 시험마다 같은 회원으로 새로 시작한다 — 컨텍스트 DB 를 다른 시험 클래스와 같이 쓴다. */
+    /** 회원당 열린 대화는 하나라(#470 B2b-2) 시험마다 같은 회원으로 새로 시작한다. */
     @BeforeEach
     void clean() {
         messageRepository.deleteAllInBatch();
@@ -52,12 +62,12 @@ class ConversationWebTest {
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
             .andExpect(jsonPath("$.dataBody.status").value("AI_ACTIVE")).andExpect(jsonPath("$.dataBody.locale").value("KO"))
             .andReturn().getResponse().getContentAsString();
-        String id = com.jayway.jsonpath.JsonPath.read(first, "$.dataBody.id");
+        String id = JsonPath.read(first, "$.dataBody.id");
         mvc.perform(post(OPEN).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"EN\"}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.id").value(id)).andExpect(jsonPath("$.dataBody.locale").value("KO"));
 
         var guest = guests.issue();
-        String guestId = com.jayway.jsonpath.JsonPath.read(mvc.perform(post(OPEN).header("X-Support-Guest-Token", guest.token())
+        String guestId = JsonPath.read(mvc.perform(post(OPEN).header("X-Support-Guest-Token", guest.token())
                 .contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"EN\"}")).andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString(), "$.dataBody.id");
         assertThat(guestId).isNotEqualTo(id);
@@ -154,6 +164,10 @@ class ConversationWebTest {
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_112"));
         String other = bearer(TestTokens.MEMBER_ID + 1, MemberRole.CUSTOMER);
         mvc.perform(get(path(id)).header("Authorization", other)).andExpect(status().isNotFound());
+        mvc.perform(get(path(id) + "/messages?cursor=-1").header("Authorization", other))
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_010"))
+            .andExpect(jsonPath("$.dataBody").doesNotExist());
         mvc.perform(post(path(id) + "/messages").header("Authorization", other)
                 .header("Idempotency-Key", UUID.randomUUID().toString())
                 .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"other member\"}"))
@@ -223,6 +237,33 @@ class ConversationWebTest {
             .andExpect(status().isConflict()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_022"));
         mvc.perform(post(path(guestConversation) + "/handoff/cancel").header("X-Support-Guest-Token", guest.token()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value("AI_ACTIVE"));
+    }
+
+    @Test
+    void streamTicketIsIssuedOnlyForTheMembersOwnConversation() throws Exception {
+        long memberId = TestTokens.MEMBER_ID;
+        long id = conversations.createForMember(memberId, ConversationLocale.KO).id();
+        String owner = bearer(memberId, MemberRole.CUSTOMER);
+        String other = bearer(memberId + 1, MemberRole.CUSTOMER);
+
+        mvc.perform(post(path(id) + "/stream-tickets").header("Authorization", other))
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_010"))
+            .andExpect(jsonPath("$.dataBody").doesNotExist());
+        mvc.perform(post(path(1) + "/stream-tickets").header("Authorization", owner))
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_010"))
+            .andExpect(jsonPath("$.dataBody").doesNotExist());
+        verifyNoInteractions(streamTickets);
+
+        String response = mvc.perform(post(path(id) + "/stream-tickets").header("Authorization", owner))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.dataBody.path").value("/ws/v1/support"))
+            .andExpect(jsonPath("$.dataBody.expiresInSeconds").value(60))
+            .andReturn().getResponse().getContentAsString();
+        String ticket = JsonPath.read(response, "$.dataBody.ticket");
+        assertThat(ticket).hasSize(43);
+        verify(streamTickets).save(ticket, ConversationStreamGrant.member(id, memberId), Duration.ofSeconds(60));
     }
 
     private static final String OPEN = "/api/v1/support/conversations";
