@@ -141,3 +141,20 @@ tasks.named('test') {
     systemProperty 'reorder.roundtrip.productJar', roundtripProductJar.get().asFile.absolutePath
     systemProperty 'reorder.roundtrip.productDdl', roundtripProductDdl.absolutePath
 }
+
+// #910 대사 왕복의 서비스별 실행 JAR와 합성 DDL을 테스트 입력으로 선언한다.
+def roundtripOrder = project(':service:order-service')
+def roundtripPayment = project(':service:payment-service')
+def roundtripOrderJar = roundtripOrder.tasks.named('bootJar').flatMap { it.archiveFile }
+def roundtripPaymentJar = roundtripPayment.tasks.named('bootJar').flatMap { it.archiveFile }
+def roundtripOrderDdl = rootProject.file('service/order-service/src/test/resources/ddl/order-schema.sql')
+def roundtripPaymentDdl = rootProject.file('service/payment-service/src/test/resources/ddl/payment-schema.sql')
+
+tasks.named('test') {
+    inputs.files(roundtripOrderJar, roundtripPaymentJar)
+    inputs.files(roundtripOrderDdl, roundtripPaymentDdl)
+    systemProperty 'refund.roundtrip.orderJar', roundtripOrderJar.get().asFile.absolutePath
+    systemProperty 'refund.roundtrip.paymentJar', roundtripPaymentJar.get().asFile.absolutePath
+    systemProperty 'refund.roundtrip.orderDdl', roundtripOrderDdl.absolutePath
+    systemProperty 'refund.roundtrip.paymentDdl', roundtripPaymentDdl.absolutePath
+}
