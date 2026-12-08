@@ -8,7 +8,9 @@ import com.commercefoundry.domainlayer.notification.application.exception.Notifi
 import com.commercefoundry.domainlayer.notification.application.info.OrderOutboxAlertSample;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxAlertRecipientPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxAlertLockPort;
+import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxAlertPushPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
+import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import java.time.Clock;
 import java.util.HashSet;
 import java.util.List;
@@ -19,19 +21,21 @@ import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnBooleanProperty(name = {ENABLED, COLLECTION_ENABLED})
-public class OrderOutboxAlertSourceProcessor {
+public class OrderOutboxAlertIoProcessor {
 
     private final OrderOutboxAlertRecipientPort recipients;
     private final OrderOutboxObservationPort source;
     private final OrderOutboxAlertLockPort lock;
+    private final OrderOutboxAlertPushPort push;
     private final Clock clock;
     private final LongSupplier ticker;
 
-    public OrderOutboxAlertSourceProcessor(OrderOutboxAlertRecipientPort recipients, OrderOutboxObservationPort source, OrderOutboxAlertLockPort lock,
-                                           Clock clock, @Qualifier("orderOutboxAlertTicker") LongSupplier ticker) {
+    public OrderOutboxAlertIoProcessor(OrderOutboxAlertRecipientPort recipients, OrderOutboxObservationPort source, OrderOutboxAlertLockPort lock,
+                                       OrderOutboxAlertPushPort push, Clock clock, @Qualifier("orderOutboxAlertTicker") LongSupplier ticker) {
         this.recipients = recipients;
         this.source = source;
         this.lock = lock;
+        this.push = push;
         this.clock = clock;
         this.ticker = ticker;
     }
@@ -47,6 +51,12 @@ public class OrderOutboxAlertSourceProcessor {
             throw new NotificationException(NotificationErrorCode.RECIPIENTS_UNAVAILABLE);
         }
         return List.copyOf(ids);
+    }
+
+    public void enqueue(List<Notification> committed) {
+        if (!committed.isEmpty()) {
+            push.enqueue(committed);
+        }
     }
 
     public OrderOutboxAlertSample read() {
