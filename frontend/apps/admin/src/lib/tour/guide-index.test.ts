@@ -9,6 +9,8 @@ const menu = [
   { href: '/payments/refund-reconciliations', label: '수동 환불 대사' },
   { href: '/analytics', label: '방문 분석' },
   { href: '/store/legal-documents', label: '약관 · 개인정보처리방침' },
+  { href: '/displays/main', label: '메인' },
+  { href: '/displays/looks', label: '룩' },
 ];
 const enabled = { legalDraftGeneration: true };
 const disabled = { legalDraftGeneration: false };
@@ -92,6 +94,39 @@ describe('업무별 가이드', () => {
     expect(screenHelpFor(largestId, menu, 'STAFF')).toBeNull();
     for (const suffix of ['0', '9223372036854775808', '42/edit']) {
       expect(screenHelpFor(`/reports/sales/${suffix}`, menu, 'OWNER')).toBeNull();
+    }
+  });
+
+  it('메인과 룩에서 저장 결과를 확인할 위치를 안내하고 실제 메뉴만 검색한다', () => {
+    const guides = guideIndexOf(menu, 'STAFF', disabled);
+    expect(searchGuides(guides, '섹션 배치').map(({ href }) => href)).toEqual(['/displays/main']);
+    expect(searchGuides(guides, '코디').map(({ href }) => href)).toEqual(['/displays/looks']);
+    expect(searchGuides(guides, '페이지 초안')).toEqual([]);
+
+    const main = screenHelpFor('/displays/main', menu, 'STAFF');
+    expect(main?.actions.join(' ')).toContain('순서 저장');
+    expect(main?.result).toContain('쇼핑몰 메인');
+    expect(main?.faq.map(({ question }) => question)).toContain('미리보기가 비어 있어요.');
+    expect(main?.tour).toBeNull();
+    expect(screenHelpFor('/displays/looks', menu, 'STAFF')?.result).toContain('SHOP THE LOOK');
+  });
+
+  it('페이지 초안 진입과 실제 편집 경로를 구별하고 대표 관리자에게 조작 순서를 안내한다', () => {
+    const entry = screenHelpFor('/displays/pages', menu, 'OWNER');
+    const editor = screenHelpFor('/displays/pages/9007199254740993', menu, 'ADMIN');
+    expect(entry?.actions.join(' ')).toContain('페이지 ID');
+    expect(editor?.actions.join(' ')).toMatch(/최신 초안 조회.*미리보기.*초안 저장.*게시 및 복원/);
+    expect(editor?.result).toContain('/pages/공개주소');
+    expect(editor?.tour).toBeNull();
+    for (const role of ['MANAGER', 'STAFF'] as const) {
+      expect(screenHelpFor('/displays/pages/42', menu, role)).toMatchObject({
+        summary: expect.stringContaining('상품 관리 권한'),
+        actions: [],
+      });
+    }
+    expect(screenHelpFor('/displays/pages', menu, null)).toBeNull();
+    for (const invalid of ['0', '0042', '9223372036854775808', '42/edit', '[pageId]']) {
+      expect(screenHelpFor(`/displays/pages/${invalid}`, menu, 'OWNER')).toBeNull();
     }
   });
 });

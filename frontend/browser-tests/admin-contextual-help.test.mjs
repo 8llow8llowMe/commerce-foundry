@@ -1,4 +1,4 @@
-// frontend/에서 빌드한 어드민을 GATEWAY_URL=http://127.0.0.1:1로 실행한다.
+// frontend/에서 빌드한 어드민을 GATEWAY_URL=http://127.0.0.1:1, STOREFRONT_ORIGIN=http://127.0.0.1:1로 실행한다.
 // ADMIN_HELP_TEST_ORIGIN=http://127.0.0.1:3211 node --test browser-tests/admin-contextual-help.test.mjs
 // NODE_PATH에서 playwright-core를 읽고 CHROMIUM_PATH의 로컬 브라우저를 사용한다.
 // 플래그 ON 시험은 서버와 테스트에 모두 ADMIN_LEGAL_DRAFT_GENERATION_ENABLED=true를 설정한다.
@@ -6,6 +6,13 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  ADMIN_PAGE,
+  EMPTY_DOCUMENT,
+  PAGE_ID,
+  SLUG,
+  TITLE,
+} from './fixtures/page-builder-operator-gateway.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const origin = new URL(process.env.ADMIN_HELP_TEST_ORIGIN ?? 'http://127.0.0.1:3211');
@@ -14,6 +21,21 @@ assert.equal(origin.hostname, '127.0.0.1');
 
 const ONBOARDING = '/api/v1/admin/onboarding/me';
 const CONSOLE = `${ONBOARDING}/tours/console`;
+const MISSING_PAGE_ID = '42';
+const MAIN_SECTION = {
+  sectionId: '11',
+  sectionType: { code: 'STORY', name: '스토리', description: '' },
+  title: '합성 전시 섹션',
+  subtitle: null,
+  body: null,
+  linkUrl: null,
+  linkLabel: null,
+  visible: false,
+  startAt: null,
+  endAt: null,
+  liveStatus: { code: 'HIDDEN', name: '숨김', description: '' },
+  items: [],
+};
 const panel = (page) => page.getByRole('region', { name: '도움말' });
 const helpButton = (page) => page.getByRole('button', { name: '도움말', exact: true });
 const byButton = (scope, name) => scope.getByRole('button', { name, exact: true });
@@ -37,6 +59,15 @@ async function openByKeyboard(page) {
   await panel(page).waitFor();
 }
 
+async function closeByKeyboard(page) {
+  await page.keyboard.press('Escape');
+  await panel(page).waitFor({ state: 'hidden' });
+  assert.equal(
+    await helpButton(page).evaluate((element) => element === document.activeElement),
+    true,
+  );
+}
+
 async function search(page, term) {
   await byButton(panel(page), '업무별 가이드 찾기').click();
   const input = panel(page).getByRole('searchbox', { name: '업무별 가이드 검색' });
@@ -53,14 +84,19 @@ async function until(predicate) {
   assert.fail('Expected fixture observation did not arrive');
 }
 
-test('어드민 도움말의 검색·키보드·처음 안내 (#1411)', { timeout: 60_000 }, async (t) => {
+test('어드민 도움말의 검색·키보드·처음 안내 (#1411, #1415)', { timeout: 60_000 }, async (t) => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
     args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
   });
   t.after(() => browser.close());
 
-  async function syntheticOperator(subtest, role, status) {
+  async function syntheticOperator(
+    subtest,
+    role,
+    status,
+    { displaySections = [], onboardingReady } = {},
+  ) {
     const context = await browser.newContext({
       viewport: { width: 390, height: 640 },
       reducedMotion: 'reduce',
@@ -74,6 +110,7 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411)', { timeou
 
     const patches = [];
     const blocked = [];
+    const draftReads = [];
     const envelope = (route, dataBody) =>
       route.fulfill({ json: { dataHeader: { success: true }, dataBody } });
     await context.route(/^https?:\/\//, async (route) => {
@@ -88,6 +125,7 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411)', { timeou
       }
       if (url.origin === origin.origin && method === 'GET') {
         if (url.pathname === ONBOARDING) {
+          await onboardingReady;
           return envelope(route, {
             tours: [{ guideKey: 'console', guideVersion: 1, status: { code: status } }],
             tasks: [
@@ -108,6 +146,36 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411)', { timeou
             totalPages: 0,
           });
         }
+        if (url.pathname === '/api/v1/admin/displays/sections') {
+          return envelope(route, { sections: displaySections });
+        }
+        if (url.pathname === '/api/v1/admin/looks') {
+          return envelope(route, { looks: [] });
+        }
+        if (
+          url.pathname === ADMIN_PAGE ||
+          url.pathname === `/api/v1/admin/pages/${MISSING_PAGE_ID}`
+        ) {
+          const allowed = role === 'ADMIN' || role === 'OWNER';
+          const status = !allowed ? 403 : url.pathname === ADMIN_PAGE ? 200 : 404;
+          draftReads.push({ path: url.pathname, status });
+          if (status !== 200) {
+            return route.fulfill({
+              status,
+              json: { dataHeader: { success: false }, dataBody: null },
+            });
+          }
+          return envelope(route, {
+            pageId: PAGE_ID,
+            slug: SLUG,
+            title: TITLE,
+            schemaVersion: 1,
+            version: 3,
+            documentJson: EMPTY_DOCUMENT,
+            authoredBy: '42',
+            createdAt: '2026-01-01T00:00:00Z',
+          });
+        }
         return route.continue();
       }
       blocked.push(`${method} ${url.pathname}`);
@@ -115,8 +183,136 @@ test('어드민 도움말의 검색·키보드·처음 안내 (#1411)', { timeou
     });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
-    return { page, patches, blocked };
+    return { page, patches, blocked, draftReads };
   }
+
+  await t.test(
+    '전시 도움말을 키보드로 읽고 닫아도 저장·미리보기·게시 요청을 보내지 않는다',
+    async (subtest) => {
+      const onboarding = Promise.withResolvers();
+      subtest.after(() => onboarding.resolve());
+      const { page, patches, blocked, draftReads } = await syntheticOperator(
+        subtest,
+        'OWNER',
+        'COMPLETED',
+        { displaySections: [MAIN_SECTION], onboardingReady: onboarding.promise },
+      );
+      await page.goto(new URL('/displays/main', origin).href);
+      await page.getByText('합성 전시 섹션', { exact: true }).waitFor();
+      const guide = byButton(page, '메인 전시 안내');
+      assert.equal(await guide.isDisabled(), true);
+      onboarding.resolve();
+      await guide.click({ trial: true });
+      await openByKeyboard(page);
+      const title = byHeading(panel(page), '메인 전시');
+      assert.equal(await title.evaluate((element) => element === document.activeElement), true);
+      await panel(page)
+        .getByText(/순서 저장/)
+        .waitFor();
+      await page.keyboard.press('Tab');
+      const question = panel(page).getByText('미리보기가 비어 있어요.', { exact: true });
+      assert.equal(await question.evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await panel(page)
+        .getByText(/섹션이 숨김이거나 노출 기간 밖인지/)
+        .waitFor();
+      await panel(page).getByText('별도 기획전 페이지는 어디서 편집하나요?').click();
+      await panel(page)
+        .getByText(/페이지 초안 화면\(\/displays\/pages\)/)
+        .waitFor();
+      await closeByKeyboard(page);
+
+      await guide.focus();
+      await page.keyboard.press('Enter');
+      await waitForTourStep(page, '섹션 추가와 상품 선택');
+      assert.equal(
+        await page.locator('button.driver-active-element').textContent(),
+        '상품 픽 추가',
+      );
+      await page.keyboard.press('ArrowRight');
+      await waitForTourStep(page, '메인 섹션 배치');
+      await page.keyboard.press('ArrowRight');
+      await waitForTourStep(page, 'PC·모바일 미리보기');
+      await page.keyboard.press('ArrowRight');
+      await waitForTourStep(page, '저장과 공개 확인');
+      await page.keyboard.press('Escape');
+      await page.locator('.driver-popover').waitFor({ state: 'hidden' });
+      assert.equal(await guide.evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await waitForTourStep(page, '섹션 추가와 상품 선택');
+      await byButton(page, '안내 닫기').click();
+      await page.locator('.driver-popover').waitFor({ state: 'hidden' });
+      assert.equal(await guide.evaluate((element) => element === document.activeElement), true);
+
+      await openByKeyboard(page);
+      await search(page, '코디');
+      await page.keyboard.press('Tab');
+      assert.equal(
+        await byLink(panel(page), '룩').evaluate((element) => element === document.activeElement),
+        true,
+      );
+      await page.keyboard.press('Enter');
+      await page.waitForURL('**/displays/looks');
+      await page.getByText(/아직 룩이 없습니다/).waitFor();
+      await openByKeyboard(page);
+      await panel(page)
+        .getByText(/공개된 구성 상품의 상세에서 SHOP THE LOOK/)
+        .waitFor();
+      await closeByKeyboard(page);
+
+      await page.goto(new URL('/displays/pages', origin).href);
+      await openByKeyboard(page);
+      await panel(page)
+        .getByText(/공개 주소는 생성 뒤 고정/)
+        .waitFor();
+      await closeByKeyboard(page);
+      await page.getByRole('textbox', { name: '페이지 ID' }).fill(PAGE_ID);
+      await byButton(page, '편집기로 이동').click();
+      await page.waitForURL(`**/displays/pages/${PAGE_ID}`);
+      await page.getByText('초안 버전 3').waitFor();
+      await page.getByText('초안에 블록이 없습니다.').waitFor();
+      await openByKeyboard(page);
+      await panel(page)
+        .getByText(/게시 이력 조회에서 최근 확인한 게시본 번호/)
+        .waitFor();
+      await closeByKeyboard(page);
+
+      await page.goto(new URL(`/displays/pages/${MISSING_PAGE_ID}`, origin).href);
+      await page.getByText('최신 초안을 조회하지 못했습니다. 다시 조회해 주세요.').waitFor();
+      assert.equal(await byButton(page, '초안 저장').isDisabled(), true);
+      await openByKeyboard(page);
+      await panel(page)
+        .getByText(/최신 초안 조회로 저장된 초안 버전/)
+        .waitFor();
+      await closeByKeyboard(page);
+      assert.ok(draftReads.some(({ status }) => status === 200));
+      assert.ok(draftReads.some(({ status }) => status === 404));
+      assert.deepEqual(patches, []);
+      assert.deepEqual(blocked, []);
+    },
+  );
+
+  await t.test(
+    '조회 전용 운영자는 페이지 편집 화면에서 필요한 권한을 확인한다',
+    async (subtest) => {
+      const { page, patches, blocked, draftReads } = await syntheticOperator(
+        subtest,
+        'STAFF',
+        'COMPLETED',
+      );
+      await page.goto(new URL(`/displays/pages/${PAGE_ID}`, origin).href);
+      await until(() => draftReads.some(({ status }) => status === 403));
+      await page.getByText('이 기능을 사용할 권한이 없습니다.').waitFor();
+      await openByKeyboard(page);
+      await panel(page)
+        .getByText('페이지 초안 생성·조회·저장·게시에는 대표 관리자의 상품 관리 권한이 필요합니다.')
+        .waitFor();
+      assert.equal(await byHeading(panel(page), '해야 할 일').count(), 0);
+      await closeByKeyboard(page);
+      assert.deepEqual(patches, []);
+      assert.deepEqual(blocked, []);
+    },
+  );
 
   await t.test('STAFF는 좁은 화면에서 업무 검색·이동·Esc를 사용한다', async (subtest) => {
     const { page, patches, blocked } = await syntheticOperator(subtest, 'STAFF', 'COMPLETED');
