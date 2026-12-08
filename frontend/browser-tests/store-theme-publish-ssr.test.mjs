@@ -725,6 +725,134 @@ test(
 );
 
 test(
+  'admin theme viewport keeps device layout and isolates neutral controls at original size',
+  { timeout: 120_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-viewport-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    const gateway = await startThemeGateway();
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (admin) => {
+        await openPage(admin, { viewport: { width: 1280, height: 940 } }, async (page, context) => {
+          await openAdminPreview(page, context, admin);
+          await assertDraftFrame(page, STORE_DRAFT);
+          const sample = page.getByRole('region', { name: '샘플 미리보기', exact: true });
+          const iframe = sample.locator('iframe');
+          const frame = iframe.contentFrame();
+          const originalSize = button(page, '원본 크기');
+          const bodyFont = page.getByRole('combobox', { name: '본문 글꼴', exact: true });
+          const readStyle = (locator) =>
+            locator.evaluate((element) => {
+              const { backgroundColor, color, borderColor, fontFamily } = getComputedStyle(element);
+              return { backgroundColor, color, borderColor, fontFamily };
+            });
+          const neutralTokens = [...TOKEN_NAMES, '--cf-font-display', '--cf-font-serif'];
+          const neutralRoot = await readTheme(page.locator('html'), neutralTokens);
+          const neutralFontControl = await readStyle(bodyFont);
+          const heading = sample.getByRole('heading', { name: '샘플 미리보기', exact: true });
+          const neutralHeading = await readStyle(heading);
+          const adminReads = gateway.adminReads.length;
+          assert.ok(adminReads > 0);
+          assert.equal(neutralRoot.inline, null);
+          assert.equal(neutralRoot.tokens['--cf-color-primary'], '#111827');
+          assert.equal(await iframe.getAttribute('sandbox'), '');
+
+          async function assertViewport(width, fitted) {
+            await page.waitForFunction(
+              ({ width, fitted }) => {
+                const frame = document.querySelector('iframe[title^="테마 샘플"]');
+                const viewport = frame?.parentElement?.parentElement;
+                if (!frame || !viewport || !viewport.clientWidth) return false;
+                const expected = fitted ? Math.min(width, viewport.clientWidth) : width;
+                return Math.abs(frame.getBoundingClientRect().width - expected) <= 1;
+              },
+              { width, fitted },
+            );
+            const interior = await frame.locator('.products').evaluate((grid) => ({
+              width: grid.ownerDocument.defaultView.innerWidth,
+              narrow: grid.ownerDocument.defaultView.matchMedia('(max-width: 599px)').matches,
+              gap: getComputedStyle(grid).gap,
+            }));
+            assert.deepEqual(interior, {
+              width,
+              narrow: width === 390,
+              gap: width === 390 ? '10px' : '16px',
+            });
+          }
+
+          await assertViewport(390, true);
+          await button(page, 'PC 1440px').click();
+          await assertViewport(1440, true);
+          const fittedWidth = (await iframe.boundingBox()).width;
+          assert.ok(fittedWidth < 1440);
+
+          await button(page, '중립').click();
+          await bodyFont.selectOption('system-sans');
+          await page
+            .getByRole('combobox', { name: '영문 제목 글꼴', exact: true })
+            .selectOption('system-sans');
+          await page
+            .getByRole('combobox', { name: '한글 문구 글꼴', exact: true })
+            .selectOption('georgia');
+          const sampleTokens = {
+            ...EARLIER_THEME,
+            '--cf-font-display': 'system-ui, sans-serif',
+            '--cf-font-serif': 'Georgia, serif',
+          };
+          await assertDraftFrame(page, sampleTokens);
+          const consoleWidth = await page.locator('html').evaluate((root) => root.scrollWidth);
+
+          await originalSize.click();
+          assert.equal(await originalSize.getAttribute('aria-pressed'), 'true');
+          await assertViewport(1440, false);
+          assert.deepEqual(await readTheme(page.locator('html'), neutralTokens), neutralRoot);
+          assert.deepEqual(await readStyle(heading), neutralHeading);
+          assert.deepEqual(await readStyle(bodyFont), neutralFontControl);
+          const scrollArea = sample.getByRole('region', { name: '원본 크기 미리보기 스크롤 영역' });
+          assert.equal(await scrollArea.getAttribute('tabindex'), '0');
+          assert.ok(await scrollArea.evaluate((area) => area.scrollWidth > area.clientWidth));
+          assert.equal(
+            await page.locator('html').evaluate((root) => root.scrollWidth),
+            consoleWidth,
+          );
+          await scrollArea.focus();
+          await page.keyboard.press('ArrowRight');
+          await page.waitForFunction(() => document.activeElement?.scrollLeft > 0);
+
+          await originalSize.click();
+          assert.equal(await originalSize.getAttribute('aria-pressed'), 'false');
+          await assertViewport(1440, true);
+          await page.setViewportSize({ width: 760, height: 940 });
+          await assertViewport(1440, true);
+          assert.ok((await iframe.boundingBox()).width > 0);
+          await button(page, '모바일 390px').click();
+          assert.equal(await button(page, '모바일 390px').getAttribute('aria-pressed'), 'true');
+          await assertViewport(390, true);
+          await assertDraftFrame(page, sampleTokens);
+
+          assert.deepEqual(await readTheme(page.locator('html'), neutralTokens), neutralRoot);
+          assert.deepEqual(await readStyle(bodyFont), neutralFontControl);
+          assert.equal(await button(page, '초안 저장').count(), 0);
+          assert.equal(await button(page, '테마 게시').count(), 0);
+          assert.equal(gateway.adminReads.length, adminReads);
+          assert.deepEqual(gateway.publicReads, []);
+          assert.deepEqual(gateway.draftSaves, []);
+          assert.deepEqual(gateway.publications, []);
+        });
+      },
+      ['admin'],
+    );
+  },
+);
+
+test(
   'storefront theme font preset boundary resolves rendered fonts in Chromium',
   { timeout: 240_000 },
   async (t) => {

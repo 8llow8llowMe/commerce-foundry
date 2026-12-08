@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { Button } from '@cf/ui';
+import { useEffect, useId, useRef, useState } from 'react';
 import { PREVIEW_WIDTHS, previewScale, type PreviewDevice } from '@/lib/display/preview';
 import { readThemeTokens, type ThemeTokens } from '@/lib/store-theme/preview';
 
@@ -131,6 +132,8 @@ export function StoreThemeSample({
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [boxWidth, setBoxWidth] = useState(0);
+  const [originalSize, setOriginalSize] = useState(false);
+  const viewportId = useId();
 
   useEffect(() => {
     const box = container.current;
@@ -143,24 +146,50 @@ export function StoreThemeSample({
   const document = sampleDocument(tokens);
   if (!document) return null;
   const width = PREVIEW_WIDTHS[device];
-  const scale = previewScale(width, boxWidth);
+  const fitScale = previewScale(width, boxWidth);
+  const scale = originalSize ? 1 : fitScale;
+  const canScroll = originalSize && fitScale < 1;
 
   return (
-    <div className="overflow-hidden rounded-md border border-border bg-muted">
-      <div ref={container} className="overflow-hidden">
-        <div
-          className="mx-auto overflow-hidden"
-          style={{ width: width * scale, height: VIEW_HEIGHT * scale }}
+    <div className="grid min-w-0 gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm text-muted-fg">표시 배율 {Math.round(scale * 100)}%</span>
+        <Button
+          variant="secondary"
+          aria-pressed={originalSize}
+          aria-controls={viewportId}
+          onClick={() => setOriginalSize((current) => !current)}
         >
-          <iframe
-            title={`테마 샘플 · ${label}`}
-            srcDoc={document}
-            sandbox=""
-            width={width}
-            height={VIEW_HEIGHT}
-            className="block max-w-none origin-top-left border-0"
-            style={{ transform: scale < 1 ? `scale(${scale})` : undefined }}
-          />
+          원본 크기
+        </Button>
+      </div>
+      <div className="overflow-hidden rounded-md border border-border bg-muted">
+        <div
+          id={viewportId}
+          ref={container}
+          role={canScroll ? 'region' : undefined}
+          aria-label={canScroll ? '원본 크기 미리보기 스크롤 영역' : undefined}
+          tabIndex={canScroll ? 0 : undefined}
+          className={
+            canScroll
+              ? 'overflow-x-auto focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary'
+              : 'overflow-hidden'
+          }
+        >
+          <div
+            className={canScroll ? 'overflow-hidden' : 'mx-auto overflow-hidden'}
+            style={{ width: width * scale, height: VIEW_HEIGHT * scale }}
+          >
+            <iframe
+              title={`테마 샘플 · ${label}`}
+              srcDoc={document}
+              sandbox=""
+              width={width}
+              height={VIEW_HEIGHT}
+              className="block max-w-none origin-top-left border-0"
+              style={{ transform: scale < 1 ? `scale(${scale})` : undefined }}
+            />
+          </div>
         </div>
       </div>
     </div>
