@@ -113,6 +113,8 @@ PR 에서 파이프라인을 바꿔 그 잡이 닿는 credential(Vault AppRole �
   `CI=true` 라 Docker 가 없는 빌더에서는 Testcontainers 테스트가 건너뛰지 않고 실패한다(`@EnabledWithDockerOrOnCi`, backend-ci 와 같다).
   `--no-build-cache` 는 test 가 FROM-CACHE 로 건너뛰어진 채 초록이 되는 것을 막는다. Gradle 이 성공했는데 테스트 결과가 0건이면 `junit` 단계가 실패시킨다.
 - 빌드에는 시크릿을 주지 않는다(이슈 본문의 "Vault 에서 빌드용 env" 와 다르다 — §9). 테스트가 시크릿을 요구하게 되면 테스트가 잘못된 것이다.
+- 공유 빌더의 메모리 한도를 맞추기 위해 `builder-backend`의 JAR 빌드와 `builder-frontend`의 검사·빌드는 같은 `commerce-foundry-shared-builder-memory` lock에서 한 건씩 실행한다(#1242). lock 대기 중에는 빌더 executor를 잡지 않는다. 배포 문맥 확인과 배포 단계에는 각자의 기존 실행 조건이 적용되며, 전용 빌더 라벨은 공용 lock 없이 실행한다.
+- 전환 후에는 이 lock이 반영된 작업을 기준으로 동시 빌드 요청을 검증하고, operations-service 테스트 결과와 빌더 cgroup의 `memory.events` 중 `oom_kill`을 빌드 전후에 대조한다. 이전 커밋의 파이프라인과 다른 저장소 작업은 이 lock에 참여하지 않는다. 실제 빌더에서 종료 코드 137이 계속되면 해당 시각의 메모리 사용량과 다른 저장소의 동시 실행도 확인한다.
 
 ## 5. 배포 라벨 게이트 (fail-closed)
 
