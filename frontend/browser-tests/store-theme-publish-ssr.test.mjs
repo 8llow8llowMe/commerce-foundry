@@ -6,14 +6,16 @@
 // The font cases also use Linux Fontconfig (fc-list) and installed Korean/Latin system fonts.
 // Select the home font case with --test-name-pattern='localized storefront home'.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { stripVTControlCharacters } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import {
   UNAPPROVED_FONT_URL,
   installFontProbe,
@@ -32,6 +34,7 @@ import {
   LOOPBACK,
   LOW_CONTRAST_DRAFT,
   PUBLICATION_PATH,
+  PUBLIC_THEME_PATH,
   STORE_DRAFT,
   startThemeGateway,
 } from './fixtures/store-theme-gateway.mjs';
@@ -93,26 +96,62 @@ async function enableTestGates(frontend, apps = ['admin', 'storefront']) {
   }
 }
 
+function themeAppEnv(frontend, gatewayOrigin) {
+  return {
+    PATH: process.env.PATH,
+    NODE_OPTIONS: '--dns-result-order=ipv4first',
+    NEXT_PUBLIC_SITE_URL: 'http://' + APP_HOST,
+    XDG_CACHE_HOME: join(frontend, '.browser-test-cache'),
+    GATEWAY_URL: loopbackOrigin(gatewayOrigin),
+    NEXT_TELEMETRY_DISABLED: '1',
+    FORCE_COLOR: '0',
+  };
+}
+
 function startNext(frontend, app, gatewayOrigin) {
   const cwd = join(frontend, 'apps', app);
-  const child = spawn(
-    process.execPath,
-    [join(cwd, 'node_modules/next/dist/bin/next'), 'dev', '--hostname', APP_HOST, '--port', '0'],
-    {
-      cwd,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        PATH: process.env.PATH,
-        NODE_OPTIONS: '--dns-result-order=ipv4first',
-        NEXT_PUBLIC_SITE_URL: 'http://' + APP_HOST,
-        XDG_CACHE_HOME: join(frontend, '.browser-test-cache'),
-        GATEWAY_URL: loopbackOrigin(gatewayOrigin),
-        NEXT_TELEMETRY_DISABLED: '1',
-        FORCE_COLOR: '0',
-      },
-    },
+  const next = join(cwd, 'node_modules/next/dist/bin/next');
+  return startApp(
+    app,
+    cwd,
+    [next, 'dev', '--hostname', APP_HOST, '--port', '0'],
+    themeAppEnv(frontend, gatewayOrigin),
   );
+}
+
+async function startStandalone(frontend, app, gatewayOrigin) {
+  const cwd = join(frontend, 'apps', app);
+  const next = join(cwd, 'node_modules/next/dist/bin/next');
+  const env = themeAppEnv(frontend, gatewayOrigin);
+  await promisify(execFile)(process.execPath, [next, 'build'], {
+    cwd,
+    env,
+    timeout: 120_000,
+  });
+
+  const bundle = join(cwd, '.next/standalone/apps', app);
+  await cp(join(cwd, '.next/static'), join(bundle, '.next/static'), { recursive: true });
+
+  const listener = createServer().listen(0, LOOPBACK);
+  await once(listener, 'listening');
+  const port = listener.address().port;
+  const closed = once(listener, 'close');
+  listener.close();
+  await closed;
+  return startApp(app, bundle, ['server.js'], {
+    ...env,
+    HOSTNAME: APP_HOST,
+    PORT: String(port),
+  });
+}
+
+function startApp(app, cwd, args, env) {
+  const child = spawn(process.execPath, args, {
+    cwd,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env,
+  });
   let output = '';
   const ready = new Promise((resolve, reject) => {
     const append = (chunk) => {
@@ -164,8 +203,15 @@ function startNext(frontend, app, gatewayOrigin) {
   };
 }
 
-async function withApps(t, frontend, gateway, exercise, appNames = ['admin', 'storefront']) {
-  const apps = appNames.map((app) => startNext(frontend, app, gateway.origin));
+async function withApps(
+  t,
+  frontend,
+  gateway,
+  exercise,
+  appNames = ['admin', 'storefront'],
+  start = startNext,
+) {
+  const apps = await Promise.all(appNames.map((app) => start(frontend, app, gateway.origin)));
   try {
     const origins = await Promise.all(apps.map((app) => app.origin()));
     await exercise(...origins);
@@ -296,33 +342,39 @@ function rgbFromHex(hex) {
   return 'rgb(' + channels.join(', ') + ')';
 }
 
+async function assertStorefrontDocumentTheme(page, response, url, tokens) {
+  assert.equal(response.status(), 200);
+  assert.equal(response.request().resourceType(), 'document');
+  assert.equal(response.url(), url);
+  assert.equal(page.url(), url);
+
+  // Inspect the response bytes before looking at the browser's computed styles.
+  const openingHtml = /<html\b[^>]*>/i.exec(await response.text())?.[0];
+  assert.ok(openingHtml, 'The storefront document has an opening <html> tag');
+  const inline = /\sstyle="([^"]*)"/i.exec(openingHtml);
+  if (tokens) {
+    assert.ok(inline, 'Published tokens must be on the original <html style> attribute');
+    assert.deepEqual(parseInlineTheme(inline[1]), tokens);
+  } else {
+    assert.equal(inline, null, 'The storefront falls back to its bundled CSS');
+  }
+  const theme = await readTheme(page.locator('html'), tokens && Object.keys(tokens));
+  if (tokens) {
+    assert.deepEqual(theme.tokens, tokens);
+    assert.equal(theme.background, rgbFromHex(tokens['--cf-color-bg']));
+    assert.equal(theme.foreground, rgbFromHex(tokens['--cf-color-fg']));
+    assert.equal(theme.font, tokens['--cf-font-sans']);
+  }
+  return theme;
+}
+
 async function readStorefront(openPage, origin, tokens) {
   return openPage(origin, { javaScriptEnabled: false }, async (page, context) => {
     assert.deepEqual(await context.cookies(), []);
-    const response = await page.goto(origin + STOREFRONT_PATH);
-    assert.equal(response.status(), 200);
-    assert.equal(response.request().resourceType(), 'document');
-    assert.equal(response.url(), origin + STOREFRONT_PATH);
+    const url = origin + STOREFRONT_PATH;
+    const response = await page.goto(url);
     await page.getByRole('search').waitFor();
-
-    // Inspect the response bytes before looking at the browser's computed styles.
-    const openingHtml = /<html\b[^>]*>/i.exec(await response.text())?.[0];
-    assert.ok(openingHtml, 'The storefront document has an opening <html> tag');
-    const inline = /\sstyle="([^"]*)"/i.exec(openingHtml);
-    if (tokens) {
-      assert.ok(inline, 'Published tokens must be on the original <html style> attribute');
-      assert.deepEqual(parseInlineTheme(inline[1]), tokens);
-    } else {
-      assert.equal(inline, null, 'The storefront falls back to its bundled CSS');
-    }
-    const theme = await readTheme(page.locator('html'), tokens && Object.keys(tokens));
-    if (tokens) {
-      assert.deepEqual(theme.tokens, tokens);
-      assert.equal(theme.background, rgbFromHex(tokens['--cf-color-bg']));
-      assert.equal(theme.foreground, rgbFromHex(tokens['--cf-color-fg']));
-      assert.equal(theme.font, tokens['--cf-font-sans']);
-    }
-    return theme;
+    return assertStorefrontDocumentTheme(page, response, url, tokens);
   });
 }
 
@@ -1022,6 +1074,115 @@ test(
         }
       },
       ['storefront'],
+    );
+  },
+);
+
+test(
+  'localized storefront home reloads the latest theme and falls back on failure or empty publication',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-home-theme-cache-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend, ['storefront']);
+
+    const unpublished = { revision: null, tokens: {} };
+    const earlier = { revision: 1, tokens: EARLIER_THEME };
+    const latest = { revision: 2, tokens: STORE_DRAFT };
+    let publication = unpublished;
+    const gateway = await startThemeGateway({
+      readOnlyTheme: { draft: () => STORE_DRAFT, publicTheme: () => publication },
+    });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (storefront) => {
+        for (const locale of ['ko', 'en']) {
+          publication = unpublished;
+          const url = storefront + (locale === 'en' ? '/en' : '/');
+          await openPage(storefront, { javaScriptEnabled: false }, async (page, context) => {
+            assert.deepEqual(await context.cookies(), []);
+            const navigate = async (action, { status, tokens, etag }) => {
+              const before = gateway.publicReads.length;
+              const response = await action();
+              await page.locator(HERO_TITLE).waitFor();
+              assert.equal(await page.locator('html').getAttribute('lang'), locale);
+              const theme = await assertStorefrontDocumentTheme(
+                page,
+                response,
+                url,
+                status === 200 && Object.keys(tokens).length ? tokens : undefined,
+              );
+              const reads = gateway.publicReads.slice(before);
+              assert.ok(reads.length > 0, locale + ' document must read the current public theme');
+              for (const read of reads) {
+                assert.deepEqual(read, { anonymous: true, status, tokens, etag });
+              }
+              return theme;
+            };
+            const reload = (expected) => navigate(() => page.reload(), expected);
+            const empty = { status: 200, tokens: {}, etag: 'W/"store-theme-none"' };
+            const first = { status: 200, tokens: earlier.tokens, etag: 'W/"store-theme-1"' };
+            const next = { status: 200, tokens: latest.tokens, etag: 'W/"store-theme-2"' };
+            const failed = { status: 503, tokens: null, etag: null };
+
+            const baseline = await navigate(() => page.goto(url), empty);
+            assert.equal(baseline.tokens['--cf-color-bg'], '#f7f3ef');
+            assert.equal(baseline.background, 'rgb(247, 243, 239)');
+            assert.match(baseline.font, /Pretendard Variable/);
+            publication = earlier;
+            await reload(first);
+
+            // Probe the public conditional GET separately. SSR always reads without a validator.
+            const conditionalRead = (etag) =>
+              fetch(gateway.origin + PUBLIC_THEME_PATH, {
+                headers: { 'if-none-match': etag },
+                signal: AbortSignal.timeout(3000),
+              });
+            const unchanged = await conditionalRead(first.etag);
+            assert.equal(unchanged.status, 304);
+            assert.equal(unchanged.headers.get('etag'), first.etag);
+            assert.deepEqual(unchanged.headers.get('cache-control')?.split(/,\s*/).sort(), [
+              'max-age=60',
+              'public',
+            ]);
+            assert.equal(await unchanged.text(), '');
+            await reload(first);
+
+            publication = latest;
+            const changed = await conditionalRead(first.etag);
+            assert.equal(changed.status, 200);
+            assert.equal(changed.headers.get('etag'), next.etag);
+            assert.deepEqual(changed.headers.get('cache-control')?.split(/,\s*/).sort(), [
+              'max-age=60',
+              'public',
+            ]);
+            assert.deepEqual((await changed.json()).dataBody, { tokens: latest.tokens });
+            await reload(next);
+
+            gateway.failPublicReads();
+            assert.deepEqual(await reload(failed), baseline);
+            gateway.failPublicReads(false);
+            await reload(next);
+
+            // Simulate an empty backend installation, without any Admin writes.
+            publication = unpublished;
+            assert.deepEqual(await reload(empty), baseline);
+          });
+        }
+        assert.deepEqual(gateway.adminReads, []);
+        assert.deepEqual(gateway.draftSaves, []);
+        assert.deepEqual(gateway.publications, []);
+        assert.deepEqual(gateway.restorations, []);
+        assert.deepEqual(gateway.rejectedWrites, []);
+      },
+      ['storefront'],
+      startStandalone,
     );
   },
 );

@@ -8,6 +8,7 @@ const HISTORY_PATH = ADMIN_THEME_PATH + '/history';
 const RESTORATION_PATH_PATTERN = new RegExp('^' + HISTORY_PATH + '/(\\d+)/restoration$');
 const PUBLICATION_PATH = ADMIN_THEME_PATH + '/publication';
 const PUBLIC_THEME_PATH = '/api/v1/store/theme';
+const PUBLIC_THEME_CACHE_CONTROL = 'max-age=60, public';
 const ADMIN_TOKEN =
   'fixture.' +
   Buffer.from(JSON.stringify({ role: 'ADMIN', sub: '42' })).toString('base64url') +
@@ -115,19 +116,33 @@ async function startThemeGateway({
     const authorized = req.headers.authorization === 'Bearer ' + ADMIN_TOKEN;
     if (method === 'GET' && path === PUBLIC_THEME_PATH) {
       const anonymous = req.headers.authorization === undefined && req.headers.cookie === undefined;
-      const status = !anonymous ? 403 : publicReadFails ? 503 : 200;
       const publicTheme = readOnlyTheme?.publicTheme() ??
         history[0] ?? { revision: null, tokens: {} };
-      const tokens = status === 200 ? publicTheme.tokens : null;
       const etag =
-        status === 200 ? 'W/"store-theme-' + (publicTheme.revision ?? 'none') + '"' : null;
-      publicReads.push({ anonymous, status, tokens, etag });
-      return status === 200
-        ? send(res, status, { tokens }, null, {
-            'cache-control': 'public, max-age=60',
-            etag,
-          })
-        : send(res, status, null, 'FIXTURE_READ_FAILED');
+        anonymous && !publicReadFails
+          ? 'W/"store-theme-' + (publicTheme.revision ?? 'none') + '"'
+          : null;
+      const ifNoneMatch = req.headers['if-none-match'];
+      const status = !anonymous ? 403 : publicReadFails ? 503 : ifNoneMatch === etag ? 304 : 200;
+      const tokens = status === 200 ? publicTheme.tokens : null;
+      publicReads.push({
+        anonymous,
+        status,
+        tokens,
+        etag,
+        ...(ifNoneMatch === undefined ? {} : { ifNoneMatch }),
+      });
+      if (status === 304) {
+        res.writeHead(status, { 'cache-control': PUBLIC_THEME_CACHE_CONTROL, etag });
+        return res.end();
+      }
+      if (status === 200) {
+        return send(res, status, { tokens }, null, {
+          'cache-control': PUBLIC_THEME_CACHE_CONTROL,
+          etag,
+        });
+      }
+      return send(res, status, null, 'FIXTURE_READ_FAILED');
     }
     if (method === 'GET' && path === ADMIN_THEME_PATH) {
       adminReads.push({ authorized });
@@ -234,8 +249,8 @@ async function startThemeGateway({
     publications,
     restorations,
     rejectedWrites,
-    failPublicReads() {
-      publicReadFails = true;
+    failPublicReads(failing = true) {
+      publicReadFails = failing;
     },
     async close() {
       const closed = once(server, 'close');
@@ -255,6 +270,7 @@ export {
   LOOPBACK,
   LOW_CONTRAST_DRAFT,
   PUBLICATION_PATH,
+  PUBLIC_THEME_PATH,
   STORE_DRAFT,
   startThemeGateway,
 };
