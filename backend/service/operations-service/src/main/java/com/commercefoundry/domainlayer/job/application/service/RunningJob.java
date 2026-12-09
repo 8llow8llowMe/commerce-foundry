@@ -56,7 +56,8 @@ final class RunningJob implements JobExecution {
         return job.startedAt();
     }
 
-    String workerId() {
+    @Override
+    public String workerId() {
         return job.workerId();
     }
 

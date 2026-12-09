@@ -11,6 +11,9 @@ public interface JobExecution {
 
     String type();
 
+    /** 이 시도를 가져간 워커. 저장 행의 실행 소유권을 다시 확인할 때 사용한다. */
+    String workerId();
+
     /** 이번 시도 번호 (1 부터). 다시 실행되면 늘어난다 — 결과 파일 키처럼 시도마다 달라야 하는 값에 쓴다. */
     int attempt();
 

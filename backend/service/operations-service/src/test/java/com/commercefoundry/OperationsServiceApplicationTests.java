@@ -19,20 +19,27 @@ import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
-import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.MemberPrincipal;
+import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.UUID;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -102,16 +109,17 @@ class OperationsServiceApplicationTests {
 
     @Test
     void defaultWorkerRejectsAnUnregisteredAssistantQuestion() {
-        var request = new JobRequest(AssistantSalesQuestionFacade.JOB_TYPE, """
-            {"metric":"NET_SALES","periodType":"DAILY","startDate":"2020-01-12","endDate":"2020-01-12","zone":"Asia/Seoul",
-             "currency":"KRW","sourceSalesReportJobId":"502"}
-            """, "assistant-sales-question:71:00000000-0000-0000-0000-000000000501", 71L, 0, null);
+        var assistant = applicationContext.getBean(AssistantSalesQuestionFacade.class);
+        var requester = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-requester", Instant.parse("2026-12-01T01:00:00Z"));
+        var prepared = assistant.prepare(requester, new Question(SalesReportPeriod.Type.DAILY, LocalDate.of(2020, 1, 12),
+            CurrencyCode.KRW, 502L, new UUID(0L, 501L)));
+        var request = assistant.toJobRequest(requester, prepared);
         var registration = applicationContext.getBean(JobRegistrationProcessor.class);
         var worker = applicationContext.getBean(JobWorkerUseCase.class);
 
         assertThat(applicationContext.getBean(JobProperties.class).worker().enabled()).isTrue();
         assertThat(applicationContext.getBean(JobHandlerProcessor.class).find(request.type())).isEmpty();
-        assertThatThrownBy(() -> registration.register(request)).isInstanceOfSatisfying(JobException.class,
+        assertThatThrownBy(() -> assistant.submitPrepared(requester, prepared)).isInstanceOfSatisfying(JobException.class,
             error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
         assertThatThrownBy(() -> worker.dispatch(501L, 0, request.type())).isInstanceOfSatisfying(JobException.class,
             error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));

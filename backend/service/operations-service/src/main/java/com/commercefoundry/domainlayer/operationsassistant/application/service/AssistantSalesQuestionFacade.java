@@ -91,11 +91,22 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
     public AssistantSalesSubmissionView reviewSubmission(MemberPrincipal principal, Prepared prepared) {
         var request = toJobRequest(principal, prepared);
         var observed = registration.findActiveByDedupKey(request.type(), request.dedupKey());
-        if (observed.isEmpty()) {
-            return new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.AWAITING_REGISTRATION_POLICY, null);
-        }
+        return observed.map(active -> compareActiveSubmission(request, active))
+            .orElseGet(() -> new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.AWAITING_REGISTRATION_POLICY, null));
+    }
 
-        var active = observed.get();
+    /** 처리기가 등록된 환경에서만 기존 Job 등록과 활성 요청 키를 사용해 내부 접수를 확정한다. */
+    @Transactional
+    public AssistantSalesSubmissionView submitPrepared(MemberPrincipal principal, Prepared prepared) {
+        var request = toJobRequest(principal, prepared);
+        var result = registration.register(request);
+        if (result.created()) {
+            return new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.ACCEPTED, result.job().id());
+        }
+        return compareActiveSubmission(request, result.job());
+    }
+
+    private static AssistantSalesSubmissionView compareActiveSubmission(JobRequest request, Job active) {
         if (active.id() <= 0 || !request.type().equals(active.type()) || !request.dedupKey().equals(active.activeDedupKey())
             || !request.requestedByMemberId().equals(active.requestedByMemberId())) {
             throw new AccessDeniedException("순매출 질문의 활성 작업을 조회할 수 없습니다.");
