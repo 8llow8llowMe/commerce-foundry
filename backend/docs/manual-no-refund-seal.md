@@ -10,6 +10,22 @@ H2와 PostgreSQL 17 주문 웹 시험은 payment 포트 대역이 첫 무환불 
 
 어드민에서 대표가 실행할 명시적 동작과 업무 감사 범위, 인정할 외부 증빙과 유효 기간·보존, 비가역 확인, 외부 화면 확인 뒤 새 환불이 생겼을 때의 차단·대사 규칙을 정해야 한다. 봉인 뒤 응답 유실 또는 order 커밋 실패를 발견하고 수습하는 절차도 미결이다. 재처리에서 현재 환불·차단 조건을 먼저 판정한다. 이 검사를 통과한 뒤 최초 근거와 비교하며, 다른 대표나 다른 근거의 재호출은 `PAYMENT_019`로 거절되므로 인계 절차가 필요하다. [#795의 기존 차단 사유](https://github.com/8llow8llowMe/commerce-foundry/issues/795#issuecomment-7454766170)
 
+## 주문 관리자 합성 시험 가이드
+
+합성 주문과 Payment 대역에서 기존 A4 취소 거절을 시험한다. 수동 봉인 응답 유실은 payment 계약 시험에서 재현한다. 두 시험은 서비스 경계를 따로 검증한다. 실제 PG나 결제 취소를 호출하는 운영 절차로 사용하지 않는다.
+
+| 합성 상황 | 운영자 안내와 확인 근거 |
+|---|---|
+| 취소 거절 응답이 유실됐거나 결과가 불명확하다 | “클레임 상세를 다시 열어 거절이 기록됐는지 확인하세요.” `GET /api/v1/admin/claims/{claimId}`는 `ORDER_READ`(ADMIN·OWNER·MANAGER·STAFF)로 조회한다. `status`, `recovery.lastDecision`, `decisionHistory`, `recovery.version`을 확인한다. 조회는 주문·클레임을 변경하거나 payment에 문의하지 않으며, 성공한 조회는 `CLAIM_VIEW`로 기록한다. |
+| 상세에 `REJECTED`와 취소 거절 결정이 보인다 | “취소 거절이 이미 기록됐습니다.” 조회에서 결과를 확인했으면 시험을 마친다. PostgreSQL 시험에서는 주문이 직전 상태 `PREPARING`으로 돌아가고 결정과 주문 상태 이력이 한 건씩 추가된다. 이전 버전으로 다시 보내면 `ORDER_037`이며, 상세를 다시 읽어 결과를 확인한다. |
+| 대역이 일시 장애를 반환했다 | `ORDER_054`(503) 뒤에도 상세가 `REFUND_FAILED`이고 `recovery.cancellationRejectable`이 true이며 버전이 그대로인 합성 사례에서는 대표(`SETTLEMENT_MANAGE`, ADMIN·OWNER)가 같은 `expectedVersion`과 사유로 `POST /api/v1/admin/claims/{claimId}/cancellation-rejection`을 다시 보낸다. 서버는 일반 `/void`로 현재 판정을 확인하고 봉인된 무환불 확정 뒤에만 거절을 기록한다. `/retries`는 환불·재고 복원 처리를 이어가는 별도 API다. 조회 후보 플래그는 권한이나 무환불 확정을 보증하지 않는다. |
+| 이미 환불됐거나 무환불을 확인하지 못했다 | `ORDER_052` 또는 `ORDER_053`에서는 거절 결정을 기록하지 않는다. 대조 불가(`PG_CHECK_UNSUPPORTED`)가 `ORDER_053`으로 반복되는 합성 사례에서는 기존 경로의 차단을 확인하고 시험을 종료한다. |
+| 수동 봉인 응답만 유실됐다 | payment 시험에서 같은 결제·주문·클레임·금액·통화와 최초 행위자·출처·메모로 내부 수동 명령을 재확인한다. 현재 차단 조건을 먼저 검사하므로 `sealed=true`만으로 현재 무환불 확정을 판단할 수 없다. 원장 차단 조건이 없으면 일반 `/void`는 `PG_CHECK_UNSUPPORTED`를 반환한다. 다른 클레임의 `PENDING`이 생기면 두 경로 모두 `OTHER_CANCEL_PENDING`을 먼저 반환한다. 주문 상세에서는 수동 봉인 여부를 확인할 수 없으며, 다른 행위자·근거의 충돌(`PAYMENT_019`)을 운영 인계 절차로 해석하지 않는다. |
+
+**감사 판독.** 기존 A4 쓰기에 대한 `CLAIM_CANCELLATION_REJECT`는 JWT 관리자, `claim:{id}`, 성공·실패를 남긴다. `SUCCESS`는 주문 거절 기록이 커밋된 뒤 응답용 상세를 읽기 전에 남으므로, 응답이 유실돼도 주문 거절은 이미 기록됐을 수 있다. `FAILURE`만으로 payment 봉인 여부를 판단할 수 없다. MANAGER·STAFF의 쓰기는 403으로 차단되며, #1330에서는 이 요청에 해당하는 결제 호출과 업무 감사 줄이 없음을 확인했다. 거절 사유는 `ORDER_READ`가 볼 수 있는 클레임 결정에 남는다. 감사 줄에는 사유 원문과 payment 판정 결과가 없으며, payment의 최초 확인 근거(행위자·출처·메모)는 별도 원장 기록이다.
+
+기존 시험 근거는 [#1053 일반 판정의 대조 불가](https://github.com/8llow8llowMe/commerce-foundry/pull/1053), [#1071 수동 봉인과 근거 저장](https://github.com/8llow8llowMe/commerce-foundry/pull/1071), [#1296 응답 유실과 동일 근거 재확인](https://github.com/8llow8llowMe/commerce-foundry/pull/1296), [#1234 주문 커밋 실패와 재판정](https://github.com/8llow8llowMe/commerce-foundry/pull/1234), [#1330 일반 A4의 권한·재시도·감사](https://github.com/8llow8llowMe/commerce-foundry/pull/1330)다. 상세 조회 근거는 [클레임 조회 계약](../service/order-service/src/test/java/com/commercefoundry/domainlayer/order/support/ClaimAdminQueryContract.java)에서 확인한다. 수동 봉인과 관리자 거절의 운영 연결 및 수습 정책은 [#795 미결 사항](https://github.com/8llow8llowMe/commerce-foundry/issues/795#issuecomment-7454766170)에 남아 있다.
+
 ## 이번 payment 경계
 
 #17 A4에서 취소 거절은 payment의 무환불 확정을 요구한다. #691은 PG 잔액이 원장과 일치해야 봉인한다. #693의 외부 확인 환불도 PG 증거가 필요한 별도 흐름이다. #879의 대조 불가 외부 환불 신고는 환불이 있었다는 반대 방향의 결정이다.
