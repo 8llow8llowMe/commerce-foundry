@@ -85,7 +85,7 @@ public class SalesReportAdminFacade implements SalesReportAdminUseCase {
             List<String> lines = jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(jobId))
                 .map(result -> summaries.readResult(jobId, report.reportId(), result.resultJson()))
                 .orElseGet(List::of);
-            if (!summaries.matchesSnapshot(lines, report.definitionVersion(), report.result())) {
+            if (!summaries.matchesSnapshot(lines, report)) {
                 return List.of();
             }
             return jobs.findSucceededResult(jobId, SalesReportJobProcessor.TYPE)

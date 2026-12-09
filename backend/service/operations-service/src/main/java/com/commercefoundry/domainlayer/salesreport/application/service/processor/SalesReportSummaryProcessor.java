@@ -1,9 +1,12 @@
 package com.commercefoundry.domainlayer.salesreport.application.service.processor;
 
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -59,30 +62,32 @@ public class SalesReportSummaryProcessor {
 
     /**
      * 저장한 통화별 합계만 읽는다. 현재 기간의 결측 여부가 불명확하면 생략한다.
-     * 통화별 전기 기록이 있었음을 확인할 수 있고 전기 결측일도 없을 때만 전기 증감을 후보로 삼는다.
+     * 당기와 전기의 주문 집계 기간을 모두 확인할 수 있을 때만 증감을 후보로 삼는다.
      */
     public List<SalesReportSummaryFact> facts(SalesReport report) {
-        return readObject(report.resultJson()).map(root -> facts(report.definitionVersion(), root)).orElseGet(List::of);
+        return readObject(report.resultJson()).map(root -> facts(report.definitionVersion(), report.period(), root)).orElseGet(List::of);
     }
 
-    private List<SalesReportSummaryFact> facts(String version, JsonNode root) {
+    private List<SalesReportSummaryFact> facts(String version, SalesReportPeriod period, JsonNode root) {
         if (!SalesReport.LEGACY_DEFINITION_VERSION.equals(version) && !SalesReport.DEFINITION_VERSION.equals(version)) {
             return List.of();
         }
-        return factsFromStoredTotals(root);
+        return factsFromStoredTotals(version, period, root);
     }
 
     /** 읽기에서도 같은 후보만 허용한다. 저장 결과에서 변조됐거나 틀린 문구가 있으면 요약 전체를 버린다. */
-    public boolean matchesSnapshot(List<String> lines, String version, JsonNode snapshot) {
+    public boolean matchesSnapshot(List<String> lines, SalesReportInfo report) {
+        JsonNode snapshot = report.result();
         if (lines.isEmpty() || snapshot == null || !snapshot.isObject()) {
             return false;
         }
         Set<String> candidates = new HashSet<>();
-        facts(version, snapshot).forEach(fact -> candidates.add(fact.text()));
+        var period = new SalesReportPeriod(report.periodType(), report.startDate(), report.endDate());
+        facts(report.definitionVersion(), period, snapshot).forEach(fact -> candidates.add(fact.text()));
         return lines.stream().allMatch(candidates::remove);
     }
 
-    private List<SalesReportSummaryFact> factsFromStoredTotals(JsonNode root) {
+    private List<SalesReportSummaryFact> factsFromStoredTotals(String version, SalesReportPeriod period, JsonNode root) {
         JsonNode missingDates = root.path("missingDates");
         JsonNode currencies = root.path("currencies");
         Long previousMissing = readLong(root.path("previousMissingDateCount"));
@@ -113,11 +118,44 @@ public class SalesReportSummaryProcessor {
             facts.add(fact(currency, "REFUNDED_AMOUNT", "환불 금액은 " + money(currency, refunded) + "입니다."));
             facts.add(fact(currency, "NET_AMOUNT", "순매출은 " + money(currency, net) + "입니다."));
             // 결측일 수는 통화 공통 값이다. 복수 통화면 통화별 직전 날짜가 모두 있는지 알 수 없다.
-            if (currencies.size() == 1 && previousMissing == 0) {
+            if (currencies.size() == 1 && previousMissing == 0 && matchesComparisonPeriods(root, period)
+                && hasCurrentOrderCoverage(version, period, section, net)) {
                 addComparison(section.path("comparison"), currency, net, facts);
             }
         }
         return List.copyOf(facts);
+    }
+
+    private static boolean matchesComparisonPeriods(JsonNode root, SalesReportPeriod period) {
+        SalesReportPeriod previous = period.previous();
+        return period.type().name().equals(root.path("periodType").stringValue(null))
+            && period.startDate().toString().equals(root.path("startDate").stringValue(null))
+            && period.endDate().toString().equals(root.path("endDate").stringValue(null))
+            && previous.startDate().toString().equals(root.path("previousStartDate").stringValue(null))
+            && previous.endDate().toString().equals(root.path("previousEndDate").stringValue(null));
+    }
+
+    private static boolean hasCurrentOrderCoverage(String version, SalesReportPeriod period, JsonNode section, long net) {
+        if (SalesReport.LEGACY_DEFINITION_VERSION.equals(version)) {
+            // 하루의 0이 아닌 합계는 그날의 주문 요약을 증명한다. 여러 날이면 결측 목록에 승인 행이 섞일 수 있다.
+            JsonNode payments = section.path("paymentMethods");
+            return period.startDate().equals(period.endDate()) || payments.isArray() && payments.isEmpty();
+        }
+        JsonNode daily = section.path("dailyNetSales");
+        if (!daily.isArray()) {
+            return false;
+        }
+        var date = period.startDate();
+        BigInteger sum = BigInteger.ZERO;
+        for (JsonNode point : daily) {
+            Long amount = readLong(point.path("netAmount"));
+            if (amount == null || date.isAfter(period.endDate()) || !date.toString().equals(point.path("date").stringValue(null))) {
+                return false;
+            }
+            sum = sum.add(BigInteger.valueOf(amount));
+            date = date.plusDays(1);
+        }
+        return date.isAfter(period.endDate()) && sum.equals(BigInteger.valueOf(net));
     }
 
     private static void addComparison(JsonNode comparison, String currency, long net, List<SalesReportSummaryFact> facts) {
