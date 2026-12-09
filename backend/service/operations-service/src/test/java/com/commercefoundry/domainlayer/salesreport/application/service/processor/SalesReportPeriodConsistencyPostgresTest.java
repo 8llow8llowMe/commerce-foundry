@@ -1,6 +1,9 @@
 package com.commercefoundry.domainlayer.salesreport.application.service.processor;
 
+import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.REGISTERED;
+import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.MONTHLY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -18,6 +21,8 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
@@ -54,6 +59,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = {
@@ -86,6 +92,7 @@ class SalesReportPeriodConsistencyPostgresTest {
     @Autowired private SalesDailyReportWriteProcessor writer;
     @Autowired private SalesReportJobProcessor worker;
     @Autowired private SalesReportStoreProcessor store;
+    @Autowired private SalesReportTriggerUseCase trigger;
     @Autowired private SnowflakeIdGenerator ids;
     @Autowired private JobRegistrationProcessor registration;
     @Autowired private JobRepositoryPort jobs;
@@ -207,6 +214,104 @@ class SalesReportPeriodConsistencyPostgresTest {
         assertThat(winningSection.path("totals").path("netAmount").asLong()).isEqualTo(35);
         assertThat(winningSection.path("dailyNetSales")).isEqualTo(mapper.readTree("[{\"date\":\"2026-09-12\",\"netAmount\":35}]"));
         verifyNoInteractions(recipients);
+    }
+
+    @Test
+    void reusesTheLeapMonthReceiptAcrossScheduledRetryAndCorrections() {
+        clock.now = Instant.parse("2028-02-29T15:00:00Z");
+        LocalDate start = LocalDate.of(2028, 2, 1);
+        LocalDate end = LocalDate.of(2028, 2, 29);
+        LocalDate missing = LocalDate.of(2028, 2, 15);
+        var february = new SalesReportPeriod(MONTHLY, start, end);
+        writeMixedDay(LocalDate.of(2028, 1, 1), 170, 91);
+        writeMixedDay(LocalDate.of(2028, 1, 31), 20, 9);
+        writeMixedDay(start, 129, 45);
+        writeDay(end, 0);
+        writeDay(end.plusDays(1), 202);
+
+        assertThat(trigger.trigger(clock.instant(), MONTHLY)).isEqualTo(REGISTERED);
+        String key = "sales-report:scheduled:MONTHLY:2028-02-01";
+        Job initial = jobs.findActiveByDedupKey(TYPE, key).orElseThrow();
+        assertThat(initial.dedupKey()).isEqualTo(key);
+        assertThat(mapper.readTree(initial.payloadJson())).isEqualTo(mapper.readTree("""
+            {"period":"MONTHLY","date":"2028-02-01"}
+            """));
+        Job first = claim(initial, "monthly-first");
+        var original = worker.execute(execution(first));
+        var receipt = store.findForJobResult(first.id(), original.resultJson()).orElseThrow();
+        assertThat(receipt.period()).isEqualTo(february);
+        assertThat(receipt.source()).isEqualTo(SalesReport.Source.SCHEDULED);
+        assertThat(receipt.definitionVersion()).isEqualTo(SalesReport.DEFINITION_VERSION);
+        assertThat(mapper.readTree(original.resultJson())).isEqualTo(mapper.readTree("""
+            {"reportId":"%d","periodType":"MONTHLY","startDate":"2028-02-01","endDate":"2028-02-29","missingDateCount":27}
+            """.formatted(receipt.id())));
+
+        var content = mapper.readTree(receipt.resultJson());
+        assertThat(content.path("zone").asString()).isEqualTo("Asia/Seoul");
+        assertThat(content.path("periodType").asString()).isEqualTo("MONTHLY");
+        assertThat(content.path("startDate").asString()).isEqualTo("2028-02-01");
+        assertThat(content.path("endDate").asString()).isEqualTo("2028-02-29");
+        assertThat(content.path("previousStartDate").asString()).isEqualTo("2028-01-01");
+        assertThat(content.path("previousEndDate").asString()).isEqualTo("2028-01-31");
+        assertThat(content.path("missingDates")).isEqualTo(mapper.valueToTree(start.plusDays(1).datesUntil(end).map(LocalDate::toString).toList()));
+        assertThat(content.path("currencies")).satisfiesExactly(
+            krw -> assertCurrency(krw, "KRW", 129, 190, """
+                [{"date":"2028-02-01","netAmount":129},{"date":"2028-02-29","netAmount":0}]
+                """),
+            usd -> assertCurrency(usd, "USD", 45, 100, """
+                [{"date":"2028-02-01","netAmount":45}]
+                """));
+
+        transactions.executeWithoutResult(status -> {
+            assertThat(results.succeed(first.id(), first.workerId(), first.attempt(), original.resultJson())).isTrue();
+            assertThat(jobs.findSucceededResultJson(first.id(), TYPE)).contains(original.resultJson());
+            status.setRollbackOnly();
+        });
+        assertThat(jobs.findSucceededResultJson(first.id(), TYPE)).isEmpty();
+
+        clock.now = Instant.parse("2028-03-31T15:00:00Z");
+        assertThat(SalesReportPeriod.latestFinished(MONTHLY, LocalDate.now(clock.withZone(SEOUL))).startDate()).isEqualTo(LocalDate.of(2028, 3, 1));
+        writeMixedDay(start, 220, 71);
+        writeMixedDay(missing, 50, 60);
+        LocalDate previousEnd = LocalDate.of(2028, 1, 31);
+        writeMixedDay(previousEnd, 21, 10);
+        var corrected = store.readGenerationRows(february);
+        assertThat(corrected.current().summaries())
+            .extracting(SalesDailyRowsQueryResult.Summary::salesDate, SalesDailyRowsQueryResult.Summary::currency, SalesDailyRowsQueryResult.Summary::netAmount)
+            .contains(tuple(start, "KRW", 220L), tuple(start, "USD", 71L), tuple(missing, "KRW", 50L), tuple(missing, "USD", 60L));
+        assertThat(corrected.previousSummaries()).filteredOn(row -> row.salesDate().equals(previousEnd))
+            .extracting(SalesDailyRowsQueryResult.Summary::currency, SalesDailyRowsQueryResult.Summary::netAmount)
+            .containsExactlyInAnyOrder(tuple("KRW", 21L), tuple("USD", 10L));
+
+        assertThat(leases.expire(first.id())).isTrue();
+        Job second = claim(jobs.findById(first.id()).orElseThrow(), "monthly-retry");
+        assertThat(second.attempt()).isEqualTo(2);
+        assertThat(second.payloadJson()).isEqualTo(first.payloadJson());
+        assertThat(results.succeed(first.id(), first.workerId(), first.attempt(), original.resultJson())).isFalse();
+        var recovered = worker.execute(execution(second));
+        assertThat(recovered).isEqualTo(original);
+        commitAndCheckVisibility(second, recovered);
+
+        var committed = jobs.findSucceededResultJson(second.id(), TYPE);
+        assertThat(committed).contains(original.resultJson());
+        assertThat(committed.flatMap(json -> store.findForJobResult(second.id(), json))).contains(receipt);
+        assertThat(jdbc.queryForList("select recovery_receipt from operations.sales_report where job_id = ?", Boolean.class, second.id()))
+            .containsExactly(true);
+    }
+
+    private void assertCurrency(JsonNode section, String currency, long total, long previous, String points) {
+        assertThat(section.path("currency").asString()).isEqualTo(currency);
+        assertThat(section.path("dailyNetSales")).isEqualTo(mapper.readTree(points));
+        assertThat(section.path("totals").path("netAmount").asLong()).isEqualTo(total);
+        assertThat(section.path("comparison").path("previousNetAmount").asLong()).isEqualTo(previous);
+        assertThat(section.path("comparison").path("netAmount").path("difference").asLong()).isEqualTo(total - previous);
+    }
+
+    private void writeMixedDay(LocalDate date, long krw, long usd) {
+        var rows = List.of(
+            new SalesDailyReport.Summary("KRW", "DOMESTIC", 1, 300, 0, 300, 300 - krw, krw, 0, 0),
+            new SalesDailyReport.Summary("USD", "INTERNATIONAL", 1, 300, 0, 300, 300 - usd, usd, 0, 0));
+        writer.replace(new SalesDailyReport(date, "v1", false, clock.instant(), rows, List.of(), List.of()));
     }
 
     private void commitAndCheckVisibility(Job job, JobOutcome outcome) {
