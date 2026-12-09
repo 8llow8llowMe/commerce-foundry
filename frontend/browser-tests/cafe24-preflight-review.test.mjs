@@ -60,6 +60,14 @@ const claimsToken = (sub, role) =>
   'e30.' + Buffer.from(JSON.stringify({ sub, role })).toString('base64url') + '.fixture';
 const owner = claimsToken('501', 'OWNER');
 const manager = claimsToken('502', 'MANAGER');
+const completedOnboarding = {
+  tours: ['console', 'jobs'].map((guideKey) => ({
+    guideKey,
+    guideVersion: 1,
+    status: { code: 'COMPLETED', name: '완료' },
+  })),
+  tasks: [],
+};
 
 function reply(response, status, body, code = null) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -141,6 +149,32 @@ async function startAdmin(t, gatewayOrigin) {
   return 'http://' + host + ':' + port;
 }
 
+async function startBrowser(t, origin, gatewayOrigin) {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+    args: ['--no-proxy-server'],
+  });
+  t.after(() => browser.close());
+  return async function signedPage(token) {
+    const context = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block' });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      const allowed =
+        url.origin === origin ||
+        (url.origin === gatewayOrigin && url.pathname === '/synthetic-result');
+      return allowed ? route.continue() : route.abort();
+    });
+    // 합성 운영자는 콘솔과 작업 안내를 이미 마쳤다.
+    await context.addInitScript(() =>
+      localStorage.setItem('cf_admin_tour_seen', JSON.stringify(['console-v1', 'jobs-v1'])),
+    );
+    await context.addCookies([{ name: 'cf_admin_at', value: token, url: origin, httpOnly: true }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    return page;
+  };
+}
+
 test(
   '카페24 SKU 원본을 교체하면 늦은 이전 상세·첨부와 보관 만료가 새 작업에 섞이지 않는다',
   { timeout: 100_000 },
@@ -175,12 +209,7 @@ test(
         (bearer === 'Bearer ' + owner || bearer === 'Bearer ' + manager) &&
         path === '/api/v1/admin/onboarding/me'
       ) {
-        return reply(res, 200, {
-          tours: [
-            { guideKey: 'console', guideVersion: 1, status: { code: 'COMPLETED', name: '완료' } },
-          ],
-          tasks: [],
-        });
+        return reply(res, 200, completedOnboarding);
       }
       if (bearer === 'Bearer ' + owner) {
         if (path === jobs + '/' + oldId && req.method === 'GET') {
@@ -242,31 +271,7 @@ test(
     });
 
     const origin = await startAdmin(t, gatewayOrigin);
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
-      args: ['--no-proxy-server'],
-    });
-    t.after(() => browser.close());
-    async function signedPage(token) {
-      const context = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block' });
-      await context.route('**/*', (route) => {
-        const url = new URL(route.request().url());
-        const allowed =
-          url.origin === origin ||
-          (url.origin === gatewayOrigin && url.pathname === '/synthetic-result');
-        return allowed ? route.continue() : route.abort();
-      });
-      // 이 합성 운영자는 콘솔 시작 안내를 이미 마쳤다.
-      await context.addInitScript(() =>
-        localStorage.setItem('cf_admin_tour_seen', JSON.stringify(['console'])),
-      );
-      await context.addCookies([
-        { name: 'cf_admin_at', value: token, url: origin, httpOnly: true },
-      ]);
-      const page = await context.newPage();
-      page.setDefaultTimeout(12_000);
-      return page;
-    }
+    const signedPage = await startBrowser(t, origin, gatewayOrigin);
 
     const page = await signedPage(owner);
     const oldDetail = '/jobs/' + oldId;
@@ -440,5 +445,161 @@ test(
     await reader.goto(origin + '/jobs/' + managerId);
     await reader.getByRole('button', { name: '검증 결과 다운로드' }).waitFor({ state: 'visible' });
     assert.equal(await reader.getByRole('link', { name: /새 사전 검증/ }).count(), 0);
+  },
+);
+
+test(
+  '조회 권한자는 작업 이력의 같은 결과를 발급 실패와 서명 만료 뒤 다시 다운로드할 수 있다',
+  { timeout: 100_000 },
+  async (t) => {
+    const historyType = 'CAFE24_PRODUCT_PREFLIGHT';
+    const otherManagerJobId = '48004';
+    const detailPath = '/jobs/' + managerId;
+    const resultPath = jobs + '/' + managerId + '/result-download';
+    const bytes = Buffer.from(JSON.stringify(correctedAttachment));
+    const issueErrors = [
+      [503, 'JOB_501', '결과를 다운로드하지 못했습니다. 잠시 후 다시 시도해 주세요.'],
+      [404, 'JOB_004', '다운로드할 사전 검증 결과를 찾을 수 없습니다.'],
+      [200, null, '결과를 다운로드하지 못했습니다. 잠시 후 다시 시도해 주세요.'],
+    ];
+    const attachmentReads = [];
+    const issuedFor = [];
+    let gatewayOrigin;
+    const gateway = createServer((req, res) => {
+      const url = new URL(req.url, 'http://' + host);
+      if (url.pathname === '/synthetic-result' && req.method === 'GET') {
+        attachmentReads.push(req.url);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment; filename="' + resultName + '"',
+          'Cache-Control': 'private, no-store',
+        });
+        return res.end(bytes);
+      }
+      if (req.headers.authorization !== 'Bearer ' + manager) {
+        return reply(res, 403, null, 'SECURITY_005');
+      }
+      if (url.pathname === '/api/v1/admin/onboarding/me') {
+        return reply(res, 200, completedOnboarding);
+      }
+      if (req.method === 'GET' && url.pathname === jobs) {
+        const type = url.searchParams.get('type');
+        const contents =
+          type === null || type === historyType ? [job(otherManagerJobId), job(managerId)] : [];
+        return reply(res, 200, {
+          contents,
+          page: 0,
+          size: 20,
+          totalElements: contents.length,
+          totalPages: contents.length ? 1 : 0,
+        });
+      }
+      if (req.method === 'GET' && url.pathname === jobs + '/' + managerId) {
+        return reply(res, 200, job(managerId));
+      }
+      if (req.method === 'POST' && url.pathname === resultPath) {
+        const [status, code] = issueErrors[issuedFor.length] ?? [200, null];
+        issuedFor.push(url.pathname);
+        if (status !== 200) return reply(res, status, null, code);
+        const expired = issuedFor.length === issueErrors.length;
+        return reply(res, 200, {
+          url: gatewayOrigin + '/synthetic-result?fixture=' + (expired ? 'expired' : 'fresh'),
+          expiresAt: new Date(Date.now() + (expired ? -60_000 : 60_000)).toISOString(),
+          fileName: resultName,
+          contentType: 'application/json',
+          sizeBytes: bytes.length,
+        });
+      }
+      return reply(res, 404, null, 'JOB_001');
+    });
+    gatewayOrigin = 'http://' + host + ':' + (await listen(gateway));
+    t.after(() => new Promise((resolve) => gateway.close(resolve)));
+
+    const origin = await startAdmin(t, gatewayOrigin);
+    const signedPage = await startBrowser(t, origin, gatewayOrigin);
+    const page = await signedPage(manager);
+    const main = page.getByRole('main');
+    const button = main.getByRole('button', { name: '검증 결과 다운로드' });
+    const alert = main.getByRole('alert');
+    const posts = [];
+    const downloads = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.origin === origin && url.pathname.startsWith(jobs) && request.method() === 'POST') {
+        posts.push(url.pathname);
+      }
+    });
+    page.on('download', (download) => downloads.push(download));
+
+    await page.goto(origin + '/jobs');
+    const [historyResponse] = await Promise.all([
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === jobs && url.searchParams.get('type') === historyType;
+      }),
+      main.getByRole('link', { name: '내 사전 검증 작업' }).click(),
+    ]);
+    assert.equal(historyResponse.status(), 200);
+    await page.waitForURL(origin + '/jobs?type=' + historyType);
+    assert.equal(await main.getByRole('link', { name: '상품 CSV 사전 검증 등록' }).count(), 0);
+    const row = main
+      .getByRole('row')
+      .filter({ has: page.getByRole('cell', { name: managerId, exact: true }) });
+    await row.getByRole('link', { name: '상품 CSV 사전 검증' }).click();
+    await page.waitForURL(origin + detailPath);
+    await main.getByText(managerId, { exact: true }).waitFor();
+    await main.getByText('성공', { exact: true }).waitFor();
+    await button.waitFor();
+    assert.equal(await main.getByRole('link', { name: /새 사전 검증/ }).count(), 0);
+    assert.deepEqual(posts, []);
+    assert.deepEqual(issuedFor, []);
+    assert.deepEqual(attachmentReads, []);
+
+    for (const [index, [status, code, message]] of issueErrors.entries()) {
+      const response = await issueDownload();
+      assert.equal(response.status(), status);
+      const payload = await response.json();
+      assert.equal(payload.dataHeader.resultCode, code);
+      if (status === 200) {
+        assert.match(payload.dataBody.url, /fixture=expired$/);
+        assert.ok(Date.parse(payload.dataBody.expiresAt) <= Date.now());
+      }
+      await alert.filter({ hasText: message }).waitFor();
+      assert.equal(await button.isEnabled(), true);
+      assert.equal(page.url(), origin + detailPath);
+      assert.deepEqual(posts, Array(index + 1).fill(resultPath));
+      assert.deepEqual(issuedFor, posts);
+      assert.deepEqual(attachmentReads, []);
+      assert.equal(downloads.length, 0);
+    }
+
+    const [download, response] = await Promise.all([
+      page.waitForEvent('download'),
+      issueDownload(),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.equal(download.suggestedFilename(), resultName);
+    assert.deepEqual(
+      JSON.parse(await readFile(await download.path(), 'utf8')),
+      correctedAttachment,
+    );
+    assert.deepEqual(posts, Array(issueErrors.length + 1).fill(resultPath));
+    assert.deepEqual(issuedFor, posts);
+    assert.deepEqual(attachmentReads, ['/synthetic-result?fixture=fresh']);
+    assert.equal(downloads.length, 1);
+    assert.equal(page.url(), origin + detailPath);
+    await alert.waitFor({ state: 'hidden' });
+
+    async function issueDownload() {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() === origin + resultPath && response.request().method() === 'POST',
+        ),
+        button.click(),
+      ]);
+      assert.equal(response.headers()['cache-control'], 'private, no-store');
+      return response;
+    }
   },
 );
