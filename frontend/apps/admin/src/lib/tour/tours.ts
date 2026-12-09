@@ -1068,7 +1068,7 @@ const ROUTES: Route[] = [
     pattern: /^\/shipping-policies\/international$/,
     topic: {
       title: '배송비 정책',
-      summary: '국내 · 해외 배송비 기준을 정합니다. 바꾼 기록은 아래 변경 이력에 남습니다.',
+      summary: '해외 배송에 적용되는 국가 그룹과 무게 구간별 요금을 확인합니다.',
       faq: COMMON_FAQ,
       tour: null,
     },

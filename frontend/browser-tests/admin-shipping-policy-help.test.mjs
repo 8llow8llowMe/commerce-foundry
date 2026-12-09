@@ -43,6 +43,19 @@ async function openGuide(page) {
   return details;
 }
 
+async function openHeaderHelp(page, title) {
+  const trigger = page.getByRole('button', { name: '도움말', exact: true });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const panel = page.getByRole('region', { name: '도움말' });
+  await panel.getByRole('heading', { name: title, exact: true }).waitFor();
+  return panel;
+}
+
+function resultLocation(panel) {
+  return panel.getByRole('heading', { name: '결과 확인 위치', exact: true }).locator('..');
+}
+
 async function step(page, name) {
   const dialog = page.getByRole('dialog', { name, exact: true });
   await dialog.waitFor();
@@ -143,6 +156,13 @@ test('어드민 배송비 정책의 화면 도움말 (#1416)', { timeout: 90_000
         await guide.getByRole('link', { name: '주문 목록' }).getAttribute('href'),
         '/orders',
       );
+      const panel = await openHeaderHelp(page, '국내 배송비 정책');
+      await resultLocation(panel)
+        .getByText(/마지막 저장.*변경 이력/)
+        .waitFor();
+      await panel.getByRole('button', { name: '이 화면 안내 다시 보기', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
       assert.equal(await fee.inputValue(), '1234');
       assert.equal(await page.getByRole('dialog').count(), 0);
       assert.deepEqual(writes, []);
@@ -190,8 +210,37 @@ test('어드민 배송비 정책의 화면 도움말 (#1416)', { timeout: 90_000
     assert.equal(await guide.getByText('금액 입력', { exact: true }).count(), 0);
     assert.equal(await guide.getByRole('button').count(), 0);
     assert.equal(await page.getByRole('heading', { name: '변경 이력' }).count(), 0);
+    const panel = await openHeaderHelp(page, '배송비 정책');
+    await panel.getByText(/해외 배송.*국가 그룹.*무게 구간/).waitFor();
+    await resultLocation(panel)
+      .getByText(/마지막 저장.*다시 열면.*현재 정책 값/)
+      .waitFor();
+    assert.doesNotMatch(await panel.textContent(), /변경 이력/);
+    assert.equal(await panel.getByRole('button', { name: '저장', exact: true }).count(), 0);
+    assert.equal(await panel.getByRole('button', { name: /^이 화면 안내/ }).count(), 0);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
     assert.deepEqual(blocked, []);
   });
+
+  await t.test(
+    '조회 역할이 확인되지 않으면 공통 배송비 도움말과 검색 진입을 숨긴다',
+    async (st) => {
+      const { page, open, blocked } = await scenario(st, {
+        role: 'CUSTOMER',
+        policy: { international: 'forbidden' },
+      });
+      await open('/shipping-policies/international');
+      await page.getByText('이 기능을 사용할 권한이 없습니다.', { exact: true }).waitFor();
+      const panel = await openHeaderHelp(page, '현재 화면 도움말');
+      await panel.getByText('이 화면에서 제공하는 도움말이 없습니다.').waitFor();
+      assert.equal(await panel.getByRole('heading', { name: '결과 확인 위치' }).count(), 0);
+      await panel.getByRole('button', { name: '업무별 가이드 찾기' }).click();
+      await panel.getByRole('searchbox', { name: '업무별 가이드 검색' }).fill('배송비');
+      await panel.getByText('찾은 가이드가 없습니다.').waitFor();
+      assert.deepEqual(blocked, []);
+    },
+  );
 
   await t.test('해외 미설정에도 도움말이 열리고 조회 거절에는 실행 안내를 숨긴다', async (st) => {
     const { page, open, blocked } = await scenario(st, {
