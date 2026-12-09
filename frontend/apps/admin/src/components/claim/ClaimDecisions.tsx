@@ -5,6 +5,8 @@ import { Button, FieldError } from '@cf/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import {
+  CANCELLATION_REJECT_CAN_RETRY,
+  CANCELLATION_REJECT_RECORDED,
   DECISION_CHOICE_HINT,
   DECISION_DONE,
   DECISION_LABEL,
@@ -12,6 +14,7 @@ import {
   DECISION_REASON_MAX,
   REFUND_CHANNEL_REQUIRED,
   REFUND_CONFIRMATION_REVIEW,
+  cancellationRejectionRecorded,
   showsDecisionChoiceHint,
   decisionActions,
   decisionFailure,
@@ -56,8 +59,9 @@ const CONFIRM_COPY: Record<DecisionKind, { title: string; lines: string[] }> = {
     title: '취소를 거절하고 주문을 취소 요청 전 상태로 되돌립니다',
     lines: [
       '결제사 관리 화면과 송금 내역에서 이 건이 실제로 환불되지 않았는지 확인한 뒤에만 거절하세요. 이미 환불됐다면 "환불 완료로 확정"을 고르세요.',
-      '누르면 결제사에 이 취소의 환불이 없었는지 한 번 확인하고, 없었음이 확인된 경우에만 거절합니다. 이 버튼은 환불도 재고 복원도 하지 않습니다.',
-      '취소를 거절하면 주문이 취소 요청 전 상태로 돌아가고, 고객은 이 주문을 다시 취소할 수 없습니다. 되돌릴 수 없습니다. 사유는 어드민에만 남고 고객에게는 보이지 않습니다.',
+      '서버가 환불이 없음을 확인한 경우에만 거절을 기록합니다. 결제 수단이나 처리 상태에 따라 결제사 조회가 지원되지 않거나 조회 전에 요청이 차단될 수 있습니다.',
+      '이 작업은 환불이나 재고 복원을 시작하지 않습니다.',
+      '거절을 기록하면 되돌릴 수 없습니다. 전체 주문 취소를 거절하면 고객은 같은 주문의 전체·부분 취소를 다시 요청할 수 없습니다. 사유는 어드민의 클레임 상세에 남습니다.',
     ],
   },
 };
@@ -84,7 +88,7 @@ export function ClaimDecisions({
   /** 정산 쓰기 권한(`canManageSettlement`). null 은 역할을 모름 */
   canSettle: boolean | null;
   onUpdated: (claim: ClaimDetail) => void;
-  onReload: () => Promise<unknown> | void;
+  onReload: () => Promise<ClaimDetail | void> | void;
 }) {
   const id = useId();
   const [confirmation, setConfirmation] = useState<{
@@ -108,7 +112,7 @@ export function ClaimDecisions({
 
   useEffect(() => {
     const key = pendingFocus.current;
-    if (!key || sending) return;
+    if (!key || (sending && key !== 'decision-notice')) return;
     pendingFocus.current = null;
     const root = rootRef.current;
     // 옮길 곳이 사라졌으면(다시 읽은 상세가 버튼을 거둠) 결과 문구로 옮긴다
@@ -189,8 +193,8 @@ export function ClaimDecisions({
           pendingFocus.current = 'decision-notice';
           onUpdated(updated);
         },
-        (cause: unknown) => {
-          const failure = decisionFailure(cause);
+        async (cause: unknown) => {
+          const failure = decisionFailure(cause, kind);
           if (failure.kind === 'reason') {
             // 확인 단계와 입력은 그대로 — 고쳐서 다시 보낸다
             setReasonError(failure.message);
@@ -217,7 +221,22 @@ export function ClaimDecisions({
           }
           setNotice({ tone: 'error', message: failure.message });
           pendingFocus.current = 'decision-notice';
-          if (failure.reload) return onReload();
+          if (!failure.reload) return;
+          const latest = await onReload();
+          if (kind !== 'cancellationRejection' || latest?.claimId !== claim.claimId) return;
+          if (cancellationRejectionRecorded(latest)) {
+            setNotice({ tone: 'info', message: CANCELLATION_REJECT_RECORDED });
+            setDrafts((current) => ({ ...current, [kind]: '' }));
+          } else if (
+            failure.retryRejectionIfUnchanged &&
+            canSettle === true &&
+            latest.type.code === 'CANCELLATION' &&
+            latest.status.code === 'REFUND_FAILED' &&
+            latest.recovery.cancellationRejectable &&
+            latest.recovery.version === confirmation.version
+          ) {
+            setNotice({ tone: 'info', message: CANCELLATION_REJECT_CAN_RETRY });
+          }
         },
       )
       .finally(() => {

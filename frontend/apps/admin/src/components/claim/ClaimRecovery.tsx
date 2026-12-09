@@ -50,7 +50,7 @@ export function ClaimRecovery({
   /** 다시 시도 응답(현재 상세)으로 화면을 바꾼다 */
   onUpdated: (claim: ClaimDetail) => void;
   /** 서버 상태가 화면과 다를 수 있을 때 상세를 다시 읽는다(화면은 그대로 둔 채) */
-  onReload: () => Promise<unknown> | void;
+  onReload: () => Promise<ClaimDetail | void> | void;
   /** 결제 취소 기한 계산 기준 — 테스트에서 고정한다. 없으면 이 칸을 처음 그린 시각이다(남은 시간은 참고용이라 매번 갱신하지 않는다) */
   now?: number;
 }) {

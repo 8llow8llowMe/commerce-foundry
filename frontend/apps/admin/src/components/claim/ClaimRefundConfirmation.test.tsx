@@ -217,7 +217,10 @@ describe('수동 환불 확정 경로', () => {
     ]);
 
     await act(async () => rejectRetry(new ApiError('unknownOutcome', 504, null, null)));
-    expect(vi.mocked(apiFetch).mock.calls[2]).toEqual(['/api/v1/admin/claims/7']);
+    expect(vi.mocked(apiFetch).mock.calls[2]).toEqual([
+      '/api/v1/admin/claims/7',
+      { cache: 'no-store' },
+    ]);
     expect(button('취소 거절 확인').getAttribute('aria-disabled')).toBe('true');
     await click(button('취소 거절 확인'));
     expect(apiFetch).toHaveBeenCalledTimes(3);

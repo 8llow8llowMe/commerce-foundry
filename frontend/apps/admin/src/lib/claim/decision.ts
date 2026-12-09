@@ -143,20 +143,31 @@ const RELOAD_CODES = new Set([
 ]);
 
 /**
- * 취소 거절이 결제사 확인에서 막힌 경우(409 `ORDER_052` · `ORDER_053` · 503 `ORDER_054`) — 세 경우 모두 클레임 · 주문은 그대로라 다시 읽지 않는다.
- * 실제 환불 대조는 결제사 관리 화면과 송금 내역에서 한다. 원시 코드는 보이지 않는다.
+ * 이미 환불되었거나 무환불을 확인할 수 없는 경우에는 결제사 관리 화면과 송금 내역으로 안내한다.
+ * 확인 장애 뒤에는 상세를 다시 읽어 같은 요청을 다시 보낼 수 있는지 확인한다.
  */
 export const CANCELLATION_REJECT_ALREADY_REFUNDED =
   '이미 환불된 건이라 취소를 거절할 수 없습니다. 결제사 관리 화면이나 송금 내역에서 확인하고, "환불 완료로 확정"이 표시되면 이 클레임에 반영해 주세요.';
 export const CANCELLATION_REJECT_NOT_VERIFIED =
-  '결제사에서 환불이 없었음을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요. 계속 같으면 결제사 관리 화면과 송금 내역에서 환불 여부를 확인해 주세요.';
+  '환불이 없었음을 확인하지 못해 취소를 거절할 수 없습니다. 결제사 관리 화면과 송금 내역에서 환불 여부를 확인해 주세요.';
 export const CANCELLATION_REJECT_UNAVAILABLE =
-  '지금 결제사에 확인할 수 없어 취소를 거절하지 못했습니다. 잠시 뒤 다시 눌러 주세요.';
+  '결제 확인을 마치지 못했습니다. 다시 시도하기 전에 클레임 상세의 처리 상태와 마지막 운영자 결정을 확인해 주세요.';
+export const CANCELLATION_REJECT_UNKNOWN =
+  '취소 거절 결과를 확인하지 못했습니다. 클레임 상세의 처리 상태와 마지막 운영자 결정을 확인해 주세요.';
+export const CANCELLATION_REJECT_RECORDED = '취소 거절이 이미 기록됐습니다.';
+export const CANCELLATION_REJECT_CAN_RETRY =
+  '최신 상세에서 환불 실패 상태와 버전이 그대로입니다. 환불 내역을 다시 확인한 뒤 같은 사유로 취소 거절을 다시 요청할 수 있습니다. 서버가 거절 조건을 다시 확인합니다.';
+
+export function cancellationRejectionRecorded(claim: ClaimDetail): boolean {
+  if (claim.type.code !== 'CANCELLATION' || claim.status.code !== 'REJECTED') return false;
+  return claim.decisionHistory?.length
+    ? claim.decisionHistory.some(({ kind }) => kind === 'CANCELLATION_REJECTION')
+    : Boolean(claim.recovery.lastDecision);
+}
 
 const PAYMENT_CHECK_MESSAGES: Record<string, string> = {
   ORDER_052: CANCELLATION_REJECT_ALREADY_REFUNDED,
   ORDER_053: CANCELLATION_REJECT_NOT_VERIFIED,
-  ORDER_054: CANCELLATION_REJECT_UNAVAILABLE,
 };
 
 export type DecisionFailure =
@@ -168,23 +179,43 @@ export type DecisionFailure =
   /** 쓰기 401 — 확인 단계와 입력을 그대로 두고 확인 단계 전체 오류로 보인다(사유가 틀린 것이 아니다) */
   | { kind: 'form'; message: string }
   /** 칸 밖에 붙이는 결과 문구. 확인 단계는 닫는다. `reload` 면 상세를 다시 읽는다 */
-  | { kind: 'inline'; message: string; reload: boolean };
+  | { kind: 'inline'; message: string; reload: boolean; retryRejectionIfUnchanged?: true };
 
 /** 확정 · 종결 실패 → 화면 처리. 결과 모름(502 · 504)과 알 수 없는 실패는 상세를 다시 읽어 실제 상태를 보인다 */
-export function decisionFailure(cause: unknown): DecisionFailure {
+export function decisionFailure(cause: unknown, decision?: DecisionKind): DecisionFailure {
+  const cancellation = decision === 'cancellationRejection';
   const denied = accessDeniedOf(cause);
   if (denied === 'unauthorized') return { kind: 'form', message: DECISION_SESSION_EXPIRED };
   if (denied === 'forbidden') return { kind: 'access', denied };
   if (!(cause instanceof ApiError))
-    return { kind: 'inline', message: DECISION_FAILED, reload: true };
+    return {
+      kind: 'inline',
+      message: cancellation ? CANCELLATION_REJECT_UNKNOWN : DECISION_FAILED,
+      reload: true,
+    };
   if (cause.code === 'ORDER_175' || cause.fieldErrors.some((error) => error.field === 'channel'))
     return { kind: 'channel', message: REFUND_CHANNEL_REQUIRED };
   if (cause.code === 'ORDER_062') return { kind: 'form', message: cause.message };
   if (cause.code === 'ORDER_063')
     return { kind: 'form', message: REFUND_CONFIRMATION_CHECK_UNAVAILABLE };
   // 연결 끊김도 서버가 처리했는지 모른다 — 결과 모름과 같이 다시 읽어 보인다
-  if (cause.kind === 'unknownOutcome' || cause.kind === 'network')
-    return { kind: 'inline', message: DECISION_UNKNOWN, reload: true };
+  if (
+    cause.kind === 'unknownOutcome' ||
+    cause.kind === 'network' ||
+    (cancellation && cause.code === 'ORDER_037')
+  )
+    return {
+      kind: 'inline',
+      message: cancellation ? CANCELLATION_REJECT_UNKNOWN : DECISION_UNKNOWN,
+      reload: true,
+    };
+  if (cause.code === 'ORDER_054')
+    return {
+      kind: 'inline',
+      message: CANCELLATION_REJECT_UNAVAILABLE,
+      reload: true,
+      retryRejectionIfUnchanged: true,
+    };
   const paymentCheck = cause.code ? PAYMENT_CHECK_MESSAGES[cause.code] : undefined;
   if (paymentCheck) return { kind: 'inline', message: paymentCheck, reload: false };
   if (cause.code && REASON_CODES.has(cause.code)) return { kind: 'reason', message: cause.message };
@@ -192,5 +223,9 @@ export function decisionFailure(cause: unknown): DecisionFailure {
     return { kind: 'inline', message: cause.message, reload: true };
   if (cause.status !== null && cause.status >= 400 && cause.status < 500 && cause.code)
     return { kind: 'inline', message: cause.message, reload: true };
-  return { kind: 'inline', message: DECISION_FAILED, reload: true };
+  return {
+    kind: 'inline',
+    message: cancellation ? CANCELLATION_REJECT_UNKNOWN : DECISION_FAILED,
+    reload: true,
+  };
 }

@@ -5,6 +5,7 @@ import {
   CANCELLATION_REJECT_ALREADY_REFUNDED,
   CANCELLATION_REJECT_NOT_VERIFIED,
   CANCELLATION_REJECT_UNAVAILABLE,
+  CANCELLATION_REJECT_UNKNOWN,
   DECISION_CHOICE_HINT,
   DECISION_FAILED,
   DECISION_REASON_MAX,
@@ -239,7 +240,6 @@ describe('decisionFailure', () => {
   it.each([
     ['ORDER_052', 409, 'conflict', CANCELLATION_REJECT_ALREADY_REFUNDED],
     ['ORDER_053', 409, 'conflict', CANCELLATION_REJECT_NOT_VERIFIED],
-    ['ORDER_054', 503, 'unavailable', CANCELLATION_REJECT_UNAVAILABLE],
   ] as const)(
     '취소 거절의 결제사 확인 실패 %s 는 이 화면의 업무 문구이고 다시 읽지 않는다(원시 코드 · 서버 문구 비노출)',
     (code, status, kind, message) => {
@@ -249,12 +249,33 @@ describe('decisionFailure', () => {
     },
   );
 
-  it('ORDER_052 는 결제사 관리 화면에서 확인한 뒤 환불 완료로 확정하라고, 053 · 054 는 잠시 뒤 다시라고 안내한다', () => {
+  it('이미 환불됐거나 확인할 수 없으면 결제 내역을 확인하도록 안내한다', () => {
     expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('환불 완료로 확정');
     expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('결제사 관리 화면');
-    expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('잠시 뒤');
     expect(CANCELLATION_REJECT_NOT_VERIFIED).toContain('결제사 관리 화면과 송금 내역');
-    expect(CANCELLATION_REJECT_UNAVAILABLE).toContain('잠시 뒤');
+  });
+
+  it('ORDER_054는 원시 오류 대신 상세 재조회와 같은 버전에서의 수동 재시도를 확인한다', () => {
+    expect(decisionFailure(apiError('unavailable', 503, 'ORDER_054', '서버 원문'))).toEqual({
+      kind: 'inline',
+      message: CANCELLATION_REJECT_UNAVAILABLE,
+      reload: true,
+      retryRejectionIfUnchanged: true,
+    });
+    expect(CANCELLATION_REJECT_UNAVAILABLE).toContain('클레임 상세');
+  });
+
+  it.each([
+    apiError('unknownOutcome', 504, null),
+    apiError('network', null, null),
+    apiError('conflict', 409, 'ORDER_037', '서버 문구'),
+    apiError('server', 500, 'COMMON_500', '서버 문구'),
+  ])('취소 거절의 불명확한 응답은 상세의 현재 상태와 결정을 안내한다', (failure) => {
+    expect(decisionFailure(failure, 'cancellationRejection')).toEqual({
+      kind: 'inline',
+      message: CANCELLATION_REJECT_UNKNOWN,
+      reload: true,
+    });
   });
 
   it('결과 모름 · 연결 끊김 · 알 수 없는 실패는 다시 읽어 실제 상태를 보인다', () => {

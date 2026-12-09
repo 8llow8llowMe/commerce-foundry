@@ -42,24 +42,39 @@ export function ClaimDetailScreen({
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
   /** 마지막으로 보낸 읽기 — 늦게 온 이전 응답(다시 불러오기 연타)이 최신을 덮지 않게 */
   const latest = useRef(0);
+  const focusNextLoadError = useRef(false);
+  const focusLoadError = useCallback((element: HTMLDivElement | null) => {
+    if (element && focusNextLoadError.current) {
+      focusNextLoadError.current = false;
+      element.focus();
+    }
+  }, []);
   // 쓰기와 실패 후 재조회가 끝날 때까지 다른 결정도 같은 클레임에 보낼 수 없다.
   const mutation = useClaimMutationLock();
 
   // 상태는 응답 콜백에서만 바꾼다 — 마운트 effect 가 부른다
-  const load = useCallback(() => {
-    const request = ++latest.current;
-    return apiFetch<ClaimDetail>(adminClaimPath(claimId)).then(
-      (claim) => request === latest.current && setStatus({ kind: 'ready', claim }),
-      (cause: unknown) => {
-        if (request !== latest.current) return;
-        const denied = accessDeniedOf(cause);
-        if (denied) setStatus({ kind: 'denied', denied });
-        else if (cause instanceof ApiError && (cause.kind === 'notFound' || cause.status === 400))
-          setStatus({ kind: 'notFound' });
-        else setStatus({ kind: 'loadFailed' });
-      },
-    );
-  }, [claimId]);
+  const load = useCallback(
+    (focusFailure = false) => {
+      const request = ++latest.current;
+      return apiFetch<ClaimDetail>(adminClaimPath(claimId), { cache: 'no-store' }).then(
+        (claim) => {
+          if (request !== latest.current) return;
+          setStatus({ kind: 'ready', claim });
+          return claim;
+        },
+        (cause: unknown) => {
+          if (request !== latest.current) return;
+          focusNextLoadError.current = focusFailure;
+          const denied = accessDeniedOf(cause);
+          if (denied) setStatus({ kind: 'denied', denied });
+          else if (cause instanceof ApiError && (cause.kind === 'notFound' || cause.status === 400))
+            setStatus({ kind: 'notFound' });
+          else setStatus({ kind: 'loadFailed' });
+        },
+      );
+    },
+    [claimId],
+  );
 
   useEffect(() => {
     void load();
@@ -78,9 +93,18 @@ export function ClaimDetailScreen({
       </div>
 
       {status.kind === 'loading' && <p className="text-sm text-muted-fg">불러오는 중…</p>}
-      {status.kind === 'denied' && <AccessNotice denied={status.denied} />}
+      {status.kind === 'denied' && (
+        <div ref={focusLoadError} tabIndex={-1}>
+          <AccessNotice denied={status.denied} />
+        </div>
+      )}
       {status.kind === 'notFound' && (
-        <div role="status" className="flex max-w-xl flex-col gap-3 rounded-md bg-muted px-5 py-6">
+        <div
+          ref={focusLoadError}
+          tabIndex={-1}
+          role="status"
+          className="flex max-w-xl flex-col gap-3 rounded-md bg-muted px-5 py-6"
+        >
           <p className="font-medium">없는 클레임입니다.</p>
           <p className="text-sm text-muted-fg">
             주소가 맞는지 확인하거나 클레임 목록에서 다시 찾아 주세요.
@@ -88,13 +112,13 @@ export function ClaimDetailScreen({
         </div>
       )}
       {status.kind === 'loadFailed' && (
-        <div role="alert" className="flex items-center gap-4">
+        <div ref={focusLoadError} tabIndex={-1} role="alert" className="flex items-center gap-4">
           <p className="text-sm text-danger">{LOAD_FAILED}</p>
           <Button
             variant="secondary"
             onClick={() => {
               setStatus({ kind: 'loading' });
-              void load();
+              void load(true);
             }}
           >
             다시 불러오기
@@ -130,7 +154,7 @@ export function ClaimDetailScreen({
               ++latest.current;
               setStatus({ kind: 'ready', claim });
             }}
-            onReload={load}
+            onReload={() => load(true)}
           />
         </ClaimMutationContext.Provider>
       )}
