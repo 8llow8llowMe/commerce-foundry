@@ -1,8 +1,11 @@
 package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Logger;
@@ -17,11 +20,15 @@ import com.commercefoundry.domainlayer.conversation.application.model.Conversati
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigInteger;
+import java.sql.SQLException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,6 +48,8 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -67,6 +76,75 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/support-schema.sql");
 
     @Autowired ConversationAgentFirstResponseFacade firstResponse;
+    @Autowired JdbcTemplate jdbc;
+
+    @Test
+    void waitingConversationCannotBeResolvedWithoutAnAssignment() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        var waiting = repository.findById(id).orElseThrow();
+        var resolve = new ConversationStatusChangeCommand(ConversationStatus.RESOLVED);
+
+        var audit = auditLines(() -> failure(() -> admin.changeStatus(id, resolve, ADMIN),
+            ConversationErrorCode.TRANSITION_NOT_ALLOWED));
+
+        var stored = repository.findById(id).orElseThrow();
+        assertThat(stored.getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(stored.getVersion()).isEqualTo(waiting.getVersion());
+        assertThat(stored.getAssigneeMemberId()).isNull();
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).isEmpty();
+        verifyNoInteractions(streamEvents);
+        assertThat(audit).containsExactly(auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "FAILURE"));
+    }
+
+    @Test
+    void failedHistoryInsertRollsBackWaitingClosureAndAllowsRetry() {
+        long id = waiting(11, NOW.minusSeconds(60));
+        var waiting = repository.findById(id).orElseThrow();
+        assertThat(waiting.getOpenMemberId()).isEqualTo(11L);
+        var close = new ConversationStatusChangeCommand(ConversationStatus.CLOSED);
+        var closedEvent = ConversationStreamEvent.statusChanged(id, ConversationStatus.CLOSED, 0);
+
+        // PostgreSQL이 이 대화의 종료 이력 INSERT를 거절하게 한다.
+        jdbc.execute("""
+            alter table support.support_conversation_event add constraint ck_test_reject_closing_history
+            check (conversation_id <> %d or kind <> 'STATUS_CHANGED') not valid
+            """.formatted(id));
+        try {
+            var audit = auditLines(() -> assertThatThrownBy(() -> admin.changeStatus(id, close, ADMIN))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .rootCause()
+                .isInstanceOfSatisfying(SQLException.class, cause -> {
+                    assertThat(cause.getSQLState()).isEqualTo("23514");
+                    assertThat(cause.getMessage()).contains("ck_test_reject_closing_history");
+                }));
+
+            var stored = repository.findById(id).orElseThrow();
+            assertThat(stored.getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+            assertThat(stored.getVersion()).isEqualTo(waiting.getVersion());
+            assertThat(stored.getOpenMemberId()).isEqualTo(waiting.getOpenMemberId());
+            assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).isEmpty();
+            verifyNoInteractions(streamEvents);
+            assertThat(audit).containsExactly(auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "FAILURE"));
+        } finally {
+            jdbc.execute("alter table support.support_conversation_event drop constraint ck_test_reject_closing_history");
+        }
+
+        var audit = auditLines(() -> admin.changeStatus(id, close, ADMIN));
+        var closed = repository.findById(id).orElseThrow();
+        assertThat(closed.getStatus()).isEqualTo(ConversationStatus.CLOSED);
+        assertThat(closed.getVersion()).isEqualTo(waiting.getVersion() + 1);
+        assertThat(closed.getOpenMemberId()).isNull();
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).singleElement().satisfies(event -> {
+            assertThat(event.getKind()).isEqualTo(ConversationEventKind.STATUS_CHANGED);
+            assertThat(event.getFromStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+            assertThat(event.getToStatus()).isEqualTo(ConversationStatus.CLOSED);
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.ADMIN);
+            assertThat(event.getActorMemberId()).isEqualTo(ADMIN);
+        });
+        verify(streamEvents).publish(closedEvent);
+        verifyNoMoreInteractions(streamEvents);
+        assertThat(audit).containsExactly(auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "SUCCESS"));
+    }
 
     @Test
     void observesOneFirstAgentReplyAcrossSameKeyRetryAfterResolution() {
