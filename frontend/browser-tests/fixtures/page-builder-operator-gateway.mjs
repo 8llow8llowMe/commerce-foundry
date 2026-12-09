@@ -56,13 +56,14 @@ async function readJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export async function startOperatorCampaignGateway() {
+export async function startOperatorCampaignGateway({ restorationFailures = [] } = {}) {
   const mutations = [];
   const adminReads = [];
   const publicReads = [];
   const errors = [];
   const versions = new Map();
   const publications = new Map();
+  const pendingRestorationFailures = [...restorationFailures];
   let draft = null;
   let publication = null;
 
@@ -235,8 +236,12 @@ export async function startOperatorCampaignGateway() {
         const version = Number(restoration[1]);
         if (!publications.has(version)) return json(response, 404, null, 'PAGE_DOCUMENT_001');
         if (version === draft.version) return json(response, 200, draft);
+        const failure = pendingRestorationFailures.shift();
+        if (failure === 'missing') return json(response, 404, null, 'PAGE_DOCUMENT_001');
         const source = versions.get(version);
         recordDraft({ ...source, version: draft.version + 1, authoredBy: memberId });
+        // The gateway lost the response after the restored draft was stored.
+        if (failure === 'lostResponse') return json(response, 502, null, 'GATEWAY_005');
         return json(response, 200, draft);
       }
       return json(response, 409, null, 'PAGE_DOCUMENT_021');

@@ -796,3 +796,213 @@ test(
     }
   },
 );
+
+test(
+  'failed restoration requires explicit draft recovery and leaves the published page intact',
+  { timeout: 120000 },
+  async (t) => {
+    const gateway = await startOperatorCampaignGateway({
+      restorationFailures: ['missing', 'lostResponse'],
+    });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      const customer = await openPage(t, browser, storefront.origin);
+      const intro = editor.getByLabel('소개 문구 텍스트 1', { exact: true });
+      const sourceCopy = '복원 대상 합성 문구';
+      const publishedCopy = '현재 공개 합성 문구';
+      const draftCopy = '저장한 초안 합성 문구';
+      const pendingCopy = '저장 전 편집 합성 문구';
+      const draftVersion = text(editor, '초안 버전 4');
+      const recentPublication = text(editor, '최근 확인한 게시본 3번');
+      const historyPath = ADMIN_PAGE + '/publications?page=0&size=20';
+      const restorationPath = ADMIN_PAGE + '/publications/2/restoration';
+      const review = button(editor, '2번 게시본 복원 검토');
+      const confirm = button(editor, '2번 게시본을 초안으로 복원');
+      const publish = button(editor, '초안 4번 게시');
+      const reread = button(editor, '최신 초안 조회');
+      const apply = button(editor, '최신 초안 적용');
+      const heading = editor.getByRole('heading', { name: '게시 및 복원', exact: true });
+      const requestLog = [];
+      editor.on('request', (request) => {
+        const url = new URL(request.url());
+        if (
+          url.origin === admin.origin &&
+          (url.pathname === ADMIN_PAGE || url.pathname.startsWith(ADMIN_PAGE + '/'))
+        ) {
+          requestLog.push([request.method(), url.pathname + url.search]);
+        }
+      });
+
+      await createDraft(editor, admin.origin, 201);
+      await editor.waitForURL(admin.origin + EDITOR);
+      await text(editor, '초안 버전 1').waitFor();
+      await addBlock(editor, '텍스트');
+      for (const [version, copy] of [
+        [2, sourceCopy],
+        [3, publishedCopy],
+        [4, draftCopy],
+      ]) {
+        await intro.fill(copy);
+        await button(editor, '초안 저장').click();
+        await text(editor, `초안 버전 ${version}`).waitFor();
+        if (version < 4) {
+          await button(editor, `초안 ${version}번 게시`).click();
+          await text(editor, `최근 확인한 게시본 ${version}번`).waitFor();
+        }
+      }
+      const originalDraft = await shownDocument(editor);
+      const published = gateway.readPublished();
+      assert.equal(published.version, 3);
+      const firstMutation = gateway.mutations.length;
+
+      async function assertPublishedPage() {
+        for (const { lang, path } of LOCALES) {
+          const firstRead = gateway.publicReads.length;
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          const grid = customer.locator('[data-page-document-grid]');
+          await text(grid, publishedCopy).waitFor();
+          assert.equal(await grid.innerText(), publishedCopy);
+          assert.ok(
+            gateway.publicReads
+              .slice(firstRead)
+              .some(
+                (read) =>
+                  read.locale === lang &&
+                  read.version === published.version &&
+                  read.documentJson === published.documentJson,
+              ),
+          );
+        }
+      }
+
+      async function readHistory() {
+        const [response] = await Promise.all([
+          editor.waitForResponse(
+            (res) => res.url() === admin.origin + historyPath && res.request().method() === 'GET',
+          ),
+          button(editor, '게시 이력 조회').click(),
+        ]);
+        assert.equal(response.status(), 200);
+        assert.deepEqual(
+          (await response.json()).dataBody.contents.map(({ version }) => version),
+          [3, 2],
+        );
+      }
+
+      await assertPublishedPage();
+      await readHistory();
+      await intro.fill(pendingCopy);
+      await review.click();
+      await confirm.waitFor();
+      assert.equal(await confirm.isDisabled(), true);
+      assert.equal(await intro.inputValue(), pendingCopy);
+      assert.equal(gateway.mutations.length, firstMutation);
+      await button(editor, '복원 취소').click();
+      await intro.fill(draftCopy);
+      await text(editor, '저장되지 않은 편집이 있습니다.').waitFor({ state: 'detached' });
+
+      for (const [status, code, latestVersion] of [
+        [404, 'PAGE_DOCUMENT_001', 4],
+        [502, 'GATEWAY_005', 5],
+      ]) {
+        await review.click();
+        await confirm.and(editor.locator(':enabled')).waitFor();
+        const firstRequest = requestLog.length;
+        const [failed] = await Promise.all([
+          editor.waitForResponse(
+            (res) =>
+              res.url() === admin.origin + restorationPath && res.request().method() === 'POST',
+          ),
+          confirm.click(),
+        ]);
+        assert.equal(failed.status(), status);
+        const failure = await failed.json();
+        assert.equal(failure.dataHeader.resultCode, code);
+        assert.equal(failure.dataBody, null);
+        await text(
+          editor,
+          '복원 결과를 확인하지 못했습니다. 최신 초안과 게시 이력을 다시 조회해 주세요.',
+        ).waitFor();
+        await confirm.waitFor({ state: 'detached' });
+        await assertFocused(editor, heading);
+        await draftVersion.waitFor();
+        assert.equal(await intro.inputValue(), draftCopy);
+        assert.deepEqual(await shownDocument(editor), originalDraft);
+        assert.equal(await intro.isEditable(), false);
+        assert.equal(await publish.isDisabled(), true);
+        assert.equal(await button(editor, '초안 저장').isDisabled(), true);
+        if (status === 404) {
+          await review.waitFor({ state: 'detached' });
+          await recentPublication.waitFor({ state: 'detached' });
+        } else {
+          await recentPublication.waitFor();
+          assert.equal(await review.isDisabled(), true);
+        }
+        await assertPublishedPage();
+        assert.deepEqual(requestLog.slice(firstRequest), [['POST', restorationPath]]);
+
+        const [latest] = await Promise.all([
+          waitForDraftResponse(editor, admin.origin, 'GET'),
+          reread.click(),
+        ]);
+        assert.equal(latest.status(), 200);
+        const { dataBody: snapshot } = await latest.json();
+        assert.equal(snapshot.version, latestVersion);
+        if (status === 404) {
+          await text(editor, '최신 초안을 확인했습니다.').waitFor();
+          assert.deepEqual(JSON.parse(snapshot.documentJson), originalDraft);
+          assert.equal(await intro.isEditable(), true);
+        } else {
+          await text(editor, '최신 버전 5').waitFor();
+          await draftVersion.waitFor();
+          assert.equal(await intro.inputValue(), draftCopy);
+          assert.deepEqual(await shownDocument(editor), originalDraft);
+          assert.equal(await publish.isDisabled(), true);
+          assert.equal(JSON.parse(snapshot.documentJson).blocks[0].runs[0].text, sourceCopy);
+        }
+        await readHistory();
+        await recentPublication.waitFor();
+        if (status === 502) {
+          assert.equal(await review.isDisabled(), true);
+          assert.deepEqual(await shownDocument(editor), originalDraft);
+          await apply.click();
+          await text(editor, '초안 버전 5').waitFor();
+          await assertFocused(editor, reread);
+          assert.equal(await intro.inputValue(), sourceCopy);
+          assert.deepEqual(await shownDocument(editor), JSON.parse(snapshot.documentJson));
+        }
+        await assertPublishedPage();
+        assert.deepEqual(requestLog.slice(firstRequest), [
+          ['POST', restorationPath],
+          ['GET', ADMIN_PAGE],
+          ['GET', historyPath],
+        ]);
+      }
+
+      const expectedRestoration = {
+        method: 'POST',
+        path: restorationPath,
+        role: 'ADMIN',
+        memberId: FIRST_OPERATOR_ID,
+        body: { expectedVersion: 4 },
+      };
+      assert.deepEqual(gateway.mutations.slice(firstMutation), [
+        expectedRestoration,
+        expectedRestoration,
+      ]);
+      assert.deepEqual(gateway.readPublished(), published);
+    } catch (error) {
+      t.diagnostic(admin.logs());
+      t.diagnostic(storefront.logs());
+      throw error;
+    }
+  },
+);
