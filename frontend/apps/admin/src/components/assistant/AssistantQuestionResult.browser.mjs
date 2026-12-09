@@ -96,7 +96,9 @@ test(
   async (t) => {
     const requests = [];
     let nextStatus = 200;
-    const server = createServer((request, response) => {
+    let nextResult = result;
+    let replyGate;
+    const server = createServer(async (request, response) => {
       let status = 404;
       if (request.url?.startsWith('/api/v1/admin/assistant')) {
         const cookieBearer = request.headers.authorization;
@@ -104,8 +106,10 @@ test(
           (id) => cookieBearer === 'Bearer ' + token('MANAGER', id),
         );
         requests.push({ path: request.url, method: request.method, operator });
-        if (request.url === API && request.method === 'GET' && operator === '501')
+        if (request.url === API && request.method === 'GET' && operator === '501') {
           status = nextStatus;
+          if (replyGate) await replyGate;
+        }
       }
       response.writeHead(status, {
         'content-type': 'application/json',
@@ -114,7 +118,7 @@ test(
       response.end(
         JSON.stringify({
           dataHeader: { success: status === 200, resultCode: errorCodes[status] },
-          dataBody: status === 200 ? result : null,
+          dataBody: status === 200 ? nextResult : null,
         }),
       );
     });
@@ -235,6 +239,79 @@ test(
             method: 'GET',
             operator,
           })),
+        );
+      },
+    );
+
+    await t.test(
+      '홈의 발급 ID 결과가 완료된 뒤 현재 조회가 허용될 때만 링크를 복사한다',
+      async () => {
+        const started = requests.length;
+        nextStatus = 200;
+        nextResult = { ...result, status: meta('RUNNING'), source: null };
+
+        await withPage('MANAGER', async (page) => {
+          await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+          await page.goto(origin);
+          const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+          const input = assistant.getByRole('textbox', { name: '발급된 질문 ID' });
+          await input.fill('0' + ID);
+          await input.press('Enter');
+          await assistant.getByText('발급된 숫자 형식의 질문 ID를 입력해 주세요.').waitFor();
+          assert.equal(page.url(), origin + '/');
+          assert.deepEqual(requests.slice(started), []);
+
+          await input.fill(ID);
+          await input.press('Enter');
+          await page.waitForURL(origin + PAGE);
+          const main = page.getByRole('main');
+          const reload = main.getByRole('button', { name: '다시 조회', exact: true });
+          const copy = main.getByRole('button', { name: '결과 링크 복사', exact: true });
+          const copied = main.getByText('결과 링크를 복사했습니다.', { exact: true });
+          await main.getByText('실행 중', { exact: true }).waitFor();
+          assert.equal(await copy.count(), 0);
+
+          nextResult = result;
+          await reload.click();
+          await main.getByText('기간 순매출', { exact: true }).waitFor();
+          await copy.click();
+          await copied.waitFor();
+          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + PAGE);
+
+          nextStatus = 403;
+          const release = Promise.withResolvers();
+          replyGate = release.promise;
+          try {
+            await reload.click();
+            await main.getByText('질문 결과를 불러오는 중…', { exact: true }).waitFor();
+            assert.equal(await copy.count(), 0);
+            assert.equal(await copied.count(), 0);
+          } finally {
+            replyGate = undefined;
+            release.resolve();
+          }
+          await main.getByText(forbidden, { exact: true }).waitFor();
+          assert.equal(await copy.count(), 0);
+
+          nextStatus = 200;
+          await reload.click();
+          await copy.waitFor();
+          assert.equal(await copied.count(), 0);
+          await copy.click();
+          await copied.waitFor();
+
+          nextStatus = 404;
+          await reload.click();
+          await main.getByText(notFound, { exact: true }).waitFor();
+          assert.equal(await copy.count(), 0);
+          assert.equal(await copied.count(), 0);
+          assert.equal(await main.getByText('기간 순매출', { exact: true }).count(), 0);
+          assert.equal(page.url(), origin + PAGE);
+        });
+
+        assert.deepEqual(
+          requests.slice(started),
+          Array.from({ length: 5 }, () => ({ path: API, method: 'GET', operator: '501' })),
         );
       },
     );

@@ -1,12 +1,13 @@
 'use client';
 
 import { Button } from '@cf/ui';
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { formatAdminMoney } from '@/lib/admin-money';
 import {
   JOB_STATUS_LABELS,
   questionResultApiPath,
+  questionResultHref,
   readQuestionResult,
 } from '@/lib/assistant/question-result';
 import { formatDateTime } from '@/lib/display/text';
@@ -59,6 +60,7 @@ function VisibleQuestionResult({ questionId }: { questionId: string }) {
       )}
       {result && (
         <div className="space-y-4">
+          {result.status.code === 'SUCCEEDED' && <CopyQuestionResultLink questionId={questionId} />}
           <dl className="space-y-3 rounded-md border border-border p-4 text-sm">
             <div>
               <dt className="text-muted-fg">질문 상태</dt>
@@ -153,6 +155,32 @@ function VisibleQuestionResult({ questionId }: { questionId: string }) {
         </div>
       )}
     </>
+  );
+}
+
+function CopyQuestionResultLink({ questionId }: { questionId: string }) {
+  const [notice, setNotice] = useState('');
+
+  async function copyLink() {
+    const url = new URL(questionResultHref(questionId), window.location.origin);
+    try {
+      await navigator.clipboard.writeText(url.href);
+      setNotice('결과 링크를 복사했습니다.');
+    } catch {
+      setNotice('복사하지 못했습니다. 브라우저 주소창에서 링크를 복사해 주세요.');
+    }
+  }
+
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="text-muted-fg">링크를 열려면 질문을 요청한 계정과 조회 권한이 필요합니다.</p>
+      <Button variant="secondary" onClick={copyLink}>
+        결과 링크 복사
+      </Button>
+      <p role="status" className="text-muted-fg">
+        {notice}
+      </p>
+    </div>
   );
 }
 

@@ -366,7 +366,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         assert.equal((await page.goto(origin)).status(), 200);
         const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
         const refresh = assistant.getByRole('button', { name: '리포트 상태 다시 불러오기' });
-        await expectVisibleText(assistant, '질문 기능은 준비 중입니다.');
+        await expectVisibleText(assistant, '새 질문 접수는 준비 중입니다.');
         await expectVisibleText(assistant, '정기 매출 리포트 상태를 불러오지 못했습니다.');
 
         gateway.setObservationMode('IN_PROGRESS');
@@ -382,7 +382,8 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         const detail = reportHref(SALES_REPORT_IDS.scheduledDaily);
         await expectSalesLink(assistant, '저장된 리포트 보기', detail);
         assert.equal(await assistant.locator('time').getAttribute('datetime'), '2026-12-02');
-        assert.equal(await assistant.getByRole('textbox').count(), 0);
+        assert.equal(await assistant.getByRole('textbox', { name: '발급된 질문 ID' }).count(), 1);
+        assert.equal(await assistant.getByRole('textbox').count(), 1);
         assert.deepEqual(
           gateway.reads
             .slice(started)
@@ -652,6 +653,10 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
           allowedSales
             ? '이 날짜의 정기 리포트와 날짜 지정 생성 작업 기록이 없습니다.'
             : '매출 리포트 조회 권한이 없습니다.',
+        );
+        assert.equal(
+          await assistant.getByRole('textbox', { name: '발급된 질문 ID' }).count(),
+          allowedSales ? 1 : 0,
         );
         assert.deepEqual(
           gateway.reads
