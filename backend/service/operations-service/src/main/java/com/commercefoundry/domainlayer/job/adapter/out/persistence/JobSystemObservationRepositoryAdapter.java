@@ -3,10 +3,13 @@ package com.commercefoundry.domainlayer.job.adapter.out.persistence;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobSystemObservationRepository;
 import com.commercefoundry.domainlayer.job.application.port.out.JobSystemObservationRepositoryPort;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemExecutionStatus;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
@@ -31,5 +34,13 @@ public class JobSystemObservationRepositoryAdapter implements JobSystemObservati
         return repository.findLatestByDedupKey(type, dedupKey, LATEST_ONLY).stream()
             .findFirst()
             .map(row -> new JobSystemObservation(row.getJobId(), row.getStatus(), null, null, null));
+    }
+
+    @Override
+    public Map<String, JobSystemExecutionStatus> findUniqueExecutionStatuses(String type, Set<String> dedupKeys) {
+        return repository.findUniqueExecutionStatuses(type, dedupKeys).stream()
+            .collect(Collectors.toMap(
+                JobSystemObservationRepository.ExecutionStatusProjection::getDedupKey,
+                row -> JobSystemExecutionStatus.from(row.getStatus(), row.getHasError())));
     }
 }

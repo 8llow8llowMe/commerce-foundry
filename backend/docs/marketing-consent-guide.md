@@ -106,8 +106,15 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
 
 - Operations의 campaign 컨텍스트에서 Java 유스케이스로 예약 원장의 커밋된 상태를 조회한다. 고객·어드민·서비스 간 HTTP 경로는 제공하지 않는다. 기존 미리보기의 `CS_READ`와 작업 조회 권한은 각 기능에 적용된다. 캠페인별 이력의 열람 권한과 소유 범위를 먼저 정해야 공개할 수 있다.
 - 예약 **생성 시각**의 `[createdFromInclusive, createdToExclusive)`를 PostgreSQL에 저장되는 마이크로초 정밀도로 명시한다. 범위는 최대 31일이며 한 페이지는 1~100건이다. 같은 검색 조건에서 다음 커서로 이어 읽는다. 생성 시각·예약 ID 내림차순으로 읽고, 생성 시각이 같으면 예약 ID로 순서를 가른다. 각 페이지는 독립 읽기 트랜잭션에서 조회 시점에 커밋된 상태를 읽는다. 조회 도중 상태 필터의 대상이 바뀔 수 있다.
-- 예약 ID·시나리오·생성/예정/종료 시각·저장 상태만 읽는다. `STUB_ACCEPTED`와 `TEST_ACCEPTED`는 각각 스텁·시험 수락을 기록한다. 고객 도달 정보는 원장에 없다. `SKIPPED_NO_CONSENT`는 철회 등을 포함한 실행 직전 미동의다. `OUTCOME_UNKNOWN`은 결과를 확정하지 못했다는 뜻이며, 종료 시각은 외부 호출 전에 기록될 수 있다. `SCHEDULED`만으로 현재 작업의 대기·재시도 상태를 판정할 수 없다.
+- `MarketingDeliveryHistoryUseCase.read`는 예약 ID·시나리오·생성/예정/종료 시각·저장 상태만 읽는다. `STUB_ACCEPTED`와 `TEST_ACCEPTED`는 각각 스텁·시험 수락을 기록한다. 고객 도달 정보는 원장에 없다. `SKIPPED_NO_CONSENT`는 철회 등을 포함한 실행 직전 미동의다. `OUTCOME_UNKNOWN`은 결과를 확정하지 못했다는 뜻이며, 종료 시각은 외부 호출 전에 기록될 수 있다. `SCHEDULED`만으로 현재 작업의 대기·재시도 상태를 판정할 수 없다.
 - 이메일·알림톡 등 채널 종류, 캠페인 ID, 공급사 응답 및 시도 이력을 원장에 저장하지 않는다. 채널 검색과 실제 전달 이력은 별도 계약이 필요하다. 운영 목록을 열기 전에 검색 인덱스 및 조회 계획도 검토한다.
+
+### 예약과 자동 작업 상태 내부 조회 (#230)
+
+- `MarketingDeliveryHistoryUseCase.readWithExecution`은 같은 예약 페이지와 예약 ID별 자동 작업 상태 맵을 반환한다. 상태 필터는 예약 원장에 적용한다. 별도 읽기 전용 `REPEATABLE_READ` 트랜잭션에서 두 조회가 페이지의 한 스냅숏을 공유한다.
+- 반환한 예약의 등록 키(`marketing-delivery:<id>`)를 모아 `MARKETING_DELIVERY` 시스템 작업만 한 번 조회한다. 빈 페이지는 작업을 조회하지 않는다. 같은 종류·키의 시스템 행이 정확히 한 건일 때만 상태가 담긴다. 작업이 없거나 시스템 행이 여러 건이면 맵에 예약 ID가 없다.
+- 작업 상태는 `QUEUED`, `RETRY_WAITING`, `RUNNING`, `FAILED`, `SUCCEEDED`, `CANCELLED` 중 하나다. 저장된 대기 상태(`QUEUED`)에 오류 코드가 존재하면 `RETRY_WAITING`이다. 작업 조회는 등록 키·상태·오류 코드 존재 여부만 읽으며, 결과에는 예약 ID와 작업 상태만 담는다.
+- `FAILED`는 자동 작업이 최종 실패했다는 뜻이다. 재시도 중이거나 재시도가 소진된 경우에도 예약 원장의 `SCHEDULED` 또는 `OUTCOME_UNKNOWN` 상태는 그대로 해석한다. 채널 결과는 예약 원장에서 읽는다.
 
 ### 어드민 캠페인별 이력 공개 전제 (#230)
 

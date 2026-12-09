@@ -29,6 +29,27 @@ public interface JobSystemObservationRepository extends Repository<JobEntity, Lo
         """)
     List<SystemJobProjection> findLatestByDedupKey(String type, String dedupKey, Limit limit);
 
+    @Query("""
+        select j.dedupKey as dedupKey, j.status as status, case when j.errorCode is not null then true else false end as hasError
+        from JobEntity j
+        where j.type = :type and j.dedupKey in :dedupKeys and j.requestedByMemberId is null
+          and not exists (
+            select otherJob.id from JobEntity otherJob
+            where otherJob.type = j.type and otherJob.dedupKey = j.dedupKey and otherJob.requestedByMemberId is null
+              and otherJob.id <> j.id
+          )
+        """)
+    List<ExecutionStatusProjection> findUniqueExecutionStatuses(String type, Set<String> dedupKeys);
+
+    interface ExecutionStatusProjection {
+
+        String getDedupKey();
+
+        JobStatus getStatus();
+
+        boolean getHasError();
+    }
+
     interface SystemJobProjection {
 
         long getJobId();
