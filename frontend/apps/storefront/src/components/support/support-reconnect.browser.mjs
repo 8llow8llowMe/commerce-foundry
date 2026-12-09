@@ -12,6 +12,8 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import { en } from '../../lib/i18n/dictionaries/en.ts';
+import { ko } from '../../lib/i18n/dictionaries/ko.ts';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
@@ -22,9 +24,6 @@ assert.ok(Number.isInteger(nextPort) && nextPort > 0 && nextPort <= 65535);
 const api = '/api/v1/support/conversations';
 const stream = '/ws/v1/support';
 const timeout = 12_000;
-const a = { id: '401', token: 'synthetic-member-a', history: [] };
-const b = { id: '402', token: 'synthetic-member-b', history: [] };
-const followup = { id: '403', history: [] };
 const profile = {
   storeName: 'Synthetic store',
   companyName: 'Synthetic company',
@@ -35,8 +34,20 @@ const profile = {
   customerServiceEmail: 'support@example.test',
 };
 
+function messageFor(member, content, authorType) {
+  const seq = member.history.length + 1;
+  return {
+    id: String(Number(member.id) * 100 + seq),
+    conversationId: member.id,
+    seq,
+    authorType,
+    status: 'COMPLETED',
+    content,
+  };
+}
+
 function addMessage(member, content, authorType = 'AGENT') {
-  const message = { seq: member.history.length + 1, content, authorType };
+  const message = messageFor(member, content, authorType);
   member.history.push(message);
   return message;
 }
@@ -64,11 +75,17 @@ function readResponse(page, member, cursor) {
   });
 }
 
-test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
+async function verifyReconnect(locale, { support: labels, customerCare }) {
+  const a = { id: '401', token: 'synthetic-member-a', history: [] };
+  const b = { id: '402', token: 'synthetic-member-b', history: [] };
+  const followup = { id: '403', history: [] };
   const events = new EventEmitter();
   const tickets = new Map();
   const subscriptions = [];
-  const statuses = new Map([[followup.id, 'AI_ACTIVE']]);
+  const statuses = new Map([
+    [a.id, 'WAITING_AGENT'],
+    [followup.id, 'AI_ACTIVE'],
+  ]);
   const reads = [];
   const pending = new Set();
   const websocket = new WebSocketServer({ noServer: true });
@@ -91,7 +108,10 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
 
   const summary = (member) => ({
     id: member.id,
+    locale: locale.toUpperCase(),
+    channel: 'WEB',
     status: statuses.get(member.id) ?? 'HUMAN_ACTIVE',
+    lastSeq: member.history.length,
   });
 
   const gateway = createServer(async (req, res) => {
@@ -175,10 +195,7 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
             afterSeq: frame.afterSeq,
             messages: available.slice(0, 1),
             truncated: available.length > 1,
-            conversation: {
-              ...summary(member),
-              lastSeq: member.history.length,
-            },
+            conversation: summary(member),
           }),
         );
         events.emit('subscribe', ws);
@@ -244,18 +261,35 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     page.setDefaultTimeout(timeout);
     await page.clock.install();
     await page.bringToFront();
-    assert.equal((await page.goto(origin + '/en/customer-care')).status(), 200);
-    const entry = page.getByRole('button', { name: 'Open customer support', exact: true });
-    const open = page.getByRole('button', { name: 'Customer support', exact: true });
-    const dialog = page.getByRole('dialog', { name: 'Customer support', exact: true });
-    const close = dialog.getByRole('button', { name: 'Close', exact: true });
-    const rows = dialog.getByRole('list', { name: 'Support conversation' }).getByRole('listitem');
-    const liveNotice = dialog
-      .getByRole('status')
-      .getByText('A new reply from support is available.', { exact: true });
+    assert.equal((await page.goto(origin + '/' + locale + '/customer-care')).status(), 200);
+    assert.equal(await page.locator('html').getAttribute('lang'), locale);
+    const entry = page.getByRole('button', { name: customerCare.openSupport, exact: true });
+    const open = page.getByRole('button', { name: labels.title, exact: true });
+    const dialog = page.getByRole('dialog', { name: labels.title, exact: true });
+    const close = dialog.getByRole('button', { name: labels.close, exact: true });
+    const rows = dialog
+      .getByRole('list', { name: labels.history, exact: true })
+      .getByRole('listitem');
+    const status = (text) => dialog.getByRole('status').getByText(text, { exact: true });
+    const assertAccessibleStatus = async (text) => {
+      await status(text).waitFor();
+      const region = dialog.getByRole('status').filter({ hasText: text });
+      assert.ok((await region.ariaSnapshot()).includes(text));
+    };
+    const agentNotice = status(labels.newAgentReply);
+    const aiNotice = status(labels.newAiReply);
+    const authors = { CUSTOMER: labels.customer, AI: labels.ai, AGENT: labels.agent };
     const assertHistory = async (history) => {
       for (const [index, message] of history.entries()) {
-        await rows.nth(index).getByText(message.content, { exact: true }).waitFor();
+        const row = rows.nth(index);
+        await row.getByText(message.content, { exact: true }).waitFor();
+        const author = authors[message.authorType];
+        await row.getByText(author, { exact: true }).waitFor();
+        const accessibleRow = await row.ariaSnapshot();
+        assert.ok(
+          accessibleRow.includes(author) && accessibleRow.includes(message.content),
+          accessibleRow,
+        );
       }
       assert.equal(await rows.count(), history.length);
     };
@@ -265,16 +299,23 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     await entry.press('Enter');
     const [old] = await first;
     await beforeClose.started;
+    await assertAccessibleStatus(labels.waiting);
     await assertHistory(a.history);
+    assert.equal(await agentNotice.count(), 0);
+    assert.equal(await aiNotice.count(), 0);
 
-    // 순번 2는 기존 조회가 스냅숏을 캡처한 뒤 커밋된다. 이 알림은 연결 종료와 함께 유실된다.
+    // 기존 조회에 포함되지 않은 자동 답변 두 건을 재접속 REST에서 읽는다.
     const reconnect = waitFor('subscribe');
     const closed = once(old, 'close', { signal: AbortSignal.timeout(timeout) });
-    addMessage(a, 'Reply immediately before disconnect');
+    addMessage(a, 'Automation completed before disconnect', 'AI');
     old.close(1012);
     await closed;
-    addMessage(a, 'Reply during disconnect');
+    addMessage(a, 'Automation completed during disconnect', 'AI');
+    statuses.set(a.id, 'HUMAN_ACTIVE');
     const [reconnected] = await reconnect;
+    await status(labels.waiting).waitFor();
+    assert.equal(await status(labels.connected).count(), 0);
+    assert.equal(await rows.count(), 1);
     assert.deepEqual(
       subscriptions.map(([id, cursor]) => [id, cursor]),
       [
@@ -283,11 +324,21 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
       ],
     );
     assert.notEqual(subscriptions[0][2], subscriptions[1][2]);
+    const pendingPage = holdRead(a, 2);
     const recoveredPage = readResponse(page, a, 2);
     beforeClose.release();
+    await pendingPage.started;
+    await assertAccessibleStatus(labels.waiting);
+    assert.equal(await status(labels.connected).count(), 0);
+    assert.equal(await aiNotice.count(), 0);
+    assert.equal(await rows.count(), 1);
+    pendingPage.release();
     assert.equal((await recoveredPage).status(), 200);
     await assertHistory(a.history);
-    await liveNotice.waitFor();
+    await assertAccessibleStatus(labels.connected);
+    await assertAccessibleStatus(labels.newAiReply);
+    assert.equal(await status(labels.waiting).count(), 0);
+    assert.equal(await agentNotice.count(), 0);
     assert.deepEqual(reads.slice(0, 4), [
       [a.id, 0],
       [a.id, 1],
@@ -296,22 +347,34 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     ]);
 
     // 이미 표시한 알림이 중복 도착해도 현재 커서에서 읽고, 이력을 되풀이하지 않는다.
+    const announcedAi = await aiNotice.elementHandle();
     const duplicate = readResponse(page, a, 3);
-    notify(reconnected, a.history[2]);
-    notify(reconnected, a.history[2]);
-    assert.equal((await duplicate).status(), 200);
+    const duplicateSnapshot = JSON.stringify({
+      type: 'snapshot',
+      afterSeq: 1,
+      conversation: summary(a),
+      messages: a.history.slice(1),
+      truncated: false,
+    });
+    reconnected.send(duplicateSnapshot);
+    reconnected.send(duplicateSnapshot);
+    const duplicateResponse = await duplicate;
+    assert.equal(duplicateResponse.status(), 200);
+    await duplicateResponse.finished();
     await assertHistory(a.history);
+    assert.equal(await agentNotice.count(), 0);
+    assert.ok(await aiNotice.evaluate((node, original) => node === original, announcedAi));
+    await announcedAi.dispose();
 
-    const resumeStatus = (text) => dialog.getByRole('status').getByText(text, { exact: true });
-    const checking = resumeStatus('Checking your conversation.');
-    const retry = dialog.getByRole('button', { name: 'Try again', exact: true });
-    const input = dialog.getByRole('textbox', { name: 'Message', exact: true });
+    const checking = status(labels.resume.checking);
+    const retry = dialog.getByRole('button', { name: labels.retry, exact: true });
+    const input = dialog.getByRole('textbox', { name: labels.message, exact: true });
     const focused = (element) => element.evaluate((node) => node === document.activeElement);
-    await dialog.getByRole('button', { name: 'Sizing', exact: true }).press('Enter');
+    await dialog.getByRole('button', { name: labels.size.label, exact: true }).press('Enter');
     assert.ok(await focused(input));
     // 헤드리스에서 탭의 수명 이벤트는 합성하고 모달 조작은 실제 키 입력으로 검증한다.
     await page.evaluate(() => window.dispatchEvent(new Event('blur')));
-    await resumeStatus('Your conversation is paused until you return to this tab.').waitFor();
+    await status(labels.resume.paused).waitFor();
     assert.equal(await input.count(), 0);
     assert.equal(await rows.count(), 0);
     assert.ok(await focused(close));
@@ -323,13 +386,31 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     assert.equal(await input.count(), 0);
     // Retry에 키로 접근하는 동안 자동 재시도 시간이 흐르지 않게 한다.
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+    const failedResponse = readResponse(page, a, 3);
     failingRecheck.release();
-    await resumeStatus('We could not restore your conversation. Try again shortly.').waitFor();
+    assert.equal((await failedResponse).status(), 503);
+    await assertAccessibleStatus(labels.resume.failed);
+    assert.equal(await rows.count(), 0);
+    assert.equal(await agentNotice.count(), 0);
+    assert.equal(await aiNotice.count(), 0);
+    // 자동 재시도를 모두 실패시켜 Enter 없이도 조회가 시작되는 경로를 먼저 소진한다.
+    for (const delay of [2000, 4000, 8000, 16000]) {
+      const failure = holdRead(a, 3, 503);
+      await page.clock.runFor(delay);
+      await failure.started;
+      await checking.waitFor();
+      failure.release();
+      await status(labels.resume.failed).waitFor();
+    }
+    const readsAfterFailures = reads.length;
+    await page.clock.runFor(32000);
+    assert.equal(reads.length, readsAfterFailures);
+
     const retryRead = holdRead(a, 3);
     await page.keyboard.press('Tab');
     assert.ok(await focused(retry));
     await page.keyboard.press('Enter');
-    await page.clock.runFor(2000);
+    await page.clock.runFor(10);
     await retryRead.started;
     await checking.waitFor();
     assert.equal(await retry.count(), 0);
@@ -339,23 +420,49 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     const resumed = waitFor('subscribe');
     retryRead.release();
     const [resumedSocket] = await resumed;
-    await resumeStatus('Your conversation has been restored.').waitFor();
-    await dialog
-      .getByText('Connecting to live updates.', { exact: true })
-      .waitFor({ state: 'hidden' });
+    await status(labels.resume.restored).waitFor();
+    await status(labels.reconnecting).waitFor({ state: 'hidden' });
     await assertHistory(a.history);
     assert.ok(await focused(close));
-    assert.equal(await input.inputValue(), 'I have a question about product sizing.');
+    assert.equal(await input.inputValue(), labels.size.draft);
+    assert.equal(await agentNotice.count(), 0);
+    assert.equal(await aiNotice.count(), 0);
+
+    // 공개 REST에 없는 SYSTEM 작성자는 소켓 알림만으로 이력이나 공지에 나타나지 않는다.
+    const pendingUnconfirmedRead = holdRead(a, 3);
+    const unconfirmedRead = readResponse(page, a, 3);
+    const unconfirmed = 'Unconfirmed socket message';
+    notify(resumedSocket, messageFor(a, unconfirmed, 'SYSTEM'));
+    await pendingUnconfirmedRead.started;
+    assert.equal(await dialog.getByText(unconfirmed, { exact: true }).count(), 0);
+    pendingUnconfirmedRead.release();
+    const unconfirmedResponse = await unconfirmedRead;
+    assert.equal(unconfirmedResponse.status(), 200);
+    await unconfirmedResponse.finished();
+    await assertHistory(a.history);
+    assert.equal(await dialog.getByText(unconfirmed, { exact: true }).count(), 0);
+    assert.equal(await agentNotice.count(), 0);
+    assert.equal(await aiNotice.count(), 0);
+
+    await input.focus();
+    const agentRead = readResponse(page, a, 3);
+    notify(resumedSocket, addMessage(a, 'Reply from the assigned support agent'));
+    assert.equal((await agentRead).status(), 200);
+    await assertHistory(a.history);
+    await assertAccessibleStatus(labels.newAgentReply);
+    assert.equal(await aiNotice.count(), 0);
+    assert.ok(await focused(input));
+    assert.equal(await input.inputValue(), labels.size.draft);
 
     const recoveredHistory = a.history.slice();
-    const late = holdRead(a, 3);
+    const late = holdRead(a, 4);
     const lateMessage = addMessage(a, 'Old member late reply');
     notify(resumedSocket, lateMessage);
     await late.started;
     await assertHistory(recoveredHistory);
     const oldReadCancelled = page.waitForEvent(
       'requestfailed',
-      (req) => req.url() === origin + api + '/' + a.id + '/messages?cursor=3',
+      (req) => req.url() === origin + api + '/' + a.id + '/messages?cursor=4',
     );
     const oldSocketClosed = once(resumedSocket, 'close', {
       signal: AbortSignal.timeout(timeout),
@@ -369,7 +476,7 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
 
     await signalSession('changing');
     await page
-      .getByRole('dialog', { name: 'Customer support', exact: true, includeHidden: true })
+      .getByRole('dialog', { name: labels.title, exact: true, includeHidden: true })
       .waitFor({ state: 'detached' });
     await oldSocketClosed;
     assert.match((await oldReadCancelled).failure().errorText, /ABORTED/);
@@ -392,13 +499,13 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     );
     await assertHistory(b.history);
     late.release();
-    assert.equal(await liveNotice.count(), 0);
+    assert.equal(await agentNotice.count(), 0);
 
     const activeRead = readResponse(page, b, 1);
     notify(current, addMessage(b, 'Second member live reply'));
     assert.equal((await activeRead).status(), 200);
     await assertHistory(b.history);
-    await liveNotice.waitFor();
+    await agentNotice.waitFor();
     assert.equal(await page.getByText(lateMessage.content, { exact: true }).count(), 0);
     assert.equal(reads.filter(([id]) => id === a.id).length, oldReads);
 
@@ -406,15 +513,22 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
     assert.ok(await focused(input));
     const endedRead = readResponse(page, b, 2);
     statuses.set(b.id, 'CLOSED');
-    current.send(JSON.stringify({ type: 'conversation.status.changed' }));
+    current.send(
+      JSON.stringify({
+        type: 'conversation.status.changed',
+        conversationId: b.id,
+        status: 'CLOSED',
+        lastSeq: b.history.length,
+      }),
+    );
     assert.equal((await endedRead).status(), 200);
-    await resumeStatus('This conversation has ended.').waitFor();
+    await status(labels.ended).waitFor();
     await assertHistory(b.history);
     assert.equal(await input.count(), 0);
     assert.ok(await focused(close));
 
     addMessage(followup, 'New synthetic conversation', 'CUSTOMER');
-    const startNew = dialog.getByRole('button', { name: 'Start a new conversation', exact: true });
+    const startNew = dialog.getByRole('button', { name: labels.startNew, exact: true });
     const initialRead = readResponse(page, followup, 0);
     await startNew.press('Enter');
     assert.equal((await initialRead).status(), 200);
@@ -436,4 +550,10 @@ test('회원 상담 재개와 계정 전환', { timeout: 75_000 }, async () => {
       if (server.listening) await new Promise((done) => server.close(done));
     }
   }
-});
+}
+
+for (const [locale, dictionary] of Object.entries({ ko, en })) {
+  test(locale + ' 회원 상담 작성자·이관 상태·재연결', { timeout: 75_000 }, () =>
+    verifyReconnect(locale, dictionary),
+  );
+}
