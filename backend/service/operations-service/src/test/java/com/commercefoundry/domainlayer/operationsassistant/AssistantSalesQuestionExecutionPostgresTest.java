@@ -9,6 +9,7 @@ import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -19,12 +20,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.job.adapter.out.event.JobDispatchEventAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobRepository;
+import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
+import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
-import com.commercefoundry.domainlayer.job.application.port.out.JobDispatchPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.JobWorkerFacade;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
@@ -59,9 +62,15 @@ import com.commercefoundry.domainlayer.salesreport.application.service.processor
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
+import com.commercefoundry.global.messaging.JobRunMessage;
+import com.commercefoundry.global.messaging.JpaOutboxStore;
+import com.commercefoundry.global.messaging.OutboxEntity;
+import com.commercefoundry.global.messaging.OutboxRepository;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.global.support.JobWorkerIdentity;
+import com.commercefoundry.messaging.event.EventEnvelopeCodec;
+import com.commercefoundry.messaging.publish.EventPublisher;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
@@ -71,7 +80,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -112,8 +128,8 @@ import tools.jackson.databind.json.JsonMapper;
 @ActiveProfiles("test")
 @Testcontainers
 @EnabledWithDockerOrOnCi
-@EntityScan(basePackageClasses = {JobEntity.class, SalesReportEntity.class})
-@EnableJpaRepositories(basePackageClasses = {JobRepository.class, SalesReportRepository.class})
+@EntityScan(basePackageClasses = {JobEntity.class, SalesReportEntity.class, OutboxEntity.class})
+@EnableJpaRepositories(basePackageClasses = {JobRepository.class, SalesReportRepository.class, OutboxRepository.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
@@ -124,6 +140,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Import({
     OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class,
     JobHandlerProcessor.class, JobRegistrationProcessor.class, JobClaimProcessor.class, JobRunProcessor.class,
+    JobDispatchEventAdapter.class, JpaOutboxStore.class,
     SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesSnapshotProcessor.class,
     AssistantSalesQuestionFacade.class, AssistantSalesQuestionSourceFacade.class, AssistantSalesQuestionAdminPresenter.class, AssistantSalesQuestionExecutionPostgresTest.Fixtures.class
 })
@@ -159,10 +176,11 @@ class AssistantSalesQuestionExecutionPostgresTest {
     @Autowired private TransactionTemplate transactions;
     @Autowired private ApplicationEvents events;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private OutboxRepository outbox;
     @Autowired private DataSource dataSource;
     @MockitoBean private Clock clock;
     @MockitoBean private SnowflakeIdGenerator ids;
-    @MockitoBean private JobDispatchPort dispatch;
+    @MockitoSpyBean private JobDispatchEventAdapter dispatch;
     @MockitoBean private AssistantSalesQuestionExecutionAccessPort executionAccess;
     @MockitoBean private JobResultFileProcessor files;
     @MockitoBean private JobResultUploadProcessor uploads;
@@ -171,6 +189,8 @@ class AssistantSalesQuestionExecutionPostgresTest {
 
     @BeforeEach
     void configureWorker() {
+        var idsInOrder = new AtomicLong(QUESTION - 1);
+        when(ids.generateId()).thenAnswer(invocation -> idsInOrder.incrementAndGet());
         when(clock.instant()).thenReturn(NOW);
         when(clock.withZone(ZONE)).thenReturn(Clock.fixed(NOW, ZONE));
         when(executionAccess.checkReportRead(OWNER.memberId())).thenReturn(GRANTED);
@@ -180,8 +200,77 @@ class AssistantSalesQuestionExecutionPostgresTest {
 
     @AfterEach
     void deleteFixtures() {
+        jdbc.update("delete from operations.outbox");
         jdbc.update("delete from operations.sales_report where id = ?", REPORT);
-        jdbc.update("delete from operations.job where id in (?, ?)", QUESTION, SOURCE);
+        jdbc.update("delete from operations.job");
+    }
+
+    @Test
+    void concurrentSubmissionsCommitOneJobAndOneRunSignalThenReplayTheWinner() throws Exception {
+        var prepared = prepared();
+        var winnerPid = new CompletableFuture<Integer>();
+        var contenderPid = new CompletableFuture<Integer>();
+        var commit = new CountDownLatch(1);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var winner = executor.submit(() -> transactions.execute(status -> {
+                var accepted = assistant.submitPrepared(OWNER, prepared);
+                outbox.flush();
+                winnerPid.complete(backendPid());
+                awaitCommit(commit);
+                return accepted;
+            }));
+            try {
+                int owner = winnerPid.get(10, TimeUnit.SECONDS);
+                assertThat(jobs.findById(QUESTION)).isEmpty();
+                assertThat(runSignals()).isEmpty();
+
+                var contender = executor.submit(() -> transactions.execute(status -> {
+                    jdbc.execute("set local lock_timeout = '15s'");
+                    contenderPid.complete(backendPid());
+                    return assistant.submitPrepared(OWNER, prepared);
+                }));
+                int waiting = contenderPid.get(10, TimeUnit.SECONDS);
+                assertThat(waiting).isNotEqualTo(owner);
+                // 커밋하기 전에 유니크 키 INSERT가 승자의 트랜잭션을 기다리는지 DB에서 확인한다.
+                await().atMost(Duration.ofSeconds(5)).until(() -> jdbc.queryForObject(
+                    "select ? = any(pg_blocking_pids(?))", Boolean.class, owner, waiting));
+                commit.countDown();
+
+                assertThat(winner.get(10, TimeUnit.SECONDS))
+                    .isEqualTo(new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.ACCEPTED, QUESTION));
+                assertThatThrownBy(() -> contender.get(10, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .hasCauseInstanceOf(JobException.class)
+                    .cause().isInstanceOfSatisfying(JobException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.JOB_DEDUP_CONFLICT));
+            } finally {
+                commit.countDown();
+            }
+        }
+
+        assertThat(assistant.submitPrepared(OWNER, prepared))
+            .isEqualTo(new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.SAME_ACTIVE_REQUEST, QUESTION));
+        var different = assistant.prepare(OWNER, new Question(DAILY, DAY, KRW, SOURCE + 1, KEY));
+        assertThat(assistant.submitPrepared(OWNER, different))
+            .isEqualTo(new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.REQUEST_CONFLICT, null));
+        assertThat(jdbc.queryForList("select id from operations.job", Long.class)).containsExactly(QUESTION);
+        assertThat(runSignals()).containsExactly(new RunSignal(Long.toString(QUESTION), Long.toString(QUESTION), JOB_TYPE, 0, false));
+        assertThat(jdbc.queryForObject("select count(*) from operations.outbox", Long.class)).isOne();
+    }
+
+    @Test
+    void rolledBackSubmissionRemovesTheJobAndItsOutboxSignal() {
+        transactions.executeWithoutResult(status -> {
+            assertThat(assistant.submitPrepared(OWNER, prepared()).activeJobId()).isEqualTo(QUESTION);
+            assertThat(jobs.findById(QUESTION)).isPresent();
+            outbox.flush();
+            assertThat(runSignals()).containsExactly(new RunSignal(Long.toString(QUESTION), Long.toString(QUESTION), JOB_TYPE, 0, false));
+            status.setRollbackOnly();
+        });
+
+        assertThat(jobs.findById(QUESTION)).isEmpty();
+        assertThat(jdbc.queryForObject("select count(*) from operations.outbox", Long.class)).isZero();
     }
 
     @Test
@@ -190,7 +279,6 @@ class AssistantSalesQuestionExecutionPostgresTest {
         var prepared = prepared();
         var revoked = new MemberPrincipal(OWNER.memberId(), MemberRole.STAFF, "synthetic-demoted", NOW);
         var different = assistant.prepare(OWNER, new Question(DAILY, DAY, KRW, SOURCE + 1, KEY));
-        when(ids.generateId()).thenReturn(QUESTION);
 
         assertThat(assistant.reviewSubmission(OWNER, prepared).status())
             .isEqualTo(AssistantSalesSubmissionView.Status.AWAITING_REGISTRATION_POLICY);
@@ -310,6 +398,7 @@ class AssistantSalesQuestionExecutionPostgresTest {
         verify(executionAccess).checkReportRead(OWNER.memberId());
         verify(reports, never()).findForJobResult(anyLong(), anyString());
         verify(dispatch).dispatch(any(Job.class));
+        assertThat(runSignals()).containsExactly(new RunSignal(Long.toString(QUESTION), Long.toString(QUESTION), JOB_TYPE, 0, false));
         verifyNoInteractions(files, uploads);
     }
 
@@ -382,6 +471,9 @@ class AssistantSalesQuestionExecutionPostgresTest {
         verify(executionAccess, times(2)).checkReportRead(OWNER.memberId());
         verify(reports, never()).findForJobResult(anyLong(), anyString());
         verify(dispatch, times(2)).dispatch(any(Job.class));
+        assertThat(runSignals()).containsExactly(
+            new RunSignal(Long.toString(QUESTION), Long.toString(QUESTION), JOB_TYPE, 0, false),
+            new RunSignal(Long.toString(QUESTION), Long.toString(QUESTION), JOB_TYPE, 1, false));
         verifyNoInteractions(files, uploads);
     }
 
@@ -469,6 +561,33 @@ class AssistantSalesQuestionExecutionPostgresTest {
         verifyNoInteractions(files, uploads);
     }
 
+    private int backendPid() {
+        return jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+    }
+
+    private static void awaitCommit(CountDownLatch commit) {
+        try {
+            assertThat(commit.await(20, TimeUnit.SECONDS)).as("release the winning transaction").isTrue();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while holding the winning transaction", exception);
+        }
+    }
+
+    private List<RunSignal> runSignals() {
+        return jdbc.query("""
+            select aggregate_id, payload::jsonb #>> '{payload,jobId}', payload::jsonb #>> '{payload,type}',
+              cast(payload::jsonb #>> '{payload,attempt}' as integer), published_at is not null
+            from operations.outbox
+            where aggregate_type = ? and event_type = ?
+            order by id
+            """, (row, index) -> new RunSignal(row.getString(1), row.getString(2), row.getString(3), row.getObject(4, Integer.class), row.getBoolean(5)),
+            JobRunMessage.AGGREGATE_TYPE, JobRunMessage.EVENT_TYPE);
+    }
+
+    private record RunSignal(String aggregateId, String jobId, String jobType, Integer attempt, boolean published) {
+    }
+
     private AssistantSalesQuestionFacade.Prepared prepared() {
         return assistant.prepare(OWNER, new Question(DAILY, DAY, KRW, SOURCE, KEY));
     }
@@ -484,7 +603,6 @@ class AssistantSalesQuestionExecutionPostgresTest {
     }
 
     private Job register(JobRequest request) {
-        when(ids.generateId()).thenReturn(QUESTION);
         var result = registration.register(request);
         assertThat(result.created()).isTrue();
         return result.job();
@@ -513,6 +631,11 @@ class AssistantSalesQuestionExecutionPostgresTest {
         @Bean
         JsonMapper assistantJson() {
             return JsonMapper.builder().build();
+        }
+
+        @Bean
+        EventPublisher eventPublisher(JpaOutboxStore store, Clock clock) {
+            return new EventPublisher(() -> store, new EventEnvelopeCodec(65_536), "operations-service", clock);
         }
 
         @Bean

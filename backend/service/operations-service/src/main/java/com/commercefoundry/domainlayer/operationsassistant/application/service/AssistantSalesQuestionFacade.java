@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobCont
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.presenter.AssistantSalesQuestionAdminPresenter;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
@@ -43,7 +44,7 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdminUseCase {
 
-    public static final String JOB_TYPE = "ASSISTANT_SALES_QUESTION";
+    public static final String JOB_TYPE = JobRequesterAccess.ASSISTANT_SALES_QUESTION;
     private static final String DEDUP_PREFIX = "assistant-sales-question:";
 
     private final SalesReportProperties properties;
