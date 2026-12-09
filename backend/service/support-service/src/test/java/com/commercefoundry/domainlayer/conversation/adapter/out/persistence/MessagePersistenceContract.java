@@ -326,8 +326,16 @@ abstract class MessagePersistenceContract {
         assertThat(answer.documentId()).isEqualTo(Long.toString(published.documentId()));
         assertThat(answer.revisionNumber()).isEqualTo(1);
         assertThat(answer.content()).contains("사이즈표 안내", "[PHONE]").doesNotContain("010-1234-5678");
-        assertThat(messageRepository.findById(Long.parseLong(answer.id())).orElseThrow().getContent()).isEqualTo(answer.content());
+        var storedAnswer = messageRepository.findById(Long.parseLong(answer.id())).orElseThrow();
+        assertThat(storedAnswer.getContent()).isEqualTo(answer.content());
+        assertThat(storedAnswer.getKnowledgeDocumentId()).isEqualTo(published.documentId());
+        assertThat(storedAnswer.getKnowledgeRevisionNumber()).isEqualTo(1);
         assertThat(web.messages(id, 11L, null, 0, 10).messages()).extracting(item -> item.authorType()).containsExactly("CUSTOMER");
+        var admin = tx.execute(status -> messageProcessor.getForAdmin(id, 0, 1));
+        assertThat(admin.messages()).extracting(MessageInfo::id).containsExactly(Long.parseLong(result.id()));
+        assertThat(admin.hasNext()).isFalse();
+        assertThat(admin.nextCursor()).isOne();
+        assertThat(admin.lastSeq()).isEqualTo(2);
         assertThat(web.appendWithFaq(id, 11L, null, KEY, "fit guide?", true)).isEqualTo(result);
 
         var receiptAt = messageRepository.findById(Long.parseLong(result.id())).orElseThrow().getCreatedAt();
