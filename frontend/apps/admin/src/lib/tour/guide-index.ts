@@ -81,11 +81,13 @@ const SCREEN_GUIDES: Readonly<Partial<Record<string, ScreenGuide>>> = {
   '/payments/refund-reconciliations': { keywords: ['환불 불일치', '결제 대사'] },
   '/shipping-policies/domestic': {
     keywords: ['배송비', '무료배송', '도서산간'],
-    result: '저장 후 정책 변경 이력을 확인하세요.',
+    result:
+      '정책이 저장되면 화면 상단의 마지막 저장 시각과 폼 아래 변경 이력에서 확인할 수 있습니다.',
   },
   '/shipping-policies/international': {
     keywords: ['배송비', '해외배송'],
-    result: '정책의 변경 이력을 확인하세요.',
+    result:
+      '화면 상단에서 마지막 저장 시각을 확인하세요. 화면을 다시 열면 저장된 현재 정책 값을 확인할 수 있습니다.',
   },
   '/support/conversations': {
     keywords: ['상담', '고객 문의', '상담원 이관'],
