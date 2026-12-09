@@ -1,0 +1,34 @@
+[
+  {
+    "sourceSite": "synthetic-store",
+    "legacyPath": "/legacy/catalog/101",
+    "sourceSystem": "CAFE24",
+    "sourceKey": "P00000001",
+    "locale": "ko",
+    "target": "/products/9001"
+  },
+  {
+    "sourceSite": "synthetic-store",
+    "legacyPath": "/legacy/catalog/101",
+    "sourceSystem": "CAFE24",
+    "sourceKey": "P00000004",
+    "locale": "ko",
+    "target": "/products/9004"
+  },
+  {
+    "sourceSite": "synthetic-store",
+    "legacyPath": "/legacy/catalog/102",
+    "sourceSystem": "CAFE24",
+    "sourceKey": "P00000002",
+    "locale": "ko",
+    "target": "/products/9002"
+  },
+  {
+    "sourceSite": "synthetic-store",
+    "legacyPath": "/legacy/en/catalog/101",
+    "sourceSystem": "CAFE24",
+    "sourceKey": "P00000001",
+    "locale": "en",
+    "target": "/products/9001"
+  }
+]

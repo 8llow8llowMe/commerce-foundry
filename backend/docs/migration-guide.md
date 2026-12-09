@@ -287,6 +287,20 @@ Product의 내부 초안 준비는 신뢰된 호출자가 읽은 초안과 그 �
 - 이관 담당자가 비공개 검토용으로 버전이 고정된 구 경로 목록, 원천 키와 이관 결과의 대조 근거, 언어·대상·판정과 사유별 집계를 준비한다. D9의 operations 테이블과 CSV 내보내기는 보관·전달 방식의 후보로 남긴다. FE에는 승인된 정확 일치 규칙(원본 사이트 구분, 구 경로, 대상 언어·canonical, `301`)과 버전을 전달한다. 원천 키와 검토 자료는 배포 규칙에 싣지 않는다. 실제 고객 호스트·원본 자료는 저장소·이슈·PR에 싣지 않는다.
 - FE와 배포 담당자는 합성 또는 승인된 비운영 입력으로 `GET`·`HEAD`의 첫 응답이 정확히 HTTP `301`이고 `Location`에 구 쿼리가 없는지 확인한다. 다음 요청에서 의도한 언어와 공개 상품이 한 번에 열리고 canonical이 일치해야 한다. 특히 호스트를 넘는 이동의 프래그먼트 처리는 브라우저에서도 확인한다. 누락·충돌·삭제·제외 경로, 미승인 호스트와 승인 경로로 정규화될 수 있는 미승인 경로 변형에는 이 규칙이 발동하지 않아야 한다. 기존 [스토어프론트 Proxy](../../frontend/apps/storefront/src/proxy.ts)의 언어 이동은 일반 경로에 `308`을 사용하고, 점이 포함된 경로는 matcher에서 제외한다. [Next.js redirects](https://nextjs.org/docs/app/api-reference/config/next-config-js/redirects)의 `permanent: true`도 `308`이다. 구 경로가 실제 진입 계층에 도달하고 첫 응답에서 `301`이 나오는지를 기준으로 적용 계층과 배포 방식을 후속에서 결정한다.
 
+#### 합성 매핑의 로컬 검증
+
+저장소 루트에서 Node.js 24로 실행한다.
+
+```bash
+node frontend/scripts/cafe24-redirect-validation/validate.ts frontend/scripts/cafe24-redirect-validation/valid.json
+node frontend/scripts/cafe24-redirect-validation/validate.ts frontend/scripts/cafe24-redirect-validation/invalid.json
+node --test frontend/scripts/cafe24-redirect-validation/validate.test.ts
+```
+
+JSON 배열의 각 행은 `sourceSite`, `legacyPath`, `sourceSystem`, `sourceKey`, `locale`, `target`을 담는다. 대상 주소의 상품 ID는 숫자 문자열 그대로 비교한다. 검증기는 후보와 별도로 관리하는 [합성 승인 근거](../../frontend/scripts/cafe24-redirect-validation/approvals.ts)에 구 주소·키·언어와 공개 상품 ID를 대조한다. 기존 스토어프론트의 `localeUrl`로 canonical을 구한 뒤 같은 출처의 절대 경로 또는 다른 출처의 절대 URL을 정확히 비교한다. 구 경로는 정규화하지 않고 대조한다. 이 예시의 구 경로 문법은 ASCII 비예약 문자와 경로 구분자만 허용한다.
+
+성공 예시는 국문·영문 매핑 2건과 동일 행 합치기 1건을 보고하고 종료 코드 `0`을 반환한다. 실패 예시는 `CONFLICTING_LEGACY_PATH`(같은 구 주소의 매핑 충돌), `UNAPPROVED_TARGET`(승인된 공개 상품 ID 불일치 또는 누락), `INVALID_LOCALE_PATH`(언어 또는 canonical 불일치)를 행 번호와 함께 보고하고 종료 코드 `1`을 반환한다. 같은 원천 키가 서로 다른 상품 ID를 가리키면 관련 행에 `CONFLICTING_SOURCE_KEY`를 보고한다. 삭제·숨김·누락 사례는 승인 근거에 없는 후보로 검출하며 제거 사유의 확정은 이관 검토에서 다룬다. 검증은 로컬 합성 정의만 읽으며 상품의 실제 공개 상태 조회, HTTP 응답 검증, 리다이렉트 규칙 생성은 배포 전 확인 범위에 남는다.
+
 ## 10. 이후 PR
 
 | PR | 내용 | 선행 |
