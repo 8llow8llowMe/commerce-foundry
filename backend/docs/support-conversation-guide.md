@@ -459,6 +459,10 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 `measuredCount`는 접수와 답변의 저장 시각 순서가 일치해 경과를 잴 수 있는 대화 수다. 두 시각이 같으면 측정된 0이며, 답변 시각이 접수보다 이르면 `inconsistentTimestampCount`로 분리한다. 답변이 관측되지 않은 `unansweredCount`는 컷오프 기준의 상태다. `totalResponseMicros`는 측정 가능한 실제 경과의 합계이며, 관측 결과에는 메시지·고객 식별자나 본문을 반환하지 않는다. `observedReplyCount`는 `measuredCount + inconsistentTimestampCount`다. `receivedCount`는 여기에 `unansweredCount`를 더한 값이다. 메시지의 저장 시각은 고객의 답변 수신 확인이나 커밋 시각과 구분한다. 영업시간 보정과 평균의 공개 계약은 후속이다.
 
+`ConversationAgentFirstResponseFacade.readDaily(metricDate, asOf)`는 운영자 집계에 사용할 support 내부 Java 조회다. 기존 일별 집계와 같은 서울 자정의 반열린 접수 구간과 마이크로초로 올림한 컷오프에서 접수·이관·종료 건수와 첫 상담원 응답을 하나의 읽기 스냅숏으로 계산한다. 날짜·정규화한 컷오프와 집계값만 반환한다. 일별 저장 행·비용 원장과 공개 HTTP 응답은 이 조회의 범위 밖이다.
+
+내부 평균은 `totalResponseMicros / measuredCount`를 합계와 표본 수로 그대로 제공한다. 표본이 없으면 평균은 미산출이다. 측정값이 모두 0이면 평균은 0이며, 역전 시각과 관측되지 않은 답변은 각각 건수를 유지하고 평균의 분모에서는 제외한다. 기간 평균에는 같은 읽기 스냅숏에서 집계한 전체 경과 합계와 전체 표본 수를 사용한다. 영업시간 보정, 표시 단위·반올림과 운영 실행은 후속 범위다.
+
 ### support 해결 증거 읽기
 
 `ConversationResolutionEvidenceFacade.read(from, to, asOf)`는 기존 최초 종료 코호트의 저장 근거를 조회하는 support 내부 Java 계약이다. 시간 입력은 위 UTC 범위와 최대 31 × 24시간을 따르며, 하나의 독립 읽기 트랜잭션에서 최초 종료 전이와 관측된 상담원 메시지를 센다.

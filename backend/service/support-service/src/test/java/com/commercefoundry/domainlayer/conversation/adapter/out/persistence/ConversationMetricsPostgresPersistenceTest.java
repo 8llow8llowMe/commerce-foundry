@@ -31,6 +31,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse.AverageMicros;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Group;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Observation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Tokens;
@@ -156,6 +157,84 @@ class ConversationMetricsPostgresPersistenceTest {
         assertThat(observation).isEqualTo(new ConversationAgentFirstResponse(2, 1, 1, BigInteger.valueOf(3_600_000_007L)));
         assertThat(observation.receivedCount()).isEqualTo(metrics.read(FROM, TO, AS_OF).receivedCount());
         assertThat(observation.observedReplyCount()).isEqualTo(3);
+    }
+
+    @Test
+    void dailyObservationUsesSeoulReceiptDayAndDistinguishesZeroFromAnUnmeasuredAverage() {
+        LocalDate date = METRIC_DATE.plusDays(1);
+        Instant start = NEXT_SEOUL_MIDNIGHT;
+        Instant end = start.plus(1, ChronoUnit.DAYS);
+        Instant justBeforeMidnight = end.minus(1, ChronoUnit.MICROS);
+        conversations(1, 2, 3, 4, 5, 6);
+        message(1, 1, "CUSTOMER", start);
+        message(1, 2, "AGENT", start);
+        message(2, 1, "CUSTOMER", justBeforeMidnight);
+        message(2, 2, "AGENT", end);
+        message(3, 1, "CUSTOMER", start.plusSeconds(1));
+        message(3, 2, "AGENT", start);
+        message(4, 1, "CUSTOMER", start.plusSeconds(2));
+        message(4, 2, "AI", start.plusSeconds(3));
+        message(5, 1, "CUSTOMER", end);
+        message(5, 2, "AGENT", end);
+        message(6, 1, "CUSTOMER", start.minus(1, ChronoUnit.MICROS));
+        handoff(21, 2, end);
+        event(41, 4, "STATUS_CHANGED", "AI_ACTIVE", "CLOSED", justBeforeMidnight);
+
+        var atMidnight = firstResponse.readDaily(date, end);
+        assertThat(atMidnight.counts()).isEqualTo(new ConversationMetricsCounts(4, 0, 0, 1, 0));
+        assertThat(atMidnight.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(1, 2, 1, BigInteger.ZERO));
+        assertThat(atMidnight.firstResponse().averageMicros()).contains(new AverageMicros(BigInteger.ZERO, 1));
+
+        var justAfterMidnight = firstResponse.readDaily(date, end.plusNanos(100));
+        assertThat(justAfterMidnight.metricDate()).isEqualTo(date);
+        assertThat(justAfterMidnight.asOf()).isEqualTo(end.plus(1, ChronoUnit.MICROS));
+        assertThat(justAfterMidnight.counts()).isEqualTo(new ConversationMetricsCounts(4, 1, 0, 1, 0));
+        assertThat(justAfterMidnight.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(2, 1, 1, BigInteger.ONE));
+        assertThat(justAfterMidnight.firstResponse().averageMicros()).contains(new AverageMicros(BigInteger.ONE, 2));
+
+        var nextDay = firstResponse.readDaily(date.plusDays(1), end.plusNanos(100));
+        assertThat(nextDay.counts().receivedCount()).isEqualTo(1);
+        assertThat(nextDay.firstResponse().averageMicros()).contains(new AverageMicros(BigInteger.ZERO, 1));
+
+        var previousDay = firstResponse.readDaily(date.minusDays(1), end);
+        assertThat(previousDay.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(0, 1, 0, BigInteger.ZERO));
+        assertThat(previousDay.firstResponse().averageMicros()).isEmpty();
+
+        var beforeReceipts = firstResponse.readDaily(date, start);
+        assertThat(beforeReceipts.counts().receivedCount()).isZero();
+        assertThat(beforeReceipts.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO));
+        assertThat(beforeReceipts.firstResponse().averageMicros()).isEmpty();
+
+        assertThat(jdbc.queryForObject("select count(*) from support.support_cs_daily_metrics", Long.class)).isZero();
+        verifyNoInteractions(ledger);
+    }
+
+    @Test
+    void dailyCountsAndFirstResponseUseOneSnapshotWhenANewReceiptCommitsBetweenReads() {
+        conversations(1);
+        message(1, 1, "CUSTOMER", FROM);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+            try (var writer = Executors.newSingleThreadExecutor()) {
+                writer.submit(() -> {
+                    conversations(2);
+                    message(2, 1, "CUSTOMER", FROM);
+                    message(2, 2, "AGENT", FROM.plusSeconds(1));
+                }).get(10, TimeUnit.SECONDS);
+            }
+            return invocation.callRealMethod();
+        }).doCallRealMethod().when(metricsReadAdapter).findAgentResponseSamples(SEOUL_MIDNIGHT, NEXT_SEOUL_MIDNIGHT, AS_OF, 0L, 500);
+
+        var first = firstResponse.readDaily(METRIC_DATE, AS_OF);
+        assertThat(first.counts().receivedCount()).isEqualTo(1);
+        assertThat(first.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(0, 1, 0, BigInteger.ZERO));
+        assertThat(first.firstResponse().averageMicros()).isEmpty();
+
+        var next = firstResponse.readDaily(METRIC_DATE, AS_OF);
+        assertThat(next.counts().receivedCount()).isEqualTo(2);
+        assertThat(next.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(1, 1, 0, BigInteger.valueOf(1_000_000L)));
+        assertThat(jdbc.queryForObject("select count(*) from support.support_cs_daily_metrics", Long.class)).isZero();
+        verifyNoInteractions(ledger);
     }
 
     @Test

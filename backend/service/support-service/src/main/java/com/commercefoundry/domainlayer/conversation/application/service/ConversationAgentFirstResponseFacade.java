@@ -5,9 +5,11 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor.AgentResponseSample;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -34,9 +36,27 @@ public class ConversationAgentFirstResponseFacade {
             throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
         }
 
-        Instant storedFrom = ConversationMetricsTime.ceilToMicros(from);
-        Instant storedTo = ConversationMetricsTime.ceilToMicros(to);
-        Instant storedAsOf = ConversationMetricsTime.ceilToMicros(asOf);
+        return observe(ConversationMetricsTime.ceilToMicros(from), ConversationMetricsTime.ceilToMicros(to),
+            ConversationMetricsTime.ceilToMicros(asOf));
+    }
+
+    /** 서울 기준일의 기존 상담 건수와 첫 상담원 응답을 하나의 읽기 스냅숏에서 집계한다. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public DailyObservation readDaily(LocalDate metricDate, Instant asOf) {
+        if (metricDate == null || metricDate.getYear() < 1 || metricDate.getYear() > 9999) {
+            throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_DATE_WINDOW);
+        }
+        if (asOf == null || ConversationMetricsTime.outsideTimestampRange(asOf)) {
+            throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
+        }
+        Instant from = metricDate.atStartOfDay(ConversationMetricsTime.DAILY_ZONE).toInstant();
+        Instant to = metricDate.plusDays(1).atStartOfDay(ConversationMetricsTime.DAILY_ZONE).toInstant();
+        Instant cutoff = ConversationMetricsTime.ceilToMicros(asOf);
+        var counts = metricsProcessor.countInSnapshot(from, to, cutoff);
+        return new DailyObservation(metricDate, cutoff, counts, observe(from, to, cutoff));
+    }
+
+    private ConversationAgentFirstResponse observe(Instant storedFrom, Instant storedTo, Instant storedAsOf) {
         if (!storedFrom.isBefore(storedTo) || !storedFrom.isBefore(storedAsOf)) {
             return new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO);
         }
@@ -66,5 +86,9 @@ public class ConversationAgentFirstResponseFacade {
         } while (batch.size() == BATCH_SIZE);
 
         return new ConversationAgentFirstResponse(measuredCount, unansweredCount, inconsistentTimestampCount, totalResponseMicros);
+    }
+
+    public record DailyObservation(LocalDate metricDate, Instant asOf, ConversationMetricsCounts counts,
+                                   ConversationAgentFirstResponse firstResponse) {
     }
 }

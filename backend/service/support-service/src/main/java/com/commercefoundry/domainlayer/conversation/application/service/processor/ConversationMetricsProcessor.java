@@ -56,8 +56,9 @@ public class ConversationMetricsProcessor {
     public record RecontactCandidate(long terminalId, Long guestSessionId, Instant terminalAt, boolean recontacted) {
     }
 
-    // 일별 집계는 원천 조회와 스냅숏 저장을 같은 트랜잭션에서 수행한다.
-    ConversationMetricsCounts countInSnapshot(Instant from, Instant to, Instant asOf) {
+    /** 호출자의 읽기 관측 또는 일별 저장과 동일한 DB 스냅숏에서 상담 건수를 센다. */
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public ConversationMetricsCounts countInSnapshot(Instant from, Instant to, Instant asOf) {
         var receipts = metricsPort.countReceipts(from, to, asOf);
         var terminals = metricsPort.countTerminals(from, to, asOf);
         return new ConversationMetricsCounts(receipts.receivedCount(), receipts.handoffRequestedCount(),
