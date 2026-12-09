@@ -258,11 +258,49 @@ Eureka 등록 판정에는 UP만 남기기 전의 합성 인스턴스 목록을 
 기대 그룹이 없고 다른 그룹에 기대 이름의 인스턴스가 있으면 이름 불일치로 판정한다.
 그룹과 인스턴스 이름이 모두 기대와 달라 어느 서비스인지 확인할 근거가 없으면 등록 누락으로 판정한다.
 
+배포 준비 회귀는 같은 `GET /api/v1/admin/notifications/unread-count`에 합성 어드민 JWT를 사용한다.
+실제 Eureka 클라이언트 접속을 끄고 합성 스냅샷을 Spring Cloud Eureka 어댑터에 공급한다. Gateway와 하류는 루프백에서 뜬다.
+각 사례는 Eureka 등록을 먼저 판정하고, 등록 실패 시 준비 점검을 중단한다. 테스트는 비교 증거로 같은 GET의 HTTP 결과를 별도로 확인한다.
+위 명령을 실행한 뒤 JUnit XML에서 네 사례의 결과를 확인할 수 있다.
+
+```bash
+python3 - <<'PYTHON'
+from xml.etree import ElementTree
+
+suite = ElementTree.parse(
+    "cloud/api-gateway/build/test-results/test/"
+    "TEST-com.commercefoundry.apigateway.route.GatewayRouteRegistrationSmokeTest.xml"
+).getroot()
+cases = [case.attrib["name"] for case in suite.findall("testcase")
+         if case.attrib["name"].startswith("operations-service ")]
+if len(cases) != 4 or any(suite.attrib[key] != "0" for key in ("failures", "errors", "skipped")):
+    raise SystemExit("Gateway 배포 준비 회귀 4건의 통과를 확인하지 못했습니다.")
+print("\n".join(cases))
+PYTHON
+```
+
+```text
+operations-service "REGISTRATION_MISSING" ["MISSING"] -> HTTP 503 GATEWAY_002
+operations-service "REGISTRATION_NOT_UP" ["DOWN"] -> HTTP 503 GATEWAY_002
+operations-service "REGISTRATION_NAME_MISMATCH" ["WRONG_GROUP"] -> HTTP 503 GATEWAY_002
+operations-service "ROUTING_FAILED" ["WRONG_VIP"] -> HTTP 503 GATEWAY_002
+```
+
+`WRONG_GROUP`은 인스턴스 이름은 맞지만 Eureka 그룹과 VIP가 다른 이름인 경우다.
+`WRONG_VIP`는 그룹과 인스턴스 이름이 일치하고 상태가 UP이다. VIP만 달라 Gateway의 `lb://operations-service`가
+하류 인스턴스를 선택하지 못한다. 네 사례 모두 HTTP 503 `GATEWAY_002`이므로, 배포 실패 원인은 Eureka 판정과 HTTP 결과를 함께 보고 결정한다.
+
+[Gateway Jenkins 진입점](../../Jenkinsfile-api-gateway)이 공용 배포 스크립트의
+[`verifyDevRegistry`](../../Jenkinsfile.backend-common.groovy)를 호출한다. 이 개발 배포 단계는 컨테이너 안정화 뒤 등록을 확인한다.
+등록 확인 뒤의 대표 GET 확인 절차는 [배포 가이드 §5](deploy-guide.md#5-헬스-체크--기동-순서)를 따른다.
+합성 계약의 CI 진입점은 [backend-ci](../../.github/workflows/backend-ci.yml)의 Gateway 모듈 테스트다.
+
 개발 배포 후에는 승인된 환경에서 일곱 서비스의 실제 등록 이름과 UP 인스턴스를 확인하고 Gateway를 경유한 대표 GET 결과를 기록한다.
-특히 `operations-service`가 UP일 때 `ADMIN_SETTINGS_READ`가 있는 개발 어드민(ADMIN 또는 OWNER)으로
-`GET /api/v1/admin/store/profile`과 `GET /api/v1/admin/notifications/unread-count`가 HTTP 200을 반환하는지 확인하고,
-상품·주문 대표 조회와 비교한다. 쇼핑몰 공개 정보가 미등록이면 프로필 조회는 기존 계약에 따라 404를 반환한다.
-실패 기록에는 서비스 이름과 판정 사유만 남긴다.
+`operations-service`가 UP일 때 `ADMIN_SETTINGS_READ`가 있는 개발 어드민(ADMIN 또는 OWNER)으로
+`GET /api/v1/admin/store/profile`과 `GET /api/v1/admin/notifications/unread-count`의 HTTP 200을 확인하고,
+상품·주문 대표 조회와 비교한다. 쇼핑몰 정보가 미등록이면 프로필의 404 `STORE_PROFILE_001`은 하류까지 전달된 증거로 기록한다.
+HTTP 401·403이면 인증·인가를 확인한 뒤 다시 조회해야 라우팅을 판정할 수 있다.
+대표 조회의 자동 배포 게이트와 실제 개발 환경 확인은 별도 작업이다. 기록에는 기대 서비스 이름, 고정 판정 사유, HTTP 상태와 오류 코드만 사용한다.
 
 ## 6. 문제 해결
 
@@ -285,7 +323,7 @@ Eureka 등록 판정에는 UP만 남기기 전의 합성 인스턴스 목록을 
 | 서비스가 `Failed to bind properties under 'snowflake.datacenter-id'` 로 안 뜬다 | local 이 아닌 프로파일로 떴고 `SNOWFLAKE_DATACENTER_ID` · `SNOWFLAKE_WORKER_ID` 가 없다. dev · prod 는 인스턴스마다 환경변수로 넣는다 (local 은 yml 고정값) |
 | Eureka 가 `Eureka 레지스트리 비밀번호가 기동 조건에 맞지 않습니다` 로 뜨지 않는다 | `.env` 의 `EUREKA_PASSWORD` 가 비었거나 32자 미만이거나 영문 · 숫자 · `. _ ~ -` 밖의 문자가 있다. `openssl rand -hex 32` 결과를 넣는다 (§2, `security-guide.md` §12) |
 | 게이트웨이 · 서비스가 `Registration error at startup` 으로 뜨지 않는다 | Eureka 가 꺼져 있거나 `EUREKA_PASSWORD` 가 Eureka 와 다르다(401). Eureka 를 먼저 띄우고, 모든 모듈이 같은 `backend/.env` 를 읽는지 본다 (`security-guide.md` §12-3) |
-| 게이트웨이 경유 `/health/{service-id}` 가 `503` + `GATEWAY_002` | 서비스가 꺼져 있거나 아직 Eureka 에 등록되지 않았다(기동 후 30초쯤 걸린다) |
+| 게이트웨이 경유 `/health/{service-id}` 가 `503` + `GATEWAY_002` | Eureka 의 이름과 UP 등록을 먼저 확인한다. UP 이면 Gateway 가 VIP로 인스턴스를 조회하고 연결할 수 있는지 확인한다 (§5-1) |
 | 게이트웨이 경유 `/health/{service-id}` 가 `503` + `{"status":"DOWN"}` | 서비스는 떠 있지만 DB 같은 구성 요소가 내려갔다. 헬스는 상세를 숨기므로 서비스 로그를 본다 |
 | 게이트웨이 경유 `/health/{service-id}` · `/swagger-ui.html` 이 `404` | local · dev 프로파일이 아니라 dev 라우트가 꺼져 있다 (`gateway.dev-routes.enabled`) |
 | Gradle 데몬·테스트 JVM 이 `EXCEPTION_ACCESS_VIOLATION`(jvm.dll)으로 죽는다 | JDK 21.0.4(Windows)에서 여러 번 관찰됐다(C1 · C2 컴파일러 스레드). 같은 명령을 `--no-daemon` 으로 한 번 다시 돌리고, 재발하면 JDK 21 최신 패치로 올린다. `./gradlew --stop` 은 같은 PC 의 다른 세션 빌드까지 끊으므로 쓰지 않는다(§4-1). 같은 코드가 재실행에서 통과해 코드 원인으로 보지 않는다 |

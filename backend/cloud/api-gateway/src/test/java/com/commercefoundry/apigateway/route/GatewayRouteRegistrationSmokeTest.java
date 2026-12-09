@@ -2,6 +2,8 @@ package com.commercefoundry.apigateway.route;
 
 import static com.commercefoundry.apigateway.route.EurekaRegistrationSmoke.failure;
 import static com.commercefoundry.apigateway.route.EurekaRegistrationSmoke.requireRegistration;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -32,7 +34,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.env.YamlPropertySourceLoader;
@@ -54,20 +59,29 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
 
 /** 실제 서비스 라우트·기본 YAML과 합성 Eureka 등록의 계약을 확인한다 (#1243). */
 @GatewayIntegrationTest
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
     "server.address=127.0.0.1",
+    "spring.cloud.loadbalancer.cache.enabled=false",
+    "gateway.client-ip.enabled=false",
+    "gateway.client-ip.trusted-proxies=",
+    "gateway.client-ip.hash-key=",
     "spring.autoconfigure.exclude=org.springframework.cloud.client.discovery.simple.reactive.SimpleReactiveDiscoveryClientAutoConfiguration"
 })
 @Import(GatewayRouteRegistrationSmokeTest.SmokeConfig.class)
+// 각 사례가 동일한 operations-service의 Eureka 스냅샷을 바꾼다.
+@Execution(ExecutionMode.SAME_THREAD)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class GatewayRouteRegistrationSmokeTest {
 
     private static final String LOOPBACK = "127.0.0.1";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+
+    private static final ReadRequest UNREAD_COUNT = new ReadRequest("/api/v1/admin/notifications/unread-count", MemberRole.ADMIN);
 
     // ServiceRoute 에서 기대값을 만들지 않는다. 샘플은 각 서비스가 제공하는 읽기 경로다.
     private static final Map<Service, List<ReadRequest>> REQUESTS = Map.of(
@@ -79,7 +93,7 @@ class GatewayRouteRegistrationSmokeTest {
         Service.OPERATIONS, List.of(
             new ReadRequest("/api/v1/store/profile", null),
             new ReadRequest("/api/v1/admin/store/profile", MemberRole.ADMIN),
-            new ReadRequest("/api/v1/admin/notifications/unread-count", MemberRole.ADMIN)),
+            UNREAD_COUNT),
         Service.SUPPORT, List.of(new ReadRequest("/api/v1/admin/support/conversations", MemberRole.ADMIN)));
 
     @LocalServerPort
@@ -95,14 +109,88 @@ class GatewayRouteRegistrationSmokeTest {
     @EnumSource(Service.class)
     @DisplayName("실제 서비스 이름과 합성 Eureka 등록을 확인하고 대표 GET을 서비스별 합성 하류로 전달한다")
     void routesToTheRegisteredService(Service service) {
+        requireReadiness(service, REQUESTS.get(service));
+    }
+
+    @ParameterizedTest(name = "operations-service {1} [{0}] -> HTTP 503 GATEWAY_002")
+    @CsvSource({
+        "MISSING, REGISTRATION_MISSING",
+        "DOWN, REGISTRATION_NOT_UP",
+        "WRONG_GROUP, REGISTRATION_NAME_MISMATCH",
+        "WRONG_VIP, ROUTING_FAILED"
+    })
+    void distinguishesRegistrationFailureFromRoutingFailure(OperationsFixture fixture, Failure expectedFailure) {
+        Applications healthy = registry.applications;
+        registry.applications = operationsSnapshot(healthy, fixture);
+        try {
+            assertThatThrownBy(() -> requireReadiness(Service.OPERATIONS, List.of(UNREAD_COUNT)))
+                .isExactlyInstanceOf(AssertionError.class)
+                .hasMessage("operations-service " + expectedFailure.name())
+                .hasNoCause();
+
+            // 배포 판정은 등록 실패에서 멈춘다. 여기서는 독립적인 HTTP 관측을 남긴다.
+            requireRoute(Service.OPERATIONS, UNREAD_COUNT.path());
+            var response = readRequest(gateway(), UNREAD_COUNT)
+                .exchangeToMono(result -> result.toEntity(JsonNode.class))
+                .block(TIMEOUT);
+
+            assertThat(response).isNotNull();
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            JsonNode body = response.getBody();
+            assertThat(body).isNotNull();
+            assertThat(body.path("dataHeader").path("resultCode").asString()).isEqualTo("GATEWAY_002");
+        } finally {
+            registry.applications = healthy;
+        }
+    }
+
+    private void requireReadiness(Service service, List<ReadRequest> requests) {
         requireApplicationName(service);
         requireRegistration(registry.applications, service);
 
-        WebClient gateway = WebClient.create("http://" + LOOPBACK + ":" + port);
-        for (ReadRequest request : REQUESTS.get(service)) {
+        WebClient gateway = gateway();
+        for (ReadRequest request : requests) {
             requireRoute(service, request.path());
             requireUpstreamResponse(gateway, service, request);
         }
+    }
+
+    private WebClient gateway() {
+        return WebClient.create("http://" + LOOPBACK + ":" + port);
+    }
+
+    private static Applications operationsSnapshot(Applications healthy, OperationsFixture fixture) {
+        Applications snapshot = new Applications();
+        for (Application application : healthy.getRegisteredApplications()) {
+            if (!Service.OPERATIONS.matchesName(application.getName())) {
+                snapshot.addApplication(new Application(application.getName(), application.getInstancesAsIsFromEureka()));
+            }
+        }
+        if (fixture != OperationsFixture.MISSING) {
+            var original = healthy.getRegisteredApplications(Service.OPERATIONS.id()).getInstances().getFirst();
+            String group = fixture == OperationsFixture.WRONG_GROUP ? "synthetic-other-service" : Service.OPERATIONS.id();
+            String vip = switch (fixture) {
+                case WRONG_GROUP, WRONG_VIP -> "synthetic-other-service";
+                default -> Service.OPERATIONS.id();
+            };
+            InstanceStatus status = fixture == OperationsFixture.DOWN ? InstanceStatus.DOWN : InstanceStatus.UP;
+            InstanceInfo instance = loopbackInstance(Service.OPERATIONS, original.getPort(), vip, status);
+            snapshot.addApplication(new Application(group.toUpperCase(Locale.ROOT), List.of(instance)));
+        }
+        snapshot.shuffleInstances(true);
+        return snapshot;
+    }
+
+    private static InstanceInfo loopbackInstance(Service service, int port, String vip, InstanceStatus status) {
+        return InstanceInfo.Builder.newBuilder()
+            .setInstanceId("smoke-" + service.id())
+            .setAppName(service.id())
+            .setVIPAddressDeser(vip)
+            .setHostName(LOOPBACK)
+            .setIPAddr(LOOPBACK)
+            .setPort(port)
+            .setStatus(status)
+            .build();
     }
 
     private static void requireApplicationName(Service service) {
@@ -145,13 +233,7 @@ class GatewayRouteRegistrationSmokeTest {
     private static void requireUpstreamResponse(WebClient gateway, Service service, ReadRequest request) {
         boolean matches;
         try {
-            matches = Boolean.TRUE.equals(gateway.get().uri(request.path())
-                .headers(headers -> {
-                    if (request.role() != null) {
-                        String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, request.role()).tokenValue();
-                        headers.setBearerAuth(token);
-                    }
-                })
+            matches = Boolean.TRUE.equals(readRequest(gateway, request)
                 .exchangeToMono(response -> response.bodyToMono(String.class)
                     .map(body -> response.statusCode().isSameCodeAs(HttpStatus.OK) && service.id().equals(body)))
                 .block(TIMEOUT));
@@ -161,6 +243,19 @@ class GatewayRouteRegistrationSmokeTest {
         if (!matches) {
             throw failure(service, Failure.ROUTING_FAILED);
         }
+    }
+
+    private static WebClient.RequestHeadersSpec<?> readRequest(WebClient gateway, ReadRequest request) {
+        return gateway.get().uri(request.path()).headers(headers -> {
+            if (request.role() != null) {
+                String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, request.role()).tokenValue();
+                headers.setBearerAuth(token);
+            }
+        });
+    }
+
+    private enum OperationsFixture {
+        MISSING, DOWN, WRONG_GROUP, WRONG_VIP
     }
 
     private record ReadRequest(String path, MemberRole role) {
@@ -178,7 +273,7 @@ class GatewayRouteRegistrationSmokeTest {
         EurekaReactiveDiscoveryClient syntheticDiscoveryClient(SyntheticRegistry registry) {
             // Netflix 클라이언트의 원격 전송 없이 실제 Spring Cloud 어댑터와 Eureka VIP 인덱스를 사용한다.
             EurekaClient client = mock(EurekaClient.class);
-            when(client.getApplications()).thenReturn(registry.applications);
+            when(client.getApplications()).thenAnswer(invocation -> registry.applications);
             when(client.getInstancesByVipAddress(anyString(), eq(false))).thenAnswer(
                 invocation -> registry.applications.getInstancesByVirtualHostName(invocation.getArgument(0)));
             return new EurekaReactiveDiscoveryClient(client, new EurekaClientConfigBean());
@@ -194,7 +289,7 @@ class GatewayRouteRegistrationSmokeTest {
     /** Spring 테스트 컨텍스트가 서비스별 루프백 서버의 수명을 관리한다. */
     private static final class SyntheticRegistry implements AutoCloseable {
 
-        private final Applications applications = new Applications();
+        private volatile Applications applications = new Applications();
         private final List<HttpServer> upstreams = new ArrayList<>();
 
         SyntheticRegistry() {
@@ -205,15 +300,7 @@ class GatewayRouteRegistrationSmokeTest {
                     upstream.createContext("/", exchange -> respond(service, exchange));
                     upstream.start();
 
-                    InstanceInfo instance = InstanceInfo.Builder.newBuilder()
-                        .setInstanceId("smoke-" + service.id())
-                        .setAppName(service.id())
-                        .setVIPAddressDeser(service.id())
-                        .setHostName(LOOPBACK)
-                        .setIPAddr(LOOPBACK)
-                        .setPort(upstream.getAddress().getPort())
-                        .setStatus(InstanceStatus.UP)
-                        .build();
+                    InstanceInfo instance = loopbackInstance(service, upstream.getAddress().getPort(), service.id(), InstanceStatus.UP);
                     applications.addApplication(new Application(service.id().toUpperCase(Locale.ROOT), List.of(instance)));
                 } catch (IOException | RuntimeException exception) {
                     close();
