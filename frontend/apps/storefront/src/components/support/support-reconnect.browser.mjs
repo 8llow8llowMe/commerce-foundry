@@ -17,12 +17,15 @@ import { ko } from '../../lib/i18n/dictionaries/ko.ts';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
-const { WebSocketServer } = require('ws');
+const { WebSocket, WebSocketServer } = require('ws');
 const host = 'localhost';
 const nextPort = Number(process.env.CF_SUPPORT_BROWSER_PORT ?? 3423);
 assert.ok(Number.isInteger(nextPort) && nextPort > 0 && nextPort <= 65535);
 const api = '/api/v1/support/conversations';
 const stream = '/ws/v1/support';
+const loginPath = '/api/v1/auth/login';
+const logoutPath = '/api/v1/auth/logout';
+const password = 'fixture-only-password';
 const timeout = 12_000;
 const profile = {
   storeName: 'Synthetic store',
@@ -62,6 +65,12 @@ function reply(res, dataBody, status = 200) {
   res.end(JSON.stringify({ dataHeader: { success: status < 400 }, dataBody }));
 }
 
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 async function listen(server) {
   server.listen(0, host);
   await once(server, 'listening');
@@ -75,9 +84,20 @@ function readResponse(page, member, cursor) {
   });
 }
 
-async function verifyReconnect(locale, { support: labels, customerCare }) {
-  const a = { id: '401', token: 'synthetic-member-a', history: [] };
-  const b = { id: '402', token: 'synthetic-member-b', history: [] };
+async function verifyReconnect(locale, { support: labels, customerCare, header, auth }) {
+  const a = {
+    id: '401',
+    token: 'synthetic-member-a',
+    refreshToken: 'synthetic-refresh-a',
+    history: [],
+  };
+  const b = {
+    id: '402',
+    email: 'second-member@example.test',
+    token: 'synthetic-member-b',
+    refreshToken: 'synthetic-refresh-b',
+    history: [],
+  };
   const followup = { id: '403', history: [] };
   const events = new EventEmitter();
   const tickets = new Map();
@@ -87,7 +107,10 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
     [followup.id, 'AI_ACTIVE'],
   ]);
   const reads = [];
-  const pending = new Set();
+  const logout = Promise.withResolvers();
+  const pending = new Set([logout]);
+  const authCalls = [];
+  let signedInMember = a;
   const websocket = new WebSocketServer({ noServer: true });
   let heldRead;
   let origin;
@@ -101,9 +124,10 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
   function holdRead(member, cursor, status = 200) {
     const latch = Promise.withResolvers();
     const started = waitFor('held-read');
-    heldRead = { member, cursor, latch, status };
+    const settled = Promise.withResolvers();
+    heldRead = { member, cursor, latch, status, settled };
     pending.add(latch);
-    return { started, release: () => latch.resolve() };
+    return { started, release: () => latch.resolve(), settled: settled.promise };
   }
 
   const summary = (member) => ({
@@ -117,9 +141,34 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
   const gateway = createServer(async (req, res) => {
     const url = relative(req);
     if (url.pathname === '/api/v1/store/profile') return reply(res, profile);
+    if (req.method === 'POST' && url.pathname === logoutPath) {
+      const body = await readJson(req);
+      if (
+        req.headers.authorization !== 'Bearer ' + a.token ||
+        body.refreshToken !== a.refreshToken
+      ) {
+        return reply(res, null, 401);
+      }
+      authCalls.push(['logout', a.id]);
+      events.emit('logout-started');
+      await logout.promise;
+      signedInMember = null;
+      return reply(res, null);
+    }
+    if (req.method === 'POST' && url.pathname === loginPath) {
+      const body = await readJson(req);
+      if (signedInMember || body.email !== b.email || body.password !== password) {
+        return reply(res, null, 401);
+      }
+      authCalls.push(['login', b.id]);
+      signedInMember = b;
+      return reply(res, { accessToken: b.token, refreshToken: b.refreshToken });
+    }
     if (!url.pathname.startsWith(api)) return reply(res, null, 404);
-    const owner = [a, b].find((item) => req.headers.authorization === 'Bearer ' + item.token);
-    if (!owner) return reply(res, null, 401);
+    const owner = signedInMember;
+    if (!owner || req.headers.authorization !== 'Bearer ' + owner.token) {
+      return reply(res, null, 401);
+    }
     if (req.method === 'POST' && url.pathname === api) {
       const active = owner === b && statuses.get(b.id) === 'CLOSED' ? followup : owner;
       return reply(res, summary(active));
@@ -145,12 +194,14 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
       const nextCursor = messages.at(-1)?.seq ?? cursor;
       const body = { messages, hasNext: nextCursor < lastSeq, nextCursor, lastSeq };
       if (heldRead?.member === member && heldRead.cursor === cursor) {
-        const { latch, status } = heldRead;
+        const { latch, status, settled } = heldRead;
         heldRead = undefined;
         events.emit('held-read');
         await latch.promise;
         pending.delete(latch);
-        if (status !== 200) return reply(res, null, status);
+        reply(res, status === 200 ? body : null, status);
+        settled.resolve();
+        return;
       }
       return reply(res, body);
     }
@@ -250,18 +301,26 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
     await context.route('**/*', (route) =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
     );
-    const signIn = (member) =>
-      context.addCookies([
-        { name: 'cf_at', value: member.token, url: origin, httpOnly: true, sameSite: 'Lax' },
-      ]);
+    await context.addCookies(
+      [
+        ['cf_at', a.token],
+        ['cf_rt', a.refreshToken],
+      ].map(([name, value]) => ({ name, value, url: origin, httpOnly: true, sameSite: 'Lax' })),
+    );
+    const prefix = locale === 'ko' ? '' : '/en';
+    const careUrl = origin + prefix + '/customer-care';
+    const authPage = await context.newPage();
+    authPage.setDefaultTimeout(timeout);
+    assert.equal((await authPage.goto(careUrl)).status(), 200);
+    await authPage.getByRole('button', { name: header.openMenu, exact: true }).click();
+
     addMessage(a, 'First synthetic inquiry', 'CUSTOMER');
     addMessage(b, 'Second member inquiry', 'CUSTOMER');
-    await signIn(a);
     const page = await context.newPage();
     page.setDefaultTimeout(timeout);
     await page.clock.install();
     await page.bringToFront();
-    assert.equal((await page.goto(origin + '/' + locale + '/customer-care')).status(), 200);
+    assert.equal((await page.goto(careUrl)).status(), 200);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
     const entry = page.getByRole('button', { name: customerCare.openSupport, exact: true });
     const open = page.getByRole('button', { name: labels.title, exact: true });
@@ -460,6 +519,15 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
     notify(resumedSocket, lateMessage);
     await late.started;
     await assertHistory(recoveredHistory);
+    const orderLink = (scope) =>
+      scope.getByRole('link', {
+        name: labels.viewOrders + ' (' + labels.viewOrdersNewTab + ')',
+        exact: true,
+        includeHidden: true,
+      });
+    const draft = 'Synthetic draft for the first member';
+    await input.fill(draft);
+    await orderLink(dialog).waitFor();
     const oldReadCancelled = page.waitForEvent(
       'requestfailed',
       (req) => req.url() === origin + api + '/' + a.id + '/messages?cursor=4',
@@ -467,22 +535,89 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
     const oldSocketClosed = once(resumedSocket, 'close', {
       signal: AbortSignal.timeout(timeout),
     });
-    const signalSession = (state) =>
-      page.evaluate((payload) => {
-        const channel = new BroadcastChannel('cf-storefront-session');
-        channel.postMessage(payload);
-        channel.close();
-      }, state);
+    let documentRequests = 0;
+    const supportRequests = [];
+    page.on('request', (req) => {
+      if (req.isNavigationRequest() && req.frame() === page.mainFrame()) documentRequests += 1;
+      const { pathname } = new URL(req.url());
+      if (pathname === api || pathname.startsWith(api + '/')) {
+        supportRequests.push({ method: req.method(), pathname });
+      }
+    });
+    // 탭 비활성화에 의한 연결 종료를 로그아웃 정리로 잘못 세지 않는다.
+    await page.evaluate(() => {
+      const recordSuspension = () => performance.mark('support-observer-suspended');
+      window.addEventListener('blur', recordSuspension);
+      window.addEventListener('pagehide', recordSuspension);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden || !document.hasFocus()) recordSuspension();
+      });
+    });
+    const logoutStarted = waitFor('logout-started');
+    const logoutResponse = authPage.waitForResponse(
+      (res) => res.url() === origin + logoutPath && res.request().method() === 'POST',
+    );
+    assert.equal(resumedSocket.readyState, WebSocket.OPEN);
+    await authPage.getByRole('button', { name: header.logout, exact: true }).click();
+    await logoutStarted;
 
-    await signalSession('changing');
-    await page
-      .getByRole('dialog', { name: labels.title, exact: true, includeHidden: true })
-      .waitFor({ state: 'detached' });
+    const dialogInDom = page.getByRole('dialog', {
+      name: labels.title,
+      exact: true,
+      includeHidden: true,
+    });
+    await dialogInDom.waitFor({ state: 'detached' });
     await oldSocketClosed;
     assert.match((await oldReadCancelled).failure().errorText, /ABORTED/);
+    assert.equal(
+      await page.evaluate(() => performance.getEntriesByName('support-observer-suspended').length),
+      0,
+    );
+    assert.equal(await orderLink(page).count(), 0);
     const oldReads = reads.filter(([id]) => id === a.id).length;
-    await signIn(b);
-    await signalSession('changed');
+
+    logout.resolve();
+    const loggedOut = await logoutResponse;
+    assert.equal(loggedOut.status(), 200);
+    assert.equal((await loggedOut.json()).dataBody, null);
+    assert.deepEqual(
+      (await context.cookies(origin)).filter(({ name }) => name === 'cf_at' || name === 'cf_rt'),
+      [],
+    );
+    const guestLink = (scope) =>
+      scope.getByRole('link', { name: customerCare.signInForSupport, exact: true });
+    await guestLink(page).waitFor();
+    assert.equal(
+      await guestLink(page).getAttribute('href'),
+      prefix + '/login?next=%2Fcustomer-care',
+    );
+    assert.equal(await open.count(), 0);
+    assert.equal(await dialogInDom.count(), 0);
+    await authPage.waitForURL(origin + (prefix || '/'));
+    assert.equal((await authPage.goto(careUrl)).status(), 200);
+    await guestLink(authPage).click();
+    await authPage.getByRole('textbox', { name: auth.login.email, exact: true }).fill(b.email);
+    await authPage.getByLabel(auth.login.password, { exact: true }).fill(password);
+    const [loggedIn] = await Promise.all([
+      authPage.waitForResponse(
+        (res) => res.url() === origin + loginPath && res.request().method() === 'POST',
+      ),
+      authPage.getByRole('button', { name: auth.login.submit, exact: true }).click(),
+    ]);
+    assert.equal(loggedIn.status(), 200);
+    assert.equal((await loggedIn.json()).dataBody, null);
+    await authPage.waitForURL(careUrl);
+    await guestLink(page).waitFor({ state: 'detached' });
+    await open.waitFor();
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await orderLink(page).count(), 0);
+    assert.equal(documentRequests, 0);
+    assert.deepEqual(authCalls, [
+      ['logout', a.id],
+      ['login', b.id],
+    ]);
+    assert.deepEqual(supportRequests, []);
+
     const nextMember = waitFor('subscribe');
     const nextMemberRead = readResponse(page, b, 1);
     await open.click();
@@ -497,8 +632,27 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
         [b.id, 1],
       ],
     );
+    assert.deepEqual(
+      reads.find(([id]) => id === b.id),
+      [b.id, 0],
+    );
     await assertHistory(b.history);
+    assert.equal(await input.inputValue(), '');
+    await orderLink(dialog).waitFor();
+    assert.equal(await orderLink(dialog).getAttribute('href'), prefix + '/mypage/orders');
+
     late.release();
+    await late.settled;
+    const staleFrame = { type: 'message.created', message: lateMessage };
+    await assert.rejects(
+      new Promise((accept, reject) => {
+        resumedSocket.send(JSON.stringify(staleFrame), (error) => {
+          if (error) reject(error);
+          else accept();
+        });
+      }),
+      /WebSocket is not open/,
+    );
     assert.equal(await agentNotice.count(), 0);
 
     const activeRead = readResponse(page, b, 1);
@@ -508,6 +662,15 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
     await agentNotice.waitFor();
     assert.equal(await page.getByText(lateMessage.content, { exact: true }).count(), 0);
     assert.equal(reads.filter(([id]) => id === a.id).length, oldReads);
+    const currentThreadPath = api + '/' + b.id;
+    assert.ok(
+      supportRequests.every(({ method, pathname }) =>
+        pathname === api
+          ? method === 'POST'
+          : pathname === currentThreadPath || pathname.startsWith(currentThreadPath + '/'),
+      ),
+      JSON.stringify(supportRequests),
+    );
 
     await input.fill('Unsaved synthetic draft');
     assert.ok(await focused(input));
@@ -553,7 +716,7 @@ async function verifyReconnect(locale, { support: labels, customerCare }) {
 }
 
 for (const [locale, dictionary] of Object.entries({ ko, en })) {
-  test(locale + ' 회원 상담 작성자·이관 상태·재연결', { timeout: 75_000 }, () =>
+  test(locale + ' 회원 상담 작성자·이관·재연결과 계정 전환 격리', { timeout: 75_000 }, () =>
     verifyReconnect(locale, dictionary),
   );
 }
