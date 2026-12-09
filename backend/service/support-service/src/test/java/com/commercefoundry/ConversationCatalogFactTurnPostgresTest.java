@@ -37,6 +37,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.P
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.ApprovedProduct;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.Proposal;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogFactTurnFacade.Readiness;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationCatalogFactTurnProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
@@ -293,7 +294,7 @@ class ConversationCatalogFactTurnPostgresTest {
         var customerHistory = web.messages(id, member, null, 0L, 10);
         var staffHistory = admin.messages(id, 0L, 10);
 
-        assertThat(facts.validateProposal(member, null, proposal)).isTrue();
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.READY);
         var replay = append(id, member, null, key, QUESTION);
         assertThat(replay.inserted()).isFalse();
         assertThat(replay.message()).isEqualTo(write.message());
@@ -334,14 +335,15 @@ class ConversationCatalogFactTurnPostgresTest {
         long otherMember = NEXT_MEMBER.getAndIncrement();
         assertThat(open(otherMember, null)).isNotEqualTo(id);
 
-        assertThat(facts.validateProposal(otherMember, null, proposal)).isFalse();
+        assertThat(facts.assessReadiness(otherMember, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
         assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(tx -> facts.lockProposalTurn(otherMember, null, proposal)))
             .isInstanceOfSatisfying(ConversationException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(ConversationErrorCode.NOT_FOUND));
         verifyNoInteractions(catalog, publisher);
     }
 
-    @Test
-    void guestRevocationDuringFinalEvidenceReadDisqualifiesTheProposalEvenWhenFactsRemainStable() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void guestRevocationDuringFinalEvidenceReadTakesPrecedenceOverEvidenceState(boolean remainsPublic) {
         var guest = guestSessions.issue();
         long id = open(null, guest.token());
         var write = append(id, null, guest.token(), UUID.randomUUID().toString(), QUESTION);
@@ -352,10 +354,10 @@ class ConversationCatalogFactTurnPostgresTest {
         when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             guestSessions.revoke(guest.id());
-            return stableFacts;
+            return remainsPublic ? stableFacts : Missing.NOT_PUBLIC_OR_MISSING;
         });
 
-        assertThat(facts.validateProposal(null, guest.token(), proposal)).isFalse();
+        assertThat(facts.assessReadiness(null, guest.token(), proposal)).isEqualTo(Readiness.INELIGIBLE);
         assertThatThrownBy(() -> web.get(id, null, guest.token())).isInstanceOf(GuestSessionException.class);
         verify(catalog).read(PRODUCT_QUERY);
         assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
@@ -376,7 +378,7 @@ class ConversationCatalogFactTurnPostgresTest {
             return product("stable");
         });
 
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
         verify(catalog).read(PRODUCT_QUERY);
         assertThat(web.get(id, member, null).status()).isEqualTo("AI_ACTIVE");
         var history = web.messages(id, member, null, 0L, 10);
@@ -387,7 +389,7 @@ class ConversationCatalogFactTurnPostgresTest {
     }
 
     @Test
-    void removedSizeChartDisqualifiesTheProposalWithoutUsingProductDetailAsFallback() {
+    void removedSizeChartNeedsReviewWithoutUsingProductDetailAsFallback() {
         long id = open(member, null);
         var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
         var chartQuery = new Query(PRODUCT, Language.EN, Resource.SIZE_CHART);
@@ -397,7 +399,8 @@ class ConversationCatalogFactTurnPostgresTest {
         when(catalog.read(chartQuery)).thenReturn(chart, chart, Missing.NO_SIZE_CHART);
         var proposal = facts.prepareProposal(member, null, write, approve(write), chartCall).orElseThrow();
 
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.NEEDS_HANDOFF_REVIEW);
+        assertThat(web.get(id, member, null).status()).isEqualTo("AI_ACTIVE");
         verify(catalog, times(3)).read(chartQuery);
         verifyNoMoreInteractions(catalog);
         assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
@@ -423,15 +426,42 @@ class ConversationCatalogFactTurnPostgresTest {
     }
 
     @Test
-    void changedFactsWithTheSameSourceIdAndUnavailableFactsBothDeclineTheProposal() {
+    void distinguishesChangedOrMissingFactsFromUnverifiableFactsWithoutWriting() {
         long id = open(member, null);
         var proposal = prepare(append(id, member, null, UUID.randomUUID().toString(), QUESTION));
+        var existingConversation = admin.get(id);
+        var existingHistory = admin.messages(id, 0L, 10);
         when(catalog.read(PRODUCT_QUERY)).thenReturn(product("changed"), Missing.NOT_PUBLIC_OR_MISSING, Missing.UNAVAILABLE);
 
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.NEEDS_HANDOFF_REVIEW);
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.NEEDS_HANDOFF_REVIEW);
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
+        assertThat(admin.get(id)).isEqualTo(existingConversation);
+        assertThat(admin.messages(id, 0L, 10)).isEqualTo(existingHistory);
         verify(catalog, times(3)).read(PRODUCT_QUERY);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void committedHandoffDuringEvidenceReadTakesPrecedenceOverConfirmedDisappearance() {
+        long id = open(member, null);
+        var proposal = prepare(append(id, member, null, UUID.randomUUID().toString(), QUESTION));
+        var existingHistory = admin.messages(id, 0L, 10);
+        var existingEvents = admin.get(id).events().size();
+        when(catalog.read(PRODUCT_QUERY)).thenAnswer(ignored -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(web.requestHandoff(id, member, null).status()).isEqualTo("WAITING_AGENT");
+            clearInvocations(publisher);
+            return Missing.NOT_PUBLIC_OR_MISSING;
+        });
+
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
+        var detail = admin.get(id);
+        assertThat(detail.conversation().status().code()).isEqualTo("WAITING_AGENT");
+        assertThat(detail.events()).hasSize(existingEvents + 1);
+        assertThat(admin.messages(id, 0L, 10)).isEqualTo(existingHistory);
+        verify(catalog).read(PRODUCT_QUERY);
         verifyNoInteractions(publisher);
     }
 
@@ -445,7 +475,7 @@ class ConversationCatalogFactTurnPostgresTest {
             return product("stable");
         });
 
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
         var replay = aiMessages.appendAiForMember(id, member, write.message().id(), "Synthetic existing answer");
         assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
             .extracting(message -> message.getId()).containsExactlyInAnyOrder(write.message().id(), replay.id());
@@ -453,8 +483,9 @@ class ConversationCatalogFactTurnPostgresTest {
         verifyNoInteractions(publisher);
     }
 
-    @Test
-    void finalCheckDeclinesWhileAgentAcceptanceHoldsTheDatabaseLockAndAfterItCommits() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void finalCheckDeclinesWhileAgentAcceptanceHoldsTheDatabaseLockAndAfterItCommits(boolean remainsPublic) throws Exception {
         long id = open(member, null);
         var write = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
         var proposal = prepare(write);
@@ -464,11 +495,11 @@ class ConversationCatalogFactTurnPostgresTest {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             reading.countDown();
             assertThat(releaseSource.await(10, SECONDS)).isTrue();
-            return product("stable");
+            return remainsPublic ? product("stable") : Missing.NOT_PUBLIC_OR_MISSING;
         });
 
         try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
-            var validation = worker.submit(() -> facts.validateProposal(member, null, proposal));
+            var validation = worker.submit(() -> facts.assessReadiness(member, null, proposal));
             try {
                 assertThat(reading.await(10, SECONDS)).isTrue();
                 new TransactionTemplate(transactions).executeWithoutResult(tx -> {
@@ -476,7 +507,7 @@ class ConversationCatalogFactTurnPostgresTest {
                     assertThat(admin.assign(id, ADMIN).conversation().status().code()).isEqualTo("HUMAN_ACTIVE");
                     releaseSource.countDown();
                     // 트랜잭션을 커밋하기 전에 결과가 나와야 NOWAIT 경합을 검증한다.
-                    assertThat(validation).succeedsWithin(5, SECONDS).isEqualTo(false);
+                    assertThat(validation).succeedsWithin(5, SECONDS).isEqualTo(Readiness.INELIGIBLE);
                 });
             } finally {
                 releaseSource.countDown();
@@ -484,7 +515,7 @@ class ConversationCatalogFactTurnPostgresTest {
         }
 
         assertThat(admin.get(id).conversation().status().code()).isEqualTo("HUMAN_ACTIVE");
-        assertThat(facts.validateProposal(member, null, proposal)).isFalse();
+        assertThat(facts.assessReadiness(member, null, proposal)).isEqualTo(Readiness.INELIGIBLE);
         verify(catalog).read(PRODUCT_QUERY);
         assertThat(storedMessages.findAll()).filteredOn(message -> message.getConversationId() == id)
             .extracting(message -> message.getId()).containsExactly(write.message().id());
