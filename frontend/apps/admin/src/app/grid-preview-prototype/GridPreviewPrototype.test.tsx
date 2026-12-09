@@ -15,6 +15,8 @@ import {
 import {
   sampleBlocks,
   toDocument,
+  updateBlockSpan,
+  updateTextMark,
   type Block,
   type DocumentV1,
 } from '@/app/grid-preview-prototype/grid-preview-model';
@@ -70,6 +72,14 @@ function textField(label = '소개 문구 텍스트 1') {
     (field) => field.labels?.[0]?.textContent?.trim() === label,
   );
   if (!result) throw new Error('입력이 없습니다. ' + label);
+  return result;
+}
+
+function markCheckbox(label: string) {
+  const result = host.querySelector<HTMLInputElement>(
+    `input[type="checkbox"][aria-label="${label}"]`,
+  );
+  if (!result) throw new Error('서식 입력이 없습니다. ' + label);
   return result;
 }
 
@@ -149,6 +159,33 @@ function withDraft(document: DocumentV1) {
     });
   });
 }
+
+it('서식 체크 상태를 읽기만 할 때는 문서를 바꾸지 않고 조작 때만 초안을 바꾼다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  const firstBold = markCheckbox('소개 문구 텍스트 1 굵게');
+  const secondItalic = markCheckbox('소개 문구 텍스트 2 기울임');
+  const childItalic = markCheckbox('샘플 그룹 하위 블록 1 텍스트 1 기울임');
+  expect(firstBold.checked).toBe(true);
+  expect(secondItalic.checked).toBe(false);
+  expect(childItalic.checked).toBe(true);
+  expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(methods(fetchImpl)).toEqual(['GET']);
+
+  secondItalic.focus();
+  await act(async () => secondItalic.click());
+  expect(document.activeElement).toBe(secondItalic);
+  expect(renderedDocument().blocks[0].runs).toMatchObject([
+    { marks: ['bold'] },
+    { marks: ['italic'] },
+  ]);
+  expect(button('초안 저장').disabled).toBe(false);
+
+  await act(async () => childItalic.click());
+  expect(renderedDocument().blocks[3].children[0].runs[0].marks).toEqual([]);
+  expect(methods(fetchImpl)).toEqual(['GET']);
+});
 
 it('배치 프리셋 전환은 편집한 PC·모바일 칸과 초안 원문을 보존한다', async () => {
   const fetchImpl = vi.fn(createSyntheticDraftFetch());
@@ -490,6 +527,7 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
 
   const existingProductSpan = spanControl();
   const existingTextField = textField();
+  const existingBold = markCheckbox('소개 문구 텍스트 1 굵게');
   const introText = '  새 기획전 e\u0301 😀  ';
   const detailText = '   ';
   await changeText(introText);
@@ -511,6 +549,9 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   expect(button('초안 저장').disabled).toBe(true);
   expect(spanControl().disabled).toBe(true);
   expect(existingTextField.readOnly).toBe(true);
+  expect(existingBold.disabled).toBe(true);
+  await act(async () => existingBold.click());
+  expect(existingBold.checked).toBe(true);
   expect(button('블록 추가').getAttribute('aria-disabled')).toBe('true');
 
   const [path, write] = fetchImpl.mock.calls[1] ?? [];
@@ -554,6 +595,8 @@ it('조회 버전과 제목으로 편집된 v1 문서를 한 번 저장하고 �
   expect(spanControl()).toBe(existingProductSpan);
   expect(spanControl().value).toBe('5');
   expect(textField()).toBe(existingTextField);
+  expect(existingBold.disabled).toBe(false);
+  expect(existingBold.checked).toBe(true);
   expect(textField().value).toBe(introText);
   expect(textField('소개 문구 텍스트 2').value).toBe(detailText);
   expect(textField().readOnly).toBe(false);
@@ -1404,12 +1447,9 @@ it.each([
 
 it('실제 페이지 ID로 게시한 뒤 과거 게시본을 새 초안으로 복원하고 다시 게시한다', async () => {
   const original = toDocument(sampleBlocks);
-  const second = {
-    ...original,
-    blocks: original.blocks.map((block, index) =>
-      index === 0 ? { ...block, desktopSpan: 3 } : block,
-    ),
-  };
+  const italic = updateTextMark(sampleBlocks, 'intro', 0, 'italic', true);
+  const unbolded = updateTextMark(italic, 'intro', 0, 'bold', false);
+  const second = toDocument(updateBlockSpan(unbolded, 'intro', 'desktopSpan', 3));
   let draft = liveDraft(2, JSON.stringify(second));
   const records = [publication(1)];
   const mutations: [path: string, body: unknown][] = [];
@@ -1473,12 +1513,17 @@ it('실제 페이지 ID로 게시한 뒤 과거 게시본을 새 초안으로 �
   );
   expect(restorationPreview?.dataset.previewLayout).toBe('mobile');
   expect(restorationPreview?.style.width).toBe('390px');
+  expect(restorationPreview?.querySelector('strong')?.textContent).toBe('봄 기획전');
+  expect(markCheckbox('소개 문구 텍스트 1 굵게').checked).toBe(false);
+  expect(markCheckbox('소개 문구 텍스트 1 기울임').checked).toBe(true);
   expect(draftPreview?.dataset.previewLayout).toBe('desktop');
   expect(renderedDocument()).toEqual(second);
   await click('1번 게시본을 초안으로 복원');
   expect(host.textContent).toContain('초안 버전 3');
   expect(host.textContent).toContain('최근 확인한 게시본 2번');
   expect(renderedDocument()).toEqual(original);
+  expect(markCheckbox('소개 문구 텍스트 1 굵게').checked).toBe(true);
+  expect(markCheckbox('소개 문구 텍스트 1 기울임').checked).toBe(false);
   expect(draftPreview?.dataset.previewLayout).toBe('desktop');
   expect(button('768 px').getAttribute('aria-pressed')).toBe('true');
   expect(button('초안 저장').disabled).toBe(true);

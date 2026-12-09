@@ -3,7 +3,8 @@ import { arrayMove } from '@dnd-kit/sortable';
 export const SPANS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 export type SpanField = 'desktopSpan' | 'mobileSpan';
 
-type TextRun = { text: string; marks: ('bold' | 'italic')[] };
+export type TextMark = 'bold' | 'italic';
+type TextRun = { text: string; marks: TextMark[] };
 
 export type Block = Record<SpanField, number> &
   (
@@ -173,15 +174,54 @@ export function updateTextRun(
   text: string,
   childIndex?: number,
 ): EditorBlock[] {
+  return updateRun(
+    items,
+    key,
+    index,
+    (run) => (run.text === text ? run : { ...run, text }),
+    childIndex,
+  );
+}
+
+export function updateTextMark(
+  items: EditorBlock[],
+  key: string,
+  index: number,
+  mark: TextMark,
+  checked: boolean,
+  childIndex?: number,
+): EditorBlock[] {
+  return updateRun(
+    items,
+    key,
+    index,
+    (run) => {
+      if (run.marks.includes(mark) === checked) return run;
+      const marks = checked ? [...run.marks, mark] : run.marks.filter((value) => value !== mark);
+      return { ...run, marks };
+    },
+    childIndex,
+  );
+}
+
+function updateRun(
+  items: EditorBlock[],
+  key: string,
+  index: number,
+  edit: (run: TextRun) => TextRun,
+  childIndex?: number,
+): EditorBlock[] {
   return updateBlock(
     items,
     key,
     (block) => {
       if (block.type !== 'text') return block;
       const run = block.runs[index];
-      if (!run || run.text === text) return block;
+      if (!run) return block;
+      const updated = edit(run);
+      if (updated === run) return block;
       const runs = [...block.runs];
-      runs[index] = { ...run, text };
+      runs[index] = updated;
       return { ...block, runs };
     },
     childIndex,

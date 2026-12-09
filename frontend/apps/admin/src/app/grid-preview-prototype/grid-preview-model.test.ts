@@ -4,6 +4,7 @@ import {
   sampleBlocks,
   toDocument,
   updateBlockSpan,
+  updateTextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 
 describe('그리드 미리보기 문서', () => {
@@ -41,6 +42,32 @@ describe('그리드 미리보기 문서', () => {
     expect(json).not.toContain('"key"');
     expect(json).not.toContain('"label"');
     expect(sampleBlocks[1]?.block).toMatchObject({ desktopSpan: 6, mobileSpan: 12 });
+  });
+
+  it('텍스트 구간의 요청된 서식만 바꾸고 기존 서식 순서와 나머지 블록을 보존한다', () => {
+    expect(updateTextMark(sampleBlocks, 'intro', 0, 'bold', true)).toBe(sampleBlocks);
+    expect(updateTextMark(sampleBlocks, 'intro', 1, 'italic', false)).toBe(sampleBlocks);
+    expect(updateTextMark(sampleBlocks, 'intro', 2, 'bold', true)).toBe(sampleBlocks);
+    expect(updateTextMark(sampleBlocks, 'product', 0, 'bold', true)).toBe(sampleBlocks);
+    expect(updateTextMark(sampleBlocks, 'group', 0, 'bold', true, 1)).toBe(sampleBlocks);
+
+    const italic = updateTextMark(sampleBlocks, 'intro', 1, 'italic', true);
+    const both = updateTextMark(italic, 'intro', 1, 'bold', true);
+    expect(updateTextMark(both, 'intro', 1, 'italic', true)).toBe(both);
+    expect(both[0]?.block).toMatchObject({
+      runs: [{ marks: ['bold'] }, { marks: ['italic', 'bold'] }],
+    });
+    expect(both[3]).toBe(sampleBlocks[3]);
+    expect(sampleBlocks[0]?.block).toMatchObject({ runs: [{ marks: ['bold'] }, { marks: [] }] });
+
+    const child = updateTextMark(both, 'group', 0, 'italic', false, 0);
+    expect(child[0]).toBe(both[0]);
+    expect(child[3]?.block).toMatchObject({
+      children: [{ runs: [{ marks: [] }, { marks: [] }] }, { type: 'group' }],
+    });
+    expect(sampleBlocks[3]?.block).toMatchObject({
+      children: [{ runs: [{ marks: ['italic'] }, { marks: [] }] }, { type: 'group' }],
+    });
   });
 
   it.each([0, 13, 1.5, Number.NaN])('허용 범위 밖 칸 수 %s를 무시한다', (span) => {

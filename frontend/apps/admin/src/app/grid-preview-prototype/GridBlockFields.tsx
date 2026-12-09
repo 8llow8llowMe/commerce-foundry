@@ -1,4 +1,4 @@
-import { Button, cx } from '@cf/ui';
+import { Button, Checkbox, cx } from '@cf/ui';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { textRunProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -6,11 +6,17 @@ import {
   type Block,
   type EditorBlock,
   type SpanField,
+  type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 
 const SPAN_CONTROLS = [
   { field: 'desktopSpan', label: 'PC 칸 수' },
   { field: 'mobileSpan', label: '모바일 칸 수' },
+] as const;
+
+const TEXT_MARK_CONTROLS = [
+  { mark: 'bold', label: '굵게' },
+  { mark: 'italic', label: '기울임' },
 ] as const;
 
 const BLOCK_TYPES = {
@@ -66,6 +72,7 @@ export function GroupLayoutFields({
   onAddText,
   onSpanChange,
   onTextChange,
+  onMarkChange,
 }: {
   label: string;
   blocks: Block[];
@@ -74,6 +81,7 @@ export function GroupLayoutFields({
   onAddText: () => string | null;
   onSpanChange: (child: number, field: SpanField, span: number) => void;
   onTextChange: (child: number, index: number, text: string) => void;
+  onMarkChange: (child: number, index: number, mark: TextMark, checked: boolean) => void;
 }) {
   const [rejectedAdd, setRejectedAdd] = useState<{
     items: readonly EditorBlock[];
@@ -116,6 +124,7 @@ export function GroupLayoutFields({
                   runs={block.runs}
                   readOnly={disabled}
                   onTextChange={(run, text) => onTextChange(index, run, text)}
+                  onMarkChange={(run, mark, checked) => onMarkChange(index, run, mark, checked)}
                 />
               )}
             </li>
@@ -148,22 +157,25 @@ export function TextRunFields({
   runs,
   readOnly,
   onTextChange,
+  onMarkChange,
 }: {
   label: string;
   runs: Extract<Block, { type: 'text' }>['runs'];
   readOnly: boolean;
   onTextChange: (index: number, text: string) => void;
+  onMarkChange: (index: number, mark: TextMark, checked: boolean) => void;
 }) {
   const idPrefix = useId();
   return (
     <fieldset aria-label={`${label} 편집`} className="grid min-w-0 gap-2 bg-muted p-3">
-      {runs.map(({ text }, index) => {
+      {runs.map(({ text, marks }, index) => {
+        const runLabel = `${label} 텍스트 ${index + 1}`;
         const id = `${idPrefix}-text-${index}`;
         const error = textRunProblem(text);
         return (
           <div key={id} className="grid min-w-0 gap-1">
             <label htmlFor={id} className="text-sm font-medium">
-              {label} 텍스트 {index + 1}
+              {runLabel}
             </label>
             <textarea
               id={id}
@@ -183,6 +195,18 @@ export function TextRunFields({
                 {error}
               </p>
             )}
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {TEXT_MARK_CONTROLS.map(({ mark, label: markLabel }) => (
+                <Checkbox
+                  key={mark}
+                  label={markLabel}
+                  aria-label={`${runLabel} ${markLabel}`}
+                  checked={marks.includes(mark)}
+                  disabled={readOnly}
+                  onChange={(event) => onMarkChange(index, mark, event.currentTarget.checked)}
+                />
+              ))}
+            </div>
           </div>
         );
       })}
