@@ -90,6 +90,44 @@ async function startAdmin(t, gatewayUrl) {
   ]);
 }
 
+async function startBrowserFixture(t, server) {
+  server.listen(0, LOOPBACK);
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const origin = await startAdmin(t, `http://${LOOPBACK}:${server.address().port}`);
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+    args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+  });
+  t.after(() => browser.close());
+
+  async function withPage(role, run) {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    try {
+      context.setDefaultTimeout(20_000);
+      // Keep the console's first-use overlay out of the tested route.
+      await context.addInitScript(() =>
+        localStorage.setItem('cf_admin_tour_seen', '["console-v1"]'),
+      );
+      await context.route(/^https?:\/\//, (route) =>
+        new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+      );
+      if (role)
+        await context.addCookies([
+          { name: 'cf_admin_at', value: token(role), url: origin, httpOnly: true },
+        ]);
+      await run(await context.newPage());
+    } finally {
+      await context.close();
+    }
+  }
+
+  return { origin, withPage };
+}
+
 test(
   '질문 단건 결과의 어드민 진입 보호와 실제 Next/BFF 재조회',
   { timeout: 120_000 },
@@ -122,39 +160,7 @@ test(
         }),
       );
     });
-    server.listen(0, LOOPBACK);
-    await once(server, 'listening');
-    t.after(() => {
-      server.closeAllConnections();
-      server.close();
-    });
-    const origin = await startAdmin(t, `http://${LOOPBACK}:${server.address().port}`);
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
-      args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
-    });
-    t.after(() => browser.close());
-
-    async function withPage(role, run) {
-      const context = await browser.newContext({ serviceWorkers: 'block' });
-      try {
-        context.setDefaultTimeout(20_000);
-        // Keep the console's first-use overlay out of the tested route.
-        await context.addInitScript(() =>
-          localStorage.setItem('cf_admin_tour_seen', '["console-v1"]'),
-        );
-        await context.route(/^https?:\/\//, (route) =>
-          new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
-        );
-        if (role)
-          await context.addCookies([
-            { name: 'cf_admin_at', value: token(role), url: origin, httpOnly: true },
-          ]);
-        await run(await context.newPage());
-      } finally {
-        await context.close();
-      }
-    }
+    const { origin, withPage } = await startBrowserFixture(t, server);
 
     await t.test('비로그인과 권한 없는 역할, 잘못된 ID는 질문 조회에 도달하지 않는다', async () => {
       await withPage(null, async (page) => {
@@ -314,6 +320,163 @@ test(
           Array.from({ length: 5 }, () => ({ path: API, method: 'GET', operator: '501' })),
         );
       },
+    );
+  },
+);
+
+test(
+  '두 발급 질문 ID의 전환과 뒤로가기에서 근거와 복사 상태를 격리한다',
+  { timeout: 120_000 },
+  async (t) => {
+    const secondId = '9250000000000011';
+    const secondPage = '/assistant/questions/' + secondId;
+    const secondApi = '/api/v1/admin' + secondPage;
+    function questionResult(questionId, jobId, reportId, amount) {
+      const netSales = { amount, currency: 'KRW' };
+      return {
+        ...result,
+        questionId,
+        source: {
+          ...result.source,
+          jobId,
+          evidence: {
+            ...result.source.evidence,
+            reportId,
+            periodNetSales: netSales,
+            dailyNetSales: [{ date: result.source.startDate, netSales }],
+          },
+        },
+      };
+    }
+
+    const secondResult = questionResult(secondId, '9250000000000012', '9250000000000013', 4560);
+    const restoredResult = questionResult(ID, '9250000000000022', '9250000000000023', 7890);
+
+    function heldReply() {
+      const reached = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const responded = Promise.withResolvers();
+      return { reached, release, responded };
+    }
+
+    const firstSecondRead = heldReply();
+    const obsoleteSecondRead = heldReply();
+    const restoredFirstRead = heldReply();
+    const heldReads = [firstSecondRead, obsoleteSecondRead, restoredFirstRead];
+    const replies = new Map([
+      [API, [{ body: result }, { body: restoredResult, held: restoredFirstRead }]],
+      [
+        secondApi,
+        [
+          { body: secondResult, held: firstSecondRead },
+          { body: secondResult, held: obsoleteSecondRead },
+        ],
+      ],
+    ]);
+    const requests = [];
+    const server = createServer(async (request, response) => {
+      if (!request.url?.startsWith('/api/v1/admin/assistant')) {
+        response.writeHead(404).end();
+        return;
+      }
+
+      requests.push({ path: request.url, method: request.method });
+      const reply =
+        request.method === 'GET' && request.headers.authorization === 'Bearer ' + token('MANAGER')
+          ? replies.get(request.url)?.shift()
+          : undefined;
+      if (!reply) {
+        response.writeHead(404).end();
+        return;
+      }
+
+      if (reply.held) {
+        reply.held.reached.resolve();
+        await reply.held.release.promise;
+      }
+      response.writeHead(200, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+      });
+      response.end(JSON.stringify({ dataHeader: { success: true }, dataBody: reply.body }));
+      reply.held?.responded.resolve();
+    });
+    t.after(() => heldReads.forEach(({ release }) => release.resolve()));
+
+    const { origin, withPage } = await startBrowserFixture(t, server);
+    await withPage('MANAGER', async (page) => {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      await page.goto(origin);
+      const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+      const input = page.getByRole('textbox', { name: '발급된 질문 ID' });
+      const main = page.getByRole('main');
+      const evidence = main.getByRole('region', { name: '매출 리포트 근거' });
+      const table = main.getByRole('table', { name: '확인된 일별 순매출' });
+      const copy = main.getByRole('button', { name: '결과 링크 복사', exact: true });
+      const copied = main.getByText('결과 링크를 복사했습니다.', { exact: true });
+
+      async function openQuestion(id, path) {
+        await input.fill(id);
+        await input.press('Enter');
+        await page.waitForURL(origin + path);
+      }
+
+      async function assertLoadingWithoutPreviousResult() {
+        await main.getByText('질문 결과를 불러오는 중…', { exact: true }).waitFor();
+        assert.equal(await evidence.count(), 0);
+        assert.equal(await copy.count(), 0);
+        assert.equal(await copied.count(), 0);
+      }
+
+      async function copyCurrentLink(path, amount) {
+        await table.getByRole('cell', { name: amount, exact: true }).waitFor();
+        assert.equal(await copied.count(), 0);
+        await copy.click();
+        await copied.waitFor();
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + path);
+      }
+
+      await openQuestion(ID, PAGE);
+      await copyCurrentLink(PAGE, '0원');
+      await page.getByRole('banner').locator('a[href="/"]').click();
+      await page.waitForURL(origin + '/');
+
+      await openQuestion(secondId, secondPage);
+      await firstSecondRead.reached.promise;
+      await assertLoadingWithoutPreviousResult();
+      firstSecondRead.release.resolve();
+      await copyCurrentLink(secondPage, '4,560원');
+      assert.equal(await evidence.getByText('0원', { exact: true }).count(), 0);
+
+      const [obsoleteRequest] = await Promise.all([
+        page.waitForRequest((request) => request.url() === origin + secondApi),
+        main.getByRole('button', { name: '다시 조회', exact: true }).click(),
+      ]);
+      await obsoleteSecondRead.reached.promise;
+      const [cancelled] = await Promise.all([
+        page.waitForEvent('requestfailed', { predicate: (request) => request === obsoleteRequest }),
+        page.goBack(),
+      ]);
+      await page.waitForURL(origin + '/');
+      await page.goBack();
+      await page.waitForURL(origin + PAGE);
+      assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
+      await restoredFirstRead.reached.promise;
+      await assertLoadingWithoutPreviousResult();
+
+      obsoleteSecondRead.release.resolve();
+      await obsoleteSecondRead.responded.promise;
+      assert.match(cancelled.failure()?.errorText ?? '', /ERR_ABORTED/);
+      await assertLoadingWithoutPreviousResult();
+
+      restoredFirstRead.release.resolve();
+      await copyCurrentLink(PAGE, '7,890원');
+      assert.equal(await evidence.getByText('0원', { exact: true }).count(), 0);
+      assert.equal(await evidence.getByText('4,560원', { exact: true }).count(), 0);
+    });
+    assert.deepEqual(
+      requests,
+      [API, secondApi, secondApi, API].map((path) => ({ path, method: 'GET' })),
     );
   },
 );
