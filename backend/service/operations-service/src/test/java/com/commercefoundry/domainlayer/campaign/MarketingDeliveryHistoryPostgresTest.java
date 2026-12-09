@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.campaign;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 
 import com.commercefoundry.domainlayer.campaign.adapter.out.persistence.MarketingDeliveryRepositoryAdapter;
 import com.commercefoundry.domainlayer.campaign.adapter.out.persistence.repository.custom.MarketingDeliveryHistoryCustomRepositoryImpl;
@@ -10,20 +11,33 @@ import com.commercefoundry.domainlayer.campaign.application.command.MarketingDel
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingDeliveryHistoryQuery.Cursor;
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryPage;
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryPage.Item;
+import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryWithExecution;
+import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryWithExecution.ExecutionStatus;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingDeliveryHistoryUseCase;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.application.service.facade.MarketingDeliveryHistoryFacade;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryHistoryProcessor;
+import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
+import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
+import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobSystemObservationRepositoryAdapter;
+import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
+import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobSystemObservationReadProcessor;
+import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.lang.reflect.RecordComponent;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
@@ -35,7 +49,9 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -50,7 +66,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
     QuerydslConfigurer.class, OperationsServiceFeaturesConfig.class, MarketingDeliveryHistoryCustomRepositoryImpl.class,
-    MarketingDeliveryHistoryFacade.class, MarketingDeliveryHistoryProcessor.class, MarketingDeliveryRepositoryAdapter.class
+    MarketingDeliveryHistoryFacade.class, MarketingDeliveryHistoryProcessor.class, MarketingDeliveryRepositoryAdapter.class,
+    JobSystemObservationReadProcessor.class, JobSystemObservationRepositoryAdapter.class, JobRepositoryAdapter.class, JobMapperImpl.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -61,6 +78,8 @@ class MarketingDeliveryHistoryPostgresTest {
     private static final Instant FROM = Instant.parse("2026-11-01T00:00:00Z");
     private static final Instant TO = FROM.plus(31, ChronoUnit.DAYS);
     private static final Instant TIE = FROM.plusSeconds(1);
+    private static final Duration LEASE = Duration.ofMinutes(1);
+    private static final RetryPolicy RETRY_POLICY = new RetryPolicy(Duration.ofSeconds(1), 2, Duration.ofMinutes(1), 0);
     private static final long FIXTURE_MEMBER_ID = 230;
     private static final long OTHER_FIXTURE_MEMBER_ID = 231;
 
@@ -70,11 +89,14 @@ class MarketingDeliveryHistoryPostgresTest {
 
     @Autowired private MarketingDeliveryHistoryUseCase history;
     @Autowired private MarketingDeliveryRepositoryPort deliveries;
+    @Autowired private JobRepositoryPort jobs;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private PlatformTransactionManager transactions;
+    @MockitoSpyBean private MarketingDeliveryHistoryProcessor historyProcessor;
 
     @AfterEach
     void removeFixtures() {
+        jdbc.update("delete from operations.job where id between ? and ?", 1001L, 1011L);
         jdbc.update("delete from operations.marketing_delivery where member_id in (?, ?)", FIXTURE_MEMBER_ID, OTHER_FIXTURE_MEMBER_ID);
     }
 
@@ -188,6 +210,115 @@ class MarketingDeliveryHistoryPostgresTest {
             });
             assertThat(read(MarketingDeliveryStatus.OUTCOME_UNKNOWN, null, 1).items()).isEmpty();
         }
+    }
+
+    @Test
+    void retryAndExhaustionAreObservedWhileTheReservationStaysScheduled() {
+        assertThat(jdbc.queryForObject("select current_setting('server_version_num')::int / 10000", Integer.class)).isEqualTo(17);
+        long deliveryId = 31L;
+        insert(deliveryId, TIE, MarketingDeliveryStatus.SCHEDULED);
+        var page = read(MarketingDeliveryStatus.SCHEDULED, null, 1);
+        var job = insertJob(1001L, deliveryId, MarketingDeliveryJobProcessor.TYPE, null);
+        assertExecution(page, deliveryId, ExecutionStatus.QUEUED);
+
+        for (var next : List.of(ExecutionStatus.RETRY_WAITING, ExecutionStatus.RETRY_WAITING, ExecutionStatus.FAILED)) {
+            job = jobs.update(job.claim("synthetic-worker", job.scheduledAt(), LEASE));
+            assertExecution(page, deliveryId, ExecutionStatus.RUNNING);
+            job = jobs.update(job.fail("SYNTHETIC_RETRY", null, true, job.startedAt().plusSeconds(1), RETRY_POLICY));
+            assertExecution(page, deliveryId, next);
+        }
+    }
+
+    @Test
+    void onlyUniqueSystemJobsForReturnedReservationsAreObserved() {
+        for (long id = 32; id <= 38; id++) {
+            insert(id, TIE, id == 36 ? MarketingDeliveryStatus.OUTCOME_UNKNOWN : MarketingDeliveryStatus.SCHEDULED);
+        }
+        insertJob(1002L, 33L, "OTHER_SYSTEM_JOB", null);
+        insertJob(1003L, 34L, MarketingDeliveryJobProcessor.TYPE, FIXTURE_MEMBER_ID);
+        var duplicate = insertJob(1004L, 35L, MarketingDeliveryJobProcessor.TYPE, null);
+        jobs.update(duplicate.cancel(duplicate.scheduledAt()));
+        insertJob(1005L, 35L, MarketingDeliveryJobProcessor.TYPE, null);
+
+        var unknown = insertJob(1006L, 36L, MarketingDeliveryJobProcessor.TYPE, null);
+        unknown = jobs.update(unknown.claim("synthetic-worker", unknown.scheduledAt(), LEASE));
+        unknown = jobs.update(unknown.fail("SYNTHETIC_RETRY", null, true, unknown.startedAt().plusSeconds(1), RETRY_POLICY));
+        var unknownPage = read(MarketingDeliveryStatus.OUTCOME_UNKNOWN, null, 1);
+        var waiting = readWithExecution(MarketingDeliveryStatus.OUTCOME_UNKNOWN, null, 1);
+        assertThat(waiting).isEqualTo(new MarketingDeliveryHistoryWithExecution(unknownPage, Map.of(36L, ExecutionStatus.RETRY_WAITING)));
+        unknown = jobs.update(unknown.claim("synthetic-worker", unknown.scheduledAt(), LEASE));
+        jobs.update(unknown.fail("SYNTHETIC_TERMINAL_FAILURE", null, false, unknown.startedAt().plusSeconds(1), RETRY_POLICY));
+
+        var userJob = insertJob(1007L, 37L, MarketingDeliveryJobProcessor.TYPE, FIXTURE_MEMBER_ID);
+        jobs.update(userJob.cancel(userJob.scheduledAt()));
+        var successful = insertJob(1008L, 37L, MarketingDeliveryJobProcessor.TYPE, null);
+        successful = jobs.update(successful.claim("synthetic-worker", successful.scheduledAt(), LEASE));
+        jobs.update(successful.succeed("{}", successful.startedAt().plusSeconds(1)));
+        insertJob(1010L, 37L, "OTHER_SYSTEM_JOB", null);
+        var cancelled = insertJob(1009L, 38L, MarketingDeliveryJobProcessor.TYPE, null);
+        jobs.update(cancelled.cancel(cancelled.scheduledAt()));
+
+        var first = readWithExecution(null, null, 1);
+        assertThat(first.page()).isEqualTo(read(null, null, 1));
+        assertThat(first.executionByDeliveryId()).containsExactlyEntriesOf(Map.of(38L, ExecutionStatus.CANCELLED));
+        var next = readWithExecution(null, first.page().next(), 100);
+        assertThat(next.page()).isEqualTo(read(null, first.page().next(), 100));
+        assertThat(next.page().items()).extracting(Item::deliveryId).containsExactly(37L, 36L, 35L, 34L, 33L, 32L);
+        assertThat(next.executionByDeliveryId()).containsExactlyInAnyOrderEntriesOf(Map.of(37L, ExecutionStatus.SUCCEEDED, 36L, ExecutionStatus.FAILED));
+        assertThat(readWithExecution(MarketingDeliveryStatus.OUTCOME_UNKNOWN, null, 1))
+            .isEqualTo(new MarketingDeliveryHistoryWithExecution(unknownPage, Map.of(36L, ExecutionStatus.FAILED)));
+        assertThat(readWithExecution(MarketingDeliveryStatus.SCHEDULED, first.page().next(), 100).executionByDeliveryId())
+            .containsExactlyEntriesOf(Map.of(37L, ExecutionStatus.SUCCEEDED));
+        assertThat(readWithExecution(MarketingDeliveryStatus.TEST_ACCEPTED, null, 1))
+            .isEqualTo(new MarketingDeliveryHistoryWithExecution(read(MarketingDeliveryStatus.TEST_ACCEPTED, null, 1), Map.of()));
+        assertThatThrownBy(() -> first.executionByDeliveryId().put(38L, ExecutionStatus.FAILED)).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void executionAndReservationShareTheSnapshotWhenBothChangeBetweenSelects() {
+        long deliveryId = 39L;
+        insert(deliveryId, TIE, MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+        var queued = insertJob(1011L, deliveryId, MarketingDeliveryJobProcessor.TYPE, null);
+        var running = jobs.update(queued.claim("synthetic-worker", queued.scheduledAt(), LEASE));
+        Instant acceptedAt = TIE.plusSeconds(35);
+        var query = new MarketingDeliveryHistoryQuery(FROM, TO, null, null, 1);
+        var writer = new TransactionTemplate(transactions);
+        writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        doAnswer(invocation -> {
+            var page = invocation.callRealMethod();
+            writer.executeWithoutResult(tx -> {
+                var delivery = deliveries.findById(deliveryId).orElseThrow();
+                deliveries.update(delivery.recordChannelResult(MarketingChannelResult.TEST_ACCEPTED, acceptedAt));
+                jobs.update(running.succeed("{}", acceptedAt));
+            });
+            return page;
+        }).doCallRealMethod().when(historyProcessor).read(query);
+
+        var first = history.readWithExecution(query);
+        assertThat(first.page().items()).extracting(Item::status).containsExactly(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+        assertThat(first.executionByDeliveryId()).containsExactlyEntriesOf(Map.of(deliveryId, ExecutionStatus.RUNNING));
+
+        var next = history.readWithExecution(query);
+        assertThat(next.page().items()).singleElement().satisfies(item -> {
+            assertThat(item.status()).isEqualTo(MarketingDeliveryStatus.TEST_ACCEPTED);
+            assertThat(item.finishedAt()).isEqualTo(acceptedAt);
+        });
+        assertThat(next.executionByDeliveryId()).containsExactlyEntriesOf(Map.of(deliveryId, ExecutionStatus.SUCCEEDED));
+    }
+
+    private void assertExecution(MarketingDeliveryHistoryPage page, long deliveryId, ExecutionStatus status) {
+        assertThat(readWithExecution(MarketingDeliveryStatus.SCHEDULED, null, 1))
+            .isEqualTo(new MarketingDeliveryHistoryWithExecution(page, Map.of(deliveryId, status)));
+    }
+
+    private MarketingDeliveryHistoryWithExecution readWithExecution(MarketingDeliveryStatus status, Cursor after, int size) {
+        return history.readWithExecution(new MarketingDeliveryHistoryQuery(FROM, TO, status, after, size));
+    }
+
+    private Job insertJob(long id, long deliveryId, String type, Long requesterId) {
+        return jobs.insert(Job.register(id, type, MarketingDeliveryJobProcessor.payloadOf(deliveryId),
+            MarketingDeliveryJobProcessor.dedupKeyOf(deliveryId), requesterId, 0, TIE.plusSeconds(30), 3));
     }
 
     private MarketingDeliveryHistoryPage read(MarketingDeliveryStatus status, Cursor after, int size) {

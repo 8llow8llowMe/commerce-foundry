@@ -56,6 +56,10 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         return "{\"deliveryId\":\"" + deliveryId + "\"}";
     }
 
+    public static String dedupKeyOf(long deliveryId) {
+        return "marketing-delivery:" + deliveryId;
+    }
+
     @Override
     public String type() {
         return TYPE;

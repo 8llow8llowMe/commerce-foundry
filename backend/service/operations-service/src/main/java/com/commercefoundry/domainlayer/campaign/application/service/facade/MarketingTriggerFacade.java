@@ -53,7 +53,7 @@ public class MarketingTriggerFacade implements MarketingTriggerUseCase {
             transaction.executeWithoutResult(status -> {
                 MarketingDelivery saved = marketingDeliveryProcessor.schedule(command, scheduledAt);
                 jobRegistrationProcessor.register(new JobRequest(MarketingDeliveryJobProcessor.TYPE, MarketingDeliveryJobProcessor.payloadOf(saved.id()),
-                    "marketing-delivery:" + saved.id(), null, 0, saved.scheduledAt()));
+                    MarketingDeliveryJobProcessor.dedupKeyOf(saved.id()), null, 0, saved.scheduledAt()));
             });
         } catch (DataIntegrityViolationException exception) {
             if (marketingDeliveryProcessor.findByKey(command).isPresent()) {

@@ -1,9 +1,12 @@
 package com.commercefoundry.domainlayer.job.application.service.processor;
 
 import com.commercefoundry.domainlayer.job.application.port.out.JobSystemObservationRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemExecutionStatus;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -24,5 +27,10 @@ public class JobSystemObservationReadProcessor {
 
     public Optional<JobSystemObservation> findLatestByDedupKey(String type, String dedupKey) {
         return repository.findLatestByDedupKey(type, dedupKey);
+    }
+
+    /** 같은 종류와 키의 시스템 작업이 한 건인 경우에만 실행 상태를 읽는다. */
+    public Map<String, JobSystemExecutionStatus> findUniqueExecutionStatuses(String type, Set<String> dedupKeys) {
+        return repository.findUniqueExecutionStatuses(type, dedupKeys);
     }
 }
