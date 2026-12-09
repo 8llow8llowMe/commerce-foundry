@@ -181,7 +181,15 @@ async function startGateway(t) {
           );
         }
         await session.mismatchesGate?.promise;
-        const rows = isNew ? [] : [params.status === 'RESOLVED' ? resolvedMismatch : openMismatch];
+        const status = session.mismatchStatuses.shift() ?? 200;
+        if (status !== 200) return failure(response, status);
+        const rows = isNew
+          ? []
+          : session.mismatchRows
+            ? session.mismatchRows.filter(
+                (row) => !params.status || row.status.code === params.status,
+              )
+            : [params.status === 'RESOLVED' ? resolvedMismatch : openMismatch];
         return ok(response, mismatchPage(rows, Number(params.page)));
       }
       case '/api/v1/admin/onboarding/me':
@@ -210,7 +218,7 @@ async function startGateway(t) {
     session(role, options) {
       const claims = Buffer.from(JSON.stringify({ sub: '501', role })).toString('base64url');
       const token = `e30.${claims}.fixture-${sessions.size}`;
-      const session = { token, reads: [], dayStatuses: [], ...options };
+      const session = { token, reads: [], dayStatuses: [], mismatchStatuses: [], ...options };
       sessions.set(`Bearer ${token}`, session);
       return session;
     },
@@ -589,6 +597,126 @@ test(
         { dayStatuses: [503] },
       );
     });
+
+    await t.test(
+      'recovers the latest resolved mismatches independently of the payout snapshot',
+      async () => {
+        await scenario(
+          async (page, session) => {
+            const mismatchSection = page.getByRole('region', { name: '대사 불일치', exact: true });
+            const filters = page.getByRole('form', { name: '정산 조회 조건' });
+            const resolvedQuery = { ...RANGE, status: 'RESOLVED', page: '0', size: '20' };
+            const isResolvedRead = (params) => params.get('status') === resolvedQuery.status;
+            await visit(page, origin, OPEN_HREF);
+            const open = mismatchTable(page).getByRole('row').filter({ hasText: 'fixture2***' });
+            await exact(open, '미해결').waitFor();
+
+            // 같은 기간의 해결 목록만 조회 실패한다. 지급 요약은 마지막 대사의 성공 관측을 보존한다.
+            session.mismatchStatuses.push(503);
+            await filters.locator('select[name="status"]').selectOption('RESOLVED');
+            const [failure] = await Promise.all([
+              waitForRead(page, MISMATCHES_PATH, isResolvedRead),
+              filters.getByRole('button', { name: '조회', exact: true }).click(),
+            ]);
+            assert.equal(failure.status(), 503);
+            assert.deepEqual(
+              Object.fromEntries(new URL(failure.url()).searchParams),
+              resolvedQuery,
+            );
+            const alert = mismatchSection.getByRole('alert');
+            await exact(alert, '불러오지 못했습니다. 잠시 후 다시 시도해 주세요.').waitFor();
+            const failedUrl = page.url();
+            assert.equal(await mismatchTable(page).count(), 0);
+            assert.equal(
+              await exact(mismatchSection, '조회 조건에 맞는 불일치가 없습니다.').count(),
+              0,
+            );
+
+            const summaryCells = async () => {
+              const table = summaryTable(page);
+              await table.waitFor();
+              const cell = await cellsByRowAndColumn(table);
+              const day = openMismatch.soldDate;
+              return {
+                payout: await cell(day, 'PG 지급 금액').innerText(),
+                schedule: await cell(day, 'PG 지급 예정일').innerText(),
+                lastCount: await cell(day, '미해결 불일치').innerText(),
+                collected: await dateTimes(cell(day, '마지막 PG 수집 성공 (KST)')),
+              };
+            };
+            const observed = await summaryCells();
+            assert.equal(observed.payout, '-420원\n마지막 수집 성공분');
+            assert.equal(observed.schedule, '2026-12-02');
+            assert.equal(observed.lastCount, '2');
+            assert.equal(observed.collected[0]?.[0], mixedDays[1].collectedAt);
+
+            // 경쟁 운영자가 해소한 행을 같은 ID로 제공한다. 수집 스냅숏의 건수는 마지막 대사 값이다.
+            const resolutionNote = '합성 원화 PG 자료 비교로 확인';
+            session.mismatchRows = [
+              resolvedMismatch,
+              {
+                ...openMismatch,
+                status: metadata('RESOLVED', '해결'),
+                resolution: metadata('MANUAL', '직접 확인 후 해소'),
+                resolutionNote,
+                resolvedAt: '2026-11-30T02:00:00Z',
+              },
+            ];
+            const readsBeforeRetry = session.reads.length;
+            const [retry] = await Promise.all([
+              waitForRead(page, MISMATCHES_PATH, isResolvedRead),
+              alert.getByRole('button', { name: '다시 조회', exact: true }).click(),
+            ]);
+            assert.equal(retry.status(), 200);
+            assert.equal(retry.request().method(), 'GET');
+            assert.deepEqual(Object.fromEntries(new URL(retry.url()).searchParams), resolvedQuery);
+            assert.equal(page.url(), failedUrl);
+
+            const table = mismatchTable(page);
+            const krwRow = table.getByRole('row').filter({ hasText: 'fixture2***' });
+            await exact(krwRow, resolutionNote).waitFor();
+            await exact(krwRow, '해결').waitFor();
+            await exact(krwRow, '직접 확인 후 해소').waitFor();
+            assert.equal(await exact(krwRow, '미해결').count(), 0);
+            assert.equal(await krwRow.locator('time[datetime="2026-11-30T02:00:00Z"]').count(), 1);
+            const usdRow = table.getByRole('row').filter({ hasText: 'fixture3***' });
+            const headers = await table.getByRole('columnheader').allTextContents();
+            const comparison = (row) =>
+              Promise.all(
+                ['결제 기록 금액', 'PG 금액'].map((label) =>
+                  row.locator('th, td').nth(headers.indexOf(label)).innerText(),
+                ),
+              );
+            assert.deepEqual(await comparison(krwRow), ['12,000원', '11,500원']);
+            assert.deepEqual(await comparison(usdRow), ['$1.25', '-$1.50']);
+            assert.equal(await table.getByRole('button', { name: /^직접 해소/ }).count(), 0);
+            assert.equal(await exact(mismatchSection, '불일치를 해소했습니다.').count(), 0);
+            assert.equal(await alert.count(), 0);
+
+            assert.deepEqual(await summaryCells(), observed);
+            const explanation = summary(page).locator('#settlement-days-source');
+            assert.match(
+              await explanation.innerText(),
+              /실제 입금 여부·시각·금액은 수취 계좌 거래 내역에서 확인합니다/,
+            );
+            assert.equal(
+              await summaryTable(page).getByRole('columnheader', { name: /입금/ }).count(),
+              0,
+            );
+            assert.equal(
+              await summaryTable(page)
+                .getByText(/미입금|입금 완료/)
+                .count(),
+              0,
+            );
+            assert.deepEqual(session.reads.slice(readsBeforeRetry), [
+              { path: MISMATCHES_PATH, params: resolvedQuery },
+            ]);
+          },
+          { mismatchRows: [resolvedMismatch, openMismatch] },
+        );
+      },
+    );
 
     await t.test('preserves local role denial before either settlement request', async () => {
       await scenario(
