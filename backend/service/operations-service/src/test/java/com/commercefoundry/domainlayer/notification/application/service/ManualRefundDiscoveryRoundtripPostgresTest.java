@@ -39,9 +39,6 @@ import org.springframework.core.io.FileSystemResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
-import org.springframework.scheduling.SchedulingAwareRunnable;
-import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
-import org.springframework.scheduling.config.ScheduledTask;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -88,13 +85,11 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
              var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()) {
             String orderUrl = order.url();
             String operationsUrl = loopback(((WebServerApplicationContext) operations).getWebServer().getPort());
-            // 두 스케줄의 실제 첫 실행으로 빈 원장 기준선을 만든다. 다음 알림 틱은 주문 관측 커밋 뒤 직접 실행한다.
+            // 두 스케줄의 첫 실행으로 빈 원장 기준선을 만든다.
             await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
                 order.requireRunning();
                 assertThat(acceptedGeneration(operationsDb)).isPositive();
             });
-            ScheduledTask alertTask = alertTask(operations);
-            alertTask.cancel(false);
             long baselineGeneration = acceptedGeneration(operationsDb);
             assertThat(contents(http, operationsUrl, INBOX, RECIPIENT)).isEmpty();
 
@@ -112,8 +107,12 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
                         tuple("91013", "RESTORATION_FAILED"));
             });
 
-            alertTask.getTask().getRunnable().run();
-            assertThat(acceptedGeneration(operationsDb)).isGreaterThan(baselineGeneration);
+            // operations의 고정 지연 1분을 그대로 두고 스케줄이 만든 커밋을 기다린다.
+            await().pollInterval(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(95)).untilAsserted(() -> {
+                order.requireRunning();
+                assertThat(acceptedGeneration(operationsDb)).isGreaterThan(baselineGeneration);
+                assertThat(savedAlertIds(operationsDb)).hasSize(2);
+            });
             var inbox = contents(http, operationsUrl, INBOX, RECIPIENT);
             assertThat(inbox)
                 .extracting(row -> row.at("/severity/code").stringValue(), row -> row.path("title").stringValue(),
@@ -121,10 +120,8 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
                 .containsExactlyInAnyOrder(
                     tuple("CRITICAL", "외부 환불과 주문 클레임의 영구 불일치가 관측되었습니다. 수동 환불 대사 목록을 확인해 주세요.", LINK),
                     tuple("WARNING", "외부 환불 후 재고 복원 실패가 관측되었습니다. 수동 환불 대사 목록을 확인해 주세요.", LINK));
-            var savedIds = operationsDb.queryForList("""
-                select cast(id as text) from operations.notification where source_type = ? and recipient_member_id = ?
-                """, String.class, ALERT_SOURCE, RECIPIENT);
-            assertThat(inbox).extracting(row -> row.path("notificationId").stringValue()).containsExactlyInAnyOrderElementsOf(savedIds);
+            assertThat(inbox).extracting(row -> row.path("notificationId").stringValue())
+                .containsExactlyInAnyOrderElementsOf(savedAlertIds(operationsDb));
             assertThat(contents(http, operationsUrl, INBOX, OTHER_ADMIN)).isEmpty();
 
             assertThat(orderDb.queryForList("select * from orders.orders order by id")).isEqualTo(originalOrders);
@@ -164,11 +161,10 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
         return jdbc.queryForObject("select coalesce(max(last_generation), 0) from operations.manual_refund_alert_state", Long.class);
     }
 
-    private static ScheduledTask alertTask(ConfigurableApplicationContext context) {
-        return context.getBean(ScheduledAnnotationBeanPostProcessor.class).getScheduledTasks().stream()
-            .filter(task -> task.getTask().getRunnable() instanceof SchedulingAwareRunnable runnable
-                && "manualRefundAlertTaskScheduler".equals(runnable.getQualifier()))
-            .findFirst().orElseThrow();
+    private static List<String> savedAlertIds(JdbcTemplate jdbc) {
+        return jdbc.queryForList("""
+            select cast(id as text) from operations.notification where source_type = ? and recipient_member_id = ?
+            """, String.class, ALERT_SOURCE, RECIPIENT);
     }
 
     private static List<JsonNode> contents(HttpClient http, String base, String path, long member) throws IOException, InterruptedException {
