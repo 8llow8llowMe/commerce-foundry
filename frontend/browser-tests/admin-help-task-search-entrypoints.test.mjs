@@ -90,7 +90,7 @@ test('공통 업무 검색에서 현재 제공되는 안내로 진입한다 (#14
   });
   t.after(() => browser.close());
 
-  async function operator(subtest, role, writableGuide) {
+  async function operator(subtest, role, writableGuide, initialPath = '/practice') {
     const context = await browser.newContext({ reducedMotion: 'reduce', serviceWorkers: 'block' });
     subtest.after(() => context.close());
     const principal = Buffer.from(JSON.stringify({ sub: '42', role })).toString('base64url');
@@ -134,7 +134,7 @@ test('공통 업무 검색에서 현재 제공되는 안내로 진입한다 (#14
     subtest.after(() => assert.deepEqual(blocked, []));
     const [onboardingResponse] = await Promise.all([
       page.waitForResponse((response) => response.url() === new URL(onboarding, origin).href),
-      page.goto(new URL('/practice', origin).href),
+      page.goto(new URL(initialPath, origin).href),
     ]);
     await onboardingResponse.finished();
     return { page, patches };
@@ -173,6 +173,77 @@ test('공통 업무 검색에서 현재 제공되는 안내로 진입한다 (#14
     await button(page.getByRole('main'), '투어 시작').click();
     await page.getByRole('dialog', { name: '상태와 담당자로 문의 찾기', exact: true }).waitFor();
   });
+
+  await t.test(
+    'STAFF는 업무 검색에서 샘플 주문 연습을 열고 같은 출고 연습을 다시 한다',
+    async (subtest) => {
+      const { page } = await operator(subtest, 'STAFF', undefined, '/support/conversations');
+      const orderPaymentRequests = [];
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (/^\/api\/v1\/admin\/(?:orders|payments|claims)(?:\/|$)/.test(pathname)) {
+          orderPaymentRequests.push(`${request.method()} ${pathname}`);
+        }
+      });
+      const practiceLabel = '샘플 주문으로 연습하기';
+      const practiceLink = help(page).getByRole('link', { name: practiceLabel, exact: true });
+      const results = help(page).getByRole('link');
+      const input = help(page).getByRole('searchbox', { name: '업무별 가이드 검색' });
+      const noResults = help(page).getByText('찾은 가이드가 없습니다.', { exact: true });
+
+      await search(page, '');
+      await help(page).getByRole('link', { name: '주문 목록', exact: true }).waitFor();
+      assert.equal(await practiceLink.count(), 0);
+      await input.fill('송장');
+      await help(page).getByText('1개 가이드', { exact: true }).waitFor();
+      assert.deepEqual(await results.allTextContents(), ['주문 목록']);
+      await input.fill('재고 연습');
+      await noResults.waitFor();
+      for (const term of [
+        '주문 연습',
+        '취소 연습',
+        '환불 연습',
+        '송장 연습'.normalize('NFD'),
+        practiceLabel,
+      ]) {
+        await input.fill(term);
+        await help(page).getByText('1개 가이드', { exact: true }).waitFor();
+        assert.deepEqual(await results.allTextContents(), [practiceLabel], term);
+      }
+
+      await follow(page, practiceLabel, '/practice', '샘플 주문으로 업무 연습');
+      await search(page, '송장 연습');
+      await noResults.waitFor();
+      await button(page, '도움말').click();
+
+      const main = page.getByRole('main');
+      const scenario = '주문 준비 → 송장 입력';
+      const shipScenario = main.getByRole('listitem').filter({ has: heading(page, scenario) });
+      const start = button(shipScenario, '이 연습 시작');
+      const sampleOrder = main.getByRole('region', { name: '샘플 주문', exact: true });
+      async function completeShipment(trackingNumber) {
+        await button(main, '주문 확인').click();
+        await button(main, '상품 준비중으로 바꾸기').click();
+        await main.getByLabel('택배사', { exact: true }).selectOption('PRACTICE_A');
+        await main.getByLabel('송장 번호 (연습용)', { exact: true }).fill(trackingNumber);
+        await button(main, '송장 등록').click();
+        await heading(main, `연습 완료 · ${scenario}`).waitFor();
+        await sampleOrder
+          .getByText(`송장: 연습 택배 A ${trackingNumber}`, { exact: true })
+          .waitFor();
+      }
+
+      await start.click();
+      await completeShipment('PRACTICE-1411');
+      await button(main, '처음부터 다시').click();
+      await start.click();
+      await heading(main, '1단계 · 주문 확인').waitFor();
+      await sampleOrder.getByText('결제 완료', { exact: true }).waitFor();
+      assert.equal(await sampleOrder.getByText(/^송장:/).count(), 0);
+      await completeShipment('PRACTICE-1411-REPLAY');
+      assert.deepEqual(orderPaymentRequests, []);
+    },
+  );
 
   await t.test(
     '운영자 역할을 확인할 수 없으면 세 업무의 링크를 제공하지 않는다',
