@@ -1,0 +1,146 @@
+@page {
+  size: A4;
+  margin: 17mm 17mm 19mm;
+
+  @bottom-left {
+    content: 'Commerce Foundry · 어드민 빠른 참조';
+    color: #414b58;
+    font:
+      8pt 'Noto Sans CJK KR',
+      sans-serif;
+  }
+
+  @bottom-right {
+    content: counter(page) ' / ' counter(pages);
+    color: #414b58;
+    font:
+      8pt 'Noto Sans CJK KR',
+      sans-serif;
+  }
+}
+
+body {
+  margin: 0;
+  color: #172233;
+  font:
+    10.5pt/1.53 'Noto Sans CJK KR',
+    sans-serif;
+  overflow-wrap: break-word;
+}
+
+.cover {
+  break-after: page;
+}
+
+main > h2:not(:first-child) {
+  break-before: page;
+}
+
+h1,
+h2,
+h3 {
+  break-after: avoid;
+  line-height: 1.28;
+}
+
+h1 {
+  margin: 0 0 0.35em;
+  color: #15395c;
+  font-size: 26pt;
+}
+
+h2 {
+  margin: 0 0 0.65em;
+  padding-bottom: 0.35em;
+  border-bottom: 1pt solid #bac8d6;
+  color: #15395c;
+  font-size: 19pt;
+}
+
+.cover h2 {
+  margin: 0.8em 0 0.25em;
+  font-size: 14pt;
+}
+
+h3 {
+  margin: 0.9em 0 0.35em;
+  color: #15395c;
+  font-size: 13pt;
+}
+
+p,
+ol,
+ul {
+  margin: 0.5em 0 0.75em;
+}
+
+li {
+  margin-bottom: 0.27em;
+  break-inside: avoid;
+}
+
+.cover ul {
+  padding-left: 0;
+  list-style: none;
+}
+
+.cover input[type='checkbox'] {
+  margin-right: 0.45em;
+}
+
+.cover ol {
+  columns: 2;
+  column-gap: 11mm;
+}
+
+table {
+  width: 100%;
+  margin: 0.65em 0;
+  border-collapse: collapse;
+  font-size: 10pt;
+}
+
+tr {
+  break-inside: avoid;
+}
+
+th,
+td {
+  padding: 0.31em 0.5em;
+  border-bottom: 0.5pt solid #bcc9d5;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  background: #ecf1f6;
+}
+
+td:first-child {
+  min-width: 19mm;
+}
+
+a {
+  color: #124c77;
+  text-underline-offset: 0.15em;
+}
+
+code {
+  font-family: inherit;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  max-height: 79mm;
+  margin: 0.65em auto;
+  border: 0.5pt solid #bcc9d5;
+}
+
+img[src$='shipping-example.png'] {
+  max-height: 104mm;
+}
+
+p:has(> img) {
+  break-inside: avoid;
+}

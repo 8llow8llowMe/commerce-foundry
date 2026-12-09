@@ -1,6 +1,6 @@
 # 어드민 빠른 참조 매뉴얼
 
-신규 운영자용 · 편집 원본 v0.1 · 화면 기준 2026-12-08 (`develop` `10d0a14f`)
+신규 운영자용 · 개정판 v1.0 · 화면 기준 2026-12-09 (`develop` `93190f09`)
 
 ## 시작 체크리스트
 
@@ -27,8 +27,12 @@
 
 1. [도움말에서 화면 찾기](verified-workflows.md#도움말에서-화면-찾기)
 2. [상품과 재고](verified-workflows.md#상품과-재고)
-3. [전시와 페이지 초안](verified-workflows.md#전시와-페이지-초안)
-4. [회원과 상담](verified-workflows.md#회원과-상담)
-5. [방문 분석과 매출 리포트](verified-workflows.md#방문-분석과-매출-리포트)
+3. [주문·결제·클레임](verified-workflows.md#주문결제클레임)
+4. [전시와 페이지 초안](verified-workflows.md#전시와-페이지-초안)
+5. [국내·해외 배송비](verified-workflows.md#국내해외-배송비)
+6. [회원과 상담](verified-workflows.md#회원과-상담)
+7. [쇼핑몰 설정](verified-workflows.md#쇼핑몰-설정)
+8. [방문 분석과 매출 리포트](verified-workflows.md#방문-분석과-매출-리포트)
+9. [운영 작업과 권한](verified-workflows.md#운영-작업과-권한)
 
-주문·결제, 배송, 쇼핑몰 설정, 운영 관리의 업무 절차는 후속 원고에서 다룹니다.
+화면 예시는 합성 데이터로 만들었습니다.
