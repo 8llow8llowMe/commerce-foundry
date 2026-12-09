@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.ai.client.AiException;
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses.AppendedMessage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
@@ -500,6 +501,90 @@ abstract class MessagePersistenceContract {
         assertThat(repeated.faqNotice()).isNull();
         verifyNoInteractions(model);
         assertThat(messageRepository.count()).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "KO | 국문 최초 소재 안내입니다. | 국문 개정 소재 안내입니다. | English canvas guide. | 자동 답변을 확인하지 못했습니다. 상담 안내를 확인해 주세요.",
+        "EN | Original English canvas guide. | Revised English canvas guide. | 국문 소재 안내입니다. | We could not verify an automatic answer. Please check the support guidance."
+    })
+    void isolatesPublishedFaqsByConversationLocaleAcrossReplacementAndWithdrawal(ConversationLocale locale, String originalBody,
+                                                                                  String replacementBody, String otherBody, String notice) {
+        String question = "What size is this?";
+        String afterWithdrawalKey = "12345678-1234-1234-1234-123456789abe";
+        var otherLocale = locale == ConversationLocale.KO ? ConversationLocale.EN : ConversationLocale.KO;
+        long id = conversations.createForMember(11, locale).id();
+        long otherId = conversations.createForMember(12, otherLocale).id();
+        var originalRevision = publishFaq(KnowledgeLocale.valueOf(locale.name()), question, originalBody);
+        var otherRevision = publishFaq(KnowledgeLocale.valueOf(otherLocale.name()), question, otherBody);
+        when(model.permitsAnswer(anyLong(), anyLong(), eq(question))).thenReturn(true);
+
+        var original = web.appendWithFaq(id, 11L, null, KEY, question, true);
+        var other = web.appendWithFaq(otherId, 12L, null, KEY, question, true);
+        assertStoredFaq(id, original, originalRevision);
+        assertStoredFaq(otherId, other, otherRevision);
+        assertThat(messageRepository.count()).isEqualTo(4);
+
+        var draft = knowledge.createDraft(originalRevision.documentId(), faqContent(question, replacementBody));
+        knowledge.approve(draft.documentId(), 2, draft.version(), 99, NOW);
+        var replacement = knowledge.publish(draft.documentId(), 2, NOW);
+
+        assertCustomerOnlyReplay(web.appendWithFaq(id, 11L, null, KEY, question, true), original);
+        assertThat(messageRepository.count()).isEqualTo(4);
+        var revised = web.appendWithFaq(id, 11L, null, NEXT_KEY, question, true);
+        assertStoredFaq(id, revised, replacement);
+        assertThat(messageRepository.count()).isEqualTo(6);
+
+        knowledge.archive(replacement.documentId(), replacement.revisionNumber());
+
+        assertCustomerOnlyReplay(web.appendWithFaq(id, 11L, null, NEXT_KEY, question, true), revised);
+        assertThat(messageRepository.count()).isEqualTo(6);
+        var unanswered = web.appendWithFaq(id, 11L, null, afterWithdrawalKey, question, true);
+        assertThat(unanswered.faqAnswer()).isNull();
+        assertThat(unanswered.faqNotice()).isEqualTo(notice);
+        assertThat(messageRepository.findByConversationIdAndSourceCustomerMessageId(id, Long.parseLong(unanswered.id()))).isEmpty();
+
+        assertThat(web.appendWithFaq(otherId, 12L, null, KEY, question, true)).isEqualTo(other);
+        var currentOther = web.appendWithFaq(otherId, 12L, null, NEXT_KEY, question, true);
+        assertStoredFaq(otherId, currentOther, otherRevision);
+        assertStoredFaq(id, original, originalRevision);
+        assertStoredFaq(id, revised, replacement);
+        assertThat(messageRepository.count()).isEqualTo(9);
+        var conversation = repository.findById(id).orElseThrow();
+        assertThat(conversation.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(conversation.getLastSeq()).isEqualTo(5);
+        assertThat(eventRepository.count()).isZero();
+        verify(model).permitsAnswer(id, Long.parseLong(original.id()), question);
+        verify(model).permitsAnswer(id, Long.parseLong(revised.id()), question);
+        verify(model).permitsAnswer(otherId, Long.parseLong(other.id()), question);
+        verify(model).permitsAnswer(otherId, Long.parseLong(currentOther.id()), question);
+        verifyNoMoreInteractions(model);
+        verifyNoInteractions(handoffEvents);
+    }
+
+    private void assertStoredFaq(long conversationId, AppendedMessage result, KnowledgeRevision revision) {
+        assertThat(result.faqNotice()).isNull();
+        assertThat(result.faqAnswer()).isNotNull();
+        var answer = result.faqAnswer();
+        assertThat(answer.documentId()).isEqualTo(Long.toString(revision.documentId()));
+        assertThat(answer.revisionNumber()).isEqualTo(revision.revisionNumber());
+        assertThat(answer.content()).isEqualTo(revision.content().body());
+        assertThat(answer.sourceCustomerMessageId()).isEqualTo(result.id());
+        assertThat(messageRepository.findByConversationIdAndSourceCustomerMessageId(conversationId, Long.parseLong(result.id())))
+            .hasValueSatisfying(saved -> {
+                assertThat(saved.getId()).isEqualTo(Long.parseLong(answer.id()));
+                assertThat(saved.getSeq()).isEqualTo(answer.seq());
+                assertThat(saved.getContent()).isEqualTo(answer.content());
+                assertThat(saved.getKnowledgeDocumentId()).isEqualTo(revision.documentId());
+                assertThat(saved.getKnowledgeRevisionNumber()).isEqualTo(revision.revisionNumber());
+            });
+    }
+
+    private static void assertCustomerOnlyReplay(AppendedMessage replay, AppendedMessage original) {
+        assertThat(replay.id()).isEqualTo(original.id());
+        assertThat(replay.seq()).isEqualTo(original.seq());
+        assertThat(replay.faqAnswer()).isNull();
+        assertThat(replay.faqNotice()).isNull();
     }
 
     private KnowledgeRevision publishFaq(KnowledgeLocale locale, String question, String body) {
