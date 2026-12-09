@@ -244,20 +244,73 @@ class Cafe24PreflightJobFlowTest {
     }
 
     @Test
-    void workerRereadsBothPinnedVersionsOnRetryAndReturnsAStablePrivateReport() {
-        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(PRODUCT_CSV);
-        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG))
-            .willThrow(new MigrationException(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE)).willReturn(SKU_CSV);
-        var execution = execution(request(pairedPayload(ETAG, SKU_ETAG)).payloadJson());
+    void workerReconcilesMixedRowCountsAndReturnsTheSamePrivateReportOnRerun() {
+        byte[] products = """
+            productCode,name,salePrice,weight,hsCode
+            CASE_OK,"합성, 정상",42000,,
 
-        assertJobError(execution, MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
-        var result = handler.execute(execution);
+            CASE_WARN,합성 경고,42000,0,invalid-hs
+            CASE_REJECTED,,invalid-price,,
+            CASE_PARTIAL,합성 옵션 오류,42000,,
+            CASE_NO_SKU,합성 품목 누락,42000,,
+            """.getBytes(StandardCharsets.UTF_8);
+        byte[] skus = """
+            productCode,skuCode,색상,크기,priceDelta,saleStatus
+            CASE_OK,SKU_OK,파랑,소형,0,ON_SALE
+            CASE_WARN,SKU_WARN_1,파랑,소형,0,ON_SALE
+
+            CASE_WARN,SKU_WARN_2,빨강,소형,100,STOP_SELLING
+            CASE_REJECTED,SKU_REJECTED,파랑,소형,0,ON_SALE
+            CASE_PARTIAL,SKU_VALID,파랑,소형,0,ON_SALE
+            CASE_PARTIAL,,빨강,소형,invalid-delta,invalid-status
+            CASE_ORPHAN,SKU_ORPHAN,파랑,소형,0,ON_SALE
+            """.getBytes(StandardCharsets.UTF_8);
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(products);
+        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG))
+            .willThrow(new MigrationException(MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE)).willReturn(skus);
+        var payload = Cafe24PreflightJobPayload.paired(MEMBER_ID, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightJobPayload.Snapshot(SOURCE_ID, (long) products.length, ETAG),
+            new Cafe24PreflightJobPayload.Snapshot(SKU_ID, (long) skus.length, SKU_ETAG));
+        String payloadJson = request(payload).payloadJson();
+
+        assertJobError(execution(payloadJson), MigrationErrorCode.SOURCE_STORAGE_UNAVAILABLE);
+        var result = handler.execute(execution(payloadJson));
+
+        assertThat(result.resultJson()).isNull();
         assertThat(result.file().sensitive()).isTrue();
         assertThat(result.file().fileName()).isEqualTo("cafe24-product-preflight.json");
-        var output = new String(result.file().bytes(), StandardCharsets.UTF_8);
-        assertThat(output).contains("\"inspectedRows\":1", "\"inspectedSkuRows\":1", "\"normalizedSkus\":1")
-            .doesNotContain(SOURCE_ID.toString(), SKU_ID.toString(), "synthetic-sku-version", "SYNTHETIC_CODE", "SYNTHETIC_SKU", "합성색상");
-        assertThat(handler.execute(execution).file().bytes()).isEqualTo(result.file().bytes());
+        assertThat(result.file().contentType()).isEqualTo("application/json");
+        assertThat(JSON.readTree(result.file().bytes())).isEqualTo(JSON.readTree("""
+            {
+              "products": {
+                "inspectedRows": 5, "acceptedRows": 4, "rejectedRows": 1,
+                "issueCounts": {"WEIGHT_INVALID": 1, "HS_CODE_INVALID": 1, "NAME_REQUIRED": 1, "PRICE_INVALID": 1},
+                "issues": [
+                  {"rowNumber": 2, "field": "weightGrams", "code": "WEIGHT_INVALID"},
+                  {"rowNumber": 2, "field": "hsCode", "code": "HS_CODE_INVALID"},
+                  {"rowNumber": 3, "field": "name", "code": "NAME_REQUIRED"},
+                  {"rowNumber": 3, "field": "salePrice", "code": "PRICE_INVALID"}
+                ]
+              },
+              "options": {
+                "inspectedSkuRows": 7, "normalizedProducts": 2, "normalizedSkus": 3,
+                "issueCounts": {
+                  "OPTION_PRODUCT_REJECTED": 1, "OPTION_PRODUCT_NOT_FOUND": 1,
+                  "OPTION_SKU_KEY_REQUIRED": 1, "OPTION_STATUS_INVALID": 1,
+                  "OPTION_PRICE_INVALID": 1, "OPTION_SKU_MISSING": 1
+                },
+                "issues": [
+                  {"sourceFile": "SKU", "rowNumber": 4, "field": "sourceKey", "code": "OPTION_PRODUCT_REJECTED"},
+                  {"sourceFile": "SKU", "rowNumber": 7, "field": "sourceKey", "code": "OPTION_PRODUCT_NOT_FOUND"},
+                  {"sourceFile": "SKU", "rowNumber": 6, "field": "skuKey", "code": "OPTION_SKU_KEY_REQUIRED"},
+                  {"sourceFile": "SKU", "rowNumber": 6, "field": "saleStatus", "code": "OPTION_STATUS_INVALID"},
+                  {"sourceFile": "SKU", "rowNumber": 6, "field": "priceDelta", "code": "OPTION_PRICE_INVALID"},
+                  {"sourceFile": "PRODUCT", "rowNumber": 5, "field": "skus", "code": "OPTION_SKU_MISSING"}
+                ]
+              }
+            }
+            """));
+        assertThat(handler.execute(execution(payloadJson)).file().bytes()).isEqualTo(result.file().bytes());
         verify(storage, times(3)).read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG);
         verify(storage, times(3)).read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG);
         verifyNoMoreInteractions(storage);
