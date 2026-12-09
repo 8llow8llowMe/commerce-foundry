@@ -1,6 +1,12 @@
 package com.commercefoundry;
 
+import static com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Finding.PRODUCT_PRICE_BASE_DRIFT;
+import static com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Finding.PRODUCT_PRICE_BASE_MISSING;
+import static com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Finding.SKU_PRICE_BASE_DRIFT;
+import static com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Finding.SKU_PRICE_BASE_MISSING;
+import static com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Verdict.READY;
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,18 +18,24 @@ import com.commercefoundry.domainlayer.product.application.exception.ProductErro
 import com.commercefoundry.domainlayer.product.application.exception.ProductException;
 import com.commercefoundry.domainlayer.product.application.model.PriceBackfillModel.Mode;
 import com.commercefoundry.domainlayer.product.application.model.PriceBackfillModel.Outcome;
+import com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Report;
+import com.commercefoundry.domainlayer.product.application.port.in.PriceMigrationPreflightUseCase;
 import com.commercefoundry.domainlayer.product.application.service.processor.LegacyPriceWriteProcessor;
+import com.commercefoundry.domainlayer.product.domain.model.LegacyPriceWritePlan;
 import com.commercefoundry.domainlayer.product.domain.model.ProductCurrencyPrice;
 import com.commercefoundry.domainlayer.product.domain.model.SkuCurrencyPrice;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Container;
@@ -35,6 +47,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @EnabledWithDockerOrOnCi
 @TestPropertySource(properties = "spring.jpa.hibernate.ddl-auto=validate")
 class PriceBackfillPostgresIntegrationTest extends PriceBackfillIntegrationTest {
+    @Autowired PriceMigrationPreflightUseCase preflight;
     @MockitoSpyBean LegacyPriceWriteProcessor coordinator;
 
     @Container
@@ -102,6 +115,74 @@ class PriceBackfillPostgresIntegrationTest extends PriceBackfillIntegrationTest 
         });
         assertThat(prices.findSkuPrices(List.of(SKU, SKU + 1))).hasSize(2);
     }
+
+    @Test
+    void applyResumesAfterInterruptedProductTransactionAndPreservesCommittedPriceRows() {
+        var original = priceRows();
+        var interruption = new DataAccessResourceFailureException("synthetic interruption after price inserts");
+        // USD 상품의 INSERT가 flush된 뒤 실패시키고, 앞선 KRW 상품은 이미 커밋된 상태를 만든다.
+        tx.executeWithoutResult(s -> doAnswer(call -> {
+            call.callRealMethod();
+            LegacyPriceWritePlan plan = call.getArgument(0);
+            if (plan.skuInserts().stream().anyMatch(price -> price.skuId() == SKU + 2)) {
+                assertThat(jdbc.queryForObject("select count(*) from product.sku_price where sku_id = ?", Long.class, SKU + 2))
+                    .isEqualTo(1L);
+                throw interruption;
+            }
+            return null;
+        }).when(coordinator).write(any()));
+
+        assertThatThrownBy(() -> backfill.run(Mode.APPLY)).isSameAs(interruption);
+        var partial = priceRows();
+        assertThat(partial.products()).hasSize(original.products().size() + 1).containsAll(original.products());
+        assertThat(partial.skus()).hasSize(original.skus().size() + 2).containsAll(original.skus());
+        assertThat(versions()).containsExactlyInAnyOrderEntriesOf(Map.of(KRW_PRODUCT, 1L, USD_PRODUCT, 0L, DELETED, 0L, COMPLETE, 0L));
+        assertReadiness(preflight.run(), 1, 2);
+
+        reset(coordinator);
+        var resumed = backfill.run(Mode.APPLY);
+
+        assertThat(resumed.before()).isEqualTo(READY);
+        assertThat(resumed.tally().outcomes()).containsExactlyInAnyOrderEntriesOf(Map.of(
+            Outcome.FILLED, 2L, Outcome.COMPLETE, 2L, Outcome.WOULD_FILL, 0L,
+            Outcome.CONFLICT, 0L, Outcome.INVALID, 0L, Outcome.NOT_FOUND, 0L));
+        assertThat(resumed.tally().productPrices()).isEqualTo(1);
+        assertThat(resumed.tally().skuPrices()).isEqualTo(2);
+        assertReadiness(resumed.after(), 0, 0);
+        assertThat(versions()).containsExactlyInAnyOrderEntriesOf(Map.of(KRW_PRODUCT, 1L, USD_PRODUCT, 1L, DELETED, 1L, COMPLETE, 0L));
+        assertThat(prices.findSkuPrices(List.of(SKU + 2))).singleElement()
+            .satisfies(price -> assertThat(price.additionalPrice()).isEqualTo(Money.of(0, USD)));
+
+        var complete = priceRows();
+        assertThat(complete.products()).hasSize(partial.products().size() + 1).containsAll(partial.products());
+        assertThat(complete.skus()).hasSize(partial.skus().size() + 2).containsAll(partial.skus());
+        var completeVersions = versions();
+        var again = backfill.run(Mode.APPLY);
+
+        assertThat(again.tally().count(Outcome.COMPLETE)).isEqualTo(4);
+        assertThat(again.tally().productPrices()).isZero();
+        assertThat(again.tally().skuPrices()).isZero();
+        assertThat(priceRows()).isEqualTo(complete);
+        assertThat(versions()).isEqualTo(completeVersions);
+    }
+
+    private static void assertReadiness(Report report, long missingProducts, long missingSkus) {
+        assertThat(report.verdict()).isEqualTo(READY);
+        assertThat(report.count(PRODUCT_PRICE_BASE_DRIFT)).isZero();
+        assertThat(report.count(SKU_PRICE_BASE_DRIFT)).isZero();
+        assertThat(report.count(PRODUCT_PRICE_BASE_MISSING)).isEqualTo(missingProducts);
+        assertThat(report.count(SKU_PRICE_BASE_MISSING)).isEqualTo(missingSkus);
+    }
+
+    private PriceRows priceRows() {
+        return new PriceRows(
+            jdbc.queryForList("select * from product.product_price where product_id in (?, ?, ?, ?) order by id",
+                KRW_PRODUCT, USD_PRODUCT, DELETED, COMPLETE),
+            jdbc.queryForList("select * from product.sku_price where sku_id in (?, ?, ?, ?, ?) order by id",
+                SKU, SKU + 1, SKU + 2, SKU + 3, SKU + 4));
+    }
+
+    private record PriceRows(List<Map<String, Object>> products, List<Map<String, Object>> skus) { }
 
     private static void await(CountDownLatch latch) throws InterruptedException {
         if (!latch.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("transaction barrier timed out");
