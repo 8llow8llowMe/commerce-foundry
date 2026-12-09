@@ -37,10 +37,12 @@ import {
   toDocument,
   updateBlockSpan,
   updateReference,
+  updateTextMark,
   updateTextRun,
   type Block,
   type EditorBlock,
   type SpanField,
+  type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 import { SortableBlockRow, type MoveControl } from '@/app/grid-preview-prototype/SortableBlockRow';
@@ -191,6 +193,17 @@ export function GridDraftEditor({
   function changeText(key: string, index: number, text: string, childIndex?: number) {
     if (fieldsLocked) return;
     editItems((current) => updateTextRun(current, key, index, text, childIndex));
+  }
+
+  function changeMark(
+    key: string,
+    index: number,
+    mark: TextMark,
+    checked: boolean,
+    childIndex?: number,
+  ) {
+    if (fieldsLocked) return;
+    editItems((current) => updateTextMark(current, key, index, mark, checked, childIndex));
   }
 
   if (publicationPageId && view.kind === 'unopened' && view.denied) {
@@ -344,6 +357,7 @@ export function GridDraftEditor({
               runs={block.runs}
               readOnly={fieldsLocked}
               onTextChange={(index, text) => changeText(key, index, text)}
+              onMarkChange={(index, mark, checked) => changeMark(key, index, mark, checked)}
             />
           ) : block.type === 'group' ? (
             <GroupLayoutFields
@@ -355,6 +369,9 @@ export function GridDraftEditor({
               onAddText={() => addGroupText(key)}
               onSpanChange={(child, field, span) => changeSpan(key, field, span, child)}
               onTextChange={(child, index, text) => changeText(key, index, text, child)}
+              onMarkChange={(child, index, mark, checked) =>
+                changeMark(key, index, mark, checked, child)
+              }
             />
           ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
             <div key={key} className="min-w-0 bg-muted p-3">

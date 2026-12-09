@@ -42,17 +42,22 @@ const LOCALES = [
   { lang: 'ko', path: '/pages/' + SLUG, missing: '준비 중이거나 없는 페이지입니다.' },
   { lang: 'en', path: '/en/pages/' + SLUG, missing: 'This page is coming soon or does not exist.' },
 ];
-const textBlock = (text, desktopSpan, mobileSpan) => ({
+const textBlock = (text, desktopSpan, mobileSpan, marks) => ({
   type: 'text',
   desktopSpan,
   mobileSpan,
-  runs: [{ text, marks: [] }],
+  runs: [{ text, marks }],
 });
 const EXPECTED = {
   schemaVersion: 1,
   blocks: [
-    textBlock(INTRO, 5, 12),
-    { type: 'group', desktopSpan: 7, mobileSpan: 12, children: [textBlock(GROUP_COPY, 4, 9)] },
+    textBlock(INTRO, 5, 12, ['bold', 'italic']),
+    {
+      type: 'group',
+      desktopSpan: 7,
+      mobileSpan: 12,
+      children: [textBlock(GROUP_COPY, 4, 9, ['italic'])],
+    },
     { type: 'product', desktopSpan: 6, mobileSpan: 8, productId: PRODUCT_ID },
     { type: 'look', desktopSpan: 6, mobileSpan: 4, lookId: LOOK_ID },
   ],
@@ -196,6 +201,35 @@ function spanInput(page, block, device) {
   return page.getByRole('combobox', { name: `${block} ${device} 칸 수`, exact: true });
 }
 
+const markControl = (page, label) => page.getByRole('checkbox', { name: label, exact: true });
+
+async function focusMarkWithTab(page, label) {
+  const control = markControl(page, label);
+  await page.keyboard.press('Tab');
+  assert.equal(await control.evaluate((node) => node === document.activeElement), true);
+  return control;
+}
+
+async function assertEmphasis(grid) {
+  const intro = grid.locator(':scope > [data-block-type="text"] p');
+  const nested = grid.locator(':scope > [data-block-type="group"] [data-block-type="text"] p');
+  assert.equal(await intro.locator('strong').textContent(), INTRO);
+  assert.equal(await intro.locator('em').textContent(), INTRO);
+  assert.equal(await nested.locator('em').textContent(), GROUP_COPY);
+  assert.equal(await nested.locator('strong').count(), 0);
+  for (const paragraph of [intro, nested]) {
+    assert.equal(
+      await paragraph.evaluate((node) => {
+        const size = getComputedStyle(node).fontSize;
+        return [...node.querySelectorAll('strong, em')].every(
+          (child) => getComputedStyle(child).fontSize === size,
+        );
+      }),
+      true,
+    );
+  }
+}
+
 async function assertGrid(page, grid, groupGridSelector, field) {
   const actual = await grid.evaluate(
     (node, groupGridSelector) =>
@@ -255,9 +289,31 @@ test(
       await text(editor, '초안 버전 1').waitFor();
 
       await addBlock(editor, '텍스트');
-      await editor.getByLabel('소개 문구 텍스트 1', { exact: true }).fill(INTRO);
+      const introInput = editor.getByLabel('소개 문구 텍스트 1', { exact: true });
+      await introInput.fill(INTRO);
+      await introInput.focus();
+      const introBold = await focusMarkWithTab(editor, '소개 문구 텍스트 1 굵게');
+      assert.equal(await introBold.isChecked(), false);
+      await editor.keyboard.press('Space');
+      assert.equal(await introBold.isChecked(), true);
+      const introItalic = await focusMarkWithTab(editor, '소개 문구 텍스트 1 기울임');
+      assert.equal(await introItalic.isChecked(), false);
+      await editor.keyboard.press('Space');
+      assert.equal(await introItalic.isChecked(), true);
       await addBlock(editor, '그룹');
-      await editor.getByLabel('그룹 하위 블록 1 텍스트 1', { exact: true }).fill(GROUP_COPY);
+      const groupInput = editor.getByLabel('그룹 하위 블록 1 텍스트 1', { exact: true });
+      await groupInput.fill(GROUP_COPY);
+      await groupInput.focus();
+      const groupBold = await focusMarkWithTab(editor, '그룹 하위 블록 1 텍스트 1 굵게');
+      assert.equal(await groupBold.isChecked(), false);
+      await editor.keyboard.press('Space');
+      assert.equal(await groupBold.isChecked(), true);
+      await editor.keyboard.press('Space');
+      assert.equal(await groupBold.isChecked(), false);
+      const groupItalic = await focusMarkWithTab(editor, '그룹 하위 블록 1 텍스트 1 기울임');
+      await editor.keyboard.press('Space');
+      assert.equal(await groupItalic.isChecked(), true);
+      assert.equal(gateway.mutations.length, 2);
       await addReference(editor, '상품', PRODUCT_NAME, PRODUCT_ID);
       await addReference(editor, '룩', LOOK_TITLE, LOOK_ID);
 
@@ -274,11 +330,18 @@ test(
           String(EXPECTED.blocks[1].children[0][field]),
         );
         await assertGrid(editor, draftGrid, '[data-testid="grid-preview-group-grid"]', field);
+        await assertEmphasis(draftGrid);
       }
       await button(editor, '초안 저장').click();
       await text(editor, '초안 버전 2').waitFor();
       await button(editor, '최신 초안 조회').click();
       await text(editor, '최신 초안을 확인했습니다.').waitFor();
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.equal(await introBold.isChecked(), true);
+      assert.equal(await introItalic.isChecked(), true);
+      assert.equal(await groupBold.isChecked(), false);
+      assert.equal(await groupItalic.isChecked(), true);
       assert.deepEqual(
         JSON.parse(await editor.getByTestId('grid-preview-document-json').textContent()),
         EXPECTED,
@@ -322,6 +385,25 @@ test(
             LOOK_ID,
           );
           await assertGrid(customer, grid, '[data-page-document-lanes]', field);
+          await assertEmphasis(grid);
+          const productTitle = text(grid.locator('[data-block-type="product"] p'), PRODUCT_NAME);
+          const titleStyle = await productTitle.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return {
+              clamp: style.webkitLineClamp,
+              fontSize: style.fontSize,
+              whiteSpace: style.whiteSpace,
+              overflow: style.textOverflow,
+            };
+          });
+          if (width === 1440) {
+            assert.equal(titleStyle.clamp, '2');
+            assert.equal(titleStyle.fontSize, '14px');
+          } else {
+            assert.equal(titleStyle.whiteSpace, 'nowrap');
+            assert.equal(titleStyle.overflow, 'ellipsis');
+            assert.equal(titleStyle.fontSize, '13px');
+          }
         }
         assert.ok(
           gateway.publicReads.some(

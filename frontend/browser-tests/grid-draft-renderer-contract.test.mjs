@@ -175,10 +175,13 @@ async function openSyntheticEditor(page, context, origin, path = ADMIN_PATH) {
 
 async function tabTo(page, target, key = 'Tab') {
   const focused = target.and(page.locator(':focus'));
-  for (let step = 0; step < 30 && !(await focused.count()); step += 1) {
+  const controls = await page
+    .locator('a[href], button, input, select, textarea, summary, [tabindex]')
+    .count();
+  for (let step = 0; step <= controls && !(await focused.count()); step += 1) {
     await page.keyboard.press(key);
   }
-  assert.equal(await focused.count(), 1);
+  assert.equal(await focused.count(), 1, `${key} did not focus ${target}`);
 }
 
 async function assertKeyboardEditing(page, context, origin) {
@@ -241,6 +244,13 @@ async function assertKeyboardEditing(page, context, origin) {
     exact: true,
   });
   const childAdd = button('샘플 그룹에 하위 텍스트 추가');
+  const introBold = page.getByRole('checkbox', { name: '소개 문구 텍스트 1 굵게', exact: true });
+  const childItalic = page.getByRole('checkbox', {
+    name: '샘플 그룹 하위 블록 1 텍스트 1 기울임',
+    exact: true,
+  });
+  assert.equal(await introBold.isDisabled(), true);
+  assert.equal(await childItalic.isDisabled(), true);
   assert.equal(await introText.isEditable(), false);
   assert.equal(await childText.isEditable(), false);
   assert.equal(await childSpan.isDisabled(), true);
@@ -250,6 +260,8 @@ async function assertKeyboardEditing(page, context, origin) {
   await page.keyboard.press('Escape');
   await status('‘소개 문구’ 블록 이동을 취소했습니다.');
   await page.mouse.up();
+  assert.equal(await introBold.isEnabled(), true);
+  assert.equal(await childItalic.isEnabled(), true);
   assert.equal(await introText.isEditable(), true);
   assert.equal(await childText.isEditable(), true);
   assert.equal(await childSpan.isEnabled(), true);
