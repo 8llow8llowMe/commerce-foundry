@@ -53,8 +53,15 @@ export async function startOperatorCampaignGateway() {
   const adminReads = [];
   const publicReads = [];
   const errors = [];
+  const versions = new Map();
+  const publications = new Map();
   let draft = null;
   let publication = null;
+
+  function recordDraft(snapshot) {
+    versions.set(snapshot.version, snapshot);
+    draft = snapshot;
+  }
 
   const server = createServer((request, response) => {
     void route(request, response).catch((error) => {
@@ -65,7 +72,7 @@ export async function startOperatorCampaignGateway() {
   });
 
   async function route(request, response) {
-    const { pathname: path } = new URL(request.url, 'http://localhost');
+    const { pathname: path, searchParams } = new URL(request.url, 'http://localhost');
     const { method } = request;
     const authorization = request.headers.authorization;
     const role = ['ADMIN', 'STAFF'].find(
@@ -139,13 +146,42 @@ export async function startOperatorCampaignGateway() {
       });
     }
 
-    if (path === ADMIN_PAGES || path === ADMIN_PAGE || path === ADMIN_PAGE + '/publication') {
+    const action = path.startsWith(ADMIN_PAGE + '/') ? path.slice(ADMIN_PAGE.length + 1) : '';
+    const versionDetail = /^versions\/([1-9]\d*)$/.exec(action);
+    const restoration = /^publications\/([1-9]\d*)\/restoration$/.exec(action);
+    if (
+      path === ADMIN_PAGES ||
+      path === ADMIN_PAGE ||
+      action === 'publication' ||
+      action === 'publications' ||
+      versionDetail ||
+      restoration
+    ) {
       assert.equal(request.headers.cookie, undefined);
       if (!role) return json(response, 401, null, 'SECURITY_001');
       if (method === 'GET' && path === ADMIN_PAGE) {
         adminReads.push({ role, version: draft?.version ?? null });
         if (role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
         return draft ? json(response, 200, draft) : json(response, 404, null, 'PAGE_DOCUMENT_001');
+      }
+      if (method === 'GET' && (action === 'publications' || versionDetail)) {
+        if (role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
+        if (versionDetail) {
+          const snapshot = versions.get(Number(versionDetail[1]));
+          return snapshot
+            ? json(response, 200, snapshot)
+            : json(response, 404, null, 'PAGE_DOCUMENT_001');
+        }
+        assert.equal(searchParams.get('page'), '0');
+        assert.equal(searchParams.get('size'), '20');
+        const contents = [...publications.values()].reverse();
+        return json(response, 200, {
+          contents,
+          page: 0,
+          size: 20,
+          totalElements: contents.length,
+          totalPages: contents.length === 0 ? 0 : 1,
+        });
       }
       if (!['POST', 'PUT'].includes(method)) return json(response, 405, null, 'COMMON_002');
       const body = await readJson(request);
@@ -154,37 +190,47 @@ export async function startOperatorCampaignGateway() {
 
       if (method === 'POST' && path === ADMIN_PAGES && !draft) {
         assert.deepEqual(body, { slug: SLUG, title: TITLE, documentJson: EMPTY_DOCUMENT });
-        draft = {
+        recordDraft({
           ...body,
           pageId: PAGE_ID,
           version: 1,
           schemaVersion: 1,
           authoredBy: '9007199254740992',
           createdAt: STAMP,
-        };
+        });
         return json(response, 201, draft, null, { location: ADMIN_PAGE });
       }
       if (method === 'PUT' && path === ADMIN_PAGE && body.expectedVersion === draft?.version) {
-        draft = {
+        recordDraft({
           ...draft,
           title: body.title,
           documentJson: body.documentJson,
           version: draft.version + 1,
-        };
+        });
         return json(response, 200, draft);
       }
       if (
         method === 'POST' &&
-        path === ADMIN_PAGE + '/publication' &&
+        action === 'publication' &&
         body.expectedVersion === draft?.version
       ) {
         publication = draft;
-        return json(response, 200, {
+        const record = {
           pageId: PAGE_ID,
           version: publication.version,
           publishedBy: '9007199254740992',
           publishedAt: STAMP,
-        });
+        };
+        publications.set(record.version, record);
+        return json(response, 200, record);
+      }
+      if (method === 'POST' && restoration && body.expectedVersion === draft?.version) {
+        const version = Number(restoration[1]);
+        if (!publications.has(version)) return json(response, 404, null, 'PAGE_DOCUMENT_001');
+        if (version === draft.version) return json(response, 200, draft);
+        const source = versions.get(version);
+        recordDraft({ ...source, version: draft.version + 1 });
+        return json(response, 200, draft);
       }
       return json(response, 409, null, 'PAGE_DOCUMENT_021');
     }
