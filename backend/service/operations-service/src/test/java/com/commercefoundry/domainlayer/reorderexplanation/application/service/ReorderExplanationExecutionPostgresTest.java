@@ -309,6 +309,7 @@ class ReorderExplanationExecutionPostgresTest {
     private record Execution(Job job) implements JobExecution {
         @Override public long jobId() { return job.id(); }
         @Override public String type() { return job.type(); }
+        @Override public String workerId() { return job.workerId(); }
         @Override public int attempt() { return job.attempt(); }
         @Override public String payloadJson() { return job.payloadJson(); }
         @Override public Instant startedAt() { return job.startedAt(); }

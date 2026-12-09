@@ -17,6 +17,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantSalesQuestionExecutionAccess;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
@@ -53,12 +54,36 @@ public class AssistantSalesQuestionSourceFacade {
     private final SalesReportStoreProcessor reports;
     private final AssistantSalesSnapshotProcessor snapshots;
 
-    /**
-     * 엔진이 가져간 질문에서 이미 저장된 매출 원천을 읽는다. 처리기 등록과 접수는 이 호출의 책임이 아니다.
-     * 작업 자체는 관측이 끝나면 완료하고, 기존 결과 조회에서 원천의 상태와 근거를 다시 읽는다.
-     */
+    /** 현재 권한을 확인할 대상을 커밋된 실행 행에서 읽는다. */
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
-    public JobOutcome executePreparedQuestion(JobExecution execution) {
+    public long executionRequester(JobExecution execution) {
+        var question = requireRunningQuestion(execution);
+        requireStoredScope(question);
+        return question.requestedByMemberId();
+    }
+
+    /** 권한 조회 도중 실행을 잃었으면 원천을 읽지 않는다. */
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public JobOutcome observeQuestion(JobExecution execution, long requesterId, AssistantSalesQuestionExecutionAccess access) {
+        var question = requireRunningQuestion(execution);
+        if (question.requestedByMemberId() != requesterId) {
+            throw new JobExecutionException(EXECUTION_INVALID, false);
+        }
+        if (access == AssistantSalesQuestionExecutionAccess.DENIED) {
+            throw new JobExecutionException("ASSISTANT_SALES_ACCESS_DENIED", false);
+        }
+        if (access != AssistantSalesQuestionExecutionAccess.GRANTED) {
+            throw new JobExecutionException("ASSISTANT_SALES_ACCESS_UNAVAILABLE", true);
+        }
+        var source = readSourceAnswer(requireStoredScope(question));
+        if (source.sourceJobStatus() == SourceJobStatus.UNAVAILABLE) {
+            throw new JobExecutionException(SOURCE_UNAVAILABLE, false);
+        }
+        execution.checkpoint(90, "연결된 매출 리포트를 확인했습니다.");
+        return JobOutcome.empty();
+    }
+
+    private Job requireRunningQuestion(JobExecution execution) {
         if (!JOB_TYPE.equals(execution.type()) || execution.jobId() <= 0) {
             throw new JobExecutionException(EXECUTION_INVALID, false);
         }
@@ -68,20 +93,18 @@ public class AssistantSalesQuestionSourceFacade {
                 && job.attempt() == execution.attempt() && job.payloadJson().equals(execution.payloadJson())
                 && job.requestedByMemberId() != null && job.requestedByMemberId() > 0)
             .orElseThrow(() -> new JobExecutionException(EXECUTION_INVALID, false));
-        if (!question.leaseExpiresAt().isAfter(clock.instant())) {
+        if (!question.isOwnedBy(execution.workerId(), execution.attempt()) || !question.leaseExpiresAt().isAfter(clock.instant())) {
             throw new JobCancelledException(JobCancelledException.Reason.LEASE_LOST);
         }
         if (question.cancelRequested()) {
             throw new JobCancelledException(JobCancelledException.Reason.CANCEL_REQUESTED);
         }
-        var input = readStoredScope(question.payloadJson(), question.startedAt())
+        return question;
+    }
+
+    private EvidenceScope requireStoredScope(Job question) {
+        return readStoredScope(question.payloadJson(), question.startedAt())
             .orElseThrow(() -> new JobExecutionException(PAYLOAD_INVALID, false));
-        var source = readSourceAnswer(input);
-        if (source.sourceJobStatus() == SourceJobStatus.UNAVAILABLE) {
-            throw new JobExecutionException(SOURCE_UNAVAILABLE, false);
-        }
-        execution.checkpoint(90, "연결된 매출 리포트를 확인했습니다.");
-        return JobOutcome.empty();
     }
 
     AssistantSalesAnswerView readSourceAnswer(EvidenceScope input) {
