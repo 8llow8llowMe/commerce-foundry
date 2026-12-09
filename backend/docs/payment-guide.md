@@ -1319,6 +1319,18 @@ PG 정산 내역을 우리 결제 기록과 매일 대조한다(#219). **수집 
 `payment_cancel` 원장에는 PG 취소 거래키가 없어 기존 판정은 결제별 누계를 사용한다. 자료원 수집·정규화·판정은 payment 정산 컨텍스트가 소유한다.
 operations는 매출일로 내부 대사 작업을 요청하고 응답에서 매출일과 건수를 읽는다. 향후 통화별 작업이 필요하면 원천과 통화 식별을 포함한 서비스 간 계약을 먼저 합의한다.
 
+#### Operations 정산 작업 결과 검증
+
+`SettlementReconcileClientAdapterTest`는 이틀의 WireMock 응답에서 기존 `pgAmountTotal`에 각각 KRW 원과 USD 센트를 넣는다.
+테스트 전용 `usdObservation` 필드에는 별도의 USD 센트 금액과 합성 불일치 건수를 넣는다. Operations 작업은 기존 응답의 날짜별 `newMismatchCount`(2건과 3건)만 합쳐 5건을 기록한다.
+시험은 H2에 저장된 작업 결과 JSON의 전체 내용, 어드민 작업 상세의 상태·진행 정보, 수신자의 불일치 알림 제목과 작업 링크를 확인한다.
+USD 금액과 관측 필드는 소비자 경계를 확인하기 위한 합성 입력이다. USD 거래의 대사와 불일치 기록은 위 자료원 계약의 후속 범위다.
+
+```bash
+cd backend
+./gradlew :service:operations-service:test --tests '*SettlementReconcileClientAdapterTest'
+```
+
 #### 공개 자료의 필드와 단위 (2026-12-06 확인)
 
 토스는 PayPal 연동의 정산 API 미지원을 안내한다. 공개 수수료 안내의 PayPal 항목은 결제 통화를 USD, 정산 통화를 KRW로 표기하고 USD 정산을 지원 예정으로 표기한다.

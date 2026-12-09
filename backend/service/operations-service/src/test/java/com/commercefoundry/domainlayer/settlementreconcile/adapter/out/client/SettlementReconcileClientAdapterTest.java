@@ -3,25 +3,39 @@ package com.commercefoundry.domainlayer.settlementreconcile.adapter.out.client;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
+import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
+import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
+import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
+import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.notification.application.port.in.NotificationAdminUseCase;
 import com.commercefoundry.domainlayer.settlementreconcile.application.model.SettlementReconcileFailure;
 import com.commercefoundry.domainlayer.settlementreconcile.application.model.SettlementReconcileFailure.Kind;
 import com.commercefoundry.domainlayer.settlementreconcile.application.port.out.SettlementReconcileGatewayPort;
 import com.commercefoundry.domainlayer.settlementreconcile.application.port.out.query.SettlementReconcileQueryResult;
+import com.commercefoundry.domainlayer.settlementreconcile.application.service.processor.SettlementReconcileJobProcessor;
+import com.commercefoundry.domainlayer.settlementreconcile.domain.model.SettlementReconcilePeriod;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
+import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.http.Fault;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -36,12 +50,14 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 실제 Feign(서비스 토큰 · Spring 인코더 · 디코더 · 오류 디코더) → WireMock payment. 본문은 payment PR1(#219)의 {@code SettlementReconcileResponse} ·
- * {@code SettlementExceptionHandler} 응답 모양 그대로다. 컨텍스트 구성(프로퍼티 · {@code DirtiesContext})은 {@code PaymentAnomalyObservationClientTest} 와 같다.
+ * {@code SettlementExceptionHandler} 응답을 기준으로 한다. 작업 흐름도 같은 스텁과 실제 저장·조회 빈으로 검증한다.
  */
 @SpringBootTest(properties = {"operations.jobs.worker.enabled=false", "operations.jobs.planner.enabled=false",
+    "operations.settlement-reconcile.enabled=true",
     "spring.datasource.url=jdbc:h2:mem:settlement-reconcile-http;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS operations"})
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -49,6 +65,7 @@ import org.springframework.test.context.DynamicPropertySource;
 class SettlementReconcileClientAdapterTest {
 
     private static final String PATH = "/internal/v1/settlements/reconcile";
+    private static final String RECIPIENTS = "/internal/v1/admin-notification-recipients";
     private static final LocalDate SOLD_DATE = LocalDate.of(2026, 11, 20);
     private static final String SENTINEL = "SENTINEL_PRIVATE_PAYMENT_BODY";
     private static final WireMockServer SERVER = start();
@@ -59,9 +76,21 @@ class SettlementReconcileClientAdapterTest {
     CircuitBreakerRegistry circuits;
     @Autowired
     Environment environment;
+    @Autowired
+    Clock clock;
+    @Autowired
+    ObjectMapper mapper;
+    @Autowired
+    JobRepositoryPort jobs;
+    @Autowired
+    JobWorkerUseCase worker;
+    @Autowired
+    JobAdminUseCase jobAdmin;
+    @Autowired
+    NotificationAdminUseCase notificationAdmin;
 
     private static WireMockServer start() {
-        var server = new WireMockServer(wireMockConfig().dynamicPort());
+        var server = new WireMockServer(wireMockConfig().bindAddress("127.0.0.1").dynamicPort());
         server.start();
         return server;
     }
@@ -69,6 +98,7 @@ class SettlementReconcileClientAdapterTest {
     @DynamicPropertySource
     static void url(DynamicPropertyRegistry properties) {
         properties.add("spring.cloud.openfeign.client.config.settlementReconcileClient.url", SERVER::baseUrl);
+        properties.add("spring.cloud.openfeign.client.config.notificationRecipientClient.url", SERVER::baseUrl);
     }
 
     @BeforeEach
@@ -115,6 +145,60 @@ class SettlementReconcileClientAdapterTest {
         assertThat(jwt.getClaimAsString("iss")).isEqualTo("operations-service");
         assertThat(environment.getProperty("spring.cloud.openfeign.client.config.settlementReconcileClient.connect-timeout")).isEqualTo("2000");
         assertThat(environment.getProperty("spring.cloud.openfeign.client.config.settlementReconcileClient.read-timeout")).isEqualTo("900000");
+    }
+
+    @Test
+    @DisplayName("합성 KRW 원과 USD 센트가 있어도 작업 저장·조회·불일치 알림에는 신규 건수만 남는다")
+    void storesAndReadsOnlyNewMismatchCountsDespiteMixedCurrencyAmounts() {
+        long jobId = 738_001L;
+        long recipientId = 738_002L;
+        String type = SettlementReconcileJobProcessor.TYPE;
+        LocalDate newest = SettlementReconcilePeriod.today(clock).minusDays(2);
+        LocalDate oldest = newest.minusDays(1);
+        stubResultWithUsdObservation(newest, "KRW", -1500, 1234, 17, 2);
+        stubResultWithUsdObservation(oldest, "USD", 567, 987, 19, 3);
+        SERVER.stubFor(get(urlPathEqualTo(RECIPIENTS)).willReturn(aResponse().withHeader("Content-Type", "application/json").withBody("""
+            {"dataHeader":{"success":true},"dataBody":{"memberIds":["%d"]}}
+            """.formatted(recipientId))));
+
+        String payload = """
+            {"from":"%s","to":"%s"}
+            """.formatted(oldest, newest);
+        jobs.insert(Job.register(jobId, type, payload, null, null, 0, clock.instant(), 3));
+        assertThat(worker.dispatch(jobId, 0, type)).isEqualTo(JobDispatchResult.STARTED);
+
+        String summary = "2일 중 2일 확인, 새로 맞지 않는 거래 5건";
+        var expectedResult = mapper.readTree("""
+            {"totalDays":2,"confirmedDays":2,"skippedDays":0,"newMismatchCount":5,"summary":"%s"}
+            """.formatted(summary));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+            assertThat(jobs.findSucceededResultJson(jobId, type)).hasValueSatisfying(result ->
+                assertThat(mapper.readTree(result)).isEqualTo(expectedResult)));
+
+        var detail = jobAdmin.getJob(jobId, recipientId, Set.of(AdminPermission.REPORT_READ, AdminPermission.SETTLEMENT_READ));
+        assertThat(detail.status().code()).isEqualTo("SUCCEEDED");
+        assertThat(detail.progressPercent()).isEqualTo(100);
+        // 짧은 작업은 heartbeat가 checkpoint를 저장하기 전에 끝날 수 있다.
+        assertThat(detail.progressMessage()).isIn(null, "정산 대사 확인 중 (0/2일 확인)", "정산 대사 확인 중 (1/2일 확인)", summary);
+        assertThat(mapper.writeValueAsString(detail)).doesNotContain("resultJson", "pgAmountTotal", "usdObservation", "newMismatchCount");
+
+        assertThat(notificationAdmin.list(recipientId, 0, 20).contents()).singleElement().satisfies(notification -> {
+            assertThat(notification.title()).isEqualTo("정산 대사에서 맞지 않는 거래 5건이 새로 나왔습니다. 확인해 주세요.");
+            assertThat(notification.linkPath()).isEqualTo("/admin/jobs/" + jobId);
+        });
+    }
+
+    private void stubResultWithUsdObservation(
+        LocalDate soldDate, String currency, long amount, long usdCents, long mismatchCount, long newMismatchCount
+    ) {
+        // 기존 금액 필드의 USD 값과 usdObservation은 소비자 경계를 검증하는 합성 입력이다.
+        String body = """
+            {"dataHeader":{"success":true},"dataBody":{"soldDate":"%s","itemCount":120,
+              "pgAmountTotal":{"amount":%d,"currency":"%s"},"mismatchCount":%d,"newMismatchCount":%d,
+              "usdObservation":{"amount":%d,"currency":"USD","newMismatchCount":41}}}
+            """.formatted(soldDate, amount, currency, mismatchCount, newMismatchCount, usdCents);
+        SERVER.stubFor(post(urlEqualTo(PATH)).withRequestBody(equalToJson("{\"soldDate\":\"%s\"}".formatted(soldDate)))
+            .willReturn(aResponse().withHeader("Content-Type", "application/json").withBody(body)));
     }
 
     @Test
