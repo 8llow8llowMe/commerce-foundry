@@ -20,6 +20,7 @@ const newId = '48002';
 const managerId = '48003';
 const readyProduct = '019abcde-0000-7000-8000-000000000001';
 const readySku = '019abcde-0000-7000-8000-000000000002';
+const correctedSku = '019abcde-0000-7000-8000-000000000003';
 const resultName = 'cafe24-product-preflight.json';
 const attachment = {
   products: {
@@ -40,7 +41,21 @@ const attachment = {
     ],
   },
 };
-const bytes = Buffer.from(JSON.stringify(attachment));
+const correctedAttachment = {
+  products: attachment.products,
+  options: {
+    inspectedSkuRows: 1,
+    normalizedProducts: 1,
+    normalizedSkus: 1,
+    issueCounts: {},
+    issues: [],
+  },
+};
+const resultBytes = new Map([
+  [oldId, Buffer.from(JSON.stringify(attachment))],
+  [newId, Buffer.from(JSON.stringify(correctedAttachment))],
+]);
+const expirationNotice = '사전 검증 결과의 보관 기간이 지났습니다.';
 const claimsToken = (sub, role) =>
   'e30.' + Buffer.from(JSON.stringify({ sub, role })).toString('base64url') + '.fixture';
 const owner = claimsToken('501', 'OWNER');
@@ -53,18 +68,18 @@ function reply(response, status, body, code = null) {
   );
 }
 
-function job(jobId, code = 'SUCCEEDED') {
+function job(jobId) {
   return {
     jobId,
     type: 'CAFE24_PRODUCT_PREFLIGHT',
     typeName: '상품 CSV 사전 검증',
-    status: { code, name: code === 'SUCCEEDED' ? '성공' : '대기', description: '' },
-    progressPercent: code === 'SUCCEEDED' ? 100 : null,
+    status: { code: 'SUCCEEDED', name: '성공', description: '' },
+    progressPercent: 100,
     progressMessage: null,
     notice: null,
     cancellable: false,
     requestedAt: '2026-01-13T00:00:00Z',
-    finishedAt: code === 'SUCCEEDED' ? '2026-01-13T00:01:00Z' : null,
+    finishedAt: '2026-01-13T00:01:00Z',
   };
 }
 
@@ -127,17 +142,27 @@ async function startAdmin(t, gatewayOrigin) {
 }
 
 test(
-  '카페24 합성 상품·SKU 결과 확인, 보관 만료와 새 입력 등록',
+  '카페24 SKU 원본을 교체하면 늦은 이전 상세·첨부와 보관 만료가 새 작업에 섞이지 않는다',
   { timeout: 100_000 },
   async (t) => {
     const requests = [];
-    let resultCalls = 0;
-    let attachmentReads = 0;
+    const resultCalls = [];
+    const attachmentReads = [];
+    const oldIssueStarted = Promise.withResolvers();
+    const releaseOldIssue = Promise.withResolvers();
+    const oldIssueSent = Promise.withResolvers();
+    const oldDetailStarted = Promise.withResolvers();
+    const releaseOldDetail = Promise.withResolvers();
+    let holdOldDetail = false;
+    let oldExpired = false;
     let gatewayOrigin;
     const gateway = createServer(async (req, res) => {
-      const { pathname: path, search } = new URL(req.url, 'http://' + host);
-      if (path === '/synthetic-result' && search === '?fixture=signing' && req.method === 'GET') {
-        attachmentReads += 1;
+      const url = new URL(req.url, 'http://' + host);
+      const path = url.pathname;
+      const signedId = url.searchParams.get('fixture');
+      const bytes = resultBytes.get(signedId);
+      if (path === '/synthetic-result' && bytes && req.method === 'GET') {
+        attachmentReads.push(signedId);
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Disposition': 'attachment; filename="' + resultName + '"',
@@ -158,29 +183,46 @@ test(
         });
       }
       if (bearer === 'Bearer ' + owner) {
-        if (path === jobs + '/' + oldId && req.method === 'GET') return reply(res, 200, job(oldId));
-        if (path === jobs + '/' + newId && req.method === 'GET')
-          return reply(res, 200, job(newId, 'QUEUED'));
-        if (path === jobs + '/' + oldId + '/result-download' && req.method === 'POST') {
-          resultCalls += 1;
-          if (resultCalls > 1) return reply(res, 410, null, 'JOB_023');
-          return reply(res, 200, {
-            url: gatewayOrigin + '/synthetic-result?fixture=signing',
+        if (path === jobs + '/' + oldId && req.method === 'GET') {
+          if (holdOldDetail) {
+            holdOldDetail = false;
+            oldDetailStarted.resolve();
+            await releaseOldDetail.promise;
+          }
+          return reply(res, 200, job(oldId));
+        }
+        if (path === jobs + '/' + newId && req.method === 'GET') {
+          return reply(res, 200, job(newId));
+        }
+        const resultId = [...resultBytes.keys()].find(
+          (id) => path === jobs + '/' + id + '/result-download',
+        );
+        if (resultId && req.method === 'POST') {
+          resultCalls.push(resultId);
+          if (resultId === oldId && oldExpired) return reply(res, 410, null, 'JOB_023');
+          const delayed = resultId === oldId && resultCalls.length === 2;
+          if (delayed) {
+            oldIssueStarted.resolve();
+            await releaseOldIssue.promise;
+          }
+          reply(res, 200, {
+            url: gatewayOrigin + '/synthetic-result?fixture=' + resultId,
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
             fileName: resultName,
             contentType: 'application/json',
-            sizeBytes: bytes.length,
+            sizeBytes: resultBytes.get(resultId).length,
           });
+          if (delayed) oldIssueSent.resolve();
+          return;
         }
         if (path === register && req.method === 'POST') {
           const chunks = [];
           for await (const chunk of req) chunks.push(chunk);
-          requests.push({
-            body: JSON.parse(Buffer.concat(chunks).toString()),
-            key: req.headers['idempotency-key'],
-          });
-          res.setHeader('Location', jobs + '/' + newId);
-          return reply(res, 202, { jobId: newId });
+          const body = JSON.parse(Buffer.concat(chunks).toString());
+          requests.push({ body, key: req.headers['idempotency-key'] });
+          const jobId = body.files?.skuSourceId === correctedSku ? newId : oldId;
+          res.setHeader('Location', jobs + '/' + jobId);
+          return reply(res, 202, { jobId });
         }
       }
       if (
@@ -193,7 +235,11 @@ test(
       return reply(res, 404, null, 'JOB_001');
     });
     gatewayOrigin = 'http://' + host + ':' + (await listen(gateway));
-    t.after(() => new Promise((resolve) => gateway.close(resolve)));
+    t.after(() => {
+      releaseOldIssue.resolve();
+      releaseOldDetail.resolve();
+      return new Promise((resolve) => gateway.close(resolve));
+    });
 
     const origin = await startAdmin(t, gatewayOrigin);
     const browser = await chromium.launch({
@@ -223,56 +269,172 @@ test(
     }
 
     const page = await signedPage(owner);
-    await page.goto(origin + '/jobs/' + oldId);
-    const downloadButton = page.getByRole('button', { name: '검증 결과 다운로드' });
-    await downloadButton.waitFor({ state: 'visible' });
-    assert.equal(resultCalls, 0);
-    assert.equal(attachmentReads, 0);
-    assert.match(await page.getByRole('main').innerText(), /OPTION_SKU_MISSING/);
-    assert.match(await page.getByRole('main').innerText(), /OPTION_PRODUCT_NOT_FOUND/);
-    const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()]);
-    assert.equal(download.suggestedFilename(), resultName);
-    assert.deepEqual(JSON.parse(await readFile(await download.path(), 'utf8')), attachment);
-    assert.equal(resultCalls, 1);
-    assert.equal(attachmentReads, 1);
-    assert.ok(!(await page.getByRole('main').innerText()).includes('fixture=signing'));
+    const oldDetail = '/jobs/' + oldId;
+    const newDetail = '/jobs/' + newId;
+    const form = '/jobs/cafe24-preflight';
+    const main = page.getByRole('main');
+    const downloadButton = main.getByRole('button', { name: '검증 결과 다운로드' });
+    const productInput = main.locator('#preflight-source-id');
+    const skuInput = main.locator('#preflight-sku-source-id');
+    const submit = main.getByRole('button', { name: '사전 검증 등록' });
+    const openResult = main.getByRole('link', { name: '작업 상세 보기' });
+    const downloads = [];
+    page.on('download', (download) => downloads.push(download));
+    const oldIssueAborted = Promise.withResolvers();
+    page.on('requestfailed', (req) => {
+      if (new URL(req.url()).pathname === jobs + '/' + oldId + '/result-download') {
+        oldIssueAborted.resolve(req.failure()?.errorText);
+      }
+    });
 
-    await downloadButton.click();
-    await page.getByText('사전 검증 결과의 보관 기간이 지났습니다.', { exact: true }).waitFor();
-    assert.equal(await downloadButton.isDisabled(), true);
-    assert.equal(resultCalls, 2);
-    assert.equal(attachmentReads, 1);
-
-    const start = page.getByRole('link', { name: /새 사전 검증/ });
-    assert.equal(await start.getAttribute('href'), '/jobs/cafe24-preflight');
-    await start.click();
-    await page.waitForURL(origin + '/jobs/cafe24-preflight');
-    await page.locator('#preflight-mode').selectOption('pair');
-    const productInput = page.locator('#preflight-source-id');
-    const skuInput = page.locator('#preflight-sku-source-id');
-    assert.equal(await productInput.inputValue(), '');
-    assert.equal(await skuInput.inputValue(), '');
+    await page.goto(origin + form);
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await main.locator('#preflight-mode').selectOption('pair');
     await productInput.fill(readyProduct);
     await skuInput.fill(readyProduct);
-    const submit = page.getByRole('button', { name: '사전 검증 등록' });
     await submit.click();
-    await page
+    await main
       .getByRole('alert')
-      .filter({ hasText: /달라|다른|서로/ })
+      .filter({ hasText: /서로 달라/ })
       .waitFor();
     assert.equal(requests.length, 0);
     await skuInput.fill(readySku);
-    await page.locator('#preflight-encoding').selectOption('MS949');
-    await submit.click();
-    await page.getByRole('link', { name: '작업 상세 보기' }).waitFor();
-    assert.equal(requests.length, 1);
-    assert.deepEqual(requests[0].body, {
-      files: { productSourceId: readyProduct, skuSourceId: readySku },
-      encoding: 'MS949',
-    });
-    assert.match(requests[0].key, /^[A-Za-z0-9][A-Za-z0-9_-]{15,79}$/);
-    await page.getByRole('link', { name: '작업 상세 보기' }).click();
-    await page.waitForURL(origin + '/jobs/' + newId);
+    await main.locator('#preflight-encoding').selectOption('MS949');
+    await openResultFor(oldDetail);
+
+    await main.getByText(oldId, { exact: true }).waitFor();
+    assert.deepEqual(resultCalls, []);
+    assert.deepEqual(attachmentReads, []);
+    assert.match(await main.innerText(), /OPTION_SKU_MISSING/);
+    assert.match(await main.innerText(), /OPTION_PRODUCT_NOT_FOUND/);
+    await downloadAndCheck(attachment);
+    assert.deepEqual(resultCalls, [oldId]);
+    assert.deepEqual(attachmentReads, [oldId]);
+
+    // 이전 첨부 발급은 서버에 도착한 채로 두고 같은 탭에서 SKU 원본만 바꿔 등록한다.
+    await downloadButton.click();
+    await oldIssueStarted.promise;
+    const start = main.getByRole('link', { name: /새 사전 검증/ });
+    assert.equal(await start.getAttribute('href'), form);
+    await start.click();
+    await page.waitForURL(origin + form);
+    await main.locator('#preflight-mode').selectOption('pair');
+    assert.equal(await productInput.inputValue(), '');
+    assert.equal(await skuInput.inputValue(), '');
+    await productInput.fill(readyProduct);
+    await skuInput.fill(correctedSku);
+    await main.locator('#preflight-encoding').selectOption('MS949');
+    await openResultFor(newDetail);
+    await assertNewDetail();
+    assert.deepEqual(
+      requests.map(({ body }) => body),
+      [readySku, correctedSku].map((skuSourceId) => ({
+        files: { productSourceId: readyProduct, skuSourceId },
+        encoding: 'MS949',
+      })),
+    );
+    for (const { key } of requests) assert.match(key, /^[A-Za-z0-9][A-Za-z0-9_-]{15,79}$/);
+    assert.notEqual(requests[0].key, requests[1].key);
+    releaseOldIssue.resolve();
+    await oldIssueSent.promise;
+    assert.equal(await oldIssueAborted.promise, 'net::ERR_ABORTED');
+    assert.deepEqual(attachmentReads, [oldId]);
+    assert.equal(downloads.length, 1);
+
+    // 이전 상세의 새 GET을 보류한 상태에서 앞으로 탐색해 새 작업의 화면을 다시 연다.
+    await page.goBack();
+    await page.waitForURL(origin + form);
+    holdOldDetail = true;
+    const [detailRequest] = await Promise.all([
+      page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === jobs + '/' + oldId && request.method() === 'GET',
+      ),
+      page.goBack(),
+    ]);
+    await page.waitForURL(origin + oldDetail);
+    await oldDetailStarted.promise;
+    await main.getByText('불러오는 중…', { exact: true }).waitFor();
+    await page.goForward();
+    await page.waitForURL(origin + form);
+    await page.goForward();
+    await page.waitForURL(origin + newDetail);
+    await assertNewDetail();
+    releaseOldDetail.resolve();
+    const response = await detailRequest.response();
+    assert.ok(response);
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).dataBody.jobId, oldId);
+    await assertNewDetail();
+    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
+
+    assert.deepEqual(resultCalls, [oldId, oldId]);
+    assert.deepEqual(attachmentReads, [oldId]);
+
+    oldExpired = true;
+    await page.goBack();
+    await page.waitForURL(origin + form);
+    await page.goBack();
+    await page.waitForURL(origin + oldDetail);
+    await main.getByText(oldId, { exact: true }).waitFor();
+    const [expiryResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) => new URL(response.url()).pathname === jobs + '/' + oldId + '/result-download',
+      ),
+      downloadButton.click(),
+    ]);
+    assert.equal(expiryResponse.status(), 410);
+    assert.equal(expiryResponse.headers()['cache-control'], 'private, no-store');
+    assert.equal((await expiryResponse.json()).dataHeader.resultCode, 'JOB_023');
+    await main.getByRole('alert').filter({ hasText: expirationNotice }).waitFor();
+    assert.equal(await downloadButton.isDisabled(), true);
+    await downloadButton.press('Enter');
+    assert.equal(await start.isVisible(), true);
+    assert.equal(await start.getAttribute('href'), form);
+
+    await page.goForward();
+    await page.waitForURL(origin + form);
+    await page.goForward();
+    await page.waitForURL(origin + newDetail);
+    await assertNewDetail();
+    assert.equal(await main.getByText(expirationNotice, { exact: true }).count(), 0);
+    assert.deepEqual(resultCalls, [oldId, oldId, oldId]);
+    assert.deepEqual(attachmentReads, [oldId]);
+    await downloadAndCheck(correctedAttachment);
+    assert.deepEqual(resultCalls, [oldId, oldId, oldId, newId]);
+    assert.deepEqual(attachmentReads, [oldId, newId]);
+    assert.equal(downloads.length, 2);
+
+    async function openResultFor(detail) {
+      const [receipt] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === register && response.request().method() === 'POST',
+        ),
+        submit.click(),
+      ]);
+      assert.equal(receipt.status(), 202);
+      assert.equal(receipt.headers().location, '/api/v1/admin' + detail);
+      assert.equal((await receipt.json()).dataBody.jobId, detail.split('/').at(-1));
+      await openResult.waitFor();
+      assert.equal(await openResult.getAttribute('href'), detail);
+      await openResult.click();
+      await page.waitForURL(origin + detail);
+    }
+
+    async function assertNewDetail() {
+      await main.getByText(newId, { exact: true }).waitFor();
+      assert.equal(await main.getByText(oldId, { exact: true }).count(), 0);
+      assert.equal(await main.getByText('성공', { exact: true }).isVisible(), true);
+      assert.equal(await downloadButton.isEnabled(), true);
+    }
+
+    async function downloadAndCheck(expected) {
+      const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()]);
+      assert.equal(download.suggestedFilename(), resultName);
+      assert.deepEqual(JSON.parse(await readFile(await download.path(), 'utf8')), expected);
+      assert.ok(!(await main.innerText()).includes('fixture='));
+    }
 
     const reader = await signedPage(manager);
     await reader.goto(origin + '/jobs/' + managerId);
