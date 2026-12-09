@@ -295,6 +295,22 @@ operations-service "ROUTING_FAILED" ["WRONG_VIP"] -> HTTP 503 GATEWAY_002
 등록 확인 뒤의 대표 GET 확인 절차는 [배포 가이드 §5](deploy-guide.md#5-헬스-체크--기동-순서)를 따른다.
 합성 계약의 CI 진입점은 [backend-ci](../../.github/workflows/backend-ci.yml)의 Gateway 모듈 테스트다.
 
+등록 성공 후의 명령 종료 코드는 위 합성 테스트가 Java 자식 프로세스를 띄워 확인한다. 별도로 띄운 합성 Gateway의
+루프백 리스너에만 재실행하려면 `backend/`에서 아래 명령에 그 리스너의 포트를 전달한다.
+
+```bash
+./gradlew :cloud:api-gateway:gatewayDeployRouteProbe --args="<합성_Gateway_포트>"
+```
+
+이 명령은 기존 등록 확인 뒤 실행하는 경로 점검이다. `127.0.0.1`에 익명 `GET /api/v1/store/profile`만 보내며,
+프록시와 리다이렉션을 사용하지 않는다. JDK는 응답 헤더 전 연결이 끊기면 같은 GET을 재전송할 수 있다.
+연결과 소켓 읽기는 각각 5초, 요청 전체는 10초로 제한한다. 합성 테스트의 자식 프로세스 대기 상한은 20초다. 성공 봉투의 HTTP 200과
+HTTP 404 `STORE_PROFILE_001`은 하류 도달로 기록하고 코드 `0`을 반환한다. HTTP 503 `GATEWAY_002`는
+`operations-service ROUTING_FAILED HTTP_503 GATEWAY_002`와 종료 코드 `1`을 반환한다. 그 밖의 예상하지 않은 응답과
+전송 실패도 코드 `1`이고, 포트 인자 오류의 자식 프로세스 코드는 `2`다. Gradle은 비정상 종료를 태스크 실패로 처리한다.
+프로브 진단에는 서비스 이름과 고정 사유, 판정에 사용한 HTTP 상태와 고정 오류 코드만 담긴다.
+기존 Jenkins 등록 확인과 개발 자동 배포 게이트는 위 문서의 별도 절차를 따른다.
+
 개발 배포 후에는 승인된 환경에서 일곱 서비스의 실제 등록 이름과 UP 인스턴스를 확인하고 Gateway를 경유한 대표 GET 결과를 기록한다.
 `operations-service`가 UP일 때 `ADMIN_SETTINGS_READ`가 있는 개발 어드민(ADMIN 또는 OWNER)으로
 `GET /api/v1/admin/store/profile`과 `GET /api/v1/admin/notifications/unread-count`의 HTTP 200을 확인하고,

@@ -2,6 +2,7 @@ package com.commercefoundry.apigateway.route;
 
 import static com.commercefoundry.apigateway.route.EurekaRegistrationSmoke.failure;
 import static com.commercefoundry.apigateway.route.EurekaRegistrationSmoke.requireRegistration;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -15,6 +16,7 @@ import com.commercefoundry.apigateway.route.EurekaRegistrationSmoke.Service;
 import com.commercefoundry.apigateway.security.AccessTokenRevocationChecker;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.netflix.appinfo.InstanceInfo;
 import com.netflix.appinfo.InstanceInfo.InstanceStatus;
 import com.netflix.discovery.EurekaClient;
@@ -22,6 +24,7 @@ import com.netflix.discovery.shared.Application;
 import com.netflix.discovery.shared.Applications;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +37,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -59,7 +63,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /** 실제 서비스 라우트·기본 YAML과 합성 Eureka 등록의 계약을 확인한다 (#1243). */
 @GatewayIntegrationTest
@@ -81,6 +87,7 @@ class GatewayRouteRegistrationSmokeTest {
     private static final String LOOPBACK = "127.0.0.1";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
+    private static final ReadRequest PUBLIC_PROFILE = new ReadRequest("/api/v1/store/profile", null);
     private static final ReadRequest UNREAD_COUNT = new ReadRequest("/api/v1/admin/notifications/unread-count", MemberRole.ADMIN);
 
     // ServiceRoute 에서 기대값을 만들지 않는다. 샘플은 각 서비스가 제공하는 읽기 경로다.
@@ -91,7 +98,7 @@ class GatewayRouteRegistrationSmokeTest {
         Service.PAYMENT, List.of(new ReadRequest("/api/v1/admin/payments", MemberRole.ADMIN)),
         Service.DELIVERY, List.of(new ReadRequest("/api/v1/shipping-fees/policy", null)),
         Service.OPERATIONS, List.of(
-            new ReadRequest("/api/v1/store/profile", null),
+            PUBLIC_PROFILE,
             new ReadRequest("/api/v1/admin/store/profile", MemberRole.ADMIN),
             UNREAD_COUNT),
         Service.SUPPORT, List.of(new ReadRequest("/api/v1/admin/support/conversations", MemberRole.ADMIN)));
@@ -142,6 +149,54 @@ class GatewayRouteRegistrationSmokeTest {
         } finally {
             registry.applications = healthy;
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProbeFixture.class)
+    @DisplayName("Eureka 등록 성공 뒤 익명 프로필 실행 진입점의 실제 종료 코드를 확인한다")
+    void deployProbeReportsThePublicRouteAfterRegistration(ProbeFixture fixture) throws Exception {
+        Applications healthy = registry.applications;
+        try {
+            registry.profileResponse = fixture.profileResponse;
+            if (fixture == ProbeFixture.WRONG_VIP) {
+                registry.applications = operationsSnapshot(healthy, OperationsFixture.WRONG_VIP);
+            }
+            requireRegistration(registry.applications, Service.OPERATIONS);
+            requireRoute(Service.OPERATIONS, PUBLIC_PROFILE.path());
+
+            ProbeResult result = runProbe(Integer.toString(port));
+            assertThat(result).isEqualTo(new ProbeResult(fixture.exitCode, "operations-service " + fixture.diagnostic));
+        } finally {
+            registry.applications = healthy;
+            registry.profileResponse = null;
+        }
+    }
+
+    @Test
+    void deployProbeRejectsAnExplicitHostWithoutEchoingIt() throws Exception {
+        assertThat(runProbe("http://synthetic.example:1234/ignored"))
+            .isEqualTo(new ProbeResult(2, "operations-service INVALID_LOOPBACK_PORT"));
+    }
+
+    private static ProbeResult runProbe(String portArgument) throws Exception {
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        // 실제 CLI에 필요한 클래스만 전달해 Windows의 프로세스 명령 길이도 줄인다.
+        String classpath = String.join(File.pathSeparator, classPathEntry(GatewayDeployRouteProbe.class), classPathEntry(JsonMapper.class),
+            classPathEntry(JacksonException.class), classPathEntry(JsonProperty.class));
+        var builder = new ProcessBuilder(java.toString(), "-cp", classpath, GatewayDeployRouteProbe.class.getName(), portArgument);
+        builder.environment().keySet().removeAll(List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"));
+        builder.redirectErrorStream(true);
+        Process child = builder.start();
+        try {
+            assertThat(child.waitFor(20, SECONDS)).as("루프백 프로브 프로세스 종료").isTrue();
+            return new ProbeResult(child.exitValue(), new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip());
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    private static String classPathEntry(Class<?> type) throws Exception {
+        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
     }
 
     private void requireReadiness(Service service, List<ReadRequest> requests) {
@@ -254,6 +309,45 @@ class GatewayRouteRegistrationSmokeTest {
         });
     }
 
+    private enum ProbeFixture {
+        HEALTHY(new ProfileResponse(200, """
+            {"dataHeader":{"success":true},"dataBody":{"storeName":"synthetic-profile"}}
+            """), 0, "ROUTE_REACHED HTTP_200"),
+        NOT_CONFIGURED(new ProfileResponse(404, """
+            {"dataHeader":{"success":false,"resultCode":"STORE_PROFILE_001","resultMessage":"synthetic-marker"}}
+            """), 0, "ROUTE_REACHED HTTP_404 STORE_PROFILE_001"),
+        OTHER_NOT_FOUND(new ProfileResponse(404, """
+            {"dataHeader":{"success":false,"resultCode":"COMMON_001","resultMessage":"STORE_PROFILE_001 synthetic-marker"}}
+            """), 1, "UNEXPECTED_RESPONSE HTTP_404"),
+        HEADER_ONLY(new ProfileResponse(200, """
+            {"dataHeader":{"success":true}}
+            """), 1, "UNEXPECTED_RESPONSE HTTP_200"),
+        TRUNCATED(new ProfileResponse(200, """
+            {"dataHeader":{"success":true},"dataBody":{}}
+            """, 10), 1, "TRANSPORT_FAILED"),
+        WRONG_VIP(null, 1, "ROUTING_FAILED HTTP_503 GATEWAY_002");
+
+        private final ProfileResponse profileResponse;
+        private final int exitCode;
+        private final String diagnostic;
+
+        ProbeFixture(ProfileResponse profileResponse, int exitCode, String diagnostic) {
+            this.profileResponse = profileResponse;
+            this.exitCode = exitCode;
+            this.diagnostic = diagnostic;
+        }
+    }
+
+    private record ProfileResponse(int status, String body, int missingBytes) {
+
+        ProfileResponse(int status, String body) {
+            this(status, body, 0);
+        }
+    }
+
+    private record ProbeResult(int exitCode, String diagnostic) {
+    }
+
     private enum OperationsFixture {
         MISSING, DOWN, WRONG_GROUP, WRONG_VIP
     }
@@ -290,6 +384,7 @@ class GatewayRouteRegistrationSmokeTest {
     private static final class SyntheticRegistry implements AutoCloseable {
 
         private volatile Applications applications = new Applications();
+        private volatile ProfileResponse profileResponse;
         private final List<HttpServer> upstreams = new ArrayList<>();
 
         SyntheticRegistry() {
@@ -310,11 +405,23 @@ class GatewayRouteRegistrationSmokeTest {
             applications.shuffleInstances(true);
         }
 
-        private static void respond(Service service, HttpExchange exchange) throws IOException {
+        private void respond(Service service, HttpExchange exchange) throws IOException {
             try (exchange) {
                 String path = exchange.getRequestURI().getRawPath();
                 if (!"GET".equals(exchange.getRequestMethod()) || REQUESTS.get(service).stream().noneMatch(request -> request.path().equals(path))) {
                     exchange.sendResponseHeaders(404, -1);
+                    return;
+                }
+                var profile = profileResponse;
+                if (service == Service.OPERATIONS && PUBLIC_PROFILE.path().equals(path) && profile != null) {
+                    if (exchange.getRequestHeaders().containsKey("Authorization")) {
+                        exchange.sendResponseHeaders(400, -1);
+                        return;
+                    }
+                    byte[] body = profile.body().getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(profile.status(), body.length + profile.missingBytes());
+                    exchange.getResponseBody().write(body);
                     return;
                 }
                 byte[] marker = service.id().getBytes(StandardCharsets.UTF_8);
