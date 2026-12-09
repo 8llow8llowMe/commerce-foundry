@@ -14,6 +14,7 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
@@ -68,10 +69,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -342,6 +347,131 @@ class ContributionMarginReportRequestPostgresTest {
             .extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(400);
         assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk().bodyJson()
             .extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(1_600);
+    }
+
+    @ParameterizedTest
+    @EnumSource(CommitResolution.class)
+    void waitsForACommitResolutionBeforeUsingOrRecapturingEvidence(CommitResolution resolution) {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        Instant checkedAt = query.to().plusSeconds(1);
+        var original = singleOrderCohort(query, 1, 1_200);
+        var later = singleOrderCohort(query, 2, 400);
+        var rereads = new AtomicInteger();
+        Supplier<Cohort> recapture = () -> {
+            rereads.incrementAndGet();
+            return later;
+        };
+        var checkpoint = new AtomicReference<>(new SyntheticCheckpoint(CheckpointRead.UNRESOLVED, null, null));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenAnswer(call -> checkpoint.get().recoverAt(checkedAt, recapture));
+        when(costsAndFees.findCosts(anyList())).thenReturn(Map.of());
+        when(costsAndFees.findPaymentFees(anyList())).thenReturn(Map.of());
+
+        deliver(signal(jobId));
+        var retry = awaitFirstRetry(jobId, id);
+        assertThat(rereads.get()).isZero();
+        verifyNoInteractions(costsAndFees);
+
+        boolean committed = resolution == CommitResolution.COMMITTED;
+        checkpoint.set(committed
+            ? new SyntheticCheckpoint(CheckpointRead.PINNED, checkedAt.plusSeconds(1), original)
+            : new SyntheticCheckpoint(CheckpointRead.NEVER_PINNED, null, null));
+        deliver(retry);
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
+        assertThat(jobs.findById(id)).hasValueSatisfying(job -> assertThat(job.attempt()).isEqualTo(2));
+        assertThat(rereads.get()).isEqualTo(committed ? 0 : 1);
+        verify(verifiedCohorts, times(2)).load(id, query);
+        verify(costsAndFees).findCosts(List.of(new CostKey(committed ? 201 : 202, query.from())));
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED");
+        assertOneNotice(OWNER, jobId, "JOB_FAILED", 0);
+        assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk().bodyJson()
+            .extractingPath("$.dataBody.currencies[0].totals.merchandiseNetSales.amount").isEqualTo(committed ? 1_200 : 400);
+    }
+
+    @ParameterizedTest
+    @EnumSource(PinFailure.class)
+    void refusesToRecaptureLostOrExpiredEvidenceForTheSameJob(PinFailure failure) {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        Instant checkedAt = query.to().plusSeconds(1);
+        Instant laterThanCheck = checkedAt.plusSeconds(1);
+        var original = singleOrderCohort(query, 1, 1_200);
+        var checkpoint = new AtomicReference<>(new SyntheticCheckpoint(CheckpointRead.PINNED, laterThanCheck, original));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenAnswer(call -> checkpoint.get().recoverAt(checkedAt,
+            () -> { throw new AssertionError("A pinned job must not recapture its observations"); }));
+        when(costsAndFees.findCosts(anyList())).thenThrow(new ContributionMarginSourceFailure(Kind.UNAVAILABLE));
+
+        deliver(signal(jobId));
+        var retry = awaitFirstRetry(jobId, id);
+        checkpoint.set(failure == PinFailure.LOST
+            ? new SyntheticCheckpoint(CheckpointRead.PINNED, laterThanCheck, null)
+            : new SyntheticCheckpoint(CheckpointRead.PINNED, checkedAt, original));
+        deliver(retry);
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(job.attempt()).isEqualTo(2);
+            assertThat(job.errorCode()).isEqualTo("MARGIN_COHORT_REJECTED");
+            assertThat(job.resultJson()).isNull();
+        }));
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).isEmpty();
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertOneNotice(OWNER, jobId, "JOB_FAILED");
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
+        assertThat(signals(jobId)).extracting(JobRunMessage::attempt).containsExactlyInAnyOrder(0, 1);
+        verify(verifiedCohorts, times(2)).load(id, query);
+        verify(costsAndFees).findCosts(List.of(new CostKey(201, query.from())));
+        verifyNoMoreInteractions(costsAndFees);
+    }
+
+    private static Cohort singleOrderCohort(Query query, long orderId, long price) {
+        var order = orderFacts(orderId, query.currency(), price, 1, List.of());
+        return new Cohort(query, Set.of(Approval.of(order)), List.of(order));
+    }
+
+    private JobRunMessage awaitFirstRetry(String jobId, long id) {
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.QUEUED);
+            assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.errorCode()).isEqualTo("MARGIN_SOURCE_UNAVAILABLE");
+            assertThat(job.resultJson()).isNull();
+            assertThat(job.scheduledAt()).isBeforeOrEqualTo(Instant.now());
+        }));
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).isEmpty();
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertOneNotice(OWNER, jobId, "JOB_FAILED", 0);
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
+        var messages = signals(jobId);
+        assertThat(messages).extracting(JobRunMessage::attempt).containsExactlyInAnyOrder(0, 1);
+        return messages.stream().filter(signal -> signal.attempt() == 1).findFirst().orElseThrow();
+    }
+
+    private enum CommitResolution { COMMITTED, ROLLED_BACK }
+
+    private enum PinFailure { LOST, EXPIRED }
+
+    private enum CheckpointRead { UNRESOLVED, NEVER_PINNED, PINNED }
+
+    /** 읽기 결과만 모사한다. 만료 시각은 실제 보존 정책과 독립된 시험값이다. */
+    private record SyntheticCheckpoint(CheckpointRead status, Instant expiresAt, Cohort body) {
+
+        Cohort recoverAt(Instant checkedAt, Supplier<Cohort> recapture) {
+            return switch (status) {
+                case UNRESOLVED -> throw new ContributionMarginSourceFailure(Kind.UNAVAILABLE);
+                case NEVER_PINNED -> recapture.get();
+                case PINNED -> {
+                    if (body == null || !checkedAt.isBefore(expiresAt)) {
+                        throw new ContributionMarginSourceFailure(Kind.REJECTED);
+                    }
+                    yield body;
+                }
+            };
+        }
     }
 
     @Test
