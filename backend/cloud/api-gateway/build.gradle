@@ -55,3 +55,14 @@ tasks.named('test') {
         .withPropertyName('supportServiceApplicationConfig')
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
+
+// #1243 합성 Gateway가 떠 있을 때만 수동으로 실행하는 테스트 클래스패스 진입점.
+tasks.register('gatewayDeployRouteProbe', JavaExec) {
+    group = 'verification'
+    description = '합성 루프백 Gateway의 익명 프로필 경로를 점검한다.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.commercefoundry.apigateway.route.GatewayDeployRouteProbe'
+    environment.remove('JAVA_TOOL_OPTIONS')
+    environment.remove('JDK_JAVA_OPTIONS')
+    environment.remove('_JAVA_OPTIONS')
+}
