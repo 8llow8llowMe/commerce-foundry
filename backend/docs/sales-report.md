@@ -19,7 +19,7 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
 ```
 
 - 진입은 작업 핸들러 `SalesDailyAggregateJobProcessor`(JobHandler, 권한 `REPORT_READ`) 다. 원천 호출은 트랜잭션 밖이고 날짜마다 트랜잭션이 따로다 — 한 날짜의 실패가 앞서 끝낸 날짜를 되돌리지 않는다.
-- 저장은 **날짜 단위 통째 교체**다. 같은 날짜를 몇 번 다시 집계해도 결과가 같다(멱등). 교체 도중의 반쯤 빈 날짜는 보이지 않는다(한 트랜잭션).
+- 저장은 **날짜 단위 통째 교체**다. 원천 값이 같은 날짜를 다시 집계하면 집계값이 같고 행이 중복되지 않는다. 교체는 한 트랜잭션에서 완료한다.
   같은 날짜를 두 실행이 동시에 교체하면 늦은 쪽이 uk 위반으로 롤백되고 작업 엔진이 재시도한다. 인스턴스당 동시 실행은 1건이다.
 
 ## 2. 정의
@@ -34,8 +34,14 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
     결제일로부터 배송 기간 + 7일 안팎에서 끝난다 — 여유를 두어 30일이다.
   - **이 창보다 늦게 확정된 환불 · 클레임은 과거 수치에 반영되지 않는다.** 필요하면 `{"date":"yyyy-MM-dd"}` payload 로 그 하루를 다시 집계한다(어드민 등록 경로는 아직 없다 — §7 의 API 는 리포트만 만든다).
 - **상품명은 집계 당시 주문 스냅숏 이름**이다(그 묶음에서 가장 최근 주문 항목의 주문 시점 이름). 현재 상품명이 아니다.
-- **카테고리는 집계 시점의 현재 대표 카테고리**(product `category_id` 와 최상위 카테고리)다 — 주문 당시 카테고리가 아니다(결정 D5). 재집계하면 그때의 카테고리로 바뀐다.
-  product 응답에 없는 상품(없는 아이디 · 경로를 풀지 못한 데이터 이상)은 **미분류**로, 카테고리 네 칸이 모두 null 이다.
+- **일별 카테고리의 원천은 집계 시점의 상품 분류**다(결정 D5). 주문의 `OrderQuoteLine`과 `OrderItemEntity`에는 상품·SKU ID, 주문 시점의 이름, 금액·통화가 있고 판매 시점 카테고리나 카탈로그 버전은 없다.
+  주문 서비스는 상품 ID와 줄 금액 통화별로 수량과 줄 금액을 집계한다.
+  [주문 항목 저장](../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/out/persistence/entity/OrderItemEntity.java) · [주문 상품 집계](../service/order-service/src/main/java/com/commercefoundry/domainlayer/order/adapter/out/persistence/repository/custom/OrderSalesSummaryCustomRepositoryImpl.java)
+- operations는 상품 ID로 product의 현재 `product.category_id`와 현재 최상위 경로를 조회한다. 재집계하면 그때 조회한 분류를 기록한다.
+  상품 행이 없거나 현재 경로를 풀 수 없어 응답에서 빠진 상품은 **미분류**로 저장하고 카테고리 네 칸을 null로 둔다.
+  이 미분류는 집계 시점 조회의 결과다. 기존 일별 행과 현재 메뉴에는 판매 시점의 분류를 복원할 근거가 없다.
+  판매 시점 기준 집계에는 당시 분류를 주문 항목에 연결할 수 있는 신뢰할 만한 이력이 필요하다.
+  [대표 카테고리 조회](../service/product-service/src/main/java/com/commercefoundry/domainlayer/product/adapter/out/persistence/repository/ProductRepository.java) · [최상위 경로 조회](../service/product-service/src/main/java/com/commercefoundry/domainlayer/product/application/service/ProductCategoryInternalFacade.java)
 - **결제수단 행은 #550 최초 승인 원금**이다. 부분 · 전액 취소 뒤에도 줄지 않는다 — 순매출 · 환불 · 정산액이 아니다. 기준일은 PG 승인일이라 주문 결제 승인일 코호트와 같은 날이지만
   늦은 승인(`LATE_APPROVED`)은 빠진다. 두 표의 합이 맞아야 한다고 가정하지 않는다.
 - **통화는 섞지 않는다.** 금액은 최소 화폐 단위 정수(KRW 원, USD 센트)이고 행마다 통화가 하나다. 환산 · 통화 합산을 하지 않는다.
@@ -67,7 +73,8 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
 
 - 원격 실패 모델은 `SalesReportRemoteFailure`(`coding-conventions.md` §10) 이고, 서킷 · 계약 검사는 `SalesReportSourceInternalResponseSupport` 한 곳이다.
   서킷은 대상 공용 인스턴스(`order-service` · `payment-service` · `product-service`)를 쓴다. 계약 검사는 서킷 밖이다.
-- 재시도는 처음 날짜부터 다시 한다 — 교체라 이미 끝낸 날짜를 다시 써도 같다. 시도 횟수 · 백오프는 엔진 기본값(3회)이다.
+- 재시도는 실행할 때 대상 날짜를 다시 정한다. 날짜를 생략하면 매장 자정 뒤 재집계 창이 이동하고, `date`를 지정하면 그 날짜를 다시 읽는다.
+  재시도 대상에 포함된 날짜는 앞선 시도에서 저장했어도 새로 읽은 원천 값으로 교체한다. 시도 횟수 · 백오프는 엔진 기본값(3회)이다.
 - 운영자 안내 문구는 핸들러 `failureNotice` 에 있다. 오류 메시지에는 날짜만 남긴다.
 
 ## 5. 비용과 시간 상한
@@ -121,7 +128,7 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
 | `shippingScopes[]` | 국내(DOMESTIC) · 해외(INTERNATIONAL) 별 주문 수 · 금액 |
 | `comparison` | 직전 기간 주문 수 · 결제 금액 · 순매출과 그 차이 · 증감률 |
 | `topProducts[]` | 줄 금액 합 순 상위 10개(같으면 수량 많은 순 · 상품 아이디 작은 순). 상품명은 기간 안 가장 늦은 날짜의 집계 당시 이름 |
-| `categories[]` | 최상위 카테고리별 수량 · 줄 금액 합(전체 상품 기준), 미분류는 `classified=false` 한 줄 |
+| `categories[]` | 최상위 카테고리별 수량과 환불 차감 전 주문 줄 금액 합(저장된 상품 행 기준), 미분류는 `classified=false` 한 줄 |
 | `paymentMethods[]` | 현재 기간에 통화와 결제수단이 같은 일별 행의 정상 승인 건수와 최초 승인 원금(#550)을 각각 합산 |
 | `missingDates` | 기간 안에서 일별 요약도 결제수단 행도 없는 날짜 |
 | `truncatedDates` | 원천이 상품 행을 상한에서 자른 날짜(`products_truncated`) — 그날 상품 · 카테고리 합은 전체가 아니다 |
@@ -131,9 +138,12 @@ SALES_REPORT (작업 엔진, 트랜잭션 밖)
 - **객단가** = 결제 금액 합 ÷ 주문 수를 최소 화폐 단위 정수로 반올림(HALF_UP — 0.5 는 올림). 주문이 없으면 null.
 - **취소율 · 반품률** = 취소 · 반품 클레임이 있는 주문 수 ÷ 주문 수(결제일 코호트), 소수 넷째 자리 HALF_UP(0.1234 = 12.34%). 주문이 없으면 null.
 - **증감** = 이번 값 - 직전 값, **증감률** = 증감 ÷ 직전 값(소수 넷째 자리). 직전 값이 0 이면 증감률 null.
-- 부분 환불은 주문의 통화 · 배송 범위별 환불액과 순매출에 반영한다. 일별 집계에는 환불을 결제수단별로 배분할 근거가 없으므로 결제수단별 금액은 승인 당시 원금으로 집계한다.
-- 상품 합은 DB 에서 (통화, 상품, 상품명, 최상위 카테고리)로 묶어 읽는다 — 날짜별 상품 행(하루 통화별 최대 1000행)을 메모리에 다 올리지 않는다.
-  같은 상품의 이름 · 카테고리가 기간 중 바뀌었으면 가장 늦은 날짜 줄의 값으로 합친다(카테고리 합도 그 카테고리에 모두 넣는다).
+- 환불은 통화·배송 범위별 환불액과 순매출에 반영한다. `categories[].lineAmount`는 클레임·환불을 차감하기 전 주문 줄 금액의 합이며, 환불을 카테고리에 배분하지 않는다.
+  결제수단별 금액은 승인 당시 원금으로 집계한다. 각 합계는 KRW 원과 USD 센트로 따로 유지한다.
+- DB에서 (통화, 상품, 상품명, 최상위 카테고리)별 상품 합을 읽는다. 리포트는 통화별로 각 상품의 기간 내 저장 행 중 `sales_date`가 가장 늦은 행의 이름과 분류를 사용한다.
+  그 통화에서 상품의 기간 수량과 줄 금액을 모두 해당 최상위 카테고리에 더한다. 가장 늦은 행이 미분류면 기간 합도 미분류 한 줄에 더한다.
+  재집계 뒤에도 이미 저장된 리포트는 생성 당시의 분류와 금액을 보존한다.
+  [기간 상품·카테고리 합산](../service/operations-service/src/main/java/com/commercefoundry/domainlayer/salesreport/application/model/SalesReportContent.java)
 - **매출 기록이 없는 날짜**는 "집계하지 않은 날"과 "매출이 0 인 날"을 구분하지 못한다 — 집계 작업이 매출 없는 날에 행을 남기지 않아서다. 안내 문구도 둘 다로 쓴다.
 - v2는 생성 시 이미 읽은 현재 기간의 일별 요약 순매출을 날짜 · 통화로 나누고 같은 날의 배송 범위를 합친다. 날짜는 매장 시간대 문자열, 금액은 KRW 원 · USD 센트 정수다.
   저장 행의 순매출이 0이면 0을 기록한다. 통화별 일별 요약이 없는 날은 생략한다. 결제수단만 있는 날은 기간 전체 `missingDates`에는 없지만 일별 순매출에도 값이 없다.
