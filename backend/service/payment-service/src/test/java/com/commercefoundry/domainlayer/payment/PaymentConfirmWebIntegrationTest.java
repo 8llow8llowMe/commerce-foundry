@@ -466,10 +466,12 @@ class PaymentConfirmWebIntegrationTest {
     }
 
     @Test
-    @DisplayName("승인 응답의 최소단위 금액이 같아도 USD면 보류하며 같은 결제키로 만료를 재확인한다")
+    @DisplayName("USD 승인 응답으로 보류되면 고객 재요청은 재승인 없이 UNKNOWN을 반환하고 PG 조회로 만료를 확인한다")
     void holdsApprovalWithDifferentCurrencyUntilInquiryConfirmsFailure() {
-        String pgOrderId = prepare(pendingOrder());
+        long orderId = pendingOrder();
+        String pgOrderId = prepare(orderId);
         String paymentKey = paymentKey(pgOrderId);
+        UUID key = UUID.randomUUID();
         String inquiryPath = "/v1/payments/" + paymentKey;
         // 1290.00 USD도 최소단위 숫자는 129000이다. 통화만 달라도 승인하면 안 된다.
         toss.stubFor(post(urlEqualTo(CONFIRM_PATH)).willReturn(tossJson(200, """
@@ -480,7 +482,7 @@ class PaymentConfirmWebIntegrationTest {
             {"paymentKey":"%s","orderId":"%s","status":"EXPIRED"}
             """.formatted(paymentKey, pgOrderId))));
 
-        MvcTestResult confirmed = confirm(UUID.randomUUID(), pgOrderId, paymentKey);
+        MvcTestResult confirmed = confirm(key, pgOrderId, paymentKey);
 
         assertThat(confirmed).hasStatusOk();
         assertThat(statusOf(confirmed)).isEqualTo("UNKNOWN");
@@ -490,6 +492,20 @@ class PaymentConfirmWebIntegrationTest {
         assertThat(stored).containsEntry("status", "UNKNOWN").containsEntry("unknown_reason", "APPROVAL_MISMATCH")
             .containsEntry("total_amount", AMOUNT).containsEntry("total_currency", "KRW");
         assertThat(approvedEventsOf(pgOrderId)).isZero();
+
+        long unknownVersion = versionOf(pgOrderId);
+        for (UUID replayKey : List.of(key, UUID.randomUUID())) {
+            MvcTestResult replayed = confirm(replayKey, pgOrderId, paymentKey);
+
+            assertThat(replayed).hasStatusOk();
+            assertThat(statusOf(replayed)).isEqualTo("UNKNOWN");
+        }
+        assertThat(versionOf(pgOrderId)).isEqualTo(unknownVersion);
+        assertThat(approvedEventsOf(pgOrderId)).isZero();
+        order.verify(2, getRequestedFor(urlPathEqualTo("/internal/v1/orders/" + orderId + "/payment-summary")));
+        assertThat(order.getAllServeEvents()).hasSize(2);
+        toss.verify(1, postRequestedFor(urlEqualTo(CONFIRM_PATH)));
+        assertThat(toss.getAllServeEvents()).hasSize(1);
 
         // 공유 픽스처의 다른 행과 무관하게 이 결제 건만 복구한다.
         Instant tickNow = Instant.now().plus(recoveryProperties.unknownInquiryAfter());
@@ -503,9 +519,78 @@ class PaymentConfirmWebIntegrationTest {
         assertThat(statusOf(queried)).isEqualTo("FAILED");
         assertThat(body(queried).path("dataBody").path("failure").path("code").asString()).isEqualTo("EXPIRED");
         assertThat(dbStatusOf(pgOrderId)).isEqualTo("FAILED");
+
+        long failedVersion = versionOf(pgOrderId);
+        MvcTestResult replayedAfterFailure = confirm(key, pgOrderId, paymentKey);
+        assertThat(replayedAfterFailure).hasStatusOk();
+        assertThat(statusOf(replayedAfterFailure)).isEqualTo("FAILED");
+        MvcTestResult newKeyAfterFailure = confirm(UUID.randomUUID(), pgOrderId, paymentKey);
+        assertThat(newKeyAfterFailure).hasStatus(409);
+        assertThat(codeOf(newKeyAfterFailure)).isEqualTo("PAYMENT_006");
+
+        assertThat(versionOf(pgOrderId)).isEqualTo(failedVersion);
         assertThat(approvedEventsOf(pgOrderId)).isZero();
+        assertThat(order.getAllServeEvents()).hasSize(2);
         toss.verify(1, postRequestedFor(urlEqualTo(CONFIRM_PATH)));
         toss.verify(1, getRequestedFor(urlEqualTo(inquiryPath)));
+        assertThat(toss.getAllServeEvents()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("합성 USD 1센트 부분취소의 응답이 미확정이면 같은 클레임으로 다시 시도하고 확정 뒤에는 재호출하지 않는다")
+    void retriesUnconfirmedUsdPartialCancellation() {
+        long paymentId = ORDER_IDS.incrementAndGet();
+        long orderId = ORDER_IDS.incrementAndGet();
+        long claimId = ORDER_IDS.incrementAndGet();
+        String pgOrderId = "synthetic-usd-cancel-" + orderId;
+        String paymentKey = paymentKey(pgOrderId);
+        jdbcTemplate.update("""
+            insert into payment.payment (id, created_at, updated_at, active_order_id, approved_at, gateway, member_id, method,
+                order_id, order_name, order_synced, payment_key, pg_order_id, status, total_amount, total_currency, version)
+            values (?, now(), now(), ?, now(), 'TOSS', ?, 'CARD', ?, '합성 주문', true, ?, ?, 'DONE', 8950, 'USD', 0)
+            """, paymentId, orderId, TestTokens.MEMBER_ID, orderId, paymentKey, pgOrderId);
+        var cancelPath = urlEqualTo("/v1/payments/" + paymentKey + "/cancel");
+        String response = """
+            {"paymentKey":"%s","orderId":"%s","currency":"USD","status":"PARTIAL_CANCELED","totalAmount":89.50,"balanceAmount":%s}
+            """;
+        String ledger = "select claim_id, amount, currency, status, version from payment.payment_cancel where payment_id = ?";
+        String serviceToken = TestServiceTokens.bearer("order-service", "payment-service");
+        toss.stubFor(post(cancelPath).willReturn(tossJson(200, response.formatted(paymentKey, pgOrderId, "89.4901"))));
+
+        MvcTestResult unconfirmed = cancel(paymentId, claimId, serviceToken);
+
+        assertThat(unconfirmed).hasStatus(503);
+        assertThat(codeOf(unconfirmed)).isEqualTo("PAYMENT_018");
+        assertThat(dbStatusOf(pgOrderId)).isEqualTo("DONE");
+        assertThat(jdbcTemplate.queryForMap(ledger, paymentId)).containsEntry("claim_id", claimId)
+            .containsEntry("amount", 1L).containsEntry("currency", "USD").containsEntry("status", "PENDING");
+        toss.verify(1, postRequestedFor(cancelPath));
+        toss.resetMappings();
+        toss.stubFor(post(cancelPath).willReturn(tossJson(200, response.formatted(paymentKey, pgOrderId, "89.49"))));
+
+        MvcTestResult confirmed = cancel(paymentId, claimId, serviceToken);
+
+        assertThat(confirmed).hasStatusOk();
+        assertThat(body(confirmed).at("/dataBody/canceledAmount").asLong()).isEqualTo(1);
+        assertThat(dbStatusOf(pgOrderId)).isEqualTo("PARTIAL_CANCELED");
+        var confirmedLedger = jdbcTemplate.queryForMap(ledger, paymentId);
+        assertThat(confirmedLedger).containsEntry("claim_id", claimId).containsEntry("amount", 1L)
+            .containsEntry("currency", "USD").containsEntry("status", "SUCCEEDED");
+        long confirmedVersion = versionOf(pgOrderId);
+
+        assertThat(cancel(paymentId, claimId, serviceToken)).hasStatusOk();
+        assertThat(jdbcTemplate.queryForMap(ledger, paymentId)).isEqualTo(confirmedLedger);
+        assertThat(versionOf(pgOrderId)).isEqualTo(confirmedVersion);
+        toss.verify(2, postRequestedFor(cancelPath).withRequestBody(equalToJson("{\"cancelAmount\":0.01}", false, true)));
+        assertThat(toss.getAllServeEvents()).hasSize(2);
+    }
+
+    private MvcTestResult cancel(long paymentId, long claimId, String serviceToken) {
+        return mvc.post().uri("/internal/v1/payments/{paymentId}/cancellations", paymentId)
+            .header(HttpHeaders.AUTHORIZATION, serviceToken).header("Idempotency-Key", Long.toString(claimId))
+            .contentType(MediaType.APPLICATION_JSON).content("""
+                {"claimId":"%d","amount":1,"currency":"USD"}
+                """.formatted(claimId)).exchange();
     }
 
     @Test
