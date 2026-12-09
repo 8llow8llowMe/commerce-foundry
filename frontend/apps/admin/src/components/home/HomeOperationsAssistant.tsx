@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { RefreshButton } from '@/components/product/RefreshButton';
 import { authCookies } from '@/lib/auth-cookies';
+import { permissionsOf } from '@/lib/auth/permissions';
 import { loginHref } from '@/lib/auth/return-path';
 import { operatorRoleOfToken } from '@/lib/auth/session-member';
 import {
@@ -10,6 +11,7 @@ import {
   type AssistantEvidence,
 } from '@/lib/home/assistant-evidence';
 import { serverFetch } from '@/lib/server-api';
+import { HomeAssistantQuestionLookup } from './HomeAssistantQuestionLookup';
 
 const linkClass = 'inline-flex min-h-10 items-center text-sm text-fg underline underline-offset-4';
 
@@ -46,9 +48,18 @@ function ReportEvidence({ evidence }: { evidence: AssistantEvidence }) {
   }
 }
 
-export async function HomeOperationsAssistant() {
+async function readOperatorRole() {
   const store = await cookies();
-  const role = operatorRoleOfToken(store.get(authCookies.accessName)?.value);
+  return operatorRoleOfToken(store.get(authCookies.accessName)?.value);
+}
+
+export async function HomeAssistantQuestionRecovery() {
+  const role = await readOperatorRole();
+  return permissionsOf(role)?.includes('REPORT_READ') ? <HomeAssistantQuestionLookup /> : null;
+}
+
+export async function HomeOperationsAssistant() {
+  const role = await readOperatorRole();
   const evidence = await loadAssistantEvidence(role, serverFetch);
 
   return (
