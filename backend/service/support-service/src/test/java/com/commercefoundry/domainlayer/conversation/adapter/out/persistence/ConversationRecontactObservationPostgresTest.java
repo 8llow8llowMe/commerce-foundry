@@ -2,12 +2,19 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade.Counts;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse.AverageMicros;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactRate;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
@@ -15,12 +22,16 @@ import com.commercefoundry.domainlayer.guestsession.application.port.out.GuestSe
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.math.BigInteger;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,8 +42,10 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -48,6 +61,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.datasource.hikari.connection-init-sql=SET TIME ZONE 'America/New_York'"
 })
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationRecontactObservationFacade.class,
+    ConversationDailyQualityObservationFacade.class, ConversationAgentFirstResponseFacade.class,
     GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionProcessor.class})
 class ConversationRecontactObservationPostgresTest {
     @Container
@@ -61,7 +75,13 @@ class ConversationRecontactObservationPostgresTest {
     private static final Instant WINDOW_END = FROM.plus(Duration.ofDays(1));
     private static final Instant AS_OF = FROM.plus(Duration.ofDays(2));
 
+    private static final LocalDate SEOUL_DATE = LocalDate.of(2026, 12, 1);
+    private static final Instant DAY_START = Instant.parse("2026-11-30T15:00:00Z");
+    private static final Instant DAY_END = DAY_START.plus(Duration.ofDays(1));
+
     @Autowired JdbcTemplate jdbc;
+    @Autowired ConversationDailyQualityObservationFacade dailyQuality;
+    @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
     @Autowired ConversationRecontactObservationFacade observations;
     @Autowired ConversationMetricsProcessor metrics;
     @MockitoBean GuestSessionCryptoPort crypto;
@@ -74,6 +94,69 @@ class ConversationRecontactObservationPostgresTest {
         jdbc.update("delete from support.support_message");
         jdbc.update("delete from support.support_conversation");
         jdbc.update("delete from support.support_guest_session");
+    }
+
+    @Test
+    void keepsReceiptAndFirstTerminalCohortsSeparateAndUsesTheExactMaturityCutoff() {
+        Owner returning = Owner.member(1);
+        origin(1, returning, DAY_START);
+        agentReply(1, DAY_START.plusSeconds(1));
+        terminal(12, 1, "RESOLVED", "CLOSED", DAY_START.plusSeconds(2));
+        received(2, Owner.member(2), DAY_START.minusSeconds(1));
+        terminal(21, 2, "HUMAN_ACTIVE", "CLOSED", DAY_START.plusSeconds(1));
+        received(101, returning, DAY_START.plusSeconds(100));
+        Instant openReceipt = DAY_START.plusSeconds(200);
+        received(3, Owner.member(3), openReceipt);
+        agentReply(3, openReceipt);
+        jdbc.update("update support.support_conversation set status = 'CLOSED' where id in (1, 2)");
+        jdbc.update("update support.support_conversation set status = 'AI_ACTIVE', open_member_id = member_id where id in (3, 101)");
+
+        Instant justBeforeMaturity = DAY_END.minusNanos(1);
+        var pending = dailyQuality.read(SEOUL_DATE, justBeforeMaturity, 1);
+        assertThat(pending.metricDate()).isEqualTo(SEOUL_DATE);
+        assertThat(pending.asOf()).isEqualTo(justBeforeMaturity);
+        assertThat(pending.observationDays()).isEqualTo(1);
+        assertThat(pending.counts()).isEqualTo(new ConversationMetricsCounts(2, 0, 1, 1, 0));
+        assertThat(pending.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(1, 1, 0, BigInteger.ZERO));
+        assertThat(pending.firstResponse().averageMicros()).contains(new AverageMicros(BigInteger.ZERO, 1));
+        assertThat(pending.recontact().recontactRate()).isEmpty();
+
+        var exactMaturity = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(exactMaturity.counts()).isEqualTo(pending.counts());
+        assertThat(exactMaturity.firstResponse()).isEqualTo(pending.firstResponse());
+        assertThat(exactMaturity.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 1));
+
+        Instant bothMature = DAY_END.plusSeconds(1);
+        var complete = dailyQuality.read(SEOUL_DATE, bothMature, 1);
+        assertThat(complete.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 2));
+        var previousDay = dailyQuality.read(SEOUL_DATE.minusDays(1), bothMature, 1);
+        assertThat(previousDay.counts()).isEqualTo(new ConversationMetricsCounts(2, 0, 0, 0, 0));
+        assertThat(previousDay.firstResponse().averageMicros()).contains(new AverageMicros(BigInteger.valueOf(2_000_000), 1));
+        assertThat(previousDay.recontact().recontactRate()).isEmpty();
+    }
+
+    @Test
+    void lateCommitBetweenSourceReadsAppearsOnlyInTheNextObservation() {
+        Owner returning = Owner.member(1);
+        origin(1, returning, DAY_START);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+            try (var writer = Executors.newSingleThreadExecutor()) {
+                writer.submit(() -> received(101, returning, DAY_START.plusSeconds(1))).get(10, TimeUnit.SECONDS);
+            }
+            return invocation.callRealMethod();
+        }).doCallRealMethod().when(metricsReadAdapter).findAgentResponseSamples(DAY_START, DAY_END, DAY_END, 0L, 500);
+
+        var first = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(first.counts()).isEqualTo(new ConversationMetricsCounts(0, 0, 1, 0, 0));
+        assertThat(first.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO));
+        assertThat(first.firstResponse().averageMicros()).isEmpty();
+        assertThat(first.recontact().recontactRate()).contains(new ConversationRecontactRate(0, 1));
+
+        var next = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(next.counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 1, 0, 0));
+        assertThat(next.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(0, 1, 0, BigInteger.ZERO));
+        assertThat(next.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 1));
     }
 
     @Test
@@ -236,6 +319,14 @@ class ConversationRecontactObservationPostgresTest {
             values (?, ?, ?, 'CUSTOMER', ?, ?, ?, 'COMPLETED', 'fixture', ?, ?)
             """, id * 100 + seq, id, seq, owner.memberId(), owner.guestSessionId(), new UUID(id, seq).toString(),
             Timestamp.from(createdAt), Timestamp.from(createdAt));
+    }
+
+    private void agentReply(long conversationId, Instant createdAt) {
+        jdbc.update("""
+            insert into support.support_message
+                (id, conversation_id, seq, author_type, author_member_id, client_message_id, status, content, created_at, updated_at)
+            values (?, ?, 2, 'AGENT', 99, ?, 'COMPLETED', 'fixture', ?, ?)
+            """, conversationId * 100 + 2, conversationId, new UUID(conversationId, 2).toString(), Timestamp.from(createdAt), Timestamp.from(createdAt));
     }
 
     private void terminal(long id, long conversationId, String fromStatus, String toStatus, Instant occurredAt) {

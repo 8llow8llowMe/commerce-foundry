@@ -1,6 +1,9 @@
 package com.commercefoundry.domainlayer.conversation.application.service;
 
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 
@@ -15,6 +18,20 @@ final class ConversationMetricsTime {
 
     static boolean outsideTimestampRange(Instant timestamp) {
         return timestamp.isBefore(MIN_TIMESTAMP) || timestamp.isAfter(MAX_TIMESTAMP);
+    }
+
+    static DailyWindow dailyWindow(LocalDate metricDate, Instant asOf) {
+        if (metricDate == null || metricDate.getYear() < 1 || metricDate.getYear() > 9999) {
+            throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_DATE_WINDOW);
+        }
+        if (asOf == null || outsideTimestampRange(asOf)) {
+            throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
+        }
+        return new DailyWindow(metricDate.atStartOfDay(DAILY_ZONE).toInstant(),
+            metricDate.plusDays(1).atStartOfDay(DAILY_ZONE).toInstant(), ceilToMicros(asOf));
+    }
+
+    record DailyWindow(Instant from, Instant to, Instant exclusiveCutoff) {
     }
 
     // PostgreSQL 저장 시각에 대한 반열린 경계를 보존한다.

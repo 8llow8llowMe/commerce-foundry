@@ -36,27 +36,20 @@ public class ConversationAgentFirstResponseFacade {
             throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
         }
 
-        return observe(ConversationMetricsTime.ceilToMicros(from), ConversationMetricsTime.ceilToMicros(to),
+        return observeInSnapshot(ConversationMetricsTime.ceilToMicros(from), ConversationMetricsTime.ceilToMicros(to),
             ConversationMetricsTime.ceilToMicros(asOf));
     }
 
     /** 서울 기준일의 기존 상담 건수와 첫 상담원 응답을 하나의 읽기 스냅숏에서 집계한다. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public DailyObservation readDaily(LocalDate metricDate, Instant asOf) {
-        if (metricDate == null || metricDate.getYear() < 1 || metricDate.getYear() > 9999) {
-            throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_DATE_WINDOW);
-        }
-        if (asOf == null || ConversationMetricsTime.outsideTimestampRange(asOf)) {
-            throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
-        }
-        Instant from = metricDate.atStartOfDay(ConversationMetricsTime.DAILY_ZONE).toInstant();
-        Instant to = metricDate.plusDays(1).atStartOfDay(ConversationMetricsTime.DAILY_ZONE).toInstant();
-        Instant cutoff = ConversationMetricsTime.ceilToMicros(asOf);
-        var counts = metricsProcessor.countInSnapshot(from, to, cutoff);
-        return new DailyObservation(metricDate, cutoff, counts, observe(from, to, cutoff));
+        var window = ConversationMetricsTime.dailyWindow(metricDate, asOf);
+        var counts = metricsProcessor.countInSnapshot(window.from(), window.to(), window.exclusiveCutoff());
+        return new DailyObservation(metricDate, window.exclusiveCutoff(), counts,
+            observeInSnapshot(window.from(), window.to(), window.exclusiveCutoff()));
     }
 
-    private ConversationAgentFirstResponse observe(Instant storedFrom, Instant storedTo, Instant storedAsOf) {
+    ConversationAgentFirstResponse observeInSnapshot(Instant storedFrom, Instant storedTo, Instant storedAsOf) {
         if (!storedFrom.isBefore(storedTo) || !storedFrom.isBefore(storedAsOf)) {
             return new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO);
         }
