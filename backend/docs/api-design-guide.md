@@ -2853,19 +2853,20 @@ FE 영향: 로그인 시작/콜백과 sessionStorage verifier 처리를 추가�
 공통 도움말이나 다시 보기에서 같은 투어를 가리킬 때도 같은 키를 사용한다. 새 기록 대상의 ID·버전은 #1411·#1412에 먼저 맞춘 뒤 등록한다.
 [FE 키·버전 공유](https://github.com/8llow8llowMe/commerce-foundry/issues/1411#issuecomment-7511569334) · [BE 키·버전 공유](https://github.com/8llow8llowMe/commerce-foundry/issues/1412#issuecomment-7511569939)
 
-1. 출시할 FE 체크아웃에서 아래 테스트로 실제 `ALL_TOURS.map(({ id }) => guideOf(id))`와 테스트의 기대 목록이 일치하는지 확인한다.
-   기대 목록의 `(key, version)`마다 같은 릴리스의 `operations.onboarding.guides`에 정확히 일치하는 항목이 하나 있어야 한다.
-   동일 키의 중복도 확인한다.
+1. 출시할 체크아웃에서 아래 검사로 실제 관리 화면 투어 목록(`ALL_TOURS`)에서 `guideOf`가 서버 키·버전을 반환하는 항목을 구해
+   같은 릴리스의 `operations.onboarding.guides`와 대조한다. 누락·버전 불일치·중복 키에서 실패한다.
+   전시·회원/상담·방문 분석/매출 등 화면 안에서만 실행하는 읽기 안내는 이 저장 목록에 포함되지 않는다.
 2. 같은 환경에서 operations-service(`backend-operations-service` 배포 라벨)를 먼저 배포한다. 트래픽을 받는 인스턴스의 실제 설정이 모두 갱신됐는지 확인하고,
-   인가된 운영자의 `GET /api/v1/admin/onboarding/me` 응답으로 출시 목록을 다시 대조한다. BE에 선등록한 다른 가이드가 함께 응답되는 것은 허용한다.
+   인가된 운영자의 `GET /api/v1/admin/onboarding/me`가 HTTP 200인지 확인한 뒤 응답 본문을 같은 검사에 넣는다. BE에 선등록한 다른 가이드는 허용한다.
 3. 격리된 검증 환경에서 운영자 A의 `store-navigation` v1 PATCH가 200이고 GET에 단계가 남는지 확인한다. 운영자 B의 같은 키는 미시작으로 남아야 한다.
    A의 기존 키 진행과 `tasks`의 실제 업무 상태를 대조한다. 확인 뒤 같은 환경의 어드민 프런트엔드(`frontend-admin` 배포 라벨)를 배포한다.
 
 ```bash
-# 의존성을 설치한 FE 체크아웃의 저장소 루트
-(cd frontend && pnpm test apps/admin/src/lib/tour/onboarding-api.test.ts)
-# ONBOARDING_ME_RESPONSE는 해당 환경의 인증된 GET 응답을 담은 로컬 파일
-jq -er '.dataBody.tours[] | "\(.guideKey)-v\(.guideVersion)"' "$ONBOARDING_ME_RESPONSE"
+# 저장소 루트에서 실행. Node 24, Python 3와 PyYAML 필요
+node --test backend/service/operations-service/src/test/release/onboarding-help-catalog.test.mjs
+# ONBOARDING_ME_RESPONSE는 격리된 검증 환경의 인가된 GET 응답을 담은 로컬 파일 경로
+ONBOARDING_ME_RESPONSE=/path/to/onboarding-me.json \
+  node --test backend/service/operations-service/src/test/release/onboarding-help-catalog.test.mjs
 ```
 
 FE는 GET에 일치 키·버전이 없으면 해당 기록을 서버에 쓰지 않을 수 있다. 출시 검증에서는 오류 코드의 부재뿐 아니라 GET 목록과 PATCH 후 서버 재조회를 확인한다.
