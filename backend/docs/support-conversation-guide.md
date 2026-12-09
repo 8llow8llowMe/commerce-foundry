@@ -297,6 +297,13 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 `ASSIGNED` 의 행위자는 요청한 운영자이고 담당자는 새 운영자다. 재배정은 `HUMAN_ACTIVE → HUMAN_ACTIVE` 로 기록한다.
 고객 · 어드민 행위자는 회원 아이디가 있고, 비회원 · 시스템은 없다. 같은 규칙을 도메인과 `ck_support_conversation_event_state` 가 함께 강제한다.
 
+초기 이관 배포 DDL(`support-conversation-handoff.sql`)의 제약은 모든 동일 상태 이력을 거절한다. 해당 제약을 유지하는 환경에서 재배정을 배포하려면
+`ADMIN`의 `HUMAN_ACTIVE → HUMAN_ACTIVE` 배정 이력만 허용하는 후속 제약이 필요하다. 적용 SQL과 PostgreSQL 17 검증 기록은 [#931 운영 DDL](https://github.com/8llow8llowMe/commerce-foundry/pull/931)에 있다.
+
+`ConversationAdminPostgresPersistenceTest`는 대기 중인 대화의 직접 해결을 `SUPPORT_020`으로 거절하고 버전과 전이 이력이 그대로인지, 실시간 상태 이벤트 발행 없이 실패 감사 한 줄을 남기는지 검증한다.
+또한 PostgreSQL 제약으로 대기 중 종료의 이력 INSERT를 실패시켜 대기 상태·버전·열린 대화 슬롯이 보존되고 실시간 상태 이벤트 없이 실패 감사만 남는지 확인한다.
+제약 제거 뒤 같은 요청을 재시도하면 종료와 이력 한 건이 저장되고 실시간 상태 이벤트와 성공 감사가 한 번씩 남는다.
+
 ### 고객 이관 · 취소 API
 
 `POST /api/v1/support/conversations/{id}/handoff` · `.../handoff/cancel` — 본문 · 멱등 키 없음, 인가식은 다른 고객 상담 API 와 같다
