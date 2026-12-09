@@ -5,13 +5,22 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 
+import com.commercefoundry.domainlayer.payment.adapter.out.event.PaymentApprovedMessage;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentApprovedCohortQueryPort;
+import com.commercefoundry.domainlayer.payment.application.port.out.PaymentRepositoryPort;
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PaymentApprovedReferenceQueryResult;
+import com.commercefoundry.domainlayer.payment.application.port.out.query.PgInquiryQueryResult;
+import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentRecoveryProcessor;
+import com.commercefoundry.domainlayer.payment.domain.model.Payment;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentApproval;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownReason;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import jakarta.persistence.EntityManagerFactory;
 import java.sql.Timestamp;
@@ -55,6 +64,7 @@ class PaymentApprovedCohortPostgresTest {
     private static final Instant FROM = Instant.parse("2026-05-01T00:00:00Z");
     private static final Instant TO = Instant.parse("2026-06-01T00:00:00Z");
     private static final long BASE = 9_200_000_000_000_000L;
+    private static final int RECOVERED_APPROVAL = 10;
     private static final String REFERENCES = "$.dataBody.references";
 
     @Container
@@ -67,10 +77,14 @@ class PaymentApprovedCohortPostgresTest {
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private TransactionTemplate transactions;
+    @Autowired private PaymentRepositoryPort payments;
+    @Autowired private PaymentRecoveryProcessor recovery;
     @MockitoSpyBean private PaymentApprovedCohortQueryPort queryPort;
 
     @AfterEach
     void clearFixtures() {
+        jdbc.update("delete from payment.outbox where event_type = ? and aggregate_id = ?",
+            PaymentApprovedMessage.EVENT_TYPE, orderId(RECOVERED_APPROVAL));
         jdbc.update("delete from payment.payment where id between ? and ?", BASE, BASE + 500);
     }
 
@@ -140,6 +154,44 @@ class PaymentApprovedCohortPostgresTest {
         }
         var next = request(FROM, TO, "KRW", operations());
         assertThat(next).hasStatusOk().bodyJson().extractingPath(REFERENCES + "[*].paymentId").asArray().containsExactly(id(1));
+    }
+
+    @Test
+    void recoveringAnExistingUnknownPaymentChangesAnAlreadyObservedApprovalWindow() {
+        Instant end = FROM.plusSeconds(60);
+        Instant approvedAt = end.minusNanos(1_000);
+        Instant startedAt = FROM.minusSeconds(1);
+        insert(1, PaymentStatus.DONE, FROM, CurrencyCode.KRW, null, null);
+        insert(3, PaymentStatus.DONE, FROM, CurrencyCode.USD, null, null);
+        long paymentId = BASE + RECOVERED_APPROVAL;
+        Payment unknown = transactions.execute(status -> payments.save(
+            Payment.ready(paymentId, paymentId + 500, 42, Money.of(100, CurrencyCode.KRW), "합성 승인")
+                .startApproval("fixture-recovery-key", "00000000-0000-4000-8000-000000000010", startedAt)
+                .markUnknown(PaymentUnknownReason.TIMEOUT)));
+        assertThat(unknown.status()).isEqualTo(PaymentStatus.UNKNOWN);
+
+        var before = request(FROM, end, "KRW", operations());
+        assertThat(before).hasStatusOk().bodyJson().extractingPath(REFERENCES + "[*].paymentId").asArray().containsExactly(id(1));
+        assertThat(Instant.parse(body(before).at("/dataBody/observedAt").asString())).isAfter(end);
+        var usdBefore = request(FROM, end, "USD", operations());
+        assertThat(usdBefore).hasStatusOk().bodyJson().extractingPath(REFERENCES + "[*].paymentId").asArray().containsExactly(id(3));
+
+        var approved = new PaymentApproval(unknown.paymentKey(), PaymentMethod.CARD, null, approvedAt, "DONE", unknown.amount(), null);
+        recovery.finish(unknown, new PgInquiryQueryResult.Approved(approved), Instant.now());
+
+        var after = request(FROM, end, "KRW", operations());
+        assertThat(after).hasStatusOk().bodyJson().extractingPath(REFERENCES + "[*].paymentId").asArray()
+            .containsExactly(id(1), id(RECOVERED_APPROVAL));
+        assertThat(after).bodyJson().extractingPath(REFERENCES + "[1].approvedAt").isEqualTo(approvedAt.toString());
+        assertThat(after).bodyJson().extractingPath(REFERENCES + "[1].orderId").isEqualTo(orderId(RECOVERED_APPROVAL));
+        assertThat(payments.findById(paymentId)).hasValueSatisfying(payment -> {
+            assertThat(payment.status()).isEqualTo(PaymentStatus.DONE);
+            assertThat(payment.approvalStartedAt()).isEqualTo(startedAt);
+            assertThat(payment.orderSynced()).isFalse();
+        });
+        var usdAfter = request(FROM, end, "USD", operations());
+        assertThat(usdAfter).hasStatusOk();
+        assertThat(body(usdAfter).at("/dataBody/references")).isEqualTo(body(usdBefore).at("/dataBody/references"));
     }
 
     @Test
