@@ -35,8 +35,12 @@ type Source = JobState & {
 };
 type QuestionResult = JobState & { source: Source | null };
 
+export function questionResultHref(questionId: string): string {
+  return '/assistant/questions/' + encodeURIComponent(questionId);
+}
+
 export function questionResultApiPath(questionId: string): string {
-  return '/api/v1/admin/assistant/questions/' + encodeURIComponent(questionId);
+  return '/api/v1/admin' + questionResultHref(questionId);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
