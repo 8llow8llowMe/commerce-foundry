@@ -29,13 +29,17 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationHandoffEventPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAiMessageInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationFaqTurnFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationWebFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
@@ -68,8 +72,11 @@ import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManager;
+import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -97,11 +104,13 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, ConversationAiMessageInternalFacade.class,
     ConversationWebFacade.class, ConversationWebPresenter.class, FaqDecisionProcessor.class, ConversationFaqTurnFacade.class,
     KnowledgeRepositoryAdapter.class, KnowledgeMapperImpl.class, KnowledgeProcessor.class, KnowledgeSearchFacade.class,
-    MessagePersistenceContract.Config.class})
+    ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationAgentFirstResponseFacade.class,
+    ConversationDailyQualityObservationFacade.class, ConversationRecontactObservationFacade.class, MessagePersistenceContract.Config.class})
 abstract class MessagePersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final String NEXT_KEY = "12345678-1234-1234-1234-123456789abd";
     protected static final Instant NOW = Instant.parse("2026-11-03T00:00:00Z");
+    @Autowired ConversationDailyQualityObservationFacade dailyQuality;
     @Autowired ConversationInternalUseCase conversations;
     @Autowired ConversationMessageInternalUseCase messages;
     @Autowired ConversationAiMessageInternalUseCase aiMessages;
@@ -320,6 +329,13 @@ abstract class MessagePersistenceContract {
         assertThat(messageRepository.findById(Long.parseLong(answer.id())).orElseThrow().getContent()).isEqualTo(answer.content());
         assertThat(web.messages(id, 11L, null, 0, 10).messages()).extracting(item -> item.authorType()).containsExactly("CUSTOMER");
         assertThat(web.appendWithFaq(id, 11L, null, KEY, "fit guide?", true)).isEqualTo(result);
+
+        var receiptAt = messageRepository.findById(Long.parseLong(result.id())).orElseThrow().getCreatedAt();
+        var replyAt = messageRepository.findById(Long.parseLong(answer.id())).orElseThrow().getCreatedAt();
+        var receiptDay = receiptAt.atZone(ZoneId.of("Asia/Seoul")).toLocalDate();
+        var observation = dailyQuality.read(receiptDay, replyAt.plusNanos(1), 1).aiFirstResponse();
+        assertThat(observation.measuredCount()).isOne();
+        assertThat(observation.totalResponseMicros()).isEqualTo(BigInteger.valueOf(ChronoUnit.MICROS.between(receiptAt, replyAt)));
 
         requestHandoff(id, 11L);
         tx.executeWithoutResult(status -> accept(id));

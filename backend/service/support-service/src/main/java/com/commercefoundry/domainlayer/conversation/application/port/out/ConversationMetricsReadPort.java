@@ -13,12 +13,14 @@ public interface ConversationMetricsReadPort {
 
     ConversationResolutionEvidence countResolutionEvidence(Instant from, Instant to, Instant asOf);
 
-    List<AgentResponseSampleQueryResult> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, int limit);
+    List<ResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, int limit);
+
+    List<ResponseSample> findAiResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, int limit);
 
     List<RecontactCandidateQueryResult> findRecontactCandidates(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal,
                                                               long windowSeconds, long afterTerminalId, int limit);
 
-    record AgentResponseSampleQueryResult(long receiptId, Instant receivedAt, Instant firstAgentAt) {
+    record ResponseSample(long receiptId, Instant receivedAt, Instant replyAt) {
     }
 
     record RecontactCandidateQueryResult(long terminalId, Long guestSessionId, Instant terminalAt, boolean recontacted) {

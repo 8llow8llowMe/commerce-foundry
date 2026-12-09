@@ -3,15 +3,11 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
-import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor.AgentResponseSample;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
-import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
-import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -22,7 +18,6 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class ConversationAgentFirstResponseFacade {
     private static final Duration MAX_WINDOW = Duration.ofDays(31);
-    private static final int BATCH_SIZE = 500;
 
     private final ConversationMetricsProcessor metricsProcessor;
 
@@ -50,35 +45,9 @@ public class ConversationAgentFirstResponseFacade {
     }
 
     ConversationAgentFirstResponse observeInSnapshot(Instant storedFrom, Instant storedTo, Instant storedAsOf) {
-        if (!storedFrom.isBefore(storedTo) || !storedFrom.isBefore(storedAsOf)) {
-            return new ConversationAgentFirstResponse(0, 0, 0, BigInteger.ZERO);
-        }
-
-        long measuredCount = 0;
-        long unansweredCount = 0;
-        long inconsistentTimestampCount = 0;
-        BigInteger totalResponseMicros = BigInteger.ZERO;
-        long afterReceiptId = 0;
-        List<AgentResponseSample> batch;
-        do {
-            batch = metricsProcessor.findAgentResponseSamples(storedFrom, storedTo, storedAsOf, afterReceiptId, BATCH_SIZE);
-            for (AgentResponseSample sample : batch) {
-                if (sample.firstAgentAt() == null) {
-                    unansweredCount++;
-                } else if (sample.firstAgentAt().isBefore(sample.receivedAt())) {
-                    inconsistentTimestampCount++;
-                } else {
-                    measuredCount++;
-                    totalResponseMicros = totalResponseMicros.add(
-                        BigInteger.valueOf(ChronoUnit.MICROS.between(sample.receivedAt(), sample.firstAgentAt())));
-                }
-            }
-            if (batch.size() == BATCH_SIZE) {
-                afterReceiptId = batch.getLast().receiptId();
-            }
-        } while (batch.size() == BATCH_SIZE);
-
-        return new ConversationAgentFirstResponse(measuredCount, unansweredCount, inconsistentTimestampCount, totalResponseMicros);
+        var timing = metricsProcessor.observeAgentResponseInSnapshot(storedFrom, storedTo, storedAsOf);
+        return new ConversationAgentFirstResponse(timing.measuredCount(), timing.unansweredCount(), timing.inconsistentTimestampCount(),
+            timing.totalResponseMicros());
     }
 
     public record DailyObservation(LocalDate metricDate, Instant asOf, ConversationMetricsCounts counts,
