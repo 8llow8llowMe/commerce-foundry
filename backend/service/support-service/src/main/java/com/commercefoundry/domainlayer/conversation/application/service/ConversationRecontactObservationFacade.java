@@ -38,10 +38,13 @@ public class ConversationRecontactObservationFacade {
             throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
         }
 
-        Instant storedFrom = ConversationMetricsTime.ceilToMicros(from);
-        Instant storedTo = ConversationMetricsTime.ceilToMicros(to);
-        Instant storedAsOf = ConversationMetricsTime.ceilToMicros(asOf);
+        return observeInSnapshot(ConversationMetricsTime.ceilToMicros(from), ConversationMetricsTime.ceilToMicros(to),
+            ConversationMetricsTime.ceilToMicros(asOf), asOf, observationDays);
+    }
+
+    Counts observeInSnapshot(Instant storedFrom, Instant storedTo, Instant storedAsOf, Instant asOf, int observationDays) {
         Duration observationWindow = Duration.ofDays(observationDays);
+        // 배타적 저장 시각 경계와 달리 관측 완료 여부는 원래 컷오프까지의 경과를 본다.
         Instant latestMatureTerminal = asOf.truncatedTo(ChronoUnit.MICROS).minus(observationWindow);
         if (storedFrom.equals(storedTo) || latestMatureTerminal.isBefore(storedFrom)) {
             return new Counts(0, 0);
