@@ -24,6 +24,7 @@ export function ProductPicker({
   basePath,
   hiddenNote,
   actions,
+  help,
 }: {
   title: string;
   description: string;
@@ -33,6 +34,8 @@ export function ProductPicker({
   hiddenNote?: string;
   /** 설명 아래에 둘 다른 화면 링크 등 */
   actions?: ReactNode;
+  /** 이 작업의 도움말. 상품 목록을 조회할 수 있을 때만 보인다. */
+  help?: ReactNode;
 }) {
   const search = useProductSearch();
   const { current, query } = search;
@@ -44,6 +47,8 @@ export function ProductPicker({
         <p className="mt-1 text-sm text-muted-fg">{description}</p>
         {actions && <div className="mt-3">{actions}</div>}
       </div>
+
+      {current?.kind === 'ok' && help}
 
       <ProductSearchForm search={search} tour="product-search" />
 

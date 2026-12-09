@@ -12,6 +12,7 @@ import {
   type FormEvent,
 } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { CatalogContextHelp } from '@/components/catalog-context-help/CatalogContextHelp';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
 import { adminProductPath } from '@/lib/product/detail';
 import {
@@ -410,6 +411,8 @@ export function SizeChartEditor({ productId }: { productId: string }) {
           : '아직 사이즈표가 없습니다. 템플릿을 고르고 치수를 넣어 주세요.'}{' '}
         사이즈표가 없는 상품은 스토어에 기존 안내(상세 설명 이미지 등)가 그대로 보입니다.
       </p>
+
+      <CatalogContextHelp screen="sizeDetail" />
 
       {/* 저장 · 템플릿 읽기 중에는 입력을 막는다 — 응답이 그사이 고친 값을 덮어쓰지 않게 */}
       <fieldset disabled={saving || switching} className="flex min-w-0 flex-col gap-6">
