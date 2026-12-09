@@ -2,7 +2,7 @@
 // ADMIN_HELP_TEST_ORIGIN의 기본값은 http://127.0.0.1:3215다. NODE_PATH에서 playwright-core를 읽는다.
 // #1420 PDF와 도움말을 연결한 빌드는 PDF 내부 표기를 기대값으로 받아 검증한다.
 // ADMIN_HELP_TEST_PDF_VERSION과 ADMIN_HELP_TEST_PDF_BASIS에는 첫 페이지의 전체 표기(라벨과 값)를 넣는다.
-// 입력 예시는 '개정판 v1.0'과 '화면 기준 2026-12-09'다.
+// #1448 배포본 값은 '개정판 v1.0'과 '화면 기준 2026-12-09 (develop 93190f09)'다.
 // 배포본 검증에는 pdftotext가 필요하다. 두 값이 없으면 미배포 빌드를 검증한다.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -45,7 +45,19 @@ async function tabTo(page, link) {
   assert.fail('도움말 링크에 Tab으로 포커스를 옮기지 못했습니다.');
 }
 
-async function consoleBrowser(t) {
+async function assertNoPdfActions(page) {
+  assert.equal(await help(page).locator(`a[href*="${name}"], a[download]`).count(), 0);
+  for (const role of ['link', 'button']) {
+    assert.equal(
+      await help(page)
+        .getByRole(role, { name: /빠른 참조|매뉴얼|PDF/ })
+        .count(),
+      0,
+    );
+  }
+}
+
+async function consoleBrowser(t, role = 'OWNER') {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
     args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
@@ -57,7 +69,7 @@ async function consoleBrowser(t) {
     serviceWorkers: 'block',
     viewport: { width: 390, height: 640 },
   });
-  const principal = Buffer.from(JSON.stringify({ sub: '42', role: 'OWNER' })).toString('base64url');
+  const principal = Buffer.from(JSON.stringify({ sub: '42', role })).toString('base64url');
   await context.addCookies([
     {
       name: 'cf_admin_at',
@@ -108,15 +120,7 @@ test(
 
     const response = await context.request.get(pdf.href, { maxRedirects: 0 });
     assert.equal(response.status(), 404);
-    assert.equal(await help(page).locator(`a[href*="${name}"], a[download]`).count(), 0);
-    for (const role of ['link', 'button']) {
-      assert.equal(
-        await help(page)
-          .getByRole(role, { name: /빠른 참조|매뉴얼|PDF/ })
-          .count(),
-        0,
-      );
-    }
+    await assertNoPdfActions(page);
     await tabTo(page, help(page).getByRole('link', { name: '홈의 시작 체크리스트로 이동' }));
     await page.keyboard.press('Escape');
     await help(page).waitFor({ state: 'hidden' });
@@ -128,23 +132,23 @@ test(
   '공개된 PDF는 도움말에서 키보드로 열고 같은 개정판을 내려받을 수 있다 (#1411)',
   { timeout: 30_000, skip: version ? false : '배포본과 개정판 표기 필요' },
   async (t) => {
-    const { context, page } = await consoleBrowser(t);
+    const { context, page } = await consoleBrowser(t, 'STAFF');
     await openHelp(page);
-    const open = help(page).getByRole('link', { name: /열기/ });
-    const download = help(page).getByRole('link', { name: /내려받기|다운로드/ });
+    const open = help(page).getByRole('link', { name: '빠른 참조 PDF 열기 (새 탭)' });
+    const download = help(page).getByRole('link', { name: '빠른 참조 PDF 다운로드' });
     assert.equal(new URL(await open.getAttribute('href'), origin).href, pdf.href);
     assert.equal(new URL(await download.getAttribute('href'), origin).href, pdf.href);
     assert.equal(await open.getAttribute('download'), null);
 
     await tabTo(page, open);
-    const newTab = (await open.getAttribute('target')) === '_blank';
+    assert.equal(await open.getAttribute('target'), '_blank');
     const [opened, viewer] = await Promise.all([
       context.waitForEvent('response', {
         predicate: (response) =>
           response.url() === pdf.href && response.request().isNavigationRequest(),
         timeout: 8_000,
       }),
-      newTab ? context.waitForEvent('page', { timeout: 8_000 }) : Promise.resolve(page),
+      context.waitForEvent('page', { timeout: 8_000 }),
       page.keyboard.press('Enter'),
     ]);
     await viewer.waitForURL(pdf.href, { waitUntil: 'commit', timeout: 8_000 });
@@ -154,13 +158,20 @@ test(
 
     const filePage = await context.newPage();
     await openHelp(filePage);
-    await tabTo(filePage, help(filePage).getByRole('link', { name: /내려받기|다운로드/ }));
+    await tabTo(filePage, help(filePage).getByRole('link', { name: '빠른 참조 PDF 다운로드' }));
     const [file] = await Promise.all([
       filePage.waitForEvent('download', { timeout: 8_000 }),
       filePage.keyboard.press('Enter'),
     ]);
     assert.equal(file.suggestedFilename(), name);
     assert.equal(await file.failure(), null);
+    assert.equal(new URL(filePage.url()).pathname, '/practice');
+    await filePage.keyboard.press('Escape');
+    await help(filePage).waitFor({ state: 'hidden' });
+    assert.equal(
+      await helpTrigger(filePage).evaluate((node) => node === document.activeElement),
+      true,
+    );
     const path = await file.path();
     const bytes = await readFile(path);
     const published = await context.request.get(pdf.href, { maxRedirects: 0 });
@@ -184,5 +195,25 @@ test(
       );
       assert.ok(exact.test(text), `PDF에서 ${label} 표기를 찾지 못했습니다.`);
     }
+  },
+);
+
+test(
+  '정적 PDF는 공개하며 도움말 링크는 운영자 역할에만 표시한다 (#1411)',
+  { timeout: 30_000, skip: version ? false : '배포본과 개정판 표기 필요' },
+  async (t) => {
+    const { context, page } = await consoleBrowser(t, 'CUSTOMER');
+    await openHelp(page);
+    await assertNoPdfActions(page);
+
+    await context.clearCookies();
+    const response = await context.request.get(new URL('/practice', origin).href, {
+      maxRedirects: 0,
+    });
+    assert.equal(response.status(), 307);
+    assert.equal(new URL(response.headers().location, origin).pathname, '/login');
+    const published = await context.request.get(pdf.href, { maxRedirects: 0 });
+    assert.equal(published.status(), 200);
+    assert.match(published.headers()['content-type'], /^application\/pdf(?:;|$)/i);
   },
 );

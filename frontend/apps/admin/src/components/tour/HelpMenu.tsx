@@ -34,6 +34,7 @@ type HelpMenuProps = {
   menu: readonly GuideMenuItem[];
   role: OperatorRole | null;
   features: GuideFeatures;
+  quickReferenceHref: string | null;
 };
 
 export function HelpMenu(props: HelpMenuProps) {
@@ -41,7 +42,13 @@ export function HelpMenu(props: HelpMenuProps) {
   return <HelpMenuPanel key={pathname} pathname={pathname} {...props} />;
 }
 
-function HelpMenuPanel({ pathname, menu, role, features }: HelpMenuProps & { pathname: string }) {
+function HelpMenuPanel({
+  pathname,
+  menu,
+  role,
+  features,
+  quickReferenceHref,
+}: HelpMenuProps & { pathname: string }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState('');
@@ -176,6 +183,21 @@ function HelpMenuPanel({ pathname, menu, role, features }: HelpMenuProps & { pat
                       모든 화면 안내 다시 켜기
                     </MenuButton>
                     <PracticeEntry pathname={pathname} onNavigate={closeToTrigger} />
+                    {quickReferenceHref && (
+                      <>
+                        <a
+                          href={quickReferenceHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={linkClass}
+                        >
+                          빠른 참조 PDF 열기 (새 탭)
+                        </a>
+                        <a href={quickReferenceHref} download className={linkClass}>
+                          빠른 참조 PDF 다운로드
+                        </a>
+                      </>
+                    )}
                     {hasNewerGuide(TOUR_IDS, state) && (
                       <p className="text-xs text-muted-fg">
                         안내가 새로 바뀌었습니다. 페이지를 새로 고치면 바뀐 안내를 볼 수 있습니다.
