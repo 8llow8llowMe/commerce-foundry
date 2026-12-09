@@ -17,11 +17,13 @@ import {
   ADMIN_PAGE,
   ADMIN_PAGES,
   EMPTY_DOCUMENT,
+  FIRST_OPERATOR_ID,
   LOOK_ID,
   LOOK_TITLE,
   PAGE_ID,
   PRODUCT_ID,
   PRODUCT_NAME,
+  SECOND_OPERATOR_ID,
   SLUG,
   TITLE,
   operatorToken,
@@ -164,7 +166,7 @@ async function moveLookWithKeyboard(page, direction, position, endKey) {
   await assertFocused(page, handle);
 }
 
-async function openPage(t, browser, origin, role) {
+async function openPage(t, browser, origin, role, memberId) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   t.after(() => context.close());
   await context.route(/^https?:\/\//, (route) =>
@@ -174,7 +176,7 @@ async function openPage(t, browser, origin, role) {
     await context.addCookies([
       {
         name: 'cf_admin_at',
-        value: operatorToken(role),
+        value: operatorToken(role, memberId),
         url: origin,
         httpOnly: true,
         sameSite: 'Lax',
@@ -573,6 +575,220 @@ test(
           body: { expectedVersion: 4 },
         },
       ]);
+    } catch (error) {
+      t.diagnostic(admin.logs());
+      t.diagnostic(storefront.logs());
+      throw error;
+    }
+  },
+);
+
+function waitForDraftResponse(page, origin, method) {
+  return page.waitForResponse(
+    (response) => response.url() === origin + ADMIN_PAGE && response.request().method() === method,
+  );
+}
+
+test(
+  'a stale operator keeps unsaved edits until applying the latest draft while customers keep the published version',
+  { timeout: 120000 },
+  async (t) => {
+    const gateway = await startOperatorCampaignGateway();
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    try {
+      const winner = await openPage(t, browser, admin.origin, 'ADMIN', FIRST_OPERATOR_ID);
+      const stale = await openPage(t, browser, admin.origin, 'ADMIN', SECOND_OPERATOR_ID);
+      const customer = await openPage(t, browser, storefront.origin);
+      const intro = (page) => page.getByLabel('소개 문구 텍스트 1', { exact: true });
+      const publishedCopy = '공개된 합성 소개';
+      const winningCopy = '먼저 저장한 운영자의 초안';
+      const unsavedCopy = '충돌한 운영자의 미저장 입력';
+      const revisedCopy = '최신 초안 적용 후 다시 편집한 문구';
+      const dirty = text(stale, '저장되지 않은 편집이 있습니다.');
+      const reread = button(stale, '최신 초안 조회');
+      const apply = button(stale, '최신 초안 적용');
+
+      await createDraft(winner, admin.origin, 201);
+      await winner.waitForURL(admin.origin + EDITOR);
+      await text(winner, '초안 버전 1').waitFor();
+      await addBlock(winner, '텍스트');
+      await intro(winner).fill(publishedCopy);
+      await button(winner, '초안 저장').click();
+      await text(winner, '초안 버전 2').waitFor();
+      await button(winner, '초안 2번 게시').click();
+      await text(winner, '최근 확인한 게시본 2번').waitFor();
+      const published = gateway.readPublished();
+      assert.equal(published.version, 2);
+
+      async function assertPublishedCopy() {
+        for (const { lang, path } of LOCALES) {
+          for (const { width } of SCREENS) {
+            await customer.setViewportSize({ width, height: 900 });
+            const firstRead = gateway.publicReads.length;
+            assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+            const grid = customer.locator('[data-page-document-grid]');
+            await text(grid, publishedCopy).waitFor();
+            for (const unpublishedCopy of [winningCopy, unsavedCopy, revisedCopy]) {
+              assert.equal(await text(grid, unpublishedCopy).count(), 0);
+            }
+            assert.ok(
+              gateway.publicReads
+                .slice(firstRead)
+                .some(
+                  (read) =>
+                    read.locale === lang &&
+                    read.version === 2 &&
+                    read.documentJson === published.documentJson,
+                ),
+            );
+          }
+        }
+      }
+
+      const initialReads = gateway.adminReads.length;
+      await Promise.all([winner.reload(), stale.goto(admin.origin + EDITOR)]);
+      for (const editor of [winner, stale]) {
+        await text(editor, '초안 버전 2').waitFor();
+        assert.equal(await intro(editor).inputValue(), publishedCopy);
+      }
+      for (const memberId of [FIRST_OPERATOR_ID, SECOND_OPERATOR_ID]) {
+        assert.ok(
+          gateway.adminReads
+            .slice(initialReads)
+            .some(
+              (read) => read.role === 'ADMIN' && read.memberId === memberId && read.version === 2,
+            ),
+        );
+      }
+      await assertPublishedCopy();
+
+      const beforeRace = gateway.mutations.length;
+      await intro(winner).fill(winningCopy);
+      await intro(stale).fill(unsavedCopy);
+      await dirty.waitFor();
+      const winningDocument = await shownDocument(winner);
+      const unsavedDocument = await shownDocument(stale);
+      const [winningResponse] = await Promise.all([
+        waitForDraftResponse(winner, admin.origin, 'PUT'),
+        button(winner, '초안 저장').click(),
+      ]);
+      assert.equal(winningResponse.status(), 200);
+      const { dataBody: winningDraft } = await winningResponse.json();
+      assert.equal(winningDraft.version, 3);
+      assert.equal(winningDraft.authoredBy, FIRST_OPERATOR_ID);
+      assert.deepEqual(JSON.parse(winningDraft.documentJson), winningDocument);
+      await text(winner, '초안 버전 3').waitFor();
+
+      const beforeRecovery = gateway.adminReads.length;
+      const recoveryEvents = [];
+      const onSaveResponse = (response) => {
+        if (response.url() === admin.origin + ADMIN_PAGE && response.request().method() === 'PUT') {
+          recoveryEvents.push(response.status());
+        }
+      };
+      const onReadRequest = (request) => {
+        if (request.url() === admin.origin + ADMIN_PAGE && request.method() === 'GET') {
+          recoveryEvents.push('GET');
+        }
+      };
+      stale.on('response', onSaveResponse);
+      stale.on('request', onReadRequest);
+      const [staleResponse, latestResponse] = await Promise.all([
+        waitForDraftResponse(stale, admin.origin, 'PUT'),
+        waitForDraftResponse(stale, admin.origin, 'GET'),
+        button(stale, '초안 저장').click(),
+      ]);
+      stale.off('response', onSaveResponse);
+      stale.off('request', onReadRequest);
+      assert.deepEqual(recoveryEvents, [409, 'GET']);
+      const conflict = await staleResponse.json();
+      assert.equal(conflict.dataHeader.resultCode, 'PAGE_DOCUMENT_021');
+      assert.equal(conflict.dataBody, null);
+      assert.equal(latestResponse.status(), 200);
+      assert.deepEqual((await latestResponse.json()).dataBody, winningDraft);
+      assert.deepEqual(gateway.adminReads.slice(beforeRecovery), [
+        { role: 'ADMIN', memberId: SECOND_OPERATOR_ID, version: 3 },
+      ]);
+
+      async function assertUnsavedReview() {
+        await text(stale, '최신 버전 3').waitFor();
+        await text(stale, '초안 버전 2').waitFor();
+        await dirty.waitFor();
+        await apply.waitFor();
+        assert.equal(await intro(stale).inputValue(), unsavedCopy);
+        assert.equal(await intro(stale).isEditable(), false);
+        assert.deepEqual(await shownDocument(stale), unsavedDocument);
+        assert.equal(await button(stale, '초안 저장').isDisabled(), true);
+        assert.equal(await button(stale, '초안 2번 게시').isDisabled(), true);
+        assert.equal(gateway.mutations.length, beforeRace + 2);
+      }
+
+      await text(
+        stale,
+        '다른 저장 요청과 충돌했습니다. 최신 초안을 적용하면 현재 편집 내용이 바뀝니다.',
+      ).waitFor();
+      await assertUnsavedReview();
+      const [rereadResponse] = await Promise.all([
+        waitForDraftResponse(stale, admin.origin, 'GET'),
+        reread.click(),
+      ]);
+      assert.equal(rereadResponse.status(), 200);
+      assert.deepEqual((await rereadResponse.json()).dataBody, winningDraft);
+      await text(stale, '최신 초안을 적용하면 현재 편집 내용이 바뀝니다.').waitFor();
+      await assertUnsavedReview();
+      await assertPublishedCopy();
+
+      await apply.click();
+      await text(stale, '초안 버전 3').waitFor();
+      await dirty.waitFor({ state: 'detached' });
+      await assertFocused(stale, reread);
+      assert.equal(await intro(stale).inputValue(), winningCopy);
+      assert.equal(await intro(stale).isEditable(), true);
+      assert.deepEqual(await shownDocument(stale), winningDocument);
+      assert.equal(await button(stale, '초안 저장').isDisabled(), true);
+      assert.equal(gateway.mutations.length, beforeRace + 2);
+
+      await intro(stale).fill(revisedCopy);
+      const revisedDocument = await shownDocument(stale);
+      const [revisedResponse] = await Promise.all([
+        waitForDraftResponse(stale, admin.origin, 'PUT'),
+        button(stale, '초안 저장').click(),
+      ]);
+      assert.equal(revisedResponse.status(), 200);
+      const { dataBody: revisedDraft } = await revisedResponse.json();
+      assert.equal(revisedDraft.version, 4);
+      assert.equal(revisedDraft.authoredBy, SECOND_OPERATOR_ID);
+      assert.deepEqual(JSON.parse(revisedDraft.documentJson), revisedDocument);
+      assert.equal(revisedDocument.blocks[0].runs[0].text, revisedCopy);
+      await text(stale, '초안 버전 4').waitFor();
+      await assertPublishedCopy();
+
+      assert.deepEqual(
+        gateway.mutations.slice(beforeRace),
+        [
+          { version: 2, memberId: FIRST_OPERATOR_ID, document: winningDocument },
+          { version: 2, memberId: SECOND_OPERATOR_ID, document: unsavedDocument },
+          { version: 3, memberId: SECOND_OPERATOR_ID, document: revisedDocument },
+        ].map(({ version, memberId, document }) => ({
+          method: 'PUT',
+          path: ADMIN_PAGE,
+          role: 'ADMIN',
+          memberId,
+          body: { expectedVersion: version, title: TITLE, documentJson: JSON.stringify(document) },
+        })),
+      );
+      assert.deepEqual(gateway.adminReads.slice(beforeRecovery), [
+        { role: 'ADMIN', memberId: SECOND_OPERATOR_ID, version: 3 },
+        { role: 'ADMIN', memberId: SECOND_OPERATOR_ID, version: 3 },
+      ]);
+      assert.deepEqual(gateway.readPublished(), published);
     } catch (error) {
       t.diagnostic(admin.logs());
       t.diagnostic(storefront.logs());

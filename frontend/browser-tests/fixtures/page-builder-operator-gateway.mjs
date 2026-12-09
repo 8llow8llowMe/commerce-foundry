@@ -3,6 +3,8 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 export const ADMIN_PAGES = '/api/v1/admin/pages';
+export const FIRST_OPERATOR_ID = '9007199254740992';
+export const SECOND_OPERATOR_ID = '9007199254740994';
 export const PAGE_ID = '9007199254740993';
 export const ADMIN_PAGE = ADMIN_PAGES + '/' + PAGE_ID;
 export const SLUG = 'synthetic-operator-campaign';
@@ -16,12 +18,18 @@ export const EMPTY_DOCUMENT = '{"schemaVersion":1,"blocks":[]}';
 
 const STAMP = '2026-01-01T00:00:00Z';
 
-export function operatorToken(role) {
-  const claims = Buffer.from(JSON.stringify({ sub: '9007199254740992', role })).toString(
-    'base64url',
-  );
+export function operatorToken(role, memberId = FIRST_OPERATOR_ID) {
+  const claims = Buffer.from(JSON.stringify({ sub: memberId, role })).toString('base64url');
   return 'synthetic.' + claims + '.local';
 }
+
+const OPERATORS = new Map(
+  [
+    ['ADMIN', FIRST_OPERATOR_ID],
+    ['ADMIN', SECOND_OPERATOR_ID],
+    ['STAFF', FIRST_OPERATOR_ID],
+  ].map(([role, memberId]) => ['Bearer ' + operatorToken(role, memberId), { role, memberId }]),
+);
 
 function json(response, status, body, code = null, extraHeaders = {}) {
   response.writeHead(status, {
@@ -75,9 +83,7 @@ export async function startOperatorCampaignGateway() {
     const { pathname: path, searchParams } = new URL(request.url, 'http://localhost');
     const { method } = request;
     const authorization = request.headers.authorization;
-    const role = ['ADMIN', 'STAFF'].find(
-      (candidate) => authorization === 'Bearer ' + operatorToken(candidate),
-    );
+    const { role, memberId } = OPERATORS.get(authorization) ?? {};
 
     if (method === 'GET' && path === '/api/v1/admin/onboarding/me' && role) {
       return json(response, 200, {
@@ -160,7 +166,7 @@ export async function startOperatorCampaignGateway() {
       assert.equal(request.headers.cookie, undefined);
       if (!role) return json(response, 401, null, 'SECURITY_001');
       if (method === 'GET' && path === ADMIN_PAGE) {
-        adminReads.push({ role, version: draft?.version ?? null });
+        adminReads.push({ role, memberId, version: draft?.version ?? null });
         if (role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
         return draft ? json(response, 200, draft) : json(response, 404, null, 'PAGE_DOCUMENT_001');
       }
@@ -185,7 +191,7 @@ export async function startOperatorCampaignGateway() {
       }
       if (!['POST', 'PUT'].includes(method)) return json(response, 405, null, 'COMMON_002');
       const body = await readJson(request);
-      mutations.push({ method, path, role, body });
+      mutations.push({ method, path, role, memberId, body });
       if (role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
 
       if (method === 'POST' && path === ADMIN_PAGES && !draft) {
@@ -195,7 +201,7 @@ export async function startOperatorCampaignGateway() {
           pageId: PAGE_ID,
           version: 1,
           schemaVersion: 1,
-          authoredBy: '9007199254740992',
+          authoredBy: memberId,
           createdAt: STAMP,
         });
         return json(response, 201, draft, null, { location: ADMIN_PAGE });
@@ -206,6 +212,7 @@ export async function startOperatorCampaignGateway() {
           title: body.title,
           documentJson: body.documentJson,
           version: draft.version + 1,
+          authoredBy: memberId,
         });
         return json(response, 200, draft);
       }
@@ -218,7 +225,7 @@ export async function startOperatorCampaignGateway() {
         const record = {
           pageId: PAGE_ID,
           version: publication.version,
-          publishedBy: '9007199254740992',
+          publishedBy: memberId,
           publishedAt: STAMP,
         };
         publications.set(record.version, record);
@@ -229,7 +236,7 @@ export async function startOperatorCampaignGateway() {
         if (!publications.has(version)) return json(response, 404, null, 'PAGE_DOCUMENT_001');
         if (version === draft.version) return json(response, 200, draft);
         const source = versions.get(version);
-        recordDraft({ ...source, version: draft.version + 1 });
+        recordDraft({ ...source, version: draft.version + 1, authoredBy: memberId });
         return json(response, 200, draft);
       }
       return json(response, 409, null, 'PAGE_DOCUMENT_021');
