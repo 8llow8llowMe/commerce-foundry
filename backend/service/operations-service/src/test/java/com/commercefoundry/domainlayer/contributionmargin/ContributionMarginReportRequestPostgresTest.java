@@ -76,6 +76,7 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -619,15 +620,40 @@ class ContributionMarginReportRequestPostgresTest {
         assertThat(result).bodyJson().extractingPath(won + ".salesRanking[*].productId").asArray().containsExactly("12", "13", "15", "11", "14");
         assertThat(result).bodyJson().extractingPath(won + ".marginRanking[*].productId").asArray().containsExactly("11", "14", "15");
         assertThat(result).bodyJson().extractingPath(won + ".marginRanking[*].rank").asArray().containsExactly(1, 2, 3);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(5_450);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.knownGoodsCost.amount").isEqualTo(1_110);
         assertThat(result).bodyJson().extractingPath(won + ".totals.status.code").isEqualTo("INCOMPLETE");
-        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[0].totals.reasons[0].code").isEqualTo("GOODS_COST_MISSING");
-        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[0].totals.contributionMargin").isNull();
-        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[1].totals.status.code").isEqualTo("ESTIMATED");
-        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[1].totals.contributionMargin.amount").isEqualTo(1_120);
-        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[0].totals.knownPackagingCost.amount").isEqualTo(0);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.reasons[*].code").asArray()
+            .containsExactlyInAnyOrder("GOODS_COST_MISSING", "FEE_PROVISIONAL");
+        assertThat(result).bodyJson().extractingPath(won + ".totals.contributionMargin").isNull();
+
+        String missing = won + ".salesRanking[0].totals";
+        assertThat(result).bodyJson().extractingPath(missing + ".knownGoodsCost.amount").isEqualTo(0);
+        assertThat(result).bodyJson().extractingPath(missing + ".status.code").isEqualTo("INCOMPLETE");
+        assertThat(result).bodyJson().extractingPath(missing + ".reasons[*].code").asArray().containsExactly("GOODS_COST_MISSING");
+        assertThat(result).bodyJson().extractingPath(missing + ".contributionMargin").isNull();
+
+        String estimated = won + ".salesRanking[1].totals";
+        assertThat(result).bodyJson().extractingPath(estimated + ".knownNetPaymentFee.amount").isEqualTo(20);
+        assertThat(result).bodyJson().extractingPath(estimated + ".status.code").isEqualTo("ESTIMATED");
+        assertThat(result).bodyJson().extractingPath(estimated + ".reasons[*].code").asArray().containsExactly("FEE_PROVISIONAL");
+        assertThat(result).bodyJson().extractingPath(estimated + ".contributionMargin.amount").isEqualTo(1_120);
+
+        String wonLeader = won + ".marginRanking[0].totals";
+        assertThat(result).bodyJson().extractingPath(wonLeader + ".knownPackagingCost.amount").isEqualTo(0);
+        assertThat(result).bodyJson().extractingPath(wonLeader + ".reasons").asArray().isEmpty();
+        assertThat(result).bodyJson().extractingPath(wonLeader + ".contributionMargin.amount").isEqualTo(900);
+        assertThat(result).bodyJson().extractingPath(wonLeader + ".contributionMargin.currency").isEqualTo("KRW");
         assertThat(result).bodyJson().extractingPath(won + ".marginRanking[2].totals.knownNetPaymentFee.amount").isEqualTo(-15);
-        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[1].marginRanking[0].totals.contributionMargin.amount").isEqualTo(-300);
-        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[1].marginRanking[0].totals.contributionMargin.currency").isEqualTo("USD");
+
+        String dollar = "$.dataBody.currencies[1]";
+        assertThat(result).bodyJson().extractingPath(dollar + ".salesRanking[*].productId").asArray().containsExactly("11");
+        assertThat(result).bodyJson().extractingPath(dollar + ".marginRanking[*].productId").asArray().containsExactly("11");
+        assertThat(result).bodyJson().extractingPath(dollar + ".totals.merchandiseNetSales.amount").isEqualTo(500);
+        assertThat(result).bodyJson().extractingPath(dollar + ".totals.knownGoodsCost.amount").isEqualTo(800);
+        assertThat(result).bodyJson().extractingPath(dollar + ".totals.knownGoodsCost.currency").isEqualTo("USD");
+        assertThat(result).bodyJson().extractingPath(dollar + ".marginRanking[0].totals.contributionMargin.amount").isEqualTo(-300);
+        assertThat(result).bodyJson().extractingPath(dollar + ".marginRanking[0].totals.contributionMargin.currency").isEqualTo("USD");
         assertThat(result).bodyJson().doesNotHavePath("$.dataBody.resultJson");
 
         assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk();
@@ -678,17 +704,60 @@ class ContributionMarginReportRequestPostgresTest {
     @Test
     void capturesBothTopTwentySetsFromTheEntireResult() {
         var query = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.KRW);
-        var orders = IntStream.rangeClosed(1, 40).mapToObj(id ->
+        var orders = IntStream.rangeClosed(1, 50).mapToObj(id ->
             costOrder(id, id, CurrencyCode.KRW, 100 + id, 2L * id, 0, FeeStatus.CONFIRMED)).toList();
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
-        var snapshot = ContributionMarginReportSnapshot.capture(Long.parseLong(jobId), query, new ContributionMarginCalculator().calculate(orders));
+        long id = Long.parseLong(jobId);
+        var snapshot = ContributionMarginReportSnapshot.capture(id, query, new ContributionMarginCalculator().calculate(orders));
         finishWithResult(jobId, json.writeValueAsString(snapshot));
 
+        var storedProductIds = IntStream.concat(IntStream.rangeClosed(1, 20), IntStream.rangeClosed(31, 50)).boxed().toList();
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).hasValueSatisfying(stored -> {
+            var products = json.readTree(stored).at("/currencies/0/products");
+            assertThat(products.valueStream().map(row -> row.path("productId").asInt()).toList())
+                .containsExactlyInAnyOrderElementsOf(storedProductIds);
+        });
+
         var result = getReport(jobId, OWNER, MemberRole.OWNER);
-        assertThat(result).hasStatusOk().bodyJson().extractingPath("$.dataBody.currencies[0].salesRanking").asArray().hasSize(20);
-        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[0].marginRanking").asArray().hasSize(20);
-        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[0].salesRanking[0].productId").isEqualTo("40");
-        assertThat(result).bodyJson().extractingPath("$.dataBody.currencies[0].marginRanking[0].productId").isEqualTo("1");
+        String won = "$.dataBody.currencies[0]";
+        assertThat(result).hasStatusOk().bodyJson().extractingPath("$.dataBody.currency").isEqualTo("KRW");
+        assertThat(result).bodyJson().extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(6_275);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.contributionMargin.amount").isEqualTo(3_725);
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[*].productId").asArray()
+            .containsExactlyElementsOf(IntStream.iterate(50, productId -> productId - 1).limit(20).mapToObj(Integer::toString).toList());
+        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[*].productId").asArray()
+            .containsExactlyElementsOf(IntStream.rangeClosed(1, 20).mapToObj(Integer::toString).toList());
+
+        String salesLeader = won + ".salesRanking[0].totals";
+        String marginLeader = won + ".marginRanking[0].totals";
+        assertThat(result).bodyJson().extractingPath(salesLeader + ".merchandiseNetSales.amount").isEqualTo(150);
+        assertThat(result).bodyJson().extractingPath(salesLeader + ".knownGoodsCost.amount").isEqualTo(100);
+        assertThat(result).bodyJson().extractingPath(salesLeader + ".contributionMargin.amount").isEqualTo(50);
+        assertThat(result).bodyJson().extractingPath(marginLeader + ".merchandiseNetSales.amount").isEqualTo(101);
+        assertThat(result).bodyJson().extractingPath(marginLeader + ".knownGoodsCost.amount").isEqualTo(2);
+        assertThat(result).bodyJson().extractingPath(marginLeader + ".contributionMargin.amount").isEqualTo(99);
+    }
+
+    @ParameterizedTest(name = "요청 통화 {0}, 추가 결과 통화 {1}")
+    @CsvSource({"KRW, USD", ", KRW"})
+    void rejectsOutOfScopeOrDuplicateCurrencyRowsInAStoredResult(CurrencyCode requestedCurrency, CurrencyCode extraCurrency) {
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), requestedCurrency);
+        var calculation = new ContributionMarginCalculator().calculate(List.of(
+            costOrder(1, 11, CurrencyCode.KRW, 1_200, 800L, 0, FeeStatus.CONFIRMED)));
+        String requested = requestedCurrency == null ? null : requestedCurrency.name();
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, requested));
+        long id = Long.parseLong(jobId);
+        var snapshot = ContributionMarginReportSnapshot.capture(id, query, calculation);
+        var stored = (ObjectNode) json.valueToTree(snapshot);
+        var currencies = stored.withArray("currencies");
+        var extraRow = (ObjectNode) currencies.get(0).deepCopy();
+        currencies.add(extraRow.put("currency", extraCurrency.name()));
+        String storedJson = stored.toString();
+        finishWithResult(jobId, storedJson);
+
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).hasValueSatisfying(result ->
+            assertThat(json.readTree(result)).isEqualTo(json.readTree(storedJson)));
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
     }
 
     @Test
