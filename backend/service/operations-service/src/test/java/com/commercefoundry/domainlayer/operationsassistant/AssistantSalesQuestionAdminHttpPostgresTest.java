@@ -3,14 +3,27 @@ package com.commercefoundry.domainlayer.operationsassistant;
 import static com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.JOB_TYPE;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.WEEKLY;
+import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
+import com.commercefoundry.domainlayer.job.application.exception.JobException;
+import com.commercefoundry.domainlayer.job.application.command.JobAdminSearchCommand;
+import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
+import com.commercefoundry.domainlayer.job.application.port.in.JobResultDownloadUseCase;
+import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.security.principal.AdminPermission;
+import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -21,6 +34,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Set;
+import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -48,7 +63,8 @@ import tools.jackson.databind.ObjectMapper;
 @EnabledWithDockerOrOnCi
 class AssistantSalesQuestionAdminHttpPostgresTest {
 
-    private static final String PATH = "/api/v1/admin/assistant/questions/";
+    private static final String COLLECTION_PATH = "/api/v1/admin/assistant/questions";
+    private static final String PATH = COLLECTION_PATH + "/";
     private static final long QUESTION = 9007199254740993L;
     private static final long SOURCE = QUESTION + 1;
     private static final long REPORT = QUESTION + 2;
@@ -67,6 +83,11 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
 
     @LocalServerPort private int port;
     @Autowired private JobRepositoryPort jobs;
+    @Autowired private JobHandlerProcessor handlers;
+    @Autowired private JobWorkerUseCase worker;
+    @Autowired private JobAdminUseCase jobAdmin;
+    @Autowired private JobResultDownloadUseCase download;
+    @Autowired private AssistantSalesQuestionFacade assistant;
     @Autowired private SalesReportStoreProcessor reports;
     @Autowired private TransactionTemplate transactions;
     @Autowired private DataSource dataSource;
@@ -77,6 +98,55 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
     void removeFixtures() {
         jdbc.update("delete from operations.sales_report where id = ?", REPORT);
         jdbc.update("delete from operations.job where id in (?, ?)", QUESTION, SOURCE);
+    }
+
+    @Test
+    void unregisteredQuestionRejectsSubmitAndDispatchWithoutJobOrOutboxWrites() throws Exception {
+        var requester = new MemberPrincipal(MEMBER, MemberRole.MANAGER, "synthetic-requester", NOW);
+        var prepared = assistant.prepare(requester, new Question(DAILY, FINAL_DAY, KRW, SOURCE, new UUID(0L, 1L)));
+        var newRequest = assistant.prepare(requester, new Question(DAILY, FINAL_DAY, KRW, SOURCE, new UUID(0L, 2L)));
+        var request = assistant.toJobRequest(requester, prepared);
+        var existing = Job.register(QUESTION, request.type(), request.payloadJson(), request.dedupKey(), request.requestedByMemberId(), 0, NOW, 2);
+        insert(existing);
+
+        assertThat(handlers.find(JOB_TYPE)).isEmpty();
+        long jobCount = jdbc.queryForObject("select count(*) from operations.job", Long.class);
+        long outboxCount = jdbc.queryForObject("select count(*) from operations.outbox", Long.class);
+        var permissions = Set.of(AdminPermission.REPORT_READ);
+        var page = jobAdmin.getJobs(new JobAdminSearchCommand(null, JOB_TYPE, 0, 1), MEMBER, permissions);
+        assertThat(page.contents()).isEmpty();
+        assertThat(page.totalElements()).isZero();
+        assertThatThrownBy(() -> jobAdmin.getJob(QUESTION, MEMBER, permissions)).isInstanceOfSatisfying(JobException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThatThrownBy(() -> download.download(QUESTION, MEMBER, permissions)).isInstanceOfSatisfying(JobException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThat(read(QUESTION, MemberRole.MANAGER, MEMBER).at("/dataBody/status/code").asString()).isEqualTo("QUEUED");
+
+        var token = TestTokens.issuer(Instant.now()).issueAccessToken(MEMBER, MemberRole.MANAGER);
+        var post = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + COLLECTION_PATH))
+            .timeout(Duration.ofSeconds(10))
+            .header("Authorization", "Bearer " + token.tokenValue())
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+            .build();
+        try (var client = HttpClient.newHttpClient()) {
+            assertThat(client.send(post, HttpResponse.BodyHandlers.discarding()).statusCode()).isIn(404, 405);
+        }
+
+        assertThatThrownBy(() -> assistant.submitPrepared(requester, newRequest)).isInstanceOfSatisfying(JobException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+        assertThatThrownBy(() -> assistant.submitPrepared(requester, prepared)).isInstanceOfSatisfying(JobException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+        assertThatThrownBy(() -> worker.dispatch(QUESTION, 0, JOB_TYPE)).isInstanceOfSatisfying(JobException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+
+        assertThat(jdbc.queryForObject("select count(*) from operations.job", Long.class)).isEqualTo(jobCount);
+        assertThat(jdbc.queryForObject("select count(*) from operations.outbox", Long.class)).isEqualTo(outboxCount);
+        assertThat(jobs.findById(QUESTION)).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(existing.status());
+            assertThat(job.attempt()).isZero();
+            assertThat(job.workerId()).isNull();
+        });
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.job.application.service;
 
+import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.ASSISTANT_SALES_QUESTION;
 import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.REORDER_EXPLANATION;
 import static com.commercefoundry.domainlayer.job.support.JobFixtures.handler;
 import static com.commercefoundry.domainlayer.job.support.JobFixtures.properties;
@@ -48,6 +49,8 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -171,11 +174,39 @@ class JobRequesterAccessPostgresTest {
     }
 
     @Test
-    void unauthorizedCancelHasNoStateChangeOrEventAndKeepsAudit(CapturedOutput output) {
-        insert(20, REORDER_EXPLANATION, REQUESTER);
-        insert(21, REORDER_EXPLANATION, null);
-        insert(22, REORDER_EXPLANATION, REQUESTER);
-        insert(23, REORDER_EXPLANATION, REQUESTER);
+    void assistantQuestionRequiresOwnershipAndReportReadForListAndDetail() {
+        insert(13, ASSISTANT_SALES_QUESTION, REQUESTER);
+        insert(14, ASSISTANT_SALES_QUESTION, OTHER);
+        insert(15, ASSISTANT_SALES_QUESTION, null);
+        insert(16, ASSISTANT_SALES_QUESTION, REQUESTER);
+        transitionToRunning(16);
+
+        var reportRead = Set.of(AdminPermission.REPORT_READ);
+        var page = admin.getJobs(new JobAdminSearchCommand(null, ASSISTANT_SALES_QUESTION, 0, 1), REQUESTER, reportRead);
+        assertThat(page.contents()).extracting(JobAdminItem::jobId).containsExactly("16");
+        assertThat(page.totalElements()).isEqualTo(2);
+        var queued = admin.getJobs(new JobAdminSearchCommand(JobStatusFilter.QUEUED, ASSISTANT_SALES_QUESTION, 0, 1), REQUESTER, reportRead);
+        assertThat(queued.contents()).extracting(JobAdminItem::jobId).containsExactly("13");
+        assertThat(queued.totalElements()).isOne();
+
+        assertThat(admin.getJob(13, REQUESTER, reportRead).jobId()).isEqualTo("13");
+        assertError(() -> admin.getJob(13, OTHER, reportRead), JobErrorCode.NOT_FOUND_JOB);
+        assertError(() -> admin.getJob(15, REQUESTER, reportRead), JobErrorCode.NOT_FOUND_JOB);
+        var otherPermission = Set.of(AdminPermission.INVENTORY_READ);
+        assertError(() -> admin.getJob(13, REQUESTER, otherPermission), JobErrorCode.NOT_FOUND_JOB);
+        assertError(() -> download.download(13, REQUESTER, otherPermission), JobErrorCode.NOT_FOUND_JOB);
+        verifyNoInteractions(files, signing);
+        var hidden = admin.getJobs(new JobAdminSearchCommand(null, ASSISTANT_SALES_QUESTION, 0, 2), REQUESTER, otherPermission);
+        assertThat(hidden.totalElements()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {REORDER_EXPLANATION, ASSISTANT_SALES_QUESTION})
+    void unauthorizedCancelHasNoStateChangeOrEventAndKeepsAudit(String type, CapturedOutput output) {
+        insert(20, type, REQUESTER);
+        insert(21, type, null);
+        insert(22, type, REQUESTER);
+        insert(23, type, REQUESTER);
         insert(24, REPORT, OTHER);
         transitionToRunning(22);
         transitionToRunning(23);
@@ -206,10 +237,11 @@ class JobRequesterAccessPostgresTest {
             "action=JOB_CANCEL actorMemberId=7 target=job:20 result=SUCCESS", "action=JOB_CANCEL actorMemberId=7 target=job:24 result=SUCCESS");
     }
 
-    @Test
-    void resultDownloadDeniesOtherAndNullOwnersBeforeFileAccess() {
-        insert(30, REORDER_EXPLANATION, REQUESTER);
-        insert(31, REORDER_EXPLANATION, null);
+    @ParameterizedTest
+    @ValueSource(strings = {REORDER_EXPLANATION, ASSISTANT_SALES_QUESTION})
+    void resultDownloadDeniesOtherAndNullOwnersBeforeFileAccess(String type) {
+        insert(30, type, REQUESTER);
+        insert(31, type, null);
 
         assertError(() -> download.download(30, OTHER, BOTH_TYPES), JobErrorCode.NOT_FOUND_JOB);
         assertError(() -> download.download(31, OTHER, BOTH_TYPES), JobErrorCode.NOT_FOUND_JOB);
@@ -249,6 +281,11 @@ class JobRequesterAccessPostgresTest {
         @Bean
         JobHandler reportHandler() {
             return handler(REPORT);
+        }
+
+        @Bean
+        JobHandler assistantQuestionHandler() {
+            return handler(ASSISTANT_SALES_QUESTION);
         }
 
     }

@@ -7,7 +7,8 @@ public final class JobRequesterAccess {
 
     public static final String REORDER_EXPLANATION = "REORDER_EXPLANATION";
     public static final String CAFE24_PRODUCT_PREFLIGHT = "CAFE24_PRODUCT_PREFLIGHT";
-    public static final Set<String> REQUESTER_ONLY_TYPES = Set.of(REORDER_EXPLANATION, CAFE24_PRODUCT_PREFLIGHT);
+    public static final String ASSISTANT_SALES_QUESTION = "ASSISTANT_SALES_QUESTION";
+    public static final Set<String> REQUESTER_ONLY_TYPES = Set.of(REORDER_EXPLANATION, CAFE24_PRODUCT_PREFLIGHT, ASSISTANT_SALES_QUESTION);
 
     private JobRequesterAccess() {
     }
