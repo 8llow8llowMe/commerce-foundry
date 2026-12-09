@@ -118,8 +118,8 @@ class AdminPasswordResetSmtpTransportTest {
         }
 
         @ParameterizedTest
-        @EnumSource(DataOutcome.class)
-        void handlesFinalDataOutcomeWithoutResending(DataOutcome outcome, CapturedOutput output) throws Exception {
+        @EnumSource(SmtpOutcome.class)
+        void handlesRecipientRejectionAndFinalDataOutcomesWithoutResending(SmtpOutcome outcome, CapturedOutput output) throws Exception {
             try (var worker = Executors.newVirtualThreadPerTaskExecutor(); var server = new ServerSocket()) {
                 server.bind(new InetSocketAddress(InetAddress.getByName(LOOPBACK), 0));
                 server.setSoTimeout(5_000);
@@ -135,7 +135,7 @@ class AdminPasswordResetSmtpTransportTest {
                 var failure = catchThrowableOfType(() -> adapter.send(RECIPIENT, LINK), MemberException.class);
 
                 transaction.get(6, TimeUnit.SECONDS);
-                if (outcome == DataOutcome.ACCEPTED) {
+                if (outcome == SmtpOutcome.ACCEPTED) {
                     assertThat(failure).isNull();
                 } else {
                     assertSanitizedFailure(failure);
@@ -145,7 +145,7 @@ class AdminPasswordResetSmtpTransportTest {
             }
         }
 
-        private static void handleTransaction(ServerSocket server, DataOutcome outcome) throws IOException {
+        private static void handleTransaction(ServerSocket server, SmtpOutcome outcome) throws IOException {
             try (Socket socket = server.accept()) {
                 socket.setSoTimeout(5_000);
                 var plainInput = reader(socket);
@@ -166,7 +166,13 @@ class AdminPasswordResetSmtpTransportTest {
                     reply(output, "235 2.7.0 Authenticated");
                     expectCommand(input, "MAIL");
                     reply(output, "250 2.1.0 Sender OK");
-                    expectCommand(input, "RCPT");
+                    assertThat(("RCPT TO:<" + RECIPIENT + ">").equals(input.readLine())).as("SMTP fixture recipient").isTrue();
+                    if (outcome.rejectsRecipient) {
+                        reply(output, outcome.reply + " " + SMTP_DIAGNOSTIC);
+                        // 수신자 거절 뒤에는 DATA나 재전송 없이 연결만 정리한다.
+                        finishTransaction(input, output);
+                        return;
+                    }
                     reply(output, "250 2.1.5 Recipient OK");
                     expectCommand(input, "DATA");
                     reply(output, "354 End data with <CRLF>.<CRLF>");
@@ -177,34 +183,46 @@ class AdminPasswordResetSmtpTransportTest {
                         assertThat(line != null).as("SMTP DATA terminator reached").isTrue();
                     } while (!line.equals("."));
 
-                    if (outcome == DataOutcome.CONNECTION_CLOSED) {
+                    if (outcome == SmtpOutcome.CONNECTION_CLOSED) {
                         return;
                     }
                     reply(output, outcome.reply + " " + SMTP_DIAGNOSTIC);
-                    String command = readCommand(input);
-                    if ("RSET".equals(command)) {
-                        reply(output, "250 2.0.0 Reset");
-                        command = readCommand(input);
-                    }
-                    if (command != null) {
-                        assertThat(command).isEqualTo("QUIT");
-                        reply(output, "221 2.0.0 closing");
-                    }
+                    finishTransaction(input, output);
                 }
+            }
+        }
+
+        private static void finishTransaction(BufferedReader input, BufferedWriter output) throws IOException {
+            String command = readCommand(input);
+            if ("RSET".equals(command)) {
+                reply(output, "250 2.0.0 Reset");
+                command = readCommand(input);
+            }
+            if (command != null) {
+                assertThat(command).isEqualTo("QUIT");
+                reply(output, "221 2.0.0 closing");
             }
         }
     }
 
-    private enum DataOutcome {
+    private enum SmtpOutcome {
         ACCEPTED("250 2.0.0"),
-        TEMPORARILY_REJECTED("451 4.3.0"),
-        PERMANENTLY_REJECTED("554 5.7.1"),
-        CONNECTION_CLOSED(null);
+        DATA_TEMPORARILY_REJECTED("451 4.3.0"),
+        DATA_PERMANENTLY_REJECTED("554 5.7.1"),
+        CONNECTION_CLOSED(null),
+        RECIPIENT_TEMPORARILY_REJECTED("450 4.2.0", true),
+        RECIPIENT_PERMANENTLY_REJECTED("550 5.1.1", true);
 
         private final String reply;
+        private final boolean rejectsRecipient;
 
-        DataOutcome(String reply) {
+        SmtpOutcome(String reply) {
+            this(reply, false);
+        }
+
+        SmtpOutcome(String reply, boolean rejectsRecipient) {
             this.reply = reply;
+            this.rejectsRecipient = rejectsRecipient;
         }
     }
 
