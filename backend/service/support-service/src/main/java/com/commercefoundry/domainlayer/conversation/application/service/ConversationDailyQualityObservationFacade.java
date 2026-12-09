@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationFirstResponseTiming;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -31,11 +32,13 @@ public class ConversationDailyQualityObservationFacade {
 
         var counts = metrics.countInSnapshot(window.from(), window.to(), window.exclusiveCutoff());
         var responses = firstResponse.observeInSnapshot(window.from(), window.to(), window.exclusiveCutoff());
+        var aiResponses = metrics.observeAiResponseInSnapshot(window.from(), window.to(), window.exclusiveCutoff());
         var recontacts = recontact.observeInSnapshot(window.from(), window.to(), window.exclusiveCutoff(), asOf, observationDays);
-        return new DailyObservation(metricDate, asOf, observationDays, counts, responses, recontacts);
+        return new DailyObservation(metricDate, asOf, observationDays, counts, responses, aiResponses, recontacts);
     }
 
     public record DailyObservation(LocalDate metricDate, Instant asOf, int observationDays, ConversationMetricsCounts counts,
-                                   ConversationAgentFirstResponse firstResponse, ConversationRecontactObservationFacade.Counts recontact) {
+                                   ConversationAgentFirstResponse firstResponse, ConversationFirstResponseTiming aiFirstResponse,
+                                   ConversationRecontactObservationFacade.Counts recontact) {
     }
 }

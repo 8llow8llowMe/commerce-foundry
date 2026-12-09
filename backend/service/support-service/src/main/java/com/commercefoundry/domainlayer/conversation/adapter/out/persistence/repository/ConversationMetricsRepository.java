@@ -50,22 +50,43 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         """ + FIRST_OBSERVED_CUSTOMER_RECEIPT)
     ReceiptCounts countReceipts(Instant from, Instant to, Instant asOf);
 
-    @Query("""
-        select receipt.id as receiptId, receipt.createdAt as receivedAt, reply.createdAt as firstAgentAt
+    String RESPONSE_SAMPLE = """
+        select receipt.id as receiptId, receipt.createdAt as receivedAt, reply.createdAt as replyAt
         from MessageEntity receipt
+        join ConversationEntity conversation on conversation.id = receipt.conversationId
         left join MessageEntity reply on reply.conversationId = receipt.conversationId
             and reply.seq = (
                 select min(candidate.seq) from MessageEntity candidate
-                where candidate.conversationId = receipt.conversationId and candidate.authorType = AGENT
+                where candidate.conversationId = receipt.conversationId
                   and candidate.seq > receipt.seq and candidate.createdAt < :asOf
+                  and
+        """;
+
+    String RESPONSE_COHORT = """
             )
-        where exists (select 1 from ConversationEntity conversation where conversation.id = receipt.conversationId)
-          and receipt.id > :afterReceiptId and receipt.createdAt >= :from and receipt.createdAt < :to
+        where receipt.id > :afterReceiptId and receipt.createdAt >= :from and receipt.createdAt < :to
           and
         """ + FIRST_OBSERVED_CUSTOMER_RECEIPT + """
         order by receipt.id
-        """)
-    List<AgentResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, Limit limit);
+        """;
+
+    @Query(RESPONSE_SAMPLE + "candidate.authorType = AGENT " + RESPONSE_COHORT)
+    List<ResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, Limit limit);
+
+    @Query(RESPONSE_SAMPLE + """
+        candidate.authorType = AI and candidate.status = COMPLETED
+        and ((candidate.knowledgeDocumentId is not null and candidate.knowledgeRevisionNumber is not null)
+             or (candidate.shipmentAnswer = true and conversation.memberId is not null))
+        and exists (
+            select 1 from MessageEntity source
+            where source.id = candidate.sourceCustomerMessageId and source.conversationId = receipt.conversationId
+              and source.authorType = CUSTOMER and source.seq >= receipt.seq and source.seq < candidate.seq
+              and source.createdAt < :asOf
+              and source.authorMemberId is not distinct from conversation.memberId
+              and source.authorGuestSessionId is not distinct from conversation.guestSessionId
+        )
+        """ + RESPONSE_COHORT)
+    List<ResponseSample> findAiResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, Limit limit);
 
     @Query("""
         select coalesce(sum(case when terminal.toStatus = RESOLVED then 1 else 0 end), 0) as resolvedCount,
@@ -136,12 +157,12 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         boolean getRecontacted();
     }
 
-    interface AgentResponseSample {
+    interface ResponseSample {
         long getReceiptId();
 
         Instant getReceivedAt();
 
-        Instant getFirstAgentAt();
+        Instant getReplyAt();
     }
 
     interface ReceiptCounts {

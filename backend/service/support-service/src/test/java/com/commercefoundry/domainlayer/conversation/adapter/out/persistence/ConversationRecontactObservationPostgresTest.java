@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse.AverageMicros;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationFirstResponseTiming;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactRate;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
@@ -157,6 +158,102 @@ class ConversationRecontactObservationPostgresTest {
         assertThat(next.counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 1, 0, 0));
         assertThat(next.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(0, 1, 0, BigInteger.ZERO));
         assertThat(next.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 1));
+    }
+
+    @Test
+    void observesCommittedFaqAndShipmentOnReceiptDayWithExclusiveMicrosecondCutoff() {
+        Instant cutoff = DAY_END.plusSeconds(5);
+        received(1, Owner.guest(1), DAY_START);
+        aiReply(1, 2, 101, DAY_START, AiOrigin.FAQ);
+        received(2, Owner.member(2), DAY_END.minus(1, ChronoUnit.MICROS));
+        aiReply(2, 2, 201, cutoff, AiOrigin.SHIPMENT);
+        received(3, Owner.member(3), DAY_START.minus(1, ChronoUnit.MICROS));
+        aiReply(3, 2, 301, DAY_START, AiOrigin.FAQ);
+        received(4, Owner.member(4), DAY_END);
+        aiReply(4, 2, 401, DAY_END, AiOrigin.SHIPMENT);
+
+        var empty = dailyQuality.read(SEOUL_DATE, DAY_START, 1);
+        assertThat(empty.aiFirstResponse().receivedCount()).isZero();
+        assertThat(empty.aiFirstResponse().averageMicros()).isEmpty();
+
+        var atCutoff = dailyQuality.read(SEOUL_DATE, cutoff, 1);
+        assertThat(atCutoff.counts().receivedCount()).isEqualTo(2);
+        assertThat(atCutoff.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(1, 1, 0, BigInteger.ZERO));
+        assertThat(atCutoff.aiFirstResponse().averageMicros())
+            .contains(new ConversationFirstResponseTiming.AverageMicros(BigInteger.ZERO, 1));
+
+        var afterCutoff = dailyQuality.read(SEOUL_DATE, cutoff.plusNanos(1), 1);
+        assertThat(afterCutoff.asOf()).isEqualTo(cutoff.plusNanos(1));
+        assertThat(afterCutoff.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(2, 0, 0, BigInteger.valueOf(5_000_001)));
+        assertThat(dailyQuality.read(SEOUL_DATE.plusDays(1), cutoff, 1).aiFirstResponse())
+            .isEqualTo(new ConversationFirstResponseTiming(1, 0, 0, BigInteger.ZERO));
+    }
+
+    @Test
+    void measuresTheFirstEligibleAiSequenceFromReceiptEvenWhenItAnswersALaterTurn() {
+        Owner member = Owner.member(1);
+        received(1, member, DAY_START);
+        aiReply(1, 2, 101, DAY_START, AiOrigin.INTERNAL);
+        message(1, member, 3, DAY_START.plusSeconds(1));
+        aiReply(1, 4, 103, DAY_START.plusSeconds(10), AiOrigin.FAQ);
+        message(1, member, 5, DAY_START.plusSeconds(2));
+        aiReply(1, 6, 105, DAY_START.plusSeconds(7), AiOrigin.SHIPMENT);
+
+        Owner other = Owner.member(2);
+        received(2, other, DAY_START.plusSeconds(2));
+        aiReply(2, 2, 201, DAY_START.plusSeconds(1), AiOrigin.FAQ);
+        message(2, other, 3, DAY_START.plusSeconds(3));
+        aiReply(2, 4, 203, DAY_START.plusSeconds(4), AiOrigin.SHIPMENT);
+
+        var result = dailyQuality.read(SEOUL_DATE, DAY_END, 1).aiFirstResponse();
+        assertThat(result).isEqualTo(new ConversationFirstResponseTiming(1, 0, 1, BigInteger.valueOf(10_000_000)));
+        assertThat(result.observedReplyCount()).isEqualTo(2);
+        assertThat(result.averageMicros()).contains(new ConversationFirstResponseTiming.AverageMicros(BigInteger.valueOf(10_000_000), 1));
+    }
+
+    @Test
+    void leavesUnpublishedAndUnattributableAiRowsUnobserved() {
+        for (int id = 1; id <= 6; id++) {
+            received(id, Owner.member(id), DAY_START);
+        }
+        received(7, Owner.guest(7), DAY_START);
+        aiReply(1, 2, 101, DAY_START, AiOrigin.INTERNAL);
+        aiReply(2, 2, 101, DAY_START, AiOrigin.FAQ); // 다른 대화
+        aiReply(3, 2, 999, DAY_START, AiOrigin.FAQ); // 존재하지 않는 원본
+        agentReply(4, DAY_START);
+        aiReply(4, 3, 402, DAY_START, AiOrigin.FAQ);
+        message(5, Owner.member(99), 2, DAY_START);
+        aiReply(5, 3, 502, DAY_START, AiOrigin.FAQ);
+        message(6, Owner.member(6), 2, DAY_END);
+        aiReply(6, 3, 602, DAY_START, AiOrigin.SHIPMENT);
+        aiReply(7, 2, 701, DAY_START, AiOrigin.SHIPMENT); // 비회원 이력에 배송 답변이 노출되지 않는다
+
+        var result = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(result.counts().receivedCount()).isEqualTo(7);
+        assertThat(result.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(0, 7, 0, BigInteger.ZERO));
+        assertThat(result.aiFirstResponse().averageMicros()).isEmpty();
+    }
+
+    @Test
+    void seesAnAiReplyCommittedAfterReceiptReadOnlyInTheNextSnapshot() {
+        received(1, Owner.member(1), DAY_START);
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+            try (var writer = Executors.newSingleThreadExecutor()) {
+                writer.submit(() -> aiReply(1, 2, 101, DAY_START, AiOrigin.SHIPMENT)).get(10, TimeUnit.SECONDS);
+            }
+            return invocation.callRealMethod();
+        }).doCallRealMethod().when(metricsReadAdapter).findAiResponseSamples(DAY_START, DAY_END, DAY_END, 0L, 500);
+
+        var first = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(first.counts().receivedCount()).isOne();
+        assertThat(first.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(0, 1, 0, BigInteger.ZERO));
+        assertThat(first.aiFirstResponse().averageMicros()).isEmpty();
+
+        var next = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(next.counts()).isEqualTo(first.counts());
+        assertThat(next.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(1, 0, 0, BigInteger.ZERO));
+        assertThat(next.aiFirstResponse().averageMicros()).contains(new ConversationFirstResponseTiming.AverageMicros(BigInteger.ZERO, 1));
     }
 
     @Test
@@ -328,6 +425,19 @@ class ConversationRecontactObservationPostgresTest {
             values (?, ?, 2, 'AGENT', 99, ?, 'COMPLETED', 'fixture', ?, ?)
             """, conversationId * 100 + 2, conversationId, new UUID(conversationId, 2).toString(), Timestamp.from(createdAt), Timestamp.from(createdAt));
     }
+
+    private void aiReply(long conversationId, long seq, long sourceId, Instant createdAt, AiOrigin origin) {
+        jdbc.update("""
+            insert into support.support_message
+                (id, conversation_id, seq, author_type, source_customer_message_id, knowledge_document_id,
+                 knowledge_revision_number, shipment_answer, status, content, created_at, updated_at)
+            values (?, ?, ?, 'AI', ?, ?, ?, ?, 'COMPLETED', 'fixture', ?, ?)
+            """, conversationId * 100 + seq, conversationId, seq, sourceId,
+            origin == AiOrigin.FAQ ? 10L : null, origin == AiOrigin.FAQ ? 1 : null, origin == AiOrigin.SHIPMENT,
+            Timestamp.from(createdAt), Timestamp.from(createdAt));
+    }
+
+    private enum AiOrigin { INTERNAL, FAQ, SHIPMENT }
 
     private void terminal(long id, long conversationId, String fromStatus, String toStatus, Instant occurredAt) {
         jdbc.update("""

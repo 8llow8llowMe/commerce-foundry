@@ -27,17 +27,21 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
-import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort.OrderStage;
 import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort.ShipmentState;
+import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.math.BigInteger;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -99,6 +103,7 @@ class ConversationCommittedAutomationDeliveryPostgresTest {
     @Autowired private ApplicationEventPublisher events;
     @Autowired private ConversationRepository conversations;
     @Autowired private MessageRepository messages;
+    @Autowired private ConversationDailyQualityObservationFacade dailyQuality;
     @MockitoBean private OwnedShipmentQueryPort shipments;
     @MockitoBean private ConversationStreamTicketPort tickets;
     @MockitoBean private ConversationEventPublishPort publisher;
@@ -143,6 +148,12 @@ class ConversationCommittedAutomationDeliveryPostgresTest {
                 assertThat(shipment.isShipmentAnswer()).isTrue();
                 assertThat(shipment.getContent()).isEqualTo(SHIPMENT_ANSWER);
                 assertThat(conversations.findById(id).orElseThrow().getStatus()).isEqualTo(AI_ACTIVE);
+
+                var receiptDay = source.getCreatedAt().atZone(ZoneId.of("Asia/Seoul")).toLocalDate();
+                var observation = dailyQuality.read(receiptDay, shipment.getCreatedAt().plusNanos(1), 1).aiFirstResponse();
+                assertThat(observation.measuredCount()).isOne();
+                assertThat(observation.totalResponseMicros())
+                    .isEqualTo(BigInteger.valueOf(ChronoUnit.MICROS.between(source.getCreatedAt(), shipment.getCreatedAt())));
                 verify(publisher).publish(ConversationStreamEvent.shipmentAnswerCreated(id, shipment.getId(), 2, shipment.getStatus(), SHIPMENT_ANSWER));
 
                 var initialHistory = history(id, owner, 0);
