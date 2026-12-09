@@ -25,6 +25,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.P
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.SizeChart;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Sku;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Unit;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.PublicCatalogFactToolProcessor.EvidenceComparison;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -156,16 +157,31 @@ class PublicCatalogFactToolProcessorTest {
 
     @ParameterizedTest
     @CsvSource({
-        "NOT_PUBLIC_OR_MISSING, PUBLIC_PRODUCT_NOT_FOUND",
-        "NO_SIZE_CHART, NO_PUBLIC_SIZE_CHART",
-        "TIMEOUT, PUBLIC_SOURCE_TIMEOUT",
-        "UNAVAILABLE, PUBLIC_SOURCE_UNAVAILABLE"
+        "NOT_PUBLIC_OR_MISSING, PUBLIC_PRODUCT_NOT_FOUND, CHANGED_OR_MISSING",
+        "NO_SIZE_CHART, NO_PUBLIC_SIZE_CHART, CHANGED_OR_MISSING",
+        "TIMEOUT, PUBLIC_SOURCE_TIMEOUT, UNVERIFIABLE",
+        "UNAVAILABLE, PUBLIC_SOURCE_UNAVAILABLE, UNVERIFIABLE"
     })
-    void missingOrFailedPublicReadYieldsAStableErrorWithoutSource(Missing missing, String code) {
+    void missingOrFailedPublicReadKeepsTheToolErrorAndClassifiesReadiness(Missing missing, String code, EvidenceComparison comparison) {
         var query = new Query(PRODUCT_ID, Language.EN, Resource.SIZE_CHART);
-        when(catalog.read(query)).thenReturn(missing);
-        assertError(registration.execute(call(SIZE_CHART_TOOL, ARGUMENTS)), code);
-        verify(catalog).read(query);
+        var call = call(SIZE_CHART_TOOL, ARGUMENTS);
+        when(catalog.read(query)).thenReturn(sizeChart(CHART_SOURCE), missing);
+        var expected = registration.execute(call);
+
+        assertError(registration.execute(call), code);
+        assertThat(registration.compareEvidence(call, expected)).isEqualTo(comparison);
+    }
+
+    @Test
+    void invalidSourceAndChartAbsenceOnAProductQueryAreUnverifiable() {
+        var query = new Query(PRODUCT_ID, Language.EN, Resource.PRODUCT);
+        var call = call(PRODUCT_TOOL, ARGUMENTS);
+        when(catalog.read(query)).thenReturn(product(PRODUCT_SOURCE, "approved"),
+            product("public-product:2", "other product"), Missing.NO_SIZE_CHART);
+        var expected = registration.execute(call);
+
+        assertThat(registration.compareEvidence(call, expected)).isEqualTo(EvidenceComparison.UNVERIFIABLE);
+        assertThat(registration.compareEvidence(call, expected)).isEqualTo(EvidenceComparison.UNVERIFIABLE);
     }
 
     @Test

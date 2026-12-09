@@ -42,6 +42,12 @@ public class PublicCatalogFactToolProcessor {
         return new RegisteredTools(catalog, approvedProductId, Objects.requireNonNull(language, "language"));
     }
 
+    public enum EvidenceComparison {
+        UNCHANGED,
+        CHANGED_OR_MISSING,
+        UNVERIFIABLE
+    }
+
     public static final class RegisteredTools {
 
         private final PublicCatalogEvidencePort catalog;
@@ -61,6 +67,25 @@ public class PublicCatalogFactToolProcessor {
         }
 
         public AiContent.ToolResult execute(AiToolCall call) {
+            return read(call).result();
+        }
+
+        /** 등록된 같은 도구로 검증할 수 있는 변경과 확인할 수 없는 실패를 구분한다. */
+        public EvidenceComparison compareEvidence(AiToolCall call, AiContent.ToolResult expected) {
+            if (expected.error() || !call.id().equals(expected.callId())) {
+                return EvidenceComparison.UNVERIFIABLE;
+            }
+            var current = read(call);
+            if (current.confirmedMissing()) {
+                return EvidenceComparison.CHANGED_OR_MISSING;
+            }
+            if (current.result().error()) {
+                return EvidenceComparison.UNVERIFIABLE;
+            }
+            return expected.equals(current.result()) ? EvidenceComparison.UNCHANGED : EvidenceComparison.CHANGED_OR_MISSING;
+        }
+
+        private Execution read(AiToolCall call) {
             var tool = Arrays.stream(Tool.values()).filter(candidate -> candidate.name.equals(call.name())).findFirst().orElse(null);
             if (tool == null) {
                 return error(call, "TOOL_NOT_REGISTERED");
@@ -91,17 +116,18 @@ public class PublicCatalogFactToolProcessor {
             }
         }
 
-        private AiContent.ToolResult result(AiToolCall call, Tool tool, PublicCatalogEvidence evidence) {
+        private Execution result(AiToolCall call, Tool tool, PublicCatalogEvidence evidence) {
             if (evidence == null) {
                 return error(call, "INVALID_PUBLIC_EVIDENCE");
             }
             if (evidence instanceof PublicCatalogEvidence.Missing missing) {
-                return error(call, switch (missing) {
-                    case NO_SIZE_CHART -> tool == Tool.SIZE_CHART ? "NO_PUBLIC_SIZE_CHART" : "INVALID_PUBLIC_EVIDENCE";
-                    case NOT_PUBLIC_OR_MISSING -> "PUBLIC_PRODUCT_NOT_FOUND";
-                    case TIMEOUT -> "PUBLIC_SOURCE_TIMEOUT";
-                    case UNAVAILABLE -> "PUBLIC_SOURCE_UNAVAILABLE";
-                });
+                return switch (missing) {
+                    case NO_SIZE_CHART -> tool == Tool.SIZE_CHART
+                        ? error(call, "NO_PUBLIC_SIZE_CHART", true) : error(call, "INVALID_PUBLIC_EVIDENCE");
+                    case NOT_PUBLIC_OR_MISSING -> error(call, "PUBLIC_PRODUCT_NOT_FOUND", true);
+                    case TIMEOUT -> error(call, "PUBLIC_SOURCE_TIMEOUT");
+                    case UNAVAILABLE -> error(call, "PUBLIC_SOURCE_UNAVAILABLE");
+                };
             }
             String sourceId = tool.sourcePrefix + approvedProductId;
             Map<String, ?> facts = switch (evidence) {
@@ -119,7 +145,7 @@ public class PublicCatalogFactToolProcessor {
             if (bytes.length > MAX_RESULT_BYTES) {
                 return error(call, "PUBLIC_RESULT_TOO_LARGE");
             }
-            return AiContent.toolResult(call.id(), new String(bytes, StandardCharsets.UTF_8));
+            return new Execution(AiContent.toolResult(call.id(), new String(bytes, StandardCharsets.UTF_8)), false);
         }
 
         private static boolean hasProductFacts(Product product) {
@@ -131,8 +157,15 @@ public class PublicCatalogFactToolProcessor {
                 && chart.rows().stream().allMatch(row -> !row.cells().isEmpty());
         }
 
-        private static AiContent.ToolResult error(AiToolCall call, String errorCode) {
-            return AiContent.toolError(call.id(), "{\"code\":\"" + errorCode + "\"}");
+        private static Execution error(AiToolCall call, String errorCode) {
+            return error(call, errorCode, false);
+        }
+
+        private static Execution error(AiToolCall call, String errorCode, boolean confirmedMissing) {
+            return new Execution(AiContent.toolError(call.id(), "{\"code\":\"" + errorCode + "\"}"), confirmedMissing);
+        }
+
+        private record Execution(AiContent.ToolResult result, boolean confirmedMissing) {
         }
     }
 

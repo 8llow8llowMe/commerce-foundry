@@ -4,6 +4,7 @@ import com.commercefoundry.ai.client.AiContent.ToolResult;
 import com.commercefoundry.ai.client.AiToolCall;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationCatalogFactTurnProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.PublicCatalogFactToolProcessor.EvidenceComparison;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import java.util.Optional;
@@ -72,23 +73,43 @@ public class ConversationCatalogFactTurnFacade {
      */
     @Transactional(propagation = Propagation.NEVER)
     public boolean validateProposal(Long memberId, String guestToken, Proposal proposal) {
+        return assessReadiness(memberId, guestToken, proposal) == Readiness.READY;
+    }
+
+    /** 승인했던 근거와 현재 턴을 재확인해 답변 준비 또는 이관 검토에 쓰는 내부 판정을 반환한다. */
+    @Transactional(propagation = Propagation.NEVER)
+    public Readiness assessReadiness(Long memberId, String guestToken, Proposal proposal) {
         if (proposal == null) {
-            return false;
+            return Readiness.INELIGIBLE;
         }
         try {
             var prepared = current(memberId, guestToken, proposal.write);
             if (prepared == null) {
-                return false;
+                return Readiness.INELIGIBLE;
             }
             var registered = turns.register(proposal.approval.productId(), prepared.locale());
-            if (!proposal.evidence.equals(registered.execute(proposal.call))) {
-                return false;
+            var evidence = registered.compareEvidence(proposal.call, proposal.evidence);
+            if (evidence == EvidenceComparison.UNVERIFIABLE) {
+                return Readiness.INELIGIBLE;
             }
-            return Boolean.TRUE.equals(checks.execute(tx -> prepared.equals(lockProposalTurn(memberId, guestToken, proposal))));
+            // 근거가 사라졌더라도 이관 검토는 여전히 같은 소유자와 턴에만 가능하다.
+            return checks.execute(tx -> {
+                if (!prepared.equals(lockProposalTurn(memberId, guestToken, proposal))) {
+                    return Readiness.INELIGIBLE;
+                }
+                return evidence == EvidenceComparison.UNCHANGED ? Readiness.READY : Readiness.NEEDS_HANDOFF_REVIEW;
+            });
         } catch (RuntimeException failure) {
             log.warn("Support catalog fact proposal could not be verified. type={}", failure.getClass().getSimpleName());
-            return false;
+            return Readiness.INELIGIBLE;
         }
+    }
+
+    /** 근거 재조회와 턴 검증 결과만 분류한다. 이 판정은 답변이나 이관 쓰기를 인가하지 않는다. */
+    public enum Readiness {
+        READY,
+        NEEDS_HANDOFF_REVIEW,
+        INELIGIBLE
     }
 
     /** 공개 재조회 직후 호출할 로컬 판정이다. 소유권과 비회원 자격을 같은 호출자 트랜잭션에서 잠근다. */
