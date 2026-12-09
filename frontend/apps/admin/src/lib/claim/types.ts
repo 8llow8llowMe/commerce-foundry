@@ -101,7 +101,7 @@ export type ClaimRecovery = {
   completable: boolean;
   /**
    * 지금 "취소 거절" 을 할 수 있는가(#17 A4). 결제사가 환불을 거절해 실패한 취소 접수를 대표가 거절로 닫는다 — 클레임만 본 후보라
-   * 결제사에 환불이 없었는지는 누를 때 서버가 확인한다. 결제사 거절 환불 실패에서는 `refundConfirmable` 과 함께 true 다(둘 중 하나를 고른다).
+   * 서버가 요청 시 무환불 여부와 거절 조건을 판정한다. 결제사 거절 환불 실패에서는 `refundConfirmable` 과 함께 true 다(둘 중 하나를 고른다).
    * 보는 사람의 권한과 무관하다.
    */
   cancellationRejectable: boolean;
@@ -160,6 +160,8 @@ export type ClaimDetail = ClaimListItem & {
   refundConfirmation?: { outcome: CodeName; channel: CodeName | null } | null;
   items: ClaimLine[];
   recovery: ClaimRecovery;
+  /** 기존 서버 결정 이력. 과거 결정에는 마지막 결정만 남아 있을 수 있다. */
+  decisionHistory?: (ClaimDecision & { kind: string })[];
   /** 승인된 반품에만 있다(승인 전 · 거절 반품과 취소는 null) */
   returnApproval: ReturnApproval | null;
   /** 접수(REQUESTED) 반품에만 있다 */
