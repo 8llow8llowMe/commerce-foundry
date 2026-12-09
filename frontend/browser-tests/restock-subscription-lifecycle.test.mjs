@@ -12,6 +12,8 @@ import {
   LOGIN_API,
   LOGIN_INPUT,
   OPERATOR,
+  OTHER_API,
+  OTHER_SKU,
   PRODUCT_PATH,
   RESTOCK_API,
   TARGET_API,
@@ -32,6 +34,9 @@ const labels = {
     password: '비밀번호',
     option: '크림',
     other: '검정',
+    small: '소형',
+    large: '대형',
+    saving: '처리 중…',
     subscribe: '알림 신청',
     cancel: '알림 해제',
     active: '재입고 알림을 신청했습니다.',
@@ -51,6 +56,9 @@ const labels = {
     password: 'Password',
     option: 'Cream',
     other: 'Black',
+    small: 'Small',
+    large: 'Large',
+    saving: 'Saving…',
     subscribe: 'Notify me',
     cancel: 'Cancel alert',
     active: 'Your restock alert is active.',
@@ -230,6 +238,80 @@ async function expectRestockLifecycle(page, origin, gateway, locale) {
   );
 }
 
+async function expectVariantIsolation(page, origin, gateway, locale) {
+  const copy = labels[locale];
+  await page
+    .context()
+    .addCookies([{ name: 'cf_at', url: origin, value: CUSTOMER, httpOnly: true }]);
+  const section = page.getByRole('region', { name: copy.title, exact: true });
+  const row = (color) =>
+    section.getByRole('listitem').filter({
+      has: page.getByText(color + ' / ' + copy.small, { exact: true }),
+    });
+  const cream = row(copy.option);
+  const black = row(copy.other);
+  async function selectOption(name) {
+    const option = page.getByRole('radio', { name, exact: true });
+    await option.press('Space');
+    assert.ok(await option.isChecked(), name);
+  }
+  // 같은 색상에서 대형은 구매 가능하고 소형은 품절이므로 각 UI의 실제 조작 경계를 함께 검증한다.
+  const initialRead = gateway.holdResponse('GET', RESTOCK_API);
+  const read = await expectRequest(page, origin, 'GET', RESTOCK_API, 200, async () => {
+    try {
+      const navigation = page.goto(origin + copy.prefix + PRODUCT_PATH);
+      const [, status] = await Promise.all([navigation, initialRead.waitForArrival()]);
+      assert.equal(status, 200);
+      await selectOption(copy.large);
+      await selectOption(copy.other);
+      await selectOption(copy.option);
+      assert.equal(await section.getByRole('listitem').count(), 0);
+    } finally {
+      initialRead.release();
+    }
+  });
+  assert.deepEqual(
+    (await read.json()).dataBody.subscriptions.map(({ skuId }) => skuId),
+    [OTHER_SKU],
+  );
+  await cream.getByRole('button', { name: copy.subscribe, exact: true }).waitFor();
+  const blackCancel = black.getByRole('button', { name: copy.cancel, exact: true });
+  await blackCancel.waitFor();
+
+  await selectOption(copy.other);
+  const pendingPut = gateway.holdResponse('PUT', TARGET_API);
+  const put = await expectRequest(page, origin, 'PUT', TARGET_API, 200, async () => {
+    try {
+      await cream.getByRole('button', { name: copy.subscribe, exact: true }).click();
+      assert.equal(await pendingPut.waitForArrival(), 200);
+      await selectOption(copy.option);
+      await selectOption(copy.other);
+      await cream.getByRole('button', { name: copy.saving, exact: true }).waitFor();
+      assert.ok(await blackCancel.isDisabled());
+    } finally {
+      pendingPut.release();
+    }
+  });
+  assert.equal((await put.json()).dataBody.skuId, TARGET_SKU);
+  const creamCancel = cream.getByRole('button', { name: copy.cancel, exact: true });
+  await creamCancel.waitFor();
+  assert.ok(await blackCancel.isEnabled());
+  assert.ok(await page.getByRole('radio', { name: copy.other, exact: true }).isChecked());
+  assert.ok(await page.getByRole('radio', { name: copy.large, exact: true }).isChecked());
+
+  await expectRequest(page, origin, 'DELETE', OTHER_API, 200, () => blackCancel.click());
+  await black.getByRole('button', { name: copy.subscribe, exact: true }).waitFor();
+  assert.ok(await creamCancel.isEnabled());
+  assert.deepEqual(
+    gateway.calls.map(({ method, url, status, customer }) => [method, url, status, customer]),
+    [
+      ['GET', RESTOCK_API, 200, true],
+      ['PUT', TARGET_API, 200, true],
+      ['DELETE', OTHER_API, 200, true],
+    ],
+  );
+}
+
 test(
   'Customer restock subscription lifecycle on the localized product page',
   { timeout: 150_000 },
@@ -270,7 +352,8 @@ test(
             (method === 'GET' ||
               method === 'HEAD' ||
               (url.pathname === LOGIN_API && method === 'POST') ||
-              (url.pathname === TARGET_API && ['PUT', 'DELETE'].includes(method)))
+              ([TARGET_API, OTHER_API].includes(url.pathname) &&
+                ['PUT', 'DELETE'].includes(method)))
           ) {
             return route.continue();
           }
@@ -290,6 +373,13 @@ test(
         await t.test(locale + ' sign in, subscribe, restore, cancel and revisit', async () => {
           gateway.reset();
           await withPage((page) => expectRestockLifecycle(page, origin, gateway, locale));
+        });
+      }
+      for (const locale of ['ko', 'en']) {
+        await t.test(locale + ' delayed responses stay with their restock SKU', async () => {
+          gateway.reset();
+          gateway.useTwoRestockOptions();
+          await withPage((page) => expectVariantIsolation(page, origin, gateway, locale));
         });
       }
       await t.test('403 and expired sessions never become an empty customer list', async () => {
