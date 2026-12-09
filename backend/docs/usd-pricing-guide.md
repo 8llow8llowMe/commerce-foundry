@@ -392,6 +392,11 @@ B7 에서 기존 가드를 해제할 때는 `PRICE_BOOK` 과 backfill `DRY_RUN` 
 `READY` 여도 기준통화 상품행 또는 SKU 행이 하나라도 빠지면 점검을 마칠 수 없다. 판매중지 SKU 의 기준통화 행도 포함된다.
 합성 PostgreSQL 의 JPA 통합 시험은 완비 · 상품행 누락 · 판매중지 SKU 행 누락 · SKU drift 에서 사전 점검, backfill `DRY_RUN`, 상세 · internal 조회를
 대조한다. `PRICE_BOOK` 은 시험에서 reader 분기만 선택한다.
+별도 합성 PostgreSQL 백필 통합 시험은 한 상품 커밋 뒤 다음 상품의 가격 INSERT를 flush한 시점에 실패를 주입한다.
+실패한 상품의 가격 INSERT와 부모 버전은 롤백되고, 사전 점검은 `READY`와 남은 누락을 함께 보고한다.
+다음 `APPLY`가 남은 누락만 채운 뒤 사후 점검에서 drift · 누락 네 건수가 모두 0이며, 기존 기준통화 · 추가 통화 가격행의
+ID · 금액 · 통화 · 시각이 보존되는지 확인한다.
+완비 상태의 후속 `APPLY`는 모두 `COMPLETE`이며 가격행과 부모 버전을 보존한다.
 사전 점검은 페이지별 관측 결과다. 기동 중 DB 스캔이나 전환 가능 판정을 추가하는 기준으로 사용하지 않는다.
 
 B 후속은 모든 고객·internal·admin reader, 목록 정렬·페이지/count·SKU 집계·display/look과 다섯 가격 writer,
