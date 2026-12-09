@@ -5,6 +5,7 @@ import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { CatalogContextHelp } from '@/components/catalog-context-help/CatalogContextHelp';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { documentVisibility } from '@/lib/job/detail-controller';
 import { isLongId } from '@/lib/product/query';
@@ -362,7 +363,12 @@ export function ReorderSuggestions({
         </Button>
       </div>
 
-      {current?.kind === 'ok' && <CalculationSummary list={current.data} />}
+      {current?.kind === 'ok' && (
+        <>
+          <CatalogContextHelp screen="reorder" />
+          <CalculationSummary list={current.data} />
+        </>
+      )}
 
       <StatusFilter query={query} />
 
@@ -448,8 +454,8 @@ export function CalculationSummary({ list }: { list: ReorderSuggestionList }) {
       <div role="status" className="rounded-md bg-muted/50 p-5">
         <p className="font-medium">아직 계산 전입니다.</p>
         <p className="mt-1 text-sm text-muted-fg">
-          추천은 1시간마다 계산합니다. 첫 계산이 끝나면 이 화면에 상품 옵션별 추천이 보입니다. 그
-          전에도 재고 화면에서 상품을 골라 납기 · 입고 예정 수량을 미리 넣을 수 있습니다.
+          첫 정기 계산이 끝나면 이 화면에서 추천 결과를 확인할 수 있습니다. 재주문 설정은 추천
+          행에서 엽니다.
         </p>
       </div>
     );

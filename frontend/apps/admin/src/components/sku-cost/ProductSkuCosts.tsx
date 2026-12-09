@@ -5,6 +5,7 @@ import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { CatalogContextHelp } from '@/components/catalog-context-help/CatalogContextHelp';
 import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { loadProductDetail } from '@/lib/product/detail';
 import { skuLabel } from '@/lib/stock/adjustment';
@@ -86,6 +87,7 @@ export function ProductSkuCosts({ productId }: { productId: string }) {
 
       {status.kind === 'ready' && (
         <>
+          <CatalogContextHelp screen="costDetail" />
           <div className="relative overflow-x-auto">
             <table className="w-full min-w-[34rem] text-left text-sm">
               <thead className="text-muted-fg">
