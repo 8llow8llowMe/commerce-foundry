@@ -96,7 +96,15 @@ const NAV: NavGroup[] = [
  * 로그인 화면은 이 틀 밖이다(`app/login`).
  * 운영자 역할(#237)로 권한 없는 메뉴를 빼고, 그런 화면에 주소로 들어오면 `RouteGate` 가 403 안내를 그린다 — 인가의 정본은 서버다.
  */
-export function AdminShell({ role, children }: { role: OperatorRole | null; children: ReactNode }) {
+export function AdminShell({
+  role,
+  quickReferenceHref,
+  children,
+}: {
+  role: OperatorRole | null;
+  quickReferenceHref: string | null;
+  children: ReactNode;
+}) {
   const permissions = permissionsOf(role);
   const navigation = visibleNav(NAV, permissions, role);
   const helpMenuItems = navigation.flatMap(({ items }) =>
@@ -118,6 +126,7 @@ export function AdminShell({ role, children }: { role: OperatorRole | null; chil
             <HelpMenu
               menu={helpMenuItems}
               role={role}
+              quickReferenceHref={quickReferenceHref}
               features={{ legalDraftGeneration: legalDraftGenerationEnabled }}
             />
           </div>
