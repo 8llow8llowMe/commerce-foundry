@@ -17,7 +17,12 @@ import { hasNewerGuide, isTourDone, serverTourState, tourProgress } from '@/lib/
 import { ALL_TOURS, CONSOLE_TOUR } from '@/lib/tour/tours';
 
 const TOUR_IDS = ALL_TOURS.map((tour) => tour.id);
-const PRACTICE_PATH = '/practice';
+const PRACTICE_GUIDE = {
+  key: 'sample-order-practice',
+  href: '/practice',
+  label: '샘플 주문으로 연습하기',
+  keywords: ['송장', '취소', '환불'],
+};
 const linkClass =
   'rounded-md px-2 py-1.5 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary';
 
@@ -59,7 +64,18 @@ function HelpMenuPanel({ pathname, menu, role, features }: HelpMenuProps & { pat
     closeToTrigger();
     tourProgress.request(tourId);
   };
-  const matches = search ? searchGuides(guideIndexOf(menu, role, features), query) : [];
+  const guides = search ? guideIndexOf(menu, role, features) : [];
+  if (
+    search &&
+    pathname !== PRACTICE_GUIDE.href &&
+    query
+      .normalize('NFC')
+      .split(/\s+/)
+      .some((word) => word === '연습' || word === '연습하기')
+  ) {
+    guides.push(PRACTICE_GUIDE);
+  }
+  const matches = search ? searchGuides(guides, query) : [];
 
   return (
     <div
@@ -228,10 +244,10 @@ export function PracticeEntry({
   pathname: string;
   onNavigate: () => void;
 }) {
-  if (pathname === PRACTICE_PATH) return null;
+  if (pathname === PRACTICE_GUIDE.href) return null;
   return (
-    <Link href={PRACTICE_PATH} onNavigate={onNavigate} className={linkClass}>
-      샘플 주문으로 연습하기
+    <Link href={PRACTICE_GUIDE.href} onNavigate={onNavigate} className={linkClass}>
+      {PRACTICE_GUIDE.label}
     </Link>
   );
 }
