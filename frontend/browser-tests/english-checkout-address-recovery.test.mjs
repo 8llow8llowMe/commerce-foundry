@@ -257,10 +257,34 @@ async function restoreUsdQuote(page, origin, gateway, action) {
   await exact(page.getByRole('complementary', { name: 'Order total' }), '$37.25').waitFor();
 }
 
+async function enterEnglishCheckout(page, origin) {
+  const main = page.getByRole('main');
+  assert.equal((await page.goto(origin + '/cart'))?.status(), 200);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'ko');
+  await main.getByRole('heading', { name: '장바구니', exact: true }).waitFor();
+  await exact(main, PRODUCT).waitFor();
+  const header = page.getByRole('banner');
+  await button(header, '전체 메뉴 열기').click();
+  const english = header
+    .getByRole('dialog')
+    .getByRole('navigation', { name: '언어 선택', exact: true })
+    .getByRole('link', { name: 'English', exact: true });
+  await english.hover();
+  assert.equal(await english.getAttribute('href'), '/en/cart');
+  await Promise.all([page.waitForURL(origin + '/en/cart'), english.click()]);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await main.getByRole('heading', { name: 'Bag', exact: true }).waitFor();
+  await exact(main, PRODUCT).waitFor();
+  await exact(main, '$32.40').first().waitFor();
+  const checkout = main.getByRole('link', { name: 'Checkout', exact: true });
+  assert.equal(await checkout.getAttribute('href'), '/en/checkout');
+  await Promise.all([page.waitForURL(origin + '/en/checkout'), checkout.click()]);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  await main.getByRole('heading', { name: 'Checkout', exact: true }).waitFor();
+}
+
 async function checkUsdCheckoutGuard(page, origin, gateway) {
   const checkout = origin + '/en/checkout';
-  assert.equal((await page.goto(checkout))?.status(), 200);
-
   const shippingAddress = {
     recipientName: 'Synthetic recipient',
     recipientPhone: '+12025550123',
@@ -323,10 +347,21 @@ async function checkUsdCheckoutGuard(page, origin, gateway) {
 
 const failurePath = '/en/checkout/payment/fail';
 const retryPath = '/en/checkout/payment';
+const storedPaymentPath = retryPath + '?orderId=' + STORED_USD_ORDER_ID;
 const accountPath = '/en/mypage';
 const historyPath = accountPath + '/orders';
 const orderPath = historyPath + '/' + STORED_USD_ORDER_ID;
 const untrustedMessage = 'Synthetic arbitrary gateway instructions';
+const storedOrderReads = [
+  retryPath,
+  accountPath,
+  historyPath,
+  orderPath,
+  ORDERS,
+  STORED_USD_ORDER_API,
+  STORED_USD_ORDER_API + '/claims',
+  DELIVERIES,
+];
 
 async function assertPrivateMetadata(page) {
   await page.waitForFunction(() =>
@@ -337,7 +372,7 @@ async function assertPrivateMetadata(page) {
   assert.equal(await page.locator('link[rel~="canonical"], link[hreflang]').count(), 0);
 }
 
-async function checkStoredOrder(page, origin, gateway, destination) {
+async function checkStoredOrder(page, origin, gateway) {
   const main = page.getByRole('main');
   const before = gateway.orderReads.length;
   await page.getByRole('banner').getByRole('link', { name: 'My account', exact: true }).click();
@@ -370,10 +405,8 @@ async function checkStoredOrder(page, origin, gateway, destination) {
   ]) {
     assert.equal(await exact(amounts, label).locator('..').locator('dd').innerText(), value);
   }
-  assert.equal(
-    await main.getByRole('link', { name: 'Continue to payment', exact: true }).getAttribute('href'),
-    destination,
-  );
+  const continuePayment = main.getByRole('link', { name: 'Continue to payment', exact: true });
+  assert.equal(await continuePayment.getAttribute('href'), storedPaymentPath);
   await assertPrivateMetadata(page);
   assert.deepEqual(
     gateway.orderReads
@@ -381,6 +414,37 @@ async function checkStoredOrder(page, origin, gateway, destination) {
       .filter((path) => path === STORED_USD_ORDER_API || path.startsWith(ORDERS + '?')),
     [ORDERS + '?page=0&size=20', STORED_USD_ORDER_API],
   );
+  return continuePayment;
+}
+
+async function checkBlockedPayment(page, origin, gateway, link) {
+  const main = page.getByRole('main');
+  const preparationsBefore = gateway.paymentPreparations.length;
+  assert.equal(await link.getAttribute('href'), storedPaymentPath);
+  const [rejected] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.url() === origin + PAYMENTS && response.request().method() === 'POST',
+    ),
+    link.click(),
+  ]);
+  assert.equal(rejected.status(), 409);
+  assert.equal((await rejected.json()).dataHeader.resultCode, 'PAYMENT_005');
+  assert.deepEqual(gateway.paymentPreparations.slice(preparationsBefore), [
+    { orderId: STORED_USD_ORDER_ID },
+  ]);
+  assert.equal(page.url(), origin + storedPaymentPath);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  const unavailable = main.getByRole('alert').filter({ hasText: 'Payments in this currency' });
+  await unavailable.waitFor();
+  assert.equal(await unavailable.innerText(), 'Payments in this currency aren’t available yet.');
+  assert.equal(
+    await main.getByRole('link', { name: 'Back to bag', exact: true }).getAttribute('href'),
+    '/en/cart',
+  );
+  assert.equal(await button(main, 'Pay').count(), 0);
+  assert.equal(await main.getByRole('button', { name: /PayPal|Pay now/i }).count(), 0);
+  assert.equal(await main.locator('[id*="-payment-methods-"]').count(), 0);
+  await assertPrivateMetadata(page);
 }
 
 async function checkFailureReturn(page, origin, gateway, code, message) {
@@ -401,30 +465,14 @@ async function checkFailureReturn(page, origin, gateway, code, message) {
   await assertPrivateMetadata(page);
   assert.equal(gateway.paymentPreparations.length, preparationsBefore);
 
-  const payAgain = main.getByRole('link', { name: 'Pay again', exact: true });
-  const destination = retryPath + '?orderId=' + STORED_USD_ORDER_ID;
-  assert.equal(await payAgain.getAttribute('href'), destination);
-  const [rejected] = await Promise.all([page.waitForResponse(origin + PAYMENTS), payAgain.click()]);
-  assert.equal(rejected.status(), 409);
-  assert.equal((await rejected.json()).dataHeader.resultCode, 'PAYMENT_005');
-  assert.deepEqual(gateway.paymentPreparations.slice(preparationsBefore), [
-    { orderId: STORED_USD_ORDER_ID },
-  ]);
-  assert.equal(page.url(), origin + destination);
-  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
-  const unavailable = main.getByRole('alert').filter({ hasText: 'Payments in this currency' });
-  await unavailable.waitFor();
-  assert.equal(await unavailable.innerText(), 'Payments in this currency aren’t available yet.');
-  assert.equal(
-    await main.getByRole('link', { name: 'Back to bag', exact: true }).getAttribute('href'),
-    '/en/cart',
+  await checkBlockedPayment(
+    page,
+    origin,
+    gateway,
+    main.getByRole('link', { name: 'Pay again', exact: true }),
   );
-  assert.equal(await button(main, 'Pay').count(), 0);
-  assert.equal(await main.getByRole('button', { name: /PayPal|Pay now/i }).count(), 0);
-  assert.equal(await main.locator('[id*="-payment-methods-"]').count(), 0);
-  await assertPrivateMetadata(page);
   // The failure screen retries the payment; the existing account menu leads back to order details.
-  await checkStoredOrder(page, origin, gateway, destination);
+  await checkStoredOrder(page, origin, gateway);
   assert.equal(gateway.paymentPreparations.length, preparationsBefore + 1);
 }
 
@@ -456,14 +504,23 @@ test(
         );
       }
       await t.test(
-        'the order guard leaves the overseas address and USD quote in English checkout',
+        'the language link leads to USD checkout and the stored order payment entry stays gated',
         () =>
           withCheckoutPage(
             browser,
             origin,
             gateway,
-            { reads: ['/en/checkout', CART, ADDRESSES], writes: [QUOTES, ORDERS] },
-            (page) => checkUsdCheckoutGuard(page, origin, gateway),
+            {
+              reads: ['/cart', '/en/cart', '/en/checkout', CART, ADDRESSES, ...storedOrderReads],
+              writes: [QUOTES, ORDERS, PAYMENTS],
+            },
+            async (page) => {
+              await enterEnglishCheckout(page, origin);
+              await checkUsdCheckoutGuard(page, origin, gateway);
+              // Continue from an already stored order after checkout returns ORDER_065.
+              const continuePayment = await checkStoredOrder(page, origin, gateway);
+              await checkBlockedPayment(page, origin, gateway, continuePayment);
+            },
           ),
       );
 
@@ -478,17 +535,7 @@ test(
             origin,
             gateway,
             {
-              reads: [
-                failurePath,
-                retryPath,
-                accountPath,
-                historyPath,
-                orderPath,
-                ORDERS,
-                STORED_USD_ORDER_API,
-                STORED_USD_ORDER_API + '/claims',
-                DELIVERIES,
-              ],
+              reads: [failurePath, ...storedOrderReads],
               writes: [PAYMENTS],
             },
             (page) => checkFailureReturn(page, origin, gateway, code, message),
@@ -498,7 +545,7 @@ test(
     });
     assert.deepEqual(gateway.unexpected, []);
     assert.equal(gateway.orderAttempts.length, 1);
-    assert.equal(gateway.paymentPreparations.length, 2);
+    assert.equal(gateway.paymentPreparations.length, 3);
     assert.equal(gateway.quotes.length, 6);
   },
 );
