@@ -41,6 +41,8 @@ import com.commercefoundry.domainlayer.contributionmargin.domain.model.Contribut
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.Fee;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.FeeStatus;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.Line;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginResult.Reason;
+import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginResult.Totals;
 import com.commercefoundry.domainlayer.job.adapter.out.event.JobDispatchEventAdapter;
 import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
@@ -529,6 +531,114 @@ class ContributionMarginReportRequestPostgresTest {
         assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
         assertOneNotice(OWNER, jobId, "JOB_FAILED");
         verifyNoInteractions(costsAndFees);
+    }
+
+    @Test
+    void keepsPartialReturnEvidenceInSavedResultsWhenTheSamePeriodIsObservedAgain() {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        var returned = new RecordedRefund(902, RefundKind.RETURN, Money.of(920, krw), Money.of(80, krw), RestockState.NOT_REQUESTED,
+            List.of(new RefundItem(101, 1, 0L)));
+        var sale = new SaleLine(101, 301, 201L, Money.of(1_000, krw), 3);
+        var lines = List.of(new ContributionMarginOrderFacts.Line(sale, Money.of(3_000, krw)));
+        var first = new ContributionMarginOrderFacts(1, 1_001, query.from(), krw, Money.of(3_000, krw), Money.of(300, krw),
+            Money.of(3_300, krw), lines, List.of(returned));
+        var repeated = new ContributionMarginOrderFacts(first.orderId(), first.paymentId(), first.approvedAt(), krw, first.itemsAmount(),
+            first.shippingFee(), first.totalAmount(), first.lines(), List.of(returned, returned));
+        var key = new CostKey(201, query.from());
+        var goods = cost(200, krw, query.from());
+        when(costsAndFees.findCosts(List.of(key))).thenReturn(Map.of(key, new Costs(goods, null)))
+            .thenReturn(Map.of(key, new Costs(goods, cost(30, krw, query.from()))));
+        when(costsAndFees.findPaymentFees(List.of(1_001L))).thenReturn(Map.of(1_001L, fee(FeeStatus.CONFIRMED, -25, krw)));
+        String requestKey = UUID.randomUUID().toString();
+
+        String originalId = calculateWithVerifiedOrder(requestKey, query, first);
+        long originalJobId = Long.parseLong(originalId);
+        String originalJson = jobs.findSucceededResultJson(originalJobId, TYPE).orElseThrow();
+        var originalDetail = getReport(originalId, OWNER, MemberRole.OWNER);
+        assertPartialReturnAmounts(originalDetail);
+        String totals = "$.dataBody.currencies[0].totals";
+        assertThat(originalDetail).bodyJson().extractingPath(totals + ".knownPackagingCost.amount").isEqualTo(0);
+        assertThat(originalDetail).bodyJson().extractingPath(totals + ".status.code").isEqualTo("INCOMPLETE");
+        assertThat(originalDetail).bodyJson().extractingPath(totals + ".reasons[*].code").asArray()
+            .containsExactly("PACKAGING_COST_MISSING");
+        assertThat(originalDetail).bodyJson().extractingPath(totals + ".contributionMargin").isNull();
+
+        // 같은 기간을 다시 계산할 때 원천은 같은 반품을 재전달하고 누락했던 포장비를 제공한다.
+        String repeatedId = calculateWithVerifiedOrder(requestKey, query, repeated);
+        assertThat(repeatedId).isNotEqualTo(originalId);
+        String repeatedJson = jobs.findSucceededResultJson(Long.parseLong(repeatedId), TYPE).orElseThrow();
+        assertThat(json.readValue(originalJson, ContributionMarginReportSnapshot.class).currencies().getFirst().totals())
+            .isEqualTo(new Totals(2_000, 600, 0, -25, 0, 300, 80, Set.of(Reason.PACKAGING_COST_MISSING)));
+        assertThat(json.readValue(repeatedJson, ContributionMarginReportSnapshot.class).currencies().getFirst().totals())
+            .isEqualTo(new Totals(2_000, 600, 90, -25, 0, 300, 80, Set.of()));
+        var repeatedDetail = getReport(repeatedId, OWNER, MemberRole.OWNER);
+        assertPartialReturnAmounts(repeatedDetail);
+        assertThat(repeatedDetail).bodyJson().extractingPath(totals + ".knownPackagingCost.amount").isEqualTo(90);
+        assertThat(repeatedDetail).bodyJson().extractingPath(totals + ".status.code").isEqualTo("COMPLETE");
+        assertThat(repeatedDetail).bodyJson().extractingPath(totals + ".reasons").asArray().isEmpty();
+        assertThat(repeatedDetail).bodyJson().extractingPath(totals + ".contributionMargin.amount").isEqualTo(1_335);
+
+        assertThat(jobs.findSucceededResultJson(originalJobId, TYPE)).hasValue(originalJson);
+        var originalAgain = getReport(originalId, OWNER, MemberRole.OWNER);
+        assertThat(originalAgain).hasStatusOk();
+        assertThat(json.readTree(originalAgain.getResponse().getContentAsByteArray()).path("dataBody"))
+            .isEqualTo(json.readTree(originalDetail.getResponse().getContentAsByteArray()).path("dataBody"));
+        verify(verifiedCohorts).load(originalJobId, query);
+        verify(verifiedCohorts).load(Long.parseLong(repeatedId), query);
+        verify(costsAndFees, times(2)).findCosts(List.of(key));
+        verify(costsAndFees, times(2)).findPaymentFees(List.of(1_001L));
+        verifyNoMoreInteractions(verifiedCohorts, costsAndFees);
+        assertOneNotice(OWNER, originalId, "JOB_SUCCEEDED");
+        assertOneNotice(OWNER, repeatedId, "JOB_SUCCEEDED");
+    }
+
+    @Test
+    void rejectsTheWholeJobWhenAnOrderRequiresDiscountAllocation() {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        var valid = orderFacts(1, krw, 400, 1, List.of());
+        var sale = new SaleLine(102, 302, 202L, Money.of(400, krw), 2);
+        var discountedTotal = Money.of(750, krw);
+        var discounted = new ContributionMarginOrderFacts(2, 1_002, query.from(), krw, discountedTotal, Money.zero(krw),
+            discountedTotal, List.of(new ContributionMarginOrderFacts.Line(sale, discountedTotal)), List.of());
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query, Set.of(Approval.of(valid), Approval.of(discounted)),
+            List.of(valid, discounted)));
+
+        deliver(signal(jobId));
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.errorCode()).isEqualTo("MARGIN_COHORT_REJECTED");
+            assertThat(job.resultJson()).isNull();
+        }));
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).isEmpty();
+        assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
+        assertOneNotice(OWNER, jobId, "JOB_FAILED");
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
+        verifyNoInteractions(costsAndFees);
+    }
+
+    private String calculateWithVerifiedOrder(String requestKey, Query query, ContributionMarginOrderFacts order) {
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, requestKey, query.from().toString(), query.to().toString(), query.currency().name()));
+        when(verifiedCohorts.load(Long.parseLong(jobId), query))
+            .thenReturn(new Cohort(query, Set.of(Approval.of(order)), List.of(order)));
+        deliver(signal(jobId));
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
+        return jobId;
+    }
+
+    private static void assertPartialReturnAmounts(MvcTestResult detail) {
+        String totals = "$.dataBody.currencies[0].totals";
+        assertThat(detail).hasStatusOk().bodyJson().extractingPath("$.dataBody.currencies[0].currency").isEqualTo("KRW");
+        assertThat(detail).bodyJson().extractingPath(totals + ".merchandiseNetSales.amount").isEqualTo(2_000);
+        assertThat(detail).bodyJson().extractingPath(totals + ".knownGoodsCost.amount").isEqualTo(600);
+        assertThat(detail).bodyJson().extractingPath(totals + ".knownNetPaymentFee.amount").isEqualTo(-25);
+        assertThat(detail).bodyJson().extractingPath(totals + ".netShippingRevenue.amount").isEqualTo(300);
+        assertThat(detail).bodyJson().extractingPath(totals + ".returnDeductionRevenue.amount").isEqualTo(80);
     }
 
     private static ContributionMarginOrderFacts orderFacts(long id, CurrencyCode currency, long price, int quantity, List<RecordedRefund> refunds) {
