@@ -53,6 +53,7 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
     private static final long OTHER_ADMIN = 910_002L;
     private static final String RECIPIENTS = "/internal/v1/admin-notification-recipients";
     private static final String ORDER_LIST = "/api/v1/admin/claims/manual-refund-reconciliations";
+    private static final String ORDER_OBSERVATION = "/internal/v1/manual-refund-reconciliations/observation";
     private static final String INBOX = "/api/v1/admin/notifications";
     private static final String LINK = "/admin/payments/refund-reconciliations";
     private static final String ALERT_SOURCE = "MANUAL_REFUND_RECONCILIATION";
@@ -133,6 +134,118 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
         }
     }
 
+    @Test
+    void lateConfirmationClearsOperatorEvidenceAndLaterRestorationFailureStartsNewObservation() throws Exception {
+        var paymentSource = createDatabase("payment", "refund_provenance_payment");
+        var paymentDb = new JdbcTemplate(paymentSource);
+        var orderSource = createDatabase("order", "refund_provenance_order");
+        var orderDb = new JdbcTemplate(orderSource);
+        seedOrders(orderDb);
+        assertThat(orderDb.update("update orders.orders set status = 'CANCEL_REQUESTED' where id = 91001 and status = 'PAID'")).isEqualTo(1);
+        paymentDb.update("""
+            insert into payment.payment_cancel (claim_id, payment_id, amount, currency, status, created_at, updated_at, version)
+            values (91012, 91021, 100, 'KRW', 'OFF_PG_REFUNDED', now(), now(), 0)
+            """);
+        var orderBefore = orderDb.queryForList("select * from orders.orders order by id");
+        var ledgerBefore = paymentDb.queryForList("select * from payment.payment_cancel order by claim_id");
+        var pg = new WireMockServer(wireMockConfig().bindAddress("127.0.0.1").dynamicPort());
+        pg.start();
+        try (var payment = start("payment", paymentSource, "--payment.enabled=false", "--toss.base-url=" + pg.baseUrl());
+             var order = start("order", orderSource, "--order.manual-refund-reconciliation.enabled=true",
+                 "--order.manual-refund-reconciliation.interval=1s", "--order.manual-refund-reconciliation.grace=1s",
+                 "--order.payment-expiry.sweep.enabled=false", "--order.purchase-confirmation.auto.enabled=false",
+                 "--spring.cloud.openfeign.client.config.manualRefundReconciliationClient.url=" + payment.url());
+             var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()) {
+            String orderUrl = scanningOrderUrl(order, orderDb);
+            var pending = await().atMost(Duration.ofSeconds(30)).until(() -> {
+                order.requireRunning();
+                var rows = contents(http, orderUrl, ORDER_LIST, RECIPIENT);
+                return rows.isEmpty() ? null : assertOperatorEvidence(rows, "PENDING");
+            }, value -> value != null);
+            assertThat(orderDb.queryForObject("select source_status from orders.manual_refund_observation where claim_id = 91012", String.class))
+                .isEqualTo("OFF_PG_REFUNDED");
+            assertThat(orderDb.queryForList("select * from orders.orders order by id")).isEqualTo(orderBefore);
+            long pendingGeneration = refundObservation(http, orderUrl).path("scanGeneration").longValue();
+
+            // 늦은 부분취소 확정과 주문의 결제 완료 복귀를 합성한다. 결제 원장 후보는 그대로 둔다.
+            assertThat(orderDb.update("""
+                with confirmed_claim as (
+                    update orders.claim set status = 'REFUNDED', failure_code = null, next_attempt_at = now() + interval '1 hour',
+                        updated_at = now(), version = version + 1 where id = 91012 and status = 'REFUND_FAILED' returning order_id
+                )
+                update orders.orders set status = 'PAID', updated_at = now(), version = version + 1
+                    where id in (select order_id from confirmed_claim) and status = 'CANCEL_REQUESTED'
+                """)).isEqualTo(1);
+            var confirmedClaims = orderDb.queryForList("select * from orders.claim order by id");
+            var confirmedOrders = orderDb.queryForList("select * from orders.orders order by id");
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                assertThat(contents(http, orderUrl, ORDER_LIST, RECIPIENT)).isEmpty();
+                assertThat(orderDb.queryForObject("select count(*) from orders.manual_refund_observation", Long.class)).isZero();
+                assertThat(refundObservation(http, orderUrl).at("/restorationFailed/count").longValue()).isZero();
+            });
+            assertThat(orderDb.queryForList("select * from orders.claim order by id")).isEqualTo(confirmedClaims);
+            long resolvedGeneration = refundObservation(http, orderUrl).path("scanGeneration").longValue();
+            assertThat(resolvedGeneration).isGreaterThan(pendingGeneration);
+
+            // 동일 클레임의 후속 재고 복원 실패다. 이전 관측 시각을 상속하지 않아야 한다.
+            assertThat(orderDb.update("""
+                update orders.claim set status = 'RESTORATION_FAILED', failure_code = 'PRODUCT_028', next_attempt_at = null,
+                    updated_at = now(), version = version + 1 where id = 91012 and status = 'REFUNDED'
+                """)).isEqualTo(1);
+            var failedClaims = orderDb.queryForList("select * from orders.claim order by id");
+            var fresh = await().atMost(Duration.ofSeconds(30)).until(() -> {
+                order.requireRunning();
+                var rows = contents(http, orderUrl, ORDER_LIST, RECIPIENT);
+                return rows.isEmpty() ? null : assertOperatorEvidence(rows, "RESTORATION_FAILED");
+            }, value -> value != null);
+            assertThat(fresh.first()).isAfter(pending.last());
+            var evidence = refundObservation(http, orderUrl);
+            assertThat(evidence.path("scanGeneration").longValue()).isGreaterThan(resolvedGeneration);
+            assertThat(evidence.at("/restorationFailed/count").longValue()).isEqualTo(1);
+            assertThat(Instant.parse(evidence.at("/restorationFailed/oldestAt").stringValue())).isEqualTo(fresh.first());
+            assertThat(evidence.at("/permanentDivergence/count").longValue()).isZero();
+            assertThat(evidence.at("/orderCleanupFailed/count").longValue()).isZero();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                assertThat(refundObservation(http, orderUrl).path("scanGeneration").longValue())
+                    .isGreaterThan(evidence.path("scanGeneration").longValue());
+                var reobserved = assertOperatorEvidence(contents(http, orderUrl, ORDER_LIST, RECIPIENT), "RESTORATION_FAILED");
+                assertThat(reobserved.first()).isEqualTo(fresh.first());
+                assertThat(reobserved.last()).isAfter(fresh.last());
+            });
+            assertThat(orderDb.queryForObject("select source_status from orders.manual_refund_observation where claim_id = 91012", String.class))
+                .isEqualTo("OFF_PG_REFUNDED");
+            Instant storedFirst = orderDb.queryForObject("select first_observed_at from orders.manual_refund_observation where claim_id = 91012",
+                (rs, row) -> rs.getTimestamp(1).toInstant());
+            assertThat(storedFirst).isEqualTo(fresh.first());
+            assertThat(orderDb.queryForList("select * from orders.orders order by id")).isEqualTo(confirmedOrders);
+            assertThat(orderDb.queryForList("select * from orders.claim order by id")).isEqualTo(failedClaims);
+            assertThat(paymentDb.queryForList("select * from payment.payment_cancel order by claim_id")).isEqualTo(ledgerBefore);
+            assertThat(pg.getAllServeEvents()).isEmpty();
+        } finally {
+            pg.stop();
+        }
+    }
+
+    private static OperatorEvidence assertOperatorEvidence(List<JsonNode> rows, String reason) {
+        assertThat(rows).hasSize(1);
+        var row = rows.getFirst();
+        assertThat(row.path("claimId").stringValue()).isEqualTo("91012");
+        assertThat(row.path("paymentId").stringValue()).isEqualTo("91021");
+        assertThat(row.path("orderId").stringValue()).isEqualTo("91001");
+        assertThat(row.at("/reason/code").stringValue()).isEqualTo(reason);
+        Instant first = Instant.parse(row.path("firstObservedAt").stringValue());
+        Instant last = Instant.parse(row.path("lastObservedAt").stringValue());
+        assertThat(last).isAfterOrEqualTo(first);
+        return new OperatorEvidence(first, last);
+    }
+
+    private record OperatorEvidence(Instant first, Instant last) {
+    }
+
+    private static JsonNode refundObservation(HttpClient http, String orderUrl) throws IOException, InterruptedException {
+        return responseBody(http, orderUrl, ORDER_OBSERVATION, TestServiceTokens.bearer("operations-service", "order-service"));
+    }
+
     private static void verifyRecipientRequests(WireMockServer auth) {
         var decoder = InternalTokenDecoderFactory.create(TestServiceTokens.properties("auth-service"), Clock.systemUTC());
         // 이 서버는 수신자 조회와 PG 차단용 주소로만 쓰인다. 두 수신자 GET 외 요청이 있으면 실패한다.
@@ -169,13 +282,17 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
 
     private static List<JsonNode> contents(HttpClient http, String base, String path, long member) throws IOException, InterruptedException {
         String token = TestTokens.issuer(Instant.now()).issueAccessToken(member, MemberRole.ADMIN).tokenValue();
-        var request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(5))
-            .header("Authorization", "Bearer " + token).GET().build();
-        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode()).as("%s 응답: %s", path, response.body()).isEqualTo(200);
-        var contents = JSON.readTree(response.body()).at("/dataBody/contents");
+        var contents = responseBody(http, base, path, "Bearer " + token).path("contents");
         assertThat(contents.isArray()).isTrue();
         return List.copyOf(contents.values());
+    }
+
+    private static JsonNode responseBody(HttpClient http, String base, String path, String authorization) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(5))
+            .header("Authorization", authorization).GET().build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s 응답: %s", path, response.body()).isEqualTo(200);
+        return JSON.readTree(response.body()).path("dataBody");
     }
 
     private static ConfigurableApplicationContext startOperations(String orderUrl, String authUrl) {
@@ -214,7 +331,10 @@ class ManualRefundDiscoveryRoundtripPostgresTest {
     }
 
     private static DriverManagerDataSource createDatabase(String service) {
-        String database = "refund_" + service;
+        return createDatabase(service, "refund_" + service);
+    }
+
+    private static DriverManagerDataSource createDatabase(String service, String database) {
         new JdbcTemplate(dataSource(POSTGRES.getJdbcUrl())).execute("create database " + database);
         var dataSource = dataSource(POSTGRES.getJdbcUrl().replace("/" + POSTGRES.getDatabaseName(), "/" + database));
         new ResourceDatabasePopulator(new FileSystemResource(System.getProperty("refund.roundtrip." + service + "Ddl"))).execute(dataSource);
