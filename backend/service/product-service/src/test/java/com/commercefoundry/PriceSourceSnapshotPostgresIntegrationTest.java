@@ -2,7 +2,9 @@ package com.commercefoundry;
 
 import static com.commercefoundry.domainlayer.product.application.exception.PriceSourceSnapshotReadException.Reason.PRODUCT_MISSING;
 import static com.commercefoundry.domainlayer.product.application.exception.PriceSourceSnapshotReadException.Reason.READ_FAILED;
+import static com.commercefoundry.domainlayer.product.domain.model.SaleStatus.ON_SALE;
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -14,9 +16,15 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.product.adapter.in.internal.dto.item.SkuInternalItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductSkuItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.response.ProductDetailResponse;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.PriceBookRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.PriceMigrationReadAdapter;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductCategoryRepositoryAdapter;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.SkuAdminRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
+import com.commercefoundry.domainlayer.product.application.command.ProductPricingUpdateCommand;
+import com.commercefoundry.domainlayer.product.application.command.SkuBulkUpdateCommand;
 import com.commercefoundry.domainlayer.product.application.model.PriceBackfillModel.Mode;
 import com.commercefoundry.domainlayer.product.application.model.PriceBackfillModel.Outcome;
 import com.commercefoundry.domainlayer.product.application.model.PriceMigrationPreflightModel.Finding;
@@ -32,12 +40,19 @@ import com.commercefoundry.domainlayer.product.application.service.processor.Pri
 import com.commercefoundry.domainlayer.product.application.service.processor.PriceBackfillProductProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.PriceMigrationPreflightProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.PriceSourceSnapshotResolver;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductAdminDetailProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.ProductPricingUpdateProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.SkuBulkUpdateProcessor;
+import com.commercefoundry.domainlayer.product.domain.model.ProductCurrencyPrice;
+import com.commercefoundry.domainlayer.product.domain.model.SkuCurrencyPrice;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Connection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -58,7 +73,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @TestPropertySource(properties = "spring.jpa.hibernate.ddl-auto=validate")
 @Import({PriceMigrationPreflightFacade.class, PriceMigrationPreflightProcessor.class, PriceMigrationReadAdapter.class,
     PriceBackfillFacade.class, PriceBackfillProcessor.class, PriceBackfillProductProcessor.class, LegacyPriceWriteProcessor.class,
-    PriceBookRepositoryAdapter.class})
+    PriceBookRepositoryAdapter.class, ProductPricingUpdateProcessor.class, ProductAdminDetailProcessor.class,
+    ProductCategoryRepositoryAdapter.class, SkuBulkUpdateProcessor.class, SkuAdminRepositoryAdapter.class})
 class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotIntegrationTest {
     @Container
     @ServiceConnection
@@ -66,6 +82,8 @@ class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotInte
 
     @Autowired PriceMigrationPreflightUseCase preflight;
     @Autowired PriceBackfillUseCase backfill;
+    @Autowired ProductPricingUpdateProcessor pricingWriter;
+    @Autowired SkuBulkUpdateProcessor skuWriter;
 
     /** B7 점검 건수와 실제 가격 확정 reader를 같은 원장 상태에서 대조한다. */
     @ParameterizedTest
@@ -217,12 +235,92 @@ class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotInte
         assertSelects(4);
     }
 
+    @ParameterizedTest(name = "storefront snapshot: {0}")
+    @EnumSource(value = CurrencyCode.class, names = {"KRW", "USD"})
+    void publicDetailKeepsOnePriceVersionWhenProductAndSkuWritersCommitDuringTheRead(CurrencyCode currency) {
+        CurrencyCode other = currency == KRW ? USD : KRW;
+        long basePrice = currency == KRW ? 39_000 : 1_237;
+        long newBasePrice = basePrice + 200;
+        long listPrice = basePrice + 1_000;
+        long newListPrice = listPrice + 300;
+        long surcharge = 50;
+        long newSurcharge = 75;
+        seedReaderProduct(1, basePrice, surcharge, currency);
+        addZeroPriceSiblingSku(1, currency);
+        jdbc.update("update product.product set list_price_amount=?, list_price_currency=? where id=1", listPrice, currency.name());
+        jdbc.update("update product.product_price set list_price_amount=?, list_price_currency=? where id=101", listPrice, currency.name());
+        productPrice(501, 1, other.name(), 7_777);
+        skuPrice(5_001, 3_001, other.name(), 0);
+
+        AtomicBoolean committed = new AtomicBoolean();
+        var during = inPriceBookMode(() -> {
+            measure();
+            SqlProbe.BEFORE_EXECUTION.set(sql -> {
+                if (readsTable(sql, "sku")) {
+                    // 공개 상세가 상품을 읽은 뒤, 첫 SKU와 가격행을 읽기 전에 기존 writer의 커밋을 끼워 넣는다.
+                    SqlProbe.BEFORE_EXECUTION.remove();
+                    assertThat(SqlProbe.SQL.get()).anyMatch(statement -> readsTable(statement, "product"));
+                    assertThat(SqlProbe.SQL.get()).noneMatch(statement ->
+                        readsTable(statement, "product_price") || readsTable(statement, "sku_price"));
+                    var writer = new TransactionTemplate(manager);
+                    writer.setTimeout(5);
+                    CompletableFuture.runAsync(() -> writer.executeWithoutResult(status -> {
+                        var edited = pricingWriter.update(new ProductPricingUpdateCommand(1, 0, 99,
+                            Money.of(newBasePrice, currency), Money.of(newListPrice, currency)));
+                        assertThat(edited.product().version()).isEqualTo(1L);
+                        skuWriter.replace(new SkuBulkUpdateCommand(1, 1, 99, List.of(
+                            new SkuBulkUpdateCommand.Item(1_001, Money.of(newSurcharge, currency), ON_SALE, null, null),
+                            new SkuBulkUpdateCommand.Item(3_001, Money.zero(currency), ON_SALE, null, null))));
+                    })).orTimeout(10, TimeUnit.SECONDS).join();
+                    committed.set(true);
+                    assertThat(jdbc.queryForObject("select version from product.product where id=1", Long.class)).isZero();
+                }
+            });
+            try {
+                return productWebUseCase.getProduct(1);
+            } finally {
+                SqlProbe.BEFORE_EXECUTION.remove();
+            }
+        });
+        assertThat(committed).isTrue();
+        assertThat(SqlProbe.SQL.get()).anyMatch(sql -> readsTable(sql, "product_price"));
+        assertThat(SqlProbe.SQL.get()).anyMatch(sql -> readsTable(sql, "sku_price"));
+        assertPublishedPrices(during, currency, basePrice, listPrice, surcharge);
+
+        var fresh = inPriceBookMode(() -> productWebUseCase.getProduct(1));
+        assertPublishedPrices(fresh, currency, newBasePrice, newListPrice, newSurcharge);
+        assertPublishedPrices(productWebUseCase.getProduct(1), currency, newBasePrice, newListPrice, newSurcharge);
+        var stored = port.readByProductIds(List.of(1L));
+        assertThat(stored.products()).singleElement().satisfies(product -> {
+            assertThat(product.version()).isEqualTo(2L);
+            assertThat(product.salePrice()).isEqualTo(Money.of(newBasePrice, currency));
+            assertThat(product.listPrice()).isEqualTo(Money.of(newListPrice, currency));
+        });
+        assertThat(stored.productPrices()).extracting(ProductCurrencyPrice::salePrice, ProductCurrencyPrice::listPrice)
+            .containsExactlyInAnyOrder(tuple(Money.of(newBasePrice, currency), Money.of(newListPrice, currency)),
+                tuple(Money.of(7_777, other), null));
+        assertThat(stored.skuPrices()).extracting(SkuCurrencyPrice::skuId, SkuCurrencyPrice::additionalPrice)
+            .containsExactlyInAnyOrder(tuple(1_001L, Money.of(newSurcharge, currency)), tuple(3_001L, Money.zero(currency)),
+                tuple(3_001L, Money.zero(other)));
+    }
+
+    private static void assertPublishedPrices(ProductDetailResponse detail, CurrencyCode currency,
+        long basePrice, long listPrice, long surcharge) {
+        assertThat(detail.productId()).isEqualTo("1");
+        assertThat(detail.salePrice()).isEqualTo(new MoneyItem(basePrice, currency.name()));
+        assertThat(detail.listPrice()).isEqualTo(new MoneyItem(listPrice, currency.name()));
+        assertThat(detail.skus()).extracting(ProductSkuItem::skuId, ProductSkuItem::additionalPrice, ProductSkuItem::salePrice)
+            .containsExactlyInAnyOrder(
+                tuple("1001", new MoneyItem(surcharge, currency.name()), new MoneyItem(basePrice + surcharge, currency.name())),
+                tuple("3001", new MoneyItem(0, currency.name()), new MoneyItem(basePrice, currency.name())));
+    }
+
     @Test
     void internalSkuReaderKeepsOnePriceSnapshotAcrossChunksDuringConcurrentEdit() {
         var productIds = LongStream.rangeClosed(1, 21).boxed().toList();
         for (long id : productIds) {
-            seedReaderProduct(id, 1_000, 50);
-            addZeroPriceSiblingSku(id);
+            seedReaderProduct(id, 1_000, 50, KRW);
+            addZeroPriceSiblingSku(id, KRW);
         }
         // 요청 순서를 묶음의 상품 ID 정렬 순서와 다르게 둔다.
         var requestedSkus = productIds.reversed().stream().map(id -> id + 1_000).toList();
@@ -264,9 +362,9 @@ class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotInte
 
     @Test
     void priceBookReadersRejectMissingAndDriftWhileCatalogListKeepsLegacyProjection() {
-        seedReaderProduct(1, 1_000, 0);
-        seedReaderProduct(2, 1_100, 0);
-        seedReaderProduct(3, 1_200, 0);
+        seedReaderProduct(1, 1_000, 0, KRW);
+        seedReaderProduct(2, 1_100, 0, KRW);
+        seedReaderProduct(3, 1_200, 0, KRW);
         jdbc.update("update product.product_price set sale_price_amount=900 where id=102");
         jdbc.update("delete from product.sku_price where id=2003");
         productPrice(203, 3, "USD", 1_237);
@@ -305,16 +403,16 @@ class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotInte
         assertThat(storedRows()).isEqualTo(storedBefore);
     }
 
-    private void seedReaderProduct(long id, long salePrice, long additionalPrice) {
+    private void seedReaderProduct(long id, long salePrice, long additionalPrice, CurrencyCode currency) {
         seedVisibleProduct(id);
-        jdbc.update("update product.product set sale_price_amount=? where id=?", salePrice, id);
-        sku(1_000 + id, id, "KRW", false);
+        jdbc.update("update product.product set sale_price_amount=?, sale_price_currency=? where id=?", salePrice, currency.name(), id);
+        sku(1_000 + id, id, currency.name(), false);
         jdbc.update("update product.sku set additional_price_amount=?, option_value_key='' where id=?", additionalPrice, 1_000 + id);
-        productPrice(100 + id, id, "KRW", salePrice);
-        skuPrice(2_000 + id, 1_000 + id, "KRW", additionalPrice);
+        productPrice(100 + id, id, currency.name(), salePrice);
+        skuPrice(2_000 + id, 1_000 + id, currency.name(), additionalPrice);
     }
 
-    private void addZeroPriceSiblingSku(long productId) {
+    private void addZeroPriceSiblingSku(long productId, CurrencyCode currency) {
         long pricedSku = 1_000 + productId;
         long zeroSku = 3_000 + productId;
         jdbc.update("insert into product.product_option_group (id,product_id,name,display_order,created_at,updated_at)"
@@ -323,8 +421,8 @@ class PriceSourceSnapshotPostgresIntegrationTest extends PriceSourceSnapshotInte
             + " values (?,?,?,'Large',0,current_timestamp,current_timestamp),(?,?,?,'Small',1,current_timestamp,current_timestamp)",
             pricedSku, productId, productId, zeroSku, productId, productId);
         jdbc.update("update product.sku set option_value_key=? where id=?", Long.toString(pricedSku), pricedSku);
-        sku(zeroSku, productId, "KRW", false);
-        skuPrice(4_000 + productId, zeroSku, "KRW", 0);
+        sku(zeroSku, productId, currency.name(), false);
+        skuPrice(4_000 + productId, zeroSku, currency.name(), 0);
     }
 
     private void editReaderProduct(long id, long salePrice, long additionalPrice) {
