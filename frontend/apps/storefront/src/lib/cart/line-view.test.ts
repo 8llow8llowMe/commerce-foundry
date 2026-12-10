@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProductDetail, SaleStatusCode } from '@/lib/catalog/types';
+import { ko } from '@/lib/i18n/dictionaries/ko';
 import { guestLineView, memberLineView } from './line-view';
 import type { CartLine } from './types';
 
@@ -126,7 +127,7 @@ describe('memberLineView', () => {
       customOptions: [],
       quantityExceeded: false,
     };
-    expect(memberLineView(line)).toMatchObject({
+    expect(memberLineView(line, ko.cart.unavailableStatus)).toMatchObject({
       key: '5',
       lineAmount: krw(2000),
       maxQuantity: 99,

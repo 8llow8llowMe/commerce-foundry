@@ -18,7 +18,7 @@ export type CartLine = {
   quantity: number;
   unitPrice: Money;
   lineAmount: Money;
-  /** ON_SALE(구매 가능) · SOLD_OUT · STOP_SELLING — 화면은 name 을 그대로 쓴다 */
+  /** ON_SALE(구매 가능) · SOLD_OUT · STOP_SELLING */
   status: SaleStatus;
   /** null 이면 99 까지 */
   maxQuantityPerOrder: number | null;

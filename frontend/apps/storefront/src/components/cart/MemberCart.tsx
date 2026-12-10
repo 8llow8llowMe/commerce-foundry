@@ -134,7 +134,7 @@ export function MemberCart({
         {cart.items.map((line) => (
           <CartLineItem
             key={line.itemId}
-            line={memberLineView(line)}
+            line={memberLineView(line, t.unavailableStatus)}
             busy={busy || cooldown.coolingDown}
             onQuantity={(quantity) =>
               void mutate(`/items/${line.itemId}`, { method: 'PATCH', json: { quantity } })

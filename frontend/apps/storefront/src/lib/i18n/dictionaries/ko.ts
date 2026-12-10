@@ -482,6 +482,7 @@ export const ko = {
     /** {count}: 상한 */
     exceeded: '최대 {count}개까지 주문할 수 있어 합계에서 빠졌습니다.',
     excluded: '합계에서 빠집니다.',
+    unavailableStatus: { SOLD_OUT: '품절', STOP_SELLING: '판매 중지' },
     checkout: '주문하기',
     guestSubtotal: '예상 상품 합계 (배송비 제외)',
     guestSubtotalNote:
