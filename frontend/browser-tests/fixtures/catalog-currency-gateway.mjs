@@ -39,6 +39,11 @@ export const PRODUCTS = {
   },
 };
 
+const OPTION_PRICES = {
+  krwDiscount: { sale: 141345, surcharge: 12345 },
+  usdDiscount: { sale: 9207, surcharge: 257 },
+};
+
 function categoryFor(locale) {
   return { categoryId: CATEGORY.categoryId, name: CATEGORY.name[locale] };
 }
@@ -63,7 +68,7 @@ function productCardFor(product, locale) {
   return {
     ...baseProductFor(product, locale),
     hoverImage: null,
-    hasOptionSurcharge: false,
+    hasOptionSurcharge: Boolean(product.optionPrices),
     customOrder: false,
     preorder: false,
   };
@@ -71,6 +76,48 @@ function productCardFor(product, locale) {
 
 function productDetailFor(product, locale) {
   const base = baseProductFor(product, locale);
+  const localized = locale === 'ko';
+  const optionGroups = product.optionPrices
+    ? [
+        {
+          optionGroupId: '31200',
+          name: localized ? '마감' : 'Finish',
+          displayOrder: 0,
+          values: [
+            {
+              optionValueId: '31201',
+              name: localized ? '기본 마감' : 'Standard finish',
+              displayOrder: 0,
+            },
+            {
+              optionValueId: '31202',
+              name: localized ? '오트 마감' : 'Oat finish',
+              displayOrder: 1,
+            },
+          ],
+        },
+      ]
+    : [];
+  const skus = [
+    {
+      skuId: product.skuId,
+      optionValueIds: product.optionPrices ? ['31201'] : [],
+      additionalPrice: { amount: 0, currency: base.salePrice.currency },
+      salePrice: base.salePrice,
+      saleStatus: base.saleStatus,
+    },
+  ];
+  if (product.optionPrices) {
+    const currency = base.salePrice.currency;
+    skus.push({
+      skuId: product.skuId + '1',
+      optionValueIds: ['31202'],
+      additionalPrice: { amount: product.optionPrices.surcharge, currency },
+      salePrice: { amount: product.optionPrices.sale, currency },
+      saleStatus: base.saleStatus,
+    });
+  }
+
   return {
     ...base,
     categoryPath: [categoryFor(locale)],
@@ -78,16 +125,8 @@ function productDetailFor(product, locale) {
     images: [],
     descriptionHtml: null,
     maxQuantityPerOrder: null,
-    optionGroups: [],
-    skus: [
-      {
-        skuId: product.skuId,
-        optionValueIds: [],
-        additionalPrice: { amount: 0, currency: base.salePrice.currency },
-        salePrice: base.salePrice,
-        saleStatus: base.saleStatus,
-      },
-    ],
+    optionGroups,
+    skus,
     customOrder: null,
     preorder: null,
     contentBlocks: [],
@@ -108,11 +147,17 @@ function send(res, status, dataBody = null, resultCode = null) {
   );
 }
 
-export async function startCatalogCurrencyGateway({ adminPricing = false } = {}) {
+export async function startCatalogCurrencyGateway({
+  adminPricing = false,
+  optionPricing = false,
+} = {}) {
   const reads = [];
   const adminReads = [];
   const writes = [];
-  const products = Object.values(PRODUCTS).map((product) => ({ ...product }));
+  const products = Object.entries(PRODUCTS).map(([key, product]) => ({
+    ...product,
+    optionPrices: optionPricing ? OPTION_PRICES[key] : undefined,
+  }));
   const usd = products.find((product) => product.productId === PRODUCTS.usdDiscount.productId);
   const adminPath = '/api/v1/admin/products/' + usd.productId;
   let detail = adminProduct({
