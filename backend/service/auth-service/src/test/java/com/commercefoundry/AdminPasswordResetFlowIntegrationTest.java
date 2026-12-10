@@ -2,19 +2,25 @@ package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.member.application.command.AdminSeedCommand;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.model.AdminAuditAction;
 import com.commercefoundry.domainlayer.member.application.port.in.AdminSeedUseCase;
+import com.commercefoundry.domainlayer.member.application.port.out.AdminAuditLogRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.AdminPasswordResetMailPort;
 import com.commercefoundry.domainlayer.member.application.port.out.AdminPasswordResetTokenPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.service.processor.AdminAccessCutoffProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.AdminPasswordResetAccountProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.AdminPasswordResetProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberLoginProcessor;
+import com.commercefoundry.domainlayer.member.domain.model.AdminAuditLog;
 import com.commercefoundry.domainlayer.member.domain.model.AdminPasswordResetGrant;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.global.properties.AdminPasswordResetProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.AdjustableClock;
@@ -26,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -73,10 +80,12 @@ class AdminPasswordResetFlowIntegrationTest {
     private static final String RESET = "/api/v1/auth/admin/password-reset";
     @Autowired MockMvcTester mvc;
     @Autowired AdminSeedUseCase seeds;
+    @Autowired AdminAuditLogRepositoryPort auditLogs;
     @Autowired MemberRepositoryPort members;
     @Autowired PasswordEncoder passwords;
     @Autowired ResetStore store;
     @Autowired Mailbox mailbox;
+    @Autowired AdminPasswordResetProperties resetProperties;
     @Autowired AdjustableClock clock;
     @Autowired InMemoryAdminAccessCutoffStore cutoffs;
     @Autowired AdminAccessCutoffProcessor cutoffProcessor;
@@ -88,6 +97,7 @@ class AdminPasswordResetFlowIntegrationTest {
     void clear() {
         store.clear();
         mailbox.link = null;
+        mailbox.attemptedLink = null;
         mailbox.fail = false;
         mailbox.attempts = 0;
         clock.reset();
@@ -301,13 +311,91 @@ class AdminPasswordResetFlowIntegrationTest {
         code(reset("a".repeat(43), NEXT, subject), HttpStatus.BAD_REQUEST, "AUTH_061");
     }
 
-    @Test
-    void mailOutageKeepsGenericResponseAndDiscardsTheGrant() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void explicitReissueAfterDeliveryFailurePreservesTokenAndAuditLifetimes(boolean discardFailed) throws Exception {
         Member owner = seed();
+        Member target = seed();
+        String authorization = bearer(owner.id(), MemberRole.ADMIN);
+        Duration ttl = resetProperties.tokenTtl();
+        var grant = new AdminPasswordResetGrant(target.id(), target.version());
+
         mailbox.fail = true;
-        assertThat(send(owner, owner.id())).hasStatusOk();
+        store.failDiscard = discardFailed;
+        Instant firstIssuedBefore = clock.instant();
+        MvcTestResult failed = send(authorization, target.id());
+        Instant firstIssuedAfter = clock.instant();
+        String failedToken = Mailbox.tokenFrom(mailbox.attemptedLink);
+        String failedFingerprint = AdminPasswordResetProcessor.fingerprint(failedToken);
+        assertThat(mailbox.link).isNull();
+        assertThat(mailbox.attempts).isOne();
+        assertThat(store.discardAttempts).isOne();
+        Map<String, ResetStore.Entry> afterFailure = Map.copyOf(store.values);
+        if (discardFailed) {
+            assertThat(afterFailure).containsOnlyKeys(failedFingerprint);
+            ResetStore.Entry retained = afterFailure.get(failedFingerprint);
+            assertThat(retained.grant()).isEqualTo(grant);
+            assertThat(retained.expires()).isBetween(firstIssuedBefore.plus(ttl), firstIssuedAfter.plus(ttl));
+        } else {
+            assertThat(afterFailure).isEmpty();
+        }
+        List<AdminAuditLog> failedAudit = auditRows(target, AdminAuditAction.ADMIN_PASSWORD_RESET_LINK_SEND);
+        assertThat(failedAudit).extracting(AdminAuditLog::actorMemberId, AdminAuditLog::result)
+            .containsExactly(tuple(owner.id(), "FAILURE"));
+
+        clock.advance(Duration.ofSeconds(30));
+        mailbox.fail = false;
+        store.failDiscard = false;
+        Instant freshIssuedBefore = clock.instant();
+        MvcTestResult reissued = send(authorization, target.id());
+        Instant freshIssuedAfter = clock.instant();
+        String freshToken = mailbox.token();
+        String freshFingerprint = AdminPasswordResetProcessor.fingerprint(freshToken);
+        assertThat(freshFingerprint).isNotEqualTo(failedFingerprint);
+        assertThat(mailbox.attempts).isEqualTo(2);
+        assertThat(store.discardAttempts).isOne();
+        assertThat(store.limits.get("send-target:" + target.id()).count()).isEqualTo(2);
+        for (MvcTestResult result : List.of(failed, reissued)) {
+            assertThat(result).hasStatusOk();
+            assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+            assertThat(result.getResponse().getContentAsString()).doesNotContain(failedToken, freshToken, target.email());
+            assertThat(JsonPath.<Object>read(result.getResponse().getContentAsString(), "$.dataBody")).isNull();
+        }
+        assertThat(failed.getResponse().getContentAsString()).isEqualTo(reissued.getResponse().getContentAsString());
+        assertThat(store.values).hasSize(afterFailure.size() + 1).containsAllEntriesOf(afterFailure)
+            .hasEntrySatisfying(freshFingerprint, fresh -> {
+                assertThat(fresh.grant()).isEqualTo(grant);
+                assertThat(fresh.expires()).isBetween(freshIssuedBefore.plus(ttl), freshIssuedAfter.plus(ttl));
+            });
+        ResetStore.Entry freshEntry = store.values.get(freshFingerprint);
+
+        // 폐기 실패 때만 기존 TTL까지 기다린다. 그 시점에도 후속 링크는 유효하다.
+        if (discardFailed) {
+            Instant firstExpiry = afterFailure.get(failedFingerprint).expires();
+            clock.advance(Duration.between(clock.instant(), firstExpiry.plusSeconds(1)));
+        }
+        code(reset(failedToken), HttpStatus.BAD_REQUEST, "AUTH_061");
+        assertThat(store.values).containsExactlyEntriesOf(Map.of(freshFingerprint, freshEntry));
+        assertThat(auditRows(target, AdminAuditAction.ADMIN_PASSWORD_RESET_USE)).isEmpty();
+        assertThat(members.findById(target.id()).orElseThrow().version()).isEqualTo(target.version());
+
+        assertThat(reset(freshToken)).hasStatusOk();
+        code(reset(freshToken), HttpStatus.BAD_REQUEST, "AUTH_061");
         assertThat(store.values).isEmpty();
-        assertThat(send(owner, Long.MAX_VALUE)).hasStatusOk();
+        assertThat(mailbox.attempts).isEqualTo(2);
+        Member changed = members.findById(target.id()).orElseThrow();
+        assertThat(passwords.matches(NEXT, changed.passwordHash())).isTrue();
+        assertThat(changed.version()).isEqualTo(target.version() + 1);
+        List<AdminAuditLog> sendAudit = auditRows(target, AdminAuditAction.ADMIN_PASSWORD_RESET_LINK_SEND);
+        assertThat(sendAudit).containsAll(failedAudit)
+            .extracting(AdminAuditLog::actorMemberId, AdminAuditLog::result)
+            .containsExactly(tuple(owner.id(), "SUCCESS"), tuple(owner.id(), "FAILURE"));
+        assertThat(auditRows(target, AdminAuditAction.ADMIN_PASSWORD_RESET_USE))
+            .extracting(AdminAuditLog::actorMemberId, AdminAuditLog::result).containsExactly(tuple(null, "SUCCESS"));
+    }
+
+    private List<AdminAuditLog> auditRows(Member target, AdminAuditAction action) {
+        return auditLogs.findPage(action.name(), null, "member:" + target.id(), null, 0, 10).getContent();
     }
 
     private void assertInvalidPasswordPreservesLink(String password, String expectedCode) throws Exception {
@@ -329,8 +417,12 @@ class AdminPasswordResetFlowIntegrationTest {
     }
 
     private MvcTestResult send(Member actor, long target) {
+        return send(bearer(actor.id(), MemberRole.ADMIN), target);
+    }
+
+    private MvcTestResult send(String authorization, long target) {
         return mvc.post().uri("/api/v1/admin/admins/" + target + "/password-reset-link")
-            .header(HttpHeaders.AUTHORIZATION, bearer(actor.id(), MemberRole.ADMIN)).exchange();
+            .header(HttpHeaders.AUTHORIZATION, authorization).exchange();
     }
 
     private MvcTestResult reset(String token) {
@@ -359,14 +451,17 @@ class AdminPasswordResetFlowIntegrationTest {
 
     static class Mailbox implements AdminPasswordResetMailPort {
         String link;
+        String attemptedLink;
         boolean fail;
         int attempts;
         @Override public void send(String recipient, String link) {
             attempts++;
+            attemptedLink = link;
             if (fail) { throw new MemberException(MemberErrorCode.ADMIN_PASSWORD_RESET_UNAVAILABLE); }
             this.link = link;
         }
-        String token() { return link.substring(link.indexOf("#token=") + 7); }
+        String token() { return tokenFrom(link); }
+        static String tokenFrom(String link) { return link.substring(link.indexOf("#token=") + 7); }
     }
 
     static class ResetStore implements AdminPasswordResetTokenPort {
