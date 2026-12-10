@@ -2,7 +2,7 @@
 //   corepack pnpm install --frozen-lockfile
 //   NODE_PATH=/path/to/external/node_modules CHROMIUM_EXECUTABLE=/path/to/chromium \
 //     node --test browser-tests/catalog-currency-display.test.mjs
-// Requires external Playwright 1.48+ and Chromium. The runner builds storefront from HEAD
+// Requires external Playwright 1.48+ and Chromium. The runner builds the apps from HEAD
 // in a temporary directory using the local pnpm store.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  ADMIN_TOKEN,
   CATEGORY,
   PRODUCTS,
   startCatalogCurrencyGateway,
@@ -63,8 +64,7 @@ const EXPECTED_PRICES = {
   },
 };
 
-async function buildStorefront(scratch, gatewayOrigin) {
-  assert.match(gatewayOrigin, /^http:\/\/127\.0\.0\.1:\d+$/);
+function installWorkspace(scratch) {
   // An archived checkout excludes workstation env files and prior build artifacts.
   const archive = execFileSync('git', ['archive', 'HEAD', 'frontend'], {
     cwd: join(import.meta.dirname, '../..'),
@@ -80,7 +80,12 @@ async function buildStorefront(scratch, gatewayOrigin) {
     timeout: 90_000,
   });
 
-  const cwd = join(frontend, 'apps', 'storefront');
+  return frontend;
+}
+
+async function buildApp(frontend, gatewayOrigin, app) {
+  assert.match(gatewayOrigin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const cwd = join(frontend, 'apps', app);
   const next = join(cwd, 'node_modules/next/dist/bin/next');
   const env = {
     PATH: process.env.PATH,
@@ -100,12 +105,12 @@ async function buildStorefront(scratch, gatewayOrigin) {
   });
   const [code, signal] = await once(build, 'exit');
   assert.equal(code, 0, 'Next build exited: ' + (signal ?? code));
-  const standalone = join(cwd, '.next', 'standalone', 'apps', 'storefront');
+  const standalone = join(cwd, '.next', 'standalone', 'apps', app);
   await cp(join(cwd, '.next', 'static'), join(standalone, '.next', 'static'), { recursive: true });
-  return { standalone, env };
+  return { standalone, env, app };
 }
 
-async function withStorefront(t, { standalone, env }, exercise) {
+async function withApp(t, { standalone, env, app }, exercise) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const { port } = probe.address();
@@ -135,7 +140,7 @@ async function withStorefront(t, { standalone, env }, exercise) {
   try {
     assert.ok(
       await Promise.race([ready, delay(30_000, false, { signal: timer.signal })]),
-      'Loopback storefront did not become ready',
+      `Loopback ${app} did not become ready`,
     );
     await exercise(origin);
   } catch (error) {
@@ -248,7 +253,7 @@ test(
     t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
     const gateway = await startCatalogCurrencyGateway();
     t.after(() => gateway.close());
-    const storefront = await buildStorefront(scratch, gateway.origin);
+    const storefront = await buildApp(installWorkspace(scratch), gateway.origin, 'storefront');
     const browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_EXECUTABLE,
       proxy: { server: gateway.origin, bypass: '<-loopback>' },
@@ -256,7 +261,7 @@ test(
     });
     t.after(() => browser.close());
 
-    await withStorefront(t, storefront, async (origin) => {
+    await withApp(t, storefront, async (origin) => {
       const context = await browser.newContext({
         viewport: { width: 1280, height: 900 },
         serviceWorkers: 'block',
@@ -304,5 +309,169 @@ test(
         );
       }
     }
+  },
+);
+
+async function withPricingPage(browser, gateway, origin, admin, exercise) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    serviceWorkers: 'block',
+    proxy: { server: gateway.origin, bypass: '<-loopback>,' + new URL(origin).host },
+  });
+  try {
+    await context.route('**/*', (route) =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+    );
+    await context.routeWebSocket('**/*', (route) => route.close());
+    if (admin) {
+      await context.addCookies([
+        { name: 'cf_admin_at', value: ADMIN_TOKEN, url: origin, httpOnly: true },
+      ]);
+    }
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    await exercise(page);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkRegistrationCurrency(page, origin) {
+  assert.equal((await page.goto(origin + '/products/new')).status(), 200);
+  const sale = page.getByLabel(/^판매가 \(/);
+  const list = page.getByLabel(/^정가 \(/);
+  const surcharge = page.getByLabel('기본 추가금', { exact: true });
+  const weight = page.getByLabel('기본 무게(g)', { exact: true });
+  const currency = page.getByLabel('통화', { exact: true });
+  await page.getByLabel(/^상품명/).fill('합성 가격 전환 상품');
+  await page.getByLabel('대표 카테고리', { exact: true }).selectOption(CATEGORY.categoryId);
+  await sale.fill('89');
+  await list.fill('110');
+  await surcharge.fill('5');
+  await weight.fill('400');
+  await currency.selectOption('USD');
+  assert.equal(await page.getByLabel('판매가 (달러, 센트까지)', { exact: true }).inputValue(), '');
+  assert.equal(await list.inputValue(), '');
+  assert.equal(await surcharge.inputValue(), '');
+  assert.equal(await weight.inputValue(), '400');
+  await sale.fill('89.');
+  await page.getByRole('button', { name: '상품 등록', exact: true }).click();
+  await page.getByText(/^달러 금액은 0 이상, 소수 둘째 자리까지/).waitFor();
+  assert.equal(await sale.inputValue(), '89.');
+
+  await sale.fill('89.50');
+  await list.fill('120.25');
+  await surcharge.fill('0.00');
+  await currency.selectOption('KRW');
+  assert.equal(await page.getByLabel('판매가 (원)', { exact: true }).inputValue(), '');
+  assert.equal(await list.inputValue(), '');
+  assert.equal(await surcharge.inputValue(), '0');
+  assert.equal(await weight.inputValue(), '400');
+  assert.equal(await page.getByLabel(/^상품명/).inputValue(), '합성 가격 전환 상품');
+}
+
+async function saveUsdPrice(page, origin, gateway) {
+  const detail = '/products/' + PRODUCTS.usdDiscount.productId;
+  const pricing = detail + '/edit/pricing';
+  const pricingApi = '/api/v1/admin' + detail + '/pricing';
+  assert.equal((await page.goto(origin + pricing)).status(), 200);
+  const sale = page.getByLabel('판매가 (달러, 센트까지)', { exact: true });
+  const list = page.getByLabel('정가 (선택, 달러, 센트까지)', { exact: true });
+  const save = page.getByRole('button', { name: '저장', exact: true });
+  assert.equal(await sale.inputValue(), '89.50');
+  assert.equal(await list.inputValue(), '117.50');
+
+  await sale.fill('89.5');
+  await list.fill('117.5');
+  assert.ok(await save.isDisabled(), 'Equivalent USD input should not enable saving');
+
+  await sale.fill('90.055');
+  await save.click();
+  await page.getByText(/^달러 금액은 0 이상, 소수 둘째 자리까지/).waitFor();
+  assert.equal(await sale.inputValue(), '90.055');
+  assert.deepEqual(gateway.writes, []);
+
+  await sale.fill('90.05');
+  await list.fill('');
+  const saved = page.waitForResponse(
+    (response) => response.url() === origin + pricingApi && response.request().method() === 'PUT',
+  );
+  await save.click();
+  assert.equal((await saved).status(), 200);
+  await page.waitForURL(origin + detail);
+  assert.equal((await page.reload()).status(), 200);
+  await page.getByText('$90.05', { exact: true }).waitFor();
+  const skuTable = page.getByRole('table', { name: 'SKU 목록' });
+  await skuTable.getByText('$0.00', { exact: true }).waitFor();
+
+  assert.equal((await page.goto(origin + pricing)).status(), 200);
+  assert.equal(await sale.inputValue(), '90.05');
+  assert.equal(await list.inputValue(), '');
+  assert.ok(await save.isDisabled(), 'Reopened form matches saved prices');
+  assert.deepEqual(gateway.writes, [
+    {
+      method: 'PUT',
+      pathname: pricingApi,
+      body: { version: 3, salePrice: { amount: 9005, currency: 'USD' }, listPrice: null },
+    },
+  ]);
+  assert.deepEqual(gateway.adminReads.at(-1), {
+    version: 4,
+    salePrice: { amount: 9005, currency: 'USD' },
+    listPrice: null,
+  });
+}
+
+test(
+  'admin USD price reaches fresh admin reads and the English storefront',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-admin-usd-price-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const gateway = await startCatalogCurrencyGateway({ adminPricing: true });
+    t.after(() => gateway.close());
+    const frontend = installWorkspace(scratch);
+    const admin = await buildApp(frontend, gateway.origin, 'admin');
+    const storefront = await buildApp(frontend, gateway.origin, 'storefront');
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+
+    await withApp(t, admin, (origin) =>
+      withPricingPage(browser, gateway, origin, true, async (page) => {
+        await checkRegistrationCurrency(page, origin);
+        assert.deepEqual(gateway.writes, []);
+        await saveUsdPrice(page, origin, gateway);
+      }),
+    );
+    await withApp(t, storefront, (origin) =>
+      withPricingPage(browser, gateway, origin, false, async (page) => {
+        const { usdDiscount, krwDiscount } = PRODUCTS;
+        const shop = '/en/shop';
+        assert.equal((await page.goto(origin + shop)).status(), 200);
+        const main = page.getByRole('main');
+        const card = (product) => main.locator(`a[href="${productPath('en', product.productId)}"]`);
+        await card(usdDiscount).getByText('$90.05', { exact: true }).waitFor();
+        assert.equal(await card(usdDiscount).locator('del').count(), 0);
+        await card(krwDiscount).getByText('₩129,000', { exact: true }).waitFor();
+
+        const path = productPath('en', usdDiscount.productId);
+        await followLink(page, card(usdDiscount), origin + path);
+        await main.getByRole('heading', { level: 1, name: usdDiscount.name.en }).waitFor();
+        await main.getByText('$90.05', { exact: true }).first().waitFor();
+        assert.equal(await main.getByText('$117.50', { exact: true }).count(), 0);
+        assert.ok(
+          gateway.reads.some(
+            ({ pathname, locale, anonymous }) =>
+              pathname === '/api/v1/products/' + usdDiscount.productId &&
+              locale === 'en' &&
+              anonymous,
+          ),
+        );
+      }),
+    );
   },
 );

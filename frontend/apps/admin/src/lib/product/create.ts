@@ -171,6 +171,29 @@ export function emptyProductForm(): ProductCreateForm {
   };
 }
 
+/** 등록 통화를 바꾸면 다른 통화의 금액을 가져오지 않는다. 추가금 0과 SKU의 비가격 입력은 유지한다. */
+export function changeProductCurrency(
+  form: ProductCreateForm,
+  currency: Currency,
+): ProductCreateForm {
+  if (currency === form.currency) return form;
+  return {
+    ...form,
+    currency,
+    salePrice: '',
+    listPrice: '',
+    skus: Object.fromEntries(
+      Object.entries(form.skus).map(([key, sku]) => [
+        key,
+        {
+          ...sku,
+          additionalPrice: parseMoneyInput(sku.additionalPrice, form.currency) === 0 ? '0' : '',
+        },
+      ]),
+    ),
+  };
+}
+
 // ---------- 이미지 ----------
 
 export type ImageEntry = {
@@ -289,8 +312,8 @@ export const CATEGORY_IDS_TOO_MANY = `진열 카테고리는 대표 외에 ${CAT
 export const CATEGORY_INVALID = '카테고리를 다시 골라 주세요.';
 export const SALE_STATUS_REQUIRED = '판매 상태를 골라 주세요.';
 export const VISIBLE_REQUIRED = '노출 여부를 골라 주세요.';
-export const PRICE_REQUIRED = '판매가를 입력해 주세요. 0원이면 0 을 입력합니다.';
-export const AMOUNT_REQUIRED = '금액을 입력해 주세요. 0원이면 0 을 입력합니다.';
+export const PRICE_REQUIRED = '판매가를 입력해 주세요. 금액이 0이면 0을 입력합니다.';
+export const AMOUNT_REQUIRED = '금액을 입력해 주세요. 0도 입력할 수 있습니다.';
 export const AMOUNT_FORMAT = '금액 형식이 올바르지 않습니다. 0 이상의 숫자로 입력해 주세요.';
 export const AMOUNT_TOO_LARGE = '금액이 너무 큽니다. 원(센트) 기준 1억 이하로 입력해 주세요.';
 export const CURRENCY_REQUIRED = '통화를 골라 주세요.';
@@ -325,7 +348,15 @@ export type Amount = { ok: true; amount: number } | { ok: false; message: string
 export function amountOf(text: string, currency: Currency): Amount {
   const amount = parseMoneyInput(text, currency);
   if (amount === null) return { ok: null };
-  if (Number.isNaN(amount)) return { ok: false, message: AMOUNT_FORMAT };
+  if (Number.isNaN(amount)) {
+    return {
+      ok: false,
+      message:
+        currency === 'USD'
+          ? '달러 금액은 0 이상, 소수 둘째 자리까지 입력해 주세요. 예를 들어 12.50을 입력합니다.'
+          : AMOUNT_FORMAT,
+    };
+  }
   if (amount > AMOUNT_MAX) return { ok: false, message: AMOUNT_TOO_LARGE };
   return { ok: true, amount };
 }

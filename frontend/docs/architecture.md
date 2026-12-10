@@ -805,7 +805,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   상세의 `version` 을 되돌려 보내는 상품 버전 CAS 라 기본 정보 수정과 같은 규칙이다 — 409(`PRODUCT_010` · `SKU_ADMIN_002` · 잠금 `SKU_ADMIN_005`) · 결과 모름은 폼을 지키고
   "최신 내용 불러오기", 없는 상품(`PRODUCT_001` · `SKU_ADMIN_001`)은 `/products?deleted=gone`, 401 은 폼을 지키고, 403 은 `AccessNotice`, 업무 규칙 400 은 서버 문구다.
   응답은 모두 편집용 상세다. 멱등 키가 없다 — 자동으로 다시 보내지 않는다. 입력 칸의 Enter 로 저장하지 않는다. 바뀐 것이 없으면 저장을 막는다.
-- **가격** — 판매가 · 정가만, 통화는 상품 통화 그대로(바꾸는 API 없음). 정가를 비우면 `null` 로 지운다. 입력 칸은 `moneyToDecimalString` 으로 채우고 `parseMoneyInput` 으로 읽는다(계산 없음).
+- **가격** — 판매가 · 정가만, 통화는 상품 통화 그대로(바꾸는 API 없음). 정가를 비우면 `null` 로 지운다. 입력 칸은 `moneyToDecimalString` 으로 채우고 `parseMoneyInput` 으로 읽는다(계산 없음). 표기만 달라지고 최소 단위 금액이 같으면 저장을 막는다.
 - **카테고리** — 등록과 같은 `CategoryFields`. 트리에 없는 연결(그사이 삭제)은 폼에서 빼고 개수를 알린다(그대로 보내면 `PRODUCT_012`).
 - **이미지** — 대표 한 칸 + 추가 이미지(위 · 아래로 순서, 합쳐 8장). 남길 기존 이미지는 `imageId`, 새로 올린 것은 `uploadKey` 만 싣는다(`imagesRequest`).
   기존 이미지를 빼면 같은 칸이 업로드 칸이 된다. 영상은 보내지 않아도 남는다(안내). 올리는 중에는 저장을 막는다.
@@ -853,6 +853,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 - **투어 앵커** — 섹션 · 등록 버튼 줄에 `data-tour`(`product-basic` · `product-images` · `product-price` · `product-options` · `product-skus` · `product-submit`)를 단다. 온보딩 투어 `product-new-v2`(#228)이 가리키는 앵커다 — 이름을 바꾸면 `lib/tour/tours.ts` 정의도 같이 바꾼다(폼 테스트가 둘을 맞춰 본다).
 - **폼** — 기본 정보(상품명 · 요약 · 상세 설명), 카테고리(어드민 트리에서 대표 1개 + 진열 여럿, 숨김 포함), 판매 상태 · 노출(기본 숨김), 가격(통화 하나로 판매가 · 정가 · 추가금, `parseMoneyInput`),
   1회 최대 수량, 프리오더 · 발송 예정일, 옵션 그룹(이름 + 값 칩, 입력 순서 = 노출 순서), SKU 표.
+  - 등록 통화를 변경하면 판매가·정가와 0 이외의 SKU 추가금을 비운다. 기존 추가금 0과 SKU의 비가격 입력은 유지한다.
   - **SKU 표는 옵션의 조합(카테시안 곱)이다** — 옵션을 바꾸면 다시 만들고 같은 조합(값 이름 배열 키)의 입력은 남긴다. 옵션이 없으면 "기본" 한 줄(`optionValues: []`).
     조합은 SKU 상한과 같은 100개까지라 값을 더할 때 넘으면 막는다. 옵션을 바꾸면 옛 줄 번호에 붙은 서버 오류를 지운다.
   - 처음 재고는 줄마다 "수량"(비우면 재고 없이 = 품절로 생성) · "무제한"(`stockManaged: false`)이다.

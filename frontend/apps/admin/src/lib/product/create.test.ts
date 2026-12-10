@@ -7,6 +7,7 @@ import {
   AMOUNT_FORMAT,
   AMOUNT_TOO_LARGE,
   CATEGORY_REQUIRED,
+  changeProductCurrency,
   combinationCount,
   combinations,
   COMBINATIONS_TOO_MANY,
@@ -66,6 +67,42 @@ function filled(overrides: Partial<ProductCreateForm> = {}): ProductCreateForm {
     ...overrides,
   };
 }
+
+describe('등록 통화 변경', () => {
+  it('이전 통화의 금액을 비우고 0 추가금과 SKU의 비가격 입력을 지킨다', () => {
+    const withSurcharge = { ...emptySku(), additionalPrice: '3,000', weightGrams: '450' };
+    const zero = { ...emptySku(), quantity: '7' };
+    const krw = filled({
+      listPrice: '65,000',
+      optionGroups: [group('sizes', '사이즈', ['S', 'M'])],
+      skus: { [comboKey(['S'])]: zero, [comboKey(['M'])]: withSurcharge },
+    });
+
+    expect(changeProductCurrency(krw, 'KRW')).toBe(krw);
+    const usd = changeProductCurrency(krw, 'USD');
+    expect(usd).toMatchObject({ currency: 'USD', salePrice: '', listPrice: '' });
+    expect(skuRows(usd).map(({ sku }) => sku)).toEqual([
+      zero,
+      { ...withSurcharge, additionalPrice: '' },
+    ]);
+    expect(productRequest(usd)).toMatchObject({
+      ok: false,
+      errors: { salePrice: [PRICE_REQUIRED], 'skus.1.additionalPrice': expect.any(Array) },
+    });
+    expect(krw.skus[comboKey(['M'])]).toEqual(withSurcharge);
+
+    const backToKrw = changeProductCurrency(
+      {
+        ...usd,
+        salePrice: '19.95',
+        skus: { ...usd.skus, [comboKey(['S'])]: { ...zero, additionalPrice: '0.00' } },
+      },
+      'KRW',
+    );
+    expect(backToKrw).toMatchObject({ currency: 'KRW', salePrice: '', listPrice: '' });
+    expect(skuRows(backToKrw)[0]?.sku).toEqual(zero);
+  });
+});
 
 describe('combinations · skuRows', () => {
   it('옵션이 없으면 기본 SKU 한 줄(빈 조합)이다', () => {

@@ -1,4 +1,4 @@
-import { moneyToDecimalString, type Currency, type Money } from '@cf/api-client';
+import { moneyToDecimalString, parseMoneyInput, type Currency, type Money } from '@cf/api-client';
 import type { FormErrors } from '@/lib/api-errors';
 import { amountOf, LIST_PRICE_NOT_HIGHER, PRICE_REQUIRED } from './create';
 import type { AdminProductDetail } from './detail';
@@ -19,8 +19,16 @@ export function pricingFormOf(product: AdminProductDetail): PricingForm {
   };
 }
 
-export const samePricing = (a: PricingForm, b: PricingForm) =>
-  a.salePrice.trim() === b.salePrice.trim() && a.listPrice.trim() === b.listPrice.trim();
+export function samePricing(
+  form: PricingForm,
+  saved: Pick<AdminProductDetail, 'salePrice' | 'listPrice'>,
+): boolean {
+  const { amount, currency } = saved.salePrice;
+  return (
+    parseMoneyInput(form.salePrice, currency) === amount &&
+    parseMoneyInput(form.listPrice, currency) === (saved.listPrice?.amount ?? null)
+  );
+}
 
 /** 요청 검증 코드 → 문구 */
 export const PRICING_VALIDATION: Record<string, string> = { PRODUCT_084: PRICE_REQUIRED };
