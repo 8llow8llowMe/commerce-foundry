@@ -10,9 +10,12 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.commercefoundry.OperationsServiceApplication;
 import com.commercefoundry.domainlayer.job.adapter.in.event.JobRunEventListener;
 import com.commercefoundry.domainlayer.job.application.command.JobRegisterCommand;
+import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.port.in.JobRegisterUseCase;
+import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
@@ -30,13 +33,21 @@ import com.commercefoundry.global.support.JobWorkerIdentity;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.messaging.support.MessagingKafkaContainers;
 import com.commercefoundry.security.principal.AdminPermission;
+import com.commercefoundry.security.support.TestKeys;
+import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -50,12 +61,16 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -78,7 +93,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-@SpringBootTest(properties = {
+@SpringBootTest(classes = {OperationsServiceApplication.class, JobKafkaPostgresContractTest.Fixtures.class}, properties = {
     "spring.jpa.hibernate.ddl-auto=validate", "commerce.messaging.enabled=true", "commerce.messaging.namespace=r64.test",
     "commerce.messaging.outbox.relay.enabled=false", "commerce.messaging.retry.attempts=3",
     "commerce.messaging.retry.initial-backoff=10ms", "commerce.messaging.retry.max-backoff=50ms",
@@ -96,6 +111,7 @@ class JobKafkaPostgresContractTest {
     private static final String SECOND_LISTENER = "r64-second-job-runner";
     private static final String SECOND_WORKER_ID = "r64-test-secondary";
     private static final String TYPE = "R64_SYNTHETIC";
+    private static final String BEFORE_ACK = "before-ack";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final TopicPartition SOURCE_PARTITION = new TopicPartition(TOPIC, 0);
     private static final TopicPartition DLT_PARTITION = new TopicPartition(DLT, 0);
@@ -265,6 +281,211 @@ class JobKafkaPostgresContractTest {
         } finally {
             secondary.stop();
             primary.start();
+        }
+    }
+
+    @Test
+    void freshJvmReplaysUncommittedSignalsAndDoesNotRepeatACommittedEffect(@TempDir Path directory) throws Exception {
+        var primary = listeners.getListenerContainer("job-runner");
+        long baseline = register();
+        long failed = register();
+        long completed = register();
+        Job queued = job(failed);
+        String failedSignal = signalOf(failed);
+        try (var admin = openAdmin(); var dlt = openDeadLetterConsumer()) {
+            stopAndWait(primary);
+            installClaimFailure(failed);
+            seekToDeadLetterEnd(dlt);
+            long failedOffset;
+            long completedOffset;
+            long deadLetterEnd;
+            long firstPid;
+            String completedWorker;
+            try (var first = startWorker(directory, "first", completed, 2)) {
+                firstPid = first.process().pid();
+                awaitAssignment(admin, first);
+                long baselineOffset = send(baseline, signalOf(baseline));
+                awaitAcknowledged(admin, baselineOffset);
+                assertSucceededOnce(baseline);
+                assertThat(job(baseline).workerId()).contains(":" + firstPid + ":");
+
+                failedOffset = send(failed, failedSignal);
+                assertThat(failedOffset).isEqualTo(baselineOffset + 1);
+                deadLetterEnd = readDeadLetter(dlt, failed, failedSignal, failedOffset).offset() + 1;
+                assertThat(jdbc.queryForObject("select last_value from operations.r64_claim_failures", Long.class)).isEqualTo(3);
+                assertThat(job(failed)).isEqualTo(queued);
+                assertThat(effectCount(failed)).isZero();
+
+                completedOffset = send(completed, signalOf(completed));
+                assertThat(completedOffset).isEqualTo(failedOffset + 1);
+                await().atMost(TIMEOUT).until(() -> Files.isRegularFile(directory.resolve(BEFORE_ACK)));
+                assertSucceededOnce(completed);
+                completedWorker = job(completed).workerId();
+                assertThat(completedWorker).contains(":" + firstPid + ":");
+                assertSourceOffset(admin, failedOffset);
+                first.requireAlive();
+            }
+            // 첫 JVM은 ACK 없이 종료됐다. 장애를 제거하고 Kafka에 남은 두 원본만 인계한다.
+            assertSourceOffset(admin, failedOffset);
+            jdbc.execute("drop trigger r64_claim_failure on operations.job");
+            try (var second = startWorker(directory, "second", 0, 3)) {
+                assertThat(second.process().pid()).isNotEqualTo(firstPid);
+                awaitAssignment(admin, second);
+                awaitAcknowledged(admin, completedOffset);
+                assertSucceededOnce(failed);
+                assertThat(job(failed).workerId()).contains(":" + second.process().pid() + ":");
+                assertSucceededOnce(completed);
+                assertThat(job(completed).workerId()).isEqualTo(completedWorker);
+
+                assertThat(admin.listOffsets(Map.of(SOURCE_PARTITION, OffsetSpec.latest()))
+                    .partitionResult(SOURCE_PARTITION).get(5, SECONDS).offset()).isEqualTo(completedOffset + 1);
+                assertThat(dlt.endOffsets(List.of(DLT_PARTITION))).containsEntry(DLT_PARTITION, deadLetterEnd);
+            }
+        } finally {
+            try {
+                jdbc.execute("drop trigger if exists r64_claim_failure on operations.job");
+                jdbc.execute("drop function if exists operations.r64_reject_claim()");
+                jdbc.execute("drop sequence if exists operations.r64_claim_failures");
+            } finally {
+                primary.start();
+            }
+        }
+    }
+
+    private void installClaimFailure(long jobId) {
+        // 시퀀스는 실패한 선점 트랜잭션이 롤백돼도 시도 횟수를 보존한다.
+        jdbc.execute("create sequence operations.r64_claim_failures");
+        jdbc.execute("""
+            create function operations.r64_reject_claim() returns trigger language plpgsql as $$
+            begin
+                perform nextval('operations.r64_claim_failures');
+                raise exception 'synthetic claim outage' using errcode = '40001';
+            end
+            $$
+            """);
+        jdbc.execute("""
+            create trigger r64_claim_failure before update on operations.job
+            for each row when (old.id = %d and old.status = 'QUEUED' and new.status = 'RUNNING')
+            execute function operations.r64_reject_claim()
+            """.formatted(jobId));
+    }
+
+    private static ForkedWorker startWorker(Path directory, String name, long pauseBeforeAck, int snowflakeWorker) throws IOException {
+        Path classpathFile = Path.of(Objects.requireNonNull(System.getProperty("operations.test.jobWorkerClasspath"),
+            "Gradle test runtime classpath file"));
+        String classpath = Files.readString(classpathFile);
+        if (classpath.contains("\n") || classpath.contains("\r")) {
+            throw new IllegalStateException("Gradle test runtime classpath must occupy one line");
+        }
+        String escapedClasspath = classpath.replace('\\', '/').replace("\"", "\\\"");
+        Path args = directory.resolve(name + ".args");
+        Files.writeString(args, "-cp\n\"" + escapedClasspath + "\"\n" + WorkerProcess.class.getName(),
+            Charset.forName(System.getProperty("native.encoding", "UTF-8")));
+        var java = Path.of(System.getProperty("java.home"), "bin", "java");
+        Path output = directory.resolve(name + ".log");
+        var builder = new ProcessBuilder(java.toString(), "-Xmx512m", "-XX:ActiveProcessorCount=2", "@" + args)
+            .directory(directory.toFile()).redirectErrorStream(true).redirectOutput(output.toFile());
+        var environment = builder.environment();
+        environment.clear();
+        environment.put("SPRING_DATASOURCE_URL", POSTGRES.getJdbcUrl());
+        environment.put("SPRING_DATASOURCE_USERNAME", POSTGRES.getUsername());
+        environment.put("SPRING_DATASOURCE_PASSWORD", POSTGRES.getPassword());
+        environment.put("SPRING_KAFKA_BOOTSTRAP_SERVERS", KAFKA.getBootstrapServers());
+        environment.put("JWT_PUBLIC_KEY", TestKeys.publicKeyLine(TestKeys.CURRENT));
+        environment.put("INTERNAL_JWT_SECRET", TestServiceTokens.secretLine(TestServiceTokens.SECRET));
+        environment.put("PAUSE_BEFORE_ACK", Long.toString(pauseBeforeAck));
+        environment.put("SNOWFLAKE_WORKER_ID", Integer.toString(snowflakeWorker));
+        return new ForkedWorker(builder.start(), output);
+    }
+
+    private static void awaitAssignment(Admin admin, ForkedWorker worker) {
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+            worker.requireAlive();
+            var group = admin.describeConsumerGroups(List.of(GROUP)).describedGroups().get(GROUP).get(5, SECONDS);
+            assertThat(group.members()).singleElement()
+                .satisfies(member -> {
+                    assertThat(member.clientId()).startsWith("r64-fork-" + worker.process().pid() + "-");
+                    assertThat(member.assignment().topicPartitions()).containsExactly(SOURCE_PARTITION);
+                });
+        });
+    }
+
+    private record ForkedWorker(Process process, Path output) implements AutoCloseable {
+        void requireAlive() {
+            if (!process.isAlive()) {
+                try (var lines = Files.lines(output)) {
+                    var frames = lines.filter(line -> line.matches("\\s*at [a-zA-Z0-9_.$]+\\([^)]*:[0-9]+\\)"))
+                        .limit(15).map(String::strip).toList();
+                    throw new IllegalStateException("작업 JVM 종료 코드 " + process.exitValue() + ": " + frames);
+                } catch (IOException exception) {
+                    throw new UncheckedIOException(exception);
+                }
+            }
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            process.destroyForcibly();
+            assertThat(process.waitFor(15, SECONDS)).as("합성 작업 JVM %s 종료", process.pid()).isTrue();
+        }
+    }
+
+    public static final class WorkerProcess {
+        public static void main(String[] args) {
+            new SpringApplicationBuilder(OperationsServiceApplication.class, WorkerFixtures.class).run(
+                "--spring.profiles.active=test", "--server.port=0", "--server.address=127.0.0.1",
+                "--spring.jpa.hibernate.ddl-auto=validate", "--spring.cloud.discovery.enabled=false",
+                "--eureka.client.enabled=false", "--ai.enabled=false", "--storage.enabled=false",
+                "--commerce.messaging.enabled=true", "--commerce.messaging.namespace=r64.test",
+                "--commerce.messaging.outbox.relay.enabled=false", "--commerce.messaging.retry.attempts=3",
+                "--commerce.messaging.retry.initial-backoff=10ms", "--commerce.messaging.retry.max-backoff=50ms",
+                "--operations.jobs.worker.enabled=true", "--operations.jobs.planner.enabled=false",
+                "--operations.jobs.worker.default-lease=30s", "--operations.jobs.worker.default-max-run-duration=2m",
+                "--spring.kafka.consumer.client-id=r64-fork-" + ProcessHandle.current().pid(),
+                "--spring.kafka.consumer.properties[session.timeout.ms]=10000",
+                "--spring.kafka.consumer.properties[heartbeat.interval.ms]=2000");
+        }
+    }
+
+    @TestConfiguration
+    static class WorkerFixtures {
+        @Bean
+        EffectHandler effectHandler(JdbcTemplate jdbc) {
+            return new EffectHandler(jdbc);
+        }
+
+        @Bean
+        @Primary
+        JobWorkerUseCase pauseBeforeAcknowledgment(JobWorkerFacade worker, @Value("${PAUSE_BEFORE_ACK}") long pausedJob) {
+            return new JobWorkerUseCase() {
+                @Override
+                public JobDispatchResult dispatch(long jobId, int attempt, String type) {
+                    var result = worker.dispatch(jobId, attempt, type);
+                    if (jobId == pausedJob && result.outcome() == JobDispatchResult.Outcome.STARTED) {
+                        // 실제 워커의 실행은 계속하되 리스너에 반환하지 않아 Kafka ACK를 막는다.
+                        try {
+                            Files.createFile(Path.of(BEFORE_ACK));
+                            new CountDownLatch(1).await(120, SECONDS);
+                        } catch (IOException exception) {
+                            throw new UncheckedIOException(exception);
+                        } catch (InterruptedException exception) {
+                            Thread.currentThread().interrupt();
+                        }
+                        throw new IllegalStateException("synthetic ACK gate ended before worker termination");
+                    }
+                    return result;
+                }
+
+                @Override
+                public void resume() {
+                    worker.resume();
+                }
+
+                @Override
+                public void shutdown() {
+                    worker.shutdown();
+                }
+            };
         }
     }
 
