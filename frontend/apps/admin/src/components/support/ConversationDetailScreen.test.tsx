@@ -238,11 +238,15 @@ describe('상담 상세', () => {
 
       await render();
       expect(target.textContent).toContain('기존 대화');
+      const inboxLink = target.querySelector<HTMLAnchorElement>('a[href="/support/conversations"]');
+      if (status === 403) button('새 메시지 확인')?.focus();
+      else inboxLink?.focus();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(30_000);
       });
       expect(target.textContent).not.toContain('기존 대화');
       expect(target.textContent).not.toContain('상담 정보');
+      expect(document.activeElement).toBe(status === 403 ? target.querySelector('h1') : inboxLink);
       expect(fetchMock).toHaveBeenCalledTimes(3);
     },
   );
@@ -270,21 +274,26 @@ describe('상담 상세', () => {
       });
 
       await render();
+      const refreshButton = button('새 메시지 확인');
+      refreshButton?.focus();
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
       expect(target.querySelector(MESSAGES)?.textContent).toContain(
         '메시지 자동 갱신을 일시 중지했습니다.',
       );
       expect(target.textContent).toContain('기존 대화');
       expect(target.querySelector(MESSAGES)?.textContent).toContain('이전에 확인한 메시지입니다.');
-      expect(button(RESUME_MESSAGES)?.disabled).toBe(true);
+      expect(document.activeElement).toBe(refreshButton);
+      await act(async () => button(RESUME_MESSAGES)?.click());
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(button(RESUME_MESSAGES)?.getAttribute('aria-disabled')).toBe('true');
       await act(async () => {
         window.dispatchEvent(new Event('online'));
         document.dispatchEvent(new Event('visibilitychange'));
         await vi.advanceTimersByTimeAsync(wait - 1);
       });
-      expect(button(RESUME_MESSAGES)?.disabled).toBe(true);
+      expect(button(RESUME_MESSAGES)?.getAttribute('aria-disabled')).toBe('true');
       await act(async () => vi.advanceTimersByTimeAsync(1));
-      expect(button(RESUME_MESSAGES)?.disabled).toBe(false);
+      expect(button(RESUME_MESSAGES)?.getAttribute('aria-disabled')).toBe('false');
       await act(async () => {
         window.dispatchEvent(new Event('online'));
         document.dispatchEvent(new Event('visibilitychange'));

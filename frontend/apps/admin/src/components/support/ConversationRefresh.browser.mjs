@@ -209,38 +209,65 @@ test(
     const third = '따라잡은 세 번째 메시지';
     const fourth = '따라잡은 네 번째 메시지';
     const fifth = '따라잡은 다섯 번째 메시지';
-    const scenario = gateway.use([
-      initialPage,
-      // 순서가 뒤섞이고 경계 순번이 반복돼도 대화 이력에는 순번대로 한 번씩만 나와야 한다.
-      messagePage(
-        1,
-        [
-          [3, third],
-          [2, second],
+    const scenario = gateway.use(
+      [
+        initialPage,
+        // 순서가 뒤섞이고 경계 순번이 반복돼도 대화 이력에는 순번대로 한 번씩만 나와야 한다.
+        messagePage(
+          1,
+          [
+            [3, third, ['AGENT', '상담원']],
+            [2, second],
+          ],
+          3,
+          5,
+        ),
+        messagePage(
+          3,
+          [
+            [5, fifth],
+            [3, third, ['AGENT', '상담원']],
+            [4, fourth],
+          ],
+          5,
+        ),
+      ],
+      {
+        conversations: [
+          handoffDetail(CONVERSATION_ID, {
+            reason: ['AI_FAILURE', 'AI 응답 실패'],
+            actorType: ['SYSTEM', '자동 처리'],
+            requestedAt: '2026-01-01T00:00:01Z',
+            assigneeMemberId: OPERATOR_ID,
+          }),
         ],
-        3,
-        5,
-      ),
-      messagePage(
-        3,
-        [
-          [5, fifth],
-          [3, third],
-          [4, fourth],
-        ],
-        5,
-      ),
-    ]);
+      },
+    );
     const context = await operatorContext();
     try {
       const screen = await openConversation(context);
+      const nextPage = screen.history.getByRole('button', {
+        name: '다음 메시지 보기',
+        exact: true,
+      });
+      const refresh = screen.history.getByRole('button', { name: refreshLabel, exact: true });
+      const events = screen.page.getByRole('region', { name: '처리 이력' });
+      await events.getByText(/자동 처리 · AI 응답 실패/).waitFor();
+      await refresh.focus();
       await assertAutomaticRead(screen, scenario, [0], 1, pollMs);
       await assertHistory(screen.history, [initial, second, third]);
-      await screen.history.getByRole('button', { name: '다음 메시지 보기', exact: true }).waitFor();
+      await nextPage.waitFor();
+      assert.equal(await nextPage.evaluate((node) => node === document.activeElement), true);
 
       await assertAutomaticRead(screen, scenario, [0, 1], 3, catchUpMs);
       await assertHistory(screen.history, [initial, second, third, fourth, fifth]);
-      await screen.history.getByRole('button', { name: refreshLabel, exact: true }).waitFor();
+      await refresh.waitFor();
+      assert.equal(await refresh.evaluate((node) => node === document.activeElement), true);
+      assert.deepEqual(
+        await screen.history.getByRole('listitem').locator('p:first-child').allTextContents(),
+        ['고객', '고객', '상담원', '고객', '고객'],
+      );
+      assert.equal(await events.getByText(/자동 처리 · AI 응답 실패/).count(), 1);
       await assertTrace(screen, scenario, [0, 1, 3]);
     } finally {
       await context.close();
@@ -265,6 +292,7 @@ test(
     try {
       const screen = await openConversation(context);
       const { page, history } = screen;
+      await history.getByRole('button', { name: refreshLabel, exact: true }).focus();
       const limited = await assertAutomaticRead(screen, scenario, [0], 1, pollMs, 429);
       assert.equal(await limited.headerValue('retry-after'), '2');
       assert.equal((await limited.json()).dataHeader.resultCode, 'GATEWAY_006');
@@ -277,17 +305,21 @@ test(
       await previous.waitFor();
       const retry = history.getByRole('button', { name: resumeLabel, exact: true });
       assert.ok(await retry.isDisabled());
+      assert.equal(await retry.evaluate((node) => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await assertTrace(screen, scenario, [0, 1]);
 
       await page.clock.runFor(1_999);
       assert.ok(await retry.isDisabled());
       await page.clock.runFor(1);
-      await retry.and(page.locator('button:enabled')).waitFor();
+      await retry.and(page.locator('button:not([aria-disabled="true"]):enabled')).waitFor();
+      assert.equal(await retry.evaluate((node) => node === document.activeElement), true);
       await page.clock.runFor(3 * pollMs);
       await notice.waitFor();
       await assertTrace(screen, scenario, [0, 1]);
 
       const failed = supportResponse(page, messagesTarget(1));
-      await retry.click();
+      await page.keyboard.press('Enter');
       await assertSupportResponse(failed, 503);
       await history
         .getByRole('alert')
@@ -303,9 +335,15 @@ test(
       await assertTrace(screen, scenario, [0, 1, 1]);
 
       const manual = supportResponse(page, messagesTarget(1));
-      await retry.click();
+      await page.keyboard.press('Enter');
       await assertSupportResponse(manual, 200);
       await assertHistory(history, [initial, recovered]);
+      assert.equal(
+        await history
+          .getByRole('button', { name: refreshLabel, exact: true })
+          .evaluate((node) => node === document.activeElement),
+        true,
+      );
       assert.equal(await notice.count(), 0);
       assert.equal(await previous.count(), 0);
 
@@ -345,12 +383,15 @@ test(
 
       // 자동 조회가 응답을 기다리는 동안 보이는 새 메시지 확인 버튼으로 같은 커서를 다시 읽는다.
       const denied = supportResponse(page, messagesTarget(1));
-      await history.getByRole('button', { name: refreshLabel, exact: true }).click();
+      await history.getByRole('button', { name: refreshLabel, exact: true }).focus();
+      await page.keyboard.press('Enter');
       const rejected = await assertSupportResponse(denied, 403);
       assert.equal((await rejected.json()).dataHeader.resultCode, 'SECURITY_005');
       assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
       const deniedNotice = page.getByRole('status').getByText(forbiddenLabel, { exact: true });
       await deniedNotice.waitFor();
+      const heading = page.getByRole('heading', { name: `상담 상세 #${CONVERSATION_ID}` });
+      assert.equal(await heading.evaluate((node) => node === document.activeElement), true);
       assert.equal(await overview.count(), 0);
       assert.equal(await history.count(), 0);
       assert.equal(await page.getByText(initial, { exact: true }).count(), 0);

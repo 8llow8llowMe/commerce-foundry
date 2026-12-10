@@ -56,12 +56,15 @@ export function ConversationDetailScreen({
   const detailRead = useRef<{ request: AbortController; refresh: Refresh }>(null);
   const readsBlocked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const historyRegion = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (notice) heading.current?.focus();
   }, [notice]);
 
   const clearReadData = useCallback(() => {
+    // 권한 확인으로 이력 영역을 제거할 때만 그 안의 키보드 초점을 이어준다.
+    if (historyRegion.current?.contains(document.activeElement)) heading.current?.focus();
     readsBlocked.current = true;
     setShowMessages(false);
     setConfirmedClosed(null);
@@ -307,6 +310,7 @@ export function ConversationDetailScreen({
       {detail && <ConversationOverview detail={detail} operatorId={operatorId} />}
       {showMessages && (
         <ConversationMessages
+          ref={historyRegion}
           conversationId={conversationId}
           operatorId={operatorId}
           refresh={messagesRefresh}
