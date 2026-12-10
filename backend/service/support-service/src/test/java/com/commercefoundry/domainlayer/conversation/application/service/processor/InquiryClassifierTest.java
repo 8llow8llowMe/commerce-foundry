@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -17,6 +18,7 @@ class InquiryClassifierTest {
         "사이즈가 맞지 않으면 교환할 수 있나요?, EXCHANGE_RETURN, NORMAL",
         "How do I request a refund, EXCHANGE_RETURN, NORMAL",
         "How do I get a refund?, EXCHANGE_RETURN, NORMAL",
+        "How can\t  I request a refund?, EXCHANGE_RETURN, NORMAL",
         "반품 신청 방법 말고 환불 승인 요청, EXCHANGE_RETURN, ELEVATED",
         "교환 절차는 어떻게 되나요? 예외로 처리해 주세요, EXCHANGE_RETURN, ELEVATED",
         "반품 절차는 알고 있습니다. 이 상품을 반품하고 싶어요, EXCHANGE_RETURN, ELEVATED",
@@ -42,6 +44,8 @@ class InquiryClassifierTest {
         "파손 방지 포장인데 상품이 파손됐어요, DELIVERY, URGENT",
         "Wrong item received, DELIVERY, URGENT",
         "Wrong product received, DELIVERY, URGENT",
+        "Wrong  product received, DELIVERY, URGENT",
+        "Wrong\tproduct received, DELIVERY, URGENT",
         "상담원 연결 부탁해요, OTHER, ELEVATED",
         "I'm unhappy with the service, OTHER, ELEVATED",
         "Hello, OTHER, NORMAL"
@@ -51,5 +55,12 @@ class InquiryClassifierTest {
         assertThat(classification.type()).isEqualTo(type);
         assertThat(classification.urgency()).isEqualTo(urgency);
         assertThat(classification.requiresHuman()).isEqualTo(urgency != InquiryClassifier.Urgency.NORMAL);
+    }
+
+    @Test
+    void keepsOrderChangePhrasesOnSeparateLines() {
+        var classification = InquiryClassifier.classify("Can you update me\nMy order has not shipped.");
+        assertThat(classification.type()).isEqualTo(InquiryClassifier.Type.ORDER);
+        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
     }
 }
