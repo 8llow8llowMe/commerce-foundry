@@ -56,10 +56,10 @@ const listItem = (productId: string): ProductListItem => ({
 });
 
 describe('HeroSection', () => {
-  it('h1 제목을 줄마다 끊어(줄바꿈 없이) 그리고, 두 동작 링크 · 브레이크포인트별 빈 자리를 그린다', () => {
+  it('h1 제목은 지정 줄을 우선하고 폭을 넘으면 줄바꿈하며 두 동작 링크와 미디어를 그린다', () => {
     const html = renderToStaticMarkup(<HeroSection section={HERO} />);
     expect(html).toMatch(
-      /<h1[^>]*><span class="block whitespace-nowrap">Line One<\/span><span class="block whitespace-nowrap">Line Two<\/span><\/h1>/,
+      /<h1[^>]*\bmax-w-full\b[^>]*\bwrap-anywhere\b[^>]*><span class="block">Line One<\/span><span class="block">Line Two<\/span><\/h1>/,
     );
     expect(html).toMatch(/<a [^>]*href="\/collection"[^>]*>EXPLORE<\/a>/);
     expect(html).toContain('href="/shop"');

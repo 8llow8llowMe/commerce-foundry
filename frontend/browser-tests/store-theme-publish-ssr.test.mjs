@@ -2032,3 +2032,98 @@ test(
     );
   },
 );
+
+test(
+  'localized storefront entry keeps approved system-font hero title in the text column',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-narrow-entry-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend, ['storefront']);
+    let tokens = {
+      ...EARLIER_THEME,
+      '--cf-font-display': 'system-ui, sans-serif',
+      '--cf-font-serif': 'serif',
+    };
+    const gateway = await startThemeGateway({
+      readOnlyTheme: { draft: () => STORE_DRAFT, publicTheme: () => ({ revision: 1, tokens }) },
+    });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (storefront) => {
+        for (const display of ['system-ui, sans-serif', 'Georgia, serif']) {
+          tokens = { ...tokens, '--cf-font-display': display };
+          for (const locale of ['ko', 'en']) {
+            for (const [width, height] of [
+              [320, 740],
+              [375, 812],
+              [390, 844],
+              [1024, 900],
+              [1440, 900],
+            ]) {
+              await openPage(
+                storefront,
+                { javaScriptEnabled: false, viewport: { width, height } },
+                async (page) => {
+                  const url = storefront + (locale === 'ko' ? '/' : '/en');
+                  const response = await page.goto(url);
+                  await assertStorefrontDocumentTheme(page, response, url, tokens);
+                  const title = page.locator(HERO_TITLE);
+                  const result = await title.evaluate((heading) => {
+                    const section = heading.closest('section');
+                    const hero = section.getBoundingClientRect();
+                    const media = section.firstElementChild.getBoundingClientRect();
+                    const right = media.left > hero.left ? media.left : hero.right;
+                    const lines = Array.from(heading.children).flatMap((span) => {
+                      const range = document.createRange();
+                      range.selectNodeContents(span);
+                      return Array.from(range.getClientRects(), ({ left, right, top, bottom }) => ({
+                        left,
+                        right,
+                        top,
+                        bottom,
+                      }));
+                    });
+
+                    return {
+                      visible: heading.checkVisibility({
+                        opacityProperty: true,
+                        visibilityProperty: true,
+                      }),
+                      font: getComputedStyle(heading).fontFamily,
+                      lines,
+                      fits: lines.every(
+                        (line) =>
+                          line.left >= hero.left &&
+                          line.right <= right &&
+                          line.top >= hero.top &&
+                          line.bottom <= Math.min(innerHeight, hero.bottom),
+                      ),
+                      textColumnRight: right,
+                    };
+                  });
+                  assert.equal(result.font, display);
+                  assert.equal(result.visible, true);
+                  assert.ok(result.lines.length >= 2);
+                  assert.equal(
+                    result.fits,
+                    true,
+                    JSON.stringify({ locale, width, height, display, ...result }),
+                  );
+                },
+              );
+            }
+          }
+        }
+      },
+      ['storefront'],
+      startStandalone,
+    );
+  },
+);
