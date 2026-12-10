@@ -18,10 +18,16 @@ import {
   CART,
   DELIVERIES,
   INVALID_POSTAL_CODE,
+  LOGIN,
+  OTHER_EMAIL,
+  OTHER_SESSION,
+  OWNER_EMAIL,
   ORDERS,
+  PASSWORD,
   PAYMENTS,
   PRODUCT,
   QUOTES,
+  RESUMED_SESSION,
   SESSION,
   SKU,
   STORED_USD_ORDER_API,
@@ -547,5 +553,196 @@ test(
     assert.equal(gateway.orderAttempts.length, 1);
     assert.equal(gateway.paymentPreparations.length, 3);
     assert.equal(gateway.quotes.length, 6);
+  },
+);
+
+const checkoutPath = '/en/checkout';
+const loginPath = '/en/login';
+const expiredMessage = 'Your session has expired. Please sign in again.';
+
+function waitForApi(page, origin, path, method) {
+  return page.waitForResponse(
+    (response) => response.url() === origin + path && response.request().method() === method,
+  );
+}
+
+async function openResumeLogin(page, origin, returnPath) {
+  const login = page.getByRole('main').getByRole('link', { name: 'Sign in', exact: true });
+  const expected = loginPath + '?next=' + encodeURIComponent(returnPath);
+  assert.equal(await login.getAttribute('href'), expected);
+  await Promise.all([page.waitForURL(origin + expected), login.click()]);
+}
+
+async function submitResumeLogin(page, origin, email) {
+  const main = page.getByRole('main');
+  await main.getByLabel('Email', { exact: true }).fill(email);
+  await main.getByLabel('Password', { exact: true }).fill(PASSWORD);
+  const [response] = await Promise.all([
+    waitForApi(page, origin, LOGIN, 'POST'),
+    button(main, 'Sign in').click(),
+  ]);
+  assert.equal(response.status(), 200);
+  assert.equal((await response.json()).dataBody, null);
+}
+
+async function checkCheckoutSessionResume(page, origin, gateway) {
+  const main = page.getByRole('main');
+  await restoreUsdQuote(page, origin, gateway, () => page.goto(origin + checkoutPath));
+  const placeOrder = button(main, 'Place order');
+  const totals = main.getByRole('complementary', { name: 'Order total' });
+  await placeOrder.and(main.locator('button:enabled')).waitFor();
+
+  gateway.expireSession(SESSION);
+  const denied = waitForApi(page, origin, CART, 'GET');
+  await page.reload();
+  const rejection = await denied;
+  assert.equal(rejection.status(), 401);
+  assert.equal((await rejection.json()).dataHeader.resultCode, 'SECURITY_002');
+  await exact(main.getByRole('alert'), expiredMessage).waitFor();
+  assert.equal(await placeOrder.count(), 0);
+  assert.equal(await exact(totals, '$37.25').count(), 0);
+  assert.equal(gateway.quotes.length, 1);
+  await openResumeLogin(page, origin, '/checkout');
+
+  const freshQuote = waitForApi(page, origin, QUOTES, 'POST');
+  const [[release]] = await Promise.all([
+    gateway.waitForCorrectedQuote(),
+    submitResumeLogin(page, origin, OWNER_EMAIL),
+  ]);
+  try {
+    await page.waitForURL(origin + checkoutPath);
+    await exact(main, 'Calculating your total…').waitFor();
+    assert.ok(await placeOrder.isDisabled());
+    assert.equal(await main.locator('aside dl').count(), 0);
+    assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  } finally {
+    release();
+  }
+  const response = await freshQuote;
+  assert.equal(response.status(), 200);
+  assert.deepEqual((await response.json()).dataBody.amounts.totalAmount, {
+    amount: 3925,
+    currency: 'USD',
+  });
+  await exact(totals, '$39.25').waitFor();
+  await placeOrder.and(main.locator('button:enabled')).waitFor();
+  assert.equal(await exact(totals, '$37.25').count(), 0);
+  assert.deepEqual(
+    gateway.quotes,
+    Array.from({ length: 2 }, () => ({
+      items: [{ skuId: SKU, quantity: 1 }],
+      destination: { countryCode: 'US', postalCode: VALID_POSTAL_CODE },
+    })),
+  );
+}
+
+async function checkOrderSessionResume(page, origin, gateway) {
+  const main = page.getByRole('main');
+  const continuePayment = await checkStoredOrder(page, origin, gateway);
+  await continuePayment.waitFor();
+
+  const historyLink = main.getByRole('link', { name: '← Orders', exact: true });
+  const [history] = await Promise.all([
+    waitForApi(page, origin, ORDERS + '?page=0&size=20', 'GET'),
+    page.waitForURL(origin + historyPath),
+    historyLink.click(),
+  ]);
+  assert.equal(history.status(), 200);
+  await exact(main, '$28.12').waitFor();
+  gateway.expireSession(RESUMED_SESSION);
+  const assertOrderHidden = async () => {
+    assert.equal(await continuePayment.count(), 0);
+    assert.equal(await exact(main, '$28.12').count(), 0);
+  };
+  const denied = waitForApi(page, origin, STORED_USD_ORDER_API, 'GET');
+  const [[releaseExpired]] = await Promise.all([gateway.waitForOrderRecheck(), page.goBack()]);
+  try {
+    await page.waitForURL(origin + orderPath);
+    await assertOrderHidden();
+  } finally {
+    releaseExpired();
+  }
+  const rejection = await denied;
+  assert.equal(rejection.status(), 401);
+  assert.equal((await rejection.json()).dataHeader.resultCode, 'SECURITY_002');
+  await exact(main.getByRole('alert'), expiredMessage).waitFor();
+  await assertOrderHidden();
+
+  // The failed refresh cleared the expired cookies. A direct payment entry must stay at login.
+  const paymentPage = await page.context().newPage();
+  try {
+    await paymentPage.goto(origin + storedPaymentPath);
+    await paymentPage.waitForURL(
+      origin + loginPath + '?next=' + encodeURIComponent(storedPaymentPath.slice('/en'.length)),
+      { timeout: 10_000 },
+    );
+    await paymentPage.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  } finally {
+    await paymentPage.close();
+  }
+
+  await openResumeLogin(page, origin, orderPath.slice('/en'.length));
+  const rechecked = waitForApi(page, origin, STORED_USD_ORDER_API, 'GET');
+  const [[releaseOther]] = await Promise.all([
+    gateway.waitForOrderRecheck(),
+    submitResumeLogin(page, origin, OTHER_EMAIL),
+  ]);
+  try {
+    await page.waitForURL(origin + orderPath);
+    await assertOrderHidden();
+  } finally {
+    releaseOther();
+  }
+  const response = await rechecked;
+  assert.equal(response.status(), 404);
+  assert.equal((await response.json()).dataHeader.resultCode, 'ORDER_001');
+  await exact(main.getByRole('alert'), 'We couldn’t find this order.').waitFor();
+  await assertOrderHidden();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+}
+
+test(
+  'English checkout and payment entry revalidate after session expiry',
+  { timeout: 90_000 },
+  async (t) => {
+    const gateway = await startCheckoutGateway({ sessionResume: true });
+    t.after(() => gateway.close());
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      args: ['--disable-background-networking'],
+    });
+    t.after(() => browser.close());
+
+    await withStorefront(t, gateway.origin, (origin) =>
+      withCheckoutPage(
+        browser,
+        origin,
+        gateway,
+        {
+          reads: [checkoutPath, loginPath, CART, ADDRESSES, ...storedOrderReads],
+          writes: [QUOTES, LOGIN],
+        },
+        async (page) => {
+          await checkCheckoutSessionResume(page, origin, gateway);
+          await checkOrderSessionResume(page, origin, gateway);
+        },
+      ),
+    );
+
+    const sessionsFor = (path) =>
+      gateway.sessionRequests
+        .filter((request) => request.path === path)
+        .map(({ session }) => session);
+    assert.deepEqual(sessionsFor(QUOTES), [SESSION, RESUMED_SESSION]);
+    assert.deepEqual(sessionsFor(STORED_USD_ORDER_API), [
+      RESUMED_SESSION,
+      RESUMED_SESSION,
+      OTHER_SESSION,
+    ]);
+    assert.deepEqual(
+      gateway.sessionRequests.filter(({ method, path }) => method === 'POST' && path !== QUOTES),
+      [],
+    );
+    assert.deepEqual(gateway.unexpected, []);
   },
 );
