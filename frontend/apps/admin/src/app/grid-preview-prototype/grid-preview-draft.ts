@@ -1,5 +1,6 @@
 import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
 import {
+  MAX_BLOCK_DEPTH,
   REFERENCE_NAMES,
   referenceIdOf,
   toDocument,
@@ -302,27 +303,30 @@ export function referenceProblem(type: ReferenceType, referenceId: string): stri
     : `유효한 ${REFERENCE_NAMES[type]} ID를 숫자로 입력해 주세요.`;
 }
 
-function hasTextRunProblem(block: Block): boolean {
-  return block.type === 'text' && block.runs.some(({ text }) => textRunProblem(text) !== null);
+function contentProblem(block: Block): string | null {
+  switch (block.type) {
+    case 'group':
+      for (const child of block.children) {
+        const error = contentProblem(child);
+        if (error) return error;
+      }
+      return null;
+    case 'text':
+      return block.runs.some(({ text }) => textRunProblem(text) !== null)
+        ? '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.'
+        : null;
+    case 'product':
+    case 'look':
+      return referenceProblem(block.type, referenceIdOf(block))
+        ? `${REFERENCE_NAMES[block.type]} ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.`
+        : null;
+  }
 }
 
 export function draftContentProblem(items: EditorBlock[]): string | null {
-  if (
-    items.some(
-      ({ block }) =>
-        hasTextRunProblem(block) ||
-        (block.type === 'group' && block.children.some(hasTextRunProblem)),
-    )
-  ) {
-    return '텍스트 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
-  }
   for (const { block } of items) {
-    if (
-      (block.type === 'product' || block.type === 'look') &&
-      referenceProblem(block.type, referenceIdOf(block))
-    ) {
-      return `${REFERENCE_NAMES[block.type]} ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.`;
-    }
+    const error = contentProblem(block);
+    if (error) return error;
   }
   return null;
 }
@@ -394,7 +398,7 @@ export function decodeDocument(text: string): DocumentV1 | null {
   let count = 0;
 
   function decodeBlocks(value: unknown, depth: number): Block[] | null {
-    if (!Array.isArray(value) || depth > 4) return null;
+    if (!Array.isArray(value) || depth > MAX_BLOCK_DEPTH) return null;
     const blocks: Block[] = [];
     for (const block of value as unknown[]) {
       count += 1;

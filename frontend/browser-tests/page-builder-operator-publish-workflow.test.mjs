@@ -23,6 +23,8 @@ import {
   PAGE_ID,
   PRODUCT_ID,
   PRODUCT_NAME,
+  REPLACEMENT_PRODUCT_ID,
+  REPLACEMENT_PRODUCT_NAME,
   SECOND_OPERATOR_ID,
   SLUG,
   TITLE,
@@ -207,13 +209,13 @@ async function createDraft(page, adminOrigin, status) {
   return response.json();
 }
 
-async function addBlock(page, label) {
-  await button(page, '블록 추가').click();
+async function addBlock(page, label, menu = '블록 추가') {
+  await button(page, menu).click();
   await button(page, label + ' 추가').click();
 }
 
-async function addReference(page, type, label, id) {
-  await addBlock(page, type + ' 참조');
+async function addReference(page, type, label, id, menu) {
+  await addBlock(page, type + ' 참조', menu);
   await button(page, type + ' 목록에서 찾기').click();
   await button(page, label + ' ID ' + id + ' · 공개').click();
   assert.equal(await page.getByLabel('추가할 ' + type + ' ID', { exact: true }).inputValue(), id);
@@ -1002,6 +1004,166 @@ test(
     } catch (error) {
       t.diagnostic(admin.logs());
       t.diagnostic(storefront.logs());
+      throw error;
+    }
+  },
+);
+
+test(
+  '중첩 그룹의 상품과 룩을 추가·편집하고 같은 v1 문서를 공개한다',
+  { timeout: 120000 },
+  async (t) => {
+    const gateway = await startOperatorCampaignGateway();
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      await editor.setViewportSize({ width: 390, height: 900 });
+      await createDraft(editor, admin.origin, 201);
+      await editor.waitForURL(admin.origin + EDITOR);
+      await text(editor, '초안 버전 1').waitFor();
+      await addBlock(editor, '그룹');
+      await addBlock(editor, '그룹', '그룹에 하위 블록 추가');
+      const middle = '그룹 하위 블록 2';
+      await addBlock(editor, '그룹', middle + '에 하위 블록 추가');
+      const deepest = middle + ' 하위 블록 2';
+      const menu = deepest + '에 하위 블록 추가';
+      await button(editor, menu).press('Enter');
+      const options = editor.getByRole('group', { name: '추가할 블록 유형', exact: true });
+      assert.deepEqual(await options.getByRole('button').allTextContents(), [
+        '상품 참조 추가',
+        '룩 참조 추가',
+        '추가 취소',
+      ]);
+      await button(options, '추가 취소').press('Enter');
+      await assertFocused(editor, button(editor, menu));
+
+      await addReference(editor, '상품', PRODUCT_NAME, PRODUCT_ID, menu);
+      const product = deepest + ' 하위 블록 2';
+      const productInput = editor.getByLabel(product + ' 상품 참조 ID', { exact: true });
+      await assertFocused(editor, productInput);
+      await spanInput(editor, product, '모바일').selectOption('8');
+      await addReference(editor, '룩', LOOK_TITLE, LOOK_ID, menu);
+      const look = deepest + ' 하위 블록 3';
+      const lookInput = editor.getByLabel(look + ' 룩 참조 ID', { exact: true });
+      await assertFocused(editor, lookInput);
+      await spanInput(editor, look, '모바일').selectOption('4');
+
+      const save = button(editor, '초안 저장');
+      await productInput.fill('0');
+      await text(editor, '상품 ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.').waitFor();
+      assert.equal(await productInput.getAttribute('aria-invalid'), 'true');
+      assert.equal(await save.isDisabled(), true);
+      assert.equal(gateway.mutations.length, 1);
+      await productInput.fill(REPLACEMENT_PRODUCT_ID);
+      assert.equal(
+        await editor.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        true,
+      );
+
+      await editor.getByLabel(deepest + ' 하위 블록 1 텍스트 1', { exact: true }).fill(GROUP_COPY);
+      const group = (children) => ({ type: 'group', desktopSpan: 12, mobileSpan: 12, children });
+      const initial = textBlock('새 소개 문구', 12, 12, []);
+      const expected = {
+        schemaVersion: 1,
+        blocks: [
+          group([
+            initial,
+            group([
+              initial,
+              group([
+                textBlock(GROUP_COPY, 12, 12, []),
+                {
+                  type: 'product',
+                  desktopSpan: 6,
+                  mobileSpan: 8,
+                  productId: REPLACEMENT_PRODUCT_ID,
+                },
+                { type: 'look', desktopSpan: 6, mobileSpan: 4, lookId: LOOK_ID },
+              ]),
+            ]),
+          ]),
+        ],
+      };
+      assert.deepEqual(await shownDocument(editor), expected);
+      const assertBody = async (body) => {
+        assert.deepEqual(
+          await body.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return [style.fontSize, style.lineHeight];
+          }),
+          ['16px', '24px'],
+        );
+      };
+      const preview = editor.getByTestId('grid-preview-grid');
+      await assertBody(text(preview, GROUP_COPY));
+      await save.click();
+      await text(editor, '초안 버전 2').waitFor();
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.equal(await productInput.inputValue(), REPLACEMENT_PRODUCT_ID);
+      assert.equal(await lookInput.inputValue(), LOOK_ID);
+      assert.deepEqual(await shownDocument(editor), expected);
+      assert.deepEqual(gateway.mutations[1].body, {
+        expectedVersion: 1,
+        title: TITLE,
+        documentJson: JSON.stringify(expected),
+      });
+
+      const customer = await openPage(t, browser, storefront.origin);
+      assert.equal((await customer.goto(storefront.origin + LOCALES[0].path)).status(), 404);
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+      for (const { lang, path } of LOCALES) {
+        for (const { width, field } of SCREENS) {
+          await customer.setViewportSize({ width, height: 900 });
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          const canvas = customer.locator('[data-page-document-grid]');
+          await assertBody(text(canvas, GROUP_COPY));
+          const productBlock = canvas.locator(
+            '[data-reference-id="' + REPLACEMENT_PRODUCT_ID + '"]',
+          );
+          const lookBlock = canvas.locator('[data-reference-id="' + LOOK_ID + '"]');
+          const media = [
+            productBlock.locator('a > div', {
+              has: customer.getByRole('img', { name: REPLACEMENT_PRODUCT_NAME }),
+            }),
+            lookBlock.locator('[data-reveal="media"]', {
+              has: customer.getByRole('img', { name: LOOK_TITLE }),
+            }),
+          ];
+          for (const frame of media) {
+            await frame.waitFor();
+            assert.equal(
+              await frame.evaluate((node) => getComputedStyle(node).borderRadius),
+              '0px',
+            );
+          }
+          assert.deepEqual(
+            await Promise.all(
+              [productBlock, lookBlock].map((block) =>
+                block.evaluate((node) => getComputedStyle(node).gridColumnStart),
+              ),
+            ),
+            expected.blocks[0].children[1].children[1].children
+              .slice(1)
+              .map((block) => 'span ' + block[field]),
+          );
+          assert.equal(
+            await customer.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+            true,
+          );
+          assert.equal(gateway.publicReads.at(-1).locale, lang);
+          assert.equal(gateway.publicReads.at(-1).documentJson, JSON.stringify(expected));
+        }
+      }
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
       throw error;
     }
   },

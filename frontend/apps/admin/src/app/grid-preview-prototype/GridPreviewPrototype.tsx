@@ -29,7 +29,7 @@ import {
   referenceProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
-  appendGroupText,
+  appendGroupBlock,
   createTopLevelBlock,
   isReferenceType,
   referenceIdOf,
@@ -177,22 +177,31 @@ export function GridDraftEditor({
     editItems(() => next);
   }
 
-  function addGroupText(key: string) {
+  function addGroupBlock(
+    key: string,
+    path: readonly number[],
+    type: Block['type'],
+    referenceId?: string,
+  ) {
     if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
-    const next = appendGroupText(items, key);
-    if (!fitsDraftAddLimits(toDocument(next))) return ADD_LIMIT;
+    if (publicationPageId && isReferenceType(type)) {
+      const error = referenceProblem(type, referenceId ?? '');
+      if (error) return error;
+    }
+    const next = appendGroupBlock(items, key, path, type, referenceId);
+    if (next === items || !fitsDraftAddLimits(toDocument(next))) return ADD_LIMIT;
     editItems(() => next);
     return null;
   }
 
-  function changeSpan(key: string, field: SpanField, span: number, childIndex?: number) {
+  function changeSpan(key: string, field: SpanField, span: number, path?: readonly number[]) {
     if (fieldsLocked) return;
-    editItems((current) => updateBlockSpan(current, key, field, span, childIndex));
+    editItems((current) => updateBlockSpan(current, key, field, span, path));
   }
 
-  function changeText(key: string, index: number, text: string, childIndex?: number) {
+  function changeText(key: string, index: number, text: string, path?: readonly number[]) {
     if (fieldsLocked) return;
-    editItems((current) => updateTextRun(current, key, index, text, childIndex));
+    editItems((current) => updateTextRun(current, key, index, text, path));
   }
 
   function changeMark(
@@ -200,10 +209,15 @@ export function GridDraftEditor({
     index: number,
     mark: TextMark,
     checked: boolean,
-    childIndex?: number,
+    path?: readonly number[],
   ) {
     if (fieldsLocked) return;
-    editItems((current) => updateTextMark(current, key, index, mark, checked, childIndex));
+    editItems((current) => updateTextMark(current, key, index, mark, checked, path));
+  }
+
+  function changeReference(key: string, referenceId: string, path?: readonly number[]) {
+    if (fieldsLocked) return;
+    editItems((current) => updateReference(current, key, referenceId, path));
   }
 
   if (publicationPageId && view.kind === 'unopened' && view.denied) {
@@ -365,13 +379,17 @@ export function GridDraftEditor({
               label={label}
               blocks={block.children}
               draftItems={items}
+              draftVersion={view.kind === 'unopened' ? 0 : view.base.version}
               disabled={fieldsLocked}
-              onAddText={() => addGroupText(key)}
-              onSpanChange={(child, field, span) => changeSpan(key, field, span, child)}
-              onTextChange={(child, index, text) => changeText(key, index, text, child)}
-              onMarkChange={(child, index, mark, checked) =>
-                changeMark(key, index, mark, checked, child)
+              allowSampleReferences={!publicationPageId}
+              fetchImpl={fetchImpl}
+              onAdd={(path, type, referenceId) => addGroupBlock(key, path, type, referenceId)}
+              onSpanChange={(path, field, span) => changeSpan(key, field, span, path)}
+              onTextChange={(path, index, text) => changeText(key, index, text, path)}
+              onMarkChange={(path, index, mark, checked) =>
+                changeMark(key, index, mark, checked, path)
               }
+              onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
             />
           ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
             <div key={key} className="min-w-0 bg-muted p-3">
@@ -380,10 +398,7 @@ export function GridDraftEditor({
                 referenceType={block.type}
                 referenceId={referenceIdOf(block)}
                 readOnly={fieldsLocked}
-                onChange={(referenceId) => {
-                  if (!isDragging)
-                    editItems((current) => updateReference(current, key, referenceId));
-                }}
+                onChange={(referenceId) => changeReference(key, referenceId)}
               />
             </div>
           ) : null,

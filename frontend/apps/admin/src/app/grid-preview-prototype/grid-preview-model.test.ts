@@ -49,7 +49,7 @@ describe('그리드 미리보기 문서', () => {
     expect(updateTextMark(sampleBlocks, 'intro', 1, 'italic', false)).toBe(sampleBlocks);
     expect(updateTextMark(sampleBlocks, 'intro', 2, 'bold', true)).toBe(sampleBlocks);
     expect(updateTextMark(sampleBlocks, 'product', 0, 'bold', true)).toBe(sampleBlocks);
-    expect(updateTextMark(sampleBlocks, 'group', 0, 'bold', true, 1)).toBe(sampleBlocks);
+    expect(updateTextMark(sampleBlocks, 'group', 0, 'bold', true, [1])).toBe(sampleBlocks);
 
     const italic = updateTextMark(sampleBlocks, 'intro', 1, 'italic', true);
     const both = updateTextMark(italic, 'intro', 1, 'bold', true);
@@ -60,7 +60,7 @@ describe('그리드 미리보기 문서', () => {
     expect(both[3]).toBe(sampleBlocks[3]);
     expect(sampleBlocks[0]?.block).toMatchObject({ runs: [{ marks: ['bold'] }, { marks: [] }] });
 
-    const child = updateTextMark(both, 'group', 0, 'italic', false, 0);
+    const child = updateTextMark(both, 'group', 0, 'italic', false, [0]);
     expect(child[0]).toBe(both[0]);
     expect(child[3]?.block).toMatchObject({
       children: [{ runs: [{ marks: [] }, { marks: [] }] }, { type: 'group' }],

@@ -1,13 +1,17 @@
 import { Button, Checkbox, cx } from '@cf/ui';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import { textRunProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
+  MAX_BLOCK_DEPTH,
+  referenceIdOf,
   SPANS,
   type Block,
   type EditorBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 
 const SPAN_CONTROLS = [
   { field: 'desktopSpan', label: 'PC 칸 수' },
@@ -64,25 +68,25 @@ export function BlockSpanFields({
   );
 }
 
-export function GroupLayoutFields({
-  label,
-  blocks,
-  draftItems,
-  disabled,
-  onAddText,
-  onSpanChange,
-  onTextChange,
-  onMarkChange,
-}: {
+type BlockPath = readonly number[];
+type GroupLayoutProps = {
   label: string;
   blocks: Block[];
+  path?: BlockPath;
   draftItems: readonly EditorBlock[];
+  draftVersion: number;
   disabled: boolean;
-  onAddText: () => string | null;
-  onSpanChange: (child: number, field: SpanField, span: number) => void;
-  onTextChange: (child: number, index: number, text: string) => void;
-  onMarkChange: (child: number, index: number, mark: TextMark, checked: boolean) => void;
-}) {
+  allowSampleReferences: boolean;
+  fetchImpl: typeof fetch;
+  onAdd: (path: BlockPath, type: Block['type'], referenceId?: string) => string | null;
+  onSpanChange: (path: BlockPath, field: SpanField, span: number) => void;
+  onTextChange: (path: BlockPath, run: number, text: string) => void;
+  onMarkChange: (path: BlockPath, run: number, mark: TextMark, checked: boolean) => void;
+  onReferenceChange: (path: BlockPath, referenceId: string) => void;
+};
+
+export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupLayoutProps) {
+  const { draftItems, disabled, allowSampleReferences, fetchImpl, onAdd } = props;
   const [rejectedAdd, setRejectedAdd] = useState<{
     items: readonly EditorBlock[];
     message: string;
@@ -91,19 +95,27 @@ export function GroupLayoutFields({
   const id = useId();
   const errorId = `${id}-error`;
   const list = useRef<HTMLOListElement>(null);
-  const focusNewText = useRef(false);
+  const focusNewChild = useRef(false);
 
   useLayoutEffect(() => {
-    if (!focusNewText.current) return;
-    focusNewText.current = false;
-    list.current?.lastElementChild?.querySelector('textarea')?.focus();
+    if (!focusNewChild.current) return;
+    focusNewChild.current = false;
+    const row = list.current?.lastElementChild;
+    (row?.querySelector<HTMLElement>('textarea, input') ?? row?.querySelector('select'))?.focus();
   }, [blocks.length]);
+
+  function add(type: Block['type'], referenceId?: string) {
+    const error = onAdd(path, type, referenceId);
+    focusNewChild.current = !error;
+    return error;
+  }
 
   return (
     <fieldset className="min-w-0 space-y-3 border border-border p-3">
       <legend className="px-1 text-sm font-semibold">{label} 레이아웃</legend>
       <ol ref={list} role="list" className="space-y-2">
         {blocks.map((block, index) => {
+          const childPath = [...path, index];
           const childLabel = `${label} 하위 블록 ${index + 1}`;
           const childId = `${id}-child-${index}`;
           return (
@@ -116,15 +128,34 @@ export function GroupLayoutFields({
                 label={childLabel}
                 descriptionId={childId}
                 disabled={disabled}
-                onSpanChange={(field, span) => onSpanChange(index, field, span)}
+                onSpanChange={(field, span) => props.onSpanChange(childPath, field, span)}
               />
               {block.type === 'text' && (
                 <TextRunFields
                   label={childLabel}
                   runs={block.runs}
                   readOnly={disabled}
-                  onTextChange={(run, text) => onTextChange(index, run, text)}
-                  onMarkChange={(run, mark, checked) => onMarkChange(index, run, mark, checked)}
+                  onTextChange={(run, text) => props.onTextChange(childPath, run, text)}
+                  onMarkChange={(run, mark, checked) =>
+                    props.onMarkChange(childPath, run, mark, checked)
+                  }
+                />
+              )}
+              {(block.type === 'product' || block.type === 'look') && (
+                <ReferenceField
+                  label={`${childLabel} ${BLOCK_TYPES[block.type]} ID`}
+                  referenceType={block.type}
+                  referenceId={referenceIdOf(block)}
+                  readOnly={disabled}
+                  onChange={(referenceId) => props.onReferenceChange(childPath, referenceId)}
+                />
+              )}
+              {block.type === 'group' && (
+                <GroupLayoutFields
+                  {...props}
+                  label={childLabel}
+                  blocks={block.children}
+                  path={childPath}
                 />
               )}
             </li>
@@ -138,13 +169,21 @@ export function GroupLayoutFields({
         className="h-11! rounded-none!"
         disabled={disabled}
         onClick={() => {
-          const error = onAddText();
-          focusNewText.current = !error;
+          const error = add('text');
           setRejectedAdd(error ? { items: draftItems, message: error } : null);
         }}
       >
         하위 텍스트 추가
       </Button>
+      <AddBlockControls
+        key={props.draftVersion}
+        editLocked={disabled}
+        isDragging={false}
+        allowSampleReferences={allowSampleReferences}
+        fetchImpl={fetchImpl}
+        group={{ label, canAddGroup: path.length + 2 < MAX_BLOCK_DEPTH }}
+        onAdd={add}
+      />
       <p id={errorId} role="status" className="text-sm text-danger">
         {problem}
       </p>

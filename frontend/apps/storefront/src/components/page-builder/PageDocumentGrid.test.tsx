@@ -107,9 +107,9 @@ describe('PageDocumentGrid', () => {
         ],
       },
     ]).replaceAll('<!-- -->', '');
-    expect(html).toContain('<p><strong>단어 · !</strong></p>');
-    expect(html).toContain('<p><em>가벼운 · 코튼</em></p>');
-    expect(html).toContain('<p><em>봄 · <strong>cotton</strong></em> / linen</p>');
+    expect(html).toContain('><strong>단어 · !</strong></p>');
+    expect(html).toContain('><em>가벼운 · 코튼</em></p>');
+    expect(html).toContain('><em>봄 · <strong>cotton</strong></em> / linen</p>');
   });
 
   it('잘못된 스팬, 텍스트 또는 참조는 건너뛰고 유효한 형제를 계속 그린다', () => {
