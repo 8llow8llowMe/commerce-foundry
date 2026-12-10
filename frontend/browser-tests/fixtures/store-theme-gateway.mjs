@@ -99,6 +99,7 @@ async function startThemeGateway({
   let draft = startWithoutDraft ? {} : initialDraft;
   let publicReadFails = false;
   let failPublicationResponse = false;
+  let reportPreviousDraft = false;
   const adminReads = [];
   const historyReads = [];
   const publicReads = [];
@@ -185,7 +186,9 @@ async function startThemeGateway({
     }
     const restoration = RESTORATION_PATH_PATTERN.exec(path);
     const savingDraft =
-      (contrastGuard || startWithoutDraft) && method === 'PUT' && path === ADMIN_THEME_PATH;
+      (contrastGuard || startWithoutDraft || reportPreviousDraft) &&
+      method === 'PUT' &&
+      path === ADMIN_THEME_PATH;
     if (
       !readOnlyTheme &&
       (savingDraft || (method === 'POST' && (path === PUBLICATION_PATH || restoration)))
@@ -215,10 +218,15 @@ async function startThemeGateway({
           }
           resolvedFonts[key] = fontPresets[key][id];
         }
+        const previousDraft = draft;
         const nextDraft = { ...colors, ...resolvedFonts };
         if (!isDeepStrictEqual(draft, nextDraft)) {
           draft = nextDraft;
           version = version === null ? 0 : version + 1;
+        }
+        if (reportPreviousDraft) {
+          reportPreviousDraft = false;
+          return send(res, 200, { ...detail(), draft: previousDraft });
         }
         return send(res, 200, detail());
       }
@@ -263,6 +271,9 @@ async function startThemeGateway({
     publications,
     restorations,
     rejectedWrites,
+    reportPreviousDraftOnNextSave() {
+      reportPreviousDraft = true;
+    },
     failNextPublicationResponse() {
       failPublicationResponse = true;
     },

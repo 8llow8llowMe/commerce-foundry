@@ -7,6 +7,7 @@ import { FORBIDDEN_TITLE } from '@/lib/api-errors';
 import { PREVIEW_WIDTHS, type PreviewDevice } from '@/lib/display/preview';
 import {
   FONT_KEYS,
+  isNextThemePublication,
   loadThemePreview,
   publishThemeDraft,
   restoreThemeDraft,
@@ -21,6 +22,7 @@ import {
   type FontKey,
   type ThemePalette,
   type ThemePreviewDetail,
+  type ThemePublicationTarget,
   type ThemeRestorationTarget,
   type ThemeTokens,
 } from '@/lib/store-theme/preview';
@@ -122,6 +124,7 @@ function ContrastNotice({ palette }: { palette: ThemePalette }) {
 type ReloadContext = {
   action: 'save' | 'publish' | 'restore';
   reason: 'conflict' | 'unknownOutcome';
+  publication?: ThemePublicationTarget;
 };
 type Confirmation =
   | { kind: 'publication'; detail: ThemePreviewDetail }
@@ -254,7 +257,8 @@ function PreviewControls({
     }
   }
 
-  async function loadLatestDraft({ action, reason }: ReloadContext, signal: AbortSignal) {
+  async function loadLatestDraft(context: ReloadContext, signal: AbortSignal) {
+    const { action, reason, publication: attemptedPublication } = context;
     const result = await loadThemePreview(signal);
     if (signal.aborted) return;
     if (
@@ -264,6 +268,9 @@ function PreviewControls({
         : themePublicationStateKnown(result.detail))
     ) {
       setDetail(result.detail);
+      if (attemptedPublication && isNextThemePublication(attemptedPublication, result.detail)) {
+        setConfirmedPublication(result.detail);
+      }
       setFeedback({ kind: 'updated', action, reason });
       return;
     }
@@ -273,7 +280,7 @@ function PreviewControls({
           ? '로그인이 만료되었습니다. 새 탭에서 어드민에 다시 로그인해 주세요.'
           : FORBIDDEN_TITLE
         : '최신 초안을 불러오지 못했습니다.';
-    setFeedback({ kind: 'reload', action, reason, message });
+    setFeedback({ ...context, kind: 'reload', message });
   }
 
   function saveSelection() {
@@ -281,7 +288,7 @@ function PreviewControls({
     void runThemeAction(async (signal) => {
       setConfirmation(null);
       setFeedback(null);
-      const result = await saveThemeDraft(candidate.request, signal);
+      const result = await saveThemeDraft(candidate, signal);
       if (signal.aborted) return;
       if (result.kind === 'saved') {
         setDetail(result.detail);
@@ -323,6 +330,7 @@ function PreviewControls({
           kind: 'reload',
           action: 'publish',
           reason: 'unknownOutcome',
+          publication,
           message: '최신 초안과 게시 번호를 다시 불러와 확인해 주세요.',
         });
       } else if (result.kind === 'error') {

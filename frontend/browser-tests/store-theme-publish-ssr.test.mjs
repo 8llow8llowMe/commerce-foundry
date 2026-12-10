@@ -2127,3 +2127,138 @@ test(
     );
   },
 );
+
+test(
+  'admin font preset recovery reconciles mismatched save and lost publication against the storefront',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-preset-recovery-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const frontend = installWorkspace(scratch);
+    await enableTestGates(frontend);
+
+    const { ['--cf-font-sans']: initialSans, ...colors } = EARLIER_THEME;
+    const initial = {
+      ...colors,
+      '--cf-font-sans': initialSans,
+      '--cf-font-display': 'Georgia, serif',
+      '--cf-font-serif': 'serif',
+    };
+    const selected = {
+      ...colors,
+      '--cf-font-sans': 'Arial, sans-serif',
+      '--cf-font-display': 'system-ui, sans-serif',
+    };
+    const preview = { ...selected, '--cf-font-serif': '' };
+    const gateway = await startThemeGateway({ publishedThemes: [initial] });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (storefront, admin) => {
+        await openPage(admin, {}, async (page, context) => {
+          const save = button(page, '초안 저장');
+          const publish = button(page, '테마 게시');
+          const reload = button(page, '최신 초안 다시 불러오기');
+          const sans = page.getByRole('combobox', { name: '본문 글꼴', exact: true });
+          const title = page.getByRole('combobox', { name: '영문 제목 글꼴', exact: true });
+          const quote = page.getByRole('combobox', { name: '한글 문구 글꼴', exact: true });
+          await openAdminPreview(page, context, admin);
+          await assertVersions(page, DRAFT_VERSION, 1);
+          await assertDraftFrame(page, initial);
+          await readStorefront(openPage, storefront, initial);
+
+          await sans.selectOption('arial');
+          await title.selectOption('system-sans');
+          await quote.selectOption('default');
+          await assertDraftFrame(page, preview);
+          assert.equal(await publish.isDisabled(), true);
+
+          const beforeSave = gateway.adminReads.length;
+          gateway.reportPreviousDraftOnNextSave();
+          const [saveResponse] = await Promise.all([
+            page.waitForResponse(
+              (response) =>
+                response.url() === admin + ADMIN_THEME_PATH &&
+                response.request().method() === 'PUT',
+            ),
+            save.click(),
+          ]);
+          assert.equal(saveResponse.status(), 200);
+          assert.deepEqual((await saveResponse.json()).dataBody.draft, initial);
+          assert.deepEqual(saveResponse.request().postDataJSON(), {
+            expectedVersion: DRAFT_VERSION,
+            colors,
+            fontPresets: { '--cf-font-sans': 'arial', '--cf-font-display': 'system-sans' },
+          });
+          await page
+            .getByRole('alert')
+            .filter({ hasText: '초안 저장 결과를 확인하지 못했습니다.' })
+            .waitFor();
+          await assertVersions(page, DRAFT_VERSION, 1);
+          await assertDraftFrame(page, preview);
+          assert.equal(await sans.inputValue(), 'arial');
+          assert.equal(await title.inputValue(), 'system-sans');
+          assert.equal(await quote.inputValue(), 'default');
+          assert.equal(await save.isDisabled(), true);
+          assert.equal(await publish.isDisabled(), true);
+          assert.equal(gateway.adminReads.length, beforeSave);
+          assert.deepEqual(gateway.publications, []);
+          await readStorefront(openPage, storefront, initial);
+
+          const reloadDraft = async () => {
+            const [response] = await Promise.all([
+              page.waitForResponse(
+                (result) =>
+                  result.url() === admin + ADMIN_THEME_PATH && result.request().method() === 'GET',
+              ),
+              reload.click(),
+            ]);
+            assert.equal(response.status(), 200);
+            assert.equal(response.headers()['cache-control'], 'no-store');
+            assert.deepEqual((await response.json()).dataBody.draft, selected);
+            await exactText(page, '현재 선택과 최신 초안이 같습니다.').waitFor();
+            await assertDraftFrame(page, preview);
+          };
+          await reloadDraft();
+          await assertVersions(page, DRAFT_VERSION + 1, 1);
+          assert.equal(gateway.adminReads.length, beforeSave + 1);
+          await readStorefront(openPage, storefront, initial);
+
+          gateway.failNextPublicationResponse();
+          await publish.click();
+          await confirmThemeWrite(
+            page,
+            admin + PUBLICATION_PATH,
+            '게시 확인',
+            DRAFT_VERSION + 1,
+            504,
+          );
+          await page
+            .getByRole('alert')
+            .filter({ hasText: '테마 게시 결과를 확인하지 못했습니다.' })
+            .waitFor();
+          await assertVersions(page, DRAFT_VERSION + 1, 1);
+          assert.equal(await publish.isDisabled(), true);
+          assert.equal(gateway.adminReads.length, beforeSave + 1);
+          await readStorefront(openPage, storefront, selected);
+
+          await reloadDraft();
+          await assertVersions(page, DRAFT_VERSION + 2, 2);
+          await exactText(page, '저장된 초안이 현재 게시본과 같습니다.').waitFor();
+          assert.equal(await publish.isDisabled(), true);
+          assert.equal(await exactText(page, '테마를 게시했습니다.').count(), 0);
+          assert.equal(gateway.adminReads.length, beforeSave + 2);
+          assert.equal(gateway.draftSaves.length, 1);
+          assert.equal(gateway.publications.length, 1);
+          assert.deepEqual(gateway.rejectedWrites, []);
+        });
+      },
+      ['storefront', 'admin'],
+      startStandalone,
+    );
+  },
+);

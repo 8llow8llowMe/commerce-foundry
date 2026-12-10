@@ -594,6 +594,56 @@ describe('테마 초안 저장', () => {
     expect(methods()).toEqual(['GET', 'PUT', 'GET']);
   });
 
+  it.each(['다른 허용 스택', '생략한 스택'])(
+    '%s이 포함된 저장 응답으로 미리보기를 덮지 않는다',
+    async (kind) => {
+      const initial = {
+        ...EMPTY,
+        version: 0,
+        draft: { ...NEUTRAL, '--cf-font-sans': 'Arial, sans-serif' },
+      };
+      fetchTheme
+        .mockResolvedValueOnce(success(initial))
+        .mockResolvedValueOnce(success({ ...initial, version: 1 }));
+      await render('ADMIN', true);
+      await selectFont(0, kind === '다른 허용 스택' ? 'system-sans' : 'default');
+      const selection = frame()?.srcdoc;
+
+      await act(async () => button('초안 저장').click());
+      expect(text()).toContain('초안 저장 결과를 확인하지 못했습니다.');
+      expect(text()).not.toContain('초안을 저장했습니다.');
+      expect(frame()?.srcdoc).toBe(selection);
+      expect(revision('초안 버전')).toBe('0');
+      expect(button('테마 게시').disabled).toBe(true);
+      expect(button('초안 저장').disabled).toBe(true);
+      expect(methods()).toEqual(['GET', 'PUT']);
+    },
+  );
+
+  it.each([
+    { version: 3, publishedRevision: 2 },
+    { version: 4, publishedRevision: 3 },
+  ])(
+    '토큰이 같아도 저장 결과의 편집 버전이나 게시 번호가 다르면 재조회한다 (%#)',
+    async (receipt) => {
+      fetchTheme
+        .mockResolvedValueOnce(
+          success({ ...EMPTY, version: 3, publishedRevision: 2, draft: NEUTRAL }),
+        )
+        .mockResolvedValueOnce(success({ ...EMPTY, ...receipt, draft: NAVY }));
+      await render('ADMIN', true);
+      await act(async () => button('네이비').click());
+      const selection = frame()?.srcdoc;
+      await act(async () => button('초안 저장').click());
+
+      expect(text()).toContain('초안 저장 결과를 확인하지 못했습니다.');
+      expect(revision('초안 버전')).toBe('3');
+      expect(revision('게시 번호')).toBe('2');
+      expect(frame()?.srcdoc).toBe(selection);
+      expect(methods()).toEqual(['GET', 'PUT']);
+    },
+  );
+
   it('응답 유실 뒤 최신 초안과 선택의 일치를 보여 주되 저장 성공으로 단정하지 않는다', async () => {
     fetchTheme
       .mockResolvedValueOnce(success(EMPTY))
@@ -650,6 +700,9 @@ describe('테마 초안 요청 검증', () => {
     ).toEqual({
       kind: 'ready',
       request: { expectedVersion: Number.MAX_SAFE_INTEGER, colors: NEUTRAL },
+      tokens: NEUTRAL,
+      savedVersion: Number.MAX_SAFE_INTEGER,
+      publishedRevision: null,
     });
   });
 });

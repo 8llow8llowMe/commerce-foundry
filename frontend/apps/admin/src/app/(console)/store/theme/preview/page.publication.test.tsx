@@ -495,6 +495,38 @@ describe('스토어 테마 게시 재확인', () => {
     expectPost(4, 0);
   });
 
+  it.each([
+    ['바로 다음 스냅숏', FIRST_PUBLISHED, true],
+    [
+      '글꼴이 다른 바로 다음 스냅숏',
+      { ...FIRST_PUBLISHED, draft: { ...NEUTRAL, '--cf-font-sans': 'Arial, sans-serif' } },
+      false,
+    ],
+    ['후속 쓰기가 있었던 스냅숏', { ...FIRST_PUBLISHED, version: 2 }, false],
+  ] as const)('게시 응답 유실 뒤 %s의 동작을 구분한다', async (_, latest, confirmed) => {
+    fetchTheme
+      .mockResolvedValueOnce(success(FIRST_DRAFT))
+      .mockResolvedValueOnce(failure(504, 'GATEWAY'))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(success(latest));
+    await render();
+    const preview = frame();
+    await publish();
+    await click('최신 초안 다시 불러오기');
+    expect(button('테마 게시').disabled).toBe(true);
+    await click('최신 초안 다시 불러오기');
+
+    expect(text().includes('저장된 초안이 현재 게시본과 같습니다.')).toBe(confirmed);
+    expect(text()).not.toContain('테마를 게시했습니다.');
+    expect(button('테마 게시').disabled).toBe(confirmed || latest.draft !== FIRST_DRAFT.draft);
+    expect(frame()).toBe(preview);
+    if (latest.draft !== FIRST_DRAFT.draft) {
+      await click('최신 초안으로 미리보기');
+      expect(button('테마 게시').disabled).toBe(false);
+    }
+    expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET']);
+  });
+
   it('409 뒤 실패하거나 일부 상태가 불명확한 GET은 이전 상태를 유지하며 두 쓰기를 막는다', async () => {
     fetchTheme
       .mockResolvedValueOnce(success(FIRST_PUBLISHED))
