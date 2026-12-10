@@ -244,8 +244,10 @@ export async function startOrderHistoryGateway({ allowReturn = false, paymentPol
       return respond(res, 401, null, 'SECURITY_001', '인증이 필요합니다.');
     }
     if (paymentStatus) {
-      const outcome = remainingPolls.shift();
+      const next = remainingPolls.shift();
+      const outcome = typeof next === 'function' ? await next() : next;
       if (outcome === 401) return respond(res, 401, null, 'SECURITY_001', '인증이 필요합니다.');
+      if (outcome === 503) return respond(res, 503, null, 'FIXTURE_STATUS_UNAVAILABLE');
       if (outcome) return respond(res, 200, paymentResponse(outcome));
       return respond(res, 500, null, 'FIXTURE_UNEXPECTED_STATUS_LOOKUP');
     }

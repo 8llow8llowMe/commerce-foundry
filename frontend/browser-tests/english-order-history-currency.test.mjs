@@ -410,6 +410,7 @@ async function checkPendingRecovery(page, origin, labels, needsSignIn) {
     await main.getByRole('button', { name: labels.checkAgain, exact: true }).click();
     const reply = await pollPayment(page, origin);
     assert.equal(reply.status(), 401);
+    await alert.filter({ hasText: labels.expired }).waitFor();
     assert.equal(await alert.innerText(), labels.expired);
     const login = main.getByRole('link', { name: labels.signIn, exact: true });
     const loginPath = labels.prefix + '/login?next=' + encodeURIComponent(orderPath);
@@ -592,6 +593,134 @@ test(
               authorization === 'Bearer ' + CUSTOMER_SESSION && !hasCookie,
           ),
         );
+      },
+      { allowReturn: true, paymentPolls },
+    );
+  },
+);
+
+test(
+  'long pending payment retains keyboard recovery until the stored result changes',
+  { timeout: 120_000 },
+  async (t) => {
+    const held = recoveryLocales.map(() => ({
+      started: Promise.withResolvers(),
+      outcome: Promise.withResolvers(),
+    }));
+    const terminalStates = ['DONE', 'FAILED'];
+    const paymentPolls = held.flatMap(({ started, outcome }, index) => [
+      ...delayedPaymentStatuses,
+      () => {
+        started.resolve();
+        return outcome.promise;
+      },
+      'UNKNOWN',
+      terminalStates[index],
+    ]);
+    const terminalMessages = {
+      DONE: 'Payment complete',
+      FAILED: '결제가 승인되지 않았습니다. 다시 결제해 주세요.',
+    };
+
+    await withOrderHistory(
+      t,
+      async (browser, origin, gateway) => {
+        const statusReads = () => gateway.reads.filter(({ path }) => path === PAYMENT_STATUS_API);
+        for (const [index, labels] of recoveryLocales.entries()) {
+          const pages = [labels.prefix + PAYMENT_RETURN, PAYMENT_STATUS_API];
+          await withSession(
+            browser,
+            origin,
+            gateway.origin,
+            CUSTOMER_SESSION,
+            async (page) => {
+              const before = statusReads().length;
+              const initialReads = before + delayedPaymentStatuses.length;
+              const terminal = terminalStates[index];
+              const firstManual = held[index];
+              await page.clock.install();
+              await page.goto(origin + labels.prefix + paymentCallbackPath());
+              const main = page.getByRole('main');
+              await text(main, labels.pending).waitFor();
+              for (const status of delayedPaymentStatuses) {
+                const response = await pollPayment(page, origin);
+                assert.equal((await response.json()).dataBody.status.code, status);
+              }
+
+              const check = main.getByRole('button', { name: labels.checkAgain, exact: true });
+              const order = main.getByRole('link', { name: labels.details, exact: true });
+              const longWarning = main.getByRole('alert').filter({ hasText: labels.exhausted });
+              const recoveryPath = labels.prefix + '/mypage/orders/' + domesticOrder.orderId;
+              await check.focus();
+              await check.press('Enter');
+              try {
+                assert.equal(
+                  await check.count(),
+                  1,
+                  'manual lookup must retain its focused control',
+                );
+                assert.equal(await check.getAttribute('aria-disabled'), 'true');
+                assert.ok(await check.evaluate((button) => button === document.activeElement));
+                assert.equal(await order.getAttribute('href'), recoveryPath);
+                await longWarning.waitFor();
+                await text(main.getByRole('status'), labels.pending).waitFor();
+                const observed = page.waitForResponse(origin + PAYMENT_STATUS_API);
+                await Promise.all([firstManual.started.promise, page.clock.fastForward(22_000)]);
+                await check.press('Enter');
+                await check.press('Space');
+                await page.clock.fastForward(60_000);
+                assert.equal(statusReads().length, initialReads + 1);
+                assert.ok(await check.evaluate((button) => button === document.activeElement));
+
+                firstManual.outcome.resolve(503);
+                assert.equal((await observed).status(), 503);
+                const pending = await pollPayment(page, origin);
+                assert.equal((await pending.json()).dataBody.status.code, 'UNKNOWN');
+                assert.equal(await order.getAttribute('href'), recoveryPath);
+                assert.equal(await check.getAttribute('aria-disabled'), 'true');
+
+                if (terminal === 'FAILED') {
+                  await page.getByRole('button', { name: '전체 메뉴 열기', exact: true }).focus();
+                }
+                const settled = await pollPayment(page, origin);
+                assert.equal((await settled.json()).dataBody.status.code, terminal);
+              } finally {
+                firstManual.outcome.resolve(503);
+              }
+
+              const outcome = text(main, terminalMessages[terminal]);
+              await outcome.waitFor();
+              assert.equal(await check.count(), 0);
+              assert.equal(await longWarning.count(), 0);
+              if (terminal === 'DONE') {
+                await outcome.and(page.locator(':focus')).waitFor();
+                assert.equal(await order.getAttribute('href'), recoveryPath);
+                assert.equal(await main.getByRole('link', { name: labels.payAgain }).count(), 0);
+              } else {
+                const payAgain = main.getByRole('link', { name: labels.payAgain, exact: true });
+                assert.equal(
+                  await payAgain.getAttribute('href'),
+                  labels.prefix + '/checkout/payment?orderId=' + domesticOrder.orderId,
+                );
+                assert.equal(await order.count(), 0);
+              }
+              await page.clock.fastForward(60_000);
+              if (terminal === 'FAILED') {
+                assert.equal(
+                  await page.locator(':focus').getAttribute('aria-label'),
+                  '전체 메뉴 열기',
+                );
+              }
+              assert.equal(statusReads().length, initialReads + 3);
+            },
+            { pages, posts: [CONFIRM_API] },
+          );
+        }
+        assert.deepEqual(
+          gateway.writes.map(({ method, path }) => [method, path]),
+          recoveryLocales.map(() => ['POST', CONFIRM_API]),
+        );
+        assert.equal(statusReads().length, paymentPolls.length);
       },
       { allowReturn: true, paymentPolls },
     );
