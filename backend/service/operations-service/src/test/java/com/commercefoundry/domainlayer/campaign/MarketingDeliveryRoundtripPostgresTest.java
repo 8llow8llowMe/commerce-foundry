@@ -32,6 +32,7 @@ import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.sun.net.httpserver.HttpServer;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -58,6 +59,7 @@ import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -137,6 +139,7 @@ class MarketingDeliveryRoundtripPostgresTest {
     @Autowired private KafkaListenerEndpointRegistry listeners;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MeterRegistry metrics;
+    @Autowired private CircuitBreakerRegistry circuits;
     @Autowired private MarketingDeliveryRepositoryPort deliveries;
     @Autowired private MarketingDeliveryHistoryUseCase history;
     @Autowired private JobRepositoryPort jobs;
@@ -155,6 +158,11 @@ class MarketingDeliveryRoundtripPostgresTest {
     @AfterAll
     static void stopAuth() {
         AUTH.stop(0);
+    }
+
+    @BeforeEach
+    void resetConsentCircuit() {
+        circuits.circuitBreaker("auth-service").reset();
     }
 
     @AfterEach
@@ -358,6 +366,68 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + dispatches);
     }
 
+    @Test
+    void consentLookupExhaustionLeavesTheReservationScheduledWhenAgreementReturns() throws Exception {
+        String member = "9007199254741003";
+        String subject = "sku:101:s:consent-exhaustion";
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        long jobCountBefore = marketingJobCount();
+        Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
+        Reservation reservation = reserveWithPausedWorker(member, subject);
+        var historyQuery = new MarketingDeliveryHistoryQuery(from, from.plus(Duration.ofMinutes(10)), MarketingDeliveryStatus.SCHEDULED, null, 100);
+        MarketingDelivery scheduled = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        Item initial = historyItemWithExecution(historyQuery, reservation, ExecutionStatus.QUEUED);
+        assertThat(initial.finishedAt()).isNull();
+        assertThat(consent.requests.get()).isEqualTo(1);
+
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            int requests = attempt + 1;
+            CompletableFuture<ConsentReply> held = consent.holdResponse();
+            worker().resume();
+            try {
+                await().atMost(TIMEOUT).untilAsserted(() -> assertThat(consent.requests.get()).isEqualTo(requests));
+                pauseWorker();
+            } finally {
+                held.complete(ConsentReply.UNAVAILABLE);
+            }
+
+            Job waiting = awaitJob(reservation, JobStatus.QUEUED, attempt, "MARKETING_CONSENT_UNAVAILABLE");
+            assertThat(waiting.finishedAt()).isNull();
+            assertAdminOutcome(waiting, "일시적인 오류로 잠시 뒤 다시 시도합니다.");
+            assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+            assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.RETRY_WAITING)).isEqualTo(initial);
+        }
+
+        consent.respondWith(ConsentReply.UNAVAILABLE);
+        worker().resume();
+        Job failed = awaitJob(reservation, JobStatus.FAILED, 3, "MARKETING_CONSENT_UNAVAILABLE");
+        assertThat(failed.finishedAt()).isNotNull();
+        assertAdminOutcome(failed, "수신 동의를 확인하지 못해 보내지 않았습니다.");
+        assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(initial);
+        List<String> signals = jobSignals(reservation.jobId());
+        assertJobSignalAttempts(reservation, signals, 0, 1, 2);
+        assertThat(consent.requests.get()).isEqualTo(4);
+
+        consent.respondWith(ConsentReply.AGREED);
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
+            var dltOffsets = Map.of(PRODUCT_DLT, OffsetSpec.latest());
+            long beforeReplay = admin.listOffsets(dltOffsets).all().get(5, SECONDS).get(PRODUCT_DLT).offset();
+            // 새 봉투의 같은 업무 키가 정상 소비되어도 소진된 작업 대신 새 작업을 만들지 않는다.
+            long replayOffset = send(PRODUCT_TOPIC, member, restockEnvelope(member, subject));
+            awaitCommitted(admin, TRIGGER_GROUP, PRODUCT_PARTITION, replayOffset);
+            assertThat(admin.listOffsets(dltOffsets).all().get(5, SECONDS).get(PRODUCT_DLT).offset()).isEqualTo(beforeReplay);
+        }
+        replayJobSignals(reservation.jobId(), signals);
+        assertThat(jobs.findById(reservation.jobId())).contains(failed);
+        assertThat(deliveries.findByKey(MarketingScenario.RESTOCK, Long.parseLong(member), subject)).contains(scheduled);
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(initial);
+        assertThat(jobSignals(reservation.jobId())).containsExactlyElementsOf(signals);
+        assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
+        assertThat(consent.requests.get()).isEqualTo(4);
+        verify(sender, times(0)).send(argThat(delivery -> belongsTo(delivery, reservation)));
+    }
+
     @ParameterizedTest
     @CsvSource({
         "TEST_ACCEPTED, TEST_ACCEPTED, SUCCEEDED,",
@@ -392,13 +462,13 @@ class MarketingDeliveryRoundtripPostgresTest {
     }
 
     @Test
-    void resultWriteFailureRetriesSameJobWithoutDispatchingAgain() throws Exception {
+    void consentWithdrawalDuringResultWriteRetryPreservesTheUnknownOutcome() throws Exception {
         String member = "9007199254740999";
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
         Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
         Reservation reservation = reserveWithPausedWorker(member, "sku:101:s:outcome-save-failure");
         var historyQuery = new MarketingDeliveryHistoryQuery(from, from.plus(Duration.ofMinutes(10)), null, null, 100);
-        assertThat(historyItem(historyQuery, reservation).status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.QUEUED).status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
         var attempted = new CompletableFuture<MarketingDelivery>();
         var reply = new CompletableFuture<MarketingChannelResult>();
         doAnswer(invocation -> {
@@ -419,7 +489,7 @@ class MarketingDeliveryRoundtripPostgresTest {
             receipt = attempted.get(TIMEOUT.toSeconds(), SECONDS);
             assertThat(receipt.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
             assertThat(receipt.finishedAt()).isNotNull();
-            observed = historyItem(historyQuery, reservation);
+            observed = historyItemWithExecution(historyQuery, reservation, ExecutionStatus.RUNNING);
             assertThat(observed.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
             assertThat(observed.finishedAt()).isEqualTo(receipt.finishedAt());
             pauseWorker();
@@ -429,7 +499,7 @@ class MarketingDeliveryRoundtripPostgresTest {
             assertThat(queued.finishedAt()).isNull();
             assertAdminOutcome(queued, "일시적인 오류로 잠시 뒤 다시 시도합니다.");
             assertThat(deliveries.findById(reservation.deliveryId())).contains(receipt);
-            assertThat(historyItem(historyQuery, reservation)).isEqualTo(observed);
+            assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.RETRY_WAITING)).isEqualTo(observed);
             signals = jobSignals(reservation.jobId());
             assertJobSignalAttempts(reservation, signals, 0, 1);
         } finally {
@@ -437,15 +507,14 @@ class MarketingDeliveryRoundtripPostgresTest {
             jdbc.execute("alter table operations.marketing_delivery drop constraint ck_test_marketing_outcome_write");
         }
 
+        // 채널 호출 전에 커밋한 미확정 기록은 이후 철회로 바뀌지 않는다.
+        consent.respondWith(ConsentReply.DENIED);
         worker().resume();
         Job finishedJob = awaitJob(reservation, JobStatus.FAILED, 2, UNKNOWN_ERROR);
         assertAdminOutcome(finishedJob, UNKNOWN_NOTICE);
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(observed);
         assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
-        assertThat(historyItem(historyQuery, reservation)).isEqualTo(observed);
-    }
-
-    private Item historyItem(MarketingDeliveryHistoryQuery query, Reservation reservation) {
-        return history.read(query).items().stream().filter(item -> item.deliveryId() == reservation.deliveryId()).findFirst().orElseThrow();
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(observed);
     }
 
     private Item historyItemWithExecution(MarketingDeliveryHistoryQuery query, Reservation reservation, ExecutionStatus expected) {
