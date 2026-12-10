@@ -646,7 +646,9 @@ test(
       void conflict.catch(() => {});
       const reconciled = supportResponse(page, otherPath);
       await accept.click();
-      assert.equal((await conflict).status(), 409);
+      const conflictResponse = await conflict;
+      assert.equal(conflictResponse.status(), 409);
+      assert.equal((await conflictResponse.json()).dataHeader.resultCode, 'SUPPORT_021');
       await assertSupportResponse(reconciled, 200);
       await overview.getByText('다른 운영자 담당', { exact: true }).waitFor();
       await main.getByText('다른 운영자가 먼저 수락했습니다.', { exact: true }).waitFor();
@@ -661,7 +663,9 @@ test(
       scenario.handoff.denied = true;
       const denied = supportResponse(page, INBOX_TARGET);
       await reopenNotice();
-      assert.equal((await denied).status(), 403);
+      const deniedResponse = await denied;
+      assert.equal(deniedResponse.status(), 403);
+      assert.equal((await deniedResponse.json()).dataHeader.resultCode, 'SECURITY_005');
       await main.getByText(forbiddenLabel, { exact: true }).waitFor();
       assert.equal(await main.getByRole('table').count(), 0);
       assert.equal(await overview.count(), 0);
