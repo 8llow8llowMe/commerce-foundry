@@ -220,9 +220,9 @@ export async function startRefreshGateway() {
     if (!operator) return respond(res, { status: 401, code: 'SECURITY_001' });
     if (scenario.handoff) {
       const { handoff, details } = scenario;
-      if (handoff.denied) return respond(res, { status: 403, code: 'SECURITY_003' });
+      if (handoff.denied) return respond(res, { status: 403, code: 'SECURITY_005' });
       if (method === 'POST' && target.endsWith('/assign')) {
-        if (validRole === 'STAFF') return respond(res, { status: 403, code: 'SECURITY_003' });
+        if (validRole === 'STAFF') return respond(res, { status: 403, code: 'SECURITY_005' });
         const path = target.slice(0, -'/assign'.length);
         const current = details.get(path);
         if (!current) return respond(res, { status: 404, code: 'SUPPORT_010' });
