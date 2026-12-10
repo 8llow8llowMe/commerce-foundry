@@ -1,6 +1,7 @@
 package com.commercefoundry;
 
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
@@ -9,13 +10,20 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.St
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.StockRepository;
+import com.commercefoundry.domainlayer.product.application.port.out.PriceBookRepositoryPort;
+import com.commercefoundry.domainlayer.product.domain.model.ProductCurrencyPrice;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.domainlayer.product.domain.model.SkuCurrencyPrice;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
+import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,6 +62,7 @@ class PublicCatalogLocalizedEnumIntegrationTest {
     @Autowired ProductRepository products;
     @Autowired SkuRepository skus;
     @Autowired StockRepository stock;
+    @Autowired PriceBookRepositoryPort prices;
     @Autowired EntityManager em;
 
     @BeforeEach
@@ -128,6 +137,76 @@ class PublicCatalogLocalizedEnumIntegrationTest {
         em.flush();
         em.clear();
         assertThat(stock.findById(SKU).orElseThrow().getAvailableQuantity()).isZero();
+    }
+
+    @Test
+    void listAndCuratedCardsKeepTheSameBaseCurrencyAndLegacyPrices() {
+        long usdProduct = 39_201L;
+        long usdSku = 39_202L;
+        products.save(ProductEntity.builder().id(usdProduct).categoryId(10L).name("합성 달러 상품")
+            .saleStatus(SaleStatus.ON_SALE).visible(true)
+            .salePriceAmount(1_237).salePriceCurrency(USD).listPriceAmount(2_000L).listPriceCurrency(USD).build());
+        skus.save(SkuEntity.builder().id(usdSku).productId(usdProduct).optionValueKey("")
+            .additionalPriceAmount(0).additionalPriceCurrency(USD).saleStatus(SaleStatus.ON_SALE).build());
+
+        // 기준통화 행이 없거나 호환 값과 어긋나는 합성 픽스처로 D9의 카드 가격 출처를 구분한다.
+        var ledgerProducts = List.of(
+            new ProductCurrencyPrice(39_301, PRODUCT, Money.of(333, USD), null),
+            new ProductCurrencyPrice(39_302, usdProduct, Money.of(88_800, KRW), null),
+            new ProductCurrencyPrice(39_303, usdProduct, Money.of(2_501, USD), Money.of(3_000, USD)));
+        var ledgerSkus = List.of(
+            new SkuCurrencyPrice(39_304, SKU, Money.zero(USD)),
+            new SkuCurrencyPrice(39_305, usdSku, Money.zero(KRW)),
+            new SkuCurrencyPrice(39_306, usdSku, Money.zero(USD)));
+        prices.insertAll(ledgerProducts, ledgerSkus);
+        em.flush();
+        em.clear();
+
+        var createdLook = admin(HttpMethod.POST, "/api/v1/admin/looks", """
+            {"title":"합성 추천 룩", "visible":true,
+             "image":{"url":"https://cdn.example.com/media/look.jpg"}, "productIds":["%d","%d"]}
+            """.formatted(usdProduct, PRODUCT), null);
+        assertThat(createdLook).hasStatus(HttpStatus.CREATED);
+        String lookId = data(createdLook).path("lookId").asString();
+        var createdPick = admin(HttpMethod.POST, ADMIN_DISPLAY + "/sections", """
+            {"sectionType":"PRODUCT_PICK", "title":"합성 추천", "visible":true,
+             "items":[{"itemType":"PRODUCT","productId":"%d"},{"itemType":"PRODUCT","productId":"%d"}]}
+            """.formatted(usdProduct, PRODUCT), null);
+        assertThat(createdPick).hasStatus(HttpStatus.CREATED);
+
+        for (String language : List.of(KOREAN, ENGLISH)) {
+            JsonNode listed = publicBody("/api/v1/products?size=100", language).path("contents");
+            JsonNode usdCard = catalogCard(listed, usdProduct);
+            JsonNode krwCard = catalogCard(listed, PRODUCT);
+            assertCardPrice(usdCard, USD, 1_237, 2_000, 38);
+            assertCardPrice(krwCard, KRW, 39_000, 60_000, 35);
+
+            JsonNode picks = publicBody(PUBLIC_DISPLAY, language).at("/sections/0/items");
+            assertThat(picks.size()).isEqualTo(2);
+            assertThat(picks.at("/0/product")).isEqualTo(usdCard);
+            assertThat(picks.at("/1/product")).isEqualTo(krwCard);
+
+            JsonNode look = publicBody(PUBLIC_PRODUCT + "/looks", language).at("/looks/0");
+            assertThat(look.path("lookId").asString()).isEqualTo(lookId);
+            assertThat(look.path("products")).isEqualTo(JSON.createArrayNode().add(usdCard).add(krwCard));
+        }
+
+        assertThat(prices.findProductPrices(List.of(PRODUCT, usdProduct))).containsExactlyInAnyOrderElementsOf(ledgerProducts);
+        assertThat(prices.findSkuPrices(List.of(SKU, usdSku))).containsExactlyInAnyOrderElementsOf(ledgerSkus);
+    }
+
+    private static JsonNode catalogCard(JsonNode cards, long productId) {
+        return StreamSupport.stream(cards.spliterator(), false)
+            .filter(card -> card.path("productId").asString().equals(Long.toString(productId)))
+            .findFirst().orElseThrow();
+    }
+
+    private static void assertCardPrice(JsonNode card, CurrencyCode currency, int salePrice, int listPrice, int discountRate) {
+        assertThat(card.path("salePrice")).isEqualTo(JSON.createObjectNode().put("amount", salePrice).put("currency", currency.name()));
+        assertThat(card.path("listPrice")).isEqualTo(JSON.createObjectNode().put("amount", listPrice).put("currency", currency.name()));
+        assertThat(card.path("discountRate").asInt()).isEqualTo(discountRate);
+        assertThat(card.path("hasOptionSurcharge").isBoolean()).isTrue();
+        assertThat(card.path("hasOptionSurcharge").asBoolean()).isFalse();
     }
 
     @Test
