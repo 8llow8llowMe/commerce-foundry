@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -21,6 +22,7 @@ import com.commercefoundry.domainlayer.product.application.service.processor.Pro
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.ProductImage;
+import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.domainlayer.sizechart.adapter.in.internal.presenter.SizeChartDraftInternalPresenter;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.ProductSizeChartRepositoryAdapter;
 import com.commercefoundry.domainlayer.sizechart.adapter.out.persistence.SizeChartDraftRepositoryAdapter;
@@ -64,6 +66,8 @@ import com.commercefoundry.global.config.SizeChartDraftProperties;
 import com.commercefoundry.global.media.MediaUrlPolicy;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.storage.client.ObjectStorageClient;
 import com.commercefoundry.storage.client.StoredObject;
 import java.math.BigDecimal;
@@ -270,6 +274,85 @@ class SizeChartDraftCompletionTest {
 
         assertThat(drafts.findById(ready.id()).orElseThrow().status()).isEqualTo(SizeChartDraftStatus.APPLIED);
         assertThat(productChart()).containsExactly(Map.entry("S", List.of("50.00", "70.00")), Map.entry("M", List.of("53.00", "72.00")));
+    }
+
+    @Test
+    void replacedDescriptionImageRequiresApprovalForTheCurrentProductBeforeDraftCreation() {
+        String originalUrl = MEDIA_BASE + "/" + MIGRATED_KEY;
+        byte[] replacementPng = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 5, 6, 7, 8};
+        String replacementHash = "6f66ff87d25c963f9ea5b4f845f89bebb80c82d2b3f63533763e6f90eede086f";
+        String replacementKey = "products/migrated/" + replacementHash + ".png";
+        String replacementUrl = MEDIA_BASE + "/" + replacementKey;
+        when(storage.publicUrlOf(MIGRATED_KEY)).thenReturn(originalUrl);
+        when(storage.head(MIGRATED_KEY)).thenReturn(Optional.of(new StoredObject(PNG.length, "image/png", ETAG)));
+        when(storage.read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG)).thenReturn(PNG);
+        when(storage.publicUrlOf(replacementKey)).thenReturn(replacementUrl);
+        when(storage.head(replacementKey)).thenReturn(Optional.of(new StoredObject(replacementPng.length, "image/png", ETAG)));
+        when(storage.read(replacementKey, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG)).thenReturn(replacementPng);
+
+        Product original = productWithDescriptionImage(PRODUCT, 1, originalUrl);
+        when(products.findAllIncludingHidden(List.of(PRODUCT))).thenReturn(Map.of(PRODUCT, original));
+        var originalSource = facade.imageSourcesAdmin(PRODUCT).getFirst();
+        var originalApproval = facade.inspectImageAdmin(PRODUCT, originalSource.sourceId());
+        assertThat(originalApproval.contentHash()).isEqualTo(HASH);
+
+        // 상품 상세가 교체되었지만 기존 이미지는 객체 저장소와 다른 상품의 본문에 남아 있다.
+        long otherProductId = PRODUCT + 1;
+        when(products.findAllIncludingHidden(List.of(otherProductId)))
+            .thenReturn(Map.of(otherProductId, productWithDescriptionImage(otherProductId, 1, originalUrl)));
+        assertThat(facade.inspectImageAdmin(otherProductId, originalSource.sourceId()).contentHash()).isEqualTo(HASH);
+        Product revised = productWithDescriptionImage(PRODUCT, 2, replacementUrl);
+        when(products.findAllIncludingHidden(List.of(PRODUCT))).thenReturn(Map.of(PRODUCT, revised));
+        clearInvocations(storage);
+
+        UUID requestKey = UUID.randomUUID();
+        assertThatThrownBy(() -> facade.createAdmin(imageCommand(requestKey, originalSource.sourceId(), originalApproval.contentHash())))
+            .isInstanceOfSatisfying(SizeChartDraftTransportException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_FOUND));
+        verify(storage, never()).head(anyString());
+        verify(storage, never()).read(anyString(), anyInt(), anyString());
+
+        var replacementSource = facade.imageSourcesAdmin(PRODUCT).getFirst();
+        assertThat(replacementSource.sourceId()).isNotEqualTo(originalSource.sourceId());
+        assertThatThrownBy(() -> facade.createAdmin(imageCommand(requestKey, replacementSource.sourceId(), originalApproval.contentHash())))
+            .isInstanceOfSatisfying(SizeChartDraftTransportException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SizeChartDraftTransportErrorCode.IMAGE_APPROVAL_MISMATCH));
+        verify(storage).head(replacementKey);
+        verify(storage).read(replacementKey, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG);
+        assertThat(draftRepository.count()).isZero();
+        verifyNoInteractions(generation);
+
+        var replacementApproval = facade.inspectImageAdmin(PRODUCT, replacementSource.sourceId());
+        assertThat(replacementApproval.contentHash()).isEqualTo(replacementHash);
+        var command = imageCommand(requestKey, replacementSource.sourceId(), replacementApproval.contentHash());
+        var created = facade.createAdmin(command);
+        long draftId = Long.parseLong(created.draftId());
+        SizeChartDraft saved = drafts.findById(draftId).orElseThrow();
+        assertThat(saved.input().productId()).isEqualTo(PRODUCT);
+        assertThat(saved.jobId()).isEqualTo(Long.parseLong(created.jobId()));
+        assertThat(inputs.generationImage(draftId, 0))
+            .isEqualTo(new SizeChartDraftImage(replacementKey, replacementHash, "image/png", replacementPng.length));
+        assertThat(internal.generationInput(draftId).images()).singleElement()
+            .satisfies(image -> assertThat(image.sha256()).isEqualTo(replacementHash));
+        verify(generation).register(any());
+
+        when(products.findAllIncludingHidden(List.of(PRODUCT)))
+            .thenReturn(Map.of(PRODUCT, productWithDescriptionImage(PRODUCT, 3, originalUrl)));
+        clearInvocations(products, productImages, storage, generation);
+        assertThat(facade.createAdmin(command)).isEqualTo(created);
+        assertThat(draftRepository.count()).isEqualTo(1);
+        assertThat(drafts.findById(draftId)).contains(saved);
+        verifyNoInteractions(products, productImages, storage, generation);
+    }
+
+    private static Product productWithDescriptionImage(long productId, long version, String url) {
+        return new Product(productId, 1, "합성 상품", null, "<img src='" + url + "'>", SaleStatus.ON_SALE, true,
+            Money.of(39000, CurrencyCode.KRW), null, null, false, null, null, false, null, version, null, null);
+    }
+
+    private static SizeChartDraftCreateCommand imageCommand(UUID requestKey, String sourceId, String contentHash) {
+        return new SizeChartDraftCreateCommand(PRODUCT, TEMPLATE, ACTOR, requestKey, "IMAGE", null,
+            List.of(new SizeChartDraftCreateCommand.Image(sourceId, contentHash)), true);
     }
 
     private void succeed(SizeChartDraft draft, String resultJson) {
