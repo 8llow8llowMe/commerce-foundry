@@ -503,3 +503,130 @@ test(
     }
   },
 );
+
+test(
+  '회원 위젯 언어 전환과 탭 복귀에서 교차한 이력 페이지를 순번대로 복원한다',
+  { timeout: 75_000 },
+  async (t) => {
+    const gateway = await startMemberSupportFixture({ storedLocale: 'EN' });
+    t.after(() => gateway.close());
+    const storefront = await startNext(t, 'storefront', gateway.origin);
+    const front = await gateway.memberOrigin(storefront.origin);
+
+    function appendThrough(lastSeq) {
+      while (gateway.history.length < lastSeq) {
+        const seq = gateway.history.length + 1;
+        gateway.storeMessage(seq % 2 ? 'CUSTOMER' : 'AGENT', 'Synthetic history ' + seq);
+      }
+    }
+
+    async function expectHistory(dialog, historyName, seq, authors) {
+      const rows = dialog
+        .getByRole('list', { name: historyName, exact: true })
+        .getByRole('listitem');
+      await exact(rows.nth(seq - 1), 'Synthetic history ' + seq).waitFor();
+      assert.deepEqual(
+        await rows.locator('p:last-child').allTextContents(),
+        gateway.history.slice(0, seq).map(({ content }) => content),
+      );
+      assert.deepEqual(
+        await rows.locator('p:first-child').allTextContents(),
+        gateway.history.slice(0, seq).map(({ authorType }) => authors[authorType]),
+      );
+    }
+
+    appendThrough(22);
+    const page = await openPage(
+      t,
+      front,
+      { url: front, name: 'cf_at', value: MEMBER_TOKEN, httpOnly: true, sameSite: 'Lax' },
+      true,
+    );
+    assert.equal((await page.goto(front + '/en/customer-care')).status(), 200);
+    const en = page.getByRole('dialog', { name: 'Customer support', exact: true });
+    await button(page, 'Open customer support').click();
+    await expectHistory(en, 'Support conversation', 22, {
+      CUSTOMER: 'You',
+      AGENT: 'Support agent',
+    });
+    await button(en, 'Close').click();
+    await button(page, 'Open menu').click();
+    await Promise.all([
+      page.waitForURL(front + '/customer-care'),
+      page
+        .getByRole('navigation', { name: 'Language', exact: true })
+        .getByRole('link', { name: '한국어', exact: true })
+        .click(),
+    ]);
+    assert.equal(await page.locator('html').getAttribute('lang'), 'ko');
+
+    const ko = page.getByRole('dialog', { name: '고객 상담', exact: true });
+    const koreanAuthors = { CUSTOMER: '나', AGENT: '상담원' };
+    const reopened = await post(page, MEMBER_API, () => button(page, '상담으로 문의하기').click());
+    assert.deepEqual(reopened.request().postDataJSON(), { locale: 'KO' });
+    const reopenedThread = (await reopened.json()).dataBody;
+    assert.equal(reopenedThread.id, CONVERSATION_ID);
+    assert.equal(reopenedThread.locale, 'EN');
+    await expectHistory(ko, '상담 대화', 22, koreanAuthors);
+    const connecting = exact(ko, '실시간 연결을 시도하고 있습니다.');
+    await connecting.waitFor({ state: 'hidden' });
+    assert.equal(gateway.subscriptions.at(-1)?.afterSeq, 22);
+
+    // 헤드리스에서는 기존 위젯 재연결 시험과 같이 탭의 초점 이벤트를 합성한다.
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await exact(ko, '이 탭으로 돌아올 때까지 상담이 일시 중지됩니다.').waitFor();
+    assert.equal(await ko.getByRole('list').count(), 0);
+    const originalTicket = gateway.subscriptions.at(-1).ticketNumber;
+    const firstPage = gateway.holdMemberRead(22);
+    const nextTicket = gateway.holdMemberTicket();
+    try {
+      appendThrough(43);
+      const first = waitForApi(page, MEMBER_MESSAGES, 'GET', 22);
+      const crossing = waitForApi(page, MEMBER_MESSAGES, 'GET', 42);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await within(firstPage.requested, 'Tab return did not read the saved cursor');
+      await exact(ko, '상담 정보를 확인하고 있습니다.').waitFor();
+      assert.equal(await ko.getByRole('list').count(), 0);
+      assert.equal(gateway.subscriptions.at(-1).ticketNumber, originalTicket);
+
+      // 첫 페이지가 lastSeq=43을 관측한 뒤 다음 페이지에 포함될 행을 더 저장한다.
+      appendThrough(63);
+      firstPage.release();
+      const firstBody = (await (await first).json()).dataBody;
+      assert.equal(firstBody.lastSeq, 43);
+      assert.equal(firstBody.nextCursor, 42);
+      const crossingBody = (await (await crossing).json()).dataBody;
+      assert.deepEqual(crossingBody, {
+        messages: gateway.history.slice(42, 62),
+        hasNext: true,
+        nextCursor: 62,
+        lastSeq: 63,
+      });
+      await within(nextTicket.requested, 'Tab return did not reach the next ticket');
+      await exact(ko, '상담을 복원했습니다.').waitFor();
+      // 새 소켓이 보정하기 전, 이미 읽은 후속 페이지를 빠짐없이 표시해야 한다.
+      assert.equal(
+        await ko.getByRole('listitem').count(),
+        62,
+        'Returned rows lost at page boundary',
+      );
+      await expectHistory(ko, '상담 대화', 62, koreanAuthors);
+      const tail = waitForApi(page, MEMBER_MESSAGES, 'GET', 62);
+      nextTicket.release();
+      assert.equal((await tail).status(), 200);
+      await expectHistory(ko, '상담 대화', 63, koreanAuthors);
+      assert.deepEqual(gateway.subscriptions.at(-1), {
+        ticketNumber: originalTicket + 1,
+        afterSeq: 62,
+      });
+    } finally {
+      firstPage.release();
+      nextTicket.release();
+    }
+    assert.deepEqual(gateway.writes, [
+      { actor: MEMBER_ID, pathname: MEMBER_API, body: { locale: 'EN' }, key: null },
+      { actor: MEMBER_ID, pathname: MEMBER_API, body: { locale: 'KO' }, key: null },
+    ]);
+    assert.deepEqual(gateway.errors, []);
+  },
+);

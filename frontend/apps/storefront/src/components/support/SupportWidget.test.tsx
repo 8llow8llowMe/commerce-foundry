@@ -195,7 +195,7 @@ describe('고객 안내에서 상담 이어가기', () => {
 });
 
 describe('SupportWidget', () => {
-  it('회원이 열면 커서 이력을 읽어 상담원 상태와 세 작성자 말풍선을 순서대로 그린다', async () => {
+  it('후속 페이지의 저장 상한이 바뀌어도 받은 이력과 작성자를 순서대로 표시한다', async () => {
     request
       .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
       .mockResolvedValueOnce(
@@ -208,10 +208,13 @@ describe('SupportWidget', () => {
       )
       .mockResolvedValueOnce(
         envelope({
-          messages: [message(3, 'FUTURE_AUTHOR', 'Follow-up')],
-          hasNext: false,
-          nextCursor: 3,
-          lastSeq: 3,
+          messages: [
+            message(3, 'FUTURE_AUTHOR', 'Follow-up'),
+            message(4, 'AGENT', 'Newly saved reply'),
+          ],
+          hasNext: true,
+          nextCursor: 4,
+          lastSeq: 5,
         }),
       );
 
@@ -235,9 +238,11 @@ describe('SupportWidget', () => {
       'YouQuestion',
       'Support agent<b>Reply</b>',
       'Other participantFollow-up',
+      'Support agentNewly saved reply',
     ]);
     expect(rows.map((row) => row.className)).toEqual([
       expect.stringContaining('self-end'),
+      expect.stringContaining('self-start'),
       expect.stringContaining('self-start'),
       expect.stringContaining('self-start'),
     ]);
