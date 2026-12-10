@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -18,12 +19,21 @@ import com.commercefoundry.domainlayer.product.application.port.out.ProductDetai
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailImageDraftRewriteProcessor.Outcome;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailImageDraftRewriteProcessor.Reason;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailImageDraftRewriteProcessor.Rejected;
+import com.commercefoundry.domainlayer.product.domain.model.Product;
+import com.commercefoundry.domainlayer.sizechart.adapter.out.storage.SizeChartImageStorageAdapter;
+import com.commercefoundry.domainlayer.sizechart.application.info.SizeChartImageInspectionInfo;
+import com.commercefoundry.domainlayer.sizechart.application.info.SizeChartImageSourceInfo;
+import com.commercefoundry.domainlayer.sizechart.application.model.SizeChartDraftTransportErrorCode;
+import com.commercefoundry.domainlayer.sizechart.application.model.SizeChartDraftTransportException;
+import com.commercefoundry.domainlayer.sizechart.application.model.SizeChartImageSourceRejection;
+import com.commercefoundry.domainlayer.sizechart.application.service.processor.SizeChartImageSourceProcessor;
 import com.commercefoundry.global.media.MediaUrlPolicy;
 import com.commercefoundry.storage.client.ObjectStorageClient;
 import com.commercefoundry.storage.client.StorageException;
 import com.commercefoundry.storage.client.StoredObject;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -48,7 +58,8 @@ class ProductDetailImageDraftRewriteProcessorTest {
     private static final String UNAPPROVED = "https://other.test/chart.png";
     private static final String MEDIA = "https://media.example.test";
     private static final String ETAG = "\"storage-1\"";
-    private static final String PNG_KEY = "products/migrated/02a3e298f1533f62558c58e4c70edcab9af5a50d62d925fd5390942020fb0fb8.png";
+    private static final String PNG_HASH = "02a3e298f1533f62558c58e4c70edcab9af5a50d62d925fd5390942020fb0fb8";
+    private static final String PNG_KEY = "products/migrated/" + PNG_HASH + ".png";
     private static final String JPEG_KEY = "products/migrated/ae0e381fa858d6782d6859eb9337b80e670dc0021361fdd55d49299f1b4c26fd.jpg";
     private static final byte[] PNG = HexFormat.of().parseHex("89504e470d0a1a0a0000000d49484452");
     private static final byte[] JPEG = HexFormat.of().parseHex("ffd8ffe000104a464946000101");
@@ -95,6 +106,80 @@ class ProductDetailImageDraftRewriteProcessorTest {
         assertThat(drafts.current(draftId)).isEqualTo(result);
         assertThat(drafts.saveCalls).hasValue(1);
         verify(objects).read(PNG_KEY, PNG.length, ETAG);
+    }
+
+    @Test
+    void committedDraftImagesBecomeCandidatesOnlyAfterHandoffToTheCurrentProduct() {
+        String alreadyManaged = managedUrl(JPEG_KEY);
+        String newlyManaged = managedUrl(PNG_KEY);
+        String legacyKey = "uploads/not-yet-migrated.png";
+        String legacyUrl = managedUrl(legacyKey);
+        long productId = 19;
+        var description = new Description(img(alreadyManaged) + img(UNAPPROVED) + img(legacyUrl),
+            img(alreadyManaged) + img(SOURCE_HTML));
+        Snapshot original = seed(description, Map.of(SOURCE, PNG_KEY));
+        stored(PNG_KEY, PNG_OBJECT, PNG, newlyManaged);
+        when(objects.publicUrlOf(JPEG_KEY)).thenReturn(alreadyManaged);
+        when(objects.publicUrlOf(legacyKey)).thenReturn(legacyUrl);
+
+        assertThat(processor.rewrite(draftId, CHECKPOINT)).isEqualTo(new Outcome(CHECKPOINT + 1, 1, 2));
+        var committed = new Snapshot(CHECKPOINT + 1,
+            new Description(description.html(), img(alreadyManaged) + img(newlyManaged)), original.approvedKeys());
+        assertThat(drafts.current(draftId)).isEqualTo(committed);
+        verify(objects).read(PNG_KEY, PNG.length, ETAG);
+        verify(objects, never()).head(JPEG_KEY);
+        verify(objects, never()).head(legacyKey);
+
+        clearInvocations(objects);
+        assertThat(processor.rewrite(draftId, committed.checkpoint())).isEqualTo(new Outcome(CHECKPOINT + 1, 0, 2));
+        assertThat(drafts.current(draftId)).isEqualTo(committed);
+        assertThat(drafts.saveCalls).hasValue(1);
+        verifyNoInteractions(objects);
+
+        var candidates = new SizeChartImageSourceProcessor(new SizeChartImageStorageAdapter(objects, MediaUrlPolicy.of(MEDIA)));
+        var before = sanitizedProduct(productId, original.description());
+        var after = sanitizedProduct(productId, drafts.current(draftId).description());
+        var beforeSources = candidates.sources(productId, before, List.of());
+        assertThat(beforeSources).hasSize(4);
+        var afterSources = candidates.sources(productId, after, List.of());
+        assertThat(afterSources).satisfiesExactly(
+            source -> {
+                assertThat(source).isEqualTo(beforeSources.getFirst());
+                assertThat(source.eligible()).isTrue();
+                assertThat(source.previewUrl()).isEqualTo(alreadyManaged);
+            },
+            source -> {
+                assertThat(source).isEqualTo(beforeSources.get(1));
+                assertThat(source.rejection()).isEqualTo(SizeChartImageSourceRejection.EXTERNAL_IMAGE);
+                assertThat(source.previewUrl()).isNull();
+            },
+            source -> {
+                assertThat(source).isEqualTo(beforeSources.get(2));
+                assertThat(source.rejection()).isEqualTo(SizeChartImageSourceRejection.LEGACY_IMAGE);
+                assertThat(source.previewUrl()).isEqualTo(legacyUrl);
+            },
+            source -> {
+                assertThat(source.eligible()).isTrue();
+                assertThat(source.previewUrl()).isEqualTo(newlyManaged);
+            }
+        );
+        var newSource = afterSources.getLast();
+        assertThat(beforeSources).extracting(SizeChartImageSourceInfo::sourceId).doesNotContain(newSource.sourceId());
+        assertThatThrownBy(() -> candidates.inspect(productId, before, List.of(), newSource.sourceId()))
+            .isInstanceOfSatisfying(SizeChartDraftTransportException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_FOUND));
+        assertThatThrownBy(() -> candidates.inspect(productId, after, List.of(), afterSources.get(2).sourceId()))
+            .isInstanceOfSatisfying(SizeChartDraftTransportException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(SizeChartDraftTransportErrorCode.IMAGE_SOURCE_NOT_ELIGIBLE));
+        verify(objects, never()).head(anyString());
+        verify(objects, never()).read(anyString(), anyInt(), anyString());
+
+        int limit = SizeChartImageSourceProcessor.MAX_IMAGE_BYTES;
+        when(objects.read(PNG_KEY, limit, ETAG)).thenReturn(PNG);
+        assertThat(candidates.inspect(productId, after, List.of(), newSource.sourceId()))
+            .isEqualTo(new SizeChartImageInspectionInfo(newSource.sourceId(), PNG_HASH, "image/png", PNG.length));
+        verify(objects).head(PNG_KEY);
+        verify(objects).read(PNG_KEY, limit, ETAG);
     }
 
     @Test
@@ -243,6 +328,15 @@ class ProductDetailImageDraftRewriteProcessorTest {
         when(objects.head(key)).thenReturn(Optional.of(metadata));
         when(objects.read(key, (int) metadata.contentLength(), metadata.eTag())).thenReturn(bytes);
         when(objects.publicUrlOf(key)).thenReturn(url);
+    }
+
+    private static Product sanitizedProduct(long productId, Description description) {
+        var sanitizer = new ProductDescriptionSanitizer();
+        var product = mock(Product.class);
+        when(product.id()).thenReturn(productId);
+        when(product.descriptionHtml()).thenReturn(sanitizer.sanitize(description.html()).html());
+        when(product.descriptionHtmlEn()).thenReturn(sanitizer.sanitize(description.htmlEn()).html());
+        return product;
     }
 
     private static String managedUrl(String key) {
