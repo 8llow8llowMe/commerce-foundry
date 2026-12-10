@@ -384,6 +384,44 @@ abstract class MessagePersistenceContract {
     }
 
     @Test
+    void answersFromThePublishedRevisionWhileASameTitleDraftIsUnderReview() {
+        long id = conversations.createForMember(11, ConversationLocale.EN).id();
+        String question = "What is the lining made of?";
+        var published = publishFaq(KnowledgeLocale.EN, question, "The lining is cotton.");
+        knowledge.createDraft(published.documentId(), faqContent(question, "The lining is synthetic."));
+        when(model.permitsAnswer(eq(id), anyLong(), eq(question))).thenReturn(true);
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+
+        assertStoredFaq(id, result, published);
+        assertThat(messageRepository.count()).isEqualTo(2);
+        verify(model).permitsAnswer(id, Long.parseLong(result.id()), question);
+        verifyNoMoreInteractions(model);
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(handoffEvents);
+    }
+
+    @Test
+    void draftOnlyExactTitleReturnsTheFixedNoticeWithoutModelUseOrHandoff() {
+        long id = conversations.createForMember(11, ConversationLocale.EN).id();
+        String question = "What is the lining made of?";
+        knowledge.create(KnowledgeType.FAQ, KnowledgeLocale.EN, faqContent(question, "The lining is synthetic."));
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).isEqualTo("We could not verify an automatic answer. Please check the support guidance.");
+        assertThat(messageRepository.findAll()).singleElement().satisfies(message -> {
+            assertThat(message.getAuthorType()).isEqualTo(MessageAuthorType.CUSTOMER);
+            assertThat(message.getContent()).isEqualTo(question);
+        });
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(model, handoffEvents);
+    }
+
+    @Test
     void returnsSafeNoticeWithoutModelUseWhenThePublishedBodyCannotBeStored() {
         long id = conversations.createForMember(11, ConversationLocale.KO).id();
         String question = "소재는 무엇인가요?";
@@ -485,6 +523,80 @@ abstract class MessagePersistenceContract {
         assertThat(result.faqAnswer()).isNull();
         assertThat(result.faqNotice()).contains("상담 안내");
         assertThat(messageRepository.count()).isEqualTo(1);
+    }
+
+    @Test
+    void publishingASecondExactTitleDuringTheDecisionWithholdsTheFaqAndKeepsHumanReviewAvailable() {
+        long id = conversations.createForMember(11, ConversationLocale.EN).id();
+        String question = "What is the lining made of?";
+        var original = publishFaq(KnowledgeLocale.EN, question, "The lining is cotton.");
+        var duplicate = knowledge.create(KnowledgeType.FAQ, KnowledgeLocale.EN,
+            faqContent("Ｗhat  is the lining made of?", "The lining is synthetic."));
+        knowledge.approve(duplicate.documentId(), duplicate.revisionNumber(), duplicate.version(), 99, NOW);
+        when(model.permitsAnswer(eq(id), anyLong(), eq(question))).thenAnswer(call -> {
+            knowledge.publish(duplicate.documentId(), duplicate.revisionNumber(), NOW);
+            return true;
+        });
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+
+        assertThat(knowledge.published(KnowledgeLocale.EN, NOW, 10)).extracting(KnowledgeRevision::documentId)
+            .containsExactlyInAnyOrder(original.documentId(), duplicate.documentId());
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).isEqualTo("We could not verify an automatic answer. Please check the support guidance.");
+        assertThat(messageRepository.findAll()).singleElement()
+            .satisfies(message -> assertThat(message.getAuthorType()).isEqualTo(MessageAuthorType.CUSTOMER));
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(handoffEvents);
+
+        knowledge.archive(duplicate.documentId(), duplicate.revisionNumber());
+        assertThat(knowledge.exactFaq(question, KnowledgeLocale.EN, NOW).orElseThrow().documentId()).isEqualTo(original.documentId());
+        assertCustomerOnlyReplay(web.appendWithFaq(id, 11L, null, KEY, question, true), result);
+        assertThat(messageRepository.count()).isOne();
+        verify(model).permitsAnswer(id, Long.parseLong(result.id()), question);
+        verifyNoMoreInteractions(model);
+
+        String reviewQuestion = "I have a complaint about the lining.";
+        var review = knowledge.create(KnowledgeType.FAQ, KnowledgeLocale.EN, faqContent(reviewQuestion, "Synthetic review text."));
+        knowledge.approve(review.documentId(), review.revisionNumber(), review.version(), 99, NOW);
+
+        var handoff = web.appendWithFaq(id, 11L, null, NEXT_KEY, reviewQuestion, true);
+
+        assertThat(handoff.faqAnswer()).isNull();
+        assertThat(handoff.faqNotice()).isNull();
+        assertCustomerOnlyReplay(web.appendWithFaq(id, 11L, null, NEXT_KEY, reviewQuestion, true), handoff);
+        assertThat(messageRepository.count()).isEqualTo(2);
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.SYSTEM);
+            assertThat(event.getReason()).isEqualTo(HandoffReason.AI_DECISION);
+        });
+        verifyNoMoreInteractions(model);
+    }
+
+    @Test
+    void routesWrongProductReportWithExtraWhitespaceToHumanReviewEvenWithAnExactPublishedFaq() {
+        long id = conversations.createForMember(11, ConversationLocale.EN).id();
+        String title = "Wrong product received";
+        String question = "Wrong  product received";
+        var published = publishFaq(KnowledgeLocale.EN, title, "Synthetic material guide.");
+        assertThat(knowledge.exactFaq(question, KnowledgeLocale.EN, NOW).orElseThrow().documentId()).isEqualTo(published.documentId());
+        when(model.permitsAnswer(eq(id), anyLong(), eq(title))).thenReturn(true);
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).isNull();
+        assertCustomerOnlyReplay(web.appendWithFaq(id, 11L, null, KEY, question, true), result);
+        assertThat(messageRepository.findAll()).singleElement()
+            .satisfies(message -> assertThat(message.getAuthorType()).isEqualTo(MessageAuthorType.CUSTOMER));
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.SYSTEM);
+            assertThat(event.getReason()).isEqualTo(HandoffReason.AI_DECISION);
+        });
+        verifyNoInteractions(model);
     }
 
     @Test

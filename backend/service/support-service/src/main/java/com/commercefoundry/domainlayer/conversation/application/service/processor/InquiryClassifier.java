@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 final class InquiryClassifier {
+    private static final Pattern HORIZONTAL_WHITESPACE = Pattern.compile("\\h+");
     private static final Pattern INCIDENT = Pattern.compile(
         "오배송(?!\\s*(?:일\\s*(?:경우|때)|이라면|이면))|파손(?!\\s*(?:방지|예방))|분쟁|결제\\s*도용|이중\\s*결제|무단\\s*결제"
             + "|결제[가는를]?\\s*(?:두|2)\\s*번\\s*(?:됐|된|돼|청구됐)"
@@ -38,7 +39,8 @@ final class InquiryClassifier {
     }
 
     static Classification classify(String content) {
-        String text = Normalizer.normalize(content, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        String normalized = Normalizer.normalize(content, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        String text = HORIZONTAL_WHITESPACE.matcher(normalized).replaceAll(" ");
         boolean orderChange = ORDER_CHANGE.matcher(text).find();
         Type type = typeOf(text, orderChange);
         if (INCIDENT.matcher(DAMAGE_PREVENTION.matcher(text).replaceAll("$1 ")).find()) {
