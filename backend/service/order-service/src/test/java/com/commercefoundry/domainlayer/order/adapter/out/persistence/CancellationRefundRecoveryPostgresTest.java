@@ -13,18 +13,24 @@ import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentC
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelVoidInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentExternalRefundInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.StockReservationInternalResponseSupport;
+import com.commercefoundry.domainlayer.order.adapter.out.persistence.repository.custom.ClaimCustomRepositoryImpl;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo;
 import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
 import com.commercefoundry.domainlayer.order.application.model.CancellationStepOutcome;
 import com.commercefoundry.domainlayer.order.application.port.out.*;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationRejectionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimReturnDecisionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.*;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.support.OrderReturnTestConfig;
+import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.sun.net.httpserver.HttpServer;
 import feign.Feign;
@@ -34,8 +40,10 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import jakarta.persistence.EntityManager;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -69,7 +77,8 @@ import tools.jackson.databind.json.JsonMapper;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.properties.hibernate.default_schema=orders", "spring.jpa.hibernate.ddl-auto=validate",
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "commerce.messaging.enabled=false"})
-@Import({OrderReturnTestConfig.class, CancellationRefundRecoveryPostgresTest.HttpClients.class})
+@Import({OrderReturnTestConfig.class, CancellationRefundRecoveryPostgresTest.HttpClients.class, QuerydslConfigurer.class, ClaimCustomRepositoryImpl.class,
+    ClaimAdminQueryAdapter.class, ClaimAdminProcessor.class, ClaimCancellationRejectionProcessor.class, ClaimReturnDecisionProcessor.class})
 class CancellationRefundRecoveryPostgresTest {
     @Container @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/order-schema.sql");
@@ -93,6 +102,8 @@ class CancellationRefundRecoveryPostgresTest {
     @Autowired EntityManager entityManager;
     @Autowired OrderPaymentRepositoryPort payments;
     @Autowired ClaimAdminRecoveryProcessor recovery;
+    @Autowired ClaimAdminProcessor claimAdmin;
+    @Autowired Clock clock;
     /** @Primary 루프백 HTTP 어댑터(HttpClients#httpPayment) — 설정의 목이 아니다. */
     @Autowired PaymentCancelPort paymentCancelPort;
     @MockitoSpyBean ClaimRepositoryAdapter adapter;
@@ -140,6 +151,10 @@ class CancellationRefundRecoveryPostgresTest {
     private TransactionTemplate tx() { return new TransactionTemplate(transactions); }
     private Claim read(Claim source) { return claims.findByOrderIdAndRequestKey(source.orderId(), source.requestKey()).orElseThrow(); }
     private Claim seed() {
+        return seed(NOW);
+    }
+
+    private Claim seed(Instant requestedAt) {
         long id = IDS.incrementAndGet();
         Order order = Order.place(id, 7, domesticQuote(quoteLine(101, 1_000, 2)), IDS::incrementAndGet, address("KR"), IDS.incrementAndGet(), NOW);
         return tx().execute(status -> {
@@ -148,7 +163,7 @@ class CancellationRefundRecoveryPostgresTest {
             entityManager.clear();
             Order saved = orders.findById(id).orElseThrow();
             return claims.insert(Claim.requestCancellation(IDS.incrementAndGet(), saved, 77, saved.quote().totalAmount(), OrderCancelReason.OTHER,
-                IDS::incrementAndGet, NOW, Duration.ofMinutes(2)));
+                IDS::incrementAndGet, requestedAt, Duration.ofMinutes(2)));
         });
     }
 
@@ -165,7 +180,9 @@ class CancellationRefundRecoveryPostgresTest {
 
     @Test
     void orderChangeBeforeConfirmedRefundIsAppliedKeepsRefundAndBlocksFurtherRecovery() throws Exception {
-        Claim source = seed();
+        // 저장된 리스는 만료됐고 결제 취소 키는 유효한 상태에서 재시도 가능 여부를 비교한다.
+        Instant requestedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS).minus(Duration.ofMinutes(10));
+        Claim source = seed(requestedAt);
         Order before = orders.findById(source.orderId()).orElseThrow();
         var originalHistory = jdbc.queryForList("select * from orders.order_status_history where order_id = ? order by id", before.id());
         entered = new CountDownLatch(1);
@@ -173,10 +190,17 @@ class CancellationRefundRecoveryPostgresTest {
 
         Future<Claim> work = THREADS.submit(() -> pipeline.progress(source));
         Claim result;
+        ClaimAdminDetailInfo beforeDetail;
         try {
             await(entered);
             assertThat(SUCCEEDED).containsOnlyKeys(Long.toString(source.id()));
             assertThat(read(source)).isEqualTo(source);
+            beforeDetail = claimAdmin.getDetail(source.id());
+            assertThat(beforeDetail.status()).isEqualTo(Claim.Status.REQUESTED);
+            assertThat(beforeDetail.recovery().version()).isEqualTo(source.version());
+            assertThat(beforeDetail.recovery().situation()).isEqualTo(ClaimRecoverySituation.AUTO_PROCESSING);
+            assertThat(beforeDetail.recovery().retryable()).isTrue();
+            assertThat(beforeDetail.recovery().nextAutomaticAttemptAt()).isEqualTo(source.nextAttemptAt());
             // 독립 커밋으로 이전 데이터의 불일치를 재현한다. 정상 주문 상태 전이로는 허용되지 않는다.
             tx().executeWithoutResult(status ->
                 assertThat(jdbc.update("update orders.orders set status = 'PREPARING', version = version + 1 where id = ?", before.id())).isEqualTo(1));
@@ -196,10 +220,23 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(recorded.nextAttemptAt()).isNull();
         assertThat(claims.existsFulfillmentHoldingCancellation(before.id())).isTrue();
 
+        ClaimAdminDetailInfo afterDetail = claimAdmin.getDetail(source.id());
+        assertThat(afterDetail.claimId()).isEqualTo(beforeDetail.claimId());
+        assertThat(afterDetail.status()).isEqualTo(Claim.Status.RESTORATION_FAILED);
+        assertThat(afterDetail.expectedRefund()).isEqualTo(beforeDetail.expectedRefund());
+        assertThat(afterDetail.recovery().version()).isEqualTo(recorded.version());
+        assertThat(afterDetail.recovery().situation()).isEqualTo(ClaimRecoverySituation.ORDER_STATUS_MISMATCH);
+        assertThat(afterDetail.recovery().retryable()).isFalse();
+        assertThat(afterDetail.recovery().refundConfirmable()).isFalse();
+        assertThat(afterDetail.recovery().completable()).isFalse();
+        assertThat(afterDetail.recovery().cancellationRejectable()).isFalse();
+        assertThat(afterDetail.recovery().nextAutomaticAttemptAt()).isNull();
+        assertThat(afterDetail.decisionHistory()).isEmpty();
+
         assertThat(pipeline.progress(recorded)).isEqualTo(recorded);
-        assertThatThrownBy(() -> recovery.prepareRetry(recorded.id(), source.version()))
+        assertThatThrownBy(() -> recovery.prepareRetry(recorded.id(), beforeDetail.recovery().version()))
             .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED));
-        assertThatThrownBy(() -> recovery.prepareRetry(recorded.id(), recorded.version()))
+        assertThatThrownBy(() -> recovery.prepareRetry(recorded.id(), afterDetail.recovery().version()))
             .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_RETRY_NOT_ALLOWED));
         String reason = "합성 환불·주문 불일치 확인";
         assertThatThrownBy(() -> recovery.prepareRefundConfirmation(recorded.id(), recorded.version(), reason, 9))
