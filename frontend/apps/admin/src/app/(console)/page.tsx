@@ -60,24 +60,30 @@ export default async function AdminHomePage() {
         </Suspense>
       </section>
       <section aria-labelledby="home-assistant-title" className="flex flex-col gap-3">
-        <div>
-          <h2 id="home-assistant-title" className="text-lg font-semibold">
-            AI 운영 비서
-          </h2>
-          <p className="mt-1 text-sm text-muted-fg">새 질문 접수는 준비 중입니다.</p>
-        </div>
+        <h2 id="home-assistant-title" className="text-lg font-semibold">
+          AI 운영 비서
+        </h2>
+        <section
+          aria-labelledby="home-assistant-intake-title"
+          className="rounded-md border border-border bg-bg p-4 text-sm"
+        >
+          <h3 id="home-assistant-intake-title" className="font-medium">
+            새 질문 접수
+          </h3>
+          <p className="mt-1 text-muted-fg">현재 새 질문을 입력하거나 제출할 수 없습니다.</p>
+        </section>
         <Suspense>
           <HomeAssistantQuestionRecovery />
         </Suspense>
-        <Suspense
-          fallback={
-            <p role="status" className="text-sm text-muted-fg">
-              정기 매출 리포트 상태를 불러오는 중입니다.
-            </p>
-          }
+        <section
+          aria-labelledby="home-assistant-report-title"
+          className="flex flex-col items-start gap-2 rounded-md border border-border bg-bg p-4 text-sm"
         >
+          <h3 id="home-assistant-report-title" className="font-medium">
+            최근 완료 일자의 정기 매출 리포트
+          </h3>
           <HomeOperationsAssistant />
-        </Suspense>
+        </section>
       </section>
       <section aria-labelledby="home-alerts-title" className="flex flex-col gap-3">
         <h2 id="home-alerts-title" className="text-lg font-semibold">

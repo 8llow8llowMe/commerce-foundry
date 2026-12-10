@@ -233,6 +233,7 @@ export async function startHomeMetricsGateway() {
   let mode = 'regular';
   let salesMode = 'noReports';
   let observationMode = 'NOT_RUN';
+  let observationResponse;
   let weeklyOrderResponse;
 
   const server = createServer(async (request, response) => {
@@ -276,6 +277,12 @@ export async function startHomeMetricsGateway() {
       if (pathname === SALES_REPORT_OBSERVATION) {
         assert.notEqual(role, 'STAFF', endpoint);
         assert.deepEqual([...searchParams], [['period', 'DAILY']], endpoint);
+        if (observationResponse) {
+          const { arrived, release } = observationResponse;
+          observationResponse = undefined;
+          arrived.resolve();
+          await release.promise;
+        }
         if (typeof observationMode === 'number') return read(null, observationMode);
         return read(
           {
@@ -285,7 +292,8 @@ export async function startHomeMetricsGateway() {
             status: { code: observationMode, name: '', description: '' },
             reportId: observationMode === 'GENERATED' ? scheduledDaily.reportId : null,
             jobId: observationMode === 'NOT_RUN' ? null : scheduledDaily.jobId,
-            sourceFailureDate: null,
+            sourceFailureDate:
+              observationMode === 'SOURCE_UNAVAILABLE' ? scheduledDaily.startDate : null,
           },
           200,
         );
@@ -389,6 +397,19 @@ export async function startHomeMetricsGateway() {
     },
     setMode(nextMode) {
       mode = nextMode;
+    },
+    holdObservation() {
+      assert.equal(observationResponse, undefined, 'A report observation response is already held');
+      const arrived = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      observationResponse = { arrived, release };
+      return {
+        arrived: arrived.promise,
+        release() {
+          if (observationResponse?.release === release) observationResponse = undefined;
+          release.resolve();
+        },
+      };
     },
     setObservationMode(nextMode) {
       observationMode = nextMode;

@@ -1,5 +1,5 @@
 import { ApiError } from '@cf/api-client';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadAssistantEvidence } from '@/lib/home/assistant-evidence';
 import { HomeOperationsAssistant } from './HomeOperationsAssistant';
@@ -11,9 +11,7 @@ const { cookies, serverFetch } = vi.hoisted(() => ({
 
 vi.mock('next/headers', () => ({ cookies }));
 vi.mock('@/lib/server-api', () => ({ serverFetch }));
-vi.mock('@/components/product/RefreshButton', () => ({
-  RefreshButton: ({ children }: { children: string }) => <button type="button">{children}</button>,
-}));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 const reportId = '4611686018427387904';
 const date = '2026-12-02';
@@ -42,6 +40,12 @@ beforeEach(() => {
   operator('ADMIN');
 });
 
+async function renderReport() {
+  const stream = await renderToReadableStream(<HomeOperationsAssistant />);
+  await stream.allReady;
+  return new Response(stream).text();
+}
+
 describe('HomeOperationsAssistant', () => {
   it.each([
     ['GENERATED', '정기 리포트가 저장되었습니다.'],
@@ -51,7 +55,7 @@ describe('HomeOperationsAssistant', () => {
     ['NOT_RUN', '이 날짜의 정기 리포트와 날짜 지정 생성 작업 기록이 없습니다.'],
   ])('서버 관측 코드 %s에 해당하는 근거만 표시한다', async (code, label) => {
     serverFetch.mockResolvedValue(observe(code));
-    const html = renderToStaticMarkup(await HomeOperationsAssistant());
+    const html = await renderReport();
     expect(html).toContain(label);
     expect(html).toContain(`dateTime="${date}"`);
     expect(html).not.toContain(jobId);
@@ -66,9 +70,9 @@ describe('HomeOperationsAssistant', () => {
 
   it('REPORT_READ가 없는 운영자와 세션을 읽지 못한 경우에는 조회를 시작하지 않는다', async () => {
     operator('STAFF');
-    expect(renderToStaticMarkup(await HomeOperationsAssistant())).toContain('조회 권한이 없습니다');
+    expect(await renderReport()).toContain('조회 권한이 없습니다');
     cookies.mockResolvedValue({ get: () => undefined });
-    expect(renderToStaticMarkup(await HomeOperationsAssistant())).toContain('href="/login"');
+    expect(await renderReport()).toContain('href="/login"');
     expect(serverFetch).not.toHaveBeenCalled();
   });
 
@@ -78,7 +82,7 @@ describe('HomeOperationsAssistant', () => {
     ['unavailable', 503, '리포트 상태 다시 불러오기'],
   ] as const)('서버의 %s 응답을 상태 근거 없이 안내한다', async (kind, status, notice) => {
     serverFetch.mockRejectedValue(new ApiError(kind, status, null, null));
-    const html = renderToStaticMarkup(await HomeOperationsAssistant());
+    const html = await renderReport();
     expect(html).toContain(notice);
     expect(html).not.toContain('dateTime=');
     expect(html).not.toContain('저장된 리포트 보기');

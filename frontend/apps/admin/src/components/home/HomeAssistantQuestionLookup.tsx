@@ -23,6 +23,7 @@ export function HomeAssistantQuestionLookup() {
 
   return (
     <form
+      aria-label="기존 질문 결과 조회"
       onSubmit={openResult}
       className="flex flex-wrap items-start gap-3 rounded-md border border-border bg-bg p-4"
     >
