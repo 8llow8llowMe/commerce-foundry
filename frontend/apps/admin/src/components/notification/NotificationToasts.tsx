@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import type { MouseEvent } from 'react';
 import type { NotificationToast } from '@/lib/notification/center-controller';
 import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
@@ -25,7 +26,7 @@ export function NotificationToasts({
   onHold,
 }: {
   toasts: NotificationToast[];
-  onOpen: (item: NotificationItem) => void;
+  onOpen: (item: NotificationItem, event: MouseEvent<HTMLAnchorElement>) => void;
   onDismiss: (key: string) => void;
   onShowAll: () => void;
   onHold: (hold: boolean) => void;
@@ -78,8 +79,8 @@ export function NotificationToasts({
                     {href && (
                       <Link
                         href={href}
-                        onClick={() => {
-                          onOpen(toast.item);
+                        onClick={(event) => {
+                          onOpen(toast.item, event);
                           onDismiss(toast.key);
                         }}
                         className="self-start text-sm underline underline-offset-4"

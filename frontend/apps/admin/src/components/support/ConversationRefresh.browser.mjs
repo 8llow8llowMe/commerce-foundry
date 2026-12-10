@@ -20,6 +20,7 @@ import {
   DETAIL_PATH,
   INBOX_TARGET,
   LOOPBACK,
+  MINE_TARGET,
   OPERATOR_HEADER,
   OPERATOR_ID,
   handoffDetail,
@@ -108,12 +109,13 @@ after(async () => {
   }
 });
 
-async function operatorContext(role = 'STAFF', viewport) {
+async function operatorContext(role = 'STAFF', viewport, { notifications = false } = {}) {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport });
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
     // 콘솔 셸의 알림 스트림은 상담 조회 테스트에서 연결하지 않는다.
-    return url.origin !== origin || url.pathname === '/api/v1/admin/notifications/stream'
+    return url.origin !== origin ||
+      (!notifications && url.pathname === '/api/v1/admin/notifications/stream')
       ? route.abort()
       : route.continue();
   });
@@ -509,6 +511,173 @@ test(
     } finally {
       late.release();
       nextInitial.release();
+      await context.close();
+    }
+  },
+);
+
+test(
+  '이관 알림과 대기 목록, 상세 수락 및 경합 뒤의 권한을 같은 화면 이동에서 확인한다',
+  { timeout: 45_000 },
+  async () => {
+    const otherId = '474';
+    const withdrawnId = '475';
+    const context = await operatorContext('MANAGER', undefined, { notifications: true });
+    const requestedAt = '2026-01-01T00:00:05Z';
+    const request = {
+      reason: ['CUSTOMER_REQUEST', '고객 요청'],
+      actorType: ['CUSTOMER', '회원 고객'],
+      requestedAt,
+    };
+    const waiting = (id) => handoffDetail(id, request);
+    const assigned = (id, assigneeMemberId) => handoffDetail(id, { ...request, assigneeMemberId });
+    const otherPath = `${CONVERSATIONS_PATH}/${otherId}`;
+    const title = '합성 상담원 연결 요청이 도착했습니다.';
+    const scenario = gateway.handoff(
+      [
+        initialPage,
+        { ...messagePage(0, [[1, '두 번째 상담의 합성 메시지']], 1), conversationId: otherId },
+      ],
+      [waiting(CONVERSATION_ID), waiting(otherId), waiting(withdrawnId)],
+      [assigned(CONVERSATION_ID, OPERATOR_ID)],
+    );
+
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      const failures = [];
+      page.on('pageerror', (error) => failures.push(error.message));
+      const main = page.getByRole('main');
+      const waitingRow = (id) => main.getByRole('row', { name: new RegExp(`^#${id} `) });
+      const backToInbox = () =>
+        main.getByRole('link', { name: '상담 인박스', exact: true }).click();
+      const reopenNotice = async () => {
+        await page.getByRole('button', { name: /^알림(,|$)/ }).click();
+        await page.getByRole('link', { name: title, exact: true }).click();
+      };
+      const overview = main.getByRole('region', { name: '상담 정보' });
+      const events = main.getByRole('region', { name: '처리 이력' });
+      const accept = main.getByRole('button', { name: '내가 수락하기' });
+      const read = page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/v1/admin/notifications/801/read') &&
+          response.request().method() === 'POST',
+      );
+      void read.catch(() => {});
+
+      await page.goto(origin + '/support/conversations');
+      await waitingRow(withdrawnId).waitFor();
+      await main.getByLabel('대기 시간').selectOption('under-5');
+      await main.getByText('선택한 대기 시간에 해당하는 상담이 없습니다.').waitFor();
+      await withDeadline(scenario.handoff.connected.promise, 8, '알림 SSE가 연결되지 않았습니다.');
+      await page.evaluate(() => {
+        window.__supportNavigationFixture = true;
+      });
+      scenario.handoff.publish({
+        notificationId: '801',
+        kind: { code: 'CS_HANDOFF', name: 'CS 이관', description: '' },
+        severity: { code: 'INFO', name: '안내', description: '' },
+        title,
+        linkPath: `/admin/support/conversations/${CONVERSATION_ID}`,
+        read: false,
+        createdAt: requestedAt,
+      });
+      const toast = page.getByRole('link', { name: '대기 목록 보기' });
+      await toast.click();
+      assert.equal((await read).status(), 200);
+      await page.waitForURL(
+        '**/support/conversations?status=WAITING_AGENT&page=0&handoffNotice=801',
+      );
+      await waitingRow(withdrawnId).waitFor();
+      assert.equal(await main.getByLabel('대기 시간').inputValue(), '');
+      assert.equal(
+        await waitingRow(CONVERSATION_ID).locator('time').getAttribute('datetime'),
+        requestedAt,
+      );
+      assert.match(await waitingRow(CONVERSATION_ID).innerText(), /상담원 대기.*미지정.*대기/s);
+
+      // 같은 알림을 다시 열기 전에 큐에서 한 행이 빠진 상태를 만든다.
+      scenario.details.delete(`${CONVERSATIONS_PATH}/${withdrawnId}`);
+      const refreshed = supportResponse(page, INBOX_TARGET);
+      await reopenNotice();
+      assert.equal((await refreshed).status(), 200);
+      await waitingRow(withdrawnId).waitFor({ state: 'hidden' });
+      await waitingRow(CONVERSATION_ID).waitFor();
+
+      const detailRead = supportResponse(page, DETAIL_PATH);
+      await waitingRow(CONVERSATION_ID).getByRole('link').click();
+      await assertSupportResponse(detailRead, 200);
+      await overview.getByText('고객 요청', { exact: true }).waitFor();
+      await overview.getByText('회원 고객', { exact: true }).waitFor();
+      await main.getByText(initial, { exact: true }).waitFor();
+      assert.equal(await overview.locator('time').getAttribute('datetime'), requestedAt);
+      const acceptance = page.waitForResponse(
+        (response) =>
+          response.url() === origin + DETAIL_PATH + '/assign' &&
+          response.request().method() === 'POST',
+      );
+      void acceptance.catch(() => {});
+      await accept.click();
+      assert.equal((await acceptance).status(), 200);
+      await main.getByText('상담을 수락했습니다.', { exact: true }).waitFor();
+      await overview.getByText('내 담당', { exact: true }).waitFor();
+      await events.getByText(`배정된 담당자 ID ${OPERATOR_ID}`, { exact: true }).waitFor();
+      await accept.waitFor({ state: 'hidden' });
+
+      await backToInbox();
+      await waitingRow(otherId).waitFor();
+      assert.equal(await waitingRow(CONVERSATION_ID).count(), 0);
+      await main.getByRole('link', { name: '상담 진행' }).click();
+      const mine = supportResponse(page, MINE_TARGET);
+      await main.getByRole('link', { name: '내 담당' }).click();
+      assert.equal((await mine).status(), 200);
+      await waitingRow(CONVERSATION_ID).getByText(OPERATOR_ID, { exact: true }).waitFor();
+      await main.getByRole('link', { name: '수락 대기' }).click();
+      await waitingRow(otherId).getByRole('link').click();
+      await main.getByText('두 번째 상담의 합성 메시지', { exact: true }).waitFor();
+      assert.equal(await main.getByText(initial, { exact: true }).count(), 0);
+
+      scenario.details.set(otherPath, assigned(otherId, '102'));
+      const conflict = page.waitForResponse(
+        (response) =>
+          response.url() === origin + otherPath + '/assign' &&
+          response.request().method() === 'POST',
+      );
+      void conflict.catch(() => {});
+      const reconciled = supportResponse(page, otherPath);
+      await accept.click();
+      assert.equal((await conflict).status(), 409);
+      await assertSupportResponse(reconciled, 200);
+      await overview.getByText('다른 운영자 담당', { exact: true }).waitFor();
+      await main.getByText('다른 운영자가 먼저 수락했습니다.', { exact: true }).waitFor();
+      await accept.waitFor({ state: 'hidden' });
+      assert.equal(await main.getByRole('textbox', { name: '답장 내용' }).count(), 0);
+      await backToInbox();
+      await main.getByText('조건에 맞는 상담이 없습니다.').waitFor();
+      assert.equal(await main.getByRole('table').count(), 0);
+      scenario.details.set(`${CONVERSATIONS_PATH}/${withdrawnId}`, waiting(withdrawnId));
+      await reopenNotice();
+      await waitingRow(withdrawnId).waitFor();
+      scenario.handoff.denied = true;
+      const denied = supportResponse(page, INBOX_TARGET);
+      await reopenNotice();
+      assert.equal((await denied).status(), 403);
+      await main.getByText(forbiddenLabel, { exact: true }).waitFor();
+      assert.equal(await main.getByRole('table').count(), 0);
+      assert.equal(await overview.count(), 0);
+      assert.equal(await page.evaluate(() => window.__supportNavigationFixture), true);
+      assert.deepEqual(
+        scenario.requests.filter(({ method }) => method === 'POST').map(({ target }) => target),
+        [DETAIL_PATH + '/assign', otherPath + '/assign'],
+      );
+      assert.ok(
+        scenario.requests.every(
+          ({ operator, cookie, guard }) =>
+            operator === OPERATOR_ID && cookie === null && guard === null,
+        ),
+      );
+      assert.deepEqual(failures, []);
+    } finally {
       await context.close();
     }
   },

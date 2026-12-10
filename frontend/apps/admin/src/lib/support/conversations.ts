@@ -27,6 +27,8 @@ export function isConversationAssignment(method: string, pathname: string): bool
   );
 }
 
+export const CONVERSATION_HANDOFF_REOPENED = 'cf:conversation-handoff-reopened';
+
 export const CONVERSATIONS_HREF = '/support/conversations';
 
 type CodeMetadata = { code: string; name: string; description: string };
