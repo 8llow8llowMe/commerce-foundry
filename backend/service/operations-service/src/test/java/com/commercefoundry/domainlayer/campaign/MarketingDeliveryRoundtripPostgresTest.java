@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.campaign;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
@@ -425,7 +426,41 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertThat(jobSignals(reservation.jobId())).containsExactlyElementsOf(signals);
         assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
         assertThat(consent.requests.get()).isEqualTo(4);
+
+        // 동의 조회 복구 뒤에도 새 업무 키의 완료가 소진된 예약의 상태를 바꾸지 않는다.
+        Reservation next = reserveWithPausedWorker(member, "sku:101:s:after-consent-exhaustion");
+        assertThat(next.deliveryId()).isNotEqualTo(reservation.deliveryId());
+        assertThat(next.jobId()).isNotEqualTo(reservation.jobId());
+        var queuedPage = history.readWithExecution(historyQuery);
+        assertThat(queuedPage.executionByDeliveryId())
+            .containsEntry(reservation.deliveryId(), ExecutionStatus.FAILED)
+            .containsEntry(next.deliveryId(), ExecutionStatus.QUEUED);
+        worker().resume();
+        awaitCompletion(next, MarketingDeliveryStatus.STUB_ACCEPTED, 1);
+
+        var allStatuses = new MarketingDeliveryHistoryQuery(historyQuery.createdFromInclusive(), historyQuery.createdToExclusive(), null, null, 100);
+        var finishedPage = history.readWithExecution(allStatuses);
+        assertThat(finishedPage.page().items())
+            .filteredOn(item -> item.deliveryId() == reservation.deliveryId() || item.deliveryId() == next.deliveryId())
+            .extracting(Item::deliveryId, Item::status)
+            .containsExactlyInAnyOrder(tuple(reservation.deliveryId(), MarketingDeliveryStatus.SCHEDULED),
+                tuple(next.deliveryId(), MarketingDeliveryStatus.STUB_ACCEPTED));
+        assertThat(finishedPage.executionByDeliveryId())
+            .containsEntry(reservation.deliveryId(), ExecutionStatus.FAILED)
+            .containsEntry(next.deliveryId(), ExecutionStatus.SUCCEEDED);
+        var scheduledPage = history.readWithExecution(historyQuery);
+        assertThat(scheduledPage.page().items()).extracting(Item::deliveryId)
+            .contains(reservation.deliveryId()).doesNotContain(next.deliveryId());
+        assertThat(scheduledPage.executionByDeliveryId())
+            .containsEntry(reservation.deliveryId(), ExecutionStatus.FAILED)
+            .doesNotContainKey(next.deliveryId());
+        assertThat(jobs.findById(reservation.jobId())).contains(failed);
+        assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+        assertAdminOutcome(jobs.findById(next.jobId()).orElseThrow(), null);
+        assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 2);
+        assertThat(consent.requests.get()).isEqualTo(6);
         verify(sender, times(0)).send(argThat(delivery -> belongsTo(delivery, reservation)));
+        verify(sender).send(argThat(delivery -> belongsTo(delivery, next)));
     }
 
     @ParameterizedTest
