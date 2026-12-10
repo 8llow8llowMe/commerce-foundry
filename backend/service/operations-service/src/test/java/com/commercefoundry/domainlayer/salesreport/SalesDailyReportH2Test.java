@@ -3,13 +3,27 @@ package com.commercefoundry.domainlayer.salesreport;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.SalesReportSourceClientAdapter;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.OrderSalesSummaryClient;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.PaymentApprovalSummaryClient;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.ProductCategoryClient;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse.Group;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse.Money;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.OrderSalesSummaryInternalResponse.Product;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.PaymentApprovalSummaryInternalResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.ProductCategoryInternalResponse;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.client.support.SalesReportSourceInternalResponseSupport;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.SalesDailyReportRepositoryAdapter;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.entity.SalesDailyPaymentMethodEntity;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.persistence.entity.SalesDailyProductEntity;
@@ -36,6 +50,8 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -279,6 +295,97 @@ class SalesDailyReportH2Test {
         assertThat(usd.path("paymentMethods")).isEqualTo(json.readTree("""
             [{"method":"CARD","approvalCount":4,"grossApprovedAmount":9000}]
             """));
+    }
+
+    @Test
+    void requestedWeeklyReportReconcilesClaimCountsAndRefundsByCurrencyAndShippingScope() {
+        ZoneId seoul = ZoneId.of("Asia/Seoul");
+        var properties = new SalesReportProperties(true, seoul, 2, true);
+        var clock = Clock.fixed(FIRST_RUN, ZoneOffset.UTC);
+        var orders = mock(OrderSalesSummaryClient.class);
+        var payments = mock(PaymentApprovalSummaryClient.class);
+        var categories = mock(ProductCategoryClient.class);
+        var sources = new SalesReportSourceClientAdapter(orders, payments, categories,
+            new SalesReportSourceInternalResponseSupport(CircuitBreakerRegistry.ofDefaults()));
+
+        // 같은 KRW 안에서도 국내 부분취소와 해외 환불 대기 반품을 따로 세고, USD 해외는 센트로 보존한다.
+        stubSalesDay(orders, payments, Instant.parse("2026-11-26T15:00:00Z"), Instant.parse("2026-11-27T15:00:00Z"), List.of(
+            salesGroup("KRW", "DOMESTIC", 2, 49_000, 2_000, 6_000, 1, 0),
+            salesGroup("KRW", "INTERNATIONAL", 1, 22_000, 2_000, 0, 0, 1),
+            salesGroup("USD", "INTERNATIONAL", 1, 3_700, 500, 725, 0, 1)), List.of(
+            new Product("7301", "합성 상품", 4L, new Money(71_000L, "KRW"), 3L),
+            new Product("7301", "합성 상품", 1L, new Money(3_700L, "USD"), 1L)));
+        stubSalesDay(orders, payments, Instant.parse("2026-11-27T15:00:00Z"), Instant.parse("2026-11-28T15:00:00Z"), List.of(
+            salesGroup("KRW", "DOMESTIC", 1, 23_000, 2_000, 0, 0, 0),
+            salesGroup("KRW", "INTERNATIONAL", 1, 10_500, 1_500, 3_000, 0, 1),
+            salesGroup("USD", "INTERNATIONAL", 2, 4_500, 500, 1_000, 1, 0)), List.of(
+            new Product("7301", "합성 상품", 2L, new Money(33_500L, "KRW"), 2L),
+            new Product("7301", "합성 상품", 3L, new Money(4_500L, "USD"), 2L)));
+        when(categories.getCategories(List.of(7301L))).thenReturn(Response.success(new ProductCategoryInternalResponse(List.of())));
+
+        var collect = new SalesDailyAggregateJobProcessor(properties, sources, writer, json, clock);
+        collect.execute(attempt(22011L, "{\"date\":\"%s\"}".formatted(OTHER_DAY), 1, FIRST_RUN));
+        collect.execute(attempt(22012L, "{\"date\":\"%s\"}".formatted(DAY), 1, FIRST_RUN));
+
+        assertThat(summaries.findAll()).extracting(SalesDailySummaryEntity::getSalesDate, SalesDailySummaryEntity::getCurrency,
+            SalesDailySummaryEntity::getShippingScope, SalesDailySummaryEntity::getGrossAmount, SalesDailySummaryEntity::getRefundedAmount,
+            SalesDailySummaryEntity::getNetAmount, SalesDailySummaryEntity::getCancellationOrderCount, SalesDailySummaryEntity::getReturnOrderCount)
+            .containsExactlyInAnyOrder(
+                tuple(OTHER_DAY, "KRW", "DOMESTIC", 51_000L, 6_000L, 45_000L, 1L, 0L),
+                tuple(OTHER_DAY, "KRW", "INTERNATIONAL", 24_000L, 0L, 24_000L, 0L, 1L),
+                tuple(OTHER_DAY, "USD", "INTERNATIONAL", 4_200L, 725L, 3_475L, 0L, 1L),
+                tuple(DAY, "KRW", "DOMESTIC", 25_000L, 0L, 25_000L, 0L, 0L),
+                tuple(DAY, "KRW", "INTERNATIONAL", 12_000L, 3_000L, 9_000L, 0L, 1L),
+                tuple(DAY, "USD", "INTERNATIONAL", 5_000L, 1_000L, 4_000L, 1L, 0L));
+        clearInvocations(orders, payments, categories);
+
+        var reportJob = new SalesReportJobProcessor(properties, reportStore, ids, json, clock);
+        String payload = """
+            {"period":"WEEKLY","date":"%s","source":"REQUESTED"}
+            """.formatted(DAY);
+        var outcome = reportJob.execute(attempt(22013L, payload, 1, FIRST_RUN));
+        long reportId = Long.parseLong(json.readTree(outcome.resultJson()).path("reportId").asString());
+        var saved = reportStore.get(reportId);
+        var content = json.treeToValue(saved.result(), SalesReportContent.class);
+
+        assertThat(saved.source()).isEqualTo(SalesReport.Source.REQUESTED);
+        assertThat(saved.periodType()).isEqualTo(SalesReportPeriod.Type.WEEKLY);
+        assertThat(saved.startDate()).isEqualTo(LocalDate.of(2026, 11, 23));
+        assertThat(saved.endDate()).isEqualTo(LocalDate.of(2026, 11, 29));
+        assertThat(content.currencies()).extracting(SalesReportContent.CurrencySection::currency).containsExactly("KRW", "USD");
+        var krw = content.currencies().getFirst();
+        assertThat(krw.totals()).usingRecursiveComparison().withComparatorForType(BigDecimal::compareTo, BigDecimal.class).isEqualTo(new SalesReportContent.Totals(
+            5, 112_000, 9_000, 103_000, 22_400L, 1, 2, new BigDecimal("0.2000"), new BigDecimal("0.4000")));
+        assertThat(krw.shippingScopes()).containsExactly(
+            new SalesReportContent.ShippingScopeTotal("DOMESTIC", 3, 76_000, 6_000, 70_000),
+            new SalesReportContent.ShippingScopeTotal("INTERNATIONAL", 2, 36_000, 3_000, 33_000));
+        assertThat(krw.dailyNetSales()).containsExactly(
+            new SalesReportContent.DailyNetSale(OTHER_DAY.toString(), 69_000), new SalesReportContent.DailyNetSale(DAY.toString(), 34_000));
+        assertThat(krw.topProducts()).containsExactly(new SalesReportContent.TopProduct(1, "7301", "합성 상품", 6, 104_500, 5));
+
+        var usd = content.currencies().getLast();
+        assertThat(usd.totals()).usingRecursiveComparison().withComparatorForType(BigDecimal::compareTo, BigDecimal.class).isEqualTo(new SalesReportContent.Totals(
+            3, 9_200, 1_725, 7_475, 3_067L, 1, 1, new BigDecimal("0.3333"), new BigDecimal("0.3333")));
+        assertThat(usd.shippingScopes()).containsExactly(new SalesReportContent.ShippingScopeTotal("INTERNATIONAL", 3, 9_200, 1_725, 7_475));
+        assertThat(usd.dailyNetSales()).containsExactly(
+            new SalesReportContent.DailyNetSale(OTHER_DAY.toString(), 3_475), new SalesReportContent.DailyNetSale(DAY.toString(), 4_000));
+        assertThat(usd.topProducts()).containsExactly(new SalesReportContent.TopProduct(1, "7301", "합성 상품", 4, 8_200, 3));
+        verifyNoInteractions(orders, payments, categories);
+    }
+
+    private static void stubSalesDay(OrderSalesSummaryClient orders, PaymentApprovalSummaryClient payments, Instant from, Instant to,
+                                     List<Group> groups, List<Product> products) {
+        when(orders.summarize(from.toString(), to.toString()))
+            .thenReturn(Response.success(new OrderSalesSummaryInternalResponse(from, to, "v1", groups, products, false)));
+        when(payments.summarize(from.toString(), to.toString()))
+            .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(from, to, List.of())));
+    }
+
+    private static Group salesGroup(String currency, String shippingScope, long orderCount, long items, long shipping, long refund,
+                                    long cancellationCount, long returnCount) {
+        long gross = items + shipping;
+        return new Group(shippingScope, orderCount, new Money(items, currency), new Money(shipping, currency), new Money(gross, currency),
+            new Money(refund, currency), new Money(gross - refund, currency), cancellationCount, returnCount);
     }
 
     @Test
