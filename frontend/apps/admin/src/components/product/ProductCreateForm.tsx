@@ -11,6 +11,7 @@ import { flattenTree, type CategoryRow } from '@/lib/category/tree';
 import { CATEGORIES_PATH, type CategoryTree } from '@/lib/category/types';
 import { onboardingTasks, type OnboardingTasksStore } from '@/lib/onboarding/tasks-store';
 import {
+  changeProductCurrency,
   CREATE_PRODUCT_PATH,
   createdProductHref,
   CURRENCIES,
@@ -23,6 +24,7 @@ import {
   SALE_STATUS_LABELS,
   skuRows,
   SUMMARY_MAX,
+  ZERO_ADDITIONAL_REQUIRED,
   type OptionGroupForm,
   type ProductCreateForm as Form,
   type ProductCreateRequest,
@@ -159,6 +161,28 @@ export function ProductCreateForm({
         Object.entries(value).filter(
           ([key]) => !key.startsWith('skus') && !key.startsWith('optionGroups'),
         ),
+      ),
+    );
+  };
+
+  const changeCurrency = (currency: Currency) => {
+    if (currency === form.currency) return;
+    setForm((value) => changeProductCurrency(value, currency));
+    setErrors((value) =>
+      Object.fromEntries(
+        Object.entries(value)
+          .filter(
+            ([key]) =>
+              key !== 'salePrice' &&
+              key !== 'listPrice' &&
+              !/^skus\.\d+\.additionalPrice$/.test(key),
+          )
+          .map(([key, messages]) => [
+            key,
+            key === 'skus'
+              ? messages.filter((message) => message !== ZERO_ADDITIONAL_REQUIRED)
+              : messages,
+          ]),
       ),
     );
   };
@@ -456,7 +480,7 @@ export function ProductCreateForm({
             <select
               id={`${id}-currency`}
               value={form.currency}
-              onChange={(event) => set({ currency: event.currentTarget.value as Currency })}
+              onChange={(event) => changeCurrency(event.currentTarget.value as Currency)}
               className={`${selectClass} w-32`}
             >
               {CURRENCIES.map((code) => (
@@ -466,7 +490,8 @@ export function ProductCreateForm({
               ))}
             </select>
             <p className="text-xs text-muted-fg">
-              판매가 · 정가 · 추가금이 모두 이 통화입니다. 환율로 바꾸지 않습니다.
+              통화를 바꾸면 판매가·정가와 0 이외의 SKU 추가금이 비워집니다. 선택한 통화로 다시
+              입력해 주세요.
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-3">

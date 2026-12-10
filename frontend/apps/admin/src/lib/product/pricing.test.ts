@@ -31,9 +31,31 @@ describe('가격 수정', () => {
     });
   });
 
-  it('앞뒤 공백만 다르면 같다', () => {
-    expect(
-      samePricing({ salePrice: ' 1 ', listPrice: '' }, { salePrice: '1', listPrice: '' }),
-    ).toBe(true);
+  it('최소 단위 금액이 같으면 표시가 달라도 미변경으로 본다', () => {
+    const usd = adminProduct({
+      salePrice: { amount: 8950, currency: 'USD' },
+      listPrice: { amount: 120050, currency: 'USD' },
+    });
+    expect(samePricing({ salePrice: ' 89.5 ', listPrice: '1,200.5' }, usd)).toBe(true);
+    expect(samePricing({ salePrice: '89.50', listPrice: '' }, usd)).toBe(false);
+    expect(samePricing({ salePrice: '89.500', listPrice: '1200.50' }, usd)).toBe(false);
+    expect(samePricing({ salePrice: '129,000', listPrice: '159,000' }, adminProduct())).toBe(true);
+  });
+
+  it('USD 소수 입력을 센트로 보내고 불완전한 입력은 거절한다', () => {
+    expect(pricingRequest({ salePrice: '0.05', listPrice: '1,200.5' }, 'USD', 7)).toEqual({
+      ok: true,
+      request: {
+        version: 7,
+        salePrice: { amount: 5, currency: 'USD' },
+        listPrice: { amount: 120050, currency: 'USD' },
+      },
+    });
+    for (const salePrice of ['12.', '12.345']) {
+      expect(pricingRequest({ salePrice, listPrice: '' }, 'USD', 7)).toMatchObject({
+        ok: false,
+        errors: { salePrice: [expect.stringContaining('소수 둘째 자리')] },
+      });
+    }
   });
 });

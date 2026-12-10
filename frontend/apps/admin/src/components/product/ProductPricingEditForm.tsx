@@ -53,7 +53,7 @@ export function ProductPricingEditForm({ product: initial }: { product: AdminPro
       </SectionEditHeader>
       <SectionForm
         section={section}
-        unchanged={samePricing(form, pricingFormOf(product))}
+        unchanged={samePricing(form, product)}
         cancelHref={`/products/${product.productId}`}
         onSave={() =>
           void section.save(

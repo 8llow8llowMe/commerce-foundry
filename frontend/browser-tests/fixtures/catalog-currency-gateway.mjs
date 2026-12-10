@@ -1,5 +1,10 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { json } from 'node:stream/consumers';
+import { adminProduct } from '../../apps/admin/src/lib/product/test-fixtures.ts';
+
+export const ADMIN_TOKEN =
+  'e30.' + Buffer.from('{"sub":"42","role":"OWNER"}').toString('base64url') + '.synthetic';
 
 export const CATEGORY = {
   categoryId: '31010',
@@ -103,16 +108,97 @@ function send(res, status, dataBody = null, resultCode = null) {
   );
 }
 
-export async function startCatalogCurrencyGateway() {
+export async function startCatalogCurrencyGateway({ adminPricing = false } = {}) {
   const reads = [];
-  const products = Object.values(PRODUCTS);
+  const adminReads = [];
+  const writes = [];
+  const products = Object.values(PRODUCTS).map((product) => ({ ...product }));
+  const usd = products.find((product) => product.productId === PRODUCTS.usdDiscount.productId);
+  const adminPath = '/api/v1/admin/products/' + usd.productId;
+  let detail = adminProduct({
+    productId: usd.productId,
+    name: usd.name.ko,
+    categoryId: CATEGORY.categoryId,
+    categoryIds: [CATEGORY.categoryId],
+    visible: true,
+    salePrice: usd.salePrice,
+    listPrice: usd.listPrice,
+    optionGroups: [],
+    images: [],
+  });
+  detail.skus = [
+    {
+      ...detail.skus[0],
+      skuId: usd.skuId,
+      optionValueIds: [],
+      additionalPrice: { amount: 0, currency: 'USD' },
+    },
+  ];
+
+  async function serveAdmin(req, res, pathname) {
+    if (req.headers.authorization !== 'Bearer ' + ADMIN_TOKEN) {
+      return send(res, 403, null, 'SECURITY_005');
+    }
+    if (req.method === 'GET') {
+      if (pathname === adminPath) {
+        adminReads.push({
+          version: detail.version,
+          salePrice: detail.salePrice,
+          listPrice: detail.listPrice,
+        });
+        return send(res, 200, detail);
+      }
+      if (pathname === '/api/v1/admin/categories') {
+        return send(res, 200, {
+          categories: [{ ...categoryFor('ko'), visible: true, displayOrder: 0, children: [] }],
+        });
+      }
+      if (pathname === '/api/v1/admin/notifications') return send(res, 200, { contents: [] });
+      if (pathname === '/api/v1/admin/notifications/unread-count')
+        return send(res, 200, { count: 0 });
+      if (pathname === '/api/v1/admin/onboarding/me')
+        return send(res, 200, { tours: [], tasks: [] });
+      return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
+    }
+    const body = await json(req).catch(() => null);
+    writes.push({ method: req.method, pathname, body });
+    if (req.method !== 'PUT' || pathname !== adminPath + '/pricing' || !body) {
+      return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
+    }
+    if (body.version !== detail.version) return send(res, 409, null, 'PRODUCT_010');
+    const { salePrice } = body;
+    const listPrice = body.listPrice ?? null;
+    const inBaseCurrency = (money) =>
+      money?.currency === detail.salePrice.currency &&
+      Number.isSafeInteger(money.amount) &&
+      money.amount >= 0 &&
+      money.amount <= 100_000_000;
+    if (
+      !inBaseCurrency(salePrice) ||
+      (listPrice !== null && (!inBaseCurrency(listPrice) || listPrice.amount <= salePrice.amount))
+    ) {
+      return send(res, 400, null, 'PRODUCT_016');
+    }
+    if (
+      salePrice.amount === detail.salePrice.amount &&
+      listPrice?.amount === detail.listPrice?.amount
+    )
+      return send(res, 200, detail);
+    detail = { ...detail, salePrice, listPrice, version: detail.version + 1 };
+    Object.assign(usd, { salePrice, listPrice, discountRate: null });
+    return send(res, 200, detail);
+  }
+
   const server = createServer((req, res) => {
     const locale = req.headers['accept-language'];
     // Reject absolute-form proxy requests and let optional storefront reads fall back.
-    if (req.method !== 'GET' || !req.url.startsWith('/api/v1/')) {
-      return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
-    }
+    if (!req.url.startsWith('/api/v1/')) return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    if (adminPricing && pathname.startsWith('/api/v1/admin/')) {
+      void serveAdmin(req, res, pathname);
+      return;
+    }
+    if (req.method !== 'GET') return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     const detailId = /^\/api\/v1\/products\/(\d+)$/.exec(pathname)?.[1];
     if (pathname === '/api/v1/categories/availability' && searchParams.get('market') === 'KR') {
       return send(res, 200, [{ categoryId: CATEGORY.categoryId, hasSellableProducts: true }]);
@@ -149,6 +235,8 @@ export async function startCatalogCurrencyGateway() {
   return {
     origin: 'http://127.0.0.1:' + server.address().port,
     reads,
+    adminReads,
+    writes,
     async close() {
       const closed = once(server, 'close');
       server.close();
