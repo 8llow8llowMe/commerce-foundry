@@ -1,5 +1,5 @@
-import { cx } from '@cf/ui';
-import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import { cx, PageDocumentText } from '@cf/ui';
+import type { CSSProperties } from 'react';
 import { isPositiveLong } from '@/app/grid-preview-prototype/grid-preview-draft';
 import type { Block, EditorBlock } from '@/app/grid-preview-prototype/grid-preview-model';
 import styles from './grid-preview.module.css';
@@ -65,16 +65,7 @@ function BlockContent({ block }: { block: Block }) {
         </>
       );
     case 'text':
-      return (
-        <p className="text-base leading-normal">
-          {block.runs.map(({ text, marks }, index) => {
-            let run: ReactNode = text;
-            if (marks.includes('italic')) run = <em>{run}</em>;
-            if (marks.includes('bold')) run = <strong>{run}</strong>;
-            return <Fragment key={index}>{run}</Fragment>;
-          })}
-        </p>
-      );
+      return <PageDocumentText runs={block.runs} />;
     case 'product':
     case 'look':
       return (

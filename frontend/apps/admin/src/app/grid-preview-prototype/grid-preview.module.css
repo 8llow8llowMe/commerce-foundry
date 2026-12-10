@@ -17,6 +17,7 @@
   padding-block: 0.625rem;
   padding-inline: min(4%, 0.75rem);
   overflow-wrap: anywhere;
+  overflow-x: clip;
 }
 
 /* 컨테이너 쿼리는 콘텐츠 폭을 쓰므로 그리드 여백은 컨테이너 안쪽에 둔다. */
