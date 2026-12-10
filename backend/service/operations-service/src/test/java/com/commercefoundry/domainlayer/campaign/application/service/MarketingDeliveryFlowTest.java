@@ -141,6 +141,20 @@ class MarketingDeliveryFlowTest {
         verifyNoInteractions(jobs);
     }
 
+    @Test
+    @DisplayName("최초 공개와 대상 범위가 미확정인 신상품은 동의 고객에게도 예약하지 않는다")
+    void unconfirmedNewProductDoesNotReserveForConsentingMember() {
+        consent(true);
+        var trigger = new MarketingTriggerCommand(MarketingScenario.NEW_PRODUCT, MEMBER, "product:1");
+        var facade = facade(true, NOON);
+
+        assertThat(facade.receive(trigger)).isEqualTo(Outcome.SKIPPED_UNCONFIRMED_ELIGIBILITY);
+        assertThat(facade.receive(trigger)).isEqualTo(Outcome.SKIPPED_UNCONFIRMED_ELIGIBILITY);
+
+        assertThat(deliveries.rows).isEmpty();
+        verifyNoInteractions(consents, jobs, sender);
+    }
+
     @ParameterizedTest
     @CsvSource({
         "2026-11-29T11:59:59Z, 2026-11-29T11:59:59Z",

@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingTri
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryProcessor;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.global.properties.MarketingDeliveryProperties;
@@ -40,6 +41,9 @@ public class MarketingTriggerFacade implements MarketingTriggerUseCase {
     public Outcome receive(MarketingTriggerCommand command) {
         if (!properties.enabled()) {
             return Outcome.DISABLED;
+        }
+        if (command.scenario() == MarketingScenario.NEW_PRODUCT) {
+            return Outcome.SKIPPED_UNCONFIRMED_ELIGIBILITY;
         }
         if (marketingDeliveryProcessor.findByKey(command).isPresent()) {
             return Outcome.ALREADY_SCHEDULED;
