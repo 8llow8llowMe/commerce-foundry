@@ -12,6 +12,7 @@ import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors
 import { formatDateTime } from '@/lib/display/text';
 import { SUPPORT_METRICS_HREF } from '@/lib/support/daily-metrics';
 import {
+  CONVERSATION_HANDOFF_REOPENED,
   CONVERSATION_WAIT_PRESETS,
   conversationHref,
   conversationListHref,
@@ -35,6 +36,12 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     null,
   );
   const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const reopen = () => setRefresh((value) => value + 1);
+    window.addEventListener(CONVERSATION_HANDOFF_REOPENED, reopen);
+    return () => window.removeEventListener(CONVERSATION_HANDOFF_REOPENED, reopen);
+  }, []);
 
   useEffect(() => {
     const request = new AbortController();

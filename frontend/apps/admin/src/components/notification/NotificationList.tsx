@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import type { MouseEvent } from 'react';
 import { formatJobTime } from '@/lib/job/format';
 import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
@@ -14,7 +15,7 @@ export function NotificationList({
 }: {
   items: NotificationItem[];
   /** 링크를 눌렀다 — 읽음으로 바꾸고 패널을 닫는다 */
-  onOpen: (item: NotificationItem) => void;
+  onOpen: (item: NotificationItem, event: MouseEvent<HTMLAnchorElement>) => void;
   onMarkRead: (item: NotificationItem) => void;
 }) {
   if (items.length === 0) {
@@ -34,7 +35,7 @@ export function NotificationList({
               {href ? (
                 <Link
                   href={href}
-                  onClick={() => onOpen(item)}
+                  onClick={(event) => onOpen(item, event)}
                   className="break-words text-sm font-medium underline-offset-4 hover:underline"
                 >
                   {item.title}

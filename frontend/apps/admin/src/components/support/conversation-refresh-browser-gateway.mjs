@@ -133,6 +133,19 @@ export function holdResponse(plan) {
   };
 }
 
+const NOTIFICATIONS_PATH = '/api/v1/admin/notifications';
+export const MINE_TARGET = `${CONVERSATIONS_PATH}?status=HUMAN_ACTIVE&assignee=ME&page=0&size=20`;
+
+function listPage(contents) {
+  return {
+    contents,
+    page: 0,
+    size: 20,
+    totalElements: contents.length,
+    totalPages: contents.length ? 1 : 0,
+  };
+}
+
 const EMPTY_LIST = { contents: [], page: 0, size: 20, totalElements: 0, totalPages: 0 };
 
 export async function startRefreshGateway() {
@@ -158,6 +171,32 @@ export async function startRefreshGateway() {
     const validRole = ['STAFF', 'MANAGER', 'OWNER'].find(
       (role) => headers.authorization === `Bearer ${operatorToken(role)}`,
     );
+    if (scenario?.handoff && validRole && target?.startsWith(NOTIFICATIONS_PATH)) {
+      const { handoff } = scenario;
+      if (method === 'GET' && target === `${NOTIFICATIONS_PATH}/stream`) {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+        res.write(': connected\n\n');
+        handoff.stream = res;
+        handoff.connected.resolve();
+        return;
+      }
+      if (method === 'GET' && target === `${NOTIFICATIONS_PATH}/unread-count`) {
+        return respond(res, {
+          dataBody: { count: Number(Boolean(handoff.notice && !handoff.notice.read)) },
+        });
+      }
+      if (method === 'GET' && target === `${NOTIFICATIONS_PATH}?page=0&size=20`) {
+        return respond(res, { dataBody: listPage(handoff.notice ? [handoff.notice] : []) });
+      }
+      if (
+        method === 'POST' &&
+        handoff.notice &&
+        target === `${NOTIFICATIONS_PATH}/${handoff.notice.notificationId}/read`
+      ) {
+        handoff.notice.read = true;
+        return respond(res, { dataBody: handoff.notice });
+      }
+    }
     if (
       scenario?.guideLists &&
       method === 'GET' &&
@@ -179,6 +218,45 @@ export async function startRefreshGateway() {
       guard: headers[OPERATOR_HEADER] ?? null,
     });
     if (!operator) return respond(res, { status: 401, code: 'SECURITY_001' });
+    if (scenario.handoff) {
+      const { handoff, details } = scenario;
+      if (handoff.denied) return respond(res, { status: 403, code: 'SECURITY_003' });
+      if (method === 'POST' && target.endsWith('/assign')) {
+        if (validRole === 'STAFF') return respond(res, { status: 403, code: 'SECURITY_003' });
+        const path = target.slice(0, -'/assign'.length);
+        const current = details.get(path);
+        if (!current) return respond(res, { status: 404, code: 'SUPPORT_010' });
+        if (current.conversation.status.code !== 'WAITING_AGENT') {
+          return respond(res, { status: 409, code: 'SUPPORT_021' });
+        }
+        const assigned = handoff.accepted.get(path);
+        if (!assigned)
+          return respond(res, { status: 500, code: 'SUPPORT_FIXTURE_UNEXPECTED_ASSIGN' });
+        details.set(path, assigned);
+        return respond(res, { dataBody: assigned });
+      }
+      if (method === 'GET' && target.startsWith(`${CONVERSATIONS_PATH}?`)) {
+        const contents = Array.from(details.values(), (entry) => entry.conversation);
+        if (target === INBOX_TARGET) {
+          return respond(res, {
+            dataBody: listPage(contents.filter((row) => row.status.code === 'WAITING_AGENT')),
+          });
+        }
+        if (target === MINE_TARGET) {
+          return respond(res, {
+            dataBody: listPage(contents.filter((row) => row.assigneeMemberId === OPERATOR_ID)),
+          });
+        }
+        if (target === `${CONVERSATIONS_PATH}?status=HUMAN_ACTIVE&page=0&size=20`) {
+          return respond(res, {
+            dataBody: listPage(contents.filter((row) => row.status.code === 'HUMAN_ACTIVE')),
+          });
+        }
+        if (target.startsWith(`${INBOX_TARGET}&waitMaxMinutes=5&waitAsOf=`)) {
+          return respond(res, { dataBody: EMPTY_LIST });
+        }
+      }
+    }
     if (method !== 'GET') return respond(res, { status: 405, code: 'SUPPORT_FIXTURE_GET_ONLY' });
     if (target === INBOX_TARGET && scenario.inbox) {
       return respond(res, {
@@ -217,6 +295,24 @@ export async function startRefreshGateway() {
       );
       scenario = { pages: [...pages], details, inbox, guideLists, requests: [] };
       return scenario;
+    },
+    handoff(pages, conversations, accepted) {
+      const current = this.use(pages, { conversations });
+      const handoff = {
+        accepted: new Map(
+          accepted.map((entry) => [`${CONVERSATIONS_PATH}/${entry.conversation.id}`, entry]),
+        ),
+        denied: false,
+        connected: Promise.withResolvers(),
+        notice: null,
+        stream: null,
+        publish(notice) {
+          this.notice = notice;
+          this.stream.write(`event: notification\ndata: ${JSON.stringify(notice)}\n\n`);
+        },
+      };
+      current.handoff = handoff;
+      return current;
     },
     async close() {
       const closed = once(server, 'close');

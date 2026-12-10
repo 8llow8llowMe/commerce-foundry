@@ -1,12 +1,14 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { HeaderMenu } from '@/components/HeaderMenu';
 import {
   createNotificationCenterController,
   NOTIFICATIONS_LOAD_FAILED,
 } from '@/lib/notification/center-controller';
+import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
+import { CONVERSATION_HANDOFF_REOPENED } from '@/lib/support/conversations';
 import { NotificationList } from './NotificationList';
 import { NotificationToasts } from './NotificationToasts';
 
@@ -36,7 +38,19 @@ export function NotificationCenter() {
   }, [controller]);
 
   const badge = unreadBadgeText(state.unreadCount);
-  const openItem = (item: NotificationItem) => {
+  const openItem = (item: NotificationItem, event: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      item.kind.code === 'CS_HANDOFF' &&
+      !event.defaultPrevented &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      notificationActionHref(item) === window.location.pathname + window.location.search
+    ) {
+      // 같은 링크에서는 목록의 화면 키가 바뀌지 않으므로 현재 조회를 다시 시작한다.
+      window.dispatchEvent(new Event(CONVERSATION_HANDOFF_REOPENED));
+    }
     setOpen(false);
     void controller.markRead(item.notificationId);
   };
