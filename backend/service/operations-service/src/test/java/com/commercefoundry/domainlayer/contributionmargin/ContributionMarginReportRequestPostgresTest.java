@@ -526,11 +526,83 @@ class ContributionMarginReportRequestPostgresTest {
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "FAILED"));
         assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
             assertThat(job.attempt()).isEqualTo(1);
+            assertThat(job.errorCode()).isEqualTo("MARGIN_COHORT_REJECTED");
             assertThat(job.resultJson()).isNull();
         });
+        assertThat(jobs.findSucceededResultJson(id, TYPE)).isEmpty();
         assertError(getReport(jobId, OWNER, MemberRole.OWNER), 404, "CONTRIBUTION_MARGIN_004");
         assertOneNotice(OWNER, jobId, "JOB_FAILED");
+        assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
         verifyNoInteractions(costsAndFees);
+    }
+
+    @Test
+    void preservesSignedFeeAllocationFromOriginalLineAmountsInEachStoredCurrency() {
+        var krw = CurrencyCode.KRW;
+        var usd = CurrencyCode.USD;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), null);
+        var canceled = new RecordedRefund(903, RefundKind.CANCELLATION, Money.of(1_000, krw), null, RestockState.NOT_APPLICABLE,
+            List.of(new RefundItem(102, 1, null)));
+        var wonOrder = allocationOrder(1, 101, query.from(), Money.of(1_000, krw), List.of(canceled));
+        var centOrder = allocationOrder(2, 104, query.from(), Money.of(100, usd), List.of());
+        var wonZero = cost(0, krw, query.from());
+        var usdZero = cost(0, usd, query.from());
+        var wonCosts = new Costs(wonZero, wonZero);
+        var usdCosts = new Costs(usdZero, usdZero);
+        when(costsAndFees.findCosts(anyList())).thenReturn(Map.of(
+            new CostKey(201, query.from()), wonCosts, new CostKey(202, query.from()), wonCosts, new CostKey(203, query.from()), wonCosts,
+            new CostKey(204, query.from()), usdCosts, new CostKey(205, query.from()), usdCosts, new CostKey(206, query.from()), usdCosts));
+        when(costsAndFees.findPaymentFees(anyList())).thenReturn(Map.of(
+            1_001L, fee(FeeStatus.CONFIRMED, -6, krw), 1_002L, fee(FeeStatus.PROVISIONAL, 6, usd)));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, null));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query, Set.of(Approval.of(wonOrder), Approval.of(centOrder)),
+            List.of(centOrder, wonOrder)));
+
+        deliver(signal(jobId));
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
+        var saved = json.readValue(jobs.findSucceededResultJson(id, TYPE).orElseThrow(), ContributionMarginReportSnapshot.class);
+        assertThat(saved.currencies()).extracting(ContributionMarginReportSnapshot.CurrencyRow::currency).containsExactly(krw, usd);
+        var detail = getReport(jobId, OWNER, MemberRole.OWNER);
+        assertThat(detail).hasStatusOk();
+        assertFeeAllocation(saved.currencies().get(0), detail, "$.dataBody.currencies[0]", -6, Map.of(301L, -2, 302L, -1, 303L, -3));
+        assertFeeAllocation(saved.currencies().get(1), detail, "$.dataBody.currencies[1]", 6, Map.of(301L, 2, 302L, 1, 303L, 3));
+        // 부분취소 뒤 순매출이 줄어도 수수료 가중치에는 원 주문 수량을 쓴다.
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.currencies[0].totals.merchandiseNetSales.amount").isEqualTo(4_000);
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.currencies[1].totals.status.code").isEqualTo("ESTIMATED");
+        assertThat(detail).bodyJson().extractingPath("$.dataBody.currencies[1].totals.reasons[*].code").asArray().containsExactly("FEE_PROVISIONAL");
+    }
+
+    private static ContributionMarginOrderFacts allocationOrder(long id, long firstLineId, Instant approvedAt, Money unitPrice,
+        List<RecordedRefund> refunds) {
+        // 입력 순서와 상품 ID 순서도 라인 ID와 달라 큰 나머지와 그 동률 기준을 구분할 수 있다.
+        var sales = List.of(
+            new SaleLine(firstLineId + 2, 301, firstLineId + 102, unitPrice.times(2), 1),
+            new SaleLine(firstLineId, 302, firstLineId + 100, unitPrice, 1),
+            new SaleLine(firstLineId + 1, 303, firstLineId + 101, unitPrice, 2));
+        var lines = sales.stream().map(sale -> new ContributionMarginOrderFacts.Line(sale, sale.unitPrice().times(sale.quantity()))).toList();
+        var total = unitPrice.times(5);
+        return new ContributionMarginOrderFacts(id, id + 1_000, approvedAt, unitPrice.currency(), total, Money.zero(unitPrice.currency()),
+            total, lines, refunds);
+    }
+
+    private static void assertFeeAllocation(ContributionMarginReportSnapshot.CurrencyRow saved, MvcTestResult detail, String path,
+        int totalFee, Map<Long, Integer> productFees) {
+        assertThat(saved.totals().pgFee()).isEqualTo(totalFee);
+        assertThat(saved.totals().unallocatedFee()).isZero();
+        assertThat(saved.products()).hasSize(productFees.size());
+        assertThat(saved.products().stream().mapToLong(product -> product.totals().pgFee()).sum()).isEqualTo(totalFee);
+        String currency = saved.currency().name();
+        assertThat(detail).bodyJson().extractingPath(path + ".totals.knownNetPaymentFee.amount").isEqualTo(totalFee);
+        assertThat(detail).bodyJson().extractingPath(path + ".totals.knownNetPaymentFee.currency").isEqualTo(currency);
+        productFees.forEach((productId, fee) -> {
+            assertThat(saved.products()).filteredOn(product -> product.productId() == productId).singleElement()
+                .satisfies(product -> assertThat(product.totals().pgFee()).isEqualTo(fee.longValue()));
+            String productFee = path + ".salesRanking[?(@.productId == '" + productId + "')].totals.knownNetPaymentFee";
+            assertThat(detail).bodyJson().extractingPath(productFee + ".amount").asArray().containsExactly(fee);
+            assertThat(detail).bodyJson().extractingPath(productFee + ".currency").asArray().containsExactly(currency);
+        });
     }
 
     @Test
