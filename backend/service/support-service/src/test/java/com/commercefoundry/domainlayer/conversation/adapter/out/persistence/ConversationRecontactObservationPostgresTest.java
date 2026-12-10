@@ -4,16 +4,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
+import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade.Counts;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse.AverageMicros;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Group;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Observation;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Tokens;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationFirstResponseTiming;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactRate;
@@ -30,6 +46,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +82,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationRecontactObservationFacade.class,
     ConversationDailyQualityObservationFacade.class, ConversationAgentFirstResponseFacade.class,
+    ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
+    ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class, ConversationAiUsageProcessor.class,
     GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionProcessor.class})
 class ConversationRecontactObservationPostgresTest {
     @Container
@@ -82,19 +103,118 @@ class ConversationRecontactObservationPostgresTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired ConversationDailyQualityObservationFacade dailyQuality;
+    @Autowired ConversationDailyMetricsUseCase dailyMetrics;
+    @Autowired ConversationDailyMetricsProcessor storedMetrics;
+    @Autowired ConversationMetricsAdminFacade adminMetrics;
     @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
     @Autowired ConversationRecontactObservationFacade observations;
     @Autowired ConversationMetricsProcessor metrics;
     @MockitoBean GuestSessionCryptoPort crypto;
     @MockitoBean SnowflakeIdGenerator ids;
     @MockitoBean Clock clock;
+    @MockitoBean ConversationAiUsagePort ledger;
 
     @AfterEach
     void clearFixtures() {
+        jdbc.update("delete from support.support_cs_daily_metrics");
         jdbc.update("delete from support.support_conversation_event");
         jdbc.update("delete from support.support_message");
         jdbc.update("delete from support.support_conversation");
         jdbc.update("delete from support.support_guest_session");
+    }
+
+    @Test
+    void reconcilesQualitySourcesWithTheStoredRollupAcrossLedgerFailureAndReplay() {
+        var nextDate = SEOUL_DATE.plusDays(1);
+        var nearMidnight = DAY_END.minus(1, ChronoUnit.MICROS);
+        var beforeMaturity = DAY_END.minusNanos(1);
+        var nextCutoff = DAY_END.plus(1, ChronoUnit.MICROS);
+        var originalKey = Map.of(SEOUL_DATE, DAY_END);
+        var nextKey = Map.of(SEOUL_DATE, nextCutoff);
+        var capturedAt = DAY_END.plusSeconds(10);
+        var zeroCost = new Group("support-faq", null, "fixture-model", "USD", new Tokens(4, 0, 0, 0), 0L, 0L, null, null);
+        var savedCost = new Observation(capturedAt, List.of(zeroCost));
+        when(clock.instant()).thenReturn(capturedAt, capturedAt.plusSeconds(10));
+        when(ledger.read(originalKey)).thenReturn(Optional.of(Map.of(SEOUL_DATE, List.of(zeroCost))))
+            .thenReturn(Optional.empty());
+        when(ledger.read(nextKey)).thenReturn(Optional.empty())
+            .thenReturn(Optional.of(Map.of(SEOUL_DATE, List.of())));
+
+        origin(1, Owner.member(1), DAY_START);
+        received(2, Owner.member(2), DAY_START);
+        agentReply(2, DAY_START);
+        aiReply(2, 3, 201, DAY_START, AiOrigin.INTERNAL);
+        received(3, Owner.member(3), nearMidnight);
+        aiReply(3, 2, 301, DAY_END, AiOrigin.SHIPMENT);
+        received(4, Owner.member(4), DAY_END);
+        Timestamp midnight = Timestamp.from(DAY_END);
+        jdbc.update("""
+            insert into support.support_conversation_event
+                (id, conversation_id, kind, from_status, to_status, actor_type, actor_member_id,
+                 reason, occurred_at, created_at, updated_at)
+            values (30, 3, 'HANDOFF_REQUESTED', 'AI_ACTIVE', 'WAITING_AGENT', 'CUSTOMER', 3, 'CUSTOMER_REQUEST', ?, ?, ?)
+            """, midnight, midnight, midnight);
+
+        var pending = dailyQuality.read(SEOUL_DATE, beforeMaturity, 1);
+        assertThat(pending.asOf()).isEqualTo(beforeMaturity);
+        assertThat(pending.counts()).isEqualTo(new ConversationMetricsCounts(2, 0, 1, 0, 0));
+        assertThat(pending.firstResponse()).isEqualTo(new ConversationAgentFirstResponse(1, 1, 0, BigInteger.ZERO));
+        assertThat(pending.firstResponse().averageMicros()).contains(new AverageMicros(BigInteger.ZERO, 1));
+        assertThat(pending.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(0, 2, 0, BigInteger.ZERO));
+        assertThat(pending.aiFirstResponse().averageMicros()).isEmpty();
+        assertThat(pending.recontact().recontactRate()).isEmpty();
+        assertThat(storedMetrics.read(SEOUL_DATE, nextDate)).isEmpty();
+        verifyNoInteractions(ledger);
+
+        var first = new ConversationDailyMetrics(SEOUL_DATE, DAY_END, pending.counts(), savedCost);
+        assertThat(dailyMetrics.rebuild(SEOUL_DATE, beforeMaturity)).isEqualTo(first);
+        var mature = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(mature.counts()).isEqualTo(first.counts());
+        assertThat(mature.aiFirstResponse()).isEqualTo(pending.aiFirstResponse());
+        assertThat(mature.recontact().recontactRate()).contains(new ConversationRecontactRate(0, 1));
+
+        // 컷오프 이전 시각을 가진 원천이 첫 저장 이후에 커밋된다.
+        message(2, Owner.member(2), 4, DAY_START);
+        aiReply(2, 5, 204, DAY_START, AiOrigin.FAQ);
+        received(5, Owner.member(1), DAY_START.plusSeconds(1));
+        var updated = dailyQuality.read(SEOUL_DATE, DAY_END, 1);
+        assertThat(updated.counts()).isEqualTo(new ConversationMetricsCounts(3, 0, 1, 0, 0));
+        assertThat(updated.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(1, 2, 0, BigInteger.ZERO));
+        assertThat(updated.aiFirstResponse().averageMicros())
+            .contains(new ConversationFirstResponseTiming.AverageMicros(BigInteger.ZERO, 1));
+        assertThat(updated.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 1));
+        assertThat(storedMetrics.read(SEOUL_DATE, nextDate)).containsExactly(first);
+
+        var replayed = new ConversationDailyMetrics(SEOUL_DATE, DAY_END, updated.counts(), savedCost);
+        assertThat(dailyMetrics.rebuild(SEOUL_DATE, DAY_END)).isEqualTo(replayed);
+        assertThat(storedMetrics.read(SEOUL_DATE, nextDate)).containsExactly(replayed);
+        var day = adminMetrics.readDaily(SEOUL_DATE, nextDate).days().getFirst();
+        assertThat(day.asOf()).isEqualTo(DAY_END);
+        assertThat(day.receivedCount()).isEqualTo(3L);
+        assertThat(day.terminalCount()).isEqualTo(1L);
+        assertThat(day.handoffRate()).isEqualByComparingTo("0");
+        assertThat(day.recontactRate()).isNull();
+        assertThat(day.automaticResolutionRate()).isNull();
+        assertThat(day.aiUsage().status()).isEqualTo(AiUsage.Status.OBSERVED);
+        assertThat(day.aiUsage().capturedAt()).isEqualTo(capturedAt);
+        assertThat(day.aiUsage().groups()).singleElement().satisfies(group -> assertThat(group.settledCostMicros()).isZero());
+        verify(ledger, times(2)).read(originalKey);
+
+        var afterMidnight = DAY_END.plusNanos(1);
+        var advanced = dailyQuality.read(SEOUL_DATE, afterMidnight, 1);
+        assertThat(advanced.asOf()).isEqualTo(afterMidnight);
+        assertThat(advanced.counts()).isEqualTo(new ConversationMetricsCounts(3, 1, 1, 0, 0));
+        assertThat(advanced.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(2, 1, 0, BigInteger.ONE));
+        var uncaptured = new ConversationDailyMetrics(SEOUL_DATE, nextCutoff, advanced.counts());
+        assertThat(dailyMetrics.rebuild(SEOUL_DATE, afterMidnight)).isEqualTo(uncaptured);
+        assertThat(storedMetrics.read(SEOUL_DATE, nextDate)).containsExactly(uncaptured);
+
+        var recovered = new ConversationDailyMetrics(SEOUL_DATE, nextCutoff, advanced.counts(),
+            new Observation(capturedAt.plusSeconds(10), List.of()));
+        assertThat(dailyMetrics.rebuild(SEOUL_DATE, nextCutoff)).isEqualTo(recovered);
+        assertThat(dailyMetrics.rebuild(SEOUL_DATE, DAY_END)).isEqualTo(recovered);
+        assertThat(storedMetrics.read(SEOUL_DATE, nextDate)).containsExactly(recovered);
+        verify(ledger, times(2)).read(nextKey);
     }
 
     @Test
