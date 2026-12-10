@@ -39,6 +39,14 @@ export const PRODUCTS = {
   },
 };
 
+export const SOLD_OUT_PRODUCT = {
+  ...PRODUCTS.usdWithoutDiscount,
+  productId: '31004',
+  skuId: '31104',
+  name: { ko: '테스트 품절 천 견본', en: 'Fixture sold-out fabric swatch' },
+  availability: 'SOLD_OUT',
+};
+
 const OPTION_PRICES = {
   krwDiscount: { sale: 141345, surcharge: 12345 },
   usdDiscount: { sale: 9207, surcharge: 257 },
@@ -48,7 +56,20 @@ function categoryFor(locale) {
   return { categoryId: CATEGORY.categoryId, name: CATEGORY.name[locale] };
 }
 
-function baseProductFor({ productId, name, salePrice, listPrice, discountRate }, locale) {
+const AVAILABILITY = {
+  ON_SALE: { ko: '판매중', en: 'Available' },
+  SOLD_OUT: { ko: '품절', en: 'Sold out' },
+  STOP_SELLING: { ko: '판매 종료', en: 'No longer sold' },
+};
+
+function saleStatusFor(code, locale) {
+  return { code, name: AVAILABILITY[code][locale], description: '' };
+}
+
+function baseProductFor(
+  { productId, name, salePrice, listPrice, discountRate, availability },
+  locale,
+) {
   return {
     productId,
     name: name[locale],
@@ -56,11 +77,9 @@ function baseProductFor({ productId, name, salePrice, listPrice, discountRate },
     salePrice,
     listPrice,
     discountRate,
-    saleStatus: {
-      code: 'ON_SALE',
-      name: locale === 'ko' ? '판매중' : 'On sale',
-      description: '',
-    },
+    saleStatus: availability
+      ? saleStatusFor(availability, locale)
+      : { code: 'ON_SALE', name: locale === 'ko' ? '판매중' : 'On sale', description: '' },
   };
 }
 
@@ -68,7 +87,9 @@ function productCardFor(product, locale) {
   return {
     ...baseProductFor(product, locale),
     hoverImage: null,
-    hasOptionSurcharge: Boolean(product.optionPrices),
+    hasOptionSurcharge: Boolean(
+      product.optionPrices && product.optionAvailability !== 'STOP_SELLING',
+    ),
     customOrder: false,
     preorder: false,
   };
@@ -102,8 +123,11 @@ function productDetailFor(product, locale) {
     {
       skuId: product.skuId,
       optionValueIds: product.optionPrices ? ['31201'] : [],
-      additionalPrice: { amount: 0, currency: base.salePrice.currency },
-      salePrice: base.salePrice,
+      additionalPrice: product.stoppedSkuPrice?.surcharge ?? {
+        amount: 0,
+        currency: base.salePrice.currency,
+      },
+      salePrice: product.stoppedSkuPrice?.sale ?? base.salePrice,
       saleStatus: base.saleStatus,
     },
   ];
@@ -114,7 +138,9 @@ function productDetailFor(product, locale) {
       optionValueIds: ['31202'],
       additionalPrice: { amount: product.optionPrices.surcharge, currency },
       salePrice: { amount: product.optionPrices.sale, currency },
-      saleStatus: base.saleStatus,
+      saleStatus: product.optionAvailability
+        ? saleStatusFor(product.optionAvailability, locale)
+        : base.saleStatus,
     });
   }
 
@@ -150,14 +176,24 @@ function send(res, status, dataBody = null, resultCode = null) {
 export async function startCatalogCurrencyGateway({
   adminPricing = false,
   optionPricing = false,
+  availabilityPricing = false,
 } = {}) {
   const reads = [];
   const adminReads = [];
   const writes = [];
   const products = Object.entries(PRODUCTS).map(([key, product]) => ({
     ...product,
-    optionPrices: optionPricing ? OPTION_PRICES[key] : undefined,
+    optionPrices: optionPricing || availabilityPricing ? OPTION_PRICES[key] : undefined,
+    ...(availabilityPricing && {
+      availability: key === 'usdWithoutDiscount' ? 'STOP_SELLING' : 'ON_SALE',
+      optionAvailability: key === 'krwDiscount' ? 'STOP_SELLING' : 'SOLD_OUT',
+      stoppedSkuPrice:
+        key === 'usdWithoutDiscount'
+          ? { sale: { amount: 262, currency: 'USD' }, surcharge: { amount: 257, currency: 'USD' } }
+          : undefined,
+    }),
   }));
+  if (availabilityPricing) products.push(SOLD_OUT_PRODUCT);
   const usd = products.find((product) => product.productId === PRODUCTS.usdDiscount.productId);
   const adminPath = '/api/v1/admin/products/' + usd.productId;
   let detail = adminProduct({

@@ -169,6 +169,26 @@ describe('displayPrice', () => {
     expect(displayPrice(product({ skus: [sku('a', [], 0)] }), null).from).toBe(false);
   });
 
+  it('가격 범위에는 품절 SKU가 들어가고 판매 종료 SKU는 빠진다', () => {
+    const base = sku('base', ['s'], 0);
+    const stopped = sku('stopped', ['m'], 10000, 'STOP_SELLING');
+    const soldOut = sku('soldout', ['l'], 10000, 'SOLD_OUT');
+    expect(displayPrice(product({ skus: [base, stopped] }), null).from).toBe(false);
+    expect(displayPrice(product({ skus: [base, stopped, soldOut] }), null).from).toBe(true);
+  });
+
+  it('옵션 없는 판매 종료 SKU는 상품 가격과 할인율을 바꾸지 않는다', () => {
+    const stopped = sku('stopped', [], 10000, 'STOP_SELLING');
+    expect(
+      displayPrice(product({ saleStatus: status('STOP_SELLING'), skus: [stopped] }), stopped),
+    ).toEqual({
+      salePrice: krw(129000),
+      listPrice: krw(159000),
+      discountRate: 18,
+      from: false,
+    });
+  });
+
   it('SKU 를 정하면 그 SKU 의 서버 판매가를 그대로 쓴다', () => {
     const ivoryL = SKUS[2]!;
     expect(displayPrice(product(), ivoryL)).toEqual({
