@@ -302,7 +302,13 @@ type ThemeDraftRequest = {
 };
 
 type DraftRequestResult =
-  | { kind: 'ready'; request: ThemeDraftRequest }
+  | {
+      kind: 'ready';
+      request: ThemeDraftRequest;
+      tokens: ThemeTokens;
+      savedVersion: number;
+      publishedRevision: ThemePreviewDetail['publishedRevision'];
+    }
   | { kind: 'version' | 'tokens' | 'contrast' | 'font' };
 
 export function themeDraftVersion(detail: ThemePreviewDetail): number | null | undefined {
@@ -412,7 +418,20 @@ export function themeDraftRequest(detail: ThemePreviewDetail, tokens: unknown): 
 
   const request: ThemeDraftRequest = { expectedVersion, colors };
   if (Object.keys(fontPresets).length) request.fontPresets = fontPresets;
-  return { kind: 'ready', request };
+  // 첫 저장은 버전 0, 같은 토큰의 저장은 기존 편집 버전을 유지한다.
+  const savedVersion =
+    expectedVersion === null
+      ? 0
+      : detail.draft && sameThemeTokens(safeTokens, detail.draft)
+        ? expectedVersion
+        : expectedVersion + 1;
+  return {
+    kind: 'ready',
+    request,
+    tokens: safeTokens,
+    savedVersion,
+    publishedRevision: detail.publishedRevision,
+  };
 }
 
 type SaveResult =
@@ -421,7 +440,12 @@ type SaveResult =
   | { kind: 'error'; message: string };
 
 export async function saveThemeDraft(
-  request: ThemeDraftRequest,
+  {
+    request,
+    tokens,
+    savedVersion,
+    publishedRevision,
+  }: Extract<DraftRequestResult, { kind: 'ready' }>,
   signal: AbortSignal,
 ): Promise<SaveResult> {
   try {
@@ -431,7 +455,10 @@ export async function saveThemeDraft(
       signal,
     });
     const detail = readDetail(body);
-    return detail && typeof detail.version === 'number' && detail.draft
+    return detail?.draft &&
+      detail.version === savedVersion &&
+      (publishedRevision === undefined || detail.publishedRevision === publishedRevision) &&
+      sameThemeTokens(tokens, detail.draft)
       ? { kind: 'saved', detail }
       : { kind: 'unknownOutcome' };
   } catch (cause) {
@@ -455,10 +482,24 @@ type PublicationResult =
   | { kind: 'conflict' | 'unknownOutcome' }
   | { kind: 'error'; message: string };
 
-export async function publishThemeDraft(
+/** 두 번호가 바로 다음 값이면 그 사이에 다른 초안 쓰기가 없었다. */
+export function isNextThemePublication(
   { expectedVersion, publishedRevision, tokens }: ThemePublicationTarget,
+  detail: ThemePreviewDetail,
+): boolean {
+  return (
+    detail.version === expectedVersion + 1 &&
+    detail.publishedRevision === (publishedRevision ?? 0) + 1 &&
+    detail.draft !== null &&
+    sameThemeTokens(tokens, detail.draft)
+  );
+}
+
+export async function publishThemeDraft(
+  target: ThemePublicationTarget,
   signal: AbortSignal,
 ): Promise<PublicationResult> {
+  const { expectedVersion, publishedRevision, tokens } = target;
   try {
     const body = await apiFetch<unknown>(`${STORE_THEME_PATH}/publication`, {
       method: 'POST',
@@ -476,10 +517,7 @@ export async function publishThemeDraft(
     ) {
       return { kind: 'unchanged', detail };
     }
-    if (
-      detail.version === expectedVersion + 1 &&
-      detail.publishedRevision === (publishedRevision ?? 0) + 1
-    ) {
+    if (isNextThemePublication(target, detail)) {
       return { kind: 'published', detail };
     }
     return { kind: 'unknownOutcome' };
