@@ -15,6 +15,7 @@ export const LOOK_ID = '9007199254740997';
 export const PRODUCT_NAME = '합성 승인 상품';
 export const REPLACEMENT_PRODUCT_ID = '9007199254740996';
 export const REPLACEMENT_PRODUCT_NAME = '합성 교체 상품';
+export const LOOK_MEDIA_PATH = '/__fixture/page-look.png';
 export const LOOK_TITLE = '합성 승인 룩';
 export const EMPTY_DOCUMENT = '{"schemaVersion":1,"blocks":[]}';
 
@@ -58,7 +59,10 @@ async function readJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export async function startOperatorCampaignGateway({ restorationFailures = [] } = {}) {
+export async function startOperatorCampaignGateway({
+  restorationFailures = [],
+  lookImageFor = () => ({ url: LOOK_MEDIA_PATH, altText: LOOK_TITLE }),
+} = {}) {
   const mutations = [];
   const adminReads = [];
   const publicReads = [];
@@ -142,7 +146,7 @@ export async function startOperatorCampaignGateway({ restorationFailures = [] } 
       return json(response, 200, {
         lookId: LOOK_ID,
         title: LOOK_TITLE,
-        image: { url: '/favicon.ico', altText: LOOK_TITLE },
+        image: lookImageFor(),
       });
     }
 

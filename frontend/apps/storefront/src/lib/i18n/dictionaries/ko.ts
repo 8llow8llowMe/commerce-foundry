@@ -237,6 +237,7 @@ export const ko = {
       seconds: '{n}초',
     },
   },
+  pageDocument: { imageUnavailable: '이미지를 불러오지 못했습니다.' },
   customerCare: {
     guideHeading: '고객 안내',
     guideSearch: '고객 안내 검색',

@@ -1,5 +1,6 @@
 import { cx } from '@cf/ui';
 import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import { isPositiveLong } from '@/app/grid-preview-prototype/grid-preview-draft';
 import type { Block, EditorBlock } from '@/app/grid-preview-prototype/grid-preview-model';
 import styles from './grid-preview.module.css';
 
@@ -80,7 +81,11 @@ function BlockContent({ block }: { block: Block }) {
         <>
           <p className="font-semibold">{block.type === 'product' ? '상품' : '룩'}</p>
           <p className="font-mono text-xs text-muted-fg">
-            {block.type === 'product' ? block.productId : block.lookId}
+            {block.type === 'product'
+              ? block.productId
+              : isPositiveLong(block.lookId)
+                ? block.lookId
+                : '룩 ID 확인 필요'}
           </p>
         </>
       );

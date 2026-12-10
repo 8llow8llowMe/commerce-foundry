@@ -1,5 +1,6 @@
 import type { HomeMediaSlot } from '@cf/ui';
 import { cx } from '@cf/ui';
+import type { ComponentPropsWithRef } from 'react';
 
 /**
  * 고정 비율 이미지 칸. 비율은 className 의 aspect-* 가 정한다 — 이미지가 늦게 와도 레이아웃이 밀리지 않는다(CLS).
@@ -10,11 +11,13 @@ export function MediaFrame({
   slot,
   className,
   priority = false,
+  imageEvents,
 }: {
   slot: HomeMediaSlot;
   className?: string;
   /** 첫 화면 이미지(히어로)만 true — 나머지는 lazy */
   priority?: boolean;
+  imageEvents?: Pick<ComponentPropsWithRef<'img'>, 'onError' | 'ref'>;
 }) {
   return (
     <div data-reveal="media" className={cx('relative overflow-hidden bg-muted', className)}>
@@ -31,6 +34,7 @@ export function MediaFrame({
             fetchPriority={priority ? 'high' : undefined}
             decoding="async"
             className="absolute inset-0 size-full object-cover"
+            {...imageEvents}
           />
         </picture>
       ) : (
