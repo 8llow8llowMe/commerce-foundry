@@ -3,6 +3,13 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 export const SESSION = 'synthetic-checkout-customer';
+export const RESUMED_SESSION = 'synthetic-checkout-resumed';
+export const OTHER_SESSION = 'synthetic-checkout-other';
+export const LOGIN = '/api/v1/auth/login';
+const REISSUE = '/api/v1/auth/token/reissue';
+export const OWNER_EMAIL = 'checkout-owner@example.test';
+export const OTHER_EMAIL = 'checkout-other@example.test';
+export const PASSWORD = 'synthetic-checkout-password';
 export const CART = '/api/v1/carts/me';
 export const ADDRESSES = '/api/v1/members/me/shipping-addresses';
 export const QUOTES = '/api/v1/orders/quotes';
@@ -95,6 +102,19 @@ const storedUsdOrder = {
     deliveryMemo: null,
   },
 };
+const savedAddress = {
+  ...storedUsdOrder.shippingAddress,
+  postalCode: VALID_POSTAL_CODE,
+  addressId: '1',
+  label: null,
+  isDefault: true,
+};
+const resumedItem = { ...quotedItem, unitPrice: usd(3417), lineAmount: usd(3417) };
+const resumedQuote = {
+  ...quote,
+  items: [resumedItem],
+  amounts: { ...quote.amounts, itemsAmount: usd(3417), totalAmount: usd(3925) },
+};
 const { orderId, status, cancelable, createdAt, paymentDueAt, amounts } = storedUsdOrder;
 const storedOrderList = {
   contents: [
@@ -133,7 +153,15 @@ function respond(res, status, dataBody, resultCode = null, fieldErrors = null) {
   );
 }
 
-export async function startCheckoutGateway() {
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+export async function startCheckoutGateway({ sessionResume = false } = {}) {
+  const expiredSessions = new Set();
+  const sessionRequests = [];
   const quotes = [];
   const orderAttempts = [];
   const paymentPreparations = [];
@@ -158,13 +186,55 @@ export async function startCheckoutGateway() {
       }
       return respond(res, 404, null, 'FIXTURE_NOT_FOUND');
     }
-    if (req.headers.authorization !== 'Bearer ' + SESSION || req.headers.cookie !== undefined) {
+    const session = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+    if (sessionResume) {
+      if (req.method === 'POST' && [LOGIN, REISSUE].includes(pathname)) {
+        const body = await readBody(req);
+        if (pathname === REISSUE && expiredSessions.has(body.refreshToken)) {
+          return respond(res, 401, null, 'AUTH_011');
+        }
+        if (pathname === LOGIN && body.password === PASSWORD) {
+          const accessToken = new Map([
+            [OWNER_EMAIL, RESUMED_SESSION],
+            [OTHER_EMAIL, OTHER_SESSION],
+          ]).get(body.email);
+          if (accessToken) return respond(res, 200, { accessToken, refreshToken: accessToken });
+        }
+        unexpected.push('Unexpected synthetic auth request: ' + pathname);
+        return respond(res, 401, null, 'FIXTURE_INVALID_AUTH');
+      }
+      sessionRequests.push({ method: req.method, path: req.url, session });
+      if (
+        req.headers.cookie !== undefined ||
+        ([ORDERS, PAYMENTS].includes(pathname) && req.method === 'POST')
+      ) {
+        unexpected.push(req.method + ' ' + pathname);
+        return respond(res, 403, null, 'FIXTURE_FORBIDDEN');
+      }
+      if (!session) return respond(res, 401, null, 'SECURITY_001');
+      if (expiredSessions.has(session)) {
+        const reject = () => respond(res, 401, null, 'SECURITY_002');
+        if (req.url === STORED_USD_ORDER_API) return server.emit('orderRecheck', reject);
+        return reject();
+      }
+      if (session === OTHER_SESSION && orderReadBodies.has(req.url)) {
+        if (req.url === STORED_ORDER_DELIVERY) return respond(res, 200, null);
+        const reject = () => respond(res, 404, null, 'ORDER_001');
+        if (req.url === STORED_USD_ORDER_API) return server.emit('orderRecheck', reject);
+        return reject();
+      }
+    }
+    const admitted = sessionResume ? [SESSION, RESUMED_SESSION] : [SESSION];
+    if (
+      !admitted.some((value) => req.headers.authorization === 'Bearer ' + value) ||
+      req.headers.cookie !== undefined
+    ) {
       unexpected.push('Invalid synthetic session for ' + pathname);
       return respond(res, 401, null, 'FIXTURE_EXPECTED_BEARER');
     }
     if (req.method === 'GET' && pathname === CART) return respond(res, 200, cart);
     if (req.method === 'GET' && pathname === ADDRESSES) {
-      return respond(res, 200, { addresses: [], maxCount: 20 });
+      return respond(res, 200, { addresses: sessionResume ? [savedAddress] : [], maxCount: 20 });
     }
     if (req.method === 'GET' && orderReadBodies.has(req.url)) {
       orderReads.push(req.url);
@@ -176,9 +246,7 @@ export async function startCheckoutGateway() {
     }
 
     try {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const request = JSON.parse(Buffer.concat(chunks).toString());
+      const request = await readBody(req);
       if (pathname === ORDERS) {
         orderAttempts.push({ body: request, idempotencyKey: req.headers['idempotency-key'] });
         return respond(res, 409, null, 'ORDER_065');
@@ -201,7 +269,9 @@ export async function startCheckoutGateway() {
       }
       if (postalCode === VALID_POSTAL_CODE) {
         // Release from the browser test after it checks the pending state.
-        server.emit('correctedQuote', () => respond(res, 200, quote));
+        server.emit('correctedQuote', () =>
+          respond(res, 200, session === RESUMED_SESSION ? resumedQuote : quote),
+        );
         return;
       }
       unexpected.push('Unexpected quote destination: ' + JSON.stringify(request.destination));
@@ -222,6 +292,10 @@ export async function startCheckoutGateway() {
     paymentPreparations,
     orderReads,
     unexpected,
+    sessionRequests,
+    expireSession: (session) => expiredSessions.add(session),
+    waitForOrderRecheck: () =>
+      once(server, 'orderRecheck', { signal: AbortSignal.timeout(10_000) }),
     waitForCorrectedQuote: () =>
       once(server, 'correctedQuote', { signal: AbortSignal.timeout(10_000) }),
     async close() {
