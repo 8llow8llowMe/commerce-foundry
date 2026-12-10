@@ -2,7 +2,7 @@
 
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Ref } from 'react';
 import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
 import {
   CONVERSATION_OPERATOR_HEADER,
@@ -22,6 +22,7 @@ const MESSAGE_POLL_INTERVAL = 10_000;
 const MESSAGE_CATCH_UP_INTERVAL = 1_000;
 
 export function ConversationMessages({
+  ref,
   conversationId,
   operatorId,
   refresh,
@@ -29,6 +30,7 @@ export function ConversationMessages({
   onReadDenied,
   onReadMissing,
 }: {
+  ref?: Ref<HTMLElement>;
   conversationId: string;
   operatorId: string | null;
   refresh: number;
@@ -177,6 +179,7 @@ export function ConversationMessages({
 
   return (
     <section
+      ref={ref}
       aria-labelledby="conversation-messages"
       className="rounded-md border border-border p-4"
     >
@@ -227,10 +230,9 @@ export function ConversationMessages({
       )}
       {previous && (
         <Button
-          className="mt-4"
+          className="mt-4 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           variant="secondary"
-          aria-disabled={!current}
-          disabled={coolingDown}
+          aria-disabled={!current || coolingDown}
           onClick={() => {
             if (!current || coolingDown) return;
             setRequest({ cursor: current.kind === 'ready' ? current.cursor : request.cursor });
