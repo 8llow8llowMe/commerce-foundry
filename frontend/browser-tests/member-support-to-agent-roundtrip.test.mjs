@@ -330,3 +330,176 @@ test(
     }
   },
 );
+
+test(
+  '회원 문의 접수 응답 유실·재연결·언어 전환에서 단일 이력을 유지한다',
+  { timeout: 120_000 },
+  async (t) => {
+    const gateway = await startMemberSupportFixture();
+    t.after(() => gateway.close());
+    const storefront = await startNext(t, 'storefront', gateway.origin);
+    const front = await gateway.memberOrigin(storefront.origin);
+
+    try {
+      const page = await openPage(
+        t,
+        front,
+        {
+          url: front,
+          name: 'cf_at',
+          value: MEMBER_TOKEN,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+        true,
+      );
+      const supportPosts = [];
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (
+          url.origin === front &&
+          url.pathname.startsWith(MEMBER_API) &&
+          request.method() === 'POST'
+        ) {
+          supportPosts.push(url.pathname);
+        }
+      });
+
+      assert.equal((await page.goto(front + '/en/customer-care')).status(), 200);
+      const dialog = page.getByRole('dialog', { name: 'Customer support', exact: true });
+      const input = dialog.getByRole('textbox', { name: 'Message', exact: true });
+      const send = button(dialog, 'Send');
+      const empty = exact(dialog, 'No messages yet.');
+      const receipt = exact(dialog, 'Your message was received.');
+      const reconnecting = exact(dialog, 'Connecting to live updates.');
+      const rows = dialog.getByRole('list', { name: 'Support conversation' }).getByRole('listitem');
+      await post(page, MEMBER_API, () => button(page, 'Open customer support').click());
+      await empty.waitFor();
+      await reconnecting.waitFor({ state: 'hidden' });
+
+      const lost = gateway.loseNextMemberReceipt();
+      await input.fill(inquiry);
+      const failed = waitForApi(page, MEMBER_MESSAGES, 'POST');
+      await send.click();
+      await within(lost.stored, 'The first customer message did not reach the gateway');
+      assert.equal(await send.isDisabled(), true);
+      assert.equal(await empty.isVisible(), true);
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await input.inputValue(), inquiry);
+      lost.disconnect();
+      const failedResponse = await failed;
+      assert.equal(failedResponse.status(), 503);
+      assert.equal((await failedResponse.json()).dataHeader.resultCode, 'BFF_002');
+      await exact(
+        dialog.getByRole('alert'),
+        'The request could not be completed. Try again shortly.',
+      ).waitFor();
+      assert.equal(await input.inputValue(), inquiry);
+      assert.equal(await rows.count(), 0);
+      assert.equal(await receipt.count(), 0);
+      const key = await failedResponse.request().headerValue('idempotency-key');
+      assert.match(key, REPLY_KEY);
+      assert.deepEqual(
+        gateway.history.map(({ seq, authorType, content }) => [seq, authorType, content]),
+        [[1, 'CUSTOMER', inquiry]],
+      );
+
+      const interrupted = await within(gateway.interrupt(0), 'The original socket did not close');
+      await within(interrupted.ticketRequested, 'No fresh reconnect ticket was requested');
+      const restored = waitForApi(page, MEMBER_MESSAGES, 'GET', 0);
+      interrupted.releaseTicket();
+      await within(interrupted.historyRequested, 'No authenticated cursor-0 history request');
+      await reconnecting.waitFor();
+      assert.deepEqual(gateway.subscriptions, [
+        { ticketNumber: 1, afterSeq: 0 },
+        { ticketNumber: 2, afterSeq: 0 },
+      ]);
+      assert.equal(await rows.count(), 0);
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await input.inputValue(), inquiry);
+      assert.equal(supportPosts.filter((path) => path === MEMBER_MESSAGES).length, 1);
+
+      // 재접속 REST는 아직 보류되어 있다. 사용자가 보낸 재시도의 저장 응답으로 먼저 표시한다.
+      const replayed = await post(page, MEMBER_MESSAGES, () => send.press('Enter'));
+      assert.equal(await replayed.request().headerValue('idempotency-key'), key);
+      assert.equal(replayed.request().postData(), failedResponse.request().postData());
+      assert.deepEqual((await replayed.json()).dataBody, gateway.history[0]);
+      await receipt.waitFor();
+      await exact(rows.nth(0), inquiry).waitFor();
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await rows.count(), 1);
+
+      const subsequentRead = waitForApi(page, MEMBER_MESSAGES, 'GET', 1);
+      interrupted.releaseHistory();
+      const restoredResponse = await restored;
+      assert.equal(restoredResponse.status(), 200);
+      assert.deepEqual((await restoredResponse.json()).dataBody, {
+        messages: gateway.history,
+        hasNext: false,
+        nextCursor: 1,
+        lastSeq: 1,
+      });
+      const cursorOneResponse = await subsequentRead;
+      assert.equal(cursorOneResponse.status(), 200);
+      assert.deepEqual((await cursorOneResponse.json()).dataBody, {
+        messages: [],
+        hasNext: false,
+        nextCursor: 1,
+        lastSeq: 1,
+      });
+      await reconnecting.waitFor({ state: 'hidden' });
+      assert.equal(await rows.count(), 1);
+      assert.equal(await receipt.isVisible(), true);
+
+      await button(dialog, 'Close').click();
+      await button(page, 'Open menu').click();
+      const callsBeforeSwitch = [...supportPosts];
+      await Promise.all([
+        page.waitForURL(front + '/customer-care'),
+        page
+          .getByRole('navigation', { name: 'Language', exact: true })
+          .getByRole('link', { name: '한국어', exact: true })
+          .click(),
+      ]);
+      const openKorean = button(page, '상담으로 문의하기');
+      await openKorean.waitFor();
+      assert.equal(await page.locator('html').getAttribute('lang'), 'ko');
+      const korean = page.getByRole('dialog', { name: '고객 상담', exact: true });
+      assert.equal(await korean.count(), 0);
+      assert.deepEqual(supportPosts, callsBeforeSwitch);
+      const reread = waitForApi(page, MEMBER_MESSAGES, 'GET', 0);
+      const reopened = await post(page, MEMBER_API, () => openKorean.click());
+      assert.deepEqual(reopened.request().postDataJSON(), { locale: 'KO' });
+      assert.deepEqual((await reopened.json()).dataBody, {
+        id: CONVERSATION_ID,
+        locale: 'EN',
+        channel: 'WEB',
+        status: 'AI_ACTIVE',
+        lastSeq: 1,
+      });
+      assert.equal((await reread).status(), 200);
+      const koreanRows = korean.getByRole('list', { name: '상담 대화' }).getByRole('listitem');
+      await exact(koreanRows.nth(0), '나').waitFor();
+      await exact(koreanRows.nth(0), inquiry).waitFor();
+      assert.equal(await koreanRows.count(), 1);
+      assert.equal(await exact(korean, '메시지가 접수되었습니다.').count(), 0);
+      assert.equal(
+        await korean.getByRole('textbox', { name: '메시지', exact: true }).inputValue(),
+        '',
+      );
+      assert.deepEqual(gateway.writes, [
+        { actor: MEMBER_ID, pathname: MEMBER_API, body: { locale: 'EN' }, key: null },
+        { actor: MEMBER_ID, pathname: MEMBER_MESSAGES, body: { content: inquiry }, key },
+        { actor: MEMBER_ID, pathname: MEMBER_MESSAGES, body: { content: inquiry }, key },
+        { actor: MEMBER_ID, pathname: MEMBER_API, body: { locale: 'KO' }, key: null },
+      ]);
+      assert.equal(gateway.history.length, 1);
+      assert.equal(gateway.errors.length, 0);
+    } catch (error) {
+      t.diagnostic(storefront.logs());
+      if (gateway.errors.length)
+        throw new AggregateError([error, ...gateway.errors], 'Recovery fixture failed');
+      throw error;
+    }
+  },
+);

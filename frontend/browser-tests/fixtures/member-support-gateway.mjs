@@ -89,6 +89,7 @@ export async function startMemberSupportFixture() {
   const history = [];
   const events = [];
   const writes = [];
+  const savedWrites = new Map();
   const tickets = new Map();
   const subscriptions = [];
   const errors = [];
@@ -96,13 +97,15 @@ export async function startMemberSupportFixture() {
   let latestSocket;
   let ticketCount = 0;
   let status;
+  let locale;
+  let receiptLoss;
   let edge;
   let reconnect;
   const operatorToken = operatorCookie('http://localhost', FIRST_OPERATOR).value;
 
   const conversation = () => ({
     id: CONVERSATION_ID,
-    locale: 'EN',
+    locale,
     channel: 'WEB',
     status,
     lastSeq: history.length,
@@ -110,7 +113,7 @@ export async function startMemberSupportFixture() {
   const summary = () => ({
     id: CONVERSATION_ID,
     status: states[status],
-    locale: role('EN', '영어'),
+    locale: locale === 'EN' ? role('EN', '영어') : role('KO', '한국어'),
     customerType: customer,
     memberId: MEMBER_ID,
     assigneeMemberId: status === 'HUMAN_ACTIVE' ? FIRST_OPERATOR : null,
@@ -157,6 +160,13 @@ export async function startMemberSupportFixture() {
     assert.equal(typeof body?.content, 'string');
     assert.deepEqual(Object.keys(body), ['content']);
     assert.match(key ?? '', REPLY_KEY);
+    const saved = savedWrites.get(key);
+    if (saved) {
+      assert.equal(saved.actor, actor);
+      assert.equal(saved.message.authorType, authorType);
+      assert.equal(saved.message.content, body.content);
+      return send(res, authorType === 'CUSTOMER' ? saved.message : adminMessage(saved.message));
+    }
     const seq = history.length + 1;
     const message = {
       id: String(500 + seq),
@@ -167,6 +177,15 @@ export async function startMemberSupportFixture() {
       content: body.content,
     };
     history.push(message);
+    savedWrites.set(key, { actor, message });
+    if (authorType === 'CUSTOMER' && receiptLoss) {
+      receiptLoss.stored.resolve();
+      await receiptLoss.disconnect.promise;
+      receiptLoss = undefined;
+      // 저장은 성공했지만 접수 응답과 실시간 알림을 모두 놓친 상황을 재현한다.
+      res.destroy();
+      return;
+    }
     send(res, authorType === 'CUSTOMER' ? message : adminMessage(message));
     push({ type: 'message.created', message });
   }
@@ -175,7 +194,12 @@ export async function startMemberSupportFixture() {
     const cursor = Number(url.searchParams.get('cursor') ?? '0');
     assert.ok(Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= history.length);
     const messages = history.filter(({ seq }) => seq > cursor);
-    if (actor === MEMBER_ID && reconnect && subscriptions.length === 2 && cursor === 1) {
+    if (
+      actor === MEMBER_ID &&
+      reconnect &&
+      subscriptions.length === 2 &&
+      cursor === reconnect.cursor
+    ) {
       reconnect.historyRequested.resolve();
       await reconnect.allowHistory.promise;
     }
@@ -210,7 +234,10 @@ export async function startMemberSupportFixture() {
         });
       case 'POST ' + MEMBER_API: {
         const opened = await record(req, pathname, actor);
-        assert.deepEqual(opened.body, { locale: 'EN' });
+        const requestedLocale = opened.body?.locale;
+        assert.ok(requestedLocale === 'EN' || requestedLocale === 'KO');
+        assert.deepEqual(opened.body, { locale: requestedLocale });
+        locale ??= requestedLocale;
         assert.equal(opened.key, null);
         status ??= 'AI_ACTIVE';
         return send(res, conversation());
@@ -354,8 +381,14 @@ export async function startMemberSupportFixture() {
       });
       return frontOrigin;
     },
-    async interrupt() {
+    loseNextMemberReceipt() {
+      assert.equal(receiptLoss, undefined);
+      receiptLoss = { stored: Promise.withResolvers(), disconnect: Promise.withResolvers() };
+      return { stored: receiptLoss.stored.promise, disconnect: receiptLoss.disconnect.resolve };
+    },
+    async interrupt(cursor = 1) {
       reconnect = {
+        cursor,
         ticketRequested: Promise.withResolvers(),
         allowTicket: Promise.withResolvers(),
         historyRequested: Promise.withResolvers(),
@@ -372,6 +405,7 @@ export async function startMemberSupportFixture() {
       };
     },
     async close() {
+      receiptLoss?.disconnect.resolve();
       reconnect?.allowTicket.resolve();
       reconnect?.allowHistory.resolve();
       for (const socket of wss.clients) socket.terminate();
