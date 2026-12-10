@@ -1244,7 +1244,55 @@ async function assertHomeHeroFonts(page, fontsFor, tokens, useBundledFonts) {
   }
 }
 
-async function readHomeFonts(page, context, origin, locale, tokens, partial) {
+async function activateHomeCtaWithKeyboard(page, cta, destination) {
+  // A synthetic 204 observes the real keyboard navigation without replacing the home document.
+  await page.route(destination, (route) => route.fulfill({ status: 204 }));
+  const isFocused = () => cta.evaluate((node) => node === document.activeElement);
+  for (let tab = 0; tab < 20 && !(await isFocused()); tab++) {
+    await page.keyboard.press('Tab');
+  }
+  assert.ok(await isFocused(), 'The home CTA is reachable by Tab');
+  assert.ok(
+    await cta.evaluate((node) => {
+      const { outlineStyle, outlineWidth } = getComputedStyle(node);
+      return (
+        node.matches(':focus-visible') && outlineStyle !== 'none' && parseFloat(outlineWidth) > 0
+      );
+    }),
+    'The home CTA has a visible keyboard focus indicator',
+  );
+  const home = page.url();
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === destination &&
+        response.request().isNavigationRequest() &&
+        response.frame() === page.mainFrame(),
+    ),
+    page.keyboard.press('Enter'),
+  ]);
+  assert.equal(response.status(), 204);
+  assert.equal(page.url(), home);
+}
+
+async function readFontTransfers(page, requests) {
+  const transfers = await page.evaluate(() =>
+    performance
+      .getEntriesByType('resource')
+      .filter(({ name }) => /\.woff2?$/.test(new URL(name).pathname))
+      .map(({ name, transferSize, encodedBodySize }) => ({ name, transferSize, encodedBodySize })),
+  );
+  assert.deepEqual(transfers.map(({ name }) => name).sort(), [...requests].sort());
+  for (const { name, transferSize, encodedBodySize } of transfers) {
+    assert.ok(encodedBodySize > 0 && transferSize >= encodedBodySize, name + ' transferred bytes');
+  }
+  return {
+    transferBytes: transfers.reduce((total, { transferSize }) => total + transferSize, 0),
+    bodyBytes: transfers.reduce((total, { encodedBodySize }) => total + encodedBodySize, 0),
+  };
+}
+
+async function readHomeFonts(page, context, origin, locale, tokens, { partial, keyboard = false }) {
   assert.deepEqual(await context.cookies(), []);
   const path = locale === 'ko' ? '/' : '/en';
   const traffic = observeFontTraffic(page);
@@ -1296,13 +1344,40 @@ async function readHomeFonts(page, context, origin, locale, tokens, partial) {
           ],
         );
         await assertHomeHeroFonts(page, fontsFor, tokens, false);
-        const { height } = page.viewportSize();
         for (const element of [title, subtitle, cta]) {
-          const bounds = await element.boundingBox();
-          assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height, String(element));
+          assert.ok(
+            await element.evaluate((node, hero) => {
+              const clip = node.closest(hero).getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const lines = Array.from(range.getClientRects());
+              return (
+                node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+                lines.length > 0 &&
+                lines.every(
+                  ({ left, top, right, bottom, width, height }) =>
+                    width > 0 &&
+                    height > 0 &&
+                    left >= Math.max(0, clip.left) &&
+                    top >= Math.max(0, clip.top) &&
+                    right <= Math.min(innerWidth, clip.right) &&
+                    bottom <= Math.min(innerHeight, clip.bottom),
+                )
+              );
+            }, HOME_HERO),
+            'Fallback text is visible within the hero and viewport: ' + element,
+          );
         }
-        await cta.click({ trial: true });
-        assert.deepEqual(traffic.responses, [], 'Hero CTA is actionable while the fonts are held');
+        assert.deepEqual(traffic.responses, [], 'Fallback text is visible while fonts are held');
+        if (keyboard) {
+          await activateHomeCtaWithKeyboard(
+            page,
+            cta,
+            new URL(await cta.getAttribute('href'), origin).href,
+          );
+          assert.deepEqual(traffic.responses, [], 'Enter activates the CTA while fonts are held');
+          return;
+        }
         releaseFonts.resolve();
       }
       await page.waitForLoadState('load');
@@ -1315,6 +1390,9 @@ async function readHomeFonts(page, context, origin, locale, tokens, partial) {
     releaseFonts.resolve();
   }
 
+  // Activating a link can interrupt document loading even when the destination returns 204.
+  if (keyboard) return;
+
   const paths = traffic.requests.map((request) => {
     const url = new URL(request);
     assert.equal(url.origin, origin);
@@ -1324,6 +1402,7 @@ async function readHomeFonts(page, context, origin, locale, tokens, partial) {
     );
     return url.pathname;
   });
+  assert.equal(new Set(paths).size, paths.length, 'No font asset is requested twice');
   if (partial) {
     assert.ok(
       paths.some((path) => HOME_TITLE_ASSET.test(path)),
@@ -1335,13 +1414,19 @@ async function readHomeFonts(page, context, origin, locale, tokens, partial) {
       paths.some((path) => subset.test(path)),
       `${locale} home subtitle requests its serif subset`,
     );
+    if (locale === 'en') {
+      assert.ok(
+        paths.every((path) => !/\/noto-serif-kr-\d+-400-normal\./.test(path)),
+        'The English home does not transfer Korean-only serif subsets',
+      );
+    }
   } else {
     assert.deepEqual(paths, [], 'An all-system home requests no fonts');
   }
   assert.deepEqual(traffic.failures, []);
   for (const { url, status } of traffic.responses) assert.equal(status, 200, url);
   assert.deepEqual(traffic.responses.map(({ url }) => url).sort(), [...traffic.requests].sort());
-  return paths;
+  return { requests: paths.length, ...(await readFontTransfers(page, traffic.requests)) };
 }
 
 test(
@@ -1381,11 +1466,24 @@ test(
           const { revision, tokens, partial } = publication;
           for (const locale of ['ko', 'en']) {
             const before = gateway.publicReads.length;
-            const paths = await openPage(
+            const contextOptions = {
+              javaScriptEnabled: false,
+              viewport: { width: 1440, height: 900 },
+            };
+            const { requests, transferBytes, bodyBytes } = await openPage(
               storefront,
-              { javaScriptEnabled: false, viewport: { width: 1440, height: 900 } },
-              (page, context) => readHomeFonts(page, context, storefront, locale, tokens, partial),
+              contextOptions,
+              (page, context) =>
+                readHomeFonts(page, context, storefront, locale, tokens, { partial }),
             );
+            if (partial) {
+              await openPage(storefront, contextOptions, (page, context) =>
+                readHomeFonts(page, context, storefront, locale, tokens, {
+                  partial,
+                  keyboard: true,
+                }),
+              );
+            }
             const reads = gateway.publicReads.slice(before);
             assert.ok(reads.length > 0, `${locale} home reads the public theme`);
             for (const read of reads) {
@@ -1397,12 +1495,13 @@ test(
               });
             }
             t.diagnostic(
-              `${locale} home, ${partial ? 'partial' : 'all-system'}: ${paths.length} font requests`,
+              `${locale} home, ${partial ? 'partial, held then released' : 'all-system'}: ${requests} font requests, ${bodyBytes} encoded body bytes, ${transferBytes} Resource Timing transfer bytes`,
             );
           }
         }
       },
       ['storefront'],
+      startStandalone,
     );
   },
 );
