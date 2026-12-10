@@ -1329,3 +1329,145 @@ test(
     }
   },
 );
+
+test(
+  '좁은 미리보기의 룩 참조와 스토리 문구가 공개 그리드 규칙을 따른다',
+  { timeout: 120000 },
+  async (t) => {
+    const gateway = await startOperatorCampaignGateway();
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+    const story = 'SpringLookbookStory'.repeat(5);
+    async function assertStory(grid) {
+      const paragraph = grid.locator('[data-block-type="text"] > p').filter({ hasText: story });
+      await paragraph.waitFor();
+      assert.equal(await paragraph.locator('em').count(), 0);
+      assert.equal(await paragraph.locator('strong').textContent(), story);
+      const measured = await paragraph.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const lines = Array.from(range.getClientRects());
+        const { left, right } = node.getBoundingClientRect();
+        return {
+          lines: new Set(lines.map((line) => line.top)).size,
+          contained: lines.every((line) => line.left >= left - 1 && line.right <= right + 1),
+        };
+      });
+      assert.ok(measured.lines > 1 && measured.contained, JSON.stringify(measured));
+    }
+    async function assertLook(grid) {
+      const look = grid.locator('[data-block-type="look"]');
+      await look.waitFor();
+      assert.deepEqual(
+        await look.evaluate((node) => {
+          const style = getComputedStyle(node);
+          return [style.gridColumnStart, style.overflowX];
+        }),
+        ['span 1', 'clip'],
+      );
+      const sideBySide = await look.evaluate((node) => {
+        const story = node.previousElementSibling?.getBoundingClientRect();
+        const look = node.getBoundingClientRect();
+        return story && Math.abs(story.top - look.top) < 1 && story.right <= look.left;
+      });
+      assert.ok(sideBySide, 'The story and narrow look share a row without overlap');
+      return look;
+    }
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      await editor.setViewportSize({ width: 390, height: 900 });
+      await createDraft(editor, admin.origin, 201);
+      await editor.waitForURL(admin.origin + EDITOR);
+      await text(editor, '초안 버전 1').waitFor();
+      await addBlock(editor, '그룹');
+      await spanInput(editor, '그룹', '모바일').selectOption('4');
+      const storyField = '그룹 하위 블록 1 텍스트 1';
+      await spanInput(editor, '그룹 하위 블록 1', '모바일').selectOption('11');
+      await editor.getByLabel(storyField, { exact: true }).fill(story);
+      await markControl(editor, storyField + ' 굵게').check();
+      await markControl(editor, storyField + ' 기울임').check();
+      await addReference(editor, '룩', LOOK_TITLE, LOOK_ID, '그룹에 하위 블록 추가');
+      await spanInput(editor, '그룹 하위 블록 2', '모바일').selectOption('1');
+
+      const desktop = button(editor, '768 px');
+      const mobile = button(editor, '390 px');
+      await desktop.focus();
+      await editor.keyboard.press('Enter');
+      assert.equal(await desktop.getAttribute('aria-pressed'), 'true');
+      await editor.keyboard.press('Tab');
+      await assertFocused(editor, mobile);
+      await editor.keyboard.press('Space');
+      assert.equal(await mobile.getAttribute('aria-pressed'), 'true');
+      await assertFocused(editor, mobile);
+
+      const preview = editor.getByTestId('grid-preview-grid');
+      await assertStory(preview);
+      const reference = text(await assertLook(preview), LOOK_ID);
+      await reference.waitFor();
+      assert.ok(
+        await reference.evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return new Set(Array.from(range.getClientRects(), (line) => line.top)).size > 1;
+        }),
+        'The numeric look ID wraps in the narrow preview column',
+      );
+      assert.equal(
+        await editor.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        true,
+      );
+      const draft = await shownDocument(editor);
+      assert.deepEqual(draft, {
+        schemaVersion: 1,
+        blocks: [
+          {
+            type: 'group',
+            desktopSpan: 12,
+            mobileSpan: 4,
+            children: [
+              textBlock(story, 12, 11, ['bold', 'italic']),
+              { type: 'look', desktopSpan: 6, mobileSpan: 1, lookId: LOOK_ID },
+            ],
+          },
+        ],
+      });
+
+      await button(editor, '초안 저장').click();
+      await text(editor, '초안 버전 2').waitFor();
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+
+      for (const { path, lang } of LOCALES) {
+        const customer = await openPage(t, browser, storefront.origin);
+        await customer.setViewportSize({ width: 390, height: 900 });
+        assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+        const canvas = customer.locator('[data-page-document-grid]');
+        await assertStory(canvas);
+        const look = await assertLook(canvas);
+        assert.equal(await look.getAttribute('data-reference-id'), LOOK_ID);
+        const image = look.getByRole('img', { name: LOOK_TITLE, exact: true });
+        assert.equal(
+          await image.evaluate(async (node) => {
+            await node.decode();
+            return node.naturalWidth;
+          }),
+          1,
+        );
+        assert.equal(
+          await customer.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          true,
+        );
+        assert.equal(gateway.publicReads.at(-1).locale, lang);
+        assert.deepEqual(JSON.parse(gateway.publicReads.at(-1).documentJson), draft);
+      }
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);

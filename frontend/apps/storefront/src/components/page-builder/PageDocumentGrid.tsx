@@ -1,5 +1,5 @@
-import { cx, type HomeMediaSlot } from '@cf/ui';
-import { Fragment, type CSSProperties, type ReactNode } from 'react';
+import { cx, PageDocumentText, type HomeMediaSlot } from '@cf/ui';
+import type { CSSProperties, ReactNode } from 'react';
 import { ProductCard } from '@/components/product/ProductCard';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { readPageDocumentBlocks, type PageDocumentBlock } from './page-document-grid';
@@ -10,8 +10,6 @@ type ReferencePreviews = {
   productsById?: ReadonlyMap<string, ProductListItem>;
   looksById?: ReadonlyMap<string, HomeMediaSlot>;
 };
-
-type TextRuns = Extract<PageDocumentBlock, { type: 'text' }>['runs'];
 
 /** 주입된 미리보기 자료로 페이지 문서를 서버에서 그린다. */
 export function PageDocumentGrid({
@@ -74,7 +72,7 @@ function renderContent(block: PageDocumentBlock, previews: ReferencePreviews): R
       ) : null;
     }
     case 'text':
-      return <p className="text-base leading-normal">{renderTextRuns(block.runs)}</p>;
+      return <PageDocumentText runs={block.runs} />;
     case 'product': {
       const product = previews.productsById?.get(block.productId);
       return product?.productId === block.productId ? <ProductCard product={product} /> : null;
@@ -84,32 +82,4 @@ function renderContent(block: PageDocumentBlock, previews: ReferencePreviews): R
       return look ? <PageDocumentLookMedia slot={look} /> : null;
     }
   }
-}
-
-function renderTextRuns(runs: TextRuns) {
-  // 굵기가 바뀌어도 연속된 기울임꼴 구간을 한 구절로 판단한다(#57).
-  const segments: { italic: boolean; runs: TextRuns }[] = [];
-  for (const run of runs) {
-    const italic = run.marks.includes('italic');
-    const previous = segments.at(-1);
-    if (previous?.italic === italic) {
-      previous.runs.push(run);
-    } else {
-      segments.push({ italic, runs: [run] });
-    }
-  }
-
-  return segments.map(({ italic, runs }, index) => {
-    const emphasize =
-      italic &&
-      runs
-        .map(({ text }) => text)
-        .join('')
-        .split(/\s+/)
-        .filter((word) => /[\p{L}\p{N}]/u.test(word)).length >= 2;
-    const content = runs.map(({ text, marks }, runIndex) =>
-      marks.includes('bold') ? <strong key={runIndex}>{text}</strong> : text,
-    );
-    return <Fragment key={index}>{emphasize ? <em>{content}</em> : content}</Fragment>;
-  });
 }
