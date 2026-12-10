@@ -22,6 +22,7 @@ type AddBlockControlsProps = {
   isDragging: boolean;
   allowSampleReferences: boolean;
   fetchImpl: typeof fetch;
+  group?: { label: string; canAddGroup: boolean };
   onAdd: (type: Block['type'], referenceId?: string) => string | null;
 };
 
@@ -30,8 +31,12 @@ export function AddBlockControls({
   isDragging,
   allowSampleReferences,
   fetchImpl,
+  group,
   onAdd,
 }: AddBlockControlsProps) {
+  const blockOptions = group
+    ? OPTIONS.filter(({ type }) => type !== 'text' && (type !== 'group' || group.canAddGroup))
+    : OPTIONS;
   const disabled = editLocked || isDragging;
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -82,6 +87,7 @@ export function AddBlockControls({
     <div ref={controls} className="space-y-2" onKeyDown={handleKeyDown}>
       <Button
         variant="secondary"
+        aria-label={group ? `${group.label}에 하위 블록 추가` : undefined}
         aria-controls={id}
         aria-expanded={open}
         aria-disabled={disabled && !open}
@@ -91,12 +97,12 @@ export function AddBlockControls({
           else if (!disabled) setOpen(true);
         }}
       >
-        블록 추가
+        {group ? '하위 블록 추가' : '블록 추가'}
       </Button>
       <div ref={options} id={id} hidden={!open} role="group" aria-label="추가할 블록 유형">
         {!reference ? (
           <div className="flex flex-wrap gap-2">
-            {OPTIONS.map((option) => {
+            {blockOptions.map((option) => {
               const { type, label } = option;
 
               return (

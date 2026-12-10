@@ -1,6 +1,7 @@
 import { arrayMove } from '@dnd-kit/sortable';
 
 export const SPANS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+export const MAX_BLOCK_DEPTH = 4;
 export type SpanField = 'desktopSpan' | 'mobileSpan';
 
 export type TextMark = 'bold' | 'italic';
@@ -138,12 +139,15 @@ export function createTopLevelBlock(
   sampleLabels: boolean,
 ): EditorBlock {
   const count = items.filter(({ block }) => block.type === type).length;
-  let block: Block = NEW_BLOCKS[type];
+  return toEditorBlock(createBlock(type, referenceId), count + 1, sampleLabels);
+}
+
+function createBlock(type: Block['type'], referenceId?: string): Block {
   if (referenceId !== undefined) {
-    if (type === 'product') block = { ...NEW_BLOCKS.product, productId: referenceId };
-    if (type === 'look') block = { ...NEW_BLOCKS.look, lookId: referenceId };
+    if (type === 'product') return { ...NEW_BLOCKS.product, productId: referenceId };
+    if (type === 'look') return { ...NEW_BLOCKS.look, lookId: referenceId };
   }
-  return toEditorBlock(block, count + 1, sampleLabels);
+  return NEW_BLOCKS[type];
 }
 
 export function reorderBlocks(items: EditorBlock[], from: number, to: number): EditorBlock[] {
@@ -156,14 +160,14 @@ export function updateBlockSpan(
   key: string,
   field: SpanField,
   span: number,
-  childIndex?: number,
+  path?: readonly number[],
 ): EditorBlock[] {
   if (!Number.isInteger(span) || span < 1 || span > 12) return items;
   return updateBlock(
     items,
     key,
     (block) => (block[field] === span ? block : { ...block, [field]: span }),
-    childIndex,
+    path,
   );
 }
 
@@ -172,15 +176,9 @@ export function updateTextRun(
   key: string,
   index: number,
   text: string,
-  childIndex?: number,
+  path?: readonly number[],
 ): EditorBlock[] {
-  return updateRun(
-    items,
-    key,
-    index,
-    (run) => (run.text === text ? run : { ...run, text }),
-    childIndex,
-  );
+  return updateRun(items, key, index, (run) => (run.text === text ? run : { ...run, text }), path);
 }
 
 export function updateTextMark(
@@ -189,7 +187,7 @@ export function updateTextMark(
   index: number,
   mark: TextMark,
   checked: boolean,
-  childIndex?: number,
+  path?: readonly number[],
 ): EditorBlock[] {
   return updateRun(
     items,
@@ -200,7 +198,7 @@ export function updateTextMark(
       const marks = checked ? [...run.marks, mark] : run.marks.filter((value) => value !== mark);
       return { ...run, marks };
     },
-    childIndex,
+    path,
   );
 }
 
@@ -209,7 +207,7 @@ function updateRun(
   key: string,
   index: number,
   edit: (run: TextRun) => TextRun,
-  childIndex?: number,
+  path?: readonly number[],
 ): EditorBlock[] {
   return updateBlock(
     items,
@@ -224,13 +222,29 @@ function updateRun(
       runs[index] = updated;
       return { ...block, runs };
     },
-    childIndex,
+    path,
   );
 }
 
-export function appendGroupText(items: EditorBlock[], key: string): EditorBlock[] {
-  return updateBlock(items, key, (block) =>
-    block.type === 'group' ? { ...block, children: [...block.children, NEW_TEXT] } : block,
+export function appendGroupBlock(
+  items: EditorBlock[],
+  key: string,
+  path: readonly number[],
+  type: Block['type'],
+  referenceId?: string,
+): EditorBlock[] {
+  const childDepth = path.length + 2;
+  if (childDepth > MAX_BLOCK_DEPTH || (type === 'group' && childDepth === MAX_BLOCK_DEPTH)) {
+    return items;
+  }
+  return updateBlock(
+    items,
+    key,
+    (block) =>
+      block.type === 'group'
+        ? { ...block, children: [...block.children, createBlock(type, referenceId)] }
+        : block,
+    path,
   );
 }
 
@@ -238,24 +252,26 @@ function updateBlock(
   items: EditorBlock[],
   key: string,
   edit: (block: Block) => Block,
-  childIndex?: number,
+  path: readonly number[] = [],
 ): EditorBlock[] {
   const position = items.findIndex((item) => item.key === key);
   const item = items[position];
   if (!item) return items;
-  let block = item.block;
-  if (childIndex === undefined) {
-    block = edit(block);
-  } else if (block.type === 'group') {
-    const child = block.children[childIndex];
-    if (!child) return items;
-    const updated = edit(child);
-    if (updated !== child) {
-      const children = [...block.children];
-      children[childIndex] = updated;
-      block = { ...block, children };
-    }
+
+  function visit(block: Block, depth: number): Block {
+    if (depth === path.length) return edit(block);
+    if (block.type !== 'group') return block;
+    const index = path[depth]!;
+    const child = block.children[index];
+    if (!child) return block;
+    const updated = visit(child, depth + 1);
+    if (updated === child) return block;
+    const children = [...block.children];
+    children[index] = updated;
+    return { ...block, children };
   }
+
+  const block = visit(item.block, 0);
   if (block === item.block) return items;
   const next = [...items];
   next[position] = { ...item, block };
@@ -266,21 +282,20 @@ export function updateReference(
   items: EditorBlock[],
   key: string,
   referenceId: string,
+  path?: readonly number[],
 ): EditorBlock[] {
-  const position = items.findIndex((item) => item.key === key);
-  const item = items[position];
-  if (!item) return items;
-  const { block } = item;
-  if ((block.type !== 'product' && block.type !== 'look') || referenceIdOf(block) === referenceId) {
-    return items;
-  }
-  const updated =
-    block.type === 'product'
-      ? { ...block, productId: referenceId }
-      : { ...block, lookId: referenceId };
-  const next = [...items];
-  next[position] = { ...item, block: updated };
-  return next;
+  return updateBlock(
+    items,
+    key,
+    (block) => {
+      if (block.type !== 'product' && block.type !== 'look') return block;
+      if (referenceIdOf(block) === referenceId) return block;
+      return block.type === 'product'
+        ? { ...block, productId: referenceId }
+        : { ...block, lookId: referenceId };
+    },
+    path,
+  );
 }
 
 export function toDocument(items: EditorBlock[]): DocumentV1 {

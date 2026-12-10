@@ -13,6 +13,8 @@ export const PUBLIC_PAGE = '/api/v1/pages/' + SLUG;
 export const PRODUCT_ID = '9007199254740995';
 export const LOOK_ID = '9007199254740997';
 export const PRODUCT_NAME = '합성 승인 상품';
+export const REPLACEMENT_PRODUCT_ID = '9007199254740996';
+export const REPLACEMENT_PRODUCT_NAME = '합성 교체 상품';
 export const LOOK_TITLE = '합성 승인 룩';
 export const EMPTY_DOCUMENT = '{"schemaVersion":1,"blocks":[]}';
 
@@ -115,18 +117,24 @@ export async function startOperatorCampaignGateway({ restorationFailures = [] } 
         : json(response, 200, { documentJson });
     }
 
-    if (method === 'GET' && path === '/api/v1/products/' + PRODUCT_ID) {
+    if (
+      method === 'GET' &&
+      [PRODUCT_ID, REPLACEMENT_PRODUCT_ID].some((id) => path === '/api/v1/products/' + id)
+    ) {
       assert.equal(authorization, undefined);
+      const replacement = path.endsWith('/' + REPLACEMENT_PRODUCT_ID);
       const english = request.headers['accept-language'] === 'en';
       const currency = english ? 'USD' : 'KRW';
       return json(response, 200, {
-        productId: PRODUCT_ID,
-        name: PRODUCT_NAME,
+        productId: replacement ? REPLACEMENT_PRODUCT_ID : PRODUCT_ID,
+        name: replacement ? REPLACEMENT_PRODUCT_NAME : PRODUCT_NAME,
         salePrice: { amount: english ? 1200 : 15000, currency },
         saleStatus: { code: 'ON_SALE', name: '판매중', description: '' },
         listPrice: null,
         discountRate: null,
-        thumbnail: null,
+        thumbnail: replacement
+          ? { imageId: '1', url: '/favicon.ico', altText: REPLACEMENT_PRODUCT_NAME }
+          : null,
       });
     }
     if (method === 'GET' && path === '/api/v1/looks/' + LOOK_ID) {

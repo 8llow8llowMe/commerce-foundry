@@ -39,7 +39,11 @@ function PreviewBlock({ block, blockKey }: { block: Block; blockKey?: string }) 
       data-block-key={blockKey}
       data-block-type={block.type}
       style={spanStyle}
-      className={cx(styles.block, block.type === 'group' ? 'bg-accent text-accent-fg' : 'bg-bg')}
+      className={cx(
+        styles.block,
+        'rounded-none',
+        block.type === 'group' ? 'bg-accent text-accent-fg' : 'bg-bg',
+      )}
     >
       <BlockContent block={block} />
     </div>
@@ -61,7 +65,7 @@ function BlockContent({ block }: { block: Block }) {
       );
     case 'text':
       return (
-        <p>
+        <p className="text-base leading-normal">
           {block.runs.map(({ text, marks }, index) => {
             let run: ReactNode = text;
             if (marks.includes('italic')) run = <em>{run}</em>;

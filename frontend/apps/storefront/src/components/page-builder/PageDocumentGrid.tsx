@@ -1,4 +1,4 @@
-import type { HomeMediaSlot } from '@cf/ui';
+import { cx, type HomeMediaSlot } from '@cf/ui';
 import { Fragment, type CSSProperties, type ReactNode } from 'react';
 import { MediaFrame } from '@/components/home/MediaFrame';
 import { ProductCard } from '@/components/product/ProductCard';
@@ -52,7 +52,7 @@ function renderBlocks(blocks: PageDocumentBlock[], previews: ReferencePreviews) 
     return (
       <div
         key={index}
-        className={styles.block}
+        className={cx(styles.block, 'rounded-none')}
         data-block-type={block.type}
         data-reference-id={referenceId}
         style={spanStyle}
@@ -74,7 +74,7 @@ function renderContent(block: PageDocumentBlock, previews: ReferencePreviews): R
       ) : null;
     }
     case 'text':
-      return <p>{renderTextRuns(block.runs)}</p>;
+      return <p className="text-base leading-normal">{renderTextRuns(block.runs)}</p>;
     case 'product': {
       const product = previews.productsById?.get(block.productId);
       return product?.productId === block.productId ? <ProductCard product={product} /> : null;
