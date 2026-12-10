@@ -3,11 +3,12 @@ package com.commercefoundry;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType.ADMIN;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.ASSIGNED;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.HANDOFF_REQUESTED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.AI_ACTIVE;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.HUMAN_ACTIVE;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.WAITING_AGENT;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.groups.Tuple.tuple;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -15,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEventEntity;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
@@ -25,6 +27,7 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.Executors;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.Test;
@@ -60,7 +63,7 @@ class ConversationConcurrentHandoffAcceptancePostgresTest {
     private static final long FIRST_OPERATOR = 47102L;
     private static final long SECOND_OPERATOR = 47103L;
     private static final String CUSTOMER_PATH = "/api/v1/support/conversations";
-    private static final String ASSIGN_PATH = "/api/v1/admin/support/conversations/{id}/assign";
+    private static final String ADMIN_PATH = "/api/v1/admin/support/conversations/{id}";
 
     @Container
     @ServiceConnection
@@ -73,26 +76,75 @@ class ConversationConcurrentHandoffAcceptancePostgresTest {
     @Autowired private OutboxRepository outbox;
 
     @Test
-    void onlyOneOperatorAcceptsTheSameHandoffAndTheStaleHttpRequestReturnsConflict() throws Exception {
-        long id = requestHandoff();
-        var waiting = conversations.findById(id).orElseThrow();
-        assertThat(waiting.getStatus()).isEqualTo(WAITING_AGENT);
-        var initialEvents = events.findByConversationIdOrderByIdAsc(id);
-        assertThat(initialEvents).extracting(ConversationEventEntity::getKind).containsExactly(HANDOFF_REQUESTED);
-        var handoff = initialEvents.getFirst();
-        var initialOutbox = outbox.findAll();
-        assertThat(initialOutbox).singleElement().satisfies(row -> {
-            assertThat(row.getAggregateId()).isEqualTo(Long.toString(id));
-            assertThat(row.getEventType()).isEqualTo("conversation-handoff-requested");
-            var payload = json.readTree(row.getPayload()).path("payload");
-            assertThat(payload.path("handoffId").asString()).isEqualTo(Long.toString(handoff.getId()));
-        });
-        var notice = initialOutbox.getFirst();
+    void rejectedTransitionsLeaveHistoryAndOutboxUnchangedAcrossTheAcceptanceRace() throws Exception {
+        String customer = bearer(CUSTOMER, MemberRole.CUSTOMER);
+        long id = openConversation(customer);
+        var aiActive = storedTransition(id);
+        assertThat(aiActive.conversation().getStatus()).isEqualTo(AI_ACTIVE);
+        assertThat(aiActive.history()).isEmpty();
+        assertThat(aiActive.outbox()).isEmpty();
 
         var auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
         var audit = new ListAppender<ILoggingEvent>();
         audit.start();
         auditLogger.addAppender(audit);
+        try {
+            assertConflict(assign(id, FIRST_OPERATOR), "SUPPORT_021");
+            assertThat(storedTransition(id)).usingRecursiveComparison().isEqualTo(aiActive);
+
+            mvc.perform(post(CUSTOMER_PATH + "/{id}/handoff", id).header("Authorization", customer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value(WAITING_AGENT.name()));
+            var waiting = storedTransition(id);
+            assertThat(waiting.conversation().getStatus()).isEqualTo(WAITING_AGENT);
+            assertThat(waiting.conversation().getVersion()).isEqualTo(aiActive.conversation().getVersion() + 1);
+            assertThat(waiting.history()).extracting(ConversationEventEntity::getKind).containsExactly(HANDOFF_REQUESTED);
+            var handoff = waiting.history().getFirst();
+            assertThat(waiting.outbox()).singleElement().satisfies(row -> {
+                assertThat(row.getAggregateId()).isEqualTo(Long.toString(id));
+                assertThat(row.getEventType()).isEqualTo("conversation-handoff-requested");
+                assertThat(row.getPublishedAt()).isNull();
+                var payload = json.readTree(row.getPayload()).path("payload");
+                assertThat(payload.path("handoffId").asString()).isEqualTo(Long.toString(handoff.getId()));
+            });
+
+            assertConflict(mvc.perform(patch(ADMIN_PATH + "/status", id)
+                .header("Authorization", bearer(FIRST_OPERATOR, MemberRole.MANAGER))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"RESOLVED\"}")), "SUPPORT_020");
+            assertThat(storedTransition(id)).usingRecursiveComparison().isEqualTo(waiting);
+
+            competeForAcceptance(id);
+            var accepted = storedTransition(id);
+            assertThat(accepted.conversation().getStatus()).isEqualTo(HUMAN_ACTIVE);
+            assertThat(accepted.conversation().getAssigneeMemberId()).isEqualTo(SECOND_OPERATOR);
+            assertThat(accepted.conversation().getVersion()).isEqualTo(waiting.conversation().getVersion() + 1);
+            assertThat(accepted.history()).satisfiesExactly(
+                event -> assertThat(event).usingRecursiveComparison().isEqualTo(handoff),
+                event -> {
+                    assertThat(event.getKind()).isEqualTo(ASSIGNED);
+                    assertThat(event.getFromStatus()).isEqualTo(WAITING_AGENT);
+                    assertThat(event.getToStatus()).isEqualTo(HUMAN_ACTIVE);
+                    assertThat(event.getActorType()).isEqualTo(ADMIN);
+                    assertThat(event.getActorMemberId()).isEqualTo(SECOND_OPERATOR);
+                    assertThat(event.getAssigneeMemberId()).isEqualTo(SECOND_OPERATOR);
+                });
+            assertThat(accepted.outbox()).usingRecursiveComparison().isEqualTo(waiting.outbox());
+
+            assertConflict(mvc.perform(post(CUSTOMER_PATH + "/{id}/handoff/cancel", id)
+                .header("Authorization", customer)), "SUPPORT_020");
+            assertThat(storedTransition(id)).usingRecursiveComparison().isEqualTo(accepted);
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+
+        assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
+            auditLine("CONVERSATION_ASSIGN", FIRST_OPERATOR, id, "FAILURE"),
+            auditLine("CONVERSATION_STATUS_CHANGE", FIRST_OPERATOR, id, "FAILURE"),
+            auditLine("CONVERSATION_ASSIGN", SECOND_OPERATOR, id, "SUCCESS"),
+            auditLine("CONVERSATION_ASSIGN", FIRST_OPERATOR, id, "FAILURE"));
+    }
+
+    private void competeForAcceptance(long id) throws Exception {
         try (var requests = Executors.newVirtualThreadPerTaskExecutor()) {
             AssignmentSqlProbe.BEFORE_UPDATE.set(() -> {
                 // 첫 요청이 읽은 버전으로 UPDATE하기 전에 두 번째 HTTP 요청을 별도 트랜잭션에서 커밋한다.
@@ -108,60 +160,40 @@ class ConversationConcurrentHandoffAcceptancePostgresTest {
                 }
             });
 
-            assign(id, FIRST_OPERATOR).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_021"));
+            assertConflict(assign(id, FIRST_OPERATOR), "SUPPORT_021");
             assertThat(AssignmentSqlProbe.BEFORE_UPDATE.get()).as("첫 HTTP 요청의 버전 UPDATE를 가로챘다").isNull();
         } finally {
             AssignmentSqlProbe.BEFORE_UPDATE.remove();
-            auditLogger.detachAppender(audit);
-            audit.stop();
         }
-
-        var stored = conversations.findById(id).orElseThrow();
-        assertThat(stored.getStatus()).isEqualTo(HUMAN_ACTIVE);
-        assertThat(stored.getAssigneeMemberId()).isEqualTo(SECOND_OPERATOR);
-        assertThat(stored.getVersion()).isEqualTo(waiting.getVersion() + 1);
-        assertThat(events.findByConversationIdOrderByIdAsc(id)).satisfiesExactly(
-            event -> {
-                assertThat(event.getId()).isEqualTo(handoff.getId());
-                assertThat(event.getKind()).isEqualTo(HANDOFF_REQUESTED);
-            },
-            event -> {
-                assertThat(event.getKind()).isEqualTo(ASSIGNED);
-                assertThat(event.getFromStatus()).isEqualTo(WAITING_AGENT);
-                assertThat(event.getToStatus()).isEqualTo(HUMAN_ACTIVE);
-                assertThat(event.getActorType()).isEqualTo(ADMIN);
-                assertThat(event.getActorMemberId()).isEqualTo(SECOND_OPERATOR);
-                assertThat(event.getAssigneeMemberId()).isEqualTo(SECOND_OPERATOR);
-            });
-        assertThat(outbox.findAll()).extracting(OutboxEntity::getId, OutboxEntity::getAggregateId, OutboxEntity::getEventType,
-                OutboxEntity::getPayload, OutboxEntity::getVersion, OutboxEntity::getPublishedAt)
-            .containsExactly(tuple(notice.getId(), notice.getAggregateId(), notice.getEventType(), notice.getPayload(), notice.getVersion(), null));
-        assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage)
-            .containsExactly(auditLine(SECOND_OPERATOR, id, "SUCCESS"), auditLine(FIRST_OPERATOR, id, "FAILURE"));
     }
 
-    private long requestHandoff() throws Exception {
-        String customer = bearer(CUSTOMER, MemberRole.CUSTOMER);
+    private StoredTransition storedTransition(long id) {
+        return new StoredTransition(conversations.findById(id).orElseThrow(), events.findByConversationIdOrderByIdAsc(id), outbox.findAll());
+    }
+
+    private record StoredTransition(ConversationEntity conversation, List<ConversationEventEntity> history, List<OutboxEntity> outbox) {}
+
+    private long openConversation(String customer) throws Exception {
         var created = mvc.perform(post(CUSTOMER_PATH).header("Authorization", customer)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"KO\"}"))
             .andExpect(status().isOk()).andReturn();
-        long id = Long.parseLong(json.readTree(created.getResponse().getContentAsByteArray()).path("dataBody").path("id").asString());
-        mvc.perform(post(CUSTOMER_PATH + "/{id}/handoff", id).header("Authorization", customer))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value(WAITING_AGENT.name()));
-        return id;
+        return Long.parseLong(json.readTree(created.getResponse().getContentAsByteArray()).path("dataBody").path("id").asString());
     }
 
     private ResultActions assign(long id, long operator) throws Exception {
-        return mvc.perform(post(ASSIGN_PATH, id).header("Authorization", bearer(operator, MemberRole.MANAGER)));
+        return mvc.perform(post(ADMIN_PATH + "/assign", id).header("Authorization", bearer(operator, MemberRole.MANAGER)));
+    }
+
+    private static void assertConflict(ResultActions request, String code) throws Exception {
+        request.andExpect(status().isConflict()).andExpect(jsonPath("$.dataHeader.resultCode").value(code));
     }
 
     private static String bearer(long memberId, MemberRole role) {
         return "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(memberId, role).tokenValue();
     }
 
-    private static String auditLine(long actor, long id, String result) {
-        return "action=CONVERSATION_ASSIGN actorMemberId=" + actor + " target=conversation:" + id + " result=" + result;
+    private static String auditLine(String action, long actor, long id, String result) {
+        return "action=" + action + " actorMemberId=" + actor + " target=conversation:" + id + " result=" + result;
     }
 
     public static class AssignmentSqlProbe implements StatementInspector {
