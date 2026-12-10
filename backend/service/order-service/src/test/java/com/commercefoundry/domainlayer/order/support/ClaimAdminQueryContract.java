@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositor
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
+import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
@@ -28,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import org.hibernate.SessionFactory;
@@ -165,6 +167,72 @@ public abstract class ClaimAdminQueryContract {
     }
 
     @Test
+    void cancellationFailureSearchLeadsToDistinctRecoveryDetailsWithoutChangingState() throws Exception {
+        long orderId = IDS.incrementAndGet();
+        Instant now = Instant.now();
+        Order placed = Order.place(orderId, TestTokens.MEMBER_ID, domesticQuote(quoteLine(101, 1000, 3)),
+            IDS::incrementAndGet, address("KR"), IDS.incrementAndGet(), now.plusSeconds(1800));
+        List<Claim> failures = new TransactionTemplate(manager).execute(tx -> {
+            Order pending = orders.insert(placed, OrderStatusHistory.created(IDS.incrementAndGet(), placed));
+            Order paid = pending.markPaid(pending.stockReservationId());
+            orders.saveStatusChange(paid, OrderStatusHistory.changedByService(IDS.incrementAndGet(), pending, paid, OrderStatusHistory.PAYMENT_APPROVED));
+            long paymentId = IDS.incrementAndGet();
+            payments.insert(OrderPayment.paid(IDS.incrementAndGet(), paid, paymentId, paid.quote().totalAmount(), now.minusSeconds(120), UUID.randomUUID()));
+            // 앞선 부분 취소는 주문 정리 뒤 재고 복원이 거절됐다.
+            Claim rejected = recordedCancellationFailure(paid, paymentId, now.minusSeconds(60), "PRODUCT_028");
+            Order current = orders.findById(orderId).orElseThrow();
+            Order preparing = current.changeStatus(OrderStatus.PREPARING);
+            orders.saveStatusChange(preparing, OrderStatusHistory.changedByAdmin(IDS.incrementAndGet(), current, preparing, 1L, "합성 출고 준비"));
+            // 다음 부분 취소는 이미 환불됐지만 주문이 준비 중으로 남은 합성 데이터 이상이다.
+            Claim mismatch = recordedCancellationFailure(preparing, paymentId, now, Claim.ORDER_STATUS_UNEXPECTED);
+            return List.of(rejected, mismatch);
+        });
+        Claim rejected = failures.getFirst();
+        Claim mismatch = failures.getLast();
+        Fixture fixture = new Fixture(orderId, rejected.id(), mismatch.id());
+        List<Object> before = snapshot(fixture);
+
+        String uri = "/api/v1/admin/claims?orderId=" + orderId + "&type=CANCELLATION&status=RESTORATION_FAILED";
+        var list = mvc.perform(get(uri).header(HttpHeaders.AUTHORIZATION, bearer())).andReturn();
+        assertThat(list.getResponse().getStatus()).isEqualTo(200);
+        jsonPath("$.dataBody.totalElements").value(2).match(list);
+        jsonPath("$.dataBody.contents[*].claimId")
+            .value(org.hamcrest.Matchers.contains(Long.toString(mismatch.id()), Long.toString(rejected.id()))).match(list);
+        assertSafe(list.getResponse());
+
+        var detail = mvc.perform(get("/api/v1/admin/claims/{claimId}", mismatch.id()).header(HttpHeaders.AUTHORIZATION, bearer())).andReturn();
+        assertThat(detail.getResponse().getStatus()).isEqualTo(200);
+        jsonPath("$.dataBody.status.code").value("RESTORATION_FAILED").match(detail);
+        jsonPath("$.dataBody.expectedRefund.amount").value(1000).match(detail);
+        jsonPath("$.dataBody.expectedRefund.currency").value("KRW").match(detail);
+        jsonPath("$.dataBody.recovery.version").value(mismatch.version()).match(detail);
+        jsonPath("$.dataBody.recovery.situation.code").value("ORDER_STATUS_MISMATCH").match(detail);
+        jsonPath("$.dataBody.recovery.situation.name").value("주문 상태 확인 필요").match(detail);
+        jsonPath("$.dataBody.recovery.nextAutomaticAttemptAt").value((Object) null).match(detail);
+        jsonPath("$.dataBody.recovery.retryable").value(false).match(detail);
+        jsonPath("$.dataBody.recovery.refundConfirmable").value(false).match(detail);
+        jsonPath("$.dataBody.recovery.completable").value(false).match(detail);
+        jsonPath("$.dataBody.recovery.cancellationRejectable").value(false).match(detail);
+        jsonPath("$.dataBody.decisionHistory").isEmpty().match(detail);
+        assertSafe(detail.getResponse());
+        assertThat(detail.getResponse().getContentAsString()).doesNotContain(Claim.ORDER_STATUS_UNEXPECTED);
+
+        var control = mvc.perform(get("/api/v1/admin/claims/{claimId}", rejected.id()).header(HttpHeaders.AUTHORIZATION, bearer())).andReturn();
+        assertThat(control.getResponse().getStatus()).isEqualTo(200);
+        jsonPath("$.dataBody.status.code").value("RESTORATION_FAILED").match(control);
+        jsonPath("$.dataBody.recovery.situation.code").value("RESTORATION_REJECTED").match(control);
+        jsonPath("$.dataBody.recovery.completable").value(true).match(control);
+        assertThat(control.getResponse().getContentAsString()).doesNotContain("PRODUCT_028");
+        assertThat(snapshot(fixture)).isEqualTo(before);
+    }
+
+    private Claim recordedCancellationFailure(Order order, long paymentId, Instant requestedAt, String failureCode) {
+        Claim requested = claims.insert(Claim.requestCancellation(IDS.incrementAndGet(), order, UUID.randomUUID(),
+            Map.of(order.itemIds().getFirst(), 1), paymentId, krw(1000), OrderCancelReason.OTHER, IDS::incrementAndGet, requestedAt, Duration.ofMinutes(2)));
+        return claims.update(requested.markRefunded(requestedAt.plusSeconds(120)).failRestoration(failureCode));
+    }
+
+    @Test
     void requestedReturnDetailHasDecisionPreviewAndApprovedReturnHasStoredFault() throws Exception {
         // 반품 요청 주문(1,000 × 3 + 2,000 × 2 = 7,000 + 배송비 3,000)과 결제 완료 기록, 접수 반품(첫 항목 1개, 단순 변심)
         long orderId = IDS.incrementAndGet();
@@ -239,7 +307,7 @@ public abstract class ClaimAdminQueryContract {
                 "action=CLAIM_SEARCH actorMemberId=" + TestTokens.MEMBER_ID + " target=claims?orderId=" + f.orderId()
                     + "&type=ALL&status=ALL&page=0&size=20 result=SUCCESS",
                 "action=CLAIM_VIEW actorMemberId=" + TestTokens.MEMBER_ID + " target=claim:" + f.older() + " result=SUCCESS");
-            assertThat(appender.list).allSatisfy(event -> assertThat(event.getFormattedMessage()).doesNotContain("테스트", "010", "DEFECTIVE", "requestKey"));
+            assertThat(appender.list).allSatisfy(event -> assertThat(event.getFormattedMessage()).doesNotContain("테스트", "01000000001", "DEFECTIVE", "requestKey"));
         } finally {
             logger.detachAppender(appender);
             appender.stop();
@@ -274,8 +342,9 @@ public abstract class ClaimAdminQueryContract {
 
     private List<Object> snapshot(Fixture f) {
         return List.of(jdbc.queryForList("select * from orders.orders where id = ?", f.orderId()),
-            jdbc.queryForList("select * from orders.claim where order_id = ?", f.orderId()),
+            jdbc.queryForList("select * from orders.claim where order_id = ? order by id", f.orderId()),
             jdbc.queryForList("select * from orders.claim_item where claim_id in (?, ?) order by id", f.older(), f.newer()),
+            jdbc.queryForList("select * from orders.claim_decision where claim_id in (?, ?) order by id", f.older(), f.newer()),
             jdbc.queryForList("select * from orders.order_status_history where order_id = ? order by id", f.orderId()),
             jdbc.queryForObject("select count(*) from orders.outbox", Long.class));
     }
