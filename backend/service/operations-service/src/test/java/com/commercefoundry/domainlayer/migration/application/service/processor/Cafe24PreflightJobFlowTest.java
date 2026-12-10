@@ -26,6 +26,9 @@ import com.commercefoundry.domainlayer.migration.application.exception.Migration
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24PreflightSourcePort;
 import com.commercefoundry.domainlayer.migration.application.service.Cafe24PreflightAdminFacade;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Approval;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.ImageMapping;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Mappings;
 import com.commercefoundry.domainlayer.migration.domain.model.Cafe24PreflightEncoding;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -33,7 +36,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -63,8 +68,9 @@ class Cafe24PreflightJobFlowTest {
     private final Cafe24PreflightInputProcessor input = new Cafe24PreflightInputProcessor(storage, Clock.fixed(NOW, ZoneOffset.UTC));
     private final Cafe24PreflightRegistrationProcessor registration = new Cafe24PreflightRegistrationProcessor(input, JSON);
     private final Cafe24PreflightAdminFacade facade = new Cafe24PreflightAdminFacade(registration, jobs, new Cafe24PreflightPresenter());
-    private final Cafe24ProductPreflightJobProcessor handler =
-        new Cafe24ProductPreflightJobProcessor(input, new Cafe24ProductPreflightProcessor(new CsvMigrationSourceReader()), JSON);
+    private final Cafe24ProductPreflightProcessor preflight = new Cafe24ProductPreflightProcessor(new CsvMigrationSourceReader());
+    private final Cafe24ProductPreflightJobProcessor handler = new Cafe24ProductPreflightJobProcessor(input, preflight, JSON);
+    private final Cafe24ValidatedImportPlanProcessor planner = new Cafe24ValidatedImportPlanProcessor(input, preflight);
 
     @Test
     void snapshotsMetadataWithoutReadingTheBodyAtRegistration() {
@@ -313,6 +319,64 @@ class Cafe24PreflightJobFlowTest {
         assertThat(handler.execute(execution(payloadJson)).file().bytes()).isEqualTo(result.file().bytes());
         verify(storage, times(3)).read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG);
         verify(storage, times(3)).read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG);
+        verifyNoMoreInteractions(storage);
+    }
+
+    @Test
+    void keepsCollidingRowEvidenceSeparateAndRejectsThePlanForTheSameApprovedCsv() {
+        byte[] products = """
+            productCode,name,salePrice,listPrice
+            SYN-READY,합성 정상 상품,39000,
+            SYN-HOLD,합성 정가 보류,42000,43000
+
+            ,합성 키 누락 상품,40000,
+            SYN-BAD-SKU,합성 옵션 보류,42000,
+            """.getBytes(StandardCharsets.UTF_8);
+        byte[] skus = """
+            productCode,skuCode,색상,크기,priceDelta,saleStatus
+            SYN-BAD-SKU,SKU-VALID-SIBLING,합성 파랑,소,0,ON_SALE
+            SYN-BAD-SKU,SKU-BAD-DELTA,합성 빨강,소,synthetic-invalid-delta,ON_SALE
+            ,SKU-MISSING-PRODUCT,합성 검정,소,0,ON_SALE
+            SYN-HOLD,SKU-PRICE-TIE,합성 파랑,중,1000,ON_SALE
+            SYN-READY,SKU-READY,합성 파랑,대,0,ON_SALE
+            """.getBytes(StandardCharsets.UTF_8);
+        given(storage.read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG)).willReturn(products);
+        given(storage.read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG)).willReturn(skus);
+        var payload = Cafe24PreflightJobPayload.paired(MEMBER_ID, Cafe24PreflightEncoding.UTF_8,
+            new Cafe24PreflightJobPayload.Snapshot(SOURCE_ID, (long) products.length, ETAG),
+            new Cafe24PreflightJobPayload.Snapshot(SKU_ID, (long) skus.length, SKU_ETAG));
+
+        var file = handler.execute(execution(request(payload).payloadJson())).file();
+        var report = JSON.readTree(file.bytes());
+        assertThat(report.at("/products/issues")).isEqualTo(JSON.readTree("""
+            [{"rowNumber":3,"field":"sourceKey","code":"SOURCE_KEY_REQUIRED"}]
+            """));
+        assertThat(report.at("/options/issues")).isEqualTo(JSON.readTree("""
+            [
+              {"sourceFile":"SKU","rowNumber":3,"field":"sourceKey","code":"SOURCE_KEY_REQUIRED"},
+              {"sourceFile":"PRODUCT","rowNumber":2,"field":"listPrice","code":"OPTION_LIST_PRICE_CONFLICT"},
+              {"sourceFile":"SKU","rowNumber":2,"field":"priceDelta","code":"OPTION_PRICE_INVALID"}
+            ]
+            """));
+        assertThat(new String(file.bytes(), StandardCharsets.UTF_8))
+            .doesNotContain("SYN-READY", "SYN-HOLD", "SYN-BAD-SKU", "SKU-VALID-SIBLING", "SKU-BAD-DELTA",
+                "SKU-MISSING-PRODUCT", "SKU-PRICE-TIE", "SKU-READY", "합성", "synthetic-invalid-delta",
+                SOURCE_ID.toString(), SKU_ID.toString(), "immutable-etag", "synthetic-sku-version");
+
+        var noImages = new ImageMapping(Set.of(), Map.of());
+        var mappings = new Mappings(1, 1, Map.of("SYN-READY", "SYN-CATEGORY", "SYN-HOLD", "SYN-CATEGORY",
+            "SYN-BAD-SKU", "SYN-CATEGORY"), Map.of("SYN-CATEGORY", 42L),
+            Map.of("SYN-READY", noImages, "SYN-HOLD", noImages, "SYN-BAD-SKU", noImages));
+        var approval = new Approval(planner.sourceRevision(payload, products, skus), mappings);
+
+        assertThatThrownBy(() -> planner.assemble(approval, payload, products, skus, mappings))
+            .isInstanceOfSatisfying(MigrationException.class, failure -> {
+                assertThat(failure.getErrorCode()).isEqualTo(MigrationErrorCode.IMPORT_PLAN_REJECTED);
+                assertThat(failure.getMessage()).isEqualTo(MigrationErrorCode.IMPORT_PLAN_REJECTED.getMessage());
+                assertThat(failure.getCause()).isNull();
+            });
+        verify(storage).read(MEMBER_ID, SOURCE_ID, MAX_BYTES, ETAG);
+        verify(storage).read(MEMBER_ID, SKU_ID, MAX_BYTES, SKU_ETAG);
         verifyNoMoreInteractions(storage);
     }
 
