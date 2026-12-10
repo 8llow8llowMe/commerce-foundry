@@ -453,6 +453,64 @@ describe('SupportWidget', () => {
     expect(request.mock.calls[10]?.[0]).toBe(path + '/456/messages?cursor=1');
   });
 
+  it('같은 상담의 이력 읽기가 끝난 뒤에만 닫기 전 초안을 되살린다', async () => {
+    const existing = [message(1, 'CUSTOMER', 'Previous inquiry')];
+    const reopenedHistory = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockResolvedValueOnce(page(1, existing))
+      .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+      .mockReturnValueOnce(reopenedHistory.promise);
+
+    render();
+    await click(labels.title);
+    const draft = 'Edited draft with trailing space ';
+    setDraft(draft);
+    await click(labels.close);
+    expect(container.querySelector('textarea')).toBeNull();
+
+    await click(labels.title);
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(textInOrder()).toEqual([]);
+    await act(async () => reopenedHistory.resolve(page(1, existing)));
+    expect(textInOrder()).toEqual(['YouPrevious inquiry']);
+    expect(container.querySelector('textarea')?.value).toBe(draft);
+    expect(button(labels.order.label).disabled).toBe(true);
+    expect(
+      request.mock.calls.filter(([url, init]) => url !== path && init?.method === 'POST'),
+    ).toEqual([]);
+  });
+
+  it.each(['다른 상담', '이력 권한 거부', '새 세션'] as const)(
+    '%s에서는 닫은 위젯의 초안을 복원하지 않는다',
+    async (boundary) => {
+      const same = conversation('WAITING_AGENT');
+      request.mockResolvedValueOnce(envelope(same)).mockResolvedValueOnce(page(0));
+
+      render();
+      await click(labels.title);
+      setDraft('Previous private draft');
+      await click(labels.close);
+
+      if (boundary === '새 세션') {
+        render(false);
+        render();
+      }
+      const reopened = boundary === '다른 상담' ? { ...same, id: '456' } : same;
+      request
+        .mockResolvedValueOnce(envelope(reopened))
+        .mockResolvedValueOnce(boundary === '이력 권한 거부' ? envelope(null, 403) : page(0));
+      await click(labels.title);
+      if (boundary === '이력 권한 거부') {
+        expect(container.querySelector('textarea')).toBeNull();
+        await click(labels.close);
+        request.mockResolvedValueOnce(envelope(same)).mockResolvedValueOnce(page(0));
+        await click(labels.title);
+      }
+      expect(container.querySelector('textarea')?.value).toBe('');
+    },
+  );
+
   it.each(['ko', 'en'] as const)(
     '%s 빠른 문의는 초안을 채우거나 배송 확인을 안내한다',
     async (locale) => {

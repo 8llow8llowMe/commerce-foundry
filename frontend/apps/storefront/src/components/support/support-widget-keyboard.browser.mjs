@@ -700,7 +700,7 @@ for (const [locale, labels] of Object.entries(cases)) {
 }
 
 for (const [locale, labels] of Object.entries(cases)) {
-  test(`${locale} 빠른 문의에서 공개 안내와 보호된 주문 내역을 열고 상담을 유지한다`, async () => {
+  test(`${locale} 빠른 문의와 주문 내역을 사용하고 같은 언어의 페이지 이동 뒤 초안을 이어 쓴다`, async () => {
     const copy = quickActionLabels[locale];
     const shipment = shipmentLabels[locale];
     const token = `synthetic-quick-actions-${locale}`;
@@ -790,8 +790,11 @@ for (const [locale, labels] of Object.entries(cases)) {
       await page.keyboard.press('Enter');
       assert.equal(await input.inputValue(), copy.orderDraft);
       assert.ok(await isFocused(input));
-      const draft = copy.orderDraft + ' Existing synthetic draft.';
-      await input.fill(draft);
+      const suffix = ' Existing synthetic draft.';
+      const draft = copy.orderDraft + suffix;
+      await page.keyboard.type(suffix);
+      assert.equal(await input.inputValue(), draft);
+      assert.ok(await order.isDisabled());
 
       const guide = dialog.getByRole('button', { name: copy.guide, exact: true });
       await tabTo(page, guide, 'Shift+Tab', dialog);
@@ -836,6 +839,44 @@ for (const [locale, labels] of Object.entries(cases)) {
       await waiting.waitFor();
       assert.deepEqual(member.writes, []);
       assert.deepEqual(browserSupportCalls, [conversations, messages]);
+
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await isFocused(entry));
+      const termsPath = labels.prefix + '/terms';
+      await page.getByRole('contentinfo').locator(`a[href="${termsPath}"]`).click();
+      await page.waitForURL(origin + termsPath);
+      assert.equal(await page.locator('html').getAttribute('lang'), locale);
+      const launcher = page.getByRole('button', { name: labels.dialog, exact: true });
+      await tabTo(page, launcher, 'Tab');
+      await page.keyboard.press('Enter');
+      await history.getByText(inquiry, { exact: true }).waitFor();
+      await waiting.waitFor();
+      assert.ok(await isFocused(dialog.getByRole('button', { name: labels.close, exact: true })));
+      assert.equal(await input.inputValue(), draft);
+      assert.ok(await order.isDisabled());
+      const delivery = dialog.getByRole('button', { name: shipment.topic, exact: true });
+      await tabTo(page, delivery, 'Tab', dialog);
+      await page.keyboard.press('Enter');
+      assert.equal(await delivery.getAttribute('aria-expanded'), 'true');
+      assert.ok(await isFocused(delivery));
+      assert.equal(await input.inputValue(), draft);
+      // 닫기 이벤트가 도착하기 전에 같은 위젯을 다시 연다.
+      await launcher.evaluate((button) => {
+        document.getElementById(button.getAttribute('aria-controls')).close();
+        button.click();
+      });
+      await history.getByText(inquiry, { exact: true }).waitFor();
+      assert.equal(await input.inputValue(), draft);
+      assert.deepEqual(member.writes, []);
+      assert.deepEqual(browserSupportCalls, [
+        conversations,
+        messages,
+        conversations,
+        messages,
+        conversations,
+        messages,
+      ]);
     } finally {
       await context.close();
       members.delete(authorization);
