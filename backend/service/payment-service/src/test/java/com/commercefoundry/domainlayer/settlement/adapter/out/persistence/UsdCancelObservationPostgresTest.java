@@ -44,6 +44,7 @@ import com.commercefoundry.domainlayer.settlement.application.service.processor.
 import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementReconcileProcessor;
 import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementCalendar;
+import com.commercefoundry.domainlayer.settlement.domain.model.SettlementCollectionSummary;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDay;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementDayStatus;
 import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatch;
@@ -57,9 +58,11 @@ import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -352,6 +355,103 @@ class UsdCancelObservationPostgresTest {
         assertFeesAfterKrwReconciliation();
         assertThat(ledgerReader.findByPaymentIds(paymentIds)).containsExactlyInAnyOrderElementsOf(originalLedger);
         assertThat(storedUsdCancels()).isEqualTo(originalUsdCancels);
+    }
+
+    @Test
+    void correctedLaterSoldDateCommitsOnlyCompleteSourceAndKeepsCurrencyStatesIndependent() {
+        LocalDate cancelDate = SOLD_DATE.plusDays(1);
+        Instant cancelRecordedAt = SettlementCalendar.startOf(cancelDate);
+        SettlementDay usdState = new TransactionTemplate(transactionManager).execute(status -> {
+            savePayment(KRW_PAYMENT, KRW_KEY, Money.of(12_300, KRW), PaymentStatus.PARTIAL_CANCELED);
+            savePayment(USD_PAYMENT, USD_KEY, Money.of(10_000, USD), PaymentStatus.PARTIAL_CANCELED);
+            em.persist(PaymentCancelEntity.from(new PaymentCancel(906, KRW_PAYMENT, Money.of(1_200, KRW), SUCCEEDED)));
+            em.persist(PaymentCancelEntity.from(new PaymentCancel(907, USD_PAYMENT, Money.of(1_200, USD), SUCCEEDED)));
+            // 취소가 원장에 먼저 기록됐고 실행 시에는 3일 유예가 지난 상태다.
+            em.flush();
+            Timestamp ledgerTimestamp = Timestamp.from(cancelRecordedAt);
+            jdbc.update("update payment.payment_cancel set created_at = ?, updated_at = ? where claim_id in (?, ?)", ledgerTimestamp, ledgerTimestamp, 906L, 907L);
+            // 같은 날짜의 별도 통화 상태를 저장소에 합성한다. 기존 대사 진입점은 KRW만 실행한다.
+            long runId = 9_100_000_001L;
+            var independent = SettlementDay.claimed(9_100_000_002L, cancelDate, USD, runId, NOW.minusSeconds(60));
+            return days.save(independent.collected(runId, new SettlementCollectionSummary(1, -1_200, -4, -1_196, USD), NOW.minusSeconds(50))
+                .fail(runId));
+        });
+        var initialLedger = ledgerReader.findByPaymentIds(List.of(KRW_PAYMENT, USD_PAYMENT));
+        when(source.getSettlements(anyString(), eq(SOLD_DATE), eq(SOLD_DATE), eq("soldDate"), eq(1), anyInt())).thenReturn(payload(
+            row("earlier-krw-approval", KRW_KEY, KRW, "12300", "200", false),
+            row("earlier-usd-approval", USD_KEY, USD, "100.00", "0.50", false)));
+
+        assertThat(reconciliation.reconcile(new SettlementReconcileCommand(SOLD_DATE)).newMismatchCount()).isEqualTo(1);
+        var opened = mismatches.findByPaymentKeys(List.of(KRW_KEY, USD_KEY)).getFirst();
+        assertThat(opened).extracting(SettlementMismatch::soldDate, SettlementMismatch::type, SettlementMismatch::status,
+            SettlementMismatch::expectedAmount, SettlementMismatch::actualAmount, SettlementMismatch::currency)
+            .containsExactly(SOLD_DATE, SettlementMismatchType.CANCEL_TOTAL, SettlementMismatchStatus.OPEN, 1_200L, 0L, KRW);
+        var approvalDay = days.findBySoldDates(List.of(SOLD_DATE), KRW);
+
+        var usdCancel = row("later-usd-cancel", USD_KEY, USD, "-12.00", "-0.04", true).put("soldDate", cancelDate.toString())
+            .put("approvedAt", "2026-11-20T00:00:01+09:00").put("payOutAmount", new BigDecimal("-11.96"));
+        var updatedUsdCancel = usdCancel.deepCopy().put("paidOutDate", cancelDate.plusDays(4).toString());
+        var krwCancel = row("later-krw-cancel", KRW_KEY, KRW, "-1200", "0", true).put("soldDate", cancelDate.toString());
+        // 첫 페이지는 원천의 페이지 크기를 채우되 모두 같은 거래를 전달한다.
+        byte[] fullPage = payload(Collections.nCopies(5_000, updatedUsdCancel).toArray(ObjectNode[]::new));
+        byte[] conflictingPage = payload(krwCancel, updatedUsdCancel.deepCopy().put("paidOutDate", cancelDate.plusDays(5).toString()));
+        byte[] correctedPage = payload(krwCancel, updatedUsdCancel);
+        when(source.getSettlements(anyString(), eq(cancelDate), eq(cancelDate), eq("soldDate"), eq(1), anyInt()))
+            .thenReturn(payload(usdCancel), fullPage, fullPage, fullPage);
+        when(source.getSettlements(anyString(), eq(cancelDate), eq(cancelDate), eq("soldDate"), eq(2), anyInt()))
+            .thenReturn(conflictingPage, correctedPage, correctedPage);
+        var command = new SettlementReconcileCommand(cancelDate);
+
+        assertThat(reconciliation.reconcile(command).newMismatchCount()).isZero();
+        var before = storedItems();
+        var previous = days.findBySoldDates(List.of(cancelDate), KRW).getFirst();
+        assertThat(before.get("later-usd-cancel")).containsEntry("amount", -1_200L).containsEntry("currency", "USD").containsEntry("paid_out_date", null);
+        assertThat(mismatches.findByPaymentKeys(List.of(KRW_KEY, USD_KEY))).containsExactly(opened);
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(10));
+        assertThatThrownBy(() -> reconciliation.reconcile(command)).isInstanceOfSatisfying(SettlementException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(SettlementErrorCode.PG_COLLECTION_FAILED));
+        assertThat(storedItems()).isEqualTo(before);
+        assertThat(days.findBySoldDates(List.of(cancelDate), KRW)).singleElement()
+            .extracting(SettlementDay::id, SettlementDay::status, SettlementDay::collectedAt, SettlementDay::reconciledAt)
+            .containsExactly(previous.id(), SettlementDayStatus.FAILED, previous.collectedAt(), previous.reconciledAt());
+        assertThat(days.findBySoldDates(List.of(cancelDate), USD)).containsExactly(usdState);
+        assertThat(mismatches.findByPaymentKeys(List.of(KRW_KEY, USD_KEY))).containsExactly(opened);
+
+        Instant correctedAt = NOW.plusSeconds(20);
+        when(clock.instant()).thenReturn(correctedAt);
+        var corrected = reconciliation.reconcile(command);
+        assertThat(corrected.itemCount()).isEqualTo(1);
+        assertThat(corrected.newMismatchCount()).isZero();
+        assertThat(corrected.autoClearedCount()).isEqualTo(1);
+        var stored = storedItems();
+        assertThat(stored).containsOnlyKeys("earlier-krw-approval", "earlier-usd-approval", "later-usd-cancel", "later-krw-cancel");
+        assertThat(stored.get("earlier-krw-approval")).isEqualTo(before.get("earlier-krw-approval"));
+        assertThat(stored.get("earlier-usd-approval")).isEqualTo(before.get("earlier-usd-approval"));
+        assertThat(stored.get("later-usd-cancel")).containsEntry("id", before.get("later-usd-cancel").get("id"))
+            .containsEntry("collected_at", Timestamp.from(correctedAt));
+        assertThat(items.findByPaymentKeys(List.of(USD_KEY))).filteredOn(PgSettlementItem::canceled)
+            .extracting(PgSettlementItem::soldDate, PgSettlementItem::approvedAt, PgSettlementItem::paidOutDate)
+            .containsExactly(tuple(cancelDate, SettlementCalendar.startOf(SOLD_DATE).plusSeconds(1), cancelDate.plusDays(4)));
+        assertThat(mismatches.findByPaymentKeys(List.of(KRW_KEY, USD_KEY))).singleElement()
+            .extracting(SettlementMismatch::id, SettlementMismatch::soldDate, SettlementMismatch::status, SettlementMismatch::resolution,
+                SettlementMismatch::resolvedAt)
+            .containsExactly(opened.id(), SOLD_DATE, SettlementMismatchStatus.RESOLVED, AUTO_CLEARED, correctedAt);
+        var resolved = mismatches.findByPaymentKeys(List.of(KRW_KEY, USD_KEY));
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(30));
+        var replay = reconciliation.reconcile(command);
+        assertThat(replay.newMismatchCount()).isZero();
+        assertThat(replay.autoClearedCount()).isZero();
+        assertThat(replay.staleDeletedCount()).isZero();
+        assertThat(storedItems()).isEqualTo(stored);
+        assertThat(mismatches.findByPaymentKeys(List.of(KRW_KEY, USD_KEY))).isEqualTo(resolved);
+        assertThat(days.findBySoldDates(List.of(SOLD_DATE), KRW)).isEqualTo(approvalDay);
+        assertThat(days.findBySoldDates(List.of(cancelDate), USD)).containsExactly(usdState);
+        assertThat(days.findBySoldDates(List.of(cancelDate), KRW)).singleElement()
+            .extracting(SettlementDay::id, SettlementDay::status, SettlementDay::itemCount, SettlementDay::mismatchCount)
+            .containsExactly(previous.id(), SettlementDayStatus.RECONCILED, 1, 0);
+        assertThat(ledgerReader.findByPaymentIds(List.of(KRW_PAYMENT, USD_PAYMENT))).containsExactlyInAnyOrderElementsOf(initialLedger);
     }
 
     private void assertKrwSummary(int itemCount, long pgAmount, long fee, long payOut, int mismatches) {
