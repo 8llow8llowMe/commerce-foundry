@@ -123,6 +123,21 @@ class AdminNotificationRecipientQueryAdapterTest {
         assertThat(definition).contains("(role, deactivated_at, id)");
     }
 
+    @Test
+    @DisplayName("같은 운영자가 대표 자격을 잃거나 회복하면 다음 수신자 조회에 반영한다")
+    void recipientQueryReflectsRoleLossAndRestoration() {
+        save(7L, MemberRole.OWNER, null);
+        save(8L, MemberRole.ADMIN, null);
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(recipients.findIds(0L, 100, null)).containsExactly(7L, 8L);
+        assertThat(jdbcTemplate.update("update auth.member set role = ? where id = ?", MemberRole.MANAGER.name(), 7L)).isOne();
+        assertThat(recipients.findIds(0L, 100, null)).containsExactly(8L);
+        assertThat(jdbcTemplate.update("update auth.member set role = ? where id = ?", MemberRole.OWNER.name(), 7L)).isOne();
+        assertThat(recipients.findIds(0L, 100, null)).containsExactly(7L, 8L);
+    }
+
     private void save(long id, MemberRole role, Instant deactivatedAt) {
         entityManager.persist(MemberEntity.builder().id(id).email("member" + id + "@example.com")
             .name("테스트").passwordHash("test-only-hash").role(role).deactivatedAt(deactivatedAt).build());

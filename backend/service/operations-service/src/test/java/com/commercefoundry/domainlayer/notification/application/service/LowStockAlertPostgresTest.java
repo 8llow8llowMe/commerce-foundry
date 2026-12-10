@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.notification.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.notification.adapter.in.admin.controller.NotificationAdminController;
 import com.commercefoundry.domainlayer.notification.adapter.in.admin.dto.item.NotificationAdminItem;
 import com.commercefoundry.domainlayer.notification.adapter.in.admin.presenter.NotificationAdminPresenter;
 import com.commercefoundry.domainlayer.notification.adapter.in.scheduler.LowStockAlertScheduler;
@@ -14,12 +15,16 @@ import com.commercefoundry.domainlayer.notification.application.port.in.Notifica
 import com.commercefoundry.domainlayer.notification.application.service.processor.NotificationAdminProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.global.properties.LowStockAlertProperties;
+import com.commercefoundry.global.properties.NotificationProperties;
+import com.commercefoundry.security.principal.MemberPrincipal;
+import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.function.Function;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.provider.jdbc.JdbcLockProvider;
@@ -33,10 +38,17 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -80,6 +92,7 @@ class LowStockAlertPostgresTest {
     @Autowired LowStockAlertScheduler scheduler;
     @Autowired LowStockAlertProperties properties;
     @Autowired NotificationAdminUseCase inbox;
+    @Autowired NotificationAdminController inboxController;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactions;
     @Autowired LowStockAlertFlowConfig.SampleClock clock;
@@ -88,6 +101,8 @@ class LowStockAlertPostgresTest {
     @Autowired LowStockAlertFlowConfig.ScriptedRecipients recipients;
     @Autowired LowStockAlertFlowConfig.RecordingStreams streams;
     @Autowired LowStockAlertFlowConfig.CountingPush delivery;
+    @MockitoBean NotificationProperties notificationProperties;
+    @MockitoBean(name = "notificationStreamTaskScheduler") TaskScheduler notificationStreamTaskScheduler;
 
     @BeforeEach
     void clear() {
@@ -187,6 +202,65 @@ class LowStockAlertPostgresTest {
     }
 
     @Test
+    void currentRecipientsChangeWithoutRemovingOrBackfillingTheOwnInbox() throws Exception {
+        Instant firstObservedAt = clock.now;
+        Duration period = Duration.ofMinutes(10);
+        streams.expect(5);
+        observeAt(firstObservedAt, List.of(SKU_ID));
+
+        var original = inboxItems(RECIPIENT).getFirst();
+        var otherOriginal = inboxItems(OTHER_RECIPIENT).getFirst();
+        long originalId = Long.parseLong(original.notificationId());
+
+        // 대표가 매니저가 된 뒤의 Auth 응답에는 계속 대표인 다른 운영자만 남는다.
+        recipients.ids = () -> List.of(OTHER_RECIPIENT);
+        observeAt(firstObservedAt.plus(period), List.of(SKU_ID, 12L));
+        var otherOnly = assertNewWarning(OTHER_RECIPIENT, otherOriginal);
+        long otherOnlyId = Long.parseLong(otherOnly.notificationId());
+        assertThatThrownBy(() -> asRecipient(MemberRole.CUSTOMER, member -> inboxController.list(member, 0, 10)))
+            .isInstanceOf(AccessDeniedException.class);
+        var marked = asRecipient(MemberRole.MANAGER, member -> {
+            assertThat(inboxController.list(member, 0, 10).getBody().dataBody().contents()).containsExactly(original);
+            assertThat(inboxController.unreadCount(member).getBody().dataBody().count()).isOne();
+            assertThatThrownBy(() -> inboxController.markRead(member, otherOnlyId))
+                .isInstanceOfSatisfying(NotificationException.class,
+                    exception -> assertThat(exception.getErrorCode()).isEqualTo(NotificationErrorCode.NOT_FOUND));
+            var result = inboxController.markRead(member, originalId).getBody().dataBody();
+            assertThat(result.notificationId()).isEqualTo(original.notificationId());
+            assertThat(result.read()).isTrue();
+            assertThat(inboxController.unreadCount(member).getBody().dataBody().count()).isZero();
+            return result;
+        });
+        var readAt = jdbc.queryForObject("select read_at from operations.notification where id = ?", Timestamp.class, originalId);
+        assertThat(readAt).isNotNull();
+        assertThat(inboxItems(OTHER_RECIPIENT)).containsExactly(otherOnly, otherOriginal);
+
+        // 수신 자격이 돌아와도 같은 관측 대상만으로는 지난 알림이 추가되지 않는다.
+        recipients.ids = () -> List.of(RECIPIENT, OTHER_RECIPIENT);
+        observeAt(firstObservedAt.plus(period.multipliedBy(2)), List.of(SKU_ID, 12L));
+        assertThat(inboxItems(RECIPIENT)).containsExactly(marked);
+        assertThat(inboxItems(OTHER_RECIPIENT)).containsExactly(otherOnly, otherOriginal);
+        assertThat(delivery.batches).hasValue(2);
+
+        observeAt(firstObservedAt.plus(period.multipliedBy(3)), List.of(SKU_ID, 12L, 13L));
+        var restoredWarning = assertNewWarning(RECIPIENT, marked);
+        assertThat(restoredWarning.title()).contains("옵션 1개가 새로");
+        var restoredInbox = asRecipient(MemberRole.OWNER, member -> inboxController.list(member, 0, 10).getBody().dataBody().contents());
+        assertThat(restoredInbox).containsExactly(restoredWarning, marked);
+        var otherItems = inboxItems(OTHER_RECIPIENT);
+        assertThat(otherItems).hasSize(3);
+        assertThat(otherItems.subList(1, 3)).containsExactly(otherOnly, otherOriginal);
+        assertThat(inbox.unreadCount(RECIPIENT).count()).isOne();
+        assertThat(jdbc.queryForObject("select read_at from operations.notification where id = ?", Timestamp.class, originalId)).isEqualTo(readAt);
+        assertThat(recipients.calls).hasValue(4);
+        assertThat(delivery.batches).hasValue(3);
+        assertThat(streams.await()).isTrue();
+        assertThat(streams.pushed).extracting(Notification::id).containsExactlyInAnyOrder(originalId, otherOnlyId,
+            Long.parseLong(otherOriginal.notificationId()), Long.parseLong(restoredWarning.notificationId()),
+            Long.parseLong(otherItems.getFirst().notificationId()));
+    }
+
+    @Test
     void heldLeaseSkipsWholeScanThenExpiredLeaseRunsAgain() throws Exception {
         source.serve(clock.now, List.of(11L));
         holdLease(Instant.now().plus(Duration.ofMinutes(10)));
@@ -214,6 +288,19 @@ class LowStockAlertPostgresTest {
 
     private List<NotificationAdminItem> inboxItems(long recipient) {
         return inbox.list(recipient, 0, 10).contents();
+    }
+
+    private <T> T asRecipient(MemberRole role, Function<MemberPrincipal, T> action) {
+        var previous = SecurityContextHolder.getContext();
+        var member = new MemberPrincipal(RECIPIENT, role, "synthetic-low-stock-inbox", clock.now);
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(member, null, List.of(new SimpleGrantedAuthority(role.authority()))));
+        SecurityContextHolder.setContext(context);
+        try {
+            return action.apply(member);
+        } finally {
+            SecurityContextHolder.setContext(previous);
+        }
     }
 
     private void assertOriginalInbox(NotificationAdminItem marked, NotificationAdminItem otherOriginal) {
@@ -257,7 +344,8 @@ class LowStockAlertPostgresTest {
 
     /** 실제 어드민 알림 조회 구현과 운영과 같은 ShedLock 테이블을 사용한다. */
     @TestConfiguration(proxyBeanMethods = false)
-    @Import({LowStockAlertLockAdapter.class, NotificationAdminFacade.class, NotificationAdminProcessor.class,
+    @EnableMethodSecurity
+    @Import({LowStockAlertLockAdapter.class, NotificationAdminController.class, NotificationAdminFacade.class, NotificationAdminProcessor.class,
         NotificationAdminPresenter.class, NotificationRepositoryAdapter.class})
     static class PostgresConfig {
         @Bean
