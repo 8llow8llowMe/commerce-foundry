@@ -266,7 +266,7 @@ export function PurchasePanel({
         onSelect={select}
       />
 
-      {sku && sku.additionalPrice.amount > 0 && (
+      {sku && sku.saleStatus.code !== 'STOP_SELLING' && sku.additionalPrice.amount > 0 && (
         <p className="text-sm text-muted-fg">
           {fill(t.surcharge, { amount: formatMoney(sku.additionalPrice) })}
         </p>

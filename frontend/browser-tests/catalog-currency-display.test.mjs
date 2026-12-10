@@ -19,6 +19,7 @@ import {
   ADMIN_TOKEN,
   CATEGORY,
   PRODUCTS,
+  SOLD_OUT_PRODUCT,
   startCatalogCurrencyGateway,
 } from './fixtures/catalog-currency-gateway.mjs';
 
@@ -422,6 +423,130 @@ test(
               await menu.waitFor({ state: 'hidden' });
             }
             await selectPricedOption(page, product, from, ...prices[from]);
+          }),
+        );
+      }
+    });
+  },
+);
+
+async function assertRangePrice(page, scope, sale, range, label) {
+  const row = scope.locator('p:visible').filter({
+    has: page.getByText(range ? sale + '~ ' + label : sale, { exact: true }),
+  });
+  await row.waitFor();
+  assert.equal(await row.getByText('~', { exact: true }).count(), range ? 1 : 0);
+}
+
+test(
+  'catalog list and product detail preserve the same currency price and purchase availability',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-catalog-availability-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const gateway = await startCatalogCurrencyGateway({ availabilityPricing: true });
+    t.after(() => gateway.close());
+    const storefront = await buildApp(installWorkspace(scratch), gateway.origin, 'storefront');
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+
+    await withApp(t, storefront, async (origin) => {
+      for (const locale of ['ko', 'en']) {
+        await t.test(locale + ' list → detail', () =>
+          withCatalogPage(browser, gateway, origin, async (page) => {
+            const main = page.getByRole('main');
+            const en = locale === 'en';
+            const purchase = main.getByRole('button', {
+              name: en ? 'Add to bag' : '장바구니 담기',
+              exact: true,
+            });
+            const rangeLabel = en ? 'from' : '부터';
+            const cases = [
+              { key: 'krwDiscount' },
+              { key: 'usdDiscount', range: true },
+              { key: 'usdWithoutDiscount', unavailable: en ? 'No longer sold' : '판매 종료' },
+              {
+                key: 'usdWithoutDiscount',
+                product: SOLD_OUT_PRODUCT,
+                unavailable: en ? 'Sold out' : '품절',
+              },
+            ];
+
+            for (const { key, product = PRODUCTS[key], range = false, unavailable } of cases) {
+              const before = gateway.reads.length;
+              assert.equal((await page.goto(origin + shopPath(locale))).status(), 200);
+              const target = productPath(locale, product.productId);
+              const card = main
+                .getByRole('list')
+                .getByRole('link')
+                .and(page.locator(`a[href="${target}"]`));
+              const expected = EXPECTED_PRICES[key][locale];
+              await card.getByText(product.name[locale], { exact: true }).waitFor();
+              await assertRangePrice(page, card, expected.sale, range, rangeLabel);
+
+              if (unavailable) {
+                await card.getByText('· ' + unavailable, { exact: true }).waitFor();
+              }
+              await followLink(page, card, origin + target);
+              await main
+                .getByRole('heading', { level: 1, name: product.name[locale], exact: true })
+                .waitFor();
+              await assertRangePrice(page, main, expected.sale, range, rangeLabel);
+              assert.ok(await purchase.isDisabled());
+
+              if (unavailable) {
+                await main.getByRole('status').filter({ hasText: unavailable }).waitFor();
+                assert.equal(await main.getByText('$2.62', { exact: true }).count(), 0);
+                assert.equal(await main.getByText(/\+\$2\.57/).count(), 0);
+                await assertPrice(page, main, key, locale);
+              } else {
+                const group = main.getByRole('group', {
+                  name: en ? 'Finish' : '마감',
+                  exact: true,
+                });
+                const optionUnavailable =
+                  key === 'krwDiscount'
+                    ? en
+                      ? 'Oat finish (unavailable)'
+                      : '오트 마감 (선택 불가)'
+                    : en
+                      ? 'Oat finish (sold out)'
+                      : '오트 마감 (품절)';
+                assert.ok(
+                  await group
+                    .getByRole('radio', { name: optionUnavailable, exact: true })
+                    .isDisabled(),
+                );
+
+                const standard = group.getByRole('radio', {
+                  name: en ? 'Standard finish' : '기본 마감',
+                  exact: true,
+                });
+                assert.equal(await standard.getAttribute('value'), '31201');
+                await standard.press('Space');
+                assert.ok(await standard.isChecked());
+                await assertPrice(page, main, key, locale);
+                assert.ok(await purchase.isEnabled());
+              }
+
+              const reads = gateway.reads.slice(before);
+              for (const pathname of [
+                '/api/v1/products',
+                '/api/v1/products/' + product.productId,
+              ]) {
+                assert.ok(
+                  reads.some(
+                    (read) =>
+                      read.pathname === pathname && read.locale === locale && read.anonymous,
+                  ),
+                  `${locale}: expected anonymous ${pathname}`,
+                );
+              }
+            }
           }),
         );
       }

@@ -114,10 +114,10 @@ export type DisplayPrice = {
  * 클라이언트는 더하거나 빼지 않는다 — 금액은 모두 서버 값이다.
  */
 export function displayPrice(
-  product: Pick<ProductDetail, 'salePrice' | 'listPrice' | 'discountRate' | 'skus'>,
+  product: Pick<ProductDetail, 'salePrice' | 'listPrice' | 'discountRate' | 'saleStatus' | 'skus'>,
   sku: ProductSku | null,
 ): DisplayPrice {
-  if (sku) {
+  if (sku && sku.saleStatus.code !== 'STOP_SELLING') {
     // 정가 · 할인율은 상품의 표시 판매가(최저가)에 대한 값이다. 판매가가 다른 SKU 에 붙이면 틀린 정가가 된다
     const base =
       sku.salePrice.amount === product.salePrice.amount &&
@@ -129,9 +129,16 @@ export function displayPrice(
       from: false,
     };
   }
-  const surcharge = product.skus.some(
-    (candidate) => candidate.salePrice.amount !== product.salePrice.amount,
-  );
+  // 재고가 없어 품절인 SKU도 목록의 가격 범위에 들어간다. 상품 자체가 판매 종료면
+  // 상세 응답이 개별 SKU의 원래 상태를 가리므로 그 경우의 기존 범위 표시는 유지한다.
+  const surcharge =
+    !sku &&
+    product.skus.some(
+      (candidate) =>
+        (product.saleStatus.code === 'STOP_SELLING' ||
+          candidate.saleStatus.code !== 'STOP_SELLING') &&
+        candidate.salePrice.amount !== product.salePrice.amount,
+    );
   return {
     salePrice: product.salePrice,
     listPrice: product.listPrice,
