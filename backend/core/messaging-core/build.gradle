@@ -31,3 +31,27 @@ dependencies {
     // 모듈 자체 왕복 테스트는 내장 Kafka(KRaft)로 돈다 — Docker 없는 로컬에서도 발행 · 소비 · DLT 를 실제로 본다
     testImplementation 'org.springframework.kafka:spring-kafka-test'
 }
+
+// 실제 서비스 YAML을 읽는 프로필 회귀가 해당 설정 변경 PR에서도 선택되도록 입력을 선언한다.
+tasks.named('test') {
+    inputs.files(
+        rootProject.file('service/auth-service/src/main/resources/application.yml'),
+        rootProject.file('service/auth-service/src/main/resources/application-dev.yml'),
+        rootProject.file('service/auth-service/src/test/resources/application-test.yml'),
+        rootProject.file('service/operations-service/src/main/resources/application.yml'),
+        rootProject.file('service/operations-service/src/main/resources/application-dev.yml'),
+        rootProject.file('service/operations-service/src/test/resources/application-test.yml'),
+        rootProject.file('service/order-service/src/main/resources/application.yml'),
+        rootProject.file('service/order-service/src/main/resources/application-dev.yml'),
+        rootProject.file('service/order-service/src/test/resources/application-test.yml'),
+        rootProject.file('service/payment-service/src/main/resources/application.yml'),
+        rootProject.file('service/payment-service/src/main/resources/application-dev.yml'),
+        rootProject.file('service/payment-service/src/test/resources/application-test.yml'),
+        rootProject.file('service/product-service/src/main/resources/application.yml'),
+        rootProject.file('service/product-service/src/main/resources/application-dev.yml'),
+        rootProject.file('service/product-service/src/test/resources/application-test.yml'),
+        rootProject.file('service/support-service/src/main/resources/application.yml'),
+        rootProject.file('service/support-service/src/main/resources/application-dev.yml'),
+        rootProject.file('service/support-service/src/test/resources/application-test.yml')
+    )
+}
