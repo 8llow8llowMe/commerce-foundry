@@ -6,11 +6,13 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.campaign.adapter.out.sender.StubMarketingMessageSenderAdapter;
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingDeliveryHistoryQuery;
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryPage.Item;
+import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryWithExecution.ExecutionStatus;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingDeliveryHistoryUseCase;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
@@ -289,7 +291,13 @@ class MarketingDeliveryRoundtripPostgresTest {
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
         double stubCountBefore = stubAcceptances(MarketingScenario.RESTOCK);
         long jobCountBefore = marketingJobCount();
+        Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
         Reservation reservation = reserveWithPausedWorker(member, subject);
+        var historyQuery = new MarketingDeliveryHistoryQuery(from, from.plus(Duration.ofMinutes(10)), null, null, 100);
+        MarketingDelivery scheduled = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        Item scheduledItem = historyItemWithExecution(historyQuery, reservation, ExecutionStatus.QUEUED);
+        assertThat(scheduledItem.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
+        assertThat(scheduledItem.finishedAt()).isNull();
         assertThat(consent.requests.get()).isEqualTo(1);
 
         CompletableFuture<ConsentReply> firstExecutionResponse = consent.holdResponse();
@@ -298,38 +306,56 @@ class MarketingDeliveryRoundtripPostgresTest {
             await().atMost(TIMEOUT).untilAsserted(() -> assertThat(consent.requests.get()).isEqualTo(2));
             // 첫 실행의 HTTP 응답을 보류한 사이 소비자를 멈춰 재시도의 QUEUED 상태를 관측한다.
             pauseWorker();
+            assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.RUNNING)).isEqualTo(scheduledItem);
         } finally {
             firstExecutionResponse.complete(ConsentReply.UNAVAILABLE);
         }
 
-        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jobs.findById(reservation.jobId())).hasValueSatisfying(job -> {
-            assertThat(job.status()).isEqualTo(JobStatus.QUEUED);
-            assertThat(job.attempt()).isEqualTo(1);
-            assertThat(job.errorCode()).isEqualTo("MARKETING_CONSENT_UNAVAILABLE");
-        }));
-        assertThat(deliveries.findById(reservation.deliveryId())).hasValueSatisfying(delivery -> {
-            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SCHEDULED);
-            assertThat(delivery.finishedAt()).isNull();
-        });
+        Job waiting = awaitJob(reservation, JobStatus.QUEUED, 1, "MARKETING_CONSENT_UNAVAILABLE");
+        assertThat(waiting.finishedAt()).isNull();
+        assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.RETRY_WAITING)).isEqualTo(scheduledItem);
         assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore);
 
         List<String> signals = jobSignals(reservation.jobId());
-        assertThat(signals).map(signal -> codec.payload(codec.decode(signal), JobRunMessage.class).attempt()).containsExactly(0, 1);
+        assertJobSignalAttempts(reservation, signals, 0, 1);
 
-        consent.respondWith(stillAgreed ? ConsentReply.AGREED : ConsentReply.DENIED);
+        CompletableFuture<ConsentReply> retryResponse = consent.holdResponse();
         worker().resume();
+        Instant retryResponseReleasedAt;
+        try {
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(consent.requests.get()).isEqualTo(3));
+            retryResponseReleasedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        } finally {
+            retryResponse.complete(stillAgreed ? ConsentReply.AGREED : ConsentReply.DENIED);
+        }
         MarketingDeliveryStatus finalStatus = stillAgreed ? MarketingDeliveryStatus.STUB_ACCEPTED : MarketingDeliveryStatus.SKIPPED_NO_CONSENT;
         awaitCompletion(reservation, finalStatus, 2);
+        Job finishedJob = jobs.findById(reservation.jobId()).orElseThrow();
+        MarketingDelivery receipt = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        Item finishedItem = historyItemWithExecution(historyQuery, reservation, ExecutionStatus.SUCCEEDED);
+        assertThat(finishedJob.finishedAt()).isNotNull();
+        assertThat(finishedItem.status()).isEqualTo(finalStatus);
+        assertThat(receipt.finishedAt()).isAfterOrEqualTo(retryResponseReleasedAt);
+        assertThat(finishedItem.finishedAt()).isEqualTo(receipt.finishedAt());
+        assertThat(finishedItem.createdAt()).isEqualTo(scheduledItem.createdAt());
+        if (!stillAgreed) {
+            assertThat(receipt.version()).isEqualTo(scheduled.version() + 1);
+        }
 
-        // 동의가 있어도 완료된 작업의 원본·재시도 신호는 예약을 다시 실행할 수 없다.
+        // 재동의한 뒤에도 완료된 작업의 원본·재시도 신호는 같은 종료 기록을 보존한다.
         consent.respondWith(ConsentReply.AGREED);
         replayJobSignals(reservation.jobId(), signals);
-        awaitCompletion(reservation, finalStatus, 2);
+        assertThat(jobs.findById(reservation.jobId())).contains(finishedJob);
+        assertThat(deliveries.findByKey(MarketingScenario.RESTOCK, Long.parseLong(member), subject)).contains(receipt);
+        assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.SUCCEEDED)).isEqualTo(finishedItem);
         assertThat(jobSignals(reservation.jobId())).containsExactlyElementsOf(signals);
         assertThat(marketingJobStatuses(member, subject)).containsExactly("SUCCEEDED");
         assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 1);
         assertThat(consent.requests.get()).isEqualTo(3);
-        assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + (stillAgreed ? 1 : 0));
+        int dispatches = stillAgreed ? 1 : 0;
+        verify(sender, times(dispatches)).send(argThat(delivery -> belongsTo(delivery, reservation)));
+        assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + dispatches);
     }
 
     @ParameterizedTest
@@ -420,6 +446,12 @@ class MarketingDeliveryRoundtripPostgresTest {
 
     private Item historyItem(MarketingDeliveryHistoryQuery query, Reservation reservation) {
         return history.read(query).items().stream().filter(item -> item.deliveryId() == reservation.deliveryId()).findFirst().orElseThrow();
+    }
+
+    private Item historyItemWithExecution(MarketingDeliveryHistoryQuery query, Reservation reservation, ExecutionStatus expected) {
+        var observed = history.readWithExecution(query);
+        assertThat(observed.executionByDeliveryId()).containsEntry(reservation.deliveryId(), expected);
+        return observed.page().items().stream().filter(item -> item.deliveryId() == reservation.deliveryId()).findFirst().orElseThrow();
     }
 
     private Job awaitJob(Reservation reservation, JobStatus status, int attempt, String errorCode) {
