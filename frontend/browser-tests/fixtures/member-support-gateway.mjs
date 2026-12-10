@@ -85,7 +85,7 @@ function adminMessage({ id, seq, authorType, content }) {
   return { id, seq, authorType: authors[authorType], content };
 }
 
-export async function startMemberSupportFixture() {
+export async function startMemberSupportFixture({ storedLocale } = {}) {
   const history = [];
   const events = [];
   const writes = [];
@@ -96,8 +96,10 @@ export async function startMemberSupportFixture() {
   const wss = new WebSocketServer({ noServer: true });
   let latestSocket;
   let ticketCount = 0;
-  let status;
-  let locale;
+  let status = storedLocale ? 'HUMAN_ACTIVE' : undefined;
+  let locale = storedLocale;
+  let heldRead;
+  let heldTicket;
   let receiptLoss;
   let edge;
   let reconnect;
@@ -155,6 +157,26 @@ export async function startMemberSupportFixture() {
     return { body, key };
   }
 
+  function holdResponse() {
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    return { requested: requested.promise, markRequested: requested.resolve, release };
+  }
+
+  function storeMessage(authorType, content) {
+    const seq = history.length + 1;
+    const message = {
+      id: String(500 + seq),
+      conversationId: CONVERSATION_ID,
+      seq,
+      authorType,
+      status: 'COMPLETED',
+      content,
+    };
+    history.push(message);
+    return message;
+  }
+
   async function append(req, res, pathname, actor, authorType) {
     const { body, key } = await record(req, pathname, actor);
     assert.equal(typeof body?.content, 'string');
@@ -167,16 +189,7 @@ export async function startMemberSupportFixture() {
       assert.equal(saved.message.content, body.content);
       return send(res, authorType === 'CUSTOMER' ? saved.message : adminMessage(saved.message));
     }
-    const seq = history.length + 1;
-    const message = {
-      id: String(500 + seq),
-      conversationId: CONVERSATION_ID,
-      seq,
-      authorType,
-      status: 'COMPLETED',
-      content: body.content,
-    };
-    history.push(message);
+    const message = storeMessage(authorType, body.content);
     savedWrites.set(key, { actor, message });
     if (authorType === 'CUSTOMER' && receiptLoss) {
       receiptLoss.stored.resolve();
@@ -193,7 +206,15 @@ export async function startMemberSupportFixture() {
   async function readMessages(url, res, actor) {
     const cursor = Number(url.searchParams.get('cursor') ?? '0');
     assert.ok(Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= history.length);
-    const messages = history.filter(({ seq }) => seq > cursor);
+    const lastSeq = history.length;
+    const messages = history.filter(({ seq }) => seq > cursor).slice(0, 20);
+    const nextCursor = messages.at(-1)?.seq ?? cursor;
+    if (actor === MEMBER_ID && heldRead?.cursor === cursor) {
+      const gate = heldRead;
+      gate.markRequested();
+      await gate.release.promise;
+      heldRead = undefined;
+    }
     if (
       actor === MEMBER_ID &&
       reconnect &&
@@ -205,9 +226,9 @@ export async function startMemberSupportFixture() {
     }
     send(res, {
       messages: actor === MEMBER_ID ? messages : messages.map(adminMessage),
-      hasNext: false,
-      nextCursor: messages.at(-1)?.seq ?? cursor,
-      lastSeq: history.length,
+      hasNext: nextCursor < lastSeq,
+      nextCursor,
+      lastSeq,
     });
   }
 
@@ -281,6 +302,12 @@ export async function startMemberSupportFixture() {
         assert.equal(status, 'HUMAN_ACTIVE');
         return append(req, res, pathname, actor, 'AGENT');
       case 'POST ' + TICKET_PATH: {
+        if (heldTicket) {
+          const gate = heldTicket;
+          gate.markRequested();
+          await gate.release.promise;
+          heldTicket = undefined;
+        }
         if (reconnect) {
           reconnect.ticketRequested.resolve();
           await reconnect.allowTicket.promise;
@@ -309,6 +336,17 @@ export async function startMemberSupportFixture() {
     writes,
     subscriptions,
     errors,
+    storeMessage,
+    holdMemberRead(cursor) {
+      assert.equal(heldRead, undefined);
+      heldRead = { ...holdResponse(), cursor };
+      return { requested: heldRead.requested, release: heldRead.release.resolve };
+    },
+    holdMemberTicket() {
+      assert.equal(heldTicket, undefined);
+      heldTicket = holdResponse();
+      return { requested: heldTicket.requested, release: heldTicket.release.resolve };
+    },
     async memberOrigin(nextOrigin) {
       const next = new URL(nextOrigin);
       edge = createServer((req, res) => {
@@ -405,6 +443,8 @@ export async function startMemberSupportFixture() {
       };
     },
     async close() {
+      heldRead?.release.resolve();
+      heldTicket?.release.resolve();
       receiptLoss?.disconnect.resolve();
       reconnect?.allowTicket.resolve();
       reconnect?.allowHistory.resolve();

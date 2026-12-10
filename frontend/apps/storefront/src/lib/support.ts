@@ -74,14 +74,14 @@ export async function getSupportMessages(id: string, afterSeq: number, signal: A
       cache: 'no-store',
       signal,
     });
-    // 한 번의 조회는 첫 페이지에서 본 순번까지만 따라간다. 새로 도착한 메시지는 다음 조회에서 받는다.
+    // 첫 페이지에서 관측한 상한까지만 추가 페이지를 요청하되, 이미 받은 페이지는 통째로 반영한다.
     const throughSeq = (lastSeq ??= page.lastSeq);
     if (page.nextCursor < cursor || (page.hasNext && page.nextCursor === cursor)) {
       throw new ApiError('invalidResponse', null, null, null);
     }
-    messages.push(...page.messages.filter((message) => message.seq <= throughSeq));
-    cursor = Math.min(page.nextCursor, throughSeq);
-    if (!page.hasNext || cursor === throughSeq) return { messages, cursor };
+    messages.push(...page.messages);
+    cursor = page.nextCursor;
+    if (!page.hasNext || cursor >= throughSeq) return { messages, cursor };
   }
 }
 
