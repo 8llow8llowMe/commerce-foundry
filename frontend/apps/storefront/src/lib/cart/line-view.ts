@@ -1,5 +1,5 @@
 import type { Money } from '@cf/api-client';
-import type { Preorder, ProductDetail, SaleStatus } from '@/lib/catalog/types';
+import type { Preorder, ProductDetail, SaleStatus, SaleStatusCode } from '@/lib/catalog/types';
 import type { LocalCartLine } from './local-cart';
 import { lineKey } from './local-cart';
 import { CART_MAX_QUANTITY, type CartLine } from './types';
@@ -29,7 +29,11 @@ export type CartLineView = {
   preorder: Preorder | null;
 };
 
-export function memberLineView(line: CartLine): CartLineView {
+export function memberLineView(
+  line: CartLine,
+  statusLabels: Partial<Record<SaleStatusCode, string>>,
+): CartLineView {
+  const statusName = line.status && statusLabels[line.status.code];
   const maxQuantity = Math.min(line.maxQuantityPerOrder ?? CART_MAX_QUANTITY, CART_MAX_QUANTITY);
   return {
     key: line.itemId,
@@ -40,7 +44,7 @@ export function memberLineView(line: CartLine): CartLineView {
     maxQuantity,
     unitPrice: line.unitPrice,
     lineAmount: line.lineAmount,
-    status: line.status,
+    status: statusName ? { ...line.status, name: statusName } : line.status,
     quantityExceeded: line.quantityExceeded,
     preorder: null,
     // 회원 줄에는 입력 항목 이름이 없다 — 키를 그대로 보인다(BE 응답에 label 이 생기면 바꾼다)

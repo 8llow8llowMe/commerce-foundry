@@ -246,20 +246,13 @@ export function CheckoutView({ shippableCountries }: { shippableCountries: strin
     );
   }
 
-  const excludedNote = excluded.length > 0 && (
-    <p className="text-sm text-muted-fg">
-      {fill(t.excluded, { count: excluded.length })}{' '}
-      <Link href="/cart" className="text-fg underline underline-offset-4">
-        {t.backToCart}
-      </Link>
-    </p>
-  );
+  const excludedMessage = excluded.length > 0 ? fill(t.excluded, { count: excluded.length }) : null;
 
   if (lines.length === 0) {
     return (
       <div className="flex flex-col items-center gap-4 py-16 text-center">
         <p className="text-sm text-muted-fg">{t.noLines}</p>
-        {excludedNote}
+        {excludedMessage && <p className="text-sm text-muted-fg">{excludedMessage}</p>}
         <Link href="/cart" className="text-sm underline underline-offset-4">
           {t.backToCart}
         </Link>
@@ -488,7 +481,14 @@ export function CheckoutView({ shippableCountries }: { shippableCountries: strin
               );
             })}
           </ul>
-          {excludedNote}
+          {excludedMessage && (
+            <p className="text-sm text-muted-fg">
+              {excludedMessage}{' '}
+              <Link href="/cart" className="text-fg underline underline-offset-4">
+                {t.backToCart}
+              </Link>
+            </p>
+          )}
         </section>
       </div>
 

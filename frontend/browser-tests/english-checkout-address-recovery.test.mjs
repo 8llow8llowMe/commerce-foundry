@@ -560,6 +560,137 @@ const checkoutPath = '/en/checkout';
 const loginPath = '/en/login';
 const expiredMessage = 'Your session has expired. Please sign in again.';
 
+async function switchCheckoutLocale(page, origin, { from, to, path }) {
+  const header = page.getByRole('banner');
+  await button(header, from === 'ko' ? '전체 메뉴 열기' : 'Open menu').click();
+  const link = header
+    .getByRole('dialog')
+    .getByRole('navigation', { name: from === 'ko' ? '언어 선택' : 'Language', exact: true })
+    .getByRole('link', { name: to === 'en' ? 'English' : '한국어', exact: true });
+  await link.hover();
+  assert.equal(await link.getAttribute('href'), path);
+  await Promise.all([page.waitForURL(origin + path), link.click()]);
+  assert.equal(await page.locator('html').getAttribute('lang'), to);
+}
+
+test(
+  'checkout locale switch and cart return use the same saved addresses and currency rules',
+  { timeout: 100_000 },
+  async (t) => {
+    const gateway = await startCheckoutGateway({ cartReturn: true });
+    t.after(() => gateway.close());
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      args: ['--disable-background-networking'],
+    });
+    t.after(() => browser.close());
+
+    await withStorefront(t, gateway.origin, (origin) =>
+      withCheckoutPage(
+        browser,
+        origin,
+        gateway,
+        {
+          reads: ['/cart', '/en/cart', '/checkout', '/en/checkout', CART, ADDRESSES],
+          writes: [QUOTES],
+        },
+        async (page) => {
+          const main = page.getByRole('main');
+          assert.equal((await page.goto(origin + '/cart'))?.status(), 200);
+          await exact(main, '품절 · 합계에서 빠집니다.').waitFor();
+          const subtotal = (label) => exact(main, label).locator('..');
+          await exact(subtotal('상품 합계'), '$32.40').waitFor();
+          await switchCheckoutLocale(page, origin, { from: 'ko', to: 'en', path: '/en/cart' });
+          await exact(subtotal('Subtotal'), '$32.40').waitFor();
+          await exact(main, 'Sold out · Excluded from the subtotal.').waitFor();
+          await switchCheckoutLocale(page, origin, { from: 'en', to: 'ko', path: '/cart' });
+          const enter = main.getByRole('link', { name: '주문하기', exact: true });
+          await Promise.all([page.waitForURL(origin + '/checkout'), enter.click()]);
+
+          for (const labels of [
+            {
+              locale: 'ko',
+              currencyError:
+                '이 스토어의 통화로는 이 배송지에 배송할 수 없습니다. 다른 배송지를 골라 주세요.',
+              country: '미국',
+              placeOrder: '주문하기',
+              summary: '결제 금액',
+              back: '장바구니로 돌아가기',
+              cart: '/cart',
+            },
+            {
+              locale: 'en',
+              currencyError:
+                "This address cannot be shipped in this store's currency. Please choose another address.",
+              country: 'United States',
+              placeOrder: 'Place order',
+              summary: 'Order total',
+              back: 'Back to bag',
+              cart: '/en/cart',
+            },
+          ]) {
+            if (labels.locale === 'en') {
+              await switchCheckoutLocale(page, origin, {
+                from: 'ko',
+                to: 'en',
+                path: '/en/checkout',
+              });
+            }
+            await main.getByRole('alert').filter({ hasText: labels.currencyError }).waitFor();
+            const domestic = main.getByRole('radio', { name: /Synthetic domestic address/ });
+            const overseas = main.getByRole('radio', { name: /Synthetic overseas address/ });
+            assert.equal(await domestic.isChecked(), true);
+            await exact(main, 'Washington, DC, ' + labels.country).waitFor();
+            const place = button(main, labels.placeOrder);
+            assert.equal(await place.isDisabled(), true);
+            assert.equal(await exact(main, '$37.25').count(), 0);
+            assert.equal(
+              await main.getByRole('link', { name: labels.back, exact: true }).getAttribute('href'),
+              labels.cart,
+            );
+            await overseas.check();
+            await exact(
+              main.getByRole('complementary', { name: labels.summary }),
+              '$37.25',
+            ).waitFor();
+            assert.equal(await place.isEnabled(), true);
+            assert.equal(await main.getByRole('alert').count(), 0);
+          }
+
+          gateway.stopCartSales();
+          await switchCheckoutLocale(page, origin, { from: 'en', to: 'ko', path: '/checkout' });
+          await exact(main, '주문할 수 있는 상품이 없습니다.').waitFor();
+          await main.getByText('상품 2개는 주문서에서 빠졌습니다.').waitFor();
+          const back = main.getByRole('link', { name: '장바구니로 돌아가기', exact: true });
+          assert.equal(await back.count(), 1);
+          await Promise.all([page.waitForURL(origin + '/cart'), back.click()]);
+          await exact(main, '판매 중지 · 합계에서 빠집니다.').waitFor();
+          assert.equal(await button(main, '주문하기').isDisabled(), true);
+          await exact(subtotal('상품 합계'), '—').waitFor();
+
+          await switchCheckoutLocale(page, origin, { from: 'ko', to: 'en', path: '/en/cart' });
+          await exact(main, 'Sold out · Excluded from the subtotal.').waitFor();
+          await exact(main, 'Not for sale · Excluded from the subtotal.').waitFor();
+          assert.equal(await button(main, 'Checkout').isDisabled(), true);
+          await exact(subtotal('Subtotal'), '—').waitFor();
+          assert.deepEqual(
+            gateway.quotes.map(({ destination }) => destination),
+            [
+              { countryCode: 'KR', postalCode: '04524' },
+              { countryCode: 'US', postalCode: VALID_POSTAL_CODE },
+              { countryCode: 'KR', postalCode: '04524' },
+              { countryCode: 'US', postalCode: VALID_POSTAL_CODE },
+            ],
+          );
+          assert.deepEqual(gateway.orderAttempts, []);
+          assert.deepEqual(gateway.paymentPreparations, []);
+          assert.deepEqual(gateway.unexpected, []);
+        },
+      ),
+    );
+  },
+);
+
 function waitForApi(page, origin, path, method) {
   return page.waitForResponse(
     (response) => response.url() === origin + path && response.request().method() === method,

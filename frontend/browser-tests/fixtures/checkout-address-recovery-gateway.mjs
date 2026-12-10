@@ -109,6 +109,28 @@ const savedAddress = {
   label: null,
   isDefault: true,
 };
+const domesticAddress = {
+  ...savedAddress,
+  addressId: '2',
+  label: 'Synthetic domestic address',
+  countryCode: 'KR',
+  postalCode: '04524',
+  addressLine1: 'Fixture KR address',
+  city: null,
+  stateProvince: null,
+};
+const overseasAddress = { ...savedAddress, label: 'Synthetic overseas address', isDefault: false };
+const soldOutLine = {
+  ...cart.items[0],
+  itemId: '2',
+  skuId: '9007199254740994',
+  productName: 'Synthetic sold-out item',
+  status: { code: 'SOLD_OUT', name: '품절', description: '' },
+};
+const stoppedLine = {
+  ...cart.items[0],
+  status: { code: 'STOP_SELLING', name: '판매 중지', description: '' },
+};
 const resumedItem = { ...quotedItem, unitPrice: usd(3417), lineAmount: usd(3417) };
 const resumedQuote = {
   ...quote,
@@ -159,7 +181,8 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-export async function startCheckoutGateway({ sessionResume = false } = {}) {
+export async function startCheckoutGateway({ sessionResume = false, cartReturn = false } = {}) {
+  let canPurchase = true;
   const expiredSessions = new Set();
   const sessionRequests = [];
   const quotes = [];
@@ -232,9 +255,21 @@ export async function startCheckoutGateway({ sessionResume = false } = {}) {
       unexpected.push('Invalid synthetic session for ' + pathname);
       return respond(res, 401, null, 'FIXTURE_EXPECTED_BEARER');
     }
-    if (req.method === 'GET' && pathname === CART) return respond(res, 200, cart);
+    if (req.method === 'GET' && pathname === CART) {
+      if (!cartReturn) return respond(res, 200, cart);
+      return respond(res, 200, {
+        items: [canPurchase ? cart.items[0] : stoppedLine, soldOutLine],
+        totalAmount: canPurchase ? cart.totalAmount : null,
+        purchasableCount: canPurchase ? 1 : 0,
+      });
+    }
     if (req.method === 'GET' && pathname === ADDRESSES) {
-      return respond(res, 200, { addresses: sessionResume ? [savedAddress] : [], maxCount: 20 });
+      const addresses = cartReturn
+        ? [domesticAddress, overseasAddress]
+        : sessionResume
+          ? [savedAddress]
+          : [];
+      return respond(res, 200, { addresses, maxCount: 20 });
     }
     if (req.method === 'GET' && orderReadBodies.has(req.url)) {
       orderReads.push(req.url);
@@ -258,6 +293,16 @@ export async function startCheckoutGateway({ sessionResume = false } = {}) {
       }
       const postalCode = request.destination?.postalCode;
       quotes.push(request);
+      if (cartReturn) {
+        assert.ok(canPurchase, 'No quote may be sent for a fully unavailable bag');
+        assert.deepEqual(request.items, [{ skuId: SKU, quantity: 1 }]);
+        const country = request.destination.countryCode;
+        if (country === 'KR' && postalCode === domesticAddress.postalCode) {
+          return respond(res, 400, null, 'ORDER_014');
+        }
+        assert.deepEqual(request.destination, { countryCode: 'US', postalCode: VALID_POSTAL_CODE });
+        return respond(res, 200, quote);
+      }
       if (postalCode === INVALID_POSTAL_CODE) {
         return respond(res, 400, null, 'ORDER_124', [
           {
@@ -293,6 +338,9 @@ export async function startCheckoutGateway({ sessionResume = false } = {}) {
     orderReads,
     unexpected,
     sessionRequests,
+    stopCartSales: () => {
+      canPurchase = false;
+    },
     expireSession: (session) => expiredSessions.add(session),
     waitForOrderRecheck: () =>
       once(server, 'orderRecheck', { signal: AbortSignal.timeout(10_000) }),

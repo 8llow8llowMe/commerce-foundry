@@ -443,6 +443,7 @@ export const en: Dictionary = {
     totalNote: 'Shipping is calculated at checkout.',
     exceeded: 'Only {count} can be ordered, so this is excluded from the subtotal.',
     excluded: 'Excluded from the subtotal.',
+    unavailableStatus: { SOLD_OUT: 'Sold out', STOP_SELLING: 'Not for sale' },
     checkout: 'Checkout',
     guestSubtotal: 'Estimated item subtotal (excludes shipping)',
     guestSubtotalNote:
