@@ -105,6 +105,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const readNotBefore = useRef(0);
   const cooldown = useRetryCooldown();
   const attempt = useRef<SendAttempt | null>(null);
+  const draftConversationId = useRef<string | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [resume, setResume] = useState<SupportResumeState | null>(null);
   const [connection, setConnection] = useState<'connecting' | 'live' | 'fallback'>('connecting');
@@ -181,6 +182,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     updateThread(null);
     setDraft('');
     attempt.current = null;
+    draftConversationId.current = null;
     setResume(null);
     setError(error.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
   }
@@ -325,7 +327,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
         setConnection('connecting');
       }
       if (attempt.current && attempt.current.id !== conversation.id) attempt.current = null;
-      setDraft(attempt.current?.content ?? '');
+      // 이력 조회가 끝나기 전에는 작성창을 숨기고, 다른 상담이 열리면 초안을 비운다.
+      if (draftConversationId.current !== conversation.id) setDraft('');
+      draftConversationId.current = conversation.id;
       updateThread({
         conversation,
         messages: mergeSupportMessages([], history.messages),
@@ -361,7 +365,6 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     live.current?.stop();
     abortOperation();
     updateThread(null);
-    setDraft('');
     setResume(null);
     setError(null);
   }
