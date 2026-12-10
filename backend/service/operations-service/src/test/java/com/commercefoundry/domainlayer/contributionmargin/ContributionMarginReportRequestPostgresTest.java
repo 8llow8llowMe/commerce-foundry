@@ -1,6 +1,11 @@
 package com.commercefoundry.domainlayer.contributionmargin;
 
 import static com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportRequestProcessor.TYPE;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
@@ -17,6 +22,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.ContributionMarginSourceClientAdapter;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.PaymentFeeSnapshotClient;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.SkuCostSnapshotClient;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RecordedRefund;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RefundItem;
@@ -58,6 +67,8 @@ import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.WireMock;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -75,6 +86,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -91,6 +103,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
@@ -124,6 +138,8 @@ class ContributionMarginReportRequestPostgresTest {
     private static final String TO = "2026-06-01T00:00:00Z";
     private static final long OWNER = 3621L;
     private static final long OTHER_ADMIN = 3622L;
+    private static final String SKU_COST_PATH = "/internal/v1/sku-costs/query";
+    private static final WireMockServer SKU_COST_SERVER = new WireMockServer(wireMockConfig().bindAddress("127.0.0.1").dynamicPort());
 
     @Container
     @ServiceConnection
@@ -139,8 +155,21 @@ class ContributionMarginReportRequestPostgresTest {
     @Autowired private EventEnvelopeCodec envelopes;
     @Autowired private VerifiedContributionMarginCohortPort verifiedCohorts;
     @Autowired private TransactionTemplate transactions;
+    @Autowired private SkuCostSnapshotClient skuCosts;
+    @Autowired private ContributionMarginSourceInternalResponseSupport sourceResponses;
     @MockitoBean private ContributionMarginSourcesPort costsAndFees;
     @MockitoSpyBean private JobDispatchEventAdapter dispatch;
+
+    @DynamicPropertySource
+    static void skuCostUrl(DynamicPropertyRegistry registry) {
+        SKU_COST_SERVER.start();
+        registry.add("spring.cloud.openfeign.client.config.contributionMarginSkuCostClient.url", SKU_COST_SERVER::baseUrl);
+    }
+
+    @AfterAll
+    static void closeSkuCostServer() {
+        SKU_COST_SERVER.stop();
+    }
 
     @BeforeEach
     void resetCohorts() {
@@ -663,6 +692,73 @@ class ContributionMarginReportRequestPostgresTest {
         verifyNoMoreInteractions(verifiedCohorts, costsAndFees);
         assertOneNotice(OWNER, originalId, "JOB_SUCCEEDED");
         assertOneNotice(OWNER, repeatedId, "JOB_SUCCEEDED");
+    }
+
+    @Test
+    void finalizesGoodsCostOnlyInTheNewReportWhenTheApprovalTimeCostIsFilled() {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        var approvedAt = Instant.parse("2026-05-17T08:09:10.123456Z");
+        var subtotal = Money.of(2_000, krw);
+        var line = new SaleLine(101, 301, 201L, Money.of(1_000, krw), 2);
+        var order = new ContributionMarginOrderFacts(1, 1_001, approvedAt, krw, subtotal, Money.zero(krw), subtotal,
+            List.of(new ContributionMarginOrderFacts.Line(line, subtotal)), List.of());
+        var adapter = new ContributionMarginSourceClientAdapter(skuCosts, mock(PaymentFeeSnapshotClient.class), sourceResponses);
+        when(costsAndFees.findCosts(anyList())).thenAnswer(invocation -> adapter.findCosts(invocation.getArgument(0)));
+        when(costsAndFees.findPaymentFees(List.of(1_001L))).thenReturn(Map.of(1_001L, fee(FeeStatus.CONFIRMED, 0, krw)));
+        String requestBody = """
+            {"items":[{"skuId":201,"at":"%s"}]}
+            """.formatted(approvedAt);
+        String packaging = """
+            {"costType":{"code":"PACKAGING"},"amount":{"amount":0,"currency":"KRW"},
+             "effectiveFrom":"2026-05-01T00:00:00Z","recordedAt":"2026-05-01T00:00:00Z"}
+            """;
+        respondToSkuCosts(requestBody, approvedAt, packaging);
+
+        String requestKey = UUID.randomUUID().toString();
+        String firstId = calculateWithVerifiedOrder(requestKey, query, order);
+        long firstJobId = Long.parseLong(firstId);
+        String firstJson = jobs.findSucceededResultJson(firstJobId, TYPE).orElseThrow();
+        assertThat(json.readValue(firstJson, ContributionMarginReportSnapshot.class).currencies().getFirst().totals())
+            .isEqualTo(new Totals(2_000, 0, 0, 0, 0, 0, 0, Set.of(Reason.GOODS_COST_MISSING)));
+        var first = getReport(firstId, OWNER, MemberRole.OWNER);
+        String currency = "$.dataBody.currencies[0]";
+        String totals = currency + ".totals";
+        assertThat(first).hasStatusOk().bodyJson().extractingPath(totals + ".status.code").isEqualTo("INCOMPLETE");
+        assertThat(first).bodyJson().extractingPath(totals + ".contributionMargin").isNull();
+        assertThat(first).bodyJson().extractingPath(currency + ".salesRanking[*].productId").asArray().containsExactly("301");
+        assertThat(first).bodyJson().extractingPath(currency + ".marginRanking").asArray().isEmpty();
+
+        // #361은 미입력 유형의 첫 행에만 과거 적용 시작을 허용한다.
+        Instant recordedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        String goods = """
+            {"costType":{"code":"GOODS"},"amount":{"amount":250,"currency":"KRW"},
+             "effectiveFrom":"%s","recordedAt":"%s"}
+            """.formatted(approvedAt, recordedAt);
+        respondToSkuCosts(requestBody, approvedAt, goods + "," + packaging);
+
+        String nextId = calculateWithVerifiedOrder(requestKey, query, order);
+        assertThat(nextId).isNotEqualTo(firstId);
+        String nextJson = jobs.findSucceededResultJson(Long.parseLong(nextId), TYPE).orElseThrow();
+        assertThat(json.readValue(nextJson, ContributionMarginReportSnapshot.class).currencies().getFirst().totals())
+            .isEqualTo(new Totals(2_000, 500, 0, 0, 0, 0, 0, Set.of()));
+        var next = getReport(nextId, OWNER, MemberRole.OWNER);
+        assertThat(next).hasStatusOk().bodyJson().extractingPath(totals + ".status.code").isEqualTo("COMPLETE");
+        assertThat(next).bodyJson().extractingPath(totals + ".contributionMargin.amount").isEqualTo(1_500);
+        assertThat(next).bodyJson().extractingPath(currency + ".marginRanking[*].productId").asArray().containsExactly("301");
+        assertThat(jobs.findSucceededResultJson(firstJobId, TYPE)).contains(firstJson);
+        var firstAgain = getReport(firstId, OWNER, MemberRole.OWNER);
+        assertThat(firstAgain).hasStatusOk();
+        assertThat(json.readTree(firstAgain.getResponse().getContentAsByteArray()).path("dataBody"))
+            .isEqualTo(json.readTree(first.getResponse().getContentAsByteArray()).path("dataBody"));
+        SKU_COST_SERVER.verify(2, postRequestedFor(urlEqualTo(SKU_COST_PATH)));
+        SKU_COST_SERVER.verify(2, postRequestedFor(urlEqualTo(SKU_COST_PATH)).withRequestBody(equalToJson(requestBody)));
+    }
+
+    private static void respondToSkuCosts(String requestBody, Instant approvedAt, String costs) {
+        SKU_COST_SERVER.stubFor(WireMock.post(urlEqualTo(SKU_COST_PATH)).withRequestBody(equalToJson(requestBody)).willReturn(okJson("""
+            {"dataHeader":{"success":true},"dataBody":{"items":[{"skuId":"201","at":"%s","costs":[%s]}]}}
+            """.formatted(approvedAt, costs))));
     }
 
     @Test
