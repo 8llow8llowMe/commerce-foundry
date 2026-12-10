@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.common.dto.Response;
+import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobLeaseProcessor;
@@ -28,6 +29,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportObservationResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.OrderSalesSummaryClient;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.PaymentApprovalSummaryClient;
@@ -37,11 +39,13 @@ import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.PaymentApprovalSummaryInternalResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.dto.ProductCategoryInternalResponse;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportObservationAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -53,6 +57,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -114,6 +119,8 @@ class SalesReportRecoveryPostgresTest {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
 
     @Autowired private SalesReportTriggerUseCase trigger;
+    @Autowired private SalesReportAdminUseCase reports;
+    @Autowired private JobAdminUseCase jobAdmin;
     @Autowired private SalesReportObservationAdminUseCase observation;
     @Autowired private SalesDailyAggregateJobProcessor aggregateWorker;
     @Autowired private SalesDailyReportWriteProcessor dailyWriter;
@@ -375,6 +382,91 @@ class SalesReportRecoveryPostgresTest {
         verify(orders, times(2)).summarize(from.toString(), to.toString());
         verify(payments).summarize(from.toString(), to.toString());
         verifyNoMoreInteractions(orders, payments, categories);
+    }
+
+    @Test
+    void keepsIssuedReportLinksWhenALateCorrectionFailsAndTheSamePeriodIsRegenerated() {
+        clock.now = Instant.parse("2026-11-20T16:00:00Z");
+        LocalDate date = LocalDate.of(2026, 11, 20);
+        Instant from = Instant.parse("2026-11-19T15:00:00Z");
+        Instant to = Instant.parse("2026-11-20T15:00:00Z");
+        long memberId = 7L;
+        var permissions = Set.of(AdminPermission.REPORT_READ);
+        String requestKey = "late-source-correction";
+        var periodUnit = SalesReportPeriodUnit.DAILY;
+        var period = SalesReportPeriod.containing(DAILY, date);
+        var approvals = Response.success(new PaymentApprovalSummaryInternalResponse(from, to, List.of(approval("CARD", "카드", "KRW", 1, 1_000))));
+        var unavailable = CallNotPermittedException.createCallNotPermittedException(CircuitBreaker.ofDefaults("synthetic-approvals"));
+        when(orders.summarize(from.toString(), to.toString())).thenReturn(ordersWithRefund(from, to, 0), ordersWithRefund(from, to, 150),
+            ordersWithRefund(from, to, 150));
+        when(payments.summarize(from.toString(), to.toString())).thenReturn(approvals).thenThrow(unavailable).thenReturn(approvals);
+
+        Job initialAggregate = claim(registerAggregateFor(date, "test:late-correction:initial"), "initial-aggregate");
+        var initial = aggregateWorker.execute(execution(initialAggregate));
+        assertThat(results.succeed(initialAggregate.id(), initialAggregate.workerId(), initialAggregate.attempt(), initial.resultJson())).isTrue();
+        var initialRows = store.readGenerationRows(period);
+        var initialRequest = reports.register(memberId, requestKey, periodUnit, date);
+        Job initialReportJob = claim(jobs.findById(Long.parseLong(initialRequest.jobId())).orElseThrow(), "initial-report");
+        var initialReport = worker.execute(execution(initialReportJob));
+        long initialId = reportId(initialReport.resultJson());
+        assertThat(results.succeed(initialReportJob.id(), initialReportJob.workerId(), initialReportJob.attempt(), initialReport.resultJson())).isTrue();
+        var issued = reports.getReport(initialId);
+        var firstCurrency = issued.result().at("/currencies/0");
+        assertThat(firstCurrency.at("/totals/refundedAmount")).isEqualTo(mapper.readTree("0"));
+        assertThat(firstCurrency.at("/totals/netAmount").asLong()).isEqualTo(1_000L);
+        assertThat(firstCurrency.path("paymentMethods"))
+            .isEqualTo(mapper.readTree("[{\"method\":\"CARD\",\"approvalCount\":1,\"grossApprovedAmount\":1000}]"));
+
+        Job correction = claim(registerAggregateFor(date, "test:late-correction:replay"), "correction");
+        var failure = catchThrowableOfType(() -> aggregateWorker.execute(execution(correction)), JobExecutionException.class);
+        assertThat(failure).isNotNull();
+        assertThat(failure.getErrorCode()).isEqualTo(SOURCE_UNAVAILABLE);
+        assertThat(failure.getMessage()).isEqualTo("salesDate=" + date);
+        assertThat(failure.isRetryable()).isTrue();
+        assertThat(results.fail(correction.id(), correction.workerId(), correction.attempt(), failure.getErrorCode(), failure.getMessage(),
+            failure.isRetryable())).isTrue();
+        assertThat(store.readGenerationRows(period)).isEqualTo(initialRows);
+        assertThat(reports.getReport(initialId)).isEqualTo(issued);
+        assertThat(jobAdmin.getJob(initialReportJob.id(), memberId, permissions).salesReportId()).isEqualTo(issued.reportId());
+        assertThat(reports.getReports(periodUnit, 0, 100).contents()).filteredOn(row -> row.startDate().equals(date))
+            .extracting(SalesReportAdminItem::reportId).containsExactly(issued.reportId());
+
+        Job queued = jobs.findById(correction.id()).orElseThrow();
+        assertThat(queued.status()).isEqualTo(JobStatus.QUEUED);
+        clock.now = queued.scheduledAt();
+        Job retry = claim(queued, "correction-retry");
+        assertThat(retry.attempt()).isEqualTo(2);
+        var corrected = aggregateWorker.execute(execution(retry));
+        assertThat(results.succeed(retry.id(), retry.workerId(), retry.attempt(), corrected.resultJson())).isTrue();
+
+        var nextRequest = reports.register(memberId, requestKey, periodUnit, date);
+        assertThat(nextRequest.jobId()).isNotEqualTo(initialRequest.jobId());
+        Job nextReportJob = claim(jobs.findById(Long.parseLong(nextRequest.jobId())).orElseThrow(), "corrected-report");
+        var nextReport = worker.execute(execution(nextReportJob));
+        long nextId = reportId(nextReport.resultJson());
+        assertThat(nextId).isNotEqualTo(initialId);
+        assertThat(jobAdmin.getJob(nextReportJob.id(), memberId, permissions).salesReportId()).isNull();
+        assertThat(results.succeed(nextReportJob.id(), nextReportJob.workerId(), nextReportJob.attempt(), nextReport.resultJson())).isTrue();
+        var reissued = reports.getReport(nextId);
+        assertThat(reissued.startDate()).isEqualTo(issued.startDate()).isEqualTo(date);
+        assertThat(reissued.endDate()).isEqualTo(issued.endDate()).isEqualTo(date);
+        assertThat(reissued.result().at("/currencies/0/totals/refundedAmount").asLong()).isEqualTo(150L);
+        assertThat(reissued.result().at("/currencies/0/totals/netAmount").asLong()).isEqualTo(850L);
+        assertThat(reissued.result().at("/currencies/0/paymentMethods")).isEqualTo(firstCurrency.path("paymentMethods"));
+        assertThat(reports.getReport(initialId)).isEqualTo(issued);
+        assertThat(jobAdmin.getJob(initialReportJob.id(), memberId, permissions).salesReportId()).isEqualTo(issued.reportId());
+        assertThat(jobAdmin.getJob(nextReportJob.id(), memberId, permissions).salesReportId()).isEqualTo(reissued.reportId());
+        assertThat(reports.getReports(periodUnit, 0, 100).contents()).filteredOn(row -> row.startDate().equals(date))
+            .extracting(SalesReportAdminItem::reportId).containsExactly(reissued.reportId(), issued.reportId());
+        verify(orders, times(3)).summarize(from.toString(), to.toString());
+        verify(payments, times(3)).summarize(from.toString(), to.toString());
+        verifyNoMoreInteractions(orders, payments, categories);
+    }
+
+    private static Response<OrderSalesSummaryInternalResponse> ordersWithRefund(Instant from, Instant to, long refund) {
+        var group = new OrderSalesSummaryInternalResponse.Group("DOMESTIC", 1L, new Money(1_000L, "KRW"), new Money(0L, "KRW"),
+            new Money(1_000L, "KRW"), new Money(refund, "KRW"), new Money(1_000L - refund, "KRW"), refund == 0 ? 0L : 1L, 0L);
+        return Response.success(new OrderSalesSummaryInternalResponse(from, to, "v1", List.of(group), List.of(), false));
     }
 
     @Test
