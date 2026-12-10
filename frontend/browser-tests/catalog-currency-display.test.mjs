@@ -245,6 +245,35 @@ async function checkCatalog(page, origin, locale) {
   }
 }
 
+async function withCatalogPage(browser, gateway, origin, exercise) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    serviceWorkers: 'block',
+    proxy: { server: gateway.origin, bypass: '<-loopback>,' + new URL(origin).host },
+  });
+  try {
+    await context.route('**/*', (route) => {
+      const request = route.request();
+      const { origin: target, pathname } = new URL(request.url());
+      // Permit read-only catalog navigation and local JS/CSS/font assets.
+      if (
+        request.method() === 'GET' &&
+        target === origin &&
+        (STORE_PATH.test(pathname) || pathname.startsWith('/_next/static/'))
+      ) {
+        return route.continue();
+      }
+      return route.abort();
+    });
+    await context.routeWebSocket('**/*', (route) => route.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    await exercise(page);
+  } finally {
+    await context.close();
+  }
+}
+
 test(
   'catalog cards and details display server money in Korean and English',
   { timeout: 240_000 },
@@ -261,38 +290,15 @@ test(
     });
     t.after(() => browser.close());
 
-    await withApp(t, storefront, async (origin) => {
-      const context = await browser.newContext({
-        viewport: { width: 1280, height: 900 },
-        serviceWorkers: 'block',
-        proxy: { server: gateway.origin, bypass: '<-loopback>,' + new URL(origin).host },
-      });
-      try {
-        await context.route('**/*', (route) => {
-          const request = route.request();
-          const { origin: target, pathname } = new URL(request.url());
-          // Permit catalog navigation and local JS/CSS/font assets only.
-          if (
-            request.method() === 'GET' &&
-            target === origin &&
-            (STORE_PATH.test(pathname) || pathname.startsWith('/_next/static/'))
-          ) {
-            return route.continue();
-          }
-          return route.abort();
-        });
-        await context.routeWebSocket('**/*', (route) => route.close());
-        const page = await context.newPage();
-        page.setDefaultTimeout(10_000);
+    await withApp(t, storefront, (origin) =>
+      withCatalogPage(browser, gateway, origin, async (page) => {
         const shop = await page.goto(origin + shopPath('ko'));
         assert.equal(shop?.status(), 200);
         await checkCatalog(page, origin, 'ko');
         await switchLanguage(page, origin, 'ko', 'en', shopPath('en'));
         await checkCatalog(page, origin, 'en');
-      } finally {
-        await context.close();
-      }
-    });
+      }),
+    );
 
     const paths = [
       '/api/v1/categories',
@@ -309,6 +315,117 @@ test(
         );
       }
     }
+  },
+);
+
+async function selectPricedOption(page, product, locale, sale, surcharge) {
+  const main = page.getByRole('main');
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
+  await main.getByRole('heading', { level: 1, name: product.name[locale], exact: true }).waitFor();
+
+  const groupName = locale === 'ko' ? '마감' : 'Finish';
+  const optionName = locale === 'ko' ? '오트 마감' : 'Oat finish';
+  const group = main.getByRole('group', { name: groupName, exact: true });
+  const option = group.getByRole('radio', { name: optionName, exact: true });
+  assert.equal(await option.getAttribute('value'), '31202');
+  const label = locale === 'ko' ? '옵션 추가금' : 'Option surcharge';
+  const surchargeText = main.getByText(`${label} +${surcharge}`, { exact: true });
+  // A restored checked radio must still respond to a new selection.
+  if (await option.isChecked()) {
+    const standard = group.getByRole('radio', {
+      name: locale === 'ko' ? '기본 마감' : 'Standard finish',
+      exact: true,
+    });
+    await standard.press('Space');
+    assert.ok(await standard.isChecked());
+    await surchargeText.waitFor({ state: 'hidden' });
+  }
+  await option.press('Space');
+  await surchargeText.waitFor();
+  assert.ok(await option.isChecked());
+  const price = main.locator('p:visible').filter({ has: page.getByText(sale, { exact: true }) });
+  await price.getByText(sale, { exact: true }).waitFor();
+  assert.equal(await price.locator('del').count(), 0);
+  assert.doesNotMatch(await price.innerText(), /%/);
+}
+
+test(
+  'product locale links and Back recover the same product context',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-catalog-locale-back-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const gateway = await startCatalogCurrencyGateway({ optionPricing: true });
+    t.after(() => gateway.close());
+    const storefront = await buildApp(installWorkspace(scratch), gateway.origin, 'storefront');
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+
+    const cases = [
+      {
+        product: PRODUCTS.krwDiscount,
+        from: 'ko',
+        to: 'en',
+        prices: { ko: ['141,345원', '12,345원'], en: ['₩141,345', '₩12,345'] },
+      },
+      {
+        product: PRODUCTS.usdDiscount,
+        from: 'en',
+        to: 'ko',
+        prices: { ko: ['$92.07', '$2.57'], en: ['$92.07', '$2.57'] },
+      },
+    ];
+    await withApp(t, storefront, async (origin) => {
+      for (const { product, from, to, prices } of cases) {
+        await t.test(`${product.salePrice.currency} ${from} → ${to} → Back`, () =>
+          withCatalogPage(browser, gateway, origin, async (page) => {
+            const query = '?utm_source=locale-history&ref=test%20catalog';
+            const source = productPath(from, product.productId) + query;
+            const target = productPath(to, product.productId) + query;
+            assert.equal((await page.goto(origin + source)).status(), 200);
+            await selectPricedOption(page, product, from, ...prices[from]);
+
+            const firstRead = gateway.reads.length;
+            const [document] = await Promise.all([
+              page.waitForResponse(
+                (response) =>
+                  response.url() === origin + target &&
+                  response.request().resourceType() === 'document' &&
+                  response.request().isNavigationRequest() &&
+                  response.frame() === page.mainFrame(),
+              ),
+              switchLanguage(page, origin, from, to, target),
+            ]);
+            assert.equal(document.status(), 200);
+            await selectPricedOption(page, product, to, ...prices[to]);
+            assert.ok(
+              gateway.reads
+                .slice(firstRead)
+                .some(
+                  ({ pathname, locale, anonymous }) =>
+                    pathname === '/api/v1/products/' + product.productId &&
+                    locale === to &&
+                    anonymous,
+                ),
+              'The switched document reads the same product anonymously in its language',
+            );
+
+            await page.goBack();
+            assert.equal(page.url(), origin + source);
+            const menu = page.getByRole('banner').getByRole('dialog');
+            if (await menu.isVisible()) {
+              await page.keyboard.press('Escape');
+              await menu.waitFor({ state: 'hidden' });
+            }
+            await selectPricedOption(page, product, from, ...prices[from]);
+          }),
+        );
+      }
+    });
   },
 );
 
