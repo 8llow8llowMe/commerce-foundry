@@ -11,8 +11,8 @@ const ACTION =
  * 01 Main Visual (#59 명세). Blush 단색 면 위에 세로 화보를 크게 — 사진을 상자에 넣지 않는다.
  * - PC: 면이 첫 화면을 채우고(100svh − 헤더), 화보는 오른쪽 52vw 로 아래쪽이 화면 밖으로 잘린다. 글은 왼쪽 아래.
  * - 모바일: 전폭 세로 화보(최대 62svh) → 제목 · 문구 → 반반 버튼 2개. 첫 화면 안에 버튼이 들어온다. 사진 위에 글을 올리지 않는다.
- * 제목은 줄마다 끊고 줄바꿈하지 않는다 — 어떤 폭에서도 2줄 이내(#57 §4). 한 줄 제목(메인 전시 API)은 폭에 맞춰 줄바꿈한다 —
- * 끊을 자리를 모르는 운영 문구를 한 줄로 두면 화면 밖으로 넘친다. 제목이 없으면 h1 을 그리지 않는다.
+ * 편집된 제목 줄을 우선 사용한다. 게시 글꼴이나 화면 폭 때문에 지정된 줄이 넘치면 제목 영역 안에서 줄바꿈한다.
+ * 제목이 없으면 h1 을 그리지 않는다.
  */
 export function HeroSection({ section }: { section: HeroSectionData }) {
   const titleId = `${section.id}-title`;
@@ -30,15 +30,12 @@ export function HeroSection({ section }: { section: HeroSectionData }) {
         {section.title.length > 0 && (
           <h1
             id={titleId}
-            className="font-display text-[2.5rem] leading-none font-light tracking-[-0.02em] lg:text-[clamp(3rem,5vw,6rem)]"
+            className="max-w-full font-display text-[2.5rem] leading-none font-light wrap-anywhere tracking-[-0.02em] lg:text-[clamp(3rem,5vw,6rem)]"
           >
             {section.title.map((line, index) => (
               <span
                 key={index}
-                className={cx(
-                  'block',
-                  section.title.length > 1 ? 'whitespace-nowrap' : 'text-balance break-keep',
-                )}
+                className={cx('block', section.title.length === 1 && 'text-balance break-keep')}
               >
                 {line}
               </span>
