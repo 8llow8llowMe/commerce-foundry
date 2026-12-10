@@ -99,10 +99,10 @@ async function expectVisibleText(container, name) {
   await container.getByText(name, { exact: true }).waitFor({ state: 'visible' });
 }
 
-function expectOrderRead(arrived) {
+function expectHomeRead(arrived, label) {
   return Promise.race([
     arrived,
-    delay(4_000, null, { ref: false }).then(() => assert.fail('Weekly order read not received')),
+    delay(4_000, null, { ref: false }).then(() => assert.fail(`${label} read not received`)),
   ]);
 }
 
@@ -351,7 +351,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
 
   gateway.setMode('regular');
 
-  await t.test('운영 비서는 과거 일자의 정기 리포트 관측을 다시 읽어 조회 장애에서 복구한다', () =>
+  await t.test('운영 비서는 질문 접수 제한과 리포트 조회·재조회 상태를 구분한다', () =>
     withPage(async (page) => {
       gateway.setObservationMode(503);
       const started = gateway.reads.length;
@@ -362,40 +362,79 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
           browserReads.push(pathname);
       });
 
+      const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+      const intake = assistant.getByRole('region', { name: '새 질문 접수', exact: true });
+      const lookup = assistant.getByRole('form', { name: '기존 질문 결과 조회', exact: true });
+      const report = assistant.getByRole('region', { name: '최근 완료 일자의 정기 매출 리포트' });
+      const reportStatus = report.getByRole('status');
+      const refresh = report.getByRole('button', { name: '리포트 상태 다시 불러오기' });
+      const unavailable = '현재 새 질문을 입력하거나 제출할 수 없습니다.';
+      const readFailure = '정기 매출 리포트 상태를 불러오지 못했습니다.';
+      const initial = gateway.holdObservation();
+      let retryObservation;
+
       try {
-        assert.equal((await page.goto(origin)).status(), 200);
-        const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
-        const refresh = assistant.getByRole('button', { name: '리포트 상태 다시 불러오기' });
-        await expectVisibleText(assistant, '새 질문 접수는 준비 중입니다.');
-        await expectVisibleText(assistant, '정기 매출 리포트 상태를 불러오지 못했습니다.');
+        assert.equal((await page.goto(origin, { waitUntil: 'commit' })).status(), 200);
+        await expectHomeRead(initial.arrived, 'Initial report');
+        await expectVisibleText(reportStatus, '정기 매출 리포트 상태를 불러오는 중입니다.');
+        const initialStatus = await reportStatus.elementHandle();
+        await expectVisibleText(intake, unavailable);
+        await lookup.getByRole('textbox', { name: '발급된 질문 ID' }).waitFor();
+        assert.equal(await intake.getByRole('textbox').count(), 0);
+        assert.equal(await intake.getByRole('button').count(), 0);
+        initial.release();
+        await expectVisibleText(reportStatus, readFailure);
+        assert.ok(initialStatus);
+        assert.equal(
+          await reportStatus.evaluate((node, initial) => node === initial, initialStatus),
+          true,
+        );
+
+        gateway.setObservationMode('SOURCE_UNAVAILABLE');
+        retryObservation = gateway.holdObservation();
+        await refresh.focus();
+        await page.keyboard.press('Enter');
+        await expectHomeRead(retryObservation.arrived, 'Report retry');
+        await expectVisibleText(reportStatus, '정기 매출 리포트 상태를 다시 불러오는 중입니다.');
+        assert.equal(await reportStatus.getByText(readFailure).count(), 0);
+        assert.equal(await refresh.getAttribute('aria-disabled'), 'true');
+        assert.equal(await refresh.evaluate((button) => button === document.activeElement), true);
+        await page.keyboard.press('Enter');
+        await expectVisibleText(intake, unavailable);
+        assert.equal(
+          await lookup.getByRole('textbox', { name: '발급된 질문 ID' }).isEnabled(),
+          true,
+        );
+        retryObservation.release();
+        await expectVisibleText(reportStatus, '일별 집계 원천 조회 실패 기록이 있습니다.');
+        assert.equal(await report.getByRole('link').count(), 0);
+        assert.equal(await refresh.evaluate((button) => button === document.activeElement), true);
 
         gateway.setObservationMode('IN_PROGRESS');
         await refresh.click();
-        await expectVisibleText(
-          assistant.getByRole('status'),
-          '정기 리포트 생성 작업이 대기 또는 실행 중입니다.',
-        );
-        assert.equal(await assistant.getByRole('link').count(), 0);
+        await expectVisibleText(reportStatus, '정기 리포트 생성 작업이 대기 또는 실행 중입니다.');
+        assert.equal(await report.getByRole('link').count(), 0);
 
         gateway.setObservationMode('GENERATED');
         await refresh.click();
         const detail = reportHref(SALES_REPORT_IDS.scheduledDaily);
-        await expectSalesLink(assistant, '저장된 리포트 보기', detail);
-        assert.equal(await assistant.locator('time').getAttribute('datetime'), '2026-12-02');
-        assert.equal(await assistant.getByRole('textbox', { name: '발급된 질문 ID' }).count(), 1);
+        await expectSalesLink(report, '저장된 리포트 보기', detail);
+        assert.equal(await reportStatus.getByRole('link').count(), 0);
+        assert.equal(await report.locator('time').getAttribute('datetime'), '2026-12-02');
+        await expectVisibleText(intake, unavailable);
         assert.equal(await assistant.getByRole('textbox').count(), 1);
         assert.deepEqual(
           gateway.reads
             .slice(started)
             .filter(({ url }) => url.pathname === SALES_REPORT_OBSERVATION)
             .map(({ status }) => status),
-          [503, 200, 200],
+          [503, 200, 200, 200],
         );
         assert.deepEqual(browserReads, []);
         await clickMetric(
           page,
           gateway,
-          assistant.getByRole('link', { name: '저장된 리포트 보기' }),
+          report.getByRole('link', { name: '저장된 리포트 보기' }),
           detail,
           {},
           SALES_REPORTS + '/' + SALES_REPORT_IDS.scheduledDaily,
@@ -404,6 +443,50 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         await expectVisibleText(page.getByRole('main'), '2026-12-02 ~ 2026-12-02');
         await expectVisibleText(page.getByRole('main'), '성공');
       } finally {
+        initial.release();
+        retryObservation?.release();
+        gateway.setObservationMode('NOT_RUN');
+      }
+    }),
+  );
+
+  await t.test('리포트 재조회 중 이전 근거를 가리고 권한 거절이 오면 안내로 초점을 옮긴다', () =>
+    withPage(async (page) => {
+      gateway.setObservationMode('GENERATED');
+      const started = gateway.reads.length;
+      const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+      const report = assistant.getByRole('region', { name: '최근 완료 일자의 정기 매출 리포트' });
+      const reportStatus = report.getByRole('status');
+      const refresh = report.getByRole('button', { name: '리포트 상태 다시 불러오기' });
+      const detail = report.getByRole('link', { name: '저장된 리포트 보기' });
+      let held;
+      try {
+        assert.equal((await page.goto(origin)).status(), 200);
+        await detail.waitFor();
+        gateway.setObservationMode(403);
+        held = gateway.holdObservation();
+        await refresh.focus();
+        await page.keyboard.press('Enter');
+        await expectHomeRead(held.arrived, 'Report retry');
+        await expectVisibleText(reportStatus, '정기 매출 리포트 상태를 다시 불러오는 중입니다.');
+        assert.equal(await detail.count(), 0);
+        assert.equal(await report.locator('time').count(), 0);
+        held.release();
+
+        await expectVisibleText(reportStatus, '매출 리포트 조회 권한이 없습니다.');
+        assert.equal(await refresh.count(), 0);
+        assert.equal(await detail.count(), 0);
+        assert.equal(await reportStatus.evaluate((node) => node === document.activeElement), true);
+        await expectVisibleText(assistant, '현재 새 질문을 입력하거나 제출할 수 없습니다.');
+        assert.deepEqual(
+          gateway.reads
+            .slice(started)
+            .filter(({ url }) => url.pathname === SALES_REPORT_OBSERVATION)
+            .map(({ status }) => status),
+          [200, 403],
+        );
+      } finally {
+        held?.release();
         gateway.setObservationMode('NOT_RUN');
       }
     }),
@@ -554,12 +637,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
       const loading = orders.getByRole('status').getByText(loadingMetric);
       try {
         assert.equal((await page.goto(origin, { waitUntil: 'commit' })).status(), 200);
-        await Promise.race([
-          held.arrived,
-          delay(4_000, null, { ref: false }).then(() =>
-            assert.fail('Weekly order read not received'),
-          ),
-        ]);
+        await expectHomeRead(held.arrived, 'Weekly order');
         await loading.waitFor();
         await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
         await expectVisibleText(metricRow(metrics, todayVisits), '0회');
@@ -618,7 +696,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         const daily = metricRow(metrics, allowedSales ? '어제 매출' : '최근 일간 매출');
         try {
           assert.equal((await page.goto(origin, { waitUntil: 'commit' })).status(), 200);
-          await expectOrderRead(held.arrived);
+          await expectHomeRead(held.arrived, 'Weekly order');
           await expectVisibleText(metricRow(metrics, '오늘 주문'), '0건');
           for (const label of [todayVisits, weeklyVisits]) {
             const row = metricRow(metrics, label);
