@@ -484,22 +484,27 @@ class SalesReportRecoveryPostgresTest {
         var period = SalesReportPeriod.containing(WEEKLY, LocalDate.of(2020, 1, 6));
         LocalDate zeroDate = period.startDate();
         LocalDate timedOutDate = zeroDate.plusDays(1);
-        LocalDate untouchedDate = zeroDate.plusDays(2);
+        LocalDate missingSourceDate = zeroDate.plusDays(2);
+        LocalDate untouchedDate = zeroDate.plusDays(3);
         Instant zeroFrom = zeroDate.atStartOfDay(zone).toInstant();
         Instant timeoutFrom = timedOutDate.atStartOfDay(zone).toInstant();
-        Instant timeoutTo = untouchedDate.atStartOfDay(zone).toInstant();
+        Instant missingFrom = missingSourceDate.atStartOfDay(zone).toInstant();
+        Instant missingTo = untouchedDate.atStartOfDay(zone).toInstant();
         var owner = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-report-owner", clock.instant());
 
         when(orders.summarize(zeroFrom.toString(), timeoutFrom.toString())).thenReturn(ordersWithRefund(zeroFrom, timeoutFrom, 1_000L));
         when(payments.summarize(zeroFrom.toString(), timeoutFrom.toString()))
             .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(zeroFrom, timeoutFrom,
                 List.of(approval("CARD", "카드", "KRW", 1, 1_000)))));
-        when(orders.summarize(timeoutFrom.toString(), timeoutTo.toString())).thenReturn(ordersWithRefund(timeoutFrom, timeoutTo, 0L));
+        when(orders.summarize(timeoutFrom.toString(), missingFrom.toString())).thenReturn(ordersWithRefund(timeoutFrom, missingFrom, 0L));
         var paymentRequest = Request.create(Request.HttpMethod.GET, "http://payment-service.invalid/internal/v1/payments/approval-summary",
             Map.of(), null, StandardCharsets.UTF_8, null);
-        when(payments.summarize(timeoutFrom.toString(), timeoutTo.toString())).thenThrow(new RetryableException(-1,
+        when(payments.summarize(timeoutFrom.toString(), missingFrom.toString())).thenThrow(new RetryableException(-1,
             "synthetic-timeout-marker", Request.HttpMethod.GET, new SocketTimeoutException("synthetic-timeout-marker"),
             (Long) null, paymentRequest));
+        when(orders.summarize(missingFrom.toString(), missingTo.toString())).thenReturn(ordersWithRefund(missingFrom, missingTo, 0L));
+        when(payments.summarize(missingFrom.toString(), missingTo.toString()))
+            .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(missingFrom, missingTo, null)));
 
         Job zero = claim(registerAggregateFor(zeroDate, "test:assistant-source:zero"), "zero-aggregate");
         var zeroOutcome = aggregateWorker.execute(execution(zero));
@@ -516,6 +521,21 @@ class SalesReportRecoveryPostgresTest {
             assertThat(retry.status()).isEqualTo(JobStatus.QUEUED);
             assertThat(retry.errorCode()).isEqualTo(SOURCE_UNAVAILABLE);
             assertThat(retry.scheduledAt()).isAfter(clock.instant());
+        });
+
+        // 성공 봉투에서 필수 승인 집계가 빠진 경우는 시간 초과와 다른 작업 종료 상태를 남긴다.
+        Job missingSource = claim(registerAggregateFor(missingSourceDate, "test:assistant-source:missing"), "missing-aggregate");
+        var invalid = catchThrowableOfType(() -> aggregateWorker.execute(execution(missingSource)), JobExecutionException.class);
+        assertThat(invalid).hasMessage("salesDate=" + missingSourceDate).hasNoCause();
+        assertThat(invalid.getErrorCode()).isEqualTo("SALES_REPORT_SOURCE_INVALID");
+        assertThat(invalid.isRetryable()).isFalse();
+        assertThat(results.fail(missingSource.id(), missingSource.workerId(), missingSource.attempt(), invalid.getErrorCode(),
+            invalid.getMessage(), invalid.isRetryable())).isTrue();
+        assertThat(jobs.findById(missingSource.id())).hasValueSatisfying(rejected -> {
+            assertThat(rejected.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(rejected.attempt()).isOne();
+            assertThat(rejected.errorCode()).isEqualTo("SALES_REPORT_SOURCE_INVALID");
+            assertThat(rejected.resultJson()).isNull();
         });
 
         var unavailable = observe(timedOutDate);
@@ -556,13 +576,16 @@ class SalesReportRecoveryPostgresTest {
         assertThat(evidence.dailyNetSales())
             .containsExactly(new AssistantSalesQuestionResponse.Day(zeroDate, MoneyItem.of(0, "KRW")));
         assertThat(evidence.periodNetSales()).isNull();
-        assertThat(mapper.writeValueAsString(response)).doesNotContain("synthetic-timeout-marker", "SALES_REPORT_SOURCE_UNAVAILABLE");
+        assertThat(mapper.writeValueAsString(response))
+            .doesNotContain("synthetic-timeout-marker", "SALES_REPORT_SOURCE_UNAVAILABLE", "SALES_REPORT_SOURCE_INVALID");
         assertThat(readyAlertCount()).isEqualTo(previousAlerts);
 
         verify(orders).summarize(zeroFrom.toString(), timeoutFrom.toString());
-        verify(orders).summarize(timeoutFrom.toString(), timeoutTo.toString());
+        verify(orders).summarize(timeoutFrom.toString(), missingFrom.toString());
+        verify(orders).summarize(missingFrom.toString(), missingTo.toString());
         verify(payments).summarize(zeroFrom.toString(), timeoutFrom.toString());
-        verify(payments).summarize(timeoutFrom.toString(), timeoutTo.toString());
+        verify(payments).summarize(timeoutFrom.toString(), missingFrom.toString());
+        verify(payments).summarize(missingFrom.toString(), missingTo.toString());
         verifyNoMoreInteractions(orders, payments, categories);
     }
 
