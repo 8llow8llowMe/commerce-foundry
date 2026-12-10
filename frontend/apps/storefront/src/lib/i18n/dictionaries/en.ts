@@ -220,6 +220,7 @@ export const en: Dictionary = {
       seconds: '{n} sec',
     },
   },
+  pageDocument: { imageUnavailable: 'Image could not be loaded.' },
   customerCare: {
     guideHeading: 'Customer guides',
     guideSearch: 'Search customer guides',

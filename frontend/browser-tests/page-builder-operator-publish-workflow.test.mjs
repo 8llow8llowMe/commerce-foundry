@@ -19,6 +19,7 @@ import {
   EMPTY_DOCUMENT,
   FIRST_OPERATOR_ID,
   LOOK_ID,
+  LOOK_MEDIA_PATH,
   LOOK_TITLE,
   PAGE_ID,
   PRODUCT_ID,
@@ -33,6 +34,10 @@ import {
 } from './fixtures/page-builder-operator-gateway.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
+const LOOK_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQCKoAAAFoAOO891ZxAAAAAElFTkSuQmCC',
+  'base64',
+);
 const HOST = 'localhost';
 const ENTRY = '/displays/pages';
 const EDITOR = ENTRY + '/' + PAGE_ID;
@@ -173,6 +178,9 @@ async function openPage(t, browser, origin, role, memberId) {
   t.after(() => context.close());
   await context.route(/^https?:\/\//, (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+  );
+  await context.route(origin + LOOK_MEDIA_PATH, (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: LOOK_PNG }),
   );
   if (role) {
     await context.addCookies([
@@ -1161,6 +1169,159 @@ test(
           assert.equal(gateway.publicReads.at(-1).locale, lang);
           assert.equal(gateway.publicReads.at(-1).documentJson, JSON.stringify(expected));
         }
+      }
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);
+
+test(
+  '룩 ID 입력 오류와 공개 이미지 실패 때 대체 설명을 확인한다',
+  { timeout: 120000 },
+  async (t) => {
+    const mediaPath = LOOK_MEDIA_PATH;
+    const authoredAlt = '합성 룩의 앞모습';
+    const caption = '합성 룩 안내 문구';
+    let storedAlt = authoredAlt;
+    const gateway = await startOperatorCampaignGateway({
+      lookImageFor: () => ({ url: mediaPath, altText: storedAlt }),
+    });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      const editorImageReads = [];
+      editor.on('request', (request) => {
+        if (new URL(request.url()).pathname === mediaPath) editorImageReads.push(request.url());
+      });
+      await createDraft(editor, admin.origin, 201);
+      await editor.waitForURL(admin.origin + EDITOR);
+      await text(editor, '초안 버전 1').waitFor();
+      await addReference(editor, '룩', LOOK_TITLE, LOOK_ID);
+      const field = editor.getByLabel('룩 참조 ID', { exact: true });
+      const preview = editor.getByTestId('grid-preview-grid');
+      const save = button(editor, '초안 저장');
+      await field.fill(admin.origin + mediaPath);
+      assert.equal(await field.getAttribute('aria-invalid'), 'true');
+      const descriptions = await field.evaluate((node) =>
+        node
+          .getAttribute('aria-describedby')
+          .split(' ')
+          .map((id) => node.ownerDocument.getElementById(id)?.textContent.trim()),
+      );
+      assert.deepEqual(descriptions, [
+        '이미지 주소 대신 카탈로그의 숫자 룩 ID를 입력해 주세요.',
+        '유효한 룩 ID를 숫자로 입력해 주세요.',
+      ]);
+      await text(preview, '룩 ID 확인 필요').waitFor();
+      assert.equal(await save.isDisabled(), true);
+      assert.deepEqual(editorImageReads, []);
+      assert.equal(gateway.mutations.length, 1);
+      await field.fill(LOOK_ID);
+      await text(preview, LOOK_ID).waitFor();
+      assert.equal(await field.getAttribute('aria-invalid'), null);
+
+      await addBlock(editor, '텍스트');
+      await editor.getByLabel('소개 문구 텍스트 1', { exact: true }).fill(caption);
+      const exactDocument = await shownDocument(editor);
+      assert.deepEqual(exactDocument.blocks[0], {
+        type: 'look',
+        desktopSpan: 6,
+        mobileSpan: 12,
+        lookId: LOOK_ID,
+      });
+      await save.click();
+      await text(editor, '초안 버전 2').waitFor();
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+
+      for (const [locale, altText] of [
+        [LOCALES[0], authoredAlt],
+        [LOCALES[1], authoredAlt],
+        [LOCALES[1], null],
+      ]) {
+        const { lang, path } = locale;
+        storedAlt = altText;
+        const customer = await openPage(t, browser, storefront.origin);
+        const size = lang === 'ko' ? 390 : 1440;
+        await customer.setViewportSize({ width: size, height: 900 });
+        const imageUrl = storefront.origin + mediaPath;
+        let mode = 'valid';
+        await customer.route(imageUrl, (route) =>
+          mode === 'valid'
+            ? route.fulfill({ status: 200, contentType: 'image/png', body: LOOK_PNG })
+            : route.fulfill({ status: 404 }),
+        );
+        const alt = altText ?? LOOK_TITLE;
+        const failure =
+          lang === 'ko' ? '이미지를 불러오지 못했습니다.' : 'Image could not be loaded.';
+        const canvas = customer.locator('[data-page-document-grid]');
+        const look = canvas.locator('[data-block-type="look"]');
+        const frame = look.locator('[data-reveal="media"]');
+        const image = frame.getByRole('img', { name: alt, exact: true });
+        assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+        assert.equal(
+          await image.evaluate(async (node) => {
+            await node.decode();
+            return node.naturalWidth;
+          }),
+          1,
+        );
+        const before = await frame.boundingBox();
+        const savedCaption = text(canvas, caption);
+        const captionBefore = await savedCaption.boundingBox();
+
+        mode = 'missing';
+        const releaseScripts = Promise.withResolvers();
+        const scriptChunk = (url) =>
+          url.origin === storefront.origin &&
+          url.pathname.startsWith('/_next/static/') &&
+          url.pathname.endsWith('.js');
+        await customer.route(scriptChunk, async (route) => {
+          await releaseScripts.promise;
+          await route.fallback();
+        });
+        try {
+          const requestedImage = customer.waitForResponse(imageUrl);
+          const requestedScript = customer.waitForRequest((request) =>
+            scriptChunk(new URL(request.url())),
+          );
+          assert.equal(
+            (await customer.goto(storefront.origin + path, { waitUntil: 'commit' })).status(),
+            200,
+          );
+          await requestedScript;
+          const failedResponse = await requestedImage;
+          assert.equal(failedResponse.status(), 404);
+          await failedResponse.finished();
+          await customer.waitForFunction((src) => {
+            const node = Array.from(document.images).find((image) => image.src === src);
+            return node?.complete && node.naturalWidth === 0;
+          }, imageUrl);
+          await image.waitFor({ state: 'attached' });
+          assert.equal(await image.getAttribute('alt'), alt);
+          assert.equal(await look.getByRole('status').textContent(), '');
+        } finally {
+          releaseScripts.resolve();
+        }
+        const result = look.getByRole('status');
+        await text(result, failure).waitFor();
+        const accessible = await result.ariaSnapshot();
+        assert.ok(accessible.includes(alt) && accessible.includes(failure), accessible);
+        assert.equal(await image.count(), 0);
+        assert.equal(await result.getAttribute('tabindex'), '0');
+        assert.deepEqual(await frame.boundingBox(), before);
+        assert.deepEqual(await savedCaption.boundingBox(), captionBefore);
+        await result.focus();
+        await assertFocused(customer, result);
+        assert.deepEqual(JSON.parse(gateway.publicReads.at(-1).documentJson), exactDocument);
       }
     } catch (error) {
       t.diagnostic(admin.logs() + '\n' + storefront.logs());

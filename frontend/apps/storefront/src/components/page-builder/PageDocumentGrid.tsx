@@ -1,10 +1,10 @@
 import { cx, type HomeMediaSlot } from '@cf/ui';
 import { Fragment, type CSSProperties, type ReactNode } from 'react';
-import { MediaFrame } from '@/components/home/MediaFrame';
 import { ProductCard } from '@/components/product/ProductCard';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { readPageDocumentBlocks, type PageDocumentBlock } from './page-document-grid';
 import styles from './page-document-grid.module.css';
+import { PageDocumentLookMedia } from './PageDocumentLookMedia';
 
 type ReferencePreviews = {
   productsById?: ReadonlyMap<string, ProductListItem>;
@@ -81,7 +81,7 @@ function renderContent(block: PageDocumentBlock, previews: ReferencePreviews): R
     }
     case 'look': {
       const look = previews.looksById?.get(block.lookId);
-      return look ? <MediaFrame slot={look} className="aspect-[3/4]" /> : null;
+      return look ? <PageDocumentLookMedia slot={look} /> : null;
     }
   }
 }
