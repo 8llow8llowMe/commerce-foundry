@@ -4,6 +4,7 @@ import static com.commercefoundry.domainlayer.salesreport.application.port.in.Sa
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.WEEKLY;
+import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
@@ -16,6 +17,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.common.dto.Response;
+import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
@@ -29,6 +31,9 @@ import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response.SalesReportObservationResponse;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.client.feign.OrderSalesSummaryClient;
@@ -46,9 +51,15 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.security.principal.AdminPermission;
+import com.commercefoundry.security.principal.MemberPrincipal;
+import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import feign.Request;
+import feign.RetryableException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -57,7 +68,9 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -121,6 +134,7 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private SalesReportTriggerUseCase trigger;
     @Autowired private SalesReportAdminUseCase reports;
     @Autowired private JobAdminUseCase jobAdmin;
+    @Autowired private AssistantSalesQuestionFacade assistant;
     @Autowired private SalesReportObservationAdminUseCase observation;
     @Autowired private SalesDailyAggregateJobProcessor aggregateWorker;
     @Autowired private SalesDailyReportWriteProcessor dailyWriter;
@@ -460,6 +474,95 @@ class SalesReportRecoveryPostgresTest {
             .extracting(SalesReportAdminItem::reportId).containsExactly(reissued.reportId(), issued.reportId());
         verify(orders, times(3)).summarize(from.toString(), to.toString());
         verify(payments, times(3)).summarize(from.toString(), to.toString());
+        verifyNoMoreInteractions(orders, payments, categories);
+    }
+
+    @Test
+    void separatesAggregateTimeoutMissingDaysAndConfirmedZeroInTheAssistantRead() {
+        clock.now = Instant.parse("2020-01-13T16:00:00Z");
+        var zone = ZoneId.of("Asia/Seoul");
+        var period = SalesReportPeriod.containing(WEEKLY, LocalDate.of(2020, 1, 6));
+        LocalDate zeroDate = period.startDate();
+        LocalDate timedOutDate = zeroDate.plusDays(1);
+        LocalDate untouchedDate = zeroDate.plusDays(2);
+        Instant zeroFrom = zeroDate.atStartOfDay(zone).toInstant();
+        Instant timeoutFrom = timedOutDate.atStartOfDay(zone).toInstant();
+        Instant timeoutTo = untouchedDate.atStartOfDay(zone).toInstant();
+        var owner = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-report-owner", clock.instant());
+
+        when(orders.summarize(zeroFrom.toString(), timeoutFrom.toString())).thenReturn(ordersWithRefund(zeroFrom, timeoutFrom, 1_000L));
+        when(payments.summarize(zeroFrom.toString(), timeoutFrom.toString()))
+            .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(zeroFrom, timeoutFrom,
+                List.of(approval("CARD", "카드", "KRW", 1, 1_000)))));
+        when(orders.summarize(timeoutFrom.toString(), timeoutTo.toString())).thenReturn(ordersWithRefund(timeoutFrom, timeoutTo, 0L));
+        var paymentRequest = Request.create(Request.HttpMethod.GET, "http://payment-service.invalid/internal/v1/payments/approval-summary",
+            Map.of(), null, StandardCharsets.UTF_8, null);
+        when(payments.summarize(timeoutFrom.toString(), timeoutTo.toString())).thenThrow(new RetryableException(-1,
+            "synthetic-timeout-marker", Request.HttpMethod.GET, new SocketTimeoutException("synthetic-timeout-marker"),
+            (Long) null, paymentRequest));
+
+        Job zero = claim(registerAggregateFor(zeroDate, "test:assistant-source:zero"), "zero-aggregate");
+        var zeroOutcome = aggregateWorker.execute(execution(zero));
+        assertThat(results.succeed(zero.id(), zero.workerId(), zero.attempt(), zeroOutcome.resultJson())).isTrue();
+
+        Job timedOut = claim(registerAggregateFor(timedOutDate, "test:assistant-source:timeout"), "timeout-aggregate");
+        var failure = catchThrowableOfType(() -> aggregateWorker.execute(execution(timedOut)), JobExecutionException.class);
+        assertThat(failure).hasMessage("salesDate=" + timedOutDate).hasNoCause();
+        assertThat(failure.getErrorCode()).isEqualTo(SOURCE_UNAVAILABLE);
+        assertThat(failure.isRetryable()).isTrue();
+        assertThat(results.fail(timedOut.id(), timedOut.workerId(), timedOut.attempt(), failure.getErrorCode(),
+            failure.getMessage(), failure.isRetryable())).isTrue();
+        assertThat(jobs.findById(timedOut.id())).hasValueSatisfying(retry -> {
+            assertThat(retry.status()).isEqualTo(JobStatus.QUEUED);
+            assertThat(retry.errorCode()).isEqualTo(SOURCE_UNAVAILABLE);
+            assertThat(retry.scheduledAt()).isAfter(clock.instant());
+        });
+
+        var unavailable = observe(timedOutDate);
+        assertThat(unavailable.status().code()).isEqualTo("SOURCE_UNAVAILABLE");
+        assertThat(unavailable.jobId()).isEqualTo(Long.toString(timedOut.id()));
+        assertThat(unavailable.sourceFailureDate()).isEqualTo(timedOutDate);
+        var untouched = observe(untouchedDate);
+        assertThat(untouched.status().code()).isEqualTo("NOT_RUN");
+        assertThat(untouched.jobId()).isNull();
+        assertThat(untouched.sourceFailureDate()).isNull();
+
+        int previousAlerts = readyAlertCount();
+        var accepted = reports.register(owner.memberId(), "assistant-mixed-source", SalesReportPeriodUnit.WEEKLY, zeroDate);
+        Job source = claim(jobs.findById(Long.parseLong(accepted.jobId())).orElseThrow(), "assistant-report");
+        var outcome = worker.execute(execution(source));
+        assertThat(results.succeed(source.id(), source.workerId(), source.attempt(), outcome.resultJson())).isTrue();
+        long reportId = reportId(outcome.resultJson());
+        var saved = store.get(reportId);
+        assertThat(saved.definitionVersion()).isEqualTo("v2");
+        assertThat(saved.result().path("missingDates").valueStream().map(node -> node.asString()).toList())
+            .containsExactlyElementsOf(period.dates().stream().skip(1).map(LocalDate::toString).toList());
+
+        // 기존 읽기 진입점에 줄 완료 질문을 합성 저장한다. 질문 접수와 워커 활성화는 필요 없다.
+        var prepared = assistant.prepare(owner, new Question(WEEKLY, zeroDate, KRW, source.id(), new UUID(0L, 224L)));
+        var request = assistant.toJobRequest(owner, prepared);
+        var question = Job.register(9007199254740993L, request.type(), request.payloadJson(), request.dedupKey(),
+            request.requestedByMemberId(), 0, clock.instant(), 1)
+            .claim("assistant-evidence", clock.instant(), LEASE).succeed(null, clock.instant());
+        transactions.executeWithoutResult(status -> jobs.insert(question));
+
+        var response = assistant.get(owner, Long.toString(question.id()));
+        assertThat(response.status().code()).isEqualTo("SUCCEEDED");
+        assertThat(response.source().status().code()).isEqualTo("SUCCEEDED");
+        assertThat(response.source().jobId()).isEqualTo(Long.toString(source.id()));
+        var evidence = response.source().evidence();
+        assertThat(evidence.status().code()).isEqualTo("PARTIAL");
+        assertThat(evidence.reportId()).isEqualTo(Long.toString(reportId));
+        assertThat(evidence.dailyNetSales())
+            .containsExactly(new AssistantSalesQuestionResponse.Day(zeroDate, MoneyItem.of(0, "KRW")));
+        assertThat(evidence.periodNetSales()).isNull();
+        assertThat(mapper.writeValueAsString(response)).doesNotContain("synthetic-timeout-marker", "SALES_REPORT_SOURCE_UNAVAILABLE");
+        assertThat(readyAlertCount()).isEqualTo(previousAlerts);
+
+        verify(orders).summarize(zeroFrom.toString(), timeoutFrom.toString());
+        verify(orders).summarize(timeoutFrom.toString(), timeoutTo.toString());
+        verify(payments).summarize(zeroFrom.toString(), timeoutFrom.toString());
+        verify(payments).summarize(timeoutFrom.toString(), timeoutTo.toString());
         verifyNoMoreInteractions(orders, payments, categories);
     }
 
