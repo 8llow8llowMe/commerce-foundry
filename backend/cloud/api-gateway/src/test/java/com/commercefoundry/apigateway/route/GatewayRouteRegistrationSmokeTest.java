@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
@@ -151,6 +152,59 @@ class GatewayRouteRegistrationSmokeTest {
         }
     }
 
+    @Test
+    @DisplayName("부분 등록과 응답 전 하류 연결 종료를 한 스냅샷에서 서비스별로 구분한다")
+    void distinguishesPartialRegistrationFromUpstreamDisconnect() throws IOException {
+        Applications healthy = registry.applications;
+        var requestsReceived = new AtomicInteger();
+        HttpServer unavailable = HttpServer.create(new InetSocketAddress(LOOPBACK, 0), 0);
+        try {
+            unavailable.createContext(PUBLIC_PROFILE.path(), exchange -> {
+                try (exchange) {
+                    if ("GET".equals(exchange.getRequestMethod()) && PUBLIC_PROFILE.path().equals(exchange.getRequestURI().getRawPath())) {
+                        requestsReceived.incrementAndGet();
+                    }
+                    // 상태 코드나 오류 본문을 보내기 전에 하류 연결을 닫는다.
+                }
+            });
+            unavailable.start();
+
+            Applications partial = snapshotWithout(healthy, List.of(Service.DELIVERY, Service.OPERATIONS));
+            var operations = loopbackInstance(Service.OPERATIONS, unavailable.getAddress().getPort(),
+                Service.OPERATIONS.id(), InstanceStatus.UP);
+            partial.addApplication(new Application(Service.OPERATIONS.id().toUpperCase(Locale.ROOT), List.of(operations)));
+            partial.shuffleInstances(true);
+            registry.applications = partial;
+
+            assertThatThrownBy(() -> requireReadiness(Service.DELIVERY, REQUESTS.get(Service.DELIVERY)))
+                .isExactlyInstanceOf(AssertionError.class)
+                .hasMessage("delivery-service REGISTRATION_MISSING")
+                .hasNoCause();
+            requireReadiness(Service.PRODUCT, REQUESTS.get(Service.PRODUCT));
+
+            requireRegistration(partial, Service.OPERATIONS);
+            assertThatThrownBy(() -> requireReadiness(Service.OPERATIONS, List.of(PUBLIC_PROFILE)))
+                .isExactlyInstanceOf(AssertionError.class)
+                .hasMessage("operations-service ROUTING_FAILED")
+                .hasNoCause();
+            int readinessRequests = requestsReceived.get();
+            assertThat(readinessRequests).isPositive();
+
+            var response = readRequest(gateway(), PUBLIC_PROFILE)
+                .exchangeToMono(result -> result.toEntity(JsonNode.class))
+                .block(TIMEOUT);
+            assertThat(requestsReceived.get()).isGreaterThan(readinessRequests);
+            assertThat(response).isNotNull();
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+            JsonNode body = response.getBody();
+            assertThat(body).isNotNull();
+            assertThat(body.path("dataHeader").path("resultCode").asString()).isEqualTo("GATEWAY_005");
+        } finally {
+            registry.applications = healthy;
+            unavailable.stop(0);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(ProbeFixture.class)
     @DisplayName("Eureka 등록 성공 뒤 익명 프로필 실행 진입점의 실제 종료 코드를 확인한다")
@@ -215,12 +269,7 @@ class GatewayRouteRegistrationSmokeTest {
     }
 
     private static Applications operationsSnapshot(Applications healthy, OperationsFixture fixture) {
-        Applications snapshot = new Applications();
-        for (Application application : healthy.getRegisteredApplications()) {
-            if (!Service.OPERATIONS.matchesName(application.getName())) {
-                snapshot.addApplication(new Application(application.getName(), application.getInstancesAsIsFromEureka()));
-            }
-        }
+        Applications snapshot = snapshotWithout(healthy, List.of(Service.OPERATIONS));
         if (fixture != OperationsFixture.MISSING) {
             var original = healthy.getRegisteredApplications(Service.OPERATIONS.id()).getInstances().getFirst();
             String group = fixture == OperationsFixture.WRONG_GROUP ? "synthetic-other-service" : Service.OPERATIONS.id();
@@ -233,6 +282,16 @@ class GatewayRouteRegistrationSmokeTest {
             snapshot.addApplication(new Application(group.toUpperCase(Locale.ROOT), List.of(instance)));
         }
         snapshot.shuffleInstances(true);
+        return snapshot;
+    }
+
+    private static Applications snapshotWithout(Applications source, List<Service> omitted) {
+        Applications snapshot = new Applications();
+        for (Application application : source.getRegisteredApplications()) {
+            if (omitted.stream().noneMatch(service -> service.matchesName(application.getName()))) {
+                snapshot.addApplication(new Application(application.getName(), application.getInstancesAsIsFromEureka()));
+            }
+        }
         return snapshot;
     }
 
