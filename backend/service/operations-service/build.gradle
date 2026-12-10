@@ -85,7 +85,16 @@ def notificationAndAiUsageTests = [
     'com.commercefoundry.domainlayer.aiusage.*',
 ]
 
+// 별도 작업 JVM에는 실제 Gradle 테스트 런타임 클래스패스를 파일로 넘긴다.
+def jobWorkerClasspath = layout.buildDirectory.file('job-worker-test-runtime-classpath.txt')
 tasks.named('test') {
+    def workerClasspathFile = jobWorkerClasspath.get().asFile
+    def workerClasspath = classpath
+    systemProperty 'operations.test.jobWorkerClasspath', workerClasspathFile.absolutePath
+    outputs.file(workerClasspathFile)
+    doFirst {
+        workerClasspathFile.setText(workerClasspath.asPath, 'UTF-8')
+    }
     maxHeapSize = System.getenv('CI') == 'true' ? '1536m' : '768m'
     filter {
         excludeTestsMatching saturationProbe
