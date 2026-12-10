@@ -304,7 +304,19 @@ node --test frontend/scripts/cafe24-redirect-validation/validate.test.ts
 
 JSON 배열의 각 행은 `sourceSite`, `legacyPath`, `sourceSystem`, `sourceKey`, `locale`, `target`을 담는다. 대상 주소의 상품 ID는 숫자 문자열 그대로 비교한다. 검증기는 후보와 별도로 관리하는 [합성 승인 근거](../../frontend/scripts/cafe24-redirect-validation/approvals.ts)에 구 주소·키·언어와 공개 상품 ID를 대조한다. 기존 스토어프론트의 `localeUrl`로 canonical을 구한 뒤 같은 출처의 절대 경로 또는 다른 출처의 절대 URL을 정확히 비교한다. 구 경로는 정규화하지 않고 대조한다. 이 예시의 구 경로 문법은 ASCII 비예약 문자와 경로 구분자만 허용한다.
 
-성공 예시는 국문·영문 매핑 2건과 동일 행 합치기 1건을 보고하고 종료 코드 `0`을 반환한다. 실패 예시는 `CONFLICTING_LEGACY_PATH`(같은 구 주소의 매핑 충돌), `UNAPPROVED_TARGET`(승인된 공개 상품 ID 불일치 또는 누락), `INVALID_LOCALE_PATH`(언어 또는 canonical 불일치)를 행 번호와 함께 보고하고 종료 코드 `1`을 반환한다. 같은 원천 키가 서로 다른 상품 ID를 가리키면 관련 행에 `CONFLICTING_SOURCE_KEY`를 보고한다. 삭제·숨김·누락 사례는 승인 근거에 없는 후보로 검출하며 제거 사유의 확정은 이관 검토에서 다룬다. 검증은 로컬 합성 정의만 읽으며 상품의 실제 공개 상태 조회, HTTP 응답 검증, 리다이렉트 규칙 생성은 배포 전 확인 범위에 남는다.
+성공 예시는 국문·영문 매핑 2건과 동일 행 합치기 1건을 보고하고 종료 코드 `0`을 반환한다. 실패 예시는 `CONFLICTING_LEGACY_PATH`(같은 구 주소의 매핑 충돌), `UNAPPROVED_TARGET`(승인된 공개 상품 ID 불일치 또는 누락), `INVALID_LOCALE_PATH`(언어 또는 canonical 불일치)를 행 번호와 함께 보고하고 종료 코드 `1`을 반환한다. 같은 원천 키가 서로 다른 상품 ID를 가리키면 관련 행에 `CONFLICTING_SOURCE_KEY`를 보고한다. 삭제·숨김·누락 사례는 승인 근거에 없는 후보로 검출하며 제거 사유의 확정은 이관 검토에서 다룬다. 매핑 검증은 로컬 합성 정의를 읽는다. 합성 HTTP 응답은 아래 절에서 따로 대조한다.
+
+#### 루프백 합성 301 응답 검증
+
+저장소 루트에서 Node.js 24로 실행한다.
+
+```bash
+node --test frontend/scripts/cafe24-redirect-validation/{validate,redirect-response}.test.ts
+```
+
+응답 테스트는 위 매핑 검증기를 통과한 합성 fixture로 `127.0.0.1`의 임시 포트에 HTTP 서버를 연다. 국문·영문 구 경로에 쿼리가 있는 경우와 없는 경우 모두에서 `GET`·`HEAD`의 첫 응답이 정확히 `301`이고, `Location`이 쿼리 없는 언어별 절대 경로인지 확인한다. 그 주소에 같은 메서드로 한 번 더 요청해 `200`, 언어, canonical 응답 헤더를 확인한다.
+
+D9 표에서 승인 매핑이 없는 누락·삭제·충돌 예시, 제외 경로, 미승인 호스트, 승인 경로와 비슷한 변형에는 `Location`이 없어야 한다. 충돌 행의 판정은 매핑 검증기 테스트에서 확인하고, 검증 오류가 있는 fixture는 응답 서버에 올리지 않는다. 테스트에서 쓰는 `404`는 합성 서버의 응답이다. 실제 공개 상태, 호스트 간 이동과 브라우저 프래그먼트, 운영 진입 계층의 첫 응답 및 `404`·`410` 정책은 적용 전 확인 범위에 남는다.
 
 ## 10. 이후 PR
 
