@@ -61,6 +61,7 @@ async function readJson(request) {
 
 export async function startOperatorCampaignGateway({
   restorationFailures = [],
+  initialPublishedDocument = null,
   lookImageFor = () => ({ url: LOOK_MEDIA_PATH, altText: LOOK_TITLE }),
 } = {}) {
   const mutations = [];
@@ -76,6 +77,26 @@ export async function startOperatorCampaignGateway({
   function recordDraft(snapshot) {
     versions.set(snapshot.version, snapshot);
     draft = snapshot;
+  }
+
+  if (initialPublishedDocument) {
+    recordDraft({
+      pageId: PAGE_ID,
+      slug: SLUG,
+      title: TITLE,
+      documentJson: JSON.stringify(initialPublishedDocument),
+      version: 1,
+      schemaVersion: 1,
+      authoredBy: FIRST_OPERATOR_ID,
+      createdAt: STAMP,
+    });
+    publication = draft;
+    publications.set(draft.version, {
+      pageId: draft.pageId,
+      version: draft.version,
+      publishedBy: FIRST_OPERATOR_ID,
+      publishedAt: STAMP,
+    });
   }
 
   const server = createServer((request, response) => {

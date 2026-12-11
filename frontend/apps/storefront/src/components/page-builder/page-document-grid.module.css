@@ -20,6 +20,25 @@
   overflow-x: clip;
 }
 
+.block[data-block-type='product'] > a {
+  position: relative;
+}
+
+.block[data-block-type='product'] > a:focus-visible {
+  outline-color: transparent;
+}
+
+/* 상품 미디어 위에 초점선을 그려 카드 가장자리가 가려지지 않게 한다. */
+.block[data-block-type='product'] > a:focus-visible::after {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  outline: 2px solid var(--cf-color-fg);
+  outline-offset: -2px;
+  pointer-events: none;
+  content: '';
+}
+
 @container page-document-grid (width >= 768px) {
   .block {
     grid-column: span var(--desktop-span);

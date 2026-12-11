@@ -1471,3 +1471,171 @@ test(
     }
   },
 );
+
+test(
+  '편집기와 국영문 공개본의 텍스트 간격 및 상품 참조 접근성을 맞춘다',
+  { timeout: 120000 },
+  async (t) => {
+    const document = {
+      schemaVersion: 1,
+      blocks: [
+        textBlock('A simple passage', 12, 12, ['bold', 'italic']),
+        textBlock('   ', 12, 12, []),
+        {
+          type: 'group',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          children: [textBlock('두 단어', 5, 7, []), textBlock('같은 문단 규칙', 7, 5, [])],
+        },
+        { type: 'product', desktopSpan: 4, mobileSpan: 6, productId: PRODUCT_ID },
+      ],
+    };
+    const gateway = await startOperatorCampaignGateway({ initialPublishedDocument: document });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+    await editor.setViewportSize({ width: 1440, height: 900 });
+    assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+    const editorViewport = editor.getByTestId('grid-preview-viewport');
+    const preview = editor.getByTestId('grid-preview-grid');
+    await text(preview, PRODUCT_ID).waitFor();
+    const reference = preview.locator('[data-block-type="product"]');
+    await text(reference, '상품').waitFor();
+    assert.equal(await reference.locator('a, button, [tabindex]').count(), 0);
+    assert.deepEqual(await shownDocument(editor), document);
+
+    const groupGridSelectors = {
+      preview: '[data-testid="grid-preview-group-grid"]',
+      public: '[data-page-document-lanes]',
+    };
+
+    function measure(grid, groupGridSelector) {
+      return grid.evaluate((node, groupGridSelector) => {
+        const [intro, blank, group, product] = node.children;
+        const nested = group.querySelector(groupGridSelector);
+        const [left, right] = nested.children;
+        const box = (element) => element.getBoundingClientRect();
+        const paragraph = intro.querySelector('p');
+        const typography = getComputedStyle(paragraph);
+        return {
+          canvasWidth: box(node).width,
+          firstTextInset: box(paragraph).left - box(node).left,
+          blankHeight: box(blank).height,
+          gapAfterIntro: box(blank).top - box(intro).bottom,
+          gapAfterBlank: box(group).top - box(blank).bottom,
+          groupTopInset: box(nested).top - box(group).top,
+          groupInlineInset: box(nested).left - box(group).left,
+          nestedGap: Math.round((box(right).left - box(left).right) * 100) / 100,
+          productWidth: box(product).width,
+          fontSize: typography.fontSize,
+          lineHeight: typography.lineHeight,
+          emphasis: paragraph.querySelector('em > strong')?.textContent,
+        };
+      }, groupGridSelector);
+    }
+
+    async function readProductEdges(link) {
+      const screenshot = await link.screenshot({ animations: 'disabled', scale: 'css' });
+      return link.evaluate(async (_node, png) => {
+        const bytes = Uint8Array.from(atob(png), (character) => character.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const { width, height } = bitmap;
+        const canvas = new OffscreenCanvas(width, height);
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        // 캡처 경계는 정수로 반올림되므로 한 픽셀 안쪽에서 초점선을 검사한다.
+        return [
+          [Math.floor(width / 2), 1],
+          [1, 12],
+          [width - 2, 12],
+        ].map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data));
+      }, screenshot.toString('base64'));
+    }
+
+    try {
+      for (const { previewWidth, publicWidth, field } of [
+        { previewWidth: 390, publicWidth: 422, field: 'mobileSpan' },
+        { previewWidth: 768, publicWidth: 816, field: 'desktopSpan' },
+      ]) {
+        // 공개 페이지 바깥쪽 16px/24px 여백을 포함해 콘텐츠 캔버스 폭을 동일하게 맞춘다.
+        await button(editor, previewWidth + ' px').press('Enter');
+        assert.equal((await editorViewport.boundingBox()).width, previewWidth);
+        await assertGrid(editor, preview, groupGridSelectors.preview, field, document);
+        const editorGeometry = await measure(preview, groupGridSelectors.preview);
+
+        for (const { path, lang } of LOCALES) {
+          await t.test(`${lang} ${previewWidth}px 캔버스`, async () => {
+            const customer = await openPage(t, browser, storefront.origin);
+            await customer.setViewportSize({ width: publicWidth, height: 900 });
+            const firstRead = gateway.publicReads.length;
+            assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+            const grid = customer.locator('[data-page-document-grid] > [data-page-document-lanes]');
+            await text(grid, 'A simple passage').waitFor();
+            await assertGrid(customer, grid, groupGridSelectors.public, field, document);
+            const publishedGeometry = await measure(grid, groupGridSelectors.public);
+            assert.equal(publishedGeometry.canvasWidth, previewWidth);
+            assert.equal(publishedGeometry.blankHeight, 0);
+            assert.equal(publishedGeometry.gapAfterIntro, 16);
+            assert.equal(publishedGeometry.gapAfterBlank, 16);
+            assert.equal(publishedGeometry.fontSize, '16px');
+            assert.equal(publishedGeometry.lineHeight, '24px');
+            assert.equal(publishedGeometry.emphasis, 'A simple passage');
+            assert.deepEqual(editorGeometry, publishedGeometry);
+            assert.ok(
+              gateway.publicReads
+                .slice(firstRead)
+                .some(
+                  (read) => read.locale === lang && read.documentJson === JSON.stringify(document),
+                ),
+            );
+          });
+        }
+      }
+
+      for (const { path, lang } of LOCALES) {
+        await t.test(`${lang} 공개 상품 키보드 초점`, async () => {
+          const customer = await openPage(t, browser, storefront.origin);
+          await customer.setViewportSize({ width: 390, height: 900 });
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          const product = customer.locator('[data-page-document-grid] [data-block-type="product"]');
+          assert.equal(await product.getAttribute('data-reference-id'), PRODUCT_ID);
+          const link = product.getByRole('link', { name: new RegExp(PRODUCT_NAME) });
+          await link.waitFor();
+          assert.equal(
+            await link.getAttribute('href'),
+            (lang === 'en' ? '/en' : '') + '/products/' + PRODUCT_ID,
+          );
+          await text(link, lang === 'en' ? '$12.00' : '15,000원').waitFor();
+          const beforeFocus = await readProductEdges(link);
+
+          const isFocused = () =>
+            link.evaluate((node) => node === node.ownerDocument.activeElement);
+          for (let tab = 0; tab < 40 && !(await isFocused()); tab += 1) {
+            await customer.keyboard.press('Tab');
+          }
+          assert.equal(await isFocused(), true);
+          assert.equal(await link.evaluate((node) => node.matches(':focus-visible')), true);
+          const afterFocus = await readProductEdges(link);
+          for (const [index, focusedPixel] of afterFocus.entries()) {
+            assert.notDeepEqual(
+              focusedPixel,
+              beforeFocus[index],
+              `상품 미디어 가장자리 ${index + 1}에 키보드 초점선이 보여야 합니다.`,
+            );
+          }
+        });
+      }
+      assert.deepEqual(gateway.mutations, []);
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);
