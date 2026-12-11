@@ -13,6 +13,7 @@ import feign.FeignException;
 import feign.codec.DecodeException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -70,8 +71,9 @@ public class SalesReportSourceInternalResponseSupport {
         }
     }
 
-    public OrderSalesSummaryQueryResult toOrderSummary(Response<OrderSalesSummaryInternalResponse> response) {
+    public OrderSalesSummaryQueryResult toOrderSummary(Response<OrderSalesSummaryInternalResponse> response, Instant from, Instant to) {
         OrderSalesSummaryInternalResponse body = successBody(response, ORDER_CIRCUIT);
+        requireWindow(ORDER_CIRCUIT, from, to, body.from(), body.to());
         String definitionVersion = body.definitionVersion();
         if (definitionVersion == null || definitionVersion.isBlank() || definitionVersion.length() > MAX_DEFINITION_VERSION
             || body.groups() == null || body.products() == null || body.productsTruncated() == null) {
@@ -109,8 +111,9 @@ public class SalesReportSourceInternalResponseSupport {
         return new OrderSalesSummaryQueryResult(definitionVersion, groups, products, body.productsTruncated());
     }
 
-    public PaymentApprovalSummaryQueryResult toApprovalSummary(Response<PaymentApprovalSummaryInternalResponse> response) {
+    public PaymentApprovalSummaryQueryResult toApprovalSummary(Response<PaymentApprovalSummaryInternalResponse> response, Instant from, Instant to) {
         PaymentApprovalSummaryInternalResponse body = successBody(response, PAYMENT_CIRCUIT);
+        requireWindow(PAYMENT_CIRCUIT, from, to, body.from(), body.to());
         if (body.groups() == null) {
             throw invalid(PAYMENT_CIRCUIT, "body");
         }
@@ -158,6 +161,12 @@ public class SalesReportSourceInternalResponseSupport {
             throw SalesReportRemoteFailure.invalid();
         }
         return response.dataBody();
+    }
+
+    private static void requireWindow(String source, Instant requestedFrom, Instant requestedTo, Instant responseFrom, Instant responseTo) {
+        if (!requestedFrom.equals(responseFrom) || !requestedTo.equals(responseTo)) {
+            throw invalid(source, "window");
+        }
     }
 
     private static long amount(OrderSalesSummaryInternalResponse.Money money, String currency) {

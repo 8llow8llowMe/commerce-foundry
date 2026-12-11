@@ -114,6 +114,21 @@ class SalesReportSourceClientAdapterTest {
         assertFailure(() -> adapter.findProductCategories(List.of(7301L)), Code.SALES_REPORT_SOURCE_INVALID, false);
     }
 
+    @Test
+    void rejectsOrderSummaryWithAnotherWindowStart() {
+        orderReturns(new OrderSalesSummaryInternalResponse(FROM.plusSeconds(1), TO, "v1", List.of(domesticGroup()), List.of(), false));
+
+        assertFailure(() -> adapter.summarizeOrders(FROM, TO), Code.SALES_REPORT_SOURCE_INVALID, false);
+    }
+
+    @Test
+    void rejectsApprovalSummaryWithAnotherWindowEnd() {
+        when(paymentClient.summarize(FROM.toString(), TO.toString()))
+            .thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(FROM, TO.plusSeconds(1), List.of())));
+
+        assertFailure(() -> adapter.summarizeApprovals(FROM, TO), Code.SALES_REPORT_SOURCE_INVALID, false);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"NEGATIVE_AMOUNT", "CURRENCY_MISMATCH", "MISSING_COUNT", "DUPLICATE_GROUP", "DUPLICATE_PRODUCT", "BAD_PRODUCT_ID",
         "MISSING_TRUNCATED", "MISSING_VERSION", "LONG_NAME", "BAD_SCOPE"})
