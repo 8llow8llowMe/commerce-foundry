@@ -373,6 +373,84 @@ class SalesDailyReportH2Test {
         verifyNoInteractions(orders, payments, categories);
     }
 
+    @Test
+    void weeklyReportStoresProductTotalsUnderTheLatestConfirmedOrMissingCategory() {
+        ZoneId seoul = ZoneId.of("Asia/Seoul");
+        var properties = new SalesReportProperties(true, seoul, 2, true);
+        var firstClock = Clock.fixed(FIRST_RUN, ZoneOffset.UTC);
+        var laterClock = Clock.fixed(SECOND_RUN, ZoneOffset.UTC);
+        var orders = mock(OrderSalesSummaryClient.class);
+        var payments = mock(PaymentApprovalSummaryClient.class);
+        var categories = mock(ProductCategoryClient.class);
+        var sources = new SalesReportSourceClientAdapter(orders, payments, categories,
+            new SalesReportSourceInternalResponseSupport(CircuitBreakerRegistry.ofDefaults()));
+
+        Instant firstDayStart = OTHER_DAY.atStartOfDay(seoul).toInstant();
+        Instant lastDayStart = DAY.atStartOfDay(seoul).toInstant();
+        Instant lastDayEnd = DAY.plusDays(1).atStartOfDay(seoul).toInstant();
+        stubSalesDay(orders, payments, firstDayStart, lastDayStart, List.of(salesGroup("KRW", "DOMESTIC", 3, 57_000, 2_000, 0, 0, 0)),
+            List.of(new Product("7301", "집계 당시 저고리", 2L, new Money(24_000L, "KRW"), 2L),
+                new Product("7302", "합성 카디건", 1L, new Money(11_000L, "KRW"), 1L),
+                new Product("7303", "합성 치마", 1L, new Money(7_000L, "KRW"), 1L),
+                new Product("7304", "합성 조끼", 3L, new Money(15_000L, "KRW"), 2L)));
+        stubSalesDay(orders, payments, lastDayStart, lastDayEnd, List.of(salesGroup("KRW", "DOMESTIC", 3, 52_000, 2_000, 0, 0, 0)),
+            List.of(new Product("7301", "합성 저고리", 1L, new Money(13_000L, "KRW"), 1L),
+                new Product("7302", "합성 카디건", 2L, new Money(21_000L, "KRW"), 2L),
+                new Product("7303", "합성 치마", 1L, new Money(8_000L, "KRW"), 1L),
+                new Product("7304", "합성 조끼", 2L, new Money(10_000L, "KRW"), 2L)));
+        List<Long> productIds = List.of(7301L, 7302L, 7303L, 7304L);
+        var vestCategory = new ProductCategoryInternalResponse.Item("7304", "1022", "조끼", "1002", "겉옷");
+        when(categories.getCategories(productIds)).thenReturn(
+            Response.success(new ProductCategoryInternalResponse(List.of(
+                new ProductCategoryInternalResponse.Item("7302", "1021", "카디건", "1002", "겉옷"), vestCategory))),
+            Response.success(new ProductCategoryInternalResponse(List.of(
+                new ProductCategoryInternalResponse.Item("7301", "1011", "저고리", "1001", "상의"), vestCategory))));
+
+        // 최신 판매일의 분류가 나중에 저장한 과거 판매일의 분류보다 우선한다.
+        var collectLatest = new SalesDailyAggregateJobProcessor(properties, sources, writer, json, firstClock);
+        var collectEarlier = new SalesDailyAggregateJobProcessor(properties, sources, writer, json, laterClock);
+        collectLatest.execute(attempt(22021L, "{\"date\":\"%s\"}".formatted(DAY), 1, FIRST_RUN));
+        collectEarlier.execute(attempt(22022L, "{\"date\":\"%s\"}".formatted(OTHER_DAY), 1, SECOND_RUN));
+        verify(categories, times(2)).getCategories(productIds);
+        assertThat(products.findAll()).extracting(SalesDailyProductEntity::getSalesDate, SalesDailyProductEntity::getProductId,
+            SalesDailyProductEntity::getCategoryId, SalesDailyProductEntity::getCategoryName,
+            SalesDailyProductEntity::getRootCategoryId, SalesDailyProductEntity::getRootCategoryName)
+            .containsExactlyInAnyOrder(
+                tuple(OTHER_DAY, 7301L, 1011L, "저고리", 1001L, "상의"),
+                tuple(OTHER_DAY, 7302L, null, null, null, null),
+                tuple(OTHER_DAY, 7303L, null, null, null, null),
+                tuple(OTHER_DAY, 7304L, 1022L, "조끼", 1002L, "겉옷"),
+                tuple(DAY, 7301L, null, null, null, null),
+                tuple(DAY, 7302L, 1021L, "카디건", 1002L, "겉옷"),
+                tuple(DAY, 7303L, null, null, null, null),
+                tuple(DAY, 7304L, 1022L, "조끼", 1002L, "겉옷"));
+        clearInvocations(orders, payments, categories);
+
+        var reportJob = new SalesReportJobProcessor(properties, reportStore, ids, json, laterClock);
+        String payload = "{\"period\":\"WEEKLY\",\"date\":\"%s\",\"source\":\"REQUESTED\"}".formatted(DAY);
+        var outcome = reportJob.execute(attempt(22023L, payload, 1, SECOND_RUN));
+        long reportId = Long.parseLong(json.readTree(outcome.resultJson()).path("reportId").asString());
+        var saved = reportStore.get(reportId);
+        var content = json.treeToValue(saved.result(), SalesReportContent.class);
+        assertThat(content.currencies()).extracting(SalesReportContent.CurrencySection::currency).containsExactly("KRW");
+        var krw = content.currencies().getFirst();
+        assertThat(krw.topProducts()).containsExactly(
+            new SalesReportContent.TopProduct(1, "7301", "합성 저고리", 3, 37_000, 3),
+            new SalesReportContent.TopProduct(2, "7302", "합성 카디건", 3, 32_000, 3),
+            new SalesReportContent.TopProduct(3, "7304", "합성 조끼", 5, 25_000, 4),
+            new SalesReportContent.TopProduct(4, "7303", "합성 치마", 2, 15_000, 2));
+        assertThat(saved.result().path("currencies").get(0).path("categories")).isEqualTo(json.readTree("""
+            [
+              {"rootCategoryId":"1002","rootCategoryName":"겉옷","classified":true,"quantity":8,"lineAmount":57000},
+              {"rootCategoryId":null,"rootCategoryName":null,"classified":false,"quantity":5,"lineAmount":52000}
+            ]
+            """));
+        assertThat(krw.categories().stream().mapToLong(SalesReportContent.CategoryTotal::lineAmount).sum())
+            .isEqualTo(krw.topProducts().stream().mapToLong(SalesReportContent.TopProduct::lineAmount).sum());
+        assertThat(content.sourceDefinitionVersions()).containsExactly("v1");
+        verifyNoInteractions(orders, payments, categories);
+    }
+
     private static void stubSalesDay(OrderSalesSummaryClient orders, PaymentApprovalSummaryClient payments, Instant from, Instant to,
                                      List<Group> groups, List<Product> products) {
         when(orders.summarize(from.toString(), to.toString()))
