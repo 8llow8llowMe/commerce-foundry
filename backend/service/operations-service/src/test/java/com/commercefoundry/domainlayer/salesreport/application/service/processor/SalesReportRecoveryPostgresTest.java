@@ -6,6 +6,7 @@ import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesRepo
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.WEEKLY;
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.doAnswer;
@@ -32,6 +33,8 @@ import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.item.SalesReportAdminItem;
@@ -593,6 +596,122 @@ class SalesReportRecoveryPostgresTest {
         var group = new OrderSalesSummaryInternalResponse.Group("DOMESTIC", 1L, new Money(1_000L, "KRW"), new Money(0L, "KRW"),
             new Money(1_000L, "KRW"), new Money(refund, "KRW"), new Money(1_000L - refund, "KRW"), refund == 0 ? 0L : 1L, 0L);
         return Response.success(new OrderSalesSummaryInternalResponse(from, to, "v1", List.of(group), List.of(), false));
+    }
+
+    @Test
+    void separatesAssistantEvidenceBySeoulDateAndRequester() {
+        // UTC 날짜는 10일이고 매장 날짜는 11일이다. 기본 일간 조회는 매장 기준으로 끝난 10일을 사용한다.
+        clock.now = Instant.parse("2025-02-10T15:30:00Z");
+        var latestDate = LocalDate.of(2025, 2, 10);
+        var earlierDate = latestDate.minusDays(1);
+        var earlierFrom = Instant.parse("2025-02-08T15:00:00Z");
+        var latestFrom = Instant.parse("2025-02-09T15:00:00Z");
+        var latestTo = Instant.parse("2025-02-10T15:00:00Z");
+        var first = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-first-requester", clock.instant());
+        var second = new MemberPrincipal(99L, MemberRole.MANAGER, "synthetic-second-requester", clock.instant());
+        var key = new UUID(0L, 224L);
+
+        stubNetSalesDay(latestFrom, latestTo, 250L);
+        stubNetSalesDay(earlierFrom, latestFrom, 600L);
+        aggregateDay(latestDate, "assistant-scope:latest");
+        aggregateDay(earlierDate, "assistant-scope:earlier");
+
+        long latestSource = Long.parseLong(reports.register(first.memberId(), "assistant-scope", SalesReportPeriodUnit.DAILY, null).jobId());
+        long earlierSource = Long.parseLong(reports.register(second.memberId(), "assistant-scope", SalesReportPeriodUnit.DAILY, earlierDate).jobId());
+        assertThat(earlierSource).isNotEqualTo(latestSource);
+        long latestReport = finishAssistantSource(latestSource);
+        long earlierReport = finishAssistantSource(earlierSource);
+        assertThat(earlierReport).isNotEqualTo(latestReport);
+
+        Job latest = completedAssistantQuestion(9_007_199_254_740_994L, first, new Question(DAILY, null, KRW, latestSource, key));
+        Job earlier = completedAssistantQuestion(9_007_199_254_740_995L, second, new Question(DAILY, earlierDate, KRW, earlierSource, key));
+        assertThat(latest.dedupKey()).isNotEqualTo(earlier.dedupKey());
+
+        var latestAnswer = assistant.get(first, Long.toString(latest.id()));
+        assertAssistantDay(latestAnswer, latest, latestSource, latestReport, latestDate, 750L);
+        assertAssistantDay(assistant.get(second, Long.toString(earlier.id())), earlier, earlierSource, earlierReport, earlierDate, 400L);
+        assertForeignQuestionIsHidden(first, earlier);
+        assertForeignQuestionIsHidden(second, latest);
+
+        // 첫 요청자 본인의 리포트라도 질문에 저장된 날짜가 다르면 그 리포트의 근거를 내보내지 않는다.
+        Job wrongDate = completedAssistantQuestion(9_007_199_254_740_996L, first,
+            new Question(DAILY, earlierDate, KRW, latestSource, new UUID(0L, 225L)));
+        var mismatched = assistant.get(first, Long.toString(wrongDate.id())).source();
+        assertThat(mismatched.jobId()).isEqualTo(Long.toString(latestSource));
+        assertThat(mismatched.status().code()).isEqualTo("SUCCEEDED");
+        assertThat(mismatched.startDate()).isEqualTo(earlierDate);
+        assertThat(mismatched.endDate()).isEqualTo(earlierDate);
+        assertThat(mismatched.evidence().status().code()).isEqualTo("UNVERIFIED");
+        assertThat(mismatched.evidence().reportId()).isNull();
+        assertThat(mismatched.evidence().generatedAt()).isNull();
+        assertThat(mismatched.evidence().dailyNetSales()).isEmpty();
+        assertThat(mismatched.evidence().periodNetSales()).isNull();
+
+        // 9일 재집계 응답에 10일 집계가 섞이면 저장된 9일 값을 교체할 수 없다.
+        when(orders.summarize(earlierFrom.toString(), latestFrom.toString())).thenReturn(ordersWithRefund(latestFrom, latestTo, 250L));
+        Job recompute = claim(registerAggregateFor(earlierDate, "assistant-scope:wrong-window"), "assistant-scope-aggregate");
+        assertThatThrownBy(() -> aggregateWorker.execute(execution(recompute))).isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+            assertThat(failure.getErrorCode()).isEqualTo("SALES_REPORT_SOURCE_INVALID");
+            assertThat(failure.isRetryable()).isFalse();
+            assertThat(failure).hasMessage("salesDate=" + earlierDate).hasNoCause();
+        });
+        assertThat(jdbc.queryForObject("select net_amount from operations.sales_daily_summary where sales_date = ? and currency = 'KRW'",
+            Long.class, earlierDate)).isEqualTo(400L);
+        assertThat(assistant.get(first, Long.toString(latest.id()))).isEqualTo(latestAnswer);
+
+        verify(orders).summarize(latestFrom.toString(), latestTo.toString());
+        verify(orders, times(2)).summarize(earlierFrom.toString(), latestFrom.toString());
+        verify(payments).summarize(latestFrom.toString(), latestTo.toString());
+        verify(payments).summarize(earlierFrom.toString(), latestFrom.toString());
+        verifyNoMoreInteractions(orders, payments, categories);
+    }
+
+    private void stubNetSalesDay(Instant from, Instant to, long refund) {
+        when(orders.summarize(from.toString(), to.toString())).thenReturn(ordersWithRefund(from, to, refund));
+        when(payments.summarize(from.toString(), to.toString())).thenReturn(Response.success(new PaymentApprovalSummaryInternalResponse(from, to,
+            List.of(approval("CARD", "카드", "KRW", 1L, 1_000L)))));
+    }
+
+    private void aggregateDay(LocalDate date, String key) {
+        Job job = claim(registerAggregateFor(date, key), "assistant-scope-aggregate");
+        var outcome = aggregateWorker.execute(execution(job));
+        assertThat(results.succeed(job.id(), job.workerId(), job.attempt(), outcome.resultJson())).isTrue();
+    }
+
+    private long finishAssistantSource(long sourceId) {
+        Job source = claim(jobs.findById(sourceId).orElseThrow(), "assistant-scope-report");
+        var outcome = worker.execute(execution(source));
+        assertThat(results.succeed(source.id(), source.workerId(), source.attempt(), outcome.resultJson())).isTrue();
+        return reportId(outcome.resultJson());
+    }
+
+    private Job completedAssistantQuestion(long questionId, MemberPrincipal requester, Question question) {
+        var request = assistant.toJobRequest(requester, assistant.prepare(requester, question));
+        return transactions.execute(status -> jobs.insert(Job.register(questionId, request.type(), request.payloadJson(), request.dedupKey(),
+            request.requestedByMemberId(), 0, clock.instant(), 1).claim("assistant-scope-question", clock.instant(), LEASE).succeed(null, clock.instant())));
+    }
+
+    private static void assertAssistantDay(AssistantSalesQuestionResponse answer, Job question, long sourceId, long reportId, LocalDate date, long amount) {
+        assertThat(answer.questionId()).isEqualTo(Long.toString(question.id()));
+        assertThat(answer.status().code()).isEqualTo("SUCCEEDED");
+        var source = answer.source();
+        assertThat(source.jobId()).isEqualTo(Long.toString(sourceId));
+        assertThat(source.periodType().code()).isEqualTo("DAILY");
+        assertThat(source.startDate()).isEqualTo(date);
+        assertThat(source.endDate()).isEqualTo(date);
+        assertThat(source.zone()).isEqualTo("Asia/Seoul");
+        assertThat(source.currency()).isEqualTo("KRW");
+        assertThat(source.status().code()).isEqualTo("SUCCEEDED");
+        assertThat(source.evidence().status().code()).isEqualTo("AVAILABLE");
+        assertThat(source.evidence().reportId()).isEqualTo(Long.toString(reportId));
+        assertThat(source.evidence().dailyNetSales()).containsExactly(new AssistantSalesQuestionResponse.Day(date, MoneyItem.of(amount, "KRW")));
+        assertThat(source.evidence().periodNetSales()).isEqualTo(MoneyItem.of(amount, "KRW"));
+    }
+
+    private void assertForeignQuestionIsHidden(MemberPrincipal requester, Job question) {
+        assertThatThrownBy(() -> assistant.get(requester, Long.toString(question.id())))
+            .isInstanceOfSatisfying(AssistantSalesQuestionException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(AssistantSalesQuestionErrorCode.NOT_FOUND));
     }
 
     @Test

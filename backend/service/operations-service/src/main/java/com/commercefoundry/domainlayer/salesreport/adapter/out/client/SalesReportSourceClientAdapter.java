@@ -25,14 +25,14 @@ public class SalesReportSourceClientAdapter implements SalesReportSourcePort {
 
     @Override
     public OrderSalesSummaryQueryResult summarizeOrders(Instant from, Instant to) {
-        return support.toOrderSummary(
-            support.call(SalesReportSourceInternalResponseSupport.ORDER_CIRCUIT, () -> orderClient.summarize(from.toString(), to.toString())));
+        var response = support.call(SalesReportSourceInternalResponseSupport.ORDER_CIRCUIT, () -> orderClient.summarize(from.toString(), to.toString()));
+        return support.toOrderSummary(response, from, to);
     }
 
     @Override
     public PaymentApprovalSummaryQueryResult summarizeApprovals(Instant from, Instant to) {
-        return support.toApprovalSummary(
-            support.call(SalesReportSourceInternalResponseSupport.PAYMENT_CIRCUIT, () -> paymentClient.summarize(from.toString(), to.toString())));
+        var response = support.call(SalesReportSourceInternalResponseSupport.PAYMENT_CIRCUIT, () -> paymentClient.summarize(from.toString(), to.toString()));
+        return support.toApprovalSummary(response, from, to);
     }
 
     @Override
