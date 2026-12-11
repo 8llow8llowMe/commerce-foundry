@@ -138,6 +138,47 @@ class MarketingDeliveryHistoryPostgresTest {
     }
 
     @Test
+    void filtersChannelReceiptsIndependentlyOfTheJobFailureForTheSameMember() {
+        long acceptedId = 41L;
+        long rejectedId = 42L;
+        long unknownId = 43L;
+        insert(acceptedId, TIE, MarketingDeliveryStatus.TEST_ACCEPTED);
+        insert(rejectedId, TIE, MarketingDeliveryStatus.CHANNEL_REJECTED);
+        insert(unknownId, TIE, MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+
+        var accepted = insertJob(1001L, acceptedId, MarketingDeliveryJobProcessor.TYPE, null);
+        var rejected = insertJob(1002L, rejectedId, MarketingDeliveryJobProcessor.TYPE, null);
+        var unknown = insertJob(1003L, unknownId, MarketingDeliveryJobProcessor.TYPE, null);
+        jobs.update(accepted.claim("synthetic-worker", accepted.scheduledAt(), LEASE).succeed("{}", accepted.scheduledAt().plusSeconds(1)));
+        jobs.update(rejected.claim("synthetic-worker", rejected.scheduledAt(), LEASE)
+            .fail("MARKETING_CHANNEL_REJECTED", null, false, rejected.scheduledAt().plusSeconds(1), RETRY_POLICY));
+        jobs.update(unknown.claim("synthetic-worker", unknown.scheduledAt(), LEASE)
+            .fail("MARKETING_CHANNEL_OUTCOME_UNKNOWN", null, false, unknown.scheduledAt().plusSeconds(1), RETRY_POLICY));
+
+        var mixed = readWithExecution(null, null, 2);
+        assertThat(mixed.page().items()).extracting(Item::deliveryId).containsExactly(unknownId, rejectedId);
+        assertThat(mixed.page().next()).isEqualTo(new Cursor(TIE, rejectedId));
+        assertThat(mixed.executionByDeliveryId())
+            .containsExactlyInAnyOrderEntriesOf(Map.of(unknownId, ExecutionStatus.FAILED, rejectedId, ExecutionStatus.FAILED));
+        var next = readWithExecution(null, mixed.page().next(), 2);
+        assertThat(next.page().items()).extracting(Item::deliveryId).containsExactly(acceptedId);
+        assertThat(next.page().next()).isNull();
+        assertThat(next.executionByDeliveryId()).containsExactlyEntriesOf(Map.of(acceptedId, ExecutionStatus.SUCCEEDED));
+
+        assertResultFilter(MarketingDeliveryStatus.TEST_ACCEPTED, acceptedId, ExecutionStatus.SUCCEEDED);
+        assertResultFilter(MarketingDeliveryStatus.CHANNEL_REJECTED, rejectedId, ExecutionStatus.FAILED);
+        assertResultFilter(MarketingDeliveryStatus.OUTCOME_UNKNOWN, unknownId, ExecutionStatus.FAILED);
+    }
+
+    private void assertResultFilter(MarketingDeliveryStatus status, long deliveryId, ExecutionStatus execution) {
+        var result = readWithExecution(status, null, 2);
+        assertThat(result.page().items()).containsExactly(new Item(
+            deliveryId, MarketingScenario.RESTOCK, TIE, TIE.plusSeconds(30), status, TIE.plusSeconds(31)));
+        assertThat(result.page().next()).isNull();
+        assertThat(result.executionByDeliveryId()).containsExactlyEntriesOf(Map.of(deliveryId, execution));
+    }
+
+    @Test
     void maximumPageReadsAcrossScenariosAndTargetsWithoutCampaignScope() {
         var status = MarketingDeliveryStatus.SCHEDULED;
         insert(21, TIE, status, FIXTURE_MEMBER_ID, MarketingScenario.RESTOCK, "synthetic:shared-target");
