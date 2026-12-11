@@ -3,20 +3,30 @@ import type { SupportMessage } from '@/lib/support';
 
 type Labels = Dictionary['support'];
 
-export function SupportStatus({ status, labels }: { status: string | undefined; labels: Labels }) {
-  const state = (() => {
-    switch (status) {
-      case 'WAITING_AGENT':
-        return labels.waiting;
-      case 'HUMAN_ACTIVE':
-        return labels.connected;
-      case 'RESOLVED':
-      case 'CLOSED':
-        return labels.ended;
-      default:
-        return null;
-    }
-  })();
+export function SupportStatus({
+  status,
+  labels,
+  notice,
+}: {
+  status: string | undefined;
+  labels: Labels;
+  notice?: string;
+}) {
+  const state =
+    notice ??
+    (() => {
+      switch (status) {
+        case 'WAITING_AGENT':
+          return labels.waiting;
+        case 'HUMAN_ACTIVE':
+          return labels.connected;
+        case 'RESOLVED':
+        case 'CLOSED':
+          return labels.ended;
+        default:
+          return null;
+      }
+    })();
 
   return (
     <p

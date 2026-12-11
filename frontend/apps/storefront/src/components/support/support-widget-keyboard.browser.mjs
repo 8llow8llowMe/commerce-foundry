@@ -140,12 +140,34 @@ const shipmentLabels = {
   },
 };
 
-function respond(res, dataBody, status = 200) {
+const handoffLabels = {
+  ko: {
+    requesting: '상담원 연결을 요청하고 있습니다.',
+    checking: '상담원 연결 요청 상태를 확인하고 있습니다.',
+    unavailable: '최신 상담 상태를 확인하지 못했습니다. 대화를 새로고침해 주세요.',
+    refresh: '대화 새로고침',
+    cancel: '연결 요청 취소',
+  },
+  en: {
+    requesting: 'Requesting a support agent.',
+    checking: 'Checking the status of your agent request.',
+    unavailable:
+      'We could not check the latest conversation status. Please refresh the conversation.',
+    refresh: 'Refresh conversation',
+    cancel: 'Cancel agent request',
+  },
+};
+
+function respond(
+  res,
+  dataBody,
+  status = 200,
+  resultCode = status === 503 ? 'GATEWAY_002' : undefined,
+) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(
     JSON.stringify({
-      dataHeader:
-        status === 503 ? { success: false, resultCode: 'GATEWAY_002' } : { success: status < 400 },
+      dataHeader: { success: status < 400, resultCode },
       dataBody,
     }),
   );
@@ -289,8 +311,22 @@ const gateway = createServer(async (req, res) => {
         if (locale) assert.deepEqual(await readBody(req), { locale: locale.toUpperCase() });
         return respond(res, current());
       case `GET ${memberDetail}`:
+        if (member.handoff?.nextReadFails) {
+          member.handoff.nextReadFails = false;
+          member.handoff.verification.arrived.resolve();
+          await member.handoff.verification.release.promise;
+          return respond(res, null, 503);
+        }
         return respond(res, current());
       case `POST ${memberDetail}/handoff`:
+        if (member.handoff) {
+          member.handoff.requests += 1;
+          member.handoff.submission.arrived.resolve();
+          await member.handoff.submission.release.promise;
+          member.handoff.nextReadFails = true;
+          member.status = 'WAITING_AGENT';
+          return respond(res, null, 409, 'SUPPORT_020');
+        }
         assert.equal(member.shipment?.outcome, 'unavailable');
         assert.equal(member.status, 'AI_ACTIVE');
         member.handoffs += 1;
@@ -425,6 +461,85 @@ async function tabTo(page, target, key, dialog) {
     }
   }
   assert.ok(await isFocused(target), `${key} 키로 ${target}에 도달하지 못했습니다.`);
+}
+
+for (const [locale, labels] of Object.entries(cases)) {
+  test(
+    `${locale} 상담원 요청·상태 확인·확인 불가를 알리고 새로고침 뒤 대기를 표시한다`,
+    { timeout: 60_000 },
+    async () => {
+      const token = `synthetic-handoff-status-${locale}`;
+      const latch = () => ({ arrived: Promise.withResolvers(), release: Promise.withResolvers() });
+      const handoff = {
+        submission: latch(),
+        verification: latch(),
+        requests: 0,
+        nextReadFails: false,
+      };
+      members.set(`Bearer ${token}`, { status: 'AI_ACTIVE', history: [], handoff });
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        serviceWorkers: 'block',
+      });
+      try {
+        await context.route('**/*', (route) =>
+          new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+        );
+        await context.addCookies([
+          { url: origin, name: 'cf_at', value: token, httpOnly: true, sameSite: 'Lax' },
+        ]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(10_000);
+        const copy = handoffLabels[locale];
+        const { requestAgent, waiting } = shipmentLabels[locale];
+        const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+        const action = dialog.getByRole('button', { name: requestAgent, exact: true });
+        const status = dialog.getByRole('status').first();
+        const alert = dialog.getByRole('alert').filter({ hasText: copy.unavailable });
+        const enter = page.getByRole('button', { name: labels.entry, exact: true });
+        const refresh = dialog.getByRole('button', { name: copy.refresh, exact: true });
+
+        assert.equal((await page.goto(origin + labels.prefix + '/customer-care')).status(), 200);
+        assert.equal(await page.locator('html').getAttribute('lang'), locale);
+        await tabTo(page, enter, 'Tab');
+        await page.keyboard.press('Enter');
+        await action.waitFor();
+        await tabTo(page, action, 'Tab', dialog);
+        await page.keyboard.press('Enter');
+        await waitForFixture(
+          handoff.submission.arrived,
+          '상담원 요청이 게이트웨이에 도착하지 않았습니다.',
+        );
+        await status.filter({ hasText: copy.requesting }).waitFor();
+        assert.ok(await action.isDisabled());
+        assert.ok(await isFocused(dialog.getByRole('button', { name: labels.close, exact: true })));
+
+        handoff.submission.release.resolve();
+        await waitForFixture(
+          handoff.verification.arrived,
+          '최신 상태 재확인이 시작되지 않았습니다.',
+        );
+        await status.filter({ hasText: copy.checking }).waitFor();
+        assert.equal(await dialog.getByText(waiting, { exact: true }).count(), 0);
+        handoff.verification.release.resolve();
+        await alert.waitFor();
+        assert.ok(await action.isDisabled());
+        assert.equal(await dialog.getByText(waiting, { exact: true }).count(), 0);
+
+        await tabTo(page, refresh, 'Tab', dialog);
+        await page.keyboard.press('Enter');
+        await status.filter({ hasText: waiting }).waitFor();
+        await alert.waitFor({ state: 'hidden' });
+        assert.ok(await dialog.getByRole('button', { name: copy.cancel, exact: true }).isEnabled());
+        assert.equal(handoff.requests, 1);
+      } finally {
+        handoff.submission.release.resolve();
+        handoff.verification.release.resolve();
+        await context.close();
+        members.delete(`Bearer ${token}`);
+      }
+    },
+  );
 }
 
 for (const [locale, labels] of Object.entries(cases)) {

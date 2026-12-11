@@ -324,6 +324,51 @@ describe('SupportWidget', () => {
     },
   );
 
+  it.each(['ko', 'en'] as const)(
+    '%s 연결 요청과 재확인을 같은 상태 영역에서 알리고 최신 대기는 확인 뒤에 표시한다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const submission = pendingResponse();
+      const verification = pendingResponse();
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'Synthetic inquiry')]))
+        .mockReturnValueOnce(submission.promise)
+        .mockReturnValueOnce(verification.promise)
+        .mockResolvedValueOnce(page(1))
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+        .mockResolvedValueOnce(page(1));
+
+      render(true, locale);
+      await click(copy.title);
+      const announcement = container.querySelector('[role="status"]');
+      expect(announcement?.textContent).toBe('');
+      button(copy.requestAgent).focus();
+      await click(copy.requestAgent);
+      expect(announcement?.textContent).toBe(copy.requestingAgent);
+      expect(button(copy.requestAgent).disabled).toBe(true);
+      expect(document.activeElement).toBe(button(copy.close));
+
+      await act(async () => submission.resolve(envelope(null, 409, 'SUPPORT_020')));
+      expect(container.querySelector('[role="status"]')).toBe(announcement);
+      expect(announcement?.textContent).toBe(copy.checkingHandoff);
+      expect(container.textContent).not.toContain(copy.loading);
+
+      await act(async () => verification.resolve(envelope(null, 503)));
+      expect(announcement?.textContent).toBe('');
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(copy.statusUnavailable);
+      expect(button(copy.requestAgent).disabled).toBe(true);
+      expect(textInOrder()).toEqual([copy.customer + 'Synthetic inquiry']);
+
+      await click(copy.refresh);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector('[role="status"]')).toBe(announcement);
+      expect(announcement?.textContent).toBe(copy.waiting);
+      expect(button(copy.cancelRequest).disabled).toBe(false);
+      expect(request.mock.calls.filter(([url]) => url === path + '/123/handoff')).toHaveLength(1);
+    },
+  );
+
   it.each([503, 429])(
     '이관 충돌 후 상태 조회가 %s이면 다시 읽을 때까지 쓰기가 잠긴다',
     async (status) => {
@@ -343,7 +388,10 @@ describe('SupportWidget', () => {
       render();
       await click(labels.title);
       setDraft('Current draft');
+      const announcement = container.querySelector('[role="status"]');
+      expect(announcement?.textContent).toBe(labels.waiting);
       await click(labels.cancelRequest);
+      expect(announcement?.textContent).toBe(labels.checkingHandoff);
       expect(button(labels.refresh).disabled).toBe(true);
       expect(button(labels.cancelRequest).disabled).toBe(true);
       expect(button(labels.send).disabled).toBe(true);
@@ -352,6 +400,7 @@ describe('SupportWidget', () => {
       expect(container.querySelector('[role="alert"]')?.textContent).toBe(
         status === 429 ? labels.statusRateLimited : labels.statusUnavailable,
       );
+      expect(announcement?.textContent).toBe('');
       expect(textInOrder()).toEqual(['YouFirst']);
       expect(button(labels.cancelRequest).disabled).toBe(true);
       expect(button(labels.send).disabled).toBe(true);
@@ -1094,9 +1143,11 @@ describe('SupportWidget live updates', () => {
       .mockResolvedValueOnce(envelope(conversation(status)))
       .mockResolvedValueOnce(page(1));
     await click(labels.cancelRequest);
+    const announcement = container.querySelector('[role="status"]');
+    expect(announcement?.textContent).toBe(labels.cancellingAgent);
     act(() => socket.frame('snapshot'));
     await advance(100);
-    expect(container.textContent).toContain(notice);
+    expect(announcement?.textContent).toBe(notice);
 
     request.mockResolvedValueOnce(envelope(null, 503)).mockResolvedValueOnce(page(1));
     await act(async () => cancel.resolve(envelope(conversation('AI_ACTIVE'))));

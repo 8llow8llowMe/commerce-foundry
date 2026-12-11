@@ -45,6 +45,8 @@ type Thread = {
 
 type SendAttempt = { id: string; content: string; key: string };
 type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited' | 'statusUnavailable';
+type BusyAction =
+  'loading' | { label: 'requestingAgent' | 'cancellingAgent'; previous: SupportConversation };
 
 const draftTopics = ['size', 'exchange', 'order'] as const;
 const statusReadTimeout = 15_000;
@@ -116,7 +118,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const [latestReply, setLatestReply] = useState<Pick<SupportMessage, 'seq' | 'authorType'> | null>(
     null,
   );
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [readRetryAt, setReadRetryAt] = useState(0);
   const [handoffRecovery, setHandoffRecovery] = useState<'checking' | 'unavailable' | null>(null);
   const [error, setError] = useState<ErrorLabel | null>(null);
@@ -168,7 +170,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   function abortOperation() {
     operation.current?.abort();
     operation.current = null;
-    setBusy(false);
+    setBusyAction(null);
   }
 
   function preserveDialogFocus(removed: HTMLElement | null) {
@@ -284,11 +286,14 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     };
   }, [id, realtime]);
 
-  async function run(work: (signal: AbortSignal) => Promise<void>, readOnly = false) {
+  async function run(
+    work: (signal: AbortSignal) => Promise<void>,
+    { readOnly = false, action = 'loading' }: { readOnly?: boolean; action?: BusyAction } = {},
+  ) {
     if (operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    setBusy(true);
+    setBusyAction(action);
     setError(null);
     try {
       await work(controller.signal);
@@ -305,7 +310,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     } finally {
       if (operation.current === controller) {
         operation.current = null;
-        if (!controller.signal.aborted) setBusy(false);
+        if (!controller.signal.aborted) setBusyAction(null);
         controller.abort();
       }
     }
@@ -379,7 +384,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
       return;
     }
     preserveDialogFocus(refreshAction.current);
-    void run((signal) => syncThread(id, signal), true);
+    void run((signal) => syncThread(id, signal), { readOnly: true });
   }
 
   function send(event: FormEvent<HTMLFormElement>) {
@@ -431,47 +436,64 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     if (!previous || writesDisabled) return;
     const id = previous.id;
     preserveDialogFocus(handoffAction.current);
-    void run(async (signal) => {
-      // 쓰기보다 먼저 시작한 읽기는 상태 변경의 결과로 간주할 수 없다.
-      statusRevision.current += 1;
-      let conversation;
-      try {
-        conversation = await changeSupportHandoff(id, cancel, signal);
-      } catch (cause) {
-        signal.throwIfAborted();
-        if (!(cause instanceof ApiError) || cause.status !== 409 || cause.code !== 'SUPPORT_020') {
-          throw cause;
-        }
-        // 이미 상태가 바뀐 상담은 같은 요청을 반복하지 않고 현재 상태와 이력을 읽는다.
+    void run(
+      async (signal) => {
+        // 쓰기보다 먼저 시작한 읽기는 상태 변경의 결과로 간주할 수 없다.
         statusRevision.current += 1;
-        setHandoffRecovery('checking');
+        let conversation;
         try {
-          await syncThread(id, signal, true);
-        } catch (readError) {
+          conversation = await changeSupportHandoff(id, cancel, signal);
+        } catch (cause) {
           signal.throwIfAborted();
-          if (isSupportAccessError(readError)) throw readError;
-          setHandoffRecovery((current) => (current === 'checking' ? 'unavailable' : current));
+          if (
+            !(cause instanceof ApiError) ||
+            cause.status !== 409 ||
+            cause.code !== 'SUPPORT_020'
+          ) {
+            throw cause;
+          }
+          // 이미 상태가 바뀐 상담은 같은 요청을 반복하지 않고 현재 상태와 이력을 읽는다.
+          statusRevision.current += 1;
+          setHandoffRecovery('checking');
+          try {
+            await syncThread(id, signal, true);
+          } catch (readError) {
+            signal.throwIfAborted();
+            if (isSupportAccessError(readError)) throw readError;
+            setHandoffRecovery((current) => (current === 'checking' ? 'unavailable' : current));
+          }
+          return;
         }
-        return;
-      }
-      signal.throwIfAborted();
-      const latest = threadRef.current;
-      if (latest?.conversation.id !== conversation.id) return;
-      // POST 응답을 기다리는 동안 REST로 확인한 상태가 있으면 그 관측을 보존한다.
-      if (latest.conversation === previous) {
-        statusRevision.current += 1;
-        updateThread({ ...latest, conversation });
-      }
-      live.current?.sync();
-    });
+        signal.throwIfAborted();
+        const latest = threadRef.current;
+        if (latest?.conversation.id !== conversation.id) return;
+        // POST 응답을 기다리는 동안 REST로 확인한 상태가 있으면 그 관측을 보존한다.
+        if (latest.conversation === previous) {
+          statusRevision.current += 1;
+          updateThread({ ...latest, conversation });
+        }
+        live.current?.sync();
+      },
+      { action: { label: cancel ? 'cancellingAgent' : 'requestingAgent', previous } },
+    );
   }
 
   const status = visibleThread?.conversation.status;
   const showDeliveryInquiry = showDeliveryGuide && status === 'AI_ACTIVE';
+  const busy = busyAction !== null;
   const writesDisabled = busy || cooldown.coolingDown || handoffRecovery !== null;
   const readCoolingDown = readRetryAt !== 0;
   const recoveryNotice = readCoolingDown ? 'statusRateLimited' : 'statusUnavailable';
-  const alert = handoffRecovery === 'unavailable' ? recoveryNotice : error;
+  const alert = handoffRecovery === 'unavailable' ? (visibleThread ? recoveryNotice : null) : error;
+  const handoffNotice =
+    visibleThread && handoffRecovery === 'checking'
+      ? labels.checkingHandoff
+      : handoffRecovery === null &&
+          busyAction &&
+          busyAction !== 'loading' &&
+          busyAction.previous === visibleThread?.conversation
+        ? labels[busyAction.label]
+        : undefined;
   return (
     <>
       <button
@@ -504,7 +526,11 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
               {labels.close}
             </button>
           </header>
-          <SupportStatus status={status} labels={labels} />
+          <SupportStatus
+            status={handoffRecovery === 'unavailable' ? undefined : status}
+            labels={labels}
+            notice={handoffNotice}
+          />
           <p role="status" className="sr-only">
             {visibleThread && latestReply !== null && (
               <span key={latestReply.seq}>
@@ -535,7 +561,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
             <p role="status" className={receipt && visibleThread ? 'px-4 py-2 text-sm' : 'sr-only'}>
               {receipt && visibleThread ? labels.messageReceived : null}
             </p>
-            {busy && (
+            {busyAction === 'loading' && (
               <p role="status" className="px-4 py-3 text-sm text-muted-fg">
                 {labels.loading}
               </p>
