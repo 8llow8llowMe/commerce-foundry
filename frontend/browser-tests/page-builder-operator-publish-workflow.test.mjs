@@ -1639,3 +1639,253 @@ test(
     }
   },
 );
+
+test(
+  '깊은 그룹의 상품 조회가 실패했다 복구되어도 편집과 공개본을 보존한다',
+  { timeout: 120000 },
+  async (t) => {
+    const before = '공개 합성 상품 앞';
+    const after = '공개 합성 상품 뒤';
+    const openingCopy = '기존 공개 형제 문구';
+    const savedCopy = '저장한 초안 형제 문구';
+    const unsavedCopy = '저장 전 형제 편집 문구';
+    const group = (children) => ({ type: 'group', desktopSpan: 12, mobileSpan: 12, children });
+    const product = (productId) => ({ type: 'product', desktopSpan: 6, mobileSpan: 6, productId });
+    const initialPublishedDocument = {
+      schemaVersion: 1,
+      blocks: [
+        group([
+          group([
+            group([
+              textBlock(before, 12, 12, []),
+              product(REPLACEMENT_PRODUCT_ID),
+              product(PRODUCT_ID),
+              textBlock(after, 12, 12, []),
+            ]),
+            group([textBlock(openingCopy, 12, 12, [])]),
+          ]),
+        ]),
+      ],
+    };
+    const publishedJson = JSON.stringify(initialPublishedDocument);
+    function documentWithSiblingCopy(copy) {
+      const document = structuredClone(initialPublishedDocument);
+      document.blocks[0].children[0].children[1].children[0].runs[0].text = copy;
+      return document;
+    }
+    const savedDocument = documentWithSiblingCopy(savedCopy);
+    const unsavedDocument = documentWithSiblingCopy(unsavedCopy);
+    const pendingSiblingId = '4000';
+    const first = { productId: PRODUCT_ID, name: PRODUCT_NAME, visible: true };
+    const replacement = {
+      productId: REPLACEMENT_PRODUCT_ID,
+      name: REPLACEMENT_PRODUCT_NAME,
+      visible: true,
+    };
+    const firstPage = [
+      first,
+      ...Array.from({ length: 19 }, (_, index) => ({
+        productId: String(4000 + index),
+        name: `합성 목록 상품 ${index + 1}`,
+        visible: true,
+      })),
+    ];
+    let adminFailing = true;
+    let publicFailing = true;
+    const gateway = await startOperatorCampaignGateway({
+      initialPublishedDocument,
+      adminProductPageFor: ({ page, keyword }) => {
+        if (keyword !== '합성') {
+          return { contents: [first], page, size: 20, totalElements: 1, totalPages: 1 };
+        }
+        if (page === 1 && adminFailing) return null;
+        return {
+          contents: page === 0 ? firstPage : [replacement],
+          page,
+          size: 20,
+          totalElements: 21,
+          totalPages: 2,
+        };
+      },
+      publicProductUnavailable: (id) => publicFailing && id === REPLACEMENT_PRODUCT_ID,
+    });
+    t.after(() => gateway.close());
+
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(editor, '초안 버전 1').waitFor();
+      const deep = '그룹 하위 블록 1 하위 블록 1';
+      const sibling = '그룹 하위 블록 1 하위 블록 2';
+      const siblingText = editor.getByLabel(sibling + ' 하위 블록 1 텍스트 1', { exact: true });
+      await siblingText.fill(savedCopy);
+      assert.deepEqual(await shownDocument(editor), savedDocument);
+      await button(editor, '초안 저장').press('Enter');
+      await text(editor, '초안 버전 2').waitFor();
+      assert.deepEqual(
+        gateway.mutations.map(({ method, path, body }) => [method, path, body]),
+        [
+          [
+            'PUT',
+            ADMIN_PAGE,
+            { expectedVersion: 1, title: TITLE, documentJson: JSON.stringify(savedDocument) },
+          ],
+        ],
+      );
+
+      await siblingText.fill(unsavedCopy);
+      const preview = editor.getByTestId('grid-preview-grid');
+      const savedReference = editor.getByLabel(deep + ' 하위 블록 2 상품 참조 ID', { exact: true });
+      const assertEditorPreserved = async () => {
+        assert.equal(await savedReference.inputValue(), REPLACEMENT_PRODUCT_ID);
+        await text(preview, REPLACEMENT_PRODUCT_ID).waitFor();
+        await text(preview, unsavedCopy).waitFor();
+        assert.deepEqual(await shownDocument(editor), unsavedDocument);
+        assert.equal(gateway.mutations.length, 1);
+      };
+
+      const customer = await openPage(t, browser, storefront.origin);
+      const assertPublished = async (recovered) => {
+        for (const { lang, path } of LOCALES) {
+          const readStart = gateway.publicReads.length;
+          const productReadStart = gateway.publicProductReads.length;
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          const canvas = customer.locator('[data-page-document-grid]');
+          const branch = text(canvas, before).locator('../..');
+          await branch.waitFor();
+          assert.deepEqual(
+            await branch.evaluate((node) =>
+              Array.from(node.children, (child) => child.dataset.referenceId ?? child.textContent),
+            ),
+            recovered
+              ? [before, REPLACEMENT_PRODUCT_ID, PRODUCT_ID, after]
+              : [before, PRODUCT_ID, after],
+          );
+          await text(canvas, openingCopy).waitFor();
+          assert.equal(await text(canvas, savedCopy).count(), 0);
+          assert.equal(await text(canvas, unsavedCopy).count(), 0);
+          assert.deepEqual(gateway.publicReads.slice(readStart), [
+            { locale: lang, version: 1, documentJson: publishedJson },
+          ]);
+          const productReads = gateway.publicProductReads.slice(productReadStart);
+          for (const [productId, status] of [
+            [PRODUCT_ID, 200],
+            [REPLACEMENT_PRODUCT_ID, recovered ? 200 : 503],
+          ]) {
+            assert.ok(
+              productReads.some(
+                (read) =>
+                  read.productId === productId && read.locale === lang && read.status === status,
+              ),
+              `Missing ${lang} product ${productId} response ${status}`,
+            );
+          }
+        }
+      };
+      await assertPublished(false);
+
+      function catalogResponse(keyword, page, status) {
+        return editor.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.origin === admin.origin &&
+            url.pathname === '/api/v1/admin/products' &&
+            url.searchParams.get('keyword') === keyword &&
+            url.searchParams.get('page') === String(page) &&
+            response.status() === status
+          );
+        });
+      }
+      async function openCatalog(label, keyword, id) {
+        const layout = editor.getByRole('group', { name: label + ' 레이아웃', exact: true });
+        await button(layout, label + '에 하위 블록 추가').press('Enter');
+        await button(layout, '상품 참조 추가').press('Enter');
+        const manualId = layout.getByLabel('추가할 상품 ID', { exact: true });
+        await manualId.fill(id);
+        await button(layout, '상품 목록에서 찾기').press('Enter');
+        const catalog = layout.getByRole('region', { name: '상품 카탈로그', exact: true });
+        const search = catalog.getByRole('searchbox', { name: '상품명 검색', exact: true });
+        await search.fill(keyword);
+        await Promise.all([catalogResponse(keyword, 0, 200), search.press('Enter')]);
+        await button(catalog, PRODUCT_NAME + ' ID ' + PRODUCT_ID + ' · 공개').waitFor();
+        return { catalog, search, manualId };
+      }
+      const a = await openCatalog(deep, '합성', PRODUCT_ID);
+      const b = await openCatalog(sibling, '승인', pendingSiblingId);
+      const next = button(a.catalog, '다음 상품 페이지');
+      const previous = button(a.catalog, '이전 상품 페이지');
+      const alert = a.catalog.getByRole('alert');
+      const readStart = gateway.catalogReads.length;
+
+      await next.press('Enter');
+      await alert.waitFor();
+      assert.match(await alert.textContent(), /불러오지 못했습니다/);
+      assert.equal(await b.catalog.getByRole('alert').count(), 0);
+      await button(b.catalog, PRODUCT_NAME + ' ID ' + PRODUCT_ID + ' · 공개').waitFor();
+      assert.equal(await b.search.inputValue(), '승인');
+      assert.equal(await b.manualId.inputValue(), pendingSiblingId);
+      assert.equal(await a.manualId.inputValue(), PRODUCT_ID);
+      await assertEditorPreserved();
+
+      publicFailing = false;
+      await assertPublished(true);
+      await alert.waitFor();
+      await Promise.all([
+        catalogResponse('합성', 1, 503),
+        button(a.catalog, '다시 시도').press('Enter'),
+      ]);
+      await alert.waitFor();
+      assert.equal(
+        await previous.isVisible(),
+        true,
+        '실패한 2페이지에서도 이전 페이지로 이동할 수 있어야 합니다.',
+      );
+      assert.equal(await next.isDisabled(), true);
+      await text(a.catalog, '2 페이지').waitFor();
+      await previous.press('Enter');
+      await assertFocused(editor, a.search);
+      await text(a.catalog, '1 페이지').waitFor();
+      assert.equal(await alert.count(), 0);
+      assert.equal(await a.search.inputValue(), '합성');
+
+      adminFailing = false;
+      await next.press('Enter');
+      await button(
+        a.catalog,
+        REPLACEMENT_PRODUCT_NAME + ' ID ' + REPLACEMENT_PRODUCT_ID + ' · 공개',
+      ).press('Enter');
+      await a.catalog.waitFor({ state: 'hidden' });
+      await assertFocused(editor, a.manualId);
+      assert.equal(await a.manualId.inputValue(), REPLACEMENT_PRODUCT_ID);
+      await button(b.catalog, PRODUCT_NAME + ' ID ' + PRODUCT_ID + ' · 공개').waitFor();
+      assert.equal(await b.search.inputValue(), '승인');
+      assert.equal(await b.manualId.inputValue(), pendingSiblingId);
+      await assertEditorPreserved();
+
+      assert.deepEqual(gateway.catalogReads.slice(readStart), [
+        { page: 1, keyword: '합성', status: 503 },
+        { page: 1, keyword: '합성', status: 503 },
+        { page: 0, keyword: '합성', status: 200 },
+        { page: 1, keyword: '합성', status: 200 },
+      ]);
+
+      const savedEditor = await openPage(t, browser, admin.origin, 'ADMIN');
+      assert.equal((await savedEditor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(savedEditor, '초안 버전 2').waitFor();
+      assert.deepEqual(await shownDocument(savedEditor), savedDocument);
+      assert.equal(gateway.readPublished().documentJson, publishedJson);
+      assert.equal(gateway.readPublished().version, 1);
+      assert.equal(gateway.mutations.length, 1);
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);

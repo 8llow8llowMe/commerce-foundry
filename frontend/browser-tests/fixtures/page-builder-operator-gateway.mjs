@@ -62,11 +62,21 @@ async function readJson(request) {
 export async function startOperatorCampaignGateway({
   restorationFailures = [],
   initialPublishedDocument = null,
+  adminProductPageFor = () => ({
+    contents: [{ productId: PRODUCT_ID, name: PRODUCT_NAME, visible: true }],
+    page: 0,
+    size: 20,
+    totalElements: 1,
+    totalPages: 1,
+  }),
+  publicProductUnavailable = () => false,
   lookImageFor = () => ({ url: LOOK_MEDIA_PATH, altText: LOOK_TITLE }),
 } = {}) {
   const mutations = [];
   const adminReads = [];
   const publicReads = [];
+  const catalogReads = [];
+  const publicProductReads = [];
   const errors = [];
   const versions = new Map();
   const publications = new Map();
@@ -147,8 +157,13 @@ export async function startOperatorCampaignGateway({
       [PRODUCT_ID, REPLACEMENT_PRODUCT_ID].some((id) => path === '/api/v1/products/' + id)
     ) {
       assert.equal(authorization, undefined);
-      const replacement = path.endsWith('/' + REPLACEMENT_PRODUCT_ID);
-      const english = request.headers['accept-language'] === 'en';
+      const productId = path.split('/').at(-1);
+      const locale = request.headers['accept-language'];
+      const unavailable = publicProductUnavailable(productId);
+      publicProductReads.push({ productId, locale, status: unavailable ? 503 : 200 });
+      if (unavailable) return json(response, 503, null, 'GATEWAY_005');
+      const replacement = productId === REPLACEMENT_PRODUCT_ID;
+      const english = locale === 'en';
       const currency = english ? 'USD' : 'KRW';
       return json(response, 200, {
         productId: replacement ? REPLACEMENT_PRODUCT_ID : PRODUCT_ID,
@@ -172,13 +187,13 @@ export async function startOperatorCampaignGateway({
     }
 
     if (method === 'GET' && path === '/api/v1/admin/products' && role === 'ADMIN') {
-      return json(response, 200, {
-        contents: [{ productId: PRODUCT_ID, name: PRODUCT_NAME, visible: true }],
-        page: 0,
-        size: 20,
-        totalElements: 1,
-        totalPages: 1,
-      });
+      const query = {
+        page: Number(searchParams.get('page') ?? 0),
+        keyword: searchParams.get('keyword') ?? '',
+      };
+      const result = adminProductPageFor(query);
+      catalogReads.push({ ...query, status: result ? 200 : 503 });
+      return result ? json(response, 200, result) : json(response, 503, null, 'GATEWAY_005');
     }
     if (method === 'GET' && path === '/api/v1/admin/looks' && role === 'ADMIN') {
       return json(response, 200, {
@@ -291,6 +306,8 @@ export async function startOperatorCampaignGateway({
     adminReads,
     mutations,
     publicReads,
+    catalogReads,
+    publicProductReads,
     readPublished: () => publication,
     async close() {
       const closed = once(server, 'close');

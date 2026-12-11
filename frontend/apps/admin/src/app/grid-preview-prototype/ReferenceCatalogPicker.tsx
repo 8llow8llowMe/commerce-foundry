@@ -230,7 +230,7 @@ function CatalogPanel({ id, type, fetchImpl, onClose, onSelect }: PickerProps & 
           ))}
         </ul>
       )}
-      {product && page && (query.page > 0 || page.totalPages > 1) && (
+      {product && (query.page > 0 || (page && page.totalPages > 1)) && (
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
@@ -244,7 +244,7 @@ function CatalogPanel({ id, type, fetchImpl, onClose, onSelect }: PickerProps & 
           <Button
             variant="secondary"
             className="h-11! rounded-none!"
-            disabled={query.page + 1 >= page.totalPages}
+            disabled={!page || query.page + 1 >= page.totalPages}
             onClick={() => requestPage(query.page + 1)}
           >
             다음 상품 페이지
