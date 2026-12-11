@@ -4,19 +4,33 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.job.adapter.out.event.JobDispatchEventAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobRepository;
+import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.mapper.JobMapper;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.JobWorkerFacade;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobResultFileProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobResultUploadProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
+import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.job.support.JobFixtures;
 import com.commercefoundry.domainlayer.sizechartgeneration.adapter.in.internal.dto.response.SizeChartGenerationRegistrationResponse;
 import com.commercefoundry.domainlayer.sizechartgeneration.adapter.in.internal.presenter.SizeChartGenerationInternalPresenter;
@@ -26,22 +40,42 @@ import com.commercefoundry.domainlayer.sizechartgeneration.adapter.out.persisten
 import com.commercefoundry.domainlayer.sizechartgeneration.application.command.SizeChartGenerationRegisterCommand;
 import com.commercefoundry.domainlayer.sizechartgeneration.application.exception.SizeChartGenerationErrorCode;
 import com.commercefoundry.domainlayer.sizechartgeneration.application.exception.SizeChartGenerationException;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.model.SizeChartGenerationRemoteFailure;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.model.SizeChartGenerationRemoteFailure.Code;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.SizeChartGenerationAiPort;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.SizeChartGenerationAiPort.Attachment;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.SizeChartGenerationInputPort;
 import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.SizeChartGenerationReceiptPort;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.query.SizeChartGenerationImageQueryResult;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.query.SizeChartGenerationInputQueryResult;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.port.out.query.SizeChartGenerationInputQueryResult.Image;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.service.processor.SizeChartGenerationJobProcessor;
 import com.commercefoundry.domainlayer.sizechartgeneration.application.service.processor.SizeChartGenerationReceiptProcessor;
 import com.commercefoundry.domainlayer.sizechartgeneration.application.service.processor.SizeChartGenerationResultProcessor;
+import com.commercefoundry.domainlayer.sizechartgeneration.application.service.processor.SizeChartGenerationValidationProcessor;
 import com.commercefoundry.domainlayer.sizechartgeneration.domain.model.SizeChartGenerationReceipt;
+import com.commercefoundry.domainlayer.sizechartgeneration.domain.model.SizeChartImageGenerationCandidate;
+import com.commercefoundry.domainlayer.sizechartgeneration.domain.model.SizeChartImageGenerationCandidate.Cell;
+import com.commercefoundry.domainlayer.sizechartgeneration.domain.model.SizeChartImageGenerationCandidate.Row;
+import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.global.messaging.JpaOutboxStore;
 import com.commercefoundry.global.messaging.OutboxEntity;
 import com.commercefoundry.global.messaging.OutboxRepository;
+import com.commercefoundry.global.properties.JobProperties;
+import com.commercefoundry.global.support.JobWorkerIdentity;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.messaging.publish.EventPublisher;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -50,11 +84,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mapstruct.factory.Mappers;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -65,7 +101,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -75,7 +113,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Real job + outbox + receipt persistence and transaction proxies; no worker, AI, Kafka, or network.
+ * Real job + outbox + receipt persistence; the IMAGE retry uses a synchronous worker with remote ports stubbed.
  *
  * <p>LOCK_TIMEOUT (#857): the losing registration blocks on the winner's uncommitted {@code uk_job_type_active_dedup_key} row. PostgreSQL waits
  * until the holder ends (bounded by the facade's 5s write transaction), so the loser only fails after the winner committed and its replay
@@ -120,8 +158,18 @@ class SizeChartGenerationRegistrationH2Test {
     @Autowired
     private SizeChartGenerationResultProcessor resultProcessor;
 
+    @Autowired
+    private JobClaimProcessor claim;
+    @Autowired
+    private JobRunProcessor runs;
+    @MockitoBean
+    private Clock clock;
+    @MockitoBean
+    private JobResultFileProcessor resultFiles;
+
     @BeforeEach
     void clean() {
+        when(clock.instant()).thenReturn(NOW);
         reset(receipts);
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             entityManager.createQuery("delete from SizeChartGenerationReceiptEntity").executeUpdate();
@@ -148,6 +196,108 @@ class SizeChartGenerationRegistrationH2Test {
         assertThat(job.getType()).isEqualTo("SIZE_CHART_GENERATION");
         assertThat(job.getDedupKey()).isEqualTo("size-chart:10");
         assertThat(job.getPayloadJson()).isEqualTo("{\"draftId\":10,\"inputHash\":\"" + HASH + "\"}");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void imageRetryRevalidatesTheOriginalDraftInputOnTheSameJob(boolean changedOnRetry) throws Exception {
+        long draftId = 17;
+        var command = command(draftId, HASH);
+        var registered = facade.register(command);
+        long jobId = Long.parseLong(registered.jobId());
+        var originalJob = jobPort.findById(jobId).orElseThrow();
+        // 시도 여유를 남겨 해시 변경이 횟수 소진으로 종료되는 경우와 구분한다.
+        assertThat(originalJob.maxAttempts()).isGreaterThan(2);
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
+        byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 9, 8, 7};
+        byte[] changedPng = png.clone();
+        changedPng[changedPng.length - 1]++;
+        var sha256 = MessageDigest.getInstance("SHA-256");
+        String pngHash = HexFormat.of().formatHex(sha256.digest(png));
+        String jpegHash = HexFormat.of().formatHex(sha256.digest(jpeg));
+        String source = """
+            {"mode":"IMAGE","images":[{"sha256":"%s","contentType":"image/png"},{"sha256":"%s","contentType":"image/jpeg"}]}
+            """.formatted(pngHash, jpegHash);
+        String template = "{\"unit\":\"CM\",\"columns\":[{\"id\":11,\"name\":\"Chest\"}]}";
+        var input = mock(SizeChartGenerationInputPort.class);
+        var ai = mock(SizeChartGenerationAiPort.class);
+        when(input.getGenerationInput(draftId)).thenReturn(new SizeChartGenerationInputQueryResult(draftId, HASH, source, template, "IMAGE",
+            List.of(new Image(0, pngHash, "image/png"), new Image(1, jpegHash, "image/jpeg"))));
+        var imageReads = new ArrayList<Integer>();
+        var reads = new AtomicInteger();
+        doAnswer(call -> {
+            int attempt = reads.incrementAndGet();
+            Consumer<SizeChartGenerationImageQueryResult> receive = call.getArgument(3);
+            imageReads.add(0);
+            receive.accept(new SizeChartGenerationImageQueryResult(0, attempt == 2 && changedOnRetry ? changedPng : png));
+            imageReads.add(1);
+            if (attempt == 1) {
+                throw new SizeChartGenerationRemoteFailure(Code.SIZE_CHART_INPUT_UNAVAILABLE, true);
+            }
+            receive.accept(new SizeChartGenerationImageQueryResult(1, jpeg));
+            return null;
+        }).when(input).readGenerationImages(eq(draftId), eq(List.of(0, 1)), eq(SizeChartGenerationValidationProcessor.MAX_IMAGE_BYTES), any());
+        when(ai.generateFromImages(any(), eq(template), any(), eq(jobId), eq(2))).thenReturn(
+            new SizeChartImageGenerationCandidate("CM", List.of(new Row("S", List.of(new Cell(11, BigDecimal.valueOf(40), false))))));
+
+        var properties = JobFixtures.properties();
+        var handler = new SizeChartGenerationJobProcessor(input, ai, new SizeChartGenerationValidationProcessor(JsonMapper.builder().build()));
+        var worker = new JobWorkerFacade(claim, runs, new JobHandlerProcessor(JobFixtures.handlers(handler), properties), properties,
+            Runnable::run, mock(TaskScheduler.class), clock, new JobWorkerIdentity("synthetic-worker"), resultFiles, mock(JobResultUploadProcessor.class));
+        assertThat(worker.dispatch(jobId, 0, handler.type())).isEqualTo(JobDispatchResult.STARTED);
+        var queued = jobPort.findById(jobId).orElseThrow();
+        assertThat(queued.status()).isEqualTo(JobStatus.QUEUED);
+        assertThat(queued.attempt()).isOne();
+        assertThat(queued.payloadJson()).isEqualTo(originalJob.payloadJson());
+        assertThat(queued.errorCode()).isEqualTo("SIZE_CHART_INPUT_UNAVAILABLE");
+        assertThat(queued.resultJson()).isNull();
+        assertThat(facade.result(jobId).status()).isEqualTo("PENDING");
+        verifyNoInteractions(ai);
+
+        var retryRow = outbox.findAll().stream().filter(row -> row.getAvailableAt().isAfter(NOW)).findFirst().orElseThrow();
+        var codec = new EventEnvelopeCodec(65536);
+        var retry = codec.payload(codec.decode(retryRow.getPayload()), JobRunMessage.class);
+        assertThat(outbox.count()).isEqualTo(2);
+        assertThat(retryRow.getEventType()).isEqualTo(JobRunMessage.EVENT_TYPE);
+        assertThat(retryRow.getAggregateType()).isEqualTo(JobRunMessage.AGGREGATE_TYPE);
+        assertThat(retryRow.getAggregateId()).isEqualTo(registered.jobId());
+        assertThat(retry).isEqualTo(new JobRunMessage(registered.jobId(), handler.type(), 1, queued.scheduledAt()));
+        assertThat(retryRow.getAvailableAt()).isEqualTo(queued.scheduledAt());
+        when(clock.instant()).thenReturn(retry.scheduledAt());
+
+        assertThat(worker.dispatch(Long.parseLong(retry.jobId()), retry.attempt(), retry.type())).isEqualTo(JobDispatchResult.STARTED);
+        var finished = jobPort.findById(jobId).orElseThrow();
+        var result = facade.result(jobId);
+        assertThat(finished.attempt()).isEqualTo(2);
+        assertThat(finished.payloadJson()).isEqualTo(originalJob.payloadJson());
+        assertThat(result.draftId()).isEqualTo(Long.toString(draftId));
+        assertThat(result.jobId()).isEqualTo(registered.jobId());
+        assertThat(result.inputHash()).isEqualTo(registered.inputHash());
+        if (changedOnRetry) {
+            assertThat(finished.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(finished.errorCode()).isEqualTo("SIZE_CHART_IMAGE_CHANGED");
+            assertThat(result.failureCode()).isEqualTo("GENERATION_FAILED");
+            assertThat(result.resultJson()).isNull();
+            assertThat(imageReads).containsExactly(0, 1, 0);
+            verifyNoInteractions(ai);
+        } else {
+            assertThat(finished.status()).isEqualTo(JobStatus.SUCCEEDED);
+            assertThat(result.resultJson()).contains("\"columnId\":11", "\"value\":40");
+            assertThat(imageReads).containsExactly(0, 1, 0, 1);
+            var attachments = ArgumentCaptor.<List<Attachment>>captor();
+            verify(ai).generateFromImages(any(), eq(template), attachments.capture(), eq(jobId), eq(2));
+            assertThat(attachments.getValue()).satisfiesExactly(
+                image -> assertThat(image.image().bytes()).containsExactly(png),
+                image -> assertThat(image.image().bytes()).containsExactly(jpeg));
+            verifyNoMoreInteractions(ai);
+        }
+        verify(input, times(2)).getGenerationInput(draftId);
+        verify(input, times(2)).readGenerationImages(eq(draftId), eq(List.of(0, 1)),
+            eq(SizeChartGenerationValidationProcessor.MAX_IMAGE_BYTES), any());
+        verifyNoMoreInteractions(input);
+        assertThat(facade.register(command)).isEqualTo(registered);
+        assertThat(jobs.count()).isOne();
+        assertThat(outbox.count()).isEqualTo(2);
     }
 
     @ParameterizedTest
@@ -431,7 +581,7 @@ class SizeChartGenerationRegistrationH2Test {
     @EnableJpaAuditing
     @EntityScan(basePackageClasses = {JobEntity.class, OutboxEntity.class, SizeChartGenerationReceiptEntity.class})
     @EnableJpaRepositories(basePackageClasses = {JobRepository.class, OutboxRepository.class, SizeChartGenerationReceiptRepository.class})
-    @Import({JobRegistrationProcessor.class, JobRepositoryAdapter.class, JobDispatchEventAdapter.class, JpaOutboxStore.class,
+    @Import({JobClaimProcessor.class, JobRunProcessor.class, JobRegistrationProcessor.class, JobRepositoryAdapter.class, JobDispatchEventAdapter.class, JpaOutboxStore.class,
         SizeChartGenerationReceiptRepositoryAdapter.class, JobContextReadProcessor.class, SizeChartGenerationReceiptProcessor.class,
         SizeChartGenerationResultProcessor.class, SizeChartGenerationInternalFacade.class, SizeChartGenerationInternalPresenter.class})
     static class Config {
@@ -461,8 +611,13 @@ class SizeChartGenerationRegistrationH2Test {
         }
 
         @Bean
-        JobHandlerProcessor handlers(JobHandler handler) {
-            return new JobHandlerProcessor(JobFixtures.handlers(handler), JobFixtures.properties());
+        JobProperties jobProperties() {
+            return JobFixtures.properties();
+        }
+
+        @Bean
+        JobHandlerProcessor handlers(JobHandler handler, JobProperties properties) {
+            return new JobHandlerProcessor(JobFixtures.handlers(handler), properties);
         }
 
         @Bean
