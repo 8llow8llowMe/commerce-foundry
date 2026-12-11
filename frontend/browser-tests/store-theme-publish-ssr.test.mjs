@@ -1194,6 +1194,7 @@ const HOME_HERO = 'main section[aria-labelledby="main-visual-title"]';
 const HERO_CTA = HOME_HERO + ' a:first-child';
 const HERO_TITLE = HOME_HERO + ' h1';
 const HERO_SUBTITLE = HOME_HERO + ' p';
+const HOME_SANS_ASSET = /^\/_next\/static\/media\/PretendardVariable\.subset\.\d+\.[\w-]+\.woff2?$/;
 const HOME_DISPLAY_ASSET =
   /^\/_next\/static\/media\/cormorant-garamond-latin-(?:300-normal|400-(?:normal|italic))\.[\w-]+\.woff2?$/;
 const HOME_TITLE_ASSET = /\/cormorant-garamond-latin-300-normal\./;
@@ -1506,6 +1507,120 @@ test(
   },
 );
 
+async function readStandaloneFontDocument(page, url, locale, tokens) {
+  const traffic = observeFontTraffic(page);
+  const response = await page.goto(url);
+  const theme = await assertStorefrontDocumentTheme(page, response, url, tokens);
+  const html = await response.text();
+  const openingHtml = /<html\b[^>]*>/i.exec(html)?.[0];
+  assert.equal(/\slang="([^"]*)"/i.exec(openingHtml)?.[1], locale);
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
+  assert.doesNotMatch(html, /<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="font")[^>]*>/i);
+  assert.equal(await page.locator('link[rel~="preload" i][as="font" i]').count(), 0);
+
+  const links = (await response.headerValues('link')).flatMap((header) =>
+    header.split(/,\s*(?=<)/),
+  );
+  for (const link of links) {
+    const relation = /;\s*rel\s*=\s*(?:"([^"]*)"|([^;\s]+))/i.exec(link);
+    const types = (relation?.[1] ?? relation?.[2] ?? '').toLowerCase().split(/\s+/);
+    if (types.includes('preload')) {
+      assert.doesNotMatch(link, /;\s*as\s*=\s*"?font"?(?:\s*;|\s*$)/i);
+    }
+  }
+
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  assert.deepEqual(traffic.failures, []);
+  const origin = new URL(url).origin;
+  const assets = traffic.requests.map((request) => {
+    const asset = new URL(request);
+    assert.equal(asset.origin, origin);
+    assert.match(asset.pathname, /^\/_next\/static\/media\/[^/]+\.woff2?$/);
+    return asset.pathname;
+  });
+  for (const { status, url } of traffic.responses) assert.equal(status, 200, url);
+  assert.deepEqual(traffic.responses.map(({ url }) => url).sort(), [...traffic.requests].sort());
+  return { theme, assets: assets.sort() };
+}
+
+test(
+  'standalone release storefront uses only bundled fonts across locale entry routes',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-theme-font-release-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    // Use the unmodified release source, with a different valid publication waiting on the gateway.
+    const frontend = installWorkspace(scratch);
+    const publication = {
+      revision: 1,
+      tokens: {
+        ...EARLIER_THEME,
+        '--cf-font-display': 'Georgia, serif',
+        '--cf-font-serif': 'serif',
+      },
+    };
+    const gateway = await startThemeGateway({
+      readOnlyTheme: { draft: () => STORE_DRAFT, publicTheme: () => publication },
+    });
+    t.after(() => gateway.close());
+    const openPage = await openThemeBrowser(t, gateway);
+
+    await withApps(
+      t,
+      frontend,
+      gateway,
+      async (storefront) => {
+        for (const [locale, path] of [
+          ['ko', '/'],
+          ['en', '/en'],
+          ['ko', '/search'],
+          ['en', '/en/search'],
+        ]) {
+          const { theme, assets } = await openPage(
+            storefront,
+            { javaScriptEnabled: false },
+            (page) => readStandaloneFontDocument(page, storefront + path, locale),
+          );
+          assert.match(theme.font, /Pretendard Variable/);
+          const allowed = [HOME_SANS_ASSET, HOME_DISPLAY_ASSET, HOME_SERIF_ASSET];
+          for (const asset of assets) {
+            assert.ok(
+              allowed.some((pattern) => pattern.test(asset)),
+              path + ' loaded ' + asset,
+            );
+          }
+          assert.ok(
+            assets.some((asset) => HOME_SANS_ASSET.test(asset)),
+            path,
+          );
+          if (path === '/' || path === '/en') {
+            assert.ok(
+              assets.some((asset) => HOME_DISPLAY_ASSET.test(asset)),
+              path,
+            );
+            assert.ok(
+              assets.some((asset) => HOME_SERIF_ASSET.test(asset)),
+              path,
+            );
+          }
+          t.diagnostic(path + ': bundled font responses ' + assets.length + ', font preloads 0');
+        }
+      },
+      ['storefront'],
+      startStandalone,
+    );
+    assert.deepEqual(
+      gateway.publicReads,
+      [],
+      'The release storefront does not read the publication',
+    );
+    assert.deepEqual(gateway.adminReads, []);
+    assert.deepEqual(gateway.rejectedWrites, []);
+  },
+);
+
 test(
   'standalone storefront initial HTML keeps the published font allowlist across locales',
   { timeout: 240_000 },
@@ -1546,48 +1661,14 @@ test(
       async (storefront) => {
         for (const locale of ['ko', 'en']) {
           const url = storefront + (locale === 'en' ? '/en' : '/');
-          async function readHome(revision, tokens, applied) {
+          async function readDocument(revision, tokens, applied, address = url) {
             publication = { revision, tokens };
             const before = gateway.publicReads.length;
-            const result = await openPage(
-              storefront,
-              { javaScriptEnabled: false },
-              async (page) => {
-                const traffic = observeFontTraffic(page);
-                const response = await page.goto(url);
-                const theme = await assertStorefrontDocumentTheme(page, response, url, applied);
-                assert.equal(await page.locator('html').getAttribute('lang'), locale);
-                assert.doesNotMatch(
-                  await response.text(),
-                  /<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="font")[^>]*>/i,
-                );
-                assert.equal(await page.locator('link[rel~="preload" i][as="font" i]').count(), 0);
-                const links = (response.headers().link ?? '').split(/,\s*(?=<)/);
-                for (const link of links.filter((value) =>
-                  /;\s*rel\s*=\s*"?preload"?(?:\s*;|\s*$)/i.test(value),
-                )) {
-                  assert.doesNotMatch(link, /;\s*as\s*=\s*"?font"?(?:\s*;|\s*$)/i);
-                }
-                await page.evaluate(async () => {
-                  await document.fonts.ready;
-                });
-                assert.deepEqual(traffic.failures, []);
-                const assets = traffic.requests.map((request) => {
-                  const asset = new URL(request);
-                  assert.equal(asset.origin, storefront);
-                  assert.match(asset.pathname, /^\/_next\/static\/media\/[^/]+\.woff2?$/);
-                  return asset.pathname;
-                });
-                for (const { status, url } of traffic.responses) assert.equal(status, 200, url);
-                assert.deepEqual(
-                  traffic.responses.map(({ url }) => url).sort(),
-                  [...traffic.requests].sort(),
-                );
-                return { theme, assets: assets.sort() };
-              },
+            const result = await openPage(storefront, { javaScriptEnabled: false }, (page) =>
+              readStandaloneFontDocument(page, address, locale, applied),
             );
             const reads = gateway.publicReads.slice(before);
-            assert.ok(reads.length > 0, locale + ' home reads the selected publication');
+            assert.ok(reads.length > 0, address + ' reads the selected publication');
             for (const read of reads) {
               assert.deepEqual(read, {
                 anonymous: true,
@@ -1599,18 +1680,22 @@ test(
             return result;
           }
 
-          const fallback = await readHome(null, {});
+          const fallback = await readDocument(null, {});
           assert.ok(fallback.assets.some((asset) => /PretendardVariable\.subset\./.test(asset)));
           assert.ok(fallback.assets.some((asset) => HOME_DISPLAY_ASSET.test(asset)));
           assert.ok(fallback.assets.some((asset) => HOME_SERIF_ASSET.test(asset)));
           for (const [index, tokens] of systemPresets.entries()) {
-            const { assets } = await readHome(index + 1, tokens, tokens);
+            const { assets } = await readDocument(index + 1, tokens, tokens);
             assert.deepEqual(assets, [], locale + ' requests no assets for approved system fonts');
           }
+          const search = locale === 'ko' ? '/search' : '/en/search';
+          const preset = systemPresets[0];
+          const { assets } = await readDocument(1, preset, preset, storefront + search);
+          assert.deepEqual(assets, [], search + ' requests no assets for approved system fonts');
           for (const [index, value] of rejectedFonts.entries()) {
             const tokens = { ...systemPresets[0], '--cf-font-sans': value };
             assert.deepEqual(
-              await readHome(index + 3, tokens),
+              await readDocument(index + 3, tokens),
               fallback,
               locale + ' falls back to the same local assets for ' + value,
             );
