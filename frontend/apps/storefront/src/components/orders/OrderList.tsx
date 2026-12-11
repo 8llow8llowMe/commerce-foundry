@@ -42,13 +42,17 @@ export function OrderList() {
   const locale = useLocale();
   const formatMoney = useFormatMoney();
   const [load, setLoad] = useState<Load>({ status: 'loading' });
+  const [retryingFirst, setRetryingFirst] = useState(false);
+  const loadingFirstNow = useRef(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
   const loadingMoreNow = useRef(false);
 
-  const first = useCallback(
-    () =>
-      apiFetch<SliceResponse<OrderSummary>>(orderListPath(0)).then(
+  const first = useCallback(() => {
+    if (loadingFirstNow.current) return;
+    loadingFirstNow.current = true;
+    void apiFetch<SliceResponse<OrderSummary>>(orderListPath(0))
+      .then(
         (slice) =>
           setLoad({
             status: 'ready',
@@ -58,26 +62,34 @@ export function OrderList() {
             now: Date.now(),
           }),
         (cause: unknown) => setLoad({ status: isUnauthorized(cause) ? 'signedOut' : 'failed' }),
-      ),
-    [],
-  );
+      )
+      .finally(() => {
+        loadingFirstNow.current = false;
+        setRetryingFirst(false);
+      });
+  }, []);
 
   useEffect(() => {
-    void first();
+    first();
   }, [first]);
 
   if (load.status === 'signedOut') return <SignedOutNotice returnPath="/mypage/orders" />;
   if (load.status === 'failed') {
     return (
       <div className="flex flex-col items-center gap-4 py-16 text-center">
-        <p role="alert" className="text-sm text-muted-fg">
-          {t.loadFailed}
-        </p>
+        <div className="text-sm text-muted-fg">
+          <p role="alert">{retryingFirst ? '' : t.loadFailed}</p>
+          <p role="status">{retryingFirst ? t.loading : ''}</p>
+        </div>
         <Button
           variant="secondary"
+          aria-disabled={retryingFirst}
+          className="aria-disabled:cursor-default aria-disabled:opacity-50"
           onClick={() => {
-            setLoad({ status: 'loading' });
-            void first();
+            // 일시 오류가 반복돼도 다시 불러오기 버튼에서 초점을 유지한다.
+            if (retryingFirst || loadingFirstNow.current) return;
+            setRetryingFirst(true);
+            first();
           }}
         >
           {t.reload}
