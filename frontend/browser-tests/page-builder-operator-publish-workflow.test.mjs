@@ -1889,3 +1889,162 @@ test(
     }
   },
 );
+
+test(
+  '서로 다른 본문과 강조를 저장하고 복원한 뒤 국영문 공개에 반영한다',
+  { timeout: 120000 },
+  async (t) => {
+    const original = {
+      schemaVersion: 1,
+      blocks: [
+        {
+          type: 'text',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          runs: [
+            { text: '복원할 첫 ', marks: ['italic'] },
+            { text: '본문 구절', marks: ['bold', 'italic'] },
+          ],
+        },
+      ],
+    };
+    const edited = {
+      ...original,
+      blocks: [
+        {
+          ...original.blocks[0],
+          runs: [
+            { text: '새로 쓴 ', marks: ['bold'] },
+            { text: '평문 결말', marks: [] },
+          ],
+        },
+      ],
+    };
+    const originalText = { body: '복원할 첫 본문 구절', bold: '본문 구절', italic: true };
+    const editedText = { body: '새로 쓴 평문 결말', bold: '새로 쓴 ', italic: false };
+    const gateway = await startOperatorCampaignGateway({ initialPublishedDocument: original });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    async function assertBody(grid, expected) {
+      const paragraph = grid.locator('[data-block-type="text"] > p');
+      await paragraph.waitFor();
+      assert.equal(await paragraph.textContent(), expected.body);
+      assert.equal(await paragraph.locator('strong').textContent(), expected.bold);
+      if (expected.italic) {
+        assert.equal(await paragraph.locator('em').textContent(), expected.body);
+        assert.equal(await paragraph.locator('em > strong').textContent(), expected.bold);
+      } else {
+        assert.equal(await paragraph.locator('em').count(), 0);
+      }
+    }
+
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      const customer = await openPage(t, browser, storefront.origin);
+      assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(editor, '초안 버전 1').waitFor();
+      const preview = editor
+        .getByRole('heading', { name: '미리보기', exact: true })
+        .locator('../..')
+        .getByTestId('grid-preview-grid');
+      await assertBody(preview, originalText);
+      const firstLabel = '소개 문구 텍스트 1';
+      const secondLabel = '소개 문구 텍스트 2';
+      const first = editor.getByLabel(firstLabel, { exact: true });
+      const second = editor.getByLabel(secondLabel, { exact: true });
+      const save = button(editor, '초안 저장');
+
+      await first.fill('<b>승인되지 않은 HTML</b>');
+      assert.equal(await first.getAttribute('aria-invalid'), 'true');
+      assert.equal(await save.isDisabled(), true);
+      assert.deepEqual(gateway.mutations, []);
+
+      await first.fill(edited.blocks[0].runs[0].text);
+      await second.fill(edited.blocks[0].runs[1].text);
+      await markControl(editor, firstLabel + ' 기울임').uncheck();
+      await markControl(editor, firstLabel + ' 굵게').check();
+      await markControl(editor, secondLabel + ' 굵게').uncheck();
+      await markControl(editor, secondLabel + ' 기울임').uncheck();
+      await assertBody(preview, editedText);
+      assert.deepEqual(await shownDocument(editor), edited);
+
+      async function assertPublished(version, document, expected) {
+        for (const { path, lang } of LOCALES) {
+          const readStart = gateway.publicReads.length;
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          assert.equal(await customer.locator('html').getAttribute('lang'), lang);
+          await assertBody(customer.locator('[data-page-document-grid]'), expected);
+          assert.deepEqual(gateway.publicReads.slice(readStart), [
+            { locale: lang, version, documentJson: JSON.stringify(document) },
+          ]);
+        }
+      }
+
+      await save.press('Enter');
+      await text(editor, '초안 버전 2').waitFor();
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.deepEqual(await shownDocument(editor), edited);
+      await assertBody(preview, editedText);
+      await assertPublished(1, original, originalText);
+
+      await button(editor, '초안 2번 게시').press('Enter');
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+      await assertPublished(2, edited, editedText);
+
+      await button(editor, '게시 이력 조회').press('Enter');
+      await button(editor, '1번 게시본 복원 검토').press('Enter');
+      const review = editor.getByRole('region', {
+        name: `1번 게시본 복원 검토 · ${TITLE}`,
+        exact: true,
+      });
+      await assertBody(review.getByTestId('grid-preview-grid'), originalText);
+      await assertBody(preview, editedText);
+      assert.equal(gateway.mutations.length, 2);
+
+      await button(review, '1번 게시본을 초안으로 복원').press('Enter');
+      await text(editor, '초안 버전 3').waitFor();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+      assert.deepEqual(await shownDocument(editor), original);
+      await assertBody(preview, originalText);
+      await editor.reload();
+      await text(editor, '초안 버전 3').waitFor();
+      assert.deepEqual(await shownDocument(editor), original);
+      assert.equal(await first.inputValue(), original.blocks[0].runs[0].text);
+      assert.equal(await second.inputValue(), original.blocks[0].runs[1].text);
+      assert.equal(await markControl(editor, firstLabel + ' 굵게').isChecked(), false);
+      assert.equal(await markControl(editor, firstLabel + ' 기울임').isChecked(), true);
+      assert.equal(await markControl(editor, secondLabel + ' 굵게').isChecked(), true);
+      assert.equal(await markControl(editor, secondLabel + ' 기울임').isChecked(), true);
+      await assertBody(preview, originalText);
+      await assertPublished(2, edited, editedText);
+
+      await button(editor, '초안 3번 게시').press('Enter');
+      await text(editor, '최근 확인한 게시본 3번').waitFor();
+      await assertPublished(3, original, originalText);
+
+      assert.deepEqual(
+        gateway.mutations.map(({ method, path, body }) => [method, path, body]),
+        [
+          [
+            'PUT',
+            ADMIN_PAGE,
+            { expectedVersion: 1, title: TITLE, documentJson: JSON.stringify(edited) },
+          ],
+          ['POST', ADMIN_PAGE + '/publication', { expectedVersion: 2 }],
+          ['POST', ADMIN_PAGE + '/publications/1/restoration', { expectedVersion: 2 }],
+          ['POST', ADMIN_PAGE + '/publication', { expectedVersion: 3 }],
+        ],
+      );
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);
