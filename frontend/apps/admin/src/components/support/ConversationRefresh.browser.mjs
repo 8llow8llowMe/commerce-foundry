@@ -132,10 +132,10 @@ function supportResponse(page, target) {
   return response;
 }
 
-async function assertSupportResponse(pending, status) {
+async function assertSupportResponse(pending, status, cacheControl = 'private, no-store') {
   const response = await pending;
   assert.equal(response.status(), status, response.url());
-  assert.equal(await response.headerValue('cache-control'), 'private, no-store');
+  assert.equal(await response.headerValue('cache-control'), cacheControl);
   assert.equal(await response.finished(), null);
   return response;
 }
@@ -552,6 +552,211 @@ test(
     } finally {
       late.release();
       nextInitial.release();
+      await context.close();
+    }
+  },
+);
+
+const inboxPath = '/support/conversations';
+const waitAsOf = '2026-01-01T00:10:00Z';
+const waitingSearch = new URLSearchParams({
+  status: 'WAITING_AGENT',
+  page: '1',
+  wait: '5-to-15',
+  waitAsOf,
+});
+const filteredWaiting = `${inboxPath}?${waitingSearch}`;
+const filteredWaitingTarget = `${CONVERSATIONS_PATH}?status=WAITING_AGENT&page=1&size=20&waitMinMinutes=5&waitMaxMinutes=15&waitAsOf=${encodeURIComponent(waitAsOf)}`;
+const activeTarget = `${CONVERSATIONS_PATH}?status=HUMAN_ACTIVE&page=0&size=20`;
+const mineAtSecondPage = `${inboxPath}?status=HUMAN_ACTIVE&assignee=ME&page=1`;
+const mineAtSecondPageTarget = MINE_TARGET.replace('page=0', 'page=1');
+
+function queuePage(conversation, page) {
+  return {
+    dataBody: { contents: [conversation], page, size: 20, totalElements: 21, totalPages: 2 },
+  };
+}
+
+function queueConversation(id, assigneeMemberId = null) {
+  return handoffDetail(id, {
+    reason: ['CUSTOMER_REQUEST', '고객 요청'],
+    actorType: ['CUSTOMER', '회원 고객'],
+    requestedAt: '2026-01-01T00:02:00Z',
+    assigneeMemberId,
+  });
+}
+
+test(
+  '다른 큐 조회 도중 뒤로가도 이전 결과를 표시하지 않고 URL의 대기 필터를 복원한다',
+  { timeout: 35_000 },
+  async () => {
+    const previous = queueConversation('475').conversation;
+    const fresh = queueConversation('476').conversation;
+    const active = queueConversation('477', OPERATOR_ID).conversation;
+    const oldActive = holdResponse(queuePage(active, 0));
+    const freshWaiting = holdResponse(queuePage(fresh, 1));
+    const scenario = gateway.use([], {
+      lists: new Map([
+        [filteredWaitingTarget, [queuePage(previous, 1), freshWaiting, queuePage(fresh, 1)]],
+        [activeTarget, [oldActive]],
+      ]),
+    });
+    const context = await operatorContext();
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      const previousRow = page.getByRole('link', { name: '#475', exact: true });
+      const freshRow = page.getByRole('link', { name: '#476', exact: true });
+      const activeRow = page.getByRole('link', { name: '#477', exact: true });
+      const waitingFilter = page.getByRole('combobox', { name: '대기 시간' });
+      const initialRead = supportResponse(page, filteredWaitingTarget);
+      assert.equal((await page.goto(origin + filteredWaiting)).status(), 200);
+      await assertSupportResponse(initialRead, 200, 'no-store');
+      await previousRow.waitFor();
+      assert.equal(await waitingFilter.inputValue(), '5-to-15');
+      assert.equal(await page.locator(`time[datetime="${waitAsOf}"]`).count(), 1);
+
+      const canceled = page.waitForEvent(
+        'requestfailed',
+        (request) => request.url() === origin + activeTarget,
+      );
+      void canceled.catch(() => {});
+      await page.getByRole('link', { name: '상담 진행', exact: true }).click();
+      await withDeadline(oldActive.arrived, 8, '진행 목록 요청 시간 초과');
+      await page.getByRole('navigation', { name: '상담 담당자' }).waitFor();
+      assert.equal(await previousRow.count(), 0);
+
+      const resumed = supportResponse(page, filteredWaitingTarget);
+      await page.goBack();
+      await page.waitForURL(origin + filteredWaiting);
+      await withDeadline(freshWaiting.arrived, 8, '복원 목록 요청 시간 초과');
+      assert.equal(await waitingFilter.inputValue(), '5-to-15');
+      assert.equal(await previousRow.count(), 0, '재검증 전에 이전 대기 목록을 노출했습니다.');
+      assert.equal(await activeRow.count(), 0);
+      await page.getByRole('status').getByText('불러오는 중…', { exact: true }).waitFor();
+      assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+
+      oldActive.release();
+      freshWaiting.release();
+      await assertSupportResponse(resumed, 200, 'no-store');
+      await freshRow.waitFor();
+      assert.equal(await previousRow.count(), 0);
+      assert.equal(await activeRow.count(), 0);
+      const reloaded = supportResponse(page, filteredWaitingTarget);
+      await page.reload();
+      await assertSupportResponse(reloaded, 200, 'no-store');
+      await freshRow.waitFor();
+      assert.equal(await waitingFilter.inputValue(), '5-to-15');
+      assert.equal(await page.locator(`time[datetime="${waitAsOf}"]`).count(), 1);
+      assert.deepEqual(
+        scenario.requests.map(({ method, target }) => [method, target]),
+        [filteredWaitingTarget, activeTarget, filteredWaitingTarget, filteredWaitingTarget].map(
+          (target) => ['GET', target],
+        ),
+      );
+    } finally {
+      oldActive.release();
+      freshWaiting.release();
+      await context.close();
+    }
+  },
+);
+
+test(
+  '자동 수신 중 상세에서 나온 뒤 대기 시간과 내 담당 목록의 URL을 복원한다',
+  { timeout: 45_000 },
+  async () => {
+    const nextId = '474';
+    const waiting = queueConversation(CONVERSATION_ID);
+    const own = queueConversation(nextId, OPERATOR_ID);
+    const lateText = '이전 상세의 늦은 합성 답장';
+    const ownText = '다른 담당 상담의 합성 답장';
+    const held = holdResponse(messagePage(1, [[2, lateText]], 2));
+    const scenario = gateway.use(
+      [initialPage, held, { ...messagePage(0, [[1, ownText]], 1), conversationId: nextId }],
+      {
+        conversations: [waiting, own],
+        lists: new Map([
+          [
+            filteredWaitingTarget,
+            [queuePage(waiting.conversation, 1), queuePage(waiting.conversation, 1)],
+          ],
+          [activeTarget, [queuePage(own.conversation, 0)]],
+          [MINE_TARGET, [queuePage(own.conversation, 0)]],
+          [
+            mineAtSecondPageTarget,
+            [queuePage(own.conversation, 1), queuePage(own.conversation, 1)],
+          ],
+        ]),
+      },
+    );
+    const context = await operatorContext();
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+      await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+      const currentHistory = page.getByRole('region', { name: '대화 이력' });
+      const inbox = page.getByRole('main').getByRole('link', { name: '상담 인박스', exact: true });
+      await page.goto(origin + filteredWaiting);
+      const first = page.getByRole('link', { name: `#${CONVERSATION_ID}`, exact: true });
+      await first.click();
+      await assertHistory(currentHistory, [initial]);
+
+      const canceled = page.waitForEvent(
+        'requestfailed',
+        (request) => request.url() === origin + messagesTarget(1),
+      );
+      void canceled.catch(() => {});
+      await page.clock.runFor(pollMs);
+      await withDeadline(held.arrived, 8, '이전 상세의 자동 GET 요청 시간 초과');
+      assert.equal(await inbox.getAttribute('href'), filteredWaiting);
+      await inbox.click();
+      await page.waitForURL(origin + filteredWaiting);
+      await first.waitFor();
+      assert.equal(await page.getByRole('combobox', { name: '대기 시간' }).inputValue(), '5-to-15');
+      assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+
+      const activeRead = supportResponse(page, activeTarget);
+      await page.getByRole('link', { name: '상담 진행', exact: true }).click();
+      await assertSupportResponse(activeRead, 200, 'no-store');
+      const mineRead = supportResponse(page, MINE_TARGET);
+      const mine = page.getByRole('link', { name: '내 담당', exact: true });
+      await mine.click();
+      await assertSupportResponse(mineRead, 200, 'no-store');
+      assert.equal(await mine.getAttribute('aria-current'), 'page');
+      await page.getByRole('link', { name: '다음', exact: true }).click();
+      await page.waitForURL(origin + mineAtSecondPage);
+      const second = page.getByRole('link', { name: `#${nextId}`, exact: true });
+      await second.click();
+      await assertHistory(currentHistory, [ownText]);
+      assert.equal(await inbox.getAttribute('href'), mineAtSecondPage);
+      held.release();
+      await withDeadline(held.finished, 8, '이전 상세의 지연 응답 전송 시간 초과');
+      assert.equal(await page.getByText(lateText, { exact: true }).count(), 0);
+      assert.equal(await page.getByText(initial, { exact: true }).count(), 0);
+      await inbox.click();
+      await page.waitForURL(origin + mineAtSecondPage);
+      await second.waitFor();
+      assert.equal(await mine.getAttribute('aria-current'), 'page');
+      assert.deepEqual(
+        scenario.requests.map(({ method, target }) => [method, target]),
+        [
+          filteredWaitingTarget,
+          DETAIL_PATH,
+          messagesTarget(0),
+          messagesTarget(1),
+          filteredWaitingTarget,
+          activeTarget,
+          MINE_TARGET,
+          mineAtSecondPageTarget,
+          `${CONVERSATIONS_PATH}/${nextId}`,
+          messagesTarget(0, nextId),
+          mineAtSecondPageTarget,
+        ].map((target) => ['GET', target]),
+      );
+    } finally {
+      held.release();
       await context.close();
     }
   },

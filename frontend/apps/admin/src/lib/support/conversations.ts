@@ -148,13 +148,17 @@ export function conversationListPath(query: ConversationQuery): string {
   return `${API}?${params}`;
 }
 
-export function conversationListHref(query: ConversationQuery): string {
+function conversationListSearch(query: ConversationQuery): URLSearchParams {
   const params = queryString(query);
   if (query.status === 'WAITING_AGENT' && query.wait) {
     params.set('wait', query.wait.preset);
     params.set('waitAsOf', query.wait.asOf);
   }
-  return `${CONVERSATIONS_HREF}?${params}`;
+  return params;
+}
+
+export function conversationListHref(query: ConversationQuery): string {
+  return `${CONVERSATIONS_HREF}?${conversationListSearch(query)}`;
 }
 
 export function parseHandoffNoticeId(value: string | string[] | undefined): string | undefined {
@@ -168,8 +172,10 @@ export function conversationHandoffHref(notificationId: string): string {
   return `${CONVERSATIONS_HREF}?${params}`;
 }
 
-export function conversationHref(id: string): string {
-  return `${CONVERSATIONS_HREF}/${encodeURIComponent(id)}`;
+export function conversationHref(id: string, query?: ConversationQuery): string {
+  const href = `${CONVERSATIONS_HREF}/${encodeURIComponent(id)}`;
+  if (!query || (query.status === 'WAITING_AGENT' && query.page === 0 && !query.wait)) return href;
+  return `${href}?${conversationListSearch(query)}`;
 }
 
 export function conversationPath(id: string): string {

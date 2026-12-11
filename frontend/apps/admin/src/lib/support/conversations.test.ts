@@ -95,6 +95,22 @@ describe('상담 인박스 조회 조건', () => {
     expect(parseHandoffNoticeId('12345678901234567890')).toBeUndefined();
   });
 
+  it('상세 링크에 인박스 필터만 유지하고 기본 대기 목록은 기존 주소를 쓴다', () => {
+    const path = '/support/conversations/42';
+    expect(conversationHref('42', parseConversationQuery({ handoffNotice: '77' }))).toBe(path);
+    const query = parseConversationQuery({
+      status: 'WAITING_AGENT',
+      page: '2',
+      wait: '15-plus',
+      waitAsOf: AS_OF,
+      assignee: 'ME',
+      handoffNotice: '77',
+    });
+    expect(conversationHref('42', query)).toBe(
+      `${path}?status=WAITING_AGENT&page=2&wait=15-plus&waitAsOf=${encodeURIComponent(AS_OF)}`,
+    );
+  });
+
   it('상담 ID를 문자열로 유지하고 메시지의 다음 커서를 그대로 보낸다', () => {
     const id = '1234567890123456789';
     expect(conversationHref(id)).toBe('/support/conversations/1234567890123456789');

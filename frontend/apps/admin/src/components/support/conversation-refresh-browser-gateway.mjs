@@ -273,8 +273,9 @@ export async function startRefreshGateway() {
     const requestedDetail = scenario.details.get(target);
     if (requestedDetail) return respond(res, { dataBody: requestedDetail });
 
-    const plan = scenario.pages.shift();
-    if (!plan || target !== messagesTarget(plan.cursor, plan.conversationId)) {
+    const listQueue = scenario.lists.get(target);
+    const plan = (listQueue ?? scenario.pages).shift();
+    if (!plan || (!listQueue && target !== messagesTarget(plan.cursor, plan.conversationId))) {
       return respond(res, { status: 500, code: 'SUPPORT_FIXTURE_UNEXPECTED_READ' });
     }
     if (plan.send) {
@@ -289,11 +290,11 @@ export async function startRefreshGateway() {
   await listening;
   return {
     origin: `http://${LOOPBACK}:${server.address().port}`,
-    use(pages, { conversations = [detail], inbox, guideLists = false } = {}) {
+    use(pages, { conversations = [detail], inbox, guideLists = false, lists = new Map() } = {}) {
       const details = new Map(
         conversations.map((entry) => [`${CONVERSATIONS_PATH}/${entry.conversation.id}`, entry]),
       );
-      scenario = { pages: [...pages], details, inbox, guideLists, requests: [] };
+      scenario = { pages: [...pages], details, inbox, guideLists, lists, requests: [] };
       return scenario;
     },
     handoff(pages, conversations, accepted) {
