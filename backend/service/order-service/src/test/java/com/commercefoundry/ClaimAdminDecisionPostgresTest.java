@@ -3,10 +3,12 @@ package com.commercefoundry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.order.adapter.out.client.PaymentCancelClientAdapter;
 import com.commercefoundry.domainlayer.order.adapter.out.client.feign.PaymentCancelClient;
@@ -17,12 +19,14 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
+import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,6 +37,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
@@ -122,11 +127,6 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
             assertThat(jdbc.queryForList("select kind, decided_by_member_id, reason from orders.claim_decision where claim_id = ?", claimId))
                 .singleElement().satisfies(decision -> assertThat(decision).containsEntry("kind", "CANCELLATION_REJECTION")
                     .containsEntry("decided_by_member_id", 1L).containsEntry("reason", REJECTION_REASON));
-            String action = "action=CLAIM_CANCELLATION_REJECT";
-            String target = " target=claim:" + claimId + " result=";
-            String audit = action + " actorMemberId=1" + target;
-            assertThat(output.getAll().lines().filter(line -> line.contains(action) && line.contains(target))
-                .map(line -> line.substring(line.indexOf(action))).toList()).containsExactly(audit + "FAILURE", audit + "SUCCESS", audit + "FAILURE");
 
             String expectedPath = "/internal/v1/payments/" + paymentId + "/cancellations/" + claimId + "/void";
             JsonNode expectedBody = JSON.readTree("""
@@ -148,10 +148,76 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
             verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any());
             neverRecordsExternalRefund();
             verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
+
+            assertCommittedRejectionReads(orderId, claimId, output);
+            String action = "action=CLAIM_CANCELLATION_REJECT";
+            String target = " target=claim:" + claimId + " result=";
+            String audit = action + " actorMemberId=1" + target;
+            assertThat(output.getAll().lines().filter(line -> line.contains(action) && line.contains(target))
+                .map(line -> line.substring(line.indexOf(action))).toList()).containsExactly(audit + "FAILURE", audit + "SUCCESS", audit + "FAILURE");
         } finally {
             REQUESTS.clear();
             RESPONSE.set(null);
         }
+    }
+
+    private void assertCommittedRejectionReads(long orderId, long claimId, CapturedOutput output) {
+        var storedClaim = claim(orderId);
+        var storedOrder = jdbc.queryForMap("select * from orders.orders where id = ?", orderId);
+        var storedDecisions = jdbc.queryForList("select * from orders.claim_decision where claim_id = ? order by id", claimId);
+        var storedHistories = jdbc.queryForList("select * from orders.order_status_history where order_id = ? order by id", orderId);
+        Instant decidedAt = jdbc.queryForObject("select decided_at from orders.claim_decision where claim_id = ?", (row, index) -> row.getTimestamp(1).toInstant(),
+            claimId);
+        Instant changedAt = jdbc.queryForObject("select created_at from orders.order_status_history where id = ?",
+            (row, index) -> row.getTimestamp(1).toInstant(), storedHistories.getLast().get("id"));
+        int requestsBeforeRead = REQUESTS.size();
+        clearInvocations(paymentCancelPort, stockRestorationPort);
+
+        // 실행자와 다른 ORDER_READ 운영자가 쓰기 응답 없이 커밋된 결과를 다시 확인한다.
+        long readerId = 7L;
+        String authorization = "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(readerId, MemberRole.STAFF).tokenValue();
+        var claimRead = mvc.get().uri("/api/v1/admin/claims/{claimId}", claimId).header(HttpHeaders.AUTHORIZATION, authorization).exchange();
+        assertThat(claimRead).hasStatus(200);
+        JsonNode detail = JSON.readTree(claimRead.getResponse().getContentAsByteArray()).path("dataBody");
+        assertThat(detail.path("claimId").stringValue()).isEqualTo(Long.toString(claimId));
+        assertThat(detail.path("orderId").stringValue()).isEqualTo(Long.toString(orderId));
+        assertThat(detail.at("/status/code").stringValue()).isEqualTo("REJECTED");
+        assertThat(detail.at("/recovery/version").longValue()).isEqualTo(((Number) storedClaim.get("version")).longValue());
+        assertThat(detail.at("/recovery/cancellationRejectable").booleanValue()).isFalse();
+        assertThat(detail.at("/recovery/lastDecision/reason").stringValue()).isEqualTo(REJECTION_REASON);
+        assertThat(Instant.parse(detail.at("/recovery/lastDecision/decidedAt").stringValue())).isEqualTo(decidedAt);
+        assertThat(detail.path("decisionHistory").size()).isEqualTo(1);
+        assertThat(detail.at("/decisionHistory/0/kind").stringValue()).isEqualTo("CANCELLATION_REJECTION");
+        assertThat(detail.at("/decisionHistory/0/reason").stringValue()).isEqualTo(REJECTION_REASON);
+        assertThat(Instant.parse(detail.at("/decisionHistory/0/decidedAt").stringValue())).isEqualTo(decidedAt);
+        assertThat(detail.toString()).doesNotContain("decidedBy", "previousFailureCode", "PAYMENT_019", "PG_REJECTED", "MANUAL_CONFIRMATION", "sealed");
+
+        var orderRead = mvc.get().uri("/api/v1/admin/orders/{orderId}", orderId).header(HttpHeaders.AUTHORIZATION, authorization).exchange();
+        assertThat(orderRead).hasStatus(200);
+        JsonNode order = JSON.readTree(orderRead.getResponse().getContentAsByteArray()).path("dataBody");
+        assertThat(order.path("orderId").stringValue()).isEqualTo(Long.toString(orderId));
+        assertThat(order.at("/status/code").stringValue()).isEqualTo("PREPARING");
+        assertThat(order.path("histories").size()).isEqualTo(storedHistories.size());
+        JsonNode history = order.path("histories").path(storedHistories.size() - 1);
+        assertThat(history.at("/fromStatus/code").stringValue()).isEqualTo("CANCEL_REQUESTED");
+        assertThat(history.at("/toStatus/code").stringValue()).isEqualTo("PREPARING");
+        assertThat(history.at("/changedBy/code").stringValue()).isEqualTo("ADMIN");
+        assertThat(history.path("changedById").stringValue()).isEqualTo("1");
+        assertThat(history.path("reason").stringValue()).isEqualTo(REJECTION_REASON);
+        assertThat(Instant.parse(history.path("changedAt").stringValue())).isEqualTo(changedAt);
+
+        assertThat(output.getAll().lines()
+            .filter(line -> line.contains("action=CLAIM_VIEW") && line.contains(" target=claim:" + claimId + " ")
+                || line.contains("action=ORDER_VIEW") && line.contains(" target=order:" + orderId + " "))
+            .map(line -> line.substring(line.indexOf("action="))).toList())
+            .containsExactly("action=CLAIM_VIEW actorMemberId=7 target=claim:" + claimId + " result=SUCCESS",
+                "action=ORDER_VIEW actorMemberId=7 target=order:" + orderId + " result=SUCCESS");
+        assertThat(claim(orderId)).isEqualTo(storedClaim);
+        assertThat(jdbc.queryForMap("select * from orders.orders where id = ?", orderId)).isEqualTo(storedOrder);
+        assertThat(jdbc.queryForList("select * from orders.claim_decision where claim_id = ? order by id", claimId)).isEqualTo(storedDecisions);
+        assertThat(jdbc.queryForList("select * from orders.order_status_history where order_id = ? order by id", orderId)).isEqualTo(storedHistories);
+        assertThat(REQUESTS).hasSize(requestsBeforeRead);
+        verifyNoInteractions(paymentCancelPort, stockRestorationPort);
     }
 
     private static String voidResponse(long paymentId, long claimId, String outcome, String reason, boolean sealed) {
