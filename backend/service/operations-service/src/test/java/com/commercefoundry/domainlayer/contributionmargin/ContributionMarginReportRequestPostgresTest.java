@@ -762,6 +762,109 @@ class ContributionMarginReportRequestPostgresTest {
     }
 
     @Test
+    void keepsCostAvailabilitySeparateAcrossSavedApprovalWindowsAndCurrencyFilters() {
+        CurrencyCode krw = CurrencyCode.KRW;
+        CurrencyCode usd = CurrencyCode.USD;
+        Instant boundary = Instant.parse(TO);
+        Instant beforeBoundary = boundary.minus(1, ChronoUnit.MICROS);
+        Instant followingEnd = boundary.plus(Duration.ofDays(1));
+        var earlierKrw = new Query(Instant.parse(FROM), boundary, krw);
+        var followingKrw = new Query(boundary, followingEnd, krw);
+        var followingUsd = new Query(boundary, followingEnd, usd);
+        // 같은 상품의 다른 SKU를 사용해 확정된 원가 이력을 지우지 않고 원천 누락을 만든다.
+        var confirmed = scopedCostOrder(1, 201, beforeBoundary, krw, 1_000);
+        var missing = scopedCostOrder(2, 203, boundary, krw, 2_200);
+        var provisional = scopedCostOrder(3, 202, boundary, usd, 2_000);
+        var confirmedKey = new CostKey(201, beforeBoundary);
+        var missingKey = new CostKey(203, boundary);
+        var provisionalKey = new CostKey(202, boundary);
+        var confirmedZero = cost(0, krw, beforeBoundary);
+        when(costsAndFees.findCosts(List.of(confirmedKey))).thenReturn(Map.of(confirmedKey, new Costs(confirmedZero, confirmedZero)));
+        when(costsAndFees.findCosts(List.of(missingKey))).thenReturn(Map.of(missingKey, new Costs(null, cost(40, krw, boundary))));
+        when(costsAndFees.findCosts(List.of(provisionalKey))).thenReturn(
+            Map.of(provisionalKey, new Costs(cost(100, usd, boundary), cost(0, usd, boundary))));
+        when(costsAndFees.findPaymentFees(List.of(1_001L))).thenReturn(Map.of(1_001L, fee(FeeStatus.CONFIRMED, 0, krw)));
+        when(costsAndFees.findPaymentFees(List.of(1_002L))).thenReturn(
+            Map.of(1_002L, new PaymentFee(FeeAvailability.PROVIDED, new Fee(FeeStatus.UNAVAILABLE, null, null))));
+        when(costsAndFees.findPaymentFees(List.of(1_003L))).thenReturn(Map.of(1_003L, fee(FeeStatus.PROVISIONAL, 0, usd)));
+
+        String missingId = calculateWithVerifiedOrder(UUID.randomUUID().toString(), followingKrw, missing);
+        String confirmedId = calculateWithVerifiedOrder(UUID.randomUUID().toString(), earlierKrw, confirmed);
+        String provisionalId = calculateWithVerifiedOrder(UUID.randomUUID().toString(), followingUsd, provisional);
+
+        assertStoredCostEvidence(provisionalId, followingUsd,
+            new Totals(2_000, 100, 0, 0, 0, 0, 0, Set.of(Reason.FEE_PROVISIONAL)), "ESTIMATED", 1_900);
+        assertStoredCostEvidence(missingId, followingKrw,
+            new Totals(2_200, 0, 40, 0, 0, 0, 0, Set.of(Reason.GOODS_COST_MISSING, Reason.FEE_UNAVAILABLE)), "INCOMPLETE", null);
+        assertStoredCostEvidence(confirmedId, earlierKrw,
+            new Totals(1_000, 0, 0, 0, 0, 0, 0, Set.of()), "COMPLETE", 1_000);
+
+        verify(verifiedCohorts).load(Long.parseLong(confirmedId), earlierKrw);
+        verify(verifiedCohorts).load(Long.parseLong(missingId), followingKrw);
+        verify(verifiedCohorts).load(Long.parseLong(provisionalId), followingUsd);
+        verify(costsAndFees).findCosts(List.of(confirmedKey));
+        verify(costsAndFees).findCosts(List.of(missingKey));
+        verify(costsAndFees).findCosts(List.of(provisionalKey));
+        verify(costsAndFees).findPaymentFees(List.of(1_001L));
+        verify(costsAndFees).findPaymentFees(List.of(1_002L));
+        verify(costsAndFees).findPaymentFees(List.of(1_003L));
+        verifyNoMoreInteractions(verifiedCohorts, costsAndFees);
+    }
+
+    private static ContributionMarginOrderFacts scopedCostOrder(long orderId, long skuId, Instant approvedAt, CurrencyCode currency, long sales) {
+        var amount = Money.of(sales, currency);
+        var line = new SaleLine(orderId + 100, 301, skuId, amount, 1);
+        return new ContributionMarginOrderFacts(orderId, orderId + 1_000, approvedAt, currency, amount, Money.zero(currency), amount,
+            List.of(new ContributionMarginOrderFacts.Line(line, amount)), List.of());
+    }
+
+    private void assertStoredCostEvidence(String jobId, Query query, Totals expected, String status, Integer margin) {
+        long id = Long.parseLong(jobId);
+        String stored = jobs.findSucceededResultJson(id, TYPE).orElseThrow();
+        var snapshot = json.readValue(stored, ContributionMarginReportSnapshot.class);
+        assertThat(snapshot.reportId()).isEqualTo(id);
+        assertThat(snapshot.query()).isEqualTo(query);
+        assertThat(snapshot.currencies()).containsExactly(new ContributionMarginReportSnapshot.CurrencyRow(query.currency(), expected,
+            List.of(new ContributionMarginReportSnapshot.ProductRow(301, expected))));
+
+        var detail = getReport(jobId, OWNER, MemberRole.OWNER);
+        assertThat(detail).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        var body = assertThat(detail).bodyJson();
+        body.extractingPath("$.dataBody.reportId").isEqualTo(jobId);
+        body.extractingPath("$.dataBody.from").isEqualTo(query.from().toString());
+        body.extractingPath("$.dataBody.to").isEqualTo(query.to().toString());
+        body.extractingPath("$.dataBody.currency").isEqualTo(query.currency().name());
+        body.extractingPath("$.dataBody.currencies[*].currency").asArray().containsExactly(query.currency().name());
+        String section = "$.dataBody.currencies[0]";
+        String amounts = section + ".totals";
+        body.extractingPath(amounts + ".merchandiseNetSales.amount").isEqualTo(Math.toIntExact(expected.merchandiseNetSales()));
+        body.extractingPath(amounts + ".knownGoodsCost.amount").isEqualTo(Math.toIntExact(expected.goodsCost()));
+        body.extractingPath(amounts + ".knownPackagingCost.amount").isEqualTo(Math.toIntExact(expected.packagingCost()));
+        body.extractingPath(amounts + ".knownNetPaymentFee.amount").isEqualTo(Math.toIntExact(expected.pgFee()));
+        for (String field : List.of("merchandiseNetSales", "knownGoodsCost", "knownPackagingCost", "knownNetPaymentFee")) {
+            body.extractingPath(amounts + "." + field + ".currency").isEqualTo(query.currency().name());
+        }
+        body.extractingPath(amounts + ".status.code").isEqualTo(status);
+        body.extractingPath(amounts + ".reasons[*].code").asArray()
+            .containsExactlyInAnyOrderElementsOf(expected.reasons().stream().map(Reason::name).toList());
+        if (margin == null) {
+            body.extractingPath(amounts + ".contributionMargin").isNull();
+        } else {
+            body.extractingPath(amounts + ".contributionMargin.amount").isEqualTo(margin);
+            body.extractingPath(amounts + ".contributionMargin.currency").isEqualTo(query.currency().name());
+        }
+        body.extractingPath(section + ".salesRanking[*].productId").asArray().containsExactly("301");
+        var currencyDetail = json.readTree(detail.getResponse().getContentAsByteArray()).at("/dataBody/currencies/0");
+        assertThat(currencyDetail.at("/salesRanking/0/totals")).isEqualTo(currencyDetail.path("totals"));
+        var marginRanking = body.extractingPath(section + ".marginRanking[*].productId").asArray();
+        if ("COMPLETE".equals(status)) {
+            marginRanking.containsExactly("301");
+        } else {
+            marginRanking.isEmpty();
+        }
+    }
+
+    @Test
     void rejectsTheWholeJobWhenAnOrderRequiresDiscountAllocation() {
         var krw = CurrencyCode.KRW;
         var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
@@ -952,11 +1055,15 @@ class ContributionMarginReportRequestPostgresTest {
         var query = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.KRW);
         var calculatedEmpty = new ContributionMarginCalculator().calculate(List.of());
         String validJson = json.writeValueAsString(ContributionMarginReportSnapshot.capture(Long.parseLong(queued), query, calculatedEmpty));
-        for (String defect : List.of("version", "currency", "reportId", "trailing")) {
+        for (String defect : List.of("version", "period", "currency", "reportId", "trailing")) {
             String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
             var valid = (ObjectNode) json.valueToTree(ContributionMarginReportSnapshot.capture(Long.parseLong(jobId), query, calculatedEmpty));
             String invalid = switch (defect) {
                 case "version" -> valid.put("version", 2).toString();
+                case "period" -> {
+                    ((ObjectNode) valid.get("query")).put("from", Instant.parse(FROM).plus(1, ChronoUnit.MICROS).toString());
+                    yield valid.toString();
+                }
                 case "currency" -> {
                     ((ObjectNode) valid.get("query")).put("currency", "USD");
                     yield valid.toString();
