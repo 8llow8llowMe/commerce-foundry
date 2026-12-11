@@ -57,9 +57,8 @@ export function ConversationMessages({
   const readRefresh = paused && response ? response.refresh : refresh;
 
   useEffect(() => {
-    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let reading = false;
+    let activeRead: { controller: AbortController; automatic: boolean } | undefined;
 
     const canPoll = () =>
       operatorId &&
@@ -74,13 +73,14 @@ export function ConversationMessages({
         timer = setTimeout(() => {
           if (!canPoll()) return;
           setRefreshing(true);
-          void read();
+          void read(true);
         }, delay);
       }
     }
 
-    async function read() {
-      reading = true;
+    async function read(automatic = false) {
+      const controller = new AbortController();
+      activeRead = { controller, automatic };
       const readCursor = Math.max(request.cursor, lastReadCursor.current);
       try {
         const page = await apiFetch<MessagePage>(
@@ -138,17 +138,29 @@ export function ConversationMessages({
         setResponse({ request, refresh: readRefresh, result: { kind: 'failed', paused } });
         schedule(MESSAGE_POLL_INTERVAL);
       } finally {
-        reading = false;
-        if (!controller.signal.aborted) setRefreshing(false);
+        if (activeRead?.controller === controller) {
+          activeRead = undefined;
+          setRefreshing(false);
+        }
       }
     }
 
     function resume() {
-      if (!reading) schedule(0);
+      if (!activeRead) schedule(0);
+    }
+
+    function cancelRead() {
+      activeRead?.controller.abort();
+      activeRead = undefined;
     }
 
     function pause() {
       clearTimeout(timer);
+      if (activeRead?.automatic) {
+        // 연결이 돌아오면 끊기기 전 요청을 기다리지 않고 마지막으로 읽은 커서에서 이어간다.
+        cancelRead();
+        setRefreshing(false);
+      }
     }
 
     document.addEventListener('visibilitychange', resume);
@@ -156,7 +168,7 @@ export function ConversationMessages({
     window.addEventListener('offline', pause);
     if (limitedRequest.current !== request) void read();
     return () => {
-      controller.abort();
+      cancelRead();
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', resume);
