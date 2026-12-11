@@ -157,6 +157,20 @@ async function readBody(req) {
   return JSON.parse(Buffer.concat(chunks));
 }
 
+async function waitForFixture(pending, description) {
+  let timeout;
+  try {
+    await Promise.race([
+      pending.promise,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(description)), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 const members = new Map();
 let sessionIsolation;
 let quickActions;
@@ -285,6 +299,15 @@ const gateway = createServer(async (req, res) => {
       case `GET ${memberMessages}`: {
         const cursor = Number(url.searchParams.get('cursor'));
         const page = member.history.filter(({ seq }) => seq > cursor);
+        if (assistanceEntry?.refresh && cursor === 1) {
+          const { refresh } = assistanceEntry;
+          refresh.arrived.resolve();
+          await refresh.release.promise;
+          if (res.destroyed) return refresh.finished.resolve();
+          res.once('finish', refresh.finished.resolve);
+          res.once('close', refresh.finished.resolve);
+          return respond(res, null, 503);
+        }
         if (sessionIsolation && member === sessionIsolation.first && cursor === 1) {
           const { historyRead } = sessionIsolation;
           historyRead.arrived.resolve();
@@ -893,6 +916,7 @@ const assistanceLabels = {
     query: '합성 배송 기간',
     guest: '로그인하고 배송 기간 문의하기',
     member: '배송 기간 문의하기',
+    refresh: '대화 새로고침',
     otherHeading: '교환 및 반품',
     email: '이메일',
     password: '비밀번호',
@@ -905,6 +929,7 @@ const assistanceLabels = {
     query: 'Synthetic exchanges',
     guest: 'Sign in to ask about Exchanges and returns',
     member: 'Chat with support about Exchanges and returns',
+    refresh: 'Refresh conversation',
     otherHeading: 'Delivery times',
     email: 'Email',
     password: 'Password',
@@ -1036,6 +1061,142 @@ for (const [locale, copy] of Object.entries(assistanceLabels)) {
   });
 }
 
+for (const [locale, copy] of Object.entries(assistanceLabels)) {
+  test(`${locale} 회원이 게시 안내에서 다시 연 위젯은 이전 조회와 겹쳐도 같은 상담을 복원한다`, async () => {
+    const labels = cases[locale];
+    const token = `synthetic-guide-reopen-${locale}`;
+    const inquiry = 'Previously saved synthetic inquiry.';
+    const member = {
+      status: 'WAITING_AGENT',
+      history: [shipmentMessage(1, 'CUSTOMER', inquiry)],
+      writes: [],
+    };
+    const refresh = {
+      arrived: Promise.withResolvers(),
+      release: Promise.withResolvers(),
+      finished: Promise.withResolvers(),
+    };
+    assistanceEntry = {
+      guide: {
+        locale,
+        publishedAt: '2026-12-01T00:00:00Z',
+        deliveryPeriodText: 'Synthetic delivery guide.',
+        exchangeReturnText: 'Synthetic return guide.',
+      },
+      refresh,
+    };
+    members.set('Bearer ' + token, member);
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 740 },
+      serviceWorkers: 'block',
+    });
+    context.setDefaultTimeout(7_000);
+    const termsPath = labels.prefix + '/terms';
+    const careUrl = origin + labels.prefix + '/customer-care';
+    const requests = [];
+    try {
+      await context.route('**/*', (route) =>
+        new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+      );
+      await context.addCookies([
+        { url: origin, name: 'cf_at', value: token, httpOnly: true, sameSite: 'Lax' },
+      ]);
+      const page = await context.newPage();
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith(supportPrefix))
+          requests.push([request.method(), url.pathname + url.search]);
+      });
+      const footer = page.getByRole('contentinfo');
+      const careLink = footer.getByRole('link', { name: labels.care, exact: true });
+      const guide = page.getByRole('region', { name: copy.heading, exact: true });
+      const entry = guide.getByRole('button', { name: copy.member, exact: true });
+      const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+      const history = dialog.getByRole('list', { name: labels.history, exact: true });
+      const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+      const close = dialog.getByRole('button', { name: labels.close, exact: true });
+      const waiting = dialog.getByText(shipmentLabels[locale].waiting, { exact: true });
+      const stored = history.getByText(inquiry, { exact: true });
+
+      assert.equal((await page.goto(origin + termsPath)).status(), 200);
+      await careLink.click();
+      await page.waitForURL(careUrl);
+      assert.deepEqual(requests, []);
+      await tabTo(page, entry, 'Tab');
+      await page.keyboard.press('Enter');
+      await stored.waitFor();
+      await waiting.waitFor();
+      assert.ok(await isFocused(close));
+      const topic = dialog.getByRole('button', { name: labels.topic, exact: true });
+      await tabTo(page, topic, 'Tab', dialog);
+      await page.keyboard.press('Enter');
+      assert.ok(await isFocused(input));
+      assert.equal(await input.inputValue(), labels.draft);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await isFocused(entry));
+
+      await footer.locator(`a[href="${termsPath}"]`).click();
+      await page.waitForURL(origin + termsPath);
+      await careLink.click();
+      await page.waitForURL(careUrl);
+      assert.equal(requests.length, 2);
+      await entry.click();
+      await stored.waitFor();
+      await waiting.waitFor();
+      assert.equal(await input.inputValue(), labels.draft);
+
+      const previous = page.waitForRequest(
+        (request) => request.url() === `${origin}${messages}?cursor=1`,
+      );
+      await dialog.getByRole('button', { name: copy.refresh, exact: true }).click();
+      const previousRead = await previous;
+      await waitForFixture(refresh.arrived, '기존 상담 이력의 조회 도착 시간 초과');
+      const canceled = page.waitForEvent('requestfailed', (request) => request === previousRead);
+      void canceled.catch(() => {});
+      const resumed = page.waitForRequest(
+        (request) => request.method() === 'POST' && request.url() === origin + conversations,
+      );
+      void resumed.catch(() => {});
+      // 브라우저의 닫기 이벤트가 전달되기 전에 같은 게시 안내 버튼을 누른다.
+      await entry.evaluate((button) => {
+        document.querySelector('dialog[open]').close();
+        button.click();
+      });
+      await resumed;
+      await stored.waitFor();
+      await waiting.waitFor();
+      assert.equal(await history.getByRole('listitem').count(), 1);
+      assert.equal(await input.inputValue(), labels.draft);
+      assert.ok(await isFocused(close));
+      assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+      refresh.release.resolve();
+      await waitForFixture(refresh.finished, '이전 상담 이력의 지연 응답 종료 시간 초과');
+      assert.equal(await dialog.getByRole('alert').count(), 0);
+      assert.equal(await stored.count(), 1);
+      assert.deepEqual(requests, [
+        ['POST', conversations],
+        ['GET', messages + '?cursor=0'],
+        ['POST', conversations],
+        ['GET', messages + '?cursor=0'],
+        ['GET', detail],
+        ['GET', messages + '?cursor=1'],
+        ['POST', conversations],
+        ['GET', messages + '?cursor=0'],
+      ]);
+      assert.deepEqual(member.writes, []);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.ok(await isFocused(entry));
+    } finally {
+      refresh.release.resolve();
+      await context.close();
+      members.delete('Bearer ' + token);
+      assistanceEntry = undefined;
+    }
+  });
+}
+
 test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { timeout: 60_000 }, async () => {
   const labels = cases.en;
   const careUrl = origin + '/en/customer-care';
@@ -1060,19 +1221,6 @@ test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { tim
   const logout = latch();
   const observerRefresh = latch();
   const historyRead = { ...latch(), finished: Promise.withResolvers() };
-  async function waitForFixture(pending, description) {
-    let timeout;
-    try {
-      await Promise.race([
-        pending.promise,
-        new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error(description)), 10_000);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
   const password = 'fixture-only-password';
   sessionIsolation = {
     first,

@@ -341,6 +341,9 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   function show() {
     const node = dialog.current;
     if (!node || node.open) return;
+    // 닫기 이벤트가 아직 도착하지 않아도 이전 조회와 실시간 연결을 종료한다.
+    live.current?.stop();
+    abortOperation();
     node.showModal();
     // 보관된 상세를 먼저 그리지 않고 현재 세션으로 소유 검사를 다시 거친다.
     updateThread(null);
