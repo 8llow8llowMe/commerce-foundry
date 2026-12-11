@@ -4,7 +4,15 @@ import type { ProductDetail } from './types';
 /** Shop the Look 구성품 한 줄에 필요한 상세 데이터(옵션 · SKU 까지) */
 export type LookProduct = Pick<
   ProductDetail,
-  'productId' | 'name' | 'thumbnail' | 'salePrice' | 'saleStatus' | 'optionGroups' | 'skus'
+  | 'productId'
+  | 'name'
+  | 'thumbnail'
+  | 'salePrice'
+  | 'listPrice'
+  | 'discountRate'
+  | 'saleStatus'
+  | 'optionGroups'
+  | 'skus'
 > & {
   /** 맞춤 제작 상품은 치수를 받아야 해서 함께 담기에서 빼고 상세로 보낸다 */
   customOrder: boolean;

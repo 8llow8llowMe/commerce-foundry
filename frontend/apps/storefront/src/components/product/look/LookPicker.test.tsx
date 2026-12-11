@@ -14,6 +14,8 @@ const product = (productId: string, overrides: Partial<LookProduct> = {}): LookP
   name: `구성품 ${productId}`,
   thumbnail: null,
   salePrice: krw(89000),
+  listPrice: null,
+  discountRate: null,
   saleStatus: status('ON_SALE', '판매중'),
   optionGroups: [
     {

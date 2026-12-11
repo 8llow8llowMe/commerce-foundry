@@ -438,6 +438,171 @@ async function assertRangePrice(page, scope, sale, range, label) {
   assert.equal(await row.getByText('~', { exact: true }).count(), range ? 1 : 0);
 }
 
+async function assertOptionPrice(page, scope, expected, locale, range = false) {
+  const label = locale === 'ko' ? '부터' : 'from';
+  const sale = range ? expected.sale + '~ ' + label : expected.sale;
+  const amount = scope.getByText(sale, { exact: true }).and(page.locator(':visible'));
+  await amount.waitFor();
+  const row = amount.locator('..');
+  assert.equal(await row.getByText('~', { exact: true }).count(), range ? 1 : 0);
+  if (range)
+    assert.equal(await row.getByText('~', { exact: true }).getAttribute('aria-hidden'), 'true');
+
+  if (expected.regular) {
+    const regular = row.locator('del');
+    await regular.waitFor();
+    assert.equal(
+      (await regular.innerText()).replace(/\s+/g, ' ').trim(),
+      LOCALES[locale].regular + ' ' + expected.regular,
+    );
+    await row
+      .getByText(LOCALES[locale].discount + ' ' + expected.discount, { exact: true })
+      .waitFor();
+  } else {
+    assert.equal(await row.locator('del').count(), 0);
+    assert.doesNotMatch(await row.innerText(), /%/);
+  }
+}
+
+async function chooseFinish(scope, locale, premium) {
+  const [groupName, standard, oat] =
+    locale === 'ko'
+      ? ['마감', '기본 마감', '오트 마감']
+      : ['Finish', 'Standard finish', 'Oat finish'];
+  const group = scope.getByRole('group', { name: groupName, exact: true });
+  const option = group.getByRole('radio', { name: premium ? oat : standard, exact: true });
+  assert.equal(await option.getAttribute('value'), premium ? '31202' : '31201');
+  await option.press('Space');
+  assert.ok(await option.isChecked());
+}
+
+test(
+  'purchase surfaces recover option prices and discounts in the product currency',
+  { timeout: 240_000 },
+  async (t) => {
+    const scratch = await mkdtemp(join(tmpdir(), 'cf-catalog-option-prices-'));
+    t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    const gateway = await startCatalogCurrencyGateway({ optionPricing: true, lookPricing: true });
+    t.after(() => gateway.close());
+    const storefront = await buildApp(installWorkspace(scratch), gateway.origin, 'storefront');
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+      proxy: { server: gateway.origin, bypass: '<-loopback>' },
+      timeout: 25_000,
+    });
+    t.after(() => browser.close());
+    const premiumPrices = {
+      krwDiscount: { ko: '141,345원', en: '₩141,345' },
+      usdDiscount: { ko: '$92.07', en: '$92.07' },
+    };
+
+    await withApp(t, storefront, async (origin) => {
+      for (const locale of Object.keys(LOCALES)) {
+        const ko = locale === 'ko';
+        for (const [key, localizedPremium] of Object.entries(premiumPrices)) {
+          const product = PRODUCTS[key];
+          const base = EXPECTED_PRICES[key][locale];
+          const premium = { sale: localizedPremium[locale] };
+          const detail = origin + productPath(locale, product.productId);
+          const label = locale + ' ' + product.salePrice.currency;
+          await t.test(label + ' look → detail', () =>
+            withCatalogPage(browser, gateway, origin, async (page) => {
+              await page.setViewportSize({ width: 375, height: 620 });
+              const anchor = PRODUCTS.usdWithoutDiscount.productId;
+              assert.equal((await page.goto(origin + productPath(locale, anchor))).status(), 200);
+              const look = page.getByRole('region', { name: 'Shop the Look' });
+              const item = look
+                .getByRole('checkbox', { name: product.name[locale], exact: true })
+                .locator('..');
+              await assertOptionPrice(page, item, base, locale, true);
+              const name = item.locator('label').filter({ hasText: product.name[locale] });
+              assert.ok(
+                (await name.boundingBox()).width > 0,
+                'The narrow look keeps its product name',
+              );
+              await chooseFinish(item, locale, true);
+              await assertOptionPrice(page, item, premium, locale);
+              assert.equal(await item.getByText(base.sale, { exact: true }).count(), 0);
+              await chooseFinish(item, locale, false);
+              await assertOptionPrice(page, item, base, locale);
+
+              const link = item.getByRole('link', {
+                name: ko ? '상품 보기' : 'View product',
+                exact: true,
+              });
+              await followLink(page, link, detail);
+              await page.setViewportSize({ width: 1280, height: 900 });
+              const main = page.getByRole('main');
+              await assertOptionPrice(page, main, base, locale, true);
+              await chooseFinish(main, locale, true);
+              await assertOptionPrice(page, main, premium, locale);
+              await chooseFinish(main, locale, false);
+              await assertOptionPrice(page, main, base, locale);
+              assert.ok(
+                gateway.reads.some(
+                  (read) =>
+                    read.pathname === '/api/v1/products/' + anchor + '/looks' &&
+                    read.locale === locale &&
+                    read.anonymous,
+                ),
+              );
+            }),
+          );
+
+          await t.test(label + ' mobile bar → sheet → panel', () =>
+            withCatalogPage(browser, gateway, origin, async (page) => {
+              await page.setViewportSize({ width: 375, height: 620 });
+              assert.equal((await page.goto(detail)).status(), 200);
+              const main = page.getByRole('main');
+              const buy = main.getByRole('button', {
+                name: ko ? '구매하기' : 'Buy now',
+                exact: true,
+              });
+              const bar = buy.locator('..');
+              await buy.waitFor();
+              const barBox = await bar.boundingBox();
+              assert.ok(barBox.y >= 0 && barBox.y + barBox.height <= 620);
+              await assertOptionPrice(page, bar, base, locale, true);
+              await buy.click();
+              const sheet = main.getByRole('dialog', { name: product.name[locale], exact: true });
+              await sheet.waitFor();
+              await assertOptionPrice(page, sheet, base, locale, true);
+              await chooseFinish(sheet, locale, true);
+              await assertOptionPrice(page, sheet, premium, locale);
+              await page.keyboard.press('Escape');
+              await sheet.waitFor({ state: 'hidden' });
+              await assertOptionPrice(page, bar, premium, locale);
+
+              await buy.click();
+              await sheet.waitFor();
+              await chooseFinish(sheet, locale, false);
+              await assertOptionPrice(page, sheet, base, locale);
+
+              await page.keyboard.press('Escape');
+              await sheet.waitFor({ state: 'hidden' });
+              await assertOptionPrice(page, bar, base, locale);
+
+              const group = main.getByRole('group', { name: ko ? '마감' : 'Finish', exact: true });
+              const panel = group.locator('..').locator(':scope > div').first();
+              await assertOptionPrice(page, panel, base, locale);
+              assert.ok(
+                await group
+                  .getByRole('radio', { name: ko ? '기본 마감' : 'Standard finish', exact: true })
+                  .isChecked(),
+              );
+              assert.equal(
+                await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+                true,
+              );
+            }),
+          );
+        }
+      }
+    });
+    assert.deepEqual(gateway.writes, []);
+  },
+);
+
 test(
   'catalog list and product detail preserve the same currency price and purchase availability',
   { timeout: 240_000 },
