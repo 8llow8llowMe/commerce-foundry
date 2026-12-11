@@ -11,6 +11,9 @@ import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
@@ -24,22 +27,31 @@ import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentGateway;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
+import com.commercefoundry.domainlayer.settlement.adapter.in.admin.dto.item.SettlementDayAdminItem;
+import com.commercefoundry.domainlayer.settlement.adapter.in.admin.presenter.SettlementAdminPresenter;
 import com.commercefoundry.domainlayer.settlement.adapter.in.internal.dto.response.SettlementPaymentFeeInternalResponse;
 import com.commercefoundry.domainlayer.settlement.adapter.in.internal.presenter.SettlementPaymentFeeInternalPresenter;
 import com.commercefoundry.domainlayer.settlement.adapter.in.internal.presenter.SettlementReconcileInternalPresenter;
 import com.commercefoundry.domainlayer.settlement.adapter.out.client.pg.toss.TossSettlementGatewayAdapter;
 import com.commercefoundry.domainlayer.settlement.adapter.out.client.pg.toss.TossSettlementsClient;
+import com.commercefoundry.domainlayer.settlement.adapter.out.persistence.repository.custom.SettlementMismatchCustomRepositoryImpl;
+import com.commercefoundry.domainlayer.settlement.application.command.SettlementDaySearchCommand;
 import com.commercefoundry.domainlayer.settlement.application.command.SettlementReconcileCommand;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementErrorCode;
 import com.commercefoundry.domainlayer.settlement.application.exception.SettlementException;
+import com.commercefoundry.domainlayer.settlement.application.port.in.SettlementDayAdminUseCase;
 import com.commercefoundry.domainlayer.settlement.application.port.in.SettlementPaymentFeeInternalUseCase;
 import com.commercefoundry.domainlayer.settlement.application.port.in.SettlementReconcileInternalUseCase;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementDayRepositoryPort;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementItemRepositoryPort;
 import com.commercefoundry.domainlayer.settlement.application.port.out.SettlementMismatchRepositoryPort;
+import com.commercefoundry.domainlayer.settlement.application.service.SettlementAdminFacade;
 import com.commercefoundry.domainlayer.settlement.application.service.SettlementPaymentFeeInternalFacade;
 import com.commercefoundry.domainlayer.settlement.application.service.SettlementReconcileInternalFacade;
+import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementAdminAuditProcessor;
+import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementAdminQueryProcessor;
 import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementCollectProcessor;
+import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementMismatchResolveProcessor;
 import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementPaymentFeeProcessor;
 import com.commercefoundry.domainlayer.settlement.application.service.processor.SettlementReconcileProcessor;
 import com.commercefoundry.domainlayer.settlement.domain.model.PgSettlementItem;
@@ -53,11 +65,16 @@ import com.commercefoundry.domainlayer.settlement.domain.model.SettlementMismatc
 import com.commercefoundry.global.config.PaymentServiceFeaturesConfig;
 import com.commercefoundry.global.properties.PaymentSettlementProperties;
 import com.commercefoundry.global.properties.TossPaymentsProperties;
+import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import feign.FeignException;
+import feign.Request;
+import feign.Response;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -101,7 +118,10 @@ import tools.jackson.databind.node.ObjectNode;
     SettlementItemRepositoryAdapter.class, SettlementDayRepositoryAdapter.class, SettlementMismatchRepositoryAdapter.class,
     SettlementCollectProcessor.class, SettlementReconcileProcessor.class, SettlementReconcileInternalPresenter.class, SettlementReconcileInternalFacade.class,
     SettlementPaymentFeeProcessor.class, SettlementPaymentFeeInternalPresenter.class, SettlementPaymentFeeInternalFacade.class,
-    TossSettlementGatewayAdapter.class, SettlementPersistenceContract.Ids.class, UsdCancelObservationPostgresTest.SourceConfig.class})
+    TossSettlementGatewayAdapter.class, SettlementPersistenceContract.Ids.class, UsdCancelObservationPostgresTest.SourceConfig.class,
+    QuerydslConfigurer.class, SettlementMismatchCustomRepositoryImpl.class, SettlementAdminQueryAdapter.class, SettlementAdminQueryProcessor.class,
+    SettlementAdminFacade.class, SettlementAdminPresenter.class, SettlementAdminAuditProcessor.class, SettlementMismatchResolveProcessor.class,
+    SettlementMismatchResolutionRepositoryAdapter.class})
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -128,6 +148,8 @@ class UsdCancelObservationPostgresTest {
     @Autowired PaymentMapper paymentMapper;
     @Autowired PaymentLedgerProcessor ledgerReader;
     @Autowired SettlementReconcileInternalUseCase reconciliation;
+    @Autowired SettlementCollectProcessor collector;
+    @Autowired SettlementDayAdminUseCase dayReader;
     @Autowired SettlementPaymentFeeInternalUseCase feeReader;
     @Autowired SettlementItemRepositoryPort items;
     @Autowired SettlementDayRepositoryPort days;
@@ -452,6 +474,90 @@ class UsdCancelObservationPostgresTest {
             .extracting(SettlementDay::id, SettlementDay::status, SettlementDay::itemCount, SettlementDay::mismatchCount)
             .containsExactly(previous.id(), SettlementDayStatus.RECONCILED, 1, 0);
         assertThat(ledgerReader.findByPaymentIds(List.of(KRW_PAYMENT, USD_PAYMENT))).containsExactlyInAnyOrderElementsOf(initialLedger);
+    }
+
+    @Test
+    void periodReadDistinguishesFreshCollectionFromPriorReconciliationAndSourceFailure() {
+        LocalDate usdOnlyDay = SOLD_DATE.plusDays(1);
+        LocalDate untouchedDay = usdOnlyDay.plusDays(1);
+        LocalDate earlierPayout = SOLD_DATE.plusDays(5);
+        LocalDate observedPayout = earlierPayout.plusDays(1);
+        Instant reconciledAt = NOW.minusSeconds(60);
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            savePayment(KRW_PAYMENT, KRW_KEY, Money.of(12_300, KRW), PaymentStatus.DONE);
+            savePayment(USD_PAYMENT, USD_KEY, Money.of(10_000, USD), PaymentStatus.DONE);
+        });
+
+        var krwApproval = row("read-krw-approval", KRW_KEY, KRW, "12300", "200", false).put("paidOutDate", earlierPayout.toString());
+        var usdApproval = row("read-usd-approval", USD_KEY, USD, "100.00", "0.50", false).put("paidOutDate", earlierPayout.plusDays(2).toString());
+        var refreshedKrw = krwApproval.deepCopy().put("paidOutDate", observedPayout.toString());
+        var usdOnly = row("read-usd-only", "fixture-usd-only-date", USD, "20.00", "0.12", false).put("soldDate", usdOnlyDay.toString());
+        var request = Request.create(Request.HttpMethod.GET, "http://127.0.0.1:9/v1/settlements", Map.of(), null, StandardCharsets.UTF_8, null);
+        var sourceFailure = FeignException.errorStatus("fixture", Response.builder().status(503).reason("Synthetic source unavailable").request(request).build());
+        when(source.getSettlements(anyString(), eq(SOLD_DATE), eq(SOLD_DATE), eq("soldDate"), eq(1), anyInt()))
+            .thenReturn(payload(krwApproval, usdApproval), payload(refreshedKrw, usdApproval)).thenThrow(sourceFailure);
+        when(source.getSettlements(anyString(), eq(usdOnlyDay), eq(usdOnlyDay), eq("soldDate"), eq(1), anyInt())).thenReturn(payload(usdOnly));
+
+        var historicPeriod = new SettlementDaySearchCommand(SOLD_DATE, SOLD_DATE);
+        var requestPeriod = new SettlementDaySearchCommand(SOLD_DATE, untouchedDay);
+        var command = new SettlementReconcileCommand(SOLD_DATE);
+        when(clock.instant()).thenReturn(reconciledAt);
+        assertThat(reconciliation.reconcile(command).status().code()).isEqualTo("RECONCILED");
+        assertThat(dayReader.search(historicPeriod)).singleElement().satisfies(day -> {
+            assertThat(day.status().code()).isEqualTo("RECONCILED");
+            assertThat(day.collectedAt()).isEqualTo(reconciledAt);
+            assertThat(day.reconciledAt()).isEqualTo(reconciledAt);
+            assertThat(day.payoutSchedule().dates()).containsExactly(earlierPayout);
+        });
+        assertThat(dayReader.search(new SettlementDaySearchCommand(usdOnlyDay, untouchedDay))).isEmpty();
+        assertPeriodFeeStatuses("CONFIRMED");
+
+        when(clock.instant()).thenReturn(NOW);
+        // 운영 파이프라인의 수집 커밋과 대사 커밋 사이를 읽는다.
+        collectForRead(SOLD_DATE);
+        collectForRead(usdOnlyDay);
+        var summaries = dayReader.search(requestPeriod);
+        assertThat(summaries).extracting(SettlementDayAdminItem::soldDate).containsExactly(usdOnlyDay, SOLD_DATE);
+        var emptyKrw = summaries.getFirst();
+        assertThat(emptyKrw.status().code()).isEqualTo("COLLECTED");
+        assertThat(emptyKrw.itemCount()).isZero();
+        assertThat(emptyKrw.collectedAt()).isEqualTo(NOW);
+        assertThat(emptyKrw.reconciledAt()).isNull();
+        assertThat(emptyKrw.payoutSchedule()).isEqualTo(new SettlementDayAdminItem.PayoutSchedule(List.of(), 0, "TOSS_SETTLEMENT", NOW));
+        assertThat(items.findByPaymentKeys(List.of(usdOnly.get("paymentKey").stringValue()))).singleElement()
+            .extracting(PgSettlementItem::currency).isEqualTo(USD);
+        var collected = summaries.getLast();
+        assertThat(collected.status().code()).isEqualTo("COLLECTED");
+        assertThat(collected.collectedAt()).isEqualTo(NOW);
+        assertThat(collected.reconciledAt()).isEqualTo(reconciledAt);
+        assertThat(collected.payoutSchedule()).isEqualTo(new SettlementDayAdminItem.PayoutSchedule(List.of(observedPayout), 0, "TOSS_SETTLEMENT", NOW));
+        assertPeriodFeeStatuses("PROVISIONAL");
+
+        when(clock.instant()).thenReturn(NOW.plusSeconds(60));
+        assertThatThrownBy(() -> reconciliation.reconcile(command)).isInstanceOfSatisfying(SettlementException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(SettlementErrorCode.PG_COLLECTION_FAILED));
+        var afterFailure = dayReader.search(requestPeriod);
+        assertThat(afterFailure).hasSize(2);
+        assertThat(afterFailure.getFirst()).isEqualTo(emptyKrw);
+        var failed = afterFailure.getLast();
+        assertThat(failed.status().code()).isEqualTo("FAILED");
+        assertThat(failed).usingRecursiveComparison().ignoringFields("status").isEqualTo(collected);
+        assertThat(dayReader.search(new SettlementDaySearchCommand(untouchedDay, untouchedDay))).isEmpty();
+        assertPeriodFeeStatuses("PROVISIONAL");
+        verify(source, times(3)).getSettlements(anyString(), eq(SOLD_DATE), eq(SOLD_DATE), eq("soldDate"), eq(1), anyInt());
+        verify(source).getSettlements(anyString(), eq(usdOnlyDay), eq(usdOnlyDay), eq("soldDate"), eq(1), anyInt());
+        verifyNoMoreInteractions(source);
+    }
+
+    private void collectForRead(LocalDate soldDate) {
+        long runId = collector.claim(soldDate, NOW).runId();
+        collector.recordCollection(soldDate, runId, collector.fetch(soldDate), NOW);
+    }
+
+    private void assertPeriodFeeStatuses(String krwStatus) {
+        var fees = feeReader.getPaymentFees(List.of(KRW_PAYMENT, USD_PAYMENT));
+        assertThat(fees.items()).extracting(SettlementPaymentFeeInternalResponse.Item::paymentId, item -> item.feeStatus().code())
+            .containsExactly(tuple(Long.toString(KRW_PAYMENT), krwStatus), tuple(Long.toString(USD_PAYMENT), "PROVISIONAL"));
     }
 
     private void assertKrwSummary(int itemCount, long pgAmount, long fee, long payOut, int mismatches) {
