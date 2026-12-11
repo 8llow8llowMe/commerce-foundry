@@ -250,6 +250,192 @@ test(
     );
 
     await t.test(
+      '발급 ID 제출과 조회 실패 후 재시도에서 초점·라이브 상태·중복 조회를 확인한다',
+      async () => {
+        const started = requests.length;
+        nextStatus = 200;
+        nextResult = { ...result, status: meta('QUEUED'), source: null };
+
+        await withPage('MANAGER', async (page) => {
+          const navigationStarted = Promise.withResolvers();
+          const openResult = Promise.withResolvers();
+          const initialRead = Promise.withResolvers();
+          const retryRead = Promise.withResolvers();
+          let navigations = 0;
+          const browserMethods = [];
+          await page.route(
+            (url) => url.pathname === PAGE && url.searchParams.has('_rsc'),
+            async (route) => {
+              navigations++;
+              navigationStarted.resolve();
+              await openResult.promise;
+              await route.continue();
+            },
+          );
+          page.on('request', (request) => {
+            if (new URL(request.url()).pathname.startsWith('/api/v1/admin/assistant')) {
+              browserMethods.push(request.method());
+            }
+          });
+
+          try {
+            await page.goto(origin);
+            const form = page.getByRole('form', { name: '기존 질문 결과 조회' });
+            const input = form.getByRole('textbox', { name: '발급된 질문 ID' });
+            const submit = form.getByRole('button', { name: '기존 질문 결과 조회' });
+            const lookupStatus = form.getByRole('status');
+            await input.fill('0' + ID);
+            await page.keyboard.press('Tab');
+            assert.equal(
+              await submit.evaluate((button) => button === document.activeElement),
+              true,
+            );
+            await input.evaluate((field) => {
+              field.addEventListener(
+                'focus',
+                () => {
+                  const id = field.getAttribute('aria-describedby');
+                  field.dataset.errorAtFocus = id ? document.getElementById(id)?.textContent : '';
+                },
+                { once: true },
+              );
+            });
+            await page.keyboard.press('Enter');
+            const validation = form.getByRole('alert');
+            await validation.getByText('발급된 숫자 형식의 질문 ID를 입력해 주세요.').waitFor();
+            assert.equal(await input.evaluate((field) => field === document.activeElement), true);
+            assert.equal(await input.getAttribute('aria-invalid'), 'true');
+            assert.equal(
+              await input.getAttribute('data-error-at-focus'),
+              await validation.textContent(),
+            );
+            assert.equal(
+              await input.getAttribute('aria-describedby'),
+              await validation.getAttribute('id'),
+            );
+            assert.deepEqual(browserMethods, []);
+
+            await input.fill(ID);
+            assert.equal(await input.getAttribute('aria-invalid'), null);
+            await page.keyboard.press('Tab');
+            const lookupNode = await lookupStatus.elementHandle();
+            replyGate = initialRead.promise;
+            await page.keyboard.press('Enter');
+            await Promise.race([
+              navigationStarted.promise,
+              delay(20_000, null, { ref: false }).then(() =>
+                assert.fail('질문 결과 이동 요청이 없습니다.'),
+              ),
+            ]);
+            await lookupStatus
+              .getByText('질문 결과 화면을 여는 중입니다.', { exact: true })
+              .waitFor();
+            assert.equal(
+              await lookupStatus.evaluate((node, original) => node === original, lookupNode),
+              true,
+            );
+            assert.equal(await submit.getAttribute('aria-disabled'), 'true');
+            assert.equal(
+              await submit.evaluate((button) => button === document.activeElement),
+              true,
+            );
+            await page.keyboard.press('Enter');
+            await page.keyboard.press('Space');
+            assert.equal(navigations, 1);
+            assert.deepEqual(browserMethods, []);
+
+            openResult.resolve();
+            await page.waitForURL(origin + PAGE);
+            const main = page.getByRole('main');
+            const reload = main.getByRole('button', { name: '다시 조회', exact: true });
+            const status = main.locator('[role="status"][id]');
+            const alert = main.getByRole('alert');
+            await status.getByText('질문 결과를 불러오는 중…', { exact: true }).waitFor();
+            const statusNode = await status.elementHandle();
+            const alertNode = await alert.elementHandle();
+            assert.equal(await status.getAttribute('aria-atomic'), 'true');
+            assert.equal(
+              await reload.getAttribute('aria-describedby'),
+              await status.getAttribute('id'),
+            );
+            const initialResponse = page.waitForResponse(
+              (response) => response.url() === origin + API,
+            );
+            initialRead.resolve();
+            assert.equal((await initialResponse).status(), 200);
+            await status.getByText('질문 상태 대기.', { exact: true }).waitFor();
+            assert.equal(
+              await status.evaluate((node, original) => node === original, statusNode),
+              true,
+            );
+            const requestsAfterInitialRead = browserMethods.length;
+
+            nextStatus = 503;
+            replyGate = retryRead.promise;
+            await reload.focus();
+            await page.keyboard.press('Enter');
+            await status.getByText('질문 결과를 다시 불러오는 중…', { exact: true }).waitFor();
+            assert.equal(await reload.getAttribute('aria-disabled'), 'true');
+            await page.keyboard.press('Enter');
+            await page.keyboard.press('Space');
+            assert.equal(
+              await reload.evaluate((button) => button === document.activeElement),
+              true,
+            );
+            const failedResponse = page.waitForResponse(
+              (response) => response.url() === origin + API,
+            );
+            retryRead.resolve();
+            assert.equal((await failedResponse).status(), 503);
+            await alert.getByText(unavailable, { exact: true }).waitFor();
+            assert.equal(
+              await alert.evaluate((node, original) => node === original, alertNode),
+              true,
+            );
+            assert.equal(
+              await reload.getAttribute('aria-describedby'),
+              await alert.getAttribute('id'),
+            );
+            assert.equal(
+              await reload.evaluate((button) => button === document.activeElement),
+              true,
+            );
+            assert.equal(await reload.getAttribute('aria-disabled'), 'false');
+            assert.deepEqual(browserMethods.slice(requestsAfterInitialRead), ['GET']);
+
+            nextStatus = 200;
+            nextResult = result;
+            replyGate = undefined;
+            await page.keyboard.press('Enter');
+            await main.getByRole('table', { name: '확인된 일별 순매출' }).waitFor();
+            assert.match(await status.textContent(), /질문 상태 완료.*원천 상태 완료/);
+            assert.equal(
+              await status.evaluate((node, original) => node === original, statusNode),
+              true,
+            );
+            assert.equal(await alert.textContent(), '');
+            assert.equal(
+              await reload.evaluate((button) => button === document.activeElement),
+              true,
+            );
+            assert.deepEqual(browserMethods.slice(requestsAfterInitialRead), ['GET', 'GET']);
+            assert.ok(browserMethods.every((method) => method === 'GET'));
+            assert.equal(navigations, 1);
+          } finally {
+            replyGate = undefined;
+            openResult.resolve();
+            initialRead.resolve();
+            retryRead.resolve();
+          }
+        });
+        assert.deepEqual(
+          requests.slice(started),
+          Array.from({ length: 3 }, () => ({ path: API, method: 'GET', operator: '501' })),
+        );
+      },
+    );
+
+    await t.test(
       '홈의 발급 ID 결과가 완료된 뒤 현재 조회가 허용될 때만 링크를 복사한다',
       async () => {
         const started = requests.length;
@@ -289,7 +475,7 @@ test(
           replyGate = release.promise;
           try {
             await reload.click();
-            await main.getByText('질문 결과를 불러오는 중…', { exact: true }).waitFor();
+            await main.getByText('질문 결과를 다시 불러오는 중…', { exact: true }).waitFor();
             assert.equal(await copy.count(), 0);
             assert.equal(await copied.count(), 0);
           } finally {

@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@cf/ui';
-import { useState, useSyncExternalStore } from 'react';
+import { useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { formatAdminMoney } from '@/lib/admin-money';
 import {
@@ -32,32 +32,50 @@ function isTabVisible() {
 
 function VisibleQuestionResult({ questionId }: { questionId: string }) {
   const { state, reload } = useReportRead(questionResultApiPath(questionId));
+  const [hasRetried, setHasRetried] = useState(false);
+  const lastRetriedState = useRef<typeof state>(null);
+  const statusId = useId();
+  const errorId = `${statusId}-error`;
   const result = state?.kind === 'ready' ? readQuestionResult(state.data, questionId) : null;
   const source = result?.source;
   const evidence = source?.evidence;
+  const failed = state?.kind === 'failed' || (state?.kind === 'ready' && !result);
+
+  function retry() {
+    if (!state || lastRetriedState.current === state) return;
+    lastRetriedState.current = state;
+    setHasRetried(true);
+    reload();
+  }
 
   return (
     <>
       <div>
-        <Button variant="secondary" onClick={state ? reload : undefined} aria-disabled={!state}>
+        <Button
+          variant="secondary"
+          onClick={retry}
+          aria-disabled={!state}
+          aria-describedby={!state ? statusId : failed ? errorId : undefined}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        >
           다시 조회
         </Button>
       </div>
       <p
+        id={statusId}
         role="status"
+        aria-atomic="true"
         className={!state || state.kind === 'notFound' ? 'text-sm text-muted-fg' : 'sr-only'}
       >
-        {!state && '질문 결과를 불러오는 중…'}
+        {!state && (hasRetried ? '질문 결과를 다시 불러오는 중…' : '질문 결과를 불러오는 중…')}
         {state?.kind === 'notFound' && '질문 결과를 찾을 수 없습니다.'}
         {result && `질문 상태 ${JOB_STATUS_LABELS[result.status.code]}.`}
         {source && ` 원천 상태 ${JOB_STATUS_LABELS[source.status.code]}.`}
       </p>
       {state?.kind === 'denied' && <AccessNotice denied={state.denied} />}
-      {(state?.kind === 'failed' || (state?.kind === 'ready' && !result)) && (
-        <p role="alert" className="text-sm text-danger">
-          질문 결과를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.
-        </p>
-      )}
+      <p id={errorId} role="alert" aria-atomic="true" className="text-sm text-danger empty:sr-only">
+        {failed ? '질문 결과를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.' : ''}
+      </p>
       {result && (
         <div className="space-y-4">
           {result.status.code === 'SUCCEEDED' && <CopyQuestionResultLink questionId={questionId} />}
