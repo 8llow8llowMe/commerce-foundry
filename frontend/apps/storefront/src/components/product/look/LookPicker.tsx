@@ -4,6 +4,7 @@ import { Button, cx } from '@cf/ui';
 import { Link } from '@/components/i18n/Link';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useDictionary, useFormatMoney } from '@/components/i18n/LocaleProvider';
+import { ProductPrice } from '@/components/product/ProductPrice';
 import { OptionGroupsField } from '@/components/product/detail/OptionGroupsField';
 import {
   lookCartLines,
@@ -11,7 +12,7 @@ import {
   type LookPick,
   type LookProduct,
 } from '@/lib/catalog/look-cart';
-import { selectOption } from '@/lib/catalog/option-selection';
+import { displayPrice, resolveSku, selectOption } from '@/lib/catalog/option-selection';
 import { CartActionNotice } from '@/components/cart/CartActionNotice';
 import { useCartAction } from '@/lib/cart/use-cart-action';
 import { fill } from '@/lib/i18n/format';
@@ -82,6 +83,9 @@ export function LookPicker({
       <ul className="flex flex-col gap-6">
         {picks.map(({ product, included, selection }, index) => {
           const pickable = lookPickable(product);
+          const sku =
+            pickable && included ? resolveSku(product.optionGroups, product.skus, selection) : null;
+          const price = pickable ? displayPrice(product, sku) : null;
           const checkboxId = `${baseId}-${index}`;
           const current = product.productId === currentProductId;
           return (
@@ -112,18 +116,36 @@ export function LookPicker({
                 )}
               </div>
               <div className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
-                {/* 이름(굵게)과 가격을 한 줄에 — 가격은 오른쪽 정렬(#59 04) */}
-                <div className="flex items-baseline justify-between gap-4">
-                  <label htmlFor={checkboxId} className="min-w-0 truncate text-base font-medium">
+                {/* 칸이 좁으면 가격을 다음 줄로 내려 상품 이름이 가려지지 않게 한다. */}
+                <div
+                  className={cx(
+                    'flex items-baseline justify-between gap-x-4',
+                    price !== null && 'flex-wrap gap-y-1',
+                  )}
+                >
+                  <label
+                    htmlFor={checkboxId}
+                    className={cx(
+                      'min-w-0 truncate text-base font-medium',
+                      price !== null && 'flex-1 basis-24',
+                    )}
+                  >
                     {product.name}
                     {current && (
                       <span className="text-xs font-normal text-muted-fg"> · {t.current}</span>
                     )}
                   </label>
-                  <span className="shrink-0 text-muted-fg">
-                    {formatMoney(product.salePrice)}
-                    {product.saleStatus.code !== 'ON_SALE' && ` · ${product.saleStatus.name}`}
-                  </span>
+                  {price ? (
+                    <ProductPrice
+                      price={price}
+                      className="ml-auto max-w-full shrink-0 justify-end gap-x-2 text-muted-fg"
+                    />
+                  ) : (
+                    <span className="shrink-0 text-muted-fg">
+                      {formatMoney(product.salePrice)}
+                      {product.saleStatus.code !== 'ON_SALE' && ` · ${product.saleStatus.name}`}
+                    </span>
+                  )}
                 </div>
 
                 {product.customOrder && product.saleStatus.code === 'ON_SALE' ? (

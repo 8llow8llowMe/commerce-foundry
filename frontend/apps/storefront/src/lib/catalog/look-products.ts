@@ -13,6 +13,8 @@ export function toLookProduct(detail: ProductDetail): LookProduct {
     name: detail.name,
     thumbnail: detail.thumbnail,
     salePrice: detail.salePrice,
+    listPrice: detail.listPrice,
+    discountRate: detail.discountRate,
     saleStatus: detail.saleStatus,
     optionGroups: detail.optionGroups,
     skus: detail.skus,

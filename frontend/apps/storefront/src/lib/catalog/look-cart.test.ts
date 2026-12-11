@@ -17,6 +17,8 @@ const sized = (productId: string, overrides: Partial<LookProduct> = {}): LookPro
   name: `상품 ${productId}`,
   thumbnail: null,
   salePrice: krw(89000),
+  listPrice: null,
+  discountRate: null,
   saleStatus: status('ON_SALE'),
   optionGroups: [
     {

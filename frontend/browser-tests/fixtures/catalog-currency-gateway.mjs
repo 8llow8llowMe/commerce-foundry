@@ -177,6 +177,7 @@ export async function startCatalogCurrencyGateway({
   adminPricing = false,
   optionPricing = false,
   availabilityPricing = false,
+  lookPricing = false,
 } = {}) {
   const reads = [];
   const adminReads = [];
@@ -284,7 +285,15 @@ export async function startCatalogCurrencyGateway({
     if (pathname === '/api/v1/categories/availability' && searchParams.get('market') === 'KR') {
       return send(res, 200, [{ categoryId: CATEGORY.categoryId, hasSellableProducts: true }]);
     }
-    if (pathname !== '/api/v1/categories' && pathname !== '/api/v1/products' && !detailId) {
+    const isFixtureLook =
+      lookPricing &&
+      pathname === '/api/v1/products/' + PRODUCTS.usdWithoutDiscount.productId + '/looks';
+    if (
+      pathname !== '/api/v1/categories' &&
+      pathname !== '/api/v1/products' &&
+      !detailId &&
+      !isFixtureLook
+    ) {
       return send(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     }
     const anonymous = req.headers.authorization === undefined && req.headers.cookie === undefined;
@@ -301,6 +310,24 @@ export async function startCatalogCurrencyGateway({
       return send(res, 200, {
         contents: products.map((product) => productCardFor(product, locale)),
         hasNext: false,
+      });
+    }
+    if (isFixtureLook) {
+      return send(res, 200, {
+        looks: [
+          {
+            lookId: '31300',
+            title: locale === 'ko' ? '합성 가격 비교 룩' : 'Fixture price comparison look',
+            image: null,
+            products: products.map((product) => productCardFor(product, locale)),
+          },
+          {
+            lookId: '31301',
+            title: locale === 'ko' ? '합성 기본 상품 룩' : 'Fixture swatch look',
+            image: null,
+            products: [productCardFor(PRODUCTS.usdWithoutDiscount, locale)],
+          },
+        ],
       });
     }
     const product = products.find(({ productId }) => productId === detailId);

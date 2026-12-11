@@ -3,6 +3,7 @@
 import { Button, cx } from '@cf/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { CloseIcon } from '@/components/header/HeaderIcons';
+import { ProductPrice } from '@/components/product/ProductPrice';
 import {
   displayPrice,
   optionSummary,
@@ -164,17 +165,6 @@ export function PurchasePanel({
     ]);
   };
 
-  const priceText = (
-    <>
-      {formatMoney(price.salePrice)}
-      {price.from && (
-        <>
-          <span aria-hidden>~</span>
-          <span className="sr-only"> {dict.price.from}</span>
-        </>
-      )}
-    </>
-  );
   const quantityField = (labelId: string) => (
     <>
       <div className="flex items-center justify-between">
@@ -230,21 +220,7 @@ export function PurchasePanel({
   return (
     <div ref={panelRef} className="flex scroll-mt-32 flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <p className="flex flex-wrap items-baseline gap-x-3 text-lg">
-          {price.discountRate !== null && (
-            <span className="font-medium">
-              <span className="sr-only">{dict.price.discountRate} </span>
-              {price.discountRate}%
-            </span>
-          )}
-          <span>{priceText}</span>
-          {price.listPrice && (
-            <del className="text-sm text-muted-fg">
-              <span className="sr-only">{dict.price.listPrice} </span>
-              {formatMoney(price.listPrice)}
-            </del>
-          )}
-        </p>
+        <ProductPrice price={price} className="gap-x-3 text-lg" />
         {delivery?.preorder && (
           // 일반 배송 안내와 배경 톤 한 단계로 구분한다(#60 — 테두리 · 뱃지 금지)
           <p className="mt-1 bg-accent px-4 py-3 text-sm text-accent-fg">{delivery.preorder}</p>
@@ -298,7 +274,7 @@ export function PurchasePanel({
         )}
       >
         <div className="min-w-0 flex-1 text-sm">
-          <span className="block">{priceText}</span>
+          <ProductPrice price={price} className="gap-x-2" />
           {/* 사이즈 등 옵션도 첫 화면에서 보이게 한 줄로 요약한다 — 누르면 구매하기와 같은 곳을 연다(#60, 375px) */}
           {options.length > 0 && (
             <button
@@ -349,10 +325,12 @@ export function PurchasePanel({
       >
         <div className="px-4 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
           <div className="flex items-start justify-between gap-4">
-            <p id={sheetTitleId} className="min-w-0 text-sm">
-              <span className="block truncate">{product.name}</span>
-              <span className="block">{priceText}</span>
-            </p>
+            <div className="min-w-0 text-sm">
+              <p className="truncate" id={sheetTitleId}>
+                {product.name}
+              </p>
+              <ProductPrice price={price} className="gap-x-2" />
+            </div>
             <button
               type="button"
               aria-label={t.closeSheet}
