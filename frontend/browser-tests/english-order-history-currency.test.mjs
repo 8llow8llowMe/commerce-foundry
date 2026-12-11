@@ -731,6 +731,256 @@ test(
   },
 );
 
+const recoveryCopy = {
+  ko: {
+    error: '주문 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
+    loading: '주문 내역을 불러오는 중입니다.',
+    reload: '다시 불러오기',
+    shop: '쇼핑하러 가기',
+    shopPath: '/shop',
+  },
+  en: {
+    error: 'We couldn’t load your orders. Please try again in a moment.',
+    loading: 'Loading your orders.',
+    reload: 'Reload',
+    shop: 'Start shopping',
+    shopPath: '/en/shop',
+  },
+};
+
+function planOrderListReads(entries) {
+  const paths = [];
+  return {
+    paths,
+    read(path, slice) {
+      const entry = entries[paths.length];
+      paths.push(path);
+      if (entry?.path !== path) return 503;
+      return typeof entry.reply === 'function' ? entry.reply(slice) : (entry.reply ?? slice);
+    },
+    assertComplete() {
+      assert.deepEqual(
+        paths,
+        entries.map(({ path }) => path),
+      );
+    },
+  };
+}
+
+function holdListReply() {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  return {
+    started: started.promise,
+    hold() {
+      started.resolve();
+      return release.promise;
+    },
+    finish: release.resolve,
+  };
+}
+
+function assertReadOnlyOrderList(gateway) {
+  assert.ok(gateway.reads.length > 0);
+  assert.ok(
+    gateway.reads.every(
+      ({ authorization, hasCookie }) =>
+        authorization === 'Bearer ' + CUSTOMER_SESSION && !hasCookie,
+    ),
+  );
+  assert.deepEqual(gateway.unexpectedOrderReads, []);
+  assert.deepEqual(gateway.writes, []);
+}
+
+test(
+  'localized order history distinguishes empty results from repeated first-page failures',
+  { timeout: 90_000 },
+  async (t) => {
+    const locales = Object.values(historyLocales);
+    const held = locales.map(() => holdListReply());
+    const plan = planOrderListReads(
+      held.flatMap(({ hold }) => [
+        { path: LIST_API, reply: 503 },
+        { path: LIST_API, reply: hold },
+        { path: LIST_API, reply: { contents: [], hasNext: false } },
+      ]),
+    );
+    const pages = locales.map((labels) => labels.list);
+
+    await withOrderHistory(
+      t,
+      async (browser, origin, gateway) => {
+        for (const [index, labels] of locales.entries()) {
+          const copy = recoveryCopy[labels.lang];
+          const waiting = held[index];
+          await withSession(
+            browser,
+            origin,
+            gateway.origin,
+            CUSTOMER_SESSION,
+            async (page) => {
+              const main = await openPage(
+                page,
+                origin + labels.list,
+                labels.listHeading,
+                labels.lang,
+              );
+              const failure = main.getByRole('alert').filter({ hasText: copy.error });
+              const reload = main.getByRole('button', { name: copy.reload, exact: true });
+              await failure.waitFor();
+              assert.equal(await text(main, labels.empty).count(), 0);
+              assert.equal(plan.paths.length, index * 3 + 1);
+
+              await reload.focus();
+              try {
+                await reload.press('Enter');
+                assert.equal(
+                  await reload.count(),
+                  1,
+                  'Reload must keep the focused control while retrying',
+                );
+                await waiting.started;
+                assert.equal(await reload.getAttribute('aria-disabled'), 'true');
+                assert.ok(await reload.evaluate((element) => element === document.activeElement));
+                await main.getByRole('status').filter({ hasText: copy.loading }).waitFor();
+                assert.equal(await failure.count(), 0);
+                assert.equal(await text(main, labels.empty).count(), 0);
+                await reload.press('Enter');
+                await reload.press('Space');
+                assert.equal(plan.paths.length, index * 3 + 2);
+
+                const refused = page.waitForResponse(origin + LIST_API);
+                waiting.finish(503);
+                assert.equal((await refused).status(), 503);
+              } finally {
+                waiting.finish(503);
+              }
+              await reload.and(main.locator('[aria-disabled="false"]')).waitFor();
+              assert.ok(await reload.evaluate((element) => element === document.activeElement));
+              await failure.waitFor();
+              assert.equal(
+                await main.getByRole('status').filter({ hasText: copy.loading }).count(),
+                0,
+              );
+
+              const [emptyReply] = await Promise.all([
+                page.waitForResponse(origin + LIST_API),
+                reload.press('Enter'),
+              ]);
+              assert.equal(emptyReply.status(), 200);
+              await text(main, labels.empty).waitFor();
+              assert.equal(await failure.count(), 0);
+              assert.equal(await main.getByRole('listitem').count(), 0);
+              assert.equal(
+                await main.getByRole('link', { name: copy.shop, exact: true }).getAttribute('href'),
+                copy.shopPath,
+              );
+            },
+            { pages },
+          );
+        }
+        plan.assertComplete();
+        assertReadOnlyOrderList(gateway);
+      },
+      { historyNavigation: true, readOrderList: plan.read },
+    );
+  },
+);
+
+test(
+  'order history retries the same slice and keeps page numbers isolated across browser navigation',
+  { timeout: 90_000 },
+  async (t) => {
+    const { ko, en } = historyLocales;
+    const held = holdListReply();
+    const plan = planOrderListReads([
+      { path: LIST_API },
+      { path: NEXT_LIST_API, reply: 503 },
+      { path: NEXT_LIST_API },
+      { path: LIST_API },
+      { path: NEXT_LIST_API, reply: (slice) => held.hold().then(() => slice) },
+      { path: LIST_API },
+      { path: LIST_API },
+      { path: NEXT_LIST_API, reply: 503 },
+      { path: NEXT_LIST_API },
+    ]);
+    const pages = [ko.list, en.list];
+
+    await withOrderHistory(
+      t,
+      async (browser, origin, gateway) => {
+        await withSession(
+          browser,
+          origin,
+          gateway.origin,
+          CUSTOMER_SESSION,
+          async (page) => {
+            const main = await openPage(page, origin + ko.list, ko.listHeading, ko.lang);
+            const rows = () => main.getByRole('listitem').count();
+            const more = (labels) => main.getByRole('button', { name: labels.more, exact: true });
+            const older = (labels) =>
+              main.locator('a[href="' + orderPath(labels, domesticOrder) + '"]');
+
+            async function assertFirstSlice(labels) {
+              await assertHistoryLocation(page, origin + labels.list, labels, labels.listHeading);
+              await more(labels).waitFor();
+              assert.equal(await rows(), 20);
+              assert.equal(await older(labels).count(), 0);
+              assert.equal(await main.getByRole('alert').count(), 0);
+            }
+
+            async function retrySlice(labels) {
+              const button = more(labels);
+              const [failure] = await Promise.all([
+                page.waitForResponse(origin + NEXT_LIST_API),
+                button.click(),
+              ]);
+              assert.equal(failure.status(), 503);
+              await main
+                .getByRole('alert')
+                .filter({ hasText: recoveryCopy[labels.lang].error })
+                .waitFor();
+              assert.equal(await rows(), 20);
+              assert.equal(await older(labels).count(), 0);
+              const [recovered] = await Promise.all([
+                page.waitForResponse(origin + NEXT_LIST_API),
+                button.click(),
+              ]);
+              assert.equal(recovered.status(), 200);
+              await older(labels).waitFor();
+              await button.waitFor({ state: 'hidden' });
+              assert.equal(await rows(), 21);
+              assert.equal(await main.getByRole('alert').count(), 0);
+            }
+
+            await assertFirstSlice(ko);
+            await retrySlice(ko);
+            await switchHistoryLanguage(page, origin, ko, en, en.list);
+            await assertFirstSlice(en);
+
+            try {
+              await more(en).click();
+              await held.started;
+              await page.goBack();
+              await assertFirstSlice(ko);
+            } finally {
+              held.finish();
+            }
+            assert.equal(await older(ko).count(), 0);
+            await page.goForward();
+            await assertFirstSlice(en);
+            await retrySlice(en);
+          },
+          { pages },
+        );
+        plan.assertComplete();
+        assertReadOnlyOrderList(gateway);
+      },
+      { historyNavigation: true, readOrderList: plan.read },
+    );
+  },
+);
+
 test(
   'payment return and order sign-in keep their locale and stored amount',
   { timeout: 90_000 },

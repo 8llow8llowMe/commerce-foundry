@@ -183,6 +183,7 @@ export async function startOrderHistoryGateway({
   allowReturn = false,
   paymentPolls = null,
   historyNavigation = false,
+  readOrderList,
 } = {}) {
   const reads = [];
   const writes = [];
@@ -285,7 +286,13 @@ export async function startOrderHistoryGateway({
       if (outcome) return respond(res, 200, paymentResponse(outcome));
       return respond(res, 500, null, 'FIXTURE_UNEXPECTED_STATUS_LOOKUP');
     }
-    if (listPages.has(path)) return respond(res, 200, listPages.get(path));
+    if (listPages.has(path)) {
+      const slice = listPages.get(path);
+      const result = readOrderList ? await readOrderList(path, slice) : slice;
+      return result === 503
+        ? respond(res, 503, null, 'FIXTURE_ORDER_LIST_UNAVAILABLE')
+        : respond(res, 200, result);
+    }
     if (remainingPolls && detail === domesticOrder) {
       return respond(res, 200, {
         ...detail,
