@@ -20,11 +20,14 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
+import com.commercefoundry.domainlayer.job.application.port.out.JobPlannerLockPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobLeaseProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobSchedulePlannerProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
@@ -53,6 +56,7 @@ import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesRepo
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
@@ -64,9 +68,11 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -145,6 +151,9 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private SalesReportStoreProcessor store;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobRegistrationProcessor registration;
+    @Autowired private JobHandlerProcessor handlers;
+    @Autowired private JobPlannerLockPort plannerLock;
+    @Autowired private JobProperties jobProperties;
     @Autowired private JobClaimProcessor claims;
     @Autowired private JobLeaseProcessor leases;
     @Autowired private JobRunProcessor results;
@@ -234,6 +243,92 @@ class SalesReportRecoveryPostgresTest {
     }
 
     @Test
+    void keepsBothIssuedWeeksWhenTheDateLessPlannerSlotRetriesAcrossAStoreWeekBoundary() {
+        Instant slot = Instant.parse("2026-11-29T22:30:00Z"); // 서울 11월 30일 월요일 07:30
+        clock.now = slot;
+        LocalDate firstStart = LocalDate.of(2026, 11, 23);
+        LocalDate retryStart = firstStart.plusWeeks(1);
+        var unit = SalesReportPeriodUnit.WEEKLY;
+        var permissions = Set.of(AdminPermission.REPORT_READ);
+        String payload = "{\"period\":\"WEEKLY\"}";
+        String slotKey = "planner:WEEKLY:Asia/Seoul:2026-11-30T07:30:00";
+        var schedule = new JobProperties.Planner.Schedule(
+            TYPE, JobProperties.Planner.Cadence.WEEKLY, LocalTime.of(7, 30), ZoneId.of("Asia/Seoul"), DayOfWeek.MONDAY, null, payload, 0);
+        var defaults = jobProperties.planner();
+        var configured = new JobProperties.Planner(true, defaults.initialDelay(), defaults.fixedDelay(), defaults.lockAtMost(), defaults.catchUp(),
+            List.of(schedule));
+        var properties = new JobProperties(jobProperties.worker(), jobProperties.leaseSweep(), jobProperties.retry(), jobProperties.result(), configured);
+        var planner = new JobSchedulePlannerProcessor(properties, jobs, registration, handlers, plannerLock);
+
+        dailyWriter.replace(summaryDay(firstStart, 100));
+        assertThat(planner.plan(slot)).isOne();
+        var scheduled = jobs.findActiveByDedupKey(TYPE, slotKey).orElseThrow();
+        assertThat(scheduled.payloadJson()).isEqualTo(payload);
+        assertThat(scheduled.scheduledAt()).isEqualTo(slot);
+        assertThat(planner.plan(slot.plusSeconds(1))).isZero();
+        assertThat(observation.observe(unit, firstStart).status().code()).isEqualTo("NOT_RUN");
+
+        var first = claim(scheduled, "legacy-weekly-first");
+        var firstOutcome = worker.execute(execution(first));
+        long firstId = reportId(firstOutcome.resultJson());
+        var firstReport = reports.getReport(firstId);
+        assertThat(firstReport.source().code()).isEqualTo("SCHEDULED");
+        assertThat(firstReport.startDate()).isEqualTo(firstStart);
+        assertThat(firstReport.endDate()).isEqualTo(firstStart.plusDays(6));
+        assertThat(firstReport.result().at("/currencies/0/totals/netAmount").asLong()).isEqualTo(100);
+        var firstObservation = observation.observe(unit, firstStart);
+        assertThat(firstObservation.status().code()).isEqualTo("GENERATED");
+        assertThat(firstObservation.reportId()).isEqualTo(firstReport.reportId());
+        assertThat(firstObservation.jobId()).isEqualTo(Long.toString(first.id()));
+
+        assertThat(results.fail(first.id(), first.workerId(), first.attempt(), "SYNTHETIC_PUBLICATION_INTERRUPTED", null, true)).isTrue();
+        var waiting = jobs.findById(first.id()).orElseThrow();
+        assertThat(waiting.status()).isEqualTo(JobStatus.QUEUED);
+        assertThat(waiting.scheduledAt()).isAfter(slot);
+        assertThat(jobAdmin.getJob(first.id(), 7L, permissions).salesReportId()).isNull();
+        assertThat(reports.getReport(firstId)).isEqualTo(firstReport);
+        assertThat(observation.observe(unit, firstStart)).isEqualTo(firstObservation);
+        assertThat(reports.getReports(unit, 0, 100).contents()).filteredOn(item -> firstObservation.jobId().equals(item.jobId()))
+            .extracting(SalesReportAdminItem::reportId).containsExactly(firstReport.reportId());
+        assertThat(alertCount(firstId)).isZero();
+
+        // date 없는 플래너 작업은 재시도에도 이번 실행 시점의 완료 기간을 사용한다.
+        clock.now = Instant.parse("2026-12-06T15:00:01Z"); // 서울 12월 7일, 아직 다음 슬롯 시각 전
+        dailyWriter.replace(summaryDay(retryStart, 220));
+        assertThat(observation.observe(unit, retryStart).status().code()).isEqualTo("NOT_RUN");
+        var resumed = claim(waiting, "legacy-weekly-retry");
+        assertThat(resumed.attempt()).isEqualTo(2);
+        assertThat(resumed.dedupKey()).isEqualTo(slotKey);
+        assertThat(resumed.payloadJson()).isEqualTo(payload);
+        var recovered = worker.execute(execution(resumed));
+        long retryId = reportId(recovered.resultJson());
+        var retryReport = reports.getReport(retryId);
+        assertThat(retryReport.startDate()).isEqualTo(retryStart);
+        assertThat(retryReport.endDate()).isEqualTo(retryStart.plusDays(6));
+        assertThat(retryReport.result().at("/currencies/0/totals/netAmount").asLong()).isEqualTo(220);
+        var retryObservation = observation.observe(unit, null);
+        assertThat(retryObservation.status().code()).isEqualTo("GENERATED");
+        assertThat(retryObservation.reportId()).isEqualTo(retryReport.reportId());
+        assertThat(retryObservation.jobId()).isEqualTo(firstObservation.jobId());
+        assertThat(jobAdmin.getJob(first.id(), 7L, permissions).salesReportId()).isNull();
+        assertThat(alertCount(retryId)).isZero();
+
+        assertThat(results.succeed(resumed.id(), resumed.workerId(), resumed.attempt(), recovered.resultJson())).isTrue();
+        assertThat(jobAdmin.getJob(first.id(), 7L, permissions).salesReportId()).isEqualTo(retryReport.reportId());
+        assertThat(observation.observe(unit, firstStart)).isEqualTo(firstObservation);
+        assertThat(observation.observe(unit, null)).isEqualTo(retryObservation);
+        assertThat(reports.getReport(firstId)).isEqualTo(firstReport);
+        assertThat(reports.getReports(unit, 0, 100).contents())
+            .filteredOn(item -> firstObservation.jobId().equals(item.jobId()))
+            .extracting(SalesReportAdminItem::reportId).containsExactly(retryReport.reportId(), firstReport.reportId());
+        assertThat(reportCount(first.id())).isEqualTo(2);
+        assertThat(alertCount(firstId)).isZero();
+        assertThat(alertCount(retryId)).isOne();
+        assertThat(planner.plan(clock.instant())).isZero();
+        verifyNoMoreInteractions(orders, payments, categories);
+    }
+
+    @Test
     void keepsCurrentAndPreviousSalesFromOneSnapshotAcrossACommittedRecompute() {
         clock.now = Instant.parse("2026-12-13T15:00:01Z"); // 서울 12월 14일 월요일, UTC는 아직 일요일이다.
         LocalDate start = LocalDate.of(2026, 12, 7);
@@ -303,11 +398,29 @@ class SalesReportRecoveryPostgresTest {
         assertThat(after.path("comparison").path("previousNetAmount").asLong()).isEqualTo(75);
         assertThat(store.get(firstReportId)).isEqualTo(first);
 
+        var unit = SalesReportPeriodUnit.WEEKLY;
+        var permissions = Set.of(AdminPermission.REPORT_READ);
+        var scheduledDetail = reports.getReport(firstReportId);
+        var requestedDetail = reports.getReport(freshReportId);
+        var publicationHistory = reports.getReports(unit, 0, 100).contents().stream()
+            .filter(item -> item.startDate().equals(start)).toList();
+        assertThat(publicationHistory).extracting(SalesReportAdminItem::reportId, item -> item.source().code())
+            .containsExactly(tuple(requestedDetail.reportId(), "REQUESTED"), tuple(scheduledDetail.reportId(), "SCHEDULED"));
+        var slotObservation = observation.observe(unit, start);
+        assertThat(slotObservation.status().code()).isEqualTo("GENERATED");
+        assertThat(slotObservation.reportId()).isEqualTo(scheduledDetail.reportId());
+        assertThat(slotObservation.jobId()).isEqualTo(Long.toString(running.id()));
+        assertThat(jobAdmin.getJob(running.id(), 7L, permissions).salesReportId()).isNull();
+
         transactions.executeWithoutResult(status -> {
             assertThat(results.succeed(running.id(), running.workerId(), running.attempt(), original.resultJson())).isTrue();
             status.setRollbackOnly();
         });
         assertThat(jobs.findSucceededResultJson(running.id(), TYPE)).isEmpty();
+        assertThat(jobAdmin.getJob(running.id(), 7L, permissions).salesReportId()).isNull();
+        assertThat(observation.observe(unit, start)).isEqualTo(slotObservation);
+        assertThat(reports.getReports(unit, 0, 100).contents()).filteredOn(item -> item.startDate().equals(start))
+            .containsExactlyElementsOf(publicationHistory);
         clock.now = clock.instant().plus(LEASE).plusSeconds(1);
         assertThat(leases.expire(running.id())).isTrue();
         Job resumed = claim(jobs.findById(running.id()).orElseThrow(), "weekly-snapshot-retry");
@@ -319,6 +432,12 @@ class SalesReportRecoveryPostgresTest {
         var committedResult = jobs.findSucceededResultJson(resumed.id(), TYPE);
         assertThat(committedResult).contains(original.resultJson());
         assertThat(committedResult.flatMap(json -> store.findForJobResult(resumed.id(), json))).contains(originalSnapshot);
+        assertThat(jobAdmin.getJob(resumed.id(), 7L, permissions).salesReportId()).isEqualTo(scheduledDetail.reportId());
+        assertThat(observation.observe(unit, start)).isEqualTo(slotObservation);
+        assertThat(reports.getReports(unit, 0, 100).contents()).filteredOn(item -> item.startDate().equals(start))
+            .containsExactlyElementsOf(publicationHistory);
+        assertThat(reports.getReport(firstReportId)).isEqualTo(scheduledDetail);
+        assertThat(reports.getReport(freshReportId)).isEqualTo(requestedDetail);
         assertThat(reportCount(running.id())).isOne();
     }
 
