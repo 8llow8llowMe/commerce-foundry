@@ -10,23 +10,31 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.job.adapter.in.admin.dto.item.JobAdminItem;
+import com.commercefoundry.domainlayer.job.adapter.in.admin.dto.response.JobAdminResponse;
 import com.commercefoundry.domainlayer.job.adapter.in.admin.presenter.JobAdminPresenter;
 import com.commercefoundry.domainlayer.job.adapter.in.admin.presenter.JobResultDownloadPresenter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobRepository;
 import com.commercefoundry.domainlayer.job.application.command.JobAdminSearchCommand;
+import com.commercefoundry.domainlayer.job.application.command.JobRegisterCommand;
 import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
 import com.commercefoundry.domainlayer.job.application.model.JobStatusFilter;
 import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
+import com.commercefoundry.domainlayer.job.application.port.in.JobLeaseSweepUseCase;
+import com.commercefoundry.domainlayer.job.application.port.in.JobRegisterUseCase;
 import com.commercefoundry.domainlayer.job.application.port.in.JobResultDownloadUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobDispatchPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobResultAuditPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobAdminAuditProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor.ClaimResult;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobLeaseProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobQueryProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobResultAuditProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobResultDownloadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobResultFileProcessor;
@@ -34,16 +42,19 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobRunP
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
+import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
@@ -71,7 +82,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 실제 PostgreSQL에서 페이지와 총건수, 관리 트랜잭션의 소유자 판정과 부수 효과를 검증한다. */
+/** 실제 PostgreSQL에서 관리자 조회의 가시성과 저장된 작업 상태, 관리 트랜잭션의 부수 효과를 검증한다. */
 @DataJpaTest
 @Testcontainers
 @EnabledWithDockerOrOnCi
@@ -86,6 +97,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     QuerydslConfigurer.class, OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class,
     JobAdminFacade.class, JobAdminPresenter.class, JobQueryProcessor.class, JobHandlerProcessor.class, JobRunProcessor.class,
     JobAdminAuditProcessor.class, JobResultDownloadFacade.class, JobResultDownloadPresenter.class, JobResultAuditProcessor.class,
+    JobLeaseSweepFacade.class, JobLeaseProcessor.class, JobClaimProcessor.class, JobRegisterFacade.class, JobRegistrationProcessor.class,
     JobRequesterAccessPostgresTest.Fixtures.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -101,9 +113,15 @@ class JobRequesterAccessPostgresTest {
     private static final long REQUESTER = 7L;
     private static final long OTHER = 9L;
     private static final String REPORT = "REPORT";
+    private static final Set<AdminPermission> REPORT_READ = Set.of(AdminPermission.REPORT_READ);
     private static final Set<AdminPermission> BOTH_TYPES = Set.of(AdminPermission.REPORT_READ, AdminPermission.INVENTORY_READ);
 
     @Autowired private JobAdminUseCase admin;
+    @Autowired private JobRegisterUseCase register;
+    @Autowired private JobLeaseSweepUseCase leaseSweep;
+    @Autowired private JobClaimProcessor claims;
+    @Autowired private JobRunProcessor run;
+    @Autowired private TestClock clock;
     @Autowired private JobResultDownloadUseCase download;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobRepository entities;
@@ -118,6 +136,7 @@ class JobRequesterAccessPostgresTest {
     @AfterEach
     void cleanUp() {
         entities.deleteAllInBatch();
+        clock.now = NOW;
     }
 
     @Test
@@ -252,6 +271,76 @@ class JobRequesterAccessPostgresTest {
         verify(downloadAudit).downloaded(OTHER, 99, false);
     }
 
+    @Test
+    void expiredLeaseKeepsAdminEvidenceAcrossRetryFailureAndSuccessfulReregistration() {
+        var request = new JobRegisterCommand(REPORT, "{}", "synthetic-report-recovery", REQUESTER, 0, null);
+        long originalId = register.register(request).jobId();
+        assertThat(observe(originalId, JobStatusFilter.QUEUED).notice()).isNull();
+
+        Job first = claim(originalId, 0, "expired-worker");
+        clock.now = first.leaseExpiresAt().plusSeconds(1);
+        assertThat(leaseSweep.expireLease(originalId)).isTrue();
+        assertThat(run.succeed(originalId, first.workerId(), first.attempt(), "{\"stale\":true}")).isFalse();
+        var waiting = observe(originalId, JobStatusFilter.QUEUED);
+        assertThat(waiting.notice()).isEqualTo("일시적인 오류로 잠시 뒤 다시 시도합니다.");
+        assertThat(waiting.cancellable()).isTrue();
+        assertThat(waiting.finishedAt()).isNull();
+        assertThat(events.stream(JobFinishedEvent.class)).isEmpty();
+
+        Job retry = claim(originalId, 1, "retry-worker");
+        clock.now = retry.leaseExpiresAt().plusSeconds(1);
+        assertThat(leaseSweep.expireLease(originalId)).isTrue();
+        var failed = observe(originalId, JobStatusFilter.FAILED);
+        assertThat(failed.notice()).isEqualTo("일시적인 오류로 작업을 끝내지 못했습니다. 잠시 뒤 다시 요청해 주세요.");
+        assertThat(failed.cancellable()).isFalse();
+        assertThat(failed.requestedAt()).isEqualTo(waiting.requestedAt());
+        assertThat(failed.finishedAt()).isEqualTo(clock.instant());
+        var queued = admin.getJobs(new JobAdminSearchCommand(JobStatusFilter.QUEUED, REPORT, 0, 10), REQUESTER, REPORT_READ);
+        assertThat(queued.contents()).isEmpty();
+        assertThat(queued.totalElements()).isZero();
+
+        clock.now = clock.instant().plusSeconds(1);
+        var replacement = register.register(request);
+        assertThat(replacement.created()).isTrue();
+        assertThat(replacement.jobId()).isNotEqualTo(originalId);
+        Job rerun = claim(replacement.jobId(), 0, "replacement-worker");
+        assertThat(run.succeed(rerun.id(), rerun.workerId(), rerun.attempt(), "{\"ok\":true}")).isTrue();
+
+        var succeeded = observe(rerun.id(), JobStatusFilter.SUCCEEDED);
+        assertThat(succeeded.notice()).isNull();
+        assertThat(succeeded.progressPercent()).isEqualTo(100);
+        assertThat(succeeded.cancellable()).isFalse();
+        assertThat(succeeded.finishedAt()).isAfter(failed.finishedAt());
+        assertThat(observe(originalId, JobStatusFilter.FAILED)).isEqualTo(failed);
+        assertThat(events.stream(JobFinishedEvent.class)).containsExactly(
+            new JobFinishedEvent(originalId, REPORT, JobStatus.FAILED, REQUESTER, Job.LEASE_EXPIRED, failed.finishedAt()),
+            new JobFinishedEvent(rerun.id(), REPORT, JobStatus.SUCCEEDED, REQUESTER, null, succeeded.finishedAt()));
+    }
+
+    private Job claim(long jobId, int priorAttempts, String worker) {
+        var result = claims.claim(jobId, priorAttempts, REPORT, worker, Duration.ofMinutes(1));
+        assertThat(result.outcome()).isEqualTo(ClaimResult.Outcome.CLAIMED);
+        return result.job();
+    }
+
+    private JobAdminResponse observe(long jobId, JobStatusFilter filter) {
+        var detail = admin.getJob(jobId, REQUESTER, REPORT_READ);
+        assertThat(detail.jobId()).isEqualTo(Long.toString(jobId));
+        assertThat(detail.status().code()).isEqualTo(filter.name());
+        var page = admin.getJobs(new JobAdminSearchCommand(filter, REPORT, 0, 10), REQUESTER, REPORT_READ);
+        assertThat(page.totalElements()).isOne();
+        assertThat(page.contents()).singleElement().satisfies(item -> {
+            assertThat(item.jobId()).isEqualTo(detail.jobId());
+            assertThat(item.status()).isEqualTo(detail.status());
+            assertThat(item.notice()).isEqualTo(detail.notice());
+            assertThat(item.progressPercent()).isEqualTo(detail.progressPercent());
+            assertThat(item.requestedAt()).isEqualTo(detail.requestedAt());
+            assertThat(item.finishedAt()).isEqualTo(detail.finishedAt());
+            assertThat(item.cancellable()).isEqualTo(detail.cancellable());
+        });
+        return detail;
+    }
+
     private void insert(long id, String type, Long requester) {
         transaction.executeWithoutResult(ignored -> jobs.insert(Job.register(id, type, "{}", null, requester, 0, NOW, 3)));
     }
@@ -269,8 +358,13 @@ class JobRequesterAccessPostgresTest {
     static class Fixtures {
 
         @Bean
-        Clock clock() {
-            return Clock.fixed(NOW, ZoneOffset.UTC);
+        TestClock clock() {
+            return new TestClock();
+        }
+
+        @Bean
+        SnowflakeIdGenerator snowflakeIdGenerator() {
+            return new SnowflakeIdGenerator(1, 1);
         }
 
         @Bean
@@ -280,7 +374,7 @@ class JobRequesterAccessPostgresTest {
 
         @Bean
         JobHandler reportHandler() {
-            return handler(REPORT);
+            return handler(REPORT, new JobHandlerOptions(null, 2, null, null));
         }
 
         @Bean
@@ -288,5 +382,13 @@ class JobRequesterAccessPostgresTest {
             return handler(ASSISTANT_SALES_QUESTION);
         }
 
+    }
+
+    private static final class TestClock extends Clock {
+        private Instant now = NOW;
+
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
+        @Override public Instant instant() { return now; }
     }
 }
