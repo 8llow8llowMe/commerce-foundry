@@ -4,7 +4,7 @@ import { apiFetch, type PageResponse } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useTransition, type ComponentProps } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
 import { SUPPORT_INBOX_TOUR } from '@/components/member-support-guide/guides';
@@ -36,6 +36,7 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     null,
   );
   const [refresh, setRefresh] = useState(0);
+  const [navigating, startNavigation] = useTransition();
 
   useEffect(() => {
     const reopen = () => setRefresh((value) => value + 1);
@@ -61,24 +62,32 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     return () => request.abort();
   }, [path, refresh]);
 
-  const current = result?.path === path && result.refresh === refresh ? result.value : null;
+  const matchingResult = result?.path === path && result.refresh === refresh ? result.value : null;
   // 브라우저 뒤로가기로 돌아온 조건도 새 조회가 끝날 때까지 이전 결과를 쓰지 않는다.
-  if (result && !current) setResult(null);
+  if (result && !matchingResult) setResult(null);
+  // 새 조회 URL이 확정되기 전에는 이전 행을 숨기고 새로고침을 막는다.
+  const current = navigating ? null : matchingResult;
   const active = query.status === 'HUMAN_ACTIVE';
   const wait = active ? undefined : query.wait;
+
+  function navigate(href: string) {
+    startNavigation(() => router.push(href));
+  }
 
   function selectWait(value: string) {
     const filter = isConversationWaitPreset(value)
       ? { preset: value, asOf: new Date().toISOString() }
       : undefined;
-    router.push(conversationListHref({ ...query, page: 0, wait: filter }));
+    navigate(conversationListHref({ ...query, page: 0, wait: filter }));
   }
 
   function refreshList() {
+    if (!current) return;
     if (wait) {
       const asOf = new Date().toISOString();
       if (asOf !== wait.asOf || query.page !== 0) {
-        router.replace(conversationListHref({ ...query, page: 0, wait: { ...wait, asOf } }));
+        const href = conversationListHref({ ...query, page: 0, wait: { ...wait, asOf } });
+        startNavigation(() => router.replace(href));
         return;
       }
     }
@@ -105,19 +114,32 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         <FilterLink
           selected={!active}
           query={{ status: 'WAITING_AGENT', mine: false, page: 0, wait }}
+          navigate={navigate}
         >
           수락 대기
         </FilterLink>
-        <FilterLink selected={active} query={{ status: 'HUMAN_ACTIVE', mine: false, page: 0 }}>
+        <FilterLink
+          selected={active}
+          query={{ status: 'HUMAN_ACTIVE', mine: false, page: 0 }}
+          navigate={navigate}
+        >
           상담 진행
         </FilterLink>
       </nav>
       {active && (
         <nav aria-label="상담 담당자" className="flex flex-wrap gap-2">
-          <FilterLink selected={!query.mine} query={{ ...query, mine: false, page: 0 }}>
+          <FilterLink
+            selected={!query.mine}
+            query={{ ...query, mine: false, page: 0 }}
+            navigate={navigate}
+          >
             전체 담당
           </FilterLink>
-          <FilterLink selected={query.mine} query={{ ...query, mine: true, page: 0 }}>
+          <FilterLink
+            selected={query.mine}
+            query={{ ...query, mine: true, page: 0 }}
+            navigate={navigate}
+          >
             내 담당
           </FilterLink>
         </nav>
@@ -158,7 +180,9 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
           {LOAD_FAILED}
         </p>
       )}
-      {current?.kind === 'ready' && <ConversationResults query={query} {...current} />}
+      {current?.kind === 'ready' && (
+        <ConversationResults query={query} navigate={navigate} {...current} />
+      )}
     </div>
   );
 }
@@ -166,15 +190,18 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
 function FilterLink({
   selected,
   query,
+  navigate,
   children,
 }: {
   selected: boolean;
   query: ConversationQuery;
+  navigate: (href: string) => void;
   children: string;
 }) {
   return (
-    <Link
+    <QueueLink
       href={conversationListHref(query)}
+      navigate={navigate}
       aria-current={selected ? 'page' : undefined}
       className={cx(
         'rounded-md border px-4 py-2 text-sm font-medium',
@@ -182,7 +209,27 @@ function FilterLink({
       )}
     >
       {children}
-    </Link>
+    </QueueLink>
+  );
+}
+
+function QueueLink({
+  navigate,
+  href,
+  ...props
+}: Pick<ComponentProps<'a'>, 'aria-current' | 'className' | 'children'> & {
+  href: string;
+  navigate: (href: string) => void;
+}) {
+  return (
+    <Link
+      {...props}
+      href={href}
+      onNavigate={(event) => {
+        event.preventDefault();
+        navigate(href);
+      }}
+    />
   );
 }
 
@@ -190,10 +237,12 @@ function ConversationResults({
   data,
   loadedAt,
   query,
+  navigate,
 }: {
   data: PageResponse<ConversationSummary>;
   loadedAt: number;
   query: ConversationQuery;
+  navigate: (href: string) => void;
 }) {
   const [now, setNow] = useState(loadedAt);
   const hasWaitingTime = data.contents.some(
@@ -215,9 +264,13 @@ function ConversationResults({
             ? '선택한 대기 시간에 해당하는 상담이 없습니다.'
             : '조건에 맞는 상담이 없습니다.'}
         {data.page > 0 && (
-          <Link href={conversationListHref({ ...query, page: 0 })} className="underline">
+          <QueueLink
+            href={conversationListHref({ ...query, page: 0 })}
+            navigate={navigate}
+            className="underline"
+          >
             첫 페이지로
-          </Link>
+          </QueueLink>
         )}
       </p>
     );
@@ -268,23 +321,25 @@ function ConversationResults({
       {data.totalPages > 1 && (
         <nav aria-label="상담 목록 페이지" className="flex items-center gap-4 text-sm">
           {data.page > 0 && (
-            <Link
+            <QueueLink
               className="underline"
               href={conversationListHref({ ...query, page: data.page - 1 })}
+              navigate={navigate}
             >
               이전
-            </Link>
+            </QueueLink>
           )}
           <span>
             {data.page + 1} / {data.totalPages}
           </span>
           {data.page + 1 < data.totalPages && (
-            <Link
+            <QueueLink
               className="underline"
               href={conversationListHref({ ...query, page: data.page + 1 })}
+              navigate={navigate}
             >
               다음
-            </Link>
+            </QueueLink>
           )}
         </nav>
       )}

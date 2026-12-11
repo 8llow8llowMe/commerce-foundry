@@ -762,6 +762,185 @@ test(
   },
 );
 
+const refreshedAsOf = '2026-01-01T00:20:00.000Z';
+const refreshedWaiting = `${inboxPath}?${new URLSearchParams({
+  status: 'WAITING_AGENT',
+  page: '0',
+  wait: '5-to-15',
+  waitAsOf: refreshedAsOf,
+})}`;
+const refreshedWaitingTarget = filteredWaitingTarget
+  .replace('page=1', 'page=0')
+  .replace(encodeURIComponent(waitAsOf), encodeURIComponent(refreshedAsOf));
+const longerWaiting = refreshedWaiting.replace('wait=5-to-15', 'wait=15-plus');
+const longerWaitingTarget = `${INBOX_TARGET}&waitMinMinutes=15&waitAsOf=${encodeURIComponent(refreshedAsOf)}`;
+const activeInbox = inboxPath + '?status=HUMAN_ACTIVE&page=0';
+
+async function holdQueueNavigation(page, destination) {
+  const expected = new URL(destination, origin);
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(
+    (url) =>
+      url.pathname === expected.pathname &&
+      [...expected.searchParams].every(([key, value]) => url.searchParams.get(key) === value),
+    async (route) => {
+      const headers = route.request().headers();
+      if (headers.rsc !== '1') return route.continue();
+      if (headers['next-router-prefetch'] || headers['next-router-segment-prefetch'])
+        return route.abort();
+      arrived.resolve();
+      await release.promise;
+      await route.continue();
+    },
+  );
+  return { arrived: arrived.promise, release: release.resolve };
+}
+
+for (const [name, destination, target] of [
+  ['대기 시간 필터', longerWaiting, longerWaitingTarget],
+  ['진행 대기열', activeInbox, activeTarget],
+]) {
+  test(`전환 중 새로고침이 ${name} 선택을 덮지 않는다`, { timeout: 35_000 }, async () => {
+    const selectedRow = queueConversation('476', target === activeTarget ? OPERATOR_ID : null);
+    const previousRow = queueConversation('475');
+    const scenario = gateway.use([], {
+      lists: new Map([
+        [filteredWaitingTarget, [queuePage(previousRow.conversation, 1)]],
+        [refreshedWaitingTarget, [queuePage(previousRow.conversation, 0)]],
+        [target, [queuePage(selectedRow.conversation, 0)]],
+      ]),
+    });
+    const context = await operatorContext();
+    const page = await context.newPage();
+    const held = await holdQueueNavigation(page, destination);
+    try {
+      page.setDefaultTimeout(8_000);
+      await page.clock.install({ time: new Date('2026-01-01T00:19:00Z') });
+      await page.clock.pauseAt(new Date(refreshedAsOf));
+      await page.goto(origin + filteredWaiting);
+      const previous = page.getByRole('link', { name: '#475', exact: true });
+      const selected = page.getByRole('link', { name: '#476', exact: true });
+      const refresh = page.getByRole('button', { name: '새로고침', exact: true });
+      await previous.waitFor();
+
+      if (target === activeTarget) {
+        await page.getByRole('link', { name: '상담 진행', exact: true }).click();
+      } else {
+        await page.getByLabel('대기 시간').selectOption('15-plus');
+      }
+      await withDeadline(held.arrived, 8, '선택한 조회 URL의 요청 시간 초과');
+      // 새 조건의 렌더가 끝나기 전에도 화면에 남은 새로고침 버튼을 조작한다.
+      await refresh.evaluate((button) => button.click());
+      held.release();
+      await page.waitForURL(origin + destination).catch(() => {
+        assert.fail('새로고침이 선택을 덮었습니다. 현재 주소 ' + page.url());
+      });
+      await selected.waitFor();
+      assert.equal(await previous.count(), 0);
+      assert.deepEqual(
+        scenario.requests.map(({ target }) => target),
+        [filteredWaitingTarget, target],
+      );
+    } finally {
+      held.release();
+      await context.close();
+    }
+  });
+}
+
+test(
+  '수동 갱신 도중 알림을 받아도 새 기준 시각과 현재 대기열을 유지한다',
+  { timeout: 35_000 },
+  async () => {
+    const waiting = queueConversation('475').conversation;
+    const refreshed = queueConversation('476').conversation;
+    const active = queueConversation('477', '202').conversation;
+    const assignedToMe = queueConversation('478', OPERATOR_ID).conversation;
+    const late = holdResponse(queuePage(refreshed, 0));
+    const scenario = gateway.handoff(
+      [],
+      [],
+      [],
+      new Map([
+        [filteredWaitingTarget, [queuePage(waiting, 1)]],
+        [refreshedWaitingTarget, [late]],
+        [activeTarget, [queuePage(active, 0)]],
+        [MINE_TARGET, [queuePage(assignedToMe, 0)]],
+      ]),
+    );
+    const context = await operatorContext('STAFF', undefined, { notifications: true });
+    const page = await context.newPage();
+    const held = await holdQueueNavigation(page, refreshedWaiting);
+    try {
+      page.setDefaultTimeout(8_000);
+      await page.clock.install({ time: new Date('2026-01-01T00:19:00Z') });
+      await page.clock.pauseAt(new Date(refreshedAsOf));
+      await page.goto(origin + filteredWaiting);
+      await withDeadline(scenario.handoff.connected.promise, 8, '알림 SSE 연결 시간 초과');
+      const oldRow = page.getByRole('link', { name: '#475', exact: true });
+      const refresh = page.getByRole('button', { name: '새로고침', exact: true });
+      await oldRow.waitFor();
+      await refresh.click();
+      await withDeadline(held.arrived, 8, '새 기준 시각의 URL 요청 시간 초과');
+      const shownDuringNavigation = await oldRow.count();
+      const canRefreshAgain = await refresh.isEnabled();
+
+      const title = '갱신 중 도착한 합성 상담 이관';
+      scenario.handoff.publish({
+        notificationId: '809',
+        kind: { code: 'CS_HANDOFF', name: 'CS 이관', description: '' },
+        severity: { code: 'INFO', name: '안내', description: '' },
+        title,
+        linkPath: `/admin/support/conversations/${CONVERSATION_ID}`,
+        read: false,
+        createdAt: refreshedAsOf,
+      });
+      await page.getByRole('link', { name: '대기 목록 보기', exact: true }).waitFor();
+      assert.equal(page.url(), origin + filteredWaiting);
+      assert.deepEqual(
+        scenario.requests.map(({ target }) => target),
+        [filteredWaitingTarget],
+      );
+      assert.equal(shownDuringNavigation, 0, '새 기준 시각을 조회하는 동안 이전 행이 보였습니다.');
+      assert.equal(canRefreshAgain, false);
+
+      const canceled = page.waitForEvent(
+        'requestfailed',
+        (request) => request.url() === origin + refreshedWaitingTarget,
+      );
+      void canceled.catch(() => {});
+      held.release();
+      await page.waitForURL(origin + refreshedWaiting);
+      await withDeadline(late.arrived, 8, '갱신된 기준 시각의 목록 요청 시간 초과');
+      assert.equal(await page.getByLabel('대기 시간').inputValue(), '5-to-15');
+      const activeRead = supportResponse(page, activeTarget);
+      await page.getByRole('link', { name: '상담 진행', exact: true }).click();
+      await assertSupportResponse(activeRead, 200, 'no-store');
+      const mineRead = supportResponse(page, MINE_TARGET);
+      const mine = page.getByRole('link', { name: '내 담당', exact: true });
+      await mine.click();
+      await assertSupportResponse(mineRead, 200, 'no-store');
+      assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+      late.release();
+      await withDeadline(late.finished, 8, '이전 목록의 응답을 끝내지 못했습니다.');
+      await page.getByRole('link', { name: '#478', exact: true }).waitFor();
+      assert.equal(await page.getByRole('link', { name: '#477', exact: true }).count(), 0);
+      assert.equal(await oldRow.count(), 0);
+      assert.equal(await page.getByRole('link', { name: '#476', exact: true }).count(), 0);
+      assert.equal(await mine.getAttribute('aria-current'), 'page');
+      assert.deepEqual(
+        scenario.requests.map(({ target }) => target),
+        [filteredWaitingTarget, refreshedWaitingTarget, activeTarget, MINE_TARGET],
+      );
+    } finally {
+      held.release();
+      late.release();
+      await context.close();
+    }
+  },
+);
+
 test(
   '이관 알림과 대기 목록, 상세 수락 및 경합 뒤의 권한을 같은 화면 이동에서 확인한다',
   { timeout: 45_000 },

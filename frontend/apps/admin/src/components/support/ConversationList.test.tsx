@@ -10,7 +10,12 @@ import type { ConversationSummary } from '@/lib/support/conversations';
 const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 
 vi.mock('next/link', () => ({
-  default: (props: ComponentProps<'a'>) => <a {...props} />,
+  default: ({
+    onNavigate,
+    ...props
+  }: ComponentProps<'a'> & { onNavigate?: (event: { preventDefault(): void }) => void }) => (
+    <a {...props} onClick={onNavigate ?? props.onClick} />
+  ),
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push, replace }),
