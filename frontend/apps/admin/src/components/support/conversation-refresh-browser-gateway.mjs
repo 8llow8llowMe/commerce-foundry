@@ -235,7 +235,11 @@ export async function startRefreshGateway() {
         details.set(path, assigned);
         return respond(res, { dataBody: assigned });
       }
-      if (method === 'GET' && target.startsWith(`${CONVERSATIONS_PATH}?`)) {
+      if (
+        method === 'GET' &&
+        !scenario.lists.has(target) &&
+        target.startsWith(`${CONVERSATIONS_PATH}?`)
+      ) {
         const contents = Array.from(details.values(), (entry) => entry.conversation);
         if (target === INBOX_TARGET) {
           return respond(res, {
@@ -297,8 +301,8 @@ export async function startRefreshGateway() {
       scenario = { pages: [...pages], details, inbox, guideLists, lists, requests: [] };
       return scenario;
     },
-    handoff(pages, conversations, accepted) {
-      const current = this.use(pages, { conversations });
+    handoff(pages, conversations, accepted, lists) {
+      const current = this.use(pages, { conversations, lists });
       const handoff = {
         accepted: new Map(
           accepted.map((entry) => [`${CONVERSATIONS_PATH}/${entry.conversation.id}`, entry]),
