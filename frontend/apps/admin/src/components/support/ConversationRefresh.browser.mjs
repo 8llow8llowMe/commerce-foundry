@@ -202,6 +202,106 @@ async function assertAutomaticRead(screen, scenario, previousCursors, cursor, wa
 }
 
 test(
+  '브라우저 재연결은 보류 중인 자동 조회를 취소하고 마지막 커서부터 복구한다',
+  { timeout: 45_000 },
+  async () => {
+    const followup = '이어서 찾은 고객의 합성 메시지';
+    const backlog = Array.from({ length: 20 }, (_, index) => {
+      const seq = index + 4;
+      const author = index % 2 ? ['AGENT', '상담원'] : ['CUSTOMER', '고객'];
+      return [seq, `재연결 후 합성 메시지 ${seq}`, author];
+    });
+    const recovered = [initial, ...backlog.map(([, content]) => content)];
+    // 공개되지 않는 순번이 뒤에 있어도 공개 메시지의 마지막 페이지일 수 있다.
+    const initialTail = messagePage(0, [[1, initial]], 1, 3);
+    initialTail.dataBody.hasNext = false;
+    const late = holdResponse(messagePage(1, [backlog[0]], 4));
+    const last = messagePage(23, [[25, followup]], 25, 26);
+    last.dataBody.hasNext = false;
+    const scenario = gateway.use([
+      initialTail,
+      late,
+      { cursor: 1, status: 503 },
+      messagePage(1, backlog, 23, 26),
+      last,
+    ]);
+    const context = await operatorContext();
+    try {
+      const screen = await openConversation(context);
+      const { page, history, requests } = screen;
+      await page.clock.runFor(pollMs);
+      await withDeadline(late.arrived, 8, '연결 중 기존 자동 GET이 도착하지 않았습니다.');
+      const previous = requests.at(-1);
+      const canceled = page.waitForEvent('requestfailed', (request) => request === previous);
+      void canceled.catch(() => {});
+
+      await page.evaluate(() => {
+        window.__supportOffline = new Promise((resolve) =>
+          window.addEventListener('offline', resolve, { once: true }),
+        );
+      });
+      await context.setOffline(true);
+      await withDeadline(
+        page.evaluate(() => window.__supportOffline),
+        8,
+        '오프라인 이벤트 시간 초과',
+      );
+      assert.equal(await page.evaluate(() => navigator.onLine), false);
+      await page.clock.runFor(pollMs * 2);
+      await assertTrace(screen, scenario, [0, 1]);
+      await assertHistory(history, [initial]);
+
+      const reopened = supportResponse(page, messagesTarget(1));
+      await page.evaluate(() => {
+        window.__supportOnline = new Promise((resolve) =>
+          window.addEventListener('online', resolve, { once: true }),
+        );
+      });
+      await context.setOffline(false);
+      await withDeadline(
+        page.evaluate(() => window.__supportOnline),
+        8,
+        '온라인 이벤트 시간 초과',
+      );
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await page.clock.runFor(1);
+      await assertSupportResponse(reopened, 503);
+      assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+      const failure = history
+        .getByRole('alert')
+        .getByText('메시지를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      await failure.waitFor();
+      await history.getByText(previousMessagesLabel, { exact: true }).waitFor();
+      await assertHistory(history, [initial]);
+
+      // 이미 취소한 요청이 서버에서 뒤늦게 끝나도 화면의 오류 상태나 조회 커서를 바꾸지 않는다.
+      late.release();
+      assert.equal(
+        await withDeadline(late.finished, 8, '이전 자동 GET의 응답 종료 시간 초과'),
+        200,
+      );
+      assert.equal(await previous.response(), null);
+      assert.equal(await failure.isVisible(), true);
+      await assertHistory(history, [initial]);
+      await assertAutomaticRead(screen, scenario, [0, 1, 1], 1, pollMs);
+      await assertHistory(history, recovered);
+      await history.getByRole('alert').waitFor({ state: 'hidden' });
+      await assertAutomaticRead(screen, scenario, [0, 1, 1, 1], 23, catchUpMs);
+      await assertHistory(history, [...recovered, followup]);
+      assert.deepEqual(
+        await history.getByRole('listitem').locator('p:first-child').allTextContents(),
+        ['고객', ...backlog.map(([, , [, author]]) => author), '고객'],
+      );
+      assert.equal(await history.getByText(previousMessagesLabel, { exact: true }).count(), 0);
+      await assertTrace(screen, scenario, [0, 1, 1, 1, 23]);
+    } finally {
+      late.release();
+      await context.close();
+    }
+  },
+);
+
+test(
   '마지막 페이지 이후 자동 GET으로 밀린 페이지를 읽고 메시지를 순번대로 한 번씩 표시한다',
   { timeout: 45_000 },
   async () => {
