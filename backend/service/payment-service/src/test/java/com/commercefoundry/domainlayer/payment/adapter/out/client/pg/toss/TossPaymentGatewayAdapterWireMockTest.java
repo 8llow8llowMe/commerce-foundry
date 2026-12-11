@@ -39,6 +39,7 @@ import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.math.BigDecimal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -53,6 +54,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 토스 어댑터를 실제 Feign 클라이언트 · 서킷 · yml 설정으로 가짜 토스 서버(WireMock)에 붙여 결과 분류 표를 재현한다 ({@code payment-guide.md} §11).
@@ -109,6 +112,26 @@ class TossPaymentGatewayAdapterWireMockTest extends TossWireMockSupport {
                 .withHeader("Idempotency-Key", equalTo(PG_ORDER_ID))
                 .withHeader("Content-Type", equalTo("application/json"))
                 .withRequestBody(equalToJson("{\"paymentKey\":\"%s\",\"orderId\":\"%s\",\"amount\":129000}".formatted(PAYMENT_KEY, PG_ORDER_ID))));
+        }
+
+        @Test
+        @DisplayName("승인 요청에 USD 최대 최소 단위 금액을 정확한 JSON 숫자로 싣고 응답에서 같은 금액으로 복원한다")
+        void approvesMaximumUsdMinorUnitsWithoutLosingPrecision() {
+            Money maximumUsdAmount = Money.of(Long.MAX_VALUE, CurrencyCode.USD);
+            String majorUnits = "92233720368547758.07";
+            stubConfirm(200, paymentJson("DONE", PG_ORDER_ID, majorUnits, "카드", null).replace("\"KRW\"", "\"USD\""));
+            PgApprovalRequest request = new PgApprovalRequest(PG_ORDER_ID, PAYMENT_KEY, maximumUsdAmount, PG_ORDER_ID);
+            JsonMapper exactNumberMapper = JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
+
+            PgApprovalQueryResult result = paymentGatewayPort.approve(request);
+
+            assertThat(result).isInstanceOfSatisfying(PgApprovalQueryResult.Approved.class,
+                approved -> assertThat(approved.approval().amount()).isEqualTo(maximumUsdAmount));
+            assertThat(TOSS.findAll(postRequestedFor(urlEqualTo(CONFIRM_PATH)))).singleElement().satisfies(sent -> {
+                var amount = exactNumberMapper.readTree(sent.getBodyAsString()).path("amount");
+                assertThat(amount.isNumber()).isTrue();
+                assertThat(amount.decimalValue()).isEqualByComparingTo(new BigDecimal(majorUnits));
+            });
         }
 
         @ParameterizedTest(name = "isPartialCancelable={0} → {1}")
