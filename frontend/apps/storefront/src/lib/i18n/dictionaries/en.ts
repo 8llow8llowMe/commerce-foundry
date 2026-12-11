@@ -49,7 +49,10 @@ export const en: Dictionary = {
     realtimeUnavailable:
       'Live updates are unavailable. Refresh the conversation to check for replies.',
     requestAgent: 'Request an agent',
+    requestingAgent: 'Requesting a support agent.',
     cancelRequest: 'Cancel agent request',
+    cancellingAgent: 'Cancelling the request for a support agent.',
+    checkingHandoff: 'Checking the status of your agent request.',
     retry: 'Try again',
     signIn: 'Sign in',
     signInAgain: 'Sign in again to continue.',
