@@ -69,6 +69,7 @@ import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.storage.client.ObjectStorageClient;
+import com.commercefoundry.storage.client.StorageException;
 import com.commercefoundry.storage.client.StoredObject;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -343,6 +344,46 @@ class SizeChartDraftCompletionTest {
         assertThat(draftRepository.count()).isEqualTo(1);
         assertThat(drafts.findById(draftId)).contains(saved);
         verifyNoInteractions(products, productImages, storage, generation);
+    }
+
+    @Test
+    void generationReadsTheStoredApprovedImageAgainAfterATransientStorageFailure() {
+        String url = MEDIA_BASE + "/" + MIGRATED_KEY;
+        when(products.findAllIncludingHidden(List.of(PRODUCT)))
+            .thenReturn(Map.of(PRODUCT, productWithDescriptionImage(PRODUCT, 1, url)));
+        when(storage.publicUrlOf(MIGRATED_KEY)).thenReturn(url);
+        when(storage.head(MIGRATED_KEY)).thenReturn(Optional.of(new StoredObject(PNG.length, "image/png", ETAG)));
+        when(storage.read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG)).thenReturn(PNG);
+        var selected = facade.imageSourcesAdmin(PRODUCT).getFirst();
+        var approved = facade.inspectImageAdmin(PRODUCT, selected.sourceId());
+        var created = facade.createAdmin(imageCommand(UUID.randomUUID(), selected.sourceId(), approved.contentHash()));
+        long draftId = Long.parseLong(created.draftId());
+        var saved = drafts.findById(draftId).orElseThrow();
+        var firstInput = internal.generationInput(draftId);
+        assertThat(firstInput.inputHash()).isEqualTo(saved.input().inputHash());
+        assertThat(firstInput.images()).singleElement().satisfies(image -> assertThat(image.sha256()).isEqualTo(HASH));
+        when(storage.read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG))
+            .thenThrow(new StorageException(StorageException.Reason.UNAVAILABLE, StorageException.Operation.READ_RANGE)).thenReturn(PNG);
+        clearInvocations(storage);
+
+        assertThatThrownBy(() -> internal.generationImage(draftId, 0)).isInstanceOfSatisfying(SizeChartDraftTransportException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(SizeChartDraftTransportErrorCode.IMAGE_STORAGE_UNAVAILABLE));
+
+        String replacementKey = "products/migrated/6f66ff87d25c963f9ea5b4f845f89bebb80c82d2b3f63533763e6f90eede086f.png";
+        when(products.findAllIncludingHidden(List.of(PRODUCT)))
+            .thenReturn(Map.of(PRODUCT, productWithDescriptionImage(PRODUCT, 2, MEDIA_BASE + "/" + replacementKey)));
+        clearInvocations(products, productImages, generation);
+
+        assertThat(internal.generationInput(draftId)).isEqualTo(firstInput);
+        assertThat(internal.generationImage(draftId, 0)).isEqualTo(PNG);
+        assertThat(drafts.findById(draftId)).contains(saved);
+        assertThat(saved.input().productId()).isEqualTo(PRODUCT);
+        assertThat(saved.jobId()).isEqualTo(Long.parseLong(created.jobId()));
+        assertThat(draftRepository.count()).isOne();
+        verify(storage, times(2)).head(MIGRATED_KEY);
+        verify(storage, times(2)).read(MIGRATED_KEY, SizeChartImageSourceProcessor.MAX_IMAGE_BYTES, ETAG);
+        verifyNoMoreInteractions(storage);
+        verifyNoInteractions(products, productImages, generation);
     }
 
     private static Product productWithDescriptionImage(long productId, long version, String url) {
