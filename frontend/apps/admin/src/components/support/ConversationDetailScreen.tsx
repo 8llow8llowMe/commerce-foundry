@@ -36,11 +36,13 @@ export function ConversationDetailScreen({
   canAssign,
   canManage,
   operatorId,
+  inboxHref = CONVERSATIONS_HREF,
 }: {
   conversationId: string;
   canAssign: boolean;
   canManage: boolean;
   operatorId: string | null;
+  inboxHref?: string;
 }) {
   const path = conversationPath(conversationId);
   const [loaded, setLoaded] = useState<{ refresh: Refresh; result: LoadResult } | null>(null);
@@ -247,7 +249,7 @@ export function ConversationDetailScreen({
 
   return (
     <div className="flex max-w-4xl flex-col gap-6">
-      <Link href={CONVERSATIONS_HREF} className="w-fit text-sm underline underline-offset-4">
+      <Link href={inboxHref} className="w-fit text-sm underline underline-offset-4">
         상담 인박스
       </Link>
       <div className="flex flex-wrap items-center justify-between gap-3">

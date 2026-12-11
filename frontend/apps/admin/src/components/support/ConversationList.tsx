@@ -62,6 +62,8 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   }, [path, refresh]);
 
   const current = result?.path === path && result.refresh === refresh ? result.value : null;
+  // 브라우저 뒤로가기로 돌아온 조건도 새 조회가 끝날 때까지 이전 결과를 쓰지 않는다.
+  if (result && !current) setResult(null);
   const active = query.status === 'HUMAN_ACTIVE';
   const wait = active ? undefined : query.wait;
 
@@ -240,7 +242,7 @@ function ConversationResults({
               <tr key={item.id}>
                 <th scope="row" className="px-4 py-3 text-fg">
                   <Link
-                    href={conversationHref(item.id)}
+                    href={conversationHref(item.id, query)}
                     className="font-medium underline underline-offset-4"
                   >
                     #{item.id}
