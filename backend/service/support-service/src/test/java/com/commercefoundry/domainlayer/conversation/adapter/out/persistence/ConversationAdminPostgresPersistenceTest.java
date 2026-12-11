@@ -27,8 +27,10 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationSta
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import jakarta.persistence.EntityManager;
 import java.math.BigInteger;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,10 +44,13 @@ import java.util.function.Supplier;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -77,6 +82,7 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
 
     @Autowired ConversationAgentFirstResponseFacade firstResponse;
     @Autowired JdbcTemplate jdbc;
+    @Autowired EntityManager entityManager;
 
     @Test
     void waitingConversationCannotBeResolvedWithoutAnAssignment() {
@@ -97,12 +103,30 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
     }
 
     @Test
-    void failedHistoryInsertRollsBackWaitingClosureAndAllowsRetry() {
-        long id = waiting(11, NOW.minusSeconds(60));
+    @ExtendWith(OutputCaptureExtension.class)
+    void failedClosureStaysOutsideRetentionCountsAndLogsOnlyAllowedMetadata(CapturedOutput output) {
+        long owner = 470_136_501L;
+        long id = waiting(owner, NOW.minusSeconds(60));
+        String firstBody = "fixture470-retention-email-body";
+        String secondBody = "fixture470-retention-phone-body";
+        String email = "fixture470-retention-mail@example.test";
+        String phone = "010-0000-0470";
+        customerMessages.appendForMember(id, owner, KEY, firstBody + " " + email);
+        customerMessages.appendForMember(id, owner, NEXT_KEY, secondBody + " " + phone);
+        assertThat(messageRepository.findByConversationIdAndClientMessageId(id, KEY).orElseThrow().getContent())
+            .isEqualTo(firstBody + " [EMAIL]");
+        assertThat(messageRepository.findByConversationIdAndClientMessageId(id, NEXT_KEY).orElseThrow().getContent())
+            .isEqualTo(secondBody + " [PHONE]");
+
+        var cutoff = NOW.plus(1, ChronoUnit.MICROS);
+        var notACandidate = new ConversationRetentionObservation(0, 0, false);
+        assertRetentionCounts(cutoff, notACandidate);
         var waiting = repository.findById(id).orElseThrow();
-        assertThat(waiting.getOpenMemberId()).isEqualTo(11L);
+        assertThat(waiting.getOpenMemberId()).isEqualTo(owner);
         var close = new ConversationStatusChangeCommand(ConversationStatus.CLOSED);
-        var closedEvent = ConversationStreamEvent.statusChanged(id, ConversationStatus.CLOSED, 0);
+        var closedEvent = ConversationStreamEvent.statusChanged(id, ConversationStatus.CLOSED, 2);
+        var failureAudit = auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "FAILURE");
+        var successAudit = auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "SUCCESS");
 
         // PostgreSQL이 이 대화의 종료 이력 INSERT를 거절하게 한다.
         jdbc.execute("""
@@ -110,21 +134,28 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
             check (conversation_id <> %d or kind <> 'STATUS_CHANGED') not valid
             """.formatted(id));
         try {
-            var audit = auditLines(() -> assertThatThrownBy(() -> admin.changeStatus(id, close, ADMIN))
-                .isInstanceOf(DataIntegrityViolationException.class)
-                .rootCause()
-                .isInstanceOfSatisfying(SQLException.class, cause -> {
-                    assertThat(cause.getSQLState()).isEqualTo("23514");
-                    assertThat(cause.getMessage()).contains("ck_test_reject_closing_history");
-                }));
+            var diagnostics = logEvents("org.hibernate.orm.jdbc.error", () -> {
+                var audit = auditLines(() -> assertThatThrownBy(() -> admin.changeStatus(id, close, ADMIN))
+                    .isInstanceOf(DataIntegrityViolationException.class)
+                    .rootCause()
+                    .isInstanceOfSatisfying(SQLException.class, cause -> {
+                        assertThat(cause.getSQLState()).isEqualTo("23514");
+                        assertThat(cause.getMessage()).contains("ck_test_reject_closing_history");
+                    }));
+                assertThat(audit).containsExactly(failureAudit);
+            });
+            assertThat(diagnostics).extracting(ILoggingEvent::getFormattedMessage)
+                .anySatisfy(message -> assertThat(message).contains("SQLState: 23514"))
+                .anySatisfy(message -> assertThat(message).contains("ck_test_reject_closing_history"));
 
             var stored = repository.findById(id).orElseThrow();
             assertThat(stored.getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
             assertThat(stored.getVersion()).isEqualTo(waiting.getVersion());
             assertThat(stored.getOpenMemberId()).isEqualTo(waiting.getOpenMemberId());
+            assertThat(stored.getLastSeq()).isEqualTo(2);
             assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).isEmpty();
+            assertRetentionCounts(cutoff, notACandidate);
             verifyNoInteractions(streamEvents);
-            assertThat(audit).containsExactly(auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "FAILURE"));
         } finally {
             jdbc.execute("alter table support.support_conversation_event drop constraint ck_test_reject_closing_history");
         }
@@ -134,6 +165,7 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
         assertThat(closed.getStatus()).isEqualTo(ConversationStatus.CLOSED);
         assertThat(closed.getVersion()).isEqualTo(waiting.getVersion() + 1);
         assertThat(closed.getOpenMemberId()).isNull();
+        assertThat(closed.getLastSeq()).isEqualTo(2);
         assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).singleElement().satisfies(event -> {
             assertThat(event.getKind()).isEqualTo(ConversationEventKind.STATUS_CHANGED);
             assertThat(event.getFromStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
@@ -143,7 +175,15 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
         });
         verify(streamEvents).publish(closedEvent);
         verifyNoMoreInteractions(streamEvents);
-        assertThat(audit).containsExactly(auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "SUCCESS"));
+        assertThat(audit).containsExactly(successAudit);
+        assertRetentionCounts(cutoff, new ConversationRetentionObservation(1, 2, false));
+
+        String logs = output.getAll();
+        var ordinaryLogs = logs.lines()
+            .filter(line -> !(line.contains(" admin.audit ") && (line.endsWith(failureAudit) || line.endsWith(successAudit))));
+        assertThat(ordinaryLogs).allSatisfy(line -> assertThat(line).doesNotContain(Long.toString(id), Long.toString(owner), "actorMemberId="));
+        assertThat(logs).contains("SQLState: 23514", "ck_test_reject_closing_history")
+            .doesNotContain("Failing row contains", firstBody, secondBody, email, phone, "[EMAIL]", "[PHONE]", KEY, NEXT_KEY);
     }
 
     @Test
@@ -295,6 +335,11 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
             auditLine("CONVERSATION_STATUS_CHANGE", ADMIN, id, "SUCCESS"));
     }
 
+    private void assertRetentionCounts(Instant cutoff, ConversationRetentionObservation expected) {
+        var audit = auditLines(() -> assertThat(ConversationRetentionObservation.observe(entityManager, manager, cutoff, 1)).isEqualTo(expected));
+        assertThat(audit).isEmpty();
+    }
+
     private static boolean updatesConversation(String sql) {
         return sql.startsWith("update support.support_conversation set ") && sql.contains(" and version=?");
     }
@@ -304,13 +349,19 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
     }
 
     private static List<String> auditLines(Runnable action) {
-        var logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        var events = logEvents(AdminAuditLog.LOGGER_NAME, action);
+        assertThat(events).allSatisfy(event -> assertThat(event.getThrowableProxy()).isNull());
+        return events.stream().map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    private static List<ILoggingEvent> logEvents(String loggerName, Runnable action) {
+        var logger = (Logger) LoggerFactory.getLogger(loggerName);
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
             action.run();
-            return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            return List.copyOf(appender.list);
         } finally {
             logger.detachAppender(appender);
             appender.stop();

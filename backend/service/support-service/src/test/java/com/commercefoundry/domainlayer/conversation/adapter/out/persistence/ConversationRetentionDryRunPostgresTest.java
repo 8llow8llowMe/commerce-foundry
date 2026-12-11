@@ -9,13 +9,11 @@ import static java.time.temporal.ChronoUnit.MICROS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
-import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import jakarta.persistence.EntityManager;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -52,7 +50,6 @@ class ConversationRetentionDryRunPostgresTest {
     private static final Instant CUTOFF = Instant.parse("2026-12-01T00:00:00Z");
     private static final Instant BEFORE_CUTOFF = CUTOFF.minus(1, MICROS);
     private static final Instant AFTER_CUTOFF = CUTOFF.plus(1, MICROS);
-    private static final List<ConversationStatus> TERMINAL_STATUSES = List.of(RESOLVED, CLOSED);
 
     @Autowired EntityManager entityManager;
     @Autowired JdbcTemplate jdbc;
@@ -64,17 +61,17 @@ class ConversationRetentionDryRunPostgresTest {
         fixtureWrites.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         fixtureWrites.executeWithoutResult(ignored -> seedEligibilityFixtures());
 
-        assertThat(observe(BEFORE_CUTOFF.minus(1, MICROS), 3)).isEqualTo(new Observation(0, 0, false));
-        assertThat(observe(BEFORE_CUTOFF, 3)).isEqualTo(new Observation(1, 2, false));
-        assertThat(observe(CUTOFF, 1)).isEqualTo(new Observation(1, 2, true));
-        assertThat(observe(CUTOFF, 2)).isEqualTo(new Observation(2, 3, false));
-        var baseline = new Observation(2, 3, false);
+        assertThat(observe(BEFORE_CUTOFF.minus(1, MICROS), 3)).isEqualTo(new ConversationRetentionObservation(0, 0, false));
+        assertThat(observe(BEFORE_CUTOFF, 3)).isEqualTo(new ConversationRetentionObservation(1, 2, false));
+        assertThat(observe(CUTOFF, 1)).isEqualTo(new ConversationRetentionObservation(1, 2, true));
+        assertThat(observe(CUTOFF, 2)).isEqualTo(new ConversationRetentionObservation(2, 3, false));
+        var baseline = new ConversationRetentionObservation(2, 3, false);
         assertThat(observe(CUTOFF, 3)).isEqualTo(baseline);
         assertThat(observe(CUTOFF, 3)).isEqualTo(baseline);
-        assertThat(observe(AFTER_CUTOFF, 4)).isEqualTo(new Observation(3, 4, false));
-        assertThat(observe(AFTER_CUTOFF.plus(1, MICROS), 4)).isEqualTo(new Observation(4, 5, false));
+        assertThat(observe(AFTER_CUTOFF, 4)).isEqualTo(new ConversationRetentionObservation(3, 4, false));
+        assertThat(observe(AFTER_CUTOFF.plus(1, MICROS), 4)).isEqualTo(new ConversationRetentionObservation(4, 5, false));
 
-        repeatableRead().executeWithoutResult(ignored -> {
+        ConversationRetentionObservation.repeatableRead(transactionManager).executeWithoutResult(ignored -> {
             assertThat(observe(CUTOFF, 3)).isEqualTo(baseline);
             assertThat(jdbc.queryForObject("show transaction_read_only", String.class)).isEqualTo("on");
             assertThat(jdbc.queryForObject("show transaction_isolation", String.class)).isEqualTo("repeatable read");
@@ -86,7 +83,7 @@ class ConversationRetentionDryRunPostgresTest {
             assertThat(observe(CUTOFF, 3)).isEqualTo(baseline);
         });
 
-        assertThat(observe(CUTOFF, 3)).isEqualTo(new Observation(3, 4, false));
+        assertThat(observe(CUTOFF, 3)).isEqualTo(new ConversationRetentionObservation(3, 4, false));
     }
 
     @Test
@@ -98,53 +95,8 @@ class ConversationRetentionDryRunPostgresTest {
         assertThatIllegalArgumentException().isThrownBy(() -> observe(CUTOFF, Integer.MAX_VALUE));
     }
 
-    private Observation observe(Instant cutoff, int limit) {
-        if (cutoff == null || cutoff.getNano() % 1_000 != 0) {
-            throw new IllegalArgumentException("Cutoff must be an Instant with microsecond precision");
-        }
-        if (limit <= 0 || limit == Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Limit must be positive with room for one probe row");
-        }
-
-        return repeatableRead().execute(ignored -> {
-            // 기존 종료 상태 기록의 존재만 관측한다. ID 순서는 상한에서 선택을 일정하게 유지한다.
-            var ids = entityManager.createQuery("""
-                select c.id from ConversationEntity c
-                where c.status in :terminalStatuses
-                  and exists (
-                    select 1 from ConversationEventEntity e
-                    where e.conversationId = c.id
-                      and e.kind = :statusChanged
-                      and e.toStatus in :terminalStatuses
-                      and e.occurredAt < :cutoff
-                  )
-                order by c.id
-                """, Long.class)
-                .setParameter("terminalStatuses", TERMINAL_STATUSES)
-                .setParameter("statusChanged", ConversationEventKind.STATUS_CHANGED)
-                .setParameter("cutoff", cutoff)
-                .setMaxResults(limit + 1)
-                .getResultList();
-            if (ids.isEmpty()) {
-                return new Observation(0, 0, false);
-            }
-
-            int conversationCount = Math.min(limit, ids.size());
-            long messageCount = entityManager.createQuery("""
-                select count(m) from MessageEntity m
-                where m.conversationId in :conversationIds
-                """, Long.class)
-                .setParameter("conversationIds", ids.subList(0, conversationCount))
-                .getSingleResult();
-            return new Observation(conversationCount, messageCount, ids.size() > limit);
-        });
-    }
-
-    private TransactionTemplate repeatableRead() {
-        var read = new TransactionTemplate(transactionManager);
-        read.setReadOnly(true);
-        read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-        return read;
+    private ConversationRetentionObservation observe(Instant cutoff, int limit) {
+        return ConversationRetentionObservation.observe(entityManager, transactionManager, cutoff, limit);
     }
 
     private void seedEligibilityFixtures() {
@@ -203,8 +155,5 @@ class ConversationRetentionDryRunPostgresTest {
                 (id, conversation_id, seq, author_type, author_member_id, client_message_id, status, content, created_at, updated_at)
             values (?, ?, ?, 'CUSTOMER', ?, ?, 'COMPLETED', 'fixture', ?, ?)
             """, conversationId * 100 + seq, conversationId, seq, conversationId, UUID.randomUUID().toString(), storedAt, storedAt);
-    }
-
-    private record Observation(int conversationCount, long messageCount, boolean hasMore) {
     }
 }
