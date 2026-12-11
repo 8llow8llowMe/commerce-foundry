@@ -2,11 +2,13 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 export const CUSTOMER_SESSION = 'synthetic-order-history-customer';
+export const OTHER_CUSTOMER_SESSION = 'synthetic-order-history-other-customer';
 export const WRONG_ROLE_SESSION = 'synthetic-order-history-operator';
 export const EXPIRED_SESSION = 'synthetic-order-history-expired';
 export const FORBIDDEN_MESSAGE = '접근 권한이 없습니다.';
 export const ORDERS_API = '/api/v1/orders';
 export const LIST_API = ORDERS_API + '?page=0&size=20';
+export const NEXT_LIST_API = ORDERS_API + '?page=1&size=20';
 export const DELIVERIES_API = '/api/v1/deliveries';
 export const LOGIN_API = '/api/v1/auth/login';
 export const CONFIRM_API = '/api/v1/payments/confirm';
@@ -177,10 +179,29 @@ function respond(res, status, dataBody, resultCode = null, resultMessage = null)
   );
 }
 
-export async function startOrderHistoryGateway({ allowReturn = false, paymentPolls = null } = {}) {
+export async function startOrderHistoryGateway({
+  allowReturn = false,
+  paymentPolls = null,
+  historyNavigation = false,
+} = {}) {
   const reads = [];
   const writes = [];
+  const unexpectedOrderReads = [];
   const remainingPolls = paymentPolls?.slice();
+  const listPages = new Map([[LIST_API, { contents: orders.map(summary), hasNext: false }]]);
+  if (historyNavigation) {
+    // The KRW control is older than the USD order and a full first slice.
+    const firstPage = Array.from({ length: 19 }, (_, index) => ({
+      ...summary(internationalOrder),
+      orderId: String(310780 - index),
+      orderName: 'Fixture history entry ' + (index + 1),
+    }));
+    listPages.set(LIST_API, {
+      contents: [...firstPage, summary(internationalOrder)],
+      hasNext: true,
+    });
+    listPages.set(NEXT_LIST_API, { contents: [summary(domesticOrder)], hasNext: false });
+  }
   const server = createServer(async (req, res) => {
     // Also rejects absolute-form requests when Chromium uses the fixture as a non-forwarding proxy.
     if (!req.url?.startsWith('/api/v1/')) {
@@ -229,7 +250,15 @@ export async function startOrderHistoryGateway({ allowReturn = false, paymentPol
     const claims = orders.some(({ orderId }) => path === detailApi(orderId) + '/claims');
     const delivery = orders.some(({ orderId }) => path === DELIVERIES_API + '?orderId=' + orderId);
     const paymentStatus = remainingPolls && path === PAYMENT_STATUS_API;
-    if (path !== LIST_API && !detail && !claims && !delivery && !paymentStatus) {
+    if (!listPages.has(path) && !detail && !claims && !delivery && !paymentStatus) {
+      if (
+        historyNavigation &&
+        (path === ORDERS_API ||
+          path.startsWith(ORDERS_API + '?') ||
+          path.startsWith(ORDERS_API + '/'))
+      ) {
+        unexpectedOrderReads.push(path);
+      }
       // Optional storefront layout reads can use the storefront's normal fallbacks.
       return respond(res, 404, null, 'FIXTURE_ROUTE_NOT_FOUND');
     }
@@ -239,6 +268,11 @@ export async function startOrderHistoryGateway({ allowReturn = false, paymentPol
     // Orders are CUSTOMER-only. This operator is authenticated but has the wrong role.
     if (authorization === 'Bearer ' + WRONG_ROLE_SESSION) {
       return respond(res, 403, null, 'SECURITY_005', FORBIDDEN_MESSAGE);
+    }
+    if (historyNavigation && authorization === 'Bearer ' + OTHER_CUSTOMER_SESSION) {
+      if (listPages.has(path)) return respond(res, 200, { contents: [], hasNext: false });
+      if (delivery) return respond(res, 200, null);
+      return respond(res, 404, null, 'ORDER_001');
     }
     if (authorization !== 'Bearer ' + CUSTOMER_SESSION) {
       return respond(res, 401, null, 'SECURITY_001', '인증이 필요합니다.');
@@ -251,9 +285,7 @@ export async function startOrderHistoryGateway({ allowReturn = false, paymentPol
       if (outcome) return respond(res, 200, paymentResponse(outcome));
       return respond(res, 500, null, 'FIXTURE_UNEXPECTED_STATUS_LOOKUP');
     }
-    if (path === LIST_API) {
-      return respond(res, 200, { contents: orders.map(summary), hasNext: false });
-    }
+    if (listPages.has(path)) return respond(res, 200, listPages.get(path));
     if (remainingPolls && detail === domesticOrder) {
       return respond(res, 200, {
         ...detail,
@@ -271,6 +303,7 @@ export async function startOrderHistoryGateway({ allowReturn = false, paymentPol
     origin: 'http://127.0.0.1:' + server.address().port,
     reads,
     writes,
+    unexpectedOrderReads,
     async close() {
       const closed = once(server, 'close');
       server.close();

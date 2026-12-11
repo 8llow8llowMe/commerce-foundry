@@ -26,7 +26,9 @@ import {
   LIST_API,
   LOGIN_API,
   LOGIN_INPUT,
+  NEXT_LIST_API,
   ORDERS_API,
+  OTHER_CUSTOMER_SESSION,
   PAYMENT_STATUS_API,
   WRONG_ROLE_SESSION,
   detailApi,
@@ -475,6 +477,257 @@ test(
         }
       }
     });
+  },
+);
+
+const historyLocales = {
+  ko: {
+    lang: 'ko',
+    list: '/mypage/orders',
+    listHeading: '주문 내역',
+    detailHeading: '주문 상세',
+    more: '더 보기',
+    menu: '전체 메뉴 열기',
+    language: '언어 선택',
+    name: '한국어',
+    details: '상세 보기',
+    number: '주문 번호',
+    status: '상품 준비중',
+    payment: '결제 금액',
+    total: '총 결제 금액',
+    won: '13,000원',
+    empty: '아직 주문한 내역이 없습니다.',
+    notFound: '주문을 찾을 수 없습니다.',
+  },
+  en: {
+    lang: 'en',
+    list: ORDERS_PAGE,
+    listHeading: 'Orders',
+    detailHeading: 'Order details',
+    more: 'Load more',
+    menu: 'Open menu',
+    language: 'Language',
+    name: 'English',
+    details: 'View details',
+    number: 'Order number',
+    status: 'Preparing',
+    payment: 'Payment',
+    total: 'Total',
+    won: '₩13,000',
+    empty: 'You haven’t placed any orders yet.',
+    notFound: 'We couldn’t find this order.',
+  },
+};
+const orderPath = (labels, order) => labels.list + '/' + order.orderId;
+const usdTotal = '$47.26';
+
+async function assertHistoryLocation(page, expectedUrl, labels, heading) {
+  await page.waitForURL(expectedUrl);
+  const main = page.getByRole('main');
+  await main.getByRole('heading', { name: heading, exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), labels.lang);
+}
+
+async function switchHistoryLanguage(page, origin, before, after, path) {
+  const header = page.getByRole('banner');
+  await header.getByRole('button', { name: before.menu, exact: true }).click();
+  const language = header
+    .getByRole('dialog')
+    .getByRole('navigation', { name: before.language, exact: true })
+    .getByRole('link', { name: after.name, exact: true });
+  await language.hover();
+  assert.equal(await language.getAttribute('href'), path);
+  await Promise.all([page.waitForURL(origin + path), language.click()]);
+}
+
+async function assertHistoryRow(main, labels, order, total) {
+  const name = labels.details + ' (' + labels.number + ' ' + order.orderId + ')';
+  const link = main.getByRole('link', { name, exact: true });
+  const row = link.locator('xpath=ancestor::li[1]');
+  await text(row, total).waitFor();
+  await text(row, labels.status).waitFor();
+  assert.equal(await link.getAttribute('href'), orderPath(labels, order));
+  return link;
+}
+
+async function assertHistoryDetail(page, origin, labels, order, total) {
+  await assertHistoryLocation(
+    page,
+    origin + orderPath(labels, order),
+    labels,
+    labels.detailHeading,
+  );
+  const main = page.getByRole('main');
+  await assertAmount(main, labels.number, order.orderId);
+  await text(main, labels.status).waitFor();
+  await assertAmount(main.getByRole('region', { name: labels.payment }), labels.total, total);
+  const back = main.getByRole('link', { name: '← ' + labels.listHeading, exact: true });
+  assert.equal(await back.getAttribute('href'), labels.list);
+  return back;
+}
+
+async function assertFirstHistorySlice(main, labels) {
+  const usdLink = await assertHistoryRow(main, labels, internationalOrder, usdTotal);
+  const links = main.getByRole('link', { name: new RegExp('^' + labels.details) });
+  assert.equal(await links.count(), 20);
+  assert.equal(await main.locator('a[href="' + orderPath(labels, domesticOrder) + '"]').count(), 0);
+  return usdLink;
+}
+
+async function loadNextHistorySlice(page, origin, main, labels) {
+  const more = main.getByRole('button', { name: labels.more, exact: true });
+  const [response] = await Promise.all([
+    page.waitForResponse(origin + NEXT_LIST_API),
+    more.click(),
+  ]);
+  assert.equal(response.request().method(), 'GET');
+  assert.equal(response.status(), 200);
+  const krwLink = await assertHistoryRow(main, labels, domesticOrder, labels.won);
+  await assertHistoryRow(main, labels, internationalOrder, usdTotal);
+  await more.waitFor({ state: 'hidden' });
+  assert.equal(
+    await main.getByRole('link', { name: new RegExp('^' + labels.details) }).count(),
+    21,
+  );
+  return krwLink;
+}
+
+async function checkOrderHistoryNavigation(page, origin) {
+  const { ko, en } = historyLocales;
+  const main = await openPage(page, origin + ko.list, ko.listHeading, ko.lang);
+  const usd = await assertFirstHistorySlice(main, ko);
+  await usd.click();
+  await assertHistoryDetail(page, origin, ko, internationalOrder, usdTotal);
+
+  await switchHistoryLanguage(page, origin, ko, en, orderPath(en, internationalOrder));
+  await assertHistoryDetail(page, origin, en, internationalOrder, usdTotal);
+  await page.goBack();
+  await assertHistoryDetail(page, origin, ko, internationalOrder, usdTotal);
+  await page.goBack();
+  await assertHistoryLocation(page, origin + ko.list, ko, ko.listHeading);
+  await assertFirstHistorySlice(main, ko);
+
+  await page.goForward();
+  await assertHistoryDetail(page, origin, ko, internationalOrder, usdTotal);
+  await page.goForward();
+  const backEn = await assertHistoryDetail(page, origin, en, internationalOrder, usdTotal);
+  await backEn.click();
+  await assertHistoryLocation(page, origin + en.list, en, en.listHeading);
+  await assertFirstHistorySlice(main, en);
+  const krw = await loadNextHistorySlice(page, origin, main, en);
+  await krw.click();
+  await assertHistoryDetail(page, origin, en, domesticOrder, en.won);
+
+  await switchHistoryLanguage(page, origin, en, ko, orderPath(ko, domesticOrder));
+  const backKo = await assertHistoryDetail(page, origin, ko, domesticOrder, ko.won);
+  await backKo.click();
+  await assertHistoryLocation(page, origin + ko.list, ko, ko.listHeading);
+  await assertFirstHistorySlice(main, ko);
+  await loadNextHistorySlice(page, origin, main, ko);
+}
+
+async function checkForeignOrderHistory(page, origin) {
+  const { ko, en } = historyLocales;
+  const path = orderPath(ko, internationalOrder);
+  const api = origin + detailApi(internationalOrder.orderId);
+  const main = await openPage(page, origin + ko.list, ko.listHeading, ko.lang);
+  await text(main, ko.empty).waitFor();
+  const assertWithheld = async (labels) => {
+    await assertHistoryLocation(
+      page,
+      origin + orderPath(labels, internationalOrder),
+      labels,
+      labels.detailHeading,
+    );
+    const alert = main.getByRole('alert').filter({ hasText: labels.notFound });
+    await alert.waitFor();
+    assert.equal(await alert.innerText(), labels.notFound);
+    const rendered = await main.textContent();
+    for (const value of [
+      internationalOrder.orderId,
+      usdTotal,
+      ...internationalOrder.items.map(({ productName }) => productName),
+      internationalOrder.shippingAddress.recipientName,
+      internationalOrder.shippingAddress.recipientPhone,
+      internationalOrder.shippingAddress.addressLine1,
+    ]) {
+      assert.ok(!rendered.includes(value), 'Foreign order data appeared: ' + value);
+    }
+    assert.equal(await main.getByRole('region', { name: labels.payment }).count(), 0);
+  };
+  for (const [labels, navigate] of [
+    [ko, () => page.goto(origin + path)],
+    [en, () => switchHistoryLanguage(page, origin, ko, en, orderPath(en, internationalOrder))],
+  ]) {
+    const [response] = await Promise.all([page.waitForResponse(api), navigate()]);
+    const { dataHeader, dataBody } = await response.json();
+    assert.equal(response.request().method(), 'GET');
+    assert.equal(response.status(), 404);
+    assert.equal(dataHeader.resultCode, 'ORDER_001');
+    assert.equal(dataBody, null);
+    await assertWithheld(labels);
+  }
+  await page.goBack();
+  await assertWithheld(ko);
+  await page.goBack();
+  await assertHistoryLocation(page, origin + ko.list, ko, ko.listHeading);
+  await text(main, ko.empty).waitFor();
+}
+
+test(
+  'order history locale navigation keeps stored amounts, pagination and customer ownership',
+  { timeout: 90_000 },
+  async (t) => {
+    const pages = Object.values(historyLocales).flatMap((labels) => [
+      labels.list,
+      ...[internationalOrder, domesticOrder].map((order) => orderPath(labels, order)),
+    ]);
+    await withOrderHistory(
+      t,
+      async (browser, origin, gateway) => {
+        await withSession(
+          browser,
+          origin,
+          gateway.origin,
+          CUSTOMER_SESSION,
+          (page) => checkOrderHistoryNavigation(page, origin),
+          { pages },
+        );
+        await withSession(
+          browser,
+          origin,
+          gateway.origin,
+          OTHER_CUSTOMER_SESSION,
+          (page) => checkForeignOrderHistory(page, origin),
+          { pages },
+        );
+
+        for (const [session, expected] of [
+          [CUSTOMER_SESSION, [LIST_API, NEXT_LIST_API, ...orderIds.map(detailApi)]],
+          [OTHER_CUSTOMER_SESSION, [LIST_API, detailApi(internationalOrder.orderId)]],
+        ]) {
+          const reads = gateway.reads.filter(
+            ({ authorization }) => authorization === 'Bearer ' + session,
+          );
+          const primary = reads
+            .map(({ path }) => path)
+            .filter((path) => path.startsWith(ORDERS_API) && !path.endsWith('/claims'));
+          assert.deepEqual([...new Set(primary)].sort(), [...expected].sort());
+          assert.ok(reads.every(({ hasCookie }) => !hasCookie));
+          t.diagnostic(
+            (session === CUSTOMER_SESSION ? 'Owner' : 'Other customer') +
+              ': ' +
+              reads.length +
+              ' authenticated GETs, ' +
+              new Set(primary).size +
+              ' primary paths',
+          );
+        }
+        assert.deepEqual(gateway.unexpectedOrderReads, []);
+        assert.deepEqual(gateway.writes, []);
+      },
+      { historyNavigation: true },
+    );
   },
 );
 
