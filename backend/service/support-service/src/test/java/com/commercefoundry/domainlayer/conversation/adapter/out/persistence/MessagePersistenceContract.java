@@ -62,12 +62,14 @@ import com.commercefoundry.domainlayer.guestsession.application.service.processo
 import com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.KnowledgeRepositoryAdapter;
 import com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.repository.KnowledgeDocumentRepository;
 import com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.repository.KnowledgeRevisionRepository;
+import com.commercefoundry.domainlayer.knowledge.application.command.KnowledgeContentCommand;
 import com.commercefoundry.domainlayer.knowledge.application.mapper.KnowledgeMapperImpl;
 import com.commercefoundry.domainlayer.knowledge.application.service.KnowledgeSearchFacade;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeRevision;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeStatus;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import com.commercefoundry.global.properties.SupportStoreProperties;
@@ -78,6 +80,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -384,18 +387,69 @@ abstract class MessagePersistenceContract {
     }
 
     @Test
-    void answersFromThePublishedRevisionWhileASameTitleDraftIsUnderReview() {
+    void keepsApprovalHistoryAndCustomerFaqEvidenceOnTheirOwnRevisionsDuringSameTitleReplacement() {
         long id = conversations.createForMember(11, ConversationLocale.EN).id();
         String question = "What is the lining made of?";
         var published = publishFaq(KnowledgeLocale.EN, question, "The lining is cotton.");
-        knowledge.createDraft(published.documentId(), faqContent(question, "The lining is synthetic."));
+        long documentId = published.documentId();
+        var current = knowledge.getAdmin(documentId);
+        var draft = knowledge.createDraftAdmin(documentId, current.document().version(),
+            new KnowledgeContentCommand(question, "The lining is synthetic.", KnowledgeCategory.MATERIAL, NOW, NOW.plusSeconds(60)));
         when(model.permitsAnswer(eq(id), anyLong(), eq(question))).thenReturn(true);
 
-        var result = web.appendWithFaq(id, 11L, null, KEY, question, true);
+        var whileDraft = web.appendWithFaq(id, 11L, null, KEY, question, true);
+        assertStoredFaq(id, whileDraft, published);
 
-        assertStoredFaq(id, result, published);
-        assertThat(messageRepository.count()).isEqualTo(2);
-        verify(model).permitsAnswer(id, Long.parseLong(result.id()), question);
+        Instant approvedAt = NOW.plusSeconds(1);
+        when(clock.instant()).thenReturn(approvedAt);
+        knowledge.approveAdmin(documentId, 2, draft.revision().version(), 100L, approvedAt);
+        var reviewed = knowledge.getAdmin(documentId);
+        assertThat(reviewed.document().latestRevision()).isEqualTo(2);
+        assertThat(reviewed.document().publishedRevision()).isEqualTo(1);
+        assertThat(reviewed.revision()).satisfies(revision -> {
+            assertThat(revision.id()).isEqualTo(draft.revision().id());
+            assertThat(revision.status()).isEqualTo(KnowledgeStatus.APPROVED);
+            assertThat(revision.content().title()).isEqualTo(question);
+            assertThat(revision.content().body()).isEqualTo("The lining is synthetic.");
+            assertThat(revision.approvedBy()).isEqualTo(100L);
+            assertThat(revision.approvedAt()).isEqualTo(approvedAt);
+            assertThat(revision.publishedAt()).isNull();
+        });
+        var whileApproved = web.appendWithFaq(id, 11L, null, NEXT_KEY, question, true);
+        assertStoredFaq(id, whileApproved, published);
+
+        Instant publishedAt = approvedAt.plusSeconds(1);
+        when(clock.instant()).thenReturn(publishedAt);
+        knowledge.publishAdmin(documentId, 2, reviewed.revision().version(), reviewed.document().version(), publishedAt);
+        var replacement = knowledge.getAdmin(documentId);
+        assertThat(replacement.document().publishedRevision()).isEqualTo(2);
+        assertThat(replacement.revision()).satisfies(revision -> {
+            assertThat(revision.id()).isEqualTo(reviewed.revision().id());
+            assertThat(revision.status()).isEqualTo(KnowledgeStatus.PUBLISHED);
+            assertThat(revision.content()).isEqualTo(reviewed.revision().content());
+            assertThat(revision.approvedBy()).isEqualTo(100L);
+            assertThat(revision.approvedAt()).isEqualTo(approvedAt);
+            assertThat(revision.publishedAt()).isEqualTo(publishedAt);
+        });
+        assertThat(knowledgeRevisions.findById(published.id())).hasValueSatisfying(previous -> {
+            assertThat(previous.getStatus()).isEqualTo(KnowledgeStatus.ARCHIVED);
+            assertThat(previous.getTitle()).isEqualTo(question);
+            assertThat(previous.getBody()).isEqualTo("The lining is cotton.");
+            assertThat(previous.getApprovedBy()).isEqualTo(99L);
+            assertThat(previous.getApprovedAt()).isEqualTo(NOW);
+            assertThat(previous.getPublishedAt()).isEqualTo(NOW);
+        });
+
+        var afterPublication = web.appendWithFaq(id, 11L, null, "12345678-1234-1234-1234-123456789abe", question, true);
+        assertStoredFaq(id, afterPublication, replacement.revision());
+        assertStoredFaq(id, whileDraft, published);
+        assertStoredFaq(id, whileApproved, published);
+        assertThat(messageRepository.count()).isEqualTo(6);
+        assertThat(web.messages(id, 11L, null, 0, 10).messages()).extracting(item -> item.id())
+            .containsExactly(whileDraft.id(), whileApproved.id(), afterPublication.id());
+        for (var result : List.of(whileDraft, whileApproved, afterPublication)) {
+            verify(model).permitsAnswer(id, Long.parseLong(result.id()), question);
+        }
         verifyNoMoreInteractions(model);
         assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
         assertThat(eventRepository.count()).isZero();
