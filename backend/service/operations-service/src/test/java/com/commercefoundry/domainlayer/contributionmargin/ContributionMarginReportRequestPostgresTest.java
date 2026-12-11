@@ -86,6 +86,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1088,15 +1089,24 @@ class ContributionMarginReportRequestPostgresTest {
 
     @Test
     void capturesBothTopTwentySetsFromTheEntireResult() {
-        var query = new Query(Instant.parse(FROM), Instant.parse(TO), CurrencyCode.KRW);
-        var orders = IntStream.rangeClosed(1, 50).mapToObj(id ->
-            costOrder(id, id, CurrencyCode.KRW, 100 + id, 2L * id, 0, FeeStatus.CONFIRMED)).toList();
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        // 두 순위의 20위 동률에서 사전순과 상대 순위 기준은 모두 더 큰 상품 ID를 고른다.
+        var orders = IntStream.rangeClosed(1, 50).mapToObj(id -> switch (id) {
+            case 20 -> costOrder(id, 999, krw, 120, 40L, 0, FeeStatus.CONFIRMED);
+            case 21 -> costOrder(id, 1_000, krw, 121, 41L, 0, FeeStatus.CONFIRMED);
+            case 30 -> costOrder(id, 100, krw, 131, 61L, 0, FeeStatus.CONFIRMED);
+            case 31 -> costOrder(id, 99, krw, 131, 62L, 0, FeeStatus.CONFIRMED);
+            default -> costOrder(id, id, krw, 100 + id, 2L * id, 0, FeeStatus.CONFIRMED);
+        }).toList();
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
         long id = Long.parseLong(jobId);
         var snapshot = ContributionMarginReportSnapshot.capture(id, query, new ContributionMarginCalculator().calculate(orders));
         finishWithResult(jobId, json.writeValueAsString(snapshot));
 
-        var storedProductIds = IntStream.concat(IntStream.rangeClosed(1, 20), IntStream.rangeClosed(31, 50)).boxed().toList();
+        var salesProductIds = IntStream.concat(IntStream.iterate(50, productId -> productId - 1).limit(19), IntStream.of(99)).boxed().toList();
+        var marginProductIds = IntStream.concat(IntStream.rangeClosed(1, 19), IntStream.of(999)).boxed().toList();
+        var storedProductIds = Stream.concat(salesProductIds.stream(), marginProductIds.stream()).toList();
         assertThat(jobs.findSucceededResultJson(id, TYPE)).hasValueSatisfying(stored -> {
             var products = json.readTree(stored).at("/currencies/0/products");
             assertThat(products.valueStream().map(row -> row.path("productId").asInt()).toList())
@@ -1106,12 +1116,14 @@ class ContributionMarginReportRequestPostgresTest {
         var result = getReport(jobId, OWNER, MemberRole.OWNER);
         String won = "$.dataBody.currencies[0]";
         assertThat(result).hasStatusOk().bodyJson().extractingPath("$.dataBody.currency").isEqualTo("KRW");
-        assertThat(result).bodyJson().extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(6_275);
-        assertThat(result).bodyJson().extractingPath(won + ".totals.contributionMargin.amount").isEqualTo(3_725);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.merchandiseNetSales.amount").isEqualTo(6_276);
+        assertThat(result).bodyJson().extractingPath(won + ".totals.contributionMargin.amount").isEqualTo(3_726);
         assertThat(result).bodyJson().extractingPath(won + ".salesRanking[*].productId").asArray()
-            .containsExactlyElementsOf(IntStream.iterate(50, productId -> productId - 1).limit(20).mapToObj(Integer::toString).toList());
+            .containsExactlyElementsOf(salesProductIds.stream().map(String::valueOf).toList());
         assertThat(result).bodyJson().extractingPath(won + ".marginRanking[*].productId").asArray()
-            .containsExactlyElementsOf(IntStream.rangeClosed(1, 20).mapToObj(Integer::toString).toList());
+            .containsExactlyElementsOf(marginProductIds.stream().map(String::valueOf).toList());
+        assertThat(result).bodyJson().extractingPath(won + ".salesRanking[19].rank").isEqualTo(20);
+        assertThat(result).bodyJson().extractingPath(won + ".marginRanking[19].rank").isEqualTo(20);
 
         String salesLeader = won + ".salesRanking[0].totals";
         String marginLeader = won + ".marginRanking[0].totals";
