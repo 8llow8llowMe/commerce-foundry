@@ -20,7 +20,7 @@ export function GridPreview({
       data-preview-layout={layout}
       data-testid="grid-preview-viewport"
     >
-      <div className={cx(styles.grid, 'p-3 sm:p-4')} data-testid="grid-preview-grid">
+      <div className={styles.grid} data-testid="grid-preview-grid">
         {items.map(({ key, block }) => (
           <PreviewBlock key={key} block={block} blockKey={key} />
         ))}
@@ -56,7 +56,7 @@ function BlockContent({ block }: { block: Block }) {
     case 'group':
       return (
         <>
-          <p className="mb-2 text-xs font-semibold">그룹</p>
+          <p className="sr-only">그룹</p>
           <div className={styles.grid} data-testid="grid-preview-group-grid">
             {block.children.map((child, index) => (
               <PreviewBlock key={index} block={child} />
