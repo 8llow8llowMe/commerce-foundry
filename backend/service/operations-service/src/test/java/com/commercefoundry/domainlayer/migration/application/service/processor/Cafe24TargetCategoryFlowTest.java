@@ -304,6 +304,58 @@ class Cafe24TargetCategoryFlowTest {
         verifyNoMoreInteractions(jobs, attachments, storage, categories);
     }
 
+    @ParameterizedTest
+    @EnumSource(TargetMappingChange.class)
+    void requiresAPlanAndApprovalForTheCurrentCategoryMapping(TargetMappingChange change) {
+        var previous = facade.read(JOB_ID, OWNER, READ);
+        var priorApproval = approval();
+        var prior = plan(7, 8, CATEGORY_IDS, PRODUCTS);
+        when(categories.findExistingCategoryIds(TARGET_ID_LIST)).thenReturn(TARGET_IDS);
+        assertThat(facade.recheckPlan(JOB_ID, OWNER, READ, previous, new PlanRecheck(prior, priorApproval, APPROVED_MAPPINGS)).plan())
+            .isEqualTo(prior);
+
+        // 상품별 연결만 바꾼 경우에도 전체 대상 ID 목록은 기존과 같다.
+        var currentMappings = switch (change) {
+            case VERSION -> new Mappings(8, 8, PRODUCT_CODES, CATEGORY_IDS, NO_PRODUCT_IMAGES);
+            case ASSIGNMENT -> new Mappings(7, 8,
+                Map.of("P00000001", "SYN-COAT", "P00000002", "SYN-SHIRT", "P00000003", "SYN-SHIRT", "P00000004", "SYN-HAT"),
+                CATEGORY_IDS, NO_PRODUCT_IMAGES);
+        };
+        clearInvocations(storage, preflight, categories);
+        assertMigrationError(() -> recheck(previous, new PlanRecheck(prior, priorApproval, currentMappings)), MigrationErrorCode.IMPORT_PLAN_STALE);
+        verifyNoInteractions(storage, preflight, categories);
+
+        var currentApproval = new Approval(priorApproval.source(), currentMappings);
+        var currentPlan = planner.assemble(currentApproval, source, bytes(PRODUCTS), bytes(SKUS), currentMappings);
+        var rechecked = facade.recheckPlan(JOB_ID, OWNER, READ, previous, new PlanRecheck(currentPlan, currentApproval, currentMappings)).plan();
+
+        assertThat(rechecked).isEqualTo(currentPlan);
+        assertThat(rechecked.source()).isEqualTo(prior.source());
+        assertThat(rechecked.imageVersion()).isEqualTo(prior.imageVersion());
+        if (change == TargetMappingChange.VERSION) {
+            assertThat(rechecked.categoryVersion()).isEqualTo(8);
+            assertThat(rechecked.products()).isEqualTo(prior.products());
+        } else {
+            assertThat(rechecked.categoryVersion()).isEqualTo(prior.categoryVersion());
+            assertThat(rechecked.products()).extracting(PlannedProduct::categoryId).containsExactly(42L, 44L, 44L, 43L);
+        }
+        verify(categories).findExistingCategoryIds(TARGET_ID_LIST);
+        verifyNoMoreInteractions(categories);
+    }
+
+    @Test
+    void checksCategoryExistenceAgainWhenAnApprovedPlanPreviouslyPassed() {
+        var previous = facade.read(JOB_ID, OWNER, READ);
+        var request = recheckRequest();
+        when(categories.findExistingCategoryIds(TARGET_ID_LIST)).thenReturn(TARGET_IDS, Set.of(42L, 44L));
+        assertThat(facade.recheckPlan(JOB_ID, OWNER, READ, previous, request).plan()).isEqualTo(request.previousPlan());
+
+        assertMigrationError(() -> recheck(previous, request), MigrationErrorCode.TARGET_CATEGORY_MISSING);
+
+        verify(categories, times(2)).findExistingCategoryIds(TARGET_ID_LIST);
+        verifyNoMoreInteractions(categories);
+    }
+
     @Test
     void rejectsPriorCategoryChangesEvenWhenTheCurrentApprovalAndCategorySetMatch() {
         var previous = facade.read(JOB_ID, OWNER, READ);
@@ -501,6 +553,10 @@ class Cafe24TargetCategoryFlowTest {
 
     private static void assertOutsideTransaction() {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+    }
+
+    private enum TargetMappingChange {
+        VERSION, ASSIGNMENT
     }
 
     private enum SnapshotChange {
