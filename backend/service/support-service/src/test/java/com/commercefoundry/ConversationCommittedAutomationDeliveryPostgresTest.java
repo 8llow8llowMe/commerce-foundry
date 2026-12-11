@@ -1,8 +1,13 @@
 package com.commercefoundry;
 
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType.ADMIN;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType.SYSTEM;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.ASSIGNED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.HANDOFF_REQUESTED;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.AI_ACTIVE;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.HUMAN_ACTIVE;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.WAITING_AGENT;
+import static com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason.AI_FAILURE;
 import static com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.AGENT;
 import static com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.AI;
 import static com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.CUSTOMER;
@@ -21,8 +26,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.conversation.adapter.in.ws.ConversationStreamWebSocketHandler;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEventEntity;
+import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
@@ -33,6 +43,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedSh
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
+import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -53,6 +64,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -102,6 +114,7 @@ class ConversationCommittedAutomationDeliveryPostgresTest {
     @Autowired private ConversationStreamWebSocketHandler stream;
     @Autowired private ApplicationEventPublisher events;
     @Autowired private ConversationRepository conversations;
+    @Autowired private ConversationEventRepository conversationEvents;
     @Autowired private MessageRepository messages;
     @Autowired private ConversationDailyQualityObservationFacade dailyQuality;
     @MockitoBean private OwnedShipmentQueryPort shipments;
@@ -236,6 +249,94 @@ class ConversationCommittedAutomationDeliveryPostgresTest {
         assertThat(current.getLastSeq()).isEqualTo(4);
         verify(shipments).findOrder(ORDER, OWNER);
         verify(shipments).findShipment(ORDER, OWNER);
+        verifyNoMoreInteractions(shipments);
+    }
+
+    @Test
+    void systemHandoffReasonAndActorRemainVisibleAfterTheOperatorsFirstAcceptance() throws Exception {
+        long memberId = OWNER + 10;
+        long operatorId = AGENT_MEMBER + 10;
+        String owner = bearer(memberId, MemberRole.CUSTOMER);
+        String operator = bearer(operatorId, MemberRole.MANAGER);
+        String reader = bearer(AGENT_MEMBER + 11, MemberRole.STAFF);
+        long id = Long.parseLong(body(mvc.perform(post(CUSTOMER_PATH).header("Authorization", owner)
+            .contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"EN\"}"))).path("id").asString());
+        when(shipments.findOrder(ORDER, memberId)).thenThrow(new IllegalStateException("Synthetic shipment lookup failure"));
+
+        var logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        var audit = new ListAppender<ILoggingEvent>();
+        audit.start();
+        logger.addAppender(audit);
+        try {
+            mvc.perform(post(ADMIN_PATH + "/{id}/assign", id).header("Authorization", operator))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_021"));
+            var active = conversations.findById(id).orElseThrow();
+            assertThat(active.getStatus()).isEqualTo(AI_ACTIVE);
+            assertThat(active.getHandoffReason()).isNull();
+            assertThat(conversationEvents.findByConversationIdOrderByIdAsc(id)).isEmpty();
+
+            send(CUSTOMER_PATH, id, owner, UUID.randomUUID().toString(), QUESTION);
+            var waiting = conversations.findById(id).orElseThrow();
+            assertThat(waiting.getStatus()).isEqualTo(WAITING_AGENT);
+            assertThat(waiting.getHandoffReason()).isEqualTo(AI_FAILURE);
+            var storedEvents = conversationEvents.findByConversationIdOrderByIdAsc(id);
+            assertThat(storedEvents).hasSize(1);
+            var handoff = storedEvents.getFirst();
+            assertThat(handoff.getKind()).isEqualTo(HANDOFF_REQUESTED);
+            assertThat(handoff.getFromStatus()).isEqualTo(AI_ACTIVE);
+            assertThat(handoff.getToStatus()).isEqualTo(WAITING_AGENT);
+            assertThat(handoff.getActorType()).isEqualTo(SYSTEM);
+            assertThat(handoff.getActorMemberId()).isNull();
+            assertThat(handoff.getReason()).isEqualTo(AI_FAILURE);
+            assertThat(handoff.getOccurredAt()).isEqualTo(waiting.getHandoffRequestedAt());
+
+            var before = body(mvc.perform(get(ADMIN_PATH + "/{id}", id).header("Authorization", reader)));
+            var beforeSummary = before.path("conversation");
+            var beforeEvents = before.path("events");
+            assertThat(beforeSummary.path("status").path("code").asString()).isEqualTo(WAITING_AGENT.name());
+            assertThat(beforeSummary.path("handoffReason").path("code").asString()).isEqualTo(AI_FAILURE.name());
+            assertThat(Instant.parse(beforeSummary.path("handoffRequestedAt").asString())).isEqualTo(handoff.getOccurredAt());
+            assertThat(beforeEvents.size()).isEqualTo(1);
+            var observedHandoff = beforeEvents.get(0);
+            assertThat(observedHandoff.path("kind").path("code").asString()).isEqualTo(HANDOFF_REQUESTED.name());
+            assertThat(observedHandoff.path("actorType").path("code").asString()).isEqualTo(SYSTEM.name());
+            assertThat(observedHandoff.path("actorMemberId").isNull()).isTrue();
+            assertThat(observedHandoff.path("reason")).isEqualTo(beforeSummary.path("handoffReason"));
+            assertThat(Instant.parse(observedHandoff.path("occurredAt").asString())).isEqualTo(handoff.getOccurredAt());
+
+            mvc.perform(post(ADMIN_PATH + "/{id}/assign", id).header("Authorization", operator)).andExpect(status().isOk());
+            var accepted = conversations.findById(id).orElseThrow();
+            assertThat(accepted.getStatus()).isEqualTo(HUMAN_ACTIVE);
+            assertThat(accepted.getHandoffReason()).isEqualTo(AI_FAILURE);
+            assertThat(accepted.getAssigneeMemberId()).isEqualTo(operatorId);
+            var refreshedEvents = conversationEvents.findByConversationIdOrderByIdAsc(id);
+            assertThat(refreshedEvents)
+                .extracting(ConversationEventEntity::getKind, ConversationEventEntity::getActorType, ConversationEventEntity::getActorMemberId,
+                    ConversationEventEntity::getReason)
+                .containsExactly(tuple(HANDOFF_REQUESTED, SYSTEM, null, AI_FAILURE), tuple(ASSIGNED, ADMIN, operatorId, null));
+            assertThat(refreshedEvents.getFirst().getId()).isEqualTo(handoff.getId());
+
+            var after = body(mvc.perform(get(ADMIN_PATH + "/{id}", id).header("Authorization", reader)));
+            assertThat(after.path("conversation").path("status").path("code").asString()).isEqualTo(HUMAN_ACTIVE.name());
+            assertThat(after.path("conversation").path("handoffReason")).isEqualTo(beforeSummary.path("handoffReason"));
+            assertThat(after.path("conversation").path("handoffRequestedAt")).isEqualTo(beforeSummary.path("handoffRequestedAt"));
+            var afterEvents = after.path("events");
+            assertThat(afterEvents.size()).isEqualTo(2);
+            assertThat(afterEvents.get(0)).isEqualTo(observedHandoff);
+            var assignment = afterEvents.get(1);
+            assertThat(assignment.path("kind").path("code").asString()).isEqualTo(ASSIGNED.name());
+            assertThat(assignment.path("actorType").path("code").asString()).isEqualTo(ADMIN.name());
+            assertThat(assignment.path("actorMemberId").asString()).isEqualTo(Long.toString(operatorId));
+            assertThat(assignment.path("reason").isNull()).isTrue();
+            String assignmentAudit = "action=CONVERSATION_ASSIGN actorMemberId=" + operatorId + " target=conversation:" + id + " result=";
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage)
+                .containsExactly(assignmentAudit + "FAILURE", assignmentAudit + "SUCCESS");
+        } finally {
+            logger.detachAppender(audit);
+            audit.stop();
+        }
+        verify(shipments).findOrder(ORDER, memberId);
         verifyNoMoreInteractions(shipments);
     }
 
