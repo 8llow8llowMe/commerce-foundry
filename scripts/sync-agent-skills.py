@@ -92,7 +92,10 @@ CODEX_MODEL_CONFIG = ROOT / ".codex/agent-models.json"
 EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 REASONING_EFFORTS = set(EFFORT_ORDER)
 # Codex 전용으로 관리하며 Claude 원본이 없는 스킬.
-STANDALONE_SKILLS = {ROOT / ".agents/skills/codex-team/SKILL.md"}
+STANDALONE_SKILLS = {
+    ROOT / ".agents/skills/cloud-supervisor/SKILL.md",
+    ROOT / ".agents/skills/codex-team/SKILL.md",
+}
 CURSOR_FAST_MODEL = "claude-haiku-5-5"
 GENERATED_NOTE = "scripts/sync-agent-skills.py 가 .claude/agents/ 에서 생성한다. 직접 고치지 않는다."
 
