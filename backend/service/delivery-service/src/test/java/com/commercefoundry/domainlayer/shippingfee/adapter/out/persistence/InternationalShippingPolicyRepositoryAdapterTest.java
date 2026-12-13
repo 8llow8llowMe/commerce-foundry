@@ -26,6 +26,7 @@ import com.commercefoundry.domainlayer.shippingfee.domain.model.ShippingZoneRate
 import com.commercefoundry.global.config.DeliveryServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.ShippingScope;
+import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -38,8 +39,6 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -50,7 +49,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * ({@code bootstrap-conventions.md} 리포지토리 테스트).
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -66,9 +64,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 class InternationalShippingPolicyRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/delivery-schema.sql");
+    static final PostgreSQLContainer POSTGRES = DeliveryRepositoryPostgres.instance();
 
     @Autowired
     private TestEntityManager entityManager;
