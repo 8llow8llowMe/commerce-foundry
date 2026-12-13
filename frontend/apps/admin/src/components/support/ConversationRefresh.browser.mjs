@@ -140,7 +140,7 @@ async function assertSupportResponse(pending, status, cacheControl = 'private, n
   return response;
 }
 
-async function openConversation(context, expected = [initial]) {
+async function openConversation(context, expected = [initial], buttonLabel = refreshLabel) {
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
@@ -158,7 +158,7 @@ async function openConversation(context, expected = [initial]) {
   const history = page.getByRole('region', { name: '대화 이력' });
   await overview.getByText('내 담당', { exact: true }).waitFor();
   await assertHistory(history, expected);
-  await history.getByRole('button', { name: refreshLabel, exact: true }).waitFor();
+  await history.getByRole('button', { name: buttonLabel, exact: true }).waitFor();
   return { page, overview, history, requests };
 }
 
@@ -201,6 +201,22 @@ async function assertAutomaticRead(screen, scenario, previousCursors, cursor, wa
   return assertSupportResponse(response, status);
 }
 
+async function setConnectivity(context, page, offline) {
+  const event = offline ? 'offline' : 'online';
+  await page.evaluate((event) => {
+    window.__supportConnectivity = new Promise((resolve) =>
+      window.addEventListener(event, resolve, { once: true }),
+    );
+  }, event);
+  await context.setOffline(offline);
+  await withDeadline(
+    page.evaluate(() => window.__supportConnectivity),
+    8,
+    `${event} 시간 초과`,
+  );
+  assert.equal(await page.evaluate(() => navigator.onLine), !offline);
+}
+
 test(
   '브라우저 재연결은 보류 중인 자동 조회를 취소하고 마지막 커서부터 복구한다',
   { timeout: 45_000 },
@@ -235,35 +251,13 @@ test(
       const canceled = page.waitForEvent('requestfailed', (request) => request === previous);
       void canceled.catch(() => {});
 
-      await page.evaluate(() => {
-        window.__supportOffline = new Promise((resolve) =>
-          window.addEventListener('offline', resolve, { once: true }),
-        );
-      });
-      await context.setOffline(true);
-      await withDeadline(
-        page.evaluate(() => window.__supportOffline),
-        8,
-        '오프라인 이벤트 시간 초과',
-      );
-      assert.equal(await page.evaluate(() => navigator.onLine), false);
+      await setConnectivity(context, page, true);
       await page.clock.runFor(pollMs * 2);
       await assertTrace(screen, scenario, [0, 1]);
       await assertHistory(history, [initial]);
 
       const reopened = supportResponse(page, messagesTarget(1));
-      await page.evaluate(() => {
-        window.__supportOnline = new Promise((resolve) =>
-          window.addEventListener('online', resolve, { once: true }),
-        );
-      });
-      await context.setOffline(false);
-      await withDeadline(
-        page.evaluate(() => window.__supportOnline),
-        8,
-        '온라인 이벤트 시간 초과',
-      );
-      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await setConnectivity(context, page, false);
       await page.clock.runFor(1);
       await assertSupportResponse(reopened, 503);
       assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
@@ -300,6 +294,75 @@ test(
     }
   },
 );
+
+for (const hasNext of [false, true]) {
+  const buttonLabel = hasNext ? '다음 메시지 보기' : refreshLabel;
+  test(
+    `수동 이력 조회 중 연결이 끊기면 마지막 커서부터 다시 읽는다 (${buttonLabel})`,
+    { timeout: 45_000 },
+    async () => {
+      const customer = '연결 복구 뒤 읽은 고객 메시지';
+      const agent = '연결 복구 뒤 읽은 상담원 메시지';
+      const entries = hasNext
+        ? Array.from({ length: 20 }, (_, index) => [index + 1, `저장된 합성 메시지 ${index + 1}`])
+        : [[1, initial]];
+      const existing = entries.map(([, content]) => content);
+      const cursor = entries.at(-1)[0];
+      const customerRow = [cursor + 1, customer];
+      const recoveredCursor = cursor + 3;
+      const late = holdResponse(messagePage(cursor, [customerRow], cursor + 1));
+      const scenario = gateway.use([
+        messagePage(0, entries, cursor, cursor + Number(hasNext)),
+        late,
+        messagePage(
+          cursor,
+          [customerRow, [recoveredCursor, agent, ['AGENT', '상담원']]],
+          recoveredCursor,
+        ),
+        messagePage(recoveredCursor, [], recoveredCursor),
+      ]);
+      const context = await operatorContext();
+      try {
+        const screen = await openConversation(context, existing, buttonLabel);
+        const { page, history, requests } = screen;
+        await history.getByRole('button', { name: buttonLabel, exact: true }).click();
+        await withDeadline(late.arrived, 8, '수동 GET이 도착하지 않았습니다.');
+        const interrupted = requests.at(-1);
+        const canceled = page.waitForEvent('requestfailed', (request) => request === interrupted);
+        void canceled.catch(() => {});
+
+        await setConnectivity(context, page, true);
+        await page.clock.runFor(pollMs * 2);
+        await assertTrace(screen, scenario, [0, cursor]);
+        await assertHistory(history, existing);
+
+        const resumed = supportResponse(page, messagesTarget(cursor));
+        await setConnectivity(context, page, false);
+        await page.clock.runFor(1);
+        await assertSupportResponse(resumed, 200);
+        assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
+        await assertHistory(history, [...existing, customer, agent]);
+        assert.deepEqual(
+          await history.getByRole('listitem').locator('p:first-child').allTextContents(),
+          [...entries.map(() => '고객'), '고객', '상담원'],
+        );
+        const refresh = history.getByRole('button', { name: refreshLabel, exact: true });
+        assert.equal(await refresh.evaluate((button) => button === document.activeElement), true);
+        assert.equal(await refresh.isEnabled(), true);
+
+        late.release();
+        assert.equal(await withDeadline(late.finished, 8, '이전 수동 응답 종료 시간 초과'), 200);
+        assert.equal(await interrupted.response(), null);
+        await assertHistory(history, [...existing, customer, agent]);
+        await assertAutomaticRead(screen, scenario, [0, cursor, cursor], recoveredCursor, pollMs);
+        await assertTrace(screen, scenario, [0, cursor, cursor, recoveredCursor]);
+      } finally {
+        late.release();
+        await context.close();
+      }
+    },
+  );
+}
 
 test(
   '마지막 페이지 이후 자동 GET으로 밀린 페이지를 읽고 메시지를 순번대로 한 번씩 표시한다',
@@ -369,6 +432,57 @@ test(
       );
       assert.equal(await events.getByText(/자동 처리 · AI 응답 실패/).count(), 1);
       await assertTrace(screen, scenario, [0, 1, 3]);
+    } finally {
+      await context.close();
+    }
+  },
+);
+
+test(
+  '갱신 응답에 AI·시스템 본문이 섞여도 고객·상담원 대화와 시스템 처리 이력만 표시한다',
+  { timeout: 45_000 },
+  async () => {
+    const agent = '화면에 표시할 합성 상담원 답변';
+    const scenario = gateway.use(
+      [
+        initialPage,
+        // 현재 계약에 없는 작성자가 섞인 응답도 본문을 노출하지 않는다.
+        messagePage(
+          1,
+          [
+            [2, '비표시 합성 AI 답변', ['AI', 'AI']],
+            [3, '비표시 합성 시스템 본문', ['SYSTEM', '시스템']],
+            [4, agent, ['AGENT', '상담원']],
+          ],
+          4,
+        ),
+      ],
+      {
+        conversations: [
+          handoffDetail(CONVERSATION_ID, {
+            reason: ['AI_FAILURE', 'AI 응답 실패'],
+            actorType: ['SYSTEM', '자동 처리'],
+            requestedAt: '2026-01-01T00:00:01Z',
+            assigneeMemberId: OPERATOR_ID,
+          }),
+        ],
+      },
+    );
+    const context = await operatorContext();
+    try {
+      const screen = await openConversation(context);
+      await assertAutomaticRead(screen, scenario, [0], 1, pollMs);
+      await assertHistory(screen.history, [initial, agent]);
+      assert.deepEqual(
+        await screen.history.getByRole('listitem').locator('p:first-child').allTextContents(),
+        ['고객', '상담원'],
+      );
+      await screen.page
+        .getByRole('region', { name: '처리 이력' })
+        .getByText(/자동 처리 · AI 응답 실패/)
+        .waitFor();
+      assert.equal(await screen.page.getByText(/비표시 합성/).count(), 0);
+      await assertTrace(screen, scenario, [0, 1]);
     } finally {
       await context.close();
     }

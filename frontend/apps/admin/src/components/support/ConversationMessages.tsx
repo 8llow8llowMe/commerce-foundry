@@ -59,6 +59,7 @@ export function ConversationMessages({
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeRead: { controller: AbortController; automatic: boolean } | undefined;
+    let interruptedManualRead = false;
 
     const canPoll = () =>
       operatorId &&
@@ -146,7 +147,13 @@ export function ConversationMessages({
     }
 
     function resume() {
-      if (!activeRead) schedule(0);
+      if (activeRead || document.hidden || !navigator.onLine) return;
+      if (interruptedManualRead) {
+        interruptedManualRead = false;
+        void read();
+      } else {
+        schedule(0);
+      }
     }
 
     function cancelRead() {
@@ -156,8 +163,9 @@ export function ConversationMessages({
 
     function pause() {
       clearTimeout(timer);
-      if (activeRead?.automatic) {
-        // 연결이 돌아오면 끊기기 전 요청을 기다리지 않고 마지막으로 읽은 커서에서 이어간다.
+      if (activeRead) {
+        // 수동 페이지 조회도 취소하되 자동 갱신 여부와 관계없이 재연결에서 이어간다.
+        interruptedManualRead = !activeRead.automatic;
         cancelRead();
         setRefreshing(false);
       }
