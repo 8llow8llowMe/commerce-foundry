@@ -22,13 +22,10 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** ID projection 질의를 실제 PostgreSQL17에 실행한다. Docker 없이는 skip, CI에서는 실패한다. */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -40,9 +37,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     AdminNotificationRecipientQueryProcessor.class})
 class AdminNotificationRecipientQueryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/auth-schema.sql");
+    static final PostgreSQLContainer POSTGRES = MemberRepositoryPostgres.instance();
 
     @Autowired
     private TestEntityManager entityManager;

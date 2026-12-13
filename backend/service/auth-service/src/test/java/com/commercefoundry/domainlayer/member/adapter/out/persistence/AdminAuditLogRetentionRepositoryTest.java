@@ -20,8 +20,6 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -30,7 +28,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -42,9 +39,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({AuthServiceFeaturesConfig.class, QuerydslConfigurer.class})
 class AdminAuditLogRetentionRepositoryTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/auth-schema.sql");
+    static final PostgreSQLContainer POSTGRES = MemberRepositoryPostgres.instance();
 
     @Autowired
     private AdminAuditLogRetentionRepository adminAuditLogRetentionRepository;
