@@ -2,14 +2,18 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { SessionProvider } from '@/components/auth/SessionProvider';
+import { CartView } from '@/components/cart/CartView';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { ADDRESSES_PATH, type ShippingAddressList } from '@/lib/account/types';
 import { CART_PATH, type CartResponse } from '@/lib/cart/types';
+import { ORDERS_PATH } from '@/lib/checkout/order';
 import { QUOTES_PATH, type OrderQuote } from '@/lib/checkout/quote';
 import { en } from '@/lib/i18n/dictionaries/en';
 import { CheckoutView } from './CheckoutView';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
+const router = vi.hoisted(() => ({ replace: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 
 const usd = (amount: number) => ({ amount, currency: 'USD' as const });
 const item = {
@@ -18,8 +22,8 @@ const item = {
   productName: 'Sample item',
   optionName: '',
   quantity: 1,
-  unitPrice: usd(1000),
-  lineAmount: usd(1000),
+  unitPrice: usd(1007),
+  lineAmount: usd(1007),
   customOrder: false,
   customOptions: [],
 };
@@ -153,6 +157,110 @@ it('배송지를 되돌려도 최신 USD 견적이 성공할 때까지 이전 �
         destination,
       })),
     );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('영문 장바구니에서 주문서를 열고 주문이 거절돼도 USD 센트 금액을 유지한다', async () => {
+  const fetchMock = vi.fn<typeof fetch>(async (path, init) => {
+    const method = init?.method ?? 'GET';
+    if (path === CART_PATH && method === 'GET') return reply(cart);
+    if (path === ADDRESSES_PATH && method === 'GET') return reply(addresses);
+    if (path === QUOTES_PATH && method === 'POST') return reply(quote(1008));
+    if (path === ORDERS_PATH && method === 'POST') {
+      return Response.json(
+        { dataHeader: { success: false, resultCode: 'ORDER_065' }, dataBody: null },
+        { status: 409 },
+      );
+    }
+    throw new Error(`Unexpected fixture request: ${method} ${String(path)}`);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  router.replace.mockClear();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+
+  function renderPage(checkout: boolean) {
+    root.render(
+      <LocaleProvider locale="en" prefix="/en" dict={en}>
+        <SessionProvider signedIn>
+          {checkout ? (
+            <CheckoutView shippableCountries={['CA', 'US']} />
+          ) : (
+            <CartView freeShipping={null} />
+          )}
+        </SessionProvider>
+      </LocaleProvider>,
+    );
+  }
+
+  try {
+    await act(async () => renderPage(false));
+    expect(container.querySelector('li')?.textContent).toContain('$10.07');
+    const subtotal = [...container.querySelectorAll('span')].find(
+      (label) => label.textContent === 'Subtotal',
+    );
+    expect(subtotal?.nextElementSibling?.textContent).toBe('$10.07');
+    expect(container.textContent).not.toMatch(/₩|KRW/);
+    const checkoutLink = [...container.querySelectorAll('a')].find(
+      (link) => link.textContent === 'Checkout',
+    )!;
+    expect(checkoutLink.getAttribute('href')).toBe('/en/checkout');
+    // jsdom에서 문서 이동을 가로채 주문서 컴포넌트를 렌더링한다.
+    checkoutLink.addEventListener(
+      'click',
+      (event) => {
+        event.preventDefault();
+        renderPage(true);
+      },
+      { once: true },
+    );
+    await act(async () => checkoutLink.click());
+
+    const summary = container.querySelector('aside')!;
+    const totals = () =>
+      [...summary.querySelectorAll('dt')].map((label) => [
+        label.textContent,
+        label.nextElementSibling?.textContent,
+      ]);
+    const expectedTotals = [
+      ['Subtotal', '$10.07'],
+      ['Shipping', '$0.01'],
+      ['Total', '$10.08'],
+    ];
+    expect(container.querySelector('[aria-labelledby="checkout-items"] li')?.textContent).toContain(
+      '$10.07',
+    );
+    expect(totals()).toEqual(expectedTotals);
+    const placeOrder = [...summary.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Place order',
+    )!;
+    expect(placeOrder.disabled).toBe(false);
+    await act(async () => placeOrder.click());
+
+    expect(summary.querySelector('[role="alert"]')?.textContent).toBe(
+      'USD orders aren’t available yet.',
+    );
+    expect(totals()).toEqual(expectedTotals);
+    expect(container.textContent).not.toMatch(/₩|KRW/);
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init?.method ?? 'GET'])).toEqual([
+      [CART_PATH, 'GET'],
+      [CART_PATH, 'GET'],
+      [ADDRESSES_PATH, 'GET'],
+      [QUOTES_PATH, 'POST'],
+      [ORDERS_PATH, 'POST'],
+    ]);
+    const orderRequest = fetchMock.mock.calls[4]?.[1];
+    expect(JSON.parse(String(orderRequest?.body))).toMatchObject({
+      items: [{ skuId: item.skuId, quantity: item.quantity }],
+      expectedTotalAmount: { amount: 1008, currency: 'USD' },
+    });
   } finally {
     await act(async () => root.unmount());
     container.remove();
