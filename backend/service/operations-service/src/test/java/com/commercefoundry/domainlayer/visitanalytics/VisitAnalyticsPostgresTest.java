@@ -2,6 +2,9 @@ package com.commercefoundry.domainlayer.visitanalytics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.domainlayer.visitanalytics.adapter.in.scheduler.VisitAnalyticsRetentionScheduler;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Day;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Product;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
@@ -10,8 +13,12 @@ import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitReferrerVisitsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitUtmVisitsQueryResult;
+import com.commercefoundry.domainlayer.visitanalytics.application.service.processor.VisitAnalyticsProcessor;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,12 +33,15 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
 @ActiveProfiles("test")
+// 실제 시각으로 실행되는 보존 작업이 테스트의 고정 날짜 영수증을 삭제하지 않게 한다.
+@MockitoBean(types = VisitAnalyticsRetentionScheduler.class)
 @Testcontainers
 @EnabledWithDockerOrOnCi
 class VisitAnalyticsPostgresTest {
@@ -86,6 +96,37 @@ class VisitAnalyticsPostgresTest {
 
         assertThat(adapter.dailyProduct(42L, day, day)).containsExactly(new VisitDailyViewsQueryResult(day, 3L));
         assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt where visit_day = ?", Long.class, day)).isEqualTo(3L);
+    }
+
+    @Test
+    void productViewReplayAcrossSeoulMonthBoundaryCountsOnlyOnOriginalDay() {
+        long productId = 226L;
+        UUID originalEventId = UUID.randomUUID();
+        UUID newEventId = UUID.randomUUID();
+        var monthBoundary = Instant.parse("2026-12-31T15:00:00Z");
+        var previousMonthEnd = LocalDate.of(2026, 12, 31);
+        var newMonthStart = LocalDate.of(2027, 1, 1);
+        var newMonthEnd = LocalDate.of(2027, 1, 31);
+        var beforeBoundary = new VisitAnalyticsProcessor(adapter, Clock.fixed(monthBoundary.minusNanos(1), ZoneOffset.UTC));
+        var atBoundary = new VisitAnalyticsProcessor(adapter, Clock.fixed(monthBoundary, ZoneOffset.UTC));
+        var reporting = new VisitAnalyticsProcessor(adapter, Clock.fixed(Instant.parse("2027-01-31T14:59:59Z"), ZoneOffset.UTC));
+
+        beforeBoundary.recordProductView(originalEventId, productId);
+        atBoundary.recordProductView(originalEventId, productId);
+        atBoundary.recordProductView(newEventId, productId);
+
+        assertThat(reporting.dailyProduct(productId, previousMonthEnd, newMonthStart))
+            .containsExactly(new Day(previousMonthEnd, 1L), new Day(newMonthStart, 1L));
+        assertThat(reporting.topProducts(previousMonthEnd.withDayOfMonth(1), previousMonthEnd))
+            .filteredOn(product -> product.productId() == productId)
+            .containsExactly(new Product(productId, 1L));
+        assertThat(reporting.topProducts(newMonthStart, newMonthEnd))
+            .filteredOn(product -> product.productId() == productId)
+            .containsExactly(new Product(productId, 1L));
+        assertThat(jdbc.query("""
+            select event_id, visit_day from operations.visit_event_receipt where event_id in (?, ?)
+            """, (rs, rowNum) -> Map.entry(rs.getObject("event_id", UUID.class), rs.getObject("visit_day", LocalDate.class)), originalEventId, newEventId))
+            .containsExactlyInAnyOrder(Map.entry(originalEventId, previousMonthEnd), Map.entry(newEventId, newMonthStart));
     }
 
     @Test
