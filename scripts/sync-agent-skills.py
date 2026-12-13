@@ -108,8 +108,10 @@ ROUTING_HEAD = """## 모델 라우팅
 ROUTING_TAIL = """
 - 현재 Codex 실행기에서 프로젝트의 명명 역할은 로드된 역할 정의의 모델·추론을 쓴다. `agent_type="be_executor"`처럼 역할을 지정할 때는
   `model`·`reasoning_effort`를 생략한다. 세션마다 `spawn_agent` 역할 설명에서 고정 여부를 확인한다.
-- 호출별 모델·추론 지정이 필요하고 위임 범위가 허용하면 `agent_type="default"`에 `model`·`reasoning_effort`·`fork_turns="none"`을 넘긴다.
-  일반 등급 예시는 `spawn_agent(agent_type="default", model="{general_model}", reasoning_effort="{general_effort}", fork_turns="none", ...)`이다.
+- 호출별 모델·추론 지정이 필요하고 위임 범위가 허용하면 `agent_type="default"`에 `model`·`reasoning_effort`를 넘긴다.
+  일반 등급 예시는 `spawn_agent(agent_type="default", model="{general_model}", reasoning_effort="{general_effort}", ...)`이다.
+- 설계 기본은 `architect` 역할을 사용한다. 설계 최대 추론이 필요한 경우, 재지정을 지원하는 기본 에이전트에서
+  `model="{design_model}"`, `reasoning_effort="{design_max}"`를 명시하고 `.agents/roles/architect.md`의 읽기 전용 역할 지침과 작업 맥락을 전달한다.
   작업 메시지에 적용할 역할 지침, 권한·편집 범위와 검증 방법을 담는다. [Codex 호출 실측](../../../docs/ai-agents.md#codex-병렬-호출-실측)
 - 등급 고르기: T0 은 메인 세션 직접, T1(위험 신호 없음)은 일반, T1(신호 1개)·T2 는 핵심. T3 는 구현을 핵심에 추론 한 단계 위
   (돈·동시성이 꼬였거나 원인 미상 버그는 최대), 검토는 핵심 기본에 신호가 걸린 영역 리뷰어(결제·보안·DB)만 한 단계 위.
@@ -117,8 +119,7 @@ ROUTING_TAIL = """
 - 같은 일에서 두 번 실패하고 호출별 지정이 허용되면 추론을 먼저, 그다음 모델을 한 단계 올린다. 최대 추론은 등급 표의 값을 넘기지 않는다.
 - 보고에 실제로 쓴 등급·모델·추론 수준을 적는다. 위임할 수 없으면 메인 세션이 같은 순서로 처리한다.
 - 위치를 아는 파일 몇 개 읽기, 단일 git 명령은 메인 세션이 직접 한다. 하위 에이전트는 새 컨텍스트로 시작하므로 띄우는 비용이 더 크다.
-- `spawn_agent`의 기본 `fork_turns="all"`은 부모 기록 전체를 넘겨 토큰이 늘어난다. 탐색·검토처럼 지시로 충분한 일은 `fork_turns="none"`으로 띄우고
-  경로·브랜치·이슈 번호·검증 결과·원하는 출력 형식을 메시지에 모두 담는다.
+- 탐색·검토처럼 지시로 충분한 일은 실행기가 지원하는 독립 컨텍스트로 띄운다. 경로·브랜치·이슈 번호·검증 결과·원하는 출력 형식을 메시지에 담는다.
 - 결과는 요약으로 받는다. diff·파일 원문을 통째로 돌려받지 않는다.
 """
 
@@ -138,7 +139,9 @@ def routing(config):
             effort += f" ({', '.join(exceptions)})"
         rows.append(f"| {TIER_LABELS[tier]} | {TIER_TARGETS[tier]} | `{config['models'][tier]}` | {effort} | {codex_role_list(tier)} |")
     tail = ROUTING_TAIL.replace("{general_model}", config["models"]["general"]).replace(
-        "{general_effort}", config["reasoning_effort"]["general"])
+        "{general_effort}", config["reasoning_effort"]["general"]).replace(
+        "{design_model}", config["models"]["design"]).replace(
+        "{design_max}", config["max_reasoning_effort"]["design"])
     return ROUTING_HEAD + "\n".join(rows) + "\n" + tail
 
 ORCHESTRATION = """## Codex · Cursor 실행 방식
