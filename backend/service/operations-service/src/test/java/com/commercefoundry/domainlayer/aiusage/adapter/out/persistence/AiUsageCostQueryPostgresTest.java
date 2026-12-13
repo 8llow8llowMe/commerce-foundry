@@ -299,6 +299,51 @@ class AiUsageCostQueryPostgresTest {
     }
 
     @Test
+    void reconcilesBatchAndMonthlyCostsByProviderAndModelAcrossTheSeoulMonthBoundary() {
+        Instant settlement = MONTH_START.plusSeconds(12);
+        Instant afterSettlement = settlement.plus(1, ChronoUnit.MICROS);
+        var novemberTokens = new AiTokenUsage(8, 3, 2, 9);
+        var decemberTokens = new AiTokenUsage(5, 7, 0, 4);
+        insert(1, MONTH_START.minus(1, ChronoUnit.MICROS), settlement, AiUsageStatus.COMPLETED,
+            "openai", "requested", "shared", 30, 17L, novemberTokens);
+        insert(2, MONTH_START, MONTH_START.plusSeconds(1), AiUsageStatus.COMPLETED,
+            "anthropic", "shared", "shared", 20, 0L, AiTokenUsage.ZERO);
+        insert(3, MONTH_START, settlement, AiUsageStatus.UNUSABLE,
+            "openai", "requested", "shared", 40, 29L, decemberTokens);
+        insert(4, MONTH_START, settlement, AiUsageStatus.COMPLETED,
+            "openai", "requested", "shared", 100, 97L, novemberTokens);
+        insert(5, MONTH_START, settlement, AiUsageStatus.COMPLETED,
+            "openai", "requested", "shared", 110, 99L, novemberTokens);
+        jdbc.update("update operations.ai_usage_call set feature = 'product-draft' where id = 4");
+        jdbc.update("update operations.ai_usage_call set owner_service = 'operations-service' where id = 5");
+
+        var decemberZero = new Group(DECEMBER_1, "support-faq", "anthropic", "shared", "USD",
+            new Tokens(0, 0, 0, 0), 0L, 0L, null, null);
+        var decemberMeasured = new Group(DECEMBER_1, "support-faq", "openai", "shared", "USD",
+            new Tokens(5, 7, 0, 4), 29L, 29L, null, null);
+        var batch = dailyInput.readByDay(List.of(new SupportFaqDailyCostDay(NOVEMBER_30, settlement),
+            new SupportFaqDailyCostDay(DECEMBER_1, afterSettlement)));
+
+        assertThat(batch.zone()).isEqualTo(SEOUL.getId());
+        assertThat(batch.groups()).containsExactly(
+            new Group(NOVEMBER_30, "support-faq", "openai", "requested", "USD", null, null, null, null, 30L),
+            decemberZero, decemberMeasured);
+        assertThat(monthlyQuery.readSupportFaq(NOVEMBER, settlement)).containsExactly(
+            monthlyResult(NOVEMBER, "openai", "requested", null, null, null, null, 30L));
+        assertThat(monthlyQuery.readSupportFaq(DECEMBER, afterSettlement)).containsExactly(
+            monthlyResult(DECEMBER, "anthropic", "shared", AiTokenUsage.ZERO, 0L, 0L, null, null),
+            monthlyResult(DECEMBER, "openai", "shared", decemberTokens, 29L, 29L, null, null));
+
+        var refreshed = dailyInput.readByDay(List.of(new SupportFaqDailyCostDay(NOVEMBER_30, afterSettlement),
+            new SupportFaqDailyCostDay(DECEMBER_1, afterSettlement)));
+        assertThat(refreshed.groups()).containsExactly(
+            new Group(NOVEMBER_30, "support-faq", "openai", "shared", "USD", new Tokens(8, 3, 2, 9), 17L, 17L, null, null),
+            decemberZero, decemberMeasured);
+        assertThat(monthlyQuery.readSupportFaq(NOVEMBER, afterSettlement)).containsExactly(
+            monthlyResult(NOVEMBER, "openai", "shared", novemberTokens, 17L, 17L, null, null));
+    }
+
+    @Test
     void separatesMeasuredEstimatedSettledAndPendingAmountsInTheSameGroup() {
         closed(1, AiUsageStatus.COMPLETED, "shared", 101, new AiTokenUsage(5, 7, 11, 13));
         closed(2, AiUsageStatus.UNUSABLE, "shared", 37, new AiTokenUsage(1, 2, 3, 4));
