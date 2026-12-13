@@ -52,6 +52,7 @@ import java.util.concurrent.atomic.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -90,9 +91,12 @@ class CancellationRefundRecoveryPostgresTest {
     private static final Map<String, String> SUCCEEDED = new ConcurrentHashMap<>();
     /** fake payment 의 외부 확인 환불 원장 — claimId → 첫 요청 지문 (#693). */
     private static final Map<String, String> EXTERNAL_RECORDED = new ConcurrentHashMap<>();
+    private static final Map<String, String> RESTORED = new ConcurrentHashMap<>();
+    private static final AtomicBoolean DROP_RESTORATION_RESPONSE = new AtomicBoolean();
     private static final AtomicInteger RESTORES = new AtomicInteger();
     private static final AtomicBoolean DROP = new AtomicBoolean();
     private static volatile CountDownLatch entered = new CountDownLatch(0), release = new CountDownLatch(0);
+    private static volatile CountDownLatch releaseRefundReplay = new CountDownLatch(0);
     private static HttpServer server;
     @Autowired OrderRepositoryPort orders;
     @Autowired ClaimRepositoryPort claims;
@@ -119,6 +123,8 @@ class CancellationRefundRecoveryPostgresTest {
         ClaimRepositoryAdapter adapterSpy = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(adapter);
         OrderCancellationProcessor processorSpy = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(processor);
         REQUESTS.clear(); SUCCEEDED.clear(); EXTERNAL_RECORDED.clear(); RESTORES.set(0); DROP.set(false);
+        RESTORED.clear(); DROP_RESTORATION_RESPONSE.set(false);
+        releaseRefundReplay = new CountDownLatch(0);
         entered = new CountDownLatch(0); release = new CountDownLatch(0);
         doAnswer(call -> {
             Claim candidate = call.getArgument(0);
@@ -256,6 +262,60 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(RESTORES).hasValue(0);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentRefundSuccessUsesOneClaimAndRestoresOnlyWhenOrderSettles(boolean orderMismatch) throws Exception {
+        Claim source = seed();
+        entered = new CountDownLatch(2);
+        release = new CountDownLatch(1);
+        releaseRefundReplay = new CountDownLatch(1);
+        var first = CompletableFuture.supplyAsync(() -> pipeline.progress(source), THREADS);
+        var second = CompletableFuture.supplyAsync(() -> pipeline.progress(source), THREADS);
+        try {
+            await(entered);
+            if (orderMismatch) {
+                // 두 환불 응답이 대기하는 동안 독립 커밋으로 기존 주문 불일치를 재현한다.
+                tx().executeWithoutResult(status ->
+                    assertThat(jdbc.update("update orders.orders set status = 'PREPARING', version = version + 1 where id = ?", source.orderId()))
+                        .isEqualTo(1));
+            }
+            release.countDown();
+            // 두 호출은 이미 진행 중이다. 선행 응답을 반영한 뒤 재생 응답을 보내 NOWAIT의 시간 제한에 의존하지 않는다.
+            first.applyToEither(second, result -> result).get(15, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            releaseRefundReplay.countDown();
+            CompletableFuture.allOf(first, second).get(15, TimeUnit.SECONDS);
+        }
+
+        Claim.Status expected = orderMismatch ? Claim.Status.RESTORATION_FAILED : Claim.Status.COMPLETED;
+        assertThat(List.of(first.join().status(), second.join().status())).containsExactlyInAnyOrder(Claim.Status.REQUESTED, expected);
+        Claim recorded = read(source);
+        assertThat(recorded.status()).isEqualTo(expected);
+        assertThat(recorded.hasRecordedRefund()).isTrue();
+        assertThat(recorded.expectedRefund()).isEqualTo(source.expectedRefund());
+        assertThat(recorded.nextAttemptAt()).isNull();
+        Order order = orders.findById(source.orderId()).orElseThrow();
+        if (orderMismatch) {
+            assertThat(recorded.failureCode()).isEqualTo(Claim.ORDER_STATUS_UNEXPECTED);
+            assertThat(order.status()).isEqualTo(OrderStatus.PREPARING);
+            assertThat(claims.existsFulfillmentHoldingCancellation(order.id())).isTrue();
+            assertThat(RESTORES).hasValue(0);
+        } else {
+            assertThat(order.status()).isEqualTo(OrderStatus.CANCELED);
+            assertThat(claims.existsFulfillmentHoldingCancellation(order.id())).isFalse();
+            assertThat(RESTORES).hasValue(1);
+        }
+        assertThat(SUCCEEDED).containsOnlyKeys(Long.toString(source.id()));
+        String refund = SUCCEEDED.get(Long.toString(source.id()));
+        assertThat(REQUESTS.stream().filter(request -> !request.startsWith("restore|"))).containsExactly(refund, refund);
+
+        List<String> requests = List.copyOf(REQUESTS);
+        assertThat(pipeline.progress(recorded)).isEqualTo(recorded);
+        assertThat(read(source)).isEqualTo(recorded);
+        assertThat(REQUESTS).containsExactlyElementsOf(requests);
+    }
+
     @Test
     void failureThenSuccessKeepsSuccessAndOldFailureCannotChangeNewPhase() throws Exception {
         Claim source = seed(); entered = new CountDownLatch(1); release = new CountDownLatch(1);
@@ -339,6 +399,45 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(REQUESTS.subList(0, 2)).containsExactly(REQUESTS.getFirst(), REQUESTS.getFirst());
         assertThat(SUCCEEDED).hasSize(1);
         assertThat(RESTORES).hasValue(1);
+    }
+
+    @Test
+    void restorationResponseLossReplaysSameRestorationWithoutAnotherRefund() {
+        Claim source = seed();
+        DROP_RESTORATION_RESPONSE.set(true);
+
+        Claim attempted = pipeline.progress(source);
+        Claim pending = read(source);
+        assertThat(attempted.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(pending.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(pending.version()).isEqualTo(attempted.version());
+        assertThat(pending.attemptCount()).isEqualTo(1);
+        assertThat(pending.nextAttemptAt()).isNotNull();
+        Order settled = orders.findById(source.orderId()).orElseThrow();
+        assertThat(settled.status()).isEqualTo(OrderStatus.CANCELED);
+
+        String claimId = Long.toString(source.id());
+        String refund = SUCCEEDED.get(claimId);
+        assertThat(SUCCEEDED).containsOnlyKeys(claimId);
+        assertThat(RESTORES).hasValue(1);
+        assertThat(RESTORED).containsOnlyKeys(claimId);
+        String restoration = RESTORED.get(claimId);
+        var request = JSON.readTree(restoration);
+        assertThat(request.path("reservationId").asLong()).isEqualTo(settled.stockReservationId());
+        assertThat(request.path("reason").asText()).isEqualTo("CANCELLATION");
+        var items = request.path("items");
+        assertThat(items.size()).isEqualTo(1);
+        assertThat(items.get(0).path("skuId").asLong()).isEqualTo(101L);
+        assertThat(items.get(0).path("quantity").asInt()).isEqualTo(2);
+        assertThat(REQUESTS).containsExactly(refund, "restore|" + restoration);
+
+        Claim completed = pipeline.progress(processor.hold(pending));
+        assertThat(completed.status()).isEqualTo(Claim.Status.COMPLETED);
+        assertThat(read(source)).isEqualTo(completed);
+        assertThat(orders.findById(source.orderId()).orElseThrow().version()).isEqualTo(settled.version());
+        assertThat(RESTORES).hasValue(2);
+        assertThat(RESTORED).containsOnlyKeys(claimId).containsEntry(claimId, restoration);
+        assertThat(REQUESTS).containsExactly(refund, "restore|" + restoration, "restore|" + restoration);
     }
 
     enum Failure { FLUSH, COMMIT }
@@ -552,6 +651,7 @@ class CancellationRefundRecoveryPostgresTest {
             server.createContext("/internal/v1/", exchange -> {
                 var body = JSON.readTree(exchange.getRequestBody());
                 String response;
+                boolean dropResponse = false;
                 String path = exchange.getRequestURI().getPath();
                 if (path.endsWith("/external-refund")) {
                     // #693 fake payment 원장 — 같은 claimId 의 첫 기록만 남기고(PG_VERIFIED), 다시 오면 같은 본문인지 보고 기록된 경로로 답한다(CLAIM_ALREADY_RECORDED)
@@ -568,23 +668,33 @@ class CancellationRefundRecoveryPostgresTest {
                     String fingerprint = exchange.getRequestURI() + "|" + key + "|" + body;
                     REQUESTS.add(fingerprint);
                     assertThat(key).isEqualTo(body.path("claimId").asText());
-                    SUCCEEDED.putIfAbsent(key, fingerprint);
-                    assertThat(SUCCEEDED.get(key)).isEqualTo(fingerprint);
+                    String stored = SUCCEEDED.putIfAbsent(key, fingerprint);
+                    assertThat(stored == null ? fingerprint : stored).isEqualTo(fingerprint);
                     entered.countDown(); await(release);
-                    if (DROP.getAndSet(false)) {
-                        // 성공을 기억한 뒤 응답 본문만 끊는다. 헤더 전 EOF에 대한 JDK 내부 POST 재전송과 구분한다.
-                        exchange.sendResponseHeaders(200, 100);
-                        exchange.getResponseBody().write('{');
-                        exchange.close(); return;
+                    if (stored != null) {
+                        await(releaseRefundReplay);
                     }
+                    dropResponse = DROP.getAndSet(false);
                     response = "{\"paymentId\":\"77\",\"claimId\":\"" + key + "\",\"status\":\"CANCELED\",\"canceledAmount\":" + body.path("amount").asLong() + "}";
                 } else {
-                    RESTORES.incrementAndGet(); REQUESTS.add("restore|" + body);
+                    RESTORES.incrementAndGet();
+                    String fingerprint = body.toString();
+                    REQUESTS.add("restore|" + fingerprint);
+                    String stored = RESTORED.putIfAbsent(body.path("claimId").asText(), fingerprint);
+                    assertThat(stored == null ? fingerprint : stored).isEqualTo(fingerprint);
+                    dropResponse = DROP_RESTORATION_RESPONSE.getAndSet(false);
                     String items = java.util.stream.StreamSupport.stream(body.path("items").spliterator(), false)
                         .map(item -> "{\"skuId\":\"" + item.path("skuId").asText() + "\",\"quantity\":" + item.path("quantity").asInt() + ",\"restored\":true}")
                         .collect(java.util.stream.Collectors.joining(",", "[", "]"));
                     response = "{\"restorationId\":\"1\",\"claimId\":\"" + body.path("claimId").asText() + "\",\"reservationId\":\""
                         + body.path("reservationId").asText() + "\",\"reason\":\"CANCELLATION\",\"items\":" + items + "}";
+                }
+                if (dropResponse) {
+                    // 원장은 성공을 보존하고 응답 본문만 끊어 JDK의 헤더 전 EOF 재전송과 구분한다.
+                    exchange.sendResponseHeaders(200, 100);
+                    exchange.getResponseBody().write('{');
+                    exchange.close();
+                    return;
                 }
                 byte[] bytes = ("{\"dataHeader\":{\"success\":true,\"resultCode\":null,\"resultMessage\":null,\"fieldErrors\":null},\"dataBody\":"
                     + response + "}").getBytes(StandardCharsets.UTF_8);
