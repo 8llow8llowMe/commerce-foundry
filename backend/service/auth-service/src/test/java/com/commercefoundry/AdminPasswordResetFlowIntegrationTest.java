@@ -28,6 +28,7 @@ import com.commercefoundry.support.InMemoryAdminAccessCutoffStore;
 import com.commercefoundry.support.InMemoryAuthStoresConfig;
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -38,12 +39,15 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -63,7 +67,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest(properties = {
     "auth.admin-password-reset.enabled=true",
-    "auth.admin-password-reset.reset-url=https://admin.example.com/reset",
+    "auth.admin-password-reset.reset-url=" + AdminPasswordResetFlowIntegrationTest.RESET_PAGE,
+    "auth.admin-password-reset.token-ttl=7m",
     "auth.admin-password-reset.smtp-host=smtp.example.com",
     "auth.admin-password-reset.smtp-username=test-user",
     "auth.admin-password-reset.smtp-password=test-fixture-only",
@@ -75,6 +80,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({InMemoryAuthStoresConfig.class, AdminPasswordResetFlowIntegrationTest.Stores.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class AdminPasswordResetFlowIntegrationTest {
+    static final String RESET_PAGE = "https://admin.example.com/operators/security/reset-password";
     private static final String OLD = "reset-old-password-1";
     private static final String NEXT = "reset-new-password-2";
     private static final String RESET = "/api/v1/auth/admin/password-reset";
@@ -97,6 +103,7 @@ class AdminPasswordResetFlowIntegrationTest {
     void clear() {
         store.clear();
         mailbox.link = null;
+        mailbox.recipient = null;
         mailbox.attemptedLink = null;
         mailbox.fail = false;
         mailbox.attempts = 0;
@@ -110,9 +117,13 @@ class AdminPasswordResetFlowIntegrationTest {
         Member target = seed();
         Instant issuedAt = clock.instant();
         assertThat(send(owner, target.id())).hasStatusOk();
+        assertThat(mailbox.recipient).isEqualTo(target.email());
+        URI link = URI.create(mailbox.link);
+        assertThat(link.getRawQuery()).isNull();
+        assertThat(link.getRawFragment()).matches("token=[A-Za-z0-9_-]{43}");
         String token = mailbox.token();
-        assertThat(mailbox.link).startsWith("https://admin.example.com/reset#token=");
-        assertThat(store.values.keySet()).allSatisfy(key -> assertThat(key).hasSize(64).doesNotContain(token));
+        assertThat(mailbox.link).isEqualTo(RESET_PAGE + "#token=" + token);
+        assertThat(store.values.keySet()).singleElement().asString().matches("[a-f0-9]{64}");
         assertThat(reset(token)).hasStatusOk();
         Member changed = members.findById(target.id()).orElseThrow();
         assertThat(passwords.matches(OLD, changed.passwordHash())).isFalse();
@@ -122,25 +133,44 @@ class AdminPasswordResetFlowIntegrationTest {
     }
 
     @Test
-    void expiredForgedAndReusedValidFormatLinksShareOneErrorWithoutTokenEcho() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void expiredForgedAndReusedLinksShareOneErrorWithoutEchoOrLogging(CapturedOutput output) throws Exception {
         Member owner = seed();
         assertThat(send(owner, owner.id())).hasStatusOk();
+        String usedLink = mailbox.link;
         String reused = mailbox.token();
         assertThat(reset(reused)).hasStatusOk();
-        MvcTestResult replay = reset(reused);
+        Member changed = members.findById(owner.id()).orElseThrow();
+        Optional<Instant> cutoff = cutoffs.findCutoff(owner.id());
+        MvcTestResult replay = reset(reused, OLD, "");
+        Instant issuedBefore = clock.instant();
         assertThat(send(owner, owner.id())).hasStatusOk();
+        Instant issuedAfter = clock.instant();
+        String expiredLink = mailbox.link;
         String expired = mailbox.token();
-        clock.advance(Duration.ofMinutes(16));
+        assertThat(expired).isNotEqualTo(reused);
+        Duration ttl = Duration.ofMinutes(7);
+        assertThat(store.values).hasSize(1).hasEntrySatisfying(AdminPasswordResetProcessor.fingerprint(expired), entry ->
+            assertThat(entry.expires()).isBetween(issuedBefore.plus(ttl), issuedAfter.plus(ttl)));
+        clock.advance(ttl.plusSeconds(1));
         MvcTestResult expiry = reset(expired);
         String forged = "a".repeat(43);
         MvcTestResult forgery = reset(forged);
-        for (MvcTestResult result : new MvcTestResult[] {replay, expiry, forgery}) {
+        String malformed = "malformed-reset-token-fixture";
+        for (MvcTestResult result : List.of(replay, expiry, forgery, reset(malformed))) {
             code(result, HttpStatus.BAD_REQUEST, "AUTH_061");
-            assertThat(result.getResponse().getContentAsString()).doesNotContain(reused, expired, forged);
+            assertThat(result.getResponse().getContentAsString()).doesNotContain(reused, expired, forged, malformed, NEXT, OLD, owner.email());
             assertThat(JsonPath.<Object>read(result.getResponse().getContentAsString(), "$.dataHeader"))
                 .isEqualTo(JsonPath.<Object>read(replay.getResponse().getContentAsString(), "$.dataHeader"));
         }
-        code(reset("malformed"), HttpStatus.BAD_REQUEST, "AUTH_061");
+        assertThat(members.findById(owner.id())).contains(changed);
+        assertThat(cutoffs.findCutoff(owner.id())).isEqualTo(cutoff);
+        assertThat(auditRows(owner, AdminAuditAction.ADMIN_PASSWORD_RESET_USE))
+            .extracting(AdminAuditLog::actorMemberId, AdminAuditLog::result).containsExactly(tuple(null, "SUCCESS"));
+        assertThat(output.getAll())
+            .contains("action=ADMIN_PASSWORD_RESET_LINK_SEND actorMemberId=" + owner.id() + " target=member:" + owner.id() + " result=SUCCESS",
+                "action=ADMIN_PASSWORD_RESET_USE actorMemberId=- target=member:" + owner.id() + " result=SUCCESS")
+            .doesNotContain(usedLink, expiredLink, reused, expired, forged, malformed, NEXT, OLD, owner.email());
     }
 
     @Test
@@ -451,6 +481,7 @@ class AdminPasswordResetFlowIntegrationTest {
 
     static class Mailbox implements AdminPasswordResetMailPort {
         String link;
+        String recipient;
         String attemptedLink;
         boolean fail;
         int attempts;
@@ -459,6 +490,7 @@ class AdminPasswordResetFlowIntegrationTest {
             attemptedLink = link;
             if (fail) { throw new MemberException(MemberErrorCode.ADMIN_PASSWORD_RESET_UNAVAILABLE); }
             this.link = link;
+            this.recipient = recipient;
         }
         String token() { return tokenFrom(link); }
         static String tokenFrom(String link) { return link.substring(link.indexOf("#token=") + 7); }
