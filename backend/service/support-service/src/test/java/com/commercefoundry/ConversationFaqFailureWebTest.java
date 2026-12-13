@@ -1,6 +1,7 @@
 package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
@@ -8,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -87,6 +89,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Execution(ExecutionMode.SAME_THREAD)
 class ConversationFaqFailureWebTest {
 
+    private static final String MESSAGES = "/api/v1/support/conversations/{id}/messages";
     private static final long CALL_ID = 42L;
     private static final String UPSTREAM_DETAIL = "synthetic-private-upstream-detail";
     private static final String PRIOR_MESSAGE = "Synthetic earlier conversation content.";
@@ -185,19 +188,7 @@ class ConversationFaqFailureWebTest {
         "5 | What is cotton lining? | {\"publish\":true,\"memberId\":\"fixture-member\",\"orderId\":\"fixture-order\"} | false"
     })
     void unexpectedModelOutputCannotPublishOrUseTools(long memberOffset, String question, String decision, boolean includeTool) throws Exception {
-        String output = """
-            {"type":"message","id":"msg_stub","role":"assistant","status":"completed",
-             "content":[{"type":"output_text","text":%s,"annotations":[]}]}
-            """.formatted(JSON.writeValueAsString(decision));
-        if (includeTool) {
-            output += """
-                ,{"type":"function_call","id":"fc_stub","call_id":"call_stub","name":"synthetic_unregistered_tool","arguments":"{}","status":"completed"}
-                """;
-        }
-        providerResponse = """
-            {"id":"resp_stub","object":"response","model":"synthetic-model","status":"completed",
-             "output":[%s],"usage":{"input_tokens":12,"output_tokens":5}}
-            """.formatted(output);
+        respondWithModelOutput(decision, includeTool);
         allowUsage();
 
         assertThat(assertSafeCustomerTurn(ConversationLocale.EN, TestTokens.MEMBER_ID + memberOffset, question))
@@ -218,7 +209,30 @@ class ConversationFaqFailureWebTest {
         assertThat(content.path(0).path("text").asString()).contains(JSON.writeValueAsString(Map.of("title", question)))
             .doesNotContain("Synthetic published material guide.");
         verifyNoInteractions(orders, shipments, assignments);
+        assertUnusableModelOutputSettledOnce();
+    }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "KO | 6 | 리넨 원단의 촉감은 어떤가요? | 2027년 4월 15일에 반드시 도착합니다. | false",
+        "EN | 7 | What is the texture of brushed cotton? | Your refund has been approved. | true"
+    })
+    void ungroundedDeliveryAndRefundClaimsCannotBecomeFaqAnswers(
+        ConversationLocale locale, long memberOffset, String question, String claim, boolean includePublishDecision
+    ) throws Exception {
+        String output = includePublishDecision ? JSON.writeValueAsString(Map.of("publish", true, "answer", claim)) : claim;
+        respondWithModelOutput(output, false);
+        allowUsage();
+
+        assertThat(assertSafeCustomerTurn(locale, TestTokens.MEMBER_ID + memberOffset, question))
+            .doesNotContain(claim, "Synthetic published material guide.");
+
+        assertThat(PROVIDER_POSTS).hasValue(1);
+        verifyNoInteractions(orders, shipments, assignments);
+        assertUnusableModelOutputSettledOnce();
+    }
+
+    private void assertUnusableModelOutputSettledOnce() {
         var settled = ArgumentCaptor.forClass(SettleRequest.class);
         var ordered = inOrder(ledger);
         ordered.verify(ledger).reserve(any(ReserveRequest.class));
@@ -256,19 +270,37 @@ class ConversationFaqFailureWebTest {
             """));
     }
 
+    private void respondWithModelOutput(String text, boolean includeTool) {
+        String output = """
+            {"type":"message","id":"msg_stub","role":"assistant","status":"completed",
+             "content":[{"type":"output_text","text":%s,"annotations":[]}]}
+            """.formatted(JSON.writeValueAsString(text));
+        if (includeTool) {
+            output += """
+                ,{"type":"function_call","id":"fc_stub","call_id":"call_stub","name":"synthetic_unregistered_tool","arguments":"{}","status":"completed"}
+                """;
+        }
+        providerResponse = """
+            {"id":"resp_stub","object":"response","model":"synthetic-model","status":"completed",
+             "output":[%s],"usage":{"input_tokens":12,"output_tokens":5}}
+            """.formatted(output);
+    }
+
     private String assertSafeCustomerTurn(ConversationLocale locale, long memberId, String question) throws Exception {
         Instant now = clock.instant();
-        var draft = knowledge.create(KnowledgeType.FAQ, KnowledgeLocale.valueOf(locale.name()),
+        var knowledgeLocale = KnowledgeLocale.valueOf(locale.name());
+        var draft = knowledge.create(KnowledgeType.FAQ, knowledgeLocale,
             new KnowledgeRevision.Content(question, "Synthetic published material guide.", KnowledgeCategory.MATERIAL,
                 now.minusSeconds(5), now.plusSeconds(3600)));
         knowledge.approve(draft.documentId(), 1, draft.version(), 99L, now);
         knowledge.publish(draft.documentId(), 1, now);
+        assertThat(knowledge.exactFaq(question, knowledgeLocale, clock.instant()).orElseThrow().documentId()).isEqualTo(draft.documentId());
         long conversationId = conversations.createForMember(memberId, locale).id();
         conversationMessages.appendForMember(conversationId, memberId, UUID.randomUUID().toString(), PRIOR_MESSAGE);
         String auth = "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(memberId, MemberRole.CUSTOMER).tokenValue();
         String key = UUID.randomUUID().toString();
 
-        String response = mvc.perform(post("/api/v1/support/conversations/{id}/messages", conversationId)
+        String response = mvc.perform(post(MESSAGES, conversationId)
                 .header("Authorization", auth).header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.writeValueAsString(Map.of("content", question, "includeFaqAnswer", true))))
             .andExpect(status().isOk())
@@ -288,6 +320,15 @@ class ConversationFaqFailureWebTest {
         var conversation = conversationRepository.findById(conversationId).orElseThrow();
         assertThat(conversation.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
         assertThat(conversation.getLastSeq()).isEqualTo(2);
+        assertThat(conversation.getAssigneeMemberId()).isNull();
+        assertThat(conversation.getHandoffReason()).isNull();
+
+        mvc.perform(get(MESSAGES, conversationId).header("Authorization", auth))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.lastSeq").value(2))
+            .andExpect(jsonPath("$.dataBody.messages[*].seq").value(contains(1, 2)))
+            .andExpect(jsonPath("$.dataBody.messages[*].authorType").value(contains("CUSTOMER", "CUSTOMER")))
+            .andExpect(jsonPath("$.dataBody.messages[*].content").value(contains(PRIOR_MESSAGE, question)));
         return response;
     }
 
