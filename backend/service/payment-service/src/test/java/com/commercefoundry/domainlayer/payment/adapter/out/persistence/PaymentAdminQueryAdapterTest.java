@@ -31,21 +31,17 @@ import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=payment",
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "spring.jpa.properties.hibernate.generate_statistics=true"})
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, PaymentAdminCustomRepositoryImpl.class, PaymentAdminQueryAdapter.class})
 class PaymentAdminQueryAdapterTest {
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/payment-schema.sql");
+    static final PostgreSQLContainer POSTGRES = PaymentRepositoryTestPostgres.instance();
     @Autowired private TestEntityManager em;
     @Autowired private PaymentAdminQueryPort port;
 

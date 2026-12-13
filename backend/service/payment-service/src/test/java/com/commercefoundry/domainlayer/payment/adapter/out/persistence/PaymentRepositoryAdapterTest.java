@@ -42,8 +42,6 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -55,7 +53,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * 제약 위반은 테스트 하나에 하나만 낸다 — PostgreSQL 은 첫 오류 뒤 트랜잭션을 중단한다 ({@code bootstrap-conventions.md} 리포지토리 테스트).
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -67,9 +64,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, PaymentRepositoryAdapter.class, PaymentMapperImpl.class})
 class PaymentRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/payment-schema.sql");
+    static final PostgreSQLContainer POSTGRES = PaymentRepositoryTestPostgres.instance();
 
     private static final long OTHER_PAYMENT_ID = PAYMENT_ID + 1;
     private static final long OTHER_ORDER_ID = ORDER_ID + 1;
