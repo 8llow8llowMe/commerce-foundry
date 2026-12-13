@@ -16,8 +16,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -250,6 +252,89 @@ class ConversationCommittedAutomationDeliveryPostgresTest {
         verify(shipments).findOrder(ORDER, OWNER);
         verify(shipments).findShipment(ORDER, OWNER);
         verifyNoMoreInteractions(shipments);
+    }
+
+    @Test
+    void discardsUncommittedShipmentAfterAgentAcceptanceAndReply() throws Exception {
+        long memberId = OWNER + 20;
+        var lookupEntered = new CountDownLatch(1);
+        var releaseLookup = new CountDownLatch(1);
+        when(shipments.findOrder(ORDER, memberId)).thenReturn(Optional.of(OrderStage.SHIPPING));
+        when(shipments.findShipment(ORDER, memberId)).thenAnswer(call -> {
+            lookupEntered.countDown();
+            assertThat(releaseLookup.await(30, SECONDS)).as("완료된 배송 조회 결과를 반환한다").isTrue();
+            return Optional.of(ShipmentState.IN_TRANSIT);
+        });
+        doAnswer(call -> {
+            events.publishEvent(call.getArgument(0, ConversationStreamEvent.class));
+            return null;
+        }).when(publisher).publish(any(ConversationStreamEvent.class));
+        useInMemoryTickets();
+
+        String owner = bearer(memberId, MemberRole.CUSTOMER);
+        String agent = bearer(AGENT_MEMBER, MemberRole.MANAGER);
+        long id = Long.parseLong(body(mvc.perform(post(CUSTOMER_PATH).header("Authorization", owner)
+            .contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"EN\"}"))).path("id").asString());
+        var live = subscribe(id, owner, 0);
+        assertSnapshot(live.getFirst(), 0, AI_ACTIVE.name(), 0, List.of());
+
+        var logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        var audit = new ListAppender<ILoggingEvent>();
+        audit.start();
+        logger.addAppender(audit);
+        String sourceKey = UUID.randomUUID().toString();
+        try (var requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            var original = requests.submit(() -> send(CUSTOMER_PATH, id, owner, sourceKey, QUESTION));
+            try {
+                assertThat(lookupEntered.await(10, SECONDS)).as("배송 조회가 상담원 수락 전에 시작된다").isTrue();
+                var source = messages.findByConversationIdAndClientMessageId(id, sourceKey).orElseThrow();
+                var reply = requests.submit(() -> acceptAndReply(id, owner, agent)).get(10, SECONDS);
+                var accepted = conversations.findById(id).orElseThrow();
+                assertThat(accepted.getStatus()).isEqualTo(HUMAN_ACTIVE);
+                assertThat(accepted.getAssigneeMemberId()).isEqualTo(AGENT_MEMBER);
+
+                var historyBeforeResult = history(id, owner, 0);
+                var customerMessage = historyBeforeResult.path("messages").path(0);
+                var agentMessage = historyBeforeResult.path("messages").path(1);
+                assertMessage(customerMessage, source.getId(), 1, CUSTOMER.name(), MASKED_QUESTION);
+                assertMessage(agentMessage, reply.path("id").asLong(), 2, AGENT.name(), AGENT_REPLY);
+                assertThat(historyBeforeResult.path("messages")).containsExactly(customerMessage, agentMessage);
+                assertThat(live).hasSize(5);
+                assertCreated(live.get(1), customerMessage);
+                assertThat(live.get(2).path("status").asString()).isEqualTo(WAITING_AGENT.name());
+                assertThat(live.get(3).path("status").asString()).isEqualTo(HUMAN_ACTIVE.name());
+                assertCreated(live.getLast(), agentMessage);
+                var framesBeforeResult = List.copyOf(live);
+                var transitionsBeforeResult = conversationEvents.findByConversationIdOrderByIdAsc(id);
+                assertThat(transitionsBeforeResult)
+                    .extracting(ConversationEventEntity::getKind, ConversationEventEntity::getFromStatus, ConversationEventEntity::getToStatus)
+                    .containsExactly(tuple(HANDOFF_REQUESTED, AI_ACTIVE, WAITING_AGENT), tuple(ASSIGNED, WAITING_AGENT, HUMAN_ACTIVE));
+
+                assertThat(original.isDone()).as("상담원 답변이 커밋될 때까지 배송 조회가 대기한다").isFalse();
+                releaseLookup.countDown();
+                assertMessage(original.get(10, SECONDS), source.getId(), 1, CUSTOMER.name(), MASKED_QUESTION);
+
+                assertThat(messages.findByConversationIdAndSourceCustomerMessageId(id, source.getId())).isEmpty();
+                assertThat(conversations.findById(id).orElseThrow().getLastSeq()).isEqualTo(2);
+                verify(publisher, never()).publish(argThat(event -> event.authorType() == AI));
+                assertThat(history(id, owner, 0)).isEqualTo(historyBeforeResult);
+                assertThat(live).containsExactlyElementsOf(framesBeforeResult);
+                var reconnected = subscribe(id, owner, 1);
+                assertThat(reconnected).hasSize(1);
+                assertSnapshot(reconnected.getFirst(), 1, HUMAN_ACTIVE.name(), 2, List.of(agentMessage));
+                assertThat(conversationEvents.findByConversationIdOrderByIdAsc(id))
+                    .usingRecursiveComparison().isEqualTo(transitionsBeforeResult);
+                String auditSuffix = " actorMemberId=" + AGENT_MEMBER + " target=conversation:" + id + " result=SUCCESS";
+                assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .containsExactly("action=CONVERSATION_ASSIGN" + auditSuffix, "action=CONVERSATION_MESSAGE_SEND" + auditSuffix);
+            } finally {
+                releaseLookup.countDown();
+            }
+        } finally {
+            logger.detachAppender(audit);
+            audit.stop();
+        }
+        verify(shipments).findShipment(ORDER, memberId);
     }
 
     @Test
