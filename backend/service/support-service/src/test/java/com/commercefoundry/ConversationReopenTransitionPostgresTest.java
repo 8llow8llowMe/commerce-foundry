@@ -5,6 +5,7 @@ import static com.commercefoundry.domainlayer.conversation.domain.model.Conversa
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.HANDOFF_CANCELLED;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.HANDOFF_REQUESTED;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind.STATUS_CHANGED;
+import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale.EN;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.AI_ACTIVE;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.CLOSED;
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.HUMAN_ACTIVE;
@@ -12,6 +13,7 @@ import static com.commercefoundry.domainlayer.conversation.domain.model.Conversa
 import static com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus.WAITING_AGENT;
 import static com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason.CUSTOMER_REQUEST;
 import static com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType.AGENT;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -38,7 +40,12 @@ import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
 import org.assertj.core.groups.Tuple;
+import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -48,11 +55,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -60,7 +69,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(properties = {
-    "spring.jpa.hibernate.ddl-auto=validate", "support.ai.enabled=false", "ai.enabled=false", "support.stream.relay.enabled=false"
+    "spring.jpa.hibernate.ddl-auto=validate",
+    "spring.jpa.properties.hibernate.session_factory.statement_inspector="
+        + "com.commercefoundry.ConversationReopenTransitionPostgresTest$FollowUpInsertProbe",
+    "support.ai.enabled=false", "ai.enabled=false", "support.stream.relay.enabled=false"
 })
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
@@ -256,6 +268,73 @@ class ConversationReopenTransitionPostgresTest {
         assertThat(outbox.count()).isEqualTo(noticeCount + 2);
     }
 
+    @Test
+    void concurrentFollowUpOpensAfterResolutionConvergeOnOneNewConversation() throws Exception {
+        long ownerId = 471_540_030L;
+        String owner = bearer(ownerId, MemberRole.CUSTOMER);
+        String operator = bearer(OPERATOR_ID, MemberRole.MANAGER);
+        long originalId = id(open(owner, "KO"));
+        append(originalId, owner, MESSAGE_KEY, ORIGINAL_QUESTION).andExpect(status().isOk());
+        requestHandoff(originalId, owner).andExpect(status().isOk());
+        assign(originalId, operator).andExpect(status().isOk());
+        changeStatus(originalId, operator, RESOLVED).andExpect(status().isOk());
+
+        var original = storedConversation(originalId);
+        assertThat(original.conversation().getStatus()).isEqualTo(RESOLVED);
+        assertThat(original.history()).extracting(ConversationEventEntity::getKind).containsExactly(HANDOFF_REQUESTED, ASSIGNED, STATUS_CHANGED);
+        assertThat(original.notices()).hasSize(1);
+        assertThat(conversations.findByOpenMemberId(ownerId)).isEmpty();
+        long noticeCount = outbox.count();
+
+        var winner = raceFollowUpOpens(owner, EN.name());
+        long followUpId = id(winner);
+        assertThat(followUpId).isNotEqualTo(originalId);
+        assertThat(winner.path("locale").asString()).isEqualTo(EN.name());
+        assertThat(winner.path("status").asString()).isEqualTo(AI_ACTIVE.name());
+        assertThat(open(owner, EN.name())).isEqualTo(winner);
+
+        assertThat(conversations.findAll()).filteredOn(row -> Long.valueOf(ownerId).equals(row.getMemberId()))
+            .extracting(ConversationEntity::getId).containsExactlyInAnyOrder(originalId, followUpId);
+        assertThat(conversations.findByOpenMemberId(ownerId)).hasValueSatisfying(row -> {
+            assertThat(row.getId()).isEqualTo(followUpId);
+            assertThat(row.getStatus()).isEqualTo(AI_ACTIVE);
+            assertThat(row.getLocale()).isEqualTo(EN);
+        });
+        assertThat(storedConversation(originalId)).usingRecursiveComparison().isEqualTo(original);
+        assertThat(outboxRows(followUpId)).isEmpty();
+        assertThat(outbox.count()).isEqualTo(noticeCount);
+    }
+
+    private JsonNode raceFollowUpOpens(String owner, String locale) throws Exception {
+        var inserts = new CyclicBarrier(2);
+        var requests = Executors.newFixedThreadPool(2);
+        try {
+            var firstRequest = requests.submit(() -> openAtInsert(owner, locale, inserts));
+            var secondRequest = requests.submit(() -> openAtInsert(owner, locale, inserts));
+            var first = firstRequest.get(20, SECONDS);
+            var second = secondRequest.get(20, SECONDS);
+            boolean firstWon = first.andReturn().getResponse().getStatus() == HttpStatus.OK.value();
+            var winner = firstWon ? first : second;
+            var loser = firstWon ? second : first;
+            loser.andExpect(status().isConflict()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_016"));
+            return body(winner.andExpect(status().isOk()));
+        } finally {
+            requests.shutdownNow();
+            assertThat(requests.awaitTermination(10, SECONDS)).as("follow-up HTTP requests finished").isTrue();
+        }
+    }
+
+    private ResultActions openAtInsert(String owner, String locale, CyclicBarrier inserts) throws Exception {
+        FollowUpInsertProbe.BEFORE_INSERT.set(inserts);
+        try {
+            var result = postOpen(owner, locale);
+            assertThat(FollowUpInsertProbe.BEFORE_INSERT.get()).as("HTTP request reached the conversation INSERT").isNull();
+            return result;
+        } finally {
+            FollowUpInsertProbe.BEFORE_INSERT.remove();
+        }
+    }
+
     private StoredConversation storedConversation(long id) {
         return new StoredConversation(conversations.findById(id).orElseThrow(), events.findByConversationIdOrderByIdAsc(id),
             messages.findAll(Sort.by("seq")).stream().filter(row -> row.getConversationId() == id).toList(), outboxRows(id));
@@ -302,8 +381,12 @@ class ConversationReopenTransitionPostgresTest {
     }
 
     private JsonNode open(String owner, String locale) throws Exception {
-        return body(mvc.perform(post(CUSTOMER_PATH).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
-            .content(json.createObjectNode().put("locale", locale).toString())).andExpect(status().isOk()));
+        return body(postOpen(owner, locale).andExpect(status().isOk()));
+    }
+
+    private ResultActions postOpen(String owner, String locale) throws Exception {
+        return mvc.perform(post(CUSTOMER_PATH).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+            .content(json.createObjectNode().put("locale", locale).toString()));
     }
 
     private ResultActions requestHandoff(long id, String owner) throws Exception {
@@ -347,5 +430,29 @@ class ConversationReopenTransitionPostgresTest {
 
     private static String auditLine(String action, long id, String result) {
         return "action=" + action + " actorMemberId=" + OPERATOR_ID + " target=conversation:" + id + " result=" + result;
+    }
+
+    public static class FollowUpInsertProbe implements StatementInspector {
+
+        private static final ThreadLocal<CyclicBarrier> BEFORE_INSERT = new ThreadLocal<>();
+
+        @Override
+        public String inspect(String sql) {
+            var inserts = BEFORE_INSERT.get();
+            if (inserts != null && sql.startsWith("insert into support.support_conversation ")) {
+                BEFORE_INSERT.remove();
+                // 두 요청이 열린 대화가 없다고 읽고 INSERT에 도달할 때까지 SQL 실행을 멈춘다.
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).as("HTTP request has an active transaction").isTrue();
+                try {
+                    inserts.await(10, SECONDS);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("Interrupted while waiting for both conversation inserts", exception);
+                } catch (BrokenBarrierException | TimeoutException exception) {
+                    throw new AssertionError("Both HTTP requests must reach the conversation INSERT", exception);
+                }
+            }
+            return sql;
+        }
     }
 }
