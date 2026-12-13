@@ -22,9 +22,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.ContributionMarginSourceClientAdapter;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.PaymentFeeSnapshotClient;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.SkuCostSnapshotClient;
+import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.SkuCostSnapshotClient.Point;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RecordedRefund;
@@ -93,6 +95,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -760,6 +763,89 @@ class ContributionMarginReportRequestPostgresTest {
         SKU_COST_SERVER.stubFor(WireMock.post(urlEqualTo(SKU_COST_PATH)).withRequestBody(equalToJson(requestBody)).willReturn(okJson("""
             {"dataHeader":{"success":true},"dataBody":{"items":[{"skuId":"201","at":"%s","costs":[%s]}]}}
             """.formatted(approvedAt, costs))));
+    }
+
+    @Test
+    void preservesMissingAndConfirmedZeroCostsForPartialCancellationsInOneReport() {
+        var krw = CurrencyCode.KRW;
+        var query = new Query(Instant.parse(FROM), Instant.parse(TO), krw);
+        var approved = orderFacts(1, krw, 1_000, 1, List.of());
+        var confirmedZero = partiallyCanceledOrder(2, krw, 1_200);
+        var missingCosts = partiallyCanceledOrder(3, krw, 3_000);
+        var missingFee = partiallyCanceledOrder(4, krw, 2_500);
+        var costClient = mock(SkuCostSnapshotClient.class);
+        var feeClient = mock(PaymentFeeSnapshotClient.class);
+        var adapter = new ContributionMarginSourceClientAdapter(costClient, feeClient, sourceResponses);
+        String zeroCosts = """
+            {"costType":{"code":"GOODS"},"amount":{"amount":0,"currency":"KRW"},"effectiveFrom":"%1$s","recordedAt":"%1$s"},
+            {"costType":{"code":"PACKAGING"},"amount":{"amount":0,"currency":"KRW"},"effectiveFrom":"%1$s","recordedAt":"%1$s"}
+            """.formatted(FROM);
+        when(costClient.query(any())).thenReturn(Response.success(json.readValue("""
+            {"items":[{"skuId":"201","at":"%1$s","costs":[%2$s]},
+                      {"skuId":"202","at":"%1$s","costs":[%2$s]},
+                      {"skuId":"204","at":"%1$s","costs":[%2$s]}]}
+            """.formatted(FROM, zeroCosts), SkuCostSnapshotClient.Snapshot.class)));
+        when(feeClient.getFees(anyList())).thenReturn(Response.success(json.readValue("""
+            {"settlementEnabled":true,"items":[
+                {"paymentId":"1001","feeStatus":{"code":"CONFIRMED"},"feeAmount":{"amount":0,"currency":"KRW"}},
+                {"paymentId":"1002","feeStatus":{"code":"CONFIRMED"},"feeAmount":{"amount":0,"currency":"KRW"}},
+                {"paymentId":"1003","feeStatus":{"code":"CONFIRMED"},"feeAmount":{"amount":0,"currency":"KRW"}}]}
+            """, PaymentFeeSnapshotClient.Snapshot.class)));
+        when(costsAndFees.findCosts(anyList())).thenAnswer(invocation -> adapter.findCosts(invocation.getArgument(0)));
+        when(costsAndFees.findPaymentFees(anyList())).thenAnswer(invocation -> adapter.findPaymentFees(invocation.getArgument(0)));
+        String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
+        long id = Long.parseLong(jobId);
+        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query,
+            Set.of(Approval.of(approved), Approval.of(confirmedZero), Approval.of(missingCosts), Approval.of(missingFee)),
+            List.of(approved, confirmedZero, missingCosts, missingFee)));
+
+        deliver(signal(jobId));
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
+        var stored = json.readValue(jobs.findSucceededResultJson(id, TYPE).orElseThrow(), ContributionMarginReportSnapshot.class);
+        assertThat(stored.currencies()).containsExactly(new ContributionMarginReportSnapshot.CurrencyRow(krw,
+            new Totals(7_700, 0, 0, 0, 0, 0, 0, Set.of(Reason.GOODS_COST_MISSING, Reason.PACKAGING_COST_MISSING, Reason.FEE_UNAVAILABLE)),
+            List.of(new ContributionMarginReportSnapshot.ProductRow(301, new Totals(1_000, 0, 0, 0, 0, 0, 0, Set.of())),
+                new ContributionMarginReportSnapshot.ProductRow(302, new Totals(1_200, 0, 0, 0, 0, 0, 0, Set.of())),
+                new ContributionMarginReportSnapshot.ProductRow(303,
+                    new Totals(3_000, 0, 0, 0, 0, 0, 0, Set.of(Reason.GOODS_COST_MISSING, Reason.PACKAGING_COST_MISSING))),
+                new ContributionMarginReportSnapshot.ProductRow(304, new Totals(2_500, 0, 0, 0, 0, 0, 0, Set.of(Reason.FEE_UNAVAILABLE))))));
+
+        var body = assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk().bodyJson();
+        String section = "$.dataBody.currencies[0]";
+        String sales = section + ".salesRanking";
+        String margin = section + ".marginRanking";
+        body.extractingPath(section + ".totals.status.code").isEqualTo("INCOMPLETE");
+        body.extractingPath(section + ".totals.contributionMargin").isNull();
+        body.extractingPath(sales + "[*].productId").asArray().containsExactly("303", "304", "302", "301");
+        body.extractingPath(sales + "[*].totals.merchandiseNetSales.amount").asArray().containsExactly(3_000, 2_500, 1_200, 1_000);
+        for (String field : List.of("knownGoodsCost", "knownPackagingCost", "knownNetPaymentFee")) {
+            body.extractingPath(sales + "[*].totals." + field + ".amount").asArray().containsExactly(0, 0, 0, 0);
+            body.extractingPath(sales + "[*].totals." + field + ".currency").asArray().containsExactly("KRW", "KRW", "KRW", "KRW");
+        }
+        body.extractingPath(sales + "[*].totals.status.code").asArray().containsExactly("INCOMPLETE", "INCOMPLETE", "COMPLETE", "COMPLETE");
+        body.extractingPath(sales + "[0].totals.reasons[*].code").asArray().containsExactly("GOODS_COST_MISSING", "PACKAGING_COST_MISSING");
+        body.extractingPath(sales + "[0].totals.contributionMargin").isNull();
+        body.extractingPath(sales + "[1].totals.reasons[*].code").asArray().containsExactly("FEE_UNAVAILABLE");
+        body.extractingPath(sales + "[1].totals.contributionMargin").isNull();
+        body.extractingPath(sales + "[2].totals.reasons").asArray().isEmpty();
+        body.extractingPath(margin + "[*].productId").asArray().containsExactly("302", "301");
+        body.extractingPath(margin + "[*].totals.contributionMargin.amount").asArray().containsExactly(1_200, 1_000);
+
+        var costQuery = ArgumentCaptor.forClass(SkuCostSnapshotClient.Query.class);
+        verify(costClient).query(costQuery.capture());
+        assertThat(costQuery.getValue().items()).containsExactlyInAnyOrder(
+            new Point(201, query.from()), new Point(202, query.from()), new Point(203, query.from()), new Point(204, query.from()));
+        var paymentIds = ArgumentCaptor.<List<Long>>captor();
+        verify(feeClient).getFees(paymentIds.capture());
+        assertThat(paymentIds.getValue()).containsExactlyInAnyOrder(1_001L, 1_002L, 1_003L, 1_004L);
+        verifyNoMoreInteractions(costClient, feeClient);
+    }
+
+    private static ContributionMarginOrderFacts partiallyCanceledOrder(long id, CurrencyCode currency, long price) {
+        var refund = new RecordedRefund(900 + id, RefundKind.CANCELLATION, Money.of(price, currency), null, RestockState.NOT_APPLICABLE,
+            List.of(new RefundItem(100 + id, 1, null)));
+        return orderFacts(id, currency, price, 2, List.of(refund));
     }
 
     @Test
