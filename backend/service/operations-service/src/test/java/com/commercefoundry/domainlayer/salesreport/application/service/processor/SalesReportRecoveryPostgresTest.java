@@ -14,6 +14,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -75,6 +76,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -84,14 +86,20 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import net.ttddyy.dsproxy.ExecutionInfo;
 import net.ttddyy.dsproxy.QueryInfo;
 import net.ttddyy.dsproxy.listener.QueryExecutionListener;
 import net.ttddyy.dsproxy.support.ProxyDataSource;
 import net.ttddyy.dsproxy.support.ProxyDataSourceBuilder;
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.BeanPostProcessor;
@@ -110,6 +118,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = {
@@ -135,6 +144,7 @@ class SalesReportRecoveryPostgresTest {
     private static final Instant BEFORE_MIDNIGHT = Instant.parse("2026-11-01T14:59:50Z");
     private static final LocalDate OCTOBER_END = LocalDate.of(2026, 10, 31);
     private static final Duration LEASE = Duration.ofSeconds(5);
+    private static final Pattern DAILY_SELECT = Pattern.compile("\\bfrom operations\\.(sales_daily_\\w+)\\b.*\\.sales_date between \\? and \\?");
 
     @Container
     @ServiceConnection
@@ -162,7 +172,7 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private MutableClock clock;
     @Autowired private TransactionTemplate transactions;
     @Autowired private PlatformTransactionManager transactionManager;
-    @Autowired private ProductReadInterleave productRead;
+    @Autowired private SalesReportSqlObserver sqlObserver;
     @MockitoBean private NotificationRecipientPort recipients;
     @MockitoBean private OrderSalesSummaryClient orders;
     @MockitoBean private PaymentApprovalSummaryClient payments;
@@ -344,7 +354,7 @@ class SalesReportRecoveryPostgresTest {
         var write = new TransactionTemplate(transactionManager);
         write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         var recomputed = new AtomicBoolean();
-        productRead.afterNextSelect(() -> {
+        sqlObserver.afterNextProductSum(() -> {
             write.executeWithoutResult(status -> {
                 dailyWriter.replace(new SalesDailyReport(start, "v1", false, clock.instant(), List.of(summary(300, 0)),
                     List.of(product(250)), List.of(new SalesDailyReport.PaymentMethod("KRW", "EASY_PAY", 1, 350))));
@@ -358,7 +368,7 @@ class SalesReportRecoveryPostgresTest {
         try {
             original = worker.execute(execution(running));
         } finally {
-            productRead.clear();
+            sqlObserver.clear();
         }
         assertThat(recomputed).isTrue();
         long firstReportId = reportId(original.resultJson());
@@ -982,6 +992,121 @@ class SalesReportRecoveryPostgresTest {
         assertThat(alertCount(firstReportId) + alertCount(secondReportId)).isZero();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "WEEKLY, 2024-04-08, 2024-04-14, 2024-04-01, 2024-04-07",
+        "MONTHLY, 2024-06-01, 2024-06-30, 2024-05-01, 2024-05-31"
+    })
+    void generatesPeriodReportsWithFiveBoundedReadsAtBothOrderVolumes(
+        SalesReportPeriod.Type type, LocalDate start, LocalDate end, LocalDate previousStart, LocalDate previousEnd
+    ) {
+        LocalDate beforePrevious = previousStart.minusDays(1);
+        LocalDate afterCurrent = end.plusDays(1);
+        writeReadBudgetDay(beforePrevious, 11, 9, true);
+        writeReadBudgetDay(previousStart, 2, 4, true);
+        writeReadBudgetDay(previousEnd, 3, 5, true);
+        writeReadBudgetDay(afterCurrent, 13, 12, true);
+
+        for (int krwOrdersPerDay : List.of(1, 250)) {
+            writeReadBudgetDay(start, krwOrdersPerDay, 2, false);
+            writeReadBudgetDay(end, krwOrdersPerDay, 2, false);
+            var sourceRows = dailySourceRows(beforePrevious, afterCurrent);
+            String payload = """
+                {"period":"%s","date":"%s","source":"REQUESTED"}
+                """.formatted(type, start);
+            String key = "test:read-budget:" + type + ":" + krwOrdersPerDay;
+            Job running = claim(registration.register(new JobRequest(TYPE, payload, key, 7L, 0, null)).job(), "read-budget");
+
+            var queries = new ArrayList<QueryInfo>();
+            sqlObserver.capture(queries);
+            JobOutcome outcome;
+            try {
+                outcome = worker.execute(execution(running));
+            } finally {
+                sqlObserver.clear();
+            }
+
+            var currentBounds = List.of(start, end);
+            assertThat(queries).as("%s reads for %d KRW orders per day", type, krwOrdersPerDay)
+                .filteredOn(query -> sql(query).startsWith("select "))
+                .extracting(SalesReportRecoveryPostgresTest::dailyReadRange)
+                .containsExactlyInAnyOrder(
+                    tuple("sales_daily_summary", currentBounds),
+                    tuple("sales_daily_summary", List.of(previousStart, previousEnd)),
+                    tuple("sales_daily_product", currentBounds),
+                    tuple("sales_daily_product", currentBounds),
+                    tuple("sales_daily_payment_method", currentBounds)
+                );
+            assertThat(queries).filteredOn(query -> !sql(query).startsWith("select ")).singleElement()
+                .satisfies(query -> assertThat(sql(query)).startsWith("insert into operations.sales_report "));
+            assertThat(dailySourceRows(beforePrevious, afterCurrent)).isEqualTo(sourceRows);
+
+            var report = store.get(reportId(outcome.resultJson())).result();
+            assertThat(report.path("truncatedDates").size()).isZero();
+            assertThat(report.path("currencies")).satisfiesExactly(
+                krw -> assertReadBudgetCurrency(krw, "KRW", krwOrdersPerDay * 2L, 5, 10),
+                usd -> assertReadBudgetCurrency(usd, "USD", 4, 9, 7)
+            );
+            assertThat(results.succeed(running.id(), running.workerId(), running.attempt(), outcome.resultJson())).isTrue();
+        }
+        verifyNoInteractions(orders, payments, categories);
+    }
+
+    private void writeReadBudgetDay(LocalDate date, int krwOrders, int usdOrders, boolean truncated) {
+        // Each synthetic order buys a distinct product within its currency, so order volume also varies stored product row count.
+        var products = Stream.concat(readBudgetProducts("KRW", krwOrders, 10), readBudgetProducts("USD", usdOrders, 7)).toList();
+        dailyWriter.replace(new SalesDailyReport(date, "v1", truncated, clock.instant(),
+            List.of(
+                new SalesDailyReport.Summary("KRW", "DOMESTIC", krwOrders, krwOrders * 10L, 0, krwOrders * 10L, 0, krwOrders * 10L, 0, 0),
+                new SalesDailyReport.Summary("USD", "INTERNATIONAL", usdOrders, usdOrders * 7L, 0, usdOrders * 7L, 0, usdOrders * 7L, 0, 0)
+            ), products, List.of(
+                new SalesDailyReport.PaymentMethod("KRW", "CARD", krwOrders, krwOrders * 10L),
+                new SalesDailyReport.PaymentMethod("USD", "CARD", usdOrders, usdOrders * 7L)
+            )));
+    }
+
+    private static Stream<SalesDailyReport.Product> readBudgetProducts(String currency, int orders, long lineAmount) {
+        return IntStream.range(0, orders).mapToObj(order ->
+            new SalesDailyReport.Product(10_000L + order, currency, "합성 상품", 1, lineAmount, 1, null, null, null, null));
+    }
+
+    private List<String> dailySourceRows(LocalDate from, LocalDate to) {
+        return Stream.of("sales_daily_summary", "sales_daily_product", "sales_daily_payment_method")
+            .map(table -> jdbc.queryForObject("""
+                select jsonb_agg(to_jsonb(source) order by source.id)::text
+                from operations.%s source where source.sales_date between ? and ?
+                """.formatted(table), String.class, from, to)).toList();
+    }
+
+    private static void assertReadBudgetCurrency(JsonNode section, String currency, long orders, long previousOrders, long unitAmount) {
+        assertThat(section.path("currency").asString()).isEqualTo(currency);
+        assertThat(section.path("totals").path("orderCount").asLong()).isEqualTo(orders);
+        assertThat(section.path("totals").path("netAmount").asLong()).isEqualTo(orders * unitAmount);
+        assertThat(section.path("comparison").path("previousOrderCount").asLong()).isEqualTo(previousOrders);
+        assertThat(section.path("comparison").path("previousNetAmount").asLong()).isEqualTo(previousOrders * unitAmount);
+        assertThat(section.path("categories")).singleElement()
+            .satisfies(category -> assertThat(category.path("lineAmount").asLong()).isEqualTo(orders * unitAmount));
+        assertThat(section.path("paymentMethods")).singleElement().satisfies(method -> {
+            assertThat(method.path("method").asString()).isEqualTo("CARD");
+            assertThat(method.path("approvalCount").asLong()).isEqualTo(orders);
+            assertThat(method.path("grossApprovedAmount").asLong()).isEqualTo(orders * unitAmount);
+        });
+    }
+
+    private static Tuple dailyReadRange(QueryInfo query) {
+        var range = DAILY_SELECT.matcher(sql(query));
+        assertThat(range.find()).as("daily date range in %s", query.getQuery()).isTrue();
+        var parameterSets = query.getParametersList();
+        assertThat(parameterSets).hasSize(1);
+        var binds = parameterSets.getFirst();
+        assertThat(binds).extracting(bind -> bind.getArgs()[0]).containsExactly(1, 2);
+        return tuple(range.group(1), binds.stream().map(bind -> LocalDate.parse(bind.getArgs()[1].toString())).toList());
+    }
+
+    private static String sql(QueryInfo query) {
+        return query.getQuery().stripLeading().toLowerCase(Locale.ROOT);
+    }
+
     private void stubDailySources(Instant from, Instant to) {
         var domestic = new OrderSalesSummaryInternalResponse.Group("DOMESTIC", 2L, new Money(95_000L, "KRW"), new Money(5_000L, "KRW"),
             new Money(100_000L, "KRW"), new Money(20_000L, "KRW"), new Money(80_000L, "KRW"), 1L, 0L);
@@ -1089,34 +1214,44 @@ class SalesReportRecoveryPostgresTest {
             """, date);
     }
 
-    static class ProductReadInterleave implements QueryExecutionListener {
+    static class SalesReportSqlObserver implements QueryExecutionListener {
 
         private final ThreadLocal<Runnable> afterSelect = new ThreadLocal<>();
+        private final ThreadLocal<List<QueryInfo>> capture = new ThreadLocal<>();
 
-        void afterNextSelect(Runnable action) {
+        void afterNextProductSum(Runnable action) {
             afterSelect.set(action);
+        }
+
+        void capture(List<QueryInfo> queries) {
+            capture.set(queries);
         }
 
         void clear() {
             afterSelect.remove();
+            capture.remove();
         }
 
         @Override
         public void beforeQuery(ExecutionInfo execution, List<QueryInfo> queries) {
+            List<QueryInfo> captured = capture.get();
+            if (captured != null) {
+                captured.addAll(queries);
+            }
         }
 
         @Override
         public void afterQuery(ExecutionInfo execution, List<QueryInfo> queries) {
             Runnable action = afterSelect.get();
-            if (action != null && execution.isSuccess() && queries.stream().anyMatch(ProductReadInterleave::isProductSum)) {
-                clear();
+            if (action != null && execution.isSuccess() && queries.stream().anyMatch(SalesReportSqlObserver::isProductSum)) {
+                afterSelect.remove();
                 action.run();
             }
         }
 
         private static boolean isProductSum(QueryInfo query) {
-            String sql = query.getQuery().stripLeading().toLowerCase(Locale.ROOT);
-            return sql.startsWith("select ") && sql.contains("sales_daily_product ") && sql.contains(" group by ");
+            String statement = sql(query);
+            return statement.startsWith("select ") && statement.contains("sales_daily_product ") && statement.contains(" group by ");
         }
     }
 
@@ -1124,12 +1259,12 @@ class SalesReportRecoveryPostgresTest {
     static class Config {
 
         @Bean
-        ProductReadInterleave productReadInterleave() {
-            return new ProductReadInterleave();
+        SalesReportSqlObserver salesReportSqlObserver() {
+            return new SalesReportSqlObserver();
         }
 
         @Bean
-        static BeanPostProcessor observeProductRead(ObjectProvider<ProductReadInterleave> observers) {
+        static BeanPostProcessor observeSalesReportSql(ObjectProvider<SalesReportSqlObserver> observers) {
             return new BeanPostProcessor() {
                 @Override
                 public Object postProcessAfterInitialization(Object bean, String name) {
