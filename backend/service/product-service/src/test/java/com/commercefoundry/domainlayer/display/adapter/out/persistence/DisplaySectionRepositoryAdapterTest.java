@@ -18,12 +18,15 @@ import com.commercefoundry.domainlayer.display.domain.model.DisplaySectionType;
 import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.ProductCatalogRepositoryTestPostgres;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -33,9 +36,8 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -43,7 +45,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * ({@code bootstrap-conventions.md} "리포지토리 테스트"). Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
+@ResourceLock(ProductCatalogRepositoryTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -55,9 +57,13 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, DisplaySectionRepositoryAdapter.class, DisplaySectionMapperImpl.class})
 class DisplaySectionRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductCatalogRepositoryTestPostgres.container();
+
+    @AfterAll
+    static void verifyFixtureRollback(@Autowired JdbcTemplate jdbcTemplate) {
+        ProductCatalogRepositoryTestPostgres.assertFixturesRolledBack(jdbcTemplate);
+    }
 
     private static final Instant START = Instant.parse("2026-11-01T00:00:00Z");
 
