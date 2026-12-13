@@ -55,8 +55,13 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -69,16 +74,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @DataJpaTest
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(SupportMessageTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -92,9 +98,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationAiUsageProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class})
 class ConversationMetricsPostgresPersistenceTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/support-schema.sql");
+    static final PostgreSQLContainer POSTGRES = SupportMessageTestPostgres.instance();
 
     private static final Instant FROM = Instant.parse("2026-11-29T00:00:00Z");
     private static final Instant TO = FROM.plusSeconds(3600);
@@ -117,6 +122,22 @@ class ConversationMetricsPostgresPersistenceTest {
     @Autowired ConversationMetricsAdminFacade adminMetrics;
     @MockitoBean ConversationAiUsagePort ledger;
     @MockitoBean Clock clock;
+
+    @BeforeAll
+    static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
+        SupportMessageTestPostgres.assertEmpty(jdbc);
+        assertThat(jdbc.queryForObject("select count(*) from support.support_cs_daily_metrics", Long.class))
+            .as("Committed daily metrics at class start")
+            .isZero();
+    }
+
+    @AfterAll
+    static void clearCommittedRows(@Autowired JdbcTemplate jdbc, @Autowired PlatformTransactionManager transactionManager) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            jdbc.update("delete from support.support_cs_daily_metrics");
+            SupportMessageTestPostgres.clearCommittedRows(jdbc, transactionManager);
+        });
+    }
 
     @AfterEach
     void clearFixtures() {
