@@ -54,7 +54,7 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 
 | 등급 | 대상 | Claude Code (`model`) | Codex | 추론 (Claude `effort` / Codex `reasoning_effort`) |
 |------|------|-----------------------|-------|-----------------------------------------------------|
-| 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | Fable 5.2 (`fable`) | `gpt-6.2-astra` | `xhigh` 기본, 어려울수록 `max` (Codex 는 `ultra`) |
+| 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | Fable 5.2 (`fable`) | `gpt-6.3-astra` | `xhigh` 기본, 어려울수록 `max` |
 | 핵심 | 치명 버그 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직 | Opus 5.5 (`opus`) | `gpt-6.2-sol` | `high` 기본, 꼬인 로직 · 돈 경로는 `xhigh`~`max` |
 | 일반 | CRUD 등 단순 개발 | Sonnet 5.5 (`sonnet`) | `gpt-6.1-terra` | `medium`~`high` |
 | 빠름 | git · 코드 탐색 · 대량 반복 · 빠른 응답 | Haiku 5.5 (`haiku`) | `gpt-6-luna` | `low`~`medium`, 중요한 코드 탐색은 `high` |
@@ -76,7 +76,7 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 | Claude Agent 도구 `model` | `fable` · `opus` · `sonnet` · `haiku` | Claude Code 도구 정의 |
 | Claude Agent 도구 `effort` | `low` · `medium` · `high` · `xhigh` · `max` | Claude Code 도구 정의, frontmatter `effort` 는 `git-ops` 가 먼저 사용 |
 | Codex `spawn_agent` 인자 | `agent_type` · `model` · `reasoning_effort` · `fork_turns`(`all` 기본 / `none`) · `task_name` · `message` | codex-cli 0.172.0 세션 기록의 도구 정의 |
-| Codex 모델별 추론 수준 | `gpt-6.2-astra` · `gpt-6.2-sol` · `gpt-6.1-terra`: low~max + `ultra` / `gpt-6-luna`: low~max (`ultra` 없음) | `~/.codex/models_cache.json` |
+| Codex 모델별 추론 수준 | GPT-6.3 Astra 설계 호출은 `xhigh`~`max`를 사용한다. 런타임의 모델·추론 지원을 확인한다. | 현재 모델 목록과 `~/.codex/models_cache.json` |
 
 `gpt-6-luna` 는 `ultra` 를 지원하지 않으므로 빠름 등급의 최대는 `high` 로 둔다. 모델을 바꾸면 `--model-catalog` 검사가
 등급별 기본 · 최대 추론과 역할 예외를 모델이 지원하는지 본다 ([ai-agents.md](ai-agents.md) "Codex 모델 갱신").

@@ -1,6 +1,6 @@
 {
   "models": {
-    "design": "gpt-6.2-astra",
+    "design": "gpt-6.3-astra",
     "core": "gpt-6.2-sol",
     "general": "gpt-6.1-terra",
     "fast": "gpt-6-luna"
@@ -12,7 +12,7 @@
     "fast": "medium"
   },
   "max_reasoning_effort": {
-    "design": "ultra",
+    "design": "max",
     "core": "max",
     "general": "high",
     "fast": "high"
