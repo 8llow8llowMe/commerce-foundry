@@ -1347,6 +1347,99 @@ it.each(REFERENCES)(
   },
 );
 
+it('중첩 룩 참조를 바꿔 초안을 다시 열어도 고정 미리보기 스타일과 이웃 서식을 유지한다', async () => {
+  const text = {
+    type: 'text',
+    desktopSpan: 5,
+    mobileSpan: 8,
+    runs: [
+      { text: '기존 소개', marks: ['bold'] },
+      { text: ' · ', marks: [] },
+      { text: '두 단어 강조', marks: ['italic'] },
+    ],
+  } satisfies Block;
+  const look = {
+    type: 'look',
+    desktopSpan: 7,
+    mobileSpan: 4,
+    lookId: '9007199254740992',
+  } satisfies Block;
+  const group = {
+    type: 'group',
+    desktopSpan: 10,
+    mobileSpan: 12,
+    children: [text, look],
+  } satisfies Block;
+  const outerGroup = {
+    type: 'group',
+    desktopSpan: 12,
+    mobileSpan: 12,
+    children: [group],
+  } satisfies Block;
+  const replacementId = '9007199254740993';
+  const source: DocumentV1 = { schemaVersion: 1, blocks: [outerGroup] };
+  const expected: DocumentV1 = {
+    ...source,
+    blocks: [
+      {
+        ...outerGroup,
+        children: [{ ...group, children: [text, { ...look, lookId: replacementId }] }],
+      },
+    ],
+  };
+  let draft = liveDraft(1, JSON.stringify(source));
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    if (path === LIVE_PATH && init?.method === 'GET') return ok(draft);
+    if (path === LIVE_PATH && init?.method === 'PUT') {
+      const { documentJson } = JSON.parse(String(init.body));
+      draft = liveDraft(2, documentJson);
+      return ok(draft);
+    }
+    throw new Error(`예상 밖 요청: ${init?.method} ${String(path)}`);
+  });
+  const label = '그룹 하위 블록 1 하위 블록 2 룩 참조 ID';
+
+  function expectPreview(lookId: string) {
+    const [previewText, previewLook] = host.querySelectorAll<HTMLElement>(
+      '[data-testid="grid-preview-group-grid"] [data-testid="grid-preview-group-grid"] > [data-block-type]',
+    );
+    expect([previewText?.dataset.blockType, previewLook?.dataset.blockType]).toEqual([
+      'text',
+      'look',
+    ]);
+    expect(previewLook?.classList.contains('rounded-none')).toBe(true);
+    expect(previewLook?.style.getPropertyValue('--desktop-span')).toBe('7');
+    expect(previewLook?.style.getPropertyValue('--mobile-span')).toBe('4');
+    expect(previewLook?.textContent).toContain(lookId);
+    const body = previewText?.querySelector('p.text-base.leading-normal');
+    expect(body?.textContent).toBe('기존 소개 · 두 단어 강조');
+    expect(body?.querySelector('strong')?.textContent).toBe('기존 소개');
+    expect(body?.querySelector('em')?.textContent).toBe('두 단어 강조');
+  }
+
+  await render(liveEditor(fetchImpl));
+  expect(referenceField(label).value).toBe(look.lookId);
+  expectPreview(look.lookId);
+
+  await fillReference(label, replacementId);
+  expectPreview(replacementId);
+  await click('초안 저장');
+  expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+    expectedVersion: 1,
+    title: draft.title,
+    documentJson: JSON.stringify(expected),
+  });
+
+  await render(null);
+  await render(liveEditor(fetchImpl));
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(referenceField(label).value).toBe(replacementId);
+  expect(renderedDocument()).toEqual(expected);
+  expectPreview(replacementId);
+});
+
 it.each(REFERENCES)(
   '저장 다음에 $name 참조가 사라져 게시가 거절되면 ID를 고쳐 다시 게시할 수 있다',
   async ({ type, name, idField, missingCode }) => {
