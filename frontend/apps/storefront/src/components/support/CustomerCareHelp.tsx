@@ -1,7 +1,7 @@
 'use client';
 
 import { TextField } from '@cf/ui';
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useState, type ReactNode } from 'react';
 import type { CustomerCareGuideLoad } from '@/lib/customer-care-guide';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { SupportEntry } from './SupportEntry';
@@ -9,6 +9,15 @@ import { SupportEntry } from './SupportEntry';
 const deliveryPeriodId = 'delivery-period';
 const exchangeReturnId = 'exchange-return';
 const searchable = (value: string) => value.normalize('NFC').toLowerCase();
+
+function guideIdFromHash(hash: string) {
+  try {
+    const id = decodeURIComponent(hash.slice(1));
+    return id === deliveryPeriodId || id === exchangeReturnId ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 export function CustomerCareHelp({
   guide,
@@ -23,13 +32,12 @@ export function CustomerCareHelp({
 }) {
   const headingId = useId();
   const [query, setQuery] = useState('');
+  const [fragmentGuide, setFragmentGuide] = useState<{ id: string } | null>(null);
 
   useEffect(() => {
     // Next scrolls to the fragment after sign-in. Put keyboard focus at the same published guide.
-    const id = window.location.hash.slice(1);
-    if (id === deliveryPeriodId || id === exchangeReturnId) {
-      document.getElementById(id)?.focus({ preventScroll: true });
-    }
+    const id = guideIdFromHash(window.location.hash);
+    if (id) document.getElementById(id)?.focus({ preventScroll: true });
   }, []);
 
   const term = searchable(query.trim());
@@ -54,6 +62,35 @@ export function CustomerCareHelp({
           searchable(heading).includes(term) || (text !== null && searchable(text).includes(term)),
       )
     : items;
+  const visibleItems = items.filter(
+    (item) => item.id === fragmentGuide?.id || matches.includes(item),
+  );
+
+  const updateFragmentGuide = useEffectEvent(() => {
+    const id = guideIdFromHash(window.location.hash);
+    if (id && items.some((item) => item.id === id)) {
+      setFragmentGuide({ id });
+      return;
+    }
+
+    // Clearing the temporary section here would remove any active element inside it.
+    const currentSection =
+      fragmentGuide && document.getElementById(fragmentGuide.id)?.parentElement;
+    if (!currentSection?.contains(document.activeElement)) setFragmentGuide(null);
+  });
+
+  useEffect(() => {
+    const onHashChange = () => updateFragmentGuide();
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (!fragmentGuide) return;
+    const heading = document.getElementById(fragmentGuide.id);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView();
+  }, [fragmentGuide]);
 
   return (
     <section aria-labelledby={headingId} className="mt-10">
@@ -71,7 +108,10 @@ export function CustomerCareHelp({
             label={labels.guideSearch}
             value={query}
             maxLength={200}
-            onChange={(event) => setQuery(event.currentTarget.value)}
+            onChange={(event) => {
+              setQuery(event.currentTarget.value);
+              setFragmentGuide(null);
+            }}
             className="mt-4 w-full max-w-md"
           />
           <p role="status" className="mt-3 text-sm">
@@ -91,7 +131,7 @@ export function CustomerCareHelp({
               ))}
             </ul>
           )}
-          {matches.map(({ id, heading, text }) => (
+          {visibleItems.map(({ id, heading, text }) => (
             <section key={id} className="mt-6" aria-labelledby={id}>
               <h3 id={id} tabIndex={-1} className="scroll-mt-28 font-display text-xl">
                 {heading}
