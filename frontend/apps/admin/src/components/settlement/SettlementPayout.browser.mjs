@@ -341,9 +341,10 @@ test(
     });
     t.after(() => browser.close());
 
-    async function scenario(run, options = {}, role = 'OWNER') {
+    async function scenario(run, { locale, ...options } = {}, role = 'OWNER') {
       const session = gateway.session(role, options);
       const context = await browser.newContext({
+        locale,
         serviceWorkers: 'block',
         timezoneId: 'America/Los_Angeles',
       });
@@ -717,6 +718,95 @@ test(
         );
       },
     );
+
+    for (const locale of ['en-US', 'ko-KR']) {
+      await t.test(
+        `keeps payout and mismatch evidence separate in a ${locale} browser`,
+        async () => {
+          const foreignScheduleDate = '2026-12-09';
+          const usdMismatchFixture = { ...resolvedMismatch, soldDate: RANGE.to };
+          const krwMismatchFixture = { ...openMismatch, soldDate: RANGE.to };
+          const foreignDay = {
+            ...observedDay,
+            pgAmountTotal: { amount: 100_000, currency: 'USD' },
+            feeTotal: { amount: 1_235, currency: 'USD' },
+            payOutTotal: { amount: 98_765, currency: 'USD' },
+            itemCount: 1,
+            payoutSchedule: schedule(CAPTURED_AT, [foreignScheduleDate], 0),
+          };
+
+          await scenario(
+            async (page, session) => {
+              const payoutRegion = summary(page);
+              const filters = page.getByRole('form', { name: '정산 조회 조건' });
+              const usdMismatch = mismatchTable(page)
+                .getByRole('row')
+                .filter({ has: exact(page, usdMismatchFixture.paymentKey) });
+              const [wrongCurrency] = await Promise.all([
+                waitForRead(page, DAYS_PATH),
+                visit(page, origin, MIXED_HREF + '&status=RESOLVED'),
+              ]);
+              assert.equal(await page.evaluate(() => navigator.language), locale);
+              assert.equal(wrongCurrency.status(), 200);
+              assert.deepEqual((await wrongCurrency.json()).dataBody, [foreignDay]);
+              await exact(payoutRegion.getByRole('alert'), SUMMARY_ERROR).waitFor();
+              assert.equal(await summaryTable(page).count(), 0);
+              await exact(usdMismatch, '$1.25').waitFor();
+              await exact(usdMismatch, '-$1.50').waitFor();
+              assert.equal(await exact(page, '$987.65').count(), 0);
+              assert.equal(await exact(page, foreignScheduleDate).count(), 0);
+              assert.equal(
+                await page.locator(`time[datetime="${foreignScheduleDate}"]`).count(),
+                0,
+              );
+
+              session.days = mixedDays;
+              const readsBeforeRetry = session.reads.length;
+              const [retry] = await Promise.all([
+                waitForRead(page, DAYS_PATH),
+                payoutRegion.getByRole('button', { name: '다시 조회', exact: true }).click(),
+              ]);
+              assert.equal(retry.status(), 200);
+              assert.deepEqual(session.reads.slice(readsBeforeRetry), [
+                { path: DAYS_PATH, params: RANGE },
+              ]);
+              const table = summaryTable(page);
+              await exact(table, '29,100원').waitFor();
+              const cell = await cellsByRowAndColumn(table);
+              const payoutDates = cell(RANGE.to, 'PG 지급 예정일');
+              const expectedDates = SCHEDULE_DATES.map((date) => [date, date]);
+              assert.deepEqual(await dateTimes(payoutDates), expectedDates);
+              assert.equal(await exact(table, '$1.25').count(), 0);
+              assert.equal(await exact(usdMismatch, '$1.25').count(), 1);
+              for (const date of SCHEDULE_DATES) {
+                assert.equal(await usdMismatch.locator(`time[datetime="${date}"]`).count(), 0);
+              }
+
+              await filters.locator('select[name="status"]').selectOption('OPEN');
+              const [read] = await Promise.all([
+                waitForRead(page, MISMATCHES_PATH, (params) => params.get('status') === 'OPEN'),
+                filters.getByRole('button', { name: '조회', exact: true }).click(),
+              ]);
+              assert.equal(read.status(), 200);
+              await exact(mismatchTable(page), krwMismatchFixture.paymentKey).waitFor();
+              await exact(mismatchTable(page), '12,000원').waitFor();
+              assert.equal(await usdMismatch.count(), 0);
+              assert.equal(await exact(page, '$1.25').count(), 0);
+              assert.equal(await exact(page, '-$1.50').count(), 0);
+              assert.equal(await exact(page, '$987.65').count(), 0);
+              assert.equal(await exact(page, foreignScheduleDate).count(), 0);
+              assert.equal(
+                await page.locator(`time[datetime="${foreignScheduleDate}"]`).count(),
+                0,
+              );
+              assert.equal(await exact(table, '29,100원').count(), 1);
+              assert.deepEqual(await dateTimes(payoutDates), expectedDates);
+            },
+            { locale, days: [foreignDay], mismatchRows: [krwMismatchFixture, usdMismatchFixture] },
+          );
+        },
+      );
+    }
 
     await t.test('preserves local role denial before either settlement request', async () => {
       await scenario(
