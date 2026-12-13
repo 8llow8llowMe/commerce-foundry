@@ -348,25 +348,38 @@ class PriceSourceSnapshotIntegrationTest {
         assertThat(failure.getMessage()).isNotBlank().doesNotContainPattern("\\d");
     }
 
-    @Test
-    void priceBookDetailDoesNotSubstituteAnAdditionalCurrencyForAMissingBaseSkuPrice() {
+    @ParameterizedTest
+    @EnumSource(value = CurrencyCode.class, names = {"KRW", "USD"})
+    void priceBookReadsDoNotSubstituteAnAdditionalCurrencyForAMissingBaseSkuPrice(CurrencyCode baseCurrency) {
+        CurrencyCode additionalCurrency = baseCurrency == KRW ? USD : KRW;
+        long baseAmount = baseCurrency == KRW ? 39_000 : 1_237;
+        long additionalAmount = baseCurrency == KRW ? 1_237 : 39_000;
+        var basePrice = new MoneyItem(baseAmount, baseCurrency.name());
         seedVisibleProduct(2);
-        sku(20, 2, "KRW", false);
-        productPrice(100, 2, "KRW", 1_000);
-        productPrice(101, 2, "USD", 1_237);
-        skuPrice(200, 20, "USD", 0);
+        jdbc.update("update product.product set sale_price_amount=?, sale_price_currency=? where id=2", baseAmount, baseCurrency.name());
+        sku(20, 2, baseCurrency.name(), false);
+        productPrice(100, 2, baseCurrency.name(), baseAmount);
+        productPrice(101, 2, additionalCurrency.name(), additionalAmount);
+        skuPrice(200, 20, additionalCurrency.name(), 0);
+        var storedBefore = storedRows();
 
         assertThat(productWebUseCase.getProduct(2L).skus()).singleElement()
-            .satisfies(sku -> assertThat(sku.salePrice()).isEqualTo(new MoneyItem(1_000, "KRW")));
+            .satisfies(sku -> assertThat(sku.salePrice()).isEqualTo(basePrice));
         Throwable failure = catchThrowable(() -> inPriceBookMode(() -> productWebUseCase.getProduct(2L)));
 
         assertThat(failure).isExactlyInstanceOf(IllegalStateException.class).hasNoCause();
         assertThat(failure.getMessage()).isEqualTo("상품 상세 가격 원천을 사용할 수 없습니다");
+        var incomplete = inPriceBookMode(skuInternalProcessor, () -> skuInternalUseCase.getSkus(List.of(20L)));
+        assertThat(incomplete.skus()).isEmpty();
+        assertThat(storedRows()).isEqualTo(storedBefore);
 
-        skuPrice(201, 20, "KRW", 0);
+        skuPrice(201, 20, baseCurrency.name(), 0);
         var restored = inPriceBookMode(() -> productWebUseCase.getProduct(2L));
         assertThat(restored.skus()).singleElement()
-            .satisfies(sku -> assertThat(sku.salePrice()).isEqualTo(new MoneyItem(1_000, "KRW")));
+            .satisfies(sku -> assertThat(sku.salePrice()).isEqualTo(basePrice));
+        var complete = inPriceBookMode(skuInternalProcessor, () -> skuInternalUseCase.getSkus(List.of(20L)));
+        assertThat(complete.skus()).extracting(SkuInternalItem::skuId, SkuInternalItem::salePrice)
+            .containsExactly(tuple("20", basePrice));
     }
 
     /**

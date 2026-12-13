@@ -76,12 +76,24 @@ class PriceSourcePropertiesTest {
     }
 
     @ParameterizedTest
-    @EnumSource(PriceBackfillProperties.Mode.class)
-    void priceBookRemainsBlockedByThePreB7GuardRegardlessOfBackfillMode(PriceBackfillProperties.Mode mode) {
+    @ValueSource(strings = {"OFF", ""})
+    void priceBookStartsWithExplicitOrDefaultBackfillOff(String value) {
+        var environment = value.isEmpty() ? Map.<String, Object>of("PRICE_SOURCE_MODE", "PRICE_BOOK")
+            : Map.<String, Object>of("PRICE_SOURCE_MODE", "PRICE_BOOK", "PRICE_BACKFILL_MODE", value);
+        withServiceConfiguration(environment).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(PriceSourceProperties.class).mode()).isEqualTo(PriceSourceProperties.Mode.PRICE_BOOK);
+            assertThat(context.getBean(PriceBackfillProperties.class).mode()).isEqualTo(PriceBackfillProperties.Mode.OFF);
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = PriceBackfillProperties.Mode.class, names = {"DRY_RUN", "APPLY"})
+    void priceBookRejectsBackfillDuringContextInitialization(PriceBackfillProperties.Mode mode) {
         withServiceConfiguration(Map.of("PRICE_SOURCE_MODE", "PRICE_BOOK", "PRICE_BACKFILL_MODE", mode.name())).run(context -> {
             assertThat(context).hasFailed();
             assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class)
-                .hasRootCauseMessage("price-source.mode=PRICE_BOOK 는 아직 지원하지 않습니다");
+                .hasRootCauseMessage("price-source.mode=PRICE_BOOK 는 price-backfill.mode=OFF 에서만 허용합니다");
         });
     }
 
