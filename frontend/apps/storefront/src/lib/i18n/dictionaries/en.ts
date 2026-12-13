@@ -38,6 +38,7 @@ export const en: Dictionary = {
     send: 'Send',
     refresh: 'Refresh conversation',
     reconnecting: 'Connecting to live updates.',
+    realtimePolling: 'Live updates are delayed. We’re checking for new replies periodically.',
     resume: {
       paused: 'Your conversation is paused until you return to this tab.',
       checking: 'Checking your conversation.',

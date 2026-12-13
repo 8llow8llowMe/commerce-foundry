@@ -30,6 +30,7 @@ import {
 import {
   isSupportAccessError,
   startSupportRealtime,
+  type SupportConnectionState,
   type SupportResumeState,
 } from '@/lib/support-realtime';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
@@ -110,7 +111,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
   const draftConversationId = useRef<string | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [resume, setResume] = useState<SupportResumeState | null>(null);
-  const [connection, setConnection] = useState<'connecting' | 'live' | 'fallback'>('connecting');
+  const [connection, setConnection] = useState<SupportConnectionState>('connecting');
   const [draft, setDraft] = useState('');
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
   const [showExchangeGuide, setShowExchangeGuide] = useState(false);
@@ -478,6 +479,11 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
     );
   }
 
+  const connectionLabels = {
+    connecting: labels.reconnecting,
+    polling: labels.realtimePolling,
+    fallback: labels.realtimeUnavailable,
+  };
   const status = visibleThread?.conversation.status;
   const showDeliveryInquiry = showDeliveryGuide && status === 'AI_ACTIVE';
   const busy = busyAction !== null;
@@ -543,7 +549,7 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
           </p>
           {realtime && visibleThread && connection !== 'live' && (
             <p role="status" className="px-4 py-2 text-sm text-muted-fg">
-              {connection === 'connecting' ? labels.reconnecting : labels.realtimeUnavailable}
+              {connectionLabels[connection]}
             </p>
           )}
           {resume === 'failed' && (

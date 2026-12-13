@@ -39,6 +39,7 @@ export const ko = {
     send: '보내기',
     refresh: '대화 새로고침',
     reconnecting: '실시간 연결을 시도하고 있습니다.',
+    realtimePolling: '실시간 연결이 지연되어 새 답변을 주기적으로 확인하고 있습니다.',
     resume: {
       paused: '이 탭으로 돌아올 때까지 상담이 일시 중지됩니다.',
       checking: '상담 정보를 확인하고 있습니다.',

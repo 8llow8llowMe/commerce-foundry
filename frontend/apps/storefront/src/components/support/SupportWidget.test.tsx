@@ -1378,35 +1378,138 @@ describe('SupportWidget live updates', () => {
     expect(request).toHaveBeenCalledTimes(16);
   });
 
-  it('티켓 발급 제한은 Retry-After를 지키고 정책이 반복 거절하면 수동 조회만 남긴다', async () => {
+  it.each(['ko', 'en'] as const)(
+    '%s 티켓 장애에는 커서로 폴링하고 소켓 재구독 뒤 순서와 중복 방지를 유지한다',
+    async (locale) => {
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      const copy = getDictionary(locale).support;
+      const cursors: number[] = [];
+      const history = [message(1, 'CUSTOMER', 'Question')];
+      let ticketAvailable = false;
+      let status = 'WAITING_AGENT';
+      request.mockImplementation(async (input) => {
+        const url = new URL(String(input), 'https://store.example.test');
+        if (url.pathname.endsWith('/stream-tickets')) {
+          if (ticketAvailable) return envelope(streamTicket);
+          return locale === 'ko'
+            ? envelope(null, 503)
+            : new Response('Gateway unavailable', { status: 502 });
+        }
+        if (url.pathname.endsWith('/messages')) {
+          const cursor = Number(url.searchParams.get('cursor'));
+          cursors.push(cursor);
+          return page(
+            history.length,
+            history.filter(({ seq }) => seq > cursor),
+          );
+        }
+        return envelope(conversation(status));
+      });
+
+      render(true, locale, true);
+      await click(copy.title);
+      const handoffNotice = container.querySelector('[role="status"]');
+      expect(handoffNotice?.textContent).toBe(copy.waiting);
+      status = 'HUMAN_ACTIVE';
+      history.push(message(2, 'AGENT', 'Reply during ticket outage'));
+      await advance(4999);
+      expect(cursors).toEqual([0]);
+      await advance(2);
+      expect(cursors).toEqual([0, 1]);
+      expect(container.textContent).toContain(copy.realtimePolling);
+      expect(handoffNotice?.textContent).toBe(copy.connected);
+      expect(textInOrder()).toEqual([
+        copy.customer + 'Question',
+        copy.agent + 'Reply during ticket outage',
+      ]);
+
+      ticketAvailable = true;
+      history.push(message(3, 'AGENT', 'Reply before reconnect'));
+      await advance(1999);
+      const socket = sockets[0]!;
+      act(() => socket.onopen?.());
+      expect(socket.sent).toEqual([{ type: 'subscribe', afterSeq: 2 }]);
+      act(() => {
+        socket.frame('snapshot', { messages: history.slice(1) });
+        socket.frame('message.created', { message: history[2] });
+      });
+      await advance(100);
+      expect(cursors).toEqual([0, 1, 2]);
+      expect(handoffNotice?.textContent).toBe(copy.connected);
+      expect(textInOrder()).toEqual([
+        copy.customer + 'Question',
+        copy.agent + 'Reply during ticket outage',
+        copy.agent + 'Reply before reconnect',
+      ]);
+      expect(container.textContent).not.toContain(copy.realtimePolling);
+      await advance(5000);
+      expect(cursors).toEqual([0, 1, 2]);
+    },
+  );
+
+  it('폴링 중에는 티켓 재시도 한도를 지키고 상담 소유권을 잃으면 폴링을 중단한다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    let loseAccess = false;
+    request.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/stream-tickets')) return envelope(null, 503);
+      if (url.includes('/messages?')) return page(0);
+      return loseAccess
+        ? envelope(null, 404, 'SUPPORT_010')
+        : envelope(conversation('WAITING_AGENT'));
+    });
+
+    render(true, 'en', true);
+    await click(labels.title);
+    await advance(25_001);
+    expect(ticketUrls()).toHaveLength(5);
+    expect(container.textContent).toContain(labels.realtimePolling);
+    loseAccess = true;
+    await advance(5000);
+    expect(container.textContent).toContain(labels.noAccess);
+    const calls = request.mock.calls.length;
+    await advance(10_000);
+    expect(request).toHaveBeenCalledTimes(calls);
+  });
+
+  it('티켓 제한 중에도 읽기는 폴링하고 정책이 반복 거절하면 수동 조회만 남긴다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     const limited = envelope(null, 429, 'TOO_MANY_REQUESTS');
-    limited.headers.set('Retry-After', '5');
+    limited.headers.set('Retry-After', '9');
     request
       .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
       .mockResolvedValueOnce(page(0))
       .mockResolvedValueOnce(limited)
+      .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [message(1, 'AGENT', 'Reply while ticket is limited')]))
       .mockResolvedValueOnce(envelope(streamTicket))
       .mockResolvedValueOnce(envelope({ ...streamTicket, ticket: 'C'.repeat(43) }));
     render(true, 'en', true);
     await click(labels.title);
-    await advance(4999);
+    await advance(5001);
+    expect(textInOrder()).toEqual(['Support agentReply while ticket is limited']);
+    await advance(3998);
     expect(ticketUrls()).toHaveLength(1);
     await advance(1);
     expect(ticketUrls()).toHaveLength(2);
     act(() => sockets[0]?.onclose?.({ code: 1008 }));
-    await advance(3000);
+    await advance(2000);
     expect(ticketUrls()).toHaveLength(3);
     act(() => sockets[1]?.onclose?.({ code: 1008 }));
+    const calls = request.mock.calls.length;
     await advance(60_000);
-    expect(ticketUrls()).toHaveLength(3);
+    expect(request).toHaveBeenCalledTimes(calls);
     expect(container.textContent).toContain(labels.realtimeUnavailable);
 
     request
       .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
-      .mockResolvedValueOnce(page(1, [message(1, 'AGENT', 'Manual reply')]));
+      .mockResolvedValueOnce(page(2, [message(2, 'AGENT', 'Manual reply')]));
     await click(labels.refresh);
     await advance(0);
-    expect(textInOrder()).toEqual(['Support agentManual reply']);
+    expect(textInOrder()).toEqual([
+      'Support agentReply while ticket is limited',
+      'Support agentManual reply',
+    ]);
   });
 
   it('티켓 요청 응답이 오지 않으면 중단하고 새 티켓을 요청한다', async () => {
