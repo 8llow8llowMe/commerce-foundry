@@ -1,9 +1,9 @@
 ---
-name: dev-orchestrator
-description: "Commerce Foundry 개발 작업을 유형과 복잡도 T0–T3로 분류해 탐색·설계·구현·검증·검토 역할을 선택한다. 비단순 개발 작업이나 명시적인 오케스트레이션 요청에 사용한다."
+name: orchestrator
+description: "Commerce Foundry의 백엔드·프론트엔드·풀스택 개발 착수와 작업 배정을 지휘한다. 이슈와 소유 경로를 나누고 의존성에 따라 탐색·구현·검증·검토를 조율한다. 명시적인 오케스트레이션 요청과 비단순 개발 작업에 사용한다."
 ---
 
-# Development Orchestrator
+# Commerce Foundry Orchestrator
 
 ## Codex · Cursor 실행 방식
 
@@ -11,7 +11,7 @@ description: "Commerce Foundry 개발 작업을 유형과 복잡도 T0–T3로 �
   Cursor `.cursor/agents/`와 Codex `.codex/agents/`에 11개 역할이 모두 생성돼 있다.
 - Codex에서는 `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
   (예: `be_executor`, `be_db_reviewer`). 도구 목록에 이름이 없으면 현재 세션에서 인식되지 않은 것이므로 새 세션에서 확인한다.
-- 병렬은 `dev-orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
+- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
   검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 별도 worktree 를 만들어 그 경로를 지시에 넣는다.
 - 하위 에이전트를 사용할 수 있고 위임이 허용된 경우에만 역할 지침·범위·기대 출력을 전달해 위임한다.
   그 외에는 메인 세션이 동일한 역할을 순차 수행하고, 실제 수행 방식을 보고한다.
@@ -22,8 +22,15 @@ description: "Commerce Foundry 개발 작업을 유형과 복잡도 T0–T3로 �
 - Codex 쓰기 병렬은 작업자 worktree 가 현재 sandbox 쓰기 범위 안일 때만 쓴다. 범위 밖이면 sandbox 를 넓히지 말고 순차로 진행한다.
 - 범위 밖 이슈 등록·커밋·푸시·PR·머지는 실행하지 않는다. FE 작업은 `fe-implementer`와 `fe-reviewer`를 선택한다.
 
-메인 세션이 작업 유형과 복잡도를 정한 뒤, 필요한 역할만 실행한다.
+메인 세션이 목표와 완료 기준을 정하고, 분류·배정·진행 확인·통합·완료 판단을 맡는다.
 역할 적용·실행·권한 안내는 [docs/ai-agents.md](../../../docs/ai-agents.md) 다.
+
+## 착수와 배정
+
+1. 기존 이슈·PR·작업 경로와 완료 기준을 확인한다. 이슈 등록·분할이 요청 범위에 있으면 `/issue`를 적용한다.
+2. 백엔드·프론트엔드·풀스택·인프라 중 영향 범위를 확인한다. 프론트엔드가 포함되면 [프론트엔드 작업 배정](../../../frontend/docs/orchestration.md)을 읽고 스토어프론트·어드민·공용 패키지의 기능과 소유 경로를 나눈다.
+3. 배정마다 이슈, 목표, 소유 경로, 선행 작업, 완료 기준, 검증과 통합 순서를 고정한다. 독립 작업은 병렬 실행하고, 공유 계약이나 파일은 한 소유자가 확정한 뒤 후속 작업을 진행한다.
+4. 진행 중 발견된 차단과 범위 변경은 담당자와 통합 순서에 반영한다. 같은 경로에 쓰기 담당자를 중복 배정하지 않고 최종 검증과 완료 여부를 메인 세션이 확인한다.
 
 ## 모델 라우팅
 
@@ -68,8 +75,7 @@ description: "Commerce Foundry 개발 작업을 유형과 복잡도 T0–T3로 �
 
 - 둘 이상의 쓰기 역할이 함께 건드리는 것: 공개 계약(고객 · 어드민 · internal API, 이벤트 스키마, FE 가 쓰는 DTO), DB 스키마 · DDL,
   도메인 공용 객체(같은 aggregate · 상태 전이 표), `build.gradle` · `settings.gradle` · 공용 core 모듈, `package.json` · lockfile, `backend/docs` 같은 문서 한 파일.
-- 같은 서비스 · 같은 컨텍스트의 수직 조각(Controller → UseCase/Facade → Processor → Port → Adapter)을 계층별로 나눠 맡기는 것.
-  in-port · out-port 인터페이스와 그 반환 타입(Info · QueryResult)은 한 쓰기 역할이 소유한다. 쓰기 병렬은 서로 다른 서비스나 다른 컨텍스트 단위로만 나눈다.
+- 백엔드의 같은 서비스·컨텍스트에서 Controller부터 Adapter까지의 수직 기능이나, 프론트엔드의 화면·상태·API 연결·테스트로 이어지는 같은 사용자 흐름을 여러 쓰기 역할에 나눠 맡기는 것. 백엔드 Port와 반환 타입은 동일한 기능 소유자가 맡는다. 프론트엔드는 소유 경로가 겹치지 않는 앱·기능·패키지 단위로 나눈다.
 - 앞 단계 결과가 뒤 단계 입력인 것: 설계 → 구현, 원인 확정 → 수정, 검토 지적 → 반영.
 - 같은 PC 에서 Gradle 모듈 check 를 여러 개 동시에 돌리는 것. 검증은 메인 세션이 합친 뒤 한 번 돌린다 (`backend/docs/local-run-guide.md` §4-1).
 
@@ -120,23 +126,23 @@ description: "Commerce Foundry 개발 작업을 유형과 복잡도 T0–T3로 �
 ## 3. EXPLORE
 
 - `T0` 이거나 수정 위치가 이미 특정되면 생략한다.
-- 위치·호출 흐름이 불명확할 때만 `explorer` 를 부른다. 질문과 찾을 범위(서비스·패키지)를 좁혀서 넘긴다.
+- 위치·호출 흐름이 불명확할 때만 `explorer`를 부른다. 백엔드는 서비스·패키지, 프론트엔드는 앱·라우트·공용 패키지로 질문 범위를 좁힌다.
 - 서로 독립인 질문이 둘 이상이면 병렬 실행 (a) 로 나눠 **한 턴에서** (`spawn_agent` 를 연달아 호출해) 부른다.
 
 ## 4. PLAN
 
 - `T0`·`T1` 은 메인 세션이 범위와 순서를 짧게 고정한다.
-- `T2` 이상은 구현 전에 범위, 보존할 동작, 검증 방법을 고정한다. 새 컨텍스트면 `/backend-feature-bootstrap`.
+- `T2` 이상은 구현 전에 범위, 보존할 동작, 검증 방법을 고정한다. 새 백엔드 컨텍스트에는 `/backend-feature-bootstrap`을 적용한다. 프론트엔드는 앱별 경계와 영향을 받는 사용자 흐름을 먼저 확정한다.
 - `ARCHITECTURE` 와 `T3` 는 `architect` 의 설계가 저장소 증거와 맞을 때만 구현으로 넘긴다.
-- `LARGE_FEATURE` 는 백엔드에 `/backend-multi-agent` 를 적용하고, FE 영향은 별도 작업 단위로 정리한다. FE 이슈 등록·담당자 지정은 요청받은 범위에서만 수행한다.
+- `LARGE_FEATURE`는 영향 범위별로 나눈다. 복수 백엔드 경계는 `/backend-multi-agent`를 적용한다. 프론트엔드는 앱·기능 또는 공용 패키지별 소유자를 둔다. 풀스택은 API 계약 소유자와 통합 검증을 명시하고 이슈 등록·담당자 지정은 요청 범위에서 수행한다.
 
 ## 5. IMPLEMENT
 
 | 유형 | 구현 |
 |------|------|
 | `SIMPLE` | 메인 세션이 직접 |
-| `FEATURE` · `BUG`(원인 확정 후) · `REFACTOR` | BE는 `be-executor`, FE는 `fe-implementer` 한 명 |
-| `ARCHITECTURE` | 구현 요청이 있을 때만, 확정된 계획을 `be-executor` 에게 |
+| `FEATURE` · `BUG`(원인 확정 후) · `REFACTOR` | 백엔드는 `be-executor`, 프론트엔드는 `fe-implementer`에게 기능별로 배정한다. |
+| `ARCHITECTURE` | 구현 요청이 있을 때만 확정된 계획을 영향 영역의 구현 역할에 맡긴다. |
 
 구현 역할의 등급(모델 · 추론)은 `모델 라우팅` 절로 정한다.
 공유 파일·공개 계약·DB 스키마·도메인 객체를 고치는 쓰기 역할은 **한 번에 하나만** 실행한다.
@@ -155,8 +161,8 @@ cd backend
 - 루트 `./gradlew check`(전 모듈 테스트)는 로컬에서 돌리지 않는다. 다른 모듈은 PR 의 CI(`backend-ci` 그룹 job 건수 표 — 바꾼 모듈과 그 의존 모듈)로 확인한다 — 같은 PC 에서 여러 세션이 빌드한다(`backend/docs/local-run-guide.md` §4-1).
 - 데몬을 쓴다. `--no-daemon` 은 JVM 크래시 직후 한 번 다시 돌릴 때만, `./gradlew --stop` 은 쓰지 않는다. 하위 에이전트 프롬프트에도 이 규칙을 넣는다.
 
-FE 변경은 `frontend/`에서 `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm build`를 실행한다.
-문서·AI 설정만 바꾼 경우에는 관련 형식·경로·인코딩 검증을 실행한다.
+프론트엔드 변경은 `frontend/`에서 `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm build`를 실행한다. 앱·패키지별 표적 시험을 먼저 확인하고, 통합 뒤 영향받은 사용자 흐름을 검증한다.
+문서·AI 설정만 바꾼 경우에는 관련 형식·경로·인코딩을 검증한다.
 
 ## 7. REVIEW
 
@@ -166,7 +172,7 @@ FE 변경은 `frontend/`에서 `pnpm lint`, `pnpm format:check`, `pnpm typecheck
 | 엔티티·쿼리·인덱스 | `be-db-reviewer` |
 | 인증·인가·어드민·키 | `be-security-reviewer` |
 | 결제·주문·재고 | `be-payment-reviewer` |
-| 프론트엔드 BFF·쿠키·금액·테마 | `fe-reviewer` |
+| 프론트엔드 사용자 흐름·BFF·공용 패키지 영향 | `fe-reviewer` |
 | 최종 diff 전반 | `reviewer` |
 
 - `T0` 은 대상 테스트로 끝낸다. `T1`·`T2` 는 해당 검토 1~2개, `T3` 는 해당 검토 전부 + `reviewer`.

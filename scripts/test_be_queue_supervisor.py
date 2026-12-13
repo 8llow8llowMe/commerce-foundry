@@ -31,7 +31,7 @@ class WorkforceTests(unittest.TestCase):
         self.assertEqual(supervisor.WORKTREES.resolve(), path.parent)
         prompt = supervisor.worker_prompt(589, "[BE] feat: 재설정", "feature/be/589-admin-password-reset", None)
         self.assertIn(str(path), prompt)
-        self.assertIn("$dev-orchestrator", prompt)
+        self.assertIn("$orchestrator", prompt)
         self.assertIn("$pr", prompt)
         self.assertIn("CI가 끝날 때까지 확인", prompt)
         with self.assertRaises(ValueError):

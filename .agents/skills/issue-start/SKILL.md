@@ -57,7 +57,7 @@ description: "Commerce Foundry GitHub 이슈를 읽고 origin/develop 기준 작
 5. **작업 계획 출력** — 이슈의 `작업 상세 내용` · `완료 기준` 을 그대로 가져와 순서를 매긴다.
    - `[BE]` 이고 새 컨텍스트·서비스면 `/backend-feature-bootstrap` 을 먼저 권한다.
    - 결제·주문·재고 이슈면 `backend/docs/payment-guide.md` · `order-flow-guide.md` 를 읽을 문서로 적는다.
-   - 큰 작업이면 `/dev-orchestrator` 로 분류를 권한다.
+   - 큰 작업이면 `/orchestrator` 로 분류를 권한다.
 
 ## 출력
 

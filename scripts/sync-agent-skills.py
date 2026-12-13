@@ -12,7 +12,7 @@ DESCRIPTIONS = {
     "issue": "Commerce Foundry GitHub 이슈를 한국어로 작성·등록한다. 이슈 생성·분할 요청에 담당자, 서비스·타입 라벨, 마일스톤을 적용한다. 초안만 요청하면 등록하지 않는다.",
     "issue-start": "Commerce Foundry GitHub 이슈를 읽고 origin/develop 기준 작업 브랜치와 구현 계획을 만든다. 이슈 번호로 작업 시작이나 브랜치 생성을 요청할 때 사용한다.",
     "pr": "Commerce Foundry 변경을 확인하고 한국어 본문, 연결 이슈, 담당자·라벨·리뷰어를 갖춘 develop 대상 PR을 생성한다. PR 생성·본문 작성 요청에 사용한다.",
-    "dev-orchestrator": "Commerce Foundry 개발 작업을 유형과 복잡도 T0–T3로 분류해 탐색·설계·구현·검증·검토 역할을 선택한다. 비단순 개발 작업이나 명시적인 오케스트레이션 요청에 사용한다.",
+    "orchestrator": "Commerce Foundry의 백엔드·프론트엔드·풀스택 개발 착수와 작업 배정을 지휘한다. 이슈와 소유 경로를 나누고 의존성에 따라 탐색·구현·검증·검토를 조율한다. 명시적인 오케스트레이션 요청과 비단순 개발 작업에 사용한다.",
     "backend-feature-bootstrap": "Commerce Foundry 백엔드 새 서비스·컨텍스트를 시작할 때 책임, 고객·어드민·internal API, 패키지, 영속성, 연동과 검증 계획을 정리한다.",
     "backend-api-check": "Commerce Foundry Controller·DTO·Presenter 변경을 REST 경로, 권한, 응답 봉투, 식별자·금액, 페이지네이션과 Swagger 규칙에 따라 읽기 전용으로 점검한다.",
     "hexagonal-guard": "Commerce Foundry 백엔드의 Controller·UseCase·Facade·Processor·Presenter와 Port·Adapter 계층 경계를 읽기 전용으로 점검한다. 아키텍처 리뷰·새 컨텍스트·계층 리팩토링에 사용한다.",
@@ -147,7 +147,7 @@ ORCHESTRATION = """## Codex · Cursor 실행 방식
   Cursor `.cursor/agents/`와 Codex `.codex/agents/`에 11개 역할이 모두 생성돼 있다.
 - Codex에서는 `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
   (예: `be_executor`, `be_db_reviewer`). 도구 목록에 이름이 없으면 현재 세션에서 인식되지 않은 것이므로 새 세션에서 확인한다.
-- 병렬은 `dev-orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
+- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
   검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 별도 worktree 를 만들어 그 경로를 지시에 넣는다.
 - 하위 에이전트를 사용할 수 있고 위임이 허용된 경우에만 역할 지침·범위·기대 출력을 전달해 위임한다.
   그 외에는 메인 세션이 동일한 역할을 순차 수행하고, 실제 수행 방식을 보고한다.
@@ -194,7 +194,7 @@ def skill_content(path, config):
             lambda _: "```bash\n" + SEARCH_BLOCKS[name] + "\n```",
             body, count=1,
         )
-    if name in {"dev-orchestrator", "backend-multi-agent"}:
+    if name in {"orchestrator", "backend-multi-agent"}:
         heading, body = body.split("\n", 1)
         body = heading + "\n\n" + ORCHESTRATION + body.lstrip("\n")
         body = body.replace(
@@ -208,26 +208,16 @@ def skill_content(path, config):
             "CRITICAL/HIGH는 Executor가 해결하고 다시 검증한다. MEDIUM/LOW는 영향·범위에 따른 처리 이유를 남긴다.",
         ).replace(
             "2. Reviewers 병렬 검토", "2. Reviewers 검토 (위임 가능 시 병렬, 그 외 순차)",
-        ).replace(
-            "`be-executor` 한 명", "BE는 `be-executor`, FE는 `fe-implementer` 한 명",
         )
-        if name == "dev-orchestrator":
+        if name == "orchestrator":
             body, count = re.subn(r"## 모델 라우팅\n.*?(?=\n## )", lambda _: routing(config).rstrip() + "\n", body, count=1, flags=re.S)
             if count != 1:
-                raise ValueError("dev-orchestrator: '## 모델 라우팅' section not found")
-            body = body.replace(
-                "## 7. REVIEW",
-                "FE 변경은 `frontend/`에서 `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm build`를 실행한다.\n"
-                "문서·AI 설정만 바꾼 경우에는 관련 형식·경로·인코딩 검증을 실행한다.\n\n## 7. REVIEW",
-            ).replace(
-                "| 최종 diff 전반 | `reviewer` |",
-                "| 프론트엔드 BFF·쿠키·금액·테마 | `fe-reviewer` |\n| 최종 diff 전반 | `reviewer` |",
-            )
+                raise ValueError("orchestrator: '## 모델 라우팅' section not found")
     if name == "pr":
         # The template includes a nested SQL fence.
         body = body.replace("```markdown\n", "````markdown\n", 1)
         body = body.replace("Issue Number: #\n```", "Issue Number: #\n````", 1)
-    if name in {"dev-orchestrator", "backend-multi-agent"}:
+    if name in {"orchestrator", "backend-multi-agent"}:
         # 치환이 원문 변경으로 조용히 빠지면 Claude 전용 표현이 Codex · Cursor 판에 새어 나간다.
         leaked = [token for token in CLAUDE_ONLY_TOKENS if token in body]
         if leaked:

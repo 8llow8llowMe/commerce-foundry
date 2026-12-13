@@ -32,6 +32,7 @@
 - Next.js API를 사용하기 전에 앱의 `node_modules/next/dist/docs/`에서 해당 가이드를 확인한다.
   `next dev`가 만드는 `apps/*/AGENTS.md`는 커밋하지 않는다.
 - 구현·검토 역할은 루트 `.agents/roles/fe-implementer.md`, `.agents/roles/fe-reviewer.md`를 필요할 때 읽는다.
+- 개발 착수·작업 분배는 [`orchestrator`](../.agents/skills/orchestrator/SKILL.md)와 [프론트엔드 작업 배정](docs/orchestration.md)을 따른다.
 
 ## 명령
 
