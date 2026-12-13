@@ -102,9 +102,11 @@ class ConversationExchangeHandoffWebTest {
     @ParameterizedTest
     @CsvSource({
         "KO, 1, " + EXCHANGE_GUIDANCE + " 이 상품을 교환해 주세요.",
-        "EN, 2, How can I exchange a size that does not fit? I have a complaint about the support."
+        "EN, 2, How can I exchange a size that does not fit? I have a complaint about the support.",
+        "KO, 4, 환불을 받을 수 있나요? 환불을 승인해 주세요.",
+        "EN, 5, How can I get a refund? Please approve my refund."
     })
-    void exchangeRequestAndComplaintEnterTheWaitingQueueWithoutAnAnswer(
+    void requestsRequiringHumanReviewEnterTheWaitingQueueWithoutAnAnswer(
         ConversationLocale locale, long memberOffset, String question
     ) throws Exception {
         publishExactFaq(locale, question);
@@ -116,18 +118,22 @@ class ConversationExchangeHandoffWebTest {
 
         var first = send(conversationId, customer, key, question)
             .andExpect(jsonPath("$.dataBody.authorType").value("CUSTOMER"))
+            .andExpect(jsonPath("$.dataBody.seq").value(1))
+            .andExpect(jsonPath("$.dataBody.content").value(question))
             .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
             .andExpect(jsonPath("$.dataBody.faqNotice").doesNotHaveJsonPath())
             .andReturn().getResponse().getContentAsByteArray();
         var replay = send(conversationId, customer, key, question).andReturn().getResponse().getContentAsByteArray();
         assertThat(JSON.readTree(replay).path("dataBody")).isEqualTo(JSON.readTree(first).path("dataBody"));
-        verifyNoInteractions(faqDecision);
+        verifyNoInteractions(faqDecision, ledger, assignments);
 
         mvc.perform(get(CUSTOMER, conversationId).header("Authorization", customer))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"));
         mvc.perform(get(CUSTOMER + "/messages", conversationId).header("Authorization", customer))
             .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.lastSeq").value(1))
+            .andExpect(jsonPath("$.dataBody.messages[*].content").value(contains(question)))
             .andExpect(jsonPath("$.dataBody.messages[*].authorType").value(contains("CUSTOMER")));
 
         String queuedConversation = "$.dataBody.contents[?(@.id == '%s')]".formatted(conversationId);
