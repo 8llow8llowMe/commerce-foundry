@@ -129,6 +129,13 @@ class ConversationConcurrentHandoffAcceptancePostgresTest {
                 });
             assertThat(accepted.outbox()).usingRecursiveComparison().isEqualTo(waiting.outbox());
 
+            int auditCountBeforeRetry = audit.list.size();
+            assertConflict(assign(id, FIRST_OPERATOR), "SUPPORT_021");
+            assertThat(storedTransition(id)).usingRecursiveComparison().isEqualTo(accepted);
+            assertThat(audit.list.subList(auditCountBeforeRetry, audit.list.size()))
+                .extracting(ILoggingEvent::getFormattedMessage)
+                .containsExactly(auditLine("CONVERSATION_ASSIGN", FIRST_OPERATOR, id, "FAILURE"));
+
             assertConflict(mvc.perform(post(CUSTOMER_PATH + "/{id}/handoff/cancel", id)
                 .header("Authorization", customer)), "SUPPORT_020");
             assertThat(storedTransition(id)).usingRecursiveComparison().isEqualTo(accepted);
@@ -141,6 +148,7 @@ class ConversationConcurrentHandoffAcceptancePostgresTest {
             auditLine("CONVERSATION_ASSIGN", FIRST_OPERATOR, id, "FAILURE"),
             auditLine("CONVERSATION_STATUS_CHANGE", FIRST_OPERATOR, id, "FAILURE"),
             auditLine("CONVERSATION_ASSIGN", SECOND_OPERATOR, id, "SUCCESS"),
+            auditLine("CONVERSATION_ASSIGN", FIRST_OPERATOR, id, "FAILURE"),
             auditLine("CONVERSATION_ASSIGN", FIRST_OPERATOR, id, "FAILURE"));
     }
 
