@@ -24,6 +24,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
@@ -276,6 +279,103 @@ class LowStockAlertPostgresTest {
         assertThat(recipients.calls).hasValue(1);
         assertThat(trackedIds()).containsExactly(11L);
         assertThat(jdbc.queryForObject("select count(*) from operations.notification", Long.class)).isEqualTo(2L);
+    }
+
+    @Test
+    void overlappingTickAndReplayPublishOnlyTheWinningObservation() throws Exception {
+        Instant observedAt = clock.now;
+        source.serve(observedAt, List.of(SKU_ID));
+        streams.expect(2);
+        var enteredRecipientLookup = new CountDownLatch(1);
+        var releaseRecipientLookup = new CountDownLatch(1);
+        recipients.ids = () -> {
+            enteredRecipientLookup.countDown();
+            try {
+                assertThat(releaseRecipientLookup.await(10, TimeUnit.SECONDS)).as("release first scheduler run").isTrue();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while holding the first scheduler run", exception);
+            }
+            return List.of(RECIPIENT, OTHER_RECIPIENT);
+        };
+
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var first = executor.submit(scheduler::observe);
+            try {
+                assertThat(enteredRecipientLookup.await(10, TimeUnit.SECONDS)).as("first scheduler acquired the lease").isTrue();
+                scheduler.observe();
+                assertThat(recipients.calls).hasValue(1);
+                assertThat(source.cursors).isEmpty();
+                assertThat(trackedIds()).isEmpty();
+                assertThat(delivery.batches).hasValue(0);
+            } finally {
+                releaseRecipientLookup.countDown();
+            }
+            first.get(10, TimeUnit.SECONDS);
+        }
+
+        assertThat(streams.await()).isTrue();
+        var original = inboxItems(RECIPIENT);
+        var otherOriginal = inboxItems(OTHER_RECIPIENT);
+        assertThat(original).hasSize(1);
+        assertThat(otherOriginal).hasSize(1);
+        assertThat(trackedIds()).containsExactly(SKU_ID);
+
+        // 같은 관측 시각으로 다른 SKU 가 들어와도 새 스캔으로 받아들이지 않는다.
+        clock.now = observedAt.plusSeconds(1);
+        source.serve(observedAt, List.of(SKU_ID, 12L));
+        run();
+        assertThat(recipients.calls).hasValue(2);
+        assertThat(source.cursors).containsExactly(0L, 0L);
+        assertThat(trackedIds()).containsExactly(SKU_ID);
+        assertThat(inboxItems(RECIPIENT)).isEqualTo(original);
+        assertThat(inboxItems(OTHER_RECIPIENT)).isEqualTo(otherOriginal);
+        assertThat(delivery.batches).hasValue(1);
+        assertThat(jdbc.queryForObject("select last_accepted_local_at from operations.low_stock_alert_state", Timestamp.class).toInstant())
+            .isEqualTo(observedAt);
+        assertThat(streams.pushed).extracting(Notification::id).containsExactlyInAnyOrder(
+            Long.parseLong(original.getFirst().notificationId()), Long.parseLong(otherOriginal.getFirst().notificationId()));
+    }
+
+    @Test
+    void onlySkuReturningAfterItsOwnResolutionAddsToTheWarningCount() throws Exception {
+        long crossingSku = 12L;
+        var bothLow = List.of(SKU_ID, crossingSku);
+        var oneLow = List.of(SKU_ID);
+        Instant initial = clock.now;
+        Instant firstMissing = initial.plusSeconds(1);
+        Instant firstResolution = firstMissing.plus(properties.resolveAfter());
+        streams.expect(4);
+        observeAt(initial, bothLow);
+        var original = inboxItems(RECIPIENT).getFirst();
+        var otherOriginal = inboxItems(OTHER_RECIPIENT).getFirst();
+
+        // 기준 초과로 빠진 SKU 가 해소 직전에 다시 후보에 들면 부재 기록만 지운다.
+        observeAt(firstMissing, oneLow);
+        assertThat(jdbc.queryForList("select sku_id from operations.low_stock_alert_sku where missing_since is not null", Long.class))
+            .containsExactly(crossingSku);
+        observeAt(firstResolution.minus(1, ChronoUnit.MICROS), bothLow);
+        assertThat(trackedIds()).containsExactly(SKU_ID, crossingSku);
+        assertThat(jdbc.queryForObject("select count(*) from operations.low_stock_alert_sku where missing_since is not null", Long.class)).isZero();
+        assertThat(inboxItems(RECIPIENT)).containsExactly(original);
+        assertThat(inboxItems(OTHER_RECIPIENT)).containsExactly(otherOriginal);
+
+        Instant nextMissing = firstResolution.plusSeconds(1);
+        Instant nextResolution = nextMissing.plus(properties.resolveAfter());
+        observeAt(nextMissing, oneLow);
+        observeAt(nextResolution.minus(1, ChronoUnit.MICROS), oneLow);
+        assertThat(trackedIds()).containsExactly(SKU_ID, crossingSku);
+        observeAt(nextResolution, oneLow);
+        assertThat(trackedIds()).containsExactly(SKU_ID);
+        assertThat(delivery.batches).hasValue(1);
+
+        observeAt(nextResolution.plusSeconds(1), bothLow);
+        assertThat(trackedIds()).containsExactly(SKU_ID, crossingSku);
+        for (var warning : List.of(assertNewWarning(RECIPIENT, original), assertNewWarning(OTHER_RECIPIENT, otherOriginal))) {
+            assertThat(warning.title()).isEqualTo("품절 임박 상품 옵션 1개가 새로 생겼습니다. 재고를 확인해 주세요.");
+        }
+        assertThat(streams.await()).isTrue();
+        assertThat(delivery.batches).hasValue(2);
     }
 
     private void observeAt(Instant observedAt, List<Long> skuIds) {
