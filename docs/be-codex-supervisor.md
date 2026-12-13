@@ -45,7 +45,7 @@ python -B -X utf8 scripts/be_queue_supervisor.py assign S1 20 feature/be/20-usd-
 python -B -X utf8 scripts/be_queue_supervisor.py status
 ```
 
-세션이 이미 지시를 받은 뒤 감독 상태만 추가할 때는 `track S5 589 feature/be/589-admin-password-reset`을 사용한다. 각 작업자는 `$dev-orchestrator`와 `$pr`을 적용하고, 검증 후 PR 본문에 실제 완료한 이슈 체크박스 문구를 `## 완료된 이슈 항목`으로 적는다. 사용자만 PR을 Rebase and merge한다.
+세션이 이미 지시를 받은 뒤 감독 상태만 추가할 때는 `track S5 589 feature/be/589-admin-password-reset`을 사용한다. 각 작업자는 `$orchestrator`와 `$pr`을 적용하고, 검증 후 PR 본문에 실제 완료한 이슈 체크박스 문구를 `## 완료된 이슈 항목`으로 적는다. 사용자만 PR을 Rebase and merge한다.
 
 머지 이후 후속 작업은 슬롯별 대기열에 넣는다. `watch`는 머지된 PR의 브랜치·이슈 연결과 완료 항목, 워크트리 청결도·커밋 반영 여부를 확인하고 이슈 체크·종료·로컬 정리를 수행한 다음 해당 슬롯의 대기열을 배정한다. 완료 항목 문구가 없으면 이슈 체크·종료만 보류하고, 머지 반영이 확인된 로컬 브랜치·워크트리는 정리한다.
 

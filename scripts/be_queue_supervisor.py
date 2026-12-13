@@ -170,7 +170,7 @@ def worker_prompt(number: int, title: str, branch: str, handoff: str | None, not
     message = (
         f"[관리 감독 세션 배정] #{number} {title}. 작업 브랜치 `{branch}`. 작업 경로 `{path}`. {source}"
         "이 터미널 세션은 이 이슈의 독립 작업자입니다. 세션 기본 cwd가 루트여도 실제 편집·git·빌드는 지정 워크트리에서만 하세요. 다른 세션의 브랜치·파일을 건드리지 마세요. "
-        "$dev-orchestrator를 적용해 TYPE/T0~T3를 판정하고 명세→계획→구현→검증→검토를 진행하세요. "
+        "$orchestrator를 적용해 TYPE/T0~T3를 판정하고 명세→계획→구현→검증→검토를 진행하세요. "
         "backend/AGENTS.md와 정본 docs를 먼저 읽으세요. 결제·주문·재고면 $payment-guard와 $order-flow-guard를 적용하세요. "
         "모듈 검사와 필요한 리뷰를 끝낸 뒤 $pr 스킬로 develop 대상 PR을 올리세요. "
         "PR에 `Issue Number: #번호`와 `## 완료된 이슈 항목` 아래 실제 끝낸 이슈 체크박스의 정확한 문구를 `- [x]`로 적으세요. "

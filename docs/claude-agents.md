@@ -11,9 +11,9 @@
 ## 운영 결론
 
 **모든 대화에서 에이전트를 자동으로 병렬 실행하지 않는다.** 역할 파일은 항상 발견 가능하게 두고,
-`dev-orchestrator` 가 개발 작업을 분류해 필요한 역할만 호출한다.
+`orchestrator` 가 개발 작업을 분류해 필요한 역할만 호출한다.
 
-- 명시 호출: `/dev-orchestrator 작업 내용`
+- 명시 호출: `/orchestrator 작업 내용`
 - 직접 요청: `be-payment-reviewer 로 이 브랜치 결제 흐름 검토해줘`
 
 ## 역할과 등급
@@ -62,9 +62,9 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 - **역할 파일은 등급 기본값**이다 — `.claude/agents/*.md` frontmatter 의 `model` · `effort`, Codex 는 `.codex/agent-models.json`
   (`models` · `reasoning_effort` · `max_reasoning_effort` 를 등급 키 `design` · `core` · `general` · `fast` 로, 역할 예외는 `role_reasoning_effort`).
   역할 → 등급 매핑은 `scripts/sync-agent-skills.py` 의 `ROLE_TIERS` 하나이고, 검사 모드가 Claude frontmatter 와 Codex 생성본이 이 매핑과 맞는지 본다.
-- **호출마다 등급을 고른다.** `/dev-orchestrator` 가 분류(T0~T3 · 위험 신호)로 등급을 정하고 하위 에이전트 호출에 `model` · `effort` 를 넘긴다
+- **호출마다 등급을 고른다.** `/orchestrator` 가 분류(T0~T3 · 위험 신호)로 등급을 정하고 하위 에이전트 호출에 `model` · `effort` 를 넘긴다
   (표는 그 스킬의 "등급 고르기"). Claude Agent 도구의 `effort` 인자는 사용자 · CLAUDE.md · 스킬이 명시할 때만 쓰게 돼 있다 —
-  `dev-orchestrator` 의 지시가 그 명시다. Codex에서 호출별 등급을 지정하려면 실행기가 재지정을 지원하는 기본 에이전트를 사용한다.
+  `orchestrator` 의 지시가 그 명시다. Codex에서 호출별 등급을 지정하려면 실행기가 재지정을 지원하는 기본 에이전트를 사용한다.
   프로젝트의 명명 역할은 로드된 모델·추론 설정을 따른다. [Codex 호출 실측](ai-agents.md#codex-병렬-호출-실측)
 - Claude Code에서 일반 등급을 적용할 때는 구현 · 검토 역할에 `sonnet` / `medium`을 지정한다.
 - Cursor 는 `explorer` · `git-ops` 만 `claude-haiku-5-5` 로 고정하고 나머지는 세션 모델(`inherit`)이다. 호출별 effort 지정은 없다.
@@ -95,7 +95,7 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 
 ## 토큰 절약 규칙
 
-토큰은 "누가 얼마나 읽느냐" 에서 가장 많이 든다. 작업별 라우팅 표는 `/dev-orchestrator` 의 `모델 라우팅` 절이다.
+토큰은 "누가 얼마나 읽느냐" 에서 가장 많이 든다. 작업별 라우팅 표는 `/orchestrator` 의 `모델 라우팅` 절이다.
 
 - **단일 명령은 위임하지 않는다.** `git status`·커밋 한 번·위치를 아는 파일 몇 개 읽기는 메인 세션이 직접 한다.
   하위 에이전트는 새 컨텍스트(시스템 프롬프트·도구 정의)로 시작하므로 짧은 일에는 띄우는 비용이 더 크다.
@@ -121,7 +121,7 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 
 ## 병렬화 규칙
 
-정본은 `/dev-orchestrator` 의 `병렬 실행` 절이다. 요약:
+정본은 `/orchestrator` 의 `병렬 실행` 절이다. 요약:
 
 | 패턴 | 요점 |
 |------|------|

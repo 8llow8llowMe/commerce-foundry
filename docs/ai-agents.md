@@ -34,7 +34,7 @@ Cursor는 Claude 호환 경로도 탐색하므로 같은 이름의 항목이 함
 | 이슈 작성·등록 | `$issue` | `/issue` |
 | 이슈 번호로 브랜치·계획 시작 | `$issue-start` | `/issue-start` |
 | develop 대상 PR 생성 | `$pr` | `/pr` |
-| 개발 유형·복잡도와 역할 선택 | `$dev-orchestrator` | `/dev-orchestrator` |
+| 개발 착수·역할·소유 경로·의존성 조율 | `$orchestrator` | `/orchestrator` |
 | 백엔드 새 서비스·컨텍스트 착수 | `$backend-feature-bootstrap` | `/backend-feature-bootstrap` |
 | API 계약 점검 | `$backend-api-check` | `/backend-api-check` |
 | Hexagonal 계층 점검 | `$hexagonal-guard` | `/hexagonal-guard` |
@@ -85,7 +85,7 @@ Cursor는 Claude 호환 경로도 탐색하므로 같은 이름의 항목이 함
   단일 명령은 위임하지 않는다 — 하위 에이전트는 새 컨텍스트로 시작하므로 짧은 일에는 띄우는 비용이 더 크다.
 - 검토·탐색·설계 역할은 소스·설정·문서를 편집하지 않는다. 실행 환경이 읽기 전용 도구 제한을 지원하면 함께 적용한다.
   역할 파일 자체가 도구 권한을 강제하는 것은 아니다. 검사 실행은 빌드 산출물을 만들 수 있다.
-- 병렬은 `$dev-orchestrator`의 `병렬 실행` 절(탐색 fan-out · 검토 fan-out · 쓰기 병렬 · 파이프라인, 금지 조건, 합치기)을 따른다.
+- 병렬은 `$orchestrator`의 `병렬 실행` 절(탐색 fan-out · 검토 fan-out · 쓰기 병렬 · 파이프라인, 금지 조건, 합치기)을 따른다.
   쓰기 병렬은 소유권이 겹치지 않고 작업자마다 별도 worktree 를 쓸 때만이고, 그 외 쓰기 역할은 한 번에 하나만 수행한다.
   Codex 하위 역할은 부모 sandbox 를 상속하므로, 작업자 worktree 가 쓰기 허용 범위 밖이면 sandbox 를 넓히지 말고 순차로 진행한다.
 - Codex에서 `spawn_agent(agent_type="be_db_reviewer", ...)`처럼 생성본의 `name`을 지정한다. 병렬은 한 턴에서 `spawn_agent`를 연달아 호출한 뒤 결과를 모은다.
