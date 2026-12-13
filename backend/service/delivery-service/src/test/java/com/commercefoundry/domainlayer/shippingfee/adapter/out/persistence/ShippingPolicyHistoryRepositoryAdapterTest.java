@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.shippingfee.domain.model.ShippingPolicyHi
 import com.commercefoundry.global.config.DeliveryServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.ShippingScope;
+import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
 import java.util.List;
@@ -32,8 +33,6 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.Page;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -44,7 +43,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * PostgreSQL 은 위반 뒤 그 트랜잭션의 다음 문장을 모두 거절한다(#128). Docker 없는 로컬은 건너뛰고 CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -56,9 +54,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, DeliveryServiceFeaturesConfig.class, ShippingPolicyHistoryRepositoryAdapter.class, ShippingPolicyHistoryMapperImpl.class})
 class ShippingPolicyHistoryRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/delivery-schema.sql");
+    static final PostgreSQLContainer POSTGRES = DeliveryRepositoryPostgres.instance();
 
     private static final long ADMIN_MEMBER_ID = 4611686018427387904L;
 

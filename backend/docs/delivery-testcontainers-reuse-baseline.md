@@ -41,3 +41,43 @@ timeout --signal=INT --kill-after=15s 120s ./gradlew --max-workers=2 \
 실제 18건을 실행했고 실패·오류·건너뜀 및 `FROM-CACHE`는 0건이었다. 관측한 PostgreSQL 컨테이너 두 개는 각각 생성·기동·종료·삭제됐고 최종 Docker 조회에서 잔류는 0개였다.
 
 검증 범위는 선택한 두 클래스의 수명과 합성 표식 격리다. 공유 싱글턴, 새 JVM에서의 재실행, Spring 연결 풀의 종료 순서, 배송 서비스 전체와 CI 그룹 성능은 측정 범위 밖이다.
+
+## 배송 저장소의 JVM 단위 PostgreSQL 공유
+
+#1201은 주문 후보 35건에서 fork 한 개와 두 개를 비교했다. 두 조건 모두 `FROM-CACHE` 0건이었고, 두 명령의 합산 벽시간은 40.44초와 38.07초, 테스트 태스크 합산 벽시간은 35.03초와 32.99초였다. 이번 비교는 배송 픽스처의 효과를 확인하기 위해 상품과 배송의 fork를 각각 두 개와 한 개로 고정했다. [#1201](https://github.com/8llow8llowMe/commerce-foundry/pull/1201)
+
+`@DataJpaTest` 저장소 클래스 다섯 개는 같은 JVM에서 수동으로 한 번 시작한 PostgreSQL을 `@ServiceConnection`으로 연결한다. 각 클래스는 기존 DDL 스냅숏 검증과 테스트별 트랜잭션 롤백을 사용한다. 피킹 동시성 및 배송 정책 이력의 커밋 테스트 두 클래스는 각각 독립 컨테이너를 사용한다. 공유 컨테이너는 같은 JVM이 종료될 때 Testcontainers가 정리한다.
+
+### 비교 조건
+
+Cloud 워크트리에서 기준 `52ab8b7a1229ea29622b1635dc8480a6572593d5`와 배송 픽스처 변경을 차례로 측정했다. Gradle 9.7.1, Java 21.0.13.1, Docker 29.9.2, CPU 할당 4개와 메모리 16 GiB를 사용했다. `CI=true`로 상품 JVM 두 개와 배송 JVM 한 개를 실행했다. 양쪽의 테스트 클래스를 미리 컴파일하고, Docker 이미지와 런타임 의존성을 준비했다. `TESTCONTAINERS_REUSE_ENABLE`은 설정 해제했다.
+
+`backend/`에서 양쪽에 아래 명령을 적용했다. `--rerun`은 두 `test` 태스크를 각각 재실행한다.
+
+```bash
+CI=true ./gradlew :service:product-service:test --rerun :service:delivery-service:test --rerun \
+  --parallel --max-workers=4 --offline --no-build-cache --no-configuration-cache \
+  --console=plain --continue --info --profile
+```
+
+JUnit XML의 테스트 사례와 실행 건수를 대조했다. 피킹 도메인 파라미터 테스트의 `Map.of` 표시 순서와 상품 `Mp4SignatureTest`의 호출 순번을 정규화한 뒤 두 모듈의 테스트 사례가 일치했다. `build/reports/profile/`의 태스크 벽시간과 Gradle 명령 전체 벽시간을 기록했다. `docker events --filter type=container --filter label=org.testcontainers=true`의 `create`, `start`, `die`, `destroy`를 테스트 로그의 컨테이너 ID로 대조한 뒤 `docker ps -a`로 잔류를 확인했다.
+
+### 비교 결과
+
+| 지표 | 기준 | 공유 적용 후 |
+| --- | ---: | ---: |
+| 상품 테스트 실행 | 3,422 | 3,422 |
+| 배송 테스트 실행 | 897 | 897 |
+| 실패 · 오류 · 건너뜀 | 0 · 0 · 0 | 0 · 0 · 0 |
+| `FROM-CACHE` 태스크 | 0 | 0 |
+| 상품 PostgreSQL 기동 | 44 | 44 |
+| 배송 PostgreSQL 기동 | 7 | 3 |
+| 배송 저장소 클래스의 PostgreSQL JDBC 주소 | 5 | 1 |
+| 종료 후 Testcontainers 잔류 | 0 | 0 |
+| 상품 `test` 태스크 벽시간 | 435.23초 | 451.46초 |
+| 배송 `test` 태스크 벽시간 | 198.68초 | 185.02초 |
+| 그룹 Gradle 명령 벽시간 | 440.85초 | 457.69초 |
+
+첫 후보 실행에서도 배송 897건과 PostgreSQL 3개의 기동·정리를 확인했다. 같은 실행의 상품 `PriceBookStoragePostgresIntegrationTest`는 RootlessKit 포트 충돌로 초기화에 실패했다. 표에는 같은 명령을 다시 실행해 두 모듈이 모두 통과한 결과를 사용했다. 런타임 의존성을 최초로 내려받은 준비 실행의 시간도 비교에서 제외했다.
+
+두 모듈의 Cloud 표본은 각 조건에서 성공한 한 회차씩이다. 배송 태스크는 13.66초 짧았고 상품 태스크는 16.23초, 그룹 명령은 16.84초 길었다. GitHub Actions의 전체 그룹 `check` 시간과 런 간 변동을 판단하려면 동일 조건의 추가 비교가 필요하다.

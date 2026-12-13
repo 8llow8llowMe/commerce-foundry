@@ -20,6 +20,7 @@ import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.shared.commerce.ShippingScope;
+import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -32,8 +33,6 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -44,7 +43,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다 ({@link EnabledWithDockerOrOnCi}).
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -56,9 +54,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, DeliveryServiceFeaturesConfig.class, ShippingPolicyRepositoryAdapter.class, ShippingPolicyMapperImpl.class})
 class ShippingPolicyRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/delivery-schema.sql");
+    static final PostgreSQLContainer POSTGRES = DeliveryRepositoryPostgres.instance();
 
     private static final long POLICY_ID = 7001L;
 

@@ -18,6 +18,7 @@ import com.commercefoundry.global.config.DeliveryServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import com.commercefoundry.shared.commerce.ShippingScope;
+import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
 import java.util.List;
@@ -35,8 +36,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -47,7 +46,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>PostgreSQL 은 오류가 난 트랜잭션에서 다음 문장을 받지 않는다 — 제약 위반을 보는 테스트는 그 위반을 마지막 문장으로 둔다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -61,9 +59,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ShipmentObservationProcessor.class})
 class ShipmentRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/delivery-schema.sql");
+    static final PostgreSQLContainer POSTGRES = DeliveryRepositoryPostgres.instance();
 
     private static final Instant SHIPPED_AT = Instant.parse("2026-11-02T09:30:00.123456Z");
 
