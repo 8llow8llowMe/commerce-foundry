@@ -197,6 +197,7 @@ const members = new Map();
 let sessionIsolation;
 let quickActions;
 let assistanceEntry;
+let publicGuide;
 
 function shipmentMessage(seq, authorType, content) {
   return {
@@ -238,6 +239,12 @@ const gateway = createServer(async (req, res) => {
     if (!req.url?.startsWith('/api/v1/')) return respond(res, null, 404);
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
+    if (publicGuide && req.method === 'GET' && url.pathname === guidePath) {
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers.cookie, undefined);
+      assert.equal(url.search, '?locale=' + publicGuide.locale);
+      return respond(res, publicGuide);
+    }
     if (assistanceEntry && req.method === 'GET' && url.pathname === guidePath) {
       assert.equal(req.headers.authorization, undefined);
       assert.equal(req.headers.cookie, undefined);
@@ -1564,3 +1571,144 @@ test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { tim
     sessionIsolation = undefined;
   }
 });
+
+const publicGuideLabels = {
+  ko: {
+    heading: '고객 안내',
+    search: '고객 안내 검색',
+    oneMatch: '1개 안내를 찾았습니다.',
+    delivery: '합성 배송 안내입니다.',
+  },
+  en: {
+    heading: 'Customer guides',
+    search: 'Search customer guides',
+    oneMatch: 'Search results (1)',
+    delivery: 'Synthetic delivery guide.',
+  },
+};
+
+for (const [locale, copy] of Object.entries(publicGuideLabels)) {
+  test(`${locale} 공개 고객 안내의 해시 이동이 검색에서 숨긴 게시 안내를 복원한다`, async () => {
+    const careUrl = origin + cases[locale].prefix + '/customer-care';
+    const exchangeText = quickActionLabels[locale].published;
+    publicGuide = {
+      locale,
+      publishedAt: '2026-12-01T00:00:00Z',
+      deliveryPeriodText: (copy.delivery + '\n').repeat(45),
+      exchangeReturnText: (exchangeText + '\n').repeat(45),
+    };
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 740 },
+      serviceWorkers: 'block',
+    });
+
+    try {
+      await context.route('**/*', (route) =>
+        new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+      );
+      const page = await context.newPage();
+      page.setDefaultTimeout(7_000);
+      const guide = page.getByRole('region', { name: copy.heading, exact: true });
+      const search = guide.getByRole('searchbox', { name: copy.search, exact: true });
+      const delivery = guide.locator('#delivery-period');
+      const exchange = guide.locator('#exchange-return');
+      const exchangeBody = guide.getByText(exchangeText);
+      const exchangeLink = guide.locator('a[href="#exchange-return"]');
+      const deliveryLink = guide.locator('a[href="#delivery-period"]');
+
+      async function waitForHeading(id) {
+        await page.waitForFunction((targetId) => {
+          const heading = document.getElementById(targetId);
+          if (!heading || document.activeElement !== heading) return false;
+          const box = heading.getBoundingClientRect();
+          return (
+            box.top >= document.querySelector('header').getBoundingClientRect().bottom &&
+            box.bottom <= window.innerHeight
+          );
+        }, id);
+      }
+
+      async function changeFragment(id) {
+        await page.evaluate(
+          (fragment) =>
+            new Promise((done) => {
+              window.addEventListener(
+                'hashchange',
+                () => requestAnimationFrame(() => requestAnimationFrame(done)),
+                { once: true },
+              );
+              window.location.hash = fragment;
+            }),
+          id,
+        );
+      }
+
+      async function assertSearch(query = copy.delivery) {
+        const [matchingLink, otherLink] =
+          query === copy.delivery ? [deliveryLink, exchangeLink] : [exchangeLink, deliveryLink];
+        assert.equal(await search.inputValue(), query);
+        assert.equal(await guide.getByRole('status').textContent(), copy.oneMatch);
+        assert.equal(await matchingLink.count(), 1);
+        assert.equal(await otherLink.count(), 0);
+      }
+
+      assert.equal((await page.goto(careUrl + '#exchange-return')).status(), 200);
+      await waitForHeading('exchange-return');
+      await deliveryLink.click();
+      await page.waitForURL(careUrl + '#delivery-period');
+      await waitForHeading('delivery-period');
+
+      await search.fill(copy.delivery);
+      await exchange.waitFor({ state: 'detached' });
+      assert.ok(await isFocused(search));
+      await assertSearch();
+
+      await page.goBack();
+      await page.waitForURL(careUrl + '#exchange-return');
+      await waitForHeading('exchange-return');
+      await exchangeBody.waitFor();
+      await assertSearch();
+
+      await search.fill(exchangeText);
+      await delivery.waitFor({ state: 'detached' });
+      assert.ok(await isFocused(search));
+      await page.goForward();
+      await page.waitForURL(careUrl + '#delivery-period');
+      await waitForHeading('delivery-period');
+      await guide.getByText(copy.delivery).waitFor();
+      await assertSearch(exchangeText);
+
+      await search.fill(copy.delivery);
+      await exchange.waitFor({ state: 'detached' });
+      await changeFragment('%65xchange-return');
+      await waitForHeading('exchange-return');
+      await assertSearch();
+
+      await changeFragment('%invalid');
+      assert.ok(await isFocused(exchange));
+      await exchangeBody.waitFor();
+      await assertSearch();
+
+      await search.focus();
+      await changeFragment('unknown-guide');
+      await exchange.waitFor({ state: 'detached' });
+      assert.equal(await exchangeBody.count(), 0);
+      assert.ok(await isFocused(search));
+      await assertSearch();
+
+      publicGuide.exchangeReturnText = null;
+      await page.goto('about:blank');
+      assert.equal((await page.goto(careUrl + '#delivery-period')).status(), 200);
+      await waitForHeading('delivery-period');
+      await search.fill(copy.delivery);
+      await changeFragment('exchange-return');
+      assert.equal(await exchange.count(), 0);
+      assert.equal(await exchangeBody.count(), 0);
+      assert.ok(await isFocused(search));
+      await assertSearch();
+    } finally {
+      await context.close();
+      publicGuide = undefined;
+    }
+  });
+}
