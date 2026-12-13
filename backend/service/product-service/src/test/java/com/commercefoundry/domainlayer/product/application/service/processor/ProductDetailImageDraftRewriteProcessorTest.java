@@ -8,8 +8,10 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.product.adapter.out.storage.ProductDetailImageStorageAdapter;
@@ -180,6 +182,66 @@ class ProductDetailImageDraftRewriteProcessorTest {
             .isEqualTo(new SizeChartImageInspectionInfo(newSource.sourceId(), PNG_HASH, "image/png", PNG.length));
         verify(objects).head(PNG_KEY);
         verify(objects).read(PNG_KEY, limit, ETAG);
+    }
+
+    @Test
+    void partialRewriteConvergesDistinctApprovedSourcesOnTheExistingCandidate() {
+        String managed = managedUrl(PNG_KEY);
+        String korean = "<img src='%1$s' alt='ko-current'>%2$s<img src='%3$s' alt='ko-approved'>";
+        String english = "<img src=\"%2$s\" alt='en-approved'><img src='%1$s' alt='en-current'>";
+        String unapproved = img(UNAPPROVED);
+        var partial = new Description(korean.formatted(managed, unapproved, SOURCE_HTML), english.formatted(managed, SECOND_SOURCE));
+        Snapshot original = seed(partial, Map.of(SOURCE, PNG_KEY, SECOND_SOURCE, PNG_KEY));
+        stored(PNG_KEY, PNG_OBJECT, PNG, managed);
+
+        long productId = 19;
+        var candidates = new SizeChartImageSourceProcessor(new SizeChartImageStorageAdapter(objects, MediaUrlPolicy.of(MEDIA)));
+        var before = candidates.sources(productId, sanitizedProduct(productId, original.description()), List.of());
+        assertThat(before).hasSize(4);
+        var existing = before.getFirst();
+        assertThat(existing.sourceId()).startsWith("DESC-");
+        assertThat(existing.eligible()).isTrue();
+        assertThat(existing.previewUrl()).isEqualTo(managed);
+        var unrelated = before.get(1);
+        assertThat(unrelated.rejection()).isEqualTo(SizeChartImageSourceRejection.EXTERNAL_IMAGE);
+        assertThat(unrelated.previewUrl()).isNull();
+        verify(objects).publicUrlOf(PNG_KEY);
+        verifyNoMoreInteractions(objects);
+
+        clearInvocations(objects);
+        long nextCheckpoint = CHECKPOINT + 1;
+        assertThat(processor.rewrite(draftId, CHECKPOINT)).isEqualTo(new Outcome(nextCheckpoint, 2, 1));
+        var complete = new Description(korean.formatted(managed, unapproved, managed), english.formatted(managed, managed));
+        var committed = new Snapshot(nextCheckpoint, complete, original.approvedKeys());
+        assertThat(drafts.current(draftId)).isEqualTo(committed);
+        assertThat(drafts.saveCalls).hasValue(1);
+        assertThat(drafts.draftWrites).hasValue(1);
+        verify(objects, times(2)).head(PNG_KEY);
+        verify(objects).read(PNG_KEY, PNG.length, ETAG);
+        verify(objects).publicUrlOf(PNG_KEY);
+        verifyNoMoreInteractions(objects);
+
+        clearInvocations(objects);
+        assertThat(processor.rewrite(draftId, nextCheckpoint)).isEqualTo(new Outcome(nextCheckpoint, 0, 1));
+        assertThat(drafts.current(draftId)).isEqualTo(committed);
+        assertThat(drafts.saveCalls).hasValue(1);
+        assertThat(drafts.draftWrites).hasValue(1);
+        verifyNoInteractions(objects);
+
+        var currentProduct = sanitizedProduct(productId, drafts.current(draftId).description());
+        assertThat(candidates.sources(productId, currentProduct, List.of())).containsExactly(existing, unrelated);
+        verify(objects).publicUrlOf(PNG_KEY);
+        verifyNoMoreInteractions(objects);
+
+        clearInvocations(objects);
+        int limit = SizeChartImageSourceProcessor.MAX_IMAGE_BYTES;
+        when(objects.read(PNG_KEY, limit, ETAG)).thenReturn(PNG);
+        assertThat(candidates.inspect(productId, currentProduct, List.of(), existing.sourceId()))
+            .isEqualTo(new SizeChartImageInspectionInfo(existing.sourceId(), PNG_HASH, "image/png", PNG.length));
+        verify(objects).publicUrlOf(PNG_KEY);
+        verify(objects).head(PNG_KEY);
+        verify(objects).read(PNG_KEY, limit, ETAG);
+        verifyNoMoreInteractions(objects);
     }
 
     @Test
