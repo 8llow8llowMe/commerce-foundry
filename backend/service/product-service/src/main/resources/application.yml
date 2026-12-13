@@ -164,7 +164,7 @@ price-backfill:
   mode: "OFF"
 
 # 가격 정본 모드 (#20 PR-2b, usd-pricing-guide.md §4-2). LEGACY · PRICE_BOOK.
-# PRICE_BOOK은 PR-2b-B 후속 예약값이다. 현재는 바인딩 시 기동을 거절하며 LEGACY만 허용한다.
+# PRICE_BOOK 은 backfill OFF 에서만 기동한다. 운영 전환에는 별도 승인이 필요하다.
 price-source:
   mode: LEGACY
 
