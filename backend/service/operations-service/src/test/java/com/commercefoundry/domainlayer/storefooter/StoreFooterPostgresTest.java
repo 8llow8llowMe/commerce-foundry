@@ -22,6 +22,7 @@ import com.commercefoundry.domainlayer.storefooter.domain.model.StoreFooterUrlPo
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.StorefrontConfigTestPostgres;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -35,9 +36,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import org.aopalliance.intercept.MethodInterceptor;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -59,12 +65,11 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @DataJpaTest
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(StorefrontConfigTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @EntityScan(basePackageClasses = StoreFooterEntity.class)
 @EnableJpaRepositories(basePackageClasses = StoreFooterRepository.class)
@@ -83,15 +88,20 @@ class StoreFooterPostgresTest {
     private final AtomicLong ids = new AtomicLong(1000);
     private final SnowflakeIdGenerator generator = new SnowflakeIdGenerator(0, 0);
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    static final PostgreSQLContainer POSTGRES = StorefrontConfigTestPostgres.instance();
 
     @Autowired StoreFooterRepositoryAdapter adapter;
     @Autowired StoreFooterRepository footers;
     @Autowired StoreFooterRevisionRepository revisions;
     @Autowired StoreFooterLinkRepository links;
     @Autowired JdbcTemplate jdbc;
+
+    @BeforeAll
+    @AfterAll
+    static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
+        StorefrontConfigTestPostgres.assertEmpty(jdbc);
+    }
 
     @BeforeEach
     @AfterEach
