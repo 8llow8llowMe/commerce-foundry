@@ -11,14 +11,21 @@ import com.commercefoundry.domainlayer.storetheme.application.exception.StoreThe
 import com.commercefoundry.domainlayer.storetheme.application.exception.StoreThemeException;
 import com.commercefoundry.domainlayer.storetheme.domain.model.StoreThemeTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.StorefrontConfigTestPostgres;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -26,17 +33,17 @@ import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @DataJpaTest
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(StorefrontConfigTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @EntityScan(basePackageClasses = StoreThemeEntity.class)
 @EnableJpaRepositories(basePackageClasses = StoreThemeRepository.class)
@@ -48,9 +55,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 @Import(StoreThemeRepositoryAdapter.class)
 class StoreThemePostgresTest {
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    static final PostgreSQLContainer POSTGRES = StorefrontConfigTestPostgres.instance();
     private static final Instant NOW = Instant.parse("2026-09-01T00:00:00Z");
 
     @Autowired StoreThemeRepositoryAdapter adapter;
@@ -58,7 +64,14 @@ class StoreThemePostgresTest {
     @Autowired StoreThemePublicationRepository publications;
     @Autowired PlatformTransactionManager transactions;
 
+    @BeforeAll
+    @AfterAll
+    static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
+        StorefrontConfigTestPostgres.assertEmpty(jdbc);
+    }
+
     @BeforeEach
+    @AfterEach
     void clear() {
         themes.deleteAllInBatch();
         publications.deleteAllInBatch();

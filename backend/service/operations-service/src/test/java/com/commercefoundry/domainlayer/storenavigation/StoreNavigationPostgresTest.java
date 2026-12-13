@@ -22,6 +22,7 @@ import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigat
 import com.commercefoundry.domainlayer.storenavigation.domain.model.StoreNavigationContent.Text;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.StorefrontConfigTestPostgres;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -33,9 +34,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.aopalliance.intercept.MethodInterceptor;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -54,13 +60,12 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** 실제 PostgreSQL 에서 동시 저장 경합(409)·롤백과 check 제약을 확인한다. 게시 경합은 게시 API 와 함께 더한다. */
 @DataJpaTest
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(StorefrontConfigTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @EntityScan(basePackageClasses = StoreNavigationEntity.class)
 @EnableJpaRepositories(basePackageClasses = StoreNavigationRepository.class)
@@ -79,9 +84,8 @@ class StoreNavigationPostgresTest {
     private static final long REVISION_A = 5001;
     private static final long REVISION_B = 5002;
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    static final PostgreSQLContainer POSTGRES = StorefrontConfigTestPostgres.instance();
 
     @Autowired StoreNavigationRepositoryAdapter adapter;
     @Autowired StoreNavigationRepository navigations;
@@ -89,6 +93,12 @@ class StoreNavigationPostgresTest {
     @Autowired StoreNavigationItemRepository items;
     @Autowired JdbcTemplate jdbc;
     @Autowired StoreNavigationUrlPolicy urls;
+
+    @BeforeAll
+    @AfterAll
+    static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
+        StorefrontConfigTestPostgres.assertEmpty(jdbc);
+    }
 
     @BeforeEach
     @AfterEach
