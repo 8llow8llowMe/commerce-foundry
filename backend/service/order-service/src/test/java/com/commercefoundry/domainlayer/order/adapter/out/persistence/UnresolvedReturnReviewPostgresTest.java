@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import com.commercefoundry.domainlayer.order.application.command.UnresolvedReturnReviewQuery;
+import com.commercefoundry.domainlayer.order.application.info.UnresolvedReturnReviewInfo;
 import com.commercefoundry.domainlayer.order.application.info.UnresolvedReturnReviewInfo.Candidate;
 import com.commercefoundry.domainlayer.order.application.port.in.UnresolvedReturnReviewUseCase;
 import com.commercefoundry.domainlayer.order.application.service.processor.UnresolvedReturnReviewProcessor;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
@@ -42,8 +44,10 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -74,6 +78,7 @@ class UnresolvedReturnReviewPostgresTest {
 
     @Autowired private UnresolvedReturnReviewUseCase useCase;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private PlatformTransactionManager transactions;
     @Autowired private EntityManagerFactory entityManagerFactory;
 
     @BeforeEach
@@ -135,18 +140,35 @@ class UnresolvedReturnReviewPostgresTest {
     }
 
     @Test
-    void completedReturnDisappearsOnNextReadOfSameWindow() {
-        insertClaim(31, RETURN, REFUNDED, FROM, FROM.plusSeconds(30), 0, NOW);
+    void completedReturnDisappearsFromSameWindowOnlyAfterCommit() {
+        Instant approvedAt = FROM.plusSeconds(30);
+        Instant nextAttemptAt = NOW.plusSeconds(300);
+        insertClaim(31, RETURN, REFUNDED, FROM, approvedAt, 3, nextAttemptAt);
         var query = new UnresolvedReturnReviewQuery(FROM, CUTOFF, 10);
+        var unresolved = new UnresolvedReturnReviewInfo(
+            List.of(new Candidate(31, orderId(31), REFUNDED, FROM, approvedAt, 3, nextAttemptAt)), false);
+        var writer = new TransactionTemplate(transactions);
+        String completeReturnSql = """
+            update orders.claim
+            set status = 'COMPLETED', next_attempt_at = null, version = version + 1
+            where id = ?
+            """;
 
-        assertThat(useCase.read(query).candidates()).extracting(Candidate::claimId).containsExactly(31L);
+        assertThat(useCase.read(query)).as("before completion").isEqualTo(unresolved);
 
-        assertThat(jdbc.update("update orders.claim set status = 'COMPLETED', next_attempt_at = null, version = version + 1 where id = ?", 31L))
-            .isOne();
+        writer.executeWithoutResult(status -> {
+            assertThat(jdbc.update(completeReturnSql, 31L)).isOne();
+            assertThat(useCase.read(query)).as("while completion is uncommitted").isEqualTo(unresolved);
+            status.setRollbackOnly();
+        });
 
-        var afterCompletion = useCase.read(query);
-        assertThat(afterCompletion.candidates()).isEmpty();
-        assertThat(afterCompletion.truncated()).isFalse();
+        assertThat(useCase.read(query)).as("after rollback").isEqualTo(unresolved);
+
+        writer.executeWithoutResult(status -> assertThat(jdbc.update(completeReturnSql, 31L)).isOne());
+
+        var afterCommit = useCase.read(query);
+        assertThat(afterCommit.candidates()).isEmpty();
+        assertThat(afterCommit.truncated()).isFalse();
     }
 
     @Test
