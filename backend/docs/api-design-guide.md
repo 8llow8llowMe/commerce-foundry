@@ -214,6 +214,13 @@ ID projection + limit 한 번이며 count/잠금/개인정보 로딩이 없다. 
 `GET /internal/v1/support-assignment-eligibility/{memberId}` 는 `SERVICE_support-service` 만 호출한다. 양수 회원 아이디 한 개를 받아 200 `dataBody: { eligible: boolean }` 을 돌려준다.
 활성 운영자에게 현재 CS_MANAGE 가 있으면 true 다. 없는 회원, 비활성 운영자, CS_MANAGE 가 없는 회원은 false 다.
 
+### 1-4b. 순매출 질문 실행 권한 조회 (auth-service, #224)
+
+`GET /internal/v1/assistant-sales-question-execution-access/{memberId}`는 `SERVICE_operations-service` 전용 읽기다.
+양수 회원 ID 하나를 받아 200 성공 봉투의 `dataBody: { allowed: boolean }`과 `Cache-Control: no-store`를 반환한다.
+현재 활성 운영자에게 `REPORT_READ`가 있으면 true다. 미존재, 비활성, 권한 없음은 false다.
+다른 서비스는 403이며 서비스 토큰이 없거나 유효하지 않으면 401이다. 조회 장애는 성공 봉투로 바꾸지 않는다.
+
 ### 1-5. 서비스 outbox 원천 관측 (payment-service · order-service, #477)
 
 `GET /internal/v1/outbox-observations/ready`는 payment-service와 order-service가 각각 자기 outbox를 조회하는 읽기 전용 internal API다. 인자는 없으며 `SERVICE_operations-service`만 허용한다(`@Hidden`). [원천 관측 계약](outbox-observation-guide.md)을 따른다.

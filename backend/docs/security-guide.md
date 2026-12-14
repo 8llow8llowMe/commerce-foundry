@@ -1152,6 +1152,13 @@ Feign 클라이언트가 서비스 토큰을 발급해 보내고, auth 는 `SERV
 `AdminPermission.CS_MANAGE` 를 판정하고 불리언 하나를 반환한다. 이 권한은 상담 수락·답장에 쓰는 권한과 같다.
 상담원 답장은 기존처럼 상담 중인 대화의 현재 담당자만 보낼 수 있다.
 
+### 9-9b. 순매출 질문 실행 권한 조회 (#224)
+
+operations-service가 질문을 실행할 때 auth-service의 `GET /internal/v1/assistant-sales-question-execution-access/{memberId}`를 서비스 토큰으로 호출한다.
+auth-service는 `SERVICE_operations-service`만 허용하고, 현재 회원 행의 활성 운영자 여부와 역할에 부여된 `AdminPermission.REPORT_READ`를 대조한다.
+성공 본문에는 `allowed` 불리언만 담는다. 요청자 ID·역할·권한 목록은 응답에 포함하지 않는다.
+operations-service는 기대한 200 성공 봉투의 명시적 불리언만 권한 판정으로 사용하고, 권한 원천 확인 불가는 기존 작업 재시도 경계에 전달한다.
+
 ### 9-10. 테스트
 
 - 비밀은 커밋하지 않는다. `TestServiceTokens`(테스트 픽스처)가 실행 중 32바이트 난수를 만들고, `SecurityTestPropertiesInitializer` 가 컨텍스트에 넣는다(§5-3 테스트 키).
