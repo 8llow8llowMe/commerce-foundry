@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@cf/ui';
-import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { formatAdminMoney } from '@/lib/admin-money';
 import {
@@ -11,6 +11,7 @@ import {
   readQuestionResult,
 } from '@/lib/assistant/question-result';
 import { formatDateTime } from '@/lib/display/text';
+import { JOB_POLL_INTERVAL_MS } from '@/lib/job/detail';
 import { PERIOD_LABELS } from '@/lib/sales-report/query';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
 
@@ -18,7 +19,7 @@ export function AssistantQuestionResult({ questionId }: { questionId: string }) 
   // Discard the current read when leaving this tab. On return, the same-origin
   // BFF uses the current cookie and the service checks ownership again.
   const visible = useSyncExternalStore(subscribeVisibility, isTabVisible, () => true);
-  return visible ? <VisibleQuestionResult questionId={questionId} /> : null;
+  return visible ? <VisibleQuestionResult key={questionId} questionId={questionId} /> : null;
 }
 
 function subscribeVisibility(onChange: () => void) {
@@ -33,7 +34,7 @@ function isTabVisible() {
 function VisibleQuestionResult({ questionId }: { questionId: string }) {
   const { state, reload } = useReportRead(questionResultApiPath(questionId));
   const [hasRetried, setHasRetried] = useState(false);
-  const lastRetriedState = useRef<typeof state>(null);
+  const lastRefreshedState = useRef<typeof state>(null);
   const statusId = useId();
   const errorId = `${statusId}-error`;
   const result = state?.kind === 'ready' ? readQuestionResult(state.data, questionId) : null;
@@ -41,19 +42,35 @@ function VisibleQuestionResult({ questionId }: { questionId: string }) {
   const evidence = source?.evidence;
   const failed = state?.kind === 'failed' || (state?.kind === 'ready' && !result);
 
-  function retry() {
-    if (!state || lastRetriedState.current === state) return;
-    lastRetriedState.current = state;
+  const questionStatus = result?.status.code;
+  const shouldAutoRefresh =
+    questionStatus === 'QUEUED' ||
+    questionStatus === 'RUNNING' ||
+    questionStatus === 'RETRY_WAITING';
+
+  function refresh() {
+    if (!state || lastRefreshedState.current === state || !isTabVisible()) return;
+    lastRefreshedState.current = state;
     setHasRetried(true);
     reload();
   }
+
+  const refreshAutomatically = useEffectEvent((scheduledState: typeof state) => {
+    if (state === scheduledState) refresh();
+  });
+
+  useEffect(() => {
+    if (!shouldAutoRefresh) return;
+    const timer = window.setTimeout(() => refreshAutomatically(state), JOB_POLL_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [state, shouldAutoRefresh]);
 
   return (
     <>
       <div>
         <Button
           variant="secondary"
-          onClick={retry}
+          onClick={refresh}
           aria-disabled={!state}
           aria-describedby={!state ? statusId : failed ? errorId : undefined}
           className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
