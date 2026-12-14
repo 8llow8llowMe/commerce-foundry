@@ -2,35 +2,54 @@ package com.commercefoundry.domainlayer.salesreport.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
+import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
+import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAiSummaryEventUseCase;
+import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportAiSummaryPort;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportSummaryProcessor;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
@@ -52,6 +71,14 @@ class SalesReportAiSummaryPostgresTest {
     private static final String SUMMARY_TYPE = SalesReportSummaryProcessor.TYPE;
     private static final Instant NOW = Instant.parse("2026-12-01T10:00:00Z");
     private static final Duration LEASE = Duration.ofMinutes(1);
+    private static final Duration SUMMARY_TIMEOUT = Duration.ofSeconds(30);
+    private static final SalesReportPeriod WEEK = SalesReportPeriod.containing(SalesReportPeriod.Type.WEEKLY, LocalDate.of(2026, 11, 23));
+    private static final List<String> FACT_IDS = List.of("KRW_GROSS_AMOUNT", "KRW_REFUNDED_AMOUNT", "USD_NET_AMOUNT");
+    private static final List<String> FACT_LINES = List.of(
+        "저장 집계 기준 KRW 결제 금액은 21,000원입니다.",
+        "저장 집계 기준 KRW 환불 금액은 1,000원입니다.",
+        "저장 집계 기준 USD 순매출은 23.45달러입니다."
+    );
 
     @Autowired
     private JobRepositoryPort jobs;
@@ -67,6 +94,25 @@ class SalesReportAiSummaryPostgresTest {
 
     @Autowired
     private SalesReportAiSummaryEventUseCase registration;
+
+    @Autowired
+    private JobWorkerUseCase worker;
+
+    @Autowired
+    @Qualifier("jobWorkerTaskExecutor")
+    private ThreadPoolTaskExecutor workerExecutor;
+
+    @Autowired
+    private SalesReportStoreProcessor store;
+
+    @Autowired
+    private SalesReportAdminUseCase admin;
+
+    @Autowired
+    private ObjectMapper mapper;
+
+    @MockitoBean
+    private SalesReportAiSummaryPort ai;
 
     @DynamicPropertySource
     static void postgres(DynamicPropertyRegistry registry) {
@@ -142,6 +188,104 @@ class SalesReportAiSummaryPostgresTest {
         assertThat(childCount(key)).isEqualTo(1);
         assertThat(dispatchCount(key)).isEqualTo(1);
         assertThat(jobs.findActiveByDedupKey(SUMMARY_TYPE, key)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("늦게 완료된 요약은 요청 당시 확정된 주간 리포트의 기간과 통화별 수치를 보존한다")
+    void delayedSummaryRemainsBoundToTheConfirmedReport() throws Exception {
+        long parentId = 82021L;
+        SalesReport original = report(94021L, parentId, WEEK);
+        Job child = registerSummary(original);
+        var requestedFacts = new CompletableFuture<List<SalesReportSummaryFact>>();
+        var response = new CompletableFuture<List<String>>();
+        when(ai.select(anyList(), eq(child.id()))).thenAnswer(call -> {
+            requestedFacts.complete(call.getArgument(0));
+            return response.get(SUMMARY_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        });
+
+        // 금액이 같은 다른 기간의 이력도 요약을 받을 수 없는지 검증한다.
+        SalesReport another = report(94022L, parentId, WEEK.previous());
+        try {
+            assertThat(worker.dispatch(child.id(), child.attempt(), SUMMARY_TYPE)).isEqualTo(JobDispatchResult.STARTED);
+            assertThat(requestedFacts.get(SUMMARY_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+                .contains(new SalesReportSummaryFact(FACT_IDS.get(0), FACT_LINES.get(0)),
+                    new SalesReportSummaryFact(FACT_IDS.get(1), FACT_LINES.get(1)),
+                    new SalesReportSummaryFact(FACT_IDS.get(2), FACT_LINES.get(2)));
+            store.save(another, false);
+            assertThat(jobs.findById(child.id())).get().extracting(Job::status).isEqualTo(JobStatus.RUNNING);
+            assertThat(admin.getReport(original.id()).aiSummary()).isNull();
+            assertThat(admin.getReport(another.id()).aiSummary()).isNull();
+        } finally {
+            response.complete(FACT_IDS);
+        }
+
+        var saved = mapper.readTree(awaitSummary(child).resultJson());
+        assertThat(saved.path("parentJobId").stringValue()).isEqualTo(Long.toString(parentId));
+        assertThat(saved.path("reportId").stringValue()).isEqualTo(Long.toString(original.id()));
+        assertThat(saved.path("lines")).isEqualTo(mapper.valueToTree(FACT_LINES));
+
+        assertThat(admin.getReport(original.id()).aiSummary().lines()).containsExactlyElementsOf(FACT_LINES);
+        assertThat(admin.getReport(another.id()).aiSummary()).isNull();
+        assertStoredSnapshot(original);
+        assertStoredSnapshot(another);
+    }
+
+    @Test
+    @DisplayName("유효한 사실과 함께 원천에 없는 금액이 오면 요약 결과 전체를 저장하지 않는다")
+    void inventedAmountDoesNotPersistEvenAlongsideValidFacts() {
+        SalesReport original = report(94031L, 82031L, WEEK);
+        Job child = registerSummary(original);
+        when(ai.select(anyList(), eq(child.id()))).thenReturn(List.of(
+            "KRW_GROSS_AMOUNT", "KRW_REFUNDED_AMOUNT", "USD_NET_AMOUNT", "저장 집계 기준 USD 순매출은 90,000.00달러입니다."
+        ));
+
+        assertThat(worker.dispatch(child.id(), child.attempt(), SUMMARY_TYPE)).isEqualTo(JobDispatchResult.STARTED);
+
+        assertThat(awaitSummary(child).resultJson()).isNull();
+        verify(ai).select(anyList(), eq(child.id()));
+        assertThat(admin.getReport(original.id()).aiSummary()).isNull();
+        assertStoredSnapshot(original);
+    }
+
+    private Job registerSummary(SalesReport report) {
+        long parentId = report.jobId();
+        Job parent = successfulJob(parentId, SalesReportJobProcessor.TYPE, null, null, "{\"reportId\":\"" + report.id() + "\"}");
+        transactions.executeWithoutResult(status -> {
+            jobs.insert(parent);
+            store.save(report, true);
+        });
+        registration.registerAfterSuccess(parentId);
+        return jobs.findActiveByDedupKey(SUMMARY_TYPE, SalesReportSummaryProcessor.dedupKey(parentId)).orElseThrow();
+    }
+
+    private Job awaitSummary(Job child) {
+        Job finished = await().atMost(SUMMARY_TIMEOUT).until(() -> jobs.findById(child.id()).orElseThrow(),
+            saved -> saved.status().isFinished());
+        // 결과 커밋 뒤 워커 슬롯이 반환되어야 다음 요약을 실행할 수 있다.
+        await().atMost(SUMMARY_TIMEOUT).until(() -> workerExecutor.getActiveCount() == 0);
+        assertThat(finished.status()).isEqualTo(JobStatus.SUCCEEDED);
+        return finished;
+    }
+
+    private void assertStoredSnapshot(SalesReport report) {
+        var detail = admin.getReport(report.id());
+        assertThat(detail.startDate()).isEqualTo(report.period().startDate());
+        assertThat(detail.endDate()).isEqualTo(report.period().endDate());
+        assertThat(detail.result()).isEqualTo(mapper.readTree(report.resultJson()));
+    }
+
+    private static SalesReport report(long id, long parentId, SalesReportPeriod period) {
+        String snapshot = """
+            {
+              "periodType":"WEEKLY","startDate":"%s","endDate":"%s",
+              "missingDates":[],"previousMissingDateCount":7,"notices":[],
+              "currencies":[
+                {"currency":"KRW","totals":{"orderCount":3,"grossAmount":21000,"refundedAmount":1000,"netAmount":20000}},
+                {"currency":"USD","totals":{"orderCount":2,"grossAmount":2500,"refundedAmount":155,"netAmount":2345}}
+              ]
+            }
+            """.formatted(period.startDate(), period.endDate());
+        return new SalesReport(id, period, SalesReport.Source.SCHEDULED, parentId, SalesReport.DEFINITION_VERSION, snapshot, NOW);
     }
 
     private void publishFinished(Job parent) {
