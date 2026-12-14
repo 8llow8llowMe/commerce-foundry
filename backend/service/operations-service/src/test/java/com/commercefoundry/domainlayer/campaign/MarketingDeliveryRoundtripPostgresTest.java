@@ -36,7 +36,9 @@ import com.sun.net.httpserver.HttpServer;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -82,6 +84,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -494,6 +497,43 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertJobSignalAttempts(reservation, signals, 0);
 
         assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
+    }
+
+    @Test
+    void lostProviderReplyPreservesUnknownHistoryWithoutRetry() throws Exception {
+        String member = "9007199254741000";
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
+        Instant to = from.plus(Duration.ofMinutes(10));
+        Reservation reservation = reserveWithPausedWorker(member, "sku:101:s:provider-reply-timeout");
+        var attempted = new AtomicReference<MarketingDelivery>();
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            attempted.set(deliveries.findById(reservation.deliveryId()).orElseThrow());
+            throw new UncheckedIOException(new SocketTimeoutException("Synthetic reply timed out after receiving the request"));
+        }).when(sender).send(argThat(delivery -> belongsTo(delivery, reservation)));
+        worker().resume();
+
+        Job finishedJob = awaitJob(reservation, JobStatus.FAILED, 1, UNKNOWN_ERROR);
+        assertAdminOutcome(finishedJob, UNKNOWN_NOTICE);
+        MarketingDelivery receipt = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        assertThat(receipt.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+        assertThat(receipt.finishedAt()).isNotNull();
+        assertThat(attempted).hasValue(receipt);
+
+        var unknownQuery = new MarketingDeliveryHistoryQuery(from, to, MarketingDeliveryStatus.OUTCOME_UNKNOWN, null, 100);
+        Item observed = historyItemWithExecution(unknownQuery, reservation, ExecutionStatus.FAILED);
+        assertThat(observed.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
+        assertThat(observed.finishedAt()).isEqualTo(receipt.finishedAt());
+        for (var status : List.of(MarketingDeliveryStatus.STUB_ACCEPTED, MarketingDeliveryStatus.TEST_ACCEPTED, MarketingDeliveryStatus.CHANNEL_REJECTED)) {
+            var query = new MarketingDeliveryHistoryQuery(from, to, status, null, 100);
+            assertThat(history.read(query).items()).extracting(Item::deliveryId).doesNotContain(reservation.deliveryId());
+        }
+
+        List<String> signals = jobSignals(reservation.jobId());
+        assertJobSignalAttempts(reservation, signals, 0);
+        assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
+        assertThat(historyItemWithExecution(unknownQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(observed);
     }
 
     @Test
