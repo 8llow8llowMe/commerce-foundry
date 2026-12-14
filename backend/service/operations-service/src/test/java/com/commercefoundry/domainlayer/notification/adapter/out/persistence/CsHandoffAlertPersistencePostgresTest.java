@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.entity.CsHandoffAlertEntity;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertRepository;
+import com.commercefoundry.domainlayer.notification.application.command.ConversationHandoffAlertCommand;
 import com.commercefoundry.domainlayer.notification.application.service.processor.ConversationHandoffAlertProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
@@ -16,6 +17,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.RepeatedTest;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -56,6 +58,27 @@ class CsHandoffAlertPersistencePostgresTest extends CsHandoffAlertPersistenceCon
         assertThat(results).filteredOn(saved -> !saved.isEmpty()).singleElement().satisfies(saved -> assertThat(saved).hasSize(RECIPIENTS.size()));
         assertThat(notifications.count()).isEqualTo(2L * RECIPIENTS.size());
         assertThat(alerts.findAll()).hasSize(3).filteredOn(CsHandoffAlertEntity::isNotified).hasSize(2);
+    }
+
+    @RepeatedTest(3)
+    void onlyFreshHandoffNotifiesWhenRacingWithSuppressedReplayAfterExpiry() throws Exception {
+        Instant insideWindow = NOW.plus(WINDOW).minusSeconds(1);
+        Instant afterExpiry = NOW.plus(WINDOW).plusSeconds(1);
+        var first = new ConversationHandoffAlertCommand(CONVERSATION, 1, NOW.minusSeconds(1));
+        var suppressed = new ConversationHandoffAlertCommand(CONVERSATION, 2, insideWindow.minusSeconds(1));
+        var fresh = new ConversationHandoffAlertCommand(CONVERSATION, 3, afterExpiry.minusSeconds(1));
+
+        var firstPublished = record(first, NOW);
+        assertThat(firstPublished).extracting(Notification::recipientMemberId).containsExactlyInAnyOrderElementsOf(RECIPIENTS);
+        assertThat(record(suppressed, insideWindow)).isEmpty();
+
+        var results = race(() -> record(suppressed, afterExpiry), () -> record(fresh, afterExpiry));
+        assertThat(results.getFirst()).isEmpty();
+        var freshPublished = results.getLast();
+        assertThat(freshPublished).extracting(Notification::recipientMemberId).containsExactlyInAnyOrderElementsOf(RECIPIENTS);
+        assertStoredHandoffs(handoffDecision(first, true), handoffDecision(suppressed, false), handoffDecision(fresh, true));
+        assertStoredNotifications(Stream.concat(firstPublished.stream(), freshPublished.stream()).toList());
+        assertLastNotifiedAt(afterExpiry);
     }
 
     /**
