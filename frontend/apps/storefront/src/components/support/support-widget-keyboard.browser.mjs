@@ -143,18 +143,24 @@ const shipmentLabels = {
 const handoffLabels = {
   ko: {
     requesting: '상담원 연결을 요청하고 있습니다.',
+    cancelling: '상담원 연결 요청을 취소하고 있습니다.',
     checking: '상담원 연결 요청 상태를 확인하고 있습니다.',
     unavailable: '최신 상담 상태를 확인하지 못했습니다. 대화를 새로고침해 주세요.',
     refresh: '대화 새로고침',
     cancel: '연결 요청 취소',
+    connected: '상담원이 연결되었습니다.',
+    reply: '새 상담원 답장이 도착했습니다.',
   },
   en: {
     requesting: 'Requesting a support agent.',
+    cancelling: 'Cancelling the request for a support agent.',
     checking: 'Checking the status of your agent request.',
     unavailable:
       'We could not check the latest conversation status. Please refresh the conversation.',
     refresh: 'Refresh conversation',
     cancel: 'Cancel agent request',
+    connected: 'A support agent has joined.',
+    reply: 'A new reply from support is available.',
   },
 };
 
@@ -178,6 +184,8 @@ async function readBody(req) {
   for await (const chunk of req) chunks.push(chunk);
   return JSON.parse(Buffer.concat(chunks));
 }
+
+const latch = () => ({ arrived: Promise.withResolvers(), release: Promise.withResolvers() });
 
 async function waitForFixture(pending, description) {
   let timeout;
@@ -303,6 +311,8 @@ const gateway = createServer(async (req, res) => {
     assert.equal(req.headers['x-support-guest-token'], undefined);
     const memberDetail = conversations + '/' + (member.id ?? conversation.id);
     const memberMessages = memberDetail + '/messages';
+    const { cancelRecovery } = member;
+    cancelRecovery?.calls.push(`${req.method} ${url.pathname}${url.search}`);
     const current = () => ({
       id: member.id ?? conversation.id,
       ...(member.shipment && {
@@ -318,6 +328,12 @@ const gateway = createServer(async (req, res) => {
         if (locale) assert.deepEqual(await readBody(req), { locale: locale.toUpperCase() });
         return respond(res, current());
       case `GET ${memberDetail}`:
+        if (cancelRecovery?.failDetail) {
+          cancelRecovery.failDetail = false;
+          cancelRecovery.verification.arrived.resolve();
+          await cancelRecovery.verification.release.promise;
+          return respond(res, null, 503);
+        }
         if (member.handoff?.nextReadFails) {
           member.handoff.nextReadFails = false;
           member.handoff.verification.arrived.resolve();
@@ -339,9 +355,20 @@ const gateway = createServer(async (req, res) => {
         member.handoffs += 1;
         member.status = 'WAITING_AGENT';
         return respond(res, current());
+      case `POST ${memberDetail}/handoff/cancel`:
+        if (!cancelRecovery) return respond(res, null, 404);
+        cancelRecovery.submission.arrived.resolve();
+        await cancelRecovery.submission.release.promise;
+        member.status = 'HUMAN_ACTIVE';
+        cancelRecovery.failDetail = true;
+        return respond(res, null, 409, 'SUPPORT_020');
       case `GET ${memberMessages}`: {
         const cursor = Number(url.searchParams.get('cursor'));
         const page = member.history.filter(({ seq }) => seq > cursor);
+        if (cancelRecovery?.holdHistory && cursor === 1) {
+          cancelRecovery.retryHistory.arrived.resolve();
+          await cancelRecovery.retryHistory.release.promise;
+        }
         if (assistanceEntry?.refresh && cursor === 1) {
           const { refresh } = assistanceEntry;
           refresh.arrived.resolve();
@@ -476,7 +503,6 @@ for (const [locale, labels] of Object.entries(cases)) {
     { timeout: 60_000 },
     async () => {
       const token = `synthetic-handoff-status-${locale}`;
-      const latch = () => ({ arrived: Promise.withResolvers(), release: Promise.withResolvers() });
       const handoff = {
         submission: latch(),
         verification: latch(),
@@ -542,6 +568,149 @@ for (const [locale, labels] of Object.entries(cases)) {
       } finally {
         handoff.submission.release.resolve();
         handoff.verification.release.resolve();
+        await context.close();
+        members.delete(`Bearer ${token}`);
+      }
+    },
+  );
+}
+
+for (const [locale, labels] of Object.entries(cases)) {
+  test(
+    `${locale} 상담원 요청 취소 충돌 뒤 상태와 이력 확인을 마치면 쓰기를 다시 허용한다`,
+    { timeout: 60_000 },
+    async () => {
+      const token = `synthetic-cancel-recovery-${locale}`;
+      const [, , inquiry] = labels.rows[0];
+      const [, , reply] = labels.rows[1];
+      const cancelRecovery = {
+        submission: latch(),
+        verification: latch(),
+        retryHistory: latch(),
+        calls: [],
+        failDetail: false,
+        holdHistory: false,
+      };
+      const member = {
+        status: 'WAITING_AGENT',
+        history: [{ seq: 1, authorType: 'CUSTOMER', content: inquiry }],
+        writes: [],
+        cancelRecovery,
+      };
+      members.set(`Bearer ${token}`, member);
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        serviceWorkers: 'block',
+      });
+      try {
+        await context.route('**/*', (route) =>
+          new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+        );
+        await context.addCookies([
+          { url: origin, name: 'cf_at', value: token, httpOnly: true, sameSite: 'Lax' },
+        ]);
+        const page = await context.newPage();
+        page.setDefaultTimeout(10_000);
+        const copy = handoffLabels[locale];
+        const { waiting } = shipmentLabels[locale];
+        const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+        const enter = page.getByRole('button', { name: labels.entry, exact: true });
+        const close = dialog.getByRole('button', { name: labels.close, exact: true });
+        const cancel = dialog.getByRole('button', { name: copy.cancel, exact: true });
+        const refresh = dialog.getByRole('button', { name: copy.refresh, exact: true });
+        const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+        const send = dialog.getByRole('button', { name: labels.send, exact: true });
+        const status = dialog.getByRole('status').first();
+        const replyNotice = dialog.getByRole('status').filter({ hasText: copy.reply });
+        const alert = dialog.getByRole('alert');
+        const rows = dialog.getByRole('list', { name: labels.history, exact: true });
+        const replyRow = rows.getByText(reply, { exact: true });
+
+        assert.equal((await page.goto(origin + labels.prefix + '/customer-care')).status(), 200);
+        await tabTo(page, enter, 'Tab');
+        await page.keyboard.press('Enter');
+        await status.filter({ hasText: waiting }).waitFor();
+        await rows.getByText(inquiry, { exact: true }).waitFor();
+        await tabTo(page, input, 'Tab', dialog);
+        await page.keyboard.insertText(labels.draft);
+        assert.ok(await send.isEnabled());
+
+        await tabTo(page, cancel, 'Shift+Tab', dialog);
+        await page.keyboard.press('Enter');
+        await waitForFixture(cancelRecovery.submission.arrived, '연결 취소 요청 도착 시간 초과');
+        await status.filter({ hasText: copy.cancelling }).waitFor();
+        assert.ok(await isFocused(close));
+
+        member.history.push({ seq: 2, authorType: 'AGENT', content: reply });
+        cancelRecovery.submission.release.resolve();
+        await waitForFixture(cancelRecovery.verification.arrived, '상태 재확인 도착 시간 초과');
+        await status.filter({ hasText: copy.checking }).waitFor();
+        cancelRecovery.verification.release.resolve();
+        await alert.filter({ hasText: copy.unavailable }).waitFor();
+        assert.equal(await alert.count(), 1);
+        assert.equal(await alert.textContent(), copy.unavailable);
+        assert.equal(await status.textContent(), '');
+        assert.equal(await dialog.getByText(waiting, { exact: true }).count(), 0);
+        assert.equal(await rows.getByRole('listitem').count(), 1);
+        assert.equal(await replyNotice.count(), 0);
+        assert.equal(await input.inputValue(), labels.draft);
+        assert.ok(await cancel.isDisabled());
+        assert.ok(await send.isDisabled());
+        assert.ok(await isFocused(close));
+
+        cancelRecovery.holdHistory = true;
+        await tabTo(page, refresh, 'Tab', dialog);
+        const [freshDetail] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.url() === origin + detail && response.request().method() === 'GET',
+          ),
+          page.keyboard.press('Enter'),
+        ]);
+        await waitForFixture(
+          cancelRecovery.retryHistory.arrived,
+          '새로고침 이력 조회 도착 시간 초과',
+        );
+        assert.equal(freshDetail.status(), 200);
+        await freshDetail.finished();
+        assert.equal((await freshDetail.json()).dataBody.status, 'HUMAN_ACTIVE');
+        assert.equal(await dialog.getByText(waiting, { exact: true }).count(), 0);
+        assert.equal(await dialog.getByText(copy.connected, { exact: true }).count(), 0);
+        assert.equal(await replyRow.count(), 0);
+        assert.equal(await replyNotice.count(), 0);
+        assert.equal(await input.inputValue(), labels.draft);
+        assert.ok(await input.isDisabled());
+        assert.ok(await cancel.isDisabled());
+        assert.ok(await send.isDisabled());
+        assert.ok(await isFocused(close));
+
+        cancelRecovery.retryHistory.release.resolve();
+        await status.filter({ hasText: copy.connected }).waitFor();
+        await replyNotice.waitFor();
+        await alert.waitFor({ state: 'hidden' });
+        assert.equal(await status.textContent(), copy.connected);
+        assert.equal(await replyNotice.count(), 1);
+        assert.equal(await replyRow.count(), 1);
+        assert.equal(await rows.getByRole('listitem').count(), 2);
+        assert.equal(await input.inputValue(), labels.draft);
+        assert.ok(await input.isEditable());
+        assert.ok(await send.isEnabled());
+        assert.ok(await isFocused(close));
+        await tabTo(page, input, 'Tab', dialog);
+        await page.keyboard.press('Tab');
+        assert.ok(await isFocused(send));
+        assert.deepEqual(cancelRecovery.calls.slice(0, 3), [
+          `POST ${conversations}`,
+          `GET ${messages}?cursor=0`,
+          `POST ${detail}/handoff/cancel`,
+        ]);
+        const reads = [`GET ${detail}`, `GET ${messages}?cursor=1`].sort();
+        assert.deepEqual(cancelRecovery.calls.slice(3, 5).sort(), reads);
+        assert.deepEqual(cancelRecovery.calls.slice(5).sort(), reads);
+      } finally {
+        cancelRecovery.submission.release.resolve();
+        cancelRecovery.verification.release.resolve();
+        cancelRecovery.retryHistory.release.resolve();
         await context.close();
         members.delete(`Bearer ${token}`);
       }
@@ -1339,7 +1508,6 @@ test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { tim
   const authCalls = [];
   const supportCalls = [];
   const browserSupportCalls = [];
-  const latch = () => ({ arrived: Promise.withResolvers(), release: Promise.withResolvers() });
   const logout = latch();
   const observerRefresh = latch();
   const historyRead = { ...latch(), finished: Promise.withResolvers() };
