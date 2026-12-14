@@ -3,6 +3,7 @@ import { apiFetch, errorEnvelope } from '@cf/api-client';
 import { act, StrictMode, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import AdminPageDocument from '@/app/(console)/displays/pages/[pageId]/page';
 import {
   GridDraftEditor,
   GridPreviewPrototype,
@@ -1840,3 +1841,146 @@ it('실제 페이지의 문서 버전 이력과 게시 이력을 다른 경로�
     fetchImpl.mock.calls.every(([, init]) => init?.method === 'GET' && init.cache === 'no-store'),
   ).toBe(true);
 });
+
+it.each(['목록', '상세'] as const)(
+  '실제 페이지 전환 뒤 이전 페이지의 늦은 버전 이력 %s 응답을 반영하지 않는다',
+  async (pending) => {
+    function textDocument(text: string, desktopSpan: number, mobileSpan: number): DocumentV1 {
+      return {
+        schemaVersion: 1,
+        blocks: [{ type: 'text', desktopSpan, mobileSpan, runs: [{ text, marks: [] }] }],
+      };
+    }
+
+    const first = {
+      ...liveDraft(4, JSON.stringify(textDocument('첫 페이지 초안 문구', 10, 6))),
+      slug: 'first-grid-page',
+      title: '첫 페이지 초안 제목',
+    };
+    const firstVersion = {
+      ...first,
+      version: 3,
+      title: '첫 페이지의 저장 제목',
+      documentJson: JSON.stringify(textDocument('첫 페이지의 저장 문구', 8, 3), null, 2),
+    };
+    const secondDocument = textDocument('둘째 페이지 초안 문구', 7, 5);
+    const second = {
+      ...liveDraft(8, JSON.stringify(secondDocument)),
+      pageId: '9223372036854775807',
+      slug: 'second-grid-page',
+      title: '둘째 페이지 초안 제목',
+    };
+    const secondVersion = {
+      ...second,
+      version: 6,
+      title: '둘째 페이지의 저장 제목',
+      documentJson: JSON.stringify(textDocument('둘째 페이지의 저장 문구', 9, 4), null, 2) + '\n',
+    };
+    const late = deferRequest();
+    const lateList = pending === '목록';
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(ok(first))
+      .mockResolvedValueOnce(historyPage([first, firstVersion]))
+      .mockResolvedValueOnce(ok(firstVersion))
+      .mockImplementationOnce(async () => {
+        // 취소된 신호와 별도로 응답을 전달하는 전송을 재현한다.
+        await late.promise;
+        return lateList ? historyPage([first, firstVersion]) : ok(firstVersion);
+      })
+      .mockResolvedValueOnce(ok(second))
+      .mockResolvedValueOnce(historyPage([second, secondVersion]))
+      .mockResolvedValueOnce(ok(secondVersion));
+    vi.stubGlobal('fetch', fetchImpl);
+
+    async function openPage(pageId: string) {
+      await render(
+        await AdminPageDocument({
+          params: Promise.resolve({ pageId }),
+          searchParams: Promise.resolve({}),
+        }),
+      );
+    }
+
+    function history() {
+      const section = button('버전 이력 조회').closest('section');
+      if (!section) throw new Error('문서 버전 이력 영역이 없습니다.');
+      return section;
+    }
+    const versionList = '[aria-label="저장된 문서 버전"]';
+    const preview = '[data-testid="grid-preview-viewport"]';
+
+    await openPage(first.pageId);
+    await click('버전 이력 조회');
+    await click('3번 버전 문서 보기');
+    expect(history().querySelector('pre')?.textContent).toBe(firstVersion.documentJson);
+    expect(history().querySelector(preview)?.textContent).toBe('첫 페이지의 저장 문구');
+    const firstHistory = history();
+    await click(lateList ? '버전 이력 조회' : '3번 버전 문서 보기');
+    const oldSignal = fetchImpl.mock.calls[3]?.[1]?.signal;
+    expect(oldSignal?.aborted).toBe(false);
+    expect(history().querySelector(versionList)?.textContent).toContain(firstVersion.title);
+
+    await openPage(second.pageId);
+    expect(oldSignal?.aborted).toBe(true);
+    expect(history()).not.toBe(firstHistory);
+    expect(history().querySelector(versionList)).toBeNull();
+    expect(history().querySelector(`h3, pre, ${preview}`)).toBeNull();
+    await click('버전 이력 조회');
+    await click('6번 버전 문서 보기');
+
+    function expectSecondHistory() {
+      const section = history();
+      expect(
+        [...section.querySelectorAll(`${versionList} li p`)].map((row) => row.textContent),
+      ).toEqual(['8번 버전 · 둘째 페이지 초안 제목', '6번 버전 · 둘째 페이지의 저장 제목']);
+      expect(section.querySelector('h3')?.textContent).toBe(
+        '6번 버전 문서 · 둘째 페이지의 저장 제목',
+      );
+      expect(section.querySelector('pre')?.textContent).toBe(secondVersion.documentJson);
+      const block = section.querySelector<HTMLElement>(`${preview} [data-block-type="text"]`);
+      expect(block?.textContent).toBe('둘째 페이지의 저장 문구');
+      expect(block?.style.getPropertyValue('--desktop-span')).toBe('9');
+      expect(block?.style.getPropertyValue('--mobile-span')).toBe('4');
+    }
+
+    expectSecondHistory();
+    await act(async () => late.resolve());
+    expectSecondHistory();
+    expect(host.textContent).not.toContain('첫 페이지');
+    expect(host.querySelector('header')?.textContent).toContain(second.title);
+    expect(host.querySelector('header')?.textContent).toContain('초안 버전 8');
+    expect(renderedDocument()).toEqual(secondDocument);
+
+    for (const [preset, layout] of [
+      ['1440 px', 'desktop'],
+      ['390 px', 'mobile'],
+    ] as const) {
+      await click(preset);
+      const viewport = host.querySelector<HTMLElement>(
+        `section:has([aria-label="미리보기 폭"]) ${preview}`,
+      );
+      const block = viewport?.querySelector<HTMLElement>('[data-block-type="text"]');
+      expect(viewport?.dataset.previewLayout).toBe(layout);
+      expect(block?.textContent).toBe('둘째 페이지 초안 문구');
+      expect(block?.style.getPropertyValue('--desktop-span')).toBe('7');
+      expect(block?.style.getPropertyValue('--mobile-span')).toBe('5');
+      expectSecondHistory();
+    }
+
+    const secondPath = `/api/v1/admin/pages/${second.pageId}`;
+    const firstList = `${LIVE_PATH}/versions?page=0&size=20`;
+    const firstDetail = `${LIVE_PATH}/versions/3`;
+    expect(fetchImpl.mock.calls.map(([path, init]) => [path, init?.method, init?.cache])).toEqual(
+      [
+        LIVE_PATH,
+        firstList,
+        firstDetail,
+        lateList ? firstList : firstDetail,
+        secondPath,
+        `${secondPath}/versions?page=0&size=20`,
+        `${secondPath}/versions/6`,
+      ].map((path) => [path, 'GET', 'no-store']),
+    );
+  },
+);
