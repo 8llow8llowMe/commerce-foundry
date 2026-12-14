@@ -492,6 +492,69 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
     }),
   );
 
+  await t.test('리포트 재조회가 거절돼도 질문 ID 입력 초점과 값을 유지한다', () =>
+    withPage(async (page) => {
+      gateway.setObservationMode('GENERATED');
+      const started = gateway.reads.length;
+      const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+      const lookup = assistant.getByRole('form', { name: '기존 질문 결과 조회', exact: true });
+      const questionId = lookup.getByRole('textbox', { name: '발급된 질문 ID' });
+      const report = assistant.getByRole('region', { name: '최근 완료 일자의 정기 매출 리포트' });
+      const reportStatus = report.getByRole('status');
+      const refresh = report.getByRole('button', { name: '리포트 상태 다시 불러오기' });
+      const detail = report.getByRole('link', { name: '저장된 리포트 보기' });
+      const evidence = report.locator('time');
+      const partialId = '0012';
+      let held;
+      try {
+        assert.equal((await page.goto(origin)).status(), 200);
+        await expectSalesLink(
+          report,
+          '저장된 리포트 보기',
+          reportHref(SALES_REPORT_IDS.scheduledDaily),
+        );
+        await evidence.waitFor({ state: 'visible' });
+        assert.equal(await evidence.getAttribute('datetime'), '2026-12-02');
+        await questionId.waitFor();
+
+        gateway.setObservationMode(403);
+        held = gateway.holdObservation();
+        await refresh.focus();
+        await page.keyboard.press('Enter');
+        await expectHomeRead(held.arrived, 'Report retry');
+        await expectVisibleText(reportStatus, '정기 매출 리포트 상태를 다시 불러오는 중입니다.');
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await questionId.evaluate((node) => node === document.activeElement), true);
+        await page.keyboard.type(partialId);
+        assert.equal(await questionId.inputValue(), partialId);
+        held.release();
+
+        await expectVisibleText(reportStatus, '매출 리포트 조회 권한이 없습니다.');
+        assert.equal(await detail.count(), 0);
+        assert.equal(await evidence.count(), 0);
+        assert.equal(await refresh.count(), 0);
+        // Check after the denial renders so deferred focus work cannot escape the assertion.
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        assert.equal(await questionId.evaluate((node) => node === document.activeElement), true);
+        assert.equal(await questionId.inputValue(), partialId);
+        assert.deepEqual(
+          gateway.reads
+            .slice(started)
+            .filter(({ url }) => url.pathname === SALES_REPORT_OBSERVATION)
+            .map(({ status }) => status),
+          [200, 403],
+        );
+      } finally {
+        held?.release();
+        gateway.setObservationMode('NOT_RUN');
+      }
+    }),
+  );
+
   function withSalesReports(mode, expectedReads, run) {
     return withPage(async (page) => {
       gateway.setSalesMode(mode);
