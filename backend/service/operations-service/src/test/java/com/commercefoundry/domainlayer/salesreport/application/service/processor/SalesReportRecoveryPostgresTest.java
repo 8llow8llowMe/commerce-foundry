@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.salesreport.application.service.processor;
 
+import static com.commercefoundry.domainlayer.notification.domain.model.NotificationKind.REPORT_READY;
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.ALREADY_REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportTriggerUseCase.Registration.REGISTERED;
 import static com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod.Type.DAILY;
@@ -9,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -36,6 +38,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.notification.application.port.out.PaymentAnomalyAlertPushPort;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
@@ -86,6 +89,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -174,6 +178,7 @@ class SalesReportRecoveryPostgresTest {
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private SalesReportSqlObserver sqlObserver;
     @MockitoBean private NotificationRecipientPort recipients;
+    @MockitoBean private PaymentAnomalyAlertPushPort readyPush;
     @MockitoBean private OrderSalesSummaryClient orders;
     @MockitoBean private PaymentApprovalSummaryClient payments;
     @MockitoBean private ProductCategoryClient categories;
@@ -250,6 +255,49 @@ class SalesReportRecoveryPostgresTest {
             """, (row, index) -> tuple(row.getLong("recipient_member_id"), row.getString("title")),
             "/admin/reports/sales/" + reportId))
             .containsExactly(tuple(7L, "일간 매출 리포트가 준비되었습니다 (2026-11-04)"));
+        verify(readyPush).enqueue(argThat(batch -> batch.size() == 1 && batch.getFirst().kind() == REPORT_READY
+            && batch.getFirst().linkPath().equals("/admin/reports/sales/" + reportId)));
+    }
+
+    @Test
+    void keepsCommittedScheduledReportWhenReadyRecipientsFail() {
+        Instant reference = Instant.parse("2026-11-17T16:00:00Z");
+        clock.now = reference;
+        LocalDate date = LocalDate.of(2026, 11, 17);
+        dailyWriter.replace(summaryDay(date, 1_000));
+        int previousAlerts = readyAlertCount();
+
+        Job scheduled = claim(registerScheduled(reference, date), "recipient-failure");
+        var outcome = worker.execute(execution(scheduled));
+        long reportId = reportId(outcome.resultJson());
+        var original = store.get(reportId);
+        assertThat(original.jobId()).isEqualTo(scheduled.id());
+        assertThat(original.source()).isEqualTo(SalesReport.Source.SCHEDULED);
+
+        var observedResult = new AtomicReference<String>();
+        when(recipients.findAllActiveAdminIds()).thenAnswer(ignored -> {
+            observedResult.set(jobs.findSucceededResultJson(scheduled.id(), TYPE).orElse(null));
+            throw new IllegalStateException("synthetic recipient lookup failure");
+        });
+
+        transactions.executeWithoutResult(status -> {
+            assertThat(results.succeed(scheduled.id(), scheduled.workerId(), scheduled.attempt(), outcome.resultJson())).isTrue();
+            verifyNoInteractions(recipients, readyPush);
+            assertThat(alertCount(reportId)).isZero();
+        });
+
+        assertThat(observedResult.get()).isEqualTo(outcome.resultJson());
+        assertThat(trigger.trigger(reference, DAILY)).isEqualTo(ALREADY_REGISTERED);
+        verify(recipients).findAllActiveAdminIds();
+        verifyNoInteractions(readyPush);
+        assertThat(jobs.findById(scheduled.id())).get().satisfies(job -> {
+            assertThat(job.status()).isEqualTo(JobStatus.SUCCEEDED);
+            assertThat(reportId(job.resultJson())).isEqualTo(reportId);
+        });
+        assertThat(jobs.findActiveByDedupKey(TYPE, scheduled.dedupKey())).isEmpty();
+        assertThat(store.get(reportId)).isEqualTo(original);
+        assertThat(reportCount(scheduled.id())).isOne();
+        assertThat(readyAlertCount()).isEqualTo(previousAlerts);
     }
 
     @Test
@@ -990,6 +1038,7 @@ class SalesReportRecoveryPostgresTest {
         assertThat(results.succeed(first.id(), first.workerId(), first.attempt(), firstResult.resultJson())).isTrue();
         assertThat(results.succeed(second.id(), second.workerId(), second.attempt(), secondResult.resultJson())).isTrue();
         assertThat(alertCount(firstReportId) + alertCount(secondReportId)).isZero();
+        verifyNoInteractions(recipients, readyPush);
     }
 
     @ParameterizedTest
