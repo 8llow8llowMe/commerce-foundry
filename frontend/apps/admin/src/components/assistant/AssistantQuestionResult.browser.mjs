@@ -135,7 +135,6 @@ test(
     const requests = [];
     let nextStatus = 200;
     let nextResult = result;
-    let resultAfterRead;
     let replyGate;
     const server = createServer(async (request, response) => {
       let status = 404;
@@ -160,10 +159,6 @@ test(
           dataBody: status === 200 ? nextResult : null,
         }),
       );
-      if (status === 200 && resultAfterRead) {
-        nextResult = resultAfterRead;
-        resultAfterRead = undefined;
-      }
     });
     const { origin, withPage } = await startBrowserFixture(t, server);
 
@@ -260,6 +255,8 @@ test(
         const started = requests.length;
         nextStatus = 200;
         nextResult = { ...result, status: meta('CANCELLED'), source: null };
+
+        const expectedRead = { path: API, method: 'GET', operator: '501' };
 
         await withPage('MANAGER', async (page) => {
           const navigationStarted = Promise.withResolvers();
@@ -374,6 +371,13 @@ test(
               true,
             );
             const requestsAfterInitialRead = browserMethods.length;
+            // Next dev can start the initial effect twice in Strict Mode. Count
+            // the manual retries at the gateway after the initial read settles.
+            const gatewayRequestsAfterInitialRead = requests.length;
+            const initialRequests = requests.slice(started, gatewayRequestsAfterInitialRead);
+            assert.ok(initialRequests.length >= 1 && initialRequests.length <= 2);
+            for (const initialRequest of initialRequests)
+              assert.deepEqual(initialRequest, expectedRead);
 
             nextStatus = 503;
             replyGate = retryRead.promise;
@@ -407,6 +411,7 @@ test(
             );
             assert.equal(await reload.getAttribute('aria-disabled'), 'false');
             assert.deepEqual(browserMethods.slice(requestsAfterInitialRead), ['GET']);
+            assert.deepEqual(requests.slice(gatewayRequestsAfterInitialRead), [expectedRead]);
 
             nextStatus = 200;
             nextResult = result;
@@ -424,6 +429,10 @@ test(
               true,
             );
             assert.deepEqual(browserMethods.slice(requestsAfterInitialRead), ['GET', 'GET']);
+            assert.deepEqual(requests.slice(gatewayRequestsAfterInitialRead), [
+              expectedRead,
+              expectedRead,
+            ]);
             assert.ok(browserMethods.every((method) => method === 'GET'));
             assert.equal(navigations, 1);
           } finally {
@@ -433,10 +442,6 @@ test(
             retryRead.resolve();
           }
         });
-        assert.deepEqual(
-          requests.slice(started),
-          Array.from({ length: 3 }, () => ({ path: API, method: 'GET', operator: '501' })),
-        );
       },
     );
 
@@ -446,7 +451,8 @@ test(
         const started = requests.length;
         nextStatus = 200;
         nextResult = { ...result, status: meta('RUNNING'), source: null };
-        resultAfterRead = result;
+        let requestsAfterInitialRead;
+        const expectedRead = { path: API, method: 'GET', operator: '501' };
 
         await withPage('MANAGER', async (page) => {
           await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
@@ -468,12 +474,15 @@ test(
           const copied = main.getByText('결과 링크를 복사했습니다.', { exact: true });
           await main.getByText('실행 중', { exact: true }).waitFor();
           assert.equal(await copy.count(), 0);
+          requestsAfterInitialRead = requests.length;
+          const initialRequests = requests.slice(started, requestsAfterInitialRead);
+          assert.ok(initialRequests.length >= 1 && initialRequests.length <= 2);
+          for (const initialRequest of initialRequests)
+            assert.deepEqual(initialRequest, expectedRead);
 
+          nextResult = result;
           await main.getByText('기간 순매출', { exact: true }).waitFor();
-          assert.deepEqual(
-            requests.slice(started),
-            Array.from({ length: 2 }, () => ({ path: API, method: 'GET', operator: '501' })),
-          );
+          assert.deepEqual(requests.slice(requestsAfterInitialRead), [expectedRead]);
           await copy.click();
           await copied.waitFor();
           assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + PAGE);
@@ -510,10 +519,12 @@ test(
           assert.equal(page.url(), origin + PAGE);
         });
 
-        assert.deepEqual(
-          requests.slice(started),
-          Array.from({ length: 5 }, () => ({ path: API, method: 'GET', operator: '501' })),
-        );
+        assert.deepEqual(requests.slice(requestsAfterInitialRead), [
+          expectedRead,
+          expectedRead,
+          expectedRead,
+          expectedRead,
+        ]);
       },
     );
   },
