@@ -196,6 +196,32 @@ class ProductPersistenceAdapterTest {
   `org.springframework.boot.testcontainers.service.connection.ServiceConnection`, `org.testcontainers.postgresql.PostgreSQLContainer`
   (`org.testcontainers.containers.PostgreSQLContainer` 는 deprecated).
 
+### Testcontainers 재사용의 검증 근거 (#151)
+
+#### 동일 Cloud에서 확인한 결과
+
+| 범위 | 관측 결과 | 근거 |
+| --- | --- | --- |
+| Auth 전체 `test` | 별도 체크아웃의 전후 커밋을 동일 Cloud 호스트에서 각 3회 교차 실행했다. 매회 같은 1,658건이 통과했다. PostgreSQL 기동은 13개에서 11개로, Gradle 명령 중앙값은 270.474초에서 255.332초로, 마지막 컨테이너 삭제까지의 중앙값은 279.525초에서 264.898초로 바뀌었다. | [Auth 측정 원문](auth-testcontainers-reuse-measurement.md) · [#1606](https://github.com/8llow8llowMe/commerce-foundry/pull/1606) |
+| 운영 서비스의 테마·내비게이션·푸터 | 정순과 역순의 전후 표적 실행에서 매회 49건을 실행했고, 같은 테스트 JVM의 PostgreSQL 기동은 3개에서 1개로 줄었다. 클래스 경계에서 관련 테이블 8개를 확인해 커밋된 데이터의 정리와 독립성을 검증했다. | [#1610](https://github.com/8llow8llowMe/commerce-foundry/pull/1610) |
+| 상품의 카테고리·전시 섹션 | 정순과 역순의 전후 표적 실행에서 매회 28건을 실행했고, 한 테스트 JVM의 PostgreSQL 기동은 2개에서 1개로 줄었다. 두 클래스의 테스트별 롤백과 클래스 종료 시 잔여 행 검사를 확인했다. | [#1612](https://github.com/8llow8llowMe/commerce-foundry/pull/1612) |
+| 상담 관리자·지표와 메시지 저장소 | 관리자·지표 46건의 전후 실행에서 PostgreSQL 기동은 2개에서 1개로 줄었다. 메시지 읽기·쓰기를 포함한 변경 후 100건도 한 테스트 JVM에서 PostgreSQL 하나를 사용했다. 기존 테스트 수명과 커밋 데이터 정리를 검증했다. | [#1614](https://github.com/8llow8llowMe/commerce-foundry/pull/1614) |
+
+각 결과의 적용 범위는 표에 적힌 테스트와 실행 환경이다. 특히 상품의 GitHub CI는 두 테스트 JVM으로 실행하므로, 두 클래스가 같은 JVM에 배정될 때 해당 컨테이너를 공유한다.
+
+#### GitHub Actions 그룹 시간 대조
+
+머지 직전과 직후의 `develop` push를 우선 확인했다. 각 로그의 `GRADLE_TASKS`, `CI_MODULES`, `OPERATIONS_CI_TEST_PARTITION`과 러너 이미지·버전을 대조했다. CI는 `./gradlew $GRADLE_TASKS --continue --no-build-cache --stacktrace`에 구성 캐시 조건을 적용한다. 태스크 빌드 캐시를 끈 상태에서도 `setup-gradle`의 Gradle 홈은 복원되므로 실제 `Cache hit for restore-key`를 별도로 확인했다. 집계 건수는 실행 범위를 확인하는 보조 근거로 사용했다. 아래 후보는 같은 조건의 전후 쌍으로 확인되지 않아 CI 시간 증감 산정에서 제외했다.
+
+| 후보 | 관측한 CI 조건과 제외 근거 | 원본 로그 |
+| --- | --- | --- |
+| Auth `auth-order` · `c91b4c3a` / `e9050edc` | 양쪽 모두 Auth·주문·결제의 `check`와 실행 6,876건(1,658 / 3,024 / 2,194), 실패·오류·건너뜀 0건 및 동일 러너 이미지(`ubuntu-26.04` `20261129.15.1`)를 확인했다. Gradle 홈 복원 적중 로그의 커밋 접미사는 각각 `a1113499`, `c91b4c3a`에서 왔고 Groovy DSL 및 instrumented JAR 항목도 달랐다. | [변경 전](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49099177623/job/151033146259) · [변경 후](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49101453436/job/151040314777) |
+| 운영 `rest` · `cd99737b` / `6592bad1` | 두 `develop` push는 같은 러너 이미지, 같은 `check` 목록과 실행 6,370건(운영 3,639건 포함)을 기록했다. Gradle 홈 복원 적중 로그의 커밋 접미사는 각각 `561fc18f`, `cd99737b`에서 왔다. #1610 PR의 `operations-notification-aiusage`와 `operations-remaining`은 운영만 별도 실행하고 읽기 전용 캐시를 사용했다. | [변경 전](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49125663181/job/151116783978) · [변경 후](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49127500896/job/151124670167) · [PR CI](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49126306282) |
+| 상품 `product-delivery` · `2c520265` / `7700360b` | 머지 직전 `2c520265`는 문서만 변경해 `backend-ci`가 실행되지 않았다. 그 직전 `09aed0e7`의 push와 머지 후 push는 모두 상품·배송 `check`였으나, 상품 실행 건수가 3,423건과 3,426건이고 Gradle 홈 복원 키도 달랐다. #1612 PR의 해당 그룹은 배송을 포함하지 않았다. | [직전 코드 실행](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49109629210/job/151066217732) · [변경 후](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49197659558/job/151347506605) · [PR CI](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49126665853/job/151119951974) |
+| 상담 `rest` · `7700360b` / `95082809` | 두 `develop` push는 같은 러너 이미지와 `check` 목록에서 6,370건(상담 878건 포함)을 집계했다. Gradle 홈 복원 적중 로그의 커밋 접미사는 각각 `6592bad1`, `7700360b`이고 Groovy DSL 및 instrumented JAR 항목도 달랐다. #1614 PR의 재실행은 상담만 실행해 878건을 집계했으며 최초 시도는 Maven HTTP 429로 중단됐다. | [변경 전](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49197659558/job/151347506753) · [머지 후](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49197681030/job/151354607052) · [PR CI 재실행](https://github.com/8llow8llowMe/commerce-foundry/actions/runs/49126955049/attempts/2) |
+
+이 근거는 해당 범위의 PostgreSQL 기동·정리와 테스트 격리를 확인하는 데 사용한다. #151의 전체 서비스 적용 여부와 CI 그룹 시간은 각각의 범위와 일치하는 별도 측정에서 판단한다.
+
 ## 보안 스모크 테스트
 
 서비스마다 인가 스모크 하나를 한 줄로 둔다. 케이스와 이유는 `security-guide.md` §5-3 "구성 실패 모드" 다.
