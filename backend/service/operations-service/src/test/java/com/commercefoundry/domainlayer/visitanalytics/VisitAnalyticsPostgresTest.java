@@ -23,6 +23,7 @@ import com.commercefoundry.domainlayer.visitanalytics.application.service.proces
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.VisitAnalyticsTestPostgres;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -35,7 +36,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -46,12 +53,11 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "visit-analytics.enabled=true"})
@@ -59,20 +65,31 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @ActiveProfiles("test")
 // 실제 시각으로 실행되는 보존 작업이 테스트의 고정 날짜 영수증을 삭제하지 않게 한다.
 @MockitoBean(types = VisitAnalyticsRetentionScheduler.class)
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(VisitAnalyticsTestPostgres.RESOURCE_LOCK)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class VisitAnalyticsPostgresTest {
 
     private static final LocalDate REPORT_DAY = LocalDate.of(2026, 12, 10);
 
-    @Container
     @ServiceConnection
-    private static final PostgreSQLContainer POSTGRES =
-        new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    private static final PostgreSQLContainer POSTGRES = VisitAnalyticsTestPostgres.instance();
 
     @Autowired private VisitAnalyticsStore adapter;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MockMvc mvc;
+
+    @BeforeAll
+    @AfterAll
+    static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
+        VisitAnalyticsTestPostgres.assertEmpty(jdbc);
+    }
+
+    @AfterEach
+    void cleanCommittedFixtures() {
+        VisitAnalyticsTestPostgres.cleanCommittedFixtures(jdbc);
+    }
 
     @Test
     void visitSchemaKeepsOnlyReceiptsAndAggregateDimensions() {
