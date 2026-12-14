@@ -110,7 +110,9 @@ python -B -X utf8 scripts/codex_team.py ack supervisor <메시지-ID> received
 
 ## 5분 감시와 승인된 Cloud PR 자동 rebase
 
-감독은 검증된 저장소 버전에서 기존 PR 감시 작업을 5분 반복으로 전환한다. Windows 작업 스케줄러에서 현재 작업의 동작, 트리거, 계정, 작업 폴더와 설정 경로를 확인한다. 기존 작업을 비활성화하고 실행 중인 인스턴스가 끝난 뒤 같은 작업을 수정하거나 교체한다. 이미 같은 저장소를 감시하는 다른 작업이나 반복 프로세스가 있으면 먼저 종료한다. 한 PC와 한 작업만 사용하며 다중 인스턴스 정책은 `IgnoreNew`(새 인스턴스를 시작하지 않음)로 설정한다. 동일한 운영 팀 DB와 JSON을 사용하고 기존 상태를 이관할 때는 `--legacy-state`를 유지한다.
+이 절은 저장소 감시 명령을 단독으로 운영하는 경우에 적용한다. Cloud 감독 분리형 프로필의 1분 머지, 1분 PR 후속 조치, 5분 슬롯 점검과 대기열 처리기 인수는 [Cloud 감독 예약 실행](../.agents/skills/cloud-supervisor/references/setup.md#프로필과-예약-실행)을 따른다. 해당 프로필에서는 5분 감시를 관측과 Cloud 요약에 사용하고 승인된 자동 머지는 전용 1분 작업이 처리한다.
+
+단독 운영 시 감독은 검증된 저장소 버전에서 기존 PR 감시 작업을 5분 반복으로 전환한다. Windows 작업 스케줄러에서 현재 작업의 동작, 트리거, 계정, 작업 폴더와 설정 경로를 확인한다. 기존 작업을 비활성화하고 실행 중인 인스턴스가 끝난 뒤 같은 작업을 수정하거나 교체한다. 이미 같은 저장소를 감시하는 다른 작업이나 반복 프로세스가 있으면 먼저 종료한다. 한 PC와 한 작업을 사용하며 다중 인스턴스 정책은 `IgnoreNew`(새 인스턴스를 시작하지 않음)로 설정한다. 동일한 운영 팀 DB와 JSON을 사용하고 기존 상태를 이관할 때는 `--legacy-state`를 유지한다.
 
 먼저 기존 인수로 한 번 실행해 PR 관측·Cloud 댓글 수집과 inbox 로그를 확인한다. 그 후 감독이 실제 자동 머지를 승인한 배정에만 `cloud_key`와 `auto_rebase`를 추가하고 실행 인수에 `--auto-rebase`를 붙인다. 옵션을 빼면 관측과 Cloud inbox 수집만 수행한다.
 
@@ -141,7 +143,7 @@ python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --auto-rebase
 
 ## 같은 스케줄러에서 Cloud 슬롯 5분 요약
 
-기존 5분 감시 작업의 실행 인수에 `--cloud-summary`를 추가한다. 감시를 별도 예약 작업으로 복제하지 않는다. `--auto-rebase`는 독립 옵션이며 머지 승인 범위에 맞춰 사용한다.
+기존 5분 감시 작업의 실행 인수에 `--cloud-summary`를 추가한다. 같은 5분 감시를 별도 예약 작업으로 복제하지 않는다. 단독 감시 명령의 `--auto-rebase`는 독립 옵션이며 머지 승인 범위에 맞춰 사용한다.
 
 ```powershell
 python -B -X utf8 scripts/codex_pr_watch.py --config <작업-JSON> --cloud-summary
