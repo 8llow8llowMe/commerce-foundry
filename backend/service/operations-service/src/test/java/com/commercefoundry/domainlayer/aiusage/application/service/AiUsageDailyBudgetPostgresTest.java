@@ -1,8 +1,13 @@
 package com.commercefoundry.domainlayer.aiusage.application.service;
 
+import static com.commercefoundry.ai.support.StubMessagesServer.ok;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.ai.client.AiClient;
+import com.commercefoundry.ai.client.AiException;
+import com.commercefoundry.ai.client.AiRequest;
+import com.commercefoundry.ai.support.StubMessagesServer;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageInternalReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageReserveCommand;
 import com.commercefoundry.domainlayer.aiusage.application.command.AiUsageSettleCommand;
@@ -33,15 +38,20 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -49,6 +59,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -56,7 +68,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 소유 서비스나 공급자에 요청을 보내지 않고 PostgreSQL의 예약·정산 트랜잭션을 검증한다. */
+/** 합성 PostgreSQL과 루프백 공급자 스텁으로 예약·정산과 전송 경계를 검증한다. */
 @SpringBootTest
 @ActiveProfiles("test")
 @Testcontainers
@@ -64,6 +76,15 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @EnabledWithDockerOrOnCi
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
+    "ai.enabled=true",
+    "ai.provider=anthropic",
+    "ai.api-key=stub-key",
+    "ai.allow-insecure-loopback=true",
+    "ai.default-model=test-small",
+    "ai.default-max-tokens=1000",
+    "ai.read-timeout=15s",
+    "ai.request-timeout=20s",
+    "ai.max-retries=0",
     "operations.jobs.worker.enabled=false",
     "operations.jobs.lease-sweep.initial-delay=PT1H",
     "operations.ai.budget.monthly-usd=0.03",
@@ -91,6 +112,7 @@ class AiUsageDailyBudgetPostgresTest {
     private static final long ESTIMATE = 6_000L;
     private static final LocalDate NOVEMBER_30 = LocalDate.parse("2026-11-30");
     private static final LocalDate DECEMBER_1 = LocalDate.parse("2026-12-01");
+    private static final StubMessagesServer PROVIDER = new StubMessagesServer();
 
     @Container
     @ServiceConnection
@@ -123,6 +145,19 @@ class AiUsageDailyBudgetPostgresTest {
 
     @Autowired
     private TestClock clock;
+
+    @Autowired
+    private AiClient aiClient;
+
+    @DynamicPropertySource
+    static void stubEndpoint(DynamicPropertyRegistry registry) {
+        registry.add("ai.base-url", PROVIDER::baseUrl);
+    }
+
+    @AfterAll
+    static void stopStub() {
+        PROVIDER.close();
+    }
 
     @BeforeEach
     void setUp() {
@@ -188,6 +223,78 @@ class AiUsageDailyBudgetPostgresTest {
         assertThat(jdbc.queryForMap("select * from operations.ai_usage_month where period = '2026-11'")).isEqualTo(before);
         assertThat(attempt(SUMMARY)).isEqualTo(Result.ACCEPTED);
         assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(new Totals(ESTIMATE, 0));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void onlyTheReservationThatFillsTheDailyFaqBudgetReachesTheProvider(CapturedOutput output) throws Exception {
+        assertThat(meter.reserve(command(FAQ)).estimateCostMicros()).isEqualTo(ESTIMATE);
+        var summary = new AiUsageReserveCommand(SUMMARY, null, null, "test-small", 500, 1_000, 0, false);
+        assertThat(meter.reserve(summary).estimateCostMicros()).isEqualTo(3_000);
+        var summaryBefore = day(NOVEMBER_30, SUMMARY);
+
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        var releaseReply = new CountDownLatch(1);
+        PROVIDER.reply(ok("Synthetic FAQ reply", "end_turn").heldUntil(releaseReply));
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var completions = new ExecutorCompletionService<DispatchAttempt>(executor);
+            try {
+                for (String callerRef : List.of("faq:daily-race-a", "faq:daily-race-b")) {
+                    completions.submit(() -> {
+                        ready.countDown();
+                        start.await();
+                        return dispatchFaq(callerRef);
+                    });
+                }
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+
+                var first = completions.poll(8, TimeUnit.SECONDS);
+                assertThat(first).as("공급자 응답을 풀기 전에 일 예산 거절이 반환된다").isNotNull();
+                var denied = first.get();
+                assertThat(denied.failure()).isEqualTo(AiException.Reason.METERING_FAILED);
+                assertThat(output).contains(AiDailyBudgetExceededException.class.getName());
+
+                var contender = jdbc.queryForMap("""
+                    select caller_ref, status, estimate_cost_micros from operations.ai_usage_call where caller_ref in (?, ?)
+                    """, "faq:daily-race-a", "faq:daily-race-b");
+                String approvedRef = (String) contender.get("caller_ref");
+                assertThat(approvedRef).isNotEqualTo(denied.callerRef());
+                assertThat(contender).containsEntry("status", "PENDING").containsEntry("estimate_cost_micros", ESTIMATE);
+                assertThat(day(NOVEMBER_30, FAQ)).isEqualTo(new Totals(2 * ESTIMATE, 0));
+                assertThat(month("2026-11")).isEqualTo(new Totals(2 * ESTIMATE + 3_000, 0));
+                assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(summaryBefore);
+                assertThat(count("ai_usage_call")).isEqualTo(3);
+
+                releaseReply.countDown();
+                var second = completions.poll(12, TimeUnit.SECONDS);
+                assertThat(second).isNotNull();
+                assertThat(second.get()).isEqualTo(new DispatchAttempt(approvedRef, null));
+                assertThat(PROVIDER.received()).singleElement().satisfies(request ->
+                    assertThat(request.body()).contains(approvedRef).doesNotContain(denied.callerRef()));
+                assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(summaryBefore);
+                assertThat(meter.reserve(summary).estimateCostMicros()).isEqualTo(3_000);
+                assertThat(day(NOVEMBER_30, SUMMARY)).isEqualTo(new Totals(ESTIMATE, 0));
+            } finally {
+                start.countDown();
+                releaseReply.countDown();
+            }
+        }
+    }
+
+    private DispatchAttempt dispatchFaq(String callerRef) {
+        String prompt = callerRef + "q".repeat(2_000 - callerRef.length());
+        try {
+            var result = aiClient.complete(AiRequest.of(FAQ, null, prompt).withCallerRef(callerRef));
+            assertThat(result.text()).isEqualTo("Synthetic FAQ reply");
+            return new DispatchAttempt(callerRef, null);
+        } catch (AiException failure) {
+            return new DispatchAttempt(callerRef, failure.reason());
+        }
+    }
+
+    private record DispatchAttempt(String callerRef, AiException.Reason failure) {
     }
 
     @Test
