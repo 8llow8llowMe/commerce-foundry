@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.VisitAnalyticsTestPostgres;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -18,8 +19,13 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Locale;
 import javax.sql.DataSource;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -30,12 +36,11 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @SpringBootTest(properties = {
@@ -43,26 +48,32 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(VisitAnalyticsTestPostgres.RESOURCE_LOCK)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class VisitCountryAdminReadPostgresTest {
 
     private static final String ANALYTICS = "/api/v1/admin/analytics";
     private static final LocalDate TODAY = LocalDate.of(2026, 12, 7);
     private static final String UNAVAILABLE = "VISIT_ANALYTICS_004";
 
-    @Container
     @ServiceConnection
-    private static final PostgreSQLContainer POSTGRES =
-        new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    private static final PostgreSQLContainer POSTGRES = VisitAnalyticsTestPostgres.instance();
 
     @Autowired private MockMvc mvc;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private DataSource dataSource;
 
-    @BeforeEach
-    void clearCountryRows() {
-        jdbc.update("delete from operations.visit_country_daily");
+    @BeforeAll
+    @AfterAll
+    static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
+        VisitAnalyticsTestPostgres.assertEmpty(jdbc);
+    }
+
+    @AfterEach
+    void cleanCommittedFixtures() {
+        VisitAnalyticsTestPostgres.cleanCommittedFixtures(jdbc);
     }
 
     @Test
