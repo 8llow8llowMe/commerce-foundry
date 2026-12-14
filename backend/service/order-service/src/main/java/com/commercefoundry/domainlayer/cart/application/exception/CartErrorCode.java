@@ -25,6 +25,7 @@ public enum CartErrorCode {
     CART_CONCURRENTLY_MODIFIED("CART_007", "장바구니가 동시에 변경되었습니다. 다시 시도해 주세요.", HttpStatus.CONFLICT),
     /** product-service 서킷 오픈 · 전송 실패 · 5xx ({@code coding-conventions.md} §10). catalog 의 {@code CATALOG_001} 을 {@code CartExceptionHandler} 가 이 코드로 번역한다. */
     CART_PRODUCT_SERVICE_UNAVAILABLE("CART_008", "상품 정보를 잠시 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    CART_ABANDONMENT_ELIGIBILITY_UNAVAILABLE("CART_009", "현재 장바구니 회차를 확인할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("CART_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

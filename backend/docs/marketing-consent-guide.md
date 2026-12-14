@@ -203,6 +203,24 @@ order-service는 회원별로 현재 장바구니 변경 회차와 마지막 활
 최신 마케팅 수신 동의를 함께 확인해야 한다. 회차가 바뀌거나 동의가 철회되면 멈추고 조회 실패 시에는 전송을 보류한다. 마지막 원격
 확인과 실제 전송 사이의 주문 전환은 서비스 간 경합으로 남는다.
 
+### 발송 직전 장바구니 회차 확인 (#230)
+
+order-service의 `POST /internal/v1/carts/abandonment-eligibility`는 `SERVICE_operations-service`만 호출할 수 있는 단건 읽기다.
+`application/json` 본문에 예약에 기록된 `memberId`(양의 64비트 정수)와
+`expectedGeneration`(`ABANDONED_CART` 이벤트의 `subjectKey`에서 `cart:` 접두어를 뗀 UUID 문자열)을 보낸다.
+`memberId`는 큰 ID의 정밀도를 보존하도록 십진 문자열로 보내며, JSON 정수도 받는다.
+성공 응답은 200, `Cache-Control: no-store`, 표준 봉투의 `dataBody: {"eligible": true}` 또는 `{"eligible": false}`다.
+
+조회 시점에 커밋된 회원 회차가 요청과 일치하고, 해당 회원의 장바구니에 줄이 남아 있으며, 주문 생성으로 회차가 중단되지 않았으면 `true`다.
+미등록·다른 회원·교체·빈 장바구니·중단 회차는 모두 `false`다. 유휴 기간과 outbox 기록 여부는 후보 생성 단계에서 판단한다.
+입력 오류는 400 `CART_100` 또는 `CART_116`~`CART_119`, 서비스 인증 실패는 401 `SECURITY_007`이다. 올바른 형식으로 요청한
+다른 서비스는 403 `SECURITY_005`, 저장소나 조회 트랜잭션 장애는 503 `CART_009`를 받는다.
+
+발송 연동은 operations-service의 후속 작업이다. 실제 발송을 시도할 때에만 이 API와 auth-service 최신 동의를 확인한다.
+`false`이면 해당 회차의 발송을 멈추고, 조회 실패나 판정 누락 시에는 발송을 보류한다. 재시도할 때도 현재 회차와 동의를 다시 확인하며, 목록 조회나 주기적 폴링에는 사용하지 않는다.
+판정의 유효 범위는 각 조회 시점까지다. 확인과 발송 사이의 회차 변경·동의 철회 경합은 발송 연동에서 고려한다.
+이 API는 서비스 내부 계약이며 스토어프론트와 어드민 화면의 변경은 없다.
+
 ## 수신 동의 · 철회 관리 (#230 C2)
 
 auth-service 가 광고성 정보 수신 동의의 정본이다. 동의 이력(`member_agreement`, 추가만 한다)의 유형별 최신 행이 현재 상태다.
