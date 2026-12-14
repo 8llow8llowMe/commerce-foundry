@@ -6,17 +6,23 @@ import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteL
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.order.adapter.in.internal.dto.response.OrderOverdueFulfillmentInternalResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.internal.dto.response.OrderOverdueFulfillmentInternalResponse.Candidate;
 import com.commercefoundry.domainlayer.order.adapter.in.internal.presenter.OrderOverdueFulfillmentInternalPresenter;
+import com.commercefoundry.domainlayer.order.adapter.out.persistence.ClaimRepositoryAdapter;
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.OrderOverdueFulfillmentQueryAdapter;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.mapper.ClaimMapper;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderMapperImpl;
 import com.commercefoundry.domainlayer.order.application.mapper.OrderPaymentMapperImpl;
 import com.commercefoundry.domainlayer.order.application.port.in.OrderOverdueFulfillmentInternalUseCase;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.service.OrderOverdueFulfillmentInternalFacade;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderOverdueFulfillmentProcessor;
+import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
+import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.global.config.OrderServiceFeaturesConfig;
@@ -25,9 +31,11 @@ import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import jakarta.persistence.EntityManager;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
@@ -61,11 +69,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "commerce.messaging.enabled=false",
     "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '500ms'"
 })
-@Sql(statements = {"delete from orders.order_payment", "delete from orders.orders"},
+@Sql(statements = {"delete from orders.claim_item", "delete from orders.claim", "delete from orders.order_payment", "delete from orders.orders"},
     executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD, config = @SqlConfig(transactionMode = SqlConfig.TransactionMode.ISOLATED))
 @Import({OrderServiceFeaturesConfig.class, QuerydslConfigurer.class, OrderOverdueFulfillmentQueryAdapter.class,
     OrderOverdueFulfillmentProcessor.class, OrderOverdueFulfillmentInternalFacade.class, OrderOverdueFulfillmentInternalPresenter.class,
-    OrderOverdueFulfillmentInternalPostgresTest.FixedClock.class})
+    ClaimRepositoryAdapter.class, ClaimMapper.class, OrderOverdueFulfillmentInternalPostgresTest.FixedClock.class})
 class OrderOverdueFulfillmentInternalPostgresTest {
 
     @Container
@@ -77,6 +85,7 @@ class OrderOverdueFulfillmentInternalPostgresTest {
     private static final long FIRST = 9_007_199_254_740_993L;
 
     @Autowired private OrderOverdueFulfillmentInternalUseCase useCase;
+    @Autowired private ClaimRepositoryPort claims;
     @Autowired private DataSource dataSource;
     @Autowired private EntityManager entityManager;
     @Autowired private PlatformTransactionManager transactionManager;
@@ -104,6 +113,41 @@ class OrderOverdueFulfillmentInternalPostgresTest {
     }
 
     @Test
+    void excludesOnlyTheHeldOrderAfterTheCancellationHoldCommits() {
+        Instant firstApproval = FROM.plusSeconds(1);
+        Instant secondApproval = FROM.plusSeconds(2);
+        Order heldOrder = order(FIRST, OrderStatus.PREPARING);
+        var writer = new TransactionTemplate(transactionManager);
+        long paymentId = writer.execute(status -> {
+            long heldPaymentId = persistApproved(heldOrder, firstApproval);
+            persistApproved(FIRST + 1, secondApproval);
+            entityManager.persist(orders.toEntity(order(FIRST + 2, OrderStatus.PREPARING)));
+            return heldPaymentId;
+        });
+        Claim hold = Claim.requestCancellation(fixtureIds.incrementAndGet(), withStatus(heldOrder, OrderStatus.PREPARING, 0L), paymentId,
+            heldOrder.quote().totalAmount(), OrderCancelReason.CHANGE_OF_MIND, fixtureIds::incrementAndGet, CUTOFF, Duration.ofMinutes(1));
+        var first = new Candidate(Long.toString(FIRST), firstApproval);
+        var second = new Candidate(Long.toString(FIRST + 1), secondApproval);
+        var beforeHold = new OrderOverdueFulfillmentInternalResponse(List.of(first, second), false, true);
+
+        assertThat(useCase.read(FROM, CUTOFF, 50)).as("before writing the cancellation hold").isEqualTo(beforeHold);
+
+        writer.executeWithoutResult(status -> {
+            assertThat(claims.insert(hold).holdsFulfillment()).isTrue();
+            assertThat(useCase.read(FROM, CUTOFF, 50)).as("before the cancellation hold rolls back").isEqualTo(beforeHold);
+            status.setRollbackOnly();
+        });
+        assertThat(useCase.read(FROM, CUTOFF, 50)).as("after rollback").isEqualTo(beforeHold);
+
+        writer.executeWithoutResult(status -> {
+            assertThat(claims.insert(hold).holdsFulfillment()).isTrue();
+            assertThat(useCase.read(FROM, CUTOFF, 50)).as("before the cancellation hold commits").isEqualTo(beforeHold);
+        });
+        assertThat(useCase.read(FROM, CUTOFF, 50)).as("after commit")
+            .isEqualTo(new OrderOverdueFulfillmentInternalResponse(List.of(second), false, true));
+    }
+
+    @Test
     void translatesAnActualPostgresReadFailureAndSucceedsAfterTheLockIsReleased() throws SQLException {
         try (var blocker = dataSource.getConnection()) {
             blocker.setAutoCommit(false);
@@ -127,21 +171,26 @@ class OrderOverdueFulfillmentInternalPostgresTest {
     }
 
     private void persistApproved(long orderId, Instant approvedAt) {
-        Order placed = order(orderId, OrderStatus.PREPARING);
+        persistApproved(order(orderId, OrderStatus.PREPARING), approvedAt);
+    }
+
+    private long persistApproved(Order placed, Instant approvedAt) {
         entityManager.persist(orders.toEntity(placed));
-        Order paid = withStatus(placed, OrderStatus.PAID);
-        entityManager.persist(payments.toEntity(OrderPayment.paid(fixtureIds.incrementAndGet(), paid, fixtureIds.incrementAndGet(),
+        Order paid = withStatus(placed, OrderStatus.PAID, null);
+        long paymentId = fixtureIds.incrementAndGet();
+        entityManager.persist(payments.toEntity(OrderPayment.paid(fixtureIds.incrementAndGet(), paid, paymentId,
             paid.quote().totalAmount(), approvedAt, UUID.randomUUID())));
+        return paymentId;
     }
 
     private Order order(long id, OrderStatus status) {
         return withStatus(Order.place(id, 7L, domesticQuote(quoteLine(10, 100, 2)), fixtureIds::incrementAndGet,
-            address("KR"), id, FROM), status);
+            address("KR"), id, FROM), status, null);
     }
 
-    private static Order withStatus(Order order, OrderStatus status) {
+    private static Order withStatus(Order order, OrderStatus status, Long version) {
         return new Order(order.id(), order.memberId(), status, order.quote(), order.itemIds(), order.shippingAddress(),
-            order.stockReservationId(), order.paymentDueAt(), null, null, null, null);
+            order.stockReservationId(), order.paymentDueAt(), null, null, null, version);
     }
 
     @TestConfiguration
