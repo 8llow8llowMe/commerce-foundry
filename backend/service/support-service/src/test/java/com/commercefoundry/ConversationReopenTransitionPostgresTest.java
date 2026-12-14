@@ -31,6 +31,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.enti
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationEventRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationRepository;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.global.messaging.OutboxEntity;
 import com.commercefoundry.global.messaging.OutboxRepository;
@@ -48,6 +49,7 @@ import org.assertj.core.groups.Tuple;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -268,9 +270,9 @@ class ConversationReopenTransitionPostgresTest {
         assertThat(outbox.count()).isEqualTo(noticeCount + 2);
     }
 
-    @Test
-    void concurrentFollowUpOpensAfterResolutionConvergeOnOneNewConversation() throws Exception {
-        long ownerId = 471_540_030L;
+    @ParameterizedTest(name = "{1} / {2}")
+    @CsvSource({"471540030, EN, EN", "471540031, KO, EN", "471540032, EN, KO"})
+    void concurrentFollowUpOpensAfterResolutionConvergeOnOneNewConversation(long ownerId, ConversationLocale firstLocale, ConversationLocale secondLocale) throws Exception {
         String owner = bearer(ownerId, MemberRole.CUSTOMER);
         String operator = bearer(OPERATOR_ID, MemberRole.MANAGER);
         long originalId = id(open(owner, "KO"));
@@ -282,42 +284,45 @@ class ConversationReopenTransitionPostgresTest {
         var original = storedConversation(originalId);
         assertThat(original.conversation().getStatus()).isEqualTo(RESOLVED);
         assertThat(original.history()).extracting(ConversationEventEntity::getKind).containsExactly(HANDOFF_REQUESTED, ASSIGNED, STATUS_CHANGED);
+        assertThat(original.messages()).extracting(MessageEntity::getContent).containsExactly(ORIGINAL_QUESTION);
         assertThat(original.notices()).hasSize(1);
         assertThat(conversations.findByOpenMemberId(ownerId)).isEmpty();
         long noticeCount = outbox.count();
 
-        var winner = raceFollowUpOpens(owner, EN.name());
+        var winner = raceFollowUpOpens(owner, firstLocale, secondLocale);
         long followUpId = id(winner);
+        var winnerLocale = ConversationLocale.valueOf(winner.path("locale").asString());
+        var loserLocale = winnerLocale == firstLocale ? secondLocale : firstLocale;
         assertThat(followUpId).isNotEqualTo(originalId);
-        assertThat(winner.path("locale").asString()).isEqualTo(EN.name());
         assertThat(winner.path("status").asString()).isEqualTo(AI_ACTIVE.name());
-        assertThat(open(owner, EN.name())).isEqualTo(winner);
+        assertThat(open(owner, loserLocale.name())).isEqualTo(winner);
 
         assertThat(conversations.findAll()).filteredOn(row -> Long.valueOf(ownerId).equals(row.getMemberId()))
             .extracting(ConversationEntity::getId).containsExactlyInAnyOrder(originalId, followUpId);
         assertThat(conversations.findByOpenMemberId(ownerId)).hasValueSatisfying(row -> {
             assertThat(row.getId()).isEqualTo(followUpId);
             assertThat(row.getStatus()).isEqualTo(AI_ACTIVE);
-            assertThat(row.getLocale()).isEqualTo(EN);
+            assertThat(row.getLocale()).isEqualTo(winnerLocale);
         });
         assertThat(storedConversation(originalId)).usingRecursiveComparison().isEqualTo(original);
         assertThat(outboxRows(followUpId)).isEmpty();
         assertThat(outbox.count()).isEqualTo(noticeCount);
     }
 
-    private JsonNode raceFollowUpOpens(String owner, String locale) throws Exception {
+    private JsonNode raceFollowUpOpens(String owner, ConversationLocale firstLocale, ConversationLocale secondLocale) throws Exception {
         var inserts = new CyclicBarrier(2);
         var requests = Executors.newFixedThreadPool(2);
         try {
-            var firstRequest = requests.submit(() -> openAtInsert(owner, locale, inserts));
-            var secondRequest = requests.submit(() -> openAtInsert(owner, locale, inserts));
+            var firstRequest = requests.submit(() -> openAtInsert(owner, firstLocale.name(), inserts));
+            var secondRequest = requests.submit(() -> openAtInsert(owner, secondLocale.name(), inserts));
             var first = firstRequest.get(20, SECONDS);
             var second = secondRequest.get(20, SECONDS);
             boolean firstWon = first.andReturn().getResponse().getStatus() == HttpStatus.OK.value();
             var winner = firstWon ? first : second;
             var loser = firstWon ? second : first;
+            var winnerLocale = firstWon ? firstLocale : secondLocale;
             loser.andExpect(status().isConflict()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_016"));
-            return body(winner.andExpect(status().isOk()));
+            return body(winner.andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.locale").value(winnerLocale.name())));
         } finally {
             requests.shutdownNow();
             assertThat(requests.awaitTermination(10, SECONDS)).as("follow-up HTTP requests finished").isTrue();
