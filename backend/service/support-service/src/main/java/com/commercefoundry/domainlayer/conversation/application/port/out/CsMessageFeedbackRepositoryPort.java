@@ -1,7 +1,10 @@
 package com.commercefoundry.domainlayer.conversation.application.port.out;
 
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
+import java.util.List;
 import java.util.Optional;
 
 /** 검증된 운영자 피드백의 추가·조회 전용 영속성 경계. */
@@ -23,4 +26,17 @@ public interface CsMessageFeedbackRepositoryPort {
      * 돌려준다 — 호출자가 대화 아이디를 함께 비교한다.
      */
     Optional<CsMessageFeedbackQueryResult> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId);
+
+    /**
+     * 작성 시각 반개구간에서 저장된 피드백만 작성 시각 · 아이디 내림차순으로 읽는다.
+     * 커서는 제외하고, 더 읽을 행이 있을 때 마지막 반환 행으로 다음 커서를 만든다.
+     */
+    Page findForImprovement(CsMessageFeedbackImprovementQuery query);
+
+    /** 마지막 페이지 또는 빈 페이지의 nextCursor 는 null 이다. */
+    record Page(List<CsMessageFeedbackQueryResult> items, Cursor nextCursor) {
+        public Page {
+            items = List.copyOf(items);
+        }
+    }
 }
