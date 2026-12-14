@@ -183,4 +183,62 @@ describe('공개 고객 안내 검색', () => {
     expect(document.activeElement).toBe(input);
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['ko', '합성 배송 안내', '일치하지 않는 검색어', '다른 검색어'],
+    ['en', 'Synthetic delivery guide', 'Unmatched search term', 'Another search term'],
+  ] as const)(
+    '%s 알 수 없거나 미게시인 해시로 이동해도 검색에서 숨긴 안내의 초점을 유지한다',
+    async (locale, deliveryText, query, nextQuery) => {
+      const labels = getDictionary(locale).customerCare;
+      const input = await renderHelp(
+        { kind: 'published', deliveryPeriodText: deliveryText, exchangeReturnText: null },
+        labels,
+      );
+      const deliverySection = 'section[aria-labelledby="delivery-period"]';
+      const searchSummary = () => host.querySelector('[role="status"]')?.textContent;
+      input.focus();
+      await enter(input, query);
+      expect(host.querySelector(deliverySection)).toBeNull();
+      expect(searchSummary()).toBe(labels.guideNoMatches);
+
+      await changeHash('#delivery-period');
+      const section = host.querySelector(deliverySection)!;
+      const heading = section.querySelector('h3#delivery-period');
+      expect(heading?.textContent).toBe(labels.deliveryPeriodHeading);
+      expect(section.querySelector('p')?.textContent).toBe(deliveryText);
+      expect(document.activeElement).toBe(heading);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      for (const hash of ['#unknown-guide', '#exchange-return']) {
+        await changeHash(hash);
+        expect(host.querySelector(deliverySection)).toBe(section);
+        expect(section.querySelector('h3#delivery-period')).toBe(heading);
+        expect(section.querySelector('p')?.textContent).toBe(deliveryText);
+        expect(document.activeElement).toBe(heading);
+        expect(input.value).toBe(query);
+        expect(searchSummary()).toBe(labels.guideNoMatches);
+        expect(host.querySelector('#exchange-return, a[href="#exchange-return"]')).toBeNull();
+        expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      }
+
+      input.focus();
+      await changeHash('#unknown-guide');
+      expect(host.querySelector(deliverySection)).toBeNull();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(query);
+      expect(searchSummary()).toBe(labels.guideNoMatches);
+
+      await changeHash('#delivery-period');
+      expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
+      input.focus();
+      await enter(input, nextQuery);
+      expect(host.querySelector(deliverySection)).toBeNull();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(nextQuery);
+      expect(searchSummary()).toBe(labels.guideNoMatches);
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 });
