@@ -37,6 +37,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
@@ -56,6 +57,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -226,6 +228,44 @@ class GatewayRouteRegistrationSmokeTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(AdminProbeFixture.class)
+    @DisplayName("Eureka 등록 뒤 인증 알림 프로브가 같은 루프백 경로의 성공과 실패를 구분한다")
+    void deployProbeReportsTheAdminRouteAfterRegistration(AdminProbeFixture fixture) throws Exception {
+        Applications healthy = registry.applications;
+        int before = registry.unreadRequests.get();
+        String bearer = switch (fixture) {
+            case UNAUTHORIZED -> "invalid-synthetic-jwt";
+            case FORBIDDEN -> token(MemberRole.CUSTOMER);
+            default -> token(MemberRole.ADMIN);
+        };
+        try {
+            registry.unreadProbe = new UnreadProbe(fixture.response, ("Bearer " + bearer)::equals);
+            if (fixture == AdminProbeFixture.WRONG_VIP) {
+                registry.applications = operationsSnapshot(healthy, OperationsFixture.WRONG_VIP);
+            }
+            requireRegistration(registry.applications, Service.OPERATIONS);
+            requireRoute(Service.OPERATIONS, UNREAD_COUNT.path());
+
+            ProbeResult result = runProbe(bearer, "--admin-unread-count", Integer.toString(port));
+            assertThat(result.exitCode()).isEqualTo(fixture.exitCode);
+            // 기대하지 않은 프로브 출력이 있더라도 인증값이나 응답 원문을 실패 메시지에 넣지 않는다.
+            assertThat(result.diagnostic().equals("operations-service " + fixture.diagnostic))
+                .as("인증 프로브가 고정 진단 한 줄만 반환한다").isTrue();
+            assertThat(registry.unreadRequests.get() - before).isEqualTo(fixture.upstreamRequests);
+        } finally {
+            registry.applications = healthy;
+            registry.unreadProbe = null;
+        }
+    }
+
+    @Test
+    void deployProbeRejectsMissingSyntheticCredential() throws Exception {
+        ProbeResult result = runProbe(null, "--admin-unread-count", Integer.toString(port));
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.diagnostic().equals("operations-service INVALID_SYNTHETIC_CREDENTIAL")).isTrue();
+    }
+
     @Test
     void deployProbeRejectsAnExplicitHostWithoutEchoingIt() throws Exception {
         assertThat(runProbe("http://synthetic.example:1234/ignored"))
@@ -233,15 +273,26 @@ class GatewayRouteRegistrationSmokeTest {
     }
 
     private static ProbeResult runProbe(String portArgument) throws Exception {
+        return runProbe(null, portArgument);
+    }
+
+    private static ProbeResult runProbe(String bearer, String... arguments) throws Exception {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         // 실제 CLI에 필요한 클래스만 전달해 Windows의 프로세스 명령 길이도 줄인다.
         String classpath = String.join(File.pathSeparator, classPathEntry(GatewayDeployRouteProbe.class), classPathEntry(JsonMapper.class),
             classPathEntry(JacksonException.class), classPathEntry(JsonProperty.class));
-        var builder = new ProcessBuilder(java.toString(), "-cp", classpath, GatewayDeployRouteProbe.class.getName(), portArgument);
+        var command = new ArrayList<>(List.of(java.toString(), "-cp", classpath, GatewayDeployRouteProbe.class.getName()));
+        command.addAll(List.of(arguments));
+        var builder = new ProcessBuilder(command);
         builder.environment().keySet().removeAll(List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"));
         builder.redirectErrorStream(true);
         Process child = builder.start();
         try {
+            try (var input = child.getOutputStream()) {
+                if (bearer != null) {
+                    input.write(bearer.getBytes(StandardCharsets.US_ASCII));
+                }
+            }
             assertThat(child.waitFor(20, SECONDS)).as("루프백 프로브 프로세스 종료").isTrue();
             return new ProbeResult(child.exitValue(), new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip());
         } finally {
@@ -362,44 +413,89 @@ class GatewayRouteRegistrationSmokeTest {
     private static WebClient.RequestHeadersSpec<?> readRequest(WebClient gateway, ReadRequest request) {
         return gateway.get().uri(request.path()).headers(headers -> {
             if (request.role() != null) {
-                String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, request.role()).tokenValue();
-                headers.setBearerAuth(token);
+                headers.setBearerAuth(token(request.role()));
             }
         });
     }
 
+    private static String token(MemberRole role) {
+        return TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
+    }
+
+    private static ProbeResponse unreadSuccess(String body) {
+        return new ProbeResponse(200, """
+            {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null,"fieldErrors":null},"dataBody":%s}
+            """.formatted(body));
+    }
+
+    private enum AdminProbeFixture {
+        HEALTHY(unreadSuccess("{\"count\":0}"), 0, "ROUTE_REACHED HTTP_200", 1),
+        UNAUTHORIZED(HEALTHY.response, 1, "AUTHENTICATION_FAILED HTTP_401", 0),
+        FORBIDDEN(HEALTHY.response, 1, "AUTHORIZATION_FAILED HTTP_403", 0),
+        WRONG_VIP(HEALTHY.response, 1, "ROUTING_FAILED HTTP_503 GATEWAY_002", 0),
+        OTHER_UNAVAILABLE(new ProbeResponse(503, """
+            {"dataHeader":{"success":false,"resultCode":"SYNTHETIC_FAILURE","resultMessage":"GATEWAY_002 synthetic-marker"}}
+            """), 1, "UNEXPECTED_RESPONSE HTTP_503", 1),
+        MISSING_COUNT(unreadSuccess("{\"description\":\"synthetic-marker\"}"), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1),
+        INVALID_COUNT(unreadSuccess("{\"count\":\"2\"}"), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1),
+        NEGATIVE_COUNT(unreadSuccess("{\"count\":-1}"), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1),
+        OVERFLOW_COUNT(unreadSuccess("{\"count\":9223372036854775808}"), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1),
+        DUPLICATE_COUNT(unreadSuccess("{\"count\":0,\"count\":2}"), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1),
+        MISSING_HEADER_FIELD(new ProbeResponse(200, """
+            {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null},"dataBody":{"count":2}}
+            """), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1),
+        CONFLICTING_HEADER(new ProbeResponse(200, """
+            {"dataHeader":{"success":true,"resultCode":"SYNTHETIC_FAILURE","resultMessage":null,"fieldErrors":null},"dataBody":{"count":2}}
+            """), 1, "INVALID_SUCCESS_ENVELOPE HTTP_200", 1);
+
+        private final ProbeResponse response;
+        private final int exitCode;
+        private final String diagnostic;
+        private final int upstreamRequests;
+
+        AdminProbeFixture(ProbeResponse response, int exitCode, String diagnostic, int upstreamRequests) {
+            this.response = response;
+            this.exitCode = exitCode;
+            this.diagnostic = diagnostic;
+            this.upstreamRequests = upstreamRequests;
+        }
+    }
+
+    private record UnreadProbe(ProbeResponse response, Predicate<String> acceptsBearer) {
+    }
+
     private enum ProbeFixture {
-        HEALTHY(new ProfileResponse(200, """
+        HEALTHY(new ProbeResponse(200, """
             {"dataHeader":{"success":true},"dataBody":{"storeName":"synthetic-profile"}}
             """), 0, "ROUTE_REACHED HTTP_200"),
-        NOT_CONFIGURED(new ProfileResponse(404, """
+        NOT_CONFIGURED(new ProbeResponse(404, """
             {"dataHeader":{"success":false,"resultCode":"STORE_PROFILE_001","resultMessage":"synthetic-marker"}}
             """), 0, "ROUTE_REACHED HTTP_404 STORE_PROFILE_001"),
-        OTHER_NOT_FOUND(new ProfileResponse(404, """
+        OTHER_NOT_FOUND(new ProbeResponse(404, """
             {"dataHeader":{"success":false,"resultCode":"COMMON_001","resultMessage":"STORE_PROFILE_001 synthetic-marker"}}
             """), 1, "UNEXPECTED_RESPONSE HTTP_404"),
-        HEADER_ONLY(new ProfileResponse(200, """
+        HEADER_ONLY(new ProbeResponse(200, """
             {"dataHeader":{"success":true}}
             """), 1, "UNEXPECTED_RESPONSE HTTP_200"),
-        TRUNCATED(new ProfileResponse(200, """
+        TRUNCATED(new ProbeResponse(200, """
             {"dataHeader":{"success":true},"dataBody":{}}
             """, 10), 1, "TRANSPORT_FAILED"),
         WRONG_VIP(null, 1, "ROUTING_FAILED HTTP_503 GATEWAY_002");
 
-        private final ProfileResponse profileResponse;
+        private final ProbeResponse profileResponse;
         private final int exitCode;
         private final String diagnostic;
 
-        ProbeFixture(ProfileResponse profileResponse, int exitCode, String diagnostic) {
+        ProbeFixture(ProbeResponse profileResponse, int exitCode, String diagnostic) {
             this.profileResponse = profileResponse;
             this.exitCode = exitCode;
             this.diagnostic = diagnostic;
         }
     }
 
-    private record ProfileResponse(int status, String body, int missingBytes) {
+    private record ProbeResponse(int status, String body, int missingBytes) {
 
-        ProfileResponse(int status, String body) {
+        ProbeResponse(int status, String body) {
             this(status, body, 0);
         }
     }
@@ -443,7 +539,9 @@ class GatewayRouteRegistrationSmokeTest {
     private static final class SyntheticRegistry implements AutoCloseable {
 
         private volatile Applications applications = new Applications();
-        private volatile ProfileResponse profileResponse;
+        private volatile ProbeResponse profileResponse;
+        private volatile UnreadProbe unreadProbe;
+        private final AtomicInteger unreadRequests = new AtomicInteger();
         private final List<HttpServer> upstreams = new ArrayList<>();
 
         SyntheticRegistry() {
@@ -473,14 +571,22 @@ class GatewayRouteRegistrationSmokeTest {
                 }
                 var profile = profileResponse;
                 if (service == Service.OPERATIONS && PUBLIC_PROFILE.path().equals(path) && profile != null) {
-                    if (exchange.getRequestHeaders().containsKey("Authorization")) {
+                    if (exchange.getRequestHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
                         exchange.sendResponseHeaders(400, -1);
                         return;
                     }
-                    byte[] body = profile.body().getBytes(StandardCharsets.UTF_8);
-                    exchange.getResponseHeaders().set("Content-Type", "application/json");
-                    exchange.sendResponseHeaders(profile.status(), body.length + profile.missingBytes());
-                    exchange.getResponseBody().write(body);
+                    respondWithEnvelope(exchange, profile);
+                    return;
+                }
+                var unread = unreadProbe;
+                if (service == Service.OPERATIONS && UNREAD_COUNT.path().equals(path) && unread != null) {
+                    unreadRequests.incrementAndGet();
+                    var authorization = exchange.getRequestHeaders().get(HttpHeaders.AUTHORIZATION);
+                    if (authorization == null || authorization.size() != 1 || !unread.acceptsBearer().test(authorization.getFirst())) {
+                        exchange.sendResponseHeaders(400, -1);
+                        return;
+                    }
+                    respondWithEnvelope(exchange, unread.response());
                     return;
                 }
                 byte[] marker = service.id().getBytes(StandardCharsets.UTF_8);
@@ -488,6 +594,13 @@ class GatewayRouteRegistrationSmokeTest {
                 exchange.sendResponseHeaders(200, marker.length);
                 exchange.getResponseBody().write(marker);
             }
+        }
+
+        private static void respondWithEnvelope(HttpExchange exchange, ProbeResponse response) throws IOException {
+            byte[] body = response.body().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(response.status(), body.length + response.missingBytes());
+            exchange.getResponseBody().write(body);
         }
 
         @Override
