@@ -135,6 +135,7 @@ test(
     const requests = [];
     let nextStatus = 200;
     let nextResult = result;
+    let resultAfterRead;
     let replyGate;
     const server = createServer(async (request, response) => {
       let status = 404;
@@ -159,6 +160,10 @@ test(
           dataBody: status === 200 ? nextResult : null,
         }),
       );
+      if (status === 200 && resultAfterRead) {
+        nextResult = resultAfterRead;
+        resultAfterRead = undefined;
+      }
     });
     const { origin, withPage } = await startBrowserFixture(t, server);
 
@@ -254,7 +259,7 @@ test(
       async () => {
         const started = requests.length;
         nextStatus = 200;
-        nextResult = { ...result, status: meta('QUEUED'), source: null };
+        nextResult = { ...result, status: meta('CANCELLED'), source: null };
 
         await withPage('MANAGER', async (page) => {
           const navigationStarted = Promise.withResolvers();
@@ -363,7 +368,7 @@ test(
             );
             initialRead.resolve();
             assert.equal((await initialResponse).status(), 200);
-            await status.getByText('질문 상태 대기.', { exact: true }).waitFor();
+            await status.getByText('질문 상태 취소.', { exact: true }).waitFor();
             assert.equal(
               await status.evaluate((node, original) => node === original, statusNode),
               true,
@@ -436,11 +441,12 @@ test(
     );
 
     await t.test(
-      '홈의 발급 ID 결과가 완료된 뒤 현재 조회가 허용될 때만 링크를 복사한다',
+      '홈에서 연 진행 중 질문을 자동 조회하고 허용된 완료 결과의 링크를 복사한다',
       async () => {
         const started = requests.length;
         nextStatus = 200;
         nextResult = { ...result, status: meta('RUNNING'), source: null };
+        resultAfterRead = result;
 
         await withPage('MANAGER', async (page) => {
           await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
@@ -463,9 +469,11 @@ test(
           await main.getByText('실행 중', { exact: true }).waitFor();
           assert.equal(await copy.count(), 0);
 
-          nextResult = result;
-          await reload.click();
           await main.getByText('기간 순매출', { exact: true }).waitFor();
+          assert.deepEqual(
+            requests.slice(started),
+            Array.from({ length: 2 }, () => ({ path: API, method: 'GET', operator: '501' })),
+          );
           await copy.click();
           await copied.waitFor();
           assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + PAGE);
@@ -484,6 +492,7 @@ test(
           }
           await main.getByText(forbidden, { exact: true }).waitFor();
           assert.equal(await copy.count(), 0);
+          assert.equal(await main.getByText('기간 순매출', { exact: true }).count(), 0);
 
           nextStatus = 200;
           await reload.click();

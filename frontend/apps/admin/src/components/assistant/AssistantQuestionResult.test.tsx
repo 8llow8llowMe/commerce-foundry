@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { JOB_POLL_INTERVAL_MS } from '@/lib/job/detail';
 import { AssistantQuestionResult } from './AssistantQuestionResult';
 
 const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
@@ -102,6 +103,7 @@ describe('운영 비서 질문 결과', () => {
     await act(async () => root.unmount());
     node.remove();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   const render = (questionId = ID) =>
@@ -214,10 +216,12 @@ describe('운영 비서 질문 결과', () => {
       .mockReturnValueOnce(response.promise);
     await render();
     expect(node.querySelector('table')).not.toBeNull();
+    expect(node.textContent).toContain('결과 링크 복사');
     node.querySelector('button')?.focus();
 
     await reload();
     expect(node.querySelector('table')).toBeNull();
+    expect(node.textContent).not.toContain('결과 링크 복사');
     expect(node.textContent).toContain('불러오는 중');
     expect(node.querySelector('button')?.getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(node.querySelector('button'));
@@ -227,6 +231,7 @@ describe('운영 비서 질문 결과', () => {
 
     expect(node.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
     expect(node.textContent).not.toContain('내부 오류 원문');
+    expect(node.textContent).not.toContain('결과 링크 복사');
     expect(node.querySelector('table')).toBeNull();
     expect(replace).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API + ID, API + ID]);
@@ -284,6 +289,182 @@ describe('운영 비서 질문 결과', () => {
     } finally {
       visibility.mockRestore();
     }
+  });
+
+  describe('진행 상태 자동 조회', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    const advance = (ms = JOB_POLL_INTERVAL_MS) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+    it('각 진행 응답부터 3초를 기다리고 실행 중인 자동 조회와 수동 조회가 겹치지 않는다', async () => {
+      const running = deferredResponse();
+      fetchMock
+        .mockResolvedValueOnce(ok(result(null, 'QUEUED')))
+        .mockReturnValueOnce(running.promise)
+        .mockResolvedValueOnce(ok(result(null, 'RETRY_WAITING', INSTANT)))
+        .mockResolvedValueOnce(ok(result(availableZero())));
+      await render();
+      await advance(JOB_POLL_INTERVAL_MS - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(node.querySelector('button')?.getAttribute('aria-disabled')).toBe('true');
+      expect(node.querySelector('[role="status"]')?.textContent).toBe(
+        '질문 결과를 다시 불러오는 중…',
+      );
+      await reload();
+      await advance(JOB_POLL_INTERVAL_MS * 2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => running.resolve(ok(result(null, 'RUNNING'))));
+      expect(node.textContent).toContain('질문 상태실행 중');
+      await render();
+      await advance(JOB_POLL_INTERVAL_MS - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await advance(1);
+      expect(node.textContent).toContain('질문 상태재시도 대기');
+      expect(node.querySelector('time')?.getAttribute('datetime')).toBe(INSTANT);
+
+      await advance();
+      expect(node.textContent).toContain('기간 순매출$0.00');
+      expect(node.textContent).toContain('결과 링크 복사');
+      await advance(JOB_POLL_INTERVAL_MS * 2);
+      expect(
+        fetchMock.mock.calls.map(([path, options]) => [
+          path,
+          options?.method ?? 'GET',
+          options?.cache,
+          options?.credentials,
+        ]),
+      ).toEqual(Array.from({ length: 4 }, () => [API + ID, 'GET', 'no-store', 'same-origin']));
+    });
+
+    it('예약 직전 수동으로 조회하면 새 진행 응답부터 자동 조회를 예약한다', async () => {
+      const manual = deferredResponse();
+      fetchMock
+        .mockResolvedValueOnce(ok(result(null, 'RUNNING')))
+        .mockReturnValueOnce(manual.promise)
+        .mockResolvedValueOnce(ok(result()));
+      await render();
+      await advance(JOB_POLL_INTERVAL_MS - 1);
+      await act(async () => {
+        const button = node.querySelector('button');
+        button?.click();
+        button?.click();
+      });
+      await advance(JOB_POLL_INTERVAL_MS * 2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      await act(async () => manual.resolve(ok(result(null, 'RUNNING'))));
+      await advance(JOB_POLL_INTERVAL_MS - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await advance(1);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      ['실패', () => ok(result(null, 'FAILED')), '질문 상태실패'],
+      ['취소', () => ok(result(null, 'CANCELLED')), '질문 상태취소'],
+      ['실행 시간 만료', () => ok(result(null, 'LEASE_EXPIRED')), '질문 상태실행 시간 만료'],
+      [
+        '잘못된 계약',
+        () => ok({ ...result(null, 'RUNNING'), questionId: OTHER_ID }),
+        '불러오지 못했습니다.',
+      ],
+      ['조회 실패', () => fail(503, 'OPERATIONS_ASSISTANT_501'), '불러오지 못했습니다.'],
+      ['404', () => fail(404, 'OPERATIONS_ASSISTANT_001'), '질문 결과를 찾을 수 없습니다.'],
+      ['401', () => fail(401, 'SECURITY_001'), '로그인이 만료되었습니다.'],
+      ['403', () => fail(403, 'SECURITY_005'), '이 기능을 사용할 권한이 없습니다.'],
+    ])('%s 응답 뒤 자동 조회를 멈추고 수동 조회를 허용한다', async (_label, response, expected) => {
+      fetchMock
+        .mockResolvedValueOnce(ok(result(null, 'QUEUED')))
+        .mockResolvedValueOnce(response())
+        .mockResolvedValueOnce(ok(result(availableZero())));
+      await render();
+      await advance();
+      expect(node.textContent).toContain(expected);
+      expect(node.querySelector('table')).toBeNull();
+      expect(node.textContent).not.toContain('결과 링크 복사');
+      await advance(JOB_POLL_INTERVAL_MS * 2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await reload();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(node.textContent).toContain('기간 순매출$0.00');
+    });
+
+    it.each([false, true])(
+      '탭을 숨기면 예약 또는 진행 중인 자동 조회를 버린다 (요청 시작: %s)',
+      async (started) => {
+        const oldRead = deferredResponse();
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+        const changeVisibility = (state: DocumentVisibilityState) =>
+          act(async () => {
+            visibility.mockReturnValue(state);
+            document.dispatchEvent(new Event('visibilitychange'));
+          });
+        try {
+          fetchMock.mockResolvedValueOnce(ok(result(null, 'RUNNING')));
+          if (started) fetchMock.mockReturnValueOnce(oldRead.promise);
+          fetchMock.mockResolvedValueOnce(fail(403, 'SECURITY_005'));
+          await render();
+          if (started) await advance();
+          await changeVisibility('hidden');
+          if (started) expect(fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+          await advance(JOB_POLL_INTERVAL_MS * 2);
+          expect(fetchMock).toHaveBeenCalledTimes(started ? 2 : 1);
+          expect(node.textContent).toBe('');
+
+          await changeVisibility('visible');
+          await act(async () => oldRead.resolve(ok(result(availableZero()))));
+          expect(node.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
+          expect(node.querySelector('table')).toBeNull();
+          expect(node.textContent).not.toContain('결과 링크 복사');
+          expect(fetchMock).toHaveBeenCalledTimes(started ? 3 : 2);
+        } finally {
+          visibility.mockRestore();
+        }
+      },
+    );
+
+    it('질문을 전환한 뒤 이전 자동 조회의 지연 응답을 무시한다', async () => {
+      const oldRead = deferredResponse();
+      const newRead = deferredResponse();
+      fetchMock
+        .mockResolvedValueOnce(ok(result(null, 'RUNNING')))
+        .mockReturnValueOnce(oldRead.promise)
+        .mockResolvedValueOnce(ok({ ...result(null, 'QUEUED'), questionId: OTHER_ID }))
+        .mockReturnValueOnce(newRead.promise);
+      await render();
+      await advance();
+      await render(OTHER_ID);
+      expect(fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+      await render();
+      await act(async () => oldRead.resolve(ok(result(availableZero()))));
+      await advance(JOB_POLL_INTERVAL_MS * 2);
+      expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+        API + ID,
+        API + ID,
+        API + OTHER_ID,
+        API + ID,
+      ]);
+      expect(node.textContent).toContain('질문 결과를 불러오는 중…');
+      expect(node.querySelector('table')).toBeNull();
+      expect(node.textContent).not.toContain('결과 링크 복사');
+
+      await act(async () => newRead.resolve(ok(result(null, 'CANCELLED'))));
+      expect(node.textContent).toContain('질문 상태취소');
+    });
+
+    it('화면을 떠나면 예약을 버린다', async () => {
+      fetchMock.mockResolvedValueOnce(ok(result(null, 'RUNNING')));
+      await render();
+      await act(async () => root.render(null));
+      await advance(JOB_POLL_INTERVAL_MS * 2);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('이전 질문의 지연 응답이 현재 질문 화면으로 들어오지 않는다', async () => {
