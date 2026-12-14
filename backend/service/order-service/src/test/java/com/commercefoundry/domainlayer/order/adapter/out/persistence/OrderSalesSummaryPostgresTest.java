@@ -6,15 +6,19 @@ import com.commercefoundry.domainlayer.order.support.OrderReturnTestConfig;
 import com.commercefoundry.domainlayer.order.support.OrderSalesSummaryQueryContract;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.OrderProjectionTestPostgres;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -22,8 +26,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * 클레임 check 제약을 지킨 픽스처가 실제 스키마에서도 같은 수치를 내는지 본다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@ResourceLock(OrderProjectionTestPostgres.RESOURCE_LOCK)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -33,7 +37,16 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({OrderReturnTestConfig.class, QuerydslConfigurer.class, OrderSalesSummaryCustomRepositoryImpl.class, OrderSalesSummaryQueryAdapter.class,
     OrderSalesSummaryProcessor.class})
 class OrderSalesSummaryPostgresTest extends OrderSalesSummaryQueryContract {
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/order-schema.sql");
+    static final PostgreSQLContainer POSTGRES = OrderProjectionTestPostgres.instance();
+
+    @BeforeAll
+    static void assertCleanDatabase(@Autowired JdbcTemplate jdbc) {
+        OrderProjectionTestPostgres.assertEmpty(jdbc);
+    }
+
+    @AfterAll
+    static void cleanCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        OrderProjectionTestPostgres.cleanCommittedFixtures(jdbc);
+    }
 }
