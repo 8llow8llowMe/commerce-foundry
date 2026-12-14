@@ -10,6 +10,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 
+import com.commercefoundry.domainlayer.cart.adapter.in.internal.presenter.CartAbandonmentEligibilityInternalPresenter;
 import com.commercefoundry.domainlayer.cart.adapter.out.event.CartAbandonmentTriggerAdapter;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartAbandonmentStateRepository;
 import com.commercefoundry.domainlayer.cart.application.command.CartMergeCommand;
@@ -18,6 +19,8 @@ import com.commercefoundry.domainlayer.cart.application.exception.CartException;
 import com.commercefoundry.domainlayer.cart.application.mapper.CartItemMapperImpl;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkip;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkipReason;
+import com.commercefoundry.domainlayer.cart.application.port.in.CartAbandonmentEligibilityInternalUseCase;
+import com.commercefoundry.domainlayer.cart.application.service.CartAbandonmentEligibilityInternalFacade;
 import com.commercefoundry.domainlayer.cart.application.service.CartAbandonmentScanSchedulerFacade;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartAbandonmentProcessor;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartProcessor;
@@ -82,6 +85,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 @Import({
     OrderServiceFeaturesConfig.class,
+    CartAbandonmentEligibilityInternalFacade.class,
+    CartAbandonmentEligibilityInternalPresenter.class,
     CartAbandonmentProcessor.class,
     CartAbandonmentStoreAdapter.class,
     CartProcessor.class,
@@ -107,6 +112,9 @@ class CartAbandonmentPostgresTest {
 
     @Autowired
     private CartAbandonmentProcessor processor;
+
+    @Autowired
+    private CartAbandonmentEligibilityInternalUseCase eligibility;
 
     @MockitoSpyBean
     private CartAbandonmentTriggerAdapter trigger;
@@ -137,6 +145,51 @@ class CartAbandonmentPostgresTest {
         jdbc.update("delete from orders.cart_abandonment_state");
         jdbc.update("delete from orders.cart_item");
         jdbc.update("delete from orders.outbox");
+    }
+
+    @Test
+    void checksOnlyTheMembersCurrentNonEmptyGeneration() {
+        long otherMember = MEMBER + 1;
+        putState(MEMBER, GENERATION, NOW);
+        putCartItem(MEMBER);
+        putState(otherMember, NEXT_GENERATION, NOW);
+        putCartItem(otherMember);
+        jdbc.update("update orders.cart_abandonment_state set trigger_recorded_at = ? where member_id = ?", atUtc(NOW), MEMBER);
+
+        assertThat(eligibility.check(MEMBER, GENERATION).eligible()).isTrue();
+        assertThat(eligibility.check(otherMember, GENERATION).eligible()).isFalse();
+        assertThat(eligibility.check(MEMBER, NEXT_GENERATION).eligible()).isFalse();
+        assertThat(eligibility.check(MEMBER + 2, GENERATION).eligible()).isFalse();
+
+        cart.changeQuantity(MEMBER, MEMBER, 2, 99);
+        UUID rotated = episode().generation();
+        assertThat(eligibility.check(MEMBER, GENERATION).eligible()).isFalse();
+        assertThat(eligibility.check(MEMBER, rotated).eligible()).isTrue();
+
+        cart.removeItem(MEMBER, MEMBER);
+        assertThat(eligibility.check(MEMBER, episode().generation()).eligible()).isFalse();
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
+    }
+
+    @Test
+    void checkoutInvalidationBecomesVisibleOnlyAfterCommit() {
+        putCandidate(MEMBER, CUTOFF);
+        var checkout = new TransactionTemplate(transactionManager);
+        var independentRead = new TransactionTemplate(transactionManager);
+        independentRead.setPropagationBehavior(Propagation.REQUIRES_NEW.value());
+        independentRead.setReadOnly(true);
+        independentRead.setTimeout(3);
+
+        checkout.executeWithoutResult(status -> {
+            processor.invalidateForCheckout(MEMBER, GENERATION);
+            entityManager.flush();
+            boolean visibleBeforeCommit = independentRead.execute(read -> eligibility.check(MEMBER, GENERATION).eligible());
+            assertThat(visibleBeforeCommit).isTrue();
+        });
+
+        assertThat(eligibility.check(MEMBER, GENERATION).eligible()).isFalse();
+        assertThat(cart.getItems(MEMBER)).hasSize(1);
+        assertThat(outbox.findPublishable(NOW, 10)).isEmpty();
     }
 
     @Test
