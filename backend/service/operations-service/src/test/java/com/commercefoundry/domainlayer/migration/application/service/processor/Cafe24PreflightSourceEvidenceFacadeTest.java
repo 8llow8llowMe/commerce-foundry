@@ -32,9 +32,14 @@ import com.commercefoundry.domainlayer.migration.adapter.out.file.CsvMigrationSo
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24PreflightSourcePort;
+import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24TargetCategoryQueryPort;
 import com.commercefoundry.domainlayer.migration.application.service.Cafe24PreflightSourceEvidenceFacade;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightJobPayload.Manifest;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightJobPayload.Snapshot;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24PreflightSourceEvidenceProcessor.PlanRecheck;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Approval;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.ImageMapping;
+import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ValidatedImportPlanProcessor.Mappings;
 import com.commercefoundry.domainlayer.migration.domain.model.Cafe24PreflightEncoding;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.nio.charset.StandardCharsets;
@@ -42,6 +47,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -86,12 +92,14 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
     private final JobRepositoryPort jobs = mock(JobRepositoryPort.class);
     private final JobResultFileRepositoryPort files = mock(JobResultFileRepositoryPort.class);
     private final Cafe24PreflightSourcePort storage = mock(Cafe24PreflightSourcePort.class);
+    private final Cafe24TargetCategoryQueryPort categories = mock(Cafe24TargetCategoryQueryPort.class);
     private final DataSourceTransactionManager transactions = new DataSourceTransactionManager(
         new DriverManagerDataSource("jdbc:h2:mem:cafe24-source-evidence", "sa", ""));
     private final AtomicReference<Instant> now = new AtomicReference<>(NOW);
     private final AtomicReference<Job> job = new AtomicReference<>();
     private final AtomicReference<JobResultFile> attachment = new AtomicReference<>();
     private final AtomicReference<JobResultFile> confirmed = new AtomicReference<>();
+    private Cafe24ValidatedImportPlanProcessor plans;
     private Cafe24PreflightSourceEvidenceFacade facade;
 
     @BeforeEach
@@ -113,11 +121,11 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
             .filter(file -> file.attempt() == invocation.<Integer>getArgument(1)));
         var input = new Cafe24PreflightInputProcessor(storage, clock);
         var preflight = new Cafe24ProductPreflightProcessor(new CsvMigrationSourceReader());
-        var plans = new Cafe24ValidatedImportPlanProcessor(input, preflight);
+        plans = new Cafe24ValidatedImportPlanProcessor(input, preflight);
         var results = new JobResultFileProcessor(jobs, files, null, null, clock);
         facade = new Cafe24PreflightSourceEvidenceFacade(new JobContextReadProcessor(jobs), results,
             new Cafe24PreflightSourceEvidenceProcessor(input, plans, preflight, mapper),
-            mock(Cafe24TargetCategoryProcessor.class), transactions);
+            new Cafe24TargetCategoryProcessor(categories), transactions);
         job.set(succeeded(payload(REQUESTER, PRODUCTS, SKUS)));
         attachment.set(result(RESULT_ID, ATTEMPT, RESULT_VERSION, RESULT_TAG, JobResultFile.State.AVAILABLE));
         source(PRODUCT_ID, PRODUCT_TAG, PRODUCTS);
@@ -134,6 +142,37 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
         verify(storage, times(2)).read(REQUESTER, SKU_ID, MAX_BYTES, SKU_TAG);
         verifyNoMoreInteractions(storage);
         verify(files, times(4)).findByJobIdAndAttempt(JOB_ID, ATTEMPT);
+    }
+
+    @Test
+    void rejectsForeignEvidenceForTheSameSourcesAndRepeatedPlanChecksOnlyRead() {
+        long otherJobId = JOB_ID + 1;
+        var other = job(otherJobId, TYPE, JobStatus.SUCCEEDED, REQUESTER, ATTEMPT, JOB_VERSION, job.get().payloadJson());
+        when(jobs.findById(otherJobId)).thenReturn(Optional.of(other));
+        when(files.findByJobIdAndAttempt(otherJobId, ATTEMPT)).thenReturn(Optional.of(
+            resultFor(otherJobId, RESULT_ID + 1, ATTEMPT, RESULT_VERSION, RESULT_TAG, JobResultFile.State.AVAILABLE)));
+        var previous = facade.read(JOB_ID, REQUESTER, READ);
+        var otherEvidence = facade.read(otherJobId, REQUESTER, READ);
+        var request = approvedPlanRequest();
+        clearInvocations(jobs, files, storage);
+
+        assertMigrationError(() -> facade.recheckPlan(otherJobId, REQUESTER, READ, previous, request), MigrationErrorCode.IMPORT_PLAN_STALE);
+        assertMigrationError(() -> facade.recheckPlan(JOB_ID, REQUESTER, READ, otherEvidence, request), MigrationErrorCode.IMPORT_PLAN_STALE);
+        verifyNoInteractions(jobs, files, storage, categories);
+
+        when(categories.findExistingCategoryIds(List.of(44L))).thenReturn(Set.of(44L));
+        var first = facade.recheckPlan(JOB_ID, REQUESTER, READ, previous, request);
+        var retry = facade.recheckPlan(JOB_ID, REQUESTER, READ, previous, request);
+
+        assertThat(first.plan()).isEqualTo(request.previousPlan());
+        assertThat(retry.plan()).isEqualTo(first.plan());
+        assertThat(retry.evidence()).isNotSameAs(first.evidence());
+        verify(jobs, times(12)).findById(JOB_ID);
+        verify(files, times(6)).findByJobIdAndAttempt(JOB_ID, ATTEMPT);
+        verify(storage, times(2)).read(REQUESTER, PRODUCT_ID, MAX_BYTES, PRODUCT_TAG);
+        verify(storage, times(2)).read(REQUESTER, SKU_ID, MAX_BYTES, SKU_TAG);
+        verify(categories, times(2)).findExistingCategoryIds(List.of(44L));
+        verifyNoMoreInteractions(jobs, files, storage, categories);
     }
 
     @Test
@@ -264,6 +303,19 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
         assertMigrationError(() -> facade.recheck(JOB_ID, REQUESTER, READ, previous), MigrationErrorCode.IMPORT_PLAN_STALE);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void refusesAnInvalidHeaderUnderTheSameReferenceTagAndSize(boolean product) {
+        var previous = facade.read(JOB_ID, REQUESTER, READ);
+        String contents = product ? PRODUCTS : SKUS;
+        String invalid = product ? contents.replace("salePrice,", "salePrize,") : contents.replace("skuCode,", "skuNode,");
+        assertThat(bytes(invalid)).hasSameSizeAs(bytes(contents));
+        source(product ? PRODUCT_ID : SKU_ID, product ? PRODUCT_TAG : SKU_TAG, invalid);
+
+        assertMigrationError(() -> facade.recheck(JOB_ID, REQUESTER, READ, previous), MigrationErrorCode.IMPORT_PLAN_STALE);
+        assertMigrationError(() -> facade.read(JOB_ID, REQUESTER, READ), MigrationErrorCode.SOURCE_COLUMN_MISSING);
+    }
+
     @Test
     void refusesSourceSizeChangesAndPropagatesAConditionalGetRejection() {
         var previous = facade.read(JOB_ID, REQUESTER, READ);
@@ -347,10 +399,47 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
     }
 
     @Test
+    void refusesAnOldPlanWhenTheCurrentAttemptAndAttachmentAdvanceDuringProductLookup() {
+        var previous = facade.read(JOB_ID, REQUESTER, READ);
+        var request = approvedPlanRequest();
+        when(categories.findExistingCategoryIds(List.of(44L))).thenAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            job.set(job(JOB_ID, TYPE, JobStatus.SUCCEEDED, REQUESTER, ATTEMPT + 1, JOB_VERSION + 1, job.get().payloadJson()));
+            attachment.set(result(RESULT_ID + 1, ATTEMPT + 1, RESULT_VERSION, RESULT_TAG, JobResultFile.State.AVAILABLE));
+            return Set.of(44L);
+        });
+        clearInvocations(files, storage);
+
+        assertMigrationError(() -> facade.recheckPlan(JOB_ID, REQUESTER, READ, previous, request), MigrationErrorCode.IMPORT_PLAN_STALE);
+
+        verify(files, times(2)).findByJobIdAndAttempt(JOB_ID, ATTEMPT);
+        verify(files).findByJobIdAndAttempt(JOB_ID, ATTEMPT + 1);
+        verify(storage).read(REQUESTER, PRODUCT_ID, MAX_BYTES, PRODUCT_TAG);
+        verify(storage).read(REQUESTER, SKU_ID, MAX_BYTES, SKU_TAG);
+        verify(categories).findExistingCategoryIds(List.of(44L));
+        verifyNoMoreInteractions(files, storage, categories);
+
+        clearInvocations(storage);
+        assertMigrationError(() -> facade.recheck(JOB_ID, REQUESTER, READ, previous), MigrationErrorCode.IMPORT_PLAN_STALE);
+        verifyNoInteractions(storage);
+
+        var current = facade.read(JOB_ID, REQUESTER, READ);
+        facade.recheck(JOB_ID, REQUESTER, READ, current);
+    }
+
+    @Test
     void refusesToRunSourceIoInACallerTransaction() {
         new TransactionTemplate(transactions).executeWithoutResult(status ->
             assertThatThrownBy(() -> facade.read(JOB_ID, REQUESTER, READ)).isInstanceOf(IllegalTransactionStateException.class));
         verifyNoInteractions(jobs, files, storage);
+    }
+
+    private PlanRecheck approvedPlanRequest() {
+        var source = payload(REQUESTER, PRODUCTS, SKUS);
+        var mappings = new Mappings(1, 1, Map.of("P00000001", "SYN-CATEGORY"), Map.of("SYN-CATEGORY", 44L),
+            Map.of("P00000001", new ImageMapping(Set.of(), Map.of())));
+        var approval = new Approval(plans.sourceRevision(source, bytes(PRODUCTS), bytes(SKUS)), mappings);
+        return new PlanRecheck(plans.assemble(approval, source, bytes(PRODUCTS), bytes(SKUS), mappings), approval, mappings);
     }
 
     private void setSku(Cafe24PreflightJobPayload paired, Snapshot sku) {
@@ -383,7 +472,11 @@ class Cafe24PreflightSourceEvidenceFacadeTest {
     }
 
     private static JobResultFile result(long id, int attempt, long version, String tag, JobResultFile.State state) {
-        return new JobResultFile(id, JOB_ID, attempt, "synthetic-worker", "private/result", "synthetic.json", "application/json",
+        return resultFor(JOB_ID, id, attempt, version, tag, state);
+    }
+
+    private static JobResultFile resultFor(long jobId, long id, int attempt, long version, String tag, JobResultFile.State state) {
+        return new JobResultFile(id, jobId, attempt, "synthetic-worker", "private/result", "synthetic.json", "application/json",
             51, tag, true, state, RESULT_EXPIRY, RESULT_EXPIRY, RESULT_EXPIRY, 0, null, version);
     }
 
