@@ -1,6 +1,12 @@
 package com.commercefoundry.domainlayer.visitanalytics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.scheduler.VisitAnalyticsRetentionScheduler;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Day;
@@ -14,6 +20,8 @@ import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitReferrerVisitsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitUtmVisitsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.service.processor.VisitAnalyticsProcessor;
+import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Clock;
 import java.time.Instant;
@@ -30,21 +38,32 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-@SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
+@SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "visit-analytics.enabled=true"})
+@AutoConfigureMockMvc
 @ActiveProfiles("test")
 // 실제 시각으로 실행되는 보존 작업이 테스트의 고정 날짜 영수증을 삭제하지 않게 한다.
 @MockitoBean(types = VisitAnalyticsRetentionScheduler.class)
 @Testcontainers
 @EnabledWithDockerOrOnCi
 class VisitAnalyticsPostgresTest {
+
+    private static final LocalDate REPORT_DAY = LocalDate.of(2026, 12, 10);
 
     @Container
     @ServiceConnection
@@ -53,6 +72,7 @@ class VisitAnalyticsPostgresTest {
 
     @Autowired private VisitAnalyticsStore adapter;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private MockMvc mvc;
 
     @Test
     void visitSchemaKeepsOnlyReceiptsAndAggregateDimensions() {
@@ -130,6 +150,27 @@ class VisitAnalyticsPostgresTest {
     }
 
     @Test
+    void excludedProductViewsDoNotEnterReceiptsOrReportsAfterRetry() throws Exception {
+        long productId = 22601L;
+        UUID accepted = UUID.randomUUID();
+        var firstExclusions = submitExcludedProductViews(productId);
+        assertNoReceipts(firstExclusions);
+        assertThat(productCounters(productId)).isEmpty();
+
+        mvc.perform(productView(accepted, productId, true, "Mozilla/5.0")).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("select visit_day from operations.visit_event_receipt where event_id = ?", LocalDate.class, accepted))
+            .isEqualTo(REPORT_DAY);
+        assertProductReports(productId, REPORT_DAY);
+
+        // 새 UUID로 다시 보내도 제외되어야 하므로 영수증 중복 제거에 의존하지 않는다.
+        var retryExclusions = submitExcludedProductViews(productId);
+        assertProductReports(productId, REPORT_DAY);
+        assertNoReceipts(firstExclusions);
+        assertNoReceipts(retryExclusions);
+        assertThat(productCounters(productId)).containsExactly(new VisitDailyViewsQueryResult(REPORT_DAY, 1L));
+    }
+
+    @Test
     void concurrentDuplicatePageViewsAndDwellCountOnceAndDirectTrafficReadsBackAsNull() throws Exception {
         var day = LocalDate.of(2026, 11, 20);
         UUID duplicate = UUID.randomUUID();
@@ -174,9 +215,65 @@ class VisitAnalyticsPostgresTest {
         assertThat(adapter.topUtm(day, day)).containsExactly(new VisitUtmVisitsQueryResult("newsletter", null, "winter-sale", 1L));
     }
 
+    private List<UUID> submitExcludedProductViews(long productId) throws Exception {
+        UUID bot = UUID.randomUUID();
+        UUID admin = UUID.randomUUID();
+        UUID withoutConsent = UUID.randomUUID();
+        mvc.perform(productView(bot, productId, true, "ExampleCrawler/2")).andExpect(status().isNoContent());
+        mvc.perform(productView(admin, productId, true, "Mozilla/5.0").header(HttpHeaders.AUTHORIZATION, adminBearer()))
+            .andExpect(status().isNoContent());
+        mvc.perform(productView(withoutConsent, productId, false, "Mozilla/5.0")).andExpect(status().isNoContent());
+        return List.of(bot, admin, withoutConsent);
+    }
+
+    private void assertNoReceipts(List<UUID> excluded) {
+        assertThat(jdbc.queryForList("select event_id from operations.visit_event_receipt where event_id in (?, ?, ?)",
+            UUID.class, excluded.toArray())).isEmpty();
+    }
+
+    private List<VisitDailyViewsQueryResult> productCounters(long productId) {
+        return jdbc.query("""
+            select visit_day, view_count from operations.visit_product_daily where product_id = ?
+            """, (rs, rowNum) -> new VisitDailyViewsQueryResult(rs.getObject("visit_day", LocalDate.class), rs.getLong("view_count")), productId);
+    }
+
+    private void assertProductReports(long productId, LocalDate day) throws Exception {
+        String products = "/api/v1/admin/analytics/products";
+        mvc.perform(get(products + "/{productId}/daily", productId).param("from", day.toString()).param("to", day.toString())
+                .header(HttpHeaders.AUTHORIZATION, adminBearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody", hasSize(1)))
+            .andExpect(jsonPath("$.dataBody[0].day").value(day.toString()))
+            .andExpect(jsonPath("$.dataBody[0].views").value(1));
+        mvc.perform(get(products + "/top").param("from", day.minusDays(6).toString()).param("to", day.toString())
+                .header(HttpHeaders.AUTHORIZATION, adminBearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody[?(@.productId == '%s')].views", productId).value(contains(1)));
+    }
+
+    private static MockHttpServletRequestBuilder productView(UUID eventId, long productId, boolean consent, String agent) {
+        return post("/api/v1/analytics/events").contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", "Abcdef123456789_-ABCDE")
+            .header(HttpHeaders.USER_AGENT, agent).content("""
+                {"type":"PRODUCT_VIEW","eventId":"%s","productId":"%s","consent":%s}
+                """.formatted(eventId, productId, consent));
+    }
+
+    private static String adminBearer() {
+        return "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.ADMIN).tokenValue();
+    }
+
     private static void await(CountDownLatch start) throws InterruptedException {
         if (!start.await(10, TimeUnit.SECONDS)) {
             throw new IllegalStateException("동시 수집 시작 신호를 받지 못했습니다.");
+        }
+    }
+
+    @TestConfiguration
+    static class ProductReportClock {
+        @Bean
+        @Primary
+        Clock productReportClock() {
+            return Clock.fixed(REPORT_DAY.atTime(3, 0).toInstant(ZoneOffset.UTC), ZoneOffset.UTC);
         }
     }
 }
