@@ -2,11 +2,15 @@ package com.commercefoundry.domainlayer.notification.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.entity.CsHandoffAlertEntity;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.entity.CsHandoffAlertWindowEntity;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.entity.NotificationEntity;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertRepository;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertWindowRepository;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.NotificationRepository;
@@ -21,6 +25,8 @@ import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Stream;
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,7 +69,32 @@ abstract class CsHandoffAlertPersistenceContract {
     }
 
     List<Notification> record(long conversationId, long handoffId, Instant now) {
-        return processor.record(new ConversationHandoffAlertCommand(conversationId, handoffId, now.minusSeconds(1)), RECIPIENTS, now, WINDOW);
+        return record(new ConversationHandoffAlertCommand(conversationId, handoffId, now.minusSeconds(1)), now);
+    }
+
+    List<Notification> record(ConversationHandoffAlertCommand command, Instant now) {
+        return processor.record(command, RECIPIENTS, now, WINDOW);
+    }
+
+    static Tuple handoffDecision(ConversationHandoffAlertCommand command, boolean notified) {
+        return tuple(command.handoffId(), command.conversationId(), command.requestedAt(), notified);
+    }
+
+    void assertStoredHandoffs(Tuple... decisions) {
+        assertThat(alerts.findAll())
+            .extracting(CsHandoffAlertEntity::getHandoffId, CsHandoffAlertEntity::getConversationId,
+                CsHandoffAlertEntity::getRequestedAt, CsHandoffAlertEntity::isNotified)
+            .containsExactlyInAnyOrder(decisions);
+    }
+
+    void assertStoredNotifications(List<Notification> published) {
+        assertThat(notifications.findAll())
+            .extracting(NotificationEntity::getId, NotificationEntity::getRecipientMemberId)
+            .containsExactlyInAnyOrderElementsOf(published.stream().map(notification -> tuple(notification.id(), notification.recipientMemberId())).toList());
+    }
+
+    void assertLastNotifiedAt(Instant expected) {
+        assertThat(windows.findById(CONVERSATION)).get().extracting(CsHandoffAlertWindowEntity::getLastNotifiedAt).isEqualTo(expected);
     }
 
     @Test
@@ -104,6 +135,44 @@ abstract class CsHandoffAlertPersistenceContract {
 
         // 다른 대화는 따로 센다
         assertThat(record(CONVERSATION + 1, 4, NOW.plus(WINDOW))).hasSize(2);
+    }
+
+    @Test
+    void suppressedHandoffStaysSuppressedWhenReplayedAfterTheWindowExpires() {
+        Instant insideWindow = NOW.plus(WINDOW).minusSeconds(1);
+        Instant afterExpiry = NOW.plus(WINDOW).plusSeconds(1);
+        var first = new ConversationHandoffAlertCommand(CONVERSATION, 1, NOW.minusSeconds(1));
+        var suppressed = new ConversationHandoffAlertCommand(CONVERSATION, 2, insideWindow.minusSeconds(1));
+        var fresh = new ConversationHandoffAlertCommand(CONVERSATION, 3, afterExpiry.minusSeconds(1));
+        var firstDecision = handoffDecision(first, true);
+        var suppressedDecision = handoffDecision(suppressed, false);
+
+        var firstPublished = record(first, NOW);
+        assertThat(firstPublished).extracting(Notification::recipientMemberId).containsExactlyInAnyOrderElementsOf(RECIPIENTS);
+        assertThat(record(suppressed, insideWindow)).isEmpty();
+        assertStoredHandoffs(firstDecision, suppressedDecision);
+        assertStoredNotifications(firstPublished);
+        assertLastNotifiedAt(NOW);
+
+        assertThat(record(suppressed, afterExpiry)).isEmpty();
+        assertStoredHandoffs(firstDecision, suppressedDecision);
+        assertStoredNotifications(firstPublished);
+        assertLastNotifiedAt(NOW);
+
+        var freshPublished = record(fresh, afterExpiry);
+        assertThat(freshPublished).extracting(Notification::recipientMemberId).containsExactlyInAnyOrderElementsOf(RECIPIENTS);
+        var bothPublications = Stream.concat(firstPublished.stream(), freshPublished.stream()).toList();
+        var freshDecision = handoffDecision(fresh, true);
+        assertStoredHandoffs(firstDecision, suppressedDecision, freshDecision);
+        assertStoredNotifications(bothPublications);
+        assertLastNotifiedAt(afterExpiry);
+
+        Instant afterRenewedExpiry = afterExpiry.plus(WINDOW).plusSeconds(1);
+        assertThat(record(suppressed, afterRenewedExpiry)).isEmpty();
+        assertThat(record(fresh, afterRenewedExpiry)).isEmpty();
+        assertStoredHandoffs(firstDecision, suppressedDecision, freshDecision);
+        assertStoredNotifications(bothPublications);
+        assertLastNotifiedAt(afterExpiry);
     }
 
     @Test
