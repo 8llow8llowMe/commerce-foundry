@@ -4,10 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedbackReason;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import java.time.Instant;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -100,6 +103,50 @@ abstract class CsMessageFeedbackPersistenceContract {
             assertThat(stored.feedback().maskedMemo()).isNull();
         }
         assertThat(count()).isEqualTo(CsMessageFeedbackReason.values().length);
+    }
+
+    @Test
+    void improvementReadReturnsTheStoredReceiptAndStopsWhenThePageIsExactlyFull() {
+        var stored = insert(new CsMessageFeedback(16, CONVERSATION, MESSAGE, REVIEWER, CsMessageFeedbackReason.NO_EVIDENCE, "합성 [EMAIL] 메모"));
+        Instant from = stored.createdAt();
+        Instant to = from.plusNanos(1_000);
+
+        var page = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(from, to, 1, null));
+        assertThat(page.items()).containsExactly(stored);
+        assertThat(page.nextCursor()).isNull();
+        assertThat(feedback.findByMessageIdAndReviewerMemberId(MESSAGE, REVIEWER)).contains(stored);
+
+        var empty = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(from, to, 1, new Cursor(from, stored.feedback().id())));
+        assertThat(empty.items()).isEmpty();
+        assertThat(empty.nextCursor()).isNull();
+    }
+
+    @Test
+    void improvementQueryRequiresBothOrderedBoundsAndABoundedPageSize() {
+        Instant from = Instant.EPOCH;
+        Instant to = from.plusSeconds(1);
+
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(null, to, 1, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, null, 1, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, from, 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(to, from, 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, to, 0, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, to, 101, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(new CsMessageFeedbackImprovementQuery(from, to, 100, null).size()).isEqualTo(100);
+    }
+
+    @Test
+    void improvementCursorRequiresAPositiveIdAndAStoredTimestampWithinThePeriod() {
+        Instant from = Instant.EPOCH;
+        Instant to = from.plusSeconds(1);
+
+        assertThatThrownBy(() -> new Cursor(null, 1)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new Cursor(from, 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Cursor(from.plusNanos(1), 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, to, 1, new Cursor(from.minusNanos(1_000), 1)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, to, 1, new Cursor(to, 1)))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     protected CsMessageFeedbackQueryResult insert(CsMessageFeedback value) {

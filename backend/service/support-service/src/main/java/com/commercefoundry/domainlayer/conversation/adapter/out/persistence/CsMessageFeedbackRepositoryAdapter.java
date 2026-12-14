@@ -5,13 +5,18 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import jakarta.persistence.EntityManager;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -60,6 +65,32 @@ public class CsMessageFeedbackRepositoryAdapter implements CsMessageFeedbackRepo
     @Override
     public Optional<CsMessageFeedbackQueryResult> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId) {
         return repository.findByMessageIdAndReviewerMemberId(messageId, reviewerMemberId).map(CsMessageFeedbackRepositoryAdapter::toResult);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page findForImprovement(CsMessageFeedbackImprovementQuery query) {
+        Instant fromInclusive = ceilToMicrosecond(query.fromInclusive());
+        Instant toExclusive = ceilToMicrosecond(query.toExclusive());
+        Cursor after = query.after();
+        Limit limit = Limit.of(query.size() + 1);
+        List<CsMessageFeedbackEntity> rows = after == null
+            ? repository.findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDescIdDesc(fromInclusive, toExclusive, limit)
+            : repository.findForImprovementAfter(fromInclusive, toExclusive, after.createdAt(), after.id(), limit);
+
+        int itemCount = Math.min(rows.size(), query.size());
+        var items = rows.subList(0, itemCount).stream().map(CsMessageFeedbackRepositoryAdapter::toResult).toList();
+        if (rows.size() > itemCount) {
+            var last = items.getLast();
+            return new Page(items, new Cursor(last.createdAt(), last.feedback().id()));
+        }
+        return new Page(items, null);
+    }
+
+    // 저장 시각은 마이크로초 단위라 두 경계를 올림해도 >= 시작과 < 끝의 판정은 같다.
+    private static Instant ceilToMicrosecond(Instant value) {
+        int nanosWithinMicrosecond = value.getNano() % 1_000;
+        return nanosWithinMicrosecond == 0 ? value : value.plusNanos(1_000 - nanosWithinMicrosecond);
     }
 
     private static CsMessageFeedbackQueryResult toResult(CsMessageFeedbackEntity row) {

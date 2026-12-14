@@ -6,10 +6,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedbackReason;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -111,12 +116,75 @@ class CsMessageFeedbackPostgresPersistenceTest extends CsMessageFeedbackPersiste
         assertThat(count()).isZero();
     }
 
+    @Test
+    void improvementPagesKeepThePeriodAndTraverseTiedTimestampsExactlyOnce() {
+        Instant from = Instant.parse("2026-01-05T09:00:00.000010Z");
+        Instant tied = from.plusNanos(123_000);
+        Instant to = from.plusSeconds(1);
+        String maskedMemo = "  합성 [EMAIL]\n[PHONE] 메모  ";
+
+        insertAt(53, tied, null);
+        insertAt(90, from.minusNanos(1_000), null);
+        insertAt(55, tied, maskedMemo);
+        insertAt(99, to, null);
+        insertAt(51, from, null);
+        insertAt(13, to.minusNanos(1_000), null);
+        insertAt(54, tied, null);
+        insertAt(100, to.plusNanos(1_000), null);
+
+        var first = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(from, to, 2, null));
+        assertThat(first.items()).extracting(result -> result.feedback().id()).containsExactly(13L, 55L);
+        assertThat(first.nextCursor()).isEqualTo(new Cursor(tied, 55));
+        var expected = new CsMessageFeedbackQueryResult(
+            new CsMessageFeedback(55, CONVERSATION, MESSAGE + 55, REVIEWER, CsMessageFeedbackReason.NO_EVIDENCE, maskedMemo), tied);
+        assertThat(first.items().getLast()).isEqualTo(expected);
+        assertThat(feedback.findByMessageIdAndReviewerMemberId(MESSAGE + 55, REVIEWER)).contains(expected);
+
+        var second = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(from, to, 2, first.nextCursor()));
+        assertThat(second.items()).extracting(result -> result.feedback().id()).containsExactly(54L, 53L);
+        assertThat(second.nextCursor()).isEqualTo(new Cursor(tied, 53));
+
+        var third = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(from, to, 2, second.nextCursor()));
+        assertThat(third.items()).extracting(result -> result.feedback().id()).containsExactly(51L);
+        assertThat(third.items().getFirst().createdAt()).isEqualTo(from);
+        assertThat(third.nextCursor()).isNull();
+
+        var empty = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(to.plusSeconds(1), to.plusSeconds(2), 2, null));
+        assertThat(empty.items()).isEmpty();
+        assertThat(empty.nextCursor()).isNull();
+        assertThat(count()).isEqualTo(8);
+    }
+
+    @Test
+    void improvementReadKeepsSubMicrosecondBoundariesExact() {
+        Instant base = Instant.parse("2026-01-05T09:00:00.999999Z");
+        insertAt(61, base, null);
+        insertAt(62, base.plusNanos(1_000), null);
+        insertAt(63, base.plusNanos(2_000), null);
+
+        var page = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(base.plusNanos(100), base.plusNanos(1_100), 2, null));
+        assertThat(page.items()).extracting(result -> result.feedback().id()).containsExactly(62L);
+        assertThat(page.nextCursor()).isNull();
+
+        var empty = feedback.findForImprovement(new CsMessageFeedbackImprovementQuery(base.plusNanos(100), base.plusNanos(200), 2, null));
+        assertThat(empty.items()).isEmpty();
+        assertThat(empty.nextCursor()).isNull();
+    }
+
+    private void insertAt(long id, Instant createdAt, String memo) {
+        rawInsert(id, MESSAGE + id, CsMessageFeedbackReason.NO_EVIDENCE.name(), memo, createdAt.atOffset(ZoneOffset.UTC));
+    }
+
     private void rawInsert(long id, long messageId, String reason, String memo) {
+        rawInsert(id, messageId, reason, memo, OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    private void rawInsert(long id, long messageId, String reason, String memo, OffsetDateTime createdAt) {
         jdbc.update("""
             insert into support.support_cs_message_feedback
               (id, created_at, updated_at, conversation_id, masked_memo, message_id, reason, reviewer_member_id)
-            values (?, current_timestamp, current_timestamp, ?, ?, ?, ?, ?)
-            """, id, CONVERSATION, memo, messageId, reason, REVIEWER);
+            values (?, ?, ?, ?, ?, ?, ?, ?)
+            """, id, createdAt, createdAt, CONVERSATION, memo, messageId, reason, REVIEWER);
     }
 
     /**
