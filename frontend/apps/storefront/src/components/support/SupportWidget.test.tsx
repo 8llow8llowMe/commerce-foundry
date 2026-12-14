@@ -422,6 +422,82 @@ describe('SupportWidget', () => {
     },
   );
 
+  it.each(['ko', 'en'] as const)(
+    '%s 연결 취소 충돌 후에는 상세와 이력을 모두 확인해야 연결과 답장을 알린다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const detail = pendingResponse();
+      const history = pendingResponse();
+      const inquiry = 'Synthetic inquiry';
+      const reply = 'Synthetic agent reply';
+      const draft = 'Draft to keep';
+      const replyPage = () => page(2, [message(2, 'AGENT', reply)]);
+      request
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', inquiry)]))
+        .mockResolvedValueOnce(envelope(null, 409, 'SUPPORT_020'))
+        .mockResolvedValueOnce(envelope(null, 503))
+        .mockResolvedValueOnce(replyPage())
+        .mockReturnValueOnce(detail.promise)
+        .mockReturnValueOnce(history.promise);
+
+      render(true, locale);
+      await click(copy.title);
+      setDraft(draft);
+      const announcement = container.querySelector('[role="status"]');
+      expect(announcement?.textContent).toBe(copy.waiting);
+      button(copy.cancelRequest).focus();
+      await click(copy.cancelRequest);
+
+      const warning = container.querySelectorAll('[role="alert"]');
+      expect(warning).toHaveLength(1);
+      expect(warning[0]?.textContent).toBe(copy.statusUnavailable);
+      expect(announcement?.textContent).toBe('');
+      expect(container.textContent).not.toContain(copy.waiting);
+      expect(textInOrder()).toEqual([copy.customer + inquiry]);
+      expect(container.querySelector('textarea')?.value).toBe(draft);
+      expect(button(copy.cancelRequest).disabled).toBe(true);
+      expect(button(copy.send).disabled).toBe(true);
+      expect(document.activeElement).toBe(button(copy.close));
+
+      button(copy.refresh).focus();
+      await click(copy.refresh);
+      await act(async () => detail.resolve(envelope(conversation('HUMAN_ACTIVE'))));
+      expect(container.textContent).not.toContain(copy.waiting);
+      expect(container.textContent).not.toContain(copy.connected);
+      expect(container.textContent).not.toContain(copy.newAgentReply);
+      expect(textInOrder()).toEqual([copy.customer + inquiry]);
+      expect(container.querySelector('textarea')?.value).toBe(draft);
+      expect(container.querySelector('textarea')?.disabled).toBe(true);
+      expect(button(copy.cancelRequest).disabled).toBe(true);
+      expect(button(copy.send).disabled).toBe(true);
+
+      await act(async () => history.resolve(replyPage()));
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector('[role="status"]')).toBe(announcement);
+      expect(announcement?.textContent).toBe(copy.connected);
+      expect(
+        [...container.querySelectorAll('[role="status"]')].filter(
+          (region) => region.textContent === copy.newAgentReply,
+        ),
+      ).toHaveLength(1);
+      expect(textInOrder()).toEqual([copy.customer + inquiry, copy.agent + reply]);
+      expect(container.querySelector('textarea')?.value).toBe(draft);
+      expect(container.querySelector('textarea')?.disabled).toBe(false);
+      expect(button(copy.send).disabled).toBe(false);
+      expect(document.activeElement).toBe(button(copy.close));
+      expect(request.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+        [path, 'POST'],
+        [path + '/123/messages?cursor=0', 'GET'],
+        [path + '/123/handoff/cancel', 'POST'],
+        [path + '/123', 'GET'],
+        [path + '/123/messages?cursor=1', 'GET'],
+        [path + '/123', 'GET'],
+        [path + '/123/messages?cursor=1', 'GET'],
+      ]);
+    },
+  );
+
   it('이관 재조회에서 일시 오류가 먼저 와도 다른 응답이 401이면 기존 이력과 초안을 비운다', async () => {
     const history = pendingResponse();
     request
