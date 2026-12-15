@@ -148,6 +148,12 @@ stock:
     # default-lead-time-days: 14
     # 판매 기간 순판매가 이보다 적으면 "판매 적음"으로 표시
     low-sample-quantity: 5
+  # 판매 속도 기반 품절 임박 기준 (#229 B안, stock-alert-guide.md 판매 속도 기반 기준 절). SKU 별 opt-in 이고,
+  # 속도 값은 위 재주문 추천 스냅숏의 재주문 시점 수량을 그대로 쓴다(판매 기간 · 안전 일수 · 납기도 stock.reorder.* 를 따른다)
+  alert:
+    velocity-threshold:
+      # 스냅숏 계산 시각이 이보다 오래됐거나 스냅숏이 없으면 모든 SKU 가 고정 기준만 쓴다. 1분~7일, 벗어나면 기동하지 않는다
+      max-snapshot-age: 6h
 
 # AI 상품 초안 (#359, api-design-guide.md §2-14)
 product-draft:

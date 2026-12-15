@@ -22,8 +22,18 @@ public record StockAlertInternalItem(
     @Schema(description = "현재 판매 가능 수량 (선점분 제외). 재고 미등록은 0")
     long availableQuantity,
 
-    @Schema(description = "품절 임박 기준 수량")
+    @Schema(description = "판정에 쓴 적용 기준 수량. 판매 속도 기준을 쓰지 않으면 configuredThresholdQuantity 와 같다")
     long thresholdQuantity,
+
+    @Schema(description = "저장된 고정 기준 수량")
+    long configuredThresholdQuantity,
+
+    @Schema(description = "판매 속도 기준 수량(재주문 추천 스냅숏의 재주문 시점 수량). 판매 속도 기준을 켰고 신선한 스냅숏에 값이 있을 때만 있고 아니면 null",
+        nullable = true)
+    Long velocityThresholdQuantity,
+
+    @Schema(description = "적용 기준의 출처. 판매 속도 기준 수량이 고정 기준보다 커서 그 값을 썼을 때만 SALES_VELOCITY, 아니면 FIXED")
+    CodeNameDescriptionMetadata thresholdBasis,
 
     @Schema(description = "상품 노출 여부")
     boolean productVisible,

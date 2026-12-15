@@ -31,7 +31,7 @@ public class StockAlertAdminFacade implements StockAlertAdminUseCase {
         return presenter.toPolicyResponse(processor.getPolicy(skuId));
     }
 
-    /** 목록·count의 정책과 판매 가능 수량을 같은 스냅숏으로 읽는다. */
+    /** 목록·count의 정책과 판매 가능 수량, 재주문 추천 스냅숏 상태 · 재주문 시점 수량을 같은 스냅숏으로 읽는다. */
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResponse<StockAlertAdminItem> getLowStocks(int page, int size) {
@@ -40,10 +40,10 @@ public class StockAlertAdminFacade implements StockAlertAdminUseCase {
 
     @Override
     @Transactional(timeout = 5)
-    public StockAlertPolicyResponse setPolicy(long skuId, long thresholdQuantity, long actorMemberId) {
+    public StockAlertPolicyResponse setPolicy(long skuId, long thresholdQuantity, Boolean velocityThresholdEnabled, long actorMemberId) {
         boolean succeeded = false;
         try {
-            StockAlertPolicyResponse response = presenter.toPolicyResponse(processor.setPolicy(skuId, thresholdQuantity));
+            StockAlertPolicyResponse response = presenter.toPolicyResponse(processor.setPolicy(skuId, thresholdQuantity, velocityThresholdEnabled));
             succeeded = true;
             return response;
         } catch (QueryTimeoutException | TransactionTimedOutException | PessimisticLockingFailureException exception) {

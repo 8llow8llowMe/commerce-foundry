@@ -216,12 +216,12 @@ class StockReorderSnapshotPostgresTest {
         var generation = facade.recalculate(SETTINGS);
         assertThat(generation.replaced()).isTrue();
         assertThat(generation.calculatedAt()).isEqualTo(NOW);
-        assertThat(alertPolicies.findLowStocksAfter(0, 10)).extracting(StockAlertQueryResult::skuId)
+        assertThat(alertPolicies.findLowStocksAfter(0, 10, false)).extracting(StockAlertQueryResult::skuId)
             .containsExactly(4L, 5L);
 
         jdbc.update("update product.stock set available_quantity = 3 where sku_id = 1");
 
-        var live = alertPolicies.findLowStocksAfter(0, 10);
+        var live = alertPolicies.findLowStocksAfter(0, 10, false);
         assertThat(live).extracting(StockAlertQueryResult::skuId, StockAlertQueryResult::availableQuantity,
                 StockAlertQueryResult::thresholdQuantity)
             .containsExactly(tuple(1L, 3L, 10L), tuple(4L, 2L, 10L), tuple(5L, 9L, 10L));

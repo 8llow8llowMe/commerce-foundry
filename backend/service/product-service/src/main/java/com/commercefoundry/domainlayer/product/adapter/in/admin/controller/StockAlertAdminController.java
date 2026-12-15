@@ -33,7 +33,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 품절 임박 기준", description = "SKU별 기준 수량 설정과 품절 임박 조회. 알림 발송은 후속 기능")
+@Tag(name = "[어드민] 품절 임박 기준", description = "SKU별 기준 수량 · 판매 속도 기준 opt-in 설정과 품절 임박 조회. 알림 발송은 후속 기능")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -42,7 +42,7 @@ public class StockAlertAdminController {
 
     private final StockAlertAdminUseCase useCase;
 
-    @Operation(summary = "SKU 품절 임박 기준 조회", description = "미설정은 enabled=false. 없는 SKU·삭제 상품은 404(STOCK_ALERT_001).")
+    @Operation(summary = "SKU 품절 임박 기준 조회", description = "미설정은 enabled=false, velocityThresholdEnabled=false. 없는 SKU·삭제 상품은 404(STOCK_ALERT_001).")
     @PreAuthorize(AdminAuthority.INVENTORY_READ)
     @GetMapping("/{skuId}/low-stock-policy")
     public ResponseEntity<Response<StockAlertPolicyResponse>> getPolicy(
@@ -51,7 +51,8 @@ public class StockAlertAdminController {
         return ResponseEntity.ok(Response.success(useCase.getPolicy(skuId)));
     }
 
-    @Operation(summary = "SKU 품절 임박 기준 설정", description = "기준 수량은 0 이상. 재고는 변경하지 않는다. 없는 SKU·삭제 상품은 404(STOCK_ALERT_001), 잠금 경합은 409(STOCK_ALERT_002).")
+    @Operation(summary = "SKU 품절 임박 기준 설정", description = "기준 수량은 0 이상. 판매 속도 기준 opt-in(velocityThresholdEnabled)은 선택이며 빠지면 기존 값을 유지한다"
+        + "(신규는 꺼짐). 재고는 변경하지 않는다. 없는 SKU·삭제 상품은 404(STOCK_ALERT_001), 잠금 경합은 409(STOCK_ALERT_002).")
     @PreAuthorize(AdminAuthority.INVENTORY_MANAGE)
     @PutMapping("/{skuId}/low-stock-policy")
     @AdminAudited(action = "STOCK_ALERT_POLICY_SET")
@@ -60,7 +61,7 @@ public class StockAlertAdminController {
         @Parameter(description = "SKU 아이디") @PathVariable @Positive(message = StockAlertValidationMessage.SKU_ID_POSITIVE) long skuId,
         @RequestBody @Valid StockAlertPolicyRequest request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.setPolicy(skuId, request.thresholdQuantity(), member.memberId())));
+        return ResponseEntity.ok(Response.success(useCase.setPolicy(skuId, request.thresholdQuantity(), request.velocityThresholdEnabled(), member.memberId())));
     }
 
     @Operation(summary = "SKU 품절 임박 기준 해제", description = "미설정도 성공한다. 없는 SKU·삭제 상품은 404(STOCK_ALERT_001), 잠금 경합은 409(STOCK_ALERT_002).")
@@ -75,7 +76,8 @@ public class StockAlertAdminController {
         return ResponseEntity.ok(Response.success(null));
     }
 
-    @Operation(summary = "품절 임박 SKU 조회", description = "설정된 SKU 중 판매 가능 수량이 기준 이하인 항목. 무제한·삭제 상품은 제외하고 숨김·판매 중지는 상태와 함께 포함한다. 수량→SKU 아이디 오름차순.")
+    @Operation(summary = "품절 임박 SKU 조회", description = "설정된 SKU 중 판매 가능 수량이 적용 기준 이하인 항목. 적용 기준은 고정 기준이며, 판매 속도 기준을 켠 SKU 는"
+        + " 재주문 추천 스냅숏이 신선할 때 max(고정 기준, 재주문 시점 수량)이다. 무제한·삭제 상품은 제외하고 숨김·판매 중지는 상태와 함께 포함한다. 수량→SKU 아이디 오름차순.")
     @PreAuthorize(AdminAuthority.INVENTORY_READ)
     @GetMapping("/low")
     public ResponseEntity<Response<PageResponse<StockAlertAdminItem>>> getLowStocks(

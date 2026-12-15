@@ -11,14 +11,17 @@ import org.springframework.stereotype.Component;
 public class StockAlertAdminPresenter {
 
     public StockAlertPolicyResponse toPolicyResponse(StockAlertInfo.Policy policy) {
-        return new StockAlertPolicyResponse(String.valueOf(policy.skuId()), policy.enabled(), policy.thresholdQuantity(), policy.updatedAt());
+        return new StockAlertPolicyResponse(
+            String.valueOf(policy.skuId()), policy.enabled(), policy.thresholdQuantity(), policy.velocityThresholdEnabled(), policy.updatedAt()
+        );
     }
 
     public PageResponse<StockAlertAdminItem> toPageResponse(Page<StockAlertInfo.LowStock> stocks) {
         return PageResponse.of(stocks).map(stock -> new StockAlertAdminItem(
             String.valueOf(stock.skuId()), String.valueOf(stock.productId()), stock.productName(), stock.optionValueKey(),
-            stock.availableQuantity(), stock.thresholdQuantity(), stock.productVisible(), stock.productSaleStatus().toMetadata(),
-            stock.skuSaleStatus().toMetadata(), stock.policyUpdatedAt()
+            stock.availableQuantity(), stock.thresholdQuantity(), stock.configuredThresholdQuantity(), stock.velocityThresholdQuantity(),
+            stock.thresholdBasis().toMetadata(), stock.productVisible(), stock.productSaleStatus().toMetadata(), stock.skuSaleStatus().toMetadata(),
+            stock.policyUpdatedAt()
         ));
     }
 }

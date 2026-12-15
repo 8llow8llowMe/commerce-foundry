@@ -15,6 +15,8 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -62,6 +64,8 @@ class StockAlertInternalFlowIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        jdbc.update("delete from product.reorder_suggestion");
+        jdbc.update("delete from product.reorder_snapshot_state");
         jdbc.update("delete from product.stock_adjustment_history where sku_id = ?", SKU_ID);
         policies.deleteById(SKU_ID);
         stocks.deleteById(SKU_ID);
@@ -110,6 +114,9 @@ class StockAlertInternalFlowIntegrationTest {
             assertThat(page.at("/contents/0/productName").asString()).isEqualTo("점검 상품");
             assertThat(page.at("/contents/0/availableQuantity").asLong()).isEqualTo(2);
             assertThat(page.at("/contents/0/thresholdQuantity").asLong()).isEqualTo(2);
+            assertThat(page.at("/contents/0/configuredThresholdQuantity").asLong()).isEqualTo(2);
+            assertThat(page.at("/contents/0/velocityThresholdQuantity").isNull()).isTrue();
+            assertThat(page.at("/contents/0/thresholdBasis/code").asString()).isEqualTo("FIXED");
             assertThat(page.at("/contents/0/productVisible").asBoolean()).isTrue();
             assertThat(page.at("/contents/0/productSaleStatus/code").asString()).isEqualTo("ON_SALE");
             assertThat(page.at("/contents/0/skuSaleStatus/code").asString()).isEqualTo("ON_SALE");
@@ -135,6 +142,33 @@ class StockAlertInternalFlowIntegrationTest {
             policies.deleteById(second);
             skus.deleteById(second);
         }
+    }
+
+    @Test
+    void cursorUsesVelocityThresholdOnlyWhileSnapshotIsFresh() {
+        policies.saveAndFlush(StockAlertPolicyEntity.builder().skuId(SKU_ID).thresholdQuantity(1).velocityThresholdEnabled(true).build());
+        jdbc.update("""
+            insert into product.reorder_suggestion (sku_id, created_at, updated_at, available_quantity, net_sold_quantity, effective_days, lead_time_days,
+              lead_time_source, reorder_point_quantity, recommended_quantity, recent_sold_quantity, previous_sold_quantity, status, status_rank, uncertainties)
+            values (?, current_timestamp, current_timestamp, 2, 10, 28, 14, 'SKU', 3, 0, 0, 0, 'SUFFICIENT', 2, '')
+            """, SKU_ID);
+        assertThat(completeLowStockPage().at("/contents").size()).as("스냅숏 상태 없음 → 가용 2 > 고정 기준 1").isZero();
+
+        jdbc.update("""
+            insert into product.reorder_snapshot_state (name, created_at, updated_at, calculated_at, sales_window_days, safety_days, cover_days, sku_count)
+            values ('DEFAULT', current_timestamp, current_timestamp, ?, 28, 7, 14, 1)
+            """, Timestamp.from(Instant.now()));
+        JsonNode fresh = completeLowStockPage().at("/contents");
+        assertThat(fresh.size()).isOne();
+        assertThat(fresh.at("/0/skuId").asString()).isEqualTo(String.valueOf(SKU_ID));
+        assertThat(fresh.at("/0/thresholdQuantity").asLong()).isEqualTo(3);
+        assertThat(fresh.at("/0/configuredThresholdQuantity").asLong()).isEqualTo(1);
+        assertThat(fresh.at("/0/velocityThresholdQuantity").asLong()).isEqualTo(3);
+        assertThat(fresh.at("/0/thresholdBasis/code").asString()).isEqualTo("SALES_VELOCITY");
+
+        jdbc.update("update product.reorder_snapshot_state set calculated_at = ?", Timestamp.from(Instant.now().minus(Duration.ofDays(1))));
+        assertThat(completeLowStockPage().at("/contents").size()).as("오래된 스냅숏 → 고정 기준만").isZero();
+        assertThat(stocks.findById(SKU_ID).orElseThrow().getAvailableQuantity()).isEqualTo(2);
     }
 
     @Test

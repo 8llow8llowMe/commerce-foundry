@@ -11,6 +11,9 @@ public interface StockAlertPolicyRepository extends JpaRepository<StockAlertPoli
 
     /** SKU 잠금 안에서만 호출한다. 기존 생성 시각을 보존하고 변경 가능한 정책 칸만 갱신한다. */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("update StockAlertPolicyEntity policy set policy.thresholdQuantity = :thresholdQuantity, policy.updatedAt = :updatedAt where policy.skuId = :skuId")
-    int updatePolicy(long skuId, long thresholdQuantity, Instant updatedAt);
+    @Query("""
+        update StockAlertPolicyEntity policy set policy.thresholdQuantity = :thresholdQuantity, policy.velocityThresholdEnabled = :velocityThresholdEnabled,
+        policy.updatedAt = :updatedAt where policy.skuId = :skuId
+        """)
+    int updatePolicy(long skuId, long thresholdQuantity, boolean velocityThresholdEnabled, Instant updatedAt);
 }

@@ -24,7 +24,8 @@ class PriceSourcePropertiesTest {
         .withPropertyValues("security.internal.service-id=product-service", "security.internal.secret=" + temporarySecret(),
             "snowflake.datacenter-id=1", "snowflake.worker-id=1", "product-draft.ttl=7d", "stock.reservation.ttl=30m", "stock.reservation.expiry-sweep.initial-delay=60s",
             "stock.reservation.expiry-sweep.fixed-delay=60s", "stock.reservation.expiry-sweep.batch-size=100",
-            "stock.reservation.expiry-sweep.max-batches-per-run=10", "stock.reservation.expiry-sweep.event-grace=2m");
+            "stock.reservation.expiry-sweep.max-batches-per-run=10", "stock.reservation.expiry-sweep.event-grace=2m",
+            "stock.alert.velocity-threshold.max-snapshot-age=6h");
 
     @Test
     void actualServiceRegistrationDefaultsToLegacyAndBackfillOffWhenAbsentOrNull() {
