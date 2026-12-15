@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deliveryLabel, orderDeliveryPath, readOrderDelivery, trackingUrl } from './delivery';
+import { en } from '@/lib/i18n/dictionaries/en';
+import {
+  deliveryDescription,
+  deliveryLabel,
+  orderDeliveryPath,
+  readOrderDelivery,
+  trackingUrl,
+} from './delivery';
 
 const carrier = (code: string) => ({ code, name: '택배사', description: '택배사' });
 
@@ -36,6 +43,27 @@ describe('deliveryLabel', () => {
     expect(deliveryLabel(status, { IN_TRANSIT: 'In transit' }, 'ko')).toBe('배송 중');
     expect(deliveryLabel(status, { IN_TRANSIT: 'In transit' }, 'en')).toBe('In transit');
     expect(deliveryLabel(status, {}, 'en')).toBe('배송 중');
+  });
+});
+
+describe('deliveryDescription', () => {
+  const status = {
+    code: 'IN_TRANSIT',
+    name: '배송 중',
+    description: '택배사가 상품을 옮기고 있습니다.',
+  };
+  const names = { IN_TRANSIT: 'The carrier is moving your package.' };
+  it('국문은 서버 설명(빈 값이면 생략), 영문은 사전 — 없는 코드는 생략', () => {
+    expect(deliveryDescription(status, names, 'ko')).toBe('택배사가 상품을 옮기고 있습니다.');
+    expect(deliveryDescription({ ...status, description: '' }, names, 'ko')).toBeNull();
+    expect(deliveryDescription(status, names, 'en')).toBe('The carrier is moving your package.');
+    expect(deliveryDescription(status, {}, 'en')).toBeNull();
+  });
+
+  it('영문 사전은 배송 상태 이름이 있는 코드마다 설명을 둔다', () => {
+    expect(Object.keys(en.orders.deliveryStatusDescriptions).sort()).toEqual(
+      Object.keys(en.orders.deliveryStatuses).sort(),
+    );
   });
 });
 

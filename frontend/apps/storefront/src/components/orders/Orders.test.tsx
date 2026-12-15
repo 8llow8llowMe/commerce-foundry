@@ -157,10 +157,19 @@ describe('OrderDetail', () => {
     expect(view(detail({ status: paid, cancelable: false }))).not.toContain(t.resumePayment);
   });
 
-  it('영문 스토어는 사전 상태 이름을 쓰고 서버 국문 설명을 숨긴다', () => {
+  it('영문 스토어는 사전 상태 이름 · 설명을 쓰고 서버 국문 설명을 숨긴다', () => {
     const html = view(detail(), 'en');
     expect(html).toContain('Awaiting payment');
+    expect(html).toContain(en.orders.statusDescriptions.PENDING_PAYMENT);
     expect(html).not.toContain('결제를 기다립니다.');
+  });
+
+  it('영문 사전에 없는 상태 코드는 국문 설명을 섞지 않고 설명을 생략한다', () => {
+    const unknown = { code: 'NEW_STATUS', name: '새 상태', description: '새 상태 설명입니다.' };
+    const html = view(detail({ status: unknown, cancelable: false }), 'en');
+    expect(html).not.toContain('새 상태 설명입니다.');
+    // 설명 문단 자리 자체를 그리지 않는다 — 상태 이름 바로 뒤가 주문 번호 목록이다
+    expect(html).toContain('<p class="text-base font-medium">새 상태</p><dl');
   });
 });
 
@@ -223,7 +232,15 @@ describe('DeliveryView', () => {
     const html = delivery({ status: 'ready', delivery: shipped }, 'en');
     expect(html).toContain('In transit');
     expect(html).toContain('CJ Logistics');
+    expect(html).toContain(en.orders.deliveryStatusDescriptions.IN_TRANSIT);
     expect(html).not.toContain('택배사가 상품을 옮기고 있습니다.');
+  });
+
+  it('영문 사전에 없는 배송 상태 코드는 설명 문단을 그리지 않는다', () => {
+    const status = { code: 'NEW_STATUS', name: '새 배송 상태', description: '새 배송 설명입니다.' };
+    const html = delivery({ status: 'ready', delivery: { ...shipped, status } }, 'en');
+    expect(html).not.toContain('새 배송 설명입니다.');
+    expect(html).toContain('<p class="text-base font-medium">새 배송 상태</p><dl');
   });
 
   it('실패하면 안내와 다시 불러오기 — 다시 읽는 중에는 버튼을 남긴 채 막는다', () => {

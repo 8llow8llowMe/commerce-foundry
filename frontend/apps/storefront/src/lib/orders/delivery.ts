@@ -88,3 +88,16 @@ export function deliveryLabel(
 ): string {
   return locale === 'ko' ? metadata.name : (names[metadata.code] ?? metadata.name);
 }
+
+/**
+ * 배송 상태 설명 — 서버 설명은 국문 고정이라 영문 스토어는 사전에서 코드로 고르고, 없는 코드는 생략한다(null).
+ * 국문은 서버 설명을 그대로 쓴다(빈 값이면 생략). `statusDescription` 과 같은 방식.
+ */
+export function deliveryDescription(
+  metadata: DeliveryMetadata,
+  descriptions: Record<string, string>,
+  locale: Locale,
+): string | null {
+  if (locale === 'ko') return metadata.description || null;
+  return descriptions[metadata.code] ?? null;
+}

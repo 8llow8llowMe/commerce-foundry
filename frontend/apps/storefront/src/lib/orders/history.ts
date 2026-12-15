@@ -114,6 +114,19 @@ export function statusLabel(status: OrderStatus, t: Dictionary['orders'], locale
 }
 
 /**
+ * 주문 상태 설명 — 서버 설명은 국문 고정이라 영문 스토어는 사전에서 코드로 고른다. 사전에 없는 코드는
+ * 국문 설명을 영문 화면에 섞지 않고 생략한다(null). 국문은 서버 설명을 그대로 쓴다(빈 값이면 생략).
+ */
+export function statusDescription(
+  status: OrderStatus,
+  t: Dictionary['orders'],
+  locale: Locale,
+): string | null {
+  if (locale === 'ko') return status.description || null;
+  return t.statusDescriptions[status.code] ?? null;
+}
+
+/**
  * "결제 이어하기"를 보일지 — 결제 대기이고 결제 기한 전일 때만. 기한이 지나면 결제 준비가 거절되고(`PAYMENT_004`)
  * 만료 스윕 전이라도 이어 결제할 수 없다. 시각 비교는 표시 판단일 뿐이고 결제 가능 여부는 결제 준비 API 가 정한다.
  */

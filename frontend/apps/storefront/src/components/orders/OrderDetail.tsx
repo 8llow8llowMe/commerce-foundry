@@ -23,6 +23,7 @@ import {
   type ClaimsLoad,
 } from '@/lib/orders/claims';
 import {
+  deliveryDescription,
   deliveryLabel,
   readOrderDelivery,
   trackingUrl,
@@ -45,6 +46,7 @@ import {
   RETURN_REASONS,
   returnFailure,
   returnRequestBody,
+  statusDescription,
   statusLabel,
   type CancelReason,
   type OrderDetail as Order,
@@ -653,14 +655,13 @@ export function OrderDetailView({
 }) {
   const resumable = canResumePayment(order, now);
   const address = order.shippingAddress;
+  const orderStatusDescription = statusDescription(order.status, t, locale);
   return (
     <div className="flex flex-col gap-8">
       <section className="flex flex-col gap-3 bg-muted px-5 py-5 text-sm">
         <p className="text-base font-medium">{statusLabel(order.status, t, locale)}</p>
-        {/* 상태 설명은 서버 국문 고정이라 국문 스토어만 */}
-        {locale === 'ko' && order.status.description && (
-          <p className="text-muted-fg">{order.status.description}</p>
-        )}
+        {/* 상태 설명은 서버 국문 고정이라 영문은 사전에서 코드로(없으면 생략) */}
+        {orderStatusDescription && <p className="text-muted-fg">{orderStatusDescription}</p>}
         <dl className="flex flex-col gap-1">
           <div className="flex justify-between gap-4">
             <dt className="text-muted-fg">{t.orderNumber}</dt>
@@ -784,6 +785,7 @@ export function DeliveryView({
   const { delivery } = load;
   if (!delivery) return null;
   const href = trackingUrl(delivery);
+  const statusText = deliveryDescription(delivery.status, t.deliveryStatusDescriptions, locale);
   return (
     <section aria-labelledby="order-delivery" className="flex flex-col gap-3">
       <h2 id="order-delivery" ref={titleRef} tabIndex={-1} className="text-lg">
@@ -793,10 +795,8 @@ export function DeliveryView({
         <p className="text-base font-medium">
           {deliveryLabel(delivery.status, t.deliveryStatuses, locale)}
         </p>
-        {/* 상태 설명은 서버 국문 고정이라 국문 스토어만 */}
-        {locale === 'ko' && delivery.status.description && (
-          <p className="text-muted-fg">{delivery.status.description}</p>
-        )}
+        {/* 상태 설명은 서버 국문 고정이라 영문은 사전에서 코드로(없으면 생략) */}
+        {statusText && <p className="text-muted-fg">{statusText}</p>}
         <dl className="flex flex-col gap-1">
           <div className="flex justify-between gap-4">
             <dt className="text-muted-fg">{t.carrier}</dt>
