@@ -628,7 +628,7 @@ public record Claim(
      * {@link #REFUND_BLOCKED_CODE} 는 두 유형 모두 거절이 아니라 {@linkplain #isRefundWaiting 막힘}이다(반품 #17 B2b · 취소 #684 PR-4).
      */
     public boolean isRefundRejected() {
-        return status == Status.REFUND_FAILED && !REFUND_UNCONFIRMED.equals(failureCode) && !isRefundWaiting();
+        return refundFailureKind() == RefundFailureKind.REJECTED;
     }
 
     /**
@@ -642,7 +642,44 @@ public record Claim(
      * 분류하는 순간 기한 안에 수동 확정만 열려 <b>환불 없이 취소 완료</b>가 될 수 있다. 전에는 "결제 후 취소는 주문당 하나라 겹침이 없다"가 거절 분류의 근거였다.
      */
     public boolean isRefundWaiting() {
-        return status == Status.REFUND_FAILED && REFUND_BLOCKED_CODE.equals(failureCode);
+        return refundFailureKind() == RefundFailureKind.WAITING;
+    }
+
+    /** 이 클레임의 환불 실패 분류 — {@link #refundFailureKindOf} 와 같다. REFUND_FAILED 가 아니면 null. */
+    public RefundFailureKind refundFailureKind() {
+        return refundFailureKindOf(status, failureCode);
+    }
+
+    /**
+     * 환불 실패(REFUND_FAILED) 분류의 단일 정본 (#884) — {@link #isRefundRejected} · {@link #isRefundWaiting} 과 저장된 (상태, 실패 코드)만 읽는 집계
+     * (회원 범위 관측 등)가 같은 판정을 쓰게 한다. REFUND_FAILED 가 아니면 null 이다.
+     * <ul>
+     *   <li>{@link RefundFailureKind#UNCONFIRMED} — {@link #REFUND_UNCONFIRMED}: 재시도 상한을 넘어 결과를 확인하지 못했다</li>
+     *   <li>{@link RefundFailureKind#WAITING} — {@link #REFUND_BLOCKED_CODE}: 같은 결제의 다른 환불에 막혔을 수 있다</li>
+     *   <li>{@link RefundFailureKind#REJECTED} — 그 밖의 코드: 결제사 종결 거절</li>
+     * </ul>
+     */
+    public static RefundFailureKind refundFailureKindOf(Status status, String failureCode) {
+        if (status != Status.REFUND_FAILED) {
+            return null;
+        }
+        if (REFUND_UNCONFIRMED.equals(failureCode)) {
+            return RefundFailureKind.UNCONFIRMED;
+        }
+        if (REFUND_BLOCKED_CODE.equals(failureCode)) {
+            return RefundFailureKind.WAITING;
+        }
+        return RefundFailureKind.REJECTED;
+    }
+
+    /** 환불 실패(REFUND_FAILED) 분류 — {@link #refundFailureKindOf}. */
+    public enum RefundFailureKind {
+        /** 결과 미확인({@link #REFUND_UNCONFIRMED}) — 늦은 성공을 받을 수 있다. */
+        UNCONFIRMED,
+        /** 막힘({@link #REFUND_BLOCKED_CODE}) — 거절이 아니라 다시 시도가 정본 경로다. */
+        WAITING,
+        /** 결제사 종결 거절 — 다시 열지 않는다. */
+        REJECTED
     }
 
     /**

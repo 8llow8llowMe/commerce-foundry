@@ -33,7 +33,7 @@ public record MemberOrderObservationInfo(Instant observedAt, List<OrderStatusCou
         UNCONFIRMED,
         /** 다른 환불에 막혔을 수 있다({@link Claim#REFUND_BLOCKED_CODE}, {@link Claim#isRefundWaiting()} 과 같은 판정). */
         WAITING,
-        /** 그 밖의 실패 코드 — 결제사 종결 거절 등. */
+        /** 그 밖의 실패 코드 — 결제사 종결 거절({@link Claim#isRefundRejected()}, {@link Claim.RefundFailureKind#REJECTED}). */
         OTHER
     }
 }

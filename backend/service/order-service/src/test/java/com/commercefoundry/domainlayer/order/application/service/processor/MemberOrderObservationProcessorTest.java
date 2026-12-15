@@ -105,4 +105,27 @@ class MemberOrderObservationProcessorTest {
         assertThat(processor.observe(MEMBER_ID).claimStatusCounts())
             .containsExactly(new ClaimStatusCount(Type.RETURN, Status.RESTORATION_FAILED, null, 3));
     }
+
+    @Test
+    @DisplayName("응답 분류는 도메인 정본 Claim.refundFailureKindOf 와 1:1 로 대응한다 — UNCONFIRMED · WAITING · 종결 거절(OTHER), 그 밖의 상태는 null")
+    void refundFailureFollowsDomainClassification() {
+        List<String> codes = java.util.Arrays.asList(null, Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, Claim.RESTORATION_UNCONFIRMED, "PAYMENT_017",
+            "PAYMENT_101");
+        java.util.Map<Claim.RefundFailureKind, RefundFailure> seen = new java.util.EnumMap<>(Claim.RefundFailureKind.class);
+        for (Status status : Status.values()) {
+            for (String code : codes) {
+                Claim.RefundFailureKind kind = Claim.refundFailureKindOf(status, code);
+                RefundFailure mapped = MemberOrderObservationProcessor.refundFailure(status, code);
+                assertThat(mapped == null).as("%s/%s", status, code).isEqualTo(kind == null);
+                if (kind != null) {
+                    assertThat(seen.putIfAbsent(kind, mapped)).as("한 분류는 한 응답 값으로만 간다: %s", kind).isIn(null, mapped);
+                }
+            }
+        }
+        assertThat(seen).containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+            Claim.RefundFailureKind.UNCONFIRMED, RefundFailure.UNCONFIRMED,
+            Claim.RefundFailureKind.WAITING, RefundFailure.WAITING,
+            Claim.RefundFailureKind.REJECTED, RefundFailure.OTHER));
+        assertThat(RefundFailure.values()).as("응답 분류가 늘면 도메인 분류도 같이 늘린다").hasSameSizeAs(Claim.RefundFailureKind.values());
+    }
 }

@@ -1058,6 +1058,37 @@ class ClaimTest {
         assertThat(Claim.isReservedCancellationKey(1L, null)).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, "PAYMENT_017", "PAYMENT_019", "PAYMENT_001", "PAYMENT_101", "X_001"})
+    @DisplayName("환불 실패 분류 정본(#884)은 취소 · 반품 모두 isRefundWaiting · isRefundRejected 와 같고, 세 분류 중 정확히 하나다")
+    void refundFailureKindMatchesInstancePredicates(String failureCode) {
+        Claim.RefundFailureKind expected = switch (failureCode) {
+            case Claim.REFUND_UNCONFIRMED -> Claim.RefundFailureKind.UNCONFIRMED;
+            case Claim.REFUND_BLOCKED_CODE -> Claim.RefundFailureKind.WAITING;
+            default -> Claim.RefundFailureKind.REJECTED;
+        };
+        for (Claim claim : List.of(requested().failRefund(failureCode), approvedReturn(true).failRefund(failureCode))) {
+            assertThat(claim.status()).isEqualTo(Claim.Status.REFUND_FAILED);
+            assertThat(claim.refundFailureKind()).as(claim.type().name()).isEqualTo(expected);
+            assertThat(Claim.refundFailureKindOf(claim.status(), claim.failureCode())).isEqualTo(expected);
+            assertThat(claim.isRefundWaiting()).isEqualTo(expected == Claim.RefundFailureKind.WAITING);
+            assertThat(claim.isRefundRejected()).isEqualTo(expected == Claim.RefundFailureKind.REJECTED);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Claim.Status.class, names = "REFUND_FAILED", mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("REFUND_FAILED 가 아니면 실패 코드가 무엇이든 환불 실패 분류는 없고 막힘 · 거절도 아니다")
+    void refundFailureKindIsNullOutsideRefundFailed(Claim.Status status) {
+        for (String failureCode : java.util.Arrays.asList(null, Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, Claim.RESTORATION_UNCONFIRMED, "PAYMENT_017")) {
+            assertThat(Claim.refundFailureKindOf(status, failureCode)).as("%s/%s", status, failureCode).isNull();
+        }
+        Claim restorationFailed = requested().markRefunded(NOW).failRestoration(Claim.REFUND_BLOCKED_CODE);
+        assertThat(restorationFailed.refundFailureKind()).isNull();
+        assertThat(restorationFailed.isRefundWaiting()).isFalse();
+        assertThat(restorationFailed.isRefundRejected()).isFalse();
+    }
+
     private static Claim approvedReturn(boolean restock) {
         return returnRequested().approveReturn(paidOrder(), 77L, new ReturnRefundPolicy.Refund(10_000, 3_000, CurrencyCode.KRW, CUSTOMER), restock, 9, NOW, LEASE);
     }

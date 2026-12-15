@@ -52,6 +52,8 @@ Order는 `GET /internal/v1/members/{memberId}/order-observation`을 `SERVICE_aut
 - 응답은 `observedAt`(마이크로초 UTC), `orderStatusCounts`([`status`, `count`]), `claimStatusCounts`([`type`, `status`, `refundFailure`, `count`])다.
   주문 상태는 전 값을 enum 순서로 0건까지 싣고, 클레임은 0건이 아닌 조합만 싣는다.
 - `refundFailure`는 `REFUND_FAILED`에서만 값이 있다. `UNCONFIRMED`는 `REFUND_UNCONFIRMED`, `WAITING`은 `Claim#isRefundWaiting()`과 같은 `PAYMENT_016`, 나머지는 `OTHER`다.
+  분류의 정본은 도메인 `Claim.refundFailureKindOf(status, failureCode)`(`UNCONFIRMED`·`WAITING`·`REJECTED`)다. `isRefundWaiting()`·`isRefundRejected()`와
+  관측 Processor가 이 한 메서드를 쓰고, 응답은 `REJECTED`를 `OTHER`로 옮긴다. 도메인·응답 분류의 대응은 단위 시험이 대조한다.
 - 두 집계는 Processor의 `REPEATABLE READ` 읽기 전용 트랜잭션(2초) 한 스냅숏이다. 조회는 쓰기를 하지 않는다.
 - 조회 · 트랜잭션 실패는 503 `ORDER_071`이다. 관측 불가를 0건으로 보이게 하지 않는다.
 - 응답에 탈퇴 허가 · 거절 판정은 없다. Payment 원장 관측은 아직 연결하지 않았다. Auth의 호출 연결은 BE-3a에서 한다.
