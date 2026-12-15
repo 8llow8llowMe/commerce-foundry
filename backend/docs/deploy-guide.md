@@ -808,6 +808,8 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 순서: ① 운영 DDL(`operations.marketing_delivery`, PR 본문) 적용 → ② 토픽 `order.marketing-trigger` · `product.marketing-trigger` 생성(topics.txt) →
 ③ operations 배포(게이트 OFF) → ④ C3 채널 연동 뒤 `MARKETING_DELIVERY_ZONE`(매장 시간대) · 야간 창(`MARKETING_DELIVERY_QUIET_START/END`, 기본 21:00~08:00) 확인 →
 ⑤ `MARKETING_DELIVERY_ENABLED=true`. 끄면 컨슈머가 멈추고 남은 예약은 보내지 않는다.
+회원별 발송 빈도 제한(#230, 기본 OFF)은 운영 인덱스 `idx_marketing_delivery_member_id_finished_at` 를 `CREATE INDEX CONCURRENTLY` 로 먼저 적용한 뒤
+`MARKETING_FREQUENCY_CAP_MAX_COUNT` · `MARKETING_FREQUENCY_CAP_WINDOW` 를 **함께** 넣는다(하나만 넣으면 기동 실패, [marketing-consent-guide.md](marketing-consent-guide.md) "회원별 발송 빈도 제한").
 
 ### 품절 임박 정기 점검 활성화 (#229 PR-3a · PR-3b)
 

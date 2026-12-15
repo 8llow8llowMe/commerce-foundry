@@ -102,7 +102,8 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
 - **스텁 구분** — `STUB_ACCEPTED` 는 스텁이 받았다는 뜻이지 실제 발송이 아니다. 지표는 `marketing.delivery.stub.accepted`(시나리오 태그)이고 로그는 예약 아이디 · 시나리오만 남긴다.
   C3의 실제 어댑터는 예약 아이디를 제공사 멱등 키로 사용한다.
 - **개인정보** — 저장 칸은 회원 아이디 · 시나리오 · 대상 키 · 실행 시각 · 상태 · 끝난 시각 · 버전뿐이다(시험으로 고정). 연락처는 C3 채널이 발송 직전에 읽고 저장 · 로그에 남기지 않는다.
-- **범위 밖** — 어드민 발송 조회 API(`GET /api/v1/admin/campaigns/{id}/deliveries`) · 캠페인 CRUD · 빈도 제한 · 실발송 재시도 이력은 C3 다.
+- **범위 밖** — 어드민 발송 조회 API(`GET /api/v1/admin/campaigns/{id}/deliveries`) · 캠페인 CRUD · 실발송 재시도 이력은 C3 다.
+  회원별 빈도 제한은 [회원별 발송 빈도 제한](#회원별-발송-빈도-제한-230) 절이다(기본 OFF).
 
 ### 신상품 알림의 최초 공개와 수신 대상 전제 (#230)
 
@@ -236,6 +237,28 @@ Feign 클라이언트는 `cartAbandonmentEligibilityClient`, 서킷 인스턴스
 회원 ID는 십진 문자열로 보내고 응답 원문·요청 값은 예외·로그에 남기지 않는다. 회차 확인과 채널 호출 사이의 주문 전환·회차 교체는
 동의 철회와 마찬가지로 서비스 간 경합으로 남는다. 운영 DDL은 `marketing_delivery_status_check`에 `SKIPPED_CART_INACTIVE`를 더하는 제약 교체다
 (`src/test/resources/ddl/marketing-delivery-cart-inactive.sql`). 새 작업 워커를 배포하기 전에 적용하고, 새 값이 기록된 뒤에는 제약을 구버전으로 좁히지 않는다.
+
+### 회원별 발송 빈도 제한 (#230)
+
+같은 회원에게 짧은 기간에 마케팅 메시지가 몰리지 않도록 실행 직전에 최근 채널 호출 수를 센다. **기본 OFF** 다.
+
+- **설정** — `operations.marketing-delivery.frequency-cap.max-count`(`MARKETING_FREQUENCY_CAP_MAX_COUNT`, 1~100) ·
+  `.window`(`MARKETING_FREQUENCY_CAP_WINDOW`, `PT1H` 이상 `P90D` 이하, 예 `P7D`). 둘 다 비우면 꺼진다(yml 기본값이 빈 문자열이고 null 로 바인딩된다).
+  하나만 넣거나 범위를 벗어나면 기동하지 않는다(`MarketingDeliveryProperties.FrequencyCap`). 비밀이 아니다.
+- **동작** — `MarketingDeliveryJobProcessor` 가 동의 확인 · 장바구니 판정을 통과한 예약에 대해서만, 두 번째 야간 창 확인 뒤 · `OUTCOME_UNKNOWN` 선점 전에
+  같은 회원이 `[실행 시각 - window, …)` 안에 채널 호출을 시작한 예약 수를 센다. `max-count` 이상이면 채널을 부르지 않는다.
+  미동의 · 장바구니 무효는 빈도 제한과 무관하게 기존대로 `SKIPPED_NO_CONSENT` · `SKIPPED_CART_INACTIVE` 로 끝나고 집계도 하지 않는다. 꺼져 있으면 집계 쿼리를 부르지 않는다.
+- **세는 상태** — `STUB_ACCEPTED` · `TEST_ACCEPTED` · `OUTCOME_UNKNOWN`(결과 미확정도 고객에게 닿았을 수 있어 보수적으로 포함)이다.
+  `CHANNEL_REJECTED` · `SKIPPED_*` · `SCHEDULED` 는 세지 않는다. 시나리오와 무관하고 기준 시각은 `finished_at`(경계 포함)이다.
+  상태 집합의 정본은 `MarketingDeliveryStatus.countsTowardFrequencyCap()` 이다 — 새 상태를 더하면 컴파일이 멈춰 셀지 정하게 된다.
+- **보류 방식** — 야간 제한과 같다. 예약은 `SCHEDULED` 그대로 두고 재시도 가능한 실패 `MARKETING_DELIVERY_FREQUENCY_CAPPED` 로 작업 재시도에 넘긴다.
+  시도(3회)가 다하면 예약은 보내지 않은 채 남는다. 새 상태 · CHECK 변경은 없다.
+- **soft 상한** — 같은 회원의 예약 두 건이 동시에 실행되면 둘 다 상한 미만을 보고 함께 통과할 수 있다. 엄격한 회원 단위 직렬화는 하지 않는다.
+- **운영 인덱스** — 집계는 `idx_marketing_delivery_member_id_finished_at (member_id, finished_at)` 를 탄다(스냅숏 `ddl/operations-schema.sql`).
+  **켜기 전에** 운영에 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` 로 트랜잭션 밖에서 먼저 적용한다. 실패해 INVALID 인덱스가 남으면
+  `DROP INDEX CONCURRENTLY` 뒤 다시 만든다. 꺼져 있는 동안은 인덱스가 없어도 동작에 영향이 없다.
+- **사용자 결정 항목** — ① 상한 · 기간 값 ② 상한 초과 시 지금처럼 보류(재시도 뒤 `SCHEDULED` 로 남음)할지, 건너뜀 상태(예: `SKIPPED_FREQUENCY_CAP`)를 신설해 끝낼지
+  ③ 시나리오별 상한 · 정보성 안내(재입고 등) 제외 여부 ④ 엄격한 회원 단위 직렬화(회원 행 잠금 등) 도입 여부.
 
 ## 수신 동의 · 철회 관리 (#230 C2)
 
