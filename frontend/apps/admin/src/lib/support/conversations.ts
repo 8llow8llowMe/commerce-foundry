@@ -33,6 +33,15 @@ export const CONVERSATIONS_HREF = '/support/conversations';
 
 type CodeMetadata = { code: string; name: string; description: string };
 
+/** 운영자가 상담을 마칠 때 정하는 종결 상태. 종결된 상담에는 답장할 수 없다. */
+export type ConversationEndStatus = 'RESOLVED' | 'CLOSED';
+
+export function isConversationEnded(
+  code: string | null | undefined,
+): code is ConversationEndStatus {
+  return code === 'RESOLVED' || code === 'CLOSED';
+}
+
 export type ConversationSummary = {
   id: string;
   status: CodeMetadata;

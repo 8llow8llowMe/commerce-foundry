@@ -742,6 +742,17 @@ describe('상담 상세', () => {
     return latest;
   }
 
+  function resolved(assigneeMemberId = OPERATOR): ConversationDetail {
+    const latest = closed(assigneeMemberId);
+    latest.conversation.status = metadata('RESOLVED', '해결됨');
+    latest.events = latest.events.map((event) => ({
+      ...event,
+      kind: metadata('STATUS_CHANGED', '상담 해결 처리'),
+      toStatus: latest.conversation.status,
+    }));
+    return latest;
+  }
+
   it('답장 연타를 막고 응답의 메시지 뒤에 있는 미확인 페이지를 건너뛰지 않는다', async () => {
     const sent = message(3, '서버가 반환한 답장');
     const received = message(2, '읽지 않은 메시지');
@@ -874,6 +885,7 @@ describe('상담 상세', () => {
       await render(true, canManage);
       expect(target.querySelector('textarea')).toBeNull();
       expect(button('상담 종료')).toBeUndefined();
+      expect(button('해결 처리')).toBeUndefined();
       const help = target.querySelector('details');
       expect(help?.textContent).toContain('처리 이력 확인');
       expect(help?.textContent).not.toContain('답장 보내기 전 확인');
@@ -1029,6 +1041,241 @@ describe('상담 상세', () => {
     expect(target.textContent).toContain('해결됨');
     expect(target.textContent).toContain('상담 상태나 담당자가 바뀌었습니다.');
     expect(button('상담 종료')).toBeUndefined();
+  });
+
+  it('해결 확인의 초기 초점과 Escape 복귀를 지원하고 확인할 때만 해결로 마친다', async () => {
+    let patchCount = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === PATH) return ok(patchCount ? resolved() : detail(OPERATOR));
+      if (input === `${PATH}/status` && init?.method === 'PATCH') {
+        patchCount += 1;
+        return ok(resolved());
+      }
+      return page([], 0);
+    });
+    await render();
+    expect(button('해결 처리')).toBeDefined();
+    expect(button('상담 종료')).toBeDefined();
+
+    await act(async () => button('해결 처리')?.click());
+    expect(target.textContent).toContain(
+      '이 상담을 해결로 마치시겠습니까? 해결한 상담에는 새 답장을 보낼 수 없습니다.',
+    );
+    expect(document.activeElement).toBe(button('취소'));
+    await act(async () => {
+      button('취소')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(button('해결 처리'));
+    expect(button('해결 확인')).toBeUndefined();
+
+    await act(async () => button('해결 처리')?.click());
+    await act(async () => button('취소')?.click());
+    expect(document.activeElement).toBe(button('해결 처리'));
+    expect(button('해결 확인')).toBeUndefined();
+    expect(patchCount).toBe(0);
+
+    await act(async () => button('해결 처리')?.click());
+    const confirm = button('해결 확인')!;
+    await act(async () => {
+      confirm.click();
+      confirm.click();
+    });
+    const patches = writes('PATCH', `${PATH}/status`);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.[1]?.body).toBe(JSON.stringify({ status: 'RESOLVED' }));
+    expect(new Headers(patches[0]?.[1]?.headers).get(CONVERSATION_OPERATOR_HEADER)).toBe(OPERATOR);
+    expect(fetchMock.mock.calls.filter(([path]) => path === PATH)).toHaveLength(3);
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('해결됨');
+    expect(target.textContent).toContain('상담 해결 처리');
+    expect(target.textContent).toContain('상담을 해결로 마쳤습니다.');
+    expect(document.activeElement?.textContent).toBe('상담을 해결로 마쳤습니다.');
+    expect(target.textContent).not.toContain('RESOLVED');
+    expect(button('해결 처리')).toBeUndefined();
+    expect(button('상담 종료')).toBeUndefined();
+    expect(button('답장 보내기')).toBeUndefined();
+    expect(target.querySelector('textarea')).toBeNull();
+  });
+
+  it.each([
+    { change: 'resolved', notice: '상담을 해결로 마쳤습니다.', status: '해결됨' },
+    { change: 'closed', notice: '상담 상태나 담당자가 바뀌었습니다.', status: '종료됨' },
+    { change: 'changed', notice: '담당자가 바뀌었습니다.', status: '상담원 응대 중' },
+  ])('해결 확인 중 최신 상세가 바뀌었으면 해결 요청을 생략한다 ($change)', async (scenario) => {
+    let detailReads = 0;
+    fetchMock.mockImplementation(async (input) => {
+      if (input !== PATH) return page([], 0);
+      detailReads += 1;
+      if (detailReads === 1) return ok(detail(OPERATOR));
+      if (scenario.change === 'resolved') return ok(resolved());
+      return ok(scenario.change === 'closed' ? closed() : detail('200'));
+    });
+    await render();
+    await act(async () => button('해결 처리')?.click());
+    await act(async () => button('해결 확인')?.click());
+
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(0);
+    expect(target.textContent).toContain(scenario.notice);
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain(scenario.status);
+    expect(button('해결 처리')).toBeUndefined();
+    expect(button('상담 종료')).toBeUndefined();
+    expect(button('답장 보내기')).toBeUndefined();
+  });
+
+  it('종료 확인 중 이미 해결되었으면 종료 요청을 생략하고 해결 상태를 유지한다', async () => {
+    let detailReads = 0;
+    fetchMock.mockImplementation(async (input) => {
+      if (input !== PATH) return page([], 0);
+      detailReads += 1;
+      if (detailReads === 1) return ok(detail(OPERATOR));
+      return detailReads === 2 ? ok(resolved()) : apiFailure(503, 'TEMPORARY');
+    });
+    await render();
+    await act(async () => button('상담 종료')?.click());
+    await act(async () => button('종료 확인')?.click());
+
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(0);
+    expect(target.textContent).toContain('상담 상태나 담당자가 바뀌었습니다.');
+    expect(target.textContent).not.toContain('상담을 종료했습니다.');
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('해결됨');
+    expect(button('해결 처리')).toBeUndefined();
+    expect(button('상담 종료')).toBeUndefined();
+  });
+
+  it('해결 요청이 409로 거절되면 최신 상태를 읽고 해결을 자동으로 반복하지 않는다', async () => {
+    let patchSent = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === PATH) return ok(patchSent ? closed() : detail(OPERATOR));
+      if (input === `${PATH}/status` && init?.method === 'PATCH') {
+        patchSent = true;
+        return apiFailure(409, 'SUPPORT_020');
+      }
+      return page([], 0);
+    });
+    await render();
+    await act(async () => button('해결 처리')?.click());
+    await act(async () => button('해결 확인')?.click());
+
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([path]) => path === PATH)).toHaveLength(3);
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('종료됨');
+    expect(target.textContent).toContain('상담 상태나 담당자가 바뀌었습니다.');
+    expect(target.textContent).not.toContain('상담을 해결로 마쳤습니다.');
+    expect(target.textContent).not.toContain('SUPPORT_020');
+    expect(button('해결 처리')).toBeUndefined();
+    expect(button('상담 종료')).toBeUndefined();
+  });
+
+  it('해결 요청 429의 Retry-After 동안 해결·종료 버튼을 막고 자동으로 다시 보내지 않는다', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === PATH) return ok(detail(OPERATOR));
+      if (input === `${PATH}/status` && init?.method === 'PATCH') {
+        const response = apiFailure(429, 'GATEWAY_006');
+        response.headers.set('Retry-After', '2');
+        return response;
+      }
+      return page([], 0);
+    });
+    await render();
+    vi.useFakeTimers();
+    try {
+      await act(async () => button('해결 처리')?.click());
+      await act(async () => button('해결 확인')?.click());
+      expect(target.textContent).toContain('요청이 많습니다.');
+      expect(button('해결 처리')?.disabled).toBe(true);
+      expect(button('상담 종료')?.disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(1999));
+      expect(button('해결 처리')?.disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(button('해결 처리')?.disabled).toBe(false);
+      expect(button('상담 종료')?.disabled).toBe(false);
+      expect(writes('PATCH', `${PATH}/status`)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { confirmed: true, notice: '상담을 해결로 마쳤습니다.' },
+    { confirmed: false, notice: '해결 결과를 확인하지 못했습니다.' },
+  ])(
+    '해결 결과 불명 뒤 PATCH를 자동으로 반복하지 않는다 (상세가 해결을 확인함: $confirmed)',
+    async ({ confirmed, notice }) => {
+      let patchSent = false;
+      fetchMock.mockImplementation(async (input, init) => {
+        if (input === PATH) return ok(patchSent && confirmed ? resolved() : detail(OPERATOR));
+        if (input === `${PATH}/status` && init?.method === 'PATCH') {
+          patchSent = true;
+          throw new TypeError('network');
+        }
+        return page([], 0);
+      });
+      await render();
+      await act(async () => button('해결 처리')?.click());
+      await act(async () => button('해결 확인')?.click());
+
+      expect(writes('PATCH', `${PATH}/status`)).toHaveLength(1);
+      expect(fetchMock.mock.calls.filter(([path]) => path === PATH)).toHaveLength(3);
+      expect(target.textContent).toContain(notice);
+      expect(!!button('해결 처리')).toBe(!confirmed);
+    },
+  );
+
+  it('해결 응답이 다른 상태를 반환하면 해결 완료로 표시하지 않는다', async () => {
+    let patchSent = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === PATH) return ok(patchSent ? closed() : detail(OPERATOR));
+      if (input === `${PATH}/status` && init?.method === 'PATCH') {
+        patchSent = true;
+        return ok(closed());
+      }
+      return page([], 0);
+    });
+    await render();
+    await act(async () => button('해결 처리')?.click());
+    await act(async () => button('해결 확인')?.click());
+
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(1);
+    expect(target.textContent).toContain('해결 결과를 확인하지 못했습니다.');
+    expect(target.textContent).not.toContain('상담을 해결로 마쳤습니다.');
+    expect(target.querySelector(OVERVIEW)?.textContent).toContain('종료됨');
+  });
+
+  it('해결 전 최신 상세를 확인하지 못하면 해결 요청을 보내지 않는다', async () => {
+    let detailReads = 0;
+    fetchMock.mockImplementation(async (input) => {
+      if (input !== PATH) return page([], 0);
+      detailReads += 1;
+      return detailReads === 2 ? apiFailure(503, 'TEMPORARY') : ok(detail(OPERATOR));
+    });
+    await render();
+    await act(async () => button('해결 처리')?.click());
+    await act(async () => button('해결 확인')?.click());
+
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(0);
+    expect(target.textContent).toContain(
+      '최신 상담 상태를 확인하지 못해 해결 요청을 보내지 않았습니다.',
+    );
+    expect(button('해결 처리')).toBeDefined();
+  });
+
+  it('해결 요청이 403이면 권한 안내를 표시하고 해결·종료·답장을 숨긴다', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === PATH) return ok(detail(OPERATOR));
+      if (input === `${PATH}/status` && init?.method === 'PATCH') {
+        return apiFailure(403, 'SECURITY_005');
+      }
+      return page([], 0);
+    });
+    await render();
+    await act(async () => button('해결 처리')?.click());
+    await act(async () => button('해결 확인')?.click());
+
+    expect(writes('PATCH', `${PATH}/status`)).toHaveLength(1);
+    expect(target.textContent).toContain('권한이 없어');
+    expect(button('해결 처리')).toBeUndefined();
+    expect(button('상담 종료')).toBeUndefined();
+    expect(button('답장 보내기')).toBeUndefined();
+    expect(target.querySelector('textarea')).toBeNull();
   });
 
   it.each([401, 403])(

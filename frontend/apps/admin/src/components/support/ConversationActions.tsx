@@ -14,7 +14,9 @@ import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
   conversationPath,
+  isConversationEnded,
   type ConversationDetail,
+  type ConversationEndStatus,
   type ConversationMessage,
 } from '@/lib/support/conversations';
 
@@ -24,24 +26,68 @@ type ReplyAttempt = {
   content: string;
   key: string;
 };
-type Notice = { text: string; status?: boolean; checkClosed?: boolean };
+/** checkEnd: 결과를 모르는 안내. 화면이 그 종결 상태를 확인하면 완료 안내로 바꿔 보여준다. */
+type Notice = { text: string; status?: boolean; checkEnd?: ConversationEndStatus };
 
 const MAX_REPLY_LENGTH = 2000;
 const RATE_LIMITED: Notice = { text: '요청이 많습니다. 잠시 후 다시 시도해 주세요.' };
-const CLOSED: Notice = { text: '상담을 종료했습니다.', status: true };
-const CLOSE_UNCERTAIN: Notice = {
-  text: '종료 결과를 확인하지 못했습니다. 최신 상담 상태를 확인해 주세요.',
-  checkClosed: true,
-};
 const STATE_CHANGED: Notice = {
   text: '상담 상태나 담당자가 바뀌었습니다. 최신 상담 정보를 확인해 주세요.',
+};
+
+/** 해결·종료는 같은 흐름에서 대상 상태와 문구만 다르다. 안내 객체는 초점 이동 effect 가 렌더마다 돌지 않게 상수로 둔다. */
+const END_ACTIONS: Record<
+  ConversationEndStatus,
+  {
+    open: string;
+    question: string;
+    confirm: string;
+    pending: Notice;
+    done: Notice;
+    uncertain: Notice;
+    unchecked: Notice;
+  }
+> = {
+  RESOLVED: {
+    open: '해결 처리',
+    question: '이 상담을 해결로 마치시겠습니까? 해결한 상담에는 새 답장을 보낼 수 없습니다.',
+    confirm: '해결 확인',
+    pending: { text: '상담을 해결로 마치는 중입니다.', status: true },
+    done: { text: '상담을 해결로 마쳤습니다.', status: true },
+    uncertain: {
+      text: '해결 결과를 확인하지 못했습니다. 최신 상담 상태를 확인해 주세요.',
+      checkEnd: 'RESOLVED',
+    },
+    unchecked: { text: '최신 상담 상태를 확인하지 못해 해결 요청을 보내지 않았습니다.' },
+  },
+  CLOSED: {
+    open: '상담 종료',
+    question: '이 상담을 종료하시겠습니까? 종료한 상담에는 새 답장을 보낼 수 없습니다.',
+    confirm: '종료 확인',
+    pending: { text: '상담을 종료하는 중입니다.', status: true },
+    done: { text: '상담을 종료했습니다.', status: true },
+    uncertain: {
+      text: '종료 결과를 확인하지 못했습니다. 최신 상담 상태를 확인해 주세요.',
+      checkEnd: 'CLOSED',
+    },
+    unchecked: { text: '최신 상담 상태를 확인하지 못해 종료 요청을 보내지 않았습니다.' },
+  },
+};
+const END_ORDER: ConversationEndStatus[] = ['RESOLVED', 'CLOSED'];
+const STATE_CHANGED_AFTER_END: Record<ConversationEndStatus, Notice> = {
+  RESOLVED: { ...STATE_CHANGED, checkEnd: 'RESOLVED' },
+  CLOSED: { ...STATE_CHANGED, checkEnd: 'CLOSED' },
+};
+const RATE_LIMITED_AFTER_END: Record<ConversationEndStatus, Notice> = {
+  RESOLVED: { ...RATE_LIMITED, checkEnd: 'RESOLVED' },
+  CLOSED: { ...RATE_LIMITED, checkEnd: 'CLOSED' },
 };
 
 export function ConversationActions({
   conversationId,
   operatorId,
   detail,
-  knownClosed,
+  knownStatus,
   forbidden,
   onWriteForbidden,
   isMutationLocked,
@@ -53,32 +99,36 @@ export function ConversationActions({
   conversationId: string;
   operatorId: string;
   detail: ConversationDetail | null;
-  knownClosed: boolean;
+  /** 화면이 알고 있는 현재 상태 코드. 결과 불명 안내를 완료 안내로 바꿀 때만 쓴다. */
+  knownStatus: string | null;
   forbidden: boolean;
   onWriteForbidden: () => void;
   isMutationLocked: () => boolean;
   acquireMutation: () => boolean;
   releaseMutation: () => void;
   onReadDenied: (denied: AccessDenied, sessionChanged?: boolean) => void;
-  onReconcile: (update?: { closed?: ConversationDetail; reply?: ConversationMessage }) => void;
+  onReconcile: (update?: { ended?: ConversationDetail; reply?: ConversationMessage }) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [attempt, setAttempt] = useState<ReplyAttempt | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<ConversationEndStatus | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [replyCoolingDown, coolDownReply] = useActionCooldown();
-  const [closeCoolingDown, coolDownClose] = useActionCooldown();
+  const [endCoolingDown, coolDownEnd] = useActionCooldown();
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const actionsRef = useRef<HTMLElement>(null);
-  const restoreCloseFocus = useRef(false);
+  const restoreEndFocus = useRef<ConversationEndStatus | null>(null);
   const labelId = useId();
   const confirmationId = useId();
 
   const canWrite = ownsActiveConversation(detail, conversationId, operatorId) && !forbidden;
   const validDraft = !!draft.trim() && draft.length <= MAX_REPLY_LENGTH && !draft.includes('\0');
-  const displayNotice = notice?.checkClosed && knownClosed ? CLOSED : notice;
+  const displayNotice =
+    notice?.checkEnd && notice.checkEnd === knownStatus
+      ? END_ACTIONS[notice.checkEnd].done
+      : notice;
   const path = conversationPath(conversationId);
 
   useEffect(() => {
@@ -87,10 +137,11 @@ export function ConversationActions({
 
   useEffect(() => {
     if (confirming) {
-      panelRef.current?.querySelector<HTMLButtonElement>('[data-close-cancel]')?.focus();
-    } else if (restoreCloseFocus.current) {
-      restoreCloseFocus.current = false;
-      actionsRef.current?.querySelector<HTMLButtonElement>('[data-close-open]')?.focus();
+      panelRef.current?.querySelector<HTMLButtonElement>('[data-end-cancel]')?.focus();
+    } else if (restoreEndFocus.current) {
+      const target = restoreEndFocus.current;
+      restoreEndFocus.current = null;
+      actionsRef.current?.querySelector<HTMLButtonElement>(`[data-end-open="${target}"]`)?.focus();
     }
   }, [confirming]);
 
@@ -184,15 +235,17 @@ export function ConversationActions({
     }
   }
 
-  function cancelClose() {
-    restoreCloseFocus.current = true;
-    setConfirming(false);
+  function cancelEnd() {
+    restoreEndFocus.current = confirming;
+    setConfirming(null);
   }
 
-  async function closeConversation() {
-    if (!confirming || !canWrite || attempt || closeCoolingDown || !beginMutation()) return;
-    setConfirming(false);
-    setNotice({ text: '상담을 종료하는 중입니다.', status: true });
+  async function endConversation() {
+    const target = confirming;
+    if (!target || !canWrite || attempt || endCoolingDown || !beginMutation()) return;
+    const action = END_ACTIONS[target];
+    setConfirming(null);
+    setNotice(action.pending);
     let submitted = false;
 
     try {
@@ -200,12 +253,17 @@ export function ConversationActions({
         cache: 'no-store',
         headers: { [CONVERSATION_OPERATOR_HEADER]: operatorId },
       });
-      if (
-        fresh?.conversation.id === conversationId &&
-        fresh.conversation.status.code === 'CLOSED'
-      ) {
-        setNotice(CLOSED);
-        onReconcile({ closed: fresh });
+      const freshStatus =
+        fresh?.conversation.id === conversationId ? fresh.conversation.status.code : null;
+      if (freshStatus === target) {
+        setNotice(action.done);
+        onReconcile({ ended: fresh });
+        return;
+      }
+      if (isConversationEnded(freshStatus)) {
+        // 다른 종결 상태로 이미 바뀌었다. 요청을 보내지 않고 바뀐 상태를 보여준다.
+        setNotice(STATE_CHANGED);
+        onReconcile({ ended: fresh });
         return;
       }
       if (!ownsActiveConversation(fresh, conversationId, operatorId)) {
@@ -215,33 +273,30 @@ export function ConversationActions({
       }
 
       submitted = true;
-      const closed = await apiFetch<ConversationDetail>(`${path}/status`, {
+      const ended = await apiFetch<ConversationDetail>(`${path}/status`, {
         method: 'PATCH',
         headers: { [CONVERSATION_OPERATOR_HEADER]: operatorId },
-        json: { status: 'CLOSED' },
+        json: { status: target },
       });
-      if (
-        closed?.conversation.id !== conversationId ||
-        closed.conversation.status.code !== 'CLOSED'
-      ) {
+      if (ended?.conversation.id !== conversationId || ended.conversation.status.code !== target) {
         throw new ApiError('invalidResponse', 200, null, null);
       }
-      setNotice(CLOSED);
-      onReconcile({ closed });
+      setNotice(action.done);
+      onReconcile({ ended });
     } catch (cause: unknown) {
       const denied = accessDeniedOf(cause);
       if (!submitted && denied) onReadDenied(denied);
       if (handleAccessFailure(cause)) return;
       if (cause instanceof ApiError && cause.kind === 'rateLimited') {
-        coolDownClose(cause.retryAfterSec);
-        setNotice({ ...RATE_LIMITED, checkClosed: submitted });
+        coolDownEnd(cause.retryAfterSec);
+        setNotice(submitted ? RATE_LIMITED_AFTER_END[target] : RATE_LIMITED);
       } else {
         setNotice(
           cause instanceof ApiError && cause.code === 'SUPPORT_020'
-            ? { ...STATE_CHANGED, checkClosed: true }
+            ? STATE_CHANGED_AFTER_END[target]
             : submitted
-              ? CLOSE_UNCERTAIN
-              : { text: '최신 상담 상태를 확인하지 못해 종료 요청을 보내지 않았습니다.' },
+              ? action.uncertain
+              : action.unchecked,
         );
       }
       onReconcile();
@@ -282,7 +337,7 @@ export function ConversationActions({
             value={attempt?.content ?? draft}
             rows={4}
             maxLength={MAX_REPLY_LENGTH}
-            readOnly={busy || !!attempt || confirming || !canWrite}
+            readOnly={busy || !!attempt || !!confirming || !canWrite}
             onChange={(event) => setDraft(event.target.value)}
           />
           {attempt ? (
@@ -293,7 +348,7 @@ export function ConversationActions({
             canWrite && (
               <Button
                 type="submit"
-                disabled={busy || confirming || !validDraft || replyCoolingDown}
+                disabled={busy || !!confirming || !validDraft || replyCoolingDown}
               >
                 답장 보내기
               </Button>
@@ -302,17 +357,21 @@ export function ConversationActions({
         </form>
       )}
       {canWrite && !attempt && !confirming && (
-        <Button
-          className="mt-4"
-          variant="secondary"
-          disabled={busy || closeCoolingDown}
-          data-close-open
-          onClick={() => {
-            if (!isMutationLocked()) setConfirming(true);
-          }}
-        >
-          상담 종료
-        </Button>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {END_ORDER.map((target) => (
+            <Button
+              key={target}
+              variant="secondary"
+              disabled={busy || endCoolingDown}
+              data-end-open={target}
+              onClick={() => {
+                if (!isMutationLocked()) setConfirming(target);
+              }}
+            >
+              {END_ACTIONS[target].open}
+            </Button>
+          ))}
+        </div>
       )}
       {confirming && canWrite && (
         <section
@@ -322,18 +381,18 @@ export function ConversationActions({
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.preventDefault();
-              cancelClose();
+              cancelEnd();
             }
           }}
         >
-          <p id={confirmationId}>
-            이 상담을 종료하시겠습니까? 종료한 상담에는 새 답장을 보낼 수 없습니다.
-          </p>
+          <p id={confirmationId}>{END_ACTIONS[confirming].question}</p>
           <div className="mt-3 flex gap-2">
-            <Button variant="secondary" data-close-cancel onClick={cancelClose}>
+            <Button variant="secondary" data-end-cancel onClick={cancelEnd}>
               취소
             </Button>
-            <Button onClick={() => void closeConversation()}>종료 확인</Button>
+            <Button onClick={() => void endConversation()}>
+              {END_ACTIONS[confirming].confirm}
+            </Button>
           </div>
         </section>
       )}

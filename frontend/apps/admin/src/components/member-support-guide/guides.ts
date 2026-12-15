@@ -48,7 +48,7 @@ const CONVERSATION_REPLY: TourStep = {
 const CONVERSATION_CLOSE: TourStep = {
   target: 'support-conversation-events',
   title: '상담 종료 확인',
-  body: '응대를 마쳤다면 상담 종료를 누르고 종료 확인을 선택하세요. 상담 정보에서 종료 상태를, 처리 이력에서 상태 변경을 확인할 수 있습니다.',
+  body: '고객 문의가 해결됐다면 해결 처리를 누르고 해결 확인을, 더 진행하지 않을 상담이면 상담 종료를 누르고 종료 확인을 선택하세요. 상담 정보에서 바뀐 상태를, 처리 이력에서 상태 변경을 확인할 수 있습니다.',
 };
 
 export function supportConversationTour(canAccept: boolean, canReply: boolean): Tour {
