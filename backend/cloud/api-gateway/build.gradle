@@ -54,13 +54,6 @@ tasks.named('test') {
     inputs.file(rootProject.file('service/support-service/src/main/resources/application.yml'))
         .withPropertyName('supportServiceApplicationConfig')
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    // GatewayDeployRegistryDriftTest 가 배포 셸의 Eureka 확인 목록과 서비스별 배포 잡을 ServiceRoute 와 대조한다 (#1243).
-    inputs.file(rootProject.file('../Jenkinsfile.backend-common.groovy'))
-        .withPropertyName('deployPipelineShell')
-        .withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.files(fileTree(rootProject.file('..')) { include 'Jenkinsfile-*' })
-        .withPropertyName('deployJobs')
-        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 // #1243 합성 Gateway가 떠 있을 때만 수동으로 실행하는 테스트 클래스패스 진입점.
