@@ -123,7 +123,7 @@ class ConversationFaqFailureWebTest {
         excludeFilters = {
             @ComponentScan.Filter(type = FilterType.ANNOTATION, classes = TestComponent.class),
             @ComponentScan.Filter(type = FilterType.REGEX,
-                pattern = "com\\.commercefoundry\\.global\\.config\\.SupportServiceFeignConfig(?:\\$.*)?")
+                pattern = "com\\.commercefoundry\\.global\\.config\\.Support(?:Service|AiUsage)FeignConfig(?:\\$.*)?")
         })
     static class FixtureApplication {
     }
