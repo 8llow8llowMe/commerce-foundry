@@ -63,7 +63,10 @@ operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계�
 - 쓰기 경로는 구현돼 있다. `visit-analytics.country-collection.enabled`(`VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED`, 기본 false)가 기존 수집 플래그 `visit-analytics.enabled`와 함께 켜져 있을 때만 동작한다. 동의·봇·운영자 제외로 기록하지 않는 이벤트는 국가도 세지 않는다.
 - 신뢰 국가 출처가 결정되기 전이므로 현재 진입 계층은 요청 헤더(`X-Country-Code` 등)·IP·본문을 읽지 않고 **모든 유입을 미확인**으로 센다. 처리 계층은 진입 계층이 넘긴 값에 ISO 허용 목록(`Locale.getISOCountries()`)을 다시 적용해 목록 밖 코드를 미확인으로 바꾼다.
 - 영수증으로 중복을 거른 뒤 `landing=true`인 `PAGE_VIEW`만 같은 트랜잭션에서 `visit_country_daily`의 한국 날짜·국가(미확인은 빈 문자열) 행에 1을 더한다. UTM·referrer 유무와 무관하게 세며, 국가 범주가 유한해 "기타" 상한을 두지 않는다. 플래그가 꺼져 있으면 국가 테이블에 접근하지 않는다.
-- 켜기 전에 운영 DDL(`visit_country_daily`)을 적용한다.
+- 켜는 순서: ① 운영 DDL(`visit_country_daily`) 적용과 테이블 존재 확인 → ② `visit-analytics.country-retention.enabled` 켜기 → ③ `country-collection.enabled` 켜기. 끄는 순서는 반대다.
+  - ① 없이 수집을 켜면 국가 쓰기가 실패해 같은 트랜잭션의 영수증·페이지·유입 경로 카운트까지 롤백되고 landing 요청이 500이 된다.
+  - ② 없이 수집을 켜면 국가 행이 400일을 넘어 남는다. 두 플래그를 묶거나 기동 시 거절하는 방식은 아직 정하지 않았다.
+- 모든 유입이 미확인인 동안에는 하루 한 행(`''`)에 landing 갱신이 몰린다. 초기 규모에서는 허용한다.
 
 #### 미확인 행과 전체 유입 수
 
