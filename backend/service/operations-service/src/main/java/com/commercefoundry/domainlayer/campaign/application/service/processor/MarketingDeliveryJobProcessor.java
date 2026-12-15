@@ -32,12 +32,18 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li><b>실행 직전 수신 동의를 다시 확인한다</b> — 예약 당시 동의만으로 보내지 않는다. 조회 실패 · 응답 누락은 보내지 않고 재시도한다. 철회 · 탈퇴면 {@code SKIPPED_NO_CONSENT} 로 멈춘다.</li>
  *   <li>장바구니 이탈 예약이면 동의가 있을 때만 order-service 에 회차가 아직 유효한지 묻는다. 조회 실패 · 판정 누락은 보내지 않고 재시도한다.
  *       회차가 바뀌었거나 비었거나 주문으로 끝났으면 {@code SKIPPED_CART_INACTIVE} 로 멈춘다. 회차를 읽을 수 없는 예약은 재시도 없이 보류한다.</li>
- *   <li>동의가 있으면 발송 선점 전에 야간 창을 다시 확인한다. {@code OUTCOME_UNKNOWN}을 먼저 저장한 실행만 채널을 호출한다.</li>
+ *   <li>동의가 있으면 발송 선점 전에 야간 창을 다시 확인한다.</li>
+ *   <li>회원별 발송 빈도 제한이 켜져 있으면(기본 OFF) 같은 회원이 기간 안에 채널 호출을 시작한 예약 수를 센다. 상한 이상이면 보내지 않고 재시도한다
+ *       ({@code MARKETING_DELIVERY_FREQUENCY_CAPPED}, 야간 제한과 같은 보류 — 예약은 {@code SCHEDULED} 그대로, 시도가 다하면 보내지 않은 채 남는다).
+ *       미동의 · 장바구니 무효 예약은 세지 않고 기존대로 멈춘다.</li>
+ *   <li>{@code OUTCOME_UNKNOWN}을 먼저 저장한 실행만 채널을 호출한다.</li>
  * </ol>
  * 조회 · 발송은 DB 트랜잭션 밖이다. 호출 전 미확정 상태와 버전이 커밋되므로 응답 기록이 실패하거나 실행이 중단돼도 자동 재호출은 없다.
  * 채널 호출 전 저장 경합에서 미동의로 이미 끝난 예약을 확인하면 완료 기록을 보존하고 성공으로 끝낸다.
  * 작업 상태는 실행 시점의 관측이다. 임대를 잃은 동안 늦게 도착한 확정 응답은 예약 행에 남을 수 있다.
  * 작업 payload 는 발송 예약 아이디뿐이다.
+ * 빈도 제한은 soft 상한이다 — 같은 회원의 예약 두 건이 동시에 실행되면 둘 다 집계 시점에 상한 미만을 보고 함께 통과할 수 있다.
+ * 엄격한 회원 단위 직렬화(회원 행 잠금 등)는 후속 결정이다.
  */
 @Component
 @RequiredArgsConstructor
@@ -46,6 +52,7 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
     public static final String TYPE = "MARKETING_DELIVERY";
 
     private static final String QUIET_HOURS = "MARKETING_DELIVERY_QUIET_HOURS";
+    private static final String FREQUENCY_CAPPED = "MARKETING_DELIVERY_FREQUENCY_CAPPED";
     private static final String CHANNEL_REJECTED = "MARKETING_CHANNEL_REJECTED";
     private static final String OUTCOME_UNKNOWN = "MARKETING_CHANNEL_OUTCOME_UNKNOWN";
     private static final String CART_UNAVAILABLE = "MARKETING_CART_UNAVAILABLE";
@@ -88,6 +95,7 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         return switch (errorCode) {
             case "MARKETING_DELIVERY_DISABLED" -> "마케팅 메시지 발송이 꺼져 있어 보내지 않았습니다.";
             case QUIET_HOURS -> "야간 발송 제한 시간이라 보내지 않았습니다.";
+            case FREQUENCY_CAPPED -> "회원별 발송 빈도 제한에 걸려 보내지 않았습니다.";
             case "MARKETING_CONSENT_UNAVAILABLE" -> "수신 동의를 확인하지 못해 보내지 않았습니다.";
             case CART_UNAVAILABLE -> "장바구니 상태를 확인하지 못해 보내지 않았습니다.";
             case CART_SUBJECT_INVALID -> "장바구니 정보를 알 수 없어 보내지 않았습니다.";
@@ -125,6 +133,7 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         Instant decisionAt = clock.instant();
         if (sendable) {
             requireOutsideQuietHours(decisionAt);
+            requireUnderFrequencyCap(delivery.memberId(), decisionAt);
         }
         MarketingDelivery decision = !hasConsent ? delivery.skipWithoutConsent(decisionAt)
             : !cartActive ? delivery.skipInactiveCart(decisionAt)
@@ -144,6 +153,17 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
     private void requireOutsideQuietHours(Instant now) {
         if (properties.quietHours().contains(now)) {
             throw new JobExecutionException(QUIET_HOURS, true);
+        }
+    }
+
+    /** 빈도 제한이 꺼져 있으면 집계하지 않는다. 지금 예약은 {@code SCHEDULED} 라 세지 않는다. */
+    private void requireUnderFrequencyCap(long memberId, Instant decisionAt) {
+        MarketingDeliveryProperties.FrequencyCap cap = properties.frequencyCap();
+        if (!cap.enabled()) {
+            return;
+        }
+        if (marketingDeliveryProcessor.channelAttemptsSince(memberId, decisionAt.minus(cap.window())) >= cap.maxCount()) {
+            throw new JobExecutionException(FREQUENCY_CAPPED, true);
         }
     }
 

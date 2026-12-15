@@ -95,4 +95,20 @@ class MarketingDeliveryDomainTest {
         assertThat(MarketingDelivery.validSubjectKey(subjectKey)).isFalse();
         assertThatThrownBy(() -> MarketingDelivery.schedule(1L, MarketingScenario.RESTOCK, 7L, subjectKey, NOW)).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @ParameterizedTest
+    @CsvSource({
+        "STUB_ACCEPTED, true",
+        "TEST_ACCEPTED, true",
+        "OUTCOME_UNKNOWN, true",
+        "SCHEDULED, false",
+        "SKIPPED_NO_CONSENT, false",
+        "CHANNEL_REJECTED, false",
+        "SKIPPED_CART_INACTIVE, false"
+    })
+    @DisplayName("빈도 제한은 채널 호출을 시작한 예약만 센다 — 미확정은 포함, 거절 · 미발송 종료 · 예약 중은 제외 (#230)")
+    void frequencyCapCountsChannelAttemptsOnly(MarketingDeliveryStatus status, boolean counted) {
+        assertThat(status.countsTowardFrequencyCap()).isEqualTo(counted);
+        assertThat(MarketingDeliveryStatus.frequencyCapCounted().contains(status)).isEqualTo(counted);
+    }
 }

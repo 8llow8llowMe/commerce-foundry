@@ -66,6 +66,12 @@ public class MarketingDeliveryProcessor {
             MarketingDelivery.schedule(snowflakeIdGenerator.generateId(), command.scenario(), command.memberId(), command.subjectKey(), scheduledAt));
     }
 
+    /** 같은 회원이 {@code since} 이후(포함) 채널 호출을 시작한 예약 수 — 회원별 발송 빈도 제한 (#230). 시나리오와 무관하다. */
+    @Transactional(readOnly = true)
+    public long channelAttemptsSince(long memberId, Instant since) {
+        return marketingDeliveryRepositoryPort.countChannelAttemptsSince(memberId, since);
+    }
+
     /** 끝 상태를 저장한다. 다른 실행이 먼저 끝냈으면 낙관적 락 예외로 롤백된다(다시 실행하면 끝난 예약이라 아무것도 하지 않는다). */
     @Transactional
     public MarketingDelivery finish(MarketingDelivery finished) {

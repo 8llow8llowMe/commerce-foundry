@@ -10,6 +10,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
@@ -20,12 +21,14 @@ import lombok.NoArgsConstructor;
 /**
  * 마케팅 발송 예약 (#230 PR-C1). 받는 사람은 회원 아이디만 둔다 — 이름 · 연락처 · 이메일 · 주소 칸이 없다.
  * 같은 시나리오 · 회원 · 대상은 유니크 키가 한 행으로 막는다. 끝 상태는 끝난 시각과 함께만 있다(CHECK).
+ * 회원 · 끝난 시각 인덱스는 회원별 발송 빈도 제한 집계용이다(#230).
  */
 @Entity
 @Table(
     name = "marketing_delivery",
     comment = "마케팅 발송 예약",
     uniqueConstraints = @UniqueConstraint(name = "uk_marketing_delivery_scenario_member_id_subject_key", columnNames = {"scenario", "member_id", "subject_key"}),
+    indexes = @Index(name = "idx_marketing_delivery_member_id_finished_at", columnList = "member_id, finished_at"),
     check = @CheckConstraint(name = "ck_marketing_delivery_finished", constraint = "(status = 'SCHEDULED') = (finished_at is null)")
 )
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
