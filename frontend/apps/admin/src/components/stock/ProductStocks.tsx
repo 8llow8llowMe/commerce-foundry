@@ -13,6 +13,7 @@ import { fetchStocks } from '@/lib/stock/api';
 import type { ProductForStock, StockAdmin } from '@/lib/stock/types';
 import { AdjustmentHistory } from './AdjustmentHistory';
 import { AdjustPanel } from './AdjustPanel';
+import { LowStockPolicyPanel } from './LowStockPolicyPanel';
 
 type Status =
   | { kind: 'loading' }
@@ -21,7 +22,7 @@ type Status =
   | { kind: 'loadFailed' }
   | { kind: 'ready'; product: ProductForStock; stocks: Map<string, StockAdmin> };
 
-type Selection = { skuId: string; mode: 'adjust' | 'history' } | null;
+type Selection = { skuId: string; mode: 'adjust' | 'history' | 'lowStockPolicy' } | null;
 
 const dateTime = new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'short',
@@ -31,9 +32,17 @@ const dateTime = new Intl.DateTimeFormat('ko-KR', {
 
 /**
  * 상품 하나의 SKU 별 재고(#188). 상품 · 옵션은 어드민 상품 상세에서(숨긴 상품 · 판매 종료 SKU 포함, #837), 재고는 어드민 재고 API 에서 읽는다.
- * 재고 행이 없는 SKU 는 서버가 품절(관리 · 0)로 돌려준다. 조정 · 이력은 표 아래 패널에서 한 SKU 씩 연다.
+ * 재고 행이 없는 SKU 는 서버가 품절(관리 · 0)로 돌려준다. 조정 · 이력 · 품절 임박 기준(#229)은 표 아래 패널에서 한 SKU 씩 연다.
+ * 품절 임박 기준은 목록에 아직 없는 SKU 도 여기서 정한다. 저장 · 해제는 `canManage`(대표 관리자)만 — 매니저는 읽기만 한다.
  */
-export function ProductStocks({ productId }: { productId: string }) {
+export function ProductStocks({
+  productId,
+  canManage = true,
+}: {
+  productId: string;
+  /** 품절 임박 기준 저장 · 해제(`INVENTORY_MANAGE`) 가능 여부. 역할을 모르면 true */
+  canManage?: boolean;
+}) {
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
   const [selection, setSelection] = useState<Selection>(null);
   /** 조정 결과 안내 — 그 SKU 패널이 열려 있을 때만 보인다(다른 SKU 를 연 뒤 늦게 온 결과가 엉뚱한 패널 위에 뜨지 않게) */
@@ -193,6 +202,18 @@ export function ProductStocks({ productId }: { productId: string }) {
                               >
                                 이력
                               </Button>
+                              <Button
+                                variant="secondary"
+                                className="h-8 px-3"
+                                aria-label={`${label} 품절 임박 기준`}
+                                aria-expanded={selected && selection?.mode === 'lowStockPolicy'}
+                                onClick={() => {
+                                  setNotice(null);
+                                  setSelection({ skuId: sku.skuId, mode: 'lowStockPolicy' });
+                                }}
+                              >
+                                품절 임박 기준
+                              </Button>
                             </div>
                           </td>
                         </>
@@ -219,6 +240,16 @@ export function ProductStocks({ productId }: { productId: string }) {
               const stock = status.stocks.get(selection.skuId);
               if (!sku || !stock) return null;
               const label = skuLabel(status.product, sku.optionValueIds);
+              if (selection.mode === 'lowStockPolicy')
+                return (
+                  <LowStockPolicyPanel
+                    key={`policy-${sku.skuId}`}
+                    skuId={sku.skuId}
+                    label={`${status.product.name} · ${label}`}
+                    canManage={canManage}
+                    onClose={() => setSelection(null)}
+                  />
+                );
               const version = `${stock.skuId}-${stock.updatedAt ?? 'new'}-${stock.availableQuantity}-${stock.stockManaged}`;
               return selection.mode === 'adjust' ? (
                 <AdjustPanel

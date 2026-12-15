@@ -19,6 +19,8 @@ vi.mock('@/components/AccessNotice', () => ({
 
 const ok = { code: 'ON_SALE', name: '판매중', description: '' };
 const stop = { code: 'STOP_SELLING', name: '판매 종료', description: '' };
+const fixed = { code: 'FIXED', name: '고정 기준', description: '' };
+const velocity = { code: 'SALES_VELOCITY', name: '판매 속도 기준', description: '' };
 
 function row(skuId: string, productId: string, name: string, patch: Partial<LowStockItem> = {}) {
   return {
@@ -28,6 +30,9 @@ function row(skuId: string, productId: string, name: string, patch: Partial<LowS
     optionValueKey: '41:52',
     availableQuantity: 2,
     thresholdQuantity: 5,
+    configuredThresholdQuantity: 5,
+    velocityThresholdQuantity: null,
+    thresholdBasis: fixed,
     productVisible: true,
     productSaleStatus: ok,
     skuSaleStatus: ok,
@@ -61,8 +66,10 @@ describe('LowStockList', () => {
     vi.unstubAllGlobals();
   });
 
-  const render = (pageNo = 0) =>
-    act(async () => root.render(<LowStockList query={{ page: pageNo }} />));
+  const render = (pageNo = 0, canManage = true) =>
+    act(async () => root.render(<LowStockList query={{ page: pageNo }} canManage={canManage} />));
+  const button = (text: string) =>
+    [...container.querySelectorAll('button')].find((b) => b.textContent === text);
 
   it('서버 순서대로 상품 · 수량 · 기준과 재고 보기 링크를 보이고 옵션 아이디는 숨긴다', async () => {
     apiFetch.mockResolvedValueOnce(
@@ -84,7 +91,8 @@ describe('LowStockList', () => {
       '옵션 없음',
     ]);
     expect(rows[1]!.querySelectorAll('td')[0]!.textContent).toBe('0');
-    expect(rows[0]!.querySelectorAll('td')[1]!.textContent).toBe('5');
+    expect(rows[0]!.querySelector('[data-threshold]')?.textContent).toBe('5');
+    expect(rows[0]!.querySelectorAll('td')[1]!.textContent).toContain('직접 정한 기준');
     expect(rows[0]!.querySelectorAll('td')[2]!.textContent).toBe('—');
     expect(rows[0]!.querySelector('a')?.getAttribute('href')).toBe('/stocks/7');
     expect(container.textContent).not.toContain('41:52');
@@ -97,15 +105,113 @@ describe('LowStockList', () => {
     );
     await render();
     const status = container.querySelectorAll('tbody td')[2]!.textContent;
+    expect(status).not.toContain('직접 정한 기준');
     expect(status).toContain('상품 숨김');
     expect(status).toContain('옵션 판매 종료');
     expect(status).not.toContain('상품 판매중');
   });
 
-  it('빈 목록 안내를 보인다', async () => {
+  it('판매 속도로 올린 기준은 출처와 직접 정한 기준을 쉬운 말로 보이고 내부 코드는 숨긴다', async () => {
+    apiFetch.mockResolvedValueOnce(
+      page([
+        row('1', '7', '예시 상품', {
+          thresholdQuantity: 42,
+          configuredThresholdQuantity: 5,
+          velocityThresholdQuantity: 42,
+          thresholdBasis: velocity,
+        }),
+      ]),
+    );
+    await render();
+    const cell = container.querySelectorAll('tbody td')[1]!;
+    expect(cell.querySelector('[data-threshold]')?.textContent).toBe('42');
+    expect(cell.textContent).toContain('판매 속도로 올린 기준');
+    expect(cell.textContent).toContain('직접 정한 기준 5개');
+    expect(container.textContent).not.toContain('SALES_VELOCITY');
+    expect(container.textContent).not.toContain('FIXED');
+  });
+
+  it('새 칸이 없는 이전 응답도 수량만으로 보인다', async () => {
+    const legacy: Record<string, unknown> = row('1', '7', '예시 상품');
+    delete legacy.configuredThresholdQuantity;
+    delete legacy.velocityThresholdQuantity;
+    delete legacy.thresholdBasis;
+    apiFetch.mockResolvedValueOnce(page([legacy]));
+    await render();
+    expect(container.querySelectorAll('tbody td')[1]!.textContent).toBe('5');
+  });
+
+  it('기준 바꾸기로 정책을 읽어 패널을 열고 저장하면 목록을 다시 읽는다', async () => {
+    const policyPath = '/api/v1/admin/stocks/1/low-stock-policy';
+    const saved = {
+      skuId: '1',
+      enabled: true,
+      thresholdQuantity: 5,
+      velocityThresholdEnabled: true,
+      updatedAt: '2026-12-02T00:00:00Z',
+    };
+    apiFetch
+      .mockResolvedValueOnce(
+        page([row('1', '7', '예시 상품', { thresholdQuantity: 42, thresholdBasis: velocity })]),
+      )
+      .mockResolvedValueOnce({ ...saved, velocityThresholdEnabled: false })
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce(page([]));
+    await render();
+    const open = button('기준 바꾸기')!;
+    expect(open.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => open.click());
+
+    expect(apiFetch.mock.calls[1]).toEqual([policyPath]);
+    expect(open.getAttribute('aria-expanded')).toBe('true');
+    // 목록의 적용 기준(42)이 아니라 정책의 고정 기준(5)으로 채운다
+    const input = container.querySelector<HTMLInputElement>('section input[inputmode="numeric"]')!;
+    expect(input.value).toBe('5');
+
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('section input[type="checkbox"]')!.click(),
+    );
+    await act(async () => {
+      container
+        .querySelector('section form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(apiFetch.mock.calls[2]).toEqual([
+      policyPath,
+      { method: 'PUT', json: { thresholdQuantity: 5, velocityThresholdEnabled: true } },
+    ]);
+    expect(apiFetch.mock.calls[3]).toEqual([lowStockApiPath({ page: 0 })]);
+    // 목록에서 빠져도 패널과 결과 안내는 남는다
+    expect(container.querySelector('section [role="status"]')?.textContent).toContain(
+      '저장했습니다',
+    );
+  });
+
+  it('대표 관리자가 아니면 기준 보기 버튼으로 읽기 전용 패널을 연다', async () => {
+    apiFetch.mockResolvedValueOnce(page([row('1', '7', '예시 상품')])).mockResolvedValueOnce({
+      skuId: '1',
+      enabled: true,
+      thresholdQuantity: 5,
+      velocityThresholdEnabled: false,
+      updatedAt: null,
+    });
+    await render(0, false);
+    expect(button('기준 바꾸기')).toBeUndefined();
+    await act(async () => button('기준 보기')!.click());
+    expect(container.querySelector('section form')).toBeNull();
+    expect(container.textContent).toContain('대표 관리자만 바꿀 수 있습니다');
+  });
+
+  it('빈 목록 안내에 기준을 정하는 곳을 알린다', async () => {
     apiFetch.mockResolvedValueOnce(page([]));
     await render();
     expect(container.textContent).toContain('지금 기준 이하인 SKU 가 없습니다.');
+    expect(container.textContent).toContain('"품절 임박 기준"');
+    expect(
+      [...container.querySelectorAll('a')]
+        .find((a) => a.textContent === '재고')
+        ?.getAttribute('href'),
+    ).toBe('/stocks');
     expect(container.querySelector('table')).toBeNull();
   });
 

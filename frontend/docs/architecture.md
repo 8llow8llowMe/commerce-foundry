@@ -1092,6 +1092,20 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   저장 뒤 목록을 다시 읽지 않고 "다음 정기 계산(최대 1시간) 뒤 반영" 을 안내한다.
 - 메뉴는 겹치는 주소 중 가장 긴 것 하나만 켠다(`activeNavHref`) — 이 화면에서 '재고' 가 함께 켜지지 않게. 도움말은 있고 투어는 없다(투어 키는 BE 허용 목록이 필요하다).
 
+### 품절 임박 (`/stocks/low`, #225 · #229)
+
+계약 정본은 `backend/docs/stock-alert-guide.md` 어드민 API · 판매 속도 기반 기준(B안) 절이다. 코드는 `lib/stock/low.ts`(목록) · `lib/stock/low-policy.ts`(기준), 화면은 `components/stock/LowStock*` 다.
+
+- **목록** — `GET /api/v1/admin/stocks/low?page=&size=20`. 기준 칸은 **적용 기준**(`thresholdQuantity`, 판매 속도 반영 후)과 출처를 보인다.
+  출처 `SALES_VELOCITY` 는 "판매 속도로 올린 기준" + "직접 정한 기준 N개", `FIXED` 는 "직접 정한 기준", 모르는 코드는 서버 `name` 이다. 코드 문자열은 보이지 않는다.
+  FE · BE 는 따로 배포되므로 `configuredThresholdQuantity` · `velocityThresholdQuantity` · `thresholdBasis` 가 없는 이전 응답도 받는다(고정 기준 = 적용 기준, 출처 없음 → 수량만). 칸이 있는데 모양이 다르면 불러오기 실패다.
+- **기준 패널** — 목록 행의 "기준 바꾸기"(매니저는 "기준 보기")로 표 위에, 상품별 재고(`/stocks/[productId]`) 행의 "품절 임박 기준" 으로 표 아래에 연다 — 목록에 없는 옵션도 여기서 정한다.
+  `GET/PUT/DELETE .../{skuId}/low-stock-policy`. **폼은 정책 GET 응답으로 채운다** — 목록의 적용 기준으로 채우면 판매 속도 값이 고정 기준으로 굳는다.
+  PUT 은 `{thresholdQuantity, velocityThresholdEnabled}` 를 늘 명시한다(빠지면 서버가 기존 값을 유지). 기준이 있으면 "기준 해제"(DELETE, 본문 없음 → 미설정 모양으로 그린다).
+  저장 · 해제 뒤 목록을 다시 읽는다. 판매 속도를 켜고 저장하면 재주문 추천 계산이 돌아야 반영된다고 안내한다.
+- 저장 · 해제는 대표 관리자만(`canManageInventory`, 역할을 모르면 열어 둔다) — 매니저는 읽기 전용과 "대표 관리자만 바꿀 수 있습니다" 를 본다.
+  409 `STOCK_ALERT_002` 는 최신 기준을 다시 읽어 안내하고, 404 `001` 은 폼을 닫고 안내, 403 은 `AccessNotice`, 400(`101` · `102` · fieldErrors)은 서버 문구 대신 고정 문구로 칸에 붙인다.
+
 ### 원가 (`/sku-costs` · `/sku-costs/[productId]`, #395)
 
 메뉴 `상품 > 원가`, 상품 목록 줄의 `원가` 링크(숨긴 상품 포함). 계약 정본은 `backend/docs/api-design-guide.md` §2-12(BE #361) — 모두 ADMIN 이다.
