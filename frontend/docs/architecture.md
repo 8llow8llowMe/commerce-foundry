@@ -1101,10 +1101,15 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   FE · BE 는 따로 배포되므로 `configuredThresholdQuantity` · `velocityThresholdQuantity` · `thresholdBasis` 가 없는 이전 응답도 받는다(고정 기준 = 적용 기준, 출처 없음 → 수량만). 칸이 있는데 모양이 다르면 불러오기 실패다.
 - **기준 패널** — 목록 행의 "기준 바꾸기"(매니저는 "기준 보기")로 표 위에, 상품별 재고(`/stocks/[productId]`) 행의 "품절 임박 기준" 으로 표 아래에 연다 — 목록에 없는 옵션도 여기서 정한다.
   `GET/PUT/DELETE .../{skuId}/low-stock-policy`. **폼은 정책 GET 응답으로 채운다** — 목록의 적용 기준으로 채우면 판매 속도 값이 고정 기준으로 굳는다.
+  응답은 요청한 `skuId` 와 같고 `enabled === (thresholdQuantity !== null)` 일 때만 받는다(아니면 불러오기 실패). `velocityThresholdEnabled` 가 없거나 null 이면 꺼짐이다.
   PUT 은 `{thresholdQuantity, velocityThresholdEnabled}` 를 늘 명시한다(빠지면 서버가 기존 값을 유지). 기준이 있으면 "기준 해제"(DELETE, 본문 없음 → 미설정 모양으로 그린다).
-  저장 · 해제 뒤 목록을 다시 읽는다. 판매 속도를 켜고 저장하면 재주문 추천 계산이 돌아야 반영된다고 안내한다.
+  저장 · 해제 뒤 목록을 다시 읽는다. 판매 속도를 이번에 새로 켤 때만 재주문 추천 계산이 돌아야 반영된다고 안내한다.
+  도움말(기준 수량 · 판매 속도 설명)은 `aria-describedby` 로 칸에 잇는다 — `@cf/ui` `TextField` 가 받지 못해 기준 수량 칸은 같은 모양으로 직접 그린다.
+  패널을 닫으면 연 행의 버튼으로, 저장으로 행이 목록에서 빠졌으면 화면 제목(h1)으로 포커스를 돌려준다.
 - 저장 · 해제는 대표 관리자만(`canManageInventory`, 역할을 모르면 열어 둔다) — 매니저는 읽기 전용과 "대표 관리자만 바꿀 수 있습니다" 를 본다.
-  409 `STOCK_ALERT_002` 는 최신 기준을 다시 읽어 안내하고, 404 `001` 은 폼을 닫고 안내, 403 은 `AccessNotice`, 400(`101` · `102` · fieldErrors)은 서버 문구 대신 고정 문구로 칸에 붙인다.
+  409 `STOCK_ALERT_002` 는 최신 기준을 다시 읽어 저장 · 해제를 나눠 "하지 못했다" 고 안내하고, 404 `001` 은 폼을 닫고 안내, 403 은 `AccessNotice`, 400(`101` · `102` · fieldErrors)은 서버 문구 대신 고정 문구로 칸에 붙인다.
+  502 · 504 · 연결 실패(`unknownOutcome` · `network` — 요청이 서버에 닿았을 수 있다, `api-client.md` §4)는 실패로 단정하지 않고 다시 읽은 뒤 목록도 다시 읽고 "반영됐는지 확인" 을 안내한다.
+  503 은 처리 전 실패라 저장 실패 문구다.
 
 ### 원가 (`/sku-costs` · `/sku-costs/[productId]`, #395)
 
