@@ -9,7 +9,7 @@ vi.mock('@/components/product/RefreshButton', () => ({
 
 const paid: HomeTask = {
   id: 'paid',
-  description: null,
+  description: '결제가 끝나 제작 또는 상품 준비를 시작해야 하는 주문입니다.',
   unit: '건',
   title: '결제 완료 주문',
   href: '/orders?status=PAID',
@@ -17,7 +17,7 @@ const paid: HomeTask = {
 };
 const preparing: HomeTask = {
   id: 'preparing',
-  description: null,
+  description: '준비를 마치면 송장을 등록하고 출고해야 하는 주문입니다.',
   unit: '건',
   title: '상품 준비 중 주문',
   href: '/orders?status=PREPARING',
@@ -25,7 +25,7 @@ const preparing: HomeTask = {
 };
 const handoff: HomeTask = {
   id: 'handoff',
-  description: null,
+  description: '고객이 상담원 연결을 기다리고 있는 상담입니다.',
   unit: '건',
   title: '상담 이관 대기',
   href: null,
@@ -119,5 +119,28 @@ describe('HomeTaskCards', () => {
     );
     expect(html).toContain('조회 권한이 없습니다.');
     expect(html).not.toContain('href="/stocks/low"');
+  });
+
+  it('건수를 읽은 시각을 한국 시간으로 표시하고 시각이 없으면 기준 문구를 생략한다', () => {
+    // 2026-12-14T15:05Z → 서울 12월 15일 00:05 (날짜 경계)
+    const checkedAt = new Date('2026-12-14T15:05:00Z');
+    const html = renderToStaticMarkup(<HomeTaskCards tasks={[paid]} checkedAt={checkedAt} />);
+    expect(html).toContain('dateTime="2026-12-14T15:05:00.000Z"');
+    expect(html).toContain('12월 15일');
+    expect(html).toContain('00:05');
+    expect(html).toContain('(한국 시간) 기준 건수입니다.');
+
+    expect(renderToStaticMarkup(<HomeTaskCards tasks={[paid]} />)).not.toContain('기준 건수');
+    // 표시된 건수가 하나도 없으면 기준 시각도 보이지 않는다
+    expect(
+      renderToStaticMarkup(<HomeTaskCards tasks={[handoff, reorder]} checkedAt={checkedAt} />),
+    ).not.toContain('기준 건수');
+  });
+
+  it('카드마다 확인해야 하는 이유를 한 줄로 보여 준다', () => {
+    const html = renderToStaticMarkup(<HomeTaskCards tasks={[paid, preparing, handoff]} />);
+    expect(html).toContain('제작 또는 상품 준비를 시작해야 하는 주문입니다.');
+    expect(html).toContain('송장을 등록하고 출고해야 하는 주문입니다.');
+    expect(html).toContain('상담원 연결을 기다리고 있는 상담입니다.');
   });
 });

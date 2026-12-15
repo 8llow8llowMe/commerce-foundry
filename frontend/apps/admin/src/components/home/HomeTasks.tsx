@@ -8,5 +8,6 @@ import { HomeTaskCards } from './HomeTaskCards';
 export async function HomeTasks() {
   const store = await cookies();
   const role = operatorRoleOfToken(store.get(authCookies.accessName)?.value);
-  return <HomeTaskCards tasks={await loadHomeTasks(role, serverFetch)} />;
+  const tasks = await loadHomeTasks(role, serverFetch);
+  return <HomeTaskCards tasks={tasks} checkedAt={new Date()} />;
 }

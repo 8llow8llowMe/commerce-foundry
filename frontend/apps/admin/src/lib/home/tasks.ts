@@ -21,8 +21,8 @@ const LOW_STOCK_API_PATH = lowStockApiPath(DEFAULT_LOW_QUERY);
 type TaskDefinition = {
   id: 'paid' | 'preparing' | 'handoff' | 'reorder' | 'lowStock';
   title: string;
-  /** 제목만으로 다른 카드와 헷갈릴 때 붙이는 한 줄 */
-  description: string | null;
+  /** 운영자가 왜 확인해야 하는지 알려 주는 한 줄 */
+  description: string;
   /** 처리 화면. 없으면 링크 없이 건수만 보인다 */
   href: string | null;
   /** 권한을 가를 화면 경로(`ROUTE_PERMISSIONS`) */
@@ -40,7 +40,7 @@ const TASKS: readonly TaskDefinition[] = [
     accessPath: '/orders',
     apiPath: ordersApiPath(PAYMENT_QUERY),
     unit: '건',
-    description: null,
+    description: '결제가 끝나 제작 또는 상품 준비를 시작해야 하는 주문입니다.',
   },
   {
     id: 'preparing',
@@ -49,7 +49,7 @@ const TASKS: readonly TaskDefinition[] = [
     accessPath: '/orders',
     apiPath: ordersApiPath(PREPARING_QUERY),
     unit: '건',
-    description: null,
+    description: '준비를 마치면 송장을 등록하고 출고해야 하는 주문입니다.',
   },
   {
     id: 'handoff',
@@ -58,7 +58,7 @@ const TASKS: readonly TaskDefinition[] = [
     accessPath: '/support/conversations',
     apiPath: conversationListPath(HANDOFF_QUERY),
     unit: '건',
-    description: null,
+    description: '고객이 상담원 연결을 기다리고 있는 상담입니다.',
   },
   {
     id: 'reorder',

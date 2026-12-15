@@ -82,7 +82,8 @@ describe('loadHomeTasks', () => {
       state: { kind: 'ready', count: 7 },
     });
     expect(results[3]).toMatchObject({ title: '지금 주문이 필요한 SKU', unit: '개' });
-    expect(results[0]).toMatchObject({ unit: '건', description: null });
+    expect(results[0]).toMatchObject({ unit: '건', description: expect.stringContaining('결제') });
+    expect(results.every(({ description }) => description.length > 0)).toBe(true);
   });
 
   it.each([
