@@ -55,7 +55,12 @@ export function ProductGrid({ query, initial }: ProductGridProps) {
     } catch (cause) {
       // 화면을 떠나 취소된 요청은 안내하지 않는다
       if (controller.signal.aborted) return;
-      setError(!query.keyword && cause instanceof ApiError ? cause.message : t.loadMoreFailed);
+      // 서버 문구는 국문 스토어에서만 — 영문 스토어에 서버 국문을 보이지 않는다
+      setError(
+        locale === 'ko' && !query.keyword && cause instanceof ApiError
+          ? cause.message
+          : t.loadMoreFailed,
+      );
     } finally {
       loadingRef.current = false;
       if (!controller.signal.aborted) setLoading(false);

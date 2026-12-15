@@ -3,7 +3,7 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, Checkbox, FieldError, TextField } from '@cf/ui';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
-import { useDictionary } from '@/components/i18n/LocaleProvider';
+import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
 import {
   NO_PROFILE_ERRORS,
   profileDraft,
@@ -25,6 +25,7 @@ type Load = { status: 'loading' } | { status: 'failed' } | { status: 'signedOut'
  */
 export function ProfileForm() {
   const t = useDictionary().account;
+  const locale = useLocale();
   const [profile, setProfile] = useState<MemberProfile | Load>({ status: 'loading' });
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [errors, setErrors] = useState<ProfileErrors>(NO_PROFILE_ERRORS);
@@ -101,7 +102,7 @@ export function ProfileForm() {
         await load();
         setErrors({ ...NO_PROFILE_ERRORS, form: [t.profile.conflict] });
       } else {
-        setErrors(profileErrors(cause, t));
+        setErrors(profileErrors(cause, t, locale));
       }
     } finally {
       setSaving(false);

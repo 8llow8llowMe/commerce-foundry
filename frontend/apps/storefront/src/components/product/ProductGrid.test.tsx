@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { en } from '@/lib/i18n/dictionaries/en';
+import { ko } from '@/lib/i18n/dictionaries/ko';
 import { ProductGrid } from './ProductGrid';
 
 const item = (productId: string): ProductListItem => ({
@@ -122,3 +123,48 @@ it('IntersectionObserver 없이 더 보기를 눌러도 검색어와 언어가 �
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  { locale: 'en' as const, dict: en, prefix: '/en', expected: en.shop.loadMoreFailed },
+  { locale: 'ko' as const, dict: ko, prefix: '', expected: '서버 국문 문구' },
+])(
+  '더 보기 실패는 국문에서 서버 문구, 영문에서 범용 영문 문구다 ($locale)',
+  async ({ locale, dict, prefix, expected }) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json(
+          {
+            dataHeader: {
+              success: false,
+              resultCode: 'PRODUCT_500',
+              resultMessage: '서버 국문 문구',
+            },
+            dataBody: null,
+          },
+          { status: 500 },
+        ),
+      ),
+    );
+    vi.stubGlobal('IntersectionObserver', undefined);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+
+    try {
+      await act(async () =>
+        root.render(
+          <LocaleProvider locale={locale} prefix={prefix} dict={dict}>
+            <ProductGrid query={QUERY} initial={{ contents: [item('1')], hasNext: true }} />
+          </LocaleProvider>,
+        ),
+      );
+      await act(async () => container.querySelector('button')?.click());
+
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(expected);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  },
+);

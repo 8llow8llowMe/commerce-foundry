@@ -1,4 +1,5 @@
 import { ApiError } from '@cf/api-client';
+import type { Locale } from '@cf/ui';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { accountErrorText } from './address-form';
 import type { MemberProfile, ProfilePatch } from './types';
@@ -44,10 +45,19 @@ export function profilePatch(original: MemberProfile, draft: ProfileDraft): Prof
 
 const PROFILE_FIELDS = new Set<string>(['name', 'phone', 'marketingAgreed']);
 
-/** 내 정보 수정 실패를 칸 · 폼 문구로. 동시 수정(409 `AUTH_004`)은 폼 문구이고 다시 읽는 일은 호출자가 한다 */
-export function profileErrors(cause: unknown, t: Dictionary['account']): ProfileErrors {
+/**
+ * 내 정보 수정 실패를 칸 · 폼 문구로. 동시 수정(409 `AUTH_004`)은 폼 문구이고 다시 읽는 일은 호출자가 한다.
+ * 사전에 없는 칸 오류 코드는 국문 스토어에서 서버 문구, 영문 스토어에서 범용 문구(`fieldInvalid`)다.
+ */
+export function profileErrors(
+  cause: unknown,
+  t: Dictionary['account'],
+  locale: Locale,
+): ProfileErrors {
   if (cause instanceof ApiError && cause.fieldErrors.length > 0) {
-    const textOf = (code: string | null, fallback: string) => (code && t.errors[code]) || fallback;
+    const serverText = locale === 'ko';
+    const textOf = (code: string | null, message: string) =>
+      (code && t.errors[code]) || (serverText ? message : t.fieldInvalid);
     const errors: ProfileErrors = { ...NO_PROFILE_ERRORS };
     let other = false;
     for (const item of cause.fieldErrors) {

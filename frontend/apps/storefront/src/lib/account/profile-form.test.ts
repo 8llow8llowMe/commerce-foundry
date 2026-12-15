@@ -1,5 +1,6 @@
 import { ApiError } from '@cf/api-client';
 import { describe, expect, it } from 'vitest';
+import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { profileDraft, profileErrors, profilePatch } from './profile-form';
 import type { MemberProfile } from './types';
@@ -44,12 +45,20 @@ describe('profileErrors', () => {
     const invalid = new ApiError('validation', 400, 'AUTH_100', null, [
       { code: 'AUTH_109', field: 'phone', message: '서버' },
     ]);
-    expect(profileErrors(invalid, t).phone).toEqual([t.errors.AUTH_109]);
-    expect(profileErrors(new ApiError('conflict', 409, 'AUTH_004', null), t).form).toEqual([
+    expect(profileErrors(invalid, t, 'ko').phone).toEqual([t.errors.AUTH_109]);
+    expect(profileErrors(new ApiError('conflict', 409, 'AUTH_004', null), t, 'ko').form).toEqual([
       t.errors.AUTH_004,
     ]);
-    expect(profileErrors(new ApiError('server', 500, null, null), t).form).toEqual([
+    expect(profileErrors(new ApiError('server', 500, null, null), t, 'ko').form).toEqual([
       t.profile.failed,
     ]);
+  });
+
+  it('사전에 없는 칸 코드는 국문에서 서버 문구, 영문에서 범용 영문 문구다', () => {
+    const cause = new ApiError('validation', 400, 'AUTH_100', null, [
+      { code: 'AUTH_199', field: 'name', message: '서버 국문 문구' },
+    ]);
+    expect(profileErrors(cause, t, 'ko').name).toEqual(['서버 국문 문구']);
+    expect(profileErrors(cause, en.account, 'en').name).toEqual([en.account.fieldInvalid]);
   });
 });
