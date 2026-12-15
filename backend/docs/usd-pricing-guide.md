@@ -5,6 +5,8 @@
 이 문서는 관리자 수동 고정 KRW/USD 가격 정책의 정본이다. 환율 환산은 도입하지 않는다.
 **A는 정책·명세 문서만 확정한다. B~E의 코드·DDL·설정·운영 적용은 별도 승인 대상이다.**
 가격행을 사용하는 서비스 흐름, 명시 통화 조회, 통화 미지원 SKU의 nullable 가격은 아직 구현되지 않은 목표 계약이다.
+(갱신: 가격행 저장·호환 writer·backfill 과 `PRICE_BOOK` reader 분기는 B1a~B7 에서 구현됐다. 기본 모드가 `LEGACY` 라 운영 응답은 바뀌지 않았고,
+명시 통화 조회와 통화 미지원 SKU 의 nullable 가격은 여전히 목표 계약이다. 각 단계 범위는 아래 절이 정본이다.)
 이 문서가 작성됐다고 신규 명시 통화 USD 표시·주문·결제가 활성화되거나 기존 API가 바뀌지 않는다.
 
 | 구분 | 현재 구현 | 확정된 목표 정책 |
@@ -309,9 +311,9 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
 - `LegacyPriceWriteProcessor.prepare`(다섯 writer 공통 진입)는 `price-source.mode` 로 `MissingBase` 를 고른다 — `LEGACY` → `REPAIR`(기존 동작 그대로),
   `PRICE_BOOK` → `REJECT`(빠진 기준통화 행을 보완하지 않고 고정 내부 오류 · 전체 롤백). writer 호출부는 바뀌지 않는다.
 - 전환 전 backfill 은 새 `prepareBackfill`(모드와 상관없이 `REPAIR`)을 쓴다. 신규 상품 `prepareNew` 는 빠진 행이 없으므로 그대로다.
-- `PriceSourceProperties` 는 `PRICE_BOOK` 을 값으로 받는다(모드 분기를 시험할 수 있게). 운영 기동 거절은 `global.config.PriceSourceModeGuard` 가
-  컨텍스트 초기화 중에 맡는다. 모든 reader 연결(B4~B6)이 끝난 뒤 **B7 에서 이 빈만 지워** 해제한다. 그 전에는 PRICE_BOOK 로 기동할 수 없으므로
-  B3 머지만으로 운영 동작은 바뀌지 않는다.
+- `PriceSourceProperties` 는 `PRICE_BOOK` 을 값으로 받는다(모드 분기를 시험할 수 있게). B3 당시에는 `global.config.PriceSourceModeGuard` 가
+  컨텍스트 초기화 중에 `PRICE_BOOK` 기동을 모두 거절했으므로 B3 머지만으로 운영 동작은 바뀌지 않았다.
+  B7(#1592)에서 이 가드를 `PRICE_BOOK` 과 backfill `DRY_RUN` · `APPLY` 의 동시 기동 거절로 바꿨다. 현재 상태는 아래 "PR-2b-B7 전환 전 점검" 이 정본이다.
 - 시험: 모드별 조율기 단위 시험(PRICE_BOOK REJECT · ID 미할당, LEGACY REPAIR, PRICE_BOOK 에서도 backfill REPAIR)과 기존 LEGACY writer 통합 시험.
   REJECT 예외의 롤백은 같은 `IllegalStateException` 계열인 drift 경로 통합 시험이 보장한다.
 
@@ -325,7 +327,7 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
 - D7: 가격행 누락·drift·snapshot 실패·상세 SKU 가 투영에 없음은 메시지 고정·cause 없는 `IllegalStateException` → 전역 처리기의 500 `COMMON_000` 이다.
   응답·예외·로그에 원문·ID·금액을 남기지 않고, 운영자용으로 사유 enum 이름만 담은 warn 한 줄을 남긴다.
 - `LEGACY`(기본)는 snapshot 포트를 부르지 않는다 — 추가 SELECT 0, 응답 동일. 다만 TX 시작 시 격리 수준을 REPEATABLE_READ 로 바꾸고 끝에 되돌리는
-  JDBC 왕복은 LEGACY 에도 있다. `PriceSourceModeGuard` 의 PRICE_BOOK 기동 거절은 B7 까지 유지한다.
+  JDBC 왕복은 LEGACY 에도 있다. B7(#1592) 뒤로 `PRICE_BOOK` 은 backfill `OFF` 에서 기동할 수 있지만 기본값은 `LEGACY` 이고, 운영 전환은 "PR-2b-B7 전환 전 점검" 과 별도 승인을 따른다.
 - 시험: 상세 Processor 모드별 단위 시험(투영 값 반영·네 실패 사유 정제·LEGACY 무호출), 어댑터 단위 시험(호출자 TX 조건·MANDATORY),
   H2/PostgreSQL 통합 시험(호출자 TX 없음 거절, 첫 읽기 뒤 다른 TX 커밋에도 처음 시점 값·가짜 drift 없음·커넥션 1개,
   실제 `ProductWebUseCase` 프록시로 부른 PRICE_BOOK 상세의 투영 가격 응답·가격행 누락의 정제된 실패 — Facade TX 속성이 참여 조건을 만족하는지 지킨다).
@@ -353,7 +355,7 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
   정상 데이터에서 `ROW_LIMIT_EXCEEDED` 500 이 서킷 실패로 세어지지 않게 하려는 것이다. 이 관계는 `SkuInternalSnapshotChunkLimitTest` 가 고정한다.
 - 한계: snapshot 은 요청하지 않은 형제 SKU 와 모든 통화의 가격행까지 도메인으로 매핑하므로, 그중 한 행이 도메인 불변식을 어겨 매핑이 실패하면 그 상품만 빠지지 않고
   읽기 실패(`READ_FAILED`) 500 이 된다(서킷 실패로 셈). 해석 단계의 상품별 실패만 D8 제외 대상이다.
-- `LEGACY`(기본)는 snapshot·지표 포트를 부르지 않고 응답이 같다. `PriceSourceModeGuard` 의 PRICE_BOOK 기동 거절은 B7 까지 유지한다.
+- `LEGACY`(기본)는 snapshot·지표 포트를 부르지 않고 응답이 같다. B7(#1592) 뒤의 `PRICE_BOOK` 기동 조건은 B4 와 같다.
 - 시험: Processor 모드별 단위 시험(투영 가격·drift/가격행 누락/투영 밖 SKU/묶음 구조 오류의 제외와 순서 유지·사유별 지표·정제 로그·읽기 실패 500·51개 상품 20개 묶음·LEGACY 무호출),
   Resolver `resolveEach` 시험, 지표 어댑터 시험, H2/PostgreSQL 통합 시험(실제 `SkuInternalUseCase` 프록시로 drift 상품만 빠짐·카운터 1),
   order `OrderWebFacadeTest`(product 응답에서 빠진 SKU → `ORDER_003`, 기록·선점 없음, 서킷 실패 0).
@@ -377,16 +379,19 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
 
 ### PR-2b-B7 전환 전 점검 (정본 체크리스트)
 
-`PriceSourceModeGuard` 삭제(B7)와 운영 `PRICE_SOURCE_MODE=PRICE_BOOK` 전환은 서로 다른 승인이다. 운영 전환 전에 아래를 모두 확인한다.
+B7 가드 변경과 운영 `PRICE_SOURCE_MODE=PRICE_BOOK` 전환은 서로 다른 승인이다. B7 은 #1592 로 develop 에 머지됐고, 운영 전환은 아직 하지 않았다.
+운영 전환 전에 아래를 모두 확인한다.
 
-1. B3 · B4 · B4b · B5/B6 가 develop 에 머지됐고, B7 PR(가드 삭제 + `PRICE_BOOK` 과 backfill `mode != OFF` 동시 기동 거절)이 CI 와 실제 PostgreSQL 에서 통과했다.
+1. B3 · B4 · B4b · B5/B6 와 B7(#1592 — `PRICE_BOOK` 전체 기동 거절을 `PRICE_BOOK` 과 backfill `mode != OFF` 동시 기동 거절로 교체)이 develop 에 머지됐고 CI 와 실제 PostgreSQL 에서 통과했다.
+   운영에 배포한 바이너리가 이 변경을 포함하는지는 전환 작업에서 따로 확인한다.
 2. B1c-B 사전 점검 결과가 **READY** 다 — BLOCKING 0, 특히 `PRODUCT_PRICE_BASE_DRIFT` · `SKU_PRICE_BASE_DRIFT` 0(legacy↔가격행 drift 0).
 3. 기준통화 가격행 누락 0 — `PRODUCT_PRICE_BASE_MISSING` · `SKU_PRICE_BASE_MISSING` 0(backfill APPLY 뒤 after=READY 확인, B1c-C).
 4. 사용자 승인. backfill APPLY 와 운영 모드 전환은 각각 승인받는다.
 5. 롤백은 §4-1 을 따른다 — 전환 뒤 `LEGACY` 단순 원복이나 legacy 투영을 원천으로 한 자동 backfill 복구는 하지 않는다.
 
-B7 에서 기존 가드를 해제할 때는 `PRICE_BOOK` 과 backfill `DRY_RUN` · `APPLY` 의 조합을 컨텍스트 초기화에서 거절한다. 기본 설정은 `LEGACY/OFF` 이며
-전환 전에는 `LEGACY` 에서 기존 backfill 모드를 사용할 수 있다. 기존 가드를 해제하기 전에는 backfill 이 `OFF` 여도 `PRICE_BOOK` 은 거절된다.
+B7 뒤의 `PriceSourceModeGuard` 는 `PRICE_BOOK` 과 backfill `DRY_RUN` · `APPLY` 의 조합만 컨텍스트 초기화에서 거절한다(`PRICE_BOOK/OFF` 는 기동한다).
+기본 설정은 `LEGACY/OFF` 이며 전환 전에는 `LEGACY` 에서 기존 backfill 모드를 사용할 수 있다.
+B7 이전 바이너리는 backfill 이 `OFF` 여도 `PRICE_BOOK` 기동을 거절했다.
 
 원장 준비는 전환 작업에서 기존 사전 점검 결과의 판정과 drift · 누락 네 건수를 함께 대조한다. `READY` 는 BLOCKING 0 만 뜻하므로
 `READY` 여도 기준통화 상품행 또는 SKU 행이 하나라도 빠지면 점검을 마칠 수 없다. 판매중지 SKU 의 기준통화 행도 포함된다.
