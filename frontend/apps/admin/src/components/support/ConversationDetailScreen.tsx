@@ -14,6 +14,7 @@ import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
   conversationPath,
+  isConversationEnded,
   type ConversationDetail,
   type ConversationMessage,
 } from '@/lib/support/conversations';
@@ -50,7 +51,8 @@ export function ConversationDetailScreen({
   const [messagesRefresh, setMessagesRefresh] = useState(0);
   const [showMessages, setShowMessages] = useState(false);
   const [sentReplies, setSentReplies] = useState<ConversationMessage[]>([]);
-  const [confirmedClosed, setConfirmedClosed] = useState<ConversationDetail | null>(null);
+  // 해결·종료 응답이 확인한 종결 상태. 이후 상세 조회가 실패하거나 늦어도 쓰기 동작을 다시 열지 않는다.
+  const [confirmedEnded, setConfirmedEnded] = useState<ConversationDetail | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
   const [writeForbidden, setWriteForbidden] = useState(false);
@@ -69,7 +71,7 @@ export function ConversationDetailScreen({
     if (historyRegion.current?.contains(document.activeElement)) heading.current?.focus();
     readsBlocked.current = true;
     setShowMessages(false);
-    setConfirmedClosed(null);
+    setConfirmedEnded(null);
     setSentReplies([]);
   }, []);
 
@@ -167,9 +169,9 @@ export function ConversationDetailScreen({
     current?.kind === 'missing' ||
     (current?.kind === 'failed' && current.saveSessionExpired)
       ? null
-      : freshDetail?.conversation.status.code === 'CLOSED'
+      : isConversationEnded(freshDetail?.conversation.status.code)
         ? freshDetail
-        : (confirmedClosed ?? freshDetail);
+        : (confirmedEnded ?? freshDetail);
   const waiting = detail?.conversation.status.code === 'WAITING_AGENT';
   const canAccept = Boolean(canAssign && operatorId && waiting && notice !== 'forbidden');
   const seeAcceptGuide = canAccept && canManage && !writeForbidden;
@@ -232,10 +234,10 @@ export function ConversationDetailScreen({
     }
   }
 
-  function reconcileAction(update?: { closed?: ConversationDetail; reply?: ConversationMessage }) {
+  function reconcileAction(update?: { ended?: ConversationDetail; reply?: ConversationMessage }) {
     if (readsBlocked.current) return;
-    const { closed, reply } = update ?? {};
-    if (closed) setConfirmedClosed(closed);
+    const { ended, reply } = update ?? {};
+    if (ended) setConfirmedEnded(ended);
     if (reply) {
       setSentReplies((messages) => [
         ...messages.filter((message) => message.seq !== reply.seq),
@@ -327,7 +329,7 @@ export function ConversationDetailScreen({
           conversationId={conversationId}
           operatorId={operatorId}
           detail={freshDetail ? detail : null}
-          knownClosed={detail?.conversation.status.code === 'CLOSED'}
+          knownStatus={detail?.conversation.status.code ?? null}
           forbidden={writeForbidden}
           onWriteForbidden={() => setWriteForbidden(true)}
           isMutationLocked={() => mutationLock.current}
