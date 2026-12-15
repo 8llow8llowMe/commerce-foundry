@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseSettlementQuery } from '@/lib/settlement/query';
 import {
+  RESOLVE_LEAVE,
   RESOLVE_REASON_INVALID_CHARACTER,
   RESOLVE_REASON_REQUIRED,
   RESOLVE_REASON_TOO_LONG,
@@ -487,5 +488,100 @@ describe('대사 불일치 직접 해소', () => {
     await act(async () => deliver());
     expect(posts()).toHaveLength(1);
     expect(panel()).toBeNull();
+  });
+
+  describe('보내는 중 화면 떠나기', () => {
+    /** 앱 안 이동 링크 — 미해결 불일치 바로가기(같은 화면의 다른 조회 조건) */
+    const leaveLink = () =>
+      [...node.querySelectorAll<HTMLAnchorElement>('a[href]')].find(
+        (item) => item.textContent === '미해결 대사 불일치 보기',
+      )!;
+    const queryForm = () =>
+      node.querySelector<HTMLFormElement>('form[aria-label="정산 조회 조건"]')!;
+    /** 이벤트를 보내고 가드가 막았는지 돌려준다. jsdom 이 실제로 이동하지 않게 버블 단계에서 마저 막는다 */
+    function dispatch(target: EventTarget, event: Event) {
+      let prevented = false;
+      const record = (seen: Event) => {
+        prevented = seen.defaultPrevented;
+        seen.preventDefault();
+      };
+      target.addEventListener(event.type, record);
+      target.dispatchEvent(event);
+      target.removeEventListener(event.type, record);
+      return prevented;
+    }
+    const clickLink = (init: MouseEventInit = {}) =>
+      dispatch(leaveLink(), new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+    const submitQuery = () =>
+      dispatch(queryForm(), new Event('submit', { bubbles: true, cancelable: true }));
+    const unload = () => dispatch(window, new Event('beforeunload', { cancelable: true }));
+
+    async function startSending() {
+      let deliver!: () => void;
+      serve(
+        () =>
+          new Promise<Response>((resolve) => {
+            deliver = () => resolve(ok(closed));
+          }),
+      );
+      await show();
+      await openPanel();
+      await type('합성 정산서 확인');
+      await submit();
+      expect(button('보내는 중…', panel()!)).toBeDefined();
+      return () => act(async () => deliver());
+    }
+
+    it('조회 조건 제출 · 앱 안 링크 · 창 닫기를 묻고, 취소하면 머문다', async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal('confirm', confirm);
+      const deliver = await startSending();
+
+      expect(clickLink()).toBe(true);
+      expect(submitQuery()).toBe(true);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenLastCalledWith(RESOLVE_LEAVE);
+      expect(unload()).toBe(true);
+      // 머물렀으니 결과 안내를 그대로 받는다
+      await deliver();
+      expect(posts()).toHaveLength(1);
+      expect(node.textContent).toContain('불일치를 해소했습니다.');
+    });
+
+    it('이동을 확인하면 막지 않고 이어지는 문서 이동에서 다시 묻지 않는다', async () => {
+      const confirm = vi.fn(() => true);
+      vi.stubGlobal('confirm', confirm);
+      await startSending();
+
+      expect(submitQuery()).toBe(false);
+      expect(unload()).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('새 탭으로 여는 클릭은 묻지 않는다', async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal('confirm', confirm);
+      await startSending();
+
+      expect(clickLink({ ctrlKey: true })).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it('보내기 전과 결과를 받은 뒤에는 묻지 않는다', async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal('confirm', confirm);
+      serve(() => ok(closed));
+      await show();
+      await openPanel();
+      expect(clickLink()).toBe(false);
+      expect(submitQuery()).toBe(false);
+      await type('합성 정산서 확인');
+      await submit();
+      expect(node.textContent).toContain('불일치를 해소했습니다.');
+      expect(clickLink()).toBe(false);
+      expect(submitQuery()).toBe(false);
+      expect(unload()).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+    });
   });
 });
