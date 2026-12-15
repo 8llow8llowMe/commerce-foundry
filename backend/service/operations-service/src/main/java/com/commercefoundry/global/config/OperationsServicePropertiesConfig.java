@@ -9,6 +9,7 @@ import com.commercefoundry.global.properties.NotificationProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.global.properties.OperationsAssistantProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
+import com.commercefoundry.global.properties.SalesReportScheduleProperties;
 import com.commercefoundry.messaging.config.MessagingPropertiesConfig;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
 import com.commercefoundry.security.internal.InternalTokenPropertiesConfig;
@@ -28,7 +29,7 @@ import org.springframework.context.annotation.Import;
 })
 @EnableConfigurationProperties({
     AiUsageProperties.class, AiUsageInternalProperties.class, JobProperties.class, NotificationProperties.class, OnboardingProperties.class,
-    OperationsAssistantProperties.class, SalesReportProperties.class
+    OperationsAssistantProperties.class, SalesReportProperties.class, SalesReportScheduleProperties.class
 })
 public class OperationsServicePropertiesConfig {
 
