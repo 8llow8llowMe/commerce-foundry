@@ -163,7 +163,7 @@ product-draft:
 price-backfill:
   mode: "OFF"
 
-# 가격 정본 모드 (#20 PR-2b, usd-pricing-guide.md §4-2). LEGACY · PRICE_BOOK.
+# 가격 정본 모드 (#20 PR-2b, usd-pricing-guide.md §4 "PR-2b-B7 전환 전 점검"). LEGACY · PRICE_BOOK.
 # PRICE_BOOK 은 backfill OFF 에서만 기동한다. 운영 전환에는 별도 승인이 필요하다.
 price-source:
   mode: LEGACY

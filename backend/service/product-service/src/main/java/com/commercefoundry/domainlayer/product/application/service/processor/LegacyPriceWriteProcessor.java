@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>writer 진입({@link #prepare})은 가격 정본 모드를 따른다(#20 B3): LEGACY 는 빠진 기준통화 행을 legacy 값으로 보완(REPAIR),
  * PRICE_BOOK 은 보완하지 않고 거절(REJECT)한다. 전환 전 backfill 은 모드와 상관없이 {@link #prepareBackfill}(REPAIR 고정)을 쓴다.
- * PRICE_BOOK 은 B7 까지 {@link com.commercefoundry.global.config.PriceSourceModeGuard} 가 기동을 거절한다.
+ * B7 뒤로 {@link com.commercefoundry.global.config.PriceSourceModeGuard} 는 PRICE_BOOK 과 backfill DRY_RUN · APPLY 의 동시 기동만 거절한다.
  */
 @Component
 @RequiredArgsConstructor
