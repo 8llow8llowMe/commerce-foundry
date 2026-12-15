@@ -1,3 +1,4 @@
+import { globalErrorCopy } from '@/lib/i18n/global-error-copy';
 import type { Dictionary } from './ko';
 
 // 앱 UI 문구(영문). ko.ts 와 같은 키를 모두 채운다.
@@ -1046,10 +1047,6 @@ export const en: Dictionary = {
     body: 'Please check the address, or start again from the home page.',
     home: 'Back to home',
   },
-  routeError: {
-    title: 'We couldn’t load this page.',
-    body: 'Please try again in a moment, or start again from the home page.',
-    retry: 'Try again',
-    home: 'Back to home',
-  },
+  // 루트 오류 경계(app/global-error.tsx)가 전체 사전 없이 쓰도록 정본은 global-error-copy.ts 에 있다
+  routeError: globalErrorCopy.en,
 };

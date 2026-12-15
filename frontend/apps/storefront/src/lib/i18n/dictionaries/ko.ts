@@ -1,5 +1,6 @@
 // 앱 UI 문구(국문). 브랜드 문구(메뉴 · 메인 · 푸터 링크)는 브랜드 설정 content 에 있다.
 // 키를 더하면 en.ts 도 채워야 타입 검사를 통과한다.
+import { globalErrorCopy } from '@/lib/i18n/global-error-copy';
 import type { ClaimStatusGroup } from '@/lib/orders/claims';
 import type { CancelReason, ReturnReason } from '@/lib/orders/history';
 
@@ -1094,12 +1095,8 @@ export const ko = {
     home: '메인으로',
   },
   /** [locale]/error.tsx — 예상치 못한 렌더 오류. 오류 메시지 · digest 는 보이지 않는다 */
-  routeError: {
-    title: '페이지를 불러오지 못했습니다.',
-    body: '잠시 뒤 다시 시도하시거나 메인에서 다시 시작해 주세요.',
-    retry: '다시 시도',
-    home: '메인으로',
-  },
+  // 루트 오류 경계(app/global-error.tsx)가 전체 사전 없이 쓰도록 정본은 global-error-copy.ts 에 있다
+  routeError: globalErrorCopy.ko,
 };
 
 export type Dictionary = typeof ko;
