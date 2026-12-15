@@ -13,14 +13,20 @@ import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.PageDocumentTestPostgres;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -36,8 +42,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -45,8 +49,9 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(PageDocumentTestPostgres.RESOURCE_LOCK)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PageDocumentAdminFlowTest {
     private static final String PAGES = "/api/v1/admin/pages";
@@ -54,21 +59,23 @@ class PageDocumentAdminFlowTest {
     private static final String DOCUMENT = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine")
-        .withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = PageDocumentTestPostgres.container();
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired PageDocumentUseCase versions;
     @Autowired PlatformTransactionManager transactions;
 
-    @BeforeEach
-    void clearDocuments() {
-        jdbc.update("delete from product.page_document_publication");
-        jdbc.update("delete from product.page_document_version");
-        jdbc.update("delete from product.page_document");
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        PageDocumentTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
+
+    @AfterEach
+    void cleanCommittedFixtures() {
+        PageDocumentTestPostgres.cleanCommittedFixtures(jdbc);
     }
 
     @Test

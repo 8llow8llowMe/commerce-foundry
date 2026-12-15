@@ -1,5 +1,9 @@
 package com.commercefoundry.domainlayer.pagedocument;
 
+import static com.commercefoundry.support.PageDocumentTestPostgres.DELETED_PRODUCT;
+import static com.commercefoundry.support.PageDocumentTestPostgres.DISAPPEARING_PRODUCT;
+import static com.commercefoundry.support.PageDocumentTestPostgres.LOOK;
+import static com.commercefoundry.support.PageDocumentTestPostgres.PRODUCT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -13,14 +17,20 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.repositor
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.PageDocumentTestPostgres;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -31,27 +41,21 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
 @ActiveProfiles("test")
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(PageDocumentTestPostgres.RESOURCE_LOCK)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PageDocumentPostgresTest {
     private static final String SLUG = "winter-2026";
     private static final String EMPTY = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final long AUTHOR = 11L;
-    private static final long PRODUCT = 9007199254740993L;
-    private static final long LOOK = 9007199254740994L;
-    private static final long DELETED_PRODUCT = 9007199254740995L;
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine")
-        .withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = PageDocumentTestPostgres.container();
 
     @Autowired PageDocumentUseCase pages;
     @Autowired JdbcTemplate jdbc;
@@ -59,11 +63,15 @@ class PageDocumentPostgresTest {
     @Autowired LookRepository looks;
     @Autowired PlatformTransactionManager transactionManager;
 
-    @BeforeEach
-    void clearPages() {
-        jdbc.update("delete from product.page_document_publication");
-        jdbc.update("delete from product.page_document_version");
-        jdbc.update("delete from product.page_document");
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        PageDocumentTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
+
+    @AfterEach
+    void cleanCommittedFixtures() {
+        PageDocumentTestPostgres.cleanCommittedFixtures(jdbc);
     }
 
     @Test
@@ -130,21 +138,21 @@ class PageDocumentPostgresTest {
         var original = pages.create(SLUG, "원본", EMPTY, AUTHOR);
         var ready = new CountDownLatch(2);
         var start = new CountDownLatch(1);
-        var workers = Executors.newFixedThreadPool(2);
-        try {
+        try (var workers = Executors.newFixedThreadPool(2)) {
             var alpha = workers.submit(() -> appendWhenReleased(ready, start, "Alpha"));
             var beta = workers.submit(() -> appendWhenReleased(ready, start, "Beta"));
-            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
-            start.countDown();
-            assertThat(List.of(alpha.get(10, TimeUnit.SECONDS), beta.get(10, TimeUnit.SECONDS)))
-                .containsExactlyInAnyOrder(true, false);
-            assertThat(pages.findVersion(SLUG, 1)).contains(original);
-            assertThat(pages.findVersion(SLUG, 2)).hasValueSatisfying(version ->
-                assertThat(version.title()).isIn("Alpha", "Beta"));
-            assertThat(pages.findVersion(SLUG, 3)).isEmpty();
-        } finally {
-            start.countDown();
-            workers.shutdownNow();
+            try {
+                assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                assertThat(List.of(alpha.get(10, TimeUnit.SECONDS), beta.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+                assertThat(pages.findVersion(SLUG, 1)).contains(original);
+                assertThat(pages.findVersion(SLUG, 2)).hasValueSatisfying(version ->
+                    assertThat(version.title()).isIn("Alpha", "Beta"));
+                assertThat(pages.findVersion(SLUG, 3)).isEmpty();
+            } finally {
+                start.countDown();
+            }
         }
     }
 
@@ -182,12 +190,11 @@ class PageDocumentPostgresTest {
 
     @Test
     void newPublicationAndRestorationRevalidateTheStoredReferences() {
-        long disappearingProduct = PRODUCT + 10;
-        products.saveAndFlush(product(disappearingProduct, null));
-        var first = pages.create(SLUG, "원본", reference("product", disappearingProduct), AUTHOR);
+        products.saveAndFlush(product(DISAPPEARING_PRODUCT, null));
+        var first = pages.create(SLUG, "원본", reference("product", DISAPPEARING_PRODUCT), AUTHOR);
         var publication = pages.publish(first.pageId(), 1, AUTHOR);
-        pages.append(SLUG, 1, "새 초안", reference("product", disappearingProduct), AUTHOR);
-        jdbc.update("update product.product set deleted_at = current_timestamp where id = ?", disappearingProduct);
+        pages.append(SLUG, 1, "새 초안", reference("product", DISAPPEARING_PRODUCT), AUTHOR);
+        jdbc.update("update product.product set deleted_at = current_timestamp where id = ?", DISAPPEARING_PRODUCT);
         failsWith(() -> pages.publish(first.pageId(), 2, AUTHOR), Reason.PRODUCT_REFERENCE);
         failsWith(() -> pages.restorePublication(first.pageId(), 1, 2, AUTHOR), Reason.PRODUCT_REFERENCE);
         assertThat(pages.latest(first.pageId()).version().version()).isEqualTo(2);
