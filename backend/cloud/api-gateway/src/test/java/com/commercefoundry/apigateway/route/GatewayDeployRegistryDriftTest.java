@@ -28,6 +28,10 @@ import org.junit.jupiter.params.provider.EnumSource;
  * 서비스 배포 때 자기 이름 하나를 확인한다. 새 라우트 대상 서비스를 {@link ServiceRoute} 에만 추가하고 셸 목록을 빠뜨리면
  * 배포는 그 서비스의 등록 누락을 보지 못한 채 성공한다. 이 테스트는 그 어긋남을 저장소 안에서 먼저 실패시킨다.
  * 배포 구성은 읽기만 하고 바꾸지 않는다. 실패 메시지는 서비스 ID와 고정 코드로만 만든다.
+ *
+ * <p>읽는 파일은 {@code backend/} 밖(저장소 루트)이라 {@code build.gradle} 의 test 입력으로 선언하지 않는다 — CI 모듈 선택
+ * ({@code .github/scripts/backend-ci-matrix.py})이 {@code '../'} 참조를 풀 수 없어 모든 PR 을 전 모듈로 돌리게 된다.
+ * CI 는 {@code --no-build-cache} 로 돌므로 api-gateway 가 선택되면 항상 다시 읽는다. 로컬은 {@code cleanTest} 로 확인한다.
  */
 class GatewayDeployRegistryDriftTest {
 
@@ -60,6 +64,12 @@ class GatewayDeployRegistryDriftTest {
         Set<String> serviceCase = new LinkedHashSet<>();
         lists.serviceCase().forEach(name -> serviceCase.add(name.toUpperCase(Locale.ROOT)));
         requireSameServices("SERVICE_REGISTRY_CASE", routedEurekaNames(), serviceCase);
+    }
+
+    @Test
+    @DisplayName("실제 배포 셸의 Gateway 목록에는 중복 이름이 없다")
+    void gatewayDeployListHasNoDuplicates() throws IOException {
+        assertThat(RegistryLists.parse(readDeployPipeline()).gatewayDuplicates()).isEmpty();
     }
 
     @ParameterizedTest(name = "{0}")
@@ -200,11 +210,5 @@ class GatewayDeployRegistryDriftTest {
             }
             return new RegistryLists(expected, duplicates, List.of(services.group(1).split("\\|")));
         }
-    }
-
-    @Test
-    @DisplayName("실제 배포 셸의 Gateway 목록에는 중복 이름이 없다")
-    void gatewayDeployListHasNoDuplicates() throws IOException {
-        assertThat(RegistryLists.parse(readDeployPipeline()).gatewayDuplicates()).isEmpty();
     }
 }
