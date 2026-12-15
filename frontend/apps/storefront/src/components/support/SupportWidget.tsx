@@ -55,7 +55,17 @@ const statusReadTimeout = 15_000;
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
 const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disabled:opacity-50';
 
-export function SupportWidget({ realtime = false }: { realtime?: boolean }) {
+export function SupportWidget({
+  realtime = false,
+  customerCareHref,
+}: {
+  realtime?: boolean;
+  /**
+   * 고객센터(고객 안내 검색) 경로. 레이아웃이 연락처가 있어 열 수 있을 때만 넘긴다 — 없으면 그 화면은 404 라 링크를 두지 않는다.
+   * 서버 모듈(`lib/customer-care`)을 클라이언트로 끌어오지 않으려고 경로를 값으로 받는다
+   */
+  customerCareHref?: string;
+}) {
   const signedIn = useSignedIn();
   const { refresh } = useRouter();
   const [refreshing, startRefresh] = useTransition();
@@ -84,11 +94,21 @@ export function SupportWidget({ realtime = false }: { realtime?: boolean }) {
     };
   }, [refresh, startRefresh]);
   return signedIn && !session.changing && !refreshing ? (
-    <MemberSupportWidget key={session.version} realtime={realtime} />
+    <MemberSupportWidget
+      key={session.version}
+      realtime={realtime}
+      customerCareHref={customerCareHref}
+    />
   ) : null;
 }
 
-function MemberSupportWidget({ realtime }: { realtime: boolean }) {
+function MemberSupportWidget({
+  realtime,
+  customerCareHref,
+}: {
+  realtime: boolean;
+  customerCareHref: string | undefined;
+}) {
   const locale = useLocale();
   const labels = useDictionary().support;
   const dialogId = useId();
@@ -692,6 +712,17 @@ function MemberSupportWidget({ realtime }: { realtime: boolean }) {
                     >
                       {labels.viewOrders} ({labels.viewOrdersNewTab})
                     </Link>
+                    {customerCareHref && (
+                      <Link
+                        href={customerCareHref}
+                        prefetch={false}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex items-center ${actionClass}`}
+                      >
+                        {labels.searchGuides} ({labels.viewOrdersNewTab})
+                      </Link>
+                    )}
                   </div>
                   <div id={`${dialogId}-delivery`} hidden={!showDeliveryGuide} className="text-sm">
                     {showDeliveryGuide && (

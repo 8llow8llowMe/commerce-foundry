@@ -73,7 +73,13 @@ function envelope(body: unknown, status = 200, code: string | null = null) {
   );
 }
 
-function render(signedIn = true, locale: 'ko' | 'en' = 'en', realtime = false, entry = false) {
+function render(
+  signedIn = true,
+  locale: 'ko' | 'en' = 'en',
+  realtime = false,
+  entry = false,
+  customerCareHref?: string,
+) {
   act(() =>
     root.render(
       <LocaleProvider
@@ -82,7 +88,7 @@ function render(signedIn = true, locale: 'ko' | 'en' = 'en', realtime = false, e
         dict={getDictionary(locale)}
       >
         <SessionProvider signedIn={signedIn}>
-          <SupportWidget realtime={realtime} />
+          <SupportWidget realtime={realtime} customerCareHref={customerCareHref} />
           {entry && (
             <>
               <SupportEntry returnPath="/customer-care" contactId="contact" />
@@ -633,6 +639,40 @@ describe('SupportWidget', () => {
         await click(labels.title);
       }
       expect(container.querySelector('textarea')?.value).toBe('');
+    },
+  );
+
+  it.each(['ko', 'en'] as const)(
+    '%s 고객센터를 열 수 있을 때만 고객 안내 찾기 링크를 새 탭으로 둔다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const guideLink = () =>
+        [...container.querySelectorAll<HTMLAnchorElement>('a')].find((link) =>
+          link.textContent?.startsWith(copy.searchGuides),
+        );
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0));
+      render(true, locale);
+      await click(copy.title);
+      expect(container.querySelector('textarea')).not.toBeNull();
+      expect(guideLink()).toBeUndefined();
+
+      render(false);
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0));
+      render(true, locale, false, false, '/customer-care');
+      await click(copy.title);
+      const link = guideLink()!;
+      expect(link.closest('[role="group"]')?.getAttribute('aria-label')).toBe(copy.quickTopics);
+      expect(link.textContent).toBe(`${copy.searchGuides} (${copy.viewOrdersNewTab})`);
+      expect(link.getAttribute('href')).toBe(
+        locale === 'en' ? '/en/customer-care' : '/customer-care',
+      );
+      expect(link.getAttribute('data-prefetch')).toBe('false');
+      expect(link.target).toBe('_blank');
+      expect(link.rel).toContain('noopener');
     },
   );
 

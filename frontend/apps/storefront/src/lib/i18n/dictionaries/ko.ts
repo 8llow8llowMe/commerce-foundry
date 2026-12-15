@@ -16,6 +16,8 @@ export const ko = {
     exchangeGuideLoading: '교환·반품 안내를 불러오는 중입니다.',
     exchangeGuideReady: '교환·반품 안내를 불러왔습니다.',
     viewOrdersNewTab: '새 탭에서 열림',
+    /** 고객센터(`/customer-care`)의 고객 안내 검색으로 가는 링크 — 고객센터를 열 수 있을 때만 보인다 */
+    searchGuides: '고객 안내 찾기',
     size: { label: '사이즈', draft: '상품 사이즈를 문의하고 싶어요.' },
     exchange: { label: '교환/환불', draft: '교환이나 환불 신청 방법을 알려 주세요.' },
     order: { label: '주문', draft: '주문에 대해 문의하고 싶어요.' },
