@@ -232,7 +232,21 @@ ID의 JSON 타입은 문자열이며, 상태에 해당하는 기록이 없는 �
 
 ### 7-6. 정기 생성
 
-`operations.jobs.planner.schedules` 는 기본 `[]` 이다. 켜는 순서: 운영 DDL(`sales_report` · notification check) → 배포 → `operations.sales-report.enabled` → 아래 항목 추가.
+**권장 경로 — 날짜 고정 스케줄러** (`operations.sales-report.schedule`, `SalesReportScheduler`). 기본 OFF.
+켜는 순서: 운영 DDL(`sales_report` · notification check) → 배포 → `operations.sales-report.enabled` → `operations.sales-report.schedule.enabled=true`(`SALES_REPORT_SCHEDULE_ENABLED`).
+
+- 주기(`fixed-delay`, 기본 1m)마다 단위별로 기준 날짜를 정한다 — 매장 시간대 현재 시각이 단위 시각(`daily-at` 07:00 · `weekly-at` 07:30 · `monthly-at` 08:00) 이상이면 오늘, 아니면 어제.
+  기준 날짜 자정으로 트리거(`SalesReportTriggerUseCase` 와 같은 요청 구성)를 불러 그 직전 완료 기간(어제 · 지난주 · 지난달)을 날짜 고정 payload와 `sales-report:scheduled:{단위}:{시작일}` 키로 등록한다.
+  시각은 일별 요약 집계(06:00) 뒤에 둔다. 집계가 늦으면 그 날은 `missingDates` 로 드러난다.
+- 기간이 payload 에 고정돼 대기 · 재시도로 실행이 밀려도 기간이 바뀌지 않는다. 같은 키는 끝난 작업까지 다시 등록하지 않는다(planner 락 안 `dedup_key` 확인).
+- 서비스가 멈췄다 돌아오면 **가장 최근 완료 기간 하나만** 등록한다. 그 이전 누락분은 관측 API(`scheduled-observation`)로 확인하고 어드민 요청(§7-4)으로 만든다.
+- 실패로 끝난 기간은 같은 키가 남아 자동으로 다시 등록되지 않는다 — 관측 상태 `FINISHED_WITHOUT_REPORT` 를 보고 어드민 요청으로 만든다.
+- 단위마다 독립이다. 한 단위의 예외 · 락 경합은 warn(같은 원인은 주기마다 한 번) 뒤 다음 주기에 다시 시도한다.
+- `operations.sales-report.enabled=false` 이거나 `operations.jobs.planner.schedules` 에 `SALES_REPORT` 항목이 있으면 **기동하지 않는다** —
+  두 경로는 중복 방지 키가 달라 같은 기간 리포트가 두 번 생긴다. 둘 중 하나만 쓴다.
+
+**대안 — 플래너 항목(실행 시점 기준 기간)**. `operations.jobs.planner.schedules`(기본 `[]`)에 아래 항목을 더한다. payload 에 날짜가 없어 실행 시점의 어제 · 지난주 · 지난달을 만든다 —
+대기 · 재시도로 실행이 자정을 넘기면 기간이 밀리고, 관측 API 의 `NOT_RUN` 판정에도 쓰이지 않는다.
 
 ```yaml
 - { type: SALES_REPORT, cadence: DAILY, time: "07:00", zone: Asia/Seoul, payload-json: '{"period":"DAILY"}' }
@@ -242,7 +256,6 @@ ID의 JSON 타입은 문자열이며, 상태에 해당하는 기록이 없는 �
 
 - 같은 종류의 서로 다른 주기는 함께 둘 수 있다 — 플래너의 중복 판정은 (종류, 주기, 시간대, 시각, 요일, 일자)이고 payload 는 보지 않는다(`JobProperties.Planner`).
   슬롯 멱등 키도 `planner:{주기}:{시간대}:{로컬 시각}` 이라 1일 07:00 일간과 1일 08:00 월간이 겹치지 않는다. 같은 주기 · 시각에 payload 만 다른 두 항목은 기동 실패다.
-- 일별 요약 집계(06:00) 뒤에 두어 어제 행이 먼저 쌓이게 한다. 집계가 늦으면 그 날은 `missingDates` 로 드러난다.
 
 ### 7-7. 선택적 AI 요약 (#220)
 

@@ -187,6 +187,16 @@ operations:
     zone: ${SALES_REPORT_ZONE:Asia/Seoul}
     # 정기 실행이 다시 집계하는 최근 일수(어제부터, 1~62). 반품은 구매 확정(배송 완료 + 7일) 전까지라 배송 기간을 더해 30일로 둔다 — 그보다 늦은 환불은 과거 수치에 반영되지 않는다
     recompute-days: ${SALES_REPORT_RECOMPUTE_DAYS:30}
+    # 정기 매출 리포트 등록 (#220, sales-report.md §7-6). 기본 OFF. 단위마다 zone 기준 시각이 지나면 가장 최근 완료 기간(어제 · 지난주 · 지난달)을
+    # 날짜 고정 작업으로 한 번 등록한다 — 지연 · 재시도에도 기간이 밀리지 않는다. 켜는 순서: 운영 DDL → 배포 → operations.sales-report.enabled → 이 플래그.
+    # planner.schedules 에 SALES_REPORT 항목이 있으면 기동하지 않는다(같은 기간 리포트가 두 번 생긴다). 시각은 일별 요약 집계(06:00) 뒤에 둔다
+    schedule:
+      enabled: ${SALES_REPORT_SCHEDULE_ENABLED:false}
+      initial-delay: 1m
+      fixed-delay: 1m
+      daily-at: "07:00"
+      weekly-at: "07:30"
+      monthly-at: "08:00"
   # 운영 비서 어드민 질문 접수 POST /api/v1/admin/assistant/questions (#224, operations-assistant.md). 기본 OFF, 비밀 아님.
   # 꺼져 있으면 권한 확인 뒤 503(OPERATIONS_ASSISTANT_502)이고 작업을 만들지 않는다. 저장된 질문 조회는 이 플래그와 무관하다.
   # 공개 접수 전에 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 질문 처리기(ASSISTANT_SALES_QUESTION)를 등록했는지 확인한 뒤 켠다
@@ -258,6 +268,7 @@ operations:
       #   time: "06:00"
       #   zone: Asia/Seoul
       #   payload-json: "{}"
+      # 매출 리포트는 날짜 고정 경로(operations.sales-report.schedule)를 권장한다 — 아래 항목과 둘 중 하나만 둔다(함께 두면 기동 실패)
       # 매출 리포트(#220 PR3b) — 일별 요약 집계(06:00) 뒤에 어제 · 지난주 · 지난달 리포트를 만들고 대표 관리자에게 알린다. 같은 종류라도 주기 · 시각이 다르면 다른 슬롯이다
       # (같은 종류 · 주기 · 시각 · 요일 · 일자에 payload 만 다른 두 항목은 기동 실패). operations.sales-report.enabled 를 켠 뒤 넣는다
       # - type: SALES_REPORT
