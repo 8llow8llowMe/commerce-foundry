@@ -21,6 +21,7 @@ import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 운영자 피드백 조회. 저장소 조회 결과(QueryResult)는 여기서 Info 로 바꿔 Facade · Presenter 로 새지 않게 한다. */
@@ -40,9 +41,10 @@ public class CsMessageFeedbackProcessor {
 
     /**
      * 작성 시각 {@code [from, to)} 의 사유별 · 전체 집계. 두 쿼리가 같은 스냅숏을 읽어야 전체 행 수가 사유별 행 수의 합과 맞는다 — 반복 읽기 한 트랜잭션에 묶는다.
+     * 호출자 트랜잭션에 합류하면 격리 수준이 무시되므로 지표 조회 선례처럼 항상 새 트랜잭션으로 연다.
      * 기간 순서 위반은 400 {@code SUPPORT_100} 이다. 행이 없는 사유도 0 으로 enum 선언 순서대로 채운다.
      */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public CsMessageFeedbackReasonSummaryInfo readReasonSummary(Instant from, Instant to) {
         CsMessageFeedbackReasonSummaryQuery query = toSummaryQuery(from, to);
         Map<CsMessageFeedbackReason, CsMessageFeedbackReasonCountQueryResult> byReason = new EnumMap<>(CsMessageFeedbackReason.class);

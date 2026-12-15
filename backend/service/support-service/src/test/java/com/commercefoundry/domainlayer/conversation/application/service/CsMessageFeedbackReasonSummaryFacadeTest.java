@@ -27,6 +27,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 운영자 피드백 사유별 집계의 애플리케이션 조회 경계(#472) — 입력 위반 번역, 같은 스냅숏의 두 집계, 누락 사유 0 채움과 선언 순서. */
@@ -118,6 +119,7 @@ class CsMessageFeedbackReasonSummaryFacadeTest {
         assertThat(transactional).isNotNull();
         assertThat(transactional.readOnly()).isTrue();
         assertThat(transactional.isolation()).isEqualTo(Isolation.REPEATABLE_READ);
+        assertThat(transactional.propagation()).isEqualTo(Propagation.REQUIRES_NEW);
     }
 
     @Test
