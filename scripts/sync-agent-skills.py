@@ -96,6 +96,8 @@ STANDALONE_SKILLS = {
     ROOT / ".agents/skills/cloud-supervisor/SKILL.md",
     ROOT / ".agents/skills/codex-team/SKILL.md",
 }
+# Claude Code 전용으로 관리하며 Codex·Cursor 생성본을 만들지 않는 스킬(클라우드 세션·CronCreate 에 의존).
+CLAUDE_ONLY_SKILLS = {"cloud-orchestrator"}
 CURSOR_FAST_MODEL = "claude-haiku-5-5"
 GENERATED_NOTE = "scripts/sync-agent-skills.py 가 .claude/agents/ 에서 생성한다. 직접 고치지 않는다."
 
@@ -358,7 +360,7 @@ def main():
         validate_claude_roles(roles, config)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         parser.error(f"Agent model configuration: {error}")
-    sources = sorted((ROOT / ".claude/skills").glob("*/SKILL.md"))
+    sources = sorted(p for p in (ROOT / ".claude/skills").glob("*/SKILL.md") if p.parent.name not in CLAUDE_ONLY_SKILLS)
     names = {path.parent.name for path in sources}
     if names != set(DESCRIPTIONS):
         parser.error(f"Update DESCRIPTIONS for source skills: added={sorted(names - set(DESCRIPTIONS))}, missing={sorted(set(DESCRIPTIONS) - names)}")

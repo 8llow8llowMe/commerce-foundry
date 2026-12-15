@@ -82,6 +82,7 @@
 |------|------|
 | 협업 (공통) | `issue` (gh 로 이슈 자동 등록·담당자 지정), `issue-start` (이슈 → 브랜치), `pr` (gh 로 PR 생성) |
 | 개발 오케스트레이션 | `orchestrator` (작업 분류 → 필요한 역할만 호출) |
+| 클라우드 감독 | `cloud-orchestrator` (클라우드 세션 S1~S10 운영: 1분 PR 점검·rebase 머지, 5분 이슈 배정 — 사용자 호출 전용) |
 | 백엔드 착수 · 점검 | `backend-feature-bootstrap`, `backend-api-check`, `hexagonal-guard` |
 | 커머스 도메인 점검 | `payment-guard`, `order-flow-guard` |
 | 백엔드 멀티 에이전트 | `backend-multi-agent` |
