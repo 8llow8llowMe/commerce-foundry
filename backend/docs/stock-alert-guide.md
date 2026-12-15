@@ -1,6 +1,7 @@
 # 품절 임박 기준과 조회 (#229)
 
 현재 구현은 SKU별 기준 수량 관리와 어드민·서비스 간 조회, 정기 점검 → 어드민 알림 센터(기본 OFF 게이트 `LOW_STOCK_ALERT_ENABLED`)를 제공한다.
+SKU 단위 opt-in 으로 재주문 추천 스냅숏의 판매 속도 기준을 고정 기준과 함께 쓸 수 있다(아래 [판매 속도 기반 기준 (B안)](#판매-속도-기반-기준-b안)).
 판매 속도·납기 기반 재주문 추천, 고객 재입고 신청·발송은 후속이다. 이 기능만으로 #229 전체 완료나 자동 발주를 의미하지 않는다.
 
 ## 어드민 API
@@ -9,20 +10,23 @@
 
 | 경로 | 결과 |
 |---|---|
-| `GET /api/v1/admin/stocks/{skuId}/low-stock-policy` | `{skuId,enabled,thresholdQuantity,updatedAt}` |
-| `PUT /api/v1/admin/stocks/{skuId}/low-stock-policy` | 본문 `{thresholdQuantity}`로 전체 기준 교체 후 같은 응답 |
+| `GET /api/v1/admin/stocks/{skuId}/low-stock-policy` | `{skuId,enabled,thresholdQuantity,velocityThresholdEnabled,updatedAt}` |
+| `PUT /api/v1/admin/stocks/{skuId}/low-stock-policy` | 본문 `{thresholdQuantity, velocityThresholdEnabled?}`로 기준 교체 후 같은 응답. `velocityThresholdEnabled`가 빠지거나 null이면 기존 값 유지 |
 | `DELETE /api/v1/admin/stocks/{skuId}/low-stock-policy` | 기준 해제, 200 `dataBody:null`. 이미 미설정이어도 성공 |
 | `GET /api/v1/admin/stocks/low?page=0&size=20` | `PageResponse` 품절 임박 목록. size 1~100 |
 
-- 정책 미설정은 `enabled:false`, `thresholdQuantity:null`, `updatedAt:null`이다. 기준 수량은 long 정수 0 이상이며 0은 품절만 점검한다.
+- 정책 미설정은 `enabled:false`, `thresholdQuantity:null`, `velocityThresholdEnabled:false`, `updatedAt:null`이다. 기준 수량은 long 정수 0 이상이며 0은 품절만 점검한다.
 - SKU가 없거나 부모 상품이 없거나 삭제됐으면 정책 조회·설정·해제는 404 `STOCK_ALERT_001`이다. 숨김·판매 중지·무제한 SKU에도 미리 기준을 설정할 수 있다.
-- 목록은 정책이 설정된 SKU 중 `판매 가능 수량 <= 기준 수량`인 항목이다. 재고 행이 없으면 기존 재고 규칙대로 관리=true·수량=0이다.
+- 목록은 정책이 설정된 SKU 중 `판매 가능 수량 <= 적용 기준`인 항목이다. 적용 기준은 고정 기준이며, 판매 속도 기준을 켠 SKU 만 신선한 재주문 추천 스냅숏이 있을 때
+  max(고정 기준, 재주문 시점 수량)이다(B안 절). 재고 행이 없으면 기존 재고 규칙대로 관리=true·수량=0이다.
   무제한 재고와 삭제 상품은 제외한다. 숨김·판매 중지 상품/SKU는 운영자가 확인하도록 포함하고 노출·판매 상태를 함께 반환한다.
-- 목록 칸은 `skuId`, `productId`, `productName`, `optionValueKey`, `availableQuantity`, `thresholdQuantity`,
-  `productVisible`, `productSaleStatus`, `skuSaleStatus`, `policyUpdatedAt`이다. ID는 문자열, 판매 상태는 metadata 객체다.
+- 목록 칸은 `skuId`, `productId`, `productName`, `optionValueKey`, `availableQuantity`, `thresholdQuantity`(적용 기준),
+  `configuredThresholdQuantity`(저장된 고정 기준), `velocityThresholdQuantity`(판매 속도 기준, 없으면 null), `thresholdBasis`(기준 출처),
+  `productVisible`, `productSaleStatus`, `skuSaleStatus`, `policyUpdatedAt`이다. ID는 문자열, 판매 상태·기준 출처는 metadata 객체다.
+  판매 속도 기준을 켜지 않은 SKU 의 `thresholdQuantity`는 이전과 같은 고정 기준 값이다.
   `optionValueKey`는 SKU의 옵션 값 ID 조합이며 옵션이 없으면 빈 문자열이다.
 - 판매 가능 수량은 이미 결제 전 선점분을 뺀 값이다. 이 API에서 선점량을 다시 차감하거나 실물 수량으로 표시하지 않는다.
-- 정렬은 판매 가능 수량 → SKU ID 오름차순으로 고정한다. 상품명·SKU 수와 무관하게 목록 1회·count 1회로 조회하며 count는 같은 조건을 쓴다.
+- 정렬은 판매 가능 수량 → SKU ID 오름차순으로 고정한다. 상품명·SKU 수와 무관하게 재주문 스냅숏 상태 1회·목록 1회·count 1회로 조회하며 count는 같은 조건을 쓴다.
   페이지·count는 읽기 전용 REPEATABLE_READ 트랜잭션의 같은 스냅숏이다. 화면의 수량은 조회 시점 값이며 구매 가능 여부를 예약하지 않는다.
 - 오류: `STOCK_ALERT_002` 잠금/트랜잭션 시간 초과 409. 필드 검증은 `STOCK_ALERT_101` 필수 기준,
   `102` 기준 0 이상, `103` SKU ID 양수, `104` page 0 이상, `105` size 1~100이다.
@@ -119,9 +123,10 @@ product 변경은 없다. PR-3a는 원천 클라이언트·순수 판정·상태
 
 ## 저장·동시성·감사
 
-`stock_alert_policy`는 `sku_id` PK, `threshold_quantity >= 0`, 감사 시각을 보관한다. 원본 재고 수량·관리 여부는 기존 `stock`이 계속 소유한다.
+`stock_alert_policy`는 `sku_id` PK, `threshold_quantity >= 0`, 판매 속도 opt-in `velocity_threshold_enabled`(기본 false), 감사 시각을 보관한다.
+원본 재고 수량·관리 여부는 기존 `stock`이 계속 소유한다.
 정책 설정·해제는 재고 행을 INSERT/UPDATE하거나 선점·확정·해제·복원을 호출하지 않는다. 신규 보조 인덱스는 없다.
-목록은 정책→SKU→상품 PK JOIN과 재고 PK LEFT JOIN이며 각 SKU당 최대 한 행이다.
+목록은 정책→SKU→상품 PK JOIN과 재고 PK LEFT JOIN이며 각 SKU당 최대 한 행이다. 판매 속도 기준을 쓸 때만 `reorder_suggestion` PK LEFT JOIN 이 더해진다.
 
 모든 PUT/DELETE는 기존 SKU 행을 먼저 잠근 뒤 부모 상품 삭제 여부를 읽고 정책을 저장/삭제한다. `@Version` 대신 이 공통 진입점으로
 첫 동시 등록·수정·삭제를 직렬화한다. 잠금 대기 2초, Facade 트랜잭션 상한 5초이며 원가 기준 쓰기와도 같은 SKU 잠금에 줄을 선다.
@@ -258,6 +263,45 @@ P2a에서는 준비 입력의 저장 계약만 배포한다. 실제 핸들러와
 **켜는 순서**: ① R1 · R2 운영 DDL 적용 → ② product 배포(게이트 OFF) → ③ 업무 결정 값 확인 후 `REORDER_SUGGESTION_ENABLED=true` 로 재기동 →
 ④ 첫 계산은 5분 뒤, 목록의 `calculatedAt` 확인. 롤백은 게이트 OFF(마지막 스냅숏은 남아 `stale=true` 로 보인다).
 
+## 판매 속도 기반 기준 (B안)
+
+고정 기준(`threshold_quantity`)은 그대로 두고, **SKU 단위 opt-in** 으로 판매 속도 기준을 함께 쓴다(#229 B안 결정). 켜지 않은 SKU 는 쿼리 결과 · 정렬 · 칸 값이 이전과 같다.
+
+```text
+적용 기준 = opt-in 이고 신선한 스냅숏에 재주문 시점 수량이 있으면 max(고정 기준, 재주문 시점 수량), 아니면 고정 기준
+재주문 시점 수량 = reorder_suggestion.reorder_point_quantity = ceil(sold × (L + S) / D)   (R2 산식 그대로)
+```
+
+- 판매 속도 항은 새로 계산하지 않고 재주문 추천 스냅숏(R2 · R3)을 재사용한다. 판매 기간 W · 안전 일수 S · 기본 납기는 `stock.reorder.*`, L 은 SKU 납기 ?? 기본 납기다.
+  별도 산출 설정은 없다. 납기가 없어 재주문 시점 수량이 null 이거나 스냅숏에 그 SKU 행이 없으면 고정 기준만 쓴다. 판매가 0 이면 재주문 시점 수량이 0 이라 고정 기준이 된다.
+- opt-in: 어드민 `PUT .../low-stock-policy` 본문의 선택 칸 `velocityThresholdEnabled`. **빠지거나 null 이면 기존 값을 유지**하고 처음 만드는 정책은 꺼짐이다 —
+  기존 FE 가 기준 수량만 다시 저장해도 opt-in 이 풀리지 않는다. 유지 값은 SKU 잠금 안에서 기존 정책을 읽어 정한다. 새 오류 코드는 없다.
+- 신선도: 스냅숏 상태 행(`reorder_snapshot_state`)의 계산 시각이 `지금 − stock.alert.velocity-threshold.max-snapshot-age` 이상일 때만 판매 속도 기준을 쓴다
+  (기본 6h, 1분~7일, 벗어나거나 빠지면 기동하지 않음 — `StockAlertVelocityThresholdProperties`). 상태 행이 없거나 오래되면(재계산 게이트 OFF · 장애)
+  **모든 SKU 가 고정 기준만** 쓰고 목록 쿼리는 스냅숏 테이블을 조인하지 않는 기존 쿼리 그대로다. 판정은 `StockAlertProcessor` 가 하고 포트에 boolean 으로 넘긴다.
+- 조회: 신선할 때만 `reorder_suggestion`(PK `sku_id`)을 LEFT JOIN 하고 `case when opt-in and 재주문 시점 수량 > 고정 기준 then 재주문 시점 수량 else 고정 기준 end` 를
+  적용 기준으로 쓴다(QueryDSL, SKU 당 한 행). 어드민 목록 · count · internal 커서가 같은 적용 기준을 쓰며 정렬(어드민 수량 → SKU 아이디, internal SKU 아이디)은 그대로다.
+  어드민 목록은 상태 행 · 목록 · count 를 같은 REPEATABLE_READ 읽기 트랜잭션에서 읽는다(쿼리 3회, SKU별 단건 조회 없음). 재고 · 선점 행은 읽기만 한다.
+- 응답 칸(어드민 · internal 목록 공통): `thresholdQuantity` = 적용 기준, `configuredThresholdQuantity` = 저장된 고정 기준,
+  `velocityThresholdQuantity` = opt-in 이고 신선한 스냅숏에 값이 있을 때의 재주문 시점 수량(고정 기준보다 작아도 싣는다, 없으면 null),
+  `thresholdBasis` = `{code,name,description}` — `SALES_VELOCITY`("판매 속도 기준")는 적용 기준이 판매 속도 값에서 왔을 때(고정 기준보다 클 때)만, 그 밖은 `FIXED`("고정 기준").
+  정책 GET/PUT 응답에는 `velocityThresholdEnabled` 가 더해진다. operations 품절 임박 점검은 `skuId` 만 읽으므로 바뀌지 않고, opt-in SKU 가 판매 속도 기준으로
+  새로 품절 임박이 되면 기존 규칙대로 새 알림 대상이 된다(스냅숏이 오래돼 고정 기준으로 돌아가면 부재 · 해소 판정 대상).
+- 운영 DDL(앱 배포 전, 스냅숏 `ddl/product-schema.sql` 과 같음):
+
+  ```sql
+  set client_encoding = 'UTF8';
+  begin;
+  alter table if exists product.stock_alert_policy add column velocity_threshold_enabled boolean default false not null;
+  comment on column product.stock_alert_policy.velocity_threshold_enabled is
+      '판매 속도 기준 opt-in. 켜면 적용 기준 = max(고정 기준, 신선한 재주문 추천 스냅숏의 재주문 시점 수량)';
+  commit;
+  ```
+
+- 켜는 순서: ① 위 DDL 적용 → ② product 배포(기존 정책은 모두 opt-in false 라 동작 변화 없음) → ③ 재주문 추천 정기 재계산
+  `REORDER_SUGGESTION_ENABLED=true`(R3 켜는 순서)가 켜져 있어야 스냅숏이 신선하게 유지되어 판매 속도 기준이 실제로 동작한다 → ④ 운영자가 SKU 별로 opt-in.
+  롤백은 이전 이미지(컬럼은 남겨도 무해) 또는 재계산 게이트 OFF(스냅숏이 오래되면 자동으로 고정 기준만 쓴다). 새 Vault 비밀은 없다.
+
 ## 고객 재입고 알림 신청 (③-1)
 
 로그인 고객이 품절 옵션(SKU)에 재입고 알림을 신청 · 취소한다. product 는 **신청을 저장하고, 재입고 때 트리거만 낸다**(아래 ③-2b) —
@@ -301,6 +345,11 @@ H2 웹 흐름은 실제 저장·교체·해제, 정책 변경 전후 재고 수�
 PostgreSQL 테스트는 재고 미등록·0·기준과 같음·기준 초과·무제한·숨김·판매 중지·삭제·미설정,
 페이지/count·정렬과 첫 동시 등록·설정 후 삭제의 SKU 잠금을 실제로 실행한다. 감사 단위 테스트는 성공/실패·운영자 전달을 확인한다.
 Docker가 없는 로컬에서는 PostgreSQL 테스트를 건너뛰며 CI에서 실행한다.
+
+판매 속도 기준(B안)은 `StockAlertPolicyTest`(opt-in 유지 규칙 · 기준 출처), `StockAlertProcessorTest`(신선도 없음 · 경계 포함 · 1µs 초과 · 커서),
+`StockAlertVelocityThresholdPropertiesTest`(범위), 프레젠터 · 컨트롤러 시험(칸 · 요청 JSON), H2 흐름 `StockAlertFlowIntegrationTest` ·
+`StockAlertInternalFlowIntegrationTest`(opt-in 아님 · max · 납기 null · 행 없음 · 경계 · count · 정렬 · 오래된 스냅숏)와
+`StockAlertPolicyRepositoryAdapterTest`(PostgreSQL — 같은 판정과 쿼리 3회)로 확인한다.
 
 정기 점검은 `LowStockAlertPolicyTest`(판정), `LowStockObservationClientTest`(원천 계약), `LowStockAlertPersistenceH2Test`/`PostgresTest`(저장 계약),
 `LowStockAlertSchedulerFacadeTest`(순서·실패 경계·잘린 스캔), `LowStockAlertActivationTest`(게이트·설정 범위),
