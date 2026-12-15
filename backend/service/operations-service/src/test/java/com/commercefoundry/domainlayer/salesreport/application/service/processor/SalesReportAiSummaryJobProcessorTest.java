@@ -18,6 +18,7 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.security.principal.AdminPermission;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -203,6 +204,40 @@ class SalesReportAiSummaryJobProcessorTest {
         String result = handler().execute(execution).resultJson();
         assertThat(summaries.readResult(PARENT_JOB_ID, REPORT_ID, result)).containsExactly(
             "저장 집계 기준 KRW 결제 금액은 2,000원입니다.", "저장 집계 기준 KRW 순매출은 2,000원입니다.", "저장 집계 기준 KRW 환불 금액은 0원입니다.");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2000, 1000, +100.00%", "1000, 4000, -75.00%", "1000, 3000, -66.67%", "1000, 1000, 0.00%"})
+    void rendersNetChangeRateOnlyFromVerifiedStoredRate(long currentNet, long previousNet, String percent) {
+        var rows = new SalesDailyRowsQueryResult(List.of(orderSummary(DAY.startDate(), currentNet)), List.of(), List.of(), List.of());
+        var content = SalesReportContent.assemble(DAY, ZoneId.of("Asia/Seoul"), rows, List.of(orderSummary(DAY.previous().startDate(), previousNet)), true);
+        String json = mapper.writeValueAsString(content);
+        String rateLine = "저장 집계 기준 KRW 직전 기간 대비 순매출 증감률은 " + percent + "입니다.";
+        prepare("v2", json, 65536);
+        when(ai.select(anyList(), eq(SUMMARY_JOB_ID))).thenReturn(List.of("KRW_NET_AMOUNT", "KRW_NET_AMOUNT_CHANGE", "KRW_NET_AMOUNT_CHANGE_RATE"));
+
+        String result = handler().execute(execution).resultJson();
+        List<String> lines = summaries.readResult(PARENT_JOB_ID, REPORT_ID, result);
+        assertThat(lines).hasSize(3).last().isEqualTo(rateLine);
+        var detail = new SalesReportInfo(REPORT_ID, DAY.type(), DAY.startDate(), DAY.endDate(), SalesReport.Source.SCHEDULED, PARENT_JOB_ID,
+            "v2", Instant.parse("2026-11-30T00:00:00Z"), mapper.readTree(json), content.notices());
+        assertThat(summaries.matchesSnapshot(lines, detail)).isTrue();
+
+        // 저장 증감률이 증감액 ÷ 직전 순매출과 다르거나 숫자가 아니면 증감률 문장만 후보에서 빠진다.
+        ObjectNode tampered = mapper.valueToTree(content);
+        var netChange = (ObjectNode) tampered.path("currencies").path(0).path("comparison").path("netAmount");
+        for (String stored : List.of("wrong number", "string", "null")) {
+            switch (stored) {
+                case "wrong number" -> netChange.put("rate", new BigDecimal("0.1234"));
+                case "string" -> netChange.put("rate", netChange.path("rate").asString());
+                default -> netChange.putNull("rate");
+            }
+            assertThat(summaries.facts(report("v2", mapper.writeValueAsString(tampered)))).extracting(SalesReportSummaryFact::id)
+                .contains("KRW_NET_AMOUNT_CHANGE").doesNotContain("KRW_NET_AMOUNT_CHANGE_RATE");
+            var tamperedDetail = new SalesReportInfo(REPORT_ID, DAY.type(), DAY.startDate(), DAY.endDate(), SalesReport.Source.SCHEDULED,
+                PARENT_JOB_ID, "v2", Instant.parse("2026-11-30T00:00:00Z"), tampered.deepCopy(), content.notices());
+            assertThat(summaries.matchesSnapshot(lines, tamperedDetail)).isFalse();
+        }
     }
 
     @Test
