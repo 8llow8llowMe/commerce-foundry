@@ -48,6 +48,8 @@ const failedMetric = '불러오지 못했습니다. 아래 버튼으로 다시 �
 const questionPath = '/api/v1/admin/assistant/questions';
 const questionId = '4611686018427387981';
 const questionResult = '/assistant/questions/' + questionId;
+const recheckedQuestionId = '4611686018427387983';
+const recheckedQuestionResult = '/assistant/questions/' + recheckedQuestionId;
 const questionPeriod = { code: 'WEEKLY', name: '주간', description: '' };
 const questionStart = '2026-11-23';
 const questionEnd = '2026-11-29';
@@ -55,6 +57,7 @@ const questionSourceJobId = '4611686018427387982';
 const questionErrors = {
   403: { code: 'SECURITY_005', message: 'Synthetic intake access denied' },
   429: { code: 'GATEWAY_006', message: 'Synthetic intake limit' },
+  503: { code: 'OPERATIONS_ASSISTANT_503', message: 'Synthetic question storage failure' },
 };
 
 async function startQuestionGateway(gateway) {
@@ -65,6 +68,7 @@ async function startQuestionGateway(gateway) {
   const observations = [];
   const problems = [];
   let submissionForbidden = false;
+  let storageFailureStart = null;
   function reply(response, status, dataBody, headers = {}) {
     response.writeHead(status, {
       'Content-Type': 'application/json',
@@ -110,6 +114,7 @@ async function startQuestionGateway(gateway) {
           sourceFailureDate: null,
         });
       }
+      const activeQuestionId = storageFailureStart === null ? questionId : recheckedQuestionId;
       if (pathname === questionPath) {
         assert.equal(request.method, 'POST');
         assert.equal(url.search, '');
@@ -118,14 +123,16 @@ async function startQuestionGateway(gateway) {
         assert.match(key, /^[0-9a-f-]{36}$/i);
         submissions.push({ body, key });
         if (submissionForbidden) return reply(response, 403, null);
-        if (submissions.length === 1) {
+        const attempt = submissions.length - (storageFailureStart ?? 0);
+        if (attempt === 1) {
+          if (storageFailureStart !== null) return reply(response, 503, null);
           arrived.resolve();
           await release.promise;
           return reply(response, 429, null, { 'Retry-After': '10' });
         }
-        assert.equal(submissions.length, 2, 'Only one explicit retry is expected');
+        assert.equal(attempt, 2, 'Only one explicit retry is expected');
         return reply(response, 202, {
-          questionId,
+          questionId: activeQuestionId,
           replayed: false,
           periodType: questionPeriod,
           startDate: questionStart,
@@ -137,10 +144,10 @@ async function startQuestionGateway(gateway) {
       if (isQuestion) {
         assert.equal(request.method, 'GET');
         resultReads.push(pathname);
-        assert.equal(pathname, questionPath + '/' + questionId);
-        assert.equal(submissions.length, 2);
+        assert.equal(pathname, questionPath + '/' + activeQuestionId);
+        assert.equal(submissions.length - (storageFailureStart ?? 0), 2);
         return reply(response, 200, {
-          questionId,
+          questionId: activeQuestionId,
           status: { code: 'SUCCEEDED' },
           retryScheduledAt: null,
           source: null,
@@ -175,6 +182,12 @@ async function startQuestionGateway(gateway) {
       submissionForbidden = true;
       return () => {
         submissionForbidden = false;
+      };
+    },
+    failFirstQuestionWrite() {
+      storageFailureStart = submissions.length;
+      return () => {
+        storageFailureStart = null;
       };
     },
     async close() {
@@ -651,6 +664,106 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
       'ADMIN',
       { allowQuestionSubmit: true },
     ),
+  );
+
+  await t.test(
+    '질문 저장 실패 후 명시적 재확인으로 같은 요청을 보내고 받은 ID만 연다',
+    (scenario) =>
+      withPage(
+        async (page) => {
+          scenario.after(questions.failFirstQuestionWrite());
+          const submissionStart = questions.submissions.length;
+          const observationStart = questions.observations.length;
+          const resultReadStart = questions.resultReads.length;
+          const browserPosts = [];
+          const browserObservations = [];
+          const resultPages = [];
+          const browserResultReads = [];
+          page.on('request', (request) => {
+            const url = new URL(request.url());
+            if (url.origin !== origin) return;
+            if (url.pathname === questionPath && request.method() === 'POST') {
+              browserPosts.push(request);
+            }
+            if (url.pathname === SALES_REPORT_OBSERVATION) browserObservations.push(url.search);
+            if (url.pathname.startsWith('/assistant/questions/')) resultPages.push(url.pathname);
+            if (url.pathname.startsWith(questionPath + '/')) browserResultReads.push(url.pathname);
+          });
+
+          async function submitAndWait(button) {
+            const [response] = await Promise.all([
+              page.waitForResponse(
+                (response) =>
+                  response.url() === origin + questionPath &&
+                  response.request().method() === 'POST',
+              ),
+              button.click(),
+            ]);
+            return response;
+          }
+
+          const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+          const intake = assistant.getByRole('form', { name: '운영 비서 질문 접수', exact: true });
+          const weekly = intake.getByRole('radio', { name: '지난주 순매출은 얼마였나요?' });
+          const usd = intake.getByRole('radio', { name: '달러(USD)' });
+          const send = intake.getByRole('button', { name: '질문 보내기', exact: true });
+          const recheck = intake.getByRole('button', { name: '접수 결과 다시 확인', exact: true });
+
+          assert.equal((await page.goto(origin)).status(), 200);
+          await weekly.check();
+          await usd.check();
+          await assistant
+            .getByRole('textbox', { name: '발급된 질문 ID', exact: true })
+            .fill(questionId);
+          const failure = await submitAndWait(send);
+          assert.equal(failure.status(), 503);
+          assert.equal((await failure.json()).dataHeader.resultCode, 'OPERATIONS_ASSISTANT_503');
+          await expectVisibleText(
+            intake,
+            '질문이 접수됐는지 확인하지 못했습니다. 접수 결과를 다시 확인해 주세요.',
+          );
+          assert.equal(await recheck.isEnabled(), true);
+          await page.clock.runFor(10_000);
+          assert.equal(await recheck.isEnabled(), true);
+          assert.equal(await weekly.isChecked(), true);
+          assert.equal(await usd.isChecked(), true);
+          assert.equal(page.url(), origin + '/');
+          assert.equal(browserPosts.length, 1);
+          assert.equal(questions.submissions.length - submissionStart, 1);
+          assert.deepEqual(questions.observations.slice(observationStart), ['?period=WEEKLY']);
+          assert.deepEqual(resultPages, []);
+          assert.deepEqual(browserResultReads, []);
+          assert.deepEqual(questions.resultReads.slice(resultReadStart), []);
+
+          const accepted = await submitAndWait(recheck);
+          assert.equal(accepted.status(), 202);
+          assert.equal((await accepted.json()).dataBody.questionId, recheckedQuestionId);
+          await page.waitForURL(origin + recheckedQuestionResult);
+          await expectVisibleText(page.getByRole('main'), '질문 상태 완료.');
+
+          assert.equal(browserPosts.length, 2);
+          const submissions = questions.submissions.slice(submissionStart);
+          assert.equal(submissions.length, 2);
+          assert.deepEqual(submissions[0].body, {
+            periodType: 'WEEKLY',
+            date: questionStart,
+            currency: 'USD',
+            sourceSalesReportJobId: questionSourceJobId,
+          });
+          assert.deepEqual(submissions[1], submissions[0]);
+          assert.deepEqual(questions.observations.slice(observationStart), ['?period=WEEKLY']);
+          assert.deepEqual(browserObservations, ['?period=WEEKLY']);
+          assert.deepEqual([...new Set(resultPages)], [recheckedQuestionResult]);
+          const resultEndpoint = questionPath + '/' + recheckedQuestionId;
+          for (const pathname of browserResultReads) assert.equal(pathname, resultEndpoint);
+          assert.deepEqual(
+            [...new Set(questions.resultReads.slice(resultReadStart))],
+            [resultEndpoint],
+          );
+        },
+        'ADMIN',
+        { allowQuestionSubmit: true },
+      ),
   );
 
   await t.test('운영 비서는 질문 접수 칸과 리포트 조회·재조회 상태를 구분한다', () =>
