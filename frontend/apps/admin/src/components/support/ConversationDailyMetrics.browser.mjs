@@ -26,6 +26,7 @@ const pageUrl = `${origin}/support/conversations/metrics`;
 const path = '/api/v1/admin/support/metrics';
 const stalePeriod = { from: '2024-01-03', to: '2024-01-04' };
 const mixedPeriod = { from: '2024-02-08', to: '2024-02-13' };
+const limitedPeriod = { from: '2024-03-01', to: '2024-03-02' };
 const target = (period) => `${path}?${new URLSearchParams({ ...period, groupBy: 'DAY' })}`;
 
 const unsupplied = {
@@ -130,8 +131,12 @@ const held = holdResponse({
   ]),
 });
 
-function respond(res, { dataBody = null, status = 200, code = null }) {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+function respond(res, { dataBody = null, status = 200, code = null, headers = {} }) {
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    ...headers,
+  });
   res.end(JSON.stringify({ dataHeader: { success: status < 400, resultCode: code }, dataBody }));
 }
 
@@ -149,11 +154,13 @@ function emptyPeriod(requestUrl) {
 
 const requests = [];
 const plans = [
-  held,
-  { dataBody: mixedBody },
-  { status: 503, code: 'SUPPORT_504' },
-  { dataBody: mixedBody },
-  { status: 403, code: 'SECURITY_005' },
+  [stalePeriod, held],
+  [mixedPeriod, { dataBody: mixedBody }],
+  [mixedPeriod, { status: 503, code: 'SUPPORT_504' }],
+  [mixedPeriod, { dataBody: mixedBody }],
+  [limitedPeriod, { status: 429, code: 'GATEWAY_006', headers: { 'retry-after': '2' } }],
+  [limitedPeriod, { dataBody: body(limitedPeriod, [stored(limitedPeriod.from, noLedger)]) }],
+  [limitedPeriod, { status: 403, code: 'SECURITY_005' }],
 ];
 const gateway = createServer((req, res) => {
   const { method, url, headers } = req;
@@ -181,9 +188,8 @@ const gateway = createServer((req, res) => {
   if (!bearer) return respond(res, { status: 401 });
   if (method !== 'GET') return respond(res, { status: 405 });
   if (requests.length === 1) return respond(res, { dataBody: emptyPeriod(requestUrl) });
-  const expectedPeriod = requests.length === 2 ? stalePeriod : mixedPeriod;
-  const plan = plans.shift();
-  if (url !== target(expectedPeriod) || !plan) return respond(res, { status: 500 });
+  const [expectedPeriod, plan] = plans.shift() ?? [];
+  if (!plan || url !== target(expectedPeriod)) return respond(res, { status: 500 });
   if (plan.send) {
     void plan.send(res);
     return;
@@ -271,6 +277,7 @@ async function assertResponse(result, status, code = null) {
   assert.equal(response.status(), status);
   assert.equal(await response.headerValue('cache-control'), 'private, no-store');
   if (code !== null) assert.equal((await response.json()).dataHeader.resultCode, code);
+  return response;
 }
 
 async function submitPeriod(page, period) {
@@ -280,7 +287,7 @@ async function submitPeriod(page, period) {
 }
 
 test(
-  '상담·원장 상태를 구분하고 늦은 기간 응답, 503 재시도, 403을 처리한다',
+  '상담·원장 상태를 구분하고 늦은 기간 응답, 503·429 재조회, 403을 처리한다',
   { timeout: 60_000 },
   async () => {
     const context = await browser.newContext({
@@ -297,12 +304,16 @@ test(
     await context.addCookies([operatorCookie(origin)]);
     try {
       const page = await context.newPage();
+      await page.clock.install();
       const seen = [];
       page.on('request', (request) => {
         if (new URL(request.url()).pathname === path) seen.push(request);
       });
       assert.equal((await page.goto(pageUrl)).status(), 200);
-      await page.getByRole('status').getByText('선택한 기간에 저장된 집계가 없습니다.').waitFor();
+      const emptyNotice = page
+        .getByRole('status')
+        .getByText('선택한 기간에 저장된 집계가 없습니다.');
+      await emptyNotice.waitFor();
       const metrics = page.getByRole('region', { name: '일별 지표 표' });
       const costs = page.getByRole('region', { name: '일별 AI 비용 표' });
       assert.equal(await metrics.count(), 0);
@@ -396,10 +407,59 @@ test(
       assert.equal(await query.evaluate((button) => button === document.activeElement), true);
       assert.equal(await failureNotice.count(), 0);
 
-      const denied = metricsResponse(page, target(mixedPeriod));
+      const deniedNotice = page.getByRole('status').getByText('이 기능을 사용할 권한이 없습니다.');
+      const limitedTarget = target(limitedPeriod);
+      const beforeLimit = { browser: seen.length, gateway: requests.length };
+      const limited = metricsResponse(page, limitedTarget);
+      await submitPeriod(page, limitedPeriod);
+      const limitedResponse = await assertResponse(limited, 429, 'GATEWAY_006');
+      assert.equal(await limitedResponse.headerValue('retry-after'), '2');
+      await failureNotice.waitFor();
+      const periodLabel = page.getByText(
+        `조회 기간 (서울) ${limitedPeriod.from} ~ ${limitedPeriod.to} 직전`,
+        { exact: true },
+      );
+      await periodLabel.waitFor();
+      const startDate = page.getByLabel('시작일 (포함)');
+      assert.equal(await startDate.inputValue(), limitedPeriod.from);
+      assert.equal(await page.getByLabel('종료일 (제외)').inputValue(), limitedPeriod.to);
+      assert.equal(await emptyNotice.count(), 0);
+      assert.equal(await deniedNotice.count(), 0);
+      assert.equal(await metrics.count(), 0);
+      assert.equal(await costs.count(), 0);
+
+      await page.clock.runFor(3_000);
+      await failureNotice.waitFor();
+      assert.deepEqual(
+        seen.slice(beforeLimit.browser).map((request) => request.url()),
+        [origin + limitedTarget],
+      );
+      assert.deepEqual(
+        requests.slice(beforeLimit.gateway).map((request) => request.target),
+        [limitedTarget],
+      );
+
+      await startDate.fill('2024-02-29');
+      const recovered = metricsResponse(page, limitedTarget);
+      await page.getByRole('button', { name: '다시 불러오기', exact: true }).click();
+      await assertResponse(recovered, 200);
+      await row(limitedPeriod.from).waitFor();
+      assert.deepEqual((await cells(limitedPeriod.from)).slice(1, 4), ['0', '0', '미산출']);
+      await costs
+        .getByRole('row')
+        .filter({ hasText: limitedPeriod.from })
+        .getByText('비용 조회 불가', { exact: true })
+        .waitFor();
+      assert.equal(await row('2024-02-11').count(), 0);
+      assert.equal(await groupRow('synthetic-model').count(), 0);
+      assert.equal(await periodLabel.count(), 1);
+      assert.equal(await failureNotice.count(), 0);
+
+      await startDate.fill(limitedPeriod.from);
+      const denied = metricsResponse(page, limitedTarget);
       await query.click();
       await assertResponse(denied, 403, 'SECURITY_005');
-      await page.getByRole('status').getByText('이 기능을 사용할 권한이 없습니다.').waitFor();
+      await deniedNotice.waitFor();
       assert.equal(await metrics.count(), 0);
       assert.equal(await costs.count(), 0);
       assert.equal(await query.count(), 0);
@@ -409,7 +469,8 @@ test(
       const targets = [
         target({ from: initialQuery.get('from'), to: initialQuery.get('to') }),
         target(stalePeriod),
-        ...Array(4).fill(target(mixedPeriod)),
+        ...Array(3).fill(target(mixedPeriod)),
+        ...Array(3).fill(limitedTarget),
       ];
       assert.deepEqual(
         seen.map((request) => [request.method(), request.url()]),
