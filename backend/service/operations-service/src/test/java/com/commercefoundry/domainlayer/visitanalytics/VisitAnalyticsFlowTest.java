@@ -113,6 +113,7 @@ class VisitAnalyticsFlowTest {
              "utmCampaign":"%s","consent":true}
             """;
         String rejectedEvent = event.formatted(rejectedId, referrerHost, campaign);
+        long countryRowsBefore = countryRows();
 
         // 신뢰 헤더가 없으면 전달 주소나 소켓 주소로 헤더 검사를 대체하지 않는다.
         mvc.perform(post(EVENTS).contentType(MediaType.APPLICATION_JSON).header(HttpHeaders.USER_AGENT, "Mozilla/5.0")
@@ -162,6 +163,8 @@ class VisitAnalyticsFlowTest {
             union all select utm_campaign from operations.visit_utm_daily where visit_day = ?
             """, String.class, day, day, day, day)).allSatisfy(label ->
                 assertThat(label).doesNotContainIgnoringCase(forwardedIp, peerIp, realIp, SUBJECT));
+        // 국가 수집 플래그 기본값(false)에서는 동의한 유입도 국가 집계를 만들지 않는다
+        assertThat(countryRows()).isEqualTo(countryRowsBefore);
         mvc.perform(traffic("/countries", day, day, MemberRole.ADMIN)).andExpect(status().isNotFound())
             .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")));
         assertThat(output.getAll()).doesNotContainIgnoringCase(forwardedIp, peerIp, realIp, SUBJECT);
@@ -283,10 +286,10 @@ class VisitAnalyticsFlowTest {
         LocalDate day = LocalDate.of(2021, 3, 1);
         jdbc.batchUpdate("insert into operations.visit_referrer_daily (visit_day, referrer_host, landing_count) values (?, ?, 1)",
             java.util.stream.IntStream.range(0, 2000).mapToObj(i -> new Object[]{day, "site" + i + ".example"}).toList());
-        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "late.example", null);
-        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "late-too.example", null);
-        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "site7.example", null);
-        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "late.example", null, null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "late-too.example", null, null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, "site7.example", null, null);
+        store.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null, null);
 
         assertThat(jdbc.queryForObject("select landing_count from operations.visit_referrer_daily where visit_day = ? and referrer_host = '*'",
             Long.class, day)).isEqualTo(2L);
@@ -307,7 +310,7 @@ class VisitAnalyticsFlowTest {
         long product = 99210L;
         store.recordProductView(expired, product, old);
         store.recordProductView(UUID.randomUUID(), product, old.plusDays(1));
-        store.recordPageView(UUID.randomUUID(), old, VisitPage.CART, true, "expired.example", VisitUtm.ofNullable("old", null, null));
+        store.recordPageView(UUID.randomUUID(), old, VisitPage.CART, true, "expired.example", VisitUtm.ofNullable("old", null, null), null);
         store.recordDwell(UUID.randomUUID(), old, VisitPage.CART, 10);
         store.purgeBefore(old.plusDays(2), old.plusDays(1));
 
@@ -340,6 +343,10 @@ class VisitAnalyticsFlowTest {
         } finally {
             jdbc.update("delete from operations.visit_country_daily where country_code = 'KR' and visit_day <= ?", cutoff);
         }
+    }
+
+    private long countryRows() {
+        return jdbc.queryForObject("select count(*) from operations.visit_country_daily", Long.class);
     }
 
     private static MockHttpServletRequestBuilder eventRequest(String body) {
