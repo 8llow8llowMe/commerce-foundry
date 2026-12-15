@@ -52,7 +52,7 @@ public class RestockAlertProcessor {
         if (!soldOut(skuId)) {
             throw new RestockAlertException(RestockAlertErrorCode.IN_STOCK);
         }
-        if (subscriptionRepositoryPort.countByMember(memberId) >= RestockAlertSubscription.MAX_PER_MEMBER) {
+        if (subscriptionRepositoryPort.countLimitedByMember(memberId) >= RestockAlertSubscription.MAX_PER_MEMBER) {
             throw new RestockAlertException(RestockAlertErrorCode.LIMIT_EXCEEDED);
         }
         RestockAlertSubscription created = subscriptionRepositoryPort.insert(
