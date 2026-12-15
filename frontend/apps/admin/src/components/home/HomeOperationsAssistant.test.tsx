@@ -2,7 +2,7 @@ import { ApiError } from '@cf/api-client';
 import { renderToReadableStream } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadAssistantEvidence } from '@/lib/home/assistant-evidence';
-import { HomeOperationsAssistant } from './HomeOperationsAssistant';
+import { HomeAssistantQuestionEntry, HomeOperationsAssistant } from './HomeOperationsAssistant';
 
 const { cookies, serverFetch } = vi.hoisted(() => ({
   cookies: vi.fn(),
@@ -30,8 +30,9 @@ function observe(status: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function operator(role: string) {
-  const token = 'e30.' + Buffer.from(JSON.stringify({ role })).toString('base64url') + '.fixture';
+function operator(role: string, sub = '105') {
+  const token =
+    'e30.' + Buffer.from(JSON.stringify({ role, sub })).toString('base64url') + '.fixture';
   cookies.mockResolvedValue({ get: () => ({ value: token }) });
 }
 
@@ -103,5 +104,22 @@ describe('HomeOperationsAssistant', () => {
     ).resolves.toEqual({
       kind: 'error',
     });
+  });
+
+  it('질문 접수 칸은 REPORT_READ 역할과 현재 회원 ID가 있을 때만 보인다', async () => {
+    const entry = async () => {
+      const stream = await renderToReadableStream(await HomeAssistantQuestionEntry());
+      await stream.allReady;
+      return new Response(stream).text();
+    };
+    operator('MANAGER');
+    const form = await entry();
+    expect(form).toContain('aria-label="운영 비서 질문 접수"');
+    expect(form).toContain('어제 순매출은 얼마였나요?');
+    operator('STAFF');
+    expect(await entry()).toContain('질문하려면 매출 리포트 조회 권한이 필요합니다.');
+    operator('ADMIN', 'not-a-member');
+    expect(await entry()).not.toContain('<form');
+    expect(serverFetch).not.toHaveBeenCalled();
   });
 });

@@ -2,6 +2,11 @@ import { errorEnvelope } from '@cf/api-client';
 import { createProxyHandler, readCookie } from '@cf/api-client/server';
 import { authCookies } from '@/lib/auth-cookies';
 import { memberIdOfToken } from '@/lib/auth/session-member';
+import {
+  ASSISTANT_QUESTION_OPERATOR_HEADER,
+  ASSISTANT_QUESTION_PATH,
+  ASSISTANT_QUESTION_SESSION_CHANGED,
+} from '@/lib/assistant/question-intake';
 import { bffOptions } from '@/lib/bff-options';
 import {
   PREFLIGHT_OPERATOR_HEADER,
@@ -77,6 +82,9 @@ function sessionGuard({ method, headers }: Request, pathname: string) {
   }
   if (isSalesReportRegistration(method, pathname)) {
     return { header: SALES_REPORT_OPERATOR_HEADER, code: SALES_REPORT_SESSION_CHANGED };
+  }
+  if (method === 'POST' && normalizedRequestPath(pathname) === ASSISTANT_QUESTION_PATH) {
+    return { header: ASSISTANT_QUESTION_OPERATOR_HEADER, code: ASSISTANT_QUESTION_SESSION_CHANGED };
   }
   if (method === 'POST' && normalizedRequestPath(pathname) === REORDER_EXPLANATION_PATH) {
     return {

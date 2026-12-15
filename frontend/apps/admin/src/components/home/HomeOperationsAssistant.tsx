@@ -1,15 +1,18 @@
 import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { authCookies } from '@/lib/auth-cookies';
-import { permissionsOf } from '@/lib/auth/permissions';
+import { assistantQuestionOperator } from '@/lib/assistant/question-intake';
+import { canAccessPath, permissionsOf } from '@/lib/auth/permissions';
 import { loginHref } from '@/lib/auth/return-path';
-import { operatorRoleOfToken } from '@/lib/auth/session-member';
+import { memberIdOfToken, operatorRoleOfToken } from '@/lib/auth/session-member';
 import {
   DAILY_REPORT_STATUS,
   loadAssistantEvidence,
   type AssistantEvidence,
 } from '@/lib/home/assistant-evidence';
+import { SALES_REPORTS_HREF } from '@/lib/sales-report/query';
 import { serverFetch } from '@/lib/server-api';
+import { HomeAssistantQuestionIntake } from './HomeAssistantQuestionIntake';
 import { HomeAssistantQuestionLookup } from './HomeAssistantQuestionLookup';
 import { HomeAssistantReportStatus, type ReportStatusView } from './HomeAssistantReportStatus';
 
@@ -54,6 +57,23 @@ function reportStatusView(evidence: AssistantEvidence): ReportStatusView {
 async function readOperatorRole() {
   const store = await cookies();
   return operatorRoleOfToken(store.get(authCookies.accessName)?.value);
+}
+
+/** 작업자 ID는 BFF 세션 가드가 제출 시점의 쿠키와 대조한다(다른 탭에서 계정이 바뀐 뒤 제출 차단). */
+export async function HomeAssistantQuestionEntry() {
+  const store = await cookies();
+  const token = store.get(authCookies.accessName)?.value;
+  const role = operatorRoleOfToken(token);
+  const operatorId = assistantQuestionOperator(role, memberIdOfToken(token));
+  if (operatorId === null) {
+    return <p className="mt-1 text-muted-fg">질문하려면 매출 리포트 조회 권한이 필요합니다.</p>;
+  }
+  return (
+    <HomeAssistantQuestionIntake
+      operatorId={operatorId}
+      canOpenReports={canAccessPath(permissionsOf(role), SALES_REPORTS_HREF, role)}
+    />
+  );
 }
 
 export async function HomeAssistantQuestionRecovery() {
