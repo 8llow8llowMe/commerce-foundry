@@ -13,30 +13,32 @@ import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.util.OptionalLong;
+import java.util.concurrent.ThreadLocalRandom;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.Page;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * 감사 로그 테이블 — PostgreSQL 컨테이너에 DDL 스냅숏을 적용하고 {@code ddl-auto=validate} 로 엔티티와 대조한 뒤 실제로 넣고 읽는다.
- * 어댑터가 REQUIRES_NEW 로 커밋하므로 테스트 트랜잭션을 끈다 — 행이 컨테이너에 남아 관리자 아이디로 걸러 본다.
+ * 어댑터가 REQUIRES_NEW 로 커밋하므로 테스트 트랜잭션을 끄고, 실행 뒤 이 시험이 만든 행만 정리한다.
  * Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -56,15 +58,36 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 class AdminAuditLogPersistenceAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/auth-schema.sql");
+    static final PostgreSQLContainer POSTGRES = MemberRepositoryPostgres.instance();
+
+    private final long admin = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE);
 
     @Autowired
     private AdminAuditPort adminAuditPort;
 
     @Autowired
     private AdminAuditLogRepositoryPort adminAuditLogRepositoryPort;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @BeforeAll
+    @AfterAll
+    static void verifyAuditLogIsEmpty(@Autowired JdbcTemplate jdbc) {
+        assertThat(jdbc.queryForObject("select count(*) from auth.admin_audit_log", Long.class))
+            .as("공유 PostgreSQL의 관리자 감사 로그 잔여 행")
+            .isZero();
+    }
+
+    @AfterEach
+    void removeCommittedFixtures() {
+        // 로그인 실패는 행위자 없이 대상에만 합성 관리자 ID를 저장한다.
+        jdbc.update("""
+            delete from auth.admin_audit_log
+            where actor_member_id = ? or (actor_member_id is null and target = ?)
+            """, admin, "member:" + admin);
+    }
 
     @TestConfiguration
     static class Ids {
@@ -78,8 +101,6 @@ class AdminAuditLogPersistenceAdapterTest {
     @Test
     @DisplayName("행위마다 한 행(행위자 · 대상이 없는 로그인 실패는 행이 없다) — 시각이 채워지고, 조건마다 아이디 내림차순 · 전체 건수는 같은 조건이다")
     void insertsAndFinds() {
-        // 이 클래스는 테스트가 하나이고 컨테이너도 이 클래스 것이라 행은 아래 셋뿐이다
-        long admin = System.nanoTime();
         adminAuditPort.adminLoginSucceeded(admin);
         adminAuditPort.membersSearched(admin, MemberRole.ADMIN, 1, 50);
         adminAuditPort.adminLoginFailed(OptionalLong.empty());
