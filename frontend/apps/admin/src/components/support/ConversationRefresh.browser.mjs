@@ -633,6 +633,224 @@ test(
 );
 
 test(
+  '상담 상세 GET의 일시 실패를 빈 이관 근거와 구분하고 같은 상담의 조회만 재시도한다',
+  { timeout: 45_000 },
+  async () => {
+    const emptyId = '474';
+    const emptyPath = `${CONVERSATIONS_PATH}/${emptyId}`;
+    const emptyMessages = messagesTarget(0, emptyId);
+    const hiddenMemberId = '9007199254740913';
+    const current = handoffDetail(CONVERSATION_ID, {
+      reason: ['CUSTOMER_REQUEST', '고객 요청'],
+      actorType: ['CUSTOMER', '회원 고객'],
+      requestedAt: '2026-01-01T00:00:01Z',
+    });
+    current.conversation.memberId = hiddenMemberId;
+    current.conversation.messageCount = 1;
+    current.events[0].actorMemberId = hiddenMemberId;
+    current.conversation.customerType = current.events[0].actorType;
+    const inboxSummary = handoffDetail(CONVERSATION_ID, {
+      reason: ['AI_FAILURE', 'AI 응답 실패'],
+      actorType: ['SYSTEM', '자동 처리'],
+      requestedAt: '2025-12-31T23:55:00Z',
+    }).conversation;
+    inboxSummary.memberId = current.conversation.memberId;
+    inboxSummary.messageCount = current.conversation.messageCount;
+    inboxSummary.customerType = current.conversation.customerType;
+    const empty = {
+      conversation: {
+        ...current.conversation,
+        id: emptyId,
+        memberId: '202',
+        status: current.events[0].fromStatus,
+        handoffReason: null,
+        handoffRequestedAt: null,
+        messageCount: 0,
+      },
+      events: [],
+    };
+    const emptyPage = { ...messagePage(0, [], 0), conversationId: emptyId };
+    const returning = holdResponse({ dataBody: empty });
+    const unavailable = 'SUPPORT_FIXTURE_UNAVAILABLE';
+    const scenario = gateway.use([emptyPage, initialPage, emptyPage], {
+      conversations: [],
+      inbox: [inboxSummary],
+      lists: new Map([
+        [DETAIL_PATH, [{ status: 503, code: unavailable }, { dataBody: current }]],
+        [emptyPath, [{ dataBody: empty }, returning]],
+      ]),
+    });
+    const context = await operatorContext('MANAGER');
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+      await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+      const writes = captureGuideWrites(page);
+      const requests = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname.startsWith(CONVERSATIONS_PATH)) requests.push(request);
+      });
+      const main = page.getByRole('main');
+      const overview = main.getByRole('region', { name: '상담 정보' });
+      const events = main.getByRole('region', { name: '처리 이력' });
+      const history = main.getByRole('region', { name: '대화 이력' });
+      const noHandoff = main.getByText('현재 이관 요청이 없습니다.', { exact: true });
+      const noEvents = main.getByText('아직 처리 이력이 없습니다.', { exact: true });
+      const noMessages = history.getByText(emptyMessagesLabel, { exact: true });
+      const requestActor = overview
+        .locator('dl > div')
+        .filter({ has: page.getByText('이관 요청 주체', { exact: true }) })
+        .locator('dd');
+      const previousReason = main.getByText(inboxSummary.handoffReason.name);
+      const previousTime = main.locator(`time[datetime="${inboxSummary.handoffRequestedAt}"]`);
+      const failure = main
+        .getByRole('alert')
+        .getByText('상담 상세를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      const retry = main.getByRole('button', { name: '다시 불러오기', exact: true });
+      const accept = main.getByRole('button', { name: '내가 수락하기', exact: true });
+      const emptyUrl = `${origin}/support/conversations/${emptyId}`;
+      const firstEmptyRead = supportResponse(page, emptyPath);
+      const firstEmptyMessages = supportResponse(page, emptyMessages);
+      assert.equal((await page.goto(emptyUrl)).status(), 200);
+      await assertSupportResponse(firstEmptyRead, 200);
+      await assertSupportResponse(firstEmptyMessages, 200);
+      await noHandoff.waitFor();
+      await noEvents.waitFor();
+      await noMessages.waitFor();
+      assert.equal(await failure.count(), 0);
+      await page.evaluate(() => {
+        window.__supportNavigationFixture = true;
+      });
+
+      const inbox = supportResponse(page, INBOX_TARGET);
+      await main.getByRole('link', { name: '상담 인박스', exact: true }).click();
+      await assertSupportResponse(inbox, 200, 'no-store');
+      await previousTime.waitFor();
+      const detailRead = supportResponse(page, DETAIL_PATH);
+      await main.getByRole('link', { name: `#${CONVERSATION_ID}`, exact: true }).click();
+      const failedRead = await assertSupportResponse(detailRead, 503);
+      assert.equal((await failedRead.json()).dataHeader.resultCode, unavailable);
+      await failure.waitFor();
+      assert.equal(page.url(), pageUrl);
+      for (const absent of [overview, events, history, noHandoff, noEvents, accept, previousTime]) {
+        assert.equal(await absent.count(), 0);
+      }
+      await page.clock.runFor(2 * pollMs);
+      assert.equal(requests.length, 4);
+      assert.equal(scenario.requests.length, 4);
+
+      const retried = supportResponse(page, DETAIL_PATH);
+      const messages = supportResponse(page, messagesTarget(0));
+      await retry.focus();
+      await page.keyboard.press('Enter');
+      const recovered = await assertSupportResponse(retried, 200);
+      assert.deepEqual((await recovered.json()).dataBody, current);
+      await assertSupportResponse(messages, 200);
+      await accept.waitFor();
+      assert.equal(page.url(), pageUrl);
+      await overview.getByText('고객 요청', { exact: true }).waitFor();
+      assert.equal(await requestActor.textContent(), '회원 고객');
+      assert.equal(
+        await overview.locator('time').getAttribute('datetime'),
+        current.conversation.handoffRequestedAt,
+      );
+      const event = events.getByRole('listitem');
+      assert.equal(await event.count(), 1);
+      await event.getByText('상담원 연결 요청', { exact: true }).waitFor();
+      await event
+        .getByText('AI 상담 중 → 상담원 대기 · 회원 고객 · 고객 요청', { exact: true })
+        .waitFor();
+      assert.equal(
+        await event.locator('time').getAttribute('datetime'),
+        current.events[0].occurredAt,
+      );
+      await assertHistory(history, [initial]);
+      for (const absent of [
+        failure,
+        retry,
+        noHandoff,
+        noEvents,
+        previousReason,
+        previousTime,
+        main.getByText(hiddenMemberId),
+      ]) {
+        assert.equal(await absent.count(), 0);
+      }
+
+      const reopenedInbox = supportResponse(page, INBOX_TARGET);
+      await page.goBack();
+      await assertSupportResponse(reopenedInbox, 200, 'no-store');
+      const emptyRead = supportResponse(page, emptyPath);
+      const emptyHistoryRead = supportResponse(page, emptyMessages);
+      await page.goBack();
+      await main.getByRole('heading', { name: `상담 상세 #${emptyId}`, exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.__supportNavigationFixture), true);
+      await withDeadline(returning.arrived, 8, '돌아온 상담의 상세 GET이 도착하지 않았습니다.');
+      await main.getByRole('status').getByText('상담을 불러오는 중…', { exact: true }).waitFor();
+      for (const absent of [overview, events, history, noHandoff, noEvents]) {
+        assert.equal(await absent.count(), 0);
+      }
+      returning.release();
+      const restored = await assertSupportResponse(emptyRead, 200);
+      assert.deepEqual((await restored.json()).dataBody, empty);
+      await assertSupportResponse(emptyHistoryRead, 200);
+      await noHandoff.waitFor();
+      await noEvents.waitFor();
+      await noMessages.waitFor();
+      for (const stale of ['고객 요청', '상담원 연결 요청', initial]) {
+        assert.equal(await main.getByText(stale, { exact: true }).count(), 0);
+      }
+      assert.equal(await requestActor.count(), 0);
+      assert.equal(await failure.count(), 0);
+      assert.equal(await events.getByRole('listitem').count(), 0);
+
+      const targets = [
+        emptyPath,
+        emptyMessages,
+        INBOX_TARGET,
+        DETAIL_PATH,
+        DETAIL_PATH,
+        messagesTarget(0),
+        INBOX_TARGET,
+        emptyPath,
+        emptyMessages,
+      ];
+      assert.deepEqual(
+        await Promise.all(
+          requests.map(async (request) => [
+            request.method(),
+            request.url(),
+            await request.headerValue(OPERATOR_HEADER),
+          ]),
+        ),
+        targets.map((target) => [
+          'GET',
+          origin + target,
+          target === INBOX_TARGET ? null : OPERATOR_ID,
+        ]),
+        'Chromium → 어드민 BFF',
+      );
+      assert.deepEqual(
+        scenario.requests,
+        targets.map((target) => ({
+          method: 'GET',
+          target,
+          operator: OPERATOR_ID,
+          cookie: null,
+          guard: null,
+        })),
+        '어드민 BFF → 합성 게이트웨이',
+      );
+      assert.deepEqual(writes, [], '관리자 API 쓰기 요청');
+    } finally {
+      returning.release();
+      await context.close();
+    }
+  },
+);
+
+test(
   '상담 인박스로 다른 상담을 열면 늦은 메시지 응답이 취소되고 해당 상담의 근거만 보인다',
   { timeout: 45_000 },
   async () => {
