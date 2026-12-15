@@ -26,10 +26,13 @@ export function JobDetailView({
   jobId,
   preflightReader,
   canRegister = false,
+  canViewContributionMargin = false,
 }: {
   jobId: string;
   preflightReader?: string | null;
   canRegister?: boolean;
+  /** 공헌이익 리포트 화면에 들어갈 수 있는 역할인가(`canAccessPath`) — 아니면 리포트 링크를 숨긴다 */
+  canViewContributionMargin?: boolean;
 }) {
   const [controller] = useState(() => createJobDetailController(jobId));
   const { view, pollFailed, cancelling, cancelError } = useSyncExternalStore(
@@ -96,7 +99,11 @@ export function JobDetailView({
           />
           <JobFields job={view.job} />
           <SalesReportJobResult jobId={jobId} job={view.job} />
-          <ContributionMarginJobResult jobId={jobId} job={view.job} />
+          <ContributionMarginJobResult
+            jobId={jobId}
+            job={view.job}
+            canView={canViewContributionMargin}
+          />
           {preflightReader &&
             view.job.jobId === jobId &&
             view.job.type === PREFLIGHT_TYPE &&

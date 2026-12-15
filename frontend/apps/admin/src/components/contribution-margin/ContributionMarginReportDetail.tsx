@@ -93,7 +93,7 @@ function StoredReport({ report }: { report: ContributionMarginReport }) {
       label: '생성 시각',
       value: <time dateTime={report.generatedAt}>{formatJobTime(report.generatedAt)}</time>,
     },
-    { label: '정의 버전', value: report.definitionVersion },
+    { label: '계산 기준 버전', value: report.definitionVersion },
     {
       label: '생성 작업',
       value: (
@@ -180,6 +180,7 @@ function CurrencySection({ section }: { section: MarginCurrencySection }) {
               <AmountRow
                 label="빼는 금액: 결제 수수료(환급 반영)"
                 value={money(totals.knownNetPaymentFee)}
+                note={<RefundNote fee={totals.knownNetPaymentFee} />}
               />
               <AmountRow
                 label="그중 상품별로 나누지 못한 수수료 (위 수수료에 포함)"
@@ -240,14 +241,37 @@ function CurrencySection({ section }: { section: MarginCurrencySection }) {
   );
 }
 
-function AmountRow({ label, value, muted }: { label: string; value: string; muted?: boolean }) {
+function AmountRow({
+  label,
+  value,
+  muted,
+  note,
+}: {
+  label: string;
+  value: string;
+  muted?: boolean;
+  note?: ReactNode;
+}) {
   return (
     <tr className="border-t border-border">
       <th scope="row" className={`px-3 py-2 font-medium ${muted ? 'pl-6 text-muted-fg' : ''}`}>
         {label}
       </th>
-      <td className={`px-3 py-2 tabular-nums ${muted ? 'text-muted-fg' : ''}`}>{value}</td>
+      <td className={`px-3 py-2 ${muted ? 'text-muted-fg' : ''}`}>
+        <span className="tabular-nums">{value}</span>
+        {note}
+      </td>
     </tr>
+  );
+}
+
+/** 순수수료가 음수면 환급이 수수료보다 커서 공헌이익에 더해진 것이다. 금액은 서버 값 그대로 두고 뜻만 덧붙인다 */
+function RefundNote({ fee }: { fee: Money }) {
+  if (fee.amount >= 0) return null;
+  return (
+    <span className="mt-0.5 block text-xs text-muted-fg">
+      환급이 수수료보다 커서 이익에 더해졌습니다.
+    </span>
   );
 }
 
@@ -260,7 +284,6 @@ function StatusBadge({ evidence }: { evidence: MarginEvidence }) {
         : 'border border-danger text-danger';
   return (
     <span
-      title={evidence.status.description}
       className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tone}`}
     >
       {evidence.status.name}
@@ -360,6 +383,7 @@ function RankingTable({
               <th scope="row" className="px-3 py-2 font-medium">
                 <Link
                   href={productDetailHref(productId)}
+                  aria-label={`상품 ${productId} 상세 보기`}
                   className="underline underline-offset-4 [overflow-wrap:anywhere]"
                 >
                   상품 {productId}
@@ -368,17 +392,22 @@ function RankingTable({
               <td className="px-3 py-2 tabular-nums">{money(totals.merchandiseNetSales)}</td>
               <td className="px-3 py-2 tabular-nums">{money(totals.knownGoodsCost)}</td>
               <td className="px-3 py-2 tabular-nums">{money(totals.knownPackagingCost)}</td>
-              <td className="px-3 py-2 tabular-nums">{money(totals.knownNetPaymentFee)}</td>
+              <td className="px-3 py-2">
+                <span className="tabular-nums">{money(totals.knownNetPaymentFee)}</span>
+                <RefundNote fee={totals.knownNetPaymentFee} />
+              </td>
               <td className="px-3 py-2">
                 <MarginAmount evidence={totals} />
               </td>
               <td className="px-3 py-2">
                 <StatusBadge evidence={totals} />
+                <span className="sr-only"> {totals.status.description}</span>
                 {totals.reasons.length > 0 && (
-                  <ul className="mt-1 text-xs text-muted-fg">
+                  <ul aria-label="사유" className="mt-1 min-w-48 space-y-1 text-xs">
                     {totals.reasons.map((reason) => (
-                      <li key={reason.code} title={reason.description}>
-                        {reason.name}
+                      <li key={reason.code}>
+                        <span className="font-medium">{reason.name}</span>
+                        <span className="text-muted-fg"> — {reason.description}</span>
                       </li>
                     ))}
                   </ul>

@@ -10,6 +10,8 @@ import {
   COMPLETE,
   ESTIMATED,
   evidence,
+  FEE_PROVISIONAL,
+  GOODS_COST_MISSING,
   INCOMPLETE,
   MARGIN_REPORT_ID,
   marginReport,
@@ -58,7 +60,7 @@ describe('parseContributionMarginReport', () => {
     expect(report?.currency).toBeNull();
     expect(report?.currencies.map(({ currency }) => currency)).toEqual(['KRW', 'USD']);
     expect(report?.currencies[0]?.totals.contributionMargin).toEqual({
-      amount: 73040,
+      amount: 73200,
       currency: 'KRW',
     });
     expect(report?.currencies[0]?.salesRanking).toHaveLength(2);
@@ -70,7 +72,10 @@ describe('parseContributionMarginReport', () => {
     const usd = report?.currencies[1]?.totals;
     expect(usd?.status.code).toBe('INCOMPLETE');
     expect(usd?.contributionMargin).toBeNull();
-    expect(usd?.reasons.map(({ code }) => code)).toEqual(['GOODS_COST_MISSING']);
+    expect(usd?.reasons.map(({ code }) => code)).toEqual([
+      'GOODS_COST_MISSING',
+      'FEE_NOT_ALLOCATED',
+    ]);
 
     const estimated = parseContributionMarginReport(
       single('KRW', evidence('KRW', amounts, ESTIMATED)),
@@ -86,6 +91,53 @@ describe('parseContributionMarginReport', () => {
     expect(
       parseContributionMarginReport({ ...marginReport(), currencies: [] })?.currencies,
     ).toEqual([]);
+  });
+
+  it('마이크로초까지 있는 시각과 밀리초 아래만 다른 구간을 읽는다', () => {
+    const report = parseContributionMarginReport({
+      ...marginReport(),
+      generatedAt: '2026-12-01T01:30:00.123456Z',
+      from: '2026-11-01T00:00:00.000001Z',
+      to: '2026-11-01T00:00:00.000002Z',
+    });
+    expect(report?.generatedAt).toBe('2026-12-01T01:30:00.123456Z');
+    expect(report?.to).toBe('2026-11-01T00:00:00.000002Z');
+  });
+
+  it('확정 상태에 사유가 함께 와도 서버 사유를 그대로 둔다', () => {
+    const report = parseContributionMarginReport(
+      single('KRW', evidence('KRW', amounts, COMPLETE, [GOODS_COST_MISSING])),
+    );
+    expect(report?.currencies[0]?.totals.status.code).toBe('COMPLETE');
+    expect(report?.currencies[0]?.totals.reasons.map(({ name }) => name)).toEqual([
+      '상품 원가 누락',
+    ]);
+  });
+
+  it('합성 픽스처는 산식과 순위 합계 한도를 지킨다', () => {
+    const report = parseContributionMarginReport(marginReport());
+    for (const section of report?.currencies ?? []) {
+      const rows = [section.totals, ...section.salesRanking.map(({ totals }) => totals)];
+      for (const row of rows) {
+        if (row.contributionMargin === null) continue;
+        expect(row.contributionMargin.amount).toBe(
+          row.merchandiseNetSales.amount -
+            row.knownGoodsCost.amount -
+            row.knownPackagingCost.amount -
+            row.knownNetPaymentFee.amount,
+        );
+      }
+      const sum = (key: 'merchandiseNetSales' | 'knownGoodsCost' | 'knownPackagingCost') =>
+        section.salesRanking.reduce((total, { totals }) => total + totals[key].amount, 0);
+      expect(sum('merchandiseNetSales')).toBeLessThanOrEqual(
+        section.totals.merchandiseNetSales.amount,
+      );
+      expect(sum('knownGoodsCost')).toBeLessThanOrEqual(section.totals.knownGoodsCost.amount);
+      expect(sum('knownPackagingCost')).toBeLessThanOrEqual(
+        section.totals.knownPackagingCost.amount,
+      );
+    }
+    expect(report?.currencies[0]?.totals.reasons).toEqual([FEE_PROVISIONAL]);
   });
 
   it.each([

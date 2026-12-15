@@ -3,6 +3,7 @@
 import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import JobPage from '@/app/(console)/jobs/[jobId]/page';
 import ContributionMarginReportPage from '@/app/(console)/reports/contribution-margins/[reportId]/page';
 import { JobDetailView } from '@/components/job/JobDetailView';
 import { jobApiPath } from '@/lib/job/detail';
@@ -16,6 +17,8 @@ import {
 import { ContributionMarginJobResult } from './ContributionMarginJobResult';
 import { ContributionMarginReportDetail } from './ContributionMarginReportDetail';
 
+const readCookie = vi.hoisted(() => vi.fn());
+vi.mock('next/headers', () => ({ cookies: async () => ({ get: readCookie }) }));
 vi.mock('next/link', () => ({
   default: (props: ComponentProps<'a'>) => <a {...props} />,
 }));
@@ -73,7 +76,7 @@ describe('어드민 공헌이익 리포트 상세', () => {
     );
   const buttons = () => [...node.querySelectorAll('button')];
 
-  it('회계 순이익이 아니라는 안내와 서버 안내, 기간 · 통화 · 정의 버전 · 작업 링크를 보인다', async () => {
+  it('회계 순이익이 아니라는 안내와 서버 안내, 기간 · 통화 · 계산 기준 버전 · 작업 링크를 보인다', async () => {
     fetchMock.mockResolvedValueOnce(reply(marginReport()));
     await render(<ContributionMarginReportDetail reportId={ID} />);
 
@@ -88,7 +91,11 @@ describe('어드민 공헌이익 리포트 상세', () => {
       /9:00/,
     );
     expect(node.textContent).toContain('대상 통화전체 통화');
-    expect(node.textContent).toContain('정의 버전1');
+    expect(node.textContent).toContain('계산 기준 버전1');
+    // 마이크로초까지 있는 생성 시각도 한국 시간으로 읽는다
+    expect(node.querySelector('time[datetime="2026-12-01T01:30:00.123456Z"]')?.textContent).toMatch(
+      /10:30/,
+    );
     expect(node.querySelector('a[href="/jobs/' + ID + '"]')?.textContent).toBe('작업 상세');
     expect(node.textContent).not.toMatch(/UTC|Instant|COMPLETE|INCOMPLETE|GOODS_COST_MISSING/);
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([API]);
@@ -104,10 +111,11 @@ describe('어드민 공헌이익 리포트 상세', () => {
     const totals = table('원화(KRW) 합계');
     expect(totals?.textContent).toContain('120,000원');
     expect(totals?.textContent).toContain('40,000원');
-    expect(totals?.textContent).toContain('3,960원');
-    expect(totals?.textContent).toContain('160원');
-    expect(totals?.textContent).toContain('73,040원');
-    expect(totals?.textContent).toContain('확정');
+    expect(totals?.textContent).toContain('3,000원');
+    expect(totals?.textContent).toContain('3,800원');
+    expect(totals?.textContent).toContain('73,200원');
+    expect(totals?.textContent).toContain('잠정');
+    expect(totals?.textContent).not.toContain('환급이 수수료보다 커서');
     expect(totals?.textContent).not.toContain('7,000원');
     const excluded = [...(krw?.querySelectorAll('table') ?? [])].find((item) =>
       item.querySelector('caption')?.textContent?.startsWith('공헌이익에 포함하지 않는 수입'),
@@ -116,7 +124,10 @@ describe('어드민 공헌이익 리포트 상세', () => {
     expect(excluded?.textContent).toContain('2,500원');
     expect(excluded?.textContent).toContain('더하지 않았습니다');
     expect(usd?.textContent).toContain('$89.50');
-    expect(usd?.textContent).toContain('-$0.45');
+    const usdTotals = table('달러(USD) 합계');
+    expect(usdTotals?.textContent).toContain('-$0.45');
+    expect(usdTotals?.textContent).toContain('-$0.10');
+    expect(usdTotals?.textContent).toContain('환급이 수수료보다 커서 이익에 더해졌습니다.');
     expect(usd?.textContent).not.toMatch(/\d원/);
   });
 
@@ -131,6 +142,7 @@ describe('어드민 공헌이익 리포트 상세', () => {
     const reasons = usd?.querySelector('ul[aria-label="계산 상태 사유"]');
     expect(reasons?.textContent).toContain('상품 원가 누락');
     expect(reasons?.textContent).toContain('해당 비용의 확정 근거를 확인할 수 없습니다.');
+    expect(reasons?.textContent).toContain('수수료 미배분');
     expect(usd?.textContent).toContain('확인되지 않은 비용이 있어 공헌이익을 표시하지 않습니다.');
   });
 
@@ -140,15 +152,21 @@ describe('어드민 공헌이익 리포트 상세', () => {
 
     const sales = table('원화(KRW) 상품 순매출 순위');
     expect(sales?.querySelectorAll('tbody tr')).toHaveLength(2);
-    expect(sales?.querySelector(`a[href="/products/${MARGIN_PRODUCT_ID}"]`)?.textContent).toBe(
-      `상품 ${MARGIN_PRODUCT_ID}`,
-    );
+    const productLink = sales?.querySelector(`a[href="/products/${MARGIN_PRODUCT_ID}"]`);
+    expect(productLink?.textContent).toBe(`상품 ${MARGIN_PRODUCT_ID}`);
+    expect(productLink?.getAttribute('aria-label')).toBe(`상품 ${MARGIN_PRODUCT_ID} 상세 보기`);
     expect(
       sales?.querySelector(`a[href="/products/${MARGIN_OTHER_PRODUCT_ID}"]`)?.closest('th'),
     ).not.toBeNull();
     expect(sales?.textContent).toContain('잠정');
-    expect(sales?.textContent).toContain('잠정 수수료');
-    expect(sales?.textContent).toContain('21,000원');
+    expect(sales?.textContent).toContain('47,440원');
+    expect(sales?.textContent).toContain('19,240원');
+    // 상태 설명 · 사유 설명은 툴팁이 아니라 본문에 있다
+    const secondRow = sales?.querySelectorAll('tbody tr')[1];
+    expect(secondRow?.textContent).toContain('잠정 수수료');
+    expect(secondRow?.textContent).toContain('조회 시점의 수수료이며 아직 확정되지 않았습니다.');
+    expect(secondRow?.textContent).toContain('잠정 수수료를 포함한 금액입니다.');
+    expect(sales?.querySelector('[title]')).toBeNull();
     expect([...(sales?.querySelectorAll('thead th') ?? [])].map((th) => th.textContent)).toEqual([
       '순번',
       '상품',
@@ -162,11 +180,17 @@ describe('어드민 공헌이익 리포트 상세', () => {
     expect(sales?.querySelector('thead th')?.getAttribute('scope')).toBe('col');
     expect(sales?.parentElement?.className).toContain('overflow-x-auto');
 
-    expect(table('원화(KRW) 공헌이익 순위')?.querySelectorAll('tbody tr')).toHaveLength(1);
+    const margins = table('원화(KRW) 공헌이익 순위');
+    expect(margins?.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(margins?.textContent).toContain('확정');
+    expect(margins?.textContent).toContain('필요한 비용이 모두 확인됐습니다.');
     expect(table('달러(USD) 공헌이익 순위')?.textContent).toContain(
       '확정된 공헌이익 상품이 없습니다.',
     );
-    expect(table('달러(USD) 상품 순매출 순위')?.textContent).toContain('계산할 수 없음');
+    const usdSales = table('달러(USD) 상품 순매출 순위');
+    expect(usdSales?.textContent).toContain('계산할 수 없음');
+    expect(usdSales?.textContent).toContain('-$0.35');
+    expect(usdSales?.textContent).toContain('환급이 수수료보다 커서 이익에 더해졌습니다.');
   });
 
   it('통화를 정한 리포트는 그 통화 이름을 보이고 집계가 없으면 빈 안내를 보인다', async () => {
@@ -198,7 +222,7 @@ describe('어드민 공헌이익 리포트 상세', () => {
         .find((b) => b.textContent === '다시 불러오기')
         ?.click(),
     );
-    expect(node.textContent).toContain('73,040원');
+    expect(node.textContent).toContain('73,200원');
     await act(async () =>
       buttons()
         .find((b) => b.textContent === '새로 고침')
@@ -260,13 +284,18 @@ describe('공헌이익 리포트 작업 연결', () => {
     trackedJobs.untrack(ID);
     node.remove();
     vi.unstubAllGlobals();
+    readCookie.mockReset();
   });
   const render = (content: ReactNode) => act(async () => root.render(content));
+  const roleToken = (role: string) =>
+    `header.${btoa(JSON.stringify({ sub: '4611686018427387960', role }))}.signature`;
+  const renderJobPage = async () =>
+    render(await JobPage({ params: Promise.resolve({ jobId: ID }) } as PageProps<'/jobs/[jobId]'>));
   const reportLink = () => node.querySelector('a[href^="/reports/contribution-margins/"]');
 
   it('성공한 공헌이익 작업 상세에서 작업 ID 로 리포트에 간다(추가 조회 없음)', async () => {
     fetchMock.mockResolvedValueOnce(reply(job));
-    await render(<JobDetailView jobId={ID} />);
+    await render(<JobDetailView jobId={ID} canViewContributionMargin />);
     expect(reportLink()?.getAttribute('href')).toBe('/reports/contribution-margins/' + ID);
     expect(reportLink()?.textContent).toBe('공헌이익 리포트 보기');
     expect(node.querySelector('a[href^="/reports/sales"]')).toBeNull();
@@ -280,12 +309,42 @@ describe('공헌이익 리포트 작업 연결', () => {
     { ...job, status: { ...job.status, code: 'CANCELLED' } },
     { ...job, jobId: '7' },
   ])('성공한 공헌이익 작업에서만 링크를 보인다 (%#)', async (candidate) => {
-    await render(<ContributionMarginJobResult jobId={ID} job={candidate} />);
+    await render(<ContributionMarginJobResult jobId={ID} job={candidate} canView />);
     expect(reportLink()).toBeNull();
   });
 
   it('잘못된 작업 ID 에는 링크를 만들지 않는다', async () => {
-    await render(<ContributionMarginJobResult jobId="0" job={{ ...job, jobId: '0' }} />);
+    await render(<ContributionMarginJobResult jobId="0" job={{ ...job, jobId: '0' }} canView />);
+    expect(reportLink()).toBeNull();
+  });
+
+  it.each([
+    ['OWNER', true],
+    ['ADMIN', true],
+    ['MANAGER', false],
+    ['STAFF', false],
+  ] as const)(
+    '작업 상세 화면은 리포트 화면에 들어갈 수 있는 역할에만 링크를 보인다 (%s)',
+    async (role, shown) => {
+      readCookie.mockReturnValue({ value: roleToken(role) });
+      fetchMock.mockResolvedValueOnce(reply(job));
+      await renderJobPage();
+      expect(node.textContent).toContain('공헌이익 리포트 생성');
+      expect(reportLink() !== null).toBe(shown);
+    },
+  );
+
+  it('역할을 읽지 못하면 링크를 숨기지 않고 서버 안내에 맡긴다', async () => {
+    readCookie.mockReturnValue(undefined);
+    fetchMock.mockResolvedValueOnce(reply(job));
+    await renderJobPage();
+    expect(reportLink()?.getAttribute('href')).toBe('/reports/contribution-margins/' + ID);
+  });
+
+  it('작업 상세 컴포넌트는 권한을 넘겨받지 않으면 링크를 숨긴다', async () => {
+    fetchMock.mockResolvedValueOnce(reply(job));
+    await render(<JobDetailView jobId={ID} />);
+    expect(node.textContent).toContain('공헌이익 리포트 생성');
     expect(reportLink()).toBeNull();
   });
 });
