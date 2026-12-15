@@ -117,9 +117,16 @@ describe('HomeOperationsAssistant', () => {
     expect(form).toContain('aria-label="운영 비서 질문 접수"');
     expect(form).toContain('어제 순매출은 얼마였나요?');
     operator('STAFF');
-    expect(await entry()).toContain('질문하려면 매출 리포트 조회 권한이 필요합니다.');
+    const denied = await entry();
+    expect(denied).toContain('질문하려면 매출 리포트 조회 권한이 필요합니다.');
+    expect(denied).not.toContain('href=');
     operator('ADMIN', 'not-a-member');
-    expect(await entry()).not.toContain('<form');
+    const relogin = await entry();
+    expect(relogin).not.toContain('<form');
+    expect(relogin).toContain('다시 로그인해 주세요');
+    expect(relogin).toContain('href="/login"');
+    cookies.mockResolvedValue({ get: () => undefined });
+    expect(await entry()).toContain('href="/login"');
     expect(serverFetch).not.toHaveBeenCalled();
   });
 });

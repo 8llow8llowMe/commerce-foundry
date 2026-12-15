@@ -76,10 +76,17 @@ describe('readReportObservation', () => {
     });
   });
 
-  it('예전 저장 행의 작업 ID null 은 근거 없음으로 읽는다', () => {
-    const raw = observation('DAILY', '2026-12-02', '2026-12-02', { jobId: null });
-    expect(readReportObservation(raw, 'DAILY')).toMatchObject({ sourceJobId: null });
-  });
+  it.each([null, 72, '0', 'javascript:alert(1)'])(
+    '저장 행의 작업 ID %j 는 근거 없음으로 낮추고 리포트 상태는 그대로 읽는다',
+    (jobId) => {
+      const raw = observation('DAILY', '2026-12-02', '2026-12-02', { jobId });
+      expect(readReportObservation(raw, 'DAILY')).toMatchObject({
+        status: 'GENERATED',
+        href: '/reports/sales/71',
+        sourceJobId: null,
+      });
+    },
+  );
 
   it.each([
     [observation('WEEKLY', '2026-12-01', '2026-12-07'), 'WEEKLY'],
@@ -87,8 +94,6 @@ describe('readReportObservation', () => {
     [observation('MONTHLY', '2026-02-01', '2026-03-01'), 'MONTHLY'],
     [observation('MONTHLY', '2026-02-02', '2026-02-28'), 'MONTHLY'],
     [observation('DAILY', '2026-12-02', '2026-12-02'), 'WEEKLY'],
-    [observation('DAILY', '2026-12-02', '2026-12-02', { jobId: 72 }), 'DAILY'],
-    [observation('DAILY', '2026-12-02', '2026-12-02', { jobId: '0' }), 'DAILY'],
     [
       observation('WEEKLY', '2026-11-30', '2026-12-06', {
         status: { code: 'SOURCE_UNAVAILABLE' },
@@ -130,6 +135,7 @@ describe('prepareQuestion', () => {
 
   it.each([
     { jobId: null },
+    { jobId: 72 },
     {
       status: { code: 'IN_PROGRESS' },
       reportId: null,
@@ -201,11 +207,19 @@ describe('intakeFailure · 시도 재사용', () => {
     expect(keepsAttempt(failure)).toBe(true);
   });
 
-  it('429 는 Retry-After 동안 막고 같은 시도를 보관한다', () => {
+  it('429 는 Retry-After(1~60초) 동안 막고 같은 시도를 보관한다', () => {
     const failure = intakeFailure(api(429, 'GATEWAY_006', 7), 'submission');
     expect(failure).toEqual({ kind: 'limited', waitMs: 7000 });
     expect(keepsAttempt(failure)).toBe(true);
     expect(intakeFailure(api(429), 'observation')).toEqual({ kind: 'limited', waitMs: 3000 });
+    expect(intakeFailure(api(429, null, 0), 'submission')).toEqual({
+      kind: 'limited',
+      waitMs: 1000,
+    });
+    expect(intakeFailure(api(429, null, 3600), 'submission')).toEqual({
+      kind: 'limited',
+      waitMs: 60_000,
+    });
   });
 
   it.each([

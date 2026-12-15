@@ -5,13 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FORBIDDEN_INLINE } from '@/lib/api-errors';
 import {
   ASSISTANT_QUESTION_PATH,
+  ASSISTANT_QUESTION_SESSION_CHANGED,
   INTAKE_DISABLED,
   INTAKE_UNKNOWN,
 } from '@/lib/assistant/question-intake';
 import { HomeAssistantQuestionIntake } from './HomeAssistantQuestionIntake';
 
-const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+const { push, failures } = vi.hoisted(() => ({ push: vi.fn(), failures: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+// 실패 처리가 시작된 순간을 알기 위한 통과 기록이다. 동작은 원래 함수 그대로다.
+vi.mock('@/lib/assistant/question-intake', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/assistant/question-intake')>();
+  return {
+    ...actual,
+    intakeFailure: (...args: Parameters<typeof actual.intakeFailure>) => {
+      failures(...args);
+      return actual.intakeFailure(...args);
+    },
+  };
+});
 vi.mock('next/link', () => ({
   // prefetch 는 next/link 전용 속성이라 <a> 로 넘기지 않는다.
   default: ({ href, className, children }: ComponentProps<'a'>) => (
@@ -71,6 +83,42 @@ const receipt = (period = 'DAILY', currency = 'KRW', replayed = false) => {
 let container: HTMLDivElement;
 let root: Root;
 
+function deferred() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+const tick = () => new Promise((done) => setTimeout(done, 0));
+/** 마이크로태스크만 돌려 조건이 설 때까지 기다린다. */
+async function microtasksUntil(ready: () => boolean) {
+  for (let i = 0; i < 200 && !ready(); i++) await Promise.resolve();
+  expect(ready()).toBe(true);
+}
+/**
+ * act 밖에서 실행한다. act 안의 React 는 마이크로태스크에서 바로 다시 그리지만, 실제 브라우저는
+ * 응답 처리 뒤의 렌더를 다음 태스크로 미뤄 그 사이에 이전 렌더의 버튼이 클릭을 받을 수 있다.
+ */
+async function beforeRender(run: () => Promise<void>) {
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    await run();
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+  await act(tick);
+}
+function pendingUntilAbort(onSignal: (signal: AbortSignal) => void) {
+  return (_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      onSignal(signal);
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+}
+
 const button = (name: string) =>
   [...container.querySelectorAll('button')].find((item) => item.textContent === name);
 const click = (name: string) => act(async () => button(name)!.click());
@@ -95,6 +143,7 @@ async function render(canOpenReports = true) {
 describe('HomeAssistantQuestionIntake', () => {
   beforeEach(async () => {
     push.mockReset();
+    failures.mockReset();
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     container = document.createElement('div');
@@ -107,6 +156,7 @@ describe('HomeAssistantQuestionIntake', () => {
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('정해진 질문과 통화를 고르고 접수되면 결과 화면으로 이동한다', async () => {
@@ -133,6 +183,66 @@ describe('HomeAssistantQuestionIntake', () => {
     expect(sent(0).key).toMatch(/^[0-9a-f-]{36}$/);
     expect(push).toHaveBeenCalledExactlyOnceWith('/assistant/questions/' + questionId);
     expect(text()).toContain('질문 결과 화면을 여는 중입니다.');
+  });
+
+  it('202 를 받은 틱에 다시 눌러도 두 번째 질문을 보내지 않는다', async () => {
+    const post = deferred();
+    fetchMock.mockResolvedValueOnce(observation()).mockReturnValueOnce(post.promise);
+    await click('질문 보내기');
+    expect(posts()).toHaveLength(1);
+    await beforeRender(async () => {
+      post.resolve(receipt());
+      await microtasksUntil(() => push.mock.calls.length === 1);
+      button('질문 보내기')!.click();
+      await tick();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it('429 를 받은 틱에 다시 눌러도 요청하지 않는다', async () => {
+    const post = deferred();
+    fetchMock.mockResolvedValueOnce(observation()).mockReturnValueOnce(post.promise);
+    await click('질문 보내기');
+    await beforeRender(async () => {
+      post.resolve(envelope(null, 429, 'GATEWAY_006', { 'Retry-After': '30' }));
+      // 실패 처리는 동기로 끝까지 돈다. 다음 마이크로태스크에서는 처리가 끝났고 화면은 아직 이전 렌더다.
+      await microtasksUntil(() => failures.mock.calls.length > 0);
+      expect(text()).toContain('질문을 보내는 중입니다.');
+      button('질문 보내기')!.click();
+      await tick();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('잠시 후 다시 보낼 수 있습니다');
+  });
+
+  it('요청 제한이 풀리면 관측을 다시 읽지 않고 같은 키 · 같은 본문으로 보낸다', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(observation())
+      .mockResolvedValueOnce(envelope(null, 429, 'GATEWAY_006', { 'Retry-After': '2' }))
+      .mockResolvedValueOnce(receipt());
+    await click('질문 보내기');
+    expect(button('질문 보내기')!.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => vi.advanceTimersByTime(2_000));
+    expect(button('질문 보내기')!.getAttribute('aria-disabled')).toBeNull();
+    expect(text()).toContain('다시 보낼 수 있습니다.');
+    await click('질문 보내기');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(ASSISTANT_QUESTION_PATH);
+    expect(sent(1)).toEqual(sent(0));
+    expect(push).toHaveBeenCalledExactlyOnceWith('/assistant/questions/' + questionId);
+  });
+
+  it('요청 중에는 선택을 바꾸지 않는다', async () => {
+    fetchMock.mockImplementationOnce(pendingUntilAbort(() => {}));
+    await click('질문 보내기');
+    const usd = container.querySelector<HTMLInputElement>('input[value="USD"]')!;
+    expect(usd.disabled).toBe(false);
+    expect(usd.getAttribute('aria-disabled')).toBe('true');
+    await choose('USD');
+    expect(usd.checked).toBe(false);
+    expect(container.querySelector<HTMLInputElement>('input[value="KRW"]')!.checked).toBe(true);
   });
 
   it('두 번 눌러도 요청은 한 번만 나간다', async () => {
@@ -169,6 +279,17 @@ describe('HomeAssistantQuestionIntake', () => {
     expect(button('질문 보내기')).toBeUndefined();
   });
 
+  it('다른 탭에서 계정이 바뀌었으면 로그인 링크 없이 잠근다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(observation())
+      .mockResolvedValueOnce(envelope(null, 401, ASSISTANT_QUESTION_SESSION_CHANGED));
+    await click('질문 보내기');
+    expect(text()).toContain('로그인 계정이 바뀌었습니다');
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('button')).toBeNull();
+    expect(text()).not.toContain('BFF_');
+  });
+
   it('로그인이 끝났으면 다시 로그인 링크를 보인다', async () => {
     fetchMock.mockResolvedValueOnce(envelope(null, 401, 'AUTH_001'));
     await click('질문 보내기');
@@ -185,12 +306,24 @@ describe('HomeAssistantQuestionIntake', () => {
     expect(button('질문 보내기')).toBeUndefined();
     expect(push).not.toHaveBeenCalled();
 
-    fetchMock.mockResolvedValueOnce(receipt('DAILY', 'KRW', true));
-    await click('접수 결과 다시 확인');
+    const recheck = deferred();
+    fetchMock.mockReturnValueOnce(recheck.promise);
+    const action = button('접수 결과 다시 확인')!;
+    await act(async () => {
+      action.focus();
+      action.click();
+    });
+    // 다시 확인 중에도 같은 버튼이라 초점이 남는다.
+    expect(container.querySelectorAll('button')).toHaveLength(1);
+    expect(document.activeElement).toBe(action);
+    expect(action.getAttribute('aria-disabled')).toBe('true');
+    expect(action.textContent).toBe('접수 결과 다시 확인');
+    await act(async () => recheck.resolve(receipt('DAILY', 'KRW', true)));
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(posts()).toHaveLength(2);
     expect(sent(1)).toEqual(sent(0));
     expect(push).toHaveBeenCalledExactlyOnceWith('/assistant/questions/' + questionId);
+    expect(document.activeElement).toBe(action);
   });
 
   it('저장 실패(503) 뒤에도 같은 시도를 다시 보낸다', async () => {
@@ -273,6 +406,19 @@ describe('HomeAssistantQuestionIntake', () => {
     expect(text()).toContain('매출 리포트를 확인하는 중입니다.');
     await act(async () => root.unmount());
     expect(signal?.aborted).toBe(true);
+    root = createRoot(container);
+  });
+
+  it('질문을 보내는 중에 화면을 떠나도 요청을 취소하고 이동하지 않는다', async () => {
+    let signal: AbortSignal | undefined;
+    fetchMock
+      .mockResolvedValueOnce(observation())
+      .mockImplementationOnce(pendingUntilAbort((value) => (signal = value)));
+    await click('질문 보내기');
+    expect(text()).toContain('질문을 보내는 중입니다.');
+    await act(async () => root.unmount());
+    expect(signal?.aborted).toBe(true);
+    expect(push).not.toHaveBeenCalled();
     root = createRoot(container);
   });
 });

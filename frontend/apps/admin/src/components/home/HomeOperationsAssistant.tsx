@@ -64,9 +64,20 @@ export async function HomeAssistantQuestionEntry() {
   const store = await cookies();
   const token = store.get(authCookies.accessName)?.value;
   const role = operatorRoleOfToken(token);
+  if (role !== null && !permissionsOf(role)?.includes('REPORT_READ')) {
+    return <p className="mt-1 text-muted-fg">질문하려면 매출 리포트 조회 권한이 필요합니다.</p>;
+  }
   const operatorId = assistantQuestionOperator(role, memberIdOfToken(token));
   if (operatorId === null) {
-    return <p className="mt-1 text-muted-fg">질문하려면 매출 리포트 조회 권한이 필요합니다.</p>;
+    // 역할이나 회원 ID를 읽지 못했다. 세션이 끝났거나 바뀐 것으로 보고 다시 로그인을 안내한다.
+    return (
+      <div className="mt-1 flex flex-col items-start gap-1">
+        <p className="text-muted-fg">운영 비서에게 질문하려면 다시 로그인해 주세요.</p>
+        <Link href={loginHref('/')} prefetch={false} className={linkClass}>
+          다시 로그인
+        </Link>
+      </div>
+    );
   }
   return (
     <HomeAssistantQuestionIntake
