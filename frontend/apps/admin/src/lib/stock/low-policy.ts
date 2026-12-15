@@ -37,16 +37,18 @@ const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /**
- * 응답 → 정책. 모양이 다르면 null(화면은 불러오기 실패로 본다).
- * `velocityThresholdEnabled` 가 없는 이전 서버 응답은 꺼짐으로 본다(그 서버는 이 칸을 모른다).
+ * 응답 → 정책. 모양이 다르거나 앞뒤가 맞지 않으면 null(화면은 불러오기 실패로 본다).
+ * - 응답 `skuId` 가 요청한 옵션(`skuId`)과 같아야 한다 — 다른 옵션의 기준으로 폼을 채워 덮어쓰지 않게.
+ * - `enabled` 는 기준 수량이 있을 때만 true 다(미설정은 `enabled:false` · `thresholdQuantity:null`).
+ * - `velocityThresholdEnabled` 가 없거나 null 인 이전 서버 응답은 꺼짐으로 본다(그 서버는 이 칸을 모른다).
  */
-export function parseLowStockPolicy(value: unknown): LowStockPolicy | null {
+export function parseLowStockPolicy(value: unknown, skuId: string): LowStockPolicy | null {
   if (
     !isObject(value) ||
-    typeof value.skuId !== 'string' ||
-    value.skuId === '' ||
+    value.skuId !== skuId ||
     typeof value.enabled !== 'boolean' ||
     !(value.thresholdQuantity === null || isCount(value.thresholdQuantity)) ||
+    value.enabled !== (value.thresholdQuantity !== null) ||
     !(value.updatedAt === null || typeof value.updatedAt === 'string')
   ) {
     return null;
@@ -54,7 +56,7 @@ export function parseLowStockPolicy(value: unknown): LowStockPolicy | null {
   const velocity = value.velocityThresholdEnabled;
   if (velocity !== undefined && velocity !== null && typeof velocity !== 'boolean') return null;
   return {
-    skuId: value.skuId,
+    skuId,
     enabled: value.enabled,
     thresholdQuantity: value.thresholdQuantity,
     velocityThresholdEnabled: velocity ?? false,
@@ -120,10 +122,21 @@ export const POLICY_DELETED =
   '품절 임박 기준을 해제했습니다. 이 옵션은 품절 임박 목록에서 빠집니다.';
 export const POLICY_CONFLICT_NOTICE =
   '다른 곳에서 같은 기준을 바꾸는 중이어서 저장하지 못했습니다. 최신 기준을 다시 불러왔으니 확인한 뒤 다시 저장해 주세요.';
+export const POLICY_DELETE_CONFLICT_NOTICE =
+  '다른 곳에서 같은 기준을 바꾸는 중이어서 해제하지 못했습니다. 최신 기준을 다시 불러왔으니 확인한 뒤 다시 해제해 주세요.';
+/** 502 · 504 · 연결 끊김 — 서버가 처리했는지 모른다. PUT · DELETE 는 다시 보내도 결과가 같지만 먼저 다시 읽어 보여 준다 */
+export const POLICY_UNKNOWN_NOTICE =
+  '결과를 확인하지 못해 최신 기준을 다시 불러왔습니다. 반영됐는지 확인해 주세요.';
 export const POLICY_NOT_FOUND = '이 상품 옵션을 찾을 수 없습니다. 삭제된 상품인지 확인해 주세요.';
 
-export const policySavedNotice = (request: LowStockPolicyRequest) =>
-  request.velocityThresholdEnabled ? POLICY_SAVED_WITH_VELOCITY : POLICY_SAVED;
+/** 반영 지연 안내는 판매 속도를 이번에 새로 켤 때만 보인다(이미 켜져 있던 옵션은 지금도 반영 중이다) */
+export const policySavedNotice = (
+  request: LowStockPolicyRequest,
+  previous: Pick<LowStockPolicy, 'velocityThresholdEnabled'>,
+) =>
+  request.velocityThresholdEnabled && !previous.velocityThresholdEnabled
+    ? POLICY_SAVED_WITH_VELOCITY
+    : POLICY_SAVED;
 
 /** 읽기 전용(매니저) 표시 */
 export const thresholdText = (policy: LowStockPolicy) =>
@@ -140,11 +153,13 @@ export type PolicyFailure =
   | { kind: 'access'; denied: AccessDenied }
   | { kind: 'conflict' }
   | { kind: 'notFound' }
+  | { kind: 'unknownOutcome' }
   | { kind: 'errors'; errors: FormErrors };
 
 /**
  * 저장 · 해제 실패를 화면 처리로 나눈다. 409 `STOCK_ALERT_002`(동시 저장 잠금 시간 초과)는 최신 기준을 다시 읽고,
- * 404 `001`(옵션 · 상품 없음)은 폼을 닫고 안내한다. 필드 검증(`101` 필수 · `102` 0 이상 · fieldErrors)은 칸 오류로 보인다.
+ * 404 `001`(옵션 · 상품 없음)은 폼을 닫고 안내한다. 결과를 모르는 실패 — 502 · 504(`unknownOutcome`)와 연결 실패(`network`,
+ * 요청이 서버에 닿았을 수 있다 — `docs/api-client.md` §4)는 실패로 단정하지 않고 다시 읽는다. 필드 검증(`101` 필수 · `102` 0 이상 · fieldErrors)은 칸 오류로 보인다.
  * 서버 문구 · 코드는 보이지 않고 고정 문구를 쓴다.
  */
 export function lowStockPolicyFailure(cause: unknown): PolicyFailure {
@@ -153,6 +168,8 @@ export function lowStockPolicyFailure(cause: unknown): PolicyFailure {
     return { kind: 'errors', errors: { form: [SESSION_EXPIRED_ON_SAVE] } };
   if (denied) return { kind: 'access', denied };
   if (!(cause instanceof ApiError)) return { kind: 'errors', errors: { form: [SAVE_FAILED] } };
+  if (cause.kind === 'unknownOutcome' || cause.kind === 'network')
+    return { kind: 'unknownOutcome' };
   if (cause.code === 'STOCK_ALERT_002') return { kind: 'conflict' };
   if (cause.code === 'STOCK_ALERT_001') return { kind: 'notFound' };
   if (cause.code === 'STOCK_ALERT_101')

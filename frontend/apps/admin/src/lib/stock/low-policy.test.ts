@@ -29,7 +29,7 @@ const policy = (patch: Partial<LowStockPolicy> = {}): LowStockPolicy => ({
 
 const apiError = (
   kind: ConstructorParameters<typeof ApiError>[0],
-  status: number,
+  status: number | null,
   code: string | null,
   fieldErrors: { code: string; field: string; message: string }[] = [],
 ) => new ApiError(kind, status, code, '서버 원문 message', fieldErrors);
@@ -40,14 +40,22 @@ describe('품절 임박 기준 경로 · 응답', () => {
   });
 
   it('정상 응답과 미설정 응답을 받는다', () => {
-    expect(parseLowStockPolicy(policy())).toEqual(policy());
-    expect(parseLowStockPolicy(emptyLowStockPolicy('11'))).toEqual(emptyLowStockPolicy('11'));
+    expect(parseLowStockPolicy(policy(), '11')).toEqual(policy());
+    expect(parseLowStockPolicy(emptyLowStockPolicy('11'), '11')).toEqual(emptyLowStockPolicy('11'));
   });
 
-  it('판매 속도 칸이 없는 이전 응답은 꺼짐으로 본다', () => {
+  it('판매 속도 칸이 없거나 null 인 이전 응답은 꺼짐으로 본다', () => {
     const legacy: Record<string, unknown> = { ...policy() };
     delete legacy.velocityThresholdEnabled;
-    expect(parseLowStockPolicy(legacy)?.velocityThresholdEnabled).toBe(false);
+    expect(parseLowStockPolicy(legacy, '11')?.velocityThresholdEnabled).toBe(false);
+    expect(
+      parseLowStockPolicy({ ...policy(), velocityThresholdEnabled: null }, '11')
+        ?.velocityThresholdEnabled,
+    ).toBe(false);
+  });
+
+  it('요청한 옵션이 아닌 응답은 받지 않는다', () => {
+    expect(parseLowStockPolicy(policy({ skuId: '12' }), '11')).toBeNull();
   });
 
   it.each([
@@ -58,8 +66,10 @@ describe('품절 임박 기준 경로 · 응답', () => {
     ['사용 여부 누락', { ...policy(), enabled: undefined }],
     ['판매 속도 문자열', { ...policy(), velocityThresholdEnabled: 'true' }],
     ['수정 시각 숫자', { ...policy(), updatedAt: 1 }],
-  ])('모양이 다르면 null (%s)', (_name, value) => {
-    expect(parseLowStockPolicy(value)).toBeNull();
+    ['사용 중인데 기준 없음', { ...policy(), enabled: true, thresholdQuantity: null }],
+    ['미사용인데 기준 있음', { ...policy(), enabled: false, thresholdQuantity: 5 }],
+  ])('모양이 다르거나 앞뒤가 맞지 않으면 null (%s)', (_name, value) => {
+    expect(parseLowStockPolicy(value, '11')).toBeNull();
   });
 });
 
@@ -95,13 +105,15 @@ describe('품절 임박 기준 폼', () => {
     }
   });
 
-  it('판매 속도를 켜고 저장하면 반영까지 시간이 걸린다고 알린다', () => {
-    expect(policySavedNotice({ thresholdQuantity: 1, velocityThresholdEnabled: true })).toBe(
+  it('판매 속도를 이번에 새로 켤 때만 반영까지 시간이 걸린다고 알린다', () => {
+    const on = { thresholdQuantity: 1, velocityThresholdEnabled: true };
+    const off = { thresholdQuantity: 1, velocityThresholdEnabled: false };
+    expect(policySavedNotice(on, { velocityThresholdEnabled: false })).toBe(
       POLICY_SAVED_WITH_VELOCITY,
     );
-    expect(policySavedNotice({ thresholdQuantity: 1, velocityThresholdEnabled: false })).toBe(
-      POLICY_SAVED,
-    );
+    expect(policySavedNotice(on, { velocityThresholdEnabled: true })).toBe(POLICY_SAVED);
+    expect(policySavedNotice(off, { velocityThresholdEnabled: true })).toBe(POLICY_SAVED);
+    expect(policySavedNotice(off, { velocityThresholdEnabled: false })).toBe(POLICY_SAVED);
   });
 
   it('읽기 전용 표시', () => {
@@ -123,6 +135,21 @@ describe('품절 임박 기준 저장 실패', () => {
     expect(lowStockPolicyFailure(apiError('forbidden', 403, 'SECURITY_005'))).toEqual({
       kind: 'access',
       denied: 'forbidden',
+    });
+  });
+
+  it('502 · 504 · 연결 실패는 실패로 단정하지 않고 결과 모름으로 본다', () => {
+    for (const cause of [
+      apiError('unknownOutcome', 502, null),
+      apiError('unknownOutcome', 504, 'GATEWAY_002'),
+      apiError('network', null, null),
+    ]) {
+      expect(lowStockPolicyFailure(cause)).toEqual({ kind: 'unknownOutcome' });
+    }
+    // 503(게이트웨이 연결 실패 · 일시 장애)은 처리 전이라 저장 실패다
+    expect(lowStockPolicyFailure(apiError('unavailable', 503, 'BFF_002'))).toEqual({
+      kind: 'errors',
+      errors: { form: [SAVE_FAILED] },
     });
   });
 

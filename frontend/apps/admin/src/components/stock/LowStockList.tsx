@@ -3,7 +3,7 @@
 import { apiFetch, type PageResponse } from '@cf/api-client';
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import {
@@ -43,6 +43,7 @@ export function LowStockList({
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [tick, setTick] = useState(0);
   const [open, setOpen] = useState<OpenPolicy | null>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -71,16 +72,20 @@ export function LowStockList({
   const closePolicy = () => {
     const skuId = open?.skuId;
     setOpen(null);
-    // 닫으면 그 행의 버튼으로 포커스를 돌려준다(목록에서 빠졌으면 버튼이 없다)
+    // 닫으면 그 행의 버튼으로 포커스를 돌려준다. 저장으로 목록에서 빠져 버튼이 없으면 화면 제목으로 간다
     if (skuId)
-      requestAnimationFrame(() => document.getElementById(lowStockPolicyButtonId(skuId))?.focus());
+      requestAnimationFrame(() =>
+        (document.getElementById(lowStockPolicyButtonId(skuId)) ?? titleRef.current)?.focus(),
+      );
   };
 
   return (
     <div className="flex max-w-5xl flex-col gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">품절 임박 SKU</h1>
+          <h1 ref={titleRef} tabIndex={-1} className="text-xl font-semibold outline-none">
+            품절 임박 SKU
+          </h1>
           <p className="mt-1 max-w-prose text-sm text-muted-fg">
             기준 수량을 정해 둔 SKU 중 판매 가능 수량이 기준 이하인 SKU 입니다. 판매 속도에 맞춰
             기준을 자동으로 올리도록 한 옵션은 올라간 기준과 비교합니다. 판매 가능 수량이 적은

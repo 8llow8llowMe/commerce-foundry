@@ -142,11 +142,16 @@ describe('LowStockList', () => {
   });
 
   it('기준 바꾸기로 정책을 읽어 패널을 열고 저장하면 목록을 다시 읽는다', async () => {
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
     const policyPath = '/api/v1/admin/stocks/1/low-stock-policy';
+    // 정책의 고정 기준(7)은 목록의 적용 기준(42) · 목록이 준 고정 기준(5)과 모두 다르다
     const saved = {
       skuId: '1',
       enabled: true,
-      thresholdQuantity: 5,
+      thresholdQuantity: 7,
       velocityThresholdEnabled: true,
       updatedAt: '2026-12-02T00:00:00Z',
     };
@@ -164,9 +169,9 @@ describe('LowStockList', () => {
 
     expect(apiFetch.mock.calls[1]).toEqual([policyPath]);
     expect(open.getAttribute('aria-expanded')).toBe('true');
-    // 목록의 적용 기준(42)이 아니라 정책의 고정 기준(5)으로 채운다
+    // 목록 값(적용 기준 42 · 고정 기준 5)이 아니라 정책 GET 의 고정 기준(7)으로 채운다
     const input = container.querySelector<HTMLInputElement>('section input[inputmode="numeric"]')!;
-    expect(input.value).toBe('5');
+    expect(input.value).toBe('7');
 
     await act(async () =>
       container.querySelector<HTMLInputElement>('section input[type="checkbox"]')!.click(),
@@ -178,13 +183,39 @@ describe('LowStockList', () => {
     });
     expect(apiFetch.mock.calls[2]).toEqual([
       policyPath,
-      { method: 'PUT', json: { thresholdQuantity: 5, velocityThresholdEnabled: true } },
+      { method: 'PUT', json: { thresholdQuantity: 7, velocityThresholdEnabled: true } },
     ]);
     expect(apiFetch.mock.calls[3]).toEqual([lowStockApiPath({ page: 0 })]);
     // 목록에서 빠져도 패널과 결과 안내는 남는다
     expect(container.querySelector('section [role="status"]')?.textContent).toContain(
       '저장했습니다',
     );
+
+    // 행이 목록에서 빠져 돌아갈 버튼이 없으면 닫을 때 화면 제목으로 포커스를 옮긴다
+    const close = [...container.querySelectorAll('section button')].find(
+      (b) => b.textContent === '닫기',
+    )!;
+    await act(async () => (close as HTMLButtonElement).click());
+    expect(container.querySelector('section')).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('h1'));
+  });
+
+  it('패널을 닫으면 그 행의 기준 바꾸기 버튼으로 포커스를 돌려준다', async () => {
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    apiFetch.mockResolvedValueOnce(page([row('1', '7', '예시 상품')])).mockResolvedValueOnce({
+      skuId: '1',
+      enabled: true,
+      thresholdQuantity: 5,
+      velocityThresholdEnabled: false,
+      updatedAt: null,
+    });
+    await render();
+    await act(async () => button('기준 바꾸기')!.click());
+    await act(async () => button('닫기')!.click());
+    expect(document.activeElement).toBe(button('기준 바꾸기'));
   });
 
   it('대표 관리자가 아니면 기준 보기 버튼으로 읽기 전용 패널을 연다', async () => {

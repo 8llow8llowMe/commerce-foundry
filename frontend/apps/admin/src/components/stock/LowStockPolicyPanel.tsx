@@ -1,7 +1,7 @@
 'use client';
 
 import { apiFetch } from '@cf/api-client';
-import { Button, Checkbox, FieldError, TextField } from '@cf/ui';
+import { Button, Checkbox, cx, FieldError } from '@cf/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied, type FormErrors } from '@/lib/api-errors';
@@ -13,8 +13,10 @@ import {
   lowStockPolicyRequest,
   parseLowStockPolicy,
   POLICY_CONFLICT_NOTICE,
+  POLICY_DELETE_CONFLICT_NOTICE,
   POLICY_DELETED,
   POLICY_NOT_FOUND,
+  POLICY_UNKNOWN_NOTICE,
   policySavedNotice,
   thresholdText,
   velocityText,
@@ -63,7 +65,8 @@ export function LowStockPolicyPanel({
   const [errors, setErrors] = useState<FormErrors>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const reloadAfterConflict = useRef(false);
+  /** 409 · 결과 모름 뒤 다시 읽기가 성공했을 때 보일 안내 */
+  const reloadNotice = useRef<string | null>(null);
   const errorsOf = (key: string) => errors[key] ?? [];
 
   // 열리면(행의 버튼) 제목으로 포커스를 옮긴다 — 패널이 누른 버튼과 떨어져 있다
@@ -76,21 +79,21 @@ export function LowStockPolicyPanel({
     apiFetch<unknown>(lowStockPolicyPath(skuId)).then(
       (raw) => {
         if (!alive) return;
-        const policy = parseLowStockPolicy(raw);
+        const policy = parseLowStockPolicy(raw, skuId);
+        const after = reloadNotice.current;
+        reloadNotice.current = null;
         if (!policy) {
-          reloadAfterConflict.current = false;
           setLoaded({ kind: 'failed' });
           return;
         }
         setLoaded({ kind: 'ok', policy });
         setForm(lowStockPolicyForm(policy));
-        // 409 뒤 다시 읽기가 성공했을 때만 "다시 불러왔다" 고 안내한다
-        if (reloadAfterConflict.current) setNotice(POLICY_CONFLICT_NOTICE);
-        reloadAfterConflict.current = false;
+        // 409 · 결과 모름 뒤 다시 읽기가 성공했을 때만 "다시 불러왔다" 고 안내한다
+        if (after) setNotice(after);
       },
       (cause: unknown) => {
         if (!alive) return;
-        reloadAfterConflict.current = false;
+        reloadNotice.current = null;
         const denied = accessDeniedOf(cause);
         if (denied) {
           setLoaded({ kind: 'denied', denied });
@@ -107,13 +110,16 @@ export function LowStockPolicyPanel({
     };
   }, [skuId, tick, onReadAccessDenied]);
 
-  const reload = () => {
+  /** 다시 읽는 동안 폼을 숨겨 옛 값으로 저장하거나 늦은 응답이 입력을 덮지 않게 한다 */
+  const reload = (after: string | null = null) => {
+    reloadNotice.current = after;
     setLoaded({ kind: 'loading' });
     setTick((n) => n + 1);
   };
 
   const run = async (kind: 'save' | 'delete') => {
-    if (busy) return;
+    if (busy || loaded.kind !== 'ok') return;
+    const previous = loaded.policy;
     let request: LowStockPolicyRequest | null = null;
     if (kind === 'save') {
       const built = lowStockPolicyRequest(form);
@@ -132,13 +138,13 @@ export function LowStockPolicyPanel({
           method: 'PUT',
           json: request,
         });
-        const policy = parseLowStockPolicy(raw);
+        const policy = parseLowStockPolicy(raw, skuId);
         // 저장은 됐지만 응답 모양이 다르면 서버 값을 다시 읽어 폼을 맞춘다
         if (policy) {
           setLoaded({ kind: 'ok', policy });
           setForm(lowStockPolicyForm(policy));
         } else reload();
-        setNotice(policySavedNotice(request));
+        setNotice(policySavedNotice(request, previous));
       } else {
         // DELETE 는 본문이 없다(200, 미설정도 200) — 미설정 모양으로 바꿔 그린다
         await apiFetch<null>(lowStockPolicyPath(skuId), { method: 'DELETE' });
@@ -152,10 +158,12 @@ export function LowStockPolicyPanel({
       const failure = lowStockPolicyFailure(cause);
       if (failure.kind === 'access') setLoaded({ kind: 'denied', denied: failure.denied });
       else if (failure.kind === 'notFound') setLoaded({ kind: 'notFound' });
-      else if (failure.kind === 'conflict') {
-        // 다시 읽는 동안 폼을 숨겨 옛 값으로 저장하거나 늦은 응답이 입력을 덮지 않게 한다
-        reloadAfterConflict.current = true;
-        reload();
+      else if (failure.kind === 'conflict')
+        reload(request ? POLICY_CONFLICT_NOTICE : POLICY_DELETE_CONFLICT_NOTICE);
+      else if (failure.kind === 'unknownOutcome') {
+        // 서버가 처리했을 수 있다 — 다시 읽어 보여 주고 목록도 다시 읽게 한다
+        reload(POLICY_UNKNOWN_NOTICE);
+        onChanged?.();
       } else setErrors(failure.errors);
     } finally {
       setBusy(false);
@@ -163,6 +171,7 @@ export function LowStockPolicyPanel({
   };
 
   const policy = loaded.kind === 'ok' ? loaded.policy : null;
+  const thresholdInvalid = errorsOf('thresholdQuantity').length > 0;
 
   return (
     <section
@@ -196,7 +205,7 @@ export function LowStockPolicyPanel({
       {loaded.kind === 'failed' && (
         <div role="alert" className="flex items-center gap-4">
           <p className="text-sm text-danger">{LOAD_FAILED}</p>
-          <Button variant="secondary" onClick={reload}>
+          <Button variant="secondary" onClick={() => reload()}>
             다시 불러오기
           </Button>
         </div>
@@ -218,19 +227,29 @@ export function LowStockPolicyPanel({
           className="flex flex-col gap-4"
         >
           <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
+            {/* @cf/ui TextField 는 도움말을 aria-describedby 로 잇지 못해 같은 모양으로 직접 그린다 */}
             <div className="flex max-w-xs flex-col gap-1">
-              <TextField
-                label="기준 수량"
+              <label htmlFor={`${id}-threshold`} className="text-sm font-medium text-fg">
+                기준 수량
+              </label>
+              <input
+                id={`${id}-threshold`}
                 inputMode="numeric"
                 required
                 value={form.thresholdQuantity}
+                aria-invalid={thresholdInvalid || undefined}
+                aria-describedby={`${id}-threshold-help${thresholdInvalid ? ` ${id}-threshold-error` : ''}`}
                 onChange={(event) => {
                   const thresholdQuantity = event.currentTarget.value;
                   setForm((current) => ({ ...current, thresholdQuantity }));
                 }}
-                errors={errorsOf('thresholdQuantity')}
+                className={cx(
+                  'h-10 rounded-md border bg-bg px-3 text-fg outline-none focus:ring-2 focus:ring-primary',
+                  thresholdInvalid ? 'border-danger' : 'border-border',
+                )}
               />
-              <p className="text-xs text-muted-fg">
+              <FieldError id={`${id}-threshold-error`} messages={errorsOf('thresholdQuantity')} />
+              <p id={`${id}-threshold-help`} className="text-xs text-muted-fg">
                 판매 가능 수량이 이 수량 이하가 되면 품절 임박 목록에 오릅니다. 0으로 두면 품절됐을
                 때만 오릅니다.
               </p>
@@ -238,13 +257,14 @@ export function LowStockPolicyPanel({
             <div className="flex flex-col gap-1">
               <Checkbox
                 label={VELOCITY_TOGGLE_LABEL}
+                aria-describedby={`${id}-velocity-help`}
                 checked={form.velocityThresholdEnabled}
                 onChange={(event) => {
                   const velocityThresholdEnabled = event.currentTarget.checked;
                   setForm((current) => ({ ...current, velocityThresholdEnabled }));
                 }}
               />
-              <VelocityHelp />
+              <VelocityHelp id={`${id}-velocity-help`} />
             </div>
           </fieldset>
           <FieldError messages={errorsOf('form')} />
@@ -287,15 +307,19 @@ export function LowStockPolicyPanel({
   );
 }
 
-/** 판매 속도 기준 설명 — 비개발자 운영자용 쉬운 말 */
-function VelocityHelp() {
+/** 판매 속도 기준 설명 — 비개발자 운영자용 쉬운 말. 계약: 재주문 시점 수량 = 최근 판매 속도 × (납기 + 안전 일수) */
+function VelocityHelp({ id }: { id: string }) {
   return (
-    <ul className="ml-7 flex list-disc flex-col gap-0.5 pl-4 text-xs text-muted-fg">
+    <ul id={id} className="ml-7 flex list-disc flex-col gap-0.5 pl-4 text-xs text-muted-fg">
       <li>
-        최근에 잘 팔리는 옵션이면, 주문한 물건이 들어올 때까지(납기) 팔릴 만큼으로 기준을 자동으로
-        올립니다.
+        최근 판매 속도로 보아 납기(주문 뒤 입고까지 걸리는 날수)에 여유 일수(재주문 추천의 안전
+        일수)를 더한 기간 동안 팔릴 만큼으로 기준을 자동으로 올립니다.
       </li>
       <li>위에서 직접 정한 기준 수량보다 낮아지지는 않습니다.</li>
+      <li>
+        입고 예정 수량은 계산에 넣지 않아, 재주문 추천에서 충분해 보여도 품절 임박 목록에 오를 수
+        있습니다.
+      </li>
       <li>
         재주문 설정의 납기(없으면 기본 납기)가 있어야 하고, 재주문 추천 계산이 돌아야 반영됩니다.
         반영까지 시간이 걸릴 수 있습니다.
