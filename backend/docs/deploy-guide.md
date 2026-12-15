@@ -671,6 +671,9 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
   실제 활성화는 Compose 환경 변수 전달을 추가하는 별도 배포 변경에서 다룬다. 그때 `AI_PROVIDER=openai`의 단일 전송 경로와 Vault 자격,
   operations의 `operations.ai.internal.allowed-features.support-service` 내 `support-faq` 허용, 월 한도·모델 단가·서비스 간 인증을 확인한다.
   모델 설정이 꺼져 있거나 선택한 공급자가 단일 전송을 지원하지 않으면 안전 안내로 끝난다.
+- `SUPPORT_AI_ENABLED=true`일 때만 등록하는 operations 원장 Feign 클라이언트는 별도 최상위 설정(`SupportAiUsageFeignConfig`)에 둔다.
+  `SupportServiceFeignConfig`의 중첩 클래스에 두면 두 `@EnableFeignClients`의 기본 설정 빈 이름이 겹쳐 기동이 `BeanDefinitionOverrideException`으로 실패했다(#222).
+  등록 경계는 `SupportFeignConfigRegistrationTest`가 빈 정의 덮어쓰기 금지 조건에서 확인한다. 활성화 배포 전에는 실제 기동도 한 번 확인한다.
 
 ### 회원 주문 배송 상태 자동 답변 (#222)
 
