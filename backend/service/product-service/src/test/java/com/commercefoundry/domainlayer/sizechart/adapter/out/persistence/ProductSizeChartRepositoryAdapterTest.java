@@ -11,21 +11,27 @@ import com.commercefoundry.domainlayer.sizechart.domain.model.ProductSizeRow;
 import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.ProductSizeChartTestPostgres;
 import java.math.BigDecimal;
 import java.util.List;
 import org.hibernate.Session;
 import org.hibernate.stat.Statistics;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.test.context.transaction.AfterTransaction;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -33,8 +39,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(ProductSizeChartTestPostgres.RESOURCE_LOCK)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
@@ -46,15 +53,25 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, ProductSizeChartRepositoryAdapter.class})
 class ProductSizeChartRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductSizeChartTestPostgres.container();
 
     @Autowired
     private TestEntityManager entityManager;
 
     @Autowired
     private ProductSizeChartRepositoryPort port;
+
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        ProductSizeChartTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
+
+    @AfterTransaction
+    void verifyFixtureRollback(@Autowired JdbcTemplate jdbc) {
+        ProductSizeChartTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
 
     @Test
     @DisplayName("여러 행의 칸은 SELECT 한 번으로 읽고, 빈 아이디 목록은 쿼리하지 않는다")

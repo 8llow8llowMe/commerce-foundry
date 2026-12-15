@@ -20,6 +20,7 @@ import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.ProductSizeChartTestPostgres;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -28,12 +29,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -41,14 +49,13 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** PostgreSQL READ_COMMITTED must refresh the stale managed chart after the competing writer commits. */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(ProductSizeChartTestPostgres.RESOURCE_LOCK)
 @ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -59,15 +66,25 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, ProductSizeChartRepositoryAdapter.class,
     SizeChartTemplateRepositoryAdapter.class, ProductSizeChartProcessor.class})
 class ProductSizeChartRevisionConcurrencyTest {
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductSizeChartTestPostgres.container();
 
     @Autowired private ProductSizeChartProcessor processor;
     @Autowired private ProductSizeChartRepositoryPort charts;
     @Autowired private SizeChartTemplateRepositoryPort templates;
     @Autowired private PlatformTransactionManager transactions;
     @MockitoBean private SnowflakeIdGenerator ids;
+
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        ProductSizeChartTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
+
+    @AfterEach
+    void cleanCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        new TransactionTemplate(transactions).executeWithoutResult(ignored -> ProductSizeChartTestPostgres.cleanCommittedFixtures(jdbc));
+    }
 
     @Test
     void differentTemplateWritersRefreshPreloadedChartAndIncrementRevisionTwice() throws Exception {
