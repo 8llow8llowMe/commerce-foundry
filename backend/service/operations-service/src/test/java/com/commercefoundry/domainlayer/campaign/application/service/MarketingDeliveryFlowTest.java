@@ -41,6 +41,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.RecordComponent;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -88,7 +89,27 @@ class MarketingDeliveryFlowTest {
     }
 
     private static MarketingDeliveryProperties properties(boolean enabled) {
-        return new MarketingDeliveryProperties(enabled, SEOUL, null, null);
+        return new MarketingDeliveryProperties(enabled, SEOUL, null, null, null);
+    }
+
+    /** 회원별 발송 빈도 제한 — 7일에 2건. */
+    private static final Duration CAP_WINDOW = Duration.ofDays(7);
+
+    private MarketingDeliveryJobProcessor cappedHandler(Instant now) {
+        var properties = new MarketingDeliveryProperties(true, SEOUL, null, null, new MarketingDeliveryProperties.FrequencyCap(2, CAP_WINDOW));
+        return new MarketingDeliveryJobProcessor(processor(), sender, properties, Clock.fixed(now, ZoneOffset.UTC));
+    }
+
+    /** 이미 끝난 예약 이력 한 건. */
+    private void history(long id, long memberId, MarketingScenario scenario, MarketingDeliveryStatus status, Instant finishedAt) {
+        deliveries.insert(new MarketingDelivery(id, scenario, memberId, "history:" + id, finishedAt.minusSeconds(60), status, finishedAt, null));
+    }
+
+    private static void assertFrequencyCapped(MarketingDeliveryJobProcessor handler, JobExecution job) {
+        assertThatThrownBy(() -> handler.execute(job)).isInstanceOfSatisfying(JobExecutionException.class, exception -> {
+            assertThat(exception.getErrorCode()).isEqualTo("MARKETING_DELIVERY_FREQUENCY_CAPPED");
+            assertThat(exception.isRetryable()).isTrue();
+        });
     }
 
     private MarketingTriggerFacade facade(boolean enabled, Instant now) {
@@ -402,6 +423,88 @@ class MarketingDeliveryFlowTest {
     }
 
     @Test
+    @DisplayName("빈도 제한 OFF(기본) — 이력이 많아도 집계 쿼리 없이 기존대로 보낸다")
+    void frequencyCapOffDoesNotCount() {
+        for (long id = 1; id <= 5; id++) {
+            history(id, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, NOON.minusSeconds(id));
+        }
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        consent(true);
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+
+        handler(true, NOON).execute(run(pending.id()));
+
+        assertThat(deliveries.findById(pending.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED);
+        assertThat(deliveries.countCalls).isZero();
+        verify(sender).send(any());
+    }
+
+    @Test
+    @DisplayName("빈도 제한 — 기간 안 채널 호출(시나리오 무관 · 미확정 포함)이 상한에 닿으면 보내지 않고 재시도한다. 예약은 SCHEDULED 그대로다")
+    void frequencyCapReachedHoldsWithRetry() {
+        history(1L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, NOON.minus(CAP_WINDOW));
+        history(2L, MEMBER, MarketingScenario.ABANDONED_CART, MarketingDeliveryStatus.OUTCOME_UNKNOWN, NOON.minusSeconds(1));
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        consent(true);
+        MarketingDeliveryJobProcessor handler = cappedHandler(NOON);
+
+        assertFrequencyCapped(handler, run(pending.id()));
+
+        assertThat(deliveries.findById(pending.id())).contains(pending);
+        assertThat(deliveries.lastSince).isEqualTo(NOON.minus(CAP_WINDOW));
+        assertThat(deliveries.lastMemberId).isEqualTo(MEMBER);
+        verifyNoInteractions(sender);
+        assertThat(handler.failureNotice("MARKETING_DELIVERY_FREQUENCY_CAPPED")).isEqualTo("회원별 발송 빈도 제한에 걸려 보내지 않았습니다.");
+    }
+
+    @Test
+    @DisplayName("빈도 제한 — 기간 밖 · 거절 · 미발송 종료 · 다른 회원 이력은 세지 않아 상한 미만이면 보낸다")
+    void frequencyCapIgnoresUncountedHistory() {
+        Instant since = NOON.minus(CAP_WINDOW);
+        history(1L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, since.minusSeconds(1));
+        history(2L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.CHANNEL_REJECTED, NOON.minusSeconds(1));
+        history(3L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.SKIPPED_NO_CONSENT, NOON.minusSeconds(1));
+        history(4L, MEMBER, MarketingScenario.ABANDONED_CART, MarketingDeliveryStatus.SKIPPED_CART_INACTIVE, NOON.minusSeconds(1));
+        history(5L, MEMBER + 1, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(1));
+        history(6L, MEMBER + 1, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(2));
+        history(7L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(1));
+        deliveries.insert(MarketingDelivery.schedule(8L, MarketingScenario.NEW_PRODUCT, MEMBER, "history:8", NOON));
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        consent(true);
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+
+        cappedHandler(NOON).execute(run(pending.id()));
+
+        assertThat(deliveries.findById(pending.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED);
+        assertThat(deliveries.countCalls).isEqualTo(1);
+        verify(sender).send(any());
+    }
+
+    @Test
+    @DisplayName("빈도 제한 — 상한에 닿아도 철회 · 장바구니 무효면 집계 없이 기존대로 SKIPPED 로 끝난다")
+    void frequencyCapDoesNotPrecedeSkips() {
+        history(1L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, NOON.minusSeconds(1));
+        history(2L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(1));
+        MarketingDelivery withdrawn = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        consent(false);
+
+        cappedHandler(NOON).execute(run(withdrawn.id()));
+
+        assertThat(deliveries.findById(withdrawn.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
+
+        String generation = "68287c14-05ee-4292-9511-8205782e62ab";
+        MarketingDelivery inactive = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + generation, NOON));
+        consent(true);
+        given(carts.isActive(MEMBER, generation)).willReturn(false);
+
+        cappedHandler(NOON).execute(run(inactive.id()));
+
+        assertThat(deliveries.findById(inactive.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE);
+        assertThat(deliveries.countCalls).isZero();
+        verifyNoInteractions(sender);
+    }
+
+    @Test
     @DisplayName("개인정보 최소화 — 저장 칸 · 도메인 · 작업 payload 에 회원 아이디 밖의 개인정보(이름 · 연락처 · 이메일 · 주소) 칸이 없다")
     void storesNoContactInformation() {
         Set<String> entityFields = Arrays.stream(MarketingDeliveryEntity.class.getDeclaredFields())
@@ -415,6 +518,9 @@ class MarketingDeliveryFlowTest {
     /** 키 유니크 · 낙관적 락 버전을 흉내 내는 메모리 저장소. */
     private static final class InMemoryDeliveries implements MarketingDeliveryRepositoryPort {
         private final java.util.Map<Long, MarketingDelivery> rows = new java.util.HashMap<>();
+        private int countCalls;
+        private Long lastMemberId;
+        private Instant lastSince;
 
         @Override
         public Optional<MarketingDelivery> findById(long deliveryId) {
@@ -446,6 +552,15 @@ class MarketingDeliveryFlowTest {
             MarketingDelivery saved = withVersion(delivery, delivery.version() + 1);
             rows.put(saved.id(), saved);
             return saved;
+        }
+
+        @Override
+        public long countChannelAttemptsSince(long memberId, Instant since) {
+            countCalls++;
+            lastMemberId = memberId;
+            lastSince = since;
+            return rows.values().stream()
+                .filter(row -> row.memberId() == memberId && row.status().countsTowardFrequencyCap() && !row.finishedAt().isBefore(since)).count();
         }
 
         private static MarketingDelivery withVersion(MarketingDelivery delivery, long version) {

@@ -2138,6 +2138,9 @@
     create index idx_job_result_file_job_id_attempt
        on operations.job_result_file (job_id, attempt);
 
+    create index idx_marketing_delivery_member_id_finished_at
+       on operations.marketing_delivery (member_id, finished_at);
+
     create index idx_notification_recipient_member_id_id
        on operations.notification (recipient_member_id, id);
 

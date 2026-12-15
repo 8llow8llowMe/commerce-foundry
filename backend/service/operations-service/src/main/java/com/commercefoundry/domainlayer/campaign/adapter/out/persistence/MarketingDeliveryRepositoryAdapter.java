@@ -4,7 +4,9 @@ import com.commercefoundry.domainlayer.campaign.adapter.out.persistence.entity.M
 import com.commercefoundry.domainlayer.campaign.adapter.out.persistence.repository.MarketingDeliveryRepository;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
+import java.time.Instant;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -39,5 +41,10 @@ public class MarketingDeliveryRepositoryAdapter implements MarketingDeliveryRepo
             throw new IllegalArgumentException("저장하지 않은 발송 예약입니다. deliveryId=" + delivery.id());
         }
         return repository.saveAndFlush(new MarketingDeliveryEntity(delivery)).toDomain();
+    }
+
+    @Override
+    public long countChannelAttemptsSince(long memberId, Instant since) {
+        return repository.countByMemberIdAndStatusInAndFinishedAtGreaterThanEqual(memberId, MarketingDeliveryStatus.frequencyCapCounted(), since);
     }
 }
