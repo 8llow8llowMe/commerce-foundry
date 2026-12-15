@@ -380,6 +380,71 @@ abstract class KnowledgePersistenceContract {
         }
     }
 
+    @Test
+    void customerFaqListExposesOnlyCurrentPublishedFaqOfExactLocaleInIdOrderWithMatchingCount() {
+        var first = publishSearch("size q", "size a", KnowledgeLocale.KO, KnowledgeCategory.SIZE, null);
+        var second = publishSearch("ship q", "ship a", KnowledgeLocale.KO, KnowledgeCategory.SHIPPING, NOW.plusSeconds(60));
+        publishSearch("english", "english", KnowledgeLocale.EN, KnowledgeCategory.SIZE, null);
+        var policy = processor.create(KnowledgeType.POLICY, KnowledgeLocale.KO, content(NOW, null));
+        processor.approve(policy.documentId(), 1, policy.version(), 99, NOW);
+        processor.publish(policy.documentId(), 1, NOW);
+        var template = processor.create(KnowledgeType.TEMPLATE, KnowledgeLocale.KO, content(NOW, null));
+        processor.approve(template.documentId(), 1, template.version(), 99, NOW);
+        processor.publish(template.documentId(), 1, NOW);
+        var approvedOnly = processor.create(KnowledgeType.FAQ, KnowledgeLocale.KO, content(NOW, null));
+        processor.approve(approvedOnly.documentId(), 1, approvedOnly.version(), 99, NOW);
+        processor.create(KnowledgeType.FAQ, KnowledgeLocale.KO, content(NOW, null));
+
+        var all = processor.listPublishedFaqs(KnowledgeLocale.KO, null, 0, 20, NOW);
+        assertThat(all.getContent()).extracting(row -> row.documentId()).containsExactly(first.documentId(), second.documentId());
+        assertThat(all.getTotalElements()).isEqualTo(2);
+        assertThat(all.getContent().getFirst()).satisfies(row -> {
+            assertThat(row.revisionNumber()).isEqualTo(1);
+            assertThat(row.category()).isEqualTo(KnowledgeCategory.SIZE);
+            assertThat(row.question()).isEqualTo("size q");
+            assertThat(row.answer()).isEqualTo("size a");
+        });
+        var paged = processor.listPublishedFaqs(KnowledgeLocale.KO, null, 1, 1, NOW);
+        assertThat(paged.getContent()).extracting(row -> row.documentId()).containsExactly(second.documentId());
+        assertThat(paged.getTotalElements()).isEqualTo(2);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, KnowledgeCategory.SIZE, 0, 20, NOW).getContent())
+            .extracting(row -> row.documentId()).containsExactly(first.documentId());
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, KnowledgeCategory.SHIPPING, 0, 20, NOW)).isEmpty();
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, 0, 20, NOW.plusSeconds(60)).getContent())
+            .extracting(row -> row.documentId()).containsExactly(first.documentId());
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, 0, 20, NOW.minusSeconds(1))).isEmpty();
+    }
+
+    @Test
+    void customerFaqListKeepsPublishedRevisionUntilReplacementAndDropsArchived() {
+        var first = publishSearch("old q", "old a", KnowledgeLocale.EN, KnowledgeCategory.MATERIAL, null);
+        var draft = processor.createDraft(first.documentId(),
+            new KnowledgeRevision.Content("new q", "new a", KnowledgeCategory.MATERIAL, NOW, null));
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW).getContent())
+            .singleElement().satisfies(row -> assertThat(row.answer()).isEqualTo("old a"));
+        processor.approve(first.documentId(), 2, draft.version(), 99, NOW);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW).getContent())
+            .singleElement().satisfies(row -> assertThat(row.revisionNumber()).isEqualTo(1));
+        processor.publish(first.documentId(), 2, NOW);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW).getContent())
+            .singleElement().satisfies(row -> {
+                assertThat(row.revisionNumber()).isEqualTo(2);
+                assertThat(row.answer()).isEqualTo("new a");
+            });
+        processor.archive(first.documentId(), 2);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW)).isEmpty();
+    }
+
+    @Test
+    void customerFaqListRejectsOutOfRangePagingAsInvalidInput() {
+        for (int[] paging : new int[][] {{-1, 20}, {0, 0}, {0, 101}}) {
+            assertThatThrownBy(() -> processor.listPublishedFaqs(KnowledgeLocale.KO, null, paging[0], paging[1], NOW))
+                .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
+        }
+        assertThatThrownBy(() -> processor.listPublishedFaqs(null, null, 0, 20, NOW))
+            .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
+    }
+
     private KnowledgeRevision publishSearch(String title, String body, KnowledgeLocale locale, KnowledgeCategory category, Instant validTo) {
         var draft = processor.create(KnowledgeType.FAQ, locale, new KnowledgeRevision.Content(title, body, category, NOW, validTo));
         processor.approve(draft.documentId(), 1, draft.version(), 99, NOW);

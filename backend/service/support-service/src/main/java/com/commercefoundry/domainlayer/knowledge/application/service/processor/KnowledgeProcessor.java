@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.knowledge.application.exception.Knowledge
 import com.commercefoundry.domainlayer.knowledge.application.exception.KnowledgeException;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeAdminInfo;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
+import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeFaqInfo;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSearchInfo;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSummaryInfo;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
@@ -84,6 +85,18 @@ public class KnowledgeProcessor {
             new KnowledgeSearchInfo(
                 row.documentId(), row.revisionId(), row.revisionNumber(), row.title(), row.body(), row.category(), row.type(), row.locale(),
                 row.score(), row.validFrom(), row.validTo())).toList();
+    }
+
+    /** 고객 FAQ 목록. 내용과 count 가 같은 스냅숏을 보도록 관리자 목록과 같은 격리 수준을 쓴다. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page<KnowledgeFaqInfo> listPublishedFaqs(KnowledgeLocale locale, KnowledgeCategory category, int page, int size, Instant cutoff) {
+        return validated(() -> {
+            if (page < 0 || size < 1 || size > 100) {
+                throw new IllegalArgumentException("page");
+            }
+            return repository.findPublishedFaqs(Objects.requireNonNull(locale), category, Objects.requireNonNull(cutoff), page, size)
+                .map(row -> new KnowledgeFaqInfo(row.documentId(), row.revisionNumber(), row.category(), row.title(), row.body()));
+        });
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
