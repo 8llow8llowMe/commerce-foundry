@@ -152,7 +152,7 @@ stock:
   # 속도 값은 위 재주문 추천 스냅숏의 재주문 시점 수량을 그대로 쓴다(판매 기간 · 안전 일수 · 납기도 stock.reorder.* 를 따른다)
   alert:
     velocity-threshold:
-      # 스냅숏 계산 시각이 이보다 오래됐거나 스냅숏이 없으면 모든 SKU 가 고정 기준만 쓴다. 1분~7일, 벗어나면 기동하지 않는다
+      # 스냅숏 계산 시각이 이보다 오래됐거나 스냅숏이 없으면 모든 SKU 가 고정 기준만 쓴다. 1분~7일이고 stock.reorder.fixed-delay 보다 길어야 한다(아니면 기동하지 않는다)
       max-snapshot-age: 6h
 
 # AI 상품 초안 (#359, api-design-guide.md §2-14)
