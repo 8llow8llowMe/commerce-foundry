@@ -18,6 +18,9 @@ public record MarketingDelivery(
 ) {
 
     private static final Pattern SUBJECT_KEY = Pattern.compile("[A-Za-z0-9:_-]{1,100}");
+    private static final String CART_PREFIX = "cart:";
+    /** order-service 회차 판정 API 의 {@code expectedGeneration} 형식과 같다. */
+    private static final Pattern CART_GENERATION = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     public MarketingDelivery {
         Objects.requireNonNull(scenario, "scenario");
@@ -67,6 +70,26 @@ public record MarketingDelivery(
     public MarketingDelivery skipWithoutConsent(Instant now) {
         requireScheduled();
         return withOutcome(MarketingDeliveryStatus.SKIPPED_NO_CONSENT, now);
+    }
+
+    /** 실행 직전 장바구니 회차가 더 이상 유효하지 않아 멈춘다(장바구니 이탈 시나리오). */
+    public MarketingDelivery skipInactiveCart(Instant now) {
+        requireScheduled();
+        if (scenario != MarketingScenario.ABANDONED_CART) {
+            throw new IllegalStateException("장바구니 이탈 예약이 아닙니다: " + scenario);
+        }
+        return withOutcome(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE, now);
+    }
+
+    /**
+     * 장바구니 이탈 예약의 회차 UUID — {@code subjectKey} 의 {@code cart:} 뒤 값이다. 다른 시나리오거나 형식이 다르면 null.
+     */
+    public String cartGeneration() {
+        if (scenario != MarketingScenario.ABANDONED_CART || !subjectKey.startsWith(CART_PREFIX)) {
+            return null;
+        }
+        String generation = subjectKey.substring(CART_PREFIX.length());
+        return CART_GENERATION.matcher(generation).matches() ? generation : null;
     }
 
     private MarketingDelivery withOutcome(MarketingDeliveryStatus outcome, Instant now) {

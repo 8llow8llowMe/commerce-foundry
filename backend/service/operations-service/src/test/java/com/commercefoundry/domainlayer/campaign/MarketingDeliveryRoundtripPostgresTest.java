@@ -53,6 +53,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -130,6 +131,11 @@ class MarketingDeliveryRoundtripPostgresTest {
     private static final Map<String, ConsentStub> CONSENTS = new ConcurrentHashMap<>();
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final JwtDecoder AUTH_TOKENS = InternalTokenDecoderFactory.create(TestServiceTokens.properties("auth-service"), Clock.systemUTC());
+    private static final JwtDecoder ORDER_TOKENS = InternalTokenDecoderFactory.create(TestServiceTokens.properties("order-service"), Clock.systemUTC());
+    /** 장바구니 회차 UUID → order-service 판정. 없는 회차는 400 이다. */
+    private static final Map<String, Boolean> CART_GENERATIONS = new ConcurrentHashMap<>();
+    /** 받은 회차 판정 요청 본문({@code memberId}/{@code expectedGeneration}). */
+    private static final List<String> CART_REQUESTS = new CopyOnWriteArrayList<>();
     private static final HttpServer AUTH = startAuth();
 
     @Container
@@ -153,6 +159,8 @@ class MarketingDeliveryRoundtripPostgresTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.openfeign.client.config.campaignConsentClient.url", () -> "http://127.0.0.1:" + AUTH.getAddress().getPort());
+        // 같은 스텁 서버가 order-service 의 장바구니 회차 판정도 흉내 낸다.
+        registry.add("spring.cloud.openfeign.client.config.cartAbandonmentEligibilityClient.url", () -> "http://127.0.0.1:" + AUTH.getAddress().getPort());
         // 브로커와 워커는 시스템 시간을 사용한다. 야간 창은 테스트 실행 시각에서 멀리 둔다.
         LocalTime quietStart = LocalTime.now(ZoneOffset.UTC).plusHours(12).withSecond(0).withNano(0);
         registry.add("operations.marketing-delivery.quiet-start", quietStart::toString);
@@ -218,6 +226,7 @@ class MarketingDeliveryRoundtripPostgresTest {
         String firstEpisode = "cart:77704287-1c4a-4915-8937-f08600ba883f";
         String secondEpisode = "cart:03b21600-2305-4706-a885-dcabd853e89a";
         var scenario = MarketingScenario.ABANDONED_CART;
+        CART_REQUESTS.clear();
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
         ConsentStub denied = consentFor(deniedMember, ConsentReply.DENIED);
         double stubCountBefore = stubAcceptances(scenario);
@@ -259,7 +268,9 @@ class MarketingDeliveryRoundtripPostgresTest {
             assertThat(consent.requests.get()).isEqualTo(2);
             assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore);
 
-            // 같은 회원의 새 회차는 별도의 예약이 된다.
+            // 같은 회원의 새 회차는 별도의 예약이 된다. 철회로 멈춘 첫 회차는 장바구니를 묻지 않았다.
+            assertThat(CART_REQUESTS).isEmpty();
+            CART_GENERATIONS.put(secondEpisode.substring("cart:".length()), true);
             long secondOffset = send(ORDER_TOPIC, member, abandonedCartEnvelope(member, secondEpisode));
             awaitCommitted(admin, TRIGGER_GROUP, ORDER_PARTITION, secondOffset);
             await().atMost(TIMEOUT).untilAsserted(() ->
@@ -270,6 +281,21 @@ class MarketingDeliveryRoundtripPostgresTest {
             });
             assertThat(marketingJobCount()).isEqualTo(jobCountBefore + 2);
             assertThat(consent.requests.get()).isEqualTo(4);
+            assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore + 1);
+            assertThat(CART_REQUESTS).containsExactly(member + "/" + secondEpisode.substring("cart:".length()));
+
+            // 발송 직전 order-service 가 회차 무효(주문 전환 · 교체 · 빈 장바구니)를 알리면 동의가 있어도 보내지 않고 멈춘다.
+            String thirdEpisode = "cart:b4c1d2e3-f405-4a6b-8c7d-9e0f1a2b3c4d";
+            CART_GENERATIONS.put(thirdEpisode.substring("cart:".length()), false);
+            long thirdOffset = send(ORDER_TOPIC, member, abandonedCartEnvelope(member, thirdEpisode));
+            awaitCommitted(admin, TRIGGER_GROUP, ORDER_PARTITION, thirdOffset);
+            await().atMost(TIMEOUT).untilAsserted(() ->
+                assertThat(marketingJobStatuses(member, thirdEpisode)).containsExactly("SUCCEEDED"));
+            assertThat(deliveries.findByKey(scenario, Long.parseLong(member), thirdEpisode)).hasValueSatisfying(delivery -> {
+                assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE);
+                assertThat(delivery.finishedAt()).isNotNull();
+            });
+            assertThat(CART_REQUESTS).hasSize(2).last().isEqualTo(member + "/" + thirdEpisode.substring("cart:".length()));
             assertThat(stubAcceptances(scenario)).isEqualTo(stubCountBefore + 1);
             var orderDlt = new TopicPartition(ORDER_TOPIC + ".dlt", 0);
             assertThat(admin.listOffsets(Map.of(orderDlt, OffsetSpec.latest())).all().get(5, SECONDS).get(orderDlt).offset()).isZero();
@@ -787,7 +813,7 @@ class MarketingDeliveryRoundtripPostgresTest {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/internal/v1/marketing-consents/query", exchange -> {
                 try (exchange) {
-                    if (!isOperationsServiceToken(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                    if (!isOperationsServiceToken(AUTH_TOKENS, exchange.getRequestHeaders().getFirst("Authorization"))) {
                         exchange.sendResponseHeaders(401, -1);
                         return;
                     }
@@ -814,6 +840,29 @@ class MarketingDeliveryRoundtripPostgresTest {
                     exchange.getResponseBody().write(bytes);
                 }
             });
+            server.createContext("/internal/v1/carts/abandonment-eligibility", exchange -> {
+                try (exchange) {
+                    if (!isOperationsServiceToken(ORDER_TOKENS, exchange.getRequestHeaders().getFirst("Authorization"))) {
+                        exchange.sendResponseHeaders(401, -1);
+                        return;
+                    }
+                    var request = JSON.readTree(exchange.getRequestBody());
+                    String member = request.path("memberId").isString() ? request.path("memberId").asString() : "";
+                    String generation = request.path("expectedGeneration").isString() ? request.path("expectedGeneration").asString() : "";
+                    CART_REQUESTS.add(member + "/" + generation);
+                    Boolean eligible = CART_GENERATIONS.get(generation);
+                    if (!exchange.getRequestMethod().equals("POST") || request.size() != 2 || member.isEmpty() || eligible == null) {
+                        exchange.sendResponseHeaders(400, -1);
+                        return;
+                    }
+                    byte[] bytes = """
+                        {"dataHeader":{"success":true},"dataBody":{"eligible":%s}}
+                        """.formatted(eligible).getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            });
             server.start();
             return server;
         } catch (IOException exception) {
@@ -821,12 +870,12 @@ class MarketingDeliveryRoundtripPostgresTest {
         }
     }
 
-    private static boolean isOperationsServiceToken(String authorization) {
+    private static boolean isOperationsServiceToken(JwtDecoder target, String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ")) {
             return false;
         }
         try {
-            return "operations-service".equals(AUTH_TOKENS.decode(authorization.substring("Bearer ".length())).getClaimAsString("iss"));
+            return "operations-service".equals(target.decode(authorization.substring("Bearer ".length())).getClaimAsString("iss"));
         } catch (JwtException exception) {
             return false;
         }

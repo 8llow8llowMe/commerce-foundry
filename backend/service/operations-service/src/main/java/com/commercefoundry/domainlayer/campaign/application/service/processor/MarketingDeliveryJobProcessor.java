@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingMe
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
@@ -29,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>기능이 꺼져 있으면 보내지 않고 실패로 끝낸다({@code MARKETING_DELIVERY_DISABLED}, 예약은 그대로).</li>
  *   <li>지금이 야간 창이면 보내지 않고 재시도한다({@code MARKETING_DELIVERY_QUIET_HOURS}). 시도가 다하면 예약은 보내지 않은 채 남는다 — 야간에는 절대 보내지 않는다.</li>
  *   <li><b>실행 직전 수신 동의를 다시 확인한다</b> — 예약 당시 동의만으로 보내지 않는다. 조회 실패 · 응답 누락은 보내지 않고 재시도한다. 철회 · 탈퇴면 {@code SKIPPED_NO_CONSENT} 로 멈춘다.</li>
+ *   <li>장바구니 이탈 예약이면 동의가 있을 때만 order-service 에 회차가 아직 유효한지 묻는다. 조회 실패 · 판정 누락은 보내지 않고 재시도한다.
+ *       회차가 바뀌었거나 비었거나 주문으로 끝났으면 {@code SKIPPED_CART_INACTIVE} 로 멈춘다. 회차를 읽을 수 없는 예약은 재시도 없이 보류한다.</li>
  *   <li>동의가 있으면 발송 선점 전에 야간 창을 다시 확인한다. {@code OUTCOME_UNKNOWN}을 먼저 저장한 실행만 채널을 호출한다.</li>
  * </ol>
  * 조회 · 발송은 DB 트랜잭션 밖이다. 호출 전 미확정 상태와 버전이 커밋되므로 응답 기록이 실패하거나 실행이 중단돼도 자동 재호출은 없다.
@@ -45,6 +48,8 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
     private static final String QUIET_HOURS = "MARKETING_DELIVERY_QUIET_HOURS";
     private static final String CHANNEL_REJECTED = "MARKETING_CHANNEL_REJECTED";
     private static final String OUTCOME_UNKNOWN = "MARKETING_CHANNEL_OUTCOME_UNKNOWN";
+    private static final String CART_UNAVAILABLE = "MARKETING_CART_UNAVAILABLE";
+    private static final String CART_SUBJECT_INVALID = "MARKETING_CART_SUBJECT_INVALID";
     private static final Pattern PAYLOAD = Pattern.compile("\\{\"deliveryId\":\"([1-9][0-9]{0,18})\"}");
 
     private final MarketingDeliveryProcessor marketingDeliveryProcessor;
@@ -84,6 +89,8 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
             case "MARKETING_DELIVERY_DISABLED" -> "마케팅 메시지 발송이 꺼져 있어 보내지 않았습니다.";
             case QUIET_HOURS -> "야간 발송 제한 시간이라 보내지 않았습니다.";
             case "MARKETING_CONSENT_UNAVAILABLE" -> "수신 동의를 확인하지 못해 보내지 않았습니다.";
+            case CART_UNAVAILABLE -> "장바구니 상태를 확인하지 못해 보내지 않았습니다.";
+            case CART_SUBJECT_INVALID -> "장바구니 정보를 알 수 없어 보내지 않았습니다.";
             case CHANNEL_REJECTED -> "마케팅 채널이 메시지 요청을 거절했습니다.";
             case OUTCOME_UNKNOWN -> "작업 실행에서 마케팅 채널의 처리 결과를 확인하지 못했습니다.";
             default -> "마케팅 메시지를 보내지 않았습니다.";
@@ -109,16 +116,21 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         }
         requireOutsideQuietHours(clock.instant());
         boolean hasConsent = agreed(delivery.memberId());
-        if (hasConsent) {
+        // 동의가 없으면 장바구니를 묻지 않는다. 장바구니 이탈 예약만 회차를 확인한다
+        boolean cartActive = !hasConsent || cartActive(delivery);
+        boolean sendable = hasConsent && cartActive;
+        if (sendable) {
             execution.checkpoint(50, "메시지를 넘기는 중");
         }
         Instant decisionAt = clock.instant();
-        if (hasConsent) {
+        if (sendable) {
             requireOutsideQuietHours(decisionAt);
         }
-        MarketingDelivery decision = hasConsent ? delivery.beginChannelAttempt(decisionAt) : delivery.skipWithoutConsent(decisionAt);
-        MarketingDelivery prepared = saveConsentDecision(decision);
-        if (prepared.status() == MarketingDeliveryStatus.SKIPPED_NO_CONSENT) {
+        MarketingDelivery decision = !hasConsent ? delivery.skipWithoutConsent(decisionAt)
+            : !cartActive ? delivery.skipInactiveCart(decisionAt)
+            : delivery.beginChannelAttempt(decisionAt);
+        MarketingDelivery prepared = saveDecision(decision);
+        if (skipped(prepared.status())) {
             return JobOutcome.empty();
         }
         MarketingChannelResult result = send(prepared);
@@ -135,14 +147,35 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         }
     }
 
-    private MarketingDelivery saveConsentDecision(MarketingDelivery decision) {
+    private MarketingDelivery saveDecision(MarketingDelivery decision) {
         try {
             return marketingDeliveryProcessor.finish(decision);
         } catch (OptimisticLockingFailureException exception) {
-            // 실패한 저장 트랜잭션이 종료된 뒤 같은 예약의 미동의 종료를 확인한다.
+            // 실패한 저장 트랜잭션이 종료된 뒤 같은 예약이 보내지 않고 끝났는지(미동의 · 장바구니 무효) 확인한다.
             return marketingDeliveryProcessor.find(decision.id())
-                .filter(current -> current.status() == MarketingDeliveryStatus.SKIPPED_NO_CONSENT)
+                .filter(current -> skipped(current.status()))
                 .orElseThrow(() -> exception);
+        }
+    }
+
+    private static boolean skipped(MarketingDeliveryStatus status) {
+        return status == MarketingDeliveryStatus.SKIPPED_NO_CONSENT || status == MarketingDeliveryStatus.SKIPPED_CART_INACTIVE;
+    }
+
+    /** 장바구니 이탈 예약이면 order-service 에 회차가 아직 유효한지 묻는다. 다른 시나리오는 확인하지 않는다. */
+    private boolean cartActive(MarketingDelivery delivery) {
+        if (delivery.scenario() != MarketingScenario.ABANDONED_CART) {
+            return true;
+        }
+        String generation = delivery.cartGeneration();
+        if (generation == null) {
+            // 회차를 읽을 수 없는 예약은 판정 누락이다 — 보내지 않고 예약을 그대로 둔다. 다시 실행해도 같으므로 재시도하지 않는다
+            throw new JobExecutionException(CART_SUBJECT_INVALID, false);
+        }
+        try {
+            return marketingDeliveryProcessor.cartActive(delivery.memberId(), generation);
+        } catch (CampaignException exception) {
+            throw new JobExecutionException(CART_UNAVAILABLE, true);
         }
     }
 

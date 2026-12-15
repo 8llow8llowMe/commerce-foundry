@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.campaign.application.exception.CampaignEr
 import com.commercefoundry.domainlayer.campaign.application.exception.CampaignException;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingTriggerUseCase.Outcome;
 import com.commercefoundry.domainlayer.campaign.application.port.out.CampaignConsentQueryPort;
+import com.commercefoundry.domainlayer.campaign.application.port.out.CartAbandonmentEligibilityQueryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingMessageSenderPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.query.CampaignConsentQueryResult;
@@ -75,6 +76,7 @@ class MarketingDeliveryFlowTest {
 
     private final InMemoryDeliveries deliveries = new InMemoryDeliveries();
     private final CampaignConsentQueryPort consents = mock(CampaignConsentQueryPort.class);
+    private final CartAbandonmentEligibilityQueryPort carts = mock(CartAbandonmentEligibilityQueryPort.class);
     private final MarketingMessageSenderPort sender = mock(MarketingMessageSenderPort.class);
     private final JobRegistrationProcessor jobs = mock(JobRegistrationProcessor.class);
     private final JobExecution execution = mock(JobExecution.class);
@@ -82,7 +84,7 @@ class MarketingDeliveryFlowTest {
     private MarketingDeliveryProcessor processor() {
         SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
         given(ids.generateId()).willReturn(100L);
-        return new MarketingDeliveryProcessor(deliveries, consents, ids);
+        return new MarketingDeliveryProcessor(deliveries, consents, carts, ids);
     }
 
     private static MarketingDeliveryProperties properties(boolean enabled) {
@@ -204,6 +206,71 @@ class MarketingDeliveryFlowTest {
         });
         verify(consents, times(2)).findConsents(java.util.List.of(MEMBER));
         verifyNoInteractions(sender);
+    }
+
+    @Test
+    @DisplayName("카트 이탈 예약은 동의가 있어도 회차가 무효면 보내지 않고 멈추며, 회차 조회 실패는 예약을 두고 재시도한다")
+    void abandonedCartChecksTheCartGenerationRightBeforeSending() {
+        String generation = "68287c14-05ee-4292-9511-8205782e62ab";
+        consent(true);
+        MarketingDelivery inactive = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + generation, NOON));
+        given(carts.isActive(MEMBER, generation)).willReturn(false);
+
+        handler(true, NOON).execute(run(inactive.id()));
+        assertThat(deliveries.findById(inactive.id())).hasValueSatisfying(delivery -> {
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE);
+            assertThat(delivery.finishedAt()).isEqualTo(NOON);
+        });
+        // 끝난 예약은 다시 실행해도 동의 · 회차를 다시 묻지 않는다
+        handler(true, NOON).execute(run(inactive.id()));
+        verify(carts, times(1)).isActive(MEMBER, generation);
+        verifyNoInteractions(sender);
+
+        String retried = "0d6b7e21-93c4-4f5a-8b12-6a7c9e3f4d50";
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + retried, NOON));
+        given(carts.isActive(MEMBER, retried)).willThrow(new CampaignException(CampaignErrorCode.CART_SERVICE_UNAVAILABLE)).willReturn(true);
+        assertThatThrownBy(() -> handler(true, NOON).execute(run(pending.id())))
+            .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+                assertThat(failure.getErrorCode()).isEqualTo("MARKETING_CART_UNAVAILABLE");
+                assertThat(failure.isRetryable()).isTrue();
+            });
+        assertThat(deliveries.findById(pending.id())).contains(pending);
+        verifyNoInteractions(sender);
+
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+        handler(true, NOON).execute(run(pending.id()));
+        assertThat(deliveries.findById(pending.id())).hasValueSatisfying(delivery ->
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED));
+        verify(sender, times(1)).send(any());
+        assertThat(handler(true, NOON).failureNotice("MARKETING_CART_UNAVAILABLE")).isEqualTo("장바구니 상태를 확인하지 못해 보내지 않았습니다.");
+    }
+
+    @Test
+    @DisplayName("카트 이탈 외 시나리오와 미동의 카트 이탈 예약은 장바구니를 묻지 않는다. 회차를 읽을 수 없는 예약은 재시도 없이 보류한다")
+    void cartLookupIsOnlyForAgreedAbandonedCartReservations() {
+        consent(true);
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+        MarketingDelivery restock = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        handler(true, NOON).execute(run(restock.id()));
+        assertThat(deliveries.findById(restock.id())).hasValueSatisfying(delivery ->
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED));
+
+        MarketingDelivery unreadable = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:legacy", NOON));
+        assertThatThrownBy(() -> handler(true, NOON).execute(run(unreadable.id())))
+            .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+                assertThat(failure.getErrorCode()).isEqualTo("MARKETING_CART_SUBJECT_INVALID");
+                assertThat(failure.isRetryable()).isFalse();
+            });
+        assertThat(deliveries.findById(unreadable.id())).contains(unreadable);
+
+        consent(false);
+        MarketingDelivery withdrawn = deliveries.insert(MarketingDelivery.schedule(102L, MarketingScenario.ABANDONED_CART, MEMBER,
+            "cart:7a1e5c3b-2d4f-4e6a-9b8c-1f0e2d3c4b5a", NOON));
+        handler(true, NOON).execute(run(withdrawn.id()));
+        assertThat(deliveries.findById(withdrawn.id())).hasValueSatisfying(delivery ->
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT));
+        verifyNoInteractions(carts);
+        verify(sender, times(1)).send(any());
     }
 
     @ParameterizedTest
