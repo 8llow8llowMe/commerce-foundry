@@ -5,6 +5,7 @@ import static com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.
 
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
+import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgePublishedFaqQueryResult;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSearchQueryResult;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
@@ -19,6 +20,9 @@ import com.querydsl.jpa.impl.JPAQueryFactory;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.support.PageableExecutionUtils;
 
 public class KnowledgeSearchCustomRepositoryImpl implements KnowledgeSearchCustomRepository {
     private final JPAQueryFactory queryFactory;
@@ -56,6 +60,29 @@ public class KnowledgeSearchCustomRepositoryImpl implements KnowledgeSearchCusto
             .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))
             .where(d.locale.eq(locale), d.type.eq(KnowledgeType.FAQ), r.category.in(KnowledgeCategory.SIZE, KnowledgeCategory.MATERIAL), activeAt(cutoff))
             .orderBy(d.id.asc()).limit(limit).fetch();
+    }
+
+    @Override
+    public Page<KnowledgePublishedFaqQueryResult> findPublishedFaqs(
+        KnowledgeLocale locale, KnowledgeCategory category, Instant cutoff, Pageable pageable
+    ) {
+        var d = knowledgeDocumentEntity;
+        var r = knowledgeRevisionEntity;
+        BooleanBuilder filter = new BooleanBuilder(d.locale.eq(locale)).and(d.type.eq(KnowledgeType.FAQ));
+        if (category != null) {
+            filter.and(r.category.eq(category));
+        }
+        filter.and(activeAt(cutoff));
+        List<KnowledgePublishedFaqQueryResult> content = queryFactory
+            .select(Projections.constructor(KnowledgePublishedFaqQueryResult.class, d.id, r.revisionNumber, r.category, r.title, r.body))
+            .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))
+            .where(filter).orderBy(d.id.asc()).offset(pageable.getOffset()).limit(pageable.getPageSize()).fetch();
+        return PageableExecutionUtils.getPage(content, pageable, () -> {
+            Long total = queryFactory.select(d.id.count())
+                .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))
+                .where(filter).fetchOne();
+            return total == null ? 0L : total;
+        });
     }
 
     private static BooleanBuilder activeAt(Instant cutoff) {

@@ -9,7 +9,9 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEviden
 import com.commercefoundry.domainlayer.knowledge.application.mapper.KnowledgeMapper;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.KnowledgeRepositoryPort;
+import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgePublishedFaqQueryResult;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSearchQueryResult;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSummaryQueryResult;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeDocument;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
@@ -49,6 +51,13 @@ public class KnowledgeRepositoryAdapter implements KnowledgeRepositoryPort {
     @Override
     public List<KnowledgeFaqEvidence> findPublishedFaqTitles(KnowledgeLocale locale, Instant cutoff, int limit) {
         return revisions.findPublishedFaqTitles(locale, cutoff, limit);
+    }
+
+    @Override
+    public Page<KnowledgePublishedFaqQueryResult> findPublishedFaqs(
+        KnowledgeLocale locale, KnowledgeCategory category, Instant cutoff, int page, int size
+    ) {
+        return revisions.findPublishedFaqs(locale, category, cutoff, PageRequest.of(page, size));
     }
 
     @Override

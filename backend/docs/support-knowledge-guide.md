@@ -1,7 +1,7 @@
 # 상담 지식 게시 정책 (#469 PR-A)
 
 support-service knowledge가 FAQ·정책·응답 템플릿의 모델·게시 버전·영속성을 소유한다.
-어드민 HTTP와 관리자 쓰기 감사는 PR-B에서 제공한다. 내부 검색 랭킹은 PR-C 계약을 따른다. 언어 대체, AI·원격 진입은 후속이다.
+어드민 HTTP와 관리자 쓰기 감사는 PR-B에서 제공한다. 내부 검색 랭킹은 PR-C 계약을 따른다. 고객 FAQ 목록은 아래 고객 계약(#222)을 따른다. 언어 대체는 후속이다.
 문서 유형·언어는 고정하며 최신 리비전과 현재 게시 리비전 포인터를 분리한다. 새 초안은 기존 게시본을 보존한다.
 제목 200자·본문 8,000자, 카테고리·유효기간을 검증한다. DRAFT만 편집·승인하며 승인 이후 내용은 불변이고 수정은 새 초안이다.
 APPROVED 중 최신 리비전만 게시하며 validFrom <= 현재시각 < validTo(없으면 무기한)를 만족해야 한다.
@@ -59,3 +59,16 @@ documentId 내림차순으로 정렬한 뒤 topN을 적용한다. LIKE는 바인
 완전한 Unicode 정규화 대칭, 형태소·동의어·의미 검색을 보장하지 않는다. 결과는 문서/리비전 ID·번호, 제목·본문,
 유형·언어·category·score·유효기간을 담는 내부 Info이며 HTTP 계약에는 영향이 없다.
 승인 정보 없는 PUBLISHED는 DB 상태 메타데이터 제약으로 생성할 수 없고 검색 조건도 두 not-null을 방어적으로 검사한다.
+
+## 고객 FAQ 목록 계약 (#222)
+
+`GET /api/v1/support/faqs?locale=KO|EN&category=&page=0&size=20`은 비로그인 포함 공개 API다(`@PreAuthorize("permitAll()")`). 틀린 토큰은 기존 규칙대로 401이다.
+KnowledgeFaqWebController → KnowledgeFaqUseCase → KnowledgeFaqFacade(Clock 요청당 1회) → KnowledgeProcessor.listPublishedFaqs(읽기 전용, REPEATABLE_READ)다.
+노출 대상은 유형 FAQ이면서 현재 게시 포인터가 가리키는 PUBLISHED·승인자/승인시각 보유·validFrom <= 현재 < validTo 리비전뿐이다(내부 검색과 같은 활성 조건).
+정책(POLICY)·응답 템플릿(TEMPLATE)·DRAFT·APPROVED(미게시)·ARCHIVED는 나가지 않는다. 새 초안·승인만으로는 게시본이 바뀌지 않는다.
+locale은 필수(SUPPORT_102)이며 다른 언어로 대체하지 않는다. category는 선택이고 page는 0 이상(SUPPORT_113), size는 1~100(SUPPORT_114, 기본 20)이다.
+enum·숫자 형식 오류는 SUPPORT_198이다. 새 오류 코드는 없다. 정렬은 문서 ID 오름차순이며 표시 순서 필드는 없다(후속 결정).
+응답은 PageResponse에 `{documentId(문자열), revisionNumber, category(metadata), question, answer}`만 싣는다. 승인자·상태·버전·유효기간은 싣지 않는다.
+질문·답변은 plain text이며 FE는 이스케이프해 표시한다. 내용과 count는 같은 필터의 QueryDSL 두 SELECT이고 루프 조회가 없다.
+`/api/v1/support/**` 공통 필터로 응답은 `Cache-Control: no-store`다. 게이트웨이 요청 제한은 POST만 세므로 이 GET은 별도 한도가 없다(후속 결정).
+AI·원격 호출·개인정보가 없고 엔티티·DDL·인덱스 변경도 없다.

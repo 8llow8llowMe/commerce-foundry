@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.knowledge.application.port.out;
 
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
+import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgePublishedFaqQueryResult;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSearchQueryResult;
+import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSummaryQueryResult;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeDocument;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
@@ -17,6 +19,9 @@ public interface KnowledgeRepositoryPort {
 
     List<KnowledgeSearchQueryResult> search(KnowledgeSearchCriteria criteria, Instant cutoff);
     List<KnowledgeFaqEvidence> findPublishedFaqTitles(KnowledgeLocale locale, Instant cutoff, int limit);
+
+    /** 고객 FAQ 목록. 현재 게시 · 승인 · 유효기간 안의 FAQ 유형만, 문서 아이디 오름차순 한 페이지. category 는 선택이다. */
+    Page<KnowledgePublishedFaqQueryResult> findPublishedFaqs(KnowledgeLocale locale, KnowledgeCategory category, Instant cutoff, int page, int size);
 
     Page<KnowledgeSummaryQueryResult> findAdminSummaries(KnowledgeType type, KnowledgeLocale locale, int page, int size);
 
