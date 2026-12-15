@@ -898,6 +898,68 @@ class ContributionMarginReportRequestPostgresTest {
         verifyNoMoreInteractions(verifiedCohorts, costsAndFees);
     }
 
+    @Test
+    void appliesALateConfirmedFeeOnlyToTheNewReportOfThePartiallyCanceledPeriod() {
+        CurrencyCode krw = CurrencyCode.KRW;
+        Instant boundary = Instant.parse(TO);
+        var period = new Query(Instant.parse(FROM), boundary, krw);
+        var adjacent = new Query(boundary, boundary.plus(Duration.ofDays(1)), krw);
+        // 2개 중 1개가 부분취소된 주문이다. 수수료는 원승인 결제 ID로만 대조한다.
+        var canceled = partiallyCanceledOrder(1, krw, 1_200);
+        var neighbor = scopedCostOrder(2, 202, boundary, krw, 2_000);
+        var canceledKey = new CostKey(201, period.from());
+        var neighborKey = new CostKey(202, boundary);
+        when(costsAndFees.findCosts(List.of(canceledKey))).thenReturn(
+            Map.of(canceledKey, new Costs(cost(300, krw, period.from()), cost(50, krw, period.from()))));
+        when(costsAndFees.findCosts(List.of(neighborKey))).thenReturn(
+            Map.of(neighborKey, new Costs(cost(100, krw, boundary), cost(0, krw, boundary))));
+        // 매입 전에는 잠정 수수료를 받고, 정산 확정 뒤에는 다른 순수수료를 받는다.
+        when(costsAndFees.findPaymentFees(List.of(1_001L))).thenReturn(Map.of(1_001L, fee(FeeStatus.PROVISIONAL, 30, krw)))
+            .thenReturn(Map.of(1_001L, fee(FeeStatus.CONFIRMED, 45, krw)));
+        when(costsAndFees.findPaymentFees(List.of(1_002L))).thenReturn(Map.of(1_002L, fee(FeeStatus.CONFIRMED, 40, krw)));
+        String requestKey = UUID.randomUUID().toString();
+
+        String provisionalId = calculateWithVerifiedOrder(requestKey, period, canceled);
+        String neighborId = calculateWithVerifiedOrder(UUID.randomUUID().toString(), adjacent, neighbor);
+        var provisionalTotals = new Totals(1_200, 300, 50, 30, 0, 0, 0, Set.of(Reason.FEE_PROVISIONAL));
+        var neighborTotals = new Totals(2_000, 100, 0, 40, 0, 0, 0, Set.of());
+        assertStoredCostEvidence(provisionalId, period, provisionalTotals, "ESTIMATED", 820);
+        assertStoredCostEvidence(neighborId, adjacent, neighborTotals, "COMPLETE", 1_860);
+        String provisionalJson = jobs.findSucceededResultJson(Long.parseLong(provisionalId), TYPE).orElseThrow();
+        String neighborJson = jobs.findSucceededResultJson(Long.parseLong(neighborId), TYPE).orElseThrow();
+        var provisionalDetail = getReport(provisionalId, OWNER, MemberRole.OWNER);
+        var neighborDetail = getReport(neighborId, OWNER, MemberRole.OWNER);
+
+        // 같은 승인 기간의 재집계는 새 작업이 되어 확정 수수료만 반영하고, 부분취소 수량을 다시 차감하지 않는다.
+        String confirmedId = calculateWithVerifiedOrder(requestKey, period, canceled);
+        assertThat(confirmedId).isNotIn(provisionalId, neighborId);
+        assertStoredCostEvidence(confirmedId, period, new Totals(1_200, 300, 50, 45, 0, 0, 0, Set.of()), "COMPLETE", 805);
+
+        assertThat(jobs.findSucceededResultJson(Long.parseLong(provisionalId), TYPE)).hasValue(provisionalJson);
+        assertThat(jobs.findSucceededResultJson(Long.parseLong(neighborId), TYPE)).hasValue(neighborJson);
+        assertStoredCostEvidence(provisionalId, period, provisionalTotals, "ESTIMATED", 820);
+        assertStoredCostEvidence(neighborId, adjacent, neighborTotals, "COMPLETE", 1_860);
+        for (var issued : List.of(Map.entry(provisionalId, provisionalDetail), Map.entry(neighborId, neighborDetail))) {
+            var again = getReport(issued.getKey(), OWNER, MemberRole.OWNER);
+            assertThat(again).hasStatusOk();
+            assertThat(json.readTree(again.getResponse().getContentAsByteArray()).path("dataBody"))
+                .isEqualTo(json.readTree(issued.getValue().getResponse().getContentAsByteArray()).path("dataBody"));
+        }
+
+        // 상세 재조회는 저장 결과만 읽고 원천을 다시 부르지 않는다.
+        verify(verifiedCohorts).load(Long.parseLong(provisionalId), period);
+        verify(verifiedCohorts).load(Long.parseLong(neighborId), adjacent);
+        verify(verifiedCohorts).load(Long.parseLong(confirmedId), period);
+        verify(costsAndFees, times(2)).findCosts(List.of(canceledKey));
+        verify(costsAndFees).findCosts(List.of(neighborKey));
+        verify(costsAndFees, times(2)).findPaymentFees(List.of(1_001L));
+        verify(costsAndFees).findPaymentFees(List.of(1_002L));
+        verifyNoMoreInteractions(verifiedCohorts, costsAndFees);
+        assertOneNotice(OWNER, provisionalId, "JOB_SUCCEEDED");
+        assertOneNotice(OWNER, neighborId, "JOB_SUCCEEDED");
+        assertOneNotice(OWNER, confirmedId, "JOB_SUCCEEDED");
+    }
+
     private static ContributionMarginOrderFacts scopedCostOrder(long orderId, long skuId, Instant approvedAt, CurrencyCode currency, long sales) {
         var amount = Money.of(sales, currency);
         var line = new SaleLine(orderId + 100, 301, skuId, amount, 1);
