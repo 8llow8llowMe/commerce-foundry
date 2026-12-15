@@ -20,7 +20,10 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -109,9 +112,9 @@ class MemberOrderObservationProcessorTest {
     @Test
     @DisplayName("응답 분류는 도메인 정본 Claim.refundFailureKindOf 와 1:1 로 대응한다 — UNCONFIRMED · WAITING · 종결 거절(OTHER), 그 밖의 상태는 null")
     void refundFailureFollowsDomainClassification() {
-        List<String> codes = java.util.Arrays.asList(null, Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, Claim.RESTORATION_UNCONFIRMED, "PAYMENT_017",
+        List<String> codes = Arrays.asList(null, Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, Claim.RESTORATION_UNCONFIRMED, "PAYMENT_017",
             "PAYMENT_101");
-        java.util.Map<Claim.RefundFailureKind, RefundFailure> seen = new java.util.EnumMap<>(Claim.RefundFailureKind.class);
+        Map<Claim.RefundFailureKind, RefundFailure> seen = new EnumMap<>(Claim.RefundFailureKind.class);
         for (Status status : Status.values()) {
             for (String code : codes) {
                 Claim.RefundFailureKind kind = Claim.refundFailureKindOf(status, code);
@@ -122,10 +125,11 @@ class MemberOrderObservationProcessorTest {
                 }
             }
         }
-        assertThat(seen).containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+        assertThat(seen).containsExactlyInAnyOrderEntriesOf(Map.of(
             Claim.RefundFailureKind.UNCONFIRMED, RefundFailure.UNCONFIRMED,
             Claim.RefundFailureKind.WAITING, RefundFailure.WAITING,
             Claim.RefundFailureKind.REJECTED, RefundFailure.OTHER));
+        assertThat(Claim.refundFailureKindOf(Status.REFUND_FAILED, null)).as("저장 행의 빈 실패 코드도 종결 거절로 본다").isEqualTo(Claim.RefundFailureKind.REJECTED);
         assertThat(RefundFailure.values()).as("응답 분류가 늘면 도메인 분류도 같이 늘린다").hasSameSizeAs(Claim.RefundFailureKind.values());
     }
 }
