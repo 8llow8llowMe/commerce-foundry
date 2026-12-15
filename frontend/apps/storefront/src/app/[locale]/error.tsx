@@ -1,5 +1,6 @@
 'use client';
 
+import { Button } from '@cf/ui';
 import { useDictionary } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 
@@ -13,13 +14,9 @@ export default function RouteError({ retry }: { error: unknown; retry: () => voi
       <h1 className="font-serif text-xl">{t.title}</h1>
       <p className="text-sm text-muted-fg">{t.body}</p>
       <div className="mt-4 flex items-center gap-6 text-sm">
-        <button
-          type="button"
-          onClick={() => retry()}
-          className="underline underline-offset-4 hover:text-primary"
-        >
+        <Button variant="secondary" onClick={() => retry()}>
           {t.retry}
-        </button>
+        </Button>
         <Link href="/" className="underline underline-offset-4 hover:text-primary">
           {t.home}
         </Link>
