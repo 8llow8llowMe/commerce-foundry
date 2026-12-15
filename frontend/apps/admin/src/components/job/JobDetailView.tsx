@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { PreflightJobResult } from '@/components/cafe24-preflight/PreflightJobResult';
+import { ContributionMarginJobResult } from '@/components/contribution-margin/ContributionMarginJobResult';
 import { SalesReportJobResult } from '@/components/sales-report/SalesReportJobResult';
 import { LOAD_FAILED } from '@/lib/api-errors';
 import { PREFLIGHT_TYPE } from '@/lib/cafe24-preflight/contract';
@@ -95,6 +96,7 @@ export function JobDetailView({
           />
           <JobFields job={view.job} />
           <SalesReportJobResult jobId={jobId} job={view.job} />
+          <ContributionMarginJobResult jobId={jobId} job={view.job} />
           {preflightReader &&
             view.job.jobId === jobId &&
             view.job.type === PREFLIGHT_TYPE &&
