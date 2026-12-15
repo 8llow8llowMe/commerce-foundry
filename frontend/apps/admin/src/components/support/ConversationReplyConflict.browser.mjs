@@ -178,7 +178,15 @@ async function assertDraftLocked(screen, text) {
   const { actions, draft, page } = screen;
   await draft.and(page.locator('textarea[readonly]')).waitFor();
   assert.equal(await draft.inputValue(), text);
-  for (const name of [sendLabel, retryLabel, closeLabel, '종료 확인', '내가 수락하기']) {
+  for (const name of [
+    sendLabel,
+    retryLabel,
+    closeLabel,
+    '종료 확인',
+    '해결 처리',
+    '해결 확인',
+    '내가 수락하기',
+  ]) {
     assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0, name);
   }
   assert.equal(await actions.getByRole('status').count(), 0);
