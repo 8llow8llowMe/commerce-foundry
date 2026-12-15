@@ -880,7 +880,7 @@
         member_id bigint not null,
         scenario varchar(32) not null check ((scenario in ('ABANDONED_CART','RESTOCK','NEW_PRODUCT','BIRTHDAY_COUPON','FIRST_PURCHASE_COUPON','REPURCHASE_COUPON'))),
         scheduled_at timestamp(6) with time zone not null,
-        status varchar(32) not null check ((status in ('SCHEDULED','STUB_ACCEPTED','SKIPPED_NO_CONSENT','TEST_ACCEPTED','CHANNEL_REJECTED','OUTCOME_UNKNOWN'))),
+        status varchar(32) not null check ((status in ('SCHEDULED','STUB_ACCEPTED','SKIPPED_NO_CONSENT','TEST_ACCEPTED','CHANNEL_REJECTED','OUTCOME_UNKNOWN','SKIPPED_CART_INACTIVE'))),
         subject_key varchar(100) not null,
         version bigint not null,
         primary key (id),

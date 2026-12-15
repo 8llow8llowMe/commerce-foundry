@@ -122,6 +122,9 @@ resilience4j:
         base-config: default
       order-outbox-recipients:
         base-config: default
+      # 장바구니 이탈 발송 직전 회차 판정 (POST /internal/v1/carts/abandonment-eligibility, #230). 열려 있으면 발송을 보류하고 작업이 재시도한다
+      order-cart-eligibility:
+        base-config: default
 
 eureka:
   client:

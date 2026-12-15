@@ -97,6 +97,8 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
   채널 호출 전 동의 판정 저장에서 버전 충돌이 나면 같은 예약을 다시 읽는다. 이미 `SKIPPED_NO_CONSENT`로 종료된 경우에만 그 실행도 성공으로 끝난다.
   재전달과 이후 재동의에도 그 예약의 상태·완료 시각·버전을 보존한다.
   Auth 조회 이후의 철회와 채널 호출 사이에는 서비스 간 경합이 남는다.
+- **장바구니 무효 종료 기록** — `ABANDONED_CART` 예약은 동의가 있을 때만 이어서 order-service 회차를 확인한다([발송 직전 장바구니 회차 확인](#발송-직전-장바구니-회차-확인-230)).
+  `false`면 `SKIPPED_CART_INACTIVE`와 완료 시각을 같은 예약 행에 기록하고 채널을 부르지 않는다. 버전 충돌 시 이미 두 미발송 종료(`SKIPPED_NO_CONSENT` · `SKIPPED_CART_INACTIVE`) 중 하나로 끝났으면 성공으로 끝난다.
 - **스텁 구분** — `STUB_ACCEPTED` 는 스텁이 받았다는 뜻이지 실제 발송이 아니다. 지표는 `marketing.delivery.stub.accepted`(시나리오 태그)이고 로그는 예약 아이디 · 시나리오만 남긴다.
   C3의 실제 어댑터는 예약 아이디를 제공사 멱등 키로 사용한다.
 - **개인정보** — 저장 칸은 회원 아이디 · 시나리오 · 대상 키 · 실행 시각 · 상태 · 끝난 시각 · 버전뿐이다(시험으로 고정). 연락처는 C3 채널이 발송 직전에 읽고 저장 · 로그에 남기지 않는다.
@@ -127,7 +129,7 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
 
 - Operations의 campaign 컨텍스트에서 Java 유스케이스로 예약 원장의 커밋된 상태를 조회한다. 고객·어드민·서비스 간 HTTP 경로는 제공하지 않는다. 기존 미리보기의 `CS_READ`와 작업 조회 권한은 각 기능에 적용된다. 캠페인별 이력의 열람 권한과 소유 범위를 먼저 정해야 공개할 수 있다.
 - 예약 **생성 시각**의 `[createdFromInclusive, createdToExclusive)`를 PostgreSQL에 저장되는 마이크로초 정밀도로 명시한다. 범위는 최대 31일이며 한 페이지는 1~100건이다. 같은 검색 조건에서 다음 커서로 이어 읽는다. 생성 시각·예약 ID 내림차순으로 읽고, 생성 시각이 같으면 예약 ID로 순서를 가른다. 각 페이지는 독립 읽기 트랜잭션에서 조회 시점에 커밋된 상태를 읽는다. 조회 도중 상태 필터의 대상이 바뀔 수 있다.
-- `MarketingDeliveryHistoryUseCase.read`는 예약 ID·시나리오·생성/예정/종료 시각·저장 상태만 읽는다. `STUB_ACCEPTED`와 `TEST_ACCEPTED`는 각각 스텁·시험 수락을 기록한다. 고객 도달 정보는 원장에 없다. `SKIPPED_NO_CONSENT`는 철회 등을 포함한 실행 직전 미동의다. `OUTCOME_UNKNOWN`은 결과를 확정하지 못했다는 뜻이며, 종료 시각은 외부 호출 전에 기록될 수 있다. `SCHEDULED`만으로 현재 작업의 대기·재시도 상태를 판정할 수 없다.
+- `MarketingDeliveryHistoryUseCase.read`는 예약 ID·시나리오·생성/예정/종료 시각·저장 상태만 읽는다. `STUB_ACCEPTED`와 `TEST_ACCEPTED`는 각각 스텁·시험 수락을 기록한다. 고객 도달 정보는 원장에 없다. `SKIPPED_NO_CONSENT`는 철회 등을 포함한 실행 직전 미동의다. `SKIPPED_CART_INACTIVE`는 장바구니 이탈 예약의 회차가 실행 직전에 무효(교체·빈 장바구니·주문 전환)였다는 뜻이다. `OUTCOME_UNKNOWN`은 결과를 확정하지 못했다는 뜻이며, 종료 시각은 외부 호출 전에 기록될 수 있다. `SCHEDULED`만으로 현재 작업의 대기·재시도 상태를 판정할 수 없다.
 - 이메일·알림톡 등 채널 종류, 캠페인 ID, 공급사 응답 및 시도 이력을 원장에 저장하지 않는다. 채널 검색과 실제 전달 이력은 별도 계약이 필요하다. 운영 목록을 열기 전에 검색 인덱스 및 조회 계획도 검토한다.
 
 ### 예약과 자동 작업 상태 내부 조회 (#230)
@@ -216,10 +218,24 @@ order-service의 `POST /internal/v1/carts/abandonment-eligibility`는 `SERVICE_o
 입력 오류는 400 `CART_100` 또는 `CART_116`~`CART_119`, 서비스 인증 실패는 401 `SECURITY_007`이다. 올바른 형식으로 요청한
 다른 서비스는 403 `SECURITY_005`, 저장소나 조회 트랜잭션 장애는 503 `CART_009`를 받는다.
 
-발송 연동은 operations-service의 후속 작업이다. 실제 발송을 시도할 때에만 이 API와 auth-service 최신 동의를 확인한다.
+실제 발송을 시도할 때에만 이 API와 auth-service 최신 동의를 확인한다.
 `false`이면 해당 회차의 발송을 멈추고, 조회 실패나 판정 누락 시에는 발송을 보류한다. 재시도할 때도 현재 회차와 동의를 다시 확인하며, 목록 조회나 주기적 폴링에는 사용하지 않는다.
-판정의 유효 범위는 각 조회 시점까지다. 확인과 발송 사이의 회차 변경·동의 철회 경합은 발송 연동에서 고려한다.
-이 API는 서비스 내부 계약이며 스토어프론트와 어드민 화면의 변경은 없다.
+판정의 유효 범위는 각 조회 시점까지다. 이 API는 서비스 내부 계약이며 스토어프론트와 어드민 화면의 변경은 없다.
+
+**operations-service 발송 연동** — `MarketingDeliveryJobProcessor`가 `ABANDONED_CART` 예약을 실행할 때 DB 트랜잭션 밖에서
+동의 → 회차 순으로 묻는다. 동의가 없으면 회차를 묻지 않고 `SKIPPED_NO_CONSENT`다. 다른 시나리오는 회차를 묻지 않는다.
+
+| 회차 판정 | 예약 | 작업 |
+|------|------|------|
+| `true` | 기존 흐름(야간 창 재확인 → `OUTCOME_UNKNOWN` 선점 → 채널 호출) | 기존과 같다 |
+| `false` | `SKIPPED_CART_INACTIVE` + 완료 시각, 채널 호출 0회 | 성공 |
+| 4xx·5xx·timeout·서킷 오픈·봉투 실패·`eligible` 누락 | `SCHEDULED` 유지 | 재시도 `MARKETING_CART_UNAVAILABLE`(내부 `CAMPAIGN_002`) |
+| `subjectKey`가 `cart:<UUID>` 형식이 아님 | `SCHEDULED` 유지, 호출 없음 | 재시도 없는 실패 `MARKETING_CART_SUBJECT_INVALID` |
+
+Feign 클라이언트는 `cartAbandonmentEligibilityClient`, 서킷 인스턴스는 다른 order-service 조회와 나눈 `order-cart-eligibility`다.
+회원 ID는 십진 문자열로 보내고 응답 원문·요청 값은 예외·로그에 남기지 않는다. 회차 확인과 채널 호출 사이의 주문 전환·회차 교체는
+동의 철회와 마찬가지로 서비스 간 경합으로 남는다. 운영 DDL은 `marketing_delivery_status_check`에 `SKIPPED_CART_INACTIVE`를 더하는 제약 교체다
+(`src/test/resources/ddl/marketing-delivery-cart-inactive.sql`). 새 작업 워커를 배포하기 전에 적용하고, 새 값이 기록된 뒤에는 제약을 구버전으로 좁히지 않는다.
 
 ## 수신 동의 · 철회 관리 (#230 C2)
 

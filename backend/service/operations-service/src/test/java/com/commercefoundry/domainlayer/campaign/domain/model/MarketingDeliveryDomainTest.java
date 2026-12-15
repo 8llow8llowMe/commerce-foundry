@@ -69,6 +69,25 @@ class MarketingDeliveryDomainTest {
             .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    @DisplayName("장바구니 이탈 예약만 회차 UUID 를 읽고 장바구니 무효로 멈출 수 있다")
+    void abandonedCartGenerationAndInactiveSkip() {
+        String generation = "68287c14-05ee-4292-9511-8205782e62ab";
+        MarketingDelivery cart = MarketingDelivery.schedule(1L, MarketingScenario.ABANDONED_CART, 7L, "cart:" + generation, NOW);
+        assertThat(cart.cartGeneration()).isEqualTo(generation);
+        MarketingDelivery inactive = cart.skipInactiveCart(NOW);
+        assertThat(inactive.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE);
+        assertThat(inactive.finishedAt()).isEqualTo(NOW);
+        assertThatThrownBy(() -> inactive.beginChannelAttempt(NOW)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> inactive.skipWithoutConsent(NOW)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(MarketingDelivery.schedule(2L, MarketingScenario.ABANDONED_CART, 7L, "cart:legacy", NOW).cartGeneration()).isNull();
+        assertThat(MarketingDelivery.schedule(3L, MarketingScenario.ABANDONED_CART, 7L, generation, NOW).cartGeneration()).isNull();
+        MarketingDelivery restock = MarketingDelivery.schedule(4L, MarketingScenario.RESTOCK, 7L, "cart:" + generation, NOW);
+        assertThat(restock.cartGeneration()).isNull();
+        assertThatThrownBy(() -> restock.skipInactiveCart(NOW)).isInstanceOf(IllegalStateException.class);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"buyer@example.com", "010-0000-0000 ", "홍길동", "", "a b"})
     @DisplayName("대상 키는 아이디 모양만 받는다 — 이메일 · 이름 · 공백이 든 값은 거절한다")

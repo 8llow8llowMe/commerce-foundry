@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.campaign.application.service.processor;
 
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingTriggerCommand;
 import com.commercefoundry.domainlayer.campaign.application.port.out.CampaignConsentQueryPort;
+import com.commercefoundry.domainlayer.campaign.application.port.out.CartAbandonmentEligibilityQueryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -22,6 +23,7 @@ public class MarketingDeliveryProcessor {
 
     private final MarketingDeliveryRepositoryPort marketingDeliveryRepositoryPort;
     private final CampaignConsentQueryPort campaignConsentQueryPort;
+    private final CartAbandonmentEligibilityQueryPort cartAbandonmentEligibilityQueryPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
 
     /**
@@ -31,6 +33,16 @@ public class MarketingDeliveryProcessor {
      */
     public boolean agreed(long memberId) {
         return campaignConsentQueryPort.findConsents(List.of(memberId)).agreedMemberIds().contains(memberId);
+    }
+
+    /**
+     * 장바구니 이탈 예약의 회차가 지금도 유효한가 — order-service 회차 판정 조회(Feign). DB 트랜잭션 밖에서 부른다.
+     *
+     * @param cartGeneration {@link MarketingDelivery#cartGeneration()} 값
+     * @throws com.commercefoundry.domainlayer.campaign.application.exception.CampaignException {@code CAMPAIGN_002} 확인하지 못했다
+     */
+    public boolean cartActive(long memberId, String cartGeneration) {
+        return cartAbandonmentEligibilityQueryPort.isActive(memberId, cartGeneration);
     }
 
     @Transactional(readOnly = true)

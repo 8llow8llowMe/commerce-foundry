@@ -14,7 +14,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.campaign.application.exception.CampaignErrorCode;
+import com.commercefoundry.domainlayer.campaign.application.exception.CampaignException;
 import com.commercefoundry.domainlayer.campaign.application.port.out.CampaignConsentQueryPort;
+import com.commercefoundry.domainlayer.campaign.application.port.out.CartAbandonmentEligibilityQueryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingMessageSenderPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.query.CampaignConsentQueryResult;
@@ -80,6 +83,7 @@ class MarketingChannelResultPostgresTest {
     @Autowired private JdbcTemplate jdbc;
     @MockitoBean private MarketingMessageSenderPort sender;
     @MockitoBean private CampaignConsentQueryPort consents;
+    @MockitoBean private CartAbandonmentEligibilityQueryPort carts;
 
     @DynamicPropertySource
     static void quietHours(DynamicPropertyRegistry registry) {
@@ -104,6 +108,7 @@ class MarketingChannelResultPostgresTest {
                 (13, now(), now(), now(), 230, 'NEW_PRODUCT', now(), 'SKIPPED_NO_CONSENT', 'legacy:skipped', 0)
             """);
         new ResourceDatabasePopulator(new ClassPathResource("ddl/marketing-delivery-channel-result.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("ddl/marketing-delivery-cart-inactive.sql")).execute(dataSource);
     }
 
     @BeforeEach
@@ -242,6 +247,89 @@ class MarketingChannelResultPostgresTest {
         assertThat(deliveries.findByKey(scheduled.scenario(), scheduled.memberId(), scheduled.subjectKey())).contains(committed.get());
         verify(consents, times(2)).findConsents(MEMBER_IDS);
         verifyNoInteractions(sender);
+    }
+
+    @Test
+    void inactiveCartGenerationSkipsTheReservationWithoutCallingTheChannel() {
+        long id = 71L;
+        String generation = "5f0c3a52-7b9e-4c1d-9a37-2e64d1b0c8f1";
+        JobExecution execution = reserveAbandonedCart(id, "cart:" + generation);
+        MarketingDelivery scheduled = deliveries.findById(id).orElseThrow();
+        given(carts.isActive(MEMBER_ID, generation)).willAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return false;
+        });
+
+        assertThat(handler.execute(execution)).isEqualTo(JobOutcome.empty());
+        MarketingDelivery skipped = deliveries.findById(id).orElseThrow();
+        assertThat(skipped.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE);
+        assertThat(skipped.finishedAt()).isNotNull();
+        assertThat(skipped.version()).isEqualTo(scheduled.version() + 1);
+        assertThat(jdbc.queryForObject("select status from operations.marketing_delivery where id = ?", String.class, id))
+            .isEqualTo("SKIPPED_CART_INACTIVE");
+
+        // 같은 작업 신호를 다시 받아도 끝난 예약이라 동의 · 장바구니를 다시 묻지 않는다.
+        assertThat(handler.execute(execution)).isEqualTo(JobOutcome.empty());
+        assertThat(deliveries.findById(id)).contains(skipped);
+        verify(consents, times(1)).findConsents(MEMBER_IDS);
+        verify(carts, times(1)).isActive(MEMBER_ID, generation);
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void unavailableCartLookupKeepsTheReservationAndRetriesTheSameJob() {
+        long id = 72L;
+        String generation = "0d6b7e21-93c4-4f5a-8b12-6a7c9e3f4d50";
+        JobExecution execution = reserveAbandonedCart(id, "cart:" + generation);
+        MarketingDelivery scheduled = deliveries.findById(id).orElseThrow();
+        given(carts.isActive(MEMBER_ID, generation))
+            .willThrow(new CampaignException(CampaignErrorCode.CART_SERVICE_UNAVAILABLE))
+            .willReturn(true);
+
+        assertThatThrownBy(() -> handler.execute(execution)).isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+            assertThat(failure.getErrorCode()).isEqualTo("MARKETING_CART_UNAVAILABLE");
+            assertThat(failure.isRetryable()).isTrue();
+            assertThat(failure.getCause()).isNull();
+        });
+        assertThat(deliveries.findById(id)).contains(scheduled);
+        verifyNoInteractions(sender);
+
+        given(sender.send(any())).willReturn(MarketingChannelResult.TEST_ACCEPTED);
+        assertThat(handler.execute(execution)).isEqualTo(JobOutcome.empty());
+        assertThat(deliveries.findById(id)).hasValueSatisfying(delivery ->
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.TEST_ACCEPTED));
+        verify(sender, times(1)).send(any());
+    }
+
+    @Test
+    void deniedConsentSkipsAbandonedCartWithoutAskingForTheCart() {
+        long id = 73L;
+        JobExecution execution = reserveAbandonedCart(id, "cart:7a1e5c3b-2d4f-4e6a-9b8c-1f0e2d3c4b5a");
+        given(consents.findConsents(MEMBER_IDS)).willReturn(new CampaignConsentQueryResult(Set.of()));
+
+        assertThat(handler.execute(execution)).isEqualTo(JobOutcome.empty());
+        assertThat(deliveries.findById(id)).hasValueSatisfying(delivery ->
+            assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT));
+        verifyNoInteractions(carts, sender);
+    }
+
+    @Test
+    void unreadableCartGenerationHoldsTheReservationWithoutRetry() {
+        long id = 74L;
+        JobExecution execution = reserveAbandonedCart(id, "cart:not-a-generation");
+        MarketingDelivery scheduled = deliveries.findById(id).orElseThrow();
+
+        assertThatThrownBy(() -> handler.execute(execution)).isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+            assertThat(failure.getErrorCode()).isEqualTo("MARKETING_CART_SUBJECT_INVALID");
+            assertThat(failure.isRetryable()).isFalse();
+        });
+        assertThat(deliveries.findById(id)).contains(scheduled);
+        verifyNoInteractions(carts, sender);
+    }
+
+    private JobExecution reserveAbandonedCart(long id, String subjectKey) {
+        deliveries.insert(MarketingDelivery.schedule(id, MarketingScenario.ABANDONED_CART, MEMBER_ID, subjectKey, Instant.now()));
+        return jobFor(id);
     }
 
     private JobExecution reserve(long id) {

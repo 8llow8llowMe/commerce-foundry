@@ -13,7 +13,9 @@ public enum MarketingDeliveryStatus {
     /** 채널이 명시적으로 거절함 */
     CHANNEL_REJECTED,
     /** 호출 결과를 확정할 수 없어 자동 재호출을 닫음 */
-    OUTCOME_UNKNOWN;
+    OUTCOME_UNKNOWN,
+    /** 실행 직전 장바구니 회차가 바뀌었거나 비었거나 주문으로 끝나 멈춤 — 장바구니 이탈 시나리오만 */
+    SKIPPED_CART_INACTIVE;
 
     public boolean finished() {
         return this != SCHEDULED;
