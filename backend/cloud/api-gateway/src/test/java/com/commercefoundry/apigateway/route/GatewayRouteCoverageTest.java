@@ -120,6 +120,8 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/settlement-reconcile-jobs", "operations-service"),
         new Sample("/api/v1/admin/reports/sales/1", "operations-service"),
         new Sample("/api/v1/admin/assistant/questions/1", "operations-service"),
+        // 운영 비서 질문 접수(#224) — 정확한 컬렉션 경로의 POST 만 연다
+        new Sample(HttpMethod.POST, "/api/v1/admin/assistant/questions", "operations-service"),
         new Sample("/api/v1/admin/notifications/1", "operations-service"),
         new Sample("/api/v1/admin/onboarding/me/tours/console", "operations-service"),
         new Sample("/api/v1/support/conversations", "support-service"),
@@ -210,13 +212,20 @@ class GatewayRouteCoverageTest {
     }
 
     @Test
-    void routesOnlyTheAssistantQuestionRead() {
+    @DisplayName("운영 비서 질문은 컬렉션 POST(접수)와 단건 GET(조회)만 operations-service 로 가고, 나머지 메서드 · 하위 경로는 라우트가 없다 (#224)")
+    void routesOnlyTheAssistantQuestionSubmitAndRead() {
         String questions = "/api/v1/admin/assistant/questions";
-        assertThat(matchingRouteIds(HttpMethod.POST, questions)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, questions)).containsExactly("operations-service");
+        assertThat(matchingRouteIds(HttpMethod.GET, questions + "/1")).containsExactly("operations-service");
+        assertThat(matchingRouteIds(HttpMethod.POST, questions + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.PUT, questions)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.DELETE, questions)).isEmpty();
         assertThat(matchingRouteIds(HttpMethod.POST, questions + "/1")).isEmpty();
         assertThat(matchingRouteIds(questions)).isEmpty();
         assertThat(matchingRouteIds(questions + "/1/result-download")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, questions + "/1/result-download")).isEmpty();
         assertThat(matchingRouteIds("/api/v1/admin/assistant/findings")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, "/api/v1/admin/assistant/findings")).isEmpty();
     }
 
     /**

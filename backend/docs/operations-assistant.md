@@ -35,6 +35,42 @@
 
 정기 매출 리포트 상태를 읽는 #1394 홈 화면은 기존 리포트 API를 사용한다.
 
+## 어드민 질문 접수
+
+`POST /api/v1/admin/assistant/questions`는 정해진 집계 입력으로 질문 하나를 접수한다. 게이트웨이는 이 정확한 컬렉션 경로의 POST만 operations-service로 보낸다.
+`REPORT_READ`(ADMIN·OWNER·MANAGER)가 필요하고 감사 행위는 `ASSISTANT_QUESTION_SUBMIT`이다. 감사 대상은 질문 작업 ID만 남긴다.
+내부 `prepare` → `submitPrepared`와 같은 기존 Job 등록·활성 키 경로를 사용하며, 실행 시점 권한 확인은 처리기가 그대로 한다.
+
+| 입력 | 형식 |
+|------|------|
+| 헤더 `Idempotency-Key` | 필수. 완전한 UUID 36자, 대소문자 무관. 소문자로 정규화해 요청자별 활성 키로 쓴다 |
+| `periodType` | `DAILY` · `WEEKLY` · `MONTHLY` |
+| `date` | 선택. 매장 시간대 `yyyy-MM-dd`. 없으면 가장 최근에 끝난 기간, 있으면 그 날짜가 속한 기간 |
+| `currency` | `KRW` · `USD` |
+| `sourceSalesReportJobId` | 근거로 삼을 `SALES_REPORT` 작업 ID. 양의 십진수 문자열 |
+
+성공은 202, `Cache-Control: no-store`, `Location: /api/v1/admin/assistant/questions/{questionId}`다.
+`dataBody`는 문자열 `questionId`, `replayed`, `periodType`(`{code, name, description}`), `startDate`, `endDate`, `zone`, `currency`다.
+같은 요청자·같은 키·같은 정규 입력의 진행 중 질문이 있으면 새로 만들지 않고 그 ID를 `replayed: true`로 돌려준다. 종료된 질문의 키는 활성 키가 해제돼 새 질문이 된다.
+
+| 상태 | 코드 | 경우 |
+|------|------|------|
+| 400 | `OPERATIONS_ASSISTANT_102` | 본문 없음·깨진 JSON·알 수 없는 enum·잘못된 날짜·지원 범위 밖 날짜·ID 형식 |
+| 400 | `OPERATIONS_ASSISTANT_103` | `Idempotency-Key` 누락·형식 오류 |
+| 400 | `OPERATIONS_ASSISTANT_104` | 매장 시간대에서 아직 끝나지 않은 기간 |
+| 403 | `SECURITY_005` | `REPORT_READ` 없음. 키·본문 형식이나 플래그보다 먼저 판정한다(깨진 JSON만 본문을 읽는 단계라 400이 먼저다) |
+| 409 | `OPERATIONS_ASSISTANT_002` | 같은 키의 진행 중 질문과 입력이 다름. ID를 내지 않는다 |
+| 503 | `OPERATIONS_ASSISTANT_502` | 접수 플래그 꺼짐, 이 인스턴스에 질문 처리기 미등록, 그 밖의 작업 엔진 거절 |
+| 503 | `OPERATIONS_ASSISTANT_503` | 저장소·트랜잭션 실패와 동시 등록 유니크 충돌. 같은 키로 다시 보내면 진행 중 질문을 받는다 |
+
+오류 응답은 고정 문구와 `no-store`이며 예외 원문, 작업 종류 이름, 요청 키, 저장 입력을 담지 않는다. 처리 순서는 권한 → 플래그 → 키·입력 형식 → 기간 준비 → 등록이고,
+플래그·형식·기간 오류와 처리기 미등록에서는 작업 행과 outbox를 쓰지 않는다. 조회 GET의 저장소 실패는 기존대로 501이다.
+
+`operations.assistant.question-submission-enabled`(`OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED`)는 기본 `false`다.
+켜기 전에 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 질문 처리기를 등록했는지 확인한다. 플래그를 켜도 처리기가 없는 인스턴스는 502로 거절한다.
+
+남은 결정: 자연어 질문 해석은 후속이다. 현재는 위의 정해진 집계 입력만 받는다. 완료 알림 링크, 종료 후 동일 키, 질문 쿼터와 보관 정책도 아래 릴리스 경계의 결정을 따른다.
+
 ## 접수 전 합성 실행 검증
 
 실행 준비 경계는 #1372의 저장 입력 형식을 재사용한다. 엔진이 가져간 질문의 종류·ID·시도·저장 입력과 요청자 존재를 커밋된 `RUNNING` 행에서 대조한다.
@@ -61,7 +97,7 @@
 실행 권한 어댑터는 auth-service의 `GET /internal/v1/assistant-sales-question-execution-access/{memberId}`를 호출한다.
 서비스 토큰을 사용하는 operations-service 전용 조회이며, auth-service가 현재 활성 운영자와 `AdminPermission.REPORT_READ`를 확인한다.
 200 성공 봉투의 `allowed: true`는 실행 허용, `allowed: false`는 명시적 거부다. 리다이렉트를 따르지 않으며, 비정상 응답·전송 오류·시간 초과·열린 auth-service 서킷은 원천 확인 불가로 처리한다.
-질문 처리기는 합성 구성에서 명시적으로 등록한다. 배포 구성의 처리기 등록과 공개 접수 POST는 후속이다.
+질문 처리기는 합성 구성에서 명시적으로 등록한다. 공개 접수 POST는 [어드민 질문 접수](#어드민-질문-접수)이고 기본 OFF 플래그 뒤에 있다. 배포 구성의 처리기 등록은 후속이다.
 공개 접수 전에는 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 이 종류를 처리하는지 확인해야 한다.
 공용 Job은 질문을 요청자 전용 종류로 분류해 목록의 행과 전체 건수, 상세·다운로드·취소에 같은 소유 범위를 적용한다.
 목록·상세·다운로드는 질문 처리기 등록과 `REPORT_READ`를 요구한다. 취소는 저장 행의 요청자와 기존 `REPORT_MANAGE`를 대조한다.

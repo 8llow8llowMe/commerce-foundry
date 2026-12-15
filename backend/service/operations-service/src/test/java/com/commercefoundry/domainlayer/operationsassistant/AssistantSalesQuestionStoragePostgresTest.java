@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.adminaudit.application.service.processor.OperationsAdminAuditProcessor;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobRepository;
@@ -45,6 +46,7 @@ import com.commercefoundry.domainlayer.salesreport.application.service.processor
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
+import com.commercefoundry.global.properties.OperationsAssistantProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberPrincipal;
@@ -322,6 +324,16 @@ class AssistantSalesQuestionStoragePostgresTest {
         @Bean
         SalesReportProperties salesReportProperties() {
             return new SalesReportProperties(false, ZONE, null, false);
+        }
+
+        @Bean
+        OperationsAssistantProperties operationsAssistantProperties() {
+            return new OperationsAssistantProperties(false);
+        }
+
+        @Bean
+        OperationsAdminAuditProcessor operationsAdminAuditProcessor() {
+            return new OperationsAdminAuditProcessor();
         }
 
         @Bean

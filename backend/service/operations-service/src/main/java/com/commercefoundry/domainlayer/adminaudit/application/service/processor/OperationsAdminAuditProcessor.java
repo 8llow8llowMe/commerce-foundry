@@ -103,6 +103,15 @@ public class OperationsAdminAuditProcessor {
         write(OperationsAdminAuditAction.SETTLEMENT_RECONCILE_REQUEST, actorMemberId, target, succeeded);
     }
 
+    /**
+     * 운영 비서 순매출 질문 접수(#224). 행위 · 행위자 · 질문 작업 식별자 · 성공 여부만 남긴다 — 기간 · 통화 · 요청 키 · 근거 리포트는 남기지 않는다.
+     * 같은 키의 진행 중 질문을 돌려준 재요청도 그 질문 식별자로 남는다. 식별자를 모르면(거절 · 실패) 대상은 비운다.
+     */
+    public void assistantQuestionSubmitted(long actorMemberId, Long questionId, boolean succeeded) {
+        write(OperationsAdminAuditAction.ASSISTANT_QUESTION_SUBMIT, actorMemberId,
+            questionId == null ? null : AdminAuditLog.target("assistant-question", questionId), succeeded);
+    }
+
     private static String legalDraftGenerationTarget(Long jobId) {
         return jobId == null ? null : AdminAuditLog.target("legal-draft-generation", jobId);
     }

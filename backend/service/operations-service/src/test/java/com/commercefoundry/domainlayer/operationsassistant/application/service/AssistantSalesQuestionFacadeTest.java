@@ -27,12 +27,20 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.adminaudit.application.service.processor.OperationsAdminAuditProcessor;
+import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
+import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.JobRegistration;
+import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.presenter.AssistantSalesQuestionAdminPresenter;
+import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesQuestionSubmitCommand;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.SourceJobStatus;
@@ -43,10 +51,12 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesSubmissionView.Status;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.UnfinishedPeriodException;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesSnapshotProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.global.properties.OperationsAssistantProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
@@ -60,6 +70,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -84,10 +96,15 @@ class AssistantSalesQuestionFacadeTest {
     private final JobContextReadProcessor jobs = mock(JobContextReadProcessor.class);
     private final JobRegistrationProcessor registration = mock(JobRegistrationProcessor.class);
     private final SalesReportStoreProcessor reports = mock(SalesReportStoreProcessor.class);
-    private final AssistantSalesQuestionFacade facade = new AssistantSalesQuestionFacade(
-        new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration,
-        new AssistantSalesQuestionSourceFacade(clock, mapper, jobs, reports, new AssistantSalesSnapshotProcessor(mapper)),
-        new AssistantSalesQuestionAdminPresenter());
+    private final OperationsAdminAuditProcessor audit = mock(OperationsAdminAuditProcessor.class);
+    private final AssistantSalesQuestionFacade facade = facade(true);
+
+    private AssistantSalesQuestionFacade facade(boolean submissionEnabled) {
+        return new AssistantSalesQuestionFacade(
+            new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration,
+            new AssistantSalesQuestionSourceFacade(clock, mapper, jobs, reports, new AssistantSalesSnapshotProcessor(mapper)),
+            new AssistantSalesQuestionAdminPresenter(), new OperationsAssistantProperties(submissionEnabled), audit);
+    }
 
     @BeforeEach
     void setStoreTime() {
@@ -138,7 +155,172 @@ class AssistantSalesQuestionFacadeTest {
         assertThatIllegalArgumentException().isThrownBy(() -> new Question(DAILY, SUN, KRW, 0L, REQUEST_KEY));
         assertThatIllegalArgumentException().isThrownBy(() -> new Question(DAILY, SUN, null, JOB_ID, REQUEST_KEY));
         assertThatIllegalArgumentException().isThrownBy(() -> new Question(DAILY, SUN, KRW, JOB_ID, null));
+        // 끝나지 않은 기간만 구분 가능한 하위 예외다. 지원 범위 밖은 그대로 IllegalArgumentException 이다
+        assertThatThrownBy(() -> facade.prepare(REQUESTER, question(DAILY, SUN.plusDays(1)))).isInstanceOf(UnfinishedPeriodException.class)
+            .hasMessage("매장 시간대에서 끝난 기간만 지정할 수 있습니다.");
+        assertThatThrownBy(() -> facade.prepare(REQUESTER, question(WEEKLY, LocalDate.of(9999, 12, 31))))
+            .isInstanceOf(IllegalArgumentException.class).isNotInstanceOf(UnfinishedPeriodException.class);
         verifyNoInteractions(jobs, reports);
+    }
+
+    // ── 어드민 질문 접수 ──────────────────────────────────────────
+
+    @Test
+    void submitsWithANormalizedRequestKeyAndReplaysTheSameActiveQuestion() {
+        var captor = ArgumentCaptor.forClass(JobRequest.class);
+        when(registration.register(captor.capture())).thenAnswer(invocation -> {
+            JobRequest request = invocation.getArgument(0);
+            var job = activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), request.requestedByMemberId());
+            return new JobRegistration(job, captor.getAllValues().size() == 1);
+        });
+
+        var accepted = facade.submit(REQUESTER, command(REQUEST_KEY.toString().toUpperCase(), "DAILY", "2026-11-29", "KRW", "81001"));
+        assertThat(accepted.questionId()).isEqualTo(Long.toString(QUESTION_ID));
+        assertThat(accepted.replayed()).isFalse();
+        assertThat(accepted.periodType().code()).isEqualTo("DAILY");
+        assertThat(accepted.startDate()).isEqualTo(SUN);
+        assertThat(accepted.endDate()).isEqualTo(SUN);
+        assertThat(accepted.zone()).isEqualTo("Asia/Seoul");
+        assertThat(accepted.currency()).isEqualTo("KRW");
+
+        var replayed = facade.submit(REQUESTER, command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001"));
+        assertThat(replayed.questionId()).isEqualTo(Long.toString(QUESTION_ID));
+        assertThat(replayed.replayed()).isTrue();
+
+        assertThat(captor.getAllValues()).hasSize(2).allSatisfy(request -> {
+            assertThat(request.type()).isEqualTo(AssistantSalesQuestionFacade.JOB_TYPE);
+            assertThat(request.dedupKey()).isEqualTo("assistant-sales-question:7:" + REQUEST_KEY);
+            assertThat(request.requestedByMemberId()).isEqualTo(7L);
+        });
+        assertThat(captor.getAllValues().get(0)).isEqualTo(captor.getAllValues().get(1));
+        verify(audit, times(2)).assistantQuestionSubmitted(7L, QUESTION_ID, true);
+        verifyNoInteractions(jobs, reports);
+    }
+
+    @Test
+    void submitWithoutADateUsesTheLatestFinishedStorePeriod() {
+        when(registration.register(any())).thenAnswer(invocation -> {
+            JobRequest request = invocation.getArgument(0);
+            return new JobRegistration(activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), request.requestedByMemberId()), true);
+        });
+
+        var response = facade.submit(REQUESTER, command(REQUEST_KEY.toString(), "WEEKLY", null, "USD", "81001"));
+        assertThat(response.startDate()).isEqualTo(SUN.minusDays(6));
+        assertThat(response.endDate()).isEqualTo(SUN);
+        assertThat(response.currency()).isEqualTo("USD");
+    }
+
+    @Test
+    void rejectsADifferentInputUnderTheSameActiveKeyWithoutAnId() {
+        var active = facade.toJobRequest(REQUESTER, facade.prepare(REQUESTER, question(DAILY, SUN)));
+        when(registration.register(any())).thenReturn(new JobRegistration(
+            activeSubmission(active.type(), active.dedupKey(), active.payloadJson(), REQUESTER.memberId()), false));
+
+        assertSubmitError(facade, command(REQUEST_KEY.toString(), "DAILY", "2026-11-28", "KRW", "81001"), AssistantSalesQuestionErrorCode.REQUEST_CONFLICT);
+        verify(audit).assistantQuestionSubmitted(7L, null, false);
+    }
+
+    @Test
+    void checksTheFeatureFlagAfterPermissionAndBeforeAnyInputOrRegistration() {
+        var disabled = facade(false);
+
+        assertSubmitError(disabled, command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001"), AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE);
+        assertSubmitError(disabled, command(null, null, null, null, null), AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE);
+        assertThatThrownBy(() -> disabled.submit(FORMER_REQUESTER, command(REQUEST_KEY.toString(), "DAILY", null, "KRW", "81001")))
+            .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.submit(null, command(REQUEST_KEY.toString(), "DAILY", null, "KRW", "81001")))
+            .isInstanceOf(AccessDeniedException.class);
+        verify(audit, times(2)).assistantQuestionSubmitted(7L, null, false);
+        verifyNoMoreInteractions(audit);
+        verifyNoInteractions(registration, jobs, reports);
+    }
+
+    @Test
+    void rejectsAMissingOrMalformedRequestKey() {
+        for (String key : new String[] {null, "", " ", "11f0a000000040008000000000000001", "{11f0a000-0000-4000-8000-000000000001}",
+            "11f0a000-0000-4000-8000-00000000001", "11f0a000-0000-4000-8000-0000000000011", "11f0a000-0000-4000-8000-00000000000g",
+            "1-1-1-1-1", " 11f0a000-0000-4000-8000-000000000001"}) {
+            assertSubmitError(facade, command(key, "DAILY", "2026-11-29", "KRW", "81001"), AssistantSalesQuestionErrorCode.INVALID_REQUEST_KEY);
+        }
+        assertSubmitError(facade, null, AssistantSalesQuestionErrorCode.INVALID_REQUEST_KEY);
+        verifyNoInteractions(registration, jobs, reports);
+    }
+
+    @Test
+    void rejectsMalformedQuestionInputWithOneCodeAndNoRawMessage() {
+        String key = REQUEST_KEY.toString();
+        var invalid = List.of(
+            command(key, null, null, null, null),
+            command(key, null, "2026-11-29", "KRW", "81001"),
+            command(key, "daily", "2026-11-29", "KRW", "81001"),
+            command(key, "YEARLY", "2026-11-29", "KRW", "81001"),
+            command(key, "DAILY", "2026-02-30", "KRW", "81001"),
+            command(key, "DAILY", "2026-1-01", "KRW", "81001"),
+            command(key, "DAILY", "+2026-11-29", "KRW", "81001"),
+            command(key, "DAILY", "2026-11-29T00:00", "KRW", "81001"),
+            command(key, "DAILY", "", "KRW", "81001"),
+            command(key, "DAILY", "0000-12-31", "KRW", "81001"),
+            command(key, "WEEKLY", "9999-12-31", "KRW", "81001"),
+            command(key, "DAILY", "2026-11-29", null, "81001"),
+            command(key, "DAILY", "2026-11-29", "krw", "81001"),
+            command(key, "DAILY", "2026-11-29", "JPY", "81001"),
+            command(key, "DAILY", "2026-11-29", "KRW", null),
+            command(key, "DAILY", "2026-11-29", "KRW", "0"),
+            command(key, "DAILY", "2026-11-29", "KRW", "081001"),
+            command(key, "DAILY", "2026-11-29", "KRW", "-81001"),
+            command(key, "DAILY", "2026-11-29", "KRW", "81001.0"),
+            command(key, "DAILY", "2026-11-29", "KRW", "9223372036854775808"),
+            command(key, "DAILY", "2026-11-29", "KRW", "9999999999999999999"));
+        for (var command : invalid) {
+            var exception = assertSubmitError(facade, command, AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT);
+            assertThat(exception.getMessage()).isEqualTo(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT.getMessage());
+        }
+        verifyNoInteractions(registration, jobs, reports);
+    }
+
+    @Test
+    void distinguishesAnUnfinishedStorePeriod() {
+        String key = REQUEST_KEY.toString();
+        assertSubmitError(facade, command(key, "DAILY", "2026-11-30", "KRW", "81001"), AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
+        assertSubmitError(facade, command(key, "MONTHLY", "2026-11-01", "KRW", "81001"), AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
+        assertSubmitError(facade, command(key, "WEEKLY", "2027-01-04", "USD", "81001"), AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
+        verifyNoInteractions(registration, jobs, reports);
+    }
+
+    @Test
+    void leavesJobEngineRejectionsToTheHandlerAndAuditsAFailure() {
+        var command = command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001");
+        var unknown = new JobException(JobErrorCode.UNKNOWN_JOB_TYPE, AssistantSalesQuestionFacade.JOB_TYPE);
+        var conflict = new JobException(JobErrorCode.JOB_DEDUP_CONFLICT);
+        when(registration.register(any())).thenThrow(unknown, conflict);
+
+        assertThatThrownBy(() -> facade.submit(REQUESTER, command)).isSameAs(unknown);
+        assertThatThrownBy(() -> facade.submit(REQUESTER, command)).isSameAs(conflict);
+        verify(audit, times(2)).assistantQuestionSubmitted(7L, null, false);
+    }
+
+    @Test
+    void leavesStorageFailuresToTheHandlerAndAuditsAFailure() {
+        var failure = new DataAccessResourceFailureException("synthetic storage failure");
+        when(registration.register(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> facade.submit(REQUESTER, command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001"))).isSameAs(failure);
+        verify(audit).assistantQuestionSubmitted(7L, null, false);
+    }
+
+    private AssistantSalesQuestionException assertSubmitError(AssistantSalesQuestionFacade target, AssistantSalesQuestionSubmitCommand command,
+        AssistantSalesQuestionErrorCode expected) {
+        try {
+            target.submit(REQUESTER, command);
+        } catch (AssistantSalesQuestionException thrown) {
+            assertThat(thrown.getErrorCode()).as("%s", command).isEqualTo(expected);
+            return thrown;
+        }
+        throw new AssertionError("접수가 거절되지 않았다: " + command);
+    }
+
+    private static AssistantSalesQuestionSubmitCommand command(String key, String periodType, String date, String currency, String sourceJobId) {
+        return new AssistantSalesQuestionSubmitCommand(key, periodType, date, currency, sourceJobId);
     }
 
     @Test

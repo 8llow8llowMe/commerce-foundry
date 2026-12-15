@@ -23,6 +23,7 @@ import com.commercefoundry.domainlayer.legaldocument.application.command.LegalDo
 import com.commercefoundry.domainlayer.legaldocument.application.service.LegalDocumentAdminFacade;
 import com.commercefoundry.domainlayer.legaldocument.application.service.processor.LegalDocumentProcessor;
 import com.commercefoundry.domainlayer.legaldocument.application.service.processor.LegalDocumentTemplateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.controller.AssistantSalesQuestionAdminController;
 import com.commercefoundry.domainlayer.settlementreconcile.adapter.in.admin.controller.SettlementReconcileAdminController;
 import com.commercefoundry.domainlayer.storebrand.adapter.in.admin.controller.BrandAssetAdminController;
 import com.commercefoundry.domainlayer.storeprofile.adapter.in.admin.controller.StoreProfileAdminController;
@@ -62,12 +63,12 @@ class OperationsAdminAuditProcessorTest {
     void enumMatchesOnlyMigratedControllersNotAllOperationsActions() {
         var declared = Stream.of(StoreProfileAdminController.class, LegalDocumentAdminController.class, CustomerCareGuideAdminController.class, StoreFooterAdminController.class,
                 StoreNavigationAdminController.class, BrandAssetAdminController.class, LegalDraftGenerationAdminController.class,
-                SettlementReconcileAdminController.class, StoreThemeAdminController.class)
+                SettlementReconcileAdminController.class, StoreThemeAdminController.class, AssistantSalesQuestionAdminController.class)
             .flatMap(type -> Arrays.stream(type.getDeclaredMethods()))
             .filter(method -> method.isAnnotationPresent(AdminAudited.class))
             .map(method -> method.getAnnotation(AdminAudited.class).action()).toList();
         assertThat(declared).containsExactlyInAnyOrderElementsOf(Arrays.stream(OperationsAdminAuditAction.values()).map(Enum::name).toList());
-        assertThat(declared).hasSize(19).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
+        assertThat(declared).hasSize(20).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
     }
 
     @ParameterizedTest
@@ -80,6 +81,21 @@ class OperationsAdminAuditProcessorTest {
             // AdminAuditLog 가 받는 대상 모양(<type>?<조건>) 과 같아야 '-' 로 지워지지 않는다 — security-core 의 TARGET_REGEX 와 같은 식
             assertThat(target).matches("^[a-z0-9-]+(?::[a-z0-9-]+|\\?[A-Za-z0-9=&_:.-]*)?$");
             writer.verify(() -> AdminAuditLog.write("SETTLEMENT_RECONCILE_REQUEST", 7L, target, succeeded), times(1));
+            writer.verifyNoMoreInteractions();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void assistantQuestionSubmitWritesOnlyTheQuestionIdTarget(boolean succeeded) {
+        try (var writer = mockStatic(AdminAuditLog.class)) {
+            writer.when(() -> AdminAuditLog.target("assistant-question", 9250000000000001L)).thenReturn("assistant-question:9250000000000001");
+            audit.assistantQuestionSubmitted(7L, 9250000000000001L, succeeded);
+            audit.assistantQuestionSubmitted(7L, null, false);
+
+            writer.verify(() -> AdminAuditLog.target("assistant-question", 9250000000000001L), times(1));
+            writer.verify(() -> AdminAuditLog.write("ASSISTANT_QUESTION_SUBMIT", 7L, "assistant-question:9250000000000001", succeeded), times(1));
+            writer.verify(() -> AdminAuditLog.write("ASSISTANT_QUESTION_SUBMIT", 7L, null, false), times(1));
             writer.verifyNoMoreInteractions();
         }
     }

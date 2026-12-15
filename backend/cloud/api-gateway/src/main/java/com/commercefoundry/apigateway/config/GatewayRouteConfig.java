@@ -31,7 +31,7 @@ public class GatewayRouteConfig {
                 } else if (route == ServiceRoute.OPERATIONS) {
                     predicate = predicate.or().predicate(exchange -> {
                         var request = exchange.getRequest();
-                        return ServiceRoute.matchesAssistantQuestionRead(request.getMethod(), request.getPath().pathWithinApplication());
+                        return ServiceRoute.matchesAssistantQuestion(request.getMethod(), request.getPath().pathWithinApplication());
                     });
                 }
                 return predicate.uri(LOAD_BALANCED_SCHEME + route.getServiceId());

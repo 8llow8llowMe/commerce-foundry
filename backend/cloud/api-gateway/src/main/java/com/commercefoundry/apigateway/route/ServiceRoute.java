@@ -51,6 +51,9 @@ public enum ServiceRoute {
     /** 이 서비스가 소유하는 경로 패턴 (Spring {@code PathPattern} 문법). */
     private final List<String> pathPatterns;
 
+    // 운영 비서 질문(#224)은 접두어 전체를 열지 않는다 — 컬렉션 POST(접수)와 단건 GET(조회)만 operations-service 로 보낸다
+    private static final PathPattern ASSISTANT_QUESTIONS =
+        PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/questions");
     private static final PathPattern ASSISTANT_QUESTION =
         PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/questions/{questionId}");
 
@@ -59,13 +62,16 @@ public enum ServiceRoute {
         return switch (this) {
             case PRODUCT -> Stream.concat(pathPatterns.stream(),
                 Stream.concat(Stream.of(PublicPageRoutes.PAGE), AdminPageDraftRoutes.pathPatterns().stream())).toList();
-            case OPERATIONS -> Stream.concat(pathPatterns.stream(), Stream.of(ASSISTANT_QUESTION.getPatternString())).toList();
+            case OPERATIONS -> Stream.concat(pathPatterns.stream(),
+                Stream.of(ASSISTANT_QUESTIONS.getPatternString(), ASSISTANT_QUESTION.getPatternString())).toList();
             default -> pathPatterns;
         };
     }
 
-    public static boolean matchesAssistantQuestionRead(HttpMethod method, PathContainer path) {
-        return HttpMethod.GET.equals(method) && ASSISTANT_QUESTION.matches(path);
+    /** 운영 비서 질문의 메서드 지정 경로 — {@code POST /api/v1/admin/assistant/questions} 와 {@code GET .../{questionId}} 만. */
+    public static boolean matchesAssistantQuestion(HttpMethod method, PathContainer path) {
+        return (HttpMethod.POST.equals(method) && ASSISTANT_QUESTIONS.matches(path))
+            || (HttpMethod.GET.equals(method) && ASSISTANT_QUESTION.matches(path));
     }
 
     ServiceRoute(String serviceId, String... pathPatterns) {
