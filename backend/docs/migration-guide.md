@@ -236,6 +236,8 @@ Operations의 `Cafe24ManagedImageFetchValidator`는 신뢰된 호출자가 제�
 
 `Cafe24ManagedImageStageProcessor`는 검증된 바이트의 SHA-256과 검출 형식으로 `products/migrated/{64자리 소문자 SHA-256}.{jpg|png|webp}`를 정한다. 조건부 저장 또는 기존 객체 조회 후 강한 ETag, 길이, MIME, 전체 바이트 및 최종 HEAD가 일치한 경우에만 키와 설정된 미디어 기준 주소의 관리 URL을 반환한다. 결과는 객체 대조 근거다. 상품별 원본 `src` → D5 키 승인과 공개 CDN 조회 확인은 별도다. [#1379](https://github.com/8llow8llowMe/commerce-foundry/pull/1379)
 
+`Cafe24ManagedImageTransferProcessor`는 한 상품의 원본 목록을 받아 같은 원본을 처음 나온 순서로 한 번만 취득 검증한 뒤 관리 키로 준비한다. 결과는 원본별 준비 결과(키·관리 URL)와 원본별 실패(취득 `FETCH` 또는 준비 `STAGE` 단계와 그 단계의 고정 사유 이름)로 나뉘며, 한 원본이 거절돼도 다음 원본을 계속 처리한다. 다른 원본이라도 바이트가 같으면 같은 관리 키로 합쳐진다. 다시 실행하면 기존 객체를 대조할 뿐 새로 만들거나 덮어쓰지 않는다. 결과의 문자열 표현에는 원본 주소나 키를 싣지 않는다. 이 묶음은 실행 경로·빈 등록·상품 저장에 연결하지 않았고, 준비 결과를 상품별 원본 → 키 승인으로 바꾸는 일과 실패 원본의 처리 기준은 아래 운영 이관 전제를 따른다.
+
 #### D5 승인 참조 치환과 후보 인계
 
 product-service의 `ProductDetailImageReferenceRewriter`는 승인된 원본 `src` → (D5 키, 관리 URL) 매핑을 받는다. 관리 URL은 상품 미디어 기준 주소에서 같은 키로 정확히 역산돼야 한다.
