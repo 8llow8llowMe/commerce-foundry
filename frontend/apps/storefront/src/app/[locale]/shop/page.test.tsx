@@ -1,3 +1,4 @@
+import { ApiError } from '@cf/api-client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CATEGORY_AVAILABILITY_PATH } from '@/lib/catalog/load-category-availability';
@@ -77,5 +78,33 @@ describe('SHOP 카테고리 노출', () => {
     expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/products?categoryId=11&sortType=PRICE_ASC&page=0&size=24',
     );
+  });
+});
+
+describe('SHOP 첫 페이지 실패 문구', () => {
+  function failProducts() {
+    serverFetch.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/categories') return { categories };
+      if (path === CATEGORY_AVAILABILITY_PATH) return [];
+      throw new ApiError('server', 400, 'PRODUCT_999', '서버 국문 문구');
+    });
+  }
+
+  it('국문 스토어는 서버 문구를 보인다', async () => {
+    failProducts();
+    const html = renderToStaticMarkup(await loadShop());
+    expect(html).toContain('서버 국문 문구');
+  });
+
+  it('영문 스토어는 서버 국문 문구 대신 사전 문구를 보인다', async () => {
+    failProducts();
+    getI18n.mockResolvedValue({
+      locale: 'en',
+      dict: getDictionary('en'),
+      href: (path: string) => path,
+    });
+    const html = renderToStaticMarkup(await loadShop());
+    expect(html).not.toContain('서버 국문 문구');
+    expect(html).toContain(getDictionary('en').shop.loadFailed);
   });
 });
