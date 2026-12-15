@@ -14,6 +14,7 @@ import com.commercefoundry.shared.commerce.Money;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -1080,7 +1081,7 @@ class ClaimTest {
     @EnumSource(value = Claim.Status.class, names = "REFUND_FAILED", mode = EnumSource.Mode.EXCLUDE)
     @DisplayName("REFUND_FAILED 가 아니면 실패 코드가 무엇이든 환불 실패 분류는 없고 막힘 · 거절도 아니다")
     void refundFailureKindIsNullOutsideRefundFailed(Claim.Status status) {
-        for (String failureCode : java.util.Arrays.asList(null, Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, Claim.RESTORATION_UNCONFIRMED, "PAYMENT_017")) {
+        for (String failureCode : Arrays.asList(null, Claim.REFUND_UNCONFIRMED, Claim.REFUND_BLOCKED_CODE, Claim.RESTORATION_UNCONFIRMED, "PAYMENT_017")) {
             assertThat(Claim.refundFailureKindOf(status, failureCode)).as("%s/%s", status, failureCode).isNull();
         }
         Claim restorationFailed = requested().markRefunded(NOW).failRestoration(Claim.REFUND_BLOCKED_CODE);

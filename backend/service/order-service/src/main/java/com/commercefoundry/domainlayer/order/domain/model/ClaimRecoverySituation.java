@@ -37,12 +37,12 @@ public enum ClaimRecoverySituation implements CodeNameDescribable {
         return switch (claim.status()) {
             // 대기 상태(취소 REQUESTED · 반품 APPROVED · REFUNDED)는 위에서 끝났다. 반품 REQUESTED 는 승인 전(검수는 B2c 화면), REJECTED 는 거절 뒤의 끝 상태다
             case REQUESTED, APPROVED, REFUNDED, COMPLETED, REJECTED -> NO_ACTION;
-            case REFUND_FAILED -> {
-                if (claim.isRefundWaiting()) {
-                    yield REFUND_WAITING;
-                }
-                yield Claim.REFUND_UNCONFIRMED.equals(claim.failureCode()) ? REFUND_UNCONFIRMED : REFUND_REJECTED;
-            }
+            // 환불 실패 분류는 도메인 정본(Claim#refundFailureKindOf, #884)을 따른다 — 회원 범위 관측과 같은 판정이다
+            case REFUND_FAILED -> switch (claim.refundFailureKind()) {
+                case WAITING -> REFUND_WAITING;
+                case UNCONFIRMED -> REFUND_UNCONFIRMED;
+                case REJECTED -> REFUND_REJECTED;
+            };
             case RESTORATION_FAILED -> {
                 if (ORDER_STATUS_UNEXPECTED.equals(claim.failureCode())) {
                     yield ORDER_STATUS_MISMATCH;
