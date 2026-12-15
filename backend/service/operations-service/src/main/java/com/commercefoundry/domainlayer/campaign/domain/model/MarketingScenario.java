@@ -19,5 +19,17 @@ public enum MarketingScenario {
     /** 첫 구매 쿠폰 */
     FIRST_PURCHASE_COUPON,
     /** 재구매 쿠폰 */
-    REPURCHASE_COUPON
+    REPURCHASE_COUPON;
+
+    /**
+     * 쿠폰 발급이 전제인 시나리오인가 (#230). 쿠폰 발급 원천 · 할인 조건 · 예산 · 발급과 안내의 순서가 확정되지 않아
+     * 이 시나리오는 예약하지 않고, 이미 예약된 건도 실행에서 채널을 부르지 않는다 — 쿠폰 없는 쿠폰 안내가 나가지 않게 한다.
+     * 새 시나리오를 더하면 여기서 컴파일이 멈춘다 — 쿠폰 전제인지 정한다.
+     */
+    public boolean requiresCouponIssuance() {
+        return switch (this) {
+            case BIRTHDAY_COUPON, FIRST_PURCHASE_COUPON, REPURCHASE_COUPON -> true;
+            case ABANDONED_CART, RESTOCK, NEW_PRODUCT -> false;
+        };
+    }
 }

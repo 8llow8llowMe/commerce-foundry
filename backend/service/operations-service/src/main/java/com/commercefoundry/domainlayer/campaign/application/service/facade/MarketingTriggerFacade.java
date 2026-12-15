@@ -25,6 +25,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>예약 시점의 동의는 대상을 거르는 데만 쓴다 — 실행 직전에 다시 확인한다({@link MarketingDeliveryJobProcessor}). 같은 시나리오 · 회원 · 대상은 한 건이고,
  * 같은 트리거가 동시에 와서 유니크 키에 걸리면 다시 읽어 이미 예약됨으로 답한다.
+ *
+ * <p>미확정 신상품({@code NEW_PRODUCT})과 쿠폰 전제 시나리오({@link MarketingScenario#requiresCouponIssuance()})는 동의 조회 전에 제외한다.
  */
 @Service
 @RequiredArgsConstructor
@@ -44,6 +46,10 @@ public class MarketingTriggerFacade implements MarketingTriggerUseCase {
         }
         if (command.scenario() == MarketingScenario.NEW_PRODUCT) {
             return Outcome.SKIPPED_UNCONFIRMED_ELIGIBILITY;
+        }
+        if (command.scenario().requiresCouponIssuance()) {
+            // 쿠폰 발급 근거가 정해지기 전에는 동의 조회 · 예약 · 작업을 만들지 않는다
+            return Outcome.SKIPPED_UNCONFIRMED_COUPON;
         }
         if (marketingDeliveryProcessor.findByKey(command).isPresent()) {
             return Outcome.ALREADY_SCHEDULED;
