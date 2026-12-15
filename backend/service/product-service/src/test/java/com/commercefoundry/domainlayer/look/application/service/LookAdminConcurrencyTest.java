@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.look.application.service;
 
+import static com.commercefoundry.support.ProductLookTestPostgres.PRODUCT_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
@@ -14,6 +15,7 @@ import com.commercefoundry.domainlayer.look.domain.model.Look;
 import com.commercefoundry.domainlayer.look.domain.model.LookContent;
 import com.commercefoundry.domainlayer.look.domain.model.LookLimits;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.ProductLookTestPostgres;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -23,10 +25,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -36,8 +43,6 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -47,8 +52,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  */
 @SpringBootTest
 @ActiveProfiles("test")
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(ProductLookTestPostgres.RESOURCE_LOCK)
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
     "store.media.public-base-url=" + LookAdminConcurrencyTest.MEDIA_BASE
@@ -57,11 +63,9 @@ class LookAdminConcurrencyTest {
 
     static final String MEDIA_BASE = "https://cdn.example.com/media";
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductLookTestPostgres.container();
 
-    private static final long PRODUCT_ID = 700L;
     /** 감사(#163)에만 쓰는 행위자 — 룩 표에는 남지 않는다. */
     private static final long ACTOR = 1L;
 
@@ -84,9 +88,15 @@ class LookAdminConcurrencyTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        ProductLookTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
+
     @BeforeEach
     void setUp() {
-        cleanUp();
+        ProductLookTestPostgres.assertNoCommittedFixtures(jdbcTemplate);
         Timestamp now = Timestamp.from(Instant.now());
         jdbcTemplate.update(
             "insert into product.product (id, created_at, updated_at, category_id, custom_order, name, preorder, sale_price_amount, sale_price_currency,"
@@ -97,7 +107,7 @@ class LookAdminConcurrencyTest {
 
     @AfterEach
     void tearDown() {
-        cleanUp();
+        transactionTemplate.executeWithoutResult(ignored -> ProductLookTestPostgres.cleanCommittedFixtures(jdbcTemplate));
     }
 
     @Test
@@ -106,19 +116,22 @@ class LookAdminConcurrencyTest {
         insertLooks(1);
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        ExecutorService holder = Executors.newSingleThreadExecutor();
-        try {
+        try (ExecutorService holder = Executors.newSingleThreadExecutor()) {
             Future<?> holding = holder.submit(() -> transactionTemplate.executeWithoutResult(status -> {
                 lookProcessor.lockAll();
                 locked.countDown();
                 await(release, 20);
             }));
-            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
-
-            long startedAt = System.nanoTime();
-            Throwable failure = catchThrowable(() -> lookAdminUseCase.delete(1L, ACTOR));
-            long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
-            release.countDown();
+            Throwable failure;
+            long waitedMillis;
+            try {
+                assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+                long startedAt = System.nanoTime();
+                failure = catchThrowable(() -> lookAdminUseCase.delete(1L, ACTOR));
+                waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+            } finally {
+                release.countDown();
+            }
             holding.get(30, TimeUnit.SECONDS);
 
             assertThat(failure).isInstanceOf(LookException.class)
@@ -131,9 +144,6 @@ class LookAdminConcurrencyTest {
                 .isGreaterThanOrEqualTo(Long.parseLong(LookRepository.LOCK_TIMEOUT_MILLIS) - 500L)
                 .isLessThan(4_000L);
             assertThat(lookCount()).isOne();
-        } finally {
-            release.countDown();
-            holder.shutdownNow();
         }
     }
 
@@ -177,8 +187,7 @@ class LookAdminConcurrencyTest {
      */
     private LookAdminResponse createWhileAnotherCreateHoldsLock() throws Exception {
         CountDownLatch createdInHolder = new CountDownLatch(1);
-        ExecutorService holder = Executors.newSingleThreadExecutor();
-        try {
+        try (ExecutorService holder = Executors.newSingleThreadExecutor()) {
             Future<?> holding = holder.submit(() -> transactionTemplate.executeWithoutResult(status -> {
                 List<Look> locked = lookProcessor.lockAll();
                 LookContent draft = lookProcessor.draftOf(COMMAND);
@@ -193,8 +202,6 @@ class LookAdminConcurrencyTest {
             } finally {
                 holding.get(30, TimeUnit.SECONDS);
             }
-        } finally {
-            holder.shutdownNow();
         }
     }
 
@@ -229,11 +236,5 @@ class LookAdminConcurrencyTest {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    private void cleanUp() {
-        jdbcTemplate.update("delete from product.look_item");
-        jdbcTemplate.update("delete from product.look");
-        jdbcTemplate.update("delete from product.product where id = ?", PRODUCT_ID);
     }
 }
