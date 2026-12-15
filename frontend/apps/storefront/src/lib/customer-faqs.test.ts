@@ -106,6 +106,7 @@ describe('loadCustomerFaqs', () => {
     ['totalPages 누락', { contents: [] }],
     ['음수 totalPages', { contents: [], totalPages: -1 }],
     ['소수 totalPages', { contents: [], totalPages: 1.5 }],
+    ['항목이 모두 형식 오류', { contents: [{ documentId: 1 }, null], totalPages: 1 }],
   ])('%s 응답은 unavailable', async (_case, body) => {
     serverFetch.mockResolvedValue(body);
     expect(await loadCustomerFaqs('en', { category: null, page: 1 })).toEqual({

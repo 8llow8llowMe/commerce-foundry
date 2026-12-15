@@ -125,6 +125,8 @@ export async function loadCustomerFaqs(
       seen.add(item.documentId);
       return [item];
     });
+    // 받은 항목이 모두 형식 오류면 빈 목록이 아니라 조회 실패로 본다.
+    if (contents.length > 0 && items.length === 0) return { kind: 'unavailable' };
     return { kind: 'loaded', items, totalPages };
   } catch (cause) {
     unstable_rethrow(cause);

@@ -139,7 +139,7 @@ function CustomerFaqList({
             </Link>
           )}
           {query.page <= faqs.totalPages && (
-            <span aria-current="page" className="text-muted-fg">
+            <span className="text-muted-fg">
               {fill(labels.faqPageStatus, { page: query.page, total: faqs.totalPages })}
             </span>
           )}
