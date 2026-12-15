@@ -2,6 +2,7 @@
 
 import { Button } from '@cf/ui';
 import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { AccessNotice } from '@/components/AccessNotice';
 import { formatAdminMoney } from '@/lib/admin-money';
 import {
@@ -16,15 +17,40 @@ import { PERIOD_LABELS } from '@/lib/sales-report/query';
 import { useReportRead } from '@/lib/sales-report/use-report-read';
 
 export function AssistantQuestionResult({ questionId }: { questionId: string }) {
-  // Discard the current read when leaving this tab. On return, the same-origin
-  // BFF uses the current cookie and the service checks ownership again.
-  const visible = useSyncExternalStore(subscribeVisibility, isTabVisible, () => true);
-  return visible ? <VisibleQuestionResult key={questionId} questionId={questionId} /> : null;
+  const [page] = useState(createPageReadStore);
+  const readVersion = useSyncExternalStore(page.subscribe, page.getSnapshot, () => 0);
+  return readVersion === null ? null : (
+    <VisibleQuestionResult key={`${questionId}:${readVersion}`} questionId={questionId} />
+  );
 }
 
-function subscribeVisibility(onChange: () => void) {
-  document.addEventListener('visibilitychange', onChange);
-  return () => document.removeEventListener('visibilitychange', onChange);
+function createPageReadStore() {
+  let pageHidden = false;
+  let readVersion = 0;
+  return {
+    getSnapshot: () => (pageHidden || !isTabVisible() ? null : readVersion),
+    subscribe(onChange: () => void) {
+      const hidePage = () => {
+        pageHidden = true;
+        // Commit the removal before the browser can freeze the document in BFCache.
+        flushSync(onChange);
+      };
+      const restorePage = (event: PageTransitionEvent) => {
+        if (!event.persisted) return;
+        pageHidden = false;
+        readVersion += 1;
+        onChange();
+      };
+      document.addEventListener('visibilitychange', onChange);
+      window.addEventListener('pagehide', hidePage);
+      window.addEventListener('pageshow', restorePage);
+      return () => {
+        document.removeEventListener('visibilitychange', onChange);
+        window.removeEventListener('pagehide', hidePage);
+        window.removeEventListener('pageshow', restorePage);
+      };
+    },
+  };
 }
 
 function isTabVisible() {

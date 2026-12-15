@@ -1,10 +1,11 @@
 // Node 24, 프런트엔드 pnpm 설치, Chromium과 NODE_PATH로 제공하는 playwright-core가 필요하다.
+// BFCache 시험 준비는 frontend/에서 pnpm --filter @cf/admin build를 실행한다.
 // 저장소 루트에서 CHROMIUM_PATH=/usr/bin/chromium node --test frontend/apps/admin/src/components/assistant/AssistantQuestionResult.browser.mjs
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
@@ -54,10 +55,17 @@ const errorCodes = {
   503: 'OPERATIONS_ASSISTANT_501',
 };
 
-async function startAdmin(t, gatewayUrl) {
+async function startAdmin(t, gatewayUrl, { production = false } = {}) {
   const child = spawn(
     process.execPath,
-    [require.resolve('next/dist/bin/next'), 'dev', '-H', LOOPBACK, '-p', '0'],
+    [
+      require.resolve('next/dist/bin/next'),
+      production ? 'start' : 'dev',
+      '-H',
+      LOOPBACK,
+      '-p',
+      '0',
+    ],
     {
       cwd: resolve(import.meta.dirname, '../../..'),
       env: {
@@ -90,17 +98,53 @@ async function startAdmin(t, gatewayUrl) {
   ]);
 }
 
-async function startBrowserFixture(t, server) {
+async function cacheableQuestionDocument(t, adminOrigin) {
+  const proxy = createServer((request, response) => {
+    const upstream = httpRequest(
+      adminOrigin + request.url,
+      { method: request.method, headers: request.headers },
+      (adminResponse) => {
+        // Only the test's HTML document is eligible for BFCache. Forward
+        // the actual Next/BFF GET and its no-store response unchanged.
+        const headers = { ...adminResponse.headers };
+        if (request.url === PAGE && headers['content-type']?.startsWith('text/html')) {
+          headers['cache-control'] = 'private, max-age=0';
+        }
+        response.writeHead(adminResponse.statusCode, headers);
+        adminResponse.pipe(response);
+      },
+    );
+    upstream.on('error', () => response.destroy());
+    response.on('close', () => upstream.destroy());
+    request.pipe(upstream);
+  });
+  proxy.listen(0, LOOPBACK);
+  await once(proxy, 'listening');
+  t.after(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  return `http://${LOOPBACK}:${proxy.address().port}`;
+}
+
+async function startBrowserFixture(t, server, { backForwardCache = false } = {}) {
   server.listen(0, LOOPBACK);
   await once(server, 'listening');
   t.after(() => {
     server.closeAllConnections();
     server.close();
   });
-  const origin = await startAdmin(t, `http://${LOOPBACK}:${server.address().port}`);
+  const gateway = `http://${LOOPBACK}:${server.address().port}`;
+  const adminOrigin = await startAdmin(t, gateway, { production: backForwardCache });
+  const origin = backForwardCache ? await cacheableQuestionDocument(t, adminOrigin) : adminOrigin;
+  const away = `http://fixture-away.test:${server.address().port}/away`;
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
-    args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+    ignoreDefaultArgs: backForwardCache ? ['--disable-back-forward-cache'] : undefined,
+    args: [
+      '--no-proxy-server',
+      '--host-resolver-rules=MAP fixture-away.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    ],
   });
   t.after(() => browser.close());
 
@@ -112,9 +156,12 @@ async function startBrowserFixture(t, server) {
       await context.addInitScript(() =>
         localStorage.setItem('cf_admin_tour_seen', '["console-v1"]'),
       );
-      await context.route(/^https?:\/\//, (route) =>
-        new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
-      );
+      await context.route(/^https?:\/\//, (route) => {
+        const url = new URL(route.request().url());
+        return url.origin === origin || (backForwardCache && url.href === away)
+          ? route.continue()
+          : route.abort();
+      });
       if (role)
         await context.addCookies([
           { name: 'cf_admin_at', value: token(role), url: origin, httpOnly: true },
@@ -125,7 +172,7 @@ async function startBrowserFixture(t, server) {
     }
   }
 
-  return { origin, withPage };
+  return { origin, away, withPage };
 }
 
 test(
@@ -684,5 +731,157 @@ test(
       requests,
       [API, secondApi, secondApi, API].map((path) => ({ path, method: 'GET' })),
     );
+  },
+);
+
+test(
+  '다른 문서에서 실제 뒤로가기 캐시로 돌아오면 현재 질문의 접근을 다시 확인한다',
+  { timeout: 120_000 },
+  async (t) => {
+    const requests = [];
+    const expectedRead = { path: API, method: 'GET', operator: '501' };
+    const restoredMoney = { amount: 7890, currency: 'KRW' };
+    const restoredResult = {
+      ...result,
+      source: {
+        ...result.source,
+        evidence: {
+          ...result.source.evidence,
+          periodNetSales: restoredMoney,
+          dailyNetSales: [{ date: result.source.startDate, netSales: restoredMoney }],
+        },
+      },
+    };
+    let reply;
+    const server = createServer(async (request, response) => {
+      if (request.url === '/away') {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        response.end('<!doctype html><title>별도 합성 문서</title><h1>별도 합성 문서</h1>');
+        return;
+      }
+      if (request.url !== API || request.method !== 'GET') {
+        response.writeHead(404).end();
+        return;
+      }
+      const operator =
+        request.headers.authorization === 'Bearer ' + token('MANAGER') ? '501' : null;
+      requests.push({ path: request.url, method: request.method, operator });
+      const { status, data, hold } = reply;
+      if (hold) await hold;
+      response.writeHead(status, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+      });
+      response.end(
+        JSON.stringify({
+          dataHeader: {
+            success: status === 200,
+            resultCode: status === 401 ? 'SECURITY_001' : errorCodes[status],
+          },
+          dataBody: data,
+        }),
+      );
+    });
+    const { origin, away, withPage } = await startBrowserFixture(t, server, {
+      backForwardCache: true,
+    });
+    for (const { status, notice, progress } of [
+      { status: 200, notice: '7,890원' },
+      { status: 403, notice: forbidden },
+      { status: 404, notice: notFound },
+      { status: 401 },
+      { status: 200, notice: '7,890원', progress: true },
+    ]) {
+      await t.test(
+        `캐시 복원 후 ${progress ? '진행 타이머와 ' : ''}${status} 응답을 확인한다`,
+        async () => {
+          reply = {
+            status: 200,
+            data: progress ? { ...result, status: meta('RUNNING'), source: null } : result,
+          };
+          await withPage('MANAGER', async (page) => {
+            const reasons = [];
+            const cdp = await page.context().newCDPSession(page);
+            await cdp.send('Page.enable');
+            cdp.on('Page.backForwardCacheNotUsed', ({ notRestoredExplanations }) =>
+              reasons.push(...notRestoredExplanations.map(({ reason }) => reason)),
+            );
+            await page.addInitScript(() => {
+              window.questionPageShows = [];
+              window.addEventListener('pageshow', ({ persisted }) => {
+                window.questionPageShows.push({
+                  persisted,
+                  evidence: document.getElementById('assistant-source-heading') !== null,
+                  copy: Array.from(document.querySelectorAll('button')).some(
+                    (button) => button.textContent === '결과 링크 복사',
+                  ),
+                });
+              });
+            });
+            const [initialResponse] = await Promise.all([
+              page.waitForResponse((item) => item.url() === origin + API),
+              page.goto(origin + PAGE),
+            ]);
+            assert.equal(initialResponse.status(), 200);
+            await page.getByRole('heading', { name: heading }).waitFor();
+            const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+            const main = page.getByRole('main');
+            const evidence = main.getByRole('region', { name: '매출 리포트 근거' });
+            const copy = main.getByRole('button', { name: '결과 링크 복사', exact: true });
+            if (progress) {
+              await main.getByText('실행 중', { exact: true }).waitFor();
+            } else {
+              await copy.waitFor();
+              await evidence.getByRole('cell', { name: '0원', exact: true }).waitFor();
+            }
+            await page.goto(away);
+            await page.getByRole('heading', { name: '별도 합성 문서' }).waitFor();
+            const requestsBeforeBack = requests.length;
+            const resume = Promise.withResolvers();
+            reply = { status, data: status === 200 ? restoredResult : null, hold: resume.promise };
+            try {
+              await page.goBack({ waitUntil: 'commit' });
+              await page.waitForFunction(
+                (initialTimeOrigin) =>
+                  window.questionPageShows.length >=
+                  (performance.timeOrigin === initialTimeOrigin ? 2 : 1),
+                timeOrigin,
+              );
+              const show = await page.evaluate(() => window.questionPageShows.at(-1));
+              assert.equal(show.persisted, true, `Chromium BFCache 미복원: ${reasons.join(', ')}`);
+              assert.deepEqual(show, { persisted: true, evidence: false, copy: false });
+              await main.getByText('질문 결과를 불러오는 중…', { exact: true }).waitFor();
+              assert.equal(await evidence.count(), 0);
+              assert.equal(await copy.count(), 0);
+              const response = page.waitForResponse((item) => item.url() === origin + API);
+              if (progress) await delay(3_200);
+              resume.resolve();
+              const restoredRead = await response;
+              assert.equal(restoredRead.status(), status);
+              assert.match(restoredRead.headers()['cache-control'], /no-store/);
+              if (status === 200) {
+                await evidence.getByRole('cell', { name: notice, exact: true }).waitFor();
+                assert.equal(await evidence.getByText('0원', { exact: true }).count(), 0);
+                await copy.waitFor();
+              } else {
+                if (status === 401) {
+                  await page.waitForURL((url) => url.pathname === '/login', {
+                    waitUntil: 'commit',
+                  });
+                  assert.equal(new URL(page.url()).searchParams.get('next'), PAGE);
+                } else {
+                  await main.getByText(notice, { exact: true }).waitFor();
+                }
+                assert.equal(await evidence.count(), 0);
+                assert.equal(await copy.count(), 0);
+              }
+              assert.deepEqual(requests.slice(requestsBeforeBack), [expectedRead]);
+            } finally {
+              resume.resolve();
+            }
+          });
+        },
+      );
+    }
   },
 );

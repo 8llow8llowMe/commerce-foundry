@@ -85,6 +85,10 @@ function deferredResponse() {
   return { promise, resolve };
 }
 
+function pageTransition(type: 'pagehide' | 'pageshow', persisted = true) {
+  window.dispatchEvent(new PageTransitionEvent(type, { persisted }));
+}
+
 describe('운영 비서 질문 결과', () => {
   const fetchMock = vi.fn<typeof fetch>();
   let node: HTMLDivElement;
@@ -291,6 +295,67 @@ describe('운영 비서 질문 결과', () => {
     }
   });
 
+  it.each([
+    [401, 'SECURITY_001', '로그인이 만료되었습니다.'],
+    [403, 'SECURITY_005', '이 기능을 사용할 권한이 없습니다.'],
+    [404, 'OPERATIONS_ASSISTANT_001', '질문 결과를 찾을 수 없습니다.'],
+  ])(
+    '다른 문서에서 복원한 뒤 재조회 중과 %i 응답에 이전 근거를 숨긴다',
+    async (status, code, notice) => {
+      const restored = deferredResponse();
+      fetchMock
+        .mockResolvedValueOnce(ok(result(availableZero())))
+        .mockReturnValueOnce(restored.promise);
+      await render();
+      expect(node.querySelector('table')).not.toBeNull();
+      expect(node.textContent).toContain('결과 링크 복사');
+
+      await act(async () => {
+        pageTransition('pagehide');
+        expect(node.querySelector('table')).toBeNull();
+        expect(node.textContent).not.toContain('결과 링크 복사');
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => pageTransition('pageshow'));
+      expect(node.textContent).toContain('질문 결과를 불러오는 중…');
+      expect(node.querySelector('table')).toBeNull();
+      expect(node.textContent).not.toContain('결과 링크 복사');
+      await reload();
+      expect(
+        fetchMock.mock.calls.map(([path, options]) => [
+          path,
+          options?.method ?? 'GET',
+          options?.cache,
+          options?.credentials,
+        ]),
+      ).toEqual(Array.from({ length: 2 }, () => [API + ID, 'GET', 'no-store', 'same-origin']));
+
+      await act(async () => restored.resolve(fail(status, code)));
+      expect(node.textContent).toContain(notice);
+      expect(node.querySelector('table')).toBeNull();
+      expect(node.textContent).not.toContain('결과 링크 복사');
+    },
+  );
+
+  it('일반 페이지 표시를 유지하고 복원 이벤트에서는 기존 조회를 폐기한다', async () => {
+    const restored = deferredResponse();
+    fetchMock
+      .mockResolvedValueOnce(ok(result(availableZero())))
+      .mockReturnValueOnce(restored.promise);
+    await render();
+    await act(async () => pageTransition('pageshow', false));
+    expect(node.querySelector('table')).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => pageTransition('pageshow'));
+    expect(node.querySelector('table')).toBeNull();
+    expect(node.textContent).not.toContain('결과 링크 복사');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(async () => restored.resolve(ok(result(source(evidence())))));
+    expect(node.querySelector('tbody')?.textContent).toContain('$1.25');
+  });
+
   describe('진행 상태 자동 조회', () => {
     beforeEach(() => {
       vi.useFakeTimers();
@@ -423,6 +488,56 @@ describe('운영 비서 질문 결과', () => {
           expect(node.querySelector('table')).toBeNull();
           expect(node.textContent).not.toContain('결과 링크 복사');
           expect(fetchMock).toHaveBeenCalledTimes(started ? 3 : 2);
+        } finally {
+          visibility.mockRestore();
+        }
+      },
+    );
+
+    it.each([false, true])(
+      '다른 문서로 이동할 때 예약 또는 진행 중인 자동 조회를 버린다 (요청 시작: %s)',
+      async (started) => {
+        const previous = deferredResponse();
+        const restored = deferredResponse();
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+        const changeVisibility = (state: DocumentVisibilityState) =>
+          act(async () => {
+            visibility.mockReturnValue(state);
+            document.dispatchEvent(new Event('visibilitychange'));
+          });
+        try {
+          fetchMock.mockResolvedValueOnce(ok(result(null, 'RUNNING')));
+          if (started) fetchMock.mockReturnValueOnce(previous.promise);
+          fetchMock
+            .mockReturnValueOnce(restored.promise)
+            .mockResolvedValueOnce(ok(result(null, 'CANCELLED')));
+          await render();
+          if (started) await advance();
+
+          await act(async () => pageTransition('pagehide'));
+          if (started) expect(fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+          await changeVisibility('hidden');
+          await advance(JOB_POLL_INTERVAL_MS * 2);
+          const callsBeforeRestore = started ? 2 : 1;
+          expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRestore);
+
+          if (started) await changeVisibility('visible');
+          expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRestore);
+          await act(async () => pageTransition('pageshow'));
+          if (!started) await changeVisibility('visible');
+          await act(async () => previous.resolve(ok(result(availableZero()))));
+          await advance(JOB_POLL_INTERVAL_MS * 2);
+          expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRestore + 1);
+          expect(node.textContent).toContain('질문 결과를 불러오는 중…');
+          expect(node.querySelector('table')).toBeNull();
+          expect(node.textContent).not.toContain('결과 링크 복사');
+
+          await act(async () => restored.resolve(ok(result(null, 'QUEUED'))));
+          await advance(JOB_POLL_INTERVAL_MS - 1);
+          expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRestore + 1);
+          await advance(1);
+          expect(fetchMock).toHaveBeenCalledTimes(callsBeforeRestore + 2);
+          expect(node.textContent).toContain('질문 상태취소');
         } finally {
           visibility.mockRestore();
         }
