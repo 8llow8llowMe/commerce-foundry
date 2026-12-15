@@ -56,74 +56,98 @@ export function evidence(
   };
 }
 
+export const FEE_NOT_ALLOCATED = meta(
+  'FEE_NOT_ALLOCATED',
+  '수수료 미배분',
+  '배부할 상품 금액이 없어 주문·통화 합계에만 수수료가 포함됩니다.',
+);
+
+// 공헌이익 = 순매출 − 원가 − 포장비 − 순수수료. 노출 상품의 순매출 · 원가 · 포장비 합은 통화 합계를 넘지 않는다.
+
+// 원화 합계: 120,000 − 40,000 − 3,000 − 3,800 = 73,200 (잠정 수수료가 있어 잠정)
 const krwTotals = {
   sales: 120000,
   goods: 40000,
   packaging: 3000,
-  fee: 3960,
-  unallocated: 160,
+  fee: 3800,
+  unallocated: 0,
   shipping: 7000,
   returnDeduction: 2500,
-  margin: 73040,
+  margin: 73200,
 };
 
+// 1위 상품(확정): 80,000 − 28,000 − 2,000 − 2,560 = 47,440
+const krwFirst = {
+  sales: 80000,
+  goods: 28000,
+  packaging: 2000,
+  fee: 2560,
+  unallocated: 0,
+  shipping: 0,
+  returnDeduction: 0,
+  margin: 47440,
+};
+
+// 2위 상품(잠정): 30,000 − 9,000 − 800 − 960 = 19,240
+const krwSecond = {
+  sales: 30000,
+  goods: 9000,
+  packaging: 800,
+  fee: 960,
+  unallocated: 0,
+  shipping: 0,
+  returnDeduction: 0,
+  margin: 19240,
+};
+
+// 달러 합계(미완성): 원가 누락 · 상품에 나누지 못한 수수료가 있다. 환급이 커서 순수수료가 음수다
 const usdTotals = {
   sales: 8950,
   goods: 3000,
   packaging: 125,
   fee: -45,
-  unallocated: 0,
+  unallocated: -10,
   shipping: 1500,
   returnDeduction: 0,
   margin: null,
 };
 
-/** 원화 · 달러 두 통화의 성공 리포트. 달러는 원가 누락으로 미완성이다 */
+// 달러 1위 상품(미완성)
+const usdFirst = { ...usdTotals, fee: -35, unallocated: 0, shipping: 0 };
+
+/** 원화 · 달러 두 통화의 성공 리포트. 원화는 잠정, 달러는 원가 누락으로 미완성이다 */
 export function marginReport() {
   return {
     reportId: MARGIN_REPORT_ID,
     definitionVersion: 1,
-    generatedAt: '2026-12-01T01:30:00Z',
+    generatedAt: '2026-12-01T01:30:00.123456Z',
     from: '2026-11-01T00:00:00Z',
     to: '2026-12-01T00:00:00Z',
     currency: null as 'KRW' | 'USD' | null,
     currencies: [
       {
         currency: 'KRW',
-        totals: evidence('KRW', krwTotals),
+        totals: evidence('KRW', krwTotals, ESTIMATED, [FEE_PROVISIONAL]),
         salesRanking: [
-          {
-            rank: 1,
-            productId: MARGIN_PRODUCT_ID,
-            totals: evidence('KRW', { ...krwTotals, unallocated: 0, margin: 73200 }),
-          },
+          { rank: 1, productId: MARGIN_PRODUCT_ID, totals: evidence('KRW', krwFirst) },
           {
             rank: 2,
             productId: MARGIN_OTHER_PRODUCT_ID,
-            totals: evidence(
-              'KRW',
-              { ...krwTotals, sales: 30000, unallocated: 0, margin: 21000 },
-              ESTIMATED,
-              [FEE_PROVISIONAL],
-            ),
+            totals: evidence('KRW', krwSecond, ESTIMATED, [FEE_PROVISIONAL]),
           },
         ],
         marginRanking: [
-          {
-            rank: 1,
-            productId: MARGIN_PRODUCT_ID,
-            totals: evidence('KRW', { ...krwTotals, unallocated: 0, margin: 73200 }),
-          },
+          { rank: 1, productId: MARGIN_PRODUCT_ID, totals: evidence('KRW', krwFirst) },
         ],
       },
       {
         currency: 'USD',
-        totals: evidence('USD', usdTotals, INCOMPLETE, [GOODS_COST_MISSING]),
+        totals: evidence('USD', usdTotals, INCOMPLETE, [GOODS_COST_MISSING, FEE_NOT_ALLOCATED]),
         salesRanking: [
           {
             rank: 1,
             productId: MARGIN_OTHER_PRODUCT_ID,
-            totals: evidence('USD', usdTotals, INCOMPLETE, [GOODS_COST_MISSING]),
+            totals: evidence('USD', usdFirst, INCOMPLETE, [GOODS_COST_MISSING]),
           },
         ],
         marginRanking: [],

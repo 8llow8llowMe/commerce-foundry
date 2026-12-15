@@ -1,5 +1,6 @@
 import type { Currency, Money } from '@cf/api-client';
 import type { StatusMeta } from '@/lib/job/types';
+import { isJobId } from '@/lib/job/detail';
 import { isContributionMarginReportId } from './query';
 
 /**
@@ -70,6 +71,8 @@ const instant = (value: unknown): value is string =>
   string(value) && Number.isFinite(Date.parse(value));
 const metadata = (value: unknown): value is StatusMeta =>
   record(value) && string(value.code) && string(value.name) && string(value.description);
+/** 상품 ID — Long 범위 양의 정수 문자열(작업 ID 와 같은 형식) */
+const isProductId = (value: unknown): value is string => string(value) && isJobId(value);
 const isMarginStatus = (value: unknown): value is MarginStatusCode =>
   MARGIN_STATUS_CODES.some((code) => code === value);
 
@@ -94,7 +97,7 @@ function isRankedProduct(value: unknown, expected: Currency): value is RankedPro
     record(value) &&
     Number.isSafeInteger(value.rank) &&
     (value.rank as number) >= 1 &&
-    isContributionMarginReportId(value.productId) &&
+    isProductId(value.productId) &&
     isEvidence(value.totals, expected)
   );
 }
@@ -122,7 +125,8 @@ export function parseContributionMarginReport(value: unknown): ContributionMargi
     !instant(generatedAt) ||
     !instant(from) ||
     !instant(to) ||
-    Date.parse(from) >= Date.parse(to) ||
+    // 밀리초 아래(마이크로초)만 다른 구간은 Date 로 구분할 수 없어 같다고 보이므로 거꾸로인 경우만 거른다
+    Date.parse(from) > Date.parse(to) ||
     (requested !== null && !currency(requested)) ||
     !Array.isArray(currencies) ||
     !currencies.every(isSection) ||
