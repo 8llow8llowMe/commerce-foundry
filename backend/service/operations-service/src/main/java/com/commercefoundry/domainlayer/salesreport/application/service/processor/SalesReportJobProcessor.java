@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportRecoveryConflictException;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportContent;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSchedule;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.SalesReportProperties;
@@ -42,7 +43,7 @@ import tools.jackson.databind.node.ObjectNode;
 @RequiredArgsConstructor
 public class SalesReportJobProcessor implements JobHandler {
 
-    public static final String TYPE = "SALES_REPORT";
+    public static final String TYPE = SalesReportSchedule.JOB_TYPE;
     public static final String SOURCE_REQUESTED = "REQUESTED";
     static final String DISABLED = "SALES_REPORT_DISABLED";
     static final String PAYLOAD_INVALID = "SALES_REPORT_PAYLOAD_INVALID";
