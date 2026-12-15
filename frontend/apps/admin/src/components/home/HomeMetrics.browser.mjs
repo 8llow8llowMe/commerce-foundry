@@ -52,6 +52,10 @@ const questionPeriod = { code: 'WEEKLY', name: '주간', description: '' };
 const questionStart = '2026-11-23';
 const questionEnd = '2026-11-29';
 const questionSourceJobId = '4611686018427387982';
+const questionErrors = {
+  403: { code: 'SECURITY_005', message: 'Synthetic intake access denied' },
+  429: { code: 'GATEWAY_006', message: 'Synthetic intake limit' },
+};
 
 async function startQuestionGateway(gateway) {
   const arrived = Promise.withResolvers();
@@ -60,6 +64,7 @@ async function startQuestionGateway(gateway) {
   const resultReads = [];
   const observations = [];
   const problems = [];
+  let submissionForbidden = false;
   function reply(response, status, dataBody, headers = {}) {
     response.writeHead(status, {
       'Content-Type': 'application/json',
@@ -70,8 +75,8 @@ async function startQuestionGateway(gateway) {
       JSON.stringify({
         dataHeader: {
           success: status < 400,
-          resultCode: status === 429 ? 'GATEWAY_006' : null,
-          resultMessage: status === 429 ? 'Synthetic intake limit' : null,
+          resultCode: questionErrors[status]?.code ?? null,
+          resultMessage: questionErrors[status]?.message ?? null,
           fieldErrors: null,
         },
         dataBody,
@@ -112,6 +117,7 @@ async function startQuestionGateway(gateway) {
         const key = request.headers['idempotency-key'];
         assert.match(key, /^[0-9a-f-]{36}$/i);
         submissions.push({ body, key });
+        if (submissionForbidden) return reply(response, 403, null);
         if (submissions.length === 1) {
           arrived.resolve();
           await release.promise;
@@ -165,6 +171,12 @@ async function startQuestionGateway(gateway) {
     submissions,
     resultReads,
     observations,
+    forbidSubmissions() {
+      submissionForbidden = true;
+      return () => {
+        submissionForbidden = false;
+      };
+    },
     async close() {
       release.resolve();
       const closed = once(server, 'close');
@@ -577,6 +589,64 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         } finally {
           questions.release();
         }
+      },
+      'ADMIN',
+      { allowQuestionSubmit: true },
+    ),
+  );
+
+  await t.test('질문 접수가 거절되면 안내에 초점을 옮기고 접수를 잠근다', (scenario) =>
+    withPage(
+      async (page) => {
+        scenario.after(questions.forbidSubmissions());
+        const submissionStart = questions.submissions.length;
+        const resultReadStart = questions.resultReads.length;
+        const questionRequests = [];
+        page.on('request', (request) => {
+          const url = new URL(request.url());
+          if (
+            url.origin === origin &&
+            (url.pathname === questionPath ||
+              url.pathname.startsWith(questionPath + '/') ||
+              url.pathname.startsWith('/assistant/questions/'))
+          ) {
+            questionRequests.push(request.method() + ' ' + url.pathname);
+          }
+        });
+
+        const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+        const intake = assistant.getByRole('region', { name: '새 질문 접수', exact: true });
+        const form = intake.getByRole('form', { name: '운영 비서 질문 접수', exact: true });
+        const send = form.getByRole('button', { name: '질문 보내기', exact: true });
+        assert.equal((await page.goto(origin)).status(), 200);
+        await form.getByRole('radio', { name: '지난주 순매출은 얼마였나요?' }).check();
+        assert.equal(await send.isEnabled(), true);
+        await send.focus();
+
+        const [response] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.url() === origin + questionPath && response.request().method() === 'POST',
+          ),
+          page.keyboard.press('Enter'),
+        ]);
+        assert.equal(response.status(), 403);
+        assert.equal((await response.json()).dataHeader.resultCode, 'SECURITY_005');
+
+        const notice = intake.getByRole('alert');
+        await notice.and(page.locator(':focus')).waitFor();
+        assert.equal(await notice.innerText(), '권한이 없어 처리하지 못했습니다.');
+        assert.equal(await form.count(), 0);
+        assert.equal(await intake.getByRole('button').count(), 0);
+        await page.clock.runFor(10_000);
+        assert.equal(await form.count(), 0);
+        assert.equal(await intake.getByRole('button').count(), 0);
+        await page.keyboard.press('Enter');
+
+        assert.equal(page.url(), origin + '/');
+        assert.deepEqual(questionRequests, ['POST ' + questionPath]);
+        assert.equal(questions.submissions.length - submissionStart, 1);
+        assert.deepEqual(questions.resultReads.slice(resultReadStart), []);
       },
       'ADMIN',
       { allowQuestionSubmit: true },
