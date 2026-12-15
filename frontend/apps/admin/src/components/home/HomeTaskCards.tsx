@@ -12,10 +12,26 @@ const TASK_STATUS = {
 } as const;
 
 const formatCount = new Intl.NumberFormat('ko-KR');
+const formatCheckedAt = new Intl.DateTimeFormat('ko-KR', {
+  month: 'long',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'Asia/Seoul',
+});
 
-export function HomeTaskCards({ tasks }: { tasks: readonly HomeTask[] }) {
+export function HomeTaskCards({
+  tasks,
+  checkedAt,
+}: {
+  tasks: readonly HomeTask[];
+  /** 건수를 읽은 시각. 서버 컴포넌트 전제로 서버에서 한국 시간 문자열로 정한다(클라이언트로 옮기면 하이드레이션이 어긋난다) */
+  checkedAt?: Date;
+}) {
   const needsSignIn = tasks.some(({ state }) => state.kind === 'unauthorized');
   const needsRetry = tasks.some(({ state }) => state.kind === 'error');
+  const hasCount = tasks.some(({ state }) => state.kind === 'ready');
   return (
     <div className="flex flex-col gap-3">
       <ul className="grid gap-3 sm:grid-cols-2">
@@ -26,7 +42,7 @@ export function HomeTaskCards({ tasks }: { tasks: readonly HomeTask[] }) {
           >
             <div>
               <h3 className="text-sm font-medium">{title}</h3>
-              {description && <p className="mt-1 text-xs text-muted-fg">{description}</p>}
+              <p className="mt-1 text-xs text-muted-fg">{description}</p>
             </div>
             {state.kind === 'ready' ? (
               <p className="text-2xl font-semibold tabular-nums">
@@ -48,6 +64,12 @@ export function HomeTaskCards({ tasks }: { tasks: readonly HomeTask[] }) {
           </li>
         ))}
       </ul>
+      {checkedAt && hasCount && (
+        <p className="text-xs text-muted-fg">
+          <time dateTime={checkedAt.toISOString()}>{formatCheckedAt.format(checkedAt)}</time> (한국
+          시간) 기준 건수입니다.
+        </p>
+      )}
       {(needsRetry || needsSignIn) && (
         <div className="flex flex-wrap items-center gap-3">
           {needsRetry && <RefreshButton>업무 건수 다시 불러오기</RefreshButton>}

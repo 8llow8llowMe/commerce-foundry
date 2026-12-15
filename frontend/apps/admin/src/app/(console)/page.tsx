@@ -1,4 +1,3 @@
-import { checkGateway } from '@cf/api-client/server';
 import { brand } from '@cf/brand';
 import { Suspense } from 'react';
 import { HomeAlerts } from '@/components/home/HomeAlerts';
@@ -9,13 +8,10 @@ import {
 } from '@/components/home/HomeOperationsAssistant';
 import { HomeTasks } from '@/components/home/HomeTasks';
 import { StartChecklist } from '@/components/onboarding/StartChecklist';
-import { gatewayUrl } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';
 
-export default async function AdminHomePage() {
-  const gateway = await checkGateway(gatewayUrl);
-
+export default function AdminHomePage() {
   return (
     <div className="flex max-w-3xl flex-col gap-6">
       <h1 className="text-xl font-semibold">{brand.name} 어드민</h1>
@@ -99,12 +95,6 @@ export default async function AdminHomePage() {
           <HomeAlerts />
         </Suspense>
       </section>
-      <p className="text-sm">
-        게이트웨이:{' '}
-        <span className={gateway === 'UP' ? 'font-medium text-primary' : 'font-medium text-danger'}>
-          {gateway}
-        </span>
-      </p>
     </div>
   );
 }
