@@ -15,16 +15,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationHandoffRequestedMessage;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeRevision;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
+import com.commercefoundry.global.messaging.OutboxRepository;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Clock;
@@ -47,7 +50,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(classes = ConversationFaqFailureWebTest.FixtureApplication.class, properties = {
     "support.ai.enabled=true", "ai.enabled=false", "support.shipment-answer.enabled=false",
-    "support.stream.relay.enabled=false", "commerce.messaging.enabled=false",
+    "support.stream.relay.enabled=false", "commerce.messaging.enabled=false", "store.support.guest-handoff=true",
     "spring.datasource.url=jdbc:h2:mem:exchange-handoff-web;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS support"
 })
 @ActiveProfiles("test")
@@ -56,6 +59,7 @@ class ConversationExchangeHandoffWebTest {
 
     private static final String CUSTOMER = "/api/v1/support/conversations/{id}";
     private static final String ADMIN = "/api/v1/admin/support/conversations";
+    private static final String GUEST_TOKEN = "X-Support-Guest-Token";
     private static final long MANAGER_ID = TestTokens.MEMBER_ID + 3;
     private static final String EXCHANGE_GUIDANCE = "사이즈가 맞지 않으면 교환할 수 있나요?";
     private static final String KO_SIZE_ANSWER = "테스트용 사이즈 안내입니다.";
@@ -65,6 +69,8 @@ class ConversationExchangeHandoffWebTest {
     @Autowired private ConversationInternalUseCase conversations;
     @Autowired private KnowledgeProcessor knowledge;
     @Autowired private Clock clock;
+    @Autowired private GuestSessionInternalUseCase guests;
+    @Autowired private OutboxRepository outbox;
     @MockitoBean private FaqDecisionPort faqDecision;
     @MockitoBean private SupportAiUsageClient ledger;
     @MockitoBean private SupportAiUsageMetricsClient metricsLedger;
@@ -150,6 +156,63 @@ class ConversationExchangeHandoffWebTest {
             .andExpect(jsonPath("$.dataBody.events[0].kind.code").value("HANDOFF_REQUESTED"))
             .andExpect(jsonPath("$.dataBody.events[0].actorType.code").value("SYSTEM"))
             .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_DECISION"));
+        assertSingleSystemHandoffNotice(conversationId, question);
+    }
+
+    /** 비회원 상담원 연결이 켜진 쇼핑몰에서도 환불 승인 요청은 자동 답변 없이 대기열과 운영자 알림 대상에 한 번만 오른다. */
+    @ParameterizedTest
+    @CsvSource({
+        "KO, 비회원인데 환불 받을 수 있을까요? 환불 승인 부탁드립니다.",
+        "EN, Can a guest get a refund? Please approve the refund."
+    })
+    void guestRefundApprovalRequestsEnterTheWaitingQueueWithoutAnAnswer(ConversationLocale locale, String question) throws Exception {
+        publishExactFaq(locale, question);
+        var guest = guests.issue();
+        long conversationId = conversations.createForGuest(guest.token(), locale).id();
+        String manager = bearer(MANAGER_ID, MemberRole.MANAGER);
+        String key = UUID.randomUUID().toString();
+
+        var first = sendAsGuest(conversationId, guest.token(), key, question)
+            .andExpect(jsonPath("$.dataBody.authorType").value("CUSTOMER"))
+            .andExpect(jsonPath("$.dataBody.seq").value(1))
+            .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.dataBody.faqNotice").doesNotHaveJsonPath())
+            .andReturn().getResponse().getContentAsByteArray();
+        var replay = sendAsGuest(conversationId, guest.token(), key, question).andReturn().getResponse().getContentAsByteArray();
+        assertThat(JSON.readTree(replay).path("dataBody")).isEqualTo(JSON.readTree(first).path("dataBody"));
+        verifyNoInteractions(faqDecision, ledger, assignments);
+
+        mvc.perform(get(CUSTOMER, conversationId).header(GUEST_TOKEN, guest.token()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"));
+        mvc.perform(get(CUSTOMER + "/messages", conversationId).header(GUEST_TOKEN, guest.token()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.lastSeq").value(1))
+            .andExpect(jsonPath("$.dataBody.messages[*].content").value(contains(question)))
+            .andExpect(jsonPath("$.dataBody.messages[*].authorType").value(contains("CUSTOMER")));
+        mvc.perform(get(ADMIN + "/{id}", conversationId).header("Authorization", manager))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.conversation.status.code").value("WAITING_AGENT"))
+            .andExpect(jsonPath("$.dataBody.conversation.customerType.code").value("GUEST"))
+            .andExpect(jsonPath("$.dataBody.conversation.handoffReason.code").value("AI_DECISION"))
+            .andExpect(jsonPath("$.dataBody.events").value(hasSize(1)))
+            .andExpect(jsonPath("$.dataBody.events[0].kind.code").value("HANDOFF_REQUESTED"))
+            .andExpect(jsonPath("$.dataBody.events[0].actorType.code").value("SYSTEM"))
+            .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_DECISION"));
+        assertSingleSystemHandoffNotice(conversationId, question, guest.token());
+    }
+
+    /** 운영자 알림(CS_HANDOFF)의 원천인 이관 이벤트는 한 건이고, 고객 문구 · 비회원 토큰을 싣지 않는다. */
+    private void assertSingleSystemHandoffNotice(long conversationId, String... excluded) {
+        var rows = outbox.findAll().stream().filter(row -> row.getAggregateId().equals(Long.toString(conversationId))).toList();
+        assertThat(rows).singleElement().satisfies(row -> {
+            assertThat(row.getEventType()).isEqualTo(ConversationHandoffRequestedMessage.EVENT_TYPE);
+            var payload = JSON.readTree(row.getPayload()).path("payload");
+            assertThat(payload.path("conversationId").asString()).isEqualTo(Long.toString(conversationId));
+            assertThat(payload.path("reason").asString()).isEqualTo("AI_DECISION");
+            assertThat(payload.path("requestedBy").asString()).isEqualTo("SYSTEM");
+            assertThat(row.getPayload()).doesNotContain(excluded);
+        });
     }
 
     private long publishExactFaq(ConversationLocale locale, String title) {
@@ -167,6 +230,12 @@ class ConversationExchangeHandoffWebTest {
 
     private ResultActions send(long conversationId, String customer, String key, String question) throws Exception {
         return mvc.perform(post(CUSTOMER + "/messages", conversationId).header("Authorization", customer).header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsString(Map.of("content", question, "includeFaqAnswer", true))))
+            .andExpect(status().isOk());
+    }
+
+    private ResultActions sendAsGuest(long conversationId, String guestToken, String key, String question) throws Exception {
+        return mvc.perform(post(CUSTOMER + "/messages", conversationId).header(GUEST_TOKEN, guestToken).header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsString(Map.of("content", question, "includeFaqAnswer", true))))
             .andExpect(status().isOk());
     }
