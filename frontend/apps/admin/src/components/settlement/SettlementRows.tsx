@@ -13,7 +13,8 @@ import {
   type SettlementMismatch,
 } from '@/lib/settlement/model';
 import { MAX_MISMATCH_PAGE, settlementHref, type SettlementQuery } from '@/lib/settlement/query';
-import { isOpenMismatch } from '@/lib/settlement/resolve';
+import { isOpenMismatch, RESOLVE_LEAVE } from '@/lib/settlement/resolve';
+import { leavesScreen } from '@/components/store/StoreNavigationParts';
 import { MismatchResolvePanel } from './MismatchResolvePanel';
 
 const dayHeaders = [
@@ -186,6 +187,39 @@ export function MismatchRows({
     pendingFocus.current = null;
     tableRef.current?.querySelector<HTMLElement>(`[data-resolve="${key}"]`)?.focus();
   });
+
+  // 보내는 중에 화면을 떠나면 서버는 처리해도 결과 안내가 사라진다 — 조회 조건 제출 · 페이지 이동 · 메뉴 같은 앱 안 링크는 묻고,
+  // 창 닫기 · 새로 고침은 beforeunload 로 묻는다(SizeChartBatch 와 같은 방식). 새 탭으로 여는 링크와 브라우저 뒤로 가기는 막지 않는다
+  useEffect(() => {
+    if (!sending) return;
+    /** 조회 조건 제출을 이미 확인했다 — 이어지는 문서 이동에서 다시 묻지 않는다 */
+    let confirmed = false;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!confirmed) event.preventDefault();
+    };
+    const confirmLink = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element))
+        return;
+      const anchor = event.target.closest('a[href]');
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+      if (!leavesScreen(anchor, window.location, modified)) return;
+      if (!window.confirm(RESOLVE_LEAVE)) event.preventDefault();
+    };
+    const confirmSubmit = (event: SubmitEvent) => {
+      if (event.defaultPrevented) return;
+      if (window.confirm(RESOLVE_LEAVE)) confirmed = true;
+      else event.preventDefault();
+    };
+    window.addEventListener('beforeunload', warn);
+    document.addEventListener('click', confirmLink, true);
+    document.addEventListener('submit', confirmSubmit, true);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('click', confirmLink, true);
+      document.removeEventListener('submit', confirmSubmit, true);
+    };
+  }, [sending]);
 
   return (
     <>

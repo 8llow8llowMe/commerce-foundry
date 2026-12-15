@@ -41,6 +41,9 @@ export function resolveReasonError(reason: string): string | null {
 }
 
 export const RESOLVE_DONE = '불일치를 해소했습니다.';
+/** 해소 요청을 보내는 중에 화면을 떠나려 할 때 묻는 문구 — 서버는 처리하지만 결과 안내를 볼 수 없다 */
+export const RESOLVE_LEAVE =
+  '직접 해소 요청을 보내는 중입니다. 지금 이동하면 해소 결과 안내를 볼 수 없습니다. 이동한 뒤에는 대사 불일치 목록에서 상태를 확인해 주세요. 그래도 이동할까요?';
 export const RESOLVE_UNKNOWN =
   '해소 결과를 확인하지 못했습니다. 목록을 다시 불러와 상태를 확인해 주세요.';
 /**
