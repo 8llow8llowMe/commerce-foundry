@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.adapter.out.persistence.repository;
 
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.entity.OrderEntity;
+import com.commercefoundry.domainlayer.order.application.port.out.query.MemberOrderStatusCountQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.OrderConfirmationCandidateQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.OrderExpiryCandidateQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PendingProductQuantityQueryResult;
@@ -45,6 +46,18 @@ public interface OrderRepository extends JpaRepository<OrderEntity, Long> {
          group by i.productId
         """)
     List<PendingProductQuantityQueryResult> sumQuantityByProduct(Long memberId, OrderStatus status, Collection<Long> productIds);
+
+    /**
+     * 회원 범위 주문 상태 관측 (#884 BE-2) — 이 회원 주문의 저장 상태별 주문 수. {@code idx_orders_member_id_id} 의 앞 열(member_id)로 그 회원의 주문만 읽는다.
+     * 0 건 상태는 행이 없다(빈 상태 채우기는 부르는 쪽이 한다).
+     */
+    @Query("""
+        select new com.commercefoundry.domainlayer.order.application.port.out.query.MemberOrderStatusCountQueryResult(o.status, count(o))
+          from OrderEntity o
+         where o.memberId = :memberId
+         group by o.status
+        """)
+    List<MemberOrderStatusCountQueryResult> countByStatusOfMember(long memberId);
     /** 어드민 목록 — 주문 시각 [from, to) · 최신순 (#17). {@code idx_orders_created_at_id} 범위 스캔(본문 · 건수 모두). */
     Page<OrderEntity> findAllByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDescIdDesc(Instant from, Instant to, Pageable pageable);
 

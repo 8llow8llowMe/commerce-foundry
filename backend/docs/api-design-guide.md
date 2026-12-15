@@ -97,6 +97,8 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   운영자 한 명의 사실이라 `ids` 벌크가 아니다. `memberId` 는 양수(`PRODUCT_039`), 숫자가 아니면 `PRODUCT_198`, 없으면 `PRODUCT_199` 다. 계약은 아래 "운영자 온보딩 계약 (#357)".
 - 결제용 주문 요약(단건): order-service `GET /internal/v1/orders/{orderId}/payment-summary?memberId=` (#14). 허용 호출자는 payment-service.
   `orderId` · `memberId` 는 양수(`ORDER_141` · `ORDER_142`), 숫자가 아니면 `ORDER_198`, `memberId` 가 없으면 `ORDER_199` 다. 계약은 `order-flow-guide.md` §2-5.
+- 회원 범위 주문 · 클레임 상태 관측(단건): order-service `GET /internal/v1/members/{memberId}/order-observation` (#884 BE-2). 허용 호출자는 auth-service 하나다
+  (호출 연결은 BE-3a). 회원 한 명의 사실이라 `ids` 벌크가 아니다. 상태별 건수만 내고 탈퇴 허가 · 거절을 판정하지 않는다. 계약은 §1-5e.
 - 결제 조회(단건): payment-service `GET /internal/v1/payments/{paymentId}` (#308 PR-A2). 허용 호출자는 order-service — `payment-approved` 이벤트의 진위 재조회이고,
   부분 취소 접수 · 환불 미리보기(#684 PR-4a · PR-4b — 요청마다 한 번, 트랜잭션 밖)가 결제수단의 부분 취소 가능 여부를 읽는 곳이다. 고객 주문 상세는 부르지 않는다.
   회원을 거르지 않는다.
@@ -282,6 +284,21 @@ C2를 활성화하기 전에 대표 규모의 PostgreSQL 실행 계획·최대 �
 
 바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_069`를 구분한다.
 DB 조회·트랜잭션 실패는 503 `ORDER_070`이며 정상 빈 결과는 200의 `candidates: []`다.
+
+### 1-5e. 회원 범위 주문·클레임 상태 관측 (order-service, #884 BE-2)
+
+`GET /internal/v1/members/{memberId}/order-observation`은 읽기 전용이며 `SERVICE_auth-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`).
+`memberId`는 양수(`ORDER_142`), 숫자가 아니면 `ORDER_198`이다. 회원 존재 · 역할 · 탈퇴 여부는 order가 판단하지 않는다 — 주문이 없는 회원과 없는 회원은 같은 응답이다.
+성공은 공통 봉투의 `{observedAt, orderStatusCounts: [{status, count}], claimStatusCounts: [{type, status, refundFailure, count}]}`다.
+
+- `observedAt`은 Clock을 한 번 읽고 마이크로초 미만을 버린 시각이다. 두 집계는 그 뒤에 시작한 한 REPEATABLE READ 읽기 트랜잭션(2초)의 같은 스냅숏이다.
+- `orderStatusCounts`는 `orders.member_id`가 그 회원인 주문의 저장 상태별 수다. **모든 주문 상태를 enum 순서로 0건까지 싣는다** — 빠진 상태를 0으로 추측하지 않게 하는 완결 목록이다.
+- `claimStatusCounts`는 그 회원 주문의 클레임을 유형 · 상태별로 센다. 같은 주문의 여러 부분 클레임은 각각 세고 주문 수에는 한 번만 반영된다.
+  0건 조합은 싣지 않으며(클레임이 없으면 빈 배열) 유형 · 상태 · 분류의 enum 순서다.
+  `refundFailure`는 `REFUND_FAILED`일 때만 `UNCONFIRMED`(결과 미확인, `REFUND_UNCONFIRMED`) · `WAITING`(다른 환불에 막힘, `PAYMENT_016`) · `OTHER`이고 그 밖은 null이다.
+  실패 코드 원문은 내리지 않는다.
+- 주문 · 클레임 · 결제 아이디, 금액, 고객 정보는 없다. 결제 원장(payment-service)의 환불 상태는 이 응답에 없고 아직 연결하지 않았다.
+- DB 조회 · 트랜잭션 실패는 503 `ORDER_071`이며 0건으로 바꾸지 않는다. 받는 쪽은 집계나 부재를 탈퇴 허가 · 거절로 바꾸지 않는다([설계](member-withdrawal-evidence.md)).
 
 ## 2. 응답 구조
 

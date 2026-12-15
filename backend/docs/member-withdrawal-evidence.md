@@ -44,6 +44,18 @@ BE-2의 회원 범위 Order 읽기는 주문·클레임 사실을 먼저 제공�
 호출자 요청에서 회원 ID를 받는 공개 경로를 가정하지 않는다. DB 읽기는 짧은 읽기 전용 트랜잭션에서 닫고 그 밖에서 원격 호출을 한다. 조회의 부수 효과로 PG 호출이나 환불 실행을 일으키지 않는다.
 [서비스 간 인증](security-guide.md#9-서비스-간-인증-internal-api-1단계) · [Facade 트랜잭션 경계](architecture-guide.md#facade)
 
+## BE-2 구현: Order 회원 범위 관측
+
+Order는 `GET /internal/v1/members/{memberId}/order-observation`을 `SERVICE_auth-service` 전용(`@Hidden`, `no-store`)으로 제공한다.
+계약은 [API 설계 §1-5e](api-design-guide.md#1-5e-회원-범위-주문클레임-상태-관측-order-service-884-be-2)를 따른다.
+
+- 응답은 `observedAt`(마이크로초 UTC), `orderStatusCounts`([`status`, `count`]), `claimStatusCounts`([`type`, `status`, `refundFailure`, `count`])다.
+  주문 상태는 전 값을 enum 순서로 0건까지 싣고, 클레임은 0건이 아닌 조합만 싣는다.
+- `refundFailure`는 `REFUND_FAILED`에서만 값이 있다. `UNCONFIRMED`는 `REFUND_UNCONFIRMED`, `WAITING`은 `Claim#isRefundWaiting()`과 같은 `PAYMENT_016`, 나머지는 `OTHER`다.
+- 두 집계는 Processor의 `REPEATABLE READ` 읽기 전용 트랜잭션(2초) 한 스냅숏이다. 조회는 쓰기를 하지 않는다.
+- 조회 · 트랜잭션 실패는 503 `ORDER_071`이다. 관측 불가를 0건으로 보이게 하지 않는다.
+- 응답에 탈퇴 허가 · 거절 판정은 없다. Payment 원장 관측은 아직 연결하지 않았다. Auth의 호출 연결은 BE-3a에서 한다.
+
 ## 결과의 완결성과 조회 실패
 
 | 관측 결과 | 후속 소비자가 보존할 의미 |
