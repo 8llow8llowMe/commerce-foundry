@@ -37,6 +37,7 @@ const registered = {
 } satisfies StoreProfileState;
 
 const label = getDictionary('ko').customerCare.title;
+const emptyFaqPage = { contents: [], page: 0, size: 10, totalElements: 0, totalPages: 0 };
 const shop = { href: '/shop', label: 'Shop', description: '' };
 const terms = { href: '/terms', label: 'Terms' };
 const fallback = {
@@ -49,6 +50,14 @@ const fallback = {
 
 const fetchShippingPolicy = vi.fn();
 const fetchGuide = vi.fn();
+const fetchFaqs = vi.fn();
+
+function loadPage(searchParams: Record<string, string | string[]> = {}) {
+  return CustomerCarePage({
+    params: Promise.resolve({ locale: 'ko' }),
+    searchParams: Promise.resolve(searchParams),
+  });
+}
 
 beforeEach(() => {
   getI18n.mockReset().mockResolvedValue({ locale: 'ko', dict: getDictionary('ko') });
@@ -56,8 +65,10 @@ beforeEach(() => {
   localeAlternates.mockReset();
   fetchShippingPolicy.mockReset().mockResolvedValue(null);
   fetchGuide.mockReset().mockResolvedValue(null);
+  fetchFaqs.mockReset().mockResolvedValue(emptyFaqPage);
   serverFetch.mockReset().mockImplementation((path: string) => {
     if (path.startsWith('/api/v1/store/customer-care-guides?')) return fetchGuide();
+    if (path.startsWith('/api/v1/support/faqs?')) return fetchFaqs(path);
     return fetchShippingPolicy();
   });
 });
@@ -70,7 +81,7 @@ describe('고객센터 화면', () => {
       getI18n.mockResolvedValue({ locale, dict });
       loadStoreProfile.mockResolvedValue(registered);
 
-      const html = renderToStaticMarkup(await CustomerCarePage());
+      const html = renderToStaticMarkup(await loadPage());
       expect(html).toContain(`>${dict.customerCare.title}</h1>`);
       expect(html).toContain(dict.customerCare.email);
       expect(html).toContain('href="mailto:care%2Borders@example.test"');
@@ -89,7 +100,7 @@ describe('고객센터 화면', () => {
     '공개 정보를 읽을 수 없으면 404로 처리한다 (%j)',
     async (store) => {
       loadStoreProfile.mockResolvedValue(store);
-      await expect(CustomerCarePage()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;404');
+      await expect(loadPage()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;404');
       expect(serverFetch).not.toHaveBeenCalled();
       expect(await generateMetadata()).toMatchObject({ robots: { index: false } });
       expect(localeAlternates).not.toHaveBeenCalled();
@@ -118,7 +129,7 @@ describe('고객센터 화면', () => {
         customerServicePhone: '000-0000;ext=9',
       },
     });
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(html).toContain('mailto:care%23tag%3Fpercent%250A@example.test');
     expect(html).not.toContain('tel:');
   });
@@ -153,7 +164,7 @@ describe('고객센터 배송비 안내', () => {
     loadStoreProfile.mockResolvedValue(registered);
     fetchShippingPolicy.mockResolvedValue(domestic);
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(fetchShippingPolicy).toHaveBeenCalledTimes(1);
     expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/shipping-fees/policy',
@@ -175,7 +186,7 @@ describe('고객센터 배송비 안내', () => {
       freeShippingThreshold: null,
     });
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(html).toContain('기본 배송비 0원');
     expect(html).not.toContain('할인 후 상품 합계');
     expect(html).toContain('합성 권역 2,500원');
@@ -186,7 +197,7 @@ describe('고객센터 배송비 안내', () => {
     loadStoreProfile.mockResolvedValue(registered);
     fetchShippingPolicy.mockResolvedValue(international);
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(fetchShippingPolicy).toHaveBeenCalledTimes(1);
     expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/shipping-fees/international-policy',
@@ -227,7 +238,7 @@ describe('고객센터 배송비 안내', () => {
     loadStoreProfile.mockResolvedValue(registered);
     fetchShippingPolicy.mockResolvedValue(policy);
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(html).not.toContain(dict.customerCare.shippingHeading);
     expect(html).toContain('href="mailto:care%2Borders@example.test"');
   });
@@ -236,7 +247,7 @@ describe('고객센터 배송비 안내', () => {
     loadStoreProfile.mockResolvedValue(registered);
     fetchShippingPolicy.mockRejectedValue(new Error('fixture network failure'));
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(html).not.toContain(getDictionary('ko').customerCare.shippingHeading);
     expect(html).toContain('href="mailto:care%2Borders@example.test"');
   });
@@ -274,7 +285,7 @@ describe('고객센터 게시 안내', () => {
       });
       fetchShippingPolicy.mockResolvedValue(guide.locale === 'ko' ? domestic : international);
 
-      const html = renderToStaticMarkup(await CustomerCarePage());
+      const html = renderToStaticMarkup(await loadPage());
       expect(fetchGuide).toHaveBeenCalledTimes(1);
       expect(serverFetch).toHaveBeenCalledWith(
         `/api/v1/store/customer-care-guides?locale=${guide.locale}`,
@@ -311,7 +322,7 @@ describe('고객센터 게시 안내', () => {
     fetchGuide.mockResolvedValue({ locale: 'ko', publishedAt, ...fields });
     fetchShippingPolicy.mockRejectedValue(new Error('fixture shipping failure'));
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(html).toContain(`href="#${shown}"`);
     expect(html).toContain(`id="${shown}"`);
     expect(html).not.toContain(`href="#${hidden}"`);
@@ -331,7 +342,7 @@ describe('고객센터 게시 안내', () => {
     fetchGuide.mockResolvedValue(body);
     fetchShippingPolicy.mockResolvedValue(domestic);
 
-    const html = renderToStaticMarkup(await CustomerCarePage());
+    const html = renderToStaticMarkup(await loadPage());
     expect(html).not.toContain('href="#delivery-period"');
     expect(html).not.toContain('href="#exchange-return"');
     expect(html).not.toContain('id="delivery-period"');
@@ -351,7 +362,7 @@ describe('고객센터 게시 안내', () => {
       fetchGuide.mockRejectedValue(cause);
       fetchShippingPolicy.mockResolvedValue(international);
 
-      const html = renderToStaticMarkup(await CustomerCarePage());
+      const html = renderToStaticMarkup(await loadPage());
       expect(fetchGuide).toHaveBeenCalledTimes(1);
       expect(serverFetch.mock.calls.map(([path]) => path)).not.toContain(
         '/api/v1/store/customer-care-guides?locale=ko',
@@ -437,5 +448,175 @@ describe('고객센터 진입 링크', () => {
       navigation: [shop],
       footerLinks: [terms],
     });
+  });
+});
+
+const faqItem = (documentId: string, code: string, question: string, answer: string) => ({
+  documentId,
+  revisionNumber: 1,
+  category: { code, name: '합성 국문 카테고리명' },
+  question,
+  answer,
+});
+const faqPage = (contents: unknown[], page = 0, totalPages = 1) => ({
+  contents,
+  page,
+  size: 10,
+  totalElements: contents.length,
+  totalPages,
+});
+
+/** href 가 일치하는 첫 링크의 여는 태그. HTML 의 & 는 &amp; 로 나온다 */
+function anchorTag(html: string, href: string): string | undefined {
+  const escaped = href.replaceAll('&', '&amp;');
+  return html.match(/<a\b[^>]*>/g)?.find((tag) => tag.includes(`href="${escaped}"`));
+}
+
+const faqPath = (path: string) => fetchFaqs.mock.calls.map(([called]) => called).at(-1) === path;
+
+describe('고객센터 FAQ', () => {
+  beforeEach(() => {
+    loadStoreProfile.mockResolvedValue(registered);
+  });
+
+  it.each([
+    ['ko', 'KO', '사이즈', '전체'],
+    ['en', 'EN', 'Sizing', 'All'],
+  ] as const)(
+    '%s 게시 FAQ를 이 언어 라벨과 함께 plain text로 표시한다',
+    async (locale, apiLocale, sizeLabel, allLabel) => {
+      const dict = getDictionary(locale);
+      getI18n.mockResolvedValue({ locale, dict });
+      fetchFaqs.mockResolvedValue(
+        faqPage([
+          faqItem('1', 'SIZE', 'Example size question <script>alert(1)</script>', '첫 줄\n둘째 줄'),
+          faqItem('2', 'FUTURE_CODE', 'Example unknown category question', 'Example answer'),
+        ]),
+      );
+
+      const html = renderToStaticMarkup(await loadPage());
+      expect(serverFetch).toHaveBeenCalledWith(
+        `/api/v1/support/faqs?locale=${apiLocale}&page=0&size=10`,
+        { cache: 'no-store', signal: expect.any(AbortSignal) },
+        { anonymous: true },
+      );
+      expect(html).toContain(`>${dict.customerCare.faqHeading}</h2>`);
+      expect(html).toContain('id="customer-care-faq"');
+      expect(html).toContain('<details');
+      expect(html).toContain('<summary');
+      expect(html).toContain('Example size question &lt;script&gt;alert(1)&lt;/script&gt;');
+      expect(html).not.toContain('<script>alert(1)</script>');
+      expect(html).toContain('첫 줄\n둘째 줄');
+      expect(html).toContain('whitespace-pre-line');
+      expect(html).toContain(`>${sizeLabel}</span>`);
+      expect(html).not.toContain('합성 국문 카테고리명');
+      expect(html).toContain('Example unknown category question');
+      // 필터는 전체 + 아홉 카테고리이고 지금 보기는 전체다
+      const all = anchorTag(html, '/customer-care#customer-care-faq');
+      expect(all).toContain('aria-current="page"');
+      expect(html).toContain(`>${allLabel}</a>`);
+      const size = anchorTag(html, '/customer-care?faqCategory=SIZE#customer-care-faq');
+      expect(size).toBeDefined();
+      expect(size).not.toContain('aria-current');
+      expect(html.match(/faqCategory=/g)).toHaveLength(9);
+      // 한 페이지뿐이면 페이지 이동을 그리지 않는다
+      expect(html).not.toContain(dict.customerCare.faqPagination);
+      expect(html).toContain('href="mailto:care%2Borders@example.test"');
+    },
+  );
+
+  it('카테고리와 페이지 쿼리를 API에 전달하고 이전 · 다음 링크를 그린다', async () => {
+    fetchFaqs.mockResolvedValue(
+      faqPage([faqItem('11', 'SIZE', 'Example question', 'Example answer')], 1, 3),
+    );
+
+    const html = renderToStaticMarkup(await loadPage({ faqCategory: 'SIZE', faqPage: '2' }));
+    expect(faqPath('/api/v1/support/faqs?locale=KO&category=SIZE&page=1&size=10')).toBe(true);
+    expect(anchorTag(html, '/customer-care?faqCategory=SIZE#customer-care-faq')).toContain(
+      'aria-current="page"',
+    );
+    expect(anchorTag(html, '/customer-care#customer-care-faq')).not.toContain('aria-current');
+    expect(html).toContain('aria-label="FAQ 페이지"');
+    expect(anchorTag(html, '/customer-care?faqCategory=SIZE#customer-care-faq')).toBeDefined();
+    expect(html).toContain('>이전</a>');
+    expect(
+      anchorTag(html, '/customer-care?faqCategory=SIZE&faqPage=3#customer-care-faq'),
+    ).toContain('rel="next"');
+    expect(html).toContain('2 / 3 페이지');
+    // 카테고리를 고른 화면에서는 항목마다 같은 카테고리 라벨을 반복하지 않는다
+    expect(html).not.toContain('>사이즈</span>');
+  });
+
+  it('첫 페이지에는 이전 링크가, 마지막 페이지에는 다음 링크가 없다', async () => {
+    fetchFaqs.mockResolvedValue(faqPage([faqItem('1', 'SHIPPING', 'Q', 'A')], 0, 2));
+    let html = renderToStaticMarkup(await loadPage());
+    expect(html).not.toContain('>이전</a>');
+    expect(anchorTag(html, '/customer-care?faqPage=2#customer-care-faq')).toContain('rel="next"');
+
+    fetchFaqs.mockResolvedValue(faqPage([faqItem('2', 'SHIPPING', 'Q', 'A')], 1, 2));
+    html = renderToStaticMarkup(await loadPage({ faqPage: '2' }));
+    expect(anchorTag(html, '/customer-care#customer-care-faq')).toBeDefined();
+    expect(html).toContain('>이전</a>');
+    expect(html).not.toContain('>다음</a>');
+  });
+
+  it.each<[string, Record<string, string | string[]>]>([
+    ['모르는 카테고리', { faqCategory: 'BOGUS' }],
+    ['소문자 카테고리', { faqCategory: 'size' }],
+    ['음수 페이지', { faqPage: '-1' }],
+    ['0 페이지', { faqPage: '0' }],
+    ['숫자가 아닌 페이지', { faqPage: 'abc' }],
+    ['소수 페이지', { faqPage: '1.5' }],
+    ['너무 큰 페이지', { faqPage: '99999999999' }],
+    ['반복 쿼리의 잘못된 첫 값', { faqCategory: ['BOGUS', 'SIZE'], faqPage: ['x', '2'] }],
+  ])('%s는 API에 보내지 않고 전체 첫 페이지로 정규화한다', async (_case, query) => {
+    const html = renderToStaticMarkup(await loadPage(query));
+    expect(faqPath('/api/v1/support/faqs?locale=KO&page=0&size=10')).toBe(true);
+    expect(anchorTag(html, '/customer-care#customer-care-faq')).toContain('aria-current="page"');
+  });
+
+  it.each([
+    ['전체', {}, '이 언어로 게시된 자주 묻는 질문이 아직 없습니다.'],
+    ['카테고리', { faqCategory: 'MATERIAL' }, '소재 카테고리에 게시된 질문이 없습니다.'],
+  ] as const)('%s 결과가 없으면 빈 상태를 표시한다', async (_case, query, message) => {
+    fetchFaqs.mockResolvedValue(faqPage([], 0, 0));
+    const html = renderToStaticMarkup(await loadPage(query));
+    expect(html).toContain(message);
+    expect(html).not.toContain('<details');
+    expect(html).not.toContain('FAQ 페이지');
+  });
+
+  it('페이지 범위를 넘으면 빈 상태와 같은 카테고리의 첫 페이지 링크를 표시한다', async () => {
+    fetchFaqs.mockResolvedValue(faqPage([], 7, 2));
+    const html = renderToStaticMarkup(await loadPage({ faqCategory: 'OTHER', faqPage: '8' }));
+    expect(faqPath('/api/v1/support/faqs?locale=KO&category=OTHER&page=7&size=10')).toBe(true);
+    expect(html).toContain('이 페이지에는 질문이 없습니다.');
+    expect(html).toContain('>첫 페이지로</a>');
+    expect(html).toContain('href="/customer-care?faqCategory=OTHER#customer-care-faq"');
+    expect(html).not.toContain('<details');
+  });
+
+  it.each([
+    ['장애', new ApiError('unavailable', 503, null, null)],
+    ['잘못된 요청', new ApiError('server', 400, 'SUPPORT_198', 'fixture message')],
+    ['시간 초과', new DOMException('fixture timeout', 'TimeoutError')],
+    ['형식 오류', null],
+  ] as const)('FAQ %s에도 연락처 · 배송비 · 고객 안내는 유지한다', async (_case, cause) => {
+    getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
+    if (cause) fetchFaqs.mockRejectedValue(cause);
+    else fetchFaqs.mockResolvedValue({ contents: 'not-a-list', totalPages: 1 });
+    fetchShippingPolicy.mockResolvedValue(international);
+    fetchGuide.mockResolvedValue(enGuide);
+
+    const html = renderToStaticMarkup(await loadPage());
+    const copy = getDictionary('en').customerCare;
+    expect(html).toContain(copy.faqUnavailable);
+    expect(html).toContain(`>${copy.faqHeading}</h2>`);
+    expect(html).not.toContain('fixture message');
+    expect(html).not.toContain('fixture timeout');
+    expect(html).toContain('href="mailto:care%2Borders@example.test"');
+    expect(html).toContain('International shipping fees');
+    expect(html).toContain(enGuide.deliveryPeriodText);
+    expect(html).toContain('href="#customer-care-contact"');
   });
 });

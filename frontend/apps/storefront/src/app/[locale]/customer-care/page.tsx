@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { CustomerCareHelp } from '@/components/support/CustomerCareHelp';
+import { CustomerFaqSection } from '@/components/support/CustomerFaqSection';
 import { SupportEntry } from '@/components/support/SupportEntry';
 import { loadCustomerCareShippingLines } from '@/lib/catalog/load-shipping-notice';
 import { loadCustomerCareGuide } from '@/lib/customer-care-guide';
 import { CUSTOMER_CARE_PATH, customerCareContact } from '@/lib/customer-care';
+import { loadCustomerFaqs, parseCustomerFaqQuery } from '@/lib/customer-faqs';
 import { supportWidgetEnabled } from '@/lib/env';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
 import { loadStoreProfile } from '@/lib/store-profile';
@@ -12,18 +14,26 @@ import { loadStoreProfile } from '@/lib/store-profile';
 export async function generateMetadata(): Promise<Metadata> {
   const [{ dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
   const title = dict.customerCare.title;
+  // FAQ 카테고리 · 페이지 쿼리는 같은 화면의 보기라 정식 주소는 /customer-care 하나로 둔다
   if (!customerCareContact(store)) return { title, robots: { index: false } };
   return { title, alternates: await localeAlternates(CUSTOMER_CARE_PATH) };
 }
 
-export default async function CustomerCarePage() {
-  const [{ locale, dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
+export default async function CustomerCarePage({
+  searchParams,
+}: PageProps<'/[locale]/customer-care'>) {
+  const [{ locale, dict }, store, faqQuery] = await Promise.all([
+    getI18n(),
+    loadStoreProfile(),
+    searchParams.then(parseCustomerFaqQuery),
+  ]);
   const contact = customerCareContact(store);
   if (!contact) notFound();
   const labels = dict.customerCare;
-  const [shipping, guide] = await Promise.all([
+  const [shipping, guide, faqs] = await Promise.all([
     loadCustomerCareShippingLines(locale, dict),
     loadCustomerCareGuide(locale),
+    loadCustomerFaqs(locale, faqQuery),
   ]);
   const contactId = 'customer-care-contact';
   const support = supportWidgetEnabled ? { returnPath: CUSTOMER_CARE_PATH, contactId } : undefined;
@@ -67,6 +77,7 @@ export default async function CustomerCarePage() {
           </ul>
         </section>
       )}
+      <CustomerFaqSection faqs={faqs} query={faqQuery} labels={labels} />
       <CustomerCareHelp key={locale} guide={guide} labels={labels} support={support}>
         <a href={`#${contactId}`} className="underline underline-offset-4">
           {labels.viewContact}
