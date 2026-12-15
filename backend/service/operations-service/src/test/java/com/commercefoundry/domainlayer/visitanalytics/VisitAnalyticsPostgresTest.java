@@ -28,6 +28,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -229,6 +231,31 @@ class VisitAnalyticsPostgresTest {
     }
 
     @Test
+    void excludedPageViewsAndDwellDoNotEnterReceiptsOrTrafficReportsAfterRetry() throws Exception {
+        var page = VisitPage.PRODUCT_LIST;
+        String referrer = "exclusion.example";
+        var utm = VisitUtm.ofNullable("newsletter", "email", "exclusion");
+        var firstExclusions = submitExcludedTraffic(page, referrer, utm);
+        assertNoTrafficReceipts(firstExclusions);
+        assertNoTrafficCounters();
+
+        UUID acceptedPageView = UUID.randomUUID();
+        UUID acceptedDwell = UUID.randomUUID();
+        mvc.perform(trafficEvent(pageView(acceptedPageView, page, referrer, utm, true), "Mozilla/5.0")).andExpect(status().isNoContent());
+        mvc.perform(trafficEvent(dwell(acceptedDwell, page, true), "Mozilla/5.0")).andExpect(status().isNoContent());
+        assertThat(receiptDays(List.of(acceptedPageView, acceptedDwell))).containsOnly(REPORT_DAY).hasSize(2);
+        assertTrafficReports(page, referrer, utm);
+
+        // 새 UUID로 다시 보내도 제외되어야 하므로 영수증 중복 제거에 의존하지 않는다.
+        var retryExclusions = submitExcludedTraffic(page, referrer, utm);
+        assertNoTrafficReceipts(firstExclusions);
+        assertNoTrafficReceipts(retryExclusions);
+        assertTrafficCounters(REPORT_DAY, page, referrer, utm);
+        assertTrafficReports(page, referrer, utm);
+        assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt", Long.class)).isEqualTo(2L);
+    }
+
+    @Test
     void concurrentDuplicatePageViewsAndDwellCountOnceAndDirectTrafficReadsBackAsNull() throws Exception {
         var day = LocalDate.of(2026, 11, 20);
         UUID duplicate = UUID.randomUUID();
@@ -302,6 +329,92 @@ class VisitAnalyticsPostgresTest {
             .andExpect(status().isNoContent());
         mvc.perform(productView(withoutConsent, productId, false, "Mozilla/5.0")).andExpect(status().isNoContent());
         return List.of(bot, admin, withoutConsent);
+    }
+
+    /** 봇 · 인증된 운영자 · User-Agent 없음 · 미동의 요청마다 유입 페이지 조회와 체류를 하나씩 보낸다. */
+    private List<UUID> submitExcludedTraffic(VisitPage page, String referrer, VisitUtm utm) throws Exception {
+        var excluded = new ArrayList<UUID>();
+        for (int i = 0; i < 2; i++) {
+            boolean pageView = i == 0;
+            UUID bot = UUID.randomUUID();
+            UUID admin = UUID.randomUUID();
+            UUID withoutAgent = UUID.randomUUID();
+            UUID withoutConsent = UUID.randomUUID();
+            mvc.perform(trafficEvent(trafficBody(pageView, bot, page, referrer, utm, true), "ExampleCrawler/2"))
+                .andExpect(status().isNoContent());
+            mvc.perform(trafficEvent(trafficBody(pageView, admin, page, referrer, utm, true), "Mozilla/5.0")
+                    .header(HttpHeaders.AUTHORIZATION, adminBearer()))
+                .andExpect(status().isNoContent());
+            mvc.perform(trafficEvent(trafficBody(pageView, withoutAgent, page, referrer, utm, true), null))
+                .andExpect(status().isNoContent());
+            mvc.perform(trafficEvent(trafficBody(pageView, withoutConsent, page, referrer, utm, false), "Mozilla/5.0"))
+                .andExpect(status().isNoContent());
+            excluded.addAll(List.of(bot, admin, withoutAgent, withoutConsent));
+        }
+        return excluded;
+    }
+
+    private static String trafficBody(boolean pageView, UUID eventId, VisitPage page, String referrer, VisitUtm utm, boolean consent) {
+        return pageView ? pageView(eventId, page, referrer, utm, consent) : dwell(eventId, page, consent);
+    }
+
+    private void assertNoTrafficReceipts(List<UUID> excluded) {
+        assertThat(receiptDays(excluded)).isEmpty();
+    }
+
+    private List<LocalDate> receiptDays(List<UUID> eventIds) {
+        String placeholders = String.join(", ", Collections.nCopies(eventIds.size(), "?"));
+        return jdbc.queryForList("select visit_day from operations.visit_event_receipt where event_id in (" + placeholders + ")",
+            LocalDate.class, eventIds.toArray());
+    }
+
+    private void assertNoTrafficCounters() {
+        for (String table : List.of("visit_page_daily", "visit_dwell_daily", "visit_referrer_daily", "visit_utm_daily")) {
+            assertThat(jdbc.queryForObject("select count(*) from operations." + table, Long.class)).as(table).isZero();
+        }
+    }
+
+    private void assertTrafficReports(VisitPage page, String referrer, VisitUtm utm) throws Exception {
+        String analytics = "/api/v1/admin/analytics";
+        String day = REPORT_DAY.toString();
+        mvc.perform(get(analytics + "/summary").param("from", day).param("to", day).header(HttpHeaders.AUTHORIZATION, adminBearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.pageViews").value(1))
+            .andExpect(jsonPath("$.dataBody.visits").value(1))
+            .andExpect(jsonPath("$.dataBody.averageDwellSeconds").value(30))
+            .andExpect(jsonPath("$.dataBody.pages", hasSize(1)))
+            .andExpect(jsonPath("$.dataBody.pages[0].page.code").value(page.name()));
+        mvc.perform(get(analytics + "/referrers").param("from", day).param("to", day).header(HttpHeaders.AUTHORIZATION, adminBearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody", hasSize(1)))
+            .andExpect(jsonPath("$.dataBody[0].host").value(referrer))
+            .andExpect(jsonPath("$.dataBody[0].visits").value(1));
+        mvc.perform(get(analytics + "/utm").param("from", day).param("to", day).header(HttpHeaders.AUTHORIZATION, adminBearer()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody", hasSize(1)))
+            .andExpect(jsonPath("$.dataBody[0].source").value(utm.source()))
+            .andExpect(jsonPath("$.dataBody[0].medium").value(utm.medium()))
+            .andExpect(jsonPath("$.dataBody[0].campaign").value(utm.campaign()))
+            .andExpect(jsonPath("$.dataBody[0].visits").value(1));
+    }
+
+    private static MockHttpServletRequestBuilder trafficEvent(String body, String agent) {
+        var request = post("/api/v1/analytics/events").contentType(MediaType.APPLICATION_JSON)
+            .header("X-Client-Subject", "Abcdef123456789_-ABCDE").content(body);
+        return agent == null ? request : request.header(HttpHeaders.USER_AGENT, agent);
+    }
+
+    private static String pageView(UUID eventId, VisitPage page, String referrer, VisitUtm utm, boolean consent) {
+        return """
+            {"type":"PAGE_VIEW","eventId":"%s","page":"%s","landing":true,"referrerHost":"%s",
+             "utmSource":"%s","utmMedium":"%s","utmCampaign":"%s","consent":%s}
+            """.formatted(eventId, page.name(), referrer, utm.source(), utm.medium(), utm.campaign(), consent);
+    }
+
+    private static String dwell(UUID eventId, VisitPage page, boolean consent) {
+        return """
+            {"type":"DWELL","eventId":"%s","page":"%s","seconds":30,"consent":%s}
+            """.formatted(eventId, page.name(), consent);
     }
 
     private void assertNoReceipts(List<UUID> excluded) {
