@@ -2,7 +2,7 @@
 
 현재 구현은 SKU별 기준 수량 관리와 어드민·서비스 간 조회, 정기 점검 → 어드민 알림 센터(기본 OFF 게이트 `LOW_STOCK_ALERT_ENABLED`)를 제공한다.
 SKU 단위 opt-in 으로 재주문 추천 스냅숏의 판매 속도 기준을 고정 기준과 함께 쓸 수 있다(아래 [판매 속도 기반 기준 (B안)](#판매-속도-기반-기준-b안)).
-판매 속도·납기 기반 재주문 추천, 고객 재입고 신청·발송은 후속이다. 이 기능만으로 #229 전체 완료나 자동 발주를 의미하지 않는다.
+재주문 추천(② R1~R3)과 고객 재입고 신청·트리거(③)는 아래 절이다. 이 기능만으로 #229 전체 완료나 자동 발주를 의미하지 않는다.
 
 ## 어드민 API
 
@@ -273,11 +273,14 @@ P2a에서는 준비 입력의 저장 계약만 배포한다. 실제 핸들러와
 ```
 
 - 판매 속도 항은 새로 계산하지 않고 재주문 추천 스냅숏(R2 · R3)을 재사용한다. 판매 기간 W · 안전 일수 S · 기본 납기는 `stock.reorder.*`, L 은 SKU 납기 ?? 기본 납기다.
+  비교 대상은 현재 **판매 가능 수량만**이다 — 재주문 추천의 position(가용 + 입고 예정)과 달리 입고 예정 수량을 더하지 않으므로, 추천 화면이 "재고 충분"이어도
+  품절 임박 목록에는 오를 수 있다(입고 전 품절 위험을 알리는 쪽을 택함).
   별도 산출 설정은 없다. 납기가 없어 재주문 시점 수량이 null 이거나 스냅숏에 그 SKU 행이 없으면 고정 기준만 쓴다. 판매가 0 이면 재주문 시점 수량이 0 이라 고정 기준이 된다.
 - opt-in: 어드민 `PUT .../low-stock-policy` 본문의 선택 칸 `velocityThresholdEnabled`. **빠지거나 null 이면 기존 값을 유지**하고 처음 만드는 정책은 꺼짐이다 —
   기존 FE 가 기준 수량만 다시 저장해도 opt-in 이 풀리지 않는다. 유지 값은 SKU 잠금 안에서 기존 정책을 읽어 정한다. 새 오류 코드는 없다.
 - 신선도: 스냅숏 상태 행(`reorder_snapshot_state`)의 계산 시각이 `지금 − stock.alert.velocity-threshold.max-snapshot-age` 이상일 때만 판매 속도 기준을 쓴다
-  (기본 6h, 1분~7일, 벗어나거나 빠지면 기동하지 않음 — `StockAlertVelocityThresholdProperties`). 상태 행이 없거나 오래되면(재계산 게이트 OFF · 장애)
+  (기본 6h, 1분~7일이고 `stock.reorder.fixed-delay` 보다 길어야 함, 벗어나거나 빠지면 기동하지 않음 — `StockAlertVelocityThresholdProperties` · `StockAlertVelocityThresholdConfig`).
+  상한이 재계산 간격 이하이면 정상 주기에서도 판매 속도 기준 ↔ 고정 기준이 바뀌어 operations 가 해소 뒤 새 알림을 반복하므로 기동 시 막는다. 상태 행이 없거나 오래되면(재계산 게이트 OFF · 장애)
   **모든 SKU 가 고정 기준만** 쓰고 목록 쿼리는 스냅숏 테이블을 조인하지 않는 기존 쿼리 그대로다. 판정은 `StockAlertProcessor` 가 하고 포트에 boolean 으로 넘긴다.
 - 조회: 신선할 때만 `reorder_suggestion`(PK `sku_id`)을 LEFT JOIN 하고 `case when opt-in and 재주문 시점 수량 > 고정 기준 then 재주문 시점 수량 else 고정 기준 end` 를
   적용 기준으로 쓴다(QueryDSL, SKU 당 한 행). 어드민 목록 · count · internal 커서가 같은 적용 기준을 쓰며 정렬(어드민 수량 → SKU 아이디, internal SKU 아이디)은 그대로다.
@@ -287,12 +290,15 @@ P2a에서는 준비 입력의 저장 계약만 배포한다. 실제 핸들러와
   `thresholdBasis` = `{code,name,description}` — `SALES_VELOCITY`("판매 속도 기준")는 적용 기준이 판매 속도 값에서 왔을 때(고정 기준보다 클 때)만, 그 밖은 `FIXED`("고정 기준").
   정책 GET/PUT 응답에는 `velocityThresholdEnabled` 가 더해진다. operations 품절 임박 점검은 `skuId` 만 읽으므로 바뀌지 않고, opt-in SKU 가 판매 속도 기준으로
   새로 품절 임박이 되면 기존 규칙대로 새 알림 대상이 된다(스냅숏이 오래돼 고정 기준으로 돌아가면 부재 · 해소 판정 대상).
+- 알려진 한계: 재계산이 `max-snapshot-age` 넘게 멈추면 판매 속도 기준으로만 들어온 SKU 가 목록에서 빠지고, operations `resolve-after`(기본 6h) 뒤 해소된 다음
+  스냅숏이 돌아오면 새 알림이 한 번 더 난다. internal 커서 조회는 페이지마다 신선도를 따로 판정하므로 한 순회 안에서 경계를 넘으면 페이지별 기준이 다를 수 있다 —
+  operations 는 처음 빠진 SKU 를 표시만 하고 `resolve-after` 동안 연속으로 빠져야 해소하므로 중복 · 누락 알림으로 이어지지 않는다.
 - 운영 DDL(앱 배포 전, 스냅숏 `ddl/product-schema.sql` 과 같음):
 
   ```sql
   set client_encoding = 'UTF8';
   begin;
-  alter table if exists product.stock_alert_policy add column velocity_threshold_enabled boolean default false not null;
+  alter table if exists product.stock_alert_policy add column if not exists velocity_threshold_enabled boolean default false not null;
   comment on column product.stock_alert_policy.velocity_threshold_enabled is
       '판매 속도 기준 opt-in. 켜면 적용 기준 = max(고정 기준, 신선한 재주문 추천 스냅숏의 재주문 시점 수량)';
   commit;

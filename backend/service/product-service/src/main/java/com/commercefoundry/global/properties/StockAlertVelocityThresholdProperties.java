@@ -22,4 +22,13 @@ public record StockAlertVelocityThresholdProperties(Duration maxSnapshotAge) {
             throw new IllegalArgumentException("stock.alert.velocity-threshold.max-snapshot-age 는 1분 이상 7일 이하여야 합니다: " + maxSnapshotAge);
         }
     }
+
+    /** 재주문 추천 재계산 간격({@code stock.reorder.fixed-delay})보다 길어야 한다. 같거나 짧으면 정상 주기에서도 기준이 흔들린다. */
+    public void requireLongerThan(Duration reorderFixedDelay) {
+        Objects.requireNonNull(reorderFixedDelay, "stock.reorder.fixed-delay");
+        if (maxSnapshotAge.compareTo(reorderFixedDelay) <= 0) {
+            throw new IllegalArgumentException("stock.alert.velocity-threshold.max-snapshot-age 는 stock.reorder.fixed-delay 보다 길어야 합니다: "
+                + maxSnapshotAge + " <= " + reorderFixedDelay);
+        }
+    }
 }

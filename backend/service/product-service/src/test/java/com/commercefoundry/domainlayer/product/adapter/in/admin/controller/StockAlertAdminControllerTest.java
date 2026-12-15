@@ -7,11 +7,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.StockAlertAdminItem;
 import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.StockAlertPolicyResponse;
+import com.commercefoundry.domainlayer.product.application.port.in.StockAlertAdminUseCase;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.domainlayer.product.domain.model.StockAlertThresholdBasis;
 import com.commercefoundry.persistence.dto.PageResponse;
-
-import com.commercefoundry.domainlayer.product.application.port.in.StockAlertAdminUseCase;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
