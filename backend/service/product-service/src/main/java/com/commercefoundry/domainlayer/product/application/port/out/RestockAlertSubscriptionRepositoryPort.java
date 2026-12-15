@@ -8,7 +8,8 @@ public interface RestockAlertSubscriptionRepositoryPort {
 
     Optional<RestockAlertSubscription> findByMemberAndSku(long memberId, long skuId);
 
-    long countByMember(long memberId);
+    /** 회원당 상한({@link RestockAlertSubscription#MAX_PER_MEMBER})에 드는 신청 수 — 삭제된 상품의 SKU 신청은 빼고 센다. */
+    long countLimitedByMember(long memberId);
 
     List<RestockAlertSubscription> findAllByMemberAndProduct(long memberId, long productId);
 

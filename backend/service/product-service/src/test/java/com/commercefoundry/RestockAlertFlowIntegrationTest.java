@@ -15,6 +15,7 @@ import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -50,6 +51,8 @@ class RestockAlertFlowIntegrationTest {
     private static final long NO_STOCK_ROW_SKU = 229314L;
     private static final long OTHER_PRODUCT_SKU = 229315L;
     private static final long HIDDEN_PRODUCT_SKU = 229316L;
+    private static final long DELETED_PRODUCT_ID = 229304L;
+    private static final long DELETED_PRODUCT_SKU_BASE = 9_229_500L;
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired private MockMvcTester mvc;
@@ -123,6 +126,31 @@ class RestockAlertFlowIntegrationTest {
     }
 
     @Test
+    void subscriptionsOnDeletedProductsDoNotCountTowardMemberLimit() {
+        products.saveAndFlush(product(DELETED_PRODUCT_ID, true));
+        List<SkuEntity> deletedProductSkus = new ArrayList<>();
+        for (int index = 0; index < 100; index++) {
+            deletedProductSkus.add(sku(DELETED_PRODUCT_SKU_BASE + index, DELETED_PRODUCT_ID, SaleStatus.ON_SALE));
+        }
+        skus.saveAllAndFlush(deletedProductSkus);
+        for (SkuEntity sku : deletedProductSkus) {
+            jdbc.update("insert into product.restock_alert_subscription (id, created_at, updated_at, member_id, sku_id) values (?, ?, ?, ?, ?)",
+                sku.getId(), Timestamp.from(Instant.now()), Timestamp.from(Instant.now()), TestTokens.MEMBER_ID, sku.getId());
+        }
+        assertCode(exchange("PUT", alert(PRODUCT_ID, SOLD_OUT_SKU), MemberRole.CUSTOMER), HttpStatus.CONFLICT, "RESTOCK_ALERT_005");
+
+        jdbc.update("update product.product set deleted_at = ?, visible = false, sale_status = 'STOP_SELLING' where id = ?",
+            Timestamp.from(Instant.now()), DELETED_PRODUCT_ID);
+        assertThat(exchange("PUT", alert(PRODUCT_ID, SOLD_OUT_SKU), MemberRole.CUSTOMER))
+            .as("삭제된 상품의 신청은 다시 발송될 수 없어 상한에 들지 않는다").hasStatusOk();
+        assertThat(subscriptions.count()).as("삭제된 상품의 신청 행은 지우지 않는다").isEqualTo(101);
+
+        assertThat(exchange("DELETE", alert(DELETED_PRODUCT_ID, DELETED_PRODUCT_SKU_BASE), MemberRole.CUSTOMER))
+            .as("삭제된 상품의 신청도 본인이 취소할 수 있다").hasStatusOk();
+        assertThat(subscriptions.findByMemberIdAndSkuId(TestTokens.MEMBER_ID, DELETED_PRODUCT_SKU_BASE)).isEmpty();
+    }
+
+    @Test
     void concurrentSameSubscriptionsLeaveOneRowAndBothSucceed() throws Exception {
         var start = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
@@ -151,7 +179,8 @@ class RestockAlertFlowIntegrationTest {
             stocks.deleteById(skuId);
             skus.deleteById(skuId);
         }
-        for (long productId : List.of(PRODUCT_ID, HIDDEN_PRODUCT_ID, OTHER_PRODUCT_ID)) {
+        jdbc.update("delete from product.sku where product_id = ?", DELETED_PRODUCT_ID);
+        for (long productId : List.of(PRODUCT_ID, HIDDEN_PRODUCT_ID, OTHER_PRODUCT_ID, DELETED_PRODUCT_ID)) {
             products.deleteById(productId);
         }
     }

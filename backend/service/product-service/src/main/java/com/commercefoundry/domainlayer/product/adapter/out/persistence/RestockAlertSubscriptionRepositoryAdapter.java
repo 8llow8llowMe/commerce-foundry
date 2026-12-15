@@ -28,8 +28,8 @@ public class RestockAlertSubscriptionRepositoryAdapter implements RestockAlertSu
     }
 
     @Override
-    public long countByMember(long memberId) {
-        return repository.countByMemberId(memberId);
+    public long countLimitedByMember(long memberId) {
+        return repository.countLimitedByMemberId(memberId);
     }
 
     @Override
