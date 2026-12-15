@@ -1,5 +1,6 @@
 import { ApiError } from '@cf/api-client';
 import { describe, expect, it } from 'vitest';
+import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import {
   addressErrors,
@@ -121,30 +122,41 @@ describe('addressErrors', () => {
       { code: 'AUTH_125', field: 'postalCode', message: '서버' },
       { code: 'AUTH_199', field: 'city', message: '서버 도시 문구' },
     ]);
-    const errors = addressErrors(cause, t);
+    const errors = addressErrors(cause, t, 'ko');
     expect(errors.postalCode).toEqual([t.errors.AUTH_125]);
     expect(errors.city).toEqual(['서버 도시 문구']);
     expect(errors.form).toEqual([]);
+  });
+
+  it('영문 스토어는 사전에 없는 칸 코드에 서버 국문 문구 대신 범용 영문 문구를 쓴다', () => {
+    const cause = new ApiError('validation', 400, 'AUTH_100', null, [
+      { code: 'AUTH_125', field: 'postalCode', message: '서버' },
+      { code: 'AUTH_199', field: 'city', message: '서버 국문 문구' },
+    ]);
+    const errors = addressErrors(cause, en.account, 'en');
+    expect(errors.postalCode).toEqual([en.account.errors.AUTH_125]);
+    expect(errors.city).toEqual([en.account.fieldInvalid]);
+    expect(JSON.stringify(errors)).not.toContain('서버');
   });
 
   it('모르는 칸의 오류는 폼 문구로 알린다', () => {
     const cause = new ApiError('validation', 400, 'AUTH_100', null, [
       { code: 'AUTH_100', field: 'unknown', message: '서버' },
     ]);
-    expect(addressErrors(cause, t).form).toEqual([t.address.failed]);
+    expect(addressErrors(cause, t, 'ko').form).toEqual([t.address.failed]);
   });
 
   it('상한(021) · 회원 잠금(023)은 코드 문구, 연결 실패는 기본 문구다', () => {
-    expect(addressErrors(new ApiError('conflict', 409, 'AUTH_021', 'x'), t).form).toEqual([
+    expect(addressErrors(new ApiError('conflict', 409, 'AUTH_021', 'x'), t, 'ko').form).toEqual([
       t.errors.AUTH_021,
     ]);
-    expect(addressErrors(new ApiError('conflict', 409, 'AUTH_023', 'x'), t).form).toEqual([
+    expect(addressErrors(new ApiError('conflict', 409, 'AUTH_023', 'x'), t, 'ko').form).toEqual([
       t.errors.AUTH_023,
     ]);
-    expect(addressErrors(new ApiError('network', null, null, null), t).form).toEqual([
+    expect(addressErrors(new ApiError('network', null, null, null), t, 'ko').form).toEqual([
       t.address.failed,
     ]);
-    expect(addressErrors(new Error('x'), t).form).toEqual([t.address.failed]);
+    expect(addressErrors(new Error('x'), t, 'ko').form).toEqual([t.address.failed]);
   });
 });
 

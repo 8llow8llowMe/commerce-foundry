@@ -1,10 +1,10 @@
 'use client';
 
 import { ApiError, apiFetch } from '@cf/api-client';
-import { Button, FieldError, TextField } from '@cf/ui';
+import { Button, FieldError, TextField, type Locale } from '@cf/ui';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
-import { useDictionary, useLocalizedHref } from '@/components/i18n/LocaleProvider';
+import { useDictionary, useLocale, useLocalizedHref } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { SocialLoginButtons } from './SocialLoginButtons';
 import { rateLimitTextOf } from '@/lib/auth/rate-limit';
@@ -31,6 +31,7 @@ export function LoginForm({
   rateLimited?: { retryAfterSec: number | null };
 }) {
   const t = useDictionary().auth;
+  const locale = useLocale();
   const localize = useLocalizedHref();
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
@@ -61,7 +62,7 @@ export function LoginForm({
     } catch (cause) {
       setSubmitting(false);
       cooldown.startFrom(cause);
-      setErrors(loginErrors(cause, t));
+      setErrors(loginErrors(cause, t, locale));
     }
   };
 
@@ -111,22 +112,25 @@ export function LoginForm({
 }
 
 /**
- * 로그인 실패를 화면 문구로. 서버 코드로 사전 문구를 고르고(영문 스토어에서도 같은 뜻), 사전에 없으면 서버 문구.
+ * 로그인 실패를 화면 문구로. 서버 코드로 사전 문구를 고르고(영문 스토어에서도 같은 뜻), 사전에 없으면
+ * 국문 스토어는 서버 문구, 영문 스토어는 범용 문구다(칸은 `fieldInvalid`, AUTH_001 은 `failed`) — 서버 국문을 영문 화면에 보이지 않는다.
  * 로그인 실패는 401 이 아니라 400 AUTH_001(fieldErrors 없음) — kind 가 아니라 code 로 본다.
  * 시도 제한(429 AUTH_040 · 게이트웨이 GATEWAY_006)은 범용 실패가 아니라 남은 시간을 담은 안내다.
  * 그 밖의 실패(연결 · 일시 장애 · 예상 밖)는 한 문구로 다시 시도를 권한다.
  */
-export function loginErrors(cause: unknown, t: Dictionary['auth']): LoginErrors {
+export function loginErrors(cause: unknown, t: Dictionary['auth'], locale: Locale): LoginErrors {
   if (!(cause instanceof ApiError)) return { ...NO_ERRORS, form: [t.failed] };
   const limited = rateLimitTextOf(cause, t);
   if (limited) return { ...NO_ERRORS, form: [limited] };
-  const textOf = (code: string | null, fallback: string) => (code && t.errors[code]) || fallback;
+  const serverText = locale === 'ko';
+  const textOf = (code: string | null, message: string, fallback: string) =>
+    (code && t.errors[code]) || (serverText ? message : fallback);
 
   if (cause.fieldErrors.length > 0) {
     const pick = (field: string) =>
       cause.fieldErrors
         .filter((item) => item.field === field)
-        .map((item) => textOf(item.code, item.message));
+        .map((item) => textOf(item.code, item.message, t.fieldInvalid));
     const other = cause.fieldErrors.some(
       (item) => item.field !== 'email' && item.field !== 'password',
     );
@@ -136,6 +140,8 @@ export function loginErrors(cause: unknown, t: Dictionary['auth']): LoginErrors 
       form: other ? [t.failed] : [],
     };
   }
-  if (cause.code === 'AUTH_001') return { ...NO_ERRORS, form: [textOf(cause.code, cause.message)] };
+  if (cause.code === 'AUTH_001') {
+    return { ...NO_ERRORS, form: [textOf(cause.code, cause.message, t.failed)] };
+  }
   return { ...NO_ERRORS, form: [t.failed] };
 }

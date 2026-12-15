@@ -1,10 +1,10 @@
 'use client';
 
 import { ApiError, apiFetch } from '@cf/api-client';
-import { Button, FieldError, TextField } from '@cf/ui';
+import { Button, FieldError, TextField, type Locale } from '@cf/ui';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
-import { useDictionary, useLocalizedHref } from '@/components/i18n/LocaleProvider';
+import { useDictionary, useLocale, useLocalizedHref } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { NO_AGREEMENTS, type SignUpAgreements } from '@/lib/auth/agreements';
 import { rateLimitTextOf } from '@/lib/auth/rate-limit';
@@ -60,6 +60,7 @@ const SERVER_FIELDS: Record<string, Field> = {
  */
 export function SignUpForm({ returnPath }: { returnPath: string }) {
   const t = useDictionary().auth;
+  const locale = useLocale();
   const localize = useLocalizedHref();
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
@@ -103,7 +104,7 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
     } catch (cause) {
       setSubmitting(false);
       cooldown.startFrom(cause);
-      setErrors(signUpErrors(cause, t));
+      setErrors(signUpErrors(cause, t, locale));
     }
   };
 
@@ -198,16 +199,19 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
 }
 
 /**
- * 가입 실패를 화면 문구로. 서버 코드로 사전 문구를 고르고(영문 스토어에서도 같은 뜻), 사전에 없으면 서버 문구.
+ * 가입 실패를 화면 문구로. 서버 코드로 사전 문구를 고르고(영문 스토어에서도 같은 뜻), 사전에 없으면
+ * 국문 스토어는 서버 문구, 영문 스토어는 칸 범용 문구(`fieldInvalid`)다 — 서버 국문을 영문 화면에 보이지 않는다.
  * 검증 오류는 칸마다(중첩 경로는 동의 칸으로), 이메일 중복(409 AUTH_002)은 이메일 칸에 붙인다 — 가입 API 는 중복 확인 API 가 따로 없다.
  * 시도 제한(429 AUTH_041 · 게이트웨이 GATEWAY_006)은 남은 시간을 담은 안내다.
  * 그 밖의 실패(연결 · 일시 장애 · 예상 밖)는 한 문구로 다시 시도를 권한다.
  */
-export function signUpErrors(cause: unknown, t: Dictionary['auth']): SignUpErrors {
+export function signUpErrors(cause: unknown, t: Dictionary['auth'], locale: Locale): SignUpErrors {
   if (!(cause instanceof ApiError)) return { ...NO_ERRORS, form: [t.signUp.failed] };
   const limited = rateLimitTextOf(cause, t);
   if (limited) return { ...NO_ERRORS, form: [limited] };
-  const textOf = (code: string | null, fallback: string) => (code && t.errors[code]) || fallback;
+  const serverText = locale === 'ko';
+  const textOf = (code: string | null, message: string) =>
+    (code && t.errors[code]) || (serverText ? message : t.fieldInvalid);
 
   if (cause.fieldErrors.length > 0) {
     const errors: SignUpErrors = { ...NO_ERRORS };

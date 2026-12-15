@@ -212,6 +212,8 @@ export const en: Dictionary = {
       } as Record<string, string>,
     },
     failed: 'We could not sign you in. Please try again in a moment.',
+    /** Field error whose server code is not listed above (draft — pending client review) */
+    fieldInvalid: 'Please check this field.',
     rateLimit: {
       reasons: {
         AUTH_040: 'Too many sign-in attempts.',
@@ -892,6 +894,8 @@ export const en: Dictionary = {
     loading: 'Loading…',
     loadFailed: 'We couldn’t load your information. Please try again shortly.',
     reload: 'Try again',
+    /** Field error whose server code is not listed below (draft — pending client review) */
+    fieldInvalid: 'Please check this field.',
     signInRequired: 'Your session has expired. Please sign in again.',
     login: 'Sign in',
     profile: {

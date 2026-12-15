@@ -1,4 +1,5 @@
 import { ApiError } from '@cf/api-client';
+import type { Locale } from '@cf/ui';
 import { stripRejectedCharacters } from '@/lib/cart/custom-input';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import type { ShippingAddress, ShippingAddressBody } from './types';
@@ -101,12 +102,19 @@ export function requiredFields(countryCode: string): ReadonlySet<AddressField> {
 const ADDRESS_FIELDS = new Set<string>(Object.keys(NO_ADDRESS_ERRORS).filter((k) => k !== 'form'));
 
 /**
- * 배송지 저장 실패를 칸 · 폼 문구로. 서버 코드로 사전 문구를 고르고(영문 스토어에서도 같은 뜻), 없으면 서버 문구다.
+ * 배송지 저장 실패를 칸 · 폼 문구로. 서버 코드로 사전 문구를 고르고(영문 스토어에서도 같은 뜻), 없으면
+ * 국문 스토어는 서버 문구, 영문 스토어는 칸 범용 문구(`fieldInvalid`)다 — 서버 국문을 영문 화면에 보이지 않는다.
  * 상한(021) · 동시 변경(022) · 회원 잠금 대기(023) · 없어진 주소(020)는 폼 문구다 — 목록을 다시 읽는 일은 호출자가 한다.
  */
-export function addressErrors(cause: unknown, t: Dictionary['account']): AddressErrors {
+export function addressErrors(
+  cause: unknown,
+  t: Dictionary['account'],
+  locale: Locale,
+): AddressErrors {
   if (!(cause instanceof ApiError)) return { ...NO_ADDRESS_ERRORS, form: [t.address.failed] };
-  const textOf = (code: string | null, fallback: string) => (code && t.errors[code]) || fallback;
+  const serverText = locale === 'ko';
+  const textOf = (code: string | null, message: string) =>
+    (code && t.errors[code]) || (serverText ? message : t.fieldInvalid);
 
   if (cause.fieldErrors.length > 0) {
     const errors: AddressErrors = { ...NO_ADDRESS_ERRORS };

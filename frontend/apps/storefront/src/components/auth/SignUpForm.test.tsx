@@ -47,7 +47,7 @@ describe('signUpErrors', () => {
       { code: 'AUTH_111', field: 'agreements.termsOfService', message: '서버 문구' },
       { code: 'AUTH_199', field: 'phone', message: '서버 휴대폰 문구' },
     ]);
-    const errors = signUpErrors(cause, t);
+    const errors = signUpErrors(cause, t, 'ko');
     expect(errors.email).toEqual(['이메일 형식이 올바르지 않습니다.']);
     expect(errors.termsOfService).toEqual(['이용약관에 동의해야 가입할 수 있습니다.']);
     // 사전에 없는 코드는 서버 문구
@@ -55,25 +55,39 @@ describe('signUpErrors', () => {
     expect(errors.form).toEqual([]);
   });
 
+  it('영문 스토어는 사전에 없는 코드에 서버 국문 문구 대신 범용 영문 문구를 쓴다', () => {
+    const field = new ApiError('validation', 400, 'AUTH_100', null, [
+      { code: 'AUTH_199', field: 'phone', message: '서버 국문 문구' },
+    ]);
+    expect(signUpErrors(field, en.auth, 'en').phone).toEqual([en.auth.fieldInvalid]);
+    expect(signUpErrors(field, t, 'ko').phone).toEqual(['서버 국문 문구']);
+
+    // AUTH_002 문구가 사전에 없어도 이메일 칸에 서버 국문이 새지 않는다
+    const missing = { ...en.auth, errors: {} as Record<string, string> };
+    const duplicate = new ApiError('conflict', 409, 'AUTH_002', '서버 국문 문구');
+    expect(signUpErrors(duplicate, missing, 'en').email).toEqual([en.auth.fieldInvalid]);
+    expect(signUpErrors(duplicate, { ...t, errors: {} }, 'ko').email).toEqual(['서버 국문 문구']);
+  });
+
   it('모르는 칸의 검증 오류는 폼 위 다시 시도 안내를 함께 낸다', () => {
     const cause = new ApiError('validation', 400, 'AUTH_100', null, [
       { code: 'AUTH_100', field: 'role', message: '서버 문구' },
     ]);
-    expect(signUpErrors(cause, t).form).toEqual([t.signUp.failed]);
+    expect(signUpErrors(cause, t, 'ko').form).toEqual([t.signUp.failed]);
   });
 
   it('이메일 중복(409 AUTH_002)은 이메일 칸에 붙인다 — 영문 스토어는 영문 문구', () => {
     const cause = new ApiError('conflict', 409, 'AUTH_002', '이미 가입된 이메일입니다.');
-    expect(signUpErrors(cause, t)).toMatchObject({
+    expect(signUpErrors(cause, t, 'ko')).toMatchObject({
       email: ['이미 가입된 이메일입니다.'],
       form: [],
     });
-    expect(signUpErrors(cause, en.auth).email).toEqual(['This email is already registered.']);
+    expect(signUpErrors(cause, en.auth, 'en').email).toEqual(['This email is already registered.']);
   });
 
   it('가입 시도 제한(429 AUTH_041)은 남은 시간을 담은 전용 안내다', () => {
     const cause = new ApiError('rateLimited', 429, 'AUTH_041', null, [], 120);
-    expect(signUpErrors(cause, t)).toMatchObject({
+    expect(signUpErrors(cause, t, 'ko')).toMatchObject({
       form: ['가입 시도가 너무 많습니다. 2분 뒤에 다시 시도해 주세요.'],
       email: [],
     });
@@ -85,7 +99,7 @@ describe('signUpErrors', () => {
       new ApiError('unavailable', 503, 'BFF_002', null),
       new Error('boom'),
     ]) {
-      expect(signUpErrors(cause, t)).toMatchObject({ form: [t.signUp.failed], email: [] });
+      expect(signUpErrors(cause, t, 'ko')).toMatchObject({ form: [t.signUp.failed], email: [] });
     }
   });
 });

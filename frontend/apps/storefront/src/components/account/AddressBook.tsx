@@ -131,7 +131,7 @@ export function AddressBook({ shippableCountries }: { shippableCountries: readon
         });
       }
     } catch (cause) {
-      return (await handled(cause)) ? null : addressErrors(cause, dict);
+      return (await handled(cause)) ? null : addressErrors(cause, dict, locale);
     }
     // 최신 목록이 준비되기 전에 이전 주소를 다시 편집할 수 없게 한다.
     await load();
