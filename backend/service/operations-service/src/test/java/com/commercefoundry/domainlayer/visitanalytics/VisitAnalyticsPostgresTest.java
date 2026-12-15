@@ -167,6 +167,47 @@ class VisitAnalyticsPostgresTest {
     }
 
     @Test
+    void retentionKeepsReceiptsAndAggregatesOnTheirInclusiveSeoulCutoffs() {
+        // UTC는 12월 31일이지만 서울은 1월 1일이다.
+        var retention = new VisitAnalyticsProcessor(adapter, Clock.fixed(Instant.parse("2026-12-31T15:00:00Z"), ZoneOffset.UTC));
+        var today = LocalDate.of(2027, 1, 1);
+        var receiptCutoff = today.minusDays(6);
+        var aggregateCutoff = today.minusDays(399);
+        var expiredReceiptDay = receiptCutoff.minusDays(1);
+        var expiredAggregateDay = aggregateCutoff.minusDays(1);
+        long productId = 22602L;
+        var page = VisitPage.CART;
+        String referrer = "retention.example";
+        var utm = VisitUtm.ofNullable("newsletter", "email", "retention");
+        var retainedAggregateDays = List.of(aggregateCutoff, expiredReceiptDay, receiptCutoff, today);
+        var fixtureDays = List.of(expiredAggregateDay, aggregateCutoff, expiredReceiptDay, receiptCutoff, today);
+
+        for (var day : fixtureDays) {
+            adapter.recordProductView(UUID.randomUUID(), productId, day);
+            adapter.recordPageView(UUID.randomUUID(), day, page, true, referrer, utm);
+            adapter.recordDwell(UUID.randomUUID(), day, page, 30);
+        }
+
+        assertThat(receiptCountsByDay()).containsExactlyElementsOf(fixtureDays.stream().map(day -> Map.entry(day, 3L)).toList());
+        assertThat(adapter.dailyProduct(productId, expiredAggregateDay, expiredAggregateDay))
+            .containsExactly(new VisitDailyViewsQueryResult(expiredAggregateDay, 1L));
+        assertTrafficCounters(expiredAggregateDay, page, referrer, utm);
+
+        retention.purgeExpiredData();
+
+        assertThat(receiptCountsByDay()).containsExactly(Map.entry(receiptCutoff, 3L), Map.entry(today, 3L));
+        assertThat(adapter.dailyProduct(productId, expiredAggregateDay, today))
+            .containsExactlyElementsOf(retainedAggregateDays.stream().map(day -> new VisitDailyViewsQueryResult(day, 1L)).toList());
+        assertThat(adapter.pageViews(expiredAggregateDay, expiredAggregateDay)).isEmpty();
+        assertThat(adapter.pageDwell(expiredAggregateDay, expiredAggregateDay)).isEmpty();
+        assertThat(adapter.topReferrers(expiredAggregateDay, expiredAggregateDay)).isEmpty();
+        assertThat(adapter.topUtm(expiredAggregateDay, expiredAggregateDay)).isEmpty();
+        for (var day : retainedAggregateDays) {
+            assertTrafficCounters(day, page, referrer, utm);
+        }
+    }
+
+    @Test
     void excludedProductViewsDoNotEnterReceiptsOrReportsAfterRetry() throws Exception {
         long productId = 22601L;
         UUID accepted = UUID.randomUUID();
@@ -230,6 +271,26 @@ class VisitAnalyticsPostgresTest {
         assertThat(adapter.pageDwell(day, day)).containsExactly(new VisitPageDwellQueryResult(VisitPage.PRODUCT_LIST, 30L, 1L));
         assertThat(adapter.topReferrers(day, day)).containsExactly(new VisitReferrerVisitsQueryResult(null, 1L), new VisitReferrerVisitsQueryResult("search.example", 1L));
         assertThat(adapter.topUtm(day, day)).containsExactly(new VisitUtmVisitsQueryResult("newsletter", null, "winter-sale", 1L));
+    }
+
+    private List<Map.Entry<LocalDate, Long>> receiptCountsByDay() {
+        return jdbc.query("""
+            select visit_day, count(*) as receipt_count
+            from operations.visit_event_receipt
+            group by visit_day
+            order by visit_day
+            """, (rs, rowNum) -> Map.entry(rs.getObject("visit_day", LocalDate.class), rs.getLong("receipt_count")));
+    }
+
+    private void assertTrafficCounters(LocalDate day, VisitPage page, String referrer, VisitUtm utm) {
+        assertThat(adapter.pageViews(day, day)).as("Page views on %s", day)
+            .containsExactly(new VisitPageViewsQueryResult(page, 1L, 1L));
+        assertThat(adapter.pageDwell(day, day)).as("Dwell on %s", day)
+            .containsExactly(new VisitPageDwellQueryResult(page, 30L, 1L));
+        assertThat(adapter.topReferrers(day, day)).as("Referrers on %s", day)
+            .containsExactly(new VisitReferrerVisitsQueryResult(referrer, 1L));
+        assertThat(adapter.topUtm(day, day)).as("UTM on %s", day)
+            .containsExactly(new VisitUtmVisitsQueryResult(utm.source(), utm.medium(), utm.campaign(), 1L));
     }
 
     private List<UUID> submitExcludedProductViews(long productId) throws Exception {
