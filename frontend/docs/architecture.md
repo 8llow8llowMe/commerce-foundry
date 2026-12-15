@@ -252,6 +252,7 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
     주문서(§6-1) · 주문 액션(§7)과 같이 로그인 · 가입(`loginErrors` · `signUpErrors`), 회원 정보 · 배송지(`profileErrors` · `addressErrors`), 상품 목록 첫 페이지(SHOP `page.tsx`) · 더 보기(`ProductGrid`)도 따른다 —
     칸 오류의 범용 문구는 `auth.fieldInvalid` · `account.fieldInvalid`, 로그인 AUTH_001 은 `auth.failed`, SHOP 첫 페이지는 `shop.loadFailed`, 더 보기는 `shop.loadMoreFailed` 다.
   - 상품명 · 카테고리 · 옵션 · 판매 상태 이름 등 **운영 데이터는 사전에 두지 않는다**. BE 가 `Accept-Language` 로 고른 값을 그대로 보인다(#20).
+- `[locale]/not-found.tsx` 는 없는 · 준비 중인 화면을 `notFound` 사전 문구로, `[locale]/error.tsx` 는 예상치 못한 렌더 오류를 언어 사전 문구(`routeError`)로 그리고 오류 메시지 · digest 는 보이지 않는다. 둘 다 언어 레이아웃 안이라 헤더 · 푸터가 남는다(루트 레이아웃 오류용 `global-error.tsx` 는 아직 없다).
 - 금액은 클라이언트에서 `useFormatMoney()`, 서버에서 `formatMoney(money, locale)` — 영문 스토어의 KRW 는 `₩129,000`.
 
 ### 국내 시장의 카테고리 진입점 (#893)

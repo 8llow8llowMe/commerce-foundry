@@ -1046,4 +1046,10 @@ export const en: Dictionary = {
     body: 'Please check the address, or start again from the home page.',
     home: 'Back to home',
   },
+  routeError: {
+    title: 'We couldn’t load this page.',
+    body: 'Please try again in a moment, or start again from the home page.',
+    retry: 'Try again',
+    home: 'Back to home',
+  },
 };

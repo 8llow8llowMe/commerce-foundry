@@ -1093,6 +1093,13 @@ export const ko = {
     body: '주소를 확인하시거나 메인에서 다시 찾아 주세요.',
     home: '메인으로',
   },
+  /** [locale]/error.tsx — 예상치 못한 렌더 오류. 오류 메시지 · digest 는 보이지 않는다 */
+  routeError: {
+    title: '페이지를 불러오지 못했습니다.',
+    body: '잠시 뒤 다시 시도하시거나 메인에서 다시 시작해 주세요.',
+    retry: '다시 시도',
+    home: '메인으로',
+  },
 };
 
 export type Dictionary = typeof ko;
