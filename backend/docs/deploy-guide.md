@@ -839,6 +839,13 @@ R2 에는 재계산을 부르는 실행 경로가 없어 배포만으로 테이�
 `stock.reorder.*` 를 맞추고 product 프로세스에 `REORDER_SUGGESTION_ENABLED=true` 를 주입해 재기동 → ④ 5분 뒤 목록 `calculatedAt` 확인.
 롤백은 게이트 OFF 이며 마지막 스냅숏은 남아 `stale=true` 로 보인다. 분산 락 테이블 · 새 Vault 비밀은 없다. 설정 키 표는 [stock-alert-guide.md](stock-alert-guide.md) 재주문 추천 절.
 
+### 판매 속도 기반 품절 임박 기준 (#229 B안)
+
+product 배포 전에 `alter table if exists product.stock_alert_policy add column velocity_threshold_enabled boolean default false not null;`(컬럼 주석 포함 전문은
+[stock-alert-guide.md](stock-alert-guide.md) 판매 속도 기반 기준 절)을 적용한다(`ddl-auto=none`, dev 는 `update` 가 만든다). 기존 정책은 false 로 채워져 동작이 바뀌지 않는다.
+판매 속도 기준은 재주문 추천 재계산(`REORDER_SUGGESTION_ENABLED=true`)이 스냅숏을 `stock.alert.velocity-threshold.max-snapshot-age`(기본 6h) 안으로 유지할 때만 동작한다.
+새 Vault 비밀 · 환경변수는 없다. 롤백은 이전 이미지이며 컬럼은 남겨도 무해하다.
+
 ### 고객 재입고 알림 신청 테이블 (#229 ③-1)
 
 product 스키마 스냅숏에서 신규 `product.restock_alert_subscription`(PK `id`, 유니크 `uk_restock_alert_subscription_member_id_sku_id`, 인덱스
