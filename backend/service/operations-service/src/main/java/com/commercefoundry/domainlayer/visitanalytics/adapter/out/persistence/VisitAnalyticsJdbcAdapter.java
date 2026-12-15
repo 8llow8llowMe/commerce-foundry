@@ -241,6 +241,13 @@ public class VisitAnalyticsJdbcAdapter implements VisitAnalyticsStore {
         }
     }
 
+    @Override
+    @Transactional
+    public void purgeCountryBefore(LocalDate aggregateCutoff) {
+        entityManager.createQuery("delete from VisitCountryDailyEntity counter where counter.visitDay < :cutoff")
+            .setParameter("cutoff", aggregateCutoff).executeUpdate();
+    }
+
     /** 이 이벤트를 처음 받았는가 — 같은 UUID 의 재전송 · 동시 중복은 한 번만 true 다. */
     private boolean claim(UUID eventId, LocalDate day) {
         return jdbc.update("""

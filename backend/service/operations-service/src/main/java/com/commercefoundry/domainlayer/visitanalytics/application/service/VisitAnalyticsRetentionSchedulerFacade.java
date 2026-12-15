@@ -15,4 +15,9 @@ public class VisitAnalyticsRetentionSchedulerFacade implements VisitAnalyticsRet
     public void purgeExpiredData() {
         processor.purgeExpiredData();
     }
+
+    @Override
+    public void purgeExpiredCountryAggregates() {
+        processor.purgeExpiredCountryAggregates();
+    }
 }

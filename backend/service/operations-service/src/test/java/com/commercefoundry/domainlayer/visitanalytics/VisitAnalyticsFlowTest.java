@@ -323,6 +323,25 @@ class VisitAnalyticsFlowTest {
         jdbc.update("delete from operations.visit_product_daily where product_id = ?", product);
     }
 
+    @Test
+    void countryRetentionPurgeIsSeparateFromTheOtherAggregates() {
+        LocalDate cutoff = LocalDate.of(2020, 6, 1);
+        for (var day : List.of(cutoff.minusDays(1), cutoff)) {
+            jdbc.update("insert into operations.visit_country_daily (visit_day, country_code, landing_count) values (?, 'KR', 1)", day);
+        }
+        try {
+            store.purgeBefore(cutoff.plusDays(5), cutoff.plusDays(5));
+            assertThat(jdbc.queryForObject("select count(*) from operations.visit_country_daily where country_code = 'KR' and visit_day <= ?",
+                Long.class, cutoff)).isEqualTo(2L);
+
+            store.purgeCountryBefore(cutoff);
+            assertThat(jdbc.queryForList("select visit_day from operations.visit_country_daily where country_code = 'KR' and visit_day <= ?",
+                LocalDate.class, cutoff)).containsExactly(cutoff);
+        } finally {
+            jdbc.update("delete from operations.visit_country_daily where country_code = 'KR' and visit_day <= ?", cutoff);
+        }
+    }
+
     private static MockHttpServletRequestBuilder eventRequest(String body) {
         return post(EVENTS).contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", SUBJECT)
             .header(HttpHeaders.USER_AGENT, "Mozilla/5.0").content(body);
