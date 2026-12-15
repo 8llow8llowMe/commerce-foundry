@@ -57,8 +57,11 @@ export default async function ShopPage({ searchParams }: PageProps<'/[locale]/sh
         ) : (
           <div className="flex flex-col items-center gap-4 py-24 text-center">
             <p className="text-sm text-muted-fg">
-              {/* 서버 → 게이트웨이 연결 실패(network)는 사용자 네트워크 문제가 아니다 — 일반 문구로 */}
-              {productsResult.reason instanceof ApiError && productsResult.reason.kind !== 'network'
+              {/* 서버 → 게이트웨이 연결 실패(network)는 사용자 네트워크 문제가 아니다 — 일반 문구로.
+                  서버 문구는 국문 고정이라 영문 스토어는 사전 문구만 쓴다(#31) */}
+              {locale === 'ko' &&
+              productsResult.reason instanceof ApiError &&
+              productsResult.reason.kind !== 'network'
                 ? productsResult.reason.message
                 : dict.shop.loadFailed}
             </p>
