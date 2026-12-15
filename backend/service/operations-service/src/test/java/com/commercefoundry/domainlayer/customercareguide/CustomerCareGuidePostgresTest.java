@@ -9,44 +9,53 @@ import com.commercefoundry.domainlayer.customercareguide.application.exception.C
 import com.commercefoundry.domainlayer.customercareguide.domain.model.CustomerCareGuide;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.StorefrontConfigTestPostgres;
 import java.time.Instant;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.aopalliance.intercept.MethodInterceptor;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.aop.framework.Advised;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @DataJpaTest
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(StorefrontConfigTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=operations",
-    "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
+    "spring.sql.init.mode=never", "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
 @Import({OperationsServiceFeaturesConfig.class, CustomerCareGuideRepositoryAdapter.class})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class CustomerCareGuidePostgresTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    static final PostgreSQLContainer POSTGRES = StorefrontConfigTestPostgres.instance();
 
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
     private static final String KO = "ko";
     private static final String EN = "en";
+
+    private final Set<Long> createdGuideIds = ConcurrentHashMap.newKeySet();
 
     @Autowired
     CustomerCareGuideRepository repository;
@@ -55,8 +64,14 @@ class CustomerCareGuidePostgresTest {
     CustomerCareGuideRepositoryAdapter adapter;
 
     @BeforeEach
-    void clear() {
-        repository.deleteAll();
+    void assertNoCommittedGuides() {
+        assertThat(repository.count()).as("Committed customer care guides at the test boundary").isZero();
+    }
+
+    @AfterEach
+    void cleanUpCreatedGuides() {
+        repository.deleteAllByIdInBatch(createdGuideIds);
+        assertNoCommittedGuides();
     }
 
     @Test
@@ -114,7 +129,11 @@ class CustomerCareGuidePostgresTest {
     }
 
     private CustomerCareGuide draft(String locale, Long version, String text, long id) {
-        return adapter.saveDraft(locale, version, new CustomerCareGuide.Texts(text, null), id);
+        var guide = adapter.saveDraft(locale, version, new CustomerCareGuide.Texts(text, null), id);
+        if (version == null) {
+            createdGuideIds.add(guide.id());
+        }
+        return guide;
     }
 
     private void race(Callable<CustomerCareGuide> first, Callable<CustomerCareGuide> second) throws Exception {
