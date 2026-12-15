@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe('global-error', () => {
-  it('문구는 사전의 routeError 와 같다', () => {
+  it('사전의 routeError 와 같은 정본 문구를 쓴다', () => {
     expect(ko).toEqual(getDictionary('ko').routeError);
     expect(en).toEqual(getDictionary('en').routeError);
   });
