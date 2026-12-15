@@ -18,6 +18,7 @@ import {
   type SettlementQuery,
 } from '@/lib/settlement/query';
 import { RESOLVE_DONE } from '@/lib/settlement/resolve';
+import { SettlementReconcileRequest } from './SettlementReconcileRequest';
 import { MismatchRows, SettlementDayRows } from './SettlementRows';
 
 const input = 'rounded-md border border-border bg-bg px-2 py-1.5 text-fg';
@@ -96,7 +97,7 @@ export function SettlementView({
           {error}
         </p>
       ) : (
-        <SettlementResults query={query} canManage={canManage} />
+        <SettlementResults query={query} latestDate={latestDate} canManage={canManage} />
       )}
     </div>
   );
@@ -104,9 +105,11 @@ export function SettlementView({
 
 function SettlementResults({
   query,
+  latestDate,
   canManage,
 }: {
   query: SettlementQuery;
+  latestDate: string;
   canManage: boolean | null;
 }) {
   const mismatchesPath = settlementMismatchesPath(query);
@@ -153,6 +156,10 @@ function SettlementResults({
             대표 관리자의 “직접 해소”는 미해결 불일치 기록을 변경합니다. 조회 중이거나 근거가
             불확실하면 확인에서 멈추세요. 직접 확인한 사유를 저장했다면 “대사 불일치”의 “해결”
             상태에서 결과를 확인하세요.
+          </li>
+          <li>
+            대표 관리자는 맨 아래 “대사 다시 실행”에서 최근 90일 안의 지난 매출일 대사를 다시 요청할
+            수 있습니다. 진행과 결과는 작업 화면에서 확인합니다.
           </li>
         </ul>
       </details>
@@ -223,6 +230,12 @@ function SettlementResults({
           <Failed retry={mismatches.reload} />
         )}
       </section>
+      <SettlementReconcileRequest
+        key={`${query.from}:${query.to}`}
+        initialPeriod={query}
+        latestDate={latestDate}
+        canManage={canManage}
+      />
     </>
   );
 }
