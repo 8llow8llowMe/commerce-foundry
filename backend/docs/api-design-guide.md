@@ -300,6 +300,21 @@ DB 조회·트랜잭션 실패는 503 `ORDER_070`이며 정상 빈 결과는 200
 - 주문 · 클레임 · 결제 아이디, 금액, 고객 정보는 없다. 결제 원장(payment-service)의 환불 상태는 이 응답에 없고 아직 연결하지 않았다.
 - DB 조회 · 트랜잭션 실패는 503 `ORDER_071`이며 0건으로 바꾸지 않는다. 받는 쪽은 집계나 부재를 탈퇴 허가 · 거절로 바꾸지 않는다([설계](member-withdrawal-evidence.md)).
 
+### 1-5f. 미처리 반품 검토 후보 조회 (order-service, #224)
+
+`GET /internal/v1/claims/unresolved-return-review-candidates?fromInclusive=&cutoffExclusive=&limit=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). 세 인자는 필수다.
+범위는 반품 **접수 시각**(`claim.created_at`)이며 §1-5d와 같은 규칙을 따른다 — ISO-8601, 1970-01-01T00:00:00Z 이후의 마이크로초 정밀도,
+시작 포함·컷오프 제외, 최대 31일, 컷오프는 서버 현재 시각 이하, 반환 상한 1~50.
+
+성공은 공통 봉투의 `{candidates: [{claimId, orderId(문자열), status, requestedAt, approvedAt, attemptCount, nextAttemptAt}], truncated}`다.
+원천은 `UnresolvedReturnReviewUseCase`이며(`order-flow-guide.md` "반품 미처리 검토 원천"), 반품 중 `REQUESTED` · `APPROVED` · `REFUNDED` · `REFUND_FAILED` · `RESTORATION_FAILED`만
+접수 시각·클레임 ID 오름차순으로 반환한다. `approvedAt` · `nextAttemptAt`은 없으면 null이다. `truncated`는 반환 상한 초과 여부다.
+고객 정보 · 금액 · 실패 코드 원문은 싣지 않는다. 몇 시간 지나야 "미처리"인지, 누구에게 알릴지는 호출자가 정한다(이 API는 판정하지 않는다).
+
+바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_072`를 구분한다.
+DB 조회·트랜잭션 실패는 503 `ORDER_073`이며 정상 빈 결과는 200의 `candidates: []`다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.

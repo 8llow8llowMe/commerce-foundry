@@ -138,6 +138,7 @@ operations-service의 `salesreport` 컨텍스트는 `SALES_DAILY_AGGREGATE` 작�
 | operations-service | product-service | 시점 원가 일괄 조회(`POST /internal/v1/sku-costs/query`, #361 PR-B) — 공헌이익 스냅숏이 (SKU, 결제 승인 시각) 쌍을 마이크로초 기준으로 중복 제거해 100개씩 보낸다. 없는 SKU 는 빠지고 원가 미입력은 빈 costs 다(#362 C2). |
 | operations-service | order-service | 공헌이익 주문 원천(`GET /internal/v1/orders/sales-lines`, #362 B). 승인 주문·원 라인·확정 환불 및 재입고 근거 상태를 페이지로 제공한다. operations 연결은 후속이다. |
 | operations-service | order-service | 단일 공헌이익 주문 관측(`POST /internal/v1/orders/contribution-cohort-observations/query`, #362). 전체 PAID와 기대 승인별 최초 주문 판정을 한 읽기 스냅숏에서 반환한다. 상류 마감·확정 제외·재시도 보존은 후속 계약이다. |
+| operations-service | order-service | 미처리 반품 검토 후보(`GET /internal/v1/claims/unresolved-return-review-candidates`, #224). 접수 시각 범위의 미처리 반품 상태 · 시각 · 시도 근거를 최대 50건 읽기 전용으로 제공한다. operations 쪽 Feign · 지연 기준 · 알림 연결은 후속이다. |
 | operations-service | order-service | 장바구니 이탈 발송 직전 회차 판정(`POST /internal/v1/carts/abandonment-eligibility`, #230). `ABANDONED_CART` 예약 실행에서 동의가 있을 때만 단건 호출(`cartAbandonmentEligibilityClient`, 서킷 `order-cart-eligibility`). `false`면 `SKIPPED_CART_INACTIVE`, 실패·판정 누락은 발송 보류 후 작업 재시도. 회원 아이디·회차 UUID만 보낸다. |
 | operations-service | product-service | 상품 대표 · 최상위 카테고리 벌크 조회(`GET /internal/v1/products/categories?ids=`, #220 PR2) — 리포트가 상품별 매출을 카테고리로 묶는다. 숨김 · 삭제 상품 포함, 없는 아이디 · 경로를 풀지 못한 상품은 빠진다. 호출 구현은 #220 후속 |
 | operations-service | product-service | 스토어 상단 메뉴 게시 전 카테고리 존재 확인(`GET /internal/v1/products/categories/existing?ids=`, #599). `StoreNavigationCategoryClient`와 기존 `product-service` 서킷을 사용한다. |

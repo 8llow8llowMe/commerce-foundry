@@ -1516,6 +1516,7 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
 `nextAttemptAt`에는 예약·선점 기한·백오프가 반영된다. 종결 실패의 원격 결과와 다음 조치는 별도 근거로 확인한다.
 접수 시각·클레임 ID 오름차순으로 최대 50건과 잘림 여부를 제공한다. 운영 데이터의 검색 성능은 별도 검증 범위다.
 v1 교환에서 반품과 재주문을 연결할 근거는 이 조회에 없으므로 각각의 기록을 독립적으로 다룬다.
+operations-service 는 internal `GET /internal/v1/claims/unresolved-return-review-candidates`(`api-design-guide.md` §1-5f)로 읽는다. 입력 오류 400 `ORDER_072`, 조회 불가 503 `ORDER_073`.
 
 ### 반품 환불 · 복원 엔진 (#17 B2a)
 
