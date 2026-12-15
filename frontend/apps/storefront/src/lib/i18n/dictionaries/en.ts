@@ -14,6 +14,7 @@ export const en: Dictionary = {
     exchangeGuideLoading: 'Loading the exchange and return guide.',
     exchangeGuideReady: 'The exchange and return guide is ready.',
     viewOrdersNewTab: 'opens in a new tab',
+    searchGuides: 'Search customer guides',
     size: { label: 'Sizing', draft: 'I have a question about product sizing.' },
     exchange: { label: 'Exchanges and refunds', draft: 'How do I request an exchange or refund?' },
     order: { label: 'Orders', draft: 'I have a question about my order.' },
