@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,6 +34,8 @@ public class SalesReportSummaryProcessor {
     private static final Set<String> RESULT_FIELDS = Set.of("version", PARENT_JOB_ID, REPORT_ID, "lines");
     private static final int MAX_LINE_LENGTH = 160;
     private static final Set<String> SUPPORTED_CURRENCIES = Set.of("KRW", "USD");
+    /** 리포트 증감률 저장 자릿수(SalesReportContent). */
+    private static final int RATE_SCALE = 4;
 
     private final ObjectMapper mapper;
     private final boolean enabled;
@@ -170,10 +173,32 @@ public class SalesReportSummaryProcessor {
         try {
             if (Math.subtractExact(net, previousNet) == difference) {
                 facts.add(fact(currency, "NET_AMOUNT_CHANGE", "직전 기간 대비 순매출 증감액은 " + money(currency, difference) + "입니다."));
+                addChangeRate(comparison.path("netAmount").path("rate"), currency, previousNet, difference, facts);
             }
         } catch (ArithmeticException ignored) {
             // 저장된 증감액을 long 범위의 정확한 값으로 확인할 수 없으면 표시하지 않는다.
         }
+    }
+
+    /** 저장된 증감률이 검증한 증감액 ÷ 직전 순매출(소수 넷째 자리 HALF_UP)과 같을 때만 백분율 문장을 만든다. */
+    private static void addChangeRate(JsonNode storedRate, String currency, long previousNet, long difference, List<SalesReportSummaryFact> facts) {
+        if (previousNet <= 0 || !storedRate.isNumber()) {
+            return;
+        }
+        BigDecimal rate = BigDecimal.valueOf(difference).divide(BigDecimal.valueOf(previousNet), RATE_SCALE, RoundingMode.HALF_UP);
+        try {
+            if (storedRate.decimalValue().compareTo(rate) != 0) {
+                return;
+            }
+        } catch (NumberFormatException ignored) {
+            return;
+        }
+        facts.add(fact(currency, "NET_AMOUNT_CHANGE_RATE", "직전 기간 대비 순매출 증감률은 " + percent(rate) + "입니다."));
+    }
+
+    private static String percent(BigDecimal rate) {
+        BigDecimal value = rate.movePointRight(2).setScale(RATE_SCALE - 2, RoundingMode.UNNECESSARY);
+        return (value.signum() > 0 ? "+" : "") + value.toPlainString() + "%";
     }
 
     private static SalesReportSummaryFact fact(String currency, String metric, String text) {
