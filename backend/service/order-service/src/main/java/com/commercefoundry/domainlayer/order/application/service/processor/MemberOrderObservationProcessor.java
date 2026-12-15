@@ -72,18 +72,17 @@ public class MemberOrderObservationProcessor {
             .toList();
     }
 
-    /** REFUND_FAILED 만 분류한다. 판정은 {@link Claim#isRefundRejected()} · {@link Claim#isRefundWaiting()} 과 같은 실패 코드 상수를 쓴다. */
-    private static RefundFailure refundFailure(Claim.Status status, String failureCode) {
-        if (status != Claim.Status.REFUND_FAILED) {
+    /** REFUND_FAILED 만 분류한다. 판정은 도메인 정본 {@link Claim#refundFailureKindOf} 에 맡기고 응답 분류로만 옮긴다(종결 거절 → OTHER). */
+    static RefundFailure refundFailure(Claim.Status status, String failureCode) {
+        Claim.RefundFailureKind kind = Claim.refundFailureKindOf(status, failureCode);
+        if (kind == null) {
             return null;
         }
-        if (Claim.REFUND_UNCONFIRMED.equals(failureCode)) {
-            return RefundFailure.UNCONFIRMED;
-        }
-        if (Claim.REFUND_BLOCKED_CODE.equals(failureCode)) {
-            return RefundFailure.WAITING;
-        }
-        return RefundFailure.OTHER;
+        return switch (kind) {
+            case UNCONFIRMED -> RefundFailure.UNCONFIRMED;
+            case WAITING -> RefundFailure.WAITING;
+            case REJECTED -> RefundFailure.OTHER;
+        };
     }
 
     private record ClaimKey(Claim.Type type, Claim.Status status, RefundFailure refundFailure) {
