@@ -146,7 +146,7 @@ export const INTAKE_UNKNOWN =
   '질문이 접수됐는지 확인하지 못했습니다. 접수 결과를 다시 확인해 주세요.';
 export const INTAKE_DISABLED =
   '지금은 운영 비서에게 질문할 수 없습니다. 기능이 준비되면 다시 이용해 주세요.';
-const MAX_TIMER_MS = 2_147_483_647;
+const MAX_WAIT_SEC = 60;
 
 /**
  * 실패를 화면 처리로 바꾼다. 서버 코드 · 문구는 화면에 내지 않는다.
@@ -164,10 +164,9 @@ export function intakeFailure(cause: unknown, stage: 'observation' | 'submission
   }
   if (error?.status === 403) return { kind: 'forbidden', message: FORBIDDEN_INLINE };
   if (error?.status === 429) {
-    const waitMs = Math.max(1, error.retryAfterSec ?? 3) * 1000;
-    return waitMs <= MAX_TIMER_MS
-      ? { kind: 'limited', waitMs }
-      : { kind: 'disabled', message: '요청 한도가 풀린 뒤 홈 화면을 다시 열어 주세요.' };
+    // 스토어프론트 쿨다운과 같은 범위(기본 3초, 1~60초). 더 길면 다시 눌렀을 때 서버가 남은 시간을 다시 알려 준다.
+    const waitSec = Math.min(MAX_WAIT_SEC, Math.max(1, error.retryAfterSec ?? 3));
+    return { kind: 'limited', waitMs: waitSec * 1000 };
   }
   if (stage === 'observation') {
     return {

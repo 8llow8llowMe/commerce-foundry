@@ -70,17 +70,20 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
 ### 운영 비서 질문 접수 (#225)
 
 - 홈의 "새 질문 접수"는 `POST /api/v1/admin/assistant/questions`(정본 `backend/docs/operations-assistant.md` 어드민 질문 접수)를 부른다.
-  `REPORT_READ`(ADMIN·OWNER·MANAGER)가 확인된 역할에만 폼을 보이고, 그 밖에는 짧은 권한 안내만 둔다(`HomeAssistantQuestionEntry`).
+  `REPORT_READ`(ADMIN·OWNER·MANAGER)가 확인된 역할에만 폼을 보이고, 권한이 없는 역할에는 짧은 권한 안내를, 역할이나 회원 ID를 읽지 못하면 다시 로그인 링크를 둔다(`HomeAssistantQuestionEntry`).
 - 자연어 해석 전이라 정해진 질문(어제·지난주·지난달 순매출)과 통화(KRW 기본·USD)만 고른다(`QUESTION_PRESETS`, `lib/assistant/question-intake.ts`).
 - 보내기 전에 `scheduled-observation?period=`로 가장 최근 끝난 기간을 읽는다(`readReportObservation`, 기간 단위별 온전한 기간 확인).
-  `GENERATED`이고 저장 행의 작업 ID가 있을 때만 그 시작일을 `date`, 작업 ID를 `sourceSalesReportJobId`로 보낸다 — `date`를 늘 명시해 경계를 넘긴 재시도가 409가 되지 않게 한다.
-  근거가 없으면(다른 상태·작업 ID 없는 예전 행) 접수하지 않고 "저장된 매출 리포트가 없어 아직 답할 수 없습니다"를 보인다. 매출 리포트 화면 링크는 `canAccessPath`가 허용할 때만 둔다.
+  `GENERATED`이고 저장 행의 작업 ID가 형식에 맞을 때만 그 시작일을 `date`, 작업 ID를 `sourceSalesReportJobId`로 보낸다 — `date`를 늘 명시해 경계를 넘긴 재시도가 409가 되지 않게 한다.
+  근거가 없으면(다른 상태·작업 ID 없는 예전 행·형식이 틀린 작업 ID) 접수하지 않고 "저장된 매출 리포트가 없어 아직 답할 수 없습니다"를 보인다. 매출 리포트 화면 링크는 `canAccessPath`가 허용할 때만 둔다.
 - 202와 응답 형식(질문 ID, 보낸 기간 단위·통화, `startDate ≤ date ≤ endDate`)이 맞으면 결과 화면(`questionResultHref`)으로 이동한다. 아니면 결과를 모르는 실패다.
 - 멱등 키는 본문과 한 묶음(시도)이다(`api-client.md` §4). 결과를 모르는 실패(연결 실패·502/504·형식 오류·503 `OPERATIONS_ASSISTANT_503`·그 밖 5xx)와 429 뒤에만 시도를 보관한다.
   결과를 모르면 자동으로 다시 보내지 않고 "접수 결과 다시 확인"으로 관측을 다시 읽지 않은 채 같은 키·같은 본문을 보낸다(진행 중이면 서버가 `replayed: true`로 같은 ID를 준다).
-  선택을 바꾸거나 그 밖 4xx(409 `OPERATIONS_ASSISTANT_002` 포함) 뒤에는 시도를 버리고 다음 보내기에서 새 키를 만든다. 429는 `Retry-After` 동안 같은 버튼을 막는다.
+  선택을 바꾸거나 그 밖 4xx(409 `OPERATIONS_ASSISTANT_002` 포함) 뒤에는 시도를 버리고 다음 보내기에서 새 키를 만든다. 429는 `Retry-After`(기본 3초, 1~60초) 동안 같은 버튼을 막는다.
+  - 보관은 같은 화면 인스턴스 안에서만이다. 새로 고침하거나 화면을 떠나면 시도가 사라져, 그 뒤 다시 보내면 새 키라 새 질문이 될 수 있다.
+  - 처음 질문이 이미 끝났으면 같은 키로 다시 보내도 새 질문이 된다(종료 후 동일 키 정책은 백엔드 미결정).
 - 503 `OPERATIONS_ASSISTANT_502`(기능 꺼짐·처리기 미등록)와 403·401은 폼을 지우고 쉬운 안내만 남긴다(401은 계정 바뀜 또는 다시 로그인 링크). 서버 코드·문구는 보이지 않는다.
-- 버튼은 `aria-disabled`와 ref 가드로 중복 제출을 막고, 화면을 떠나면 진행 중인 요청을 취소하며 취소 뒤 상태를 바꾸지 않는다.
+- 제출 버튼은 하나이고 라벨만 바꾼다("질문 보내기" / "접수 결과 다시 확인") — 다시 확인 중에도 초점이 남는다. `aria-disabled`와 ref 가드(요청 중 · 이동 중 · 429 대기 판정을 렌더 대신 ref로)로 중복 제출을 막는다.
+  라디오는 `disabled` 대신 `aria-disabled`와 같은 가드로 요청 중 변경을 막는다. 화면을 떠나면 진행 중인 요청을 취소하며 취소 뒤 상태를 바꾸지 않는다.
 - BFF는 이 정확한 컬렉션 경로의 POST에 세션 가드를 둔다. 서버 컴포넌트가 쿠키에서 구한 작업자 ID를 `x-cf-assistant-question-operator`로 싣고,
   BFF가 제출 시점 쿠키의 회원 ID와 다르면 게이트웨이를 부르지 않고 401 `BFF_ASSISTANT_QUESTION_SESSION_CHANGED`를 준다(다른 탭에서 계정이 바뀐 뒤 제출 차단).
 

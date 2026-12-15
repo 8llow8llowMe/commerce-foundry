@@ -89,9 +89,8 @@ export function readReportObservation(
   const observed = { kind: 'observed', date: startDate, endDate, status: code } as const;
   if (code === 'GENERATED') {
     if (!isReportId(reportId) || sourceFailureDate !== null) return { kind: 'error' };
-    // 예전 저장 행은 작업 ID가 null 이다. 값이 있으면 형식이 맞아야 한다.
+    // 예전 저장 행은 작업 ID가 null 이다. 형식이 맞지 않는 값도 근거로 쓰지 않을 뿐 리포트 상태는 그대로 보인다.
     const sourceJobId = isReportId(jobId) ? jobId : null;
-    if (sourceJobId === null && jobId !== null && jobId !== undefined) return { kind: 'error' };
     return { ...observed, href: reportHref(reportId), sourceJobId };
   }
   const failureInPeriod =

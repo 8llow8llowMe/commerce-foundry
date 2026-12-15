@@ -22,7 +22,7 @@ import { SALES_REPORTS_HREF, type PeriodType } from '@/lib/sales-report/query';
 type State =
   | { kind: 'editable'; message?: string }
   | { kind: 'noReport' }
-  | { kind: 'sending'; stage: 'observation' | 'submission' }
+  | { kind: 'sending'; stage: 'observation' | 'submission'; recheck: boolean }
   | { kind: 'unknown'; message: string }
   | { kind: 'limited'; retryAt: number; ready: boolean }
   | { kind: 'locked'; reason: 'disabled' | 'forbidden' | 'session' | 'signedOut'; message: string }
@@ -58,10 +58,13 @@ export function HomeAssistantQuestionIntake({
   const [period, setPeriod] = useState<PeriodType>('DAILY');
   const [currency, setCurrency] = useState<Currency>('KRW');
   const [state, setState] = useState<State>({ kind: 'editable' });
+  // 렌더가 반영되기 전에 들어온 클릭도 지금 상태를 보게 한다(이전 렌더의 state 클로저를 믿지 않는다).
+  const currentState = useRef<State>(state);
   const [, startOpening] = useTransition();
-  // 렌더가 반영되기 전 두 번째 클릭도 막는다.
+  // 요청 중이거나 결과 화면으로 이동 중이면 true. 이동이 시작되면 다시 풀지 않는다.
   const busy = useRef(false);
-  // 결과를 모르는 실패 · 요청 제한 뒤에만 남는 시도(본문 + 키)
+  // 결과를 모르는 실패 · 요청 제한 뒤에만 남는 시도(본문 + 키). 이 화면 인스턴스 안에서만 보관한다 —
+  // 새로 고침하거나 화면을 떠나면 사라지므로, 그 뒤 다시 보내면 새 키라 새 질문이 될 수 있다.
   const retained = useRef<QuestionAttempt | null>(null);
   const controller = useRef<AbortController | null>(null);
   const notice = useRef<HTMLParagraphElement>(null);
@@ -74,10 +77,17 @@ export function HomeAssistantQuestionIntake({
     [],
   );
 
+  function updateState(next: State) {
+    currentState.current = next;
+    setState(next);
+  }
+
   useEffect(() => {
     if (state.kind === 'limited' && !state.ready) {
       const timer = setTimeout(
-        () => setState((current) => (current === state ? { ...state, ready: true } : current)),
+        () => {
+          if (currentState.current === state) updateState({ ...state, ready: true });
+        },
         Math.max(0, state.retryAt - Date.now()),
       );
       return () => clearTimeout(timer);
@@ -97,56 +107,59 @@ export function HomeAssistantQuestionIntake({
     // 선택을 바꾸면 이전 시도와 다른 질문이다. 보관한 키를 버린다.
     retained.current = null;
     update();
-    setState((current) =>
-      current.kind === 'locked' || current.kind === 'limited' ? current : { kind: 'editable' },
-    );
+    const current = currentState.current;
+    if (current.kind !== 'locked' && current.kind !== 'limited') updateState({ kind: 'editable' });
   }
 
   async function send() {
-    if (busy.current) return;
-    if (state.kind === 'locked' || state.kind === 'opening') return;
-    if (state.kind === 'limited' && !state.ready) return;
+    const current = currentState.current;
+    if (busy.current || current.kind === 'locked' || current.kind === 'opening') return;
+    if (current.kind === 'limited' && Date.now() < current.retryAt) return;
     busy.current = true;
     const request = new AbortController();
     controller.current = request;
     let stage: 'observation' | 'submission' = 'observation';
+    let opening = false;
     try {
       let attempt = retained.current;
+      const recheck = current.kind === 'unknown' && attempt !== null;
       if (attempt === null) {
-        setState({ kind: 'sending', stage });
+        updateState({ kind: 'sending', stage, recheck });
         const body = await prepareQuestion(period, currency, request.signal);
         if (request.signal.aborted) return;
         if (body === null) {
-          setState({ kind: 'noReport' });
+          updateState({ kind: 'noReport' });
           return;
         }
         attempt = nextAttempt(null, body);
       }
-      // 결과를 모르는 채로 화면을 떠나도 같은 시도로 다시 확인할 수 있게 먼저 보관한다.
+      // 접수 결과를 모르게 되면 같은 화면에서 같은 시도로 다시 확인할 수 있게 보내기 전에 보관한다.
       retained.current = attempt;
       stage = 'submission';
-      setState({ kind: 'sending', stage });
+      updateState({ kind: 'sending', stage, recheck });
       const questionId = await submitQuestion(attempt, operatorId, request.signal);
       if (request.signal.aborted) return;
       retained.current = null;
-      setState({ kind: 'opening' });
+      opening = true;
+      updateState({ kind: 'opening' });
       startOpening(() => router.push(questionResultHref(questionId)));
     } catch (cause) {
       if (request.signal.aborted) return;
       const failure = intakeFailure(cause, stage);
       if (!keepsAttempt(failure)) retained.current = null;
       if (failure.kind === 'limited') {
-        setState({ kind: 'limited', retryAt: Date.now() + failure.waitMs, ready: false });
+        updateState({ kind: 'limited', retryAt: Date.now() + failure.waitMs, ready: false });
       } else if (failure.kind === 'retry') {
-        setState({ kind: 'editable', message: failure.message });
+        updateState({ kind: 'editable', message: failure.message });
       } else if (failure.kind === 'unknown') {
-        setState({ kind: 'unknown', message: failure.message });
+        updateState({ kind: 'unknown', message: failure.message });
       } else {
-        setState({ kind: 'locked', reason: failure.kind, message: failure.message });
+        updateState({ kind: 'locked', reason: failure.kind, message: failure.message });
       }
     } finally {
       if (controller.current === request) controller.current = null;
-      busy.current = false;
+      // 결과 화면으로 이동 중이면 잠금을 유지해 같은 틱의 재클릭이 새 질문을 만들지 못하게 한다.
+      if (!opening) busy.current = false;
     }
   }
 
@@ -172,6 +185,7 @@ export function HomeAssistantQuestionIntake({
 
   const sending = state.kind === 'sending' || state.kind === 'opening';
   const waiting = sending || (state.kind === 'limited' && !state.ready);
+  const rechecking = state.kind === 'unknown' || (state.kind === 'sending' && state.recheck);
 
   return (
     <form onSubmit={submit} aria-label="운영 비서 질문 접수" className="mt-2 flex flex-col gap-3">
@@ -188,7 +202,7 @@ export function HomeAssistantQuestionIntake({
               name={namePrefix + '-period'}
               value={preset.period}
               checked={period === preset.period}
-              disabled={sending}
+              aria-disabled={sending || undefined}
               onChange={() => choose(() => setPeriod(preset.period))}
             />
             {preset.label}
@@ -204,31 +218,26 @@ export function HomeAssistantQuestionIntake({
               name={namePrefix + '-currency'}
               value={option.currency}
               checked={currency === option.currency}
-              disabled={sending}
+              aria-disabled={sending || undefined}
               onChange={() => choose(() => setCurrency(option.currency))}
             />
             {option.label}
           </label>
         ))}
       </fieldset>
-      {state.kind === 'unknown' ? (
-        <div className="flex flex-col items-start gap-2">
-          <p ref={notice} tabIndex={-1} role="alert" className="text-danger">
-            {state.message}
-          </p>
-          <Button type="submit" aria-disabled={waiting || undefined} className={lockedButton}>
-            접수 결과 다시 확인
-          </Button>
-        </div>
-      ) : (
-        <Button
-          type="submit"
-          aria-disabled={waiting || undefined}
-          className={'self-start ' + lockedButton}
-        >
-          질문 보내기
-        </Button>
+      {state.kind === 'unknown' && (
+        <p ref={notice} tabIndex={-1} role="alert" className="text-danger">
+          {state.message}
+        </p>
       )}
+      {/* 라벨만 바꾸는 한 버튼이다. 다시 확인 중에도 같은 요소라 초점이 남는다. */}
+      <Button
+        type="submit"
+        aria-disabled={waiting || undefined}
+        className={'self-start ' + lockedButton}
+      >
+        {rechecking ? '접수 결과 다시 확인' : '질문 보내기'}
+      </Button>
       {state.kind === 'editable' && state.message && (
         <p ref={notice} tabIndex={-1} role="alert" className="text-danger">
           {state.message}
