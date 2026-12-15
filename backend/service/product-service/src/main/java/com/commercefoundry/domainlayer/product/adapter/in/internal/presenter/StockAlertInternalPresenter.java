@@ -11,8 +11,9 @@ public class StockAlertInternalPresenter {
     public StockAlertScanInternalResponse toResponse(Instant observedAt, StockAlertInfo.Scan scan) {
         var contents = scan.contents().stream().map(stock -> new StockAlertInternalItem(
             String.valueOf(stock.skuId()), String.valueOf(stock.productId()), stock.productName(), stock.optionValueKey(),
-            stock.availableQuantity(), stock.thresholdQuantity(), stock.productVisible(), stock.productSaleStatus().toMetadata(),
-            stock.skuSaleStatus().toMetadata(), stock.policyUpdatedAt()
+            stock.availableQuantity(), stock.thresholdQuantity(), stock.configuredThresholdQuantity(), stock.velocityThresholdQuantity(),
+            stock.thresholdBasis().toMetadata(), stock.productVisible(), stock.productSaleStatus().toMetadata(), stock.skuSaleStatus().toMetadata(),
+            stock.policyUpdatedAt()
         )).toList();
         String nextAfterSkuId = scan.nextAfterSkuId() == null ? null : String.valueOf(scan.nextAfterSkuId());
         return new StockAlertScanInternalResponse(observedAt, contents, scan.hasNext(), nextAfterSkuId);

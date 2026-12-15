@@ -4,6 +4,7 @@ import com.commercefoundry.common.config.SwaggerPropertiesConfig;
 import com.commercefoundry.global.properties.PriceBackfillProperties;
 import com.commercefoundry.global.properties.PriceSourceProperties;
 import com.commercefoundry.global.properties.ProductDraftProperties;
+import com.commercefoundry.global.properties.StockAlertVelocityThresholdProperties;
 import com.commercefoundry.global.properties.StockProperties;
 import com.commercefoundry.global.properties.StoreMediaProperties;
 import com.commercefoundry.global.properties.StoreProperties;
@@ -28,7 +29,7 @@ import org.springframework.context.annotation.Import;
 })
 @EnableConfigurationProperties({
     PriceBackfillProperties.class, PriceSourceProperties.class, ProductDraftProperties.class, StockProperties.class, StoreProperties.class,
-    StoreMediaProperties.class
+    StoreMediaProperties.class, StockAlertVelocityThresholdProperties.class
 })
 public class ProductServicePropertiesConfig {
 

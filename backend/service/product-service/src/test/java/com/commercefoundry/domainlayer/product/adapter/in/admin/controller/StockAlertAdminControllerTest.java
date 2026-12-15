@@ -1,7 +1,15 @@
 package com.commercefoundry.domainlayer.product.adapter.in.admin.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.item.StockAlertAdminItem;
+import com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.StockAlertPolicyResponse;
+import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.domainlayer.product.domain.model.StockAlertThresholdBasis;
+import com.commercefoundry.persistence.dto.PageResponse;
 
 import com.commercefoundry.domainlayer.product.application.port.in.StockAlertAdminUseCase;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -11,7 +19,9 @@ import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +86,36 @@ class StockAlertAdminControllerTest {
     void inventoryManagersMayWrite(MemberRole role) {
         assertThat(put(role)).hasStatusOk();
         assertThat(mvc.delete().uri(POLICY_PATH).header(HttpHeaders.AUTHORIZATION, bearer(role)).exchange()).hasStatusOk();
+    }
+
+    @Test
+    @DisplayName("PUT 본문의 velocityThresholdEnabled 를 그대로 넘기고, 빠지면 null 로 넘겨 기존 값을 유지하게 한다")
+    void velocityFlagIsOptionalInPutBody() {
+        given(useCase.setPolicy(1001, 3, true, TestTokens.MEMBER_ID))
+            .willReturn(new StockAlertPolicyResponse("1001", true, 3L, true, Instant.parse("2026-12-01T00:00:00Z")));
+        var optedIn = mvc.put().uri(POLICY_PATH).contentType(MediaType.APPLICATION_JSON).content("{\"thresholdQuantity\": 3, \"velocityThresholdEnabled\": true}")
+            .header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN)).exchange();
+        assertThat(optedIn).hasStatusOk();
+        assertThat(optedIn).bodyJson().extractingPath("$.dataBody.velocityThresholdEnabled").isEqualTo(true);
+        assertThat(optedIn).bodyJson().extractingPath("$.dataBody.skuId").isEqualTo("1001");
+
+        assertThat(put(MemberRole.ADMIN)).hasStatusOk();
+        verify(useCase).setPolicy(1001, 3, null, TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("품절 임박 목록 항목은 적용 기준 · 고정 기준 · 판매 속도 기준 · 기준 출처 metadata 를 싣는다")
+    void lowStockItemCarriesThresholdBreakdown() {
+        var item = new StockAlertAdminItem("11", "22", "상품", "", 2, 5, 1, 5L, StockAlertThresholdBasis.SALES_VELOCITY.toMetadata(), true,
+            SaleStatus.ON_SALE.toMetadata(), SaleStatus.ON_SALE.toMetadata(), Instant.parse("2026-12-01T00:00:00Z"));
+        given(useCase.getLowStocks(0, 20)).willReturn(new PageResponse<>(List.of(item), 0, 20, 1, 1));
+        var result = get(LOW_PATH, MemberRole.ADMIN);
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].thresholdQuantity").isEqualTo(5);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].configuredThresholdQuantity").isEqualTo(1);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].velocityThresholdQuantity").isEqualTo(5);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].thresholdBasis.code").isEqualTo("SALES_VELOCITY");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].thresholdBasis.name").isEqualTo("판매 속도 기준");
     }
 
     private MvcTestResult get(String uri, MemberRole role) {

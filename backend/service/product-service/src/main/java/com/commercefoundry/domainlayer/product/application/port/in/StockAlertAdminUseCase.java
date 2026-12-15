@@ -8,7 +8,8 @@ public interface StockAlertAdminUseCase {
 
     StockAlertPolicyResponse getPolicy(long skuId);
 
-    StockAlertPolicyResponse setPolicy(long skuId, long thresholdQuantity, long actorMemberId);
+    /** velocityThresholdEnabled 가 null 이면 기존 판매 속도 opt-in 값을 유지한다(신규는 꺼짐). */
+    StockAlertPolicyResponse setPolicy(long skuId, long thresholdQuantity, Boolean velocityThresholdEnabled, long actorMemberId);
 
     void clearPolicy(long skuId, long actorMemberId);
 

@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.product.application.port.out.StockAlertPo
 import com.commercefoundry.domainlayer.product.application.port.out.query.StockAlertQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.StockAlertPolicy;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
@@ -28,18 +29,19 @@ public class StockAlertPolicyRepositoryAdapter implements StockAlertPolicyReposi
     }
 
     @Override
-    public Page<StockAlertQueryResult> findLowStocks(int page, int size) {
-        return repository.findLowStocks(PageRequest.of(page, size));
+    public Page<StockAlertQueryResult> findLowStocks(int page, int size, boolean velocityThreshold) {
+        return repository.findLowStocks(PageRequest.of(page, size), velocityThreshold);
     }
 
     @Override
-    public List<StockAlertQueryResult> findLowStocksAfter(long afterSkuId, int limit) {
-        return repository.findLowStocksAfter(afterSkuId, limit);
+    public List<StockAlertQueryResult> findLowStocksAfter(long afterSkuId, int limit, boolean velocityThreshold) {
+        return repository.findLowStocksAfter(afterSkuId, limit, velocityThreshold);
     }
 
     @Override
     public StockAlertPolicy save(StockAlertPolicy policy) {
-        if (repository.updatePolicy(policy.skuId(), policy.thresholdQuantity(), clock.instant().truncatedTo(ChronoUnit.MICROS)) == 0) {
+        Instant updatedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        if (repository.updatePolicy(policy.skuId(), policy.thresholdQuantity(), policy.velocityThresholdEnabled(), updatedAt) == 0) {
             repository.saveAndFlush(mapper.toEntity(policy));
         }
         return findBySkuId(policy.skuId()).orElseThrow();

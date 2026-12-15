@@ -12,8 +12,11 @@ public record StockAlertPolicyResponse(
     @Schema(description = "기준 설정 여부")
     boolean enabled,
 
-    @Schema(description = "기준 수량. 미설정이면 null", nullable = true)
+    @Schema(description = "기준 수량(고정 기준). 미설정이면 null", nullable = true)
     Long thresholdQuantity,
+
+    @Schema(description = "판매 속도 기준 사용 여부. 미설정이면 false")
+    boolean velocityThresholdEnabled,
 
     @Schema(description = "마지막 설정 시각. 미설정이면 null", nullable = true)
     Instant updatedAt

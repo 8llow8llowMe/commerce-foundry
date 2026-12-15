@@ -1766,6 +1766,7 @@
         created_at timestamp(6) with time zone not null,
         updated_at timestamp(6) with time zone not null,
         threshold_quantity bigint not null,
+        velocity_threshold_enabled boolean default false not null,
         primary key (sku_id),
         constraint ck_stock_alert_policy_threshold_quantity_non_negative check (threshold_quantity >= 0)
     );
@@ -1784,6 +1785,9 @@
 
     comment on column product.stock_alert_policy.threshold_quantity is
         '품절 임박 기준 판매 가능 수량 (0 이상, 이하일 때 대상)';
+
+    comment on column product.stock_alert_policy.velocity_threshold_enabled is
+        '판매 속도 기준 opt-in. 켜면 적용 기준 = max(고정 기준, 신선한 재주문 추천 스냅숏의 재주문 시점 수량)';
 
     create table product.stock_reservation (
         id bigint not null,
