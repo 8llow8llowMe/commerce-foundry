@@ -118,14 +118,21 @@ def docker_stub(args, root, case):
         else:
             app = "WRONG-SERVICE" if case == "registry_missing" else "OPERATIONS-SERVICE"
             ip = "172.20.0.3" if case == "registry_stale" else "172.20.0.2"
-            instance = {"status": "UP", "ipAddr": ip}
+            down_app = None
             names = [app]
             if case.startswith("registry_gateway_"):
                 names = ["AUTH-SERVICE", "PRODUCT-SERVICE", "ORDER-SERVICE", "PAYMENT-SERVICE", "DELIVERY-SERVICE",
                          "OPERATIONS-SERVICE", "SUPPORT-SERVICE"]
                 if case == "registry_gateway_missing":
                     names.remove("SUPPORT-SERVICE")
-            apps = [{"name": name, "instance": [instance]} for name in names]
+                elif case == "registry_gateway_multiple_failures":
+                    names.remove("AUTH-SERVICE")
+                    names.remove("SUPPORT-SERVICE")
+                    down_app = "ORDER-SERVICE"
+            apps = [
+                {"name": name, "instance": [{"status": "DOWN" if name == down_app else "UP", "ipAddr": ip}]}
+                for name in names
+            ]
             print(json.dumps({"applications": {"application": apps}}))
             print(200)
         return 0
@@ -297,6 +304,16 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
         output, calls = self.run_case("registry_gateway_missing", 1)
         self.assertIn("미확인: SUPPORT-SERVICE", output)
         self.assertEqual(calls.count("registry"), 6)
+
+    def test_dev_gateway_reports_all_required_services_without_up_registrations(self):
+        output, calls = self.run_case("registry_gateway_multiple_failures", 1)
+        self.assertEqual(calls, AFTER_START + ["registry"] * 6 + ["logs"])
+        summary = [
+            line for line in output.splitlines() if line.startswith("개발 Eureka UP 등록 확인 실패")
+        ]
+        self.assertEqual(summary, [
+            "개발 Eureka UP 등록 확인 실패 (상태 200, 미확인: AUTH-SERVICE, ORDER-SERVICE, SUPPORT-SERVICE).",
+        ])
 
     def test_dev_service_does_not_retry_registry_auth_failure(self):
         output, calls = self.run_case("registry_forbidden", 1)
