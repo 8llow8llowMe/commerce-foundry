@@ -18,6 +18,7 @@ import {
   readOrderPathId,
   returnFailure,
   returnRequestBody,
+  statusDescription,
   statusLabel,
   type OrderDetailLine,
   type OrderSummary,
@@ -82,6 +83,25 @@ describe('statusLabel', () => {
     expect(statusLabel(status, en.orders, 'en')).toBe('Awaiting payment');
     expect(statusLabel({ ...status, code: 'NEW_STATUS', name: '새 상태' }, en.orders, 'en')).toBe(
       '새 상태',
+    );
+  });
+});
+
+describe('statusDescription', () => {
+  const status = { code: 'PAID', name: '결제 완료', description: '결제가 완료되었습니다.' };
+  it('국문은 서버 설명(빈 값이면 생략), 영문은 코드로 사전에서', () => {
+    expect(statusDescription(status, t, 'ko')).toBe('결제가 완료되었습니다.');
+    expect(statusDescription({ ...status, description: '' }, t, 'ko')).toBeNull();
+    expect(statusDescription(status, en.orders, 'en')).toBe('Your payment is complete.');
+  });
+
+  it('영문 사전에 없는 코드는 국문 설명을 섞지 않고 생략한다', () => {
+    expect(statusDescription({ ...status, code: 'NEW_STATUS' }, en.orders, 'en')).toBeNull();
+  });
+
+  it('영문 사전은 상태 이름이 있는 코드마다 설명을 둔다', () => {
+    expect(Object.keys(en.orders.statusDescriptions).sort()).toEqual(
+      Object.keys(en.orders.statuses).sort(),
     );
   });
 });

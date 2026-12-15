@@ -408,7 +408,8 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 - **읽기 · 쓰기는 브라우저에서 BFF 로** 한다(`apiFetch`). RSC(`serverFetch`)는 재발급을 못 해 만료된 access 쿠키로는 401 이 난다.
   국가 선택지만 서버에서 읽는다(해외 배송 정책 — 공개 API).
 - **주문 내역 · 상세**(`lib/orders/history.ts`, 계약 정본 `backend/docs/api-design-guide.md` §2-17) — 금액 · 상태 · 주문 이름은 서버 값이다.
-  상태 이름은 국문 스토어에서 서버 `status.name`, 영문 스토어에서 코드로 사전(`orders.statuses`)을 고른다(서버 이름은 국문 고정). 상태 설명도 국문만 보인다.
+  상태 이름은 국문 스토어에서 서버 `status.name`, 영문 스토어에서 코드로 사전(`orders.statuses`)을 고른다(서버 이름은 국문 고정).
+  상태 설명도 같은 방식이다 — 국문은 서버 `status.description`, 영문은 사전 `orders.statusDescriptions`(사전에 없는 코드는 국문 설명을 섞지 않고 생략, `statusDescription`).
   주문 이름(`"첫 상품명 외 N건"`)은 서버가 국문으로 만들어 영문 스토어에도 그대로 보인다 — BE 가 언어별로 주거나 항목 수를 따로 주면 바꾼다.
   목록은 OFFSET 조각이라 그 사이 새 주문이 생기면 앞 조각의 주문이 다시 올 수 있어 아이디로 거른다(`appendOrders`). 상세 경로의 주문 아이디는 양의 정수 문자열만 받고(그 밖은 not-found), number 로 바꾸지 않는다.
   - **결제 이어하기** — 결제 대기(`PENDING_PAYMENT`)이고 결제 기한(`paymentDueAt`) 전일 때만 결제 화면(`/checkout/payment?orderId=`, §6-2)으로 가는 링크를 둔다.
@@ -425,7 +426,8 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
     `CANCEL_REQUESTED` 면 취소 처리 중으로 안내한다. `ORDER_036` 은 환불이 끝났으므로 주문 반영 여부를 확인한다.
   - **배송 조회**(`lib/orders/delivery.ts`, 계약 정본 `backend/docs/api-design-guide.md` §2-19) — 상세와 함께 `GET /api/v1/deliveries?orderId=` 를 따로 읽는다.
     송장이 없으면(출고 전 · 남의 주문 · 출고 반영 전) 200 + `null` 이라 배송 자리를 그리지 않는다. 배송 완료가 주문에 반영되기 전이면 서버가 배송 중으로 내린다(주문 상세와 맞춘다).
-    택배사 · 송장 번호 · 배송 상태 · 출고 · 배송 완료 일시를 보이고, 상태 · 택배사 이름은 주문 상태와 같은 방식(국문 서버 이름, 영문 사전 `orders.deliveryStatuses` · `orders.carriers`)이다.
+    택배사 · 송장 번호 · 배송 상태 · 출고 · 배송 완료 일시를 보이고, 상태 · 택배사 이름은 주문 상태와 같은 방식(국문 서버 이름, 영문 사전 `orders.deliveryStatuses` · `orders.carriers`)이고,
+    상태 설명도 국문 서버 `status.description`, 영문 사전 `orders.deliveryStatusDescriptions`(없는 코드는 생략, `deliveryDescription`)다.
     서버 택배사 추적(`ShipmentTrackingPort`)은 후속이라 택배사 공개 조회 주소에 송장 번호를 붙인 링크를 새 창으로 연다(`trackingUrl`, `OTHER` · 모르는 택배사 · 형식이 어긋난 송장 번호는 링크 없음).
     배송 조회가 실패해도 상세는 그대로 보이고 배송 자리에서만 다시 불러온다(401 · 404 는 상세 쪽이 같이 받아 화면을 바꾼다).
   - **반품 접수** — 항목은 서버가 준 주문 항목 아이디(`items[].orderItemId`, BE #609 — 늘 온다)로 고르고 본문에 그대로 싣는다.

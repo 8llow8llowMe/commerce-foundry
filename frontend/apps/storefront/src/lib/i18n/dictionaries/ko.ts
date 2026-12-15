@@ -874,6 +874,8 @@ export const ko = {
     } as Record<string, string>,
     /** 영문 스토어의 상태 이름(국문은 서버 이름) */
     statuses: {} as Record<string, string>,
+    /** 영문 스토어의 주문 상태 설명(국문은 서버 설명) */
+    statusDescriptions: {} as Record<string, string>,
     delivery: '배송 정보',
     carrier: '택배사',
     trackingNumber: '송장 번호',
@@ -885,6 +887,8 @@ export const ko = {
     deliveryLoadFailed: '배송 정보를 불러오지 못했습니다.',
     /** 영문 스토어의 배송 상태 · 택배사 이름(국문은 서버 이름) */
     deliveryStatuses: {} as Record<string, string>,
+    /** 영문 스토어의 배송 상태 설명(국문은 서버 설명) */
+    deliveryStatusDescriptions: {} as Record<string, string>,
     carriers: {} as Record<string, string>,
     /** 내 주문 클레임(#28 · BE #609) — 반품 · 결제 후 취소 접수 내역 */
     claims: '취소 · 반품 내역',
