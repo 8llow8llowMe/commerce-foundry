@@ -4,13 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackCountQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonCountQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonSummaryQuery;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedbackReason;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -147,6 +151,82 @@ abstract class CsMessageFeedbackPersistenceContract {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new CsMessageFeedbackImprovementQuery(from, to, 1, new Cursor(to, 1)))
             .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void reasonCountsIncludeTheStartExcludeTheEndAndKeepSubMicrosecondBoundariesExact() {
+        Instant base = Instant.parse("2026-01-05T09:00:00.999999Z");
+        storeAt(201, MESSAGE + 1, REVIEWER, CsMessageFeedbackReason.WRONG_ANSWER, base.minusNanos(1_000));
+        storeAt(202, MESSAGE + 2, REVIEWER, CsMessageFeedbackReason.WRONG_ANSWER, base);
+        storeAt(203, MESSAGE + 3, REVIEWER, CsMessageFeedbackReason.POLICY_VIOLATION, base.plusNanos(1_000));
+        storeAt(204, MESSAGE + 4, REVIEWER, CsMessageFeedbackReason.NO_EVIDENCE, base.plusNanos(2_000));
+
+        var period = new CsMessageFeedbackReasonSummaryQuery(base, base.plusNanos(2_000));
+        assertThat(feedback.countByReason(period)).containsExactlyInAnyOrder(
+            new CsMessageFeedbackReasonCountQueryResult(CsMessageFeedbackReason.WRONG_ANSWER, 1, 1),
+            new CsMessageFeedbackReasonCountQueryResult(CsMessageFeedbackReason.POLICY_VIOLATION, 1, 1));
+        assertThat(feedback.countAll(period)).isEqualTo(new CsMessageFeedbackCountQueryResult(2, 2));
+
+        // 저장 칸이 마이크로초라 두 경계를 올림한다 — (base, base+1.1µs) 는 [base+1µs, base+2µs) 와 같다
+        var subMicro = new CsMessageFeedbackReasonSummaryQuery(base.plusNanos(100), base.plusNanos(1_100));
+        assertThat(feedback.countByReason(subMicro))
+            .containsExactly(new CsMessageFeedbackReasonCountQueryResult(CsMessageFeedbackReason.POLICY_VIOLATION, 1, 1));
+        assertThat(feedback.countAll(subMicro)).isEqualTo(new CsMessageFeedbackCountQueryResult(1, 1));
+    }
+
+    @Test
+    void reasonCountsSeparateReviewerMarksFromDistinctMessages() {
+        Instant at = Instant.parse("2026-02-10T01:00:00.000001Z");
+        // 같은 메시지를 두 운영자가 같은 사유로 표시 — 행 2, 메시지 1
+        storeAt(301, MESSAGE, REVIEWER, CsMessageFeedbackReason.POLICY_VIOLATION, at);
+        storeAt(302, MESSAGE, REVIEWER + 1, CsMessageFeedbackReason.POLICY_VIOLATION, at);
+        // 같은 메시지를 세 번째 운영자는 다른 사유로 표시 — 전체 서로 다른 메시지 수는 사유별 합보다 작다
+        storeAt(303, MESSAGE, REVIEWER + 2, CsMessageFeedbackReason.WRONG_ANSWER, at.plusSeconds(1));
+        storeAt(304, MESSAGE + 1, REVIEWER, CsMessageFeedbackReason.WRONG_ANSWER, at.plusSeconds(2));
+
+        var period = new CsMessageFeedbackReasonSummaryQuery(at, at.plusSeconds(3));
+        var byReason = feedback.countByReason(period);
+        assertThat(byReason).containsExactlyInAnyOrder(
+            new CsMessageFeedbackReasonCountQueryResult(CsMessageFeedbackReason.POLICY_VIOLATION, 2, 1),
+            new CsMessageFeedbackReasonCountQueryResult(CsMessageFeedbackReason.WRONG_ANSWER, 2, 2));
+        var total = feedback.countAll(period);
+        assertThat(total).isEqualTo(new CsMessageFeedbackCountQueryResult(4, 2));
+        assertThat(total.flaggedMessageCount()).isLessThan(byReason.stream().mapToLong(CsMessageFeedbackReasonCountQueryResult::flaggedMessageCount).sum());
+    }
+
+    @Test
+    void reasonCountsOfAnEmptyPeriodAreZero() {
+        Instant at = Instant.parse("2026-03-01T00:00:00Z");
+        storeAt(401, MESSAGE, REVIEWER, CsMessageFeedbackReason.NO_EVIDENCE, at);
+
+        var empty = new CsMessageFeedbackReasonSummaryQuery(at.plusSeconds(1), at.plusSeconds(2));
+        assertThat(feedback.countByReason(empty)).isEmpty();
+        assertThat(feedback.countAll(empty)).isEqualTo(new CsMessageFeedbackCountQueryResult(0, 0));
+        // 올림하면 같은 마이크로초가 되는 기간도 빈 기간이다
+        var collapsed = new CsMessageFeedbackReasonSummaryQuery(at.plusNanos(100), at.plusNanos(200));
+        assertThat(feedback.countByReason(collapsed)).isEmpty();
+        assertThat(feedback.countAll(collapsed)).isEqualTo(new CsMessageFeedbackCountQueryResult(0, 0));
+    }
+
+    @Test
+    void reasonSummaryQueryRequiresBothOrderedBounds() {
+        Instant from = Instant.EPOCH;
+        Instant to = from.plusSeconds(1);
+
+        assertThatThrownBy(() -> new CsMessageFeedbackReasonSummaryQuery(null, to)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackReasonSummaryQuery(from, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackReasonSummaryQuery(from, from)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CsMessageFeedbackReasonSummaryQuery(to, from)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** 작성 시각을 정해 넣는다 — 감사 리스너가 현재 시각을 채우는 어댑터 삽입 대신 테이블에 직접 쓴다. */
+    protected void storeAt(long id, long messageId, long reviewerMemberId, CsMessageFeedbackReason reason, Instant createdAt) {
+        var at = createdAt.atOffset(ZoneOffset.UTC);
+        jdbc.update("""
+            insert into support.support_cs_message_feedback
+              (id, created_at, updated_at, conversation_id, masked_memo, message_id, reason, reviewer_member_id)
+            values (?, ?, ?, ?, ?, ?, ?, ?)
+            """, id, at, at, CONVERSATION, null, messageId, reason.name(), reviewerMemberId);
     }
 
     protected CsMessageFeedbackQueryResult insert(CsMessageFeedback value) {

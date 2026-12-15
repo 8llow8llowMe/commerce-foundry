@@ -551,6 +551,14 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 시각은 UTC `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지이고 `from < to`여야 한다. 기간 상한은 두지 않는다. 시각 범위·기간 순서·페이지 크기·커서(아이디 양수, 마이크로초 정밀도, 기간 안의 작성 시각) 위반은 저장소 조회 전에 400 `SUPPORT_100`이다. 어드민 공개 경로·권한·사유 필터·목록 모양(D1)과 등록 API는 후속 범위이며 이 조회는 아직 어떤 진입점에도 연결되지 않았다.
 
+### 운영자 피드백 사유별 집계 읽기
+
+`CsMessageFeedbackReasonSummaryUseCase.read(from, to)`는 지표 "정책 위반·잘못된 안내 건수(운영자 표시 기준)"의 원천인 support 내부 Java 조회다. `support_cs_message_feedback`을 작성 시각(`created_at`) `[from, to)`로 센다. 피드백이 어느 기간에 속하는지는 대화·메시지 시각이 아니라 운영자가 표시한 시각으로 정한다. 사유별 집계(`group by reason`)와 전체 집계 두 쿼리를 읽기 전용 반복 읽기 트랜잭션 하나에서 실행해 같은 스냅숏으로 읽는다.
+
+결과는 입력 그대로의 `from`, `to`와 `reasons`, 전체 `feedbackCount`, 전체 `flaggedMessageCount`다. `reasons`는 `CsMessageFeedbackReason`의 모든 값을 선언 순서(`WRONG_ANSWER`, `NO_EVIDENCE`, `POLICY_VIOLATION`)로 항상 담고, 기간 안에 행이 없는 사유도 0으로 명시한다. 항목마다 `feedbackCount`는 그 사유의 피드백 행 수, 즉 운영자 표시 수다. 같은 메시지를 운영자 둘이 표시하면 2다. `flaggedMessageCount`는 그 사유로 표시된 서로 다른 메시지 수다. 전체 `feedbackCount`는 행 합계이고, 전체 `flaggedMessageCount`는 사유와 무관하게 센 서로 다른 메시지 수다. 한 메시지가 운영자별로 다른 사유를 받을 수 있어 사유별 `flaggedMessageCount`의 합보다 작을 수 있다. 메모, 운영자·대화·메시지 식별자는 싣지 않는다.
+
+시각 범위·기간 순서 규칙과 오류는 개선 목록과 같다. UTC `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지이고 `from < to`여야 하며 기간 상한은 없다. 위반과 빈 값은 저장소 조회 전에 400 `SUPPORT_100`이다. 저장 시각이 마이크로초라 두 경계를 마이크로초로 올림해 비교한다. 어드민 공개 경로·권한·응답 모양은 후속 범위이며 이 조회는 아직 어떤 진입점에도 연결되지 않았다.
+
 ### AI 비용 집계 원천
 
 | 항목 | operations `aiusage` 원천과 키 |

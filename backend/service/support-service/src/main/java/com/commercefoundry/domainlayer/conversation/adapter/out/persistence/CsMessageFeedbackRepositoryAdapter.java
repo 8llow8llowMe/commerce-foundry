@@ -5,9 +5,12 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackCountQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonCountQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonSummaryQuery;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import jakarta.persistence.EntityManager;
@@ -85,6 +88,18 @@ public class CsMessageFeedbackRepositoryAdapter implements CsMessageFeedbackRepo
             return new Page(items, new Cursor(last.createdAt(), last.feedback().id()));
         }
         return new Page(items, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CsMessageFeedbackReasonCountQueryResult> countByReason(CsMessageFeedbackReasonSummaryQuery query) {
+        return repository.countByReason(ceilToMicrosecond(query.fromInclusive()), ceilToMicrosecond(query.toExclusive()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public CsMessageFeedbackCountQueryResult countAll(CsMessageFeedbackReasonSummaryQuery query) {
+        return repository.countAll(ceilToMicrosecond(query.fromInclusive()), ceilToMicrosecond(query.toExclusive()));
     }
 
     // 저장 시각은 마이크로초 단위라 두 경계를 올림해도 >= 시작과 < 끝의 판정은 같다.
