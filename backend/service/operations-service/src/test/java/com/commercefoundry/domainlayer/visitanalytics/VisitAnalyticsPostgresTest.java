@@ -210,6 +210,22 @@ class VisitAnalyticsPostgresTest {
     }
 
     @Test
+    void countryRetentionKeepsTheInclusiveSeoulCutoffDay() {
+        var retention = new VisitAnalyticsProcessor(adapter, Clock.fixed(Instant.parse("2026-12-31T15:00:00Z"), ZoneOffset.UTC));
+        var aggregateCutoff = LocalDate.of(2027, 1, 1).minusDays(399);
+        var expired = aggregateCutoff.minusDays(1);
+        for (var day : List.of(expired, aggregateCutoff)) {
+            jdbc.update("insert into operations.visit_country_daily (visit_day, country_code, landing_count) values (?, 'US', 1)", day);
+        }
+
+        retention.purgeExpiredData();
+        assertThat(jdbc.queryForObject("select count(*) from operations.visit_country_daily", Long.class)).isEqualTo(2L);
+
+        retention.purgeExpiredCountryAggregates();
+        assertThat(jdbc.queryForList("select visit_day from operations.visit_country_daily", LocalDate.class)).containsExactly(aggregateCutoff);
+    }
+
+    @Test
     void excludedProductViewsDoNotEnterReceiptsOrReportsAfterRetry() throws Exception {
         long productId = 22601L;
         UUID accepted = UUID.randomUUID();

@@ -47,4 +47,7 @@ public interface VisitAnalyticsStore {
     List<VisitUtmVisitsQueryResult> topUtm(LocalDate from, LocalDate to);
 
     void purgeBefore(LocalDate receiptCutoff, LocalDate aggregateCutoff);
+
+    /** 국가별 일간 집계만 컷오프 전날까지 지운다 — {@link #purgeBefore} 와 별도 트랜잭션이다. */
+    void purgeCountryBefore(LocalDate aggregateCutoff);
 }

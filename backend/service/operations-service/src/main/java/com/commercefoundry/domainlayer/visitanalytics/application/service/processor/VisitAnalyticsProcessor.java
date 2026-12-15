@@ -129,6 +129,10 @@ public class VisitAnalyticsProcessor {
         store.purgeBefore(today.minusDays(RECEIPT_RETENTION_DAYS - 1), today.minusDays(AGGREGATE_RETENTION_DAYS - 1));
     }
 
+    public void purgeExpiredCountryAggregates() {
+        store.purgeCountryBefore(today().minusDays(AGGREGATE_RETENTION_DAYS - 1));
+    }
+
     /** 반올림한 초 단위 평균, 표본이 없으면 null. */
     private static Long average(long seconds, long samples) {
         return samples == 0 ? null : Math.round((double) seconds / samples);
