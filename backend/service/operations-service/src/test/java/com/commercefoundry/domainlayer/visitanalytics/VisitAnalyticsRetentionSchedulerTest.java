@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.visitanalytics;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -64,6 +65,17 @@ class VisitAnalyticsRetentionSchedulerTest {
         assertThatCode(scheduler::purgeExpiredData).doesNotThrowAnyException();
 
         verify(useCase).purgeExpiredData();
+        verify(lock).unlock();
+    }
+
+    @Test
+    void existingPurgeFailurePropagatesAndSkipsCountryPurge() {
+        ReflectionTestUtils.setField(scheduler, "countryRetentionEnabled", true);
+        doThrow(new IllegalStateException("synthetic")).when(useCase).purgeExpiredData();
+
+        assertThatThrownBy(scheduler::purgeExpiredData).isInstanceOf(IllegalStateException.class);
+
+        verify(useCase, never()).purgeExpiredCountryAggregates();
         verify(lock).unlock();
     }
 
