@@ -59,9 +59,13 @@ function relative(req) {
   return new URL(req.url, 'http://localhost');
 }
 
-function reply(res, dataBody, status = 200) {
+function reply(res, dataBody, status = 200, headers = {}) {
   if (res.destroyed) return;
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    ...headers,
+  });
   res.end(JSON.stringify({ dataHeader: { success: status < 400 }, dataBody }));
 }
 
@@ -84,7 +88,11 @@ function readResponse(page, member, cursor) {
   });
 }
 
-async function verifyReconnect(locale, { support: labels, customerCare, header, auth }) {
+async function verifyReconnect(
+  locale,
+  { support: labels, customerCare, header, auth },
+  { readRetry = false } = {},
+) {
   const a = {
     id: '401',
     token: 'synthetic-member-a',
@@ -106,6 +114,7 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
     [a.id, 'WAITING_AGENT'],
     [followup.id, 'AI_ACTIVE'],
   ]);
+  const detailReads = [];
   const reads = [];
   const logout = Promise.withResolvers();
   const pending = new Set([logout]);
@@ -121,11 +130,11 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
     return once(events, name, { signal: AbortSignal.timeout(timeout) });
   }
 
-  function holdRead(member, cursor, status = 200) {
+  function holdRead(member, cursor, status = 200, headers) {
     const latch = Promise.withResolvers();
     const started = waitFor('held-read');
     const settled = Promise.withResolvers();
-    heldRead = { member, cursor, latch, status, settled };
+    heldRead = { member, cursor, latch, status, headers, settled };
     pending.add(latch);
     return { started, release: () => latch.resolve(), settled: settled.promise };
   }
@@ -182,7 +191,10 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
       tickets.set(ticket, member);
       return reply(res, { ticket, path: stream, expiresInSeconds: 60 });
     }
-    if (req.method === 'GET' && url.pathname === detail) return reply(res, summary(member));
+    if (req.method === 'GET' && url.pathname === detail) {
+      detailReads.push(member.id);
+      return reply(res, summary(member));
+    }
     if (req.method === 'GET' && url.pathname === detail + '/messages') {
       const cursor = Number(url.searchParams.get('cursor') ?? -1);
       const lastSeq = member.history.at(-1)?.seq ?? 0;
@@ -194,12 +206,12 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
       const nextCursor = messages.at(-1)?.seq ?? cursor;
       const body = { messages, hasNext: nextCursor < lastSeq, nextCursor, lastSeq };
       if (heldRead?.member === member && heldRead.cursor === cursor) {
-        const { latch, status, settled } = heldRead;
+        const { latch, status, headers, settled } = heldRead;
         heldRead = undefined;
         events.emit('held-read');
         await latch.promise;
         pending.delete(latch);
-        reply(res, status === 200 ? body : null, status);
+        reply(res, status === 200 ? body : null, status, headers);
         settled.resolve();
         return;
       }
@@ -319,6 +331,42 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
     const page = await context.newPage();
     page.setDefaultTimeout(timeout);
     await page.clock.install();
+    if (readRetry) {
+      await page.exposeFunction('recordSupportSocketEvent', (type) => {
+        events.emit('browser-socket-' + type);
+      });
+      await page.addInitScript(
+        (detail) => {
+          const attempts = [];
+          window.supportReadAttempts = attempts;
+          const nativeFetch = window.fetch;
+          const messages = detail + '/messages';
+          window.fetch = (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input, window.location.href);
+            const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+            if (method === 'GET' && (url.pathname === detail || url.pathname === messages)) {
+              attempts.push(url.pathname + url.search);
+            }
+            return nativeFetch(input, init);
+          };
+
+          const NativeWebSocket = window.WebSocket;
+          window.WebSocket = class extends NativeWebSocket {
+            constructor(...args) {
+              super(...args);
+              // 앱이 등록한 핸들러 뒤에서 실제 브라우저 이벤트 도착을 확인한다.
+              this.addEventListener('open', () => {
+                this.addEventListener('close', () => window.recordSupportSocketEvent('close'));
+                this.addEventListener('message', ({ data }) => {
+                  window.recordSupportSocketEvent(JSON.parse(data).type);
+                });
+              });
+            }
+          };
+        },
+        api + '/' + a.id,
+      );
+    }
     await page.bringToFront();
     assert.equal((await page.goto(careUrl)).status(), 200);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
@@ -362,6 +410,115 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
     await assertHistory(a.history);
     assert.equal(await agentNotice.count(), 0);
     assert.equal(await aiNotice.count(), 0);
+
+    if (readRetry) {
+      beforeClose.release();
+      await status(labels.reconnecting).waitFor({ state: 'hidden' });
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+      const refresh = dialog.getByRole('button', { name: labels.refresh, exact: true });
+      const initialHistory = a.history.slice();
+      const retryAfter = 5;
+      const socketBackoff = 1500;
+      const limitedReads = [0, 1, 1].map((cursor) => [a.id, cursor]);
+      const detailPath = api + '/' + a.id;
+      const historyPath = detailPath + '/messages?cursor=';
+      const attemptsDuringLimit = [
+        historyPath + '0',
+        detailPath,
+        historyPath + '1',
+        detailPath,
+        historyPath + '1',
+      ];
+      const limited = holdRead(a, 1, 429, { 'retry-after': String(retryAfter) });
+      const limitedResponse = readResponse(page, a, 1);
+      const successfulDetail = page.waitForResponse(
+        (response) =>
+          response.url() === origin + api + '/' + a.id && response.request().method() === 'GET',
+      );
+      const reconnect = waitFor('subscribe');
+      const snapshot = waitFor('browser-socket-snapshot');
+      addMessage(a, 'Automation completed during the interruption', 'AI');
+      const reply = addMessage(a, 'Agent reply confirmed after the read limit');
+      statuses.set(a.id, 'HUMAN_ACTIVE');
+      old.close(1012);
+      await assertAccessibleStatus(labels.reconnecting);
+      await page.clock.runFor(socketBackoff);
+      const [limitedSocket] = await reconnect;
+      await snapshot;
+      await page.clock.runFor(100);
+      await limited.started;
+      const detailResponse = await successfulDetail;
+      assert.equal(detailResponse.status(), 200);
+      assert.equal((await detailResponse.json()).dataBody.status, 'HUMAN_ACTIVE');
+      await refresh.focus();
+      limited.release();
+      const errorResponse = await limitedResponse;
+      assert.equal(errorResponse.status(), 429);
+      assert.equal(await errorResponse.headerValue('retry-after'), String(retryAfter));
+      await assertAccessibleStatus(labels.realtimeUnavailable);
+      assert.ok(await refresh.isDisabled());
+      assert.ok(await close.evaluate((button) => button === document.activeElement));
+      assert.deepEqual(detailReads, [a.id, a.id]);
+      assert.deepEqual(reads, limitedReads);
+      await refresh.evaluate((button) => button.click());
+
+      const closed = waitFor('browser-socket-close');
+      const reconnectDuringLimit = waitFor('subscribe');
+      const snapshotDuringLimit = waitFor('browser-socket-snapshot');
+      limitedSocket.close(1012);
+      await closed;
+      // 재접속 지터의 상한까지 진행해도 조회 제한 시각보다 이르다.
+      await page.clock.runFor(socketBackoff);
+      const [reconnected] = await reconnectDuringLimit;
+      await snapshotDuringLimit;
+      const statusNotification = waitFor('browser-socket-conversation.status.changed');
+      notify(reconnected, reply);
+      notify(reconnected, reply);
+      reconnected.send(
+        JSON.stringify({
+          type: 'conversation.status.changed',
+          conversationId: a.id,
+          status: 'HUMAN_ACTIVE',
+          lastSeq: reply.seq,
+        }),
+      );
+      await statusNotification;
+      assert.deepEqual(
+        subscriptions.map(([id, cursor]) => [id, cursor]),
+        [1, 1, 1].map((cursor) => [a.id, cursor]),
+      );
+      assert.equal(new Set(subscriptions.map(([, , ticket]) => ticket)).size, 3);
+
+      await page.clock.runFor(retryAfter * 1000 - socketBackoff - 1);
+      await assertAccessibleStatus(labels.realtimeUnavailable);
+      await assertAccessibleStatus(labels.waiting);
+      assert.equal(await status(labels.connected).count(), 0);
+      assert.equal(await agentNotice.count(), 0);
+      assert.equal(await aiNotice.count(), 0);
+      await assertHistory(initialHistory);
+      assert.ok(await refresh.isDisabled());
+      await refresh.evaluate((button) => button.click());
+      assert.deepEqual(detailReads, [a.id, a.id]);
+      assert.deepEqual(reads, limitedReads);
+      assert.deepEqual(await page.evaluate(() => window.supportReadAttempts), attemptsDuringLimit);
+
+      await page.clock.runFor(1);
+      await assertAccessibleStatus(labels.connected);
+      await assertAccessibleStatus(labels.newAgentReply);
+      assert.equal(await agentNotice.count(), 1);
+      await status(labels.realtimeUnavailable).waitFor({ state: 'hidden' });
+      await assertHistory(a.history);
+      assert.ok(await refresh.isEnabled());
+      assert.deepEqual(detailReads, [a.id, a.id, a.id]);
+      assert.deepEqual(reads, [...limitedReads, [a.id, 1], [a.id, 2]]);
+      assert.deepEqual(await page.evaluate(() => window.supportReadAttempts), [
+        ...attemptsDuringLimit,
+        detailPath,
+        historyPath + '1',
+        historyPath + '2',
+      ]);
+      return;
+    }
 
     // 기존 조회에 포함되지 않은 자동 답변 두 건을 재접속 REST에서 읽는다.
     const reconnect = waitFor('subscribe');
@@ -718,5 +875,10 @@ async function verifyReconnect(locale, { support: labels, customerCare, header, 
 for (const [locale, dictionary] of Object.entries({ ko, en })) {
   test(locale + ' 회원 상담 작성자·이관·재연결과 계정 전환 격리', { timeout: 75_000 }, () =>
     verifyReconnect(locale, dictionary),
+  );
+  test(
+    locale + ' 재접속 상담 조회가 Retry-After 이후 기존 커서에서 복구된다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { readRetry: true }),
   );
 }
