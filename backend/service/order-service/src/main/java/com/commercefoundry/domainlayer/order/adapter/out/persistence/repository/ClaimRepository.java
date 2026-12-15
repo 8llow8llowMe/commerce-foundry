@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.adapter.out.persistence.repository;
 
 import com.commercefoundry.domainlayer.order.adapter.out.persistence.entity.ClaimEntity;
+import com.commercefoundry.domainlayer.order.application.port.out.query.MemberClaimStatusCountQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.OrderItemClaimQuantityQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.OrderItemQuantityQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
@@ -75,4 +76,21 @@ public interface ClaimRepository extends JpaRepository<ClaimEntity, Long> {
          order by c.nextAttemptAt asc, c.id asc
         """)
     List<ClaimEntity> findRetryTargets(Claim.Type type, Collection<Claim.Status> statuses, Instant now, Limit limit);
+
+    /**
+     * 회원 범위 클레임 상태 관측 (#884 BE-2) — 이 회원 주문들의 클레임을 (유형, 상태, REFUND_FAILED 일 때만 실패 코드)로 센다. 같은 주문의 여러 클레임은 각각 센다.
+     * 주문은 {@code idx_orders_member_id_id}, 클레임은 {@code uk_claim_order_id_request_key} 의 앞 열(order_id)로 찾는다. 실패 코드 칸은 REFUND_FAILED 만 남겨
+     * 다른 종결 실패(RESTORATION_FAILED)의 코드로 행이 갈라지지 않게 한다. case 식은 enum 리터럴이라 SELECT · GROUP BY 가 같은 SQL 식이 된다
+     * (파라미터로 두면 PostgreSQL 이 두 식을 다른 식으로 본다). 분류(UNCONFIRMED · WAITING · OTHER)와 정렬은 부르는 쪽이 한다.
+     */
+    @Query("""
+        select new com.commercefoundry.domainlayer.order.application.port.out.query.MemberClaimStatusCountQueryResult(c.type, c.status,
+               case when c.status = com.commercefoundry.domainlayer.order.domain.model.Claim.Status.REFUND_FAILED then c.failureCode else null end,
+               count(c))
+          from ClaimEntity c
+         where c.orderId in (select o.id from OrderEntity o where o.memberId = :memberId)
+         group by c.type, c.status,
+               case when c.status = com.commercefoundry.domainlayer.order.domain.model.Claim.Status.REFUND_FAILED then c.failureCode else null end
+        """)
+    List<MemberClaimStatusCountQueryResult> countByStatusOfMember(long memberId);
 }
