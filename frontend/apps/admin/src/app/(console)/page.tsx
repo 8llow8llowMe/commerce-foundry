@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { HomeAlerts } from '@/components/home/HomeAlerts';
 import { HomeMetrics } from '@/components/home/HomeMetrics';
 import {
+  HomeAssistantQuestionEntry,
   HomeAssistantQuestionRecovery,
   HomeOperationsAssistant,
 } from '@/components/home/HomeOperationsAssistant';
@@ -66,7 +67,9 @@ export default function AdminHomePage() {
           <h3 id="home-assistant-intake-title" className="font-medium">
             새 질문 접수
           </h3>
-          <p className="mt-1 text-muted-fg">현재 새 질문을 입력하거나 제출할 수 없습니다.</p>
+          <Suspense>
+            <HomeAssistantQuestionEntry />
+          </Suspense>
         </section>
         <Suspense>
           <HomeAssistantQuestionRecovery />

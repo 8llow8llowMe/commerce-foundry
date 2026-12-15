@@ -351,7 +351,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
 
   gateway.setMode('regular');
 
-  await t.test('운영 비서는 질문 접수 제한과 리포트 조회·재조회 상태를 구분한다', () =>
+  await t.test('운영 비서는 질문 접수 칸과 리포트 조회·재조회 상태를 구분한다', () =>
     withPage(async (page) => {
       gateway.setObservationMode(503);
       const started = gateway.reads.length;
@@ -368,7 +368,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
       const report = assistant.getByRole('region', { name: '최근 완료 일자의 정기 매출 리포트' });
       const reportStatus = report.getByRole('status');
       const refresh = report.getByRole('button', { name: '리포트 상태 다시 불러오기' });
-      const unavailable = '현재 새 질문을 입력하거나 제출할 수 없습니다.';
+      const send = intake.getByRole('button', { name: '질문 보내기', exact: true });
       const readFailure = '정기 매출 리포트 상태를 불러오지 못했습니다.';
       const initial = gateway.holdObservation();
       let retryObservation;
@@ -378,10 +378,10 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         await expectHomeRead(initial.arrived, 'Initial report');
         await expectVisibleText(reportStatus, '정기 매출 리포트 상태를 불러오는 중입니다.');
         const initialStatus = await reportStatus.elementHandle();
-        await expectVisibleText(intake, unavailable);
+        await send.waitFor({ state: 'visible' });
         await lookup.getByRole('textbox', { name: '발급된 질문 ID' }).waitFor();
         assert.equal(await intake.getByRole('textbox').count(), 0);
-        assert.equal(await intake.getByRole('button').count(), 0);
+        assert.equal(await intake.getByRole('button').count(), 1);
         initial.release();
         await expectVisibleText(reportStatus, readFailure);
         assert.ok(initialStatus);
@@ -400,7 +400,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         assert.equal(await refresh.getAttribute('aria-disabled'), 'true');
         assert.equal(await refresh.evaluate((button) => button === document.activeElement), true);
         await page.keyboard.press('Enter');
-        await expectVisibleText(intake, unavailable);
+        await send.waitFor({ state: 'visible' });
         assert.equal(
           await lookup.getByRole('textbox', { name: '발급된 질문 ID' }).isEnabled(),
           true,
@@ -421,7 +421,7 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         await expectSalesLink(report, '저장된 리포트 보기', detail);
         assert.equal(await reportStatus.getByRole('link').count(), 0);
         assert.equal(await report.locator('time').getAttribute('datetime'), '2026-12-02');
-        await expectVisibleText(intake, unavailable);
+        await send.waitFor({ state: 'visible' });
         assert.equal(await assistant.getByRole('textbox').count(), 1);
         assert.deepEqual(
           gateway.reads
@@ -477,7 +477,9 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         assert.equal(await refresh.count(), 0);
         assert.equal(await detail.count(), 0);
         assert.equal(await reportStatus.evaluate((node) => node === document.activeElement), true);
-        await expectVisibleText(assistant, '현재 새 질문을 입력하거나 제출할 수 없습니다.');
+        await assistant
+          .getByRole('button', { name: '질문 보내기', exact: true })
+          .waitFor({ state: 'visible' });
         assert.deepEqual(
           gateway.reads
             .slice(started)

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ASSISTANT_QUESTION_OPERATOR_HEADER,
+  ASSISTANT_QUESTION_PATH,
+  ASSISTANT_QUESTION_SESSION_CHANGED,
+} from '@/lib/assistant/question-intake';
+import {
   PREFLIGHT_OPERATOR_HEADER,
   PREFLIGHT_REGISTRATION_PATH,
   PREFLIGHT_SESSION_CHANGED,
@@ -472,5 +477,94 @@ describe('재주문 추천 설명 요청의 세션 일치 확인', () => {
       expect((await GET(request({ method: 'GET', path }))).status).toBe(200);
     }
     expect(upstream).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('운영 비서 질문 접수의 세션 일치 확인', () => {
+  const body = JSON.stringify({
+    periodType: 'DAILY',
+    date: '2026-12-02',
+    currency: 'KRW',
+    sourceSalesReportJobId: '72',
+  });
+
+  function request({
+    method = 'POST',
+    path = ASSISTANT_QUESTION_PATH,
+    actor,
+    cookieId = '200',
+    origin = BASE,
+  }: {
+    method?: string;
+    path?: string;
+    actor?: string;
+    cookieId?: string | null;
+    origin?: string;
+  } = {}) {
+    const headers = new Headers({ Origin: origin });
+    if (cookieId) headers.set('Cookie', `cf_admin_at=${cookie(cookieId)}`);
+    if (actor !== undefined) headers.set(ASSISTANT_QUESTION_OPERATOR_HEADER, actor);
+    if (method === 'POST') {
+      headers.set('Content-Type', 'application/json');
+      headers.set('Idempotency-Key', '00000000-0000-4000-8000-000000000002');
+    }
+    return new Request(BASE + path, {
+      method,
+      headers,
+      body: method === 'POST' ? body : undefined,
+    });
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream.mockReset().mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { actor: '100' },
+    { actor: undefined },
+    { actor: '200', cookieId: null },
+    { actor: '100', path: ASSISTANT_QUESTION_PATH + '/' },
+    { actor: '100', path: ASSISTANT_QUESTION_PATH.replace('questions', 'quest%69ons') + ';p=1' },
+    { path: ASSISTANT_QUESTION_PATH.replace('/questions', '//questions') },
+  ])('작업자가 현재 쿠키와 다르면 질문 접수 POST를 막는다 %j', async (init) => {
+    const { POST } = await import('./route');
+    const rejected = await POST(request(init));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('Cache-Control')).toBe('no-store');
+    expect(await rejected.json()).toMatchObject({
+      dataHeader: { resultCode: ASSISTANT_QUESTION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('같은 세션이면 본문 · 멱등 키 · 쿠키의 Bearer만 중계하고 작업자 헤더는 소비한다', async () => {
+    const { POST } = await import('./route');
+    const receipt = { dataHeader: { success: true }, dataBody: { questionId: '952' } };
+    upstream.mockResolvedValueOnce(Response.json(receipt, { status: 202 }));
+    const response = await POST(request({ actor: '200' }));
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual(receipt);
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toContain(ASSISTANT_QUESTION_PATH);
+    const forwarded = new Headers(init?.headers);
+    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('200')}`);
+    expect(forwarded.get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000002');
+    expect(forwarded.has(ASSISTANT_QUESTION_OPERATOR_HEADER)).toBe(false);
+    expect(new TextDecoder().decode(init?.body as ArrayBuffer)).toBe(body);
+  });
+
+  it('다른 출처는 같은 세션이어도 막고 결과 조회 GET에는 작업자 헤더를 요구하지 않는다', async () => {
+    const { POST, GET } = await import('./route');
+    expect((await POST(request({ actor: '200', origin: 'https://other.example' }))).status).toBe(
+      403,
+    );
+    expect(upstream).not.toHaveBeenCalled();
+    expect(
+      (await GET(request({ method: 'GET', path: ASSISTANT_QUESTION_PATH + '/952' }))).status,
+    ).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
   });
 });
