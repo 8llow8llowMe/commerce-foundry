@@ -1188,6 +1188,8 @@ class ContributionMarginReportRequestPostgresTest {
         assertThat(result).bodyJson().extractingPath(dollar + ".marginRanking[0].totals.contributionMargin.amount").isEqualTo(-300);
         assertThat(result).bodyJson().extractingPath(dollar + ".marginRanking[0].totals.contributionMargin.currency").isEqualTo("USD");
         assertThat(result).bodyJson().doesNotHavePath("$.dataBody.resultJson");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.notices").asArray().containsExactly(
+            "광고비·고정비·실제 택배비·판매자 부담 반품 배송비는 집계에서 제외됩니다.", "공헌이익은 회계 순이익과 다른 지표입니다.");
 
         assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk();
         assertError(getReport(jobId, 3623L, MemberRole.MANAGER), 403, "SECURITY_005");
@@ -1236,6 +1238,7 @@ class ContributionMarginReportRequestPostgresTest {
         var successfulEmpty = getReport(queued, OWNER, MemberRole.OWNER);
         assertThat(successfulEmpty).hasStatusOk().bodyJson().extractingPath("$.dataBody.currency").isEqualTo("KRW");
         assertThat(successfulEmpty).bodyJson().extractingPath("$.dataBody.currencies").asArray().isEmpty();
+        assertThat(successfulEmpty).bodyJson().extractingPath("$.dataBody.notices").asArray().hasSize(2);
     }
 
     @Test
