@@ -47,7 +47,7 @@ gh pr list -R 8llow8llowMe/commerce-foundry --state open \
 ```
 
 - 실패 원인은 `gh run view <run-id> --log-failed` 에서 직접 확인한 줄만 쓴다. 추측하지 않는다.
-- 세션이 목록에 없거나(Remote Control 꺼짐·세션 종료) 전송이 실패하면 슬롯을 `BLOCKED` 로 두고 사용자에게 보고한다. PR 댓글로 대신 지시하지 않는다(클라우드 세션은 GitHub 를 지켜보지 않는다).
+- 세션이 목록에 없거나(Remote Control 꺼짐·세션 종료) 전송이 실패하면 슬롯을 `BLOCKED` 로 두고, 위 알림 전문을 사용자에게 건네 그 claude.ai/code 세션에 붙여 달라고 요청한다. PR 댓글로 대신 지시하지 않는다(클라우드 세션은 GitHub 를 지켜보지 않는다). 로컬 하위 에이전트로 대신 고치게 하지 않는다.
 
 ### 5. 머지 후 정리
 
@@ -82,14 +82,16 @@ gh issue list -R 8llow8llowMe/commerce-foundry --state open --limit 100 \
 ### 배정 기록
 
 보내기 **전에** 장부에 `key`(`S<n>-<이슈>-<회차>`)·슬롯·이슈·`baseSha`(`git rev-parse origin/develop`)·`status: WAITING` 을 적는다. 그다음 메시지를 보낸다.
-- 기존 세션: `SendMessage` (to = 장부의 세션 이름/ID)
-- 새 세션: `claude --cloud "<배정 메시지>"` 후 세션 ID 를 장부에 채운다.
+- 기존 클라우드 세션: `SendMessage` (to = `ListAgents` 에 보이는 그 클라우드 세션 이름). Remote Control 이 꺼져 목록에 없으면 메시지 전문을 사용자에게 건네 그 세션에 붙여 달라고 요청한다.
+- 새 세션: [시작과 연결 §2](setup.md#2-슬롯-s1s10-연결) 의 ①~③ 으로 연 뒤 세션 ID·링크를 장부에 채운다.
+- 금지: Agent 도구로 새로 띄우기, 로컬 하위 에이전트(`a` + 16자리 ID)에 `SendMessage` 로 보내기. 슬롯이 로컬에서 도는 것을 발견하면 배정을 멈추고 사용자에게 보고한다.
 
 작업자의 착수 보고나 PR 생성이 확인되면 `RUNNING`·`PR_OPEN` 으로 바꾼다.
 
 ## 배정 메시지
 
 변수만 채워 전문을 보낸다. 자격증명·고객 정보는 넣지 않는다.
+작업자는 클라우드 VM 에 있어 감독 PC 의 파일을 읽지 못한다. **로컬 경로(`D:/…`, `../commerce-foundry-wt/.tmp/…`, 공통 규칙 파일, Gradle 순번표·잠금)를 메시지에 넣지 않고**, 지킬 규칙은 아래처럼 본문에 직접 싣는다. 클라우드 세션은 각자 빌드하므로 로컬 Gradle 순번표 규칙은 해당 없다.
 
 ```text
 [감독 배정] S<n> · 이슈 #<번호> · 배정 키 <키>
@@ -105,6 +107,7 @@ gh issue list -R 8llow8llowMe/commerce-foundry --state open --limit 100 \
 2. /orchestrator 로 작업을 분류해 구현 → 검증 → 검토한다. 결제·주문·재고를 건드리면 /payment-guard · /order-flow-guard 를 돌린다.
 3. 검증 명령을 실제로 돌리고, 결과와 함께 /pr 로 develop PR 을 올린다.
    이슈를 다 끝내지 못하면 Closes 대신 Issue Number: #<번호> 로 연결한다.
+   Docker 가 없어 Testcontainers 시험이 건너뛰어지면 그렇게 적고, PR CI 결과를 확인해 PR 댓글로 남긴다.
 4. 이슈를 새로 나눠야 하면 먼저 감독에게 알린다. 승인받은 경우에만 /issue 를 쓴다.
 
 지킬 것
@@ -112,6 +115,9 @@ gh issue list -R 8llow8llowMe/commerce-foundry --state open --limit 100 \
 - git add -A / git add . / git stash 금지. 경로를 하나씩 스테이징한다.
 - 머지하지 않는다(감독이 한다). 운영 DDL·데이터 이관은 적용하지 않고 PR 본문 DDL 항목에 적는다.
 - HANDOFF 파일·임시 패치·IP 는 커밋하지 않는다.
+- 새 오류 코드는 develop 과 열린 PR 에서 같은 번호가 없는지 확인한다. rebase 할 때마다 다시 확인한다.
+- 내 PR 이 CONFLICTING 이 되면 develop 으로 rebase 하고 다시 검증한 뒤 force-with-lease 로 push 한다.
+- 이 메시지에 없는 로컬 파일·경로를 찾지 않는다. 필요한 규칙은 저장소의 CLAUDE.md 와 각 워크스페이스 docs/ 가 정본이다.
 
 보고 (한국어)
 - 착수 시: "배정 키 <키> 착수" 또는 차단 사유.
