@@ -245,6 +245,9 @@ ID의 JSON 타입은 문자열이며, 상태에 해당하는 기록이 없는 �
 - 단위마다 독립이다. 한 단위의 예외 · 락 경합은 warn(같은 원인은 주기마다 한 번) 뒤 다음 주기에 다시 시도한다.
 - `operations.sales-report.enabled=false` 이거나 `operations.jobs.planner.schedules` 에 `SALES_REPORT` 항목이 있으면 **기동하지 않는다** —
   두 경로는 중복 방지 키가 달라 같은 기간 리포트가 두 번 생긴다. 둘 중 하나만 쓴다.
+- 검증: 합성 PostgreSQL 시험 `SalesReportSchedulerPostgresTest` 가 실제 빈 · planner 락으로 서울 월요일 · 1일의 단위 시각 전후 주기, 늦은 기동(최근 기간만 등록 · 누락일 `NOT_RUN`),
+  성공 · 실패로 끝난 기간의 재등록 없음(`GENERATED` · `FINISHED_WITHOUT_REPORT`), 락 경합(`BUSY`) 뒤 다음 주기 등록을 확인한다.
+  planner 락(ShedLock)은 리스 만료를 자체 시스템 시계로 판정하므로 주입 시계를 과거로 옮긴 시험에서는 경합이 재현되지 않는다 — 경합 시험만 실제 시각에서 돈다.
 
 **대안 — 플래너 항목(실행 시점 기준 기간)**. `operations.jobs.planner.schedules`(기본 `[]`)에 아래 항목을 더한다. payload 에 날짜가 없어 실행 시점의 어제 · 지난주 · 지난달을 만든다 —
 대기 · 재시도로 실행이 자정을 넘기면 기간이 밀리고, 관측 API 의 `NOT_RUN` 판정에도 쓰이지 않는다.
