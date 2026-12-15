@@ -4,12 +4,15 @@ import {
   lowStockFlags,
   lowStockHref,
   lowStockOptionLabel,
+  lowStockThresholdSource,
   parseLowStockList,
   parseLowStockQuery,
   type LowStockItem,
 } from './low';
 
 const ok = { code: 'ON_SALE', name: '판매중', description: '' };
+const fixed = { code: 'FIXED', name: '고정 기준', description: '' };
+const velocity = { code: 'SALES_VELOCITY', name: '판매 속도 기준', description: '' };
 
 const item = (patch: Partial<LowStockItem> = {}): LowStockItem => ({
   skuId: '11',
@@ -18,6 +21,9 @@ const item = (patch: Partial<LowStockItem> = {}): LowStockItem => ({
   optionValueKey: '41:52',
   availableQuantity: 2,
   thresholdQuantity: 5,
+  configuredThresholdQuantity: 5,
+  velocityThresholdQuantity: null,
+  thresholdBasis: fixed,
   productVisible: true,
   productSaleStatus: ok,
   skuSaleStatus: ok,
@@ -56,8 +62,45 @@ describe('품절 임박 응답 검증', () => {
     expect(parseLowStockList(page([]))?.totalElements).toBe(0);
   });
 
+  it('판매 속도 기준 칸을 그대로 받는다', () => {
+    const raised = item({
+      thresholdQuantity: 42,
+      configuredThresholdQuantity: 5,
+      velocityThresholdQuantity: 42,
+      thresholdBasis: velocity,
+    });
+    expect(parseLowStockList(page([raised]))?.contents).toEqual([raised]);
+  });
+
+  it('새 칸이 없는 이전 응답은 고정 기준으로 본다', () => {
+    const legacy: Record<string, unknown> = { ...item({ thresholdQuantity: 7 }) };
+    delete legacy.configuredThresholdQuantity;
+    delete legacy.velocityThresholdQuantity;
+    delete legacy.thresholdBasis;
+    expect(parseLowStockList(page([legacy]))?.contents).toEqual([
+      item({
+        thresholdQuantity: 7,
+        configuredThresholdQuantity: 7,
+        velocityThresholdQuantity: null,
+        thresholdBasis: null,
+      }),
+    ]);
+  });
+
+  it('응답에 없는 칸은 화면 항목에 싣지 않는다', () => {
+    const parsed = parseLowStockList(page([{ ...item(), extra: 'x' }]));
+    expect(parsed?.contents[0]).toEqual(item());
+  });
+
   it.each([
     ['null', null],
+    ['고정 기준 문자열', page([{ ...item(), configuredThresholdQuantity: '5' }])],
+    ['고정 기준 음수', page([{ ...item(), configuredThresholdQuantity: -1 }])],
+    ['고정 기준 null', page([{ ...item(), configuredThresholdQuantity: null }])],
+    ['판매 속도 기준 소수', page([{ ...item(), velocityThresholdQuantity: 1.5 }])],
+    ['기준 출처 문자열', page([{ ...item(), thresholdBasis: 'FIXED' }])],
+    ['기준 출처 null', page([{ ...item(), thresholdBasis: null }])],
+    ['기준 출처 코드 없음', page([{ ...item(), thresholdBasis: { ...fixed, code: '' } }])],
     ['목록 아님', { ...page([]), contents: {} }],
     ['건수 음수', { ...page([]), totalElements: -1 }],
     ['페이지 누락', { contents: [], size: 20, totalElements: 0, totalPages: 0 }],
@@ -85,5 +128,42 @@ describe('품절 임박 표시', () => {
   it('옵션 값 아이디 대신 옵션 여부만 알린다', () => {
     expect(lowStockOptionLabel({ optionValueKey: '' })).toBe('옵션 없음');
     expect(lowStockOptionLabel({ optionValueKey: '41:52' })).toBe('옵션 SKU');
+  });
+
+  it('판매 속도로 올린 기준은 쉬운 말과 직접 정한 기준을 함께 보인다', () => {
+    const source = lowStockThresholdSource(
+      item({
+        thresholdQuantity: 1200,
+        configuredThresholdQuantity: 1000,
+        thresholdBasis: velocity,
+      }),
+    );
+    expect(source).toEqual({ label: '판매 속도로 올린 기준', detail: '직접 정한 기준 1,000개' });
+  });
+
+  it('고정 기준은 직접 정한 기준이라고만 보인다', () => {
+    expect(lowStockThresholdSource(item())).toEqual({ label: '직접 정한 기준', detail: null });
+  });
+
+  it('모르는 출처는 서버 이름으로 보이고 코드는 보이지 않는다', () => {
+    const unknown = { code: 'SEASONAL', name: '시즌 기준', description: '' };
+    expect(lowStockThresholdSource(item({ thresholdBasis: unknown }))).toEqual({
+      label: '시즌 기준',
+      detail: null,
+    });
+    const blank = { code: 'SEASONAL', name: ' ', description: '' };
+    expect(lowStockThresholdSource(item({ thresholdBasis: blank })).label).toBeNull();
+    expect(
+      lowStockThresholdSource(
+        item({ thresholdBasis: unknown, thresholdQuantity: 9, configuredThresholdQuantity: 5 }),
+      ).detail,
+    ).toBe('직접 정한 기준 5개');
+  });
+
+  it('출처가 없는 이전 응답은 수량만 보인다', () => {
+    expect(lowStockThresholdSource(item({ thresholdBasis: null }))).toEqual({
+      label: null,
+      detail: null,
+    });
   });
 });
