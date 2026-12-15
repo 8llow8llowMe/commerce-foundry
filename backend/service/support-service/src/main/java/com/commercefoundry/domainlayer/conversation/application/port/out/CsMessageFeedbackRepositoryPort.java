@@ -1,8 +1,11 @@
 package com.commercefoundry.domainlayer.conversation.application.port.out;
 
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackCountQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonCountQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonSummaryQuery;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +35,15 @@ public interface CsMessageFeedbackRepositoryPort {
      * 커서는 제외하고, 더 읽을 행이 있을 때 마지막 반환 행으로 다음 커서를 만든다.
      */
     Page findForImprovement(CsMessageFeedbackImprovementQuery query);
+
+    /**
+     * 작성 시각 반개구간의 피드백을 사유별로 센다 — 행 수와 서로 다른 메시지 수. 행이 없는 사유는 결과에 없고 순서는 정하지 않는다.
+     * {@link #countAll} 과 같은 스냅숏으로 읽으려면 호출자가 반복 읽기 트랜잭션 하나에서 함께 부른다.
+     */
+    List<CsMessageFeedbackReasonCountQueryResult> countByReason(CsMessageFeedbackReasonSummaryQuery query);
+
+    /** 작성 시각 반개구간의 전체 피드백 행 수와 사유와 무관한 서로 다른 메시지 수. 행이 없으면 둘 다 0 이다. */
+    CsMessageFeedbackCountQueryResult countAll(CsMessageFeedbackReasonSummaryQuery query);
 
     /** 마지막 페이지 또는 빈 페이지의 nextCursor 는 null 이다. */
     record Page(List<CsMessageFeedbackQueryResult> items, Cursor nextCursor) {
