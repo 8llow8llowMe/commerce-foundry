@@ -111,6 +111,9 @@ const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: AdminRe
   ['/jobs', 'REPORT_READ'],
   ['/analytics', 'REPORT_READ'],
   ['/reports/sales', 'REPORT_READ'],
+  // 상세 API 는 REPORT_READ 와 COST_READ 를 함께 요구한다. COST_READ 를 가진 역할(ADMIN · OWNER)은 REPORT_READ 도 가져
+  // 비용 권한 하나로 가른다. 서버가 403 이면 `AccessNotice` 가 안내한다.
+  ['/reports/contribution-margins', 'COST_READ'],
   ['/assistant/questions', 'REPORT_READ'],
   ['/admins', 'STAFF_READ'],
   ['/audit-logs', 'SECURITY_READ'],

@@ -111,6 +111,21 @@ describe('canAccessPath', () => {
     expect(requiredPermissionOf('/reports/sales-summary')).toBeNull();
   });
 
+  it('공헌이익 리포트 상세는 비용 조회 권한(COST_READ)이 있는 역할만 들어간다', () => {
+    const path = '/reports/contribution-margins/4611686018427387904';
+    expect(requiredPermissionOf(path)).toBe('COST_READ');
+    expect(canAccessPath(permissionsOf('ADMIN'), path, 'ADMIN')).toBe(true);
+    expect(canAccessPath(permissionsOf('OWNER'), path, 'OWNER')).toBe(true);
+    expect(canAccessPath(permissionsOf('MANAGER'), path, 'MANAGER')).toBe(false);
+    expect(canAccessPath(permissionsOf('STAFF'), path, 'STAFF')).toBe(false);
+    // 상세 API 는 REPORT_READ 도 요구한다 — COST_READ 를 가진 역할은 모두 REPORT_READ 도 가진다
+    for (const role of ['ADMIN', 'OWNER', 'MANAGER', 'STAFF'] as const) {
+      const permissions = permissionsOf(role) ?? [];
+      if (permissions.includes('COST_READ')) expect(permissions).toContain('REPORT_READ');
+    }
+    expect(requiredPermissionOf('/reports/sales/1')).toBe('REPORT_READ');
+  });
+
   it('MANAGER 는 결제 확인(정산) · 관리자 계정(직원 관리)에 들어갈 수 없다', () => {
     const manager = permissionsOf('MANAGER');
     expect(canAccessPath(manager, '/payments')).toBe(false);
