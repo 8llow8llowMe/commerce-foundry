@@ -2,6 +2,7 @@ import { ApiError } from '@cf/api-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FORBIDDEN_INLINE } from '@/lib/api-errors';
 import {
+  currentLatestDate,
   expectedJobCount,
   isReconcileReceipt,
   jobsToTrack,
@@ -12,6 +13,8 @@ import {
   RECONCILE_PERIOD_FUTURE,
   RECONCILE_PERIOD_INVERTED,
   RECONCILE_PERIOD_MISSING,
+  RECONCILE_RATE_LIMITED,
+  RECONCILE_REFRESH,
   RECONCILE_SESSION_EXPIRED,
   RECONCILE_UNKNOWN,
   reconcileBounds,
@@ -24,6 +27,8 @@ import {
 
 /** 한국 시간 오늘이 2026-12-15 인 날의 어제 */
 const latestDate = '2026-12-14';
+/** 한국 시간 2026-12-15 오전 9시 */
+const now = new Date('2026-12-15T00:00:00Z');
 const period = { from: '2026-12-01', to: '2026-12-14' };
 const receipt = {
   jobs: [
@@ -34,6 +39,12 @@ const receipt = {
 };
 
 describe('재대사 기간 확인', () => {
+  it('지금 시각의 한국 시간 어제를 구한다', () => {
+    expect(currentLatestDate(now)).toBe(latestDate);
+    expect(currentLatestDate(new Date('2026-12-15T14:59:59Z'))).toBe(latestDate);
+    expect(currentLatestDate(new Date('2026-12-15T15:00:00Z'))).toBe('2026-12-15');
+  });
+
   it('오늘 − 90일부터 어제까지 고를 수 있다', () => {
     expect(reconcileBounds(latestDate)).toEqual({ earliest: '2026-09-16', latest: '2026-12-14' });
     expect(reconcilePeriodError({ from: '2026-09-16', to: '2026-12-14' }, latestDate)).toBeNull();
@@ -41,13 +52,13 @@ describe('재대사 기간 확인', () => {
   });
 
   it.each([
-    [{ from: '', to: '2026-12-14' }, RECONCILE_PERIOD_MISSING],
-    [{ from: '2026-02-30', to: '2026-12-14' }, RECONCILE_PERIOD_MISSING],
-    [{ from: '2026-12-10', to: '2026-12-09' }, RECONCILE_PERIOD_INVERTED],
-    [{ from: '2026-12-10', to: '2026-12-15' }, RECONCILE_PERIOD_FUTURE],
-    [{ from: '2026-09-15', to: '2026-12-14' }, reconcileTooOldText('2026-09-16')],
-  ])('보내지 않을 기간을 미리 막는다 (%o)', (value, message) => {
-    expect(reconcilePeriodError(value, latestDate)).toBe(message);
+    [{ from: '', to: '2026-12-14' }, RECONCILE_PERIOD_MISSING, ['from']],
+    [{ from: '2026-02-30', to: '' }, RECONCILE_PERIOD_MISSING, ['from', 'to']],
+    [{ from: '2026-12-10', to: '2026-12-09' }, RECONCILE_PERIOD_INVERTED, ['from', 'to']],
+    [{ from: '2026-12-10', to: '2026-12-15' }, RECONCILE_PERIOD_FUTURE, ['to']],
+    [{ from: '2026-09-15', to: '2026-12-14' }, reconcileTooOldText('2026-09-16'), ['from']],
+  ])('보내지 않을 기간을 미리 막고 오류 칸을 알린다 (%o)', (value, message, fields) => {
+    expect(reconcilePeriodError(value, latestDate)).toEqual({ message, fields });
   });
 
   it('7일 묶음 수를 예상한다', () => {
@@ -98,6 +109,14 @@ describe('재대사 요청', () => {
   const envelope = (dataBody: unknown, status: number) =>
     Response.json({ dataHeader: { success: true }, dataBody }, { status });
 
+  it('작업을 종료일 내림차순으로 정렬해 돌려준다', async () => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockResolvedValueOnce(
+      envelope({ ...receipt, jobs: [receipt.jobs[1], receipt.jobs[0]] }, 202),
+    );
+    await expect(requestSettlementReconcile(period)).resolves.toEqual(receipt);
+  });
+
   it('기간만 실어 POST 하고 202 접수를 돌려준다', async () => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockResolvedValueOnce(envelope(receipt, 202));
@@ -117,7 +136,7 @@ describe('재대사 요청', () => {
     fetchMock.mockResolvedValueOnce(response);
     const cause = await requestSettlementReconcile(period).catch((error: unknown) => error);
     expect(cause).toBeInstanceOf(ApiError);
-    expect(reconcileFailure(cause, latestDate)).toEqual({
+    expect(reconcileFailure(cause, now)).toEqual({
       kind: 'unknown',
       message: RECONCILE_UNKNOWN,
     });
@@ -129,43 +148,54 @@ describe('재대사 요청 실패 분류', () => {
     new ApiError(kind, status, code ?? null, '합성 서버 문구');
 
   it.each([
-    ['SETTLEMENT_RECONCILE_100', RECONCILE_PERIOD_MISSING],
+    ['SETTLEMENT_RECONCILE_100', RECONCILE_INVALID_PERIOD],
     ['SETTLEMENT_RECONCILE_101', RECONCILE_PERIOD_MISSING],
     ['SETTLEMENT_RECONCILE_102', RECONCILE_PERIOD_MISSING],
     ['SETTLEMENT_RECONCILE_103', RECONCILE_PERIOD_INVERTED],
     ['SETTLEMENT_RECONCILE_104', RECONCILE_PERIOD_FUTURE],
-    ['SETTLEMENT_RECONCILE_105', reconcileTooOldText('2026-09-16')],
     ['PAYMENT_100', RECONCILE_INVALID_PERIOD],
   ])('400 %s 는 기간을 두고 고치게 한다', (code, message) => {
-    expect(reconcileFailure(fail('validation', 400, code), latestDate)).toEqual({
+    expect(reconcileFailure(fail('validation', 400, code), now)).toEqual({
       kind: 'retry',
       message,
     });
   });
 
+  it('시작일 하한 400 은 실패 시점의 오늘로 날짜를 다시 계산하고 새로 고침을 안내한다', () => {
+    const cause = fail('validation', 400, 'SETTLEMENT_RECONCILE_105');
+    expect(reconcileFailure(cause, now).message).toBe(
+      `${reconcileTooOldText('2026-09-16')} ${RECONCILE_REFRESH}`,
+    );
+    // 화면을 그린 다음 날 실패했다 — 하한도 하루 뒤다
+    expect(reconcileFailure(cause, new Date('2026-12-16T00:00:00Z')).message).toBe(
+      `${reconcileTooOldText('2026-09-17')} ${RECONCILE_REFRESH}`,
+    );
+  });
+
   it('서버가 등록하지 않은 실패와 다시 눌러도 같은 실패, 결과 모름을 나눈다', () => {
-    expect(reconcileFailure(fail('unauthorized', 401), latestDate)).toEqual({
+    expect(reconcileFailure(fail('unauthorized', 401), now)).toEqual({
       kind: 'retry',
       message: RECONCILE_SESSION_EXPIRED,
     });
-    expect(reconcileFailure(fail('forbidden', 403, 'SECURITY_005'), latestDate)).toEqual({
+    expect(reconcileFailure(fail('forbidden', 403, 'SECURITY_005'), now)).toEqual({
       kind: 'blocked',
       message: FORBIDDEN_INLINE,
     });
-    expect(reconcileFailure(fail('server', 409, 'SETTLEMENT_RECONCILE_001'), latestDate)).toEqual({
+    expect(reconcileFailure(fail('server', 409, 'SETTLEMENT_RECONCILE_001'), now)).toEqual({
       kind: 'blocked',
       message: RECONCILE_DISABLED,
     });
-    expect(reconcileFailure(fail('server', 409, 'SETTLEMENT_RECONCILE_002'), latestDate)).toEqual({
+    expect(reconcileFailure(fail('server', 409, 'SETTLEMENT_RECONCILE_002'), now)).toEqual({
       kind: 'retry',
       message: RECONCILE_OVERLAPPED,
     });
-    expect(
-      reconcileFailure(fail('unavailable', 503, 'SETTLEMENT_RECONCILE_501'), latestDate),
-    ).toEqual({ kind: 'retry', message: RECONCILE_ENGINE_FAILED });
-    expect(reconcileFailure(fail('rateLimited', 429, 'GATEWAY_006'), latestDate)).toEqual({
+    expect(reconcileFailure(fail('unavailable', 503, 'SETTLEMENT_RECONCILE_501'), now)).toEqual({
       kind: 'retry',
-      message: '합성 서버 문구',
+      message: RECONCILE_ENGINE_FAILED,
+    });
+    expect(reconcileFailure(fail('rateLimited', 429, 'GATEWAY_006'), now)).toEqual({
+      kind: 'retry',
+      message: RECONCILE_RATE_LIMITED,
     });
     for (const cause of [
       fail('unavailable', 503, 'BFF_002'),
@@ -175,7 +205,7 @@ describe('재대사 요청 실패 분류', () => {
       new ApiError('network', null, null, null),
       new TypeError('합성'),
     ])
-      expect(reconcileFailure(cause, latestDate)).toEqual({
+      expect(reconcileFailure(cause, now)).toEqual({
         kind: 'unknown',
         message: RECONCILE_UNKNOWN,
       });

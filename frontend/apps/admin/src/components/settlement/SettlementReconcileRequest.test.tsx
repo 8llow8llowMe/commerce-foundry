@@ -12,8 +12,11 @@ import {
   RECONCILE_PERIOD_FUTURE,
   RECONCILE_PERIOD_INVERTED,
   RECONCILE_PERIOD_MISSING,
+  RECONCILE_RATE_LIMITED,
+  RECONCILE_REFRESH,
   RECONCILE_SESSION_EXPIRED,
   RECONCILE_UNKNOWN,
+  reconcileTooOldText,
   SETTLEMENT_RECONCILE_PATH,
 } from '@/lib/settlement/reconcile';
 import { parseSettlementQuery } from '@/lib/settlement/query';
@@ -61,6 +64,9 @@ describe('정산 재대사 요청', () => {
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     window.sessionStorage.clear();
+    // 한국 시간 2026-12-15 오전 9시 — 보내기 직전 검사 · 실패 안내가 읽는 지금 시각
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-15T00:00:00Z'));
     node = document.createElement('div');
     document.body.append(node);
     root = createRoot(node);
@@ -68,15 +74,16 @@ describe('정산 재대사 요청', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     node.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  function show(canManage: boolean | null = true, initialPeriod = period) {
+  function show(canManage: boolean | null = true, initialPeriod = period, rendered = latestDate) {
     return act(async () =>
       root.render(
         <SettlementReconcileRequest
           initialPeriod={initialPeriod}
-          latestDate={latestDate}
+          latestDate={rendered}
           canManage={canManage}
         />,
       ),
@@ -134,6 +141,7 @@ describe('정산 재대사 요청', () => {
     expect(button('이 기간으로 요청')).toBeUndefined();
 
     await change(dateInput('재대사 시작일'), '2026-09-16');
+    expect(node.querySelector('[role="alert"]')).toBeNull();
     expect(node.querySelector('#settlement-reconcile-from-hint')).toBeNull();
     expect(dateInput('재대사 시작일').hasAttribute('aria-describedby')).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -148,9 +156,40 @@ describe('정산 재대사 요청', () => {
     if (message === null) await change(dateInput('재대사 종료일'), '2026-12-13');
     await change(dateInput(label), value);
     await click(button('재대사 요청'));
+    const alert = node.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toBe(message ?? RECONCILE_PERIOD_INVERTED);
+    const invalid = dateInput(label);
+    expect(invalid.getAttribute('aria-invalid')).toBe('true');
+    expect(invalid.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await change(invalid, '2026-12-02');
+    expect(node.querySelector('[role="alert"]')).toBeNull();
+    expect(invalid.hasAttribute('aria-invalid')).toBe(false);
+    expect(invalid.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('화면을 그린 뒤 날짜가 바뀌었으면 지금 날짜로 다시 검사하고 새로 고침을 안내한다', async () => {
+    // 전날 그린 화면 — 입력 칸은 2026-09-15 를 허용하지만 오늘(12-15) 기준 하한은 09-16 이다
+    await show(true, { from: '2026-09-15', to: '2026-12-13' }, '2026-12-13');
+    expect(node.querySelector('#settlement-reconcile-from-hint')).toBeNull();
+    await click(button('재대사 요청'));
     expect(node.querySelector('[role="alert"]')?.textContent).toBe(
-      message ?? RECONCILE_PERIOD_INVERTED,
+      `${reconcileTooOldText('2026-09-16')} ${RECONCILE_REFRESH}`,
     );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('확인을 띄운 사이 자정이 지나면 보내기 직전에 막는다', async () => {
+    await show(true, { from: '2026-09-16', to: '2026-12-14' });
+    await click(button('재대사 요청'));
+    expect(button('이 기간으로 요청')).toBeDefined();
+    vi.setSystemTime(new Date('2026-12-15T15:00:00Z'));
+    await click(button('이 기간으로 요청'));
+    expect(node.querySelector('[role="alert"]')?.textContent).toBe(
+      `${reconcileTooOldText('2026-09-17')} ${RECONCILE_REFRESH}`,
+    );
+    expect(dateInput('재대사 시작일').getAttribute('aria-invalid')).toBe('true');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -175,10 +214,12 @@ describe('정산 재대사 요청', () => {
 
   it('확인 버튼을 연타해도 한 번만 보내고 접수 결과와 작업 링크를 보인다', async () => {
     let deliver!: () => void;
+    // 순서가 뒤집힌 응답도 최신 묶음(종료일이 늦은 것)을 작업 1 로 보인다
+    const reversed = { ...receipt, jobs: [...receipt.jobs].reverse() };
     fetchMock.mockImplementation(
       () =>
         new Promise((resolve) => {
-          deliver = () => resolve(accepted());
+          deliver = () => resolve(accepted(reversed));
         }),
     );
     await show();
@@ -190,6 +231,7 @@ describe('정산 재대사 요청', () => {
     });
     expect(button('요청 중…')?.disabled).toBe(true);
     expect(button('취소')?.disabled).toBe(true);
+    expect(node.querySelector('[role="group"] [role="status"]')?.textContent).toBe('요청 중…');
     await act(async () => button('요청 중…')!.click());
     expect(posts()).toHaveLength(1);
     const [path, init] = posts()[0]!;
@@ -223,6 +265,13 @@ describe('정산 재대사 요청', () => {
 
   it.each([
     ['400 종료일', () => fail(400, 'SETTLEMENT_RECONCILE_104'), RECONCILE_PERIOD_FUTURE, false],
+    [
+      '400 시작일 하한',
+      () => fail(400, 'SETTLEMENT_RECONCILE_105'),
+      `${reconcileTooOldText('2026-09-16')} ${RECONCILE_REFRESH}`,
+      false,
+    ],
+    ['429', () => fail(429, 'GATEWAY_006'), RECONCILE_RATE_LIMITED, false],
     ['401', () => fail(401), RECONCILE_SESSION_EXPIRED, false],
     ['403', () => fail(403, 'SECURITY_005'), FORBIDDEN_INLINE, false],
     ['409 기능 꺼짐', () => fail(409, 'SETTLEMENT_RECONCILE_001'), RECONCILE_DISABLED, false],
@@ -247,6 +296,15 @@ describe('정산 재대사 요청', () => {
     expect(button('재대사 요청')?.disabled).toBe(false);
     expect(posts()).toHaveLength(1);
     expectNoInternals();
+  });
+
+  it('날짜를 바꾸면 앞선 실패 안내를 지운다', async () => {
+    fetchMock.mockResolvedValueOnce(fail(409, 'SETTLEMENT_RECONCILE_002'));
+    await show();
+    await confirmAndSend();
+    expect(node.querySelector('[role="alert"]')?.textContent).toBe(RECONCILE_OVERLAPPED);
+    await change(dateInput('재대사 종료일'), '2026-12-13');
+    expect(node.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('동시 등록 409 뒤 다시 누르면 먼저 접수된 작업을 받는다', async () => {

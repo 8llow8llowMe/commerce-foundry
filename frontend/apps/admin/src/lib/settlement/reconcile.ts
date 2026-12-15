@@ -1,6 +1,6 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { FORBIDDEN_INLINE } from '@/lib/api-errors';
-import { addDays, isDateOnly, periodLength, type Period } from '@/lib/analytics/period';
+import { addDays, isDateOnly, periodLength, seoulToday, type Period } from '@/lib/analytics/period';
 import { isJobId } from '@/lib/job/detail';
 
 /**
@@ -29,6 +29,14 @@ export function reconcileBounds(latestDate: string): { earliest: string; latest:
   return { earliest: addDays(latestDate, 1 - RECONCILE_LOOKBACK_DAYS), latest: latestDate };
 }
 
+/**
+ * 지금 시각의 한국 시간 어제. 화면이 받은 `latestDate` 는 그린 시각 기준이라 화면을 자정 넘게 열어 두면 하루 낡는다 —
+ * 보내기 직전 검사와 실패 안내는 이 값으로 한다(입력 칸의 min · max 는 그린 값 그대로)
+ */
+export function currentLatestDate(now: Date = new Date()): string {
+  return addDays(seoulToday(now), -1);
+}
+
 /** 예상 작업 수 — 확인 단계 안내용. 실제 수는 응답의 `jobs` 다 */
 export function expectedJobCount(period: Period): number {
   return Math.ceil(periodLength(period) / RECONCILE_CHUNK_DAYS);
@@ -40,17 +48,30 @@ const validDate = (value: unknown): value is string =>
 export const RECONCILE_PERIOD_MISSING = '시작일과 종료일을 모두 골라 주세요.';
 export const RECONCILE_PERIOD_INVERTED = '시작일은 종료일 이전이거나 같은 날이어야 합니다.';
 export const RECONCILE_PERIOD_FUTURE =
-  '종료일은 한국 시간 기준 어제까지 고를 수 있습니다. 오늘 자료는 아직 PG 정산 자료가 다 모이지 않았습니다.';
+  '종료일은 한국 시간 기준 어제까지 고를 수 있습니다. 오늘 매출일은 아직 PG 정산 자료가 다 모이지 않았습니다.';
 export const reconcileTooOldText = (earliest: string) =>
   `최근 ${RECONCILE_LOOKBACK_DAYS}일 안의 매출일만 다시 대사할 수 있습니다. 시작일을 ${earliest} 이후로 골라 주세요.`;
 
-/** 보내기 전 기간 확인. 통과하면 null — 서버가 다시 검사한다(정본은 400 `SETTLEMENT_RECONCILE_100` ~ `105`) */
-export function reconcilePeriodError(period: Period, latestDate: string): string | null {
-  if (!validDate(period.from) || !validDate(period.to)) return RECONCILE_PERIOD_MISSING;
-  if (period.from > period.to) return RECONCILE_PERIOD_INVERTED;
+/** 화면을 그린 뒤 날짜가 바뀌었을 때 덧붙이는 안내 — 입력 칸의 고를 수 있는 범위가 낡았다 */
+export const RECONCILE_REFRESH = '화면을 새로 고친 뒤 다시 요청해 주세요.';
+
+export type ReconcilePeriodError = { message: string; fields: ('from' | 'to')[] };
+
+/**
+ * 보내기 전 기간 확인. 통과하면 null — 서버가 다시 검사한다(정본은 400 `SETTLEMENT_RECONCILE_100` ~ `105`).
+ * `latestDate` 는 검사 시점의 한국 시간 어제(`currentLatestDate`)를 넘긴다. `fields` 는 오류를 붙일 입력 칸이다
+ */
+export function reconcilePeriodError(
+  period: Period,
+  latestDate: string,
+): ReconcilePeriodError | null {
+  const missing = (['from', 'to'] as const).filter((field) => !validDate(period[field]));
+  if (missing.length > 0) return { message: RECONCILE_PERIOD_MISSING, fields: missing };
+  if (period.from > period.to)
+    return { message: RECONCILE_PERIOD_INVERTED, fields: ['from', 'to'] };
   const { earliest, latest } = reconcileBounds(latestDate);
-  if (period.to > latest) return RECONCILE_PERIOD_FUTURE;
-  if (period.from < earliest) return reconcileTooOldText(earliest);
+  if (period.to > latest) return { message: RECONCILE_PERIOD_FUTURE, fields: ['to'] };
+  if (period.from < earliest) return { message: reconcileTooOldText(earliest), fields: ['from'] };
   return null;
 }
 
@@ -68,7 +89,7 @@ function isJob(value: unknown, period: Period): value is ReconcileJob {
   );
 }
 
-/** 202 본문 확인 — 작업이 하나 이상이고 모두 요청 기간 안이며, 일수가 요청 기간과 같다 */
+/** 202 본문 확인 — 작업이 하나 이상이고 모두 요청 기간 안이며, 일수가 요청 기간과 같다. 순서는 보지 않는다(`requestSettlementReconcile` 가 정렬) */
 export function isReconcileReceipt(value: unknown, period: Period): value is ReconcileReceipt {
   if (typeof value !== 'object' || value === null) return false;
   const { jobs, dayCount } = value as Record<string, unknown>;
@@ -82,7 +103,10 @@ export function isReconcileReceipt(value: unknown, period: Period): value is Rec
   );
 }
 
-/** 재대사 요청. 202 가 아니거나 본문 모양이 다르면 접수 여부를 모르는 것으로 본다(`invalidResponse`) */
+/**
+ * 재대사 요청. 202 가 아니거나 본문 모양이 다르면 접수 여부를 모르는 것으로 본다(`invalidResponse`).
+ * 작업은 종료일 내림차순(최신 묶음 먼저)으로 정렬해 돌려준다 — 계약도 그 순서지만 화면 번호 · 추적 대상이 순서에 기대지 않게 한다
+ */
 export async function requestSettlementReconcile(period: Period): Promise<ReconcileReceipt> {
   let status = 0;
   const data = await apiFetch<unknown>(
@@ -96,7 +120,8 @@ export async function requestSettlementReconcile(period: Period): Promise<Reconc
   );
   if (status !== 202 || !isReconcileReceipt(data, period))
     throw new ApiError('invalidResponse', status, null, null);
-  return data;
+  const jobs = [...data.jobs].sort((a, b) => (a.to === b.to ? 0 : a.to < b.to ? 1 : -1));
+  return { jobs, dayCount: data.dayCount };
 }
 
 export const RECONCILE_SESSION_EXPIRED =
@@ -104,7 +129,8 @@ export const RECONCILE_SESSION_EXPIRED =
 export const RECONCILE_DISABLED =
   '정산 대사가 꺼져 있어 요청하지 못했습니다. 정산 대사를 켠 뒤 다시 요청해 주세요.';
 export const RECONCILE_OVERLAPPED =
-  '같은 기간 요청이 동시에 겹쳤습니다. 다시 누르면 먼저 접수된 작업을 받습니다.';
+  '같은 기간 요청이 동시에 겹쳤습니다. 다시 누르면 먼저 접수된 작업을 보여 드립니다.';
+export const RECONCILE_RATE_LIMITED = '요청이 많습니다. 잠시 뒤 다시 눌러 주세요.';
 export const RECONCILE_ENGINE_FAILED = '작업을 등록하지 못했습니다. 잠시 후 다시 요청해 주세요.';
 export const RECONCILE_INVALID_PERIOD = '요청 기간을 확인해 주세요.';
 export const RECONCILE_UNKNOWN =
@@ -120,10 +146,12 @@ export type ReconcileFailure = {
   message: string;
 };
 
-/** 400 기간 규칙 — 코드별 운영자 문구. 시작일 하한 문구에는 날짜를 넣는다 */
-function periodMessage(code: string | null, latestDate: string): string {
+/**
+ * 400 기간 규칙 — 코드별 운영자 문구. 시작일 하한(`105`)은 실패 시점의 오늘로 다시 계산한 날짜를 넣고
+ * 새로 고침을 덧붙인다 — 화면을 그린 뒤 날짜가 바뀌어 입력 칸의 범위가 낡았을 수 있다
+ */
+function periodMessage(code: string | null, now: Date): string {
   switch (code) {
-    case 'SETTLEMENT_RECONCILE_100':
     case 'SETTLEMENT_RECONCILE_101':
     case 'SETTLEMENT_RECONCILE_102':
       return RECONCILE_PERIOD_MISSING;
@@ -132,21 +160,20 @@ function periodMessage(code: string | null, latestDate: string): string {
     case 'SETTLEMENT_RECONCILE_104':
       return RECONCILE_PERIOD_FUTURE;
     case 'SETTLEMENT_RECONCILE_105':
-      return reconcileTooOldText(reconcileBounds(latestDate).earliest);
+      return `${reconcileTooOldText(reconcileBounds(currentLatestDate(now)).earliest)} ${RECONCILE_REFRESH}`;
     default:
       return RECONCILE_INVALID_PERIOD;
   }
 }
 
-/** 재대사 요청 실패 → 화면 처리. 자동으로 다시 보내지 않는다 */
-export function reconcileFailure(cause: unknown, latestDate: string): ReconcileFailure {
+/** 재대사 요청 실패 → 화면 처리. 자동으로 다시 보내지 않는다. `now` 는 실패 시점이다 */
+export function reconcileFailure(cause: unknown, now: Date = new Date()): ReconcileFailure {
   if (!(cause instanceof ApiError) || cause.kind === 'invalidResponse')
     return { kind: 'unknown', message: RECONCILE_UNKNOWN };
   // 401 은 입력을 지키려고 로그인 화면으로 보내지 않는다(`SESSION_EXPIRED_ON_SAVE` 와 같은 규칙) — 서버가 처리하지 않아 다시 눌러도 안전하다
   if (cause.status === 401) return { kind: 'retry', message: RECONCILE_SESSION_EXPIRED };
   if (cause.status === 403) return { kind: 'blocked', message: FORBIDDEN_INLINE };
-  if (cause.status === 400)
-    return { kind: 'retry', message: periodMessage(cause.code, latestDate) };
+  if (cause.status === 400) return { kind: 'retry', message: periodMessage(cause.code, now) };
   if (cause.status === 409 && cause.code === 'SETTLEMENT_RECONCILE_001')
     return { kind: 'blocked', message: RECONCILE_DISABLED };
   if (cause.status === 409 && cause.code === 'SETTLEMENT_RECONCILE_002')
@@ -154,8 +181,9 @@ export function reconcileFailure(cause: unknown, latestDate: string): ReconcileF
   // 요청 하나가 한 트랜잭션이라 작업 엔진 오류(501)면 아무것도 등록되지 않았다
   if (cause.status === 503 && cause.code === 'SETTLEMENT_RECONCILE_501')
     return { kind: 'retry', message: RECONCILE_ENGINE_FAILED };
-  // 요청 제한은 서비스에 닿지 않았다 — 잠시 뒤 다시 누르게 한다
-  if (cause.kind === 'rateLimited') return { kind: 'retry', message: cause.message };
+  // 요청 제한은 서비스에 닿지 않았다 — 잠시 뒤 다시 누르게 한다. 서버 문구 대신 고정 문구를 쓴다.
+  // 정산 쓰기는 게이트웨이 회원 단위 제한 대상이 아니라 `Retry-After` 쿨다운은 두지 않는다(정산 해소 패널과 같다)
+  if (cause.kind === 'rateLimited') return { kind: 'retry', message: RECONCILE_RATE_LIMITED };
   return { kind: 'unknown', message: RECONCILE_UNKNOWN };
 }
 

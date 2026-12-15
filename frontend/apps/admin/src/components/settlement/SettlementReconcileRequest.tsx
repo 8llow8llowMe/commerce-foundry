@@ -6,26 +6,39 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { periodLength, type Period } from '@/lib/analytics/period';
 import { trackedJobs } from '@/lib/job/tracked-jobs';
 import {
+  currentLatestDate,
   expectedJobCount,
   jobsToTrack,
+  RECONCILE_REFRESH,
   RECONCILE_LOOKBACK_DAYS,
   reconcileBounds,
   reconcileFailure,
   reconcilePeriodError,
   requestSettlementReconcile,
   type ReconcileFailure,
+  type ReconcilePeriodError,
   type ReconcileReceipt,
 } from '@/lib/settlement/reconcile';
 
 const input = 'rounded-md border border-border bg-bg px-2 py-1.5 text-fg';
 
 type State =
-  | { kind: 'editable'; error?: string; failure?: ReconcileFailure; focusFrom?: boolean }
+  | {
+      kind: 'editable';
+      error?: ReconcilePeriodError;
+      failure?: ReconcileFailure;
+      focusFrom?: boolean;
+    }
   | { kind: 'confirming'; period: Period }
   | { kind: 'sending'; period: Period }
   | { kind: 'accepted'; period: Period; receipt: ReconcileReceipt };
 
 const jobHref = (jobId: string) => `/jobs/${encodeURIComponent(jobId)}`;
+const HINT_ID = 'settlement-reconcile-from-hint';
+const ERROR_ID = 'settlement-reconcile-error';
+
+/** 입력 칸의 aria-describedby — 비면 속성을 두지 않는다 */
+const describedBy = (...ids: (string | false)[]) => ids.filter(Boolean).join(' ') || undefined;
 
 /**
  * 정산 대사 다시 실행(#221 · BE #219 PR3c). 기본 기간은 지금 조회 중인 매출일 기간이다.
@@ -65,16 +78,38 @@ export function SettlementReconcileRequest({
 
   const editing = state.kind === 'editable';
   const tooOldHint = from !== '' && from < earliest;
+  const error = state.kind === 'editable' ? state.error : undefined;
+  const invalid = (field: 'from' | 'to') => error?.fields.includes(field) ?? false;
+
+  /** 지금 시각 기준으로 기간을 본다. 화면을 그린 뒤 날짜가 바뀌었으면 새로 고침을 덧붙인다 */
+  function periodError(period: Period): ReconcilePeriodError | null {
+    const today = currentLatestDate();
+    const found = reconcilePeriodError(period, today);
+    if (!found || today === latestDate) return found;
+    return { ...found, message: `${found.message} ${RECONCILE_REFRESH}` };
+  }
+
+  /** 날짜를 바꾸면 앞선 검사 오류 · 실패 안내를 지운다 */
+  function edit(set: (value: string) => void, value: string) {
+    set(value);
+    if (state.kind === 'editable' && (state.error || state.failure)) setState({ kind: 'editable' });
+  }
 
   function review() {
     if (state.kind !== 'editable') return;
     const period = { from, to };
-    const error = reconcilePeriodError(period, latestDate);
-    setState(error ? { kind: 'editable', error } : { kind: 'confirming', period });
+    const found = periodError(period);
+    setState(found ? { kind: 'editable', error: found } : { kind: 'confirming', period });
   }
 
   async function send(period: Period) {
     if (sending.current) return;
+    // 확인을 띄워 둔 사이 날짜가 바뀌었을 수 있다 — 보내기 직전에 다시 본다
+    const found = periodError(period);
+    if (found) {
+      setState({ kind: 'editable', error: found });
+      return;
+    }
     sending.current = true;
     setState({ kind: 'sending', period });
     try {
@@ -83,7 +118,7 @@ export function SettlementReconcileRequest({
       // 최신 묶음이 맨 앞에 오도록 오래된 것부터 더한다
       for (const jobId of jobsToTrack(receipt).reverse()) trackedJobs.track(jobId);
     } catch (cause) {
-      setState({ kind: 'editable', failure: reconcileFailure(cause, latestDate) });
+      setState({ kind: 'editable', failure: reconcileFailure(cause) });
     } finally {
       sending.current = false;
     }
@@ -111,9 +146,10 @@ export function SettlementReconcileRequest({
                 max={latest}
                 value={from}
                 disabled={!editing}
-                aria-describedby={tooOldHint ? 'settlement-reconcile-from-hint' : undefined}
+                aria-invalid={invalid('from') || undefined}
+                aria-describedby={describedBy(tooOldHint && HINT_ID, invalid('from') && ERROR_ID)}
                 className={input}
-                onChange={(event) => setFrom(event.currentTarget.value)}
+                onChange={(event) => edit(setFrom, event.currentTarget.value)}
               />
             </label>
             <label className="grid gap-1">
@@ -124,8 +160,10 @@ export function SettlementReconcileRequest({
                 max={latest}
                 value={to}
                 disabled={!editing}
+                aria-invalid={invalid('to') || undefined}
+                aria-describedby={describedBy(invalid('to') && ERROR_ID)}
                 className={input}
-                onChange={(event) => setTo(event.currentTarget.value)}
+                onChange={(event) => edit(setTo, event.currentTarget.value)}
               />
             </label>
             {state.kind !== 'accepted' && (
@@ -135,13 +173,13 @@ export function SettlementReconcileRequest({
             )}
           </div>
           {tooOldHint && (
-            <p id="settlement-reconcile-from-hint" className="text-muted-fg">
+            <p id={HINT_ID} className="text-muted-fg">
               시작일이 최근 {RECONCILE_LOOKBACK_DAYS}일보다 앞섭니다. {earliest} 이후로 바꿔 주세요.
             </p>
           )}
-          {state.kind === 'editable' && state.error && (
-            <p role="alert" className="text-danger">
-              {state.error}
+          {error && (
+            <p id={ERROR_ID} role="alert" className="text-danger">
+              {error.message}
             </p>
           )}
           {state.kind === 'editable' && state.failure && (
@@ -210,6 +248,10 @@ function Confirm({
           취소
         </Button>
       </div>
+      {/* 확인 단계부터 비어 있는 채로 두어야 보내기 시작을 읽어 준다 */}
+      <p role="status" className="text-muted-fg">
+        {sending ? '요청 중…' : ''}
+      </p>
     </div>
   );
 }
