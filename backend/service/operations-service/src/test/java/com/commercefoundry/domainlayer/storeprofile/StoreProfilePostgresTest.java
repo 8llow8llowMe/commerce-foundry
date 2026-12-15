@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.storeprofile.application.exception.StoreP
 import com.commercefoundry.domainlayer.storeprofile.application.exception.StoreProfileException;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.StorefrontConfigTestPostgres;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -17,8 +18,12 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.aopalliance.intercept.MethodInterceptor;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.aop.framework.Advised;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -28,12 +33,11 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @DataJpaTest
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(StorefrontConfigTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -41,17 +45,30 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
 @Import({OperationsServiceFeaturesConfig.class, StoreProfileRepositoryAdapter.class})
 class StoreProfilePostgresTest {
-    @Container
+    private static final long PROFILE_ID = 1L;
+
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
+    static final PostgreSQLContainer POSTGRES = StorefrontConfigTestPostgres.instance();
+
     @Autowired
     StoreProfileRepositoryAdapter adapter;
     @Autowired
     StoreProfileRepository repository;
 
+    private boolean profileFixtureOwned;
+
     @BeforeEach
-    void clear() {
-        repository.deleteAll();
+    void verifyProfileTableIsEmpty() {
+        assertThat(repository.count()).as("Committed store profiles before the test").isZero();
+        profileFixtureOwned = true;
+    }
+
+    @AfterEach
+    void cleanCommittedProfile() {
+        if (profileFixtureOwned) {
+            repository.deleteById(PROFILE_ID);
+            assertThat(repository.count()).as("Committed store profiles after fixture cleanup").isZero();
+        }
     }
 
     @Test
@@ -74,7 +91,7 @@ class StoreProfilePostgresTest {
         MethodInterceptor synchronizeReads = invocation -> {
             Object result = invocation.proceed();
             if (invocation.getMethod().getName().equals("findById") && invocation.getArguments().length == 1
-                && Objects.equals(invocation.getArguments()[0], 1L)) {
+                && Objects.equals(invocation.getArguments()[0], PROFILE_ID)) {
                 readBarrier.await(20, TimeUnit.SECONDS);
             }
             return result;
