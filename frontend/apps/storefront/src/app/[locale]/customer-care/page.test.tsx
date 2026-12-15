@@ -472,6 +472,10 @@ function anchorTag(html: string, href: string): string | undefined {
   return html.match(/<a\b[^>]*>/g)?.find((tag) => tag.includes(`href="${escaped}"`));
 }
 
+function anchorByText(html: string, text: string): string | undefined {
+  return html.match(new RegExp(`<a\\b[^>]*>${text}</a>`))?.[0];
+}
+
 const faqPath = (path: string) => fetchFaqs.mock.calls.map(([called]) => called).at(-1) === path;
 
 describe('고객센터 FAQ', () => {
@@ -537,8 +541,9 @@ describe('고객센터 FAQ', () => {
     );
     expect(anchorTag(html, '/customer-care#customer-care-faq')).not.toContain('aria-current');
     expect(html).toContain('aria-label="FAQ 페이지"');
-    expect(anchorTag(html, '/customer-care?faqCategory=SIZE#customer-care-faq')).toBeDefined();
-    expect(html).toContain('>이전</a>');
+    const previous = anchorByText(html, '이전');
+    expect(previous).toContain('href="/customer-care?faqCategory=SIZE#customer-care-faq"');
+    expect(previous).toContain('rel="prev"');
     expect(
       anchorTag(html, '/customer-care?faqCategory=SIZE&faqPage=3#customer-care-faq'),
     ).toContain('rel="next"');
@@ -555,8 +560,9 @@ describe('고객센터 FAQ', () => {
 
     fetchFaqs.mockResolvedValue(faqPage([faqItem('2', 'SHIPPING', 'Q', 'A')], 1, 2));
     html = renderToStaticMarkup(await loadPage({ faqPage: '2' }));
-    expect(anchorTag(html, '/customer-care#customer-care-faq')).toBeDefined();
-    expect(html).toContain('>이전</a>');
+    const previous = anchorByText(html, '이전');
+    expect(previous).toContain('href="/customer-care#customer-care-faq"');
+    expect(previous).toContain('rel="prev"');
     expect(html).not.toContain('>다음</a>');
   });
 
