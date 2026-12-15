@@ -32,6 +32,7 @@ import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.JobWorkerFacade;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobClaimProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobConcurrentRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
@@ -141,7 +142,7 @@ import tools.jackson.databind.json.JsonMapper;
 })
 @Import({
     OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class,
-    JobHandlerProcessor.class, JobRegistrationProcessor.class, JobClaimProcessor.class, JobRunProcessor.class,
+    JobHandlerProcessor.class, JobRegistrationProcessor.class, JobConcurrentRegistrationProcessor.class, JobClaimProcessor.class, JobRunProcessor.class,
     JobDispatchEventAdapter.class, JpaOutboxStore.class,
     SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesSnapshotProcessor.class,
     AssistantSalesQuestionFacade.class, AssistantSalesQuestionSourceFacade.class, AssistantSalesQuestionAdminPresenter.class, AssistantSalesQuestionExecutionPostgresTest.Fixtures.class

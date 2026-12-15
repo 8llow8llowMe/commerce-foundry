@@ -30,6 +30,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.OperationsAdminAuditProcessor;
 import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobConcurrentRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
@@ -103,7 +104,7 @@ class AssistantSalesQuestionFacadeTest {
         return new AssistantSalesQuestionFacade(
             new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, registration,
             new AssistantSalesQuestionSourceFacade(clock, mapper, jobs, reports, new AssistantSalesSnapshotProcessor(mapper)),
-            new AssistantSalesQuestionAdminPresenter(), new OperationsAssistantProperties(submissionEnabled), audit);
+            new AssistantSalesQuestionAdminPresenter(), new JobConcurrentRegistrationProcessor(registration), new OperationsAssistantProperties(submissionEnabled), audit);
     }
 
     @BeforeEach
@@ -243,7 +244,8 @@ class AssistantSalesQuestionFacadeTest {
             assertSubmitError(facade, command(key, "DAILY", "2026-11-29", "KRW", "81001"), AssistantSalesQuestionErrorCode.INVALID_REQUEST_KEY);
         }
         assertSubmitError(facade, null, AssistantSalesQuestionErrorCode.INVALID_REQUEST_KEY);
-        verifyNoInteractions(registration, jobs, reports);
+        // 업무 미도달 형식 오류는 감사하지 않는다 (security-guide.md §11-4)
+        verifyNoInteractions(registration, jobs, reports, audit);
     }
 
     @Test
@@ -275,7 +277,7 @@ class AssistantSalesQuestionFacadeTest {
             var exception = assertSubmitError(facade, command, AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT);
             assertThat(exception.getMessage()).isEqualTo(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT.getMessage());
         }
-        verifyNoInteractions(registration, jobs, reports);
+        verifyNoInteractions(registration, jobs, reports, audit);
     }
 
     @Test
@@ -284,6 +286,8 @@ class AssistantSalesQuestionFacadeTest {
         assertSubmitError(facade, command(key, "DAILY", "2026-11-30", "KRW", "81001"), AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
         assertSubmitError(facade, command(key, "MONTHLY", "2026-11-01", "KRW", "81001"), AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
         assertSubmitError(facade, command(key, "WEEKLY", "2027-01-04", "USD", "81001"), AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
+        // 업무 판단(끝나지 않은 기간)이라 FAILURE 로 남긴다
+        verify(audit, times(3)).assistantQuestionSubmitted(7L, null, false);
         verifyNoInteractions(registration, jobs, reports);
     }
 
@@ -297,6 +301,38 @@ class AssistantSalesQuestionFacadeTest {
         assertThatThrownBy(() -> facade.submit(REQUESTER, command)).isSameAs(unknown);
         assertThatThrownBy(() -> facade.submit(REQUESTER, command)).isSameAs(conflict);
         verify(audit, times(2)).assistantQuestionSubmitted(7L, null, false);
+    }
+
+    @Test
+    void joinsTheWinnerOfAConcurrentRegistrationOrReportsAConflict() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, SUN));
+        var request = facade.toJobRequest(REQUESTER, prepared);
+        var winner = activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), REQUESTER.memberId());
+        var differentWinner = activeSubmission(request.type(), request.dedupKey(), request.payloadJson().replace("2026-11-29", "2026-11-28"),
+            REQUESTER.memberId());
+        when(registration.register(any())).thenThrow(new JobException(JobErrorCode.JOB_DEDUP_CONFLICT));
+        when(registration.findActiveByDedupKey(request.type(), request.dedupKey())).thenReturn(Optional.of(winner), Optional.of(differentWinner));
+
+        var joined = facade.submit(REQUESTER, command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001"));
+        assertThat(joined.questionId()).isEqualTo(Long.toString(QUESTION_ID));
+        assertThat(joined.replayed()).isTrue();
+        verify(audit).assistantQuestionSubmitted(7L, QUESTION_ID, true);
+
+        assertSubmitError(facade, command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001"), AssistantSalesQuestionErrorCode.REQUEST_CONFLICT);
+        verify(audit).assistantQuestionSubmitted(7L, null, false);
+    }
+
+    @Test
+    void acceptsOnlyTheQuestionPeriodUnitsTheResponseCanDescribe() {
+        // Presenter 의 PeriodUnit 이 설명하는 집합과 같다. 매출 리포트에 단위가 늘어도 질문 접수는 이 셋만 받는다
+        when(registration.register(any())).thenAnswer(invocation -> {
+            JobRequest request = invocation.getArgument(0);
+            return new JobRegistration(activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), request.requestedByMemberId()), true);
+        });
+        for (String type : List.of("DAILY", "WEEKLY", "MONTHLY")) {
+            assertThat(facade.submit(REQUESTER, command(REQUEST_KEY.toString(), type, null, "KRW", "81001")).periodType().code()).isEqualTo(type);
+        }
+        assertSubmitError(facade, command(REQUEST_KEY.toString(), "QUARTERLY", null, "KRW", "81001"), AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT);
     }
 
     @Test
