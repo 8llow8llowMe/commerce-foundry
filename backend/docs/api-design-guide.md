@@ -307,7 +307,7 @@ DB 조회·트랜잭션 실패는 503 `ORDER_070`이며 정상 빈 결과는 200
 범위는 반품 **접수 시각**(`claim.created_at`)이며 §1-5d와 같은 규칙을 따른다 — ISO-8601, 1970-01-01T00:00:00Z 이후의 마이크로초 정밀도,
 시작 포함·컷오프 제외, 최대 31일, 컷오프는 서버 현재 시각 이하, 반환 상한 1~50.
 
-성공은 공통 봉투의 `{candidates: [{claimId, orderId(문자열), status, requestedAt, approvedAt, attemptCount, nextAttemptAt}], truncated}`다.
+성공은 공통 봉투의 `{candidates: [{claimId(문자열), orderId(문자열), status, requestedAt, approvedAt, attemptCount, nextAttemptAt}], truncated}`다.
 원천은 `UnresolvedReturnReviewUseCase`이며(`order-flow-guide.md` "반품 미처리 검토 원천"), 반품 중 `REQUESTED` · `APPROVED` · `REFUNDED` · `REFUND_FAILED` · `RESTORATION_FAILED`만
 접수 시각·클레임 ID 오름차순으로 반환한다. `approvedAt` · `nextAttemptAt`은 없으면 null이다. `truncated`는 반환 상한 초과 여부다.
 고객 정보 · 금액 · 실패 코드 원문은 싣지 않는다. 몇 시간 지나야 "미처리"인지, 누구에게 알릴지는 호출자가 정한다(이 API는 판정하지 않는다).
