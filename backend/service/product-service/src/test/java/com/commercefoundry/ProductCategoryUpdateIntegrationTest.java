@@ -27,6 +27,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +50,7 @@ class ProductCategoryUpdateIntegrationTest {
     static final long FIRST = 820101L;
     static final long SECOND = 820102L;
     static final long THIRD = 820103L;
+    private static final List<Long> FIXTURE_CATEGORY_IDS = List.of(FIRST, SECOND, THIRD);
     @Autowired EntityManager em;
     @Autowired ProductAdminUseCase products;
     @Autowired com.commercefoundry.domainlayer.product.application.port.in.CategoryAdminUseCase categories;
@@ -57,12 +59,16 @@ class ProductCategoryUpdateIntegrationTest {
     @MockitoSpyBean ProductRepositoryPort repository;
     @MockitoSpyBean ProductCategoryRepositoryPort links;
     TransactionTemplate tx;
+    private boolean fixturesCommitted;
 
     @BeforeEach
     void seed() {
+        fixturesCommitted = false;
         tx = new TransactionTemplate(transactionManager);
         tx.executeWithoutResult(s -> {
-            for (long id : List.of(FIRST, SECOND, THIRD)) {
+            // Links have no foreign key and can already exist for an unused product ID.
+            assertThat(countFixtureLinks()).as("pre-existing links for fixture product").isZero();
+            for (long id : FIXTURE_CATEGORY_IDS) {
                 em.persist(CategoryEntity.builder().id(id).name("category" + id).visible(false).build());
             }
             em.persist(ProductEntity.builder().id(ID).categoryId(FIRST).name("retained").summary("summary").descriptionHtml("<p>body</p>")
@@ -73,16 +79,32 @@ class ProductCategoryUpdateIntegrationTest {
             em.persist(ProductCategoryEntity.builder().id(ID).productId(ID).categoryId(FIRST).displayOrder(8).build());
             em.persist(ProductCategoryEntity.builder().id(ID + 1).productId(ID).categoryId(SECOND).displayOrder(17).build());
         });
+        fixturesCommitted = true;
     }
 
     @AfterEach
     void cleanup() {
         reset(repository, links, categoryRepository);
+        if (!fixturesCommitted) {
+            return;
+        }
         tx.executeWithoutResult(s -> {
             em.createQuery("delete from ProductCategoryEntity where productId = :id").setParameter("id", ID).executeUpdate();
-            em.remove(em.find(ProductEntity.class, ID));
-            em.createQuery("delete from CategoryEntity where id in :ids").setParameter("ids", List.of(FIRST, SECOND, THIRD)).executeUpdate();
+            em.createQuery("delete from ProductEntity where id = :id").setParameter("id", ID).executeUpdate();
+            em.createQuery("delete from CategoryEntity where id in :ids").setParameter("ids", FIXTURE_CATEGORY_IDS).executeUpdate();
         });
+        tx.executeWithoutResult(s -> {
+            assertThat(countFixtureLinks()).as("remaining links for fixture product").isZero();
+            assertThat(em.createQuery("select count(p) from ProductEntity p where p.id = :id", Long.class)
+                .setParameter("id", ID).getSingleResult()).as("remaining fixture product").isZero();
+            assertThat(em.createQuery("select count(c) from CategoryEntity c where c.id in :ids", Long.class)
+                .setParameter("ids", FIXTURE_CATEGORY_IDS).getSingleResult()).as("remaining fixture categories").isZero();
+        });
+    }
+
+    private long countFixtureLinks() {
+        return em.createQuery("select count(l) from ProductCategoryEntity l where l.productId = :id", Long.class)
+            .setParameter("id", ID).getSingleResult();
     }
 
     @Test
@@ -160,9 +182,10 @@ class ProductCategoryUpdateIntegrationTest {
         }).when(repository).updateCategory(ID, 0, THIRD);
         try (var executor = Executors.newFixedThreadPool(2)) {
             var update = executor.submit(() -> products.updateCategories(command(0, THIRD, List.of())));
-            await(locked);
-            var deletion = executor.submit(() -> outcome(() -> categories.deleteCategory(THIRD, 99)));
+            Future<String> deletion;
             try {
+                await(locked);
+                deletion = executor.submit(() -> outcome(() -> categories.deleteCategory(THIRD, 99)));
                 await(deleteEntered);
                 assertThat(update.isDone()).isFalse();
                 assertThat(deletion.isDone()).isFalse();
