@@ -20,6 +20,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.adminaudit.application.service.processor.OperationsAdminAuditProcessor;
 import com.commercefoundry.domainlayer.job.adapter.out.event.JobDispatchEventAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.JobRepositoryAdapter;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
@@ -67,6 +68,7 @@ import com.commercefoundry.global.messaging.JpaOutboxStore;
 import com.commercefoundry.global.messaging.OutboxEntity;
 import com.commercefoundry.global.messaging.OutboxRepository;
 import com.commercefoundry.global.properties.JobProperties;
+import com.commercefoundry.global.properties.OperationsAssistantProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
 import com.commercefoundry.global.support.JobWorkerIdentity;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
@@ -626,6 +628,16 @@ class AssistantSalesQuestionExecutionPostgresTest {
         @Bean
         SalesReportProperties salesReportProperties() {
             return new SalesReportProperties(false, ZONE, null, false);
+        }
+
+        @Bean
+        OperationsAssistantProperties operationsAssistantProperties() {
+            return new OperationsAssistantProperties(false);
+        }
+
+        @Bean
+        OperationsAdminAuditProcessor operationsAdminAuditProcessor() {
+            return new OperationsAdminAuditProcessor();
         }
 
         @Bean

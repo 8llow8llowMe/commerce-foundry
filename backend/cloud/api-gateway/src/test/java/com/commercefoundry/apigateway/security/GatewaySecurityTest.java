@@ -75,6 +75,7 @@ class GatewaySecurityTest {
     private static final String ADMIN_LOGIN_PATH = "/api/v1/auth/admin/login";
     private static final String ADMIN_JOBS_PATH = "/api/v1/admin/jobs/1";
     private static final String ADMIN_ASSISTANT_QUESTION_PATH = "/api/v1/admin/assistant/questions/1";
+    private static final String ADMIN_ASSISTANT_QUESTIONS_PATH = "/api/v1/admin/assistant/questions";
     private static final String ADMIN_NOTIFICATIONS_PATH = "/api/v1/admin/notifications/1";
     private static final String SUPPORT_PATH = "/api/v1/support/conversations";
     private static final String ADMIN_SUPPORT_PATH = "/api/v1/admin/support/conversations/1";
@@ -336,6 +337,22 @@ class GatewaySecurityTest {
     }
 
     @Test
+    @DisplayName("운영 비서 질문 접수(POST 컬렉션, #224)는 무토큰 401(001) · CUSTOMER 403(005)이고, MANAGER 는 경로 · 키 헤더를 그대로 operations-service 에 넘긴다")
+    void assistantQuestionSubmitUsesTheAdminGateAndPreservesTheRequestPath() {
+        String key = "11f0a000-0000-4000-8000-0000000000c1";
+        assertRejected(webTestClient.post().uri(ADMIN_ASSISTANT_QUESTIONS_PATH).contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange(),
+            SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(postJson(ADMIN_ASSISTANT_QUESTIONS_PATH, token(MemberRole.CUSTOMER), key), SecurityErrorCode.FORBIDDEN, null);
+
+        postJson(ADMIN_ASSISTANT_QUESTIONS_PATH, token(MemberRole.MANAGER), key).expectStatus().isOk();
+
+        assertThat(UPSTREAM_REQUESTS).singleElement().satisfies(request -> {
+            assertThat(request.path()).isEqualTo(ADMIN_ASSISTANT_QUESTIONS_PATH);
+            assertThat(request.header("Idempotency-Key")).isEqualTo(key);
+        });
+    }
+
+    @Test
     @DisplayName("어드민 알림(/api/v1/admin/notifications/**)은 무토큰 401(001) · CUSTOMER 403(005)이고, ADMIN 은 operations-service 라우트로 그대로 간다")
     void adminNotificationsIsProtectedAndRoutedForAdmin() {
         assertRejected(webTestClient.get().uri(ADMIN_NOTIFICATIONS_PATH).exchange(), SecurityErrorCode.UNAUTHORIZED, "Bearer");
@@ -532,6 +549,11 @@ class GatewaySecurityTest {
 
     private WebTestClient.ResponseSpec get(String path, String token) {
         return webTestClient.get().uri(path).header(HttpHeaders.AUTHORIZATION, BEARER + token).exchange();
+    }
+
+    private WebTestClient.ResponseSpec postJson(String path, String token, String idempotencyKey) {
+        return webTestClient.post().uri(path).header(HttpHeaders.AUTHORIZATION, BEARER + token).header("Idempotency-Key", idempotencyKey)
+            .contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange();
     }
 
     /** 상태 · 봉투 바이트(서비스와 같은 {@link SecurityErrorEnvelope}) · {@code WWW-Authenticate} · 세션 쿠키 없음 · 하류 미도달. */

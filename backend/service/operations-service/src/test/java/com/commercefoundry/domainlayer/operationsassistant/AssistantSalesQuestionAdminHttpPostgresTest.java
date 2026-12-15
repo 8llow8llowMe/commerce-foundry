@@ -56,7 +56,9 @@ import tools.jackson.databind.ObjectMapper;
     "spring.jpa.hibernate.ddl-auto=validate",
     "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '500ms'",
     "operations.jobs.lease-sweep.initial-delay=1h",
-    "operations.jobs.worker.enabled=false"
+    "operations.jobs.worker.enabled=false",
+    // 접수 플래그를 켜도 이 구성에는 질문 처리기가 없다 — 공개 POST 는 처리기 미등록으로 503 이어야 한다
+    "operations.assistant.question-submission-enabled=true"
 })
 @ActiveProfiles("test")
 @Testcontainers
@@ -123,14 +125,20 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
         assertThat(read(QUESTION, MemberRole.MANAGER, MEMBER).at("/dataBody/status/code").asString()).isEqualTo("QUEUED");
 
         var token = TestTokens.issuer(Instant.now()).issueAccessToken(MEMBER, MemberRole.MANAGER);
-        var post = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + COLLECTION_PATH))
-            .timeout(Duration.ofSeconds(10))
-            .header("Authorization", "Bearer " + token.tokenValue())
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString("{}"))
-            .build();
-        try (var client = HttpClient.newHttpClient()) {
-            assertThat(client.send(post, HttpResponse.BodyHandlers.discarding()).statusCode()).isIn(404, 405);
+        String body = "{\"periodType\":\"DAILY\",\"date\":\"%s\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"%d\"}".formatted(FINAL_DAY, SOURCE);
+        for (UUID key : new UUID[] {new UUID(0L, 3L), new UUID(0L, 1L)}) {
+            var post = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + COLLECTION_PATH))
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer " + token.tokenValue())
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", key.toString())
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+            try (var client = HttpClient.newHttpClient()) {
+                var response = client.send(post, HttpResponse.BodyHandlers.ofString());
+                assertError(response, 503, "OPERATIONS_ASSISTANT_502");
+                assertThat(response.body()).doesNotContain(JOB_TYPE, "JOB_002");
+            }
         }
 
         assertThatThrownBy(() -> assistant.submitPrepared(requester, newRequest)).isInstanceOfSatisfying(JobException.class,

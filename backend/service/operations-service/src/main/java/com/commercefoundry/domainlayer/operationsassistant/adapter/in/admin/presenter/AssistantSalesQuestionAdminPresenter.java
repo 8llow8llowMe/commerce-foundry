@@ -6,9 +6,11 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse.Day;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse.Evidence;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse.Source;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionSubmitResponse;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionResultView;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionSubmissionInfo;
 import java.util.List;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +22,12 @@ public class AssistantSalesQuestionAdminPresenter {
     public AssistantSalesQuestionResponse toResponse(long questionId, AssistantSalesQuestionResultView view) {
         return new AssistantSalesQuestionResponse(Long.toString(questionId), JobState.valueOf(view.status().name()).toMetadata(),
             view.retryScheduledAt(), view.source() == null ? null : toSource(view.source()));
+    }
+
+    /** 접수 결과. 작업 종류 · 요청 키 · 저장 입력 원문은 싣지 않는다. */
+    public AssistantSalesQuestionSubmitResponse toSubmitResponse(AssistantSalesQuestionSubmissionInfo info) {
+        return new AssistantSalesQuestionSubmitResponse(Long.toString(info.questionId()), info.replayed(), PeriodUnit.valueOf(info.periodType()).toMetadata(),
+            info.startDate(), info.endDate(), info.zone().getId(), info.currency().name());
     }
 
     private static Source toSource(AssistantSalesAnswerView source) {
