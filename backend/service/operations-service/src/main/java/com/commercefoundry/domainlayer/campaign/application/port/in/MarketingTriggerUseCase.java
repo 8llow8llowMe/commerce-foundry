@@ -6,7 +6,7 @@ import com.commercefoundry.domainlayer.campaign.application.command.MarketingTri
 public interface MarketingTriggerUseCase {
 
     /**
-     * 발행 원천과 수신 범위가 미확정인 신상품 입력은 제외한다. 수신 동의가 있는 회원만 발송을 예약한다. 같은 시나리오 · 회원 · 대상이 이미 예약돼 있으면 그대로 둔다.
+     * 발행 원천과 수신 범위가 미확정인 신상품 입력과 쿠폰 발급 근거가 미확정인 쿠폰 시나리오 입력은 제외한다. 수신 동의가 있는 회원만 발송을 예약한다. 같은 시나리오 · 회원 · 대상이 이미 예약돼 있으면 그대로 둔다.
      *
      * @throws com.commercefoundry.domainlayer.campaign.application.exception.CampaignException {@code CAMPAIGN_001} 수신 동의를 확인하지 못했다 — 다시 시도한다
      */
@@ -21,6 +21,8 @@ public interface MarketingTriggerUseCase {
         SKIPPED_NO_CONSENT,
         /** 신상품 최초 공개 원천과 수신 범위가 미확정이라 예약하지 않았다 */
         SKIPPED_UNCONFIRMED_ELIGIBILITY,
+        /** 쿠폰 발급 원천 · 조건이 미확정이라 쿠폰 시나리오(생일 · 첫 구매 · 재구매)를 예약하지 않았다 */
+        SKIPPED_UNCONFIRMED_COUPON,
         /** 기능이 꺼져 있어 예약하지 않았다 */
         DISABLED
     }

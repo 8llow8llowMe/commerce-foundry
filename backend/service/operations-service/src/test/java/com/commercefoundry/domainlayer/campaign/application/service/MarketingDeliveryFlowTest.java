@@ -179,6 +179,57 @@ class MarketingDeliveryFlowTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"BIRTHDAY_COUPON", "FIRST_PURCHASE_COUPON", "REPURCHASE_COUPON"})
+    @DisplayName("쿠폰 발급 근거가 미확정인 쿠폰 시나리오는 동의 고객에게도 예약하지 않는다 — 동의 조회 · 예약 · 작업 0건")
+    void unconfirmedCouponScenarioDoesNotReserveForConsentingMember(MarketingScenario scenario) {
+        consent(true);
+        var trigger = new MarketingTriggerCommand(scenario, MEMBER, "coupon:1");
+        var facade = facade(true, NOON);
+
+        assertThat(facade.receive(trigger)).isEqualTo(Outcome.SKIPPED_UNCONFIRMED_COUPON);
+        assertThat(facade.receive(trigger)).isEqualTo(Outcome.SKIPPED_UNCONFIRMED_COUPON);
+        // 기능 OFF 가 먼저다
+        assertThat(facade(false, NOON).receive(trigger)).isEqualTo(Outcome.DISABLED);
+
+        assertThat(deliveries.rows).isEmpty();
+        verifyNoInteractions(consents, jobs, sender);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BIRTHDAY_COUPON", "FIRST_PURCHASE_COUPON", "REPURCHASE_COUPON"})
+    @DisplayName("진입점이 막기 전에 만들어진 쿠폰 시나리오 예약은 실행에서 동의 조회 · 채널 호출 없이 재시도 없이 보류하고 예약을 그대로 둔다")
+    void scheduledCouponScenarioIsHeldWithoutConsentLookupOrChannelCall(MarketingScenario scenario) {
+        consent(true);
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+        MarketingDelivery legacy = deliveries.insert(MarketingDelivery.schedule(100L, scenario, MEMBER, "coupon:1", NOON));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertThatThrownBy(() -> handler(true, NOON).execute(run(legacy.id())))
+                .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
+                    assertThat(failure.getErrorCode()).isEqualTo("MARKETING_COUPON_UNCONFIRMED");
+                    assertThat(failure.isRetryable()).isFalse();
+                });
+        }
+        // 야간에도 같은 코드로 보류한다 — 야간 재시도로 넘기지 않는다
+        assertThatThrownBy(() -> handler(true, NIGHT).execute(run(legacy.id())))
+            .isInstanceOfSatisfying(JobExecutionException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo("MARKETING_COUPON_UNCONFIRMED"));
+        // 기능 OFF 가 먼저다
+        assertThatThrownBy(() -> handler(false, NOON).execute(run(legacy.id())))
+            .isInstanceOfSatisfying(JobExecutionException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo("MARKETING_DELIVERY_DISABLED"));
+
+        assertThat(deliveries.findById(legacy.id())).contains(legacy);
+        verifyNoInteractions(consents, carts, sender);
+        assertThat(handler(true, NOON).failureNotice("MARKETING_COUPON_UNCONFIRMED")).isEqualTo("쿠폰 발급 기준이 정해지지 않은 쿠폰 안내라 보내지 않았습니다.");
+    }
+
+    @Test
+    @DisplayName("쿠폰 전제 시나리오는 생일 · 첫 구매 · 재구매 쿠폰뿐이다")
+    void onlyCouponScenariosRequireCouponIssuance() {
+        assertThat(Arrays.stream(MarketingScenario.values()).filter(MarketingScenario::requiresCouponIssuance))
+            .containsExactlyInAnyOrder(MarketingScenario.BIRTHDAY_COUPON, MarketingScenario.FIRST_PURCHASE_COUPON, MarketingScenario.REPURCHASE_COUPON);
+    }
+
+    @ParameterizedTest
     @CsvSource({
         "2026-11-29T11:59:59Z, 2026-11-29T11:59:59Z",
         "2026-11-29T12:00:00Z, 2026-11-29T23:00:00Z",

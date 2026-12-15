@@ -84,6 +84,11 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
   **eventId 는 페이로드에 두지 않는다** — 공통 봉투(`EventEnvelope.eventId`, 헤더 `cf-event-id`)가 이미 이벤트마다 UUID 를 갖고 있어
   재전송 추적 · DLT 대조는 그 값으로 한다(DLT 예외 메시지에도 봉투 eventId 만 남긴다). 업무 멱등은 위 유니크 키가 맡는다.
   모르는 시나리오 · 버전 · 형식 오류는 바로 DLT, 동의 조회 실패 · DB 오류는 재시도 뒤 DLT 다. 예외 메시지에 회원 아이디 · 대상 키를 싣지 않는다.
+- **쿠폰 시나리오 보류 (#230)** — `BIRTHDAY_COUPON` · `FIRST_PURCHASE_COUPON` · `REPURCHASE_COUPON`은 쿠폰 발급 원천 · 할인 조건 · 예산 · 발급과 안내의 순서가 확정되지 않았다.
+  기능이 켜져 있어도 예약 진입점에서 동의 조회 전에 `SKIPPED_UNCONFIRMED_COUPON`으로 끝내고 예약과 작업을 만들지 않는다.
+  진입점이 막기 전에 만들어진 `SCHEDULED` 예약은 실행에서 기능 ON 확인 직후 동의 조회 · 장바구니 조회 · 채널 호출 없이 재시도하지 않는 실패
+  `MARKETING_COUPON_UNCONFIRMED`로 끝나고 예약은 `SCHEDULED` 그대로 남는다(새 상태 · DDL 없음). 판정은 `MarketingScenario.requiresCouponIssuance()`다 — 새 시나리오를 더하면 컴파일이 멈춘다.
+  쿠폰 발급 계약이 정해지면 발급 확정 뒤에만 안내를 예약하는 경로로 연다. AI가 할인율 · 예산을 정하지 않는다.
 - **광고성 판정** — 모든 시나리오를 광고성으로 보고 MARKETING 동의를 필수로 한다(보수적). 재입고처럼 고객이 신청한 정보성 안내는 법무 확인 뒤 시나리오 플래그로 연다.
 - **예약** — 예약 대상 시나리오의 신규 트리거는 이 문서 위의 internal 조회로 동의를 확인한다(DB 트랜잭션 밖). 동의가 없으면 행을 만들지 않는다. 있으면 `operations.marketing_delivery` 행과
   실행 작업(job `MARKETING_DELIVERY`, payload 는 예약 아이디뿐, 멱등 키 `marketing-delivery:<id>`)을 한 트랜잭션에 쓴다. 실행 시각은 지금이고 야간 창에 걸리면 창이 끝나는 시각이다.

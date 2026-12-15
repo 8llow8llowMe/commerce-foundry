@@ -28,6 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
  * <ol>
  *   <li>자동 실행이 끝난 예약이면 채널을 다시 호출하지 않는다.</li>
  *   <li>기능이 꺼져 있으면 보내지 않고 실패로 끝낸다({@code MARKETING_DELIVERY_DISABLED}, 예약은 그대로).</li>
+ *   <li>쿠폰 전제 시나리오(생일 · 첫 구매 · 재구매 쿠폰)면 동의 조회 · 채널 호출 없이 재시도 없이 실패로 끝낸다({@code MARKETING_COUPON_UNCONFIRMED}, 예약은 {@code SCHEDULED} 그대로).
+ *       예약 진입점이 막기 전에 만들어진 예약도 쿠폰 없는 쿠폰 안내로 나가지 않게 한다.</li>
  *   <li>지금이 야간 창이면 보내지 않고 재시도한다({@code MARKETING_DELIVERY_QUIET_HOURS}). 시도가 다하면 예약은 보내지 않은 채 남는다 — 야간에는 절대 보내지 않는다.</li>
  *   <li><b>실행 직전 수신 동의를 다시 확인한다</b> — 예약 당시 동의만으로 보내지 않는다. 조회 실패 · 응답 누락은 보내지 않고 재시도한다. 철회 · 탈퇴면 {@code SKIPPED_NO_CONSENT} 로 멈춘다.</li>
  *   <li>장바구니 이탈 예약이면 동의가 있을 때만 order-service 에 회차가 아직 유효한지 묻는다. 조회 실패 · 판정 누락은 보내지 않고 재시도한다.
@@ -53,6 +55,7 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
 
     private static final String QUIET_HOURS = "MARKETING_DELIVERY_QUIET_HOURS";
     private static final String FREQUENCY_CAPPED = "MARKETING_DELIVERY_FREQUENCY_CAPPED";
+    private static final String COUPON_UNCONFIRMED = "MARKETING_COUPON_UNCONFIRMED";
     private static final String CHANNEL_REJECTED = "MARKETING_CHANNEL_REJECTED";
     private static final String OUTCOME_UNKNOWN = "MARKETING_CHANNEL_OUTCOME_UNKNOWN";
     private static final String CART_UNAVAILABLE = "MARKETING_CART_UNAVAILABLE";
@@ -96,6 +99,7 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
             case "MARKETING_DELIVERY_DISABLED" -> "마케팅 메시지 발송이 꺼져 있어 보내지 않았습니다.";
             case QUIET_HOURS -> "야간 발송 제한 시간이라 보내지 않았습니다.";
             case FREQUENCY_CAPPED -> "회원별 발송 빈도 제한에 걸려 보내지 않았습니다.";
+            case COUPON_UNCONFIRMED -> "쿠폰 발급 기준이 정해지지 않은 쿠폰 안내라 보내지 않았습니다.";
             case "MARKETING_CONSENT_UNAVAILABLE" -> "수신 동의를 확인하지 못해 보내지 않았습니다.";
             case CART_UNAVAILABLE -> "장바구니 상태를 확인하지 못해 보내지 않았습니다.";
             case CART_SUBJECT_INVALID -> "장바구니 정보를 알 수 없어 보내지 않았습니다.";
@@ -121,6 +125,10 @@ public class MarketingDeliveryJobProcessor implements JobHandler {
         }
         if (!properties.enabled()) {
             throw new JobExecutionException("MARKETING_DELIVERY_DISABLED", false);
+        }
+        if (delivery.scenario().requiresCouponIssuance()) {
+            // 다시 실행해도 같다 — 쿠폰 발급 계약이 연결될 때까지 예약을 그대로 두고 재시도하지 않는다
+            throw new JobExecutionException(COUPON_UNCONFIRMED, false);
         }
         requireOutsideQuietHours(clock.instant());
         boolean hasConsent = agreed(delivery.memberId());
