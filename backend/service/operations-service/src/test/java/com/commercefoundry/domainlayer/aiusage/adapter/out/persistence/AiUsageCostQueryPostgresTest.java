@@ -29,6 +29,7 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageCostOverview.ModelCost;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageMonthlyBudget;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqDailyFailureObservation;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation.FailureCounts;
 import com.commercefoundry.global.properties.AiUsageProperties;
@@ -41,6 +42,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -95,6 +97,7 @@ class AiUsageCostQueryPostgresTest {
     private static final LocalDate NOVEMBER_30 = LocalDate.of(2026, 11, 30);
     private static final LocalDate DECEMBER_1 = NOVEMBER_30.plusDays(1);
     private static final LocalDate DECEMBER_2 = DECEMBER_1.plusDays(1);
+    private static final LocalDate DECEMBER_3 = DECEMBER_2.plusDays(1);
     private static final Instant MONTH_START = Instant.parse("2026-11-30T15:00:00Z");
     private static final Instant PREVIOUS_DAY_START = Instant.parse("2026-11-29T15:00:00Z");
     private static final Instant NEXT_DAY_START = Instant.parse("2026-12-01T15:00:00Z");
@@ -185,6 +188,9 @@ class AiUsageCostQueryPostgresTest {
         assertThatThrownBy(() -> failureObservation.read(march8, march8.plusDays(1), endsAt.minusNanos(100)))
             .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.INVALID_DAILY_WINDOW));
         assertThat(failureObservation.read(march8, march8.plusDays(1), endsAt).failureCounts()).contains(new FailureCounts(0, 1));
+        assertThatThrownBy(() -> failureObservation.readDaily(march8, march8.plusDays(1), endsAt.minusNanos(100)))
+            .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.INVALID_DAILY_WINDOW));
+        assertThat(failureObservation.readDaily(march8, march8.plusDays(1), endsAt)).containsExactly(day(march8, 1, 0, 0, 0, 0, 0, 0));
     }
 
     @Test
@@ -209,6 +215,74 @@ class AiUsageCostQueryPostgresTest {
             .when(costAdapter).readSupportFaqFailures(MONTH_START, NEXT_DAY_START, NEXT_DAY_START);
         assertThatThrownBy(() -> failureObservation.read(DECEMBER_1, DECEMBER_2, NEXT_DAY_START))
             .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.LEDGER_UNAVAILABLE));
+    }
+
+    @Test
+    void splitsFailureObservationAtTheSeoulMidnightAndSumsToThePeriodRead() {
+        Instant end = DECEMBER_3.atStartOfDay(SEOUL).toInstant();
+        Instant earlySettlement = PREVIOUS_DAY_START.plusSeconds(30);
+        Instant lastNovemberCall = MONTH_START.minus(1, ChronoUnit.MICROS);
+        insert(1, lastNovemberCall, lastNovemberCall, AiUsageStatus.FAILED, "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        insert(2, PREVIOUS_DAY_START, earlySettlement, AiUsageStatus.UNUSABLE, "openai", "shared", "shared", 0, 0L, AiTokenUsage.ZERO);
+        insert(3, PREVIOUS_DAY_START, end, AiUsageStatus.TIMEOUT, "openai", "shared", null, 13, 13L, AiTokenUsage.ZERO);
+        closed(4, AiUsageStatus.COMPLETED, "shared", 0, AiTokenUsage.ZERO);
+        closed(5, AiUsageStatus.NOT_SENT, null, 0, AiTokenUsage.ZERO);
+        closed(6, AiUsageStatus.ABANDONED, null, 18, AiTokenUsage.ZERO);
+        insert(7, MONTH_START, null, AiUsageStatus.PENDING, "openai", "shared", null, 20, null, AiTokenUsage.ZERO);
+        insert(8, PREVIOUS_DAY_START.minus(1, ChronoUnit.MICROS), earlySettlement, AiUsageStatus.FAILED,
+            "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        insert(9, end, end, AiUsageStatus.FAILED, "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        for (long id : new long[] {10, 11, 12}) {
+            insert(id, NEXT_DAY_START, NEXT_DAY_START.plusSeconds(1), AiUsageStatus.FAILED, "openai", "shared", null, 0, 0L, AiTokenUsage.ZERO);
+        }
+        jdbc.update("update operations.ai_usage_call set feature = 'product-draft' where id = 10");
+        jdbc.update("update operations.ai_usage_call set owner_service = 'operations-service' where id = 11");
+        jdbc.update("update operations.ai_usage_call set owner_service = null where id = 12");
+
+        var atEnd = failureObservation.readDaily(NOVEMBER_30, DECEMBER_3, end);
+        assertThat(atEnd).containsExactly(
+            day(NOVEMBER_30, 0, 1, 1, 0, 0, 1, 0), day(DECEMBER_1, 1, 0, 0, 0, 1, 1, 1), day(DECEMBER_2, 0, 0, 0, 0, 0, 0, 0));
+        assertThat(atEnd).extracting(daily -> daily.observation().failureCounts())
+            .containsExactly(Optional.of(new FailureCounts(2, 2)), Optional.of(new FailureCounts(0, 1)), Optional.empty());
+        assertThat(sum(atEnd)).isEqualTo(failureObservation.read(NOVEMBER_30, DECEMBER_3, end));
+
+        // 정산 시각과 같은 컷오프는 제외 경계이고, 1나노초 뒤는 마이크로초 올림으로 그 정산을 포함한다.
+        var afterEnd = failureObservation.readDaily(NOVEMBER_30, DECEMBER_3, end.plusNanos(1));
+        assertThat(afterEnd).containsExactly(
+            day(NOVEMBER_30, 0, 1, 1, 1, 0, 0, 0), day(DECEMBER_1, 1, 0, 0, 0, 1, 1, 1), day(DECEMBER_2, 0, 0, 0, 0, 0, 0, 0));
+        assertThat(afterEnd.getFirst().observation().failureCounts()).contains(new FailureCounts(3, 3));
+        assertThat(sum(afterEnd)).isEqualTo(failureObservation.read(NOVEMBER_30, DECEMBER_3, end.plusNanos(1)));
+    }
+
+    @Test
+    void dailyFailureObservationReturnsEveryRequestedDayAndTranslatesLedgerFailure() {
+        var end = DECEMBER_1.plusDays(31);
+        var empty = failureObservation.readDaily(DECEMBER_1, end, end.atStartOfDay(SEOUL).toInstant());
+        assertThat(empty).extracting(SupportFaqDailyFailureObservation::calledDate).containsExactlyElementsOf(DECEMBER_1.datesUntil(end).toList());
+        assertThat(empty).allSatisfy(daily -> {
+            assertThat(daily.observation()).isEqualTo(new SupportFaqFailureObservation(0, 0, 0, 0, 0, 0, 0));
+            assertThat(daily.observation().failureCounts()).isEmpty();
+        });
+
+        doThrow(new DataAccessResourceFailureException("synthetic failure"))
+            .when(costAdapter).readSupportFaqDailyFailures(DECEMBER_1, DECEMBER_2, NEXT_DAY_START);
+        assertThatThrownBy(() -> failureObservation.readDaily(DECEMBER_1, DECEMBER_2, NEXT_DAY_START))
+            .isInstanceOfSatisfying(AiUsageException.class, e -> assertThat(e.getErrorCode()).isEqualTo(AiUsageErrorCode.LEDGER_UNAVAILABLE));
+    }
+
+    private static SupportFaqDailyFailureObservation day(LocalDate date, long completed, long unusable, long failed, long timeout,
+                                                         long notSent, long pending, long abandoned) {
+        return new SupportFaqDailyFailureObservation(date,
+            new SupportFaqFailureObservation(completed, unusable, failed, timeout, notSent, pending, abandoned));
+    }
+
+    private static SupportFaqFailureObservation sum(List<SupportFaqDailyFailureObservation> days) {
+        return days.stream().map(SupportFaqDailyFailureObservation::observation)
+            .reduce(new SupportFaqFailureObservation(0, 0, 0, 0, 0, 0, 0), (left, right) -> new SupportFaqFailureObservation(
+                left.completedCount() + right.completedCount(), left.unusableCount() + right.unusableCount(),
+                left.failedCount() + right.failedCount(), left.timeoutCount() + right.timeoutCount(),
+                left.notSentCount() + right.notSentCount(), left.pendingCount() + right.pendingCount(),
+                left.abandonedCount() + right.abandonedCount()));
     }
 
     @Test

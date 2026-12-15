@@ -44,6 +44,24 @@ public interface AiUsageCostReadRepository extends Repository<AiUsageCallEntity,
         """)
     List<StatusCounts> countByStatus(Instant from, Instant to, Instant asOf, String feature, String ownerService);
 
+    /** {@link #countByStatus}와 같은 대상 행을 호출일별로 나누기 위해 분류에 필요한 세 칸만 흘린다. */
+    @QueryHints(@QueryHint(name = HibernateHints.HINT_FETCH_SIZE, value = "512"))
+    @Query("""
+        select c.calledAt as calledAt, c.settledAt as settledAt, c.status as status
+          from AiUsageCallEntity c
+         where c.calledAt >= :from and c.calledAt < :to and c.calledAt < :asOf
+           and c.feature = :feature and c.ownerService = :ownerService
+        """)
+    Stream<OutcomeRow> streamOutcomeRows(Instant from, Instant to, Instant asOf, String feature, String ownerService);
+
+    interface OutcomeRow {
+        Instant getCalledAt();
+
+        Instant getSettledAt();
+
+        AiUsageStatus getStatus();
+    }
+
     interface StatusCounts {
         AiUsageStatus getStatus();
 
