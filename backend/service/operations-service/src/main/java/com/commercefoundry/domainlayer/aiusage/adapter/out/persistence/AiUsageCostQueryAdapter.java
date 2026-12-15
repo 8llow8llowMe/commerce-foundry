@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsag
 import com.commercefoundry.domainlayer.aiusage.application.port.out.query.AiUsageMonthlyCostQueryResult;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
+import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqDailyFailureObservation;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
 import com.commercefoundry.global.properties.AiUsageProperties;
 import java.time.Instant;
@@ -116,16 +117,39 @@ public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsa
     @Override
     @Transactional(readOnly = true)
     public SupportFaqFailureObservation readSupportFaqFailures(Instant from, Instant to, Instant asOf) {
-        var settled = new EnumMap<AiUsageStatus, Long>(AiUsageStatus.class);
-        long pending = 0;
+        var tally = new FailureTally();
         for (var counts : repository.countByStatus(from, to, ceilToMicros(asOf), SUPPORT_FAQ, SUPPORT_SERVICE)) {
-            settled.put(counts.getStatus(), counts.getSettledCount());
-            pending += counts.getRecordedCount() - counts.getSettledCount();
+            tally.add(counts.getStatus(), counts.getSettledCount(), counts.getRecordedCount() - counts.getSettledCount());
         }
-        return new SupportFaqFailureObservation(
-            settled.getOrDefault(AiUsageStatus.COMPLETED, 0L), settled.getOrDefault(AiUsageStatus.UNUSABLE, 0L),
-            settled.getOrDefault(AiUsageStatus.FAILED, 0L), settled.getOrDefault(AiUsageStatus.TIMEOUT, 0L),
-            settled.getOrDefault(AiUsageStatus.NOT_SENT, 0L), pending, settled.getOrDefault(AiUsageStatus.ABANDONED, 0L));
+        return tally.toObservation();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<SupportFaqDailyFailureObservation> readSupportFaqDailyFailures(LocalDate from, LocalDate to, Instant asOf) {
+        Objects.requireNonNull(from, "from");
+        Objects.requireNonNull(to, "to");
+        Objects.requireNonNull(asOf, "asOf");
+        if (!from.isBefore(to)) {
+            throw new IllegalArgumentException("실패 관측 시작일은 종료일보다 앞서야 합니다.");
+        }
+
+        // 기간 조회(countByStatus)와 같은 대상 · 같은 정산 판정을 호출일로만 나눈다 — 일별 합이 기간 조회와 같다.
+        ZoneId zone = properties.budget().zone();
+        Instant cutoff = ceilToMicros(asOf);
+        Map<LocalDate, FailureTally> days = new TreeMap<>();
+        from.datesUntil(to).forEach(date -> days.put(date, new FailureTally()));
+        Instant lower = from.atStartOfDay(zone).toInstant();
+        Instant upper = to.atStartOfDay(zone).toInstant();
+        try (var rows = repository.streamOutcomeRows(lower, upper, cutoff, SUPPORT_FAQ, SUPPORT_SERVICE)) {
+            rows.forEach(row -> {
+                boolean settled = row.getSettledAt() != null && row.getSettledAt().isBefore(cutoff);
+                days.get(row.getCalledAt().atZone(zone).toLocalDate()).add(row.getStatus(), settled ? 1 : 0, settled ? 0 : 1);
+            });
+        }
+        return days.entrySet().stream()
+            .map(day -> new SupportFaqDailyFailureObservation(day.getKey(), day.getValue().toObservation()))
+            .toList();
     }
 
     private static Instant ceilToMicros(Instant cutoff) {
@@ -143,6 +167,24 @@ public class AiUsageCostQueryAdapter implements AiUsageDailyCostQueryPort, AiUsa
     }
 
     private record CostKey(String provider, String model, String costCurrency) {
+    }
+
+    /** 정산 컷오프 전에 끝난 행은 그 상태로, 아직 정산이 관측되지 않은 행은 PENDING 으로 센다. */
+    private static final class FailureTally {
+        private final Map<AiUsageStatus, Long> settled = new EnumMap<>(AiUsageStatus.class);
+        private long pending;
+
+        private void add(AiUsageStatus status, long settledCount, long pendingCount) {
+            settled.merge(status, settledCount, Math::addExact);
+            pending = Math.addExact(pending, pendingCount);
+        }
+
+        private SupportFaqFailureObservation toObservation() {
+            return new SupportFaqFailureObservation(
+                settled.getOrDefault(AiUsageStatus.COMPLETED, 0L), settled.getOrDefault(AiUsageStatus.UNUSABLE, 0L),
+                settled.getOrDefault(AiUsageStatus.FAILED, 0L), settled.getOrDefault(AiUsageStatus.TIMEOUT, 0L),
+                settled.getOrDefault(AiUsageStatus.NOT_SENT, 0L), pending, settled.getOrDefault(AiUsageStatus.ABANDONED, 0L));
+        }
     }
 
     private static final class Totals {
