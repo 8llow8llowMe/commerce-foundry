@@ -11,6 +11,7 @@ import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnal
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Referrer;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Summary;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.UtmInfo;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
@@ -21,9 +22,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -42,7 +41,6 @@ public class VisitAnalyticsProcessor {
     private static final int RECEIPT_RETENTION_DAYS = 7;
     private static final int AGGREGATE_RETENTION_DAYS = 400;
     private static final int MAX_REPORT_DAYS = 31;
-    private static final Set<String> COUNTRY_CODES = Set.of(Locale.getISOCountries());
     /** 체류 한 건의 상한(초) — 탭을 켜 둔 채 자리를 비운 보고가 평균을 끌어올리지 않게 자른다. */
     static final int MAX_DWELL_SECONDS = 1800;
 
@@ -53,10 +51,15 @@ public class VisitAnalyticsProcessor {
         store.recordProductView(eventId, productId, today());
     }
 
-    /** referrer · UTM 은 탭 세션의 첫 조회({@code landing})에서만 센다 — 아니면 버린다. 값은 진입 계층이 검증 · 소문자화했고 빠진 값은 null 이다. */
+    /**
+     * referrer · UTM · 국가는 탭 세션의 첫 조회({@code landing})에서만 센다 — 아니면 버린다. 값은 진입 계층이 검증 · 소문자화했고 빠진 값은 null 이다.
+     * 국가는 진입 계층이 무엇을 넘기든 허용 목록을 다시 적용해 목록 밖 코드를 미확인으로 센다. null 이면 국가 수집 OFF 다.
+     */
     public void recordPageView(RecordPageViewCommand command) {
-        store.recordPageView(command.eventId(), today(), command.page(), command.landing(),
-            command.landing() ? command.referrerHost() : null, command.landing() ? command.utm() : null);
+        boolean landing = command.landing();
+        VisitCountry country = landing && command.country() != null ? VisitCountry.of(command.country().code()) : null;
+        store.recordPageView(command.eventId(), today(), command.page(), landing,
+            landing ? command.referrerHost() : null, landing ? command.utm() : null, country);
     }
 
     /** {@code seconds} 는 진입 계층이 1 이상으로 검증했다. 상한을 넘으면 잘라 센다. */
@@ -105,7 +108,7 @@ public class VisitAnalyticsProcessor {
             List<Country> rows = new ArrayList<>();
             long totalVisits = 0;
             for (var row : store.countryVisits(from, to)) {
-                if (row.countryCode() != null && !COUNTRY_CODES.contains(row.countryCode())) {
+                if (row.countryCode() != null && !VisitCountry.isSupported(row.countryCode())) {
                     log.warn("VISIT_ANALYTICS_004 country aggregate contains an unsupported code");
                     throw new VisitAnalyticsException(VisitAnalyticsErrorCode.COUNTRY_READ_UNAVAILABLE);
                 }

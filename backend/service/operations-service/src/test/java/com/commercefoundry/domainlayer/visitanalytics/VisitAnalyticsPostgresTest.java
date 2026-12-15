@@ -9,11 +9,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.scheduler.VisitAnalyticsRetentionScheduler;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Countries;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Country;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Day;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Product;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
+import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitCountryVisitsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitDailyViewsQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageDwellQueryResult;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitPageViewsQueryResult;
@@ -186,7 +190,7 @@ class VisitAnalyticsPostgresTest {
 
         for (var day : fixtureDays) {
             adapter.recordProductView(UUID.randomUUID(), productId, day);
-            adapter.recordPageView(UUID.randomUUID(), day, page, true, referrer, utm);
+            adapter.recordPageView(UUID.randomUUID(), day, page, true, referrer, utm, null);
             adapter.recordDwell(UUID.randomUUID(), day, page, 30);
         }
 
@@ -283,12 +287,12 @@ class VisitAnalyticsPostgresTest {
             var tasks = List.of(
                 pool.submit(() -> {
                     await(start);
-                    adapter.recordPageView(duplicate, day, VisitPage.PRODUCT_LIST, true, "search.example", utm);
+                    adapter.recordPageView(duplicate, day, VisitPage.PRODUCT_LIST, true, "search.example", utm, null);
                     return null;
                 }),
                 pool.submit(() -> {
                     await(start);
-                    adapter.recordPageView(duplicate, day, VisitPage.PRODUCT_LIST, true, "search.example", utm);
+                    adapter.recordPageView(duplicate, day, VisitPage.PRODUCT_LIST, true, "search.example", utm, null);
                     return null;
                 }),
                 pool.submit(() -> {
@@ -306,14 +310,37 @@ class VisitAnalyticsPostgresTest {
                 task.get(15, TimeUnit.SECONDS);
             }
         }
-        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null);
-        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, false, null, null);
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null, null);
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, false, null, null, null);
 
         assertThat(adapter.pageViews(day, day)).containsExactlyInAnyOrder(
             new VisitPageViewsQueryResult(VisitPage.PRODUCT_LIST, 1L, 1L), new VisitPageViewsQueryResult(VisitPage.HOME, 2L, 1L));
         assertThat(adapter.pageDwell(day, day)).containsExactly(new VisitPageDwellQueryResult(VisitPage.PRODUCT_LIST, 30L, 1L));
         assertThat(adapter.topReferrers(day, day)).containsExactly(new VisitReferrerVisitsQueryResult(null, 1L), new VisitReferrerVisitsQueryResult("search.example", 1L));
         assertThat(adapter.topUtm(day, day)).containsExactly(new VisitUtmVisitsQueryResult("newsletter", null, "winter-sale", 1L));
+    }
+
+    @Test
+    void landingPageViewsCountTheirCountryOnceAndReadBackThroughTheCountryReport() {
+        var day = LocalDate.of(2026, 11, 15);
+        UUID duplicate = UUID.randomUUID();
+        // 서울 2026-11-16 정오 — 조회 기간 검증(오늘 이전 · 400일 안)을 통과하는 고정 시각이다.
+        var reporting = new VisitAnalyticsProcessor(adapter, Clock.fixed(Instant.parse("2026-11-16T03:00:00Z"), ZoneOffset.UTC));
+
+        adapter.recordPageView(duplicate, day, VisitPage.HOME, true, null, null, VisitCountry.of("KR"));
+        adapter.recordPageView(duplicate, day, VisitPage.HOME, true, null, null, VisitCountry.of("KR"));
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.PRODUCT_LIST, true, "search.example", null, VisitCountry.of("KR"));
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.HOME, true, null, null, VisitCountry.unknown());
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.CART, false, null, null, VisitCountry.of("US"));
+        adapter.recordPageView(UUID.randomUUID(), day, VisitPage.CART, true, null, null, null);
+
+        assertThat(jdbc.query("select country_code, landing_count from operations.visit_country_daily where visit_day = ? order by country_code",
+            (rs, rowNum) -> Map.entry(rs.getString("country_code"), rs.getLong("landing_count")), day))
+            .containsExactly(Map.entry("", 1L), Map.entry("KR", 2L));
+        assertThat(adapter.countryVisits(day, day))
+            .containsExactly(new VisitCountryVisitsQueryResult("KR", 2L), new VisitCountryVisitsQueryResult(null, 1L));
+        assertThat(reporting.countries(day, day)).isEqualTo(new Countries(3L, List.of(new Country("KR", 2L), new Country(null, 1L))));
+        assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt where visit_day = ?", Long.class, day)).isEqualTo(5L);
     }
 
     private List<Map.Entry<LocalDate, Long>> receiptCountsByDay() {

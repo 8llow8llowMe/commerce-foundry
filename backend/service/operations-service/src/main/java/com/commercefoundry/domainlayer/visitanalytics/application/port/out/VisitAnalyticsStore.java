@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.visitanalytics.application.port.out;
 
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.query.VisitCountryVisitsQueryResult;
@@ -20,12 +21,14 @@ public interface VisitAnalyticsStore {
     void recordProductView(UUID eventId, long productId, LocalDate day);
 
     /**
-     * 페이지 조회 한 건 (#226) — 영수증으로 중복을 거른 뒤 페이지 종류별 조회 수를, {@code landing} 이면 유입 수 · 출처 호스트 · UTM 조합을 같은 트랜잭션에서 올린다.
+     * 페이지 조회 한 건 (#226) — 영수증으로 중복을 거른 뒤 페이지 종류별 조회 수를, {@code landing} 이면 유입 수 · 출처 호스트 · UTM 조합 · 국가를 같은 트랜잭션에서 올린다.
      *
      * @param referrerHost 검증된 외부 출처 호스트, 직접 유입은 null (landing 일 때만 센다)
      * @param utm 검증된 UTM 조합, 없으면 null (landing 일 때만 센다)
+     * @param country 국가 또는 미확인({@link VisitCountry#unknown()}). null 이면 국가 집계를 건드리지 않는다 — 국가 테이블이 없는 운영에서도 안전하다
+     *     (landing 일 때만 센다)
      */
-    void recordPageView(UUID eventId, LocalDate day, VisitPage page, boolean landing, String referrerHost, VisitUtm utm);
+    void recordPageView(UUID eventId, LocalDate day, VisitPage page, boolean landing, String referrerHost, VisitUtm utm, VisitCountry country);
 
     /** 체류 시간 한 건 (#226) — 영수증으로 중복을 거른 뒤 페이지 종류별 합계 · 건수를 같은 트랜잭션에서 올린다. */
     void recordDwell(UUID eventId, LocalDate day, VisitPage page, int seconds);

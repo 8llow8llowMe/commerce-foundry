@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.visitanalytics.adapter.in.web.controller
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitAnalyticsHttpErrors;
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.support.VisitEventFields;
 import com.commercefoundry.domainlayer.visitanalytics.application.command.RecordPageViewCommand;
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.in.VisitEventWebUseCase;
@@ -50,12 +51,15 @@ public class VisitEventController {
     private final VisitEventWebUseCase useCase;
     private final ObjectReader reader;
     private final boolean enabled;
+    private final boolean countryCollection;
 
     public VisitEventController(VisitEventWebUseCase useCase, ObjectMapper mapper,
-        @Value("${visit-analytics.enabled:${VISIT_ANALYTICS_ENABLED:false}}") boolean enabled) {
+        @Value("${visit-analytics.enabled:${VISIT_ANALYTICS_ENABLED:false}}") boolean enabled,
+        @Value("${visit-analytics.country-collection.enabled:${VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED:false}}") boolean countryCollection) {
         this.useCase = useCase;
         this.reader = mapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
         this.enabled = enabled;
+        this.countryCollection = countryCollection;
     }
 
     @Operation(summary = "동의한 방문 이벤트 수집",
@@ -120,8 +124,10 @@ public class VisitEventController {
         String utmMedium = VisitEventFields.utm(event, "utmMedium");
         String utmCampaign = VisitEventFields.utm(event, "utmCampaign");
         if (consent && !isExcluded(request, member)) {
+            // 신뢰할 국가 출처(GeoIP · 게이트웨이 전달값)는 사용자 결정 전이다 — 요청 헤더 · IP · 본문을 국가 입력으로 읽지 않고 미확인으로만 센다 (docs/visit-analytics.md)
+            VisitCountry country = countryCollection ? VisitCountry.unknown() : null;
             useCase.recordPageView(new RecordPageViewCommand(eventId, page, landing, referrerHost,
-                VisitUtm.ofNullable(utmSource, utmMedium, utmCampaign)));
+                VisitUtm.ofNullable(utmSource, utmMedium, utmCampaign), country));
         }
     }
 

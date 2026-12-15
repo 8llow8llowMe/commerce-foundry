@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.visitanalytics.adapter.out.persistence;
 
+import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
 import com.commercefoundry.domainlayer.visitanalytics.application.port.out.VisitAnalyticsStore;
@@ -58,7 +59,7 @@ public class VisitAnalyticsJdbcAdapter implements VisitAnalyticsStore {
 
     @Override
     @Transactional
-    public void recordPageView(UUID eventId, LocalDate day, VisitPage page, boolean landing, String referrerHost, VisitUtm utm) {
+    public void recordPageView(UUID eventId, LocalDate day, VisitPage page, boolean landing, String referrerHost, VisitUtm utm, VisitCountry country) {
         if (!claim(eventId, day)) {
             return;
         }
@@ -75,6 +76,18 @@ public class VisitAnalyticsJdbcAdapter implements VisitAnalyticsStore {
             """, landed, day, page.name());
         if (!landing) {
             return;
+        }
+        if (country != null) {
+            // 국가는 ISO 목록(약 250개)과 미확인 한 줄로 유한하다 — 출처 · UTM 과 달리 "기타" 상한이 필요 없다. UTM 이 없어도 세도록 아래 조기 반환보다 앞에 둔다
+            String code = VisitCountry.isSupported(country.code()) ? country.code() : NONE;
+            jdbc.update("""
+                insert into operations.visit_country_daily (visit_day, country_code, landing_count)
+                values (?, ?, 0) on conflict do nothing
+                """, day, code);
+            jdbc.update("""
+                update operations.visit_country_daily set landing_count = landing_count + 1
+                 where visit_day = ? and country_code = ?
+                """, day, code);
         }
 
         String host = referrerHost == null ? NONE : referrerHost;
