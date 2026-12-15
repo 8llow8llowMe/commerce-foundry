@@ -7,10 +7,13 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { createServer, request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, resolve } from 'node:path';
+import { json as readJson } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -42,6 +45,136 @@ const weeklyOrders = '이번 주 주문';
 const retry = '핵심 지표 다시 불러오기';
 const loadingMetric = '집계를 불러오는 중입니다.';
 const failedMetric = '불러오지 못했습니다. 아래 버튼으로 다시 불러와 주세요.';
+const questionPath = '/api/v1/admin/assistant/questions';
+const questionId = '4611686018427387981';
+const questionResult = '/assistant/questions/' + questionId;
+const questionPeriod = { code: 'WEEKLY', name: '주간', description: '' };
+const questionStart = '2026-11-23';
+const questionEnd = '2026-11-29';
+const questionSourceJobId = '4611686018427387982';
+
+async function startQuestionGateway(gateway) {
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const submissions = [];
+  const resultReads = [];
+  const observations = [];
+  const problems = [];
+  function reply(response, status, dataBody, headers = {}) {
+    response.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      ...headers,
+    });
+    response.end(
+      JSON.stringify({
+        dataHeader: {
+          success: status < 400,
+          resultCode: status === 429 ? 'GATEWAY_006' : null,
+          resultMessage: status === 429 ? 'Synthetic intake limit' : null,
+          fieldErrors: null,
+        },
+        dataBody,
+      }),
+    );
+  }
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, gateway.origin);
+    const { pathname } = url;
+    try {
+      const isWeeklyObservation =
+        pathname === SALES_REPORT_OBSERVATION && url.searchParams.get('period') === 'WEEKLY';
+      const isQuestion = pathname === questionPath || pathname.startsWith(questionPath + '/');
+      if (isWeeklyObservation || isQuestion) {
+        assert.ok(
+          request.headers.authorization === 'Bearer ' + gateway.tokenFor('ADMIN'),
+          'Question traffic must use the synthetic ADMIN session',
+        );
+        assert.equal(request.headers.cookie, undefined);
+      }
+      if (isWeeklyObservation) {
+        assert.equal(request.method, 'GET');
+        observations.push(url.search);
+        return reply(response, 200, {
+          periodType: questionPeriod,
+          startDate: questionStart,
+          endDate: questionEnd,
+          status: { code: 'GENERATED' },
+          reportId: SALES_REPORT_IDS.weekly,
+          jobId: questionSourceJobId,
+          sourceFailureDate: null,
+        });
+      }
+      if (pathname === questionPath) {
+        assert.equal(request.method, 'POST');
+        assert.equal(url.search, '');
+        const body = await readJson(request);
+        const key = request.headers['idempotency-key'];
+        assert.match(key, /^[0-9a-f-]{36}$/i);
+        submissions.push({ body, key });
+        if (submissions.length === 1) {
+          arrived.resolve();
+          await release.promise;
+          return reply(response, 429, null, { 'Retry-After': '10' });
+        }
+        assert.equal(submissions.length, 2, 'Only one explicit retry is expected');
+        return reply(response, 202, {
+          questionId,
+          replayed: false,
+          periodType: questionPeriod,
+          startDate: questionStart,
+          endDate: questionEnd,
+          zone: 'Asia/Seoul',
+          currency: 'USD',
+        });
+      }
+      if (isQuestion) {
+        assert.equal(request.method, 'GET');
+        resultReads.push(pathname);
+        assert.equal(pathname, questionPath + '/' + questionId);
+        assert.equal(submissions.length, 2);
+        return reply(response, 200, {
+          questionId,
+          status: { code: 'SUCCEEDED' },
+          retryScheduledAt: null,
+          source: null,
+        });
+      }
+      const upstream = httpRequest(
+        gateway.origin,
+        { path: request.url, method: request.method, headers: request.headers },
+        (result) => {
+          response.writeHead(result.statusCode, result.headers);
+          result.pipe(response);
+        },
+      );
+      upstream.on('error', () => response.destroy());
+      response.on('close', () => upstream.destroy());
+      request.pipe(upstream);
+    } catch (cause) {
+      problems.push(cause.message);
+      response.writeHead(500).end();
+    }
+  });
+  server.listen(0, LOOPBACK);
+  await once(server, 'listening');
+  return {
+    origin: `http://${LOOPBACK}:${server.address().port}`,
+    arrived: arrived.promise,
+    release: release.resolve,
+    submissions,
+    resultReads,
+    observations,
+    async close() {
+      release.resolve();
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await closed;
+      assert.deepEqual(problems, [], 'Unexpected question gateway traffic');
+    },
+  };
+}
 
 function startAdmin(standalone, gatewayOrigin) {
   const clock = new URL('./home-metrics-browser-clock.mjs', import.meta.url);
@@ -210,6 +343,7 @@ async function expectDates(form, from, to, period) {
 
 test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }, async (t) => {
   const gateway = await startHomeMetricsGateway();
+  let questions;
   let runtime;
   let admin;
   let browser;
@@ -221,9 +355,13 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         await admin?.close();
       } finally {
         try {
-          await gateway.close();
+          await questions?.close();
         } finally {
-          if (runtime) await rm(runtime, { recursive: true, force: true });
+          try {
+            await gateway.close();
+          } finally {
+            if (runtime) await rm(runtime, { recursive: true, force: true });
+          }
         }
       }
     }
@@ -240,7 +378,8 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
   await cp(resolve(app, '.next/static'), resolve(standalone, '.next/static'), { recursive: true });
   await cp(resolve(app, 'public'), resolve(standalone, 'public'), { recursive: true });
 
-  admin = startAdmin(standalone, gateway.origin);
+  questions = await startQuestionGateway(gateway);
+  admin = startAdmin(standalone, questions.origin);
   await admin.ready();
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
@@ -248,14 +387,18 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
   });
 
   const blocked = [];
-  async function withPage(run, role = 'ADMIN') {
+  async function withPage(run, role = 'ADMIN', { allowQuestionSubmit = false } = {}) {
     const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
     try {
       context.setDefaultTimeout(10_000);
       await context.route(/^https?:\/\//, (route) => {
         const request = route.request();
         const url = new URL(request.url());
-        if (url.origin === origin && ['GET', 'HEAD'].includes(request.method()))
+        if (
+          url.origin === origin &&
+          (['GET', 'HEAD'].includes(request.method()) ||
+            (allowQuestionSubmit && request.method() === 'POST' && url.pathname === questionPath))
+        )
           return route.continue();
         blocked.push(`${request.method()} ${url.origin}${url.pathname}`);
         return route.abort();
@@ -270,7 +413,8 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
         },
       ]);
       const page = await context.newPage();
-      await page.clock.setFixedTime(new Date(now));
+      if (allowQuestionSubmit) await page.clock.install({ time: new Date(now) });
+      else await page.clock.setFixedTime(new Date(now));
       await run(page);
     } finally {
       await context.close();
@@ -350,6 +494,94 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
   );
 
   gateway.setMode('regular');
+
+  await t.test('질문 접수가 제한되면 입력을 유지하고 명시적 재시도로 받은 ID만 연다', () =>
+    withPage(
+      async (page) => {
+        const assistant = page.getByRole('region', { name: 'AI 운영 비서', exact: true });
+        const intake = assistant.getByRole('form', { name: '운영 비서 질문 접수', exact: true });
+        const lookup = assistant.getByRole('textbox', { name: '발급된 질문 ID', exact: true });
+        const weekly = intake.getByRole('radio', { name: '지난주 순매출은 얼마였나요?' });
+        const usd = intake.getByRole('radio', { name: '달러(USD)' });
+        const send = intake.getByRole('button', { name: '질문 보내기', exact: true });
+        const status = intake.getByRole('status');
+        const browserPosts = [];
+        page.on('request', (request) => {
+          const url = new URL(request.url());
+          if (url.origin === origin && url.pathname === questionPath && request.method() === 'POST')
+            browserPosts.push(request);
+        });
+
+        try {
+          assert.equal((await page.goto(origin)).status(), 200);
+          await weekly.check();
+          await usd.check();
+          await lookup.fill('4611686018427387980');
+          await send.focus();
+          await page.keyboard.press('Enter');
+          await expectHomeRead(questions.arrived, 'Question submission');
+          await expectVisibleText(status, '질문을 보내는 중입니다.');
+          assert.equal(await send.getAttribute('aria-disabled'), 'true');
+          assert.equal(await send.evaluate((button) => button === document.activeElement), true);
+          await page.keyboard.press('Enter');
+          assert.equal(browserPosts.length, 1);
+
+          await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1_000));
+          const limited = page.waitForResponse(
+            (response) =>
+              response.url() === origin + questionPath && response.request().method() === 'POST',
+          );
+          questions.release();
+          const response = await limited;
+          assert.equal(response.status(), 429);
+          assert.equal(response.headers()['retry-after'], '10');
+          await expectVisibleText(status, '요청이 많습니다. 잠시 후 다시 보낼 수 있습니다.');
+          assert.equal(await send.getAttribute('aria-disabled'), 'true');
+          assert.equal(await weekly.isChecked(), true);
+          assert.equal(await usd.isChecked(), true);
+          assert.equal(await lookup.inputValue(), '4611686018427387980');
+          assert.equal(await send.evaluate((button) => button === document.activeElement), true);
+          await page.keyboard.press('Enter');
+          assert.equal(browserPosts.length, 1);
+
+          await page.clock.runFor(9_000);
+          assert.equal(await send.getAttribute('aria-disabled'), 'true');
+          assert.equal(browserPosts.length, 1);
+          await page.clock.runFor(1_000);
+          await expectVisibleText(status, '다시 보낼 수 있습니다.');
+          await page.clock.runFor(5_000);
+          assert.equal(await send.isEnabled(), true);
+          assert.equal(await weekly.isChecked(), true);
+          assert.equal(await usd.isChecked(), true);
+          assert.equal(await lookup.inputValue(), '4611686018427387980');
+          assert.equal(new URL(page.url()).pathname, '/');
+          assert.equal(browserPosts.length, 1);
+          assert.equal(questions.submissions.length, 1);
+          assert.deepEqual(questions.resultReads, []);
+
+          await page.clock.resume();
+          await send.click();
+          await page.waitForURL(origin + questionResult);
+          await expectVisibleText(page.getByRole('main'), '질문 상태 완료.');
+          assert.deepEqual(questions.observations, ['?period=WEEKLY']);
+          assert.equal(browserPosts.length, 2);
+          assert.equal(questions.submissions.length, 2);
+          assert.deepEqual(questions.submissions[0].body, {
+            periodType: 'WEEKLY',
+            date: questionStart,
+            currency: 'USD',
+            sourceSalesReportJobId: questionSourceJobId,
+          });
+          assert.deepEqual(questions.submissions[1], questions.submissions[0]);
+          assert.deepEqual([...new Set(questions.resultReads)], [questionPath + '/' + questionId]);
+        } finally {
+          questions.release();
+        }
+      },
+      'ADMIN',
+      { allowQuestionSubmit: true },
+    ),
+  );
 
   await t.test('운영 비서는 질문 접수 칸과 리포트 조회·재조회 상태를 구분한다', () =>
     withPage(async (page) => {
@@ -856,5 +1088,5 @@ test('어드민 홈 핵심 지표 링크와 조회 결과', { timeout: 120_000 }
     );
   }
 
-  assert.deepEqual(blocked, [], 'Requests outside the local read-only Admin origin');
+  assert.deepEqual(blocked, [], 'Requests outside the allowed local Admin routes');
 });
