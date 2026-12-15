@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.OperationsAdminAuditProcessor;
 import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobConcurrentRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
@@ -59,7 +60,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 테스트 값은 모두 가짜다.
  */
 @WebMvcTest(AssistantSalesQuestionAdminController.class)
-@Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class, AssistantSalesQuestionFacade.class,
+@Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class, AssistantSalesQuestionFacade.class, JobConcurrentRegistrationProcessor.class,
     AssistantSalesQuestionAdminPresenter.class, AssistantSalesQuestionExceptionHandler.class, AssistantSalesQuestionAdminControllerTest.Fixtures.class})
 class AssistantSalesQuestionAdminControllerTest {
 
@@ -205,14 +206,14 @@ class AssistantSalesQuestionAdminControllerTest {
     @DisplayName("Idempotency-Key 형식 오류는 400 OPERATIONS_ASSISTANT_103 이다")
     void rejectsAMalformedRequestKey(String key) throws Exception {
         assertError(post(MemberRole.MANAGER, key, BODY), 400, "OPERATIONS_ASSISTANT_103");
-        verifyNoInteractions(registration);
+        verifyNoInteractions(registration, audit);
     }
 
     @Test
     @DisplayName("Idempotency-Key 누락은 400 OPERATIONS_ASSISTANT_103 이다")
     void rejectsAMissingRequestKey() throws Exception {
         assertError(post(MemberRole.MANAGER, null, BODY), 400, "OPERATIONS_ASSISTANT_103");
-        verifyNoInteractions(registration);
+        verifyNoInteractions(registration, audit);
     }
 
     @ParameterizedTest
@@ -229,6 +230,12 @@ class AssistantSalesQuestionAdminControllerTest {
         "{\"periodType\":\"DAILY\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"9223372036854775808\"}",
         "{\"periodType\":\"DAILY\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"abc\"}",
         "{\"periodType\":\"DAILY\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":[1]}",
+        "{\"periodType\":\"DAILY\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":9250000000000002}",
+        "{\"periodType\":\"DAILY\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":9250000000000002.0}",
+        "{\"periodType\":true,\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"9250000000000002\"}",
+        "{\"periodType\":\"DAILY\",\"date\":20261129,\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"9250000000000002\"}",
+        "{\"periodType\":\"DAILY\",\"currency\":{\"code\":\"KRW\"},\"sourceSalesReportJobId\":\"9250000000000002\"}",
+        "{\"periodType\":\"QUARTERLY\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"9250000000000002\"}",
         "{\"periodType\":\"DAILY\",",
         "[]"
     })
@@ -236,15 +243,15 @@ class AssistantSalesQuestionAdminControllerTest {
     void rejectsMalformedQuestionInput(String body) throws Exception {
         var response = post(MemberRole.MANAGER, KEY, body);
         assertError(response, 400, "OPERATIONS_ASSISTANT_102");
-        assertThat(response.getContentAsString()).doesNotContain("Unexpected", "Cannot", "순매출 질문 입력이", "IllegalArgument");
-        verifyNoInteractions(registration);
+        assertThat(response.getContentAsString()).doesNotContain("Unexpected", "Cannot", "순매출 질문 입력이", "IllegalArgument", "Text token");
+        verifyNoInteractions(registration, audit);
     }
 
     @Test
     @DisplayName("본문이 없으면 400 OPERATIONS_ASSISTANT_102 이다")
     void rejectsAMissingBody() throws Exception {
         assertError(post(MemberRole.MANAGER, KEY, null), 400, "OPERATIONS_ASSISTANT_102");
-        verifyNoInteractions(registration);
+        verifyNoInteractions(registration, audit);
     }
 
     @Test
@@ -253,6 +260,7 @@ class AssistantSalesQuestionAdminControllerTest {
         String body = "{\"periodType\":\"DAILY\",\"date\":\"2026-11-30\",\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"9250000000000002\"}";
         assertError(post(MemberRole.MANAGER, KEY, body), 400, "OPERATIONS_ASSISTANT_104");
         verifyNoInteractions(registration);
+        verify(audit).assistantQuestionSubmitted(TestTokens.MEMBER_ID, null, false);
     }
 
     @Test
@@ -275,11 +283,30 @@ class AssistantSalesQuestionAdminControllerTest {
     }
 
     @Test
-    @DisplayName("동시 등록 유니크 충돌(JOB_DEDUP_CONFLICT)은 503 OPERATIONS_ASSISTANT_503 이다 — 같은 키로 다시 보내면 진행 중 질문을 받는다")
-    void asksToRetryAfterAConcurrentRegistration() throws Exception {
+    @DisplayName("동시 등록에서 지면 이긴 활성 질문을 다시 읽어 같은 입력이면 replayed=true 로 그 아이디를 돌려준다")
+    void joinsTheWinnerOfAConcurrentRegistration() throws Exception {
         when(registration.register(any())).thenThrow(new JobException(JobErrorCode.JOB_DEDUP_CONFLICT));
+        when(registration.findActiveByDedupKey(any(), any())).thenAnswer(invocation -> Optional.of(Job.register(QUESTION_ID, invocation.getArgument(0),
+            "{\"metric\":\"NET_SALES\",\"periodType\":\"DAILY\",\"startDate\":\"2026-11-29\",\"endDate\":\"2026-11-29\",\"zone\":\"Asia/Seoul\","
+                + "\"currency\":\"KRW\",\"sourceSalesReportJobId\":\"9250000000000002\"}",
+            invocation.getArgument(1), TestTokens.MEMBER_ID, 0, NOW, 2)));
+
+        var response = post(MemberRole.MANAGER, KEY, BODY);
+
+        assertThat(response.getStatus()).isEqualTo(202);
+        JsonNode data = body(response).get("dataBody");
+        assertThat(data.get("questionId").asString()).isEqualTo(Long.toString(QUESTION_ID));
+        assertThat(data.get("replayed").asBoolean()).isTrue();
+    }
+
+    @Test
+    @DisplayName("동시 등록 충돌 뒤 이긴 질문이 이미 끝났으면 503 OPERATIONS_ASSISTANT_503 이다 — 같은 키로 다시 보내면 새로 접수된다")
+    void asksToRetryWhenTheConcurrentWinnerAlreadyFinished() throws Exception {
+        when(registration.register(any())).thenThrow(new JobException(JobErrorCode.JOB_DEDUP_CONFLICT));
+        when(registration.findActiveByDedupKey(any(), any())).thenReturn(Optional.empty());
 
         assertError(post(MemberRole.MANAGER, KEY, BODY), 503, "OPERATIONS_ASSISTANT_503");
+        verify(audit).assistantQuestionSubmitted(TestTokens.MEMBER_ID, null, false);
     }
 
     @Test

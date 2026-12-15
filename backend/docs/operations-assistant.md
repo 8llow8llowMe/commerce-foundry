@@ -24,7 +24,7 @@
 `GET /api/v1/admin/assistant/questions/{questionId}`는 저장된 작업 ID로 한 질문을 읽는다. 게이트웨이는 이 경로의 GET만 operations-service로 보낸다.
 `REPORT_READ`와 요청자 확인을 모두 적용한다. ADMIN·OWNER·MANAGER도 본인 질문만 읽을 수 있으며, REPORT_READ를 잃은 운영자는 403이다.
 타인·미존재·종류 불일치는 같은 404(`OPERATIONS_ASSISTANT_001`), 권한을 가진 요청의 양의 십진수 ID 형식 오류는 400(`OPERATIONS_ASSISTANT_101`),
-저장소·트랜잭션 조회 실패는 503(`OPERATIONS_ASSISTANT_501`)이다. 응답에 `Cache-Control: no-store`를 적용한다.
+저장소·트랜잭션 조회 실패는 503 `OPERATIONS_ASSISTANT_501`이다. 응답에 `Cache-Control: no-store`를 적용한다.
 
 200 응답의 `dataBody`에는 문자열 `questionId`, 상태 메타데이터 `status`(`code`, `name`, `description`), `retryScheduledAt`, `source`가 있다.
 확인된 `source`는 기간·시간대·통화·문자열 원천 작업 ID, 원천 상태와 선택적인 재시도 시각 및 `evidence`를 담는다. 성공한 질문의 저장 입력이 유효하지 않으면 `source`는 null이다.
@@ -52,19 +52,23 @@
 성공은 202, `Cache-Control: no-store`, `Location: /api/v1/admin/assistant/questions/{questionId}`다.
 `dataBody`는 문자열 `questionId`, `replayed`, `periodType`(`{code, name, description}`), `startDate`, `endDate`, `zone`, `currency`다.
 같은 요청자·같은 키·같은 정규 입력의 진행 중 질문이 있으면 새로 만들지 않고 그 ID를 `replayed: true`로 돌려준다. 종료된 질문의 키는 활성 키가 해제돼 새 질문이 된다.
+활성 키는 요청자별이라 다른 운영자가 같은 키를 보내면 별도 질문이다. 같은 키가 동시에 들어와 등록에서 지면 이긴 활성 질문을 새 트랜잭션에서 다시 읽어 같은 입력이면 그 ID(`replayed: true`), 다르면 409다.
+재시도할 때는 키와 본문을 그대로 보낸다. `date`를 생략하면 기간을 접수 시점에 정하므로 기간 경계를 넘긴 재시도는 다른 입력이 되어 409다 — FE는 `date`를 명시한다.
 
 | 상태 | 코드 | 경우 |
 |------|------|------|
-| 400 | `OPERATIONS_ASSISTANT_102` | 본문 없음·깨진 JSON·알 수 없는 enum·잘못된 날짜·지원 범위 밖 날짜·ID 형식 |
+| 400 | `OPERATIONS_ASSISTANT_102` | 본문 없음·깨진 JSON·문자열이 아닌 칸(숫자 ID 포함)·알 수 없는 enum·잘못된 날짜·지원 범위 밖 날짜·ID 형식 |
 | 400 | `OPERATIONS_ASSISTANT_103` | `Idempotency-Key` 누락·형식 오류 |
 | 400 | `OPERATIONS_ASSISTANT_104` | 매장 시간대에서 아직 끝나지 않은 기간 |
-| 403 | `SECURITY_005` | `REPORT_READ` 없음. 키·본문 형식이나 플래그보다 먼저 판정한다(깨진 JSON만 본문을 읽는 단계라 400이 먼저다) |
+| 403 | `SECURITY_005` | `REPORT_READ` 없음. 키·본문 값 형식이나 플래그보다 먼저 판정한다 |
 | 409 | `OPERATIONS_ASSISTANT_002` | 같은 키의 진행 중 질문과 입력이 다름. ID를 내지 않는다 |
 | 503 | `OPERATIONS_ASSISTANT_502` | 접수 플래그 꺼짐, 이 인스턴스에 질문 처리기 미등록, 그 밖의 작업 엔진 거절 |
-| 503 | `OPERATIONS_ASSISTANT_503` | 저장소·트랜잭션 실패와 동시 등록 유니크 충돌. 같은 키로 다시 보내면 진행 중 질문을 받는다 |
+| 503 | `OPERATIONS_ASSISTANT_503` | 저장소·트랜잭션 실패, 동시 등록 충돌 뒤 이긴 질문이 이미 끝난 경우. 같은 키·본문으로 다시 보낸다 |
 
-오류 응답은 고정 문구와 `no-store`이며 예외 원문, 작업 종류 이름, 요청 키, 저장 입력을 담지 않는다. 처리 순서는 권한 → 플래그 → 키·입력 형식 → 기간 준비 → 등록이고,
-플래그·형식·기간 오류와 처리기 미등록에서는 작업 행과 outbox를 쓰지 않는다. 조회 GET의 저장소 실패는 기존대로 501이다.
+오류 응답은 고정 문구와 `no-store`이며 예외 원문, 작업 종류 이름, 요청 키, 저장 입력을 담지 않는다. 처리 순서는 권한 → 플래그 → 키·입력 형식 → 기간 준비 → 등록이다.
+본문 해석 단계 오류(깨진 JSON·타입 불일치 400 `OPERATIONS_ASSISTANT_102`, 미지원 Content-Type 415)는 권한보다 먼저 판정된다.
+플래그·형식·기간 오류와 처리기 미등록에서는 작업 행과 outbox를 쓰지 않는다. 조회 GET의 저장소 실패는 기존대로 503 `OPERATIONS_ASSISTANT_501`이다.
+감사는 요청 키(103)·본문 형식(102) 오류를 남기지 않고, 플래그 꺼짐·104·409·작업 엔진 거절·저장소 실패는 FAILURE, 접수·재요청은 질문 ID로 SUCCESS다.
 
 `operations.assistant.question-submission-enabled`(`OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED`)는 기본 `false`다.
 켜기 전에 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 질문 처리기를 등록했는지 확인한다. 플래그를 켜도 처리기가 없는 인스턴스는 502로 거절한다.

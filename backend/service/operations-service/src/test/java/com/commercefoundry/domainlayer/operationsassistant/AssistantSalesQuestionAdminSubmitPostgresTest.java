@@ -115,6 +115,17 @@ class AssistantSalesQuestionAdminSubmitPostgresTest {
         assertThat(count("operations.job")).isEqualTo(jobCount + 1);
         assertThat(count("operations.outbox")).isEqualTo(outboxCount + 1);
 
+        // 활성 키는 요청자별이다 — 다른 운영자가 같은 키 · 같은 본문을 보내면 별도 질문이다
+        var otherOperator = post(MemberRole.OWNER, OTHER, KEY, BODY);
+        assertThat(otherOperator.statusCode()).isEqualTo(202);
+        JsonNode otherData = mapper.readTree(otherOperator.body()).get("dataBody");
+        assertThat(otherData.get("replayed").asBoolean()).isFalse();
+        assertThat(otherData.get("questionId").asString()).isNotEqualTo(questionId);
+        assertThat(count("operations.job")).isEqualTo(jobCount + 2);
+        assertThat(count("operations.outbox")).isEqualTo(outboxCount + 2);
+        assertThat(jdbc.queryForObject("select requested_by_member_id from operations.job where id = ?", Long.class,
+            Long.parseLong(otherData.get("questionId").asString()))).isEqualTo(OTHER);
+
         var read = get(questionId, MemberRole.MANAGER, MEMBER);
         assertThat(read.statusCode()).isEqualTo(200);
         assertThat(mapper.readTree(read.body()).at("/dataBody/questionId").asString()).isEqualTo(questionId);

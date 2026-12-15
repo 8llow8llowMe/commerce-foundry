@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.Jo
 import com.commercefoundry.domainlayer.job.application.mapper.JobMapperImpl;
 import com.commercefoundry.domainlayer.job.application.port.out.JobDispatchPort;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobConcurrentRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
@@ -95,6 +96,7 @@ import tools.jackson.databind.json.JsonMapper;
     "eureka.client.enabled=false"
 })
 @Import({OperationsServiceFeaturesConfig.class, JobRepositoryAdapter.class, JobMapperImpl.class, JobContextReadProcessor.class, JobRegistrationProcessor.class,
+    JobConcurrentRegistrationProcessor.class,
     SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesQuestionFacade.class, AssistantSalesQuestionSourceFacade.class, AssistantSalesSnapshotProcessor.class,
     AssistantSalesQuestionAdminPresenter.class, AssistantSalesQuestionStoragePostgresTest.Fixtures.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)

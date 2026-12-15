@@ -25,7 +25,7 @@ public class AssistantSalesQuestionExceptionHandler {
         return failure(exception.getErrorCode());
     }
 
-    /** 저장소 · 트랜잭션 실패. 접수(POST)는 같은 요청 키로 다시 시도하도록 안내하고, 조회는 기존 501 을 유지한다. */
+    /** 저장소 · 트랜잭션 실패. 접수(POST)는 503 {@code OPERATIONS_ASSISTANT_503}(같은 요청 키로 재시도 안내), 조회(GET)는 기존 503 {@code OPERATIONS_ASSISTANT_501} 이다. */
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
     public ResponseEntity<Response<Void>> handleStorageFailure(HttpServletRequest request) {
         return failure(HttpMethod.POST.matches(request.getMethod())
@@ -33,7 +33,8 @@ public class AssistantSalesQuestionExceptionHandler {
     }
 
     /**
-     * 접수 중 작업 엔진 거절. 처리기 미등록({@code UNKNOWN_JOB_TYPE}) · 입력 크기 초과 등은 502, 동시 등록 유니크 충돌은 같은 키 재시도를 안내하는 503 이다.
+     * 접수 중 작업 엔진 거절. 처리기 미등록({@code UNKNOWN_JOB_TYPE}) · 입력 크기 초과 등은 503 {@code OPERATIONS_ASSISTANT_502} 다.
+     * 동시 등록 유니크 충돌은 Facade 가 이긴 활성 작업을 다시 읽어 재요청 · 409 로 답하고, 그 사이 승자가 끝나 남은 충돌만 503 {@code OPERATIONS_ASSISTANT_503} 이다.
      * 작업 종류 이름이 담긴 원문을 내보내지 않는다.
      */
     @ExceptionHandler(JobException.class)

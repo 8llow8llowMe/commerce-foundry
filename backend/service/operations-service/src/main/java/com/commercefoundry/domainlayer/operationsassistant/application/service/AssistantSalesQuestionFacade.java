@@ -4,9 +4,11 @@ import static com.commercefoundry.domainlayer.operationsassistant.application.in
 import static com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade.supported;
 
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.OperationsAdminAuditProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobConcurrentRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
+import com.commercefoundry.domainlayer.job.domain.model.JobRegistration;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantSalesQuestionResponse;
@@ -36,9 +38,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -58,6 +60,7 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
     private static final Pattern REQUEST_KEY = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
     private static final Pattern ISO_DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
     private static final Pattern POSITIVE_ID = Pattern.compile("[1-9][0-9]{0,18}");
+    private static final Set<String> QUESTION_PERIOD_TYPES = Set.of("DAILY", "WEEKLY", "MONTHLY");
 
     private final SalesReportProperties properties;
     private final Clock clock;
@@ -66,6 +69,7 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
     private final JobRegistrationProcessor registration;
     private final AssistantSalesQuestionSourceFacade sourceReads;
     private final AssistantSalesQuestionAdminPresenter presenter;
+    private final JobConcurrentRegistrationProcessor concurrentRegistration;
     private final OperationsAssistantProperties assistantProperties;
     private final OperationsAdminAuditProcessor audit;
 
@@ -120,22 +124,34 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
     }
 
     /**
-     * 어드민 질문 접수. 순서는 권한 → 기능 플래그 → 요청 키 · 입력 형식 → 기간 준비 → 기존 Job 등록이다. 플래그와 형식 오류는 작업 · outbox 를 쓰지 않는다.
+     * 어드민 질문 접수. 순서는 권한 → 기능 플래그 → 요청 키 · 입력 형식 → 기간 준비 → 기존 Job 등록이다. 등록 전 단계의 거절은 작업 · outbox 를 쓰지 않는다.
      *
-     * <p>트랜잭션을 여기 걸지 않는다 — 등록은 {@link JobRegistrationProcessor#register} 한 번이고 그 Processor 가 자기 트랜잭션을 연다.
-     * 검증 동안 커넥션을 잡지 않고, 감사 줄은 등록 커밋 결과가 확정된 뒤 바로 남는다(커밋 실패는 예외로 와서 FAILURE).
+     * <p>감사({@code security-guide.md} §11-4): 요청 키(103) · 본문 형식(102)은 업무 미도달이라 남기지 않는다. 플래그 꺼짐 · 끝나지 않은 기간(104) ·
+     * 입력 충돌(409) · 작업 엔진 거절 · 저장소 실패는 FAILURE, 접수와 같은 질문 재요청은 질문 ID 로 SUCCESS 다.
+     *
+     * <p>트랜잭션을 여기 걸지 않는다 — 등록 · 동시 등록 패자의 다시 읽기는 {@link JobConcurrentRegistrationProcessor} 아래 Processor 가 각자 트랜잭션을 연다
+     * (유니크 키에서 진 트랜잭션은 중단돼 같은 트랜잭션에서 다시 읽을 수 없다). 검증 동안 커넥션을 잡지 않고, 감사 줄은 등록 결과가 확정된 뒤 바로 남는다.
      */
     @Override
     public AssistantSalesQuestionSubmitResponse submit(MemberPrincipal principal, AssistantSalesQuestionSubmitCommand command) {
         long memberId = requireReportRead(principal);
+        if (!assistantProperties.questionSubmissionEnabled()) {
+            throw auditedFailure(memberId, AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE);
+        }
+        Question question = parseQuestion(command);
+        Prepared prepared;
+        try {
+            prepared = prepare(principal, question);
+        } catch (UnfinishedPeriodException exception) {
+            throw auditedFailure(memberId, AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD);
+        } catch (IllegalArgumentException exception) {
+            // 지원 범위 밖 날짜 — 본문 형식 오류와 같다. 예외 원문을 응답에 싣지 않는다
+            throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT, exception);
+        }
         Long questionId = null;
         try {
-            if (!assistantProperties.questionSubmissionEnabled()) {
-                throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE);
-            }
-            Prepared prepared = prepareSubmission(principal, command);
-            // 작업 엔진 예외(처리기 미등록 · 동시 등록 충돌 등)와 저장소 예외는 그대로 올린다 — 컨텍스트 간 규칙상 예외 번역은 ExceptionHandler 가 한다
-            AssistantSalesSubmissionView view = register(principal, prepared);
+            // 작업 엔진 예외(처리기 미등록 · 끝난 승자와의 충돌 등)와 저장소 예외는 그대로 올린다 — 컨텍스트 간 규칙상 예외 번역은 ExceptionHandler 가 한다
+            AssistantSalesSubmissionView view = registerOrJoinActive(principal, prepared);
             boolean replayed = switch (view.status()) {
                 case ACCEPTED -> false;
                 case SAME_ACTIVE_REQUEST -> true;
@@ -152,24 +168,22 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
         }
     }
 
-    private Prepared prepareSubmission(MemberPrincipal principal, AssistantSalesQuestionSubmitCommand command) {
+    private AssistantSalesQuestionException auditedFailure(long memberId, AssistantSalesQuestionErrorCode error) {
+        audit.assistantQuestionSubmitted(memberId, null, false);
+        return new AssistantSalesQuestionException(error);
+    }
+
+    /** 요청 키 · 본문 형식만 본다. 기간이 끝났는지는 {@link #prepare} 가 매장 시간대로 판정한다. */
+    private static Question parseQuestion(AssistantSalesQuestionSubmitCommand command) {
         UUID requestKey = parseRequestKey(command == null ? null : command.requestKey());
         if (command == null) {
             throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT);
         }
-        Question question;
         try {
-            question = new Question(parsePeriodType(command.periodType()), parseDate(command.date()), parseCurrency(command.currency()),
+            return new Question(parsePeriodType(command.periodType()), parseDate(command.date()), parseCurrency(command.currency()),
                 parseSourceJobId(command.sourceSalesReportJobId()), requestKey);
         } catch (IllegalArgumentException exception) {
             // 예외 원문을 응답에 싣지 않는다
-            throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT, exception);
-        }
-        try {
-            return prepare(principal, question);
-        } catch (UnfinishedPeriodException exception) {
-            throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.UNFINISHED_PERIOD, exception);
-        } catch (IllegalArgumentException exception) {
             throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT, exception);
         }
     }
@@ -181,9 +195,12 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
         return UUID.fromString(requestKey.toLowerCase(Locale.ROOT));
     }
 
+    /** 매출 리포트에 기간 단위가 늘어도 질문은 이 목록(Presenter {@code PeriodUnit} 와 같은 집합)만 받는다. */
     private static SalesReportPeriod.Type parsePeriodType(String periodType) {
-        return Arrays.stream(SalesReportPeriod.Type.values()).filter(type -> type.name().equals(periodType)).findFirst()
-            .orElseThrow(() -> new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT));
+        if (periodType == null || !QUESTION_PERIOD_TYPES.contains(periodType)) {
+            throw new AssistantSalesQuestionException(AssistantSalesQuestionErrorCode.INVALID_QUESTION_INPUT);
+        }
+        return SalesReportPeriod.Type.valueOf(periodType);
     }
 
     private static LocalDate parseDate(String date) {
@@ -223,7 +240,16 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
 
     private AssistantSalesSubmissionView register(MemberPrincipal principal, Prepared prepared) {
         var request = toJobRequest(principal, prepared);
-        var result = registration.register(request);
+        return toSubmissionView(request, registration.register(request));
+    }
+
+    /** 어드민 접수 — 같은 키 동시 등록에서 진 요청은 이긴 활성 작업을 다시 읽어 같은 입력이면 그 ID, 다르면 충돌로 답한다. */
+    private AssistantSalesSubmissionView registerOrJoinActive(MemberPrincipal principal, Prepared prepared) {
+        var request = toJobRequest(principal, prepared);
+        return toSubmissionView(request, concurrentRegistration.registerOrJoinActive(request));
+    }
+
+    private static AssistantSalesSubmissionView toSubmissionView(JobRequest request, JobRegistration result) {
         if (result.created()) {
             return new AssistantSalesSubmissionView(AssistantSalesSubmissionView.Status.ACCEPTED, result.job().id());
         }
@@ -336,8 +362,11 @@ public class AssistantSalesQuestionFacade implements AssistantSalesQuestionAdmin
         }
     }
 
-    /** 지원 범위 안이지만 매장 시간대에서 아직 끝나지 않은 기간. 기존 호출자를 위해 {@link IllegalArgumentException} 과 같은 문구를 유지한다. */
-    public static final class UnfinishedPeriodException extends IllegalArgumentException {
+    /**
+     * 지원 범위 안이지만 매장 시간대에서 아직 끝나지 않은 기간. 기존 호출자를 위해 {@link IllegalArgumentException} 과 같은 문구를 유지한다.
+     * 이 패키지 밖에서는 구분하지 않는다 — 공개 {@link #prepare} 를 부르는 내부 호출자는 지금처럼 {@link IllegalArgumentException} 으로만 받는다.
+     */
+    static final class UnfinishedPeriodException extends IllegalArgumentException {
 
         private UnfinishedPeriodException() {
             super("매장 시간대에서 끝난 기간만 지정할 수 있습니다.");
