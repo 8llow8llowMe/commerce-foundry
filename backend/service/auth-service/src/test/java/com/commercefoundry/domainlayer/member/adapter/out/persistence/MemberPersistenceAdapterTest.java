@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberAgreementEntity;
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberEntity;
+import com.commercefoundry.domainlayer.member.adapter.out.persistence.repository.MemberRepository;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.mapper.MemberAgreementMapperImpl;
@@ -19,15 +20,11 @@ import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import org.springframework.dao.PessimisticLockingFailureException;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
-import com.commercefoundry.domainlayer.member.adapter.out.persistence.repository.MemberRepository;
-import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,9 +33,13 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -46,7 +47,6 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * ({@code bootstrap-conventions.md} "리포지토리 테스트"). Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -65,17 +65,19 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 class MemberPersistenceAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/auth-schema.sql");
+    static final PostgreSQLContainer POSTGRES = MemberRepositoryPostgres.instance();
 
     private static final String HASH = "$2a$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz012345";
+    private static final long LOCK_MEMBER_ID = 9_000_001L;
+    private static final String LOCK_MEMBER_EMAIL = "member-persistence-lock@example.com";
 
     @Autowired
     private TestEntityManager entityManager;
 
     @Autowired PlatformTransactionManager transactions;
     @Autowired MemberRepository repository;
+    @Autowired JdbcTemplate jdbc;
 
     @Autowired
     private MemberRepositoryPort memberRepositoryPort;
@@ -83,12 +85,24 @@ class MemberPersistenceAdapterTest {
     @Autowired
     private MemberAgreementRepositoryPort memberAgreementRepositoryPort;
 
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedLockFixture(@Autowired JdbcTemplate jdbc) {
+        assertThat(jdbc.queryForObject("select count(*) from auth.member where id = ? or email = ?",
+            Long.class, LOCK_MEMBER_ID, LOCK_MEMBER_EMAIL))
+            .as("공유 PostgreSQL의 회원 잠금 시험 픽스처")
+            .isZero();
+    }
+
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     void securityMemberLockUsesPostgresNowaitUnderContention() {
         var transaction = new TransactionTemplate(transactions);
-        long memberId = 9_000_001L;
-        transaction.executeWithoutResult(status -> memberRepositoryPort.save(Member.admin(memberId, "lock-bound@example.com", HASH, "operator")));
+        long memberId = LOCK_MEMBER_ID;
+        transaction.executeWithoutResult(status -> {
+            assertThat(repository.existsById(memberId)).isFalse();
+            memberRepositoryPort.save(Member.admin(memberId, LOCK_MEMBER_EMAIL, HASH, "operator"));
+        });
         try (var executor = Executors.newSingleThreadExecutor()) {
             transaction.executeWithoutResult(status -> {
                 memberRepositoryPort.findByIdForUpdate(memberId).orElseThrow();
@@ -99,7 +113,7 @@ class MemberPersistenceAdapterTest {
             transaction.executeWithoutResult(status -> assertThat(memberRepositoryPort.findByIdForSecurityUpdate(memberId))
                 .hasValueSatisfying(member -> assertThat(member.version()).isZero()));
         } finally {
-            transaction.executeWithoutResult(status -> repository.deleteById(memberId));
+            transaction.executeWithoutResult(status -> jdbc.update("delete from auth.member where id = ? and email = ?", memberId, LOCK_MEMBER_EMAIL));
         }
     }
 
