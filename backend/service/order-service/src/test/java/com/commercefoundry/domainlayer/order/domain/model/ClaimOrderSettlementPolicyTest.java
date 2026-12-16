@@ -1,0 +1,297 @@
+package com.commercefoundry.domainlayer.order.domain.model;
+
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Blocker;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Notice;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Plan;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
+import java.time.Instant;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+/**
+ * 정리 불가 취소의 주문 정리 판정 (#695 PR-2) — 주문 상태 × 클레임 전부로 다시 한 취소 판정의 전수 표, 출고 시각, 다른 열린 취소, 수량 데이터 이상, 돈 대조 네 검사.
+ * 주문은 A(항목 11) 1,000 × 1 · B(항목 12) 2,000 × 2 · 배송비 3,000 · 총액 8,000 이다 — 전체 취소 8,000, A 만 1,000, A 뒤 B 전부 7,000. 값은 모두 가짜다.
+ */
+class ClaimOrderSettlementPolicyTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-16T00:00:00Z");
+    private static final long ORDER_ID = 1;
+    private static final long PAYMENT_ID = 77;
+    private static final Set<OrderStatus> SHIPPED = EnumSet.of(OrderStatus.SHIPPING, OrderStatus.DELIVERED, OrderStatus.PURCHASE_CONFIRMED,
+        OrderStatus.RETURN_REQUESTED, OrderStatus.RETURNED);
+
+    private static final List<ClaimItem> PARTIAL = List.of(new ClaimItem(30, 11, 1, ClaimItem.Reason.OTHER));
+    private static final List<ClaimItem> REMAINDER = List.of(new ClaimItem(31, 12, 2, ClaimItem.Reason.OTHER));
+    private static final List<ClaimItem> WHOLE = List.of(new ClaimItem(32, 11, 1, ClaimItem.Reason.OTHER), new ClaimItem(33, 12, 2, ClaimItem.Reason.OTHER));
+
+    /** 출고 뒤 상태는 출고 시각이 있고, 그 밖은 없다. */
+    private static Order order(OrderStatus status) {
+        return order(status, SHIPPED.contains(status) ? NOW : null);
+    }
+
+    private static Order order(OrderStatus status, Instant shippedAt) {
+        Order placed = Order.place(ORDER_ID, 7, domesticQuote(quoteLine(101, 1_000, 1), quoteLine(102, 2_000, 2)), new AtomicLong(10)::incrementAndGet,
+            address("KR"), 99, NOW);
+        return new Order(ORDER_ID, 7, status, placed.quote(), placed.itemIds(), placed.shippingAddress(), 99, placed.paymentDueAt(), shippedAt, null, NOW, 3L);
+    }
+
+    private static Claim cancellation(long id, Claim.Status status, String failureCode, long refund, List<ClaimItem> items) {
+        return cancellation(id, status, failureCode, krw(refund), PAYMENT_ID, items);
+    }
+
+    private static Claim cancellation(long id, Claim.Status status, String failureCode, Money refund, long paymentId, List<ClaimItem> items) {
+        return new Claim(id, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, status, refund, paymentId, 0,
+            Claim.Type.CANCELLATION.isAwaitingAttempt(status) ? NOW : null, failureCode, items, NOW, 4L);
+    }
+
+    private static Claim unsettled(long refund, List<ClaimItem> items) {
+        return cancellation(2, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, refund, items);
+    }
+
+    private static OrderPayment paid(Money amount, long paymentId) {
+        return new OrderPayment(5, ORDER_ID, paymentId, 7, amount, NOW, OrderPayment.Result.PAID, 99L, UUID.randomUUID(), null, null, NOW);
+    }
+
+    private static final OrderPayment PAID = paid(krw(8_000), PAYMENT_ID);
+
+    private static Plan plan(Claim claim, Order order, List<Claim> others, OrderPayment payment) {
+        return ClaimOrderSettlementPolicy.plan(claim, order, others, payment);
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("전 수량 취소 — 출고 전은 취소 완료(이미 취소 완료면 유지), 출고 뒤는 복원 없이 종결, 결제 대기 · 만료는 판정 불가")
+    void wholeQuantityTable(OrderStatus status) {
+        Map<OrderStatus, Object> expected = new EnumMap<>(OrderStatus.class);
+        expected.put(OrderStatus.PENDING_PAYMENT, Blocker.ORDER_NOT_SETTLEABLE);
+        expected.put(OrderStatus.EXPIRED, Blocker.ORDER_NOT_SETTLEABLE);
+        expected.put(OrderStatus.PAID, Action.CANCEL_ORDER);
+        expected.put(OrderStatus.MAKING, Action.CANCEL_ORDER);
+        expected.put(OrderStatus.PREPARING, Action.CANCEL_ORDER);
+        expected.put(OrderStatus.CANCEL_REQUESTED, Action.CANCEL_ORDER);
+        expected.put(OrderStatus.CANCELED, Action.KEEP_ORDER);
+        SHIPPED.forEach(shipped -> expected.put(shipped, Action.CLOSE_WITHOUT_RESTOCK));
+        assertThat(expected).as("표가 모든 주문 상태를 덮는다").hasSize(OrderStatus.values().length);
+
+        Plan plan = plan(unsettled(8_000, WHOLE), order(status), List.of(), PAID);
+
+        assertResult(plan, expected.get(status), status);
+        if (plan.action() == Action.CANCEL_ORDER || plan.action() == Action.KEEP_ORDER) {
+            assertThat(plan.nextOrderStatus()).isEqualTo(OrderStatus.CANCELED);
+            assertThat(plan.outcome()).isEqualTo(CancellationRefundPolicy.CancellationOutcome.CANCELED);
+            assertThat(plan.notices()).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("일부 수량 취소 — 취소 요청은 결제 완료로, 결제 완료 · 제작 중은 유지, 상품 준비중 · 취소 완료는 판정 불가, 출고 뒤는 복원 없이 종결")
+    void partialQuantityTable(OrderStatus status) {
+        Map<OrderStatus, Object> expected = new EnumMap<>(OrderStatus.class);
+        expected.put(OrderStatus.PENDING_PAYMENT, Blocker.ORDER_NOT_SETTLEABLE);
+        expected.put(OrderStatus.EXPIRED, Blocker.ORDER_NOT_SETTLEABLE);
+        expected.put(OrderStatus.PAID, Action.KEEP_ORDER);
+        expected.put(OrderStatus.MAKING, Action.KEEP_ORDER);
+        expected.put(OrderStatus.PREPARING, Blocker.ORDER_NOT_SETTLEABLE);
+        expected.put(OrderStatus.CANCEL_REQUESTED, Action.RESUME_ORDER);
+        expected.put(OrderStatus.CANCELED, Blocker.ORDER_NOT_SETTLEABLE);
+        SHIPPED.forEach(shipped -> expected.put(shipped, Action.CLOSE_WITHOUT_RESTOCK));
+        assertThat(expected).as("표가 모든 주문 상태를 덮는다").hasSize(OrderStatus.values().length);
+
+        Plan plan = plan(unsettled(1_000, PARTIAL), order(status), List.of(), PAID);
+
+        assertResult(plan, expected.get(status), status);
+        if (plan.action() == Action.RESUME_ORDER || plan.action() == Action.KEEP_ORDER) {
+            assertThat(plan.nextOrderStatus()).isEqualTo(plan.action() == Action.RESUME_ORDER ? OrderStatus.PAID : status);
+            assertThat(plan.outcome()).isEqualTo(CancellationRefundPolicy.CancellationOutcome.PARTIALLY_CANCELED);
+            assertThat(plan.notices()).containsExactly(Notice.REMAINING_QUANTITY_SHIPS);
+        }
+    }
+
+    private static void assertResult(Plan plan, Object expected, OrderStatus status) {
+        if (expected instanceof Blocker blocker) {
+            assertThat(plan.blocker()).as(status.name()).isEqualTo(blocker);
+            assertThat(plan.action()).isNull();
+            assertThat(plan.nextOrderStatus()).isNull();
+            assertThat(plan.restoresStock()).isFalse();
+            assertThat(plan.settleable()).isFalse();
+            return;
+        }
+        assertThat(plan.action()).as(status.name()).isEqualTo(expected);
+        assertThat(plan.blocker()).isNull();
+        assertThat(plan.settleable()).isTrue();
+        assertThat(plan.refundCheck().matched()).isTrue();
+        assertThat(plan.restoresStock()).isEqualTo(expected != Action.CLOSE_WITHOUT_RESTOCK);
+        if (expected == Action.CLOSE_WITHOUT_RESTOCK) {
+            assertThat(plan.nextOrderStatus()).isEqualTo(status);
+            assertThat(plan.outcome()).isNull();
+            assertThat(plan.notices()).containsExactly(Notice.RETRIEVE_SHIPPED_GOODS);
+        }
+    }
+
+    @Test
+    @DisplayName("앞선 부분 취소가 정산된 뒤 남은 수량 전부가 정리 불가면 전 수량 취소다 — 정산된 취소 환불 합(1,000 + 7,000)이 결제 총액과 맞는다")
+    void settledPartialPlusUnsettledRemainderIsWholeQuantity() {
+        Claim earlier = cancellation(3, Claim.Status.COMPLETED, null, 1_000, PARTIAL);
+
+        Plan plan = plan(unsettled(7_000, REMAINDER), order(OrderStatus.PAID), List.of(earlier), PAID);
+
+        assertThat(plan.action()).isEqualTo(Action.CANCEL_ORDER);
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(8_000), krw(8_000), true));
+    }
+
+    @Test
+    @DisplayName("거절된 취소는 수량 · 환불 합에 들지 않는다")
+    void rejectedCancellationIsIgnored() {
+        Claim rejected = cancellation(3, Claim.Status.REJECTED, null, 7_000, REMAINDER);
+
+        Plan plan = plan(unsettled(1_000, PARTIAL), order(OrderStatus.CANCEL_REQUESTED), List.of(rejected), PAID);
+
+        assertThat(plan.action()).isEqualTo(Action.RESUME_ORDER);
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_000), krw(1_000), true));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PAID", "MAKING", "PREPARING", "CANCEL_REQUESTED", "CANCELED"})
+    @DisplayName("출고 전 상태인데 출고 시각이 있으면 판정 불가다")
+    void preShipmentWithShippedAtIsNotSettleable(OrderStatus status) {
+        assertThat(plan(unsettled(8_000, WHOLE), order(status, NOW), List.of(), PAID).blocker()).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+    }
+
+    @Test
+    @DisplayName("출고 시각이 없는 옛 출고 뒤 주문도 상태로 출고를 본다 — 복원 없이 종결")
+    void shippedStatusWithoutShippedAtStillClosesWithoutRestock() {
+        assertThat(plan(unsettled(8_000, WHOLE), order(OrderStatus.DELIVERED, null), List.of(), PAID).action()).isEqualTo(Action.CLOSE_WITHOUT_RESTOCK);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PENDING_PAYMENT", "EXPIRED"}, mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("같은 주문에 열린 취소(환불 대기 · 환불 실패)가 있으면 어느 상태든 다른 취소 진행 중이다")
+    void otherOpenCancellationBlocks(OrderStatus status) {
+        for (Claim.Status open : List.of(Claim.Status.REQUESTED, Claim.Status.REFUND_FAILED)) {
+            Claim other = cancellation(3, open, open == Claim.Status.REFUND_FAILED ? "PAYMENT_019" : null, 7_000, REMAINDER);
+
+            assertThat(plan(unsettled(1_000, PARTIAL), order(status), List.of(other), PAID).blocker()).as(status + "/" + open)
+                .isEqualTo(Blocker.OTHER_CANCELLATION_OPEN);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PENDING_PAYMENT", "EXPIRED"}, mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("취소 수량이 주문 수량을 넘거나 주문에 없는 항목이면 어느 상태든 판정 불가다")
+    void quantityAnomalyIsNotSettleable(OrderStatus status) {
+        Claim duplicate = cancellation(3, Claim.Status.COMPLETED, null, 1_000, PARTIAL);
+        Claim unknownItem = unsettled(1_000, List.of(new ClaimItem(34, 99, 1, ClaimItem.Reason.OTHER)));
+
+        assertThat(plan(unsettled(8_000, WHOLE), order(status), List.of(duplicate), PAID).blocker()).as("수량 초과").isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+        assertThat(plan(unknownItem, order(status), List.of(), PAID).blocker()).as("없는 항목").isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+    }
+
+    @Test
+    @DisplayName("정리 불가 취소가 아니면 대상 아님이다 — 다른 복원 실패 · 환불 완료 · 열린 취소 · 반품")
+    void notTarget() {
+        Claim restorationRejected = cancellation(2, Claim.Status.RESTORATION_FAILED, "PRODUCT_028", 8_000, WHOLE);
+        Claim refunded = cancellation(2, Claim.Status.REFUNDED, null, 8_000, WHOLE);
+        Claim requested = cancellation(2, Claim.Status.REQUESTED, null, 8_000, WHOLE);
+        Claim returnClaim = new Claim(2, ORDER_ID, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null, null, 0, null, null,
+            List.of(new ClaimItem(35, 11, 1, ClaimItem.Reason.DEFECTIVE)), NOW, 4L);
+
+        for (Claim claim : List.of(restorationRejected, refunded, requested, returnClaim)) {
+            assertThat(plan(claim, order(OrderStatus.CANCEL_REQUESTED), List.of(), PAID).blocker()).as(claim.status().name()).isEqualTo(Blocker.NOT_TARGET);
+        }
+    }
+
+    @Test
+    @DisplayName("돈 대조 ① 결제 완료 기록 없음 · 결제 아이디 다름(정리할 클레임 · 정산된 다른 취소)은 환불 합계 불일치다")
+    void paymentRecordMismatch() {
+        Claim target = unsettled(8_000, WHOLE);
+        Claim otherPayment = cancellation(3, Claim.Status.COMPLETED, null, krw(1_000), 78, PARTIAL);
+
+        assertThat(plan(target, order(OrderStatus.CANCEL_REQUESTED), List.of(), null).blocker()).as("기록 없음").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(plan(target, order(OrderStatus.CANCEL_REQUESTED), List.of(), paid(krw(8_000), 78)).blocker()).as("다른 결제")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(plan(unsettled(7_000, REMAINDER), order(OrderStatus.CANCEL_REQUESTED), List.of(otherPayment), PAID).blocker()).as("정산된 취소의 결제")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(plan(target, order(OrderStatus.CANCEL_REQUESTED), List.of(), null).refundCheck())
+            .isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(null, krw(8_000), krw(8_000), false));
+    }
+
+    @Test
+    @DisplayName("돈 대조 ② 결제 · 환불 통화가 주문과 다르면 환불 합계 불일치다")
+    void currencyMismatch() {
+        Money usd = Money.of(8_000, CurrencyCode.USD);
+
+        assertThat(plan(unsettled(8_000, WHOLE), order(OrderStatus.CANCEL_REQUESTED), List.of(), paid(usd, PAYMENT_ID)).blocker()).as("결제 통화")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        Plan refundInUsd = plan(cancellation(2, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, usd, PAYMENT_ID, WHOLE),
+            order(OrderStatus.CANCEL_REQUESTED), List.of(), PAID);
+        assertThat(refundInUsd.blocker()).as("환불 통화").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(refundInUsd.refundCheck().settledRefund()).isNull();
+    }
+
+    @Test
+    @DisplayName("돈 대조 ③ 결제 총액이 주문서 총액과 다르면 환불 합계 불일치다")
+    void paidTotalMismatch() {
+        Plan plan = plan(unsettled(8_000, WHOLE), order(OrderStatus.CANCEL_REQUESTED), List.of(), paid(krw(9_000), PAYMENT_ID));
+
+        assertThat(plan.blocker()).isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(9_000), krw(8_000), krw(8_000), false));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"CANCEL_REQUESTED", "PAID", "DELIVERED"})
+    @DisplayName("돈 대조 ④ 정산된 취소 환불 합이 결제 총액 − 남은 수량 금액과 다르면 환불 합계 불일치다 — 출고 뒤 종결에도 적용한다")
+    void settledRefundTotalMismatch(OrderStatus status) {
+        Plan plan = plan(unsettled(1_500, PARTIAL), order(status), List.of(), PAID);
+
+        assertThat(plan.blocker()).isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_500), krw(1_000), false));
+    }
+
+    @Test
+    @DisplayName("판정 입력은 목록의 같은 클레임을 넘겨받은 값으로 바꾼 것이다 — 다른 주문의 클레임은 부르는 쪽 오류다")
+    void claimReplacesStoredCopyAndRejectsOtherOrder() {
+        Claim stale = cancellation(2, Claim.Status.REQUESTED, null, 8_000, WHOLE);
+        Claim foreign = new Claim(3, 2, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.COMPLETED, krw(1_000), PAYMENT_ID, 0, null, null, PARTIAL, NOW, 4L);
+
+        assertThat(plan(unsettled(8_000, WHOLE), order(OrderStatus.CANCEL_REQUESTED), List.of(stale), PAID).action()).isEqualTo(Action.CANCEL_ORDER);
+        assertThatThrownBy(() -> plan(unsettled(8_000, WHOLE), order(OrderStatus.CANCEL_REQUESTED), List.of(foreign), PAID))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("막힌 판정에는 정리 결과가 없고, 정리 방법은 맞는 돈 대조와만 있다")
+    void planInvariants() {
+        ClaimOrderSettlementPolicy.RefundCheck matched = new ClaimOrderSettlementPolicy.RefundCheck(krw(1), krw(1), krw(1), true);
+        ClaimOrderSettlementPolicy.RefundCheck mismatched = new ClaimOrderSettlementPolicy.RefundCheck(null, null, null, false);
+
+        assertThatThrownBy(() -> new Plan(null, null, null, null, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, Blocker.NOT_TARGET, null, OrderStatus.PAID, matched, List.of()))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(null, Blocker.NOT_TARGET, null, OrderStatus.PAID, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, null, CancellationRefundPolicy.CancellationOutcome.CANCELED, OrderStatus.CANCELED, mismatched,
+            List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.CLOSE_WITHOUT_RESTOCK, null, CancellationRefundPolicy.CancellationOutcome.CANCELED, OrderStatus.SHIPPING,
+            matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThat(Action.CLOSE_WITHOUT_RESTOCK.restoresStock()).isFalse();
+        assertThat(EnumSet.complementOf(EnumSet.of(Action.CLOSE_WITHOUT_RESTOCK))).allMatch(Action::restoresStock);
+    }
+}

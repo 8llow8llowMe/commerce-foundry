@@ -602,6 +602,69 @@ class OrderTest {
     }
 
     @Test
+    @DisplayName("isShippedOrLater 는 전이 표에서 배송 중으로부터 닿는 상태와 같다 (#695)")
+    void shippedOrLaterMatchesTransitionTable() {
+        Set<OrderStatus> shippedOrLater = reachableFrom(OrderStatus.SHIPPING);
+
+        for (OrderStatus status : OrderStatus.values()) {
+            assertThat(withStatus(status).isShippedOrLater()).as(status.name()).isEqualTo(shippedOrLater.contains(status));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("정리 불가 취소의 주문 정리 — 출고 전 상태 × 전 수량 · 일부 수량 조합만 받고, 바뀌면 표의 전이를 이어 붙인 한 값이며 버전 · 시각은 그대로다 (#695)")
+    void settleUnsettledCancellation(OrderStatus status) {
+        Order order = withStatus(status);
+        Set<OrderStatus> wholeToCanceled = EnumSet.of(OrderStatus.PAID, OrderStatus.MAKING, OrderStatus.PREPARING, OrderStatus.CANCEL_REQUESTED);
+
+        if (wholeToCanceled.contains(status)) {
+            Order canceled = order.settleUnsettledCancellation(CancellationOutcome.CANCELED);
+            assertThat(canceled.status()).isEqualTo(OrderStatus.CANCELED);
+            assertThat(List.<Object>of(canceled.id(), canceled.version(), canceled.stockReservationId(), canceled.quote()))
+                .containsExactly(order.id(), order.version(), order.stockReservationId(), order.quote());
+            assertThat(canceled.shippedAt()).isNull();
+        } else if (status == OrderStatus.CANCELED) {
+            assertThat(order.settleUnsettledCancellation(CancellationOutcome.CANCELED)).isSameAs(order);
+        } else {
+            assertThatThrownBy(() -> order.settleUnsettledCancellation(CancellationOutcome.CANCELED)).as("전 수량 " + status)
+                .isInstanceOf(OrderStatusTransitionException.class);
+        }
+
+        switch (status) {
+            case CANCEL_REQUESTED -> assertThat(order.settleUnsettledCancellation(CancellationOutcome.PARTIALLY_CANCELED).status()).isEqualTo(OrderStatus.PAID);
+            case PAID, MAKING -> assertThat(order.settleUnsettledCancellation(CancellationOutcome.PARTIALLY_CANCELED)).isSameAs(order);
+            default -> assertThatThrownBy(() -> order.settleUnsettledCancellation(CancellationOutcome.PARTIALLY_CANCELED)).as("일부 수량 " + status)
+                .isInstanceOf(OrderStatusTransitionException.class);
+        }
+        assertThatThrownBy(() -> order.settleUnsettledCancellation(CancellationOutcome.STILL_REQUESTED)).as("열린 취소가 남음")
+            .isInstanceOf(OrderStatusTransitionException.class);
+    }
+
+    @Test
+    @DisplayName("정리 불가 취소의 주문 정리는 출고 시각이 있는 주문 · 저장 전 주문을 거부하고, 이력은 직전 상태 → 결과 한 줄(ADMIN)이다 (#695)")
+    void settleUnsettledCancellationGuards() {
+        for (OrderStatus status : EnumSet.of(OrderStatus.PAID, OrderStatus.MAKING, OrderStatus.CANCEL_REQUESTED, OrderStatus.CANCELED)) {
+            Order base = withStatus(status);
+            Order shipped = new Order(base.id(), base.memberId(), status, base.quote(), base.itemIds(), base.shippingAddress(), base.stockReservationId(),
+                base.paymentDueAt(), SHIPPED_AT, null, Instant.EPOCH, 3L);
+            for (CancellationOutcome outcome : EnumSet.of(CancellationOutcome.CANCELED, CancellationOutcome.PARTIALLY_CANCELED)) {
+                assertThatThrownBy(() -> shipped.settleUnsettledCancellation(outcome)).as(status + "/" + outcome)
+                    .isInstanceOf(OrderStatusTransitionException.class);
+            }
+        }
+        Order unsaved = placed();
+        assertThatThrownBy(() -> unsaved.settleUnsettledCancellation(CancellationOutcome.CANCELED)).isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> withStatus(OrderStatus.PAID).settleUnsettledCancellation(null)).isInstanceOf(NullPointerException.class);
+
+        Order preparing = withStatus(OrderStatus.PREPARING);
+        OrderStatusHistory history = OrderStatusHistory.changedByAdmin(21L, preparing, preparing.settleUnsettledCancellation(CancellationOutcome.CANCELED), 9L,
+            "주문 정리");
+        assertThat(List.<Object>of(history.fromStatus(), history.toStatus(), history.changedByType(), history.changedById(), history.reason()))
+            .containsExactly(OrderStatus.PREPARING, OrderStatus.CANCELED, StatusChangedBy.ADMIN, 9L, "주문 정리");
+    }
+
+    @Test
     @DisplayName("반품 정리 — 정책 결과(ReturnOutcome)만 받아 반품 요청에서 반품 완료 · 배송 완료로만 가고 출고 · 배송 완료 시각을 그대로 둔다. 이미 그 상태면 그대로다 (#17 B1)")
     void settleReturn() {
         Order requested = returnRequested();

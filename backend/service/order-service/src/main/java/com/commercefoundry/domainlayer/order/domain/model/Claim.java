@@ -726,6 +726,44 @@ public record Claim(
             requestedAt, version);
     }
 
+    /**
+     * 운영자 주문 정리 — 재고 복원으로 잇기 (#695 PR-2) — 정리 불가로 닫힌 취소({@link #isUnsettledCancellation()})를 REFUNDED(재고 복원 대기, 횟수 0, 다음 시각
+     * {@code nextAttemptAt} = 선점 lease)로 다시 연다. 재고 복원은 커밋 뒤 부르는 쪽 또는 재시도 스케줄러가 같은 클레임 아이디로 잇는다. 결정의 직전 실패 코드는 지금 실패 코드
+     * ({@link #ORDER_STATUS_UNEXPECTED})와 같아야 한다 — 실패 코드 칸은 비지만 근거는 결정에 남는다({@link #confirmRefundByAdmin} 과 같다).
+     *
+     * <p>이 전이만으로 정리해도 된다는 뜻이 아니다 — 주문 상태 · 같은 주문의 클레임 · 결제 기록 대조는 {@link ClaimOrderSettlementPolicy#plan} 이 먼저 보고,
+     * 주문 정리({@link Order#settleUnsettledCancellation})는 부르는 쪽이 같은 트랜잭션에서 한다. 이미 출고된 주문이면 이 전이가 아니라 {@link #closeUnsettledByAdmin} 이다.
+     *
+     * @throws IllegalStateException 정리 불가 취소가 아님 · 저장 전 · 결정의 직전 실패 코드가 지금 실패 코드와 다름
+     */
+    public Claim settleOrderByAdmin(Decision decision, Instant nextAttemptAt) {
+        Objects.requireNonNull(nextAttemptAt, "nextAttemptAt");
+        requireUnsettledDecision(decision);
+        return new Claim(id, orderId, requestKey, type, Status.REFUNDED, expectedRefund, paymentId, 0, nextAttemptAt.truncatedTo(ChronoUnit.MICROS), null,
+            decision, approval, items, requestedAt, version);
+    }
+
+    /**
+     * 운영자 주문 정리 — 복원 없이 닫기 (#695 PR-2) — 이미 출고된 주문의 정리 불가 취소({@link #isUnsettledCancellation()})를 재고 복원 없이 COMPLETED 로 닫는다.
+     * 출고된 상품은 창고에 없으므로 재고를 되돌리지 않는다(회수는 운영자 몫). REFUNDED 로 두면 재시도 스케줄러가 주문 상태를 보지 않고 복원한다.
+     * 결정 규칙은 {@link #settleOrderByAdmin} 과 같다. 복원 생략 종결({@link #completeByAdmin})과 달리 정리 불가 취소만 받는다.
+     *
+     * @throws IllegalStateException 정리 불가 취소가 아님 · 저장 전 · 결정의 직전 실패 코드가 지금 실패 코드와 다름
+     */
+    public Claim closeUnsettledByAdmin(Decision decision) {
+        requireUnsettledDecision(decision);
+        return new Claim(id, orderId, requestKey, type, Status.COMPLETED, expectedRefund, paymentId, attemptCount, null, null, decision, approval, items,
+            requestedAt, version);
+    }
+
+    private void requireUnsettledDecision(Decision decision) {
+        Objects.requireNonNull(decision, "decision");
+        if (!isUnsettledCancellation()) {
+            throw new IllegalStateException("주문 정리는 정리 불가로 닫힌 취소만 합니다: type=%s, status=%s".formatted(type, status));
+        }
+        requireDecisionOn(Status.RESTORATION_FAILED, decision);
+    }
+
     private void requireDecisionOn(Status expected, Decision decision) {
         Objects.requireNonNull(decision, "decision");
         if (isNew() || status != expected || !Objects.equals(decision.previousFailureCode(), failureCode)) {

@@ -76,7 +76,9 @@ class OrderPaymentSchemaUpgradePostgresTest {
                 new ClassPathResource("ddl/cart-abandonment-state.sql"),
                 new ClassPathResource("ddl/cart-abandonment-checkout-invalidation.sql"), new ClassPathResource("ddl/claim-decision.sql"),
                 // #722 — 주문의 자동 구매 확정 기한 칸. 현재 매핑 전체를 validate 하므로 마지막 운영 스크립트까지 적용한다
-                new ClassPathResource("ddl/order-return-reapply-grace.sql"));
+                new ClassPathResource("ddl/order-return-reapply-grace.sql"),
+                // #695 PR-2 — 결정 이력 종류 check 에 주문 정리를 더한다(열 · 매핑 변화 없음)
+                new ClassPathResource("ddl/claim-decision-order-settlement.sql"));
             latestFixtures.setSqlScriptEncoding("UTF-8");
             latestFixtures.execute(source);
             return database;

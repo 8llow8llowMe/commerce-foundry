@@ -30,7 +30,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * 직전 운영 형태(동결 7c5c0a6f 스냅숏 + C2b ALTER = develop 84eee730 의 스냅숏)에 반품 행을 넣고 1단계 {@code ddl/claim-cancellation.sql} →
  * 이전 앱 모양의 INSERT(attempt_count 생략) → 2단계 {@code ddl/claim-cancellation-cleanup.sql} → #17 A1 {@code ddl/claim-admin-decision.sql} →
- * #17 B1 {@code ddl/claim-return-approval.sql} → #17 B2c {@code ddl/claim-return-fault.sql} → … → #722 {@code ddl/order-return-reapply-grace.sql} 을 적용한 뒤
+ * #17 B1 {@code ddl/claim-return-approval.sql} → #17 B2c {@code ddl/claim-return-fault.sql} → … → #722 {@code ddl/order-return-reapply-grace.sql} →
+ * #695 PR-2 {@code ddl/claim-decision-order-settlement.sql} 을 적용한 뒤
  * 엔티티 검증({@code validate})이 통과하고, claim · claim_item · claim_decision · orders 의 열 · 제약 · 인덱스 · 코멘트가 새 스냅숏({@code ddl/order-schema.sql})으로
  * 만든 DB 와 같은지 본다.
  */
@@ -47,6 +48,7 @@ class ClaimCancellationSchemaUpgradePostgresTest {
     private static final long ROLLING_CLAIM_ID = 14L;
     private static final long LEGACY_ORDER_ID = 31L;
     private static final long ROLLING_ORDER_ID = 32L;
+    private static final long LEGACY_DECISION_CLAIM_ID = 41L;
     private static final String SHAPE_TABLES = "'claim', 'claim_item', 'claim_decision', 'orders'";
 
     @Container @ServiceConnection
@@ -98,6 +100,11 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             // 롤링 · 롤백 중 기한 칸을 모르는 이전 앱의 주문 INSERT · UPDATE 도 그대로 받는다
             insertOrderWithoutDue(jdbc, ROLLING_ORDER_ID);
             jdbc.update("update orders.orders set status = 'RETURN_REQUESTED', version = version + 1, updated_at = now() where id = ?", LEGACY_ORDER_ID);
+            // #695 PR-2 — 결정 이력 check 에 새 종류를 더한다. 적용 전 행(이전 네 값)은 그대로 남는다
+            insertDecision(jdbc, LEGACY_DECISION_CLAIM_ID, "COMPLETION", "RESTORATION_UNCONFIRMED");
+            run(source, "ddl/claim-decision-order-settlement.sql");
+            // 다시 적용해도 같은 check 다(같은 이름으로 지우고 같은 정의로 만든다) — 아래 모양 비교가 본다
+            run(source, "ddl/claim-decision-order-settlement.sql");
             jdbc.execute("create database fresh");
             run(new DriverManagerDataSource(database.getJdbcUrl().replace("/" + database.getDatabaseName(), "/fresh"), database.getUsername(),
                 database.getPassword()), "ddl/order-schema.sql");
@@ -106,6 +113,11 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             database.stop();
             throw failure;
         }
+    }
+
+    private static int insertDecision(JdbcTemplate jdbc, long claimId, String kind, String previousFailureCode) {
+        return jdbc.update("insert into orders.claim_decision (claim_id, decided_at, decided_by_member_id, kind, previous_failure_code, reason) "
+            + "values (?, now(), 9, ?, ?, '운영자 결정')", claimId, kind, previousFailureCode);
     }
 
     /** #722 이전 앱 모양의 국내 배송 완료 주문 INSERT — 기한 칸({@code auto_confirm_due_at})을 모른다. */
@@ -178,6 +190,18 @@ class ClaimCancellationSchemaUpgradePostgresTest {
         jdbc.update("update orders.orders set status = 'PURCHASE_CONFIRMED', version = version + 1, updated_at = now() where id = ?", ROLLING_ORDER_ID);
         assertThat(jdbc.queryForObject("select auto_confirm_due_at = timestamptz '2026-12-01 00:00:00.123456+00' from orders.orders where id = ?", Boolean.class,
             ROLLING_ORDER_ID)).isTrue();
+    }
+
+    @Test
+    void orderSettlementDecisionMigrationKeepsOldKindsAndAcceptsNewKind() {
+        // #695 PR-2 — 적용 전 결정 행은 그대로이고, 새 종류는 직전 실패 코드와 함께만 받는다(ck_claim_decision_fields). 모르는 값은 여전히 막는다
+        assertThat(jdbc.queryForList("select kind from orders.claim_decision where claim_id = ?", String.class, LEGACY_DECISION_CLAIM_ID))
+            .containsExactly("COMPLETION");
+        assertThat(insertDecision(jdbc, 42L, "ORDER_SETTLEMENT", "ORDER_STATUS_UNEXPECTED")).isEqualTo(1);
+        assertThatThrownBy(() -> insertDecision(jdbc, 43L, "ORDER_SETTLEMENT", null)).as("직전 실패 코드 없는 주문 정리")
+            .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertDecision(jdbc, 44L, "ORDER_CLEANUP", "ORDER_STATUS_UNEXPECTED")).as("모르는 종류")
+            .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test

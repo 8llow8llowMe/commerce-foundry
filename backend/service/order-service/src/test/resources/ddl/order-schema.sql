@@ -223,7 +223,7 @@
         claim_id bigint not null,
         decided_at timestamp(6) with time zone not null,
         decided_by_member_id bigint not null,
-        kind varchar(24) not null check ((kind in ('REFUND_CONFIRMATION','COMPLETION','CANCELLATION_REJECTION','RETURN_REJECTION'))),
+        kind varchar(24) not null check ((kind in ('REFUND_CONFIRMATION','COMPLETION','CANCELLATION_REJECTION','RETURN_REJECTION','ORDER_SETTLEMENT'))),
         previous_failure_code varchar(40),
         reason varchar(200) not null,
         primary key (id),
