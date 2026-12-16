@@ -54,11 +54,6 @@ public final class PageDraft {
         this.assetIds = Set.copyOf(validator.assetIds);
     }
 
-    /** 스키마 2 쓰기가 닫힌 상태로 검증한다. */
-    public static PageDraft parse(String title, String documentJson) {
-        return parse(title, documentJson, false);
-    }
-
     /**
      * @param schemaV2Writable 스키마 2(이미지 블록) 문서를 받는다. 닫혀 있으면 블록 구조를 보기 전에 스키마 2 문서를 미지원 스키마로 거절한다
      */

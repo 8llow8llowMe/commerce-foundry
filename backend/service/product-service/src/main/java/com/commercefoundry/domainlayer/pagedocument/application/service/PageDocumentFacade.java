@@ -13,8 +13,6 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSumm
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductLookupProcessor;
 import com.commercefoundry.global.properties.PageDocumentProperties;
 import java.util.Optional;
-import java.util.Set;
-import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
@@ -46,8 +44,7 @@ public class PageDocumentFacade implements PageDocumentUseCase {
         PageSlug pageSlug = new PageSlug(slug);
         PageDraft draft = validateDraft(title, documentJson, authoredBy);
         var page = pages.lockForWrite(pageSlug);
-        // slug 로는 잠그기 전에 페이지 아이디를 모른다. 자산 행은 불변이라 잠근 뒤 확인해도 아이디 경로와 판정이 같다
-        requirePageImages(page.id(), draft);
+        pages.requireOwnedImages(page.id(), draft);
         return pages.appendToLockedPage(page, expectedVersion, draft, authoredBy).version();
     }
 
@@ -55,8 +52,10 @@ public class PageDocumentFacade implements PageDocumentUseCase {
     @Transactional(timeout = 5)
     public PageDocumentDraftInfo append(long pageId, int expectedVersion, String title, String documentJson, long authoredBy) {
         PageDraft draft = validateDraft(title, documentJson, authoredBy);
-        requirePageImages(pageId, draft);
-        return pages.append(pageId, expectedVersion, draft, authoredBy);
+        // 없는 페이지는 이미지 참조보다 먼저 404 로 답한다. 자산 행은 불변이라 잠근 뒤 확인해도 판정이 같다
+        var page = pages.lockForWrite(pageId);
+        pages.requireOwnedImages(page.id(), draft);
+        return pages.appendToLockedPage(page, expectedVersion, draft, authoredBy);
     }
 
     @Override
@@ -134,7 +133,7 @@ public class PageDocumentFacade implements PageDocumentUseCase {
         if (draft.schemaVersion() != version.schemaVersion()) {
             throw new PageDocumentException(PageDocumentException.Reason.SCHEMA_VERSION);
         }
-        requirePageImages(version.pageId(), draft);
+        pages.requireOwnedImages(version.pageId(), draft);
         return draft;
     }
 
@@ -149,13 +148,5 @@ public class PageDocumentFacade implements PageDocumentUseCase {
             throw new PageDocumentException(PageDocumentException.Reason.LOOK_REFERENCE);
         }
         return draft;
-    }
-
-    /** 이미지 블록은 같은 페이지가 소유한 이미지 자산만 가리킨다. 이미지가 없는 문서는 자산 원장을 조회하지 않는다. */
-    private void requirePageImages(long pageId, PageDraft draft) {
-        Set<UUID> assetIds = draft.assetIds();
-        if (!assetIds.isEmpty() && !pages.findImageAssetIds(pageId, assetIds).containsAll(assetIds)) {
-            throw new PageDocumentException(PageDocumentException.Reason.ASSET_REFERENCE);
-        }
     }
 }

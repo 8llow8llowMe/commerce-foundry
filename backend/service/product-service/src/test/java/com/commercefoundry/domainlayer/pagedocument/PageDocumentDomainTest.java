@@ -45,7 +45,7 @@ class PageDocumentDomainTest {
         var product = block("product", "\"productId\":\"9223372036854775807\"");
         var look = block("look", "\"lookId\":\"22\"");
         String json = document(product + "," + block("group", "\"children\":[" + product + "," + look + "," + TEXT + "]"));
-        var draft = PageDraft.parse("예시 Winter", json);
+        var draft = PageDraft.parse("예시 Winter", json, false);
         assertThat(draft.schemaVersion()).isOne();
         assertThat(draft.documentJson()).isEqualTo(json);
         assertThat(draft.productIds()).containsExactly(Long.MAX_VALUE);
@@ -64,14 +64,14 @@ class PageDocumentDomainTest {
         "{\"schemaVersion\":1,\"blocks\":[null]}"
     })
     void rejectsInvalidRootAndAmbiguousJson(String json) {
-        failsWith(() -> PageDraft.parse("Example", json), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", json, false), Reason.DOCUMENT_STRUCTURE);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"3", "0", "-1", "1.0", "2.0", "\"1\"", "\"2\"", "4294967297", "4294967298"})
     void rejectsUnsupportedSchemaVersion(String version) {
         String json = "{\"schemaVersion\":" + version + ",\"blocks\":[]}";
-        failsWith(() -> PageDraft.parse("Example", json), Reason.SCHEMA_VERSION);
+        failsWith(() -> PageDraft.parse("Example", json, false), Reason.SCHEMA_VERSION);
         failsWith(() -> PageDraft.parse("Example", json, true), Reason.SCHEMA_VERSION);
     }
 
@@ -81,7 +81,6 @@ class PageDocumentDomainTest {
         String invalid = documentV2(block("image", "\"assetId\":\"" + ASSET + "\",\"decorative\":false"));
         String legacyHtml = documentV2(block("html", "\"html\":\"<script>\""));
         for (String json : new String[] {empty, invalid, legacyHtml, documentV2(image(ASSET))}) {
-            failsWith(() -> PageDraft.parse("Example", json), Reason.SCHEMA_VERSION);
             failsWith(() -> PageDraft.parse("Example", json, false), Reason.SCHEMA_VERSION);
         }
         failsWith(() -> PageDraft.parse("Example", invalid, true), Reason.DOCUMENT_STRUCTURE);
@@ -90,7 +89,7 @@ class PageDocumentDomainTest {
 
     @Test
     void schemaOneRejectsImageBlocksEvenWhenSchemaTwoIsWritable() {
-        failsWith(() -> PageDraft.parse("Example", document(image(ASSET))), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", document(image(ASSET)), false), Reason.DOCUMENT_STRUCTURE);
         failsWith(() -> PageDraft.parse("Example", document(image(ASSET)), true), Reason.DOCUMENT_STRUCTURE);
         var draft = PageDraft.parse("Example", document(TEXT), true);
         assertThat(draft.schemaVersion()).isOne();
@@ -175,7 +174,7 @@ class PageDocumentDomainTest {
     @ValueSource(strings = {"\"0\"", "\"-1\"", "\"01\"", "\"+1\"", "9007199254740993", "\"9223372036854775808\""})
     void rejectsReferenceIdentifiersOutsideCanonicalPositiveLongStrings(String id) {
         for (String reference : new String[] {"product", "look"}) {
-            failsWith(() -> PageDraft.parse("Example", document(block(reference, "\"" + reference + "Id\":" + id))), Reason.DOCUMENT_STRUCTURE);
+            failsWith(() -> PageDraft.parse("Example", document(block(reference, "\"" + reference + "Id\":" + id)), false), Reason.DOCUMENT_STRUCTURE);
         }
     }
 
@@ -194,31 +193,31 @@ class PageDocumentDomainTest {
             TEXT.replace("\"italic\"", "\"bold\""),
             block("group", "\"children\":[]")
         }) {
-            failsWith(() -> PageDraft.parse("Example", document(invalid)), Reason.DOCUMENT_STRUCTURE);
+            failsWith(() -> PageDraft.parse("Example", document(invalid), false), Reason.DOCUMENT_STRUCTURE);
         }
-        failsWith(() -> PageDraft.parse("<b>Example</b>", EMPTY), Reason.TITLE);
-        failsWith(() -> PageDraft.parse("a".repeat(101), EMPTY), Reason.TITLE);
+        failsWith(() -> PageDraft.parse("<b>Example</b>", EMPTY, false), Reason.TITLE);
+        failsWith(() -> PageDraft.parse("a".repeat(101), EMPTY, false), Reason.TITLE);
     }
 
     @Test
     void boundsDocumentByUtf8BytesAndCountsBlocksAcrossTheTree() {
         String full = EMPTY + " ".repeat(65536 - EMPTY.length());
-        assertThat(PageDraft.parse("Example", full).documentJson()).isEqualTo(full);
-        failsWith(() -> PageDraft.parse("Example", full + " "), Reason.DOCUMENT_SIZE);
+        assertThat(PageDraft.parse("Example", full, false).documentJson()).isEqualTo(full);
+        failsWith(() -> PageDraft.parse("Example", full + " ", false), Reason.DOCUMENT_SIZE);
 
         String unicode = TEXT.replace("예시 & sample", "가".repeat(2048));
         String large = document((unicode + ",").repeat(10) + unicode);
         assertThat(large.length()).isLessThan(65536);
         assertThat(large.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(65536);
-        failsWith(() -> PageDraft.parse("Example", large), Reason.DOCUMENT_SIZE);
+        failsWith(() -> PageDraft.parse("Example", large, false), Reason.DOCUMENT_SIZE);
 
         String sixty = (TEXT + ",").repeat(59) + TEXT;
-        assertThat(PageDraft.parse("Example", document(sixty)).schemaVersion()).isOne();
-        failsWith(() -> PageDraft.parse("Example", document(TEXT + "," + sixty)), Reason.DOCUMENT_STRUCTURE);
+        assertThat(PageDraft.parse("Example", document(sixty), false).schemaVersion()).isOne();
+        failsWith(() -> PageDraft.parse("Example", document(TEXT + "," + sixty), false), Reason.DOCUMENT_STRUCTURE);
 
         String fourthLevel = group(group(group(TEXT)));
-        assertThat(PageDraft.parse("Example", document(fourthLevel)).schemaVersion()).isOne();
-        failsWith(() -> PageDraft.parse("Example", document(group(fourthLevel))), Reason.DOCUMENT_STRUCTURE);
+        assertThat(PageDraft.parse("Example", document(fourthLevel), false).schemaVersion()).isOne();
+        failsWith(() -> PageDraft.parse("Example", document(group(fourthLevel)), false), Reason.DOCUMENT_STRUCTURE);
     }
 
     private static String group(String child) {

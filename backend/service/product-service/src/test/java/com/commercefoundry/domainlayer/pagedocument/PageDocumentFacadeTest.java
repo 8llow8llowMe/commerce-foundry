@@ -3,9 +3,7 @@ package com.commercefoundry.domainlayer.pagedocument;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.never;
@@ -13,19 +11,21 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.look.application.service.processor.LookProcessor;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentAdminException;
-import com.commercefoundry.domainlayer.pagedocument.application.info.PageDocumentDraftInfo;
+import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDocumentRepositoryPort;
 import com.commercefoundry.domainlayer.pagedocument.application.service.PageDocumentFacade;
 import com.commercefoundry.domainlayer.pagedocument.application.service.processor.PageDocumentProcessor;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException.Reason;
-import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDraft;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductLookupProcessor;
 import com.commercefoundry.global.properties.PageDocumentProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -39,23 +39,25 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.HttpStatus;
 
 /**
- * 스키마 2 쓰기 설정과 페이지 이미지 참조 검증 (#75). 생성 · 저장 · 게시 · 복원이 같은 검증을 거치고,
- * 이미지가 없는 문서는 자산 원장을 조회하지 않는다.
+ * 스키마 2 쓰기 설정과 페이지 이미지 참조 검증 (#75). 생성 · 저장 · 게시 · 복원이 같은 검증을 거치고, 이미지가 없는 문서는 자산 원장을 조회하지 않는다.
+ * 실제 Facade · Processor 를 저장소 포트 목 위에 올려 자산 원장 조회 여부를 포트에서 확인한다.
  */
 @ExtendWith(MockitoExtension.class)
 class PageDocumentFacadeTest {
     private static final long PAGE_ID = 9007199254741101L;
     private static final long ACTOR = 31L;
     private static final PageSlug SLUG = new PageSlug("image-page");
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-16T00:00:00.123456789Z"), ZoneOffset.UTC);
     private static final UUID ASSET = UUID.fromString("0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64");
     private static final UUID OTHER_ASSET = UUID.fromString("9a1f2e3d-4c5b-4a69-8877-665544332211");
+    private static final Set<UUID> BOTH_ASSETS = Set.of(ASSET, OTHER_ASSET);
     private static final String V1 = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final String V2_EMPTY = "{\"schemaVersion\":2,\"blocks\":[]}";
     private static final String V2_IMAGES = "{\"schemaVersion\":2,\"blocks\":[" + image(ASSET) + ","
         + "{\"type\":\"group\",\"desktopSpan\":12,\"mobileSpan\":12,\"children\":[" + image(OTHER_ASSET) + "]}]}";
 
     @Mock
-    private PageDocumentProcessor pages;
+    private PageDocumentRepositoryPort repository;
 
     @Mock
     private ProductLookupProcessor products;
@@ -72,114 +74,122 @@ class PageDocumentFacadeTest {
             failsWith(() -> facade.append(SLUG.value(), 1, "제목", json, ACTOR), Reason.SCHEMA_VERSION);
         }
 
-        given(pages.lockForWrite(PAGE_ID)).willReturn(new Page(PAGE_ID, SLUG, 2));
-        given(pages.requireVersion(PAGE_ID, 2)).willReturn(version(2, 2, V2_IMAGES));
+        given(repository.findByIdForUpdate(PAGE_ID)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 2)));
+        given(repository.findVersion(PAGE_ID, 2)).willReturn(Optional.of(version(2, 2, V2_IMAGES)));
         failsWith(() -> facade.publish(PAGE_ID, 2, ACTOR), Reason.SCHEMA_VERSION);
 
-        given(pages.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
-        given(pages.requireVersion(PAGE_ID, 1)).willReturn(version(1, 2, V2_EMPTY));
+        given(repository.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
+        given(repository.findVersion(PAGE_ID, 1)).willReturn(Optional.of(version(1, 2, V2_EMPTY)));
         failsWith(() -> facade.restorePublication(PAGE_ID, 1, 2, ACTOR), Reason.SCHEMA_VERSION);
 
-        then(pages).should(never()).findImageAssetIds(anyLong(), any());
-        then(pages).should(never()).create(any(), any(), anyLong());
-        then(pages).should(never()).append(anyLong(), anyInt(), any(), anyLong());
-        then(pages).should(never()).lockForWrite(any(PageSlug.class));
-        then(pages).should(never()).recordPublication(any(), anyLong());
-        then(pages).should(never()).appendToLockedPage(any(), anyInt(), any(), anyLong());
+        then(repository).should(never()).findImageAssetIds(anyLong(), any());
+        then(repository).should(never()).findBySlugForUpdate(any());
+        assertNoWrites();
         verifyNoInteractions(products, looks);
     }
 
     @Test
     void schemaOneWritesNeverReadTheAssetLedgerWhetherOrNotSchemaTwoIsOpen() {
+        given(repository.findByIdForUpdate(PAGE_ID)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 2)));
+        given(repository.findBySlugForUpdate(SLUG)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 2)));
         for (boolean schemaV2WriteEnabled : new boolean[] {false, true}) {
             var facade = facade(schemaV2WriteEnabled);
             facade.create(SLUG.value(), "제목", V1, ACTOR);
-            facade.append(PAGE_ID, 1, "제목", V1, ACTOR);
+            facade.append(PAGE_ID, 2, "제목", V1, ACTOR);
+            facade.append(SLUG.value(), 2, "제목", V1, ACTOR);
         }
-        given(pages.lockForWrite(PAGE_ID)).willReturn(new Page(PAGE_ID, SLUG, 2));
-        given(pages.findPublication(PAGE_ID, 2)).willReturn(Optional.empty());
-        given(pages.requireVersion(PAGE_ID, 2)).willReturn(version(2, 1, V1));
-        given(pages.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
-        given(pages.requireVersion(PAGE_ID, 1)).willReturn(version(1, 1, V1));
+        given(repository.findPublication(PAGE_ID, 2)).willReturn(Optional.empty());
+        given(repository.findVersion(PAGE_ID, 2)).willReturn(Optional.of(version(2, 1, V1)));
+        given(repository.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
+        given(repository.findVersion(PAGE_ID, 1)).willReturn(Optional.of(version(1, 1, V1)));
         var facade = facade(true);
         facade.publish(PAGE_ID, 2, ACTOR);
-        facade.restorePublication(PAGE_ID, 1, 2, ACTOR);
+        assertThat(facade.restorePublication(PAGE_ID, 1, 2, ACTOR).version().version()).isEqualTo(3);
 
-        then(pages).should(never()).findImageAssetIds(anyLong(), any());
-        then(pages).should().recordPublication(any(), eq(ACTOR));
-        then(pages).should().appendToLockedPage(any(), eq(2), any(), eq(ACTOR));
+        then(repository).should(never()).findImageAssetIds(anyLong(), any());
+        then(repository).should().insertPublication(any());
     }
 
     @Test
     void openSchemaTwoSavesOnlyWhenEveryImageBelongsToThePage() {
         var facade = facade(true);
-        given(pages.findImageAssetIds(PAGE_ID, Set.of(ASSET, OTHER_ASSET)))
+        given(repository.findByIdForUpdate(PAGE_ID)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 1)));
+        given(repository.findImageAssetIds(PAGE_ID, BOTH_ASSETS))
             .willReturn(Set.of(ASSET))
             .willReturn(Set.of())
-            .willReturn(Set.of(ASSET, OTHER_ASSET));
+            .willReturn(BOTH_ASSETS);
         // 없는 자산 하나 또는 다른 페이지의 자산(저장소가 걸러 비어 있다)은 거절하고 쓰지 않는다
         failsWith(() -> facade.append(PAGE_ID, 1, "제목", V2_IMAGES, ACTOR), Reason.ASSET_REFERENCE);
         failsWith(() -> facade.append(PAGE_ID, 1, "제목", V2_IMAGES, ACTOR), Reason.ASSET_REFERENCE);
-        then(pages).should(never()).append(anyLong(), anyInt(), any(), anyLong());
+        assertNoWrites();
 
-        var saved = new PageDocumentDraftInfo(SLUG.value(), version(2, 2, V2_IMAGES));
-        given(pages.append(eq(PAGE_ID), eq(1), any(), eq(ACTOR))).willReturn(saved);
-        assertThat(facade.append(PAGE_ID, 1, "제목", V2_IMAGES, ACTOR)).isEqualTo(saved);
-        var draft = ArgumentCaptor.forClass(PageDraft.class);
-        then(pages).should().append(eq(PAGE_ID), eq(1), draft.capture(), eq(ACTOR));
-        assertThat(draft.getValue().schemaVersion()).isEqualTo(2);
-        assertThat(draft.getValue().assetIds()).containsExactlyInAnyOrder(ASSET, OTHER_ASSET);
+        var saved = facade.append(PAGE_ID, 1, "제목", V2_IMAGES, ACTOR).version();
+        var inserted = ArgumentCaptor.forClass(PageVersion.class);
+        then(repository).should().insertVersion(inserted.capture());
+        assertThat(inserted.getValue()).isEqualTo(saved);
+        assertThat(saved.version()).isEqualTo(2);
+        assertThat(saved.schemaVersion()).isEqualTo(2);
+        assertThat(saved.documentJson()).isEqualTo(V2_IMAGES);
+    }
+
+    @Test
+    void missingPageAnswersNotFoundBeforeImageReferencesAreRead() {
+        var facade = facade(true);
+        given(repository.findByIdForUpdate(PAGE_ID)).willReturn(Optional.empty());
+        given(repository.findBySlugForUpdate(SLUG)).willReturn(Optional.empty());
+        failsWith(() -> facade.append(PAGE_ID, 1, "제목", V2_IMAGES, ACTOR), Reason.NOT_FOUND);
+        failsWith(() -> facade.append(SLUG.value(), 1, "제목", V2_IMAGES, ACTOR), Reason.NOT_FOUND);
+        then(repository).should(never()).findImageAssetIds(anyLong(), any());
+        assertNoWrites();
     }
 
     @Test
     void openSchemaTwoCreateHasNoPageImagesYet() {
         var facade = facade(true);
         failsWith(() -> facade.create(SLUG.value(), "제목", V2_IMAGES, ACTOR), Reason.ASSET_REFERENCE);
-        then(pages).should(never()).create(any(), any(), anyLong());
+        assertNoWrites();
 
-        facade.create(SLUG.value(), "제목", V2_EMPTY, ACTOR);
-        var draft = ArgumentCaptor.forClass(PageDraft.class);
-        then(pages).should().create(eq(SLUG), draft.capture(), eq(ACTOR));
-        assertThat(draft.getValue().schemaVersion()).isEqualTo(2);
-        then(pages).should(never()).findImageAssetIds(anyLong(), any());
+        var created = facade.create(SLUG.value(), "제목", V2_EMPTY, ACTOR);
+        assertThat(created.schemaVersion()).isEqualTo(2);
+        assertThat(created.version()).isOne();
+        then(repository).should().insert(any());
+        then(repository).should().insertVersion(created);
+        then(repository).should(never()).findImageAssetIds(anyLong(), any());
     }
 
     @Test
     void openSchemaTwoSlugAppendChecksImagesAgainstTheLockedPage() {
         var facade = facade(true);
-        var page = new Page(PAGE_ID, SLUG, 1);
-        given(pages.lockForWrite(SLUG)).willReturn(page);
-        given(pages.findImageAssetIds(PAGE_ID, Set.of(ASSET, OTHER_ASSET))).willReturn(Set.of(OTHER_ASSET)).willReturn(Set.of(ASSET, OTHER_ASSET));
+        given(repository.findBySlugForUpdate(SLUG)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 1)));
+        given(repository.findImageAssetIds(PAGE_ID, BOTH_ASSETS)).willReturn(Set.of(OTHER_ASSET)).willReturn(BOTH_ASSETS);
         failsWith(() -> facade.append(SLUG.value(), 1, "제목", V2_IMAGES, ACTOR), Reason.ASSET_REFERENCE);
-        then(pages).should(never()).appendToLockedPage(any(), anyInt(), any(), anyLong());
+        assertNoWrites();
 
-        var saved = version(2, 2, V2_IMAGES);
-        given(pages.appendToLockedPage(eq(page), eq(1), any(), eq(ACTOR))).willReturn(new PageDocumentDraftInfo(SLUG.value(), saved));
-        assertThat(facade.append(SLUG.value(), 1, "제목", V2_IMAGES, ACTOR)).isEqualTo(saved);
+        var saved = facade.append(SLUG.value(), 1, "제목", V2_IMAGES, ACTOR);
+        assertThat(saved.version()).isEqualTo(2);
+        assertThat(saved.schemaVersion()).isEqualTo(2);
     }
 
     @Test
     void openSchemaTwoPublicationAndRestorationRevalidateStoredImagesForTheLockedPage() {
         var facade = facade(true);
-        given(pages.lockForWrite(PAGE_ID)).willReturn(new Page(PAGE_ID, SLUG, 2));
-        var latest = version(2, 2, V2_IMAGES);
-        given(pages.findPublication(PAGE_ID, 2)).willReturn(Optional.empty());
-        given(pages.requireVersion(PAGE_ID, 2)).willReturn(latest);
-        given(pages.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
-        given(pages.requireVersion(PAGE_ID, 1)).willReturn(version(1, 2, V2_IMAGES));
-        given(pages.findImageAssetIds(PAGE_ID, Set.of(ASSET, OTHER_ASSET)))
+        given(repository.findByIdForUpdate(PAGE_ID)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 2)));
+        given(repository.findPublication(PAGE_ID, 2)).willReturn(Optional.empty());
+        given(repository.findVersion(PAGE_ID, 2)).willReturn(Optional.of(version(2, 2, V2_IMAGES)));
+        given(repository.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
+        given(repository.findVersion(PAGE_ID, 1)).willReturn(Optional.of(version(1, 2, V2_IMAGES)));
+        given(repository.findImageAssetIds(PAGE_ID, BOTH_ASSETS))
             .willReturn(Set.of(ASSET))
             .willReturn(Set.of(OTHER_ASSET))
-            .willReturn(Set.of(ASSET, OTHER_ASSET));
+            .willReturn(BOTH_ASSETS);
 
         failsWith(() -> facade.publish(PAGE_ID, 2, ACTOR), Reason.ASSET_REFERENCE);
         failsWith(() -> facade.restorePublication(PAGE_ID, 1, 2, ACTOR), Reason.ASSET_REFERENCE);
-        then(pages).should(never()).recordPublication(any(), anyLong());
-        then(pages).should(never()).appendToLockedPage(any(), anyInt(), any(), anyLong());
+        assertNoWrites();
 
-        var published = new PagePublication(PAGE_ID, 2, ACTOR, Instant.parse("2026-12-16T00:00:00Z"));
-        given(pages.recordPublication(latest, ACTOR)).willReturn(published);
-        assertThat(facade.publish(PAGE_ID, 2, ACTOR)).isEqualTo(published);
+        var published = facade.publish(PAGE_ID, 2, ACTOR);
+        assertThat(published).isEqualTo(new PagePublication(PAGE_ID, 2, ACTOR, Instant.parse("2026-12-16T00:00:00.123456Z")));
+        then(repository).should().insertPublication(published);
     }
 
     @Test
@@ -206,7 +216,15 @@ class PageDocumentFacadeTest {
     }
 
     private PageDocumentFacade facade(boolean schemaV2WriteEnabled) {
-        return new PageDocumentFacade(pages, products, looks, new PageDocumentProperties(schemaV2WriteEnabled));
+        var processor = new PageDocumentProcessor(repository, new SnowflakeIdGenerator(1, 1), CLOCK);
+        return new PageDocumentFacade(processor, products, looks, new PageDocumentProperties(schemaV2WriteEnabled));
+    }
+
+    private void assertNoWrites() {
+        then(repository).should(never()).insert(any());
+        then(repository).should(never()).updateLatestVersion(any());
+        then(repository).should(never()).insertVersion(any());
+        then(repository).should(never()).insertPublication(any());
     }
 
     private static PageVersion version(int number, int schemaVersion, String json) {
