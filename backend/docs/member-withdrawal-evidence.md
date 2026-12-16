@@ -56,7 +56,7 @@ Order는 `GET /internal/v1/members/{memberId}/order-observation`을 `SERVICE_aut
   관측 Processor가 이 한 메서드를 쓰고, 응답은 `REJECTED`를 `OTHER`로 옮긴다. 도메인·응답 분류의 대응은 단위 시험이 대조한다.
 - 두 집계는 Processor의 `REPEATABLE READ` 읽기 전용 트랜잭션(2초) 한 스냅숏이다. 조회는 쓰기를 하지 않는다.
 - 조회 · 트랜잭션 실패는 503 `ORDER_071`이다. 관측 불가를 0건으로 보이게 하지 않는다.
-- 응답에 탈퇴 허가 · 거절 판정은 없다. Payment 원장 관측은 아직 연결하지 않았다. Auth의 호출 연결은 BE-3a에서 한다.
+- 응답에 탈퇴 허가 · 거절 판정은 없다. Payment 원장 관측은 아직 연결하지 않았다. Auth의 호출 연결과 판정은 BE-3a(아래)다.
 
 ## 결과의 완결성과 조회 실패
 
@@ -72,6 +72,33 @@ Auth에서 Order의 묶음 응답을 받지 못하면, 그 하위의 Payment 조
 서로 다른 원천이 같은 요청에서 일치하지 않을 수 있다. 예를 들어 Payment에 확정된 환불이 있어도 Order의 기록 반영은 지연될 수 있다.
 반대로 금전 원장에서 아직 확정되지 않은 행이 있어도 Order에는 별도의 복구 상태가 표시될 수 있다.
 정책 후속 단계에서 재관측과 동시 상태 변경 위험을 다룬다. 이 단계의 소비자는 집계나 부재를 탈퇴 허가·거절로 변환하지 않는다.
+
+## BE-3a 구현: 탈퇴 가능 여부 미리보기
+
+Auth는 고객 API `GET /api/v1/members/me/withdrawal`(`hasRole('CUSTOMER')`, `no-store`)로 탈퇴 가능 여부를 미리 보여 준다.
+계약은 [API 설계 §2-4](api-design-guide.md#2-4-회원--인증-auth-service)를 따른다. 아무것도 바꾸지 않으며 탈퇴 실행 API는 BE-3b다.
+
+- 위치는 auth의 새 컨텍스트 `withdrawal`이다(BE-3b 실행도 여기에 둔다). `WithdrawalWebFacade`는 member 컨텍스트의 `MemberWithdrawalProcessor`만 불러
+  회원 확인과 간편 로그인 제공자를 받는다 — 다른 컨텍스트의 포트 · 리포지토리를 쓰지 않는다([컨텍스트 간 의존](architecture-guide.md#컨텍스트-간-의존-규칙-같은-서비스-안)).
+- 순서: 회원 확인(짧은 읽기 트랜잭션) → Order 관측(트랜잭션 밖 Feign) → 판정. 회원이 없거나 · 탈퇴했거나 · 운영자면 404 `AUTH_003`이고 Order를 부르지 않는다.
+  회원 ID는 access 토큰의 값만 쓰고 요청에서 받지 않는다. Facade에는 트랜잭션을 걸지 않는다.
+- 호출은 `MemberOrderObservationClient`(서비스 토큰, `contextId` `memberOrderObservationClient`, 연결 1초 · 응답 3초)와 서킷 `order-service`(4xx 제외)다.
+
+| 사유 (`blockers[].code`, 이 순서) | 세는 것 | 비고 |
+|---|---|---|
+| `ORDER_IN_PROGRESS` | `EXPIRED` · `CANCELED` · `PURCHASE_CONFIRMED` · `RETURNED` · `DELIVERED` 밖의 주문 수 | Auth가 모르는 주문 상태도 센다 |
+| `ORDER_AWAITING_PURCHASE_CONFIRMATION` | `DELIVERED` 주문 수 | `auth.withdrawal.block-delivered-orders`(기본 `true`)일 때만. 끄면 막지 않는다 |
+| `CLAIM_IN_PROGRESS` | `REFUNDED` · `COMPLETED` · `REJECTED` · `RESTORATION_FAILED` · `REFUND_FAILED` 밖의 클레임 수 | `REQUESTED` · `APPROVED`, 모르는 상태 · 모르는 유형도 센다 |
+| `REFUND_UNRESOLVED` | `REFUND_FAILED` 클레임 수 | `refundFailure`(`UNCONFIRMED` · `WAITING` · `OTHER` · null · 모르는 값)와 무관하다. 운영자 수습 전까지 막는다 |
+
+- 0건인 사유는 싣지 않고, `withdrawable`은 `blockers`가 비었을 때만 `true`다. 주문 수와 클레임 수는 따로 센다(같은 주문의 클레임이 주문 사유와 함께 잡힐 수 있다).
+- **fail-closed** — 판정 기준인 상태 사본(`ObservedOrderStatus` · `ObservedClaimStatus` · `ObservedClaimType`)은 Order enum의 사본이다.
+  Order가 새 상태를 추가하고 Auth 사본이 아직 갱신되지 않았다면 그 상태는 막는 쪽으로 센다.
+- **관측 불가는 판정하지 않는다** — 위 "결과의 완결성과 조회 실패" 표의 실패 행(시간 초과 · 연결 실패 · 서킷 오픈 · 5xx · 모든 4xx · 실패 봉투 · 계약 위반)은
+  모두 503 `AUTH_065`다. 0건이나 `withdrawable=true`로 바꾸지 않는다. 계약 위반은 목록 · 항목 없음, 상태 · 유형 공백, 건수 없음 · 음수, 주문 상태 중복,
+  Auth가 아는 12개 주문 상태 중 하나라도 빠짐(완결 목록 계약), 클레임 건수 1 미만이다. 분류(전송 실패 · HTTP 상태와 resultCode · 계약 위반 사유)는 warn 로그로만 나누고 응답 본문 원문은 남기지 않는다.
+- **Payment 원장은 연결하지 않았다** — Order 사실만으로 판정한다. 결제 원장의 `PENDING`, Order 클레임에 연결되지 않은 자동 취소 원장, PG 밖 환불은 이 판정에 없다(위 "관측의 소유권과 정본").
+- 미리보기는 그 시점의 관측이다. 실행(BE-3b)은 같은 판정을 다시 하며 미리보기 결과를 실행 허가로 쓰지 않는다.
 
 ## 후속 합성 검증
 

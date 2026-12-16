@@ -14,21 +14,31 @@ import com.commercefoundry.domainlayer.member.application.service.AdminAuditLogR
 import com.commercefoundry.domainlayer.member.domain.model.LoginAttemptPolicy;
 import com.commercefoundry.domainlayer.member.domain.model.LoginGuardPolicy;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotationPolicy;
+import com.commercefoundry.domainlayer.withdrawal.adapter.out.client.feign.MemberOrderObservationClient;
 import com.commercefoundry.global.properties.AdminAuditRetentionProperties;
 import com.commercefoundry.global.properties.AgreementProperties;
 import com.commercefoundry.global.properties.AuthLoginGuardProperties;
 import com.commercefoundry.global.properties.AuthTokenProperties;
+import com.commercefoundry.global.properties.WithdrawalProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.internal.InternalTokenIssuer;
 import com.commercefoundry.security.issuer.JwtIssuanceProperties;
+import com.commercefoundry.security.issuer.JwtIssuer;
 import com.commercefoundry.support.TestLoginGuard;
 import com.querydsl.jpa.impl.JPAQueryFactory;
+import feign.FeignException;
+import feign.Request;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManagerFactory;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Period;
 import java.util.List;
+import java.util.Map;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -170,6 +180,39 @@ class AuthServiceApplicationTests {
         assertThat(environment.getProperty("spring.application.name")).isEqualTo("auth-service");
         assertThat(environment.getProperty("server.port")).isEqualTo("8081");
         assertThat(environment.getProperty("spring.jpa.properties.hibernate.default_schema")).isEqualTo("auth");
+    }
+
+    /**
+     * 탈퇴 미리보기의 order-service 호출 (#884 BE-3a). 서비스 토큰 발급기는 사용자 access 토큰 발급기와 별개의 빈 하나이고, 관측 클라이언트 타임아웃 · 서킷 4xx 제외 ·
+     * 배송 완료 차단 기본값이 yml 대로 조립됐는지 본다. kakao · naver 서킷은 social 설정 그대로다(order-service 설정이 번지지 않는다).
+     */
+    @Test
+    @DisplayName("탈퇴 미리보기 — 서비스 토큰 발급기 · 관측 클라이언트 타임아웃 · order-service 서킷 · 배송 완료 차단 기본값")
+    void withdrawalPreviewWiring() {
+        Environment environment = applicationContext.getEnvironment();
+
+        assertThat(applicationContext.getBeanNamesForType(InternalTokenIssuer.class)).containsExactly("internalTokenIssuer");
+        assertThat(applicationContext.getBeanNamesForType(JwtIssuer.class)).containsExactly("jwtIssuer");
+        assertThat(applicationContext.getBeanNamesForType(MemberOrderObservationClient.class)).hasSize(1);
+        assertThat(applicationContext.getBean(WithdrawalProperties.class).blockDeliveredOrders()).isTrue();
+        assertThat(environment.getProperty("spring.cloud.openfeign.client.config.memberOrderObservationClient.connect-timeout")).isEqualTo("1000");
+        assertThat(environment.getProperty("spring.cloud.openfeign.client.config.memberOrderObservationClient.read-timeout")).isEqualTo("3000");
+
+        CircuitBreakerRegistry circuitBreakers = applicationContext.getBean(CircuitBreakerRegistry.class);
+        CircuitBreakerConfig orderService = circuitBreakers.circuitBreaker("order-service").getCircuitBreakerConfig();
+        assertThat(orderService.getIgnoreExceptionPredicate().test(FeignException.errorStatus("observe", feignResponse(401)))).isTrue();
+        assertThat(orderService.getIgnoreExceptionPredicate().test(FeignException.errorStatus("observe", feignResponse(503)))).isFalse();
+        assertThat(orderService.getSlidingWindowSize()).isEqualTo(20);
+        assertThat(orderService.getMinimumNumberOfCalls()).isEqualTo(10);
+        CircuitBreakerConfig kakao = circuitBreakers.circuitBreaker("kakao").getCircuitBreakerConfig();
+        assertThat(kakao.getSlidingWindowSize()).isEqualTo(10);
+        assertThat(kakao.getMinimumNumberOfCalls()).isEqualTo(5);
+        assertThat(kakao.getIgnoreExceptionPredicate().test(FeignException.errorStatus("observe", feignResponse(401)))).isFalse();
+    }
+
+    private static feign.Response feignResponse(int status) {
+        Request request = Request.create(Request.HttpMethod.GET, "http://order-service/x", Map.of(), null, StandardCharsets.UTF_8, null);
+        return feign.Response.builder().status(status).request(request).headers(Map.of()).build();
     }
 
     /** 키에 오타가 있으면 Hibernate 가 조용히 무시한다. yml 값이 아니라 실제로 만들어진 SessionFactory 의 설정을 본다. */

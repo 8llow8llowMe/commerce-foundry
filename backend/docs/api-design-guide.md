@@ -98,7 +98,7 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
 - 결제용 주문 요약(단건): order-service `GET /internal/v1/orders/{orderId}/payment-summary?memberId=` (#14). 허용 호출자는 payment-service.
   `orderId` · `memberId` 는 양수(`ORDER_141` · `ORDER_142`), 숫자가 아니면 `ORDER_198`, `memberId` 가 없으면 `ORDER_199` 다. 계약은 `order-flow-guide.md` §2-5.
 - 회원 범위 주문 · 클레임 상태 관측(단건): order-service `GET /internal/v1/members/{memberId}/order-observation` (#884 BE-2). 허용 호출자는 auth-service 하나다
-  (호출 연결은 BE-3a). 회원 한 명의 사실이라 `ids` 벌크가 아니다. 상태별 건수만 내고 탈퇴 허가 · 거절을 판정하지 않는다. 계약은 §1-5e.
+  (호출 연결은 BE-3a — auth `MemberOrderObservationClient` · 서킷 `order-service`, 고객 탈퇴 미리보기 §2-4). 회원 한 명의 사실이라 `ids` 벌크가 아니다. 상태별 건수만 내고 탈퇴 허가 · 거절을 판정하지 않는다. 계약은 §1-5e.
 - 결제 조회(단건): payment-service `GET /internal/v1/payments/{paymentId}` (#308 PR-A2). 허용 호출자는 order-service — `payment-approved` 이벤트의 진위 재조회이고,
   부분 취소 접수 · 환불 미리보기(#684 PR-4a · PR-4b — 요청마다 한 번, 트랜잭션 밖)가 결제수단의 부분 취소 가능 여부를 읽는 곳이다. 고객 주문 상세는 부르지 않는다.
   회원을 거르지 않는다.
@@ -466,6 +466,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `PATCH /api/v1/members/me` | `isAuthenticated()` | 200 바뀐 내 정보 — `{name?, phone?, marketingAgreed?}` 중 보낸 칸만 바꾼다. `marketingAgreed:false` 면 야간 수신 동의도 철회된다(#230 C2) | 400 `AUTH_1xx` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `PUT /api/v1/members/me/marketing-consent` (#230 C2) | `isAuthenticated()` | 200 `{marketingAgreed, nightAgreed, changed, processedAt}` — 본문 `{marketing, night}`(둘 다 필수). 바뀐 항목만 동의 이력을 남기고 같은 값이면 `changed:false` · `processedAt:null`. 야간은 마케팅 동의가 있어야 한다 | 400 `AUTH_113` · `AUTH_162` · `AUTH_163` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `POST /api/v1/members/me/marketing-consent/reconfirmations` (#867) | `hasRole('CUSTOMER')` | 본문 없이 200 성공 봉투. 주기가 지난 유효한 마케팅 동의에 재확인 응답을 추가한다. 동의가 없거나 아직 주기 안이면 200으로 끝낸다 | 401 `SECURITY_001` · 403 `SECURITY_005` · 404 `AUTH_003` · 409 `AUTH_004` |
+| `GET /api/v1/members/me/withdrawal` (#884 BE-3a) | `hasRole('CUSTOMER')` | 200 `{withdrawable, blockers: [{code, count}], socialProviders: [string]}` · `Cache-Control: no-store` — 탈퇴 가능 여부 미리보기(아래 "탈퇴 가능 여부 미리보기"). 아무것도 바꾸지 않는다. 회원은 토큰의 memberId 뿐이다 | 401 `SECURITY_001` · 403 `SECURITY_005`(운영자 토큰) · 404 `AUTH_003`(없음 · 탈퇴 · 활성 고객 아님) · 503 `AUTH_065` |
 | `POST /api/v1/auth/login` | `permitAll()` | 200 토큰 쌍(아래) · `Cache-Control: no-store` — 본문 `{email, password}` | 400 `AUTH_001` · `AUTH_101` · `AUTH_102` · `AUTH_104` · 429 `AUTH_040` + `Retry-After` · 503 `AUTH_013` |
 | `POST /api/v1/auth/token/reissue` | `permitAll()` | 200 토큰 쌍 · `Cache-Control: no-store` — 본문 `{refreshToken}`. 보낸 refresh 는 회전돼 더 쓰지 않는다 | 401 `AUTH_010`(없음 · 빈 값 포함) · `AUTH_011` · `AUTH_012` · 503 `AUTH_013` |
 | `POST /api/v1/auth/logout` | `isAuthenticated()` | 200 `dataBody: null` — 본문 `{refreshToken?}`(본문 생략 가능). 모르는 · 남의 refresh 여도 access 는 막고 200(멱등) | 401 `SECURITY_001` · 503 `AUTH_013` |
@@ -526,6 +527,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_047` | 400 | 역할 · 상태 변경의 대상이 본인이다 (#236 PR-B1). 문구 "본인 계정의 역할·상태는 다른 대표 관리자에게 요청해 주세요." |
 | `AUTH_048` | 409 | 마지막 활성 대표 관리자(ADMIN · OWNER)를 매니저 · 스태프로 내리려 했다 (#236 PR-B1). 비활성화의 `AUTH_031` 과 같은 가드다 |
 | `AUTH_049` | 409 | 역할 나누기(새 역할 발급 · 역할 변경)가 꺼져 있다 — `auth.operator-roles.issuance-enabled=false`(되돌리기 상태 — 기본은 `true`, #236 PR-2). 문구 "역할 나누기는 아직 준비 중입니다." |
+| `AUTH_065` | 503 | 탈퇴 가능 여부를 확인할 수 없다 (#884 BE-3a) — order-service 주문 · 클레임 관측의 타임아웃 · 연결 실패 · 서킷 오픈 · 5xx · 모든 4xx(401 · 403 · 400 · 404 포함) · 실패 봉투 · 응답 계약 위반을 구분하지 않는다(서버 warn 로그로만 나눈다). 관측 불가를 0 건 · `withdrawable=true` 로 바꾸지 않는다. 문구 "지금은 탈퇴 가능 여부를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요." |
 | `AUTH_100` | 400 | 깨진 JSON · 본문 없음 · 타입 불일치 (필드는 `fieldErrors` 로 밝힌다) |
 | `AUTH_101~115` | 400 | 필드별 검증 — 이메일 101~103 · 비밀번호 104~106 · 이름 107 · 108 · 114 · 전화 109 · 동의 110~113 · 수정 칸 없음 115. 로그인은 같은 뜻의 101 · 102 · 104 만 본다(비밀번호 형식은 보지 않는다 — 틀리면 `AUTH_001`) |
 | `AUTH_116~119` | — | 예약 없음 (비워 둔다) |
@@ -536,10 +538,18 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_198` · `AUTH_199` | 400 | 파라미터 타입 불일치(`page=x` · 없는 `role`) · 필수 파라미터 누락 |
 
 코드 대역 — 회원 `001~009` · 토큰 `010~019` · 배송지 `020~029` · 관리자(#6) `030~033` · 관리자 OTP(#238) `034~039` · 시도 제한(#66) `040~049`(OTP 시도 `043` · OTP 잠금 대기 `044` — `045` 동료 OTP 본인 대상 · `046~049` 운영자 계정 관리(#236)는 관리자 대역이 차서 이 대역 끝을 빌려 쓴다), 검증은 회원 `101~115` · 배송지 `120~129` · 관리자(#6) `130~` 이다.
+`050~057` 은 소셜 로그인, `058~060` 은 소셜 계정 연결(#355), `061~064` 는 운영자 비밀번호 재설정, `065` 는 회원 탈퇴(#884 — 정본은 `MemberErrorCode` 가 아니라 `WithdrawalErrorCode`)다.
 `AUTH_042` 는 BCrypt 동시 실행 상한(bulkhead, 503)용으로 남겨 둔다(아직 없다).
 시도 제한 429 는 `Retry-After`(초, `max(1, ceil(남은 ms / 1000))`)를 싣는다 — 게이트웨이 `GATEWAY_006` 과 같은 모양이다. BFF 는 이 헤더를 클라이언트로 중계한다.
 요청 검증 예외(본문 · 파라미터 · 타입)는 컨텍스트와 무관하게 `MemberExceptionHandler` 하나가 서비스 공용으로 봉투를 만든다 — 메시지가 코드를 싣고 오므로 컨텍스트를 몰라도 된다.
-다른 컨텍스트의 advice(`ShippingAddressExceptionHandler`)는 자기 도메인 예외만 잡고 `@Order` 로 앞에 선다. 같은 예외를 두 advice 가 다투지 않는다.
+다른 컨텍스트의 advice(`ShippingAddressExceptionHandler` · `WithdrawalExceptionHandler`)는 자기 도메인 예외만 잡고 `@Order` 로 앞에 선다. 같은 예외를 두 advice 가 다투지 않는다.
+
+탈퇴 가능 여부 미리보기 (#884 BE-3a, 판정 정본은 [회원 탈퇴 관측 설계](member-withdrawal-evidence.md#be-3a-구현-탈퇴-가능-여부-미리보기))
+
+- 원격 호출 전에 DB 로 회원을 읽어 활성 고객(`isActiveCustomer()`)이어야 한다. 없거나 · 탈퇴했거나 · 운영자면 404 `AUTH_003` 이고 order-service 를 부르지 않는다.
+- order-service 회원 범위 관측(§1-5e)으로 판정한다. `blockers` 는 0 건이 아닌 사유만 이 순서다 — `ORDER_IN_PROGRESS`(종결 · 배송 완료 밖의 주문 수, 모르는 상태 포함) · `ORDER_AWAITING_PURCHASE_CONFIRMATION`(배송 완료 주문 수, `auth.withdrawal.block-delivered-orders` 기본 켬일 때만) · `CLAIM_IN_PROGRESS`(접수 · 승인과 모르는 상태 · 유형의 클레임 수) · `REFUND_UNRESOLVED`(환불 실패 클레임 수, 실패 분류 무관). `withdrawable` 은 `blockers` 가 비었을 때만 `true` 다. `count` 는 숫자다(아이디가 아니다).
+- `socialProviders` 는 연결된 간편 로그인 제공자 이름을 제공자 순서로 낸다. 소셜 계정 목록 API(`/social-accounts`)의 `providers` 와 같은 소문자 표기(`kakao` · `naver`)다.
+- 결제 원장(payment-service)은 아직 보지 않는다. 탈퇴 실행(BE-3b)은 이 판정을 다시 한다 — 미리보기 결과를 실행 허가로 쓰지 않는다.
 
 입력 규칙
 
