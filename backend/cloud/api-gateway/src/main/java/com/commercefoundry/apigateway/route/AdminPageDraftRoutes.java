@@ -20,17 +20,18 @@ public final class AdminPageDraftRoutes {
         PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/image-uploads/{uploadKey}/confirm");
     private static final PathPattern ASSET = PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/assets/{assetId}");
 
-    private static final Map<PathPattern, Set<HttpMethod>> METHODS_BY_PATH = Map.of(
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages"), Set.of(HttpMethod.POST),
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}"), Set.of(HttpMethod.GET, HttpMethod.PUT),
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/versions"), Set.of(HttpMethod.GET),
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/versions/{version}"), Set.of(HttpMethod.GET),
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/publication"), Set.of(HttpMethod.POST),
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/publications"), Set.of(HttpMethod.GET),
-        PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/publications/{version}/restoration"), Set.of(HttpMethod.POST),
-        IMAGE_UPLOADS, Set.of(HttpMethod.POST),
-        IMAGE_UPLOAD_CONFIRMATION, Set.of(HttpMethod.POST),
-        ASSET, Set.of(HttpMethod.GET)
+    /** 경로를 더할 때도 고정 세그먼트 패턴만 쓴다. {@code /api/v1/admin/pages/**} 같은 와일드카드로 넓히지 않는다. */
+    private static final Map<PathPattern, Set<HttpMethod>> METHODS_BY_PATH = Map.ofEntries(
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages"), Set.of(HttpMethod.POST)),
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}"), Set.of(HttpMethod.GET, HttpMethod.PUT)),
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/versions"), Set.of(HttpMethod.GET)),
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/versions/{version}"), Set.of(HttpMethod.GET)),
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/publication"), Set.of(HttpMethod.POST)),
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/publications"), Set.of(HttpMethod.GET)),
+        Map.entry(PathPatternParser.defaultInstance.parse("/api/v1/admin/pages/{pageId}/publications/{version}/restoration"), Set.of(HttpMethod.POST)),
+        Map.entry(IMAGE_UPLOADS, Set.of(HttpMethod.POST)),
+        Map.entry(IMAGE_UPLOAD_CONFIRMATION, Set.of(HttpMethod.POST)),
+        Map.entry(ASSET, Set.of(HttpMethod.GET))
     );
 
     private AdminPageDraftRoutes() {
