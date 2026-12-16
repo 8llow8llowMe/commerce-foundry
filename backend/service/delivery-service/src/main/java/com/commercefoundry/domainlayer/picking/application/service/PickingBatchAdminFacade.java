@@ -16,6 +16,9 @@ import com.commercefoundry.domainlayer.picking.application.service.processor.Pic
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingCheck;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckSubmission;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -30,19 +33,28 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
 
-    /** 생성 한 요청의 시도 수 상한 — 점유 충돌로 진 시도만 다시 한다. */
+    /** 생성 한 요청의 시도 수 상한(처음 포함) — 점유 충돌로 진 시도만 다시 한다. */
     static final int CREATE_ATTEMPTS = 3;
+
+    /**
+     * 생성 한 요청에서 새 시도를 시작할 수 있는 마감(요청 시작 기준, 서버 {@link Clock}) — 송장 등록 {@code ShipmentAdminFacade#REQUEST_DEADLINE} 과 같은 이유다.
+     * 게이트웨이 {@code response-timeout} 이 10초라 그 뒤의 응답은 운영자에게 닿지 않는다. 마감은 다시 시도하기 전에만 본다: 진행 중인 시도는 끝까지 간다
+     * (주문 조회 read timeout 3초 + 트랜잭션 5초) — 마감이 지났으면 진 시도의 {@code DELIVERY_042} 로 끝낸다.
+     */
+    static final Duration REQUEST_DEADLINE = Duration.ofSeconds(8);
 
     private final OrderPickingSnapshotProcessor snapshots;
     private final PickingBatchProcessor batches;
     private final PickingBarcodeProcessor barcodes;
     private final PickingBatchAdminPresenter presenter;
     private final DeliveryAdminAuditProcessor audit;
+    private final Clock clock;
 
     /**
      * 같은 주문을 담는 다른 생성과 점유 유일 키에서 부딪힌 시도({@code CONCURRENTLY_CREATED})만 다시 한다 — 진 시도는 Processor 트랜잭션째 롤백됐으므로
-     * 트랜잭션을 걸지 않고({@code NEVER}) 시도마다 주문을 다시 읽어 새 트랜잭션에서 판정한다. 다시 판정하면 먼저 점유된 주문은 제외로 빠진다.
-     * 감사는 마지막 결과로 한 번 남긴다.
+     * 트랜잭션을 걸지 않고({@code NEVER}) 시도마다 주문을 다시 읽어 새 트랜잭션에서 판정한다. 점유 사전 조회와 저장이 한 판정이라 adapter {@code REQUIRES_NEW}
+     * 대신 Processor 트랜잭션을 시도 단위로 둔다({@code architecture-guide.md} §3 "유니크 키 경합"). 다시 판정하면 먼저 점유된 주문은 제외로 빠진다.
+     * 최대 {@link #CREATE_ATTEMPTS} 번 시도하고 {@link #REQUEST_DEADLINE} 이 지나면 새 시도를 시작하지 않는다. 감사는 마지막 결과로 한 번 남긴다.
      */
     @Override
     @Transactional(propagation = Propagation.NEVER)
@@ -63,11 +75,12 @@ public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
     }
 
     private PickingBatch createRetryingContention(List<Long> orderIds) {
+        Instant deadline = clock.instant().plus(REQUEST_DEADLINE);
         for (int attempt = 1; ; attempt++) {
             try {
                 return batches.create(snapshots.load(orderIds));
             } catch (PickingException exception) {
-                if (exception.getErrorCode() != PickingErrorCode.CONCURRENTLY_CREATED || attempt >= CREATE_ATTEMPTS) {
+                if (exception.getErrorCode() != PickingErrorCode.CONCURRENTLY_CREATED || attempt >= CREATE_ATTEMPTS || !clock.instant().isBefore(deadline)) {
                     throw exception;
                 }
             }

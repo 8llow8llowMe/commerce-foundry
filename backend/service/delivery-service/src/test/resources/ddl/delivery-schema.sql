@@ -146,7 +146,7 @@
         '제외 사유 (PickingExclusion.Reason). null 이면 묶음에 담은 대상 주문';
 
     comment on column delivery.picking_order.open_order_id is
-        '열린 출고 묶음이 점유한 주문 아이디 — 열린 묶음의 대상 주문만 order_id 와 같고 그 밖은 null (주문당 열린 묶음 1개)';
+        '점유 주문 아이디 (외부 FK: order-service orders.id) — 주문을 점유한 대상 행만 order_id 와 같고, 제외 행 · 이행 때 밀린 레거시 대상 행 · 점유를 푼 행은 null (주문당 점유 1행)';
 
     comment on column delivery.picking_order.order_id is
         '주문 아이디 (외부 FK: order-service orders.id)';

@@ -1,11 +1,13 @@
 package com.commercefoundry.domainlayer.picking.adapter.in.admin.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -24,6 +26,9 @@ import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.shared.commerce.ShippingScope;
 import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -71,7 +76,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <p>생성 경합 장벽: 점유 유일 키를 다투는 INSERT 에서 후행 쓰기는 선행 트랜잭션이 끝나기를 기다린다 — 양쪽이 INSERT 뒤에서 함께 기다리는 #1359 의 장벽은
  * 교착이라 옮기지 않는다. ① 두 생성이 점유 조회를 마치고 저장 진입에서 멈춘 것(서로 다른 PID)을 확인하고 ② 선행만 저장해 커밋 직전에 멈춘 뒤
- * ③ 후행을 풀어 후행 PID 가 선행 트랜잭션 잠금을 기다리는 것({@code pg_locks})을 확인하고 ④ 선행을 커밋하거나 롤백한다. 후행의 재시도 저장은 장벽을 건너뛴다.
+ * ③ 후행을 풀어 후행 PID 가 선행의 트랜잭션 아이디({@code backend_xid}) 잠금을 기다리는 것({@code pg_locks})을 확인하고 ④ 선행을 커밋하거나 롤백한다.
+ * 후행의 재시도 저장은 장벽을 건너뛴다.
  * 후행 트랜잭션의 5초 타임아웃 안에 선행을 풀어야 한다.
  */
 @SpringBootTest
@@ -92,8 +98,14 @@ class PickingBatchConcurrencyPostgresTest {
     private static final long TRAILER_ONLY_ORDER_ID = 74206;
     /** 한 묶음 상한(20건)을 채운 같은 주문 집합 — 반대 순서로 동시에 담는다. */
     private static final long[] REVERSED_ORDER_IDS = LongStream.rangeClosed(74221, 74240).toArray();
-    private static final List<Long> SYNTHETIC_ORDER_IDS = LongStream.concat(LongStream.of(SHIPMENT_ORDER_ID, CHECK_ORDER_ID, ROLLBACK_ORDER_ID,
-        SHARED_ORDER_ID, LEADER_ONLY_ORDER_ID, TRAILER_ONLY_ORDER_ID), Arrays.stream(REVERSED_ORDER_IDS)).boxed().toList();
+    /** 내림차순 요청으로 저장 순서를 보는 주문 — 가장 큰 주문은 원시 트랜잭션이 먼저 점유한다. */
+    private static final long[] DESCENDING_ORDER_IDS = {74255, 74254, 74253, 74252, 74251};
+    /** 원시 JDBC 로만 넣고 롤백하는 점유 행 — 묶음 행 없이 넣는다(묶음 아이디는 raw FK). */
+    private static final long BLOCKER_ROW_ID = 9_742_001;
+    private static final long PROBE_ROW_ID = 9_742_002;
+    private static final List<Long> SYNTHETIC_ORDER_IDS = LongStream.concat(LongStream.concat(LongStream.of(SHIPMENT_ORDER_ID, CHECK_ORDER_ID,
+        ROLLBACK_ORDER_ID, SHARED_ORDER_ID, LEADER_ONLY_ORDER_ID, TRAILER_ONLY_ORDER_ID), Arrays.stream(REVERSED_ORDER_IDS)),
+        Arrays.stream(DESCENDING_ORDER_IDS)).boxed().toList();
 
     @Autowired
     private MockMvcTester mvc;
@@ -197,6 +209,13 @@ class PickingBatchConcurrencyPostgresTest {
         var ineligible = create(orderId);
         assertThat(ineligible).hasStatus(409);
         assertThat(ineligible).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_033");
+        // 새 묶음은 현재 주문 상태를 조회하지만, 기존 묶음 검수는 저장된 스냅숏을 쓴다 — 다른 수량(재생 아님)으로 다시 확인해도 주문을 조회하지 않는다
+        clearInvocations(snapshots);
+        var recheck = check(batchId, orderId, 1);
+        assertInspection(recheck, true);
+        assertThat(jdbc.queryForList("select failure from delivery.picking_check where batch_id = ? order by attempt_no", String.class, batchId))
+            .containsExactly("NONE", "ALREADY_CHECKED");
+        verifyNoInteractions(snapshots);
 
         var duplicateShipment = registerShipment(orderId, "SYNTH-742-B");
         assertThat(duplicateShipment).hasStatusOk();
@@ -284,7 +303,7 @@ class PickingBatchConcurrencyPostgresTest {
     /**
      * [X,Y] 대 [Y,X] — 같은 주문 집합을 반대 순서로 동시에 담는다(장벽에서 함께 푼다). 대상 행을 주문 아이디 순으로 넣지 않으면 두 INSERT 가 서로의 점유를
      * 기다려 교착(40P01, 500)이 날 수 있다. 상한 20건을 채워도 한 묶음의 INSERT 가 한 번에 흘러가 교착 창이 좁으므로, 이 시험은 수렴(201 하나와 409 하나,
-     * 주문마다 점유 1건)만 본다 — 정렬 자체는 {@code PickingBatchRepositoryAdapterTest#insertsTargetRowsInOrderIdOrder} 가 결정적으로 지킨다.
+     * 주문마다 점유 1건)만 본다 — 정렬 자체는 {@link #targetRowsAreInsertedInAscendingOrderIdOrder} 가 결정적으로 본다.
      */
     @RepeatedTest(3)
     void reversedRequestsForTheSameOrdersConvergeWithoutDeadlock() throws Exception {
@@ -311,6 +330,50 @@ class PickingBatchConcurrencyPostgresTest {
         assertCommittedBatches(Set.of(batchId));
         for (long orderId : forwardIds) {
             assertThat(targetBatches(orderId)).as("주문 %d 의 대상 행", orderId).containsExactly(batchId);
+            assertThat(holdingBatch(orderId)).isEqualTo(batchId);
+        }
+    }
+
+    /**
+     * 대상 행을 주문 아이디 오름차순으로 넣는다 — 결정적으로 본다. 원시 JDBC 트랜잭션(차단)이 가장 큰 주문의 점유 행을 넣고 커밋하지 않은 채 앱이 내림차순 요청을
+     * 저장하게 하고, 앱이 차단 트랜잭션을 기다리는 것을 확인한다. 그다음 따로 연 탐침 트랜잭션이 가장 작은 주문의 점유 행을 짧은 {@code lock_timeout} 으로 넣어 본다 —
+     * 앱이 그 행을 이미 넣었으면 앱을 기다리다 55P03 이다(요청 순서대로 넣으면 앱은 첫 행인 가장 큰 주문에서 멈춰 탐침이 바로 들어간다). 차단 트랜잭션이 직접 넣어 보지
+     * 않는 것은 차단과 앱이 서로를 기다려 교착이 되기 때문이다. 차단을 롤백하면 앱 요청은 201 로 끝난다 — 앱 트랜잭션 5초 안에 끝낸다.
+     */
+    @Test
+    void targetRowsAreInsertedInAscendingOrderIdOrder() throws Exception {
+        long largest = DESCENDING_ORDER_IDS[0];
+        long smallest = DESCENDING_ORDER_IDS[DESCENDING_ORDER_IDS.length - 1];
+        givenSnapshots(DESCENDING_ORDER_IDS);
+        var appPid = new AtomicInteger();
+        doAnswer(call -> {
+            attemptedBatchIds.add(((PickingBatch) call.getArgument(0)).id());
+            appPid.set(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+            return insertAndTrackBatch(call);
+        }).when(repository).insert(any(PickingBatch.class));
+
+        MvcTestResult result;
+        try (Connection blocker = rawConnection(); Connection probe = rawConnection();
+            var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            insertHoldingRow(blocker, BLOCKER_ROW_ID, largest);
+            var request = executor.submit(() -> create(DESCENDING_ORDER_IDS));
+            try {
+                awaitLockWait(awaitPid(appPid), pidOf(blocker));
+                try (var statement = probe.createStatement()) {
+                    statement.execute("set local lock_timeout = '200ms'");
+                }
+                assertThatThrownBy(() -> insertHoldingRow(probe, PROBE_ROW_ID, smallest)).as("앱이 가장 작은 주문을 먼저 넣었다")
+                    .isInstanceOfSatisfying(SQLException.class, failure -> assertThat(failure.getSQLState()).isEqualTo("55P03"));
+            } finally {
+                probe.rollback();
+                blocker.rollback();
+            }
+            result = request.get(15, TimeUnit.SECONDS);
+        }
+
+        long batchId = createdId(result);
+        assertCommittedBatches(Set.of(batchId));
+        for (long orderId : DESCENDING_ORDER_IDS) {
             assertThat(holdingBatch(orderId)).isEqualTo(batchId);
         }
     }
@@ -425,9 +488,13 @@ class PickingBatchConcurrencyPostgresTest {
     }
 
     private MvcTestResult check(long batchId, long orderId) {
+        return check(batchId, orderId, 2);
+    }
+
+    private MvcTestResult check(long batchId, long orderId, int quantity) {
         return post(PickingBatchAdminController.PATH + "/%d/orders/%d/checks".formatted(batchId, orderId), """
-            {"quantities":{"10":2}}
-            """);
+            {"quantities":{"10":%d}}
+            """.formatted(quantity));
     }
 
     private MvcTestResult registerShipment(long orderId, String trackingNumber) {
@@ -519,7 +586,7 @@ class PickingBatchConcurrencyPostgresTest {
             leader.mayWrite().countDown();
             assertThat(leader.written().await(4, TimeUnit.SECONDS)).as("선행 저장").isTrue();
             trailer.release(true);
-            awaitLockWait(trailer.pid());
+            awaitLockWait(trailer.pid(), leader.pid());
             leader.release(commitLeader);
         }
 
@@ -536,20 +603,57 @@ class PickingBatchConcurrencyPostgresTest {
         }
     }
 
-    /** 후행 PID 가 선행 트랜잭션 아이디의 ShareLock 을 기다린다(점유 유일 키 검사) — 짧게 폴링한다. */
-    private void awaitLockWait(int pid) throws InterruptedException {
+    /** {@code waiterPid} 가 {@code holderPid} 의 트랜잭션 아이디({@code backend_xid}) ShareLock 을 기다린다(점유 유일 키 검사) — 짧게 폴링한다. */
+    private void awaitLockWait(int waiterPid, int holderPid) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (System.nanoTime() < deadline) {
             Long waiting = jdbc.queryForObject("""
                 select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
                  where l.pid = ? and l.locktype = 'transactionid' and l.mode = 'ShareLock' and not l.granted and a.wait_event_type = 'Lock'
-                """, Long.class, pid);
+                   and l.transactionid = (select holder.backend_xid from pg_stat_activity holder where holder.pid = ?)
+                """, Long.class, waiterPid, holderPid);
             if (waiting != null && waiting == 1) {
                 return;
             }
             Thread.sleep(20);
         }
-        fail("후행 PID %d 가 선행 트랜잭션 잠금을 기다리지 않는다", pid);
+        fail("PID %d 가 PID %d 의 트랜잭션 잠금을 기다리지 않는다", waiterPid, holderPid);
+    }
+
+    /** 앱 저장 진입에서 기록한 요청 트랜잭션의 PID — 짧게 폴링한다. */
+    private static int awaitPid(AtomicInteger pid) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (pid.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(pid.get()).as("앱 저장 진입").isPositive();
+        return pid.get();
+    }
+
+    /** 앱 커넥션 풀 밖의 원시 JDBC 트랜잭션(자동 커밋 끔). */
+    private static Connection rawConnection() throws SQLException {
+        Connection connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+        connection.setAutoCommit(false);
+        return connection;
+    }
+
+    private static int pidOf(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement(); var rows = statement.executeQuery("select pg_backend_pid()")) {
+            rows.next();
+            return rows.getInt(1);
+        }
+    }
+
+    /** 합성 점유 행 하나 — 앱 묶음과 겹치지 않는 묶음 아이디(행 아이디와 같게)로 넣는다. */
+    private static void insertHoldingRow(Connection connection, long rowId, long orderId) throws SQLException {
+        try (var statement = connection.prepareStatement("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, order_status, "
+            + "country_code, open_order_id) values (?, now(), now(), ?, ?, 'PREPARING', 'KR', ?)")) {
+            statement.setLong(1, rowId);
+            statement.setLong(2, rowId);
+            statement.setLong(3, orderId);
+            statement.setLong(4, orderId);
+            statement.executeUpdate();
+        }
     }
 
     private static final class ConcurrentTransactions {

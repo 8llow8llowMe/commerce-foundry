@@ -150,11 +150,28 @@ class PickingOrderSchemaUpgradePostgresTest {
         order by 1, 2
         """;
 
-    // 사후 점검(0행 기대) — 스크립트 머리 주석의 질의 그대로다
+    // 사후 점검 ①(0행 기대 — 점유 행이 없는 대상 주문). 스크립트 머리 주석 · deploy-guide 의 질의 그대로다
     private static final String UNHELD_TARGETS = """
         select po.order_id, po.batch_id from delivery.picking_order po
          where po.exclusion_reason is null and po.open_order_id is null
            and not exists (select 1 from delivery.picking_order held where held.open_order_id = po.order_id)
+        """;
+
+    // 사후 점검 ②(0행 기대 — 점유 묶음보다 늦게 만든 비점유 대상 행). 재실행으로 고쳐지지 않는다
+    private static final String LATE_UNHELD_TARGETS = """
+        select po.batch_id, po.order_id, held.batch_id as holding_batch_id from delivery.picking_order po
+          join delivery.picking_batch b on b.id = po.batch_id
+          join delivery.picking_order held on held.open_order_id = po.order_id
+          join delivery.picking_batch hb on hb.id = held.batch_id
+         where po.exclusion_reason is null and po.open_order_id is null and (b.created_at, b.id) > (hb.created_at, hb.id)
+        """;
+
+    // 밀린 (batch_id, order_id) 목록 — 현장 공지용 진단. deploy-guide 의 질의 그대로다
+    private static final String HELD_ELSEWHERE_TARGETS = """
+        select po.batch_id, po.order_id, held.batch_id as holding_batch_id from delivery.picking_order po
+          join delivery.picking_order held on held.open_order_id = po.order_id
+         where po.exclusion_reason is null and po.open_order_id is null
+         order by po.order_id, po.batch_id
         """;
 
     private static DataSource legacySource;
@@ -205,6 +222,10 @@ class PickingOrderSchemaUpgradePostgresTest {
         assertThat(legacy.queryForList("select id from delivery.picking_order where open_order_id is not null order by id", Long.class))
             .as("점유는 대상 행 하나씩이다 — 제외 행 · 밀린 묶음의 행은 null").containsExactly(2002L, 2004L, 2006L);
         assertThat(legacy.queryForList(UNHELD_TARGETS)).isEmpty();
+        assertThat(legacy.queryForList(LATE_UNHELD_TARGETS)).as("밀린 레거시 행은 점유 묶음보다 이르다").isEmpty();
+        assertThat(legacy.queryForList(HELD_ELSEWHERE_TARGETS)).as("밀린 행 — 열린 묶음의 대상인데 점유하지 않는다").containsExactly(
+            Map.of("batch_id", OLD_BATCH, "order_id", REPEATED_ORDER, "holding_batch_id", NEW_BATCH),
+            Map.of("batch_id", TIE_SMALL_BATCH, "order_id", TIED_ORDER, "holding_batch_id", TIE_LARGE_BATCH));
         assertThat(batches()).isEqualTo(batches);
         assertThat(ordersWithoutOpenOrderId()).as("기존 행 · 이력은 그대로 둔다").isEqualTo(legacyOrders);
         var upgraded = orders();
@@ -247,7 +268,7 @@ class PickingOrderSchemaUpgradePostgresTest {
 
     /**
      * dev 처럼 새 앱이 먼저 떠 ddl-auto update 가 칼럼 · 유일 키만 더하고 점유 행을 쓴 뒤에도 스크립트를 그대로 돌린다. 그 뒤 이전 버전 인스턴스가 점유 없이 쓴
-     * 더 늦은 묶음의 행이 있어도 이미 점유된 주문은 건너뛴다.
+     * 더 늦은 묶음의 행이 있어도 이미 점유된 주문은 건너뛴다 — 그 행은 사후 점검 ②에 남고 재실행으로 고쳐지지 않는다(현장 공지 · 수동 판정).
      */
     @Test
     void columnAndKeyAddedByHibernateUpdateBeforeTheScriptAreKept() throws Exception {
@@ -265,19 +286,47 @@ class PickingOrderSchemaUpgradePostgresTest {
             Map.of("order_id", TIED_ORDER, "batch_id", TIE_LARGE_BATCH),
             Map.of("order_id", SINGLE_ORDER, "batch_id", NEW_BATCH));
         assertThat(legacy.queryForList(UNHELD_TARGETS)).isEmpty();
+        var late = Map.<String, Object>of("batch_id", TIE_LARGE_BATCH, "order_id", SINGLE_ORDER, "holding_batch_id", NEW_BATCH);
+        assertThat(legacy.queryForList(LATE_UNHELD_TARGETS)).containsExactly(late);
+
+        migrate();
+
+        assertThat(legacy.queryForList(LATE_UNHELD_TARGETS)).as("재실행으로 고쳐지지 않는다").containsExactly(late);
     }
 
     @Test
     void missingNamedReasonCheckIsRefusedBeforeAnyChange() throws Exception {
         seedLegacyBatches();
         legacy.execute("alter table delivery.picking_order rename constraint picking_order_exclusion_reason_check to picking_order_reason_check_old");
+
+        assertRefusedWithoutChange();
+    }
+
+    @Test
+    void anotherCheckOnTheReasonColumnIsRefusedBeforeAnyChange() throws Exception {
+        seedLegacyBatches();
+        legacy.execute("alter table delivery.picking_order add constraint picking_order_exclusion_reason_check1 check (exclusion_reason <> 'NO_ORDER_ITEMS')");
+
+        assertRefusedWithoutChange();
+    }
+
+    @Test
+    void openOrderIdOfAnotherTypeIsRefusedBeforeAnyChange() throws Exception {
+        seedLegacyBatches();
+        legacy.execute("alter table delivery.picking_order add column open_order_id integer");
+
+        assertRefusedWithoutChange();
+    }
+
+    private void assertRefusedWithoutChange() throws Exception {
         var before = orders();
         var legacyShape = shape(legacy);
 
         assertThatThrownBy(this::migrate).isInstanceOfSatisfying(SQLException.class, failure -> assertThat(failure.getSQLState()).isEqualTo("P0001"));
 
         assertThat(orders()).isEqualTo(before);
-        assertThat(shape(legacy)).isEqualTo(legacyShape).extracting(row -> row.get("name")).doesNotContain("picking_order.open_order_id");
+        assertThat(shape(legacy)).isEqualTo(legacyShape).extracting(row -> row.get("definition")).noneMatch(definition -> String.valueOf(definition)
+            .contains("IN_ANOTHER_BATCH"));
     }
 
     private void seedLegacyBatches() {

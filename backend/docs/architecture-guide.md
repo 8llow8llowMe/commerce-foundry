@@ -175,6 +175,7 @@ Info → Presenter → Response
   DB 구간은 다른 Processor 의 짧은 트랜잭션에 맡긴다(Facade 끼리 부르지 않는다). 예: payment `PaymentRecoveryScanProcessor`, order `OrderCancellationPipelineProcessor`(#16).
 - **유니크 키 경합으로 행을 처음 만드는 일** 도 예외다. 진 쪽 트랜잭션은 PostgreSQL 이 중단시켜 같은 트랜잭션에서 다시 시도할 수 없으므로 생성은 adapter 의
   `REQUIRES_NEW` 로 격리하고, Facade 는 바깥 트랜잭션 없이(`NOT_SUPPORTED`) 시도를 반복한다 (예: operations `AiUsageMeterFacade#reserve`, order 주문 요청).
+  사전 조회 + insert 가 한 판정이면 adapter `REQUIRES_NEW` 대신 Processor 트랜잭션을 시도 단위로 두고 Facade(`NEVER`)가 다시 판정한다 (delivery `PickingBatchAdminFacade#create`, #742).
   단, 이상 탐지의 사건 상태와 전체 수신자 알림을 원자 저장하는 경로는 Processor의 같은 트랜잭션을 유지한다.
   초기 INSERT 경합도 상태·알림 전체를 롤백하며, 다음 호출은 새 트랜잭션에서 다시 판정한다(#477 A4b-2).
 - **Processor 가 전파 설정이 다른 읽기 둘을 순서대로 부를 때** 는 Processor 에 트랜잭션을 걸지 않고 읽기 트랜잭션을 어댑터에 둔다 — Processor 에 걸면 `REQUIRES_NEW`

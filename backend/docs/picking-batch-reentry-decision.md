@@ -14,7 +14,7 @@
    아래 "이행 전에 필요했던 결정" 1의 "최신 묶음, 검수 성공, 송장 존재만으로 대표를 고르지 않는다" 권고는 이 결정이 대체한다. 원본 대상·제외 행, 품목,
    검수 이력, 송장·배송 이력은 그대로 둔다. 운영 배포는 PR-B 머지 뒤 PR-A와 함께 한다([배포 가이드](deploy-guide.md) "출고 묶음 주문 점유 배포").
 
-오류 코드는 `DELIVERY_041`(409, 대상이 모두 다른 묶음에 있음), `DELIVERY_042`(409, 동시 생성 경합 — 서버가 새 스냅숏으로 3번 다시 판정한 뒤),
+오류 코드는 `DELIVERY_041`(409, 대상이 모두 다른 묶음에 있음), `DELIVERY_042`(409, 동시 생성 경합 — 서버가 새 스냅숏으로 최대 3번 시도한 뒤(처음 포함)),
 `DELIVERY_043`(409, 닫힌 묶음 검수 — PR-B)이다. 초안의 `DELIVERY_040`은 송장 근거 조회 불가 503이 쓴다. 실패 봉투의 `dataBody`는 null이다.
 닫기 권한·사유 기록과 송장 경계(아래 "이행 전에 필요했던 결정" 3·4)의 세부는 PR-B에서 정한다.
 
@@ -22,6 +22,16 @@
 |---|---|
 | PR-A | 점유 칼럼 `picking_order.open_order_id`와 유일 키 `uk_picking_order_open_order_id`, 제외 사유 `IN_ANOTHER_BATCH`, `DELIVERY_041`·`042`, 생성 경합 재판정, 운영 DDL [`picking-order-open-order-id.sql`](../service/delivery-service/src/test/resources/ddl/picking-order-open-order-id.sql)과 업그레이드 시험 |
 | PR-B | 묶음 닫기 `POST …/{batchId}/closure`(점유 해제, 감사 `PICKING_BATCH_CLOSE`), 점유 조회 `GET …/holdings?orderIds=`, 닫힌 묶음 검수 409 `DELIVERY_043` |
+
+### PR-B 필수 계약 (PR-A 검토에서 나옴)
+
+결정 4의 backfill 은 같은 주문의 최신이 아닌 묶음에 **밀린 행**을 남긴다 — 열린 묶음의 대상 행인데 `open_order_id`가 null이다. PR-A만으로는 밀린 묶음도
+상세·CSV·검수가 그대로 된다. 운영 배포(PR-A·PR-B 함께) 전에 PR-B가 다음을 지켜야 한다.
+
+1. **밀린 행 검수 차단** — 열린 묶음이라도 점유하지 않는 대상 행(`exclusion_reason is null and open_order_id is null`)의 검수는 닫힌 묶음과 같이 409(`DELIVERY_043`)이거나
+   그와 같은 차단이어야 한다. 점유 묶음을 닫아 그 주문이 새 묶음에 다시 담길 때, 밀린 묶음에서 같은 주문을 또 포장하는 경로를 막는다.
+2. **이행 스크립트 재실행 안전** — `picking-order-open-order-id.sql`의 backfill 에 `closed_at is null` 조건을 더하거나, 닫힌 묶음이 하나라도 있으면 RAISE 한다.
+   지금 스크립트를 닫기 이후에 다시 돌리면 닫은 묶음의 주문을 다시 점유한다.
 
 ## PR-A 이전 현행에서 확인한 경계
 
