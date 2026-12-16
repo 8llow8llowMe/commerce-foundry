@@ -26,21 +26,31 @@ import com.commercefoundry.storage.client.StoredObject;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.commercefoundry.support.PageDocumentTestPostgres;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
@@ -76,6 +86,8 @@ class PageImageAdminFlowTest {
     private static final String COPY_ETAG = "\"copy-1\"";
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13};
     private static final String UPLOAD_BODY = "{\"contentType\":\"image/png\",\"contentLength\":12}";
+    /** {@code PageImageProcessor.PREVIEW_CONCURRENCY} 와 같다. */
+    private static final int PREVIEW_CONCURRENCY = 4;
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @ServiceConnection
@@ -197,26 +209,74 @@ class PageImageAdminFlowTest {
         when(storage.read(objectKey, 12, COPY_ETAG)).thenReturn(PNG);
 
         for (MemberRole role : List.of(MemberRole.ADMIN, MemberRole.OWNER)) {
-            var preview = send(get(previewPath(pageId, assetId)), null, role, OPERATOR + 7);
+            var preview = send(get(previewPath(pageId, assetId)).accept(MediaType.parseMediaType("image/*")), null, role, OPERATOR + 7);
             assertThat(preview.getStatus()).isEqualTo(200);
             assertThat(preview.getContentType()).isEqualTo("image/png");
+            assertThat(preview.getContentLength()).isEqualTo(PNG.length);
             assertThat(preview.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("private, no-store");
             assertThat(preview.getHeader("X-Content-Type-Options")).isEqualTo("nosniff");
             assertThat(preview.getHeader("Content-Security-Policy")).isEqualTo("sandbox");
             assertThat(preview.getContentAsByteArray()).isEqualTo(PNG);
         }
 
-        // 이미지만 받겠다는 요청도 실패는 JSON 봉투다
-        var foreign = send(get(previewPath(otherPageId, assetId)).accept(MediaType.IMAGE_PNG), null, MemberRole.ADMIN, OPERATOR);
-        error(foreign, 404, "PAGE_DOCUMENT_003");
-        assertThat(foreign.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+        // 이미지만 받겠다는 요청도 실패는 JSON 봉투다 — 도메인 오류 · 경로 변수 검증 · 형식 오류 모두
+        for (MediaType accept : List.of(MediaType.IMAGE_PNG, MediaType.parseMediaType("image/*"))) {
+            jsonError(send(get(previewPath(otherPageId, assetId)).accept(accept), null, MemberRole.ADMIN, OPERATOR), 404, "PAGE_DOCUMENT_003");
+            jsonError(send(get(previewPath(0, assetId)).accept(accept), null, MemberRole.ADMIN, OPERATOR), 400, "PAGE_DOCUMENT_109");
+            jsonError(send(get(PAGES + "abc/assets/" + assetId).accept(accept), null, MemberRole.ADMIN, OPERATOR), 400, "PRODUCT_198");
+        }
         error(send(get(previewPath(pageId, assetId.toUpperCase())), null, MemberRole.ADMIN, OPERATOR), 404, "PAGE_DOCUMENT_003");
         error(send(get(previewPath(pageId, UUID.randomUUID().toString())), null, MemberRole.ADMIN, OPERATOR), 404, "PAGE_DOCUMENT_003");
         error(send(get(previewPath(pageId, "not-an-asset")), null, MemberRole.ADMIN, OPERATOR), 404, "PAGE_DOCUMENT_003");
 
-        // 원장 행은 있는데 객체가 사라졌으면 503 이다
+        // 원장 행은 있는데 객체가 사라졌으면 503 이다. 포화가 아니므로 다시 시도 시점을 약속하지 않는다
         when(storage.head(objectKey)).thenReturn(Optional.empty());
-        error(send(get(previewPath(pageId, assetId)), null, MemberRole.ADMIN, OPERATOR), 503, "PAGE_DOCUMENT_030");
+        var missing = send(get(previewPath(pageId, assetId)).accept(MediaType.parseMediaType("image/*")), null, MemberRole.ADMIN, OPERATOR);
+        jsonError(missing, 503, "PAGE_DOCUMENT_030");
+        assertThat(missing.getHeader(HttpHeaders.RETRY_AFTER)).isNull();
+    }
+
+    @Test
+    void saturatedPreviewsAnswerRetryAfterWhileEveryPermitIsHeld() throws Exception {
+        long pageId = createPage("image-page");
+        String uploadKey = UUID.randomUUID() + ".png";
+        uploaded(sourceKey(pageId, OPERATOR, uploadKey));
+        String assetId = data(send(post(confirmPath(pageId, uploadKey)), null, MemberRole.ADMIN, OPERATOR), 200).get("assetId").stringValue();
+        String objectKey = jdbc.queryForObject("select object_key from product.page_document_asset", String.class);
+        when(storage.head(objectKey)).thenReturn(Optional.of(new StoredObject(12, "image/png", COPY_ETAG)));
+        var reading = new CountDownLatch(PREVIEW_CONCURRENCY);
+        var proceed = new CountDownLatch(1);
+        when(storage.read(objectKey, 12, COPY_ETAG)).thenAnswer(invocation -> {
+            reading.countDown();
+            assertThat(proceed.await(10, TimeUnit.SECONDS)).isTrue();
+            return PNG;
+        });
+
+        ExecutorService pool = Executors.newFixedThreadPool(PREVIEW_CONCURRENCY);
+        try {
+            List<Future<MockHttpServletResponse>> holders = new ArrayList<>();
+            for (int i = 0; i < PREVIEW_CONCURRENCY; i++) {
+                holders.add(pool.submit(() -> send(get(previewPath(pageId, assetId)), null, MemberRole.ADMIN, OPERATOR)));
+            }
+            assertThat(reading.await(10, TimeUnit.SECONDS)).isTrue();
+
+            // 자리가 모두 잡혀 있으면 잠깐 기다린 뒤 Retry-After 를 붙인 503 JSON 봉투다
+            var busy = send(get(previewPath(pageId, assetId)).accept(MediaType.parseMediaType("image/*")), null, MemberRole.ADMIN, OPERATOR);
+            jsonError(busy, 503, "PAGE_DOCUMENT_030");
+            assertThat(busy.getHeader(HttpHeaders.RETRY_AFTER)).isEqualTo("1");
+
+            proceed.countDown();
+            for (var holder : holders) {
+                var preview = holder.get(10, TimeUnit.SECONDS);
+                assertThat(preview.getStatus()).isEqualTo(200);
+                assertThat(preview.getContentAsByteArray()).isEqualTo(PNG);
+            }
+            // 응답을 다 쓴 미리보기가 자리를 돌려줘 다시 미리볼 수 있다
+            assertThat(send(get(previewPath(pageId, assetId)), null, MemberRole.ADMIN, OPERATOR).getContentAsByteArray()).isEqualTo(PNG);
+        } finally {
+            proceed.countDown();
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -227,6 +287,7 @@ class PageImageAdminFlowTest {
         error(send(post(PAGES + pageId + "/image-uploads"), UPLOAD_BODY, null, OPERATOR), 401, "SECURITY_001");
         error(send(post(confirmPath(pageId, uploadKey)), null, null, OPERATOR), 401, "SECURITY_001");
         error(send(get(preview), null, null, OPERATOR), 401, "SECURITY_001");
+        jsonError(send(get(preview).accept(MediaType.parseMediaType("image/*")), null, null, OPERATOR), 401, "SECURITY_001");
         for (MemberRole role : List.of(MemberRole.CUSTOMER, MemberRole.MANAGER, MemberRole.STAFF)) {
             error(send(post(PAGES + pageId + "/image-uploads"), UPLOAD_BODY, role, OPERATOR), 403, "SECURITY_005");
             error(send(post(confirmPath(pageId, uploadKey)), null, role, OPERATOR), 403, "SECURITY_005");
@@ -257,6 +318,38 @@ class PageImageAdminFlowTest {
         assertThat(confirmed.get("assetId").stringValue()).isEqualTo(winner.toString());
         assertThat(jdbc.queryForObject("select count(*) from product.page_document_asset", Long.class)).isOne();
         verify(storage, never()).delete(anyString());
+    }
+
+    /**
+     * 같은 객체 키를 다른 업로드 키의 행이 먼저 커밋했으면 이 요청의 INSERT 는 객체 키 유일 제약({@code uk_page_document_asset_object_key})에 진다.
+     * 다시 읽어도 이 업로드 키의 행은 없으니 재시도할 수 있는 503 이다. 실제 PostgreSQL 의 제약 이름 판정과, 제약 위반 로그에 키 값이 없는지도 본다.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void anObjectKeyTakenByAnotherUploadIsARetryableServiceFailure(CapturedOutput output) throws Exception {
+        long pageId = createPage("image-page");
+        String uploadKey = UUID.randomUUID() + ".png";
+        String source = sourceKey(pageId, OPERATOR, uploadKey);
+        uploaded(source);
+        UUID otherUpload = UUID.randomUUID();
+        var target = new AtomicReference<String>();
+        doAnswer(invocation -> {
+            target.set(invocation.getArgument(1));
+            jdbc.update("""
+                insert into product.page_document_asset
+                    (asset_id, upload_key, page_id, media_type, content_type, content_length, object_key, uploaded_by, created_at)
+                values (?, ?, ?, 'IMAGE', 'image/png', 12, ?, ?, now())
+                """, UUID.randomUUID(), otherUpload, pageId, target.get(), OPERATOR);
+            return null;
+        }).when(storage).copy(eq(source), anyString(), anyString(), anyString(), anyString());
+
+        var failed = send(post(confirmPath(pageId, uploadKey)), null, MemberRole.ADMIN, OPERATOR);
+
+        error(failed, 503, "PAGE_DOCUMENT_030");
+        assertThat(failed.getHeader(HttpHeaders.RETRY_AFTER)).isNull();
+        assertThat(jdbc.queryForObject("select upload_key from product.page_document_asset", UUID.class)).isEqualTo(otherUpload);
+        assertThat(output.getAll()).contains("uk_page_document_asset_object_key")
+            .doesNotContain(target.get()).doesNotContain(uploadKey.substring(0, 36)).doesNotContain(otherUpload.toString()).doesNotContain("Key (");
     }
 
     private long createPage(String slug) {
@@ -301,5 +394,12 @@ class PageImageAdminFlowTest {
         var envelope = JSON.readTree(response.getContentAsString());
         assertThat(envelope.at("/dataHeader/resultCode").stringValue()).isEqualTo(code);
         assertThat(envelope.get("dataBody").isNull()).isTrue();
+    }
+
+    /** 미리보기의 실패는 요청의 Accept 와 무관하게 JSON 봉투다. */
+    private static void jsonError(MockHttpServletResponse response, int status, String code) throws Exception {
+        error(response, status, code);
+        assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+        assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
     }
 }

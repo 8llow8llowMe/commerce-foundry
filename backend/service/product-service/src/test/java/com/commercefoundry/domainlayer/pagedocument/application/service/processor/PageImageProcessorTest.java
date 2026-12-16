@@ -14,6 +14,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -36,6 +37,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -145,6 +147,9 @@ class PageImageProcessorTest {
         assertThat(confirmed.contentType()).isEqualTo("image/webp");
         assertThat(confirmed.contentLength()).isEqualTo(12);
         verify(audit).pageImageUploadConfirmed(ACTOR, PAGE, true);
+        // 페이지 확인과 첫 원장 조회는 한 읽기(requirePageAndFindConfirmed)다. 페이지는 한 번만 읽는다
+        verify(repository).findById(PAGE);
+        verify(repository).findImageAssetByUploadKey(UPLOAD);
     }
 
     @Test
@@ -207,14 +212,21 @@ class PageImageProcessorTest {
     }
 
     @Test
-    void previewServesTheLedgerMimeAndBytesOfThisPagesAsset() {
+    void previewServesTheLedgerMimeAndBytesOfThisPagesAssetAndHoldsAPermitUntilClosed() {
         given(repository.findImageAsset(PAGE, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
         given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.of(WEBP));
+        var permits = new Semaphore(4);
+        var leasing = facade(permits, Duration.ofMillis(10));
 
-        var preview = facade.preview(PAGE, ASSET.toString());
+        var preview = leasing.preview(PAGE, ASSET.toString());
 
         assertThat(preview.contentType()).isEqualTo("image/webp");
         assertThat(preview.bytes()).isEqualTo(WEBP);
+        // 바이트를 응답에 다 쓸 때까지 자리를 쥔다. 닫기는 한 번만 돌려준다
+        assertThat(permits.availablePermits()).isEqualTo(3);
+        preview.close();
+        preview.close();
+        assertThat(permits.availablePermits()).isEqualTo(4);
         verifyNoInteractions(audit);
     }
 
@@ -237,37 +249,56 @@ class PageImageProcessorTest {
     void aMissingObjectBehindALedgerRowIsAServiceFailureLoggedWithoutTheObjectKey() {
         given(repository.findImageAsset(PAGE, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
         given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.empty());
-        var logger = (Logger) LoggerFactory.getLogger(PageImageProcessor.class);
-        var lines = new ListAppender<ILoggingEvent>();
-        lines.start();
-        logger.addAppender(lines);
-        try {
-            fails(() -> facade.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE);
-        } finally {
-            logger.detachAppender(lines);
-            lines.stop();
-        }
-        assertThat(lines.list).singleElement().satisfies(line -> {
+        var lines = processorLog(() -> fails(() -> facade.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, false));
+        assertThat(lines).singleElement().satisfies(line -> {
+            assertThat(line.getLevel()).isEqualTo(Level.ERROR);
             assertThat(line.getFormattedMessage()).contains("pageId=" + PAGE, "assetId=" + ASSET).doesNotContain(OBJECT_KEY, "page-media");
             assertThat(line.getThrowableProxy()).isNull();
         });
     }
 
     @Test
-    void saturatedPreviewReadsFailFastAndReleasedPermitsAreReused() {
+    void saturatedPreviewsFailFastAsBusyAndAFailedReadReturnsItsPermit() {
         given(repository.findImageAsset(PAGE, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
         given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.of(WEBP));
 
+        // 포화는 장애가 아니라 혼잡이다 — 같은 503 030 이지만 busy 로 구분되고 WARN 한 줄(페이지 · 자산 아이디만)을 남긴다
         var saturated = facade(new Semaphore(0), Duration.ofMillis(10));
-        fails(() -> saturated.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE);
+        var lines = processorLog(() -> fails(() -> saturated.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true));
+        assertThat(lines).singleElement().satisfies(line -> {
+            assertThat(line.getLevel()).isEqualTo(Level.WARN);
+            assertThat(line.getFormattedMessage()).contains("pageId=" + PAGE, "assetId=" + ASSET).doesNotContain(OBJECT_KEY, "page-media");
+        });
         verify(storage, never()).read(anyString(), anyLong());
 
+        // 열린 미리보기가 하나뿐인 자리를 쥐고 있으면 다음 미리보기는 포화다. 닫으면 다시 받는다
         var permits = new Semaphore(1);
         var single = facade(permits, Duration.ofMillis(10));
-        assertThat(single.preview(PAGE, ASSET.toString()).bytes()).isEqualTo(WEBP);
+        var held = single.preview(PAGE, ASSET.toString());
+        fails(() -> single.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true);
+        held.close();
+        single.preview(PAGE, ASSET.toString()).close();
+
+        // 읽기에 실패하면 임대 없이 자리를 바로 돌려준다
         given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.empty());
-        fails(() -> single.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE);
+        fails(() -> single.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, false);
+        willThrow(new PageDocumentException(Reason.IMAGE_STORAGE)).given(storage).read(OBJECT_KEY, 12);
+        fails(() -> single.preview(PAGE, ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, false);
         assertThat(permits.availablePermits()).isOne();
+    }
+
+    private static List<ILoggingEvent> processorLog(Runnable action) {
+        var logger = (Logger) LoggerFactory.getLogger(PageImageProcessor.class);
+        var lines = new ListAppender<ILoggingEvent>();
+        lines.start();
+        logger.addAppender(lines);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(lines);
+            lines.stop();
+        }
+        return lines.list;
     }
 
     private static PageImageAsset asset(long pageId, long uploadedBy, PageImageFormat format) {
@@ -277,5 +308,12 @@ class PageImageProcessorTest {
     private static void fails(Runnable action, PageDocumentErrorCode code) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(PageDocumentAdminException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(code));
+    }
+
+    private static void fails(Runnable action, PageDocumentErrorCode code, boolean busy) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(PageDocumentAdminException.class, exception -> {
+            assertThat(exception.getErrorCode()).isEqualTo(code);
+            assertThat(exception.isBusy()).isEqualTo(busy);
+        });
     }
 }

@@ -6,6 +6,8 @@ import lombok.Getter;
 @Getter
 public final class PageDocumentAdminException extends RuntimeException {
     private final PageDocumentErrorCode errorCode;
+    /** 미리보기 동시 읽기 포화. 스토리지 장애와 같은 503 030 이지만 핸들러가 {@code Retry-After} 를 붙인다 */
+    private final boolean busy;
 
     public PageDocumentAdminException(PageDocumentException cause) {
         this(toErrorCode(cause.reason()), cause);
@@ -14,6 +16,7 @@ public final class PageDocumentAdminException extends RuntimeException {
     private PageDocumentAdminException(PageDocumentErrorCode errorCode, PageDocumentException cause) {
         super(errorCode.getMessage(), cause);
         this.errorCode = errorCode;
+        this.busy = cause.reason() == PageDocumentException.Reason.PREVIEW_BUSY;
     }
 
     private static PageDocumentErrorCode toErrorCode(PageDocumentException.Reason reason) {
@@ -37,7 +40,7 @@ public final class PageDocumentAdminException extends RuntimeException {
             case ASSET_NOT_FOUND -> PageDocumentErrorCode.ASSET_NOT_FOUND;
             case UPLOAD_CHANGED -> PageDocumentErrorCode.UPLOAD_CHANGED;
             // 확정 흐름이 다시 읽어 판정한다. 그래도 새어 나오면 재시도할 수 있는 일시 장애로 답한다
-            case ASSET_DUPLICATE, IMAGE_STORAGE -> PageDocumentErrorCode.IMAGE_STORAGE;
+            case ASSET_DUPLICATE, IMAGE_STORAGE, PREVIEW_BUSY -> PageDocumentErrorCode.IMAGE_STORAGE;
         };
     }
 }

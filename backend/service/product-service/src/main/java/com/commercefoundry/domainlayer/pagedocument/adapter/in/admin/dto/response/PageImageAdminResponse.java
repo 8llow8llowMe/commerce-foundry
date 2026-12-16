@@ -50,9 +50,17 @@ public final class PageImageAdminResponse {
     ) {
     }
 
-    /** 미리보기 본문. JSON 으로 내보내지 않고 컨트롤러가 원장의 MIME 과 바이트로 응답한다. */
+    /**
+     * 미리보기 본문. JSON 으로 내보내지 않고 컨트롤러가 원장의 MIME 과 바이트로 응답한다. 동시 읽기 자리를 쥐고 있어
+     * 컨트롤러가 바이트를 다 쓴 뒤 닫는다.
+     */
     @Schema(hidden = true)
-    public record Preview(String contentType, byte[] bytes) {
+    public record Preview(String contentType, byte[] bytes, Runnable release) implements AutoCloseable {
+        @Override
+        public void close() {
+            release.run();
+        }
+
         @Override
         public String toString() {
             return "Preview[contentType=" + contentType + ", length=" + bytes.length + "]";

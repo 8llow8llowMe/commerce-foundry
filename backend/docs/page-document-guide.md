@@ -170,7 +170,8 @@ product-service가 처리한다. Gateway 경로는 후속 PR에서 연다. 그 �
 4. 미리보기는 해당 페이지의 원장 행만 읽는다. 형식이 틀린 ID나 다른 페이지의 자산은 404 `PAGE_DOCUMENT_003`이다.
    응답은 원장의 MIME, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`를 쓴다.
    원장 크기만큼만 메모리로 읽고, 응답을 다 쓸 때까지 동시 미리보기 4건으로 제한한다. 포화는 503 `PAGE_DOCUMENT_030`과 `Retry-After: 1`이다.
-   스토리지 장애와 원장은 있는데 객체가 없는 경우도 503 `030`이다. 어드민 화면은 Bearer 인증이 필요하므로 `<img src>`로 직접 쓰지 않고 BFF로 받아 표시한다.
+   스토리지 장애와 원장은 있는데 객체가 없는 경우도 503 `030`이다. 미리보기 오류는 `Accept: image/*` 요청에도 JSON 봉투로 답한다
+   (양수가 아닌 페이지 ID `PAGE_DOCUMENT_109`, 숫자가 아닌 페이지 ID `PRODUCT_198`). 성공 응답은 `Content-Length`를 준다. 어드민 화면은 Bearer 인증이 필요하므로 `<img src>`로 직접 쓰지 않고 BFF로 받아 표시한다.
 5. 발급·확정 성공 응답은 `no-store`다. 서명 URL·헤더·업로드 키·객체 키를 로그와 감사에 남기지 않는다. 감사는 `PAGE_IMAGE_UPLOAD_ISSUE`·
    `PAGE_IMAGE_UPLOAD_CONFIRM`으로 작업자·페이지·성공 여부를 남긴다. 미리보기는 감사하지 않는다.
 6. 400 입력 오류는 업로드 키 `PAGE_DOCUMENT_113`, 형식 `114`, 크기 `115`다. 없는 페이지는 404 `PAGE_DOCUMENT_001`, 스토리지 비활성·장애와

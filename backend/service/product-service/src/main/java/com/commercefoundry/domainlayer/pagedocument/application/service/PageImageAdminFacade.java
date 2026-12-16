@@ -48,8 +48,7 @@ public class PageImageAdminFacade implements PageImageAdminUseCase {
         boolean succeeded = false;
         try {
             var key = images.parseKey(uploadKey);
-            images.requirePage(pageId);
-            var asset = images.findConfirmed(pageId, actorId, key).orElseGet(() -> copyAndRecord(pageId, actorId, key));
+            var asset = images.requirePageAndFindConfirmed(pageId, actorId, key).orElseGet(() -> copyAndRecord(pageId, actorId, key));
             var response = presenter.toResponse(asset);
             succeeded = true;
             return response;
@@ -60,11 +59,18 @@ public class PageImageAdminFacade implements PageImageAdminUseCase {
         }
     }
 
+    /** 돌려준 미리보기는 동시 읽기 자리를 쥔 임대다. 호출자가 바이트를 다 쓴 뒤 닫는다. 실패(404 · 503)는 임대 전에 던진다. */
     @Override
     public PageImageAdminResponse.Preview preview(long pageId, String assetId) {
         try {
             var asset = images.requireAsset(pageId, assetId);
-            return presenter.toResponse(images.read(asset));
+            var lease = images.read(asset);
+            try {
+                return presenter.toResponse(lease);
+            } catch (RuntimeException exception) {
+                lease.close();
+                throw exception;
+            }
         } catch (PageDocumentException exception) {
             throw new PageDocumentAdminException(exception);
         }
