@@ -95,7 +95,7 @@ public class PickingBatchProcessor {
      * 묶음을 닫는다 — 닫은 시각을 남기고 이 묶음이 점유하던 주문을 같은 트랜잭션에서 푼다. 이미 닫힌 묶음은 저장하지 않고 그대로 돌려준다(처음 닫은 시각 · 버전).
      * 버전 충돌은 다시 시도하지 않는다 — 진 닫기는 아무것도 저장하지 않았고 점유도 그대로다.
      *
-     * @param now 닫은 시각(호출자가 DB 정밀도로 맞춘다)
+     * @param now 닫은 시각(도메인이 DB 정밀도인 마이크로초로 자른다)
      * @throws PickingException {@code BATCH_NOT_FOUND} · {@code CONCURRENTLY_CHANGED}(같은 묶음의 검수 · 닫기가 먼저 저장됐다)
      */
     @Transactional(timeout = 5)

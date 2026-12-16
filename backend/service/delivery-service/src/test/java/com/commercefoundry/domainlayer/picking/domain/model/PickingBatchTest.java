@@ -291,6 +291,21 @@ class PickingBatchTest {
             assertThatThrownBy(() -> batch(order(100)).close(null)).isInstanceOf(NullPointerException.class);
         }
 
+        @Test
+        @DisplayName("닫은 시각은 DB 정밀도(마이크로초)로 자른다")
+        void closedAtIsTruncatedToMicroseconds() {
+            assertThat(batch(order(100)).close(CLOSED_AT.plusNanos(789)).closedAt()).isEqualTo(CLOSED_AT);
+        }
+
+        @Test
+        @DisplayName("닫기가 푼 주문은 대상 주문 전부다(밀린 대상 포함, 제외 주문 제외) — 열린 묶음은 푼 주문이 없다")
+        void releasedOrderIdsAreEveryTargetOfAClosedBatch() {
+            PickingBatch lagging = stored(List.of(order(100), order(200)), List.of(new PickingExclusion(300, Reason.CANCELED_OR_EXPIRED)), Set.of(100L), null);
+
+            assertThat(lagging.close(CLOSED_AT).releasedOrderIds()).containsExactlyInAnyOrder(100L, 200L);
+            assertThatThrownBy(lagging::releasedOrderIds).isInstanceOf(IllegalStateException.class);
+        }
+
         @ParameterizedTest(name = "주문 {0}")
         @MethodSource("com.commercefoundry.domainlayer.picking.domain.model.PickingBatchTest#ordersOfAClosedBatch")
         @DisplayName("닫힌 묶음은 어느 주문이든 검수를 막는다 — 앞선 검수와 같은 수량의 재요청도 막고 기록하지 않는다")

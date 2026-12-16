@@ -19,7 +19,6 @@ import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckSubmissi
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -187,8 +186,7 @@ public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
     public PickingBatchAdminResponse close(long batchId, long actorMemberId) {
         PickingBatchAdminResponse response;
         try {
-            // DB 는 마이크로초까지 저장한다 — 응답과 재조회 · 다시 닫기의 시각이 같게 맞춘다
-            PickingBatch closed = batches.close(batchId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+            PickingBatch closed = batches.close(batchId, clock.instant());
             response = presenter.present(new PickingBatchInfo(closed));
         } catch (RuntimeException exception) {
             if (isAuditedFailure(exception)) {

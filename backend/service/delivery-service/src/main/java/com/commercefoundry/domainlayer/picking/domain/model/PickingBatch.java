@@ -10,12 +10,14 @@ import static com.commercefoundry.domainlayer.picking.domain.model.PickingCheck.
 import static com.commercefoundry.domainlayer.picking.domain.model.PickingCheck.Failure.WRONG_SKU;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * 출고 묶음(피킹 리스트) — 상품 준비 중인 국내 일반 주문을 모아 상품 옵션별로 몇 개를 꺼낼지 합치고, 주문별 포장 검수 이력을 쌓는다.
@@ -91,7 +93,8 @@ public record PickingBatch(
 
     /**
      * 묶음을 닫는다 — 닫은 시각을 남기고 점유를 모두 푼다. 검수 이력 · 대상 · 제외 · 버전은 그대로다. 되돌리지 않는다.
-     * 이미 닫혔으면 자신을 그대로 돌려준다(다시 닫아도 시각이 바뀌지 않는다).
+     * 이미 닫혔으면 자신을 그대로 돌려준다(다시 닫아도 시각이 바뀌지 않는다). 시각은 마이크로초로 자른다 — DB 에 저장되는 값과 같게 들고 있어
+     * 닫기 응답과 다시 읽은 상세 · 다시 닫기의 응답이 같다.
      *
      * @param now 닫은 시각
      */
@@ -100,7 +103,20 @@ public record PickingBatch(
         if (closed()) {
             return this;
         }
-        return new PickingBatch(id, orders, exclusions, checks, Set.of(), now, version);
+        return new PickingBatch(id, orders, exclusions, checks, Set.of(), now.truncatedTo(ChronoUnit.MICROS), version);
+    }
+
+    /**
+     * 닫기가 점유를 푼 주문 — 이 묶음의 대상 주문 전부다(그 가운데 실제로 점유하던 행만 저장소가 바꾼다. 밀린 대상은 처음부터 점유하지 않았다).
+     * 대상은 1건 이상이라 비지 않는다.
+     *
+     * @throws IllegalStateException 열린 묶음이다 — 점유를 풀지 않았다
+     */
+    public Set<Long> releasedOrderIds() {
+        if (!closed()) {
+            throw new IllegalStateException("열린 출고 묶음은 점유를 풀지 않았습니다: id=" + id);
+        }
+        return orders.stream().map(PickingSnapshot::orderId).collect(Collectors.toUnmodifiableSet());
     }
 
     /** 저장소가 돌려준 버전을 단 같은 묶음. */

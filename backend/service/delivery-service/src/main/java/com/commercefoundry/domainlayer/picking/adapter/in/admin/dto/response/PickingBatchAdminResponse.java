@@ -53,7 +53,8 @@ public record PickingBatchAdminResponse(
         @Schema(description = "배송 국가 코드")
         String countryCode,
 
-        @Schema(description = "이 묶음이 주문을 점유하는지 여부 — false 면 닫힌 묶음이거나 다른 묶음에서 작업할 주문이라 이 묶음에서 검수할 수 없다")
+        @Schema(description = "이 묶음이 주문을 점유하는지 여부 — false 면 이 묶음에서 검수할 수 없다(닫힌 묶음 409 DELIVERY_043, 열린 묶음 409 DELIVERY_044 — "
+            + "새 출고 묶음에서 작업한다)")
         boolean holding,
 
         @Schema(description = "검수 성공 여부")

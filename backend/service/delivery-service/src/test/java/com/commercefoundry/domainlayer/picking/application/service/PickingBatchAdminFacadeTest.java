@@ -164,15 +164,15 @@ class PickingBatchAdminFacadeTest {
     }
 
     @Test
-    @DisplayName("닫기는 서버 시각을 마이크로초로 잘라 한 번 부르고 감사 SUCCESS 를 남긴다")
-    void closesWithMicrosecondTime() {
+    @DisplayName("닫기는 서버 시각으로 한 번 부르고 감사 SUCCESS 를 남긴다 — 응답 시각은 도메인이 자른 마이크로초다")
+    void closesWithTheServerTime() {
         clock.advance(Duration.ofNanos(123_456_789));
-        Instant closedAt = Instant.parse("2026-12-16T01:00:00.123456Z");
-        given(batches.close(77, closedAt)).willReturn(BATCH.close(closedAt));
+        Instant now = Instant.parse("2026-12-16T01:00:00.123456789Z");
+        given(batches.close(77, now)).willReturn(BATCH.close(now));
 
-        assertThat(facade.close(77, ACTOR).closedAt()).isEqualTo(closedAt);
+        assertThat(facade.close(77, ACTOR).closedAt()).isEqualTo(Instant.parse("2026-12-16T01:00:00.123456Z"));
 
-        verify(batches).close(77, closedAt);
+        verify(batches).close(77, now);
         verify(audit).pickingBatchClosed(ACTOR, 77L, true);
         verifyNoMoreInteractions(audit);
     }

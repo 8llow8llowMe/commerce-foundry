@@ -308,31 +308,35 @@ class PickingOrderSchemaUpgradePostgresTest {
     }
 
     /**
-     * 닫기를 쓰기 시작한 뒤의 재실행 — 닫힌 묶음의 행은 다시 점유하지 않고, 점유 묶음을 닫아 풀린 주문은 열린 밀린 묶음의 행이 점유로 올라간다.
-     * closed_at 만 손으로 채운 묶음은 점검 ③에 남고 스크립트가 고치지 않는다.
+     * 닫기를 쓰기 시작한 뒤의 재실행 — 닫힌 묶음의 행도, 닫힌 묶음에 담겼던 주문의 밀린 행도 점유로 올리지 않는다(밀린 묶음은 옛 스냅숏이다).
+     * 그런 밀린 행은 사후 점검 ①에 남는 정상 상태다 — 밀린 묶음을 닫고 새 묶음으로 다시 담는다. 닫힌 묶음과 무관한 주문(되돌린 동안 이전 버전이 점유 없이
+     * 만든 행)은 재실행이 그대로 점유로 올린다. closed_at 만 손으로 채운 묶음은 점검 ③에 남고 스크립트가 고치지 않는다.
      */
     @Test
-    void rerunAfterClosingKeepsClosedRowsReleasedAndPromotesTheOpenLaggingRow() throws Exception {
+    void rerunAfterClosingDoesNotPromoteLaggingRowsOfClosedOrders() throws Exception {
         seedLegacyBatches();
         migrate();
         closeLikeTheApplication(NEW_BATCH);
-        assertThat(legacy.queryForList(UNHELD_TARGETS)).as("점유 묶음을 닫아 풀린 밀린 행").containsExactly(
-            Map.of("order_id", REPEATED_ORDER, "batch_id", OLD_BATCH));
+        // 닫힌 묶음과 무관한 주문 — 이전 버전이 점유 없이 담았다
+        assertThat(insertTarget(2101, TIE_SMALL_BATCH, NEW_ORDER, null)).isEqualTo(1);
+        var laggingOfClosed = Map.<String, Object>of("order_id", REPEATED_ORDER, "batch_id", OLD_BATCH);
+        assertThat(legacy.queryForList(UNHELD_TARGETS)).containsExactlyInAnyOrder(laggingOfClosed,
+            Map.of("order_id", NEW_ORDER, "batch_id", TIE_SMALL_BATCH));
         var closedBatches = batches();
         var closedOrders = orders();
 
         migrate();
 
         assertThat(holders()).containsExactly(
-            Map.of("order_id", REPEATED_ORDER, "batch_id", OLD_BATCH),
             Map.of("order_id", TIED_ORDER, "batch_id", TIE_LARGE_BATCH),
-            Map.of("order_id", SINGLE_ORDER, "batch_id", OLD_BATCH));
-        assertThat(legacy.queryForList("select open_order_id from delivery.picking_order where batch_id = ?", Long.class, NEW_BATCH))
-            .as("닫힌 묶음의 행은 다시 점유하지 않는다").containsOnlyNulls();
-        assertThat(orders()).as("올라간 행(2001) 말고는 그대로다").filteredOn(row -> !Long.valueOf(2001).equals(row.get("id")))
-            .isEqualTo(closedOrders.stream().filter(row -> !Long.valueOf(2001).equals(row.get("id"))).toList());
+            Map.of("order_id", SINGLE_ORDER, "batch_id", OLD_BATCH),
+            Map.of("order_id", NEW_ORDER, "batch_id", TIE_SMALL_BATCH));
+        assertThat(legacy.queryForList("select open_order_id from delivery.picking_order where order_id = ?", Long.class, REPEATED_ORDER))
+            .as("닫힌 묶음의 행도, 그 주문의 밀린 행(2001)도 올리지 않는다").containsOnlyNulls();
+        assertThat(orders()).as("올라간 행(2101) 말고는 그대로다").filteredOn(row -> !Long.valueOf(2101).equals(row.get("id")))
+            .isEqualTo(closedOrders.stream().filter(row -> !Long.valueOf(2101).equals(row.get("id"))).toList());
         assertThat(batches()).isEqualTo(closedBatches);
-        assertThat(legacy.queryForList(UNHELD_TARGETS)).isEmpty();
+        assertThat(legacy.queryForList(UNHELD_TARGETS)).as("닫힌 묶음에 담겼던 주문의 밀린 행은 ①에 남는다(정상)").containsExactly(laggingOfClosed);
         assertThat(legacy.queryForList(LATE_UNHELD_TARGETS)).isEmpty();
         assertThat(legacy.queryForList(CLOSED_BUT_HELD)).isEmpty();
         assertThat(shape(legacy)).isEqualTo(freshShape);
@@ -438,7 +442,10 @@ class PickingOrderSchemaUpgradePostgresTest {
         return legacy.queryForList("select order_id, batch_id from delivery.picking_order where open_order_id is not null order by order_id");
     }
 
-    /** 앱의 닫기와 같은 쓰기 — 머리 행에 닫은 시각 · 버전, 이 묶음의 점유를 같은 시각으로 푼다(앱은 한 트랜잭션이다). */
+    /**
+     * 앱의 닫기와 같은 모양의 쓰기 — 머리 행에 닫은 시각 · 버전, 이 묶음의 점유 행을 닫은 시각으로 푼다(앱은 한 트랜잭션이다). 머리 행의 updated_at 은 앱에서는
+     * JPA 감사({@code @LastModifiedDate})가 채우므로 닫은 시각과 다를 수 있다 — 여기서는 같은 값으로 둔다(이 시험은 두 값이 같은지에 기대지 않는다).
+     */
     private void closeLikeTheApplication(long batchId) {
         legacy.update("update delivery.picking_batch set closed_at = ?, updated_at = ?, version = version + 1 where id = ?", Timestamp.from(CLOSED_AT),
             Timestamp.from(CLOSED_AT), batchId);

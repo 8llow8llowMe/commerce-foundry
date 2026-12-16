@@ -51,18 +51,6 @@ public interface PickingMapper {
             .quantitiesKey(check.quantitiesKey()).failure(check.failure()).build();
     }
 
-    /**
-     * 닫은 묶음에서 점유를 풀 주문 — 대상 주문 전부다. 저장소는 이 묶음의 행 가운데 아직 점유 중인 행만 푼다(밀린 레거시 행 · 제외 행은 원래 null).
-     *
-     * @throws IllegalArgumentException 닫히지 않았거나 아직 점유가 남은 묶음이다
-     */
-    default Set<Long> toReleasedOrderIds(PickingBatch closed) {
-        if (!closed.closed() || !closed.heldOrderIds().isEmpty()) {
-            throw new IllegalArgumentException("닫은 출고 묶음만 점유를 푼다: id=" + closed.id());
-        }
-        return closed.orders().stream().map(PickingSnapshot::orderId).collect(Collectors.toUnmodifiableSet());
-    }
-
     default PickingBatch toDomain(PickingBatchEntity batch, List<PickingOrderEntity> orders, List<PickingItemEntity> items, List<PickingCheckEntity> checks) {
         Map<Long, List<PickingSnapshot.Line>> linesByOrderId = new LinkedHashMap<>();
         items.forEach(item -> linesByOrderId.computeIfAbsent(item.getOrderId(), ignored -> new ArrayList<>())

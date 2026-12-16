@@ -23,9 +23,10 @@ import org.springframework.data.domain.Persistable;
  * 묶음별 조회 인덱스를 겸한다.
  *
  * <p><b>주문 점유 (#742)</b> — 주문을 점유한 대상 행만 {@code open_order_id = order_id} 이고({@code ck_picking_order_open_order_id}), 주문당 점유 행은 하나다
- * ({@code uk_picking_order_open_order_id}, null 은 겹쳐도 된다 — 점유 조회 인덱스를 겸한다). 새 묶음의 대상 행은 모두 점유한다. null 인 행은 제외 행과,
- * 이행 backfill 에서 같은 주문의 최신 묶음에 밀린 레거시 대상 행이다 — 밀린 행의 묶음은 열린 묶음이지만 그 주문을 점유하지 않는다(PR-B 가 검수를 막는다,
- * {@code picking-batch-reentry-decision.md}). 묶음 닫기(점유 해제)는 #742 PR-B 다. 부분 인덱스를 쓰지 않는다 — 스냅숏 · H2 와 같은 DDL 을 유지한다.
+ * ({@code uk_picking_order_open_order_id}, null 은 겹쳐도 된다 — 점유 조회 인덱스를 겸한다). 새 묶음의 대상 행은 모두 점유한다. null 인 행은 제외 행,
+ * 이행 backfill 에서 같은 주문의 최신 묶음에 밀린 레거시 대상 행(그 묶음은 열려 있어도 검수가 {@code DELIVERY_044} 로 막힌다), 닫은 묶음의 대상 행이다.
+ * 묶음을 닫으면 머리 행의 {@code closed_at} 을 쓴 같은 트랜잭션에서 이 묶음의 점유 행을 조건부 UPDATE 로 null 로 바꾼다 — 이 엔티티는 버전이 없는 append-only 라
+ * merge 하지 않는다({@code picking-batch-reentry-decision.md}). 부분 인덱스를 쓰지 않는다 — 스냅숏 · H2 와 같은 DDL 을 유지한다.
  *
  * <p>대상 행만 생성 때 주문 상태 · 배송 국가 스냅숏을 갖는다. 개인정보(받는 사람 · 주소 · 연락처) 컬럼은 두지 않는다. append-only 라 {@link Persistable} 로 persist 한다.
  */

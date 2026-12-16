@@ -281,6 +281,7 @@ public final class ProductValidationMessage {
   - 도메인은 생성 시각을 들고 다니지 않는다. `created_at` 이 `updatable = false` 라 merge 가 덮어쓰지 않는다.
   - 상태 저장(버전 검사)을 **먼저** 하고 그 결과에 딸린 쓰기(재고 복원 등)를 뒤에 한다 — 동시 요청에서 진 쪽이 딸린 쓰기까지 가지 않는다.
   - 예: product-service `StockReservationEntity` · `StockReservationRepositoryAdapter` (#10).
+  - 예: delivery `PickingBatchRepositoryAdapter#close` — 머리 행 merge(`@Version`) 뒤 자식 점유 칸 조건부 UPDATE (#742).
   - lease · 진행률처럼 **상태가 아닌 칸**의 잦은 갱신은 다시 읽어 merge 하지 않고 조건부 UPDATE 한 문장(§9-5)으로 한다 — 조건에 주인(워커 · 시도)을 넣고 영향 행 수로 "아직 주인인가" 를 판정한다.
     다른 쓰기가 버전 비교로 이 칸을 덮지 않게 해야 하면 그 UPDATE 도 버전을 올린다. 예: operations `JobRepository` 의 heartbeat — 올리지 않으면 lease 회수가 옛 버전으로 merge 에 성공해 방금 연장한 lease 를 빼앗는다 (#212).
   - 알림 읽음은 단건·전체 모두 수신자와 `readAt is null` 조건으로 갱신한다. 단건은 도메인 `markRead` 뒤 조건 갱신하고 실제 저장 결과를 재조회해

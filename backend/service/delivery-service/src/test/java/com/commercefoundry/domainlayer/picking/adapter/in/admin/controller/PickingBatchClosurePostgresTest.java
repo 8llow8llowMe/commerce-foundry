@@ -58,7 +58,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <p>쓰기 경합 장벽({@code PickingBatchConcurrencyPostgresTest} 와 같은 방식): 두 요청이 묶음을 같은 버전으로 읽고 저장 진입에서 멈춘 것(서로 다른 PID)을
  * 확인하고, 선행만 머리 행을 써서 커밋 직전에 세운 뒤, 후행을 풀어 후행 PID 가 선행 트랜잭션 아이디({@code backend_xid}) 잠금을 기다리는 것({@code pg_locks})을
- * 확인하고 선행을 커밋한다 — 후행의 버전 비교 UPDATE 는 0행이 되어 {@code DELIVERY_037} 이다. 후행 트랜잭션의 5초 타임아웃 안에 선행을 풀어야 한다.
+ * 확인하고 선행을 커밋한다 — 후행의 버전 비교 UPDATE 는 0행이 되어 {@code DELIVERY_037} 이다. 후행 트랜잭션의 5초 타임아웃 안에 선행을 풀어야 하므로
+ * 장벽의 기다림은 모두 4초 이하다.
  * 컨텍스트를 그 시험과 같이 쓰도록 빈 대체 구성을 맞춘다.
  */
 @SpringBootTest
@@ -309,7 +310,7 @@ class PickingBatchClosurePostgresTest {
             doAnswer(call -> {
                 // 1: 요청 검증 상세, 2: 첫 주문 검수, 3: 둘째 주문 검수 — 셋째 읽기 직전에 닫기를 끝까지 커밋한다
                 if (call.<Long>getArgument(0) == batchId && loads.incrementAndGet() == 3) {
-                    closed.set(executor.submit(() -> close(batchId)).get(10, TimeUnit.SECONDS));
+                    closed.set(executor.submit(() -> close(batchId)).get(4, TimeUnit.SECONDS));
                 }
                 return call.callRealMethod();
             }).when(repository).findById(anyLong());
@@ -445,7 +446,7 @@ class PickingBatchClosurePostgresTest {
 
         /** 장벽 수만큼의 쓰기가 묶음을 읽고 저장 진입에 도착했다 — 서로 다른 PostgreSQL 연결이다. 도착 순서대로 돌려준다. */
         List<Writer> awaitEntered() throws InterruptedException {
-            assertThat(entered.await(8, TimeUnit.SECONDS)).as("저장 진입에 도착한 쓰기: %s", writers).isTrue();
+            assertThat(entered.await(4, TimeUnit.SECONDS)).as("저장 진입에 도착한 쓰기: %s", writers).isTrue();
             assertThat(writers).extracting(Writer::pid).doesNotHaveDuplicates();
             return List.copyOf(writers);
         }
@@ -469,7 +470,7 @@ class PickingBatchClosurePostgresTest {
         }
 
         private static void await(CountDownLatch latch) throws InterruptedException {
-            assertThat(latch.await(8, TimeUnit.SECONDS)).isTrue();
+            assertThat(latch.await(4, TimeUnit.SECONDS)).isTrue();
         }
     }
 
