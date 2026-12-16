@@ -58,18 +58,22 @@ and (auto_confirm_due_at is null or auto_confirm_due_at <= now)
 
 ## 운영 DDL · 배포 순서
 
-정본은 `service/order-service/src/test/resources/ddl/order-schema.sql` 이다. 틀은 `coding-conventions.md` §9-8 이다.
+스키마 정본은 `service/order-service/src/test/resources/ddl/order-schema.sql`, 운영 스크립트는 같은 폴더의 `order-return-reapply-grace.sql` 이다(틀은 `coding-conventions.md` §9-8).
+스키마 업그레이드 시험(`ClaimCancellationSchemaUpgradePostgresTest` · `OrderPaymentSchemaUpgradePostgresTest`)이 동결 스냅숏에 이 스크립트까지 적용해 현재 매핑과 `orders` 모양을 대조한다.
 
 ```sql
-set client_encoding = 'UTF8';
-begin;
-alter table orders.orders add column auto_confirm_due_at timestamp(6) with time zone;
-comment on column orders.orders.auto_confirm_due_at is
-    '자동 구매 확정 기한 (#722). 반품 정리로 배송 완료에 돌아올 때만 채운다. null 이면 배송 완료 시각 + 기본 기간만 본다';
-commit;
+SET client_encoding = 'UTF8';
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE orders.orders ADD COLUMN IF NOT EXISTS auto_confirm_due_at timestamp(6) with time zone;
+
+COMMENT ON COLUMN orders.orders.auto_confirm_due_at IS
+    '자동 구매 확정 기한 (#722). 반품 정리로 배송 완료에 돌아올 때 채운다. 배송 완료 상태에서만 쓰고 다른 상태에서는 마지막 값이 남는다. null 이면 배송 완료 시각 + 기본 기간만 본다';
+COMMIT;
 ```
 
-- 기존 행은 null 로 남긴다(백필 없음). nullable · 기본값 없는 칸 추가라 기존 행을 다시 쓰지 않는다.
+- 기존 행은 null 로 남긴다(백필 없음). nullable · 기본값 없는 칸 추가라 테이블을 다시 쓰지 않지만 짧게 ACCESS EXCLUSIVE 잠금을 잡으므로 `lock_timeout` 을 둔다. 다시 적용해도 바뀌지 않는다.
+- 값은 `DELIVERED` 일 때만 뜻이 있다. 재접수 · 구매 확정 · 반품 완료로 넘어가도 마지막 값이 남으므로, 운영 SQL 에서 `is not null` 을 "유예 중"으로 읽지 않는다.
 - **DDL 적용 → 전 인스턴스 배포** 순서다(`ddl-auto=none`). DDL 없이 새 버전을 띄우면 주문 조회가 칸 없음으로 실패한다.
 - 자동 확정 배치에는 ShedLock 이 없다. 롤링 배포 중이거나 옛 버전으로 되돌리면 옛 인스턴스 배치는 기한을 보지 않아, 유예 중인 주문을 기본 기한대로 확정할 수 있다.
   유예 중인 주문이 있는 동안 되돌려야 하면 그동안 `order.purchase-confirmation.auto.enabled=false` 로 둔다. 칸은 되돌릴 때 지우지 않는다.
@@ -79,10 +83,12 @@ commit;
 - `OrderReturnReapplyGraceTest` — 기한 직전 · 정각 · 직후, 기본 기한이 더 늦은 경우, 반복 거절의 상한, 기존 행(null), 다른 열린 반품, 전량 반품, 고객 직접 확정, 배송 시각 보존.
 - `ReturnReapplyGraceTest` — 산식 · 자름 · 설정 검증.
 - 자동 확정 영속성 계약(H2 · PostgreSQL) — 기한 전 제외 · 기한 뒤 포함 · null 행 · 키셋 다음 페이지 · 매핑 왕복.
-- 반품 정리 프로세서 시험 — 거절 정리 뒤 저장된 기한.
-- 경합 — 자동 확정과 반품 전이가 겹칠 때 한쪽만 커밋.
+- 반품 정리 프로세서 시험 — 거절 · 자동 환불 반영 · 운영자 환불 확정 세 경로에서 고정 시계로 저장된 기한(유예 분기 · 상한 분기).
+- 반품 환불 파이프라인 계약 — 실제 정리 시각 기준 유예 분기.
+- 경합 — 포트 수준 `@Version` 방어(양방향)와, 자동 확정이 먼저 커밋된 뒤 고객 재접수가 상태 전이로 거절되고 클레임이 생기지 않음.
+- 스키마 업그레이드 — 동결 스냅숏 + 운영 스크립트 = 현재 스냅숏, 칸을 모르는 이전 앱의 INSERT · UPDATE 호환.
 
 ## 남은 일
 
-- 고객 반품 화면 · 주문 상세의 자동 확정 기한 표시(FE 후속, 응답 필드 추가가 필요하면 BE 계약 변경을 함께 정한다).
+- 고객 반품 화면 · 주문 상세의 자동 확정 기한 표시(FE 후속, 응답 필드 추가가 필요하면 BE 계약 변경을 함께 정한다). 저장 값은 `DELIVERED` 일 때만 뜻이 있으므로 그 상태에서만 보여 준다.
 - 어드민 클레임 상세(#30)의 기한 표시.
