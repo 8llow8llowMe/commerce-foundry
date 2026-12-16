@@ -106,8 +106,8 @@ HTML, 스크립트, 사용자 URL·스타일 필드는 저장 구조에 없다. 
 - 루트 `schemaVersion: 2`와 `blocks`, 크기·블록 수·깊이·칸 수 규칙은 스키마 1과 같다. 스키마 1의 네 블록 타입을 모두 허용한다.
 - `image` 블록은 `type`, `desktopSpan`, `mobileSpan`, `assetId`, `decorative`만 가진다. 그룹 안에도 둘 수 있고 전체 블록 60개에 포함한다.
   - `assetId`는 소문자 정규 UUID 문자열이다. URL·스토리지 키·서명은 원문에 없다.
-  - `decorative`는 JSON `true`만 받는다. 의미 있는 이미지(`decorative: false`)와 대체 텍스트 필드는 국·영문 대체 텍스트 형태가
-    결정된 뒤 같은 스키마에 필드를 추가해 연다. 그 전에는 `PAGE_DOCUMENT_104`다. `decorative`라는 필드명도 게이트를 열기 전까지 확정이 아니다.
+  - `decorative`는 지금 JSON `true`만 받는다. 의미 있는 이미지(`decorative: false`)는 `alt`에 국문 `ko`·영문 `en`을 따로 두고
+    둘 다 필수로 받기로 정했다(2026-12-16). 이 필드는 후속 PR에서 같은 스키마에 추가하며, 그 전에는 `PAGE_DOCUMENT_104`다. 장식 이미지는 `alt`를 받지 않는다.
 - 이미지가 없는 스키마 2 문서도 유효하다. 미디어를 도입하는 저장에서만 스키마 2로 바꾸는 것은 클라이언트 책임이다.
 - 저장·게시·복원 시 모든 `assetId`가 [페이지 이미지 자산](#페이지-이미지-자산)에 같은 페이지·`IMAGE` 종류로 있어야 한다.
   없거나 다른 페이지의 자산이면 400 `PAGE_DOCUMENT_112`다. 새 페이지 생성 요청에는 아직 귀속된 자산이 없으므로 이미지 블록이 있으면 112다.
@@ -126,11 +126,16 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
 
 게이트를 여는 PR 전에 아래를 모두 갖춘다.
 
-1. 국·영문 대체 텍스트 형태 결정과 `decorative: false` + 대체 텍스트 구현
+1. `decorative: false` + 국·영문 `alt` 구현
 2. 어드민 편집기·스토어프론트 렌더러의 스키마 2 읽기 배포, 105·112 오류 안내
-3. 이미지 업로드 발급·확정·관리자 미리보기 API와 Gateway 경로, 버전별 자산 참조 기록, 현재 게시본 참조만 허용하는 익명 조회
-4. CDN 회수 목표 시간 결정과 익명 응답 캐시 정책
+3. [이미지 업로드·미리보기 API](#관리자-이미지-업로드와-미리보기-api)의 Gateway 경로, 버전별 자산 참조 기록, 현재 게시본 참조만 허용하는 익명 조회
+4. 익명 이미지 응답 `Cache-Control: public, max-age=300`(CDN 퍼지 연동 없음, 2026-12-16 결정)
 5. 운영 DDL(`product.page_document_asset` 등) 적용. 테이블 없이 게이트가 열리면 이미지 저장이 500이 된다
+6. 실제 버킷에서 `page-media/`·`uploads/page-media/` 익명 GET이 403인지 확인
+
+게이트는 운영 DDL 적용이 먼저라 코드 PR에서 열지 않는다. 위 조건을 갖춘 뒤 운영자가 product-service `application.yml`의
+`page-document.schema-v2-write-enabled`를 `true`로 바꾸는 PR을 올리거나, 배포 환경 변수 `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED=true`로 연다.
+되돌릴 때는 같은 값을 `false`로 돌린다.
 
 ### 페이지 이미지 자산
 
@@ -143,4 +148,36 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
   서버의 현재 게시본 참조 확인만 거친다.
 - 저장·게시·복원은 페이지 행을 잠근 뒤 자산 소유를 확인한다. 없는 페이지는 112보다 404가 먼저다. 이후 자산 정리 작업을 넣으면
   같은 페이지 행 잠금으로 새 참조 저장과 직렬화한다.
-행을 쓰는 업로드 확정 API와 보존·정리 정책은 후속 PR이다. 그 전까지 이 테이블은 비어 있고 운영 DDL 적용은 보류한다.
+- 행은 아래 업로드 확정 API만 쓴다. 보존·정리 정책은 후속이다. 업로드 API가 Gateway에 열리기 전까지 운영 DDL 적용을 보류할 수 있다.
+
+### 관리자 이미지 업로드와 미리보기 API
+
+product-service가 처리한다. Gateway 경로는 후속 PR에서 연다. 그 전에는 외부에서 도달할 수 없다.
+
+| HTTP | 요청 | 응답 | 권한 |
+|---|---|---|---|
+| `POST /api/v1/admin/pages/{pageId}/image-uploads` | `contentType`(JPEG·PNG·WebP), `contentLength`(1바이트~10MiB) | 201, `uploadKey`(`{UUID}.{jpg\|png\|webp}`)·`uploadUrl`·`method`·`headers`·`expiresAt` | `CATALOG_MANAGE` |
+| `POST /api/v1/admin/pages/{pageId}/image-uploads/{uploadKey}/confirm` | 본문 없음 | 200, `assetId`·`contentType`·`contentLength` | `CATALOG_MANAGE` |
+| `GET /api/v1/admin/pages/{pageId}/assets/{assetId}` | 자산 UUID | 200, 이미지 바이트 | `CATALOG_READ`와 `CATALOG_MANAGE` |
+
+1. 발급 응답의 메서드·헤더로 스토리지에 직접 PUT한 뒤 같은 운영자가 같은 페이지로 확정한다. 확정 응답의 `assetId`를 이미지 블록에 넣는다.
+2. 원본은 서버가 페이지·JWT 작업자로 `uploads/page-media/{pageId}/{actorId}/{업로드 키}`를 재구성한다. 다른 페이지나 다른 운영자의 업로드 키는
+   없는 업로드와 같은 404 `PAGE_DOCUMENT_002`다. 확정은 HEAD 크기, strong ETag, HEAD MIME과 키 형식, 앞 12바이트 시그니처를 검사하고
+   같은 ETag 조건으로 `page-media/{pageId}/{해시}.{ext}`에 `private, no-store` 사본을 만든 뒤 원장 행을 넣는다. 해시는 작업자·업로드 키·ETag에서 만들어
+   재시도가 같은 객체를 쓰고 자산 ID로는 추론할 수 없다. 검사와 복사 사이에 원본이 바뀌면 409 `PAGE_DOCUMENT_022`다.
+3. 같은 업로드 키의 재확정(응답 유실, 504 뒤 재시도, 동시 요청)은 스토리지를 다시 읽지 않고 같은 자산을 돌려준다.
+   확정은 HEAD·range·copy를 차례로 하므로 Gateway 시간 제한을 넘길 수 있다. 그때는 같은 키로 다시 확정한다.
+4. 미리보기는 해당 페이지의 원장 행만 읽는다. 형식이 틀린 ID나 다른 페이지의 자산은 404 `PAGE_DOCUMENT_003`이다.
+   응답은 원장의 MIME, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`를 쓴다.
+   원장 크기만큼만 메모리로 읽고 동시 미리보기 수를 제한한다. 포화·스토리지 장애·원장은 있는데 객체가 없는 경우는 503 `PAGE_DOCUMENT_030`이다.
+5. 발급·확정 성공 응답은 `no-store`다. 서명 URL·헤더·업로드 키·객체 키를 로그와 감사에 남기지 않는다. 감사는 `PAGE_IMAGE_UPLOAD_ISSUE`·
+   `PAGE_IMAGE_UPLOAD_CONFIRM`으로 작업자·페이지·성공 여부를 남긴다. 미리보기는 감사하지 않는다.
+6. 400 입력 오류는 업로드 키 `PAGE_DOCUMENT_113`, 형식 `114`, 크기 `115`다. 없는 페이지는 404 `PAGE_DOCUMENT_001`, 스토리지 비활성·장애는 503 `030`이다.
+
+| 접두어 | 공개 | 수명 규칙 |
+|---|---|---|
+| `uploads/page-media/` | 익명 금지 | 기존 `uploads/` 1일 만료 |
+| `page-media/` | 익명 금지. CDN이 버킷 전체를 프록시하지 않는다 | 만료 금지. 게시 이력이 참조하는 자산을 보존한다 |
+
+product-service는 상품 이미지와 같은 버킷을 쓰고 익명 GET은 `products/`·`displays/` 접두어에만 준다([부트스트랩 규칙](bootstrap-conventions.md)).
+`page-media/`는 그 밖이므로 비공개다. 바이트를 다시 인코딩하지 않으므로 EXIF 등 메타데이터는 그대로 남는다. 익명 공개 전에 제거 여부를 정한다.
