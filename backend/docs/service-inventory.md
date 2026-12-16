@@ -50,6 +50,7 @@ PR-2b-2 에서 product 전용 등록 · 결과 조회 internal(`/internal/v1/pro
 
 product-service의 `pagedocument`는 #74의 페이지 slug, 검증된 불변 문서 버전과 게시 이력을 소유한다.
 메인 전시 데이터와 분리하며 상품·룩 참조는 각 담당 컨텍스트에서 확인한다. [페이지 문서 가이드](page-document-guide.md)를 따른다.
+페이지에 귀속된 비공개 이미지 자산 원장(`product.page_document_asset`, #75)도 `pagedocument`가 소유한다. 스키마 2 쓰기는 설정으로 닫혀 있다.
 
 product-service는 전시 · 룩 공용 이미지 업로드(#508)와 메인 전시 영상 업로드(#796, MP4 · 100MiB) 발급/확정도 맡는다(`domainlayer/mediaupload`).
 `/api/v1/admin/displays/image-uploads` · `/api/v1/admin/displays/video-uploads`(`CATALOG_MANAGE`)에서 storage-core를 통해 직접 PUT 서명과 검증된 공개 복사를 제공한다.
