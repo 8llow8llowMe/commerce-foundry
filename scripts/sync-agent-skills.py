@@ -97,7 +97,7 @@ STANDALONE_SKILLS = {
     ROOT / ".agents/skills/codex-team/SKILL.md",
 }
 # Claude Code 전용으로 관리하며 Codex·Cursor 생성본을 만들지 않는 스킬(클라우드 세션·CronCreate 에 의존).
-CLAUDE_ONLY_SKILLS = {"cloud-orchestrator"}
+CLAUDE_ONLY_SKILLS = {"cloud-supervisor"}
 CURSOR_FAST_MODEL = "claude-haiku-5-5"
 GENERATED_NOTE = "scripts/sync-agent-skills.py 가 .claude/agents/ 에서 생성한다. 직접 고치지 않는다."
 

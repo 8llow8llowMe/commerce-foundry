@@ -62,7 +62,7 @@ description: Commerce Foundry의 Codex 세션이 감독이 되어 Codex Cloud �
 ## 지킬 것 (필수)
 
 - 로컬 하위 에이전트나 로컬 `codex-team` 역할로 Cloud 슬롯을 대신하지 않는다. 하위 에이전트는 작업자 세션 **안에서** `$orchestrator`가 부른다.
-- 같은 저장소에서 Claude 감독(`.claude/skills/cloud-orchestrator`)과 동시에 켜지 않는다. 시작할 때 사용자에게 확인한다.
+- 같은 저장소에서 Claude 감독(`/cloud-supervisor`, `.claude/skills/cloud-supervisor`)과 동시에 켜지 않는다. 시작할 때 사용자에게 확인한다.
 - 진행 중인 기존 세션에 새 이슈를 덮어 배정하지 않는다. 유휴가 확인된 세션만 쓴다.
 - 운영 DDL·데이터 이관은 사용자 승인 없이 배정하거나 실행하지 않는다. PR의 DDL 항목은 머지 보고에 따로 적는다.
 - 세션 ID·링크와 토큰은 공개 이슈·PR에 적지 않는다.

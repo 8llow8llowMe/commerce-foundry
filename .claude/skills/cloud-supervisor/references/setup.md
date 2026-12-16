@@ -15,7 +15,7 @@
 `claude --cloud "<설명>"` 은 대화형 터미널이 있어야 새 세션을 만든다. 감독 도구에서 바로 실행하면 실패하고, 창을 띄우면 사용자의 작업을 방해한다. 그래서 [`open-slot.ps1`](../scripts/open-slot.ps1) 이 **숨긴 콘솔**에서 실행하고 화면에서 세션 ID 를 읽어 온다(2026-12-16 확인). PowerShell 도구, 저장소 루트에서:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\cloud-orchestrator\scripts\open-slot.ps1 -Name 'CF S1' -Message '너는 commerce-foundry 작업자 CF S1 이다. 곧 감독의 배정 메시지가 온다. 배정 메시지를 받기 전에는 작업하지 마라.'
+powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\cloud-supervisor\scripts\open-slot.ps1 -Name 'CF S1' -Message '너는 commerce-foundry 작업자 CF S1 이다. 곧 감독의 배정 메시지가 온다. 배정 메시지를 받기 전에는 작업하지 마라.'
 ```
 
 - 마지막 줄의 `SESSION_ID=session_…` 를 장부에 적는다. 사용자에게 링크를 묻지 않는다. 메시지에 따옴표와 줄바꿈을 넣지 않는다.
@@ -43,15 +43,16 @@ claude -p --cloud <세션 ID> < <메시지 파일>
 
 | 예약 | cron | prompt |
 |------|------|--------|
-| PR 점검 | `* * * * *` | `/cloud-orchestrator tick pr` |
-| 배정 | `*/5 * * * *` | `/cloud-orchestrator tick assign` |
+| PR 점검 | `* * * * *` | `/cloud-supervisor tick pr` |
+| 배정 | `*/5 * * * *` | `/cloud-supervisor tick assign` |
 
 - 예약은 감독 세션이 켜져 있고 **유휴일 때만** 돈다. 세션이 끝나면 사라지고 30일 뒤 만료된다. 감독은 회차 안에서 빌드·테스트를 돌리거나 오래 기다리지 않는다.
 - 실제 다음 실행 시각은 도구 결과를 그대로 보고한다. `pause`·`stop` 은 `CronDelete` 로 지운다.
 
 ## 장부
 
-경로: `../commerce-foundry-wt/.tmp/cloud-orchestrator/`. `ledger.json` 은 현재 상태이며 쓰기 전에 다시 읽는다.
+경로: `../commerce-foundry-wt/.tmp/cloud-supervisor/`. `ledger.json` 은 현재 상태이며 쓰기 전에 다시 읽는다.
+옛 이름의 폴더(`.tmp/cloud-orchestrator/`)만 있으면 예약이 멈춘 상태에서 폴더 이름을 새 경로로 바꿔 이어 쓴다.
 
 ```json
 {
