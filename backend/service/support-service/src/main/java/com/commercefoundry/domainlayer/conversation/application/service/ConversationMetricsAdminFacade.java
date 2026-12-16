@@ -8,11 +8,15 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontact;
+import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -28,12 +32,15 @@ public class ConversationMetricsAdminFacade implements ConversationMetricsAdminU
     private final ConversationDailyMetricsProcessor processor;
     private final ConversationAiUsageProcessor aiUsage;
     private final ConversationAiResponseProcessor aiResponse;
+    private final ConversationRecontactProcessor recontact;
+    private final GuestSessionProcessor guestSessionProcessor;
     private final ConversationMetricsAdminPresenter presenter;
     private final Clock clock;
 
     /**
-     * 트랜잭션을 걸지 않는다 — 상담 스냅숏은 Processor 의 짧은 읽기 트랜잭션으로 끝내고, operations 원장 조회(비용 · AI 응답 실패) 두 번은 DB 커넥션 없이 한다.
-     * 원장 조회 실패는 각 칸의 상태로만 표시하고 요청은 성공시킨다.
+     * 트랜잭션을 걸지 않는다 — 상담 스냅숏과 재문의 관측(관측이 끝난 날마다 하나)은 Processor 의 짧은 읽기 트랜잭션으로 끝내고,
+     * operations 원장 조회(비용 · AI 응답 실패) 두 번은 DB 커넥션 없이 한다. 상담 DB 조회 실패는 503 이고, 원장 조회 실패는 각 칸의 상태로만 표시하고 요청은 성공시킨다.
+     * 재문의 관측의 비회원 세션 조회는 guestsession Processor 를 이 Facade 가 함수로 넘겨 같은 스냅숏에서 한다(컨텍스트 간 Processor 주입 금지).
      */
     @Override
     public ConversationMetricsAdminResponse readDaily(LocalDate from, LocalDate to) {
@@ -49,8 +56,17 @@ public class ConversationMetricsAdminFacade implements ConversationMetricsAdminU
             throw new ConversationMetricsException(ConversationMetricsErrorCode.UNAVAILABLE);
         }
 
+        var now = clock.instant().atZone(ConversationMetricsTime.DAILY_ZONE);
+        Map<LocalDate, ConversationRecontact> recontacts;
+        try {
+            recontacts = recontact.read(from, to, now, guestSessionProcessor::observationUntil);
+        } catch (DataAccessException | TransactionException exception) {
+            log.warn("Support recontact observation read failed. causeType={}", exception.getClass().getSimpleName());
+            throw new ConversationMetricsException(ConversationMetricsErrorCode.UNAVAILABLE);
+        }
+
         var costs = aiUsage.read(snapshots);
-        var responses = aiResponse.read(from, to, clock.instant().atZone(ConversationMetricsTime.DAILY_ZONE));
-        return presenter.toResponse(from, to, ConversationMetricsTime.DAILY_ZONE, snapshots, costs, responses);
+        var responses = aiResponse.read(from, to, now);
+        return presenter.toResponse(from, to, ConversationMetricsTime.DAILY_ZONE, snapshots, costs, responses, recontacts);
     }
 }

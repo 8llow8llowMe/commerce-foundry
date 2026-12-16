@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import com.commercefoundry.common.config.SwaggerPropertiesConfig;
+import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.messaging.config.MessagingPropertiesConfig;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
@@ -11,7 +12,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
 @Configuration
-@EnableConfigurationProperties(SupportStoreProperties.class)
+@EnableConfigurationProperties({SupportStoreProperties.class, SupportRecontactMetricsProperties.class})
 @Import({
     InternalTokenPropertiesConfig.class,
     JwtVerificationPropertiesConfig.class,

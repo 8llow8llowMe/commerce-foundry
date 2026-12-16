@@ -178,6 +178,12 @@ support:
     # support 를 두 대 이상 띄우기 전에 켠다 — 놓친 이벤트는 연결의 순번 빈틈 복구가 DB 에서 메운다
     relay:
       enabled: ${SUPPORT_STREAM_RELAY_ENABLED:false}
+  metrics:
+    # 어드민 일별 지표의 재문의율 조회 시점 관측(#472, SupportRecontactMetricsProperties). 켜면 날짜 행의 recontactRate 가 값을 가지므로
+    # FE 파서가 그 값을 받도록 반영된 뒤에 켠다. 관측 일수 N 은 1~30 이고 벗어나면 기동하지 않는다(support-conversation-guide.md "상담 품질 지표")
+    recontact:
+      enabled: ${SUPPORT_METRICS_RECONTACT_ENABLED:false}
+      observation-days: ${SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS:7}
 
 # 게시 FAQ 선택 전용 설정. support.ai.enabled과 ai.enabled가 모두 켜져야 실제 모델에 닿는다.
 ai:

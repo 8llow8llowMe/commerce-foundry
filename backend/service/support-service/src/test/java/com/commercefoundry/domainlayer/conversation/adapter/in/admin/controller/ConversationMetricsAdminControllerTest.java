@@ -24,9 +24,13 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
+import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
@@ -48,6 +52,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -63,7 +68,9 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 @Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class,
     ConversationMetricsAdminFacade.class, ConversationDailyMetricsProcessor.class, ConversationMetricsAdminPresenter.class,
     ConversationAiUsageProcessor.class, ConversationAiUsageClientAdapter.class, ConversationAiResponseProcessor.class,
-    ConversationAiFailureClientAdapter.class, ConversationMetricsAdminControllerTest.Config.class})
+    ConversationAiFailureClientAdapter.class, ConversationRecontactProcessor.class, ConversationRecontactObservationProcessor.class,
+    ConversationMetricsAdminControllerTest.Config.class})
+@EnableConfigurationProperties(SupportRecontactMetricsProperties.class)
 class ConversationMetricsAdminControllerTest {
     private static final String PATH = "/api/v1/admin/support/metrics";
     private static final LocalDate FROM = LocalDate.parse("2026-11-28");
@@ -81,6 +88,7 @@ class ConversationMetricsAdminControllerTest {
     @MockitoBean ConversationMetricsProcessor sourceMetrics;
     @MockitoBean SupportAiUsageMetricsClient ledger;
     @MockitoBean SupportAiFailureMetricsClient failures;
+    @MockitoBean GuestSessionProcessor guestSessions;
 
     @TestConfiguration
     static class Config {
@@ -122,9 +130,9 @@ class ConversationMetricsAdminControllerTest {
             .containsEntry("abandonedCount", null).containsEntry("automaticResolutionRate", null).containsEntry("recontactRate", null);
         body.extractingPath("$.dataBody.days[1]").asMap().containsOnlyKeys("metricDate", "asOf", "receivedCount", "handoffRequestedCount",
             "handoffRate", "terminalCount", "resolvedCount", "closedCount", "unconfirmedAiClosureCandidateCount",
-            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage", "aiResponse")
+            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage", "aiResponse", "recontact")
             .allSatisfy((key, value) -> {
-                if (!key.equals("metricDate") && !key.equals("aiUsage") && !key.equals("aiResponse")) {
+                if (!key.equals("metricDate") && !key.equals("aiUsage") && !key.equals("aiResponse") && !key.equals("recontact")) {
                     assertThat(value).as(key).isNull();
                 }
             });
@@ -142,6 +150,29 @@ class ConversationMetricsAdminControllerTest {
         verify(ledger).read(new Query(days));
         verify(store).findByDateRange(FROM, TO);
         verifyNoInteractions(sourceMetrics);
+    }
+
+    @Test
+    void theRecontactObservationIsDisabledByDefaultAndKeepsTheRateNull() {
+        given(store.findByDateRange(FROM, TO)).willReturn(List.of(
+            new ConversationDailyMetrics(FROM, EARLIER_CUTOFF, new ConversationMetricsCounts(3, 2, 4, 1, 3),
+                new ConversationAiUsage.Observation(EARLIER_CUTOFF, List.of()))));
+
+        var result = get(bearer(MemberRole.STAFF), FROM.toString(), TO.toString(), "DAY");
+
+        assertThat(result).hasStatusOk();
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataBody.days[*].recontactRate").asArray().containsExactly(null, null, null, null);
+        body.extractingPath("$.dataBody.days[*].automaticResolutionRate").asArray().containsExactly(null, null, null, null);
+        body.extractingPath("$.dataBody.days[*].recontact.status").asArray().containsExactly("DISABLED", "DISABLED", "DISABLED", "DISABLED");
+        body.extractingPath("$.dataBody.days[0].recontact").asMap()
+            .containsOnlyKeys("status", "observationDays", "eligibleTerminalCount", "recontactedCount", "rate")
+            .allSatisfy((key, value) -> {
+                if (!key.equals("status")) {
+                    assertThat(value).as(key).isNull();
+                }
+            });
+        verifyNoInteractions(sourceMetrics, guestSessions);
     }
 
     @ParameterizedTest
