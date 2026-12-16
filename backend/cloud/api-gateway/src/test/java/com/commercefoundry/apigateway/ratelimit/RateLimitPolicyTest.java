@@ -35,7 +35,14 @@ class RateLimitPolicyTest {
         "POST,   /api/v1/orders/quotes/,     ORDER_WRITE",
         "POST,   /api/v1/carts/%6De/merge,   CART_MERGE",
         // 끝 슬래시는 병합 패턴에 맞지 않아 일반 장바구니 쓰기 한도로 센다 — 하류 MVC 도 끝 슬래시를 맞추지 않아 404 라 병합 우회가 아니다
-        "POST,   /api/v1/carts/me/merge/,    CART_WRITE"
+        "POST,   /api/v1/carts/me/merge/,    CART_WRITE",
+        // 페이지 이미지 업로드 발급 · 확정은 초안 쓰기보다 앞의 따로 된 버킷이다 (#75). 업로드 키는 확장자를 포함한 한 세그먼트다
+        "POST,   /api/v1/admin/pages/1/image-uploads,                                          ADMIN_PAGE_IMAGE_UPLOAD",
+        "POST,   /api/v1/admin/pages/1/image-uploads/0b6f2c1e-5d1a-4c7e-9f3a-2b8d4e6f1a3c.webp/confirm, ADMIN_PAGE_IMAGE_UPLOAD",
+        "POST,   /api/v1/admin/pages,                        ADMIN_PAGE_DRAFT_WRITE",
+        "PUT,    /api/v1/admin/pages/1,                      ADMIN_PAGE_DRAFT_WRITE",
+        "POST,   /api/v1/admin/pages/1/publication,          ADMIN_PAGE_DRAFT_WRITE",
+        "POST,   /api/v1/admin/pages/1/publications/2/restoration, ADMIN_PAGE_DRAFT_WRITE"
     })
     @DisplayName("쓰기 요청은 처음 맞는 정책 하나에 걸린다 — 병합 · 주문서 미리보기는 일반 쓰기가 아니라 각자의 한도를 쓴다")
     void matchesWritePolicy(String method, String path, RateLimitPolicy expected) {
@@ -71,6 +78,14 @@ class RateLimitPolicyTest {
         assertThat(RateLimitPolicy.SUPPORT_WRITE.getId()).as("Redis 키 일부 — 넓혀도 진행 중인 버킷을 잇는다").isEqualTo("support-write");
     }
 
+    @Test
+    @DisplayName("페이지 이미지 업로드 정책은 초안 쓰기 정책보다 앞이고 fail-open 이다 — 초안 쓰기 경계도 업로드 POST 를 품기 때문이다 (#75)")
+    void adminPageImageUploadPrecedesDraftWrite() {
+        assertThat(RateLimitPolicy.ADMIN_PAGE_IMAGE_UPLOAD.ordinal()).isLessThan(RateLimitPolicy.ADMIN_PAGE_DRAFT_WRITE.ordinal());
+        assertThat(RateLimitPolicy.ADMIN_PAGE_IMAGE_UPLOAD.mandatory()).isFalse();
+        assertThat(RateLimitPolicy.ADMIN_PAGE_IMAGE_UPLOAD.getId()).isEqualTo("admin-page-image-upload");
+    }
+
     @ParameterizedTest
     @CsvSource({
         "GET,     /api/v1/payments/1",
@@ -93,7 +108,14 @@ class RateLimitPolicyTest {
         "OPTIONS, /api/v1/support/guest-sessions",
         "GET,     /api/v1/support/conversations/123/messages",
         "POST,    /api/v1/admin/support/knowledge",
-        "POST,    /api/v1/supporting/1"
+        "POST,    /api/v1/supporting/1",
+        // 페이지 이미지 미리보기 GET 은 세지 않는다 — 동시 미리보기 상한은 product-service 가 정한다 (#75). 열리지 않은 메서드 · 끝 슬래시도 정책이 없다
+        "GET,     /api/v1/admin/pages/1/assets/0b6f2c1e-5d1a-4c7e-9f3a-2b8d4e6f1a3c",
+        "DELETE,  /api/v1/admin/pages/1/assets/0b6f2c1e-5d1a-4c7e-9f3a-2b8d4e6f1a3c",
+        "GET,     /api/v1/admin/pages/1/image-uploads",
+        "PUT,     /api/v1/admin/pages/1/image-uploads/a.jpg/confirm",
+        "POST,    /api/v1/admin/pages/1/image-uploads/",
+        "GET,     /api/v1/admin/pages/1"
     })
     @DisplayName("조회 · preflight · 어드민 · 그 밖의 경로는 세지 않는다 — 로그인 시도 제한은 auth-service 가 맡는다(#66)")
     void ignoresOtherRequests(String method, String path) {

@@ -732,11 +732,13 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
 | `order-quote` | `POST /api/v1/orders/quotes` (주문서 미리보기) | 분당 60회 · 순간 20회 |
 | `order-write` | 그 밖의 `/api/v1/orders/**` 쓰기 (POST · PUT · PATCH · DELETE) | 분당 12회 · 순간 5회 |
 | `payment-write` | `/api/v1/payments/**` 쓰기 (POST · PUT · PATCH · DELETE), 아래 웹훅 제외 | 분당 6회 · 순간 3회 |
-| `admin-page-draft-write` | `POST /api/v1/admin/pages`, `PUT /api/v1/admin/pages/{pageId}`, 페이지 `POST …/publication`·`POST …/publications/{version}/restoration` (#74) | 분당 12회 · 순간 5회 |
+| `admin-page-image-upload` | 페이지 이미지 업로드 발급 `POST /api/v1/admin/pages/{pageId}/image-uploads`·확정 `POST …/image-uploads/{uploadKey}/confirm` (#75). 회원(운영자) 단위 | 분당 60회 · 순간 20회 |
+| `admin-page-draft-write` | `POST /api/v1/admin/pages`, `PUT /api/v1/admin/pages/{pageId}`, 페이지 `POST …/publication`·`POST …/publications/{version}/restoration` (#74). 이미지 업로드 발급·확정은 세지 않는다(위 정책) | 분당 12회 · 순간 5회 |
 
 - **(필수) 정책은 fail-open 이 아니다** — `RateLimitPolicy.mandatory()` 가 참인 상담 두 정책과 방문 분석(`analytics-events`, #226)은 세지 못하면 하류로 보내지 않고 503 `GATEWAY_002` 다(§15).
-  아래 fail-open 항목은 그 밖의 정책(장바구니 · 주문 · 결제 · 어드민 페이지 초안)에만 해당한다.
-- **표 순서가 곧 우선순위다** — 위에서 처음 맞는 정책 하나만 센다. 그래서 병합은 `cart-write` 앞, 미리보기는 `order-write` 앞, 비회원 발급은 `support-write` 앞이다.
+  아래 fail-open 항목은 그 밖의 정책(장바구니 · 주문 · 결제 · 어드민 페이지 초안 · 이미지 업로드)에만 해당한다.
+- **표 순서가 곧 우선순위다** — 위에서 처음 맞는 정책 하나만 센다. 그래서 병합은 `cart-write` 앞, 미리보기는 `order-write` 앞, 비회원 발급은 `support-write` 앞,
+  페이지 이미지 업로드는 `admin-page-draft-write` 앞이다.
   미리보기는 주문서에서 수량 · 배송지를 바꿀 때마다 나가므로 주문 생성과 한도를 나눈다 — 나누지 않으면 몇 번 바꾼 뒤 "주문하기" 가 429 를 받는다(#158).
   미리보기 한도는 `POST /api/v1/orders/quotes` 에만 쓴다. 같은 경로의 다른 메서드 · 끝 슬래시는 `order-write` 로 센다(더 엄격한 `order-write` 로 세므로 우회가 아니다).
   **전제: 미리보기 핸들러(#13)는 로그인한 회원(`CUSTOMER`)만 받는다** — 토큰 없는 요청은 IP 계수(`gateway.client-ip.enabled`)가 꺼진 기본값에서 세지 않으므로,
@@ -754,6 +756,9 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
   프레임워크 키 `{<routeId>.<id>}` 의 routeId 자리에 정책 id 를 넘긴다, `coding-conventions.md` §9-7). 내부 Snowflake id 또는 IP 의 HMAC 만 들어가고 **이메일 · IP 원문 같은 개인정보는 넣지 않는다.** 요청 하나는 처음 맞는 정책 하나에만 걸린다.
   조회(GET) · preflight는 세지 않는다. 어드민 경로에서는 페이지 초안 생성·편집과 게시·복원은 검증된 운영자 ID의 같은 버킷으로 센다.
   `gateway.rate-limit.admin-page-draft-write`로 한도를 조정하며, IP 계수 설정과 무관하다. 기능 권한은 product-service가 판정한다.
+  페이지 이미지 업로드 발급·확정(#75)은 운영자 ID의 `admin-page-image-upload` 버킷으로 따로 센다 — 이미지 한 장이 발급 + 확정 쓰기 2회라
+  초안 버킷(분당 12회 · 순간 5회)을 같이 쓰면 연달아 세 장만 올려도 429 가 나고 초안 저장 · 게시까지 막힌다. 한도는 `gateway.rate-limit.admin-page-image-upload`로 조정한다.
+  이미지 미리보기 `GET /api/v1/admin/pages/{pageId}/assets/{assetId}`는 조회라 세지 않는다 — 동시 미리보기 상한은 product-service 가 정한다.
 - **비로그인 IP 계수는 `gateway.client-ip.enabled` 로 켜고, 기본은 꺼짐이다.** 끄면 토큰 없는 요청은 세지 않는다(IP 해석 · 해시도 하지 않는다 — #89 이전과 같다).
   - **꺼 둔 이유는 BFF 송신 주소를 신뢰 프록시로 등록하기 전에는 공용 버킷이 생기기 때문이다.** 브라우저는 게이트웨이를 직접 부르지 않고 Next BFF 를 거친다.
     BFF 는 앞단이 정한 클라이언트 IP 한 값을 게이트웨이행 `X-Forwarded-For` 로 덮어쓴다(#134, `frontend/packages/api-client/src/server/proxy.ts`).
@@ -1531,6 +1536,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
 | operations | `STORE_BRAND_DRAFT_SAVE` · `STORE_BRAND_PUBLISH` · `STORE_BRAND_UPLOAD` | #598. SETTINGS_MANAGE의 실제 JWT 관리자와 고정 target=`store-brand:1`로 유스케이스 성공·실패를 한 줄 기록한다. 게시 감사는 되돌리기 요청에도 적용한다. 복구 출처는 브랜드 리비전에 남긴다 |
 | product | `PRODUCT_DELETE` (`product:<id>`) · `PRODUCT_CUSTOM_ORDER_REPLACE` (`product:<id>`, #9 PR-B) · `PRODUCT_CONTENT_BLOCKS_REPLACE` (`product:<id>`, #810) · `CATEGORY_CREATE` · `CATEGORY_UPDATE` · `CATEGORY_DELETE` (`category:<id>`) · `SIZE_CHART_TEMPLATE_CREATE` · `SIZE_CHART_TEMPLATE_UPDATE` · `SIZE_CHART_TEMPLATE_DELETE` (`size-chart-template:<id>`) · `PRODUCT_SIZE_CHART_REPLACE` (`product:<id>`) — 생성 실패는 `-` | 사용 중 (#163 PR-B, `ProductAdminAuditAction`) |
 | product | `MEDIA_IMAGE_UPLOAD_ISSUE` · `MEDIA_IMAGE_UPLOAD_CONFIRM` · `MEDIA_VIDEO_UPLOAD_ISSUE` · `MEDIA_VIDEO_UPLOAD_CONFIRM` (대상 `media-upload:<UUID>`, 식별자 없는 실패는 `-`) — URL · 전체 키 · ETag · MIME · 바이트 · 헤더 제외 | 사용 중 (#508 · #796, `ProductAdminAuditAction`) |
+| product | `PAGE_IMAGE_UPLOAD_ISSUE` · `PAGE_IMAGE_UPLOAD_CONFIRM` (대상 `page-document:<pageId>`) — 업로드 키 · 자산 ID · 객체 키 · URL · ETag 제외. 이미지 미리보기 GET 은 감사하지 않는다 | 사용 중 (#75, `ProductAdminAuditAction`) |
 | product | `SIZE_CHART_DRAFT_CREATE` (`product:<id>`) · `SIZE_CHART_DRAFT_REFRESH` · `SIZE_CHART_DRAFT_APPLY` (`size-chart-draft:<id>`) · `SIZE_CHART_DRAFT_BATCH_CREATE` (고정 `size-chart-draft:batch`) — 일괄 제출은 항목마다 `SIZE_CHART_DRAFT_CREATE` 한 줄과 배치 한 줄(결과를 돌려줬으면 항목 일부 실패여도 `SUCCESS`. 요청 형식(DTO) 400 은 퍼사드에 닿지 않아 무감사, 퍼사드에 도달한 400 · 벌크 조회 503 은 `FAILURE`, 항목이 비어 운영자를 모르면 `-`). 원문 텍스트 · 이미지 · 상품 아이디 목록 제외 | 사용 중 (#217 · #737, `ProductAdminAuditAction`) |
 | product | `DISPLAY_SECTION_CREATE` · `DISPLAY_SECTION_UPDATE` · `DISPLAY_SECTION_DELETE` (`display-section:<id>`) · `DISPLAY_SECTION_REORDER` (고정 `display-section:order`) · `LOOK_CREATE` · `LOOK_UPDATE` · `LOOK_DELETE` (`look:<id>`) · `LOOK_REORDER` (고정 `look:order`) — 아이디를 받기 전 생성 실패는 `-`, 저장 뒤 롤백된 생성은 발급됐던 아이디로 `FAILURE`. UseCase 안의 도메인 400(잠금 전 규칙 판정 · 순서 집합 불일치)도 `FAILURE` 다(본문 `@Valid` 400 · 401 · 403 은 무감사). 제목 · 문구 · 링크 · 미디어 · 이미지 주소 · 구성 상품 · 순서 변경의 아이디 목록은 싣지 않는다. 전시 미리보기(`DisplayPreviewAdminController#preview`)는 저장이 없어 `@AdminAuditExempt` | 사용 중 (#163 PR-C, `ProductAdminAuditAction`) — Facade 쓰기 트랜잭션 안에서 불러 커밋 결과로 남는다(롤백 · 커밋 실패는 `FAILURE`) |
 | product | `STOCK_ADJUST` (`sku:<skuId>`) · `SKU_COST_CREATE` (`sku:<skuId>` — 원가 행 아이디가 아니라 SKU) · `PRODUCT_DRAFT_CREATE` · `PRODUCT_DRAFT_REJECT` · `PRODUCT_DRAFT_GENERATE` · `PRODUCT_DRAFT_REFRESH` · `PRODUCT_DRAFT_REGENERATE` · `PRODUCT_DRAFT_APPLY` · `PRODUCT_DRAFT_APPLY_TO_PRODUCT`(#359 B1 · B2b · B3 · C2 · #797) (`product-draft:<id>`, 회차 · 작업 아이디 · 입력 hash · 적용 검토 값 · 만든 상품 · 대상 상품 아이디는 싣지 않는다 — 적용의 정본은 초안의 적용 기록) — Processor 가 초안을 돌려주기 전의 생성 실패(검증 · 저장 단계 예외)는 `-`, 저장 뒤 롤백된 생성은 발급됐던 아이디로 `FAILURE`. 이미 거절한 초안의 재전송(그대로 200)은 `SUCCESS` 다. UseCase 안의 도메인 400(원가 적용 시작이 미래 · 초안 대표 이미지 중복 등)도 `FAILURE` 다(본문 `@Valid` 400 · 401 · 403 은 무감사). 잠금 · 동시 변경 예외를 바꾼 409(`SKU_COST_005` · `PRODUCT_DRAFT_025`)도 `FAILURE` 다. 재고의 수량 · 기대 수량 · 관리 여부 · 사유 · 메모, 원가의 금액 · 통화 · 유형 · 적용 시각 · 사유, 초안의 입력 사실 · 문구 · 이미지 · 생성 결과 · 거절 사유는 싣지 않는다. **`FAILURE` 는 "요청이 오류로 끝났다" 이지 "반영되지 않았다" 가 아니다** — 정본은 이력 표(`stock_adjustment_history` · `sku_cost` · `product_draft`)다 | 사용 중 (#163 PR-C′, 이력 표 + 줄, `ProductAdminAuditAction`) — Facade 쓰기 트랜잭션 안에서 불러 커밋 결과로 남는다(롤백 · 커밋 실패는 `FAILURE`). 행위자는 access 토큰의 memberId. product 의 감사 대기 목록은 이 PR 로 비었다 |

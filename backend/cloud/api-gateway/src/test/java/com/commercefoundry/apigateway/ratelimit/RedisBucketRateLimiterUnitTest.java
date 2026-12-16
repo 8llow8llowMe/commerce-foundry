@@ -40,7 +40,7 @@ class RedisBucketRateLimiterUnitTest {
 
         assertThat(registered).containsOnlyKeys(
             "cart-merge", "cart-write", "order-quote", "order-write", "payment-write", "support-write", "support-guest-session",
-            "analytics-events", "admin-page-draft-write");
+            "analytics-events", "admin-page-image-upload", "admin-page-draft-write");
         RedisRateLimiter.Config merge = registered.get("cart-merge");
         assertThat(merge.getReplenishRate()).isEqualTo(1);
         assertThat(merge.getRequestedTokens()).isEqualTo(10);
@@ -65,6 +65,10 @@ class RedisBucketRateLimiterUnitTest {
         assertThat(adminPageDraft.getReplenishRate()).isEqualTo(1);
         assertThat(adminPageDraft.getRequestedTokens()).isEqualTo(5);
         assertThat(adminPageDraft.getBurstCapacity()).isEqualTo(25);
+        RedisRateLimiter.Config adminPageImageUpload = registered.get("admin-page-image-upload");
+        assertThat(adminPageImageUpload.getReplenishRate()).isEqualTo(1);
+        assertThat(adminPageImageUpload.getRequestedTokens()).isEqualTo(1);
+        assertThat(adminPageImageUpload.getBurstCapacity()).isEqualTo(20);
     }
 
     @Test
