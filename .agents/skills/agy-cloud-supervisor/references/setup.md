@@ -18,24 +18,28 @@
 
 [배정 메시지](operations.md#배정-메시지)를 장부 폴더의 파일(`messages/<배정 키>.txt`, UTF-8 no BOM)로 저장한다.
 
-### 방식 A: Antigravity 원격 에이전트 (`agy --remote-agent`)
+### 방식 A: Antigravity 원격 에이전트 (`agy --remote-agent`, Google Cloud ACE uVM)
+
+`agy --remote-agent`는 현재 `--print`(`-p`)를 지원하지 않는다(2026-12-16 실측: `error: --remote-agent does not support --print yet`).
+대신 [dispatch-remote-slot.py](../scripts/dispatch-remote-slot.py)가 창 없이(`CREATE_NO_WINDOW`) `agy --remote-agent --model <모델ID> --log-file <로그> -i <프롬프트>`를 실행해 Google 클라우드 `ACE uVM` 기동과 대화 ID 발급을 확인한 뒤 로컬 CLI 프로세스를 정리한다.
 
 ```powershell
-# 새 원격 세션으로 배정 (비대화형 백그라운드 실행, JSON 출력으로 conversation ID 확보)
-Get-Content -Raw -Encoding UTF8 "<메시지 파일>" | agy --remote-agent --project "<프로젝트>" -p --model gemini-4-neon-high --output-format json
+# 새 원격 세션으로 배정 (창 없음, JSON으로 projectId · conversationId · vmId · resumeCommand 반환)
+python -X utf8 .agents/skills/agy-cloud-supervisor/scripts/dispatch-remote-slot.py `
+  --project "<원격 프로젝트 이름 또는 ID>" `
+  --model gemini-4-neon-high `
+  --message-file "<메시지 파일>" `
+  --log-file "..\commerce-foundry-wt\.tmp\agy-cloud-supervisor\logs\<배정 키>.log"
 ```
 
-- `--project`를 생략하면 이 머신의 기본 원격 프로젝트가 사용된다.
-- 응답 JSON에서 반환된 대화 ID를 장부의 `session`에 기록한다.
-- 기존 원격 대화에 후속 지시(CI 실패·충돌·재배정)를 보낼 때:
-
-```powershell
-Get-Content -Raw -Encoding UTF8 "<메시지 파일>" | agy --remote-agent -r "<대화 ID>" -p --model gemini-4-neon-high --output-format json
-```
-
-- **S1을 먼저 열어 배정한 뒤, 이슈 번호가 든 원격 브랜치가 올라오는지 본다**(`git ls-remote --heads origin`, 최대 15분). 브랜치가 올라오면 원격 환경·스킬·GitHub 권한이 정상이므로 나머지 슬롯을 열어 배정한다.
-- 15분 안에 브랜치도 이슈 댓글도 없으면 나머지를 열지 말고, 원격 환경 오류를 사용자에게 보고한다.
-- 명령이 실패하면 같은 메시지를 즉시 재전송하지 않는다. `agy conversations list`와 GitHub를 먼저 확인한다.
+- **1회 사전 준비 (필수)**: 지정할 원격 프로젝트(`--project`)에 Antigravity App/Web의 **Remote > GitHub Repositories** (또는 대화형 `/projects`)로 `8llow8llowMe/commerce-foundry` 저장소가 연결되어 있어야 한다.
+- `--project`를 생략하면 이 머신의 기본 원격 프로젝트가 사용된다. 단, 처음 자동 생성된 빈 `CLI Project`에는 저장소가 연결되어 있지 않으므로 반드시 저장소가 연결된 원격 프로젝트 이름 또는 ID를 지정한다.
+- 반환 JSON의 `projectId` · `conversationId` · `vmId`를 장부의 `slots.S<n>`에 기록한다.
+- 사용자가 나중에 직접 열어 확인하려면 Antigravity App/Web의 Remote 대화 목록 또는 반환된 `resumeCommand`(`agy --remote-agent --project <projectId> -r <conversationId>`)를 실행한다.
+- **후속 지시 (CI 실패 · 충돌 · rebase)**: `agy --remote-agent -r <id> -i`는 실측상 기존 대화에 이어 붙이지 않고 새 원격 대화를 생성하므로(2026-12-16 확인), 후속 지시도 동일한 `--project`에 `dispatch-remote-slot.py`로 PR 번호·기존 브랜치명·HEAD SHA·실패 로그 요약을 담아 새 원격 VM 세션으로 전달한다.
+- **S1을 먼저 열어 배정한 뒤, 이슈 번호가 든 원격 브랜치가 올라오는지 본다**(`git ls-remote --heads origin`, 최대 15분). 브랜치가 올라오면 원격 환경·GitHub 권한이 정상이므로 나머지 슬롯을 열어 배정한다.
+- 15분 안에 브랜치도 이슈 댓글도 없으면 나머지를 열지 말고, 원격 프로젝트의 저장소 연결·GitHub 권한·환경 설정(`/env-setup`)을 확인하도록 사용자에게 보고한다.
+- 스크립트가 실패(`ok: false`)하면 같은 메시지를 즉시 재전송하지 않는다. `logFile`에서 실제 원인을 확인해 보고한다.
 
 ### 방식 B: 로컬 격리 `/swarm` 병렬 (사용자가 명시적으로 선택한 경우만)
 
@@ -76,6 +80,7 @@ Get-Content -Raw -Encoding UTF8 "<메시지 파일>" | agy --remote-agent -r "<�
   "slots": {
     "S1": {
       "session": "<conversation id>",
+      "vmId": "<ACE uVM id>",
       "name": "AGY S1",
       "model": "gemini-4-neon-high",
       "status": "RUNNING",
