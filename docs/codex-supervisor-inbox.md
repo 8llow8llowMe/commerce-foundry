@@ -110,7 +110,7 @@ python -B -X utf8 scripts/codex_team.py ack supervisor <메시지-ID> received
 
 ## 5분 감시와 승인된 Cloud PR 자동 rebase
 
-이 절은 저장소 감시 명령을 단독으로 운영하는 경우에 적용한다. Cloud 감독 분리형 프로필의 1분 머지, 1분 PR 후속 조치, 5분 슬롯 점검과 대기열 처리기 인수는 [Cloud 감독 예약 실행](../.agents/skills/cloud-supervisor/references/setup.md#프로필과-예약-실행)을 따른다. 해당 프로필에서는 5분 감시를 관측과 Cloud 요약에 사용하고 승인된 자동 머지는 전용 1분 작업이 처리한다.
+이 절은 저장소 감시 명령을 단독으로 운영하는 경우에 적용한다. Cloud 감독 프로필의 1분 GitHub PR 감시·자동 머지·이슈 정리와 5분 Codex Cloud 세션 배정은 [Cloud 감독 예약 실행](../.agents/skills/cloud-supervisor/references/setup.md#프로필과-예약-실행)을 따른다. 해당 프로필에서는 승인된 자동 머지를 1분 GitHub 작업이 담당한다.
 
 단독 운영 시 감독은 검증된 저장소 버전에서 기존 PR 감시 작업을 5분 반복으로 전환한다. Windows 작업 스케줄러에서 현재 작업의 동작, 트리거, 계정, 작업 폴더와 설정 경로를 확인한다. 기존 작업을 비활성화하고 실행 중인 인스턴스가 끝난 뒤 같은 작업을 수정하거나 교체한다. 이미 같은 저장소를 감시하는 다른 작업이나 반복 프로세스가 있으면 먼저 종료한다. 한 PC와 한 작업을 사용하며 다중 인스턴스 정책은 `IgnoreNew`(새 인스턴스를 시작하지 않음)로 설정한다. 동일한 운영 팀 DB와 JSON을 사용하고 기존 상태를 이관할 때는 `--legacy-state`를 유지한다.
 
