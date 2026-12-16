@@ -1229,7 +1229,7 @@ order → delivery 역방향 호출은 두지 않는다(`service-inventory.md` �
   주문이 아직 배송 중이라 반품 · 구매 확정을 할 수 없는데 배송 완료로 보이면 고객 화면이 주문 상세와 어긋나고, order 가 거절하면 되돌려질 수도 있다. 어드민 응답은 송장 그대로다.
 - **자동 구매 확정** (#18 PR-C) — `OrderAutoConfirmationScheduler → OrderAutoConfirmationUseCase → OrderAutoConfirmationFacade → OrderAutoConfirmationProcessor` 순서다.
   `order.purchase-confirmation.auto` 기본값은 `enabled=true`, `period=7d`(1d~30d, 양 끝 포함), `interval=1h`(1ms 이상), `batch-size=100`(1~100),
-  `max-batches-per-run=10`(1~10)이며 잘못된 설정은 기동을 막는다. test 프로파일은 `enabled=false`다. 첫 실행도 interval 뒤에 시작하고 실행 종료 뒤 같은 간격을 둔다.
+  `max-batches-per-run=10`(1~10), 재접수 유예(#722) `return-reapply-grace=7d`(1d~90d) · `return-reapply-cap-extension=30d`(1d~90d, 상한 M = period + 이 값)이며 잘못된 설정은 기동을 막는다. test 프로파일은 `enabled=false`다. 첫 실행도 interval 뒤에 시작하고 실행 종료 뒤 같은 간격을 둔다.
   실행 시작에 `now` 와 `cutoff = now - period`를 마이크로초로 잘라 고정한다.
   `status = DELIVERED and delivered_at <= cutoff and (auto_confirm_due_at is null or auto_confirm_due_at <= now)`를 `(delivered_at, id)` 오름차순 키셋으로 읽는다(#722 — 반품 재접수 유예, 아래 §5).
   첫 배치 · 다음 배치를 분리하고 다음 배치는 같은 뜻의 하한 `delivered_at >= afterDeliveredAt`도 적어 기존 `idx_orders_status_delivered_at_id`를 재사용한다.

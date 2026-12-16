@@ -37,7 +37,7 @@ and (auto_confirm_due_at is null or auto_confirm_due_at <= now)
 ```
 
 - 정각 판정은 기존과 같다 — 기한 `<= now` 면 확정이다.
-- 설계 검토안의 `(due is null and delivered_at <= cutoff) or due <= now` 와 같은 뜻이다. 기한이 항상 `deliveredAt + P` 이상이라 `due <= now` 인 행은 `delivered_at <= cutoff` 범위 안에 있다.
+- 기한을 정한 뒤 P 를 바꾸지 않으면 설계 검토안의 `(due is null and delivered_at <= cutoff) or due <= now` 와 같은 뜻이다. 기한이 항상 `deliveredAt + P` 이상이라 `due <= now` 인 행은 `delivered_at <= cutoff` 범위 안에 있다.
   그래서 키셋 정렬키 `(delivered_at, id)` 와 기존 `idx_orders_status_delivered_at_id` 를 그대로 쓰고 새 인덱스를 두지 않는다.
   기한을 정한 뒤 설정 P 를 늘리면 두 조건 중 늦은 쪽을 따른다 — 어느 경우에도 기본 기한보다 앞당겨 확정하지 않는다.
 - 유예 중인 주문은 기한까지 매 실행의 키셋 범위 안에서 걸러진다. 유예는 상한 M 안에 끝나므로 걸러지는 행 수는 거절된 주문 수로 제한된다.
@@ -53,18 +53,26 @@ and (auto_confirm_due_at is null or auto_confirm_due_at <= now)
 
 | 키 | 기본값 | 뜻 |
 |---|---|---|
-| `return-reapply-grace` | `7d` | N — 정리 시각부터의 유예 |
-| `return-reapply-cap-extension` | `30d` | M − P — 상한 M 은 `period + 이 값` 이다 |
+| `return-reapply-grace` | `7d` (1d~90d) | N — 정리 시각부터의 유예 |
+| `return-reapply-cap-extension` | `30d` (1d~90d) | M − P — 상한 M 은 `period + 이 값` 이다 |
 
-## 운영 DDL
+## 운영 DDL · 배포 순서
 
-정본은 `service/order-service/src/test/resources/ddl/order-schema.sql` 이다. 운영에는 **DDL 적용 → 배포** 순서로 넣는다.
+정본은 `service/order-service/src/test/resources/ddl/order-schema.sql` 이다. 틀은 `coding-conventions.md` §9-8 이다.
 
 ```sql
+set client_encoding = 'UTF8';
+begin;
 alter table orders.orders add column auto_confirm_due_at timestamp(6) with time zone;
+comment on column orders.orders.auto_confirm_due_at is
+    '자동 구매 확정 기한 (#722). 반품 정리로 배송 완료에 돌아올 때만 채운다. null 이면 배송 완료 시각 + 기본 기간만 본다';
+commit;
 ```
 
-기존 행은 null 로 남긴다(백필 없음). 칸 설명(`comment on column`)은 정본 스냅숏을 따른다.
+- 기존 행은 null 로 남긴다(백필 없음). nullable · 기본값 없는 칸 추가라 기존 행을 다시 쓰지 않는다.
+- **DDL 적용 → 전 인스턴스 배포** 순서다(`ddl-auto=none`). DDL 없이 새 버전을 띄우면 주문 조회가 칸 없음으로 실패한다.
+- 자동 확정 배치에는 ShedLock 이 없다. 롤링 배포 중이거나 옛 버전으로 되돌리면 옛 인스턴스 배치는 기한을 보지 않아, 유예 중인 주문을 기본 기한대로 확정할 수 있다.
+  유예 중인 주문이 있는 동안 되돌려야 하면 그동안 `order.purchase-confirmation.auto.enabled=false` 로 둔다. 칸은 되돌릴 때 지우지 않는다.
 
 ## 시험
 
