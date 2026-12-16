@@ -17,6 +17,7 @@ import com.commercefoundry.domainlayer.shippingfee.application.port.out.Shipping
 import com.commercefoundry.domainlayer.shippingfee.domain.model.PostalCode;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.shared.commerce.Money;
+import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -33,7 +37,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import org.testcontainers.junit.jupiter.Container;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -48,12 +53,14 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @ActiveProfiles("test")
 @Testcontainers
 @EnabledWithDockerOrOnCi
+@Isolated("공유 PostgreSQL에서 국내 정책과 이력을 실제로 커밋한다")
+@Execution(ExecutionMode.SAME_THREAD)
 @TestPropertySource(properties = "spring.jpa.hibernate.ddl-auto=validate")
 class ShippingPolicyAdminFacadeTransactionTest {
 
-    @Container
+    // 공유 헬퍼가 컨테이너를 관리하고, @Testcontainers 표식은 모듈의 Docker 조건 검증에 사용된다.
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/delivery-schema.sql");
+    static final PostgreSQLContainer POSTGRES = DeliveryRepositoryPostgres.instance();
 
     private static final long ADMIN_MEMBER_ID = 4611686018427387904L;
     private static final RemoteAreaCommand JEJU = new RemoteAreaCommand("제주", new PostalCode("63000"), new PostalCode("63644"), Money.of(3_000, KRW));
@@ -68,20 +75,47 @@ class ShippingPolicyAdminFacadeTransactionTest {
     @MockitoBean
     private MemberDisplayNameQueryPort memberDisplayNameQueryPort;
 
-    @BeforeEach
-    void stubDisplayNames() {
-        lenient().when(memberDisplayNameQueryPort.findMaskedDisplayNames(any())).thenReturn(Map.of());
-    }
-
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    private Long createdPolicyId;
+
+    @BeforeEach
+    void setUp() {
+        assertPolicyTablesEmpty();
+        lenient().when(memberDisplayNameQueryPort.findMaskedDisplayNames(any())).thenReturn(Map.of());
+    }
+
     @AfterEach
     void cleanUp() {
-        jdbcTemplate.update("delete from delivery.shipping_policy_history_area");
-        jdbcTemplate.update("delete from delivery.shipping_policy_history");
-        jdbcTemplate.update("delete from delivery.shipping_remote_area");
-        jdbcTemplate.update("delete from delivery.shipping_policy");
+        if (createdPolicyId != null) {
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                jdbcTemplate.update("""
+                    delete from delivery.shipping_policy_history_area area
+                    using delivery.shipping_policy_history history
+                    where area.shipping_policy_history_id = history.id and history.shipping_policy_id = ?
+                    """, createdPolicyId);
+                jdbcTemplate.update("delete from delivery.shipping_policy_history where shipping_policy_id = ?", createdPolicyId);
+                jdbcTemplate.update("delete from delivery.shipping_remote_area where shipping_policy_id = ?", createdPolicyId);
+                jdbcTemplate.update("delete from delivery.shipping_policy where id = ?", createdPolicyId);
+            });
+        }
+        assertPolicyTablesEmpty();
+    }
+
+    private void assertPolicyTablesEmpty() {
+        for (String table : List.of("shipping_policy_history_area", "shipping_policy_history", "shipping_remote_area", "shipping_policy")) {
+            assertThat(count(table)).as("공유 DB의 %s 잔류 행", table).isZero();
+        }
+    }
+
+    private ShippingPolicyAdminResponse createPolicy() {
+        ShippingPolicyAdminResponse created = shippingPolicyAdminUseCase.replaceDomesticPolicy(command(3_000, null));
+        createdPolicyId = Long.valueOf(created.shippingPolicyId());
+        return created;
     }
 
     private static ShippingPolicyReplaceCommand command(long baseFee, Long version) {
@@ -95,7 +129,7 @@ class ShippingPolicyAdminFacadeTransactionTest {
     @Test
     @DisplayName("만들기 · 교체가 각각 이력을 한 건씩 남기고 최신순으로 읽힌다 — 교체한 어드민은 문자열 아이디다")
     void appendsHistoryPerReplace() {
-        ShippingPolicyAdminResponse created = shippingPolicyAdminUseCase.replaceDomesticPolicy(command(3_000, null));
+        ShippingPolicyAdminResponse created = createPolicy();
         shippingPolicyAdminUseCase.replaceDomesticPolicy(command(3_500, created.version()));
 
         PageResponse<ShippingPolicyHistoryAdminItem> histories = shippingPolicyAdminUseCase.getDomesticPolicyHistories(0, 20);
@@ -116,7 +150,7 @@ class ShippingPolicyAdminFacadeTransactionTest {
     @Test
     @DisplayName("이력 저장이 실패하면 정책 교체도 롤백된다 — 금액 · 버전 · 구간이 그대로이고 이력 행이 없다")
     void historyFailureRollsBackReplace() {
-        ShippingPolicyAdminResponse created = shippingPolicyAdminUseCase.replaceDomesticPolicy(command(3_000, null));
+        ShippingPolicyAdminResponse created = createPolicy();
         long historiesBefore = count("shipping_policy_history");
         doThrow(new DataIntegrityViolationException("history insert failed")).when(shippingPolicyHistoryRepositoryPort).insert(any());
 
