@@ -18,9 +18,11 @@ import com.commercefoundry.domainlayer.picking.domain.model.PickingExclusion;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSelection;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSnapshot;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -35,6 +37,8 @@ class PickingProcessorTest {
     private final PickingBatchRepositoryPort repository = mock(PickingBatchRepositoryPort.class);
     private final OrderPickingSnapshotProcessor snapshots = new OrderPickingSnapshotProcessor(remote);
     private final PickingBatchProcessor batches = new PickingBatchProcessor(repository, new SnowflakeIdGenerator(1, 1));
+
+    private static final Instant CLOSED_AT = Instant.parse("2026-12-16T05:10:00.123456Z");
 
     private static PickingSnapshot snapshot(long id) {
         return new PickingSnapshot(id, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 2, false)));
@@ -175,7 +179,7 @@ class PickingProcessorTest {
     @DisplayName("상세 · 검수")
     class Check {
 
-        private final PickingBatch stored = new PickingBatch(1, List.of(snapshot(1)), List.of(), List.of(), 0L);
+        private final PickingBatch stored = new PickingBatch(1, List.of(snapshot(1)), List.of(), List.of(), Set.of(1L), null, 0L);
 
         @Test
         @DisplayName("상세와 같은 수량 재검수는 저장소만 읽고 저장하지 않는다 — 원격 조회도 없다")
@@ -218,6 +222,66 @@ class PickingProcessorTest {
             assertCode(() -> batches.check(2, 1, Map.of(10L, 2L)), PickingErrorCode.BATCH_NOT_FOUND);
             assertCode(() -> batches.check(1, 1, null), PickingErrorCode.INVALID_CHECK);
             verify(repository, never()).addCheck(any());
+        }
+
+        @Test
+        @DisplayName("닫힌 묶음은 BATCH_CLOSED, 점유하지 않는 대상은 ORDER_NOT_HELD — 둘 다 저장하지 않는다")
+        void blockedChecks() {
+            given(repository.findById(1)).willReturn(Optional.of(stored.close(CLOSED_AT)));
+            given(repository.findById(2)).willReturn(Optional.of(new PickingBatch(2, List.of(snapshot(1)), List.of(), List.of(), Set.of(), null, 0L)));
+
+            assertCode(() -> batches.check(1, 1, Map.of(10L, 2L)), PickingErrorCode.BATCH_CLOSED);
+            assertCode(() -> batches.check(2, 1, Map.of(10L, 2L)), PickingErrorCode.ORDER_NOT_HELD);
+            verify(repository, never()).addCheck(any());
+        }
+    }
+
+    @Nested
+    @DisplayName("닫기")
+    class Close {
+
+        private final PickingBatch open = new PickingBatch(1, List.of(snapshot(1)), List.of(), List.of(), Set.of(1L), null, 4L);
+
+        @Test
+        @DisplayName("열린 묶음은 점유를 비운 닫힌 묶음으로 한 번 저장한다")
+        void closesOnce() {
+            given(repository.findById(1)).willReturn(Optional.of(open));
+            given(repository.close(any())).willAnswer(invocation -> invocation.<PickingBatch>getArgument(0).withVersion(5L));
+
+            PickingBatch closed = batches.close(1, CLOSED_AT);
+
+            assertThat(closed.closedAt()).isEqualTo(CLOSED_AT);
+            assertThat(closed.heldOrderIds()).isEmpty();
+            assertThat(closed.version()).isEqualTo(5L);
+            ArgumentCaptor<PickingBatch> saved = ArgumentCaptor.forClass(PickingBatch.class);
+            verify(repository).close(saved.capture());
+            assertThat(saved.getValue().version()).isEqualTo(4L);
+        }
+
+        @Test
+        @DisplayName("이미 닫힌 묶음은 저장하지 않고 처음 닫은 시각 · 버전 그대로 돌려준다")
+        void closingAgainSavesNothing() {
+            PickingBatch closed = open.close(CLOSED_AT).withVersion(5L);
+            given(repository.findById(1)).willReturn(Optional.of(closed));
+
+            assertThat(batches.close(1, CLOSED_AT.plusSeconds(60))).isSameAs(closed);
+            verify(repository, never()).close(any());
+        }
+
+        @Test
+        @DisplayName("없는 묶음은 BATCH_NOT_FOUND, 버전 충돌은 다시 시도하지 않고 CONCURRENTLY_CHANGED")
+        void notFoundAndConflict() {
+            ObjectOptimisticLockingFailureException conflict = new ObjectOptimisticLockingFailureException(PickingBatch.class, 1L);
+            given(repository.findById(2)).willReturn(Optional.empty());
+            given(repository.findById(1)).willReturn(Optional.of(open));
+            given(repository.close(any())).willThrow(conflict);
+
+            assertCode(() -> batches.close(2, CLOSED_AT), PickingErrorCode.BATCH_NOT_FOUND);
+            assertThatThrownBy(() -> batches.close(1, CLOSED_AT)).isInstanceOfSatisfying(PickingException.class, error -> {
+                assertThat(error.getErrorCode()).isEqualTo(PickingErrorCode.CONCURRENTLY_CHANGED);
+                assertThat(error).hasCause(conflict);
+            });
+            verify(repository).close(any());
         }
     }
 }

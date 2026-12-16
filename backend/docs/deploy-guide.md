@@ -1039,63 +1039,82 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 
 ### 출고 묶음 주문 점유 배포 (#742 PR-A · PR-B)
 
-새 delivery-service 는 출고 묶음이 주문을 점유하는 칼럼 `delivery.picking_order.open_order_id` 와 유일 키를 쓴다(규칙은 `api-design-guide.md` §2-20,
-결정은 [출고 묶음 재편입 결정](picking-batch-reentry-decision.md)). 새 delivery-service 기동 **전**(dev · local 포함 — `ddl-auto=update` 는 칼럼 · 유일 키를
-먼저 만들 수 있으나 `exclusion_reason` check 교체 · backfill · `ck_picking_order_open_order_id` 는 하지 않는다)에
+새 delivery-service 는 출고 묶음이 주문을 점유하는 칼럼 `delivery.picking_order.open_order_id` 와 유일 키, 묶음을 닫은 시각 `delivery.picking_batch.closed_at` 을 쓴다
+(규칙은 `api-design-guide.md` §2-20, 결정은 [출고 묶음 재편입 결정](picking-batch-reentry-decision.md)). 새 delivery-service 기동 **전**(dev · local 포함 —
+`ddl-auto=update` 는 칼럼 · 유일 키를 먼저 만들 수 있으나 `exclusion_reason` check 교체 · backfill · `ck_picking_order_open_order_id` 는 하지 않는다)에
 [picking-order-open-order-id.sql](../service/delivery-service/src/test/resources/ddl/picking-order-open-order-id.sql)을 `psql -v ON_ERROR_STOP=1 -f` 로 UTF-8 한 번 실행한다.
+PR-A · PR-B 의 DDL 을 이 한 파일에 합쳤다 — PR-A 판을 이미 돌린 dev · local 도 한 번 더 돌린다(점유는 그대로이고 `closed_at` 만 더해진다).
 테이블이 아직 없는 환경은 생성 스냅숏(`ddl/delivery-schema.sql`)을 처음 적용하면 되고 이 스크립트는 필요 없다.
 
 순서: ① 출고 묶음 생성 중지 공지(검수 · 송장은 계속해도 된다) → ② 위 스크립트 → ③ 사후 점검 · 밀린 행 현장 공지 → ④ 새 delivery-service 를 모든 인스턴스에 배포 →
-사후 점검 한 번 더 → ⑤ 생성 재개.
+사후 점검 한 번 더 → ⑤ 생성 재개. **묶음 닫기도 ⑤ 뒤부터 쓴다** — 혼합 배포 중 이전 버전 인스턴스는 `closed_at` 을 모르고 닫힌 묶음에도 검수를 기록한다.
 
 - **운영은 PR-B 와 함께** 배포한다. PR-A 만으로는 점유를 풀 API(묶음 닫기)가 없고 밀린 행의 검수를 막지 못한다. **릴리스 점검**: develop → main 릴리스에
   PR-A 만 들어가지 않게 한다 — PR-B 가 develop 에 머지되기 전이면 릴리스에서 PR-A 를 빼거나 릴리스를 미룬다.
-- 스크립트는 한 트랜잭션(`lock_timeout` 2초 · `statement_timeout` 30초)에서 `picking_order` 를 잠그고 → 자기 점검 → 칼럼 · 주석 → 사유 check 에 `IN_ANOTHER_BATCH` 추가 →
-  backfill → `uk_picking_order_open_order_id` · `ck_picking_order_open_order_id` 순서로 적용한다. 자기 점검은 `exclusion_reason` 을 보는 check 가(두 이름 있는 check 를 빼고)
-  열 check `picking_order_exclusion_reason_check` 하나뿐인지, `open_order_id` 가 이미 있으면 `bigint` 인지 보고, 아니면 `P0001` 로 아무것도 바꾸지 않는다.
-  잠금을 못 잡아도 아무것도 바뀌지 않으니 다시 돌린다.
-- **backfill** — 제외 행을 뺀 대상 행 가운데 주문별 최신 묶음(`picking_batch.created_at` 내림차순, 같으면 묶음 아이디가 큰 쪽)의 행만 점유한다. 기존 중복 묶음의
+- 스크립트는 한 트랜잭션(`lock_timeout` 2초 · `statement_timeout` 30초)에서 `picking_batch` · `picking_order` 를 앱과 같은 순서로 잠그고 → 자기 점검 → `closed_at` 칼럼 ·
+  주석 → `open_order_id` 칼럼 · 주석 → 사유 check 에 `IN_ANOTHER_BATCH` 추가 → backfill → `uk_picking_order_open_order_id` · `ck_picking_order_open_order_id` 순서로 적용한다.
+  자기 점검은 `exclusion_reason` 을 보는 check 가(두 이름 있는 check 를 빼고) 열 check `picking_order_exclusion_reason_check` 하나뿐인지, `open_order_id` 가 이미 있으면
+  `bigint` 인지, `closed_at` 이 이미 있으면 `timestamp(6) with time zone` 인지 보고, 아니면 `P0001` 로 아무것도 바꾸지 않는다. 잠금을 못 잡아도 아무것도 바뀌지 않으니 다시 돌린다.
+- **backfill** — 닫힌 묶음과 제외 행을 뺀 대상 행 가운데 주문별 최신 묶음(`picking_batch.created_at` 내림차순, 같으면 묶음 아이디가 큰 쪽)의 행만 점유한다. 기존 중복 묶음의
   행 · 품목 · 검수 이력은 지우지 않는다. 최신이 아닌 묶음의 대상 행은 **밀린 행**이다 — 그 묶음은 열린 묶음이고 행은 대상이지만 주문을 점유하지 않는다(`open_order_id` null).
-  PR-A 만으로는 밀린 묶음도 상세 · CSV · 검수가 그대로 되어 같은 주문을 점유 묶음과 밀린 묶음 두 곳에서 포장할 수 있다 — PR-B 가 밀린 행의 검수를 막는다(결정 문서 "PR-B 필수 계약").
-- **밀린 행 목록 · 현장 공지** — ③에서 아래 질의로 뽑아 "이 주문은 `holding_batch_id` 묶음에서만 작업한다"고 현장에 공지한다. 묶음 닫기를 쓰기 시작하면 닫힌 묶음의 행도
-  나오므로 배포 창에서 뽑는다.
+  밀린 행의 검수는 409 `DELIVERY_044` 로 막히지만 그 주문의 수량은 밀린 묶음의 합계 · 피킹 리스트에 남는다 — 현장 공지가 1차 방어다.
+- **밀린 행 목록 · 현장 공지** — ③에서 아래 질의로 뽑아 "이 주문은 `holding_batch_id` 묶음에서만 작업한다"고 현장에 공지한다. 밀린 묶음은 공지 뒤 닫아도 된다.
 
   ```sql
   select po.batch_id, po.order_id, held.batch_id as holding_batch_id from delivery.picking_order po
+    join delivery.picking_batch b on b.id = po.batch_id
     join delivery.picking_order held on held.open_order_id = po.order_id
-   where po.exclusion_reason is null and po.open_order_id is null
+   where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null
    order by po.order_id, po.batch_id;
   ```
 
-- **사후 점검**은 ③(스크립트 직후)과 ④ 뒤 · ⑤ 직전에 두 번 돌린다. 두 질의 모두 0행이어야 한다. 0행은 점검 시점까지 남은 행만 말한다 — 생성 중지가 지켜졌다는
+- **사후 점검**은 ③(스크립트 직후)과 ④ 뒤 · ⑤ 직전에 두 번 돌린다. 세 질의 모두 0행이어야 한다. 0행은 점검 시점까지 남은 행만 말한다 — 생성 중지가 지켜졌다는
   증거가 아니라서 재개 직전에 다시 본다.
-  - ① 점유 행이 없는 대상 주문 — 나오면 이전 버전이 점유 없이 만든 묶음의 주문이다. 생성을 멈춘 채 아래 재실행 조건 안에서 스크립트를 다시 돌린다(그 주문의 최신 묶음이 점유한다).
+  - ① 점유 행이 없는 열린 묶음 대상 주문 — 배포 창에서 나오면 이전 버전이 점유 없이 만든 묶음의 주문이다. 생성을 멈춘 채 스크립트를 다시 돌린다(그 주문의 최신 열린 묶음이
+    점유한다). 닫기를 쓰기 시작한 뒤에는 점유 묶음을 닫아 풀린 밀린 행도 여기 나온다 — 0행 기대는 배포 창에서만이다.
 
     ```sql
     select po.order_id, po.batch_id from delivery.picking_order po
-     where po.exclusion_reason is null and po.open_order_id is null
+      join delivery.picking_batch b on b.id = po.batch_id
+     where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null
        and not exists (select 1 from delivery.picking_order held where held.open_order_id = po.order_id);
     ```
 
-  - ② 점유 묶음보다 늦게 만든 비점유 대상 행 — 나오면 점유가 정해진 뒤 이전 버전 인스턴스가 같은 주문으로 묶음을 더 만든 것이다. **스크립트 재실행으로 고쳐지지 않는다**
-    (backfill 은 이미 점유된 주문을 건너뛴다). 그 묶음 · 주문을 현장에 공지하고 어느 묶음에서 작업할지 수동으로 판정한다.
+  - ② 점유 묶음보다 늦게 만든 열린 묶음의 비점유 대상 행 — 나오면 점유가 정해진 뒤 이전 버전 인스턴스가 같은 주문으로 묶음을 더 만든 것이다. **스크립트 재실행으로 고쳐지지
+    않는다**(backfill 은 이미 점유된 주문을 건너뛴다). 그 묶음 · 주문을 현장에 공지하고 어느 묶음에서 작업할지 수동으로 판정한다 — 쓰지 않을 묶음은 닫는다.
 
     ```sql
     select po.batch_id, po.order_id, held.batch_id as holding_batch_id from delivery.picking_order po
       join delivery.picking_batch b on b.id = po.batch_id
       join delivery.picking_order held on held.open_order_id = po.order_id
       join delivery.picking_batch hb on hb.id = held.batch_id
-     where po.exclusion_reason is null and po.open_order_id is null and (b.created_at, b.id) > (hb.created_at, hb.id);
+     where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null and (b.created_at, b.id) > (hb.created_at, hb.id);
     ```
 
-- **재실행** — 같은 최종 상태라 다시 돌려도 된다. 단 PR-B 의 묶음 닫기를 운영에서 쓰기 시작한 뒤에는 다시 돌리지 않는다. 닫은 묶음의 주문을 다시 점유한다.
+  - ③ 닫힌 묶음인데 점유가 남은 행 — 불변식 위반이라 그 묶음 상세 · 검수 · 닫기가 500 이다. `closed_at` 만 SQL 로 채우면 생긴다 — 닫기는 API 로만 한다.
+    나오면 그 묶음의 `closed_at` 을 null 로 되돌리고 닫기 API 로 다시 닫는다(스크립트 재실행은 고치지 않는다).
+
+    ```sql
+    select po.batch_id, po.order_id from delivery.picking_order po
+      join delivery.picking_batch b on b.id = po.batch_id
+     where b.closed_at is not null and po.open_order_id is not null;
+    ```
+
+- **재실행** — 닫기를 쓰기 시작한 뒤에도 다시 돌려도 된다. 닫힌 묶음의 행은 다시 점유하지 않는다. 단 점유 묶음을 닫아 풀린 주문에 열린 밀린 묶음이 남아 있으면
+  재실행이 그 밀린 행을 점유로 올린다(주문당 점유 1행은 그대로, 그 묶음을 닫으면 풀린다). 그 밖의 행은 바뀌지 않는다.
 - **dev · local** — dev(`application-dev.yml`)와 기존 데이터가 있는 로컬 PostgreSQL(`application-local.yml`)도 `ddl-auto=update` 라 스크립트를 적용한다. 새 앱이 먼저 떠
-  칼럼 · 유일 키를 만들었어도 그대로 돌리면 된다. 그 전까지 묶음 생성은 새 사유를 저장하지 못해 실패할 수 있다.
-  PR-A 만 있는 dev 에서는 점유를 SQL 로만 푼다 — `UPDATE delivery.picking_order SET open_order_id = NULL WHERE batch_id = <묶음 아이디>;` 운영에서는 쓰지 않는다.
-- **스크립트 없이 배포했을 때** — 운영(`ddl-auto=none`)에 스크립트 없이 새 버전이 나가면 `open_order_id` 칼럼이 없어 `picking_order` 를 읽는 출고 묶음 API(생성 · 상세 · CSV ·
-  검수)가 전부 500 이다. 생성을 멈춘 채 스크립트를 적용하거나 아래 판단으로 이전 버전으로 되돌린다.
-- **롤백 판단** — `select count(*) from delivery.picking_order where exclusion_reason = 'IN_ANOTHER_BATCH';` 가 0 이면 이전 delivery-service 로 되돌려도 안전하다
-  (넓어진 check · 새 칼럼은 이전 버전에 무해하므로 그대로 둔다). 1 이상이면 되돌리지 않고 전진 수정한다 — 이전 버전은 그 사유를 읽지 못해 그 묶음 상세가 실패한다.
-  되돌린 동안 이전 버전은 `open_order_id` 를 null 로 넣어 점유 없이 묶음을 만든다 — 다시 배포할 때 생성을 멈추고 사후 점검 ① · ②를 돌려 ①은 재실행 조건 안에서
-  스크립트 재실행, ②는 현장 공지 · 수동 판정으로 맞춘다. 별도 다운 스크립트는 두지 않는다. 새 Vault 키는 없다.
-- FE 계약: 제외 사유 `IN_ANOTHER_BATCH`, 생성 409 `DELIVERY_041` · `DELIVERY_042` 가 늘었다(리뷰어 `seonghoho`).
+  칼럼 · 유일 키를 만들었어도 그대로 돌리면 된다. 그 전까지 묶음 생성은 새 사유를 저장하지 못해 실패할 수 있다. 점유는 SQL 이 아니라 닫기 API 로 푼다.
+- **스크립트 없이 배포했을 때** — 운영(`ddl-auto=none`)에 스크립트 없이 새 버전이 나가면 `open_order_id` · `closed_at` 칼럼이 없어 출고 묶음 API(생성 · 상세 · CSV ·
+  검수 · 닫기)가 전부 500 이다. 생성을 멈춘 채 스크립트를 적용하거나 아래 판단으로 이전 버전으로 되돌린다.
+- **롤백 판단** — 아래 두 수가 모두 0 이면 이전 delivery-service 로 되돌려도 안전하다(넓어진 check · 새 칼럼은 이전 버전에 무해하므로 그대로 둔다).
+
+  ```sql
+  select count(*) from delivery.picking_order where exclusion_reason = 'IN_ANOTHER_BATCH';
+  select count(*) from delivery.picking_batch where closed_at is not null;
+  ```
+
+  하나라도 1 이상이면 되돌리지 않고 전진 수정한다 — 이전 버전은 그 사유를 읽지 못해 그 묶음 상세가 실패하고, 닫힌 묶음을 모른 채 검수를 기록한다.
+  되돌린 동안 이전 버전은 `open_order_id` 를 null 로 넣어 점유 없이 묶음을 만든다 — 다시 배포할 때 생성을 멈추고 사후 점검 ① · ②를 돌려 ①은 스크립트 재실행,
+  ②는 현장 공지 · 수동 판정으로 맞춘다. 별도 다운 스크립트는 두지 않는다. 새 Vault 키는 없다.
+- FE 계약: 제외 사유 `IN_ANOTHER_BATCH`, 생성 409 `DELIVERY_041` · `DELIVERY_042`, 닫기 API, 상세 `closedAt` · `orders[].holding`, 검수 409 `DELIVERY_043` · `DELIVERY_044`
+  가 늘었다(리뷰어 `seonghoho`). FE 반영(#742 PR-C) 전에는 두 검수 코드가 일반 실패 문구로 보이므로 닫기는 현장 공지와 함께 쓴다.

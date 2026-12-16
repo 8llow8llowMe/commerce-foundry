@@ -31,8 +31,11 @@ public enum PickingErrorCode {
     INVALID_CHECK("DELIVERY_035", "검수할 상품 옵션과 수량을 확인해 주세요.", HttpStatus.BAD_REQUEST),
     /** order 조회가 타임아웃 · 5xx · 서킷 열림 · 계약과 다른 응답이다. 묶음을 만들지 않았다 — 같은 요청을 다시 보내면 된다. */
     SNAPSHOT_UNAVAILABLE("DELIVERY_036", "주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
-    /** 같은 출고 묶음의 검수가 동시에 겹쳐 이 요청은 저장하지 않았다(버전 충돌). 새로고침한 뒤 다시 보내면 같은 수량은 이전 결과를 그대로 쓴다. */
-    CONCURRENTLY_CHANGED("DELIVERY_037", "다른 곳에서 같은 출고 묶음을 먼저 검수했습니다. 새로고침한 뒤 다시 시도해 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 같은 출고 묶음의 검수 · 닫기가 동시에 겹쳐 이 요청은 저장하지 않았다(버전 충돌). 새로고침한 뒤 다시 보내면 같은 수량은 이전 결과를 그대로 쓰고,
+     * 먼저 닫혔으면 검수는 {@link #BATCH_CLOSED} 다. 닫기는 다시 시도하지 않는다 — 진 닫기는 점유를 그대로 둔다.
+     */
+    CONCURRENTLY_CHANGED("DELIVERY_037", "다른 곳에서 같은 출고 묶음을 먼저 바꿨습니다(검수 · 닫기). 새로고침한 뒤 다시 시도해 주세요.", HttpStatus.CONFLICT),
     /** 같은 주문을 두 번 보내거나 묶음의 대상 주문 수를 넘으면 쓰기 전에 요청 전체를 거절한다. */
     INVALID_BULK_CHECK("DELIVERY_038", "서로 다른 주문을 출고 묶음의 대상 주문 수 이하로 보내 주세요.", HttpStatus.BAD_REQUEST),
     BARCODE_LOOKUP_UNAVAILABLE("DELIVERY_039", "상품 바코드를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
@@ -46,7 +49,19 @@ public enum PickingErrorCode {
      * 같은 주문을 담는 다른 생성 요청이 먼저 점유해 저장이 막혔고 다시 시도하지 않았다(최대 시도 소진 또는 요청 마감). 아무것도 저장하지 않았다 — 다시 보내면 그때 점유로 판정한다.
      * Processor 가 점유 유일 키 충돌 한 번마다 던지고, Facade 가 이 코드만 새 트랜잭션에서 다시 시도한다.
      */
-    CONCURRENTLY_CREATED("DELIVERY_042", "다른 곳에서 같은 주문으로 출고 묶음을 만들고 있습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.CONFLICT);
+    CONCURRENTLY_CREATED("DELIVERY_042", "다른 곳에서 같은 주문으로 출고 묶음을 만들고 있습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 닫힌 출고 묶음에 검수를 보냈다 — 같은 수량의 재요청도 같다. 검수 이력을 저장하지 않았다. 닫힌 묶음은 상세 · 피킹 리스트만 된다.
+     * 일괄 검수에서는 요청 전체가 이 코드다(앞서 커밋된 주문의 기록은 남는다).
+     */
+    BATCH_CLOSED(
+        "DELIVERY_043", "닫힌 출고 묶음이라 검수할 수 없습니다. 주문을 다시 포장하려면 새 출고 묶음을 만들어 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 열린 출고 묶음의 대상 주문이지만 이 묶음이 점유하지 않는다(이행 때 같은 주문의 최신 묶음에 밀린 레거시 행, #742) — 검수 이력을 저장하지 않았다.
+     * 그 주문은 점유한 다른 묶음에서 작업한다. 일괄 검수에서는 그 주문만 이 코드로 표시하고(다시 보내도 같다) 다음 주문을 처리한다.
+     */
+    ORDER_NOT_HELD(
+        "DELIVERY_044", "이 주문은 다른 출고 묶음에서 작업합니다. 이 출고 묶음에서는 검수할 수 없습니다.", HttpStatus.CONFLICT);
 
     private final String code;
     private final String message;

@@ -25,12 +25,13 @@ public class PickingBatchAdminPresenter {
         return new PickingBatchAdminResponse(
             Long.toString(batch.id()),
             batch.version(),
+            batch.closedAt(),
             batch.inspectionComplete(),
             batch.totalQuantity(),
             quantities(batch.pickingQuantities()),
             batch.orders().stream().sorted(Comparator.comparingLong(PickingSnapshot::orderId))
                 .map(order -> new PickingBatchAdminResponse.Order(Long.toString(order.orderId()), order.status(), order.countryCode(),
-                    batch.checked(order.orderId()), quantities(order.quantities()))).toList(),
+                    batch.holds(order.orderId()), batch.checked(order.orderId()), quantities(order.quantities()))).toList(),
             batch.exclusions().stream().sorted(Comparator.comparingLong(PickingExclusion::orderId))
                 .map(this::exclusion).toList(),
             batch.checks().stream().map(this::check).toList()
@@ -51,7 +52,15 @@ public class PickingBatchAdminPresenter {
                 yield new PickingBulkCheckAdminResponse.OrderResult(orderId, false,
                     CodeNameDescriptionMetadata.of(error.getCode(), "다시 시도", error.getMessage()), true);
             }
+            // 기록 없이 거절한 주문 — 같은 수량으로 다시 보내도 같아 다시 보내기 대상이 아니다
+            case PickingBulkCheckInfo.Rejected rejected ->
+                new PickingBulkCheckAdminResponse.OrderResult(orderId, false, rejectionReason(rejected.code()), false);
         };
+    }
+
+    private CodeNameDescriptionMetadata rejectionReason(PickingErrorCode error) {
+        String name = error == PickingErrorCode.ORDER_NOT_HELD ? "다른 출고 묶음에서 작업" : "검수할 수 없음";
+        return CodeNameDescriptionMetadata.of(error.getCode(), name, error.getMessage());
     }
 
     public byte[] pickingListCsv(PickingBatchInfo info) {

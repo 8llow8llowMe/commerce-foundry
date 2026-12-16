@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.picking.domain.model.PickingCheck.Failure;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingExclusion.Reason;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -28,9 +30,16 @@ class PickingBatchTest {
             new PickingSnapshot.Line(10, 2, false), new PickingSnapshot.Line(10, 3, false), new PickingSnapshot.Line(20, 1, false)));
     }
 
+    private static final Instant CLOSED_AT = Instant.parse("2026-12-16T05:10:00.123456Z");
+
     private static PickingBatch batch(PickingSnapshot... orders) {
         List<PickingSnapshot> list = List.of(orders);
         return PickingBatch.create(1, PickingSelection.judge(list.stream().map(PickingSnapshot::orderId).toList(), list));
+    }
+
+    /** 저장소에서 읽은 묶음 모양 — 점유 · 닫은 시각을 직접 정한다(버전 3). */
+    private static PickingBatch stored(List<PickingSnapshot> orders, List<PickingExclusion> exclusions, Set<Long> held, Instant closedAt) {
+        return new PickingBatch(1, orders, exclusions, List.of(), held, closedAt, 3L);
     }
 
     @Nested
@@ -211,13 +220,134 @@ class PickingBatchTest {
         @DisplayName("대상과 제외에 같은 주문이 있거나, 합쳐 20건을 넘거나, 대상에 부적격 주문이 있으면 묶음이 아니다")
         void invariants() {
             List<PickingExclusion> duplicate = List.of(new PickingExclusion(1, Reason.ORDER_NOT_FOUND));
-            assertThatThrownBy(() -> new PickingBatch(1, List.of(order(1)), duplicate, List.of(), null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(order(1)), duplicate, Set.of(), null)).isInstanceOf(IllegalArgumentException.class);
             List<PickingExclusion> twenty = LongStream.rangeClosed(2, 21).mapToObj(id -> new PickingExclusion(id, Reason.ORDER_NOT_FOUND)).toList();
-            assertThatThrownBy(() -> new PickingBatch(1, List.of(order(1)), twenty, List.of(), null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(order(1)), twenty, Set.of(), null)).isInstanceOf(IllegalArgumentException.class);
             PickingSnapshot custom = new PickingSnapshot(1, "PREPARING", "KR", List.of(new PickingSnapshot.Line(1, 1, true)));
-            assertThatThrownBy(() -> new PickingBatch(1, List.of(custom), List.of(), List.of(), null)).isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> new PickingBatch(1, List.of(), List.of(), List.of(), null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(custom), List.of(), Set.of(), null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(), List.of(), Set.of(), null)).isInstanceOf(IllegalArgumentException.class);
         }
+
+        @Test
+        @DisplayName("점유는 대상 주문의 부분집합이고, 닫힌 묶음은 점유가 없다 — 어기면 묶음이 아니다")
+        void holdingInvariants() {
+            List<PickingExclusion> excluded = List.of(new PickingExclusion(2, Reason.ORDER_NOT_FOUND));
+            assertThatThrownBy(() -> stored(List.of(order(1)), excluded, Set.of(2L), null)).as("제외 주문의 점유").isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(order(1)), List.of(), Set.of(9L), null)).as("묶음 밖 주문의 점유").isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(order(1)), List.of(), Set.of(1L), CLOSED_AT)).as("닫힌 묶음의 점유")
+                .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> stored(List.of(order(1)), List.of(), null, null)).isInstanceOf(NullPointerException.class);
+            assertThat(stored(List.of(order(1), order(2)), List.of(), Set.of(2L), null).heldOrderIds()).as("밀린 레거시 대상 1").containsExactly(2L);
+        }
+    }
+
+    @Nested
+    @DisplayName("주문 점유와 닫기 (#742)")
+    class Closure {
+
+        private static final Map<Long, Long> EXACT = Map.of(10L, 5L, 20L, 1L);
+
+        @Test
+        @DisplayName("새 묶음은 대상 주문을 모두 점유한다 — 제외 주문 · 묶음 밖 주문은 점유하지 않는다")
+        void createHoldsEveryTarget() {
+            PickingBatch created = PickingBatch.create(1, PickingSelection.judge(List.of(100L, 200L, 300L), List.of(order(100), order(200))));
+
+            assertThat(created.heldOrderIds()).containsExactlyInAnyOrder(100L, 200L);
+            assertThat(created.closed()).isFalse();
+            assertThat(created.closedAt()).isNull();
+            assertThat(created.openOrderIdOf(100)).isEqualTo(100L);
+            assertThat(created.openOrderIdOf(300)).as("제외 주문").isNull();
+            assertThat(created.holds(999)).isFalse();
+        }
+
+        @Test
+        @DisplayName("닫으면 닫은 시각을 남기고 점유를 모두 푼다 — 대상 · 제외 · 검수 이력 · 검수 완료 · 버전은 그대로다")
+        void closeReleasesEveryHoldAndKeepsHistory() {
+            PickingBatch open = stored(List.of(order(100), order(200)), List.of(new PickingExclusion(300, Reason.CANCELED_OR_EXPIRED)), Set.of(100L, 200L), null)
+                .check(100, Map.of(10L, 1L)).check(100, EXACT);
+
+            PickingBatch closed = open.close(CLOSED_AT);
+
+            assertThat(closed.closed()).isTrue();
+            assertThat(closed.closedAt()).isEqualTo(CLOSED_AT);
+            assertThat(closed.heldOrderIds()).isEmpty();
+            assertThat(closed.openOrderIdOf(100)).isNull();
+            assertThat(closed.orders()).isEqualTo(open.orders());
+            assertThat(closed.exclusions()).isEqualTo(open.exclusions());
+            assertThat(closed.checks()).isEqualTo(open.checks());
+            assertThat(closed.checked(100)).isTrue();
+            assertThat(closed.inspectionComplete()).isFalse();
+            assertThat(closed.version()).isEqualTo(open.version()).isEqualTo(3L);
+            assertThat(closed.withVersion(4L).version()).isEqualTo(4L);
+            assertThat(closed.withVersion(4L).closedAt()).isEqualTo(CLOSED_AT);
+        }
+
+        @Test
+        @DisplayName("이미 닫힌 묶음은 다시 닫아도 자신이다 — 처음 닫은 시각을 바꾸지 않는다")
+        void closingAgainReturnsTheSameBatch() {
+            PickingBatch closed = batch(order(100)).close(CLOSED_AT);
+
+            assertThat(closed.close(CLOSED_AT.plusSeconds(60))).isSameAs(closed);
+            assertThatThrownBy(() -> batch(order(100)).close(null)).isInstanceOf(NullPointerException.class);
+        }
+
+        @ParameterizedTest(name = "주문 {0}")
+        @MethodSource("com.commercefoundry.domainlayer.picking.domain.model.PickingBatchTest#ordersOfAClosedBatch")
+        @DisplayName("닫힌 묶음은 어느 주문이든 검수를 막는다 — 앞선 검수와 같은 수량의 재요청도 막고 기록하지 않는다")
+        void closedBatchBlocksEveryCheck(long orderId, Map<Long, Long> quantities) {
+            PickingBatch closed = PickingBatch.create(1, PickingSelection.judge(List.of(100L, 300L), List.of(order(100))))
+                .check(100, Map.of(10L, 1L)).close(CLOSED_AT);
+
+            assertBlocked(() -> closed.check(orderId, quantities), PickingCheckBlockedException.Reason.BATCH_CLOSED, orderId);
+            assertBlocked(() -> closed.checkSubmission(orderId, new PickingCheckSubmission(quantities, Map.of("unknown", 1L))),
+                PickingCheckBlockedException.Reason.BATCH_CLOSED, orderId);
+            assertThat(closed.checks()).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("열린 묶음이 점유하지 않는 대상(밀린 레거시 행)은 검수를 막는다 — 재요청도 같고, 점유한 대상은 그대로 검수한다")
+        void unheldTargetIsBlocked() {
+            PickingBatch lagging = stored(List.of(order(100), order(200)), List.of(new PickingExclusion(300, Reason.ALREADY_SHIPPED)), Set.of(200L), null)
+                .check(200, EXACT);
+            PickingBatch withLegacyCheck = new PickingBatch(1, lagging.orders(), lagging.exclusions(),
+                List.of(new PickingCheck(100, PickingCheck.key(EXACT), Failure.NONE)), Set.of(200L), null, 3L);
+
+            assertBlocked(() -> lagging.check(100, EXACT), PickingCheckBlockedException.Reason.ORDER_NOT_HELD, 100);
+            assertBlocked(() -> withLegacyCheck.check(100, EXACT), PickingCheckBlockedException.Reason.ORDER_NOT_HELD, 100);
+            assertThat(lagging.checked(200)).isTrue();
+            assertThat(lagging.inspectionComplete()).as("밀린 대상은 이 묶음에서 검수되지 않는다").isFalse();
+            assertThat(lagging.check(300, EXACT).checks().getLast().failure()).as("제외 주문은 기존대로 기록").isEqualTo(Failure.ORDER_NOT_IN_BATCH);
+            assertThat(lagging.check(999, EXACT).checks().getLast().failure()).as("묶음 밖 주문도 기존대로 기록").isEqualTo(Failure.ORDER_NOT_IN_BATCH);
+        }
+
+        @Test
+        @DisplayName("요청 모양 검사(주문 아이디 · 수량)가 닫힘 · 점유보다 먼저다")
+        void malformedInputComesFirst() {
+            PickingBatch closed = batch(order(100)).close(CLOSED_AT);
+            PickingBatch lagging = stored(List.of(order(100), order(200)), List.of(), Set.of(200L), null);
+
+            assertThatThrownBy(() -> closed.check(0, EXACT)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> closed.check(100, null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> lagging.check(100, null)).isInstanceOf(IllegalArgumentException.class);
+            assertThat(new PickingCheckBlockedException(1, 100, PickingCheckBlockedException.Reason.BATCH_CLOSED))
+                .isNotInstanceOf(IllegalArgumentException.class);
+        }
+
+        private static void assertBlocked(ThrowingCallable call, PickingCheckBlockedException.Reason reason, long orderId) {
+            assertThatThrownBy(call).isInstanceOfSatisfying(PickingCheckBlockedException.class, blocked -> {
+                assertThat(blocked.reason()).isEqualTo(reason);
+                assertThat(blocked.batchId()).isEqualTo(1L);
+                assertThat(blocked.orderId()).isEqualTo(orderId);
+            });
+        }
+    }
+
+    static Stream<Arguments> ordersOfAClosedBatch() {
+        return Stream.of(
+            Arguments.of(100L, Map.of(10L, 5L, 20L, 1L)),
+            Arguments.of(100L, Map.of(10L, 1L)),
+            Arguments.of(300L, Map.of(10L, 5L)),
+            Arguments.of(999L, Map.of(10L, 5L)));
     }
 
     @Nested

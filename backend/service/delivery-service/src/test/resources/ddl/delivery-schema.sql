@@ -6,6 +6,7 @@
         created_at timestamp(6) with time zone not null,
         updated_at timestamp(6) with time zone not null,
         check_count integer not null,
+        closed_at timestamp(6) with time zone,
         version bigint not null,
         primary key (id),
         constraint ck_picking_batch_check_count check (check_count >= 0)
@@ -25,6 +26,9 @@
 
     comment on column delivery.picking_batch.check_count is
         '검수 기록 수 — 기록을 더할 때마다 올려 버전 비교 갱신을 일으킨다';
+
+    comment on column delivery.picking_batch.closed_at is
+        '닫은 시각 (UTC) — null 이면 열린 묶음. 닫으면 되돌리지 않고 이 묶음의 주문 점유를 푼다';
 
     comment on column delivery.picking_batch.version is
         '낙관적 락 버전';

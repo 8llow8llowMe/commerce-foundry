@@ -2266,6 +2266,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 | `POST` 기준 경로 · `{"orderIds":["123","456"]}` | `FULFILLMENT_MANAGE` | 201 · 상세 · 생성된 상세 경로를 `Location`으로 반환 |
 | `GET /{batchId}` | `FULFILLMENT_READ` | 200 · 상세 |
 | `POST /{batchId}/orders/{orderId}/checks` · `{"quantities":{"789":2}}` | `FULFILLMENT_MANAGE` | 200 · 검수 결과를 포함한 상세 |
+| `POST /{batchId}/closure` · 본문 없음 (#742) | `FULFILLMENT_MANAGE` | 200 · 닫힌 상세(`closedAt` 있음) |
 
 - **대상 판정**은 주문 스냅숏으로 수행한다. 서로 다른 주문 1~20건 중 상품 준비 중(`PREPARING`)인 국내 일반 주문만 담고, 나머지는 `exclusions`에 주문별 사유를 남긴다. 모두 제외되면 409(`DELIVERY_033`)이며 묶음을 저장하지 않는다.
 - **주문 점유**(#742)는 한 주문을 묶음 하나만 점유하게 하는 규칙이다(이행 때 최신이 아닌 묶음에 밀린 레거시 대상 행은 점유하지 않는다 — `deploy-guide.md`).
@@ -2274,13 +2275,26 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   판정 순서는 요청 형식(400) → 주문 상태(`033`, 점유는 조회하지 않음) → 점유(`041`)다. 두 요청이 같은 주문을 동시에 담으면 DB 유일 키(`uk_picking_order_open_order_id`)가
   먼저 커밋한 쪽만 남기고, 진 쪽은 서버가 새 스냅숏으로 다시 판정한다 — 최대 3번 시도하고(처음 포함), 요청 시작 + 8초가 지나면 새 시도를 시작하지 않는다(게이트웨이 10초).
   그래도 지면 409(`DELIVERY_042`)이며 잠시 뒤 다시 보낸다.
-  묶음 닫기(점유 해제)와 주문이 담긴 묶음 조회는 #742 PR-B 다 — 그 전까지 점유는 풀리지 않는다. 결정 근거는 [출고 묶음 재편입 결정](picking-batch-reentry-decision.md).
-- **상세**는 `{batchId, version, inspectionComplete, totalQuantity, pickingQuantities, orders, exclusions, checks}`를 제공한다. 수량 항목은 `{skuId, quantity}`, 대상 주문은 `{orderId, status, countryCode, checked, quantities}`, 제외 주문은 `{orderId, reason}`, 검수 기록은 `{orderId, successful, reason, quantities}`다. ID는 문자열이고 사유는 `{code, name, description}`이다. 주문과 옵션을 ID 오름차순으로, 검수는 기록 순서대로 내린다.
+  결정 근거는 [출고 묶음 재편입 결정](picking-batch-reentry-decision.md). 주문이 담긴 묶음 조회(holdings)는 #742 PR-B2 예정이다.
+- **닫기**(#742 PR-B1)는 닫은 시각을 남기고 이 묶음이 점유하던 주문을 같은 트랜잭션에서 푼다 — 그 주문은 새 묶음에 다시 담을 수 있다(새 묶음은 그때의 주문
+  스냅숏으로 만들고 옛 검수 기록을 가져오지 않는다). 되돌리지 않는다. 닫힌 묶음은 상세 · 피킹 리스트만 되고 검수는 409(`DELIVERY_043`)다.
+  이미 닫힌 묶음을 다시 닫으면 쓰지 않고 처음 닫은 시각 · 버전의 상세로 200 이다. 같은 묶음의 검수가 먼저 저장돼 버전이 바뀌었으면 409(`037`)이고 서버는
+  다시 시도하지 않는다 — 상세를 새로 읽고 다시 닫는다(진 닫기는 아무것도 바꾸지 않았다). 닫는 사유 칸은 없고 행위자는 감사 로그가 남긴다.
+- **상세**는 `{batchId, version, closedAt, inspectionComplete, totalQuantity, pickingQuantities, orders, exclusions, checks}`를 제공한다. 수량 항목은 `{skuId, quantity}`,
+  대상 주문은 `{orderId, status, countryCode, holding, checked, quantities}`, 제외 주문은 `{orderId, reason}`, 검수 기록은 `{orderId, successful, reason, quantities}`다.
+  ID는 문자열이고 사유는 `{code, name, description}`이다. 주문과 옵션을 ID 오름차순으로, 검수는 기록 순서대로 내린다.
+  `closedAt` 은 닫은 시각(ISO-8601 UTC)이고 열린 묶음이면 null 이다. `holding` 은 이 묶음이 그 주문을 점유하는지다 — 닫힌 묶음은 모두 false 이고,
+  열린 묶음에서 false 면 이행 때 밀린 레거시 대상 행이라 검수가 409(`DELIVERY_044`)다. 밀린 주문의 수량은 합계 · 피킹 리스트 · `inspectionComplete` 계산에 그대로 남는다.
 - **검수**는 옵션 100개까지 센 수량을 양의 정수로 받는다. 빈 객체는 수량 부족으로 기록된다. 잘못된 옵션(`WRONG_SKU`), 부족(`SHORTAGE`), 초과(`EXCESS`) 등은 200의 `checks`에서 확인한다. 같은 주문·수량의 재시도는 기존 기록을 사용한다. 다른 수량으로 다시 확인해도 이전 검수 성공은 보존한다. `inspectionComplete`는 대상 주문 전부의 포장 검수 결과이며, 송장 등록은 출고 시점의 주문 상태를 다시 확인한다.
-- **오류**는 공통 봉투로 반환한다. 주문 목록 범위·형식·중복은 400(`DELIVERY_150`·`151`·`155`), 검수 맵·옵션 ID·수량은 400(`152`·`153`·`154`), 경로 ID 숫자 변환 실패는 400(`198`)이다. 없는 묶음은 404(`034`), 주문 스냅숏 조회 실패는 503(`036`)이다. 동시 검수 충돌 409(`037`)은 상세를 다시 조회한 뒤 재시도한다.
+- **오류**는 공통 봉투로 반환한다. 주문 목록 범위·형식·중복은 400(`DELIVERY_150`·`151`·`155`), 검수 맵·옵션 ID·수량은 400(`152`·`153`·`154`),
+  경로 ID 숫자 변환 실패는 400(`198`)이다. 없는 묶음은 404(`034`), 주문 스냅숏 조회 실패는 503(`036`)이다. 동시 검수 · 닫기 충돌 409(`037`)은 상세를 다시 조회한 뒤 재시도한다.
   생성의 409 `041`(대상이 모두 다른 묶음에 있음) · `042`(동시 생성 경합)는 `dataBody` 가 null 이다 — 묶음 ID 나 주문별 사유를 싣지 않는다.
-  FE 는 `IN_ANOTHER_BATCH` 사유 표시와 `041` · `042` 안내를 더하고, "다시 만들면 새 묶음" 이라는 기존 복구 안내를 고친다.
-- **감사**는 JWT 행위자로 `PICKING_BATCH_CREATE`·`PICKING_ORDER_CHECK`를 기록한다. 대상은 묶음 ID이며, 검수에 제출한 수량과 상품 옵션은 검수 이력에서 확인한다. FE 계약 리뷰어는 `seonghoho`다.
+  검수의 409 `043`(닫힌 묶음) · `044`(이 묶음이 점유하지 않는 주문 — 다른 묶음에서 작업한다)은 기록을 남기지 않는다. 같은 수량의 재요청도 닫힌 뒤에는 `043` 이다.
+  판정 순서는 요청 형식(400) → 닫힘(`043`) → 점유(`044`) → 검수 판정이다. 바코드 스캔이 섞인 단건은 상품 서비스 조회가 먼저라 그 장애면 `043` 보다 503(`039`)이 먼저다.
+  FE 는 `IN_ANOTHER_BATCH` 사유 표시와 `041` · `042` 안내를 더하고, "다시 만들면 새 묶음" 이라는 기존 복구 안내를 고친다. 닫기 버튼 · `closedAt` · `holding` 표시와
+  `043` · `044` 안내는 #742 PR-C 다 — 그 전까지 FE 는 두 코드를 일반 실패 문구로 보여 준다.
+- **감사**는 JWT 행위자로 `PICKING_BATCH_CREATE`·`PICKING_ORDER_CHECK`·`PICKING_BATCH_CLOSE`를 기록한다. 대상은 묶음 ID이며, 검수에 제출한 수량과 상품 옵션은 검수 이력에서 확인한다.
+  닫기는 커밋 뒤 `SUCCESS`(다시 닫기 포함), 400 이 아닌 실패는 `FAILURE` 다. FE 계약 리뷰어는 `seonghoho`다.
 
 #### 피킹 리스트 다운로드 (#739)
 
@@ -2311,6 +2325,8 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   `ALREADY_CHECKED`, 대상 밖 주문 `ORDER_NOT_IN_BATCH`는 단건 검수와 같은 뜻이다.
 - 주문 하나의 검수 기록은 해당 주문의 트랜잭션에서 저장한다. 동시 검수로 묶음 버전이 바뀌면 해당 주문만 `DELIVERY_037`·`retryable=true`로
   표시하고 다음 주문을 처리한다. 충돌한 주문의 새 기록은 롤백하고 앞서 커밋된 기록을 보존한다.
+- 이 묶음이 점유하지 않는 주문(#742 밀린 행)은 기록 없이 그 주문만 `DELIVERY_044`·`retryable=false`로 표시하고 다음 주문을 처리한다.
+  닫힌 묶음은 요청 전체가 409 `DELIVERY_043`이다 — 도중에 닫히면 앞서 커밋된 주문의 기록은 남는다.
 - FE #364는 충돌 건만 상세를 새로 읽은 뒤 같은 수량으로 다시 보내고, 부족·초과·다른 옵션은 수량을 바로잡은 주문만 다시 보낸다.
   같은 주문과 같은 수량을 재전송하면 성공과 실패 모두 해당 검수 기록을 재사용한다. 입력 순서만 바뀐 SKU 맵도 같게 취급한다.
   개별 결과 대신 예기치 않은 서버 오류로 끝난 경우에도 먼저 커밋된 기록은 남으므로 같은 주문·수량을 다시 보낼 수 있다.

@@ -4,9 +4,11 @@ import com.commercefoundry.domainlayer.picking.application.exception.PickingErro
 import com.commercefoundry.domainlayer.picking.application.exception.PickingException;
 import com.commercefoundry.domainlayer.picking.application.port.out.PickingBatchRepositoryPort;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
+import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckBlockedException;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckSubmission;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSelection;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Instant;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -14,7 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 출고 묶음 저장 · 조회 · 포장 검수. 원격 호출이 없다 — 트랜잭션은 여기만 건다.
+ * 출고 묶음 저장 · 조회 · 포장 검수 · 닫기. 원격 호출이 없다 — 트랜잭션은 여기만 건다.
  *
  * <p>주문 상태 · 송장 · 재고를 바꾸지 않는다. 검수에 성공해도 출고가 아니다 — 출고는 송장 등록이 한다.
  */
@@ -57,7 +59,8 @@ public class PickingBatchProcessor {
     /**
      * 주문 하나를 검수한다. 같은 주문 · 같은 수량의 재요청은 저장하지 않고 지금 묶음을 돌려준다.
      *
-     * @throws PickingException {@code BATCH_NOT_FOUND} · {@code INVALID_CHECK} · {@code CONCURRENTLY_CHANGED}(같은 묶음의 다른 검수가 먼저 저장됐다 — 아무것도 저장하지 않았다)
+     * @throws PickingException {@code BATCH_NOT_FOUND} · {@code INVALID_CHECK} · {@code BATCH_CLOSED}(닫힌 묶음) · {@code ORDER_NOT_HELD}(점유하지 않는 대상) ·
+     *                          {@code CONCURRENTLY_CHANGED}(같은 묶음의 다른 검수 · 닫기가 먼저 저장됐다) — 모두 아무것도 저장하지 않았다
      */
     @Transactional(timeout = 5)
     public PickingBatch check(long batchId, long orderId, Map<Long, Long> quantities) {
@@ -70,6 +73,11 @@ public class PickingBatchProcessor {
         PickingBatch next;
         try {
             next = batch.checkSubmission(orderId, submission);
+        } catch (PickingCheckBlockedException exception) {
+            throw new PickingException(switch (exception.reason()) {
+                case BATCH_CLOSED -> PickingErrorCode.BATCH_CLOSED;
+                case ORDER_NOT_HELD -> PickingErrorCode.ORDER_NOT_HELD;
+            }, exception);
         } catch (IllegalArgumentException exception) {
             throw new PickingException(PickingErrorCode.INVALID_CHECK, exception);
         }
@@ -78,6 +86,27 @@ public class PickingBatchProcessor {
         }
         try {
             return pickingBatchRepositoryPort.addCheck(next);
+        } catch (OptimisticLockingFailureException exception) {
+            throw new PickingException(PickingErrorCode.CONCURRENTLY_CHANGED, exception);
+        }
+    }
+
+    /**
+     * 묶음을 닫는다 — 닫은 시각을 남기고 이 묶음이 점유하던 주문을 같은 트랜잭션에서 푼다. 이미 닫힌 묶음은 저장하지 않고 그대로 돌려준다(처음 닫은 시각 · 버전).
+     * 버전 충돌은 다시 시도하지 않는다 — 진 닫기는 아무것도 저장하지 않았고 점유도 그대로다.
+     *
+     * @param now 닫은 시각(호출자가 DB 정밀도로 맞춘다)
+     * @throws PickingException {@code BATCH_NOT_FOUND} · {@code CONCURRENTLY_CHANGED}(같은 묶음의 검수 · 닫기가 먼저 저장됐다)
+     */
+    @Transactional(timeout = 5)
+    public PickingBatch close(long batchId, Instant now) {
+        PickingBatch batch = load(batchId);
+        PickingBatch closed = batch.close(now);
+        if (closed == batch) {
+            return batch;
+        }
+        try {
+            return pickingBatchRepositoryPort.close(closed);
         } catch (OptimisticLockingFailureException exception) {
             throw new PickingException(PickingErrorCode.CONCURRENTLY_CHANGED, exception);
         }

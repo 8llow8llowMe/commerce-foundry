@@ -41,5 +41,11 @@ public enum DeliveryAdminAuditAction {
     PICKING_LIST_DOWNLOAD,
 
     /** 묶음 포장 일괄 검수 — 주문별 검수 결과와 수량은 검수 이력에서 확인한다. */
-    PICKING_BULK_CHECK
+    PICKING_BULK_CHECK,
+
+    /**
+     * 출고 묶음 닫기 (#742) — 대상 {@code picking-batch:<batchId>}. 이미 닫힌 묶음을 다시 닫은 것도 {@code SUCCESS} 다. 닫은 시각은 묶음 상세가 정본이고
+     * 풀린 주문 · 사유는 싣지 않는다.
+     */
+    PICKING_BATCH_CLOSE
 }

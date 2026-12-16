@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckSubmissi
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -137,16 +138,21 @@ public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
         }
     }
 
+    /**
+     * 주문 하나의 결과 — 버전 충돌({@code 037})과 점유하지 않는 대상({@code 044})은 그 주문의 결과로 남기고 다음 주문으로 간다. 닫힌 묶음({@code 043})을 포함한
+     * 나머지 오류는 요청 전체를 끝낸다(앞서 커밋된 주문의 기록은 남는다).
+     */
     private PickingBulkCheckInfo.OrderResult checkBulkOrder(long batchId, PickingOrderCheckCommand item) {
         try {
             PickingBatch batch = batches.check(batchId, item.orderId(), item.quantities());
             PickingCheck check = submittedChecks(batch, item.orderId(), PickingCheck.key(item.quantities())).findFirst().orElseThrow();
             return new PickingBulkCheckInfo.Recorded(item.orderId(), check.failure());
         } catch (PickingException exception) {
-            if (exception.getErrorCode() != PickingErrorCode.CONCURRENTLY_CHANGED) {
-                throw exception;
-            }
-            return new PickingBulkCheckInfo.Conflict(item.orderId());
+            return switch (exception.getErrorCode()) {
+                case CONCURRENTLY_CHANGED -> new PickingBulkCheckInfo.Conflict(item.orderId());
+                case ORDER_NOT_HELD -> new PickingBulkCheckInfo.Rejected(item.orderId(), PickingErrorCode.ORDER_NOT_HELD);
+                default -> throw exception;
+            };
         }
     }
 
@@ -168,6 +174,29 @@ public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
             throw exception;
         }
         audit.pickingOrderChecked(actorMemberId, batchId, submittedChecks(batch, command.orderId(), submission.key()).anyMatch(PickingCheck::successful));
+        return response;
+    }
+
+    /**
+     * 묶음을 닫는다(#742) — 점유를 풀어 그 주문을 새 묶음에 다시 담을 수 있게 한다. 원격 호출이 없어 쓰기는 Processor 트랜잭션 한 번이고, Facade 는
+     * 트랜잭션 없이({@code NEVER}) 커밋 · 롤백이 정해진 뒤 감사를 남긴다. 이미 닫힌 묶음은 쓰지 않고 그 상세로 답한다(감사 SUCCESS).
+     * 버전 충돌({@code DELIVERY_037})은 다시 시도하지 않는다 — 먼저 저장된 검수를 운영자가 확인한 뒤 다시 닫는다.
+     */
+    @Override
+    @Transactional(propagation = Propagation.NEVER)
+    public PickingBatchAdminResponse close(long batchId, long actorMemberId) {
+        PickingBatchAdminResponse response;
+        try {
+            // DB 는 마이크로초까지 저장한다 — 응답과 재조회 · 다시 닫기의 시각이 같게 맞춘다
+            PickingBatch closed = batches.close(batchId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+            response = presenter.present(new PickingBatchInfo(closed));
+        } catch (RuntimeException exception) {
+            if (isAuditedFailure(exception)) {
+                audit.pickingBatchClosed(actorMemberId, batchId, false);
+            }
+            throw exception;
+        }
+        audit.pickingBatchClosed(actorMemberId, batchId, true);
         return response;
     }
 

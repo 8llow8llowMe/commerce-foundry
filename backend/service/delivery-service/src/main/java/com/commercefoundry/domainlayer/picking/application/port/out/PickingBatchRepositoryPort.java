@@ -9,7 +9,7 @@ import java.util.Optional;
  * 출고 묶음 저장소. 묶음 행(버전) · 담은 주문 · 제외 주문 · 상품 옵션별 수량 · 검수 기록을 한 단위로 읽고 쓴다.
  *
  * <p>새 묶음은 대상 주문을 점유한다 — 주문당 점유 1개(#742). 점유를 정하는 것은 {@link #insert} 의 원자적 저장이고, {@link #findHoldingBatchIds} 의
- * 사전 조회는 제외 사유를 붙이는 안내에만 쓴다.
+ * 사전 조회는 제외 사유를 붙이는 안내에만 쓴다. 점유는 {@link #close} 로 풀린다.
  */
 public interface PickingBatchRepositoryPort {
 
@@ -41,4 +41,14 @@ public interface PickingBatchRepositoryPort {
      * @throws org.springframework.dao.OptimisticLockingFailureException 읽은 뒤 다른 검수가 먼저 저장됐다(버전 충돌 · 순번 유일 키 충돌)
      */
     PickingBatch addCheck(PickingBatch batch);
+
+    /**
+     * 닫은 묶음을 저장한다 — 묶음 행을 버전 비교로 먼저 갱신(닫은 시각)하고, 같은 트랜잭션에서 이 묶음이 점유하던 주문을 푼다.
+     * {@code closed} 는 읽은 묶음에 {@code close} 한 결과여야 한다(버전이 있고 닫혔고 점유가 비었다). 커밋되면 풀린 주문을 새 묶음에 다시 담을 수 있다.
+     *
+     * @return 올라간 버전을 단 묶음
+     * @throws IllegalArgumentException                                  읽어 온 묶음이 아니거나 닫히지 않았거나 점유가 남았다
+     * @throws org.springframework.dao.OptimisticLockingFailureException 읽은 뒤 다른 검수 · 닫기가 먼저 저장됐다(버전 충돌) — 점유를 풀지 않았다
+     */
+    PickingBatch close(PickingBatch closed);
 }

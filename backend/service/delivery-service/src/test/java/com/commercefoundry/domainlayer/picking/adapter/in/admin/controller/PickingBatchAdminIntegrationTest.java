@@ -30,6 +30,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -54,6 +55,9 @@ class PickingBatchAdminIntegrationTest {
 
     @MockitoBean
     private SkuBarcodeQueryPort barcodes;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void persistsExclusionsAndCheckHistoryWithoutDuplicatingRetries() {
@@ -326,6 +330,113 @@ class PickingBatchAdminIntegrationTest {
         verifyNoInteractions(barcodes);
     }
 
+    @Test
+    void closesOnceReleasesTheOrderAndKeepsTheHistoryReadable() throws Exception {
+        long orderId = 601;
+        String detail = createForScan(orderId);
+        String batchId = detail.substring(detail.lastIndexOf('/') + 1);
+        String check = detail + "/orders/601/checks";
+        String bulk = """
+            {"items":[{"orderId":"601","check":{"quantities":{"10":2,"20":1}}}]}
+            """;
+        assertThat(post(check, """
+            {"quantities":{"10":2}}
+            """)).hasStatusOk();
+
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            var closed = post(detail + "/closure");
+            assertThat(closed).hasStatusOk();
+            assertThat(closed).bodyJson().extractingPath("$.dataBody.closedAt").isNotNull();
+            assertThat(closed).bodyJson().extractingPath("$.dataBody.orders[0].holding").isEqualTo(false);
+            assertThat(closed).bodyJson().extractingPath("$.dataBody.checks.length()").isEqualTo(1);
+            var fetched = mvc.get().uri(detail).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.STAFF)).exchange();
+            assertThat(fetched.getResponse().getContentAsString()).isEqualTo(closed.getResponse().getContentAsString());
+
+            // 다시 닫아도 쓰지 않는다 — 처음 닫은 시각 · 버전 그대로
+            var closedAgain = post(detail + "/closure");
+            assertThat(closedAgain).hasStatusOk();
+            assertThat(closedAgain.getResponse().getContentAsString()).isEqualTo(closed.getResponse().getContentAsString());
+
+            var single = post(check, """
+                {"quantities":{"10":2,"20":1}}
+                """);
+            assertThat(single).hasStatus(409);
+            assertThat(single).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_043");
+            var bulkResult = post(detail + "/checks", bulk);
+            assertThat(bulkResult).hasStatus(409);
+            assertThat(bulkResult).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_043");
+            assertThat(mvc.get().uri(detail + "/picking-list").accept(CSV).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.STAFF)).exchange())
+                .hasStatusOk();
+            var missing = post(PickingBatchAdminController.PATH + "/999/closure");
+            assertThat(missing).hasStatus(404);
+            assertThat(missing).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_034");
+
+            // 풀린 주문은 새 스냅숏으로 새 묶음에 다시 담긴다 — 옛 검수 기록을 가져오지 않는다
+            given(snapshots.findAll(List.of(orderId))).willReturn(List.of(new PickingSnapshot(
+                orderId, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 3, false)))));
+            var recreated = post(PickingBatchAdminController.PATH, """
+                {"orderIds":["601"]}
+                """);
+            assertThat(recreated).hasStatus(201);
+            assertThat(recreated).bodyJson().extractingPath("$.dataBody.totalQuantity").isEqualTo(3);
+            assertThat(recreated).bodyJson().extractingPath("$.dataBody.checks.length()").isEqualTo(0);
+            assertThat(recreated).bodyJson().extractingPath("$.dataBody.orders[0].holding").isEqualTo(true);
+            String newDetail = recreated.getResponse().getHeader(HttpHeaders.LOCATION);
+            String newBatchId = newDetail.substring(newDetail.lastIndexOf('/') + 1);
+
+            String actor = " actorMemberId=" + TestTokens.MEMBER_ID + " target=picking-batch:";
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
+                "action=PICKING_BATCH_CLOSE" + actor + batchId + " result=SUCCESS",
+                "action=PICKING_BATCH_CLOSE" + actor + batchId + " result=SUCCESS",
+                "action=PICKING_ORDER_CHECK" + actor + batchId + " result=FAILURE",
+                "action=PICKING_BULK_CHECK" + actor + batchId + " result=FAILURE",
+                "action=PICKING_LIST_DOWNLOAD" + actor + batchId + " result=SUCCESS",
+                "action=PICKING_BATCH_CLOSE" + actor + "999 result=FAILURE",
+                "action=PICKING_BATCH_CREATE" + actor + newBatchId + " result=SUCCESS"
+            );
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+    }
+
+    @Test
+    void refusesChecksOnAnOrderTheBatchDoesNotHold() {
+        given(snapshots.findAll(List.of(611L, 612L))).willReturn(List.of(
+            new PickingSnapshot(611, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 2, false))),
+            new PickingSnapshot(612, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)))
+        ));
+        var created = post(PickingBatchAdminController.PATH, """
+            {"orderIds":["611","612"]}
+            """);
+        assertThat(created).hasStatus(201);
+        String detail = created.getResponse().getHeader(HttpHeaders.LOCATION);
+        // 배포 점검 ②에 남는 밀린 행 — 같은 주문의 다른 열린 묶음이 점유한 채 이 묶음에도 대상으로 남았다
+        jdbc.update("update delivery.picking_order set open_order_id = null where order_id = 612");
+
+        var single = post(detail + "/orders/612/checks", """
+            {"quantities":{"10":1}}
+            """);
+        assertThat(single).hasStatus(409);
+        assertThat(single).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_044");
+        var bulk = post(detail + "/checks", """
+            {"items":[{"orderId":"612","check":{"quantities":{"10":1}}},{"orderId":"611","check":{"quantities":{"10":2}}}]}
+            """);
+        assertThat(bulk).hasStatusOk();
+        assertThat(bulk).bodyJson().extractingPath("$.dataBody.results[0].reason.code").isEqualTo("DELIVERY_044");
+        assertThat(bulk).bodyJson().extractingPath("$.dataBody.results[0].retryable").isEqualTo(false);
+        assertThat(bulk).bodyJson().extractingPath("$.dataBody.results[1].successful").isEqualTo(true);
+
+        var fetched = mvc.get().uri(detail).header(HttpHeaders.AUTHORIZATION, bearer()).exchange();
+        assertThat(fetched).bodyJson().extractingPath("$.dataBody.orders[*].holding").isEqualTo(List.of(true, false));
+        assertThat(fetched).bodyJson().extractingPath("$.dataBody.checks[*].orderId").isEqualTo(List.of("611"));
+        assertThat(fetched).bodyJson().extractingPath("$.dataBody.inspectionComplete").isEqualTo(false);
+    }
+
     /** 같은 H2 를 시험끼리 공유하고 열린 묶음이 주문을 점유하므로(#742) 시험마다 다른 주문으로 만든다. */
     private String createForScan(long orderId) {
         given(snapshots.findAll(List.of(orderId))).willReturn(List.of(new PickingSnapshot(
@@ -336,6 +447,10 @@ class PickingBatchAdminIntegrationTest {
             """.formatted(orderId));
         assertThat(created).hasStatus(201);
         return created.getResponse().getHeader(HttpHeaders.LOCATION);
+    }
+
+    private MvcTestResult post(String path) {
+        return mvc.post().uri(path).header(HttpHeaders.AUTHORIZATION, bearer()).exchange();
     }
 
     private MvcTestResult post(String path, String body) {
