@@ -21,6 +21,11 @@ import com.commercefoundry.domainlayer.picking.application.service.processor.Pic
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSelection;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSnapshot;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,8 +46,9 @@ class PickingBatchAdminFacadeTest {
     private final OrderPickingSnapshotProcessor snapshots = mock(OrderPickingSnapshotProcessor.class);
     private final PickingBatchProcessor batches = mock(PickingBatchProcessor.class);
     private final DeliveryAdminAuditProcessor audit = mock(DeliveryAdminAuditProcessor.class);
+    private final MutableClock clock = new MutableClock(Instant.parse("2026-12-16T01:00:00Z"));
     private final PickingBatchAdminFacade facade = new PickingBatchAdminFacade(snapshots, batches, mock(PickingBarcodeProcessor.class),
-        new PickingBatchAdminPresenter(), audit);
+        new PickingBatchAdminPresenter(), audit, clock);
 
     private static PickingException error(PickingErrorCode code) {
         return new PickingException(code);
@@ -76,6 +82,40 @@ class PickingBatchAdminFacadeTest {
         verify(batches, times(3)).create(SELECTION);
         verify(audit).pickingBatchCreated(eq(ACTOR), isNull(), eq(false));
         verifyNoMoreInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("요청 마감(8초)이 지난 뒤 진 시도는 다시 하지 않고 042 로 끝낸다 — 마감 전에 진 시도는 다시 한다")
+    void stopsRetryingAfterTheRequestDeadline() {
+        given(snapshots.load(ORDER_IDS)).willReturn(SELECTION);
+        // 첫 시도 5초 뒤 패배 → 마감 전이라 다시 한다, 둘째 시도 5초 뒤(요청 시작 + 10초) 패배 → 셋째를 시작하지 않는다
+        given(batches.create(SELECTION)).willAnswer(invocation -> {
+            clock.advance(Duration.ofSeconds(5));
+            throw error(PickingErrorCode.CONCURRENTLY_CREATED);
+        });
+
+        assertThatThrownBy(() -> facade.create(ORDER_IDS, ACTOR)).isInstanceOfSatisfying(PickingException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(PickingErrorCode.CONCURRENTLY_CREATED));
+
+        assertThat(PickingBatchAdminFacade.REQUEST_DEADLINE).isEqualTo(Duration.ofSeconds(8));
+        verify(snapshots, times(2)).load(ORDER_IDS);
+        verify(batches, times(2)).create(SELECTION);
+        verify(audit).pickingBatchCreated(eq(ACTOR), isNull(), eq(false));
+        verifyNoMoreInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("마감에 딱 닿은 시점에 진 시도도 다시 하지 않는다")
+    void deadlineIsExclusive() {
+        given(snapshots.load(ORDER_IDS)).willReturn(SELECTION);
+        given(batches.create(SELECTION)).willAnswer(invocation -> {
+            clock.advance(PickingBatchAdminFacade.REQUEST_DEADLINE);
+            throw error(PickingErrorCode.CONCURRENTLY_CREATED);
+        });
+
+        assertThatThrownBy(() -> facade.create(ORDER_IDS, ACTOR)).isInstanceOf(PickingException.class);
+
+        verify(batches).create(SELECTION);
     }
 
     @Test
@@ -114,5 +154,33 @@ class PickingBatchAdminFacadeTest {
 
         verify(snapshots).load(ORDER_IDS);
         verifyNoInteractions(batches, audit);
+    }
+
+    private static final class MutableClock extends Clock {
+
+        private Instant now;
+
+        private MutableClock(Instant now) {
+            this.now = now;
+        }
+
+        void advance(Duration duration) {
+            now = now.plus(duration);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
     }
 }

@@ -8,7 +8,7 @@ import java.util.Optional;
 /**
  * 출고 묶음 저장소. 묶음 행(버전) · 담은 주문 · 제외 주문 · 상품 옵션별 수량 · 검수 기록을 한 단위로 읽고 쓴다.
  *
- * <p>열린 묶음은 대상 주문을 점유한다 — 주문당 열린 묶음 1개(#742). 점유를 정하는 것은 {@link #insert} 의 유일 키이고, {@link #findHoldingBatchIds} 의
+ * <p>새 묶음은 대상 주문을 점유한다 — 주문당 점유 1개(#742). 점유를 정하는 것은 {@link #insert} 의 원자적 저장이고, {@link #findHoldingBatchIds} 의
  * 사전 조회는 제외 사유를 붙이는 안내에만 쓴다.
  */
 public interface PickingBatchRepositoryPort {
@@ -25,7 +25,7 @@ public interface PickingBatchRepositoryPort {
     Map<Long, Long> findHoldingBatchIds(Collection<Long> orderIds);
 
     /**
-     * 새 묶음을 저장한다(persist). 검수 기록이 없고 버전이 null 이어야 한다. 대상 주문은 이 묶음이 점유한다 — 대상 행을 주문 아이디 오름차순으로 넣는다.
+     * 새 묶음을 저장한다(persist). 검수 기록이 없고 버전이 null 이어야 한다. 대상 주문 점유는 원자적이다 — 모두 점유하거나 하나도 점유하지 않는다.
      *
      * @return 저장된 버전을 단 묶음
      * @throws org.springframework.dao.OptimisticLockingFailureException 다른 열린 묶음이 대상 주문을 먼저 점유했다(점유 유일 키 충돌).

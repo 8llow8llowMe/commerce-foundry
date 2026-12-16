@@ -2268,10 +2268,12 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 | `POST /{batchId}/orders/{orderId}/checks` · `{"quantities":{"789":2}}` | `FULFILLMENT_MANAGE` | 200 · 검수 결과를 포함한 상세 |
 
 - **대상 판정**은 주문 스냅숏으로 수행한다. 서로 다른 주문 1~20건 중 상품 준비 중(`PREPARING`)인 국내 일반 주문만 담고, 나머지는 `exclusions`에 주문별 사유를 남긴다. 모두 제외되면 409(`DELIVERY_033`)이며 묶음을 저장하지 않는다.
-- **주문 점유**(#742)는 한 주문을 열린 묶음 하나에만 대상으로 담는 규칙이다. 상태 판정을 통과한 주문이 다른 열린 묶음에 이미 담겨 있으면 그 주문만 `IN_ANOTHER_BATCH`(다른 출고 묶음에 있음)로 제외하고 나머지로 묶음을 만든다(201).
+- **주문 점유**(#742)는 한 주문을 묶음 하나만 점유하게 하는 규칙이다(이행 때 최신이 아닌 묶음에 밀린 레거시 대상 행은 점유하지 않는다 — `deploy-guide.md`).
+  상태 판정을 통과한 주문을 다른 묶음이 이미 점유했으면 그 주문만 `IN_ANOTHER_BATCH`(다른 출고 묶음에 있음)로 제외하고 나머지로 묶음을 만든다(201).
   남는 대상이 없으면 409(`DELIVERY_041`)이며 묶음을 저장하지 않는다 — 기존 묶음에서 이어서 작업한다. 그래서 같은 생성 요청을 다시 보내도 이미 담긴 주문으로 새 묶음을 만들지 않는다.
   판정 순서는 요청 형식(400) → 주문 상태(`033`, 점유는 조회하지 않음) → 점유(`041`)다. 두 요청이 같은 주문을 동시에 담으면 DB 유일 키(`uk_picking_order_open_order_id`)가
-  먼저 커밋한 쪽만 남기고, 진 쪽은 서버가 새 스냅숏으로 3번까지 다시 판정한다. 그래도 지면 409(`DELIVERY_042`)이며 잠시 뒤 다시 보낸다.
+  먼저 커밋한 쪽만 남기고, 진 쪽은 서버가 새 스냅숏으로 다시 판정한다 — 최대 3번 시도하고(처음 포함), 요청 시작 + 8초가 지나면 새 시도를 시작하지 않는다(게이트웨이 10초).
+  그래도 지면 409(`DELIVERY_042`)이며 잠시 뒤 다시 보낸다.
   묶음 닫기(점유 해제)와 주문이 담긴 묶음 조회는 #742 PR-B 다 — 그 전까지 점유는 풀리지 않는다. 결정 근거는 [출고 묶음 재편입 결정](picking-batch-reentry-decision.md).
 - **상세**는 `{batchId, version, inspectionComplete, totalQuantity, pickingQuantities, orders, exclusions, checks}`를 제공한다. 수량 항목은 `{skuId, quantity}`, 대상 주문은 `{orderId, status, countryCode, checked, quantities}`, 제외 주문은 `{orderId, reason}`, 검수 기록은 `{orderId, successful, reason, quantities}`다. ID는 문자열이고 사유는 `{code, name, description}`이다. 주문과 옵션을 ID 오름차순으로, 검수는 기록 순서대로 내린다.
 - **검수**는 옵션 100개까지 센 수량을 양의 정수로 받는다. 빈 객체는 수량 부족으로 기록된다. 잘못된 옵션(`WRONG_SKU`), 부족(`SHORTAGE`), 초과(`EXCESS`) 등은 200의 `checks`에서 확인한다. 같은 주문·수량의 재시도는 기존 기록을 사용한다. 다른 수량으로 다시 확인해도 이전 검수 성공은 보존한다. `inspectionComplete`는 대상 주문 전부의 포장 검수 결과이며, 송장 등록은 출고 시점의 주문 상태를 다시 확인한다.
