@@ -24,7 +24,7 @@ public final class PageDocumentTestPostgres {
         "product.page_document"
     );
 
-    // Testcontainers가 JVM 종료 후 정리할 때까지 세 Spring 컨텍스트(영속성 · 관리자 흐름 · 스키마 2 이미지 자산)에서 연결을 유지한다.
+    // Testcontainers가 JVM 종료 후 정리할 때까지 네 Spring 컨텍스트(영속성 · 관리자 흐름 · 스키마 2 이미지 자산 · 이미지 업로드)에서 연결을 유지한다.
     private static final PostgreSQLContainer POSTGRES = start();
 
     private PageDocumentTestPostgres() {

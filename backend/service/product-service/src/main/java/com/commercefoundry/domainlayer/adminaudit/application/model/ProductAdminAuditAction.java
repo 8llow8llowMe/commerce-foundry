@@ -80,6 +80,10 @@ public enum ProductAdminAuditAction {
     PAGE_DOCUMENT_PUBLISH,
     /** 게시본을 새 초안으로 복원. 대상은 page-document:<id> */
     PAGE_DOCUMENT_RESTORE,
+    /** 페이지 이미지 업로드 발급 (#75). 대상은 업로드 키가 아니라 경로의 page-document:<id> — 키 · 서명 URL · MIME · 크기는 싣지 않는다 */
+    PAGE_IMAGE_UPLOAD_ISSUE,
+    /** 페이지 이미지 업로드 확정 (#75). 대상은 page-document:<id> — 키 형식이 틀린 실패도 같다. 업로드 키 · 자산 아이디 · 객체 키는 싣지 않는다 */
+    PAGE_IMAGE_UPLOAD_CONFIRM,
     /** 룩 생성 (#163 PR-C). 대상 {@code look:<id>} — 만들지 못했으면 {@code -} */
     LOOK_CREATE,
     /** 룩 전체 교체. 대상 {@code look:<id>} */

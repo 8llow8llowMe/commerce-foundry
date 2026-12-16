@@ -2,8 +2,11 @@ package com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.dto.reques
 
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentValidationMessage;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -51,6 +54,19 @@ public final class PageDocumentAdminRequests {
         @NotNull(message = PageDocumentValidationMessage.VERSION_POSITIVE)
         @Positive(message = PageDocumentValidationMessage.VERSION_POSITIVE)
         @JsonDeserialize(using = IntegerOnly.class) Integer expectedVersion
+    ) {
+    }
+
+    public record ImageUpload(
+        @Schema(description = "올릴 이미지 MIME. JPEG · PNG · WebP", example = "image/webp")
+        @NotNull(message = PageDocumentValidationMessage.IMAGE_TYPE_REQUIRED)
+        @Pattern(regexp = PageDocumentValidationMessage.IMAGE_TYPE_REGEX, message = PageDocumentValidationMessage.IMAGE_TYPE_FORMAT)
+        @JsonDeserialize(using = TextOnly.class) String contentType,
+
+        @Schema(description = "올릴 파일의 바이트 수 (1~10485760)", example = "1024")
+        @NotNull(message = PageDocumentValidationMessage.IMAGE_LENGTH_REQUIRED)
+        @Min(value = 1, message = PageDocumentValidationMessage.IMAGE_LENGTH_RANGE)
+        @Max(value = PageDocumentValidationMessage.IMAGE_MAX_BYTES, message = PageDocumentValidationMessage.IMAGE_LENGTH_RANGE) Long contentLength
     ) {
     }
 

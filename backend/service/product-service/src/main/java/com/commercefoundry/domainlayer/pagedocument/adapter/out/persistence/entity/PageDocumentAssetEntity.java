@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity;
 
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageAssetMediaType;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageImageAsset;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageImageFormat;
 import jakarta.persistence.CheckConstraint;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -64,4 +66,24 @@ public class PageDocumentAssetEntity {
 
     @Column(nullable = false, comment = "확정 시각 (UTC)")
     private Instant createdAt;
+
+    public static PageDocumentAssetEntity create(PageImageAsset asset) {
+        var entity = new PageDocumentAssetEntity();
+        entity.assetId = asset.assetId();
+        entity.uploadKey = asset.uploadKey();
+        entity.pageId = asset.pageId();
+        entity.mediaType = PageAssetMediaType.IMAGE;
+        entity.contentType = asset.format().contentType();
+        entity.contentLength = asset.contentLength();
+        entity.objectKey = asset.objectKey();
+        entity.uploadedBy = asset.uploadedBy();
+        entity.createdAt = asset.createdAt();
+        return entity;
+    }
+
+    public PageImageAsset toDomain() {
+        PageImageFormat format = PageImageFormat.ofContentType(contentType)
+            .orElseThrow(() -> new IllegalStateException("페이지 이미지 원장의 콘텐츠 타입이 허용 형식이 아닙니다."));
+        return new PageImageAsset(assetId, uploadKey, pageId, format, contentLength, objectKey, uploadedBy, createdAt);
+    }
 }
