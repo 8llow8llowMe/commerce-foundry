@@ -37,9 +37,9 @@ import tools.jackson.databind.json.JsonMapper;
  *   <tr><th>order-service 응답</th><th>로그 분류</th></tr>
  *   <tr><td>200 성공 봉투 + 계약을 지킨 본문</td><td>없음 — 관측 결과</td></tr>
  *   <tr><td>4xx(401 {@code SECURITY_007} · 403 {@code SECURITY_005} · 400 · 404 포함)</td><td>{@code rejected} — status · resultCode. 서킷 실패로 세지 않는다</td></tr>
- *   <tr><td>5xx(503 {@code ORDER_071} 포함)</td><td>{@code failed} — status · resultCode</td></tr>
+ *   <tr><td>5xx(503 {@code ORDER_071} 포함)</td><td>{@code failed} — status · resultCode. 서킷 실패로 센다</td></tr>
  *   <tr><td>타임아웃 · 연결 실패 · 서킷 오픈 · 그 밖의 전송 실패</td><td>{@code transport failure} · {@code circuit open} — 예외 타입</td></tr>
- *   <tr><td>200 인데 실패 봉투 · 본문 없음 · 읽지 못한 본문 · 계약 위반</td><td>{@code violates contract} — 고정된 위반 사유</td></tr>
+ *   <tr><td>200 인데 실패 봉투 · 본문 없음 · 읽지 못한 본문 · 계약 위반</td><td>{@code violates contract} — 고정된 위반 사유. 서킷 실패로 센다</td></tr>
  * </table>
  *
  * <ul>
@@ -71,16 +71,25 @@ public class MemberOrderObservationInternalResponseSupport {
     }
 
     /**
-     * 원격 호출을 서킷으로 감싸고 실패를 {@link WithdrawalException} 으로 바꾼다.
+     * 원격 호출과 응답 계약 검사를 함께 서킷으로 감싸고, 실패를 {@link WithdrawalException} 으로 바꾼다.
      *
-     * @throws WithdrawalException {@code WITHDRAWAL_CHECK_UNAVAILABLE} — 응답을 받지 못했거나 2xx 가 아니다
+     * <p>계약 검사가 서킷 안에 있어 200 계약 위반도 서킷 실패로 센다 — 읽지 못한 본문({@link DecodeException})과 같다. 계약을 어기는 응답을 계속 받으면 서킷이 열려
+     * order 를 더 부르지 않는다. 4xx({@code FeignClientException})는 계속 {@code ignore-exceptions} 로 세지 않는다.
+     *
+     * <p>계약 위반: 실패 봉투 · 헤더 · 본문 없음, 목록 없음, 항목 없음, 상태 · 유형 공백, 건수 없음 · 음수, 주문 상태 중복, auth 가 아는 주문 상태 누락(완결 목록 계약),
+     * 클레임 건수 1 미만, 모든 건수의 합이 {@code long} 을 넘음. 모르는 상태 문자열은 위반이 아니다 — 판정이 막는 쪽으로 센다.
+     *
+     * @throws WithdrawalException {@code WITHDRAWAL_CHECK_UNAVAILABLE} — 응답을 받지 못했거나, 2xx 가 아니거나, 봉투 · 본문이 계약과 다르다
      */
-    public <T> T call(Supplier<T> remoteCall) {
+    public MemberOrderObservationQueryResult observe(Supplier<Response<MemberOrderObservationInternalResponse>> remoteCall) {
         try {
-            return circuitBreaker.executeSupplier(remoteCall);
+            return circuitBreaker.executeSupplier(() -> toObservationResult(remoteCall.get()));
         } catch (CallNotPermittedException exception) {
             log.warn("order-service observation circuit open. circuitBreaker={}", CIRCUIT_BREAKER);
             throw unavailable(exception);
+        } catch (ContractViolation violation) {
+            log.warn("order-service observation violates contract. reason={}", violation.getMessage());
+            throw unavailable(violation);
         } catch (DecodeException exception) {
             // 2xx 인데 본문을 읽지 못했다(JSON 아님 · 타입 불일치) — 계약 위반이다
             log.warn("order-service observation violates contract. reason=undecodable body");
@@ -97,28 +106,19 @@ public class MemberOrderObservationInternalResponseSupport {
         }
     }
 
-    /**
-     * 관측 응답을 조회 결과로 바꾼다. 봉투나 본문이 계약과 다르면 추측하지 않고 503 이다.
-     *
-     * <p>계약 위반: 실패 봉투 · 헤더 · 본문 없음, 목록 없음, 항목 없음, 상태 · 유형 공백, 건수 없음 · 음수, 주문 상태 중복, auth 가 아는 주문 상태 누락(완결 목록 계약),
-     * 클레임 건수 1 미만. 모르는 상태 문자열은 위반이 아니다 — 판정이 막는 쪽으로 센다.
-     *
-     * @throws WithdrawalException {@code WITHDRAWAL_CHECK_UNAVAILABLE} — 봉투 · 본문이 계약과 다르다
-     */
-    public MemberOrderObservationQueryResult toObservationResult(Response<MemberOrderObservationInternalResponse> response) {
-        try {
-            if (response == null || response.dataHeader() == null || !response.dataHeader().success()) {
-                throw new ContractViolation("success envelope required");
-            }
-            MemberOrderObservationInternalResponse body = response.dataBody();
-            if (body == null) {
-                throw new ContractViolation("body required");
-            }
-            return new MemberOrderObservationQueryResult(body.observedAt(), orderCounts(body.orderStatusCounts()), claimCounts(body.claimStatusCounts()));
-        } catch (ContractViolation violation) {
-            log.warn("order-service observation violates contract. reason={}", violation.getMessage());
-            throw unavailable(violation);
+    /** 관측 응답을 조회 결과로 바꾼다. 봉투나 본문이 계약과 다르면 추측하지 않고 {@link ContractViolation} 이다(서킷 안에서 부른다). */
+    private static MemberOrderObservationQueryResult toObservationResult(Response<MemberOrderObservationInternalResponse> response) {
+        if (response == null || response.dataHeader() == null || !response.dataHeader().success()) {
+            throw new ContractViolation("success envelope required");
         }
+        MemberOrderObservationInternalResponse body = response.dataBody();
+        if (body == null) {
+            throw new ContractViolation("body required");
+        }
+        MemberOrderObservationQueryResult result =
+            new MemberOrderObservationQueryResult(body.observedAt(), orderCounts(body.orderStatusCounts()), claimCounts(body.claimStatusCounts()));
+        requireTotalWithinLong(result);
+        return result;
     }
 
     private static List<MemberOrderObservationQueryResult.OrderStatusCount> orderCounts(List<MemberOrderObservationInternalResponse.OrderStatusCount> items) {
@@ -164,6 +164,24 @@ public class MemberOrderObservationInternalResponseSupport {
             counts.add(new MemberOrderObservationQueryResult.ClaimStatusCount(item.type(), item.status(), item.refundFailure(), count));
         }
         return counts;
+    }
+
+    /**
+     * 모든 주문 · 클레임 건수의 합이 {@code long} 안이어야 한다. 건수는 음수가 아니므로 이 합이 넘치지 않으면 사유별 합(부분합)도 넘치지 않는다 —
+     * 판정이 합산 중 {@link ArithmeticException}(500)으로 깨지지 않게 여기서 관측 불가로 막는다.
+     */
+    private static void requireTotalWithinLong(MemberOrderObservationQueryResult result) {
+        try {
+            long total = 0;
+            for (MemberOrderObservationQueryResult.OrderStatusCount item : result.orderStatusCounts()) {
+                total = Math.addExact(total, item.count());
+            }
+            for (MemberOrderObservationQueryResult.ClaimStatusCount item : result.claimStatusCounts()) {
+                total = Math.addExact(total, item.count());
+            }
+        } catch (ArithmeticException overflow) {
+            throw new ContractViolation("count total overflows");
+        }
     }
 
     private static void requireNonBlank(String value, String reason) {

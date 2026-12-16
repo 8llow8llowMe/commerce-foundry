@@ -17,6 +17,6 @@ public class WithdrawalWebPresenter {
     }
 
     private static WithdrawalBlockerItem toItem(WithdrawalPreviewInfo.Blocker blocker) {
-        return WithdrawalBlockerItem.builder().code(blocker.code().name()).count(blocker.count()).build();
+        return WithdrawalBlockerItem.builder().reason(blocker.code().toMetadata()).count(blocker.count()).build();
     }
 }

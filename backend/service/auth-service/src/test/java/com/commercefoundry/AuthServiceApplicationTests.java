@@ -204,6 +204,8 @@ class AuthServiceApplicationTests {
         assertThat(orderService.getIgnoreExceptionPredicate().test(FeignException.errorStatus("observe", feignResponse(503)))).isFalse();
         assertThat(orderService.getSlidingWindowSize()).isEqualTo(20);
         assertThat(orderService.getMinimumNumberOfCalls()).isEqualTo(10);
+        assertThat(orderService.getSlowCallDurationThreshold()).isEqualTo(Duration.ofSeconds(2));
+        assertThat(orderService.getSlowCallRateThreshold()).isEqualTo(80f);
         CircuitBreakerConfig kakao = circuitBreakers.circuitBreaker("kakao").getCircuitBreakerConfig();
         assertThat(kakao.getSlidingWindowSize()).isEqualTo(10);
         assertThat(kakao.getMinimumNumberOfCalls()).isEqualTo(5);

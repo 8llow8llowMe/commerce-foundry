@@ -71,7 +71,7 @@ Order는 `GET /internal/v1/members/{memberId}/order-observation`을 `SERVICE_aut
 Auth에서 Order의 묶음 응답을 받지 못하면, 그 하위의 Payment 조회 실행 여부도 판단할 수 없다.
 서로 다른 원천이 같은 요청에서 일치하지 않을 수 있다. 예를 들어 Payment에 확정된 환불이 있어도 Order의 기록 반영은 지연될 수 있다.
 반대로 금전 원장에서 아직 확정되지 않은 행이 있어도 Order에는 별도의 복구 상태가 표시될 수 있다.
-정책 후속 단계에서 재관측과 동시 상태 변경 위험을 다룬다. 이 단계의 소비자는 집계나 부재를 탈퇴 허가·거절로 변환하지 않는다.
+정책 후속 단계에서 재관측과 동시 상태 변경 위험을 다룬다. 소비자는 관측 실패 · 누락을 0건 · 탈퇴 허가로 바꾸지 않는다. 집계로 하는 판정은 Auth BE-3a(아래, [API 설계 §2-4](api-design-guide.md#2-4-회원--인증-auth-service))만 한다.
 
 ## BE-3a 구현: 탈퇴 가능 여부 미리보기
 
@@ -84,20 +84,24 @@ Auth는 고객 API `GET /api/v1/members/me/withdrawal`(`hasRole('CUSTOMER')`, `n
   회원 ID는 access 토큰의 값만 쓰고 요청에서 받지 않는다. Facade에는 트랜잭션을 걸지 않는다.
 - 호출은 `MemberOrderObservationClient`(서비스 토큰, `contextId` `memberOrderObservationClient`, 연결 1초 · 응답 3초)와 서킷 `order-service`(4xx 제외)다.
 
-| 사유 (`blockers[].code`, 이 순서) | 세는 것 | 비고 |
-|---|---|---|
-| `ORDER_IN_PROGRESS` | `EXPIRED` · `CANCELED` · `PURCHASE_CONFIRMED` · `RETURNED` · `DELIVERED` 밖의 주문 수 | Auth가 모르는 주문 상태도 센다 |
-| `ORDER_AWAITING_PURCHASE_CONFIRMATION` | `DELIVERED` 주문 수 | `auth.withdrawal.block-delivered-orders`(기본 `true`)일 때만. 끄면 막지 않는다 |
-| `CLAIM_IN_PROGRESS` | `REFUNDED` · `COMPLETED` · `REJECTED` · `RESTORATION_FAILED` · `REFUND_FAILED` 밖의 클레임 수 | `REQUESTED` · `APPROVED`, 모르는 상태 · 모르는 유형도 센다 |
-| `REFUND_UNRESOLVED` | `REFUND_FAILED` 클레임 수 | `refundFailure`(`UNCONFIRMED` · `WAITING` · `OTHER` · null · 모르는 값)와 무관하다. 운영자 수습 전까지 막는다 |
+| 사유 (`blockers[].reason.code`, 이 순서) | 고객 표시명 (`reason.name`) | 세는 것 | 비고 |
+|---|---|---|---|
+| `ORDER_IN_PROGRESS` | 진행 중인 주문 | `EXPIRED` · `CANCELED` · `PURCHASE_CONFIRMED` · `RETURNED` · `DELIVERED` 밖의 주문 수 | Auth가 모르는 주문 상태도 센다 |
+| `ORDER_AWAITING_PURCHASE_CONFIRMATION` | 구매 확정 전 주문 | `DELIVERED` 주문 수 | `auth.withdrawal.block-delivered-orders`(기본 `true`)일 때만. 끄면 막지 않는다 |
+| `CLAIM_IN_PROGRESS` | 처리 중인 취소 · 반품 | `REFUNDED` · `COMPLETED` · `REJECTED` · `RESTORATION_FAILED` · `REFUND_FAILED` 밖의 클레임 수 | `REQUESTED` · `APPROVED`, 모르는 상태 · 모르는 유형도 센다 |
+| `REFUND_UNRESOLVED` | 확인이 필요한 환불 | `REFUND_FAILED` 클레임 수 | `refundFailure`(`UNCONFIRMED` · `WAITING` · `OTHER` · null · 모르는 값)와 무관하다. 운영자 수습 전까지 막는다 |
+
+`reason` 은 `{code, name, description}` enum metadata다. 표시명 · 설명의 정본은 `WithdrawalBlocker` 이고 아이디 · 금액 · 개인정보를 담지 않는다.
 
 - 0건인 사유는 싣지 않고, `withdrawable`은 `blockers`가 비었을 때만 `true`다. 주문 수와 클레임 수는 따로 센다(같은 주문의 클레임이 주문 사유와 함께 잡힐 수 있다).
 - **fail-closed** — 판정 기준인 상태 사본(`ObservedOrderStatus` · `ObservedClaimStatus` · `ObservedClaimType`)은 Order enum의 사본이다.
   Order가 새 상태를 추가하고 Auth 사본이 아직 갱신되지 않았다면 그 상태는 막는 쪽으로 센다.
 - **관측 불가는 판정하지 않는다** — 위 "결과의 완결성과 조회 실패" 표의 실패 행(시간 초과 · 연결 실패 · 서킷 오픈 · 5xx · 모든 4xx · 실패 봉투 · 계약 위반)은
   모두 503 `AUTH_065`다. 0건이나 `withdrawable=true`로 바꾸지 않는다. 계약 위반은 목록 · 항목 없음, 상태 · 유형 공백, 건수 없음 · 음수, 주문 상태 중복,
-  Auth가 아는 12개 주문 상태 중 하나라도 빠짐(완결 목록 계약), 클레임 건수 1 미만이다. 분류(전송 실패 · HTTP 상태와 resultCode · 계약 위반 사유)는 warn 로그로만 나누고 응답 본문 원문은 남기지 않는다.
+  Auth가 아는 12개 주문 상태 중 하나라도 빠짐(완결 목록 계약), 클레임 건수 1 미만, 모든 건수의 합이 `long` 을 넘음이다. 분류(전송 실패 · HTTP 상태와 resultCode · 계약 위반 사유)는 warn 로그로만 나누고 응답 본문 원문은 남기지 않는다.
+  계약 위반도 5xx · 읽지 못한 본문처럼 서킷 `order-service` 실패로 센다. 4xx 만 세지 않는다.
 - **Payment 원장은 연결하지 않았다** — Order 사실만으로 판정한다. 결제 원장의 `PENDING`, Order 클레임에 연결되지 않은 자동 취소 원장, PG 밖 환불은 이 판정에 없다(위 "관측의 소유권과 정본").
+  잔여 위험: `EXPIRED` 는 막지 않지만 늦은 결제 승인으로 `PAID` 가 될 수 있다 — 미리보기 뒤 · 실행 전에 바뀔 수 있으므로 실행(BE-3b)이 결제 원장과 함께 다시 본다.
 - 미리보기는 그 시점의 관측이다. 실행(BE-3b)은 같은 판정을 다시 하며 미리보기 결과를 실행 허가로 쓰지 않는다.
 
 ## 후속 합성 검증

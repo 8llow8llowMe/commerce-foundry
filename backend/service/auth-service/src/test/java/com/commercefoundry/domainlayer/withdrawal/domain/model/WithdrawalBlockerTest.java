@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.withdrawal.domain.model;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -21,6 +22,20 @@ class WithdrawalBlockerTest {
             WithdrawalBlocker.ORDER_AWAITING_PURCHASE_CONFIRMATION,
             WithdrawalBlocker.CLAIM_IN_PROGRESS,
             WithdrawalBlocker.REFUND_UNRESOLVED);
+    }
+
+    @Test
+    @DisplayName("고객 화면 metadata — code 는 enum 이름이고 표시명 · 설명이 모두 있다")
+    void metadata() {
+        assertThat(WithdrawalBlocker.ORDER_IN_PROGRESS.toMetadata())
+            .isEqualTo(CodeNameDescriptionMetadata.of("ORDER_IN_PROGRESS", "진행 중인 주문",
+                "결제 대기 · 결제 완료 · 제작 · 출고 준비 · 배송 중이거나 취소 · 반품을 요청한 주문이 있습니다."));
+        assertThat(WithdrawalBlocker.REFUND_UNRESOLVED.toMetadata().name()).isEqualTo("확인이 필요한 환불");
+        assertThat(WithdrawalBlocker.values()).allSatisfy(blocker -> {
+            assertThat(blocker.toMetadata().code()).isEqualTo(blocker.name());
+            assertThat(blocker.getDisplayName()).isNotBlank();
+            assertThat(blocker.getDescription()).isNotBlank().isNotEqualTo(blocker.getDisplayName());
+        });
     }
 
     @Test

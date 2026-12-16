@@ -4,8 +4,9 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * order-service 회원 범위 주문 · 클레임 상태 관측 (#884 BE-2 계약). 상태 문자열은 원문 그대로 담는다 — 아는 값인지 · 막는 값인지는 Processor 가 판정한다.
- * 어댑터는 계약(완결 목록 · 음수 없음 · 공백 없음 등)을 지킨 응답만 이 결과로 바꾼다.
+ * order-service 회원 범위 주문 · 클레임 상태 관측 (#884 BE-2 계약). 상태 문자열은 원문 그대로 담는다.
+ * 어댑터가 auth 도메인 상태 사본({@code ObservedOrderStatus})으로 완결 목록 계약을 검사하고(음수 · 공백 · 중복 · 건수 합 {@code long} 초과도 위반),
+ * 계약을 지킨 응답만 이 결과로 바꾼다. 차단 판정은 도메인({@code WithdrawalBlocker})이 한다.
  *
  * @param observedAt order 가 관측한 시각. 판정에는 쓰지 않는다
  * @param orderStatusCounts 주문 상태별 주문 수 — auth 가 아는 모든 주문 상태가 한 번씩 있다(0 건 포함). 모르는 상태가 더 있을 수 있다

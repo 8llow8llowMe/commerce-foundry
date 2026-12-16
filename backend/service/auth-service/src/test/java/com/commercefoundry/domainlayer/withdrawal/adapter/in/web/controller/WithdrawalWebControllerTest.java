@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.withdrawal.adapter.in.web.dto.response.Wi
 import com.commercefoundry.domainlayer.withdrawal.application.exception.WithdrawalErrorCode;
 import com.commercefoundry.domainlayer.withdrawal.application.exception.WithdrawalException;
 import com.commercefoundry.domainlayer.withdrawal.application.port.in.WithdrawalWebUseCase;
+import com.commercefoundry.domainlayer.withdrawal.domain.model.WithdrawalBlocker;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
 import com.commercefoundry.security.support.TestTokens;
@@ -57,8 +58,8 @@ class WithdrawalWebControllerTest {
     void ok() {
         given(withdrawalWebUseCase.getMyWithdrawalPreview(MEMBER_ID)).willReturn(WithdrawalPreviewResponse.builder()
             .withdrawable(false)
-            .blockers(List.of(WithdrawalBlockerItem.builder().code("ORDER_IN_PROGRESS").count(2).build(),
-                WithdrawalBlockerItem.builder().code("REFUND_UNRESOLVED").count(1).build()))
+            .blockers(List.of(WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.ORDER_IN_PROGRESS.toMetadata()).count(2).build(),
+                WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.REFUND_UNRESOLVED.toMetadata()).count(1).build()))
             .socialProviders(List.of("kakao", "naver"))
             .build());
 
@@ -68,9 +69,14 @@ class WithdrawalWebControllerTest {
         assertThat(result).headers().hasValue(HttpHeaders.CACHE_CONTROL, "no-store");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(true);
         assertThat(result).bodyJson().extractingPath("$.dataBody.withdrawable").asBoolean().isFalse();
-        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].code").isEqualTo("ORDER_IN_PROGRESS");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].reason.code").isEqualTo("ORDER_IN_PROGRESS");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].reason.name").isEqualTo("진행 중인 주문");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].reason.description")
+            .isEqualTo("결제 대기 · 결제 완료 · 제작 · 출고 준비 · 배송 중이거나 취소 · 반품을 요청한 주문이 있습니다.");
         assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].count").asNumber().isEqualTo(2);
-        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[1].code").isEqualTo("REFUND_UNRESOLVED");
+        assertThat(result).bodyJson().doesNotHavePath("$.dataBody.blockers[0].code");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[1].reason.code").isEqualTo("REFUND_UNRESOLVED");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[1].reason.name").isEqualTo("확인이 필요한 환불");
         assertThat(result).bodyJson().extractingPath("$.dataBody.socialProviders").asArray().containsExactly("kakao", "naver");
         verify(withdrawalWebUseCase).getMyWithdrawalPreview(MEMBER_ID);
     }

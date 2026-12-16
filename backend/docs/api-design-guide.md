@@ -298,7 +298,7 @@ DB 조회·트랜잭션 실패는 503 `ORDER_070`이며 정상 빈 결과는 200
   `refundFailure`는 `REFUND_FAILED`일 때만 `UNCONFIRMED`(결과 미확인, `REFUND_UNCONFIRMED`) · `WAITING`(다른 환불에 막힘, `PAYMENT_016`) · `OTHER`이고 그 밖은 null이다.
   실패 코드 원문은 내리지 않는다.
 - 주문 · 클레임 · 결제 아이디, 금액, 고객 정보는 없다. 결제 원장(payment-service)의 환불 상태는 이 응답에 없고 아직 연결하지 않았다.
-- DB 조회 · 트랜잭션 실패는 503 `ORDER_071`이며 0건으로 바꾸지 않는다. 받는 쪽은 집계나 부재를 탈퇴 허가 · 거절로 바꾸지 않는다([설계](member-withdrawal-evidence.md)).
+- DB 조회 · 트랜잭션 실패는 503 `ORDER_071`이며 0건으로 바꾸지 않는다. 받는 쪽은 관측 실패 · 누락을 0건 · 탈퇴 허가로 바꾸지 않는다. 집계로 하는 판정은 auth BE-3a(§2-4 · [설계 §BE-3a](member-withdrawal-evidence.md#be-3a-구현-탈퇴-가능-여부-미리보기))만 한다.
 
 ### 1-5f. 미처리 반품 검토 후보 조회 (order-service, #224)
 
@@ -466,7 +466,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `PATCH /api/v1/members/me` | `isAuthenticated()` | 200 바뀐 내 정보 — `{name?, phone?, marketingAgreed?}` 중 보낸 칸만 바꾼다. `marketingAgreed:false` 면 야간 수신 동의도 철회된다(#230 C2) | 400 `AUTH_1xx` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `PUT /api/v1/members/me/marketing-consent` (#230 C2) | `isAuthenticated()` | 200 `{marketingAgreed, nightAgreed, changed, processedAt}` — 본문 `{marketing, night}`(둘 다 필수). 바뀐 항목만 동의 이력을 남기고 같은 값이면 `changed:false` · `processedAt:null`. 야간은 마케팅 동의가 있어야 한다 | 400 `AUTH_113` · `AUTH_162` · `AUTH_163` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `POST /api/v1/members/me/marketing-consent/reconfirmations` (#867) | `hasRole('CUSTOMER')` | 본문 없이 200 성공 봉투. 주기가 지난 유효한 마케팅 동의에 재확인 응답을 추가한다. 동의가 없거나 아직 주기 안이면 200으로 끝낸다 | 401 `SECURITY_001` · 403 `SECURITY_005` · 404 `AUTH_003` · 409 `AUTH_004` |
-| `GET /api/v1/members/me/withdrawal` (#884 BE-3a) | `hasRole('CUSTOMER')` | 200 `{withdrawable, blockers: [{code, count}], socialProviders: [string]}` · `Cache-Control: no-store` — 탈퇴 가능 여부 미리보기(아래 "탈퇴 가능 여부 미리보기"). 아무것도 바꾸지 않는다. 회원은 토큰의 memberId 뿐이다 | 401 `SECURITY_001` · 403 `SECURITY_005`(운영자 토큰) · 404 `AUTH_003`(없음 · 탈퇴 · 활성 고객 아님) · 503 `AUTH_065` |
+| `GET /api/v1/members/me/withdrawal` (#884 BE-3a) | `hasRole('CUSTOMER')` | 200 `{withdrawable, blockers: [{reason: {code, name, description}, count}], socialProviders: [string]}` · `Cache-Control: no-store` — 탈퇴 가능 여부 미리보기(아래 "탈퇴 가능 여부 미리보기"). 아무것도 바꾸지 않는다. 회원은 토큰의 memberId 뿐이다 | 401 `SECURITY_001` · 403 `SECURITY_005`(운영자 토큰) · 404 `AUTH_003`(없음 · 탈퇴 · 활성 고객 아님) · 503 `AUTH_065` |
 | `POST /api/v1/auth/login` | `permitAll()` | 200 토큰 쌍(아래) · `Cache-Control: no-store` — 본문 `{email, password}` | 400 `AUTH_001` · `AUTH_101` · `AUTH_102` · `AUTH_104` · 429 `AUTH_040` + `Retry-After` · 503 `AUTH_013` |
 | `POST /api/v1/auth/token/reissue` | `permitAll()` | 200 토큰 쌍 · `Cache-Control: no-store` — 본문 `{refreshToken}`. 보낸 refresh 는 회전돼 더 쓰지 않는다 | 401 `AUTH_010`(없음 · 빈 값 포함) · `AUTH_011` · `AUTH_012` · 503 `AUTH_013` |
 | `POST /api/v1/auth/logout` | `isAuthenticated()` | 200 `dataBody: null` — 본문 `{refreshToken?}`(본문 생략 가능). 모르는 · 남의 refresh 여도 access 는 막고 200(멱등) | 401 `SECURITY_001` · 503 `AUTH_013` |
@@ -547,7 +547,8 @@ return ResponseEntity.ok().body(Response.success(response));
 탈퇴 가능 여부 미리보기 (#884 BE-3a, 판정 정본은 [회원 탈퇴 관측 설계](member-withdrawal-evidence.md#be-3a-구현-탈퇴-가능-여부-미리보기))
 
 - 원격 호출 전에 DB 로 회원을 읽어 활성 고객(`isActiveCustomer()`)이어야 한다. 없거나 · 탈퇴했거나 · 운영자면 404 `AUTH_003` 이고 order-service 를 부르지 않는다.
-- order-service 회원 범위 관측(§1-5e)으로 판정한다. `blockers` 는 0 건이 아닌 사유만 이 순서다 — `ORDER_IN_PROGRESS`(종결 · 배송 완료 밖의 주문 수, 모르는 상태 포함) · `ORDER_AWAITING_PURCHASE_CONFIRMATION`(배송 완료 주문 수, `auth.withdrawal.block-delivered-orders` 기본 켬일 때만) · `CLAIM_IN_PROGRESS`(접수 · 승인과 모르는 상태 · 유형의 클레임 수) · `REFUND_UNRESOLVED`(환불 실패 클레임 수, 실패 분류 무관). `withdrawable` 은 `blockers` 가 비었을 때만 `true` 다. `count` 는 숫자다(아이디가 아니다).
+- order-service 회원 범위 관측(§1-5e)으로 판정한다. `blockers[].reason` 은 enum metadata(`coding-conventions.md` §11)이고, `blockers` 는 0 건이 아닌 사유만 이 순서다 — `ORDER_IN_PROGRESS`(종결 · 배송 완료 밖의 주문 수, 모르는 상태 포함) · `ORDER_AWAITING_PURCHASE_CONFIRMATION`(배송 완료 주문 수, `auth.withdrawal.block-delivered-orders` 기본 켬일 때만) · `CLAIM_IN_PROGRESS`(접수 · 승인과 모르는 상태 · 유형의 클레임 수) · `REFUND_UNRESOLVED`(환불 실패 클레임 수, 실패 분류 무관). `withdrawable` 은 `blockers` 가 비었을 때만 `true` 다. `count` 는 숫자다(아이디가 아니다).
+  `reason.name` · `reason.description` 은 고객 화면 문구(한국어, 정본 `WithdrawalBlocker`)다 — 화면 분기는 `reason.code` 로 한다. 다른 마이페이지 API(주문 · 배송)처럼 언어별 번역은 없다.
 - `socialProviders` 는 연결된 간편 로그인 제공자 이름을 제공자 순서로 낸다. 소셜 계정 목록 API(`/social-accounts`)의 `providers` 와 같은 소문자 표기(`kakao` · `naver`)다.
 - 결제 원장(payment-service)은 아직 보지 않는다. 탈퇴 실행(BE-3b)은 이 판정을 다시 한다 — 미리보기 결과를 실행 허가로 쓰지 않는다.
 
