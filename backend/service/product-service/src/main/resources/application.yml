@@ -164,6 +164,10 @@ product-draft:
   # 매장 전체 동시 생성 3건 상한에서 한 초안이 자리를 차지하는 시간(회차 시작 기준). 지나면 방치된 초안으로 보고 세지 않는다
   generation-slot-ttl: 30m
 
+page-document:
+  # 스키마 2(이미지 블록) 저장·게시·복원. 대체 텍스트 결정 · 어드민/스토어프론트 읽기 · 운영 DDL 뒤 별도 PR 로 연다 (#75)
+  schema-v2-write-enabled: false
+
 # 기준통화 가격행 backfill 기동 실행 (#20 PR-2a, usd-pricing-guide.md §1 B1c-C). OFF · DRY_RUN · APPLY.
 # 운영 APPLY 는 사용자 승인 뒤 환경 변수 PRICE_BACKFILL_MODE 로만 켜고, 끝나면 OFF 로 되돌린다. YAML 에서 OFF 는 불리언이라 따옴표로 둔다
 price-backfill:

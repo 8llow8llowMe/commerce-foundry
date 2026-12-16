@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentExc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDraft;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -17,6 +18,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class PageDocumentDomainTest {
     private static final String EMPTY = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final String TEXT = block("text", "\"runs\":[{\"text\":\"예시 & sample\",\"marks\":[\"bold\",\"italic\"]}]");
+    private static final String ASSET = "0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64";
+    private static final String OTHER_ASSET = "9a1f2e3d-4c5b-4a69-8877-665544332211";
 
     @ParameterizedTest
     @NullAndEmptySource
@@ -65,10 +68,107 @@ class PageDocumentDomainTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"2", "0", "1.0", "\"1\"", "4294967297"})
+    @ValueSource(strings = {"3", "0", "-1", "1.0", "2.0", "\"1\"", "\"2\"", "4294967297", "4294967298"})
     void rejectsUnsupportedSchemaVersion(String version) {
         String json = "{\"schemaVersion\":" + version + ",\"blocks\":[]}";
         failsWith(() -> PageDraft.parse("Example", json), Reason.SCHEMA_VERSION);
+        failsWith(() -> PageDraft.parse("Example", json, true), Reason.SCHEMA_VERSION);
+    }
+
+    @Test
+    void closedSchemaTwoIsRejectedAsUnsupportedBeforeItsBlocksAreRead() {
+        String empty = documentV2("");
+        String invalid = documentV2(block("image", "\"assetId\":\"" + ASSET + "\",\"decorative\":false"));
+        String legacyHtml = documentV2(block("html", "\"html\":\"<script>\""));
+        for (String json : new String[] {empty, invalid, legacyHtml, documentV2(image(ASSET))}) {
+            failsWith(() -> PageDraft.parse("Example", json), Reason.SCHEMA_VERSION);
+            failsWith(() -> PageDraft.parse("Example", json, false), Reason.SCHEMA_VERSION);
+        }
+        failsWith(() -> PageDraft.parse("Example", invalid, true), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", legacyHtml, true), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void schemaOneRejectsImageBlocksEvenWhenSchemaTwoIsWritable() {
+        failsWith(() -> PageDraft.parse("Example", document(image(ASSET))), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", document(image(ASSET)), true), Reason.DOCUMENT_STRUCTURE);
+        var draft = PageDraft.parse("Example", document(TEXT), true);
+        assertThat(draft.schemaVersion()).isOne();
+        assertThat(draft.assetIds()).isEmpty();
+    }
+
+    @Test
+    void schemaTwoAcceptsDecorativeImagesAtTopLevelAndInsideGroupsAndCollectsAssetIds() {
+        var product = block("product", "\"productId\":\"7\"");
+        String json = documentV2(image(ASSET) + "," + TEXT + "," + group(image(OTHER_ASSET) + "," + image(ASSET) + "," + product));
+        var draft = PageDraft.parse("이미지 Page", json, true);
+        assertThat(draft.schemaVersion()).isEqualTo(2);
+        assertThat(draft.documentJson()).isEqualTo(json);
+        assertThat(draft.assetIds()).containsExactlyInAnyOrder(UUID.fromString(ASSET), UUID.fromString(OTHER_ASSET));
+        assertThat(draft.productIds()).containsExactly(7L);
+        assertThat(draft.lookIds()).isEmpty();
+
+        var withoutImages = PageDraft.parse("Example", documentV2(TEXT), true);
+        assertThat(withoutImages.schemaVersion()).isEqualTo(2);
+        assertThat(withoutImages.assetIds()).isEmpty();
+        assertThat(PageDraft.parse("Example", documentV2(""), true).schemaVersion()).isEqualTo(2);
+    }
+
+    @Test
+    void schemaTwoImageRequiresExactlyItsFieldsAndOnlyDecorativeTrue() {
+        String asset = "\"assetId\":\"" + ASSET + "\"";
+        for (String invalid : new String[] {
+            block("image", asset + ",\"decorative\":false"),
+            block("image", asset),
+            block("image", asset + ",\"decorative\":null"),
+            block("image", asset + ",\"decorative\":\"true\""),
+            block("image", asset + ",\"decorative\":1"),
+            block("image", asset + ",\"decorative\":true,\"alt\":\"설명\""),
+            block("image", asset + ",\"decorative\":false,\"alt\":\"설명\""),
+            block("image", asset + ",\"decorative\":true,\"url\":\"https://example.com/a.png\""),
+            block("image", "\"decorative\":true"),
+            block("image", "\"assetId\":null,\"decorative\":true"),
+            "{\"type\":\"image\",\"desktopSpan\":1," + asset + ",\"decorative\":true}",
+            image(ASSET).replace("\"desktopSpan\":1", "\"desktopSpan\":0"),
+            image(ASSET).replace("\"mobileSpan\":12", "\"mobileSpan\":13"),
+            image(ASSET).replace("\"desktopSpan\":1", "\"desktopSpan\":1.5")
+        }) {
+            failsWith(() -> PageDraft.parse("Example", documentV2(invalid), true), Reason.DOCUMENT_STRUCTURE);
+        }
+        assertThat(PageDraft.parse("Example", documentV2(image(ASSET).replace("\"desktopSpan\":1", "\"desktopSpan\":12")), true).assetIds())
+            .containsExactly(UUID.fromString(ASSET));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"0E7B3A9C-5D21-4F6A-8B3E-2C1D9F0A7B64\"",
+        "\"0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7B64\"",
+        "\"0e7b3a9c5d214f6a8b3e2c1d9f0a7b64\"",
+        "\"{0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64}\"",
+        "\"e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64\"",
+        "\"0-0-0-0-0\"",
+        "\" 0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64\"",
+        "\"0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64 \"",
+        "\"0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b6g\"",
+        "\"\"",
+        "1",
+        "true",
+        "[\"0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64\"]",
+        "{\"id\":\"0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64\"}"
+    })
+    void schemaTwoImageRequiresALowercaseCanonicalUuidString(String assetId) {
+        String json = documentV2(block("image", "\"assetId\":" + assetId + ",\"decorative\":true"));
+        failsWith(() -> PageDraft.parse("Example", json, true), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void imageBlocksCountTowardTheSixtyBlockLimit() {
+        String sixty = (image(ASSET) + ",").repeat(29) + (TEXT + ",").repeat(30) + image(OTHER_ASSET);
+        assertThat(PageDraft.parse("Example", documentV2(sixty), true).assetIds()).hasSize(2);
+        failsWith(() -> PageDraft.parse("Example", documentV2(image(ASSET) + "," + sixty), true), Reason.DOCUMENT_STRUCTURE);
+        String grouped = group((image(ASSET) + ",").repeat(58) + image(ASSET));
+        assertThat(PageDraft.parse("Example", documentV2(grouped), true).assetIds()).hasSize(1);
+        failsWith(() -> PageDraft.parse("Example", documentV2(grouped + "," + image(ASSET)), true), Reason.DOCUMENT_STRUCTURE);
     }
 
     @ParameterizedTest
@@ -129,8 +229,16 @@ class PageDocumentDomainTest {
         return "{\"type\":\"" + type + "\",\"desktopSpan\":1,\"mobileSpan\":12," + fields + "}";
     }
 
+    private static String image(String assetId) {
+        return block("image", "\"assetId\":\"" + assetId + "\",\"decorative\":true");
+    }
+
     private static String document(String blocks) {
         return "{\"schemaVersion\":1,\"blocks\":[" + blocks + "]}";
+    }
+
+    private static String documentV2(String blocks) {
+        return "{\"schemaVersion\":2,\"blocks\":[" + blocks + "]}";
     }
 
     private static void failsWith(Runnable action, Reason reason) {

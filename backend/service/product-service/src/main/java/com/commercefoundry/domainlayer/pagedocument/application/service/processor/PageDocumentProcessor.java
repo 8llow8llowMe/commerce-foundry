@@ -12,8 +12,11 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSumm
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -36,13 +39,6 @@ public class PageDocumentProcessor {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public PageVersion append(PageSlug slug, int expectedVersion, PageDraft draft, long authoredBy) {
-        Page page = repository.findBySlugForUpdate(slug)
-            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
-        return append(page, expectedVersion, draft, authoredBy);
-    }
-
-    @Transactional(propagation = Propagation.MANDATORY)
     public PageDocumentDraftInfo append(long pageId, int expectedVersion, PageDraft draft, long authoredBy) {
         return appendToLockedPage(lockForWrite(pageId), expectedVersion, draft, authoredBy);
     }
@@ -50,6 +46,12 @@ public class PageDocumentProcessor {
     @Transactional(propagation = Propagation.MANDATORY)
     public Page lockForWrite(long pageId) {
         return repository.findByIdForUpdate(pageId)
+            .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Page lockForWrite(PageSlug slug) {
+        return repository.findBySlugForUpdate(slug)
             .orElseThrow(() -> new PageDocumentException(PageDocumentException.Reason.NOT_FOUND));
     }
 
@@ -133,5 +135,9 @@ public class PageDocumentProcessor {
 
     public Optional<String> findPublishedDocumentJson(PageSlug slug) {
         return repository.findPublishedDocumentJson(slug);
+    }
+
+    public Set<UUID> findImageAssetIds(long pageId, Collection<UUID> assetIds) {
+        return repository.findImageAssetIds(pageId, assetIds);
     }
 }

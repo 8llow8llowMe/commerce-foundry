@@ -28,6 +28,7 @@ public final class PageDocumentAdminException extends RuntimeException {
             case SCHEMA_VERSION -> PageDocumentErrorCode.SCHEMA_VERSION;
             case PRODUCT_REFERENCE -> PageDocumentErrorCode.PRODUCT_REFERENCE;
             case LOOK_REFERENCE -> PageDocumentErrorCode.LOOK_REFERENCE;
+            case ASSET_REFERENCE -> PageDocumentErrorCode.ASSET_REFERENCE;
             case AUTHOR -> PageDocumentErrorCode.AUTHOR;
         };
     }

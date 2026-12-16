@@ -338,6 +338,48 @@
     comment on column product.page_document.slug is
         '생성 뒤 고정되는 페이지 slug';
 
+    create table product.page_document_asset (
+        asset_id uuid not null,
+        content_length bigint not null,
+        content_type varchar(20) not null,
+        created_at timestamp(6) with time zone not null,
+        media_type varchar(16) not null check ((media_type in ('IMAGE'))),
+        object_key varchar(200) not null,
+        page_id bigint not null,
+        uploaded_by bigint not null,
+        primary key (asset_id),
+        constraint uk_page_document_asset_object_key unique (object_key),
+        constraint ck_page_document_asset_positive check (uploaded_by > 0),
+        constraint ck_page_document_asset_content_length check (content_length between 1 and 10485760)
+    );
+
+    comment on table product.page_document_asset is
+        '페이지가 소유한 비공개 이미지 자산 (불변)';
+
+    comment on column product.page_document_asset.asset_id is
+        '자산 아이디 (문서 이미지 블록의 assetId)';
+
+    comment on column product.page_document_asset.content_length is
+        '확정한 객체 크기 (바이트, 최대 10 MiB)';
+
+    comment on column product.page_document_asset.content_type is
+        '확정한 콘텐츠 타입 (예: image/webp)';
+
+    comment on column product.page_document_asset.created_at is
+        '확정 시각 (UTC)';
+
+    comment on column product.page_document_asset.media_type is
+        '자산 미디어 종류';
+
+    comment on column product.page_document_asset.object_key is
+        '비공개 저장소 객체 키';
+
+    comment on column product.page_document_asset.page_id is
+        '소유 페이지 아이디 (FK: page_document.id)';
+
+    comment on column product.page_document_asset.uploaded_by is
+        '업로드 관리자 아이디 (외부 FK: auth.member.id)';
+
     create table product.page_document_publication (
         page_id bigint not null,
         version_number integer not null,
