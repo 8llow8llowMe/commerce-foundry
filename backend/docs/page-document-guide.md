@@ -23,6 +23,7 @@ Gateway는 아래 메서드·경로 조합을 product-service에 전달한다. �
 | `PUT /api/v1/admin/pages/{pageId}` | `expectedVersion`, `title`, `documentJson` | 200, 새 버전 | `CATALOG_MANAGE` |
 
 - 생성·편집·게시·복원은 운영자별 `admin-page-draft-write` 버킷을 공유한다. 기본 분당 12회·순간 5회이며, 초과 시 429 `GATEWAY_006`과 `Retry-After`를 받는다. 조회는 세지 않는다.
+- 이미지 업로드 발급·확정 POST는 초안 버킷을 쓰지 않고 운영자별 `admin-page-image-upload` 버킷(기본 분당 60회·순간 20회)으로 센다. 초과 응답은 같다. 이미지 미리보기 GET은 세지 않는다.
 - Gateway의 기본 2MB 상한은 인코딩된 요청 본문 전체에 적용된다. 초과 시 413 `GATEWAY_007`이며, product-service는 별도로 `documentJson` 원문의 65,536바이트 상한을 검증한다.
 - 공통 `Response` 봉투의 `dataBody`에 문자열 `pageId`·`authoredBy`, 고정 `slug`, `version`, `title`, `schemaVersion`, `documentJson`, UTC `createdAt`을 담는다. 성공 응답은 `no-store`다.
 - `documentJson`은 JSON 문서가 들어 있는 문자열이다. 원문을 그대로 검증해 UTF-8 바이트 수와 중복 키를 판정한다. `expectedVersion`은 직전 조회나 저장 응답의 양의 정수 `version`이다.
