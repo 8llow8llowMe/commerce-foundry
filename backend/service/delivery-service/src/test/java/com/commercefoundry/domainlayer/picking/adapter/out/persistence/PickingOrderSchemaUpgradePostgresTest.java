@@ -1,0 +1,356 @@
+package com.commercefoundry.domainlayer.picking.adapter.out.persistence;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.commercefoundry.persistence.util.ConstraintViolations;
+import com.commercefoundry.support.DeliveryRepositoryPostgres;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * 운영 업그레이드 스크립트({@code ddl/picking-order-open-order-id.sql})를 #742 이전 picking_batch · picking_order(develop 76fe419d 생성 스냅숏 그대로)에 적용한다.
+ * 공유 컨테이너에 database 두 개를 따로 만든다 — 업그레이드한 DB 의 두 테이블 모양이 현재 생성 스냅숏({@code ddl/delivery-schema.sql})으로 만든 DB 와 같아야 한다.
+ * 묶음 · 주문 아이디는 합성 값이다.
+ */
+@EnabledWithDockerOrOnCi
+class PickingOrderSchemaUpgradePostgresTest {
+    private static final String SCRIPT = "ddl/picking-order-open-order-id.sql";
+    private static final String LEGACY_DATABASE = "picking_order_upgrade";
+    private static final String FRESH_DATABASE = "picking_order_fresh";
+    private static final String OPEN_ORDER_KEY = "uk_picking_order_open_order_id";
+    private static final String OPEN_ORDER_CHECK = "ck_picking_order_open_order_id";
+
+    /** 더 늦게 만든 묶음보다 아이디가 크다 — 점유는 아이디가 아니라 생성 시각으로 고른다. */
+    private static final long OLD_BATCH = 1009;
+    private static final long NEW_BATCH = 1002;
+    /** 생성 시각이 같은 두 묶음 — 아이디가 큰 쪽이 점유한다. */
+    private static final long TIE_SMALL_BATCH = 1003;
+    private static final long TIE_LARGE_BATCH = 1005;
+    private static final Instant OLD_AT = Instant.parse("2026-11-01T01:00:00Z");
+    private static final Instant NEW_AT = Instant.parse("2026-11-02T01:00:00Z");
+    private static final Instant TIE_AT = Instant.parse("2026-11-03T01:00:00Z");
+
+    /** 두 묶음의 대상이고, 가장 늦은 묶음에는 제외 행으로만 있다. */
+    private static final long REPEATED_ORDER = 74301;
+    /** 생성 시각이 같은 두 묶음의 대상이다. */
+    private static final long TIED_ORDER = 74302;
+    private static final long SINGLE_ORDER = 74303;
+    /** 제외 행만 있다 — 점유하지 않는다. */
+    private static final long EXCLUDED_ORDER = 74304;
+    private static final long NEW_ORDER = 74305;
+
+    /** #742 이전 생성 스냅숏의 두 테이블 그대로다(exclusion_reason 열 check 에 IN_ANOTHER_BATCH 없음, open_order_id 없음). */
+    private static final String LEGACY_TABLES = """
+        create schema delivery;
+
+        create table delivery.picking_batch (
+            id bigint not null,
+            created_at timestamp(6) with time zone not null,
+            updated_at timestamp(6) with time zone not null,
+            check_count integer not null,
+            version bigint not null,
+            primary key (id),
+            constraint ck_picking_batch_check_count check (check_count >= 0)
+        );
+
+        comment on table delivery.picking_batch is
+            '출고 묶음(피킹 리스트) — 검수 완료는 출고 완료가 아니다';
+
+        comment on column delivery.picking_batch.id is
+            '출고 묶음 아이디 (Snowflake)';
+
+        comment on column delivery.picking_batch.created_at is
+            '생성 시각';
+
+        comment on column delivery.picking_batch.updated_at is
+            '수정 시각';
+
+        comment on column delivery.picking_batch.check_count is
+            '검수 기록 수 — 기록을 더할 때마다 올려 버전 비교 갱신을 일으킨다';
+
+        comment on column delivery.picking_batch.version is
+            '낙관적 락 버전';
+
+        create table delivery.picking_order (
+            id bigint not null,
+            created_at timestamp(6) with time zone not null,
+            updated_at timestamp(6) with time zone not null,
+            batch_id bigint not null,
+            country_code varchar(2),
+            exclusion_reason varchar(32) check ((exclusion_reason in ('ORDER_NOT_FOUND','PAYMENT_PENDING','CANCELED_OR_EXPIRED','ALREADY_SHIPPED',\
+        'NOT_READY_TO_SHIP','OVERSEAS_SHIPPING','CUSTOM_ORDER_INCLUDED','NO_ORDER_ITEMS'))),
+            order_id bigint not null,
+            order_status varchar(32),
+            primary key (id),
+            constraint uk_picking_order_batch_id_order_id unique (batch_id, order_id),
+            constraint ck_picking_order_target_snapshot check ((exclusion_reason is null and order_status is not null and country_code is not null) \
+        or (exclusion_reason is not null and order_status is null and country_code is null))
+        );
+
+        comment on table delivery.picking_order is
+            '출고 묶음 요청 주문 — 대상과 제외(사유) 주문';
+
+        comment on column delivery.picking_order.id is
+            '출고 묶음 주문 아이디 (Snowflake)';
+
+        comment on column delivery.picking_order.created_at is
+            '생성 시각';
+
+        comment on column delivery.picking_order.updated_at is
+            '수정 시각';
+
+        comment on column delivery.picking_order.batch_id is
+            '출고 묶음 아이디 (FK: picking_batch.id)';
+
+        comment on column delivery.picking_order.country_code is
+            '묶음 생성 때 배송 국가 코드 — 대상 주문에만 있다';
+
+        comment on column delivery.picking_order.exclusion_reason is
+            '제외 사유 (PickingExclusion.Reason). null 이면 묶음에 담은 대상 주문';
+
+        comment on column delivery.picking_order.order_id is
+            '주문 아이디 (외부 FK: order-service orders.id)';
+
+        comment on column delivery.picking_order.order_status is
+            '묶음 생성 때 주문 상태 코드 — 대상 주문에만 있다';
+        """;
+
+    private static final String SHAPE = """
+        select 'column' as kind, table_name || '.' || column_name as name,
+               data_type || coalesce('(' || character_maximum_length || ')', '') || ' ' || is_nullable || ' ' || coalesce(column_default, '') as definition
+          from information_schema.columns where table_schema = 'delivery' and table_name in ('picking_batch', 'picking_order')
+        union all
+        select 'constraint', rel.relname || '.' || con.conname, pg_get_constraintdef(con.oid)
+          from pg_constraint con join pg_class rel on rel.oid = con.conrelid join pg_namespace ns on ns.oid = rel.relnamespace
+         where ns.nspname = 'delivery' and rel.relname in ('picking_batch', 'picking_order')
+        union all
+        select 'index', tablename || '.' || indexname, indexdef from pg_indexes where schemaname = 'delivery' and tablename in ('picking_batch', 'picking_order')
+        union all
+        select 'comment', c.table_name || '.' || c.column_name, col_description(('delivery.' || c.table_name)::regclass, c.ordinal_position)
+          from information_schema.columns c where c.table_schema = 'delivery' and c.table_name in ('picking_batch', 'picking_order')
+        union all
+        select 'comment', relname, obj_description(oid, 'pg_class') from pg_class
+         where relnamespace = 'delivery'::regnamespace and relname in ('picking_batch', 'picking_order')
+        order by 1, 2
+        """;
+
+    // 사후 점검(0행 기대) — 스크립트 머리 주석의 질의 그대로다
+    private static final String UNHELD_TARGETS = """
+        select po.order_id, po.batch_id from delivery.picking_order po
+         where po.exclusion_reason is null and po.open_order_id is null
+           and not exists (select 1 from delivery.picking_order held where held.open_order_id = po.order_id)
+        """;
+
+    private static DataSource legacySource;
+    private static JdbcTemplate legacy;
+    private static List<Map<String, Object>> freshShape;
+
+    @BeforeAll
+    static void createDatabases() {
+        PostgreSQLContainer postgres = DeliveryRepositoryPostgres.instance();
+        var admin = new JdbcTemplate(new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()));
+        for (String database : List.of(LEGACY_DATABASE, FRESH_DATABASE)) {
+            admin.execute("drop database if exists " + database);
+            admin.execute("create database " + database);
+        }
+        DataSource freshSource = database(postgres, FRESH_DATABASE);
+        var populator = new ResourceDatabasePopulator(new ClassPathResource("ddl/delivery-schema.sql"));
+        populator.setSqlScriptEncoding("UTF-8");
+        populator.execute(freshSource);
+        freshShape = shape(new JdbcTemplate(freshSource));
+        assertThat(freshShape).extracting(row -> row.get("name")).contains("picking_order.open_order_id", "picking_order." + OPEN_ORDER_KEY,
+            "picking_order." + OPEN_ORDER_CHECK);
+        legacySource = database(postgres, LEGACY_DATABASE);
+        legacy = new JdbcTemplate(legacySource);
+    }
+
+    @BeforeEach
+    void legacyTables() {
+        legacy.execute("drop schema if exists delivery cascade");
+        legacy.execute(LEGACY_TABLES);
+        assertThat(shape(legacy)).isNotEqualTo(freshShape);
+    }
+
+    @Test
+    void latestOpenBatchHoldsEachTargetOrderAndUpgradedTablesMatchFreshSnapshotAndRerunChangesNothing() throws Exception {
+        seedLegacyBatches();
+        // 스크립트 전에는 새 사유를 쓸 수 없다 — 새 delivery-service 보다 DDL 이 먼저인 이유
+        assertThatThrownBy(() -> insertExclusion(2101, NEW_BATCH, NEW_ORDER, "IN_ANOTHER_BATCH")).isInstanceOf(DataIntegrityViolationException.class);
+        var batches = batches();
+        var legacyOrders = orders();
+
+        migrate();
+
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+        assertThat(holders()).containsExactly(
+            Map.of("order_id", REPEATED_ORDER, "batch_id", NEW_BATCH),
+            Map.of("order_id", TIED_ORDER, "batch_id", TIE_LARGE_BATCH),
+            Map.of("order_id", SINGLE_ORDER, "batch_id", OLD_BATCH));
+        assertThat(legacy.queryForList("select id from delivery.picking_order where open_order_id is not null order by id", Long.class))
+            .as("점유는 대상 행 하나씩이다 — 제외 행 · 밀린 묶음의 행은 null").containsExactly(2002L, 2004L, 2006L);
+        assertThat(legacy.queryForList(UNHELD_TARGETS)).isEmpty();
+        assertThat(batches()).isEqualTo(batches);
+        assertThat(ordersWithoutOpenOrderId()).as("기존 행 · 이력은 그대로 둔다").isEqualTo(legacyOrders);
+        var upgraded = orders();
+
+        migrate();
+
+        assertThat(orders()).as("재실행 무변화").isEqualTo(upgraded);
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+    }
+
+    @Test
+    void upgradedConstraintsAcceptTheNewReasonAndRejectASecondHolderOrAHoldingExclusion() throws Exception {
+        seedLegacyBatches();
+        migrate();
+
+        assertThat(insertExclusion(2101, NEW_BATCH, NEW_ORDER, "IN_ANOTHER_BATCH")).isEqualTo(1);
+        assertThat(insertTarget(2102, NEW_BATCH, EXCLUDED_ORDER, EXCLUDED_ORDER)).as("제외 행만 있던 주문은 새로 점유한다").isEqualTo(1);
+        assertThat(insertTarget(2103, TIE_SMALL_BATCH, SINGLE_ORDER, null)).as("점유 없는 대상 행(닫힌 묶음 모양)은 받는다").isEqualTo(1);
+        assertThatThrownBy(() -> insertTarget(2104, TIE_SMALL_BATCH, REPEATED_ORDER, REPEATED_ORDER)).as("열린 묶음 두 개가 같은 주문을 점유")
+            .isInstanceOf(DataIntegrityViolationException.class)
+            .satisfies(exception -> assertThat(ConstraintViolations.constraintNameOf(exception)).isEqualTo(OPEN_ORDER_KEY));
+        assertThatThrownBy(() -> legacy.update("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, exclusion_reason, "
+            + "open_order_id) values (2105, now(), now(), ?, ?, 'IN_ANOTHER_BATCH', ?)", OLD_BATCH, NEW_ORDER + 1, NEW_ORDER + 1)).as("제외 행의 점유")
+            .isInstanceOf(DataIntegrityViolationException.class)
+            .satisfies(exception -> assertThat(ConstraintViolations.constraintNameOf(exception)).isEqualTo(OPEN_ORDER_CHECK));
+        assertThatThrownBy(() -> insertTarget(2106, OLD_BATCH, NEW_ORDER + 2, NEW_ORDER + 3)).as("다른 주문 아이디로 점유")
+            .isInstanceOf(DataIntegrityViolationException.class)
+            .satisfies(exception -> assertThat(ConstraintViolations.constraintNameOf(exception)).isEqualTo(OPEN_ORDER_CHECK));
+        assertThatThrownBy(() -> insertExclusion(2107, OLD_BATCH, NEW_ORDER + 4, "SOMETHING_ELSE")).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void emptyTablesUpgradeToTheFreshShape() throws Exception {
+        migrate();
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+        assertThat(orders()).isEmpty();
+        migrate();
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+    }
+
+    /**
+     * dev 처럼 새 앱이 먼저 떠 ddl-auto update 가 칼럼 · 유일 키만 더하고 점유 행을 쓴 뒤에도 스크립트를 그대로 돌린다. 그 뒤 이전 버전 인스턴스가 점유 없이 쓴
+     * 더 늦은 묶음의 행이 있어도 이미 점유된 주문은 건너뛴다.
+     */
+    @Test
+    void columnAndKeyAddedByHibernateUpdateBeforeTheScriptAreKept() throws Exception {
+        seedLegacyBatches();
+        legacy.execute("alter table delivery.picking_order add column open_order_id bigint");
+        legacy.execute("alter table delivery.picking_order add constraint " + OPEN_ORDER_KEY + " unique (open_order_id)");
+        assertThat(insertTarget(2101, NEW_BATCH, SINGLE_ORDER, SINGLE_ORDER)).isEqualTo(1);
+        assertThat(insertTarget(2102, TIE_LARGE_BATCH, SINGLE_ORDER, null)).isEqualTo(1);
+
+        migrate();
+
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+        assertThat(holders()).as("새 앱이 먼저 점유한 주문은 backfill 이 건너뛴다").containsExactly(
+            Map.of("order_id", REPEATED_ORDER, "batch_id", NEW_BATCH),
+            Map.of("order_id", TIED_ORDER, "batch_id", TIE_LARGE_BATCH),
+            Map.of("order_id", SINGLE_ORDER, "batch_id", NEW_BATCH));
+        assertThat(legacy.queryForList(UNHELD_TARGETS)).isEmpty();
+    }
+
+    @Test
+    void missingNamedReasonCheckIsRefusedBeforeAnyChange() throws Exception {
+        seedLegacyBatches();
+        legacy.execute("alter table delivery.picking_order rename constraint picking_order_exclusion_reason_check to picking_order_reason_check_old");
+        var before = orders();
+        var legacyShape = shape(legacy);
+
+        assertThatThrownBy(this::migrate).isInstanceOfSatisfying(SQLException.class, failure -> assertThat(failure.getSQLState()).isEqualTo("P0001"));
+
+        assertThat(orders()).isEqualTo(before);
+        assertThat(shape(legacy)).isEqualTo(legacyShape).extracting(row -> row.get("name")).doesNotContain("picking_order.open_order_id");
+    }
+
+    private void seedLegacyBatches() {
+        for (var batch : List.of(Map.entry(OLD_BATCH, OLD_AT), Map.entry(NEW_BATCH, NEW_AT), Map.entry(TIE_SMALL_BATCH, TIE_AT),
+            Map.entry(TIE_LARGE_BATCH, TIE_AT))) {
+            legacy.update("insert into delivery.picking_batch (id, created_at, updated_at, check_count, version) values (?, ?, ?, 2, 3)", batch.getKey(),
+                Timestamp.from(batch.getValue()), Timestamp.from(batch.getValue()));
+        }
+        insertLegacyTarget(2001, OLD_BATCH, REPEATED_ORDER);
+        insertLegacyTarget(2002, NEW_BATCH, REPEATED_ORDER);
+        insertExclusion(2003, TIE_LARGE_BATCH, REPEATED_ORDER, "ALREADY_SHIPPED");
+        // 같은 시각 두 묶음 — 행 아이디는 작은 묶음 쪽이 크다(행 아이디로 고르지 않는다)
+        insertLegacyTarget(2004, TIE_LARGE_BATCH, TIED_ORDER);
+        insertLegacyTarget(2005, TIE_SMALL_BATCH, TIED_ORDER);
+        insertLegacyTarget(2006, OLD_BATCH, SINGLE_ORDER);
+        insertExclusion(2007, OLD_BATCH, EXCLUDED_ORDER, "PAYMENT_PENDING");
+    }
+
+    private void insertLegacyTarget(long id, long batchId, long orderId) {
+        legacy.update("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, order_status, country_code) "
+            + "values (?, now(), now(), ?, ?, 'PREPARING', 'KR')", id, batchId, orderId);
+    }
+
+    private int insertTarget(long id, long batchId, long orderId, Long openOrderId) {
+        return legacy.update("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, order_status, country_code, open_order_id) "
+            + "values (?, now(), now(), ?, ?, 'PREPARING', 'KR', ?)", id, batchId, orderId, openOrderId);
+    }
+
+    private int insertExclusion(long id, long batchId, long orderId, String reason) {
+        return legacy.update("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, exclusion_reason) "
+            + "values (?, now(), now(), ?, ?, ?)", id, batchId, orderId, reason);
+    }
+
+    private static List<Map<String, Object>> holders() {
+        return legacy.queryForList("select order_id, batch_id from delivery.picking_order where open_order_id is not null order by order_id");
+    }
+
+    private static List<Map<String, Object>> batches() {
+        return legacy.queryForList("select * from delivery.picking_batch order by id");
+    }
+
+    private static List<Map<String, Object>> orders() {
+        return legacy.queryForList("select * from delivery.picking_order order by id");
+    }
+
+    private static List<Map<String, Object>> ordersWithoutOpenOrderId() {
+        return legacy.queryForList("select id, created_at, updated_at, batch_id, country_code, exclusion_reason, order_id, order_status "
+            + "from delivery.picking_order order by id");
+    }
+
+    private static List<Map<String, Object>> shape(JdbcTemplate jdbc) {
+        return jdbc.queryForList(SHAPE);
+    }
+
+    private static DataSource database(PostgreSQLContainer postgres, String name) {
+        return new DriverManagerDataSource(postgres.getJdbcUrl().replace("/" + postgres.getDatabaseName(), "/" + name), postgres.getUsername(),
+            postgres.getPassword());
+    }
+
+    private void migrate() throws Exception {
+        String sql;
+        try (var input = getClass().getClassLoader().getResourceAsStream(SCRIPT)) {
+            assertThat(input).isNotNull();
+            sql = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        // 운영 스크립트의 BEGIN/COMMIT 과 DO $$ 블록이 한 물리 커넥션의 한 문장 묶음으로 돌아야 한다(psql -f 와 같다).
+        try (var connection = legacySource.getConnection(); var statement = connection.createStatement()) {
+            try {
+                statement.execute(sql);
+            } catch (SQLException failure) {
+                statement.execute("rollback");
+                throw failure;
+            }
+        }
+    }
+}

@@ -25,13 +25,28 @@ public class PickingBatchProcessor {
     private final PickingBatchRepositoryPort pickingBatchRepositoryPort;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
 
-    /** 판정 결과(대상 1건 이상)를 새 묶음으로 저장한다 — 제외 주문과 사유도 함께. */
+    /**
+     * 판정 결과(대상 1건 이상)에서 다른 열린 묶음이 점유한 주문을 "다른 출고 묶음에 있음" 으로 빼고 새 묶음으로 저장한다 — 제외 주문과 사유도 함께.
+     * 점유 조회는 안내용이고 점유는 저장의 유일 키가 정한다. 조회와 저장 사이에 다른 생성이 먼저 점유하면 이 트랜잭션은 롤백된다.
+     *
+     * @throws PickingException {@code NO_ELIGIBLE_ORDER}(상태로 대상 0 — 점유를 조회하지 않는다) · {@code ALL_IN_ANOTHER_BATCH}(대상이 모두 점유됨) ·
+     *                          {@code CONCURRENTLY_CREATED}(저장 중 점유 충돌 — 아무것도 저장하지 않았다. 새 트랜잭션에서 다시 부를 수 있다)
+     */
     @Transactional(timeout = 5)
     public PickingBatch create(PickingSelection selection) {
         if (!selection.hasTarget()) {
             throw new PickingException(PickingErrorCode.NO_ELIGIBLE_ORDER);
         }
-        return pickingBatchRepositoryPort.insert(PickingBatch.create(snowflakeIdGenerator.generateId(), selection));
+        PickingSelection available = selection.excludingHeld(pickingBatchRepositoryPort.findHoldingBatchIds(selection.targetOrderIds()).keySet());
+        if (!available.hasTarget()) {
+            throw new PickingException(PickingErrorCode.ALL_IN_ANOTHER_BATCH);
+        }
+        try {
+            return pickingBatchRepositoryPort.insert(PickingBatch.create(snowflakeIdGenerator.generateId(), available));
+        } catch (OptimisticLockingFailureException exception) {
+            // 점유 유일 키 충돌만 이 신호로 온다. 그 밖의 제약 위반 · 타임아웃은 중복 사유로 바꾸지 않는다
+            throw new PickingException(PickingErrorCode.CONCURRENTLY_CREATED, exception);
+        }
     }
 
     @Transactional(readOnly = true, timeout = 5)

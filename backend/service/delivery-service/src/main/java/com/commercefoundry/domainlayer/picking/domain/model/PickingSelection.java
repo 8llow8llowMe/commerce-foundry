@@ -10,6 +10,8 @@ import java.util.Set;
 /**
  * 출고 묶음 요청(주문 1~20건)을 주문별로 판정한 결과 — 담을 주문({@link #targets})과 사유와 함께 뺀 주문({@link #exclusions}).
  * 대상이 하나도 없으면 묶음을 만들지 않는다({@link #hasTarget()} 으로 호출자가 판단한다). 둘 다 요청 순서를 지킨다.
+ *
+ * <p>판정은 두 단계다 — 주문 스냅숏으로 {@link #judge} 한 뒤, 저장 트랜잭션에서 다른 열린 묶음의 점유를 {@link #excludingHeld} 로 뺀다.
  */
 public record PickingSelection(List<PickingSnapshot> targets, List<PickingExclusion> exclusions) {
 
@@ -77,6 +79,36 @@ public record PickingSelection(List<PickingSnapshot> targets, List<PickingExclus
 
     public boolean hasTarget() {
         return !targets.isEmpty();
+    }
+
+    /** 담을 주문 아이디 — 요청 순서. 다른 열린 묶음의 점유를 조회할 키다(제외 주문은 조회하지 않는다). */
+    public List<Long> targetOrderIds() {
+        return targets.stream().map(PickingSnapshot::orderId).toList();
+    }
+
+    /**
+     * 다른 열린 출고 묶음이 점유한 대상 주문을 {@link PickingExclusion.Reason#IN_ANOTHER_BATCH} 제외로 옮긴 판정. 대상이 아닌 아이디는 무시한다.
+     * 옮길 주문이 없으면 자신을 그대로 돌려준다. 옮긴 주문은 기존 제외 뒤에 요청 순서로 붙는다(응답은 아이디 오름차순이라 순서가 드러나지 않는다).
+     * 대상이 모두 옮겨지면 대상 없는 판정이다 — 호출자가 {@link #hasTarget()} 으로 판단한다.
+     *
+     * @param heldOrderIds 다른 열린 묶음이 점유한 주문 아이디
+     */
+    public PickingSelection excludingHeld(Set<Long> heldOrderIds) {
+        List<PickingSnapshot> available = new ArrayList<>();
+        List<PickingExclusion> held = new ArrayList<>();
+        for (PickingSnapshot target : targets) {
+            if (heldOrderIds.contains(target.orderId())) {
+                held.add(new PickingExclusion(target.orderId(), PickingExclusion.Reason.IN_ANOTHER_BATCH));
+            } else {
+                available.add(target);
+            }
+        }
+        if (held.isEmpty()) {
+            return this;
+        }
+        List<PickingExclusion> nextExclusions = new ArrayList<>(exclusions);
+        nextExclusions.addAll(held);
+        return new PickingSelection(available, nextExclusions);
     }
 
     private static void requireNew(Set<Long> seen, long orderId) {

@@ -30,18 +30,27 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
 
+    /** 생성 한 요청의 시도 수 상한 — 점유 충돌로 진 시도만 다시 한다. */
+    static final int CREATE_ATTEMPTS = 3;
+
     private final OrderPickingSnapshotProcessor snapshots;
     private final PickingBatchProcessor batches;
     private final PickingBarcodeProcessor barcodes;
     private final PickingBatchAdminPresenter presenter;
     private final DeliveryAdminAuditProcessor audit;
 
+    /**
+     * 같은 주문을 담는 다른 생성과 점유 유일 키에서 부딪힌 시도({@code CONCURRENTLY_CREATED})만 다시 한다 — 진 시도는 Processor 트랜잭션째 롤백됐으므로
+     * 트랜잭션을 걸지 않고({@code NEVER}) 시도마다 주문을 다시 읽어 새 트랜잭션에서 판정한다. 다시 판정하면 먼저 점유된 주문은 제외로 빠진다.
+     * 감사는 마지막 결과로 한 번 남긴다.
+     */
     @Override
+    @Transactional(propagation = Propagation.NEVER)
     public PickingBatchAdminResponse create(List<Long> orderIds, long actorMemberId) {
         PickingBatch batch;
         PickingBatchAdminResponse response;
         try {
-            batch = batches.create(snapshots.load(orderIds));
+            batch = createRetryingContention(orderIds);
             response = presenter.present(new PickingBatchInfo(batch));
         } catch (RuntimeException exception) {
             if (isAuditedFailure(exception)) {
@@ -51,6 +60,18 @@ public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
         }
         audit.pickingBatchCreated(actorMemberId, batch.id(), true);
         return response;
+    }
+
+    private PickingBatch createRetryingContention(List<Long> orderIds) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return batches.create(snapshots.load(orderIds));
+            } catch (PickingException exception) {
+                if (exception.getErrorCode() != PickingErrorCode.CONCURRENTLY_CREATED || attempt >= CREATE_ATTEMPTS) {
+                    throw exception;
+                }
+            }
+        }
     }
 
     @Override

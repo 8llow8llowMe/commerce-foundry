@@ -22,18 +22,31 @@ import org.springframework.data.domain.Persistable;
  * 요청 주문마다 정확히 한 행이라({@code uk_picking_order_batch_id_order_id}) 대상 · 제외가 한 묶음 안에서 겹치지 않는다. 유일 키가 {@code batch_id} 로 시작해
  * 묶음별 조회 인덱스를 겸한다.
  *
+ * <p><b>주문당 열린 묶음 1개 (#742)</b> — 열린 묶음의 대상 행만 {@code open_order_id = order_id} 이고 제외 행은 null 이다({@code ck_picking_order_open_order_id}).
+ * {@code uk_picking_order_open_order_id} 가 같은 주문을 두 열린 묶음이 점유하지 못하게 막고(null 은 겹쳐도 된다), 점유 조회 인덱스를 겸한다. 부분 인덱스를 쓰지 않는다 —
+ * 스냅숏 · H2 와 같은 DDL 을 유지한다. 묶음 닫기(점유 해제)는 #742 PR-B 다.
+ *
  * <p>대상 행만 생성 때 주문 상태 · 배송 국가 스냅숏을 갖는다. 개인정보(받는 사람 · 주소 · 연락처) 컬럼은 두지 않는다. append-only 라 {@link Persistable} 로 persist 한다.
  */
 @Entity
 @Table(
     name = "picking_order",
     comment = "출고 묶음 요청 주문 — 대상과 제외(사유) 주문",
-    uniqueConstraints = @UniqueConstraint(name = "uk_picking_order_batch_id_order_id", columnNames = {"batch_id", "order_id"}),
-    check = @CheckConstraint(
-        name = "ck_picking_order_target_snapshot",
-        constraint = "(exclusion_reason is null and order_status is not null and country_code is not null)"
-            + " or (exclusion_reason is not null and order_status is null and country_code is null)"
-    )
+    uniqueConstraints = {
+        @UniqueConstraint(name = "uk_picking_order_batch_id_order_id", columnNames = {"batch_id", "order_id"}),
+        @UniqueConstraint(name = "uk_picking_order_open_order_id", columnNames = "open_order_id")
+    },
+    check = {
+        @CheckConstraint(
+            name = "ck_picking_order_target_snapshot",
+            constraint = "(exclusion_reason is null and order_status is not null and country_code is not null)"
+                + " or (exclusion_reason is not null and order_status is null and country_code is null)"
+        ),
+        @CheckConstraint(
+            name = "ck_picking_order_open_order_id",
+            constraint = "open_order_id is null or (exclusion_reason is null and open_order_id = order_id)"
+        )
+    }
 )
 @Getter
 @Builder
@@ -60,6 +73,12 @@ public class PickingOrderEntity extends BaseEntity implements Persistable<Long> 
     @Enumerated(EnumType.STRING)
     @Column(name = "exclusion_reason", length = 32, comment = "제외 사유 (PickingExclusion.Reason). null 이면 묶음에 담은 대상 주문")
     private PickingExclusion.Reason exclusionReason;
+
+    @Column(
+        name = "open_order_id",
+        comment = "열린 출고 묶음이 점유한 주문 아이디 — 열린 묶음의 대상 주문만 order_id 와 같고 그 밖은 null (주문당 열린 묶음 1개)"
+    )
+    private Long openOrderId;
 
     /** 생성 시각은 최초 INSERT 때 감사 리스너가 채운다 — 비어 있으면 아직 저장하지 않은 행이다. */
     @Override

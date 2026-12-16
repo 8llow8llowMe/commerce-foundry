@@ -36,7 +36,12 @@ public record PickingExclusion(long orderId, Reason reason) {
         /** 제작 상품이 한 줄이라도 있다. */
         CUSTOM_ORDER_INCLUDED("제작 상품이 포함된 주문"),
         /** 주문 항목이 없다. */
-        NO_ORDER_ITEMS("상품이 없는 주문");
+        NO_ORDER_ITEMS("상품이 없는 주문"),
+        /**
+         * 주문 상태로는 담을 수 있지만 다른 열린 출고 묶음이 이미 담았다(주문당 열린 묶음 1개). 주문 상태로는 정해지지 않고
+         * {@link PickingSelection#excludingHeld} 가 점유 조회 결과로만 붙인다.
+         */
+        IN_ANOTHER_BATCH("다른 출고 묶음에 있음");
 
         private static final String READY_TO_SHIP = "PREPARING";
 

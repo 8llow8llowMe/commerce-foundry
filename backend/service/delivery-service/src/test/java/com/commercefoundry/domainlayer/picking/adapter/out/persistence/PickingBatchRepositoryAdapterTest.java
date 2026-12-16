@@ -22,12 +22,14 @@ import com.commercefoundry.domainlayer.shipment.domain.model.Shipment;
 import com.commercefoundry.domainlayer.shipment.domain.model.ShipmentStatusHistory;
 import com.commercefoundry.global.config.DeliveryServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
+import com.commercefoundry.persistence.util.ConstraintViolations;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.shared.commerce.ShippingScope;
 import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +44,8 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.TestPropertySource;
@@ -163,7 +167,7 @@ class PickingBatchRepositoryAdapterTest {
 
     @ParameterizedTest(name = "송장 ID={0}, 주문 반영={1}")
     @CsvSource(value = {"NULL, NULL", "74251, false", "74251, true"}, nullValues = "NULL")
-    @DisplayName("기존 대상 중복은 묶음별 검수와 주문 단위 송장 근거를 함께 읽어도 행을 합치지 않는다")
+    @DisplayName("기존 대상 중복은 묶음별 검수와 주문 단위 송장 근거를 함께 읽어도 행을 합치지 않는다 — 이행 뒤 점유는 최신 묶음만 갖는다")
     void observesLegacyDuplicatesWithIndependentInspectionAndShipmentEvidence(Long shipmentId, Boolean orderSynced) {
         long duplicateOrderId = 74201;
         long neighboringOrderId = 74202;
@@ -179,6 +183,8 @@ class PickingBatchRepositoryAdapterTest {
         inspected = adapter.addCheck(inspected.check(duplicateOrderId, Map.of(10L, 1L, 20L, 3L)));
         inspected = adapter.addCheck(inspected.check(duplicateOrderId, Map.of(10L, 2L, 20L, 3L)));
         adapter.addCheck(inspected.check(duplicateOrderId, Map.of(10L, 3L, 20L, 3L)));
+        // #742 이전 중복의 이행 결과를 만든다 — backfill 은 최신 묶음에만 점유를 주므로 앞선 묶음의 점유를 비운 뒤 같은 주문을 다시 담는다
+        assertThat(jdbc.update("update delivery.picking_order set open_order_id = null where batch_id = ?", inspectedBatchId)).isEqualTo(1);
 
         PickingBatch other = adapter.insert(PickingBatch.create(otherBatchId, new PickingSelection(List.of(duplicate, neighboring), List.of())));
         other = adapter.addCheck(other.check(duplicateOrderId, Map.of(10L, 2L)));
@@ -213,6 +219,80 @@ class PickingBatchRepositoryAdapterTest {
         assertThat(incomplete.checked(neighboringOrderId)).isTrue();
         assertThat(adapter.findById(exclusionBatchId).orElseThrow().exclusions()).containsExactlyElementsOf(exclusions);
         assertThat(shipments.findByOrderId(duplicateOrderId).map(Shipment::id)).isEqualTo(Optional.ofNullable(shipmentId));
+        assertThat(adapter.findHoldingBatchIds(List.of(duplicateOrderId, neighboringOrderId, 74203L)))
+            .as("중복 주문은 최신 묶음만 점유하고 제외 행은 점유하지 않는다")
+            .isEqualTo(Map.of(duplicateOrderId, otherBatchId, neighboringOrderId, otherBatchId, 74203L, exclusionBatchId));
+    }
+
+    @Test
+    @DisplayName("대상 행만 주문을 점유하고(open_order_id = order_id) 제외 행은 null 이다 — 점유 조회는 주문 → 묶음이다")
+    void targetRowsHoldTheirOrders() {
+        created(5);
+
+        assertThat(jdbc.queryForList("select order_id, open_order_id from delivery.picking_order where batch_id = 5 order by order_id"))
+            .containsExactly(Map.of("order_id", 100L, "open_order_id", 100L), Map.of("order_id", 200L, "open_order_id", 200L),
+                openOrderRow(300L), openOrderRow(400L));
+        assertThat(adapter.findHoldingBatchIds(List.of(100L, 200L, 300L, 400L, 999L))).isEqualTo(Map.of(100L, 5L, 200L, 5L));
+        assertThat(adapter.findHoldingBatchIds(List.of())).isEmpty();
+    }
+
+    private static Map<String, Object> openOrderRow(long orderId) {
+        Map<String, Object> row = new HashMap<>();
+        row.put("order_id", orderId);
+        row.put("open_order_id", null);
+        return row;
+    }
+
+    @Test
+    @DisplayName("요청 순서와 상관없이 대상 행을 주문 아이디 오름차순으로 넣는다 — 같은 주문들을 다른 순서로 담는 생성끼리 교착하지 않게")
+    void insertsTargetRowsInOrderIdOrder() {
+        PickingSnapshot first = new PickingSnapshot(300, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+        PickingSnapshot second = new PickingSnapshot(100, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+        PickingSnapshot third = new PickingSnapshot(200, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+        PickingBatch saved = adapter.insert(PickingBatch.create(6, PickingSelection.judge(List.of(300L, 100L, 200L), List.of(first, second, third))));
+
+        // 행 아이디(Snowflake)는 만든 순서로 커지고, 어댑터는 만든 순서대로 넣는다
+        assertThat(jdbc.queryForList("select order_id from delivery.picking_order where batch_id = 6 order by id", Long.class))
+            .containsExactly(100L, 200L, 300L);
+        assertThat(saved.orders()).as("돌려준 묶음은 요청 순서 그대로다").extracting(PickingSnapshot::orderId).containsExactly(300L, 100L, 200L);
+    }
+
+    @Test
+    @DisplayName("다른 열린 묶음이 점유한 주문을 다시 담으면 점유 유일 키 위반을 낙관 충돌 신호로 바꾼다")
+    void secondOpenBatchForTheSameOrderIsAContentionSignal() {
+        created(7);
+        PickingSnapshot again = new PickingSnapshot(200, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+
+        assertThatThrownBy(() -> adapter.insert(PickingBatch.create(8, new PickingSelection(List.of(again), List.of()))))
+            .isInstanceOf(ObjectOptimisticLockingFailureException.class)
+            .satisfies(exception -> assertThat(ConstraintViolations.constraintNameOf(exception)).isEqualTo("uk_picking_order_open_order_id"));
+    }
+
+    @Test
+    @DisplayName("점유와 무관한 제약 위반(묶음 안 같은 주문)은 바꾸지 않고 그대로 던진다")
+    void otherConstraintViolationsAreNotConverted() {
+        jdbc.update("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, exclusion_reason) "
+            + "values (9001, now(), now(), 9, 100, 'ORDER_NOT_FOUND')");
+        PickingSnapshot target = new PickingSnapshot(100, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+
+        assertThatThrownBy(() -> adapter.insert(PickingBatch.create(9, new PickingSelection(List.of(target), List.of()))))
+            .isInstanceOf(DataIntegrityViolationException.class)
+            .isNotInstanceOf(OptimisticLockingFailureException.class)
+            .satisfies(exception -> assertThat(ConstraintViolations.constraintNameOf(exception)).isEqualTo("uk_picking_order_batch_id_order_id"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(textBlock = """
+        제외 행의 점유, 'ORDER_NOT_FOUND', , , 100
+        다른 주문의 점유, , 'PREPARING', 'KR', 101
+        """)
+    @DisplayName("점유는 대상 행이 자기 주문으로만 한다 — check 제약")
+    void openOrderCheck(String ignoredCase, String exclusionReason, String orderStatus, String countryCode, long openOrderId) {
+        assertThatThrownBy(() -> jdbc.update("insert into delivery.picking_order (id, created_at, updated_at, batch_id, order_id, order_status, "
+            + "country_code, exclusion_reason, open_order_id) values (9002, now(), now(), 10, 100, ?, ?, ?, ?)", orderStatus, countryCode,
+            exclusionReason, openOrderId))
+            .isInstanceOf(DataIntegrityViolationException.class)
+            .satisfies(exception -> assertThat(ConstraintViolations.constraintNameOf(exception)).isEqualTo("ck_picking_order_open_order_id"));
     }
 
     // 운영 기능과 분리된 합성 PostgreSQL 조회다. 송장은 주문 단위의 근거이며 묶음에 귀속하지 않는다.

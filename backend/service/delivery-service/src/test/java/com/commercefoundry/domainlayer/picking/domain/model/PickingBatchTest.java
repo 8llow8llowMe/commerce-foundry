@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -108,6 +110,58 @@ class PickingBatchTest {
             assertThat(huge.lines()).hasSize(1);
             assertThatThrownBy(() -> PickingSelection.judge(List.of(1L, 2L), List.of(huge, order(2)))).isInstanceOf(ArithmeticException.class);
             assertThatThrownBy(() -> new PickingSnapshot.Line(1, 0, false)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Nested
+    @DisplayName("다른 열린 묶음의 점유 (#742)")
+    class Held {
+
+        /** 대상 1 · 3 · 5(요청 순서), 상태 제외 2(취소). */
+        private final PickingSelection selection = PickingSelection.judge(List.of(5L, 2L, 1L, 3L),
+            List.of(order(1), new PickingSnapshot(2, "CANCELED", "KR", order(2).lines()), order(3), order(5)));
+
+        @Test
+        @DisplayName("점유 조회 키는 대상 주문만 요청 순서로 — 상태로 제외된 주문은 조회하지 않는다")
+        void targetOrderIds() {
+            assertThat(selection.targetOrderIds()).containsExactly(5L, 1L, 3L);
+        }
+
+        @Test
+        @DisplayName("점유된 대상이 없으면 같은 판정을 그대로 돌려준다 — 대상이 아닌 아이디는 무시한다")
+        void nothingHeldReturnsTheSameSelection() {
+            assertThat(selection.excludingHeld(Set.of())).isSameAs(selection);
+            assertThat(selection.excludingHeld(Set.of(2L, 99L))).as("상태로 제외된 주문 · 요청 밖 주문").isSameAs(selection);
+        }
+
+        @Test
+        @DisplayName("일부가 점유됐으면 그 주문만 '다른 출고 묶음에 있음' 으로 기존 제외 뒤에 옮기고 나머지로 묶음을 만든다")
+        void movesOnlyHeldTargets() {
+            PickingSelection available = selection.excludingHeld(Set.of(3L, 5L, 2L));
+
+            assertThat(available.targets()).extracting(PickingSnapshot::orderId).containsExactly(1L);
+            assertThat(available.exclusions()).containsExactly(new PickingExclusion(2, Reason.CANCELED_OR_EXPIRED),
+                new PickingExclusion(5, Reason.IN_ANOTHER_BATCH), new PickingExclusion(3, Reason.IN_ANOTHER_BATCH));
+            assertThat(PickingBatch.create(1, available).pickingQuantities()).isEqualTo(Map.of(10L, 5L, 20L, 1L));
+        }
+
+        @Test
+        @DisplayName("대상이 모두 점유됐으면 대상 없는 판정이다 — 묶음을 만들 수 없다")
+        void allHeld() {
+            PickingSelection available = selection.excludingHeld(Set.of(1L, 3L, 5L));
+
+            assertThat(available.hasTarget()).isFalse();
+            assertThat(available.exclusions()).extracting(PickingExclusion::reason)
+                .containsExactly(Reason.CANCELED_OR_EXPIRED, Reason.IN_ANOTHER_BATCH, Reason.IN_ANOTHER_BATCH, Reason.IN_ANOTHER_BATCH);
+            assertThatThrownBy(() -> PickingBatch.create(1, available)).isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("점유 사유는 주문 상태로 정해지지 않고 운영자 화면 이름은 '다른 출고 묶음에 있음' 이다")
+        void reasonIsNotFromOrderStatus() {
+            assertThat(Reason.IN_ANOTHER_BATCH.displayName()).isEqualTo("다른 출고 묶음에 있음");
+            assertThat(Stream.of("PREPARING", "SHIPPING", "IN_ANOTHER_BATCH", "SOMETHING_NEW").map(Reason::ofOrderStatus))
+                .noneMatch(reason -> reason.equals(Optional.of(Reason.IN_ANOTHER_BATCH)));
         }
     }
 
