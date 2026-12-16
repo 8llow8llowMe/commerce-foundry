@@ -3,17 +3,27 @@ package com.commercefoundry.domainlayer.salesreport.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.ai.client.AiClient;
+import com.commercefoundry.ai.client.AiException;
+import com.commercefoundry.ai.client.AiRequest;
+import com.commercefoundry.ai.prompt.PromptTemplates;
 import com.commercefoundry.domainlayer.job.application.info.JobDispatchResult;
 import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobRunProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
+import com.commercefoundry.domainlayer.salesreport.adapter.out.ai.SalesReportAiSummaryAdapter;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAiSummaryEventUseCase;
@@ -26,6 +36,7 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPerio
 import com.commercefoundry.global.messaging.JobRunMessage;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -35,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -110,6 +122,18 @@ class SalesReportAiSummaryPostgresTest {
 
     @Autowired
     private ObjectMapper mapper;
+
+    @Autowired
+    private JobRunProcessor results;
+
+    @Autowired
+    private Clock clock;
+
+    @Autowired
+    private PromptTemplates templates;
+
+    @MockitoBean
+    private NotificationRecipientPort recipients;
 
     @MockitoBean
     private SalesReportAiSummaryPort ai;
@@ -245,6 +269,64 @@ class SalesReportAiSummaryPostgresTest {
         verify(ai).select(anyList(), eq(child.id()));
         assertThat(admin.getReport(original.id()).aiSummary()).isNull();
         assertStoredSnapshot(original);
+    }
+
+    @Test
+    @DisplayName("공급자 실패로 요약이 비어도 확정한 리포트와 완료 알림 및 운영자 조회를 보존한다")
+    void providerFailurePreservesPublishedReportAndReadyAlert() {
+        SalesReport original = report(94041L, 82041L, WEEK);
+        var now = clock.instant();
+        Job parent = Job.register(original.jobId(), SalesReportJobProcessor.TYPE, "{}", null, null, 0, now, 1)
+            .claim("summary-parent-worker", now, LEASE);
+        String resultJson = "{\"reportId\":\"" + original.id() + "\"}";
+        when(recipients.findAllActiveAdminIds()).thenReturn(List.of(7L));
+        transactions.executeWithoutResult(status -> {
+            jobs.insert(parent);
+            store.save(original, true);
+        });
+
+        assertThat(results.succeed(parent.id(), parent.workerId(), parent.attempt(), resultJson)).isTrue();
+
+        Job published = jobs.findById(parent.id()).orElseThrow();
+        assertThat(published.status()).isEqualTo(JobStatus.SUCCEEDED);
+        assertThat(published.resultJson()).isEqualTo(resultJson);
+        assertThat(store.findForJobResult(parent.id(), resultJson)).contains(original);
+        List<Long> alerts = readyAlertIds(original.id());
+        assertThat(alerts).hasSize(1);
+        var detail = admin.getReport(original.id());
+        assertThat(detail.aiSummary()).isNull();
+        assertThat(detail.result()).isEqualTo(mapper.readTree(original.resultJson()));
+        var list = admin.getReports(SalesReportPeriodUnit.WEEKLY, 0, 20);
+        assertThat(list.contents()).filteredOn(item -> Long.toString(parent.id()).equals(item.jobId()))
+            .singleElement().satisfies(item -> assertThat(item.reportId()).isEqualTo(Long.toString(original.id())));
+
+        String key = SalesReportSummaryProcessor.dedupKey(parent.id());
+        Job child = jobs.findActiveByDedupKey(SUMMARY_TYPE, key).orElseThrow();
+        AiClient provider = mock(AiClient.class);
+        when(provider.complete(any(AiRequest.class), eq(SalesReportAiSummaryAdapter.Selection.class), any()))
+            .thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "sales-report-summary", 500, "api_error"));
+        var adapter = new SalesReportAiSummaryAdapter(provider, templates, mapper);
+        when(ai.select(anyList(), eq(child.id()))).thenAnswer(call -> adapter.select(call.getArgument(0), call.getArgument(1)));
+
+        assertThat(worker.dispatch(child.id(), child.attempt(), SUMMARY_TYPE)).isEqualTo(JobDispatchResult.STARTED);
+
+        assertThat(awaitSummary(child).resultJson()).isNull();
+        var request = ArgumentCaptor.forClass(AiRequest.class);
+        verify(provider).complete(request.capture(), eq(SalesReportAiSummaryAdapter.Selection.class), any());
+        assertThat(request.getValue().callerRef()).isEqualTo("job:" + child.id());
+        assertThat(childCount(key)).isOne();
+        assertThat(jobs.findById(parent.id())).contains(published);
+        assertThat(store.findForJobResult(parent.id(), resultJson)).contains(original);
+        assertThat(admin.getReport(original.id())).isEqualTo(detail);
+        assertThat(admin.getReports(SalesReportPeriodUnit.WEEKLY, 0, 20)).isEqualTo(list);
+        assertThat(readyAlertIds(original.id())).containsExactlyElementsOf(alerts);
+    }
+
+    private List<Long> readyAlertIds(long reportId) {
+        return jdbcTemplate.queryForList("""
+            select id from operations.notification
+            where kind = 'REPORT_READY' and recipient_member_id = ? and link_path = ?
+            """, Long.class, 7L, "/admin/reports/sales/" + reportId);
     }
 
     private Job registerSummary(SalesReport report) {
