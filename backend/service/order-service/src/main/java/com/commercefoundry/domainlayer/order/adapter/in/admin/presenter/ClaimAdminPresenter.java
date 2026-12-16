@@ -9,9 +9,13 @@ import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdmi
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminReturnApprovalItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminReturnDecisionItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminSummaryInfo;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo;
+import com.commercefoundry.domainlayer.order.application.info.ClaimOrderSettlementPreviewInfo;
 import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Notice;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.RefundCheck;
 import com.commercefoundry.persistence.dto.PageResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
@@ -41,6 +45,21 @@ public class ClaimAdminPresenter {
             toApprovalItem(claim.returnApproval()), toDecisionItem(claim.returnDecision()), toRefundConfirmationItem(refundConfirmation),
             claim.decisionHistory().stream()
                 .map(entry -> new ClaimAdminResponse.DecisionHistoryItem(entry.kind().name(), entry.reason(), entry.decidedAt())).toList());
+    }
+
+    /**
+     * 주문 정리 미리보기 (#695 PR-3) — 정리 방법 · 막힌 이유 · 주문 상태는 metadata(없으면 null), 돈 대조 금액은 null 을 그대로 둔다(0원으로 바꾸지 않는다).
+     * 버전은 상세의 {@code recovery.version} 과 같은 long 이다.
+     */
+    public ClaimOrderSettlementPreviewResponse toOrderSettlementPreviewResponse(ClaimOrderSettlementPreviewInfo preview) {
+        RefundCheck check = preview.refundCheck();
+        return new ClaimOrderSettlementPreviewResponse(String.valueOf(preview.claimId()), String.valueOf(preview.orderId()), preview.version(),
+            preview.action() == null ? null : preview.action().toMetadata(), preview.blocker() == null ? null : preview.blocker().toMetadata(),
+            preview.settleable(), preview.orderStatus() == null ? null : preview.orderStatus().toMetadata(),
+            preview.nextOrderStatus() == null ? null : preview.nextOrderStatus().toMetadata(), preview.restoresStock(),
+            new ClaimOrderSettlementPreviewResponse.RefundCheckItem(MoneyItems.of(check.paid()), MoneyItems.of(check.settledRefund()),
+                MoneyItems.of(check.expectedSettledRefund()), check.matched()),
+            preview.notices().stream().map(Notice::toMetadata).toList());
     }
 
     private static ClaimAdminRefundConfirmationItem toRefundConfirmationItem(ClaimRefundConfirmationInfo confirmation) {

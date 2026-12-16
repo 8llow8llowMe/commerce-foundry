@@ -217,6 +217,25 @@ class OrderCancellationPipelineProcessorTest {
     }
 
     @Test
+    @DisplayName("주문 정리(#695)가 REFUNDED 로 다시 연 클레임은 환불 대기가 아니라 결제 취소를 부르지 않고 재고 복원만 한다 — 어드민 Facade 가 커밋 뒤 이 경로를 부른다")
+    void adminSettledClaimRestoresWithoutRefund() {
+        Claim unsettled = stored(refunded().failRestoration(OrderCancellationProcessor.ORDER_STATUS_UNEXPECTED), 2L);
+        Claim settled = unsettled.settleOrderByAdmin(new Claim.Decision("결제 관리 화면에서 환불 확인", 9L, NOW, unsettled.failureCode()),
+            NOW.plus(Duration.ofMinutes(2)));
+        when(processor.getOrder(settled.orderId())).thenReturn(order());
+        when(processor.recordRestoration(settled, CancellationStepOutcome.done())).thenReturn(settled);
+
+        assertThat(settled.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(settled.isAwaitingRefund()).isFalse();
+        pipeline.progress(settled);
+
+        verifyNoInteractions(paymentCancelPort);
+        verify(processor, never()).recordRefund(any(), any());
+        verify(stockRestorationPort).restoreCancellation(org.mockito.ArgumentMatchers.eq(400L), org.mockito.ArgumentMatchers.eq(555L), any());
+        verify(processor).recordRestoration(settled, CancellationStepOutcome.done());
+    }
+
+    @Test
     @DisplayName("결과 반영에서 버전으로 지면(다른 워커가 처리) 조용히 멈추고 다음 단계로 가지 않는다")
     void stopsQuietlyWhenLosingVersion() {
         Claim claim = requested();

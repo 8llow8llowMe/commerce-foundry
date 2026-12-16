@@ -347,7 +347,7 @@ PR 분할과 이 절의 범위:
   016 이라 무해하고, 운영자는 결제 관리 화면을 확인한 뒤 취소 거절(A4, 무환불 판정 필요) 또는 기한 뒤 수동 확정으로 닫는다.
 - 정리 불가(`ORDER_STATUS_UNEXPECTED`)의 수습은 [#695](https://github.com/8llow8llowMe/commerce-foundry/issues/695) 다 — 경보만 있고 자동 수습은 없다. 그동안 그 주문은
   취소 요청에 남아 출고가 보류되고 고객 화면은 "취소 처리 중"이다. PR-1 이 **주문 상태와 무관한 출고 · 진행 차단**을 더했다(§1-1 "출고 보류 취소") — 보류 클레임이 남아 있는 한
-  운영 SQL 로 주문 상태를 바꿔도 출고되지 않는다(정산이 끝난 뒤의 되돌림은 범위 밖, §1-1). 어드민 수습은 §5 "주문 정리 (#695 PR-2)"(API 는 PR-3)이고, API 가 켜지기 전에는 개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")이다.
+  운영 SQL 로 주문 상태를 바꿔도 출고되지 않는다(정산이 끝난 뒤의 되돌림은 범위 밖, §1-1). 어드민 수습은 §5 "주문 정리 (#695 PR-2)"(API `…/claims/{claimId}/order-settlement` 는 PR-3)이고, API 가 켜지기 전에는 개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")이다.
   어드민 상세의 `nextStatuses` 는 보류를 보지 않는다 — 보류 주문도 상품 준비중 버튼이 보이고 누르면 409 `ORDER_020`(환불 확인 필요)이다.
 - 상세 `partialCancelable` 은 결제수단을 보지 않는다(위 "고객 API") — 일부 취소가 안 되는 결제수단의 주문은 버튼이 보이고 미리보기에서 409 `ORDER_056` 을 받는다.
 - 환불 미리보기도 게이트웨이 `ORDER_WRITE` 버킷(분당 12)을 쓴다 — 주문서 미리보기처럼 따로 세려면 게이트웨이 `RateLimitPolicy` 에 경로를 더한다(후속).
@@ -1761,8 +1761,9 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   거부한다(§1-1 "출고 보류 취소"). DDL · delivery 코드 변경이 없고 배포 순서 조건도 없다 — delivery 는 020 을 받으면 이미 대기 송장을 지우고 운영자에게
   "환불 확인 필요 상태라 출고할 수 없습니다." 를 보인다(`OrderShipmentInternalResponseSupport` 가 한글 · 공백 20자까지 상태 이름을 옮긴다). 오류 코드는 새로 만들지 않았다
   (사용자 결정 D6 — 새 코드면 delivery 가 먼저 배포돼야 결과 모름이 아니라 행 삭제로 번역된다).
-- **수습 (PR-2 도메인 · 정책 · Processor, PR-3 어드민 API)** — 어드민 "주문 정리" API(`POST /api/v1/admin/claims/{claimId}/order-settlement`, 미리보기 `GET` 같은 경로)가
-  클레임 전부로 정리 판정을 다시 하고 주문 · 클레임을 정리한 뒤 재고 복원을 잇는다. 규칙은 아래 "주문 정리 (#695 PR-2)" 다. API 가 켜지기 전(운영 DDL · 기능 플래그)에는
+- **수습 (PR-2 도메인 · 정책 · Processor, PR-3 어드민 API)** — 어드민 "주문 정리" API(`POST /api/v1/admin/claims/{claimId}/order-settlement`, 미리보기 `GET` 같은 경로,
+  계약은 `api-design-guide.md` "어드민 클레임 … 주문 정리 (#695)")가 클레임 전부로 정리 판정을 다시 하고 주문 · 클레임을 정리한 뒤 재고 복원을 잇는다.
+  규칙은 아래 "주문 정리 (#695 PR-2)" 다. API 가 켜지기 전(운영 DDL · 기능 플래그)에는
   개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")만 쓴다. `orders.status` 수동 SQL 로 풀지 않는다.
 - **범위 밖** — 반품의 같은 실패(반품 `ORDER_STATUS_UNEXPECTED`)는 같은 이슈의 뒤 PR(PR-4)로 붙인다 — 그때까지 미리보기는 "정리 대상 아님"이다.
   열린 취소가 있는데 주문이 취소 요청이 아닌 이상(환불 전)도 PR-1 이 출고는 막지만 수습은 후속 후보다. 재고를 손으로 조정 · SQL 보정한 건에는 주문 정리를 쓰지 않는다
@@ -1817,7 +1818,20 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   화면 메시지는 기능 꺼짐과 같아 둘은 서버 로그로만 구분된다.
   정리 이력이 생긴 뒤에는 PR-2 이전 버전으로 롤백하지 않는다(`deploy-guide.md` "주문 정리 켜기").
 - **관측** — #910 대사의 `ORDER_CLEANUP_FAILED` 관측은 정리 뒤 다음 순회에서 해소된다. 지표 `unsettled.total` 은 누적 카운터라 정리해도 줄지 않는다.
-- 재고 복원은 커밋 뒤 Facade(PR-3)가 `REFUNDED` 일 때만 기존 `OrderCancellationPipelineProcessor#progress` 를 부른다. 미확정 · 응답 유실은 재시도 스케줄러가 같은 클레임으로 잇는다.
+- **어드민 API (PR-3)** — 미리보기 `GET /api/v1/admin/claims/{claimId}/order-settlement`(`SETTLEMENT_READ` — 돈 대조를 보이는 정산 조회, `Cache-Control: no-store`,
+  감사 `CLAIM_ORDER_SETTLEMENT_VIEW`), 실행 `POST` 같은 경로 `{expectedVersion, expectedOrderStatus, expectedAction, reason}`(`SETTLEMENT_MANAGE` — 대표만, 감사
+  `CLAIM_ORDER_SETTLE`). 둘 다 성공 · 실패를 남기고 사유 원문 · 정리 방법 · 금액은 감사 줄에 넣지 않는다. 화면은 미리보기의 `version` · `orderStatus.code` · `action.code` 를
+  그대로 보낸다 — 두 enum 값은 문자열로 받아 정확 일치가 아니면 400 `ORDER_176` · `ORDER_177` 이다(역직렬화 폴백 `ORDER_100` 이 아니다). 응답은 다시 읽은 클레임 상세다.
+- **커밋 뒤 재고 복원 (PR-3, `ClaimAdminFacade#settleOrder`)** — Facade 는 트랜잭션을 걸지 않는다(복원 원격). 정리(tx)가 커밋되면 성공 감사를 남기고, 저장된 클레임이
+  `REFUNDED`(취소 완료 · 결제 완료 복귀 · 그대로)일 때만 기존 `OrderCancellationPipelineProcessor#progress` 를 부른다 — `REFUNDED` 는 환불 대기(`isAwaitingRefund`)가 아니라
+  파이프라인이 결제 취소를 부르지 않고 재고 복원만 한다(`OrderCancellationPipelineProcessorTest` 가 고정). 출고 뒤 종결(`COMPLETED`)은 부르지 않는다 — 출고된 주문의 재고를
+  되돌리지 않는다. 복원이 끊기면 다시 시도와 같이 미확정 한 번으로 세고 그 시점 상세 200 이며(클레임은 `REFUNDED` + lease) 재시도 스케줄러가 같은 클레임으로 잇는다.
+  기록 미확정 503 `ORDER_036` 만 그대로 전달한다. Facade 는 결제 취소 · payment 기록을 직접 부르지 않는다.
+- 시험 (PR-3) — `ClaimAdminControllerTest`(권한: 실행 ADMIN · OWNER 만 · 미리보기 SETTLEMENT_READ, MANAGER · STAFF · 고객 403 · 무토큰 401, 본문 169 · 176 · 177 · 170 · 148 · 151 ·
+  아이디 166, 미리보기 응답 모양 · no-store), `ClaimOrderSettlementRequestTest`(허용 정규식 = enum 값 전체), `ClaimAdminFacadeTest`(REFUNDED → 복원 1회, COMPLETED → 0회,
+  정리 거절 → 실패 감사 · 전파 · 복원 0회, 복원 중단은 미확정 세기 · 036 만 전파), `OrderCancellationPipelineProcessorTest`(정리로 연 REFUNDED 는 결제 취소 없이 복원만),
+  `OrderAdminAuthorizationMappingTest`(표 2행), `ClaimAdminDecisionWebIntegrationTest`(H2 왕복 — 미리보기 → 실행 → 취소 완료 · ADMIN 이력 · `ORDER_SETTLEMENT` 이력 ·
+  복원 1회 · 재전송 037 · 감사 줄. 세 웹 통합 시험이 컨텍스트를 같이 쓰도록 기능 플래그를 셋 다 켠다).
 
 ## 6. 어드민 운영 화면이 보는 것
 

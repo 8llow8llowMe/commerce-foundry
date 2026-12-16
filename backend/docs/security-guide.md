@@ -272,6 +272,8 @@ order-service · payment-service 어드민 엔드포인트 → 권한 (#587):
 | `POST /api/v1/admin/claims/{claimId}/return-approval` · `POST /api/v1/admin/claims/{claimId}/return-rejection` (#17 B2c-2) | `ORDER_MANAGE` | 200 | 200 | 403 |
 | `POST /api/v1/admin/claims/{claimId}/refund-confirmation` · `POST /api/v1/admin/claims/{claimId}/completion` (#17 A3) | `SETTLEMENT_MANAGE` | 200 | 403 | 403 |
 | `POST /api/v1/admin/claims/{claimId}/cancellation-rejection` (#17 A4) | `SETTLEMENT_MANAGE` | 200 | 403 | 403 |
+| `GET /api/v1/admin/claims/{claimId}/order-settlement` (#695 PR-3, 주문 정리 미리보기) | `SETTLEMENT_READ` | 200 | 403 | 403 |
+| `POST /api/v1/admin/claims/{claimId}/order-settlement` (#695 PR-3, 주문 정리) | `SETTLEMENT_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/claims/manual-refund-reconciliations` (#910 B) | `SETTLEMENT_READ` | 200 | 403 | 403 |
 | `GET /api/v1/admin/payments` | `SETTLEMENT_READ` | 200 | 403 | 403 |
 | `GET /api/v1/admin/settlements` (#219 PR3a) | `SETTLEMENT_READ` | 200 | 403 | 403 |
@@ -304,8 +306,13 @@ order-service · payment-service 어드민 엔드포인트 → 권한 (#587):
   (승인 칸 · 결정 칸 · 주문 이력에 남는다). 상세의 `returnDecision.approvable` · `rejectable` 도 권한과 무관한 판정이라 FE 가 역할로 버튼을 거른다.
   **차감액은 운영자 재량이며 상한 · 사유를 받지 않는다**(현재 결정) — 0 이상 · 주문 통화만 검증하고(환불액이 0 이하가 되면 409 `ORDER_044`), 누가 얼마를 뺐는지는
   승인 칸(귀책 · 차감액 · 승인자 · 승인 시각)으로 추적한다. 상한이나 사유 입력이 필요해지면 별도 결정으로 더한다.
+  **주문 정리(#695 PR-3)는 실행 `SETTLEMENT_MANAGE`(대표만) · 미리보기 `SETTLEMENT_READ`(대표만)** 다 — 실행은 결제사를 부르지 않고 운영자 판단으로 주문 · 클레임 기록을 닫고
+  재고를 되돌리는(또는 출고된 주문이면 되돌리지 않고 닫는) 새 결정이라 같은 클레임의 다른 출구(수동 환불 확정 · 복원 생략 종결)와 같은 권한이다. 미리보기는 아무것도 바꾸지
+  않지만 결제 총액 · 기록된 환불 합 · 기대 환불 합(돈 대조)을 보이는 정산 조회라 `ORDER_READ` 가 아니라 `SETTLEMENT_READ` 이고, 실행할 수 없는 MANAGER 에게 열 이유도 없다.
+  MANAGER · STAFF 는 둘 다 403 이다. 감사는 `CLAIM_ORDER_SETTLEMENT_VIEW`(미리보기) · `CLAIM_ORDER_SETTLE`(실행), 둘 다 성공 · 실패이고 사유 원문 · 정리 방법 · 금액은 넣지 않는다.
+  미리보기의 `settleable` 은 보는 사람 권한과 무관한 판정이다.
   클레임 결정 사유(`recovery.lastDecision.reason` · `decisionHistory[].reason`)는 클레임 상세를 보는 `ORDER_READ`(STAFF 포함) 전원에게 보인다.
-  수동 환불 확정 · 복원 생략 종결 · 취소 거절은 `SETTLEMENT_MANAGE`, 반품 거절은 `ORDER_MANAGE`를 요구한다.
+  수동 환불 확정 · 복원 생략 종결 · 취소 거절 · 주문 정리는 `SETTLEMENT_MANAGE`, 반품 거절은 `ORDER_MANAGE`를 요구한다.
   결정 사유에 고객 개인정보 · 계좌번호를 적지 않는다(재고 조정 메모와 같다). 결정자 아이디는 응답에 싣지 않는다.
 - 게이트웨이 URL 층은 의도적으로 운영자 역할 전체만 본다 — MANAGER 토큰도 `/api/v1/admin/payments` 를 하류까지 통과하고(`GatewaySecurityTest`), 정산 403 은
   payment-service 의 메서드 `@PreAuthorize` 가 낸다. 게이트웨이에 기능별 경로 규칙을 두지 않는다.
@@ -1528,7 +1535,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
 | 서비스 | 행위 | 상태 |
 |--------|------|------|
 | auth | `ADMIN_LOGIN` · `ADMIN_LOGIN_PASSWORD_VERIFIED` · `MEMBER_SEARCH` · `ADMIN_SEARCH` · `ADMIN_CREATE` · `ADMIN_DEACTIVATE` · `ADMIN_REACTIVATE` · `ADMIN_ROLE_CHANGE` · `ADMIN_PASSWORD_CHANGE` · `ADMIN_OTP_ENROLL` · `ADMIN_OTP_DISABLE` · `ADMIN_OTP_RECOVERY_REGENERATE` · `ADMIN_OTP_PEER_RECOVERY` | 계정 5개(#236 PR-B1 역할 · 상태 포함)·OTP 4개 선언 완료, OTP 등록 시작 면제(#163) — 기존 Port · 로그 + DB 경로 유지 |
-| order | `ORDER_SEARCH` · `ORDER_VIEW` · `ORDER_STATUS_CHANGE` · `CLAIM_SEARCH` · `CLAIM_VIEW` · `CLAIM_REFUND_RECONCILIATION_SEARCH` · `CLAIM_RETRY` · `CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE` · `CLAIM_RETURN_APPROVE` · `CLAIM_RETURN_REJECT` · `CLAIM_CANCELLATION_REJECT` | 사용 중 — 상태 변경 · 다시 시도(#17 A2b) · 수동 환불 확정 · 복원 생략 종결(#17 A3) · 결제 후 취소 거절(#17 A4 — SUCCESS 는 거절 기록 커밋 뒤, payment 무환불 판정 거부 052 · 053 · 054 도 false) · 반품 승인 · 거절(#17 B2c-2 — 승인 SUCCESS 는 결정 커밋 직후라 이어진 환불이 503 `ORDER_036` 이어도 SUCCESS 다. 수동 환불 확정 · 다시 시도는 이어지는 원격 단계(progress) 뒤에 기록해 036 이면 false — 이 차이를 알고 읽는다)(모두 실패도 false) 선언 · `OrderAdminAuditProcessor`와 `ClaimAdminAuditProcessor`의 직접 `AdminAuditLog` 호출(요청당 한 줄). 클레임은 JWT 관리자와 검증된 필터/ID만 기록하며 멱등키·항목·사유 원문·개인정보는 제외한다. 결정 사유는 클레임의 마지막 결정 칸과 #694의 `claim_decision`에 저장한다. 어드민 상세에는 사유와 시각을 제공하고 결정자 아이디와 직전 실패 코드는 내부 기록에만 둔다 |
+| order | `ORDER_SEARCH` · `ORDER_VIEW` · `ORDER_STATUS_CHANGE` · `CLAIM_SEARCH` · `CLAIM_VIEW` · `CLAIM_REFUND_RECONCILIATION_SEARCH` · `CLAIM_RETRY` · `CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE` · `CLAIM_RETURN_APPROVE` · `CLAIM_RETURN_REJECT` · `CLAIM_CANCELLATION_REJECT` · `CLAIM_ORDER_SETTLEMENT_VIEW` · `CLAIM_ORDER_SETTLE` | 사용 중 — 상태 변경 · 다시 시도(#17 A2b) · 수동 환불 확정 · 복원 생략 종결(#17 A3) · 결제 후 취소 거절(#17 A4 — SUCCESS 는 거절 기록 커밋 뒤, payment 무환불 판정 거부 052 · 053 · 054 도 false) · 주문 정리(#695 PR-3 — 미리보기 GET 도 돈 대조를 보여 성공 · 실패를 남긴다. 실행 SUCCESS 는 정리 커밋 직후라 이어진 재고 복원 결과와 무관하다) · 반품 승인 · 거절(#17 B2c-2 — 승인 SUCCESS 는 결정 커밋 직후라 이어진 환불이 503 `ORDER_036` 이어도 SUCCESS 다. 수동 환불 확정 · 다시 시도는 이어지는 원격 단계(progress) 뒤에 기록해 036 이면 false — 이 차이를 알고 읽는다)(모두 실패도 false) 선언 · `OrderAdminAuditProcessor`와 `ClaimAdminAuditProcessor`의 직접 `AdminAuditLog` 호출(요청당 한 줄). 클레임은 JWT 관리자와 검증된 필터/ID만 기록하며 멱등키·항목·사유 원문·개인정보는 제외한다. 결정 사유는 클레임의 마지막 결정 칸과 #694의 `claim_decision`에 저장한다. 어드민 상세에는 사유와 시각을 제공하고 결정자 아이디와 직전 실패 코드는 내부 기록에만 둔다 |
 | payment | `SETTLEMENT_MISMATCH_RESOLVE` (`settlement-mismatch:<id>`) | #219 PR3b. `SETTLEMENT_MANAGE` 의 실제 JWT 관리자, 성공 · 실패(404 · 409 포함) 한 줄. 트랜잭션 밖 Facade 가 `SettlementAdminAuditProcessor`(order 와 같은 직접 로그 방식)로 쓴다. 해소 사유 · 금액 · 결제키는 싣지 않는다 — 정본은 해소 이력 표(`settlement_mismatch_resolution`)다. 검증 400 · 401/403 은 업무 미도달이라 무감사. 서비스 행위 enum 은 아직 없다(order 와 같이 Processor 상수 + 컨트롤러 선언을 시험이 맞춘다) |
 | operations | `SETTLEMENT_RECONCILE_REQUEST` (`settlement-reconcile?from=<날짜>&to=<날짜>`) | #219 PR3c. `SETTLEMENT_MANAGE` 의 실제 JWT 관리자, 성공 · 실패(409 꺼짐 · 기간 위반 400 포함) 한 줄. Facade 가 트랜잭션 안에서 `OperationsAdminAuditProcessor` 로 부르므로 커밋 뒤에 남고 롤백이면 FAILURE 다. 대상은 요청 기간(ISO 날짜)뿐이고 금액 · 결제키 · 주문번호는 없다. 행위 enum `OperationsAdminAuditAction` 과 컨트롤러 선언을 `OperationsAdminAuditProcessorTest` 가 맞춘다. 본문 형식 400(101 · 102 · 100) · 401/403 은 업무 미도달이라 무감사 |
 | operations | `ASSISTANT_QUESTION_SUBMIT` (`assistant-question:<id>`) | #224. `REPORT_READ` 의 실제 JWT 관리자, 요청당 한 줄. 접수 · 같은 질문 재요청(동시 등록 승자 합류 포함)은 질문 ID 로 SUCCESS, 플래그 꺼짐 503 · 끝나지 않은 기간 400(104) · 입력 충돌 409 · 작업 엔진 거절 · 저장소 실패는 대상 없이 FAILURE. 트랜잭션 밖 Facade 가 `OperationsAdminAuditProcessor` 로 등록 결과가 확정된 뒤 쓴다. 기간 · 통화 · 요청 키 · 근거 리포트 ID 는 싣지 않는다. 요청 키 400(103) · 본문 형식 400(102) · 401/403 은 업무 미도달이라 무감사 |

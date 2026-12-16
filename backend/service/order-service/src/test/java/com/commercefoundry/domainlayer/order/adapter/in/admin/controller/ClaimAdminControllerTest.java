@@ -8,7 +8,10 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.common.dto.item.MoneyItem;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ManualRefundReconciliationAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
@@ -17,8 +20,11 @@ import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundRe
 import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundReconciliationAdminQueryPort;
 import com.commercefoundry.domainlayer.order.application.service.ManualRefundReconciliationAdminFacade;
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundReconciliationAdminProcessor;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Notice;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundObservationReason;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.persistence.dto.PageResponse;
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -420,6 +426,137 @@ class ClaimAdminControllerTest {
         assertThat(approval).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
         assertThat(rejection).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
         verifyNoInteractions(claimAdminUseCase);
+    }
+
+    // ---- 주문 정리 (#695 PR-3) ----
+
+    private static final String ORDER_SETTLEMENT = "order-settlement";
+    private static final String SETTLEMENT_BODY = "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"CANCEL_ORDER\","
+        + "\"reason\":\"결제 관리 화면에서 환불 확인\"}";
+
+    private MvcTestResult previewSettlement(MemberRole role) {
+        return mvc.get().uri(PATH + "/1/" + ORDER_SETTLEMENT).header(HttpHeaders.AUTHORIZATION, bearer(role)).exchange();
+    }
+
+    private static ClaimOrderSettlementPreviewResponse preview() {
+        return new ClaimOrderSettlementPreviewResponse("9007199254740993", "9007199254740994", 3L, Action.CANCEL_ORDER.toMetadata(), null, true,
+            OrderStatus.PAID.toMetadata(), OrderStatus.CANCELED.toMetadata(), true,
+            new ClaimOrderSettlementPreviewResponse.RefundCheckItem(MoneyItem.of(30_000, "KRW"), MoneyItem.of(30_000, "KRW"), MoneyItem.of(30_000, "KRW"), true),
+            List.of(Notice.OTHER_UNSETTLED_CANCELLATION.toMetadata()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
+    @DisplayName("주문 정리 미리보기는 SETTLEMENT_READ 라 ADMIN · OWNER 가 닿고 no-store · 문자열 아이디 · metadata · 돈 대조 모양으로 답한다 (#695 PR-3)")
+    void settlementReadersMayPreviewOrderSettlement(MemberRole role) {
+        given(claimAdminUseCase.previewOrderSettlement(1L, TestTokens.MEMBER_ID)).willReturn(preview());
+
+        MvcTestResult result = previewSettlement(role);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        assertThat(result).bodyJson().extractingPath("$.dataBody").asMap().containsOnlyKeys("claimId", "orderId", "version", "action", "blocker", "settleable",
+            "orderStatus", "nextOrderStatus", "restoresStock", "refundCheck", "notices");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.claimId").isEqualTo("9007199254740993");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.orderId").isEqualTo("9007199254740994");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.version").isEqualTo(3);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.action.code").isEqualTo("CANCEL_ORDER");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.action.name").isEqualTo("주문 취소 완료");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.blocker").isNull();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.settleable").isEqualTo(true);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.orderStatus.code").isEqualTo("PAID");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("CANCELED");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(true);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck").asMap().containsOnlyKeys("paid", "settledRefund", "expectedSettledRefund", "matched");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.paid.amount").isEqualTo(30000);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.paid.currency").isEqualTo("KRW");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.notices[0].code").isEqualTo("OTHER_UNSETTLED_CANCELLATION");
+        verify(claimAdminUseCase).previewOrderSettlement(1L, TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("MANAGER · STAFF · 고객은 주문 정리 미리보기 403 · SECURITY_005, 토큰 없으면 401 이고 유스케이스를 부르지 않는다 (#695 PR-3)")
+    void othersMayNotPreviewOrderSettlement() {
+        for (MemberRole role : List.of(MemberRole.MANAGER, MemberRole.STAFF, MemberRole.CUSTOMER)) {
+            SecurityEnvelopeAssertions.assertEnvelope(previewSettlement(role).getResponse(), SecurityErrorCode.FORBIDDEN);
+        }
+        SecurityEnvelopeAssertions.assertEnvelope(mvc.get().uri(PATH + "/1/" + ORDER_SETTLEMENT).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
+    @DisplayName("주문 정리는 SETTLEMENT_MANAGE 라 ADMIN · OWNER 만 유스케이스에 닿고 버전 · 주문 상태 · 정리 방법 · 사유는 본문, 관리자 아이디는 토큰에서 온다 (#695 PR-3)")
+    void settlementManagersMaySettleOrder(MemberRole role) {
+        assertThat(decide(ORDER_SETTLEMENT, role, SETTLEMENT_BODY)).hasStatusOk();
+
+        verify(claimAdminUseCase).settleOrder(new ClaimOrderSettlementCommand(1L, 3L, OrderStatus.PAID, Action.CANCEL_ORDER, "결제 관리 화면에서 환불 확인"),
+            TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("MANAGER · STAFF · 고객은 주문 정리 403 · SECURITY_005, 토큰 없으면 401 이고 유스케이스를 부르지 않는다 (#695 PR-3)")
+    void othersMayNotSettleOrder() {
+        for (MemberRole role : List.of(MemberRole.MANAGER, MemberRole.STAFF, MemberRole.CUSTOMER)) {
+            SecurityEnvelopeAssertions.assertEnvelope(decide(ORDER_SETTLEMENT, role, SETTLEMENT_BODY).getResponse(), SecurityErrorCode.FORBIDDEN);
+        }
+        SecurityEnvelopeAssertions.assertEnvelope(mvc.post().uri(PATH + "/1/" + ORDER_SETTLEMENT).contentType(MediaType.APPLICATION_JSON)
+            .content(SETTLEMENT_BODY).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @ParameterizedTest(name = "{1}: {0}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+        "{\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_169",
+        "{\"expectedVersion\":-1,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_169",
+        "{\"expectedVersion\":3,\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_176",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":null,\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_176",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_176",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"paid\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_176",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID \",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_176",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"SHIPPED\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\"}|ORDER_176",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"reason\":\"확인\"}|ORDER_177",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":null,\"reason\":\"확인\"}|ORDER_177",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"cancel_order\",\"reason\":\"확인\"}|ORDER_177",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"CANCEL\",\"reason\":\"확인\"}|ORDER_177",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\"}|ORDER_170",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"   \"}|ORDER_170",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"\\u3000\"}|ORDER_170",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\\n완료\"}|ORDER_151",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"확인\\u200B완료\"}|ORDER_151"
+    })
+    @DisplayName("주문 정리 본문 — expectedVersion ORDER_169, expectedOrderStatus 없음 · 정확 일치 아님 ORDER_176, expectedAction ORDER_177, 사유 ORDER_170 · 151 "
+        + "(역직렬화 폴백 ORDER_100 이 아니다) 이고 유스케이스를 부르지 않는다 (#695 PR-3)")
+    void settlementBodyValidation(String body, String code) {
+        MvcTestResult result = decide(ORDER_SETTLEMENT, MemberRole.OWNER, body);
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @Test
+    @DisplayName("주문 정리 사유는 200자까지 받고 201자는 400 · ORDER_148, 양수가 아닌 아이디는 미리보기 · 실행 모두 400 · ORDER_166 이다 (#695 PR-3)")
+    void settlementReasonLengthAndClaimId() {
+        String max = "{\"expectedVersion\":3,\"expectedOrderStatus\":\"DELIVERED\",\"expectedAction\":\"CLOSE_WITHOUT_RESTOCK\",\"reason\":\""
+            + "가".repeat(200) + "\"}";
+        String over = "{\"expectedVersion\":3,\"expectedOrderStatus\":\"DELIVERED\",\"expectedAction\":\"CLOSE_WITHOUT_RESTOCK\",\"reason\":\""
+            + "가".repeat(201) + "\"}";
+
+        assertThat(decide(ORDER_SETTLEMENT, MemberRole.OWNER, max)).hasStatusOk();
+        MvcTestResult tooLong = decide(ORDER_SETTLEMENT, MemberRole.OWNER, over);
+        MvcTestResult nonPositive = mvc.post().uri(PATH + "/0/" + ORDER_SETTLEMENT).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.OWNER))
+            .contentType(MediaType.APPLICATION_JSON).content(SETTLEMENT_BODY).exchange();
+        MvcTestResult previewNonPositive = mvc.get().uri(PATH + "/0/" + ORDER_SETTLEMENT).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.OWNER)).exchange();
+
+        assertThat(tooLong).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(tooLong).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_148");
+        assertThat(nonPositive).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
+        assertThat(previewNonPositive).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(previewNonPositive).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
+        verify(claimAdminUseCase).settleOrder(new ClaimOrderSettlementCommand(1L, 3L, OrderStatus.DELIVERED, Action.CLOSE_WITHOUT_RESTOCK, "가".repeat(200)),
+            TestTokens.MEMBER_ID);
+        verify(claimAdminUseCase, org.mockito.Mockito.never()).previewOrderSettlement(anyLong(), anyLong());
     }
 
     @ParameterizedTest(name = "{0}")

@@ -3,11 +3,14 @@ package com.commercefoundry.domainlayer.order.application.service;
 import com.commercefoundry.common.exception.RedactedThrowable;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ClaimAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.ClaimOrderSettlementPreviewInfo;
 import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
 import com.commercefoundry.domainlayer.order.application.port.in.ClaimAdminUseCase;
@@ -16,6 +19,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Claim
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationRejectionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimReturnDecisionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
@@ -30,10 +34,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 어드민 클레임 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 (#17). 다시 시도 · 수동 확정 · 반품 승인은
- * PG 환불 · 재고 복원(원격 호출)이, 수동 확정은 그 앞에 payment 외부 확인 환불 기록(원격 호출, #693)이, 취소 거절은 payment 무환불 판정(원격 호출)이 이어져
- * <b>트랜잭션을 걸지 않는다</b> — 선점 · 확정 · 승인 · 거절은
- * {@link ClaimAdminRecoveryProcessor} · {@link ClaimReturnDecisionProcessor} · {@link ClaimCancellationRejectionProcessor} 의 짧은 트랜잭션, 원격 구간은 고객 취소 ·
+ * 어드민 클레임 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 (#17) · 주문 정리 (#695). 다시 시도 · 수동 확정 · 반품 승인은
+ * PG 환불 · 재고 복원(원격 호출)이, 수동 확정은 그 앞에 payment 외부 확인 환불 기록(원격 호출, #693)이, 취소 거절은 payment 무환불 판정(원격 호출)이, 주문 정리는
+ * 재고 복원(원격 호출)이 이어져 <b>트랜잭션을 걸지 않는다</b> — 선점 · 확정 · 승인 · 거절 · 정리는
+ * {@link ClaimAdminRecoveryProcessor} · {@link ClaimReturnDecisionProcessor} · {@link ClaimCancellationRejectionProcessor} · {@link ClaimOrderSettlementProcessor}
+ * 의 짧은 트랜잭션, 원격 구간은 고객 취소 ·
  * 재시도 스케줄러와 같은 {@link OrderCancellationPipelineProcessor} 와 무환불 판정 {@link ClaimCancellationVoidProcessor} · 외부 확인 환불 기록
  * {@link ClaimRefundConfirmationPaymentProcessor} 다.
  * 원격이 성공한 뒤의 롤백으로 "PG 는 취소했는데 DB 는 모르는" 창을 만들지 않으려고 둘을 나눈다.
@@ -53,6 +58,7 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
     private final ClaimCancellationRejectionProcessor cancellationRejectionProcessor;
     private final ClaimCancellationVoidProcessor cancellationVoidProcessor;
     private final ClaimRefundConfirmationPaymentProcessor refundConfirmationPaymentProcessor;
+    private final ClaimOrderSettlementProcessor orderSettlementProcessor;
 
     @Override
     public PageResponse<ClaimAdminItem> getClaims(ClaimAdminFilter filter, long adminId) {
@@ -230,6 +236,45 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
                 sealed.orderId(), sealed.paymentId(), exception.getClass().getSimpleName());
             throw exception;
         }
+    }
+
+    /** 주문 정리 미리보기(tx, 읽기 전용 · 잠금 없음) — 원격 호출 없음 (#695 PR-3). 돈 대조 금액을 보는 조회라 실패도 감사에 남긴다. */
+    @Override
+    public ClaimOrderSettlementPreviewResponse previewOrderSettlement(long claimId, long adminId) {
+        ClaimOrderSettlementPreviewInfo preview;
+        try {
+            preview = orderSettlementProcessor.preview(claimId);
+        } catch (RuntimeException exception) {
+            audit.orderSettlementViewed(adminId, claimId, false);
+            throw exception;
+        }
+        audit.orderSettlementViewed(adminId, claimId, true);
+        return presenter.toOrderSettlementPreviewResponse(preview);
+    }
+
+    /**
+     * 주문 정리 (#695 PR-3, {@code order-flow-guide.md} §5 "주문 정리") — 정리(tx: 주문 → 클레임 NOWAIT 잠금 · 재판정 · 클레임 · 결정 이력 · 주문 이력) → 재고 복원(원격,
+     * 클레임이 REFUNDED 일 때만) → 현재 상세. <b>새 환불을 부르지 않는다</b> — 환불은 이미 기록돼 있고, REFUNDED 클레임은 파이프라인이 환불 단계를 건너뛰고
+     * ({@code isAwaitingRefund} 가 아니다) 복원만 한다. 출고 뒤 종결(COMPLETED)은 복원을 부르지 않는다 — 이미 출고된 주문의 재고를 되돌리지 않는다.
+     * 정리가 커밋되면 성공 감사를 바로 남긴다 — 복원이 끊기면 다시 시도와 같이 미확정 한 번으로 세고(클레임은 REFUNDED + lease) 스케줄러가 잇는다.
+     * 복원 원격이 섞여 Facade 에 트랜잭션을 걸지 않는다(클래스 {@code NEVER}).
+     */
+    @Override
+    public ClaimAdminResponse settleOrder(ClaimOrderSettlementCommand command, long adminId) {
+        long claimId = command.claimId();
+        Claim settled;
+        try {
+            settled = orderSettlementProcessor.settle(claimId, command.expectedVersion(), command.expectedOrderStatus(), command.expectedAction(),
+                command.reason(), adminId);
+        } catch (RuntimeException exception) {
+            audit.orderSettled(adminId, claimId, false);
+            throw exception;
+        }
+        audit.orderSettled(adminId, claimId, true);
+        if (settled.status() == Claim.Status.REFUNDED) {
+            progress(settled);
+        }
+        return presenter.toResponse(processor.getDetail(claimId));
     }
 
     private void progress(Claim held) {

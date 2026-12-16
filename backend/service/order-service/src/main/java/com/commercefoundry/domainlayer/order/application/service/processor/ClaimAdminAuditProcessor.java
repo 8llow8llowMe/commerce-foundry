@@ -57,4 +57,19 @@ public class ClaimAdminAuditProcessor {
     public void cancellationRejected(long adminId, long claimId, boolean success) {
         AdminAuditLog.write("CLAIM_CANCELLATION_REJECT", adminId, AdminAuditLog.target("claim", claimId), success);
     }
+
+    /**
+     * 주문 정리 미리보기 (#695 PR-3) — 돈 대조 금액을 보는 정산 조회라 열람을 남긴다. 실패(없는 클레임 404 등)도 false. 판정 결과(정리 방법 · 막힌 이유 · 금액)는 넣지 않는다.
+     */
+    public void orderSettlementViewed(long adminId, long claimId, boolean success) {
+        AdminAuditLog.write("CLAIM_ORDER_SETTLEMENT_VIEW", adminId, AdminAuditLog.target("claim", claimId), success);
+    }
+
+    /**
+     * 주문 정리 실행 (#695 PR-3) — 실패(400 밖의 409 · 503 · 404)도 false. 성공은 정리가 커밋됐다는 뜻이고(그 직후 남긴다) 이어지는 재고 복원 결과는 상세 상태로 본다.
+     * 사유 원문 · 정리 방법 · 주문 상태는 감사 줄에 넣지 않는다 — 클레임 결정 칸 · 누적 결정 이력({@code ORDER_SETTLEMENT}) · 주문 이력(바뀌었으면)에 남고 order 로그에 정리 방법이 남는다.
+     */
+    public void orderSettled(long adminId, long claimId, boolean success) {
+        AdminAuditLog.write("CLAIM_ORDER_SETTLE", adminId, AdminAuditLog.target("claim", claimId), success);
+    }
 }

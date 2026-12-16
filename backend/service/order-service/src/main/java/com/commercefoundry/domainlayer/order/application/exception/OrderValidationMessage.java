@@ -107,5 +107,13 @@ public final class OrderValidationMessage {
      * 수동 환불 확정의 실제 환불 경로 (#693) — 문자열로 받아 검증한다(없음 · 형식 오류 모두 이 코드, enum 역직렬화 폴백 {@code ORDER_100} 으로 새지 않게).
      */
     public static final String CLAIM_REFUND_CHANNEL = "ORDER_175:환불 방법(channel)은 PG 또는 OFF_PG 중 하나를 골라 주세요.";
+    /**
+     * 주문 정리의 화면 주문 상태 (#695 PR-3) — 미리보기의 {@code orderStatus.code} 를 그대로 보낸다. 문자열로 받아 검증한다(없음 · 형식 오류 모두 이 코드,
+     * enum 역직렬화 폴백 {@code ORDER_100} 으로 새지 않게 — {@link #CLAIM_REFUND_CHANNEL} 과 같다).
+     */
+    public static final String CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS = "ORDER_176:주문 상태(expectedOrderStatus)는 미리보기에서 받은 주문 상태 코드를 그대로 보내 주세요.";
+    /** 주문 정리의 화면 정리 방법 (#695 PR-3) — 미리보기의 {@code action.code} 를 그대로 보낸다. 검증 방식은 {@link #CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS} 와 같다. */
+    public static final String CLAIM_ORDER_SETTLEMENT_EXPECTED_ACTION = "ORDER_177:정리 방법(expectedAction)은 CANCEL_ORDER, RESUME_ORDER, KEEP_ORDER, "
+        + "CLOSE_WITHOUT_RESTOCK 중 하나여야 합니다.";
     public static final String IDEMPOTENCY_KEY_FORMAT ="ORDER_198:Idempotency-Key 는 완전한 UUID 형식이어야 합니다.";
 }
