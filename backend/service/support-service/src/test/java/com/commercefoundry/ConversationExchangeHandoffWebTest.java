@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationHandoffRequestedMessage;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
@@ -74,6 +75,7 @@ class ConversationExchangeHandoffWebTest {
     @MockitoBean private FaqDecisionPort faqDecision;
     @MockitoBean private SupportAiUsageClient ledger;
     @MockitoBean private SupportAiUsageMetricsClient metricsLedger;
+    @MockitoBean private SupportAiFailureMetricsClient failureLedger;
     @MockitoBean private SupportAssignmentEligibilityClient assignments;
 
     @BeforeEach

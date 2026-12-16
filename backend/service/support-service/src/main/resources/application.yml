@@ -74,6 +74,28 @@ resilience4j:
         automatic-transition-from-open-to-half-open-enabled: true
         ignore-exceptions:
           - feign.FeignException$FeignClientException
+      # 어드민 상담 지표의 AI 비용 · 실패 원장 조회 (#472). 어드민 호출량이 적어 기본값(100건)이면 사실상 열리지 않는다 — 작은 창으로 둔다.
+      # 두 서킷은 나눈다 — 실패 조회 엔드포인트의 배포 순서(404) · 계약 위반이 기존 비용 표시를 막지 않게
+      operations-ai-usage-read:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - feign.FeignException$FeignClientException
+      operations-ai-failure-read:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - feign.FeignException$FeignClientException
       auth-service:
         sliding-window-type: COUNT_BASED
         sliding-window-size: 20

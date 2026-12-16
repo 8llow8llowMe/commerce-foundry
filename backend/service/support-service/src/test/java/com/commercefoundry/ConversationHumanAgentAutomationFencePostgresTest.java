@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses.AppendedMessage;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
@@ -66,7 +67,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers
 @EnabledWithDockerOrOnCi
 // The shared fixture excludes Feign registration for these unused clients.
-@MockitoBean(types = {SupportAssignmentEligibilityClient.class, SupportAiUsageMetricsClient.class, SupportAiUsageClient.class})
+@MockitoBean(types = {SupportAssignmentEligibilityClient.class, SupportAiUsageMetricsClient.class, SupportAiFailureMetricsClient.class, SupportAiUsageClient.class})
 class ConversationHumanAgentAutomationFencePostgresTest {
     private static final long ADMIN = 99L;
     private static final long ORDER = 4_611_686_018_427_387_904L;

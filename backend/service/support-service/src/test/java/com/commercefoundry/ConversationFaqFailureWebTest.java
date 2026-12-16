@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient.ReserveRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient.SettleRequest;
@@ -112,6 +113,7 @@ class ConversationFaqFailureWebTest {
     @Autowired KnowledgeProcessor knowledge;
     @MockitoBean SupportAiUsageClient ledger;
     @MockitoBean SupportAiUsageMetricsClient metricsLedger;
+    @MockitoBean SupportAiFailureMetricsClient failureLedger;
     @MockitoBean SupportAssignmentEligibilityClient assignments;
     @MockitoBean SupportOwnedOrderClient orders;
     @MockitoBean SupportOwnedShipmentClient shipments;
