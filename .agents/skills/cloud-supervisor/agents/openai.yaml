@@ -1,4 +1,4 @@
 interface:
   display_name: "Commerce Foundry Cloud 감독"
   short_description: "독립 1분 PR 머지·후속 조치와 5분 Cloud 슬롯 배정을 관리합니다"
-  default_prompt: "$cloud-supervisor로 Commerce Foundry Cloud 감독의 기존 프로필과 예약 실행을 먼저 확인해 주세요."
+  default_prompt: "$cloud-supervisor로 Cloud 감독을 시작해 주세요. 세션 수와 기존 세션 사용 여부부터 물어봐 주세요."

@@ -104,6 +104,17 @@ Windows Herdr에서 Codex 0.174.0의 `codex --cloud`로 프로젝트 기본 환�
 
 재검증에는 `codex --version`, `codex --help`, `codex resume --help`에서 대화형 Cloud 옵션을 확인한 설치본과 기존 세션 읽기 권한이 필요하다. 확인된 대화에서 새 프롬프트 없이 `/status`와 기존 배정 전문을 읽고, 남아 있는 Git 결과를 배정 기준 SHA와 대조한다. 이번 점검에서 신규 작업 제출·사용량 측정은 수행하지 않았다.
 
+## 2026-12-16 기존 세션 목록의 읽기 검증
+
+Windows 정식 Codex CLI 0.178.0에서 확인했다.
+
+| 확인 항목 | 관측 결과 |
+| --- | --- |
+| 세션 목록 | `codex agents --cloud --no-daemon`이 현재 프로젝트의 Cloud 세션 제목과 상태를 표시했다. 처음에는 10개까지 보이고 나머지는 `Show more` 아래에 있었다. 목록 폭이 고정돼 긴 제목은 잘렸고 세션 ID는 표시되지 않았다. |
+| 창 없는 조회 | 숨긴 콘솔에서 실행하고 화면 버퍼를 읽어 같은 목록을 얻었다. 세션에 키나 메시지를 보내지 않았다. [스크립트](../.agents/skills/cloud-supervisor/scripts/list-sessions.ps1) |
+| 비대화형 후속 | `codex exec resume --help`에 `--cloud`가 있고 대상은 세션 UUID 또는 이름이다. 실제 전송은 실행하지 않아 미확인이다. |
+| 구형 Task CLI | `codex cloud`는 `unrecognized subcommand`를 반환했다. |
+
 ## 2026-12-08 계정 사용량의 읽기 검증
 
 Windows 정식 Codex CLI 0.174.0에서 별도 `codex app-server --listen stdio://` 프로세스를 시작했다. `initialize` 응답을 받은 뒤 `initialized` 알림과 `account/rateLimits/read` 요청을 보냈다. 이 조회는 새 Cloud 작업을 제출하지 않고, 현재 인증된 계정의 사용량을 조회했다. [공식 App Server 계정 사용량 문서](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#provider-spend-in-account-usage-reads)
