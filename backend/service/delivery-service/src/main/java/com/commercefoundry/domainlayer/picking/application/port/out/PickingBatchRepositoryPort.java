@@ -1,18 +1,35 @@
 package com.commercefoundry.domainlayer.picking.application.port.out;
 
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 
-/** 출고 묶음 저장소. 묶음 행(버전) · 담은 주문 · 제외 주문 · 상품 옵션별 수량 · 검수 기록을 한 단위로 읽고 쓴다. */
+/**
+ * 출고 묶음 저장소. 묶음 행(버전) · 담은 주문 · 제외 주문 · 상품 옵션별 수량 · 검수 기록을 한 단위로 읽고 쓴다.
+ *
+ * <p>열린 묶음은 대상 주문을 점유한다 — 주문당 열린 묶음 1개(#742). 점유를 정하는 것은 {@link #insert} 의 유일 키이고, {@link #findHoldingBatchIds} 의
+ * 사전 조회는 제외 사유를 붙이는 안내에만 쓴다.
+ */
 public interface PickingBatchRepositoryPort {
 
     /** 묶음과 그 자식(주문 · 제외 · 수량 · 검수)을 묶음 아이디 조건 벌크 조회로 읽는다 — 주문 수와 무관하게 조회 수가 일정하다. */
     Optional<PickingBatch> findById(long batchId);
 
     /**
-     * 새 묶음을 저장한다(persist). 검수 기록이 없고 버전이 null 이어야 한다.
+     * 주문마다 그 주문을 점유한 열린 묶음 아이디를 한 번에 읽는다. 점유되지 않은 주문은 맵에 없다. 빈 입력은 질의하지 않고 빈 맵이다.
+     *
+     * @param orderIds 주문 아이디 — 묶음 하나의 대상(20건 이하)
+     * @return 주문 아이디 → 점유한 열린 묶음 아이디
+     */
+    Map<Long, Long> findHoldingBatchIds(Collection<Long> orderIds);
+
+    /**
+     * 새 묶음을 저장한다(persist). 검수 기록이 없고 버전이 null 이어야 한다. 대상 주문은 이 묶음이 점유한다 — 대상 행을 주문 아이디 오름차순으로 넣는다.
      *
      * @return 저장된 버전을 단 묶음
+     * @throws org.springframework.dao.OptimisticLockingFailureException 다른 열린 묶음이 대상 주문을 먼저 점유했다(점유 유일 키 충돌).
+     *                                                                   트랜잭션은 이미 실패했다 — 호출자가 롤백하고 새 트랜잭션에서 다시 판정한다
      */
     PickingBatch insert(PickingBatch batch);
 

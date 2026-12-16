@@ -18,7 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * delivery-service 의 {@code DELIVERY_} 코드는 컨텍스트별 enum · 검증 메시지가 번호를 나눠 쓴다(001~013 배송비, 014~031 송장, 032~ 출고 묶음,
+ * delivery-service 의 {@code DELIVERY_} 코드는 컨텍스트별 enum · 검증 메시지가 번호를 나눠 쓴다(001~013 배송비, 014~031 · 040 송장, 032~039 · 041~ 출고 묶음,
  * 검증 101~139 배송비 · 140~149 송장 · 150~ 출고 묶음). 같은 번호가 두 군데 생기면 운영자 · FE 가 코드만으로 원인을 가르지 못한다 — 여섯 곳의 합집합에 중복이 없는지 본다.
  */
 class DeliveryCodeUniquenessTest {
@@ -53,7 +53,7 @@ class DeliveryCodeUniquenessTest {
 
         assertThat(codes).allMatch(code -> code.matches("DELIVERY_\\d{3}"));
         assertThat(codes).doesNotHaveDuplicates();
-        assertThat(codes).contains("DELIVERY_013", "DELIVERY_014", "DELIVERY_031", "DELIVERY_032", "DELIVERY_038",
+        assertThat(codes).contains("DELIVERY_013", "DELIVERY_014", "DELIVERY_031", "DELIVERY_032", "DELIVERY_038", "DELIVERY_040", "DELIVERY_041", "DELIVERY_042",
             "DELIVERY_139", "DELIVERY_140", "DELIVERY_149", "DELIVERY_150", "DELIVERY_157");
     }
 }

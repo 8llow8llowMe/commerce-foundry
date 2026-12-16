@@ -151,6 +151,21 @@ class PickingBatchAdminControllerTest {
         assertCode(post(CHECK, CHECK_BODY, MemberRole.MANAGER), 409, "DELIVERY_037");
     }
 
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+        ALL_IN_ANOTHER_BATCH, DELIVERY_041
+        CONCURRENTLY_CREATED, DELIVERY_042
+        """)
+    void returnsHeldOrderConflictsAsEnvelopesWithoutBatchDetails(PickingErrorCode errorCode, String code) {
+        given(useCase.create(List.of(2L), ACTOR)).willThrow(new PickingException(errorCode));
+
+        var result = post(PATH, CREATE_BODY, MemberRole.MANAGER);
+        assertCode(result, 409, code);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo(errorCode.getMessage());
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        assertThat(result.getResponse().getHeader(HttpHeaders.LOCATION)).isNull();
+    }
+
     private MvcTestResult get(String path, MemberRole role) {
         return mvc.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer(role)).exchange();
     }

@@ -27,11 +27,13 @@ public interface PickingMapper {
         return PickingBatchEntity.builder().id(batch.id()).checkCount(batch.checks().size()).version(batch.version()).build();
     }
 
+    /** 새 묶음의 대상 행 — 이 묶음이 주문을 점유한다({@code open_order_id = order_id}). */
     default PickingOrderEntity toTargetEntity(long id, long batchId, PickingSnapshot order) {
-        return PickingOrderEntity.builder().id(id).batchId(batchId).orderId(order.orderId())
+        return PickingOrderEntity.builder().id(id).batchId(batchId).orderId(order.orderId()).openOrderId(order.orderId())
             .orderStatus(order.status()).countryCode(order.countryCode()).build();
     }
 
+    /** 제외 행 — 점유하지 않는다({@code open_order_id} null). */
     default PickingOrderEntity toExclusionEntity(long id, long batchId, PickingExclusion exclusion) {
         return PickingOrderEntity.builder().id(id).batchId(batchId).orderId(exclusion.orderId()).exclusionReason(exclusion.reason()).build();
     }

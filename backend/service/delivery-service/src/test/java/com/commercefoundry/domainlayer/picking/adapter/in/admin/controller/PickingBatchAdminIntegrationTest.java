@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.picking.adapter.in.admin.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -197,8 +198,57 @@ class PickingBatchAdminIntegrationTest {
     }
 
     @Test
+    void excludesOrdersHeldByAnotherOpenBatchAndRejectsARequestWithNothingLeft() {
+        long held = 501;
+        long fresh = 502;
+        String first = createForScan(held);
+        given(snapshots.findAll(List.of(fresh, held))).willReturn(List.of(
+            new PickingSnapshot(held, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 2, false))),
+            new PickingSnapshot(fresh, "PREPARING", "KR", List.of(new PickingSnapshot.Line(30, 1, false)))
+        ));
+
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            // 생성 응답을 잃고 다시 보낸 혼합 요청 — 이미 담긴 주문만 빼고 새 주문으로 묶음을 만든다
+            var mixed = post(PickingBatchAdminController.PATH, """
+                {"orderIds":["502","501"]}
+                """);
+            assertThat(mixed).hasStatus(201);
+            assertThat(mixed).bodyJson().extractingPath("$.dataBody.orders[*].orderId").isEqualTo(List.of("502"));
+            assertThat(mixed).bodyJson().extractingPath("$.dataBody.exclusions[0].orderId").isEqualTo("501");
+            assertThat(mixed).bodyJson().extractingPath("$.dataBody.exclusions[0].reason.code").isEqualTo("IN_ANOTHER_BATCH");
+            assertThat(mixed).bodyJson().extractingPath("$.dataBody.exclusions[0].reason.name").isEqualTo("다른 출고 묶음에 있음");
+            String mixedDetail = mixed.getResponse().getHeader(HttpHeaders.LOCATION);
+            String mixedBatchId = mixedDetail.substring(mixedDetail.lastIndexOf('/') + 1);
+
+            // 이미 담긴 주문만 다시 보내면 빈 묶음을 만들지 않는다
+            var sole = post(PickingBatchAdminController.PATH, """
+                {"orderIds":["501"]}
+                """);
+            assertThat(sole).hasStatus(409);
+            assertThat(sole).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_041");
+            assertThat(sole).bodyJson().extractingPath("$.dataBody").isNull();
+
+            var original = mvc.get().uri(first).header(HttpHeaders.AUTHORIZATION, bearer()).exchange();
+            assertThat(original).bodyJson().extractingPath("$.dataBody.orders[*].orderId").isEqualTo(List.of("501"));
+            String actor = "action=PICKING_BATCH_CREATE actorMemberId=" + TestTokens.MEMBER_ID;
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
+                actor + " target=picking-batch:" + mixedBatchId + " result=SUCCESS",
+                actor + " target=- result=FAILURE"
+            );
+            verify(snapshots, times(2)).findAll(List.of(held));
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+    }
+
+    @Test
     void persistsUnknownBarcodeAndReusesTheSameResolvedCountsAcrossInputMethods() {
-        String check = createForScan() + "/orders/201/checks";
+        String check = createForScan(201) + "/orders/201/checks";
         given(barcodes.resolve(Set.of("0001", "unknown"))).willReturn(Map.of("0001", 10L));
         given(barcodes.resolve(Set.of("0001"))).willReturn(Map.of("0001", 10L));
 
@@ -227,7 +277,7 @@ class PickingBatchAdminIntegrationTest {
 
     @Test
     void allowsScanOnlyAndRejectsUnauthorizedScanBeforeLookup() {
-        String check = createForScan() + "/orders/201/checks";
+        String check = createForScan(211) + "/orders/211/checks";
         String body = """
             {"barcodeQuantities":{"0001":2,"0002":1}}
             """;
@@ -244,8 +294,8 @@ class PickingBatchAdminIntegrationTest {
 
     @Test
     void rejectsOverflowAndSeparatesRemoteOutageFromAnUnknownBarcode() {
-        String detail = createForScan();
-        String check = detail + "/orders/201/checks";
+        String detail = createForScan(221);
+        String check = detail + "/orders/221/checks";
         given(barcodes.resolve(Set.of("0001"))).willReturn(Map.of("0001", 10L));
         given(barcodes.resolve(Set.of("0002"))).willThrow(new PickingException(PickingErrorCode.BARCODE_LOOKUP_UNAVAILABLE));
 
@@ -265,9 +315,9 @@ class PickingBatchAdminIntegrationTest {
 
     @Test
     void rejectsBarcodeInputInBulkInsteadOfCheckingOnlyTheManualCounts() {
-        String detail = createForScan();
+        String detail = createForScan(231);
         var result = post(detail + "/checks", """
-            {"items":[{"orderId":"201","check":{"quantities":{"10":2,"20":1},"barcodeQuantities":{"unknown":1}}}]}
+            {"items":[{"orderId":"231","check":{"quantities":{"10":2,"20":1},"barcodeQuantities":{"unknown":1}}}]}
             """);
         assertThat(result).hasStatus(400);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("DELIVERY_160");
@@ -276,13 +326,14 @@ class PickingBatchAdminIntegrationTest {
         verifyNoInteractions(barcodes);
     }
 
-    private String createForScan() {
-        given(snapshots.findAll(List.of(201L))).willReturn(List.of(new PickingSnapshot(
-            201, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 2, false), new PickingSnapshot.Line(20, 1, false))
+    /** 같은 H2 를 시험끼리 공유하고 열린 묶음이 주문을 점유하므로(#742) 시험마다 다른 주문으로 만든다. */
+    private String createForScan(long orderId) {
+        given(snapshots.findAll(List.of(orderId))).willReturn(List.of(new PickingSnapshot(
+            orderId, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 2, false), new PickingSnapshot.Line(20, 1, false))
         )));
         var created = post(PickingBatchAdminController.PATH, """
-            {"orderIds":["201"]}
-            """);
+            {"orderIds":["%d"]}
+            """.formatted(orderId));
         assertThat(created).hasStatus(201);
         return created.getResponse().getHeader(HttpHeaders.LOCATION);
     }

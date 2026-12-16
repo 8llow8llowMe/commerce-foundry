@@ -113,12 +113,15 @@
         updated_at timestamp(6) with time zone not null,
         batch_id bigint not null,
         country_code varchar(2),
-        exclusion_reason varchar(32) check ((exclusion_reason in ('ORDER_NOT_FOUND','PAYMENT_PENDING','CANCELED_OR_EXPIRED','ALREADY_SHIPPED','NOT_READY_TO_SHIP','OVERSEAS_SHIPPING','CUSTOM_ORDER_INCLUDED','NO_ORDER_ITEMS'))),
+        exclusion_reason varchar(32) check ((exclusion_reason in ('ORDER_NOT_FOUND','PAYMENT_PENDING','CANCELED_OR_EXPIRED','ALREADY_SHIPPED','NOT_READY_TO_SHIP','OVERSEAS_SHIPPING','CUSTOM_ORDER_INCLUDED','NO_ORDER_ITEMS','IN_ANOTHER_BATCH'))),
+        open_order_id bigint,
         order_id bigint not null,
         order_status varchar(32),
         primary key (id),
         constraint uk_picking_order_batch_id_order_id unique (batch_id, order_id),
-        constraint ck_picking_order_target_snapshot check ((exclusion_reason is null and order_status is not null and country_code is not null) or (exclusion_reason is not null and order_status is null and country_code is null))
+        constraint uk_picking_order_open_order_id unique (open_order_id),
+        constraint ck_picking_order_target_snapshot check ((exclusion_reason is null and order_status is not null and country_code is not null) or (exclusion_reason is not null and order_status is null and country_code is null)),
+        constraint ck_picking_order_open_order_id check (open_order_id is null or (exclusion_reason is null and open_order_id = order_id))
     );
 
     comment on table delivery.picking_order is
@@ -141,6 +144,9 @@
 
     comment on column delivery.picking_order.exclusion_reason is
         '제외 사유 (PickingExclusion.Reason). null 이면 묶음에 담은 대상 주문';
+
+    comment on column delivery.picking_order.open_order_id is
+        '열린 출고 묶음이 점유한 주문 아이디 — 열린 묶음의 대상 주문만 order_id 와 같고 그 밖은 null (주문당 열린 묶음 1개)';
 
     comment on column delivery.picking_order.order_id is
         '주문 아이디 (외부 FK: order-service orders.id)';

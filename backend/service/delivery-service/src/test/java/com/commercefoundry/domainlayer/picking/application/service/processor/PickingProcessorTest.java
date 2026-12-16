@@ -25,6 +25,8 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 
 class PickingProcessorTest {
@@ -63,7 +65,7 @@ class PickingProcessorTest {
         }
 
         @Test
-        @DisplayName("대상이 0건이면 NO_ELIGIBLE_ORDER 이고 저장하지 않는다")
+        @DisplayName("대상이 0건이면 NO_ELIGIBLE_ORDER 이고 점유 조회 · 저장을 하지 않는다")
         void noEligibleOrder() {
             given(remote.findAll(List.of(1L, 2L))).willReturn(List.of(new PickingSnapshot(1, "PREPARING", "US", snapshot(1).lines())));
 
@@ -101,6 +103,71 @@ class PickingProcessorTest {
             given(remote.findAll(List.of(9L))).willThrow(new PickingException(PickingErrorCode.SNAPSHOT_UNAVAILABLE));
             assertCode(() -> snapshots.load(List.of(9L)), PickingErrorCode.SNAPSHOT_UNAVAILABLE);
             verifyNoInteractions(repository);
+        }
+    }
+
+    @Nested
+    @DisplayName("다른 열린 묶음의 점유 (#742)")
+    class Held {
+
+        /** 대상 1 · 3, 상태 제외 2(취소) — 요청 순서 3 · 2 · 1. */
+        private final PickingSelection selection = PickingSelection.judge(List.of(3L, 2L, 1L),
+            List.of(snapshot(1), new PickingSnapshot(2, "CANCELED", "KR", snapshot(2).lines()), snapshot(3)));
+
+        @Test
+        @DisplayName("점유는 상태 판정을 통과한 대상 주문만 한 번에 조회한다")
+        void looksUpOnlyTargets() {
+            given(repository.insert(any())).willAnswer(invocation -> invocation.getArgument(0));
+
+            batches.create(selection);
+
+            verify(repository).findHoldingBatchIds(List.of(3L, 1L));
+        }
+
+        @Test
+        @DisplayName("일부가 다른 묶음에 있으면 그 주문만 '다른 출고 묶음에 있음' 으로 빼고 남은 주문으로 저장한다")
+        void savesTheRemainingTargets() {
+            given(repository.findHoldingBatchIds(List.of(3L, 1L))).willReturn(Map.of(3L, 77L));
+            given(repository.insert(any())).willAnswer(invocation -> invocation.getArgument(0));
+
+            PickingBatch batch = batches.create(selection);
+
+            assertThat(batch.orders()).extracting(PickingSnapshot::orderId).containsExactly(1L);
+            assertThat(batch.exclusions()).containsExactly(new PickingExclusion(2, PickingExclusion.Reason.CANCELED_OR_EXPIRED),
+                new PickingExclusion(3, PickingExclusion.Reason.IN_ANOTHER_BATCH));
+            ArgumentCaptor<PickingBatch> saved = ArgumentCaptor.forClass(PickingBatch.class);
+            verify(repository).insert(saved.capture());
+            assertThat(saved.getValue().orders()).extracting(PickingSnapshot::orderId).containsExactly(1L);
+        }
+
+        @Test
+        @DisplayName("담을 수 있는 주문이 모두 다른 묶음에 있으면 ALL_IN_ANOTHER_BATCH 이고 저장하지 않는다 — 상태 제외가 섞여도 같다")
+        void allHeld() {
+            given(repository.findHoldingBatchIds(List.of(3L, 1L))).willReturn(Map.of(1L, 77L, 3L, 78L));
+
+            assertCode(() -> batches.create(selection), PickingErrorCode.ALL_IN_ANOTHER_BATCH);
+            verify(repository, never()).insert(any());
+        }
+
+        @Test
+        @DisplayName("저장 중 다른 생성이 먼저 점유하면(낙관 충돌 신호) CONCURRENTLY_CREATED 로 바꾸고 원인을 싣는다")
+        void contention() {
+            ObjectOptimisticLockingFailureException conflict = new ObjectOptimisticLockingFailureException(PickingBatch.class, 1L);
+            given(repository.insert(any())).willThrow(conflict);
+
+            assertThatThrownBy(() -> batches.create(selection)).isInstanceOfSatisfying(PickingException.class, error -> {
+                assertThat(error.getErrorCode()).isEqualTo(PickingErrorCode.CONCURRENTLY_CREATED);
+                assertThat(error).hasCause(conflict);
+            });
+        }
+
+        @Test
+        @DisplayName("점유와 무관한 저장 오류는 중복 사유로 바꾸지 않고 그대로 던진다")
+        void otherFailuresPassThrough() {
+            DataIntegrityViolationException violation = new DataIntegrityViolationException("uk_picking_order_batch_id_order_id");
+            given(repository.insert(any())).willThrow(violation);
+
+            assertThatThrownBy(() -> batches.create(selection)).isSameAs(violation);
         }
     }
 

@@ -1036,3 +1036,28 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
   `psql -v ON_ERROR_STOP=1 -f claim-decision.sql`로 1회 적용한다. 기존 클레임 행과 결정 칸을 보존하고, 새 테이블에서 배포 뒤 결정을 기록한다.
 - 앱을 이전 버전으로 롤백할 때는 테이블과 이미 기록된 이력을 유지한다. 이전 버전 인스턴스가 처리한 결정은 기존 마지막 결정 칸에만 남으므로
   운영에서 이력 기록 시작 시점은 새 버전으로 전환이 끝난 시점으로 본다.
+
+### 출고 묶음 주문 점유 배포 (#742 PR-A · PR-B)
+
+새 delivery-service 는 열린 출고 묶음이 주문을 점유하는 칼럼 `delivery.picking_order.open_order_id` 와 유일 키를 쓴다(규칙은 `api-design-guide.md` §2-20,
+결정은 [출고 묶음 재편입 결정](picking-batch-reentry-decision.md)). 새 delivery-service 기동 **전**(dev 포함 — `ddl-auto=update` 는 칼럼만 더하고
+`exclusion_reason` check 교체 · backfill · check 를 하지 않는다)에 [picking-order-open-order-id.sql](../service/delivery-service/src/test/resources/ddl/picking-order-open-order-id.sql)을
+`psql -v ON_ERROR_STOP=1 -f` 로 UTF-8 한 번 실행한다. 테이블이 아직 없는 환경은 생성 스냅숏(`ddl/delivery-schema.sql`)을 처음 적용하면 되고 이 스크립트는 필요 없다.
+
+순서: ① 출고 묶음 생성 중지 공지(검수 · 송장은 계속해도 된다) → ② 위 스크립트 → ③ 사후 점검 → ④ 새 delivery-service 를 모든 인스턴스에 배포 → ⑤ 생성 재개.
+
+- **운영은 PR-B 와 함께** 배포한다. PR-A 만으로는 점유를 풀 API(묶음 닫기)가 없어, 잘못 만든 묶음의 주문을 다시 담을 수 없다.
+- 스크립트는 한 트랜잭션(`lock_timeout` 2초 · `statement_timeout` 30초)에서 `picking_order` 를 잠그고 → 자기 점검(열 check `picking_order_exclusion_reason_check` 가
+  정확히 하나가 아니면 `P0001` 로 아무것도 바꾸지 않음) → 칼럼 · 주석 → 사유 check 에 `IN_ANOTHER_BATCH` 추가 → backfill → `uk_picking_order_open_order_id` ·
+  `ck_picking_order_open_order_id` 순서로 적용한다. 잠금을 못 잡으면 아무것도 바뀌지 않으니 다시 돌린다.
+- **backfill** — 제외 행을 뺀 대상 행 가운데 주문별 최신 묶음(`picking_batch.created_at` 내림차순, 같으면 묶음 아이디가 큰 쪽)의 행만 점유한다.
+  기존 중복 묶음의 행 · 품목 · 검수 이력은 지우지 않는다. 밀린 묶음도 상세 · CSV · 검수는 그대로 되고, 그 주문은 새 묶음에 다시 담기지 않는다.
+- **사후 점검**은 스크립트 머리 주석의 질의(점유 묶음이 없는 대상 주문)가 0행이어야 한다. 행이 나오면 ①의 중지가 지켜지지 않아 이전 버전이 점유 없이 묶음을 만든 것이다 —
+  생성을 다시 멈추고 스크립트를 한 번 더 돌린다.
+- **재실행** — 같은 최종 상태라 다시 돌려도 된다. 단 PR-B 의 묶음 닫기를 운영에서 쓰기 시작한 뒤에는 다시 돌리지 않는다. 닫은 묶음의 주문을 다시 점유한다.
+- **dev** 에서 새 앱이 먼저 떴어도 스크립트를 그대로 돌리면 된다(칼럼 · 유일 키가 이미 있어도 된다). 그 전까지 dev 의 묶음 생성은 새 사유를 저장하지 못해 실패할 수 있다.
+  PR-A 만 있는 dev 에서는 점유를 SQL 로만 푼다 — `UPDATE delivery.picking_order SET open_order_id = NULL WHERE batch_id = <묶음 아이디>;` 운영에서는 쓰지 않는다.
+- **롤백 대신 전진 수정** — `IN_ANOTHER_BATCH` 제외 행이 한 건이라도 생기면 이전 delivery-service 로 되돌리지 않는다(이전 버전은 그 사유를 읽지 못해 그 묶음 상세가 실패한다).
+  이전 버전은 `open_order_id` 를 모르고 null 로 넣으므로 그동안 만든 묶음은 점유하지 않는다 — 되돌렸다면 다시 배포한 뒤 사후 점검을 하고, 행이 나오면 위 재실행 조건 안에서 스크립트를 다시 돌린다.
+  넓어진 check · 새 칼럼은 이전 버전에 무해하므로 그대로 둔다. 별도 다운 스크립트는 두지 않는다. 새 Vault 키는 없다.
+- FE 계약: 제외 사유 `IN_ANOTHER_BATCH`, 생성 409 `DELIVERY_041` · `DELIVERY_042` 가 늘었다(리뷰어 `seonghoho`).

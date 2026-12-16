@@ -53,7 +53,9 @@ public class PickingBatchAdminController {
     @Operation(
         summary = "출고 묶음 생성",
         description = "서로 다른 주문 1~20건을 판정한다. 상품 준비 중인 국내 일반 주문을 담고, 제외 주문과 사유를 함께 돌려준다. "
-            + "대상 주문이 없으면 409(DELIVERY_033), 주문 정보를 읽지 못하면 503(DELIVERY_036)이다."
+            + "주문 하나는 열린 출고 묶음 하나에만 담긴다 — 다른 묶음에 이미 담긴 주문은 '다른 출고 묶음에 있음'(IN_ANOTHER_BATCH)으로 제외한다. "
+            + "대상 주문이 없으면 409(DELIVERY_033), 담을 수 있는 주문이 모두 다른 묶음에 있으면 409(DELIVERY_041), "
+            + "같은 주문으로 동시에 만드는 요청과 거듭 부딪히면 409(DELIVERY_042), 주문 정보를 읽지 못하면 503(DELIVERY_036)이다."
     )
     @PreAuthorize(AdminAuthority.FULFILLMENT_MANAGE)
     @AdminAudited(action = "PICKING_BATCH_CREATE")
