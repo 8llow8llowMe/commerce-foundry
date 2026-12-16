@@ -73,4 +73,13 @@ public class DeliveryAdminAuditProcessor {
     public void pickingOrderChecked(long adminMemberId, long batchId, boolean succeeded) {
         AdminAuditLog.write(DeliveryAdminAuditAction.PICKING_ORDER_CHECK.name(), adminMemberId, AdminAuditLog.target("picking-batch", batchId), succeeded);
     }
+
+    /**
+     * 출고 묶음 닫기 한 건 (#742). Facade({@code NEVER})가 Processor 커밋 · 롤백이 정해진 뒤 부른다.
+     *
+     * @param succeeded 닫음 · 이미 닫힘이면 true, 400 이 아닌 오류(없는 묶음 · 버전 충돌 · 5xx)면 false
+     */
+    public void pickingBatchClosed(long adminMemberId, long batchId, boolean succeeded) {
+        AdminAuditLog.write(DeliveryAdminAuditAction.PICKING_BATCH_CLOSE.name(), adminMemberId, AdminAuditLog.target("picking-batch", batchId), succeeded);
+    }
 }

@@ -2,17 +2,23 @@ package com.commercefoundry.domainlayer.picking.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.DeliveryAdminAuditProcessor;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse.OrderResult;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.presenter.PickingBatchAdminPresenter;
+import com.commercefoundry.domainlayer.picking.application.command.PickingOrderCheckCommand;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingException;
 import com.commercefoundry.domainlayer.picking.application.service.processor.OrderPickingSnapshotProcessor;
@@ -27,6 +33,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -154,6 +161,77 @@ class PickingBatchAdminFacadeTest {
 
         verify(snapshots).load(ORDER_IDS);
         verifyNoInteractions(batches, audit);
+    }
+
+    @Test
+    @DisplayName("닫기는 서버 시각을 마이크로초로 잘라 한 번 부르고 감사 SUCCESS 를 남긴다")
+    void closesWithMicrosecondTime() {
+        clock.advance(Duration.ofNanos(123_456_789));
+        Instant closedAt = Instant.parse("2026-12-16T01:00:00.123456Z");
+        given(batches.close(77, closedAt)).willReturn(BATCH.close(closedAt));
+
+        assertThat(facade.close(77, ACTOR).closedAt()).isEqualTo(closedAt);
+
+        verify(batches).close(77, closedAt);
+        verify(audit).pickingBatchClosed(ACTOR, 77L, true);
+        verifyNoMoreInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("닫기 실패(버전 충돌 · 없는 묶음)는 다시 시도하지 않고 감사 FAILURE 를 남긴다")
+    void closeFailureIsAudited() {
+        given(batches.close(eq(77L), any())).willThrow(error(PickingErrorCode.CONCURRENTLY_CHANGED));
+        given(batches.close(eq(78L), any())).willThrow(error(PickingErrorCode.BATCH_NOT_FOUND));
+
+        assertThatThrownBy(() -> facade.close(77, ACTOR)).isInstanceOfSatisfying(PickingException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(PickingErrorCode.CONCURRENTLY_CHANGED));
+        assertThatThrownBy(() -> facade.close(78, ACTOR)).isInstanceOf(PickingException.class);
+
+        verify(batches, times(1)).close(eq(77L), any());
+        verify(audit).pickingBatchClosed(ACTOR, 77L, false);
+        verify(audit).pickingBatchClosed(ACTOR, 78L, false);
+        verifyNoMoreInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("일괄 검수는 점유하지 않는 주문(044)을 그 주문의 결과로 남기고 다음 주문으로 간다 — 감사는 FAILURE")
+    void bulkCheckRecordsOrderNotHeldPerOrder() {
+        PickingBatch twoOrders = twoOrderBatch();
+        given(batches.detail(78)).willReturn(twoOrders);
+        given(batches.check(78, 1, Map.of(10L, 2L))).willThrow(error(PickingErrorCode.ORDER_NOT_HELD));
+        given(batches.check(78, 2, Map.of(10L, 2L))).willReturn(twoOrders.check(2, Map.of(10L, 2L)));
+
+        PickingBulkCheckAdminResponse response = facade.checkBulk(78, List.of(item(1), item(2)), ACTOR);
+
+        assertThat(response.results()).extracting(OrderResult::orderId, OrderResult::successful, OrderResult::retryable)
+            .containsExactly(tuple("1", false, false), tuple("2", true, false));
+        assertThat(response.results().get(0).reason().code()).isEqualTo("DELIVERY_044");
+        verify(audit).pickingBulkChecked(ACTOR, 78L, false);
+        verifyNoMoreInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("일괄 검수 중 묶음이 닫히면(043) 요청 전체를 끝내고 감사 FAILURE 를 남긴다 — 남은 주문은 부르지 않는다")
+    void bulkCheckStopsWhenTheBatchIsClosed() {
+        given(batches.detail(78)).willReturn(twoOrderBatch());
+        given(batches.check(78, 1, Map.of(10L, 2L))).willThrow(error(PickingErrorCode.BATCH_CLOSED));
+
+        assertThatThrownBy(() -> facade.checkBulk(78, List.of(item(1), item(2)), ACTOR)).isInstanceOfSatisfying(PickingException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(PickingErrorCode.BATCH_CLOSED));
+
+        verify(batches, never()).check(78, 2, Map.of(10L, 2L));
+        verify(audit).pickingBulkChecked(ACTOR, 78L, false);
+        verifyNoMoreInteractions(audit);
+    }
+
+    private static PickingBatch twoOrderBatch() {
+        PickingSnapshot.Line line = new PickingSnapshot.Line(10, 2, false);
+        return PickingBatch.create(78, new PickingSelection(
+            List.of(new PickingSnapshot(1, "PREPARING", "KR", List.of(line)), new PickingSnapshot(2, "PREPARING", "KR", List.of(line))), List.of()));
+    }
+
+    private static PickingOrderCheckCommand item(long orderId) {
+        return new PickingOrderCheckCommand(orderId, Map.of(10L, 2L));
     }
 
     private static final class MutableClock extends Clock {

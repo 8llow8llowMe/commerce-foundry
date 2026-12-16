@@ -15,23 +15,36 @@
    검수 이력, 송장·배송 이력은 그대로 둔다. 운영 배포는 PR-B 머지 뒤 PR-A와 함께 한다([배포 가이드](deploy-guide.md) "출고 묶음 주문 점유 배포").
 
 오류 코드는 `DELIVERY_041`(409, 대상이 모두 다른 묶음에 있음), `DELIVERY_042`(409, 동시 생성 경합 — 서버가 새 스냅숏으로 최대 3번 시도한 뒤(처음 포함)),
-`DELIVERY_043`(409, 닫힌 묶음 검수 — PR-B)이다. 초안의 `DELIVERY_040`은 송장 근거 조회 불가 503이 쓴다. 실패 봉투의 `dataBody`는 null이다.
-닫기 권한·사유 기록과 송장 경계(아래 "이행 전에 필요했던 결정" 3·4)의 세부는 PR-B에서 정한다.
+`DELIVERY_043`(409, 닫힌 묶음 검수), `DELIVERY_044`(409, 이 묶음이 점유하지 않는 주문 검수 — 이행 때 밀린 행)이다. 초안의 `DELIVERY_040`은 송장 근거 조회 불가
+503이 쓴다. 실패 봉투의 `dataBody`는 null이다.
+
+닫기 세부(PR-B1에서 확정, 계약은 `api-design-guide.md` §2-20):
+
+- **권한** — `FULFILLMENT_MANAGE`(생성·검수와 같다). 읽기 전용 역할은 상세·CSV만 읽는다.
+- **기록** — 닫은 시각 `picking_batch.closed_at`만 둔다. 사유 칸은 없고 행위자는 감사 `PICKING_BATCH_CLOSE`가 남긴다.
+- **다시 닫기** — 멱등 200이다. 쓰지 않고 처음 닫은 시각·버전의 상세를 준다(감사 `SUCCESS`). 같은 묶음의 검수와 버전이 부딪히면 409 `DELIVERY_037`이고
+  서버는 다시 시도하지 않는다.
+- **밀린 행** — 열린 묶음이라도 점유하지 않는 대상의 검수는 409 `DELIVERY_044`다(일괄 검수는 그 주문만 거절하고 계속한다). 닫힌 묶음은 요청 전체가 `043`이다.
+- **이행 스크립트 재실행** — 닫힌 묶음의 행은 다시 점유하지 않는다. 점유 묶음을 닫아 풀린 주문에 열린 밀린 묶음이 남아 있으면 재실행이 그 행을 점유로 올린다.
+- **범위 밖** — 아래 합성 검증 계획의 "B · 스냅숏 갱신"(닫기 직전에 시작한 생성 한 건이 옛 스냅숏으로 다시 담을 수 있다 — 닫고 다시 만들면 복구)과
+  "공통 · 송장과 현장"(송장 경계, 위 "이행 전에 필요했던 결정" 3)은 PR-B에서 막지 않는다. 한계로 남기고 후속에서 다룬다.
 
 | PR | 범위 |
 |---|---|
 | PR-A | 점유 칼럼 `picking_order.open_order_id`와 유일 키 `uk_picking_order_open_order_id`, 제외 사유 `IN_ANOTHER_BATCH`, `DELIVERY_041`·`042`, 생성 경합 재판정, 운영 DDL [`picking-order-open-order-id.sql`](../service/delivery-service/src/test/resources/ddl/picking-order-open-order-id.sql)과 업그레이드 시험 |
-| PR-B | 묶음 닫기 `POST …/{batchId}/closure`(점유 해제, 감사 `PICKING_BATCH_CLOSE`), 점유 조회 `GET …/holdings?orderIds=`, 닫힌 묶음 검수 409 `DELIVERY_043` |
+| PR-B1 | 묶음 닫기 `POST …/{batchId}/closure`(점유 해제, 감사 `PICKING_BATCH_CLOSE`), `picking_batch.closed_at`, 상세 `closedAt`·`orders[].holding`, 닫힌 묶음 검수 409 `DELIVERY_043`, 밀린 행 검수 409 `DELIVERY_044`, 이행 스크립트 합침·재실행 안전 |
+| PR-B2 | 점유 조회 `GET …/holdings?orderIds=` |
 
-### PR-B 필수 계약 (PR-A 검토에서 나옴)
+### PR-B 필수 계약 (PR-A 검토에서 나옴 — PR-B1에서 지켰다)
 
 결정 4의 backfill 은 같은 주문의 최신이 아닌 묶음에 **밀린 행**을 남긴다 — 열린 묶음의 대상 행인데 `open_order_id`가 null이다. PR-A만으로는 밀린 묶음도
 상세·CSV·검수가 그대로 된다. 운영 배포(PR-A·PR-B 함께) 전에 PR-B가 다음을 지켜야 한다.
 
 1. **밀린 행 검수 차단** — 열린 묶음이라도 점유하지 않는 대상 행(`exclusion_reason is null and open_order_id is null`)의 검수는 닫힌 묶음과 같이 409(`DELIVERY_043`)이거나
    그와 같은 차단이어야 한다. 점유 묶음을 닫아 그 주문이 새 묶음에 다시 담길 때, 밀린 묶음에서 같은 주문을 또 포장하는 경로를 막는다.
+   → 운영자 행동이 달라 별도 코드 409 `DELIVERY_044`로 막는다.
 2. **이행 스크립트 재실행 안전** — `picking-order-open-order-id.sql`의 backfill 에 `closed_at is null` 조건을 더하거나, 닫힌 묶음이 하나라도 있으면 RAISE 한다.
-   지금 스크립트를 닫기 이후에 다시 돌리면 닫은 묶음의 주문을 다시 점유한다.
+   지금 스크립트를 닫기 이후에 다시 돌리면 닫은 묶음의 주문을 다시 점유한다. → backfill 에 `closed_at is null` 조건을 더했다(같은 파일, 업그레이드 시험).
 
 ## PR-A 이전 현행에서 확인한 경계
 

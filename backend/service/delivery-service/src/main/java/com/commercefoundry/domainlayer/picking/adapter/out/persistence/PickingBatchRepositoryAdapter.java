@@ -20,6 +20,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -34,6 +35,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>새 묶음의 주문 점유(#742)는 {@code uk_picking_order_open_order_id} 가 정한다. 같은 주문을 담는 두 생성 중 뒤의 INSERT 는 앞 트랜잭션이 끝나기를 기다렸다가,
  * 앞이 커밋하면 유일 키 위반이 된다 — 이 위반만 검수 충돌과 같은 신호({@link ObjectOptimisticLockingFailureException})로 바꾼다.
+ *
+ * <p>닫기는 "묶음 행 버전 비교 갱신(닫은 시각) → 대상 행 점유 해제 조건부 UPDATE" 순서다. 점유 칸은 묶음 행이 아니라 자식 행에 있고 자식 행은 버전 없는
+ * append-only 엔티티라 다시 만든 엔티티를 저장하면 persist 로 가 PK 충돌이 난다 — 그래서 해제는 merge 가 아니라 한 문장 UPDATE 다. 같은 버전의 검수 · 닫기 중
+ * 진 쪽은 묶음 행에서 멈춰 해제까지 가지 않는다. 해제가 커밋되기 전에는 다른 생성이 그 주문을 담지 못한다(사전 조회는 점유를 보고, INSERT 는 유일 키에서 기다린다).
  */
 @Component
 @RequiredArgsConstructor
@@ -70,15 +75,15 @@ public class PickingBatchRepositoryAdapter implements PickingBatchRepositoryPort
 
     @Override
     public PickingBatch insert(PickingBatch batch) {
-        if (batch.version() != null || !batch.checks().isEmpty()) {
-            throw new IllegalArgumentException("새 출고 묶음은 버전 · 검수 기록이 없다: id=" + batch.id());
+        if (batch.version() != null || !batch.checks().isEmpty() || batch.closed()) {
+            throw new IllegalArgumentException("새 출고 묶음은 버전 · 검수 기록 · 닫은 시각이 없다: id=" + batch.id());
         }
         Long version = pickingBatchRepository.saveAndFlush(pickingMapper.toEntity(batch)).getVersion();
         List<PickingOrderEntity> orders = new ArrayList<>();
         List<PickingItemEntity> items = new ArrayList<>();
         // 점유 유일 키를 주문 아이디 오름차순으로 잡는다 — 같은 주문들을 다른 순서로 담는 두 생성이 서로의 키를 기다리는 교착(40P01)을 막는다
         batch.orders().stream().sorted(Comparator.comparingLong(PickingSnapshot::orderId)).forEach(order -> {
-            orders.add(pickingMapper.toTargetEntity(snowflakeIdGenerator.generateId(), batch.id(), order));
+            orders.add(pickingMapper.toTargetEntity(snowflakeIdGenerator.generateId(), batch, order));
             order.quantities().forEach((skuId, quantity) ->
                 items.add(pickingMapper.toItemEntity(snowflakeIdGenerator.generateId(), batch.id(), order.orderId(), skuId, quantity)));
         });
@@ -93,7 +98,7 @@ public class PickingBatchRepositoryAdapter implements PickingBatchRepositoryPort
             throw new ObjectOptimisticLockingFailureException(PickingOrderEntity.class, batch.id(), "picking order already held by another open batch", exception);
         }
         pickingItemRepository.saveAllAndFlush(items);
-        return new PickingBatch(batch.id(), batch.orders(), batch.exclusions(), batch.checks(), version);
+        return batch.withVersion(version);
     }
 
     @Override
@@ -114,6 +119,22 @@ public class PickingBatchRepositoryAdapter implements PickingBatchRepositoryPort
             }
             throw new ObjectOptimisticLockingFailureException(PickingCheckEntity.class, batch.id(), "picking check attempt already recorded", exception);
         }
-        return new PickingBatch(batch.id(), batch.orders(), batch.exclusions(), batch.checks(), version);
+        return batch.withVersion(version);
+    }
+
+    /**
+     * 묶음 행 merge 한 번(버전 비교) + 점유 해제 UPDATE 한 문장 — 주문 수와 무관하게 쓰기 두 번이다. 묶음의 대상은 1건 이상이라 해제할 주문 집합이 비지 않고,
+     * 점유하던 행이 없으면(밀린 행뿐) 해제 UPDATE 는 0행이다.
+     */
+    @Override
+    public PickingBatch close(PickingBatch closed) {
+        if (closed.version() == null) {
+            throw new IllegalArgumentException("읽어 온 출고 묶음을 닫는다: id=" + closed.id());
+        }
+        Set<Long> released = pickingMapper.toReleasedOrderIds(closed);
+        // merge — 읽은 버전과 다르거나 행이 없으면 ObjectOptimisticLockingFailureException. 진 닫기는 여기서 멈춰 점유를 건드리지 않는다
+        Long version = pickingBatchRepository.saveAndFlush(pickingMapper.toEntity(closed)).getVersion();
+        pickingOrderRepository.releaseOpenOrders(closed.id(), released, closed.closedAt());
+        return closed.withVersion(version);
     }
 }

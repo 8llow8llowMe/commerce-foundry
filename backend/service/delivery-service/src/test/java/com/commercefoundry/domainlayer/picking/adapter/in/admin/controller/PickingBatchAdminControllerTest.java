@@ -38,6 +38,7 @@ class PickingBatchAdminControllerTest {
     private static final String DETAIL = PATH + "/1";
     private static final String CHECK = DETAIL + "/orders/2/checks";
     private static final String BULK_CHECK = DETAIL + "/checks";
+    private static final String CLOSURE = DETAIL + "/closure";
     private static final String BULK_BODY = """
         {"items":[{"orderId":"2","check":{"quantities":{"10":2}}}]}
         """;
@@ -58,27 +59,36 @@ class PickingBatchAdminControllerTest {
 
     @Test
     void managerCreatesAndChecksWhileStaffCanRead() {
-        PickingBatchAdminResponse response = new PickingBatchAdminResponse(BATCH_ID, 0L, false, 2, List.of(), List.of(), List.of(), List.of());
+        PickingBatchAdminResponse response = new PickingBatchAdminResponse(BATCH_ID, 0L, null, false, 2, List.of(), List.of(), List.of(), List.of());
+        Instant closedAt = Instant.parse("2026-12-16T05:10:00.123456Z");
         given(useCase.create(List.of(2L), ACTOR)).willReturn(response);
         given(useCase.detail(1L)).willReturn(response);
         given(useCase.check(1L, new PickingOrderCheckCommand(2L, Map.of(10L, 2L)), ACTOR)).willReturn(response);
+        given(useCase.close(1L, ACTOR)).willReturn(new PickingBatchAdminResponse(BATCH_ID, 1L, closedAt, false, 2, List.of(), List.of(), List.of(), List.of()));
 
         var created = post(PATH, CREATE_BODY, MemberRole.MANAGER);
         assertThat(created).hasStatus(201).hasHeader(HttpHeaders.LOCATION, PATH + "/" + BATCH_ID);
         assertThat(created).bodyJson().extractingPath("$.dataBody.batchId").isEqualTo(BATCH_ID);
         assertThat(get(DETAIL, MemberRole.STAFF)).hasStatusOk();
         assertThat(post(CHECK, CHECK_BODY, MemberRole.MANAGER)).hasStatusOk();
+
+        var closed = close(MemberRole.MANAGER);
+        assertThat(closed).hasStatusOk();
+        assertThat(closed).bodyJson().extractingPath("$.dataBody.closedAt").isEqualTo("2026-12-16T05:10:00.123456Z");
+        assertThat(get(DETAIL, MemberRole.STAFF)).bodyJson().extractingPath("$.dataBody.closedAt").isNull();
     }
 
     @Test
     void rejectsAnonymousCustomersAndStaffWrites() {
         assertCode(mvc.get().uri(DETAIL).exchange(), 401, "SECURITY_001");
         assertCode(mvc.post().uri(BULK_CHECK).contentType(MediaType.APPLICATION_JSON).content(BULK_BODY).exchange(), 401, "SECURITY_001");
+        assertCode(mvc.post().uri(CLOSURE).exchange(), 401, "SECURITY_001");
         assertCode(get(DETAIL, MemberRole.CUSTOMER), 403, "SECURITY_005");
         for (MemberRole role : List.of(MemberRole.CUSTOMER, MemberRole.STAFF)) {
             assertCode(post(PATH, CREATE_BODY, role), 403, "SECURITY_005");
             assertCode(post(CHECK, CHECK_BODY, role), 403, "SECURITY_005");
             assertCode(post(BULK_CHECK, BULK_BODY, role), 403, "SECURITY_005");
+            assertCode(close(role), 403, "SECURITY_005");
         }
         verifyNoInteractions(useCase);
     }
@@ -153,6 +163,29 @@ class PickingBatchAdminControllerTest {
 
     @ParameterizedTest
     @CsvSource(textBlock = """
+        BATCH_CLOSED, DELIVERY_043
+        ORDER_NOT_HELD, DELIVERY_044
+        """)
+    void returnsBlockedCheckEnvelopes(PickingErrorCode errorCode, String code) {
+        given(useCase.check(1L, new PickingOrderCheckCommand(2L, Map.of(10L, 2L)), ACTOR)).willThrow(new PickingException(errorCode));
+
+        var result = post(CHECK, CHECK_BODY, MemberRole.MANAGER);
+        assertCode(result, 409, code);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo(errorCode.getMessage());
+    }
+
+    @Test
+    void returnsClosureErrorEnvelopes() {
+        given(useCase.close(1L, ACTOR)).willThrow(new PickingException(PickingErrorCode.BATCH_NOT_FOUND),
+            new PickingException(PickingErrorCode.CONCURRENTLY_CHANGED));
+
+        assertCode(close(MemberRole.MANAGER), 404, "DELIVERY_034");
+        assertCode(close(MemberRole.MANAGER), 409, "DELIVERY_037");
+        assertCode(mvc.post().uri(PATH + "/bad/closure").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.MANAGER)).exchange(), 400, "DELIVERY_198");
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
         ALL_IN_ANOTHER_BATCH, DELIVERY_041
         CONCURRENTLY_CREATED, DELIVERY_042
         """)
@@ -173,6 +206,10 @@ class PickingBatchAdminControllerTest {
     private MvcTestResult post(String path, String body, MemberRole role) {
         return mvc.post().uri(path).header(HttpHeaders.AUTHORIZATION, bearer(role))
             .contentType(MediaType.APPLICATION_JSON).content(body).exchange();
+    }
+
+    private MvcTestResult close(MemberRole role) {
+        return mvc.post().uri(CLOSURE).header(HttpHeaders.AUTHORIZATION, bearer(role)).exchange();
     }
 
     private String bearer(MemberRole role) {

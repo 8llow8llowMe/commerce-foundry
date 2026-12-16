@@ -38,7 +38,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 출고 묶음", description = "출고 묶음 생성·상세 조회와 주문별 포장 검수")
+@Tag(name = "[어드민] 출고 묶음", description = "출고 묶음 생성·상세 조회·닫기와 주문별 포장 검수")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -101,7 +101,9 @@ public class PickingBatchAdminController {
     @Operation(
         summary = "포장 일괄 검수",
         description = "출고 묶음 한 개에서 대상 주문 수 이하로 포장 검수를 보낸다. 주문별 결과를 요청 순서대로 반환한다. "
-            + "동시 검수 충돌은 해당 주문 결과의 DELIVERY_037로 표시하며, 같은 수량으로 다시 보낼 수 있다."
+            + "동시 검수 충돌은 해당 주문 결과의 DELIVERY_037로 표시하며, 같은 수량으로 다시 보낼 수 있다. "
+            + "다른 출고 묶음에서 작업할 주문은 해당 주문 결과의 DELIVERY_044로 표시하고 기록하지 않는다. "
+            + "닫힌 묶음이면 요청 전체가 409(DELIVERY_043)이며, 그 전에 커밋된 주문의 기록은 남는다."
     )
     @PreAuthorize(AdminAuthority.FULFILLMENT_MANAGE)
     @AdminAudited(action = "PICKING_BULK_CHECK")
@@ -118,7 +120,8 @@ public class PickingBatchAdminController {
         summary = "주문별 포장 검수",
         description = "상품 옵션별 직접 입력 수량과 바코드별 스캔 수량을 제출한다. 같은 옵션의 수량은 합산한다. "
             + "수량 부족·초과·다른 옵션·미등록 바코드는 200 응답의 검수 이력에 실패 사유를 남긴다. "
-            + "같은 수량으로 재시도하면 이력을 추가하지 않는다. 동시 저장 충돌은 409(DELIVERY_037), 바코드 조회 장애는 503(DELIVERY_039)이다."
+            + "같은 수량으로 재시도하면 이력을 추가하지 않는다. 동시 저장 충돌은 409(DELIVERY_037), 바코드 조회 장애는 503(DELIVERY_039)이다. "
+            + "닫힌 묶음은 409(DELIVERY_043), 다른 출고 묶음에서 작업할 주문은 409(DELIVERY_044)이며 이력을 남기지 않는다."
     )
     @PreAuthorize(AdminAuthority.FULFILLMENT_MANAGE)
     @AdminAudited(action = "PICKING_ORDER_CHECK")
@@ -130,5 +133,21 @@ public class PickingBatchAdminController {
         @Valid @RequestBody PickingSingleCheckRequest request
     ) {
         return ResponseEntity.ok(Response.success(useCase.check(batchId, request.toCommand(orderId), member.memberId())));
+    }
+
+    @Operation(
+        summary = "출고 묶음 닫기",
+        description = "열린 출고 묶음을 닫고 이 묶음이 담은 주문을 풀어 새 출고 묶음에 다시 담을 수 있게 한다. 되돌릴 수 없고, 닫힌 묶음은 상세 조회와 "
+            + "피킹 리스트 내려받기만 된다(검수 409 DELIVERY_043). 검수 이력은 그대로 남고 새 묶음으로 넘어가지 않는다. 이미 닫힌 묶음은 처음 닫은 시각 그대로 200 이다. "
+            + "없는 묶음은 404(DELIVERY_034), 같은 묶음의 검수 · 닫기와 동시에 겹치면 409(DELIVERY_037)이며 닫지 않았다."
+    )
+    @PreAuthorize(AdminAuthority.FULFILLMENT_MANAGE)
+    @AdminAudited(action = "PICKING_BATCH_CLOSE")
+    @PostMapping("/{batchId}/closure")
+    public ResponseEntity<Response<PickingBatchAdminResponse>> close(
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "출고 묶음 식별자", example = "4611686018427387904") @PathVariable long batchId
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.close(batchId, member.memberId())));
     }
 }

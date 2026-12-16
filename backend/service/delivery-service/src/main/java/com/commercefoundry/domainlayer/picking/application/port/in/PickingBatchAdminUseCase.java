@@ -15,4 +15,6 @@ public interface PickingBatchAdminUseCase {
     PickingBulkCheckAdminResponse checkBulk(long batchId, List<PickingOrderCheckCommand> items, long actorMemberId);
 
     PickingBatchAdminResponse check(long batchId, PickingOrderCheckCommand command, long actorMemberId);
+
+    PickingBatchAdminResponse close(long batchId, long actorMemberId);
 }

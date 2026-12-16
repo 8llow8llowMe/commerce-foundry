@@ -24,7 +24,8 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * 운영 업그레이드 스크립트({@code ddl/picking-order-open-order-id.sql})를 #742 이전 picking_batch · picking_order(develop 76fe419d 생성 스냅숏 그대로)에 적용한다.
+ * 운영 업그레이드 스크립트({@code ddl/picking-order-open-order-id.sql}, #742 PR-A · PR-B)를 #742 이전 picking_batch · picking_order
+ * (develop 76fe419d 생성 스냅숏 그대로)에 적용한다.
  * 공유 컨테이너에 database 두 개를 따로 만든다 — 업그레이드한 DB 의 두 테이블 모양이 현재 생성 스냅숏({@code ddl/delivery-schema.sql})으로 만든 DB 와 같아야 한다.
  * 묶음 · 주문 아이디는 합성 값이다.
  */
@@ -45,6 +46,7 @@ class PickingOrderSchemaUpgradePostgresTest {
     private static final Instant OLD_AT = Instant.parse("2026-11-01T01:00:00Z");
     private static final Instant NEW_AT = Instant.parse("2026-11-02T01:00:00Z");
     private static final Instant TIE_AT = Instant.parse("2026-11-03T01:00:00Z");
+    private static final Instant CLOSED_AT = Instant.parse("2026-11-04T01:00:00.123456Z");
 
     /** 두 묶음의 대상이고, 가장 늦은 묶음에는 제외 행으로만 있다. */
     private static final long REPEATED_ORDER = 74301;
@@ -150,27 +152,36 @@ class PickingOrderSchemaUpgradePostgresTest {
         order by 1, 2
         """;
 
-    // 사후 점검 ①(0행 기대 — 점유 행이 없는 대상 주문). 스크립트 머리 주석 · deploy-guide 의 질의 그대로다
+    // 사후 점검 ①(배포 창에서 0행 기대 — 점유 행이 없는 열린 묶음 대상 주문). 스크립트 머리 주석 · deploy-guide 의 질의 그대로다
     private static final String UNHELD_TARGETS = """
         select po.order_id, po.batch_id from delivery.picking_order po
-         where po.exclusion_reason is null and po.open_order_id is null
+          join delivery.picking_batch b on b.id = po.batch_id
+         where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null
            and not exists (select 1 from delivery.picking_order held where held.open_order_id = po.order_id)
         """;
 
-    // 사후 점검 ②(0행 기대 — 점유 묶음보다 늦게 만든 비점유 대상 행). 재실행으로 고쳐지지 않는다
+    // 사후 점검 ②(0행 기대 — 점유 묶음보다 늦게 만든 열린 묶음의 비점유 대상 행). 재실행으로 고쳐지지 않는다
     private static final String LATE_UNHELD_TARGETS = """
         select po.batch_id, po.order_id, held.batch_id as holding_batch_id from delivery.picking_order po
           join delivery.picking_batch b on b.id = po.batch_id
           join delivery.picking_order held on held.open_order_id = po.order_id
           join delivery.picking_batch hb on hb.id = held.batch_id
-         where po.exclusion_reason is null and po.open_order_id is null and (b.created_at, b.id) > (hb.created_at, hb.id)
+         where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null and (b.created_at, b.id) > (hb.created_at, hb.id)
+        """;
+
+    // 사후 점검 ③(0행 기대 — 닫힌 묶음인데 점유가 남은 행. 불변식 위반이라 그 묶음 상세가 500 이다)
+    private static final String CLOSED_BUT_HELD = """
+        select po.batch_id, po.order_id from delivery.picking_order po
+          join delivery.picking_batch b on b.id = po.batch_id
+         where b.closed_at is not null and po.open_order_id is not null
         """;
 
     // 밀린 (batch_id, order_id) 목록 — 현장 공지용 진단. deploy-guide 의 질의 그대로다
     private static final String HELD_ELSEWHERE_TARGETS = """
         select po.batch_id, po.order_id, held.batch_id as holding_batch_id from delivery.picking_order po
+          join delivery.picking_batch b on b.id = po.batch_id
           join delivery.picking_order held on held.open_order_id = po.order_id
-         where po.exclusion_reason is null and po.open_order_id is null
+         where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null
          order by po.order_id, po.batch_id
         """;
 
@@ -192,7 +203,7 @@ class PickingOrderSchemaUpgradePostgresTest {
         populator.execute(freshSource);
         freshShape = shape(new JdbcTemplate(freshSource));
         assertThat(freshShape).extracting(row -> row.get("name")).contains("picking_order.open_order_id", "picking_order." + OPEN_ORDER_KEY,
-            "picking_order." + OPEN_ORDER_CHECK);
+            "picking_order." + OPEN_ORDER_CHECK, "picking_batch.closed_at");
         legacySource = database(postgres, LEGACY_DATABASE);
         legacy = new JdbcTemplate(legacySource);
     }
@@ -227,6 +238,7 @@ class PickingOrderSchemaUpgradePostgresTest {
             Map.of("batch_id", OLD_BATCH, "order_id", REPEATED_ORDER, "holding_batch_id", NEW_BATCH),
             Map.of("batch_id", TIE_SMALL_BATCH, "order_id", TIED_ORDER, "holding_batch_id", TIE_LARGE_BATCH));
         assertThat(batches()).isEqualTo(batches);
+        assertThat(legacy.queryForList("select closed_at from delivery.picking_batch", Object.class)).as("기존 묶음은 열린 묶음이다").containsOnlyNulls();
         assertThat(ordersWithoutOpenOrderId()).as("기존 행 · 이력은 그대로 둔다").isEqualTo(legacyOrders);
         var upgraded = orders();
 
@@ -275,6 +287,7 @@ class PickingOrderSchemaUpgradePostgresTest {
         seedLegacyBatches();
         legacy.execute("alter table delivery.picking_order add column open_order_id bigint");
         legacy.execute("alter table delivery.picking_order add constraint " + OPEN_ORDER_KEY + " unique (open_order_id)");
+        legacy.execute("alter table delivery.picking_batch add column closed_at timestamp(6) with time zone");
         assertThat(insertTarget(2101, NEW_BATCH, SINGLE_ORDER, SINGLE_ORDER)).isEqualTo(1);
         assertThat(insertTarget(2102, TIE_LARGE_BATCH, SINGLE_ORDER, null)).isEqualTo(1);
 
@@ -292,6 +305,67 @@ class PickingOrderSchemaUpgradePostgresTest {
         migrate();
 
         assertThat(legacy.queryForList(LATE_UNHELD_TARGETS)).as("재실행으로 고쳐지지 않는다").containsExactly(late);
+    }
+
+    /**
+     * 닫기를 쓰기 시작한 뒤의 재실행 — 닫힌 묶음의 행은 다시 점유하지 않고, 점유 묶음을 닫아 풀린 주문은 열린 밀린 묶음의 행이 점유로 올라간다.
+     * closed_at 만 손으로 채운 묶음은 점검 ③에 남고 스크립트가 고치지 않는다.
+     */
+    @Test
+    void rerunAfterClosingKeepsClosedRowsReleasedAndPromotesTheOpenLaggingRow() throws Exception {
+        seedLegacyBatches();
+        migrate();
+        closeLikeTheApplication(NEW_BATCH);
+        assertThat(legacy.queryForList(UNHELD_TARGETS)).as("점유 묶음을 닫아 풀린 밀린 행").containsExactly(
+            Map.of("order_id", REPEATED_ORDER, "batch_id", OLD_BATCH));
+        var closedBatches = batches();
+        var closedOrders = orders();
+
+        migrate();
+
+        assertThat(holders()).containsExactly(
+            Map.of("order_id", REPEATED_ORDER, "batch_id", OLD_BATCH),
+            Map.of("order_id", TIED_ORDER, "batch_id", TIE_LARGE_BATCH),
+            Map.of("order_id", SINGLE_ORDER, "batch_id", OLD_BATCH));
+        assertThat(legacy.queryForList("select open_order_id from delivery.picking_order where batch_id = ?", Long.class, NEW_BATCH))
+            .as("닫힌 묶음의 행은 다시 점유하지 않는다").containsOnlyNulls();
+        assertThat(orders()).as("올라간 행(2001) 말고는 그대로다").filteredOn(row -> !Long.valueOf(2001).equals(row.get("id")))
+            .isEqualTo(closedOrders.stream().filter(row -> !Long.valueOf(2001).equals(row.get("id"))).toList());
+        assertThat(batches()).isEqualTo(closedBatches);
+        assertThat(legacy.queryForList(UNHELD_TARGETS)).isEmpty();
+        assertThat(legacy.queryForList(LATE_UNHELD_TARGETS)).isEmpty();
+        assertThat(legacy.queryForList(CLOSED_BUT_HELD)).isEmpty();
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+
+        // closed_at 만 채우면 점유가 남는다 — 점검 ③ 이 잡고, 재실행은 고치지 않는다
+        legacy.update("update delivery.picking_batch set closed_at = ? where id = ?", Timestamp.from(CLOSED_AT), TIE_LARGE_BATCH);
+        var manual = Map.<String, Object>of("batch_id", TIE_LARGE_BATCH, "order_id", TIED_ORDER);
+        assertThat(legacy.queryForList(CLOSED_BUT_HELD)).containsExactly(manual);
+        migrate();
+        assertThat(legacy.queryForList(CLOSED_BUT_HELD)).containsExactly(manual);
+    }
+
+    /** PR-A 스크립트만 돌린 dev · local(closed_at 없음)에 합친 스크립트를 한 번 더 돌린다 — 점유는 그대로이고 모양만 따라온다. */
+    @Test
+    void scriptRerunOnThePrAStateAddsOnlyTheClosedAtColumn() throws Exception {
+        seedLegacyBatches();
+        migrate();
+        legacy.execute("alter table delivery.picking_batch drop column closed_at");
+        assertThat(shape(legacy)).isNotEqualTo(freshShape);
+        var prAOrders = orders();
+
+        migrate();
+
+        assertThat(shape(legacy)).isEqualTo(freshShape);
+        assertThat(orders()).isEqualTo(prAOrders);
+    }
+
+    @Test
+    void closedAtOfAnotherTypeIsRefusedBeforeAnyChange() throws Exception {
+        seedLegacyBatches();
+        legacy.execute("alter table delivery.picking_batch add column closed_at timestamp");
+
+        assertRefusedWithoutChange();
     }
 
     @Test
@@ -364,8 +438,17 @@ class PickingOrderSchemaUpgradePostgresTest {
         return legacy.queryForList("select order_id, batch_id from delivery.picking_order where open_order_id is not null order by order_id");
     }
 
+    /** 앱의 닫기와 같은 쓰기 — 머리 행에 닫은 시각 · 버전, 이 묶음의 점유를 같은 시각으로 푼다(앱은 한 트랜잭션이다). */
+    private void closeLikeTheApplication(long batchId) {
+        legacy.update("update delivery.picking_batch set closed_at = ?, updated_at = ?, version = version + 1 where id = ?", Timestamp.from(CLOSED_AT),
+            Timestamp.from(CLOSED_AT), batchId);
+        legacy.update("update delivery.picking_order set open_order_id = null, updated_at = ? where batch_id = ? and open_order_id is not null",
+            Timestamp.from(CLOSED_AT), batchId);
+    }
+
+    /** #742 이전 칼럼만 본다 — closed_at 은 따로 본다. */
     private static List<Map<String, Object>> batches() {
-        return legacy.queryForList("select * from delivery.picking_batch order by id");
+        return legacy.queryForList("select id, created_at, updated_at, check_count, version from delivery.picking_batch order by id");
     }
 
     private static List<Map<String, Object>> orders() {

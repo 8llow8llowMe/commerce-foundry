@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response;
 
 import com.commercefoundry.common.dto.metadata.CodeNameDescriptionMetadata;
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.Instant;
 import java.util.List;
 
 @Schema(description = "출고 묶음과 주문별 포장 검수 상태")
@@ -11,6 +12,10 @@ public record PickingBatchAdminResponse(
 
     @Schema(description = "낙관적 락 버전")
     Long version,
+
+    @Schema(description = "닫은 시각 (UTC, ISO-8601) — 열린 묶음이면 null. 닫힌 묶음은 조회 · 피킹 리스트만 되고 검수는 409(DELIVERY_043)다",
+        nullable = true, example = "2026-12-16T05:10:00.123456Z")
+    Instant closedAt,
 
     @Schema(description = "모든 주문이 검수 성공했는지 여부")
     boolean inspectionComplete,
@@ -47,6 +52,9 @@ public record PickingBatchAdminResponse(
 
         @Schema(description = "배송 국가 코드")
         String countryCode,
+
+        @Schema(description = "이 묶음이 주문을 점유하는지 여부 — false 면 닫힌 묶음이거나 다른 묶음에서 작업할 주문이라 이 묶음에서 검수할 수 없다")
+        boolean holding,
 
         @Schema(description = "검수 성공 여부")
         boolean checked,

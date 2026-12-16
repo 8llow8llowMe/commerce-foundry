@@ -29,6 +29,7 @@ import com.commercefoundry.support.DeliveryRepositoryPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +92,8 @@ class PickingBatchRepositoryAdapterTest {
 
     @Autowired
     private ShipmentRepositoryPort shipments;
+
+    private static final Instant CLOSED_AT = Instant.parse("2026-12-16T05:10:00.123456Z");
 
     private PickingBatchRepositoryAdapter adapter;
 
@@ -342,5 +345,80 @@ class PickingBatchRepositoryAdapterTest {
             .isInstanceOf(ObjectOptimisticLockingFailureException.class);
         assertThat(pickingCheckRepository.findAllByBatchIdOrderByAttemptNoAsc(3)).singleElement()
             .satisfies(check -> assertThat(check.getOrderId()).isEqualTo(100L));
+    }
+
+    @Test
+    @DisplayName("닫기는 머리 행에 닫은 시각을 남기고 버전을 올린 뒤 이 묶음의 점유만 같은 시각으로 푼다 — 검수 기록 · 제외 행 · 다른 묶음은 그대로다")
+    void closeReleasesOnlyThisBatch() {
+        created(11);
+        PickingSnapshot neighbor = new PickingSnapshot(500, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+        adapter.insert(PickingBatch.create(12, new PickingSelection(List.of(neighbor), List.of())));
+        PickingBatch checked = adapter.addCheck(adapter.findById(11).orElseThrow().check(100, Map.of(10L, 5L)));
+        entityManager.clear();
+        Map<Long, Instant> untouched = updatedAt("select order_id, updated_at from delivery.picking_order where batch_id = 11 and exclusion_reason is not null");
+
+        PickingBatch closed = adapter.close(checked.close(CLOSED_AT));
+        entityManager.clear();
+
+        assertThat(closed.version()).isEqualTo(checked.version() + 1);
+        assertThat(jdbc.queryForObject("select closed_at from delivery.picking_batch where id = 11", OffsetDateTime.class).toInstant()).isEqualTo(CLOSED_AT);
+        assertThat(jdbc.queryForList("select open_order_id from delivery.picking_order where batch_id = 11", Long.class)).containsOnlyNulls().hasSize(4);
+        assertThat(updatedAt("select order_id, updated_at from delivery.picking_order where batch_id = 11 and exclusion_reason is null"))
+            .isEqualTo(Map.of(100L, CLOSED_AT, 200L, CLOSED_AT));
+        assertThat(updatedAt("select order_id, updated_at from delivery.picking_order where batch_id = 11 and exclusion_reason is not null"))
+            .isEqualTo(untouched);
+        assertThat(adapter.findHoldingBatchIds(List.of(100L, 200L, 500L))).isEqualTo(Map.of(500L, 12L));
+
+        PickingBatch loaded = adapter.findById(11).orElseThrow();
+        assertThat(loaded.closed()).isTrue();
+        assertThat(loaded.closedAt()).isEqualTo(CLOSED_AT);
+        assertThat(loaded.version()).isEqualTo(closed.version());
+        assertThat(loaded.heldOrderIds()).isEmpty();
+        assertThat(loaded.checks()).singleElement().satisfies(check -> assertThat(check.orderId()).isEqualTo(100L));
+        assertThat(loaded.close(CLOSED_AT.plusSeconds(60))).as("닫힌 묶음은 다시 닫아도 그대로다").isSameAs(loaded);
+
+        // 풀린 주문은 새 묶음이 다시 점유한다
+        PickingSnapshot again = new PickingSnapshot(100, "PREPARING", "KR", List.of(new PickingSnapshot.Line(10, 1, false)));
+        adapter.insert(PickingBatch.create(13, new PickingSelection(List.of(again), List.of())));
+        assertThat(adapter.findHoldingBatchIds(List.of(100L))).isEqualTo(Map.of(100L, 13L));
+    }
+
+    @Test
+    @DisplayName("같은 버전에서 갈라진 검수와 닫기 중 뒤의 닫기는 버전 충돌이다 — 닫힌 시각도 점유 해제도 남지 않는다")
+    void staleCloseConflicts() {
+        created(14);
+        PickingBatch readByCheck = adapter.findById(14).orElseThrow();
+        PickingBatch readByClose = adapter.findById(14).orElseThrow();
+
+        adapter.addCheck(readByCheck.check(100, Map.of(10L, 5L)));
+        entityManager.clear();
+
+        assertThatThrownBy(() -> adapter.close(readByClose.close(CLOSED_AT))).isInstanceOf(ObjectOptimisticLockingFailureException.class);
+        assertThat(jdbc.queryForObject("select closed_at from delivery.picking_batch where id = 14", OffsetDateTime.class)).isNull();
+        assertThat(jdbc.queryForList("select open_order_id from delivery.picking_order where batch_id = 14 and exclusion_reason is null", Long.class))
+            .containsExactlyInAnyOrder(100L, 200L);
+    }
+
+    @Test
+    @DisplayName("점유는 대상 행의 open_order_id 로 읽는다 — 밀린 행은 점유하지 않는 대상이다. 닫힌 묶음은 새로 넣지 않고 버전 없는 묶음은 닫지 않는다")
+    void readsHoldingFromTargetRows() {
+        PickingBatch saved = created(15);
+        assertThat(jdbc.update("update delivery.picking_order set open_order_id = null where batch_id = 15 and order_id = 200")).isEqualTo(1);
+        entityManager.clear();
+
+        PickingBatch loaded = adapter.findById(15).orElseThrow();
+
+        assertThat(loaded.heldOrderIds()).containsExactly(100L);
+        assertThat(loaded.holds(200)).isFalse();
+        assertThatThrownBy(() -> adapter.insert(saved.withVersion(null).close(CLOSED_AT))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> adapter.close(saved.withVersion(null).close(CLOSED_AT))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private Map<Long, Instant> updatedAt(String sql) {
+        Map<Long, Instant> rows = new HashMap<>();
+        jdbc.query(sql, rs -> {
+            rows.put(rs.getLong("order_id"), rs.getObject("updated_at", OffsetDateTime.class).toInstant());
+        });
+        return rows;
     }
 }
