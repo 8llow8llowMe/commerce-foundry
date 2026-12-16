@@ -1035,12 +1035,14 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
   1. 새 order-service 기동 전에(dev · local 포함 — `ddl-auto=update` 는 enum check 를 바꾸지 않는다)
      [claim-decision-order-settlement.sql](../service/order-service/src/test/resources/ddl/claim-decision-order-settlement.sql)을
      `psql -v ON_ERROR_STOP=1 -f claim-decision-order-settlement.sql` 로 UTF-8 한 번 실행한다. `orders.claim_decision` 의 결정 종류 check 에 `ORDER_SETTLEMENT` 를 더한다.
-     첫 SELECT(preflight)가 보여 주는 check 이름이 `claim_decision_kind_check` 가 아니면 멈추고 스크립트의 이름을 고친다. 한 트랜잭션 · `lock_timeout 5s` 라 실패하면
+     첫 SELECT(preflight)는 `claim_decision` 의 check 전부를 보인다 — 기대는 정확히 2행(`ck_claim_decision_fields` · `claim_decision_kind_check`)이다.
+     종류 check 의 이름이 다르거나 둘 이상이면 멈추고 실제 이름으로 스크립트를 고친다. 한 트랜잭션 · `lock_timeout 5s` 라 실패하면
      아무것도 바뀌지 않고, 다시 적용해도 같은 check 다. `claim_decision` 을 짧게 잠그므로 한가한 시간에 적용한다.
   2. 켜기 전 확인: `select pg_get_constraintdef(oid) from pg_constraint where conname = 'claim_decision_kind_check';` 결과에 `ORDER_SETTLEMENT` 가 있어야 한다.
      DDL 없이 켜면 정리 실행이 저장 없이 503 `ORDER_077` 로 끝난다.
   3. 모든 인스턴스가 새 버전이 된 뒤 플래그를 켠다. **켜서 정리 이력(`ORDER_SETTLEMENT`)이 한 줄이라도 생긴 뒤에는 PR-2 이전 order-service 로 되돌리지 않는다** —
-     옛 버전은 그 값을 읽지 못해 그 클레임의 어드민 상세가 500 이 되고, 플래그를 꺼도 풀리지 않는다. 롤백할 때도 check 는 되돌리지 않는다.
+     옛 버전은 그 값을 읽지 못해 그 클레임의 어드민 상세가 500 이 되고, 플래그를 꺼도 풀리지 않는다. 롤링 배포 중에 켜도 남은 옛 인스턴스에서 같다.
+     롤백할 때도 check 는 되돌리지 않는다. 결정 이력 종류에 값을 더할 때마다 같은 규칙이다.
   4. 정리한 뒤의 관측: #910 대사의 `ORDER_CLEANUP_FAILED` 관측은 다음 대사 순회에서 해소된다. 지표 `commerce.order.cancellation.unsettled.total` 은 누적 카운터라 정리해도
      0 으로 돌아가지 않는다 — 경보는 증가량으로 본다.
 

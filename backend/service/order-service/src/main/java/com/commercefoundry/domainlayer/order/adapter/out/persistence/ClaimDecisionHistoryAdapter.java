@@ -8,6 +8,8 @@ import com.commercefoundry.domainlayer.order.domain.model.ClaimDecisionHistory;
 import jakarta.persistence.EntityManager;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,10 +19,16 @@ import org.springframework.transaction.annotation.Transactional;
 public class ClaimDecisionHistoryAdapter implements ClaimDecisionHistoryPort {
     private final EntityManager entityManager;
 
+    /** {@code persist} · {@code flush} 는 리포지토리 프록시를 거치지 않아 번역이 보장되지 않는다 — 제약 위반은 포트 계약대로 여기서 Spring 예외로 바꾼다. */
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void append(Claim claim, Kind kind) {
-        entityManager.persist(new ClaimDecisionEntity(claim, kind));
+        try {
+            entityManager.persist(new ClaimDecisionEntity(claim, kind));
+            entityManager.flush();
+        } catch (ConstraintViolationException exception) {
+            throw new DataIntegrityViolationException("클레임 결정 이력 제약 위반", exception);
+        }
     }
 
     @Override

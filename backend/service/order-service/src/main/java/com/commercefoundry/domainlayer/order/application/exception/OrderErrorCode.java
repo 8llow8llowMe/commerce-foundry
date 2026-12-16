@@ -234,7 +234,7 @@ public enum OrderErrorCode {
     UNRESOLVED_RETURN_REVIEW_QUERY_UNAVAILABLE("ORDER_073", "반품 검토 후보를 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
         HttpStatus.SERVICE_UNAVAILABLE),
     /**
-     * 주문 정리 (#695 PR-2) — 정리 방법을 정할 수 없다. 주문이 결제 대기 · 만료이거나, 상품 준비중 · 취소 완료인데 일부 수량만 취소됐거나, 출고 전 상태에 출고 시각이 있거나,
+     * 주문 정리 (#695 PR-2) — 정리 방법을 정할 수 없다. 주문이 결제 대기 · 만료이거나, 상품 준비중 · 취소 완료인데 일부 수량만 취소됐거나, 출고 전 상태에 출고 증거(출고 · 배송 완료 시각)가 있거나,
      * 취소 수량이 맞지 않거나(데이터 이상), 같은 주문의 다른 취소가 아직 열려 있다. 미리보기의 {@code ORDER_NOT_SETTLEABLE} · {@code OTHER_CANCELLATION_OPEN} 과 짝이다.
      * 개발자 런북({@code deploy-guide.md} "결제 후 취소 정리 불가 수습 (#695)")으로 정리한다.
      */
@@ -246,10 +246,16 @@ public enum OrderErrorCode {
      */
     CLAIM_ORDER_SETTLEMENT_REFUND_MISMATCH("ORDER_075", "결제 기록과 환불 합계가 맞지 않아 주문을 정리할 수 없습니다. 시스템 관리자에게 확인을 요청해 주세요.",
         HttpStatus.CONFLICT),
-    /** 주문 정리 (#695 PR-2) — 서버가 다시 판정한 정리 방법이 화면에서 본 정리 방법({@code expectedAction})과 다르다 — 그 사이 주문 · 클레임이 바뀌었다. 미리보기를 다시 받는다. */
+    /**
+     * 주문 정리 (#695 PR-2) — 잠근 주문의 상태가 화면에서 본 주문 상태({@code expectedOrderStatus})와 다르거나, 서버가 다시 판정한 정리 방법이 화면에서 본 정리 방법
+     * ({@code expectedAction})과 다르다 — 그 사이 주문 · 클레임이 바뀌었다. 미리보기를 다시 받는다.
+     */
     CLAIM_ORDER_SETTLEMENT_ACTION_CHANGED("ORDER_076", "정리 방법이 화면에서 본 것과 달라졌습니다. 새로고침해 정리 방법을 다시 확인해 주세요.", HttpStatus.CONFLICT),
-    /** 주문 정리 (#695 PR-2) — 기능 플래그({@code order.claim.order-settlement.enabled})가 꺼져 있다. 운영 DDL 적용 → 배포 → 플래그 켜기 순서다. */
-    CLAIM_ORDER_SETTLEMENT_UNAVAILABLE("ORDER_077", "주문 정리 기능이 아직 켜지지 않았습니다. 시스템 관리자에게 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /**
+     * 주문 정리 (#695 PR-2) — 기능 플래그({@code order.claim.order-settlement.enabled})가 꺼져 있거나, 결정 이력 저장이 DB 제약에 막혔다(운영 DDL
+     * {@code claim-decision-order-settlement.sql} 미적용 의심 — 저장 0건, ERROR 로그). 운영 DDL 적용 → 배포 → 플래그 켜기 순서다.
+     */
+    CLAIM_ORDER_SETTLEMENT_UNAVAILABLE("ORDER_077", "주문 정리를 지금 사용할 수 없습니다. 시스템 관리자에게 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

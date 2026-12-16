@@ -380,15 +380,16 @@ public record Order(
      *   <li>결제 완료 · 제작 중 + 일부 수량 취소, 취소 완료 + 전 수량 취소 → 그대로(바꾸지 않은 이 값)</li>
      * </ul>
      *
-     * <p>그 밖은 모두 전이 예외다 — 상품 준비중의 일부 수량(출고 묶음이 수량을 스냅숏했다), 열린 취소가 남음, 결제 대기 · 만료 · 출고 뒤 상태, 출고 시각이 있는
-     * 출고 전 상태, 저장 전 주문. 판정은 {@link ClaimOrderSettlementPolicy#plan} 이 먼저 하고, 이 메서드는 같은 규칙을 한 번 더 지킨다.
+     * <p>그 밖은 모두 전이 예외다 — 상품 준비중의 일부 수량(출고 묶음이 수량을 스냅숏했다), 열린 취소가 남음, 결제 대기 · 만료 · 출고 뒤 상태, 출고 증거
+     * ({@link #hasShipmentEvidence()} — 출고 시각 · 배송 완료 시각)가 있는 출고 전 상태, 저장 전 주문. 이 메서드가 다음 상태의 정본이다 —
+     * {@link ClaimOrderSettlementPolicy#plan} 은 이 결과로 정리 방법을 정하고, 예외면 판정 불가로 막는다.
      *
      * @throws OrderStatusTransitionException 위 조합 밖
      */
     public Order settleUnsettledCancellation(CancellationRefundPolicy.CancellationOutcome outcome) {
         Objects.requireNonNull(outcome, "outcome");
         OrderStatus next = outcome.getOrderStatus();
-        if (isNew() || shippedAt != null || outcome == CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED) {
+        if (isNew() || hasShipmentEvidence() || outcome == CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED) {
             throw new OrderStatusTransitionException(status, next);
         }
         if (outcome == CancellationRefundPolicy.CancellationOutcome.CANCELED) {
@@ -415,10 +416,18 @@ public record Order(
 
     /**
      * 출고됐거나 그 뒤 상태인가 — 배송 중 · 배송 완료 · 구매 확정 · 반품 요청 · 반품 완료 (#695 PR-2). 전이 표에서 배송 중으로부터 닿는 상태와 같다 —
-     * {@code OrderTest} 가 표로 계산해 맞춘다. 출고 시각({@code shippedAt})은 따로 본다 — 출고 전 상태에 시각만 남은 행은 데이터 이상이다.
+     * {@code OrderTest} 가 표로 계산해 맞춘다. 출고 증거({@link #hasShipmentEvidence()})는 따로 본다 — 출고 전 상태에 시각만 남은 행은 데이터 이상이다.
      */
     public boolean isShippedOrLater() {
         return SHIPPED_OR_LATER.contains(status);
+    }
+
+    /**
+     * 출고 증거가 있는가 — 출고 시각 또는 배송 완료 시각 (#695 PR-2). 출고 시각 칸이 생기기 전에 출고돼 배송 완료({@link #deliver})가 배송 완료 시각만 남긴 옛 주문도
+     * 출고된 것으로 본다. 상태와 따로 본다 — 운영 SQL 등으로 출고 전 상태가 된 행에 남은 시각은 재고를 되돌리면 안 되는 증거다.
+     */
+    public boolean hasShipmentEvidence() {
+        return shippedAt != null || deliveredAt != null;
     }
 
     /** 결제 뒤 출고 전 상태인가 — 고객 결제 후 취소의 출발 상태이자 취소 거절의 복귀 상태다. 클레임 수습 정책이 같은 집합으로 이력을 판정한다(#17 A4). */

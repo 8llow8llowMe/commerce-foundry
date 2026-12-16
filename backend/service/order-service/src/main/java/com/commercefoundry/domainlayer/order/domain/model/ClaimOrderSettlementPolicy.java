@@ -24,16 +24,18 @@ import lombok.RequiredArgsConstructor;
  *   <tr><td>같은 주문에 열린 취소(환불 대기 · 환불 실패)</td><td>{@link Blocker#OTHER_CANCELLATION_OPEN}</td></tr>
  *   <tr><td>클레임 전부의 취소 판정이 데이터 이상(수량 초과 · 없는 항목)</td><td>{@link Blocker#ORDER_NOT_SETTLEABLE}</td></tr>
  *   <tr><td>배송 중 · 배송 완료 · 구매 확정 · 반품 요청 · 반품 완료</td><td>{@link Action#CLOSE_WITHOUT_RESTOCK} — 취소 판정 결과는 보지 않는다</td></tr>
- *   <tr><td>출고 전 상태인데 출고 시각 있음</td><td>{@link Blocker#ORDER_NOT_SETTLEABLE}</td></tr>
- *   <tr><td>결제 완료 · 제작 중 · 상품 준비중 · 취소 요청 + 전 수량 취소</td><td>{@link Action#CANCEL_ORDER}(취소 완료)</td></tr>
- *   <tr><td>취소 완료 + 전 수량 취소</td><td>{@link Action#KEEP_ORDER}</td></tr>
- *   <tr><td>취소 요청 + 일부 수량 취소</td><td>{@link Action#RESUME_ORDER}(결제 완료)</td></tr>
- *   <tr><td>결제 완료 · 제작 중 + 일부 수량 취소</td><td>{@link Action#KEEP_ORDER}</td></tr>
- *   <tr><td>그 밖(상품 준비중 · 취소 완료 + 일부 수량 취소)</td><td>{@link Blocker#ORDER_NOT_SETTLEABLE}</td></tr>
+ *   <tr><td>출고 전 상태인데 출고 증거(출고 시각 · 배송 완료 시각, {@link Order#hasShipmentEvidence()}) 있음</td><td>{@link Blocker#ORDER_NOT_SETTLEABLE}</td></tr>
+ *   <tr><td>그 밖 — 다음 상태는 {@link Order#settleUnsettledCancellation} 의 결과다(전이 예외면 {@link Blocker#ORDER_NOT_SETTLEABLE})</td>
+ *     <td>취소 완료로 바뀜 {@link Action#CANCEL_ORDER}, 결제 완료로 돌아감 {@link Action#RESUME_ORDER}, 그대로 {@link Action#KEEP_ORDER}</td></tr>
  * </table>
  *
- * <p>정리 방법이 정해져도 돈 대조({@link RefundCheck})가 어긋나면 {@link Blocker#REFUND_TOTAL_MISMATCH} 다 — 모든 정리 방법에 적용한다.
- * 상품 준비중의 일부 수량은 막는다(자체 결정) — delivery 피킹 묶음이 상품 준비중 주문의 수량을 스냅숏하므로 남은 수량 출고를 다시 열면 취소된 수량이 출고될 수 있다.
+ * <p>출고 전 상태 × 전 수량 · 일부 수량의 다음 상태 표는 {@link Order#settleUnsettledCancellation} 한 곳에 있다 — 결제 완료 · 제작 중 · 상품 준비중 · 취소 요청 +
+ * 전 수량은 취소 완료, 취소 완료 + 전 수량은 그대로, 취소 요청 + 일부 수량은 결제 완료, 결제 완료 · 제작 중 + 일부 수량은 그대로, 그 밖(상품 준비중 · 취소 완료 +
+ * 일부 수량)은 판정 불가다. 상품 준비중의 일부 수량은 막는다(자체 결정) — delivery 피킹 묶음이 상품 준비중 주문의 수량을 스냅숏하므로 남은 수량 출고를 다시 열면
+ * 취소된 수량이 출고될 수 있다.
+ *
+ * <p>정리 방법이 정해져도 돈 대조({@link RefundCheck})가 어긋나면 {@link Blocker#REFUND_TOTAL_MISMATCH} 다 — 모든 정리 방법에 적용한다. 같은 주문에 다른 정리 불가 취소가
+ * 남아 있으면 {@link Notice#OTHER_UNSETTLED_CANCELLATION} 을 붙인다 — 이 정리는 이 취소만 다루고, 남은 취소가 정리될 때까지 출고 보류도 남는다.
  */
 public final class ClaimOrderSettlementPolicy {
 
@@ -74,24 +76,25 @@ public final class ClaimOrderSettlementPolicy {
         if (outcome == CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED) {
             return Plan.blocked(Blocker.OTHER_CANCELLATION_OPEN, refundCheck);
         }
+        boolean otherUnsettled = claims.stream().anyMatch(each -> each.id() != claim.id() && each.isUnsettledCancellation());
         if (order.isShippedOrLater()) {
-            return planned(Action.CLOSE_WITHOUT_RESTOCK, null, order.status(), refundCheck, List.of(Notice.RETRIEVE_SHIPPED_GOODS));
+            return planned(Action.CLOSE_WITHOUT_RESTOCK, null, order.status(), refundCheck, notices(Notice.RETRIEVE_SHIPPED_GOODS, otherUnsettled));
         }
-        if (order.shippedAt() != null) {
+        if (order.hasShipmentEvidence()) {
             return Plan.blocked(Blocker.ORDER_NOT_SETTLEABLE, refundCheck);
         }
-        Action action = actionOf(order.status(), outcome);
+        OrderStatus next;
+        try {
+            next = order.settleUnsettledCancellation(outcome).status();
+        } catch (OrderStatusTransitionException notSettleable) {
+            return Plan.blocked(Blocker.ORDER_NOT_SETTLEABLE, refundCheck);
+        }
+        Action action = actionOf(order.status(), next);
         if (action == null) {
             return Plan.blocked(Blocker.ORDER_NOT_SETTLEABLE, refundCheck);
         }
-        OrderStatus next = switch (action) {
-            case CANCEL_ORDER -> OrderStatus.CANCELED;
-            case RESUME_ORDER -> OrderStatus.PAID;
-            case KEEP_ORDER, CLOSE_WITHOUT_RESTOCK -> order.status();
-        };
-        List<Notice> notices = outcome == CancellationRefundPolicy.CancellationOutcome.PARTIALLY_CANCELED
-            ? List.of(Notice.REMAINING_QUANTITY_SHIPS) : List.of();
-        return planned(action, outcome, next, refundCheck, notices);
+        Notice remaining = outcome == CancellationRefundPolicy.CancellationOutcome.PARTIALLY_CANCELED ? Notice.REMAINING_QUANTITY_SHIPS : null;
+        return planned(action, outcome, next, refundCheck, notices(remaining, otherUnsettled));
     }
 
     private static Plan planned(
@@ -103,20 +106,26 @@ public final class ClaimOrderSettlementPolicy {
         return new Plan(action, null, outcome, next, refundCheck, notices);
     }
 
-    /** 출고 전 상태 × 전 수량 · 일부 수량 취소의 정리 방법. 표 밖이면 null(정리 방법 판정 불가). */
-    private static Action actionOf(OrderStatus status, CancellationRefundPolicy.CancellationOutcome outcome) {
-        if (outcome == CancellationRefundPolicy.CancellationOutcome.CANCELED) {
-            return switch (status) {
-                case PAID, MAKING, PREPARING, CANCEL_REQUESTED -> Action.CANCEL_ORDER;
-                case CANCELED -> Action.KEEP_ORDER;
-                default -> null;
-            };
+    /** 주문의 다음 상태로 본 정리 방법 — 취소 완료로 바뀜 · 결제 완료로 돌아감 · 그대로. 그 밖의 바뀜은 도메인 전이와 어긋난 것이라 null(판정 불가)이다. */
+    private static Action actionOf(OrderStatus current, OrderStatus next) {
+        if (next == current) {
+            return Action.KEEP_ORDER;
         }
-        return switch (status) {
-            case CANCEL_REQUESTED -> Action.RESUME_ORDER;
-            case PAID, MAKING -> Action.KEEP_ORDER;
-            default -> null;
-        };
+        if (next == OrderStatus.CANCELED) {
+            return Action.CANCEL_ORDER;
+        }
+        return current == OrderStatus.CANCEL_REQUESTED && next == OrderStatus.PAID ? Action.RESUME_ORDER : null;
+    }
+
+    private static List<Notice> notices(Notice first, boolean otherUnsettled) {
+        List<Notice> notices = new ArrayList<>(2);
+        if (first != null) {
+            notices.add(first);
+        }
+        if (otherUnsettled) {
+            notices.add(Notice.OTHER_UNSETTLED_CANCELLATION);
+        }
+        return notices;
     }
 
     /** 판정 입력 — 목록에서 이 클레임을 빼고 넘겨받은 값을 넣는다({@link CancellationRefundPolicy#outcome(Order, List, Claim)} 와 같다). */
@@ -140,9 +149,9 @@ public final class ClaimOrderSettlementPolicy {
     /**
      * 판정 결과. 정리 방법({@code action})과 막힌 이유({@code blocker}) 중 하나만 있다.
      *
-     * @param outcome 클레임 전부로 다시 한 취소 판정 — 주문을 바꾸는 정리 방법({@link Order#settleUnsettledCancellation})의 입력이다.
+     * @param outcome 클레임 전부로 다시 한 취소 판정 — 주문 정리({@link Order#settleUnsettledCancellation})의 입력이다.
      *     출고 뒤 종결({@link Action#CLOSE_WITHOUT_RESTOCK})과 막힘이면 null
-     * @param nextOrderStatus 정리 뒤 주문 상태. 막힘이면 null
+     * @param nextOrderStatus 정리 뒤 주문 상태 — {@code order.settleUnsettledCancellation(outcome).status()}(출고 뒤 종결은 지금 상태). 막힘이면 null
      * @param refundCheck 돈 대조 — 막힘이어도 계산할 수 있는 만큼 싣는다(화면 참고용)
      * @param notices 운영자 안내. 막힘이면 비어 있다
      */
@@ -261,9 +270,9 @@ public final class ClaimOrderSettlementPolicy {
     @Getter
     @RequiredArgsConstructor
     public enum Action implements CodeNameDescribable {
-        CANCEL_ORDER("주문 취소 완료", "주문을 취소 완료로 바꾸고 환불된 수량의 재고를 되돌립니다."),
-        RESUME_ORDER("결제 완료로 복귀", "주문을 결제 완료로 되돌려 남은 수량을 출고하고, 환불된 수량의 재고를 되돌립니다."),
-        KEEP_ORDER("주문 상태 유지", "주문 상태는 그대로 두고 환불된 수량의 재고를 되돌립니다."),
+        CANCEL_ORDER("주문 취소 완료", "주문을 취소 완료로 바꾸고 이 취소의 수량만 재고로 되돌립니다."),
+        RESUME_ORDER("결제 완료로 복귀", "주문을 결제 완료로 되돌려 남은 수량을 출고하고, 이 취소의 수량만 재고로 되돌립니다."),
+        KEEP_ORDER("주문 상태 유지", "주문 상태는 그대로 두고 이 취소의 수량만 재고로 되돌립니다."),
         CLOSE_WITHOUT_RESTOCK("재고 복원 없이 종결", "이미 출고된 주문이라 주문 상태와 재고는 그대로 두고 이 취소를 종결합니다.");
 
         private final String displayName;
@@ -276,10 +285,9 @@ public final class ClaimOrderSettlementPolicy {
     }
 
     /**
-     * 지금 정리할 수 없는 이유 — 이름(코드)이 API 값이다. 실행 API 의 오류 코드와 짝을 이룬다 — {@link #NOT_TARGET} 409 {@code ORDER_041},
-     * {@link #ORDER_NOT_SETTLEABLE} · {@link #OTHER_CANCELLATION_OPEN} 409 {@code ORDER_074}, {@link #REFUND_TOTAL_MISMATCH} 409 {@code ORDER_075},
-     * {@link #AUTO_PROCESSING_OFF} 503 {@code ORDER_040}, {@link #FEATURE_OFF} 503 {@code ORDER_077}. 마지막 둘은 판정 밖(설정)이라 이 정책이 내지 않고
-     * 부르는 쪽(Processor)이 붙인다.
+     * 데이터로 본 정리할 수 없는 이유 — 저장된 값만으로 정한다. 설정(기능 꺼짐 · 자동 처리 꺼짐)은 판정 밖이라 여기 없다 — 미리보기의 최종 막힘 이유는 application 이
+     * 정한다. 실행 API 의 오류 코드와 짝을 이룬다 — {@link #NOT_TARGET} 409 {@code ORDER_041}, {@link #ORDER_NOT_SETTLEABLE} · {@link #OTHER_CANCELLATION_OPEN}
+     * 409 {@code ORDER_074}, {@link #REFUND_TOTAL_MISMATCH} 409 {@code ORDER_075}.
      */
     @Getter
     @RequiredArgsConstructor
@@ -287,9 +295,7 @@ public final class ClaimOrderSettlementPolicy {
         NOT_TARGET("정리 대상 아님", "환불은 기록됐지만 주문 상태가 맞지 않아 멈춘 결제 후 취소가 아닙니다. 주문 정리를 할 수 없습니다."),
         ORDER_NOT_SETTLEABLE("정리 방법 판정 불가", "주문 상태나 취소 수량이 정리 규칙에 맞지 않아 정리 방법을 정할 수 없습니다. 시스템 관리자에게 확인을 요청해 주세요."),
         OTHER_CANCELLATION_OPEN("다른 취소 진행 중", "같은 주문의 다른 취소가 아직 끝나지 않았습니다. 그 취소를 먼저 마무리해야 정리할 수 있습니다."),
-        REFUND_TOTAL_MISMATCH("환불 합계 불일치", "결제 기록 · 주문 금액 · 기록된 환불 합계가 서로 맞지 않습니다. 시스템 관리자에게 확인을 요청해 주세요."),
-        AUTO_PROCESSING_OFF("자동 처리 꺼짐", "재고 복원을 이어 갈 자동 처리가 꺼져 있어 지금은 정리할 수 없습니다. 시스템 관리자에게 확인해 주세요."),
-        FEATURE_OFF("주문 정리 기능 꺼짐", "주문 정리 기능이 아직 켜지지 않았습니다. 시스템 관리자에게 확인해 주세요.");
+        REFUND_TOTAL_MISMATCH("환불 합계 불일치", "결제 기록 · 주문 금액 · 기록된 환불 합계가 서로 맞지 않습니다. 시스템 관리자에게 확인을 요청해 주세요.");
 
         private final String displayName;
         private final String description;
@@ -300,7 +306,8 @@ public final class ClaimOrderSettlementPolicy {
     @RequiredArgsConstructor
     public enum Notice implements CodeNameDescribable {
         RETRIEVE_SHIPPED_GOODS("출고 상품 회수 확인", "이미 출고된 주문이라 재고를 되돌리지 않습니다. 환불된 수량의 상품 회수와 재고 조정은 따로 확인해 주세요."),
-        REMAINING_QUANTITY_SHIPS("남은 수량 출고", "정리 뒤 취소되지 않은 수량은 그대로 출고를 이어 갑니다.");
+        REMAINING_QUANTITY_SHIPS("남은 수량 출고", "정리 뒤 취소되지 않은 수량은 그대로 출고를 이어 갑니다."),
+        OTHER_UNSETTLED_CANCELLATION("정리할 취소 더 있음", "같은 주문에 정리할 취소가 더 있습니다. 이 정리는 이 취소의 수량만 재고로 되돌리고, 남은 취소를 정리해야 출고 보류가 풀립니다.");
 
         private final String displayName;
         private final String description;
