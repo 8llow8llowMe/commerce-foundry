@@ -12,7 +12,6 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSumm
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -36,11 +35,6 @@ public class PageDocumentProcessor {
         Page page = Page.create(idGenerator.generateId(), slug);
         repository.insert(page);
         return insertVersion(page, draft, authoredBy);
-    }
-
-    @Transactional(propagation = Propagation.MANDATORY)
-    public PageDocumentDraftInfo append(long pageId, int expectedVersion, PageDraft draft, long authoredBy) {
-        return appendToLockedPage(lockForWrite(pageId), expectedVersion, draft, authoredBy);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -137,7 +131,11 @@ public class PageDocumentProcessor {
         return repository.findPublishedDocumentJson(slug);
     }
 
-    public Set<UUID> findImageAssetIds(long pageId, Collection<UUID> assetIds) {
-        return repository.findImageAssetIds(pageId, assetIds);
+    /** 이미지 블록은 같은 페이지가 소유한 이미지 자산만 가리킨다. 이미지가 없는 초안은 자산 원장을 조회하지 않는다. */
+    public void requireOwnedImages(long pageId, PageDraft draft) {
+        Set<UUID> assetIds = draft.assetIds();
+        if (!assetIds.isEmpty() && !repository.findImageAssetIds(pageId, assetIds).containsAll(assetIds)) {
+            throw new PageDocumentException(PageDocumentException.Reason.ASSET_REFERENCE);
+        }
     }
 }

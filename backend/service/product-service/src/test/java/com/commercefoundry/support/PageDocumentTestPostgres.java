@@ -18,12 +18,13 @@ public final class PageDocumentTestPostgres {
 
     // 스키마 스냅숏은 페이지 문서 행을 시드하지 않는다. 자식 테이블을 먼저 정리한다.
     private static final List<String> DOCUMENT_TABLES = List.of(
+        "product.page_document_asset",
         "product.page_document_publication",
         "product.page_document_version",
         "product.page_document"
     );
 
-    // Testcontainers가 JVM 종료 후 정리할 때까지 두 Spring 컨텍스트에서 연결을 유지한다.
+    // Testcontainers가 JVM 종료 후 정리할 때까지 세 Spring 컨텍스트(영속성 · 관리자 흐름 · 스키마 2 이미지 자산)에서 연결을 유지한다.
     private static final PostgreSQLContainer POSTGRES = start();
 
     private PageDocumentTestPostgres() {
