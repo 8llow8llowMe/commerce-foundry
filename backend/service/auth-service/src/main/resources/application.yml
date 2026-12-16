@@ -41,6 +41,16 @@ spring:
       protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
     admin:
       auto-create: false
+  cloud:
+    openfeign:
+      client:
+        config:
+          # order-service 회원 범위 주문 · 클레임 관측(MemberOrderObservationClient, #884 BE-3a)만의 타임아웃 (ms). 기본 read timeout 60초를 그대로 두지 않는다
+          # (coding-conventions.md §10). 고객 화면 요청 경로라 게이트웨이 응답 타임아웃(10s)보다 한참 짧게 둔다 — 넘으면 503 AUTH_065 다.
+          # default 는 두지 않는다 — request-interceptors · logger-level 을 default 에 두면 모든 클라이언트에 실린다 (security-guide.md §9-5)
+          memberOrderObservationClient:
+            connect-timeout: 1000
+            read-timeout: 3000
 
 # Kafka 메시징 (core/messaging-core/README.md, #230 C3a). 광고성 정보 수신 동의 · 철회 이력과 같은 트랜잭션에서 marketing-consent-changed 를
 # outbox(auth.outbox)에 넣는다. 꺼져 있어도 outbox 에는 쌓인다 — 릴레이만 멈추고, 켜면 쌓인 것부터 나간다. 받는 쪽(operations 처리 결과 통지)은 #230 C3b 다
@@ -179,6 +189,10 @@ auth:
   shipping-address:
     # 회원당 배송지 수 상한 (1~100). 넘으면 409(AUTH_021). 목록은 페이지 없이 전체를 내므로 응답 크기의 상한이기도 하다
     max-per-member: 20
+  withdrawal:
+    # 회원 탈퇴 (#884, member-withdrawal-evidence.md). 배송 완료(DELIVERED — 구매확정 대기) 주문이 있으면 탈퇴를 막는다(ORDER_AWAITING_PURCHASE_CONFIRMATION).
+    # 기본 켬. 끄면 배송 완료 주문은 막지 않는다 — 반품 · 교환 접수 기간이 남은 주문을 탈퇴로 끊어도 되는 운영 정책일 때만 끈다(WithdrawalProperties). 비밀이 아니다
+    block-delivered-orders: true
   login-guard:
     # 로그인 · 관리자 로그인 · 회원가입 시도 제한 (#66, security-guide.md §14) — 같은 이메일의 시도를 고정 창으로 센다
     # (auth:login-attempt · auth:admin-login-attempt · auth:sign-up-attempt). 넘으면 429 AUTH_040(로그인) · AUTH_041(가입) + Retry-After.
@@ -255,3 +269,17 @@ resilience4j:
         base-config: social
       naver:
         base-config: social
+      # order-service internal 호출 — 회원 탈퇴 미리보기의 주문 · 클레임 관측 (GET /internal/v1/members/{memberId}/order-observation, #884 BE-3a).
+      # MemberOrderObservationInternalResponseSupport 가 감싼다. 값은 payment-service 의 order-service 서킷(configs.default)과 같다.
+      # configs.default 를 두지 않고 인스턴스에 직접 적는다 — default 를 두면 social 설정에 없는 칸이 그 값을 따라가 kakao · naver 서킷이 바뀐다.
+      # 4xx(서비스 인증 실패 · 경로 불일치 등)는 대상 장애가 아니다 — 이 인스턴스에만 ignore-exceptions 를 둔다(응답은 그래도 503 AUTH_065 다)
+      order-service:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - feign.FeignException$FeignClientException

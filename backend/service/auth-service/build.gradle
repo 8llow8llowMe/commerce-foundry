@@ -14,6 +14,9 @@ dependencies {
 
     // security-core 는 서블릿 · Boot 보안 자동설정을 compileOnly 로만 둔다 — 서블릿 서비스가 직접 선언한다 (security-guide.md §5-3)
     implementation 'org.springframework.cloud:spring-cloud-starter-circuitbreaker-resilience4j'
+    // order-service internal 호출(회원 탈퇴 미리보기의 주문 · 클레임 관측, #884 BE-3a). 서킷은 adapter/out/client/support 가 직접 감싼다 —
+    // spring.cloud.openfeign.circuitbreaker 통합은 켜지 않는다 (coding-conventions.md §10)
+    implementation 'org.springframework.cloud:spring-cloud-starter-openfeign'
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.boot:spring-boot-starter-mail'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
@@ -49,6 +52,8 @@ dependencies {
     testImplementation 'org.testcontainers:testcontainers-postgresql'
     // outbox SPI 계약(OutboxStoreContract) — 테스트 클래스패스에만 들어간다 (#230 C3a)
     testImplementation testFixtures(project(':core:messaging-core'))
+    // 가짜 order-service — 탈퇴 미리보기 관측 Feign 클라이언트의 경로 · 서비스 토큰 · 실패 분류를 실제 HTTP 로 본다 (#884 BE-3a)
+    testImplementation "org.wiremock:wiremock-standalone:${rootProject.ext.wiremockVersion}"
 }
 
 tasks.named('test') {

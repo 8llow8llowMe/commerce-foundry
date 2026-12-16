@@ -987,7 +987,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/orders/sales-lines` | `SERVICE_operations-service` | 읽기, 승인 주문·라인·확정 환불 원자료 및 재입고 근거 상태. 회원·주소·결제키·관리자 원문 제외, `no-store` (#362 B) |
   | `POST /internal/v1/orders/contribution-cohort-observations/query` | `SERVICE_operations-service` | 읽기, 단일 주문 관측으로 PAID 주문·라인·기록 환불과 결제별 최초 판정 제공. 각각 최대 100건, 고객 정보·결제키 제외, `no-store` (#362) |
   | `GET /internal/v1/claims/unresolved-return-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위의 미처리 반품 클레임 · 주문 아이디(문자열) · 상태 · 접수 · 승인 시각 · 시도 횟수 · 다음 시각 최대 50건과 잘림 여부. 고객 정보 · 금액 · 실패 원문 없음, `no-store` (#224) |
-  | `GET /internal/v1/members/{memberId}/order-observation` | `SERVICE_auth-service` | 읽기, 한 회원의 주문 상태별 · 클레임 유형 · 상태 · 환불 실패 분류별 건수와 관측시각만 반환. 아이디 · 금액 · 고객 정보 · 실패 코드 원문 없음, 판정 없음, `no-store` (#884 BE-2) |
+  | `GET /internal/v1/members/{memberId}/order-observation` | `SERVICE_auth-service` | 읽기, 한 회원의 주문 상태별 · 클레임 유형 · 상태 · 환불 실패 분류별 건수와 관측시각만 반환. 아이디 · 금액 · 고객 정보 · 실패 코드 원문 없음, 판정 없음, `no-store` (#884 BE-2) — 호출 연결은 §9-9c (BE-3a) |
   | `GET /internal/v1/orders/picking-snapshots?orderIds=` | `SERVICE_delivery-service` | 읽기, 피킹용 주문 스냅숏(상태 · 국가 코드 · 항목 SKU · 수량 · 제작 여부) 최대 20건. 받는 분 · 연락처 · 주소는 SELECT 하지 않는다 (#363) |
 
   출고 · 배송 완료는 회원 소유를 보지 않는 운영 흐름 명령이라 delivery-service 외 서비스(payment 포함)는 403 이다. 컨트롤러 테스트가 경로마다 허용 · 거부 호출자를 본다.
@@ -1161,6 +1161,14 @@ operations-service가 질문을 실행할 때 auth-service의 `GET /internal/v1/
 auth-service는 `SERVICE_operations-service`만 허용하고, 현재 회원 행의 활성 운영자 여부와 역할에 부여된 `AdminPermission.REPORT_READ`를 대조한다.
 성공 본문에는 `allowed` 불리언만 담는다. 요청자 ID·역할·권한 목록은 응답에 포함하지 않는다.
 operations-service는 기대한 200 성공 봉투의 명시적 불리언만 권한 판정으로 사용하고, 권한 원천 확인 불가는 기존 작업 재시도 경계에 전달한다.
+
+### 9-9c. 회원 탈퇴 미리보기의 주문 관측 (#884 BE-3a)
+
+auth-service 는 고객 탈퇴 미리보기(`GET /api/v1/members/me/withdrawal`)에서만 order-service 의 `GET /internal/v1/members/{memberId}/order-observation` 을 호출한다 —
+auth 의 첫 internal 호출이다. `MemberOrderObservationClient` 는 `InternalFeignClientConfiguration` 으로 서비스 토큰(`iss=auth-service`, `aud=order-service`) 하나만 싣고,
+사용자 access 토큰은 넘기지 않는다. 회원 ID 는 auth 가 access 토큰과 DB(활성 고객)로 확인한 값을 경로에 싣는다. order 는 `SERVICE_auth-service` 만 허용한다.
+서비스 토큰 발급기(`InternalTokenIssuerConfigurer`, HS256 공용 비밀)는 `AuthServiceFeignConfig` 가 import 하고, 사용자 access 토큰 발급기(`JwtIssuer`, RS256 개인키)와는 별개 빈이다.
+401 `SECURITY_007` · 403 `SECURITY_005` 를 포함한 모든 실패는 고객에게 503 `AUTH_065` 이고 재발급 · 재시도하지 않는다 — 서버 warn 로그의 status · resultCode 로 설정 문제를 가린다.
 
 ### 9-10. 테스트
 
