@@ -169,10 +169,14 @@ product-service가 처리한다. Gateway 경로는 후속 PR에서 연다. 그 �
    확정은 HEAD·range·copy를 차례로 하므로 Gateway 시간 제한을 넘길 수 있다. 그때는 같은 키로 다시 확정한다.
 4. 미리보기는 해당 페이지의 원장 행만 읽는다. 형식이 틀린 ID나 다른 페이지의 자산은 404 `PAGE_DOCUMENT_003`이다.
    응답은 원장의 MIME, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`를 쓴다.
-   원장 크기만큼만 메모리로 읽고 동시 미리보기 수를 제한한다. 포화·스토리지 장애·원장은 있는데 객체가 없는 경우는 503 `PAGE_DOCUMENT_030`이다.
+   원장 크기만큼만 메모리로 읽고, 응답을 다 쓸 때까지 동시 미리보기 4건으로 제한한다. 포화는 503 `PAGE_DOCUMENT_030`과 `Retry-After: 1`이다.
+   스토리지 장애와 원장은 있는데 객체가 없는 경우도 503 `030`이다. 어드민 화면은 Bearer 인증이 필요하므로 `<img src>`로 직접 쓰지 않고 BFF로 받아 표시한다.
 5. 발급·확정 성공 응답은 `no-store`다. 서명 URL·헤더·업로드 키·객체 키를 로그와 감사에 남기지 않는다. 감사는 `PAGE_IMAGE_UPLOAD_ISSUE`·
    `PAGE_IMAGE_UPLOAD_CONFIRM`으로 작업자·페이지·성공 여부를 남긴다. 미리보기는 감사하지 않는다.
-6. 400 입력 오류는 업로드 키 `PAGE_DOCUMENT_113`, 형식 `114`, 크기 `115`다. 없는 페이지는 404 `PAGE_DOCUMENT_001`, 스토리지 비활성·장애는 503 `030`이다.
+6. 400 입력 오류는 업로드 키 `PAGE_DOCUMENT_113`, 형식 `114`, 크기 `115`다. 없는 페이지는 404 `PAGE_DOCUMENT_001`, 스토리지 비활성·장애와
+   strong ETag를 주지 않는 스토리지는 503 `030`이다. 형식이 틀린 업로드 키는 메서드 검증에서 거절되어 감사 줄이 남지 않는다.
+7. 복사 뒤 원장 기록이 실패하고 재시도하지 않거나, 같은 키에 다른 바이트를 다시 PUT해 경합하면 원장 없는 `page-media/` 객체가 남을 수 있다.
+   보존·정리 작업은 `page-media/` 목록을 원장 `object_key`와 대조해 이런 객체를 찾는다. 원본 `uploads/page-media/`는 재시도를 위해 지우지 않고 수명 규칙이 치운다.
 
 | 접두어 | 공개 | 수명 규칙 |
 |---|---|---|
