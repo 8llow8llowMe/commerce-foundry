@@ -1761,14 +1761,44 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   거부한다(§1-1 "출고 보류 취소"). DDL · delivery 코드 변경이 없고 배포 순서 조건도 없다 — delivery 는 020 을 받으면 이미 대기 송장을 지우고 운영자에게
   "환불 확인 필요 상태라 출고할 수 없습니다." 를 보인다(`OrderShipmentInternalResponseSupport` 가 한글 · 공백 20자까지 상태 이름을 옮긴다). 오류 코드는 새로 만들지 않았다
   (사용자 결정 D6 — 새 코드면 delivery 가 먼저 배포돼야 결과 모름이 아니라 행 삭제로 번역된다).
-- **수습 (PR-2 · PR-3 예정)** — 어드민 "주문 정리" API(`POST /api/v1/admin/claims/{claimId}/order-settlement`, `SETTLEMENT_MANAGE`)가 클레임 전부로 정리 판정을 다시 하고
-  주문 · 클레임을 정리한 뒤 재고 복원을 잇는다. 그 전에는 개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")만 쓴다. `orders.status` 수동 SQL 로 풀지 않는다.
-- **범위 밖** — 반품의 같은 실패(반품 `ORDER_STATUS_UNEXPECTED`)는 별도 이슈(D10)다. 열린 취소가 있는데 주문이 취소 요청이 아닌 이상(환불 전)도 PR-1 이 출고는 막지만
-  수습은 후속 이슈 후보다.
+- **수습 (PR-2 도메인 · 정책 · Processor, PR-3 어드민 API)** — 어드민 "주문 정리" API(`POST /api/v1/admin/claims/{claimId}/order-settlement`, 미리보기 `GET` 같은 경로)가
+  클레임 전부로 정리 판정을 다시 하고 주문 · 클레임을 정리한 뒤 재고 복원을 잇는다. 규칙은 아래 "주문 정리 (#695 PR-2)" 다. API 가 켜지기 전(운영 DDL · 기능 플래그)에는
+  개발자 런북(`deploy-guide.md` "결제 후 취소 정리 불가 수습 (#695)")만 쓴다. `orders.status` 수동 SQL 로 풀지 않는다.
+- **범위 밖** — 반품의 같은 실패(반품 `ORDER_STATUS_UNEXPECTED`)는 같은 이슈의 뒤 PR(PR-4)로 붙인다 — 그때까지 미리보기는 "정리 대상 아님"이다.
+  열린 취소가 있는데 주문이 취소 요청이 아닌 이상(환불 전)도 PR-1 이 출고는 막지만 수습은 후속 후보다.
 - 시험 — `ClaimTest`(판정 표: 상태 × 실패 코드 · 반품 제외 · 엔진 상수와 같은 값), `OrderFulfillmentProcessorTest`(보류 409 · 시각보다 먼저 · 멱등 재요청은 클레임 무조회 ·
   보류 아님 정상 · 배송 완료 무관), `OrderAdminProcessorTest`(결제 완료 → 제작 중 · 상품 준비중, 제작 중 → 상품 준비중 거부 · 보류 아님 허용 · 배송 완료 무조회 허용 ·
   이미 목표 상태와 정책 거부는 무조회), `ClaimCancellationPersistenceContract`(H2 · PostgreSQL: 주문마다 질의 = 도메인 판정), `OrderAdminPersistenceContract`
   (H2 · PostgreSQL: 실제 질의로 출고 · 어드민 전환 거부, 출고된 주문의 멱등 200 · 배송 완료 허용). 새 `@SpringBootTest` 는 만들지 않았다.
+
+### 주문 정리 (#695 PR-2)
+
+정리 불가 취소(`RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)를 운영자가 사유와 함께 닫는다. **새 환불을 부르지 않는다** — 환불은 이미 기록돼 있고, 정리 Processor 는
+결제 취소 · 재고 복원 포트에 닿지 않는다(ArchUnit). 판정은 순수 정책 `ClaimOrderSettlementPolicy.plan` 하나이고 미리보기와 실행이 같은 메서드를 쓴다.
+주문 전이 표와 `AdminStatusChangePolicy` 는 바꾸지 않는다.
+
+| 주문 상태 | 클레임 전부로 다시 한 취소 판정 | 정리 방법(`expectedAction`) | 주문 | 클레임 | 재고 |
+|---|---|---|---|---|---|
+| 배송 중 · 배송 완료 · 구매 확정 · 반품 요청 · 반품 완료 | 보지 않음 | `CLOSE_WITHOUT_RESTOCK` | 그대로 | `COMPLETED` | 복원하지 않음(회수 안내) |
+| 결제 완료 · 제작 중 · 상품 준비중 · 취소 요청 | 전 수량 취소 | `CANCEL_ORDER` | 취소 완료 | `REFUNDED` → 복원 | 복원 |
+| 취소 요청 | 일부 수량 취소 | `RESUME_ORDER` | 결제 완료 | `REFUNDED` → 복원 | 복원 |
+| 결제 완료 · 제작 중 | 일부 수량 취소 | `KEEP_ORDER` | 그대로 | `REFUNDED` → 복원 | 복원 |
+| 취소 완료 | 전 수량 취소 | `KEEP_ORDER` | 그대로 | `REFUNDED` → 복원 | 복원 |
+| 상품 준비중 | 일부 수량 취소 | 불가 | — | — | — |
+| 결제 대기 · 만료, 출고 전 상태인데 출고 시각 있음, 취소 완료인데 일부 수량 | — | 불가 | — | — | — |
+| 아무 상태 | 다른 열린 취소 · 판정 예외 | 불가 | — | — | — |
+
+- **상품 준비중의 일부 수량은 막는다(자체 결정)** — delivery 피킹 묶음이 상품 준비중 주문의 수량을 스냅숏하므로, 남은 수량 출고를 다시 열면 취소된 수량이 출고될 수 있다.
+  정상 부분 취소도 결제 완료에서만 받는다(§1-4). 개발자 런북으로 정리한다.
+- **이미 출고된 주문은 재고를 복원하지 않는다** — 배송 중 이후 상태는 같은 커밋에서 `COMPLETED` 로 닫는다. `REFUNDED` 로 두면 재시도 스케줄러가 주문 상태를 보지 않고 복원한다.
+- **돈 대조(원격 없음, 저장 값만)** — 결제 완료 기록이 있고 클레임 결제 아이디가 같다 · 통화가 모두 같다 · 결제 총액 = 주문서 총액 ·
+  정산된 취소의 환불 예정액 합 = 결제 총액 − 남은 수량 금액(`CancellationRefundPolicy`). 하나라도 어긋나면 저장 없이 409 `ORDER_075` 다. 모든 정리 방법에 적용한다.
+- **잠금 · 버전** — 주문 → 클레임 NOWAIT 잠금(지면 409 `ORDER_037`), 잠근 클레임 버전 재대조, 서버 판정이 화면의 `expectedAction` 과 다르면 409 `ORDER_076`,
+  판정 불가 409 `ORDER_074`, 후보 아님 409 `ORDER_041`. 복원이 이어지는 정리인데 재시도 스케줄러가 꺼져 있으면 503 `ORDER_040`.
+- **기록** — 클레임 마지막 결정 칸 · 누적 결정 이력 1행(새 종류 `ORDER_SETTLEMENT`, 직전 실패 코드 `ORDER_STATUS_UNEXPECTED`) · 주문이 바뀌면 `ADMIN` 이력 1행(직전 상태 → 결과, 사유).
+- **기능 플래그** — `order.claim.order-settlement.enabled` 기본 `false`. 꺼져 있으면 실행은 503 `ORDER_077`, 미리보기는 막힘 이유로 보인다.
+  결정 이력의 새 종류는 check 제약을 바꾸는 운영 DDL(`ddl/claim-decision-order-settlement.sql`)이 먼저 적용돼야 저장되므로, **DDL 적용 → 배포 → 플래그 켜기** 순서다.
+- 재고 복원은 커밋 뒤 Facade(PR-3)가 `REFUNDED` 일 때만 기존 `OrderCancellationPipelineProcessor#progress` 를 부른다. 미확정 · 응답 유실은 재시도 스케줄러가 같은 클레임으로 잇는다.
 
 ## 6. 어드민 운영 화면이 보는 것
 
