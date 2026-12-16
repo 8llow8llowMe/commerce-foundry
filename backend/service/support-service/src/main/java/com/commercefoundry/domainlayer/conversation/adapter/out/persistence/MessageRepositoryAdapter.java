@@ -5,12 +5,14 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapper;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.PageRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -48,6 +50,13 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
             return List.of();
         }
         return repository.findByIdInAndAuthorType(ids, authorType).stream().map(mapper::toDomain).toList();
+    }
+
+    @Override
+    public List<MessageQueryResult> findByConversationIdAndAuthorTypeInSequenceRange(long conversationId, MessageAuthorType authorType, long afterSeq,
+                                                                                    long lastSeq, int limit) {
+        return repository.findByConversationIdAndAuthorTypeInSequenceRange(conversationId, authorType, afterSeq, lastSeq, Limit.of(limit)).stream()
+            .map(row -> new MessageQueryResult(mapper.toDomain(row), row.getCreatedAt())).toList();
     }
 
     @Override

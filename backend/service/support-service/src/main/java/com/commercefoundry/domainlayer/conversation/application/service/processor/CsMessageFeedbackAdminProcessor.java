@@ -6,12 +6,16 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.CsMessageFeedbackAdminItemInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.CsMessageFeedbackAdminPageInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.CsMessageFeedbackAiAnswerInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.CsMessageFeedbackAiAnswerPageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.CsMessageFeedbackImprovementInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.CsMessageFeedbackRegistrationInfo;
 import com.commercefoundry.domainlayer.conversation.application.model.CsMessageFeedbackImprovementCursor;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
@@ -27,7 +31,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 운영자 AI 답변 피드백의 어드민 등록 · 개선 목록(#472).
+ * 운영자 AI 답변 피드백의 어드민 등록 · 개선 목록 · 대화의 AI 답변 읽기(#472).
+ *
+ * <p>AI 답변 읽기는 {@code ConversationMessageProcessor#getForAdmin} 을 넓히지 않고 여기 따로 둔다 — 어드민 대화 메시지 읽기는 계속 고객 · 상담원 메시지만
+ * 내고(AI 숨김), AI 저장 본문은 피드백 플래그 뒤 이 경로로만 나간다.
  *
  * <p>귀속 확인은 {@code ConversationMessageProcessor#isAiMessageInConversation} 을 부르지 않고 같은 컨텍스트의 {@link MessageRepositoryPort} 를 직접 쓴다 —
  * 그 Processor 는 클래스 전체가 {@code MANDATORY} 이고 메시지 쓰기 의존(대화 포트 · 본문 정책 · 아이디 생성)을 함께 끌고 온다. 귀속 확인 · 메모 정책 · 사전 조회 ·
@@ -38,12 +45,15 @@ import org.springframework.transaction.annotation.Transactional;
 public class CsMessageFeedbackAdminProcessor {
     public static final int MAX_RAW_MEMO_LENGTH = 1_000;
     public static final int MAX_MASKED_MEMO_LENGTH = 500;
+    /** 어드민 메시지 목록과 같은 크기 상한. */
+    public static final int MAX_AI_ANSWER_PAGE_SIZE = 100;
 
     // 상담 메시지 저장(MessageContentPolicy)과 같은 기본 규칙 — 설정 패턴 없이 이메일 · 주민번호 · 카드 · 전화 · 계좌 · 주소를 가린다
     private final PiiMasker masker = new PiiMasker(Map.of());
     private final CsMessageFeedbackProcessor feedbackReads;
     private final CsMessageFeedbackRepositoryPort feedbacks;
     private final MessageRepositoryPort messages;
+    private final ConversationRepositoryPort conversations;
     private final SnowflakeIdGenerator ids;
 
     /**
@@ -97,6 +107,43 @@ public class CsMessageFeedbackAdminProcessor {
     }
 
     /**
+     * 대화의 AI 답변 한 페이지와 요청한 운영자 본인의 피드백을 한 읽기 트랜잭션에서 읽는다. 커서 · 크기 판정은 어드민 메시지 목록
+     * ({@code ConversationMessageProcessor#getForAdmin})과 같다 — 대화가 없으면 404 {@code SUPPORT_010}, 커서가 0 미만이거나 대화의 마지막 순번을 넘으면
+     * 400 {@code SUPPORT_114}, 크기가 1~100 밖이면 400 {@code SUPPORT_115}. 순번 {@code (afterSeq, lastSeq]} 의 AI 메시지만 {@code size + 1} 건 읽어
+     * 다음 페이지를 판정한다. 피드백은 페이지의 메시지 아이디로 한 번에(in 절) 읽고, 메시지와 다른 대화를 가리키는 행은 붙이지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public CsMessageFeedbackAiAnswerPageInfo readAiAnswers(long conversationId, long reviewerMemberId, long afterSeq, int size) {
+        long lastSeq = conversations.findById(conversationId).orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND)).lastSeq();
+        if (afterSeq < 0 || afterSeq > lastSeq) {
+            throw new ConversationException(ConversationErrorCode.INVALID_MESSAGE_CURSOR);
+        }
+        if (size < 1 || size > MAX_AI_ANSWER_PAGE_SIZE) {
+            throw new ConversationException(ConversationErrorCode.INVALID_MESSAGE_PAGE_SIZE);
+        }
+        if (afterSeq == lastSeq) {
+            return new CsMessageFeedbackAiAnswerPageInfo(List.of(), false, afterSeq);
+        }
+        List<MessageQueryResult> found = messages.findByConversationIdAndAuthorTypeInSequenceRange(conversationId, MessageAuthorType.AI, afterSeq, lastSeq,
+            size + 1);
+        boolean hasNext = found.size() > size;
+        List<MessageQueryResult> page = found.subList(0, Math.min(found.size(), size));
+        if (page.isEmpty()) {
+            return new CsMessageFeedbackAiAnswerPageInfo(List.of(), false, afterSeq);
+        }
+        List<Long> messageIds = page.stream().map(row -> row.message().id()).toList();
+        Map<Long, CsMessageFeedbackImprovementInfo> mine = feedbacks.findByMessageIdsAndReviewerMemberId(messageIds, reviewerMemberId).stream()
+            .filter(row -> row.feedback().conversationId() == conversationId)
+            .collect(Collectors.toMap(row -> row.feedback().messageId(), CsMessageFeedbackAdminProcessor::toFeedbackInfo, (first, second) -> first));
+        var answers = page.stream().map(row -> {
+            Message message = row.message();
+            return new CsMessageFeedbackAiAnswerInfo(message.id(), message.seq(), message.sourceCustomerMessageId(), message.content(), row.createdAt(),
+                mine.get(message.id()));
+        }).toList();
+        return new CsMessageFeedbackAiAnswerPageInfo(answers, hasNext, page.getLast().message().seq());
+    }
+
+    /**
      * 요청 원문 1000자 상한 → 개인정보 마스킹(메시지 저장과 같은 {@link PiiMasker}) → 앞뒤 공백 제거. 비면 메모 없음(null)이다.
      * 마스킹 뒤 500자 초과(정규화로 늘어날 수 있다) · NUL 은 저장할 수 없어 400 {@code SUPPORT_126} 이다.
      */
@@ -131,6 +178,12 @@ public class CsMessageFeedbackAdminProcessor {
         var feedback = row.feedback();
         return new CsMessageFeedbackRegistrationInfo(feedback.id(), feedback.conversationId(), feedback.messageId(), feedback.reason(),
             feedback.maskedMemo(), row.createdAt(), created);
+    }
+
+    private static CsMessageFeedbackImprovementInfo toFeedbackInfo(CsMessageFeedbackQueryResult row) {
+        var feedback = row.feedback();
+        return new CsMessageFeedbackImprovementInfo(feedback.id(), feedback.conversationId(), feedback.messageId(), feedback.reason(), feedback.maskedMemo(),
+            row.createdAt());
     }
 
     private static ConversationException invalidMemo() {

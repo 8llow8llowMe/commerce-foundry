@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.conversation.application.service;
 
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.SupportAdminAuditProcessor;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackAiAnswerPage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackCreated;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackImprovementPage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackReasonSummary;
@@ -34,7 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p><b>트랜잭션을 열지 않는다.</b> 등록은 "귀속 확인 → 메모 정책 → 사전 조회 → 삽입" 을 Processor 의 한 트랜잭션으로 시도하고, 동시 삽입의 유일 위반으로 그 트랜잭션이
  * 롤백되면 <b>그 밖의 새 트랜잭션</b>에서 기존 행을 다시 읽어 같은 규칙으로 판정해야 한다 — Facade 에 트랜잭션을 걸면 실패한 트랜잭션 안에서 재조회하게 된다
- * ({@code architecture-guide.md} §3 Facade "유니크 키 경합") — 그래서 세 메서드 모두 {@code NEVER} 로 바깥 트랜잭션 안의 호출을 막는다. 읽기 둘은 저장소 장애를 503 {@code SUPPORT_504} 로 바꾸려고 커밋 실패까지 Facade 밖에서 받는다.
+ * ({@code architecture-guide.md} §3 Facade "유니크 키 경합") — 그래서 모든 메서드를 {@code NEVER} 로 두어 바깥 트랜잭션 안의 호출을 막는다. 읽기 셋은 저장소 장애를 503 {@code SUPPORT_504} 로 바꾸려고 커밋 실패까지 Facade 밖에서 받는다.
  */
 @Slf4j
 @Service
@@ -79,6 +80,14 @@ public class CsMessageFeedbackAdminFacade implements CsMessageFeedbackAdminUseCa
         Window window = window(from, to);
         var summary = unavailableOnStorageFailure("reason summary", () -> feedbacks.readReasonSummary(window.from(), window.to()));
         return presenter.toReasonSummary(from, to, ConversationMetricsTime.DAILY_ZONE, summary);
+    }
+
+    /** 읽기라 감사하지 않는다(개선 목록과 같다). 커서 · 크기 · 대화 없음은 Processor 가 어드민 메시지 목록과 같은 코드로 판정한다. */
+    @Override
+    @Transactional(propagation = Propagation.NEVER)
+    public CsMessageFeedbackAiAnswerPage readAiAnswers(long conversationId, long reviewerMemberId, long cursor, int size) {
+        return presenter.toAiAnswerPage(unavailableOnStorageFailure("ai answers",
+            () -> processor.readAiAnswers(conversationId, reviewerMemberId, cursor, size)));
     }
 
     private CsMessageFeedbackRegistrationInfo register(CsMessageFeedbackCreateCommand command) {

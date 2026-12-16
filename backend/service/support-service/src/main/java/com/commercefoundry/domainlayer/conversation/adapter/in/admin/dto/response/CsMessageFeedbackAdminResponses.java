@@ -74,6 +74,61 @@ public final class CsMessageFeedbackAdminResponses {
     ) {
     }
 
+    @Schema(description = "대화의 AI 답변 한 페이지 — 순번 오름차순. 다음 조회에는 nextCursor 를 cursor 로 보낸다")
+    public record CsMessageFeedbackAiAnswerPage(
+        @Schema(description = "AI 답변 (순번 오름차순)")
+        List<CsMessageFeedbackAiAnswer> answers,
+
+        @Schema(description = "더 읽을 AI 답변이 있는지")
+        boolean hasNext,
+
+        @Schema(description = "다음 조회 커서 — 마지막 답변의 순번, 답변이 없으면 요청한 cursor 그대로", example = "20")
+        long nextCursor
+    ) {
+    }
+
+    @Schema(description = "대화의 AI 답변 한 건 — sourceCustomerMessageId 로 어드민 메시지 목록의 고객 메시지 옆에 놓는다")
+    public record CsMessageFeedbackAiAnswer(
+        @Schema(description = "AI 메시지 아이디 — 피드백 등록 경로의 messageId", example = "1234567890123456789")
+        String messageId,
+
+        @Schema(description = "대화 안 순번 (1부터)", example = "4")
+        long seq,
+
+        @Schema(description = "이 답변을 만든 같은 대화의 고객 메시지 아이디", example = "1234567890123456788")
+        String sourceCustomerMessageId,
+
+        @Schema(description = "AI 답변의 저장 본문 — 저장 때 개인정보를 가린 값")
+        String content,
+
+        @Schema(description = "저장 시각 (UTC, 마이크로초)")
+        Instant createdAt,
+
+        @Schema(description = "요청한 운영자 본인이 이 답변에 남긴 피드백, 없으면 null. 다른 운영자의 피드백은 담지 않는다", nullable = true)
+        CsMessageFeedbackMine myFeedback
+    ) {
+        @Override
+        public String toString() {
+            return "CsMessageFeedbackAiAnswer[messageId=" + messageId + ", seq=" + seq + "]";
+        }
+    }
+
+    @Schema(description = "요청한 운영자 본인이 남긴 AI 답변 피드백 — 작성 운영자 아이디는 담지 않는다")
+    public record CsMessageFeedbackMine(
+        @Schema(description = "피드백 아이디", example = "1234567890123456789")
+        String feedbackId,
+
+        @Schema(description = "피드백 사유")
+        CodeNameDescriptionMetadata reason,
+
+        @Schema(description = "저장된(마스킹된) 메모, 없으면 null", nullable = true)
+        String memo,
+
+        @Schema(description = "작성 시각 (UTC, 마이크로초)")
+        Instant createdAt
+    ) {
+    }
+
     @Schema(description = "작성 시각 [from, to) 의 AI 답변 피드백 사유별 집계. 대표값은 flaggedMessageCount(서로 다른 메시지 수)다. "
         + "\"잘못된 안내\" 지표는 WRONG_ANSWER 행만 뜻하고 NO_EVIDENCE(근거 없음)는 따로 본다")
     public record CsMessageFeedbackReasonSummary(

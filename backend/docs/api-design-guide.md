@@ -3125,7 +3125,9 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 
 운영자 AI 답변 피드백(#472)은 `support.ai-feedback.enabled`(기본 꺼짐 — 꺼지면 경로 없음 404)일 때만 열린다. `POST /api/v1/admin/support/conversations/{id}/messages/{messageId}/feedback` `{reason, memo?}`(CS_MANAGE, 새 피드백 201 · 같은 운영자 · 사유 · 마스킹 메모 재등록 200 `created:false` · 다르면 409 SUPPORT_031 · 그 대화의 AI 답변이 아니면 404 SUPPORT_030) ·
 `GET /api/v1/admin/support/message-feedbacks?from=&to=&size=&cursor=`(CS_READ, 서울 날짜 1~92일, 불투명 `nextCursor`, 항목에 AI 답변 저장 본문 `messageContent`) ·
-`GET /api/v1/admin/support/feedback/summary?from=&to=`(CS_READ, 모든 사유 0 포함, 대표값 `flaggedMessageCount`)다. 모두 no-store 이고, 검증 코드는 사유 SUPPORT_125 · 메모 126 · 기간 127 · 크기 128 · 커서 129,
+`GET /api/v1/admin/support/feedback/summary?from=&to=`(CS_READ, 모든 사유 0 포함, 대표값 `flaggedMessageCount`) ·
+`GET /api/v1/admin/support/conversations/{id}/ai-answers?cursor=0&size=20`(CS_READ, 그 대화의 AI 답변만 순번 오름차순 `{answers:[{messageId, seq, sourceCustomerMessageId, content, createdAt, myFeedback}], hasNext, nextCursor}`,
+`myFeedback` 은 요청 운영자 본인 것만 · 없으면 null, 커서 · 크기 · 대화 없음 코드는 어드민 메시지 목록과 같은 SUPPORT_114 · 115 · 010)다. 모두 no-store 이고, 기간 API 검증 코드는 사유 SUPPORT_125 · 메모 126 · 기간 127 · 크기 128 · 커서 129,
 읽기 저장소 장애는 503 SUPPORT_504 다. 계약 정본은 support-conversation-guide.md "운영자 피드백 어드민 API".
 
 상담원 대기 목록의 선택적 대기 범위(#473)는 `waitMinMinutes`(포함), `waitMaxMinutes`(제외), `waitAsOf`(예: `2026-12-03T04:00:00Z`)를 받는다. 최소를 생략하면 0분이며, 분 단위 조건 중 하나 이상과 기준 시각을 함께 보낸다. 기준 시각은 UTC 오프셋(`Z` 또는 `+00:00`), 0001~9999년, 마이크로초 정밀도까지 받는다. 범위 조건은 전체 건수와 페이지 조회에 같이 적용된다. 페이지를 이동할 때 같은 기준 시각을 사용한다. 범위·조합 검증에 실패하면 400 `SUPPORT_122`를 반환한다.
@@ -3150,7 +3152,7 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 - 기존 메시지의 `content`에 `배송 조회 주문번호 4611686018427387904` 또는 `Track order 4611686018427387904` 형태로 13~19자리 주문번호 하나를 명시한다. 인증한 회원의 본인 대화가 AI 상담 중일 때 신규 메시지만 조회한다. 비회원과 멱등 키 재생은 조회하지 않는다. 주문번호에는 기존 개인정보 마스킹을 적용한다.
 - 상담 서비스는 인증 회원으로 대화 소유를 확인하고, 대화 행의 회원 아이디로 주문과 송장을 조회한다. 두 내부 경로는 `SERVICE_support-service`만 허용하고 소유를 따로 검증한다. 응답은 `private, no-store`이며 상태 코드 하나 또는 `null`이다. 기존 고객 주문·배송 API의 계약은 유지한다.
 - 확인된 상태나 고정 안내는 별도 AI 메시지로 대화 언어에 맞춰 기록한다. 타인 주문과 없는 주문은 같은 안내를 주고, 주문·송장 번호, 도착 예정일, 택배사 추적 정보는 답변에 포함하지 않는다. 의존 서비스 장애 시 최신 고객 메시지가 여전히 AI 상담의 현재 턴이면 `AI_FAILURE`로 이관한다.
-- FE는 기존 회원 메시지 조회와 실시간 전달에서 작성자 코드 `AI`로 배송 답변을 받는다. POST 응답 형식과 다른 AI 메시지의 공개 범위는 그대로다(예외: 운영자가 피드백한 AI 답변의 저장 본문은 #472 개선 목록에 한해 `CS_READ`에 나간다 — `support-conversation-guide.md` "운영자 피드백 어드민 API"). `SUPPORT_SHIPMENT_ANSWER_ENABLED`는 기본 `false`이며 기존 FAQ·모델 설정과 독립이다.
+- FE는 기존 회원 메시지 조회와 실시간 전달에서 작성자 코드 `AI`로 배송 답변을 받는다. POST 응답 형식과 다른 AI 메시지의 공개 범위는 그대로다(예외: AI 답변의 저장 본문은 `support.ai-feedback.enabled` 일 때 #472 개선 목록과 대화의 AI 답변 목록(`.../conversations/{id}/ai-answers`)에 한해 `CS_READ`에 나간다 — `support-conversation-guide.md` "운영자 피드백 어드민 API"). `SUPPORT_SHIPMENT_ANSWER_ENABLED`는 기본 `false`이며 기존 FAQ·모델 설정과 독립이다.
 
 ## 비회원 상담 자격 발급 (#470 PR-B2b-1)
 

@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.enti
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackCountQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonCountQueryResult;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Limit;
@@ -13,6 +14,8 @@ import org.springframework.data.jpa.repository.Query;
 public interface CsMessageFeedbackRepository extends JpaRepository<CsMessageFeedbackEntity, Long> {
 
     Optional<CsMessageFeedbackEntity> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId);
+
+    List<CsMessageFeedbackEntity> findByMessageIdInAndReviewerMemberId(Collection<Long> messageIds, long reviewerMemberId);
 
     List<CsMessageFeedbackEntity> findByCreatedAtGreaterThanEqualAndCreatedAtLessThanOrderByCreatedAtDescIdDesc(Instant fromInclusive, Instant toExclusive, Limit limit);
 

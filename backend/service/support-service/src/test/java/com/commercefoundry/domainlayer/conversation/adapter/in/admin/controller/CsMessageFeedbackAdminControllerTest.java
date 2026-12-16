@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -12,6 +13,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.C
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.model.CsMessageFeedbackImprovementCursor;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort.Page;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
@@ -19,9 +21,14 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.C
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonCountQueryResult;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.service.CsMessageFeedbackAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.CsMessageFeedbackAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.CsMessageFeedbackProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedbackReason;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
@@ -65,6 +72,7 @@ class CsMessageFeedbackAdminControllerTest {
     private static final String CREATE = "/api/v1/admin/support/conversations/101/messages/201/feedback";
     private static final String LIST = "/api/v1/admin/support/message-feedbacks";
     private static final String SUMMARY = "/api/v1/admin/support/feedback/summary";
+    private static final String AI_ANSWERS = "/api/v1/admin/support/conversations/101/ai-answers";
     private static final String PERIOD = "?from=2026-12-01&to=2026-12-02";
     private static final Instant STORED_AT = Instant.parse("2026-12-01T03:00:00.000001Z");
     private static final String WRONG_ANSWER = "{\"reason\":\"WRONG_ANSWER\",\"memo\":\"환불 기간 010-1234-5678 잘못 안내\"}";
@@ -72,6 +80,7 @@ class CsMessageFeedbackAdminControllerTest {
     @Autowired MockMvcTester mvc;
     @MockitoBean CsMessageFeedbackRepositoryPort feedbacks;
     @MockitoBean MessageRepositoryPort messages;
+    @MockitoBean ConversationRepositoryPort conversations;
     @MockitoBean SnowflakeIdGenerator ids;
 
     @BeforeEach
@@ -80,14 +89,15 @@ class CsMessageFeedbackAdminControllerTest {
         given(feedbacks.findForImprovement(any())).willReturn(new Page(List.of(), null));
         given(feedbacks.countByReason(any())).willReturn(List.of());
         given(feedbacks.countAll(any())).willReturn(new CsMessageFeedbackCountQueryResult(0, 0));
+        conversationWithLastSeq(0);
     }
 
     @ParameterizedTest
-    @CsvSource({"POST, " + CREATE, "GET, " + LIST + PERIOD, "GET, " + SUMMARY + PERIOD})
+    @CsvSource({"POST, " + CREATE, "GET, " + LIST + PERIOD, "GET, " + SUMMARY + PERIOD, "GET, " + AI_ANSWERS})
     void everyHandlerRejectsAnonymousAndCustomer(String method, String uri) {
         assertThat(exchange(HttpMethod.valueOf(method), uri, WRONG_ANSWER, null)).hasStatus(401);
         assertThat(exchange(HttpMethod.valueOf(method), uri, WRONG_ANSWER, MemberRole.CUSTOMER)).hasStatus(403);
-        verifyNoInteractions(feedbacks, messages);
+        verifyNoInteractions(feedbacks, messages, conversations);
     }
 
     @Test
@@ -97,6 +107,68 @@ class CsMessageFeedbackAdminControllerTest {
         verifyNoInteractions(messages);
         assertThat(exchange(HttpMethod.GET, LIST + PERIOD, null, MemberRole.STAFF)).hasStatusOk();
         assertThat(exchange(HttpMethod.GET, SUMMARY + PERIOD, null, MemberRole.STAFF)).hasStatusOk();
+        assertThat(exchange(HttpMethod.GET, AI_ANSWERS, null, MemberRole.STAFF)).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    void aiAnswerPageHasStringIdsStoredContentsAndOnlyTheCallersOwnFeedback(MemberRole role) {
+        conversationWithLastSeq(6);
+        given(messages.findByConversationIdAndAuthorTypeInSequenceRange(101, MessageAuthorType.AI, 1, 6, 2)).willReturn(List.of(
+            new MessageQueryResult(new Message(202, 101, 2, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "저장된 [EMAIL] 답변", 201L),
+                STORED_AT),
+            new MessageQueryResult(new Message(204, 101, 4, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "교환 안내", 203L), STORED_AT)));
+        given(feedbacks.findByMessageIdsAndReviewerMemberId(anyCollection(), eq(TestTokens.MEMBER_ID))).willReturn(List.of(new CsMessageFeedbackQueryResult(
+            new CsMessageFeedback(905, 101, 202, TestTokens.MEMBER_ID, CsMessageFeedbackReason.NO_EVIDENCE, "합성 메모"), STORED_AT)));
+
+        var result = exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=1&size=1", null, role);
+
+        assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataBody").asMap().containsOnlyKeys("answers", "hasNext", "nextCursor")
+            .containsEntry("hasNext", true).containsEntry("nextCursor", 2);
+        body.extractingPath("$.dataBody.answers").asArray().hasSize(1);
+        body.extractingPath("$.dataBody.answers[0]").asMap()
+            .containsOnlyKeys("messageId", "seq", "sourceCustomerMessageId", "content", "createdAt", "myFeedback")
+            .containsEntry("messageId", "202").containsEntry("seq", 2).containsEntry("sourceCustomerMessageId", "201")
+            .containsEntry("content", "저장된 [EMAIL] 답변").containsEntry("createdAt", STORED_AT.toString());
+        body.extractingPath("$.dataBody.answers[0].myFeedback").asMap().containsOnlyKeys("feedbackId", "reason", "memo", "createdAt")
+            .containsEntry("feedbackId", "905").containsEntry("memo", "합성 메모").containsEntry("createdAt", STORED_AT.toString());
+        body.extractingPath("$.dataBody.answers[0].myFeedback.reason").asMap().containsOnlyKeys("code", "name", "description")
+            .containsEntry("code", "NO_EVIDENCE");
+        verify(feedbacks).findByMessageIdsAndReviewerMemberId(List.of(202L), TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    void aiAnswerWithoutTheCallersFeedbackHasANullMyFeedback() {
+        conversationWithLastSeq(2);
+        given(messages.findByConversationIdAndAuthorTypeInSequenceRange(101, MessageAuthorType.AI, 0, 2, 21)).willReturn(List.of(new MessageQueryResult(
+            new Message(202, 101, 2, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "합성 답변", 201L), STORED_AT)));
+        given(feedbacks.findByMessageIdsAndReviewerMemberId(anyCollection(), eq(TestTokens.MEMBER_ID))).willReturn(List.of());
+
+        var body = assertThat(exchange(HttpMethod.GET, AI_ANSWERS, null, MemberRole.STAFF)).hasStatusOk().bodyJson();
+
+        body.extractingPath("$.dataBody.hasNext").isEqualTo(false);
+        body.extractingPath("$.dataBody.nextCursor").isEqualTo(2);
+        body.extractingPath("$.dataBody.answers[0].myFeedback").isNull();
+    }
+
+    @Test
+    void invalidAiAnswerRequestsUseTheAdminMessageListCodes() {
+        conversationWithLastSeq(6);
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?size=0", null, MemberRole.STAFF), 400, "SUPPORT_115");
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?size=101", null, MemberRole.STAFF), 400, "SUPPORT_115");
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?size=many", null, MemberRole.STAFF), 400, "SUPPORT_100");
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=-1", null, MemberRole.STAFF), 400, "SUPPORT_114");
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=7", null, MemberRole.STAFF), 400, "SUPPORT_114");
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=next", null, MemberRole.STAFF), 400, "SUPPORT_100");
+        assertError(exchange(HttpMethod.GET, "/api/v1/admin/support/conversations/0/ai-answers", null, MemberRole.STAFF), 400, "SUPPORT_116");
+        assertError(exchange(HttpMethod.GET, "/api/v1/admin/support/conversations/x/ai-answers", null, MemberRole.STAFF), 400, "SUPPORT_100");
+        verifyNoInteractions(messages, feedbacks);
+
+        given(conversations.findById(101)).willReturn(Optional.empty());
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS, null, MemberRole.STAFF), 404, "SUPPORT_010");
+        verifyNoInteractions(messages, feedbacks);
     }
 
     @Test
@@ -227,6 +299,8 @@ class CsMessageFeedbackAdminControllerTest {
 
         assertError(exchange(HttpMethod.GET, LIST + PERIOD, null, MemberRole.STAFF), 503, "SUPPORT_504");
         assertError(exchange(HttpMethod.GET, SUMMARY + PERIOD, null, MemberRole.STAFF), 503, "SUPPORT_504");
+        given(conversations.findById(101)).willThrow(new DataAccessResourceFailureException("synthetic"));
+        assertError(exchange(HttpMethod.GET, AI_ANSWERS, null, MemberRole.STAFF), 503, "SUPPORT_504");
     }
 
     @Test
@@ -241,6 +315,11 @@ class CsMessageFeedbackAdminControllerTest {
 
         assertThat(result).hasStatus(200);
         assertThat(result).bodyJson().extractingPath("$.dataBody.feedbackId").isEqualTo("556");
+    }
+
+    private void conversationWithLastSeq(long lastSeq) {
+        given(conversations.findById(101)).willReturn(Optional.of(new Conversation(101, 5L, null, ConversationLocale.KO, ConversationChannel.WEB,
+            ConversationStatus.AI_ACTIVE, lastSeq, 0L)));
     }
 
     private void aiMessageExists() {

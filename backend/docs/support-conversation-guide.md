@@ -200,7 +200,7 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 
 - 기존 메시지 POST에 `includeFaqAnswer: true`를 넣으면 게시 FAQ 답변 또는 현재 언어의 고정 안내를 요청한다. `support.ai.enabled` 기본값은 false다.
   답변은 별도 `faqAnswer`에 id(String), seq, sourceCustomerMessageId(String), content, documentId(String), revisionNumber를 돌려준다.
-  고객 메시지 필드와 Cache-Control은 기존 계약을 따른다. FAQ 답변은 GET·어드민·WebSocket에 공개하지 않는다. 예외는 하나다 — 운영자가 피드백한 AI 답변의 저장(마스킹) 본문은 `support.ai-feedback.enabled`일 때 `CS_READ` 개선 목록([운영자 피드백 어드민 API](#운영자-피드백-어드민-api-472))에 한해 나간다. 어드민 대화 메시지 읽기와 WebSocket은 계속 AI 메시지를 숨긴다. 회원 배송 답변의 공개 기준은 [API 계약](api-design-guide.md#회원-주문-배송-자동-응답-222)을 따른다.
+  고객 메시지 필드와 Cache-Control은 기존 계약을 따른다. FAQ 답변은 GET·어드민·WebSocket에 공개하지 않는다. 예외는 하나다 — AI 답변의 저장(마스킹) 본문은 `support.ai-feedback.enabled`일 때 `CS_READ` 피드백 경로([운영자 피드백 어드민 API](#운영자-피드백-어드민-api-472))인 개선 목록과 대화의 AI 답변 목록(`GET /api/v1/admin/support/conversations/{conversationId}/ai-answers`)에 한해 나간다. 어드민 대화 메시지 읽기(`.../messages`)와 WebSocket은 계속 AI 메시지를 숨긴다. 회원 배송 답변의 공개 기준은 [API 계약](api-design-guide.md#회원-주문-배송-자동-응답-222)을 따른다.
 - 회원·비회원 소유 확인과 고객 메시지 저장이 먼저 커밋된다. 새 저장만 원장 예약과 모델 선택을 시도한다.
   동일 키는 FAQ 근거가 있는 기존 답변만 현재 AI 상담과 원본 귀속 아래 재생한다. 최초 비옵트인·실패·기능 끔으로 저장된 같은 키는 재호출 없이 고객 메시지를 돌려준다.
 - 원본 고객 메시지의 마스킹된 본문과 대화 언어를 사용한다. 후보는 같은 언어에 게시되어 승인·유효 조건을 충족하는 사이즈 또는 소재 FAQ다.
@@ -574,13 +574,14 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 ### 운영자 피드백 어드민 API (#472)
 
-세 경로는 `CsMessageFeedbackAdminController` 하나에 있고 **`support.ai-feedback.enabled`(환경 변수 `SUPPORT_AI_FEEDBACK_ENABLED`, 기본 `false`)가 `true`일 때만 등록된다.** 꺼져 있으면 경로 자체가 없어 운영자 토큰으로도 404다. 운영(`ddl-auto=none`)은 `support.support_cs_message_feedback` DDL(#1027, `service/support-service/src/test/resources/ddl/support-cs-message-feedback.sql`)을 먼저 적용한 뒤 켠다 — 테이블 없이 켜면 세 경로가 모두 저장소 오류다. 저장소의 첫 조건부 어드민 컨트롤러이며 `CsMessageFeedbackAdminFeatureFlagTest`가 꺼짐(404 · 빈 없음)과 켜짐(빈 · 권한 · 감사 선언)을 확인한다. 모든 응답(오류 포함)은 공통 봉투와 `Cache-Control: no-store`다.
+네 경로는 `CsMessageFeedbackAdminController` 하나에 있고 **`support.ai-feedback.enabled`(환경 변수 `SUPPORT_AI_FEEDBACK_ENABLED`, 기본 `false`)가 `true`일 때만 등록된다.** 꺼져 있으면 경로 자체가 없어 운영자 토큰으로도 404다. 운영(`ddl-auto=none`)은 `support.support_cs_message_feedback` DDL(#1027, `service/support-service/src/test/resources/ddl/support-cs-message-feedback.sql`)을 먼저 적용한 뒤 켠다 — 테이블 없이 켜면 등록 · 개선 목록 · 집계와 답변이 있는 페이지의 AI 답변 목록이 모두 저장소 오류다. 저장소의 첫 조건부 어드민 컨트롤러이며 `CsMessageFeedbackAdminFeatureFlagTest`가 꺼짐(404 · 빈 없음)과 켜짐(빈 · 권한 · 감사 선언)을 확인한다. 모든 응답(오류 포함)은 공통 봉투와 `Cache-Control: no-store`다.
 
 | 경로 | 권한 · 감사 | 성공 |
 | --- | --- | --- |
 | `POST /api/v1/admin/support/conversations/{conversationId}/messages/{messageId}/feedback` | `CS_MANAGE` · 감사 `CS_MESSAGE_FEEDBACK_CREATE`(대상 `conversation:<대화 id>`, 사유 · 메모 미포함) | 201 새 피드백 · 200 같은 내용의 기존 피드백 |
 | `GET /api/v1/admin/support/message-feedbacks?from=&to=&size=&cursor=` | `CS_READ` | 200 개선 목록 한 페이지 |
 | `GET /api/v1/admin/support/feedback/summary?from=&to=` | `CS_READ` | 200 사유별 집계 |
+| `GET /api/v1/admin/support/conversations/{conversationId}/ai-answers?cursor=0&size=20` | `CS_READ` (감사 없음) | 200 대화의 AI 답변 한 페이지 · 본인 피드백 |
 
 **등록.** 본문은 `{"reason":"WRONG_ANSWER","memo":"선택"}`이다. 작성자는 토큰의 회원 아이디뿐이며 본문으로 받지 않는다. 원문 1000자 초과 메모 · 사유 형식 오류는 요청 검증이라 아래 ①보다 먼저 400 이다. 그 뒤 판정 순서는 ① 귀속 — 메시지가 그 대화의 `AI` 메시지가 아니면 404 `SUPPORT_030`(대화 없음 · 메시지 없음 · AI 아님 · 다른 대화를 구분하지 않는다) ② 메모 정책 ③ 멱등이다. 메모는 원문 1000자(UTF-16) 이하만 받고, 메시지 저장과 같은 `PiiMasker`로 가린 뒤 앞뒤 공백을 없앤다. 결과가 비면 메모 없음(`null`), 500자를 넘거나 NUL이 있으면 400 `SUPPORT_126`이다. 같은 운영자 · 메시지의 행이 이미 있으면 사유와 **저장될(마스킹된) 메모**가 같을 때 그 행을 200 `created:false`로, 다르면 409 `SUPPORT_031`로 돌려준다. 원문이 달라도 가린 결과가 같으면 같은 피드백이다. 없으면 새로 넣고 201 `created:true`다. 동시 등록의 패자는 유일 위반으로 그 트랜잭션이 롤백된 뒤 **새 트랜잭션**에서 기존 행을 다시 읽어 같은 규칙(같으면 200, 다르면 409)으로 판정한다. 응답은 `{feedbackId, conversationId, messageId, reason:{code,name,description}, memo, createdAt, created}`이고 식별자는 문자열이다. 사유 누락 · 목록 밖 값은 400 `SUPPORT_125`, 1000자 초과 메모는 400 `SUPPORT_126`, 0 이하 대화 아이디는 400 `SUPPORT_116`, 깨진 JSON · 타입 오류는 400 `SUPPORT_100`이다. 감사는 판정이 끝난 최종 결과 한 줄(200 재생도 성공)이다. 요청 검증 400(DTO)은 감사 전에 끝나지만, 마스킹 뒤 500자 초과 · NUL 의 400 `SUPPORT_126`은 Processor 판정이라 실패 감사 한 줄이 남는다. 저장소 장애는 다른 상담 어드민 쓰기처럼 번역하지 않는다.
 
@@ -588,11 +589,13 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 **사유별 집계.** 같은 날짜 규칙(400 `SUPPORT_127`)이다. 응답은 `{from, to, zone:"Asia/Seoul", reasons:[{reason, flaggedMessageCount, feedbackCount}], flaggedMessageCount, feedbackCount}`이고 `reasons`는 `WRONG_ANSWER` · `NO_EVIDENCE` · `POLICY_VIOLATION` 순서로 0도 담는다. 대표값과 "잘못된 안내" 해석은 위 사유별 집계 절과 같다.
 
-두 읽기의 저장소 조회 · 트랜잭션 실패는 상담 지표와 같은 503 `SUPPORT_504`다. 인증 실패는 401, 권한 부족(STAFF의 등록 등)은 403이다. Facade 세 메서드는 `Propagation.NEVER`라 바깥 트랜잭션 안에서 부르면 `IllegalTransactionStateException`이다(유일 위반 뒤 재판정이 새 트랜잭션이어야 해서).
+**대화의 AI 답변 목록.** 등록 대상 `messageId`를 FE에 주는 경로다. 커서는 어드민 메시지 목록(`GET .../{conversationId}/messages`)과 같은 메시지 순번이다 — 그 대화의 `AI` 작성 메시지 중 순번이 `cursor`보다 크고 조회 시점의 마지막 순번 이하인 것을 순번 오름차순으로 `size`건 읽는다(`size + 1`건 조회로 `hasNext` 판정). 고객 · 상담원 메시지는 담지 않는다. 응답은 `{answers:[{messageId, seq, sourceCustomerMessageId, content, createdAt, myFeedback}], hasNext, nextCursor}`이고 식별자는 문자열이다. `nextCursor`는 마지막 답변의 순번이고 답변이 없으면 요청한 `cursor` 그대로다. `content`는 저장(마스킹) 본문이고, FE는 `sourceCustomerMessageId`로 어드민 메시지 목록의 고객 메시지 옆에 답변을 놓는다. `myFeedback`은 토큰의 운영자 본인이 그 메시지에 남긴 피드백 `{feedbackId, reason:{code,name,description}, memo, createdAt}`이고 없으면 `null`이다 — 페이지의 메시지 아이디로 한 번에(in 절) 읽고, 다른 운영자의 피드백은 내지 않는다. 대화 · 메시지 · 피드백은 한 읽기 트랜잭션이다. 오류는 어드민 메시지 목록과 같다 — 대화 없음 404 `SUPPORT_010`, 0 이하 대화 아이디 400 `SUPPORT_116`, `cursor`가 0 미만이거나 마지막 순번 초과 400 `SUPPORT_114`, `size` 1~100 밖 400 `SUPPORT_115`, 숫자 형식 오류 400 `SUPPORT_100`. 기존 개선 목록처럼 읽기라 감사하지 않는다. 기존 어드민 메시지 읽기(`ConversationMessageProcessor#getForAdmin`, `ConversationAdminAiMessageReadPostgresTest`)는 바꾸지 않는다.
 
-**AI 본문 공개 범위.** 개선 목록의 `messageContent`는 AI 답변 본문을 운영자에게 보여 주는 첫 어드민 경로다. 나가는 값은 저장 때 `PiiMasker`를 거친 FAQ 게시 본문 · 배송 상태 고정 문구이고, 같은 `CS_READ`가 이미 지식 문서 · 원천 고객 메시지(마스킹본)를 읽으므로 범위를 넓히지 않는다고 판정했다. 본문은 작성자 `AI` · 피드백 대화 일치일 때만 붙는다(등록 · 읽기 이중 필터). **모델 자유 생성 · 도구 조회 결과가 섞인 AI 메시지를 저장하기 시작하거나, 어드민 대화 읽기에 AI 메시지를 보여 줄 때는 이 공개 범위를 다시 판정한다.** 메모는 형식 있는 개인정보(전화 · 이메일 등)만 가려지므로 고객 이름 · 주소 · 주문번호를 적지 않는다는 안내를 FE 입력에 둔다.
+세 읽기의 저장소 조회 · 트랜잭션 실패는 상담 지표와 같은 503 `SUPPORT_504`다. 인증 실패는 401, 권한 부족(STAFF의 등록 등)은 403이다. Facade 네 메서드는 `Propagation.NEVER`라 바깥 트랜잭션 안에서 부르면 `IllegalTransactionStateException`이다(유일 위반 뒤 재판정이 새 트랜잭션이어야 해서).
 
-**FE 대상 아이디.** 지금 어떤 어드민 API · WebSocket 도 AI 메시지 아이디를 주지 않아 등록 대상 `messageId`를 얻을 경로가 없다. 같은 플래그 뒤의 대화별 AI 답변 읽기를 후속 PR(#472)로 둔다.
+**AI 본문 공개 범위.** 플래그가 켜지면 피드백된 답변(개선 목록의 `messageContent`)뿐 아니라 **대화의 모든 AI 답변 본문**(AI 답변 목록의 `content`)이 `CS_READ`에 나간다. 나가는 값은 저장 때 `PiiMasker`를 거친 FAQ 게시 본문 · 배송 상태 고정 문구이고, 같은 `CS_READ`가 이미 지식 문서 · 원천 고객 메시지(마스킹본)를 읽으므로 범위를 넓히지 않는다고 판정했다. 개선 목록 본문은 작성자 `AI` · 피드백 대화 일치일 때만 붙고(등록 · 읽기 이중 필터), AI 답변 목록은 그 대화의 `AI` 작성 행만 읽는다. **모델 자유 생성 · 도구 조회 결과가 섞인 AI 메시지를 저장하기 시작하거나, 어드민 대화 메시지 읽기 · WebSocket 에 AI 메시지를 보여 줄 때는 이 공개 범위를 다시 판정한다.** 메모는 형식 있는 개인정보(전화 · 이메일 등)만 가려지므로 고객 이름 · 주소 · 주문번호를 적지 않는다는 안내를 FE 입력에 둔다.
+
+**FE 대상 아이디.** 등록 대상 `messageId`는 같은 플래그 뒤의 대화의 AI 답변 목록(`GET .../conversations/{conversationId}/ai-answers`)의 `answers[].messageId`로 얻는다(#472 PR-A2). 어드민 대화 메시지 목록과 WebSocket 은 여전히 AI 메시지 아이디를 주지 않는다. 같은 응답의 `myFeedback`으로 본인이 이미 남긴 피드백을 표시하고, 다시 보내면 등록의 멱등 규칙(같으면 200, 다르면 409 `SUPPORT_031`)을 따른다.
 
 ### AI 비용 집계 원천
 

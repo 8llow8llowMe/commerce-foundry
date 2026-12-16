@@ -24,9 +24,11 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.model.CsMessageFeedbackImprovementCursor;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.CsMessageFeedbackRepositoryPort.Page;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackCountQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackImprovementQuery.Cursor;
@@ -35,6 +37,10 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.C
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonSummaryQuery;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.CsMessageFeedbackAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.CsMessageFeedbackProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedbackReason;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
@@ -74,10 +80,11 @@ class CsMessageFeedbackAdminFacadeTest {
 
     private final CsMessageFeedbackRepositoryPort feedbackPort = mock(CsMessageFeedbackRepositoryPort.class);
     private final MessageRepositoryPort messagePort = mock(MessageRepositoryPort.class);
+    private final ConversationRepositoryPort conversationPort = mock(ConversationRepositoryPort.class);
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
     private final CsMessageFeedbackProcessor reads = new CsMessageFeedbackProcessor(feedbackPort);
-    private final CsMessageFeedbackAdminFacade facade = new CsMessageFeedbackAdminFacade(
-        new CsMessageFeedbackAdminProcessor(reads, feedbackPort, messagePort, ids), reads, new CsMessageFeedbackAdminPresenter(), new SupportAdminAuditProcessor());
+    private final CsMessageFeedbackAdminFacade facade = new CsMessageFeedbackAdminFacade(new CsMessageFeedbackAdminProcessor(reads, feedbackPort, messagePort,
+        conversationPort, ids), reads, new CsMessageFeedbackAdminPresenter(), new SupportAdminAuditProcessor());
     private final Logger logger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
     private ListAppender<ILoggingEvent> audit;
 
@@ -322,6 +329,107 @@ class CsMessageFeedbackAdminFacadeTest {
             error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.UNAVAILABLE));
         assertThatThrownBy(() -> facade.readReasonSummary(FROM, TO)).isInstanceOfSatisfying(ConversationMetricsException.class,
             error -> assertThat(error.getErrorCode().getCode()).isEqualTo("SUPPORT_504"));
+    }
+
+    @Test
+    void aiAnswersOfAMissingConversationAre404BeforeAnyMessageRead() {
+        when(conversationPort.findById(CONVERSATION)).thenReturn(Optional.empty());
+
+        assertCode(() -> facade.readAiAnswers(CONVERSATION, REVIEWER, 0, 20), ConversationErrorCode.NOT_FOUND);
+
+        verifyNoInteractions(messagePort, feedbackPort);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"-1, 20, INVALID_MESSAGE_CURSOR", "5, 20, INVALID_MESSAGE_CURSOR", "0, 0, INVALID_MESSAGE_PAGE_SIZE", "0, 101, INVALID_MESSAGE_PAGE_SIZE",
+        "-1, 0, INVALID_MESSAGE_CURSOR"})
+    void aiAnswerCursorAndSizeUseTheAdminMessageListCodes(long cursor, int size, ConversationErrorCode code) {
+        conversationWithLastSeq(4);
+
+        assertCode(() -> facade.readAiAnswers(CONVERSATION, REVIEWER, cursor, size), code);
+
+        verifyNoInteractions(messagePort, feedbackPort);
+    }
+
+    @Test
+    void aiAnswersAtTheLastSequenceAreAnEmptyLastPageWithoutAStoreRead() {
+        conversationWithLastSeq(4);
+
+        var page = facade.readAiAnswers(CONVERSATION, REVIEWER, 4, 20);
+
+        assertThat(page.answers()).isEmpty();
+        assertThat(page.hasNext()).isFalse();
+        assertThat(page.nextCursor()).isEqualTo(4);
+        verifyNoInteractions(messagePort, feedbackPort);
+    }
+
+    @Test
+    void aiAnswerPageReadsSizePlusOneAndAttachesOnlyTheReviewersOwnFeedbackFromOneBulkRead() {
+        conversationWithLastSeq(9);
+        when(messagePort.findByConversationIdAndAuthorTypeInSequenceRange(CONVERSATION, MessageAuthorType.AI, 1, 9, 3)).thenReturn(List.of(
+            storedAi(MESSAGE, 2, 1_001L, "저장된 [PHONE] 답변"), storedAi(MESSAGE + 2, 4, 1_003L, "교환 안내"), storedAi(MESSAGE + 4, 6, 1_005L, "다음 페이지")));
+        when(feedbackPort.findByMessageIdsAndReviewerMemberId(anyCollection(), org.mockito.ArgumentMatchers.eq(REVIEWER))).thenReturn(List.of(
+            feedback(902, CONVERSATION, MESSAGE + 2, "합성 메모"),
+            // 메시지와 다른 대화를 가리키는 행(직접 적재 · 이관)은 붙이지 않는다
+            feedback(903, CONVERSATION + 5, MESSAGE, null)));
+
+        var page = facade.readAiAnswers(CONVERSATION, REVIEWER, 1, 2);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<Long>> idsRead = ArgumentCaptor.forClass(Collection.class);
+        verify(feedbackPort, times(1)).findByMessageIdsAndReviewerMemberId(idsRead.capture(), org.mockito.ArgumentMatchers.eq(REVIEWER));
+        assertThat(idsRead.getValue()).containsExactly(MESSAGE, MESSAGE + 2);
+        assertThat(page.hasNext()).isTrue();
+        assertThat(page.nextCursor()).isEqualTo(4);
+        assertThat(page.answers()).extracting(answer -> answer.messageId()).containsExactly("201", "203");
+        assertThat(page.answers()).extracting(answer -> answer.seq()).containsExactly(2L, 4L);
+        assertThat(page.answers()).extracting(answer -> answer.sourceCustomerMessageId()).containsExactly("1001", "1003");
+        assertThat(page.answers()).extracting(answer -> answer.content()).containsExactly("저장된 [PHONE] 답변", "교환 안내");
+        assertThat(page.answers().getFirst().createdAt()).isEqualTo(STORED_AT);
+        assertThat(page.answers().getFirst().myFeedback()).isNull();
+        assertThat(page.answers().getLast().myFeedback()).satisfies(mine -> {
+            assertThat(mine.feedbackId()).isEqualTo("902");
+            assertThat(mine.reason().code()).isEqualTo("WRONG_ANSWER");
+            assertThat(mine.memo()).isEqualTo("합성 메모");
+            assertThat(mine.createdAt()).isEqualTo(STORED_AT);
+        });
+        assertThat(audit.list).isEmpty();
+    }
+
+    @Test
+    void aiAnswerPageWithoutAiMessagesKeepsTheCursorAndSkipsTheFeedbackRead() {
+        conversationWithLastSeq(3);
+        when(messagePort.findByConversationIdAndAuthorTypeInSequenceRange(CONVERSATION, MessageAuthorType.AI, 0, 3, 21)).thenReturn(List.of());
+
+        var page = facade.readAiAnswers(CONVERSATION, REVIEWER, 0, 20);
+
+        assertThat(page.answers()).isEmpty();
+        assertThat(page.hasNext()).isFalse();
+        assertThat(page.nextCursor()).isZero();
+        verifyNoInteractions(feedbackPort);
+    }
+
+    @Test
+    void aiAnswerStorageFailuresBecomeTheMetricsUnavailableCode() {
+        conversationWithLastSeq(3);
+        when(messagePort.findByConversationIdAndAuthorTypeInSequenceRange(CONVERSATION, MessageAuthorType.AI, 0, 3, 21))
+            .thenThrow(new DataAccessResourceFailureException("synthetic"));
+        assertThatThrownBy(() -> facade.readAiAnswers(CONVERSATION, REVIEWER, 0, 20)).isInstanceOfSatisfying(ConversationMetricsException.class,
+            error -> assertThat(error.getErrorCode().getCode()).isEqualTo("SUPPORT_504"));
+
+        when(conversationPort.findById(CONVERSATION)).thenThrow(new CannotCreateTransactionException("synthetic"));
+        assertThatThrownBy(() -> facade.readAiAnswers(CONVERSATION, REVIEWER, 0, 20)).isInstanceOfSatisfying(ConversationMetricsException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.UNAVAILABLE));
+    }
+
+    private void conversationWithLastSeq(long lastSeq) {
+        when(conversationPort.findById(CONVERSATION)).thenReturn(Optional.of(new Conversation(CONVERSATION, 5L, null, ConversationLocale.KO,
+            ConversationChannel.WEB, ConversationStatus.AI_ACTIVE, lastSeq, 0L)));
+    }
+
+    private static MessageQueryResult storedAi(long id, long seq, long sourceCustomerMessageId, String content) {
+        return new MessageQueryResult(new Message(id, CONVERSATION, seq, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, content,
+            sourceCustomerMessageId), STORED_AT);
     }
 
     private com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackCreated create(

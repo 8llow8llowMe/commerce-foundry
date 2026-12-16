@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.application.port.out;
 
+import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import java.util.Collection;
@@ -14,6 +15,13 @@ public interface MessageRepositoryPort {
 
     /** 아이디 묶음 중 그 작성자 유형인 메시지를 한 번에 읽는다(in 절 — 루프 단건 조회 대신). 없는 아이디는 결과에서 빠지고 순서는 정하지 않는다. */
     List<Message> findByIdsAndAuthorType(Collection<Long> ids, MessageAuthorType authorType);
+
+    /**
+     * 한 대화에서 그 작성자 유형인 메시지 중 순번 {@code (afterSeq, lastSeq]} 를 순번 오름차순으로 최대 {@code limit} 건 읽는다 — 저장 시각을 함께 돌려준다.
+     * 어드민 AI 답변 읽기(#472) 전용이며, 고객 · 상담원 메시지만 읽는 {@link #findByConversationIdAndSequenceRange} 와 섞지 않는다.
+     */
+    List<MessageQueryResult> findByConversationIdAndAuthorTypeInSequenceRange(long conversationId, MessageAuthorType authorType, long afterSeq, long lastSeq,
+                                                                             int limit);
 
     /** 고객과 상담원 메시지에 더해 회원 이력에서만 전용 배송 답변을 읽을 수 있다. */
     List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, boolean includeShipmentAnswers, int limit);
