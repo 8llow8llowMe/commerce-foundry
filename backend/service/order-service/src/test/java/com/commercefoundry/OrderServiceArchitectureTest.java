@@ -1,7 +1,10 @@
 package com.commercefoundry;
 
+import static com.tngtech.archunit.base.DescribedPredicate.not;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.simpleNameEndingWith;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
 import com.commercefoundry.common.support.HexagonalArchitectureRules;
@@ -12,8 +15,6 @@ import com.commercefoundry.domainlayer.order.application.port.out.StockReservati
 import com.commercefoundry.domainlayer.order.application.port.out.StockRestorationPort;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
-import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
-import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.security.support.ControllerAuthorizationArchTestSupport;
 import com.tngtech.archunit.base.DescribedPredicate;
@@ -69,15 +70,19 @@ class OrderServiceArchitectureTest extends ControllerAuthorizationArchTestSuppor
     }
 
     @Test
-    @DisplayName("주문 정리 Processor 는 결제 취소 · 결제 조회 · 재고 선점 · 재고 복원 포트, 원격 client, 취소 파이프라인에 의존하지 않는다 — 새 환불 · 복원을 부르지 않는다 (#695)")
+    @DisplayName("주문 정리 Processor 는 결제 취소 · 결제 조회 · 재고 선점 · 재고 복원 포트, 원격 client, 같은 패키지의 다른 Processor 에 의존하지 않는다 — "
+        + "새 환불 · 복원을 직접도 다른 Processor 를 거쳐서도 부르지 않는다 (#695)")
     void orderSettlementProcessorCallsNoRemote() {
+        Class<ClaimOrderSettlementProcessor> settlement = ClaimOrderSettlementProcessor.class;
+        DescribedPredicate<JavaClass> otherProcessor = resideInAPackage(settlement.getPackageName()).and(simpleNameEndingWith("Processor"))
+            .and(not(equivalentTo(settlement)));
         DescribedPredicate<JavaClass> remote = assignableTo(PaymentCancelPort.class).or(assignableTo(PaymentQueryPort.class))
             .or(assignableTo(StockRestorationPort.class)).or(assignableTo(StockReservationPort.class)).or(assignableTo(ManualRefundCandidatePort.class))
-            .or(assignableTo(OrderCancellationPipelineProcessor.class)).or(assignableTo(OrderCancellationProcessor.class))
-            .or(resideInAPackage("..adapter.out.client.."));
-        noClasses().that().haveFullyQualifiedName(ClaimOrderSettlementProcessor.class.getName())
+            .or(resideInAPackage("..adapter.out.client..")).or(otherProcessor);
+        noClasses().that().haveFullyQualifiedName(settlement.getName())
             .should().dependOnClassesThat(remote)
-            .because("주문 정리는 이미 기록된 환불을 정리만 한다 — 재고 복원은 커밋 뒤 부르는 쪽이 REFUNDED 일 때만 기존 파이프라인으로 잇는다(order-flow-guide.md §5 \"주문 정리\")")
+            .because("주문 정리는 이미 기록된 환불을 정리만 한다 — 결제사 · 재고를 부르는 Processor 를 거치는 길도 막는다. 재고 복원은 커밋 뒤 부르는 쪽이 "
+                + "REFUNDED 일 때만 기존 파이프라인으로 잇는다(order-flow-guide.md §5 \"주문 정리\")")
             .check(hexagonalTargetClasses());
     }
 }

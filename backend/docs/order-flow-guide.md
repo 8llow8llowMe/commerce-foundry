@@ -1794,8 +1794,8 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 - **이미 출고된 주문은 재고를 복원하지 않는다** — 배송 중 이후 상태, 그리고 상태와 무관하게 출고 시각(`shippedAt`)이나 배송 완료 시각(`deliveredAt`)이 있는 주문(배송 완료 시각만 남은
   옛 주문 포함)은 같은 커밋에서 `COMPLETED` 로 닫는다. `REFUNDED` 로 두면 재시도 스케줄러가 주문 상태를 보지 않고 복원한다. 정책과 `Order#settleUnsettledCancellation` 이
   같은 근거를 쓴다.
-- **정리 불가 취소가 둘 이상이면 하나씩** — 대상 밖의 다른 정리 불가 취소가 있으면 안내 `OTHER_UNSETTLED_CANCELLATION` 을 붙이고 대상만 정리한다. 돈 대조는 정산된 취소 전부를 보므로
-  두 번째 건도 같은 규칙으로 차례로 정리된다(`ClaimOrderSettlementProcessorTest` 순차 정리 시험).
+- **정리 불가 취소가 둘 이상이면 하나씩** — 대상 밖의 다른 정리 불가 취소가 있으면 안내 `OTHER_UNSETTLED_CANCELLATION` 을 붙이고 대상만 정리한다. 출고 보류는 남은 건까지
+  정리해야 풀린다. 돈 대조는 정산된 취소 전부를 보므로 두 번째 건도 같은 규칙으로 차례로 정리된다(`ClaimOrderSettlementH2Test` 순차 정리 시험).
 - **돈 대조(원격 없음, 저장 값만, `ClaimOrderSettlementPolicy.RefundCheck`)** — 결제 완료 기록(`findPaidByOrderId`)이 있고 정산된 취소 전부의 결제 아이디가 그 기록과 같다 ·
   통화가 모두 같다 · 결제 총액 P = 주문서 총액 Q · 정산된 취소(대상 포함)의 환불 예정액 합 S = Q − D(D = `CancellationRefundPolicy.due(주문서, 정산된 취소 뒤 남은 수량)`).
   정상 취소 정리와 같은 규칙이다(정산 환불 합 + 남은 수량 금액 = 결제 총액). 하나라도 어긋나거나 넘침 · 모르는 항목이면 저장 없이 409 `ORDER_075` 다. 모든 정리 방법에 적용한다.
@@ -1805,13 +1805,16 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   막힘 이유별 코드: 정리 대상 아님(`NOT_TARGET`) 409 `ORDER_041` · 환불 합계 불일치 409 `ORDER_075` · 그 밖(판정 불가 · 다른 열린 취소 · 허용 조합 밖 전이) 409 `ORDER_074`.
   복원이 이어지는 정리인데 재시도 스케줄러가 꺼져 있으면 503 `ORDER_040`.
 - **미리보기** — 잠금 없는 읽기이고 대상이 아니어도 막힘 이유와 함께 답한다(없는 클레임만 404 `ORDER_032`). 막힘 이유의 우선순위는 Processor 가 정한다:
-  정리 대상 아님(`NOT_TARGET`) → 기능 꺼짐(`FEATURE_OFF`) → 데이터 판정(도메인 막힘) → 복원이 이어지는 정리에서만 스케줄러 꺼짐(`AUTO_PROCESSING_OFF`).
+  기능 꺼짐(`FEATURE_OFF`) → 데이터 판정(정리 대상 아님 · 도메인 막힘, 주문이 없으면 `NOT_TARGET` → `ORDER_NOT_SETTLEABLE`) → 판정이 통과하고 재고를 복원하는 정리에서만
+  스케줄러 꺼짐(`AUTO_PROCESSING_OFF`). 응답의 주문 상태(`orderStatus`)는 실행 요청의 `expectedOrderStatus` 로 그대로 돌려보낸다.
   `FEATURE_OFF` · `AUTO_PROCESSING_OFF` 는 도메인 정책이 아니라 application 의 미리보기 막힘 이유다. 안내(`notices`)는 출고 뒤 회수 안내 · 남은 수량 출고 안내 ·
   다른 정리 불가 취소 안내다.
 - **기록** — 클레임 마지막 결정 칸 · 누적 결정 이력 1행(새 종류 `ORDER_SETTLEMENT`, 직전 실패 코드 `ORDER_STATUS_UNEXPECTED`) · 주문이 바뀌면 `ADMIN` 이력 1행(직전 상태 → 결과, 사유).
 - **기능 플래그** — `order.claim.order-settlement.enabled` 기본 `false`. 꺼져 있으면 실행은 503 `ORDER_077`, 미리보기는 막힘 이유로 보인다.
   결정 이력의 새 종류는 check 제약을 바꾸는 운영 DDL(`ddl/claim-decision-order-settlement.sql`)이 먼저 적용돼야 저장되므로, **DDL 적용 → 배포 → 플래그 켜기** 순서다.
-  DDL 없이 켜면 이력 저장이 제약 위반으로 실패하고, Processor 가 트랜잭션 안에서 flush 해 저장 없이 503 `ORDER_077` 로 바꾸며 ERROR 로그를 남긴다.
+  DDL 없이 켜면 이력 저장이 제약 위반으로 실패하고, Processor 가 트랜잭션 안에서 flush 해 저장 없이 503 `ORDER_077` 로 바꾸며 ERROR 로그(아이디만)를 남긴다.
+  `ClaimDecisionHistoryAdapter#append` 는 Hibernate 제약 위반을 스스로 `DataIntegrityViolationException` 으로 바꾼다(`@Repository` 프록시 번역에 기대지 않는다).
+  화면 메시지는 기능 꺼짐과 같아 둘은 서버 로그로만 구분된다.
   정리 이력이 생긴 뒤에는 PR-2 이전 버전으로 롤백하지 않는다(`deploy-guide.md` "주문 정리 켜기").
 - **관측** — #910 대사의 `ORDER_CLEANUP_FAILED` 관측은 정리 뒤 다음 순회에서 해소된다. 지표 `unsettled.total` 은 누적 카운터라 정리해도 줄지 않는다.
 - 재고 복원은 커밋 뒤 Facade(PR-3)가 `REFUNDED` 일 때만 기존 `OrderCancellationPipelineProcessor#progress` 를 부른다. 미확정 · 응답 유실은 재시도 스케줄러가 같은 클레임으로 잇는다.

@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPo
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Plan;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
+import com.commercefoundry.shared.commerce.ShippingScope;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -21,10 +22,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * 정리 불가 취소의 주문 정리 판정 (#695 PR-2) — 주문 상태 × 클레임 전부로 다시 한 취소 판정의 전수 표, 출고 시각, 다른 열린 취소, 수량 데이터 이상, 돈 대조 네 검사.
@@ -48,9 +51,18 @@ class ClaimOrderSettlementPolicyTest {
     }
 
     private static Order order(OrderStatus status, Instant shippedAt) {
-        Order placed = Order.place(ORDER_ID, 7, domesticQuote(quoteLine(101, 1_000, 1), quoteLine(102, 2_000, 2)), new AtomicLong(10)::incrementAndGet,
-            address("KR"), 99, NOW);
-        return new Order(ORDER_ID, 7, status, placed.quote(), placed.itemIds(), placed.shippingAddress(), 99, placed.paymentDueAt(), shippedAt, null, NOW, 3L);
+        return order(status, shippedAt, null);
+    }
+
+    private static Order order(OrderStatus status, Instant shippedAt, Instant deliveredAt) {
+        return order(domesticQuote(quoteLine(101, 1_000, 1), quoteLine(102, 2_000, 2)), "KR", status, shippedAt, deliveredAt);
+    }
+
+    /** 주문 항목 아이디는 줄 순서로 11, 12 다. */
+    private static Order order(OrderQuote quote, String country, OrderStatus status, Instant shippedAt, Instant deliveredAt) {
+        Order placed = Order.place(ORDER_ID, 7, quote, new AtomicLong(10)::incrementAndGet, address(country), 99, NOW);
+        return new Order(ORDER_ID, 7, status, placed.quote(), placed.itemIds(), placed.shippingAddress(), 99, placed.paymentDueAt(), shippedAt, deliveredAt,
+            NOW, 3L);
     }
 
     private static Claim cancellation(long id, Claim.Status status, String failureCode, long refund, List<ClaimItem> items) {
@@ -171,9 +183,30 @@ class ClaimOrderSettlementPolicyTest {
 
     @ParameterizedTest
     @EnumSource(value = OrderStatus.class, names = {"PAID", "MAKING", "PREPARING", "CANCEL_REQUESTED", "CANCELED"})
-    @DisplayName("출고 전 상태인데 출고 시각이 있으면 판정 불가다")
-    void preShipmentWithShippedAtIsNotSettleable(OrderStatus status) {
-        assertThat(plan(unsettled(8_000, WHOLE), order(status, NOW), List.of(), PAID).blocker()).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+    @DisplayName("출고 전 상태인데 출고 증거(출고 시각 · 배송 완료 시각만 남은 옛 출고 주문)가 있으면 전 수량 · 일부 수량 모두 판정 불가다 — 재고를 되돌리지 않는다")
+    void preShipmentWithShipmentEvidenceIsNotSettleable(OrderStatus status) {
+        for (Order evidence : List.of(order(status, NOW, null), order(status, null, NOW), order(status, NOW, NOW))) {
+            String row = status + " shippedAt=" + evidence.shippedAt() + " deliveredAt=" + evidence.deliveredAt();
+            assertThat(plan(unsettled(8_000, WHOLE), evidence, List.of(), PAID).blocker()).as("전 수량 " + row).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+            assertThat(plan(unsettled(1_000, PARTIAL), evidence, List.of(), PAID).blocker()).as("일부 수량 " + row).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+        }
+    }
+
+    @Test
+    @DisplayName("같은 주문에 다른 정리 불가 취소가 남아 있으면 이 취소의 수량만 다룬다는 안내를 붙인다 — 정산이 끝난 취소 · 이 클레임 자신은 세지 않는다")
+    void otherUnsettledCancellationNotice() {
+        Claim other = cancellation(3, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, 7_000, REMAINDER);
+        Claim settledOther = cancellation(3, Claim.Status.COMPLETED, null, 7_000, REMAINDER);
+
+        Plan first = plan(unsettled(1_000, PARTIAL), order(OrderStatus.PAID), List.of(other), PAID);
+        assertThat(first.action()).isEqualTo(Action.CANCEL_ORDER);
+        assertThat(first.notices()).containsExactly(Notice.OTHER_UNSETTLED_CANCELLATION);
+        assertThat(plan(unsettled(1_000, PARTIAL), order(OrderStatus.DELIVERED), List.of(other), PAID).notices())
+            .containsExactly(Notice.RETRIEVE_SHIPPED_GOODS, Notice.OTHER_UNSETTLED_CANCELLATION);
+        assertThat(plan(unsettled(1_000, PARTIAL), order(OrderStatus.PAID), List.of(settledOther), PAID).notices()).isEmpty();
+        assertThat(plan(unsettled(1_000, PARTIAL), order(OrderStatus.PAID), List.of(unsettled(1_000, PARTIAL)), PAID).notices()).as("자기 자신")
+            .containsExactly(Notice.REMAINING_QUANTITY_SHIPS);
+        assertThat(Action.CANCEL_ORDER.getDescription()).contains("이 취소의 수량");
     }
 
     @Test
@@ -217,6 +250,76 @@ class ClaimOrderSettlementPolicyTest {
         for (Claim claim : List.of(restorationRejected, refunded, requested, returnClaim)) {
             assertThat(plan(claim, order(OrderStatus.CANCEL_REQUESTED), List.of(), PAID).blocker()).as(claim.status().name()).isEqualTo(Blocker.NOT_TARGET);
         }
+    }
+
+    /** 무료배송 경계 — 상품 합계가 기준 이상이라 무료배송이고, 첫 취소가 기준 아래로 내려 배송비를 다시 받는다. 금액은 모두 가짜다. */
+    private record FreeShippingCase(String name, OrderQuote quote, String country) {
+        @Override
+        public String toString() {
+            return name;
+        }
+    }
+
+    private static Stream<FreeShippingCase> freeShippingCases() {
+        OrderQuote krwQuote = domesticQuote(quoteLine(101, 30_000, 1), quoteLine(102, 10_000, 2));
+        ShippingFeeQuote usdFee = new ShippingFeeQuote(usd(0), usd(500), true, usd(0), null, usd(10_000), 4L, ShippingScope.INTERNATIONAL, "북미", usd(2_000),
+            1_500);
+        OrderQuote usdQuote = new OrderQuote(CurrencyCode.USD, List.of(usdLine(101, 4_550, 1), usdLine(102, 3_000, 2)), usd(10_550), usdFee, usd(10_550), "US");
+        return Stream.of(new FreeShippingCase("KRW 국내 — 50,000 기준에 딱 맞음", krwQuote, "KR"),
+            new FreeShippingCase("USD 해외 — 100.00 기준, 재부과는 기본료 + 무게 요금", usdQuote, "US"));
+    }
+
+    private static Money usd(long cents) {
+        return Money.of(cents, CurrencyCode.USD);
+    }
+
+    private static OrderQuoteLine usdLine(long skuId, long cents, int quantity) {
+        return OrderQuoteLine.of(skuId, skuId + 7000, "상품" + skuId, "옵션" + skuId, usd(cents), quantity, OrderCustomOptions.empty(), false, 500, "6211420000");
+    }
+
+    private static List<ClaimItem> items(long orderItemId, int quantity) {
+        return List.of(new ClaimItem(30 + orderItemId, orderItemId, quantity, ClaimItem.Reason.OTHER));
+    }
+
+    @ParameterizedTest
+    @MethodSource("freeShippingCases")
+    @DisplayName("돈 대조 — 정상 접수 산식(breakdown · remaining)으로 만든 단계별 환불은 무료배송 기준 아래로 내려가 배송비를 다시 받아도 맞고, 재부과를 빠뜨리면 어긋난다")
+    void multiStepRefundsFromPolicyFormulaMatch(FreeShippingCase scenario) {
+        Order order = order(scenario.quote(), scenario.country(), OrderStatus.PAID, null, null);
+        Money total = scenario.quote().totalAmount();
+        OrderPayment payment = paid(total, PAYMENT_ID);
+        long first = order.itemIds().get(0);
+        long second = order.itemIds().get(1);
+
+        // 1단계(정산 끝): 둘째 줄 1개 — 기준 아래로 내려가 배송비를 다시 받는다(환불 = 상품 금액 − 재부과)
+        CancellationRefundPolicy.RefundBreakdown crossing = CancellationRefundPolicy.breakdown(order, Map.of(), Map.of(second, 1));
+        assertThat(crossing.shippingFeeRecharge()).as("배송비 재부과").isPositive();
+        Money step1Refund = crossing.toRefund().toMoney();
+        Claim step1 = cancellation(3, Claim.Status.COMPLETED, null, step1Refund, PAYMENT_ID, items(second, 1));
+
+        // 2단계(정리 불가): 첫 줄 전부 — 남은 둘째 줄 1개는 출고, 정산 합 = 결제 총액 − 남은 수량 금액
+        Money step2Refund = CancellationRefundPolicy.breakdown(order, Map.of(second, 1), Map.of(first, 1)).toRefund().toMoney();
+        Claim step2 = cancellation(2, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, step2Refund, PAYMENT_ID, items(first, 1));
+        Money settled = step1Refund.plus(step2Refund);
+        Plan keep = plan(step2, order, List.of(step1), payment);
+        assertThat(keep.action()).isEqualTo(Action.KEEP_ORDER);
+        assertThat(keep.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(total, settled, settled, true));
+
+        // 재부과를 빠뜨린 1단계 환불(상품 금액 그대로)이면 정산 합이 남은 수량 기준보다 크다
+        Claim withoutRecharge = cancellation(3, Claim.Status.COMPLETED, null, Money.of(crossing.itemsAmount(), total.currency()), PAYMENT_ID,
+            items(second, 1));
+        assertThat(plan(step2, order, List.of(withoutRecharge), payment).blocker()).isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+
+        // 3단계(정리 불가): 남은 수량 전부 — 전체 취소 접수와 같은 remaining 산식이고, 정산 합이 결제 총액이 된다
+        Claim step2Done = cancellation(2, Claim.Status.COMPLETED, null, step2Refund, PAYMENT_ID, items(first, 1));
+        CancellationRefundPolicy.RemainingCancellation rest = CancellationRefundPolicy.remaining(order, List.of(step1, step2Done));
+        assertThat(rest.settledRefund()).isEqualTo(settled);
+        List<ClaimItem> restItems = rest.quantities().entrySet().stream()
+            .map(entry -> new ClaimItem(50 + entry.getKey(), entry.getKey(), entry.getValue(), ClaimItem.Reason.OTHER)).toList();
+        Claim step3 = cancellation(4, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, rest.refund(), PAYMENT_ID, restItems);
+        Plan cancel = plan(step3, order, List.of(step1, step2Done), payment);
+        assertThat(cancel.action()).isEqualTo(Action.CANCEL_ORDER);
+        assertThat(cancel.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(total, total, total, true));
     }
 
     @Test

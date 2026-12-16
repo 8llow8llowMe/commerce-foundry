@@ -611,6 +611,11 @@ class OrderTest {
         }
     }
 
+    private static Order withShipmentTimes(Order base, Instant shippedAt, Instant deliveredAt) {
+        return new Order(base.id(), base.memberId(), base.status(), base.quote(), base.itemIds(), base.shippingAddress(), base.stockReservationId(),
+            base.paymentDueAt(), shippedAt, deliveredAt, Instant.EPOCH, 3L);
+    }
+
     @ParameterizedTest
     @EnumSource(OrderStatus.class)
     @DisplayName("정리 불가 취소의 주문 정리 — 출고 전 상태 × 전 수량 · 일부 수량 조합만 받고, 바뀌면 표의 전이를 이어 붙인 한 값이며 버전 · 시각은 그대로다 (#695)")
@@ -642,17 +647,23 @@ class OrderTest {
     }
 
     @Test
-    @DisplayName("정리 불가 취소의 주문 정리는 출고 시각이 있는 주문 · 저장 전 주문을 거부하고, 이력은 직전 상태 → 결과 한 줄(ADMIN)이다 (#695)")
+    @DisplayName("정리 불가 취소의 주문 정리는 출고 증거(출고 시각 · 배송 완료 시각만 남은 옛 출고 포함)가 있는 주문 · 저장 전 주문을 거부하고, 이력은 직전 상태 → 결과 "
+        + "한 줄(ADMIN)이다 (#695)")
     void settleUnsettledCancellationGuards() {
-        for (OrderStatus status : EnumSet.of(OrderStatus.PAID, OrderStatus.MAKING, OrderStatus.CANCEL_REQUESTED, OrderStatus.CANCELED)) {
+        for (OrderStatus status : EnumSet.of(OrderStatus.PAID, OrderStatus.MAKING, OrderStatus.PREPARING, OrderStatus.CANCEL_REQUESTED, OrderStatus.CANCELED)) {
             Order base = withStatus(status);
-            Order shipped = new Order(base.id(), base.memberId(), status, base.quote(), base.itemIds(), base.shippingAddress(), base.stockReservationId(),
-                base.paymentDueAt(), SHIPPED_AT, null, Instant.EPOCH, 3L);
-            for (CancellationOutcome outcome : EnumSet.of(CancellationOutcome.CANCELED, CancellationOutcome.PARTIALLY_CANCELED)) {
-                assertThatThrownBy(() -> shipped.settleUnsettledCancellation(outcome)).as(status + "/" + outcome)
-                    .isInstanceOf(OrderStatusTransitionException.class);
+            List<Order> evidences = List.of(withShipmentTimes(base, SHIPPED_AT, null), withShipmentTimes(base, null, SHIPPED_AT),
+                withShipmentTimes(base, SHIPPED_AT, SHIPPED_AT));
+            for (Order shipped : evidences) {
+                assertThat(shipped.hasShipmentEvidence()).isTrue();
+                for (CancellationOutcome outcome : EnumSet.of(CancellationOutcome.CANCELED, CancellationOutcome.PARTIALLY_CANCELED)) {
+                    assertThatThrownBy(() -> shipped.settleUnsettledCancellation(outcome))
+                        .as(status + "/" + outcome + " shippedAt=" + shipped.shippedAt() + " deliveredAt=" + shipped.deliveredAt())
+                        .isInstanceOf(OrderStatusTransitionException.class);
+                }
             }
         }
+        assertThat(withStatus(OrderStatus.PAID).hasShipmentEvidence()).isFalse();
         Order unsaved = placed();
         assertThatThrownBy(() -> unsaved.settleUnsettledCancellation(CancellationOutcome.CANCELED)).isInstanceOf(OrderStatusTransitionException.class);
         assertThatThrownBy(() -> withStatus(OrderStatus.PAID).settleUnsettledCancellation(null)).isInstanceOf(NullPointerException.class);
