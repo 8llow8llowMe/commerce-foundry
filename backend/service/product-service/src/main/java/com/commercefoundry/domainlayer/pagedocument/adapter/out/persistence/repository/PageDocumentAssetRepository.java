@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.enti
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageAssetMediaType;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
@@ -19,4 +20,10 @@ public interface PageDocumentAssetRepository extends Repository<PageDocumentAsse
           and asset.mediaType = :mediaType
         """)
     List<UUID> findOwnedAssetIds(long pageId, PageAssetMediaType mediaType, Collection<UUID> assetIds);
+
+    /** 업로드 키 유일 제약({@code uk_page_document_asset_upload_key})의 인덱스로 찾는다. */
+    Optional<PageDocumentAssetEntity> findByUploadKey(UUID uploadKey);
+
+    /** 기본 키로 찾고 소유 페이지 · 종류가 다르면 없는 자산과 같다. */
+    Optional<PageDocumentAssetEntity> findByAssetIdAndPageIdAndMediaType(UUID assetId, Long pageId, PageAssetMediaType mediaType);
 }

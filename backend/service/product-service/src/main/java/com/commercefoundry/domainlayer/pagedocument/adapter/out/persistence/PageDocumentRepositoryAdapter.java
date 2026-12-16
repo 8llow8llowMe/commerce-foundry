@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence;
 
+import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentAssetEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentVersionEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PagePublicationEntity;
@@ -11,6 +12,7 @@ import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDoc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageAssetMediaType;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageImageAsset;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
@@ -149,5 +151,29 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
             return Set.of();
         }
         return Set.copyOf(assets.findOwnedAssetIds(pageId, PageAssetMediaType.IMAGE, assetIds));
+    }
+
+    @Override
+    public void insertImageAsset(PageImageAsset asset) {
+        try {
+            entityManager.persist(PageDocumentAssetEntity.create(asset));
+            entityManager.flush();
+        } catch (PersistenceException exception) {
+            if (ConstraintViolations.violates(exception, PageDocumentAssetEntity.UPLOAD_KEY_UNIQUE_CONSTRAINT)
+                || ConstraintViolations.violates(exception, PageDocumentAssetEntity.OBJECT_KEY_UNIQUE_CONSTRAINT)) {
+                throw new PageDocumentException(PageDocumentException.Reason.ASSET_DUPLICATE);
+            }
+            throw exception;
+        }
+    }
+
+    @Override
+    public Optional<PageImageAsset> findImageAssetByUploadKey(UUID uploadKey) {
+        return assets.findByUploadKey(uploadKey).map(PageDocumentAssetEntity::toDomain);
+    }
+
+    @Override
+    public Optional<PageImageAsset> findImageAsset(long pageId, UUID assetId) {
+        return assets.findByAssetIdAndPageIdAndMediaType(assetId, pageId, PageAssetMediaType.IMAGE).map(PageDocumentAssetEntity::toDomain);
     }
 }

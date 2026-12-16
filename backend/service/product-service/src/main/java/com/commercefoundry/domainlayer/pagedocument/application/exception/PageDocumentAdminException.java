@@ -30,6 +30,14 @@ public final class PageDocumentAdminException extends RuntimeException {
             case LOOK_REFERENCE -> PageDocumentErrorCode.LOOK_REFERENCE;
             case ASSET_REFERENCE -> PageDocumentErrorCode.ASSET_REFERENCE;
             case AUTHOR -> PageDocumentErrorCode.AUTHOR;
+            case UPLOAD_KEY -> PageDocumentErrorCode.UPLOAD_KEY;
+            case IMAGE_FORMAT -> PageDocumentErrorCode.IMAGE_FORMAT;
+            case IMAGE_SIZE -> PageDocumentErrorCode.IMAGE_SIZE;
+            case UPLOAD_NOT_FOUND -> PageDocumentErrorCode.UPLOAD_NOT_FOUND;
+            case ASSET_NOT_FOUND -> PageDocumentErrorCode.ASSET_NOT_FOUND;
+            case UPLOAD_CHANGED -> PageDocumentErrorCode.UPLOAD_CHANGED;
+            // 확정 흐름이 다시 읽어 판정한다. 그래도 새어 나오면 재시도할 수 있는 일시 장애로 답한다
+            case ASSET_DUPLICATE, IMAGE_STORAGE -> PageDocumentErrorCode.IMAGE_STORAGE;
         };
     }
 }

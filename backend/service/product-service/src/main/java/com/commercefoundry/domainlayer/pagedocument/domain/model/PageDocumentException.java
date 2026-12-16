@@ -3,7 +3,19 @@ package com.commercefoundry.domainlayer.pagedocument.domain.model;
 public final class PageDocumentException extends RuntimeException {
     public enum Reason {
         SLUG, SLUG_CONFLICT, TITLE, DOCUMENT_SIZE, DOCUMENT_STRUCTURE, SCHEMA_VERSION, PRODUCT_REFERENCE, LOOK_REFERENCE,
-        ASSET_REFERENCE, AUTHOR, NOT_FOUND, VERSION_CONFLICT
+        ASSET_REFERENCE, AUTHOR, NOT_FOUND, VERSION_CONFLICT,
+        /** 페이지 이미지 업로드 (#75). 업로드 키 형식 · 형식(MIME · 시그니처) · 크기 */
+        UPLOAD_KEY, IMAGE_FORMAT, IMAGE_SIZE,
+        /** 업로드 원본이 없거나 다른 페이지 · 다른 운영자의 키다 — 둘을 구분하지 않는다 */
+        UPLOAD_NOT_FOUND,
+        /** 경로의 자산이 형식에 맞지 않거나 이 페이지의 자산이 아니다 */
+        ASSET_NOT_FOUND,
+        /** 검증한 원본이 복사 전에 바뀌었다 */
+        UPLOAD_CHANGED,
+        /** 같은 업로드 키의 동시 확정이 먼저 원장에 썼다. 확정 흐름이 다시 읽어 판정하고 밖으로 내보내지 않는다 */
+        ASSET_DUPLICATE,
+        /** 스토리지 비활성 · 장애 · strong ETag 없음 · 미리보기 동시 읽기 포화 */
+        IMAGE_STORAGE
     }
 
     private final Reason reason;

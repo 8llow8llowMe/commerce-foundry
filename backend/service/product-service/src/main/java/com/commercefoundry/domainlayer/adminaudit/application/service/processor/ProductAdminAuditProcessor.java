@@ -247,6 +247,16 @@ public class ProductAdminAuditProcessor {
         write(ProductAdminAuditAction.PAGE_DOCUMENT_RESTORE, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
     }
 
+    /** 대상은 경로의 페이지다. 업로드 키 · 서명 URL 은 싣지 않는다 (#75). */
+    public void pageImageUploadIssued(long actorMemberId, long pageId, boolean succeeded) {
+        write(ProductAdminAuditAction.PAGE_IMAGE_UPLOAD_ISSUE, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
+    }
+
+    /** 대상은 경로의 페이지다. 업로드 키 · 자산 아이디 · 객체 키는 싣지 않는다 (#75). */
+    public void pageImageUploadConfirmed(long actorMemberId, long pageId, boolean succeeded) {
+        write(ProductAdminAuditAction.PAGE_IMAGE_UPLOAD_CONFIRM, actorMemberId, AdminAuditLog.target(PAGE_DOCUMENT, pageId), succeeded);
+    }
+
     private static void write(ProductAdminAuditAction action, long actorMemberId, String target, boolean succeeded) {
         AdminAuditLog.write(action.name(), actorMemberId, target, succeeded);
     }
