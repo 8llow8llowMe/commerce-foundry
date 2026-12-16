@@ -5,9 +5,11 @@
 [#75](https://github.com/8llow8llowMe/commerce-foundry/issues/75) · [#1331](https://github.com/8llow8llowMe/commerce-foundry/pull/1331)
 
 > **승인 상태 (2026-12-16)** — 아래 "승인할 제품 선택"은 이미지에 한해 승인됐다. 영상은 범위에서 빠졌다.
-> 국·영문 대체 텍스트를 하나로 둘지 언어별로 둘지와 CDN 회수 목표 시간은 아직 결정되지 않았다.
-> 서버의 스키마 2 검증과 페이지 이미지 자산 원장은 [페이지 문서 가이드의 스키마 2](../../backend/docs/page-document-guide.md#문서-스키마-2-75)를 따른다.
-> 이 원장은 쓰기 게이트가 닫힌 상태로 들어갔다. 어드민·스토어프론트의 스키마 2 읽기는 후속이다.
+> 같은 날 남은 두 항목도 정했다. 의미 있는 이미지는 `alt`에 국문 `ko`·영문 `en`을 따로 두고 둘 다 필수이며 장식 이미지는 `alt`를 받지 않는다.
+> 익명 이미지 응답은 `Cache-Control: public, max-age=300`이고 CDN 퍼지 연동은 만들지 않는다(회수 목표 5분).
+> 서버 계약은 [페이지 문서 가이드의 스키마 2](../../backend/docs/page-document-guide.md#문서-스키마-2-75)와
+> [이미지 업로드·미리보기 API](../../backend/docs/page-document-guide.md#관리자-이미지-업로드와-미리보기-api)를 따른다.
+> 쓰기 게이트는 운영 DDL 적용 뒤 운영자가 연다. 어드민·스토어프론트의 스키마 2 읽기와 편집 화면은 후속이다.
 
 ## 확인한 현재 계약
 
